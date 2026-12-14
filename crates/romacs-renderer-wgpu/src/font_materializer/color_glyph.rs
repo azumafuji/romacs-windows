@@ -2,7 +2,7 @@
 //!
 //! Swash's color-outline source only understands COLR version 0's layer
 //! records.  A version 1 face keeps its paints in `BaseGlyphList`, and its
-//! emoji glyphs usually have empty `glyf` outlines, so a COLRv1 font draws
+//! emoji glyphs usually have empty `glyf` outlines, so a `COLRv1` font draws
 //! *nothing*: not the color layers, not a monochrome fallback.  This module
 //! traverses the paint graph with ttf-parser and rasterizes it with tiny-skia,
 //! producing the placement and pixel conventions the Swash-backed path

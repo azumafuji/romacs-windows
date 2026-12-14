@@ -1,5 +1,5 @@
 //! GNU `string-to-number`: data.c:3092 and lread.c:4500.
-//! An integer outside the fixnum range is a bignum, as make_bignum_str makes it.
+//! An integer outside the fixnum range is a bignum, as `make_bignum_str` makes it.
 use crate::prim::Fault;
 use crate::Value;
 

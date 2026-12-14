@@ -1,10 +1,10 @@
 //! A bold row beside regular ones measures and lays out as in pinned GNU
-//! X11 (bold_metrics.el, its answers bold_metrics.gnu from
+//! X11 (`bold_metrics.el`, its answers `bold_metrics.gnu` from
 //! crates/romacs-vm/tests/child_frames_oracle.py): Iosevka's Bold has its
 //! Regular's metrics, so a row's height is the frame's line and a
 //! column's width the frame's character width whatever the weight, in
-//! `line-pixel-height', `window-text-pixel-size', `buffer-text-pixel-size'
-//! and `fit-window-to-buffer' alike, on the GUI's display with its layout.
+//! `line-pixel-height`, `window-text-pixel-size`, `buffer-text-pixel-size`
+//! and `fit-window-to-buffer` alike, on the GUI's display with its layout.
 use romacs_vm_gui::{fonts, measure, startup};
 use romacs_vm::Vm;
 #[path = "support/home.rs"]

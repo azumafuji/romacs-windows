@@ -1,9 +1,9 @@
 //! Big payloads made and dropped in a loop are collected as they are made,
 //! as GNU charges a string's bytes and a vector's slots to the next
-//! collection (alloc.c consing_until_gc) and checks at every call
-//! (maybe_gc): copies of a 1 MB buffer, with and without a process wait
+//! collection (alloc.c `consing_until_gc`) and checks at every call
+//! (`maybe_gc`): copies of a 1 MB buffer, with and without a process wait
 //! between them (tramp's wait-for-regexp copies its connection buffer
-//! between waits), strings made in a nested `eval', bool vectors and thawed
+//! between waits), strings made in a nested `eval`, bool vectors and thawed
 //! frozen strings make collections in step with the work and keep memory
 //! flat from N to 4N. A big vector the heap keeps, which every collection
 //! traces, paces collection by its size.
@@ -105,7 +105,7 @@ fn bool_vectors_are_collected_as_they_are_made() {
     );
 }
 
-/// The frozen 1 MB string is live heap too (`region_weight'), which the
+/// The frozen 1 MB string is live heap too (`region_weight`), which the
 /// proportional rule paces by: a collection every dozen or so thaws.
 #[test]
 fn thawed_strings_are_collected_as_they_are_made() {

@@ -1,6 +1,6 @@
 //! window-end (window.c:1782) in batch: GNU's noninteractive session
 //! answers from the end the last redisplay recorded, with or without
-//! UPDATE, after decode_live_window's checks; compared against pinned GNU.
+//! UPDATE, after `decode_live_window`'s checks; compared against pinned GNU.
 //! romacs-vm-gui's measure.rs tests UPDATE in a window a host lays out.
 use romacs_vm::Vm;
 

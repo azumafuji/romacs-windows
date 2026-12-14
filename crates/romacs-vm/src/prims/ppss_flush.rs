@@ -1,8 +1,8 @@
-//! The native twin of syntax.el's `syntax-ppss-flush-cache' as a
-//! before-change member (`hook_walk::twin'): the same state, written the
+//! The native twin of syntax.el's `syntax-ppss-flush-cache` as a
+//! before-change member (`hook_walk::twin`): the same state, written the
 //! same way, decided before anything is written. It declines, for the Lisp,
 //! on any value that Lisp would signal on or compare as other than fixnums,
-//! and while `syntax-propertize--done' has a watcher.
+//! and while `syntax-propertize--done` has a watcher.
 use super::*;
 use crate::known::Known;
 
@@ -32,8 +32,8 @@ pub(super) fn ready(cx: &mut Leaf<'_>, args: &[Value]) -> Answer<bool> {
     Ok(planned(cx, args)?.is_some())
 }
 
-/// `(syntax-ppss-flush-cache BEG)': `syntax-propertize--done' down to BEG
-/// unless `syntax-propertize' is running, then each cache's entries past
+/// `(syntax-ppss-flush-cache BEG)`: `syntax-propertize--done` down to BEG
+/// unless `syntax-propertize` is running, then each cache's entries past
 /// BEG dropped and its last answer forgotten when BEG precedes it.
 pub(super) fn flush(cx: &mut Leaf<'_>, args: &[Value]) -> Answer<bool> {
     let Some(Planned { beg, done, cells }) = planned(cx, args)? else { return Ok(false) };
@@ -62,7 +62,7 @@ struct Flush {
     forget: bool,
 }
 
-/// The flush of CELL as its `pcase' arm would make it: Some(None) for a
+/// The flush of CELL as its `pcase` arm would make it: Some(None) for a
 /// cell that is not a cons, which the arm skips; None when the Lisp would
 /// signal or compare other than fixnums.
 fn plan(cx: &Leaf<'_>, cell: Value, beg: i64) -> Option<Option<Flush>> {
@@ -88,8 +88,8 @@ fn plan(cx: &Leaf<'_>, cell: Value, beg: i64) -> Option<Option<Flush>> {
     }))
 }
 
-/// `(car LIST)' and `(cdr LIST)' of a list: Some(None) for nil, None for
-/// what `car' signals on.
+/// `(car LIST)` and `(cdr LIST)` of a list: Some(None) for nil, None for
+/// what `car` signals on.
 fn list_pair(cx: &Leaf<'_>, list: Value) -> Option<Option<(Value, Value)>> {
     if list == Value::NIL { return Some(None); }
     cx.pair(list).map(Some)
@@ -103,7 +103,7 @@ fn nth(cx: &Leaf<'_>, n: usize, mut list: Value) -> Option<Option<Value>> {
     Some(list_pair(cx, list)?.map(|(item, _)| item))
 }
 
-/// `(or V 0)' as a fixnum: None for anything else.
+/// `(or V 0)` as a fixnum: None for anything else.
 fn or_zero(v: Value) -> Option<i64> {
     if v == Value::NIL { Some(0) } else { v.integer_value() }
 }

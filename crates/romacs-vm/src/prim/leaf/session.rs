@@ -1,4 +1,4 @@
-//! The session's end for `kill-emacs' (prims/emacs.rs, session_host.rs).
+//! The session's end for `kill-emacs` (prims/emacs.rs, `session_host.rs`).
 use super::*;
 
 impl Leaf<'_> {

@@ -1,11 +1,11 @@
 //! Characters no installed font has a glyph for, shown as GNU shows them
-//! on a window-system frame (xdisp.c produce_glyphless_glyph, xterm.c
-//! x_draw_glyphless_glyph_string_foreground): per `glyphless-char-display''s
-//! `no-font' slot, a one-pixel thin space, an empty box, or a box holding
+//! on a window-system frame (xdisp.c `produce_glyphless_glyph`, xterm.c
+//! `x_draw_glyphless_glyph_string_foreground`): per `glyphless-char-display`'s
+//! `no-font` slot, a one-pixel thin space, an empty box, or a box holding
 //! the character's code (or an acronym) in two rows of small digits.
 //!
 //! A glyphless character is bound in its face's character table to the
-//! primary font's `.notdef' at the glyph's advance, so every measurement
+//! primary font's `.notdef` at the glyph's advance, so every measurement
 //! and row break reads the same width painting uses; painting draws the
 //! box from here instead of a glyph.
 
@@ -16,11 +16,11 @@ use romacs_font::InkExtents;
 use romacs_layout_input::NoFont;
 use std::collections::HashMap;
 
-/// `glyphless-char''s default height on a graphical frame (faces.el).
+/// `glyphless-char`'s default height on a graphical frame (faces.el).
 pub(crate) const DIGIT_SCALE: f32 = 0.6;
 
 /// The base font's metrics a glyphless glyph is laid out against: its
-/// ascent and descent, and its average width (`font->average_width').
+/// ascent and descent, and its average width (`font->average_width`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Base {
     pub ascent: i32,
@@ -46,8 +46,8 @@ pub(crate) struct Glyph {
     pub halves: Vec<Half>,
 }
 
-/// What METHOD shows for CH (lookup_glyphless_char_display for the no-font
-/// case): `empty-box' when an acronym has no ASCII text to show.
+/// What METHOD shows for CH (`lookup_glyphless_char_display` for the no-font
+/// case): `empty-box` when an acronym has no ASCII text to show.
 pub(crate) fn text_of(method: &NoFont, ch: char) -> Option<String> {
     match method {
         NoFont::ThinSpace | NoFont::EmptyBox => None,
@@ -56,8 +56,8 @@ pub(crate) fn text_of(method: &NoFont, ch: char) -> Option<String> {
     }
 }
 
-/// produce_glyphless_glyph for CH under METHOD against BASE, with EXTENTS
-/// measuring a run of the box's text in `glyphless-char''s font (None when
+/// `produce_glyphless_glyph` for CH under METHOD against BASE, with EXTENTS
+/// measuring a run of the box's text in `glyphless-char`'s font (None when
 /// it cannot: the box is then empty).
 pub(crate) fn layout(method: &NoFont, ch: char, base: Base, extents: &mut dyn FnMut(&str) -> Option<InkExtents>) -> Glyph {
     let empty = Glyph { width: base.width.max(1), boxed: true, halves: vec![] };
@@ -109,7 +109,7 @@ pub(crate) struct Glyphless {
     pub end: u32,
 }
 
-/// The faces a glyphless glyph is drawn in: its text's, `glyphless-char'
+/// The faces a glyphless glyph is drawn in: its text's, `glyphless-char`
 /// over the character's, with its nominal advance (none when no font
 /// could be had for it); its box's, whose background is the character
 /// face's foreground.
@@ -130,7 +130,7 @@ impl Glyphless {
 
     /// Record CH's GLYPH for face INDEX (published as ID over PRIMARY),
     /// drawn in FACES, binding CH to PRIMARY's
-    /// `.notdef' at GLYPH's advance.
+    /// `.notdef` at GLYPH's advance.
     pub(crate) fn bind(&mut self, frame: &mut FrameGlyphBuffer, (index, id): (usize, FaceId), primary: &ResolvedFont,
                        ch: char, glyph: Glyph, faces: Faces) {
         let binding = ResolvedCharGlyph { resolved_font_id: primary.id, glyph_id: ResolvedGlyphId::new(0), advance_px: glyph.width as f32 };
@@ -144,7 +144,7 @@ impl Glyphless {
     /// background, the box in the face's foreground, and inside it the
     /// box's text in the digit face on that background. In a band whose
     /// clicks find characters by their glyphs (the tab bar and the pane headers,
-    /// ONE_GLYPH), the box is empty and a blank character glyph inside it
+    /// `ONE_GLYPH`), the box is empty and a blank character glyph inside it
     /// stands for CH. The background, TRAIL wider for the side of a box
     /// run it ends, is the glyph's cell in that run: its index is returned.
     #[allow(clippy::too_many_arguments)]

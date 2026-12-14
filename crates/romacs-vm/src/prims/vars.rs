@@ -181,7 +181,7 @@ fn set_default(cx, symbol: Value, value: Value) {
 }}
 
 /// An empty value cell read as GNU would: SYMBOL itself when it is an
-/// interned keyword (see `default_value'), else void.
+/// interned keyword (see `default_value`), else void.
 fn interned_keyword(cx: &mut Leaf<'_>, v: Value) -> std::result::Result<Option<Value>, Fault> {
     let name = cx.symbol_name(v)?;
     Ok((name.starts_with(':') && cx.obarray_lookup(&name) == Some(v)).then_some(v))
@@ -189,8 +189,8 @@ fn interned_keyword(cx: &mut Leaf<'_>, v: Value) -> std::result::Result<Option<V
 
 /// GNU `find_symbol_value` (data.c:1619): the current binding through
 /// aliases and buffer-local values, `None` when void; a non-symbol signals
-/// `(wrong-type-argument symbolp X)' (CHECK_SYMBOL). An interned keyword's
-/// empty cell reads as the keyword, as in `default_value'.
+/// `(wrong-type-argument symbolp X)` (`CHECK_SYMBOL`). An interned keyword's
+/// empty cell reads as the keyword, as in `default_value`.
 pub(crate) fn find_symbol_value(cx: &mut Leaf<'_>, v: Value) -> std::result::Result<Option<Value>, Fault> {
     let v = symbol(cx, v)?;
     match cx.variable_value(v)? {

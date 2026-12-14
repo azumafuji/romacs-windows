@@ -23,7 +23,7 @@ pub(in crate::render_thread) fn newly_active_presentation(
 
 /// Frame-owned render, input, overlay, and transient visual state.
 pub(crate) struct GuiFrameRenderState {
-    /// The Emacs frame_id that owns this window (used for routing).
+    /// The Emacs `frame_id` that owns this window (used for routing).
     pub emacs_frame_id: u64,
     pub(in crate::render_thread) trace_last_drawn: Option<romacs_display_protocol::PresentationId>,
     /// The newest presentation reported drawn (`Fact::PresentationRendered`).
@@ -70,7 +70,7 @@ enum GuiFramePresentState {
 /// Transient overlay state for a frame window.
 #[expect(clippy::struct_field_names, reason = "the busy mark is the one overlay left")]
 pub(crate) struct OverlayState {
-    /// The start of the visible busy mark (busy_toast.rs).
+    /// The start of the visible busy mark (`busy_toast.rs`).
     pub busy_since: Option<romacs_display_protocol::frame_time::EventTime>,
     pub busy_second: Option<romacs_display_protocol::frame_time::EventTime>,
     pub busy_marks: Vec<romacs_display_protocol::busy_logo::BusyMark>,
@@ -258,7 +258,7 @@ impl GuiFrameRenderState {
         self.apply_surface_frame_opacity(controls, true)
     }
 
-    /// `apply_frame_opacity' on a surface the compositor blends only if
+    /// `apply_frame_opacity` on a surface the compositor blends only if
     /// COMPOSITES: the frame's own opacity needs that, its child frames
     /// blend inside the surface.
     pub(in crate::render_thread) fn apply_surface_frame_opacity(

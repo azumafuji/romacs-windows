@@ -2,11 +2,11 @@
 //! moving collections (`Vm::set_gc_stress`), and every search still answers
 //! as pinned GNU's: an outer buffer search loop whose variable watcher
 //! searches, a string search loop calling Lisp between matches, and the
-//! native completion matcher (`completion-regexp-list') calling a predicate
+//! native completion matcher (`completion-regexp-list`) calling a predicate
 //! between candidates.
 //!
 //! No Lisp and no collection can run inside a match: the matcher borrows
-//! the VM shared (`regexp_syntax.rs' `VmSyntax'), and running Lisp needs it
+//! the VM shared (`regexp_syntax.rs` `VmSyntax`), and running Lisp needs it
 //! mutable. What is left to prove is the space between matches, where the
 //! outer search's state is match data, point and the native matcher's own.
 use romacs_vm::Vm;

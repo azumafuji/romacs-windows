@@ -553,8 +553,8 @@ fn duplicate_preference_and_alias_keys_are_explicit_errors() {
     );
 }
 
-/// Repeated `set-face-attribute' edits keep only a keyword's latest value,
-/// and the slot `:bold' and `:weight' share still ends as the last edit to
+/// Repeated `set-face-attribute` edits keep only a keyword's latest value,
+/// and the slot `:bold` and `:weight` share still ends as the last edit to
 /// either set it, whatever order they came in.
 #[test]
 fn repeated_attribute_edits_keep_the_last_word() {

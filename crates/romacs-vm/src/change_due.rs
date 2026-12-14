@@ -8,21 +8,21 @@ use prim::Fault;
 type Faulty<T> = std::result::Result<T, Fault>;
 
 impl Vm {
-    /// The current buffer is unmodified (SAVE_MODIFF >= MODIFF).
+    /// The current buffer is unmodified (`SAVE_MODIFF` >= MODIFF).
     pub(crate) fn change_unmodified(&mut self) -> Faulty<bool> {
         let buffer = self.buffer_cell();
         Ok(!self.buffer_state(buffer).map_err(Fault::Error)?.modified())
     }
 
-    /// Whether `inhibit-modification-hooks' is set.
+    /// Whether `inhibit-modification-hooks` is set.
     pub(crate) fn change_inhibited(&mut self) -> Faulty<bool> {
         let slot = self.known_slot(Known::InhibitModificationHooks);
         Ok(self.change_value(slot)? != Value::NIL)
     }
 
-    /// prepare_to_modify_buffer_1's region save is due: the mark is active
-    /// and set, `saved-region-selection' is nil, and `select-active-regions'
-    /// asks for it under `transient-mark-mode' (`only' for a temporary one).
+    /// `prepare_to_modify_buffer_1`'s region save is due: the mark is active
+    /// and set, `saved-region-selection` is nil, and `select-active-regions`
+    /// asks for it under `transient-mark-mode` (`only` for a temporary one).
     pub(crate) fn selection_due(&mut self) -> Faulty<bool> {
         let mark_active_slot = self.known_slot(Known::MarkActive);
         let saved_selection_slot = self.known_slot(Known::SavedRegionSelection);
@@ -49,9 +49,9 @@ impl Vm {
         })
     }
 
-    /// signal_after_change defers the current buffer's change under
-    /// `combine-after-change-calls': `before-change-functions' is nil or
-    /// only a local `syntax-ppss-flush-cache' over a nil default, and the
+    /// `signal_after_change` defers the current buffer's change under
+    /// `combine-after-change-calls`: `before-change-functions` is nil or
+    /// only a local `syntax-ppss-flush-cache` over a nil default, and the
     /// buffer has no overlays.
     pub(crate) fn after_change_deferred(&mut self) -> Faulty<bool> {
         let combine_slot = self.known_slot(Known::CombineAfterChangeCalls);
@@ -63,7 +63,7 @@ impl Vm {
         Ok(!self.buffer_has_overlays(index))
     }
 
-    /// BEFORE, the value of `before-change-functions' (at SLOT), is
+    /// BEFORE, the value of `before-change-functions` (at SLOT), is
     /// (t syntax-ppss-flush-cache) over a nil default.
     fn only_ppss_flush(&mut self, before: Value, slot: usize) -> Faulty<bool> {
         let Ok((head, rest)) = self.cons_pair(before) else { return Ok(false) };
@@ -73,7 +73,7 @@ impl Vm {
             && matches!(self.default_value(slot).map_err(Fault::Error)?, Value::NIL | Value::UNBOUND))
     }
 
-    /// Changes deferred under `combine-after-change-calls' wait to be run
+    /// Changes deferred under `combine-after-change-calls` wait to be run
     /// (the Lisp half's queue, void before it is installed).
     pub(crate) fn after_changes_pending(&mut self) -> Faulty<bool> {
         let slot = self.known_slot(Known::RomacsCombinedChanges);

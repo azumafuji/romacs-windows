@@ -19,7 +19,7 @@ fn database_names_answer_the_gnu_rgb_txt_values() {
     }
 }
 
-/// XParseColor and the W32 map both match names case-insensitively
+/// `XParseColor` and the W32 map both match names case-insensitively
 /// (`lstrcmpi`, `src/w32fns.c:867`).
 #[test]
 fn database_names_match_case_insensitively() {

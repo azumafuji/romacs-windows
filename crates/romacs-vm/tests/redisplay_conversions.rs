@@ -1,7 +1,7 @@
 //! A redisplay converts a window's text from its buffer once: point
 //! visibility, the scroll it chooses and the publication read the same
-//! converted rows (`window-texts' and `window-text-bytes' in
-//! `romacs--display-stats'). The window streams lines in above point, as
+//! converted rows (`window-texts` and `window-text-bytes` in
+//! `romacs--display-stats`). The window streams lines in above point, as
 //! an agent chat does, plain and with hidden delimiters, over the layout
 //! that paints.
 use std::{cell::RefCell, rc::Rc};
@@ -81,7 +81,7 @@ impl Session {
 }
 
 /// A buffer of 300 lines and a composer line, point at its end and the
-/// window showing it, each line's `**' delimiters hidden when HIDDEN.
+/// window showing it, each line's `**` delimiters hidden when HIDDEN.
 fn chat(s: &mut Session, hidden: bool) {
     s.eval(r#"(progn (switch-to-buffer (get-buffer-create "chat")) (setq-local scroll-conservatively 101)
                 (dotimes (i 300) (insert (format "line %03d with some **bold** words of a reply to read\n" i)))
@@ -135,7 +135,7 @@ fn a_band_running_lisp_converts_the_window_again() {
 }
 
 /// What the rows a redisplay reuses publish is what converting the window
-/// afresh publishes (`romacs-display-check' builds both and counts any
+/// afresh publishes (`romacs-display-check` builds both and counts any
 /// difference).
 #[test]
 fn reused_rows_publish_what_a_fresh_conversion_does() {
@@ -176,7 +176,7 @@ fn a_redisplay_after_early_edits_copies_no_whole_text() {
 }
 
 /// Rows are kept for one redisplay: what conversion reads that no key
-/// holds (here `ctl-arrow') shows at the next one, which scrolls and so
+/// holds (here `ctl-arrow`) shows at the next one, which scrolls and so
 /// asks for rows the last converted.
 #[test]
 fn a_scroll_after_a_display_variable_changes_shows_the_change() {
@@ -255,7 +255,7 @@ fn fontification_changing_a_display_table_in_place_shows_in_its_redisplay() {
     assert_eq!(s.count("check-mismatches"), 0, "{:?}", s.vm.take_display_diagnostics());
 }
 
-/// `glyphless-char-display' changed in place, as the display table is.
+/// `glyphless-char-display` changed in place, as the display table is.
 #[test]
 fn a_scroll_after_glyphless_display_changes_in_place_shows_the_change() {
     let mut s = session();
@@ -347,7 +347,7 @@ fn line_motion_over_hidden_text_converts_nothing() {
 }
 
 /// Where the window's elements show point is where a fresh conversion shows
-/// it, hidden text and all (`romacs-display-check' builds both).
+/// it, hidden text and all (`romacs-display-check` builds both).
 #[test]
 fn a_reused_window_shows_point_where_a_conversion_does() {
     for make in [read_chat as fn(&mut Session), folded] {
@@ -365,7 +365,7 @@ fn a_reused_window_shows_point_where_a_conversion_does() {
 }
 
 /// Runs STEPS after MAKE and SETTINGS in two sessions, one of which lays
-/// its window out in full each time (`force-window-update'): both show the
+/// its window out in full each time (`force-window-update`): both show the
 /// same at every step. Returns the steps the other reused the window at.
 fn twins(name: &str, make: fn(&mut Session), settings: &str, steps: &[String]) -> usize {
     let (mut reuses, mut full) = (session(), session());
@@ -771,8 +771,8 @@ fn an_image_whose_file_appears_is_shown_where_the_window_is_reused() {
 }
 
 /// One image descriptor shown in a buffer and in its indirect clone, as EWW's
-/// `C-x 4 c' shows an animated GIF: image.el changes its `:index' in place and
-/// forces only the buffer it animates (`image-show-frame'). Both frames are
+/// `C-x 4 c` shows an animated GIF: image.el changes its `:index` in place and
+/// forces only the buffer it animates (`image-show-frame`). Both frames are
 /// cached and of one size, so only the frame's id tells them apart.
 #[test]
 fn an_animated_image_in_a_second_view_shows_its_frame() {
@@ -852,8 +852,8 @@ fn a_display_spec_changed_in_place_shows_where_the_window_is_reused() {
 }
 
 /// A face list changed in place, as Gnus's summary highlighting does with
-/// `setcdr', and `buffer-invisibility-spec' changed in place, as
-/// `remove-from-invisibility-spec' deletes from it: nothing in the key moves.
+/// `setcdr`, and `buffer-invisibility-spec` changed in place, as
+/// `remove-from-invisibility-spec` deletes from it: nothing in the key moves.
 #[test]
 fn a_face_list_or_invisibility_spec_changed_in_place_shows_where_the_window_is_reused() {
     compare_tricky_changes(&[
@@ -862,7 +862,7 @@ fn a_face_list_or_invisibility_spec_changed_in_place_shows_where_the_window_is_r
     ]);
 }
 
-/// A variable a `:width' names is read by no key: its window is converted
+/// A variable a `:width` names is read by no key: its window is converted
 /// each time.
 #[test]
 fn a_spec_s_variable_shows_with_point_still() {

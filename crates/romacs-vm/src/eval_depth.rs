@@ -35,8 +35,8 @@ pub(super) fn stack_pointer() -> usize {
     sp
 }
 
-/// The address below which fewer than NATIVE_STACK_HEADROOM bytes remain on
-/// the current stack segment; usize::MAX (refuse) when the bound is unknown.
+/// The address below which fewer than `NATIVE_STACK_HEADROOM` bytes remain on
+/// the current stack segment; `usize::MAX` (refuse) when the bound is unknown.
 /// Valid for the segment it is computed on: each engine computes its own.
 pub(super) fn native_stack_floor() -> usize {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -65,7 +65,7 @@ impl Vm {
         let buffer = self.buffer_cell().object_index_if()?;
         Some(crate::variable_runtime::LocalEntry { buffer, at: self.local_at(buffer, symbol)?.ok()? })
     }
-    /// `max-lisp-eval-depth' as evaluation reads it: the current buffer's
+    /// `max-lisp-eval-depth` as evaluation reads it: the current buffer's
     /// binding (its local one, else the C storage).
     pub(super) fn eval_limit(&mut self) -> i64 {
         match self.eval_limit_local() {

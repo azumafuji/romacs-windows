@@ -159,8 +159,8 @@ impl Vm {
         let Object::Obarray(table) = self.object_if(table)? else { return None };
         if table.initial { self.initial_lookup(bytes, multibyte) } else { table.lookup(bytes, chars) }
     }
-    /// `intern' and `intern-soft''s common case, NAME a string looked up in
-    /// the initial obarray (OBARRAY nil while `obarray' holds it, or that
+    /// `intern` and `intern-soft`'s common case, NAME a string looked up in
+    /// the initial obarray (OBARRAY nil while `obarray` holds it, or that
     /// obarray itself): Some of what the obarray holds by NAME, with no
     /// resolve, fault or text. None sends any other case the general way.
     #[inline]
@@ -183,7 +183,7 @@ impl Vm {
     fn initial_lookup(&self, bytes: &[u8], multibyte: bool) -> Option<Value> {
         if multibyte { self.initial_key_lookup(bytes) } else { self.initial_unibyte_lookup(bytes) }
     }
-    /// `initial_lookup' of a unibyte name: its key once its bytes are scanned.
+    /// `initial_lookup` of a unibyte name: its key once its bytes are scanned.
     fn initial_unibyte_lookup(&self, bytes: &[u8]) -> Option<Value> {
         self.initial_key_lookup(&crate::names::key_of(bytes, false))
     }
@@ -208,7 +208,7 @@ impl Vm {
             _ => if let Some(slot) = symbol.index_if(7).and_then(|n| n.checked_sub(1)) { self.slots.set_name(slot, name) },
         }
     }
-    /// The name SYMBOL was made with, or `keep_symbol_name' kept.
+    /// The name SYMBOL was made with, or `keep_symbol_name` kept.
     pub(super) fn kept_symbol_name(&self, symbol: Value) -> Option<Value> {
         match symbol {
             Value::NIL => Some(self.slots.constant_names[0]).filter(|&name| name != Value::UNBOUND),
@@ -216,12 +216,12 @@ impl Vm {
             _ => self.slots.name(symbol.index_if(7)?.checked_sub(1)?),
         }
     }
-    /// Whether SLOT's symbol is in no obarray of its own (SYMBOL_INTERNED_P
+    /// Whether SLOT's symbol is in no obarray of its own (`SYMBOL_INTERNED_P`
     /// with the initial obarray asked apart).
     pub(crate) fn in_no_obarray(&self, slot: usize) -> bool {
         self.slots.get(slot).is_none_or(|s| s.home != Home::Custom)
     }
-    /// A fresh symbol in no obarray (GNU Fmake_symbol), named NAME, TEXT
+    /// A fresh symbol in no obarray (GNU `Fmake_symbol`), named NAME, TEXT
     /// its key: reclaimed, with its name, once nothing reaches it.
     pub(crate) fn uninterned_named(&mut self, text: String, name: Value) -> Value {
         self.new_own_symbol(text, name, Home::Uninterned)

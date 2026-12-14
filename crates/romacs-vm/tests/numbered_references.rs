@@ -1,5 +1,5 @@
-//! lread.c `#N=' and `#N#': a label stands for its object while that object
-//! is read, so the object may contain itself; and `quote' returns such an
+//! lread.c `#N=` and `#N#`: a label stands for its object while that object
+//! is read, so the object may contain itself; and `quote` returns such an
 //! object as it was read.
 use romacs_vm::Vm;
 

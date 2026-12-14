@@ -7,7 +7,7 @@ use std::sync::Arc;
 use romacs_layout_input::{CursorKind, Decor, Face, Line};
 
 /// Terminal defaults follow the editor theme: the default colours and the
-/// sixteen base colours (`ansi-color-*' faces) a session has not set itself;
+/// sixteen base colours (`ansi-color-*` faces) a session has not set itself;
 /// a colour the session set, and the 256-colour cube and greys, stay literal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, romacs_snapshot::Snapshot)]
 pub enum TerminalColor {

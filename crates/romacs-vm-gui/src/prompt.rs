@@ -1,5 +1,5 @@
 //! The GUI's keyboard for prompts read in the middle of a command
-//! (romacs_vm::HostInput): GNU keyboard.c `read_char' redisplays, then
+//! (`romacs_vm::HostInput`): GNU keyboard.c `read_char` redisplays, then
 //! waits. The evaluator thread already owns the VM and the input channel, so
 //! the wait is a plain blocking receive on that channel; the redisplay uses
 //! the same layout engine and presentation sequence as the outer loop.
@@ -7,7 +7,7 @@
 //! Shared state is per evaluator thread (Rc/RefCell). Its queue is the outer
 //! loop's only one, so keys typed ahead of a prompt reach it in order, and a
 //! key any read took from the channel (an `input-pending-p` in a redisplay,
-//! the look a collection takes) stays queued for the loop. A RefCell borrow
+//! the look a collection takes) stays queued for the loop. A `RefCell` borrow
 //! held across a dispatch would panic the moment a prompt waits: a re-entry
 //! is loud, never silent.
 use romacs_display_runtime::paint_host::PaintSender;
@@ -53,7 +53,7 @@ pub struct Shared {
     /// animations: an unchanged redisplay answers these again
     /// (`Shared::unchanged`), and pointer input is routed over the frame.
     pub painted: Option<Painted>,
-    /// A server session's window (`romacs--native-window'), None in a
+    /// A server session's window (`romacs--native-window`), None in a
     /// session that is its window.
     pub server: Option<ServerWindow>,
     /// The window was shown or hidden since the loop last looked: what it
@@ -337,7 +337,7 @@ fn next_event(shared: &std::cell::RefCell<Shared>, input: &crossbeam_channel::Re
 enum Next { Closed, Event(InputEvent), Wait }
 
 /// Closing is sticky: once the frame is gone every later read answers Closed
-/// at once (Lisp may catch the first `quit' and prompt again; that prompt must
+/// at once (Lisp may catch the first `quit` and prompt again; that prompt must
 /// not wait on a channel no window feeds any more).
 fn next_queued(shared: &mut Shared) -> Next {
     if shared.closed {

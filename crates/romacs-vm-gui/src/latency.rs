@@ -61,7 +61,7 @@ impl Trace {
     }
 
     /// The loop submitted PRESENTATION, as PAINT timed it, its snapshot taken
-    /// from SNAPSHOT_START for SNAPSHOT_NS.
+    /// from `SNAPSHOT_START` for `SNAPSHOT_NS`.
     pub fn submitted(&mut self, presentation: u64, paint: Paint, snapshot_start: Instant, snapshot_ns: u128) {
         keep(&mut self.paints, (presentation, paint, snapshot_start, snapshot_ns));
     }
@@ -137,9 +137,9 @@ fn merge(record: &mut Value, fields: Value) {
     if let (Value::Object(record), Value::Object(fields)) = (record, fields) { record.extend(fields); }
 }
 
-/// AT on CLOCK_MONOTONIC, in nanoseconds: the clock a process outside the
+/// AT on `CLOCK_MONOTONIC`, in nanoseconds: the clock a process outside the
 /// editor stamps with, so a key's ingress can be matched with, say, its
-/// byte's arrival at a terminal's pty (`key-ingress' records).
+/// byte's arrival at a terminal's pty (`key-ingress` records).
 pub fn monotonic_ns(at: Instant) -> u128 {
     let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     (now.tv_sec as u128 * 1_000_000_000 + now.tv_nsec as u128).saturating_sub(at.elapsed().as_nanos())

@@ -1,4 +1,4 @@
-//! fns.c Flocale_info over crate::locale_info.
+//! fns.c `Flocale_info` over `crate::locale_info`.
 use super::*;
 use crate::locale_info::{query, Info, Item};
 

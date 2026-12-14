@@ -10,7 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// Runtime workspace root: nextest's NEXTEST_WORKSPACE_ROOT when present,
+/// Runtime workspace root: nextest's `NEXTEST_WORKSPACE_ROOT` when present,
 /// the compile-time constant otherwise (see romacs-infra).
 pub fn workspace_root() -> PathBuf {
     std::env::var_os("NEXTEST_WORKSPACE_ROOT")
@@ -74,12 +74,12 @@ fixtures! {
     /// The bitmap-only color SFNT, for exact platform selection retaining
     /// Swash's scalable color-bitmap replay path.
     noto_color_emoji_2_051 => "noto-color-emoji-2.051.ttf";
-    /// The COLRv1 build of Noto Color Emoji. Its emoji are COLR version 1
+    /// The `COLRv1` build of Noto Color Emoji. Its emoji are COLR version 1
     /// paint graphs over empty `glyf` outlines, so it draws nothing unless
     /// the rasterizer traverses `BaseGlyphList`, and the monochrome-outline
     /// fallback has nothing to show.
     noto_color_emoji_colrv1 => "noto-color-emoji-colrv1.ttf";
-    /// Nabla, a variable COLRv1 display face (axes `EDPT` and `EHLT`): its
+    /// Nabla, a variable `COLRv1` display face (axes `EDPT` and `EHLT`): its
     /// paint graph follows the resolved instance, and it carries an `SVG `
     /// table too.
     nabla_color_colrv1 => "nabla.ttf";
@@ -90,7 +90,7 @@ fixtures! {
     /// face that also carries the Nerd Font icons.
     jetbrains_mono_nerd_font_regular_3_4_0 => "JetBrainsMonoNerdFont-Regular-v3.4.0.ttf";
     /// Variable `Noto Sans Mono` (`wdth`/`wght` axes) with fvar named
-    /// instances from Thin 100 to Black 900, including SemiBold 600.
+    /// instances from Thin 100 to Black 900, including `SemiBold` 600.
     noto_sans_mono_variable => "NotoSansMono-wdth-wght.ttf";
     /// The reported dual-width fixed-pitch font from issue #516, v3.1.0.
     plemol_jp_console_nf_regular => "PlemolJPConsoleNF-Regular-v3.1.0.ttf";
@@ -167,8 +167,8 @@ pub fn bundled_iosevka() -> [PathBuf; 4] {
 }
 
 /// A Fontconfig configuration under ROOT whose only font directories are
-/// FONT_DIRS (none: only the fonts a test registers), with its cache under
-/// ROOT too; its path, for FONTCONFIG_FILE, so no host font takes part.
+/// `FONT_DIRS` (none: only the fonts a test registers), with its cache under
+/// ROOT too; its path, for `FONTCONFIG_FILE`, so no host font takes part.
 pub fn isolated_fontconfig(root: &Path, font_dirs: &[&Path]) -> io::Result<PathBuf> {
     fs::create_dir_all(root)?;
     let dirs: String = font_dirs.iter().map(|dir| format!("<dir>{}</dir>", dir.display())).collect();

@@ -1,6 +1,6 @@
 //! Message toasts (lisp/ui/romacs-layer.el) across commands on the real
 //! --loadup chain with a window system, keys read by the Lisp command loop
-//! as the GUI reads them (`Presentation::host_command'): a command that
+//! as the GUI reads them (`Presentation::host_command`): a command that
 //! leaves the shown message again (eldoc's pre-command refresh) keeps its
 //! toast, neither hidden nor rebuilt, and up longer; other faces or text
 //! replace it; no message, C-g and a minibuffer hide it; the same text of
@@ -47,7 +47,7 @@ impl Session {
     }
 
     /// The frame laid out and accepted, as the GUI publishes it: the frame
-    /// on screen and what it stood for (`Vm::display_acceptance').
+    /// on screen and what it stood for (`Vm::display_acceptance`).
     fn publish(&mut self) -> (romacs_layout_input::FrameSnapshot, romacs_vm::DisplayAcceptance) {
         self.paint();
         let shown = self.vm.frame_snapshot(1280, 800).unwrap();

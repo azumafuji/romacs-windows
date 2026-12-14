@@ -1,6 +1,6 @@
 //! The *Romacs* landing as a scene: the mark as a lit, turning object (a
-//! `shader` node, landing_mark.wgsl, reading the mark's distance field from
-//! landing_field.wgsl) and the wordmark as six vector paths under it, over
+//! `shader` node, `landing_mark.wgsl`, reading the mark's distance field from
+//! `landing_field.wgsl`) and the wordmark as six vector paths under it, over
 //! nothing: the placement is transparent where neither draws, so the page's
 //! own background shows through at the frame's opacity.  Every motion is a property motion the host
 //! samples: the mark's assembly, its turn and its light cycle are uniforms
@@ -177,7 +177,7 @@ pub(crate) fn scene(g: &Geometry, colours: LogoColours, policy: Policy) -> Diff 
     Diff { base: Rev(0), ops }
 }
 
-/// The diff that moves the scene SCENE_REV built for other geometry onto
+/// The diff that moves the scene `SCENE_REV` built for other geometry onto
 /// GEOMETRY, motions running on; a running rise of the wordmark ends where
 /// it is.
 pub(crate) fn refit(g: &Geometry, colours: LogoColours, scene_rev: Rev) -> Diff {
@@ -246,7 +246,7 @@ pub(crate) fn key_light(mark: [u8; 3]) -> [f32; 3] {
 const KEY_TINT: f32 = 0.43;
 
 /// RGB, each from 0 to 1, as one uniform: 8 bits a channel, 0xRRGGBB, which
-/// an f32 holds exactly (landing_mark.wgsl key_light unpacks it).
+/// an f32 holds exactly (`landing_mark.wgsl` `key_light` unpacks it).
 pub(crate) fn packed(rgb: [f32; 3]) -> f32 {
     rgb.iter().fold(0u32, |n, c| (n << 8) | (c.clamp(0.0, 1.0) * 255.0).round() as u32) as f32
 }
@@ -317,7 +317,7 @@ fn vec2(name: &str, (x, y): (f64, f64)) -> String {
     format!("const {name}: vec2<f32> = vec2<f32>({x:.5}, {y:.5});\n")
 }
 
-/// The distance field's WGSL: landing_field.wgsl after the mark's segments.
+/// The distance field's WGSL: `landing_field.wgsl` after the mark's segments.
 pub(crate) fn field_wgsl() -> &'static str {
     static SOURCE: OnceLock<String> = OnceLock::new();
     SOURCE.get_or_init(|| {
@@ -339,7 +339,7 @@ pub(crate) fn field_wgsl() -> &'static str {
     })
 }
 
-/// The lit mark's WGSL: landing_mark.wgsl after the extents it shares with
+/// The lit mark's WGSL: `landing_mark.wgsl` after the extents it shares with
 /// the field.
 pub(crate) fn mark_wgsl() -> &'static str {
     static SOURCE: OnceLock<String> = OnceLock::new();

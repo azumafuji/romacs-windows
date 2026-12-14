@@ -199,7 +199,7 @@ impl StorePool {
     }
 
     /// Count handles owned by RUNS's property sets (each distinct `PropSet` `Arc`
-    /// counted once via SEEN_SETS) into VM_OWNED.
+    /// counted once via `SEEN_SETS`) into `VM_OWNED`.
     pub(crate) fn count_runs_handles(
         &self,
         runs: &Runs<PropSet<StoreVal>>,
@@ -411,7 +411,7 @@ impl<'a> StoreKeyReader<'a> {
     }
 }
 
-/// Merge PAIRS under own properties on RANGE in STORE; with OWN_WINS own keys
+/// Merge PAIRS under own properties on RANGE in STORE; with `OWN_WINS` own keys
 /// take precedence (category defaults), else PAIRS wins on collisions (sticky inherit).
 pub(crate) fn merge_sticky_props(
     store: &mut romacs_store::Buffer<StoreVal>,

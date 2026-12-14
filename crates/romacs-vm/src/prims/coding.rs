@@ -1,5 +1,5 @@
 //! Registry calls that may realize coding-system-define-form are T2 calls.
-//! The evaluator only runs at Step::Call, never inside a Leaf.
+//! The evaluator only runs at `Step::Call`, never inside a Leaf.
 use super::*;
 
 pub(super) fn realize(cx: &mut Leaf<'_>, name: Value, saved: Vec<Value>, then: crate::prim::Then) -> Next {

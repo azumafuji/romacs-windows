@@ -1,12 +1,12 @@
 //! transpose-regions (editfns.c) against pinned GNU in batch: the text,
-//! point, markers (transpose_markers, or kept with LEAVE-MARKERS), text
+//! point, markers (`transpose_markers`, or kept with LEAVE-MARKERS), text
 //! properties, overlays, undo, change hooks and its errors.
 use romacs_vm::Vm;
 
 /// One expression per line.  The multibyte cases compare characters only:
 /// after a transposition with LEAVE-MARKERS pinned GNU leaves point's
-/// PT_BYTE stale, and buf_charpos_to_bytepos consults it (position-bytes
-/// of character 2 in "xyzw-αβ" reads 3); `multibyte_positions_stay_coherent'
+/// `PT_BYTE` stale, and `buf_charpos_to_bytepos` consults it (position-bytes
+/// of character 2 in "xyzw-αβ" reads 3); `multibyte_positions_stay_coherent`
 /// checks Romacs's bytes itself.
 const CASES: &str = r###"
 (with-temp-buffer (insert "abcXYZdefg") (goto-char 2) (list (transpose-regions 1 3 7 11) (buffer-string) (point)))

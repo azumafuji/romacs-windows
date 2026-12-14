@@ -153,7 +153,7 @@ fn re_match_candidate(
 
 /// One match attempt on a caller-held scratch: the search loop borrows the
 /// per-thread scratch ONCE and tries every candidate on it (17.6K attempts
-/// per org font-lock op paid a thread-local RefCell borrow each).
+/// per org font-lock op paid a thread-local `RefCell` borrow each).
 /// A match fills REGS (GNU's caller-owned `struct re_registers`) and returns
 /// its end; a failed attempt writes nothing. Returning the registers by value
 /// instead -- a 176-byte `Option<(usize, MatchRegisters)>` -- cost a `memcpy`

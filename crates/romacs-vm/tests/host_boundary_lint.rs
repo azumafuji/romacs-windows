@@ -90,7 +90,7 @@ macro_rules! api {
     ($name:literal, $($needle:literal),+) => { apis($name, &[$($needle),+]) };
 }
 /// A Path method: called on a value, or named through `Path`/`PathBuf`.
-/// Metadata and FileType answer `is_file`/`is_dir`/`is_symlink` from data
+/// Metadata and `FileType` answer `is_file`/`is_dir`/`is_symlink` from data
 /// already read; spelled through `file_type()`, they are not a path probe.
 macro_rules! path_method {
     ($name:literal, $method:literal) => {
@@ -811,7 +811,7 @@ fn type_aliases(code: &[u8], toks: &[(usize, Tok)]) -> Vec<usize> {
         .map(|i| toks[i].0).collect()
 }
 
-/// Whether PATH is one of HOST_PATHS, under one, or a module above one. A
+/// Whether PATH is one of `HOST_PATHS`, under one, or a module above one. A
 /// pure fs item or extension trait under one names no host API; renaming
 /// one of them that is in TYPES (`File`) is a `use-alias`.
 fn host_import(path: &[String]) -> bool {

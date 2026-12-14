@@ -1,5 +1,5 @@
-//! Only an interned keyword is constant (GNU lread.c intern_sym marks it
-//! SYMBOL_NOWRITE): an uninterned symbol named `:x' is an ordinary
+//! Only an interned keyword is constant (GNU lread.c `intern_sym` marks it
+//! `SYMBOL_NOWRITE`): an uninterned symbol named `:x` is an ordinary
 //! variable to set, bind, localize, alias and watch, against pinned GNU.
 use romacs_vm::Vm;
 

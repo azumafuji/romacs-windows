@@ -1,9 +1,9 @@
-//! editfns.c fields against pinned GNU: find_field's stickiness through
-//! get-pos-property, `boundary' fields, constrain-to-field's ESCAPE-FROM-EDGE,
+//! editfns.c fields against pinned GNU: `find_field`'s stickiness through
+//! get-pos-property, `boundary` fields, constrain-to-field's ESCAPE-FROM-EDGE,
 //! ONLY-IN-LINE and INHIBIT-CAPTURE-PROPERTY, inhibit-field-text-motion, and
 //! the motion that respects fields (line-beginning-position,
 //! line-end-position, beginning-of-line, end-of-line, forward-word), with
-//! textprop.c previous-single-char-property-change, find_field's scan.
+//! textprop.c previous-single-char-property-change, `find_field`'s scan.
 use romacs_vm::Vm;
 
 /// One expression per line.

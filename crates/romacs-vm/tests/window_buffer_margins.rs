@@ -1,4 +1,4 @@
-//! `set-window-buffer' gives the window its buffer's margin widths unless
+//! `set-window-buffer` gives the window its buffer's margin widths unless
 //! KEEP-MARGINS (window.c:4397), as keymap-popup's buffers rely on.
 use romacs_vm::Vm;
 

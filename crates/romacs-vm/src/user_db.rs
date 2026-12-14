@@ -3,7 +3,7 @@
 pub(crate) struct Account {
     pub name: String,
     pub gecos: String,
-    /// pw_dir, absent when the entry has none.
+    /// `pw_dir`, absent when the entry has none.
     pub home: Option<String>,
 }
 

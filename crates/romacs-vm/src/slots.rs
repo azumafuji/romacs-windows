@@ -166,7 +166,7 @@ pub(crate) struct Slots {
     list: Vec<Slot>,
     /// Slots reserved for reuse by a custom obarray or `make-symbol`.
     free: Vec<usize>,
-    /// Rust's built-in names, resolved on first use (usize::MAX until then).
+    /// Rust's built-in names, resolved on first use (`usize::MAX` until then).
     pub(crate) known: [usize; known::KNOWN_COUNT],
     /// `nil` and `t` have no slot. Their names are unconditional roots.
     pub(crate) constant_names: [Value; 2],

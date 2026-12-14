@@ -195,7 +195,7 @@ impl<'a> Encoder<'a> {
     }
     /// A closure's mutable capture: shared by the unit's closures that hold
     /// it, as in the compile process. Not stored when Lisp holds its lexical
-    /// pair (`aref' slot 2): the unit would rebuild the two apart.
+    /// pair (`aref` slot 2): the unit would rebuild the two apart.
     fn cell(&mut self, v: Value, out: &mut Writer) -> Result<()> {
         if self.vm.cell_pairs.get(v.payload() as usize).is_some() {
             return Err(unserialisable("a capture whose lexical pair is shared"));
@@ -302,7 +302,7 @@ impl<'a> Encoder<'a> {
         Ok(out.bytes)
     }
     /// A constant of the function being encoded: an earlier constant of
-    /// that function `equal-including-properties' to V when there is one.
+    /// that function `equal-including-properties` to V when there is one.
     fn constant(&mut self, consts: &mut Vec<Value>, v: Value) -> Result<Ref> {
         // A char-table is mutable, and two equal ones stay two: by identity.
         if matches!(v.tag(), 0 | 3) && v != Value::NIL && !matches!(self.vm.object(v), Ok(Object::CharTable(_))) {
@@ -458,7 +458,7 @@ impl Install<'_> {
 }
 
 /// What starts the reason a unit refuses a constant it cannot keep: the
-/// walk then stores its file as source (`compile_walk'), a refusal by
+/// walk then stores its file as source (`compile_walk`), a refusal by
 /// design, not a failed compile.
 pub(super) const UNSERIALISABLE: &str = "a constant that cannot be serialised";
 

@@ -12,10 +12,10 @@ static TRACE_LATENCY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 static SCENE_DUMPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 fn tracing() -> bool { TRACE_LATENCY.load(std::sync::atomic::Ordering::Relaxed) }
 static DIAGNOSTICS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-/// Per-paint lines (`paint', `paint-submitted', `cursor-publication',
-/// `prompt-paint'), echo-area messages and the loadup tables on stderr:
+/// Per-paint lines (`paint`, `paint-submitted`, `cursor-publication`,
+/// `prompt-paint`), echo-area messages and the loadup tables on stderr:
 /// what harnesses read, never a daily session's log (a message or a prompt
-/// can hold what the user typed). On under ROMACS_DIAGNOSTICS=1, the trace
+/// can hold what the user typed). On under `ROMACS_DIAGNOSTICS=1`, the trace
 /// flags, and the --wayland oracle transport.
 fn diagnostics() -> bool { DIAGNOSTICS.load(std::sync::atomic::Ordering::Relaxed) }
 /// Write VALUE to stderr as one line, handed over as one complete buffer
@@ -541,7 +541,7 @@ mod frame_tests {
     }
 
     /// Selecting the buffer a window already shows resets its end, though its
-    /// frame stays equal; keeping the paint must keep `window-end' too.
+    /// frame stays equal; keeping the paint must keep `window-end` too.
     #[test]
     fn a_kept_paint_keeps_its_window_ends() {
         let mut vm = romacs_vm::Vm::new();
@@ -568,7 +568,7 @@ struct Frame {
     /// (`record_painted`).
     snapshot: std::rc::Rc<romacs_layout_input::FrameSnapshot>,
     selected: Option<u64>,
-    /// The text animations drawn over it (`Vm::text_animations').
+    /// The text animations drawn over it (`Vm::text_animations`).
     animations: Vec<(u64, romacs_display_protocol::text_animation::TextAnimation)>,
 }
 
@@ -620,7 +620,7 @@ struct Shown {
 /// middle of a command presents over that paint and advances PRESENTATION,
 /// so the frame after the prompt is painted even when nothing else changed.
 /// A kept paint's window ends are applied again: a command can drop them
-/// without changing the frame (`set-window-buffer' to the buffer shown), and
+/// without changing the frame (`set-window-buffer` to the buffer shown), and
 /// the same frame lays out to the same ends.
 fn changed_frame(vm: &mut Vm, shown: &Shown, next: Frame, presentation: u64, force: bool) -> Result<Option<Frame>, String> {
     if force || shown.presentation != presentation || shown.frame != next { return Ok(Some(next)); }
@@ -1450,7 +1450,7 @@ fn command_input(event: InputEvent, live: bool, painted: &romacs_layout_input::F
 }
 
 /// A mouse button event over the root frame's tab bar as the Lisp that
-/// runs its binding (`romacs--tab-bar-click'): the column of the painted
+/// runs its binding (`romacs--tab-bar-click`): the column of the painted
 /// character under the pointer, past the last one when none is.
 fn tab_bar_click(shown: &Shown, event: &InputEvent) -> Option<String> {
     let InputEvent::PositionedPointer(romacs_display_runtime::thread_comm::PositionedPointerInput {
@@ -2206,7 +2206,7 @@ fn evaluate(
 }
 
 /// Number the next presentation. The loop and every prompt read inside the
-/// Lisp it runs advance this one counter (prompt::Shared), so neither numbers
+/// Lisp it runs advance this one counter (`prompt::Shared`), so neither numbers
 /// or compares a paint from a stale copy.
 fn next_presentation(host: &std::rc::Rc<std::cell::RefCell<prompt::Shared>>) -> Result<u64, String> {
     let mut shared = host.borrow_mut();
@@ -2256,8 +2256,8 @@ fn close_window(vm: &mut Vm, host: &std::rc::Rc<std::cell::RefCell<prompt::Share
     lent.run(host, |live| live.window_close(vm)).0
 }
 
-/// emacs.c terminate_due_to_signal: a SIGTERM or SIGHUP the host noted runs
-/// `(kill-emacs SIGNAL)', whose hook and auto-save run before the session
+/// emacs.c `terminate_due_to_signal`: a SIGTERM or SIGHUP the host noted runs
+/// `(kill-emacs SIGNAL)`, whose hook and auto-save run before the session
 /// host exits with that status; a prompt it interrupted has unwound first.
 fn terminate(vm: &mut Vm, host: &std::rc::Rc<std::cell::RefCell<prompt::Shared>>, lent: Lent<'_>) -> Result<(), String> {
     let Some(signal) = romacs_vm::host::termination_signal(false) else { return Ok(()) };

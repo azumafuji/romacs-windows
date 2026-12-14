@@ -1,5 +1,5 @@
 //! Markers in unibyte buffers against pinned GNU in batch: GNU's markers
-//! live in every buffer (insdel.c adjust_markers_for_*), and url-http.el's
+//! live in every buffer (insdel.c `adjust_markers_for_*`), and url-http.el's
 //! connection buffers, which are unibyte, carry the process mark and its
 //! header markers.
 use romacs_vm::Vm;

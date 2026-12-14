@@ -7,16 +7,16 @@
 //!   the entry's depth is one too, so exact entries compose over both.
 //!
 //! Otherwise the scanner reads the leaf with its live count, floor and
-//! `last_good', and the loop consults the index again at the leaf's end.
+//! `last_good`, and the loop consults the index again at the leaf's end.
 //!
 //! A leaf's summaries are recorded by the scanner's own read of it, from
 //! its start to its end, whole (`record_leaf`): nothing is read to make a
 //! summary, and a leaf a scan ends in, or stops in, records nothing. An
 //! inner node's are composed only from what its children keep. Only text
 //! wholly before the accessible end and, where
-//! `syntax-table' properties are honoured, wholly below
-//! `syntax-propertize--done' folds: the scanner stops for
-//! `internal--syntax-propertize' where GNU's does, and after the call the
+//! `syntax-table` properties are honoured, wholly below
+//! `syntax-propertize--done` folds: the scanner stops for
+//! `internal--syntax-propertize` where GNU's does, and after the call the
 //! scan folds again up to the new frontier.
 //!
 //! The loop asks the quit probe on entry, after every fold, and at every

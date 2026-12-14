@@ -296,7 +296,7 @@ impl ResolvedFontIdentity {
         }
     }
 
-    /// Selector accepted by FreeType, including named-instance bits.
+    /// Selector accepted by `FreeType`, including named-instance bits.
     pub fn freetype_selector(&self) -> Option<u32> {
         Some(self.face_selector.raw())
     }
@@ -305,7 +305,7 @@ impl ResolvedFontIdentity {
     /// ttf-parser.
     ///
     /// Those parsers enumerate collection faces but do not enumerate
-    /// FreeType's named variable-font instances. Keeping this conversion at
+    /// `FreeType`'s named variable-font instances. Keeping this conversion at
     /// the identity boundary prevents layout and rendering from confusing a
     /// Fontconfig selector such as `0x0007_0000` with collection face 458752.
     pub fn file_face_index(&self) -> u32 {

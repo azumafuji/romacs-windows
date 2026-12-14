@@ -1,9 +1,9 @@
 //! The lines a face draws and the face a row paints past its text, as the
-//! display receives them: GNU's `:underline' (t, a colour, a plist of
-//! `:color' and `:style'), `:overline', `:strike-through' and
-//! `:inverse-video' realised per face (xfaces.c realize_gui_face); xdisp.c
-//! extend_face_to_end_of_line's end-of-line face (the merge of only the
-//! faces there whose `:extend' is non-nil, none for a newline in the
+//! display receives them: GNU's `:underline` (t, a colour, a plist of
+//! `:color` and `:style`), `:overline`, `:strike-through` and
+//! `:inverse-video` realised per face (xfaces.c `realize_gui_face`); xdisp.c
+//! `extend_face_to_end_of_line`'s end-of-line face (the merge of only the
+//! faces there whose `:extend` is non-nil, none for a newline in the
 //! default face or a row ending at point-max); the region merged over the
 //! text's own face, so what it leaves unspecified shows through.
 use romacs_layout_input::{Face, Line, WindowSnapshot};
@@ -167,7 +167,7 @@ fn an_overlay_of_higher_priority_outranks_the_region() {
     assert_eq!((face_at(&w, 5).foreground, face_at(&w, 5).background), ([0, 255, 0], [0x10, 0x20, 0x30]));
 }
 
-/// The region's background, as `rect_session' sets it.
+/// The region's background, as `rect_session` sets it.
 const REGION: [u8; 3] = [0x10, 0x20, 0x30];
 
 /// A session showing two lines, the mark at column 1 of the first and

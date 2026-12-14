@@ -119,7 +119,7 @@ pub(super) struct Activation {
     pub dynamic: usize,
 }
 /// A `save-excursion` in progress, for `backtrace-eval`'s unrewind (GNU
-/// SPECPDL_UNWIND_EXCURSION): its marker, the selected window when it
+/// `SPECPDL_UNWIND_EXCURSION`): its marker, the selected window when it
 /// showed the marker's buffer (else nil), and where it was made, as the
 /// activation count and the binding depth then. The pair orders it against
 /// both: one made in a caller just before a call is outside the callee's
@@ -312,7 +312,7 @@ impl Backtrace {
             self.exit_flags.split_off(&frame.token);
         }
     }
-    /// GNU set_backtrace_debug_on_exit for the activation TOKEN names. The
+    /// GNU `set_backtrace_debug_on_exit` for the activation TOKEN names. The
     /// tokens of activations that left stay until the set has doubled since
     /// they were last dropped, so a flag costs O(log n) amortized.
     pub fn set_debug_on_exit(&mut self, token: usize, on: bool) {
@@ -383,7 +383,7 @@ impl Vm {
     pub(super) fn backtrace_arguments(&self, entry: Entry) -> &[Value] {
         self.backtrace_arguments_if(entry).expect("an entry's arguments")
     }
-    /// `backtrace_arguments' for a reader that must not panic.
+    /// `backtrace_arguments` for a reader that must not panic.
     pub(super) fn backtrace_arguments_if(&self, entry: Entry) -> Option<&[Value]> {
         match entry {
             Entry::Native(k) => match &self.mutator.backtrace.frames.get(k)?.args {
@@ -422,7 +422,7 @@ impl Vm {
         }
         Err(prim::Fault::CyclicFunctionIndirection(original))
     }
-    /// GNU get_backtrace_starting_at: the point whose innermost entry is
+    /// GNU `get_backtrace_starting_at`: the point whose innermost entry is
     /// BASE's (the innermost when BASE is nil; with BASE (N . FUNCTION), N
     /// out from FUNCTION's), if there is one. A walk out from the top, as
     /// GNU's.
@@ -527,7 +527,7 @@ impl Vm {
     }
     /// ENTRY's own bindings, up to binding depth END, where the next entry
     /// in was called: live ones only, as (SYMBOL . VALUE) conses, oldest
-    /// first (GNU unrewind omits LET_LOCAL entries whose storage
+    /// first (GNU unrewind omits `LET_LOCAL` entries whose storage
     /// disappeared). SUCCESSORS, when given, are the sweep's.
     fn backtrace_frame_locals(&mut self, entry: Entry, end: usize, successors: Option<&[Option<usize>]>) -> Result<Vec<Value>> {
         let start = self.backtrace_dynamic(entry);
@@ -584,7 +584,7 @@ impl Vm {
         let values = self.backtrace_frame_locals(entry, end, None).map_err(prim::Fault::Error)?;
         Ok(self.list_value(&values))
     }
-    /// GNU get_backtrace_frame: the entry NFRAMES out from BASE's (the
+    /// GNU `get_backtrace_frame`: the entry NFRAMES out from BASE's (the
     /// innermost when BASE is nil), if there is one.
     pub(super) fn backtrace_frame_index(&self, nframes: Value, base: Value) -> std::result::Result<Option<Entry>, prim::Fault> {
         let count = nframes.integer_value().filter(|&n| n >= 0).ok_or_else(|| prim::Fault::Wrong("wholenump", nframes))?;
@@ -657,11 +657,11 @@ impl Vm {
         }
         self.debug_hooks_changed();
     }
-    /// GNU specpdl_unrewind from the top of the stack to ENTRY's call, for
+    /// GNU `specpdl_unrewind` from the top of the stack to ENTRY's call, for
     /// `backtrace-eval`: each binding made since then, and each excursion
     /// begun inside ENTRY or a newer one, swaps its saved
     /// state with the current one, newest first. Watchers are not told
-    /// (SET_INTERNAL_THREAD_SWITCH). What it swapped, for
+    /// (`SET_INTERNAL_THREAD_SWITCH`). What it swapped, for
     /// `backtrace_rewind`, which swaps it back in the other order.
     pub(super) fn backtrace_unrewind(&mut self, entry: Entry) -> Result<[usize; 4]> {
         if self.tracking.is_some() {
@@ -723,13 +723,13 @@ impl Vm {
         }
     }
     /// The selected window when it shows the current buffer, else nil (GNU
-    /// save_excursion_save).
+    /// `save_excursion_save`).
     pub(super) fn excursion_window(&mut self) -> Result<Value> {
         let window = self.selected_window_value()?;
         Ok(if self.window(window)?.buffer == self.buffer_cell() { window } else { Value::NIL })
     }
-    /// One excursion: GNU save_excursion_save of the current state into its
-    /// record, then save_excursion_restore of the state it held: the saved
+    /// One excursion: GNU `save_excursion_save` of the current state into its
+    /// record, then `save_excursion_restore` of the state it held: the saved
     /// buffer and point (none when that buffer was killed), and the saved
     /// window's point when another window is selected and it still shows
     /// that buffer.

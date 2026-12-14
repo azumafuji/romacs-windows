@@ -1,5 +1,5 @@
 //! GNU fileio.c save-side filesystem primitives. Native syscalls live behind
-//! Leaf; Lisp handlers return Step::Call so no evaluator runs inside a leaf.
+//! Leaf; Lisp handlers return `Step::Call` so no evaluator runs inside a leaf.
 use super::*;
 use super::copy_file::{already_exists, copy_staged, expand_target, may_replace};
 use super::file_error::errno;
@@ -12,9 +12,9 @@ fn as_file(cx: &mut Leaf<'_>, expanded: Value) -> std::result::Result<(std::path
     Ok((cx.file_name_path(expanded)?, expanded))
 }
 
-/// Fdirectory_file_name of EXPANDED for BODY whose own arguments are the
-/// first ARGS of SAVED: ALWAYS as in Fdelete_directory_internal, else only
-/// for a name ending in a slash as in fileio.c expand_and_dir_to_file. A
+/// `Fdirectory_file_name` of EXPANDED for BODY whose own arguments are the
+/// first ARGS of SAVED: ALWAYS as in `Fdelete_directory_internal`, else only
+/// for a name ending in a slash as in fileio.c `expand_and_dir_to_file`. A
 /// directory-file-name handler is called first; BODY then runs again on
 /// its value, which an extra entry in SAVED marks as final.
 fn dir_to_file(
@@ -48,7 +48,7 @@ fn dir_to_file(
 
 use super::fileio::{expanding, handler, metadata_missing};
 
-/// Fexpand_file_name (FILENAME, BVAR (current_buffer, directory)), as
+/// `Fexpand_file_name` (FILENAME, BVAR (`current_buffer`, directory)), as
 /// set-file-modes and set-file-times expand.
 fn expanding_in_buffer(cx: &mut Leaf<'_>, filename: Value, then: crate::prim::Then, saved: Vec<Value>) -> Next {
     let directory = cx.variable_or_nil("default-directory")?;
@@ -162,7 +162,7 @@ fn rename_file(cx, file: Value, newname: Value; optional overwrite: Value) -> St
     expanding(cx, file, rename_staged, vec![file, newname, overwrite])
 }}
 
-/// FILE expanded, then expand_cp_target (Fdirectory_file_name (FILE),
+/// FILE expanded, then `expand_cp_target` (`Fdirectory_file_name` (FILE),
 /// NEWNAME), then the rename.
 fn rename_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     let (source_value, target_value) = match expand_target(cx, value, saved, 3, true, rename_staged)? {
@@ -199,7 +199,7 @@ fn rename_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     }
 }
 
-/// fileio.c:2814-2847, Frename_file once the rename failed with EXDEV: FILE
+/// fileio.c:2814-2847, `Frename_file` once the rename failed with EXDEV: FILE
 /// is copied to NEWNAME as what it is (a directory with `copy-directory`, a
 /// regular file with `copy-file` keeping its times, owner and modes, a
 /// symbolic link as a new link to the same target), then deleted, never
@@ -280,7 +280,7 @@ fn make_temp_name(cx, prefix: Value) {
     Err(errno(cx, "Creating file name with prefix", &[prefix], &std::io::Error::from_raw_os_error(libc::EEXIST)))
 }}
 
-/// fileio.c check_file_access: expand, dispatch a handler, then faccessat.
+/// fileio.c `check_file_access`: expand, dispatch a handler, then faccessat.
 /// The access mode, saved as a fixnum, names the operation.
 fn check_file_access(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
     let mode = saved[0].integer_value().expect("access mode") as i32;
@@ -332,7 +332,7 @@ fn file_directory_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) 
     Ok(Step::Done(if host::probe(host::Probe::IsDir, &path) { Value::TRUE } else { Value::NIL }))
 }
 
-/// gnulib gen_tempname's six random filename characters, from the
+/// gnulib `gen_tempname`'s six random filename characters, from the
 /// kernel's entropy as gnulib draws them (getrandom), read through the host
 /// boundary.
 fn temp_name_letters() -> std::io::Result<String> {
@@ -415,7 +415,7 @@ fn delete_directory_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]
 }
 
 /// Create a name with CREATE; over an existing PATH, unlink it and try
-/// once more when OK allows (Fadd_name_to_file, Fmake_symbolic_link).
+/// once more when OK allows (`Fadd_name_to_file`, `Fmake_symbolic_link`).
 fn create_name(
     cx: &mut Leaf<'_>,
     create: impl Fn(&mut Leaf<'_>) -> std::io::Result<()>,
@@ -489,7 +489,7 @@ fn make_symbolic_link(cx, target: Value, linkname: Value; optional ok_if_already
     }
 }}
 
-/// TARGET as stored, then expand_cp_target (TARGET, LINKNAME).
+/// TARGET as stored, then `expand_cp_target` (TARGET, LINKNAME).
 fn link_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     let (target, linkname) = match expand_target(cx, value, saved, 3, false, link_staged)? {
         Ok(names) => names,
@@ -620,7 +620,7 @@ fn acl_entries(value: &[u8]) -> Option<Vec<AclEntry>> {
     Some(body.chunks(8).map(|e| (u16::from_le_bytes([e[0], e[1]]), u16::from_le_bytes([e[2], e[3]]), u32::from_le_bytes([e[4], e[5], e[6], e[7]]))).collect())
 }
 
-/// acl_from_mode: the ACL a file without an attribute has.
+/// `acl_from_mode`: the ACL a file without an attribute has.
 fn acl_from_mode(mode: u32) -> Vec<AclEntry> {
     let bits = |shift: u32| ((mode >> shift) & 7) as u16;
     vec![(ACL_USER_OBJ, bits(6), ACL_UNDEFINED_ID), (ACL_GROUP_OBJ, bits(3), ACL_UNDEFINED_ID), (ACL_OTHER, bits(0), ACL_UNDEFINED_ID)]
@@ -630,8 +630,8 @@ fn acl_perms(perm: u16) -> String {
     [(4, 'r'), (2, 'w'), (1, 'x')].iter().map(|&(bit, c)| if perm & bit != 0 { c } else { '-' }).collect()
 }
 
-/// acl_to_text: one line per entry, a named user or group by its name when
-/// it has one, and the rights a mask withholds noted as `#effective'.
+/// `acl_to_text`: one line per entry, a named user or group by its name when
+/// it has one, and the rights a mask withholds noted as `#effective`.
 /// NAMES gives a user's (`true`) or group's name by its id.
 fn acl_text(entries: &[AclEntry], names: impl Fn(bool, u32) -> Option<String>) -> String {
     let mask = entries.iter().find(|e| e.0 == ACL_MASK).map(|e| e.1);
@@ -655,7 +655,7 @@ fn acl_text(entries: &[AclEntry], names: impl Fn(bool, u32) -> Option<String>) -
     text
 }
 
-/// acl_from_text: entries separated by commas or newlines, `#' comments,
+/// `acl_from_text`: entries separated by commas or newlines, `#` comments,
 /// long or one-letter tags, a user or group by name or number. None is
 /// EINVAL. The entries come back in the order the kernel requires.
 /// IDS gives a user's (`true`) or group's id by its name.
@@ -718,7 +718,7 @@ fn acl_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
     Ok(Step::Done(cx.string(&text)))
 }
 
-/// An ACL call's error: nil when the file is missing or acl_errno_valid
+/// An ACL call's error: nil when the file is missing or `acl_errno_valid`
 /// rejects it (gnulib: EBUSY, EINVAL, ENOSYS, ENOTSUP), else signalled.
 fn acl_errno(cx: &mut Leaf<'_>, operation: &str, absname: Value, e: std::io::Error) -> Next {
     match e.raw_os_error() {

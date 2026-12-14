@@ -18,7 +18,7 @@ fn read_positioning_symbols(call; optional stream: Value) -> Reader {
 
 use crate::prim::{Leaf, ReadCall, land};
 
-/// `read-from-string': STRING's characters START to END read under the
+/// `read-from-string`: STRING's characters START to END read under the
 /// engine's permission, as (OBJECT . POSITION).
 fn from_string(call: ReadCall<'_, '_, '_, '_>) -> bool {
     let ReadCall { m, gc, start, argc, out, .. } = call;

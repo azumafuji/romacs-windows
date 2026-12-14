@@ -73,7 +73,7 @@ fn ldexp(cx, sgnfcand: Value, exponent: Value) {
     Ok(cx.float(ldexp_value(x, e)))
 }}
 
-/// bignum.c expt_integer: an integer power, overflow-error past
+/// bignum.c `expt_integer`: an integer power, overflow-error past
 /// integer-width bits (decided before computing, from a lower bound).
 fn expt_integer(cx: &mut Leaf<'_>, base: num_bigint::BigInt, exponent: num_bigint::BigInt) -> Out {
     use num_bigint::BigInt;

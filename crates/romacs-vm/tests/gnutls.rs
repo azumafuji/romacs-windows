@@ -5,8 +5,8 @@
 //! records read and written, a STARTTLS upgrade, a :nowait connection's
 //! :tls-parameters and the error predicates. GNU's answers are pinned in
 //! tests/fixtures/tls/gnu-answers.json with the build that gave them, so
-//! the gate never runs GNU; ROMACS_GNUTLS_LIVE=1 asks GNU live instead and
-//! ROMACS_GNUTLS_RECORD=1 rewrites the pins (tests/fixtures/tls/regenerate.sh),
+//! the gate never runs GNU; `ROMACS_GNUTLS_LIVE=1` asks GNU live instead and
+//! `ROMACS_GNUTLS_RECORD=1` rewrites the pins (tests/fixtures/tls/regenerate.sh),
 //! each GNU call bounded in time and retried a few times.
 use romacs_vm::Vm;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -107,7 +107,7 @@ const GNU_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 const GNU_ATTEMPTS: usize = 3;
 
 /// GNU's batch output for ARGS: bounded in time, stdin closed, a call that
-/// runs out of time killed and tried again; Err after GNU_ATTEMPTS.
+/// runs out of time killed and tried again; Err after `GNU_ATTEMPTS`.
 fn gnu(args: &[&str]) -> Result<String, String> {
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     for attempt in 1..=GNU_ATTEMPTS {
@@ -171,8 +171,8 @@ fn pins_path() -> PathBuf {
     fixture("gnu-answers.json")
 }
 
-/// The pins' answer under KEY, or GNU's live to ARGS under ROMACS_GNUTLS_LIVE
-/// or ROMACS_GNUTLS_RECORD (which stages it beside the pins, for
+/// The pins' answer under KEY, or GNU's live to ARGS under `ROMACS_GNUTLS_LIVE`
+/// or `ROMACS_GNUTLS_RECORD` (which stages it beside the pins, for
 /// regenerate.sh to merge).
 fn pinned_or_live(key: &str, args: &[&str]) -> String {
     let live = std::env::var_os("ROMACS_GNUTLS_LIVE").is_some();
@@ -189,7 +189,7 @@ fn pinned_or_live(key: &str, args: &[&str]) -> String {
 }
 
 /// GNU's answer to each case: the pins, or GNU itself under
-/// ROMACS_GNUTLS_LIVE or ROMACS_GNUTLS_RECORD (which also stages new pins).
+/// `ROMACS_GNUTLS_LIVE` or `ROMACS_GNUTLS_RECORD` (which also stages new pins).
 fn gnu_answers(cases: &[String], port: u16) -> Vec<String> {
     let live = std::env::var_os("ROMACS_GNUTLS_LIVE").is_some();
     let record = std::env::var_os("ROMACS_GNUTLS_RECORD").is_some();
@@ -243,7 +243,7 @@ fn tls_sessions_match_pinned_gnu() {
 
 /// A :nowait connection whose peer its :verify-error refuses fails, closed,
 /// its sentinel told why. GNU's wait ignores that verdict (process.c:5466
-/// discards gnutls_verify_boot's result) and opens the socket plain, with
+/// discards `gnutls_verify_boot`'s result) and opens the socket plain, with
 /// the session already freed; Romacs does not open it (VM2-TLS1).
 #[test]
 fn nowait_verification_refusal_fails_the_connection() {
@@ -254,7 +254,7 @@ fn nowait_verification_refusal_fails_the_connection() {
     assert!(vm.eval_source(&case).unwrap().is_t());
 }
 
-/// Romacs offers TLS but not GnuTLS's crypto primitives, so it claims only
+/// Romacs offers TLS but not `GnuTLS`'s crypto primitives, so it claims only
 /// the session capability, with GNU's shape for the queries (VM2-TLS1).
 #[test]
 fn tls_capability_claims_sessions_only() {
@@ -315,7 +315,7 @@ fn a_stalled_handshake_is_cut_off_by_the_bound() {
 
 /// A 200 KB line sent over TLS comes back whole, every time: twenty
 /// echoes, each bounded, so a stall reports how far the echo got instead
-/// of hanging the suite; the whole test is bounded too (`bounded').
+/// of hanging the suite; the whole test is bounded too (`bounded`).
 #[test]
 fn a_large_echo_completes_every_time() {
     bounded(std::time::Duration::from_secs(240), large_echoes);

@@ -13,8 +13,8 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// A VM on Romacs's loadup chain (tests/advised_commands.rs's), with the
-/// bundled grammars and a `user-emacs-directory' of its own.
+/// A VM on Romacs's loadup chain (`tests/advised_commands.rs`'s), with the
+/// bundled grammars and a `user-emacs-directory` of its own.
 fn bootstrapped(user: &Path) -> Vm {
     grammars::register();
     let root = root();
@@ -112,7 +112,7 @@ fn an_override_hides_the_bundled_grammar() {
 
 /// A library in the user's grammar directory is tried before the bundled
 /// grammar: here this process's own C library under json's name, which
-/// opens but has no `tree_sitter_json', so loading json reports GNU's
+/// opens but has no `tree_sitter_json`, so loading json reports GNU's
 /// symbol-error instead of finding the bundled json. In a batch session of
 /// the executable, whose grammar cache is its own.
 #[test]
@@ -132,7 +132,7 @@ fn a_library_in_the_users_grammar_directory_comes_first() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "(symbol-error t)");
 }
 
-/// Each bundled grammar matches its `treesit-language-source-alist' recipe.
+/// Each bundled grammar matches its `treesit-language-source-alist` recipe.
 /// Read the recipes from Lisp and evaluate them as the libraries would.
 #[test]
 fn bundled_grammars_match_the_install_recipes() {
@@ -168,7 +168,7 @@ fn bundled_grammars_match_the_install_recipes() {
     assert_eq!(report, "nil");
 }
 
-/// lisp/romacs-treesit.el around `after-find-file': a visit's parse reaches
+/// lisp/romacs-treesit.el around `after-find-file`: a visit's parse reaches
 /// the mode's parser; a visit that cannot use one (unibyte, NOMODES, a file
 /// whose local mode overrules the guess) neither fails nor leaves one behind.
 #[test]
@@ -206,7 +206,7 @@ fn typing_buffer(vm: &mut Vm, feature: &str, mode: &str, text: &str) {
     typing_buffer_after(vm, feature, mode, text, "retur");
 }
 
-/// `typing_buffer' with point after the first AFTER.
+/// `typing_buffer` with point after the first AFTER.
 fn typing_buffer_after(vm: &mut Vm, feature: &str, mode: &str, text: &str, after: &str) {
     let source = format!(
         "(progn (require 'treesit) (require '{feature}) (load \"romacs-treesit\") \
@@ -230,9 +230,9 @@ fn type_n(vm: &mut Vm) -> (String, bool) {
     (face, vm.deferred_parse_done())
 }
 
-/// A key whose reparse fits `romacs-treesit-parse-budget' is parsed before
-/// its frame, which shows the character with its final face: `retur' typed
-/// to `return' is a keyword in that frame, in C, Rust and Python alike.
+/// A key whose reparse fits `romacs-treesit-parse-budget` is parsed before
+/// its frame, which shows the character with its final face: `retur` typed
+/// to `return` is a keyword in that frame, in C, Rust and Python alike.
 #[test]
 fn a_key_within_the_parse_budget_shows_its_final_face() {
     let user = scratch("final-face");
@@ -319,12 +319,12 @@ fn typed_rounds(vm: &mut Vm, key: char, rounds: usize) -> Vec<(String, bool, Str
     }).collect()
 }
 
-/// A C buffer whose comment `/* ... *' runs over the lines after it, point
-/// after its last `*', the window showing it: a `/' closes it.
+/// A C buffer whose comment `/* ... *` runs over the lines after it, point
+/// after its last `*`, the window showing it: a `/` closes it.
 const OPEN_COMMENT: &str = "int a;\n/* start\nint b;\nint c; *\nint d;\n";
 
-/// The face of OPEN_COMMENT's `int b' once a `/' closed the comment, its
-/// frame built as `frame' builds it, then settled.
+/// The face of `OPEN_COMMENT`'s `int b` once a `/` closed the comment, its
+/// frame built as `frame` builds it, then settled.
 fn closed_comment_face(vm: &mut Vm, frame: impl FnOnce(&mut Vm)) -> String {
     vm.eval_source("(let ((last-command-event ?/)) (self-insert-command 1))").unwrap();
     frame(vm);
@@ -376,8 +376,8 @@ fn a_frame_without_pre_redisplay_loses_no_changed_ranges() {
     assert_eq!(faces, ("font-lock-comment-face".into(), "font-lock-comment-face".into()));
 }
 
-/// An embedded parser nothing asks once its text is out of view (JSDoc in
-/// `js-ts-mode'), and the parser of a killed indirect buffer, hold no key
+/// An embedded parser nothing asks once its text is out of view (`JSDoc` in
+/// `js-ts-mode`), and the parser of a killed indirect buffer, hold no key
 /// of the buffer back from its parse before its frame.
 #[test]
 fn parsers_nothing_asks_hold_no_key_back() {

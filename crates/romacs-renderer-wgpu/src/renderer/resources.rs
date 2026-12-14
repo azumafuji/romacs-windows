@@ -73,7 +73,7 @@ pub(crate) struct VertexArenas {
     pub(crate) glyph: FrameVertexArena<GlyphVertex>,
     pub(crate) coverage: FrameVertexArena<CoverageGlyphInstance>,
     /// Textured quads drawn through the image pipelines (inline/floating
-    /// images, videos, WebViews, blits, transition quads).
+    /// images, videos, `WebViews`, blits, transition quads).
     pub(crate) image: FrameVertexArena<GlyphVertex>,
     /// Solid-color vertex quads (overlays, rules, panes, effects).
     pub(crate) rect: FrameVertexArena<RectVertex>,

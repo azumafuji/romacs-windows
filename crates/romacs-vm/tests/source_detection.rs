@@ -1,6 +1,6 @@
 //! load-with-code-conversion for a source file without a coding cookie
 //! that is not UTF-8: the coding priority's detection decides, as for
-//! `insert-file-contents' (Latin-1, raw-text as for leim/quail/Punct.el,
+//! `insert-file-contents` (Latin-1, raw-text as for leim/quail/Punct.el,
 //! Shift-JIS), and strings read from it are what pinned GNU reads.
 use std::path::PathBuf;
 #[path = "support/gnu_ert_vm.rs"]

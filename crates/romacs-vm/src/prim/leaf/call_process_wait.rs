@@ -149,7 +149,7 @@ fn stop_after_quit(cx: &mut Leaf<'_>, pid: i32, pidfd: Option<&OwnedFd>, grace: 
 }
 
 /// The wait's look at its quit before it parks: a worker's interrupt or
-/// termination (one an `inhibit-quit' since unbound held, or one whose wake
+/// termination (one an `inhibit-quit` since unbound held, or one whose wake
 /// ended the last wait), then a C-g or the call's budget, EXPIRED saying it
 /// expired at an earlier look. Ok((whether the wait quits for a press, the
 /// budget's expiry)) to wait; or the quit taken, the call's outcome with the

@@ -5,9 +5,9 @@ use romacs_display_protocol::font::ResolvedGlyphId;
 /// One opened exact face at one pixel size: glyph lookup and advance from
 /// the same file face the metrics came from.
 pub(super) enum OpenedFace {
-    /// Scalable outlines: FreeType's hinted advance, as GNU's Cairo backend.
+    /// Scalable outlines: `FreeType`'s hinted advance, as GNU's Cairo backend.
     FreeType(freetype::Face),
-    /// Faces FreeType cannot size freely (colour bitmap strikes such as
+    /// Faces `FreeType` cannot size freely (colour bitmap strikes such as
     /// Noto Color Emoji's CBDT): design-unit advances scaled to the size.
     Sfnt {
         data: std::sync::Arc<Vec<u8>>,
@@ -94,7 +94,7 @@ fn sfnt_glyph(face: &ttf_parser::Face<'_>, ch: char, pixel_size: f32) -> Option<
 }
 
 /// Vertical metrics and space advance from the sfnt tables, for faces
-/// FreeType cannot size at an arbitrary pixel size.
+/// `FreeType` cannot size at an arbitrary pixel size.
 pub(super) fn sfnt_metrics(data: &[u8], index: u32, pixel_size: f32) -> Option<crate::probe::FontPxMetrics> {
     let face = ttf_parser::Face::parse(data, index).ok()?;
     let scale = pixel_size / f32::from(face.units_per_em());

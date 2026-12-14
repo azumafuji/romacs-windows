@@ -17,7 +17,7 @@ fn mismatches(setup: &str, expressions: &[&str]) -> Vec<String> {
 }
 
 /// As [`mismatches`], GNU's answers read with each (EXPRESSION, GNU TEXT,
-/// ROMACS FORM) of BUILT_INS: in that expression's answer, GNU's TEXT naming
+/// ROMACS FORM) of `BUILT_INS`: in that expression's answer, GNU's TEXT naming
 /// where C defines a built-in stands for what Romacs's FORM evaluates to,
 /// its Rust file (ledger/divergences VM2-HELP-SOURCE); an empty ROMACS FORM
 /// drops GNU-only text from documented divergences (VM2-NO-CUSTOMIZE,
@@ -86,7 +86,7 @@ fn posix_searches_take_the_longest_match() {
     ]);
 }
 
-/// `posix-string-match' matches remote-style names and local file visits stay intact.
+/// `posix-string-match` matches remote-style names and local file visits stay intact.
 #[test]
 fn a_file_visits_with_posix_string_match() {
     let file = std::env::temp_dir().join(format!("journey-primitives-{}.txt", std::process::id()));
@@ -110,7 +110,7 @@ fn ngettext_picks_the_singular_for_one() {
 }
 
 /// perform-replace's "Replaced N occurrence(s)" and occur's header count
-/// with `ngettext'.
+/// with `ngettext`.
 #[test]
 fn replace_and_occur_count_their_matches() {
     let messages = |body: &str| format!(
@@ -225,7 +225,7 @@ fn help_describes_a_function_a_variable_and_a_mode() {
 }
 
 /// loadup's Snarf-documentation gives the C variables their DOC
-/// docstrings: `documentation-property' reads them, help knows they are
+/// docstrings: `documentation-property` reads them, help knows they are
 /// C source's, and C-h v describes one as GNU does.
 #[test]
 fn c_variables_carry_their_doc_strings() {
@@ -249,8 +249,8 @@ fn c_variables_carry_their_doc_strings() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// icomplete's file-name completion of a `~USER' prefix lists
-/// `system-users', and a `~/' typed in the middle of a path loads neither
+/// icomplete's file-name completion of a `~USER` prefix lists
+/// `system-users`, and a `~/` typed in the middle of a path loads neither
 /// tramp nor ange-ftp, as in GNU.
 #[test]
 fn file_name_completion_reaches_system_users_and_loads_no_handler() {
@@ -318,7 +318,7 @@ fn eval_buffer_and_region_evaluate_as_gnu() {
 }
 
 /// Every command GNU defines in C, as Romacs defines it (in Rust or as a
-/// Lisp stand-in), with GNU's `interactive-form'; M-f through its binding.
+/// Lisp stand-in), with GNU's `interactive-form`; M-f through its binding.
 #[test]
 fn gnu_c_commands_have_gnu_interactive_forms() {
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");

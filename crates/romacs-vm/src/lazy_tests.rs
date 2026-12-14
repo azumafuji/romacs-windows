@@ -1,6 +1,6 @@
 //! R215 collector proof at the representation level: a lazily held body is a
 //! heap Value owned by its function, marked through it and forwarded by the
-//! compaction. Complements tests/lazy_bodies.rs, which measures live objects
+//! compaction. Complements `tests/lazy_bodies.rs`, which measures live objects
 //! and bytes through the public API.
 use super::*;
 

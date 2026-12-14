@@ -221,9 +221,9 @@ pub(crate) struct Frame {
     pub(super) entry_dynamic: u32,
     // Suspended caller's floor; the callee's floor is the shared stack length at entry.
     pub(super) controls_base: u32,
-    /// The activation's backtrace entry, or NO_MARK. A physical activation
+    /// The activation's backtrace entry, or `NO_MARK`. A physical activation
     /// can own several real calls (an apply chain); a continuation
-    /// activation (K_CODE) owns its primitive's.
+    /// activation (`K_CODE`) owns its primitive's.
     pub(super) mark: u32,
 }
 /// A frame's mark (`Frame::mark`): the index of the native activation its
@@ -267,7 +267,7 @@ impl Frame {
     pub(crate) fn call(&self) -> Option<(Value, &[Value])> {
         call_window::<false>(self.pc, self.regs)
     }
-    /// Whether the backtrace lists this derived frame: every call but an `eval' request's
+    /// Whether the backtrace lists this derived frame: every call but an `eval` request's
     /// (`call_window`), whose closure Lisp must not hold past its entry's release.
     #[inline]
     pub(crate) fn listed(&self) -> bool {
@@ -276,7 +276,7 @@ impl Frame {
 }
 /// The call made by the instruction before AFTER, read from REGS: function and
 /// arguments slice (for `&K_CODE[1]`, `K_F` and args after saved regs). None
-/// for non-calls and `eval' requests (`Frame::listed`). When `LISTED_ONLY`,
+/// for non-calls and `eval` requests (`Frame::listed`). When `LISTED_ONLY`,
 /// skips callee/slice loads. Safe only with addresses a live frame or site keeps.
 #[inline]
 pub(super) fn call_window<'a, const LISTED_ONLY: bool>(after: usize, regs: usize) -> Option<(Value, &'a [Value])> {

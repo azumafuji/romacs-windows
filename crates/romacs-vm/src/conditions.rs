@@ -291,7 +291,7 @@ impl Vm {
         }
     }
     /// Only a condition's own template is quote-substituted. Explicit
-    /// error and file-error messages stay literal. Like GNU's safe_call1,
+    /// error and file-error messages stay literal. Like GNU's `safe_call1`,
     /// keep the original template if substitution fails.
     fn condition_template(&mut self, condition: Value) -> Value {
         let template = self.condition_property(condition, Known::ErrorMessage);
@@ -304,7 +304,7 @@ impl Vm {
         self.allocate_object(data::Object::String(Box::new(data::LispString::new(&text))))
     }
 
-    /// GNU Ferror_message_string and print_error_message.
+    /// GNU `Ferror_message_string` and `print_error_message`.
     fn error_message(&mut self, error: Value) -> Checked<Value> {
         let listp = self.intern_symbol("listp");
         let (condition, data) = if error == Value::NIL { (Value::NIL, Value::NIL) }

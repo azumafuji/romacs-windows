@@ -521,7 +521,7 @@ const ROWS: &str = r#"(progn
           (mapcar (lambda (o) (list (overlay-start o) (overlay-end o))) over)
           (mapcar (lambda (e) (if (markerp (car-safe e)) (cons 'marker (cdr e)) e)) buffer-undo-list)))))"#;
 
-/// A press at any of `romacs-insert-rows' polls, one each 64 rows and one
+/// A press at any of `romacs-insert-rows` polls, one each 64 rows and one
 /// before the insertion, quits with the buffer as it was, and the same call
 /// then inserts its rows; a stop that is no press prints them again.
 #[test]

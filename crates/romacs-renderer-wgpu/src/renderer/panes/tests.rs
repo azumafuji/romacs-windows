@@ -9,7 +9,7 @@ const ACCENT: Color = Color { r: 0.8, g: 0.5, b: 0.1, a: 1.0 };
 const LINE: Color = Color { r: 0.3, g: 0.3, b: 0.3, a: 1.0 };
 
 /// A frame 1216 wide split right with dividers and border 6: boxes of
-/// 602 and 586 pixels (frame_chrome.gnu), a 6-pixel divider between.
+/// 602 and 586 pixels (`frame_chrome.gnu`), a 6-pixel divider between.
 fn split(radius: f32) -> [Pane; 2] {
     [Pane { bounds: Rect::new(6.0, 6.0, 596.0, 839.0), radius, edge: Some(ACCENT), dim: 0.0 },
      Pane { bounds: Rect::new(608.0, 6.0, 602.0, 839.0), radius, edge: Some(LINE), dim: 0.12 }]

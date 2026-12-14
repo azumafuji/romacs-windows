@@ -1,7 +1,7 @@
 //! GNU process.c num-processors, with gnulib nproc's queries.
 use super::*;
 
-/// gnulib parse_omp_threads: a decimal count, optionally surrounded by
+/// gnulib `parse_omp_threads`: a decimal count, optionally surrounded by
 /// whitespace and followed by a comma-separated rest; 0 or anything else is
 /// no count.
 fn omp_threads(name: &str) -> Option<u64> {

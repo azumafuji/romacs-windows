@@ -21,7 +21,7 @@ impl Leaf<'_> {
         };
         Value::integer(position as i64 + 1).map_err(Fault::Error)
     }
-    /// `line_boundary_position' as the byte offset of the current buffer's text.
+    /// `line_boundary_position` as the byte offset of the current buffer's text.
     pub(crate) fn line_boundary_byte(&mut self, count: Value, end: bool) -> std::result::Result<usize, Fault> {
         // CHECK_INTEGER: a bignum counts past either end of the buffer.
         let count = if count == Value::NIL { 1 } else if let Some(n) = count.integer_value() { n } else {
@@ -87,7 +87,7 @@ impl Leaf<'_> {
         Ok([text.pt().map_err(Fault::Error)?, begv, zv])
     }
 
-    /// Fbuffer_size of BUFFER, nil for the current one.
+    /// `Fbuffer_size` of BUFFER, nil for the current one.
     pub fn buffer_size_of(&mut self, buffer: Value) -> Out {
         let buffer = self.decode_buffer(buffer)?;
         let size = self
@@ -114,7 +114,7 @@ impl Leaf<'_> {
         at.integer_value().ok_or_else(|| Fault::Error("Marker does not point anywhere".into()))
     }
 
-    /// Fgoto_char: point to POSITION, within the accessible region.
+    /// `Fgoto_char`: point to POSITION, within the accessible region.
     pub fn goto_position(&mut self, position: Value) -> Out {
         let c = self.integer_or_marker(position)?.saturating_sub(1).max(0);
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
@@ -128,7 +128,7 @@ impl Leaf<'_> {
         Ok(position)
     }
 
-    /// Fchar_after of POSITION, nil for point: a marker's byte position,
+    /// `Fchar_after` of POSITION, nil for point: a marker's byte position,
     /// from the marker's own buffer, is read against this buffer's
     /// accessible region.
     pub fn character_after(&mut self, position: Value) -> Out {

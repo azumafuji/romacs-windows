@@ -1,5 +1,5 @@
 //! font.c's font objects on the initial terminal, against pinned GNU in
-//! batch (`emacs -Q --batch'): specs, their properties and names, the
+//! batch (`emacs -Q --batch`): specs, their properties and names, the
 //! errors, and no font to list or open. The GUI's display and its fonts are
 //! romacs-vm-gui's (fonts.rs).
 use romacs_vm::Vm;

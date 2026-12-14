@@ -1,5 +1,5 @@
 //! Multibyte text inserted into a unibyte buffer becomes bytes, each
-//! character its low byte (insdel.c copy_text, CHAR_TO_BYTE8): ASCII as
+//! character its low byte (insdel.c `copy_text`, `CHAR_TO_BYTE8`): ASCII as
 //! itself, a raw byte's character as that byte, Latin-1 and other
 //! characters as their code's low byte.  Against pinned GNU in batch;
 //! process output into a unibyte buffer is in tests/process.rs.

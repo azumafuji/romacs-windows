@@ -2,7 +2,7 @@
 //! bounded pool here, and the scene pass's per-target timings on the same
 //! [`TimestampQueries`], independent of the optional video crate.
 //!
-//! GPU ticks are NOT CLOCK_MONOTONIC. Emit a duration and the raw ticks in a
+//! GPU ticks are NOT `CLOCK_MONOTONIC`. Emit a duration and the raw ticks in a
 //! separately labelled structured log; never forge local-clock stage stamps.
 use romacs_display_protocol::{PresentationId, present_trace};
 use std::sync::mpsc::{self, Receiver, SyncSender};

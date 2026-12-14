@@ -1,6 +1,6 @@
-//! The SQLite library behind GNU sqlite.c's primitives. This module is the
+//! The `SQLite` library behind GNU sqlite.c's primitives. This module is the
 //! only unsafe boundary: `prim/leaf/sqlite.rs` and `prims/sqlite.rs` use the
-//! safe types below. SQLite is linked from the bundled amalgamation, so no
+//! safe types below. `SQLite` is linked from the bundled amalgamation, so no
 //! system library is required.
 //!
 //! Why raw libsqlite3-sys and not rusqlite (in Cargo.lock for romacs-mail):
@@ -49,7 +49,7 @@ struct Watch<'a> {
 
 impl Watch<'_> {
     /// A recovered nested interrupt belongs to this step only. An SQL
-    /// function can return SQLITE_INTERRUPT itself in a later step.
+    /// function can return `SQLITE_INTERRUPT` itself in a later step.
     fn step(&self, statement: &mut Statement) -> Step {
         self.stopped.set(false);
         self.statement.set(statement.raw());
@@ -184,10 +184,10 @@ pub(crate) struct Statement {
     /// database open. In an atomic pointer to be `Send` and `Sync` with no
     /// unsafe impl, which holds because a shared borrow reaches nothing of
     /// the statement but the pointer's value (`raw`, `address`): every call
-    /// into SQLite with it takes `&mut self` (step, bind, reset, a row's or
+    /// into `SQLite` with it takes `&mut self` (step, bind, reset, a row's or
     /// the column names' copy, the read-only flags, the step count), so
-    /// SQLite's pointers into the statement live only while no other thread
-    /// can touch it. The database itself is serialized (SQLITE_OPEN_FULLMUTEX).
+    /// `SQLite`'s pointers into the statement live only while no other thread
+    /// can touch it. The database itself is serialized (`SQLITE_OPEN_FULLMUTEX`).
     stmt: std::sync::atomic::AtomicPtr<ffi::sqlite3_stmt>,
     connection: Arc<Connection>,
 }
@@ -230,7 +230,7 @@ pub(crate) enum Step {
     Error(c_int),
 }
 
-/// sqlite_prepare_errdata: (ERRSTR ERRMSG CODE EXTENDED-CODE).
+/// `sqlite_prepare_errdata`: (ERRSTR ERRMSG CODE EXTENDED-CODE).
 pub(crate) struct PrepareError {
     pub errstr: String,
     pub errmsg: Option<String>,
@@ -271,7 +271,7 @@ pub(crate) fn version() -> String {
 }
 
 impl Connection {
-    /// sqlite3_open_v2 of NAME (UTF-8 file name or `:memory:N`); None on failure.
+    /// `sqlite3_open_v2` of NAME (UTF-8 file name or `:memory:N`); None on failure.
     pub(crate) fn open(name: &[u8], readonly: bool, uri: bool, memory: bool) -> Option<Arc<Self>> {
         let mut flags = if readonly { ffi::SQLITE_OPEN_READONLY } else { ffi::SQLITE_OPEN_CREATE | ffi::SQLITE_OPEN_READWRITE };
         flags |= ffi::SQLITE_OPEN_FULLMUTEX;
@@ -396,9 +396,9 @@ impl Connection {
     /// `sqlite3_prepare_v2` of the first statement in SQL, read for LENGTH
     /// bytes (or, with -1, to its NUL), and the bytes of SQL it used. An
     /// EXPLAIN writes nothing, whatever it explains.
-    /// Prepare stays synchronous over the SQL and schema. SQLite's
+    /// Prepare stays synchronous over the SQL and schema. `SQLite`'s
     /// connection-wide progress callback cannot attribute a stop to the
-    /// right operation when preparation reenters SQLite.
+    /// right operation when preparation reenters `SQLite`.
     fn prepare_next(self: &Arc<Self>, sql: &[u8], length: c_int) -> Result<(Statement, usize), PrepareError> {
         let mut stmt = std::ptr::null_mut();
         let mut tail = std::ptr::null();
@@ -460,7 +460,7 @@ impl Statement {
         unsafe { ffi::sqlite3_reset(self.raw()) };
     }
     /// Bind VALUE to parameter INDEX (from 1); the database's message when
-    /// SQLite refuses it.
+    /// `SQLite` refuses it.
     pub(crate) fn bind(&mut self, index: usize, value: &Bind) -> Result<(), String> {
         let index = c_int::try_from(index).unwrap_or(c_int::MAX);
         // Through the message's copy: the error is this bind's.
@@ -486,7 +486,7 @@ impl Statement {
     }
     /// Visit every row with one progress handler. The visitor reads the row
     /// and builds VM values without calling Lisp or starting another query.
-    /// SQLite may still mark the statement busy between rows, so the watch
+    /// `SQLite` may still mark the statement busy between rows, so the watch
     /// names it only during the step. A visitor error also ends the watch.
     pub(crate) fn visit_rows<E>(&mut self, stop: &crate::quit::NativeStop, mut visit: impl FnMut(&mut Self) -> Result<(), E>) -> Result<Step, E> {
         watching(self.connection.db, stop, |watch| loop {
@@ -513,7 +513,7 @@ impl Statement {
             code => Step::Error(code),
         }
     }
-    /// row_to_value's columns of the current row.
+    /// `row_to_value`'s columns of the current row.
     pub(crate) fn row(&mut self) -> Vec<Column> {
         // UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
         // SAFETY: called after sqlite3_step returned SQLITE_ROW; column
@@ -610,7 +610,7 @@ pub(crate) struct Handle {
     pub(crate) state: State,
 }
 
-/// A copy owns nothing: `copy-sequence' refuses sqlite objects, so no Lisp
+/// A copy owns nothing: `copy-sequence` refuses sqlite objects, so no Lisp
 /// operation copies one, and a copy cannot share the statement.
 impl Clone for Handle {
     fn clone(&self) -> Self {
@@ -630,7 +630,7 @@ pub(crate) enum State {
 }
 
 impl Handle {
-    /// Whether it still holds SQLite's connection or statement.
+    /// Whether it still holds `SQLite`'s connection or statement.
     pub(crate) fn is_live(&self) -> bool {
         match &self.state {
             State::Database(db) => db.is_some(),

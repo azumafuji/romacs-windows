@@ -400,7 +400,7 @@ impl ImageRealization {
             .max(1.0)) as u32
     }
 
-    /// Scale factor for GNU `compute_image_size` / Fimage_size pixel space.
+    /// Scale factor for GNU `compute_image_size` / `Fimage_size` pixel space.
     ///
     /// Equal to `layout_scale × report_scale`, with a near-1.0 snap so that
     /// `1/1.25 × 1.25` does not become `1.0000001` and ceil native extents

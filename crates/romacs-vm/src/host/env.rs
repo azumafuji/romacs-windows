@@ -225,7 +225,7 @@ fn runtime_tree(root: &Path) -> Result<(), String> {
 /// installed from: an installed runtime holds Lisp, not Rust.
 pub const SOURCE_LINK: &str = "source";
 
-/// The Romacs source tree this build came from, `source-directory':
+/// The Romacs source tree this build came from, `source-directory`:
 /// `ROMACS_SOURCE_DIRECTORY` when set, read as each process's own as SHELL
 /// is (`per_process_env`: a world build reads and records none, and a
 /// restored VM asks again, `Vm::world_reinit`), none if it names no tree;
@@ -267,7 +267,7 @@ fn source_directory_from(value: Option<OsString>, runtime: impl FnOnce() -> Opti
 /// The checkout this crate was built from: a compile-time path that no
 /// installed system has, kept for development binaries under `target/`.
 /// It is the manifest directory's grandparent itself, not `DIR/../..`:
-/// `data-directory' and the other runtime directories are directory names
+/// `data-directory` and the other runtime directories are directory names
 /// as GNU's are, so file names built from them compare equal to their
 /// expansions (find-func's library completion, bug#43393's test).
 fn build_root() -> PathBuf {

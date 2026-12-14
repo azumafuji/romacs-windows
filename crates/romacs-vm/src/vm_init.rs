@@ -249,7 +249,7 @@ impl Vm {
     }
 
     /// The specials that say how text properties are read and yanked
-    /// (textprop.c, subr.el), and the slots `get-text-property' reads.
+    /// (textprop.c, subr.el), and the slots `get-text-property` reads.
     fn declare_text_property_specials(&mut self) {
         self.declare_special_raw("default-text-properties", Value::NIL);
         self.declare_special_raw("char-property-alias-alist", Value::NIL);
@@ -268,7 +268,7 @@ impl Vm {
     }
 
     /// The symbols the VM reads by slot from its first form on, interned in
-    /// this order: the quit polls', the face primitives', `debug-on-event''s
+    /// this order: the quit polls', the face primitives', `debug-on-event`'s
     /// and the user signals', the echo guard's public functions, then a
     /// syntax table's purpose and a macro cell's head, whatever their names
     /// are later interned as (GNU's DEFSYMs).

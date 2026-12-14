@@ -14,7 +14,7 @@ use romacs_display_runtime::host_types::FrontendKey;
 use romacs_display_runtime::thread_comm::{InputEvent, PointerAction, PositionedPointerInput, ScrollDelta};
 use romacs_vm::{CommandEvent, PointerAction as Action, PointerEvent};
 
-/// GNU's modifier bits on a character event (lisp.h CHAR_ALT ... CHAR_META).
+/// GNU's modifier bits on a character event (lisp.h `CHAR_ALT` ... `CHAR_META`).
 const CHAR_SHIFT: i64 = 1 << 25;
 const CHAR_CTRL: i64 = 1 << 26;
 const CHAR_BITS: [(u32, i64); 4] = [(ALT, 1 << 22), (SUPER, 1 << 23), (HYPER, 1 << 24), (META, 1 << 27)];
@@ -156,7 +156,7 @@ fn keysym(k: u32, modifiers: u32) -> Option<CommandEvent> {
     named(modifiers, name)
 }
 
-/// A character typed with MODIFIERS, as keyboard.c `make_lispy_event'
+/// A character typed with MODIFIERS, as keyboard.c `make_lispy_event`
 /// makes it: Shift is already in the character, and with Ctrl a letter's
 /// case follows Shift whatever caps lock says.
 fn character(c: char, modifiers: u32) -> Option<CommandEvent> {
@@ -177,7 +177,7 @@ fn single(mut chars: impl Iterator<Item = char>) -> Option<char> {
     chars.next().is_none().then_some(c)
 }
 
-/// keyboard.c `make_ctrl_char': the control character Ctrl makes of C, or C
+/// keyboard.c `make_ctrl_char`: the control character Ctrl makes of C, or C
 /// with the control bit where no ASCII code says it (C-SPC, C-?, C-%).
 fn make_ctrl_char(c: i64) -> i64 {
     match c {
@@ -239,7 +239,7 @@ mod tests {
 
     /// Ctrl+m, Ctrl+i and Ctrl+[ are their own keys, not RET, TAB and ESC,
     /// with every other modifier in GNU's order; Shift shows as S- only on
-    /// the letters, as make_ctrl_char gives it.
+    /// the letters, as `make_ctrl_char` gives it.
     #[test]
     fn control_m_i_and_bracket_are_their_own_keys() {
         assert_eq!(chr('m', CTRL), named("C-m"));
@@ -275,7 +275,7 @@ mod tests {
     }
 
     /// Ctrl+Space and Ctrl+? are C-SPC and C-?, as GNU's GUI frames make
-    /// them (make_ctrl_char), not the NUL and DEL a terminal sends; Shift
+    /// them (`make_ctrl_char`), not the NUL and DEL a terminal sends; Shift
     /// stays only on a letter's control character.
     #[test]
     fn control_space_and_question_mark_keep_their_keys() {

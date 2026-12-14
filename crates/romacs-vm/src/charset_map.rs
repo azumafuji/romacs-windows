@@ -7,7 +7,7 @@ pub(crate) struct Entry {
     pub character: u32,
 }
 
-/// Port read_hex's consumed-byte lookahead, including comment handling and
+/// Port `read_hex`'s consumed-byte lookahead, including comment handling and
 /// rejection of a final number without a terminating byte.
 pub(crate) fn read_entries(bytes: &[u8], min: u32, max: u32) -> Vec<Entry> {
     fn get(bytes: &[u8], at: &mut usize) -> Option<u8> {

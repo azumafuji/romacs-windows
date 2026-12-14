@@ -1,5 +1,5 @@
-//! GNU process.c wait_reading_process_output and Faccept_process_output,
-//! with no redisplay and no WAIT_FOR_CELL. A round's checks, its timer
+//! GNU process.c `wait_reading_process_output` and `Faccept_process_output`,
+//! with no redisplay and no `WAIT_FOR_CELL`. A round's checks, its timer
 //! deadline and a zero select run here with no Lisp; a ripe timer, a
 //! status change, the output read (with its filter) and a connection's end
 //! are Lisp calls, and a select that can block parks (`Step::Park`).
@@ -45,7 +45,7 @@ const AFTER_OUTPUT_MICROS: i64 = 10_000;
 enum Limit { Timeout, Minimum, Forever, Idle }
 
 /// A wait's state between its rounds and across its Lisp calls; times in
-/// microseconds of the wall clock, as `float-time' reads it.
+/// microseconds of the wall clock, as `float-time` reads it.
 #[derive(Clone, Copy)]
 struct Wait {
     limit: Limit,
@@ -61,7 +61,7 @@ struct Wait {
     send_proc: Value,
     timeout: i64,
     ready: Value,
-    /// Answer as `accept-process-output': t or nil, not the count.
+    /// Answer as `accept-process-output`: t or nil, not the count.
     boolean: bool,
 }
 
@@ -224,7 +224,7 @@ fn call(cx: &mut Leaf<'_>, slot: Known, args: &[Value], then: Then, wait: &Wait)
     Ok(Flow::Step(Step::Call { f: cx.wait_symbol(slot), args, then, saved }))
 }
 
-/// A round's start: GNU's maybe_quit, the time left, the timers.
+/// A round's start: GNU's `maybe_quit`, the time left, the timers.
 fn top(cx: &mut Leaf<'_>, mut wait: Wait) -> Faulty<Flow> {
     if !wait.read_kbd { cx.maybe_quit()?; }
     wait.timeout = match (wait.limit, wait.end) {
@@ -252,12 +252,12 @@ fn timers_checked(cx: &mut Leaf<'_>, delay: Value, saved: &[Value]) -> Next {
     resume(cx, flow)
 }
 
-/// `romacs--timer-check''s answer, in microseconds: 0, seconds, or nil.
+/// `romacs--timer-check`'s answer, in microseconds: 0, seconds, or nil.
 fn delay_micros(cx: &Leaf<'_>, delay: Value) -> Option<i64> {
     delay.integer_value().map(|s| s.saturating_mul(1_000_000)).or_else(|| cx.float_value(delay).ok().map(micros_of))
 }
 
-/// Past the timers: what read_char waits for, then the status changes.
+/// Past the timers: what `read_char` waits for, then the status changes.
 fn after_timers(cx: &mut Leaf<'_>, wait: Wait) -> Faulty<Flow> {
     if wait.read_kbd
         && (cx.wait_value(Known::UnreadCommandEvents)? != Value::NIL
@@ -292,7 +292,7 @@ fn connecting(cx: &mut Leaf<'_>, proc: Value) -> Faulty<bool> {
     Ok(cx.pair(status).is_some_and(|(head, _)| head == cx.wait_symbol(Known::Connect)))
 }
 
-/// Whether no filter or sentinel call is left (`romacs--process-spent-p').
+/// Whether no filter or sentinel call is left (`romacs--process-spent-p`).
 fn spent(cx: &mut Leaf<'_>) -> Faulty<bool> {
     let left = cx.wait_value(Known::RomacsProcessDispatches)?;
     Ok(left != Value::NIL && left.integer_value().is_some_and(|n| n <= 0))
@@ -461,12 +461,12 @@ fn nothing_ready(cx: &mut Leaf<'_>, wait: Wait) -> Faulty<Flow> {
     Ok(end_round(wait))
 }
 
-/// The round's end: one round for `idle' and a send's wait.
+/// The round's end: one round for `idle` and a send's wait.
 fn end_round(wait: Wait) -> Flow {
     if wait.limit == Limit::Idle || wait.send_proc != Value::NIL { Flow::Finish(wait) } else { Flow::Again(wait) }
 }
 
-/// GNU's maybe_quit as the wait ends, and its answer: the bytes the
+/// GNU's `maybe_quit` as the wait ends, and its answer: the bytes the
 /// awaited process sent, else the largest read.
 fn finish(cx: &mut Leaf<'_>, mut wait: Wait) -> Next {
     if !wait.read_kbd { cx.maybe_quit()?; }

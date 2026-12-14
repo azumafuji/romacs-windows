@@ -87,7 +87,7 @@ pub(super) fn number(n: usize) -> Value {
     Value::integer(n as i64).unwrap()
 }
 
-/// LIST's elements, through FOR_EACH_TAIL.
+/// LIST's elements, through `FOR_EACH_TAIL`.
 pub(super) fn elements(cx: &mut Leaf<'_>, list: Value) -> std::result::Result<Vec<Value>, Fault> {
     let (mut tail, mut slow, mut steps, mut out) = (list, list, 0, vec![]);
     while let Some((element, _)) = cx.pair(tail) {
@@ -98,7 +98,7 @@ pub(super) fn elements(cx: &mut Leaf<'_>, list: Value) -> std::result::Result<Ve
     Ok(out)
 }
 
-/// What `equal' compares of a string: its characters.  Non-strings have
+/// What `equal` compares of a string: its characters.  Non-strings have
 /// none (they never take a history position).
 fn text_key(cx: &mut Leaf<'_>, value: Value) -> Option<(Vec<u8>, bool)> {
     let view = cx.string_view(value).ok()?;

@@ -83,7 +83,7 @@ pub(crate) struct DisplayStats {
     /// `romacs-display-check`, still changed (`Vm::trigger_missed`).
     pub(crate) trigger_misses: u64,
     /// Pane header segments whose mode-line construct was reused unexpanded
-    /// (`Vm::cached_band').
+    /// (`Vm::cached_band`).
     pub(crate) pieces_reused: u64,
     /// Pane headers expanded (`Vm::pane_headers_snapshot`): a header whose
     /// window's key held is not.

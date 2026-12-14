@@ -4,7 +4,7 @@ use super::parse_tests::Propertied;
 use crate::syntax_scan::tests::{Plain, Rng, random_table, random_text, ALPHABET};
 use std::collections::BTreeMap;
 
-/// `scan-sexps' from FROM over COUNT sexps, through INDEX.
+/// `scan-sexps` from FROM over COUNT sexps, through INDEX.
 fn lists<T: Text>(index: &mut SyntaxIndex, scanner: &mut Scanner<'_, T>, chars: usize, context: Context,
                   (from, count): (i64, i64)) -> Option<R<Option<i64>>> {
     Some(index.scan_lists(scanner, chars, context, None, (from, count, 0), true).map_err(|stopped| stopped.halt))

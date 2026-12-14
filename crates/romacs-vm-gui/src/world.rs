@@ -6,12 +6,12 @@
 //! or login name, and no font, window geometry or collection floor. Those
 //! are each process's: a restored launch sets its frame's geometry and
 //! floor, attaches its hosts, sets its launch font (`LaunchFont`, as GNU's
-//! `--font' is), runs `romacs-world-restart`, which takes the startup steps,
+//! `--font` is), runs `romacs-world-restart`, which takes the startup steps,
 //! and continues with the interactive session (`startup::start_session`)
 //! and the workspace. One world serves every launch of this executable over
 //! this Lisp tree.
 //!
-//! A live `--loadup` launch uses a world unless ROMACS_WORLD=off: in
+//! A live `--loadup` launch uses a world unless `ROMACS_WORLD=off`: in
 //! `--world-store`, or else in `$XDG_CACHE_HOME/romacs/worlds`
 //! (`default_store`). A launch that finds its world missing or stale builds
 //! it first, which costs about what a boot from source does, and boots from
@@ -36,8 +36,8 @@ pub struct Carry {
     pub loadup: crate::loadup::Loadup,
 }
 
-/// The launch font, from ROMACS_GUI_FONT and ROMACS_GUI_FONT_SIZE: this
-/// process's, as GNU's `--font FAMILY-POINTS' is, so no world holds it and
+/// The launch font, from `ROMACS_GUI_FONT` and `ROMACS_GUI_FONT_SIZE`: this
+/// process's, as GNU's `--font FAMILY-POINTS` is, so no world holds it and
 /// a world serves every launch font.
 pub struct LaunchFont {
     pub family: String,
@@ -91,7 +91,7 @@ impl LaunchFont {
         Ok(Some(LaunchFont { family, points }))
     }
 
-    /// The default face's spec, and the frame's `font-parameter' naming
+    /// The default face's spec, and the frame's `font-parameter` naming
     /// the font as given, each as Lisp.
     fn parts(&self) -> (String, String) {
         let family = startup::lisp_string(&self.family);
@@ -99,7 +99,7 @@ impl LaunchFont {
          format!("(modify-frame-parameters nil '((font-parameter . {})))", startup::lisp_string(&format!("{}-{}", self.family, self.points))))
     }
 
-    /// The font declared before GNU's Lisp, whose own `defface' (custom.el)
+    /// The font declared before GNU's Lisp, whose own `defface` (custom.el)
     /// then leaves the default face's spec alone.
     pub fn declaration(&self) -> String {
         let (spec, frame) = self.parts();
@@ -111,7 +111,7 @@ impl LaunchFont {
     /// font's, as the declaration leaves it, and the face takes the font on
     /// every frame, whatever theme the world enabled.  It is no default for
     /// new frames, which every recomputation of all faces puts over the
-    /// user's own font (GNU's `--font' is a frame's, too).
+    /// user's own font (GNU's `--font` is a frame's, too).
     pub fn restored(&self) -> String {
         let (spec, frame) = self.parts();
         format!("(progn (put 'default 'face-defface-spec '{spec}) \
@@ -151,7 +151,7 @@ pub fn default_store(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option
 /// This launch with WORLD: the restored VM and its carry, or None to boot
 /// from source. A missing or stale world is built first, or the build
 /// another launch runs waited for, which costs about what a boot from
-/// source does, and the launch then boots from it; ON_WAIT runs, with why
+/// source does, and the launch then boots from it; `ON_WAIT` runs, with why
 /// the world was not usable, before it blocks for that. One whose build
 /// could not capture these very inputs, or failed lately
 /// (`romacs_vm::world::store`), boots from source. A builder process builds

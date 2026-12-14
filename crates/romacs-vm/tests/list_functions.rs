@@ -1,6 +1,6 @@
-//! GNU `(lambda ...)' list functions: `defalias' stores the list as given
-//! (data.c Fdefalias -> Ffset) and funcall_general calls it through
-//! funcall_lambda with dynamic binding (eval.c:3172). Expected answers are
+//! GNU `(lambda ...)` list functions: `defalias` stores the list as given
+//! (data.c Fdefalias -> Ffset) and `funcall_general` calls it through
+//! `funcall_lambda` with dynamic binding (eval.c:3172). Expected answers are
 //! pinned GNU 32.0.50's (`emacs -Q --batch`).
 use romacs_vm::Vm;
 
@@ -34,7 +34,7 @@ fn a_lambda_list_is_stored_and_called_with_dynamic_binding() {
     }
 }
 
-/// funcall_lambda's argument walk with the list as the function datum:
+/// `funcall_lambda`'s argument walk with the list as the function datum:
 /// a bad arglist is invalid-function, a wrong count
 /// wrong-number-of-arguments (eval-tests.el eval-bad-specbind).
 #[test]
@@ -45,7 +45,7 @@ fn a_lambda_list_with_a_bad_arglist_or_count_signals_as_gnu() {
         r#"((invalid-function (lambda ((a b) 3.15) 84)) (invalid-function (lambda ((a b) 3.15) 84)) (wrong-number-of-arguments (lambda (x) x) 0) (wrong-number-of-arguments (lambda (x) x) 2) (invalid-function (lambda (&rest) 1)) (invalid-function (lambda (&optional &optional) 1)) (invalid-function (lambda (a . b) 1)) (invalid-function (lambda (a 5) 1)) (1 2 (3 4)) (invalid-function (lambda (&rest &optional) 1)))"#);
 }
 
-/// ROWS of (FORM EXPECTED): FORM run as `(eval 'FORM t)' with a watcher
+/// ROWS of (FORM EXPECTED): FORM run as `(eval 'FORM t)` with a watcher
 /// logging (OPERATION NEWVAL) for special variable ww-x; EXPECTED is
 /// pinned GNU's (RESULT-OR-ERROR LOG).
 fn watched(rows: &[(&str, &str)]) {
@@ -58,7 +58,7 @@ fn watched(rows: &[(&str, &str)]) {
     }
 }
 
-/// funcall_lambda checks, takes the argument and binds one parameter at a
+/// `funcall_lambda` checks, takes the argument and binds one parameter at a
 /// time, so a bad parameter signals after the earlier ones are bound (their
 /// watchers see the let and the unlet), and binding nil, t, a keyword or a
 /// protected variable is setting-constant.
@@ -85,7 +85,7 @@ fn a_lambda_list_binds_each_parameter_before_checking_the_next() {
 
 /// The failed walk binds the caller's own argument objects and signals with
 /// the function object itself: a watcher that mutates its new value
-/// changes the caller's argument, and the error datum is `eq' to the
+/// changes the caller's argument, and the error datum is `eq` to the
 /// function, also across a collection a watcher runs. Pinned GNU 32.0.50
 /// answers.
 #[test]

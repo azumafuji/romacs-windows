@@ -1,11 +1,11 @@
 //! Point visibility on both axes, over the layout that paints: after
-//! every step of point_visibility.el's randomized command sequences (long,
+//! every step of `point_visibility.el`'s randomized command sequences (long,
 //! short, tabbed and wide lines; split, narrow and divided windows;
-//! truncation, line numbers, `auto-hscroll-mode', `hscroll-margin',
-//! `hscroll-step', `scroll-margin' and `scroll-conservatively' varied),
+//! truncation, line numbers, `auto-hscroll-mode`, `hscroll-margin`,
+//! `hscroll-step`, `scroll-margin` and `scroll-conservatively` varied),
 //! every window's cursor lies inside its text area, and each window's
 //! hscroll, start, point and body width are pinned GNU X11's
-//! (point_visibility.gnu, child_frames_oracle.py --probe). Romacs runs
+//! (`point_visibility.gnu`, `child_frames_oracle.py --probe`). Romacs runs
 //! GNU's Lisp on a window-system frame 100 columns by 24 lines of its
 //! real font, laid out by romacs-layout as the GUI lays it out.
 use romacs_vm::Vm;
@@ -83,31 +83,31 @@ fn point_stays_visible_and_scrolls_as_pinned_gnu() {
     replay(include_str!("point_visibility.el"), include_str!("point_visibility.gnu"), 500);
 }
 
-/// scroll_invisible.el: C-n past the window's end and C-p past its start
+/// `scroll_invisible.el`: C-n past the window's end and C-p past its start
 /// over invisible lines (text properties, overlays, an invisibility spec;
 /// whole lines and a heading's folded subtree) scroll as GNU's
-/// try_scrolling does, or recentre where it does, for `scroll-conservatively'
-/// 0, 5 and 101 and `scroll-margin' 0 and 3.
+/// `try_scrolling` does, or recentre where it does, for `scroll-conservatively`
+/// 0, 5 and 101 and `scroll-margin` 0 and 3.
 #[test]
 fn scrolling_past_invisible_text_as_pinned_gnu() {
     replay(include_str!("scroll_invisible.el"), include_str!("scroll_invisible.gnu"), 2000);
 }
 
-/// format_mode_line.el: `format-mode-line' of another buffer reads that
+/// `format_mode_line.el`: `format-mode-line` of another buffer reads that
 /// buffer's point, not the selected window's.
 #[test]
 fn format_mode_line_of_another_buffer_as_pinned_gnu() {
     replay(include_str!("format_mode_line.el"), include_str!("format_mode_line.gnu"), 0);
 }
 
-/// pre_redisplay.el: `pre-redisplay-function' and its hook run with the
-/// windows GNU's prepare_menu_bars passes, under `inhibit-redisplay'.
+/// `pre_redisplay.el`: `pre-redisplay-function` and its hook run with the
+/// windows GNU's `prepare_menu_bars` passes, under `inhibit-redisplay`.
 #[test]
 fn pre_redisplay_function_runs_as_pinned_gnu() {
     replay(include_str!("pre_redisplay.el"), include_str!("pre_redisplay.gnu"), 30);
 }
 
-/// unibyte_window.el: a window shows a unibyte buffer, visited literally
+/// `unibyte_window.el`: a window shows a unibyte buffer, visited literally
 /// or made unibyte while shown, its raw bytes as escapes: motion,
 /// scrolling, edits and narrowing keep every position as GNU's.
 #[test]
@@ -115,9 +115,9 @@ fn a_window_shows_a_unibyte_buffer_as_pinned_gnu() {
     replay(include_str!("unibyte_window.el"), include_str!("unibyte_window.gnu"), 400);
 }
 
-/// hidden_tail.el: `window-end', with and without UPDATE, ends at the last
+/// `hidden_tail.el`: `window-end`, with and without UPDATE, ends at the last
 /// row showing text, so M-> recentres when text hidden to the buffer's end
-/// follows that row, and `recenter' counts the rows shown; an edit leaves
+/// follows that row, and `recenter` counts the rows shown; an edit leaves
 /// the end stale, and UPDATE walks to ZV.
 #[test]
 fn window_end_and_recentring_over_a_hidden_tail_as_pinned_gnu() {
@@ -142,11 +142,11 @@ fn a_collection_changes_no_recorded_display() {
     replay_stressed(include_str!("pre_redisplay.el"), include_str!("pre_redisplay.gnu"), 30, 100);
 }
 
-/// Replay PROBE's forms, painting at each `pv-step', against GNU's
+/// Replay PROBE's forms, painting at each `pv-step`, against GNU's
 /// ANSWERS; at least LEAST steps run.
 fn replay(probe: &str, answers: &str, least: usize) { replay_stressed(probe, answers, least, 0) }
 
-/// `replay' collecting at every STRESSth Lisp entry.
+/// `replay` collecting at every `STRESS`th Lisp entry.
 fn replay_stressed(probe: &str, answers: &str, least: usize, stress: u32) {
     assert_eq!(forms(probe).count(), forms(answers).count(), "the .gnu answers are stale: rerun child_frames_oracle.py --probe");
     let mut s = session();
@@ -229,9 +229,9 @@ fn same_but_fringe_cursors(expected: &str, actual: &str) -> bool {
 
 fn eval(s: &mut Session, form: &str) -> String { gui_probe::printed(&mut s.vm, form) }
 
-/// Under `auto-hscroll-mode' `current-line', an explicit scroll scrolls
+/// Under `auto-hscroll-mode` `current-line`, an explicit scroll scrolls
 /// every row; once point moves, rows but point's go back to
-/// `min_hscroll' (0) even where point's own hscroll stands.
+/// `min_hscroll` (0) even where point's own hscroll stands.
 #[test]
 fn moving_point_after_an_explicit_scroll_unscrolls_the_other_rows() {
     let mut s = session();
@@ -249,7 +249,7 @@ fn moving_point_after_an_explicit_scroll_unscrolls_the_other_rows() {
     assert_eq!(hscroll(&mut s), romacs_layout_input::Hscroll { rows: 0, point_row: 10 * column });
 }
 
-/// `window-line-height' reads point's row, not the empty rows below the
+/// `window-line-height` reads point's row, not the empty rows below the
 /// text (GNU's cursor row).
 #[test]
 fn window_line_height_reads_points_row_above_the_empty_ones() {
@@ -264,7 +264,7 @@ fn window_line_height_reads_points_row_above_the_empty_ones() {
     assert_eq!(eval(&mut s, "(car (window-line-height))"), line);
 }
 
-/// `window-old-point' is a marker that edits move, and a window
+/// `window-old-point` is a marker that edits move, and a window
 /// configuration saves and restores it, as GNU's (pinned GNU X11: (51 51)
 /// and (50 50)).
 #[test]
@@ -281,7 +281,7 @@ fn window_old_point_moves_with_edits_and_window_configurations() {
 }
 
 /// A scroll moves a window's old point with its point, keeping an explicit
-/// hscroll's hold; an old point inserts as `window-point-insertion-type'
+/// hscroll's hold; an old point inserts as `window-point-insertion-type`
 /// says, its saved copy too (pinned GNU X11: (102 102 10) and (51 51)).
 #[test]
 fn scrolling_and_insertion_move_the_old_point_as_gnus() {
@@ -302,7 +302,7 @@ fn scrolling_and_insertion_move_the_old_point_as_gnus() {
 }
 
 /// A window's first display scrolls to show point past its right edge,
-/// and raising `hscroll-margin' around a point that does not move scrolls
+/// and raising `hscroll-margin` around a point that does not move scrolls
 /// again.
 #[test]
 fn first_display_and_margin_changes_scroll_without_point_moving() {

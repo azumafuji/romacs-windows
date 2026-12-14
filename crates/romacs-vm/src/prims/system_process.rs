@@ -39,8 +39,8 @@ fn process_attributes(cx, pid: Value) -> Step {
     Ok(Step::Done(attributes(cx, pid)?))
 }}
 
-/// CHECK_NUMBER, then CONS_TO_INTEGER (pid, pid_t, ...): an integer, an
-/// integral float or a (HIGH . LOW) cons within pid_t.
+/// `CHECK_NUMBER`, then `CONS_TO_INTEGER` (pid, `pid_t`, ...): an integer, an
+/// integral float or a (HIGH . LOW) cons within `pid_t`.
 fn process_id(cx: &Leaf<'_>, pid: Value) -> std::result::Result<i64, Fault> {
     let out_of_range = || Fault::Error("Not an in-range integer, integral float, or cons of integers".into());
     let (min, max) = (i64::from(i32::MIN), i64::from(i32::MAX));
@@ -93,7 +93,7 @@ fn stat_fields(rest: &[u8]) -> Option<Stat> {
                 utime, stime, cutime, cstime, priority, nice, thcount, start, vsize, rss })
 }
 
-/// sysdep.c procfs_ttyname: the /proc/tty/drivers device whose major is
+/// sysdep.c `procfs_ttyname`: the /proc/tty/drivers device whose major is
 /// RDEV's and whose minor range holds its minor, with the minor appended;
 /// "" when none does.
 fn tty_name(drivers: &[u8], rdev: i32) -> Vec<u8> {
@@ -131,7 +131,7 @@ fn strtoul(s: &[u8]) -> (u64, &[u8]) {
     (value, &digits[n..])
 }
 
-/// sysdep.c procfs_get_total_memory: MemTotal in KiB, else 2 GiB.
+/// sysdep.c `procfs_get_total_memory`: `MemTotal` in KiB, else 2 GiB.
 fn total_memory(meminfo: &[u8]) -> u64 {
     meminfo.split(|&c| c == b'\n')
         .find_map(|line| line.strip_prefix(b"MemTotal:"))
@@ -152,7 +152,7 @@ fn command_line(cmdline: &[u8], comm: &[u8]) -> Vec<u8> {
     if out.is_empty() { [b"[", comm, b"]"].concat() } else { out }
 }
 
-/// code_convert_string_norecord (BYTES, Vlocale_coding_system, 0): decoded
+/// `code_convert_string_norecord` (BYTES, `Vlocale_coding_system`, 0): decoded
 /// without recording the coding system; as given when there is none.
 fn locale_decoded(cx: &mut Leaf<'_>, bytes: Vec<u8>) -> Out {
     let coding = cx.variable_or_nil("locale-coding-system")?;
@@ -164,13 +164,13 @@ fn locale_decoded(cx: &mut Leaf<'_>, bytes: Vec<u8>) -> Out {
     text
 }
 
-/// An account name as build_string makes it.
+/// An account name as `build_string` makes it.
 fn account_name(cx: &mut Leaf<'_>, name: Vec<u8>) -> Value {
     let multibyte = !name.is_ascii() && std::str::from_utf8(&name).is_ok();
     cx.make_string(name, multibyte)
 }
 
-/// sysdep.c system_process_attributes (GNU/Linux): nil when /proc/PID is
+/// sysdep.c `system_process_attributes` (GNU/Linux): nil when /proc/PID is
 /// missing, else the alist in GNU's order.
 fn attributes(cx: &mut Leaf<'_>, pid: i64) -> Out {
     use std::os::unix::fs::MetadataExt;

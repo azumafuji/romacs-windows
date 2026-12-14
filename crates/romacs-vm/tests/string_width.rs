@@ -1,6 +1,6 @@
 //! char-width and string-width against pinned GNU (character.c): ASCII,
-//! tabs and `tab-width', control characters and `ctl-arrow', newline, raw
-//! bytes, unibyte strings, `char-width-table' (bound here, as the bare VM
+//! tabs and `tab-width`, control characters and `ctl-arrow`, newline, raw
+//! bytes, unibyte strings, `char-width-table` (bound here, as the bare VM
 //! does not load characters.el), display tables, FROM/TO and errors.
 use romacs_vm::Vm;
 

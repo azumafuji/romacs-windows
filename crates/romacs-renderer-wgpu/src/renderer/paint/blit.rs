@@ -3,7 +3,7 @@ use super::super::{RenderTarget, WgpuRenderer, draw::DrawParameters};
 use crate::vertex::GlyphVertex;
 
 impl WgpuRenderer {
-    /// Copy SRC_BIND_GROUP's native content onto TARGET over BACKGROUND.
+    /// Copy `SRC_BIND_GROUP`'s native content onto TARGET over BACKGROUND.
     pub(in crate::renderer) fn paint_blit(
         &mut self,
         target: RenderTarget<'_>,
@@ -93,7 +93,7 @@ impl WgpuRenderer {
     /// BG as the clear colour of a native sRGB target, which stores
     /// encoded-premultiplied RGB. Clears are supplied in linear space before
     /// attachment encoding, so perform the same encode -> multiply -> decode
-    /// as fs_native.
+    /// as `fs_native`.
     fn native_clear(&self, bg: romacs_display_protocol::Color) -> wgpu::Color {
         let straight = if self.surface_format.is_srgb() {
             bg.linear_to_srgb()

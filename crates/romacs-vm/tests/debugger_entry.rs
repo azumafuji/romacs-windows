@@ -1,10 +1,10 @@
 //! When a signal enters the debugger, against pinned GNU's eval.c
-//! signal_or_quit, maybe_call_debugger and call_debugger: only with
-//! `debug-on-signal', no catching handler, or a clause listing `debug';
-//! as `debug-on-error', `debug-on-quit', `debug-ignored-errors' and
-//! `inhibit-debugger' say; once per input event; for errors raised by
-//! primitives as by `signal'; and with the debugger's escape replacing the
-//! error's. `debugger' is a recorder, so neither engine's debug.el runs.
+//! `signal_or_quit`, `maybe_call_debugger` and `call_debugger`: only with
+//! `debug-on-signal`, no catching handler, or a clause listing `debug`;
+//! as `debug-on-error`, `debug-on-quit`, `debug-ignored-errors` and
+//! `inhibit-debugger` say; once per input event; for errors raised by
+//! primitives as by `signal`; and with the debugger's escape replacing the
+//! error's. `debugger` is a recorder, so neither engine's debug.el runs.
 use romacs_vm::Vm;
 
 const SETUP: &str = r#"(progn

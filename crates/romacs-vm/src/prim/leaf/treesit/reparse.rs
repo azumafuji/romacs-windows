@@ -6,7 +6,7 @@ impl Leaf<'_> {
     /// A tree for PARSER's parse that another parser of its buffer already
     /// has: one with the same grammar that sees all of the same accessible
     /// text and has parsed it since the last edit, so a copy replaces the
-    /// parse. c-ts-mode's `for-each' parser is why: until it finds a FOR_EACH
+    /// parse. c-ts-mode's `for-each` parser is why: until it finds a `FOR_EACH`
     /// tail it sees what the primary sees, and would parse every C file, and
     /// then every edit, a second time. A FIRST parse takes only a tree parsed
     /// from nothing, as its own would be; a reparse takes the twin's, which
@@ -43,7 +43,7 @@ impl Leaf<'_> {
         })
     }
 
-    /// `romacs--treesit-parse-early': start the first parse of the current
+    /// `romacs--treesit-parse-early`: start the first parse of the current
     /// buffer's accessible text for LANGUAGE, t when it started; LANGUAGE nil
     /// abandons one. Nothing starts in a buffer with parsers.
     pub(crate) fn ts_parse_early(&mut self, language: Value) -> Out {
@@ -73,7 +73,7 @@ impl Leaf<'_> {
         self.ts_registry_mut(base)?.early = early;
         Ok(Value::from_bool(started))
     }
-    /// `romacs--treesit-parsing-p': whether the current buffer's early parse
+    /// `romacs--treesit-parsing-p`: whether the current buffer's early parse
     /// has not given a tree yet, so that asking for one would wait.
     pub(crate) fn ts_parsing_p(&mut self) -> Out {
         let buffer = self.current_buffer()?;
@@ -186,9 +186,9 @@ impl Leaf<'_> {
         !c.need_reparse && c.tree.is_some() && c.visible == (region.begv_byte, region.zv_byte)
     }
 
-    /// treesit_ensure_parsed up to its notifiers: the changed ranges when it
+    /// `treesit_ensure_parsed` up to its notifiers: the changed ranges when it
     /// parsed, None when no parse was due. A parse leaves the parser
-    /// `within_reparse' for its notifiers (`ts_reparse_done'); an error, not.
+    /// `within_reparse` for its notifiers (`ts_reparse_done`); an error, not.
     pub(crate) fn ts_reparse(&mut self, parser: Value) -> R<Option<Value>> {
         if self.ts_reparse_clean(parser) || self.ts_parser(parser)?.within_reparse {
             return Ok(None);

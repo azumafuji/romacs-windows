@@ -5,9 +5,9 @@ use super::*;
 use crate::coordinates::{ByteOffset, CharOffset};
 
 impl Leaf<'_> {
-    /// cmds.c move_point: point COUNT characters on, stopped at the
-    /// accessible region's edge, which signals `beginning-of-buffer' or
-    /// `end-of-buffer' with point left there.
+    /// cmds.c `move_point`: point COUNT characters on, stopped at the
+    /// accessible region's edge, which signals `beginning-of-buffer` or
+    /// `end-of-buffer` with point left there.
     pub fn move_point_chars(&mut self, count: i64) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let (to, target, low, high) = {
@@ -24,7 +24,7 @@ impl Leaf<'_> {
         }
     }
 
-    /// cmds.c Fforward_line: point COUNT lines on (to the start of a line,
+    /// cmds.c `Fforward_line`: point COUNT lines on (to the start of a line,
     /// point's own for 0), within the accessible region; the lines short.
     pub fn move_point_lines(&mut self, count: i64) -> std::result::Result<i64, Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;

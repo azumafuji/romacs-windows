@@ -22,7 +22,7 @@ impl HostInput for SlowPaint {
     }
 }
 
-/// `romacs--redisplay-since-mark' answers the first redisplay after its
+/// `romacs--redisplay-since-mark` answers the first redisplay after its
 /// mark, not a later one, and nil after a new mark until one runs.
 #[test]
 fn the_first_redisplay_after_a_mark_is_timed() {

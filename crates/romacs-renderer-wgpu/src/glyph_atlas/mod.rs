@@ -518,7 +518,7 @@ impl WgpuGlyphAtlas {
         }
     }
 
-    /// Create a new wgpu glyph atlas with a specific scale factor for HiDPI
+    /// Create a new wgpu glyph atlas with a specific scale factor for `HiDPI`
     pub fn new_with_scale(device: &wgpu::Device, scale_factor: f32) -> Self {
         let mut atlas = Self::new(device);
         atlas.scale_factor = scale_factor;
@@ -1215,7 +1215,7 @@ impl WgpuGlyphAtlas {
     }
 
     /// Get the default font's character width (logical pixels).
-    /// Measured from the first rasterized face_id=0 glyph.
+    /// Measured from the first rasterized `face_id=0` glyph.
     /// Falls back to `font_size * 0.6` until a glyph is rasterized.
     pub fn default_char_width(&self) -> f32 {
         self.cached_char_width
@@ -1223,7 +1223,7 @@ impl WgpuGlyphAtlas {
     }
 
     /// Get the default font's ascent (logical pixels).
-    /// Measured from the first rasterized face_id=0 glyph.
+    /// Measured from the first rasterized `face_id=0` glyph.
     /// Falls back to `font_size * 0.8` until a glyph is rasterized.
     pub(crate) fn default_font_ascent(&self) -> f32 {
         self.cached_font_ascent

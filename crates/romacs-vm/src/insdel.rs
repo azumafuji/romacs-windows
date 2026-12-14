@@ -1,9 +1,9 @@
 //! insdel.c's bracket around a change of the current buffer's text:
-//! prepare_to_modify_buffer's checks and the hooks they find
-//! (verify_interval_modification in textprop.c, report_overlay_modification
+//! `prepare_to_modify_buffer`'s checks and the hooks they find
+//! (`verify_interval_modification` in textprop.c, `report_overlay_modification`
 //! in buffer.c), the storage edit with its undo records (undo.c), and whether
-//! signal_after_change has anything to run. The hooks themselves run in Lisp
-//! (`romacs--before-change' and `romacs--after-change' in lisp/vm/insdel.el)
+//! `signal_after_change` has anything to run. The hooks themselves run in Lisp
+//! (`romacs--before-change` and `romacs--after-change` in lisp/vm/insdel.el)
 //! and only when one can run: an edit with no hook and no undo-auto Lisp runs
 //! no Lisp at all.
 use super::*;
@@ -15,9 +15,9 @@ use data::Object;
 
 type Faulty<T> = std::result::Result<T, Fault>;
 
-/// What prepare_to_modify_buffer found before a change of START..END.
+/// What `prepare_to_modify_buffer` found before a change of START..END.
 pub(crate) struct Prepared {
-    /// `inhibit-modification-hooks' was set: no hook runs and the mark stays.
+    /// `inhibit-modification-hooks` was set: no hook runs and the mark stays.
     pub inhibited: bool,
     /// The buffer keeps undo: its undo list is not t.
     pub undo: bool,
@@ -25,26 +25,26 @@ pub(crate) struct Prepared {
     pub undoable: bool,
     /// Some Lisp must run before the change.
     pub before: bool,
-    /// The changed characters' distinct `modification-hooks' values.
+    /// The changed characters' distinct `modification-hooks` values.
     pub modification_hooks: Vec<Value>,
     /// An insertion's `insert-behind-hooks' and `insert-in-front-hooks'.
     pub behind: Value,
     pub in_front: Value,
     /// Some overlay hook would run if the change met the overlays now.
-    /// When other Lisp runs first, `romacs--before-change' finds them
-    /// afresh after it, as report_overlay_modification does.
+    /// When other Lisp runs first, `romacs--before-change` finds them
+    /// afresh after it, as `report_overlay_modification` does.
     pub overlays: bool,
-    /// `after-change-functions' was set (not inhibited).
+    /// `after-change-functions` was set (not inhibited).
     pub after: bool,
-    /// Something but `before-change-functions' makes BEFORE: the undo
+    /// Something but `before-change-functions` makes BEFORE: the undo
     /// notice, a text or overlay hook, the first-change hook, the file lock
     /// or the region save (`change::quiet_before`).
     pub others: bool,
-    /// `before-change-functions' as prepare read it (nil when inhibited).
+    /// `before-change-functions` as prepare read it (nil when inhibited).
     pub hooks: Value,
 }
 
-/// An insertion at point that may skip the bracket (`Vm::quiet_insertion'): whether
+/// An insertion at point that may skip the bracket (`Vm::quiet_insertion`): whether
 /// modification hooks are inhibited, and buffer, point and modified state
 /// for its undo record when undo is on.
 pub(crate) struct QuietInsertion {
@@ -169,10 +169,10 @@ impl Vm {
         None
     }
 
-    /// prepare_to_modify_buffer_1 for a change of START..END of the current
+    /// `prepare_to_modify_buffer_1` for a change of START..END of the current
     /// buffer (an insertion when they are equal), up to the Lisp it runs:
-    /// barf-if-buffer-read-only, verify_interval_modification's read-only
-    /// checks and hooks, and what signal_before_change would run.
+    /// barf-if-buffer-read-only, `verify_interval_modification`'s read-only
+    /// checks and hooks, and what `signal_before_change` would run.
     pub(crate) fn prepare_change(&mut self, start: i64, end: i64) -> Faulty<Prepared> {
         let buffer = self.current_buffer_value()?;
         let index = buffer.index(0).map_err(Fault::Error)? - 1;
@@ -188,7 +188,7 @@ impl Vm {
         self.noticed(buffer, prepared)
     }
 
-    /// PREPARED with run_undoable_change's notice when it is due.
+    /// PREPARED with `run_undoable_change`'s notice when it is due.
     fn noticed(&mut self, buffer: Value, mut prepared: Prepared) -> Faulty<Prepared> {
         if prepared.undo && self.undo_notice_due(buffer)? {
             (prepared.undoable, prepared.before, prepared.others) = (true, true, true);
@@ -313,7 +313,7 @@ impl Vm {
         self.change_locks_file(buffer)
     }
 
-    /// verify_interval_modification for an insertion at POSITION (byte AT):
+    /// `verify_interval_modification` for an insertion at POSITION (byte AT):
     /// read-only text refuses it by its stickiness, and the characters
     /// around it give the insert-behind and insert-in-front hooks.
     /// Whether an insertion into BUFFER's text could find a property
@@ -379,7 +379,7 @@ impl Vm {
         }
     }
 
-    /// overlay_change_hooks for character positions START..END of the
+    /// `overlay_change_hooks` for character positions START..END of the
     /// current buffer.
     pub(crate) fn overlay_change_hooks_at(&mut self, start: i64, end: i64) -> Faulty<Vec<(Value, Value)>> {
         let buffer = self.current_buffer_value()?;
@@ -401,8 +401,8 @@ impl Vm {
         self.overlay_change_hooks(buffer, start, end)
     }
 
-    /// report_overlay_modification for bounds past Z, in character
-    /// positions: ITREE_FOREACH's selection over BEGIN..END (widened by one
+    /// `report_overlay_modification` for bounds past Z, in character
+    /// positions: `ITREE_FOREACH`'s selection over BEGIN..END (widened by one
     /// for an insertion; an empty overlay is met at its position) and the
     /// three hook tests, all with the original bounds and insertion flag.
     fn overlay_change_hooks_beyond(&mut self, buffer: Value, begin: i64, end: i64) -> Faulty<Vec<(Value, Value)>> {
@@ -443,7 +443,7 @@ impl Vm {
         Ok(hooks)
     }
 
-    /// report_overlay_modification's scan before a change of START..END:
+    /// `report_overlay_modification`'s scan before a change of START..END:
     /// each overlay's insert-in-front-hooks when an insertion is at its
     /// start, insert-behind-hooks at its end, and modification-hooks when
     /// the change overlaps it, in ascending overlay order.
@@ -492,7 +492,7 @@ impl Vm {
         Ok(hooks)
     }
 
-    /// Whether signal_after_change has Lisp to run now, given whether the
+    /// Whether `signal_after_change` has Lisp to run now, given whether the
     /// change met overlay hooks and (an insertion) text insert hooks.
     pub(crate) fn after_change_runs(&mut self, overlays: bool, insert_hooks: bool) -> Faulty<bool> {
         let inhibit_hooks_slot = self.known_slot(Known::InhibitModificationHooks);
@@ -508,7 +508,7 @@ impl Vm {
     /// buffer's alone, and the insertion runs no Lisp before or after it.
     /// Its before entry's twins have then run (`change::quiet_before`), so
     /// the caller has made sure its text goes in. Undo, when on, is then recorded by
-    /// `quiet_inserted'.
+    /// `quiet_inserted`.
     pub(crate) fn quiet_insertion(&mut self) -> Option<QuietInsertion> {
         // Its watchers are Lisp, and this insertion is the one that runs none.
         let (deactivate, combined) = (self.known_slot(Known::DeactivateMark), self.known_slot(Known::RomacsCombinedChanges));
@@ -546,7 +546,7 @@ impl Vm {
         Some(QuietInsertion { inhibited: prepared.inhibited, undo, deactivate })
     }
 
-    /// The rest of a quiet insertion once its text is in: record_insert,
+    /// The rest of a quiet insertion once its text is in: `record_insert`,
     /// and deactivate-mark unless modification hooks are inhibited.
     pub(crate) fn quiet_inserted(&mut self, quiet: QuietInsertion, length: usize) -> Faulty<()> {
         // insert_from_string does nothing at all for an empty string.
@@ -578,7 +578,7 @@ impl Vm {
         Ok(true)
     }
 
-    /// A quiet insertion of the string ARG at point, as `quiet_insert_str'
+    /// A quiet insertion of the string ARG at point, as `quiet_insert_str`
     /// makes one, BEFORE moving the markers at point past it: false for a
     /// string with properties, or an insertion that would run Lisp, for the
     /// general path.
@@ -636,10 +636,10 @@ impl Vm {
         .map_err(Fault::Error)
     }
 
-    /// insert_from_string_1 / insert_1_both for one `insert' argument (a
+    /// `insert_from_string_1` / `insert_1_both` for one `insert` argument (a
     /// non-empty string or a character) at point of the current buffer,
-    /// with INHERIT (sticky properties) and BEFORE_MARKERS, after its hooks:
-    /// the text, then record_insert. Returns the characters inserted.
+    /// with INHERIT (sticky properties) and `BEFORE_MARKERS`, after its hooks:
+    /// the text, then `record_insert`. Returns the characters inserted.
     pub(crate) fn insert_change(&mut self, arg: Value, inherit: bool, before_markers: bool) -> Faulty<i64> {
         let buffer = self.current_buffer_value()?;
         let index = buffer.index(0).map_err(Fault::Error)? - 1;
@@ -655,15 +655,15 @@ impl Vm {
         Ok(after - point)
     }
 
-    /// `insert_change' of ARG, after its hooks, by the quiet kernel
-    /// (`quiet_insert_utf8'), as a quiet insertion stores: only for a
+    /// `insert_change` of ARG, after its hooks, by the quiet kernel
+    /// (`quiet_insert_utf8`), as a quiet insertion stores: only for a
     /// character or a property-free multibyte string into a buffer with no
     /// overlays that is its own and lives; BEFORE-MARKERS moving the markers
     /// at point past it. Text with properties takes the general kernel's
     /// storage (`Text::replace`, which gives the new text none) when the
     /// insertion neither INHERITs nor moves markers; its read-only checks
     /// were the prepare's. True once the text and its undo record are in;
-    /// false, nothing done, for `insert_change'.
+    /// false, nothing done, for `insert_change`.
     pub(crate) fn insert_plain(&mut self, arg: Value, inherit: bool, before_markers: bool) -> Faulty<bool> {
         // The text, copied out of its string: short on the stack.
         let (mut short, long): ([u8; 64], String);
@@ -741,11 +741,11 @@ impl Vm {
         Ok(after - point)
     }
 
-    /// del_range_2 for FROM..TO of the current buffer after its hooks:
-    /// record_delete with marker adjustments, then the deletion. Returns the
+    /// `del_range_2` for FROM..TO of the current buffer after its hooks:
+    /// `record_delete` with marker adjustments, then the deletion. Returns the
     /// deleted text (with properties) when EXTRACT or undo needed it, else nil.
     /// FROM outside the accessible region (the hooks narrowed it) is refused
-    /// before anything is recorded, as make_buffer_string_both's
+    /// before anything is recorded, as `make_buffer_string_both`'s
     /// next-property-change refuses it in GNU (VM2-EDIT-HOOKS1).
     pub(crate) fn delete_change(&mut self, from: i64, to: i64, extract: bool) -> Faulty<Value> {
         let buffer = self.current_buffer_value()?;
@@ -765,12 +765,12 @@ impl Vm {
         Ok(text)
     }
 
-    /// replace_range (insdel.c:1463) of FROM..TO of the current buffer by
+    /// `replace_range` (insdel.c:1463) of FROM..TO of the current buffer by
     /// TEXT after its hooks, inheriting no properties. The old text's
     /// markers go to FROM and those at TO follow the new text, as
-    /// adjust_markers_for_replace moves them (an empty FROM..TO is an
+    /// `adjust_markers_for_replace` moves them (an empty FROM..TO is an
     /// insertion); point moves as such a marker would after FROM, and at TO
-    /// as for an insertion. Undo gets record_insert and record_delete
+    /// as for an insertion. Undo gets `record_insert` and `record_delete`
     /// without marker adjustments, MODIFF one increment for the whole
     /// change. Returns FROM, TO and the characters inserted as the change
     /// used them, or None when nothing changed.
@@ -826,7 +826,7 @@ impl Vm {
     }
 
     /// Inserting TEXT at TO before its markers, then deleting FROM..TO,
-    /// moves markers and overlay ends as adjust_markers_for_replace does.
+    /// moves markers and overlay ends as `adjust_markers_for_replace` does.
     fn replace_text(&mut self, buffer: Value, from: i64, to: i64, text: Value, inserted: i64) -> Faulty<()> {
         self.set_change_point(buffer, to)?;
         if inserted > 0 {
@@ -850,8 +850,8 @@ impl Vm {
         Ok(())
     }
 
-    /// make_buffer_string_both with properties: FROM..TO of BUFFER.
-    /// insdel.c modify_text's bookkeeping once its before hooks ran: the
+    /// `make_buffer_string_both` with properties: FROM..TO of BUFFER.
+    /// insdel.c `modify_text`'s bookkeeping once its before hooks ran: the
     /// first change's undo entry when the buffer was unmodified, then the
     /// modification counts advanced for FROM..TO, even when no text changes.
     pub(crate) fn modify_text(&mut self, from: i64, to: i64) -> Faulty<()> {
@@ -879,7 +879,7 @@ impl Vm {
         Ok(self.allocate_object(object))
     }
 
-    /// record_marker_adjustments for the deletion of characters FROM..TO of
+    /// `record_marker_adjustments` for the deletion of characters FROM..TO of
     /// buffer INDEX's text: each marker of the buffers sharing it that the
     /// deletion moves, with the adjustment reinserting the text would undo,
     /// the last attached first as GNU's marker chain lists them. A marker at
@@ -989,7 +989,7 @@ impl Vm {
     }
 
     /// Whether the function S names is still its world's own: defined and
-    /// not written since the world was restored (`romacs--written-p' nil).
+    /// not written since the world was restored (`romacs--written-p` nil).
     #[inline]
     pub(crate) fn typing_function_own(&mut self, s: Known) -> bool {
         let slot = self.known_slot(s);

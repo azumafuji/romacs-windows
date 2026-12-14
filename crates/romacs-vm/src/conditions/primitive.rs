@@ -2,7 +2,7 @@
 //! the original arguments are still in their registers. No Lisp allocation.
 use crate::{Primitive, Value, Vm, data::Object, prim::Fault};
 
-/// CHECK_CHARACTER_CDR (keymap.c:1158) names the end of the first character range.
+/// `CHECK_CHARACTER_CDR` (keymap.c:1158) names the end of the first character range.
 pub(super) fn key_range_end(vm: &Vm, sequence: Value) -> Option<Value> {
     let Some(Object::Vector(events)) = vm.object_if(sequence) else { return None };
     events.iter().find_map(|&event| {

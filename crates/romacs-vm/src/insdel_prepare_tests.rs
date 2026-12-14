@@ -84,13 +84,13 @@ fn a_plain_insertion_before_markers_equals_the_general_call() {
     }
 }
 
-/// A hooked insertion goes through the `insert' call, which stores through
+/// A hooked insertion goes through the `insert` call, which stores through
 /// the quiet kernel only where the general kernel has nothing more to do:
 /// no overlays and text of its own buffer alone; before markers or not
 /// where the text has no properties, and in text with properties only an
-/// `insert' that inherits nothing and moves no marker past it (its
+/// `insert` that inherits nothing and moves no marker past it (its
 /// read-only checks made before, as the general call's are). A read-only
-/// buffer under `inhibit-read-only' stores quietly; its hooks run in each
+/// buffer under `inhibit-read-only` stores quietly; its hooks run in each
 /// case.
 #[test]
 fn a_hooked_insertion_stores_quietly_only_in_plain_text() {
@@ -127,11 +127,11 @@ fn a_read_only_buffer_refuses_an_interior_insertion() {
     assert_eq!(refused.display().unwrap(), "refused");
 }
 
-/// An `insert' into text with properties stores through the quiet kernel
+/// An `insert` into text with properties stores through the quiet kernel
 /// and leaves what the general kernel leaves once an overlay is in the
-/// buffer: the text and its properties (the new text has none, as `insert'
+/// buffer: the text and its properties (the new text has none, as `insert`
 /// inherits nothing), point and markers; inside a run, at its edges, and
-/// after a character whose `read-only' is rear-nonsticky.
+/// after a character whose `read-only` is rear-nonsticky.
 #[test]
 fn a_plain_insertion_into_text_with_properties_equals_the_general_call() {
     let state = r#"(list (format "%S" (buffer-string)) (point) (marker-position m-at) (marker-position m-at-t) (buffer-modified-p))"#;

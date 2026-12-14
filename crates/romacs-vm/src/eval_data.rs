@@ -101,21 +101,21 @@ impl Vm {
     }
 
     /// VALUE printed for a caller that cannot call Lisp: an unreadable
-    /// object met while `print-unreadable-function' is set is an error.
+    /// object met while `print-unreadable-function` is set is an error.
     pub(super) fn print_render(&mut self, value: Value, quoted: bool, overrides: Value, buffer_output: bool) -> Result<String> {
         let unreadable = if self.print_unreadable_function()? == Value::NIL { Unreadable::Ignored } else { Unreadable::Refused };
         let target = if buffer_output { PrintTarget::Buffer } else { PrintTarget::Stream };
         self.print_render_as(value, quoted, overrides, target, unreadable).map(|(text, _)| text)
     }
 
-    /// `print-unreadable-function', nil when unbound.
+    /// `print-unreadable-function`, nil when unbound.
     pub(crate) fn print_unreadable_function(&mut self) -> Result<Value> {
         let slot = self.known_slot(Known::PrintUnreadableFunction);
         Ok(Some(self.variable_value(slot)?).filter(|&v| v != Value::UNBOUND).unwrap_or(Value::NIL))
     }
 
     /// The unreadable objects VALUE's print meets, in order: the calls of
-    /// `print-unreadable-function' print.c's print_vectorlike_unreadable
+    /// `print-unreadable-function` print.c's `print_vectorlike_unreadable`
     /// would make. The print's number-table state is left as it was.
     pub(crate) fn print_unreadables(&mut self, value: Value, quoted: bool, overrides: Value, target: PrintTarget) -> Result<Vec<Value>> {
         let index = self.print_number_index;
@@ -125,9 +125,9 @@ impl Vm {
     }
 
     /// VALUE printed, each unreadable object it meets taking the next of
-    /// ANSWERS, the values of `print-unreadable-function' for the objects
-    /// [`Self::print_unreadables'] listed: nil prints the object as usual,
-    /// a string prints as `princ' would, and anything else prints nothing.
+    /// ANSWERS, the values of `print-unreadable-function` for the objects
+    /// [`Self::print_unreadables`] listed: nil prints the object as usual,
+    /// a string prints as `princ` would, and anything else prints nothing.
     pub(crate) fn print_render_answered(&mut self, value: Value, quoted: bool, overrides: Value, target: PrintTarget, answers: Vec<Value>) -> Result<String> {
         let unreadable = Unreadable::Answered(answers, Default::default());
         self.print_render_as(value, quoted, overrides, target, unreadable).map(|(text, _)| text)
@@ -206,7 +206,7 @@ impl Vm {
         Ok((printed?, options.unreadable))
     }
 
-    /// Fprint_preprocess: under print-circle, fill print-number-table with
+    /// `Fprint_preprocess`: under print-circle, fill print-number-table with
     /// OBJECT's circle candidates, keeping those seen once as t, for
     /// cl-print's own printing.
     pub(super) fn print_preprocess_only(&mut self, object: Value) -> Result<()> {
@@ -226,7 +226,7 @@ impl Vm {
         self.publish_print_number_table(Some(slot), table, options.graph.get_mut(), true)
     }
 
-    /// print_string for princ of a plain string to TARGET, a multibyte
+    /// `print_string` for princ of a plain string to TARGET, a multibyte
     /// buffer or the stream: the printer's own escaping (octal under
     /// NONASCII), without print's numbering state.
     pub(super) fn print_plain_string(&self, value: Value, target: PrintTarget, nonascii: bool) -> Result<String> {
@@ -234,7 +234,7 @@ impl Vm {
         self.print_body(value, false, &options, 0)
     }
 
-    /// GNU print_preprocess: mark each circle candidate in OBJECT's
+    /// GNU `print_preprocess`: mark each circle candidate in OBJECT's
     /// traversal order, numbering one when it is reached a second time.
     fn print_preprocess(&mut self, value: Value, quoted: bool, options: &mut PrintOptions, continuous: bool, table: Value) -> Result<()> {
         use char_table::CharTableSlot;
@@ -324,7 +324,7 @@ impl Vm {
         Ok(())
     }
 
-    /// print_circle_candidate_p: conses, nonempty strings and arrays, and
+    /// `print_circle_candidate_p`: conses, nonempty strings and arrays, and
     /// under print-gensym uninterned symbols.
     fn circle_candidate(&self, v: Value, gensym: bool) -> bool {
         v.tag() == 3
@@ -336,7 +336,7 @@ impl Vm {
 
     /// Store the marks in print-number-table as print.c does: entries keep
     /// the insertion order of the traversal, and objects seen once are
-    /// removed, unless KEEP_ONCE. Sub-char-tables have no Lisp key and stay
+    /// removed, unless `KEEP_ONCE`. Sub-char-tables have no Lisp key and stay
     /// private. A new table goes to the variable's SLOT; without one (an
     /// overriding binding) nothing outlives the call to see it.
     fn publish_print_number_table(&mut self, slot: Option<usize>, mut table: Value, graph: &PrintGraph, keep_once: bool) -> Result<()> {
@@ -359,7 +359,7 @@ impl Vm {
         Ok(())
     }
 
-    /// print.c assigns Vprint_number_table directly, without watchers.
+    /// print.c assigns `Vprint_number_table` directly, without watchers.
     fn set_print_number_table(&mut self, slot: usize, value: Value) -> Result<()> {
         let base = self.indirect_variable(slot);
         match self.binding(base, true)? {
@@ -421,7 +421,7 @@ impl Vm {
         runs
     }
 
-    /// A symbol print-gensym marks with `#:': one not interned in the
+    /// A symbol print-gensym marks with `#:`: one not interned in the
     /// initial obarray.
     fn printed_as_gensym(&self, value: Value) -> bool {
         value.index_if(7).and_then(|n| n.checked_sub(1))
@@ -514,7 +514,7 @@ impl Vm {
         Ok(out)
     }
 
-    /// print.c PVEC_PROCESS: VALUE's name if it is a process, inside
+    /// print.c `PVEC_PROCESS`: VALUE's name if it is a process, inside
     /// #<process ...> when QUOTED.
     fn printed_process(&self, value: Value, quoted: bool) -> Option<String> {
         let Some(data::Object::Process(process)) = self.object_if(value) else { return None };
@@ -531,8 +531,8 @@ impl Vm {
         Ok(Some(if options.symbols_bare { symbol } else { format!("#<symbol {symbol} at {}>", pos.integer_value().unwrap_or_default()) }))
     }
 
-    /// print.c's PVEC_WINDOW, PVEC_FRAME, PVEC_TERMINAL and PVEC_OVERLAY,
-    /// whose names print as `princ' prints them; None for another object.
+    /// print.c's `PVEC_WINDOW`, `PVEC_FRAME`, `PVEC_TERMINAL` and `PVEC_OVERLAY`,
+    /// whose names print as `princ` prints them; None for another object.
     /// A frame's pointer is its record's address, as GNU's is.
     fn print_display_object(&self, value: Value, options: &PrintOptions, depth: usize) -> Result<Option<String>> {
         let buffer_name = |buffer: Value| self.buffer_state(buffer).ok()
@@ -567,7 +567,7 @@ impl Vm {
         }))
     }
 
-    /// Whether print.c prints VALUE through print_vectorlike_unreadable:
+    /// Whether print.c prints VALUE through `print_vectorlike_unreadable`:
     /// a pseudovector other than a vector, record, closure, char-table,
     /// hash table, bignum or bool-vector, so a buffer, marker, window,
     /// frame, process, overlay, obarray, symbol with position or primitive.
@@ -577,8 +577,8 @@ impl Vm {
             | Terminal(_) | WindowConfiguration(_) | Process(_) | Overlay(_) | Obarray(_) | Sqlite(_) | Treesit(_) | SymbolWithPos(..)))
     }
 
-    /// print.c PVEC_MARKER: `#<marker [(moves after insertion) ]at N in
-    /// BUFFER>' or `in no buffer'; ESCAPED for printer output (symkey.rs).
+    /// print.c `PVEC_MARKER`: `#<marker [(moves after insertion) ]at N in
+    /// BUFFER>` or `in no buffer`; ESCAPED for printer output (symkey.rs).
     pub(crate) fn marker_text(&self, value: Value, escaped: bool) -> Option<String> {
         let Some(data::Object::Marker(marker)) = self.object_if(value) else { return None };
         let mut text = String::from("#<marker ");
@@ -598,20 +598,20 @@ impl Vm {
 
 #[derive(Default)]
 /// NESTING is the print depth; PATH the objects being printed at each depth
-/// (print.c being_printed), which a container met again prints as #DEPTH
+/// (print.c `being_printed`), which a container met again prints as #DEPTH
 /// without print-circle; QUOTES counts the quote shorthands in progress,
 /// which take no depth of their own but still bound the recursion;
-/// BACKQUOTES the backquotes being printed (print.c new_backquote_output).
+/// BACKQUOTES the backquotes being printed (print.c `new_backquote_output`).
 /// MARKS is print.c's number table for print-circle; INSERTED lists the
 /// Lisp keys preprocessing added to it, in order.
 struct PrintGraph { marks: HashMap<(u8, u64), CircleMark>, inserted: Vec<Value>, nesting: usize, path: Vec<u64>, quotes: usize, backquotes: usize }
-/// A Vprint_number_table value: `t' seen once, -N shared and unprinted,
+/// A `Vprint_number_table` value: `t` seen once, -N shared and unprinted,
 /// N printed, or any other value a caller stored.
 #[derive(Clone, Copy, PartialEq)]
 enum CircleMark { Once, Pending(i64), Printed(i64), Other(Value) }
 enum Label { Plain, Define(i64), Refer(i64), Text(Value) }
 impl PrintGraph {
-    /// print_object's table step: `#N=` the first time a shared object
+    /// `print_object`'s table step: `#N=` the first time a shared object
     /// prints, `#N#` after.
     fn label(&mut self, key: (u8, u64)) -> Label {
         match self.marks.get(&key).copied() {
@@ -627,7 +627,7 @@ impl PrintGraph {
     }
 }
 /// What a print does with an unreadable object (print.c
-/// print_vectorlike_unreadable) for `print-unreadable-function'.
+/// `print_vectorlike_unreadable`) for `print-unreadable-function`.
 // CELL(Held): The printer's state for one print, which can call Lisp.
 enum Unreadable {
     /// The variable is nil: print it as usual.
@@ -642,7 +642,7 @@ enum Unreadable {
 /// Where a print's text goes, as print.c's PRINTCHARFUN tells it apart.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PrintTarget {
-    /// A multibyte buffer (or the print buffer of `prin1-to-string').
+    /// A multibyte buffer (or the print buffer of `prin1-to-string`).
     Buffer,
     /// stdout or the echo area (t), or a unibyte buffer.
     Stream,
@@ -655,7 +655,7 @@ struct PrintOptions {
     unreadable: Unreadable,
     length: Option<usize>, level: Option<i64>, quoted: bool, newlines: bool,
     nonascii: bool, multibyte: bool, controls: bool, circle: bool, gensym: bool, symbols_bare: bool,
-    /// Where the output goes (print_string_1's cases).
+    /// Where the output goes (`print_string_1`'s cases).
     target: PrintTarget,
     /// Objects printed, for the quit probe (`print_object`).
     // CELL(Plain)
@@ -681,7 +681,7 @@ impl Vm {
             .map(|view| String::from_utf8_lossy(view.bytes).into_owned())
             .unwrap_or_default()
     }
-    /// data.c minmax_driver: markers become their positions, a later
+    /// data.c `minmax_driver`: markers become their positions, a later
     /// argument wins only when strictly better (ties keep the first, with
     /// its own type), and a NaN that does not win is returned at once.
     /// Past a chunk of arguments, polled between chunks (`Vm::kernel_poll`,

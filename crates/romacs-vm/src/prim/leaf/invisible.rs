@@ -8,7 +8,7 @@ use column_scan::ScanEnd;
 type LineText = (String, usize, usize, fn(char) -> usize);
 
 impl Leaf<'_> {
-    /// SANE_TAB_WIDTH of the current buffer.
+    /// `SANE_TAB_WIDTH` of the current buffer.
     pub(crate) fn tab_width(&mut self) -> std::result::Result<usize, Fault> {
         let variable = self.intern("tab-width");
         Ok(self.variable_value(variable)?.and_then(|v| v.integer_value())
@@ -63,8 +63,8 @@ impl Leaf<'_> {
             .map_err(Fault::Error)?;
         self.set_point_byte(at.0)
     }
-    /// indent.c position_indentation from the start of point's line:
-    /// spaces and tabs, and characters of category `\s'.
+    /// indent.c `position_indentation` from the start of point's line:
+    /// spaces and tabs, and characters of category `\s`.
     pub fn current_indentation(&mut self) -> super::super::Out {
         let tab = self.tab_width()?;
         let (line, ..) = self.line_text()?;
@@ -142,8 +142,8 @@ impl Leaf<'_> {
             .map_err(Fault::Error)
     }
 
-    /// TEXT_PROP_MEANS_INVISIBLE (xdisp.c invisible_prop) over the current
-    /// buffer's `buffer-invisibility-spec': 0 visible, 1 invisible, 2
+    /// `TEXT_PROP_MEANS_INVISIBLE` (xdisp.c `invisible_prop`) over the current
+    /// buffer's `buffer-invisibility-spec`: 0 visible, 1 invisible, 2
     /// invisible with an ellipsis. The whole PROPERTY is matched first,
     /// then each element of a list, both with eq; the first match wins.
     pub(crate) fn invisible_kind(&mut self, property: Value) -> std::result::Result<u8, Fault> {

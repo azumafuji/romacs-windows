@@ -4,7 +4,7 @@
 //! pixels whose bodies are 59 columns each, and a tab bar of one line that
 //! puts the root window 25 pixels down. Window dividers and the internal
 //! border (romacs-chrome.el's pane gap) against pinned GNU X11's answers
-//! on the same frame (frame_chrome.el, frame_chrome.gnu).
+//! on the same frame (`frame_chrome.el`, `frame_chrome.gnu`).
 #[path = "support/tree_lisp.rs"]
 mod tree_lisp;
 use romacs_vm::Vm;
@@ -134,7 +134,7 @@ fn defined_fringe_bitmaps_take_numbers_above_the_standard_ones() {
 }
 
 /// tab-bar.el's width cache: a hash table on a test of GNU's own
-/// `equal-including-properties' and its hash.
+/// `equal-including-properties` and its hash.
 #[test]
 fn a_hash_table_test_of_equal_including_properties_works() {
     let mut vm = session(false);
@@ -220,7 +220,7 @@ fn the_mini_window_has_no_bottom_divider_and_ordinary_windows_do() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// window.c's prepared_check: along a combination's axis its children sum
+/// window.c's `prepared_check`: along a combination's axis its children sum
 /// to it, across it each is as large; each body is its window less its
 /// divider, fringes, margins, header and mode line; the root window fills
 /// the text area above the mini-window.
@@ -264,10 +264,10 @@ fn balance_windows_with_dividers_matches_gnu() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Under `romacs-classic-chrome' every value is 0 again, and every
+/// Under `romacs-classic-chrome` every value is 0 again, and every
 /// assertion above about a window-system frame's geometry holds as it does
 /// without the chrome. (The bitmap numbers of
-/// `defined_fringe_bitmaps_take_numbers_above_the_standard_ones' count
+/// `defined_fringe_bitmaps_take_numbers_above_the_standard_ones` count
 /// the bitmaps GNU's fringe.el defines in this session, so it is not run.)
 #[test]
 fn classic_chrome_is_todays_geometry() {
@@ -284,7 +284,7 @@ fn classic_chrome_is_todays_geometry() {
 }
 
 /// A divider width change keeps every allocation and changes bodies, so
-/// the next redisplay runs `window-size-change-functions', and the one
+/// the next redisplay runs `window-size-change-functions`, and the one
 /// after it none.
 #[test]
 fn a_divider_change_runs_the_size_change_functions() {
@@ -327,7 +327,7 @@ fn luminance(rgb: [f64; 3]) -> f64 {
 }
 
 /// An inactive pane's default text, blended toward the frame background
-/// (the default background) by the largest `romacs-pane-dim', 0.3, keeps
+/// (the default background) by the largest `romacs-pane-dim`, 0.3, keeps
 /// WCAG AA contrast (4.5) on the shipped palette, whether the blend is in
 /// sRGB values or in linear light (an sRGB surface's).
 #[test]
@@ -346,7 +346,7 @@ fn a_dimmed_pane_keeps_aa_contrast() {
     }
 }
 
-/// `gnu_session' with romacs-chrome.el's panes and Romacs's themes on the
+/// `gnu_session` with romacs-chrome.el's panes and Romacs's themes on the
 /// theme path.
 fn themed_session() -> Vm {
     let mut vm = gnu_session();
@@ -358,10 +358,10 @@ fn themed_session() -> Vm {
 
 fn chrome(vm: &mut Vm) -> romacs_layout_input::FrameChrome { vm.frame_snapshot(1216, 876).unwrap().chrome }
 
-/// The edge and hairline are the `romacs-pane-focus' and
-/// `romacs-pane-border' faces as the display realises them: a theme, a
+/// The edge and hairline are the `romacs-pane-focus` and
+/// `romacs-pane-border` faces as the display realises them: a theme, a
 /// customised face and an inherited colour show on the next snapshot with
-/// no parameter set, and `romacs-chrome-state' reports them.
+/// no parameter set, and `romacs-chrome-state` reports them.
 #[test]
 fn pane_chrome_colours_are_the_faces() {
     let mut vm = themed_session();

@@ -1,10 +1,10 @@
 //! gnulib diffseq.h `compareseq` as editfns.c configures it for
 //! `replace-region-contents`: Myers' O(ND) difference with Eggert's
-//! TOO_EXPENSIVE and big-snake heuristics, over character codes. The
+//! `TOO_EXPENSIVE` and big-snake heuristics, over character codes. The
 //! partition choices are GNU's, so the edit script, and with it which
 //! markers and properties survive a replacement, is GNU's.
 
-/// diffseq.h SNAKE_LIMIT: snakes longer than this are "big".
+/// diffseq.h `SNAKE_LIMIT`: snakes longer than this are "big".
 const SNAKE_LIMIT: isize = 20;
 
 /// The characters each sequence loses (A) and gains (B), or None when the
@@ -55,7 +55,7 @@ struct Context<'a> {
     offset: isize,
     too_expensive: isize,
     deadline: Option<std::time::Instant>,
-    /// buffer_chars_equal's quit counter: the deadline is read when it wraps.
+    /// `buffer_chars_equal`'s quit counter: the deadline is read when it wraps.
     quit: u16,
     aborted: bool,
     deletions: Vec<bool>,
@@ -69,7 +69,7 @@ impl Context<'_> {
         self.deadline.is_some_and(|d| d < crate::host::monotonic())
     }
 
-    /// buffer_chars_equal: an abort found here unwinds the whole comparison,
+    /// `buffer_chars_equal`: an abort found here unwinds the whole comparison,
     /// as GNU's longjmp does.
     fn equal(&mut self, x: isize, y: isize) -> bool {
         self.quit = self.quit.wrapping_add(1);
@@ -194,7 +194,7 @@ impl Context<'_> {
         part
     }
 
-    /// Past TOO_EXPENSIVE: halfway between the best forward and backward
+    /// Past `TOO_EXPENSIVE`: halfway between the best forward and backward
     /// diagonals so far.
     fn halfway(&mut self, xoff: isize, xlim: isize, yoff: isize, ylim: isize, (fmin, fmax): (isize, isize), (bmin, bmax): (isize, isize)) -> Partition {
         let (mut fxybest, mut fxbest) = (-1, 0);

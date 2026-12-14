@@ -1,7 +1,7 @@
 //! Child frames against pinned GNU: the frame and window queries packages
-//! such as posframe, keymap-popup and which-key observe (child_frames.el),
+//! such as posframe, keymap-popup and which-key observe (`child_frames.el`),
 //! evaluated form by form in one session and compared, as printed, with
-//! pinned GNU X11's answers (child_frames.gnu, child_frames_oracle.py).
+//! pinned GNU X11's answers (`child_frames.gnu`, `child_frames_oracle.py`).
 use romacs_vm::{Local, Vm};
 #[path = "support/cells.rs"]
 mod cells;
@@ -55,9 +55,9 @@ fn a_child_frame_leaves_its_parents_windows_alone() {
 }
 
 /// A child frame starts with a copy of each of its parent's faces, as a
-/// frame `make-frame' makes gets them from `face-set-after-frame-default':
-/// `copy-face' copies on every frame in `frame-list' (cc-mode's
-/// `c-make-inverse-face' with a popup up), and the copies are the frame's own.
+/// frame `make-frame` makes gets them from `face-set-after-frame-default`:
+/// `copy-face` copies on every frame in `frame-list` (cc-mode's
+/// `c-make-inverse-face` with a popup up), and the copies are the frame's own.
 #[test]
 fn a_child_frame_has_its_parents_faces() {
     let mut vm = Vm::new();
@@ -144,7 +144,7 @@ fn an_edit_on_a_child_outdates_its_memo() {
 }
 
 /// Positions as frame.c reads them for a child frame: a negative integer
-/// or `(- N)' from the parent's far edge, a float a fraction of the room.
+/// or `(- N)` from the parent's far edge, a float a fraction of the room.
 #[test]
 fn child_frame_positions_count_from_either_edge() {
     let mut vm = Vm::new();
@@ -185,7 +185,7 @@ fn child_frame_snapshots_survive_a_collecting_mode_line() {
     }
 }
 
-/// A child frame hosting the minibuffer window (`romacs--host-minibuffer'):
+/// A child frame hosting the minibuffer window (`romacs--host-minibuffer`):
 /// the frame's windows take its line, the minibuffer window is laid out on
 /// the host's top edge and drawn there, it grows the host downward, and
 /// giving it back, or deleting the host, restores the line.
@@ -244,7 +244,7 @@ fn a_hosted_minibuffer_takes_no_line_of_the_frame() {
 }
 
 /// Input wider than the minibuffer window wraps: the window takes a line
-/// per row (a row holds one column less than the window, for the `\'
+/// per row (a row holds one column less than the window, for the `\`
 /// continuation glyph), so a narrow layer grows to show all of it.
 #[test]
 fn a_hosted_minibuffer_grows_for_its_wrapped_rows() {
@@ -286,7 +286,7 @@ fn a_hosted_minibuffer_wraps_wide_glyphs_whole() {
 
 /// Each alpha setter the display saw, with its frame's id.
 type Alphas = std::rc::Rc<std::cell::RefCell<Vec<(u64, [f32; 2], f32)>>>;
-/// A window system that records each `alpha' setter with its frame's id.
+/// A window system that records each `alpha` setter with its frame's id.
 struct AlphaDisplay(Alphas);
 impl romacs_vm::DisplayHost for AlphaDisplay {
     fn window_system(&self) -> &str { "pgtk" }
@@ -298,10 +298,10 @@ impl romacs_vm::DisplayHost for AlphaDisplay {
     fn set_frame_alpha(&mut self, frame: u64, alpha: [f32; 2], limit: f32) { self.0.borrow_mut().push((frame, alpha, limit)); }
 }
 
-/// A child frame's `alpha' and `alpha-background', given at creation or
-/// later, as pinned GNU's (x_create_frame's gui_default_parameter after the
+/// A child frame's `alpha` and `alpha-background`, given at creation or
+/// later, as pinned GNU's (`x_create_frame`'s `gui_default_parameter` after the
 /// frame is listed, so a refused one leaves the frame): its own background
-/// opacity in its snapshot, its own `alpha' setters sent with its id, the
+/// opacity in its snapshot, its own `alpha` setters sent with its id, the
 /// host frame's untouched. GNU X11 answers (50 0.6999999998835846
 /// (args-out-of-range 0 100) (wrong-type-argument numberp a) 3 nil (40 . 60)
 /// (args-out-of-range 0.0 1.0) 1.5 nil); its 0.69... is X11 reading the

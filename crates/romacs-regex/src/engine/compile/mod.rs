@@ -43,7 +43,7 @@ impl std::fmt::Display for RegexCompileError {
 }
 
 /// Compile stack entry — tracks open groups during compilation.
-/// Mirrors GNU's compile_stack_elt_t.
+/// Mirrors GNU's `compile_stack_elt_t`.
 #[derive(Clone, Debug)]
 struct CompileStackEntry {
     /// Bytecode position of the start of the group's alternatives.
@@ -52,7 +52,7 @@ struct CompileStackEntry {
     fixup_alt_jump: Option<usize>,
     /// The actual group number assigned to this \( (None for shy groups).
     assigned_group: Option<usize>,
-    /// Bytecode position of the group's StartMemory (or OnFailureJump
+    /// Bytecode position of the group's `StartMemory` (or `OnFailureJump`
     /// for shy groups). Used by postfix ops like ? * + after \).
     group_bytecode_start: usize,
 }

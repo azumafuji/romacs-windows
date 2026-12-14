@@ -30,7 +30,7 @@ const STEP: usize = 1;
 
 /// COLS cells of the thread for WORK in COLOUR (RGB), BEATS of progress
 /// reported, after MOVED seconds; its bead, a knot of the wave's dots
-/// where it is, in BEAD_COLOUR (the text's colour).
+/// where it is, in `BEAD_COLOUR` (the text's colour).
 pub fn thread(cols: usize, work: Work, beats: u64, colour: u32, bead_colour: u32, moved: f64) -> Vec<Cell> {
     let tau = std::f64::consts::TAU;
     let (amplitude, centre) = match work {

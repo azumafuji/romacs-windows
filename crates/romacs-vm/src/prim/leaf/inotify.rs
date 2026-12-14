@@ -6,7 +6,7 @@
 use super::*;
 use std::os::fd::AsFd;
 
-/// One `struct inotify_event': its descriptor, mask, cookie and name bytes
+/// One `struct inotify_event`: its descriptor, mask, cookie and name bytes
 /// (empty for an event on the watched file itself).
 #[derive(Debug, PartialEq)]
 pub(crate) struct Record {
@@ -35,7 +35,7 @@ pub(crate) fn records(bytes: &[u8]) -> Vec<Record> {
 }
 
 impl Leaf<'_> {
-    /// report_file_notify_error: (file-notify-error STRING ERRNO-TEXT . DATA).
+    /// `report_file_notify_error`: (file-notify-error STRING ERRNO-TEXT . DATA).
     pub(super) fn file_notify_error(&mut self, what: &str, error: &std::io::Error, data: Value) -> Fault {
         let data = if data == Value::NIL || self.pair(data).is_some() { data } else { self.cons(data, Value::NIL) };
         let text = self.string(&io_text(error));
@@ -45,7 +45,7 @@ impl Leaf<'_> {
         Fault::Signal(self.intern("file-notify-error"), data)
     }
 
-    /// inotify_add_watch on FILE with MASK (IN_MASK_ADD and IN_EXCL_UNLINK
+    /// `inotify_add_watch` on FILE with MASK (`IN_MASK_ADD` and `IN_EXCL_UNLINK`
     /// already in it), making the instance first: the watch descriptor.
     pub(crate) fn inotify_add_watch(&mut self, file: Value, mask: u32) -> Out {
         let name = std::ffi::CString::new(self.file_name_bytes(file)?)
@@ -62,7 +62,7 @@ impl Leaf<'_> {
         }
     }
 
-    /// inotify_rm_watch of WD.
+    /// `inotify_rm_watch` of WD.
     pub(crate) fn inotify_rm_watch(&mut self, wd: i64) -> Out {
         let Some(fd) = self.vm.inotify.as_ref() else { return Ok(Value::NIL) };
         match crate::host::inotify_rm_watch(fd.as_fd(), wd as i32) {

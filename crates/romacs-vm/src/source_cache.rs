@@ -12,7 +12,7 @@ pub struct SourceCacheStats {
     pub compilations: u64,
     pub invalidations: u64,
     pub disk_hits: u64,
-    /// `(lambda ...)' lists called as functions compiled (`lambda_list_closure').
+    /// `(lambda ...)` lists called as functions compiled (`lambda_list_closure`).
     pub lambda_compiles: u64,
 }
 #[derive(Clone, romacs_snapshot::Snapshot)]
@@ -22,8 +22,8 @@ struct Entry {
     specials: Vec<(String, SpecialKind)>,
     calls: Vec<(usize, bool)>,
 }
-/// A `(lambda ...)' list's compiled closure (`Vm::lambda_list_closure'):
-/// the list as it was compiled (`lambda_snapshot'), and the world epoch it
+/// A `(lambda ...)` list's compiled closure (`Vm::lambda_list_closure`):
+/// the list as it was compiled (`lambda_snapshot`), and the world epoch it
 /// was compiled in.
 #[derive(romacs_snapshot::Snapshot)]
 pub(super) struct LambdaList {
@@ -230,12 +230,12 @@ impl Vm {
         };
         Ok((function, compiled, e))
     }
-    /// eval.c funcall_lambda's reading of a `(lambda ARGS . BODY)' list
+    /// eval.c `funcall_lambda`'s reading of a `(lambda ARGS . BODY)` list
     /// called as a function: the closure evaluating LIST makes in GNU's
-    /// dynamic dialect (`eval_primitive'). It is reused while LIST is still
-    /// the text it was compiled from (`lambda_unchanged') and no function cell
-    /// has changed since (`world_version', which every `defun', `defmacro',
-    /// `defalias' and `fset' advances): its macros, its inner lambdas' too,
+    /// dynamic dialect (`eval_primitive`). It is reused while LIST is still
+    /// the text it was compiled from (`lambda_unchanged`) and no function cell
+    /// has changed since (`world_version`, which every `defun`, `defmacro`,
+    /// `defalias` and `fset` advances): its macros, its inner lambdas' too,
     /// expand once per definition, as GNU expands a closure's, not on every
     /// call as GNU's interpreter does with a list (ledger/divergences
     /// VM2-LAMBDA-LIST-EXPAND). In that dialect every binding is dynamic,
@@ -265,7 +265,7 @@ impl Vm {
         }
         Ok(closure)
     }
-    /// Whether LIST is still as SNAPSHOT (`lambda_snapshot') recorded it:
+    /// Whether LIST is still as SNAPSHOT (`lambda_snapshot`) recorded it:
     /// the same walk, compared object by object as it goes.
     fn lambda_unchanged(&self, list: Value, snapshot: &[LambdaNode]) -> bool {
         let mut recorded = snapshot.iter();
@@ -306,7 +306,7 @@ impl Vm {
     }
     /// LIST's mutable objects as they are now, depth first: what a later
     /// call compares to decide the list is unchanged. None past
-    /// `LAMBDA_WALK_LIMIT' objects, which a circular list reaches.
+    /// `LAMBDA_WALK_LIMIT` objects, which a circular list reaches.
     fn lambda_snapshot(&self, list: Value) -> Option<Vec<LambdaNode>> {
         let mut nodes = Vec::new();
         let mut pending = vec![list];
@@ -340,7 +340,7 @@ impl Vm {
         Some(nodes)
     }
     /// Code for FORM, a datum evaluated again and again (a mode-line
-    /// `:eval' form): compiled once and cached by its structure while its
+    /// `:eval` form): compiled once and cached by its structure while its
     /// guard holds. GNU evaluates the same object each time, so its
     /// constants are shared across evaluations as GNU's are. A datum
     /// holding an uninterned symbol or an object with no spelling has no
@@ -499,7 +499,7 @@ impl Vm {
     /// none. Nothing holds collection at a form's top level, so the form is
     /// read from its root again after anything that may run Lisp, and its
     /// arguments go to the expander as the reader made them, as GNU's
-    /// `macroexpand' passes them. SOURCE when the form is the reader's datum
+    /// `macroexpand` passes them. SOURCE when the form is the reader's datum
     /// as read: only the backquote's template needs its spelling.
     pub(super) fn expand_rooted(&mut self, frame: &crate::gc::RootFrame, i: usize, source: bool) -> Result<bool> {
         let Ok((head, _)) = self.cons_pair(self.rooted(frame, i)) else {
@@ -646,7 +646,7 @@ impl Vm {
             _ => error,
         })
     }
-    /// A signal's condition and data as compilation reports it: `(NAME DATA...)'.
+    /// A signal's condition and data as compilation reports it: `(NAME DATA...)`.
     fn condition_text(&self, condition: Value, data: Value) -> String {
         let name = self.display(condition).unwrap_or_default();
         let data = self.display(data).unwrap_or_default();

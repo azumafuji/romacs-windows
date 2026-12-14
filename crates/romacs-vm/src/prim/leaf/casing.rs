@@ -56,7 +56,7 @@ impl std::fmt::Write for SpecialCase {
 
 /// GNU's unconditional special casing of CODE (uni-special-uppercase.el,
 /// uni-special-lowercase.el): its full Unicode mapping when that is not
-/// one character, and fits case_character_impl's six-byte buffer.
+/// one character, and fits `case_character_impl`'s six-byte buffer.
 fn special(code: u32, down: bool) -> Option<CaseMapping> {
     use writeable::Writeable;
     let c = char::from_u32(code)?;
@@ -157,7 +157,7 @@ impl CaseReader<'_> {
         Ok(Some(mapped as u32))
     }
 
-    /// What casefiddle.c's case_character makes of CODE in a string or
+    /// What casefiddle.c's `case_character` makes of CODE in a string or
     /// buffer that is MULTIBYTE or not, final sigma aside: in multibyte
     /// text the special casing first, then the table's mapping, else the
     /// Unicode default.
@@ -223,11 +223,11 @@ impl Leaf<'_> {
         Ok(out)
     }
 
-    /// Each of CODES as casefiddle.c's case_character cases it for upcase
+    /// Each of CODES as casefiddle.c's `case_character` cases it for upcase
     /// or downcase: in multibyte text the special casing first, then the
     /// case table's mapping, else the Unicode default, and a capital sigma
     /// changed after a word character and before none becomes final sigma.
-    /// IN_BUFFER, a character with the syntax prefix flag starts no word.
+    /// `IN_BUFFER`, a character with the syntax prefix flag starts no word.
     pub(crate) fn case_mappings(&mut self, codes: &[u32], multibyte: bool, down: bool, in_buffer: bool) -> std::result::Result<Vec<CaseMapping>, Fault> {
         const SIGMA: u32 = 0x3a3;
         let table = self.case_table(down)?;
@@ -342,7 +342,7 @@ fn append_case_mapping(bytes: &mut data::StrBytes, mapped: &[u32], original: u32
     }
 }
 
-/// The case_action of casify_region this VM implements.
+/// The `case_action` of `casify_region` this VM implements.
 #[derive(Clone, Copy)]
 pub(crate) enum RegionCase {
     Up,
@@ -353,7 +353,7 @@ pub(crate) enum RegionCase {
 
 impl Leaf<'_> {
     /// What each character of START..END of the current buffer becomes,
-    /// as casify_region cases it: a multibyte buffer's like a multibyte
+    /// as `casify_region` cases it: a multibyte buffer's like a multibyte
     /// string's (word starts after a syntax prefix flag aside), a unibyte
     /// buffer's byte for byte like a unibyte string's.
     fn region_casing(&mut self, start: i64, end: i64, case: RegionCase) -> std::result::Result<(bool, Vec<u32>, Vec<CaseMapping>), Fault> {
@@ -482,8 +482,8 @@ impl Leaf<'_> {
         Ok(CasePlan { multibyte, codes, cased, span })
     }
 
-    /// casify_region's change of START..END of the current buffer once
-    /// modify_text's hooks ran: the region's undo records, then each
+    /// `casify_region`'s change of START..END of the current buffer once
+    /// `modify_text`'s hooks ran: the region's undo records, then each
     /// character cased in place. The mark is deactivated, unless INHIBITED,
     /// once the planning a quit can end is done. Returns the first and last changed
     /// positions and the characters added, or None when none changed.

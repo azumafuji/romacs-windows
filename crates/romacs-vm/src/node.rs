@@ -22,7 +22,7 @@ impl<'a> From<&'a Form> for Node<'a> {
     }
 }
 
-/// What a datum call of a head `expand.rs' rewrites compiles to.
+/// What a datum call of a head `expand.rs` rewrites compiles to.
 enum Rewrite {
     Done(usize),
     Tree,
@@ -118,7 +118,7 @@ impl Vm {
             Node::V(value) => self.expansion_form(value, 0),
         }
     }
-    /// NODE's value as a quoted constant: the datum itself, as GNU's `quote'
+    /// NODE's value as a quoted constant: the datum itself, as GNU's `quote`
     /// returns it, or a tree's literal.
     pub(crate) fn node_literal(&mut self, node: Node<'_>) -> Result<Value> {
         match node {
@@ -405,7 +405,7 @@ impl Vm {
             },
         }
     }
-    /// Set the variable NAME to register VALUE, as `setq' does: its lexical
+    /// Set the variable NAME to register VALUE, as `setq` does: its lexical
     /// binding, else its global value.
     pub(crate) fn set_variable(&mut self, b: &mut Builder, name: &Name, value: usize) -> Result<()> {
         if let Some(&v) = b.env.get(name) {
@@ -420,14 +420,14 @@ impl Vm {
         Ok(())
     }
     /// Heads whose forms only the tree compiler handles: definitions, which
-    /// lower to built trees, and `condition-case'.
+    /// lower to built trees, and `condition-case`.
     fn tree_only(head: &str) -> bool {
         matches!(head, "defvar-local" | "defcustom" | "defgroup" | "defvar-keymap" | "defvar" | "defconst"
             | "define-obsolete-function-alias" | "defun" | "defmacro" | "condition-case")
             || prim::prims::special_forms::special_form_min(head).is_some()
     }
     /// Whether NODE is a proper list headed by the symbol spelled NAME, as a
-    /// tree's `Form::List' (not a dotted one) is.
+    /// tree's `Form::List` (not a dotted one) is.
     pub(crate) fn node_list_head_is(&self, node: Node<'_>, name: &str) -> bool {
         match node {
             Node::F(Form::List(items)) => matches!(items.first(), Some(Form::Sym(s)) if s == name),
@@ -435,8 +435,8 @@ impl Vm {
             Node::V(_) => self.node_head_is(node, name),
         }
     }
-    /// Whether a datum `setq''s ARGS pair bindable symbols with value forms,
-    /// so none of `let_forms::malformed_setq''s signals applies.
+    /// Whether a datum `setq`'s ARGS pair bindable symbols with value forms,
+    /// so none of `let_forms::malformed_setq`'s signals applies.
     fn setq_well_formed(&self, args: &[Node<'_>]) -> bool {
         args.len().is_multiple_of(2) && args.chunks_exact(2).all(|pair| self.node_bindable(pair[0]))
     }
@@ -451,7 +451,7 @@ impl Vm {
             },
         }
     }
-    /// `let_forms::well_formed_varlist' for a datum.
+    /// `let_forms::well_formed_varlist` for a datum.
     fn varlist_well_formed(&self, varlist: Node<'_>) -> bool {
         let Ok(elts) = self.node_items(varlist) else { return false };
         elts.into_iter().all(|elt| match elt {
@@ -656,7 +656,7 @@ impl Vm {
         Ok(r)
     }
     /// The call of HEAD's function on the values in registers ARGS, as
-    /// `expr_plain_call' emits a call of a defined function.
+    /// `expr_plain_call` emits a call of a defined function.
     fn call_registers(&mut self, b: &mut Builder, head: &str, args: &[usize]) -> usize {
         let sealed = sealed::target(head, args.len()).is_some();
         let loader_guard = if !sealed && b.loader_order && self.names.get(head).is_none_or(|&slot| self.function_void(slot)) {
@@ -687,9 +687,9 @@ impl Vm {
         b.emit(Op::Const(r, value));
         r
     }
-    /// A datum call of HEAD, a head `expand.rs' rewrites, on ARGS: the
-    /// rewrite's code for `and', `or', `cond', `prog1' and `prog2' (its
-    /// temporaries registers), a plain call for a `funcall' it leaves alone,
+    /// A datum call of HEAD, a head `expand.rs` rewrites, on ARGS: the
+    /// rewrite's code for `and`, `or`, `cond`, `prog1` and `prog2` (its
+    /// temporaries registers), a plain call for a `funcall` it leaves alone,
     /// else the tree rewrite.
     fn datum_rewrite(&mut self, b: &mut Builder, head: &str, args: &[Node<'_>]) -> Result<Rewrite> {
         Ok(Rewrite::Done(match head {
@@ -769,8 +769,8 @@ impl Vm {
     fn node_proper_items<'a>(&self, node: Node<'a>) -> Option<Vec<Node<'a>>> {
         self.node_items(node).ok()
     }
-    /// A datum `defvar' or `defconst' of ARGS, as the tree compiler lowers
-    /// one (`expr_tree_call'), or None for a shape it signals for.
+    /// A datum `defvar` or `defconst` of ARGS, as the tree compiler lowers
+    /// one (`expr_tree_call`), or None for a shape it signals for.
     fn defvar_node(&mut self, b: &mut Builder, head: &str, args: &[Node<'_>]) -> Result<Option<usize>> {
         if args.is_empty() || args.len() > 3 || (head == "defconst" && args.len() < 2) {
             return Ok(None);
@@ -813,9 +813,9 @@ impl Vm {
         }
         Ok(Some(Self::constant(b, symbol)))
     }
-    /// A `lambda' of datum parts ARGS and BODY, as `closure' compiles one
+    /// A `lambda` of datum parts ARGS and BODY, as `closure` compiles one
     /// that is no definition: its metadata (a docstring, `(:documentation
-    /// FORM)', an interactive form) taken out, each converted alone.
+    /// FORM)`, an interactive form) taken out, each converted alone.
     fn closure_node(&mut self, b: &mut Builder, args: Node<'_>, body: &[Node<'_>]) -> Result<usize> {
         let params = self.node_form(args)?;
         let params = params.list()?;
@@ -839,7 +839,7 @@ impl Vm {
         let executable = if body.len() == start { &nil[..] } else { &body[start..] };
         self.closure_tail(b, params, doc, iform.as_ref(), executable, false)
     }
-    /// `oclosure_argument' for a node.
+    /// `oclosure_argument` for a node.
     fn oclosure_node(&mut self, b: &mut Builder, node: Node<'_>) -> Result<usize> {
         match node {
             Node::F(form) => self.oclosure_argument(b, form),
@@ -925,7 +925,7 @@ impl Vm {
         Ok(r)
     }
     /// A call headed by a symbol no name reaches, uninterned or of another
-    /// obarray: the same call as a named head's, by its slot. GNU eval_sub
+    /// obarray: the same call as a named head's, by its slot. GNU `eval_sub`
     /// reads its function cell like any symbol's.
     fn generated_call(&mut self, b: &mut Builder, whole: Node<'_>, id: GeneratedName, args: &[Node<'_>]) -> Result<usize> {
         let slot = self.generated_symbol(id).index(7)? - 1;
@@ -962,7 +962,7 @@ mod tests {
 
     /// A special form is its interned symbol: an uninterned `quote` a macro
     /// makes heads a call of that symbol, in a body and at top level, as
-    /// GNU's eval_sub finds no special form in it.
+    /// GNU's `eval_sub` finds no special form in it.
     #[test]
     fn an_uninterned_special_form_name_compiles_as_a_call() {
         let directory = std::env::temp_dir().join(format!("romacs-node-uninterned-{}", std::process::id()));
@@ -983,8 +983,8 @@ mod tests {
         assert_eq!(vm.display(called).unwrap(), "(void-function \"quote\" nil)");
     }
 
-    /// The datum lowerings of `and', `or', `cond', `prog1', `prog2',
-    /// `defvar' and `defconst' give what GNU's special forms give, in a
+    /// The datum lowerings of `and`, `or`, `cond`, `prog1`, `prog2`,
+    /// `defvar` and `defconst` give what GNU's special forms give, in a
     /// body and at top level of an eagerly expanded load.
     #[test]
     fn datum_lowerings_match_the_special_forms() {

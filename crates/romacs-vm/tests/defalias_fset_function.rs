@@ -1,5 +1,5 @@
 //! data.c:993 automatic advice activation: a symbol's
-//! `defalias-fset-function' stores the definition in place of Ffset; its
+//! `defalias-fset-function` stores the definition in place of Ffset; its
 //! signal is defalias's. nadvice relies on it to keep advice on a function
 //! that is still an autoload. Expected answers are pinned GNU 32.0.50's.
 use romacs_vm::Vm;

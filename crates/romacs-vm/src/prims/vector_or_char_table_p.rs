@@ -1,4 +1,4 @@
-//! GNU data.c Fvector_or_char_table_p: exact represented object kinds.
+//! GNU data.c `Fvector_or_char_table_p`: exact represented object kinds.
 use super::*;
 use crate::prim::leaf::Kind;
 

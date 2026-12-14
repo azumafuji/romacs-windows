@@ -121,7 +121,7 @@ pub fn probe_image_reported(
 
 /// The size `image-size` reports for an SVG (margins aside) whose root
 /// start tag, in HEAD, a prefix of the document, gives its extent: the
-/// extent its decode takes from the same attributes (svg.rs `load').  None
+/// extent its decode takes from the same attributes (svg.rs `load`).  None
 /// when the root does not give it.
 #[must_use]
 pub fn probe_svg_reported(

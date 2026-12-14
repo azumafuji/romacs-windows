@@ -1,8 +1,8 @@
 //! Verify mode's reference marker (design note gc-smooth.md 4.7): a second,
 //! plain account of what a collection must keep, sharing no tracing code with
-//! the marker (gc.rs, gc_mark.rs). Its roots are read again from the VM's
+//! the marker (gc.rs, `gc_mark.rs`). Its roots are read again from the VM's
 //! fields, and its walk is one worklist over strong edges: an object's children
-//! come from its own `visit_values', the visitor a moving collection rewrites
+//! come from its own `visit_values`, the visitor a moving collection rewrites
 //! through, which moving stress proves apart from either marker.
 //!
 //! It does not follow a weak table's entries or those of `lambda_lists`
@@ -10,13 +10,13 @@
 //! own obarray holds unless reached, nor the symbols code names: what it
 //! reaches is a floor of what must live, and the mark must have reached all
 //! of it. A miss is a reachable entry the sweep would free.
-//! An undo list it walks as the collection has left it (`Vm::undo_round'),
+//! An undo list it walks as the collection has left it (`Vm::undo_round`),
 //! whole: all that is still on the list is what the mark had to keep.
 //!
 //! What it cannot see: an omission in what it shares with the marker, each
-//! kind's `visit_values' and the accessors of root sources
-//! (`source_code_roots', `Charsets::trace', `Forwarded::visit_values',
-//! `Op::visit_values'), whose own guard is moving stress, which rewrites
+//! kind's `visit_values` and the accessors of root sources
+//! (`source_code_roots`, `Charsets::trace`, `Forwarded::visit_values`,
+//! `Op::visit_values`), whose own guard is moving stress, which rewrites
 //! through them; and a field that holds Values but is in no root list at all,
 //! this one, the marker's or a compaction's.
 use super::*;

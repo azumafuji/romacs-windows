@@ -29,7 +29,7 @@ use romacs_display_protocol::frame_time::EventTime;
 
 use super::frame_sched::{FramePlan, Invalidation, SubmissionResult};
 
-/// One event-loop iteration (about_to_wait or user-event wake).
+/// One event-loop iteration (`about_to_wait` or user-event wake).
 pub(super) static EVENT_LOOP_WAKEUPS: AtomicU64 = AtomicU64::new(0);
 /// Redraw requests issued to winit windows.
 pub(super) static REDRAW_REQUESTS: AtomicU64 = AtomicU64::new(0);
@@ -40,14 +40,14 @@ pub(super) static REDRAW_REQUESTS: AtomicU64 = AtomicU64::new(0);
 /// only through this path, and before it existed their elapsed deadline was
 /// re-armed as a zero-length wait on every pass -- a busy spin.
 pub(super) static DEADLINE_SERVICED_REDRAWS: AtomicU64 = AtomicU64::new(0);
-/// RedrawRequested events received from winit.
+/// `RedrawRequested` events received from winit.
 pub(super) static REDRAW_EVENTS: AtomicU64 = AtomicU64::new(0);
 /// Editor scene commits ingested from the evaluator channel.
 pub(super) static SCENE_COMMITS: AtomicU64 = AtomicU64::new(0);
 /// Root glyph build/render passes (the expensive static-scene path).
 pub(super) static ROOT_GLYPH_PASSES: AtomicU64 = AtomicU64::new(0);
 /// Quads the root frame's pane chrome drew (VM2-PANE-CHROME): its dims,
-/// corners and edges. Zero in GNU's look (`romacs-classic-chrome').
+/// corners and edges. Zero in GNU's look (`romacs-classic-chrome`).
 pub(super) static CHROME_DIVIDER_QUADS: AtomicU64 = AtomicU64::new(0);
 /// Surface submissions on top-level frame windows.
 pub(super) static SURFACE_SUBMISSIONS: AtomicU64 = AtomicU64::new(0);

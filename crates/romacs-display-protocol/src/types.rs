@@ -521,7 +521,7 @@ mod tests;
 
 #[cfg(test)]
 mod round_cells_tests {
-    /// The rounding a slot id takes, against `round', on every kind of value.
+    /// The rounding a slot id takes, against `round`, on every kind of value.
     #[test]
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss, reason = "the reference is the cast")]
     fn round_cells_is_round_clamped() {

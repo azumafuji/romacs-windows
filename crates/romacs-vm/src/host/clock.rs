@@ -14,10 +14,10 @@ use super::sys;
 // Performance counters.
 
 /// User-space instructions the calling thread has retired since its first
-/// call: a pinned Linux hardware counter (perf_event_open), opened once per
+/// call: a pinned Linux hardware counter (`perf_event_open`), opened once per
 /// thread. Unlike time it is load-insensitive and repeatable, so scaling
 /// probes compare work at two sizes by it. None where the kernel refuses
-/// counters (perf_event_paranoid above 2, no PMU) or cannot keep this one
+/// counters (`perf_event_paranoid` above 2, no PMU) or cannot keep this one
 /// counting all the time: a number is always a whole count.
 // HOST(pure): reads through instruction_count, whose first call gates the counter's open
 pub(crate) fn thread_instructions() -> Option<u64> {
@@ -155,7 +155,7 @@ pub fn collection_time() -> Duration {
 }
 
 /// The time since boot, suspended time included (`CLOCK_BOOTTIME`), as
-/// GNU's get_host_uptime reads it; None where the clock is missing.
+/// GNU's `get_host_uptime` reads it; None where the clock is missing.
 // HOST(pure): a clock, a meter or entropy: a query
 pub fn boot_clock() -> Option<Duration> {
     crate::host_calls::counted("boot-clock", || {
@@ -177,7 +177,7 @@ pub fn memory_info() -> Option<[u64; 4]> {
 }
 
 /// getloadavg(3): the 1, 5 and 15 minute averages, as glibc derives them
-/// from sysinfo(2)'s fixed-point loads (SI_LOAD_SHIFT, 16 bits).
+/// from sysinfo(2)'s fixed-point loads (`SI_LOAD_SHIFT`, 16 bits).
 // HOST(pure): a clock, a meter or entropy: a query
 pub fn load_average() -> Option<Vec<f64>> {
     p_read(Fact::Machine, "load-average".into());
@@ -210,7 +210,7 @@ pub fn clock() -> SystemTime {
 
 /// The processor time this process has used, user and system, as
 /// `getrusage (RUSAGE_SELF)` sums them (GNU sysdep.c
-/// `get-internal-run-time'); in build mode none, a per-process fact.
+/// `get-internal-run-time`); in build mode none, a per-process fact.
 // HOST(pure): a clock, a meter or entropy: a query
 pub fn run_time() -> io::Result<Duration> {
     if capturing() {
@@ -238,7 +238,7 @@ pub fn monotonic() -> Instant {
     Instant::now()
 }
 
-/// When a collection started, for `gc-elapsed'; none in build mode, nor in
+/// When a collection started, for `gc-elapsed`; none in build mode, nor in
 /// a builder whose recording has ended (its capture collects), so a world's
 /// heap never depends on how long its collections took.
 // HOST(pure): a clock, a meter or entropy: a query
@@ -273,13 +273,13 @@ pub fn random_seed() -> io::Result<[u8; 4]> {
 /// thread's state over the intervals it missed is unknown. The evaluator
 /// takes them at its next call boundary, a moment later, under the stack
 /// that was running. A sample is never counted for a thread that waits,
-/// so like GNU's CLOCK_THREAD_CPUTIME_ID timer the samples measure the
+/// so like GNU's `CLOCK_THREAD_CPUTIME_ID` timer the samples measure the
 /// thread's CPU time, and no wait is charged with work done before it.
 /// Running means on a CPU: the thread's CPU clock advances between two
-/// reads. Its scheduler state would not do, since `R' also holds while a
+/// reads. Its scheduler state would not do, since `R` also holds while a
 /// woken thread waits for a CPU, and on a loaded host that wait follows
 /// every sleep. (A thread CPU-time timer itself
-/// is not used: under a zero RLIMIT_RTTIME hard limit Linux kills a
+/// is not used: under a zero `RLIMIT_RTTIME` hard limit Linux kills a
 /// thread whose CPU timer fires.) Dropping the sender ends the thread.
 // HOST(acquisition): a sampler thread with its clock and /proc descriptors, in place of a signal timer
 pub fn cpu_sampler(interval: u64, ticks: std::sync::Arc<std::sync::atomic::AtomicU64>) -> io::Result<std::sync::mpsc::Sender<()>> {

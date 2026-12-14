@@ -1,4 +1,4 @@
-//! fns.c `random' over the VM's generator (`crate::random').
+//! fns.c `random` over the VM's generator (`crate::random`).
 use super::*;
 
 impl Leaf<'_> {

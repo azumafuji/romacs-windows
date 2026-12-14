@@ -1,11 +1,11 @@
-//! `insert-file-contents' and `write-region' (prims/fileio.rs): what needs a
+//! `insert-file-contents` and `write-region` (prims/fileio.rs): what needs a
 //! real file checked byte for byte from Rust, the VM's own collector, or a
 //! refusal that must leave the buffer untouched.
 //!
 //! Every expected value was taken from the pinned GNU oracle
 //! (45b0f7699df) with
-//! `format-decode' and `after-insert-file-set-coding' unbound, as in Romacs.
-//! Strings holding a newline are compared with `equal' inside Lisp: Romacs's
+//! `format-decode` and `after-insert-file-set-coding` unbound, as in Romacs.
+//! Strings holding a newline are compared with `equal` inside Lisp: Romacs's
 //! printer escapes the newline where GNU prints it raw, a printer difference
 //! that is not the primitive's.
 use romacs_vm::Vm;
@@ -36,7 +36,7 @@ fn lisp(path: &std::path::Path) -> String {
 
 /// ASCII: the bare registry (before mule-conf.el) has no coding system
 /// that decodes UTF-8, so text these tests read stays 7-bit; GNU's UTF-8
-/// decoding is proven in the loadup regime (real_ert_load.rs).
+/// decoding is proven in the loadup regime (`real_ert_load.rs`).
 const ORG: &str = "* Heading\nA body\n";
 
 fn reviewed_child_output(child: std::process::Child, marker: &str) -> std::process::Output {
@@ -375,8 +375,8 @@ fn write_region_writes_regions_strings_offsets_and_visits() {
     assert_eq!(std::fs::read(f("vs")).unwrap(), b"x");
 }
 
-/// choose_write_coding_system's Lisp calls (prims/write_coding.rs): the
-/// alist's function entry and `select-safe-coding-system-function', the latter
+/// `choose_write_coding_system`'s Lisp calls (`prims/write_coding.rs`): the
+/// alist's function entry and `select-safe-coding-system-function`, the latter
 /// on the widened buffer of a nil START. Each collects; the registers carry
 /// the choice across.
 #[test]
@@ -483,7 +483,7 @@ fn unsupported_reads_refuse_and_leave_the_buffer_alone() {
     assert_eq!(eval(&mut vm, &source), "((6) t no-conversion)");
 }
 
-/// `buffer-file-name' is the one Lisp object a visit leaves behind, held in
+/// `buffer-file-name` is the one Lisp object a visit leaves behind, held in
 /// the buffer's per-buffer slot. It must move with a compacting collection
 /// and still read back as the same live string, with the text unchanged.
 #[test]
@@ -664,7 +664,7 @@ fn visited_modtime_flags_and_timestamp_forms() {
 /// fileio.c:5859: an interactive write names what it wrote in the echo
 /// area and *Messages*: "Wrote" (a VISIT string's file), "Added to" for
 /// an append, "Updated" at an offset, nothing for a quiet VISIT. Pinned
-/// GNU under `emacs -nw -Q' answered these; in batch it says nothing.
+/// GNU under `emacs -nw -Q` answered these; in batch it says nothing.
 #[test]
 fn write_region_reports_the_file_it_wrote_as_gnu_does() {
     let d = dir("wrote");

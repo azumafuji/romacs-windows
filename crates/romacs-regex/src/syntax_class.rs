@@ -42,9 +42,9 @@ pub enum SyntaxClass {
     EndComment = 12,
     /// '@' — Inherit from standard syntax table (Sinherit = 13)
     InheritStd = 13,
-    /// '!' — Generic comment delimiter / comment fence (Scomment_fence = 14)
+    /// '!' — Generic comment delimiter / comment fence (`Scomment_fence` = 14)
     CommentFence = 14,
-    /// '|' — Generic string fence (Sstring_fence = 15)
+    /// '|' — Generic string fence (`Sstring_fence` = 15)
     StringFence = 15,
 }
 

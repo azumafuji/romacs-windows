@@ -17,10 +17,10 @@ pub(crate) enum Op {
     SetGlobal(usize, usize),
     Bind(usize, usize),
     Unbind(usize),
-    /// A `let' binding `eval' compiled before its symbol was special
+    /// A `let` binding `eval` compiled before its symbol was special
     /// (VM2-LATE-SPECIAL1): (slot, cell).  Bound dynamically when the
     /// symbol is special as the binding is made, its cell then holding
-    /// `Value::UNBOUND', which the late reads and writes forward to the
+    /// `Value::UNBOUND`, which the late reads and writes forward to the
     /// symbol's dynamic value; else the cell keeps the lexical value.
     BindLate(usize, usize),
     /// Ends a late binding: unbinds it when it was made dynamically. (cell)
@@ -223,7 +223,7 @@ pub(crate) struct PendingBody {
 }
 
 /// The unexpanded body of a function defined in GNU's non-eager load regime
-/// (src/lread.c:2183: `internal-macroexpand-for-load' not yet fbound).
+/// (src/lread.c:2183: `internal-macroexpand-for-load` not yet fbound).
 ///
 /// `body` is ordinary heap Lisp data: the collector marks it through the
 /// owning function's code mark and forwards it with every other code Value
@@ -240,8 +240,8 @@ pub(crate) struct LazyBody {
     pub(crate) args: Vec<Form>,
     pub(crate) names: Vec<Name>,
     pub(crate) cells: Vec<bool>,
-    /// Which of the captures are late bindings (`Binding::late'), and the
-    /// binding each hides (`Binding::shadow').
+    /// Which of the captures are late bindings (`Binding::late`), and the
+    /// binding each hides (`Binding::shadow`).
     pub(crate) lates: Vec<bool>,
     pub(crate) shadows: Vec<Option<GeneratedName>>,
     pub(crate) local_specials: LocalSpecials,
@@ -251,8 +251,8 @@ pub(crate) struct LazyBody {
     /// expands each form when evaluation reaches it). Its own root is
     /// compiled strictly, so a failure signals instead of deferring again.
     pub(crate) deferred: bool,
-    /// Compiled for `eval' (`evaluating'): its quoted objects are the very
-    /// structure `eval' was handed, as GNU's interpreter evaluates it.
+    /// Compiled for `eval` (`evaluating`): its quoted objects are the very
+    /// structure `eval` was handed, as GNU's interpreter evaluates it.
     pub(crate) evaluated: bool,
     /// A deferred form of a loading file's own (`Builder::file_level`).
     pub(crate) file_level: bool,
@@ -279,7 +279,7 @@ pub(crate) struct Binding {
     pub(crate) reg: usize,
     pub(crate) cell: bool,
     /// A late binding: its cell is read and written through the late ops
-    /// (`Op::BindLate').
+    /// (`Op::BindLate`).
     pub(crate) late: bool,
     /// A late binding's view of the lexical binding of its name it hides,
     /// kept in the environment under this compiler name: while the late

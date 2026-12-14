@@ -36,8 +36,8 @@ impl Vm {
         Ok(crate::overlay_order::highest_overlay(having, |h| h.0).map_or((Value::NIL, Value::NIL), |(item, value)| (value, item.overlay)))
     }
 
-    /// buffer.c make_sortvec_item for a live OVERLAY: its range and its
-    /// `priority' as `overlay-get' reads it.
+    /// buffer.c `make_sortvec_item` for a live OVERLAY: its range and its
+    /// `priority` as `overlay-get` reads it.
     pub(crate) fn overlay_sort_item(&self, overlay: Value) -> Result<SortItem> {
         let (start, end) = self.overlay_range(overlay)?.ok_or("live overlay required")?;
         let priority = match self.names.get("priority") {
@@ -47,7 +47,7 @@ impl Vm {
         let (priority, secondary) = self.sort_priority(priority);
         Ok(SortItem { overlay, start, end, priority, secondary, inserted: self.overlay(overlay)?.inserted })
     }
-    /// An overlay's `priority' PRIORITY as it sorts: (PRIMARY . SECONDARY),
+    /// An overlay's `priority` PRIORITY as it sorts: (PRIMARY . SECONDARY),
     /// or a number with no secondary.
     pub(crate) fn sort_priority(&self, priority: Value) -> (i64, i64) {
         let fixnum = |v: Value| v.integer_value().unwrap_or(0);
@@ -57,8 +57,8 @@ impl Vm {
         }
     }
 
-    /// buffer.c sort_overlays: OVERLAYS in increasing precedence, without
-    /// those whose `window' is a window other than SORTED when SORTED is a
+    /// buffer.c `sort_overlays`: OVERLAYS in increasing precedence, without
+    /// those whose `window` is a window other than SORTED when SORTED is a
     /// window.
     fn sort_overlays_for(&self, mut overlays: Vec<Value>, sorted: Value) -> Result<Vec<Value>> {
         if matches!(self.object_if(sorted), Some(Object::Window(_))) {
@@ -67,7 +67,7 @@ impl Vm {
         self.sort_overlays(overlays)
     }
 
-    /// buffer.c sort_overlays without a window: OVERLAYS in increasing
+    /// buffer.c `sort_overlays` without a window: OVERLAYS in increasing
     /// precedence.
     pub(crate) fn sort_overlays(&self, overlays: Vec<Value>) -> Result<Vec<Value>> {
         let items = overlays.into_iter().map(|o| self.overlay_sort_item(o)).collect::<Result<Vec<_>>>()?;
@@ -140,7 +140,7 @@ impl Vm {
             b.store().overlays().next_change(b.overlay_owner, position.0, b.len_bytes()),
         ))
     }
-    /// `next_overlay_change_byte' in OBJECT's own bytes.
+    /// `next_overlay_change_byte` in OBJECT's own bytes.
     fn next_overlay_change_own(&self, object: Value, at: ByteOffset) -> Result<ByteOffset> {
         let Some(Object::ByteBuffer(_)) = self.object_if(object) else { return self.next_overlay_change_byte(object, at) };
         let Some(text) = self.overlay_store(object) else { return Ok(ByteOffset(usize::MAX)) };
@@ -180,7 +180,7 @@ impl Vm {
             _ => Err("text buffer required".into()),
         }
     }
-    /// `buffer_position' in the coordinates of BUFFER's overlay store.
+    /// `buffer_position` in the coordinates of BUFFER's overlay store.
     fn overlay_position(&self, buffer: Value, v: Value, clip: bool) -> Result<u32> {
         if clip && let Some(Object::Bignum(n)) = self.object_if(v) {
             return if n.sign() == num_bigint::Sign::Minus {
@@ -207,7 +207,7 @@ impl Vm {
         }
         Ok(out)
     }
-    /// OVERLAYS, as `overlay_ends' gave them, into BUFFER's store: the text
+    /// OVERLAYS, as `overlay_ends` gave them, into BUFFER's store: the text
     /// that held them was replaced.
     pub(crate) fn adopt_overlays(&mut self, buffer: Value, overlays: Vec<(Value, usize, usize)>) -> Result<()> {
         if overlays.is_empty() { return Ok(()); }
@@ -615,10 +615,10 @@ impl Vm {
         }
         Ok(())
     }
-    /// buffer.c Foverlay_get: intervals.c lookup_char_property on OVERLAY's
-    /// plist with TEXTPROP false. PROP's own entry, else the last `category'
-    /// symbol's PROP, else the first non-nil `char-property-alias-alist'
-    /// alternative; never `default-text-properties'.
+    /// buffer.c `Foverlay_get`: intervals.c `lookup_char_property` on OVERLAY's
+    /// plist with TEXTPROP false. PROP's own entry, else the last `category`
+    /// symbol's PROP, else the first non-nil `char-property-alias-alist`
+    /// alternative; never `default-text-properties`.
     pub(crate) fn overlay_get(&self, overlay: Value, prop: Value) -> Result<Value> {
         let properties = &self.overlay(overlay)?.properties;
         if properties.is_empty() { return Ok(Value::NIL); }
@@ -659,7 +659,7 @@ impl Vm {
         Ok(self.get_char_property_and_overlay_values(position, property, object)?.0)
     }
 
-    /// textprop.c get_char_property_and_overlay: POSITION's PROPERTY in
+    /// textprop.c `get_char_property_and_overlay`: POSITION's PROPERTY in
     /// OBJECT and the overlay that supplied it, nil for a text property.
     pub(crate) fn get_char_property_and_overlay_values(
         &mut self,
@@ -686,7 +686,7 @@ impl Vm {
         Ok((self.annotation_resolve(&raw, property)?, Value::NIL))
     }
 
-    /// Fget_text_property (POSITION, PROPERTY, OBJECT) for a buffer of
+    /// `Fget_text_property` (POSITION, PROPERTY, OBJECT) for a buffer of
     /// either kind or a string: args-out-of-range outside its text.
     pub(crate) fn text_property_at(&self, object: Value, position: i64, property: Value) -> std::result::Result<Value, crate::prim::Fault> {
         use crate::prim::Fault;
@@ -701,7 +701,7 @@ impl Vm {
         self.annotation_resolve(&place, property).map_err(Fault::Error)
     }
 
-    /// textprop.c get_char_property_and_overlay at BYTE of BUFFER's overlay
+    /// textprop.c `get_char_property_and_overlay` at BYTE of BUFFER's overlay
     /// store, as the display iterator and the field checks ask: PROPERTY
     /// of the character there from the highest overlay that applies to
     /// WINDOW (any overlay when None; one whose `window` property is
@@ -792,8 +792,8 @@ impl Vm {
         }
         Ok(keys)
     }
-    /// The display ignores an overlay whose `window' property names
-    /// another window (xdisp.c load_overlay_strings).
+    /// The display ignores an overlay whose `window` property names
+    /// another window (xdisp.c `load_overlay_strings`).
     pub(crate) fn overlay_applies_to(&self, overlay: Value, window: Value) -> bool {
         let named = self.names.get("window")
             .map_or(Ok(Value::NIL), |&slot| self.overlay_get(overlay, Value::reference(slot + 1, 7)))
@@ -808,10 +808,10 @@ impl Vm {
         Ok(Some((position(start)?, position(end)?)))
     }
 
-    /// editfns.c Fget_pos_property: the PROPERTY a character inserted at
+    /// editfns.c `Fget_pos_property`: the PROPERTY a character inserted at
     /// POSITION would get, from the highest overlay that would cover it,
     /// else from the text property it would inherit (textprop.c
-    /// text_property_stickiness).
+    /// `text_property_stickiness`).
     pub(crate) fn get_pos_property_values(
         &mut self,
         position: Value,
@@ -1257,8 +1257,8 @@ impl Vm {
         limit.map_or(Ok(Value::NIL), |n| Value::integer(n).map_err(Fault::Error))
     }
 
-    /// textprop.c Ftext_property_not_all: the first position in START..END
-    /// whose PROPERTY (as `get-text-property' reads it) is not eq to VALUE.
+    /// textprop.c `Ftext_property_not_all`: the first position in START..END
+    /// whose PROPERTY (as `get-text-property` reads it) is not eq to VALUE.
     /// A property is constant within an interval, so a per-position scan
     /// returns GNU's interval start.
     pub(crate) fn text_property_not_all_values(
@@ -1272,7 +1272,7 @@ impl Vm {
         self.text_property_scan(start, end, property, value, object, false)
     }
 
-    /// textprop.c Ftext_property_any.
+    /// textprop.c `Ftext_property_any`.
     pub(crate) fn text_property_any_values(
         &mut self,
         start: Value,
@@ -1285,7 +1285,7 @@ impl Vm {
     }
 
     /// The first position from START to END whose PROPERTY is (EQUAL) or is
-    /// not (otherwise) `eq' to VALUE.
+    /// not (otherwise) `eq` to VALUE.
     fn text_property_scan(
         &mut self,
         start: Value,
@@ -1550,7 +1550,7 @@ impl Vm {
         result
     }
 
-    /// textprop.c Fprevious_single_char_property_change: walking back from
+    /// textprop.c `Fprevious_single_char_property_change`: walking back from
     /// POSITION over text-property and overlay boundaries, the first where
     /// PROPERTY's char-property value before it differs from the value
     /// before POSITION; else LIMIT (default BEGV).
@@ -1617,7 +1617,7 @@ impl Vm {
         integer(limit)
     }
 
-    /// Fprevious_single_char_property_change's walk in OBJECT, a multibyte
+    /// `Fprevious_single_char_property_change`'s walk in OBJECT, a multibyte
     /// buffer and the current one: from POSITION back to FLOOR, the nearest
     /// position whose character before reads PROPERTY other than INITIAL,
     /// if any is above FLOOR. It steps from one boundary to the nearest
@@ -1649,7 +1649,7 @@ impl Vm {
         }
     }
 
-    /// Fget_char_property in the current buffer: POSITION's PROPERTY from
+    /// `Fget_char_property` in the current buffer: POSITION's PROPERTY from
     /// overlays and text properties, args-out-of-range outside BEGV..ZV.
     pub(crate) fn char_property_accessible(&mut self, position: i64, property: Value) -> crate::prim::Out {
         use crate::prim::Fault;
@@ -1804,12 +1804,12 @@ impl Vm {
         self.annotation_resolve(&raw, prop).map_err(crate::prim::Fault::Error)
     }
 
-    /// fix_position of a non-nil LIMIT.
+    /// `fix_position` of a non-nil LIMIT.
     fn property_limit(&self, limit: Value) -> std::result::Result<Option<i64>, crate::prim::Fault> {
         if limit == Value::NIL { Ok(None) } else { Ok(Some(self.text_property_position(limit)?)) }
     }
 
-    /// textprop.c Fnext_single_property_change: the next position after
+    /// textprop.c `Fnext_single_property_change`: the next position after
     /// POSITION where PROP's text-property value changes, before LIMIT and
     /// the end of OBJECT; else LIMIT.
     pub(crate) fn next_single_property_change_values(&mut self, position: Value, prop: Value, object: Value, limit: Value) -> crate::prim::Out {
@@ -1843,8 +1843,8 @@ impl Vm {
         }
     }
 
-    /// textprop.c Fprevious_single_property_change (PROP given) and
-    /// Fprevious_property_change (PROP None, any property): the previous
+    /// textprop.c `Fprevious_single_property_change` (PROP given) and
+    /// `Fprevious_property_change` (PROP None, any property): the previous
     /// position before POSITION where the value changes, after LIMIT and the
     /// start of OBJECT; else LIMIT.
     pub(crate) fn previous_property_change_values(&mut self, position: Value, prop: Option<Value>, object: Value, limit: Value) -> crate::prim::Out {
@@ -1953,7 +1953,7 @@ impl Vm {
     }
 
     /// The first byte after AT, at most END, where OBJECT's text properties
-    /// or, in a buffer, its overlays may change: compute_stop_pos's bound.
+    /// or, in a buffer, its overlays may change: `compute_stop_pos`'s bound.
     pub(crate) fn next_property_boundary(&self, object: Value, at: ByteOffset, end: ByteOffset) -> Result<ByteOffset> {
         // AT and END are the mirror's; a unibyte buffer's properties are by its own bytes.
         if let Some(Object::ByteBuffer(b)) = self.object_if(object) && let Some(shown) = b.shown() {

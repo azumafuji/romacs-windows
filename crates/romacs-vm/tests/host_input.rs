@@ -1,9 +1,9 @@
-//! `read-from-minibuffer' reading a host keyboard in the middle of an
-//! evaluation (host_input.rs): GNU keyboard.c `read_char' redisplays, then
+//! `read-from-minibuffer` reading a host keyboard in the middle of an
+//! evaluation (`host_input.rs`): GNU keyboard.c `read_char` redisplays, then
 //! waits, while the command that prompted stays suspended.
 //!
 //! GNU 32.0.50 supplied the expected minibuffer contents through
-//! `ert-simulate-keys' with a `post-command-hook' recording `buffer-string'
+//! `ert-simulate-keys` with a `post-command-hook` recording `buffer-string`
 //! in the minibuffer (evidence: crates/romacs-vm-gui/evidence/prompt/
 //! gnu-prompt.el and gnu-prompt.out). GNU printed, for keys "a b c RET" at
 //! "Name: ": RESULT "abc", contents "Name: " "Name: a" "Name: ab" "Name: abc";
@@ -95,7 +95,7 @@ fn host_keys_reach_a_real_prompt_and_ret_returns_the_string() {
     assert_eq!(eval(&mut vm, "(eq (selected-window) (minibuffer-window))"), "nil");
 }
 
-/// C-g at the prompt SIGNALS `minibuffer-quit' (GNU: (quit (minibuffer-quit)));
+/// C-g at the prompt SIGNALS `minibuffer-quit` (GNU: (quit (minibuffer-quit)));
 /// it does not return.
 #[test]
 fn c_g_signals_minibuffer_quit() {
@@ -135,7 +135,7 @@ fn keyboard_macro_input_is_not_taken_from_the_host() {
 }
 
 /// Values the prompting form holds wait in its suspended registers. A command
-/// typed at the prompt collects with those registers live (poll_resume), after
+/// typed at the prompt collects with those registers live (`poll_resume`), after
 /// each host wait has handed the stack back; identity and bytes survive.
 #[test]
 fn values_held_across_host_waits_survive_forced_collections() {
@@ -159,7 +159,7 @@ fn values_held_across_host_waits_survive_forced_collections() {
     assert!(during >= 2, "the churn commands must collect mid-prompt ({during} collections)");
 }
 
-/// Redisplay inside the wait runs Lisp (a mode-line `:eval') in a nested
+/// Redisplay inside the wait runs Lisp (a mode-line `:eval`) in a nested
 /// engine while the prompting frame is suspended, then the outer frame goes on.
 #[test]
 fn redisplay_lisp_runs_nested_inside_the_wait() {
@@ -173,9 +173,9 @@ fn redisplay_lisp_runs_nested_inside_the_wait() {
     assert!(seen.mode_lines.iter().all(|m| m.contains("ml-7")), "{:?} {:?}", seen.mode_lines, vm.take_display_diagnostics());
 }
 
-/// Pending input skips redisplay (keyboard.c detect_input_pending); a resize
+/// Pending input skips redisplay (keyboard.c `detect_input_pending`); a resize
 /// redisplays at the new geometry and keeps waiting; a closed frame signals
-/// `quit' through every level.
+/// `quit` through every level.
 #[test]
 fn pending_input_resize_and_close() {
     let (mut vm, seen) = vm_with(vec![key('p'), RET], true);
@@ -195,7 +195,7 @@ fn pending_input_resize_and_close() {
 
 
 /// The painter's window ends are committed as GNU's redisplay does, so Lisp
-/// after the prompt sees the `window-end' of the frame that was shown.
+/// after the prompt sees the `window-end` of the frame that was shown.
 #[test]
 fn layout_ends_from_the_wait_are_committed() {
     let (mut vm, seen) = vm_with(vec![], false);
@@ -223,8 +223,8 @@ fn every_call_path_reads_through_the_reentrant_primitive() {
     );
 }
 
-/// keyboard.c read_char: a host character goes through
-/// `keyboard-translate-table' (a char-table, or a string or vector it is
+/// keyboard.c `read_char`: a host character goes through
+/// `keyboard-translate-table` (a char-table, or a string or vector it is
 /// shorter than), a nil entry meaning no translation; macro and unread
 /// events do not.
 #[test]
@@ -237,9 +237,9 @@ fn host_characters_go_through_keyboard_translate_table() {
     assert_eq!(eval(&mut vm, "(let ((keyboard-translate-table \"\\0z\")) (read-string \"T: \"))"), "\"x\"");
 }
 
-/// keyboard.c read_char: a focus change arriving while Lisp reads (M-x, any
-/// minibuffer prompt) runs its `special-event-map' binding at once, with the
-/// event as `last-input-event', and is never returned as input; the read
+/// keyboard.c `read_char`: a focus change arriving while Lisp reads (M-x, any
+/// minibuffer prompt) runs its `special-event-map` binding at once, with the
+/// event as `last-input-event`, and is never returned as input; the read
 /// goes on to the next key.
 #[test]
 fn focus_events_during_a_read_run_their_binding_and_are_not_input() {
@@ -270,11 +270,11 @@ fn a_special_events_binding_is_redisplayed_before_the_next_wait() {
 }
 
 /// An event a special event's binding (as a timer or a filter would) queues
-/// while the host waits outside read_char's auto-save `sit_for' (a
-/// `read-event', not a command's keys) is the wait's input, read as the
-/// keyboard's (kbd_buffer_get_event, keyboard.c:4169): counted, and wiping
-/// the echo area (keyboard.c:3231), so `read-event''s prompt goes once it
-/// comes. That prompt is shown, never logged (message_with_string).
+/// while the host waits outside `read_char`'s auto-save `sit_for` (a
+/// `read-event`, not a command's keys) is the wait's input, read as the
+/// keyboard's (`kbd_buffer_get_event`, keyboard.c:4169): counted, and wiping
+/// the echo area (keyboard.c:3231), so `read-event`'s prompt goes once it
+/// comes. That prompt is shown, never logged (`message_with_string`).
 #[test]
 fn an_event_queued_during_the_wait_is_read_as_keyboard_input() {
     let (mut vm, _) = vm_with(vec![HostEvent::Focus(true)], false);
@@ -298,8 +298,8 @@ impl HostInput for Pointing {
     fn pointer(&mut self) -> Option<(i32, i32)> { self.0 }
 }
 
-/// `mouse-pixel-position' is the host's answer; `mouse-position' is that in
-/// characters (pixel_to_glyph_coords, rounding down at the frame's edge);
+/// `mouse-pixel-position` is the host's answer; `mouse-position` is that in
+/// characters (`pixel_to_glyph_coords`, rounding down at the frame's edge);
 /// a pointer elsewhere is nil.
 #[test]
 fn mouse_position_reads_the_host_pointer() {

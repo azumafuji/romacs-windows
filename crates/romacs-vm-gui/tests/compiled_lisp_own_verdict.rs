@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// A preloaded file: the bootstrap loads it after `simple'.
+/// A preloaded file: the bootstrap loads it after `simple`.
 const PRELOADED: &str = "lisp/completion/romacs-commands.el";
 
 /// `--compile-lisp TREE/FILE` in the fresh HOME ROOT/NAME, over an empty

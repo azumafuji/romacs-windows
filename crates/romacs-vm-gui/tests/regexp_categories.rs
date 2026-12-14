@@ -1,5 +1,5 @@
-//! `\cX' and `\CX' in regexps test the current buffer's category table,
-//! as GNU's CHAR_HAS_CATEGORY does: the standard categories characters.el
+//! `\cX` and `\CX` in regexps test the current buffer's category table,
+//! as GNU's `CHAR_HAS_CATEGORY` does: the standard categories characters.el
 //! sets, and one defined at run time in a buffer's own table. Against
 //! pinned GNU, in batch sessions.
 #[path = "support/installed.rs"]

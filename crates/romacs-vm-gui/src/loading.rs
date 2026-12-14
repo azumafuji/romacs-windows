@@ -1,5 +1,5 @@
 //! The launch screen: from the window's first moment until the session's
-//! first frame, the Romacs logo (romacs_logo) as the *Romacs* landing draws
+//! first frame, the Romacs logo (`romacs_logo`) as the *Romacs* landing draws
 //! it, what startup is doing, and a bar of how far it got.  The host paints
 //! it on a thread of its own before any VM can.  Its light sweeps at 25
 //! frames a second where the display animates
@@ -85,7 +85,7 @@ pub fn fraction(expected: &Profile, seen: &[(String, f64)], elapsed: f64) -> f64
     (elapsed.clamp(low, high.max(low)) / total).min(CAP)
 }
 
-/// A step that counts how far it is (`romacs-progress-functions': a
+/// A step that counts how far it is (`romacs-progress-functions`: a
 /// restore's buffers, the agent sessions), as it last said.
 #[derive(Clone, Debug, PartialEq)]
 struct Step {

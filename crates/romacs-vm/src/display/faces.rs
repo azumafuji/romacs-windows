@@ -7,9 +7,9 @@ use romacs_face::{
 };
 use romacs_layout_input::{Face, FaceHandle};
 
-/// The faces a snapshot publishes: `default' first, then what has been
+/// The faces a snapshot publishes: `default` first, then what has been
 /// shown, realised from the lface vectors the first time something asks
-/// (`Vm::named'). A handle means one face for the table's life, and a face
+/// (`Vm::named`). A handle means one face for the table's life, and a face
 /// change drops the table: the work follows what shows, not what exists.
 #[derive(romacs_snapshot::Snapshot)]
 pub(crate) struct FaceTable {
@@ -30,8 +30,8 @@ pub(crate) struct FaceTable {
     /// make a face.
     // CELL(Plain)
     layered: std::cell::RefCell<std::collections::HashMap<String, u32>>,
-    /// The definitions and the buffer's `face-remapping-alist' its faces
-    /// realize through (xfaces.c lookup_basic_face, get_lface_attributes).
+    /// The definitions and the buffer's `face-remapping-alist` its faces
+    /// realize through (xfaces.c `lookup_basic_face`, `get_lface_attributes`).
     // CELL(Plain)
     pub(super) view: std::cell::RefCell<LiveView>,
     /// Which table this is: a window's text is laid out again when its
@@ -106,11 +106,11 @@ impl TableRef {
 /// past twice what a window showed through it, is dropped, so one that
 /// outlives many distinct merged faces stays small, and one a screen of
 /// more faces than this fills is not made again at each redisplay
-/// (`Vm::table_serves').
+/// (`Vm::table_serves`).
 const FACE_TABLE_LIMIT: usize = 4096;
 
 /// A window's faces: its table's, given with each use, with the window's
-/// own `default' where a terminal gives it one.
+/// own `default` where a terminal gives it one.
 #[derive(Clone, romacs_snapshot::Snapshot)]
 pub(crate) struct WindowFaces {
     pub(super) default: Face,
@@ -131,7 +131,7 @@ impl WindowFaces {
     }
 }
 
-/// A face overlay over a span: its sort item, its bytes and its `face'.
+/// A face overlay over a span: its sort item, its bytes and its `face`.
 pub(crate) type FaceOverlay = (SortItem, usize, usize, Value);
 
 /// The faces of OVERLAYS covering AT, the highest priority first, and
@@ -195,7 +195,7 @@ impl LispGraph for Graph<'_> {
 
 impl Vm {
     /// The handle TABLE holds for the face references LAYERS (no nil
-    /// among them), as `layered_face' makes it, or None while it holds
+    /// among them), as `layered_face` makes it, or None while it holds
     /// none: a lookup that realizes nothing, for a query reading faces
     /// while TABLE's rows are lent to it (`layout_view::ViewFaces`).
     pub(crate) fn known_face(&self, table: &FaceTable, layers: &[Value]) -> Option<FaceHandle> {
@@ -208,7 +208,7 @@ impl Vm {
             None => Some(FaceHandle(0)),
         }
     }
-    /// Make in TABLE the face `known_face' lacked for LAYERS.
+    /// Make in TABLE the face `known_face` lacked for LAYERS.
     pub(crate) fn realize_face(&self, table: &FaceTable, layers: &[Value]) {
         if let [one] = layers && let NodeView::Symbol(name) = Graph(self).view(one.0) {
             self.named(table, name);
@@ -217,7 +217,7 @@ impl Vm {
             table.layered.borrow_mut().insert(key, handle.0);
         }
     }
-    /// LAYERS' face references as data, the key `known_face' finds their
+    /// LAYERS' face references as data, the key `known_face` finds their
     /// face by: None where one is no face reference.
     fn layers_key(&self, layers: &[Value]) -> Option<String> {
         use std::fmt::Write;
@@ -243,9 +243,9 @@ impl Vm {
             .and_then(|face_ref| face_of_attrs(&self.realized_ref(table, &face_ref), "merged face").ok())
             .map_or(FaceHandle(0), |face| table.add(face))
     }
-    /// The row of FACES for a `face' property VALUE: a face symbol's own
+    /// The row of FACES for a `face` property VALUE: a face symbol's own
     /// row, and for a list of faces or an attribute list a row merged as
-    /// GNU's C merges them (xfaces.c merge_face_ref), added once per value
+    /// GNU's C merges them (xfaces.c `merge_face_ref`), added once per value
     /// to FACES and MERGED. What the display cannot realize shows as default.
     pub(super) fn face_handle(&self, table: &FaceTable,
                               merged: &mut std::collections::HashMap<u64, FaceHandle>, value: Value) -> FaceHandle {
@@ -360,7 +360,7 @@ impl Vm {
     /// A table of `default` under REMAP in the top-level frame whose id is
     /// FRAME, the face height rounded as a font rounds it first where
     /// ROUNDED: relative heights in a remapping multiply what the frame
-    /// shows (font.c POINT_TO_PIXEL, PIXEL_TO_POINT).
+    /// shows (font.c `POINT_TO_PIXEL`, `PIXEL_TO_POINT`).
     pub(super) fn face_table_for(&self, id: u64, frame: u64, remap: &std::sync::Arc<romacs_face::Remap>, rounded: bool) -> Result<FaceTable> {
         let mut view = LiveView::new(&self.display_state.base);
         let mut names = remap.names();
@@ -431,7 +431,7 @@ impl Vm {
         table.over.borrow_mut().entry(base.to_owned()).or_default().insert(name.to_owned(), handle);
         handle.map(FaceHandle)
     }
-    /// FACE_REF's face in TABLE, its faces read first.
+    /// `FACE_REF`'s face in TABLE, its faces read first.
     pub(super) fn realized_ref(&self, table: &FaceTable, face_ref: &romacs_face::FaceRef) -> romacs_face::Attrs {
         let mut view = table.view.borrow_mut();
         self.define_faces(&mut view, table.frame, face_ref.names());
@@ -443,7 +443,7 @@ impl Vm {
     }
     /// Whether TABLE takes more faces: it is under its limit or twice what
     /// its windows show (`FaceTable::shown`), or rows kept for the
-    /// redisplay under way show in it (`shown_rows').
+    /// redisplay under way show in it (`shown_rows`).
     fn table_serves(&self, table: &TableRef) -> bool {
         let faces = self.display_state.table(table);
         faces.len() < FACE_TABLE_LIMIT || faces.len() < 2 * faces.shown.borrow().1
@@ -491,8 +491,8 @@ impl Vm {
         Ok(read(&self.face_table_for(0, frame, &romacs_face::Remap::empty(), false)?))
     }
     /// The faces WINDOW shows BUFFER in: the plain table, or with the
-    /// buffer's `face-remapping-alist' one realized through it (xfaces.c
-    /// lookup_basic_face and get_lface_attributes remap every face, the
+    /// buffer's `face-remapping-alist` one realized through it (xfaces.c
+    /// `lookup_basic_face` and `get_lface_attributes` remap every face, the
     /// default one included), its `:filtered` faces as WINDOW's parameters
     /// select them (`filter_face_ref`), in WINDOW's top-level frame's faces.
     /// Realized once per face revision, frame, remapping and filter
@@ -557,7 +557,7 @@ impl Vm {
         }
     }
     /// The current buffer's default face in WINDOW where its
-    /// `face-remapping-alist' remaps faces, else None.
+    /// `face-remapping-alist` remaps faces, else None.
     pub(crate) fn remapped_default_face(&mut self, window: Value) -> Result<Option<Face>> {
         let buffer = self.buffer_cell();
         let alist = self.buffer_known(buffer, crate::known::Known::FaceRemappingAlist)?;
@@ -565,7 +565,7 @@ impl Vm {
         let table = self.display_faces_for(window, buffer)?;
         Ok(Some(self.display_state.table(&table).face(FaceHandle(0))))
     }
-    /// The faces of WINDOW's buffer, as `display_faces_for'.
+    /// The faces of WINDOW's buffer, as `display_faces_for`.
     pub(crate) fn window_faces(&mut self, window: Value) -> Result<TableRef> {
         let buffer = self.window(window)?.buffer;
         self.display_faces_for(window, buffer)
@@ -651,11 +651,11 @@ pub(super) fn decorated(face: &Face) -> bool {
     face.decor != romacs_layout_input::Decor::default()
 }
 
-/// The line a face's `:underline' (UNDERLINE), `:overline' or
-/// `:strike-through' value draws, as xfaces.c realize_gui_face reads it:
+/// The line a face's `:underline` (UNDERLINE), `:overline` or
+/// `:strike-through` value draws, as xfaces.c `realize_gui_face` reads it:
 /// t, the face's foreground; a colour, that colour; for an underline a
-/// plist of `:color' (a colour, or `foreground-color') and `:style'
-/// (`line', `double-line', `wave', `dots', `dashes').  An unknown colour
+/// plist of `:color` (a colour, or `foreground-color`) and `:style`
+/// (`line`, `double-line`, `wave`, `dots`, `dashes`).  An unknown colour
 /// is the foreground, as GNU's is when it cannot be loaded.
 fn face_line(slot: &FaceSlot, underline: bool) -> Option<romacs_layout_input::Line> {
     use romacs_layout_input::Line;

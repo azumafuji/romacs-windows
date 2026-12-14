@@ -1,6 +1,6 @@
 //! c-mode faces of GNU's own xdisp.c, the whole buffer through jit-lock,
-//! against pinned GNU: every `face' run. xdisp.c is read from the GNU
-//! source tree ROMACS_GNU_SOURCE names; without one the test has nothing
+//! against pinned GNU: every `face` run. xdisp.c is read from the GNU
+//! source tree `ROMACS_GNU_SOURCE` names; without one the test has nothing
 //! to compare and passes. Both sessions run in one private HOME and
 //! directory; the test compares exit status and stdout.
 #[path = "support/installed.rs"]

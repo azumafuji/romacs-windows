@@ -47,7 +47,7 @@ pub(crate) fn capitalized(cx: &mut Leaf<'_>, object: Value, initials: bool) -> O
        else { cx.buffer_name_string(object, bytes, false) })
 }
 
-/// case_character over CHARS for `capitalize', or `upcase-initials' when
+/// `case_character` over CHARS for `capitalize`, or `upcase-initials` when
 /// INITIALS: what each character becomes. In a buffer, a character with
 /// the syntax prefix flag (PREFIXES) starts no word.
 pub(crate) fn capitalized_chars(cx: &mut Leaf<'_>, chars: &[u32], prefixes: Option<&[bool]>, initials: bool) -> std::result::Result<Vec<CaseMapping>, Fault> {
@@ -106,7 +106,7 @@ fn upcase_initials(cx, object: Value) {
     capitalized(cx, object, true)
 }}
 
-/// case_character's one-character titlecase of CODE at a word start: its
+/// `case_character`'s one-character titlecase of CODE at a word start: its
 /// titlecase property when that changes it, a titlecase letter itself
 /// (its uppercase differs), else the current upcase table.
 fn word_start(code: u32, upper: impl FnOnce(u32) -> std::result::Result<u32, Fault>) -> std::result::Result<u32, Fault> {

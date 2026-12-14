@@ -109,8 +109,8 @@ impl Vm {
         // REENTRY(call_prepared_source, clean): ARGS are passed on, never used after the call
         self.call_prepared_source(source, args, false)
     }
-    /// `call_prepared_source_raw' for Lisp a primitive runs with no handler of
-    /// its own: what it signals stays structured in `propagated_escape', for
+    /// `call_prepared_source_raw` for Lisp a primitive runs with no handler of
+    /// its own: what it signals stays structured in `propagated_escape`, for
     /// the calling engine to raise, so a quit stays a quit.
     pub(crate) fn call_prepared_source_propagating(&mut self, source: &str, args: &[Value]) -> Result<Value> {
         // REENTRY(call_prepared_source, clean): ARGS are passed on, never used after the call

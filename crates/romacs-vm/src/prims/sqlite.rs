@@ -1,4 +1,4 @@
-//! GNU sqlite.c: SQLite databases and result sets (`prim/leaf/sqlite.rs`).
+//! GNU sqlite.c: `SQLite` databases and result sets (`prim/leaf/sqlite.rs`).
 use super::*;
 
 defsubr! { name = "sqlite-open", gnu = "sqlite.c:280", effect = Global,

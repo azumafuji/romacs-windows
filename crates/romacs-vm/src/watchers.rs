@@ -1,5 +1,5 @@
-//! GNU data.c variable watchers: the SYMBOL_TRAPPED_WRITE check and
-//! notify_variable_watchers. Watchers run before the write they observe.
+//! GNU data.c variable watchers: the `SYMBOL_TRAPPED_WRITE` check and
+//! `notify_variable_watchers`. Watchers run before the write they observe.
 //! A native leaf subr runs in place, as GNU calls a subr directly; any other
 //! watcher is funcalled, from whatever write point reached it.
 //!
@@ -277,7 +277,7 @@ impl Vm {
         self.trapped.insert(base);
         result
     }
-    /// Flocal_variable_if_set_p for the current buffer: a local binding, an
+    /// `Flocal_variable_if_set_p` for the current buffer: a local binding, an
     /// automatically buffer-local variable, or a per-buffer C variable.
     fn local_if_set(&mut self, base: usize) -> Result<bool> {
         if matches!(self.forwarding(base), Some(crate::forwarded::Fwd::Buffer(_))) { return Ok(true); }
@@ -285,9 +285,9 @@ impl Vm {
         Ok(self.localized(base) && self.slots[base].localness == crate::Localness::Automatic)
     }
     /// calln (FUNCTION, ARGS...) at a write point (a variable watcher, a
-    /// `defalias-fset-function'); the engine grows its code cache for
-    /// functions FUNCTION compiled (`lower_function'). A non-local exit is
-    /// left in `propagated_escape' for the writer; an escape already pending
+    /// `defalias-fset-function`); the engine grows its code cache for
+    /// functions FUNCTION compiled (`lower_function`). A non-local exit is
+    /// left in `propagated_escape` for the writer; an escape already pending
     /// there survives a FUNCTION that returns, rooted across it.
     pub(crate) fn call_lisp_at_write(&mut self, watcher: Value, args: &[Value]) -> Result<()> {
         let mut pending = self.mutator.propagated_escape.take();
@@ -308,9 +308,9 @@ impl Vm {
         }
         result.map(|_| ())
     }
-    /// xdisp.c safe_calln: FUNCTION's value, or nil when it exits
+    /// xdisp.c `safe_calln`: FUNCTION's value, or nil when it exits
     /// non-locally (the exit is dropped; an escape already pending
-    /// survives). Called where `call_lisp_at_write' may be; its callers are
+    /// survives). Called where `call_lisp_at_write` may be; its callers are
     /// leaves, whose unsuspended engine holds collection.
     pub(crate) fn safe_call(&mut self, function: Value, args: &[Value]) -> Value {
         let pending = (self.mutator.propagated_escape.take(), std::mem::take(&mut self.mutator.propagated_escape_hooked), self.mutator.propagated_eval_depth.take());

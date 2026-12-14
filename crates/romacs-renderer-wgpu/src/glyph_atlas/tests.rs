@@ -680,7 +680,7 @@ fn reused_resolved_font_id_invalidates_renderer_identity_caches() {
     );
 }
 
-/// Install the reporter's COLRv1 face as an exact memory font.
+/// Install the reporter's `COLRv1` face as an exact memory font.
 fn install_colrv1_memory_face(atlas: &mut WgpuGlyphAtlas) -> (ResolvedFontId, ResolvedFont) {
     use romacs_display_protocol::font::{
         FontBackendKind, FontMemoryAsset, FontSlantKind, ResolvedFontTable,
@@ -727,7 +727,7 @@ fn install_colrv1_memory_face(atlas: &mut WgpuGlyphAtlas) -> (ResolvedFontId, Re
     (id, font)
 }
 
-/// Install one variation instance of the variable COLRv1 face.
+/// Install one variation instance of the variable `COLRv1` face.
 fn install_nabla_memory_face(
     atlas: &mut WgpuGlyphAtlas,
     id: u32,
@@ -792,7 +792,7 @@ fn install_nabla_memory_face(
 }
 
 /// A resolved variation instance must reach the color painter: the variable
-/// COLRv1 face paints different layers for different `EDPT` coordinates, and
+/// `COLRv1` face paints different layers for different `EDPT` coordinates, and
 /// the two instances lose their distinction only if the request drops them.
 #[test]
 fn colrv1_variation_instances_paint_differently() {
@@ -825,7 +825,7 @@ fn colrv1_variation_instances_paint_differently() {
     );
 }
 
-/// Regression for issue #542: a COLRv1 face materializes through Swash, but
+/// Regression for issue #542: a `COLRv1` face materializes through Swash, but
 /// nothing in the Swash source chain can paint it — its emoji glyphs have
 /// paint graphs in `BaseGlyphList` and empty `glyf` outlines, so the Swash
 /// chain returns an empty bitmap and the cell stays blank. The color stage
@@ -878,7 +878,7 @@ fn colrv1_memory_asset_paints_through_the_color_stage() {
 }
 
 /// A cluster layout left for the renderer to shape is shaped in its exact
-/// face, and a COLRv1 face's glyphs then paint through the color stage, not
+/// face, and a `COLRv1` face's glyphs then paint through the color stage, not
 /// the Swash chain that would leave them blank.
 #[test]
 fn colrv1_cluster_shaped_by_the_renderer_paints_in_color() {

@@ -19,7 +19,7 @@ fn named_temporary_buffer_dies_on_normal_error_and_throw_exits() {
 }
 
 /// What killing a buffer visits: its own Lisp locals, markers and
-/// overlays (GNU's local_var_alist and BUF_MARKERS), and the windows.
+/// overlays (GNU's `local_var_alist` and `BUF_MARKERS`), and the windows.
 /// Another buffer's size does not change it.
 fn kill_work(others: usize) -> (usize, usize, usize) {
     let mut vm = Vm::new();
@@ -285,7 +285,7 @@ fn family_marker_moved_between_buffers_is_adjusted_once() {
     assert_eq!(entries, Value::integer(1).unwrap());
 }
 
-/// `substring' finds a multibyte string's positions from its cursors:
+/// `substring` finds a multibyte string's positions from its cursors:
 /// slicing a string from start to end scans it about once, not once
 /// per slice, and each slice holds the characters asked for.
 #[test]

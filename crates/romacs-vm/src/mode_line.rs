@@ -1,8 +1,8 @@
 //! Mode-line / header-line / frame-title evaluator (Step 2 of V21R): expands
-//! the real-world Elisp subset of `mode-line-format' (`header-line-format',
-//! `frame-title-format', `format-mode-line'), a pane header's segments
-//! spliced in where a format names `romacs--pane-header-text'.
-//! Unsupported `%`-constructs render as `""` and log once via `display_diagnostic'.
+//! the real-world Elisp subset of `mode-line-format` (`header-line-format`,
+//! `frame-title-format`, `format-mode-line`), a pane header's segments
+//! spliced in where a format names `romacs--pane-header-text`.
+//! Unsupported `%`-constructs render as `""` and log once via `display_diagnostic`.
 use crate::{data::Object, width_rule::WidthRule, *};
 use std::{ops::Range, sync::Arc};
 
@@ -177,8 +177,8 @@ impl Vm {
         Ok((v != Value::UNBOUND).then_some(v))
     }
 
-    /// Whether EXPR, an `:eval' form, is the pane header's marker:
-    /// `(romacs--pane-header-text)', alone or as `(or ... "")'.
+    /// Whether EXPR, an `:eval` form, is the pane header's marker:
+    /// `(romacs--pane-header-text)`, alone or as `(or ... "")`.
     fn is_pane_header_marker_eval(&self, expr: &Form) -> Result<bool> {
         let call = |f: &Form| matches!(f, Form::List(xs) if xs.len() == 1 && matches!(&xs[0], Form::Sym(s) if s == "romacs--pane-header-text"));
         Ok(call(expr) || matches!(expr, Form::List(xs) if xs.len() == 3 && matches!(&xs[0], Form::Sym(s) if s == "or")

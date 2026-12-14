@@ -84,10 +84,10 @@ fn printing_to_t_reaches_the_echo_area_an_embedder_renders() {
 }
 
 /// print.c strout logs what it prints to the echo area as part of a line
-/// (message_dolog without its newline): successive prints extend that line,
+/// (`message_dolog` without its newline): successive prints extend that line,
 /// a print after another message starts a new one, and the next message,
-/// even `(message nil)', ends it first (message_log_maybe_newline). So
-/// `eval-expression''s value reaches *Messages*, as in GNU.
+/// even `(message nil)`, ends it first (`message_log_maybe_newline`). So
+/// `eval-expression`'s value reaches *Messages*, as in GNU.
 #[test]
 fn printing_to_the_echo_area_logs_part_lines() {
     let mut vm = Vm::new();
@@ -99,7 +99,7 @@ fn printing_to_the_echo_area_logs_part_lines() {
     assert_eq!(vm.eval_source(repeated).unwrap().display().unwrap(), r#""first\n42 (x)\nnext\n7\n89 [2 times]\n""#);
 }
 
-/// `message' of a raw byte succeeds as pinned GNU's does, returning the
+/// `message` of a raw byte succeeds as pinned GNU's does, returning the
 /// unibyte string it formatted, and leaves it as the echo area's message.
 /// The log is off here: logging inserts the text into *Messages*, and a Romacs
 /// multibyte buffer cannot hold raw bytes yet (D005), which the next test
@@ -120,7 +120,7 @@ fn message_accepts_raw_bytes_as_gnu() {
 }
 
 /// With the log on, GNU inserts the raw byte into *Messages* as an eight-bit
-/// character (VM2-RAWTEXT1); `message' returns its unibyte string and the
+/// character (VM2-RAWTEXT1); `message` returns its unibyte string and the
 /// echo area shows it.
 #[test]
 fn logged_raw_byte_message_reaches_the_echo_area() {

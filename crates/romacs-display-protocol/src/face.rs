@@ -9,7 +9,7 @@ use num_enum::{IntoPrimitive, TryFromPrimitive};
 ///
 /// Every consumer joins glyphs to styling through this one map, so it is named
 /// once here rather than respelled at each boundary.  The hasher is `Fx`, not
-/// the default SipHash: the keys are engine-minted dense ids, never
+/// the default `SipHash`: the keys are engine-minted dense ids, never
 /// attacker-supplied, and redisplay probes this table once per glyph.
 pub type FrameFaceMap = rustc_hash::FxHashMap<FaceId, Face>;
 
@@ -355,15 +355,15 @@ pub struct Face {
     /// GNU scalar box line width, including inside/outside sign semantics.
     pub box_line_width: BoxLineWidth,
 
-    /// The left and right edges' width where `:line-width (VWIDTH . HWIDTH)'
-    /// gives them their own (`face->box_vertical_line_width'); else
-    /// `box_line_width''s magnitude.
+    /// The left and right edges' width where `:line-width (VWIDTH . HWIDTH)`
+    /// gives them their own (`face->box_vertical_line_width`); else
+    /// `box_line_width`'s magnitude.
     pub box_vertical_line_width: Option<BoxLineWidth>,
 
     /// Font metrics from Emacs's realized font
-    /// Font ascent (FONT_BASE) in pixels
+    /// Font ascent (`FONT_BASE`) in pixels
     pub font_ascent: i32,
-    /// Font descent (FONT_DESCENT) in pixels
+    /// Font descent (`FONT_DESCENT`) in pixels
     pub font_descent: i32,
     /// Underline thickness (font->underline_thickness)
     pub underline_thickness: i32,

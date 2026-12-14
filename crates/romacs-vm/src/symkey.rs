@@ -11,7 +11,7 @@
 //! extra escape before the key of its bytes as raw-byte characters.
 //! This keeps it distinct from a multibyte name with those characters.
 //! Every place a name becomes Lisp
-//! text again (`symbol-name', the printer's output) decodes the key, so
+//! text again (`symbol-name`, the printer's output) decodes the key, so
 //! Lisp never sees the escape.
 
 /// The escape: a noncharacter, reserved for internal use.

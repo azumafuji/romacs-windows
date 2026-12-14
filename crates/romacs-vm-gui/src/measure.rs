@@ -1,6 +1,6 @@
 //! The VM's host layout hook (ledger/divergences VM2-WTPS1) over the engine
-//! that paints: `window-text-pixel-size', `pos-visible-in-window-p' and
-//! `posn-at-point' measure a displayed window with the fonts, advances
+//! that paints: `window-text-pixel-size`, `pos-visible-in-window-p` and
+//! `posn-at-point` measure a displayed window with the fonts, advances
 //! and row heights the painter uses, inside the call, presenting nothing.
 use std::{cell::RefCell, rc::Rc};
 
@@ -55,7 +55,7 @@ mod tests {
 
     fn hosted_with(size: Option<(u32, u32)>) -> Hosted { hosted_in(size, None) }
 
-    /// `hosted', on a frame of SIZE pixels where given, else 60 columns by
+    /// `hosted`, on a frame of SIZE pixels where given, else 60 columns by
     /// 20 lines, its default face's font FAMILY's where given. Romacs's own
     /// fonts are registered first, as the GUI registers them before its
     /// first frame: Fontconfig's application fonts are the process's, so
@@ -266,7 +266,7 @@ mod tests {
 
     /// Redisplay keeps the window start exactly when point is on a row the
     /// start shows whole, as the iterator measures it over the host's
-    /// layout (`pos-visible-in-window-p'), whether point moved or text
+    /// layout (`pos-visible-in-window-p`), whether point moved or text
     /// changed; every paint then shows the cursor on a whole row.
     #[test]
     fn the_start_stays_exactly_while_point_shows_on_a_whole_row() {
@@ -300,7 +300,7 @@ mod tests {
 
     /// A start redisplay chooses from the painted rows puts point where
     /// GNU's do, as the display iterator measures them: with
-    /// `scroll-conservatively' 101 on the last whole row going down and the
+    /// `scroll-conservatively` 101 on the last whole row going down and the
     /// first going up, and one row more would not show it whole; with 0,
     /// on the row GNU's recentring moves back to.
     #[test]
@@ -621,7 +621,7 @@ mod tests {
     }
 
     /// C-x h M-w in the loaded-up session: M-w asks whether the mark, at
-    /// the buffer's end, shows (`indicate-copied-region'), and lays out
+    /// the buffer's end, shows (`indicate-copied-region`), and lays out
     /// no more of a long buffer than of a short one.
     #[test]
     fn copying_the_whole_buffer_lays_out_the_window_only() {
@@ -902,7 +902,7 @@ mod tests {
         }
     }
 
-    /// A function that shrinks faces but never sets `fontified': redisplay
+    /// A function that shrinks faces but never sets `fontified`: redisplay
     /// walks only the text each pass brings into view, so it calls the
     /// function at ever later positions and stops once the view stops
     /// growing.
@@ -1033,8 +1033,8 @@ mod tests {
     /// measures as the host paints it: the space, aligned past the window's
     /// edge, stretches to a pixel short of the continuation glyph, and its
     /// text continues on the next row, where pinned GNU's measure starts
-    /// (move_it_by_lines 0 to the screen line showing FROM; harness/wtps_live.py
-    /// `own-row-before-string').
+    /// (`move_it_by_lines` 0 to the screen line showing FROM; `harness/wtps_live.py`
+    /// `own-row-before-string`).
     #[test]
     fn a_row_after_a_plain_newline_measures_without_the_line_before() {
         let mut h = hosted();
@@ -1050,8 +1050,8 @@ mod tests {
                    "the space stretches to a pixel short of the continuation glyph, column {column}");
     }
 
-    /// `window-end' with UPDATE lays the window out from its start as
-    /// Fwindow_end (window.c:1782) does: the end the host's paint then
+    /// `window-end` with UPDATE lays the window out from its start as
+    /// `Fwindow_end` (window.c:1782) does: the end the host's paint then
     /// records, asked before that paint catches up with the edit.
     #[test]
     fn window_end_update_answers_the_end_the_host_paints() {
@@ -1072,11 +1072,11 @@ mod tests {
         h.eval("(widen)");
     }
 
-    /// A header line's `(space ...)' displays land where pinned GNU X11's
-    /// do (tests/header_line_stretch.el and .gnu): its text from the
-    /// window's left edge, over the fringe; an `:align-to' target, columns,
+    /// A header line's `(space ...)` displays land where pinned GNU X11's
+    /// do (`tests/header_line_stretch.el` and .gnu): its text from the
+    /// window's left edge, over the fringe; an `:align-to` target, columns,
     /// pixels or a window element, counted from the text area's left edge,
-    /// a left margin included; a `:width' in pixels; a target the text
+    /// a left margin included; a `:width` in pixels; a target the text
     /// passed, no room. tabulated-list.el's columns land over its rows'.
     #[test]
     fn header_line_stretches_land_where_gnus_do() {
@@ -1126,7 +1126,7 @@ mod tests {
     }
 
     /// A header line paints above the text, and pos-visible-in-window-p
-    /// counts from the window's top as GNU's does (window_top_y), and
+    /// counts from the window's top as GNU's does (`window_top_y`), and
     /// posn-at-point from the text area: the text starts below the band,
     /// whose height the body loses.
     #[test]
@@ -1151,10 +1151,10 @@ mod tests {
         h.eval("(setq header-line-format nil)");
     }
 
-    /// `recenter' and `scroll-up' move by the host's screen lines:
-    /// M->'s `(recenter -3)' paints point three lines up from the bottom
-    /// row, and `scroll-up' paints from the start it set, keeping
-    /// `next-screen-context-lines' of the old page.
+    /// `recenter` and `scroll-up` move by the host's screen lines:
+    /// M->'s `(recenter -3)` paints point three lines up from the bottom
+    /// row, and `scroll-up` paints from the start it set, keeping
+    /// `next-screen-context-lines` of the old page.
     #[test]
     fn recenter_and_scroll_up_set_the_start_the_host_paints() {
         let mut h = hosted();
@@ -1221,7 +1221,7 @@ mod tests {
     /// shows the cursor for a position, pos-visible-in-window-p and
     /// posn-at-point answer its place and glyph.
     /// The mini-window keeps room at a row's end for its continuation
-    /// glyph as the host advances it: `ɛ' is one column by its Unicode
+    /// glyph as the host advances it: `ɛ` is one column by its Unicode
     /// width but two in the pinned dual-width Japanese fixture font, so 59
     /// columns take two rows of 58.
     #[test]
@@ -1240,8 +1240,8 @@ mod tests {
         assert_eq!(h.eval("(window-pixel-height (minibuffer-window))"), (2 * line).to_string(), "a two-column `ɛ' leaves 58");
     }
 
-    /// Under `word-wrap' an element is whitespace by the text under it
-    /// (IT_DISPLAYING_WHITESPACE): a space over a letter is no wrap point,
+    /// Under `word-wrap` an element is whitespace by the text under it
+    /// (`IT_DISPLAYING_WHITESPACE`): a space over a letter is no wrap point,
     /// a letter over a space is one. The host breaks the rows where the
     /// motion does, so every position shows where the VM places it.
     #[test]
@@ -1311,7 +1311,7 @@ mod tests {
         }
     }
 
-    /// `display' strings and spaces, invisible text, overlay strings and
+    /// `display` strings and spaces, invisible text, overlay strings and
     /// faces, face lists: the host paints what GNU's iterator delivers in
     /// the faces GNU merges, and the VM answers from that layout.
     #[test]
@@ -1437,7 +1437,7 @@ mod tests {
         h.eval("(progn (erase-buffer) (set-buffer-multibyte t))");
     }
 
-    /// Over text the iterator refuses (a `(when FORM ...)' display spec)
+    /// Over text the iterator refuses (a `(when FORM ...)` display spec)
     /// motion goes to the end past the last line: a line scroll near the end
     /// still advances the start, and the last line ends the motion.
     #[test]
@@ -1457,7 +1457,7 @@ mod tests {
         assert!(shown(&mut h).starts_with("ab\nZZ\n"), "ORDINARY_LAYOUT_SHOWS_THE_STRING: {:?}", shown(&mut h));
     }
 
-    /// Composed text (a `composition' property, in the buffer or in a
+    /// Composed text (a `composition` property, in the buffer or in a
     /// display string) shows as its characters (VM2-COMPOSITE1), and the
     /// window's other display and invisible properties still show: one
     /// composition never turns the whole window back into its characters.
@@ -1481,9 +1481,9 @@ mod tests {
         assert_eq!(h.eval("(window-text-pixel-size nil 1 6)"), cons(width, paint.rows[0].height), "measured as painted");
     }
 
-    /// GNU shows a control character as ^X (`ctl-arrow'), a C1 control or
-    /// a raw byte as an octal (or `display-raw-bytes-as-hex') escape, a
-    /// no-break character as an escape (`nobreak-char-display'), a display
+    /// GNU shows a control character as ^X (`ctl-arrow`), a C1 control or
+    /// a raw byte as an octal (or `display-raw-bytes-as-hex`) escape, a
+    /// no-break character as an escape (`nobreak-char-display`), a display
     /// table's glyphs for a character, and a glyphless character as a box
     /// of its pixels: the host paints those glyphs, and every position's
     /// place and the line's size measure as painted.
@@ -1521,7 +1521,7 @@ mod tests {
         }
     }
 
-    /// A string's escape shows in `escape-glyph' over the string's face, as
+    /// A string's escape shows in `escape-glyph` over the string's face, as
     /// GNU merges a display vector's face over the face it is in.
     #[test]
     fn a_strings_escape_merges_escape_glyph_over_the_strings_face() {
@@ -1663,8 +1663,8 @@ mod tests {
         assert_eq!(fringe_posn, format!("({fringe_edge} t t)"));
     }
 
-    /// `display-line-numbers' never makes `vertical-motion' or
-    /// `line-number-display-width' error, and never shifts a column across a
+    /// `display-line-numbers` never makes `vertical-motion` or
+    /// `line-number-display-width` error, and never shifts a column across a
     /// digit-count boundary.
     #[test]
     fn display_line_numbers_motion_never_errors_or_shifts_across_digits() {
@@ -1759,7 +1759,7 @@ mod tests {
     }
 
     /// A window starting on invisible text (folded Org heading) still shows
-    /// `(window-start)' as visible at `(0 . 0)`.
+    /// `(window-start)` as visible at `(0 . 0)`.
     #[test]
     fn window_start_on_invisible_text_is_visible() {
         let mut h = hosted();
@@ -1786,7 +1786,7 @@ mod tests {
             (list (vertical-motion 1) (point) (> (cdr (buffer-text-pixel-size u)) 0))))"#), "(1 4 t)");
     }
 
-    /// `window-text-pixel-size' clamps its width cap at 0 when a zero-width
+    /// `window-text-pixel-size` clamps its width cap at 0 when a zero-width
     /// window has no right fringe.
     #[test]
     fn window_text_pixel_size_clamps_negative_width_at_zero() {
@@ -1877,9 +1877,9 @@ mod tests {
         assert_eq!(h.eval("(cdr (window-text-pixel-size nil 1 1002 nil nil nil t))"), format!("{line_h}"));
     }
 
-    /// `posn-at-point' and `posn-at-x-y' carry a `display' image spec (text
+    /// `posn-at-point` and `posn-at-x-y` carry a `display` image spec (text
     /// property or overlay) in slot 7 with glyph-relative object x/y in
-    /// slot 8, and a single-row `display' string as `(STRING . POS)' in
+    /// slot 8, and a single-row `display` string as `(STRING . POS)` in
     /// slot 4; clicks beside or below the glyph leave both nil.
     #[test]
     fn posn_carries_display_image_and_string_objects() {
@@ -2053,9 +2053,9 @@ mod tests {
     /// over text in taller, shorter, proportional, bold and colour faces,
     /// as text properties, face lists and overlays, with the region shown,
     /// matches the same queries once an overlay sends the window to
-    /// ShownText; the plain view copies nothing, and makes a face it met
+    /// `ShownText`; the plain view copies nothing, and makes a face it met
     /// for the first time once; a face overlay that comes to hide text
-    /// sends the window back to ShownText.
+    /// sends the window back to `ShownText`.
     #[test]
     fn read_time_faces_answer_as_the_copied_text_does() {
         let mut h = hosted();
@@ -2106,7 +2106,7 @@ mod tests {
     /// On a cold table each round of a row-bounded query makes narrow
     /// faces, so lines that wrapped fit a row, the next round reaches
     /// further and meets faces no round met before; the reply waits for
-    /// every face, as ShownText's does (motion's L3-3 review).
+    /// every face, as `ShownText`'s does (motion's L3-3 review).
     #[test]
     fn a_cold_table_meeting_new_faces_each_round_answers_as_shown_text() {
         let mut h = hosted();

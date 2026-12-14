@@ -4,17 +4,17 @@ use crate::prim::Out;
 
 impl Leaf<'_> {
     /// The interactive spec a compiled closure was created with (GNU's
-    /// CLOSURE_INTERACTIVE slot), as `(SPEC . THUNK)`: THUNK evaluates a
+    /// `CLOSURE_INTERACTIVE` slot), as `(SPEC . THUNK)`: THUNK evaluates a
     /// non-string SPEC in the closure's own lexical environment, or is nil.
     /// Romacs closures have no such slot, so the compiler registers it in a
     /// key-weak `eq` table held by an ordinary traced variable slot. The
     /// entry holds the slot's value as GNU makes it: SPEC, or
-    /// `[SPEC MODES]' for a command with modes.
+    /// `[SPEC MODES]` for a command with modes.
     pub(crate) fn interactive_spec(&mut self, closure: Value) -> Option<(Value, Value)> {
         let (form, thunk) = self.vm.interactive_entry(closure)?;
         Some((self.vector_get(form, Value::integer(0).unwrap()).unwrap_or(form), thunk))
     }
-    /// The MODES of a closure's `(interactive SPEC . MODES)', or nil.
+    /// The MODES of a closure's `(interactive SPEC . MODES)`, or nil.
     pub(crate) fn interactive_modes(&mut self, closure: Value) -> Value {
         let Some((form, _)) = self.vm.interactive_entry(closure) else { return Value::NIL };
         self.vector_get(form, Value::integer(1).unwrap()).unwrap_or(Value::NIL)
@@ -48,7 +48,7 @@ impl Leaf<'_> {
         self.vm.provide_feature(feature, subfeatures)
     }
 
-    /// GNU LOADHIST_ATTACH (lread.h), also outside an active load.
+    /// GNU `LOADHIST_ATTACH` (lread.h), also outside an active load.
     pub fn attach_load_history(&mut self, entry: Value) -> std::result::Result<(), Fault> {
         self.vm.attach_load_history(entry).map_err(Fault::Error)
     }

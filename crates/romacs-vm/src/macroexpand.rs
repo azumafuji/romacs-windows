@@ -35,8 +35,8 @@ impl Vm {
         Ok(None)
     }
 
-    /// Shared with source_cache's compiler expansion. Call the resolved
-    /// function object, not the head symbol (and never `macroexpand' itself).
+    /// Shared with `source_cache`'s compiler expansion. Call the resolved
+    /// function object, not the head symbol (and never `macroexpand` itself).
     /// Keep quoted argument objects intact and make the wrapper request-owned.
     pub(super) fn call_macro_expander(&mut self, function: Value, args: &[Value]) -> Result<Value> {
         let lambda = self.intern("lambda");

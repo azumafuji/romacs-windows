@@ -1,7 +1,7 @@
-//! The render thread's half of GNU's out-of-band `C-g' (romacs_vm's
+//! The render thread's half of GNU's out-of-band `C-g` (`romacs_vm`'s
 //! quit.rs): keyboard.c never queues the quit character typed while Lisp
-//! runs, it sets `quit-flag' at once (kbd_buffer_store_buffered_event,
-//! handle_interrupt).
+//! runs, it sets `quit-flag` at once (`kbd_buffer_store_buffered_event`,
+//! `handle_interrupt`).
 use romacs_display_runtime::backend::wgpu::ROMACS_CTRL_MASK;
 use romacs_display_runtime::host_types::FrontendKey;
 use romacs_display_runtime::thread_comm::{InputCutoff, InputEvent, InputInterrupt};
@@ -24,8 +24,8 @@ impl InputInterrupt for QuitHook {
 }
 
 /// Whether EVENT is the quit character as typed: its key with its control
-/// folded in (make_ctrl_char) and no other modifier, before
-/// `keyboard-translate-table' or any key map, as GNU compares it.
+/// folded in (`make_ctrl_char`) and no other modifier, before
+/// `keyboard-translate-table` or any key map, as GNU compares it.
 /// Unwraps `InputEvent::Tracked` by reference without cloning its receipt.
 #[must_use]
 pub fn is_quit_char(event: &InputEvent) -> bool {
@@ -38,7 +38,7 @@ pub fn is_quit_char(event: &InputEvent) -> bool {
     }
 }
 
-/// The quit character as a key event typed in FRAME: what read_char
+/// The quit character as a key event typed in FRAME: what `read_char`
 /// returns for a quit that is pending when it reads.
 #[must_use]
 pub fn quit_key(frame: u64) -> InputEvent {

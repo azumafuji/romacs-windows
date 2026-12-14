@@ -68,8 +68,8 @@ impl Leaf<'_> {
     pub(crate) fn string_equal(&self, v: Value, w: Value) -> std::result::Result<bool, Fault> {
         self.with_text(v, |a| self.with_text(w, |b| (a.chars, a.bytes) == (b.chars, b.bytes)))?
     }
-    /// F of V's text, read where it lies: a symbol's name as `symbol-name'
-    /// gives it (`read_symbol_name'), or a string's.
+    /// F of V's text, read where it lies: a symbol's name as `symbol-name`
+    /// gives it (`read_symbol_name`), or a string's.
     pub(crate) fn with_text<R>(&self, v: Value, f: impl FnOnce(crate::lstring::StrView<'_>) -> R) -> std::result::Result<R, Fault> {
         // A string first: the common case, and no symbol is one.
         if let Some(view) = self.vm.str_view(v) { return Ok(f(view)); }
@@ -106,7 +106,7 @@ impl Leaf<'_> {
     }
     /// GNU `fetch_string_char_advance` at byte offset AT of the string V
     /// as it is NOW, without copying it: the raw byte on unibyte storage,
-    /// STRING_CHAR on multibyte. Returns the code and its byte width, or
+    /// `STRING_CHAR` on multibyte. Returns the code and its byte width, or
     /// None when V is no longer a string or AT is not the start of a
     /// whole character in it. A caller that saved AT across Lisp gets
     /// None, never a panic, if that Lisp changed the string's bytes.
@@ -264,7 +264,7 @@ impl Leaf<'_> {
     /// `Fadd_text_properties` over the whole copy, one property at a time
     /// in PROPERTIES order. A key already present keeps its place (its
     /// stamp) and takes the new value; a new key goes first, as
-    /// textprop.c add_properties prepends it.
+    /// textprop.c `add_properties` prepends it.
     pub fn propertized_copy(
         &mut self,
         string: Value,
@@ -285,7 +285,7 @@ impl Leaf<'_> {
         Ok(self.vm.allocate_object(object))
     }
     /// A string of TEXT whose `face` is each run's value over its byte
-    /// range (UTF-8 offsets), as `propertize' would give each piece.
+    /// range (UTF-8 offsets), as `propertize` would give each piece.
     pub fn faced_text(&mut self, text: String, runs: &[(std::ops::Range<usize>, Value)]) -> Value {
         let multibyte = !text.is_ascii();
         let mut string = data::LispString::from_bytes(text.into_bytes(), multibyte);

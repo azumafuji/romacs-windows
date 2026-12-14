@@ -1,4 +1,4 @@
-//! A HiDPI output's device scale: an image shown in a window is decoded
+//! A `HiDPI` output's device scale: an image shown in a window is decoded
 //! again at the new scale when the scale changes, even with the frame's
 //! logical size unchanged, and keeps its logical size.
 use romacs_vm::Vm;

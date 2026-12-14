@@ -2,7 +2,7 @@
 use super::*;
 impl Vm {
     /// data.c:1021: a non-nil DOCSTRING becomes SYMBOL's
-    /// `function-documentation'.
+    /// `function-documentation`.
     fn defalias_documentation(&mut self, args: &[Value]) -> Result<()> {
         if let Some(&doc) = args.get(2) && doc != Value::NIL {
             let property = self.intern("function-documentation");

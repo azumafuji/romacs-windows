@@ -71,7 +71,7 @@ impl BufferOrder {
         self.nodes[node as usize].buffer = Value::NIL;
         self.free.push(node);
     }
-    /// NODE moves to the front (record_buffer).
+    /// NODE moves to the front (`record_buffer`).
     pub(crate) fn move_to_front(&mut self, node: u32) {
         if self.head == Some(node) { return; }
         self.unlink(node);
@@ -83,7 +83,7 @@ impl BufferOrder {
         }
         self.head = Some(node);
     }
-    /// NODE moves to the back (Fbury_buffer_internal).
+    /// NODE moves to the back (`Fbury_buffer_internal`).
     pub(crate) fn move_to_back(&mut self, node: u32) {
         if self.tail == Some(node) { return; }
         self.unlink(node);

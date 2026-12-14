@@ -511,7 +511,7 @@ fn gate_attribute(gate: Option<&str>) -> String {
     gate.map_or_else(String::new, |gate| format!("#[cfg({gate})] "))
 }
 
-/// primitive_docs.rs for ROWS: each docstring by name, sorted. A gated
+/// `primitive_docs.rs` for ROWS: each docstring by name, sorted. A gated
 /// primitive's row is under its gate, as its registration is: no build
 /// without the primitive carries its name or docstring.
 fn primitive_docs(rows: &[PrimitiveRow]) -> String {
@@ -567,11 +567,11 @@ fn production_tokens(tokens: &[Token]) -> Vec<&Token> {
 }
 
 /// Where Rust declares each variable GNU declares with DEFVAR, outside
-/// test code: a C_VARIABLES row (`CVariable { name: "NAME"'), or a
-/// `declare_special_raw' call, whose name is a string or a `for' loop's
+/// test code: a `C_VARIABLES` row (`CVariable { name: "NAME"`), or a
+/// `declare_special_raw` call, whose name is a string or a `for` loop's
 /// variable over a list of names (or of tuples headed by one).  (NAME,
 /// FILE relative to the source tree, LINE of its name's literal, that
-/// literal), the first for each name, for `romacs--rust-definition'.
+/// literal), the first for each name, for `romacs--rust-definition`.
 fn generate_variable_sites(root: &Path, out: &Path, files: &[PathBuf]) {
     let (mut seen, mut rows) = (std::collections::HashSet::new(), String::new());
     for path in files {

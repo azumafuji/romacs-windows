@@ -205,7 +205,7 @@ pub(crate) fn extract_number(buf: &[u8], pos: usize) -> i16 {
 }
 
 /// Store a 2-byte UNSIGNED repeat counter at position in bytecode buffer. GNU
-/// counters are `unsigned short` (0..=RE_DUP_MAX), unlike the signed jump
+/// counters are `unsigned short` (`0..=RE_DUP_MAX`), unlike the signed jump
 /// offsets stored by `store_number`.
 pub(crate) fn store_number_u16(buf: &mut [u8], pos: usize, number: u16) {
     let bytes = number.to_le_bytes();

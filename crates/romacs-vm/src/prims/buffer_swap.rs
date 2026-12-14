@@ -1,4 +1,4 @@
-//! GNU buffer.c buffer-swap-text over Vm::buffer_swap_text.
+//! GNU buffer.c buffer-swap-text over `Vm::buffer_swap_text`.
 use super::*;
 
 defsubr! { name = "buffer-swap-text", gnu = "buffer.c:2573", effect = Global,

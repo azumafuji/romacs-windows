@@ -1,9 +1,9 @@
 //! lisp/completion/romacs-orderless.el against orderless itself: pinned GNU loads
 //! orderless.el e271a8e (tests/fixtures/orderless-e271a8e) and Romacs its
 //! native port, and the same program must print the same, case by case:
-//! the candidates `orderless-all-completions' returns, in order, with the
+//! the candidates `orderless-all-completions` returns, in order, with the
 //! faces it highlights them with (eagerly and lazily), what
-//! `orderless-try-completion' and `orderless-compile' return, the cached
+//! `orderless-try-completion` and `orderless-compile` return, the cached
 //! file name table across a change to its directory, and minibuffer.el's
 //! two candidate sorts, which Romacs answers natively.
 use std::path::Path;

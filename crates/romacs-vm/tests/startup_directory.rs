@@ -1,6 +1,6 @@
-//! GNU's emacs_wd keeps a symlinked PWD's spelling when PWD names the same
-//! directory as "." (glibc get_current_dir_name), and expand-file-name
-//! joins a relative or empty HOME to it (fileio.c get_homedir). Both
+//! GNU's `emacs_wd` keeps a symlinked PWD's spelling when PWD names the same
+//! directory as "." (glibc `get_current_dir_name`), and expand-file-name
+//! joins a relative or empty HOME to it (fileio.c `get_homedir`). Both
 //! engines start in the real directory with PWD naming it through a
 //! symlink; the expansions must agree with pinned GNU.
 use std::path::Path;
@@ -29,8 +29,8 @@ fn romacs(cwd: &Path, pwd: &Path, expression: &str) -> String {
     reply["result"]["value"].as_str().unwrap_or_else(|| panic!("{reply}")).to_owned()
 }
 
-/// emacs_wd is the startup pathname: renaming the directory afterwards does
-/// not change it. A directory spelled with a leading `(' is unreachable.
+/// `emacs_wd` is the startup pathname: renaming the directory afterwards does
+/// not change it. A directory spelled with a leading `(` is unreachable.
 #[test]
 fn startup_directory_is_taken_at_startup_and_unreachable_is_rejected() {
     let base = std::env::temp_dir().join(format!("rt-startup-snapshot-{}", std::process::id()));

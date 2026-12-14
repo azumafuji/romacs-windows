@@ -18,7 +18,7 @@ impl Vm {
         self.set_var(slot, value);
     }
 
-    /// Whether the echo area shows a message for `current-message'.
+    /// Whether the echo area shows a message for `current-message`.
     pub fn echo_area_message_shown(&mut self) -> bool {
         let slot = self.slot(prim::ECHO_AREA_MESSAGE);
         self.var(slot) != Value::NIL

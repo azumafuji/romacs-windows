@@ -1,6 +1,6 @@
-//! equal-including-properties against pinned GNU (fns.c internal_equal
-//! with EQUAL_INCLUDING_PROPERTIES, compare_string_intervals): property
-//! presence (nil values included), run splits, order, `equal' values,
+//! equal-including-properties against pinned GNU (fns.c `internal_equal`
+//! with `EQUAL_INCLUDING_PROPERTIES`, `compare_string_intervals`): property
+//! presence (nil values included), run splits, order, `equal` values,
 //! nested strings in lists and vectors, and unibyte strings.
 use romacs_vm::Vm;
 

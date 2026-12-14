@@ -1,4 +1,4 @@
-//! `current-bidi-paragraph-direction' (xdisp.c, bidi.c bidi_paragraph_init)
+//! `current-bidi-paragraph-direction` (xdisp.c, bidi.c `bidi_paragraph_init`)
 //! against pinned GNU in batch: one buffer per case, TEXT inserted, point
 //! at each position in turn.
 use romacs_vm::Vm;

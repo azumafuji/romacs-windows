@@ -1,4 +1,4 @@
-//! UI overlay rendering methods for WgpuRenderer.
+//! UI overlay rendering methods for `WgpuRenderer`.
 
 use super::super::glyph_atlas::{
     AnyAtlasEntry, GlyphAtlasHandle, GlyphMaterialKind, SubpixelRequest, WgpuGlyphAtlas,
@@ -150,8 +150,8 @@ impl WgpuRenderer {
 
     /// Render a batch of overlay glyphs in a single render pass.
     ///
-    /// Each entry is (GlyphKey, x, y, color). Glyphs are sorted by key
-    /// so identical characters share a single bind_group switch, and all
+    /// Each entry is (`GlyphKey`, x, y, color). Glyphs are sorted by key
+    /// so identical characters share a single `bind_group` switch, and all
     /// rendering happens in one encoder submit instead of one per glyph.
     pub(super) fn render_overlay_glyphs_scaled(
         &mut self,

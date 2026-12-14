@@ -1,7 +1,7 @@
 //! Opt-in per-presentation stage evidence, not a GPU/display fence.
 //!
 //! `ROMACS_PRESENT_TRACE=/absolute/path.jsonl` enables an append-only Linux
-//! trace. Local stages use CLOCK_MONOTONIC; publish also samples CLOCK_REALTIME
+//! trace. Local stages use `CLOCK_MONOTONIC`; publish also samples `CLOCK_REALTIME`
 //! immediately afterwards for mapping Lisp float-time offline. Wayland native
 //! feedback retains its advertised clock ID; consumers must reject mismatched
 //! domains. X11/non-Wayland captures contain local stages only.
@@ -16,7 +16,7 @@
 //! frame, which keeps the render thread waking while feedback is pending. A
 //! traced run therefore measures a slightly busier renderer than an untraced one.
 //!
-//! Hot threads sample clocks and try_send bounded-queue records; optional detail
+//! Hot threads sample clocks and `try_send` bounded-queue records; optional detail
 //! strings are allocated only while tracing. Nobody
 //! waits on the queue, so a send never wakes another thread. One writer owns
 //! the file and drains the queue every 10 ms into buffered JSONL (no fsync).

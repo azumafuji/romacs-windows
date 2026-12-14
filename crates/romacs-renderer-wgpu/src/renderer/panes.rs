@@ -126,7 +126,7 @@ impl WgpuRenderer {
         out
     }
 
-    /// Draw VERTICES into RENDER_PASS with DRAW's uniforms: the dims, then
+    /// Draw VERTICES into `RENDER_PASS` with DRAW's uniforms: the dims, then
     /// the corners over them, then the edges. The number of quads.
     fn draw_pane_vertices(&mut self, render_pass: &mut wgpu::RenderPass<'_>, vertices: &PaneVertices,
                           draw: &super::draw::DrawParameters) -> usize {
@@ -142,7 +142,7 @@ impl WgpuRenderer {
         (vertices.dims.len() + vertices.edges.len() + vertices.rounded.len()) / 6
     }
 
-    /// Draw FRAME's panes into RENDER_PASS, the root glyph pass, after its
+    /// Draw FRAME's panes into `RENDER_PASS`, the root glyph pass, after its
     /// content, with DRAW the pass's uniforms: so the root picture, its
     /// retained copy and its GPU time include them. The number of quads.
     pub(super) fn draw_panes(&mut self, render_pass: &mut wgpu::RenderPass<'_>, frame: &FrameGlyphBuffer,

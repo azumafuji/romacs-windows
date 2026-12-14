@@ -6,7 +6,7 @@ use romacs_layout_input::{BandStretches, FaceHandle, TextSlice, WindowSnapshot};
 
 impl Vm {
     /// BUFFER's text as display reads it, a unibyte buffer's through its
-    /// mirror (`mirror_shown' brings that up to date).
+    /// mirror (`mirror_shown` brings that up to date).
     pub(crate) fn shown_text(&self, buffer: Value) -> Result<&crate::annotations::AnnotatedBuffer> {
         match self.object(buffer)? {
             Object::Buffer(b) => Ok(b),
@@ -137,14 +137,14 @@ impl Vm {
         }
         self.window_vscroll_of(next, pixels)
     }
-    /// WINDOW's vertical scroll, as `window-vscroll' answers it.
+    /// WINDOW's vertical scroll, as `window-vscroll` answers it.
     fn window_vscroll(&mut self, window: Value, pixels: bool) -> Result<Value> {
         // The committed scroll: one set while a band is built applies after.
         let px = self.window(window)?.vscroll_px;
         self.window_vscroll_of(px, pixels)
     }
     /// PX pixels of vertical scroll, or with PIXELS nil in canonical lines
-    /// (FRAME_CANON_Y_FROM_PIXEL_Y: a float unless whole).
+    /// (`FRAME_CANON_Y_FROM_PIXEL_Y`: a float unless whole).
     fn window_vscroll_of(&mut self, px: u32, pixels: bool) -> Result<Value> {
         let line = self.window_state.line.max(1);
         if pixels || px.is_multiple_of(line) { return Value::integer(i64::from(if pixels { px } else { px / line })); }
@@ -189,7 +189,7 @@ impl Vm {
         Some(crate::TypingPicture::new((id, shown.view_generation, shown.text_revision?), mapping, point, clips))
     }
     /// How many times a mode-line expansion entered the evaluator: its
-    /// `:eval' elements and the `%@' and `%s' specs, since the VM started.
+    /// `:eval` elements and the `%@` and `%s` specs, since the VM started.
     pub fn mode_line_evals(&self) -> u64 {
         self.display_state.mode_line_evals
     }
@@ -231,7 +231,7 @@ impl Vm {
         self.set_var(slot, Value::UNBOUND);
         outcome
     }
-    /// init_iterator's line wrap in the current buffer, for a window
+    /// `init_iterator`'s line wrap in the current buffer, for a window
     /// COLUMNS wide that is or is not as wide as its frame.
     pub(crate) fn line_wrap(&mut self, full_width: bool, columns: i64) -> Result<romacs_layout_input::LineWrap> {
         use romacs_layout_input::LineWrap;
@@ -263,14 +263,14 @@ impl Vm {
         self.set_buffer_cell(saved);
         wrap
     }
-    /// BUFFER's `tab-width' as GNU's SANE_TAB_WIDTH: 1 to 1000, else 8.
+    /// BUFFER's `tab-width` as GNU's `SANE_TAB_WIDTH`: 1 to 1000, else 8.
     pub(crate) fn buffer_tab_width(&mut self, buffer: Value) -> Result<u32> {
         let width = self.buffer_known(buffer, crate::known::Known::TabWidth)?;
         Ok(width.integer_value().filter(|w| (1..=1000).contains(w)).unwrap_or(8) as u32)
     }
-    /// Where BUFFER's underlines go (xterm.c x_draw_glyph_string): GNU's C
-    /// variables `underline-minimum-offset' (1), `x-underline-at-descent-line'
-    /// (nil) and `x-use-underline-position-properties' (t), their buffer's
+    /// Where BUFFER's underlines go (xterm.c `x_draw_glyph_string`): GNU's C
+    /// variables `underline-minimum-offset` (1), `x-underline-at-descent-line`
+    /// (nil) and `x-use-underline-position-properties` (t), their buffer's
     /// values, each its C default while unbound.
     pub(super) fn buffer_underline_rules(&mut self, buffer: Value) -> romacs_layout_input::UnderlineRules {
         use crate::known::Known;
@@ -292,7 +292,7 @@ impl Vm {
         self.set_buffer_cell(saved);
         value
     }
-    /// The value of variable NAME in BUFFER (`buffer-local-value').
+    /// The value of variable NAME in BUFFER (`buffer-local-value`).
     pub(crate) fn buffer_variable(&mut self, buffer: Value, name: &str) -> Result<Value> {
         let saved = self.buffer_cell();
         self.set_buffer_cell(buffer);
@@ -303,8 +303,8 @@ impl Vm {
     }
     /// WINDOW's horizontal scroll in pixels for its BUFFER's rows: its
     /// columns times the frame's column width, limited as
-    /// window_hscroll_limited limits them; under `auto-hscroll-mode'
-    /// `current-line' rows but point's keep `min_hscroll' (init_iterator).
+    /// `window_hscroll_limited` limits them; under `auto-hscroll-mode`
+    /// `current-line` rows but point's keep `min_hscroll` (`init_iterator`).
     pub(crate) fn window_hscroll_px(&mut self, window: Value, buffer: Value) -> Result<romacs_layout_input::Hscroll> {
         let w = self.window(window)?;
         let (hscroll, min) = (w.hscroll, w.min_hscroll);
@@ -314,17 +314,17 @@ impl Vm {
         let rows = if self.hscrolls_current_line(window, buffer)? { min } else { hscroll };
         Ok(romacs_layout_input::Hscroll { rows: px(rows), point_row: px(hscroll) })
     }
-    /// GNU's hscrolling_current_line_p: WINDOW's BUFFER has
-    /// `auto-hscroll-mode' `current-line' and no explicit scroll holds it.
+    /// GNU's `hscrolling_current_line_p`: WINDOW's BUFFER has
+    /// `auto-hscroll-mode` `current-line` and no explicit scroll holds it.
     pub(crate) fn hscrolls_current_line(&mut self, window: Value, buffer: Value) -> Result<bool> {
         if self.window(window)?.suspend_auto_hscroll { return Ok(false); }
         let mode = self.buffer_known(buffer, crate::known::Known::AutoHscrollMode)?;
         Ok(mode == self.known_symbol(crate::known::Known::CurrentLine))
     }
-    /// Whether `redisplay-highlight-region-function' leaves WINDOW's region
-    /// to the native highlight: it is `romacs--native-region' itself, which
-    /// runs no Lisp (`pre_redisplay_has_work'), or the window's last answer,
-    /// kept as its `internal-region-overlay', was `romacs--native-region''s,
+    /// Whether `redisplay-highlight-region-function` leaves WINDOW's region
+    /// to the native highlight: it is `romacs--native-region` itself, which
+    /// runs no Lisp (`pre_redisplay_has_work`), or the window's last answer,
+    /// kept as its `internal-region-overlay`, was `romacs--native-region`'s,
     /// or no highlight Lisp has answered for the window (a session that
     /// runs none). A wrapper that answered otherwise (rect.el's rectangle,
     /// nil while it shows none) drew the region itself.
@@ -387,9 +387,9 @@ impl Vm {
         let mode = if self.painted_band(window, false)?.0.is_some() { self.host_band_height(window, false)? } else { 0 };
         Ok(Some((height as f32 - header as f32 - mode as f32).max(0.0)))
     }
-    /// Whether the end recorded for WINDOW still holds (GNU's Fwindow_end
-    /// asks `window_end_valid', `clip_changed' and `window_outdated'):
-    /// nothing it showed has changed since, and no `force-window-update'
+    /// Whether the end recorded for WINDOW still holds (GNU's `Fwindow_end`
+    /// asks `window_end_valid`, `clip_changed` and `window_outdated`):
+    /// nothing it showed has changed since, and no `force-window-update`
     /// waits. Point may have moved.
     pub(crate) fn window_end_current(&mut self, window: Value) -> Result<bool> {
         let (width, height) = self.window_body_size(window)?;
@@ -398,7 +398,7 @@ impl Vm {
         Ok(w.end_valid && self.display_state.previous.contains_key(&w.id)
             && self.display_state.shown.get(&w.id).is_some_and(|shown| shown.ended.as_ref().unwrap_or(&shown.key).same_display(&key)))
     }
-    /// Redisplay recorded WINDOW's end from `window_layout' before any
+    /// Redisplay recorded WINDOW's end from `window_layout` before any
     /// paint: it holds for what the window shows now.
     pub(crate) fn record_end_laid(&mut self, window: Value) -> Result<()> {
         let (width, height) = self.window_body_size(window)?;
@@ -458,9 +458,9 @@ impl Vm {
             && self.display_state.shown.get(&id).is_some_and(|shown| shown.key.faces == self.display_state.face_revision);
         Ok(self.display_state.hosted && self.has_layout_host() && (!mini || painted()))
     }
-    /// GNU's Fwindow_line_height (window.c:2048) for live WINDOW over the
+    /// GNU's `Fwindow_line_height` (window.c:2048) for live WINDOW over the
     /// rows painting lays out from its start: LINE nil is point's row,
-    /// `header-line' and `mode-line' the bands, an integer the row counted
+    /// `header-line` and `mode-line` the bands, an integer the row counted
     /// from the top (from the bottom when negative): (HEIGHT VPOS YPOS
     /// OFFBOT). Nil in batch, before a layout, or with no such row, which
     /// GNU's callers read as "use pos-visible-in-window-p".
@@ -563,7 +563,7 @@ impl Vm {
         }
     }
     /// The least height a row in TABLE's faces can have: its default face's
-    /// row height, as `min_row_height'.  Kept per table and face revision.
+    /// row height, as `min_row_height`.  Kept per table and face revision.
     pub(crate) fn row_floor_of(&mut self, table: &TableRef) -> u32 {
         let line = self.window_state.line.max(1);
         if !self.has_layout_host() { return line; }
@@ -575,7 +575,7 @@ impl Vm {
         height
     }
     /// WINDOW's chrome for its text from buffer byte BASE, which reaches
-    /// the accessible end when AT_ZV: the boundary indicators' marks.
+    /// the accessible end when `AT_ZV`: the boundary indicators' marks.
     pub(super) fn text_chrome(&mut self, window: Value, table: &TableRef, base: usize, at_zv: bool) -> Result<romacs_layout_input::WindowChrome> {
         let mut chrome = self.window_chrome(window, table, true)?;
         let begv = match self.shown_text(self.window(window)?.buffer) { Ok(b) => b.accessible().start.0, _ => 0 };
@@ -584,7 +584,7 @@ impl Vm {
     }
     /// WINDOW's text width less its margins, fringes and right divider,
     /// and its height less its bottom divider, as a frame's snapshot gives
-    /// them (`snapshot_leaves').
+    /// them (`snapshot_leaves`).
     pub(crate) fn window_text_width(&mut self, window: Value) -> Result<u32> {
         Ok(self.window_body_size(window)?.0)
     }

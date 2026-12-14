@@ -1,7 +1,7 @@
-//! GNU gnutls.c's client primitives over rustls (crate::tls, VM2-TLS1):
+//! GNU gnutls.c's client primitives over rustls (`crate::tls`, VM2-TLS1):
 //! X.509 sessions on network processes, their stage, verification and
-//! peer status. The crypto primitives (`gnutls-hash-*', `gnutls-symmetric-*')
-//! are absent, and `gnutls-available-p' does not claim them.
+//! peer status. The crypto primitives (`gnutls-hash-*`, `gnutls-symmetric-*`)
+//! are absent, and `gnutls-available-p` does not claim them.
 use super::*;
 
 defsubr! { name = "gnutls-available-p", gnu = "gnutls.c:2949", effect = Pure,

@@ -4,11 +4,11 @@
 //! insertion and modification hooks, buffer-undo-list entries with marker
 //! adjustments, point records and first changes, insert-char's chunks and
 //! self-insert-command's hooks, and after-change calls combined by
-//! `combine-after-change-calls' (written expanded: the prelude has no subr.el).
+//! `combine-after-change-calls` (written expanded: the prelude has no subr.el).
 //! Also each way out of a hook (a signal, a throw) and what it resets, the
-//! hook value's shapes (a whole function, a global after `t', members
+//! hook value's shapes (a whole function, a global after `t`, members
 //! replaced mid-walk), a hook that leaves another buffer current, the saved
-//! region selection and `deactivate-mark'.
+//! region selection and `deactivate-mark`.
 use romacs_vm::Vm;
 
 /// One expression per line.

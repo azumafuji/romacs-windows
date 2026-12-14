@@ -51,7 +51,7 @@ fn idleness() -> Option<Duration> {
     }
 }
 
-/// PATH was loaded from source on LOAD_PATH for want of an artifact: the
+/// PATH was loaded from source on `LOAD_PATH` for want of an artifact: the
 /// worker compiles it first.
 pub(super) fn note_miss(path: &Path, load_path: &[String]) {
     let mut misses = MISSES.lock().unwrap();
@@ -62,7 +62,7 @@ pub(super) fn note_miss(path: &Path, load_path: &[String]) {
 }
 
 /// Compile in the background from now on, once the session has been idle
-/// DELAY, with LOAD_PATH (the session's) for the files no load asked for.
+/// DELAY, with `LOAD_PATH` (the session's) for the files no load asked for.
 /// The thread is started once per process; a later call only enables it.
 pub(crate) fn start(load_path: Vec<String>, delay: Duration) {
     DELAY_MS.store(delay.as_millis() as u64, Ordering::Relaxed);
@@ -135,7 +135,7 @@ fn compiled(configured: &Configured, path: &Path) -> bool {
     store::has_artifact(&config.store, &store::key(identity, config.root.as_deref(), path, &digest))
 }
 
-/// Compile PATH on LOAD_PATH in a compile process at the idle priority,
+/// Compile PATH on `LOAD_PATH` in a compile process at the idle priority,
 /// and wait for it. Its standard error goes to the generation's compile
 /// log.
 fn spawn_compile(configured: &Configured, path: &Path, load_path: &[String]) {

@@ -118,7 +118,7 @@ fn closure_constants_with_outside_relations_are_refused() {
 }
 
 /// A string with a text property keyed by an uninterned symbol, as an
-/// `eval-when-compile' may return one, is refused by design: the walk keeps
+/// `eval-when-compile` may return one, is refused by design: the walk keeps
 /// its file as source, not as an error.
 #[test]
 fn a_string_keyed_by_an_uninterned_property_is_refused_by_design() {
@@ -133,7 +133,7 @@ fn a_string_keyed_by_an_uninterned_property_is_refused_by_design() {
 
 /// A char-table constant round-trips: its subtype, default, parent, extra
 /// slots and own values, the default not baked into them, so
-/// `map-char-table' sees what the original holds.
+/// `map-char-table` sees what the original holds.
 #[test]
 fn char_tables_round_trip() {
     let mut vm = Vm::new();
@@ -427,7 +427,7 @@ fn tree_workers_overlap() {
 }
 
 /// A tree's compile decides a file whose artifact holds without a compile
-/// process, on the `load-path' a compile process searches, and leaves to a
+/// process, on the `load-path` a compile process searches, and leaves to a
 /// process what does not hold or what it cannot tell.
 #[test]
 fn a_tree_decides_held_artifacts_itself() {
@@ -477,7 +477,7 @@ fn a_tree_decides_held_artifacts_itself() {
 
 /// A compile process's record names its artifact in the store both
 /// processes share, says whether it held already, and keeps the
-/// `load-path' searched; a file outside the store has none.
+/// `load-path` searched; a file outside the store has none.
 #[test]
 fn a_compile_record_round_trips_through_its_text() {
     use std::os::unix::ffi::OsStrExt;

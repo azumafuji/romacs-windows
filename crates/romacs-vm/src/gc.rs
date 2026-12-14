@@ -46,8 +46,8 @@ struct Marked {
 }
 
 /// What a mark is for: a collection, which a key press ends while it marks
-/// when UNTIL_KEY; or a mark alone (`Vm::mark_only'), which keeps every weak
-/// entry when KEEP_WEAK.
+/// when `UNTIL_KEY`; or a mark alone (`Vm::mark_only`), which keeps every weak
+/// entry when `KEEP_WEAK`.
 #[derive(Clone, Copy)]
 enum MarkFor {
     Collection { until_key: bool },
@@ -57,8 +57,8 @@ enum MarkFor {
     Minor,
 }
 
-/// What a mark twin's mark found beside the tables' colours (`Vm::mark_only'):
-/// what `check_reachable' compares a mark with.
+/// What a mark twin's mark found beside the tables' colours (`Vm::mark_only`):
+/// what `check_reachable` compares a mark with.
 pub(crate) struct MarkedSet {
     pub(crate) code_marks: Vec<bool>,
     pub(crate) obarray_symbols_live: HashSet<usize>,
@@ -99,15 +99,15 @@ struct MarkState {
     nodes_since: u64,
     whole: bool,
     /// Weak hash tables reached; their entries are not traced until
-    /// `weak_round' (the ephemeron fixpoint) decides which survive.
+    /// `weak_round` (the ephemeron fixpoint) decides which survive.
     weak_tables: Vec<usize>,
-    /// How many of `weak_tables' a mark that keeps every weak entry has
+    /// How many of `weak_tables` a mark that keeps every weak entry has
     /// kept: their entries are pushed once, so they need no later round.
     weak_kept: usize,
     /// Obarrays reached: each drops its removed entries of dead symbols.
     live_obarrays: Vec<usize>,
     obarray_symbols_live: KeptSymbols,
-    /// Frozen regions reached (`frozen.rs'); region 0 is the executable
+    /// Frozen regions reached (`frozen.rs`); region 0 is the executable
     /// image, always live.
     region_marks: Vec<bool>,
     /// Buffers reached whose undo list `Vm::undo_round` has yet to look at.
@@ -134,7 +134,7 @@ struct MarkState {
     last_mark: (usize, usize),
 }
 
-/// What a freed cons or cell holds under `ROMACS_GC_VERIFY': a primitive
+/// What a freed cons or cell holds under `ROMACS_GC_VERIFY`: a primitive
 /// index no table has, which no operation accepts.
 pub(crate) const POISON: Value = Value(((u32::MAX as u64) << 3) | 6);
 
@@ -189,11 +189,11 @@ pub(crate) fn shares_nodes(object: &data::Object) -> bool {
     matches!(object, data::Object::CharTable(_) | data::Object::SubCharTable(_))
 }
 /// Values an idle collection marks between its looks for a key press
-/// (`Vm::collect_marked'): well under a millisecond of marking in memory,
+/// (`Vm::collect_marked`): well under a millisecond of marking in memory,
 /// and few enough page faults where the system swapped the heap out.
 const KEY_POLL: usize = 2_048;
 /// Pages of a table an idle collection reads between its looks for a key
-/// press before its sweep (`Vm::fault_in_sweep').
+/// press before its sweep (`Vm::fault_in_sweep`).
 const FAULT_POLL: usize = 64;
 /// What a retention probe measured at each workload size.
 #[cfg(test)]
@@ -354,7 +354,7 @@ impl Vm {
     /// The runtime's own tables of Values, roots outside every value cell:
     /// GNU's C globals and `buffer_defaults` (forwarded.rs; per-buffer
     /// values are traced with their buffer), the input streams and the key
-    /// reads in progress (command_loop/stream.rs), and the shared empty JSON vector.
+    /// reads in progress (`command_loop/stream.rs`), and the shared empty JSON vector.
     pub(super) fn visit_runtime_tables(&mut self, visit: &mut impl FnMut(&mut Value)) {
         self.forwarded.visit_values(visit);
         self.streams_mut().visit_values(visit);
@@ -446,11 +446,11 @@ impl Vm {
         self.gc.stress.set_interval(every);
     }
     /// Mark on N threads, in this VM, for a test. A process that may fork
-    /// must not (`gc_mark::set_workers').
+    /// must not (`gc_mark::set_workers`).
     pub fn set_gc_threads(&mut self, n: usize) {
         self.gc.stress.threads = n;
     }
-    /// Turn `ROMACS_GC_VERIFY' on or off, for a fixture that needs free
+    /// Turn `ROMACS_GC_VERIFY` on or off, for a fixture that needs free
     /// entries reused (or quarantined).
     pub fn set_gc_verify(&mut self, verify: bool) {
         self.gc.stress.verify = verify;
@@ -531,7 +531,7 @@ impl Vm {
         let (allocated, budget) = self.collection_budget();
         (allocated / budget).max(self.code_share())
     }
-    /// Has the share passed 1/FACTOR? With OBJECTS_ONLY, ignore code.
+    /// Has the share passed 1/FACTOR? With `OBJECTS_ONLY`, ignore code.
     pub(crate) fn collection_share_over(&self, factor: f64, objects_only: bool) -> bool {
         if !objects_only && factor * self.code_share() > 1.0 { return true; }
         if self.gc.under_threshold(self.heap_objects(), &self.forwarded, factor) { return false; }
@@ -630,20 +630,20 @@ impl Vm {
         self.aftermath.queued() || self.aftermath.post_gc_due
     }
     /// A collection's aftermath waits: doomed finalizers (one may yet add to
-    /// the hook), `undo-outer-limit-function' to ask, or a collection ended
-    /// with a `post-gc-hook' to run. Cheap,
+    /// the hook), `undo-outer-limit-function` to ask, or a collection ended
+    /// with a `post-gc-hook` to run. Cheap,
     /// for the places that make a poll come soon (a cleanup's end, an
     /// engine's): the hook is read once per collection, the flag clearing
-    /// when it is nil (`post_gc_hook_due').
+    /// when it is nil (`post_gc_hook_due`).
     pub(crate) fn aftermath_pending(&mut self) -> bool {
         self.aftermath.queued() || self.post_gc_hook_due()
     }
     /// The gate for every automatic path, with OWN engines of its own running
     /// (1 at an engine's poll or wait, 0 at a request's end): the runner, when
-    /// aftermath is pending, nothing holds it back (`Vm::aftermath_held': no
+    /// aftermath is pending, nothing holds it back (`Vm::aftermath_held`: no
     /// escape unwound, no cleanup or run in progress, in any engine) and the
-    /// heap may be collected (VM2-GC-FINALIZER). An explicit `garbage-collect'
-    /// asks `finalizer_runner' itself.
+    /// heap may be collected (VM2-GC-FINALIZER). An explicit `garbage-collect`
+    /// asks `finalizer_runner` itself.
     pub(crate) fn safe_runner(&mut self, own: usize) -> Option<Value> {
         if !self.may_collect(own) || self.aftermath_held() { return None; }
         self.finalizer_runner()
@@ -658,14 +658,14 @@ impl Vm {
     /// GNU `sweep_weak_table (h, false)`, run whenever the worklist drains:
     /// an entry whose keep rule already holds makes its other half live.
     /// LISTS, `lambda_lists` lent to the mark, is an ephemeron table too: a
-    /// live list keeps what its entry holds. With KEEP_ALL (a mark twin's,
-    /// `Vm::mark_only'), every weak hash table entry is kept, its key live
+    /// live list keeps what its entry holds. With `KEEP_ALL` (a mark twin's,
+    /// `Vm::mark_only`), every weak hash table entry is kept, its key live
     /// from then on, so each table's entries go once, in the round after it
     /// is reached: a chain of weak tables costs its length. LISTS stays an
     /// ephemeron table, since a collection reads it only by a live list.
     /// Marking only grows, so the rounds reach a fixpoint; weak tables
     /// reached by the new marks join the next round. Whether anything was
-    /// pushed, or None when KEY_PRESSED, asked every `KEY_POLL` entries,
+    /// pushed, or None when `KEY_PRESSED`, asked every `KEY_POLL` entries,
     /// ended it.
     fn weak_round(
         &self,
@@ -828,7 +828,7 @@ impl Vm {
         [self.conses.live(), self.closures.live(), self.cells.live(), self.objects.live()]
     }
     /// The running command's name, or the last one's in the command loop's
-    /// tail (`romacs--command-loop-top' has cleared the running one).
+    /// tail (`romacs--command-loop-top` has cleared the running one).
     fn command_name(&mut self) -> Option<String> {
         let mut bound = |name: &str| {
             let slot = self.names.get(name).copied()?;
@@ -883,7 +883,7 @@ impl Vm {
         }
         true
     }
-    /// Whether the host has a key press queued (`HostInput::key_pending').
+    /// Whether the host has a key press queued (`HostInput::key_pending`).
     pub(super) fn host_key_pending(&mut self) -> bool {
         self.with_host_input(|host| host.key_pending()).unwrap_or(false)
     }
@@ -935,7 +935,7 @@ impl Vm {
     /// Collect at a strand wait point. All externally retained Values must be in
     /// `roots`; compaction rewrites them. Never share private Values across VMs.
     /// Runtime register, global, binding and inline-cache roots are added here.
-    /// With UNTIL_KEY, a key press queued while it marks ends it: nothing is
+    /// With `UNTIL_KEY`, a key press queued while it marks ends it: nothing is
     /// collected, and the heap is as it was (marking writes only caches and
     /// local marks, and an undo list's cut waits for the end of the mark).
     /// Whether it collected.
@@ -1498,8 +1498,8 @@ impl Vm {
     /// A mark twin's mark (phoenix M2), in a process forked for it: the
     /// collection's own mark from ROOTS and everything the VM holds, on one
     /// thread, its finalizers doomed and its weak rounds run, every weak entry
-    /// kept when KEEP_WEAK, stopped before a collection drops anything or
-    /// sweeps. The colours stay in the tables (`Table::marked'); the rest is
+    /// kept when `KEEP_WEAK`, stopped before a collection drops anything or
+    /// sweeps. The colours stay in the tables (`Table::marked`); the rest is
     /// returned.
     pub(crate) fn mark_only(&mut self, roots: &[Value], keep_weak: bool) -> MarkedSet {
         let in_obarray = self.slot_set(&self.own_symbols());
@@ -1578,7 +1578,7 @@ impl Vm {
         Some(Marked { marking, own, doomed, code_marks, payload, state })
     }
     /// The functions a mark starts from: a minor's, those changed since the
-    /// last collection (MINOR_CHANGED), and no other; any other mark's, the
+    /// last collection (`MINOR_CHANGED`), and no other; any other mark's, the
     /// live request code (all of it while Lisp runs, else the permanent) and
     /// the source cache's.
     fn code_roots(&self, minor_changed: Option<&[usize]>) -> Vec<usize> {
@@ -1717,12 +1717,12 @@ impl Vm {
             }
         }
     }
-    /// `ROMACS_GC_VERIFY': mark again, alone, from nothing, and require the
+    /// `ROMACS_GC_VERIFY`: mark again, alone, from nothing, and require the
     /// threads' answer: every colour, function, symbol and region, the doomed
     /// and the figures. A mark misses what a race loses, and a sweep then
     /// frees what is reachable; nothing else would show it.
     /// The re-mark's state goes on, its colours being these: the tables were
-    /// last taken by it (`RawTable::holds'). It sweeps on the threads' N, so
+    /// last taken by it (`RawTable::holds`). It sweeps on the threads' N, so
     /// verify keeps the threaded sweep and its graves.
     fn verify_mark(&mut self, threads: Marked, n: usize, roots: &[Value], in_obarray: &[bool]) -> Marked {
         fn sorted<T: Ord + Clone>(list: &[T]) -> Vec<T> { let mut list = list.to_vec(); list.sort_unstable(); list }
@@ -1749,7 +1749,7 @@ impl Vm {
         alone.marking.sweep_on(n);
         alone
     }
-    /// What the workers hand back, claimed: the kinds with `&mut' visitors,
+    /// What the workers hand back, claimed: the kinds with `&mut` visitors,
     /// symbols of an obarray of their own, and frozen values. Only the entry
     /// is written, through HANDED, beside the workers' reads of others.
     fn mark_serial(&self, handed: gc_mark::Handed<'_>, in_obarray: &[bool], pending: &mut Vec<Value>, state: &mut MarkState) {
@@ -1934,7 +1934,7 @@ mod tests {
     }
 
     /// nil's and t's names, which no slot holds, are the strings
-    /// `symbol-name' kept, through a minor and a full.
+    /// `symbol-name` kept, through a minor and a full.
     #[test]
     fn nil_and_t_keep_their_names_through_collections() {
         let mut vm = Vm::new();
@@ -2736,7 +2736,7 @@ mod tests {
     }
 
     impl Vm {
-        /// `collect_compacting', keeping ROOTS.
+        /// `collect_compacting`, keeping ROOTS.
         fn collect_compacting_with(&mut self, roots: &mut [Value]) {
             self.allocation.compact = true;
             self.collect(roots);
@@ -2751,7 +2751,7 @@ mod tests {
     /// profiler's: every kind of allocation advances it by at least what it
     /// made, or a primitive that makes only that kind would never ask its
     /// engine to poll. A compiled unit's load is charged likewise
-    /// (compiled_lisp_tests.rs, `install_charge`).
+    /// (`compiled_lisp_tests.rs`, `install_charge`).
     #[test]
     fn every_allocation_kind_advances_the_allocation_meter() {
         let mut vm = Vm::new();
@@ -2798,7 +2798,7 @@ mod tests {
         assert_eq!(late[late.len() - 2..], ["0", "5000"], "below the trigger, then 5,000 past it: {late:?}");
     }
 
-    /// A mark twin's mark (`mark_only') marks what the roots reach, keeps a
+    /// A mark twin's mark (`mark_only`) marks what the roots reach, keeps a
     /// weak table's entries a collection's mark would drop, leaves the rest
     /// unmarked, and frees nothing.
     #[test]
@@ -2968,7 +2968,7 @@ mod tests {
     /// A burst swept while its last entry survives, then released: tables
     /// shrink back whatever the burst's size. Each burst is past what a table
     /// that took its reservation keeps for the next collection's allocations
-    /// (`Table::shrink'), which is the path of a process with no address-space
+    /// (`Table::shrink`), which is the path of a process with no address-space
     /// limit, a session's; one with a limit takes the other.
     #[test]
     fn a_collapsed_burst_leaves_no_capacity_behind() {
@@ -2990,7 +2990,7 @@ mod tests {
         assert!(after.iter().all(|&c| c == after[0]), "capacity grew with the burst: {after:?}");
     }
 
-    /// `ROMACS_GC_VERIFY': freed entries are poisoned and quarantined, so a
+    /// `ROMACS_GC_VERIFY`: freed entries are poisoned and quarantined, so a
     /// stale reference finds poison, never a new tenant.
     #[test]
     fn verify_mode_poisons_and_quarantines_freed_entries() {

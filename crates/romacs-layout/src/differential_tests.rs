@@ -704,7 +704,7 @@ fn a_tree_connector_survives_vscroll_on_a_tall_row() {
 
 /// A `(space :align-to right :rule hairline)` in a truncating window with
 /// no right fringe ends at the truncation glyph's column rather than being
-/// truncated whole: both layouts keep the rule, and no `$' shows for it.
+/// truncated whole: both layouts keep the rule, and no `$` shows for it.
 #[test]
 fn an_edge_aligned_rule_survives_a_truncating_window_without_a_fringe() {
     use romacs_layout_input::RuleStyle;

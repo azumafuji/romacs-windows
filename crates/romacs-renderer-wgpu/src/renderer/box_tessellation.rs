@@ -22,8 +22,8 @@ fn offset_clip(clip: Option<Rect>, offset_x: f32, offset_y: f32) -> Option<Rect>
 }
 
 /// The top-left and bottom-right colours of a sharp box, as pgtkterm.c
-/// draws them: a line in BOX_COLOR; a raised or pressed button's relief
-/// (pgtk_setup_relief_colors) from the box colour given (`:color') else
+/// draws them: a line in `BOX_COLOR`; a raised or pressed button's relief
+/// (`pgtk_setup_relief_colors`) from the box colour given (`:color`) else
 /// the face's background, lightened by 1.2 and darkened by 0.6.
 fn sharp_edge_colors(face: &Face, box_color: Color) -> (Color, Color) {
     let base = face.box_color.unwrap_or(face.background);
@@ -36,7 +36,7 @@ fn sharp_edge_colors(face: &Face, box_color: Color) -> (Color, Color) {
     }
 }
 
-/// pgtkterm.c pgtk_compute_lighter_color: COLOR's 16-bit sRGB channels
+/// pgtkterm.c `pgtk_compute_lighter_color`: COLOR's 16-bit sRGB channels
 /// times FACTOR, a dark colour (brightness under 48000) moved further by
 /// a share of DELTA, and DELTA added when that changes nothing.
 fn lighter_color(color: Color, factor: f64, delta: i64) -> Color {
@@ -146,7 +146,7 @@ mod relief_tests {
     use super::lighter_color;
     use romacs_display_protocol::Color;
 
-    /// pgtk_compute_lighter_color's answers: black's relief is #4c4c4c
+    /// `pgtk_compute_lighter_color`'s answers: black's relief is #4c4c4c
     /// above (the dark boost) and #404040 below (unchanged, so DELTA is
     /// added); a mid grey #808080 lightens to #b2b2b2 and darkens to #474747.
     #[test]

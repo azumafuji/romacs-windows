@@ -1,6 +1,6 @@
-//! window.c `recenter', `scroll-up', `scroll-down' and
-//! `move-to-window-line' against pinned GNU in batch, where GNU takes their
-//! line-based paths (Frecenter's terminal branch, window_scroll_line_based):
+//! window.c `recenter`, `scroll-up`, `scroll-down` and
+//! `move-to-window-line` against pinned GNU in batch, where GNU takes their
+//! line-based paths (Frecenter's terminal branch, `window_scroll_line_based`):
 //! a 100-line buffer in the selected window of GNU's 80x25 batch frame.
 //! romacs-vm-gui's measure.rs checks them against the host's paint.
 #[path = "support/cells.rs"]

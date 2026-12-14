@@ -133,14 +133,14 @@ fn the_memory_cache_tells_a_file_local_special_from_a_global_one() {
     assert_eq!(after, alone, "flq.el reused flp.el's file-local compilation");
 }
 
-/// time.el declares its `display-time-string-forms' variables inside a
-/// top-level call, `(with-no-warnings (defvar now) ...)': GNU's Fdefvar
+/// time.el declares its `display-time-string-forms` variables inside a
+/// top-level call, `(with-no-warnings (defvar now) ...)`: GNU's Fdefvar
 /// adds the name to the environment it is evaluated in, the file's while
 /// the file's own forms run, so the declaration lasts for the rest of the
-/// file and `display-time-update''s `let*' binds `now' dynamically for the
-/// forms it `eval's.  What counts is what evaluation reaches: a call's
+/// file and `display-time-update`'s `let*` binds `now` dynamically for the
+/// forms it `eval`'s.  What counts is what evaluation reaches: a call's
 /// arguments and a macro's expansion declare, an untaken branch and a
-/// `let' with a lexical binding do not.
+/// `let` with a lexical binding do not.
 const FNW: &str = ";;; fnw.el --- -*- lexical-binding: t -*-
 (defun fnw-get (s) (if (boundp s) (symbol-value s) 'unbound))
 (defmacro fnw-declare (name) (list 'with-no-warnings (list 'defvar name)))
@@ -221,7 +221,7 @@ fn a_file_level_declaration_and_an_evaluation_do_not_share_a_compilation() {
 /// A load form whose macro fails to expand until the form is reached (the
 /// lazy regime defers it, as GNU's interpreter expands at its reach) still
 /// declares for the file what its expansion declares.  GNU, without
-/// `internal-macroexpand-for-load': 9.
+/// `internal-macroexpand-for-load`: 9.
 #[test]
 fn a_deferred_load_form_declares_for_the_rest_of_its_file() {
     let dir = scratch("deferred");

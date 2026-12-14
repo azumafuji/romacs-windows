@@ -65,7 +65,7 @@ struct FileIdentity { device: u64, inode: u64, modified: (i64, i64) }
 /// How long after the Nth transient failure a launch builds again.
 const BACKOFF: [u64; 4] = [60, 600, 3600, 86400];
 
-/// Whether worlds are off for this process: ROMACS_WORLD=off.
+/// Whether worlds are off for this process: `ROMACS_WORLD=off`.
 pub fn disabled() -> bool {
     host::getenv("ROMACS_WORLD").is_some_and(|v| v == "off")
 }
@@ -731,11 +731,11 @@ impl World {
         }
     }
 
-    /// What this process does: see the module documentation. BUILDER_ARGS
+    /// What this process does: see the module documentation. `BUILDER_ARGS`
     /// are this process's arguments as a builder, which runs elsewhere, needs
     /// them: every path absolute. With WAIT a missing or stale world is
     /// built first, or the running build waited for, and the launch then
-    /// boots from it; ON_WAIT runs once before the launch blocks for that,
+    /// boots from it; `ON_WAIT` runs once before the launch blocks for that,
     /// with why the world was not usable (`explained`), so its embedder can
     /// say so.
     pub fn launch<T: super::safe::SnapshotSafe + 'static>(&self, builder_args: impl FnOnce() -> Vec<OsString>, wait: bool,
@@ -774,8 +774,8 @@ impl World {
 
     /// The world made usable without mapping it: its manifest when it
     /// already holds, else once a build made it so (built here, holding the
-    /// lock from the check through the spawn, or waited for); ON_BUILD runs
-    /// first, as `launch`'s ON_WAIT does. The reason it could not be,
+    /// lock from the check through the spawn, or waited for); `ON_BUILD` runs
+    /// first, as `launch`'s `ON_WAIT` does. The reason it could not be,
     /// otherwise, as `launch` would boot from source for.
     pub fn prepare(&self, builder_args: impl FnOnce() -> Vec<OsString>, on_build: impl FnOnce(&Json)) -> Result<Json, Json> {
         if disabled() {
@@ -857,7 +857,7 @@ impl World {
     /// The world restored, when it is usable now, without building: for a
     /// worker isolate, which runs its spawner's exact world or nothing; a
     /// spawner with no world starts its workers from source instead
-    /// (lisp/vm/isolate.el `romacs--isolate-boot-arguments').
+    /// (lisp/vm/isolate.el `romacs--isolate-boot-arguments`).
     pub fn restore_only<T: super::safe::SnapshotSafe + 'static>(&self) -> Result<(Box<Vm>, T), Json> {
         if !arena::active() {
             return Err(json!("no arena"));
@@ -1015,7 +1015,7 @@ impl World {
     /// thread may be unloading a Vulkan driver, and fork runs the driver's
     /// atfork handlers, which glibc unregisters only after the driver's
     /// destructors ran (NVIDIA's then lock a mutex that is gone, at NULL).
-    /// With no pre_exec the standard library uses posix_spawn, which runs
+    /// With no `pre_exec` the standard library uses `posix_spawn`, which runs
     /// no handlers (`host::spawn_isolate` does the same).
     fn start_builder(&self, args: Vec<OsString>, lock: std::fs::File) -> std::io::Result<std::process::Child> {
         use std::os::unix::process::CommandExt;
@@ -1131,7 +1131,7 @@ impl World {
         Ok(())
     }
 
-    /// The manifest of a build that read TRACE, with LIVE_ENTRIES and EVENTS.
+    /// The manifest of a build that read TRACE, with `LIVE_ENTRIES` and EVENTS.
     fn manifest(&self, trace: &Json, uncaptured: Json, events: Json) -> Json {
         let records: Vec<&Json> = trace["records"].as_array().map(|r| r.iter().filter(|r| host::keyed(r)).collect()).unwrap_or_default();
         json!({"format": FORMAT, "key": hex(&self.key), "recipe": self.recipe,

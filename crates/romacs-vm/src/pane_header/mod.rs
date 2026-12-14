@@ -1,11 +1,11 @@
 //! The root frame's pane headers (VM2-PANE-HEADER): a band atop each pane,
 //! GNU's per-window tab line, drawn natively in Rust from
-//! `romacs-pane-header-segments' (`spec.rs', `render.rs', `cut.rs'), kept per window
-//! (`headers.rs'), clicked through `romacs--pane-header-string-at'
-//! (`click.rs'), floated over an unfocused `float` pane's body
+//! `romacs-pane-header-segments` (`spec.rs`, `render.rs`, `cut.rs`), kept per window
+//! (`headers.rs`), clicked through `romacs--pane-header-string-at`
+//! (`click.rs`), floated over an unfocused `float` pane's body
 //! (`float.rs`). The same segments expand inline where a mode line names
-//! `romacs--pane-header-text' (`romacs-pane-header-style' `none', and
-//! `format-mode-line').
+//! `romacs--pane-header-text` (`romacs-pane-header-style` `none`, and
+//! `format-mode-line`).
 use super::mode_line;
 use crate::{data::Object, *};
 use romacs_layout_input::Face;

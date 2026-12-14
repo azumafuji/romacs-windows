@@ -1,7 +1,7 @@
 //! Printing into a buffer or at a marker runs the insertion's change hooks
-//! as GNU print_finish does: insert_1_both prepares the text (before-change
-//! hooks), signal_after_change follows even for empty output, from point
-//! less the printed length as `insert' signals a character, and point is
+//! as GNU `print_finish` does: `insert_1_both` prepares the text (before-change
+//! hooks), `signal_after_change` follows even for empty output, from point
+//! less the printed length as `insert` signals a character, and point is
 //! at the insertion while they run. Compared against pinned GNU.
 use romacs_vm::Vm;
 #[path = "support/gnu_ert_vm.rs"]

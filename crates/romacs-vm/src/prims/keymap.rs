@@ -25,7 +25,7 @@ fn char_table_subtype(cx, table: Value) {
 }}
 
 /// GNU `keymap_parent` (keymap.c:235) after `get_keymap (KEYMAP, 1, ...)`:
-/// the first tail of KEYMAP past its `keymap' head that is itself a keymap.
+/// the first tail of KEYMAP past its `keymap` head that is itself a keymap.
 fn keymap_parent(cx: &Leaf<'_>, keymap: Value) -> std::result::Result<Value, Fault> {
     let keymap = cx.keymap(keymap).ok_or_else(|| Fault::Wrong("keymapp", keymap))?;
     let mut list = cx.pair(keymap).map_or(Value::NIL, |(_, tail)| tail);

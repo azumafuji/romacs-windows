@@ -13,18 +13,18 @@ pub(crate) struct Stress {
     pads: usize,
     /// The collection about to run is a forced one.
     pub(super) shift: bool,
-    /// `ROMACS_GC_VERIFY': a freed entry is poisoned and never reused
-    /// (`Table::sweep'), so a stale reference to it is seen, not hidden by
+    /// `ROMACS_GC_VERIFY`: a freed entry is poisoned and never reused
+    /// (`Table::sweep`), so a stale reference to it is seen, not hidden by
     /// the entry's next tenant.
     pub(crate) verify: bool,
     /// Every collection compacts ([`crate::Vm::set_gc_moving`]): the fixtures that
     /// prove rooting under the moving collector.
     pub(super) moving: bool,
     /// Mark on this many threads, whatever the process would
-    /// (`ROMACS_GC_WORKERS' or [`crate::Vm::set_gc_threads`]); 0 leaves that to it.
+    /// (`ROMACS_GC_WORKERS` or [`crate::Vm::set_gc_threads`]); 0 leaves that to it.
     pub(crate) threads: usize,
     /// Stress collections free in place instead of moving
-    /// (`ROMACS_GC_INPLACE'): free entries are reused at once, so a Value a
+    /// (`ROMACS_GC_INPLACE`): free entries are reused at once, so a Value a
     /// native frame kept names something else.
     pub(super) inplace: bool,
     /// Automatic collections may be minors: on, unless `ROMACS_GC_MINOR` is

@@ -33,7 +33,7 @@ fn sweep_staging(root: &Path) -> std::io::Result<()> {
 }
 
 /// The files to remove from FILES (mtime, bytes, path), oldest first, so
-/// that what stays is within 80% of BUDGET bytes and MAX_FILES files; none
+/// that what stays is within 80% of BUDGET bytes and `MAX_FILES` files; none
 /// unless one bound is passed.
 #[must_use]
 pub fn evictions<P: Clone>(mut files: Vec<(std::time::SystemTime, u64, P)>, budget: u64, max_files: u64) -> Vec<P> {

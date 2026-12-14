@@ -221,7 +221,7 @@ fn an_empty_body_positioned_outside_the_frame_still_renders() {
     }
 }
 
-/// The frame's `alpha-background' reaches the painted frame, including a
+/// The frame's `alpha-background` reaches the painted frame, including a
 /// repaint that reuses the last layout.
 #[test]
 fn background_opacity_reaches_every_paint() {

@@ -1,4 +1,4 @@
-//! Buffer selection and byte edits for xdisp.c's message_dolog.
+//! Buffer selection and byte edits for xdisp.c's `message_dolog`.
 use super::super::{Fault, Leaf, Result, Value, data::Object};
 use crate::{coordinates::ByteOffset, text::Newlines};
 use std::ops::Range;

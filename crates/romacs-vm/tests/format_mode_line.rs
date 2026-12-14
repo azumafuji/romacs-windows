@@ -1,4 +1,4 @@
-//! `format-mode-line' (xdisp.c Fformat_mode_line) against pinned GNU.
+//! `format-mode-line` (xdisp.c `Fformat_mode_line`) against pinned GNU.
 //! Batch formats nothing, so GNU batch checks the argument checks and the
 //! empty answer; the formatting itself is compared with GNU's answers on a
 //! terminal frame, recorded by `fixtures/format-mode-line-tty.py` into
@@ -21,7 +21,7 @@ const BATCH: &str = r###"
 (condition-case e (let ((w (split-window))) (delete-window w) (format-mode-line "x" nil w (current-buffer))) (error e))
 "###;
 
-/// EXPRESSION's value as `prin1' prints it, an error as (signal ERR).
+/// EXPRESSION's value as `prin1` prints it, an error as (signal ERR).
 fn printed(vm: &mut Vm, expression: &str) -> Result<String, String> {
     let value = vm.eval_source(&format!("(prin1-to-string (condition-case e {expression} (error (list 'signal e))))"))?.display()?;
     serde_json::from_str(&value).map_err(|e| format!("{e}: {value}"))
@@ -158,9 +158,9 @@ fn percent_s_reads_process_status_directly_without_eval() {
     vm.eval_source(r#"(delete-process (get-buffer-process (current-buffer)))"#).unwrap();
 }
 
-/// `%[' and `%]' show keyboard.c's command_loop_level, the recursive edits
-/// keyboard.el's `recursive-edit' counts, not minibuffers: a bracket per
-/// level, or GNU's ellipses past five (xdisp.c decode_mode_spec). This VM
+/// `%[` and `%]` show keyboard.c's `command_loop_level`, the recursive edits
+/// keyboard.el's `recursive-edit` counts, not minibuffers: a bracket per
+/// level, or GNU's ellipses past five (xdisp.c `decode_mode_spec`). This VM
 /// does not load keyboard.el, which declares the level in a session.
 #[test]
 fn recursion_brackets_follow_the_command_loop_level() {

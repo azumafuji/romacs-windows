@@ -20,9 +20,9 @@ pub(super) struct CursorLight {
 
 /// How far beyond a cursor's own rect its look may touch pixels: the
 /// glow's reach and the one pixel its quad's edge shades; none for
-/// `plain'.  The cursor layer's footprint is the cursor's rect grown by
+/// `plain`.  The cursor layer's footprint is the cursor's rect grown by
 /// this on every side, and the glow is drawn within it (its quad is padded
-/// by exactly this, `glow_reach' + 1).
+/// by exactly this, `glow_reach` + 1).
 pub fn cursor_light_outset(look: &CursorLookConfig) -> f32 {
     if look.style == CursorLookStyle::Plain { 0.0 } else { glow_reach(look) + 1.0 }
 }

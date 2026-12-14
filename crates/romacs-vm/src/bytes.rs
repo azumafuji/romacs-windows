@@ -38,10 +38,10 @@ pub(crate) struct BufferState {
     /// in that list.
     pub(crate) order_node: Option<u32>,
     /// Shared with the buffer's indirect buffers, as GNU's MODIFF and
-    /// SAVE_MODIFF are in their shared text.
+    /// `SAVE_MODIFF` are in their shared text.
     // CELL(Plain)
     pub(crate) modification: crate::indirect::Shared<crate::modification::Modification>,
-    /// syntax.c's find_start_* cache, tagged with `syntax_index::ScanIds`
+    /// syntax.c's `find_start_*` cache, tagged with `syntax_index::ScanIds`
     /// when this buffer wrote it: GNU keeps one cache for the last buffer.
     pub(crate) defun_start: Option<(u64, crate::syntax_scan::DefunStart)>,
     /// The terminal session this buffer shows, where it shows one.
@@ -86,7 +86,7 @@ pub(crate) struct ByteBuffer {
     /// The buffer's category table; nil means the standard one (category.c).
     pub category_table: Value,
     pub(crate) case_tables: [Value; 4],
-    /// The buffer's local keymap (`use-local-map'), as a text buffer's.
+    /// The buffer's local keymap (`use-local-map`), as a text buffer's.
     pub local_keymap: Value,
     pub point: ByteOffset,
     pub restriction: Range<ByteOffset>,
@@ -98,9 +98,9 @@ pub(crate) struct ByteBuffer {
     pub per_buffer: crate::forwarded::PerBuffer,
     /// The empty multibyte buffer, with its markers and overlays, while
     /// insert-file-contents holds it unibyte to decide the coding
-    /// (fileio.c decide_coding_unwind); its anchors all stay at BEG.
+    /// (fileio.c `decide_coding_unwind`); its anchors all stay at BEG.
     pub(crate) held: Option<Box<crate::annotations::AnnotatedBuffer>>,
-    /// What a window shows of these bytes (`shown'), once one has.
+    /// What a window shows of these bytes (`shown`), once one has.
     pub(crate) mirror: Option<Box<Mirror>>,
 }
 
@@ -118,8 +118,8 @@ impl Mirror {
         let byte = |at: ByteOffset| self.text.byte_of_char(crate::coordinates::CharOffset(at.0));
         Ok(byte(r.start)?..byte(r.end)?)
     }
-    /// As the bytes' `replace_with_bias': a replacement inserts before the
-    /// markers at its end and then deletes (adjust_markers_for_replace),
+    /// As the bytes' `replace_with_bias`: a replacement inserts before the
+    /// markers at its end and then deletes (`adjust_markers_for_replace`),
     /// returning overlays left zero-sized by the deletion.
     fn replace(
         &mut self,
@@ -357,7 +357,7 @@ impl ByteBuffer {
     pub(crate) fn fill(&mut self, bytes: &[u8]) -> Result<()> {
         self.fill_piece(Piece::octets(bytes))
     }
-    /// make_buffer_string_both with properties for R: its bytes, as a
+    /// `make_buffer_string_both` with properties for R: its bytes, as a
     /// unibyte string holding R's text properties when it has any.
     pub(crate) fn text_object(&self, r: Range<ByteOffset>) -> crate::data::Object {
         let bytes = self.store.text().bytes(r.start.0..r.end.0).into_owned();
@@ -372,7 +372,7 @@ impl ByteBuffer {
         string.properties = props;
         crate::data::string_object(string)
     }
-    /// A unibyte buffer holding BYTES, with STATE and PER_BUFFER.
+    /// A unibyte buffer holding BYTES, with STATE and `PER_BUFFER`.
     pub(crate) fn from_bytes(state: BufferState, per_buffer: crate::forwarded::PerBuffer, bytes: &[u8]) -> Self {
         let len = bytes.len();
         ByteBuffer {
@@ -406,7 +406,7 @@ impl ByteBuffer {
     ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
         self.replace_with_bias_emptied(r, inserted, false)
     }
-    /// Replace R with INSERTED; with BEFORE_MARKERS an insertion leaves
+    /// Replace R with INSERTED; with `BEFORE_MARKERS` an insertion leaves
     /// every marker at it after the new bytes, as insert-before-markers does.
     pub(crate) fn replace_with_bias(&mut self, r: Range<ByteOffset>, inserted: &[u8], before_markers: bool) -> Result<()> {
         let _ = self.replace_with_bias_emptied(r, inserted, before_markers)?;
@@ -427,7 +427,7 @@ impl ByteBuffer {
         }
         self.replace_piece_emptied(r, Piece::octets(inserted), before_markers)
     }
-    /// Replace R with PIECE (unibyte); with BEFORE_MARKERS an insertion leaves
+    /// Replace R with PIECE (unibyte); with `BEFORE_MARKERS` an insertion leaves
     /// every marker at it after the new bytes.
     pub(crate) fn replace_piece(&mut self, r: Range<ByteOffset>, piece: Piece, before_markers: bool) -> Result<()> {
         let _ = self.replace_piece_emptied(r, piece, before_markers)?;
@@ -481,8 +481,8 @@ impl ByteBuffer {
             tests::report(old, &bytes);
         }
     }
-    /// insert_before_markers: INSERTED at point, after every marker there
-    /// (adjust_markers_for_insert with BEFORE_MARKERS).
+    /// `insert_before_markers`: INSERTED at point, after every marker there
+    /// (`adjust_markers_for_insert` with `BEFORE_MARKERS`).
     #[cfg(test)]
     pub fn insert_before_markers(&mut self, inserted: &[u8]) -> Result<()> {
         let at = self.point;

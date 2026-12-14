@@ -1,9 +1,9 @@
 //! GNU lread.c:5724-5729 derives source-directory from the build-time
-//! PATH_DUMPLOADSEARCH (the source tree's lisp directory), not the runtime
+//! `PATH_DUMPLOADSEARCH` (the source tree's lisp directory), not the runtime
 //! cwd.  Romacs's names the Romacs source tree only while there is one: the
 //! build's root while it is a git checkout (a gate's build slot is a mirror
-//! without `.git'), else nil (ROMACS_SOURCE_DIRECTORY aside, which
-//! tests/definition_files.rs exercises in the GUI binary).
+//! without `.git`), else nil (`ROMACS_SOURCE_DIRECTORY` aside, which
+//! `tests/definition_files.rs` exercises in the GUI binary).
 use romacs_vm::Vm;
 use std::path::Path;
 

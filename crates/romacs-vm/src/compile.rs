@@ -320,8 +320,8 @@ impl Vm {
         Ok(r)
     }
 
-    /// A `defmacro' BODY's executable forms: byte-run.el's `defmacro' keeps
-    /// its docstring out of the body, as `function' would.
+    /// A `defmacro` BODY's executable forms: byte-run.el's `defmacro` keeps
+    /// its docstring out of the body, as `function` would.
     pub(crate) fn macro_body<'a>(&self, body: &'a [Form]) -> &'a [Form] {
         if body.len() > 1 && self.form_is_string(&body[0]) { &body[1..] } else { body }
     }
@@ -476,10 +476,10 @@ impl Vm {
         }
     }
 
-    /// F compiled for `eval', which GNU interprets. A macro call expands
+    /// F compiled for `eval`, which GNU interprets. A macro call expands
     /// now, before anything is emitted for it, and compiles its expansion;
     /// an expansion that escapes defers the call to its reach, which runs
-    /// the macro again there. The expansion runs alone (`expanding_alone'),
+    /// the macro again there. The expansion runs alone (`expanding_alone`),
     /// as nothing of the form around it has run yet. A call whose function
     /// is not yet defined defers too: a form evaluated before it may define
     /// it, even as a macro. Every other form compiles as it is, its own
@@ -507,7 +507,7 @@ impl Vm {
         }
     }
 
-    /// RUN with a `Boundary' innermost on the handler stack: no handler or
+    /// RUN with a `Boundary` innermost on the handler stack: no handler or
     /// catch around the compilation sees what it signals or throws.
     pub(crate) fn expanding_alone<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
         let mark = self.mutator.signal_handlers.len();
@@ -518,7 +518,7 @@ impl Vm {
     }
 
     /// RUN's result, and whether it failed with a quit from C-g still
-    /// unwinding out of it (`quit_unwinding'), which then still unwinds.
+    /// unwinding out of it (`quit_unwinding`), which then still unwinds.
     pub(crate) fn quit_watched<T>(&mut self, run: impl FnOnce(&mut Self) -> Result<T>) -> (Result<T>, bool) {
         let saved = std::mem::replace(&mut self.mutator.quit_unwinding, false);
         let result = run(self);
@@ -639,7 +639,7 @@ impl Vm {
     }
 
     /// A call of a closure, made here, whose body is F, compiled when the
-    /// call is reached (GNU expands F then, eval.c eval_sub).
+    /// call is reached (GNU expands F then, eval.c `eval_sub`).
     pub(super) fn reach_thunk(&mut self, b: &mut Builder, f: Node<'_>) -> Result<usize> {
         let thunk = self.lazy_lambda(b, &[], &[f], true)?;
         let r = b.reg();
@@ -648,7 +648,7 @@ impl Vm {
     }
 
     /// The special form HEAD's function names through a chain of symbol
-    /// aliases (GNU indirect_function), if it ends at one.
+    /// aliases (GNU `indirect_function`), if it ends at one.
     pub(crate) fn special_form_alias(&self, head: &str) -> Option<String> {
         self.special_form_alias_at(*self.names.get(head)?)
     }
@@ -920,9 +920,9 @@ impl Vm {
     }
 
     /// Bind NAME as BINDING says, in B's environment: 1 when the binding
-    /// is a static dynamic one (`Op::Bind'), else 0.  A late binding stays
+    /// is a static dynamic one (`Op::Bind`), else 0.  A late binding stays
     /// late whatever the forms compiled since declared (its cleanup is
-    /// `Op::UnbindLate'), and keeps the lexical binding of NAME it hides.
+    /// `Op::UnbindLate`), and keeps the lexical binding of NAME it hides.
     pub(crate) fn bind(&mut self, b: &mut Builder, (name, binding): &(Name, Binding)) -> usize {
         if binding.late {
             let slot = self.name_slot(name);
@@ -945,7 +945,7 @@ impl Vm {
     }
 
     /// Read binding V of the variable NAME into R.  A late one that hides
-    /// another (`Binding::shadow') reads that while it is dynamic.
+    /// another (`Binding::shadow`) reads that while it is dynamic.
     pub(crate) fn read_binding(&mut self, b: &mut Builder, name: &Name, v: Binding, r: usize) {
         if !v.late {
             b.emit(if v.cell { Op::ReadCell(r, v.reg) } else { Op::Move(r, v.reg) });
@@ -967,7 +967,7 @@ impl Vm {
     }
 
     /// Set binding V of the variable NAME to register VALUE, as
-    /// `read_binding' reads it.
+    /// `read_binding` reads it.
     pub(crate) fn write_binding(&mut self, b: &mut Builder, name: &Name, v: Binding, value: usize) {
         if !v.late {
             b.emit(if v.cell { Op::WriteCell(v.reg, value) } else { Op::Move(v.reg, value) });

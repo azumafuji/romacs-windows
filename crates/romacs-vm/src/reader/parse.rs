@@ -543,7 +543,7 @@ impl Reader<'_, '_, '_, '_, '_> {
         };
         c < 128 && DELIMITERS >> c & 1 == 1
     }
-    /// lread.c read_char_literal: what may follow `?C'.
+    /// lread.c `read_char_literal`: what may follow `?C`.
     fn char_literal_follows(c: u32) -> bool {
         c <= 32 || b"\"';()[]#?`,.".iter().any(|&b| u32::from(b) == c)
     }
@@ -587,7 +587,7 @@ impl Reader<'_, '_, '_, '_, '_> {
     fn built(&mut self, built: build::Built) -> Result<usize> {
         built.map_err(|failure| self.fail(failure))
     }
-    /// GNU lread.c read_bool_vector: `#&LENGTH"BYTES"`, a unibyte string of
+    /// GNU lread.c `read_bool_vector`: `#&LENGTH"BYTES"`, a unibyte string of
     /// exactly ceil(LENGTH/8) bytes (or one more, as Emacs 19 printed it).
     fn bool_vector(&mut self, depth: usize) -> Result<usize> {
         let mut length: usize = 0;
@@ -608,7 +608,7 @@ impl Reader<'_, '_, '_, '_, '_> {
     }
     /// GNU lread.c:3852 `#s(...)`: a record, or, when the first element is
     /// the symbol `hash-table`, a table built by `hash_table_from_plist`
-    /// (lread.c:3153, dispatched at :3770-3780). `#s' must be followed
+    /// (lread.c:3153, dispatched at :3770-3780). `#s` must be followed
     /// directly by `(`; `#s()` and a dotted `#s(... . x)` are invalid syntax.
     fn aggregate(&mut self, end: u32, depth: usize) -> Result<Vec<usize>> {
         let mut roots = Vec::new();
@@ -689,7 +689,7 @@ impl Reader<'_, '_, '_, '_, '_> {
         let built = self.m.leaf(items.as_slice(), build::record);
         self.built(built)
     }
-    /// GNU lread.c:2942 read_integer: scan all ASCII alphanumerics,
+    /// GNU lread.c:2942 `read_integer`: scan all ASCII alphanumerics,
     /// poisoning the entire integer on an out-of-base digit. Punctuation is
     /// left unread, even when it is not an ordinary Lisp token delimiter.
     fn radix_integer(&mut self, radix: u32) -> Result<usize> {
@@ -740,7 +740,7 @@ impl Reader<'_, '_, '_, '_, '_> {
             _ => Err(self.syntax("#")),
         }
     }
-    /// `(HEAD FORM)` of the form that follows: a quote, backquote, comma or `#''.
+    /// `(HEAD FORM)` of the form that follows: a quote, backquote, comma or `#`'.
     fn prefix(&mut self, head: crate::Known, depth: usize) -> Result<usize> {
         let value = self.form(depth + 1)?;
         Ok(self.m.leaf(value, move |vm, value| build::prefixed(vm, head, value)))
@@ -867,9 +867,9 @@ impl Reader<'_, '_, '_, '_, '_> {
             _ => c as i64,
         })
     }
-    /// lread.c read_char_escape's `\N{NAME}', NAME read as GNU does
-    /// (whitespace runs fold to one space, no non-ASCII). `U+XXXX' is
-    /// decoded here; any other NAME is GNU's Lisp `char-from-name' with
+    /// lread.c `read_char_escape`'s `\N{NAME}`, NAME read as GNU does
+    /// (whitespace runs fold to one space, no non-ASCII). `U+XXXX` is
+    /// decoded here; any other NAME is GNU's Lisp `char-from-name` with
     /// IGNORE-CASE, called as a function stream is.
     fn character_name(&mut self) -> Result<i64> {
         if self.next()? != 123 {
@@ -1069,7 +1069,7 @@ impl Reader<'_, '_, '_, '_, '_> {
         self.items.truncate(base);
         Ok(list)
     }
-    /// A form after `#'.
+    /// A form after `#`.
     fn hash_form(&mut self, depth: usize) -> Result<usize> {
         match self.next()? {
         39 => self.prefix(crate::Known::Function, depth),

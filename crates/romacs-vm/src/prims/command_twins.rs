@@ -1,8 +1,8 @@
 //! Native twins of commands GNU writes in Lisp: subrs under the commands'
 //! names that the command loop calls in place of their Lisp while that
-//! Lisp is the world's own (command_loop/dispatch.rs `native'). A twin
+//! Lisp is the world's own (`command_loop/dispatch.rs` `native`). A twin
 //! does the common case itself and hands any other to the command's own
-//! Lisp (`lisp_body'), so each case does what the Lisp does.
+//! Lisp (`lisp_body`), so each case does what the Lisp does.
 use super::*;
 use crate::known::Known;
 

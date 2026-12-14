@@ -46,13 +46,13 @@ impl Leaf<'_> {
         self.vm.live_image_ask(dir, world);
     }
 
-    /// The last live image's generation, as `romacs--live-image-generation'
+    /// The last live image's generation, as `romacs--live-image-generation`
     /// says it: a number, or nil before the first.
     pub(crate) fn live_image_generation(&mut self) -> Value {
         self.vm.live_image_generation().map_or(Value::NIL, |generation| count(u64::from(generation)))
     }
 
-    /// The live images' state, as `romacs--live-image-state' says it.
+    /// The live images' state, as `romacs--live-image-state` says it.
     pub(crate) fn live_image_state(&mut self) -> crate::prim::Out {
         self.vm.live_image_poll();
         let (asked, running, abandoned, why, last) = self.vm.live_image_state();

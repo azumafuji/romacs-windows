@@ -1,4 +1,4 @@
-//! Child frame rendering methods for WgpuRenderer.
+//! Child frame rendering methods for `WgpuRenderer`.
 
 use super::super::glyph_atlas::WgpuGlyphAtlas;
 use super::super::vertex::{GlyphVertex, RectVertex, RoundedRectVertex};
@@ -204,7 +204,7 @@ impl WgpuRenderer {
     /// Draws shadow, background fill, and rounded border, then delegates all
     /// glyph rendering (text, cursors, images, etc.) to the glyph pass the
     /// root frame draws through (`render_child_content`).
-    /// Uses LoadOp::Load to composite on top of whatever was rendered before.
+    /// Uses `LoadOp::Load` to composite on top of whatever was rendered before.
     ///
     /// `alpha` scales the frame's whole picture — background, border, shadow
     /// and glyphs alike — toward transparent: the frame's own opacity.

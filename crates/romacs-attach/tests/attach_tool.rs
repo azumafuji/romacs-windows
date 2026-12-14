@@ -392,7 +392,7 @@ fn the_tool_prints_one_json_object() {
 }
 
 /// Text the signature sniff would take for an image (a C header's
-/// `#define', prose quoting `<svg', a line starting `P1') goes byte for
+/// `#define`, prose quoting `<svg`, a line starting `P1`) goes byte for
 /// byte when it does not decode as one.
 #[test]
 fn text_that_looks_like_an_image_goes_as_text() {
@@ -422,7 +422,7 @@ fn stripping_converts_what_it_cannot_strip_and_conversion_follows_the_rule() {
     assert_eq!(decoded(&out.stored.path), decoded(&src));
 }
 
-/// A real XBM over `max-image-size' is refused, not sent as text.
+/// A real XBM over `max-image-size` is refused, not sent as text.
 #[test]
 fn an_oversized_textual_image_is_refused() {
     let dir = tempfile::tempdir().unwrap();

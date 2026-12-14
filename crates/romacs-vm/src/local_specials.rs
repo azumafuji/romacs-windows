@@ -80,7 +80,7 @@ impl Declarations {
 }
 
 impl Vm {
-    /// `special-variable-p' of SLOT's symbol: declared special now.
+    /// `special-variable-p` of SLOT's symbol: declared special now.
     #[inline(always)]
     pub(crate) fn slot_is_special(&self, slot: usize) -> bool {
         self.slots[slot].declared_special

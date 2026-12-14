@@ -1,5 +1,5 @@
 //! faces.el's recalculation of a face from its specs, in Rust. The same
-//! writes in the same order as `face-spec-recalc', on the live lface
+//! writes in the same order as `face-spec-recalc`, on the live lface
 //! vector, so intermediate states, frame parameters, re-entry and errors
 //! land where GNU's do; what goes is the Lisp around each write
 //! (ledger/divergences VM2-FACE-ENGINE).
@@ -8,9 +8,9 @@ use super::face::{carries_effects, display_supports, graphic_record, make_lisp_f
 use crate::prim::{FaceKeys, FaceProps, Kind};
 use romacs_face::registry::LFACE_VECTOR_SIZE;
 
-/// `face--attributes-unspecified': every attribute of
-/// `face-attribute-name-alist'. `:font', `:fontset' and
-/// `:distant-foreground' are not among them, so a reset leaves them.
+/// `face--attributes-unspecified`: every attribute of
+/// `face-attribute-name-alist`. `:font`, `:fontset` and
+/// `:distant-foreground` are not among them, so a reset leaves them.
 const RESET_SLOTS: [usize; 16] = [slot::FAMILY, slot::FOUNDRY, slot::WIDTH, slot::HEIGHT, slot::WEIGHT, slot::SLANT, slot::UNDERLINE,
     slot::OVERLINE, slot::EXTEND, slot::STRIKE, slot::BOX, slot::INVERSE, slot::FOREGROUND, slot::BACKGROUND, slot::STIPPLE, slot::INHERIT];
 
@@ -66,7 +66,7 @@ fn window_system_matches(cx: &mut Leaf<'_>, keys: &FaceKeys, options: Value, sys
         || (asks(cx, "x-toolkit") && featurep(cx, "x-toolkit")?))
 }
 
-/// What `face-spec-set-match-display' reads of a frame, once for a pass:
+/// What `face-spec-set-match-display` reads of a frame, once for a pass:
 /// only a write to an effect-carrying face can change it during one.
 #[derive(Clone, Copy)]
 pub(super) struct Class {
@@ -93,7 +93,7 @@ fn frame_class(cx: &mut Leaf<'_>, keys: &FaceKeys, frame: Value) -> std::result:
     })
 }
 
-/// `face-spec-set-match-display'.
+/// `face-spec-set-match-display`.
 fn display_matches(cx: &mut Leaf<'_>, keys: &FaceKeys, class: &Class, display: Value, frame: Value) -> std::result::Result<bool, Fault> {
     let mut conjuncts = if display == Value::TRUE { Value::NIL } else { display };
     let mut matched = true;
@@ -123,7 +123,7 @@ fn display_matches(cx: &mut Leaf<'_>, keys: &FaceKeys, class: &Class, display: V
     Ok(matched)
 }
 
-/// `(append DEFAULTS RESULT)'.
+/// `(append DEFAULTS RESULT)`.
 fn append(cx: &mut Leaf<'_>, defaults: Value, result: Value) -> Out {
     let mut items = vec![];
     let mut tail = defaults;
@@ -135,7 +135,7 @@ fn append(cx: &mut Leaf<'_>, defaults: Value, result: Value) -> Out {
     Ok(items.into_iter().rev().fold(result, |list, item| cx.cons(item, list)))
 }
 
-/// `face-spec-choose': the attributes SPEC gives FRAME, None for no match.
+/// `face-spec-choose`: the attributes SPEC gives FRAME, None for no match.
 pub(super) fn choose(cx: &mut Leaf<'_>, keys: &FaceKeys, class: &Class, spec: Value, frame: Value) -> std::result::Result<Option<Value>, Fault> {
     let (mut tail, mut defaults, mut chosen) = (spec, Value::NIL, None);
     while tail != Value::NIL {
@@ -227,7 +227,7 @@ struct Replay {
     reentered: bool,
     /// The slots this replay wrote, by bit.
     written: u32,
-    /// How many times a plist wrote `:inherit'.
+    /// How many times a plist wrote `:inherit`.
     inherits: u32,
 }
 
@@ -269,7 +269,7 @@ impl Replay {
         done
     }
 
-    /// `internal-set-lisp-face-attribute' on the frame.
+    /// `internal-set-lisp-face-attribute` on the frame.
     fn write(&mut self, cx: &mut Leaf<'_>, attr: Value, value: Value) -> std::result::Result<(), Fault> {
         let keys = self.keys;
         let checked = validate(cx, &keys, self.face, attr, value, self.frame, false);
@@ -284,7 +284,7 @@ impl Replay {
         }
     }
 
-    /// `face-spec-reset-face'.
+    /// `face-spec-reset-face`.
     fn reset(&mut self, cx: &mut Leaf<'_>) -> std::result::Result<(), Fault> {
         let keys = self.keys;
         if self.face != keys.default {
@@ -322,8 +322,8 @@ impl Replay {
         Ok(())
     }
 
-    /// `face-spec-set-2': the plist's attributes `face-x-resources' knows,
-    /// through `set-face-attribute': family and foundry first.
+    /// `face-spec-set-2`: the plist's attributes `face-x-resources` knows,
+    /// through `set-face-attribute`: family and foundry first.
     fn apply(&mut self, cx: &mut Leaf<'_>, plist: Value) -> std::result::Result<(), Fault> {
         let keys = self.keys;
         // Without faces.el there is no list to filter by: every key is known.
@@ -355,7 +355,7 @@ impl Replay {
         Ok(())
     }
 
-    /// `face-spec-recalc' from the reset on.
+    /// `face-spec-recalc` from the reset on.
     fn run(&mut self, cx: &mut Leaf<'_>, props: &FaceProps) -> std::result::Result<(), Fault> {
         let (keys, face, frame) = (self.keys, self.face, self.frame);
         self.reset(cx)?;
@@ -422,8 +422,8 @@ fn is_number(cx: &Leaf<'_>, value: Value) -> bool {
 }
 
 /// A replay of SPEC is a function of the spec and the frame class only: in
-/// no alternative does it ask `supports', whose answers read `default', or
-/// carry a function `:height', which runs Lisp.
+/// no alternative does it ask `supports`, whose answers read `default`, or
+/// carry a function `:height`, which runs Lisp.
 fn memoisable(cx: &Leaf<'_>, keys: &FaceKeys, spec: Value) -> bool {
     let mut alternatives = spec;
     while let Some((entry, rest)) = cx.pair(alternatives) {
@@ -530,7 +530,7 @@ fn record_memo(cx: &mut Leaf<'_>, replay: &Replay, props: &FaceProps, resources:
     Ok(())
 }
 
-/// `face-spec-recalc' under CLASS, left as the frame is after it. A frame
+/// `face-spec-recalc` under CLASS, left as the frame is after it. A frame
 /// showing another's faces has nothing to recompute: they are recomputed
 /// where they live (VM2-CHILD-FRAME).
 fn recalc_in(cx: &mut Leaf<'_>, keys: &FaceKeys, class: &mut Class, face: Value, frame: Value) -> Out {
@@ -559,7 +559,7 @@ fn recalc_in(cx: &mut Leaf<'_>, keys: &FaceKeys, class: &mut Class, face: Value,
     Ok(Value::NIL)
 }
 
-/// `face-spec-recalc'.
+/// `face-spec-recalc`.
 pub(super) fn recalc(cx: &mut Leaf<'_>, face: Value, frame: Value) -> Out {
     let keys = cx.face_keys();
     let frame = cx.face_frame(frame, true)?;
@@ -615,7 +615,7 @@ fn romacs_custom_theme_recalc_face(cx, face: Value) {
     Ok(Value::NIL)
 }}
 
-/// `(assq-delete-all KEY ALIST)'.
+/// `(assq-delete-all KEY ALIST)`.
 fn assq_delete_all(cx: &mut Leaf<'_>, key: Value, mut alist: Value) -> Out {
     let matches = |cx: &Leaf<'_>, entry: Value| cx.pair(entry).is_some_and(|(car, _)| car == key);
     while let Some((entry, rest)) = cx.pair(alist) {
@@ -746,7 +746,7 @@ fn romacs_recalc_all_faces(cx, frame: Value) {
     Ok(Value::NIL)
 }}
 
-/// `romacs--faces-modified-on''s scan of FRAME: the selected frame's faces
+/// `romacs--faces-modified-on`'s scan of FRAME: the selected frame's faces
 /// (SHOWN), FRAME's own (OWN) and its memos, the same for every face.
 struct ModifiedScan { keys: FaceKeys, class: Class, frame: Value, shown: Value, own: Value, memos: Value }
 
@@ -851,7 +851,7 @@ fn romacs_face_spec_set_match_display(cx, display: Value, frame: Value) {
     Ok(if display_matches(cx, &keys, &class, display, frame)? { Value::TRUE } else { Value::NIL })
 }}
 
-/// `face-attr-match-p'.
+/// `face-attr-match-p`.
 fn attrs_match(cx: &mut Leaf<'_>, keys: &FaceKeys, face: Value, attrs: Value, frame: Value) -> std::result::Result<bool, Fault> {
     let weight = keys.keywords[slot::WEIGHT - 1];
     let slant = keys.keywords[slot::SLANT - 1];

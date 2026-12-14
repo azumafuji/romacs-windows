@@ -605,8 +605,8 @@ fn a_pattern_reading_the_lookup_never_builds_a_dfa() {
     assert_eq!(dfa_stats(), DfaStats::default());
 }
 
-/// A bracket class that reads no syntax table (`[:alnum:]', `[:digit:]')
-/// leaves a pattern eligible; `[:word:]' reads the table and stays cold.
+/// A bracket class that reads no syntax table (`[:alnum:]`, `[:digit:]`)
+/// leaves a pattern eligible; `[:word:]` reads the table and stays cold.
 #[test]
 fn table_free_classes_build_and_table_classes_stay_cold() {
     for (pattern, live) in [
@@ -658,7 +658,7 @@ fn table_free_classes_build_and_table_classes_stay_cold() {
     }
 }
 
-/// The compression and encryption handlers' `file-name-handler-alist'
+/// The compression and encryption handlers' `file-name-handler-alist`
 /// patterns over file names, every start: the DFA (built, for the bracket
 /// classes read no table) answers as the matcher alone.
 #[test]

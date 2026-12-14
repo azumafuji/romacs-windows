@@ -107,11 +107,11 @@ pub struct FrameSnapshot {
     pub height: u32,
     pub windows: Vec<PlacedWindowSnapshot>,
     /// The opacity of every background the frame paints, as its
-    /// `alpha-background' setter last applied it (frame.c:6098).
+    /// `alpha-background` setter last applied it (frame.c:6098).
     pub background_alpha: f32,
     /// Visible child frames painted over the windows, lowest first.
     pub children: Vec<ChildFrameSnapshot>,
-    /// The tab bar above the windows, while `tab-bar-lines' shows one.
+    /// The tab bar above the windows, while `tab-bar-lines` shows one.
     pub tab_bar: Option<TabBarSnapshot>,
     /// How the panes are drawn around their windows' boxes.
     pub chrome: FrameChrome,
@@ -122,10 +122,10 @@ pub struct FrameSnapshot {
 }
 
 /// How a window-system frame shows a character no installed font has a
-/// glyph for: `glyphless-char-display''s `no-font' extra slot, as
-/// lookup_glyphless_char_display reads it for C -1 (the graphical half of
-/// a cons; nil, `zero-width' or an unknown method is `empty-box').
-/// `hex-code' is GNU's default (`glyphless-char-display-control').
+/// glyph for: `glyphless-char-display`'s `no-font` extra slot, as
+/// `lookup_glyphless_char_display` reads it for C -1 (the graphical half of
+/// a cons; nil, `zero-width` or an unknown method is `empty-box`).
+/// `hex-code` is GNU's default (`glyphless-char-display-control`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub enum NoFont { ThinSpace, EmptyBox, #[default] HexCode, Acronym(String) }
 
@@ -154,9 +154,9 @@ pub struct FrameChrome {
     pub style: Style,
 }
 
-/// The material a frame's layers are drawn in, from its `romacs-style'
-/// parameter (lisp/ui/romacs-chrome.el); the default is the `flat' style.
-/// LAYER_RADIUS is the corners of a layer that names none, BAND_RADIUS of a
+/// The material a frame's layers are drawn in, from its `romacs-style`
+/// parameter (lisp/ui/romacs-chrome.el); the default is the `flat` style.
+/// `LAYER_RADIUS` is the corners of a layer that names none, `BAND_RADIUS` of a
 /// picker's selected row; SHADOW is a layer's (reach, drop, opacity), GLOW
 /// its (reach, opacity), in pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -208,12 +208,12 @@ impl FrameSnapshot {
     }
 }
 
-/// Whether window lists A and B lay out alike (`WindowSnapshot::lays_out_like').
+/// Whether window lists A and B lay out alike (`WindowSnapshot::lays_out_like`).
 pub(crate) fn windows_lay_out_like(a: &[PlacedWindowSnapshot], b: &[PlacedWindowSnapshot], point: bool) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a.x, a.y, a.buffer_id) == (b.x, b.y, b.buffer_id) && a.snapshot.lays_out_like_with(&b.snapshot, point))
 }
 
-/// A child frame (GNU's `parent-frame'): its own windows in a rect over the
+/// A child frame (GNU's `parent-frame`): its own windows in a rect over the
 /// root frame's, in pixels. X and Y place its outer edge in the root frame;
 /// the windows are placed inside it, within BORDER.
 #[derive(Clone, Debug, PartialEq)]
@@ -227,21 +227,21 @@ pub struct ChildFrameSnapshot {
     pub border: u32,
     pub border_color: [u8; 3],
     pub background: [u8; 3],
-    /// Its own `alpha-background' (FrameSnapshot::background_alpha).
+    /// Its own `alpha-background` (`FrameSnapshot::background_alpha`).
     pub background_alpha: f32,
     pub windows: Vec<PlacedWindowSnapshot>,
     /// The row of its first window that shows its selection, counted from
-    /// the window start: its `romacs-layer-selection' parameter.
+    /// the window start: its `romacs-layer-selection` parameter.
     pub selection: Option<u32>,
-    /// Its corner radius in pixels (`romacs-layer-radius'), glow colour
-    /// (the `romacs-layer-glow' face's foreground, for a layer with
-    /// corners) and shadow (`romacs-layer-shadow').
+    /// Its corner radius in pixels (`romacs-layer-radius`), glow colour
+    /// (the `romacs-layer-glow` face's foreground, for a layer with
+    /// corners) and shadow (`romacs-layer-shadow`).
     pub radius: u32,
     pub glow: Option<[u8; 3]>,
     pub shadow: bool,
-    /// A 1px hairline in the foreground of `romacs-layer-outline-face'.
+    /// A 1px hairline in the foreground of `romacs-layer-outline-face`.
     pub outline: Option<[u8; 3]>,
-    /// The child frame's own `cursor-color' parameter, or None for root's.
+    /// The child frame's own `cursor-color` parameter, or None for root's.
     pub cursor_color: Option<[u8; 3]>,
 }
 
@@ -263,14 +263,14 @@ pub struct Face {
     pub background: [u8; 3],
     pub family: String,
     pub pixel_size: f32,
-    /// CSS weight, 400 normal and 700 bold (`:weight').
+    /// CSS weight, 400 normal and 700 bold (`:weight`).
     pub weight: u16,
-    /// Italic or oblique (`:slant').
+    /// Italic or oblique (`:slant`).
     pub italic: bool,
-    /// OS/2 width class, 5 normal (`:width').
+    /// OS/2 width class, 5 normal (`:width`).
     pub width: u16,
-    /// The lines the face draws over its text (`:underline', `:overline',
-    /// `:strike-through').
+    /// The lines the face draws over its text (`:underline`, `:overline`,
+    /// `:strike-through`).
     pub decor: Decor,
 }
 
@@ -284,21 +284,21 @@ impl Face {
     }
 }
 
-/// A face's lines, GNU's `:underline', `:overline' and `:strike-through'.
+/// A face's lines, GNU's `:underline`, `:overline` and `:strike-through`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, romacs_snapshot::Snapshot)]
 pub struct Decor {
     pub underline: Option<Line>,
     pub overline: Option<Line>,
     pub strike: Option<Line>,
-    /// GNU's `:box'.
+    /// GNU's `:box`.
     pub boxed: Option<BoxLine>,
 }
 
-/// A face's box (xfaces.c realize_gui_face): VERTICAL the left and right
+/// A face's box (xfaces.c `realize_gui_face`): VERTICAL the left and right
 /// edges' width, HORIZONTAL the top and bottom edges', in device pixels,
 /// each drawn outside the text when positive (widening the run and the
 /// row) and inside it when negative; COLOR, else the foreground; STYLE 1 a
-/// line, 2 a released button, 3 a pressed one (protocol `BoxType' codes).
+/// line, 2 a released button, 3 a pressed one (protocol `BoxType` codes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, romacs_snapshot::Snapshot)]
 pub struct BoxLine {
     pub vertical: i16,
@@ -319,9 +319,9 @@ pub struct Line {
     pub position: Option<u16>,
 }
 
-/// Where a window's underlines go (xterm.c x_draw_glyph_string): its
-/// buffer's `underline-minimum-offset', `x-underline-at-descent-line' and
-/// `x-use-underline-position-properties'.
+/// Where a window's underlines go (xterm.c `x_draw_glyph_string`): its
+/// buffer's `underline-minimum-offset`, `x-underline-at-descent-line` and
+/// `x-use-underline-position-properties`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub struct UnderlineRules {
     pub minimum_offset: u32,
@@ -351,9 +351,9 @@ pub struct TextSlice {
     pub extends: Vec<Extend>,
 }
 
-/// xdisp.c extend_face_to_end_of_line's face for the row the newline at
+/// xdisp.c `extend_face_to_end_of_line`'s face for the row the newline at
 /// BYTE of a text ends: the merge of only those faces there whose
-/// `:extend' is non-nil.
+/// `:extend` is non-nil.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub struct Extend {
     pub byte: u32,
@@ -377,15 +377,15 @@ pub struct WindowSnapshot {
     pub text: TextSlice,
     pub mode_line: Option<TextSlice>,
     pub mode_line_face: FaceHandle,
-    /// The header line above the text, painted in HEADER_LINE_FACE.
+    /// The header line above the text, painted in `HEADER_LINE_FACE`.
     pub header_line: Option<TextSlice>,
     pub header_line_face: FaceHandle,
     pub vscroll_px: u32,
-    /// How far the window is scrolled horizontally (GNU's `w->hscroll').
+    /// How far the window is scrolled horizontally (GNU's `w->hscroll`).
     pub hscroll: Hscroll,
-    /// FaceHandle indexes this owned table; entry zero is the default face.
+    /// `FaceHandle` indexes this owned table; entry zero is the default face.
     pub faces: Vec<Face>,
-    /// The buffer's `tab-width', GNU's SANE_TAB_WIDTH (1 to 1000, else 8).
+    /// The buffer's `tab-width`, GNU's `SANE_TAB_WIDTH` (1 to 1000, else 8).
     pub tab_width: u32,
     /// How a line wider than the window shows.
     pub wrap: LineWrap,
@@ -393,7 +393,7 @@ pub struct WindowSnapshot {
     /// cursor, as blink-cursor-mode's timer does every other blink.
     pub cursor_off: bool,
     /// The window's cursor when it is selected and when it is not
-    /// (xdisp.c get_window_cursor_type). `CursorKind::None` is not a
+    /// (xdisp.c `get_window_cursor_type`). `CursorKind::None` is not a
     /// blink: nothing of a cursor stands, an IME's anchor included.
     pub cursor: CursorKinds,
     /// The characters of TEXT shown as stretches, in byte order.
@@ -402,10 +402,10 @@ pub struct WindowSnapshot {
     pub images: Vec<InlineImage>,
     /// The bytes of TEXT whose character's word-wrap class is not its own,
     /// sorted: a space or TAB there is no wrap whitespace, another
-    /// character is. GNU's IT_DISPLAYING_WHITESPACE looks under a stretch
+    /// character is. GNU's `IT_DISPLAYING_WHITESPACE` looks under a stretch
     /// or a string at the buffer's text.
     pub wrap_flips: Vec<u32>,
-    /// `display-line-numbers': what starts each row.
+    /// `display-line-numbers`: what starts each row.
     pub line_numbers: Option<LineNumbers>,
     /// The margins and fringes around the text area: WIDTH is the text
     /// area's, and the window's placed X its left edge.
@@ -413,7 +413,7 @@ pub struct WindowSnapshot {
     /// Where its underlines go.
     pub underline_rules: UnderlineRules,
     /// The characters of the header line and of the mode line shown as
-    /// stretches, in byte order: an `:align-to' target counts from the
+    /// stretches, in byte order: an `:align-to` target counts from the
     /// text area's left edge, as GNU's display of a band measures it.
     pub band_stretches: BandStretches,
     /// The colour of a 1 px rule along the header line's bottom edge,
@@ -422,19 +422,19 @@ pub struct WindowSnapshot {
     pub header_line_rule: Option<[u8; 3]>,
 }
 
-/// A window's header-line and mode-line stretches (`WindowSnapshot').
+/// A window's header-line and mode-line stretches (`WindowSnapshot`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub struct BandStretches {
     pub header_line: Vec<Stretch>,
     pub mode_line: Vec<Stretch>,
 }
 
-/// A window's horizontal scroll in pixels (GNU's first_visible_x): the x
+/// A window's horizontal scroll in pixels (GNU's `first_visible_x`): the x
 /// on each line, from its start after any line number, that shows at the
 /// text area's left edge. ROWS applies to every row but point's, which
-/// shows from POINT_ROW: they differ only under `auto-hscroll-mode'
-/// `current-line', where the other rows keep `min_hscroll' (init_iterator,
-/// display_line's hscroll_this_line). Scrolled rows are truncated.
+/// shows from `POINT_ROW`: they differ only under `auto-hscroll-mode`
+/// `current-line`, where the other rows keep `min_hscroll` (`init_iterator`,
+/// `display_line`'s `hscroll_this_line`). Scrolled rows are truncated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub struct Hscroll {
     pub rows: u32,
@@ -448,11 +448,11 @@ impl Hscroll {
 }
 
 /// What GNU's window box shows of a window beside its text area
-/// (window_box, dispextern.h): its margins and fringes in pixels, the
-/// fringes between the margins and the text or, when OUTSIDE_MARGINS,
-/// outside the margins, painted in FRINGE_FACE; the vertical border GNU
+/// (`window_box`, dispextern.h): its margins and fringes in pixels, the
+/// fringes between the margins and the text or, when `OUTSIDE_MARGINS`,
+/// outside the margins, painted in `FRINGE_FACE`; the vertical border GNU
 /// draws at a window's left edge when another window is left of it
-/// (gui_draw_vertical_border), in BORDER's foreground; the bitmaps the
+/// (`gui_draw_vertical_border`), in BORDER's foreground; the bitmaps the
 /// fringes show; and the window's right and bottom dividers (window.h:707),
 /// right of and below its box, outside the snapshot's width and height. A
 /// window with neither margins nor fringes has the default.
@@ -470,9 +470,9 @@ pub struct WindowChrome {
     pub right_divider: u32,
     pub bottom_divider: u32,
     /// The display table's truncation and continuation glyphs (disptab.h
-    /// DISP_TRUNC_GLYPH, DISP_CONTINUE_GLYPH), where it sets them to a
-    /// character without a face: shown in the default face for the `$' and
-    /// `\\' a window without a fringe shows.
+    /// `DISP_TRUNC_GLYPH`, `DISP_CONTINUE_GLYPH`), where it sets them to a
+    /// character without a face: shown in the default face for the `$` and
+    /// `\\` a window without a fringe shows.
     pub line_glyphs: [Option<char>; 2],
 }
 
@@ -485,7 +485,7 @@ impl WindowChrome {
 }
 
 /// The bitmaps GNU's fringes show for each logical indicator
-/// (fringe-indicator-alist, update_window_fringes), [left, right]: none
+/// (fringe-indicator-alist, `update_window_fringes`), [left, right]: none
 /// where that side shows none. BOB and EOB say whether the window's text
 /// starts at the buffer's accessible start and reaches its end, which the
 /// boundary indicators mark.
@@ -509,7 +509,7 @@ pub struct Indicators {
 /// ALIGN says and, with a PERIOD, repeated down the whole row.
 #[derive(Clone, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub struct FringeBitmap {
-    /// GNU's bitmap number (the symbol's `fringe' property).
+    /// GNU's bitmap number (the symbol's `fringe` property).
     pub number: u16,
     pub bits: Vec<u16>,
     pub width: u8,
@@ -521,7 +521,7 @@ pub struct FringeBitmap {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub enum BitmapAlign { #[default] Center, Top, Bottom }
 
-/// The frame's tab bar (GNU's tab bar window, xdisp.c display_tab_bar):
+/// The frame's tab bar (GNU's tab bar window, xdisp.c `display_tab_bar`):
 /// one row of TEXT across the top of the frame, HEIGHT pixels tall, on
 /// FACE's background, its faces indexing FACES.
 #[derive(Clone, Debug, PartialEq)]
@@ -532,10 +532,10 @@ pub struct TabBarSnapshot {
     pub faces: Vec<Face>,
 }
 
-/// GNU's line numbers (xdisp.c maybe_produce_line_number): every row
+/// GNU's line numbers (xdisp.c `maybe_produce_line_number`): every row
 /// starts with the label of the line starting at its byte, in FACE
 /// (CURRENT for point's line), else as many blanks as its line's label
-/// has glyphs (COLUMNS before any label); a TAB stop and `:align-to'
+/// has glyphs (COLUMNS before any label); a TAB stop and `:align-to`
 /// count from after them.
 #[derive(Clone, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub struct LineNumbers {
@@ -546,21 +546,21 @@ pub struct LineNumbers {
     pub labels: Vec<(usize, String, bool)>,
 }
 
-/// A `(space ...)' display specification the host lays out in place of
+/// A `(space ...)` display specification the host lays out in place of
 /// the character of a window's text at BYTE (a placeholder space in the
 /// stretch's face, which gives its height and background; TREE the tree's, RULE its midline rule's).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub struct Stretch { pub byte: usize, pub width: StretchWidth, pub tree: Option<TreeConnector>, pub rule: Option<RuleStyle> }
 
-/// An `(image ...)' display specification the host lays out in place of
+/// An `(image ...)` display specification the host lays out in place of
 /// the character of a window's text at BYTE (a placeholder space in the
-/// image's face), as GNU's produce_image_glyph makes its glyph: a slot
+/// image's face), as GNU's `produce_image_glyph` makes its glyph: a slot
 /// WIDTH pixels wide, ASCENT above the row's baseline and DESCENT below
 /// it, holding the slice SOURCE (x, y, width, height in the image's own
 /// pixels) of the image FULL pixels in size, IMAGE in the renderer's
-/// cache, at BODY_X and BODY_Y in the slot (its margins and relief).
-/// RELIEF is `:relief' (raised when positive), its colors from
-/// RELIEF_BACKGROUND (0xRRGGBB), else the face's background.
+/// cache, at `BODY_X` and `BODY_Y` in the slot (its margins and relief).
+/// RELIEF is `:relief` (raised when positive), its colors from
+/// `RELIEF_BACKGROUND` (0xRRGGBB), else the face's background.
 /// A `(surface :id ID ...)` specification is laid out the same way, IMAGE
 /// 0 and SURFACE its native surface, which the renderer composites in the
 /// slot as PRESENTATION fits it.  SURFACE is 0 for an image.
@@ -582,9 +582,9 @@ pub struct InlineImage {
 }
 
 /// A stretch's width before it depends on where it is laid out, in pixels
-/// (GNU's produce_stretch_glyph): `:width', which may be zero when ZERO_OK,
-/// or `:align-to' TARGET pixels from the text area's left edge.
-/// A cursor's shape (xdisp.c text_cursor_kinds), with a bar's width or an
+/// (GNU's `produce_stretch_glyph`): `:width`, which may be zero when `ZERO_OK`,
+/// or `:align-to` TARGET pixels from the text area's left edge.
+/// A cursor's shape (xdisp.c `text_cursor_kinds`), with a bar's width or an
 /// hbar's height in pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub enum CursorKind { #[default] Box, Hollow, Bar(u32), Hbar(u32), None }
@@ -615,9 +615,9 @@ impl Default for CursorKinds {
 }
 
 impl CursorKinds {
-    /// SELECTED's kinds where `cursor-in-non-selected-windows' is t: an
+    /// SELECTED's kinds where `cursor-in-non-selected-windows` is t: an
     /// unselected window's box is hollow and its bar a pixel thinner
-    /// (get_window_cursor_type's non_selected arm).
+    /// (`get_window_cursor_type`'s `non_selected` arm).
     pub fn modified(selected: CursorKind) -> Self {
         let unselected = match selected {
             CursorKind::Box => CursorKind::Hollow,
@@ -633,7 +633,7 @@ pub enum StretchWidth { Width { width: i64, zero_ok: bool }, AlignTo(i64) }
 
 /// What laying a window out established about the text it published, in
 /// byte offsets into that text: where its last displayed row ends (GNU's
-/// `window_end_pos') and how far its fully visible rows reach, which is
+/// `window_end_pos`) and how far its fully visible rows reach, which is
 /// where point can be without redisplay choosing another start.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowEnd {
@@ -664,13 +664,13 @@ pub enum Goal {
 }
 
 /// Point on its row, in pixels from the text area's left edge, as GNU's
-/// hscroll_window_tree reads the cursor: X, where the cursor is drawn,
-/// which a truncated row keeps inside the text area (set_cursor_from_row
-/// puts it on the glyph past the row's last position); LINE_X, where point
+/// `hscroll_window_tree` reads the cursor: X, where the cursor is drawn,
+/// which a truncated row keeps inside the text area (`set_cursor_from_row`
+/// puts it on the glyph past the row's last position); `LINE_X`, where point
 /// is on its line laid out unscrolled and infinitely wide, from the
 /// line's start; GUTTER, the line number's width before the text; whether
 /// the row is TRUNCATED on the LEFT (scrolled) or RIGHT; and whether point
-/// is AT_EOL, on its line's newline or the text's end.
+/// is `AT_EOL`, on its line's newline or the text's end.
 #[derive(Clone, Copy, Debug, Default, PartialEq, romacs_snapshot::Snapshot)]
 pub struct PointPlace {
     pub x: f32,
@@ -705,8 +705,8 @@ fn faces_agree(a: &[Face], b: &[Face]) -> bool {
 
 impl WindowSnapshot {
     /// Whether OTHER lays out to the same glyphs and cursor kinds: equal but
-    /// for `buffer_version' (the VM's conservative redraw signal, which also
-    /// moves when nothing shown changed) and `cursor_off' (a blink, which
+    /// for `buffer_version` (the VM's conservative redraw signal, which also
+    /// moves when nothing shown changed) and `cursor_off` (a blink, which
     /// the last layout shows less that cursor).
     #[must_use]
     pub fn lays_out_like(&self, other: &Self) -> bool { self.lays_out_like_with(other, true) }
@@ -734,7 +734,7 @@ impl WindowSnapshot {
 }
 
 /// The stretch a TAB at X takes on a window-system frame (GNU xdisp.c
-/// `gui_produce_glyphs`): to the next multiple of TAB_WIDTH spaces of the
+/// `gui_produce_glyphs`): to the next multiple of `TAB_WIDTH` spaces of the
 /// tab's face, or to the one after when that is less than a space away. X
 /// counts from the start of the line, in pixels.
 pub fn tab_advance(x: f64, space: f64, tab_width: u32) -> f64 {
@@ -746,10 +746,10 @@ pub fn tab_advance(x: f64, space: f64, tab_width: u32) -> f64 {
 }
 
 /// The pixels a stretch of WIDTH at X on its row takes (GNU xdisp.c
-/// `produce_stretch_glyph` on a window-system frame), LINE_X being X
-/// counted from the start of the line, as `:align-to' measures. A width
-/// that is not positive is one pixel unless ZERO_OK; on a row that
-/// continues (LAST_VISIBLE_X given), a stretch that would pass its last
+/// `produce_stretch_glyph` on a window-system frame), `LINE_X` being X
+/// counted from the start of the line, as `:align-to` measures. A width
+/// that is not positive is one pixel unless `ZERO_OK`; on a row that
+/// continues (`LAST_VISIBLE_X` given), a stretch that would pass its last
 /// visible x ends a pixel before it, so it never continues the row. The
 /// answer is a single glyph's when positive, and none otherwise.
 pub fn stretch_advance(width: StretchWidth, x: f64, line_x: f64, last_visible_x: Option<f64>) -> f64 {
@@ -790,7 +790,7 @@ pub struct Measured {
     /// Each glyph's ascent, its face's: where the row's baseline is below
     /// its top when it is the tallest above the baseline.
     pub ascents: Vec<u32>,
-    /// Each face's ascent, beside FACE_HEIGHTS.
+    /// Each face's ascent, beside `FACE_HEIGHTS`.
     pub face_ascents: Vec<u32>,
     /// Beside GLYPHS, each in a font of other metrics than its face's: its
     /// row sets it on the row's baseline, as paint does.
@@ -856,7 +856,7 @@ mod tests {
         assert!(places[36..].iter().all(Option::is_none));
     }
 
-    /// GNU's stops: the next multiple of TAB_WIDTH spaces, or the one
+    /// GNU's stops: the next multiple of `TAB_WIDTH` spaces, or the one
     /// after when that is less than a space away.
     #[test]
     fn tab_advance_reaches_the_next_stop_a_space_or_more_away() {

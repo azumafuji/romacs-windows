@@ -8,18 +8,18 @@
 use romacs_vm::Vm;
 
 /// Shared by every case, in both implementations. `syn` builds and selects
-/// a table as `make-syntax-table' does (GNU subr.el, absent from a bare
-/// VM); `walk` collects successive `scan-sexps' results by COUNT from the
+/// a table as `make-syntax-table` does (GNU subr.el, absent from a bare
+/// VM); `walk` collects successive `scan-sexps` results by COUNT from the
 /// buffer's end, stopping at nil or a signal; `comments` and `stops` walk
-/// `forward-comment' and `parse-partial-sexp' stops; `splits` checks that
+/// `forward-comment` and `parse-partial-sexp` stops; `splits` checks that
 /// continuing from every intermediate OLDSTATE reaches the whole parse.
-/// `jit` installs an `internal--syntax-propertize' that moves
-/// `syntax-propertize--done' STEP past its argument, gives the characters
+/// `jit` installs an `internal--syntax-propertize` that moves
+/// `syntax-propertize--done` STEP past its argument, gives the characters
 /// it passes the syntax RULES name, and with BEHIND makes all it passed
 /// before punctuation; `jit-run` runs a scan from DONE and collects its
 /// value, point, the calls as (ARGUMENT DONE POINT), and the last DONE.
-/// `syntax-ppss' (syntax.el, absent from a bare VM) is its uncached
-/// meaning, so back_comment's defun-start lookup runs the same Lisp in both.
+/// `syntax-ppss` (syntax.el, absent from a bare VM) is its uncached
+/// meaning, so `back_comment`'s defun-start lookup runs the same Lisp in both.
 const PRELUDE: &str = r#"(progn
  (setq comment-use-syntax-ppss REGIME)
  (defalias 'syntax-ppss (lambda (&optional pos) (save-excursion (parse-partial-sexp (point-min) (or pos (point))))))

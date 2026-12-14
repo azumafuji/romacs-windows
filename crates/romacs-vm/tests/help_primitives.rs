@@ -1,11 +1,11 @@
 //! The help primitives (lisp/romacs-help.el, keymap.c and syntax.c in
 //! GNU) against pinned GNU 32.0.50 on the loadup chain, each case's value
-//! with the text it inserted and that text's `font-lock-face' runs:
-//! `text-char-description', `internal-describe-syntax-value',
-//! `describe-vector' over vectors, char-tables and syntax tables,
-//! `help--describe-vector' with prefixes, suppression, shadowing and
-//! ranges split by shadowing, `current-minor-mode-maps' and
-//! `describe-buffer-bindings' under a prefix and with an overriding map.
+//! with the text it inserted and that text's `font-lock-face` runs:
+//! `text-char-description`, `internal-describe-syntax-value`,
+//! `describe-vector` over vectors, char-tables and syntax tables,
+//! `help--describe-vector` with prefixes, suppression, shadowing and
+//! ranges split by shadowing, `current-minor-mode-maps` and
+//! `describe-buffer-bindings` under a prefix and with an overriding map.
 //! A character above #x10FFFF, which a Romacs buffer cannot hold, is
 //! U+FFFD in GNU's text too (ledger/divergences VM2-HELP-EXTENDED).
 #[path = "support/gnu_lisp.rs"]

@@ -104,7 +104,7 @@ fn the_recorder_accepts_an_oracle_that_reports_the_pin() {
 /// --batch, and the verdict must follow the revision the binary reports.
 /// (The fakes above print a canned reply and cannot catch a probe GNU itself
 /// rejects, which is how a first draft refused every binary for the wrong
-/// reason.) The gate exports its GNU as ROMACS_FORCE_ORACLE_PATH; today that is
+/// reason.) The gate exports its GNU as `ROMACS_FORCE_ORACLE_PATH`; today that is
 /// the b28750b822dc system build, which must be refused BY REVISION.
 #[test]
 fn a_real_gnu_is_judged_by_the_revision_it_reports() {

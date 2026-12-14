@@ -1,4 +1,4 @@
-//! Pure Rust XPM (X PixMap) decoder
+//! Pure Rust XPM (X `PixMap`) decoder
 //!
 //! Parses XPM2 and XPM3 format image data and produces RGBA pixel buffers.
 //!
@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 
-/// Decode XPM image from in-memory data, returning (width, height, rgba_pixels).
+/// Decode XPM image from in-memory data, returning (width, height, `rgba_pixels`).
 ///
 /// `fallback` is what GNU paints a pixel whose color key has no resolvable
 /// color with: `FRAME_FOREGROUND_PIXEL` read once at load (src/image.c:6518,

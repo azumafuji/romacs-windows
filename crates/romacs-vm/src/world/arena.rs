@@ -82,7 +82,7 @@ const BINS: usize = 40;
 /// Freed page runs this long give their pages back.
 const RELEASE_PAGES: usize = 64;
 /// When the top falls this far below the highest page touched since the
-/// last release, the pages above it go back but for TRIM_KEEP: a peak's
+/// last release, the pages above it go back but for `TRIM_KEEP`: a peak's
 /// pages do not stay resident, and a block freed and allocated again at
 /// the top costs no system call.
 const TRIM_SLACK: usize = 16 << 20;
@@ -649,7 +649,7 @@ fn grew(heap: &mut Heap<'_>) {
     heap.dirty = heap.dirty.max(heap.top);
 }
 
-/// Give back the pages above the top but for TRIM_KEEP, when more than
+/// Give back the pages above the top but for `TRIM_KEEP`, when more than
 /// SLACK of them may be resident. The zero mark stays: a released page of
 /// a restored image reads its file's bytes again, not zeros.
 fn trim_top(heap: &mut Heap<'_>, slack: usize) {
@@ -1201,7 +1201,7 @@ pub fn trim() {
 /// Give back what the process's first arena holds free, after a VM drops
 /// (`gc_mark::ArenaSettle`): the whole pages its free small blocks span,
 /// the uncarved rest of its slabs, and its free runs shorter than
-/// RELEASE_PAGES, each joined with its neighbours of those, and every page
+/// `RELEASE_PAGES`, each joined with its neighbours of those, and every page
 /// but a run's head. A run is joined only here: neither it nor its
 /// neighbours carry a mark of their state, so the free path cannot tell,
 /// and here the runs are sorted by address instead.

@@ -86,7 +86,7 @@ fn missing_builtins_match_pinned_gnu() {
 }
 
 /// A build without threads: every process's thread is nil, the only one
-/// `set-process-thread' takes, where GNU's is the main thread.
+/// `set-process-thread` takes, where GNU's is the main thread.
 #[test]
 fn a_process_has_no_thread() {
     let mut vm = Vm::new();

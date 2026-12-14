@@ -1,7 +1,7 @@
 //! GNU treesit.c: tree-sitter parsers, nodes and queries
 //! (`prim/leaf/treesit.rs`). Parsing is lazy, at GNU's two forcing calls
-//! (`treesit-parser-root-node', `treesit-parser-changed-regions') and what
-//! reaches them; a parse's notifiers, `#pred?' and function predicates
+//! (`treesit-parser-root-node`, `treesit-parser-changed-regions`) and what
+//! reaches them; a parse's notifiers, `#pred?` and function predicates
 //! cross the traced T2 boundary. The Lisp half (lisp/vm/treesit.el) is
 //! installed with the VM's prelude, or else the first time a primitive
 //! needs it.
@@ -40,7 +40,7 @@ fn after(saved: &[Value]) -> Then {
     }
 }
 
-/// treesit_ensure_parsed for PARSER, then AFTER with ARGS.
+/// `treesit_ensure_parsed` for PARSER, then AFTER with ARGS.
 fn forced(cx: &mut Leaf<'_>, parser: Value, kind: i64, args: &[Value]) -> Next {
     // A parse stops consistently: nothing is written before it ends.
     let ranges = cx.quittable(|cx| cx.ts_reparse(parser))?;

@@ -46,7 +46,7 @@ const fn display_variable(name: &str) -> usize {
 }
 
 /// The display variables whose lists rows read, changed in place as their
-/// values are (`remove-from-invisibility-spec' deletes from its list). The
+/// values are (`remove-from-invisibility-spec` deletes from its list). The
 /// remapping's table is keyed on its contents, and the cursor is read again
 /// at each reuse.
 const ROW_LISTS: [usize; 3] = [display_variable("buffer-invisibility-spec"), display_variable("char-property-alias-alist"), display_variable("default-text-properties")];
@@ -66,17 +66,17 @@ pub(super) struct ShownKey {
     pub(super) overlays: u64,
     pub(super) hosted: bool,
     pub(super) buffer: Value,
-    /// `Window::shows' and the selected window's id: what stands for the
+    /// `Window::shows` and the selected window's id: what stands for the
     /// Values above across a collection, which moves them.
     pub(super) shows: u64,
     pub(super) selected_id: u64,
     pub(super) selected: Value,
     pub(super) modiff: u64,
-    /// The accessible region (GNU's clip_changed): narrowing edits nothing.
+    /// The accessible region (GNU's `clip_changed`): narrowing edits nothing.
     pub(super) accessible: (usize, usize),
     pub(super) start: i64,
     pub(super) mark: Value,
-    /// Whether the native highlight draws the region (`native_region_asked'):
+    /// Whether the native highlight draws the region (`native_region_asked`):
     /// a highlight function's answer changes it with no edit.
     pub(super) native_region: bool,
     /// A terminal's session and output revision: its colors restyle the
@@ -100,9 +100,9 @@ pub(super) struct ShownKey {
     pub(super) table: u64,
     pub(super) variables: [Value; DISPLAY_VARIABLES.len()],
     /// The char tables its variables name and their parents, and the edits
-    /// of each: one is changed in place (`Vm::table_edits').
+    /// of each: one is changed in place (`Vm::table_edits`).
     pub(super) tables: TableEdits,
-    /// The header line format the window wants (window_wants_header_line):
+    /// The header line format the window wants (`window_wants_header_line`):
     /// its parameter's or its buffer's, nil when it shows none.
     pub(super) header: Value,
 }
@@ -139,7 +139,7 @@ impl KeyHead {
 /// The most char tables a key holds the edits of: more read as changed.
 const TABLE_EDITS: usize = 16;
 
-/// A key's char tables' edits (`Vm::table_edits'), held inline: the
+/// A key's char tables' edits (`Vm::table_edits`), held inline: the
 /// redisplay trigger builds a key at each check, and allocates nothing.
 /// Keys with more tables than it holds are never equal, so such a window
 /// is laid out again.
@@ -199,25 +199,25 @@ pub(super) struct Shown {
     /// no change of face.
     pub(super) table: u64,
     /// The key the recorded end was laid out under when redisplay recorded
-    /// it since the last paint (`record_end_laid'), else KEY's.
+    /// it since the last paint (`record_end_laid`), else KEY's.
     pub(super) ended: Option<ShownKey>,
     /// Where its elements show the buffer's positions, for point to move
-    /// over without converting them again (`reuse_shown').
+    /// over without converting them again (`reuse_shown`).
     pub(super) elements: Option<shown_rows::Elements>,
     /// The lists and vectors its conversion read, as data
-    /// (`read_as_published'); none where one could not be copied.
+    /// (`read_as_published`); none where one could not be copied.
     pub(super) read: Option<Vec<(Value, BoundedDatum)>>,
-    /// The in-place writes to strings (`DisplayState::string_writes') when
+    /// The in-place writes to strings (`DisplayState::string_writes`) when
     /// it showed one, before, after or in place of text.
     pub(super) strings: Option<u64>,
-    /// The image cache's removals (`ImageCache::removals') when it showed
+    /// The image cache's removals (`ImageCache::removals`) when it showed
     /// an image or its placeholder: a flushed image is decoded again.
     pub(super) images: Option<u64>,
     /// The last `window-start` reported to `window-scroll-functions` (or painted).
     pub(super) reported_start: i64,
 }
 
-/// A reused window's bands as painted (`Vm::fresh_bands'): their text,
+/// A reused window's bands as painted (`Vm::fresh_bands`): their text,
 /// stretches and faces, and the faces its table gained past its last
 /// publication's list.
 struct FreshBands {
@@ -490,7 +490,7 @@ impl Vm {
         edits
     }
     /// Note VALUE, a list or vector a window's conversion read, for the
-    /// window to be reused only while it is as it was (`read_as_published').
+    /// window to be reused only while it is as it was (`read_as_published`).
     pub(crate) fn note_read(&mut self, value: Value) {
         let mutable = self.cons_pair(value).is_ok() || matches!(self.object_if(value), Some(Object::Vector(_)));
         if mutable && self.display_state.converting.is_some() {
@@ -519,7 +519,7 @@ impl Vm {
             _ => BoundedDatum::from_graph(&Graph(self), value.0).ok(),
         }
     }
-    /// Copies of what the conversion under way read (`note_read') and of the
+    /// Copies of what the conversion under way read (`note_read`) and of the
     /// lists KEY's variables name, with their values: none where one has no
     /// copy, and the window is not reused.
     fn read_copies(&mut self, key: &ShownKey) -> Option<Vec<(Value, BoundedDatum)>> {
@@ -531,7 +531,7 @@ impl Vm {
         read.into_iter().chain(lists).map(|value| Some((value, self.read_copy(value)?))).collect()
     }
     /// What the conversion that published SNAPSHOT under KEY read that changes
-    /// in place: copies of its lists (`read_copies'), and the string writes and
+    /// in place: copies of its lists (`read_copies`), and the string writes and
     /// image removals so far where it showed a string or an image.
     fn reads_of(&mut self, key: &ShownKey, snapshot: &WindowSnapshot) -> (Option<ReadCopies>, Option<u64>, Option<u64>) {
         let strings = self.display_state.read_strings.then_some(self.display_state.string_writes);
@@ -540,7 +540,7 @@ impl Vm {
     }
     /// What the window's last conversion read in lists, vectors and strings
     /// is as it was. Their values are not rooted: a collection that could have moved
-    /// or freed one moved the key (`ShownKey::collections').
+    /// or freed one moved the key (`ShownKey::collections`).
     pub(crate) fn read_as_published(&self, id: u64) -> bool {
         self.display_state.shown.get(&id).is_some_and(|shown| shown.strings.is_none_or(|writes| writes == self.display_state.string_writes)
             && shown.images.is_none_or(|removals| removals == self.images.removals())
@@ -551,7 +551,7 @@ impl Vm {
     /// it was or inside rows the last layout showed whole: its text, faces
     /// and start stand, and only its mode line is evaluated again, so a
     /// blink or a cursor motion draws only the cursor and the mode line
-    /// (try_cursor_movement). None when a full redisplay is due.
+    /// (`try_cursor_movement`). None when a full redisplay is due.
     fn reuse_shown(&mut self, root: usize, slot: usize, width: u32, height: u32) -> Result<Option<WindowSnapshot>> {
         let window = self.var(root);
         let w = self.window(window)?;
@@ -609,7 +609,7 @@ impl Vm {
         Ok(Some(snapshot))
     }
     /// The bands of the window in ROOT expanded again over its last full
-    /// snapshot's record KEY, as reuse paints them (`reuse_shown'), with
+    /// snapshot's record KEY, as reuse paints them (`reuse_shown`), with
     /// the faces they ask for; None when their Lisp changed what the window
     /// shows or what the record rests on, so a full redisplay is due.
     fn fresh_bands(&mut self, root: usize, slot: usize, width: u32, height: u32, key: &ShownKey) -> Result<Option<FreshBands>> {

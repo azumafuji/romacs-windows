@@ -1,7 +1,7 @@
-//! Glyph templates rasterised independently with FreeType.
+//! Glyph templates rasterised independently with `FreeType`.
 //!
 //! romacs rasterises through swash into a wgpu atlas; GNU PGTK through cairo
-//! and FreeType with its own hinting and gamma. Neither produces the bitmaps
+//! and `FreeType` with its own hinting and gamma. Neither produces the bitmaps
 //! here, so neither renderer can bless its own glyphs. Templates are compared
 //! by correlation, never by pixel equality, because no two rasterisers agree
 //! on antialiasing.
@@ -20,7 +20,7 @@ pub enum Style {
     Italic,
 }
 
-/// FreeType hinting mode a template was rasterised with.
+/// `FreeType` hinting mode a template was rasterised with.
 ///
 /// Each character gets one template per mode and a cell matches a character
 /// if it matches any of them. Measured on `omega-hello`: GNU PGTK (cairo,

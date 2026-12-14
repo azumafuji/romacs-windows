@@ -3,7 +3,7 @@
 //!
 //! Platform selection names a durable file face. This module refuses legacy
 //! bitmap containers, which no renderer path materializes, and turns an
-//! outline source into SFNT bytes Swash and HarfRust parse directly: an SFNT
+//! outline source into SFNT bytes Swash and `HarfRust` parse directly: an SFNT
 //! file as it is, a WOFF/WOFF2 file decoded to a standalone face.
 
 use allsorts::binary::read::ReadScope;
@@ -64,7 +64,7 @@ pub struct OutlineSource {
     pub index: u32,
 }
 
-/// The outline source for face FACE_INDEX of the file PATH whose contents are
+/// The outline source for face `FACE_INDEX` of the file PATH whose contents are
 /// BYTES. SFNT bytes are returned as they are, so faces of one collection
 /// share them; a webfont is decoded; a legacy bitmap container is refused.
 pub fn outline_source(
@@ -86,7 +86,7 @@ pub fn outline_source(
     }
 }
 
-/// Read the file PATH and return the outline source of its face FACE_INDEX.
+/// Read the file PATH and return the outline source of its face `FACE_INDEX`.
 pub fn read_outline_source(path: &str, face_index: u32) -> Result<OutlineSource, FontSourceError> {
     let bytes = std::fs::read(path).map_err(|error| FontSourceError::Read {
         path: path.to_owned(),

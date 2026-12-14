@@ -312,7 +312,7 @@ fn header_line_is_top_anchored_and_its_faces_stay_the_windows() {
     assert!(chars.iter().all(|c| frame.faces.contains_key(&c.4)));
 }
 
-/// A band's stretch (VM2-MODE-LINE-STRETCH): its `:align-to' counted from
+/// A band's stretch (VM2-MODE-LINE-STRETCH): its `:align-to` counted from
 /// the text area's left edge, past the left fringe; blank, but a face's
 /// underline runs across it as a stretch glyph of its width.
 #[test]

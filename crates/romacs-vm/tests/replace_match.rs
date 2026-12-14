@@ -14,7 +14,7 @@ fn replace_match_replays_pinned_gnu_values_offline() {
     }
 }
 
-/// SOURCE with error messages quoted as `text-quoting-style' grave quotes.
+/// SOURCE with error messages quoted as `text-quoting-style` grave quotes.
 fn grave(source: &str) -> String {
     format!("(let ((text-quoting-style 'grave)) {source})")
 }
@@ -95,9 +95,9 @@ fn replace_match_infers_case_after_set_match_data() {
     check(r#"(progn (set-match-data '(0 1)) (replace-match "x" nil t "A"))"#, r#""X""#);
 }
 
-/// Buffer replacement (search.c Freplace_match through replace_range), and
-/// the region casing it calls (casefiddle.c casify_region). One expression
-/// per line; `R' lists each group's registers without the buffer.
+/// Buffer replacement (search.c `Freplace_match` through `replace_range`), and
+/// the region casing it calls (casefiddle.c `casify_region`). One expression
+/// per line; `R` lists each group's registers without the buffer.
 const BUFFER_CASES: &str = r###"
 (with-temp-buffer (insert "hello world") (goto-char 1) (re-search-forward "world") (list (replace-match "earth") (buffer-string) (point) (match-beginning 0) (match-end 0)))
 (with-temp-buffer (insert "hello World") (goto-char 1) (re-search-forward "world" nil t) (list (let ((case-fold-search t)) (replace-match "earth")) (buffer-string) (point)))
@@ -151,8 +151,8 @@ const BUFFER_CASES: &str = r###"
 (list (commandp 'upcase-region) (commandp 'upcase-initials-region) (interactive-form 'upcase-region) (interactive-form 'upcase-initials-region))
 "###;
 
-/// casefiddle.c's case_character: special casing before the case table,
-/// and GNU's final sigma rule. CASE-TABLE upcases `ß' to `X'.
+/// casefiddle.c's `case_character`: special casing before the case table,
+/// and GNU's final sigma rule. CASE-TABLE upcases `ß` to `X`.
 const SPECIAL_CASING_CASES: &str = r###"
 (let* ((d (copy-sequence (standard-case-table))) (u (copy-sequence (char-table-extra-slot d 0)))) (aset u ?ß ?X) (set-char-table-extra-slot d 0 u) (set-case-table d) (list (upcase "ßa") (upcase ?ß) (capitalize "ßa") (upcase-initials "ßa") (with-temp-buffer (set-case-table d) (insert "ßa") (upcase-region 1 3) (buffer-string)) (with-temp-buffer (set-case-table d) (insert "x XX y") (goto-char 1) (re-search-forward "XX") (replace-match "ßa") (buffer-string)) (progn (string-match "XX" "XX") (replace-match "ßa" nil t "XX"))))
 (let ((d (copy-sequence (standard-case-table)))) (aset d ?İ ?İ) (set-case-table d) (list (downcase ?İ) (downcase "İA")))
@@ -224,7 +224,7 @@ fn matches_gnu(cases: &str) {
 /// A character whose case is several characters (casefiddle.c's special
 /// casing) replaces it as one character for several: its text properties
 /// cover them all and markers after it follow the text. GNU's
-/// replace_range_2 leaves markers at their character positions and gives
+/// `replace_range_2` leaves markers at their character positions and gives
 /// the extra characters the properties around them (ledger/divergences
 /// VM2-CASE3).
 #[test]

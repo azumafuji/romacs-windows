@@ -22,7 +22,7 @@ fn native_defface_records_the_declared_spec_and_documentation() {
                "(1 ((t (:foreground \"red\"))) \"Declared\" \"red\")");
 }
 
-/// A spec may name `:height' twice, and a function runs on every
+/// A spec may name `:height` twice, and a function runs on every
 /// recalculation wherever in the plist it stands: it keeps the face from
 /// being memoised.
 #[test]

@@ -1,5 +1,5 @@
 //! A window shows its buffer's accessible region (xdisp.c: the iterator
-//! stops at ZV, and CLIP_TEXT_POS_FROM_MARKER keeps the start inside
+//! stops at ZV, and `CLIP_TEXT_POS_FROM_MARKER` keeps the start inside
 //! BEGV..ZV): the published text ends at ZV, a start before BEGV shows
 //! from BEGV, and the window end the layout records is at most ZV, as GNU
 //! reports for a narrowed buffer.

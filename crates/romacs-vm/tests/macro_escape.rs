@@ -18,7 +18,7 @@ const MACROS: &str = r#"(progn
   (defmacro rt-a () (/ 1 0))
   (defmacro rt-hb () (catch 'done (handler-bind-1 (lambda () (error "boom")) 'error (lambda (_) (throw 'done 7))))))"#;
 
-/// Forms `eval' runs lexically, each one's value or its escape printed.
+/// Forms `eval` runs lexically, each one's value or its escape printed.
 const EVALUATED: [&str; 9] = [
     r#"(condition-case e (rt-m) (error (list 'caught e)))"#,
     r#"(progn (defun rt-f () (rt-m)) (condition-case e (rt-f) (error (list 'caught e))))"#,
@@ -59,7 +59,7 @@ const AROUND: [&str; 13] = [
     r#"(progn (setq rt-log nil) (list (let ((debug-on-error t) (debugger (lambda (&rest _) (push 'debugged rt-log) nil))) (eval '(condition-case nil (rt-m) (error 'caught)) t)) rt-log))"#,
 ];
 
-/// Files `load' reads after the macros, and the variable each sets.
+/// Files `load` reads after the macros, and the variable each sets.
 const LOADED: [&str; 5] = [
     "(setq rt-r (condition-case e (rt-m) (error (list 'caught e))))",
     "(defun rt-f () (rt-m))\n(setq rt-r 'defined)",
@@ -112,7 +112,7 @@ fn macro_expansion_escapes_reach_gnus_handlers() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// A macro whose expansion fails runs once while `eval' compiles the form,
+/// A macro whose expansion fails runs once while `eval` compiles the form,
 /// then again at its reach, inside the handler (VM2-EVAL-EXPAND1): its
 /// cleanup is pushed twice, the first before the form's own body runs,
 /// where pinned GNU gives (handled (body cleanup (caught (error "uw")))).
@@ -126,7 +126,7 @@ fn a_failing_expansion_runs_again_at_its_reach() {
     assert_eq!(actual, r#"(handled (cleanup body cleanup (caught (error "uw"))))"#);
 }
 
-/// A function `eval' defines compiles at its first call, expanding each
+/// A function `eval` defines compiles at its first call, expanding each
 /// macro call in its body then and keeping the expansion: 1000 calls
 /// expand it once (VM2-EVAL-EXPAND1; GNU's interpreter expands it at every
 /// call), so a call costs what a loaded function's does.

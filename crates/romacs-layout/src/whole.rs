@@ -1,8 +1,8 @@
 //! A window laid out whole: every face of its table realised into the
 //! frame, every character of its published text walked from the start of
 //! its start's line, rows broken and glyphs emitted in one loop
-//! (`append_window'), and the measurement that shares its geometry
-//! (`measure_inner').
+//! (`append_window`), and the measurement that shares its geometry
+//! (`measure_inner`).
 use super::{fringe, glyphless, ink, add_cursor, advance, CharCell, box_step, BoxStep, color, Color, DisplayWindowId, edges, escaped, Face, face_at, FaceHandle, FaceId, font_request, FontRequest, FontResolver, FrameGlyphBuffer, FrameGlyphBuilder, glyph, glyph_of, Glyphless, GlyphRowRole, is_icon, LineWrap, Measured, MeasureInput, Metrics, new_frame, NoFont, paint_band, PointPlace, publish_face_text, publish_selected_glyph, Rect, relief_strips, Row, RowMarks, set_glyph_box_edges, StretchLook, settle_row, shown, Shown, shows_glyphs, stretch_advance, StretchWidth, tab_advance, TextSlice, underline_placement, validate_runs, warn_once, WindowEnd, WindowSnapshot};
 use crate::wrap::AT_ROW_TOP;
 
@@ -588,7 +588,7 @@ fn shows_box(faces: &[Face], text: &TextSlice) -> bool {
 /// stretch there, INSIDE the end of the composed sequence the characters
 /// before it began (updated when one begins here), in face ID of nominal
 /// advance CELL. A sequence is as wide as the glyph its representative
-/// character has (`representative_char_for_cluster').
+/// character has (`representative_char_for_cluster`).
 #[allow(clippy::too_many_arguments)]
 #[inline]
 fn shown_at(text: &TextSlice, byte: usize, ch: char, stretch: Option<StretchWidth>, inside: &mut usize,
@@ -599,7 +599,7 @@ fn shown_at(text: &TextSlice, byte: usize, ch: char, stretch: Option<StretchWidt
     sequence_at(text, byte, ch, inside, frame, id, cell)
 }
 
-/// `shown_at' for a character beyond ASCII, out of the ASCII text's way.
+/// `shown_at` for a character beyond ASCII, out of the ASCII text's way.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn sequence_at(text: &TextSlice, byte: usize, ch: char, inside: &mut usize, frame: &FrameGlyphBuffer, id: FaceId, cell: f32) -> Shown {
@@ -614,9 +614,9 @@ fn sequence_at(text: &TextSlice, byte: usize, ch: char, inside: &mut usize, fram
 }
 
 /// The advance of SHOWN in face ID (CELL wide, SPACE its space's width)
-/// at row X, line x LINE_X, on a row whose text starts at X0: a TAB to
+/// at row X, line x `LINE_X`, on a row whose text starts at X0: a TAB to
 /// its next stop as from after the line number, a stretch as GNU's (up to
-/// LAST_X on a continued row), glyphs by their own advances.
+/// `LAST_X` on a continued row), glyphs by their own advances.
 #[allow(clippy::too_many_arguments)]
 fn shown_advance(frame: &FrameGlyphBuffer, shown: &Shown, id: FaceId, cell: f32, space: f32, tab_width: u32,
                  x: f32, line_x: f32, x0: f32, last_x: Option<f32>) -> f32 {
@@ -630,11 +630,11 @@ fn shown_advance(frame: &FrameGlyphBuffer, shown: &Shown, id: FaceId, cell: f32,
     }
 }
 
-/// GNU's word wrap (move_it_in_display_line_to), one row ahead of the
-/// layout: the bytes where a `word-wrap' window's rows break, from ROW, a
-/// line start. A row breaks when its next glyph would pass LAST_X, at its
+/// GNU's word wrap (`move_it_in_display_line_to`), one row ahead of the
+/// layout: the bytes where a `word-wrap` window's rows break, from ROW, a
+/// line start. A row breaks when its next glyph would pass `LAST_X`, at its
 /// last wrap point, the first glyph after whitespace (a space or TAB, as
-/// `wrap_flips' classes the snapshot's elements), or
+/// `wrap_flips` classes the snapshot's elements), or
 /// with none at that glyph; the next row continues the line from there,
 /// its TABs stopping as from the line's start (a TAB that does not fit,
 /// from the text area's edge). Rows are found only as the layout reaches
@@ -781,7 +781,7 @@ pub(super) fn realize_faces(faces: &[Face], face_text: &[String], keep: impl Fn(
     Ok((metrics, glyphless))
 }
 
-/// What `realize_face' made of one face: its metrics, its primary font,
+/// What `realize_face` made of one face: its metrics, its primary font,
 /// and the characters of its text no installed font has a glyph for.
 struct Realized {
     metrics: Metrics,
@@ -792,7 +792,7 @@ struct Realized {
 /// Publish FACE as ID with its font, binding the characters of TEXT, and
 /// its metrics: its ascent, height, nominal advance and space width.
 /// Nothing here stops the display: a face whose font cannot be had falls
-/// back to the DEFAULT face's family and then to `monospace' (GNU falls
+/// back to the DEFAULT face's family and then to `monospace` (GNU falls
 /// back to the frame's font), a font without a positive advance to its
 /// space or half its size, and a character no font has is left for the
 /// caller to show glyphless.
@@ -891,7 +891,7 @@ fn realize_face(face: &Face, default: Option<&Face>, id: FaceId, text: &str, fra
     Ok(Realized { metrics: (ascent + thick, height + 2.0 * thick, cell, space), primary: published.primary, unresolved })
 }
 
-/// The ascent and height CH adds to its row (gui_produce_glyphs): those of
+/// The ascent and height CH adds to its row (`gui_produce_glyphs`): those of
 /// the font it is shown in, which a character outside face ID's font takes
 /// from its fontset; FACE's otherwise, as for every ASCII character.
 fn font_rise(frame: &FrameGlyphBuffer, id: FaceId, ch: char, face: (f32, f32)) -> (f32, f32) {
@@ -902,7 +902,7 @@ fn font_rise(frame: &FrameGlyphBuffer, id: FaceId, ch: char, face: (f32, f32)) -
 
 /// The ascent and height a character adds to its row, shown as SHOWN at
 /// byte AT of TEXT: a composed sequence's are its representative's, whose
-/// font shows it (`shown_at'), and a character within one takes them
+/// font shows it (`shown_at`), and a character within one takes them
 /// (CLUSTER); others show nothing of a font.
 fn shown_rise(frame: &FrameGlyphBuffer, id: FaceId, (text, at, ch): (&str, usize, char), shown: &Shown, face: (f32, f32), cluster: &mut (f32, f32)) -> (f32, f32) {
     match shown {

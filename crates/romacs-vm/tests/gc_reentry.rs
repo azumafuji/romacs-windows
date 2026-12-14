@@ -4,17 +4,17 @@
 //! across the call would become a wrong object.
 //!
 //! Each case prints the same under stress as without it, collections
-//! happened, and every `(garbage-collect)' its callbacks made collected
-//! (GNU's inhibited collection returns nil): a watcher of `setq', `let' and
+//! happened, and every `(garbage-collect)` its callbacks made collected
+//! (GNU's inhibited collection returns nil): a watcher of `setq`, `let` and
 //! its unwinding (global, buffer-local and forwarded bindings, a signalling
 //! watcher and one setting the toplevel value), repeated macro expansion,
-//! a nested load, a shorthand file's load, `(lambda ...)' list bindings, a prompt entered through `eval',
-//! and redisplay's fontification and mode-line `:eval' beside
-//! `format-mode-line'.
+//! a nested load, a shorthand file's load, `(lambda ...)` list bindings, a prompt entered through `eval`,
+//! and redisplay's fontification and mode-line `:eval` beside
+//! `format-mode-line`.
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
 
 /// A watcher recording each call with a fresh copy of the new value, and
-/// whether its own `(garbage-collect)' ran.
+/// whether its own `(garbage-collect)` ran.
 const W: &str = "(lambda (s n o w) (setq log (cons (list o (prin1-to-string n)) log)) (setq gcs (cons (and (garbage-collect) t) gcs)))";
 
 const CASES: &[&str] = &[
@@ -97,7 +97,7 @@ impl HostInput for Keys {
     }
 }
 
-/// A prompt entered through `eval' waits with the evaluating engines
+/// A prompt entered through `eval` waits with the evaluating engines
 /// suspended; a command typed there collects, and redisplay between keys
 /// runs with collection allowed.
 #[test]
@@ -189,7 +189,7 @@ fn a_shorthand_load_collects_across_moving_collections() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A `(lambda ...)' list function binds its parameters dynamically: a
+/// A `(lambda ...)` list function binds its parameters dynamically: a
 /// collecting watcher sees each binding, on a successful call and on a walk
 /// that fails part way (setting-constant), whose bindings the handler then
 /// unwinds; a forwarded variable's watcher collects before the binding's
@@ -229,7 +229,7 @@ fn a_refreshed_prepared_call_keeps_its_arguments_across_collection() {
     assert_eq!(value, "((tail) (\"ppp\" tail))");
 }
 
-/// Finalizers and `post-gc-hook' at a safepoint, under forced moving
+/// Finalizers and `post-gc-hook` at a safepoint, under forced moving
 /// collections: the loop's own Values must survive every collection, at back
 /// edges and at calls alike. (`threaded::reader_gc_tests` proves the widening.)
 #[test]

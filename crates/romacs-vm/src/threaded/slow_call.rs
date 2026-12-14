@@ -147,7 +147,7 @@ fn retry_target<'x>(e: &mut Engine<'_>, retry: Box<(Pc<'x>, RootFrame, (usize, u
 }
 
 /// eval.c `Fautoload_do_load (FUNDEF, FUNCTION, Qnil)` for a call site, then
-/// the call retried from FUNCTION (`goto retry'): FUNCTION and FUNDEF rooted
+/// the call retried from FUNCTION (`goto retry`): FUNCTION and FUNDEF rooted
 /// in the frame across the load.
 #[inline(never)]
 pub(super) fn autoload_call<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, retry: Box<(Pc<'x>, RootFrame, (usize, usize), bool)>) -> Continue<'x> {
@@ -167,10 +167,10 @@ fn retried<'x, 'a, 'b>(m: &mut Orch<'_, 'b, 'a>, ok: bool, retry: Box<(Pc<'x>, R
     m.leaf(frame, |e, frame| e.vm.drop_frame(frame));
     Continue::Stop
 }
-/// eval.c funcall_lambda of a `(lambda ARGS . BODY)' list: GNU interprets
+/// eval.c `funcall_lambda` of a `(lambda ARGS . BODY)` list: GNU interprets
 /// it with dynamic binding (lexenv nil). Romacs evaluates the list in that
-/// dialect, as `(function LIST)', and calls the closure, compiled once
-/// while the list is unchanged (`Vm::lambda_list_closure'); the list itself
+/// dialect, as `(function LIST)`, and calls the closure, compiled once
+/// while the list is unchanged (`Vm::lambda_list_closure`); the list itself
 /// stays the function. The list is rooted in the frame, then its closure.
 #[inline(never)]
 pub(super) fn lambda_call<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, retry: Box<(Pc<'x>, RootFrame, (usize, usize), bool)>) -> Continue<'x> {
@@ -185,7 +185,7 @@ pub(super) fn lambda_call<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b
 /// A lambda list's failed walk: the bindings made before it failed,
 /// then the condition and its data.
 type LambdaListFailure = (Vec<(Value, Value)>, &'static str, Vec<Value>);
-/// eval.c funcall_lambda's argument walk for a `(lambda ARGS . BODY)'
+/// eval.c `funcall_lambda`'s argument walk for a `(lambda ARGS . BODY)`
 /// list called with ARGS. One parameter at a time it is checked, takes its
 /// argument and is bound (dynamically: a list function has no lexenv). A
 /// parameter that is not a symbol or a misplaced &optional or &rest is
@@ -268,8 +268,8 @@ fn lambda_list_frame(vm: &mut Vm, (bindings, condition, data): LambdaListFailure
 pub(super) fn autoload(e: &Engine<'_>, target: Value) -> bool {
     e.vm.autoload_object(target)
 }
-/// GNU `(lambda ...)' list functions: a list headed by `lambda' whose cdr
-/// is a cons (funcall_lambda signals `invalid-function' otherwise).
+/// GNU `(lambda ...)` list functions: a list headed by `lambda` whose cdr
+/// is a cons (`funcall_lambda` signals `invalid-function` otherwise).
 // Out of line, as `autoload`.
 #[inline(never)]
 pub(super) fn lambda_list(e: &mut Engine<'_>, target: Value) -> bool {

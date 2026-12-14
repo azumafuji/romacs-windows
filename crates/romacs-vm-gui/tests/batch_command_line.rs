@@ -154,7 +154,7 @@ fn a_batch_workspace_fails_on_a_lisp_file_that_signals() {
 }
 
 /// A batch program writes no settings, as a session writes none (lisp/cus-edit.el,
-/// lisp/novice.el): `disable-command' creates no ~/.emacs, and with an init named,
+/// lisp/novice.el): `disable-command` creates no ~/.emacs, and with an init named,
 /// neither GNU writer touches it or makes a custom.el.
 #[test]
 fn batch_writers_leave_the_init_alone() {
@@ -286,7 +286,7 @@ fn batch_startup_beside_a_huge_directory_matches_pinned_gnu() {
     assert_eq!((actual.0, actual.1.as_str()), (expected.0, expected.1.as_str()), "Romacs stderr {}", actual.2);
 }
 
-/// With ROMACS_WORLD=off, and in a fresh HOME, a batch session boots the
+/// With `ROMACS_WORLD=off`, and in a fresh HOME, a batch session boots the
 /// chain from source, as one does whenever its world cannot be had, and
 /// makes no store: nothing is built for a HOME no Romacs ran in.
 #[test]
@@ -369,7 +369,7 @@ fn cpu_list(list: &str) -> Vec<u32> {
     }).collect()
 }
 
-/// The processor count is a per-process fact, as GNU's `num-processors'
+/// The processor count is a per-process fact, as GNU's `num-processors`
 /// asks it at each call: a batch world built under one CPU affinity is
 /// restored under another, in either direction and under an OpenMP
 /// limit, and the restored session answers with its own count, as do

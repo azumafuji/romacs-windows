@@ -118,7 +118,7 @@ fn normal_cols_slot_retains_its_float_across_collection() {
     );
 }
 
-/// replace_window (window.c:2571-2574) gives the new parent the split
+/// `replace_window` (window.c:2571-2574) gives the new parent the split
 /// window's normal sizes and resets the split window's to 1.0, so a later
 /// split in the other direction starts from 1.0. Expected values are the
 /// pinned GNU's (45b0f7699df, `emacs -Q --batch`) for the same forms.
@@ -143,7 +143,7 @@ fn split_hands_normal_sizes_to_the_parent_and_resets_the_window() {
     assert_eq!(show(&mut vm, nested), "(1.0 0.5)", "split window's normal sizes reset by the second split");
 }
 
-/// replace_window (root, window, true) (window.c:3667): the window that
+/// `replace_window` (root, window, true) (window.c:3667): the window that
 /// takes the root's place inherits the root's normal sizes. Pinned GNU
 /// answers (1.0 1.0).
 #[test]

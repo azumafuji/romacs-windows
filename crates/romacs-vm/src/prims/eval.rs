@@ -1,4 +1,4 @@
-//! GNU `eval' (eval.c Feval) for Lisp callers: the datum's request runs as
+//! GNU `eval` (eval.c Feval) for Lisp callers: the datum's request runs as
 //! a call of the caller's engine, not a nested one, so a wait under it
 //! parks its turn (`park.rs`). Its entry is released after the call on
 //! every exit. Rust callers evaluate in place (`Vm::eval_primitive`).

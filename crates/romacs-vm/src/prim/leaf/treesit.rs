@@ -105,7 +105,7 @@ impl Leaf<'_> {
     fn ts_wrong(&mut self, predicate: Value, value: Value) -> Fault {
         self.ts_signal("wrong-type-argument", &[predicate, value])
     }
-    /// build_string: unibyte when ASCII.
+    /// `build_string`: unibyte when ASCII.
     fn ts_text_value(&mut self, bytes: &[u8]) -> Value {
         self.make_string(bytes.to_vec(), !bytes.is_ascii())
     }

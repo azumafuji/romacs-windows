@@ -46,7 +46,7 @@ fn plain_kill_leaves_the_state_gnu_leaves() {
 
 /// Killing the current temporary buffer in a session where one buffer is
 /// shown and another buried: the plain kill makes current the buffer the
-/// full path makes current (`other-buffer''s choice) past a shown buffer,
+/// full path makes current (`other-buffer`'s choice) past a shown buffer,
 /// twice. The full path is forced by advice on `replace-buffer-in-windows`.
 #[test]
 fn plain_kill_makes_current_what_the_full_path_does() {

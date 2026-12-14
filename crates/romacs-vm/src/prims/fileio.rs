@@ -1,17 +1,17 @@
-//! GNU src/fileio.c `insert-file-contents' (fileio.c:4057) and `write-region'
+//! GNU src/fileio.c `insert-file-contents` (fileio.c:4057) and `write-region`
 //! (fileio.c:5461): read a file into the current buffer, write buffer text or
 //! a string to a file. Both are T2: GNU calls Lisp while choosing the coding
-//! system and, for `insert-file-contents', after inserting
-//! (`after-insert-file-set-coding', `format-decode',
-//! `after-insert-file-functions'). insert_file.rs reads the bytes and
-//! insert_coding.rs decides, decodes and inserts. write_coding.rs chooses
+//! system and, for `insert-file-contents`, after inserting
+//! (`after-insert-file-set-coding`, `format-decode`,
+//! `after-insert-file-functions`). `insert_file.rs` reads the bytes and
+//! `insert_coding.rs` decides, decodes and inserts. `write_coding.rs` chooses
 //! the coding system before the write here. Both primitives dispatch file
-//! name handlers as GNU does. `write-region' refuses the annotation
+//! name handlers as GNU does. `write-region` refuses the annotation
 //! functions.
 //!
 //! Coding systems and their limits are described in VM2-FILEIO1.
 //! Decoding follows the detection priorities in coding.c, then uses the
-//! string decoder. Encoding uses the same coding types as `encode-coding-string'.
+//! string decoder. Encoding uses the same coding types as `encode-coding-string`.
 use super::*;
 use crate::prim::leaf::Kind;
 use crate::forwarded::VisitedModtime;
@@ -152,7 +152,7 @@ pub(super) fn expanding(cx: &mut Leaf<'_>, name: Value, then: crate::prim::Then,
 }
 
 /// Whether the current buffer auto-saves into its visited file:
-/// Fstring_equal of its file name and its auto-save file name.
+/// `Fstring_equal` of its file name and its auto-save file name.
 pub(super) fn auto_saving_into_visited(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
     let (file, auto) = (cx.variable_or_nil("buffer-file-name")?, cx.variable_or_nil("buffer-auto-save-file-name")?);
     Ok(cx.is_string(file) && cx.is_string(auto) && cx.string_bytes(file)? == cx.string_bytes(auto)?)
@@ -163,7 +163,7 @@ pub(super) fn returned(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
 }
 
 /// GNU's `handler = Ffind_file_name_handler (NAME, OPERATION); if
-/// (!NILP (handler)) return calln (handler, OPERATION, ARGS...)': the
+/// (!NILP (handler)) return calln (handler, OPERATION, ARGS...)`: the
 /// call when a handler is selected, whose value the primitive returns.
 pub(super) fn handler(cx: &mut Leaf<'_>, name: Value, operation: &str, args: Vec<Value>)
     -> std::result::Result<Option<Next>, Fault> {
@@ -174,7 +174,7 @@ pub(super) fn handler(cx: &mut Leaf<'_>, name: Value, operation: &str, args: Vec
     Ok(Some(Ok(Step::Call { f, args, then: returned, saved: vec![] })))
 }
 
-/// GNU `file_offset' (fileio.c:3949): a non-negative integer, or a float
+/// GNU `file_offset` (fileio.c:3949): a non-negative integer, or a float
 /// with an exact non-negative integral value.
 pub(super) fn file_offset(cx: &Leaf<'_>, v: Value) -> std::result::Result<u64, Fault> {
     if let Some(n) = v.integer_value() {
@@ -215,7 +215,7 @@ fn insert_file_contents(cx, filename: Value; optional visit: Value, beg: Value, 
 }}
 
 /// A FIFO without a writer or a device must open without waiting so the
-/// caller can check its type. O_NONBLOCK has no effect on regular files.
+/// caller can check its type. `O_NONBLOCK` has no effect on regular files.
 pub(super) fn open_for_reading(path: &std::path::Path) -> std::io::Result<crate::host::Input> {
     crate::host::open_input(path, libc::O_NONBLOCK)
 }
@@ -390,7 +390,7 @@ fn file_name_handler_checks_mutated_regexp_again() {
     assert_eq!(result, "invalid-regexp");
 }
 
-/// GNU `fix_position' (editfns.c) for a region bound.
+/// GNU `fix_position` (editfns.c) for a region bound.
 fn position(cx: &Leaf<'_>, v: Value) -> std::result::Result<i64, Fault> {
     if let Some(n) = v.integer_value() {
         return Ok(n);
@@ -532,9 +532,9 @@ fn write_region_body(cx, start: Value, end: Value, filename: Value, append: Valu
     w::choose(cx, r)
 }}
 
-/// e_write encodes through encode_coding_object (coding.c:8336), which runs
+/// `e_write` encodes through `encode_coding_object` (coding.c:8336), which runs
 /// CODING's pre-write conversion and translation tables even on the ASCII
-/// text `encode-coding-string' passes through unchanged. Neither is
+/// text `encode-coding-string` passes through unchanged. Neither is
 /// implemented: refuse before the file is opened.
 fn refuse_write_conversion(cx: &mut Leaf<'_>, coding: Value) -> std::result::Result<(), Fault> {
     let spec = cx.coding_spec(coding)?;
@@ -553,7 +553,7 @@ fn numeric_append(cx: &Leaf<'_>, append: Value) -> bool {
     append.integer_value().is_some() || cx.kind(append) == Kind::Float
 }
 
-/// The rest of write_region once the coding system R[VAL] is chosen
+/// The rest of `write_region` once the coding system R[VAL] is chosen
 /// (fileio.c:5623 onwards): validate, lock, stream-encode to file, sync, unlock, visit.
 pub(super) fn write_chosen(cx: &mut Leaf<'_>, r: &[Value]) -> Next {
     use super::write_coding as w;
@@ -577,7 +577,7 @@ pub(super) fn write_chosen(cx: &mut Leaf<'_>, r: &[Value]) -> Next {
     Ok(Step::Call { f: cx.intern("lock-file"), args: vec![r[w::LOCKNAME]], then: write_locked, saved })
 }
 
-/// The open, stream-encode, sync and close, then Funlock_file (LOCKNAME), which
+/// The open, stream-encode, sync and close, then `Funlock_file` (LOCKNAME), which
 /// GNU calls after the write and before reporting its error (fileio.c:5652,
 /// 5667, 5821). SAVED: the registers.
 fn write_locked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
@@ -622,7 +622,7 @@ fn write_unlocked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 
 /// fileio.c:5859: an interactive write that is neither quiet (a VISIT
 /// other than nil, t or a string) nor an auto-save names the file it
-/// wrote, as `message' does.
+/// wrote, as `message` does.
 fn report_written(cx: &mut Leaf<'_>, append: Value, visit: Value, visit_file: Value) -> Next {
     let quietly = visit != Value::NIL && visit != Value::TRUE && !cx.is_string(visit);
     if quietly || auto_saving(cx)?.is_some() || cx.variable_or_nil("noninteractive")? != Value::NIL {
@@ -714,7 +714,7 @@ fn locate_file_internal(cx, filename: Value, path: Value; optional suffixes: Val
     locate_next(cx, &[filename, roots, suffixes, predicate, nil_path])
 }}
 
-/// FOR_EACH_TAIL_SAFE: LIST's elements up to a cycle or dotted end.
+/// `FOR_EACH_TAIL_SAFE`: LIST's elements up to a cycle or dotted end.
 fn safe_elements(cx: &mut Leaf<'_>, list: Value) -> Vec<Value> {
     let mut elements = Vec::new();
     let mut seen = std::collections::HashSet::new();

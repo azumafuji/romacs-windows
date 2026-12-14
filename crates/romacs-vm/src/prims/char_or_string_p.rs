@@ -1,4 +1,4 @@
-//! GNU data.c Fchar_or_string_p: exact object-kind predicate.
+//! GNU data.c `Fchar_or_string_p`: exact object-kind predicate.
 use super::*;
 use crate::prim::leaf::Kind;
 

@@ -10,7 +10,7 @@ impl Leaf<'_> {
         self.vm.echo_current()
     }
 
-    /// Fprint_preprocess.
+    /// `Fprint_preprocess`.
     pub fn print_preprocess_only(&mut self, object: Value) -> std::result::Result<(), Fault> {
         self.vm.print_preprocess_only(object).map_err(Fault::Error)
     }
@@ -77,7 +77,7 @@ impl Leaf<'_> {
     }
 
     /// OBJECT printed to STREAM's text, each unreadable object it meets
-    /// taking the next of ANSWERS (see `Vm::print_render_answered').
+    /// taking the next of ANSWERS (see `Vm::print_render_answered`).
     pub(crate) fn print_text(&mut self, object: Value, quoted: bool, overrides: Value, stream: Value, answers: Value) -> std::result::Result<Value, Fault> {
         let answers = self.vm.list_values(answers).map_err(Fault::Error)?;
         // The text is made before any of it is output: a print stops anywhere.
@@ -106,7 +106,7 @@ impl Leaf<'_> {
         Ok(self.vm.printed_value(&text))
     }
 
-    /// `print-unreadable-function', nil when unbound.
+    /// `print-unreadable-function`, nil when unbound.
     pub(crate) fn print_unreadable_function(&mut self) -> std::result::Result<Value, Fault> {
         self.vm.print_unreadable_function().map_err(Fault::Error)
     }
@@ -180,8 +180,8 @@ impl Leaf<'_> {
     }
 
     /// Whether printing TEXT to the buffer or marker STREAM runs Lisp.
-    /// print_finish's insert_1_both prepares a nonempty insertion as
-    /// `insert' does; its signal_after_change runs even for empty TEXT.
+    /// `print_finish`'s `insert_1_both` prepares a nonempty insertion as
+    /// `insert` does; its `signal_after_change` runs even for empty TEXT.
     pub(crate) fn print_runs_lisp(&mut self, text: Value, stream: Value) -> std::result::Result<bool, Fault> {
         let buffer = self.print_buffer(stream)?.unwrap();
         let current = self.current_buffer()?;

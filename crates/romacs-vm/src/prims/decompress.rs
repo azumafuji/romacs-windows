@@ -1,5 +1,5 @@
 //! GNU decompress.c: zlib-available-p and zlib-decompress-region. zlib's
-//! inflate with MAX_WBITS + 32 (gzip or zlib framing, detected) is the
+//! inflate with `MAX_WBITS` + 32 (gzip or zlib framing, detected) is the
 //! framing parsed here around flate2's raw DEFLATE, so consumption and
 //! partial output follow zlib's: a truncated stream keeps what it decoded
 //! and leaves no input unread; a bad header stops where zlib stops.
@@ -88,7 +88,7 @@ fn decompress_change(cx, from: Value, to: Value, text: Value, prepared: Value) -
 }}
 
 /// inflate's work on one input: the bytes it produced, the input bytes it
-/// read, and whether it reached Z_STREAM_END.
+/// read, and whether it reached `Z_STREAM_END`.
 struct Inflated { out: Vec<u8>, consumed: usize, complete: bool }
 
 /// Where a framing header leaves inflate.
@@ -141,7 +141,7 @@ fn inflate(input: &[u8]) -> Inflated {
 }
 
 /// RFC 1950's two header bytes, then a preset dictionary's id, which zlib
-/// asks for (Z_NEED_DICT) instead of inflating.
+/// asks for (`Z_NEED_DICT`) instead of inflating.
 fn zlib_header(input: &[u8]) -> Header {
     let [cmf, flg, ..] = *input else { return Header::Short };
     if (u16::from(cmf) << 8 | u16::from(flg)) % 31 != 0 || cmf & 0x0f != 8 || (cmf >> 4) + 8 > 15 {

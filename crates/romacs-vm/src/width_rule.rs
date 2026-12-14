@@ -1,10 +1,10 @@
-//! CHARACTER_WIDTH (buffer.h, character.h): the one rule Romacs counts a
-//! character's columns by, wherever it counts them: `char-width',
-//! `string-width', `current-column', `format''s precision, the mode line,
+//! `CHARACTER_WIDTH` (buffer.h, character.h): the one rule Romacs counts a
+//! character's columns by, wherever it counts them: `char-width`,
+//! `string-width`, `current-column`, `format`'s precision, the mode line,
 //! the pane headers, the mini-window and the display's glyphs.  A non-ASCII
-//! character takes its `char-width-table' entry (international/
+//! character takes its `char-width-table` entry (international/
 //! characters.el builds the table), a control character two columns under
-//! `ctl-arrow' and four without, a tab `tab-width' columns or the next tab
+//! `ctl-arrow` and four without, a tab `tab-width` columns or the next tab
 //! stop.  The variables are read once per scan into this value, which
 //! needs no VM, so a character costs a table lookup at most.
 use crate::char_table::CharTableView;
@@ -13,9 +13,9 @@ use crate::{Result, Value, Vm};
 
 #[derive(Clone)]
 pub(crate) struct WidthRule {
-    /// SANE_TAB_WIDTH.
+    /// `SANE_TAB_WIDTH`.
     pub(crate) tab: usize,
-    /// `char-width-table', then its parents: a table without a parent,
+    /// `char-width-table`, then its parents: a table without a parent,
     /// as the standard one, costs no allocation.
     table: Option<CharTableView>,
     parents: Vec<CharTableView>,
@@ -32,7 +32,7 @@ impl romacs_layout_input::Columns for WidthRule {
 }
 
 impl WidthRule {
-    /// C's columns, a tab `tab-width' of them (char_width's count).
+    /// C's columns, a tab `tab-width` of them (`char_width`'s count).
     pub(crate) fn width(&self, c: u32) -> usize {
         match c {
             0x20..=0x7e => 1,
@@ -46,11 +46,11 @@ impl WidthRule {
         }
     }
     /// C's columns when it starts at COLUMN: a tab reaches the next stop
-    /// (scan_for_column's count).
+    /// (`scan_for_column`'s count).
     pub(crate) fn columns(&self, c: u32, column: usize) -> usize {
         if c == 0x09 { self.tab - column % self.tab } else { self.width(c) }
     }
-    /// Tab stops every TAB columns, `ctl-arrow' on, and every other
+    /// Tab stops every TAB columns, `ctl-arrow` on, and every other
     /// non-ASCII character one column: character.c's defaults.
     #[cfg(test)]
     pub(crate) fn plain(tab: usize) -> WidthRule { WidthRule { tab, table: None, parents: vec![], ctl_arrow: true, key: 0 } }

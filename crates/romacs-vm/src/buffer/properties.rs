@@ -148,7 +148,7 @@ impl Vm {
         })).collect()
     }
 
-    /// modify_text_properties' tail for BUFFER, after its hooks: with HOOKS
+    /// `modify_text_properties`' tail for BUFFER, after its hooks: with HOOKS
     /// (modification hooks not inhibited) deactivate-mark is set; then the
     /// first-change entry and the modification count.
     pub(crate) fn property_modify_tail(&mut self, buffer: Value, hooks: bool) -> Result<(), Fault> {
@@ -339,7 +339,7 @@ impl Vm {
         Ok((run_end, self.list_value(&items)))
     }
 
-    /// add_properties' face combination: a list (other than an anonymous
+    /// `add_properties`' face combination: a list (other than an anonymous
     /// face, which starts with a keyword) gains FACE in front or, copied, at
     /// the end; a single face becomes a two-element list.
     fn combined_face(&mut self, old: Value, face: Value, append: bool) -> Value {
@@ -357,7 +357,7 @@ impl Vm {
         cons(self, if append { old } else { face }, tail)
     }
 
-    /// verify_interval_modification's hooks: the distinct `modification-hooks'
+    /// `verify_interval_modification`'s hooks: the distinct `modification-hooks`
     /// values of the characters in RANGE of BUFFER, in order.
     pub(crate) fn modification_hooks_in(&mut self, buffer: Value, range: Range<ByteOffset>) -> Result<Vec<Value>, Fault> {
         if self.textget_nowhere(buffer, &[Key::MODIFICATION_HOOKS]) { return Ok(Vec::new()); }
@@ -507,7 +507,7 @@ impl Vm {
         Ok(None)
     }
 
-    /// textget over one character's properties PLIST (`char_properties'):
+    /// textget over one character's properties PLIST (`char_properties`):
     /// the property itself, else its category's, an alias's, or the default.
     pub(crate) fn text_property_in(
         &mut self,
@@ -553,7 +553,7 @@ impl Vm {
         self.runs_properties_at(buffer, at)
     }
 
-    /// The property runs of BUFFER over RANGE as `text_property_in' sees
+    /// The property runs of BUFFER over RANGE as `text_property_in` sees
     /// PROPERTIES: each run's start and its characters' values of the keys
     /// that textget reads for them, so a run ends only where one could change.
     pub(crate) fn property_runs(
@@ -591,8 +591,8 @@ impl Vm {
         }
     }
 
-    /// The keys `text_property_in' reads for PROPERTIES: each, `category',
-    /// and their `char-property-alias-alist' aliases.  None, meaning every
+    /// The keys `text_property_in` reads for PROPERTIES: each, `category`,
+    /// and their `char-property-alias-alist` aliases.  None, meaning every
     /// key, when that list is malformed, so its error surfaces as before.
     fn textget_keys(&self, properties: &[Key]) -> Option<Vec<Key>> {
         let aliases = self.textget_variables().0;
@@ -639,7 +639,7 @@ impl Vm {
         })
     }
 
-    /// Whether BUFFER's text has an interval tree (verify_interval_modification
+    /// Whether BUFFER's text has an interval tree (`verify_interval_modification`
     /// checks nothing without one).
     pub(crate) fn buffer_has_intervals(&self, buffer: Value) -> bool {
         match self.object_if(buffer) {
@@ -654,8 +654,8 @@ impl Vm {
         Fault::Signal(symbol, self.list_value(data))
     }
 
-    /// prepare_to_modify_buffer's read-only checks over RANGE of buffer
-    /// OBJECT (verify_interval_modification's text-read-only, and
+    /// `prepare_to_modify_buffer`'s read-only checks over RANGE of buffer
+    /// OBJECT (`verify_interval_modification`'s text-read-only, and
     /// buffer-read-only).
     pub(crate) fn check_text_property_edit(
         &mut self,

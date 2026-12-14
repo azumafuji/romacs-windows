@@ -348,7 +348,7 @@ impl Datum {
     /// handles lists, dotted pairs, strings, symbols, integers, floats,
     /// `'x` and `;` comments, and rejects everything else. Nesting is bounded by
     /// [`MAX_DEPTH`], quotes included, with the same cons/payload limits as
-    /// graph conversion. The printed source itself must also fit MAX_BYTES.
+    /// graph conversion. The printed source itself must also fit `MAX_BYTES`.
     pub fn parse(text: &str) -> Result<Datum, DatumError> {
         if text.len() > MAX_BYTES {
             return Err(DatumError::TooManyBytes);

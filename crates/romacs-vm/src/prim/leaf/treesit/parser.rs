@@ -3,7 +3,7 @@ use super::{Fault, Kind, Leaf, Out, R, RefCell, Value, fixnum, native, ts};
 use std::rc::Rc;
 
 impl Leaf<'_> {
-    /// treesit_check_parser: a parser that is not deleted.
+    /// `treesit_check_parser`: a parser that is not deleted.
     pub(crate) fn ts_check_parser(&mut self, parser: Value) -> R<()> {
         if self.ts_parser(parser)?.deleted {
             return Err(self.ts_signal("treesit-parser-deleted", &[parser]));
@@ -119,7 +119,7 @@ impl Leaf<'_> {
         Ok(Value::from_bool(self.ts_parser(parser)?.core.borrow().linecols.is_some()))
     }
 
-    /// treesit-parse-string's `BVAR (buffer, ts_parser_list) = Qnil': the
+    /// treesit-parse-string's `BVAR (buffer, ts_parser_list) = Qnil`: the
     /// temporary buffer forgets PARSER, so its edits no longer reach it.
     pub(crate) fn ts_detach(&mut self, parser: Value) -> Out {
         let base = self.ts_base(self.ts_parser(parser)?.buffer);
@@ -129,7 +129,7 @@ impl Leaf<'_> {
         Ok(Value::NIL)
     }
 
-    /// treesit_sync_visible_region for PARSER, and its ranges' fix-up.
+    /// `treesit_sync_visible_region` for PARSER, and its ranges' fix-up.
     pub(super) fn ts_sync_visible(&mut self, parser: Value) -> R<()> {
         let p = self.ts_parser(parser)?;
         let (buffer, core) = (p.buffer, p.core.clone());
@@ -178,7 +178,7 @@ impl Leaf<'_> {
         self.ts_parser(parser)?.native.borrow_mut().set_included_ranges(&bytes);
         Ok(())
     }
-    /// treesit_make_ts_ranges: RANGES (characters) as offsets from the
+    /// `treesit_make_ts_ranges`: RANGES (characters) as offsets from the
     /// parser's visible beginning.
     fn ts_byte_ranges(&self, parser: Value, ranges: Value) -> R<Vec<(u32, u32)>> {
         let p = self.ts_parser(parser)?;
@@ -212,7 +212,7 @@ impl Leaf<'_> {
         core.ahead = None;
         Ok(Value::NIL)
     }
-    /// treesit_check_range_argument, in the current buffer.
+    /// `treesit_check_range_argument`, in the current buffer.
     fn ts_check_ranges(&mut self, ranges: Value) -> R<()> {
         let buffer = self.current_buffer()?;
         let region = self.ts_region(buffer)?;

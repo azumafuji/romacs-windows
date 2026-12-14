@@ -1,11 +1,11 @@
-//! GNU fileio.c `choose_write_coding_system' (fileio.c:5348) for
-//! `write-region', with the coding.c helpers it uses
-//! (`coding_inherit_eol_type', coding.c:5970; `raw_text_coding_system',
+//! GNU fileio.c `choose_write_coding_system` (fileio.c:5348) for
+//! `write-region`, with the coding.c helpers it uses
+//! (`coding_inherit_eol_type`, coding.c:5970; `raw_text_coding_system`,
 //! coding.c:5932). GNU calls Lisp in the middle of the choice: a function
-//! entry of `file-coding-system-alist' (through
-//! `Ffind_operation_coding_system'), `select-safe-coding-system-function', and
-//! the define form of a lazily defined coding system (CHECK_CODING_SYSTEM ->
-//! `Fcheck_coding_system'). Each is a `Step::Call'; the choice so far waits in
+//! entry of `file-coding-system-alist` (through
+//! `Ffind_operation_coding_system`), `select-safe-coding-system-function`, and
+//! the define form of a lazily defined coding system (`CHECK_CODING_SYSTEM` ->
+//! `Fcheck_coding_system`). Each is a `Step::Call`; the choice so far waits in
 //! the registers below and the walk resumes at its recorded stage.
 use super::*;
 use super::fileio::write_chosen;
@@ -34,17 +34,17 @@ const STAGE: i64 = 4;
 /// Where the walk resumes.
 #[derive(Clone, Copy)]
 enum Stage {
-    /// VAL holds `find-operation-coding-system''s answer.
+    /// VAL holds `find-operation-coding-system`'s answer.
     Alist = 1,
-    /// CHECK_CODING_SYSTEM (VAL) and the raw-text type test.
+    /// `CHECK_CODING_SYSTEM` (VAL) and the raw-text type test.
     Check,
-    /// `select-safe-coding-system-function'.
+    /// `select-safe-coding-system-function`.
     Select,
     /// VAL holds that function's answer.
     Selected,
-    /// EOL inheritance from the default `buffer-file-coding-system'.
+    /// EOL inheritance from the default `buffer-file-coding-system`.
     Inherit,
-    /// The final `coding_inherit_eol_type (val, Qnil)' and setup.
+    /// The final `coding_inherit_eol_type (val, Qnil)` and setup.
     Finish,
 }
 
@@ -188,7 +188,7 @@ fn inherit(cx: &mut Leaf<'_>, mut r: Vec<Value>, bits: i64) -> Next {
     finish(cx, r)
 }
 
-/// setup_coding_system: CHECK_CODING_SYSTEM_GET_ID on the final choice.
+/// `setup_coding_system`: `CHECK_CODING_SYSTEM_GET_ID` on the final choice.
 fn finish(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
     let val = match inherit_eol(cx, r[VAL], Value::NIL)? {
         Ok(val) => val,
@@ -199,7 +199,7 @@ fn finish(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
     write_chosen(cx, &r)
 }
 
-/// `Ffboundp (Vselect_safe_coding_system_function)': the function to call,
+/// `Ffboundp (Vselect_safe_coding_system_function)`: the function to call,
 /// if any. Ffboundp signals for a non-symbol value.
 fn select_function(cx: &mut Leaf<'_>) -> std::result::Result<Option<Value>, Fault> {
     let f = cx.variable_or_nil("select-safe-coding-system-function")?;
@@ -207,13 +207,13 @@ fn select_function(cx: &mut Leaf<'_>) -> std::result::Result<Option<Value>, Faul
     Ok((f != Value::NIL && cx.fboundp(f)).then_some(f))
 }
 
-/// Realize NAME's define form (Fcheck_coding_system), then rerun the stage.
+/// Realize NAME's define form (`Fcheck_coding_system`), then rerun the stage.
 fn realize(cx: &mut Leaf<'_>, name: Value, r: Vec<Value>) -> Next {
     super::coding::realize(cx, name, r, realized)
 }
 
-/// CHECK_CODING_SYSTEM (NAME): Ok(spec), or Err(NAME) when its define form
-/// must be evaluated first. Otherwise Fcheck_coding_system's signals.
+/// `CHECK_CODING_SYSTEM` (NAME): Ok(spec), or Err(NAME) when its define form
+/// must be evaluated first. Otherwise `Fcheck_coding_system`'s signals.
 pub(super) fn need(cx: &mut Leaf<'_>, name: Value) -> std::result::Result<std::result::Result<Value, Value>, Fault> {
     if cx.kind(name) != Kind::Symbol { return Err(Fault::Wrong("symbolp", name)); }
     let spec = cx.coding_spec(name)?;
@@ -233,14 +233,14 @@ fn eol_of(cx: &mut Leaf<'_>, spec: Value) -> std::result::Result<Value, Fault> {
     cx.vector_get(spec, Value::integer(2).unwrap())
 }
 
-/// The subsidiary of SPEC's EOL vector for EOL `unix', `dos' or `mac'.
+/// The subsidiary of SPEC's EOL vector for EOL `unix`, `dos` or `mac`.
 fn subsidiary(cx: &mut Leaf<'_>, eols: Value, eol: Value) -> std::result::Result<Option<Value>, Fault> {
     let index = ["unix", "dos", "mac"].iter().position(|name| eol == cx.intern(name));
     index.map(|i| cx.vector_get(eols, Value::integer(i as i64).unwrap())).transpose()
 }
 
-/// `Qraw_text'. Bootstrap regime: before mule-conf.el defines `raw-text', the
-/// registry holds only syms_of_coding's systems, and `no-conversion' (type
+/// `Qraw_text`. Bootstrap regime: before mule-conf.el defines `raw-text`, the
+/// registry holds only `syms_of_coding`'s systems, and `no-conversion` (type
 /// raw-text, EOL unix) stands in for it: it encodes exactly as raw-text-unix.
 fn raw_text(cx: &mut Leaf<'_>) -> std::result::Result<Value, Fault> {
     let raw = cx.intern("raw-text");
@@ -248,7 +248,7 @@ fn raw_text(cx: &mut Leaf<'_>) -> std::result::Result<Value, Fault> {
     Ok(cx.intern("no-conversion"))
 }
 
-/// coding.c coding_inherit_eol_type: VAL (nil meaning raw-text) when it
+/// coding.c `coding_inherit_eol_type`: VAL (nil meaning raw-text) when it
 /// specifies its EOL, else its subsidiary for PARENT's EOL (unix when
 /// PARENT is nil or undecided).
 fn inherit_eol(cx: &mut Leaf<'_>, val: Value, parent: Value) -> std::result::Result<std::result::Result<Value, Value>, Fault> {
@@ -265,9 +265,9 @@ fn inherit_eol(cx: &mut Leaf<'_>, val: Value, parent: Value) -> std::result::Res
     Ok(Ok(subsidiary(cx, eols, eol)?.unwrap_or(val)))
 }
 
-/// coding.c raw_text_coding_system: VAL when it is of type raw-text, else
+/// coding.c `raw_text_coding_system`: VAL when it is of type raw-text, else
 /// the raw-text subsidiary with VAL's EOL (raw-text itself when VAL's is
-/// undecided). GNU reads VAL's spec without CHECK_CODING_SYSTEM; a lazy one
+/// undecided). GNU reads VAL's spec without `CHECK_CODING_SYSTEM`; a lazy one
 /// is realized rather than read as missing.
 pub(crate) fn raw_text_coding_system(cx: &mut Leaf<'_>, val: Value) -> std::result::Result<std::result::Result<Value, Value>, Fault> {
     let raw = raw_text(cx)?;

@@ -1,39 +1,39 @@
 //! The display elements of a window a host lays out (VM2-WTPS1). A
 //! window's snapshot publishes the elements GNU's iterator delivers
-//! (`Leaf::shown_elements`): its buffer characters, `display' strings and
+//! (`Leaf::shown_elements`): its buffer characters, `display` strings and
 //! spaces, overlay strings and ellipses, with invisible text left out, each
 //! in the face GNU shows it in. The host paints them one glyph each, a TAB
 //! and a space as stretches, and its layout answers every motion and
 //! measurement question over them. An escape or control sequence and a
 //! display table's glyphs publish each glyph, in its own face; a glyphless
 //! character publishes a stretch of the pixels GNU gives it
-//! (produce_glyphless_glyph), painted blank where GNU draws its box.
+//! (`produce_glyphless_glyph`), painted blank where GNU draws its box.
 use super::*;
 use super::display_elements::{Elem, Glyphless, Method, Shape, Source, View, R};
 use romacs_layout_input::{InlineImage, Stretch, StretchWidth};
 
-/// What a window shows, as `Leaf::shown_elements' delivers it: the
-/// elements, and beside them the images (`ShownKind::Image') and the
-/// decorated stretches, trees' and ruled spaces' (`ShownKind::Tree'), each at byte 0.
+/// What a window shows, as `Leaf::shown_elements` delivers it: the
+/// elements, and beside them the images (`ShownKind::Image`) and the
+/// decorated stretches, trees' and ruled spaces' (`ShownKind::Tree`), each at byte 0.
 pub(crate) type Elements = (Vec<Shown>, Vec<InlineImage>, Vec<Stretch>);
 
 /// The face a display element shows in: the buffer's at a position (GNU
-/// face_at_buffer_position), or a string's own at STRPOS over that
-/// (face_at_string_position, the buffer text's face as its base), over the
-/// text's alone for an OVERLAY's string (face_for_overlay_string).
+/// `face_at_buffer_position`), or a string's own at STRPOS over that
+/// (`face_at_string_position`, the buffer text's face as its base), over the
+/// text's alone for an OVERLAY's string (`face_for_overlay_string`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FaceKey { Buffer(i64),
     /// A string's character, or with GLYPH (else nil) a display vector
-    /// glyph of it, in that glyph's face over the string's (merge_faces).
+    /// glyph of it, in that glyph's face over the string's (`merge_faces`).
     String { string: Value, strpos: usize, charpos: i64, overlay: bool, glyph: Value },
-    /// A display-table glyph's face over the buffer's (merge_faces).
+    /// A display-table glyph's face over the buffer's (`merge_faces`).
     Glyph { face: Value, charpos: i64 } }
 
 /// One element as a host shows it: its character, the face it shows in,
 /// the buffer position it is at, what it is there and whether it REPLACES
-/// the buffer's text there (the text itself, or what its `display' shows;
+/// the buffer's text there (the text itself, or what its `display` shows;
 /// not an overlay string's), so point can show on it, and whether it is
-/// word-wrap WHITESPACE (IT_DISPLAYING_WHITESPACE).
+/// word-wrap WHITESPACE (`IT_DISPLAYING_WHITESPACE`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Shown { pub c: char, pub face: FaceKey, pub charpos: i64, pub kind: ShownKind, pub replaces: bool, pub whitespace: bool }
 
@@ -42,11 +42,11 @@ pub(crate) enum ShownKind {
     /// The buffer's own character at CHARPOS.
     Buffer,
     /// A string's character or an ellipsis glyph at CHARPOS; CURSOR when
-    /// its `cursor' property asks for point there.
+    /// its `cursor` property asks for point there.
     Other { cursor: bool },
-    /// A `(space ...)' a placeholder space stands for.
+    /// A `(space ...)` a placeholder space stands for.
     Stretch(StretchWidth),
-    /// A `:relative-width' FACTOR space, as wide as the host draws C.
+    /// A `:relative-width` FACTOR space, as wide as the host draws C.
     Relative { factor: f64, c: char },
     /// An image a placeholder space stands for: the elements' image AT.
     Image(u32),
@@ -54,13 +54,13 @@ pub(crate) enum ShownKind {
     /// for: the elements' decorated stretch AT.
     Tree(u32),
     /// LEN of the buffer's characters from CHARPOS, at BYTE, each shown as
-    /// itself in the buffer's face (`Source::plain_run'): printable ASCII,
+    /// itself in the buffer's face (`Source::plain_run`): printable ASCII,
     /// TABs and newlines.
     Run { byte: usize, len: usize },
 }
 
 /// How the host shows ELEM: None where it shows nothing of it (outside
-/// the text area), else the character it paints, or `Err' where it does
+/// the text area), else the character it paints, or `Err` where it does
 /// not show what GNU does.
 fn host_char(source: &mut Source<'_, '_>, e: &Elem) -> R<Option<Option<char>>> {
     if !e.text_area { return Ok(None); }
@@ -104,10 +104,10 @@ fn side(trees: &mut Vec<Stretch>, stretch: Stretch) -> ShownKind {
     ShownKind::Tree(trees.len() as u32 - 1)
 }
 
-/// produce_glyphless_glyph: the pixels E, a glyphless character, takes
-/// on a window-system frame: THIN_SPACE_WIDTH, its columns of the face's
+/// `produce_glyphless_glyph`: the pixels E, a glyphless character, takes
+/// on a window-system frame: `THIN_SPACE_WIDTH`, its columns of the face's
 /// base width for an empty box, or the wider of its code's (or acronym's)
-/// two halves in `glyphless-char', with the box's bars and spaces, and no
+/// two halves in `glyphless-char`, with the box's bars and spaces, and no
 /// less than the base width. Without a host, its columns.
 fn glyphless_pixels(source: &mut Source<'_, '_>, e: &Elem) -> R<i64> {
     let Shape::Glyphless { width, c, how } = e.shape else { return Ok(0) };

@@ -1,4 +1,4 @@
-//! buffer.c Fbuffer_swap_text: two buffers exchange their text.
+//! buffer.c `Fbuffer_swap_text`: two buffers exchange their text.
 //!
 //! A buffer object is its text (with point, narrowing, markers, overlays,
 //! properties and modification counts) and its identity (name, liveness,
@@ -104,7 +104,7 @@ const TEXT_VARIABLES: &[&str] = &[
 ];
 
 impl Vm {
-    /// Swap the current buffer's text with OTHER's (Fbuffer_swap_text).
+    /// Swap the current buffer's text with OTHER's (`Fbuffer_swap_text`).
     pub(crate) fn buffer_swap_text(&mut self, other: Value) -> std::result::Result<(), prim::Fault> {
         use prim::Fault;
         // The current buffer resolved as everywhere else: nil makes
@@ -526,8 +526,8 @@ fn clamp_char_boundary(text: &crate::text::Text, mut byte: usize) -> usize {
 mod tests {
     use crate::Vm;
 
-    /// The first form of a fresh VM finds its `*scratch*' not yet made, the
-    /// current buffer nil: `buffer-swap-text' swaps with the `*scratch*' nil
+    /// The first form of a fresh VM finds its `*scratch*` not yet made, the
+    /// current buffer nil: `buffer-swap-text` swaps with the `*scratch*` nil
     /// resolves to, and takes no index from nil.
     #[test]
     fn swapping_text_as_the_first_form_swaps_with_scratch() {

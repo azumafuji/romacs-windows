@@ -5,7 +5,7 @@
 //! cost (every symbol slot is a root). Output is one JSON line per size so
 //! the numbers can be quoted beside load.
 //!
-//! Example: collect_pause_probe 0 250000 1000000 4000000
+//! Example: `collect_pause_probe` 0 250000 1000000 4000000
 use romacs_vm::Vm;
 use std::time::Instant;
 

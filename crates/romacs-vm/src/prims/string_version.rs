@@ -8,7 +8,7 @@ fn string_version_lessp(cx, first: Value, second: Value) {
     Ok(if file_version_order(&bytes(first)?, &bytes(second)?).is_lt() { Value::TRUE } else { Value::NIL })
 }}
 
-/// gnulib filevercmp.c file_prefixlen: S without its longest suffix of
+/// gnulib filevercmp.c `file_prefixlen`: S without its longest suffix of
 /// `.ALPHA[ALNUM~]*` parts, never all of a nonempty S.
 fn file_prefix_len(s: &[u8]) -> usize {
     let (mut i, mut prefix) = (0, 0);
@@ -23,7 +23,7 @@ fn file_prefix_len(s: &[u8]) -> usize {
     prefix
 }
 
-/// filevercmp.c order: digits 0, letters themselves, `~' before the end of
+/// filevercmp.c order: digits 0, letters themselves, `~` before the end of
 /// the string, other bytes after every letter.
 fn version_byte_order(s: &[u8], at: usize) -> i32 {
     match s.get(at) {

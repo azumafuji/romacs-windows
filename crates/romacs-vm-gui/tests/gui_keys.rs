@@ -1,7 +1,7 @@
-//! The GUI's own keys over GNU's Lisp (`--loadup'): Ctrl+m, Ctrl+i and
+//! The GUI's own keys over GNU's Lisp (`--loadup`): Ctrl+m, Ctrl+i and
 //! Ctrl+[ are keys of their own, RET, TAB and ESC where nothing binds them,
-//! and the Tab key is the function key `tab' (ledger/divergences/VM2-GUI-KEYS).
-//! Every key here is made by the host's own translation (`native.rs').
+//! and the Tab key is the function key `tab` (ledger/divergences/VM2-GUI-KEYS).
+//! Every key here is made by the host's own translation (`native.rs`).
 use romacs_display_runtime::{backend::wgpu::*, host_types::FrontendKey, thread_comm::InputEvent};
 use romacs_vm::{CommandEvent, Vm};
 use romacs_vm_gui::{native, startup};

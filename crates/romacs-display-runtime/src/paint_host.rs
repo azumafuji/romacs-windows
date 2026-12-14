@@ -472,7 +472,7 @@ impl PaintSender {
         result
     }
 
-    /// Apply FRAME's `alpha' setter, a top-level frame's or a child's: ALPHA
+    /// Apply FRAME's `alpha` setter, a top-level frame's or a child's: ALPHA
     /// while active and inactive (negative leaves its opacity alone),
     /// raised to LIMIT.
     pub fn set_frame_alpha(&self, frame: u64, alpha: [f32; 2], limit: f32) -> Result<(), String> {
@@ -558,7 +558,7 @@ impl PaintSender {
         self.facts.take_key_repeats()
     }
 
-    /// Title FRAME's window (xdisp.c gui_consider_frame_title).
+    /// Title FRAME's window (xdisp.c `gui_consider_frame_title`).
     pub fn set_title(&self, frame: u64, title: String) -> Result<(), String> {
         romacs_display_protocol::call_count::count("sender.set_title");
         let result = self.commands

@@ -82,7 +82,7 @@ static UNANSWERED: BTreeMap<i64, i64> = BTreeMap::new();
 /// which is a class and flags in the low 24 bits.
 const UNREAD: i32 = i32::MIN;
 
-/// SYNTAX_WITH_FLAGS of C in TABLE: the car of its (CODE . MATCH) entry.
+/// `SYNTAX_WITH_FLAGS` of C in TABLE: the car of its (CODE . MATCH) entry.
 fn entry_code(vm: &Vm, table: &crate::char_table::TableReader<'_>, c: u32) -> i32 {
     cons_code(vm, table.get(c).unwrap_or(Value::NIL))
 }
@@ -173,7 +173,7 @@ impl<'a> View<'a> {
             Body::Unibyte(b, _) => b.len_bytes(),
         }
     }
-    /// SYNTAX_WITH_FLAGS of C, the character at AT: its `syntax-table'
+    /// `SYNTAX_WITH_FLAGS` of C, the character at AT: its `syntax-table`
     /// property's when the scan honours them, else the table's.
     #[inline]
     fn syntax_of(&self, c: u32, at: Pos) -> i32 {
@@ -359,11 +359,11 @@ pub(crate) enum NearParen { Unescaped(Value), Categorize(Value), Locate { inside
 /// What a scan asks for next.
 pub(crate) enum Outcome {
     Done(Value),
-    /// Call `internal--syntax-propertize' with the first position, then
-    /// require `syntax-propertize--done' past the second.
+    /// Call `internal--syntax-propertize` with the first position, then
+    /// require `syntax-propertize--done` past the second.
     /// Both stops carry the scan's memory for its rerun: a vector of the
     /// start's BEGV, ZV and point, then where the scan stopped
-    /// (`MEMORY_STATE').
+    /// (`MEMORY_STATE`).
     Propertize(i64, i64, Value),
     Ppss(i64, Value),
 }
@@ -427,7 +427,7 @@ struct Served {
 /// LEFT steps on, which FIRED records: a scan that ends sooner never
 /// consults them. A stop for Lisp before then keeps the steps left, so the
 /// rerun goes on counting them (`MEMORY_HANDOVER`). Under
-/// `romacs-syntax-summaries-check', MISMATCH says how a run's two scans
+/// `romacs-syntax-summaries-check`, MISMATCH says how a run's two scans
 /// ended apart.
 /// SUSPENSION carries a leaf read across a stop for Lisp: the id of the
 /// stop the run resumes from, and the id a new one may take
@@ -473,10 +473,10 @@ impl ListCall {
         Self { resume, args: (int(args[0]), int(args[1]), depth), sexpflag: matches!(op, Op::ScanSexps) }
     }
     /// The run over VIEW: folded over its summaries where LISTING serves
-    /// it (`indexed_lists'), else the scanner's alone, which a first run
+    /// it (`indexed_lists`), else the scanner's alone, which a first run
     /// LISTING arms stops at the quit probe's first countdown to hand over.
-    /// A plain scan's start first asks for a pending stop, GNU's maybe_quit
-    /// before scan_lists' setup (an indexed one asks on its own entry, and
+    /// A plain scan's start first asks for a pending stop, GNU's `maybe_quit`
+    /// before `scan_lists`' setup (an indexed one asks on its own entry, and
     /// counts it): every list scan asks, short ones too, so the probe is
     /// `Vm::entry_stop_due`'s few loads before the full one.
     fn run(&self, view: &View<'_>, scanner: &mut Scanner<'_, View<'_>>, listing: &mut Listing) -> ListRun {
@@ -506,7 +506,7 @@ impl ListCall {
 }
 
 /// CALL folded over the summaries of VIEW's text in SERVED's context.
-/// Under `romacs-syntax-summaries-check' the scanner runs it too, and
+/// Under `romacs-syntax-summaries-check` the scanner runs it too, and
 /// where the two end apart MISMATCH says how.
 fn indexed_lists(view: &View<'_>, scanner: &mut Scanner<'_, View<'_>>, served: &Served, call: &ListCall,
                  (mismatch, suspension): (&mut Option<String>, &mut Suspension)) -> ListRun {
@@ -536,7 +536,7 @@ impl Leaf<'_> {
     fn fixnum(&self, v: Value) -> std::result::Result<i64, Fault> {
         v.integer_value().ok_or_else(|| Fault::Wrong("fixnump", v))
     }
-    /// buffer.c fix_position.
+    /// buffer.c `fix_position`.
     pub(super) fn fix_position(&self, v: Value) -> std::result::Result<i64, Fault> {
         if let Some(n) = v.integer_value() { return Ok(n); }
         match self.marker_position(v) {
@@ -555,7 +555,7 @@ impl Leaf<'_> {
         if v == Value::NIL { return Ok((Value::NIL, Value::NIL)); }
         self.pair(v).ok_or_else(|| Fault::Wrong("listp", v))
     }
-    /// internalize_parse_state.
+    /// `internalize_parse_state`.
     fn internalize_parse_state(&self, external: Value) -> std::result::Result<ParseState, Fault> {
         let mut state = ParseState::default();
         if external == Value::NIL { return Ok(state); }
@@ -590,7 +590,7 @@ impl Leaf<'_> {
         state.prev_syntax = if prev == Value::NIL { scan::SMAX } else { fixnum(prev).map_or(scan::SMAX, |s| s as i32) };
         Ok(state)
     }
-    /// Fparse_partial_sexp's value.
+    /// `Fparse_partial_sexp`'s value.
     fn externalize_parse_state(&mut self, state: &ParseState) -> Value {
         let int = |n: i64| Value::integer(n).expect("buffer position");
         let opt = |n: i64| if n < 0 { Value::NIL } else { int(n) };
@@ -651,7 +651,7 @@ impl Leaf<'_> {
             _ => unreachable!("buffer_index validates"),
         }
     }
-    /// The current buffer's CHARS_MODIFF.
+    /// The current buffer's `CHARS_MODIFF`.
     pub(crate) fn syntax_chars_modiff(&mut self) -> std::result::Result<i64, Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         Ok(self.state_at(index).modification.chars_modiff as i64)
@@ -667,7 +667,7 @@ impl Leaf<'_> {
     }
     /// paren.el's paren near point (`crate::syntax_scan::near_paren`) in the
     /// current buffer, read through the scan's view: t or nil for
-    /// `Unescaped', else (DIR . OUTSIDE) or nil.
+    /// `Unescaped`, else (DIR . OUTSIDE) or nil.
     pub(crate) fn near_paren(&mut self, query: NearParen) -> super::super::Out {
         use crate::syntax_scan::near_paren::{self as near, Bounds, Line};
         let line = match query {
@@ -873,7 +873,7 @@ impl Leaf<'_> {
 
     /// Whether the summaries of the current buffer's text serve a scan
     /// from FROM to TO, PLAIN when its arguments ask for a stop: a long
-    /// enough span of a multibyte text whose `syntax-table' properties, if
+    /// enough span of a multibyte text whose `syntax-table` properties, if
     /// honoured, are propertized past TO, so that no scan of it would stop
     /// for Lisp. Counts the reason when they do not; when they do, gives
     /// the summaries the property changes since they last served.
@@ -926,7 +926,7 @@ impl Leaf<'_> {
 
     /// How a scan, OP's with ARGS, uses the summaries of the buffer at
     /// INDEX: a forward list scan once it hands over, its first run
-    /// POLL_STEPS steps on, a rerun after a stop for Lisp the steps its
+    /// `POLL_STEPS` steps on, a rerun after a stop for Lisp the steps its
     /// memory kept, SAVED, on (-1: at once, `lists_served`). A first run
     /// whose count no text before ZV can use up, over a span that pays,
     /// reads to ZV or to an error: it is served at once.
@@ -1069,7 +1069,7 @@ impl Leaf<'_> {
         alist
     }
 
-    /// `romacs-syntax-summaries-stats' of the current buffer.
+    /// `romacs-syntax-summaries-stats` of the current buffer.
     pub(crate) fn syntax_summaries_stats(&mut self) -> super::super::Out {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let data::Object::Buffer(_) = &self.vm.objects[index] else { return Ok(Value::NIL) };
@@ -1115,12 +1115,12 @@ impl Leaf<'_> {
         self.vm.flatten_table(table);
         Ok(table)
     }
-    /// Fchar_syntax.
+    /// `Fchar_syntax`.
     pub fn char_syntax(&mut self, character: Value) -> super::super::Out {
         let table = self.syntax_table_to_read()?;
         self.char_syntax_with(table, character)
     }
-    /// Fchar_syntax under `with-syntax-table' TABLE.
+    /// `Fchar_syntax` under `with-syntax-table` TABLE.
     pub fn char_syntax_with(&mut self, table: Value, character: Value) -> super::super::Out {
         let mut c = self.syntax_character(character)?;
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
@@ -1131,7 +1131,7 @@ impl Leaf<'_> {
         let spec = scan::SYNTAX_CODE_SPEC.get(code as usize).copied().unwrap_or(b' ');
         Ok(Value::integer(i64::from(spec)).expect("character"))
     }
-    /// Fmatching_paren.
+    /// `Fmatching_paren`.
     pub fn matching_paren(&mut self, character: Value) -> super::super::Out {
         let c = self.syntax_character(character)?;
         let table = self.syntax_table_to_read()?;
@@ -1221,7 +1221,7 @@ mod tests {
                    "((nil 7) (nil 7) (scan-error \"Containing expression ends prematurely\" 1 2) 7 (0 1 4 1 0 0 t 3))");
     }
 
-    /// A short scan whose first run stops for `internal--syntax-propertize'
+    /// A short scan whose first run stops for `internal--syntax-propertize`
     /// before it reads a character stays short: its rerun goes on with the
     /// steps the first run had left before it would consult the summaries,
     /// so it ends having made no leaf and read none for a summary, as the
@@ -1295,8 +1295,8 @@ mod tests {
     }
 
     /// A quit pending when the list scan primitive starts stops it before
-    /// its setup, as GNU's maybe_quit does: a cold scan whose setup would
-    /// stop for `internal--syntax-propertize' quits instead, calls no Lisp
+    /// its setup, as GNU's `maybe_quit` does: a cold scan whose setup would
+    /// stop for `internal--syntax-propertize` quits instead, calls no Lisp
     /// and cuts no leaf.
     #[test]
     fn a_pending_quit_stops_a_list_scan_before_its_setup() {
@@ -1321,7 +1321,7 @@ mod tests {
         assert_eq!(leaves, 0, "no leaf is cut");
     }
 
-    /// A `debug-on-event' signal pending when a short list scan starts
+    /// A `debug-on-event` signal pending when a short list scan starts
     /// stops it before its setup, as a pending C-g does: the entry's cheap
     /// guard sees the signal mailbox too. It raises a real signal, so it
     /// runs again in a child of its own.
@@ -1429,7 +1429,7 @@ mod tests {
     /// A quit pending when an indexed list scan starts stops it there,
     /// through the buffer's own view: the probe is asked at once, not at
     /// the end of a countdown, so a warm scan that would fold its whole
-    /// text folds and reads nothing (GNU's maybe_quit before scan_lists'
+    /// text folds and reads nothing (GNU's `maybe_quit` before `scan_lists`'
     /// setup).
     #[test]
     fn a_pending_quit_stops_an_indexed_scan_on_entry() {

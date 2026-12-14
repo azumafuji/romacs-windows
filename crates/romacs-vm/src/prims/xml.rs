@@ -1,5 +1,5 @@
 //! Region bounds and Lisp trees for GNU xml.c and xml.el (VM2-LIBXML1).
-//! The readers in romacs_core::markup take plain text.
+//! The readers in `romacs_core::markup` take plain text.
 use super::*;
 use romacs_core::markup::{self, Node, Read};
 
@@ -9,7 +9,7 @@ fn libxml_available_p(cx) {
     Ok(Value::TRUE)
 }}
 
-/// parse_region's text: START..END (default the accessible buffer, in
+/// `parse_region`'s text: START..END (default the accessible buffer, in
 /// either order).
 fn region_text(cx: &mut Leaf<'_>, start: Value, end: Value, base_url: Value) -> std::result::Result<Vec<u8>, Fault> {
     if base_url != Value::NIL && !matches!(cx.kind(base_url), Kind::String | Kind::Bytes) {
@@ -58,9 +58,9 @@ fn document(cx: &mut Leaf<'_>, nodes: &[Node], discard_comments: Value) -> Value
     cx.list(&items)
 }
 
-/// An element as xml.el and make_dom build it,
+/// An element as xml.el and `make_dom` build it,
 /// (NAME ATTRS . CHILDREN), names interned, text a string; a comment and
-/// what else make_dom knows.
+/// what else `make_dom` knows.
 fn dom(cx: &mut Leaf<'_>, node: &Node) -> Value {
     let string = |cx: &mut Leaf<'_>, s: &str| cx.make_string(s.as_bytes().to_vec(), !s.is_ascii());
     match node {

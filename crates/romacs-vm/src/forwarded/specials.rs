@@ -3,7 +3,7 @@
 use super::builtins::{CVariable, CharTableInit, Init, Kind};
 use crate::HashMap;
 
-/// EMACS_CONFIGURATION: this host's triple in config.guess's spelling.
+/// `EMACS_CONFIGURATION`: this host's triple in config.guess's spelling.
 const HOST_CONFIGURATION: &str = if cfg!(target_arch = "x86_64") {
     "x86_64-pc-linux-gnu"
 } else if cfg!(target_arch = "aarch64") {
@@ -391,9 +391,9 @@ pub(super) const AUTOMATICALLY_LOCAL: &[&str] = &["syntax-propertize--done", "ca
     "display-line-numbers-widen", "display-line-numbers-width", "expose-hidden-buffer", "fontification-functions",
     "line-prefix", "make-window-start-visible", "treesit-language-remap-alist", "wrap-prefix"];
 
-/// C_SPECIALS that GNU leaves bound but not special: lread.c:5559 clears
-/// `declared_special' on `values', so a `let' of it is lexical, and
-/// keyboard.c:14099 only sets `echo-area-clear-hook'.
+/// `C_SPECIALS` that GNU leaves bound but not special: lread.c:5559 clears
+/// `declared_special` on `values`, so a `let` of it is lexical, and
+/// keyboard.c:14099 only sets `echo-area-clear-hook`.
 pub(crate) const NOT_SPECIAL: &[&str] = &["values", "echo-area-clear-hook"];
 
 /// Look up the initial value to install when interning NAME.

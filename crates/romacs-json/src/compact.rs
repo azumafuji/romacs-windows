@@ -5,7 +5,7 @@ use std::ops::Range;
 use crate::scanner::{Error, ErrorKind, Event, EventKind, NumberKind, Scanner, Surrogates};
 use crate::strings::{Rewrite, rewrite};
 
-/// serde_json reads 127 nested containers, and a host's record is one more
+/// `serde_json` reads 127 nested containers, and a host's record is one more
 /// around the payload: what is copied can be read back.
 const MAX_CONTAINERS: usize = 126;
 

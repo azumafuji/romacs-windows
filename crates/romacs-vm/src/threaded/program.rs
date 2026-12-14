@@ -224,7 +224,7 @@ impl Program {
         self.dirty = 0;
     }
     /// Drop the lowered code an idle program caches; it is lowered again on
-    /// first use. The per-site tables keep room for SPARE_SITES at most, so a
+    /// first use. The per-site tables keep room for `SPARE_SITES` at most, so a
     /// peak (a nested load's millions of call sites) leaves no capacity
     /// behind, while an ordinary nested run reuses its room; `code` is
     /// bounded by the function count and keeps its own. Nothing points into
@@ -256,7 +256,7 @@ impl Program {
     }
     /// What function ID's lowered code holds, each instruction read on a copy,
     /// and the functions its entry caches enter: for verify's reference
-    /// marker (gc_check.rs), apart from `trace_function'.
+    /// marker (`gc_check.rs`), apart from `trace_function`.
     pub(crate) fn lowered_values(&self, id: usize, value: &mut impl FnMut(Value), function: &mut impl FnMut(usize)) {
         for (inst, cold) in self.code.get(id).into_iter().flat_map(Code::each) {
             let mut copy = *cold;

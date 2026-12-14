@@ -1,5 +1,5 @@
 //! Live images in the GUI's command loop (`romacs_vm::world::save`): once
-//! one is due (`Vm::live_image_due`, native), read_char's wait waits for a
+//! one is due (`Vm::live_image_due`, native), `read_char`'s wait waits for a
 //! quiet moment, `QUIET` with nothing to read; then Lisp says where the
 //! image goes (lisp/vm/live-image.el `romacs--live-image-ask`) and its pass
 //! begins at once, and the wait steps it, each step at most `STEP` long.
@@ -22,7 +22,7 @@ const STEP: Duration = Duration::from_micros(600);
 /// How long nothing must wake the loop before a pass begins.
 const QUIET: Duration = Duration::from_millis(500);
 
-/// read_char's wait for at most TIMEOUT, as `host_wait::wait`, with the
+/// `read_char`'s wait for at most TIMEOUT, as `host_wait::wait`, with the
 /// live image's pass begun at a quiet moment and stepped until it is
 /// copied or something wakes the loop.
 pub fn wait(vm: &mut Vm, input: &Receiver<InputEvent>, native: &Receiver<()>,

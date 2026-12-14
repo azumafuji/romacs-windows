@@ -3,7 +3,7 @@ use romacs_display_runtime::thread_comm::InputEvent;
 
 /// Whether SENDER's window shows animation drawn frame by frame: on a GPU,
 /// and on a software rasterizer, every headless harness's, only when
-/// ROMACS_LAYER_ANIMATION is 1 or more, as for layers.  None until the
+/// `ROMACS_LAYER_ANIMATION` is 1 or more, as for layers.  None until the
 /// window has chosen its adapter.
 pub fn display_animates(sender: &romacs_display_runtime::paint_host::PaintSender) -> Option<bool> {
     let forced = || std::env::var("ROMACS_LAYER_ANIMATION").ok().and_then(|v| v.parse::<f32>().ok()).is_some_and(|n| n >= 1.0);
@@ -159,7 +159,7 @@ impl Presentation {
         self.pending() && (self.in_flight.is_none() || peers)
     }
 
-    /// Keys one at a time (`Commands::dispatch'), for tests.
+    /// Keys one at a time (`Commands::dispatch`), for tests.
     pub fn command(
         &mut self,
         vm: &mut romacs_vm::Vm,
@@ -272,7 +272,7 @@ impl Presentation {
 
     pub fn in_flight(&self) -> Option<(u64, Instant)> { self.in_flight }
 
-    /// A prompt's paint left in flight (main.rs `Lent'): it becomes this
+    /// A prompt's paint left in flight (main.rs `Lent`): it becomes this
     /// loop's when none of its own is; an undrawn one of its own stays, since
     /// the prompt's later presentation drawn settles it (and the latency
     /// trace retires it by its own id).
@@ -293,7 +293,7 @@ impl Presentation {
     }
 
     /// PRESENTATION rendered, whether the loop saw it or a prompt settled
-    /// it first (main.rs `Lent'): it settles the paint in flight, or an
+    /// it first (main.rs `Lent`): it settles the paint in flight, or an
     /// earlier one it superseded.
     pub fn completed(&mut self, presentation: u64) {
         if self.in_flight.is_some_and(|(actual, _)| actual <= presentation) {
@@ -394,7 +394,7 @@ mod tests {
     }
 
     /// The close question and its answer are the echo area's message, which
-    /// the idle pass's sync (`romacs--echo-sync', timers.rs) keeps: the
+    /// the idle pass's sync (`romacs--echo-sync`, timers.rs) keeps: the
     /// message current before the question (C-g's "Quit") must not have
     /// the answer erased once the next key's read cleared it.
     #[test]

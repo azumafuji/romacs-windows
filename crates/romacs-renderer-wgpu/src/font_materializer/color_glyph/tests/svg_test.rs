@@ -1,5 +1,5 @@
 //! `SVG ` table behavior on synthetic documents, plus one real document from
-//! the pinned COLRv1 emoji fixture.
+//! the pinned `COLRv1` emoji fixture.
 
 use super::test_support::{fixture_with_tables, glyph, rasterize_at};
 use super::*;
@@ -291,7 +291,7 @@ fn a_document_without_the_glyph_element_paints_nothing() {
     );
 }
 
-/// The pinned COLRv1 emoji fixture carries real SVG documents (723 of them,
+/// The pinned `COLRv1` emoji fixture carries real SVG documents (723 of them,
 /// separate from its COLR graph); render one directly.
 #[test]
 fn real_svg_documents_render_from_the_pinned_fixture() {

@@ -63,7 +63,7 @@ type CellBits = (u64, u64, u64);
 pub(super) struct DisplayState {
     /// What lies beneath the default face: its attributes are all absolute.
     base: Base,
-    /// A face's function `:height' as its value over the default height when
+    /// A face's function `:height` as its value over the default height when
     /// it was set (VM2-FACEFN1): realising a face runs no Lisp.
     pub(super) face_heights: std::collections::BTreeMap<String, i64>,
     /// Every face table, by id, with the ref that counts its holders: the
@@ -100,7 +100,7 @@ pub(super) struct DisplayState {
     pub(super) font_selection_order: romacs_layout_input::FontSelectionState,
     pub(crate) font_alternatives: romacs_layout_input::FontAlternativeState,
     /// The alternative families' alist as last found naming
-    /// FONT_ALTERNATIVES' families (`Vm::font_alternatives_moved'): its
+    /// `FONT_ALTERNATIVES`' families (`Vm::font_alternatives_moved`): its
     /// value, and each cons of its spines with the car and cdr it then
     /// held, as bits.
     alternative_cells: Option<(u64, Vec<CellBits>)>,
@@ -132,7 +132,7 @@ pub(super) struct DisplayState {
     converting: Option<u64>,
     #[snapshot(fresh)]
     walks: std::collections::BTreeMap<u64, shown_rows::Walk>,
-    /// `shown' when a frame last skipped the hooks (`Vm::defer_parse'), until
+    /// `shown` when a frame last skipped the hooks (`Vm::defer_parse`), until
     /// the hooks run: they are told what changed since they last ran.
     #[snapshot(fresh)]
     hooked: Option<std::collections::BTreeMap<u64, Shown>>,
@@ -162,19 +162,19 @@ pub(super) struct DisplayState {
     /// ordinary headers' (`Vm::float_header_height`).
     #[snapshot(fresh)]
     pub(super) float_fit: Option<(u64, romacs_layout_input::Face, u32)>,
-    /// Advanced by `force-mode-line-update' and `set-buffer-modified-p':
-    /// GNU's `update_mode_lines'; every pane header is expanded again.
+    /// Advanced by `force-mode-line-update` and `set-buffer-modified-p`:
+    /// GNU's `update_mode_lines`; every pane header is expanded again.
     pub(crate) mode_line_epoch: u64,
     /// The slots of `DISPLAY_VARIABLES` and the declaration revision they
     /// were resolved under (`Vm::display_variable_slots`).
     variable_slots: Option<(u64, [usize; DISPLAY_VARIABLES.len()])>,
     /// Advances when a frame parameter is stored: what a frame's pane
     /// chrome, a layer's look and a child frame's place read
-    /// (`Vm::display_stale').
+    /// (`Vm::display_stale`).
     pub(crate) frame_revision: u64,
-    /// Advances at each explicit invalidation (`DisplayState::invalidate'):
-    /// `force-window-update', realized faces freed, a frame made, deleted,
-    /// shown, hidden or restacked. Unlike `version', which every buffer's
+    /// Advances at each explicit invalidation (`DisplayState::invalidate`):
+    /// `force-window-update`, realized faces freed, a frame made, deleted,
+    /// shown, hidden or restacked. Unlike `version`, which every buffer's
     /// edit and every publication moves, a quiet timer leaves it.
     pub(crate) invalidations: u64,
     pub version: u64,
@@ -188,12 +188,12 @@ pub(super) struct DisplayState {
     pub(super) unsupported_mode_specs: Vec<u32>,
     // CELL(Plain)
     diagnostics: std::cell::RefCell<Vec<String>>,
-    /// Every evaluator entry a mode-line expansion made (`Vm::mode_line_evals').
+    /// Every evaluator entry a mode-line expansion made (`Vm::mode_line_evals`).
     pub(super) mode_line_evals: u64,
     /// The in-place writes to strings' characters and properties: every
-    /// `aset', fill and clear of one, and every property change.
+    /// `aset`, fill and clear of one, and every property change.
     pub(crate) string_writes: u64,
-    /// The mutable values the window's conversion read (`Vm::note_read'):
+    /// The mutable values the window's conversion read (`Vm::note_read`):
     /// display specifications, glyph vectors and face lists, which nothing
     /// in a window's key moves when Lisp changes one in place.
     pub(crate) read: Vec<Value>,
@@ -203,7 +203,7 @@ pub(super) struct DisplayState {
     /// check allocates nothing (`Vm::display_stale`).
     #[snapshot(fresh)]
     trigger: display_trigger::TriggerLists,
-    /// It read a string's characters and properties (`Vm::note_string').
+    /// It read a string's characters and properties (`Vm::note_string`).
     pub(crate) read_strings: bool,
     /// What redisplay did, counted (`romacs--display-stats`).
     pub(super) stats: crate::display_stats::DisplayStats,
@@ -272,7 +272,7 @@ impl DisplayState {
         self.previous.clear();
         self.invalidate();
     }
-    /// free_all_realized_faces: republish every window with fresh faces.
+    /// `free_all_realized_faces`: republish every window with fresh faces.
     pub(super) fn free_realized_faces(&mut self) {
         self.previous.clear();
         self.invalidate();
@@ -286,7 +286,7 @@ impl DisplayState {
     }
     /// What the frame shows may have changed in a way no window's record
     /// holds: the display version moves, and the redisplay trigger's
-    /// count of invalidations (`Vm::display_stale').
+    /// count of invalidations (`Vm::display_stale`).
     pub(super) fn invalidate(&mut self) {
         self.version = self.version.wrapping_add(1);
         self.invalidations += 1;

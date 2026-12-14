@@ -185,7 +185,7 @@ fn zero_and_invalid_sizes_paint_nothing() {
     }
 }
 
-/// The COLRv1 painter follows the instance's coordinates: on the variable
+/// The `COLRv1` painter follows the instance's coordinates: on the variable
 /// Nabla face, two `EDPT` settings paint different layers of the same glyph.
 #[test]
 fn colrv1_variations_change_the_paint() {

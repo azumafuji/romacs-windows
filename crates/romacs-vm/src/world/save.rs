@@ -566,7 +566,7 @@ impl Vm {
     }
 
     /// The last live image written, without running Lisp
-    /// (`romacs--live-image-state' runs it, which ends a pass).
+    /// (`romacs--live-image-state` runs it, which ends a pass).
     #[must_use]
     pub fn live_image_last(&self) -> Option<&Written> {
         self.live_image.last.as_ref()

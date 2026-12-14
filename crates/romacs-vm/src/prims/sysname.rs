@@ -47,7 +47,7 @@ pub(crate) fn sleep_seconds(cx: &mut Leaf<'_>, duration: f64) -> Step {
 }
 
 /// The wait returns as soon as it reads output, so wait again until the
-/// end time saved after the wait function, as Fsleep_for loops.
+/// end time saved after the wait function, as `Fsleep_for` loops.
 fn slept(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let remaining = cx.float_value(saved[1])? - now();
     if remaining <= 0.0 { return Ok(Step::Done(Value::NIL)); }
@@ -60,12 +60,12 @@ fn sleep_slice(cx: &mut Leaf<'_>, remaining: f64, saved: &[Value]) -> Step {
     Step::Call { f: saved[0], args: vec![limit, Value::NIL, zero], then: slept, saved: saved.to_vec() }
 }
 
-/// current_timespec, as `float-time' reads it.
+/// `current_timespec`, as `float-time` reads it.
 fn now() -> f64 {
     crate::host::clock().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
-/// emacs.c:658-666's Fcopy_sequence of the variable: a fresh string (or nil).
+/// emacs.c:658-666's `Fcopy_sequence` of the variable: a fresh string (or nil).
 fn copied_variable(cx: &mut Leaf<'_>, name: &str) -> Out {
     let symbol = cx.intern(name);
     let value = cx.variable_value(symbol)?.unwrap_or(Value::NIL);

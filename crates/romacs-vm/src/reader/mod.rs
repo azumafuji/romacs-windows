@@ -115,18 +115,18 @@ impl Vm {
     }
     /// Like `source_form`, but an object with no source spelling becomes
     /// `Form::Object` instead of an error: GNU evaluates the object itself
-    /// (src/eval.c eval_sub). Object constants own traced roots until every
+    /// (src/eval.c `eval_sub`). Object constants own traced roots until every
     /// clone of the form is dropped. These VM-local handles are not persistent.
     pub(super) fn expansion_form(&self, value: Value, depth: usize) -> Result<Form> {
         self.datum_form(value, depth, Datum::Expansion)
     }
-    /// Like `expansion_form`, for the datum `eval' evaluates: every
-    /// `(quote X)' in it carries X itself, so the form reads and writes the
-    /// identical structure (src/eval.c eval_sub returns the quoted object).
+    /// Like `expansion_form`, for the datum `eval` evaluates: every
+    /// `(quote X)` in it carries X itself, so the form reads and writes the
+    /// identical structure (src/eval.c `eval_sub` returns the quoted object).
     pub(super) fn eval_datum_form(&self, value: Value) -> Result<Form> {
         self.datum_form(value, 0, Datum::Eval(0))
     }
-    /// VALUE quoted as `eval' quotes it: the identical object.
+    /// VALUE quoted as `eval` quotes it: the identical object.
     pub(super) fn eval_quoted_form(&self, value: Value) -> Form {
         Form::List(vec![Form::Sym("quote".into()), Form::Object(crate::handle::FormObject::new(self, value))])
     }
@@ -254,7 +254,7 @@ impl Vm {
         }
     }
 
-    /// Outside a backquote template, `eval' preserves a quoted object's identity.
+    /// Outside a backquote template, `eval` preserves a quoted object's identity.
     fn eval_object_quote(&self, value: Value, head: Value, mode: Datum) -> Option<Value> {
         if mode == Datum::Eval(0)
             && self.datum_symbol_is("quote", head)
@@ -268,7 +268,7 @@ impl Vm {
         }
     }
 
-    /// A quote with no tree spelling, as for a cycle (`#1=(a . #1#)').
+    /// A quote with no tree spelling, as for a cycle (`#1=(a . #1#)`).
     fn unspellable_quote(&self, value: Value, head: Value, depth: usize) -> Option<Value> {
         if let Ok((_, rest)) = self.cons_pair(value)
             && let Some(slot) = head.index_if(7).and_then(|s| s.checked_sub(1))
@@ -284,7 +284,7 @@ impl Vm {
         }
     }
 
-    /// Whether VALUE has a tree spelling for `datum_form': no cons or vector
+    /// Whether VALUE has a tree spelling for `datum_form`: no cons or vector
     /// within it contains itself, nesting stays in its limit and, with
     /// POSITIONS, it holds no symbol with position. OPEN holds those enclosing VALUE.
     fn spellable(&self, value: Value, depth: usize, open: &mut std::collections::HashSet<u64>, positions: bool) -> bool {
@@ -384,7 +384,7 @@ impl Vm {
 }
 
 /// What a datum becomes source for: compiler source, a macro expansion
-/// (objects with no spelling carried as themselves) or `eval''s datum
+/// (objects with no spelling carried as themselves) or `eval`'s datum
 /// (quoted structure carried as itself too, outside backquote templates;
 /// the level is the backquote nesting).
 #[derive(Clone, Copy, PartialEq, Eq)]

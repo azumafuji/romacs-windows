@@ -39,7 +39,7 @@ impl SyntaxIndex {
     }
 
     /// Cut a tree that is still one raw leaf into leaves, every end
-    /// checked for context slot SLOT, in one pass: the leaves `ready' makes
+    /// checked for context slot SLOT, in one pass: the leaves `ready` makes
     /// leaf by leaf, each end moved past a possible split token by at most
     /// a leaf, the characters taken from the leaves after it, or marked
     /// unsafe for SLOT where no safe cut is in range. A quit poll, asked

@@ -23,7 +23,7 @@ fn restore_buffer_modified_p(cx, flag: Value) -> Step {
     restore(cx, flag, false, flag)
 }}
 
-/// Frestore_buffer_modified_p: the visited file's truename of the buffer,
+/// `Frestore_buffer_modified_p`: the visited file's truename of the buffer,
 /// or of its base when indirect, is locked when the buffer becomes
 /// modified and unlocked when it stops being so, unless modification hooks
 /// are inhibited; then FLAG is the state. RETURNS is the value.

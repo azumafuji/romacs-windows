@@ -128,7 +128,7 @@ pub struct CompiledPattern {
 
     /// Multibyte (non-ASCII) character ranges for Charset/CharsetNot opcodes.
     /// Key = bytecode position of the Charset/CharsetNot opcode.
-    /// Value = list of inclusive (start_char, end_char) character ranges.
+    /// Value = list of inclusive (`start_char`, `end_char`) character ranges.
     pub(crate) multibyte_charsets: FxHashMap<usize, Vec<(u32, u32)>>,
 
     /// Per-charset POSIX character class flags.
@@ -139,7 +139,7 @@ pub struct CompiledPattern {
     /// but these bits preserve the runtime predicate for multibyte characters
     /// and for syntax-table-sensitive classes such as `word` and `space`.
     /// Fx-hashed: probed per charset op while matching (57K probes per
-    /// five org font-lock operations); SipHash on a `usize` key was 1.7M Ir/op.
+    /// five org font-lock operations); `SipHash` on a `usize` key was 1.7M Ir/op.
     pub(crate) charset_class_bits: FxHashMap<usize, u32>,
 
     /// True if the pattern used a non-greedy optional `??`.  Set at the sole
@@ -379,7 +379,7 @@ impl CompiledPattern {
         self.reads_table || self.uses_categories
     }
 
-    /// Whether the compiled fastmap rejects a match starting at FIRST_BYTE
+    /// Whether the compiled fastmap rejects a match starting at `FIRST_BYTE`
     /// (or at EOF when `None`), without requiring the whole buffer.
     #[inline]
     pub fn fastmap_rejects_first_byte(&self, first_byte: Option<u8>) -> bool {

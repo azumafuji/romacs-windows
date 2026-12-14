@@ -263,7 +263,7 @@ impl Vm {
     /// C-g in BUFFER, a waiting command turn's (LAST its key): the host
     /// resumes with `Woke::Quit` (`Vm::take_turn_quits`) the turn writing
     /// it, else the first waiting for it. The keys queued behind it run
-    /// after, as GNU's `cmd_error' leaves type-ahead alone (keyboard.c).
+    /// after, as GNU's `cmd_error` leaves type-ahead alone (keyboard.c).
     pub(crate) fn route_waiting_quit(&mut self, buffer: Value, last: Value) -> bool {
         if self.parked_prompt().is_some() || last.integer_value() != Some(crate::QUIT_CHAR) { return false; }
         let Some(id) = self.waiting_quit_target(buffer) else { return false };

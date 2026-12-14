@@ -1,7 +1,7 @@
-//! POSIX TZ strings as glibc's tzset.c reads them (`__tzset_parse_tz'):
+//! POSIX TZ strings as glibc's tzset.c reads them (`__tzset_parse_tz`):
 //! a standard name and offset, optionally a DST name, offset and the two
 //! change rules. glibc falls back to this when TZ names no readable zone
-//! file, and TZif files use it for times after their last transition.
+//! file, and `TZif` files use it for times after their last transition.
 
 /// One zone of a rule: its abbreviation, seconds east of UTC, DST flag.
 #[derive(Clone, Debug, PartialEq)]
@@ -20,8 +20,8 @@ pub(crate) struct PosixTz {
     daylight: Option<(Local, Change, Change)>,
 }
 
-/// parse_tzname: 3+ letters, or a 3+ character `<...>' of letters, digits,
-/// `+' and `-'.
+/// `parse_tzname`: 3+ letters, or a 3+ character `<...>` of letters, digits,
+/// `+` and `-`.
 fn tzname(s: &str) -> Option<(String, &str)> {
     let letters = s.bytes().take_while(u8::is_ascii_alphabetic).count();
     if letters >= 3 { return Some((s[..letters].to_string(), &s[letters..])); }
@@ -31,7 +31,7 @@ fn tzname(s: &str) -> Option<(String, &str)> {
     (len >= 3).then(|| (inner[..len].to_string(), rest))
 }
 
-/// One `%hu': optional white space and sign, then digits, as an unsigned
+/// One `%hu`: optional white space and sign, then digits, as an unsigned
 /// short (a minus sign wraps).
 fn hu(s: &str) -> Option<(u32, &str)> {
     let s = s.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
@@ -62,8 +62,8 @@ fn hms(s: &str) -> (Option<[u32; 3]>, &str) {
     ((parsed > 0).then_some(fields), rest)
 }
 
-/// parse_offset: [+-]hh[:mm[:ss]], west positive; returned east positive
-/// with compute_offset's clamping. A standard offset must start with a
+/// `parse_offset`: [+-]hh[:mm[:ss]], west positive; returned east positive
+/// with `compute_offset`'s clamping. A standard offset must start with a
 /// sign or digit.
 fn offset(s: &str, standard: bool) -> Option<(i64, &str)> {
     if standard && !s.starts_with(|c: char| c == '+' || c == '-' || c.is_ascii_digit()) { return None; }
@@ -78,7 +78,7 @@ fn offset(s: &str, standard: bool) -> Option<(i64, &str)> {
     Some((if east { seconds } else { -seconds }, rest))
 }
 
-/// parse_rule: `,DATE[/TIME]'; an empty string is the US default rule.
+/// `parse_rule`: `,DATE[/TIME]`; an empty string is the US default rule.
 fn rule(s: &str, start: bool) -> Option<(Change, &str)> {
     let s = s.strip_prefix(',').unwrap_or(s);
     let (date, rest) = if let Some(body) = s.strip_prefix('J') {
@@ -127,7 +127,7 @@ fn rule(s: &str, start: bool) -> Option<(Change, &str)> {
 const DEFAULT_RULE: &str = ",M3.2.0,M11.1.0";
 
 impl PosixTz {
-    /// __tzset_parse_tz: what glibc makes of TZ. A string it cannot read is
+    /// `__tzset_parse_tz`: what glibc makes of TZ. A string it cannot read is
     /// unnamed UTC; a standard name without an offset keeps the name.
     pub(crate) fn parse(tz: &str) -> PosixTz {
         let utc = |name: String| PosixTz { standard: Local { name, offset: 0, dst: false }, daylight: None };
@@ -150,7 +150,7 @@ impl PosixTz {
         PosixTz { standard, daylight: Some((daylight, start, end)) }
     }
 
-    /// __tz_compute: the zone in effect at UTC time T.
+    /// `__tz_compute`: the zone in effect at UTC time T.
     pub(crate) fn at(&self, t: i64) -> Local {
         let Some((daylight, start, end)) = &self.daylight else { return self.standard.clone() };
         let year = utc_year(t);
@@ -181,7 +181,7 @@ fn utc_year(t: i64) -> i64 {
     year
 }
 
-/// compute_change: the UTC time of RULE's change in YEAR for a zone whose
+/// `compute_change`: the UTC time of RULE's change in YEAR for a zone whose
 /// offset (east positive) is OFFSET. glibc counts from 1970 only.
 fn change(rule: &Change, year: i64, offset: i64) -> i64 {
     const DAY: i64 = 86400;

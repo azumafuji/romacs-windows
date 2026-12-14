@@ -281,8 +281,8 @@ fn kill_run(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
     }
 }
 
-/// `other-buffer''s choice against BUFFER where it needs no Lisp: no frame
-/// `buffer-predicate', and a candidate found. None where `other-buffer'
+/// `other-buffer`'s choice against BUFFER where it needs no Lisp: no frame
+/// `buffer-predicate`, and a candidate found. None where `other-buffer`
 /// must be called.
 fn other_choice(cx: &mut Leaf<'_>, buffer: Value) -> std::result::Result<Option<Value>, Fault> {
     let frame = cx.windows().decode_live_frame(Value::NIL)?;
@@ -291,7 +291,7 @@ fn other_choice(cx: &mut Leaf<'_>, buffer: Value) -> std::result::Result<Option<
     cx.other_buffer_unpredicated(buffer, false, frame)
 }
 
-/// OTHER, `other-buffer''s choice for the current BUFFER: BUFFER itself
+/// OTHER, `other-buffer`'s choice for the current BUFFER: BUFFER itself
 /// keeps it, any other is made current.
 fn chosen(cx: &mut Leaf<'_>, saved: &mut [Value], other: Value) {
     if other == saved[K_BUFFER] { saved[K_ALLOW] = Value::NIL; }
@@ -365,7 +365,7 @@ fn other_buffer(cx; optional buffer: Value, visible_ok: Value, frame: Value) -> 
         None => other_buffer_fallback(cx),
     }
 }}
-/// `other-buffer''s scan under a frame predicate, SCAN being BUFFER,
+/// `other-buffer`'s scan under a frame predicate, SCAN being BUFFER,
 /// VISIBLE-OK, the predicate, the first accepted buffer a visible window
 /// shows (nil for none) and the buffers not yet scanned: the next candidate
 /// is put to the predicate.
@@ -393,7 +393,7 @@ fn other_buffer_answered(cx: &mut Leaf<'_>, answer: Value, saved: &[Value]) -> N
     }
     other_buffer_ask(cx, [buffer, visible_ok, pred, notsogood, rest])
 }
-/// buffer.c safe_calln (Qget_scratch_buffer_create), in the lifecycle
+/// buffer.c `safe_calln` (`Qget_scratch_buffer_create`), in the lifecycle
 /// half: nil when it signals; a throw reaches the caller, as in GNU.
 fn other_buffer_fallback(cx: &mut Leaf<'_>) -> Next {
     let source = cx.string("(condition-case nil (let ((inhibit-redisplay t)) (get-scratch-buffer-create)) (t nil))");

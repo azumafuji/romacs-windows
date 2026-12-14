@@ -1,4 +1,4 @@
-//! GNU editfns.c subst-char-in-region: modify_text's bracket from the
+//! GNU editfns.c subst-char-in-region: `modify_text`'s bracket from the
 //! first character to change to END, then the rewrite after its hooks,
 //! rescanned as GNU restarts, and one after-change over what changed.
 use super::*;

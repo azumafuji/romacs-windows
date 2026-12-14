@@ -4,10 +4,10 @@
 //! checks, prim/leaf/insdel.rs), the native before entry (prims/change.rs),
 //! the edit with its undo records, then the native after entry.
 //!
-//! The Lisp half (lisp/vm/insdel.el) is installed by one `Step::Call' of
-//! `eval' the first time a change needs it, as minibuf.rs installs its own:
-//! a bare `Vm::new()' stays bare. Its `romacs--before-change' and
-//! `romacs--after-change' bridge the changes not yet on the native entries.
+//! The Lisp half (lisp/vm/insdel.el) is installed by one `Step::Call` of
+//! `eval` the first time a change needs it, as minibuf.rs installs its own:
+//! a bare `Vm::new()` stays bare. Its `romacs--before-change` and
+//! `romacs--after-change` bridge the changes not yet on the native entries.
 use super::*;
 use crate::known::Known;
 use super::change::{self, Entered, Resume};
@@ -35,7 +35,7 @@ pub(crate) fn install_half(cx: &mut Leaf<'_>, then: Then, saved: Vec<Value>) -> 
 // insert hooks prepare met. The registers are traced across the Lisp calls.
 const ARGS: usize = 5;
 
-/// The overlay hooks in `romacs--before-change''s value (PRESERVE . OVERLAYS).
+/// The overlay hooks in `romacs--before-change`'s value (PRESERVE . OVERLAYS).
 pub(crate) fn found_overlays(cx: &Leaf<'_>, before: Value) -> Value {
     cx.pair(before).map_or(Value::NIL, |(_, overlays)| overlays)
 }
@@ -145,7 +145,7 @@ fn insert_printed(cx, text: Value) -> Step {
 // [RESULT]. The before entry relocates FROM, as GNU's preserve_ptr; the
 // deletion is then LENGTH characters from there, cut at ZV.
 
-/// del_range_1 for FROM..TO (FROM < TO, validated): prepare, the before
+/// `del_range_1` for FROM..TO (FROM < TO, validated): prepare, the before
 /// entry, the deletion, the after entry. EXTRACT returns the text.
 fn delete_steps(cx: &mut Leaf<'_>, extract: bool, from: i64, to: i64) -> Next {
     let prepared = cx.prepare_change(from, to)?;
@@ -247,8 +247,8 @@ fn delete_backward_char(cx, n: Value; optional killflag: Value) -> Step {
     Ok(Step::Call { f: cx.intern("delete-char"), args: vec![n, killflag], then: done, saved: vec![] })
 }}
 
-/// insert_family's KIND bit for self-insert-command: once inserted, run
-/// `post-self-insert-hook' when it is non-nil.
+/// `insert_family`'s KIND bit for self-insert-command: once inserted, run
+/// `post-self-insert-hook` when it is non-nil.
 const SELF_INSERT: i64 = 8;
 
 // Fself_insert_command (cmds.c:263). One character, untranslated, is
@@ -319,7 +319,7 @@ fn amalgamate(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
     Ok(true)
 }
 
-/// What `undo-auto-amalgamate' does after setting its flag.
+/// What `undo-auto-amalgamate` does after setting its flag.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Amalgamation { Flag, Pop, Reset }
 
@@ -350,8 +350,8 @@ fn self_insert(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     Ok(Step::Call { f: cx.intern("romacs--self-insert"), args: saved.to_vec(), then: done, saved: vec![] })
 }
 
-/// internal_self_insert of character SAVED[0] once: natively when
-/// `plain_self_insert', else the Lisp half's `romacs--internal-self-insert'.
+/// `internal_self_insert` of character SAVED[0] once: natively when
+/// `plain_self_insert`, else the Lisp half's `romacs--internal-self-insert`.
 fn self_insert_char(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let c = saved[0];
     if plain_self_insert(cx, c)? {
@@ -367,7 +367,7 @@ fn self_insert_char(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     Ok(Step::Call { f: cx.intern("romacs--internal-self-insert"), args, then: self_inserted, saved: Vec::new() })
 }
 
-/// Fself_insert_command after internal_self_insert's value: 2 ends the
+/// `Fself_insert_command` after `internal_self_insert`'s value: 2 ends the
 /// command's undo amalgamation.
 fn self_inserted(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
     if value.integer_value() == Some(2) {
@@ -377,7 +377,7 @@ fn self_inserted(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
     Ok(Step::Done(Value::NIL))
 }
 
-/// Whether internal_self_insert of C once calls no Lisp but its hooks: no
+/// Whether `internal_self_insert` of C once calls no Lisp but its hooks: no
 /// overwriting, no abbrev to expand and no auto-fill after C.
 fn plain_self_insert(cx: &mut Leaf<'_>, c: Value) -> std::result::Result<bool, Fault> {
     let value = |cx: &mut Leaf<'_>, name: Known| -> std::result::Result<Value, Fault> {
@@ -400,7 +400,7 @@ fn plain_self_insert(cx: &mut Leaf<'_>, c: Value) -> std::result::Result<bool, F
     Ok(!fills)
 }
 
-/// The end of an insertion: self-insert-command's `post-self-insert-hook'.
+/// The end of an insertion: self-insert-command's `post-self-insert-hook`.
 fn insert_finished(cx: &mut Leaf<'_>, kind: i64) -> Next {
     if kind & SELF_INSERT != 0 {
         let hook = cx.known_symbol(Known::PostSelfInsertHook);
@@ -534,7 +534,7 @@ fn replace_edit(cx: &mut Leaf<'_>, from: i64, saved: &[Value], overlays: Value) 
 }
 
 /// Character codes as GNU compares them: a unibyte string's bytes above
-/// 127 as raw-byte characters (BUF_FETCH_CHAR_AS_MULTIBYTE).
+/// 127 as raw-byte characters (`BUF_FETCH_CHAR_AS_MULTIBYTE`).
 fn char_codes(cx: &Leaf<'_>, text: Value) -> std::result::Result<Vec<u32>, Fault> {
     let view = cx.string_view(text)?;
     Ok(if view.is_multibyte() {

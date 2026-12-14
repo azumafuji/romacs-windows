@@ -52,7 +52,7 @@ pub(crate) struct Mutator {
     pub(crate) pending_specials: NameSet<String>,
     /// Names a one-argument top-level `(defvar NAME)` declared in the file
     /// being loaded: special for the rest of that file only (GNU Fdefvar,
-    /// eval.c:990-996, consing onto the `internal-interpreter-environment'
+    /// eval.c:990-996, consing onto the `internal-interpreter-environment`
     /// that readevalloop binds once per file). Saved and restored per load.
     // GC_CLASS(Free)
     pub(crate) file_specials: crate::LocalSpecials,
@@ -77,13 +77,13 @@ pub(crate) struct Mutator {
     /// R215: compile a failing form as a deferred reach-time expansion.
     // GC_CLASS(Free)
     pub(crate) defer_expansion_errors: bool,
-    /// Compiling for `eval', which GNU interprets: a macro call whose
+    /// Compiling for `eval`, which GNU interprets: a macro call whose
     /// expansion escapes, or a call whose function a form run before it may
-    /// still define, defers to its reach (`defer_expansion_errors'), and a
-    /// `lambda' with nothing to capture compiles at its first call.
+    /// still define, defers to its reach (`defer_expansion_errors`), and a
+    /// `lambda` with nothing to capture compiles at its first call.
     // GC_CLASS(Free)
     pub(crate) evaluating: bool,
-    /// The next form compiled is a deferred call reached (`force_lazy'): its
+    /// The next form compiled is a deferred call reached (`force_lazy`): its
     /// own expansion signals there, the forms inside it defer as ever.
     // GC_CLASS(Free)
     pub(crate) strict_root: bool,
@@ -103,7 +103,7 @@ pub(crate) struct Mutator {
     /// structural key covers as GNU's `equal` compares them (`closure_key`).
     // GC_CLASS(Free)
     pub(crate) closure_key_extra: Vec<Form>,
-    /// Eager `lambda' bodies being compiled around the current form.
+    /// Eager `lambda` bodies being compiled around the current form.
     // GC_CLASS(Free)
     pub(crate) lambda_depth: usize,
     /// What a guarded compile's expansions name (`compile_guarded`); None
@@ -116,7 +116,7 @@ pub(crate) struct Mutator {
     // GC_CLASS(Free)
     pub(crate) expanding: Vec<usize>,
     /// GNU `eval` with a nil LEXICAL argument: every binding the form makes
-    /// is dynamic (src/eval.c Feval, `internal-interpreter-environment' nil).
+    /// is dynamic (src/eval.c Feval, `internal-interpreter-environment` nil).
     // GC_CLASS(Free)
     pub(crate) dynamic_scope: bool,
     /// An escape leaving a reentrant `eval`'s engine, re-raised by the caller's
@@ -131,13 +131,13 @@ pub(crate) struct Mutator {
     /// (`Vm::notify_watchers_at`), or as a panic is caught (`Vm::catching`).
     // GC_CLASS(Free)
     pub(crate) retrap: Vec<usize>,
-    /// R215: compile `lambda' bodies lazily (GNU's non-eager load regime).
+    /// R215: compile `lambda` bodies lazily (GNU's non-eager load regime).
     // GC_CLASS(Free)
     pub(crate) lazy_regime: bool,
-    /// The error objects (CONDITION . DATA) of the `no-catch'es throws that
+    /// The error objects (CONDITION . DATA) of the `no-catch`es throws that
     /// found no live catch made, while those errors escape, the newest last:
     /// an error with one of these very objects, made afresh for each signal,
-    /// is that throw, not one Lisp signalled (`defer_escape' holds it again
+    /// is that throw, not one Lisp signalled (`defer_escape` holds it again
     /// as the throw). Each retires when its error is caught; they are weak
     /// (gc.rs), so one whose error a Rust caller discards goes at the next
     /// collection and keeps nothing alive.
@@ -177,14 +177,14 @@ pub(crate) struct Mutator {
     /// Set immediately before executing an `eval` form; consumed by the engine.
     // GC_CLASS(Free)
     pub(crate) propagate_next: bool,
-    /// The host's `C-g', shared with its input thread (quit.rs).
+    /// The host's `C-g`, shared with its input thread (quit.rs).
     // GC_CLASS(Free)
     pub(crate) quit: std::sync::Arc<quit::QuitSignal>,
-    /// A quit (or `throw-on-input' throw) `maybe_quit' raised from C-g or
-    /// `quit-flag' is unwinding: no `catch' or `condition-case' has ended it
+    /// A quit (or `throw-on-input` throw) `maybe_quit` raised from C-g or
+    /// `quit-flag` is unwinding: no `catch` or `condition-case` has ended it
     /// since. An unwind-protect cleanup that replaces it keeps it set, so
     /// what leaves an expansion it began in is told apart from an error the
-    /// macro raised after catching a quit (`quit_watched').
+    /// macro raised after catching a quit (`quit_watched`).
     // GC_CLASS(Free)
     pub(crate) quit_unwinding: bool,
     /// What leaves is a cleanup's own escape, not the quit `quit_unwinding`
@@ -206,14 +206,14 @@ pub(crate) struct Mutator {
     // GC_CLASS(Free)
     pub(crate) turn_window: Option<u64>,
     /// Window configurations this turn took and has not yet restored, as
-    /// `save-window-excursion' holds one (`Vm::turn_blocks_at`).
+    /// `save-window-excursion` holds one (`Vm::turn_blocks_at`).
     // GC_CLASS(Free)
     pub(crate) window_configs: u32,
-    /// undo.c's point_before_last_command_or_undo and its buffer: this
+    /// undo.c's `point_before_last_command_or_undo` and its buffer: this
     /// turn's, as each turn's commands note it.
     // GC_CLASS(Root)
     pub(crate) command_point: (i64, Value),
-    /// keyboard.c force_quit_count: `C-g's in a row that found `quit-flag'
+    /// keyboard.c `force_quit_count`: `C-g`'s in a row that found `quit-flag`
     /// set in this turn.
     // GC_CLASS(Free)
     pub(crate) force_quit_count: u8,
@@ -228,9 +228,9 @@ pub(crate) struct Mutator {
     /// it back. While nonzero no aftermath starts (`Vm::aftermath_held`).
     // GC_CLASS(Free)
     pub(crate) unwinding: usize,
-    /// Runs of aftermath in progress (`Vm::run_aftermath'): while nonzero an
-    /// interrupt naming the job waits (`threaded::isolate_quit'), so
-    /// finalizers and `post-gc-hook' never take it.
+    /// Runs of aftermath in progress (`Vm::run_aftermath`): while nonzero an
+    /// interrupt naming the job waits (`threaded::isolate_quit`), so
+    /// finalizers and `post-gc-hook` never take it.
     // GC_CLASS(Free)
     pub(crate) aftermath_runs: usize,
     /// Whether this is its process's own mutator, the one that takes the
@@ -260,7 +260,7 @@ pub(crate) struct Mutator {
 }
 
 impl Mutator {
-    /// A fresh context: its own `C-g' word, as a hosted VM's
+    /// A fresh context: its own `C-g` word, as a hosted VM's
     /// (`gap_probe::as_hosted`), its process's OS signals its own, an empty
     /// register file (`Registers::new`), and every other field empty.
     // SMELL(long-function): the context's one constructor, a field a line

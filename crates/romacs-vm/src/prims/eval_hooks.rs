@@ -33,8 +33,8 @@ fn run_hook_with_args(cx, hook: Value; rest args) -> Step {
     next_hook(cx, args, std::slice::from_ref(&hook), Mode::All)
 }}
 
-/// run_hook_with_args's FUNCALL: funcall_nil runs every function;
-/// until-failure (funcall_not) stops at nil; until-success stops at non-nil.
+/// `run_hook_with_args`'s FUNCALL: `funcall_nil` runs every function;
+/// until-failure (`funcall_not`) stops at nil; until-success stops at non-nil.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode { All, UntilFailure, UntilSuccess, Wrapped }
 impl Mode {
@@ -97,9 +97,9 @@ fn walk_local(cx: &mut Leaf<'_>, args: &[Value], sym: Value, val: Value, hooks: 
 
 /// What the local walk does next.
 enum Local {
-    /// Call F, the element of the cons VAL (or its global value, for `t').
+    /// Call F, the element of the cons VAL (or its global value, for `t`).
     Call { f: Value, val: Value },
-    /// Walk GLOBAL, the global value `t' at VAL stands for.
+    /// Walk GLOBAL, the global value `t` at VAL stands for.
     Global { val: Value, global: Value },
     /// The list ended: the next hook.
     Done,

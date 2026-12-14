@@ -231,8 +231,8 @@ fn c_specials_cite_their_defvar_and_are_localizable() {
     assert_eq!(vm.eval_source(source).unwrap().display().unwrap(), "(t t nil)");
 }
 
-/// These loader DEFVAR_LISPs begin at Qnil in syms_of_lread. The dumped GNU
-/// image has run Lisp that filled its history (and `load' rebinds its list), so
+/// These loader `DEFVAR_LISPs` begin at Qnil in `syms_of_lread`. The dumped GNU
+/// image has run Lisp that filled its history (and `load` rebinds its list), so
 /// the transcripts cannot show the C-time value; this pins it, and that both
 /// are special and forwarded to object storage.
 #[test]
@@ -247,8 +247,8 @@ fn load_variables_start_as_gnus_c_nil() {
     }
 }
 
-/// window-persistent-parameters starts as GNU's list1 (Fcons (Qclone_of, Qt)),
-/// with the immediate t, not a symbol named "t"; strings are build_string's:
+/// window-persistent-parameters starts as GNU's list1 (Fcons (`Qclone_of`, Qt)),
+/// with the immediate t, not a symbol named "t"; strings are `build_string`'s:
 /// unibyte when ASCII (GNU: (multibyte-string-p emacs-version) => nil).
 #[test]
 fn list_initial_values_use_gnus_immediates() {
@@ -257,7 +257,7 @@ fn list_initial_values_use_gnus_immediates() {
     assert_eq!(vm.display(v).unwrap(), "\"(t ((clone-of . t)) \\\"32.0.50\\\" nil 8 nil (\\\".so\\\" \\\".elc\\\" \\\".el\\\") (\\\"\\\") nil)\"");
 }
 
-/// `load-file''s interactive form reads module-file-suffix (files.el), nil
+/// `load-file`'s interactive form reads module-file-suffix (files.el), nil
 /// in a build without modules.
 #[test]
 fn module_file_suffix_is_bound_and_nil_without_modules() {
@@ -266,7 +266,7 @@ fn module_file_suffix_is_bound_and_nil_without_modules() {
     assert_eq!(vm.display(v).unwrap(), "(t nil)");
 }
 
-/// keyboard.c only sets `echo-area-clear-hook': bound, not special.
+/// keyboard.c only sets `echo-area-clear-hook`: bound, not special.
 #[test]
 fn echo_area_clear_hook_is_bound_and_not_special() {
     let mut vm = Vm::new();

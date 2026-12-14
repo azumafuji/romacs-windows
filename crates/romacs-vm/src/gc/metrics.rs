@@ -10,7 +10,7 @@ pub struct HeapStats {
     pub live_bytes: usize,
     pub capacity_bytes: usize,
     /// Wall time spent collecting, every collection included (GNU's
-    /// `gc-elapsed' reports it).
+    /// `gc-elapsed` reports it).
     pub elapsed_ns: u64,
 }
 
@@ -74,7 +74,7 @@ pub(crate) const COLLECTION_RECORDS: usize = 256;
 pub(crate) struct CollectionRecord {
     /// Idle collection that finished without yielding to a key.
     pub(crate) idle: bool,
-    /// Asked for by `garbage-collect' or the host.
+    /// Asked for by `garbage-collect` or the host.
     pub(crate) explicit: bool,
     /// A minor: only what was made since the last collection could go.
     pub(crate) minor: bool,
@@ -102,7 +102,7 @@ pub(crate) struct CollectionRecord {
     pub(crate) late: f64,
 }
 
-/// The collections since `Vm::take_collections', at most COLLECTION_RECORDS.
+/// The collections since `Vm::take_collections`, at most `COLLECTION_RECORDS`.
 #[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]
 pub(crate) struct CollectionLog {
     pub(super) records: Vec<CollectionRecord>,
@@ -146,7 +146,7 @@ pub(crate) enum Phase { Setup, Roots, Mark, Weak, Retire, Census, Obarray, Sweep
 /// The names `romacs--gc-phases' answers, by `Phase'.
 pub(super) const PHASES: [&str; 11] = ["setup", "roots", "mark", "weak", "retire", "census", "obarray", "sweep", "shrink", "settle", "rewrite"];
 /// Where the last completed collection's time went, in nanoseconds by
-/// `Phase': zero in a world build, whose heap never depends on a clock.
+/// `Phase`: zero in a world build, whose heap never depends on a clock.
 #[derive(Clone, Copy, Debug, Default, romacs_snapshot::Snapshot)]
 pub(crate) struct GcTimes {
     pub(crate) ns: [u64; PHASES.len()],
@@ -158,7 +158,7 @@ pub(crate) struct GcTimes {
     pub(crate) remembered: [usize; 4],
 }
 
-/// A running phase clock (`GcTimes').
+/// A running phase clock (`GcTimes`).
 pub(crate) struct Lap(pub(crate) Option<std::time::Instant>);
 impl Lap {
     pub(crate) fn start() -> Self { Self(crate::host::collection_clock()) }
@@ -173,7 +173,7 @@ impl Lap {
     }
 }
 
-/// What the objects table holds live, by `garbage-collect's statistics'
+/// What the objects table holds live, by `garbage-collect`'s statistics'
 /// kinds: counted by a walk when they are asked for (`Vm::live_census`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Census {
@@ -203,7 +203,7 @@ impl Census {
 
     /// Object arenas share spare storage: no typed free string/float/buffer pools.
     /// Text properties are runs in the text's store, no interval objects, so
-    /// GNU's `intervals' row, which memory-report reads, counts none.
+    /// GNU's `intervals` row, which memory-report reads, counts none.
     pub(super) fn rows(self, conses: &Table<(Value, Value)>, slots: &Slots) -> [Row; 9] {
         let Census { strings, string_bytes, vectors, vector_slots, vector_free, floats, buffers } = self;
         [

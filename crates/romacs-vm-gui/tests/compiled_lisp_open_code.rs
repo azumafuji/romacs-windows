@@ -1,13 +1,13 @@
 //! The file compiler open-codes a call of a defsubst its own file defined
-//! (lisp/emacs-lisp/romacs-compile.el, `romacs-compile--open-code'): a
+//! (lisp/emacs-lisp/romacs-compile.el, `romacs-compile--open-code`): a
 //! file compiled so answers as its source does, through optional and rest
 //! arguments, argument order, a closure, a docstring and a redefinition;
 //! an argument named by a special variable is lexical, as GNU compiles
 //! it.  A body reading a free variable the caller binds lexically is not
 //! open-coded: the call still sees the global value, as GNU's inlined
-//! bytecode does.  The file compiler also keeps a `save-match-data' form
+//! bytecode does.  The file compiler also keeps a `save-match-data` form
 //! for the compiler's native lowering, as source loading does: neither
-//! calls `match-data'.
+//! calls `match-data`.
 use std::path::Path;
 use std::process::Command;
 

@@ -23,8 +23,8 @@ pub(crate) fn always_local_indices() -> impl Iterator<Item = usize> {
     ALWAYS_LOCAL.iter().enumerate().filter_map(|(i, &always)| always.then_some(i))
 }
 
-/// The always-local places every `kill-all-local-variables' resets to their
-/// defaults (reset_buffer_local_variables, buffer.c:1148-1163).
+/// The always-local places every `kill-all-local-variables` resets to their
+/// defaults (`reset_buffer_local_variables`, buffer.c:1148-1163).
 pub(super) const RESET_PLACES: [u16; 3] = [
     buffer_place("major-mode"),
     buffer_place("mode-name"),
@@ -44,7 +44,7 @@ pub(super) const VISIT_PLACES: [u16; 4] = [
     FILE_NAME, FILE_TRUENAME, buffer_place("buffer-read-only"), buffer_place("buffer-file-format"),
 ];
 
-/// The forwarded place of `buffer-undo-list', which every edit reads.
+/// The forwarded place of `buffer-undo-list`, which every edit reads.
 pub(crate) const UNDO_LIST_PLACE: u16 = buffer_place("buffer-undo-list");
 
 /// The forwarded place of the per-buffer built-in NAME: its rank among

@@ -352,7 +352,7 @@ impl Vm {
         Ok(own)
     }
     /// Whether a parser of BUFFER's own is still to reparse, its reparse
-    /// landed or not: `treesit--pre-redisplay' would take it, with the
+    /// landed or not: `treesit--pre-redisplay` would take it, with the
     /// ranges it changed.
     pub(crate) fn treesit_reparse_pending(&mut self, buffer: Value) -> crate::Result<bool> {
         let shared = self.treesit_shared(buffer)?;
@@ -395,7 +395,7 @@ impl Vm {
         }
         Ok(true)
     }
-    /// The tree CORE's reparse in `treesit_parse_now' starts from: a
+    /// The tree CORE's reparse in `treesit_parse_now` starts from: a
     /// landed reparse that fell behind the text, edited up to it, else the
     /// parser's own tree. None for a parser that reparses only on a thread
     /// or when asked: one with no tree, one that tracks lines and columns,

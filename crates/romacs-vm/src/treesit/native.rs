@@ -30,7 +30,7 @@ pub(crate) struct Language(tree_sitter::Language);
 #[derive(Clone, Copy)]
 pub(crate) struct Library(&'static libloading::os::unix::Library);
 
-/// dynlib_open (`RTLD_LAZY | RTLD_GLOBAL`): the library, or dlerror's message.
+/// `dynlib_open` (`RTLD_LAZY | RTLD_GLOBAL`): the library, or dlerror's message.
 pub(crate) fn open_library(path: &[u8]) -> Result<Library, String> {
     use libloading::os::unix::{Library as Dl, RTLD_GLOBAL, RTLD_LAZY};
     use std::os::unix::ffi::OsStrExt;
@@ -45,7 +45,7 @@ pub(crate) fn open_library(path: &[u8]) -> Result<Library, String> {
     }
 }
 
-/// dynlib_open of each name GNU tries for STEMS, in its order: the
+/// `dynlib_open` of each name GNU tries for STEMS, in its order: the
 /// first library that opens and its file name, else None with every
 /// attempt's message in ERRORS.
 pub(crate) fn open_first(stems: &[Vec<u8>], suffixes: &[Vec<u8>], errors: &mut Vec<String>) -> Option<(Library, Vec<u8>)> {
@@ -71,8 +71,8 @@ pub(crate) fn open_first(stems: &[Vec<u8>], suffixes: &[Vec<u8>], errors: &mut V
     None
 }
 
-/// dynlib_sym of the grammar function NAME in LIBRARY, called: its language
-/// and the library's file name (dynlib_addr), or dlerror's message.
+/// `dynlib_sym` of the grammar function NAME in LIBRARY, called: its language
+/// and the library's file name (`dynlib_addr`), or dlerror's message.
 pub(crate) fn language_symbol(library: Library, name: &[u8]) -> Result<(Language, Option<String>), String> {
     let name = CString::new(name).map_err(|_| "invalid symbol name".to_string())?;
     // SAFETY: the symbol is read as an address only, never called through
@@ -223,7 +223,7 @@ impl Tree {
         self.comparison = None;
     }
 
-    /// ts_tree_edit of this tree, as GNU edits its tree; the generation its
+    /// `ts_tree_edit` of this tree, as GNU edits its tree; the generation its
     /// nodes read stays as it was.
     pub(crate) fn edit(&mut self, edit: &TSInputEdit) {
         self.comparison = None;
@@ -254,14 +254,14 @@ impl Tree {
     pub(crate) fn share(&self) -> Loose {
         Loose { tree: self.tree.clone(), parsed_from_scratch: self.parsed_from_scratch }
     }
-    /// ts_tree_copy: a tree of its own to edit, sharing this one's subtrees
+    /// `ts_tree_copy`: a tree of its own to edit, sharing this one's subtrees
     /// until the edits part them, so O(1) in the tree's size, with this
     /// tree's revision and comparison. Its nodes are a generation of its own.
     pub(crate) fn duplicate(&self) -> Tree {
         Tree { tree: self.tree.clone(), revision: self.revision.clone(), comparison: self.comparison.clone(),
                parsed_from_scratch: self.parsed_from_scratch, reparse_checks: self.reparse_checks, generation: None }
     }
-    /// ts_tree_get_changed_ranges from OLD to this tree, as byte ranges.
+    /// `ts_tree_get_changed_ranges` from OLD to this tree, as byte ranges.
     pub(crate) fn changed_since(&self, old: &Tree) -> Vec<(u32, u32)> {
         COMPARISONS.with(|n| n.set(n.get() + 1));
         old.tree.changed_ranges(&self.tree)
@@ -370,7 +370,7 @@ impl Parser {
     pub(crate) fn set_language(&mut self, language: &Language) -> bool {
         self.0.as_mut().is_some_and(|parser| parser.set_language(&language.0).is_ok())
     }
-    /// ts_parser_set_included_ranges; an empty list means the whole text.
+    /// `ts_parser_set_included_ranges`; an empty list means the whole text.
     pub(crate) fn set_included_ranges(&mut self, ranges: &[(u32, u32)]) -> bool {
         let zero = tree_sitter::Point { row: 0, column: 0 };
         let ranges: Vec<tree_sitter::Range> = ranges.iter().map(|&(start, end)| tree_sitter::Range {
@@ -389,7 +389,7 @@ impl Parser {
             matches!(parser.included_ranges()[..], [range] if range.start_byte == 0 && range.end_byte >= length as usize)
         })
     }
-    /// ts_parser_parse of SOURCE, reusing OLD's unchanged subtrees.
+    /// `ts_parser_parse` of SOURCE, reusing OLD's unchanged subtrees.
     pub(crate) fn parse(&mut self, old: Option<&Tree>, source: &dyn Source) -> Option<Tree> {
         self.parse_until(old, source, &crate::quit::NativeStop::never()).expect("never stopped")
     }
@@ -437,7 +437,7 @@ impl Parser {
     }
 }
 
-/// A node of a live tree generation. Copy, as the runtime's TSNode is; the
+/// A node of a live tree generation. Copy, as the runtime's `TSNode` is; the
 /// caller keeps its generation alive (`treesit::Node::tree`). `Send`, as the
 /// crate's node is: a generation is a frozen tree.
 #[derive(Clone, Copy)]
@@ -477,7 +477,7 @@ impl Node {
     }
     node_flag! { is_named, is_missing, is_extra, has_error }
     node_step! { next_sibling, prev_sibling, next_named_sibling, prev_named_sibling }
-    /// ts_node_type, None when the runtime has no name for the symbol.
+    /// `ts_node_type`, None when the runtime has no name for the symbol.
     pub(crate) fn kind(self) -> Option<&'static [u8]> {
         // SAFETY: the node's tree is live (see the type); a non-null name is
         // the grammar's static NUL-terminated string.
@@ -508,11 +508,11 @@ impl Node {
         let (start, end) = (start as usize, end as usize);
         if named { self.0.named_descendant_for_byte_range(start, end) } else { self.0.descendant_for_byte_range(start, end) }.map(Node)
     }
-    /// ts_node_string: the S-expression of the subtree.
+    /// `ts_node_string`: the S-expression of the subtree.
     pub(crate) fn sexp(self) -> Vec<u8> {
         self.ts().to_sexp().into_bytes()
     }
-    /// ts_node_eq: the same tree pointer and node id.
+    /// `ts_node_eq`: the same tree pointer and node id.
     pub(crate) fn same(self, other: Node) -> bool {
         self.identity() == other.identity()
     }
@@ -551,7 +551,7 @@ impl Cursor {
     pub(crate) fn previous_sibling(&mut self) -> bool {
         self.0.goto_previous_sibling()
     }
-    /// ts_tree_cursor_goto_first_child_for_byte: the child's index or -1.
+    /// `ts_tree_cursor_goto_first_child_for_byte`: the child's index or -1.
     pub(crate) fn first_child_for_byte(&mut self, byte: u32) -> i64 {
         self.0.goto_first_child_for_byte(byte as usize).map_or(-1, |index| index as i64)
     }
@@ -577,7 +577,7 @@ pub(crate) fn with_scratch_cursor<R>(node: Node, f: impl FnOnce(&mut Cursor) -> 
     })
 }
 
-/// treesit_cursor_helper_1: move CURSOR down to TARGET within LIMIT levels.
+/// `treesit_cursor_helper_1`: move CURSOR down to TARGET within LIMIT levels.
 pub(crate) fn goto_node(cursor: &mut Cursor, target: Node, start: u32, end: u32, limit: i64) -> bool {
     if limit <= 0 { return false; }
     let mut node = cursor.node();
@@ -597,13 +597,13 @@ pub(crate) fn goto_node(cursor: &mut Cursor, target: Node, start: u32, end: u32,
     false
 }
 
-/// treesit_cursor_helper: a cursor on NODE made from TREE's root.
+/// `treesit_cursor_helper`: a cursor on NODE made from TREE's root.
 pub(crate) fn cursor_on(tree: &Generation, node: Node, limit: i64) -> Option<Cursor> {
     let mut cursor = Cursor::new(tree.root());
     goto_node(&mut cursor, node, node.start(), node.end(), limit).then_some(cursor)
 }
 
-/// treesit_traverse_sibling_helper.
+/// `treesit_traverse_sibling_helper`.
 pub(crate) fn step_sibling(cursor: &mut Cursor, forward: bool, named: bool) -> bool {
     loop {
         let moved = if forward { cursor.next_sibling() } else { cursor.previous_sibling() };
@@ -612,7 +612,7 @@ pub(crate) fn step_sibling(cursor: &mut Cursor, forward: bool, named: bool) -> b
     }
 }
 
-/// treesit_traverse_child_helper.
+/// `treesit_traverse_child_helper`.
 pub(crate) fn step_child(cursor: &mut Cursor, forward: bool, named: bool) -> bool {
     if !cursor.first_child() { return false; }
     if !forward { while cursor.next_sibling() {} }

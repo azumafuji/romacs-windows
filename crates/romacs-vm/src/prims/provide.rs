@@ -1,4 +1,4 @@
-//! fns.c Fprovide: record FEATURE, then run its `after-load-alist' entry.
+//! fns.c Fprovide: record FEATURE, then run its `after-load-alist` entry.
 use super::*;
 
 defsubr! { name = "provide", gnu = "fns.c:3735", effect = Global,

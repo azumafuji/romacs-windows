@@ -23,8 +23,8 @@ fn status(result: libc::c_int) -> io::Result<()> {
     if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
-/// close(2) of FD, with its error, which dropping an OwnedFd discards.
-/// FD is the caller's to give up: an OwnedFd's, or a descriptor no one
+/// close(2) of FD, with its error, which dropping an `OwnedFd` discards.
+/// FD is the caller's to give up: an `OwnedFd`'s, or a descriptor no one
 /// else will use again.
 pub(super) fn close(fd: RawFd) -> io::Result<()> {
     // UNSAFE(rustix's close and try_close are unsafe fns: closing a raw number is unsafe in every crate)
@@ -38,7 +38,7 @@ pub(super) fn close_owned(fd: OwnedFd) -> io::Result<()> {
     close(fd.into_raw_fd())
 }
 
-/// ioprio_set(2) of the calling thread to IO (class << 13 | level); best
+/// `ioprio_set(2)` of the calling thread to IO (class << 13 | level); best
 /// effort. rustix has no ioprio call.
 pub(super) fn set_io_priority(io: libc::c_long) {
     const IOPRIO_WHO_PROCESS: libc::c_long = 1;
@@ -48,7 +48,7 @@ pub(super) fn set_io_priority(io: libc::c_long) {
 }
 
 /// sysconf(3) of NAME: the C library's answer, which for the processor
-/// counts and ARG_MAX no kernel interface rustix wraps gives.
+/// counts and `ARG_MAX` no kernel interface rustix wraps gives.
 pub(super) fn sysconf(name: libc::c_int) -> libc::c_long {
     // UNSAFE(rustix has no sysconf: the processor counts and ARG_MAX are the C library's own answers)
     // SAFETY: sysconf takes an integer and reads no memory of ours.
@@ -60,10 +60,10 @@ pub(super) fn sysconf(name: libc::c_int) -> libc::c_long {
 /// A passwd entry's fields, as the C library's bytes.
 pub struct Passwd {
     pub uid: u32,
-    /// pw_name, absent when the entry has none.
+    /// `pw_name`, absent when the entry has none.
     pub name: Option<Vec<u8>>,
     pub gecos: Vec<u8>,
-    /// pw_dir, absent when the entry has none.
+    /// `pw_dir`, absent when the entry has none.
     pub dir: Option<Vec<u8>>,
 }
 
@@ -78,7 +78,7 @@ fn passwd_fields(entry: &libc::passwd) -> Passwd {
     Passwd { uid: entry.pw_uid, name: field(entry.pw_name), gecos: field(entry.pw_gecos).unwrap_or_default(), dir: field(entry.pw_dir) }
 }
 
-/// getpwuid_r (KEY a uid) or getpwnam_r (a name) into a BUFFER-byte
+/// `getpwuid_r` (KEY a uid) or `getpwnam_r` (a name) into a BUFFER-byte
 /// buffer, so NSS sources count: the entry, or the status, 0 when there is
 /// none.
 pub(super) fn passwd(key: Result<u32, &CStr>, buffer: usize) -> Result<Passwd, i32> {
@@ -101,7 +101,7 @@ pub(super) fn passwd(key: Result<u32, &CStr>, buffer: usize) -> Result<Passwd, i
     }
 }
 
-/// getgrgid_r (KEY a gid) or getgrnam_r (a name) into a BUFFER-byte
+/// `getgrgid_r` (KEY a gid) or `getgrnam_r` (a name) into a BUFFER-byte
 /// buffer: the group's name, if it has one, and gid, or the status, 0 when
 /// there is none.
 pub(super) fn group(key: Result<u32, &CStr>, buffer: usize) -> Result<(Option<Vec<u8>>, u32), i32> {
@@ -150,7 +150,7 @@ pub(super) fn account_names(groups: bool) -> Vec<Vec<u8>> {
 // Counters and clocks.
 
 /// A pinned counter of the calling thread's user-space instructions
-/// (perf_event_open, which rustix lacks); None where the kernel refuses.
+/// (`perf_event_open`, which rustix lacks); None where the kernel refuses.
 pub(super) fn open_instruction_counter() -> Option<OwnedFd> {
     // perf_event_attr, PERF_ATTR_SIZE_VER0: type HARDWARE (0) and size,
     // config INSTRUCTIONS (1), flags pinned | exclude_kernel | exclude_hv.
@@ -168,7 +168,7 @@ pub(super) fn open_instruction_counter() -> Option<OwnedFd> {
     }
 }
 
-/// getrusage(RUSAGE_SELF)'s user and system times.
+/// `getrusage(RUSAGE_SELF)`'s user and system times.
 pub(super) fn self_usage() -> io::Result<(Duration, Duration)> {
     let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
     // UNSAFE(rustix has no getrusage; its process CPU clock gives the sum, not user and system apart)
@@ -185,7 +185,7 @@ pub(super) fn self_usage() -> io::Result<(Duration, Duration)> {
 }
 
 /// The CPU-time clock of the thread that made it, readable from any thread
-/// (pthread_getcpuclockid).
+/// (`pthread_getcpuclockid`).
 #[derive(Clone, Copy)]
 pub(super) struct ThreadCpuClock(pub(super) libc::clockid_t);
 
@@ -259,7 +259,7 @@ fn temp_file_from(template: &[u8], mut random: impl FnMut() -> io::Result<[u8; 6
 
 // Processes.
 
-/// GNU's emacs_spawn by posix_spawn, as `host::spawn_child` describes:
+/// GNU's `emacs_spawn` by `posix_spawn`, as `host::spawn_child` describes:
 /// ARGV run with ENV in DIR, FDS as its standard streams, in a session of
 /// its own, with SIGINT, SIGQUIT, SIGPROF and SIGPIPE at their defaults and
 /// no signal blocked. Its pid.
@@ -314,7 +314,7 @@ pub(super) fn kill(pid: i32, signal: i32) -> io::Result<()> {
     status(unsafe { libc::kill(pid, signal) })
 }
 
-/// pidfd_send_signal(2) with FLAGS, which rustix's takes none of.
+/// `pidfd_send_signal(2)` with FLAGS, which rustix's takes none of.
 pub(super) fn pidfd_send_signal(pidfd: BorrowedFd<'_>, signal: i32, flags: libc::c_uint) -> io::Result<()> {
     // UNSAFE(rustix's pidfd_send_signal takes no flags and only named signals)
     // SAFETY: a null siginfo asks for the kernel's default; the rest are
@@ -438,7 +438,7 @@ fn set_signal_mask(mask: Option<&libc::sigset_t>) -> libc::sigset_t {
 // Sockets.
 
 /// getaddrinfo for NAME, datagram sockets of FAMILY, numeric only with
-/// NUMERIC: its IPv4 and IPv6 addresses in its order, or gai_strerror's
+/// NUMERIC: its IPv4 and IPv6 addresses in its order, or `gai_strerror`'s
 /// reason. std's resolver takes no family or flags.
 pub(super) fn lookup_addresses(name: &CStr, family: i32, numeric: bool) -> Result<Vec<std::net::IpAddr>, String> {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};

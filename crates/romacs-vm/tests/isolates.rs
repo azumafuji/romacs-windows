@@ -163,7 +163,7 @@ fn invalid_utf8_from_a_peer_is_a_protocol_error() {
     assert_eq!(out, r#"("Isolate text frame requires valid UTF-8" nil)"#);
 }
 
-/// A bare worker boots as GNU's init_buffer_once leaves a session, with
+/// A bare worker boots as GNU's `init_buffer_once` leaves a session, with
 /// `*scratch*` made and current before its prelude or any job runs Lisp;
 /// `Vm::new` itself stays lazy (romacs#314, VM2-SCRATCH1).
 #[test]
@@ -275,9 +275,9 @@ fn an_interrupt_quits_cpu_bound_lisp_and_the_worker_serves_on() {
 }
 
 /// Files a test and its worker's job meet at, in a directory of the
-/// test's own: the job writes `ready' just before the wait the test is
-/// about, the spawner writes `go' once it has signalled, a job writes
-/// `mark' to show it ran. Each is given as a Lisp string.
+/// test's own: the job writes `ready` just before the wait the test is
+/// about, the spawner writes `go` once it has signalled, a job writes
+/// `mark` to show it ran. Each is given as a Lisp string.
 struct Handshake(std::path::PathBuf);
 impl Handshake {
     fn new(name: &str) -> Self {
@@ -306,7 +306,7 @@ impl Drop for Handshake {
 }
 
 /// A worker's job connected to its own server, which never writes: BODY
-/// then waits on the client as `client'.
+/// then waits on the client as `client`.
 fn silent_socket_job(body: &str) -> String {
     format!("'(lambda () \
        (let* ((server (make-network-process :name \"s\" :server t :host \"127.0.0.1\" :service t :noquery t)) \
@@ -394,7 +394,7 @@ fn an_interrupt_held_by_inhibit_quit_waits_out_the_wait_without_spinning() {
 
 /// A wake that raises no quit (the interrupt is held) keeps the events it
 /// came with: output ready on the socket beside the wake byte is read, and
-/// `(accept-process-output client 0)' says so.
+/// `(accept-process-output client 0)` says so.
 #[test]
 fn a_held_interrupt_leaves_ready_output_to_its_wait() {
     let mut vm = vm();
@@ -563,7 +563,7 @@ extern "C" fn count_fork() {
 
 /// A worker is spawned, never forked: fork runs every library's atfork
 /// handlers, and a GPU driver unloading on another thread meanwhile
-/// crashes in its own (World::start_builder). Only a fork runs them.
+/// crashes in its own (`World::start_builder`). Only a fork runs them.
 #[test]
 fn a_worker_is_spawned_without_running_atfork_handlers() {
     use std::os::unix::process::CommandExt;

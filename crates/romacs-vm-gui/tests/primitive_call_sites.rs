@@ -1,9 +1,9 @@
 //! Primitives called from compiled call sites against pinned GNU, once the
 //! sites have cached their primitive (each function runs warm first): a
-//! signaling `gethash', `puthash', `remhash', `intern' or `float-time' shows its frame to
-//! `backtrace-frames' from `handler-bind' and from the debugger;
-//! `apply' of one; and redefining one under a warm site (`advice-add',
-//! `fset', a `defalias' chain, `fmakunbound', `debug-on-entry') takes effect
+//! signaling `gethash`, `puthash`, `remhash`, `intern` or `float-time` shows its frame to
+//! `backtrace-frames` from `handler-bind` and from the debugger;
+//! `apply` of one; and redefining one under a warm site (`advice-add`,
+//! `fset`, a `defalias` chain, `fmakunbound`, `debug-on-entry`) takes effect
 //! at once. Both sessions print one line a case; the test compares them.
 #[path = "support/installed.rs"]
 mod installed;

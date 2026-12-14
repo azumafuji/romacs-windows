@@ -36,7 +36,7 @@ fn run(scratch: &Path, store: &Path, dir: &str) -> (Value, bool, Output) {
     run_in(&root(), &[], scratch, store, dir)
 }
 
-/// `run' with the tree at TREE and its PRELOADS after the bootstrap.
+/// `run` with the tree at TREE and its PRELOADS after the bootstrap.
 fn run_in(tree: &Path, preloads: &[PathBuf], scratch: &Path, store: &Path, dir: &str) -> (Value, bool, Output) {
     let dir = scratch.join(dir);
     fs::create_dir_all(&dir).unwrap();

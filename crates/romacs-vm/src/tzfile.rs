@@ -1,4 +1,4 @@
-//! TZif zone files as glibc's tzfile.c uses them: the transition table,
+//! `TZif` zone files as glibc's tzfile.c uses them: the transition table,
 //! and the POSIX footer for times after it.
 use crate::posix_tz::{Local, PosixTz};
 
@@ -21,7 +21,7 @@ fn be(bytes: &[u8], at: usize, width: usize) -> Option<i64> {
 
 impl TzFile {
     /// The version 2+ body when present, else version 1. None for a file
-    /// this reader does not take: not TZif, truncated, or with leap seconds
+    /// this reader does not take: not `TZif`, truncated, or with leap seconds
     /// (whose timescale it would misread).
     pub(crate) fn parse(bytes: &[u8]) -> Option<TzFile> {
         // isutcnt isstdcnt leapcnt timecnt typecnt charcnt
@@ -67,7 +67,7 @@ impl TzFile {
         Some(Local { name: String::from_utf8_lossy(name).into_owned(), offset: t.offset, dst: t.dst })
     }
 
-    /// __tzfile_compute: the zone at UTC time T. Before the first transition
+    /// `__tzfile_compute`: the zone at UTC time T. Before the first transition
     /// it is the first standard type; from the last one on, the footer rule.
     pub(crate) fn at(&self, t: i64) -> Option<Local> {
         if self.transitions.is_empty() || t < self.transitions[0] {

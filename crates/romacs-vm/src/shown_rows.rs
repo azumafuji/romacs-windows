@@ -15,7 +15,7 @@
 //! A row start is the byte after a newline the walk showed as itself,
 //! neither hidden nor replaced. GNU's iterator stops there as it stops at
 //! the start of a walk, finding nothing new where no property or overlay
-//! changes (handle_stop), so a walk from a row start delivers what the
+//! changes (`handle_stop`), so a walk from a row start delivers what the
 //! longer walk delivered from there. What a walk shows up to a byte never
 //! depends on where it goes on to stop, so any end of a question slices.
 //!
@@ -36,7 +36,7 @@ pub(super) struct WalkKey {
     region: Option<(usize, usize)>,
     elements: bool,
     /// The evaluator entries the bands made: no row outlives Lisp that
-    /// redisplay runs, as fontification's drops them (`fontify_range').
+    /// redisplay runs, as fontification's drops them (`fontify_range`).
     evals: u64,
 }
 
@@ -52,11 +52,11 @@ struct Mark {
 const OWN: u8 = 1;
 /// It replaces the buffer's text there: point can show on it.
 const REPLACES: u8 = 2;
-/// A string asking for point there (its `cursor' property).
+/// A string asking for point there (its `cursor` property).
 const CURSOR: u8 = 4;
 const NEWLINE: u8 = 8;
 
-/// A `:relative-width' space at DISPLAY, as wide as FACTOR times C's glyph.
+/// A `:relative-width` space at DISPLAY, as wide as FACTOR times C's glyph.
 #[derive(Clone, Copy, romacs_snapshot::Snapshot)]
 struct Relative {
     display: usize,
@@ -93,9 +93,9 @@ pub(super) struct Walk {
     /// Where each line's first element is, display byte and the buffer
     /// byte it shows (an element walk's line numbers label them).
     starts: Vec<(usize, usize)>,
-    /// The merged faces the conversion realized, by `face' value.
+    /// The merged faces the conversion realized, by `face` value.
     merged: Vec<(u64, FaceHandle)>,
-    /// The `face' values it realized, lists and symbols: the lists are what
+    /// The `face` values it realized, lists and symbols: the lists are what
     /// the window reads of them (Gnus changes one in place).
     faces: Vec<u64>,
 }
@@ -117,7 +117,7 @@ pub(super) struct Elements {
 }
 impl Elements {
     /// The display byte an element at POINT itself shows at, as
-    /// `shown_from' places point; None where only a later one shows it.
+    /// `shown_from` places point; None where only a later one shows it.
     pub(super) fn at_point(&self, point: i64) -> Option<usize> {
         point_mark(&self.marks, point).filter(|mark| mark.charpos == point).map(|mark| mark.display)
     }
@@ -132,7 +132,7 @@ fn point_mark(marks: &[Mark], point: i64) -> Option<&Mark> {
 }
 
 /// What one question asks of a window's text: the buffer bytes SHOWN,
-/// where its display starts (START_BYTE, START) and point (POINT_BYTE,
+/// where its display starts (`START_BYTE`, START) and point (`POINT_BYTE`,
 /// POINT), whether SHOWN reaches ZV, and its line labels.
 pub(super) struct Question {
     pub shown: std::ops::Range<usize>,
@@ -323,7 +323,7 @@ impl Vm {
 
     /// The display iterator's FAULT: Ok where it only refused the text,
     /// which then shows as characters. Under a question Lisp asked, a quit its
-    /// poll took (C-g, `debug-on-event') and an escape leave the question,
+    /// poll took (C-g, `debug-on-event`) and an escape leave the question,
     /// behind [`crate::quit::ESCAPED`] (`Leaf::rows_fault` raises them
     /// again); redisplay's polls quit nothing.
     fn iterator_refused(&mut self, fault: &crate::prim::Fault) -> Result<()> {
@@ -474,7 +474,7 @@ struct Rows<'v> {
 
 impl Rows<'_> {
     /// The face the buffer's character CH at byte AT shows in, and for a
-    /// newline the face its row paints past the text in (`extend_face').
+    /// newline the face its row paints past the text in (`extend_face`).
     fn buffer_face(&mut self, sources: &mut ElementFaces, at: usize, ch: char) -> Result<(FaceHandle, Option<FaceHandle>)> {
         let ft = self.ft;
         // Within the last run of one face, that face.
@@ -514,7 +514,7 @@ impl Rows<'_> {
         Ok((face, extend))
     }
 
-    /// The buffer's characters SHOWN, each in its face (BUFFER_FACE).
+    /// The buffer's characters SHOWN, each in its face (`BUFFER_FACE`).
     /// PLAIN, no region or terminal style: a face holds through its
     /// property run but on an escaped control character.
     fn characters(&mut self, shown: std::ops::Range<usize>, plain: bool, sources: &mut ElementFaces) -> Result<Walk> {
@@ -600,7 +600,7 @@ impl Rows<'_> {
     }
 
     /// Add to WALK the buffer's characters at BYTES from position CHARPOS,
-    /// each an element that shows as itself (`ShownKind::Run'), as one
+    /// each an element that shows as itself (`ShownKind::Run`), as one
     /// element each would add; PENDING, a line's first display byte
     /// waiting for its first element.
     fn run(&mut self, walk: &mut Walk, charpos: i64, bytes: std::ops::Range<usize>, sources: &mut ElementFaces, pending: &mut Option<usize>) -> Result<()> {

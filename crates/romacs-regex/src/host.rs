@@ -20,11 +20,11 @@ thread_local! {
 }
 
 /// The probe answered a quit: every later poll of the search answers it,
-/// so each candidate fails, as GNU's maybe_quit leaves the whole search.
+/// so each candidate fails, as GNU's `maybe_quit` leaves the whole search.
 const QUIT_SEEN: u32 = u32::MAX;
 
 /// One poll in this many reads the probe: a backtracking match polls at
-/// every failure, where GNU's maybe_quit tests a flag, and the host's probe
+/// every failure, where GNU's `maybe_quit` tests a flag, and the host's probe
 /// costs more than that. A `C-g` still stops a match within as many
 /// failures.
 const QUIT_POLL_INTERVAL: u32 = 32;

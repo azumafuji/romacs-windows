@@ -2,7 +2,7 @@
 use super::{metrics::{CollectionLog, GcTimes, HeapStats}, stress::Stress};
 use crate::{Value, forwarded::Forwarded};
 
-/// Bytes charged per heap object against `gc-cons-threshold': GNU's cons.
+/// Bytes charged per heap object against `gc-cons-threshold`: GNU's cons.
 const CONS_BYTES: i64 = 16;
 /// Allocation between the running engine's requests to poll for a
 /// collection (`Vm::poll_requested`).
@@ -10,21 +10,21 @@ const POLL_STEP: u64 = 256 << 10;
 /// Bytes handed out since the last collection that make a minor due: 256K
 /// objects at a cons's charge. A late poll adds up to `POLL_STEP`.
 const MINOR_BYTES: u64 = (256 << 10) * CONS_BYTES as u64;
-/// GNU's floor under `gc-cons-threshold' (alloc.c:5747, GC_DEFAULT_THRESHOLD / 10).
+/// GNU's floor under `gc-cons-threshold` (alloc.c:5747, `GC_DEFAULT_THRESHOLD` / 10).
 const MIN_CONS_THRESHOLD: i64 = 80_000;
-/// Traced heaps a collection waits for, per unit of `gc-cons-percentage':
+/// Traced heaps a collection waits for, per unit of `gc-cons-percentage`:
 /// GNU's 0.1 collects after one traced heap (VM2-GC-PACING).
 const DEFERRAL_SCALE: f64 = 10.0;
 /// The most traced heaps a large setting can defer by.
 const MAX_DEFERRAL: f64 = 18.0;
 
-/// `gc-cons-percentage' P as traced heaps to wait for, in proportion up to
-/// MAX_DEFERRAL; a negative or NaN P leaves only the threshold, as GNU's does.
+/// `gc-cons-percentage` P as traced heaps to wait for, in proportion up to
+/// `MAX_DEFERRAL`; a negative or NaN P leaves only the threshold, as GNU's does.
 fn deferral(p: f64) -> f64 {
     if p.is_nan() { 0.0 } else { (p * DEFERRAL_SCALE).clamp(0.0, MAX_DEFERRAL) }
 }
 
-/// What the funnels count as they hand entries out (`Vm::alloc_cons' and its
+/// What the funnels count as they hand entries out (`Vm::alloc_cons` and its
 /// siblings, data.rs).
 #[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Allocation {
@@ -36,9 +36,9 @@ pub(crate) struct Allocation {
     /// Where ALLOCATED next asks the running engine to poll: `POLL_STEP`
     /// past the last settled request, or 0 to poll now (`Vm::request_poll`).
     pub(crate) poll_at: u64,
-    /// GNU's consing counters, ever (`memory-use-counts').
+    /// GNU's consing counters, ever (`memory-use-counts`).
     pub(crate) consed: Consed,
-    /// The next collection compacts (`Vm::collect_compacting').
+    /// The next collection compacts (`Vm::collect_compacting`).
     pub(crate) compact: bool,
     /// A full collection was explicitly requested (e.g. frozen regions under
     /// id pressure, `Vm::request_full_collection`).
@@ -52,7 +52,7 @@ pub(crate) struct Allocation {
     pub(crate) since: u64,
 }
 
-/// Counters for `memory-use-counts'. The symbol table counts symbols.
+/// Counters for `memory-use-counts`. The symbol table counts symbols.
 /// Text properties have no interval objects to count (VM2-MEMCOUNT1).
 #[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Consed {
@@ -92,23 +92,23 @@ fn threshold_objects(vars: &Forwarded) -> f64 {
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Accounting {
     pub(crate) stats: HeapStats,
-    /// Where the last collection's time went (`romacs--gc-phases').
+    /// Where the last collection's time went (`romacs--gc-phases`).
     pub(crate) times: GcTimes,
     /// The collections since the usage log last read them.
     pub(crate) collection_log: CollectionLog,
     pub(crate) retained: usize,
     /// Payload bytes (string text, vector slots) allocated since the last
-    /// collection, which GNU charges to `consing_until_gc' with the objects
-    /// themselves (alloc.c make_uninit_multibyte_string, allocate_vectorlike).
+    /// collection, which GNU charges to `consing_until_gc` with the objects
+    /// themselves (alloc.c `make_uninit_multibyte_string`, `allocate_vectorlike`).
     pub(crate) payload_bytes: usize,
     /// The payload (`data::payload_bytes`) the last full's mark traced:
-    /// with `retained', the live heap the proportional rule paces by, so
+    /// with `retained`, the live heap the proportional rule paces by, so
     /// a big kept vector or string spaces out the collections that trace it.
     pub(crate) marked_payload: usize,
     /// Compiled code units (IR ops, lowered instructions) the last
-    /// collection traced: with `retained', what a collection traverses.
+    /// collection traced: with `retained`, what a collection traverses.
     pub(crate) code: usize,
-    /// An embedder's pacing floor (`set_collection_floor'), which replaces
+    /// An embedder's pacing floor (`set_collection_floor`), which replaces
     /// the Lisp pacing variables while set.
     pub(crate) floor: Option<usize>,
     /// The payload the last collection kept, as allocation charges it

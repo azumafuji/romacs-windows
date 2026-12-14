@@ -88,7 +88,7 @@ impl Control {
 }
 /// Unbind N bindings when no variable is trapped: no watcher runs, so no
 /// Lisp, and nothing can collect. The first restore that signals is consumed
-/// and its escape returned, like unbind_to's pop. None, with nothing done,
+/// and its escape returned, like `unbind_to`'s pop. None, with nothing done,
 /// when a trapped variable makes the unbinding a lend (`unbind_lent`).
 pub(super) fn unbind_now(e: &mut Engine<'_>, n: usize) -> Option<Option<Escape>> {
     if n > 0 && !e.vm.trapped.is_empty() {
@@ -118,7 +118,7 @@ fn unbind_from<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, n: usize) -> bo
         None => unbind_lent(m, gc, n),
     }
 }
-/// GNU signal_or_quit: call the edebug hook before unwinding, borrowing at
+/// GNU `signal_or_quit`: call the edebug hook before unwinding, borrowing at
 /// most twenty levels from the reserve, on the pending signal's CONDITION
 /// and DATA. Whether its escape replaced the pending one.
 #[cold]
@@ -134,9 +134,9 @@ pub(super) fn signal_hook<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, fail
     form.is_some_and(|form| run_in_signal(m, gc, &form, 20, failed_depth).is_err())
 }
 
-/// GNU maybe_call_debugger and call_debugger past the tests
-/// `debugger_wanted' makes, on the pending error's CONDITIONS and OBJECT:
-/// the Lisp half tests them, then `debugger' runs under call_debugger's
+/// GNU `maybe_call_debugger` and `call_debugger` past the tests
+/// `debugger_wanted` makes, on the pending error's CONDITIONS and OBJECT:
+/// the Lisp half tests them, then `debugger` runs under `call_debugger`'s
 /// bindings, borrowing two hundred levels. The form is the signal path's
 /// own, so the debugger's frame sits on the signalling one, as GNU's C
 /// leaves it. Whether its escape replaced the pending one.
@@ -207,7 +207,7 @@ fn run_in_signal<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, form: &Form, 
     })
 }
 /// The escape an engine error leaves, when no escape is pending: its
-/// message's condition, with the message as data for a plain `error'.
+/// message's condition, with the message as data for a plain `error`.
 fn unrouted(e: &mut Engine<'_>, original: Option<&str>) -> Escape {
         let text = original.unwrap_or("error");
         let condition = if text.contains("unbound variable") {
@@ -312,7 +312,7 @@ fn land(e: &mut Engine<'_>, original: &Option<String>) -> Option<usize> {
     Some(control.target)
 }
 /// Leave this activation for its caller's (true), or end the engine with the
-/// escape as its error, or as the escape it propagates to an `eval' caller.
+/// escape as its error, or as the escape it propagates to an `eval` caller.
 fn leave_frame(e: &mut Engine<'_>, original: &Option<String>) -> bool {
     if let Some(frame) = e.pop_frame() {
         leave_call(e, frame.mark as usize);
@@ -353,7 +353,7 @@ fn leave_frame(e: &mut Engine<'_>, original: &Option<String>) -> bool {
     }));
     false
 }
-/// A throw no catch takes becomes GNU's `no-catch' signal (true). A
+/// A throw no catch takes becomes GNU's `no-catch` signal (true). A
 /// top-level request's engine hands it to its Rust caller as a throw
 /// instead, unless a condition case or `handler-bind` in reach could see
 /// the signal: a primitive's chain (`prim::Step`) running Lisp in that
@@ -514,9 +514,9 @@ pub(super) fn closure_arity_error(e: &mut Engine<'_>, function: usize, argc: usi
     let arity = e.vm.alloc_cons(min, max);
     raise(e, "wrong-number-of-arguments", &[arity, Value::integer(argc as i64).unwrap()])
 }
-/// GNU eval.c funcall_general: a function cell that resolves to nothing is
-/// `void-function'; any other non-function object (a string, a number, a
-/// vector, a cons that is not a lambda list) is `invalid-function'.
+/// GNU eval.c `funcall_general`: a function cell that resolves to nothing is
+/// `void-function`; any other non-function object (a string, a number, a
+/// vector, a cons that is not a lambda list) is `invalid-function`.
 #[cold]
 pub(super) fn uncallable_condition(_e: &mut Engine<'_>, target: Value) -> &'static str {
     if target == Value::UNBOUND || target == Value::NIL || target == Value::TRUE {

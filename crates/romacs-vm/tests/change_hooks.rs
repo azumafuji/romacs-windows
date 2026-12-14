@@ -59,7 +59,7 @@ fn calls(vm: &mut Vm, form: &str, count: usize) -> usize {
 /// Every keystroke that inserts runs the before- and after-change hooks.
 /// With one function on each hook an insertion enters 4 calls: the
 /// primitive, the two hooks, and the native activation that binds
-/// `inhibit-modification-hooks' around the before hook (prims/change.rs);
+/// `inhibit-modification-hooks` around the before hook (prims/change.rs);
 /// the after hook runs in the primitive's own. Its Lisp wrapper entered 25.
 #[test]
 fn an_insertion_with_change_hooks_enters_few_calls() {

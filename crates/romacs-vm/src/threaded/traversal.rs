@@ -160,7 +160,7 @@ impl Vm {
         }
         if tail == Value::NIL { Value::integer(length as i64).unwrap_or(Value::UNBOUND) } else { Value::UNBOUND }
     }
-    /// `nthcdr' of a count below GNU's SMALL_LIST_LEN_MAX on a plain walk,
+    /// `nthcdr` of a count below GNU's `SMALL_LIST_LEN_MAX` on a plain walk,
     /// else UNBOUND.
     #[inline(never)]
     pub(super) fn nthcdr_kernel(&self, count: Value, list: Value) -> Value {
@@ -175,7 +175,7 @@ impl Vm {
         }
         tail
     }
-    /// `member' over a proper list, else UNBOUND.
+    /// `member` over a proper list, else UNBOUND.
     #[inline(never)]
     pub(super) fn member_kernel(&self, element: Value, list: Value) -> Value {
         let (mut tail, mut steps, limit) = (list, 0usize, self.list_limit());

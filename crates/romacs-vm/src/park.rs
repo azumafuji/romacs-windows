@@ -281,7 +281,7 @@ impl Vm {
     /// Where the running turn's wait blocks in place instead of parking:
     /// inside a minibuffer (one is active, or the selection has left the
     /// window the turn began or resumed in), or holding a window
-    /// configuration it took to restore (`save-window-excursion'). Neither
+    /// configuration it took to restore (`save-window-excursion`). Neither
     /// is a parked turn's to keep: the frame shows the minibuffer, the next
     /// turn would run in its windows, and a restore after the park would
     /// undo the windows later commands made. There a refused claim writes

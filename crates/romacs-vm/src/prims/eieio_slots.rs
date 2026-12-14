@@ -1,5 +1,5 @@
-//! Native fast paths of eieio-core.el's `eieio-oref' and `eieio-oset'
-//! (`prim/leaf/eieio_slots.rs'). Each answers LAYOUT itself for a miss,
+//! Native fast paths of eieio-core.el's `eieio-oref` and `eieio-oset`
+//! (`prim/leaf/eieio_slots.rs`). Each answers LAYOUT itself for a miss,
 //! which the Lisp caller then takes through GNU's code.
 use super::*;
 use crate::prim::leaf::SlotLayout;

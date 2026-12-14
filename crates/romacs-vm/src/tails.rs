@@ -25,7 +25,7 @@ pub(crate) enum TailEnd {
 }
 
 /// Legacy primitives whose arity failure reports GNU's
-/// `(wrong-number-of-arguments #<subr NAME> COUNT)` (eval.c funcall_subr).
+/// `(wrong-number-of-arguments #<subr NAME> COUNT)` (eval.c `funcall_subr`).
 pub(crate) fn reports_subr_arity(p: Primitive) -> bool {
     use Primitive::*;
     matches!(
@@ -40,7 +40,7 @@ impl Vm {
     /// lisp.h:5899): step, compare with the tortoise, count; the tortoise
     /// starts at LIST and teleports to the current tail only when the count
     /// is a power of two that is a multiple of 4096. Lisp observes which tail
-    /// a `circular-list' signal names, so this is reproduced, not approximated.
+    /// a `circular-list` signal names, so this is reproduced, not approximated.
     pub(crate) fn gnu_tails(&self, list: Value) -> TailEnd {
         let mut tail = list;
         let mut tortoise = list;

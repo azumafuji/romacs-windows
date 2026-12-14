@@ -1,5 +1,5 @@
 //! What the display tells Lisp's animations (lisp/ui/romacs-animate.el).
-//! The animations themselves travel with each frame (`Vm::text_animations').
+//! The animations themselves travel with each frame (`Vm::text_animations`).
 use super::*;
 
 // Whether this display shows animation drawn frame by frame (Lisp's,

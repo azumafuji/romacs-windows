@@ -1,8 +1,8 @@
 //! treesit.c's primitives against pinned GNU on the same grammars: node
 //! traversal and positions, query capture order, predicates and their
-//! errors, load errors, printing, `equal' and hashing of nodes, edits,
+//! errors, load errors, printing, `equal` and hashing of nodes, edits,
 //! narrowing, ranges, notifiers and searches. The cases run on the system
-//! C grammar; given ROMACS_TREESIT_GRAMMARS, a private directory holding
+//! C grammar; given `ROMACS_TREESIT_GRAMMARS`, a private directory holding
 //! copies of the json, python and rust grammars (never a user's
 //! directory), the cases on those run too.
 use romacs_vm::Vm;
@@ -15,7 +15,7 @@ use gnu_lisp::gnu_lisp;
 mod twin_ranges;
 
 /// One expression per line, on the system C grammar both editors find by
-/// GNU's default search (a bare library name), with `user-emacs-directory'
+/// GNU's default search (a bare library name), with `user-emacs-directory`
 /// bound to a directory that does not exist.
 const SYSTEM_CASES: &str = r###"
 (with-temp-buffer (insert "int a[] = {1, 22, 333};\nstruct s { int x; };\nchar *p = \"é\";\n") (let* ((p (treesit-parser-create 'c)) (root (treesit-parser-root-node p)) (decl (treesit-node-child root 0)) (init (treesit-node-child-by-field-name (treesit-node-child-by-field-name decl "declarator") "value"))) (list (treesit-node-type root) (treesit-node-start decl) (treesit-node-end decl) (treesit-node-child-count root) (treesit-node-child-count init) (treesit-node-child-count init t) (treesit-node-type (treesit-node-child init -1)) (treesit-node-type (treesit-node-child init 1 t)) (treesit-node-string decl) (prin1-to-string (treesit-node-child init 0)) (prin1-to-string (treesit-node-child init 1 t)) (prin1-to-string p) (type-of p) (type-of root) (treesit-node-check root 'named) (treesit-node-check (treesit-node-child init 0) 'named) (treesit-node-check root 'has-error) (treesit-node-check root 'live) (condition-case e (treesit-node-check root 'has-changes) (error e)) (treesit-node-type (treesit-node-parent init)) (treesit-node-field-name-for-child decl 0) (treesit-node-field-name-for-child decl -2) (treesit-node-type (treesit-node-next-sibling decl t)) (treesit-node-type (treesit-node-prev-sibling (treesit-node-child init 1))) (treesit-node-type (treesit-node-first-child-for-pos init 13 t)) (treesit-node-type (treesit-node-descendant-for-range root 14 15 t)) (treesit-node-eq (treesit-node-child init 1) (treesit-node-child init 1)) (eq (treesit-node-child init 1) (treesit-node-child init 1)) (equal (treesit-node-child init 1) (treesit-node-child init 1)) (equal (treesit-node-child init 1) (treesit-node-child init 2)) (treesit-node-start (treesit-node-child (treesit-node-child root 2) -2)) (treesit-node-end root) (treesit-subtree-stat root))))
@@ -56,7 +56,7 @@ const SYSTEM_CASES: &str = r###"
 "###;
 
 /// One expression per line, on the json, python and rust grammars of the
-/// private directory ROMACS_TREESIT_GRAMMARS, when it is given.
+/// private directory `ROMACS_TREESIT_GRAMMARS`, when it is given.
 const CASES: &str = r###"
 (with-temp-buffer (insert "[1, {\"a\": true}, \"é\"]") (let* ((p (treesit-parser-create 'json)) (root (treesit-parser-root-node p)) (arr (treesit-node-child root 0))) (list (treesit-node-type root) (treesit-node-start arr) (treesit-node-end arr) (treesit-node-child-count arr) (treesit-node-child-count arr t) (treesit-node-type (treesit-node-child arr -1)) (treesit-node-type (treesit-node-child arr 1 t)) (treesit-node-string arr) (prin1-to-string (treesit-node-child arr 0)) (prin1-to-string (treesit-node-child arr 1 t)) (prin1-to-string p) (type-of p) (type-of root) (treesit-node-check root 'named) (treesit-node-check (treesit-node-child arr 0) 'named) (treesit-node-check root 'has-error) (treesit-node-check root 'live) (treesit-node-type (treesit-node-parent (treesit-node-child arr 1 t))) (treesit-node-field-name-for-child (treesit-node-child (treesit-node-child arr 1 t) 1 t) 0) (treesit-node-type (treesit-node-child-by-field-name (treesit-node-child (treesit-node-child arr 1 t) 1 t) "value")) (treesit-node-type (treesit-node-next-sibling (treesit-node-child arr 1 t) t)) (treesit-node-type (treesit-node-prev-sibling (treesit-node-child arr 1 t))) (treesit-node-type (treesit-node-first-child-for-pos arr 3 t)) (treesit-node-type (treesit-node-descendant-for-range root 5 8 t)) (treesit-node-eq (treesit-node-child arr 0) (treesit-node-child arr 0)) (eq (treesit-node-child arr 0) (treesit-node-child arr 0)) (equal (treesit-node-child arr 0) (treesit-node-child arr 0)) (treesit-node-start (treesit-node-child arr -1 t)) (treesit-subtree-stat root))))
 (with-temp-buffer (insert "[1, 2, 3]") (let* ((p (treesit-parser-create 'json)) (root (treesit-parser-root-node p))) (list (treesit-query-capture root "(number) @n") (treesit-query-capture root '((number) @n) nil nil t) (treesit-query-capture root '((number) @n) 4 6) (treesit-query-capture root '((array (number) @a (number) @b)) nil nil nil t) (treesit-query-capture root "((number) @n (#match? \"[23]\" @n))" nil nil t) (treesit-query-capture root "((number) @n (#match? @n \"^2\"))" nil nil t) (treesit-query-capture root "((number) @n (#eq? @n \"3\"))" nil nil t) (treesit-query-capture root '(((number) @n) (:equal "1" @n)) nil nil t) (treesit-query-capture 'json "(array) @a" nil nil t) (treesit-query-capture p "(array) @a" nil nil t) (treesit-query-capture root "(number) @n" 1 1))))
@@ -394,7 +394,7 @@ impl romacs_vm::LayoutHost for Cells {
 }
 
 /// While a visit's first parse runs on its thread (lisp/romacs-treesit.el),
-/// a frame leaves the tree alone: `treesit--pre-redisplay' would wait for the
+/// a frame leaves the tree alone: `treesit--pre-redisplay` would wait for the
 /// parse, and the window shows its text plain meanwhile. The first frame after
 /// the parse lands runs it, and marks the whole text for its faces. The parse
 /// in flight is the primitive's answer here, so no thread's timing decides it.
@@ -547,7 +547,7 @@ fn code_blocks_take_their_languages_faces() {
         "(0 t nil nil nil)");
 }
 
-/// `redisplay' between a deferred frame and the next tells the hooks what
+/// `redisplay` between a deferred frame and the next tells the hooks what
 /// changed: the next frame does not tell them again.
 #[test]
 fn redisplay_after_a_deferred_frame_settles_the_hooks() {
@@ -593,7 +593,7 @@ fn equal_nodes_hash_alike() {
 
 /// A predicate that edits the buffer and forces a reparse: GNU deletes the
 /// tree its cursor walks (a use-after-free that can crash the pin), so
-/// these are checked against treesit.c's code instead: `#pred?' signals
+/// these are checked against treesit.c's code instead: `#pred?` signals
 /// `(treesit-query-error FN)` (`treesit.c:3860`), a search predicate
 /// `(treesit-buffer_changed FN)` (`treesit_pred_with_guard`).
 #[test]
@@ -1313,7 +1313,7 @@ fn a_query_waiting_on_a_thread_parse_quits_on_c_g() {
 /// A first parse that lands after its buffer was killed is dropped: the
 /// parser's query answers as for any parser of a killed buffer, which parses
 /// on the evaluator what the dead buffer leaves. Every node of either then
-/// signals `treesit-node-buffer-killed', so the parse count is what tells a
+/// signals `treesit-node-buffer-killed`, so the parse count is what tells a
 /// dropped tree from an installed one. The threads are a process of its own:
 /// the thread's parse has run, off the evaluator, and has its result before
 /// the kill.
@@ -1413,7 +1413,7 @@ fn a_killed_indirect_parser_waits_for_nothing_of_a_unibyte_base() {
 
 /// A base buffer and its indirect buffer NAME-ind over LINES functions, the
 /// indirect buffer with a C parser; the base fontified by a plain fontifier
-/// that counts its runs and puts `bold' on what it fontifies, the indirect
+/// that counts its runs and puts `bold` on what it fontifies, the indirect
 /// buffer by one that asks its parser for the tree. With HOLD, four early
 /// parses of large texts hold every thread.
 fn relatives_vm(name: &str, lines: usize, hold: bool) -> Vm {
@@ -1475,7 +1475,7 @@ fn a_shown_indirect_buffer_parses_when_asked_and_leaves_its_base_alone() {
 }
 
 /// A buffer whose first parse is on its thread when an indirect buffer of it
-/// is cloned (`clone-indirect-buffer') stops deferring: its next frame runs its hooks and fontifies, its
+/// is cloned (`clone-indirect-buffer`) stops deferring: its next frame runs its hooks and fontifies, its
 /// query taking the thread's tree, so nothing parses on the evaluator (S25,
 /// the running case).
 #[test]
@@ -1509,7 +1509,7 @@ fn a_first_parse_running_when_its_buffer_gains_a_relative_defers_nothing() {
     assert_eq!(tree_is_a_parse(&mut vm, "ts-rel-run"), "t");
 }
 
-/// With every thread busy, a `pre-redisplay-functions' hook that turns the
+/// With every thread busy, a `pre-redisplay-functions` hook that turns the
 /// window from the base to its indirect buffer in the same frame leaves no
 /// stopgap: the indirect window takes its faces in that frame, with or
 /// without a tree of the text (S33, and S36 with the base's tree).

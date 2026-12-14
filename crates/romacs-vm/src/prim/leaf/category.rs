@@ -1,7 +1,7 @@
 //! GNU category.c: category tables are char-tables of purpose
 //! `category-table` whose entries are 128-bit category sets (bool-vectors).
-//! Extra slot 0 holds the 95 category docstrings (` ' to `~'), slot 1 the
-//! `equal' hash table that interns category sets.
+//! Extra slot 0 holds the 95 category docstrings (` ` to `~`), slot 1 the
+//! `equal` hash table that interns category sets.
 use super::*;
 
 const STANDARD: &str = "#:vm2-standard-category-table";
@@ -12,7 +12,7 @@ impl Leaf<'_> {
             data::BoolVector::new(128, false).expect("small bool-vector"))))
     }
 
-    /// Fmake_category_table: empty sets as the default and in each top slot.
+    /// `Fmake_category_table`: empty sets as the default and in each top slot.
     pub(crate) fn make_category_table(&mut self) -> Value {
         let purpose = self.intern("category-table");
         // syms_of_category's (put 'category-table 'char-table-extra-slots 2),
@@ -48,7 +48,7 @@ impl Leaf<'_> {
         matches!(self.vm.object_if(value), Some(data::Object::CharTable(t)) if t.purpose() == purpose)
     }
 
-    /// The current buffer's table (BVAR category_table).
+    /// The current buffer's table (BVAR `category_table`).
     pub(crate) fn current_category_table(&mut self) -> super::super::Out {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let table = match &self.vm.objects[index] {
@@ -69,13 +69,13 @@ impl Leaf<'_> {
         Ok(())
     }
 
-    /// CHAR_HAS_CATEGORY of C in TABLE.
+    /// `CHAR_HAS_CATEGORY` of C in TABLE.
     pub(crate) fn char_has_category(&mut self, table: Value, c: usize, category: u8) -> std::result::Result<bool, Fault> {
         let set = self.char_table_element(table, c)?;
         Ok(self.bool_vector(set).ok().and_then(|bits| bits.get(category as usize)).unwrap_or(false))
     }
 
-    /// check_category_table: nil is the current buffer's table.
+    /// `check_category_table`: nil is the current buffer's table.
     pub(crate) fn check_category_table(&mut self, table: Value) -> super::super::Out {
         if table == Value::NIL { return self.current_category_table(); }
         if self.is_category_table(table) { Ok(table) } else { Err(Fault::Wrong("category-table-p", table)) }
@@ -104,7 +104,7 @@ impl Leaf<'_> {
         self.vector_set(docs, Value::integer(category as i64 - 32).unwrap(), doc).map(|_| ())
     }
 
-    /// hash_get_category_set: one shared set per distinct contents.
+    /// `hash_get_category_set`: one shared set per distinct contents.
     fn intern_category_set(&mut self, table: Value, set: Value) -> super::super::Out {
         let mut hash = self.category_table(table)?.extras()[1];
         if hash == Value::NIL {
@@ -117,7 +117,7 @@ impl Leaf<'_> {
         Ok(set)
     }
 
-    /// Fmodify_category_entry over [START, END], one slot range at a time.
+    /// `Fmodify_category_entry` over [START, END], one slot range at a time.
     pub(crate) fn modify_category_entry(&mut self, table: Value, start: usize, end: usize, category: usize, add: bool) -> std::result::Result<(), Fault> {
         let mut start = start;
         while start <= end {
@@ -135,7 +135,7 @@ impl Leaf<'_> {
         Ok(())
     }
 
-    /// copy_category_table: fresh sets everywhere, a fresh docstring vector.
+    /// `copy_category_table`: fresh sets everywhere, a fresh docstring vector.
     pub(crate) fn copy_category_table(&mut self, table: Value) -> super::super::Out {
         let mut copy = self.category_table_ref(table)?.clone();
         let entries = copy.entry_values();

@@ -1,4 +1,4 @@
-//! `copy-file' and the destination expansion and overwrite rules shared
+//! `copy-file` and the destination expansion and overwrite rules shared
 //! with renames, hard links and symbolic links.
 use super::{Fault, Leaf, Next, Step, Value};
 use super::file_error::errno;
@@ -9,11 +9,11 @@ use crate::host;
 use std::fs::{File, Metadata, Permissions};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
-/// fileio.c expand_cp_target (FILE, NEWNAME) for a primitive whose N
+/// fileio.c `expand_cp_target` (FILE, NEWNAME) for a primitive whose N
 /// arguments lead SAVED, FILE first and NEWNAME second, VALUE being the
 /// last step's result: FILE expanded, the name whose last component is
-/// taken (FILE's directory file name under DIRECTORY_FILE, as
-/// `rename-file' takes it, else FILE), that component when NEWNAME is a
+/// taken (FILE's directory file name under `DIRECTORY_FILE`, as
+/// `rename-file` takes it, else FILE), that component when NEWNAME is a
 /// directory name, else nil, and the target expanded. ME continues each
 /// step that calls Lisp; the expanded FILE and target, once both are known.
 pub(super) fn expand_target(cx: &mut Leaf<'_>, value: Value, saved: &[Value], n: usize, directory_file: bool, me: crate::prim::Then)
@@ -46,7 +46,7 @@ pub(super) fn expand_target(cx: &mut Leaf<'_>, value: Value, saved: &[Value], n:
     }
 }
 
-/// barf_or_query_if_file_exists for a NAME known to exist: nil signals,
+/// `barf_or_query_if_file_exists` for a NAME known to exist: nil signals,
 /// an integer asks, which a leaf cannot do; any other value replaces.
 pub(super) fn may_replace(cx: &mut Leaf<'_>, ok: Value, name: Value, operation: &str) -> std::result::Result<(), Fault> {
     if ok == Value::NIL {
@@ -58,7 +58,7 @@ pub(super) fn may_replace(cx: &mut Leaf<'_>, ok: Value, name: Value, operation: 
     Ok(())
 }
 
-/// fileio.c barf_or_query_if_file_exists refusing an existing NAME.
+/// fileio.c `barf_or_query_if_file_exists` refusing an existing NAME.
 pub(super) fn already_exists(cx: &mut Leaf<'_>, name: Value) -> Fault {
     let message = cx.string("File already exists");
     let data = cx.list(&[message, name]);

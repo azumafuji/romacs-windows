@@ -93,7 +93,7 @@ fn parse(argv: &[String], cwd: &Path) -> Result<Request, String> {
     Ok(request)
 }
 
-/// `$XDG_RUNTIME_DIR', else a private directory GNU's server.el would use.
+/// `$XDG_RUNTIME_DIR`, else a private directory GNU's server.el would use.
 fn runtime_dir() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|| {
         let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").expect("/proc/self"));
@@ -108,7 +108,7 @@ pub fn socket_path(name: &str) -> PathBuf {
 /// The systemd user unit that runs server NAME.
 pub(crate) fn unit(name: &str) -> String { format!("romacs-server-{name}") }
 
-/// The `systemd-run' command that starts server NAME's transient unit:
+/// The `systemd-run` command that starts server NAME's transient unit:
 /// EXE serving NAME with LAUNCH, in HOME, without the variables UNSET.
 fn unit_command(name: &str, exe: &Path, home: &Path, unset: &[&str], launch: &[String]) -> std::process::Command {
     let mut command = romacs_vm::host::child("systemd-run");
@@ -184,8 +184,8 @@ fn start(request: &Request) -> Result<(), String> {
         .and_then(|status| if status.success() { Ok(()) } else { Err(format!("setsid: {status}")) })
 }
 
-/// `--server-exited NAME': the server unit's ExecStopPost. systemd says how
-/// the server ended ($SERVICE_RESULT, $EXIT_CODE, $EXIT_STATUS); an end
+/// `--server-exited NAME`: the server unit's `ExecStopPost`. systemd says how
+/// the server ended (`$SERVICE_RESULT`, `$EXIT_CODE`, `$EXIT_STATUS`); an end
 /// other than success (a crash, a kill, a failing status) shows the desktop
 /// notification a launcher shows for a standalone session, naming the
 /// journal that holds the server's output. A stop or a logout's TERM is a
@@ -254,7 +254,7 @@ fn crash_notice(name: &str, result: &str, code: &str, status: &str) -> Option<(S
     Some((format!("Romacs exited ({how})"), format!("Log: journalctl --user -u {}", unit(name))))
 }
 
-/// LAUNCH as a server's: GNU's Lisp (`--loadup') unless it names a mode,
+/// LAUNCH as a server's: GNU's Lisp (`--loadup`) unless it names a mode,
 /// since a server runs server.el.
 fn server_launch(launch: &[String]) -> Vec<String> {
     let mode = launch.iter().any(|a| ["--loadup", "--gnu-lisp", "--no-gnu-lisp"].contains(&a.as_str()));

@@ -1,20 +1,20 @@
-//! `debug-on-event' (keyboard.c handle_user_signal): SIGUSR2 sent to a
+//! `debug-on-event` (keyboard.c `handle_user_signal`): SIGUSR2 sent to a
 //! session whose evaluator is busy enters the debugger at once, as C-g
 //! quits there: in a loop that reads no input, inside a long regexp search
-//! (the matcher's quit probe) and in a process wait (`accept-process-output'
+//! (the matcher's quit probe) and in a process wait (`accept-process-output`
 //! with nothing to read); it is not left as an event for an input read that
-//! never comes. Unlike C-g it quits under `inhibit-quit' too, which the
+//! never comes. Unlike C-g it quits under `inhibit-quit` too, which the
 //! handler clears.
 #[path = "support/installed.rs"]
 mod installed;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Run BODY after `debug-on-event' and a debugger that prints its
+/// Run BODY after `debug-on-event` and a debugger that prints its
 /// arguments and exits; SIGUSR2 once BODY has begun. The debugger's line.
 fn debugger_line(name: &str, body: &str) -> String { debugger_line_after(name, "", body) }
 
-/// `debugger_line' with SETUP run before the session counts as begun.
+/// `debugger_line` with SETUP run before the session counts as begun.
 fn debugger_line_after(name: &str, setup: &str, body: &str) -> String {
     let dir = std::env::temp_dir().join(format!("romacs-debug-on-event-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

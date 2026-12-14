@@ -15,9 +15,9 @@ use romacs_layout_input::{Query, Reply};
 
 const INT_MAX: i64 = i32::MAX as i64;
 
-/// How a window labels its lines (maybe_produce_line_number): numbers of
-/// at least WIDTH digits, relative to POINT_LINE (an index) or absolute,
-/// point's absolute when CURRENT_ABSOLUTE, each glyph X wide.
+/// How a window labels its lines (`maybe_produce_line_number`): numbers of
+/// at least WIDTH digits, relative to `POINT_LINE` (an index) or absolute,
+/// point's absolute when `CURRENT_ABSOLUTE`, each glyph X wide.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LineLabels { pub width: i64, pub x: i64, pub relative: bool, pub current_absolute: bool, pub point_line: i64 }
 
@@ -36,11 +36,11 @@ impl LineLabels {
     }
 }
 
-/// The arguments window_text_pixel_size takes after WINDOW.
+/// The arguments `window_text_pixel_size` takes after WINDOW.
 pub(crate) struct TextSizeArgs { pub from: Value, pub to: Value, pub x_limit: Value, pub y_limit: Value, pub mode_lines: Value, pub ignore_line_at_end: Value }
 
 impl Leaf<'_> {
-    /// Fwindow_text_pixel_size (xdisp.c:12078): measure with WINDOW's
+    /// `Fwindow_text_pixel_size` (xdisp.c:12078): measure with WINDOW's
     /// buffer current.
     pub(crate) fn window_text_pixel_size(&mut self, window: Value, args: TextSizeArgs) -> super::super::Out {
         let area = self.windows().text_area(window, "window-text-pixel-size")?;
@@ -48,7 +48,7 @@ impl Leaf<'_> {
         self.with_buffer(buffer, |leaf| leaf.text_pixel_size(&area, buffer, &args))
     }
 
-    /// Fbuffer_text_pixel_size (xdisp.c:12158): BUFFER-OR-NAME's text as
+    /// `Fbuffer_text_pixel_size` (xdisp.c:12158): BUFFER-OR-NAME's text as
     /// WINDOW would show it, without the mode lines.
     pub(crate) fn buffer_text_pixel_size(&mut self, buffer_or_name: Value, window: Value, x_limit: Value, y_limit: Value, from: Value, to: Value) -> super::super::Out {
         let area = self.windows().text_area(window, "buffer-text-pixel-size")?;
@@ -102,7 +102,7 @@ impl Leaf<'_> {
         self.vm.set_var(slot, saved);
         outcome
     }
-    /// Fget_buffer, which must find a live buffer.
+    /// `Fget_buffer`, which must find a live buffer.
     fn live_buffer_named(&mut self, v: Value) -> std::result::Result<Value, Fault> {
         if matches!(self.vm.object_if(v), Some(Object::Buffer(_) | Object::ByteBuffer(_))) {
             self.vm.require_live_buffer(v).map_err(Fault::Error)?;
@@ -112,7 +112,7 @@ impl Leaf<'_> {
         self.vm.named_buffer(&name).ok_or_else(|| Fault::Wrong("bufferp", Value::NIL))
     }
 
-    /// window_text_pixel_size (xdisp.c:11742) over the rows painting lays
+    /// `window_text_pixel_size` (xdisp.c:11742) over the rows painting lays
     /// BUFFER's text out in from FROM to TO, in AREA's window as wide as
     /// X-LIMIT when given: the widest row, capped there or at the text
     /// area's width, and the rows' height, less the row holding TO's with
@@ -239,22 +239,22 @@ impl Leaf<'_> {
         Value::integer(moved).map_err(Fault::Error)
     }
 
-    /// The windows argument `pre-redisplay-function' takes now, if a host
+    /// The windows argument `pre-redisplay-function` takes now, if a host
     /// lays the frame out and it has anything to do.
     pub(crate) fn pre_redisplay_call(&mut self) -> std::result::Result<Option<Value>, Fault> {
         if !self.vm.redisplays() { return Ok(None); }
         self.vm.pre_redisplay_call().map_err(Fault::Error)
     }
 
-    /// The hooks `pre_redisplay_call' named have run.
+    /// The hooks `pre_redisplay_call` named have run.
     pub(crate) fn pre_redisplay_ran(&mut self) {
         self.vm.pre_redisplay_ran();
     }
 
     /// Settle each live window's start as the next layout will
-    /// (`Vm::redisplay_point_visibility_now'), and record the end that
-    /// layout will show, so `window-end' without UPDATE (isearch's
-    /// `window-group-end') answers the new display too.
+    /// (`Vm::redisplay_point_visibility_now`), and record the end that
+    /// layout will show, so `window-end` without UPDATE (isearch's
+    /// `window-group-end`) answers the new display too.
     pub(crate) fn redisplay_point_visibility_now(&mut self) -> std::result::Result<Vec<Value>, Fault> {
         if !self.vm.redisplays() { return Ok(Vec::new()); }
         let scrolled = self.vm.redisplay_point_visibility_now().map_err(Fault::Error)?;
@@ -285,13 +285,13 @@ impl Leaf<'_> {
     }
 
     /// Whether WINDOW's buffer bytes FROM..TO show other glyphs than their
-    /// characters (`text_shows_glyphs').
+    /// characters (`text_shows_glyphs`).
     pub(crate) fn window_text_shows_glyphs(&mut self, window: Value, from: usize, to: usize) -> std::result::Result<bool, Fault> {
         let buffer = self.windows().text_area(window, "redisplay")?.buffer;
         self.with_buffer(buffer, |leaf| leaf.text_shows_glyphs(from, to))
     }
 
-    /// Fvertical_motion (indent.c:2207): move point LINES screen lines (or,
+    /// `Fvertical_motion` (indent.c:2207): move point LINES screen lines (or,
     /// for (COLS . LINES), to column COLS of that line) as WINDOW (default
     /// the selected one) shows the current buffer, over paint's rows
     /// (`Vm::rows_vertical_motion`); the screen lines moved. A window
@@ -372,7 +372,7 @@ impl Leaf<'_> {
         Ok((self.position_of(buffer, byte)?, moved))
     }
 
-    /// Fline_pixel_height (xdisp.c:1545): the height of the screen line
+    /// `Fline_pixel_height` (xdisp.c:1545): the height of the screen line
     /// showing point in the selected window's buffer over paint's rows
     /// (`Vm::rows_line_height`); with no layout host, the frame's line.
     pub(crate) fn line_pixel_height(&mut self) -> super::super::Out {
@@ -382,7 +382,7 @@ impl Leaf<'_> {
         Value::integer(height).map_err(Fault::Error)
     }
 
-    /// Fpos_visible_in_window_p (window.c:1998): t, nil, or with PARTIALLY
+    /// `Fpos_visible_in_window_p` (window.c:1998): t, nil, or with PARTIALLY
     /// (X Y), or (X Y RTOP RBOT ROWH VPOS) for a partly visible row.
     pub(crate) fn pos_visible_in_window_p(&mut self, pos: Value, window: Value, partially: Value) -> super::super::Out {
         let caller = "pos-visible-in-window-p";
@@ -404,7 +404,7 @@ impl Leaf<'_> {
     }
 
 
-    /// Fwindow_end (window.c:1782). With UPDATE, a window a host lays out
+    /// `Fwindow_end` (window.c:1782). With UPDATE, a window a host lays out
     /// answers over paint's rows from its start (`Vm::rows_window_end`), as
     /// GNU recomputes an end its display may not have caught up with;
     /// elsewhere, as GNU's batch, the end the last layout recorded.
@@ -429,7 +429,7 @@ impl Leaf<'_> {
     }
 
 
-    /// Fposn_at_point (keyboard.c:13054): where WINDOW shows POS
+    /// `Fposn_at_point` (keyboard.c:13054): where WINDOW shows POS
     /// (`Leaf::placed`), as posn-at-x-y would name it there. The initial
     /// frame shows nothing, so the answer there is nil.
     pub(crate) fn posn_at_point(&mut self, pos: Value, window: Value) -> super::super::Out {
@@ -509,7 +509,7 @@ impl Leaf<'_> {
     }
 
 
-    /// make_lispy_position's list for a place of window W: its PART's
+    /// `make_lispy_position`'s list for a place of window W: its PART's
     /// symbol, or the buffer position in the text area, at (X . Y), with
     /// what is shown there. (X . Y) counts from the text area's top, below
     /// the header line.
@@ -531,7 +531,7 @@ impl Leaf<'_> {
         Ok(self.vm.list_value(&[w, place, xy, zero, string, pos, col_row, image, offset, size]))
     }
 
-    /// Fposn_at_x_y (keyboard.c:13012): make_lispy_position at pixel X, Y
+    /// `Fposn_at_x_y` (keyboard.c:13012): `make_lispy_position` at pixel X, Y
     /// of a frame, or of a window, from its text area's left edge unless
     /// WHOLE. A frame's pixel outside its windows is (FRAME nil (X . Y) 0).
     pub(crate) fn posn_at_x_y(&mut self, x: Value, y: Value, frame_or_window: Value, whole: Value) -> super::super::Out {
@@ -614,7 +614,7 @@ impl Leaf<'_> {
         Ok(Posn { pos, col: placed.col, row: placed.vpos, dx, dy, width: placed.rect[2], height: placed.rect[3], object })
     }
 
-    /// The `display' object at buffer position POS for a click on its row,
+    /// The `display` object at buffer position POS for a click on its row,
     /// using `laid`'s HIT `(display_byte, buffer_byte, shown)`.
     fn posn_object(
         &mut self, w: Value, buffer: Value, pos: i64, in_glyph: bool,
@@ -695,7 +695,7 @@ impl Leaf<'_> {
 
     /// The position SCAN finds in the current buffer's accessible bytes.
     /// It tests only ASCII blanks; a byte inside a character it passed
-    /// becomes the end of that character, as fetch_char_advance leaves it.
+    /// becomes the end of that character, as `fetch_char_advance` leaves it.
     fn accessible_scan(&mut self, scan: impl FnOnce(&[u8]) -> usize) -> std::result::Result<i64, Fault> {
         let text = self
             .vm
@@ -774,7 +774,7 @@ impl Leaf<'_> {
     }
     /// The line of the first element AREA's window shows of the current
     /// buffer from POS: past text there it hides or replaces with nothing.
-    /// Where the iterator refuses what it finds first (a `(when FORM ...)'
+    /// Where the iterator refuses what it finds first (a `(when FORM ...)`
     /// display specification), the row starts at POS.
     fn shown_line(&mut self, area: &TextArea, pos: i64) -> std::result::Result<i64, Fault> {
         let buffer = self.vm.buffer_cell();
@@ -824,7 +824,7 @@ impl Leaf<'_> {
     }
 
     /// line-number-display-width (indent.c:2150) for the selected window:
-    /// the label's digits, or with PIXELWISE `columns' the row prefix in
+    /// the label's digits, or with PIXELWISE `columns` the row prefix in
     /// frame columns, else in pixels.
     pub(crate) fn line_number_display_width(&mut self, pixelwise: Value) -> super::super::Out {
         let window = self.vm.selected_window_value().map_err(Fault::Error)?;
@@ -837,7 +837,7 @@ impl Leaf<'_> {
         Value::integer(if pixelwise != Value::NIL { pixels } else { width }).map_err(Fault::Error)
     }
 
-    /// GNU's line_number_display_width (indent.c:2122) for AREA's window:
+    /// GNU's `line_number_display_width` (indent.c:2122) for AREA's window:
     /// its labels' digits and their row prefix in pixels, as the window
     /// start's line produces them.
     fn line_number_widths(&mut self, area: &TextArea) -> std::result::Result<(i64, i64), Fault> {
@@ -914,17 +914,17 @@ impl Placed {
     }
 }
 
-/// A text-area `display' object at a position.
+/// A text-area `display` object at a position.
 enum DisplayObject { Image(Value), String(Value) }
 
 /// The object carried in a `Posn': an image/surface spec or `(STRING . POS)'.
 enum PosnObject { Image(Value), String(Value, usize) }
 
-/// buffer_posn_from_coords's answer.
+/// `buffer_posn_from_coords`'s answer.
 struct Posn { pos: i64, col: i64, row: i64, dx: i64, dy: i64, width: i64, height: i64, object: Option<PosnObject> }
 
-/// window_text_pixel_size's X-LIMIT and Y-LIMIT: the widest x (nil none,
-/// anything but a natural number INT_MAX) and the tallest y (nil INT_MAX,
+/// `window_text_pixel_size`'s X-LIMIT and Y-LIMIT: the widest x (nil none,
+/// anything but a natural number `INT_MAX`) and the tallest y (nil `INT_MAX`,
 /// anything but a natural number 0).
 fn limits(args: &TextSizeArgs) -> (Option<i64>, i64) {
     let max_x = match args.x_limit.integer_value() {

@@ -404,7 +404,7 @@ impl<'a> TextMut<'a> {
             Self::Unibyte(b) => b.replace_piece(r, piece, false),
         }
     }
-    /// Replace R with INSERTED; with BEFORE_MARKERS an insertion leaves
+    /// Replace R with INSERTED; with `BEFORE_MARKERS` an insertion leaves
     /// every marker at it after the new bytes.
     pub(crate) fn replace_with_bias(
         &mut self,
@@ -570,7 +570,7 @@ impl Vm {
         self.text_at_mut(index)
     }
     /// Byte range R of buffer INDEX as a Lisp string object, keeping text
-    /// properties when WITH_PROPERTIES is true.
+    /// properties when `WITH_PROPERTIES` is true.
     pub(crate) fn text_substring_object(
         &mut self,
         index: usize,

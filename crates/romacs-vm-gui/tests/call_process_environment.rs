@@ -1,5 +1,5 @@
-//! callproc.c make_environment_block and emacs_spawn against pinned GNU, in
-//! a `--batch' session: a child sees each name's first `process-environment'
+//! callproc.c `make_environment_block` and `emacs_spawn` against pinned GNU, in
+//! a `--batch` session: a child sees each name's first `process-environment`
 //! entry, a lone name hides the later definitions of its name and is left
 //! out, and the child runs in a session of its own with no signal ignored
 //! or blocked.

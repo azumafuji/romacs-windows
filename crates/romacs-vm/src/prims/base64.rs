@@ -3,10 +3,10 @@
 use super::*;
 use super::insdel::fixnum;
 
-/// MIME_LINE_LENGTH: base64-encode-string breaks lines at 76 characters.
+/// `MIME_LINE_LENGTH`: base64-encode-string breaks lines at 76 characters.
 const LINE_GROUPS: usize = 76 / 4;
 
-/// fns.c base64_char_to_value: -1 ignorable whitespace, 0 invalid, else
+/// fns.c `base64_char_to_value`: -1 ignorable whitespace, 0 invalid, else
 /// one more than the digit's value.
 #[inline]
 fn digit(c: u8, url: bool) -> i32 {
@@ -74,7 +74,7 @@ fn encode_buffer(len: usize, line_break: bool) -> Vec<u8> {
     Vec::with_capacity(len.div_ceil(3) * 4 + breaks)
 }
 
-/// fns.c base64_encode_1 over OCTETS, appended to OUT.
+/// fns.c `base64_encode_1` over OCTETS, appended to OUT.
 fn encode_into(out: &mut Vec<u8>, octets: &[u8], line_break: bool, pad: bool, url: bool) {
     let table = alphabet(url);
     for (group, chunk) in octets.chunks(3).enumerate() {
@@ -248,7 +248,7 @@ fn base64_decode_string(cx, string: Value; optional base64url: Value, ignore_inv
 fn position(v: Value) -> i64 { v.integer_value().expect("saved buffer position") }
 
 /// Insert TEXT, the coded region BEG..END, at BEG, then delete the old text.
-/// With SIGNALS, an empty TEXT still gets its after-change, which `insert'
+/// With SIGNALS, an empty TEXT still gets its after-change, which `insert`
 /// skips: the decoder signals its insertion itself (fns.c:4391).
 fn replace_region(cx: &mut Leaf<'_>, from: i64, to: i64, text: Value, length: i64, signals: bool) -> Next {
     let saved = vec![fixnum(from), fixnum(to), fixnum(cx.point_char()?), fixnum(length)];

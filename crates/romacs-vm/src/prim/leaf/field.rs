@@ -1,11 +1,11 @@
-//! editfns.c fields: find_field over the `field' char-property, and
+//! editfns.c fields: `find_field` over the `field` char-property, and
 //! constrain-to-field, which the field primitives and the field-respecting
 //! line and word motion share.
 use super::*;
 use crate::coordinates::{ByteOffset, CharOffset};
 
 impl Leaf<'_> {
-    /// CHECK_FIXNUM_COERCE_MARKER.
+    /// `CHECK_FIXNUM_COERCE_MARKER`.
     fn field_position(&self, value: Value) -> std::result::Result<i64, Fault> {
         match self.marker_position(value) {
             Some(Some(n)) => Ok(n),
@@ -14,15 +14,15 @@ impl Leaf<'_> {
         }
     }
 
-    /// POSITION's PROPERTY as Fget_char_property sees it in the current buffer.
+    /// POSITION's PROPERTY as `Fget_char_property` sees it in the current buffer.
     pub(crate) fn char_property_here(&mut self, position: i64, property: Value) -> super::super::Out {
         self.vm.char_property_accessible(position, property)
     }
 
-    /// editfns.c find_field: the start and end of the field at POS (point
+    /// editfns.c `find_field`: the start and end of the field at POS (point
     /// when nil), each computed only if asked for. A position between two
     /// fields belongs to the one an inserted character would join (its
-    /// stickiness); with MERGE, to both, and a `boundary' field between
+    /// stickiness); with MERGE, to both, and a `boundary` field between
     /// two others joins them. The limits bound the scans, not that choice.
     pub(crate) fn find_field(
         &mut self,
@@ -71,7 +71,7 @@ impl Leaf<'_> {
         Ok((beg, end))
     }
 
-    /// editfns.c Fconstrain_to_field: NEW (point when nil, which then
+    /// editfns.c `Fconstrain_to_field`: NEW (point when nil, which then
     /// moves) pulled back to the field of OLD.
     pub(crate) fn constrain_to_field(
         &mut self,
@@ -91,7 +91,7 @@ impl Leaf<'_> {
         Value::integer(constrained).map_err(Fault::Error)
     }
 
-    /// editfns.c Fline_beginning_position and Fline_end_position: the
+    /// editfns.c `Fline_beginning_position` and `Fline_end_position`: the
     /// line boundary N lines on, constrained to point's field unless that
     /// would leave the boundary's line. A beginning N lines away escapes
     /// from a field edge at point.
@@ -137,10 +137,10 @@ impl Leaf<'_> {
         Ok(if crosses && (only_in_line == Value::NIL || !self.newline_between(new, bound)?) { bound } else { new })
     }
 
-    /// Whether a `field' char-property is non-nil at character position NEW
+    /// Whether a `field` char-property is non-nil at character position NEW
     /// or OLD, or at the character before either: a non-sticky field such
-    /// as a prompt ends there with no `field' at the position itself.
-    /// A position outside BEGV..ZV signals as `get-char-property' does.
+    /// as a prompt ends there with no `field` at the position itself.
+    /// A position outside BEGV..ZV signals as `get-char-property` does.
     fn field_near(&mut self, new: i64, old: i64, (begv, zv): (i64, i64)) -> std::result::Result<bool, Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let accessible = (begv..=zv).contains(&new) && (begv..=zv).contains(&old);
@@ -156,7 +156,7 @@ impl Leaf<'_> {
             || (old > begv && self.char_property_here(old - 1, key)? != Value::NIL))
     }
 
-    /// `field_near' at bytes NEW and OLD of BUFFER, the current buffer and
+    /// `field_near` at bytes NEW and OLD of BUFFER, the current buffer and
     /// a multibyte one, each in its accessible region: read where they are,
     /// converting no position.
     fn field_near_bytes(&mut self, buffer: Value, new: ByteOffset, old: ByteOffset) -> std::result::Result<bool, Fault> {

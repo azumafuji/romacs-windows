@@ -33,13 +33,13 @@ const HEADER: usize = 10;
 /// hello.
 const PACKET: usize = INLINE_LIMIT + 1024;
 const FLAG_SEALED: u8 = 1;
-/// How long a worker has to end after SIGTERM, past `isolate-kill-timeout',
+/// How long a worker has to end after SIGTERM, past `isolate-kill-timeout`,
 /// the spawner's own escalation while it lives.
 const TERMINATION_SECONDS: u32 = 2;
 
-/// Frame kinds. `fork' (spawner to zygote: make a child, whose socket
-/// rides beside the frame), `forked' (zygote to spawner: its pid and
-/// pidfd) and `reaped' (zygote to spawner: a child's wait status) are the
+/// Frame kinds. `fork` (spawner to zygote: make a child, whose socket
+/// rides beside the frame), `forked` (zygote to spawner: its pid and
+/// pidfd) and `reaped` (zygote to spawner: a child's wait status) are the
 /// zygote protocol (worker-vms design §2.2); `died` is never sent.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -56,7 +56,7 @@ impl Kind {
             Kind::Fork => "fork", Kind::Forked => "forked", Kind::Reaped => "reaped", Kind::Memory => "memory", Kind::Text => "text",
         }
     }
-    /// The kinds Lisp posts (`romacs--isolate-post').
+    /// The kinds Lisp posts (`romacs--isolate-post`).
     const POSTED: [Kind; 10] = [Kind::Hello, Kind::Job, Kind::Result, Kind::Error, Kind::Message, Kind::Child, Kind::Retire,
                                Kind::Bye, Kind::Interrupt, Kind::Text];
     /// `memory` is among them, never among `POSTED`:
@@ -79,7 +79,7 @@ pub(crate) enum Payload {
     Unreadable(&'static str),
     Text(String),
     Status(i32),
-    /// A `fork' frame's socket, the child's end.
+    /// A `fork` frame's socket, the child's end.
     Socket(OwnedFd),
 }
 
@@ -172,7 +172,7 @@ impl Peer {
         self.send_bytes(&bytes, fd, wait)
     }
 
-    /// Send BYTES, one packet, with FD beside it; WAIT as `send'.
+    /// Send BYTES, one packet, with FD beside it; WAIT as `send`.
     fn send_bytes(&self, bytes: &[u8], fd: Option<BorrowedFd<'_>>, wait: bool) -> std::io::Result<()> {
         loop {
             match crate::host::send_packet(self.socket.as_fd(), bytes, fd) {
@@ -285,7 +285,7 @@ fn unforkable(workers: &HashMap<u64, Worker>, zygote: u64, worker: &Worker) -> b
 /// A worker this VM spawned, or had a zygote fork.
 pub(crate) struct Worker {
     peer: Peer,
-    /// 0 for a forked worker until its zygote's `forked' report.
+    /// 0 for a forked worker until its zygote's `forked` report.
     pid: i32,
     pidfd: Option<OwnedFd>,
     /// The children it reported and has not retired: pid to pidfd.
@@ -332,7 +332,7 @@ impl Worker {
 }
 
 /// The pool's memory, measured off the evaluator: reading a process's
-/// `smaps_rollup' walks its page tables, milliseconds each, tens with a
+/// `smaps_rollup` walks its page tables, milliseconds each, tens with a
 /// pool running, which a session must not wait for at a dispatch.
 #[derive(Default)]
 struct PoolMemory {
@@ -364,17 +364,17 @@ pub(crate) struct Isolates {
     /// The current waiters own this wake (isolate/wait.rs).
     awaiting: std::sync::Weak<OwnedFd>,
     workers: HashMap<u64, Worker>,
-    /// In a spawner, from its first use (`isolate_pool_memory').
+    /// In a spawner, from its first use (`isolate_pool_memory`).
     pool_memory: Option<std::sync::Arc<PoolMemory>>,
     next: u64,
     /// In a worker: the socket to its spawner.
     parent: Option<Peer>,
     /// In a worker: the running job's claim, the index of its marker entry
     /// on the signal-handler stack and its generation
-    /// (`Vm::isolate_claim').
+    /// (`Vm::isolate_claim`).
     claim: Option<(usize, u64)>,
     /// In a zygote: the sockets of children asked for, by generation,
-    /// from their `fork' frames until forked.
+    /// from their `fork` frames until forked.
     fork_sockets: HashMap<u64, OwnedFd>,
     /// In a zygote: its children not yet reaped, pid to pidfd.
     forked: HashMap<i32, OwnedFd>,
@@ -414,19 +414,19 @@ pub(crate) fn hello(boot: &str) -> String {
 /// The worker's parent socket, for what runs off the VM: the reports of the
 /// commands it starts (`process_jobs.rs`, `subprocess.rs`) and a job's
 /// memory exit. Weak, so it ends with the VM's parent peer; a forked child
-/// drops the zygote's and adopts its own (`fork_child_reinit').
+/// drops the zygote's and adopts its own (`fork_child_reinit`).
 static PARENT_SOCKET: std::sync::Mutex<std::sync::Weak<OwnedFd>> = std::sync::Mutex::new(std::sync::Weak::new());
 
 fn parent_socket() -> Option<std::sync::Arc<OwnedFd>> {
     PARENT_SOCKET.lock().unwrap_or_else(std::sync::PoisonError::into_inner).upgrade()
 }
 
-/// How long a `memory' frame or a command's report waits for room in the
+/// How long a `memory` frame or a command's report waits for room in the
 /// spawner's socket; past it the frame or report is lost.
 const REPORT_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Send BYTES to the spawner over SOCKET, one packet with PIDFD beside it,
-/// waiting up to REPORT_WAIT for room.
+/// waiting up to `REPORT_WAIT` for room.
 fn send_report(socket: BorrowedFd<'_>, bytes: &[u8], pidfd: Option<BorrowedFd<'_>>) -> std::io::Result<()> {
     let deadline = crate::host::monotonic() + REPORT_WAIT;
     loop {
@@ -442,7 +442,7 @@ fn send_report(socket: BorrowedFd<'_>, bytes: &[u8], pidfd: Option<BorrowedFd<'_
 }
 
 /// The fixed exit status of a job child that grew past its budget: a
-/// diagnostic only; the reason travels as a `memory' frame.
+/// diagnostic only; the reason travels as a `memory` frame.
 const JOB_MEMORY_EXIT: i32 = 87;
 
 /// End this job child at once, its heap grown past its budget: native, no
@@ -490,7 +490,7 @@ impl Vm {
     }
 
     /// Ask zygote ZYGOTE, a worker that became one, for a child: a socket
-    /// pair, the child's end sent in a `fork' frame. The child's id, its
+    /// pair, the child's end sent in a `fork` frame. The child's id, its
     /// pid and pidfd known once the zygote reports it forked.
     pub(crate) fn isolate_fork_request(&mut self, zygote: u64) -> Result<u64> {
         let (ours, theirs) = crate::host::socketpair().map_err(|e| e.to_string())?;
@@ -503,10 +503,10 @@ impl Vm {
         Ok(id)
     }
 
-    /// In a zygote: fork the child the `fork' frame of GENERATION asked
+    /// In a zygote: fork the child the `fork` frame of GENERATION asked
     /// for. In the zygote, the child's pid; in the child, None, once it is
-    /// a worker of the spawner's own (`fork_child_reinit'). The child runs
-    /// nothing until `isolate_release' has reported it to the spawner: a
+    /// a worker of the spawner's own (`fork_child_reinit`). The child runs
+    /// nothing until `isolate_release` has reported it to the spawner: a
     /// zygote that dies first ends it unrun, so a job the spawner never
     /// heard was forked never ran. Refused while a thread other than the
     /// caller and the parked main thread runs: a fork keeps only the caller.
@@ -576,7 +576,7 @@ impl Vm {
         matches!(self.mutator.signal_handlers.get(index), Some(&crate::threaded::SignalHandler::Job(g)) if g == generation)
             .then_some(generation)
     }
-    /// `romacs--isolate-claim': GENERATION's job runs from here, inside the
+    /// `romacs--isolate-claim`: GENERATION's job runs from here, inside the
     /// handler that encloses the call, under a marker entry above it. Jobs
     /// do not nest.
     pub(crate) fn isolate_claim_job(&mut self, generation: u64) -> Result<()> {
@@ -613,7 +613,7 @@ impl Vm {
     }
 
     /// In a child just forked from ZYGOTE, over SOCKET to the spawner: what
-    /// is per process, reset (as `world_reinit' does for a restored
+    /// is per process, reset (as `world_reinit` does for a restored
     /// process), then its hello. The heap, symbols and features are the
     /// zygote's, which is the point; a job brings its directory and
     /// bindings.
@@ -709,7 +709,7 @@ impl Vm {
     }
 
     /// At an engine safepoint after SIGUSR1: whether the spawner's interrupt
-    /// names the running job. The spawner sends an `interrupt' frame for a
+    /// names the running job. The spawner sends an `interrupt` frame for a
     /// generation before the signal, so the frame is readable here: those
     /// naming the running generation are taken, and the answer is yes; one
     /// naming a queued job stays for the loop to cancel that job; a late one
@@ -777,7 +777,7 @@ impl Vm {
     }
 
     /// In a worker, the wake pipe its spawner's interrupt (SIGUSR1) and
-    /// termination (SIGTERM) write (`host::catch_isolate_signals'): the
+    /// termination (SIGTERM) write (`host::catch_isolate_signals`): the
     /// signal lands on any thread, so every wait the worker makes polls this
     /// beside its own descriptors, and drains it on waking; the flags, not
     /// the bytes, say what happened.
@@ -890,7 +890,7 @@ impl Vm {
     }
 
     /// A worker never forked dies (status unknown) once its zygote has,
-    /// whose socket, read before its death was settled, held no `forked'
+    /// whose socket, read before its death was settled, held no `forked`
     /// report for it: the zygote released no such child, so it ran
     /// nothing. Whether any died.
     fn settle_unforked(&mut self) -> bool {
@@ -994,7 +994,7 @@ impl Vm {
     /// reported and did not retire, through its pidfd: what the worker's own
     /// subprocess table would have done had it shut down. The outcomes, one
     /// per child: `(PID . ok)`, `(PID . gone)` (ESRCH: the group is no more),
-    /// `(PID . leader-only)` (no PIDFD_SIGNAL_PROCESS_GROUP on this kernel:
+    /// `(PID . leader-only)` (no `PIDFD_SIGNAL_PROCESS_GROUP` on this kernel:
     /// the leader alone was signalled), `(PID . ERRNO-TEXT)`.
     pub(crate) fn isolate_signal_children(&mut self, id: u64) -> Result<Value> {
         let worker = self.isolates.workers.get_mut(&id).ok_or_else(|| format!("no isolate {id}"))?;

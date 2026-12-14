@@ -96,9 +96,9 @@ fn vm_signalled() -> (Vm, Arc<romacs_vm::QuitSignal>) {
     (vm, signal)
 }
 
-/// On another thread, once the engine has question NAME: AT_START, then,
+/// On another thread, once the engine has question NAME: `AT_START`, then,
 /// should the wait never end, NAME released after a while, so a wait that
-/// misses AT_START answers instead of hanging the test.
+/// misses `AT_START` answers instead of hanging the test.
 fn meanwhile(name: &'static str, at_start: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         host().until("the question", |s| s.started.contains(name));

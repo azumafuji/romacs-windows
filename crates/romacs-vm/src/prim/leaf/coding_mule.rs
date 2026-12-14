@@ -1,9 +1,9 @@
 //! coding.c's charset-switching codecs over the coding owner's tokens
-//! (prim/leaf/coding.rs): ISO-2022 (decode_coding_iso_2022,
-//! encode_coding_iso_2022), emacs-mule (decode_coding_emacs_mule,
-//! encode_coding_emacs_mule), and the SJIS and Big5 encoders. Line ends
-//! are converted around them by the owner, as GNU's decode_eol and
-//! consume_chars do. Composition sequences signal (ledger/divergences
+//! (prim/leaf/coding.rs): ISO-2022 (`decode_coding_iso_2022`,
+//! `encode_coding_iso_2022`), emacs-mule (`decode_coding_emacs_mule`,
+//! `encode_coding_emacs_mule`), and the SJIS and Big5 encoders. Line ends
+//! are converted around them by the owner, as GNU's `decode_eol` and
+//! `consume_chars` do. Composition sequences signal (ledger/divergences
 //! VM2-CODING-COMPOSITION).
 use super::*;
 use super::coding::{CodingToken, Decoded, Runs, num};
@@ -334,7 +334,7 @@ impl IsoDecoder<'_> {
 }
 
 impl Leaf<'_> {
-    /// setup_coding_system's ISO-2022 state for ATTRS.
+    /// `setup_coding_system`'s ISO-2022 state for ATTRS.
     fn iso_state(&mut self, attrs: Value) -> std::result::Result<IsoState, Fault> {
         let flags = self.vector_get(attrs, num(23))?.integer_value().unwrap_or(0);
         let initial_vector = self.vector_get(attrs, num(20))?;
@@ -440,8 +440,8 @@ impl Leaf<'_> {
         Ok(Some((id, code)))
     }
 
-    /// coding.c encode_coding_iso_2022 over TOKENS whose line ends
-    /// consume_chars already converted (MAC: CR ends a line).
+    /// coding.c `encode_coding_iso_2022` over TOKENS whose line ends
+    /// `consume_chars` already converted (MAC: CR ends a line).
     pub(super) fn coding_encode_iso_2022(&mut self, attrs: Value, tokens: &[CodingToken], mac: bool) -> std::result::Result<Vec<u8>, Fault> {
         let mut iso = self.iso_state(attrs)?;
         let flags = iso.flags;
@@ -489,7 +489,7 @@ impl Leaf<'_> {
         Ok(out)
     }
 
-    /// charset.c char_charset over a non-nil charset LIST: the first that
+    /// charset.c `char_charset` over a non-nil charset LIST: the first that
     /// encodes C.
     fn charset_in_list(&mut self, list: &[usize], c: u32) -> std::result::Result<Option<usize>, Fault> {
         for &id in list {
@@ -498,7 +498,7 @@ impl Leaf<'_> {
         Ok(None)
     }
 
-    /// ENCODE_ISO_CHARACTER: C of charset ID, designated and invoked first
+    /// `ENCODE_ISO_CHARACTER`: C of charset ID, designated and invoked first
     /// when it must be.
     fn iso_encode_char(&mut self, iso: &mut IsoState, id: usize, c: u32, out: &mut Vec<u8>) -> std::result::Result<(), Fault> {
         let code = self.charset_encode(self.vm.charsets.ids[id], c)?.unwrap_or(0);
@@ -530,7 +530,7 @@ impl Leaf<'_> {
         Err(Fault::Error("VM2 ISO-2022 encoding could not invoke the character's charset".into()))
     }
 
-    /// encode_invocation_designation.
+    /// `encode_invocation_designation`.
     fn iso_invoke_designate(&mut self, iso: &mut IsoState, id: usize, out: &mut Vec<u8>) {
         let reg = match iso.designation.iter().position(|&d| d == id as i32) {
             Some(reg) => reg,
@@ -556,7 +556,7 @@ impl Leaf<'_> {
         }
     }
 
-    /// ENCODE_DESIGNATION of charset ID to register REG.
+    /// `ENCODE_DESIGNATION` of charset ID to register REG.
     fn iso_designate(&mut self, iso: &mut IsoState, id: usize, reg: usize, out: &mut Vec<u8>) {
         let chars96 = self.charset_chars96(id);
         let record = self.charset_record_of(id);
@@ -580,7 +580,7 @@ impl Leaf<'_> {
         iso.designation[reg] = id as i32;
     }
 
-    /// ENCODE_RESET_PLANE_AND_REGISTER.
+    /// `ENCODE_RESET_PLANE_AND_REGISTER`.
     fn iso_reset(&mut self, iso: &mut IsoState, out: &mut Vec<u8>) {
         if iso.invocation[0] != 0 { out.push(0x0F); iso.invocation[0] = 0; }
         for reg in 0..4 {
@@ -591,7 +591,7 @@ impl Leaf<'_> {
         }
     }
 
-    /// encode_designation_at_bol: the designations the line starting at
+    /// `encode_designation_at_bol`: the designations the line starting at
     /// TOKENS requests, before its first character.
     fn iso_designate_at_bol(&mut self, iso: &mut IsoState, list: &[usize], tokens: &[CodingToken], out: &mut Vec<u8>) -> std::result::Result<(), Fault> {
         let mut r = [None; 4];
@@ -657,7 +657,7 @@ impl Leaf<'_> {
         Ok((out, runs))
     }
 
-    /// coding.c encode_coding_emacs_mule over line-converted TOKENS.
+    /// coding.c `encode_coding_emacs_mule` over line-converted TOKENS.
     pub(super) fn coding_encode_emacs_mule(&mut self, attrs: Value, tokens: &[CodingToken]) -> std::result::Result<Vec<u8>, Fault> {
         let list = self.vm.charsets.mule_list.clone();
         let default = self.vector_get(attrs, num(11))?.integer_value().unwrap_or(32) as u32;
@@ -692,7 +692,7 @@ impl Leaf<'_> {
         Ok(out)
     }
 
-    /// coding.c encode_coding_sjis (SJIS) or encode_coding_big5 over
+    /// coding.c `encode_coding_sjis` (SJIS) or `encode_coding_big5` over
     /// line-converted TOKENS; the charset list is (ROMAN KANA KANJI
     /// [KANJI2]) or (ROMAN BIG5).
     pub(super) fn coding_encode_double(&mut self, attrs: Value, tokens: &[CodingToken], sjis: bool) -> std::result::Result<Vec<u8>, Fault> {
@@ -736,7 +736,7 @@ impl Leaf<'_> {
     }
 }
 
-/// coding.h JIS_TO_SJIS, or JIS_TO_SJIS2 for JIS X 0213 plane 2.
+/// coding.h `JIS_TO_SJIS`, or `JIS_TO_SJIS2` for JIS X 0213 plane 2.
 fn jis_to_sjis(code: u32, plane2: bool) -> [u8; 2] {
     let (j1, j2) = (code >> 8, code & 0xFF);
     let (s1, s2) = if j1 & 1 != 0 {

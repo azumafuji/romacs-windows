@@ -16,9 +16,9 @@ pub struct PaneHeaders {
 /// One window's pane header: one row of TEXT, HEIGHT pixels tall at X, Y
 /// and WIDTH wide in the frame (its pane's box, above the window's body),
 /// on FACE's background, drawn as SHAPE says. RULE is the face of its
-/// hairline: across the right-align marker's room (`Pill'), along its
-/// bottom edge (`Strip'). ACCENT is the colour of the bar at its left edge
-/// (`strip', the focused pane's). A `Float` header is inset in its pane's
+/// hairline: across the right-align marker's room (`Pill`), along its
+/// bottom edge (`Strip`). ACCENT is the colour of the bar at its left edge
+/// (`strip`, the focused pane's). A `Float` header is inset in its pane's
 /// top left corner, over the body, rather than above it.
 #[derive(Clone, Debug, PartialEq, romacs_snapshot::Snapshot)]
 pub struct PaneHeaderSnapshot {
@@ -74,7 +74,7 @@ impl PaneHeaderSnapshot {
 /// What a marked band's painter reads of its text besides faces
 /// (VM2-PANE-HEADER): the segments it is made of, each a pill on its own
 /// background or not, and the characters drawn as icons (byte, the icon's
-/// character). A segment named `right-align' splits the band: what comes
+/// character). A segment named `right-align` splits the band: what comes
 /// after it is laid out from the right edge.
 #[derive(Clone, Debug, Default, PartialEq, romacs_snapshot::Snapshot)]
 pub struct BandMarks {
@@ -92,7 +92,7 @@ pub struct Segment {
 
 /// A rounded background behind a segment's text: its colour, corner
 /// radius in pixels, the colour of the text on it where the pill gives
-/// its own (`romacs-pill-text'), and of its 1 px outline where it has one
+/// its own (`romacs-pill-text`), and of its 1 px outline where it has one
 /// (a floating header's, read over bright and dark content alike).
 #[derive(Clone, Copy, Debug, PartialEq, romacs_snapshot::Snapshot)]
 pub struct Pill {
@@ -103,10 +103,10 @@ pub struct Pill {
 }
 
 impl BandMarks {
-    /// The bytes of the `right-align' marker, where the band splits.
+    /// The bytes of the `right-align` marker, where the band splits.
     pub fn right_align(&self) -> Option<Range<usize>> { self.marker("right-align") }
 
-    /// The bytes of the `centre-align' marker, where the band's centred zone
+    /// The bytes of the `centre-align` marker, where the band's centred zone
     /// starts.
     pub fn centre(&self) -> Option<Range<usize>> { self.marker("centre-align") }
 
@@ -128,7 +128,7 @@ impl BandMarks {
     }
 }
 
-/// The width of a band's accent block at its left edge (a `strip' pane
+/// The width of a band's accent block at its left edge (a `strip` pane
 /// header's on the focused pane), which no character covers.
 pub const BAND_ACCENT: f32 = 3.0;
 
@@ -153,12 +153,12 @@ impl BandMarks {
     /// room at either end, goes in text order, given ADVANCES, their
     /// advances: its x from the band's left edge and its advance, or None
     /// where the band clips it (modeline.md §14). The right zone, after
-    /// the `right-align' marker, is flush with the right end and shows
+    /// the `right-align` marker, is flush with the right end and shows
     /// whole when it fits beside the left zone; where it does not, the
     /// left zone (the buffer's tab) shows first and the right zone a
-    /// prefix after it. The centred zone, between the `centre-align' marker
+    /// prefix after it. The centred zone, between the `centre-align` marker
     /// and that one, is centred on the band and held at least
-    /// `BAND_ZONE_GAP' from either side, pushed as little as that
+    /// `BAND_ZONE_GAP` from either side, pushed as little as that
     /// needs; with no room for both gaps it follows the left zone, both
     /// clipped where the right zone starts. Each zone shows a prefix of
     /// its characters, and a marker's characters span the room before the
@@ -213,7 +213,7 @@ impl BandMarks {
         places.into_iter().map(|place| place.map(|(x, w)| (x + pad, w))).collect()
     }
 
-    /// What a marked band of TEXT shows, placed by PLACES (`places'):
+    /// What a marked band of TEXT shows, placed by PLACES (`places`):
     /// each shown character, an icon's character where it is drawn as
     /// one, and for each marker's room as many spaces as COLUMN-wide cells
     /// fill it.

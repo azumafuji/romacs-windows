@@ -1,5 +1,5 @@
-//! fns.c's digests (`crate::digest'); `secure-hash' and `md5' choose and
-//! encode their data in Lisp, as extract_data_from_object does in C
+//! fns.c's digests (`crate::digest`); `secure-hash` and `md5` choose and
+//! encode their data in Lisp, as `extract_data_from_object` does in C
 //! (lisp/vm/prelude.el).
 use super::*;
 

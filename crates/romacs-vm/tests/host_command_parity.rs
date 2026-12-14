@@ -1,5 +1,5 @@
 //! The host's command and its wait in Rust (prims/keyboard.rs `host_command`,
-//! command_loop/idle.rs `event`) against the Lisp they replaced, kept here as
+//! `command_loop/idle.rs` `event`) against the Lisp they replaced, kept here as
 //! a fixture: the same session runs each case through both and sees the same
 //! value, reports, hook calls, debugger frames and recorded signaling
 //! function. The host's wait is held to what its Lisp did.
@@ -118,7 +118,7 @@ fn the_debugger_sees_the_same_frames() {
 }
 
 /// A `command-error-function` that throws to `top-level` from the report
-/// (command_turn.rs's case): the command and its error are still returned.
+/// (`command_turn.rs`'s case): the command and its error are still returned.
 #[test]
 fn a_report_that_throws_to_top_level_matches() {
     let report = "(setq command-error-function (lambda (data _context _signal) (push (list 'report (car data)) hp-log) (top-level)))";

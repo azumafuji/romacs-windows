@@ -113,7 +113,7 @@ fn window_el_fits_side_windows_as_pinned_gnu() {
 /// keymap-popup shows its popup in a bottom side window and fits it.
 /// The same callers on a window-system frame with window dividers and an
 /// internal border, which a batch frame never has (frame.c:5862), against
-/// pinned GNU X11 on the same frame (window_dividers.el and .gnu).
+/// pinned GNU X11 on the same frame (`window_dividers.el` and .gnu).
 #[test]
 fn window_el_fits_windows_with_dividers_as_pinned_gnu() {
     let failures = gui_probe::probe(include_str!("window_dividers.el"), include_str!("window_dividers.gnu"),

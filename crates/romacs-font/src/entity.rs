@@ -1,5 +1,5 @@
 //! GNU's font entities over the platform catalog: the installed faces
-//! `list-fonts', `find-font' and `font-family-list' report, with their
+//! `list-fonts`, `find-font` and `font-family-list` report, with their
 //! styles as GNU's ftfont.c reads them from Fontconfig (font.c's numeric
 //! weight, slant and width scales).
 
@@ -10,16 +10,16 @@ use crate::resolver::list_family;
 pub struct Entity {
     pub foundry: Option<String>,
     pub family: String,
-    /// font.c weight_table's scale: 80 regular, 200 bold.
+    /// font.c `weight_table`'s scale: 80 regular, 200 bold.
     pub weight: i64,
-    /// font.c slant_table's scale: 100 normal, 200 italic, 210 oblique.
+    /// font.c `slant_table`'s scale: 100 normal, 200 italic, 210 oblique.
     pub slant: i64,
-    /// font.c width_table's scale: 100 normal.
+    /// font.c `width_table`'s scale: 100 normal.
     pub width: i64,
     /// 0 proportional, 90 dual, 100 mono, 110 charcell.
     pub spacing: Option<i64>,
     pub file: String,
-    /// Fontconfig's `FC_INDEX' (collection face and named instance).
+    /// Fontconfig's `FC_INDEX` (collection face and named instance).
     pub index: u32,
 }
 
@@ -65,7 +65,7 @@ impl Catalog {
     }
 }
 
-/// Every installed family name, as GNU's `font-family-list' reads them:
+/// Every installed family name, as GNU's `font-family-list` reads them:
 /// Fontconfig's distinct family sets, the first name of each, scalable or
 /// not, in listing order.
 pub fn families() -> Vec<String> {

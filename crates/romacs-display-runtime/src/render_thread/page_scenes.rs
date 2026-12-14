@@ -1,7 +1,7 @@
 //! Page scenes: a scene the host draws over a block of a window's text in
 //! place of its cells (graphics design §2.4.3), the first placements of the
 //! scene graph on screen.  The block is a text animation's
-//! (romacs_display_protocol::text_animation); its kind names the scene, so
+//! (`romacs_display_protocol::text_animation`); its kind names the scene, so
 //! Lisp changes nothing to get it, and the cells it laid out stay in the
 //! buffer as its text and are what a display without a GPU draws.
 //!

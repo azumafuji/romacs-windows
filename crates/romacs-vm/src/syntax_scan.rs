@@ -13,7 +13,7 @@
 //! twice: what was read before a call keeps the syntax it had then.
 //!
 //! The syntax of a position is always looked up at that exact position,
-//! which is what gl_state's interval bookkeeping arranges in GNU.
+//! which is what `gl_state`'s interval bookkeeping arranges in GNU.
 use self::forward::{comment_pair, string_part, symbol_part, token, Part, Token};
 use std::collections::BTreeMap;
 
@@ -38,7 +38,7 @@ pub(crate) const SMAX: i32 = 16;
 pub(crate) const ST_COMMENT_STYLE: i32 = 256 + 1;
 pub(crate) const ST_STRING_STYLE: i32 = 256 + 2;
 
-/// syntax.c syntax_code_spec: the designator character of each class.
+/// syntax.c `syntax_code_spec`: the designator character of each class.
 pub(crate) const SYNTAX_CODE_SPEC: [u8; 16] = *b" .w_()'\"$\\/<>@!|";
 
 #[inline]
@@ -55,12 +55,12 @@ fn comstartend_first(s: i32) -> bool { s & 0x50000 != 0 }
 pub(crate) fn prefix(s: i32) -> bool { (s >> 20) & 1 != 0 }
 #[inline]
 fn nested(s: i32) -> bool { (s >> 22) & 1 != 0 }
-/// SYNTAX_FLAGS_COMMENT_STYLE: FLAGS of the main delimiter character.
+/// `SYNTAX_FLAGS_COMMENT_STYLE`: FLAGS of the main delimiter character.
 fn comment_style(flags: i32, other: i32) -> i32 {
     ((flags >> 21) & 1) | ((flags >> 22) & 2) | ((other >> 22) & 2)
 }
 
-/// syntax_multibyte: the class of C, whose syntax is SYNTAX.
+/// `syntax_multibyte`: the class of C, whose syntax is SYNTAX.
 #[inline]
 fn class_of(c: u32, syntax: i32, multibyte_symbol: bool) -> i32 {
     if c < 128 || !multibyte_symbol { syntax & 0xff } else { SSYMBOL }
@@ -82,22 +82,22 @@ pub(crate) struct Pos {
 
 /// The accessible text of a buffer.
 pub(crate) trait Text {
-    /// FETCH_CHAR_AS_MULTIBYTE; 0 outside the text.
+    /// `FETCH_CHAR_AS_MULTIBYTE`; 0 outside the text.
     fn char_at(&self, at: Pos) -> u32;
-    /// inc_both and dec_both.
+    /// `inc_both` and `dec_both`.
     fn inc(&self, at: Pos) -> Pos;
     fn dec(&self, at: Pos) -> Pos;
-    /// CHAR_TO_BYTE, clipped to the buffer.
+    /// `CHAR_TO_BYTE`, clipped to the buffer.
     fn pos(&self, charpos: i64) -> Pos;
-    /// SYNTAX_WITH_FLAGS of the character at AT, honoring its
-    /// `syntax-table' property when `parse-sexp-lookup-properties' is set.
+    /// `SYNTAX_WITH_FLAGS` of the character at AT, honoring its
+    /// `syntax-table` property when `parse-sexp-lookup-properties` is set.
     fn syntax(&self, at: Pos) -> i32;
     /// The character at AT and its syntax, as `char_at` and `syntax` give
     /// them: a text that decodes a character once overrides it.
     fn read(&self, at: Pos) -> (u32, i32) {
         (self.char_at(at), self.syntax(at))
     }
-    /// SYNTAX_WITH_FLAGS of character C in the buffer's own syntax table.
+    /// `SYNTAX_WITH_FLAGS` of character C in the buffer's own syntax table.
     fn table_syntax(&self, c: u32) -> i32;
     /// Pass the ASCII characters from AT, before character position LIMIT,
     /// whose syntax the table alone gives and that PLAIN accepts, given
@@ -141,7 +141,7 @@ pub(crate) struct Options {
     pub propertize_zv: Option<i64>,
 }
 
-/// GNU's find_start_* cache, valid for the buffer being scanned.
+/// GNU's `find_start_*` cache, valid for the buffer being scanned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct DefunStart {
     pub pos: i64,
@@ -155,10 +155,10 @@ pub(crate) struct DefunStart {
 pub(crate) enum Halt {
     /// `(scan-error MESSAGE POS1 POS2)`.
     ScanError(&'static str, i64, i64),
-    /// Call `internal--syntax-propertize' with the first position (the
-    /// argument of parse_sexp_propertize is the second).
+    /// Call `internal--syntax-propertize` with the first position (the
+    /// argument of `parse_sexp_propertize` is the second).
     Propertize(i64, i64),
-    /// Call `syntax-ppss' at this position.
+    /// Call `syntax-ppss` at this position.
     Ppss(i64),
     /// Poll quit (`Vm::native_poll`), then go on: a stop where the scan
     /// has changed nothing.
@@ -186,7 +186,7 @@ impl From<CommentHalt> for Halt {
     }
 }
 
-/// struct lisp_parse_state, as `parse-partial-sexp' reads and returns it.
+/// struct `lisp_parse_state`, as `parse-partial-sexp` reads and returns it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParseState {
     pub depth: i64,
@@ -222,7 +222,7 @@ impl ParseState {
 }
 
 impl Default for ParseState {
-    /// internalize_parse_state (Qnil, ...).
+    /// `internalize_parse_state` (Qnil, ...).
     fn default() -> Self {
         Self {
             depth: 0, instring: -1, incomment: 0, comstyle: 0, quoted: false, mindepth: 0,
@@ -232,7 +232,7 @@ impl Default for ParseState {
     }
 }
 
-/// What a scan stopped at END knows beyond `parse-partial-sexp''s value.
+/// What a scan stopped at END knows beyond `parse-partial-sexp`'s value.
 /// A scan resumed from a state with a continuation reaches what one scan
 /// that never stopped would, unless the character before END can start a
 /// two-character comment: the scan read it by its own class, not knowing
@@ -242,16 +242,16 @@ impl Default for ParseState {
 /// - inside a symbol, GNU starts a new symbol at END, and the list form
 ///   counts the symbol complete there, which the continuation does not:
 ///   a symbol a comment start ends is never complete;
-/// - GNU resets the current level's `last' and `prev', so element 2 and
+/// - GNU resets the current level's `last` and `prev`, so element 2 and
 ///   the innermost start of the levels opened later forget the symbol,
 ///   string or list that began before END;
-/// - after an escape in a comment, with `comment-end-can-be-escaped', GNU
+/// - after an escape in a comment, with `comment-end-can-be-escaped`, GNU
 ///   reads the escaped character instead of skipping it.
 ///
 /// One state no continuation resumes: a nested comment whose nesting an
-/// escaped end used up (forw_comment decrements before it tests the
+/// escaped end used up (`forw_comment` decrements before it tests the
 /// escape, and from 0 never ends the comment). The list reads it as
-/// outside any comment; `spent' marks it.
+/// outside any comment; `spent` marks it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Continuation {
     pub in_symbol: bool,
@@ -380,9 +380,9 @@ pub(crate) struct Scan {
     /// summary of how far a span falls (`crate::syntax_summary::lists`).
     /// A stop for Lisp does not keep it.
     pub low: i64,
-    /// Where a forward list scan last set `last_good' at its floor since it
+    /// Where a forward list scan last set `last_good` at its floor since it
     /// was cleared, the value it stored notwithstanding: a leaf's summary
-    /// records this, not a change of `last_good' (`crate::syntax_index`).
+    /// records this, not a change of `last_good` (`crate::syntax_index`).
     /// A stop for Lisp does not keep it.
     pub assigned: Option<i64>,
 }
@@ -414,15 +414,15 @@ impl<T: Text> Scanner<'_, T> {
         *steps = steps.wrapping_add(1);
         if steps.is_multiple_of(1024) && self.text.stop_uncounted() { Err(Halt::Poll) } else { Ok(()) }
     }
-    /// UPDATE_SYNTAX_TABLE_FORWARD (CHARPOS): a stop for propertization
-    /// where CHARPOS has reached `syntax-propertize--done', short of ZV.
+    /// `UPDATE_SYNTAX_TABLE_FORWARD` (CHARPOS): a stop for propertization
+    /// where CHARPOS has reached `syntax-propertize--done`, short of ZV.
     pub(crate) fn update_forward(&self, charpos: i64) -> R<()> {
         // UPDATE_SYNTAX_TABLE_FORWARD's just-in-time parse_sexp_propertize.
         let zv = self.options.propertize_zv.unwrap_or(self.zv.char);
         let pending = self.options.propertize_done.is_some_and(|done| done <= charpos && done < zv);
         if pending { Err(Halt::Propertize(zv.min(charpos + 1), charpos)) } else { Ok(()) }
     }
-    /// SETUP_SYNTAX_TABLE (FROM, COUNT).
+    /// `SETUP_SYNTAX_TABLE` (FROM, COUNT).
     fn setup(&self, from: i64, count: i64) -> R<()> {
         if count > 0 {
             self.update_forward(from)
@@ -455,7 +455,7 @@ impl<T: Text> Scanner<'_, T> {
         Ok(value)
     }
 
-    /// forw_comment: (found, position, incomment, last syntax).
+    /// `forw_comment`: (found, position, incomment, last syntax).
     fn forw_comment(&self, from: Pos, stop: i64, nesting: i64, style: i32, prev_syntax: i32)
         -> Result<(bool, Pos, i64, i32), CommentHalt> {
         let nesting = if nesting <= 0 { -1 } else { nesting };
@@ -562,7 +562,7 @@ impl<T: Text> Scanner<'_, T> {
         Ok((true, from, nesting, SMAX))
     }
 
-    /// back_comment: whether a comment ends at COMMENT_END, and where it starts.
+    /// `back_comment`: whether a comment ends at `COMMENT_END`, and where it starts.
     fn back_comment(&mut self, comment_end: Pos, stop: i64, comnested: bool, comstyle: i32) -> R<(bool, Pos)> {
         let mut from = comment_end;
         let mut string_style = -1;
@@ -697,7 +697,7 @@ impl<T: Text> Scanner<'_, T> {
         Ok((from.char != comment_end.char, from))
     }
 
-    /// find_defun_start.
+    /// `find_defun_start`.
     fn find_defun_start(&mut self, pos: Pos) -> R<Pos> {
         // The call the scan stopped for is past the cache it missed.
         let answered = self.ppss.get(&pos.char).copied();
@@ -730,7 +730,7 @@ impl<T: Text> Scanner<'_, T> {
         self.defun_start = Some(DefunStart { pos: pos.char, value, begv: self.begv.char, modiff: self.modiff });
         Ok(self.text.pos(value))
     }
-    /// scan_newline backward by COUNT newlines: after the COUNTth newline
+    /// `scan_newline` backward by COUNT newlines: after the `COUNT`th newline
     /// before POS, or BEGV.
     fn line_start(&self, pos: Pos, count: usize) -> Pos {
         let mut at = pos;
@@ -746,7 +746,7 @@ impl<T: Text> Scanner<'_, T> {
         at
     }
 
-    /// in_2char_comment_start.
+    /// `in_2char_comment_start`.
     fn two_char_comment_start(&self, state: &mut ParseState, prev_from_syntax: i32, prev_from: Pos, from: Pos) -> bool {
         if !comstart_first(prev_from_syntax) { return false; }
         let syntax = self.text.syntax(from);
@@ -757,7 +757,7 @@ impl<T: Text> Scanner<'_, T> {
         true
     }
 
-    /// scan_sexps_forward: parse from FROM to END in STATE. COMMENTSTOP 1
+    /// `scan_sexps_forward`: parse from FROM to END in STATE. COMMENTSTOP 1
     /// stops at a comment start, -1 also at comment ends and string
     /// boundaries.
     pub(crate) fn scan_sexps_forward(&mut self, state: &mut ParseState, from: Pos, end: i64,

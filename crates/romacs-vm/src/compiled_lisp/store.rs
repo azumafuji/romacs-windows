@@ -104,7 +104,7 @@ fn map_strings(value: &Json, f: &dyn Fn(&str) -> Option<String>) -> Json {
 }
 
 /// Why an artifact's file loads as source, or that it is compiled: the
-/// compile refused it (`Source`: `no-byte-compile', say) or failed
+/// compile refused it (`Source`: `no-byte-compile`, say) or failed
 /// (`Error`). Either loads as source.
 pub(super) enum Status {
     Compiled,

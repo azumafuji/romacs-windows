@@ -100,7 +100,7 @@ fn unresolvable_colors_take_the_frame_foreground_not_black() {
 
 /// GNU resolves XPM color values through the frame terminal's
 /// `defined_color_hook` (src/image.c:6503-6511), and that hook's name database
-/// is the X11 `rgb.txt` data on every platform: XParseColor against the
+/// is the X11 `rgb.txt` data on every platform: `XParseColor` against the
 /// server's database under X, `etc/rgb.txt` through `x-load-color-file` on
 /// NS/W32/Android. A named color must therefore decode to the database's
 /// bytes, not to a private palette's.

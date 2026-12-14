@@ -241,12 +241,12 @@ fn collector(file: &str) -> bool {
 }
 
 /// The collector, and the char table and keymap cursor files that give it
-/// their visits: those write node contents past char_table.rs's funnel.
+/// their visits: those write node contents past `char_table.rs`'s funnel.
 fn char_table_collector(file: &str) -> bool {
     collector(file) || file == "char_table.rs" || file == "map_keymap.rs"
 }
 
-/// Each file under `src` that names a method of PAST_THE_BARRIER it may not,
+/// Each file under `src` that names a method of `PAST_THE_BARRIER` it may not,
 /// as `FILE: METHOD`: a call, a path to it, a reference to it or a macro's
 /// argument, any use of the identifier. A comment or a string never counts.
 fn names_past_the_barrier(sources: &[(String, String)]) -> Vec<String> {

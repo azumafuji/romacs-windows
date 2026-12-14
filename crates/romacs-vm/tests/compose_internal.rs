@@ -1,5 +1,5 @@
 //! composite.c:2009-2046 compose-region-internal and
-//! compose-string-internal: compose_text's `composition' property
+//! compose-string-internal: `compose_text`'s `composition` property
 //! ((LENGTH . COMPONENTS) . MODIFICATION-FUNC). Pinned GNU 32.0.50 answers.
 use romacs_vm::Vm;
 

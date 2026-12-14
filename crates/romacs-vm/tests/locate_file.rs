@@ -35,7 +35,7 @@ fn locate_file_searches_paths_and_suffixes_without_loading() {
 
 /// A function PREDICATE is called on each candidate (lread.c openp): nil
 /// rejects it, any other value accepts a file, and a directory needs
-/// `dir-ok'. The results and the call order must match pinned GNU.
+/// `dir-ok`. The results and the call order must match pinned GNU.
 #[test]
 fn locate_file_function_predicates_match_pinned_gnu() {
     let root = std::env::temp_dir().join(format!("romacs-locate-function-{}", std::process::id()));

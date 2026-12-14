@@ -2,7 +2,7 @@
 use super::{Fault, Leaf, Out, Value};
 
 impl Leaf<'_> {
-    /// keymap.c's flush of where_is_cache (`Vm::note_keymap_change').
+    /// keymap.c's flush of `where_is_cache` (`Vm::note_keymap_change`).
     pub(crate) fn note_keymap_change(&mut self) {
         self.vm.note_keymap_change();
     }

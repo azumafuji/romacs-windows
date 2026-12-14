@@ -26,7 +26,7 @@ fn draw(h: &mut Harness, frame: &FrameGlyphBuffer, label: &str) -> Vec<u8> {
     read_tex(&h.renderer, &texture)
 }
 
-/// After a window switch (C-x o), with a bar and the `soft' look, the first
+/// After a window switch (C-x o), with a bar and the `soft` look, the first
 /// frame lights the selected window's cursor where it is and nothing else:
 /// the window it left shows a ghost without light, and nothing lies between.
 #[test]

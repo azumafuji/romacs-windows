@@ -1,4 +1,4 @@
-//! Media methods for WgpuRenderer.
+//! Media methods for `WgpuRenderer`.
 
 use super::WgpuRenderer;
 use romacs_display_protocol::{ImageId, ImageLoadToken};

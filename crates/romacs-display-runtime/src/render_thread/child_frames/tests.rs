@@ -2,7 +2,7 @@ use super::*;
 
 const TEST_ROOT_FRAME_ID: u64 = u64::MAX;
 
-/// Helper: create a FrameGlyphBuffer with specified frame_id, position, size, and z_order.
+/// Helper: create a `FrameGlyphBuffer` with specified `frame_id`, position, size, and `z_order`.
 fn make_child_buf(
     frame_id: u64,
     parent_x: f32,

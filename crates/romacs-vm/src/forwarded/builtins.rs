@@ -9,10 +9,10 @@ pub(crate) enum Predicate {
     Integerp,
     Stringp,
     Symbolp,
-    /// FWDPRED_Qfraction: a number in `fraction''s `range' (0.0 . 1.0).
+    /// `FWDPRED_Qfraction`: a number in `fraction`'s `range` (0.0 . 1.0).
     Fraction,
-    /// FWDPRED_Qvertical_scroll_bar, FWDPRED_Qoverwrite_mode: one of the
-    /// `choice' list syms_of_buffer puts on the predicate symbol.
+    /// `FWDPRED_Qvertical_scroll_bar`, `FWDPRED_Qoverwrite_mode`: one of the
+    /// `choice` list `syms_of_buffer` puts on the predicate symbol.
     Choice(&'static [&'static str]),
 }
 
@@ -24,38 +24,38 @@ pub(crate) enum Init {
     Fixnum(i64),
     Symbol(&'static str),
     Str(&'static str),
-    /// make_float (X).
+    /// `make_float` (X).
     Float(f64),
-    /// build_string (getenv (NAME) ?: FALLBACK), read at startup: in every
+    /// `build_string` (getenv (NAME) ?: FALLBACK), read at startup: in every
     /// process, so a world holds none (`Vm::reseed_environment_variables`).
     Getenv(&'static str, &'static str),
     SystemName,
     SourceDirectory,
     /// A proper list of the given elements.
     List(&'static [Init]),
-    /// make_nil_vector (N).
+    /// `make_nil_vector` (N).
     NilVector(usize),
     /// A vector of the given elements.
     Vector(&'static [Init]),
-    /// Every DEFVAR_BOOL's symbol (lread.c defvar_bool).
+    /// Every `DEFVAR_BOOL`'s symbol (lread.c `defvar_bool`).
     BooleanVars,
-    /// init_editfns: uname's release.
+    /// `init_editfns`: uname's release.
     OsRelease,
-    /// sysconf (_SC_ARG_MAX) / 4 (callproc.c:2249).
+    /// sysconf (`_SC_ARG_MAX`) / 4 (callproc.c:2249).
     CommandLineMax,
     /// A file name under `host::runtime_root` (GNU's installation-relative
     /// directories). The flag adds a
     /// final slash, as file-name-as-directory does.
     RuntimeFile(&'static str, bool),
-    /// init_cmdargs: the running executable's file name (true) or its
+    /// `init_cmdargs`: the running executable's file name (true) or its
     /// directory, with a final slash (false).
     Invocation(bool),
-    /// init_editfns: user-login-name, user-real-login-name or user-full-name.
+    /// `init_editfns`: user-login-name, user-real-login-name or user-full-name.
     UserIdentity(&'static str),
     Cons(&'static Init, &'static Init),
-    /// Fmake_char_table (PURPOSE, INIT), then these range writes.
+    /// `Fmake_char_table` (PURPOSE, INIT), then these range writes.
     CharTable(&'static CharTableInit),
-    /// make_float of the seconds every collection so far took.
+    /// `make_float` of the seconds every collection so far took.
     GcElapsed,
 }
 
@@ -63,7 +63,7 @@ pub(crate) enum Init {
 pub(crate) struct CharTableInit {
     pub purpose: Option<&'static str>,
     /// The extra slots' values, as many as PURPOSE's char-table-extra-slots
-    /// (realized with the symbol, initialize_case_table_slot).
+    /// (realized with the symbol, `initialize_case_table_slot`).
     pub extras: &'static [Init],
     pub init: Init,
     pub ranges: &'static [(u32, u32, Init)],

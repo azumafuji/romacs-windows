@@ -523,7 +523,7 @@ impl Vm {
     /// Startup wrote the variable at SLOT. A variable the primitives set to
     /// report the operation they just did is none of its outputs: startup
     /// computes nothing there for the session, whose every read reports
-    /// its own (GNU's coding.c sets `last-coding-system-used' at each
+    /// its own (GNU's coding.c sets `last-coding-system-used` at each
     /// decode and encode).
     fn output(&mut self, slot: usize) {
         const REPORTS: &[&str] = &["last-coding-system-used"];

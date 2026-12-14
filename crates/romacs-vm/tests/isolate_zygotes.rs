@@ -57,7 +57,7 @@ fn comm(pid: i64) -> String {
     std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default().trim().to_owned()
 }
 
-/// A job's memory death as its awaiter catches it with `error' and prints
+/// A job's memory death as its awaiter catches it with `error` and prints
 /// (CONDITION DATA MESSAGE): the condition, the child's budget (16 MiB in
 /// these tests) as data, and the message.
 fn exhausted(out: &str) -> bool {
@@ -65,7 +65,7 @@ fn exhausted(out: &str) -> bool {
 }
 
 /// Lisp: wait up to 30 s, pumping, until the death of ISO (bound around it)
-/// has settled and it has left `romacs--isolates'; t if it has.
+/// has settled and it has left `romacs--isolates`; t if it has.
 const AWAIT_GONE: &str = "(let ((end (+ (float-time) 30)))
                             (while (and (memq iso romacs--isolates) (< (float-time) end)) (romacs--isolate-pump 0.1))
                             (not (memq iso romacs--isolates)))";
@@ -399,8 +399,8 @@ fn signal_process(pid: i64, signal: &str) {
 
 /// A result accepted before a memory death stays the reply: the child grows
 /// past its budget after replying, and its end, once it has settled, is a
-/// retired child's (no `isolate-error-functions' report). The files and the
-/// events are judged only after that death (`AWAIT_GONE').
+/// retired child's (no `isolate-error-functions` report). The files and the
+/// events are judged only after that death (`AWAIT_GONE`).
 #[test]
 fn a_result_accepted_before_a_memory_death_stays_the_reply() {
     let mut vm = vm();
@@ -506,7 +506,7 @@ fn a_memory_death_ends_the_commands_its_job_started() {
 }
 
 /// An interrupt the child never read makes its death reset the socket ahead
-/// of its last frames, and the memory reply still arrives: `inhibit-quit'
+/// of its last frames, and the memory reply still arrives: `inhibit-quit`
 /// holds the frame unread while the job, running by then, grows past its
 /// budget, and the spawner reads nothing until the child is gone, so it meets
 /// the reset first.

@@ -2,7 +2,7 @@
 //! line-number-at-pos, text-property-any, get-buffer-process (no process
 //! exists), frame-first-window, timer-idle-list, and the subrs in the
 //! special forms' function cells, print-gensym as gnosis's serializer
-//! binds it, `random' seeded as GNU seeds glibc's generator,
+//! binds it, `random` seeded as GNU seeds glibc's generator,
 //! overlay-properties, byte-to-string, the base64 region coders,
 //! command-modes, local-minor-modes, replace-region-contents and
 //! insert-before-markers into a unibyte buffer.

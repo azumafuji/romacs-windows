@@ -30,7 +30,7 @@ fn directory_files_and_attributes(cx, directory: Value; optional full: Value, pa
 }}
 
 /// dired.c:404-411 and 440-450: the expanded DIRECTORY's handler lists,
-/// else directory_files_internal, whose Fdirectory_file_name calls its own.
+/// else `directory_files_internal`, whose `Fdirectory_file_name` calls its own.
 /// SAVED: FULL PATTERN NOSORT COUNT ATTRS ID-FORMAT.
 fn files_expanded(cx: &mut Leaf<'_>, directory: Value, saved: &[Value]) -> Next {
     let [full, pattern, nosort, count, attrs, id_format] = saved[..6] else { unreachable!() };
@@ -189,7 +189,7 @@ fn completion_loop(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     Ok(Step::Call { f: cx.intern(COMPLETION_LOOP), args: saved.to_vec(), then: super::returned, saved: vec![] })
 }
 
-/// Fexpand_file_name (DIRECTORY, Qnil) for THEN.
+/// `Fexpand_file_name` (DIRECTORY, Qnil) for THEN.
 fn completion_expanding(cx: &mut Leaf<'_>, directory: Value, then: crate::prim::Then, saved: Vec<Value>) -> Next {
     if cx.string_bytes(directory)?.contains(&0) { return Err(Fault::Wrong("filenamep", directory)); }
     super::fileio::expanding(cx, directory, then, saved)
@@ -219,12 +219,12 @@ struct Candidate {
     name: Vec<u8>,
     value: Value,
     directoryp: bool,
-    /// It matches every `completion-regexp-list' regexp.
+    /// It matches every `completion-regexp-list` regexp.
     regexps: bool,
 }
 
-/// dired.c file_name_completion's scan of PATH: the entries that begin
-/// with FILE (ignoring case under `completion-ignore-case'), in
+/// dired.c `file_name_completion`'s scan of PATH: the entries that begin
+/// with FILE (ignoring case under `completion-ignore-case`), in
 /// enumeration order, "." and ".." first.
 fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path, directory: Value) -> std::result::Result<Vec<Candidate>, Fault> {
     let fold = cx.variable_or_nil("completion-ignore-case")? != Value::NIL;
@@ -280,7 +280,7 @@ fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path,
     Ok(out)
 }
 
-/// Whether VALUE matches every `completion-regexp-list' regexp, each
+/// Whether VALUE matches every `completion-regexp-list` regexp, each
 /// compiled for it alone.
 fn regexps_match(cx: &mut Leaf<'_>, value: Value, fold: bool) -> std::result::Result<bool, Fault> {
     let mut regexps = cx.variable_or_nil("completion-regexp-list")?;
@@ -291,8 +291,8 @@ fn regexps_match(cx: &mut Leaf<'_>, value: Value, fold: bool) -> std::result::Re
     Ok(true)
 }
 
-/// Whether file_name_completion may leave CANDIDATE out when anything
-/// else matches: "." and "..", and a longer name than FILE's FILE_BYTES
+/// Whether `file_name_completion` may leave CANDIDATE out when anything
+/// else matches: "." and "..", and a longer name than FILE's `FILE_BYTES`
 /// that ends in one of the IGNORED extensions (a directory's ending in "/").
 fn excludable(cx: &mut Leaf<'_>, candidate: &Candidate, file_bytes: usize, ignored: &[Value], fold: bool)
     -> std::result::Result<bool, Fault> {
@@ -393,8 +393,8 @@ fn file_name_absolute_p(cx, filename: Value) {
     Ok(if absolute(cx, name) { Value::TRUE } else { Value::NIL })
 }}
 
-/// GNU file_name_absolute_p: NAME starts with `/', `~' alone or before a
-/// slash, or `~' and a login with an absolute home.
+/// GNU `file_name_absolute_p`: NAME starts with `/`, `~` alone or before a
+/// slash, or `~` and a login with an absolute home.
 pub(super) fn absolute(cx: &mut Leaf<'_>, name: &[u8]) -> bool {
     match name {
         [b'/', ..] | [b'~'] | [b'~', b'/', ..] => true,
@@ -403,7 +403,7 @@ pub(super) fn absolute(cx: &mut Leaf<'_>, name: &[u8]) -> bool {
     }
 }
 
-/// GNU user_homedir: NAME, up to its first slash, is a login whose home
+/// GNU `user_homedir`: NAME, up to its first slash, is a login whose home
 /// directory is absolute.
 fn user_homedir(cx: &mut Leaf<'_>, name: &[u8]) -> bool {
     let login = name.split(|&b| b == b'/').next().unwrap_or(&[]);

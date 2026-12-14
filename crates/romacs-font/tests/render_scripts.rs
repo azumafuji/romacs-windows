@@ -142,7 +142,7 @@ fn owner_rules() -> Fontset {
 }
 
 /// RULES as the default fontset of a frame whose own fontset is GNU's
-/// fontset_from_font: any font of the face's registry as its fallback.
+/// `fontset_from_font`: any font of the face's registry as its fallback.
 fn publish_rules(resolver: &mut FontResolver, rules: Fontset, revision: u64) {
     let mut frame = Fontset::new("startup");
     let def = FontDef { registry: Some("iso10646-1".into()), ..FontDef::default() };

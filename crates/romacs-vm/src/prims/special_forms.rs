@@ -1,18 +1,18 @@
 //! GNU's special forms (UNEVALLED DEFUNs) as the subrs in their function
-//! cells, so `fboundp', `symbol-function', `subrp', `subr-arity' and
-//! `special-form-p' see what GNU does. The compiler handles the forms by
-//! name; calling one as a function signals `invalid-function' with the subr,
-//! as funcall_subr does for UNEVALLED.
+//! cells, so `fboundp`, `symbol-function`, `subrp`, `subr-arity` and
+//! `special-form-p` see what GNU does. The compiler handles the forms by
+//! name; calling one as a function signals `invalid-function` with the subr,
+//! as `funcall_subr` does for UNEVALLED.
 use super::*;
 
-/// Each special form and its minimum argument count (`subr-arity'): GNU's,
-/// and Romacs's own `romacs--map-list' (`map_list.rs').
+/// Each special form and its minimum argument count (`subr-arity`): GNU's,
+/// and Romacs's own `romacs--map-list` (`map_list.rs`).
 pub(crate) const SPECIAL_FORMS: &[(&str, usize)] = &[
     ("and", 0), ("catch", 1), ("cond", 0), ("condition-case", 2), ("defconst", 2), ("defvar", 1), ("function", 1), ("if", 2), ("interactive", 0), ("let", 1), ("let*", 1), ("or", 0), ("prog1", 1), ("progn", 0), ("quote", 1), ("save-current-buffer", 0), ("save-excursion", 0), ("save-restriction", 0), ("setq", 0), ("unwind-protect", 1), ("while", 1),
     ("romacs--map-list", 4),
 ];
 
-/// The `(MIN . unevalled)' minimum of special form SUBR's name, if it is one.
+/// The `(MIN . unevalled)` minimum of special form SUBR's name, if it is one.
 pub(crate) fn special_form_min(name: &str) -> Option<usize> {
     SPECIAL_FORMS.iter().find(|(form, _)| *form == name).map(|&(_, min)| min)
 }

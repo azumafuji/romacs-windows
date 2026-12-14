@@ -361,7 +361,7 @@ pub(crate) enum SpecialKind {
 }
 
 /// timefns.c's local time zone after set-time-zone-rule: the process's
-/// TZ (the start), the system wall clock (nil or `wall'), GNU's utc_tz
+/// TZ (the start), the system wall clock (nil or `wall`), GNU's `utc_tz`
 /// (t or 0), or a rule string.
 #[derive(Clone, romacs_snapshot::Snapshot)]
 pub(crate) enum LocalZone { Process, Wall, Utc, Rule(String) }
@@ -374,13 +374,13 @@ pub(crate) const CALL_OBSERVING: u8 = 1 << 1;
 /// Tree-sitter deferred/plain redisplay tracking (`display.rs`).
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(crate) struct TreesitRedisplay {
-    /// The windows redisplay left plain for a first parse (`land_treesit').
+    /// The windows redisplay left plain for a first parse (`land_treesit`).
     pub(crate) plain: Vec<u64>,
     /// The frame being built shows a small edit before its parse
-    /// (`defer_parse'): the windows it leaves as they are.
+    /// (`defer_parse`): the windows it leaves as they are.
     pub(crate) deferred: Option<Vec<u64>>,
     /// A parse that frame defers runs on a thread, whose landing wakes the
-    /// next (`land_treesit').
+    /// next (`land_treesit`).
     pub(crate) running: bool,
 }
 

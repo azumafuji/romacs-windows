@@ -1,10 +1,10 @@
-//! editfns.c Ftranslate_region_internal over a multibyte buffer. Like the
+//! editfns.c `Ftranslate_region_internal` over a multibyte buffer. Like the
 //! other text primitives it runs no change hooks and records no undo
 //! (ledger/divergences VM2-EDIT-HOOKS1).
 use super::*;
 use crate::coordinates::{ByteOffset, CharOffset};
 
-/// Fconcat's and Fmake_string's check on a replacement character.
+/// Fconcat's and `Fmake_string`'s check on a replacement character.
 fn character(v: Value) -> std::result::Result<u32, Fault> {
     v.integer_value().filter(|&n| (0..=crate::lstring::MAX_CHAR as i64).contains(&n))
         .map(|n| n as u32).ok_or_else(|| Fault::Wrong("characterp", v))
@@ -36,7 +36,7 @@ impl Leaf<'_> {
         Ok(if self.pair(value).is_some() { Mapping::Sequences(value) } else { Mapping::Same })
     }
 
-    /// check_translation: the first ((FROM ...) . TO) whose FROM characters
+    /// `check_translation`: the first ((FROM ...) . TO) whose FROM characters
     /// are the buffer's at AT (all before END); its length and TO.
     fn translation_match(&mut self, alist: Value, chars: &[u32], at: usize, end: usize) -> std::result::Result<Option<(usize, Value)>, Fault> {
         let mut tail = alist;

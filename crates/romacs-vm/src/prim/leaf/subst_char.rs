@@ -1,11 +1,11 @@
-//! editfns.c Fsubst_char_in_region: same-width characters rewritten in
-//! place inside modify_text's bracket (prims/subst_char.rs), each recorded
-//! as record_change does unless NOUNDO.
+//! editfns.c `Fsubst_char_in_region`: same-width characters rewritten in
+//! place inside `modify_text`'s bracket (`prims/subst_char.rs`), each recorded
+//! as `record_change` does unless NOUNDO.
 use super::*;
 use crate::coordinates::CharOffset;
 
 impl Leaf<'_> {
-    /// validate_region and the characters' checks, then the character
+    /// `validate_region` and the characters' checks, then the character
     /// positions of START..END holding FROM, and END.
     pub fn subst_char_hits(&mut self, start: Value, end: Value, from: Value, to: Value) -> std::result::Result<(Vec<i64>, i64), Fault> {
         let position = |v: Value| match self.marker_position(v) {
@@ -59,7 +59,7 @@ impl Leaf<'_> {
         Ok(hits)
     }
 
-    /// modify_text's tail for a change of POS..END once its hooks ran: the
+    /// `modify_text`'s tail for a change of POS..END once its hooks ran: the
     /// first-change entry (none with NOUNDO, which turns undo off) and the
     /// modification count, which NOUNDO keeps from marking the buffer.
     pub fn modify_text_tail(&mut self, pos: i64, end: i64, noundo: bool) -> std::result::Result<(), Fault> {
@@ -76,7 +76,7 @@ impl Leaf<'_> {
     }
 
     /// The rewrite of each character at HITS (positions, ascending) to TO,
-    /// recorded as a deletion and an insertion (record_change) unless
+    /// recorded as a deletion and an insertion (`record_change`) unless
     /// NOUNDO: the records first, each reading the character it replaces,
     /// then one overwrite from the first hit to the last, as casing writes a
     /// region, which tree-sitter takes as one edit.

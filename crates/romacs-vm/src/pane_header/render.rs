@@ -1,9 +1,9 @@
 //! The pane header renderer: renders a header's compiled segments
-//! (`spec.rs') into one marked band, built-in segments from plain Rust
+//! (`spec.rs`) into one marked band, built-in segments from plain Rust
 //! state with no Lisp evaluated, its faces cached per `(face_revision,
-//! table_id)' and its icons from `romacs-icons.el'. A segment whose text
-//! is a mode-line construct (`mode-name' as a list, `global-mode-string',
-//! `minor-mode-alist') is expanded once and kept until what it reads moves.
+//! table_id)` and its icons from `romacs-icons.el`. A segment whose text
+//! is a mode-line construct (`mode-name` as a list, `global-mode-string`,
+//! `minor-mode-alist`) is expanded once and kept until what it reads moves.
 use super::click::{ClickPiece, ClickRecord};
 use super::cut::{ellipsis_cut, embedded_name_budget, end_cut, middle_cut, segment_cut, text_columns};
 use super::spec::{BarItem, Builtin, BUILTINS, HeaderLook};
@@ -526,9 +526,9 @@ impl Vm {
         Ok(())
     }
 
-    /// BUF's `mode-name' after PREFIX onto OUT, in DEF where it names no
+    /// BUF's `mode-name` after PREFIX onto OUT, in DEF where it names no
     /// face, clicked as CLICK: a string as it is, any other construct (as
-    /// `emacs-lisp-mode''s `("ELisp" (lexical-binding ...))') expanded
+    /// `emacs-lisp-mode`'s `("ELisp" (lexical-binding ...))`) expanded
     /// once with its binding suffix dropped and kept while what it reads
     /// stands still.
     #[allow(clippy::too_many_arguments)]

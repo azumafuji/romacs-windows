@@ -1,6 +1,6 @@
-//! What a load records about its definitions (LOADHIST_ATTACH), against
-//! pinned GNU, so `symbol-file', `feature-file' and `unload-feature' read the
-//! same `load-history'.
+//! What a load records about its definitions (`LOADHIST_ATTACH`), against
+//! pinned GNU, so `symbol-file`, `feature-file` and `unload-feature` read the
+//! same `load-history`.
 use romacs_vm::Vm;
 
 const FILE: &str = "\
@@ -24,7 +24,7 @@ const FILE: &str = "\
       lhe-values (list lhe-a lhe-b (boundp 'lhe-c) lhe-d lhe-e lhe-f lhe-g))
 ";
 
-/// Outside a load: an uninvolved `require' records nothing, the rest attach.
+/// Outside a load: an uninvolved `require` records nothing, the rest attach.
 const OUTSIDE: &str = "(let ((current-load-list nil))
   (provide 'lhe-out)
   (require 'lhe-out)

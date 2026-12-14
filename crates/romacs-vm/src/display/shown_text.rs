@@ -32,9 +32,9 @@ pub(crate) struct ShownText {
     /// the window can show.
     pub(crate) at_zv: bool,
     pub(super) table: TableRef,
-    /// The merged face rows FACES gained, by `face' value.
+    /// The merged face rows FACES gained, by `face` value.
     pub(super) merged: std::collections::HashMap<u64, FaceHandle>,
-    /// Where TEXT is the display elements of the buffer (`display'
+    /// Where TEXT is the display elements of the buffer (`display`
     /// strings and spaces, overlay strings, invisible text left out), not
     /// its characters: which buffer bytes its bytes show, and its stretches.
     /// BASE is then 0 and the segments hold buffer bytes.
@@ -299,7 +299,7 @@ impl Vm {
             self.keep_walk(window, walk)?;
         }
     }
-    /// produce_stretch_glyph: each RELATIVE space FACTOR times the pixel
+    /// `produce_stretch_glyph`: each RELATIVE space FACTOR times the pixel
     /// width of its glyph C in FACES, among STRETCHES by byte.
     pub(super) fn relative_stretches(&mut self, relative: Vec<(usize, FaceHandle, char, f64)>, mut faces: Vec<Face>,
                                      stretches: &mut Vec<romacs_layout_input::Stretch>) -> Result<()> {

@@ -4,7 +4,7 @@
 //! Lisp's `write-region` to /dev/stderr (the harnesses' marks, on their own
 //! file description) or C code, can come between the pieces. Handed over as
 //! one buffer, a line goes out in one write unless the kernel takes it in
-//! part: a pipe takes up to PIPE_BUF bytes whole, an append-only file each
+//! part: a pipe takes up to `PIPE_BUF` bytes whole, an append-only file each
 //! write whole, and `write_all` writes what a short write left.
 use std::io::Write;
 

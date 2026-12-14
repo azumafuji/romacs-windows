@@ -1,6 +1,6 @@
-//! GNU process.c Finternal_default_process_filter, native: output goes in
+//! GNU process.c `Finternal_default_process_filter`, native: output goes in
 //! at the process mark with no Lisp around it. The insert itself is
-//! `insert-before-markers''s: its quiet insertion where no Lisp runs, else
+//! `insert-before-markers`'s: its quiet insertion where no Lisp runs, else
 //! one call of it, so change hooks, undo, text properties and markers are
 //! the insert's, as for any other insert.
 use super::*;
@@ -11,7 +11,7 @@ use crate::Known;
 type Faulty<T> = std::result::Result<T, Fault>;
 
 /// The continuation's saved values: the process, its mark, then point,
-/// `buffer-read-only', BEGV and ZV as they were, and where the text went in.
+/// `buffer-read-only`, BEGV and ZV as they were, and where the text went in.
 const PROC: usize = 0;
 const MARK: usize = 1;
 const OPOINT: usize = 2;
@@ -45,7 +45,7 @@ fn converted(cx: &mut Leaf<'_>, text: Value, saved: &[Value]) -> Next {
 }
 
 /// TEXT, of the buffer's kind, at PROC's mark (the end without one), with
-/// the buffer writable; `inserted' puts the rest back.
+/// the buffer writable; `inserted` puts the rest back.
 fn insert_output(cx: &mut Leaf<'_>, proc: Value, text: Value, multibyte: bool) -> Next {
     let (mark, point, begv, zv, at) = placement(cx, proc)?;
     if multibyte {
@@ -67,8 +67,8 @@ fn insert_output(cx: &mut Leaf<'_>, proc: Value, text: Value, multibyte: bool) -
 }
 
 /// This filter on PROC's output TEXT where no Lisp runs and nothing is
-/// signaled (prims/process_read.rs): the text put in quietly, the process
-/// buffer left as `inserted' leaves it, the caller's buffer current again.
+/// signaled (`prims/process_read.rs`): the text put in quietly, the process
+/// buffer left as `inserted` leaves it, the caller's buffer current again.
 /// False, with nothing changed, for anything else: a conversion, a
 /// read-only buffer, text the buffer cannot hold, an insertion with hooks.
 pub(super) fn insert_quietly(cx: &mut Leaf<'_>, proc: Value, text: Value) -> Faulty<bool> {
@@ -85,7 +85,7 @@ pub(super) fn insert_quietly(cx: &mut Leaf<'_>, proc: Value, text: Value) -> Fau
     done
 }
 
-/// `insert_quietly' in the process buffer, current.
+/// `insert_quietly` in the process buffer, current.
 fn insert_here_quietly(cx: &mut Leaf<'_>, proc: Value, text: Value, multibyte: bool) -> Faulty<bool> {
     let (mark, point, begv, zv, at) = placement(cx, proc)?;
     if multibyte && cx.unheld_text(text, usize::try_from(at).unwrap_or(0))?.is_some() { return Ok(false); }
@@ -125,8 +125,8 @@ fn refuse_unheld(cx: &mut Leaf<'_>, proc: Value, text: Value, at: i64) -> std::r
     Err(Fault::Signal(cx.intern("error"), data))
 }
 
-/// read_process_output_after_insert: the mark after the text, then point,
-/// the narrowing and `buffer-read-only' as they were, moved past the text
+/// `read_process_output_after_insert`: the mark after the text, then point,
+/// the narrowing and `buffer-read-only` as they were, moved past the text
 /// where they stood at or after it.
 fn inserted(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let int = |v: Value| v.integer_value().unwrap_or(0);

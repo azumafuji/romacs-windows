@@ -1,13 +1,13 @@
-//! GNU fileio.c auto-saving and the process-stream DEFUNs. `do-auto-save'
+//! GNU fileio.c auto-saving and the process-stream DEFUNs. `do-auto-save`
 //! is a subr whose loop is the Lisp half (lisp/vm/auto-save.el), over
-//! the C state it shares with `write-region': `auto_saving' and
-//! `auto_save_mode_bits' are AUTO_SAVING, nil or the mode bits, read by
-//! the write path (prims/fileio.rs), and `auto_save_failure_time' is
+//! the C state it shares with `write-region`: `auto_saving` and
+//! `auto_save_mode_bits` are `AUTO_SAVING`, nil or the mode bits, read by
+//! the write path (prims/fileio.rs), and `auto_save_failure_time` is
 //! per-buffer modification state.
 use super::*;
 
-/// GNU `auto_saving' and `auto_save_mode_bits': nil, or the mode an
-/// auto-save file is created with while `do-auto-save' runs.
+/// GNU `auto_saving` and `auto_save_mode_bits`: nil, or the mode an
+/// auto-save file is created with while `do-auto-save` runs.
 pub(super) const AUTO_SAVING: &str = "#:vm2-auto-saving";
 
 /// GNU `auto_saving': the mode bits an auto-save file is created with while
@@ -134,7 +134,7 @@ fn unix_sync(cx) {
     Ok(Value::NIL)
 }}
 
-/// file_for_stream: the standard stream STREAM names, as its descriptor.
+/// `file_for_stream`: the standard stream STREAM names, as its descriptor.
 fn standard_stream(cx: &mut Leaf<'_>, stream: Value) -> std::result::Result<i32, Fault> {
     if cx.kind(stream) != crate::prim::leaf::Kind::Symbol { return Err(Fault::Wrong("symbolp", stream)); }
     match cx.symbol_name(stream)?.as_str() {

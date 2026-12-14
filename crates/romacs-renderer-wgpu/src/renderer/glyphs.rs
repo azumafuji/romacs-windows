@@ -1,4 +1,4 @@
-//! Glyphs methods for WgpuRenderer.
+//! Glyphs methods for `WgpuRenderer`.
 
 use super::super::glyph_atlas::WgpuGlyphAtlas;
 use super::super::vertex::{RectInstance, RectVertex};
@@ -129,7 +129,7 @@ impl WgpuRenderer {
         }
     }
 
-    /// Fill PAINT's domain, moved by (OFFSET_X, OFFSET_Y), with COLOR under
+    /// Fill PAINT's domain, moved by (`OFFSET_X`, `OFFSET_Y`), with COLOR under
     /// PAINT's clip.
     pub(super) fn add_paint_rect(
         &self,

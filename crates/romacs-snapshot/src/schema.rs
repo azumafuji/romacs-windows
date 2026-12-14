@@ -315,7 +315,7 @@ impl<'o> Walk<'o> {
     }
 
     /// Meet the field NAME of the value the walk is in, which must be
-    /// SnapshotSafe: the derive's check of every field it walks.
+    /// `SnapshotSafe`: the derive's check of every field it walks.
     pub fn field<F: crate::SnapshotSafe + Schema>(&mut self, name: &'static str, value: &F) {
         if let Some((kind, at, variant, true)) = self.layout("") {
             let offset = (std::ptr::from_ref(value).cast::<u8>() as usize).wrapping_sub(at);

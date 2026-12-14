@@ -68,7 +68,7 @@ pub(crate) fn stream_class(i: u16) -> StreamClass {
     STREAM_CLASSES[usize::from(i)]
 }
 
-/// `debug-on-next-call''s index among the boolean variables.
+/// `debug-on-next-call`'s index among the boolean variables.
 pub(super) static NEXT_CALL: std::sync::LazyLock<u16> = std::sync::LazyLock::new(|| {
     let Some(Fwd::Bool(at)) = Forwarded::lookup("debug-on-next-call") else { unreachable!("debug-on-next-call is a forwarded boolean") };
     at
@@ -123,11 +123,11 @@ impl Forwarded {
     #[inline(always)]
     pub(crate) fn eval_limit(&self) -> i64 { self.ints[self.eval_limit_index] }
     pub(crate) fn debug_on_next_call(&self) -> bool { self.bools[*NEXT_CALL as usize] }
-    /// GNU do_debug_on_call's `debug_on_next_call = 0', no watchers; the
+    /// GNU `do_debug_on_call`'s `debug_on_next_call = 0`, no watchers; the
     /// caller rearms the hooks.
     pub(crate) fn clear_debug_on_next_call(&mut self) { self.bools[*NEXT_CALL as usize] = false; }
     pub(crate) fn gc_cons_threshold(&self) -> i64 { self.ints[self.gc_cons.0] }
-    /// `gc-cons-percentage': its value, or its initial float before Lisp
+    /// `gc-cons-percentage`: its value, or its initial float before Lisp
     /// first reads it (initial values are materialized lazily).
     pub(crate) fn gc_cons_percentage(&self) -> std::result::Result<Value, f64> {
         let value = self.objects[self.gc_cons.1];

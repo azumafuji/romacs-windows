@@ -1,5 +1,5 @@
 //! `face-remapping-alist` and anonymous face references against GNU's C
-//! merge (`face-attributes-as-vector`, merge_face_ref with no window), live
+//! merge (`face-attributes-as-vector`, `merge_face_ref` with no window), live
 //! GNU 32.0.50; fixture tests/gnu/fixtures/remap.eld from tests/gnu/remap.el.
 
 mod common;
@@ -161,8 +161,8 @@ fn relative_heights_truncate_like_gnu() {
 }
 
 /// A `:filtered` remapping is its face where the window's parameter is the
-/// filter's value and nothing elsewhere (xfaces.c filter_face_ref,
-/// evaluate_face_filter), and names the parameter it tests.
+/// filter's value and nothing elsewhere (xfaces.c `filter_face_ref`,
+/// `evaluate_face_filter`), and names the parameter it tests.
 #[test]
 fn filtered_remapping_follows_the_window() {
     let mut df = Deffaces::default();

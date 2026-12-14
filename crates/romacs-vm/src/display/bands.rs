@@ -17,7 +17,7 @@ pub(super) struct Bands {
 }
 
 /// A mode-line band as a text slice whose faces index TABLE, and the
-/// stretches its runs of SPACES make (`Vm::band_spaces').
+/// stretches its runs of SPACES make (`Vm::band_spaces`).
 pub(super) fn band_slice(vm: &Vm, table: &FaceTable, band: mode_line::Band, base: &str, spaces: &[(std::ops::Range<usize>, StretchWidth)]) -> (TextSlice, Vec<Stretch>) {
     let (utf8, runs, stretches) = shown_band(&band.text, band.runs, spaces);
     (TextSlice { extends: vec![],
@@ -30,10 +30,10 @@ pub(super) fn band_slice(vm: &Vm, table: &FaceTable, band: mode_line::Band, base
 }
 
 /// A band's text as the display shows it, with its face runs moved to
-/// match: a C0 control character or DEL as `^X` (`ctl-arrow'), a C1 one as
+/// match: a C0 control character or DEL as `^X` (`ctl-arrow`), a C1 one as
 /// its octal escape, as GNU's display of a mode or header line shows them;
-/// each run of SPACES, the characters a `(space ...)' display replaces, as
-/// one placeholder space, the stretch at its byte. `format-mode-line'
+/// each run of SPACES, the characters a `(space ...)` display replaces, as
+/// one placeholder space, the stretch at its byte. `format-mode-line`
 /// keeps them; a subject with a control character in a header line is
 /// drawn, never refused.
 pub(super) fn shown_band<T>(text: &str, runs: Ranged<T>, spaces: &[(std::ops::Range<usize>, StretchWidth)])
@@ -70,7 +70,7 @@ pub(super) fn shown_band<T>(text: &str, runs: Ranged<T>, spaces: &[(std::ops::Ra
 
 impl Vm {
     /// The format WINDOW's mode-line band expands, converted: GNU's
-    /// (`window_mode_line_format') for a window that wants one.
+    /// (`window_mode_line_format`) for a window that wants one.
     pub(super) fn window_band_format(&mut self, window: Value) -> Result<Option<Form>> {
         if !self.window_wants_mode_line(window)? { return Ok(None); }
         let value = self.window_mode_line_format(window)?.unwrap_or(Value::NIL);
@@ -78,8 +78,8 @@ impl Vm {
     }
     /// The mode line, or with HEADER the header line, WINDOW paints now
     /// and its face: the last painted band while it still has one, else one
-    /// row of the band's face, else none (CURRENT_MODE_LINE_HEIGHT,
-    /// CURRENT_HEADER_LINE_HEIGHT).
+    /// row of the band's face, else none (`CURRENT_MODE_LINE_HEIGHT`,
+    /// `CURRENT_HEADER_LINE_HEIGHT`).
     pub(crate) fn painted_band(&mut self, window: Value, header: bool) -> Result<(Option<TextSlice>, FaceHandle, Vec<Stretch>)> {
         let w = self.window(window)?;
         let id = w.id;
@@ -152,7 +152,7 @@ impl Vm {
     /// WINDOW's band (the selected window by default) for BUFFER (WINDOW's
     /// by default), with WINDOW selected and BUFFER current meanwhile, by
     /// the engine that builds the band. FACE nil gives the characters only
-    /// the faces their `:propertize' gives; t, the window's mode-line face;
+    /// the faces their `:propertize` gives; t, the window's mode-line face;
     /// another face, that face where they have none and appended where they
     /// have one; an integer, no properties. Batch formats nothing.
     pub(crate) fn format_mode_line(&mut self, args: &[Value]) -> Result<Value> {
@@ -223,10 +223,10 @@ impl Vm {
         let (header_line, header) = slice(self, bands.header_line, header_face)?;
         Ok((mode_line, header_line, BandStretches { header_line: header, mode_line: mode }))
     }
-    /// The runs of BAND a `display' property shows as a stretch, each run
+    /// The runs of BAND a `display` property shows as a stretch, each run
     /// of pieces sharing one value once (a display replaces all the text it
     /// covers), its width as GNU's display of the band of the window ROOT
-    /// holds computes it (`Leaf::band_stretch'). Another display shows the
+    /// holds computes it (`Leaf::band_stretch`). Another display shows the
     /// text.
     fn band_spaces(&mut self, root: usize, band: &mode_line::Band) -> Result<Vec<(std::ops::Range<usize>, StretchWidth)>> {
         let mut props: Vec<&(std::ops::Range<usize>, mode_line::Projected)> = band.props.iter()

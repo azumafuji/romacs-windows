@@ -17,8 +17,8 @@ fn imagep(cx, spec: Value) {
     Ok(if cx.image_spec(spec)?.is_some() { Value::TRUE } else { Value::NIL })
 }}
 
-/// GNU `image_error': a load's message, logged to *Messages* without
-/// showing it (vadd_to_log), then RESULT.
+/// GNU `image_error`: a load's message, logged to *Messages* without
+/// showing it (`vadd_to_log`), then RESULT.
 fn logged(cx: &mut Leaf<'_>, result: Value, error: Option<String>) -> Next {
     let Some(message) = error else { return Ok(Step::Done(result)) };
     let text = cx.make_string(message.into_bytes(), true);

@@ -77,7 +77,7 @@ fn is_bignum_or_float(vm: &Vm, x: Value) -> bool {
 /// `insert_string`'s insertion of string S at point in the current
 /// buffer when it runs no Lisp: None for the general call, Some(false) if
 /// its undo record or mark deactivation failed. Kept out of line, as
-/// the point reads are (`crate::point_reads'), so the handler's dispatch stays a tail call.
+/// the point reads are (`crate::point_reads`), so the handler's dispatch stays a tail call.
 #[inline(never)]
 pub(super) fn quiet_insert(vm: &mut Vm, s: Value) -> Option<bool> {
     let t = vm.buffer_cell();
@@ -185,7 +185,7 @@ pub(super) fn safe_half(vm: &Vm, x: Value, cdr: bool) -> Option<Value> {
     }
     traversal::pair(vm, x).map(|(a, d)| if cdr { d } else { a })
 }
-/// The function cell of symbol X (nil when void), as `symbol-function'
+/// The function cell of symbol X (nil when void), as `symbol-function`
 /// answers; None for anything else, or a macro, whose answer it conses.
 #[inline(never)]
 fn function_cell(vm: &Vm, x: Value) -> Option<Value> {

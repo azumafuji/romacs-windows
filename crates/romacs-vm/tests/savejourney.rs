@@ -73,10 +73,10 @@ impl Drop for Fixture {
         std::fs::remove_dir_all(self.0.parent().unwrap()).unwrap();
     }
 }
-/// `set-auto-coding' passes ENCODE_FILE's unibyte name to
-/// `auto-coding-alist-lookup', which asks about it: the encoded name answers
+/// `set-auto-coding` passes `ENCODE_FILE`'s unibyte name to
+/// `auto-coding-alist-lookup`, which asks about it: the encoded name answers
 /// as its multibyte spelling; bytes that are not UTF-8 are raw-byte
-/// characters of the name (DECODE_FILE).
+/// characters of the name (`DECODE_FILE`).
 #[test]
 fn filename_case_encoded_unibyte_name() {
     let fixture = Fixture::new();
@@ -212,7 +212,7 @@ fn filename_case_matches_gnu_beside_a_huge_directory() {
 }
 /// A real casefold directory, made without root: a tmpfs mounted with
 /// casefold in a private user and mount namespace (Linux 6.13), where this
-/// test runs itself again. A `+F' directory, its files and its missing
+/// test runs itself again. A `+F` directory, its files and its missing
 /// names fold case; a plain directory beside it and the mount's root do
 /// not. Pinned GNU assumes nil for all of them (VM2-SAVE-CASE).
 #[test]

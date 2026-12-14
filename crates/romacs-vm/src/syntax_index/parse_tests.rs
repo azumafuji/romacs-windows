@@ -5,7 +5,7 @@ use crate::syntax_scan::{Options, ParseState, Pos, Scanner, SCLOSE, SCOMMENT, SE
 use std::collections::BTreeMap;
 
 /// PLAIN with a syntax per position where PROPERTIES has one, as
-/// `syntax-table' properties honoured.
+/// `syntax-table` properties honoured.
 pub(super) struct Propertied<'a, F: Fn(u8) -> i32> {
     pub(super) plain: &'a Plain<F>,
     pub(super) properties: &'a [Option<i32>],
@@ -364,7 +364,7 @@ fn leaves_of(node: &Node, out: &mut Vec<(usize, u8, u8, bool)>) {
 }
 
 /// A fresh tree made ready whole for a context in one pass (the first
-/// served parse) has the leaves `ready' makes leaf by leaf: the same cuts,
+/// served parse) has the leaves `ready` makes leaf by leaf: the same cuts,
 /// moved past escapes, char quotes, math and split comment starters the
 /// same way, with the same checked and unsafe bits for every context.
 #[test]

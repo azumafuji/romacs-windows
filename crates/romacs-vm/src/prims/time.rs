@@ -57,7 +57,7 @@ fn get_internal_run_time(cx) {
     lisp_time(cx, micros * 1000)
 }}
 
-/// GNU make_lisp_time of NANOS nanoseconds, in `current-time-list''s form.
+/// GNU `make_lisp_time` of NANOS nanoseconds, in `current-time-list`'s form.
 pub(super) fn lisp_time(cx: &mut Leaf<'_>, nanos: i128) -> Out {
     let format = cx.intern("current-time-list");
     if cx.variable_value(format)?.unwrap_or(Value::NIL) == Value::NIL {
@@ -126,8 +126,8 @@ impl Stamp {
             .map(|n| (n / self.hz) as i64).ok_or_else(time_overflow)
     }
 }
-/// GNU lisp_time_argument (timefns.c): TIME's seconds and nanoseconds,
-/// floored as lisp_to_timespec does. nil is the current time.
+/// GNU `lisp_time_argument` (timefns.c): TIME's seconds and nanoseconds,
+/// floored as `lisp_to_timespec` does. nil is the current time.
 pub(super) fn timespec(cx: &Leaf<'_>, time: Value) -> std::result::Result<(i64, i64), Fault> {
     let stamp = stamp(cx, time, false)?;
     Ok((stamp.seconds()?, stamp.nanos()?))
@@ -258,8 +258,8 @@ fn exact_pair(cx: &mut Leaf<'_>, time: ExactStamp) -> Value {
     cx.cons(ticks, hz)
 }
 
-/// Ftime_convert ((TICKS . HZ), Qnil): the exact stamp in
-/// `current-time-list''s form.
+/// `Ftime_convert` ((TICKS . HZ), Qnil): the exact stamp in
+/// `current-time-list`'s form.
 pub(super) fn ticks_time(cx: &mut Leaf<'_>, ticks: i128, hz: i64) -> Out {
     let stamp = ExactStamp { ticks: ticks.into(), hz: hz.into(), identity: FrequencyIdentity::Lisp(Value::integer(hz).map_err(Fault::Error)?) };
     Ok(if list_time_output(cx)? { exact_list(cx, &stamp) } else { exact_pair(cx, stamp) })
@@ -426,7 +426,7 @@ fn numeric_zone(offset: i64) -> Zone {
 fn zone(cx: &mut Leaf<'_>, value: Value, seconds: i64) -> std::result::Result<Zone, Fault> {
     zone_rule(cx, value)?.at(seconds)
 }
-/// tzlookup: a zone fixed at one offset, or a TZif file's transitions.
+/// tzlookup: a zone fixed at one offset, or a `TZif` file's transitions.
 pub(crate) enum ZoneRule { Fixed(Zone), Posix(crate::posix_tz::PosixTz), Tzif(crate::tzfile::TzFile) }
 impl ZoneRule {
     fn at(&self, seconds: i64) -> std::result::Result<Zone, Fault> {
@@ -478,7 +478,7 @@ fn localtime_identity() -> Option<(i64, i64, u64)> {
     use std::os::unix::fs::MetadataExt;
     crate::host::metadata(LOCALTIME).ok().map(|m| (m.mtime(), m.mtime_nsec(), m.ino()))
 }
-/// tzset_internal: the empty string is UTC; a readable zone file wins;
+/// `tzset_internal`: the empty string is UTC; a readable zone file wins;
 /// with no file, nothing or the default file is UTC, and any other string
 /// is a POSIX rule.
 fn read_zone(rule: Option<&str>) -> std::result::Result<ZoneRule, Fault> {
@@ -730,7 +730,7 @@ fn ratio_in_words(n: u128, d: u128) -> Option<f64> {
     Some(round_ratio(u64::try_from(q).ok()?, (r << 1).cmp(&d), shift))
 }
 
-/// `ratio_in_words' for what does not fit.
+/// `ratio_in_words` for what does not fit.
 fn ratio_in_bignums(n: u128, d: u128) -> f64 {
     use num_bigint::BigUint;
     if n == 0 { return 0.0; }
@@ -750,14 +750,14 @@ fn float_time(cx; optional time: Value) {
     Ok(cx.float(stamp_float(s)))
 }}
 
-/// check_tm_member: a fixnum, less OFFSET, as a C int.
+/// `check_tm_member`: a fixnum, less OFFSET, as a C int.
 fn tm_member(value: Value, offset: i64) -> std::result::Result<i64, Fault> {
     let n = value.integer_value().ok_or_else(|| Fault::Wrong("fixnump", value))?;
     let member = n.checked_sub(offset).ok_or_else(time_overflow)?;
     i32::try_from(member).map(i64::from).map_err(|_| time_overflow())
 }
 
-/// __mktime_internal (gnulib/glibc mktime.c) for a zone: the time whose
+/// `__mktime_internal` (gnulib/glibc mktime.c) for a zone: the time whose
 /// local time in RULE is LOCAL (seconds since the epoch as if in UTC),
 /// its search started from UTC rather than the last call's offset, so an
 /// ambiguous time's answer does not depend on earlier calls; a spring-forward gap

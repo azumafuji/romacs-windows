@@ -120,7 +120,7 @@ pub(crate) struct Part {
     pub(crate) form: Form,
 }
 
-/// A template `backquote' refuses.
+/// A template `backquote` refuses.
 pub(crate) enum BadTemplate {
     /// A comma of this spelling given more than one operand.
     Operands(&'static str, Form),
@@ -130,7 +130,7 @@ pub(crate) enum BadTemplate {
     Quote(usize),
 }
 
-/// `car-safe'.
+/// `car-safe`.
 fn head(form: &Form) -> Option<&Form> {
     match form {
         Form::List(items) | Form::Dotted(items, _) => items.first(),
@@ -138,7 +138,7 @@ fn head(form: &Form) -> Option<&Form> {
     }
 }
 
-/// `eq' on symbols.
+/// `eq` on symbols.
 fn same(form: &Form, symbol: &Form) -> bool {
     match (form, symbol) {
         (Form::Sym(a), Form::Sym(b)) => a == b,
@@ -228,7 +228,7 @@ pub(crate) struct Walk {
     pub(crate) unquote: Form,
     pub(crate) splice: Form,
     pub(crate) backquote: Form,
-    /// Before backquote.el defines `backquote-list*': the conses it is.
+    /// Before backquote.el defines `backquote-list*`: the conses it is.
     pub(crate) bare: bool,
 }
 
@@ -271,7 +271,7 @@ impl Walk {
         Ok(s.items.get(1).cloned().unwrap_or_else(nil))
     }
 
-    /// `backquote-delay-process': a comma or backquote kept for a later level.
+    /// `backquote-delay-process`: a comma or backquote kept for a later level.
     fn delayed(&self, s: Rest, level: i64) -> Processed {
         let first = Part::constant(quote(s.items[0].clone()));
         let rest = self.process(s.next(), level)?;
@@ -306,7 +306,7 @@ impl Walk {
     }
 
     /// One list level: what is not spliced gathers into lists, and the
-    /// lists join under `append'.
+    /// lists join under `append`.
     fn list(&self, s: Rest, level: i64) -> Processed {
         let (mut rest, mut first, mut pending, mut lists) = (s, vec![], vec![], vec![]);
         // A comma or backquote in a cdr heads the rest of the list: `(a . ,b)'.
@@ -718,7 +718,7 @@ mod tests {
         assert_eq!(value.display().unwrap(), "(9 0 2)");
     }
 
-    /// Before backquote.el, `backquote-list*' is not there to call.
+    /// Before backquote.el, `backquote-list*` is not there to call.
     #[test]
     fn a_bare_vm_builds_a_dotted_template_from_conses() {
         let mut vm = crate::Vm::new();

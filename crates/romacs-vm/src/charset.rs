@@ -18,7 +18,7 @@ impl Record {
         }
         index.wrapping_sub(self.index_offset as u32) as i32
     }
-    /// GNU INDEX_TO_CODE_POINT.
+    /// GNU `INDEX_TO_CODE_POINT`.
     pub fn code_point(&self, index: u32) -> u32 {
         if self.linear { return index.wrapping_add(self.min); }
         let mut index = index.wrapping_add(self.index_offset as u32);
@@ -45,7 +45,7 @@ impl Record {
         }
         tables
     }
-    /// CHARSET_FAST_MAP_REF.
+    /// `CHARSET_FAST_MAP_REF`.
     pub fn fast_map_has(&self, c: u32) -> bool {
         let c = c as usize;
         if c < 0x10000 { self.fast_map[c >> 10] & (1 << ((c >> 7) & 7)) != 0 }
@@ -106,14 +106,14 @@ pub(super) struct Registry {
     pub iso_list: Vec<usize>,
     pub mule_list: Vec<usize>,
     pub ordered_tick: u64,
-    /// Vcharset_non_preferred_head: the id starting the tail that the last
+    /// `Vcharset_non_preferred_head`: the id starting the tail that the last
     /// set-charset-priority left unprioritized; None is GNU's nil.
     pub non_preferred_head: Option<usize>,
     pub jis_roman: Option<usize>,
     pub jis_1978: Option<usize>,
     pub jis_0208: Option<usize>,
     pub ksc5601: Option<usize>,
-    /// Vchar_unify_table ranges (MIN-CHAR MAX-CHAR charset id); the unify
+    /// `Vchar_unify_table` ranges (MIN-CHAR MAX-CHAR charset id); the unify
     /// maps themselves load when a decoder first needs them, as in GNU.
     pub unify_ranges: Vec<(i64, i64, usize)>,
 }
@@ -137,9 +137,9 @@ pub(super) struct Record {
     pub fast_map: [u8; 190],
     pub linear: bool,
     pub index_offset: i32,
-    /// CHARSET_UNIFIED_P: set by unify-charset, never by definition.
+    /// `CHARSET_UNIFIED_P`: set by unify-charset, never by definition.
     pub unified: bool,
-    /// The encoder/deunifier and decoder load_charset builds from the map
+    /// The encoder/deunifier and decoder `load_charset` builds from the map
     /// (MAP) or unify map (OFFSET) on first use; unify-charset clears it.
     pub tables: Option<std::sync::Arc<Tables>>,
 }
@@ -147,9 +147,9 @@ pub(super) struct Record {
 /// GNU's per-charset mapping tables, holding code indexes, never Lisp values.
 #[derive(romacs_snapshot::Snapshot)]
 pub(crate) struct Tables {
-    /// load_charset (charset, 2): character to index, the first entry wins.
+    /// `load_charset` (charset, 2): character to index, the first entry wins.
     pub encoder: std::collections::BTreeMap<u32, u32>,
-    /// load_charset (charset, 1): index to character, the last entry wins.
+    /// `load_charset` (charset, 1): index to character, the last entry wins.
     pub decoder: std::collections::BTreeMap<u32, u32>,
 }
 
@@ -355,7 +355,7 @@ impl Vm {
     }
 }
 
-/// map_char_table_for_charset over a mapping TABLE's characters: maximal
+/// `map_char_table_for_charset` over a mapping TABLE's characters: maximal
 /// runs of succeeding characters, keeping only those whose CODE lies in
 /// FROM..TO when the walk is PARTIAL.
 pub(crate) fn char_runs(chars: impl Iterator<Item = u32>, partial: bool, from: u32, to: u32, code: impl Fn(u32) -> Option<u32>) -> Vec<(u32, u32)> {

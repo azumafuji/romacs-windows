@@ -73,7 +73,7 @@ pub(crate) fn inspect_answer(socket: &std::path::Path) -> std::io::Result<Vec<u8
 }
 
 /// The native socket of the Romacs server NAME (lisp/session/romacs-server.el):
-/// `$XDG_RUNTIME_DIR/romacs/NAME/server.sock'.
+/// `$XDG_RUNTIME_DIR/romacs/NAME/server.sock`.
 #[cfg(unix)]
 pub(crate) fn server_socket(name: &str) -> Option<std::path::PathBuf> {
     let valid = (1..=32).contains(&name.len()) && !name.starts_with('.')

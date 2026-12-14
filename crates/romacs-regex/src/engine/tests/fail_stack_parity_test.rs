@@ -363,7 +363,7 @@ fn unconstrained_terminal_loops_match_long_runs_like_gnu() {
 
 /// Negative controls that keep the per-character loop: an assertion
 /// between the loop and `succeed` clears GNU's `unconstrained`
-/// (RETURN_CONSTRAIN for `wordbound`), and POSIX patterns stay out of this
+/// (`RETURN_CONSTRAIN` for `wordbound`), and POSIX patterns stay out of this
 /// rewrite by scope.  The POSIX exclusion follows the cited GNU source
 /// (45b0f7699d, `forall_firstchar` returns false at the pattern end,
 /// regex-emacs.c:2847-2853); it is not a parity claim against the 32.0.50

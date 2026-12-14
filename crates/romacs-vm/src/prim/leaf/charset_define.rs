@@ -5,7 +5,7 @@ impl Leaf<'_> {
         self.pair(value).ok_or_else(|| Fault::Wrong("listp", value))
     }
     /// The directory a relative charset map name expands against:
-    /// `default-directory', else the working directory.
+    /// `default-directory`, else the working directory.
     fn charset_map_base(&mut self) -> std::result::Result<std::path::PathBuf, Fault> {
         use std::os::unix::ffi::OsStringExt;
         let default_symbol = self.intern("default-directory");

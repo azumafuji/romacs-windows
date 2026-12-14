@@ -1,19 +1,19 @@
 //! GNU's fringes (fringe.c) as a window's snapshot publishes them: the
 //! bitmap each logical indicator shows on each side, from the buffer's
-//! `fringe-indicator-alist', `indicate-empty-lines' and
-//! `indicate-buffer-boundaries', and the bitmaps those symbols name.
-//! Bitmap symbols carry GNU's `fringe' property, their number; a bitmap
-//! `define-fringe-bitmap' defined keeps its definition beside it.
+//! `fringe-indicator-alist`, `indicate-empty-lines` and
+//! `indicate-buffer-boundaries`, and the bitmaps those symbols name.
+//! Bitmap symbols carry GNU's `fringe` property, their number; a bitmap
+//! `define-fringe-bitmap` defined keeps its definition beside it.
 use crate::{display::TableRef, *};
 use romacs_layout_input::{BitmapAlign, FaceHandle, FringeBitmap, Indicators};
 
 /// The property holding a defined bitmap's (BITS WIDTH ALIGN PERIOD),
 /// BITS a list of most-significant-aligned rows.
 pub(crate) const DEFINITION: &str = "romacs--fringe-bitmap";
-/// The property holding the face `set-fringe-bitmap-face' gave a bitmap.
+/// The property holding the face `set-fringe-bitmap-face` gave a bitmap.
 pub(crate) const FACE: &str = "romacs--fringe-face";
 /// GNU's standard bitmaps, numbers 1 to 24 in fringe.el's order
-/// (fringe.c standard_bitmaps): eight pixels wide, the leftmost in bit 7.
+/// (fringe.c `standard_bitmaps`): eight pixels wide, the leftmost in bit 7.
 const STANDARD: [(&[u16], BitmapAlign, u8); 24] = {
     use BitmapAlign::{Bottom, Center, Top};
     [
@@ -43,7 +43,7 @@ const STANDARD: [(&[u16], BitmapAlign, u8); 24] = {
         (&[0x00, 0x3c, 0x00], Top, 3), // empty-line, one period of GNU's 72 rows
     ]
 };
-/// The numbers above the standard bitmaps `define-fringe-bitmap' gives.
+/// The numbers above the standard bitmaps `define-fringe-bitmap` gives.
 pub(crate) const FIRST_USER_BITMAP: i64 = STANDARD.len() as i64 + 1;
 
 /// Which fringe a buffer's indicator setting puts an indicator in.
@@ -53,13 +53,13 @@ enum Side { Left = 0, Right = 1 }
 impl Vm {
     /// WINDOW's margins and fringes as its snapshot publishes them, faces
     /// from TABLE: the face its fringes' background is painted in, the
-    /// `vertical-border' face of a window with another left of it, and the
-    /// bitmaps its buffer's indicators resolve to (in the `fringe' face
+    /// `vertical-border` face of a window with another left of it, and the
+    /// bitmaps its buffer's indicators resolve to (in the `fringe` face
     /// unless their own), unless only the widths, which lay rows out, are
-    /// WANTED.  Where the frame draws pane chrome (`romacs-pane-chrome',
+    /// WANTED.  Where the frame draws pane chrome (`romacs-pane-chrome`,
     /// lisp/ui/romacs-chrome.el) the fringes are part of the pane: their
     /// background is the window's default face's, whatever the theme gives
-    /// `fringe' (VM2-PANE-CHROME); else the `fringe' face's, as GNU's.
+    /// `fringe` (VM2-PANE-CHROME); else the `fringe` face's, as GNU's.
     pub(crate) fn window_chrome(&mut self, window: Value, table: &TableRef, indicators: bool) -> Result<romacs_layout_input::WindowChrome> {
         let [left_fringe, right_fringe] = self.window_fringe_widths(window)?;
         let column = self.window_state.column;
@@ -87,8 +87,8 @@ impl Vm {
     }
 
     /// The truncation and continuation glyphs (slots 0 and 1) of BUFFER's
-    /// display table, its `buffer-display-table' else `standard-display-table'
-    /// (window_display_table), that are characters without a face.
+    /// display table, its `buffer-display-table` else `standard-display-table`
+    /// (`window_display_table`), that are characters without a face.
     pub(crate) fn line_glyphs(&mut self, buffer: Value) -> Result<[Option<char>; 2]> {
         for k in [crate::known::Known::BufferDisplayTable, crate::known::Known::StandardDisplayTable] {
             let table = self.buffer_known(buffer, k)?;
@@ -107,12 +107,12 @@ impl Vm {
     }
 
     /// GLYPH, a glyph code, as the character it shows when it has no face
-    /// (GLYPH_CODE_CHAR, GLYPH_CODE_FACE 0).
+    /// (`GLYPH_CODE_CHAR`, `GLYPH_CODE_FACE` 0).
     pub(crate) fn plain_glyph(&self, glyph: Value) -> Option<char> {
         glyph.integer_value().filter(|&code| code >= 0 && code >> 22 == 0).and_then(|code| char::from_u32(code as u32))
     }
 
-    /// update_window_fringes's choices for BUFFER's rows: each logical
+    /// `update_window_fringes`'s choices for BUFFER's rows: each logical
     /// indicator's bitmap on the side its setting puts it, and none where
     /// FRINGES has no width.
     fn fringe_indicators(&mut self, buffer: Value, mini: bool, fringes: [u32; 2], face: FaceHandle, table: &TableRef) -> Result<Indicators> {
@@ -163,8 +163,8 @@ impl Vm {
         Ok(out)
     }
 
-    /// get_logical_fringe_bitmap (fringe.c:738) for the whole-row bitmap:
-    /// INDICATOR's entry in BUFFER's `fringe-indicator-alist', else in its
+    /// `get_logical_fringe_bitmap` (fringe.c:738) for the whole-row bitmap:
+    /// INDICATOR's entry in BUFFER's `fringe-indicator-alist`, else in its
     /// default value; an entry of nil shows none, t defers to the default.
     fn logical_bitmap(&mut self, buffer: Value, indicator: &str, side: Side, face: FaceHandle, table: &TableRef) -> Result<Option<FringeBitmap>> {
         let key = self.intern(indicator);

@@ -41,9 +41,9 @@ impl Leaf<'_> {
         Ok(found.map(|r| match r { Replacement::Image(spec, text_area, _) => Replacement::Image(spec, text_area, slice), r => r }))
     }
 
-    /// handle_single_display_spec. A nested string's spec matters only
-    /// for `min-width', which GNU applies before it stops there; FORM in
-    /// `(when FORM ...)' cannot change what a nested string shows.
+    /// `handle_single_display_spec`. A nested string's spec matters only
+    /// for `min-width`, which GNU applies before it stops there; FORM in
+    /// `(when FORM ...)` cannot change what a nested string shows.
     fn single_display_spec(&mut self, s: &Syms, spec: Value, eval: bool, nested: bool) -> R<Option<Replacement>> {
         let mut spec = spec;
         if let Some((head, rest)) = self.pair(spec) && head == s.when {

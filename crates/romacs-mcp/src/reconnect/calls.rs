@@ -38,7 +38,7 @@ pub(super) struct Call {
     pub place: Place,
     /// What the writer knows it by on this connection.
     pub token: u64,
-    /// `initialize''s requested protocol version.
+    /// `initialize`'s requested protocol version.
     pub version: Option<Json>,
     /// Its line, under its wire id, sent again when it is held.
     pub text: String,

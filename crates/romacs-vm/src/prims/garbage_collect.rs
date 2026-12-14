@@ -53,7 +53,7 @@ fn collection_share(cx; optional objects: Value) {
     Ok(cx.float(share))
 }}
 
-/// `garbage-collect-maybe' after the collection it asked for.
+/// `garbage-collect-maybe` after the collection it asked for.
 fn collected(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
     Ok(Step::Done(Value::TRUE))
 }

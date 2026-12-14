@@ -386,7 +386,7 @@ impl Vm {
         CaptureLayout { slots, specials, bare_context }
     }
 
-    /// IN_SCOPE's declarations a closure keeps (`Vm::kept_specials`): with
+    /// `IN_SCOPE`'s declarations a closure keeps (`Vm::kept_specials`): with
     /// CODE, only those it binds or a closure it makes keeps.
     fn closure_specials(&mut self, in_scope: &LocalSpecials, code: Option<&[Op]>) -> std::sync::Arc<[usize]> {
         let kept = self.kept_specials(in_scope);

@@ -19,7 +19,7 @@ pub(crate) fn paint_bars(frame: &mut FrameGlyphBuffer, snapshot: &FrameSnapshot,
     Ok(())
 }
 
-/// The frame's tab bar row across its top (xdisp.c display_tab_bar): FACE's
+/// The frame's tab bar row across its top (xdisp.c `display_tab_bar`): FACE's
 /// background, then each character in its face, in faces published above
 /// the windows'. A click finds its character by these glyphs, which are
 /// the tab bar's only ones and in its text's order.

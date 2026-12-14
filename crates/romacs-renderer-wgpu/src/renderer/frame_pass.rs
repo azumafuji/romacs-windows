@@ -198,7 +198,7 @@ impl BoxSpanAccumulator {
 /// draws after text.
 pub(super) struct ChromeLayerVertices {
     pub(super) cursor_bg: Vec<RectInstance>,
-    /// The light around cursors (`romacs-cursor-look-glow-*'), behind text.
+    /// The light around cursors (`romacs-cursor-look-glow-*`), behind text.
     pub(super) cursor_glow: Vec<crate::vertex::RoundedRectVertex>,
     pub(super) cursors: Vec<RectInstance>,
 }

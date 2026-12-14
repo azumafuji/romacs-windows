@@ -1,7 +1,7 @@
-//! `parse-partial-sexp' over texts long enough that the syntax summaries
+//! `parse-partial-sexp` over texts long enough that the syntax summaries
 //! serve it (crates/romacs-vm/src/syntax_index.rs), against pinned GNU:
-//! from `point-min' and from the states earlier calls returned, as
-//! `syntax-ppss' resumes, before and after edits that keep or flip the
+//! from `point-min` and from the states earlier calls returned, as
+//! `syntax-ppss` resumes, before and after edits that keep or flip the
 //! state below them. The tables cover two-character comments split across
 //! leaves, comment styles, nesting, fences, escaped comment ends, a
 //! character that both opens a list and starts a comment, nesting past
@@ -139,7 +139,7 @@ fn a_write_through_a_shared_node_leaves_the_other_table() {
     assert_eq!(shown, "(0 0 2)", "depth served, depth scanned, parses served");
 }
 
-/// What `parse-partial-sexp' gives over the current buffer with summaries
+/// What `parse-partial-sexp` gives over the current buffer with summaries
 /// and then with them inhibited, after FORM ran: "(SERVED PLAIN)".
 fn served_and_plain(setup: &str, form: &str) -> String {
     let source = format!(r#"(progn
@@ -171,7 +171,7 @@ fn a_write_through_a_shared_detached_ascii_node_leaves_the_other_table() {
     assert_eq!(served_and_plain(setup, "(aset other ?y '(4 . 41))"), "(0 0)");
 }
 
-/// `optimize-char-table' reads ASCII from the root again, which changes a
+/// `optimize-char-table` reads ASCII from the root again, which changes a
 /// literal whose detached ASCII node said otherwise.
 #[test]
 fn an_optimized_table_is_read_again() {
@@ -180,7 +180,7 @@ fn an_optimized_table_is_read_again() {
 }
 
 /// Long parses that meet text not yet propertized are the scanner's,
-/// stopping for `internal--syntax-propertize' where GNU's does: the calls,
+/// stopping for `internal--syntax-propertize` where GNU's does: the calls,
 /// what they change before the stop, and the values are GNU's.
 #[test]
 fn propertizing_parses_match_pinned_gnu() {

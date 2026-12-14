@@ -82,7 +82,7 @@ impl CellPairs {
         self.mark_paired();
     }
     /// Under verify: the two maps are one relation, and every entry names a
-    /// cell CELL_LIVE takes and a pair PAIR_LIVE takes.
+    /// cell `CELL_LIVE` takes and a pair `PAIR_LIVE` takes.
     pub(crate) fn check(&self, cell_live: impl Fn(usize) -> bool, pair_live: impl Fn(Value) -> bool) {
         assert_eq!(self.by_cell.len(), self.by_pair.len(), "lexical pairs: the maps differ in size");
         let marked: usize = self.paired.iter().map(|w| w.count_ones() as usize).sum();

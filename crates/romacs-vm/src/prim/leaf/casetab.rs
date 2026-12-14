@@ -58,7 +58,7 @@ impl Leaf<'_> {
             class == SyntaxClass::Word || (symbols && class == SyntaxClass::Symbol)
         }).collect())
     }
-    /// syntax_prefix_flag_p of each of CODES in the current buffer's
+    /// `syntax_prefix_flag_p` of each of CODES in the current buffer's
     /// syntax table, as casing a buffer region reads it.
     pub(crate) fn casing_prefix_flags(&mut self, codes: &[u32]) -> std::result::Result<Vec<bool>, Fault> {
         let i = self.vm.buffer_index().map_err(Fault::Error)?;
@@ -105,7 +105,7 @@ impl Leaf<'_> {
                 || (table(canon) && (eqv == Value::NIL || table(eqv))))
     }
 
-    /// GNU reset_buffer installs the standard down table and its current extras.
+    /// GNU `reset_buffer` installs the standard down table and its current extras.
     pub(crate) fn standard_case_roots(&mut self) -> std::result::Result<[Value; 4], Fault> {
         let down = self.standard_case_table()?;
         let Object::CharTable(t) = self.vm.object_if(down).unwrap() else { unreachable!() };

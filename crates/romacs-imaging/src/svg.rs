@@ -76,10 +76,10 @@ pub fn query_intrinsic_extent(data: &[u8]) -> Option<ImageIntrinsicExtent> {
     .flatten()
 }
 
-/// The intrinsic extent `load' takes from the root's `viewBox', `width' and
-/// `height', read from the root start tag in HEAD (a prefix of the document)
+/// The intrinsic extent `load` takes from the root's `viewBox`, `width` and
+/// `height`, read from the root start tag in HEAD (a prefix of the document)
 /// without parsing the rest.  None when the document is compressed, has a
-/// DOCTYPE (which the parser `load' uses refuses), no root tag in HEAD, or
+/// DOCTYPE (which the parser `load` uses refuses), no root tag in HEAD, or
 /// a root without dimensions (its extent is the drawing's).
 pub fn root_tag_intrinsic_extent(head: &[u8]) -> Option<ImageIntrinsicExtent> {
     if head.starts_with(&[0x1f, 0x8b]) { return None; }

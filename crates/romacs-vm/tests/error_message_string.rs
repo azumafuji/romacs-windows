@@ -1,5 +1,5 @@
-//! error-message-string against pinned GNU print_error_message: the
-//! condition's template, the `: ' and `, ' separators, and which data
+//! error-message-string against pinned GNU `print_error_message`: the
+//! condition's template, the `: ` and `, ` separators, and which data
 //! items print with princ rather than prin1.
 use romacs_vm::Vm;
 

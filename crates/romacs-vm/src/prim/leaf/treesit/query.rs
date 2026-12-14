@@ -1,7 +1,7 @@
 //! Expand Lisp patterns, compile queries on demand and combine fontification settings.
 use super::{Fault, Kind, Leaf, Out, R, Value, fixnum, native, ts};
 
-/// treesit_query_string_string: STRING as a query string literal.
+/// `treesit_query_string_string`: STRING as a query string literal.
 fn query_string(bytes: &[u8]) -> Vec<u8> {
     let mut out = vec![b'"'];
     for &c in bytes {
@@ -98,7 +98,7 @@ impl Leaf<'_> {
     }
 
     /// SOURCE (a string, or a sexp expanded) compiled for LANGUAGE, or the
-    /// `treesit-query-error' it signals.
+    /// `treesit-query-error` it signals.
     pub(super) fn ts_compile(&mut self, language: native::Language, source: Value) -> R<std::sync::Arc<ts::Compiled>> {
         let expanded = if self.pair(source).is_some() { Some(self.ts_query_expand_bytes(source)?) } else { None };
         let text = match &expanded { Some(e) => std::borrow::Cow::Borrowed(&e.bytes[..]), None => self.string_bytes(source)?.into() };
@@ -126,7 +126,7 @@ impl Leaf<'_> {
         }
         self.ts_language(remapped)
     }
-    /// treesit_ensure_query_compiled for the compiled query QUERY.
+    /// `treesit_ensure_query_compiled` for the compiled query QUERY.
     pub(super) fn ts_ensure_compiled(&mut self, query: Value) -> R<std::sync::Arc<ts::Compiled>> {
         let q = self.ts_query(query)?;
         if let Some(compiled) = &q.compiled {

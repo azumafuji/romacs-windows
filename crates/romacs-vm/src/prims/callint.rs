@@ -280,7 +280,7 @@ fn plain_subr_spec(cx: &Leaf<'_>, target: Value) -> Option<&'static [u8]> {
     subr_intspec(target).flatten().filter(|spec| !spec.starts_with('(')).map(str::as_bytes)
 }
 
-/// Whether TARGET is `self-insert-command', whose Lisp spec is answered
+/// Whether TARGET is `self-insert-command`, whose Lisp spec is answered
 /// here while the functions it calls are the primitives.
 fn self_insert_spec(cx: &mut Leaf<'_>, target: Value) -> std::result::Result<bool, Fault> {
     if crate::prim::name(target) != Some("self-insert-command") {
@@ -349,7 +349,7 @@ fn got_values(cx: &mut Leaf<'_>, values: Value, saved: &[Value]) -> Next {
     run_command(cx, &saved)
 }
 
-/// GNU `fix_command` (callint.c:175-197): an `interactive-args' alist on the
+/// GNU `fix_command` (callint.c:175-197): an `interactive-args` alist on the
 /// command's symbol replaces recorded values by index.
 fn fix_command(cx: &mut Leaf<'_>, function: Value, values: &mut [Value]) -> std::result::Result<(), Fault> {
     if values.is_empty() || cx.kind(function) != Kind::Symbol {
@@ -459,8 +459,8 @@ fn run_command(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
     Ok(Step::Call { f, args, then: super::returned, saved: vec![] })
 }
 
-/// The spec's codes: a subr's own spec in place (`plain_subr_spec'), else
-/// the copy of the string `got_form' made.
+/// The spec's codes: a subr's own spec in place (`plain_subr_spec`), else
+/// the copy of the string `got_form` made.
 fn spec_bytes(cx: &Leaf<'_>, saved: &[Value]) -> std::result::Result<std::borrow::Cow<'static, [u8]>, Fault> {
     let spec = saved[SPEC];
     if cx.kind(spec) == Kind::Subr && let Some(Some(codes)) = subr_intspec(spec) {
@@ -480,13 +480,13 @@ fn next_event(cx: &Leaf<'_>, keys: &[Value], start: usize) -> usize {
     keys[start..].iter().position(|&k| cx.pair(k).is_some()).map_or(keys.len(), |i| start + i)
 }
 
-/// The special leading characters `+ * - @ ^' (callint.c:358-411).
+/// The special leading characters `+ * - @ ^` (callint.c:358-411).
 fn prefix_codes(cx: &mut Leaf<'_>, saved: Vec<Value>) -> Next {
     let spec = spec_bytes(cx, &saved)?;
     prefix_codes_in(cx, saved, spec)
 }
 
-/// `prefix_codes' of SPEC, the spec's codes already read.
+/// `prefix_codes` of SPEC, the spec's codes already read.
 fn prefix_codes_in(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: std::borrow::Cow<'static, [u8]>) -> Next {
     if index(saved[POS]) == 0 && !inhibit_mouse_event_check(cx)? {
         // The first event with parameters (EVENT_HAS_PARAMETERS is CONSP).
@@ -557,7 +557,7 @@ fn shift_selection_idle(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
     Ok(!shifted && cx.pair(mode).is_none_or(|(head, _)| head != only))
 }
 
-/// callint.c DEFVAR_BOOL `inhibit-mouse-event-check' (default false).
+/// callint.c `DEFVAR_BOOL` `inhibit-mouse-event-check` (default false).
 fn inhibit_mouse_event_check(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
     let symbol = cx.known_symbol(Known::InhibitMouseEventCheck);
     Ok(cx.variable_value(symbol)?.unwrap_or(Value::NIL) != Value::NIL)
@@ -729,7 +729,7 @@ fn buffer_default(cx: &mut Leaf<'_>, default: Value, saved: &[Value]) -> Next {
 }
 
 /// An argument read from the user: it varies == 0, so the call is
-/// arg_from_tty and the history quotes the value. Continue after its line.
+/// `arg_from_tty` and the history quotes the value. Continue after its line.
 fn read_argument(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     let mut saved = saved.to_vec();
     let history = quotify(cx, value);
@@ -770,7 +770,7 @@ fn region_p(cx: &mut Leaf<'_>, active: Value, saved: &[Value]) -> Next {
     arg_codes(cx, saved, spec)
 }
 
-/// callint.c:763-801: record, fail if `*' deferred it, restore, call.
+/// callint.c:763-801: record, fail if `*` deferred it, restore, call.
 fn finish(cx: &mut Leaf<'_>, saved: Vec<Value>) -> Next {
     let from_tty = index(saved[FLAGS]) as i64 & ARG_FROM_TTY != 0;
     if from_tty || saved[RECORD] != Value::NIL {
@@ -925,7 +925,7 @@ fn command_modes(cx, command: Value) {
 
 /// eval.c/data.c: a closure whose docstring slot holds neither nil nor a
 /// valid docstring (a string, an integer, a (FILE . OFFSET) reference) is
-/// an OClosure, whose interactive form a generic function computes.
+/// an `OClosure`, whose interactive form a generic function computes.
 fn oclosure_p(cx: &mut Leaf<'_>, fun: Value) -> bool {
     let doc = cx.closure_document(fun);
     let saved_doc = cx.pair(doc).is_some_and(|(file, offset)|
@@ -938,8 +938,8 @@ fn oclosure_p(cx: &mut Leaf<'_>, fun: Value) -> bool {
 mod tests {
     use super::*;
 
-    /// Every subr's interactive form that is Lisp, `(...)', reads without the
-    /// permission, as `call-interactively' reads it in a leaf: no `\N{NAME}'
+    /// Every subr's interactive form that is Lisp, `(...)`, reads without the
+    /// permission, as `call-interactively` reads it in a leaf: no `\N{NAME}`
     /// by name in them.
     #[test]
     fn subr_interactive_forms_read_without_lisp() {

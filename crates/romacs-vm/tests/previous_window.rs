@@ -1,6 +1,6 @@
-//! window.c `previous-window' against pinned GNU in batch: the cyclic
-//! order `next-window' walks, backwards, over three windows split from
-//! GNU's 80x25 batch frame with window.c's own `split-window-internal'
+//! window.c `previous-window` against pinned GNU in batch: the cyclic
+//! order `next-window` walks, backwards, over three windows split from
+//! GNU's 80x25 batch frame with window.c's own `split-window-internal`
 //! (A over B, B beside C), with and without the minibuffer.  Windows are
 //! named by letter, never printed.
 use romacs_vm::Vm;

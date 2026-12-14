@@ -1,6 +1,6 @@
 //! A window-system session with GNU's Lisp on a 1216x876 frame of 10x25
 //! cells, and the runner for a probe of forms pinned GNU X11 answered on
-//! the same frame (child_frames_oracle.py --probe).
+//! the same frame (`child_frames_oracle.py --probe`).
 use romacs_vm::{Local, Vm};
 #[path = "gnu_ert_vm.rs"]
 pub mod gnu_ert_vm;

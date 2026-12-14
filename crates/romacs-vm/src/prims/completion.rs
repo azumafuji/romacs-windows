@@ -125,7 +125,7 @@ struct State {
     name: Value,
     tortoise: Value,
     steps: i64,
-    /// This walk's identity, for what it computes once (`walk_case_ranges').
+    /// This walk's identity, for what it computes once (`walk_case_ranges`).
     walk: u64,
 }
 
@@ -324,7 +324,7 @@ fn candidate_name(
     }
 }
 
-/// The `completion-regexp-list' regexps, through FOR_EACH_TAIL.
+/// The `completion-regexp-list` regexps, through `FOR_EACH_TAIL`.
 fn regexp_patterns(cx: &mut Leaf<'_>) -> std::result::Result<Vec<Value>, Fault> {
     let mut tail = cx.variable_or_nil("completion-regexp-list")?;
     let (mut slow, mut steps, mut patterns) = (tail, 0, vec![]);
