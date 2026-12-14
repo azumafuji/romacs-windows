@@ -23,7 +23,7 @@ fn expressions() -> Vec<String> {
         r#"(format "%2$s %1$s %% %2$s" "one" "two")"#,
         r#"(format "%5.0c" 955)"#,
         r#"(vconcat (format "[%5c][%5c][%.0c]" 9 0 9))"#,
-        r#"(format "[%.0s][%.2s]" "\n" "éx")"#,
+        "(format \"[%.0s][%.2s]\" \"\\n\" \"e\u{301}x\")",
         r#"(format "%f" 'wrong)"#,
         r#"(format "%d" 'wrong)"#,
         r#"(format "%c" 1.5)"#,

@@ -110,6 +110,7 @@ fn dynamic_environment_binding_and_gc_preserve_exact_values() {
 
 #[test]
 fn environment_snapshot_is_local_to_each_vm() {
+    use std::os::unix::ffi::OsStringExt;
     if std::env::var_os("ROMACS_ENVIRONMENT_CHILD").is_some() {
         let mut first = Vm::new();
         let mut second = Vm::new();
@@ -124,7 +125,6 @@ fn environment_snapshot_is_local_to_each_vm() {
         assert_eq!(first.eval_source(r#"(equal (getenv-internal "ROMACS_ENV_TEST" initial-environment) "launch")"#).unwrap().display().unwrap(), "t");
         return;
     }
-    use std::os::unix::ffi::OsStringExt;
     let result = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", &own_test::name(module_path!(), "environment_snapshot_is_local_to_each_vm")])
         .env_clear().env("ROMACS_ENVIRONMENT_CHILD", "1")

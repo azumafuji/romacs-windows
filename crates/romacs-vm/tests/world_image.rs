@@ -10,7 +10,8 @@ use romacs_vm::Vm;
 use romacs_vm::world::arena::{self, Arena};
 use romacs_vm::world::store::{Launch, World};
 use serde_json::json;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 include!("support/eval.rs");
@@ -70,7 +71,6 @@ extern "C" fn premap() {
 /// the child's mappings out bottom-up, from inside the window; an
 /// address-space limit leaves the arena nothing to reserve the window with.
 fn with_limits(mut command: Command, stack: u64, address_space: u64) -> Command {
-    use std::os::unix::process::CommandExt;
     // UNSAFE(pre_exec is unsafe in std, and limits set before exec have no other spelling there)
     // SAFETY: the hook runs in the forked child before exec and makes only
     // setrlimit calls, async-signal-safe, on captured integers, and
@@ -533,7 +533,6 @@ fn a_world_restores_randomized_and_refuses_a_damaged_image() {
 
     // A byte changed in place: the content is not the one the manifest
     // binds. The launch rebuilds the world, a new image, and boots from it.
-    use std::os::unix::fs::MetadataExt;
     let inode = || std::fs::metadata(image(&store)).unwrap().ino();
     let damaged = inode();
     damage(&store, |file, len| {
@@ -646,7 +645,6 @@ fn an_image_whose_range_was_taken_before_the_process_started_is_refused_and_says
     let scratch = scratch(TAKEN);
     let store = scratch.join("store");
     assert_eq!(outcome(&mut child_of(TAKEN, "launch", &store)), restored());
-    use std::os::unix::fs::MetadataExt;
     let inode = std::fs::metadata(image(&store)).unwrap().ino();
     // A page mapped at the image's base before the process's first
     // allocation: the window cannot be reserved, and the image's range is
@@ -1050,7 +1048,6 @@ fn a_build_that_fails_to_publish_records_its_failure() {
     if act_in_role() {
         return;
     }
-    use std::os::unix::process::CommandExt;
     let scratch = scratch(PUBLISH);
     let store = scratch.join("store");
     std::fs::create_dir_all(scratch.join("input")).unwrap();
@@ -1348,10 +1345,10 @@ fn a_store_made_under_umask_000_is_private_all_the_way_down() {
 
 #[test]
 fn a_store_is_refused_under_a_home_or_cache_others_could_replace() {
+    use std::os::unix::fs::symlink;
     if act_in_role() {
         return;
     }
-    use std::os::unix::fs::symlink;
     let scratch = scratch(ANCESTORS);
     let mode = |dir: &Path, mode: u32| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
     let dirs = |dirs: &[&Path]| for dir in dirs {

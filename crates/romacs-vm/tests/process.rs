@@ -428,6 +428,7 @@ fn reaper_threads() -> usize {
 // thread, however many there are, and are each reaped once they exit.
 #[test]
 fn dropped_vm_children_share_one_reaper() {
+    use std::io::Write;
     let base = scratch("reaper");
     std::fs::create_dir_all(&base).unwrap();
     let fifo = base.join("release");
@@ -450,7 +451,6 @@ fn dropped_vm_children_share_one_reaper() {
         assert!(!stat.contains(") Z "), "child {pid} did not survive the hangup: {stat}");
     }
     assert_eq!(reaper_threads(), 1);
-    use std::io::Write;
     (&release).write_all(&b"\n".repeat(pids.len())).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     for pid in &pids {
@@ -528,9 +528,9 @@ fn a_quit_held_by_a_timer_ends_the_wait() {
                             std::thread::sleep(Duration::from_millis(1));
                         }
                         std::thread::sleep(Duration::from_millis(200 + 29 * trial));
-                        let pressed = Instant::now();
+                        let sent_at = Instant::now();
                         assert!(signal.interrupt(), "a busy evaluator takes the press");
-                        pressed
+                        sent_at
                     })
                 };
                 let value = vm.eval_source(&format!(
@@ -538,9 +538,9 @@ fn a_quit_held_by_a_timer_ends_the_wait() {
                        (unwind-protect (condition-case nil (progn (held-quit-begun) {wait} 'finished) (quit 'quit))
                          (cond ((timerp source) (cancel-timer source)) ((processp source) (delete-process source)))))"));
                 let ended = Instant::now();
-                let pressed = presser.join().unwrap();
+                let sent_at = presser.join().unwrap();
                 let value = value.and_then(romacs_vm::Local::display);
-                let latency = ended.saturating_duration_since(pressed);
+                let latency = ended.saturating_duration_since(sent_at);
                 if value.as_deref() != Ok("quit") || latency > Duration::from_millis(250) {
                     failures.push(format!("{name} under {source}, trial {trial}: {value:?} {latency:?} after C-g"));
                 }

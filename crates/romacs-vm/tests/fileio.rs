@@ -9,6 +9,7 @@
 //! printer escapes the newline where GNU prints it raw, a printer difference
 //! that is not the primitive's.
 use romacs_vm::Vm;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt as _};
 use std::path::PathBuf;
 include!("support/eval_signal.rs");
 #[path = "support/own_test.rs"]
@@ -102,7 +103,6 @@ fn reviewed_must_bound_stalled_fifo_write_in_completed_subprocess() {
         reviewed_child_output(child, "REVIEWED_FIFO_CHILD_COMPLETES");
         return;
     }
-    use std::os::unix::fs::OpenOptionsExt as _;
     let d = dir("reviewed-stalled-fifo");
     let fifo = d.join("pipe");
     rustix::fs::mknodat(rustix::fs::CWD, &fifo, rustix::fs::FileType::Fifo, rustix::fs::Mode::from_raw_mode(0o600), 0).unwrap();
@@ -512,6 +512,7 @@ fn the_visited_file_name_survives_a_moving_collection() {
 /// write with no reader returns ENXIO rather than blocking indefinitely.
 #[test]
 fn fifo_writes_deliver_to_readers_and_fail_closed_without_one() {
+    use std::io::Read as _;
     // A concurrent test can fork while the reader is open. CLOEXEC closes its
     // inherited copy only at exec, so dropping our copy does not yet establish
     // the no-reader precondition. Open the FIFO in an isolated test process.
@@ -524,8 +525,6 @@ fn fifo_writes_deliver_to_readers_and_fail_closed_without_one() {
         child_output_with_timeout(child, "FILEIO8_FIFO_CHILD_COMPLETES", std::time::Duration::from_secs(30));
         return;
     }
-    use std::io::Read as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
     let d = dir("fifo");
     let fifo = d.join("pipe");
     rustix::fs::mknodat(rustix::fs::CWD, &fifo, rustix::fs::FileType::Fifo, rustix::fs::Mode::from_raw_mode(0o600), 0).expect("mkfifo");
@@ -555,7 +554,6 @@ fn fifo_writes_deliver_to_readers_and_fail_closed_without_one() {
 }
 #[test]
 fn visited_modtime_records_metadata_not_contents() {
-    use std::os::unix::fs::MetadataExt;
     let d = dir("mtime"); let path = d.join("file");
     std::fs::write(&path, "first").unwrap();
     let mut vm = Vm::new();
@@ -613,7 +611,6 @@ fn visited_modtime_timeforms_gnu() {
 
 #[test]
 fn visited_modtime_default_descriptor_ticks() {
-    use std::os::unix::fs::MetadataExt;
     let d = dir("mtime-ticks"); let path = d.join("file");
     std::fs::write(&path, "timestamp").unwrap();
     let mut vm = Vm::new();

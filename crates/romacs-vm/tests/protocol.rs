@@ -41,48 +41,23 @@ fn real_stream_registers_named_calls_invokes_and_exposes_ir() {
         .unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
-    fn send(input: &mut impl Write, output: &mut impl BufRead, value: Value) -> Value {
+    let mut send = |value: Value| -> Value {
         writeln!(input, "{value}").unwrap();
         input.flush().unwrap();
         let mut line = String::new();
         output.read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
-    }
+    };
+    assert_eq!(send(json!({"source":"(defun named (x y) (+ x y))"}))["value"], "named");
+    let handle = send(json!({"prepare":"named","arity":2}))["handle"].as_u64().unwrap();
     assert_eq!(
-        send(
-            &mut input,
-            &mut output,
-            json!({"source":"(defun named (x y) (+ x y))"})
-        )["value"],
-        "named"
-    );
-    let h = send(
-        &mut input,
-        &mut output,
-        json!({"prepare":"named","arity":2}),
-    )["handle"]
-        .as_u64()
-        .unwrap();
-    assert_eq!(
-        send(&mut input, &mut output, json!({"invoke":h,"args":[20,22]}))["result"],
+        send(json!({"invoke":handle,"args":[20,22]}))["result"],
         json!({"type":"integer","value":42})
     );
-    send(
-        &mut input,
-        &mut output,
-        json!({"source":"(defun named (x y) (- x y))"}),
-    );
-    assert_eq!(
-        send(&mut input, &mut output, json!({"invoke":h,"args":[20,22]}))["result"]["value"],
-        -2
-    );
-    assert!(
-        send(&mut input, &mut output, json!({"ir_handle":h}))["ir"]
-            .as_str()
-            .unwrap()
-            .contains("return r")
-    );
-    assert!(send(&mut input, &mut output, json!({"invoke":999_999,"args":[]}))["error"].is_string());
+    send(json!({"source":"(defun named (x y) (- x y))"}));
+    assert_eq!(send(json!({"invoke":handle,"args":[20,22]}))["result"]["value"], -2);
+    assert!(send(json!({"ir_handle":handle}))["ir"].as_str().unwrap().contains("return r"));
+    assert!(send(json!({"invoke":999_999,"args":[]}))["error"].is_string());
     drop(input);
     assert!(child.wait().unwrap().success());
 }

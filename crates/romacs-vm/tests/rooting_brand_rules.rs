@@ -47,6 +47,8 @@ const BRAND: &str = "../../romacs-brand/src/lib.rs";
 /// SOURCE's tokens with `#[cfg(test)]` items removed.
 fn production(source: &str) -> Vec<Token> {
     use Token::{Ident, Punct};
+    const ITEMS: &[&str] = &["fn", "mod", "impl", "struct", "enum", "union", "trait", "const", "static", "use",
+                             "type", "extern", "unsafe", "async", "macro_rules"];
     let toks = tokens(source);
     let is = |k: usize, t: &Token| toks.get(k) == Some(t);
     let mut keep = vec![true; toks.len()];
@@ -72,8 +74,6 @@ fn production(source: &str) -> Vec<Token> {
                     j += 1;
                 }
             }
-            const ITEMS: &[&str] = &["fn", "mod", "impl", "struct", "enum", "union", "trait", "const", "static", "use",
-                                     "type", "extern", "unsafe", "async", "macro_rules"];
             let item = matches!(toks.get(j), Some(Ident(word)) if ITEMS.contains(&word.as_str()));
             let (mut depth, mut nested) = (0usize, 0usize);
             let end = loop {
@@ -196,9 +196,8 @@ fn closures(toks: &[Token], close: &[Option<usize>]) -> Vec<(usize, usize, bool)
             while j < toks.len() {
                 match toks[j] {
                     Punct('(' | '[' | '{') => depth += 1,
-                    Punct(')' | ']' | '}') if depth == 0 => break,
+                    Punct(')' | ']' | '}' | ',' | ';') if depth == 0 => break,
                     Punct(')' | ']' | '}') => depth -= 1,
-                    Punct(',' | ';') if depth == 0 => break,
                     _ => {}
                 }
                 j += 1;

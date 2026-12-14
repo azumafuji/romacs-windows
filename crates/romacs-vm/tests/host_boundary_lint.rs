@@ -397,7 +397,7 @@ fn outline(v: &Views) -> Outline {
         match tok {
             Tok::Punct(b'#') => {
                 let inner = toks.get(i + 1).is_some_and(|t| t.1 == Tok::Punct(b'!'));
-                let open = i + 1 + inner as usize;
+                let open = i + 1 + usize::from(inner);
                 if toks.get(open).map(|t| t.1) != Some(Tok::Punct(b'[')) {
                     i += 1;
                     continue;
@@ -828,7 +828,7 @@ fn violations(rel: &str, v: &Views) -> Vec<Violation> {
         sites.extend(spellings(api, &view.text).into_iter().map(|i| (view.at[i], api.name)));
     }
     for import in imports(&v.code, &toks) {
-        let root = import.path.first().map(String::as_str).unwrap_or("");
+        let root = import.path.first().map_or("", String::as_str);
         let reaches = ROOTS.contains(&root) || import.path.iter().any(|s| s == "libc");
         let typed = import.path.last().is_some_and(|s| TYPES.contains(&s.as_str()));
         if host_import(&import.path) {

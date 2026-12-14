@@ -20,7 +20,7 @@ impl SourceOnlyEmacsLisp {
             ));
             match fs::create_dir(&directory) {
                 Ok(()) => break Self { directory },
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => panic!("create source-only GNU search directory: {error}"),
             }
         };

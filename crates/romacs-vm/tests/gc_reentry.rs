@@ -65,7 +65,7 @@ fn assert_case(source: &str, prepare: impl Fn(&mut Vm)) {
 #[test]
 fn watchers_and_expanders_collect_across_moving_collections() {
     for case in CASES {
-        assert_case(&case.replace("W", W), |_| {});
+        assert_case(&case.replace('W', W), |_| {});
     }
 }
 
@@ -203,7 +203,7 @@ fn lambda_list_bindings_collect_across_moving_collections() {
          r#"((wrong-type-argument integerp "bad") t ((let "\"bad\"") (set "134217728") (unlet "134217728")))"#),
     ];
     for (source, expected) in cases {
-        let source = source.replace("W", W);
+        let source = source.replace('W', W);
         let (plain, stressed, gcs) = run(&source, |_| {});
         assert_eq!(stressed, plain, "{source}");
         assert_eq!(plain, expected, "{source}");

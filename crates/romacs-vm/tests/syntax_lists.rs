@@ -224,7 +224,7 @@ const COUNTERS: &str = r"(progn
 /// characters skipped, of those on summaries made before the call, leaves
 /// summarized, contexts invalidated.
 fn deltas(shown: &str) -> Vec<Vec<i64>> {
-    shown.split(")").filter_map(|group| {
+    shown.split(')').filter_map(|group| {
         let numbers: Vec<i64> = group.trim_matches(['(', ' ']).split(' ').filter_map(|n| n.parse().ok()).collect();
         (numbers.len() == 7).then_some(numbers)
     }).collect()

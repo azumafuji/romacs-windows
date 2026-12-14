@@ -46,8 +46,8 @@ fn quit_into(vm: &mut Vm, signal: &Arc<QuitSignal>, source: &str) -> String {
     let presser = press(signal, Duration::from_millis(200), 1);
     let value = eval(vm, source);
     let ended = Instant::now();
-    let pressed = presser.join().unwrap();
-    let latency = ended.saturating_duration_since(pressed);
+    let sent_at = presser.join().unwrap();
+    let latency = ended.saturating_duration_since(sent_at);
     assert!(latency < Duration::from_millis(100), "{source}: ended {latency:?} after C-g");
     value
 }
@@ -69,8 +69,8 @@ fn quit_after_marker(vm: &mut Vm, signal: &Arc<QuitSignal>, source: &str, marker
     });
     let value = eval(vm, source);
     let ended = Instant::now();
-    let pressed = presser.join().unwrap();
-    let latency = ended.saturating_duration_since(pressed);
+    let sent_at = presser.join().unwrap();
+    let latency = ended.saturating_duration_since(sent_at);
     assert!(latency < Duration::from_millis(100), "{source}: ended {latency:?} after C-g");
     value
 }
@@ -206,10 +206,10 @@ fn a_quit_in_a_reads_wait_stays_a_quit() {
         };
         let value = eval(&mut vm, read);
         let ended = Instant::now();
-        let (first, second, pressed) = presser.join().unwrap();
+        let (first, second, sent_at) = presser.join().unwrap();
         assert!(!first, "{body}: first C-g queues during non-command wait Lisp");
         assert!(second, "{body}: second C-g stops non-command wait Lisp");
-        assert!(ended.saturating_duration_since(pressed) < Duration::from_millis(200), "{body}: quit took too long");
+        assert!(ended.saturating_duration_since(sent_at) < Duration::from_millis(200), "{body}: quit took too long");
         assert_eq!(value, "(quit (quit))", "{body}");
     }
 }
@@ -232,10 +232,10 @@ fn a_quit_in_a_hosts_snapshot_does_not_outlive_it() {
 /// before the quit, as GNU's readevalloop does.
 #[test]
 fn eval_buffer_and_load_quit_between_forms_keeping_what_ran() {
-    let (mut vm, signal) = busy_vm();
     // Forms that reach no safepoint of their own: a primitive's work, then
     // a count. Only the poll between forms can end the load.
     const FORMS: usize = 200_000;
+    let (mut vm, signal) = busy_vm();
     let marker = std::env::temp_dir().join(format!("quit-async-{}.ran", std::process::id()));
     // The eleventh form leaves MARKER, so C-g comes after ten counted forms
     // ran even when reading the file is slow under load.
@@ -593,9 +593,9 @@ fn a_third_press_forces_the_quit() {
     let (mut vm, signal) = busy_vm();
     let presser = press(&signal, Duration::from_millis(100), 3);
     let value = eval(&mut vm, "(condition-case nil (let ((inhibit-quit t)) (while t)) (quit 'forced))");
-    let pressed = presser.join().unwrap();
+    let sent_at = presser.join().unwrap();
     assert_eq!(value, "forced");
-    assert!(pressed.elapsed() < Duration::from_millis(100));
+    assert!(sent_at.elapsed() < Duration::from_millis(100));
 }
 
 /// A host keyboard whose input arrives `FROM_NOW` + 200 ms and holds C-g.
@@ -1054,10 +1054,6 @@ fn non_command_loop_with_nested_read_still_quits_on_second_press() {
 /// returning key 7 to the callback.
 #[test]
 fn forced_quit_entering_read_event_unwinds_under_inhibit_quit() {
-    let (mut vm, signal) = busy_vm();
-    vm.install_lisp_prelude().unwrap();
-    vm.set_frame_geometry(800, 600, 20, 10).unwrap();
-    let fired = Arc::new(AtomicBool::new(false));
     struct InterruptAtPause(Arc<QuitSignal>, Arc<AtomicBool>);
     impl HostInput for InterruptAtPause {
         fn input_pending(&mut self) -> bool { false }
@@ -1070,6 +1066,10 @@ fn forced_quit_entering_read_event_unwinds_under_inhibit_quit() {
         }
         fn next_event(&mut self, _: Option<Duration>) -> Result<HostEvent, String> { Ok(HostEvent::Timeout) }
     }
+    let (mut vm, signal) = busy_vm();
+    vm.install_lisp_prelude().unwrap();
+    vm.set_frame_geometry(800, 600, 20, 10).unwrap();
+    let fired = Arc::new(AtomicBool::new(false));
     vm.set_host_input(Some(Box::new(InterruptAtPause(signal, fired.clone()))));
     vm.enter_non_command_busy();
     let unwound = vm.eval_as_wait("(let ((inhibit-quit t)) (read-event nil nil 0.05) 'kept-running)").unwrap().is_none();
