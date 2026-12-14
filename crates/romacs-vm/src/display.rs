@@ -49,7 +49,6 @@ use publish::{DISPLAY_VARIABLES, Shown, ShownKey};
 use publish::TableEdits;
 use shown_text::{laid, line_numbers, shown_byte};
 
-use romacs_face::{Attribute, AttrsBuilder, Base, BoundedDatum, Slot as FaceSlot, Value as FaceValue};
 use romacs_layout_input::{FaceHandle, FaceRun, TextSlice, WindowSnapshot};
 
 #[cfg(test)]
@@ -60,23 +59,9 @@ thread_local! {
 /// A cons of `FONT_ALTERNATIVES`' spines, with the car and cdr it held, as bits.
 type CellBits = (u64, u64, u64);
 
-#[derive(romacs_snapshot::Snapshot)]
+#[derive(Default, romacs_snapshot::Snapshot)]
 pub(super) struct DisplayState {
-    /// What lies beneath the default face: its attributes are all absolute.
-    base: Base,
-    /// A face's function `:height` as its value over the default height when
-    /// it was set (VM2-FACEFN1): realising a face runs no Lisp.
-    pub(super) face_heights: BTreeMap<String, i64>,
-    /// Every face table, by id, with the ref that counts its holders: the
-    /// caches below and display code in progress hold the others.
-    /// A few at a time (the plain one, eight remapped, each terminal's and
-    /// those held), so found by a scan of their refs.
-    tables: Vec<(TableRef, FaceTable)>,
-    /// Tables a cache let go while something still held them.
-    retired: Vec<u64>,
-    /// Each top-level frame's faces shown so far, until a face changes:
-    /// one table per frame painted, which knows its frame (`FaceTable::frame`).
-    face_tables: Vec<TableRef>,
+    pub(super) faces: faces::Tables,
     /// The top-level frame being frozen, by id (`Vm::painting_frame`):
     /// the frame whose faces display code without a window paints in.
     #[snapshot(fresh)]
@@ -89,15 +74,6 @@ pub(super) struct DisplayState {
     /// id, cached until faces change.
     #[snapshot(fresh)]
     terminal_ansi_colors: Vec<(u64, [[u8; 3]; 16])>,
-    /// Face tables realized through a buffer's `face-remapping-alist`, the
-    /// latest first: the face revision, the alist's value, the values of
-    /// the window parameters its `:filtered` faces test, and the table.
-    remapped: Vec<(u64, BoundedDatum, Vec<Option<romacs_face::Datum>>, TableRef)>,
-    /// Each terminal's own table, by session and top-level frame id: what
-    /// its programs colour stays out of every other buffer's.
-    terminal_tables: HashMap<(u64, u64), TableRef>,
-    /// The last face table's id.
-    table_ids: u64,
     pub(super) font_selection_order: romacs_layout_input::FontSelectionState,
     pub(crate) font_alternatives: romacs_layout_input::FontAlternativeState,
     /// The alternative families' alist as last found naming
@@ -223,45 +199,8 @@ impl DisplayState {
     pub(super) fn faces_changed(&mut self) {
         self.busy_badge_colors.clear();
         self.terminal_ansi_colors.clear();
-        let caches: Vec<TableRef> = self.face_tables.drain(..)
-            .chain(self.remapped.drain(..).map(|(.., table)| table))
-            .chain(self.terminal_tables.drain().map(|(_, table)| table))
-            .collect();
-        for table in caches {
-            self.release(table);
-        }
+        self.faces.clear();
         self.face_revision += 1;
-    }
-    /// The table TABLE names: kept while TABLE lives.
-    pub(super) fn table(&self, table: &TableRef) -> &FaceTable {
-        match self.tables.iter().find(|(own, _)| std::sync::Arc::ptr_eq(&own.id, &table.id)) {
-            Some((_, found)) => found,
-            None => unreachable!("a face table stays while its ref lives (`release`, `reap`)"),
-        }
-    }
-    /// TABLE, a new one, owned from now on; retired tables no one holds go.
-    fn adopt(&mut self, table: FaceTable) -> TableRef {
-        self.reap();
-        let held = TableRef { id: std::sync::Arc::new(table.id) };
-        self.tables.push((held.clone(), table));
-        held
-    }
-    /// A cache lets TABLE go: the table goes too unless something else
-    /// holds it, and then once nothing does (`reap`).
-    fn release(&mut self, table: TableRef) {
-        let id = table.id();
-        drop(table);
-        self.retired.push(id);
-        self.reap();
-    }
-    /// Drop the retired tables nothing holds any longer.
-    fn reap(&mut self) {
-        let tables = &mut self.tables;
-        self.retired.retain(|id| {
-            let held = tables.iter().any(|(own, _)| own.id() == *id && own.held());
-            if !held { tables.retain(|(own, _)| own.id() != *id); }
-            held
-        });
     }
     pub(super) fn set_font_alternative_families(&mut self, names: Vec<Vec<String>>) {
         self.font_alternatives.set_family_alist(names);
@@ -317,7 +256,7 @@ impl DisplayState {
         self.segments.remove(&id);
         self.bases.remove(&id);
         self.check_told.remove(&id);
-        for (_, table) in &self.tables { table.showing(id, None); }
+        self.faces.forget_window(id);
     }
     /// How window ID's last publication maps display bytes to buffer bytes.
     pub(super) fn segments(&self, id: u64) -> Option<&[mini_window::Segment]> {
@@ -362,75 +301,6 @@ impl DisplayState {
         let segments = self.segments.get(&end.id).cloned();
         if let Some(shown) = self.shown.get(&end.id) && !shown.mini {
             self.laid.insert(end.id, (shown.key.clone(), laid(end, byte, base, shown.len, shown.at_zv, segments.as_deref())));
-        }
-    }
-    /// What lies beneath the default face before any frame sets it: every
-    /// attribute absolute.
-    fn initial_base() -> Base {
-        let mut attrs = AttrsBuilder::default();
-        for a in Attribute::ALL {
-            let v = match a {
-                Attribute::Family => FaceValue::Str("Liberation Mono".into()),
-                Attribute::Foundry => FaceValue::Str("unspecified".into()),
-                Attribute::Foreground | Attribute::DistantForeground => {
-                    FaceValue::Str("#ffffff".into())
-                }
-                Attribute::Background => FaceValue::Str("#000000".into()),
-                Attribute::Height => FaceValue::Height(romacs_face::Height::Absolute(150)),
-                Attribute::Width | Attribute::Weight | Attribute::Slant => {
-                    FaceValue::Symbol("normal".into())
-                }
-                _ => FaceValue::Bool(false),
-            };
-            attrs.set(a, FaceSlot::Set(v));
-        }
-        Base::new(attrs.build()).expect("absolute frame base")
-    }
-    pub fn new() -> Self {
-        Self {
-            font_selection_order: romacs_layout_input::FontSelectionState::default(),
-            font_alternatives: romacs_layout_input::FontAlternativeState::default(),
-            alternative_cells: None,
-            base: Self::initial_base(),
-            face_heights: BTreeMap::new(),
-            fontsets: crate::fontsets::Registry::default(),
-            tables: vec![],
-            retired: vec![],
-            face_tables: vec![], painted: None,
-            busy_badge_colors: vec![], terminal_ansi_colors: vec![],
-            remapped: vec![],
-            terminal_tables: HashMap::new(),
-            table_ids: 0,
-            previous: BTreeMap::new(),
-            shown: BTreeMap::new(),
-            laid: BTreeMap::new(),
-            conversion: None,
-            walks: BTreeMap::new(),
-            hooked: None,
-            hooks_ran_as_turn: false,
-            overlays: 0,
-            only_face: None,
-            segments: BTreeMap::new(),
-            bases: BTreeMap::new(),
-            face_revision: 0,
-            header_fit: None,
-            float_fit: None,
-            mode_line_epoch: 0,
-            frame_revision: 0,
-            invalidations: 0,
-            variable_slots: None,
-            version: 0,
-            hosted: false,
-            width: 0,
-            height: 0,
-            building_band: false,
-            unsupported_mode_specs: vec![],
-            diagnostics: std::cell::RefCell::default(),
-            mode_line_evals: 0,
-            string_writes: 0,
-            trigger: display_trigger::TriggerLists::default(),
-            stats: crate::display_stats::DisplayStats::default(),
-            check_told: BTreeMap::new(),
         }
     }
 }

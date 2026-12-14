@@ -283,7 +283,7 @@ pub struct Vm {
     // GC_CLASS(Free)
     print_number_index: usize,
     // `Shown`'s Values are compared only while `collections` still matches, and
-    // `previous` and the bar's caches go the same way; faces are hidden slots.
+    // `previous` and the bar's caches go the same way. Face keys are interned symbols.
     // GC_CLASS(Cache)
     display_state: display::DisplayState,
     // GC_CLASS(Free)
@@ -407,10 +407,6 @@ pub struct Vm {
     /// id, never used again, so code compiled for a spent one takes no other.
     // GC_CLASS(Free)
     deferred_escapes: i64,
-    /// The symbols face primitives compare against.
-    // Interned symbols, which no collection frees, and indices.
-    // GC_CLASS(Free)
-    pub(crate) face_keys: crate::prim::FaceKeys,
     /// Counts keymap stores and parent changes, GNU's two flushes of the
     /// reverse-map cache `where-is-internal` keeps (keymap.c `where_is_cache`).
     // GC_CLASS(Free)

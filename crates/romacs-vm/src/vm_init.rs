@@ -36,7 +36,7 @@ impl Vm {
             standard_case_tables: [Value::NIL; 4],
             json_empty_vector: Value::NIL,
             print_number_index: 0,
-            display_state: display::DisplayState::new(),
+            display_state: display::DisplayState::default(),
             window_state: window::WindowState::default(),
             world_version: 1,
             call_flags: 0,
@@ -68,7 +68,6 @@ impl Vm {
             redisplay_since_mark: crate::host_input::RedisplayMark::Unmarked,
             treesit_redisplay: TreesitRedisplay::default(),
             deferred_escapes: 0,
-            face_keys: crate::prim::FaceKeys::EMPTY,
             keymap_generation: 0,
             process_jobs: process_jobs::Jobs::default(),
             subprocesses: subprocess::Table::default(),
@@ -277,7 +276,7 @@ impl Vm {
         use known::Known as K;
 
         for k in crate::quit::QUIT_NAMES { self.known_slot(k); }
-        self.face_keys = crate::prim::FaceKeys::new(self);
+        self.display_state.faces.keys = crate::prim::FaceKeys::new(self);
         for k in [
             K::CurrentBuffer, K::ChangeHold, K::EnableMultibyteCharacters, K::SymbolsWithPosEnabled,
             K::MostPositiveFixnum, K::MostNegativeFixnum, K::CharPropertyAliasAlist,

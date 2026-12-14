@@ -154,8 +154,8 @@ impl Leaf<'_> {
     /// What a function `:height` of the face NAME came to, None for none.
     pub(crate) fn note_face_height(&mut self, name: String, height: Option<i64>) {
         match height {
-            Some(height) => { self.vm.display_state.face_heights.insert(name, height); }
-            None => { self.vm.display_state.face_heights.remove(&name); }
+            Some(height) => { self.vm.display_state.faces.heights.insert(name, height); }
+            None => { self.vm.display_state.faces.heights.remove(&name); }
         }
     }
 
@@ -169,11 +169,11 @@ impl Leaf<'_> {
         self.vm.display_state.free_realized_faces();
     }
 
-    pub(crate) fn face_keys(&self) -> FaceKeys { self.vm.face_keys }
+    pub(crate) fn face_keys(&self) -> FaceKeys { self.vm.display_state.faces.keys }
 
     /// FACE's properties as `get` finds them: the first of each.
     pub(crate) fn face_props(&self, face: Value) -> std::result::Result<FaceProps, Fault> {
-        let keys = &self.vm.face_keys;
+        let keys = &self.vm.display_state.faces.keys;
         let mut props = FaceProps { alias: Value::NIL, no_inherit: Value::NIL, theme_face: Value::NIL, defface: Value::NIL,
                                     over: Value::NIL, customized: Value::NIL, saved: Value::NIL };
         let mut seen = 0u8;
