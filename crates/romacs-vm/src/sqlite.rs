@@ -678,7 +678,7 @@ mod extension_tests {
                         let sql = format!("select * from {table}");
                         let Err(error) = db.prepare(sql.as_bytes()) else { panic!("{table} exists") };
                         assert_eq!(error.errmsg.as_deref(), Some(format!("no such table: {table}").as_str()));
-                        assert_eq!(error.extended, i64::from(ffi::SQLITE_ERROR));
+                        assert_eq!(error.extended, ffi::SQLITE_ERROR);
                         assert!(db.errmsg().starts_with("no such table: missing_"));
                     }
                 });
