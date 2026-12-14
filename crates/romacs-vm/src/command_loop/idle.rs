@@ -83,7 +83,7 @@ fn dispatch<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, read: bo
         call_quiet(m, gc.by_ref(), own, notify, read)?;
         dispatched |= answered(m, own);
     }
-    if processes && m.leaf((), |vm, ()| has_processes(vm) && fboundp_at(vm, Known::RomacsProcessIdle)) {
+    if processes && m.leaf(read, |vm, read| (read || !vm.host_parks()) && process_idle(vm)) {
         call_quiet(m, gc.by_ref(), own, Known::RomacsProcessIdle, read)?;
         dispatched |= answered(m, own);
     }
@@ -101,10 +101,10 @@ fn dispatch<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, read: bo
     Ok(Output { dispatched })
 }
 
-/// Whether any process exists, as a non-empty `process-list` says.
-fn has_processes(vm: &mut Vm) -> bool {
+/// Only enter the process pass with a non-empty list and its Lisp installed.
+pub(crate) fn process_idle(vm: &mut Vm) -> bool {
     let slot = vm.known_slot(Known::ProcessAlist);
-    !matches!(vm.var(slot), Value::NIL | Value::UNBOUND)
+    !matches!(vm.var(slot), Value::NIL | Value::UNBOUND) && fboundp_at(vm, Known::RomacsProcessIdle)
 }
 
 /// Completed background commands' callbacks run while the command loop

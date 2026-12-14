@@ -5,24 +5,38 @@ use crate::subprocess::Slot;
 use std::os::fd::AsRawFd;
 
 impl Leaf<'_> {
-    /// Incidental reads into a claimed buffer stay in the pipe. Only
-    /// the default filter has a known destination. An explicit wait on
-    /// this process or a send needing pipe space must still make progress.
-    pub(super) fn output_holder(&mut self, proc: Value) -> Option<&mut crate::owner_turn::ParkedTurn> {
+    /// Do not reenter another turn's parked callback from the idle loop.
+    /// The callback's own nested reads run after it has left the wait set.
+    fn callback_holder(&self, proc: Value) -> Option<romacs_core::TurnId> {
+        self.vm.owner_turns.waiting.iter().find_map(|(&id, turn)| turn.dispatching(proc).then_some(id))
+    }
+
+    /// Incidental reads also leave the default filter's bytes in the pipe
+    /// while a turn holds the destination without pumping that channel.
+    pub(super) fn output_holder(&mut self, proc: Value) -> Option<romacs_core::TurnId> {
         if self.vm.owner_turns.waiting.is_empty() { return None; }
+        let channel = self.process_read_fd(proc);
+        let idle = self.vm.process_turn();
+        for (&id, turn) in &self.vm.owner_turns.waiting {
+            if turn.dispatching(proc) || (idle && channel.is_some_and(|fd| turn.reads_channel(fd))) {
+                return Some(id);
+            }
+        }
         let filter = self.known_symbol(crate::Known::InternalDefaultProcessFilter);
         let process = self.process(proc).ok()?;
         if process.get(Slot::Filter) != filter { return None; }
         let buffer = process.get(Slot::Buffer);
         let holder = self.vm.claim_holder(buffer.index(0).ok()?.checked_sub(1)?)?;
-        let channel = self.process_read_fd(proc);
-        self.vm.owner_turns.waiting.get_mut(&holder).filter(|turn| !turn.pumps_output(channel))
+        (!self.vm.owner_turns.waiting.get(&holder)?.pumps_output(channel)).then_some(holder)
     }
 
     /// The status pass drains the pipe before calling the sentinel.
     /// Keep both pending without making idle polls wake on the same tick.
-    pub(crate) fn defer_notification(&mut self, proc: Value) -> bool {
-        let Some(holder) = self.output_holder(proc) else { return false };
+    /// An explicit reader may drain its own process even into a claimed
+    /// buffer, but its sentinel must still follow a parked filter.
+    pub(crate) fn defer_notification(&mut self, proc: Value, reader: Value) -> bool {
+        let id = if reader == proc { self.callback_holder(proc) } else { self.output_holder(proc) };
+        let Some(holder) = id.and_then(|id| self.vm.owner_turns.waiting.get_mut(&id)) else { return false };
         holder.deferred_status = true;
         true
     }

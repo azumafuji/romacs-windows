@@ -336,9 +336,9 @@ impl Leaf<'_> {
     }
     /// status_notify's per-process test: true, and acknowledged, when PROC's
     /// tick moved.
-    pub(crate) fn process_changed(&mut self, proc: Value, incidental: bool) -> bool {
+    pub(crate) fn process_changed(&mut self, proc: Value, reader: Value) -> bool {
         let p = self.process_mut(proc);
-        if p.tick == p.update_tick || (incidental && self.defer_notification(proc)) {
+        if p.tick == p.update_tick || (reader != Value::NIL && self.defer_notification(proc, reader)) {
             return false;
         }
         let p = self.process_mut(proc);

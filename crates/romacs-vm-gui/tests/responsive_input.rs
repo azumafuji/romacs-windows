@@ -291,7 +291,7 @@ impl Session {
             let path = std::env::var("PATH").unwrap_or_default();
             cmd.env("PATH", format!("{}:{path}", bin.display()));
         }
-        if mode.starts_with("journey-") || mode == "ffap-order" {
+        if mode.starts_with("journey-") || mode == "ffap-order" || mode == "filter-order" {
             cmd.arg("--trace-scene");
         }
         let child = cmd.spawn().expect("spawn romacs-vm-gui");
@@ -510,6 +510,71 @@ fn run_ffap_case(label: &str, start: fn(&Path) -> Option<(DisplaySession, Keys)>
     check("sync", &sync, &[("selected_buf", "*resp-B*"), ("dyn_after", "outer"), ("quit_flag", "nil"),
                           ("quit_error_count", "0"), ("processes", "0"),
                           ("a_text", "A-init|A-begin|A-end|"), ("b_text", "bpaint")]);
+}
+
+fn process_gone(pid: &str) -> bool {
+    !Path::new("/proc").join(pid).exists()
+}
+
+/// A user process filter runs in the background, after the F7 command that
+/// made its process has returned, and blocks in `call-process` on an external
+/// command. Keys typed in the selected buffer B must paint, and a timer must
+/// run, before the driver opens the gate; then the filter ends and the exit
+/// sentinel runs once, after it, with no process left behind.
+fn run_filter_case(label: &str, start: fn(&Path) -> Option<(DisplaySession, Keys)>) {
+    let Some(mut s) = Session::launch("filter-order", start) else { return };
+    s.send(Key::F7);
+    let f7 = s.wait_kv("f7-returned", Duration::from_secs(10));
+    check("f7", &f7, &[("processes", "1")]);
+    assert!(!s.root.join("filter-start").exists(), "{label}: filter ran before the driver let the process write");
+
+    s.send(Key::OtherWindow);
+    s.wait_file("b-selected", Duration::from_secs(10));
+    std::fs::write(s.root.join("emit"), "").expect("let the process write");
+    let start_rec = s.wait_kv("filter-start", Duration::from_secs(10));
+    s.wait_file("gate-started", Duration::from_secs(10));
+
+    s.send(Key::Text("bpaint"));
+    assert!(s.wait_scene_paint("bpaint", Duration::from_secs(10)) > 0);
+    let b = s.wait_kv("b-result", Duration::from_secs(5));
+    let tick = s.wait_kv("timer-during-block", Duration::from_secs(10));
+    assert!(!s.root.join("filter-end").exists(), "{label}: filter ended before the gate opened");
+    assert!(!s.root.join("sentinel").exists(), "{label}: sentinel ran while the filter was blocked");
+    let runs = s.root.join("gate-runs");
+    assert_eq!(std::fs::read_to_string(&runs).expect("gate runs"), "run\n", "{label}: gated command not waiting");
+    let gate_pid = s.wait_file("gate-pid", Duration::from_secs(5)).trim().to_owned();
+    std::fs::write(s.root.join("gate"), "").expect("open gate");
+
+    let end = s.wait_kv("filter-end", Duration::from_secs(15));
+    let sentinel = s.wait_kv("sentinel", Duration::from_secs(10));
+    s.send(Key::F8);
+    let sync = s.wait_kv("sync-done", Duration::from_secs(10));
+    // Before shutdown: an unreaped child keeps its /proc entry until the editor exits.
+    for pid in [kv_str(&f7, "pid"), gate_pid.as_str()] {
+        assert!(pid.parse::<u32>().is_ok_and(|n| n > 0), "{label}: bad pid {pid:?}");
+        assert!(process_gone(pid), "{label}: process {pid} left behind");
+    }
+    s.shutdown();
+
+    check("filter-start", &start_rec, &[("calls", "1"), ("chunk", "hello|"), ("in_command", "nil"),
+                                        ("f7_returned", "t"), ("selected_buf", "*resp-B*")]);
+    check("filter-end", &end, &[("status", "0"), ("output", "gated|"), ("dyn", "in-filter"),
+                                ("b_text", "bpaint"), ("selected_buf", "*resp-B*")]);
+    assert!(kv_u64(&end, "ticks") >= 1, "{label}: no timer ran while the filter was blocked\nEND={end:?}");
+    check("B", &b, &[("selected_buf_at_b_edit", "*resp-B*"), ("a_finished_at_b_edit", "nil"), ("dyn_at_b_edit", "outer")]);
+    check("sentinel", &sentinel, &[("count", "1"), ("event", "finished|"), ("status", "exit"), ("exit", "0"),
+                                   ("live", "nil"), ("filter_finished", "t"), ("filter_blocked", "nil")]);
+    let order = [("f7", kv_u64(&f7, "seq")), ("filter-start", kv_u64(&start_rec, "seq")),
+                 ("B edit", kv_u64(&b, "b_seq")), ("filter-end", kv_u64(&end, "seq")),
+                 ("sentinel", kv_u64(&sentinel, "seq"))];
+    assert!(order.windows(2).all(|w| w[0].1 < w[1].1), "{label}: events out of order: {order:?}");
+    let tick_seq = kv_u64(&tick, "seq");
+    assert!(order[1].1 < tick_seq && tick_seq < order[3].1, "{label}: timer did not run while blocked: {tick:?} {order:?}");
+    check("sync", &sync, &[("selected_buf", "*resp-B*"), ("dyn_after", "outer"), ("quit_flag", "nil"),
+                          ("quit_error_count", "0"), ("processes", "0"), ("filter_calls", "1"),
+                          ("sentinel_count", "1"), ("filter_timer_live", "nil"),
+                          ("a_text", "A-init|"), ("b_text", "bpaint")]);
+    assert_eq!(std::fs::read_to_string(&runs).expect("gate runs"), "run\n", "{label}: gated command must run exactly once");
 }
 
 fn run_coop_quit_case(label: &str, start: fn(&Path) -> Option<(DisplaySession, Keys)>) {
@@ -743,6 +808,16 @@ fn wayland_ffap_gxx_probe_paints_b_before_gate() {
 #[test]
 fn x11_ffap_gxx_probe_paints_b_before_gate() {
     run_ffap_case("x11", start_x11);
+}
+
+#[test]
+fn wayland_blocked_user_filter_paints_b_then_sentinel_once() {
+    run_filter_case("wayland", start_wayland);
+}
+
+#[test]
+fn x11_blocked_user_filter_paints_b_then_sentinel_once() {
+    run_filter_case("x11", start_x11);
 }
 
 #[test]

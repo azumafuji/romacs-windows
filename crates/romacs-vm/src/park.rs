@@ -50,6 +50,17 @@ impl Vm {
         self.run_background_turn(id, "(romacs--timer-run-ripe)")
     }
 
+    /// One round of process output between keys. Run filters and sentinels
+    /// on the turn's engine so their own waits give the host control back.
+    ///
+    /// # Errors
+    /// As `run_turn`'s. A quit that ends the pass is the next key.
+    pub fn run_process_turn(&mut self, id: TurnId) -> Result<Option<Step>> {
+        if !crate::command_loop::process_idle(self) { return Ok(None); }
+        self.as_wait(|vm| vm.run_background_turn(id, "(let ((romacs--process-turn t)) (romacs--process-idle))"))
+            .map(|pass| pass.unwrap_or(Some(Step::Done)))
+    }
+
     /// Deliver one queued batch of page events as a turn. A page hook can
     /// itself wait for a browser reply. None when no batch was delivered.
     ///
@@ -214,6 +225,7 @@ impl Vm {
         let call_deadline = turn.call_deadline.take();
         self.record_buried(&turn);
         let own = turn.selection;
+        let presses = turn.quit_presses;
         // The one quit signal goes back to the turn, in place before its state is.
         std::mem::swap(&mut turn.mutator.quit, &mut self.mutator.quit);
         self.put_turn(id, turn);
@@ -233,7 +245,9 @@ impl Vm {
         let events = match woke {
             Woke::Polled(events) => events,
             Woke::Quit => {
-                self.set_var(self.known_captured(Known::QuitFlag), Value::TRUE);
+                // Count routed presses on the resumed mutator, including
+                // the third press that breaks inhibit-quit.
+                for _ in 0..presses.max(1) { self.handle_interrupt(); }
                 vec![0; parked.wait.fds.len()]
             }
             Woke::Claimed(_) => Vec::new(),

@@ -34,7 +34,7 @@ mod turn;
 mod reader_tests;
 
 pub(crate) use keyseq::{read_key_sequence, read_key_sequence_vs};
-pub(crate) use idle::idle_round;
+pub(crate) use idle::{idle_round, process_idle};
 pub(crate) use dispatch::native as native_command;
 pub use idle::IdleRound;
 pub(crate) use read_char::read_filtered_event;

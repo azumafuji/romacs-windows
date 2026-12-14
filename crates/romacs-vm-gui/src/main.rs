@@ -632,7 +632,7 @@ fn changed_frame(vm: &mut Vm, shown: &Shown, next: Frame, presentation: u64, for
 /// yields its budget, without entering Emacs idle mode or blocking.
 fn service_non_idle(vm: &mut Vm, waits: &mut romacs_vm_gui::turn_waits::TurnWaits) -> Result<bool, String> {
     vm.timer_stop_idle();
-    let process_ran = !vm.eval_source("(and (fboundp 'romacs--process-idle) (romacs--process-idle))")?.is_nil();
+    let process_ran = timers::process_turn(vm, waits)?;
     // Ensure a process filter cannot leave idleness active before running ordinary timers.
     vm.timer_stop_idle();
     let timer_ran = if vm.next_timer_deadline()?.is_some_and(|left| left.is_zero()) {

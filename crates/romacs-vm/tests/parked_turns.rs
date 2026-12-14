@@ -1312,6 +1312,197 @@ fn idle_until(vm: &mut Vm, done: &str) {
     }
 }
 
+/// As in sql-redirect-one, the command owns the redirect buffer while
+/// accepting output from any process. As in jsonrpc-request, the callback
+/// exits the waiting command's catch. The idle pass must not steal it.
+#[test]
+fn an_unnamed_accept_runs_the_filter_that_completes_its_command() {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let (mut vm, keys, _) = host_in_a("(erase-buffer)
+        (setq t-reply (catch 'answer (accept-process-output nil 10) 'missed))");
+    let dir = tempfile::tempdir().unwrap();
+    let script = format!("{}printf reply; : > '{}'; exec sleep 15",
+        gate(&dir.path().join("send")), dir.path().join("ready").display());
+    text(&mut vm, &format!(r#"(setq t-p (make-process :name "p" :connection-type 'pipe :noquery t
+        :command (list "sh" "-c" {script:?}) :sentinel #'ignore
+        :filter (lambda (_ bytes)
+                  (with-current-buffer "t-A" (insert bytes))
+                  (throw 'answer 'received))))"#));
+    keys.press(CommandEvent::Named("f12".into()));
+    let CommandStep::Waiting(Wait::Poll { fds, .. }) = vm.run_command_turn(TurnId(1)).unwrap() else { panic!("no wait") };
+    std::fs::write(dir.path().join("send"), "").unwrap();
+    await_file(&dir.path().join("ready"));
+    let pass = vm.run_process_turn(TurnId(2)).unwrap();
+    assert!(pass.is_none(), "the idle pass took the command's output: {pass:?}");
+    let polled = romacs_vm::poll_now(&fds).unwrap();
+    assert!(polled.iter().any(|&event| event != 0));
+    let end = vm.resume_command_turn(TurnId(1), Woke::Polled(polled)).unwrap();
+    assert!(matches!(end, CommandStep::Ended(_)), "{end:?}");
+    assert_eq!(text(&mut vm, "(list t-reply (buffer-string) (romacs-turn-claim-throughs))"), r#"(received "reply!" nil)"#);
+    text(&mut vm, "(delete-process t-p)");
+}
+
+/// The reply was already read by a user filter when the command began
+/// waiting for it. Never queue that filter behind the command that needs
+/// its result. Like an explicit pump, this path reports the conflict.
+#[test]
+fn an_already_read_reply_cannot_wait_on_its_consumer() {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let dir = tempfile::tempdir().unwrap();
+    let release = dir.path().join("release");
+    let (mut vm, keys, _) = host_in_a(&format!(r#"
+        (erase-buffer)
+        (call-process "sh" nil nil nil "-c" {:?})
+        (while (not t-done) (accept-process-output nil 1))"#, gate(&release)));
+    keys.press(CommandEvent::Named("f12".into()));
+    let step = vm.run_command_turn(TurnId(1)).unwrap();
+    assert!(matches!(step, CommandStep::Waiting(Wait::Poll { .. })));
+    let script = format!("printf reply; : > '{}'; exec sleep 15", dir.path().join("ready").display());
+    text(&mut vm, &format!(r#"(setq t-done nil t-p
+        (make-process :name "p" :connection-type 'pipe :noquery t
+            :command (list "sh" "-c" {script:?}) :sentinel #'ignore
+            :filter (lambda (_ bytes)
+                      (with-current-buffer "t-A" (insert bytes))
+                      (setq t-done t))))"#));
+    await_file(&dir.path().join("ready"));
+    let pass = vm.run_process_turn(TurnId(2)).unwrap();
+    std::fs::write(release, "").unwrap();
+    assert_eq!(pass, Some(Step::Done), "the callback cannot depend on the command");
+    assert_eq!(text(&mut vm, "(list t-done (romacs-turn-claim-throughs))"), "(t ((process-turn . 1)))");
+    assert!(matches!(polled_until(&mut vm, 1, step, |_| false), CommandStep::Ended(_)));
+    assert_eq!(text(&mut vm, "(buffer-string)"), "\"reply!\"");
+    text(&mut vm, "(delete-process t-p)");
+}
+
+fn waiting_callback(vm: &mut Vm, id: TurnId) -> Step {
+    let end = Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        // The GUI wraps the idle pass in run_non_command.
+        vm.enter_non_command_busy();
+        let pass = vm.run_process_turn(id).unwrap();
+        vm.leave_busy();
+        if let Some(step @ Step::Waiting(_)) = pass { break step; }
+        assert!(Instant::now() < end, "the sentinel never waited");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// C-g targets the owner of the edit, runs its cleanup, and leaves
+/// the queued keys in order.
+fn quit_sentinel(bindings: &str, batches: &[usize]) {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let (mut vm, keys, _) = host_in_a("nil");
+    text(&mut vm, &format!(r#"(make-process :name "p" :connection-type 'pipe :noquery t
+        :command '("sh" "-c" "exit 0")
+        :sentinel (lambda (_ _)
+                    (with-current-buffer "t-A"
+                      (erase-buffer)
+                      (let {bindings}
+                        (unwind-protect (progn (sleep-for 30) (insert "oops"))
+                          (insert "clean"))))))"#));
+    let id = TurnId(1);
+    let _ = waiting_callback(&mut vm, id);
+    let claim = key_turn(&mut vm, &keys, 2, CommandEvent::Character(i64::from(b'z'))).unwrap();
+    for (i, &presses) in batches.iter().enumerate() {
+        for _ in 0..presses {
+            assert_eq!(key_turn(&mut vm, &keys, 3, CommandEvent::Character(romacs_vm::QUIT_CHAR)), None);
+        }
+        assert_eq!(vm.take_turn_quits(), vec![id]);
+        if i + 1 == batches.len() { break; }
+        assert!(matches!(vm.resume_turn(id, Woke::Quit).unwrap(), Step::Waiting(Wait::Poll { .. })));
+        assert!(vm.take_handed_turns().is_empty());
+        assert_eq!(text(&mut vm, "quit-flag"), "nil");
+    }
+    // The host reports the uncaught quit in the echo area.
+    assert_eq!(vm.resume_turn(id, Woke::Quit).unwrap_err(), "(quit)");
+    assert_eq!(vm.take_handed_turns(), vec![(TurnId(2), claim)]);
+    assert!(matches!(vm.resume_command_turn(TurnId(2), Woke::Claimed(claim)).unwrap(), CommandStep::Ended(_)));
+    assert_eq!(text(&mut vm, "(list (buffer-string) quit-flag (process-list))"), r#"("cleanz" nil nil)"#);
+}
+
+#[test]
+fn quitting_a_background_sentinel_releases_its_edit() {
+    quit_sentinel("((inhibit-quit nil))", &[1]);
+}
+
+#[test]
+fn quitting_a_background_sentinel_breaks_inhibition_on_the_third_press() {
+    quit_sentinel("()", &[1, 1, 1]);
+    quit_sentinel("()", &[3]);
+}
+
+/// A background callback that has started editing owns its destination
+/// through the wait. Keys there resume in input order after its last edit.
+#[test]
+fn a_process_turn_holds_the_buffer_it_is_rewriting() {
+    use romacs_vm::{CommandEvent, CommandStep};
+    let (mut vm, keys, _) = host_in_a("nil");
+    text(&mut vm, r#"(make-process :name "p" :connection-type 'pipe :noquery t
+        :command '("sh" "-c" "exit 0")
+        :sentinel (lambda (_ _)
+                    (with-current-buffer "t-A"
+                      (erase-buffer)
+                      (sleep-for 0.02)
+                      (insert "done"))))"#);
+    let id = TurnId(1);
+    let wait = waiting_callback(&mut vm, id);
+    assert_eq!(text(&mut vm, "(buffer-string)"), "\"\"");
+    let key = |byte: u8| CommandEvent::Character(i64::from(byte));
+    let claim = key_turn(&mut vm, &keys, 2, key(b'a')).expect("the sentinel holds its buffer");
+    assert_eq!(key_turn(&mut vm, &keys, 3, key(b'b')), Some(claim));
+    finish(&mut vm, id, wait);
+    for turn in [TurnId(2), TurnId(3)] {
+        assert_eq!(vm.take_handed_turns(), vec![(turn, claim)]);
+        assert!(matches!(vm.resume_command_turn(turn, Woke::Claimed(claim)).unwrap(), CommandStep::Ended(_)));
+    }
+    assert_eq!(text(&mut vm, "(buffer-string)"), "\"doneab\"");
+    assert_eq!(text(&mut vm, "(romacs-turn-claim-throughs)"), "nil");
+}
+
+/// The first filter is in a synchronous child that cannot read the
+/// second chunk. Incidental delivery must leave both that chunk and the
+/// exit notification to it, without holding up another process.
+#[test]
+fn a_parked_filter_keeps_its_next_chunk_and_exit_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str| dir.path().join(name);
+    let mut vm = bootstrap(true, true, 0);
+    vm.set_host_parking(true);
+    let script = format!("printf one; : > '{}'; {}printf two", file("ready").display(), gate(&file("more")));
+    let hold = gate(&file("release"));
+    text(&mut vm, &format!(r#"(progn (setq t-log nil t-other nil)
+        (setq t-p (make-process :name "p" :connection-type 'pipe :noquery t
+            :command (list "sh" "-c" {script:?})
+            :filter (lambda (_ bytes)
+                      (push bytes t-log)
+                      (when (equal bytes "one")
+                        (call-process "sh" nil nil nil "-c" {hold:?})
+                        (push 'returned t-log)))
+            :sentinel (lambda (_ event) (push event t-log)))))"#));
+    await_file(&file("ready"));
+    let id = TurnId(1);
+    let first = vm.run_process_turn(id).unwrap().expect("P has output");
+    assert!(matches!(first, Step::Waiting(Wait::Poll { .. })), "{first:?}");
+    assert_eq!(text(&mut vm, "t-log"), r#"("one")"#);
+    std::fs::write(file("more"), "").unwrap();
+    let pid = text(&mut vm, "(process-id t-p)");
+    let end = Instant::now() + std::time::Duration::from_secs(20);
+    while !exited(&pid) {
+        assert!(Instant::now() < end, "P never exited");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    text(&mut vm, r#"(progn (garbage-collect)
+        (make-process :name "q" :connection-type 'pipe :noquery t :command '("sh" "-c" "printf independent")
+            :filter (lambda (_ bytes) (setq t-other bytes)) :sentinel #'ignore))"#);
+    idle_until(&mut vm, "t-other");
+    assert_eq!(text(&mut vm, "t-other"), r#""independent""#);
+    assert_eq!(text(&mut vm, "t-log"), r#"("one")"#);
+    std::fs::write(file("release"), "").unwrap();
+    run_out(&mut vm, id, first);
+    idle_until(&mut vm, "(not (process-list))");
+    assert_eq!(text(&mut vm, "(reverse t-log)"), r#"("one" returned "two" "finished\n")"#);
+}
+
 /// Command A parks in `call-process', holding t-A, while P, a process
 /// whose default filter writes t-A, prints and exits. GNU's call-process
 /// reads only its own child (callproc.c), so no filter or sentinel runs

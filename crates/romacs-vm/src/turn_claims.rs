@@ -7,7 +7,9 @@
 //! it when the claim is handed on, and the write's primitive runs again. A
 //! write that cannot park (no host turn, a nested engine, a continuation, a
 //! turn inside a minibuffer) goes through, counted by its site, and so does
-//! a process filter's or sentinel's, which claims nothing (D3).
+//! a callback borrowing its caller's turn (D3). A background process turn
+//! holds free buffers through its waits. A callback cannot queue behind
+//! a command which may be waiting for its reply.
 use std::collections::BTreeMap;
 
 use romacs_core::claims::Claims;
@@ -83,7 +85,7 @@ impl Vm {
         };
         let Some(buffer) = self.claim_id(index) else { return Ok(()) };
         if self.turn_claims.granted == Some(buffer) { return Ok(()); }
-        if self.filtering() {
+        if self.borrowed_filter() {
             self.count_through(index, site);
             return Ok(());
         }
@@ -91,6 +93,12 @@ impl Vm {
         if claims.claims.grant(ClaimKey::Buffer(buffer), turn) {
             claims.granted = Some(buffer);
             claims.parks = false;
+            return Ok(());
+        }
+        // A callback may already have consumed the only reply that
+        // will let the holder finish. Preserve D3 on a conflict.
+        if self.callback_process().is_some() {
+            self.turn_claims.count("process-turn");
             return Ok(());
         }
         // Woken out of a cycle's wait: its retried write signals, before any
@@ -117,7 +125,7 @@ impl Vm {
         let Some(buffer) = self.claim_id(index) else { return true };
         let Some(turn) = self.turn_claims.running else { return self.turn_claims.claims.holder(ClaimKey::Buffer(buffer)).is_none() };
         if self.turn_claims.granted == Some(buffer) { return true; }
-        if self.filtering() { return self.turn_claims.claims.holder(ClaimKey::Buffer(buffer)).is_none_or(|holder| holder == turn); }
+        if self.borrowed_filter() { return self.turn_claims.claims.holder(ClaimKey::Buffer(buffer)).is_none_or(|holder| holder == turn); }
         let granted = self.turn_claims.claims.grant(ClaimKey::Buffer(buffer), turn);
         if granted { self.turn_claims.granted = Some(buffer); }
         granted
@@ -138,16 +146,23 @@ impl Vm {
         Fault::Signal(self.known_symbol(crate::known::Known::BufferLockCycle), Value::NIL)
     }
 
-    /// Whether a process filter or sentinel runs now, in the running turn or none: its
-    /// writes claim nothing and go through, counted where another turn
-    /// holds the buffer (D3).
-    fn filtering(&self) -> bool {
-        self.turn_claims.quiet_filter
-            || self.known_slot_peek(crate::known::Known::RomacsFiltering).is_some_and(|slot| self.var(slot) != Value::NIL)
+    /// A quiet insertion cannot park. A callback borrowing a command's
+    /// wait must not claim buffers on the command's behalf (D3).
+    fn borrowed_filter(&self) -> bool {
+        self.turn_claims.quiet_filter || (self.callback_process().is_some() && !self.process_turn())
+    }
+
+    pub(crate) fn process_turn(&self) -> bool {
+        self.known_slot_peek(crate::Known::RomacsProcessTurn).is_some_and(|slot| !matches!(self.var(slot), Value::NIL | Value::UNBOUND))
+    }
+
+    fn callback_process(&self) -> Option<Value> {
+        let proc = self.var(self.known_slot_peek(crate::Known::RomacsFiltering)?);
+        (!matches!(proc, Value::NIL | Value::UNBOUND)).then_some(proc)
     }
 
     /// Process output goes into its buffer with no Lisp run while ON: a
-    /// filter's write (`filtering`).
+    /// filter's write (`borrowed_filter`).
     pub(crate) fn set_quiet_filter(&mut self, on: bool) {
         self.turn_claims.quiet_filter = on;
     }

@@ -92,6 +92,14 @@ impl WaitRecord {
             ..Self::child(Vec::new(), Some(std::time::Duration::ZERO), crate::quit::Quit::Never, false) }
     }
 
+    /// Index only the peer copy. The host and the continuation keep
+    /// poll order so that every event still goes to its descriptor.
+    fn for_peers(&self) -> Self {
+        let mut copy = self.clone();
+        if matches!(copy.processes, Some(ProcessPoll::All(None))) { copy.fds.sort_unstable(); }
+        copy
+    }
+
     fn ready_at(&self, now: std::time::Instant) -> Option<std::time::Instant> {
         if let Some(end) = self.deadline.filter(|&end| end <= now) { return Some(end); }
         crate::subprocess::poll_now(&self.fds).is_ok_and(|events| events.iter().any(|&event| event != 0)).then_some(now)
@@ -116,9 +124,13 @@ pub(super) struct ParkedTurn {
     owner: Option<Value>,
     current: Value,
     quit_flag: Value,
+    /// Physical presses routed to this turn before its one host wake.
+    pub(super) quit_presses: u8,
     wait: Option<WaitRecord>,
-    /// A process that would drain into a buffer this turn holds still
-    /// owes a status notification. Revisit it when the turn resumes.
+    /// Dynamic binding indices for filters and sentinels, including nested
+    /// callbacks. The process objects stay rooted in the exchanged bindings.
+    callbacks: Vec<usize>,
+    /// A blocked drain or callback owes a status notification on resume.
     pub(super) deferred_status: bool,
     /// When a fallback block saw its wait ready, which it then stayed buried
     /// under until resumed (`Vm::watch_buried`).
@@ -147,6 +159,7 @@ impl Vm {
         let mut input = CommandKeys::default();
         self.store_stream(Store::Park(&mut input, self.owner_turns.owner.and(self.running_turn())));
         ParkedTurn {
+            callbacks: self.parked_callbacks(),
             queues: self.parked_queues(),
             mutator: std::mem::replace(&mut self.mutator, next),
             rest: std::mem::replace(&mut self.mutator_rest, nested),
@@ -157,14 +170,21 @@ impl Vm {
             command_variables,
             owner: self.owner_turns.owner.take(),
             current,
+            quit_presses: 0,
             quit_flag: self.var(self.known_captured(Known::QuitFlag)),
-            wait: wait.cloned(),
+            wait: wait.map(WaitRecord::for_peers),
             deferred_status: false,
             ready_at: None,
             busy: None,
             selection: self.selection_now(),
             call_deadline: None,
         }
+    }
+
+    fn parked_callbacks(&self) -> Vec<usize> {
+        let Some(slot) = self.known_slot_peek(Known::RomacsFiltering) else { return Vec::new() };
+        // HOST(dynamic:saved): only positions of exchanged callback bindings.
+        self.mutator.dynamic.iter().enumerate().filter_map(|(i, binding)| (binding.0 == slot).then_some(i)).collect()
     }
 
     /// A fresh turn's command context: no quit, no command, no match data.
@@ -247,7 +267,9 @@ impl Vm {
     pub(crate) fn route_waiting_quit(&mut self, buffer: Value, last: Value) -> bool {
         if self.parked_prompt().is_some() || last.integer_value() != Some(crate::QUIT_CHAR) { return false; }
         let Some(id) = self.waiting_quit_target(buffer) else { return false };
-        if !self.owner_turns.quits.contains(&id) { self.owner_turns.quits.push(id); }
+        let Some(turn) = self.owner_turns.waiting.get_mut(&id) else { return false };
+        if turn.quit_presses == 0 { self.owner_turns.quits.push(id); }
+        turn.quit_presses = turn.quit_presses.saturating_add(1);
         true
     }
 
@@ -383,6 +405,22 @@ impl Vm {
 }
 
 impl ParkedTurn {
+    pub(super) fn dispatching(&self, process: Value) -> bool {
+        // HOST(dynamic:saved): park_bindings saved each callback's process.
+        self.callbacks.iter().any(|&i| self.mutator.dynamic[i].1 == process)
+    }
+
+    /// The idle pass must not run a waiting command's callback outside
+    /// its dynamic extent. An unnamed wait owns only inputs it polled,
+    /// never a process started later by a peer.
+    pub(super) fn reads_channel(&self, fd: RawFd) -> bool {
+        let Some(wait) = &self.wait else { return false };
+        match wait.processes {
+            Some(ProcessPoll::All(None)) => wait.fds.binary_search_by_key(&fd, |&(channel, _)| channel).is_ok(),
+            named => named.and_then(ProcessPoll::reserved) == Some(fd),
+        }
+    }
+
     fn process_poll(&self) -> Option<ProcessPoll> {
         self.wait.as_ref()?.processes
     }
