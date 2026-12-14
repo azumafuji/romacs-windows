@@ -8,6 +8,7 @@ use romacs_store::{AnchorId, Bias};
 const SCAN_CHUNK: usize = 4096;
 const STEPWISE_POLL_EDITS: usize = 256;
 const MAX_PLAN_BYTES: usize = 8 * 1024 * 1024;
+const MAX_PLAN_EDITS: usize = 65_536;
 
 /// Fconcat's and Fmake_string's check on a replacement character.
 fn character(v: Value) -> std::result::Result<u32, Fault> {
@@ -102,21 +103,29 @@ fn edit_delta(e: &Edit) -> isize {
     e.new_len as isize - (e.old_end - e.old_start) as isize
 }
 
-fn map_point_byte(orig_pt: usize, edits: &[Edit]) -> usize {
-    let mut delta: isize = 0;
-    for e in edits {
-        if e.in_place {
-            continue;
-        }
+fn advance_point_byte(orig_pt: usize, cur_pt: &mut usize, settled: &mut bool, batch: &[Edit], mut delta: isize) {
+    if *settled { return; }
+    for e in batch {
+        if e.in_place { continue; }
         if orig_pt <= e.old_start {
-            return orig_pt.wrapping_add_signed(delta);
+            *cur_pt = orig_pt.wrapping_add_signed(delta);
+            *settled = true;
+            return;
         }
         if orig_pt <= e.old_end {
-            return e.old_start.wrapping_add_signed(delta) + e.new_len;
+            *cur_pt = e.old_start.wrapping_add_signed(delta) + e.new_len;
+            *settled = true;
+            return;
         }
         delta += edit_delta(e);
     }
-    orig_pt.wrapping_add_signed(delta)
+    *cur_pt = orig_pt.wrapping_add_signed(delta);
+}
+
+fn map_point_byte(orig_pt: usize, edits: &[Edit]) -> usize {
+    let (mut cur, mut settled) = (orig_pt, false);
+    advance_point_byte(orig_pt, &mut cur, &mut settled, edits, 0);
+    cur
 }
 
 fn remap_markers(
@@ -251,12 +260,12 @@ fn resolve_at<'a>(
     source: &TableSource<'_>,
     chars: &[u32],
     at: usize,
-) -> std::result::Result<Option<(usize, Rep<'a>, bool)>, Fault> {
+) -> std::result::Result<Option<(usize, Rep<'a>, bool, bool)>, Fault> {
     match lookup_mapping(vm, source, chars[at])? {
         Mapping::Same => Ok(None),
-        Mapping::Char(n) => Ok(Some((1, Rep::One(n), true))),
-        Mapping::Many(items) => Ok(Some((1, Rep::Values(items), false))),
-        Mapping::Sequences(alist) => Ok(match_sequence(vm, alist, chars, at)?.map(|(l, r)| (l, r, false))),
+        Mapping::Char(n) => Ok(Some((1, Rep::One(n), true, false))),
+        Mapping::Many(items) => Ok(Some((1, Rep::Values(items), false, true))),
+        Mapping::Sequences(alist) => Ok(match_sequence(vm, alist, chars, at)?.map(|(l, r)| (l, r, false, false))),
     }
 }
 
@@ -278,7 +287,7 @@ impl Plan {
             chars[gap_char..at].iter().map(|&u| char_byte_len(u)).sum()
         };
         let extra = gap_bytes.saturating_add(rep_bytes);
-        if self.out_bytes.try_reserve(extra).is_err() {
+        if self.out_bytes.try_reserve(extra).is_err() || self.edits.try_reserve(1).is_err() {
             return Err(Fault::Error("Memory exhausted".into()));
         }
         if self.edits.is_empty() {
@@ -397,9 +406,9 @@ impl Leaf<'_> {
                     continue;
                 }
                 let Ok(found) = resolve_at(self.vm, &source, chars, at) else { return Ok(()) };
-                let Some((len, rep, _)) = found else { at += 1; continue; };
+                let Some((len, rep, _, direct_many)) = found else { at += 1; continue; };
                 let Ok((_, rep_bytes)) = rep_byte_len(rep) else { return Ok(()) };
-                if len == 1 && matches!(rep, Rep::Values(_)) { last_char = Some((c, rep_bytes)); }
+                if direct_many { last_char = Some((c, rep_bytes)); }
                 let old_bytes: usize = chars[at..at + len].iter().map(|&x| char_byte_len(x)).sum();
                 projected = check_projected(projected, old_bytes, rep_bytes)?;
                 at += len;
@@ -425,11 +434,9 @@ impl Leaf<'_> {
             all_in_place: true,
             projected_buf: buf_bytes,
         };
-        let (mut gap_char, chunk_start) = (*at, *at);
+        let (mut gap_char, mut gap_bytes, chunk_start) = (*at, 0usize, *at);
         while *at < chars.len() {
-            if *at > chunk_start && let Err(fault) = self.native_poll() {
-                return (plan, Some(fault));
-            }
+            if *at > chunk_start && let Err(fault) = self.native_poll() { return (plan, Some(fault)); }
             let limit = (*at + SCAN_CHUNK).min(chars.len());
             let source = match string {
                 Some(s) => TableSource::String(s),
@@ -440,17 +447,24 @@ impl Leaf<'_> {
                     Ok(v) => v,
                     Err(fault) => return (plan, Some(fault)),
                 };
-                let Some((len, rep, scalar)) = found else {
-                    *byte_pos += char_byte_len(chars[*at]);
+                let Some((len, rep, scalar, _)) = found else {
+                    let w = char_byte_len(chars[*at]);
+                    *byte_pos += w;
                     *at += 1;
+                    if !plan.edits.is_empty() {
+                        gap_bytes += w;
+                        if gap_bytes >= MAX_PLAN_BYTES { return (plan, None); }
+                    }
                     continue;
                 };
                 match plan.push_edit(chars, (gap_char, *at, len), *byte_pos, rep, scalar) {
                     Ok(old_bytes) => {
                         *byte_pos += old_bytes;
                         *at += len;
-                        gap_char = *at;
-                        if plan.out_bytes.len() >= MAX_PLAN_BYTES { return (plan, None); }
+                        (gap_char, gap_bytes) = (*at, 0);
+                        if plan.out_bytes.len() >= MAX_PLAN_BYTES || plan.edits.len() >= MAX_PLAN_EDITS {
+                            return (plan, None);
+                        }
                     }
                     Err(fault) => return (plan, Some(fault)),
                 }
@@ -568,9 +582,11 @@ impl Leaf<'_> {
         plan: &Plan,
     ) -> std::result::Result<(), Fault> {
         let orig_pt = self.vm.text_at(index).map_err(Fault::Error)?.point().0;
+        let (mut cur_pt, mut pt_settled) = (orig_pt, false);
         let (mut delta, mut idx) = (0isize, 0usize);
         let mut all_emptied = Vec::new();
         while idx < plan.edits.len() {
+            let (batch_start, delta_before) = (idx, delta);
             let marks = self.vm.family_record(index);
             let res = self.apply_stepwise_batch(index, plan, &mut idx, &mut delta, &mut all_emptied);
             self.vm.family_fetch(marks);
@@ -578,7 +594,7 @@ impl Leaf<'_> {
             if !all_emptied.is_empty() {
                 self.vm.evaporate_overlays(buffer, std::mem::take(&mut all_emptied)).map_err(Fault::Error)?;
             }
-            let cur_pt = map_point_byte(orig_pt, &plan.edits[..idx]);
+            advance_point_byte(orig_pt, &mut cur_pt, &mut pt_settled, &plan.edits[batch_start..idx], delta_before);
             self.vm.text_at_mut(index).map_err(Fault::Error)?.set_point(ByteOffset(cur_pt));
             if idx < plan.edits.len() {
                 self.native_poll()?;
@@ -660,6 +676,9 @@ impl Leaf<'_> {
             if let Some(err) = fault {
                 return Err(err);
             }
+            if at < chars.len() {
+                self.native_poll()?;
+            }
         }
         Value::integer(total_changed as i64).map_err(Fault::Error)
     }
@@ -667,31 +686,48 @@ impl Leaf<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::{Edit, Plan};
     use crate::Vm;
+    use crate::prim::leaf::Leaf;
 
     #[test]
-    fn stepwise_overlay_translation_quits_promptly_with_consistent_state() {
+    fn stepwise_overlay_translation_quits_mid_application_with_consistent_state() {
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
         vm.eval_source_raw(
             "(progn
                (set-buffer (get-buffer-create \"tr-quit\"))
-               (insert (make-string 10000 ?a))
-               (goto-char 1)
-               (make-overlay 1 10)
-               (setq tr-quit-tt (make-char-table 'translation-table))
-               (aset tr-quit-tt ?a [?x ?y]))",
+               (insert (make-string 600 ?a))
+               (goto-char 601)
+               (make-overlay 1 10))",
         )
         .unwrap();
+        // Build a 600-edit plan (> STEPWISE_POLL_EDITS = 256) and interrupt directly before
+        // `apply_plan_stepwise` so we verify mid-application quitting (not pre-planning quit).
+        let mut out_bytes = Vec::with_capacity(1200);
+        let mut edits = Vec::with_capacity(600);
+        for i in 0..600 {
+            let new_start = out_bytes.len();
+            out_bytes.extend_from_slice(b"xy");
+            edits.push(Edit { old_start: i, old_end: i + 1, new_start, new_len: 2, in_place: false });
+        }
+        let plan = Plan {
+            span_start: 0, span_end: 600, out_bytes, edits, changed: 1200,
+            all_in_place: false, projected_buf: 1200,
+        };
         let signal = std::sync::Arc::new(crate::QuitSignal::new());
         vm.share_quit_signal(signal.clone());
         vm.enter_busy();
         assert!(signal.interrupt());
-        let res = vm.eval_source_raw("(translate-region-internal (point-min) (point-max) tr-quit-tt)");
-        assert!(res.is_err(), "stepwise overlay translation must honor quit");
+        let index = vm.buffer_index().unwrap();
+        let buffer = vm.buffer_cell();
+        let res = {
+            let mut leaf = Leaf { vm: &mut vm };
+            leaf.quittable(|leaf| leaf.apply_plan_stepwise(buffer, index, &plan))
+        };
+        assert!(res.is_err(), "apply_plan_stepwise must honor quit after its first batch");
+        // Exactly 256 edits applied: 600 + 256 = 856 chars, point shifted to 857.
         let after = vm.eval_source_raw("(list (point) (buffer-size))").unwrap();
-        let shown = vm.display(after).unwrap();
-        // Quit stopped well before translating all 10,000 characters to 20,000.
-        assert_eq!(vm.eval_source_raw("(< (buffer-size) 20000)").unwrap(), crate::Value::TRUE, "after={shown}");
+        assert_eq!(vm.display(after).unwrap(), "(857 856)");
     }
 }

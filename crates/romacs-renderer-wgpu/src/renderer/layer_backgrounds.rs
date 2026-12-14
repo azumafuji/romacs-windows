@@ -135,16 +135,19 @@ fn finish_stretch_bands(bands: &mut [StretchBand]) {
     }
 }
 
-/// Re-restore `(top, order)` order and `max_bot` prefix after widening `rows[idx]`.
-fn repair_row_order(rows: &mut [RowBandEntry], max_bot: &mut [f32], mut idx: usize) {
+/// Re-restore `(top, order)` order and `max_bot` prefix after widening `rows[orig_idx]`.
+fn repair_row_order(rows: &mut [RowBandEntry], max_bot: &mut [f32], orig_idx: usize, grew_bot: bool) {
+    let mut idx = orig_idx;
     while idx > 0 && rows[idx].1.total_cmp(&rows[idx - 1].1).then_with(|| rows[idx].4.cmp(&rows[idx - 1].4)).is_lt() {
         rows.swap(idx - 1, idx);
         idx -= 1;
     }
+    if idx == orig_idx && !grew_bot { return; }
     let mut running = if idx == 0 { f32::NEG_INFINITY } else { max_bot[idx - 1] };
-    for (row, mb) in rows[idx..].iter().zip(&mut max_bot[idx..]) {
-        running = running.max(row.2);
-        *mb = running;
+    for i in idx..rows.len() {
+        running = running.max(rows[i].2);
+        if i >= orig_idx && running <= max_bot[i] { break; }
+        max_bot[i] = running;
     }
 }
 
@@ -173,11 +176,11 @@ fn apply_stretches(by_bg: &mut FxHashMap<BgKey, Vec<RowBandEntry>>, stretches: V
             let (_, top, bot, mixed, _) = &mut rows[idx];
             if (y - *top).abs() > 0.25 || (bottom - *bot).abs() > 0.25 {
                 *mixed = true;
-                let shrank_top = y < *top;
+                let (shrank_top, grew_bot) = (y < *top, bottom > *bot);
                 (*top, *bot) = (top.min(y), bot.max(bottom));
                 if shrank_top {
-                    repair_row_order(rows, &mut max_bot, idx);
-                } else {
+                    repair_row_order(rows, &mut max_bot, idx, grew_bot);
+                } else if grew_bot {
                     let new_bot = *bot;
                     for mb in &mut max_bot[idx..] {
                         if *mb >= new_bot { break; }

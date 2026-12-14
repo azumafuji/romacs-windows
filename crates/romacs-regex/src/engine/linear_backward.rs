@@ -277,6 +277,35 @@ impl BwdBest {
     }
 }
 
+/// Monotone cursor tracking the largest eligible candidate start `<= bound`,
+/// avoiding repeated backward gap scans across sparse fastmap regions.
+struct EligibleCursor {
+    next: usize,
+    hi: usize,
+    last: Option<usize>,
+}
+
+impl EligibleCursor {
+    fn new(lo: usize, hi: usize) -> Self {
+        Self { next: lo, hi, last: None }
+    }
+
+    fn at_most(&mut self, bound: usize, text: &[u8], multibyte: bool, skip: Option<&[bool; 256]>) -> Option<usize> {
+        let target = bound.min(self.hi);
+        while self.next <= target {
+            let p = self.next;
+            if p >= text.len()
+                || ((!multibyte || (text[p] & 0xC0) != 0x80)
+                    && skip.is_none_or(|map| map[text[p] as usize]))
+            {
+                self.last = Some(p);
+            }
+            self.next += 1;
+        }
+        self.last
+    }
+}
+
 fn step_threads(
     vm: &Vm<'_>,
     scratch: &mut BwdScratch,
@@ -284,7 +313,7 @@ fn step_threads(
     nlist: &mut Vec<BwdThread>,
     d: usize,
     (overflow_span, horizon, skip): (usize, bool, Option<&[bool; 256]>),
-    best: &mut BwdBest,
+    (elig, best): (&mut EligibleCursor, &mut BwdBest),
 ) {
     let cutoff = best.cutoff();
     let track_overflow = overflow_span != usize::MAX;
@@ -292,13 +321,12 @@ fn step_threads(
         for &t in clist {
             if cutoff.is_some_and(|c| t.start < c) { break; }
             if d.saturating_sub(t.min_start) >= overflow_span {
-                let mut cand = (d - overflow_span).min(t.start);
-                while cand > t.min_start
-                    && ((vm.pattern.target_multibyte && (vm.text[cand] & 0xC0) == 0x80)
-                        || skip.is_some_and(|map| !map[vm.text[cand] as usize]))
-                {
-                    cand -= 1;
-                }
+                let cand = if d.saturating_sub(t.start) >= overflow_span {
+                    t.start
+                } else {
+                    elig.at_most(d - overflow_span, vm.text, vm.pattern.target_multibyte, skip)
+                        .map_or(t.min_start, |p| p.max(t.min_start))
+                };
                 BwdBest::note(&mut best.defer, cand);
                 break;
             }
@@ -352,6 +380,7 @@ pub(crate) fn run_search_backward(
         let mut nlist = std::mem::take(&mut scratch.nlist);
         clist.clear();
         let mut best = BwdBest::default();
+        let mut elig = EligibleCursor::new(lo, hi);
         let mut d = lo;
         while multibyte && d < text_len && d <= hi && (text[d] & 0xC0) == 0x80 { d += 1; }
         let mut steps = 0usize;
@@ -377,7 +406,7 @@ pub(crate) fn run_search_backward(
             let cur_len = (d < stop.min(text_len))
                 .then(|| re_text_char(text, d, multibyte).map(|(_, l)| l))
                 .flatten();
-            step_threads(&vm, scratch, &clist, &mut nlist, d, (overflow_span, horizon, skip), &mut best);
+            step_threads(&vm, scratch, &clist, &mut nlist, d, (overflow_span, horizon, skip), (&mut elig, &mut best));
             std::mem::swap(&mut clist, &mut nlist);
             match cur_len {
                 Some(len) => d += len,

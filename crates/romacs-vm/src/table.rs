@@ -672,7 +672,7 @@ impl<T> Table<T> {
         self.free -= 1;
         self.cursor = i + 1;
         self.cards.set(i / CARD, FRESH);
-        self.colors[i] = IN_USE;
+        self.watch.clear(i); self.colors[i] = IN_USE;
         self.entries[i] = value;
         i
     }
@@ -842,7 +842,7 @@ impl<T> Table<T> {
         self.high = self.high.max(self.entries.len());
         self.free -= self.entries.len() - len;
         self.entries.truncate(len);
-        self.colors.truncate(len);
+        self.watch.truncate(len); self.colors.truncate(len);
         self.cards.truncate(len.div_ceil(CARD));
     }
     /// Give back what the table holds beyond twice its entries, or FLOOR:

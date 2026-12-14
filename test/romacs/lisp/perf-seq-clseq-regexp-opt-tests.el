@@ -270,6 +270,12 @@
   ;; Bounded dotted lists protect their dotted tail both below and above hash threshold.
   (should (equal (cl-remove-duplicates (cons 1 (cons 1 (cons 2 'tail))) :end 3)
                  '(1 2 . tail)))
+  (should (equal (cl-remove-duplicates (cons 1 (cons 1 'tail)) :end 2)
+                 '(1 . tail)))
+  (should (equal (cl-remove-duplicates (cons 1 (cons 1 'tail)) :end 2 :from-end t)
+                 '(1 . tail)))
+  (should (equal (cl-remove-duplicates (cons 1 'tail) :end 1)
+                 '(1 . tail)))
   (let* ((dotted (append (make-list 35 1) (cons 2 'tail))))
     (should (equal (cl-remove-duplicates dotted :end 36)
                    '(1 2 . tail))))

@@ -132,10 +132,12 @@ impl Entry {
 /// `comment-end-can-be-escaped', and whether `syntax-table' properties are
 /// honoured. All but the writes name it; the writes say whether what was
 /// kept under it still holds.
-#[derive(Clone, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct Context {
     pub table: u64,
     pub writes: u64,
+    /// Independent `(char_table_writes, syntax_cons_writes)` when `properties` is true.
+    pub prop_writes: (u64, u64),
     pub escaped_ends: bool,
     pub properties: bool,
 }
@@ -366,7 +368,7 @@ impl SyntaxIndex {
         let kept = |slot: u8| self.contexts[usize::from(slot)].as_ref();
         let found = SLOTS.into_iter().find(|&slot| kept(slot).is_some_and(|(kept, _)| same(kept)));
         let slot = match found {
-            Some(slot) if kept(slot).is_some_and(|(kept, _)| kept.writes == context.writes) => slot,
+            Some(slot) if kept(slot).is_some_and(|(kept, _)| (kept.writes, kept.prop_writes) == (context.writes, context.prop_writes)) => slot,
             Some(slot) => {
                 self.stats.context_invalidations += 1;
                 self.reset_context(slot);

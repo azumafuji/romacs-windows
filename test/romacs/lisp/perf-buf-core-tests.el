@@ -237,7 +237,17 @@
     (insert (make-string 65536 ?a))
     (let ((tt (make-char-table 'translation-table)))
       (aset tt ?a (make-vector 65536 ?x))
-      (should-error (translate-region-internal (point-min) (point-max) tt)))))
+      (should-error (translate-region-internal (point-min) (point-max) tt))))
+  ;; Context-dependent sequence fallback must not be cached across subsequent sequence matches.
+  (with-temp-buffer
+    (insert (make-string 129 ?a))
+    (dotimes (_ 65536) (insert "ab"))
+    (let ((tt (make-char-table 'translation-table)))
+      (aset tt ?a (list (cons [?a ?b] [?y])
+                        (cons [?a] (make-vector 65536 ?x))))
+      (should (= (translate-region-internal (point-min) (point-max) tt)
+                 (+ (* 129 65536) 65536)))
+      (should (= (buffer-size) (+ (* 129 65536) 65536))))))
 
 (provide 'perf-buf-core-tests)
 ;;; perf-buf-core-tests.el ends here
