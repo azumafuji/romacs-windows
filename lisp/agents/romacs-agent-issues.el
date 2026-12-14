@@ -232,7 +232,7 @@ latest (default 3), latest first."
      "log" (romacs-agent-issues--file))))
 
 (defun romacs-agent-issues--tool (arguments)
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let ((hours (gethash "hours" arguments)) (examples (gethash "examples" arguments)))
     (when (and hours (not (and (numberp hours) (> hours 0)))) (user-error "hours must be a positive number"))
     (when (and examples (not (natnump examples))) (user-error "examples must be a natural number"))

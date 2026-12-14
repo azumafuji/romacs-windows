@@ -77,7 +77,7 @@ rather than broken.  Errors in them are dropped: the call's answer stands.")
                        "runtime" emacs-version "serverName" server-name
                        "endpointGeneration" romacs-mcp--generation))
 
-(defun romacs-mcp--instance (arguments)
+(defun romacs-mcp-check-instance (arguments)
   "Refuse when ARGUMENTS name another process incarnation.  A call that
 names none runs on the Romacs it reaches; naming one (romacs_identity)
 refuses a call meant for a Romacs that has since restarted."

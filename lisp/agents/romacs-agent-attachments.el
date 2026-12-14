@@ -193,7 +193,7 @@ nil before."
   "Attach ARGUMENTS' paths to the calling session's reply: answered once
 every file is hashed and the note is in its journal, its place in the
 turn known."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let* ((request (romacs-agent-attachments--request arguments))
          (paths (plist-get request :paths))
          (files (mapcar #'romacs-agent-attachments--check paths))

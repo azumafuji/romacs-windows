@@ -1125,7 +1125,7 @@ reader; the report."
          (args (make-hash-table :test #'equal)))
     (puthash "files" ["lisp/a.el" "/tmp/abs.el"] args)
     (puthash "repository" "/tmp/repo" args)
-    (cl-letf (((symbol-function 'romacs-mcp--instance) #'ignore)
+    (cl-letf (((symbol-function 'romacs-mcp-check-instance) #'ignore)
               ((symbol-function 'romacs-mcp-defer) #'ignore)
               ((symbol-function 'romacs-live-start)
                (lambda (source &rest _) (setq captured source))))

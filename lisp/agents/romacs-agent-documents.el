@@ -385,7 +385,7 @@ words around TEXT."
   `(romacs-mcp-register-tool
     ,name ,description
     (romacs-mcp--schema (append '(("instance" . "string")) ,properties) ,required)
-    (lambda (arguments) (romacs-mcp--instance arguments) (,function arguments))
+    (lambda (arguments) (romacs-mcp-check-instance arguments) (,function arguments))
     ,@annotations))
 
 (defconst romacs-agent-documents--place '(("file" . "string") ("page" . "integer") ("label" . "string"))

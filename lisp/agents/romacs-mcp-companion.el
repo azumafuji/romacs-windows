@@ -13,7 +13,7 @@
 
 (defun romacs-mcp--companion-instance (arguments)
   "Fence ARGUMENTS, then return the companion's existing native identity."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (romacs-companion-identity))
 
 (defun romacs-mcp--plain-object (plist)

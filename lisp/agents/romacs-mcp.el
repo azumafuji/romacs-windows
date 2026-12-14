@@ -501,7 +501,7 @@ Keep boot identity and companion receipts until the editor process exits."
 (defun romacs-mcp--eval (arguments)
   "Evaluate all Lisp forms in ARGUMENTS after the instance fence.
 Return a bounded printed value; effects are not rolled back on failure."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (romacs-mcp-eval-string (gethash "code" arguments)))
 
 (defun romacs-mcp-eval-string (code)
