@@ -247,13 +247,14 @@ pub(super) struct LispString {
 const MULTIBYTE: u8 = 1;
 const ASCII: u8 = 2;
 const UTF8: u8 = 4;
-/// Unibyte text as an object: ASCII keeps the string slot, which every
-/// reader of text takes; only bytes above 127 are a byte string.
+
+/// ASCII uses the caller's string allocator. Higher bytes need a byte string.
+fn unibyte_object_with(bytes: StrBytes, wrap: impl FnOnce(LispString) -> Object) -> Object {
+    if bytes.is_ascii() { wrap(LispString::from_ascii(bytes, false)) } else { Object::Bytes(bytes.into_vec()) }
+}
+
 pub(crate) fn unibyte_object(bytes: impl Into<StrBytes>) -> Object {
-    match arrays::Copied::unibyte(bytes.into()) {
-        arrays::Copied::String(string) => string_object(string),
-        arrays::Copied::Object(object) => object,
-    }
+    unibyte_object_with(bytes.into(), string_object)
 }
 
 /// A `String` when its text is UTF-8, else a `RawString`.
@@ -295,7 +296,7 @@ impl Vm {
     }
     /// `unibyte_object` in a box the sweep kept, when the pool has one.
     pub(crate) fn unibyte_object(&mut self, bytes: impl Into<StrBytes>) -> Object {
-        self.copied(arrays::Copied::unibyte(bytes.into()))
+        unibyte_object_with(bytes.into(), |string| self.string_object(string))
     }
     /// What the sweep left in the pool may take: STRINGS, up to its cap.
     pub(crate) fn keep_strings(&mut self, strings: KeptStrings) {
@@ -533,6 +534,8 @@ impl Vm {
     /// An image or frozen index (bit 60) is past the table, as is any stale one.
     #[inline]
     pub(crate) fn private_cons(&self, v: Value) -> Option<(Value, Value)> {
+        // A contiguous table cannot reach an image index, even at Vec's size limit.
+        const { assert!(isize::MAX.cast_unsigned() / size_of::<(Value, Value)>() < crate::frozen::IMAGE); }
         v.index_if(3).and_then(|index| self.conses.get(index)).copied()
     }
     #[inline]

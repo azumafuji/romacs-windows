@@ -224,8 +224,7 @@ impl Vm {
     )]
     #[inline(always)]
     fn private_float(&self, v: Value) -> Option<f64> {
-        let index = v.index_if(0)?;
-        match self.objects.inline_get(index.wrapping_sub(1)) {
+        match self.objects.get(v.object_index_if()?) {
             Some(data::Object::Float(f)) => Some(*f),
             _ => None,
         }

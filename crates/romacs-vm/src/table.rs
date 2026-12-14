@@ -499,18 +499,6 @@ impl<T> Table<T> {
 }
 
 impl<T> Table<T> {
-    /// How many entries a handler's hot path may reach inline: a handler
-    /// whose index is past it leaves for its general path by tail call,
-    /// making no cold call that returns.
-    #[inline]
-    pub(crate) fn inline_len(&self) -> usize {
-        self.entries.len()
-    }
-    /// Entry I if a handler's hot path may reach it inline (`inline_len`).
-    #[inline]
-    pub(crate) fn inline_get(&self, i: usize) -> Option<&T> {
-        self.entries.get(i)
-    }
     /// As `store_at`, with the image's set beside: what a hash table's
     /// stores need.
     #[inline]

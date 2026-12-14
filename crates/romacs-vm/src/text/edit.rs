@@ -44,7 +44,7 @@ impl TextBody {
         (&self.syntax_unset_cache, self.syntax_prop_gen)
     }
     #[inline]
-    pub(super) fn bump_syntax_gen(&mut self) {
+    fn bump_syntax_gen(&mut self) {
         self.syntax_prop_gen = self.syntax_prop_gen.wrapping_add(1).max(1);
     }
     /// Note byte sub-runs of RANGE whose `syntax-table` value satisfies CHANGED.
@@ -157,28 +157,29 @@ impl TextBody {
     pub(crate) fn cursor_mut(&self) -> std::cell::RefMut<'_, romacs_store::ReadCursor> {
         self.cursor.borrow_mut()
     }
-    fn apply_store_replace(
+
+    /// The old cursor and syntax spans no longer describe the stored bytes.
+    pub(super) fn invalidate_positions(&mut self) {
+        self.cursor.get_mut().reset();
+        self.bump_syntax_gen();
+    }
+
+    /// Translate the original byte range before writing. Publish the change
+    /// to the character indexes only after the store has accepted the edit.
+    fn edit_range<T>(
         &mut self,
-        r: Range<usize>,
+        bytes: Range<usize>,
         piece: Piece,
-        before_markers: bool,
-    ) -> Result<Vec<romacs_store::overlays::OverlayId>> {
-        let emptied = apply_store_replace(&mut self.store, r, piece, before_markers)?;
-        self.cursor.get_mut().reset();
-        self.bump_syntax_gen();
-        Ok(emptied)
-    }
-    fn apply_store_rewrite(&mut self, r: Range<usize>, piece: Piece) -> Result<()> {
-        apply_store_rewrite(&mut self.store, r, piece, true)?;
-        self.cursor.get_mut().reset();
-        self.bump_syntax_gen();
-        Ok(())
-    }
-    fn apply_store_overwrite(&mut self, r: Range<usize>, piece: Piece) -> Result<()> {
-        apply_store_overwrite(&mut self.store, r, piece)?;
-        self.cursor.get_mut().reset();
-        self.bump_syntax_gen();
-        Ok(())
+        write: impl FnOnce(&mut StoreBuf, Range<usize>, Piece) -> Result<T>,
+    ) -> Result<(usize, T)> {
+        self.sync_syntax_properties();
+        let start = self.store.text().char_of_byte(bytes.start);
+        let end = self.store.text().char_of_byte(bytes.end);
+        let inserted = piece.len_chars();
+        let result = write(&mut self.store, bytes, piece)?;
+        self.invalidate_positions();
+        self.edit_derived(start, end, inserted);
+        Ok((end - start + inserted, result))
     }
 
     /// The revision of this text (typing.rs `EditEntry`).
@@ -195,7 +196,8 @@ impl TextBody {
         let end = self.len_bytes();
         let end_chars = self.len_chars();
         let piece = Piece::plain(s);
-        let _ = self.apply_store_replace(end..end, piece, before_markers)?;
+        apply_store_replace(&mut self.store, end..end, piece, before_markers)?;
+        self.invalidate_positions();
         self.edit_derived(end_chars, end_chars, chars);
         Ok(())
     }
@@ -205,28 +207,21 @@ impl TextBody {
         piece: Piece,
         before_markers: bool,
     ) -> Result<(usize, Vec<romacs_store::overlays::OverlayId>)> {
-        self.sync_syntax_properties();
-        let start = self.store.text().char_of_byte(r.start.0);
-        let end = self.store.text().char_of_byte(r.end.0);
-        let inserted = piece.len_chars();
-        let emptied = self.apply_store_replace(r.start.0..r.end.0, piece, before_markers)?;
-        self.edit_derived(start, end, inserted);
-        Ok((end - start + inserted, emptied))
+        self.edit_range(r.start.0..r.end.0, piece, |store, bytes, text| {
+            apply_store_replace(store, bytes, text, before_markers)
+        })
     }
     pub(super) fn rewrite_body(&mut self, r: Range<ByteOffset>, piece: Piece) -> Result<()> {
-        self.sync_syntax_properties();
-        let start = self.store.text().char_of_byte(r.start.0);
-        let end = self.store.text().char_of_byte(r.end.0);
-        let inserted = piece.len_chars();
-        self.apply_store_rewrite(r.start.0..r.end.0, piece)?;
-        self.edit_derived(start, end, inserted);
+        self.edit_range(r.start.0..r.end.0, piece, |store, bytes, text| {
+            apply_store_rewrite(store, bytes, text, true)
+        })?;
         Ok(())
     }
     /// Give the parse-state summaries the `syntax-table` property changes
     /// made since they last read them, while the byte ranges still mean
     /// what they did.
     pub(crate) fn sync_syntax_properties(&mut self) {
-        let changes = self.syntax_changes.take().map(|c| *c).unwrap_or_default();
+        let Some(changes) = self.syntax_changes.take() else { return };
         if changes.all {
             self.syntax.get_mut().forget();
         }
@@ -247,12 +242,7 @@ impl TextBody {
         if piece.len() != r.end.0 - r.start.0 {
             return Err("overwrite length differs".into());
         }
-        self.sync_syntax_properties();
-        let start = self.store.text().char_of_byte(r.start.0);
-        let end = self.store.text().char_of_byte(r.end.0);
-        let inserted = piece.len_chars();
-        self.apply_store_overwrite(r.start.0..r.end.0, piece)?;
-        self.edit_derived(start, end, inserted);
+        self.edit_range(r.start.0..r.end.0, piece, apply_store_overwrite)?;
         Ok(())
     }
 }

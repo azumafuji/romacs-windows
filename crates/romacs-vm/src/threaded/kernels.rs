@@ -80,31 +80,12 @@ fn is_bignum_or_float(vm: &Vm, x: Value) -> bool {
 /// the point reads are (`crate::point_reads`), so the handler's dispatch stays a tail call.
 #[inline(never)]
 pub(super) fn quiet_insert(vm: &mut Vm, s: Value) -> Option<bool> {
-    let t = vm.buffer_cell();
-    if s == Value::NIL || !s.tag_is(0) || t == Value::NIL || !t.tag_is(0) || s == t {
-        return None;
+    if vm.buffer_cell() == Value::NIL { return None; }
+    match vm.quiet_insert_value(s, false) {
+        Ok(false) => None,
+        Ok(true) => Some(true),
+        Err(_) => Some(false),
     }
-    let a = s.payload() - 1;
-    let b = t.payload() - 1;
-    if a.max(b) >= vm.objects.len() {
-        return None;
-    }
-    // Only an insertion that runs no Lisp skips the general bracket; its
-    // text is checked first, as the protocol's twins run when it is admitted.
-    match &vm.objects[a] {
-        data::Object::String(chars) if chars.is_utf8() && chars.properties.is_empty() => {
-            // insert_from_string returns at once for an empty string.
-            if chars.len() == 0 { return Some(true); }
-        }
-        _ => return None,
-    }
-    let quiet = vm.quiet_insertion()?;
-    let length = quiet_append(vm, a, b)?;
-    if vm.quiet_inserted(&quiet, length).is_err() {
-        return Some(false);
-    }
-    vm.display_state.version += 1;
-    Some(true)
 }
 /// Sequence length (`argc == 1`) or element read (`argc == 2`) for `t_length`
 /// and `t_sequence_read`; UNBOUND falls back to `sealed_call`.
@@ -147,28 +128,6 @@ pub(super) fn sequence_read_value(vm: &Vm, x: Value, y: Value, argc: usize) -> V
 fn char_table_immediate(t: &crate::char_table::CharTable, at: usize) -> Option<Value> {
     t.get(at).ok().filter(|v| *v != Value::NIL && !v.tag_is(0))
 }
-/// `quiet_insert`'s append of string A to buffer B, a buffer of no family:
-/// the characters appended, or None for the general path.
-#[inline]
-fn quiet_append(vm: &mut Vm, a: usize, b: usize) -> Option<usize> {
-    let (target, source) = vm.objects.entry_mut_with(b, a);
-    // An edit of shared text moves the other buffers' positions: the
-    // general path does that.
-    let data::Object::String(chars) = source else {
-        return None;
-    };
-    if let data::Object::Buffer(text) = &*target
-        && (text.base != Value::NIL || !text.indirect.is_empty())
-    {
-        return None;
-    }
-    let mut text = crate::text_access::TextMut::of(target).ok()?;
-    let length = chars.len();
-    if !chars.is_utf8() || !chars.properties.is_empty() || !text.quiet_insert_utf8(chars.as_str(), false) {
-        return None;
-    }
-    Some(length)
-}
 /// Out of line, returning a register-sized value: a wide or address-taken
 /// result in the handler keeps a native frame across its dispatch (the
 /// bounded-stack regression: `tests/traversal.rs`).
@@ -203,22 +162,14 @@ fn function_cell(vm: &Vm, x: Value) -> Option<Value> {
 /// limit: TAIL on its last cons, or UNBOUND for the general primitive.
 #[inline(never)]
 pub(super) fn nconc2_value(vm: &mut Vm, list: Value, tail: Value) -> Value {
-    let limit = vm.list_limit();
     let mut cursor = list;
-    let mut steps = 0;
-    loop {
-        if !cursor.tag_is(3) || Vm::image_value(cursor) || steps > limit {
-            return Value::UNBOUND;
-        }
-        let Some(&(_, next)) = vm.conses.inline_get(cursor.payload()) else {
-            return Value::UNBOUND;
-        };
+    for _ in 0..=vm.list_limit() {
+        let Some((_, next)) = vm.private_cons(cursor) else { return Value::UNBOUND };
         if !next.tag_is(3) {
-            break;
+            vm.conses.set_cdr(cursor.payload(), tail);
+            return list;
         }
         cursor = next;
-        steps += 1;
     }
-    vm.conses.set_cdr(cursor.payload(), tail);
-    list
+    Value::UNBOUND
 }
