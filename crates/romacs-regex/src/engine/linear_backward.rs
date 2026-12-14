@@ -290,9 +290,20 @@ impl EligibleCursor {
         Self { next: lo, hi, last: None }
     }
 
-    fn at_most(&mut self, bound: usize, text: &[u8], multibyte: bool, skip: Option<&[bool; 256]>) -> Option<usize> {
+    fn at_most(
+        &mut self,
+        bound: usize,
+        text: &[u8],
+        multibyte: bool,
+        skip: Option<&[bool; 256]>,
+    ) -> Result<Option<usize>, ()> {
         let target = bound.min(self.hi);
+        let mut scanned = 0usize;
         while self.next <= target {
+            scanned += 1;
+            if scanned.is_multiple_of(QUIT_POLL_STEPS) && crate::host::quit_pending() {
+                return Err(());
+            }
             let p = self.next;
             if p >= text.len()
                 || ((!multibyte || (text[p] & 0xC0) != 0x80)
@@ -302,7 +313,7 @@ impl EligibleCursor {
             }
             self.next += 1;
         }
-        self.last
+        Ok(self.last)
     }
 }
 
@@ -314,7 +325,7 @@ fn step_threads(
     d: usize,
     (overflow_span, horizon, skip): (usize, bool, Option<&[bool; 256]>),
     (elig, best): (&mut EligibleCursor, &mut BwdBest),
-) {
+) -> Result<(), ()> {
     let cutoff = best.cutoff();
     let track_overflow = overflow_span != usize::MAX;
     if track_overflow {
@@ -324,7 +335,7 @@ fn step_threads(
                 let cand = if d.saturating_sub(t.start) >= overflow_span {
                     t.start
                 } else {
-                    elig.at_most(d - overflow_span, vm.text, vm.pattern.target_multibyte, skip)
+                    elig.at_most(d - overflow_span, vm.text, vm.pattern.target_multibyte, skip)?
                         .map_or(t.min_start, |p| p.max(t.min_start))
                 };
                 BwdBest::note(&mut best.defer, cand);
@@ -352,6 +363,7 @@ fn step_threads(
             }
         }
     }
+    Ok(())
 }
 
 /// Find the rightmost candidate start in `lo..=hi` that matches `pattern`
@@ -406,7 +418,9 @@ pub(crate) fn run_search_backward(
             let cur_len = (d < stop.min(text_len))
                 .then(|| re_text_char(text, d, multibyte).map(|(_, l)| l))
                 .flatten();
-            step_threads(&vm, scratch, &clist, &mut nlist, d, (overflow_span, horizon, skip), (&mut elig, &mut best));
+            if step_threads(&vm, scratch, &clist, &mut nlist, d, (overflow_span, horizon, skip), (&mut elig, &mut best)).is_err() {
+                break BackwardOutcome::Quit;
+            }
             std::mem::swap(&mut clist, &mut nlist);
             match cur_len {
                 Some(len) => d += len,

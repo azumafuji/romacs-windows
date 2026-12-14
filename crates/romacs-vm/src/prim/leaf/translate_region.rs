@@ -260,12 +260,12 @@ fn resolve_at<'a>(
     source: &TableSource<'_>,
     chars: &[u32],
     at: usize,
-) -> std::result::Result<Option<(usize, Rep<'a>, bool, bool)>, Fault> {
+) -> std::result::Result<Option<(usize, Rep<'a>, bool)>, Fault> {
     match lookup_mapping(vm, source, chars[at])? {
         Mapping::Same => Ok(None),
-        Mapping::Char(n) => Ok(Some((1, Rep::One(n), true, false))),
-        Mapping::Many(items) => Ok(Some((1, Rep::Values(items), false, true))),
-        Mapping::Sequences(alist) => Ok(match_sequence(vm, alist, chars, at)?.map(|(l, r)| (l, r, false, false))),
+        Mapping::Char(n) => Ok(Some((1, Rep::One(n), true))),
+        Mapping::Many(items) => Ok(Some((1, Rep::Values(items), false))),
+        Mapping::Sequences(alist) => Ok(match_sequence(vm, alist, chars, at)?.map(|(l, r)| (l, r, false))),
     }
 }
 
@@ -390,25 +390,36 @@ impl Leaf<'_> {
         mut projected: usize,
     ) -> std::result::Result<(), Fault> {
         let mut at = start_at;
-        let mut last_char: Option<(u32, usize)> = None;
+        let mut last_vec: Option<(usize, usize, usize)> = None;
+        let mut work = 0usize;
         while at < chars.len() {
-            if at > start_at { self.native_poll()?; }
-            let limit = (at + SCAN_CHUNK).min(chars.len());
+            if work >= SCAN_CHUNK {
+                self.native_poll()?;
+                work = 0;
+                last_vec = None;
+            }
             let source = match string {
                 Some(s) => TableSource::String(s),
                 None => TableSource::Table(self.vm.char_table_reader(table)),
             };
-            while at < limit {
-                let c = chars[at];
-                if let Some((lc, rep_bytes)) = last_char && lc == c {
-                    projected = check_projected(projected, char_byte_len(c), rep_bytes)?;
-                    at += 1;
-                    continue;
-                }
+            while at < chars.len() && work < SCAN_CHUNK {
+                work += 1;
                 let Ok(found) = resolve_at(self.vm, &source, chars, at) else { return Ok(()) };
-                let Some((len, rep, _, direct_many)) = found else { at += 1; continue; };
-                let Ok((_, rep_bytes)) = rep_byte_len(rep) else { return Ok(()) };
-                if direct_many { last_char = Some((c, rep_bytes)); }
+                let Some((len, rep, _)) = found else { at += 1; continue; };
+                let rep_bytes = match rep {
+                    Rep::One(c) => char_byte_len(c),
+                    Rep::Values(items) => {
+                        let key = (items.as_ptr().addr(), items.len());
+                        if let Some((p, n, cached)) = last_vec && (p, n) == key {
+                            cached
+                        } else {
+                            work = work.saturating_add(items.len());
+                            let Ok((_, b)) = rep_byte_len(rep) else { return Ok(()) };
+                            last_vec = Some((key.0, key.1, b));
+                            b
+                        }
+                    }
+                };
                 let old_bytes: usize = chars[at..at + len].iter().map(|&x| char_byte_len(x)).sum();
                 projected = check_projected(projected, old_bytes, rep_bytes)?;
                 at += len;
@@ -447,7 +458,7 @@ impl Leaf<'_> {
                     Ok(v) => v,
                     Err(fault) => return (plan, Some(fault)),
                 };
-                let Some((len, rep, scalar, _)) = found else {
+                let Some((len, rep, scalar)) = found else {
                     let w = char_byte_len(chars[*at]);
                     *byte_pos += w;
                     *at += 1;
