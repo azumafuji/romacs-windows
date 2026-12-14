@@ -1,7 +1,5 @@
 //! The active keymaps for `prims/keymap.rs` (`src/active_keymaps.rs`).
-use super::{Fault, Leaf, Value};
-
-type Out = std::result::Result<Value, Fault>;
+use super::{Fault, Leaf, Out, Value};
 
 impl Leaf<'_> {
     /// keymap.c's flush of where_is_cache (`Vm::note_keymap_change').

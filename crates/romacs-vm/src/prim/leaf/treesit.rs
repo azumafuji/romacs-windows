@@ -10,7 +10,6 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 type R<T> = std::result::Result<T, Fault>;
-type Out = super::super::Out;
 
 /// treesit.c's recursion limit for searches and sparse trees.
 pub(crate) const RECURSION_LIMIT: i64 = 1000;

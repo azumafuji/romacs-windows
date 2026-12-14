@@ -2,15 +2,13 @@
 //! synchronous watch registration/removal/validity, native modtime stale
 //! filtering for buffer watches, and enqueueing surviving deliveries onto
 //! `romacs--special-events`.
-use super::{Fault, Leaf, Value, Vm};
+use super::{Fault, Leaf, Out, Value, Vm};
 use crate::file_watch::{Action, Client, Delivery, Spec, Target};
 use crate::forwarded::VisitedModtime;
 use std::ffi::OsStr;
 use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-
-type Out = std::result::Result<Value, Fault>;
 
 impl Vm {
     /// Wakeup eventfd of the native file watcher, while any watch or

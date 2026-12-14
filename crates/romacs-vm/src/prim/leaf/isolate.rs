@@ -3,8 +3,6 @@ use super::*;
 use crate::prim::{Next, Step};
 use std::time::Duration;
 
-type Out = std::result::Result<Value, Fault>;
-
 impl Leaf<'_> {
     fn freeze_error(&mut self, error: crate::frozen::FreezeError) -> Fault {
         self.vm.freeze_fault(error)

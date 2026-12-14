@@ -6,8 +6,6 @@
 use super::*;
 use std::os::fd::{AsFd, AsRawFd, RawFd};
 
-type Out = std::result::Result<Value, Fault>;
-
 /// One `struct inotify_event': its descriptor, mask, cookie and name bytes
 /// (empty for an event on the watched file itself).
 #[derive(Debug, PartialEq)]

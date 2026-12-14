@@ -2,7 +2,7 @@
 //! can access the backing field directly. Group leaf operations by subject
 //! here and declare the Lisp entry points in `src/prims/`.
 use super::super::*;
-use super::Fault;
+use super::{Fault, Out};
 
 pub(crate) struct Leaf<'a> {
     vm: &'a mut Vm,

@@ -13,9 +13,7 @@ use romacs_remote::client::tailscale::{discover_ssh_config_hosts, discover_tails
 use romacs_remote_proto::msg::{ErrorCode, FileAttr, FileKind, RpcError};
 use romacs_remote_proto::path::{Hop, Method, RemotePath, expand_remote_file_name, parse_remote_path};
 
-use super::{Fault, Leaf, Value, Vm};
-
-type Out = std::result::Result<Value, Fault>;
+use super::{Fault, Leaf, Out, Value, Vm};
 
 impl Vm {
     /// Shared remote connection manager (also used by `romacs-vm-gui` for remote

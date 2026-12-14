@@ -1,12 +1,10 @@
 //! The keeper from a leaf (`crate::keeper`).
-use super::{Fault, Leaf, Value};
+use super::{Fault, Leaf, Out, Value};
 use romacs_keeper::proto::Row;
 use romacs_keeper::spawn::{End, Spec, Status};
 use romacs_keeper::client::WaitError;
 use romacs_keeper::Client;
 use romacs_record::Handle;
-
-type Out = std::result::Result<Value, Fault>;
 
 fn failed(message: String) -> Fault { Fault::Error(message) }
 

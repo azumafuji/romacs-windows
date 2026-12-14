@@ -5,7 +5,6 @@ use crate::sqlite::{Bind, Column, Connection, Handle, State, Statement, Step};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-type Out = super::super::Out;
 type Result<T> = std::result::Result<T, Fault>;
 
 /// GNU's `db_count': each in-memory database is named `:memory:N'.

@@ -12,7 +12,6 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
-type Out = super::super::Out;
 type Result<T> = std::result::Result<T, Fault>;
 
 /// The transcripts open in a VM, by handle: this process's files, which an
