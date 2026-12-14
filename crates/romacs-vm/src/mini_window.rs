@@ -8,6 +8,7 @@
 use crate::{data::Object, overlay_order::OverlayEntry, Result, Value, Vm, coordinates, overlay_order};
 use crate::width_rule::WidthRule;
 use romacs_layout_input::{FaceRun, LineWrap};
+use std::fmt::Write as _;
 use std::ops::Range;
 
 /// A run of display text: `len` bytes of buffer text from buffer byte
@@ -131,14 +132,15 @@ fn row_starts(text: &str, width: usize, wrap: LineWrap, rule: &WidthRule) -> Vec
         space = white;
         let mut glyph = advance(c, at + continued);
         while wrap != LineWrap::Truncate && at > 0 && at + glyph > width {
-            match wrap_at.take().filter(|&(_, x)| x > 0) {
+            if let Some((start, x)) = wrap_at.take().filter(|&(_, x)| x > 0) {
                 // The row's glyphs from its wrap point keep their line x.
-                Some((start, x)) => { starts.push(start); at -= x; continued += x; }
-                None => {
-                    starts.push(byte);
-                    continued += if c == '\t' { width } else { at };
-                    at = 0;
-                }
+                starts.push(start);
+                at -= x;
+                continued += x;
+            } else {
+                starts.push(byte);
+                continued += if c == '\t' { width } else { at };
+                at = 0;
             }
             glyph = advance(c, at + continued);
         }
@@ -153,8 +155,8 @@ fn displayed(c: u32, out: &mut String) {
     match c {
         0x0a => out.push('\n'),
         0x09 => out.push('\t'),
-        0x00..=0x1f | 0x7f => { out.push('^'); out.push(char::from_u32(c ^ 0x40).unwrap()); }
-        0x3f_ff_80..=0x3f_ff_ff => out.push_str(&format!("\\{:o}", c - 0x3f_ff_00)),
+        0x00..=0x1f | 0x7f => { out.push('^'); out.push(char::from((c ^ 0x40).to_le_bytes()[0])); }
+        0x3f_ff_80..=0x3f_ff_ff => { let _ = write!(out, "\\{:o}", c - 0x3f_ff_00); }
         _ => out.push(char::from_u32(c).unwrap_or('\u{fffd}')),
     }
 }
@@ -187,19 +189,22 @@ impl Vm {
 
     fn splice_string(&mut self, string: Value, at: usize, out: &mut Spliced) -> Result<()> {
         let (face, cursor) = (self.known_symbol(crate::known::Known::Face), self.known_symbol(crate::known::Known::Cursor));
-        let chars: Vec<u32> = self.str_view(string).ok_or("overlay string required")?.chars().collect();
-        for (i, c) in chars.into_iter().enumerate() {
+        let text = self.str_view(string).ok_or("overlay string required")?;
+        let mut has_cursor = out.cursors.iter().any(|&(b, _)| b == at);
+        for (i, c) in text.chars().enumerate() {
+            let position = coordinates::text_count(i);
             let start = out.text.len();
             displayed(c, &mut out.text);
-            let value = self.property_textget(string, i as i64, face).map_err(crate::forwarded::fault_text)?;
+            let value = self.property_textget(string, position, face).map_err(crate::forwarded::fault_text)?;
             match out.string_faces.last_mut() {
                 Some((run, last)) if run.end == start && *last == value => run.end = out.text.len(),
                 _ => out.string_faces.push((start..out.text.len(), value)),
             }
-            if !out.cursors.iter().any(|&(b, _)| b == at)
-                && self.property_textget(string, i as i64, cursor).map_err(crate::forwarded::fault_text)? != Value::NIL
+            if !has_cursor
+                && self.property_textget(string, position, cursor).map_err(crate::forwarded::fault_text)? != Value::NIL
             {
                 out.cursors.push((at, start));
+                has_cursor = true;
             }
         }
         Ok(())
@@ -214,11 +219,11 @@ impl Vm {
         let Ok(b) = self.shown_text(buffer) else { return Err("text buffer required".into()) };
         let end = b.len_bytes();
         let mut overlays = vec![];
-        self.visit_overlays_in(buffer, coordinates::ByteOffset(0)..coordinates::ByteOffset(end), |overlay, _| overlays.push(overlay))?;
+        self.visit_overlays_in(buffer, coordinates::ByteOffset(0)..coordinates::ByteOffset(end), |overlay, span| overlays.push((overlay, span)))?;
         let mut shown = vec![];
-        for overlay in overlays {
+        for (overlay, span) in overlays {
             if !self.overlay_applies_to(overlay, window) { continue; }
-            let Some((start, end)) = self.overlay_range(overlay)? else { continue };
+            let (start, end) = (span.start.0, span.end.0);
             let priority = self.overlay_property(overlay, priority)?.integer_value().unwrap_or(0);
             for (key, at, is_after) in [(before, start, false), (after, end, true)] {
                 let string = self.overlay_property(overlay, key)?;
@@ -239,6 +244,25 @@ impl Vm {
         Ok(out.into_iter().map(|(at, entries)| (at, overlay_order::display_order(entries))).collect())
     }
 
+    /// Reserve room for the continuation glyph when no right fringe can
+    /// show it. Short echo-area messages need no glyph measurement.
+    fn mini_row_starts(&mut self, mini: Value, buffer: Value, width: u32, text: &str) -> Result<Vec<usize>> {
+        let column = self.window_state.column.max(1);
+        let [left, right] = self.window_fringe_widths(mini)?;
+        let wrap = self.window_line_wrap(mini, buffer)?;
+        let rule = self.buffer_width_rule(buffer)?;
+        let area = width.saturating_sub(left).saturating_sub(right);
+        let rows = |reserved| row_starts(text, (area.saturating_sub(reserved) / column).max(1) as usize, wrap, &rule);
+        let full = rows(0);
+        if right > 0 || full == rows(area / 2) { return Ok(full); }
+        let glyph = self.line_glyphs(buffer)?[1].unwrap_or('\\');
+        let cells = romacs_layout_input::Columns::columns(&rule, glyph).saturating_mul(column);
+        let reserved = if self.has_layout_host() {
+            self.host_default_advance(glyph).map_or(cells, |(advance, _)| advance)
+        } else { cells };
+        Ok(rows(reserved))
+    }
+
     /// xdisp.c `resize_mini_window`: give the mini-window the lines its
     /// display needs (each line's rows as its window wraps it), within
     /// `max-mini-window-height`, as
@@ -257,49 +281,38 @@ impl Vm {
         let adhoc = value(self, crate::known::Known::AdhocScrollInResizeMiniWindows)? != Value::NIL;
         let (buffer, marker, width) = { let w = self.window(mini)?; (w.buffer, w.start, w.width) };
         let Ok(b) = self.shown_text(buffer) else { return Err("text buffer required".into()) };
-        // A placeholder counts the columns of the character it stands for.
-        let (text, empty) = (b.slice_standing_in(coordinates::ByteOffset(0)..coordinates::ByteOffset(b.len_bytes()), &crate::text::COLUMN_STAND_INS)?.into_owned(), b.accessible().is_empty());
-        let begv = b.char_of_byte(b.accessible().start)?.0 as i64 + 1;
-        if adhoc { self.set_window_start_if_moved(marker, buffer, begv)?; }
+        if adhoc {
+            let begv = b.char_of_byte(b.accessible().start)?.position();
+            self.set_window_start_if_moved(marker, buffer, begv)?;
+        }
         if mode == Value::NIL || mode == Value::UNBOUND { return Ok(false); }
+        // A placeholder counts the columns of the character it stands for.
+        let b = self.shown_text(buffer)?;
+        let empty = b.accessible().is_empty();
+        let range = coordinates::ByteOffset(0)..coordinates::ByteOffset(b.len_bytes());
+        let text = b.slice_standing_in(range, &crate::text::COLUMN_STAND_INS)?.into_owned();
         let spliced = self.splice_overlay_strings(mini, buffer, &text)?;
         let unit = self.window_state.line.max(1);
         let total = self.top_geometry(root)?.height;
         let limit = value(self, crate::known::Known::MaxMiniWindowHeight)?;
         let max = match self.object_if(limit) {
-            Some(Object::Float(f)) => (f * f64::from(total)) as i64,
-            _ => limit.integer_value().map_or(i64::from(total / 4), |n| n.saturating_mul(i64::from(unit))),
-        }.clamp(i64::from(unit), i64::from(total.max(unit)));
-        let max_lines = (max / i64::from(unit)) as usize;
-        // The text area between its fringes, less the continuation glyph
-        // on a window without a right fringe, as GNU's init_iterator makes
-        // the last visible x: the host's advance for it where a host lays
-        // the frame out (romacs-layout reserves the same), else its columns.
-        let column = self.window_state.column.max(1);
-        let [left, right] = self.window_fringe_widths(mini)?;
-        let (wrap, rule) = (self.window_line_wrap(mini, buffer)?, self.buffer_width_rule(buffer)?);
-        let area = width.saturating_sub(left + right);
-        let rows = |reserved: u32| row_starts(&spliced.text, (area.saturating_sub(reserved) / column).max(1) as usize, wrap, &rule);
-        // Rows that no glyph up to half a row wide changes need no measure
-        // of it, as an empty or short echo area's at every redisplay.
-        let starts = if right > 0 { rows(0) } else {
-            let short = rows(area / 2);
-            if short == rows(0) { short } else {
-                let glyph = self.line_glyphs(buffer)?[1].unwrap_or('\\');
-                let cells = rule.width(glyph as u32) as u32 * column;
-                rows(if self.has_layout_host() { self.host_default_advance(glyph).map_or(cells, |(advance, _)| advance) } else { cells })
-            }
+            Some(Object::Float(f)) => romacs_display_protocol::px::extent64(f * f64::from(total)),
+            _ => limit.integer_value().map_or(total / 4, |n| {
+                u32::try_from(n.max(0)).unwrap_or(u32::MAX).saturating_mul(unit)
+            }),
         };
+        let max_lines = max.clamp(unit, total.max(unit)) / unit;
+        let starts = self.mini_row_starts(mini, buffer, width, &spliced.text)?;
         let lines = starts.len();
-        if lines > max_lines && adhoc {
+        if lines > max_lines as usize && adhoc {
             // Start at the screen row that shows the last MAX_LINES, a
             // continuation row of a text line too (xdisp.c resize_mini_window).
-            let byte = buffer_of(&spliced.segments, starts[lines - max_lines], text.len());
+            let byte = buffer_of(&spliced.segments, starts[lines - max_lines as usize], text.len());
             let Ok(b) = self.shown_text(buffer) else { return Err("text buffer required".into()) };
-            let start = b.char_of_byte(coordinates::ByteOffset(byte))?.0 as i64 + 1;
+            let start = b.char_of_byte(coordinates::ByteOffset(byte))?.position();
             self.set_window_start_if_moved(marker, buffer, start)?;
         }
-        let height = lines.min(max_lines).max(1) as u32;
+        let height = u32::try_from(lines).unwrap_or(max_lines).clamp(1, max_lines);
         let old = self.top_geometry(root)?.mini_lines;
         // grow-only's shrink to one line, then the next cycle's growth
         // (window.c shrink_mini_window), in one step.
@@ -328,6 +341,15 @@ impl Vm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_controls_and_raw_bytes_keep_their_display_width() {
+        let mut text = String::new();
+        for code in [0, 9, 10, 31, 127, 0x3f_ff_80, 0x3f_ff_ff, 0x03be] {
+            displayed(code, &mut text);
+        }
+        assert_eq!(text, "^@\t\n^_^?\\200\\377ξ");
+    }
 
     /// Rows of 10 columns: continuation breaks at the edge, word wrap after
     /// the last run of spaces, or at the edge for a word that fills a row.

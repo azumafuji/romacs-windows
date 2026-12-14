@@ -38,7 +38,7 @@ impl WidthRule {
             0x20..=0x7e => 1,
             0x80.. => {
                 let width = self.table.iter().chain(&self.parents).map(|t| t.get(c as usize)).find(|&w| w != Value::NIL);
-                width.and_then(Value::integer_value).map_or(1, |w| if (0..=1000).contains(&w) { w as usize } else { 1000 })
+                width.and_then(Value::integer_value).map_or(1, |w| usize::try_from(w).unwrap_or(1000).min(1000))
             }
             0x09 => self.tab,
             0x0a => 0,
@@ -76,7 +76,7 @@ impl Vm {
         Ok(self.rule_of(tab, ctl_arrow, table))
     }
     fn rule_of(&self, tab: Value, ctl_arrow: Value, mut table: Value) -> WidthRule {
-        let tab = tab.integer_value().filter(|n| (1..=1000).contains(n)).unwrap_or(8) as usize;
+        let tab = tab.index_value().filter(|n| (1..=1000).contains(n)).unwrap_or(8);
         let ctl_arrow = ctl_arrow != Value::NIL && ctl_arrow != Value::UNBOUND;
         let (mut first, mut parents) = (None, vec![]);
         let mut key = rustc_hash::FxHasher::default();

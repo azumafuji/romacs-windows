@@ -184,9 +184,12 @@ impl<'a> ViewFaces<'a> {
         let key = layers_hash(layers);
         let known = self.seen.borrow().get(&key).and_then(|bucket| bucket.iter().find(|(seen, _)| seen.as_slice() == layers).map(|&(_, face)| face));
         if let Some(face) = known { return face; }
-        match self.vm.known_face(self.table, layers) {
-            Some(face) => { self.seen.borrow_mut().entry(key).or_default().push((layers.to_vec(), face)); face }
-            None => { self.missing.borrow_mut().push(layers.to_vec()); FaceHandle(0) }
+        if let Some(face) = self.vm.known_face(self.table, layers) {
+            self.seen.borrow_mut().entry(key).or_default().push((layers.to_vec(), face));
+            face
+        } else {
+            self.missing.borrow_mut().push(layers.to_vec());
+            FaceHandle(0)
         }
     }
 }
@@ -308,9 +311,9 @@ impl Vm {
         if !self.has_layout_host() { return Ok((None, vec![])); }
         // What a plain view's faces read: none in text without properties
         // or overlays.
-        let faced = shown.is_none() && (self.shown_text(buffer).is_ok_and(|text| !text.store().props_is_empty())
+        let needs_faces = shown.is_none() && (self.shown_text(buffer).is_ok_and(|text| !text.store().props_is_empty())
             || self.overlay_store(buffer).is_some_and(|store| !store.overlay_values.is_empty()));
-        let keys = if faced { [self.known_symbol(Known::Face), self.intern("window"), self.intern("priority")] } else { [Value::NIL; 3] };
+        let keys = if needs_faces { [self.known_symbol(Known::Face), self.intern("window"), self.intern("priority")] } else { [Value::NIL; 3] };
         let (columns, (width, height)) = (self.buffer_width_rule(buffer)?, self.window_body_size(window)?);
         let (window_id, vscroll) = { let w = self.window(window)?; (w.id, w.vscroll_px) };
         let [left_fringe, right_fringe] = self.window_fringe_widths(window)?;
@@ -332,24 +335,20 @@ impl Vm {
             font_selection: self.display_state.font_selection_order,
             font_alternatives: &self.display_state.font_alternatives, fontsets: &fontsets, no_font: &no_font,
         };
-        match shown {
-            Some(s) => {
-                // A query over copied text, and its bytes: copies per query.
-                crate::host_calls::count("layout.shown-query");
-                crate::host_calls::add("layout.shown-bytes", s.text.utf8.len() as u64);
-                Ok((self.ui_layout(|host| host.query(&s.view(), &ctx, &columns, q)).transpose()?, vec![]))
-            }
-            None => {
-                let Ok(text) = self.shown_text(buffer) else { return Ok((None, vec![])) };
-                let mut view = BufferView::new(text);
-                let overlaid = !text.overlay_values.is_empty();
-                if faced && let Some(table) = table {
-                    view.faces = Some(ViewFaces { vm: self, props: RefCell::default(), text, table: self.face_table(table), window, keys, overlaid, overlays: RefCell::default(), missing: RefCell::default(), seen: RefCell::default() });
-                }
-                let reply = self.ui_layout(|host| host.query(&view, &ctx, &columns, q)).transpose()?;
-                Ok((reply, view.faces.map(|f| f.missing.into_inner()).unwrap_or_default()))
-            }
+        if let Some(s) = shown {
+            // A query over copied text, and its bytes: copies per query.
+            crate::host_calls::count("layout.shown-query");
+            crate::host_calls::add("layout.shown-bytes", s.text.utf8.len() as u64);
+            return Ok((self.ui_layout(|host| host.query(&s.view(), &ctx, &columns, q)).transpose()?, vec![]));
         }
+        let Ok(text) = self.shown_text(buffer) else { return Ok((None, vec![])) };
+        let mut view = BufferView::new(text);
+        let overlaid = !text.overlay_values.is_empty();
+        if needs_faces && let Some(table) = table {
+            view.faces = Some(ViewFaces { vm: self, props: RefCell::default(), text, table: self.face_table(table), window, keys, overlaid, overlays: RefCell::default(), missing: RefCell::default(), seen: RefCell::default() });
+        }
+        let reply = self.ui_layout(|host| host.query(&view, &ctx, &columns, q)).transpose()?;
+        Ok((reply, view.faces.map(|f| f.missing.into_inner()).unwrap_or_default()))
     }
 
     /// Run QUERY over a plain buffer's `TextBody` with zero text/face copies,
