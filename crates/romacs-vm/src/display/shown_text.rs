@@ -155,7 +155,7 @@ impl Vm {
         self.note_string();
         let TextSlice { utf8, face_runs, raw, extends } = &shown.text;
         let mut strings = vec![];
-        let ft = self.display_state.table(&shown.table);
+        let ft = self.face_table(&shown.table);
         for (bytes, value) in &spliced.string_faces {
             strings.push(FaceRun { bytes: bytes.clone(), face: self.face_handle(ft, &mut shown.merged, *value) });
         }
@@ -271,7 +271,7 @@ impl Vm {
             self.walk_over(window, question.shown.clone(), false, region.as_ref(), key)?.ok_or("window text unconverted")?
         };
         let shown = self.shown_from(window, &walk, question)?;
-        if asked.is_none() { self.note_shown(self.window(window)?.id, &shown); }
+        if asked.is_none() { self.display_state.faces.note_shown(self.window(window)?.id, &shown); }
         self.keep_walk(window, walk)?;
         if keyed && self.display_check() { self.check_rows(window, height, asked.as_ref(), &shown)?; }
         Ok(shown)

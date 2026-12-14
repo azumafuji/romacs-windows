@@ -169,7 +169,7 @@ impl Source<'_, '_> {
         let names = faces.map(|face| self.leaf.symbol_name(face).ok().filter(|_| face != Value::NIL));
         let table = self.leaf.vm.window_faces(self.view.window).map_err(crate::prim::Fault::Error)?;
         let vm = &*self.leaf.vm;
-        let table = vm.display_state.table(&table);
+        let table = vm.face_table(&table);
         let default = table.face(FaceHandle(0)).foreground;
         Ok(names.map(|name| name.and_then(|name| vm.named(table, &name)).map_or(default, |face| table.face(face).foreground)))
     }

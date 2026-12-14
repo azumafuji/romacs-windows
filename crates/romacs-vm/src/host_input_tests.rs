@@ -30,6 +30,8 @@ fn a_current_frame_settles_a_mark_even_when_no_time_elapsed() {
     vm.redisplay_found_current(std::time::Duration::ZERO);
     vm.redisplay_found_current(std::time::Duration::from_micros(7));
     assert_eq!(shown(&mut vm, "(romacs--redisplay-since-mark)"), "0");
+    // Resetting counters does not consume, renew or forget a profiling mark.
+    vm.eval_source("(romacs--display-stats t)").unwrap();
     assert_eq!(shown(&mut vm, "(romacs--redisplay-since-mark t)"), "0");
     assert_eq!(shown(&mut vm, "(romacs--redisplay-since-mark)"), "nil");
 }

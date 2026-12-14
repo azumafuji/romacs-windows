@@ -145,7 +145,7 @@ impl Vm {
     /// Run `pre-redisplay-function` as a redisplay would, when it has work
     /// (`Vm::pre_redisplay_call`); whether its Lisp ran.
     fn pre_redisplay_lisp_ran(&mut self) -> Result<bool> {
-        if self.redisplay_inhibited()? || self.treesit_redisplay.deferred.is_some() { return Ok(false); }
+        if self.redisplay_inhibited()? || self.display_state.parses.deferred() { return Ok(false); }
         let ran = self.run_pre_redisplay()?;
         if ran { self.display_state.hooked = None; }
         Ok(ran)

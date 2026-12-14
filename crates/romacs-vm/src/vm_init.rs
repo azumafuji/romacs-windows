@@ -1,7 +1,7 @@
 //! VM construction, built-in primitive registration, and startup special declarations.
 use crate::{
-    CALL_OBSERVING, CALL_PROFILER, HashSet, LocalZone, PRIMITIVES,
-    Primitive, Result, TreesitRedisplay, Value, Vm, buffer_order, cell_pairs,
+    CALL_OBSERVING, CALL_PROFILER, HashSet, PRIMITIVES,
+    Primitive, Result, Value, Vm, buffer_order, cell_pairs,
     change_hold, char_table, charset, command_loop, command_set, display, environment, file_watch,
     forwarded, frozen, functions, gc_image, gc_mark, handle, isolate, known, loader, macro_record,
     mutator, names, prim, process_jobs, profiler, properties, random, regexp, request_code, slots,
@@ -36,7 +36,7 @@ impl Vm {
             standard_case_tables: [Value::NIL; 4],
             json_empty_vector: Value::NIL,
             print_number_index: 0,
-            display_state: display::DisplayState::new(),
+            display_state: display::DisplayState::default(),
             window_state: window::WindowState::default(),
             world_version: 1,
             call_flags: 0,
@@ -65,10 +65,7 @@ impl Vm {
             ui_key: None,
             visual: Box::default(),
             idle_since: None,
-            redisplay_since_mark: crate::host_input::RedisplayMark::Unmarked,
-            treesit_redisplay: TreesitRedisplay::default(),
             deferred_escapes: 0,
-            face_keys: crate::prim::FaceKeys::EMPTY,
             keymap_generation: 0,
             process_jobs: process_jobs::Jobs::default(),
             subprocesses: subprocess::Table::default(),
@@ -110,8 +107,7 @@ impl Vm {
             random: random::Random::from_entropy(),
             tracking: None,
             map_cursors: crate::map_keymap::Cursors::default(),
-            local_zone: LocalZone::Process,
-            zone_cache: None,
+            time_zone: prim::prims::time_zone::TimeZone::default(),
             recent_keys: crate::command::RecentKeys::default(),
             conses: crate::table::Table::default(),
             objects: crate::table::Table::default(),
@@ -277,7 +273,7 @@ impl Vm {
         use known::Known as K;
 
         for k in crate::quit::QUIT_NAMES { self.known_slot(k); }
-        self.face_keys = crate::prim::FaceKeys::new(self);
+        self.display_state.faces.keys = crate::prim::FaceKeys::new(self);
         for k in [
             K::CurrentBuffer, K::ChangeHold, K::EnableMultibyteCharacters, K::SymbolsWithPosEnabled,
             K::MostPositiveFixnum, K::MostNegativeFixnum, K::CharPropertyAliasAlist,

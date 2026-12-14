@@ -9,6 +9,8 @@ use romacs_display_protocol::px;
 use romacs_layout_input::{Face, FaceHandle};
 
 mod attributes;
+mod tables;
+pub(crate) use tables::{TableRef, Tables};
 pub(super) use attributes::face_of_attrs;
 
 /// Table and band handles are 32-bit indices. An exhausted palette cannot
@@ -57,8 +59,8 @@ pub(crate) struct FaceTable {
     // CELL(Plain)
     pub(super) floor: std::cell::Cell<Option<(u64, u32)>>,
     /// The distinct faces each window showing it last showed through it,
-    /// by window id (`Vm::note_shown`), and their sum: it keeps room for
-    /// twice that (`Vm::table_serves`), which falls as their text leaves view.
+    /// by window id (`Tables::note_shown`), and their sum: it keeps room for
+    /// twice that (`DisplayState::table_serves`), which falls as their text leaves view.
     // CELL(Plain)
     shown: std::cell::RefCell<(std::collections::HashMap<u64, usize>, usize)>,
 }
@@ -93,33 +95,6 @@ impl FaceTable {
         handle
     }
 }
-
-/// A face table's id as the caches and the display code using the table
-/// hold it, counted: `DisplayState` keeps the table while anything holds
-/// its id, so a table a face change let go stays the same table for the
-/// code still using it (a publication's Lisp, a nested frame). Only the id
-/// is shared, never the table, which `DisplayState` alone owns.
-#[derive(Clone, Debug, romacs_snapshot::Snapshot)]
-pub(crate) struct TableRef {
-    pub(super) id: std::sync::Arc<u64>,
-}
-
-impl TableRef {
-    pub(crate) fn id(&self) -> u64 {
-        *self.id
-    }
-    /// Whether anything but `DisplayState`'s own ref holds the table.
-    pub(super) fn held(&self) -> bool {
-        std::sync::Arc::strong_count(&self.id) > 1
-    }
-}
-
-/// More faces than a screen shows in a long while: a table past this, and
-/// past twice what a window showed through it, is dropped, so one that
-/// outlives many distinct merged faces stays small, and one a screen of
-/// more faces than this fills is not made again at each redisplay
-/// (`Vm::table_serves`).
-const FACE_TABLE_LIMIT: usize = 4096;
 
 /// A window's faces: its table's, given with each use, with the window's
 /// own `default` where a terminal gives it one.
@@ -307,7 +282,7 @@ impl Vm {
     /// signalled.
     fn lface_definition(&self, name: &str, lface: Value) -> FaceDef {
         use crate::prim::FaceKeys;
-        let keys: FaceKeys = self.face_keys;
+        let keys: FaceKeys = self.display_state.faces.keys;
         let mut def = FaceDef::default();
         let Some(data::Object::Vector(slots)) = self.object_if(lface) else { return def };
         for (index, keyword) in romacs_face::registry::LFACE_ATTRIBUTES.iter().enumerate() {
@@ -318,7 +293,7 @@ impl Vm {
             if self.str_view(value).is_some_and(|v| matches!(v.bytes(), b"unspecified-fg" | b"unspecified-bg")) { continue; }
             let is_height = *keyword == ":height" && value.integer_value().is_none() && !matches!(self.object_if(value), Some(data::Object::Float(_)));
             let datum = if is_height {
-                match self.display_state.face_heights.get(name) {
+                match self.display_state.faces.heights.get(name) {
                     Some(height) => BoundedDatum::parse(&height.to_string()),
                     None => continue,
                 }
@@ -339,7 +314,7 @@ impl Vm {
         while let Some(name) = work.pop() {
             if view.known(&name) { continue; }
             let symbol = self.names.get(&name).map(|&slot| Value::reference(slot + 1, 7));
-            let alias = symbol.and_then(|s| self.symbol_property(s, self.face_keys.face_alias).ok()).filter(|&v| v != Value::NIL);
+            let alias = symbol.and_then(|s| self.symbol_property(s, self.display_state.faces.keys.face_alias).ok()).filter(|&v| v != Value::NIL);
             if let Some(alias) = alias.and_then(|a| match Graph(self).view(a.0) { NodeView::Symbol(target) => Some(std::sync::Arc::<str>::from(target)), _ => None }) {
                 view.alias(name, alias.clone());
                 work.push(alias);
@@ -370,7 +345,7 @@ impl Vm {
     /// ROUNDED: relative heights in a remapping multiply what the frame
     /// shows (font.c `POINT_TO_PIXEL`, `PIXEL_TO_POINT`).
     pub(super) fn face_table_for(&self, id: u64, frame: u64, remap: &std::sync::Arc<romacs_face::Remap>, rounded: bool) -> Result<FaceTable> {
-        let mut view = LiveView::new(&self.display_state.base);
+        let mut view = LiveView::new(&self.display_state.faces.base);
         let mut names = remap.names();
         names.push("default".into());
         self.define_faces(&mut view, frame, names);
@@ -444,24 +419,12 @@ impl Vm {
     }
     /// The face table TABLE names.
     pub(crate) fn face_table(&self, table: &TableRef) -> &FaceTable {
-        self.display_state.table(table)
+        self.display_state.faces.get(table)
     }
-    /// Whether TABLE takes more faces: it is under its limit or twice what
-    /// its windows show (`FaceTable::shown`), or rows kept for the
-    /// redisplay under way show in it (`shown_rows`).
-    fn table_serves(&self, table: &TableRef) -> bool {
-        let faces = self.display_state.table(table);
-        faces.len() < FACE_TABLE_LIMIT || faces.len() < 2 * faces.shown.borrow().1
-            || self.display_state.walks.values().any(|walk| walk.shows_in(table))
-    }
-    /// Note how many distinct faces of its table WINDOW's whole text SHOWN
-    /// shows, and that it shows none of any other table's
-    /// (`FaceTable::shown`).
-    pub(super) fn note_shown(&self, window: u64, shown: &super::ShownText) {
-        let faces: std::collections::HashSet<u32> = shown.text.face_runs.iter().map(|run| run.face.0).collect();
-        for (own, table) in &self.display_state.tables {
-            table.showing(window, (own.id() == shown.table.id()).then_some(faces.len()));
-        }
+    fn new_face_table(&mut self, frame: u64, remap: &std::sync::Arc<romacs_face::Remap>, rounded: bool) -> Result<TableRef> {
+        self.display_state.faces.last_id += 1;
+        let table = self.face_table_for(self.display_state.faces.last_id, frame, remap, rounded)?;
+        Ok(self.display_state.faces.adopt(table))
     }
     /// The faces shown so far in the painted frame (`painted_frame_id`),
     /// with no remapping.
@@ -472,26 +435,27 @@ impl Vm {
     /// with no remapping: each frame's own table, as a frame's faces may
     /// differ from another's (`set-face-attribute` given a frame).
     pub(crate) fn frame_faces(&mut self, frame: u64) -> Result<TableRef> {
-        let plain = &self.display_state.face_tables;
-        if let Some(at) = plain.iter().position(|table| self.display_state.table(table).frame == frame) {
-            let table = plain[at].clone();
-            if self.table_serves(&table) { return Ok(table); }
-            let full = self.display_state.face_tables.swap_remove(at);
-            self.display_state.release(full);
+        self.plain_faces(frame, None)
+    }
+
+    fn plain_faces(&mut self, frame: u64, terminal: Option<u64>) -> Result<TableRef> {
+        let key = (frame, terminal);
+        if let Some(table) = self.display_state.faces.by_frame.get(&key)
+            && self.display_state.table_serves(table) {
+            return Ok(table.clone());
         }
-        self.display_state.table_ids += 1;
-        let table = self.face_table_for(self.display_state.table_ids, frame, &romacs_face::Remap::empty(), false)?;
-        let table = self.display_state.adopt(table);
-        self.display_state.face_tables.push(table.clone());
+        let table = self.new_face_table(frame, &romacs_face::Remap::empty(), false)?;
+        let faces = &mut self.display_state.faces;
+        if faces.by_frame.insert(key, table.clone()).is_some() { faces.reap(); }
         Ok(table)
     }
     /// READ over the painted frame's plain table (`painted_frame_id`), or
     /// over a fresh one while it has none yet.
     pub(super) fn with_painted_table<R>(&self, read: impl FnOnce(&FaceTable) -> R) -> Result<R> {
         let frame = self.painted_frame_id();
-        let state = &self.display_state;
-        if let Some(table) = state.face_tables.iter().map(|table| state.table(table)).find(|table| table.frame == frame) {
-            return Ok(read(table));
+        let state = &self.display_state.faces;
+        if let Some(table) = state.by_frame.get(&(frame, None)) {
+            return Ok(read(state.get(table)));
         }
         Ok(read(&self.face_table_for(0, frame, &romacs_face::Remap::empty(), false)?))
     }
@@ -512,12 +476,11 @@ impl Vm {
         let parameters = remap.filter_parameters();
         let values: Vec<Option<romacs_face::Datum>> = parameters.iter().map(|name| self.window_parameter_datum(window, name)).collect();
         let revision = self.display_state.face_revision;
-        let state = &self.display_state;
-        if let Some(at) = state.remapped.iter().position(|(r, d, v, t)| *r == revision && *d == datum && *v == values && state.table(t).frame == frame) {
-            let table = self.display_state.remapped[at].3.clone();
-            if self.table_serves(&table) { return Ok(table); }
-            let (.., full) = self.display_state.remapped.remove(at);
-            self.display_state.release(full);
+        let state = &self.display_state.faces;
+        if let Some(at) = state.remapped.iter().position(|(r, d, v, t)| *r == revision && *d == datum && *v == values && state.get(t).frame == frame) {
+            let table = &state.remapped[at].3;
+            if self.display_state.table_serves(table) { return Ok(table.clone()); }
+            self.display_state.faces.remapped.remove(at);
         }
         // evaluate_face_filter compares with EQ: only a symbol, a fixnum, nil or
         // t can be the window's own value; a string or list never is (another
@@ -527,12 +490,12 @@ impl Vm {
         let remap = if parameters.is_empty() { remap } else {
             remap.for_window(&|name, value| parameters.iter().position(|p| &**p == name).and_then(|i| values[i].as_ref()).is_some_and(|v| eq(v, value)))
         };
-        self.display_state.table_ids += 1;
-        let table = self.face_table_for(self.display_state.table_ids, frame, &remap, true)?;
-        let table = self.display_state.adopt(table);
-        self.display_state.remapped.insert(0, (revision, datum, values, table.clone()));
-        for (.., old) in self.display_state.remapped.split_off(8.min(self.display_state.remapped.len())) {
-            self.display_state.release(old);
+        let table = self.new_face_table(frame, &remap, true)?;
+        let faces = &mut self.display_state.faces;
+        faces.remapped.insert(0, (revision, datum, values, table.clone()));
+        if faces.remapped.len() > 8 {
+            faces.remapped.truncate(8);
+            faces.reap();
         }
         Ok(table)
     }
@@ -540,26 +503,13 @@ impl Vm {
     /// FRAME: the frame's shared table, or a terminal's own there, since
     /// any colour a program prints makes a row there.
     fn plain_faces_for(&mut self, frame: u64, buffer: Value) -> Result<TableRef> {
-        let Some(session) = self.buffer_state(buffer).ok().and_then(|state| state.terminal) else {
-            return self.frame_faces(frame);
-        };
-        if let Some(table) = self.display_state.terminal_tables.get(&(session, frame))
-            && self.table_serves(table) {
-            return Ok(table.clone());
-        }
-        self.display_state.table_ids += 1;
-        let table = self.face_table_for(self.display_state.table_ids, frame, &romacs_face::Remap::empty(), false)?;
-        let table = self.display_state.adopt(table);
-        if let Some(full) = self.display_state.terminal_tables.insert((session, frame), table.clone()) { self.display_state.release(full); }
-        Ok(table)
+        let terminal = self.buffer_state(buffer).ok().and_then(|state| state.terminal);
+        self.plain_faces(frame, terminal)
     }
     /// SESSION no longer shows in BUFFER, which may be dead.
     pub(crate) fn terminal_ended(&mut self, session: u64, buffer: Value) {
         if let Ok(state) = self.buffer_state_mut(buffer) { state.terminal = None; }
-        let ended: Vec<(u64, u64)> = self.display_state.terminal_tables.keys().copied().filter(|&(own, _)| own == session).collect();
-        for key in ended {
-            if let Some(table) = self.display_state.terminal_tables.remove(&key) { self.display_state.release(table); }
-        }
+        self.display_state.faces.end_terminal(session);
     }
     /// The current buffer's default face in WINDOW where its
     /// `face-remapping-alist` remaps faces, else None.
@@ -568,7 +518,7 @@ impl Vm {
         let alist = self.buffer_known(buffer, crate::known::Known::FaceRemappingAlist)?;
         if alist == Value::NIL || alist == Value::UNBOUND { return Ok(None); }
         let table = self.display_faces_for(window, buffer)?;
-        Ok(Some(self.display_state.table(&table).face(FaceHandle(0))))
+        Ok(Some(self.face_table(&table).face(FaceHandle(0))))
     }
     /// The faces of WINDOW's buffer, as `display_faces_for`.
     pub(crate) fn window_faces(&mut self, window: Value) -> Result<TableRef> {
@@ -596,72 +546,4 @@ impl Vm {
 
 pub(super) fn decorated(face: &Face) -> bool {
     face.decor != romacs_layout_input::Decor::default()
-}
-
-#[cfg(test)]
-mod table_tests {
-    use super::{FACE_TABLE_LIMIT, Face, FaceHandle, TableRef, Vm};
-
-    /// Distinct faces added to TABLE until it holds N.
-    fn fill(vm: &Vm, table: &TableRef, n: usize) {
-        let faces = vm.face_table(table);
-        let default = faces.face(FaceHandle(0));
-        for i in faces.len()..n {
-            let [_, a, b, c] = u32::try_from(i).unwrap_or(u32::MAX).to_be_bytes();
-            faces.add(Face { foreground: [a, b, c], ..default.clone() });
-        }
-    }
-
-    /// A screen of more faces than the limit realizes them once, not at
-    /// each redisplay: the table it filled serves on while a window shows
-    /// them, until it holds twice what shows; once that text leaves view,
-    /// the table goes.
-    #[test]
-    fn a_full_table_serves_while_a_window_shows_its_faces() {
-        let mut vm = Vm::new();
-        vm.set_gc_stress(0);
-        let dense = FACE_TABLE_LIMIT + 1;
-        let table = vm.display_faces().unwrap();
-        fill(&vm, &table, dense);
-        vm.face_table(&table).showing(1, Some(dense));
-        assert_eq!(vm.display_faces().unwrap().id(), table.id(), "a screen's worth past the limit stays");
-        fill(&vm, &table, 2 * dense);
-        let next = vm.display_faces().unwrap();
-        assert_ne!(next.id(), table.id(), "twice a screen's worth goes");
-        fill(&vm, &next, dense);
-        vm.face_table(&next).showing(1, Some(dense));
-        assert_eq!(vm.display_faces().unwrap().id(), next.id(), "the dense text still shows");
-        vm.face_table(&next).showing(1, Some(2));
-        assert_ne!(vm.display_faces().unwrap().id(), next.id(), "a plain text in its place lets it go");
-    }
-
-    /// A face change lets the cached tables go: one nothing holds goes at once;
-    /// one display code still holds stays the same table until it lets go, then
-    /// goes when the next table is made (lanes/s2-send S8d).
-    #[test]
-    fn a_face_table_lives_while_held_and_no_longer() {
-        let mut vm = Vm::new();
-        vm.set_gc_stress(0);
-        let unheld = vm.display_faces().unwrap().id();
-        vm.display_state.faces_changed();
-        assert!(!vm.display_state.tables.iter().any(|(own, _)| own.id() == unheld), "a table nothing holds goes with the cache");
-        let held = vm.display_faces().unwrap();
-        let handle = vm.named(vm.face_table(&held), "default").unwrap();
-        vm.display_state.faces_changed();
-        assert_eq!(vm.face_table(&held).face(handle), vm.face_table(&held).face(FaceHandle(0)), "the held table stays itself");
-        let id = held.id();
-        drop(held);
-        let next = vm.display_faces().unwrap();
-        assert_ne!(next.id(), id);
-        assert!(!vm.display_state.tables.iter().any(|(own, _)| own.id() == id), "let go, it goes when the next table is made");
-        // However often faces change between frames, only what is held stays.
-        drop(next);
-        for _ in 0..100 {
-            let _table = vm.display_faces().unwrap();
-            vm.display_state.faces_changed();
-        }
-        assert_eq!((vm.display_state.tables.len(), vm.display_state.retired.len()), (1, 1), "only the last, held as faces changed");
-        let _next = vm.display_faces().unwrap();
-        assert_eq!((vm.display_state.tables.len(), vm.display_state.retired.len()), (1, 0), "the next table reaps it");
-    }
 }

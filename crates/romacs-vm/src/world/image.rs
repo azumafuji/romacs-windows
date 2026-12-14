@@ -14,7 +14,7 @@
 //! `SnapshotSafe` listing names as at rest (`world::safe`).
 use super::arena::{self, ImageFields};
 use super::safe::Schema;
-use crate::{LocalZone, Value, Vm};
+use crate::{Value, Vm};
 use std::sync::atomic::Ordering;
 
 /// A VM a capture may write. Only `Vm::at_rest_for_image` makes one, and the
@@ -85,7 +85,7 @@ impl Vm {
             ("keeper", self.keeper.is_none()),
             ("inotify", self.inotify.is_none()),
             ("file_watch", self.file_watch.is_empty()),
-            ("local_zone", matches!(self.local_zone, LocalZone::Process)),
+            ("local_zone", self.time_zone.is_process()),
             ("tracking", self.tracking.is_none()),
             ("rooted", self.rooted.is_empty()),
             ("execution", self.mutator_rest.execution.holds_nothing()),
@@ -195,7 +195,6 @@ impl Vm {
     /// (`#[snapshot(fresh)]`): a live process is one that ended there. Its tables are coloured here, off the
     /// session's thread (`Table::color_copied`).
     pub(crate) fn rest_copy(&mut self) {
-        self.local_zone = LocalZone::Process;
         self.closures.color_copied();
         self.cells.color_copied();
         self.conses.color_copied();

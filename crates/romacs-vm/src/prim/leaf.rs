@@ -47,6 +47,8 @@ impl<'a> Leaf<'a> {
         self.vm.safe_call(function, args)
     }
 
+    pub(super) fn time_zone(&mut self) -> &mut super::prims::time_zone::TimeZone { &mut self.vm.time_zone }
+
     /// The VM, for a T2 chain outside `prim` whose steps work on it
     /// directly (`command_loop`).
     pub(crate) fn vm_mut(&mut self) -> &mut Vm { self.vm }
@@ -176,7 +178,6 @@ mod syntax_scan;
 mod terminal;
 mod text_pixel_size;
 mod text_properties;
-mod time_zone;
 mod translate_region;
 mod transpose_regions;
 pub(crate) mod treesit;

@@ -33,8 +33,8 @@ mod vm_display;
 mod vm_init;
 pub use repr::{Form, GeneratedName, Result};
 pub(crate) use repr::{
-    CALL_OBSERVING, CALL_PROFILER, Imm, Let, LocalZone, Localness, NameMap, NameSet,
-    NameState, SpecialKind, TreesitRedisplay, Value, VariableRedirect,
+    CALL_OBSERVING, CALL_PROFILER, Imm, Let, Localness, NameMap, NameSet,
+    NameState, SpecialKind, Value, VariableRedirect,
 };
 #[cfg(test)]
 pub(crate) use repr::TestStats;
@@ -258,7 +258,6 @@ struct Closure {
     document: Value,
 }
 
-type ZoneCache = (Option<String>, Option<(i64, i64, u64)>, Arc<prim::prims::time::ZoneRule>);
 // What a world image may hold of a VM (`world::safe`): every field, each
 // SnapshotSafe or, at rest, checked by `world_quiescent`: the hosts, the
 // children and jobs, the mapped code image, the tracking, the lowered code
@@ -283,7 +282,7 @@ pub struct Vm {
     // GC_CLASS(Free)
     print_number_index: usize,
     // `Shown`'s Values are compared only while `collections` still matches, and
-    // `previous` and the bar's caches go the same way; faces are hidden slots.
+    // `previous` and the bar's caches go the same way. Face keys are interned symbols.
     // GC_CLASS(Cache)
     display_state: display::DisplayState,
     // GC_CLASS(Free)
@@ -397,20 +396,10 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     idle_since: Option<std::time::Instant>,
-    /// The first display cycle after `romacs--redisplay-since-mark`.
-    // GC_CLASS(Free)
-    redisplay_since_mark: host_input::RedisplayMark,
-    /// Tree-sitter deferred and plain redisplay window tracking (`display.rs`).
-    // GC_CLASS(Free)
-    treesit_redisplay: TreesitRedisplay,
     /// The escapes deferred to a reach so far (`defer_escape`): each one's
     /// id, never used again, so code compiled for a spent one takes no other.
     // GC_CLASS(Free)
     deferred_escapes: i64,
-    /// The symbols face primitives compare against.
-    // Interned symbols, which no collection frees, and indices.
-    // GC_CLASS(Free)
-    pub(crate) face_keys: crate::prim::FaceKeys,
     /// Counts keymap stores and parent changes, GNU's two flushes of the
     /// reverse-map cache `where-is-internal` keeps (keymap.c `where_is_cache`).
     // GC_CLASS(Free)
@@ -431,7 +420,7 @@ pub struct Vm {
     /// (prims/doc.rs). None in a copy, which reads it again if it needs it.
     #[snapshot(fresh)]
     // GC_CLASS(Free)
-    doc_file: Option<(std::path::PathBuf, std::time::SystemTime, std::sync::Arc<prim::prims::doc::DocFile>)>,
+    doc_file: Option<(std::path::PathBuf, std::time::SystemTime, Arc<prim::prims::doc::DocFile>)>,
     /// The terminals' hosts this process runs (`terminal/`): none in
     /// a copy, whose process has its own.
     #[snapshot(fresh)]
@@ -479,7 +468,7 @@ pub struct Vm {
     file_watch: file_watch::FileWatch,
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
-    remote: std::sync::Arc<romacs_remote::client::RemoteManager>,
+    remote: Arc<romacs_remote::client::RemoteManager>,
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     agent_logs: prim::AgentLogs,
@@ -556,15 +545,11 @@ pub struct Vm {
     /// The keymap and char-table traversals under way (`map_keymap::Cursors`).
     // GC_CLASS(Root)
     map_cursors: map_keymap::Cursors,
-    /// The local time zone set-time-zone-rule installed.
-    // GC_CLASS(Free)
-    local_zone: LocalZone,
-    /// The zone rule last read, by the TZ rule it was read for (None:
-    /// /etc/localtime, with that file's mtime and inode): another TZ or a
-    /// changed file misses it, set-time-zone-rule drops it.
+    /// A world starts in the process zone. Live copies also start afresh
+    /// so neither a rule override nor a cached file crosses processes.
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
-    zone_cache: Option<ZoneCache>,
+    time_zone: prim::prims::time_zone::TimeZone,
     // GC_CLASS(Free)
     recent_keys: command::RecentKeys,
     // GC_CLASS(Barrier)

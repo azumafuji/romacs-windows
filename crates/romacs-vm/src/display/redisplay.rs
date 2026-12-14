@@ -3,6 +3,36 @@
 use super::{Bands, mode_line};
 use crate::{Form, Result, Value, Vm, coordinates::{ByteOffset, CharOffset, text_count}, data::Object};
 
+/// Windows to repaint when a parser finishes, and the frame we let paint
+/// before running its parse hooks. A parser can outlive that frame.
+#[derive(Default, romacs_snapshot::Snapshot)]
+pub(super) struct PendingParses {
+    on_landing: Vec<u64>,
+    frame: Option<DeferredFrame>,
+}
+
+#[derive(romacs_snapshot::Snapshot)]
+struct DeferredFrame {
+    repaint: Vec<u64>,
+    running: bool,
+}
+
+impl PendingParses {
+    pub(super) fn deferred(&self) -> bool { self.frame.is_some() }
+
+    fn wait_for_landing(&mut self, id: u64) {
+        if !self.on_landing.contains(&id) { self.on_landing.push(id); }
+    }
+
+    /// Without a worker to wake redisplay, repaint immediately after this frame.
+    fn keep(&mut self, id: u64) {
+        match &mut self.frame {
+            Some(frame) if !frame.running => frame.repaint.push(id),
+            _ => self.wait_for_landing(id),
+        }
+    }
+}
+
 /// What a window does about tree-sitter faces this frame
 /// (`Vm::treesit_parse_pending`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -434,54 +464,33 @@ impl Vm {
     fn treesit_parse_pending(&mut self, root: usize, buffer_slot: usize) -> Result<Plain> {
         let id = self.window(self.var(root))?.id;
         let buffer = self.var(buffer_slot);
-        // A first parse on its thread: the window takes stopgap faces until
-        // it lands, as for a visit's early parse.
         if self.treesit_first_running(buffer)? {
-            if !self.treesit_redisplay.plain.contains(&id) {
-                self.treesit_redisplay.plain.push(id);
-            }
+            self.display_state.parses.wait_for_landing(id);
             return Ok(Plain::First);
         }
-        // A reparse on its thread: the window keeps the faces it has, and
-        // the landing wakes the frame that fontifies it (`land_treesit').
-        if self.treesit_redisplay.deferred.is_some() && self.treesit_ahead_running(buffer)? {
-            if !self.treesit_redisplay.plain.contains(&id) {
-                self.treesit_redisplay.plain.push(id);
+        // A frame skipping pre-redisplay-functions must not consume a
+        // reparse: treesit--pre-redisplay would lose the changed ranges.
+        if self.display_state.parses.deferred() {
+            if self.treesit_ahead_running(buffer)? {
+                self.display_state.parses.wait_for_landing(id);
+                return Ok(Plain::Kept);
             }
-            return Ok(Plain::Kept);
-        }
-        // Its small edit shows before its parse (`defer_parse').
-        if self.treesit_redisplay.deferred.as_ref().is_some_and(|kept| kept.contains(&id)) {
-            return Ok(Plain::Kept);
-        }
-        // A frame that skips `pre-redisplay-functions' fontifies no buffer
-        // still to reparse, its reparse landed or not: fontifying would
-        // take the reparse without `treesit--pre-redisplay', and lose the
-        // ranges it changed. The window keeps its faces for the next frame:
-        // the one a running parse's landing wakes, which defers no more, or
-        // with none running the one owed at once (`deferred_parse_done').
-        if self.treesit_redisplay.deferred.is_some() && self.treesit_reparse_pending(buffer)? {
-            if !self.treesit_redisplay.running {
-                self.treesit_redisplay.deferred.iter_mut().for_each(|kept| kept.push(id));
-            } else if !self.treesit_redisplay.plain.contains(&id) {
-                self.treesit_redisplay.plain.push(id);
+            if self.display_state.parses.frame.as_ref().is_some_and(|frame| frame.repaint.contains(&id)) {
+                return Ok(Plain::Kept);
             }
-            return Ok(Plain::Kept);
+            if self.treesit_reparse_pending(buffer)? {
+                self.display_state.parses.keep(id);
+                return Ok(Plain::Kept);
+            }
         }
         let Some(text) = self.treesit_text_of(buffer)? else { return Ok(Plain::No) };
         text.unshown.fontified();
-        if self.process_jobs.wake().is_none() {
-            self.treesit_view_landed(buffer)?;
-            return Ok(Plain::No);
+        if self.process_jobs.wake().is_some() && self.treesit_early_pending(buffer)? {
+            self.display_state.parses.wait_for_landing(id);
+            return Ok(Plain::First);
         }
-        let pending = self.treesit_early_pending(buffer)?;
-        if pending && !self.treesit_redisplay.plain.contains(&id) {
-            self.treesit_redisplay.plain.push(id);
-        }
-        if !pending {
-            self.treesit_view_landed(buffer)?;
-        }
-        Ok(if pending { Plain::First } else { Plain::No })
+        self.treesit_view_landed(buffer)?;
+        Ok(Plain::No)
     }
     /// BUFFER's text, its base's for an indirect one; none for a killed buffer.
     pub(crate) fn treesit_text_of(&mut self, buffer: Value) -> Result<Option<&mut crate::annotations::AnnotatedBuffer>> {
@@ -591,9 +600,7 @@ impl Vm {
                     // Its landing wakes the frame that runs the hooks this one defers.
                     if treeless {
                         let id = self.window(window)?.id;
-                        if !self.treesit_redisplay.plain.contains(&id) {
-                            self.treesit_redisplay.plain.push(id);
-                        }
+                        self.display_state.parses.wait_for_landing(id);
                     }
                 }
                 State::None if due => kept.push(window),
@@ -610,10 +617,9 @@ impl Vm {
             if let Some(text) = self.treesit_text_of(buffer)? { text.unshown.kept(); }
             ids.push(self.window(window)?.id);
         }
-        self.treesit_redisplay.deferred = Some(ids);
-        self.treesit_redisplay.running = running;
-        let shown = self.display_state.shown.clone();
-        self.display_state.hooked.get_or_insert(shown);
+        let state = &mut self.display_state;
+        state.parses.frame = Some(DeferredFrame { repaint: ids, running });
+        state.hooked.get_or_insert_with(|| state.shown.clone());
         Ok(())
     }
     /// `redisplay` ran the hooks: they have been told what changed so far.
@@ -624,26 +630,18 @@ impl Vm {
     /// unparsed that no running parse's landing wakes, which the next frame
     /// parses unless a key comes first.
     pub fn deferred_parse_done(&mut self) -> bool {
-        let Some(windows) = self.treesit_redisplay.deferred.take() else { return false };
-        // Windows waiting for a thread's parse are woken by its landing.
-        if windows.is_empty() {
-            return false;
-        }
-        for id in windows {
-            self.display_state.repaint_window(id);
-        }
-        true
+        let state = &mut self.display_state;
+        state.parses.frame.take().is_some_and(|frame| state.repaint_windows(frame.repaint))
     }
     /// Whether a parse landed with windows left plain: they are laid out
     /// again, as an unchanged window is not, and fontify if theirs was it.
     pub fn land_treesit(&mut self) -> bool {
-        let landed = !self.treesit_redisplay.plain.is_empty() && crate::treesit::take_early_landed();
-        if landed {
-            for id in std::mem::take(&mut self.treesit_redisplay.plain) {
-                self.display_state.repaint_window(id);
-            }
+        let state = &mut self.display_state;
+        if state.parses.on_landing.is_empty() || !crate::treesit::take_early_landed() {
+            return false;
         }
-        landed
+        let windows = std::mem::take(&mut state.parses.on_landing);
+        state.repaint_windows(windows)
     }
     /// What decides the rows a live window shows: its buffer's edits
     /// (MODIFF, which property changes advance), its character edits
