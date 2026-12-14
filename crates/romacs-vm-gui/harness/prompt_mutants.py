@@ -22,9 +22,8 @@ MUTANTS = [
      '(unless (or executing-kbd-macro (romacs--host-input-p))', '(unless executing-kbd-macro', HOST_TEST),
     ('M2 read-event never asks the host', 'lisp/vm/keyboard.el',
      '      (setq c (romacs--read-host-event))', '      (setq c nil)', HOST_TEST),
-    ('M3 host read is a plain primitive (no reentrant stack/GC discipline)', VM + 'threaded.rs',
-     'Primitive::Eval | Primitive::AutoloadDoLoad | Primitive::ReadHostEvent) {\n            return reentrant_load(',
-     'Primitive::Eval | Primitive::AutoloadDoLoad) {\n            return reentrant_load(', HOST_TEST),
+    ('M3 host read is a plain primitive (no reentrant stack/GC discipline)', VM + 'threaded/calls.rs',
+     '        || target == Value::reference(Primitive::ReadHostEvent as usize, 6)\n', '', HOST_TEST),
     ('M4 pending input ignored (always redisplay)', VM + 'host_input.rs',
      'if !host.input_pending() {', 'if { let _ = host.input_pending(); true } {', HOST_TEST),
     ('M5 no redisplay before the wait', VM + 'host_input.rs',
@@ -49,14 +48,17 @@ MUTANTS = [
      'cursor.filter(|_| placed.snapshot.mode_line.is_some())', CURSOR_TEST),
     ('M17 a closed frame is not sticky (a caught quit waits again)', 'crates/romacs-vm-gui/src/prompt.rs',
      '    if shared.closed {\n        return Next::Closed;\n    }\n', '', ['cargo', 'test', '-p', 'romacs-vm-gui', '--bin', 'romacs-vm-gui', 'prompt::']),
-    ('M14 funcall/apply path treats the read as an ordinary value primitive', VM + 'threaded.rs',
-     'Primitive::Eval | Primitive::AutoloadDoLoad | Primitive::ReadHostEvent => {\n                t2_invoke_full(',
-     'Primitive::Eval | Primitive::AutoloadDoLoad => {\n                t2_invoke_full(', LIB_TEST),
-    ('M15 indirect call path does not route the read to engine control', VM + 'threaded.rs',
-     '                || target == Value::reference(Primitive::ReadHostEvent as usize, 6)\n', '', HOST_TEST),
-    ('M16 read caches as an inlinable ordinary primitive', VM + 'threaded.rs',
-     '                    | Primitive::AutoloadDoLoad\n                    | Primitive::ReadHostEvent\n            ) {',
-     '                    | Primitive::AutoloadDoLoad\n            ) {', HOST_TEST),
+    ('M14 funcall/apply path treats the read as an ordinary value primitive', VM + 'threaded/continuation.rs',
+     'match primitive_path(target) {',
+     'match if p == Primitive::ReadHostEvent { PrimitivePath::Value } else { primitive_path(target) } {', LIB_TEST),
+    ('M15 indirect call path does not route the read to engine control', VM + 'threaded/calls.rs',
+     'PrimitivePath::Lisp => primitive(e, pc, target, start, argc),',
+     'PrimitivePath::Lisp if target == Value::reference(Primitive::ReadHostEvent as usize, 6) => '
+     'invoke_slow(e, pc, function, start, argc),\n'
+     '            PrimitivePath::Lisp => primitive(e, pc, target, start, argc),', HOST_TEST),
+    ('M16 read caches as an inlinable ordinary primitive', VM + 'threaded/calls.rs',
+     'if primitive_path(target) == PrimitivePath::Value {',
+     'if p == Primitive::ReadHostEvent || primitive_path(target) == PrimitivePath::Value {', HOST_TEST),
 ]
 
 

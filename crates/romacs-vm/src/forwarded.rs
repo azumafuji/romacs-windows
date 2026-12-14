@@ -1115,7 +1115,7 @@ impl Forwarded {
     /// Boolean built-in's value, UNBOUND for every other kind and for an
     /// initial value not yet made, which the variable's own path reads.
     #[inline(always)]
-    #[expect(clippy::inline_always, reason = "a dispatch handler's read: a call would break its tail jump (threaded_dispatch_tests)")]
+    #[expect(clippy::inline_always, reason = "a dispatch handler's read: a call would break its tail jump (threaded::dispatch_tests)")]
     pub(super) fn read_now(&self, fwd: Fwd) -> Value {
         match fwd {
             Fwd::Obj(i) => self.objects[i as usize],
