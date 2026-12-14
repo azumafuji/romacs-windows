@@ -24,6 +24,8 @@ mod spans;
 mod table;
 
 pub(crate) use blocks::{blocks, Block, BlockKind};
+pub(crate) use runs::{runs_in, RunSet};
+#[cfg(test)]
 pub(crate) use runs::runs;
 pub(crate) use index::Index;
 pub(crate) use spans::{label_key, spans, spans_with, Code, Parsed, Span};

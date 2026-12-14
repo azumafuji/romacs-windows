@@ -65,27 +65,47 @@ OWNERS is a symbol whose value is the alist."
 (defun romacs-treesit--code-text (text)
   "Make the current buffer hold TEXT, by appending when it holds the
 start of TEXT already."
-  (let ((size (buffer-size)))
-    (if (and (<= size (length text))
-             (string= (buffer-substring-no-properties 1 (1+ size)) (substring text 0 size)))
-        (progn (goto-char (point-max)) (insert (substring text size)))
+  (let ((size (buffer-size))
+        (len (length text)))
+    (cond
+     ((= size 0)
+      (insert text))
+     ((and (<= size len)
+           (eq (char-after 1) (aref text 0))
+           (eq (char-after size) (aref text (1- size)))
+           (string= (buffer-substring-no-properties 1 (1+ size))
+                    (if (= size len) text (substring text 0 size))))
+      (when (< size len)
+        (goto-char (point-max))
+        (insert (substring text size))))
+     (t
       (erase-buffer)
-      (insert text))))
+      (insert text)))))
 
-(defun romacs-treesit--fontify-in (code text from to)
-  "Fontify FROM..TO of TEXT in the hidden buffer CODE: its face runs,
-as (START END FACE), offsets from 0."
+(defun romacs-treesit--fontify-buffer (code text from to)
+  "Fontify 0-based FROM..TO of TEXT in the hidden buffer CODE."
   (with-current-buffer code
     (let ((inhibit-read-only t))
       (romacs-treesit--code-text text)
-      (let ((start (1+ from)) (end (1+ to)) runs)
-        (with-silent-modifications
-          (treesit-font-lock-fontify-region start end))
-        (while (< start end)
-          (let ((next (next-single-property-change start 'face nil end)))
-            (push (list (1- start) (1- next) (get-text-property start 'face)) runs)
-            (setq start next)))
-        (nreverse runs)))))
+      (with-silent-modifications
+        (treesit-font-lock-fontify-region (1+ from) (1+ to))))))
+
+(defun romacs-treesit--add-faces (code start end offset)
+  "Prepend CODE's faces on START..END onto the current buffer shifted by OFFSET."
+  (while (< start end)
+    (let ((next (next-single-property-change start 'face code end))
+          (face (get-text-property start 'face code)))
+      (when face
+        (add-face-text-property (+ offset start) (+ offset next) face))
+      (setq start next))))
+
+(defun romacs-treesit--replace-faces (code start end offset)
+  "Write CODE's faces on START..END onto the current buffer shifted by OFFSET."
+  (while (< start end)
+    (let ((next (next-single-property-change start 'face code end))
+          (face (get-text-property start 'face code)))
+      (put-text-property (+ offset start) (+ offset next) 'face face)
+      (setq start next))))
 
 (defun romacs-treesit-fontify-code (language block-beg block-end &optional start end replace)
   "Colour START..END of the code block BLOCK-BEG..BLOCK-END as LANGUAGE.
@@ -102,14 +122,19 @@ there, use `romacs-treesit-fontify-string'.  Returns nil."
         (start (or start block-beg)) (end (or end block-end)))
     (when (and mode (< start end))
       (let ((code (romacs-treesit--code-buffer language mode 'romacs-treesit--code-buffers))
-            (text (buffer-substring-no-properties block-beg block-end)))
-        (romacs-treesit--code-hold code block-beg)
+            (text (buffer-substring-no-properties block-beg block-end))
+            (from (- start block-beg))
+            (to (- end block-beg))
+            (offset (1- block-beg)))
+        (romacs-treesit--code-hold code nil)
         (add-hook 'kill-buffer-hook #'romacs-treesit--kill-code-buffers nil t)
         (add-hook 'change-major-mode-hook #'romacs-treesit--kill-code-buffers nil t)
-        (pcase-dolist (`(,from ,to ,face) (romacs-treesit--fontify-in code text (- start block-beg) (- end block-beg)))
-          (let ((from (+ block-beg from)) (to (+ block-beg to)))
-            (cond (replace (put-text-property from to 'face face))
-                  (face (add-face-text-property from to face)))))))
+        (romacs-treesit--fontify-buffer code text from to)
+        (if replace
+            (romacs-treesit--replace-faces code (1+ from) (1+ to) offset)
+          (romacs-treesit--add-faces code (1+ from) (1+ to) offset))
+        (when (and (not replace) (= start block-beg) (= end block-end))
+          (romacs-treesit--code-hold code block-beg))))
     nil))
 
 ;; A growing block's hidden buffer is known by the block, not by its text:
@@ -121,8 +146,8 @@ its start, nil when none is known.")
 
 (defun romacs-treesit--code-hold (code block-beg)
   "Note that the hidden buffer CODE holds the current buffer's block at
-BLOCK-BEG."
-  (let ((marker (copy-marker block-beg)))
+BLOCK-BEG, or none when BLOCK-BEG is nil."
+  (let ((marker (and block-beg (copy-marker block-beg))))
     (with-current-buffer code
       (when romacs-treesit--code-block (set-marker romacs-treesit--code-block nil))
       (setq romacs-treesit--code-block marker))))
@@ -139,12 +164,15 @@ CODE as it was, when it holds another block's."
       ;; The line that grew: its start is as it was, the rest is put anew.
       (let ((text (buffer-substring-no-properties grown block-end)))
         (with-current-buffer code
-          (let* ((inhibit-read-only t) (at (1+ keep)) (had (buffer-substring-no-properties at (point-max)))
-                 (same (if (string-prefix-p had text) (length had) 0)))
-            (unless (= same (length had)) (delete-region (+ at same) (point-max)))
-            (goto-char (point-max))
-            (insert (substring text same))
-            (+ at same)))))))
+          (let ((inhibit-read-only t) (at (1+ keep)))
+            (if (= at (point-max))
+                (progn (goto-char at) (insert text) at)
+              (let* ((had (buffer-substring-no-properties at (point-max)))
+                     (same (if (string-prefix-p had text) (length had) 0)))
+                (unless (= same (length had)) (delete-region (+ at same) (point-max)))
+                (goto-char (point-max))
+                (insert (if (= same 0) text (substring text same)))
+                (+ at same)))))))))
 
 (defun romacs-treesit--code-lines (range)
   "RANGE, (START . END) positions, as whole lines."
@@ -152,12 +180,49 @@ CODE as it was, when it holds another block's."
     (cons (progn (goto-char (min (car range) (point-max))) (line-beginning-position))
           (progn (goto-char (min (cdr range) (point-max))) (line-end-position)))))
 
-(defun romacs-treesit--code-changed (code from)
+(defconst romacs-treesit--skip-threshold 256
+  "Minimum prefix characters before GROWN-POS worth snapshotting to omit
+unchanged lines from replay.")
+
+(defconst romacs-treesit--bisect-stop 128
+  "Window width at which `romacs-treesit--unchanged-prefix' stops bisecting.")
+
+(defun romacs-treesit--unchanged-prefix (before after)
+  "Length of the leading prefix where strings BEFORE and AFTER have
+identical text and text properties."
+  (let ((len (length before)))
+    (if (equal-including-properties before after)
+        len
+      (let ((lo 0) (hi len))
+        (while (> (- hi lo) romacs-treesit--bisect-stop)
+          (let ((mid (/ (+ lo hi) 2)))
+            (if (equal-including-properties (substring before lo mid) (substring after lo mid))
+                (setq lo mid)
+              (setq hi mid))))
+        lo))))
+
+(defun romacs-treesit--changed-snapshot (start end grown-pos)
+  "Prepare (START END SPLIT BEFORE) for range START..END before fontifying.
+BEFORE snapshots START..SPLIT when GROWN-POS leaves more than
+`romacs-treesit--skip-threshold' characters before it, else nil."
+  (let* ((split (cond
+                 ((not (and grown-pos (< (+ start romacs-treesit--skip-threshold) grown-pos))) start)
+                 ((<= end grown-pos) end)
+                 (t (save-excursion
+                      (goto-char grown-pos)
+                      (line-beginning-position)))))
+         (before (and (> (- split start) romacs-treesit--skip-threshold)
+                      (buffer-substring start split))))
+    (list start end split before)))
+
+(defun romacs-treesit--code-changed (code from &optional grown-pos)
   "Fontify what changed in the hidden buffer CODE, whose text from FROM on
 is new: that, and what its parse says the new text changed before it, in
-whole lines.  Return the ranges, as (START . END) positions there."
+whole lines.  When GROWN-POS is non-nil, leading lines before it whose
+properties in CODE did not change are omitted from the result.  Return
+the ranges to replay, as (START . END) positions there."
   (with-current-buffer code
-    (let ((ranges nil))
+    (let ((ranges nil) (replay nil))
       (pcase-dolist (`(,start . ,end)
                      (sort (mapcar #'romacs-treesit--code-lines
                                    (cons (cons from (point-max))
@@ -166,22 +231,31 @@ whole lines.  Return the ranges, as (START . END) positions there."
         (if (and ranges (<= start (cdar ranges)))
             (setcdr (car ranges) (max end (cdar ranges)))
           (push (cons start end) ranges)))
-      (with-silent-modifications
-        (pcase-dolist (`(,start . ,end) ranges)
-          (treesit-font-lock-fontify-region start end)))
-      (nreverse ranges))))
+      (let ((prepared (mapcar (pcase-lambda (`(,start . ,end))
+                                (romacs-treesit--changed-snapshot start end grown-pos))
+                              ranges)))
+        (with-silent-modifications
+          (pcase-dolist (`(,start ,end ,split ,before) prepared)
+            (treesit-font-lock-fontify-region start end)
+            (when before
+              (let ((same (romacs-treesit--unchanged-prefix
+                           before (buffer-substring start split))))
+                (setq start (if (= same (length before))
+                                split
+                              (save-excursion
+                                (goto-char (+ start same))
+                                (line-beginning-position))))))
+            (when (< start end)
+              (push (cons start end) replay)))))
+      replay)))
 
 (defun romacs-treesit--code-replay (code block-beg ranges base)
   "Write the faces of the hidden buffer CODE's RANGES over BASE in the
 current buffer's block at BLOCK-BEG."
-  (pcase-dolist (`(,start . ,end) ranges)
-    (put-text-property (+ block-beg (1- start)) (+ block-beg (1- end)) 'face base)
-    (while (< start end)
-      (let ((next (next-single-property-change start 'face code end))
-            (face (get-text-property start 'face code)))
-        (when face
-          (add-face-text-property (+ block-beg (1- start)) (+ block-beg (1- next)) face))
-        (setq start next)))))
+  (let ((offset (1- block-beg)))
+    (pcase-dolist (`(,start . ,end) ranges)
+      (put-text-property (+ offset start) (+ offset end) 'face base)
+      (romacs-treesit--add-faces code start end offset))))
 
 (defun romacs-treesit-fontify-grown (language block-beg block-end grown base)
   "Colour the code block BLOCK-BEG..BLOCK-END as LANGUAGE, coloured as that
@@ -193,7 +267,13 @@ of it, with BASE there first, would leave them.  Returns nil."
     (let* ((code (romacs-treesit--code-buffer language mode 'romacs-treesit--code-buffers))
            (from (romacs-treesit--code-grow code block-beg block-end grown)))
       (if from
-          (romacs-treesit--code-replay code block-beg (romacs-treesit--code-changed code from) base)
+          (progn
+            (romacs-treesit--code-hold code nil)
+            (romacs-treesit--code-replay
+             code block-beg
+             (romacs-treesit--code-changed code from (1+ (- grown block-beg)))
+             base)
+            (romacs-treesit--code-hold code block-beg))
         ;; Another block's text there since: all of it again.
         (put-text-property block-beg block-end 'face base)
         (romacs-treesit-fontify-code language block-beg block-end))))
@@ -206,11 +286,12 @@ STRING's own faces stay behind them.  LANGUAGE is as
 is plain."
   (with-temp-buffer
     (insert string)
-    (let ((mode (romacs-treesit-code-mode language)))
-      (when (and mode (> (buffer-size) 0))
+    (let ((mode (romacs-treesit-code-mode language))
+          (len (buffer-size)))
+      (when (and mode (> len 0))
         (let ((code (romacs-treesit--code-buffer language mode 'romacs-treesit--string-buffers)))
-          (pcase-dolist (`(,from ,to ,face) (romacs-treesit--fontify-in code string 0 (length string)))
-            (when face (add-face-text-property (1+ from) (1+ to) face))))))
+          (romacs-treesit--fontify-buffer code string 0 len)
+          (romacs-treesit--add-faces code 1 (1+ len) 0))))
     (buffer-string)))
 
 (provide 'romacs-treesit-code)
