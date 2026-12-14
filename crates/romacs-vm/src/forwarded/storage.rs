@@ -26,8 +26,7 @@ impl Default for Forwarded {
             store.add_variable(index, var.kind);
         }
         store.eval_limit_index = Self::integer_index("max-lisp-eval-depth");
-        let initial_limit = store.eval_limit();
-        store.eval_limit_fast = if initial_limit >= 100 { initial_limit.cast_unsigned() } else { 0 };
+        store.eval_limit_fast = store.fast_eval_limit(store.eval_limit());
         store.gc_cons = Self::gc_indices("gc-cons-threshold", "gc-cons-percentage");
         store.gc_done = Self::gc_indices("gcs-done", "gc-elapsed");
         store
@@ -123,7 +122,7 @@ impl Forwarded {
             _ => Value::UNBOUND,
         }
     }
-    #[inline(always)]
+    #[inline]
     pub(crate) fn eval_limit(&self) -> i64 { self.ints[self.eval_limit_index] }
     pub(crate) fn debug_on_next_call(&self) -> bool { self.bools[*NEXT_CALL as usize] }
     /// GNU `do_debug_on_call`'s `debug_on_next_call = 0`, no watchers; the
@@ -146,15 +145,14 @@ impl Forwarded {
     pub(crate) fn integer(&self, name: &str) -> i64 {
         self.ints[Self::integer_index(name)]
     }
+    fn fast_eval_limit(&self, value: i64) -> u64 {
+        if value >= 100 && self.eval_limit_symbol == usize::MAX { value.cast_unsigned() } else { 0 }
+    }
     #[inline]
     pub(crate) fn set_int(&mut self, index: usize, value: i64) {
         self.ints[index] = value;
         if index == self.eval_limit_index {
-            self.eval_limit_fast = if value >= 100 && self.eval_limit_symbol == usize::MAX {
-                value.cast_unsigned()
-            } else {
-                0
-            };
+            self.eval_limit_fast = self.fast_eval_limit(value);
         }
     }
     pub(crate) fn set_multiple_frames(&mut self, multiple: bool) {
