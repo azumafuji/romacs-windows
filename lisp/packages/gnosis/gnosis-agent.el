@@ -203,6 +203,40 @@ Refuse active native input.  The human answers later; this records no grade."
               (gnosis-agent--schedule state)
               (gnosis-agent-status (gnosis-review-state-session-id state)))))
 
+(defun gnosis-agent--id-set (ids)
+  "Return an `eql' hash set containing integer IDS."
+  (let ((set (make-hash-table :test #'eql :size (length ids))))
+    (dolist (id ids set) (puthash id t set))))
+
+(defun gnosis-agent--unique-group-ids (groups)
+  "Return unique IDs across GROUPS in first-seen order."
+  (let ((seen (make-hash-table :test #'eql)) out)
+    (dolist (group groups (nreverse out))
+      (dolist (id group)
+        (unless (gethash id seen)
+          (puthash id t seen)
+          (push id out))))))
+
+(defun gnosis-agent--group-report (tag group seen-set eligible-set selected-set)
+  "Build disposition plist for GROUP under TAG, updating SEEN-SET in place.
+ELIGIBLE-SET and SELECTED-SET are `eql' hash sets of eligible/selected IDs."
+  (let ((local (make-hash-table :test #'eql :size (length group)))
+        overlap excluded omitted selected)
+    (dolist (id group)
+      (unless (gethash id local)
+        (puthash id t local)
+        (if (gethash id seen-set)
+            (push id overlap)
+          (puthash id t seen-set)
+          (cond ((not (gethash id eligible-set)) (push id excluded))
+                ((gethash id selected-set) (push id selected))
+                (t (push id omitted))))))
+    (list :tag tag :requested-ids (vconcat group)
+          :overlap-ids (vconcat (nreverse overlap))
+          :excluded-ids (vconcat (nreverse excluded))
+          :omitted-ids (vconcat (nreverse omitted))
+          :selected-ids (vconcat (nreverse selected)))))
+
 (defun gnosis-agent--group-selection (tags thema-groups limit due)
   "Resolve ordered TAGS or THEMA-GROUPS with unique LIMIT and DUE eligibility.
 Return selection metadata with explicit per-group dispositions.  First
@@ -219,7 +253,7 @@ explicit groups retain their input order.  Never shuffle caller input."
   (let* ((groups (if tags
                      (mapcar (lambda (tag) (sort (gnosis-get-tag-themata tag) #'<)) tags)
                    (copy-tree thema-groups)))
-         (all (delete-dups (apply #'append (copy-tree groups))))
+         (all (gnosis-agent--unique-group-ids groups))
          (rows (when all
                  (gnosis-sqlite-select-batch
                   (gnosis--ensure-db)
@@ -227,23 +261,18 @@ explicit groups retain their input order.  Never shuffle caller input."
                     JOIN scheduler_state s ON s.thema_id = t.id WHERE t.id IN (%s)" all)))
          (eligible (gnosis-study--eligible-ids all rows (and due (gnosis--today-int))))
          (selected (seq-take eligible limit))
-         (seen nil)
-         (reports
-          (cl-loop for group in groups for index from 0 collect
-                   (let* ((members (delete-dups (copy-sequence group)))
-                          (overlap (seq-intersection members seen))
-                          (owned (seq-difference members seen)))
-                     (setq seen (append seen owned))
-                     (list :tag (nth index tags) :requested-ids (vconcat group)
-                           :overlap-ids (vconcat overlap)
-                           :excluded-ids (vconcat (seq-difference owned eligible))
-                           :omitted-ids (vconcat (seq-difference
-                                                 (seq-intersection owned eligible) selected))
-                           :selected-ids (vconcat (seq-intersection owned selected)))))))
+         (eligible-set (gnosis-agent--id-set eligible))
+         (selected-set (gnosis-agent--id-set selected))
+         (seen-set (make-hash-table :test #'eql :size (length all)))
+         (tag-tail tags)
+         (reports (mapcar (lambda (group)
+                            (gnosis-agent--group-report
+                             (pop tag-tail) group seen-set eligible-set selected-set))
+                          groups)))
     (list :limit limit :candidates (length all) :eligible (length eligible)
           :selected (length selected) :shortfall (max 0 (- limit (length selected)))
           :omitted-by-limit (max 0 (- (length eligible) limit))
-          :excluded-ids (vconcat (seq-difference all eligible))
+          :excluded-ids (vconcat (seq-remove (lambda (id) (gethash id eligible-set)) all))
           :groups (vconcat reports))))
 
 (defun gnosis-agent--start-groups (mode tags thema-groups limit policy)

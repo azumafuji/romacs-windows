@@ -476,7 +476,7 @@ to writing a completion function."
 	 (let* ((paths (eshell-get-path))
 		(cwd (file-name-as-directory
 		      (expand-file-name default-directory)))
-		(filepath "") (completions ()))
+		(filepath "") (completions ()) (seen (make-hash-table :test #'equal)))
 	   ;; Go thru each path in the search path, finding completions.
 	   (dolist (path paths)
 	     (setq path (file-name-as-directory
@@ -486,15 +486,15 @@ to writing a completion function."
 	     (dolist (file (and (file-accessible-directory-p path)
 		                (file-name-all-completions filename path)))
 	       (setq filepath (concat path file))
-	       (if (and (not (member file completions)) ;
-			(or (string-equal path cwd)
-			    (not (file-directory-p filepath)))
-			;; FIXME: Those repeated file tests end up
-			;; very costly over Tramp, we should cache the result.
-			(if eshell-force-execution
-                            (file-readable-p filepath)
-                          (file-executable-p filepath)))
-		   (push file completions))))
+	       (when (and (not (gethash file seen))
+			  (or (string-equal path cwd)
+			      (not (file-directory-p filepath)))
+			  ;; FIXME: Those repeated file tests end up
+			  ;; very costly over Tramp, we should cache the result.
+			  (if eshell-force-execution
+                              (file-readable-p filepath)
+                            (file-executable-p filepath)))
+		 (puthash file t seen) (push file completions))))
 	   ;; Add aliases which are currently visible, and Lisp functions.
 	   (pcomplete-uniquify-list
 	    (if glob-name

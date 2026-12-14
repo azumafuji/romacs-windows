@@ -4397,6 +4397,41 @@ FIELD's width.  Otherwise, it's calculated."
 	    suffix
 	    org-table--separator-space-post)))
 
+(defun org-table--compute-column-specs (rows columns-number get-width)
+  "Compute (WIDTHS . ALIGNMENTS) for ROWS with COLUMNS-NUMBER columns.
+GET-WIDTH is a function returning the display width of a cell string."
+  (let ((max-widths (make-vector columns-number 1))
+	(fixed-aligns (make-vector columns-number nil))
+	(numbers (make-vector columns-number 0))
+	(non-empties (make-vector columns-number 0))
+	widths alignments)
+    (dolist (row rows)
+      (let ((i 0))
+	(dolist (cell row)
+	  (let* ((cell (or cell ""))
+		 (w (funcall get-width cell)))
+	    (when (> w (aref max-widths i))
+	      (aset max-widths i w))
+	    (cond ((aref fixed-aligns i) nil)
+		  ((equal cell "") nil)
+		  ((string-match "\\`<\\([lrc]\\)[0-9]*>\\'" cell)
+		   (aset fixed-aligns i (match-string 1 cell)))
+		  (t
+		   (aset non-empties i (1+ (aref non-empties i)))
+		   (when (string-match-p org-table-number-regexp cell)
+		     (aset numbers i (1+ (aref numbers i)))))))
+	  (setq i (1+ i)))))
+    (let ((i (1- columns-number)))
+      (while (>= i 0)
+	(push (aref max-widths i) widths)
+	(push (or (aref fixed-aligns i)
+		  (if (>= (aref numbers i)
+			  (* org-table-number-fraction (aref non-empties i)))
+		      "r" "l"))
+	      alignments)
+	(setq i (1- i))))
+    (cons widths alignments)))
+
 (defun org-table-align ()
   "Align the table at point by aligning all vertical bars."
   (interactive)
@@ -4436,30 +4471,10 @@ FIELD's width.  Otherwise, it's calculated."
 	      (setq alignments (make-list columns-number "l")))
 	  ;; Compute alignment and width for each column.
 	  (setq columns-number (apply #'max (mapcar #'length rows)))
-	  (dotimes (i columns-number)
-	    (let ((max-width 1)
-		  (fixed-align? nil)
-		  (numbers 0)
-		  (non-empty 0))
-	      (dolist (row rows)
-		(let ((cell (or (nth i row) "")))
-		  (setq max-width (max max-width (funcall get-or-compute-cell-width cell)))
-		  (cond (fixed-align? nil)
-			((equal cell "") nil)
-			((string-match "\\`<\\([lrc]\\)[0-9]*>\\'" cell)
-			 (setq fixed-align? (match-string 1 cell)))
-			(t
-			 (cl-incf non-empty)
-			 (when (string-match-p org-table-number-regexp cell)
-			   (cl-incf numbers))))))
-	      (push max-width widths)
-	      (push (cond
-		     (fixed-align?)
-		     ((>= numbers (* org-table-number-fraction non-empty)) "r")
-		     (t "l"))
-		    alignments)))
-	  (setq widths (nreverse widths))
-	  (setq alignments (nreverse alignments)))
+	  (let ((specs (org-table--compute-column-specs
+			rows columns-number get-or-compute-cell-width)))
+	    (setq widths (car specs)
+		  alignments (cdr specs))))
 	;; Store alignment of this table, for later editing of single
 	;; fields.
 	(setq org-table-last-alignment alignments)
