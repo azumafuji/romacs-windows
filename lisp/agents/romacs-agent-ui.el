@@ -366,15 +366,15 @@ a plan only when it is offered to proceed with (`romacs-agent-plan-offer')."
       t)))
 
 (defun romacs-agent-ui--state-moved-p (session event)
-  "Whether SESSION's EVENT may have changed a state its views show.  An
-event whose kind can is, a `changed' or `handshake' one only when the
-state's key differs from the one its views were last told: an option, a
-driver handshake, or a selection that leaves it as it was redraws no
-row."
-  (if (memq (plist-get event :type) '(changed handshake))
-      (romacs-agent-ui--announce session)
-    (and (romacs-agent-ui--state-event-p event)
-         (progn (romacs-agent-ui--announce session) t))))
+  "Whether EVENT may have changed what SESSION's views show.
+For `changed', `handshake' or a settled session going to sleep, redraw
+only if its state key moved.  Other state events can change row contents."
+  (let ((type (plist-get event :type)))
+    (if (or (memq type '(changed handshake))
+            (and (eq type 'status) (equal (plist-get event :text) "asleep") (romacs-agent-settled-p session)))
+        (romacs-agent-ui--announce session)
+      (and (romacs-agent-ui--state-event-p event)
+           (progn (romacs-agent-ui--announce session) t)))))
 
 (defconst romacs-agent-ui--gone-statuses '("asleep" "stopped")
   "The `status' events that say this editor stopped a session's harness:

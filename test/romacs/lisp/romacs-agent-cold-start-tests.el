@@ -534,9 +534,8 @@ held."
         (should (= (length delivered) 1))))))
 
 (ert-deftest romacs-agent-catch-up-redraws-and-wakes-once-it-is-over ()
-  "A delegated session replayed in many drain turns redraws nothing, wakes
-no parent and writes no manifest while it replays, and redraws once when
-it catches up.  Retiring the delivered task can redraw it once more."
+  "Replay quietly, redraw once at catch-up and once on settlement.
+Putting the settled harness to sleep must leave the views alone."
   (romacs-agent-cold-tests--with (:options (:parent "p0000000-1111-4111-8111-111111111111" :wake "all"))
     (romacs-agent-cold-tests--turns session (mapcar #'number-to-string (number-sequence 1 10)))
     (romacs-agent-cold-tests--legacy dir)
@@ -579,7 +578,10 @@ it catches up.  Retiring the delivered task can redraw it once more."
         (romacs-agent-cold-tests--wait (lambda () (romacs-agent-caught-up session)) 10 "catch-up")
         (romacs-agent-cold-tests--wait (lambda () (memq 'after redraws)) 2 "the redraw")
         (romacs-agent-cold-tests--wait (lambda () delivered) 3 "the parent's wake")
-        (romacs-agent-cold-tests--wait (lambda () (memq 'settled redraws)) 3 "the settlement redraw"))
+        (romacs-agent-cold-tests--wait
+         (lambda () (and (memq 'settled redraws) (null (romacs-agent-connection session))
+                         (null romacs-agent-ui--children-timer)))
+         3 "the settlement redraw and supervisor shutdown"))
       (should (> records 50))
       (should (> slices 10))
       (should (romacs-agent-settled-p session))
