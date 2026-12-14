@@ -149,7 +149,7 @@ pub(crate) fn malformed_setq(args: &[Form]) -> Option<Form> {
     let mut forms = Vec::new();
     if k > 0 { forms.push(setq(&args[..2 * k])) }
     let Some((value, rest)) = rest.split_first() else {
-        forms.push(signal("wrong-number-of-arguments", vec![Form::Sym("setq".into()), Form::Int(args.len() as i64)]));
+        forms.push(signal("wrong-number-of-arguments", vec![Form::Sym("setq".into()), Form::Int(i64::try_from(args.len()).ok()?)]));
         return Some(progn(forms));
     };
     if !symbol(var) {

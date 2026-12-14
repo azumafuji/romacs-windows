@@ -192,17 +192,14 @@ mod tests {
     fn arities(handler: &str, name: &str) -> (usize, usize) {
         match handler {
             "0" => (0, 0),
-            "1" => (1, 1),
-            "2" | "2-cmp" => (2, 2),
+            "1" | "byte-compile-indent-to" => (1, 1),
+            "2" | "2-cmp" | "byte-compile-quo" => (2, 2),
             "3" => (3, 3),
             "0-1" => (0, 1),
-            "1-2" => (1, 2),
+            "1-2" | "byte-compile-min-max" => (1, 2),
             "2-3" => (2, 3),
             "1-3" => (1, 3),
-            "byte-compile-min-max" => (1, 2),
             "byte-compile-variadic-numeric" | "byte-compile-minus" => (0, 2),
-            "byte-compile-quo" => (2, 2),
-            "byte-compile-indent-to" => (1, 1),
             "" => match name {
                 "list" | "concat" | "insert" => (0, OPERANDS),
                 "nconc" => (0, usize::MAX),
@@ -235,8 +232,8 @@ mod tests {
             let target = OPCODES
                 .iter()
                 .find(|(o, _)| *o == opcode)
-                .map(|(_, p)| (*p).to_owned())
-                .unwrap_or_else(|| opcode.strip_prefix("byte-").unwrap().to_owned());
+                .map_or_else(|| opcode.strip_prefix("byte-").unwrap(), |(_, primitive)| *primitive)
+                .to_owned();
             let (min, max) = arities(&handler, &name);
             rows.push((name, target, min, max));
         }

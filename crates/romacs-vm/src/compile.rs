@@ -2,48 +2,15 @@
 //! deferred escapes, condition-case, and lexical/dynamic binding emission.
 use crate::ir::{optimize, used_captures};
 use crate::{
-    Binding, Builder, Form, Function, Known, LocalSpecials, Name, NameMap, Node, Op,
-    Result, Value, Vm, closure_key, eval_depth, expand, lambda_arity, macro_record, node, prim,
+    Binding, Builder, Form, Function, LocalSpecials, Name, NameMap, Node, Op,
+    Result, Value, Vm, closure_key, eval_depth, expand, node, prim,
     threaded,
 };
 use std::sync::Arc;
 
-/// The primitive a reach takes its deferred escape with (`Vm::defer_escape`).
-const TAKE_DEFERRED_ESCAPE: &str = "romacs--take-deferred-escape";
-
-fn take_deferred_escape_form(id: i64) -> Form {
-    Form::List(vec![Form::Sym(TAKE_DEFERRED_ESCAPE.into()), Form::Int(id)])
-}
-
-/// Parse a lambda parameter list into (parameters, required count, &rest present).
-fn parse_lambda_params(args: &[Form]) -> Result<(Vec<&Form>, usize, bool)> {
-    let mut parameters = Vec::new();
-    let mut required = 0;
-    let mut optional = false;
-    let mut rest = false;
-    for (i, arg) in args.iter().enumerate() {
-        let name = arg.name()?;
-        if name.source() == Some("&optional") && !optional && !rest {
-            optional = true;
-            continue;
-        }
-        if name.source() == Some("&rest") && !rest && i + 2 == args.len() {
-            rest = true;
-            continue;
-        }
-        if matches!(name.source(), Some("&optional" | "&rest")) {
-            return Err("invalid lambda argument list".into());
-        }
-        if !optional && !rest {
-            required += 1;
-        }
-        parameters.push(arg);
-    }
-    if rest && parameters.is_empty() {
-        return Err("missing rest parameter".into());
-    }
-    Ok((parameters, required, rest))
-}
+mod deferred;
+mod lazy;
+use deferred::take_deferred_escape_form;
 
 /// Remove unused capture registers from the frame prefix and remap operands.
 fn prune_unused_captures(b: &mut Builder, names: Vec<Name>, used: &[bool]) -> Vec<Name> {
@@ -93,6 +60,12 @@ struct FinishFn<'a> {
 }
 
 impl Vm {
+    /// Compile FORM and return its entry in this VM's function table.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid form, a failed expansion that cannot
+    /// be deferred, or exhausted compiler resources.
     pub fn compile(&mut self, form: &Form) -> Result<usize> {
         // REENTRY(compile_node, held): an open compiler builder holds collection
         self.compile_node(Node::F(form))
@@ -150,13 +123,10 @@ impl Vm {
         result
     }
 
-    fn bind_lambda_params(&mut self, b: &mut Builder, parameters: &[&Form]) -> Result<usize> {
+    fn bind_lambda_params(&mut self, b: &mut Builder, parameters: Vec<Name>) -> Result<usize> {
         let mut dynamic = 0;
-        for arg in parameters {
-            let name = arg.name()?;
-            if matches!(name.source(), Some("nil" | "t")) {
-                return Err("cannot bind a constant".into());
-            }
+        for name in parameters {
+            name.check_parameter()?;
             let reg = b.reg();
             // Deliberately does NOT consult `b.local_specials`, unlike `let`.
             // GNU's `funcall_lambda` (`src/eval.c:3433`) binds arguments by
@@ -172,11 +142,8 @@ impl Vm {
                 b.emit(Op::Bind(slot, reg));
                 dynamic += 1;
             } else {
-                let cell = true;
-                b.env.insert(name, Binding { reg, cell, late: false, shadow: None });
-                if cell {
-                    b.emit(Op::Cell(reg));
-                }
+                b.env.insert(name, Binding { reg, cell: true, late: false, shadow: None });
+                b.emit(Op::Cell(reg));
             }
         }
         Ok(dynamic)
@@ -243,8 +210,12 @@ impl Vm {
             let reg = b.reg();
             b.env.insert(name.clone(), Binding { reg, ..outer[name] });
         }
-        let (parameters, required, rest) = parse_lambda_params(args)?;
-        let dynamic = self.bind_lambda_params(&mut b, &parameters)?;
+        let mut parameters = Vec::with_capacity(args.len());
+        let (arity, required, rest) = crate::ir::lambda_parameters(args, |name| {
+            parameters.push(name);
+            Ok(())
+        })?;
+        let dynamic = self.bind_lambda_params(&mut b, parameters)?;
         // BODY holds the executable forms, its metadata already parsed
         // (`closure'). Leading `declare' forms run nothing: do not invoke a
         // user-defined `declare' macro for them.
@@ -265,7 +236,7 @@ impl Vm {
         b.emit(Op::Return(r));
         let meta = FinishFn {
             args, body, names, outer, local_specials, source, keep_captures,
-            arity: parameters.len() - usize::from(rest), required, rest,
+            arity, required, rest,
         };
         self.finish_function(b, meta)
     }
@@ -312,117 +283,13 @@ impl Vm {
             }
             Err(error) => return Err(error),
         };
-        let regs = names.iter().map(|n| b.env[n].reg).collect();
-        let site = b.sites.len();
-        b.sites.push(regs);
-        let r = b.reg();
-        b.emit(Op::Closure(r, id, site));
-        Ok(r)
+        Ok(b.emit_closure(id, &names))
     }
 
     /// A `defmacro` BODY's executable forms: byte-run.el's `defmacro` keeps
     /// its docstring out of the body, as `function` would.
     pub(crate) fn macro_body<'a>(&self, body: &'a [Form]) -> &'a [Form] {
         if body.len() > 1 && self.form_is_string(&body[0]) { &body[1..] } else { body }
-    }
-
-    /// R215: a closure over an UNEXPANDED body, compiled at its first call.
-    /// It captures every visible lexical binding, since free variables are unknown
-    /// until expansion. Each capture is reported as mutated, so no binding
-    /// it can see is ever unboxed out from under the later compilation.
-    pub(crate) fn lazy_lambda(&mut self, b: &mut Builder, args: &[Form], body: &[Node<'_>], deferred: bool) -> Result<usize> {
-        let key_extra = std::mem::take(&mut self.mutator.closure_key_extra);
-        let (arity, required, rest) = lambda_arity(args)?;
-        let mut names: Vec<Name> = b.env.keys().cloned().collect();
-        names.sort();
-        let mut lazy = self.lambda_source(args, body, &names, &b.env, &b.local_specials)?;
-        lazy.deferred = deferred;
-        lazy.file_level = deferred && b.file_level;
-        let macros = self.lazy_record();
-        let environment = self.capture_layout(&names, &b.env, &b.local_specials, None);
-        let kept = self.kept_specials(&b.local_specials);
-        let key = closure_key::of_nodes(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: &kept }, args, body, &key_extra);
-        let id = self.install_code(Function {
-            capture_mutations: vec![true; names.len()],
-            code: vec![],
-            regs: names.len() + arity + usize::from(rest),
-            captures: names.len(),
-            arity, required, rest,
-            sites: vec![],
-            dynamic: Some(self.mutator.dynamic_scope),
-            environment: Some(environment),
-            lazy: Some(Arc::new(lazy)), source: None, late: Box::default(), current: None,
-            pending: None,
-            params: Some(args.to_vec()),
-            key, macros, artifact: false,
-        });
-        let regs = names.iter().map(|n| b.env[n].reg).collect();
-        let site = b.sites.len();
-        b.sites.push(regs);
-        let r = b.reg();
-        b.emit(Op::Closure(r, id, site));
-        Ok(r)
-    }
-
-    /// Compile in place, preserving the ID and capture layout. The builder
-    /// holds collection during expansion. A failed expansion stays lazy.
-    pub(crate) fn force_lazy(&mut self, id: usize) -> Result<()> {
-        let Some(original) = self.functions.get(id).and_then(|f| f.lazy.clone()) else {
-            return Ok(());
-        };
-        let lazy = self.source_binders(&original);
-        // A body `eval' compiles keeps each quoted object itself, as GNU's
-        // interpreter evaluates the very structure it was handed.
-        let body = if lazy.evaluated { self.eval_datum_form(lazy.body)? } else { self.expansion_form(lazy.body, 0)? };
-        let body = match body {
-            Form::List(forms) => forms,
-            Form::Sym(nil) if nil == "nil" => vec![],
-            _ => return Err("invalid lazy body".into()),
-        };
-        let outer = lazy.outer();
-        let saved_regime = std::mem::replace(&mut self.mutator.lazy_regime, true);
-        let saved_defer = std::mem::replace(&mut self.mutator.defer_expansion_errors, true);
-        let saved_strict = std::mem::replace(&mut self.mutator.strict_root, lazy.deferred);
-        let saved_scope = std::mem::replace(&mut self.mutator.dynamic_scope, lazy.dynamic_scope);
-        let saved_pending = std::mem::replace(&mut self.mutator.pending_specials, lazy.pending_specials.clone());
-        let saved_evaluating = std::mem::replace(&mut self.mutator.evaluating, lazy.evaluated);
-        let saved_interpreting = std::mem::replace(&mut self.mutator.interpreting_source, lazy.interpreting);
-        self.begin_compile();
-        self.mutator.keep_captures = true;
-        let scope = self.open_detached_scope();
-        // A deferred form is evaluated at its reach, as GNU's interpreter
-        // evaluates it: an unbound head is named before the arguments run.
-        self.mutator.loader_order_request = lazy.deferred;
-        self.mutator.file_level_request = lazy.file_level;
-        // REENTRY(compile_lazy_request, held): an open compiler builder holds collection
-        let result = self.compile_lazy_request(&lazy.args, &crate::node::form_nodes(&body), &outer, &lazy.local_specials);
-        self.close_scope(scope);
-        self.mutator.keep_captures = false;
-        self.mutator.compile_depth -= 1;
-        self.mutator.lazy_regime = saved_regime;
-        self.mutator.defer_expansion_errors = saved_defer;
-        self.mutator.strict_root = saved_strict;
-        self.mutator.dynamic_scope = saved_scope;
-        self.mutator.pending_specials = saved_pending;
-        self.mutator.interpreting_source = saved_interpreting;
-        self.mutator.evaluating = saved_evaluating;
-        let (compiled, names) = result?;
-        if names != lazy.names {
-            return Err("lazy body changed its capture layout".into());
-        }
-        let mut function = self.take_compiled_function(compiled);
-        // Expansion can reenter this very function and finish it first.
-        if !self.functions[id].lazy.as_ref().is_some_and(|body| Arc::ptr_eq(body, &original)) {
-            return Ok(());
-        }
-        function.capture_mutations = vec![true; names.len()];
-        // The closure stays the one its key named before its first call.
-        function.key = self.functions[id].key;
-        let live = !function.macros.is_empty() || !function.late.is_empty();
-        function.source = (live && !self.mutator.compiling_unit).then_some(lazy);
-        function.macros = macro_record::union(&self.functions[id].macros, &function.macros);
-        self.functions.set(id, Arc::new(function));
-        Ok(())
     }
 
     pub(crate) fn expr(&mut self, b: &mut Builder, f: &Form) -> Result<usize> {
@@ -525,117 +392,6 @@ impl Vm {
         let quit = result.is_err() && self.mutator.quit_unwinding;
         self.mutator.quit_unwinding = saved || quit;
         (result, quit)
-    }
-
-    /// F, whose expansion just escaped: F expands again at its reach. When
-    /// a quit from C-g left the expansion (QUIT), what left it belongs to
-    /// the evaluation it interrupted, not to the code compiled for it. So it
-    /// is held, deferred (`defer_escape`), and F's reach first takes it:
-    /// raised there, as it left and without running the macro again, the
-    /// form's own handlers see it, as GNU's see a quit in an expansion at
-    /// the reach. Should that evaluation pass the reach over, the end of the
-    /// body being compiled takes it (`function`). One neither took, because
-    /// the evaluation left some other way, ends with the request or the
-    /// worker's job (`drop_deferred_escapes`): nothing later raises it.
-    pub(crate) fn expansion_failed(&mut self, b: &mut Builder, f: &Form, quit: bool) -> Result<usize> {
-        let escape = self.mutator.propagated_escape.take();
-        let ended = match &escape {
-            Some(threaded::Escape::Error { object, .. }) => Some(*object),
-            _ => None,
-        };
-        let deferred = escape.filter(|_| quit).and_then(|escape| self.defer_escape(escape));
-        // The escape ends here, so its throw's mark retires.
-        if let Some(object) = ended {
-            self.retire_thrown_no_catch(object);
-        }
-        if let Some(id) = deferred {
-            self.expr_now(b, &take_deferred_escape_form(id))?;
-        }
-        self.reach_thunk(b, Node::F(f))
-    }
-
-    /// Hold ESCAPE for the reach that takes it by the id returned: a signal's
-    /// condition and data, or a throw's tag and value (one the expansion's
-    /// `Boundary` made a `no-catch` is that throw again). They wait in
-    /// `romacs--deferred-escapes`, a variable, so they are traced like any
-    /// value and can be seen from Lisp.
-    pub(crate) fn defer_escape(&mut self, escape: threaded::Escape) -> Option<i64> {
-        let (throw, a, b) = match escape {
-            threaded::Escape::Signal(condition, data) => (false, condition, data),
-            threaded::Escape::Error { object, .. } => {
-                let (condition, data) = self.cons_pair(object).ok()?;
-                match (self.mutator.thrown_no_catch.contains(&object), self.cons_pair(data)) {
-                    (true, Ok((tag, rest))) => match self.cons_pair(rest) {
-                        Ok((value, Value::NIL)) => (true, tag, value),
-                        _ => (false, condition, data),
-                    },
-                    _ => (false, condition, data),
-                }
-            }
-            threaded::Escape::Throw(tag, value) => (true, tag, value),
-            threaded::Escape::Normal(_) => return None,
-        };
-        self.deferred_escapes += 1;
-        let id = self.deferred_escapes;
-        let [kind, replaced] = [throw, self.mutator.quit_replaced].map(|flag| if flag { Value::TRUE } else { Value::NIL });
-        let entry = self.list_value(&[Value::integer(id).ok()?, kind, a, b, replaced]);
-        let mut pending = self.deferred_escape_list();
-        pending.push(entry);
-        self.set_deferred_escape_list(&pending);
-        Some(id)
-    }
-
-    /// The entries of `romacs--deferred-escapes`: each (ID THROW A B REPLACED).
-    fn deferred_escape_list(&mut self) -> Vec<Value> {
-        // Only `defer_escape` makes the symbol: a VM no C-g interrupted in
-        // an expansion never has it.
-        let Some(slot) = self.deferred_escapes_slot() else { return vec![] };
-        match self.var(slot) {
-            Value::UNBOUND => vec![],
-            list => self.list_values(list).unwrap_or_default(),
-        }
-    }
-
-    /// The slot itself, not an assignment: this is no user variable, and no
-    /// watcher, alias or buffer-local value may hide or reorder an entry.
-    fn set_deferred_escape_list(&mut self, entries: &[Value]) {
-        let slot = self.known_slot(Known::DeferredEscapes);
-        let cell_value = self.list_value(entries);
-        self.set_var(slot, cell_value);
-    }
-
-    /// Take the escape deferred under ID, if it still waits: whether it is
-    /// a throw, and its condition and data or tag and value.
-    pub(crate) fn take_deferred_escape(&mut self, id: i64) -> Option<(bool, Value, Value)> {
-        let mut pending = self.deferred_escape_list();
-        let at = pending.iter().position(|&entry| self.list_values(entry).is_ok_and(|e| e.first().and_then(|v| v.integer_value()) == Some(id)))?;
-        let entry = self.list_values(pending.remove(at)).ok()?;
-        self.set_deferred_escape_list(&pending);
-        // The quit C-g began, unwinding as `maybe_quit` raised it, or a cleanup's
-        // escape that replaced it (REPLACED): an expansion it leaves defers it again.
-        (self.mutator.quit_unwinding, self.mutator.quit_replaced) = (true, entry.get(4).is_some_and(|&r| r != Value::NIL));
-        Some((entry[1] != Value::NIL, entry[2], entry[3]))
-    }
-
-    /// A request or a worker's job ends: an escape still deferred was left
-    /// by an evaluation that ended some other way, and ends with it.
-    pub(crate) fn drop_deferred_escapes(&mut self) {
-        let Some(slot) = self.deferred_escapes_slot() else { return };
-        if !matches!(self.var(slot), Value::UNBOUND | Value::NIL) {
-            self.set_var(slot, Value::NIL);
-        }
-    }
-
-    /// The slot of `romacs--deferred-escapes`, once an escape was ever
-    /// deferred: none before, with no name looked up.
-    pub(crate) fn deferred_escapes_slot(&self) -> Option<usize> {
-        if self.deferred_escapes == 0 { return None; }
-        self.known_slot_peek(Known::DeferredEscapes)
-    }
-
-    /// OBJECT's error has ended: no throw's mark is kept for it.
-    pub(crate) fn retire_thrown_no_catch(&mut self, object: Value) {
-        self.mutator.thrown_no_catch.retain(|&marked| marked != object);
     }
 
     /// A call of a closure, made here, whose body is F, compiled when the
@@ -990,92 +746,4 @@ impl Vm {
 }
 
 #[cfg(test)]
-mod capture_tests {
-    use super::*;
-    #[test]
-    fn sibling_closures_share_one_mutable_cell_through_compaction() {
-        let mut vm = Vm::new();
-        let pair = vm
-            .eval_source_raw("(let ((x 7)) (cons (lambda () (setq x (1+ x))) (lambda () x)))")
-            .unwrap();
-        let mut roots = [pair];
-        vm.collect(&mut roots);
-        let (writer, reader) = vm.cons_pair(roots[0]).unwrap();
-        let w = &vm.closures[writer.index(4).unwrap()].captures;
-        let r = &vm.closures[reader.index(4).unwrap()].captures;
-        assert_eq!(w, r);
-        assert_eq!(w.len(), 1);
-        assert_eq!(w[0].tag(), 5);
-        assert_eq!(vm.cells.len(), 1);
-        vm.declare_special_raw("survivor", reader);
-        vm.collect(&mut []);
-        assert_eq!(
-            vm.cells.len(),
-            1,
-            "reader keeps the shared binding alive after writer dies"
-        );
-        let value = vm.eval_source_raw("(funcall survivor)").unwrap();
-        assert_eq!(value.as_integer().unwrap(), 7);
-    }
-
-    #[test]
-    fn immutable_captures_are_inline_values_not_shared_cells() {
-        let mut vm = Vm::new();
-        let value = vm.eval_source_raw("(let ((a 7)) (lambda () a))").unwrap();
-        let captures = &vm.closures[value.index(4).unwrap()].captures;
-        assert_eq!(
-            captures,
-            &[Value::integer(7).unwrap()],
-            "immutable binding should not be boxed"
-        );
-        assert!(vm.cells.is_empty());
-    }
-
-    #[test]
-    fn macro_expanded_mutation_shares_the_binder_not_a_snapshot() {
-        let mut vm = Vm::new();
-        let value = vm.eval_source_raw("(defmacro bump () '(setq a (1+ a))) (let ((a 0)) (let ((writer (lambda () (bump))) (reader (lambda () (bump)))) (funcall writer) (funcall reader)))").unwrap();
-        assert_eq!(
-            value.as_integer().unwrap(),
-            2,
-            "macro-introduced writes need a shared lexical cell"
-        );
-    }
-
-    #[test]
-    fn unused_lexicals_are_not_retained_by_a_closure() {
-        let mut vm = Vm::new();
-        let baseline = vm.conses.live();
-        let value = vm
-            .eval_source_raw("(let ((a (cons 1 nil)) (unused (cons 2 nil))) (lambda () a))")
-            .unwrap();
-        let mut roots = [value];
-        vm.collect(&mut roots);
-        assert_eq!(
-            vm.conses.live(),
-            baseline + 1,
-            "closure must not retain the unused cons"
-        );
-        assert_eq!(vm.closures[roots[0].index(4).unwrap()].captures.len(), 1);
-    }
-
-    #[test]
-    fn captures_only_free_variables_unless_expansion_can_change() {
-        let mut vm = Vm::new();
-        for (source, count, retained) in [
-            ("(let ((a 1) (b 2) (c 3) (d 4)) (lambda (x) (+ a x)))", 1, false),
-            ("(let ((a 1) (b 2)) (lambda (a) a))", 0, false),
-            ("(let ((a 1) (b 2)) (lambda () 'a))", 0, false),
-            ("(let ((a 1) (b 2)) (lambda () (lambda () b)))", 1, false),
-            ("(defmacro read-a () 'a) (let ((a 1) (b 2)) (lambda () (read-a)))", 2, true),
-            ("(let ((a 1) (b 2)) (lambda () (unknown-head a)))", 2, true),
-        ] {
-            let value = vm.eval_source_raw(source).unwrap();
-            let closure = &vm.closures[value.index(4).unwrap()];
-            assert_eq!(closure.captures.len(), count, "{source}");
-            let function = &vm.functions[closure.function];
-            assert_eq!(function.captures, count);
-            assert_eq!(function.source.is_some(), retained, "{source}");
-        }
-    }
-}
+mod capture_tests;

@@ -45,7 +45,7 @@ pub(crate) struct Functions {
 
 impl std::ops::Deref for Functions {
     type Target = [Arc<Function>];
-    #[inline(always)]
+    #[inline]
     fn deref(&self) -> &[Arc<Function>] {
         &self.list
     }
@@ -87,8 +87,7 @@ impl Functions {
     }
     /// FUNCTION in place of function ID.
     pub(crate) fn set(&mut self, id: usize, function: Arc<Function>) {
-        self.record(id);
-        self.list[id] = function;
+        *self.change(id) = function;
     }
     /// Function ID, to change in place.
     pub(crate) fn change(&mut self, id: usize) -> &mut Arc<Function> {
@@ -98,8 +97,7 @@ impl Functions {
     /// As `change`, for code retirement (`drop_request_function`), past the
     /// barrier's hooks: the table's `Arc` stays its own.
     pub(crate) fn collector_change(&mut self, id: usize) -> &mut Arc<Function> {
-        self.record(id);
-        &mut self.list[id]
+        self.change(id)
     }
     /// No function at all: a test's.
     #[cfg(test)]

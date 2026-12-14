@@ -93,43 +93,22 @@ impl Op {
     }
     pub(crate) fn map_registers(&mut self, map: &mut impl FnMut(usize) -> usize) {
         match self {
-            Self::Const(d, _)
-            | Self::Global(d, _)
-            | Self::Closure(d, _, _)
-            | Self::Condition(d, _, _)
-            | Self::Protect(d, _, _) => *d = map(*d),
-            Self::Move(d, s) | Self::ReadCell(d, s) | Self::WriteCell(d, s)
-            | Self::ReadLate(d, s, _) | Self::WriteLate(d, s, _) | Self::LateForwarded(d, s) => {
-                *d = map(*d);
-                *s = map(*s);
+            Self::Const(r, _) | Self::Global(r, _) | Self::Closure(r, _, _) | Self::Condition(r, _, _)
+            | Self::Protect(r, _, _) | Self::BindLate(_, r) | Self::UnbindLate(r) | Self::Cell(r)
+            | Self::SetGlobal(_, r) | Self::Bind(_, r) | Self::Define(_, r) | Self::DefineMacro(_, r)
+            | Self::Return(r) | Self::LeaveProtect(r) | Self::Unless(r, _) | Self::MapNext(r, _) => *r = map(*r),
+            Self::Move(dst, src) | Self::ReadCell(dst, src) | Self::WriteCell(dst, src)
+            | Self::ReadLate(dst, src, _) | Self::WriteLate(dst, src, _) | Self::LateForwarded(dst, src)
+            | Self::Direct(dst, _, src, _) | Self::Sealed(dst, _, src, _) | Self::Catch(dst, src, _) => {
+                *dst = map(*dst);
+                *src = map(*src);
             }
-            Self::BindLate(_, r) | Self::UnbindLate(r) => *r = map(*r),
-            Self::Cell(r)
-            | Self::SetGlobal(_, r)
-            | Self::Bind(_, r)
-            | Self::Define(_, r)
-            | Self::DefineMacro(_, r)
-            | Self::Return(r)
-            | Self::LeaveProtect(r)
-            | Self::Unless(r, _) => *r = map(*r),
-            Self::Call(d, target, start, _) | Self::MapCall(d, target, start, _) => {
-                *d = map(*d);
+            Self::Call(dst, target, start, _) | Self::MapCall(dst, target, start, _) => {
+                *dst = map(*dst);
                 *target = map(*target);
                 *start = map(*start);
             }
-            Self::MapNext(start, _) => *start = map(*start),
-            Self::Direct(d, _, start, _) | Self::Sealed(d, _, start, _) => {
-                *d = map(*d);
-                *start = map(*start);
-            }
-            Self::Catch(d, tag, _) => {
-                *d = map(*d);
-                *tag = map(*tag);
-            }
-            Self::Unbind(_)
-            | Self::Jump(_)
-            | Self::PopHandlers(_)
-            | Self::ResumeExit => {}
+            Self::Unbind(_) | Self::Jump(_) | Self::PopHandlers(_) | Self::ResumeExit => {}
         }
     }
     pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
@@ -294,6 +273,13 @@ pub(crate) enum Name {
 }
 
 impl Name {
+    pub(crate) fn check_parameter(&self) -> Result<()> {
+        if matches!(self.source(), Some("nil" | "t")) {
+            return Err("cannot bind a constant".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn source(&self) -> Option<&str> {
         match self {
             Self::Source(s) => Some(s),
@@ -318,6 +304,15 @@ pub(crate) struct Builder {
 }
 
 impl Builder {
+    /// Capture the registers in the function's ABI order and emit its closure.
+    pub(crate) fn emit_closure(&mut self, id: usize, names: &[Name]) -> usize {
+        let site = self.sites.len();
+        self.sites.push(names.iter().map(|name| self.env[name].reg).collect());
+        let result = self.reg();
+        self.emit(Op::Closure(result, id, site));
+        result
+    }
+
     pub(crate) fn reg(&mut self) -> usize {
         let r = self.next;
         self.next += 1;
@@ -333,6 +328,14 @@ impl Builder {
 /// Validate a lambda list as `Vm::function` does and return
 /// (positional parameters, required parameters, &rest present).
 pub(crate) fn lambda_arity(args: &[Form]) -> Result<(usize, usize, bool)> {
+    lambda_parameters(args, |name| name.check_parameter())
+}
+
+/// Visit each parameter in binding order. Lazy arity checks reject constants
+/// immediately, while eager compilation binds after parsing the whole list.
+pub(crate) fn lambda_parameters(
+    args: &[Form], mut visit: impl FnMut(Name) -> Result<()>,
+) -> Result<(usize, usize, bool)> {
     let mut positional = 0;
     let mut required = 0;
     let mut optional = false;
@@ -352,9 +355,7 @@ pub(crate) fn lambda_arity(args: &[Form]) -> Result<(usize, usize, bool)> {
         if matches!(name.source(), Some("&optional" | "&rest")) {
             return Err("invalid lambda argument list".into());
         }
-        if matches!(name.source(), Some("nil" | "t")) {
-            return Err("cannot bind a constant".into());
-        }
+        visit(name)?;
         if !optional && !rest {
             required += 1;
         }
@@ -368,6 +369,11 @@ pub(crate) fn lambda_arity(args: &[Form]) -> Result<(usize, usize, bool)> {
 
 impl Vm {
     /// Read compiled data only: never enters Lisp, executes code, or warms caches.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the entry is no longer live, a pending body
+    /// cannot be decoded, or a Lisp operand cannot be displayed.
     pub fn dump_ir(&self, entry: usize) -> Result<String> {
         use std::fmt::Write;
         self.require_live_function(entry)?;
@@ -398,7 +404,7 @@ impl Vm {
         Ok(out)
     }
 
-    fn format_op(&self, f: &Function, op: Op) -> Result<String> {
+    fn format_op(&self, function: &Function, op: Op) -> Result<String> {
         Ok(match op {
             Op::Const(d, v) => format!("r{d} = const {}", self.display(v)?),
             Op::Move(d, s) => format!("r{d} = r{s}"),
@@ -406,7 +412,7 @@ impl Vm {
             Op::ReadCell(d, s) => format!("r{d} = cell-value r{s}"),
             Op::WriteCell(d, s) => format!("cell-value r{d} = r{s}"),
             Op::Global(d, s) => format!("r{d} = value s{s}"),
-            Op::Sealed(d, s, a, n) => format!("r{d} = sealed s{s} r{a}..+{n}"),
+            Op::Sealed(d, s, start, count) => format!("r{d} = sealed s{s} r{start}..+{count}"),
             Op::SetGlobal(s, r) => format!("value s{s} = r{r}"),
             Op::Bind(s, r) => format!("bind-special s{s} r{r}"),
             Op::Unbind(n) => format!("unbind {n}"),
@@ -417,7 +423,7 @@ impl Vm {
             Op::LateForwarded(d, c) => format!("r{d} = late-dynamic cell r{c}"),
             Op::Jump(to) => format!("jump {to:04}"),
             Op::Unless(r, to) => format!("unless r{r} jump {to:04}"),
-            Op::Closure(d, function, site) => format!("r{d} = closure f{function} captures {:?}", f.sites[site]),
+            Op::Closure(d, target, site) => format!("r{d} = closure f{target} captures {:?}", function.sites[site]),
             Op::Define(s, r) => format!("function s{s} = r{r}"),
             Op::DefineMacro(s, r) => format!("macro s{s} = r{r}"),
             Op::Call(d, t, start, n) => format!("r{d} = funcall r{t} args r{start} count {n}"),
@@ -583,4 +589,29 @@ pub(crate) fn used_captures(b: &mut Builder, captures: usize, keep: bool) -> Vec
         }
     }
     used
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Form, LocalSpecials, NameMap, Vm, lambda_arity};
+
+    #[test]
+    fn eager_and_lazy_lambda_lists_count_bindings_and_preserve_error_order() {
+        let parameters = |names: &[&str]| names.iter().map(|name| Form::Sym((*name).into())).collect::<Vec<_>>();
+        let mut vm = Vm::new();
+        let mut compile = |args: &[Form]| {
+            vm.function(args, &[], &NameMap::default(), &LocalSpecials::default()).map(|(entry, _)| {
+                let function = &vm.functions[entry];
+                (function.arity, function.required, function.rest)
+            })
+        };
+        let args = parameters(&["a", "a", "&optional", "&other", "&rest", "r"]);
+        assert_eq!(lambda_arity(&args), Ok((3, 2, true)));
+        assert_eq!(compile(&args), Ok((3, 2, true)));
+        // A lazy arity check sees a constant immediately. The eager compiler
+        // checks the list structure first, then binds each parameter.
+        let bad = parameters(&["nil", "&rest"]);
+        assert_eq!(lambda_arity(&bad), Err("cannot bind a constant".into()));
+        assert_eq!(compile(&bad), Err("invalid lambda argument list".into()));
+    }
 }
