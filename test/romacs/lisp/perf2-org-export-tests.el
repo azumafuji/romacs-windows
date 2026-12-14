@@ -647,6 +647,29 @@
     (org-export-string-as "[[file:pic.png]]\n" 'html t)
     (should (equal observed '(1 nil)))))
 
+(ert-deftest perf2-ox-filter-plain-text-table-adopt-mid-alignment ()
+  "Plain-text filter adopting a cell onto row 3 mid-alignment updates col 2 alignment."
+  (let* ((adopted nil)
+         (org-export-with-author nil) (org-export-with-date nil)
+         (org-export-with-creator nil) (org-html-validation-link nil)
+         (org-export-time-stamp-file nil) (org-export-use-babel nil)
+         (org-export-filter-plain-text-functions
+          (list (lambda (text _be info)
+                  (when (and (not adopted) (equal text "2"))
+                    (setq adopted t)
+                    (let* ((tbl (org-element-map (plist-get info :parse-tree)
+                                    'table #'identity info t))
+                           (row3 (nth 2 (org-element-contents tbl))))
+                      (org-element-adopt
+                          row3 (org-element-create 'table-cell nil "text"))))
+                  text)))
+         (html (org-export-string-as "| a | x |\n| b | 2 |\n| c |\n" 'html t)))
+    (should (string-match-p ">text<" html))
+    (should-not (string-match-p "org-right" html))
+    (should (string-match-p "class=\"org-left\">x<" html))
+    (should (string-match-p "class=\"org-left\">2<" html))
+    (should (string-match-p "class=\"org-left\">text<" html))))
+
 (ert-deftest perf2-ox-ast-map-live-delq-ignore ()
   "Callback mutating IGNORE list via `delq' mid-traversal is observed live."
   (let* ((doc (mapconcat (lambda (i) (format "P%d.\n" i))
@@ -660,7 +683,7 @@
     (org-element-ast-map tree 'paragraph
       (lambda (p)
         (push p visited)
-        (when (eq p (nth 0 ps))
+        (when (eq p (nth 1 ps))
           (delq p7 ig)))
       ig)
     (should (memq p7 visited))))
