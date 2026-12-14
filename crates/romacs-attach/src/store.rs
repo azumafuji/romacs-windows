@@ -2,6 +2,7 @@
 //! a temporary file beside their name and renamed into place, so a reader
 //! never sees half a file and two identical writes keep one.
 use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -17,7 +18,11 @@ pub struct Stored {
 /// The lowercase hex SHA-256 of BYTES.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    let mut hex = String::with_capacity(64);
+    for byte in Sha256::digest(bytes) {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
 }
 
 /// DIR, made (mode 0700) when missing.
@@ -45,6 +50,10 @@ fn publish(dir: &Path, temporary: &Path, sha256: String, ext: &str, bytes: u64) 
 }
 
 /// BYTES in DIR as `<sha256>.<ext>`, mode 0600.
+///
+/// # Errors
+/// Returns an error if creating the directory, writing, syncing or
+/// publishing the file fails.
 pub fn store(dir: &Path, bytes: &[u8], ext: &str) -> std::io::Result<Stored> {
     ensure_dir(dir)?;
     let temporary = temporary(dir);
@@ -58,6 +67,10 @@ pub fn store(dir: &Path, bytes: &[u8], ext: &str) -> std::io::Result<Stored> {
 /// as `<sha256>.<ext>`.  The copy is `copy_file_range`'s, which shares the
 /// extents (a reflink) on a filesystem that can, so a large file costs no
 /// copy on btrfs.  A source changed since it was hashed is refused.
+///
+/// # Errors
+/// Returns an error if the copy differs from SHA256 or if creating,
+/// copying, verifying, securing or publishing it fails.
 pub fn store_copy(dir: &Path, src: &Path, sha256: String, ext: &str) -> std::io::Result<Stored> {
     ensure_dir(dir)?;
     let temporary = temporary(dir);

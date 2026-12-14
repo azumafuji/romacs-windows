@@ -24,6 +24,10 @@ use romacs_mail::query::compiler::{CompiledSearch, compile_message_where, compil
 use romacs_mail::query::date::{days_from_civil, parse_date_range, parse_utc_offset_hhmm};
 use romacs_mail::query::parser::{Expr, Term, parse_query};
 use romacs_mail::server::{ServerPaths, start_server, start_server_with_rescan};
+use romacs_mail::sync::flags::Flags;
+use romacs_mail::sync::plan::Pair;
+use romacs_mail::sync::store::{FlagPull, SyncCommit, apply_commit, load_folder};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Cursor, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -737,14 +741,14 @@ fn daemon_socket_protocol_single_instance_and_error_resilience() {
     handle.stop();
 }
 
-fn socket_reply(reader: &mut impl BufRead, id: Value) -> Value {
+fn socket_reply(reader: &mut impl BufRead, id: &Value) -> Value {
     // A rescan can broadcast after sync returns. Notifications omit id, while
     // malformed requests get an explicit JSON null id.
     for line in reader.lines() {
         let frame: Value = serde_json::from_str(&line.unwrap()).unwrap();
         assert_eq!(frame["jsonrpc"], "2.0");
         if let Some(reply_id) = frame.get("id") {
-            assert_eq!(reply_id, &id, "{frame}");
+            assert_eq!(reply_id, id, "{frame}");
             return frame;
         }
         assert!(matches!(frame["method"].as_str(), Some("status" | "changed" | "arrived")), "{frame}");
@@ -761,7 +765,7 @@ fn raw_socket_reply_distinguishes_notifications_from_null_ids() {
     let status = format_event_line("status", &json!({}));
     let error = format_error_line(&Value::Null, &MailError::Invalid("bad request".into()));
     let mut reader = Cursor::new(status + &error);
-    let reply = socket_reply(&mut reader, Value::Null);
+    let reply = socket_reply(&mut reader, &Value::Null);
     assert_eq!(reply["error"]["data"]["kind"], "invalid");
 }
 
@@ -773,19 +777,19 @@ fn assert_socket_error_resilience(socket_path: &Path) {
 
     raw.write_all(b"{not valid json\n").unwrap();
     raw.flush().unwrap();
-    let err_val = socket_reply(&mut raw_reader, Value::Null);
+    let err_val = socket_reply(&mut raw_reader, &Value::Null);
     assert_eq!(err_val["error"]["data"]["kind"], "invalid");
 
     let huge = format!("{}\n", "a".repeat(MAX_LINE_BYTES + 64));
     raw.write_all(huge.as_bytes()).unwrap();
     raw.flush().unwrap();
-    let over_val = socket_reply(&mut raw_reader, Value::Null);
+    let over_val = socket_reply(&mut raw_reader, &Value::Null);
     assert_eq!(over_val["error"]["data"]["kind"], "invalid");
 
     raw.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"status\",\"params\":{}}\n")
         .unwrap();
     raw.flush().unwrap();
-    let ok_val = socket_reply(&mut raw_reader, json!(7));
+    let ok_val = socket_reply(&mut raw_reader, &json!(7));
     assert_eq!(ok_val["result"]["index"]["messages"], 1);
 }
 
@@ -1415,16 +1419,11 @@ fn sync_commit_arrived_excludes_caught_spam() {
          Subject: Re: Project roadmap\r\n\r\n\
          Ready to merge the Rust patch after unit tests.\r\n",
     );
-    let mut commit = romacs_mail::sync::store::SyncCommit {
-        account: "Acct".into(),
-        folder: "INBOX".into(),
-        local_folder: "Acct/Inbox".into(),
-        uidvalidity: 1,
-        highest: 2,
+    let mut commit = SyncCommit {
         new_files: vec![spam_path, ham_path],
-        ..romacs_mail::sync::store::SyncCommit::default()
+        ..folder_commit("INBOX", 1, 2)
     };
-    let out = romacs_mail::sync::store::apply_commit(&mut conn, &cfg, &mut commit).expect("commit");
+    let out = apply_commit(&mut conn, &cfg, &mut commit).expect("commit");
     assert_eq!(out.inbox_arrivals, 1);
     assert_eq!(out.new_threads.len(), 1);
     assert_eq!(message_tags(&conn, "sync-spam@promo.invalid"), vec!["spam", "unread"]);
@@ -1574,6 +1573,30 @@ fn sync_and_periodic_rescan_index_local_maildir_deliveries() {
     handle2.stop();
 }
 
+fn folder_commit(folder: &str, uidvalidity: u32, highest: u32) -> SyncCommit {
+    let local = if folder == "INBOX" { "Inbox" } else { folder };
+    SyncCommit {
+        account: "Acct".into(),
+        folder: folder.into(),
+        local_folder: format!("Acct/{local}"),
+        uidvalidity,
+        highest,
+        ..SyncCommit::default()
+    }
+}
+
+fn pair(uid: u32, base: &str, flags: Flags) -> Pair {
+    Pair {
+        uid,
+        base: base.into(),
+        flags,
+    }
+}
+
+fn message_count(conn: &Connection, query: &str) -> i64 {
+    execute_count(conn, None, query, Clock { now: 0, utc_offset: 0 }).expect("count")
+}
+
 #[test]
 fn staged_sync_delivery_stays_hidden_from_rescan_until_apply_commit() {
     let tmp = TempDir::new().expect("tempdir");
@@ -1581,10 +1604,7 @@ fn staged_sync_delivery_stays_hidden_from_rescan_until_apply_commit() {
     let db_path = tmp.path().join("index.sqlite");
     let cfg = MailConfig {
         root: mail_root.to_string_lossy().into_owned(),
-        ignore: Vec::new(),
-        readonly: false,
-        accounts: Vec::new(),
-        extra: serde_json::Map::new(),
+        ..MailConfig::default()
     };
     let mut conn = open_writer(&db_path).expect("open db");
     let staged = stage_delivery(
@@ -1603,21 +1623,13 @@ fn staged_sync_delivery_stays_hidden_from_rescan_until_apply_commit() {
     // Local rescan must not see the staged `tmp/` file before `apply_commit`.
     let stats = index_maildir(&mut conn, &cfg, |_, _| {}).expect("rescan");
     assert_eq!(stats.messages_added, 0);
-    assert_eq!(
-        execute_count(&conn, None, "id:staged@example.org", Clock { now: 0, utc_offset: 0 }).unwrap(),
-        0
-    );
+    assert_eq!(message_count(&conn, "id:staged@example.org"), 0);
 
-    let mut commit = romacs_mail::sync::store::SyncCommit {
-        account: "Acct".into(),
-        folder: "Archive".into(),
-        local_folder: "Acct/Archive".into(),
-        uidvalidity: 1,
-        highest: 1,
+    let mut commit = SyncCommit {
         staged_files: vec![staged],
-        ..romacs_mail::sync::store::SyncCommit::default()
+        ..folder_commit("Archive", 1, 1)
     };
-    let out = romacs_mail::sync::store::apply_commit(&mut conn, &cfg, &mut commit).expect("commit");
+    let out = apply_commit(&mut conn, &cfg, &mut commit).expect("commit");
     assert_eq!(out.changed_threads.len(), 1);
     assert!(staged_dest.is_file());
     assert!(!staged_tmp.exists());
@@ -1630,6 +1642,29 @@ fn staged_sync_delivery_stays_hidden_from_rescan_until_apply_commit() {
     drop(dropped);
     assert!(!dropped_tmp.exists());
 
+    // Keep the failed delivery alive through the retry, including its tmp file.
+    let _partial = commit_blocked_delivery(&mut conn, &cfg, &mail_root, &staged_dest);
+    check_partial_sync(&conn, staged_dest);
+    retry_partial_delivery(&mut conn, &cfg, &mail_root);
+    check_partial_first_sync(&mut conn, &cfg, &mail_root);
+}
+
+fn stage_second_delivery(mail_root: &Path) -> romacs_mail::maildir::StagedDelivery {
+    stage_delivery(
+        &mail_root.join("Acct/Archive"),
+        "4004.4",
+        "",
+        b"Message-ID: <partial2@example.org>\r\nFrom: A <a@example.org>\r\nSubject: P2\r\n\r\nTwo.\r\n",
+    )
+    .expect("stage second delivery")
+}
+
+fn commit_blocked_delivery(
+    conn: &mut Connection,
+    cfg: &MailConfig,
+    mail_root: &Path,
+    staged_dest: &Path,
+) -> SyncCommit {
     // S11: two-message commit where the second destination is blocked commits the published
     // first message with `sync_tags` and its UID row before returning the error, so a later
     // rescan cannot mis-tag it and a sync retry picks up the second message.
@@ -1640,68 +1675,40 @@ fn staged_sync_delivery_stays_hidden_from_rescan_until_apply_commit() {
         b"Message-ID: <partial1@example.org>\r\nFrom: A <a@example.org>\r\nSubject: P1\r\n\r\nOne.\r\n",
     )
     .expect("s1");
-    let s2 = stage_delivery(
-        &mail_root.join("Acct/Archive"),
-        "4004.4",
-        "",
-        b"Message-ID: <partial2@example.org>\r\nFrom: A <a@example.org>\r\nSubject: P2\r\n\r\nTwo.\r\n",
-    )
-    .expect("s2");
+    let s2 = stage_second_delivery(mail_root);
     // S12: pair existing `4001.1` as unread baseline, then include a server-only `\Seen` pull
     // alongside the failing delivery; skipped pulls must preserve the old baseline.
-    let mut base_row = romacs_mail::sync::store::SyncCommit {
-        account: "Acct".into(),
-        folder: "Archive".into(),
-        local_folder: "Acct/Archive".into(),
-        uidvalidity: 1,
-        highest: 1,
-        rows: vec![romacs_mail::sync::plan::Pair {
-            uid: 1,
-            base: "4001.1".into(),
-            flags: romacs_mail::sync::flags::Flags::EMPTY,
-        }],
-        ..romacs_mail::sync::store::SyncCommit::default()
+    let mut base_row = SyncCommit {
+        rows: vec![pair(1, "4001.1", Flags::EMPTY)],
+        ..folder_commit("Archive", 1, 1)
     };
-    romacs_mail::sync::store::apply_commit(&mut conn, &cfg, &mut base_row).expect("seed pair");
+    apply_commit(conn, cfg, &mut base_row).expect("seed pair");
     let blocked_new = mail_root.join("Acct/Archive/new");
     std::fs::set_permissions(&blocked_new, std::fs::Permissions::from_mode(0o555)).expect("ro new");
-    let mut partial = romacs_mail::sync::store::SyncCommit {
-        account: "Acct".into(),
-        folder: "Archive".into(),
-        local_folder: "Acct/Archive".into(),
-        uidvalidity: 1,
-        highest: 4,
+    let mut partial = SyncCommit {
         rows: vec![
-            romacs_mail::sync::plan::Pair {
-                uid: 1,
-                base: "4001.1".into(),
-                flags: romacs_mail::sync::flags::Flags::from_letters("S"),
-            },
-            romacs_mail::sync::plan::Pair {
-                uid: 3,
-                base: "4003.3".into(),
-                flags: romacs_mail::sync::flags::Flags::from_letters("S"),
-            },
-            romacs_mail::sync::plan::Pair {
-                uid: 4,
-                base: "4004.4".into(),
-                flags: romacs_mail::sync::flags::Flags::EMPTY,
-            },
+            pair(1, "4001.1", Flags::from_letters("S")),
+            pair(3, "4003.3", Flags::from_letters("S")),
+            pair(4, "4004.4", Flags::EMPTY),
         ],
         staged_files: vec![s1, s2],
-        flag_pulls: vec![romacs_mail::sync::store::FlagPull {
+        flag_pulls: vec![FlagPull {
             base: "4001.1".into(),
-            path: staged_dest.clone(),
-            flags: romacs_mail::sync::flags::Flags::from_letters("S"),
+            path: staged_dest.to_owned(),
+            flags: Flags::from_letters("S"),
         }],
-        ..romacs_mail::sync::store::SyncCommit::default()
+        ..folder_commit("Archive", 1, 4)
     };
-    let err = romacs_mail::sync::store::apply_commit(&mut conn, &cfg, &mut partial);
+    let err = apply_commit(conn, cfg, &mut partial);
     std::fs::set_permissions(&blocked_new, std::fs::Permissions::from_mode(0o755)).expect("rw new");
     assert!(err.is_err());
+    partial
+}
+
+fn check_partial_sync(conn: &Connection, staged_dest: PathBuf) {
     // Published prefix is already indexed with `inbox` and its UID pairing saved; highest stayed at 1.
-    assert_eq!(message_tags(&conn, "partial1@example.org"), vec!["inbox"]);
-    let st = romacs_mail::sync::store::load_folder(&conn, "Acct", "Archive")
+    assert_eq!(message_tags(conn, "partial1@example.org"), vec!["inbox"]);
+    let st = load_folder(conn, "Acct", "Archive")
         .expect("load")
         .expect("folder");
     assert_eq!(st.highest, 1);
@@ -1709,50 +1716,39 @@ fn staged_sync_delivery_stays_hidden_from_rescan_until_apply_commit() {
     assert!(!st.pairs.iter().any(|p| p.uid == 4));
     // S12: `4001.1` kept its unread baseline, so next two-way plan pulls `\Seen` instead of clearing it.
     let p1 = st.pairs.iter().find(|p| p.uid == 1).expect("pair 1");
-    assert_eq!(p1.flags, romacs_mail::sync::flags::Flags::EMPTY);
+    assert_eq!(p1.flags, Flags::EMPTY);
     let next_plan = romacs_mail::sync::plan::plan_folder(
         romacs_mail::net::SyncMode::TwoWay,
         &st,
         &[romacs_mail::sync::plan::RemoteMsg {
             uid: 1,
-            flags: romacs_mail::sync::flags::Flags::from_letters("S"),
+            flags: Flags::from_letters("S"),
         }],
         &[romacs_mail::sync::local::LocalFile {
             base: "4001.1".into(),
             path: staged_dest,
-            flags: romacs_mail::sync::flags::Flags::EMPTY,
+            flags: Flags::EMPTY,
         }],
     );
     assert_eq!(next_plan.flags.len(), 1);
     assert!(next_plan.flags[0].push_remove.is_empty());
-    assert_eq!(next_plan.flags[0].local, Some(romacs_mail::sync::flags::Flags::from_letters("S")));
-    // Periodic rescan preserves `partial1`'s `inbox` tag; retry commit delivers `partial2`.
-    index_maildir(&mut conn, &cfg, |_, _| {}).expect("rescan after partial");
-    assert_eq!(message_tags(&conn, "partial1@example.org"), vec!["inbox"]);
-    let s2_retry = stage_delivery(
-        &mail_root.join("Acct/Archive"),
-        "4004.4",
-        "",
-        b"Message-ID: <partial2@example.org>\r\nFrom: A <a@example.org>\r\nSubject: P2\r\n\r\nTwo.\r\n",
-    )
-    .expect("s2 retry");
-    let mut retry_commit = romacs_mail::sync::store::SyncCommit {
-        account: "Acct".into(),
-        folder: "Archive".into(),
-        local_folder: "Acct/Archive".into(),
-        uidvalidity: 1,
-        highest: 4,
-        rows: vec![romacs_mail::sync::plan::Pair {
-            uid: 4,
-            base: "4004.4".into(),
-            flags: romacs_mail::sync::flags::Flags::EMPTY,
-        }],
-        staged_files: vec![s2_retry],
-        ..romacs_mail::sync::store::SyncCommit::default()
-    };
-    romacs_mail::sync::store::apply_commit(&mut conn, &cfg, &mut retry_commit).expect("retry");
-    assert_eq!(message_tags(&conn, "partial2@example.org"), vec!["inbox", "unread"]);
+    assert_eq!(next_plan.flags[0].local, Some(Flags::from_letters("S")));
+}
 
+fn retry_partial_delivery(conn: &mut Connection, cfg: &MailConfig, mail_root: &Path) {
+    // Periodic rescan preserves `partial1`'s `inbox` tag; retry commit delivers `partial2`.
+    index_maildir(conn, cfg, |_, _| {}).expect("rescan after partial");
+    assert_eq!(message_tags(conn, "partial1@example.org"), vec!["inbox"]);
+    let mut retry_commit = SyncCommit {
+        rows: vec![pair(4, "4004.4", Flags::EMPTY)],
+        staged_files: vec![stage_second_delivery(mail_root)],
+        ..folder_commit("Archive", 1, 4)
+    };
+    apply_commit(conn, cfg, &mut retry_commit).expect("retry");
+    assert_eq!(message_tags(conn, "partial2@example.org"), vec!["inbox", "unread"]);
+}
+
+fn check_partial_first_sync(conn: &mut Connection, cfg: &MailConfig, mail_root: &Path) {
     // S16: partial first sync with no preseeded `sync_folders` row still persists initial folder
     // state (`highest = 0`) with published prefix pairings so retry does not re-adopt.
     let fresh_dir = mail_root.join("Acct/FirstSync");
@@ -1772,31 +1768,18 @@ fn staged_sync_delivery_stays_hidden_from_rescan_until_apply_commit() {
     .expect("f2");
     let fresh_new = fresh_dir.join("new");
     std::fs::set_permissions(&fresh_new, std::fs::Permissions::from_mode(0o555)).expect("ro fresh new");
-    let mut first_partial = romacs_mail::sync::store::SyncCommit {
-        account: "Acct".into(),
-        folder: "FirstSync".into(),
-        local_folder: "Acct/FirstSync".into(),
-        uidvalidity: 99,
-        highest: 2,
+    let mut first_partial = SyncCommit {
         rows: vec![
-            romacs_mail::sync::plan::Pair {
-                uid: 1,
-                base: "6001.1".into(),
-                flags: romacs_mail::sync::flags::Flags::from_letters("S"),
-            },
-            romacs_mail::sync::plan::Pair {
-                uid: 2,
-                base: "6002.2".into(),
-                flags: romacs_mail::sync::flags::Flags::EMPTY,
-            },
+            pair(1, "6001.1", Flags::from_letters("S")),
+            pair(2, "6002.2", Flags::EMPTY),
         ],
         staged_files: vec![f1, f2],
-        ..romacs_mail::sync::store::SyncCommit::default()
+        ..folder_commit("FirstSync", 99, 2)
     };
-    let ferr = romacs_mail::sync::store::apply_commit(&mut conn, &cfg, &mut first_partial);
+    let ferr = apply_commit(conn, cfg, &mut first_partial);
     std::fs::set_permissions(&fresh_new, std::fs::Permissions::from_mode(0o755)).expect("rw fresh new");
     assert!(ferr.is_err());
-    let first_st = romacs_mail::sync::store::load_folder(&conn, "Acct", "FirstSync")
+    let first_st = load_folder(conn, "Acct", "FirstSync")
         .expect("load first")
         .expect("initial folder row must exist");
     assert_eq!((first_st.uidvalidity, first_st.highest), (99, 0));
@@ -1809,21 +1792,54 @@ fn rescan_preserves_index_and_retries_after_transient_dir_read_error() {
     let tmp = TempDir::new().expect("tempdir");
     let mail_root = tmp.path().join("Mail");
     let db_path = tmp.path().join("index.sqlite");
+    check_stale_siblings(&mail_root);
+
+    // S2 (initial index): an unreadable sibling folder must not have its mtime checkpointed.
     write_msg(
         &mail_root,
+        "blocked-list/cur",
+        "9.1:2,S",
+        "Message-ID: <b1@example.org>\r\nFrom: B <b@example.org>\r\nSubject: B1\r\n\r\nBlocked.\r\n",
+    );
+    let blocked_cur = mail_root.join("blocked-list/cur");
+    std::fs::set_permissions(&blocked_cur, std::fs::Permissions::from_mode(0o111)).expect("chmod 111");
+    let cfg = MailConfig {
+        root: mail_root.to_string_lossy().into_owned(),
+        readonly: true,
+        ..MailConfig::default()
+    };
+    let mut conn = open_writer(&db_path).expect("open db");
+    index_maildir(&mut conn, &cfg, |_, _| {}).expect("initial index");
+    std::fs::set_permissions(&blocked_cur, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
+    assert_eq!(message_count(&conn, "id:b1@example.org"), 0);
+    // Restoring permissions without changing mtime must still pick up `blocked-list/cur`.
+    index_maildir(&mut conn, &cfg, |_, _| {}).expect("rescan blocked");
+    assert_eq!(message_count(&conn, "id:b1@example.org"), 1);
+    apply_tags(&mut conn, "id:l1@example.org", &["important".into()], &[], 0, 0, true).unwrap();
+
+    check_unreadable_rescan(&mut conn, &cfg, &mail_root);
+    check_rename_during_rescan(&mut conn, &cfg, &mail_root);
+    check_move_to_unreadable_dir(&mut conn, &cfg, &mail_root);
+    check_symlinked_sibling(&mut conn, &cfg, &mail_root, tmp.path());
+    check_move_to_unreadable_file(&mut conn, &cfg, &mail_root);
+}
+
+fn check_stale_siblings(mail_root: &Path) {
+    write_msg(
+        mail_root,
         "local-list/cur",
         "1.1:2,S",
         "Message-ID: <l1@example.org>\r\nFrom: A <a@example.org>\r\nSubject: L1\r\n\r\nLocal one.\r\n",
     );
     write_msg(
-        &mail_root,
+        mail_root,
         "local-list/new",
         "1.9:2,",
         "Message-ID: <ignored-new@example.org>\r\nFrom: A <a@example.org>\r\nSubject: N1\r\n\r\nNew.\r\n",
     );
     // S5: nested dirs inside `cur/` must never be descended into; S6: ignore rules apply to `new`/`cur`.
     std::fs::create_dir_all(mail_root.join("local-list/cur/nested/cur")).expect("nested");
-    let discovered = discover_maildir_dirs(&mail_root, &IgnoreSet::new(&["new".into()]));
+    let discovered = discover_maildir_dirs(mail_root, &IgnoreSet::new(&["new".into()]));
     assert_eq!(discovered.len(), 1);
     assert_eq!(discovered[0].dir_path, mail_root.join("local-list/cur"));
     // S8: moving a file into `cur/` makes `cur/` stale relative to the pre-move snapshot.
@@ -1840,183 +1856,141 @@ fn rescan_preserves_index_and_retries_after_transient_dir_read_error() {
     assert!(stale.contains(&mail_root.join("local-list/cur")));
     assert!(!stale.contains(&mail_root.join("local-list/new")));
     std::fs::remove_file(mail_root.join("local-list/cur/1.9:2,S")).expect("rm moved");
+}
 
-    // S2 (initial index): an unreadable sibling folder must not have its mtime checkpointed.
-    write_msg(
-        &mail_root,
-        "blocked-list/cur",
-        "9.1:2,S",
-        "Message-ID: <b1@example.org>\r\nFrom: B <b@example.org>\r\nSubject: B1\r\n\r\nBlocked.\r\n",
-    );
-    let blocked_cur = mail_root.join("blocked-list/cur");
-    std::fs::set_permissions(&blocked_cur, std::fs::Permissions::from_mode(0o111)).expect("chmod 111");
-    let cfg = MailConfig {
-        root: mail_root.to_string_lossy().into_owned(),
-        ignore: Vec::new(),
-        readonly: true,
-        accounts: Vec::new(),
-        extra: serde_json::Map::new(),
-    };
-    let mut conn = open_writer(&db_path).expect("open db");
-    index_maildir(&mut conn, &cfg, |_, _| {}).expect("initial index");
-    std::fs::set_permissions(&blocked_cur, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
-    assert_eq!(
-        execute_count(&conn, None, "id:b1@example.org", Clock { now: 0, utc_offset: 0 }).unwrap(),
-        0
-    );
-    // Restoring permissions without changing mtime must still pick up `blocked-list/cur`.
-    index_maildir(&mut conn, &cfg, |_, _| {}).expect("rescan blocked");
-    assert_eq!(
-        execute_count(&conn, None, "id:b1@example.org", Clock { now: 0, utc_offset: 0 }).unwrap(),
-        1
-    );
-    apply_tags(&mut conn, "id:l1@example.org", &["important".into()], &[], 0, 0, true).unwrap();
-
+fn check_unreadable_rescan(conn: &mut Connection, cfg: &MailConfig, mail_root: &Path) {
     // Deliver a second file, then revoke read permission before rescan.
     write_msg(
-        &mail_root,
+        mail_root,
         "local-list/cur",
         "1.2:2,S",
         "Message-ID: <l2@example.org>\r\nFrom: A <a@example.org>\r\nSubject: L2\r\n\r\nLocal two.\r\n",
     );
     let cur_dir = mail_root.join("local-list/cur");
     std::fs::set_permissions(&cur_dir, std::fs::Permissions::from_mode(0o111)).expect("chmod 111");
-    let res = index_maildir(&mut conn, &cfg, |_, _| {});
+    let res = index_maildir(conn, cfg, |_, _| {});
     std::fs::set_permissions(&cur_dir, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
     assert!(res.is_ok());
     // Existing message and user tag survived the transient read failure.
-    assert_eq!(
-        execute_count(&conn, None, "id:l1@example.org", Clock { now: 0, utc_offset: 0 }).unwrap(),
-        1
-    );
-    assert_eq!(message_tags(&conn, "l1@example.org"), vec!["important"]);
-    assert_eq!(
-        execute_count(&conn, None, "id:l2@example.org", Clock { now: 0, utc_offset: 0 }).unwrap(),
-        0
-    );
+    assert_eq!(message_count(conn, "id:l1@example.org"), 1);
+    assert_eq!(message_tags(conn, "l1@example.org"), vec!["important"]);
+    assert_eq!(message_count(conn, "id:l2@example.org"), 0);
 
     // Saved mtime was preserved on failure, so restoring permissions picks up l2 on the next pass.
-    let stats2 = index_maildir(&mut conn, &cfg, |_, _| {}).expect("retry rescan");
+    let stats2 = index_maildir(conn, cfg, |_, _| {}).expect("retry rescan");
     assert_eq!(stats2.messages_added, 1);
-    assert_eq!(
-        execute_count(&conn, None, "id:l2@example.org", Clock { now: 0, utc_offset: 0 }).unwrap(),
-        1
-    );
+    assert_eq!(message_count(conn, "id:l2@example.org"), 1);
+}
 
+fn check_rename_during_rescan(conn: &mut Connection, cfg: &MailConfig, mail_root: &Path) {
     // S8: a second rename inside `cur/` triggered during the parse window must not erase user tags.
     let moved_from = write_msg(
-        &mail_root,
+        mail_root,
         "rename-list/new",
         "7.1:2,",
         "Message-ID: <ren@example.org>\r\nFrom: R <r@example.org>\r\nSubject: Ren\r\n\r\nBody.\r\n",
     );
     std::fs::create_dir_all(mail_root.join("rename-list/cur")).expect("cur");
-    index_maildir(&mut conn, &cfg, |_, _| {}).expect("index ren");
-    apply_tags(&mut conn, "id:ren@example.org", &["keep-tag".into()], &[], 0, 0, true).unwrap();
+    index_maildir(conn, cfg, |_, _| {}).expect("index ren");
+    apply_tags(conn, "id:ren@example.org", &["keep-tag".into()], &[], 0, 0, true).unwrap();
     let step1 = mail_root.join("rename-list/cur/7.1:2,S");
     let step2 = mail_root.join("rename-list/cur/7.1:2,FS");
     std::fs::rename(&moved_from, &step1).expect("new->cur");
     let fired = std::sync::atomic::AtomicBool::new(false);
-    index_maildir(&mut conn, &cfg, |done, total| {
+    index_maildir(conn, cfg, |done, total| {
         if done == 0 && total > 0 && !fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
             let _ = std::fs::rename(&step1, &step2);
         }
     })
     .expect("rescan during second rename");
-    assert_eq!(message_tags(&conn, "ren@example.org"), vec!["keep-tag", "unread"]);
-    index_maildir(&mut conn, &cfg, |_, _| {}).expect("follow-up rescan");
-    assert!(message_tags(&conn, "ren@example.org").contains(&"keep-tag".to_owned()));
+    assert_eq!(message_tags(conn, "ren@example.org"), vec!["keep-tag", "unread"]);
+    index_maildir(conn, cfg, |_, _| {}).expect("follow-up rescan");
+    assert!(message_tags(conn, "ren@example.org").contains(&"keep-tag".to_owned()));
 
     // S10: deleting from `cur/` when sibling `new/` is ignored removes the message cleanly.
     let ign_cfg = MailConfig {
-        root: mail_root.to_string_lossy().into_owned(),
         ignore: vec!["new".into()],
-        readonly: true,
-        accounts: Vec::new(),
-        extra: serde_json::Map::new(),
+        ..cfg.clone()
     };
     std::fs::remove_file(mail_root.join("local-list/cur/1.2:2,S")).expect("del l2");
-    index_maildir(&mut conn, &ign_cfg, |_, _| {}).expect("rescan delete with ignored new");
-    assert_eq!(
-        execute_count(&conn, None, "id:l2@example.org", Clock { now: 0, utc_offset: 0 }).unwrap(),
-        0
-    );
+    index_maildir(conn, &ign_cfg, |_, _| {}).expect("rescan delete with ignored new");
+    assert_eq!(message_count(conn, "id:l2@example.org"), 0);
+}
 
+fn check_move_to_unreadable_dir(conn: &mut Connection, cfg: &MailConfig, mail_root: &Path) {
     // S13: moving a tagged message from `new/` into an unreadable `cur/` preserves row id and tags.
     let u_src = write_msg(
-        &mail_root,
+        mail_root,
         "unreadable-move/new",
         "8.1:2,",
         "Message-ID: <umove@example.org>\r\nFrom: U <u@example.org>\r\nSubject: U\r\n\r\nBody.\r\n",
     );
     let u_cur = mail_root.join("unreadable-move/cur");
     std::fs::create_dir_all(&u_cur).expect("u_cur");
-    index_maildir(&mut conn, &cfg, |_, _| {}).expect("index umove");
-    apply_tags(&mut conn, "id:umove@example.org", &["keep-moved".into()], &[], 0, 0, true).unwrap();
+    index_maildir(conn, cfg, |_, _| {}).expect("index umove");
+    apply_tags(conn, "id:umove@example.org", &["keep-moved".into()], &[], 0, 0, true).unwrap();
     let orig_id: i64 = conn
         .query_row("SELECT id FROM messages WHERE message_id = 'umove@example.org'", [], |r| r.get(0))
         .expect("orig id");
     std::fs::rename(&u_src, u_cur.join("8.1:2,S")).expect("move to u_cur");
     std::fs::set_permissions(&u_cur, std::fs::Permissions::from_mode(0o111)).expect("chmod u_cur 111");
-    index_maildir(&mut conn, &cfg, |_, _| {}).expect("rescan with unreadable cur");
+    index_maildir(conn, cfg, |_, _| {}).expect("rescan with unreadable cur");
     std::fs::set_permissions(&u_cur, std::fs::Permissions::from_mode(0o755)).expect("chmod u_cur 755");
-    assert_eq!(message_tags(&conn, "umove@example.org"), vec!["keep-moved", "unread"]);
-    index_maildir(&mut conn, &cfg, |_, _| {}).expect("rescan after restoring u_cur");
+    assert_eq!(message_tags(conn, "umove@example.org"), vec!["keep-moved", "unread"]);
+    index_maildir(conn, cfg, |_, _| {}).expect("rescan after restoring u_cur");
     let after_id: i64 = conn
         .query_row("SELECT id FROM messages WHERE message_id = 'umove@example.org'", [], |r| r.get(0))
         .expect("after id");
     assert_eq!(after_id, orig_id);
-    assert!(message_tags(&conn, "umove@example.org").contains(&"keep-moved".to_owned()));
+    assert!(message_tags(conn, "umove@example.org").contains(&"keep-moved".to_owned()));
+}
 
+fn check_symlinked_sibling(conn: &mut Connection, cfg: &MailConfig, mail_root: &Path, tmp: &Path) {
     // S14: deleting from `cur/` beside a symlinked `new/` removes the message cleanly.
-    let sym_target = tmp.path().join("external-new");
+    let sym_target = tmp.join("external-new");
     std::fs::create_dir_all(&sym_target).expect("sym target");
     let sym_file = write_msg(
-        &mail_root,
+        mail_root,
         "symlink-list/cur",
         "9.1:2,S",
         "Message-ID: <symdel@example.org>\r\nFrom: S <s@example.org>\r\nSubject: S\r\n\r\nBody.\r\n",
     );
     std::os::unix::fs::symlink(&sym_target, mail_root.join("symlink-list/new")).expect("symlink new");
-    index_maildir(&mut conn, &cfg, |_, _| {}).expect("index symdel");
-    assert_eq!(
-        execute_count(&conn, None, "id:symdel@example.org", Clock { now: 0, utc_offset: 0 }).unwrap(),
-        1
-    );
+    index_maildir(conn, cfg, |_, _| {}).expect("index symdel");
+    assert_eq!(message_count(conn, "id:symdel@example.org"), 1);
     std::fs::remove_file(&sym_file).expect("rm symdel");
-    index_maildir(&mut conn, &cfg, |_, _| {}).expect("rescan after symdel");
-    assert_eq!(
-        execute_count(&conn, None, "id:symdel@example.org", Clock { now: 0, utc_offset: 0 }).unwrap(),
-        0
-    );
+    index_maildir(conn, cfg, |_, _| {}).expect("rescan after symdel");
+    assert_eq!(message_count(conn, "id:symdel@example.org"), 0);
+}
 
+fn check_move_to_unreadable_file(conn: &mut Connection, cfg: &MailConfig, mail_root: &Path) {
     // S17: moving a tagged message into a readable `cur/` where the destination file itself is
     // temporarily unreadable must defer removal and checkpoints until file read succeeds.
     let f_src = write_msg(
-        &mail_root,
+        mail_root,
         "unreadable-file/new",
         "10.1:2,",
         "Message-ID: <ufile@example.org>\r\nFrom: F <f@example.org>\r\nSubject: F\r\n\r\nBody.\r\n",
     );
     let f_cur = mail_root.join("unreadable-file/cur");
     std::fs::create_dir_all(&f_cur).expect("f_cur");
-    index_maildir(&mut conn, &cfg, |_, _| {}).expect("index ufile");
-    apply_tags(&mut conn, "id:ufile@example.org", &["keep-file".into()], &[], 0, 0, true).unwrap();
+    index_maildir(conn, cfg, |_, _| {}).expect("index ufile");
+    apply_tags(conn, "id:ufile@example.org", &["keep-file".into()], &[], 0, 0, true).unwrap();
     let f_orig_id: i64 = conn
         .query_row("SELECT id FROM messages WHERE message_id = 'ufile@example.org'", [], |r| r.get(0))
         .expect("f orig id");
     let f_dst = f_cur.join("10.1:2,S");
     std::fs::rename(&f_src, &f_dst).expect("move to f_dst");
     std::fs::set_permissions(&f_dst, std::fs::Permissions::from_mode(0o000)).expect("chmod 000");
-    index_maildir(&mut conn, &cfg, |_, _| {}).expect("rescan with unreadable file");
+    index_maildir(conn, cfg, |_, _| {}).expect("rescan with unreadable file");
     std::fs::set_permissions(&f_dst, std::fs::Permissions::from_mode(0o644)).expect("chmod 644");
-    assert_eq!(message_tags(&conn, "ufile@example.org"), vec!["keep-file", "unread"]);
-    index_maildir(&mut conn, &cfg, |_, _| {}).expect("rescan after restoring file perms");
+    assert_eq!(message_tags(conn, "ufile@example.org"), vec!["keep-file", "unread"]);
+    index_maildir(conn, cfg, |_, _| {}).expect("rescan after restoring file perms");
     let f_after_id: i64 = conn
         .query_row("SELECT id FROM messages WHERE message_id = 'ufile@example.org'", [], |r| r.get(0))
         .expect("f after id");
     assert_eq!(f_after_id, f_orig_id);
-    assert!(message_tags(&conn, "ufile@example.org").contains(&"keep-file".to_owned()));
+    assert!(message_tags(conn, "ufile@example.org").contains(&"keep-file".to_owned()));
 }
 
 const HTML_MAIL: &str = "Message-ID: <html1@example.test>\r\n\
@@ -2111,16 +2085,11 @@ fn daemon_show_has_html_and_html_renders_hardened_document() {
     handle.stop();
 }
 
-#[test]
-fn spam_training_excludes_archive_exports_but_keeps_imap_archive_and_eligible_paths() {
-    let tmp = TempDir::new().expect("tempdir");
-    let mail_root = tmp.path().join("Mail");
-    let db_path = tmp.path().join("index.sqlite");
-    seed_spam_fixture_maildir(&mail_root);
+fn seed_list_exports(mail_root: &Path) {
     // Standalone *-archive export messages (including a sent post) must be excluded.
     for i in 0..5 {
         write_msg(
-            &mail_root,
+            mail_root,
             "emacs-devel-archive/cur",
             &format!("archive-{i}:2,S"),
             &format!(
@@ -2134,7 +2103,7 @@ fn spam_training_excludes_archive_exports_but_keeps_imap_archive_and_eligible_pa
         );
     }
     write_msg(
-        &mail_root,
+        mail_root,
         "emacs-devel-archive/cur",
         "archive-only-sent:2,S",
         "Message-ID: <archive-only-sent@example.org>\r\n\
@@ -2144,9 +2113,12 @@ fn spam_training_excludes_archive_exports_but_keeps_imap_archive_and_eligible_pa
          Date: Wed, 03 Dec 2026 10:20:00 +0000\r\n\r\n\
          Unique token archiveonlysenttok.\r\n",
     );
+}
+
+fn seed_dual_copy(mail_root: &Path) {
     // Dual-copy message: archive copy has mangled token, Inbox copy has real ham token.
     write_msg(
-        &mail_root,
+        mail_root,
         "emacs-devel-archive/cur",
         "dual-copy:2,S",
         "Message-ID: <dual-copy@example.org>\r\n\
@@ -2157,7 +2129,7 @@ fn spam_training_excludes_archive_exports_but_keeps_imap_archive_and_eligible_pa
          Archive copy token archivecopyonlytok.\r\n",
     );
     write_msg(
-        &mail_root,
+        mail_root,
         "Acct/Inbox/cur",
         "dual-copy-inbox:2,S",
         "Message-ID: <dual-copy@example.org>\r\n\
@@ -2167,9 +2139,12 @@ fn spam_training_excludes_archive_exports_but_keeps_imap_archive_and_eligible_pa
          Date: Wed, 03 Dec 2026 10:25:00 +0000\r\n\r\n\
          Inbox copy token inboxcopyonlytok.\r\n",
     );
+}
+
+fn seed_imap_archives(mail_root: &Path) {
     // Managed IMAP folders (including Archive and 2025-archive) are personal ham.
     write_msg(
-        &mail_root,
+        mail_root,
         "Acct/Archive/cur",
         "imap-archive-1:2,S",
         "Message-ID: <imap-archive-1@example.org>\r\n\
@@ -2180,7 +2155,7 @@ fn spam_training_excludes_archive_exports_but_keeps_imap_archive_and_eligible_pa
          Personal filed ham token imaparchivehamtok.\r\n",
     );
     write_msg(
-        &mail_root,
+        mail_root,
         "Acct/2025-archive/cur",
         "imap-year-archive-1:2,S",
         "Message-ID: <imap-year-archive-1@example.org>\r\n\
@@ -2190,6 +2165,17 @@ fn spam_training_excludes_archive_exports_but_keeps_imap_archive_and_eligible_pa
          Date: Wed, 03 Dec 2026 10:35:00 +0000\r\n\r\n\
          Yearly filed ham token imapyeararchivetok.\r\n",
     );
+}
+
+#[test]
+fn spam_training_excludes_archive_exports_but_keeps_imap_archive_and_eligible_paths() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mail_root = tmp.path().join("Mail");
+    let db_path = tmp.path().join("index.sqlite");
+    seed_spam_fixture_maildir(&mail_root);
+    seed_list_exports(&mail_root);
+    seed_dual_copy(&mail_root);
+    seed_imap_archives(&mail_root);
     let cfg = MailConfig {
         root: mail_root.to_string_lossy().into_owned(),
         readonly: true,
@@ -2234,18 +2220,9 @@ fn spam_training_excludes_archive_exports_but_keeps_imap_archive_and_eligible_pa
 }
 
 fn sync_mail_copy(conn: &mut rusqlite::Connection, cfg: &MailConfig, folder: &str, raw: &str) -> usize {
-    use romacs_mail::sync::store::{SyncCommit, apply_commit};
-    let local_folder = format!("Acct/{folder}");
-    let path = write_msg(Path::new(&cfg.root), &format!("{local_folder}/new"), "5000.1", raw);
-    let mut batch = SyncCommit {
-        account: "Acct".into(),
-        folder: folder.into(),
-        local_folder,
-        uidvalidity: 1,
-        highest: 1,
-        new_files: vec![path],
-        ..SyncCommit::default()
-    };
+    let mut batch = folder_commit(folder, 1, 1);
+    let path = write_msg(Path::new(&cfg.root), &format!("{}/new", batch.local_folder), "5000.1", raw);
+    batch.new_files.push(path);
     apply_commit(conn, cfg, &mut batch).unwrap().inbox_arrivals
 }
 
@@ -2325,53 +2302,62 @@ fn archive_copy_does_not_clobber_inbox_flags_in_any_index_or_sync_path() {
         "archive :2,S copy must not mark inbox copy read"
     );
 
+    let archive_path = check_sync_after_export(&mut conn, &cfg, &mail_root);
+    check_local_delivery_after_export(&mut conn, &cfg, &mail_root);
+    check_managed_archives(&mut conn, &cfg, &mail_root);
+    check_managed_sync_after_export(&mut conn, &cfg, &mail_root);
+    check_junk_rescue(&mut conn, &cfg, &mail_root);
+    check_export_renames(&mut conn, &cfg, &mail_root, &archive_path);
+}
+
+fn check_sync_after_export(conn: &mut Connection, cfg: &MailConfig, mail_root: &Path) -> PathBuf {
     // 3. Archive indexed first; later IMAP sync delivers Inbox copy with unread + flagged + replied.
     let sync_raw = "Message-ID: <archive-then-sync@example.org>\r\n\
                     From: Eli <eli@example.org>\r\n\
                     To: Me <me@example.org>\r\n\
                     Subject: Re: thread 2\r\n\r\nReply body 2.\r\n";
     std::thread::sleep(std::time::Duration::from_millis(20));
-    let archive_path = write_msg(&mail_root, "emacs-devel-archive/cur", "hash2:2,S", sync_raw);
-    index_maildir(&mut conn, &cfg, |_, _| {}).expect("index archive first");
-    assert!(message_tags(&conn, "archive-then-sync@example.org").is_empty());
+    let archive_path = write_msg(mail_root, "emacs-devel-archive/cur", "hash2:2,S", sync_raw);
+    index_maildir(conn, cfg, |_, _| {}).expect("index archive first");
+    assert!(message_tags(conn, "archive-then-sync@example.org").is_empty());
 
-    let synced_inbox = write_msg(&mail_root, "Acct/Inbox/cur", "2000.1:2,FR", sync_raw);
-    let mut commit = romacs_mail::sync::store::SyncCommit {
-        account: "Acct".into(),
-        folder: "INBOX".into(),
-        local_folder: "Acct/Inbox".into(),
-        uidvalidity: 1,
-        highest: 1,
+    let synced_inbox = write_msg(mail_root, "Acct/Inbox/cur", "2000.1:2,FR", sync_raw);
+    let mut commit = SyncCommit {
         new_files: vec![synced_inbox.clone()],
-        ..romacs_mail::sync::store::SyncCommit::default()
+        ..folder_commit("INBOX", 1, 1)
     };
-    let out = romacs_mail::sync::store::apply_commit(&mut conn, &cfg, &mut commit).expect("commit");
+    let out = apply_commit(conn, cfg, &mut commit).expect("commit");
     assert_eq!(out.inbox_arrivals, 1);
     assert_eq!(
-        message_tags(&conn, "archive-then-sync@example.org"),
+        message_tags(conn, "archive-then-sync@example.org"),
         vec!["flagged", "inbox", "replied", "unread"]
     );
     assert!(synced_inbox.exists(), "synced inbox flags must stay intact on disk");
     assert!(archive_path.exists(), "archive :2,S file must stay untouched");
+    archive_path
+}
 
+fn check_local_delivery_after_export(conn: &mut Connection, cfg: &MailConfig, mail_root: &Path) {
     // 4. Archive indexed first; later local rescan discovers unread+flagged Inbox copy.
     let rescan_raw = "Message-ID: <archive-then-rescan@example.org>\r\n\
                       From: Stefan <stefan@example.org>\r\n\
                       To: Me <me@example.org>\r\n\
                       Subject: Re: thread 3\r\n\r\nReply body 3.\r\n";
     std::thread::sleep(std::time::Duration::from_millis(20));
-    write_msg(&mail_root, "emacs-devel-archive/cur", "hash3:2,S", rescan_raw);
-    index_maildir(&mut conn, &cfg, |_, _| {}).expect("index archive before local delivery");
-    assert!(message_tags(&conn, "archive-then-rescan@example.org").is_empty());
+    write_msg(mail_root, "emacs-devel-archive/cur", "hash3:2,S", rescan_raw);
+    index_maildir(conn, cfg, |_, _| {}).expect("index archive before local delivery");
+    assert!(message_tags(conn, "archive-then-rescan@example.org").is_empty());
 
     std::thread::sleep(std::time::Duration::from_millis(20));
-    write_msg(&mail_root, "Acct/Inbox/cur", "2001.1:2,F", rescan_raw);
-    index_maildir(&mut conn, &cfg, |_, _| {}).expect("rescan local inbox delivery");
+    write_msg(mail_root, "Acct/Inbox/cur", "2001.1:2,F", rescan_raw);
+    index_maildir(conn, cfg, |_, _| {}).expect("rescan local inbox delivery");
     assert_eq!(
-        message_tags(&conn, "archive-then-rescan@example.org"),
+        message_tags(conn, "archive-then-rescan@example.org"),
         vec!["flagged", "inbox", "unread"]
     );
+}
 
+fn check_managed_archives(conn: &mut Connection, cfg: &MailConfig, mail_root: &Path) {
     // 5. Managed IMAP folders (Archive and 2025-archive) keep existing flag reconciliation.
     for (folder, mid, base) in [
         ("Acct/Archive/cur", "managed-archive@example.org", "3000.1"),
@@ -2382,83 +2368,69 @@ fn archive_copy_does_not_clobber_inbox_flags_in_any_index_or_sync_path() {
              To: Me <me@example.org>\r\nSubject: Managed {folder}\r\n\r\nBody.\r\n"
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
-        write_msg(&mail_root, folder, &format!("{base}:2,S"), &raw);
-        index_maildir(&mut conn, &cfg, |_, _| {}).expect("index managed folder");
-        let managed_inbox = write_msg(&mail_root, "Acct/Inbox/new", &format!("{base}.in"), &raw);
-        let mut c = romacs_mail::sync::store::SyncCommit {
-            account: "Acct".into(),
-            folder: "INBOX".into(),
-            local_folder: "Acct/Inbox".into(),
-            uidvalidity: 1,
-            highest: 2,
+        write_msg(mail_root, folder, &format!("{base}:2,S"), &raw);
+        index_maildir(conn, cfg, |_, _| {}).expect("index managed folder");
+        let managed_inbox = write_msg(mail_root, "Acct/Inbox/new", &format!("{base}.in"), &raw);
+        let mut commit = SyncCommit {
             new_files: vec![managed_inbox.clone()],
-            ..romacs_mail::sync::store::SyncCommit::default()
+            ..folder_commit("INBOX", 1, 2)
         };
-        romacs_mail::sync::store::apply_commit(&mut conn, &cfg, &mut c).expect("commit managed");
-        assert_eq!(message_tags(&conn, mid), vec!["inbox"]);
+        apply_commit(conn, cfg, &mut commit).expect("commit managed");
+        assert_eq!(message_tags(conn, mid), vec!["inbox"]);
         assert!(!managed_inbox.exists(), "{folder} copy must still reconcile flags");
     }
+}
 
+fn check_managed_sync_after_export(conn: &mut Connection, cfg: &MailConfig, mail_root: &Path) {
     // 6. Export indexed first -> non-Inbox managed sync (Acct/Archive with F) -> later Inbox sync.
     let via_arch_raw = "Message-ID: <export-then-managed-then-inbox@example.org>\r\n\
                         From: Eli <eli@example.org>\r\n\
                         To: Me <me@example.org>\r\n\
                         Subject: Via managed folder\r\n\r\nBody.\r\n";
     std::thread::sleep(std::time::Duration::from_millis(20));
-    write_msg(&mail_root, "emacs-devel-archive/cur", "hash4:2,S", via_arch_raw);
-    index_maildir(&mut conn, &cfg, |_, _| {}).expect("index export first");
-    let synced_arch = write_msg(&mail_root, "Acct/Archive/cur", "4000.1:2,FS", via_arch_raw);
-    let mut c_arch = romacs_mail::sync::store::SyncCommit {
-        account: "Acct".into(),
-        folder: "Archive".into(),
-        local_folder: "Acct/Archive".into(),
-        uidvalidity: 2,
-        highest: 1,
+    write_msg(mail_root, "emacs-devel-archive/cur", "hash4:2,S", via_arch_raw);
+    index_maildir(conn, cfg, |_, _| {}).expect("index export first");
+    let synced_arch = write_msg(mail_root, "Acct/Archive/cur", "4000.1:2,FS", via_arch_raw);
+    let mut commit = SyncCommit {
         new_files: vec![synced_arch.clone()],
-        ..romacs_mail::sync::store::SyncCommit::default()
+        ..folder_commit("Archive", 2, 1)
     };
-    romacs_mail::sync::store::apply_commit(&mut conn, &cfg, &mut c_arch).expect("commit arch");
+    apply_commit(conn, cfg, &mut commit).expect("commit arch");
     assert_eq!(
-        message_tags(&conn, "export-then-managed-then-inbox@example.org"),
+        message_tags(conn, "export-then-managed-then-inbox@example.org"),
         vec!["flagged", "inbox"]
     );
     assert!(synced_arch.exists(), "managed sync over export must keep server flags");
+}
 
+fn check_junk_rescue(conn: &mut Connection, cfg: &MailConfig, mail_root: &Path) {
     // 7. Message first synced into Junk, then rescued to INBOX on server, drops `spam` tag.
     let junk_raw = "Message-ID: <junk-rescue@example.org>\r\n\
                     From: Billing <billing@example.org>\r\n\
                     To: Me <me@example.org>\r\n\
                     Subject: Important receipt\r\n\r\nReceipt body.\r\n";
-    let junk_file = write_msg(&mail_root, "Acct/Junk/new", "5000.1", junk_raw);
-    let mut c_junk = romacs_mail::sync::store::SyncCommit {
-        account: "Acct".into(),
-        folder: "Junk".into(),
-        local_folder: "Acct/Junk".into(),
-        uidvalidity: 3,
-        highest: 1,
+    let junk_file = write_msg(mail_root, "Acct/Junk/new", "5000.1", junk_raw);
+    let mut junk = SyncCommit {
         new_files: vec![junk_file],
-        ..romacs_mail::sync::store::SyncCommit::default()
+        ..folder_commit("Junk", 3, 1)
     };
-    romacs_mail::sync::store::apply_commit(&mut conn, &cfg, &mut c_junk).expect("commit junk");
-    assert_eq!(message_tags(&conn, "junk-rescue@example.org"), vec!["spam", "unread"]);
+    apply_commit(conn, cfg, &mut junk).expect("commit junk");
+    assert_eq!(message_tags(conn, "junk-rescue@example.org"), vec!["spam", "unread"]);
 
-    let rescued_file = write_msg(&mail_root, "Acct/Inbox/new", "5001.1", junk_raw);
-    let mut c_rescue = romacs_mail::sync::store::SyncCommit {
-        account: "Acct".into(),
-        folder: "INBOX".into(),
-        local_folder: "Acct/Inbox".into(),
-        uidvalidity: 1,
-        highest: 3,
+    let rescued_file = write_msg(mail_root, "Acct/Inbox/new", "5001.1", junk_raw);
+    let mut rescue = SyncCommit {
         new_files: vec![rescued_file],
-        ..romacs_mail::sync::store::SyncCommit::default()
+        ..folder_commit("INBOX", 1, 3)
     };
-    let out_rescue = romacs_mail::sync::store::apply_commit(&mut conn, &cfg, &mut c_rescue).expect("commit rescue");
+    let out_rescue = apply_commit(conn, cfg, &mut rescue).expect("commit rescue");
     assert_eq!(out_rescue.inbox_arrivals, 1);
-    assert_eq!(message_tags(&conn, "junk-rescue@example.org"), vec!["inbox", "unread"]);
+    assert_eq!(message_tags(conn, "junk-rescue@example.org"), vec!["inbox", "unread"]);
+}
 
+fn check_export_renames(conn: &mut Connection, cfg: &MailConfig, mail_root: &Path, archive_path: &Path) {
     // 8. Flag mirroring (reading/flagging a dual-copy message) never renames the read-only export file.
     apply_tags(
-        &mut conn,
+        conn,
         "id:archive-then-sync@example.org",
         &[],
         &["unread".into()],
@@ -2469,7 +2441,7 @@ fn archive_copy_does_not_clobber_inbox_flags_in_any_index_or_sync_path() {
     .expect("mark dual-copy read");
     assert!(archive_path.exists(), "flag mirroring must not rename *-archive export");
     assert_eq!(
-        message_tags(&conn, "archive-then-sync@example.org"),
+        message_tags(conn, "archive-then-sync@example.org"),
         vec!["flagged", "inbox", "replied"]
     );
 
@@ -2479,12 +2451,12 @@ fn archive_copy_does_not_clobber_inbox_flags_in_any_index_or_sync_path() {
                            To: emacs-devel@gnu.org\r\n\
                            Subject: Export only\r\n\r\nBody.\r\n";
     std::thread::sleep(std::time::Duration::from_millis(20));
-    let exp_unread = write_msg(&mail_root, "emacs-devel-archive/new", "exp1", export_only_raw);
-    index_maildir(&mut conn, &cfg, |_, _| {}).expect("index export-only unread");
-    assert_eq!(message_tags(&conn, "export-only-rename@example.org"), vec!["unread"]);
+    let exp_unread = write_msg(mail_root, "emacs-devel-archive/new", "exp1", export_only_raw);
+    index_maildir(conn, cfg, |_, _| {}).expect("index export-only unread");
+    assert_eq!(message_tags(conn, "export-only-rename@example.org"), vec!["unread"]);
     std::thread::sleep(std::time::Duration::from_millis(20));
     let exp_read = mail_root.join("emacs-devel-archive/cur/exp1:2,S");
     std::fs::rename(&exp_unread, &exp_read).unwrap();
-    index_maildir(&mut conn, &cfg, |_, _| {}).expect("rescan export-only rename");
-    assert!(message_tags(&conn, "export-only-rename@example.org").is_empty());
+    index_maildir(conn, cfg, |_, _| {}).expect("rescan export-only rename");
+    assert!(message_tags(conn, "export-only-rename@example.org").is_empty());
 }

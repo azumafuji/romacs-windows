@@ -135,7 +135,7 @@ pub(super) fn thread_words(conn: &Connection, thread: i64, shared: &SharedState)
 }
 
 /// `addresses {text, limit?}`: the most used people whose name or address holds `text`.
-pub(super) fn handle_addresses(params: &Value, shared: &SharedState) -> Result<Value, MailError> {
+pub(super) fn handle_addresses(params: &Value, shared: &SharedState) -> Value {
     let text = params.get("text").and_then(Value::as_str).unwrap_or("");
     let limit = params
         .get("limit")
@@ -145,12 +145,11 @@ pub(super) fn handle_addresses(params: &Value, shared: &SharedState) -> Result<V
         .min(MAX_ADDRESSES);
     // Never read on a client's thread: until the book is read, nobody.
     let kept = shared.find.book.read().ok().and_then(|b| b.clone());
-    let people = match kept {
-        Some(book) => book.lookup(text, limit),
-        None => {
-            shared.find.refresh_book(&shared.paths.index_path);
-            Vec::new()
-        }
+    let people = if let Some(book) = kept {
+        book.lookup(text, limit)
+    } else {
+        shared.find.refresh_book(&shared.paths.index_path);
+        Vec::new()
     };
-    Ok(json!({ "addresses": people }))
+    json!({ "addresses": people })
 }

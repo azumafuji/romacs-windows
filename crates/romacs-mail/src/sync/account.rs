@@ -145,15 +145,15 @@ pub fn dry_run(ctx: &AccountCtx) -> AccountReport {
 /// Run the account until told to stop: a pass at start, then one per wake-up
 /// or poll, with backoff after failures.
 pub fn run_account(
-    ctx: AccountCtx,
-    rx: Receiver<Wake>,
-    tx: Sender<Wake>,
-    stop: Arc<StopSignal>,
-    host: Arc<dyn SyncHost>,
-    statuses: Statuses,
+    ctx: &AccountCtx,
+    rx: &Receiver<Wake>,
+    tx: &Sender<Wake>,
+    stop: &Arc<StopSignal>,
+    host: &dyn SyncHost,
+    statuses: &Statuses,
 ) {
     let mut idle = None;
-    account_loop(&ctx, &rx, &tx, &stop, host.as_ref(), &statuses, &mut idle);
+    account_loop(ctx, rx, tx, stop, host, statuses, &mut idle);
     stop.set();
     if let Some(idle) = idle {
         let _ = idle.join();

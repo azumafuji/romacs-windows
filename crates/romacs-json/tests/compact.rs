@@ -63,9 +63,9 @@ fn copy_bounds_container_depth_before_writing() {
     assert!(serde_json::from_str::<Value>(&record.replace("[]", "[[]]")).is_err());
 }
 
-fn random(state: &mut u64) -> usize {
+fn random(state: &mut u64) -> u32 {
     *state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-    (*state >> 32) as usize
+    (*state >> 32) as u32
 }
 
 fn document(seed: &mut u64, depth: usize) -> String {
@@ -73,13 +73,13 @@ fn document(seed: &mut u64, depth: usize) -> String {
     match n % if depth > 0 { 7 } else { 5 } {
         0 => "null".into(),
         1 => if n & 1 == 0 { "true" } else { "false" }.into(),
-        2 => (n as i32).to_string(),
+        2 => n.cast_signed().to_string(),
         3 => serde_json::to_string(&format!("🙂 \" é / \\ \n\0 @{n}")).unwrap(),
-        4 => serde_json::to_string(&(n as f64 * -0.125)).unwrap(),
+        4 => serde_json::to_string(&(f64::from(n) * -0.125)).unwrap(),
         5 => format!("[ {} ]", (0..n % 5).map(|_| document(seed, depth - 1)).collect::<Vec<_>>().join(" , ")),
         _ => {
             let fields = (0..n % 6).map(|_| {
-                let key = ["z", "a", "ä", "é", "😊", ""][random(seed) % 6];
+                let key = ["z", "a", "ä", "é", "😊", ""][usize::try_from(random(seed) % 6).unwrap()];
                 format!(" {key:?} : {}", document(seed, depth - 1))
             }).collect::<Vec<_>>();
             format!("{{ {} }}", fields.join(" , "))

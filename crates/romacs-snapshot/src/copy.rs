@@ -42,6 +42,7 @@ pub(crate) fn broken(what: &str) -> ! {
 }
 
 /// The T BOXED holds, as the copy put it there.
+#[must_use]
 pub fn unbox<T: 'static>(boxed: Box<dyn Any>) -> T {
     match boxed.downcast::<T>() {
         Ok(value) => *value,
@@ -110,6 +111,7 @@ impl Copier {
     }
 
     /// The copy of the `Rc` at ADDRESS, once one is made.
+    #[must_use]
     pub fn rc_made<T: ?Sized + 'static>(&self, address: usize) -> Option<std::rc::Rc<T>> {
         let weak = entry::<std::rc::Weak<T>>(self.shared.get(&address)?.as_ref());
         // Only a value being made has no strong copy yet: a cycle of
@@ -137,6 +139,7 @@ impl Copier {
     }
 
     /// As `rc_made`, for an `Arc`.
+    #[must_use]
     pub fn arc_made<T: ?Sized + 'static>(&self, address: usize) -> Option<std::sync::Arc<T>> {
         let weak = entry::<std::sync::Weak<T>>(self.shared.get(&address)?.as_ref());
         Some(weak.upgrade().unwrap_or_else(|| broken("a cycle of shared pointers")))
@@ -271,6 +274,7 @@ pub fn fresh<T: crate::Schema + Default>() -> T {
 /// value of its own, which holds none.
 pub trait Disarm: Sized {
     /// This value, an at-rest variant, made inert.
+    #[must_use]
     fn disarmed(&self, c: &mut Copier) -> Self;
 }
 

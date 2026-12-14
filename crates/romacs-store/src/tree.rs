@@ -101,17 +101,17 @@ pub(crate) type Placed<'a, T> = (&'a T, usize);
 /// The edge byte a range search stopped at, and the item there unless a whole subtree matched.
 pub(crate) type Hit<'a, T> = (usize, Option<Placed<'a, T>>);
 
-#[inline(always)]
+#[inline]
 fn total<T: Summarized>(link: Option<&Arc<Node<T>>>) -> usize {
     link.map_or(0, |n| n.summary.len())
 }
 
-#[inline(always)]
+#[inline]
 fn item_len<T: Summarized>(n: &Node<T>) -> usize {
     n.item.item_len()
 }
 
-#[inline(always)]
+#[inline]
 fn count<T: Summarized>(link: Option<&Arc<Node<T>>>) -> usize {
     link.map_or(0, |n| n.count)
 }
@@ -258,11 +258,11 @@ fn insert_interior<T: Item>(
     }
     let n = Arc::make_mut(node);
     let before = total(n.left.as_ref());
-    let ilen = item_len(n);
+    let item_bytes = item_len(n);
     if at < before {
         insert_interior(&mut n.left, at, len, now, p1, p2, shrink, update);
-    } else if at >= before + ilen {
-        insert_interior(&mut n.right, at - before - ilen, len, now, p1, p2, shrink, update);
+    } else if at >= before + item_bytes {
+        insert_interior(&mut n.right, at - before - item_bytes, len, now, p1, p2, shrink, update);
     } else {
         let (left_part, mut tail) = n.item.split(at - before);
         shrink(&mut tail);
@@ -426,12 +426,12 @@ impl<T: Summarized> Default for Tree<T> {
 
 impl<T: Summarized> Tree<T> {
     /// Borrow the root summary without cloning.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn summary_ref(&self) -> Option<&T::Summary> {
         self.root.as_ref().map(|n| &n.summary)
     }
 
-    #[inline(always)]
+    #[inline]
     pub(crate) fn len(&self) -> usize {
         self.root.as_ref().map_or(0, |n| n.summary.len())
     }

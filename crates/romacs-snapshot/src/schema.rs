@@ -50,6 +50,7 @@ pub trait Schema: 'static {
     /// copying thread's allocator (`crate::copy`). At-rest fields are their
     /// defaults in it, at-rest variants disarmed (`Disarm`), and no hash
     /// table in it is empty, so it is settled.
+    #[must_use]
     fn copy(&self, c: &mut Copier) -> Self
     where
         Self: Sized;

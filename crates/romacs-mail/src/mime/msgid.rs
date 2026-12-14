@@ -99,11 +99,10 @@ fn bracketed(raw: &str) -> (Vec<String>, String) {
             }
             ('<', Some(buf)) => buf.clear(),
             (c, Some(buf)) if !c.is_whitespace() => buf.push(c),
-            (_, Some(_)) => {}
             ('<', None) => id = Some(String::new()),
             ('"', None) => quoted = true,
             ('(', None) => depth = 1,
-            (',', None) => {}
+            (_, Some(_)) | (',', None) => {}
             (c, None) => {
                 rest.push(c);
                 prose.push(c);

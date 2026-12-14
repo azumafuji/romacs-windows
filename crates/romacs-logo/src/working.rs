@@ -8,7 +8,7 @@
 //! clock runs while the user is asked; failed, it is cut.  A frame is a
 //! pure function of the work's state, its beats, the thread's colour and
 //! the seconds of motion.
-use crate::Cell;
+use crate::{Cell, channel_level, coordinate, raster_index};
 
 /// How the work goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -31,6 +31,7 @@ const STEP: usize = 1;
 /// COLS cells of the thread for WORK in COLOUR (RGB), BEATS of progress
 /// reported, after MOVED seconds; its bead, a knot of the wave's dots
 /// where it is, in `BEAD_COLOUR` (the text's colour).
+#[must_use]
 pub fn thread(cols: usize, work: Work, beats: u64, colour: u32, bead_colour: u32, moved: f64) -> Vec<Cell> {
     let tau = std::f64::consts::TAU;
     let (amplitude, centre) = match work {
@@ -38,6 +39,7 @@ pub fn thread(cols: usize, work: Work, beats: u64, colour: u32, bead_colour: u32
         Work::Idle | Work::Failed => (0.0, 2.0),
         Work::Waiting => (0.0, 1.0),
     };
+    #[expect(clippy::cast_possible_truncation, reason = "Beat positions wrap at the native word width before reducing to the row")]
     let bead = (beats as usize).wrapping_mul(STEP) % cols.max(1);
     (0..cols).map(|cell| {
         // Failed: cut in its middle, when it has room for a cut (as
@@ -48,9 +50,9 @@ pub fn thread(cols: usize, work: Work, beats: u64, colour: u32, bead_colour: u32
         }
         let mut bits = 0u8;
         for (x, column) in DOTS.iter().enumerate() {
-            let dot = (cell * 2 + x) as f64;
+            let dot = coordinate(cell * 2 + x);
             let y = centre + amplitude * (tau * (dot / WAVE - SPEED * moved)).sin();
-            let row = (y.round() as usize).min(3);
+            let row = raster_index(y.round()).min(3);
             bits |= column[row];
             // The knot: the wave's dot thickened by its neighbours above
             // and below, so its shape tells it from the thread whatever
@@ -71,7 +73,7 @@ pub fn thread(cols: usize, work: Work, beats: u64, colour: u32, bead_colour: u32
 
 /// COLOUR's channels times SHADE.
 fn scale(colour: u32, shade: f64) -> u32 {
-    let channel = |shift: u32| ((f64::from((colour >> shift) & 0xff) * shade).round().clamp(0.0, 255.0) as u32) << shift;
+    let channel = |shift: u32| channel_level((f64::from((colour >> shift) & 0xff) * shade).round().clamp(0.0, 255.0)) << shift;
     channel(16) | channel(8) | channel(0)
 }
 

@@ -45,11 +45,15 @@ pub struct DisplaySession {
 }
 
 impl DisplaySession {
+    #[must_use]
     pub fn env(&self) -> &[(String, String)] {
         &self.env
     }
 
     /// Launch a client with its own home and only this session's display.
+    ///
+    /// # Errors
+    /// Fails if the private client directories cannot be created or secured.
     pub fn isolated_command(&self, root: &Path, program: &str) -> io::Result<Command> {
         let mut command = isolated_command(root, program)?;
         command.envs(self.env.iter().filter(|(_, value)| !value.is_empty())
@@ -92,11 +96,19 @@ impl Drop for DisplaySession {
     }
 }
 
+/// Start an isolated 1280 by 800 display.
+///
+/// # Errors
+/// Returns the setup or startup error from [`start_xvfb_with_size`].
 pub fn start_xvfb(artifact_root: &Path) -> io::Result<DisplaySession> {
     start_xvfb_with_size(artifact_root, 1280, 800)
 }
 
 /// An isolated framebuffer large enough for every pixel of a scaled compositor.
+///
+/// # Errors
+/// Fails for a zero dimension or when no private display can be prepared,
+/// started and reached with its own authority file.
 pub fn start_xvfb_with_size(
     artifact_root: &Path,
     width: u32,
@@ -185,7 +197,7 @@ fn add_cookie(authority: &Path, display: &str) -> io::Result<()> {
     getrandom::fill(&mut cookie).map_err(|error| {
         io::Error::other(format!("failed to create Xauthority cookie: {error}"))
     })?;
-    let cookie = cookie.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let cookie = format!("{:032x}", u128::from_be_bytes(cookie));
     let xauth = spawned("xauth", display_tool("xauth")
         .arg("-f")
         .arg(authority)
@@ -465,12 +477,12 @@ fn wait_for_wlroots_socket(
         }
         if let Some(socket) = fs::read_dir(artifact_root)?
             .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .find(|p| {
-                let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
-                matches!(name, Some(n) if n.starts_with("wayland-") && !n.ends_with(".lock"))
+            .map(|entry| entry.file_name())
+            .find(|name| {
+                name.to_string_lossy().starts_with("wayland-")
+                    && Path::new(name).extension().is_none_or(|ext| ext != "lock")
             })
-            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .map(|name| name.to_string_lossy().into_owned())
         {
             return Ok(socket);
         }

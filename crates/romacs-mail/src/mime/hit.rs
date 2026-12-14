@@ -27,7 +27,7 @@ struct Needle {
 /// filter words.
 #[derive(Debug, Clone)]
 pub struct Needles {
-    needles: Vec<Needle>,
+    words: Vec<Needle>,
     /// Terms of several words (a quoted phrase, `follow-up`): their words
     /// in order, nothing but punctuation and spaces between.
     phrases: Vec<Vec<Needle>>,
@@ -66,13 +66,13 @@ impl Needles {
                 }
             }
         }
-        Self { needles, phrases, mode }
+        Self { words: needles, phrases, mode }
     }
 
     /// Whether there is nothing to look for.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.needles.is_empty()
+        self.words.is_empty()
     }
 
     /// Where each word lies in `line`, as (start, end) character
@@ -81,7 +81,7 @@ impl Needles {
     pub fn spans(&self, line: &str) -> Vec<(usize, usize)> {
         let hay = fold(line);
         let mut spans = Vec::new();
-        for needle in &self.needles {
+        for needle in &self.words {
             let n = needle.word.len();
             if n == 0 || n > hay.len() {
                 continue;
@@ -152,7 +152,7 @@ impl Needles {
     /// Whether `hay`, text already `fold`ed, holds every word.
     #[must_use]
     pub fn all_in_folded(&self, hay: &[char]) -> bool {
-        self.needles.iter().all(|needle| {
+        self.words.iter().all(|needle| {
             let n = needle.word.len();
             n <= hay.len() && (0..=hay.len() - n).any(|at| hay[at..at + n] == needle.word[..] && self.bounded(hay, at, n, needle.prefix))
         })

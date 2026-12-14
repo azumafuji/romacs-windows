@@ -171,6 +171,13 @@ fn count_with_nl(bytes: &[u8], pred: impl Fn(u8) -> bool) -> (usize, usize) {
     (hit, nl)
 }
 
+#[expect(clippy::cast_possible_truncation, reason = "Chunk metrics count at most one hit per raw byte")]
+fn block_metric(n: usize) -> u16 {
+    const { assert!(CHUNK_BYTES <= u16::MAX as usize) }
+    debug_assert!(n <= CHUNK_BYTES);
+    n as u16
+}
+
 #[inline]
 fn count_with_nl_blocks(
     bytes: &[u8],
@@ -192,7 +199,7 @@ fn count_with_nl_blocks(
         let (h, n) = count_lanes_64(lanes, &pred);
         metric += if invert { BLOCK_BYTES - h } else { h };
         nl += n;
-        blocks.push(metric as u16);
+        blocks.push(block_metric(metric));
     }
     let (rh, rn) = count_with_nl(rem, pred);
     metric += if invert { rem.len() - rh } else { rh };
@@ -738,10 +745,7 @@ impl Chunk {
             chunk = chunk.split_at_raw(lo).1;
         }
         let keep = hi - lo;
-        if keep < chunk.raw_len() {
-            chunk = chunk.split_at_raw(keep).0;
-        }
-        chunk
+        if keep < chunk.raw_len() { chunk.split_at_raw(keep).0 } else { chunk }
     }
 
     fn split_at_raw(&self, mid: usize) -> (Self, Self) {
@@ -784,23 +788,17 @@ impl Chunk {
         };
         let abs_mid = self.start + mid;
         let left_metric = if self.is_expanded_raw() { l_high } else { l_chars };
-        (
-            part(self.start, abs_mid, l_chars, l_nl, l_high, self.block_base),
-            part(
-                abs_mid,
-                self.end,
-                self.chars - l_chars,
-                self.newlines - l_nl,
-                self.high_bytes - l_high,
-                self.block_base.saturating_add(left_metric as u16),
-            ),
-        )
+        let left = part(self.start, abs_mid, l_chars, l_nl, l_high, self.block_base);
+        let right_base = self.block_base.saturating_add(block_metric(left_metric));
+        let right = part(abs_mid, self.end, self.chars - l_chars, self.newlines - l_nl,
+                         self.high_bytes - l_high, right_base);
+        (left, right)
     }
 }
 
 impl Summarized for Chunk {
     type Summary = TextSummary;
-    #[inline(always)]
+    #[inline]
     fn item_len(&self) -> usize {
         self.gnu_len()
     }

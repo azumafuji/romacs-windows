@@ -1060,16 +1060,16 @@ mod store_tests {
             ).unwrap();
             buf.apply(romacs_store::Op::Overlay { id: ov_id, edit: romacs_store::OverlayEdit::Face(Some(romacs_store::props::FaceKey(9))) }, &mut place).unwrap();
             buf.apply(romacs_store::Op::Overlay { id: ov_id, edit: romacs_store::OverlayEdit::Display(Some(romacs_store::props::DisplayKey(11))) }, &mut place).unwrap();
-            let copied = buf.copy(&mut copier);
-            assert_eq!(copied.text().is_multibyte(), buf.text().is_multibyte());
-            assert_eq!(copied.text().internal(0..copied.text().len_bytes()), buf.text().internal(0..buf.text().len_bytes()));
-            assert_eq!(copied.markers().resolve(a), Some(0));
-            assert_eq!(copied.markers().bias(a), Some(romacs_store::Bias::Left));
-            assert_eq!(copied.markers().resolve(b), Some(buf.text().len_bytes()));
-            assert_eq!(copied.markers().bias(b), Some(romacs_store::Bias::Right));
-            assert_eq!(copied.markers().in_range(0, buf.text().len_bytes()), vec![a, b]);
-            assert_eq!(copied.overlays().range(ov_id), Some(0..buf.text().len_bytes()));
-            let cov = copied.overlays().get(ov_id).unwrap();
+            let snapshot = buf.copy(&mut copier);
+            assert_eq!(snapshot.text().is_multibyte(), buf.text().is_multibyte());
+            assert_eq!(snapshot.text().internal(0..snapshot.text().len_bytes()), buf.text().internal(0..buf.text().len_bytes()));
+            assert_eq!(snapshot.markers().resolve(a), Some(0));
+            assert_eq!(snapshot.markers().bias(a), Some(romacs_store::Bias::Left));
+            assert_eq!(snapshot.markers().resolve(b), Some(buf.text().len_bytes()));
+            assert_eq!(snapshot.markers().bias(b), Some(romacs_store::Bias::Right));
+            assert_eq!(snapshot.markers().in_range(0, buf.text().len_bytes()), vec![a, b]);
+            assert_eq!(snapshot.overlays().range(ov_id), Some(0..buf.text().len_bytes()));
+            let cov = snapshot.overlays().get(ov_id).unwrap();
             assert_eq!((cov.front_advance, cov.rear_advance, cov.owner, cov.face, cov.display), (true, false, 7, Some(romacs_store::props::FaceKey(9)), Some(romacs_store::props::DisplayKey(11))));
             let mut partial = Partial::default();
             let stepped = buf.copy_step(&mut partial, &mut copier).unwrap();
@@ -1079,22 +1079,22 @@ mod store_tests {
         }
     }
 
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct TestVal(u64);
+    impl romacs_store::Value for TestVal {
+        fn is_nil(&self) -> bool { self.0 == 0 }
+        fn key_list(_: &[romacs_store::Key]) -> Self { Self(0) }
+        fn fixnum(n: u64) -> Self { Self(n) }
+    }
+    impl Schema for TestVal {
+        fn walk(&self, _: &mut Walk<'_>) {}
+        fn any(&self) -> Option<&dyn Any> { Some(self) }
+        fn settle(&mut self, _: &mut Settle) {}
+        fn copy(&self, _: &mut Copier) -> Self { Self(self.0) }
+    }
+
     #[test]
     fn store_buffer_copy_preserves_properties() {
-        #[derive(Clone, Debug, PartialEq, Eq)]
-        struct TestVal(u64);
-        impl romacs_store::Value for TestVal {
-            fn is_nil(&self) -> bool { self.0 == 0 }
-            fn key_list(_: &[romacs_store::Key]) -> Self { Self(0) }
-            fn fixnum(n: u64) -> Self { Self(n) }
-        }
-        impl Schema for TestVal {
-            fn walk(&self, _: &mut Walk<'_>) {}
-            fn any(&self) -> Option<&dyn Any> { Some(self) }
-            fn settle(&mut self, _: &mut Settle) {}
-            fn copy(&self, _: &mut Copier) -> Self { Self(self.0) }
-        }
-
         let mut buf: romacs_store::Buffer<TestVal> =
             romacs_store::Buffer::new(&romacs_store::Piece::plain("abcdef"), true);
         let k1 = romacs_store::Key(2);
@@ -1102,12 +1102,12 @@ mod store_tests {
         assert!(buf.put_props(0..3, &[(k1, TestVal(11), romacs_store::Typed::None)]));
         assert!(buf.put_props(2..6, &[(k2, TestVal(22), romacs_store::Typed::None)]));
         let mut copier = Copier::new();
-        let copied = buf.copy(&mut copier);
-        assert_eq!(copied.props_at(0).get(k1).map(|p| &p.value), Some(&TestVal(11)));
-        assert_eq!(copied.props_at(2).get(k1).map(|p| &p.value), Some(&TestVal(11)));
-        assert_eq!(copied.props_at(2).get(k2).map(|p| &p.value), Some(&TestVal(22)));
-        assert!(copied.props_at(5).get(k1).is_none());
-        assert_eq!(copied.props_at(5).get(k2).map(|p| &p.value), Some(&TestVal(22)));
+        let snapshot = buf.copy(&mut copier);
+        assert_eq!(snapshot.props_at(0).get(k1).map(|p| &p.value), Some(&TestVal(11)));
+        assert_eq!(snapshot.props_at(2).get(k1).map(|p| &p.value), Some(&TestVal(11)));
+        assert_eq!(snapshot.props_at(2).get(k2).map(|p| &p.value), Some(&TestVal(22)));
+        assert!(snapshot.props_at(5).get(k1).is_none());
+        assert_eq!(snapshot.props_at(5).get(k2).map(|p| &p.value), Some(&TestVal(22)));
 
         let runs_copy = buf.props().copy(&mut copier);
         assert_eq!(runs_copy.len(), 6);

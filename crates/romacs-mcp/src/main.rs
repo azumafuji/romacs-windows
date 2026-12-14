@@ -12,13 +12,11 @@ fn main() {
             std::process::exit(inspect(&args));
         }
         if args.iter().any(|arg| arg == "--reconnect") {
-            match reconnecting(&args) {
-                Some(config) => reconnect::main(config),
-                None => {
-                    eprintln!("usage: romacs-mcp (--socket ABSOLUTE-PATH | --server NAME) --reconnect --session ID [--reply-timeout SECONDS] [--restart-pending FILE]");
-                    std::process::exit(1);
-                }
-            }
+            let Some(config) = reconnecting(&args) else {
+                eprintln!("usage: romacs-mcp (--socket ABSOLUTE-PATH | --server NAME) --reconnect --session ID [--reply-timeout SECONDS] [--restart-pending FILE]");
+                std::process::exit(1);
+            };
+            reconnect::main(config);
         }
         relay::main();
     }
@@ -78,8 +76,10 @@ pub(crate) fn inspect_answer(socket: &std::path::Path) -> std::io::Result<Vec<u8
 pub(crate) fn server_socket(name: &str) -> Option<std::path::PathBuf> {
     let valid = (1..=32).contains(&name.len()) && !name.starts_with('.')
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(format!("/tmp/romacs{}", uid())));
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(
+        || std::path::PathBuf::from(format!("/tmp/romacs{}", uid())),
+        std::path::PathBuf::from,
+    );
     valid.then(|| runtime.join("romacs").join(name).join("server.sock"))
 }
 

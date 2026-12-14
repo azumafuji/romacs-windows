@@ -57,6 +57,9 @@ fn reduce(value: &mut Value, store: &Path) -> std::io::Result<()> {
 /// LINE with its extractable blocks stored in STORE and replaced by
 /// references.  A line that cannot hold one, or is not JSON, comes back as
 /// it is.
+///
+/// # Errors
+/// Returns the storage error if an extracted block cannot be saved.
 pub fn reduce_line(line: &str, store: &Path) -> std::io::Result<String> {
     if !may_hold(line) {
         return Ok(line.to_owned());

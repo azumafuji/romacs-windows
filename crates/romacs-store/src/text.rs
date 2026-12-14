@@ -41,6 +41,13 @@ pub(crate) enum PieceData {
     Chunks(Arc<[Chunk]>),
 }
 
+fn inline_bytes(bytes: &[u8]) -> ([u8; INLINE_MAX], u8) {
+    let mut buf = [0; INLINE_MAX];
+    buf[..bytes.len()].copy_from_slice(bytes);
+    let Ok(len) = u8::try_from(bytes.len()) else { unreachable!("fits the inline buffer") };
+    (buf, len)
+}
+
 /// An immutable text payload: small payloads (`<= 32` bytes) live inline with
 /// zero heap allocations; larger payloads are a list of bounded shared chunks.
 /// Cloning is O(1); every insertion into a [`Text`] builds fresh treap priorities.
@@ -81,11 +88,7 @@ impl Eq for Piece {}
 impl Piece {
     pub(crate) fn empty(multibyte: bool) -> Self {
         Self {
-            data: PieceData::Inline {
-                buf: [0; INLINE_MAX],
-                len: 0,
-                enc: Encoding::Internal { utf8: true },
-            },
+            data: PieceData::Inline { buf: [0; INLINE_MAX], len: 0, enc: Encoding::Internal { utf8: true } },
             summary: TextSummary::default(),
             multibyte,
         }
@@ -95,16 +98,11 @@ impl Piece {
         if bytes.is_empty() {
             return Self::empty(true);
         }
-        let mut buf = [0u8; INLINE_MAX];
-        buf[..bytes.len()].copy_from_slice(bytes);
+        let (buf, len) = inline_bytes(bytes);
         let (chars, newlines) = crate::chunk::count_internal_metrics(bytes);
         let non_ascii = chars != bytes.len();
         Self {
-            data: PieceData::Inline {
-                buf,
-                len: bytes.len() as u8,
-                enc: Encoding::Internal { utf8: true },
-            },
+            data: PieceData::Inline { buf, len, enc: Encoding::Internal { utf8: true } },
             summary: TextSummary {
                 bytes: bytes.len(),
                 chars,
@@ -120,8 +118,7 @@ impl Piece {
         if bytes.is_empty() {
             return Self::empty(multibyte);
         }
-        let mut buf = [0u8; INLINE_MAX];
-        buf[..bytes.len()].copy_from_slice(bytes);
+        let (buf, len) = inline_bytes(bytes);
         let (high, newlines) = crate::chunk::count_raw_metrics(bytes);
         let (enc, gnu_bytes) = if high == 0 {
             (Encoding::Internal { utf8: true }, bytes.len())
@@ -130,11 +127,7 @@ impl Piece {
             (Encoding::Raw { multibyte }, gnu)
         };
         Self {
-            data: PieceData::Inline {
-                buf,
-                len: bytes.len() as u8,
-                enc,
-            },
+            data: PieceData::Inline { buf, len, enc },
             summary: TextSummary {
                 bytes: gnu_bytes,
                 chars: bytes.len(),
@@ -1003,7 +996,10 @@ impl<'a> Cursor<'a> {
 
     /// Stream GNU internal byte slices of `range` in one in-order walk without
     /// UTF-8 re-validation. Returns `Ok(true)` when finished, `Ok(false)` if
-    /// `f` stops early, or `Err(pos)` at the first expanded multibyte raw chunk.
+    /// `f` stops early.
+    ///
+    /// # Errors
+    /// Returns the first byte offset requiring expansion of multibyte raw data.
     pub fn visit_internal_bytes(&mut self, range: Range<usize>, mut f: impl FnMut(&'a [u8]) -> bool) -> Result<bool, usize> {
         let end = range.end.min(self.text.len_bytes());
         let mut at = range.start.min(end);
@@ -1290,7 +1286,11 @@ mod tests {
 
     #[test]
     fn cursor_chunks_in_and_newlines_match_text() {
-        let s: String = (0..3_000).map(|i| format!("line-{i:04}-αβγ-text\n")).collect();
+        use std::fmt::Write as _;
+        let mut s = String::new();
+        for i in 0..3_000 {
+            writeln!(s, "line-{i:04}-αβγ-text").unwrap();
+        }
         let text = Text::new(&Piece::plain(&s), true);
         let len = text.len_bytes();
         assert!(text.chunks(0..len).unwrap().count() >= 3);
