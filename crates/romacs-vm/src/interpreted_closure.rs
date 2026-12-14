@@ -549,8 +549,7 @@ impl Vm {
             local_specials: specials.clone(),
             pending_specials: self.mutator.pending_specials.clone(),
             dynamic_scope: dynamic,
-            deferred: false,
-            file_level: false,
+            origin: crate::ir::LazyOrigin::Lambda,
             // GNU's interpreted closure evaluates the structure it holds.
             evaluated: true,
             interpreting: false,

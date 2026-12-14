@@ -201,6 +201,26 @@ pub(crate) struct PendingBody {
     pub(crate) names: Arc<Vec<usize>>,
 }
 
+/// A lambda expands at its first call. A form deferred to its reach
+/// compiles its root strictly, in loader order. Only a deferred file
+/// form may declare specials for the rest of the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
+pub(crate) enum LazyOrigin {
+    Lambda,
+    Deferred,
+    FileForm,
+}
+
+impl LazyOrigin {
+    pub(crate) fn deferred(self) -> bool {
+        self != Self::Lambda
+    }
+
+    pub(crate) fn file_level(self) -> bool {
+        self == Self::FileForm
+    }
+}
+
 /// The unexpanded body of a function defined in GNU's non-eager load regime
 /// (src/lread.c:2183: `internal-macroexpand-for-load` not yet fbound).
 ///
@@ -226,15 +246,10 @@ pub(crate) struct LazyBody {
     pub(crate) local_specials: LocalSpecials,
     pub(crate) pending_specials: NameSet<String>,
     pub(crate) dynamic_scope: bool,
-    /// A form whose expansion failed and was deferred to its reach (GNU
-    /// expands each form when evaluation reaches it). Its own root is
-    /// compiled strictly, so a failure signals instead of deferring again.
-    pub(crate) deferred: bool,
+    pub(crate) origin: LazyOrigin,
     /// Compiled for `eval` (`evaluating`): its quoted objects are the very
     /// structure `eval` was handed, as GNU's interpreter evaluates it.
     pub(crate) evaluated: bool,
-    /// A deferred form of a loading file's own (`Builder::file_level`).
-    pub(crate) file_level: bool,
     /// Made while interpreting a source file (`Mutator::interpreting_source`).
     pub(crate) interpreting: bool,
 }

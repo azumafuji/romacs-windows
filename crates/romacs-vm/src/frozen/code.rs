@@ -21,6 +21,9 @@ use super::{
 use crate::compiled_lisp::codec::{Reader as Bytes, Writer as Out};
 use crate::function_codec::{self, BodyRefs, CodeRefs, Ref, Symbols};
 
+mod lazy;
+use lazy::LazyParts;
+
 const MAGIC: &[u8; 8] = b"VM2FRZ03";
 /// The magic, then eleven words: the counts of conses, objects, symbols,
 /// closures, cells, functions, subrs and generated names; the blob's
@@ -359,31 +362,6 @@ impl CodeWalk<'_> {
         }
     }
 
-    fn write_lazy(&mut self, out: &mut Out, lazy: &LazyBody) -> Result<()> {
-        let body = self.value(lazy.body)?;
-        function_codec::write_ref(out, body);
-        out.n(lazy.args.len());
-        for form in &lazy.args { function_codec::write_form(self, out, form)?; }
-        out.n(lazy.names.len());
-        for name in &lazy.names { self.write_name(out, name); }
-        for flags in [&lazy.cells, &lazy.lates] {
-            out.n(flags.len());
-            for &b in flags { out.byte(u8::from(b)); }
-        }
-        out.n(lazy.shadows.len());
-        for shadow in &lazy.shadows {
-            match shadow { None => out.byte(0xff), Some(id) => self.write_generated(out, *id) }
-        }
-        for mut sorted in [lazy.local_specials.iter().collect::<Vec<&String>>(), lazy.pending_specials.iter().collect()] {
-            sorted.sort();
-            out.n(sorted.len());
-            for name in sorted { let d = self.name(name); out.n(d); }
-        }
-        let flags = [lazy.dynamic_scope, lazy.deferred, lazy.evaluated, lazy.file_level, lazy.interpreting];
-        out.byte(flags.iter().enumerate().fold(0, |acc, (i, &b)| acc | (u8::from(b) << i)));
-        Ok(())
-    }
-
     /// The generated names in the order the sender made them, as
     /// (kind, index): a symbol's descriptor or an anonymous name's index.
     fn generated_order(&self) -> Vec<(u8, usize)> {
@@ -557,21 +535,6 @@ fn decode_generated(bytes: &[u8]) -> Result<(u8, usize)> {
 
 // Placement.
 
-/// A lazy body as decoded, its references unresolved.
-struct LazyParts {
-    body: Ref,
-    args: Vec<Form>,
-    args_objects: Vec<Ref>,
-    params_objects: Vec<Ref>,
-    names: Vec<Name>,
-    cells: Vec<bool>,
-    lates: Vec<bool>,
-    shadows: Vec<Option<GeneratedName>>,
-    local_specials: NameSet<String>,
-    pending_specials: NameSet<String>,
-    flags: u8,
-}
-
 /// What a placement resolves edges and references to: each descriptor's
 /// symbol, each closure, cell and subr, and the bases the conses and
 /// objects were appended at.
@@ -696,29 +659,6 @@ impl Vm {
         Ok((functions, refs, lazies))
     }
 
-    fn read_lazy(&self, r: &mut Bytes, table: Symbols, anonymous: &[GeneratedName], params_objects: Vec<Ref>)
-        -> Result<LazyParts>
-    {
-        let body = function_codec::read_ref(r)?;
-        let mut args_objects = vec![];
-        let args = function_codec::read_forms(r, table, self, &mut args_objects)?;
-        let n = r.count()?;
-        let names = (0..n).map(|_| { let kind = r.byte()?; self.read_name(r, kind, table, anonymous) }).collect::<Result<Vec<_>>>()?;
-        let mut flags = || -> Result<Vec<bool>> { let n = r.count()?; (0..n).map(|_| Ok(r.byte()? != 0)).collect() };
-        let (cells, lates) = (flags()?, flags()?);
-        let n = r.count()?;
-        let shadows = (0..n).map(|_| match r.byte()? {
-            0xff => Ok(None),
-            kind => match self.read_name(r, kind, table, anonymous)? { Name::Generated(id) => Ok(Some(id)), Name::Source(_) => Err("frozen shadow is invalid".into()) },
-        }).collect::<Result<Vec<_>>>()?;
-        let mut specials = || -> Result<NameSet<String>> {
-            let n = r.count()?;
-            (0..n).map(|_| Ok(self.symbol_names[*table.names.get(r.n()?).ok_or("frozen special is invalid")?].clone())).collect()
-        };
-        let (local_specials, pending_specials) = (specials()?, specials()?);
-        Ok(LazyParts { body, args, args_objects, params_objects, names, cells, lates, shadows, local_specials, pending_specials, flags: r.byte()? })
-    }
-
     fn read_name(&self, r: &mut Bytes, kind: u8, table: Symbols, anonymous: &[GeneratedName]) -> Result<Name> {
         let bad = || "frozen lazy name is invalid".to_owned();
         let slot = |r: &mut Bytes| table.names.get(r.n()?).copied().ok_or_else(bad);
@@ -774,27 +714,6 @@ impl Vm {
         }
         Ok(())
     }
-
-    /// Function ID's lazy body, from LAZY: compiled at its first call here.
-    fn place_lazy(&mut self, id: usize, lazy: LazyParts, placed: &Placed) -> Result<()> {
-        let resolve = |refs: &[Ref]| refs.iter().map(|&r| placed.resolve(r)).collect::<Result<Vec<_>>>();
-        let (args_objects, params_objects) = (resolve(&lazy.args_objects)?, resolve(&lazy.params_objects)?);
-        let mut args = lazy.args;
-        function_codec::fill_objects(self, &mut args, &mut args_objects.into_iter())?;
-        let mut params = self.functions[id].params.clone();
-        if let Some(params) = &mut params { function_codec::fill_objects(self, params, &mut params_objects.into_iter())?; }
-        let flag = |i: u8| lazy.flags & (1 << i) != 0;
-        let body = LazyBody { binders: self.binder_slots(&args, &lazy.names),
-            body: placed.resolve(lazy.body)?, args, names: lazy.names, cells: lazy.cells, lates: lazy.lates, shadows: lazy.shadows,
-            local_specials: lazy.local_specials.into(), pending_specials: lazy.pending_specials, dynamic_scope: flag(0), deferred: flag(1),
-            evaluated: flag(2), file_level: flag(3), interpreting: flag(4),
-        };
-        let f = Arc::get_mut(self.functions.change(id)).ok_or("a placed function is shared")?;
-        f.capture_mutations = vec![true; f.captures];
-        f.lazy = Some(Arc::new(body));
-        f.params = params;
-        Ok(())
-    }
 }
 
 /// GRAPH's bounds beyond its edges': each closure's function and capture
@@ -807,9 +726,7 @@ fn validate(graph: &Graph, functions: &[Function], refs: &[Option<BodyRefs>], la
         }
     }
     for (f, lazy) in functions.iter().zip(lazies) {
-        if let Some(lazy) = lazy
-            && [lazy.names.len(), lazy.cells.len(), lazy.lates.len(), lazy.shadows.len()].iter().any(|&n| n != f.captures)
-        {
+        if let Some(lazy) = lazy && !lazy.matches_captures(f.captures) {
             return Err("frozen lazy body does not match its function".into());
         }
     }

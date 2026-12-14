@@ -1,5 +1,6 @@
 //! Creation and first-call compilation of unexpanded function bodies.
 use crate::{Builder, Form, Function, LazyBody, Name, Node, Result, Vm, closure_key, lambda_arity, macro_record};
+use crate::ir::LazyOrigin;
 use std::sync::Arc;
 
 impl Vm {
@@ -13,8 +14,9 @@ impl Vm {
         let mut names: Vec<Name> = b.env.keys().cloned().collect();
         names.sort();
         let mut lazy = self.lambda_source(args, body, &names, &b.env, &b.local_specials)?;
-        lazy.deferred = deferred;
-        lazy.file_level = deferred && b.file_level;
+        if deferred {
+            lazy.origin = if b.file_level { LazyOrigin::FileForm } else { LazyOrigin::Deferred };
+        }
         let macros = self.lazy_record();
         let environment = self.capture_layout(&names, &b.env, &b.local_specials, None);
         let kept = self.kept_specials(&b.local_specials);
@@ -75,7 +77,7 @@ impl Vm {
         let outer = lazy.outer();
         let saved_regime = std::mem::replace(&mut self.mutator.lazy_regime, true);
         let saved_defer = std::mem::replace(&mut self.mutator.defer_expansion_errors, true);
-        let saved_strict = std::mem::replace(&mut self.mutator.strict_root, lazy.deferred);
+        let saved_strict = std::mem::replace(&mut self.mutator.strict_root, lazy.origin.deferred());
         let saved_scope = std::mem::replace(&mut self.mutator.dynamic_scope, lazy.dynamic_scope);
         let saved_pending = std::mem::replace(&mut self.mutator.pending_specials, lazy.pending_specials.clone());
         let saved_evaluating = std::mem::replace(&mut self.mutator.evaluating, lazy.evaluated);
@@ -85,8 +87,8 @@ impl Vm {
         let scope = self.open_detached_scope();
         // A deferred form is evaluated at its reach, as GNU's interpreter
         // evaluates it: an unbound head is named before the arguments run.
-        self.mutator.loader_order_request = lazy.deferred;
-        self.mutator.file_level_request = lazy.file_level;
+        self.mutator.loader_order_request = lazy.origin.deferred();
+        self.mutator.file_level_request = lazy.origin.file_level();
         // REENTRY(compile_lazy_request, held): an open compiler builder holds collection
         let result = self.compile_lazy_request(&lazy.args, &crate::node::form_nodes(&body), &outer, &lazy.local_specials);
         self.close_scope(scope);

@@ -105,8 +105,7 @@ impl Vm {
             dynamic_scope: self.mutator.dynamic_scope,
             evaluated: self.mutator.evaluating,
             interpreting: self.mutator.interpreting_source,
-            deferred: false,
-            file_level: false,
+            origin: crate::ir::LazyOrigin::Lambda,
         })
     }
 
