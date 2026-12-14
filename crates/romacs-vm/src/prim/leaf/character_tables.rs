@@ -28,19 +28,16 @@ impl Leaf<'_> {
     pub fn char_table_own_element(&self, table: Value, index: usize) -> Out {
         self.vm.char_table_own(table, index).map_err(Fault::Error)
     }
-    pub fn make_char_table(&mut self, purpose: Value, init: Value) -> Out {
-        let mut plist = self.symbol_plist(purpose)?;
+    pub(super) fn char_table_extra_count(&mut self, purpose: Value) -> Result<usize, Fault> {
+        let plist = self.symbol_plist(purpose)?;
         let property = self.intern("char-table-extra-slots");
-        let mut count = Value::NIL;
-        for _ in 0..self.list_limit() {
-            let Some((key, tail)) = self.pair(plist) else { break };
-            let Some((value, tail)) = self.pair(tail) else { break };
-            if key == property { count = value; break; }
-            plist = tail;
-        }
-        let n = if count == Value::NIL { 0 } else {
-            count.index_value().ok_or_else(|| Fault::Wrong("wholenump", count))?
-        };
+        let count = self.vm.plist_lookup(plist, property);
+        if count == Value::NIL { return Ok(0); }
+        count.index_value().ok_or_else(|| Fault::Wrong("wholenump", count))
+    }
+
+    pub fn make_char_table(&mut self, purpose: Value, init: Value) -> Out {
+        let n = self.char_table_extra_count(purpose)?;
         let mut table = char_table::CharTable::new(purpose);
         table.initialize(n, init).map_err(Fault::Error)?;
         let slot = self.vm.literal_table_slot(init);

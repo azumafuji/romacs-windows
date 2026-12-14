@@ -21,11 +21,11 @@ impl Vm {
         self.char_table_writes
     }
     pub(crate) fn initialize_case_table_slot(&mut self, name: &str, slot: usize) {
-        // The syms_of_* Fput (PURPOSE, Qchar_table_extra_slots, N) calls
-        // (casetab.c, coding.c, character.c, xdisp.c).
+        // GNU's predefined char-table purposes, including
+        // category.c:init_category_once, install this before any table exists.
         let count = match name {
             "case-table" => 3,
-            "translation-table" => 2,
+            "translation-table" | "category-table" => 2,
             "char-script-table" | "glyphless-char-display" => 1,
             _ => return,
         };

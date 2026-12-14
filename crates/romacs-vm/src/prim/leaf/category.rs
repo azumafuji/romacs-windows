@@ -3,44 +3,47 @@
 //! Extra slot 0 holds the 95 category docstrings (` ` to `~`), slot 1 the
 //! `equal` hash table that interns category sets.
 use super::{Fault, Leaf, Value, data};
+use crate::char_table::CharTable;
+use crate::prim::Out;
 
 const STANDARD: &str = "#:vm2-standard-category-table";
 
 impl Leaf<'_> {
-    fn category_set(&mut self) -> Value {
-        self.vm.allocate_object(data::Object::BoolVector(Box::new(
-            data::BoolVector::new(128, false).expect("small bool-vector"))))
+    fn category_set(&mut self) -> Out {
+        let bits = data::BoolVector::new(128, false).map_err(Fault::Error)?;
+        Ok(self.bool_vector_from(bits))
     }
 
     /// `Fmake_category_table`: empty sets as the default and in each top slot.
-    pub(crate) fn make_category_table(&mut self) -> Value {
-        let purpose = self.intern("category-table");
-        // syms_of_category's (put 'category-table 'char-table-extra-slots 2),
-        // deferred with the first table to keep VM startup heap-free.
-        let property = self.intern("char-table-extra-slots");
-        if self.vm.symbol_property(purpose, property).unwrap_or(Value::NIL) == Value::NIL {
-            let _ = self.vm.put_symbol_property(purpose, property, Value::expect_fixnum(2));
+    fn empty_category_table(&mut self, purpose: Value, slots: usize) -> Out {
+        let mut table = CharTable::new(purpose);
+        table.initialize(slots, Value::NIL).map_err(Fault::Error)?;
+        table.set_default(self.category_set()?);
+        let width = crate::char_table::CharTableNode::WIDTHS[0];
+        for start in (0..CharTable::LEN).step_by(width) {
+            table.set_range(start, start + width - 1, self.category_set()?).map_err(Fault::Error)?;
         }
-        let mut table = crate::char_table::CharTable::new(purpose);
-        table.initialize(2, Value::NIL).expect("two extra slots");
-        let set = self.category_set();
-        table.set_default(set);
-        for slot in 0..crate::char_table::CharTable::LEN / 65536 {
-            let set = self.category_set();
-            table.set_range(slot * 65536, slot * 65536 + 65535, set).expect("top-level slot");
-        }
+        let table = self.vm.allocate_object(data::Object::CharTable(Box::new(table)));
         let docs = self.vector(&[Value::NIL; 95]);
-        table.set_extra(0, docs);
-        self.vm.allocate_object(data::Object::CharTable(Box::new(table)))
+        self.char_table_extra(table, Value::expect_fixnum(0), Some(docs))?;
+        Ok(table)
     }
 
-    pub(crate) fn standard_category_table(&mut self) -> Value {
+    pub(crate) fn make_category_table(&mut self) -> Out {
+        let purpose = self.intern("category-table");
+        let slots = self.char_table_extra_count(purpose)?;
+        self.empty_category_table(purpose, slots)
+    }
+
+    pub(crate) fn standard_category_table(&mut self) -> Out {
         let slot = self.vm.slot(STANDARD);
-        if self.vm.var(slot) == Value::UNBOUND || self.vm.var(slot) == Value::NIL {
-            let table = self.make_category_table();
+        if matches!(self.vm.var(slot), Value::UNBOUND | Value::NIL) {
+            // GNU creates this table before Lisp can change the slot count.
+            let purpose = self.intern("category-table");
+            let table = self.empty_category_table(purpose, 2)?;
             self.vm.set_var(slot, table);
         }
-        self.vm.var(slot)
+        Ok(self.vm.var(slot))
     }
 
     pub(crate) fn is_category_table(&mut self, value: Value) -> bool {
@@ -49,14 +52,14 @@ impl Leaf<'_> {
     }
 
     /// The current buffer's table (BVAR `category_table`).
-    pub(crate) fn current_category_table(&mut self) -> super::super::Out {
+    pub(crate) fn current_category_table(&mut self) -> Out {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let table = match &self.vm.objects[index] {
             data::Object::Buffer(b) => b.category_table,
             data::Object::ByteBuffer(b) => b.category_table,
             _ => unreachable!("buffer_index validates"),
         };
-        Ok(if table == Value::NIL { self.standard_category_table() } else { table })
+        if table == Value::NIL { self.standard_category_table() } else { Ok(table) }
     }
 
     pub(crate) fn set_current_category_table(&mut self, table: Value) -> std::result::Result<(), Fault> {
@@ -76,41 +79,36 @@ impl Leaf<'_> {
     }
 
     /// `check_category_table`: nil is the current buffer's table.
-    pub(crate) fn check_category_table(&mut self, table: Value) -> super::super::Out {
+    pub(crate) fn check_category_table(&mut self, table: Value) -> Out {
         if table == Value::NIL { return self.current_category_table(); }
         if self.is_category_table(table) { Ok(table) } else { Err(Fault::Wrong("category-table-p", table)) }
     }
 
     /// TABLE, checked, for reading: private or frozen.
-    pub(crate) fn category_table_ref(&self, table: Value) -> std::result::Result<&crate::char_table::CharTable, Fault> {
+    fn category_table_ref(&self, table: Value) -> Result<&CharTable, Fault> {
         match self.vm.object(table).map_err(Fault::Error)? {
             data::Object::CharTable(t) => Ok(t),
             _ => unreachable!("checked category table"),
         }
     }
 
-    /// TABLE, checked, for writing; a frozen table refuses (`frozen.rs`).
-    pub(crate) fn category_table(&mut self, table: Value) -> std::result::Result<&mut crate::char_table::CharTable, Fault> {
-        self.char_table_mut(table)
-    }
-
-    pub(crate) fn category_docstring(&mut self, table: Value, category: u8) -> super::super::Out {
-        let docs = self.category_table_ref(table)?.extras()[0];
+    pub(crate) fn category_docstring(&mut self, table: Value, category: u8) -> Out {
+        let docs = self.char_table_extra(table, Value::expect_fixnum(0), None)?;
         self.vector_get(docs, Value::expect_fixnum(category - b' '))
     }
 
     pub(crate) fn set_category_docstring(&mut self, table: Value, category: u8, doc: Value) -> std::result::Result<(), Fault> {
-        let docs = self.category_table_ref(table)?.extras()[0];
+        let docs = self.char_table_extra(table, Value::expect_fixnum(0), None)?;
         self.vector_set(docs, Value::expect_fixnum(category - b' '), doc).map(|_| ())
     }
 
     /// `hash_get_category_set`: one shared set per distinct contents.
-    fn intern_category_set(&mut self, table: Value, set: Value) -> super::super::Out {
-        let mut hash = self.category_table(table)?.extras()[1];
+    fn intern_category_set(&mut self, table: Value, set: Value) -> Out {
+        let mut hash = self.char_table_extra(table, Value::expect_fixnum(1), None)?;
         if hash == Value::NIL {
             hash = self.vm.allocate_object(data::Object::HashTable(Box::new(
                 crate::hash::HashTable::new(crate::hash::Test::Equal, crate::hash::Weakness::None, 65))));
-            self.category_table(table)?.set_extra(1, hash);
+            self.char_table_extra(table, Value::expect_fixnum(1), Some(hash))?;
         }
         if let Some((key, _)) = self.vm.completion_hash_find(hash, set)? { return Ok(key); }
         self.vm.declaration_hash_put(hash, set, Value::NIL).map_err(Fault::Error)?;
@@ -121,14 +119,14 @@ impl Leaf<'_> {
     pub(crate) fn modify_category_entry(&mut self, table: Value, start: usize, end: usize, category: usize, add: bool) -> std::result::Result<(), Fault> {
         let mut start = start;
         while start <= end {
-            let (set, _, to) = self.category_table(table)?.span(start).map_err(Fault::Error)?;
+            let (set, _, to) = self.char_table_mut(table)?.span(start).map_err(Fault::Error)?;
             let to = to.min(end);
             let mut bits = self.bool_vector(set)?;
             if bits.get(category) != Some(add) {
                 bits.set(category, add);
                 let copy = self.bool_vector_from(bits);
                 let set = self.intern_category_set(table, copy)?;
-                self.category_table(table)?.set_range(start, to, set).map_err(Fault::Error)?;
+                self.char_table_mut(table)?.set_range(start, to, set).map_err(Fault::Error)?;
             }
             start = to + 1;
         }
@@ -136,7 +134,9 @@ impl Leaf<'_> {
     }
 
     /// `copy_category_table`: fresh sets everywhere, a fresh docstring vector.
-    pub(crate) fn copy_category_table(&mut self, table: Value) -> super::super::Out {
+    pub(crate) fn copy_category_table(&mut self, table: Value) -> Out {
+        let docs = self.char_table_extra(table, Value::expect_fixnum(0), None)?;
+        let docs = self.vector_values(docs)?;
         let mut copy = self.category_table_ref(table)?.clone();
         let entries = copy.entry_values();
         let mut copies = Vec::with_capacity(entries.len());
@@ -146,8 +146,40 @@ impl Leaf<'_> {
         let mut next = copies.into_iter();
         copy.map_entries(&mut |value| if let Some(item) = next.next() { *value = item; });
         if let Ok(bits) = self.bool_vector(copy.default()) { copy.set_default(self.bool_vector_from(bits)); }
-        let docs = self.vector_values(copy.extras()[0])?;
         copy.set_extra(0, self.vector_from(docs));
         Ok(self.vm.allocate_object(data::Object::CharTable(Box::new(copy))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Vm;
+
+    #[test]
+    fn category_slots_exist_before_the_first_category_table() -> crate::Result<()> {
+        let mut vm = Vm::new();
+        assert_eq!(vm.heap_stats().live_objects, 0);
+        let property = "(get 'category-table 'char-table-extra-slots)";
+        assert_eq!(vm.eval_source(property)?.as_integer()?, 2);
+        assert!(vm.eval_source("(char-table-extra-slot (make-char-table 'category-table) 1)")?.is_nil());
+        vm.eval_source("(put 'category-table 'char-table-extra-slots 3)")?;
+        assert!(vm.eval_source("(char-table-extra-slot (make-category-table) 2)")?.is_nil());
+        assert_eq!(vm.eval_source(property)?.as_integer()?, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn changing_the_slot_count_only_affects_new_category_tables() -> crate::Result<()> {
+        let mut vm = Vm::new();
+        for (count, error) in [
+            ("0", "args-out-of-range"), ("nil", "args-out-of-range"),
+            ("-1", "wrong-type-argument"), ("'bad", "wrong-type-argument"),
+        ] {
+            let check = format!("(put 'category-table 'char-table-extra-slots {count})
+                (condition-case nil (make-category-table) ({error} t))");
+            assert!(vm.eval_source(&check)?.is_t(), "{count}");
+        }
+        assert_eq!(vm.eval_source("(length (char-table-extra-slot (standard-category-table) 0))")?.as_integer()?, 95);
+        Ok(())
     }
 }

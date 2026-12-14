@@ -60,16 +60,16 @@ defsubr! { name = "category-table", gnu = "category.c:184", effect = Reads,
 fn category_table(cx) { cx.current_category_table() }}
 
 defsubr! { name = "standard-category-table", gnu = "category.c:192", effect = Reads,
-fn standard_category_table(cx) -> Value { cx.standard_category_table() }}
+fn standard_category_table(cx) { cx.standard_category_table() }}
 
 defsubr! { name = "copy-category-table", gnu = "category.c:232", effect = Global,
 fn copy_category_table(cx; optional table: Value) {
-    let table = if table == Value::NIL { cx.standard_category_table() } else { cx.check_category_table(table)? };
+    let table = if table == Value::NIL { cx.standard_category_table()? } else { cx.check_category_table(table)? };
     cx.copy_category_table(table)
 }}
 
 defsubr! { name = "make-category-table", gnu = "category.c:246", effect = Global,
-fn make_category_table(cx) -> Value { cx.make_category_table() }}
+fn make_category_table(cx) { cx.make_category_table() }}
 
 defsubr! { name = "set-category-table", gnu = "category.c:262", effect = Global,
 fn set_category_table(cx, table: Value) {
