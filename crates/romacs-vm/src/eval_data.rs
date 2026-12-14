@@ -8,7 +8,8 @@ mod print_body;
 mod print_options;
 #[path = "print_shorthand.rs"]
 mod print_shorthand;
-use print_options::PrintOption;
+use print_options::{PrintFlag, PrintOption};
+use std::fmt::Write as _;
 
 impl Vm {
     pub(super) fn eval_data_primitive(
@@ -119,7 +120,7 @@ impl Vm {
     /// would make. The print's number-table state is left as it was.
     pub(crate) fn print_unreadables(&mut self, value: Value, quoted: bool, overrides: Value, target: PrintTarget) -> Result<Vec<Value>> {
         let index = self.print_number_index;
-        let met = self.print_render_as(value, quoted, overrides, target, Unreadable::Met(Default::default()));
+        let met = self.print_render_as(value, quoted, overrides, target, Unreadable::Met(std::cell::RefCell::default()));
         self.print_number_index = index;
         match met?.1 { Unreadable::Met(objects) => Ok(objects.into_inner()), _ => unreachable!("the print keeps its mode") }
     }
@@ -129,7 +130,7 @@ impl Vm {
     /// [`Self::print_unreadables`] listed: nil prints the object as usual,
     /// a string prints as `princ` would, and anything else prints nothing.
     pub(crate) fn print_render_answered(&mut self, value: Value, quoted: bool, overrides: Value, target: PrintTarget, answers: Vec<Value>) -> Result<String> {
-        let unreadable = Unreadable::Answered(answers, Default::default());
+        let unreadable = Unreadable::Answered(answers, std::cell::Cell::new(0));
         self.print_render_as(value, quoted, overrides, target, unreadable).map(|(text, _)| text)
     }
 
@@ -165,18 +166,18 @@ impl Vm {
                 continue;
             }
             let (key, v) = self.cons_pair(setting)?;
-            let key = key.index_if(7).and_then(|n| n.checked_sub(1)).and_then(|n| self.symbol_names.get(n)).ok_or("symbol required")?.clone();
+            let key = key.index_if(7).and_then(|n| n.checked_sub(1)).and_then(|n| self.symbol_names.get(n)).ok_or("symbol required")?;
             match key.as_str() {
                 "continuous-numbering" => continuous = v != Value::NIL,
                 "number-table" => bound_table = Some(v),
                 // Its calls are made before the print (prims/printing.rs).
                 "unreadable-function" | "unreadeable-function" => {}
-                _ if let Some(option) = PrintOption::named(&key) => options.set(option, v),
+                _ if let Some(option) = PrintOption::named(key) => options.set(option, v),
                 _ => return Err("unsupported printing override".into()),
             }
         }
         // print_prepare: a multibyte buffer escapes raw bytes.
-        if target == PrintTarget::Buffer { options.nonascii = true; }
+        if target == PrintTarget::Buffer { options.set_flag(PrintFlag::Nonascii, true); }
         options.target = target;
         // print.c print: the number table and its index survive between
         // calls only while print-continuous-numbering and the table are set.
@@ -187,7 +188,7 @@ impl Vm {
             table = Value::NIL;
             if bound_table.is_none() { self.set_print_number_table(table_slot, table)?; }
         }
-        if !options.circle { return Ok((self.print_object(value, quoted, &options, 0)?, options.unreadable)); }
+        if !options.enabled(PrintFlag::Circle) { return Ok((self.print_object(value, quoted, &options, 0)?, options.unreadable)); }
         let index = self.print_number_index;
         self.print_preprocess(value, quoted, &mut options, continuous, table)?;
         let printed = self.print_object(value, quoted, &options, 0);
@@ -211,12 +212,13 @@ impl Vm {
     /// cl-print's own printing.
     pub(super) fn print_preprocess_only(&mut self, object: Value) -> Result<()> {
         let mut options = PrintOptions::default();
-        for (option, known) in [(PrintOption::Circle, Known::PrintCircle), (PrintOption::Gensym, Known::PrintGensym)] {
+        for (option, known) in PrintOption::VARIABLES {
+            if !matches!(known, Known::PrintCircle | Known::PrintGensym) { continue; }
             let slot = self.known_slot(known);
             let v = self.variable_value(slot)?;
             if v != Value::UNBOUND { options.set(option, v); }
         }
-        if !options.circle { return Ok(()); }
+        if !options.enabled(PrintFlag::Circle) { return Ok(()); }
         self.print_number_index = 0;
         let slot = self.known_slot(Known::PrintNumberTable);
         let table = self.variable_value(slot)?;
@@ -230,26 +232,30 @@ impl Vm {
     /// buffer or the stream: the printer's own escaping (octal under
     /// NONASCII), without print's numbering state.
     pub(super) fn print_plain_string(&self, value: Value, target: PrintTarget, nonascii: bool) -> Result<String> {
-        let options = PrintOptions { nonascii: nonascii || target == PrintTarget::Buffer, target, ..PrintOptions::default() };
+        let mut options = PrintOptions { target, ..PrintOptions::default() };
+        options.set_flag(PrintFlag::Nonascii, nonascii || target == PrintTarget::Buffer);
         self.print_body(value, false, &options, 0)
+    }
+
+    /// Reuse numbering from an existing table only for circle candidates.
+    fn seed_print_marks(&self, table: Value, gensym: bool, graph: &mut PrintGraph) {
+        let Some(data::Object::HashTable(table)) = self.object_if(table) else { return };
+        for (_, key, mark) in table.entries() {
+            if mark == Value::NIL || !self.circle_candidate(key, gensym) { continue; }
+            let mark = if mark == Value::TRUE { CircleMark::Once }
+                else if let Some(n) = mark.integer_value() { if n < 0 { CircleMark::Pending(-n) } else { CircleMark::Printed(n) } }
+                else { CircleMark::Other(mark) };
+            graph.marks.insert((0, key.0), mark);
+        }
     }
 
     /// GNU `print_preprocess`: mark each circle candidate in OBJECT's
     /// traversal order, numbering one when it is reached a second time.
     fn print_preprocess(&mut self, value: Value, quoted: bool, options: &mut PrintOptions, continuous: bool, table: Value) -> Result<()> {
         use char_table::CharTableSlot;
-        let gensym = options.gensym;
+        let gensym = options.enabled(PrintFlag::Gensym);
         let graph = options.graph.get_mut();
-        if let Some(data::Object::HashTable(t)) = self.object_if(table) {
-            for (_, key, mark) in t.entries() {
-                let mark = if mark == Value::TRUE { CircleMark::Once }
-                    else if let Some(n) = mark.integer_value() { if n < 0 { CircleMark::Pending(-n) } else { CircleMark::Printed(n) } }
-                    else if mark == Value::NIL { continue }
-                    else { CircleMark::Other(mark) };
-                // print_object consults the table only for candidates.
-                if self.circle_candidate(key, gensym) { graph.marks.insert((0, key.0), mark); }
-            }
-        }
+        self.seed_print_marks(table, gensym, graph);
         let mut pending = vec![CharTableSlot::value(value)];
         // Polled as the print is (`PRINT_STOPPED`, its caller polling and
         // printing again), the numbering it advanced given back.
@@ -269,8 +275,7 @@ impl Vm {
                             pending.extend(node.slots().iter().rev().cloned());
                         }
                         Some(CircleMark::Once) => {
-                            self.print_number_index += 1;
-                            graph.marks.insert(key, CircleMark::Pending(self.print_number_index as i64));
+                            graph.number(key, &mut self.print_number_index)?;
                         }
                         Some(_) => {}
                     }
@@ -290,8 +295,7 @@ impl Vm {
             if mark.is_some() || (continuous && v.tag() == 7) {
                 if matches!(mark, None | Some(CircleMark::Once)) || matches!(mark, Some(CircleMark::Other(m)) if m.tag() == 7) {
                     if mark.is_none() { graph.inserted.push(v); }
-                    self.print_number_index += 1;
-                    graph.marks.insert(key, CircleMark::Pending(self.print_number_index as i64));
+                    graph.number(key, &mut self.print_number_index)?;
                 }
                 continue;
             }
@@ -441,7 +445,7 @@ impl Vm {
         let prefix = {
             let mut graph = options.graph.borrow_mut();
             if graph.nesting + graph.quotes >= 100 { return Err("print nesting limit exceeded".into()); }
-            if !options.circle && container && let Some(depth) = graph.path.iter().position(|&p| p == value.0) {
+            if !options.enabled(PrintFlag::Circle) && container && let Some(depth) = graph.path.iter().position(|&p| p == value.0) {
                 return Ok(format!("#{depth}"));
             }
             match graph.label(key) {
@@ -470,7 +474,6 @@ impl Vm {
     }
 
     fn print_string_text(&self, view: lstring::StrView<'_>, quoted: bool, options: &PrintOptions) -> Result<String> {
-        use std::fmt::Write;
         let mut out = if quoted { String::from("\"") } else { String::new() };
         let mut codes = view.chars().peekable();
         let mut hex = false;
@@ -483,23 +486,23 @@ impl Vm {
                 // under print-escape-nonascii, else its raw-byte character;
                 // princ to a function passes the byte itself (print_string_1).
                 let raw = !view.is_multibyte() && code >= 128 && (quoted || options.target != PrintTarget::Callback);
-                if code > lstring::MAX_5_BYTE_CHAR || (raw && options.nonascii) {
+                if code > lstring::MAX_5_BYTE_CHAR || (raw && options.enabled(PrintFlag::Nonascii)) {
                     let byte = if code > lstring::MAX_5_BYTE_CHAR { code - lstring::BYTE8_OFFSET } else { code };
                     write!(out, "\\{byte:03o}").unwrap();
                     hex = false;
                 } else if raw {
                     crate::symkey::push_char(&mut out, lstring::BYTE8_OFFSET + code);
                     hex = false;
-                } else if quoted && options.multibyte && code >= 128 {
+                } else if quoted && options.enabled(PrintFlag::Multibyte) && code >= 128 {
                     write!(out, "\\x{code:04x}").unwrap(); hex = true;
                 } else if let Some(c) = char::from_u32(code) {
                     if hex && c.is_ascii_hexdigit() { out.push_str("\\ "); }
                     hex = false;
                     match c {
                         '\"' | '\\' if quoted => { out.push('\\'); out.push(c); }
-                        '\n' if quoted && options.newlines => out.push_str("\\n"),
-                        '\u{c}' if quoted && options.newlines => out.push_str("\\f"),
-                        _ if quoted && options.controls && (code < 32 || code == 127) => {
+                        '\n' if quoted && options.enabled(PrintFlag::Newlines) => out.push_str("\\n"),
+                        '\u{c}' if quoted && options.enabled(PrintFlag::Newlines) => out.push_str("\\f"),
+                        _ if quoted && options.enabled(PrintFlag::Controls) && (code < 32 || code == 127) => {
                             let width = if code > 63 || codes.peek().is_some_and(|c| (48..=55).contains(c)) { 3 } else if code > 7 { 2 } else { 1 };
                             write!(out, "\\{code:0width$o}").unwrap();
                         }
@@ -528,7 +531,7 @@ impl Vm {
     fn print_positioned(&self, value: Value, quoted: bool, options: &PrintOptions, depth: usize) -> Result<Option<String>> {
         let Some((symbol, pos)) = self.symbol_with_pos(value) else { return Ok(None) };
         let symbol = self.print_body(symbol, quoted, options, depth)?;
-        Ok(Some(if options.symbols_bare { symbol } else { format!("#<symbol {symbol} at {}>", pos.integer_value().unwrap_or_default()) }))
+        Ok(Some(if options.enabled(PrintFlag::SymbolsBare) { symbol } else { format!("#<symbol {symbol} at {}>", pos.integer_value().unwrap_or_default()) }))
     }
 
     /// print.c's `PVEC_WINDOW`, `PVEC_FRAME`, `PVEC_TERMINAL` and `PVEC_OVERLAY`,
@@ -549,7 +552,7 @@ impl Vm {
                 let name = if self.str_view(name).is_some() || name.tag() == 7 || name == Value::NIL {
                     self.print_body(name, false, options, depth)?
                 } else { "*INVALID*FRAME*NAME*".into() };
-                let address = &**frame as *const crate::frame::Frame as usize;
+                let address = std::ptr::from_ref(&**frame).addr();
                 format!("#<{}frame {name} {address:#x}>", if frame.live { "" } else { "dead " })
             }
             // The VM's one terminal is GNU's initial terminal; a deleted
@@ -587,7 +590,7 @@ impl Vm {
         match (name, self.marker_position_value(value).ok().and_then(|p| p.as_integer().ok())) {
             (Some(name), Some(position)) => {
                 let name = if escaped { crate::symkey::escape_text(&name).into_owned() } else { name };
-                text.push_str(&format!("at {position} in {name}"));
+                let _ = write!(text, "at {position} in {name}");
             }
             _ => text.push_str("in no buffer"),
         }
@@ -611,6 +614,14 @@ struct PrintGraph { marks: HashMap<(u8, u64), CircleMark>, inserted: Vec<Value>,
 enum CircleMark { Once, Pending(i64), Printed(i64), Other(Value) }
 enum Label { Plain, Define(i64), Refer(i64), Text(Value) }
 impl PrintGraph {
+    fn number(&mut self, key: (u8, u64), index: &mut usize) -> Result<()> {
+        let next = index.checked_add(1).ok_or("print number overflow")?;
+        let label = i64::try_from(next).map_err(|_| "print number overflow")?;
+        *index = next;
+        self.marks.insert(key, CircleMark::Pending(label));
+        Ok(())
+    }
+
     /// `print_object`'s table step: `#N=` the first time a shared object
     /// prints, `#N#` after.
     fn label(&mut self, key: (u8, u64)) -> Label {
@@ -653,16 +664,14 @@ struct PrintOptions {
     // CELL(Held)
     graph: std::cell::RefCell<PrintGraph>,
     unreadable: Unreadable,
-    length: Option<usize>, level: Option<i64>, quoted: bool, newlines: bool,
-    nonascii: bool, multibyte: bool, controls: bool, circle: bool, gensym: bool, symbols_bare: bool,
+    length: Option<usize>,
+    level: Option<usize>,
+    flags: u8,
     /// Where the output goes (`print_string_1`'s cases).
     target: PrintTarget,
     /// Objects printed, for the quit probe (`print_object`).
     // CELL(Plain)
     objects: std::cell::Cell<u32>,
-}
-impl Default for PrintOptions {
-    fn default() -> Self { Self { graph: std::cell::RefCell::default(), unreadable: Unreadable::Ignored, length: None, level: None, quoted: true, newlines: false, nonascii: false, multibyte: false, controls: false, circle: false, gensym: false, symbols_bare: false, target: PrintTarget::Stream, objects: std::cell::Cell::new(0) } }
 }
 
 use crate::quit::KERNEL_CHUNK;
