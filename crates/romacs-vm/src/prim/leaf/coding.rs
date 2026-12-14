@@ -513,7 +513,20 @@ impl Leaf<'_> {
         if cursor < total {
             prop_runs.push((total - cursor, romacs_store::PropSet::default()));
         }
-        Ok(romacs_store::Runs::from_runs(prop_runs))
+        if prop_runs.len() <= 4096 {
+            return Ok(romacs_store::Runs::from_runs(prop_runs));
+        }
+        let mut iter = prop_runs.into_iter();
+        let mut acc = romacs_store::Runs::from_runs(iter.by_ref().take(4096));
+        loop {
+            self.native_poll()?;
+            let chunk = romacs_store::Runs::from_runs(iter.by_ref().take(4096));
+            if chunk.is_empty() {
+                break;
+            }
+            acc.join(chunk);
+        }
+        Ok(acc)
     }
 
     /// coding.c `decode_coding_utf_16`: 16-bit units in the coding system's

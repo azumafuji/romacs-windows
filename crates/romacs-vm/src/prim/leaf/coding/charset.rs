@@ -192,34 +192,25 @@ impl Leaf<'_> {
         bytes
     }
 
-    fn prepare_fast_charset(&mut self, rec_idx: usize, want_flat: bool) -> R<FastCharset> {
+    fn snapshot_fast_charset(&self, rec_idx: usize, want_flat: bool) -> Option<FastCharset> {
         let rec = &self.vm.charsets.records[rec_idx];
         let dim = u8::try_from(rec.dimension).unwrap_or(1);
         let slow = (rec.attrs[6] != Value::NIL && rec.offset.is_none())
             || (rec.offset.is_none() && rec.attrs[3] == Value::NIL);
         if slow {
-            return Ok(FastCharset { rec_idx, dim, tables: None, flat_dec: None, slow: true });
+            return Some(FastCharset { rec_idx, dim, tables: None, flat_dec: None, slow: true });
         }
         let needs_tables = rec.offset.is_none() || rec.unified;
-        if needs_tables && rec.tables.is_none() {
-            if rec.unified {
-                let _ = self.charset_encode(rec_idx, 128)?;
-            } else {
-                let probe = if rec.ascii_compatible && rec.max >= 128 { rec.max } else { rec.min };
-                let _ = self.charset_decode(rec_idx, probe)?;
-            }
-        }
-        let rec = &self.vm.charsets.records[rec_idx];
         let tables = rec.tables.clone();
         if needs_tables && tables.is_none() {
-            return Ok(FastCharset { rec_idx, dim, tables: None, flat_dec: None, slow: true });
+            return None;
         }
         let flat_dec = if want_flat && rec.offset.is_none() {
             tables.as_deref().and_then(build_flat_decoder)
         } else {
             None
         };
-        Ok(FastCharset { rec_idx, dim, tables, flat_dec, slow: false })
+        Some(FastCharset { rec_idx, dim, tables, flat_dec, slow: false })
     }
 
     fn decode_via_fast(&mut self, fc: &FastCharset, code: u32) -> R<Option<u32>> {
@@ -245,11 +236,14 @@ impl Leaf<'_> {
         want_flat: bool,
         code: u32,
     ) -> R<Option<u32>> {
-        if slot.is_none() {
-            *slot = Some(self.prepare_fast_charset(rec_idx, want_flat)?);
+        if let Some(fc) = slot.as_ref() {
+            return self.decode_via_fast(fc, code);
         }
-        let Some(fc) = slot.as_ref() else { return Ok(None); };
-        self.decode_via_fast(fc, code)
+        let decoded = self.charset_decode(rec_idx, code)?;
+        if decoded.is_some() {
+            *slot = self.snapshot_fast_charset(rec_idx, want_flat);
+        }
+        Ok(decoded)
     }
 
     fn is_plain_ascii_charset(&self, rec_idx: usize) -> bool {
@@ -457,21 +451,18 @@ impl Leaf<'_> {
         } else {
             let mut found = (0u32, 0u8);
             for (rec_idx, slot) in encoders.iter_mut() {
-                if slot.is_none() {
-                    let rec = &self.vm.charsets.records[*rec_idx];
-                    let direct = !(rec.attrs[6] != Value::NIL && rec.offset.is_none())
-                        && !(rec.offset.is_none() && rec.attrs[3] == Value::NIL);
-                    if !rec.unified && direct && !(c < 128 && rec.ascii_compatible)
-                        && (!rec.fast_map_has(c) || i64::from(c) < rec.min_char || i64::from(c) > rec.max_char)
-                    {
-                        continue;
+                if let Some(enc) = slot.as_ref() {
+                    if let Some(code) = self.encode_via_fast(enc, c)? {
+                        found = (code, enc.dim);
+                        break;
                     }
-                    *slot = Some(self.prepare_fast_charset(*rec_idx, false)?);
+                    continue;
                 }
-                if let Some(enc) = slot.as_ref()
-                    && let Some(code) = self.encode_via_fast(enc, c)?
-                {
-                    found = (code, enc.dim);
+                let encoded = self.charset_encode(*rec_idx, c)?;
+                *slot = self.snapshot_fast_charset(*rec_idx, false);
+                if let Some(code) = encoded {
+                    let dim = u8::try_from(self.vm.charsets.records[*rec_idx].dimension).unwrap_or(1);
+                    found = (code, dim);
                     break;
                 }
             }
@@ -651,10 +642,12 @@ mod tests {
         let mut vm = Vm::new();
         vm.eval_source_raw(
             r#"(progn
-                (define-charset-internal 'unused 2 [161 254 64 254 0 0 0 0] 41280 65278 nil nil nil nil nil nil #x110000 nil nil nil nil nil)
+                (define-charset-internal 'unused 2 [64 254 161 254 0 0 0 0] 41280 65278 nil nil nil nil nil nil #x110000 nil nil nil nil nil)
                 (unify-charset 'unused "romacs-no-such-map")
+                (define-charset-internal 'test-lat1 1 [128 255 0 0 0 0 0 0] 128 255 nil nil nil nil nil nil 128 nil nil nil nil nil)
                 (define-coding-system-internal 'probe-big5 ?B 'big5 '(ascii unused) t nil nil nil nil ?? nil nil 'unix)
-                (define-coding-system-internal 'probe-cs ?C 'charset '(ascii unused) t nil nil nil nil ?? nil nil 'unix))"#,
+                (define-coding-system-internal 'probe-cs ?C 'charset '(ascii unused) t nil nil nil nil ?? nil nil 'unix)
+                (define-coding-system-internal 'probe-enc ?E 'charset '(ascii test-lat1 unused) t nil nil nil nil ?? nil nil 'unix))"#,
         )
         .unwrap();
         // Raw byte #x80 never invokes 'unused -> must not attempt to load "romacs-no-such-map".
@@ -662,9 +655,14 @@ mod tests {
             vm.eval_source_raw("(equal (vconcat (decode-coding-string (unibyte-string #x80) 'probe-big5)) [4194176])").unwrap(),
             Value::TRUE,
         );
-        // Encoding ASCII on an ascii-compatible charset coding system never loads 'unused either.
+        // Out-of-range 2-byte sequence (#xa1 #x20 < #xa140) returns None from charset_decode without loading 'unused's unify map.
         assert_eq!(
-            vm.eval_source_raw(r#"(equal (encode-coding-string "abc" 'probe-cs) "abc")"#).unwrap(),
+            vm.eval_source_raw("(equal (vconcat (decode-coding-string (unibyte-string #xa1 #x20) 'probe-cs)) [4194209 32])").unwrap(),
+            Value::TRUE,
+        );
+        // Non-ASCII encode bypasses coding_ascii_copy, exercises lazy encoder init on 'test-lat1, and never loads 'unused.
+        assert_eq!(
+            vm.eval_source_raw("(equal (vconcat (encode-coding-string (string ?a 233) 'probe-enc)) [97 233])").unwrap(),
             Value::TRUE,
         );
     }

@@ -209,7 +209,29 @@ impl Vm {
                 }
             }
         }
-        Ok(FaceInstall::Bulk(romacs_store::Runs::from_runs(runs)))
+        Ok(FaceInstall::Bulk(self.build_runs_polled(runs)?))
+    }
+
+    /// Build `Runs` from RUNS in bounded `POLL_RUNS` chunks, polling for quit
+    /// between chunks and joining in O(log R) (zero overhead for <= `POLL_RUNS`).
+    fn build_runs_polled(
+        &mut self,
+        runs: Vec<(usize, romacs_store::PropSet<crate::store_val::StoreVal>)>,
+    ) -> Result<romacs_store::Runs<romacs_store::PropSet<crate::store_val::StoreVal>>, Fault> {
+        if runs.len() <= POLL_RUNS {
+            return Ok(romacs_store::Runs::from_runs(runs));
+        }
+        let mut iter = runs.into_iter();
+        let mut acc = romacs_store::Runs::from_runs(iter.by_ref().take(POLL_RUNS));
+        loop {
+            self.native_poll()?;
+            let chunk = romacs_store::Runs::from_runs(iter.by_ref().take(POLL_RUNS));
+            if chunk.is_empty() {
+                break;
+            }
+            acc.join(chunk);
+        }
+        Ok(acc)
     }
 
     /// Replace RANGE of OBJECT's property runs with pre-built RUNS in one O(log R) splice.
