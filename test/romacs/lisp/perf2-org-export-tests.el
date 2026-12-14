@@ -210,21 +210,40 @@
     (should (org-export-footnote-first-reference-p ref-b2 info sec2))))
 
 (ert-deftest perf2-ox-footnotes-missing-and-install ()
-  "Subtree export pulls missing and nested definitions cleanly."
+  "Subtree export pulls missing and nested definitions with exact placement."
   (let ((doc (concat
               "* Exported\n"
               "Uses[fn:outer] and repeats[fn:outer].\n\n"
               "* Footnotes\n"
               "[fn:outer] Outer cites[fn:inner].\n\n"
               "[fn:inner] Inner text.\n")))
-    (let ((org-footnote-section "Footnotes")
-          (html (perf2-ox--export-det doc 'html t)))
+    (let* ((org-footnote-section "Footnotes")
+           (html (perf2-ox--export-det doc 'html t)))
       (should (string-match-p "Outer cites" html))
       (should (string-match-p "Inner text" html)))
-    (let ((org-footnote-section nil)
-          (html (perf2-ox--export-det doc 'html t)))
+    (let* ((org-footnote-section nil)
+           (html (perf2-ox--export-det doc 'html t)))
       (should (string-match-p "Outer cites" html))
-      (should (string-match-p "Inner text" html)))))
+      (should (string-match-p "Inner text" html)))
+    ;; Verify `org-export--install-footnote-definitions' placement for both modes.
+    (let* ((org-footnote-section "Footnotes")
+           (tree (with-temp-buffer
+                   (insert "* S1\nText[fn:x].\n")
+                   (org-mode)
+                   (org-element-parse-buffer)))
+           (def (org-element-create 'footnote-definition '(:label "x") "Def.")))
+      (org-export--install-footnote-definitions (list def) tree)
+      (should (org-element-map tree 'headline
+                (lambda (h) (org-element-property :footnote-section-p h)) nil t)))
+    (let* ((org-footnote-section nil)
+           (tree (with-temp-buffer
+                   (insert "* S1\nText[fn:x].\n")
+                   (org-mode)
+                   (org-element-parse-buffer)))
+           (sec (org-element-map tree 'section #'identity nil t))
+           (def (org-element-create 'footnote-definition '(:label "x") "Def.")))
+      (org-export--install-footnote-definitions (list def) tree)
+      (should (memq def (org-element-contents sec))))))
 
 ;;;; Internal references, ordinals, headline numbering, siblings, ast-map
 
@@ -317,7 +336,7 @@
     ;; `org-element-ast-map' with large list, mutated list, and optional hash-table ignore.
     (let ((kept (org-element-ast-map tree 'paragraph #'identity ignored)))
       (should (= (length kept) 11))
-      (when (boundp 'org-element-ast--ignore-cache)
+      (when (fboundp 'org-element-ast--ignore-table)
         (let ((ht (make-hash-table :test #'eq)))
           (dolist (el ignored) (puthash el t ht))
           (should (equal kept (org-element-ast-map tree 'paragraph #'identity ht)))))
@@ -375,15 +394,166 @@
     (plist-put info :crossrefs (list (cons cell #x1234567)))
     (should (equal (org-export-get-reference (nth 0 hls) info) "org1234567"))
     (should-not (equal (org-export-get-reference (nth 1 hls) info) "org1234567")))
-  ;; Duplicate `eq' sibling: prev finds last occurrence, next finds first.
+  ;; Duplicate `eq' sibling: prev finds last occurrence, next finds first,
+  ;; AND unique elements after a duplicate still resolve cleanly.
   (let* ((dup (copy-sequence "dup"))
+         (last10 (copy-sequence "10"))
          (p (org-element-create 'paragraph nil
-                                "0" "1" "2" "3" dup "5" "6" "7" dup "9" "10"))
-         (info (list :ignore-list nil)))
+                                "0" "1" "2" "3" dup "5" "6" "7" dup "9" last10)))
     (dolist (el (org-element-contents p))
       (org-element-put-property el :parent p))
-    (should (equal (org-export-get-previous-element dup info) "7"))
-    (should (equal (org-export-get-next-element dup info) "5"))))
+    (dolist (info (list (list :ignore-list nil)
+                        (list :ignore-list nil :org-export--transcoding t)))
+      (should (equal (org-export-get-previous-element dup info) "7"))
+      (should (equal (org-export-get-next-element dup info) "5"))
+      (should (equal (org-export-get-previous-element last10 info) "9"))
+      (should (null (org-export-get-next-element last10 info))))))
+
+(ert-deftest perf2-ox-prune-special-col-and-adopt-filter ()
+  "Pruning a cell into empty updates special-col detection; parse-tree filter adopt works."
+  (let* ((doc "#+OPTIONS: f:nil\n\n| [fn::gone] | a |\n| ! | SECRET |\n| # | OK |\n")
+         (html (perf2-ox--export-det doc 'html)))
+    (should-not (string-match-p "SECRET" html))
+    (should-not (string-match-p ">!<" html))
+    (should-not (string-match-p ">#<" html))
+    (should (string-match-p "OK" html)))
+  (let* ((org-export-filter-parse-tree-functions
+          (list (lambda (tree _be _info)
+                  (let* ((tbl (org-element-map tree 'table #'identity nil t))
+                         (row (org-element-create
+                               'table-row '(:type standard)
+                               (org-element-create 'table-cell nil "x")
+                               (org-element-create 'table-cell nil "99"))))
+                    (org-element-adopt tbl row))
+                  tree)))
+         (html (perf2-ox--export-det "| a | 1 |\n| b | 2 |\n" 'html)))
+    (should (string-match-p ">99<" html))
+    (should (string-match-p "org-right" html))))
+
+(ert-deftest perf2-ox-footnote-inline-nested-anon-number ()
+  "Anonymous footnote nested inside inline def keeps its first number."
+  (let* ((doc "One[fn:a] two[fn:a:see[fn::nested]] three[fn::after].\n")
+         (pair (perf2-ox--parse-info doc))
+         (tree (car pair))
+         (info (cdr pair))
+         (refs (org-element-map tree 'footnote-reference #'identity info)))
+    (should (equal (mapcar (lambda (r) (org-export-get-footnote-number r info)) refs)
+                   '(1 1 2 4)))
+    (plist-put info :org-export--transcoding t)
+    (should (equal (mapcar (lambda (r) (org-export-get-footnote-number r info)) refs)
+                   '(1 1 2 4)))))
+
+(ert-deftest perf2-ox-table-alignment-order-and-nil-info ()
+  "Lazy per-column alignment preserves GNU transcode order and nil INFO safety."
+  ;; 1. Alignment with info=nil on cookied column must not call `org-export-data'.
+  (let* ((pair (perf2-ox--parse-info "| <r> |   |\n| x | y |\n"))
+         (tbl (org-element-map (car pair) 'table #'identity (cdr pair) t))
+         (c0 (nth 0 (org-element-contents (nth 1 (org-element-contents tbl))))))
+    (should (eq (org-export-table-cell-alignment c0 nil) 'right)))
+  ;; 2. Column-order transcoding preserves stateful plain-text filter & crossrefs order.
+  (let* ((seq 0)
+         (org-export-filter-plain-text-functions
+          (list (lambda (text _be _info)
+                  (if (string-match-p "\\`[a-z]\\'" text)
+                      (format "%s%d" text (cl-incf seq))
+                    text))))
+         (html (perf2-ox--export-det "| a | b |\n| c | d |\n" 'html)))
+    (should (string-match-p "a1.*b3.*c2.*d4" (replace-regexp-in-string "\n" " " html))))
+  ;; 3. Duplicate targets with `:crossrefs' assign ref in column order.
+  (let* ((org-export-with-author nil) (org-export-with-date nil)
+         (org-export-with-creator nil) (org-html-validation-link nil)
+         (org-export-time-stamp-file nil) (org-export-use-babel nil)
+         (n 0)
+         (html
+          (cl-letf (((symbol-function 'org-export-new-reference)
+                     (lambda (_refs) (cl-incf n))))
+            (org-export-string-as
+             "| a | <<same>> |\n| <<same>> | d |\n\n[[same]]\n"
+             'html t '(:crossrefs (((target "SAME") . 42)))))))
+    (should (string-match-p
+             "a</td>.*id=\"org0000001\".*id=\"org000002a\".*>d<"
+             (replace-regexp-in-string "\n" " " html)))))
+
+(ert-deftest perf2-ox-mutable-ignore-list-and-tree-extract ()
+  "In-place `delq'/`setcdr' on `:ignore-list' and `org-element-extract' stay coherent."
+  (let* ((doc (mapconcat (lambda (i) (format "P%d.\n" i)) (number-sequence 1 11) "\n"))
+         (pair (perf2-ox--parse-info doc))
+         (tree (car pair))
+         (info (cdr pair))
+         (ps (org-element-map tree 'paragraph #'identity info))
+         (ig (cl-subseq ps 0 9)))
+    (plist-put info :ignore-list ig)
+    (should (= (length (org-element-ast-map tree 'paragraph #'identity ig)) 2))
+    (should (= (org-export-get-ordinal (nth 9 ps) info) 1))
+    ;; In-place delq of 5th item (interior cell).
+    (delq (nth 4 ps) ig)
+    (should (= (length (org-element-ast-map tree 'paragraph #'identity ig)) 3))
+    (should (= (org-export-get-ordinal (nth 9 ps) info) 2)))
+  ;; Extracting a footnote updates numbering of remaining footnotes.
+  (let* ((pair (perf2-ox--parse-info "first[fn::first] second[fn::second].\n"))
+         (tree (car pair)) (info (cdr pair))
+         (refs (org-element-map tree 'footnote-reference #'identity info)))
+    (should (= (org-export-get-footnote-number (nth 1 refs) info) 2))
+    (org-element-extract (nth 0 refs))
+    (should (= (org-export-get-footnote-number (nth 1 refs) info) 1))))
+
+(ert-deftest perf2-ox-ordinal-predicate-options-and-short-circuit ()
+  "Ordinals reflect option changes and never call predicate past ELEMENT."
+  ;; 1. Option change on standalone INFO is immediately respected.
+  (let* ((pair (perf2-ox--parse-info "[[file:pic.png]]\n"))
+         (tree (car pair)) (info (cdr pair))
+         (lnk (org-element-map tree 'link #'identity info t)))
+    (should (= (org-export-get-ordinal lnk info nil #'org-html-standalone-image-p) 1))
+    (plist-put info :html-inline-image-rules '(("file" . "\\.jpg\\'")))
+    (should (null (org-export-get-ordinal lnk info nil #'org-html-standalone-image-p))))
+  ;; 2. Predicate signaling on 2nd table must not abort query for 1st table.
+  (let* ((pair (perf2-ox--parse-info "| a |\n\n| b |\n"))
+         (tree (car pair)) (info (cdr pair))
+         (tbls (org-element-map tree 'table #'identity info))
+         (t1 (nth 0 tbls)) (t2 (nth 1 tbls))
+         (pred (lambda (el _i) (when (eq el t2) (error "boom")) t)))
+    (should (= (org-export-get-ordinal t1 info nil pred) 1))
+    (plist-put info :org-export--transcoding t)
+    (should (= (org-export-get-ordinal t1 info nil pred) 1))))
+
+(ert-deftest perf2-ox-inplace-alist-mutations ()
+  "In-place `setcar'/`setcdr' on ref/crossref/headline alists stay authoritative."
+  (let* ((pair (perf2-ox--parse-info "* H1\n* H2\n"))
+         (tree (car pair)) (info (cdr pair))
+         (hls (org-element-map tree 'headline #'identity info))
+         (h1 (nth 0 hls)) (h2 (nth 1 hls))
+         (ref-cell (cons "old" h1))
+         (xref-cell (cons (car (org-export-search-cells h2)) 42)))
+    (plist-put info :internal-references (list ref-cell))
+    (plist-put info :crossrefs (list xref-cell))
+    (should (equal (org-export-get-reference h1 info) "old"))
+    ;; In-place setcar claims "org000002a"; h2 must NOT collide with it.
+    (setcar ref-cell "org000002a")
+    (should-not (equal (org-export-get-reference h2 info) "org000002a"))
+    ;; In-place setcdr on `:crossrefs' and `:headline-numbering'.
+    (plist-put info :internal-references nil)
+    (setcdr xref-cell #x99)
+    (should (equal (org-export-get-reference h2 info) "org0000099"))
+    (let* ((hl-pair (assq h1 (plist-get info :headline-numbering))))
+      (should (equal (org-export-get-headline-number h1 info) '(1)))
+      (setcdr hl-pair '(7 7))
+      (should (equal (org-export-get-headline-number h1 info) '(7 7))))))
+
+(ert-deftest perf2-ox-circular-ignore-list ()
+  "Circular `:ignore-list' signals `circular-list' instead of hanging."
+  (let* ((pair (perf2-ox--parse-info "P1.\n\nP2.\n"))
+         (tree (car pair)) (info (cdr pair))
+         (ps (org-element-map tree 'paragraph #'identity info))
+         (circ (list 'a 'b)))
+    (setcdr (last circ) circ)
+    (plist-put info :ignore-list circ)
+    (should-error (org-element-ast-map tree 'paragraph #'identity circ)
+                  :type 'circular-list)
+    (should-error (org-export-get-previous-element (nth 1 ps) info)
+                  :type 'circular-list)
+    (plist-put info :org-export--transcoding t)
+    (should-error (org-export-get-previous-element (nth 1 ps) info)
+                  :type 'circular-list)))
 
 (provide 'perf2-org-export-tests)
 ;;; perf2-org-export-tests.el ends here

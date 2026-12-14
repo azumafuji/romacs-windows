@@ -1722,15 +1722,24 @@ Return updated plist."
 		    (and file (cons id (file-relative-name file))))))))))
 
 (defun org-export--list-tail (list)
-  "Return the last cons cell of proper non-empty LIST, or nil."
+  "Return the last cons cell of proper non-empty LIST, or nil.
+Signals `circular-list' or `wrong-type-argument' if LIST is improper."
   (when (consp list)
+    (unless (proper-list-p list)
+      (let ((tail list) (seen (make-hash-table :test #'eq)))
+        (while (consp tail)
+          (when (gethash tail seen)
+            (signal 'circular-list (list list)))
+          (puthash tail t seen)
+          (setq tail (cdr tail)))
+        (signal 'wrong-type-argument (list 'listp tail))))
     (let ((tail list))
       (while (consp (cdr tail)) (setq tail (cdr tail)))
       tail)))
 
-(defun org-export--build-ignore-set (ignore info)
-  "Build and cache an `eq' hash set for IGNORE on INFO."
-  (let ((ht (make-hash-table :test #'eq :size (length ignore)))
+(defun org-export--build-ignore-set (ignore len info)
+  "Build and cache an `eq' hash set for proper IGNORE of length LEN on INFO."
+  (let ((ht (make-hash-table :test #'eq :size len))
         (tail ignore))
     (while (consp tail)
       (puthash (car tail) t ht)
@@ -1744,13 +1753,15 @@ Return updated plist."
 (defun org-export--ignored-p (datum info)
   "Return non-nil when DATUM is listed in INFO's `:ignore-list'."
   (when-let* ((ignore (plist-get info :ignore-list)))
-    (let ((entry (plist-get info :org-export--ignore-set)))
-      (cond
-       ((and entry (eq (aref entry 0) ignore) (null (cdr (aref entry 1))))
-        (gethash datum (aref entry 2)))
-       ((nthcdr 8 ignore)
-        (gethash datum (org-export--build-ignore-set ignore info)))
-       (t (memq datum ignore))))))
+    (if (not (plist-get info :org-export--transcoding))
+        (memq datum ignore)
+      (let ((entry (plist-get info :org-export--ignore-set)))
+        (if (and entry (eq (aref entry 0) ignore) (null (cdr (aref entry 1))))
+            (gethash datum (aref entry 2))
+          (let ((len (proper-list-p ignore)))
+            (if (and len (> len 8))
+                (gethash datum (org-export--build-ignore-set ignore len info))
+              (memq datum ignore))))))))
 
 (defun org-export--get-min-level (data options)
   "Return minimum exportable headline's level in DATA.
@@ -1913,9 +1924,7 @@ not exported."
        (and (if (plist-get options :ignore-list)
                 (org-export-first-sibling-p datum options)
               (eq datum (car (org-element-contents row))))
-            (if (and options table)
-                (aref (org-export--table-cache table options) 4)
-              (org-export-table-has-special-column-p table)))))
+            (org-export--table-has-special-column-fast-p table options))))
     (table-row
      (unless (plist-get options :with-special-rows)
        (org-export-table-row-is-special-p datum options)))
@@ -2742,84 +2751,92 @@ Narrowing, if any, is ignored."
 	   (delete-region (org-element-begin element)
 			  (org-element-end element))))))))
 
+(defvar org-export--prune-special-col-cache nil
+  "Ephemeral `table -> bool' cache active during `org-export--prune-tree'.
+Cleared whenever pruning mutates any AST node.")
+
 (defun org-export--prune-tree (data info)
   "Prune non exportable elements from DATA.
 DATA is the parse tree to traverse.  INFO is the plist holding
 export info.  Also set `:ignore-list' in INFO to a list of
 objects which should be ignored during export, but not removed
 from tree."
-  (letrec ((ignore nil)
-	   ;; First find trees containing a select tag, if any.
-	   (selected
-            (let ((sel (org-export--selected-trees data info)))
-              (if (nthcdr 8 sel)
-                  (let ((ht (make-hash-table :test #'eq :size (length sel))))
-                    (dolist (el sel) (puthash el t ht))
-                    ht)
-                sel)))
-	   ;; List tags that prevent export of headlines.
-	   (excluded (cl-mapcan (lambda (tag) (org-tags-expand tag t))
-				(plist-get info :exclude-tags)))
-	   (walk-data
-	    (lambda (data)
-	      ;; Prune non-exportable elements and objects from tree.
-	      ;; As a special case, special rows and cells from tables
-	      ;; are stored in IGNORE, as they still need to be
-	      ;; accessed during export.
-	      (when data
-		(let ((type (org-element-type data)))
-		  (if (org-export--skip-p data info selected excluded)
-		      (if (memq type '(table-cell table-row)) (push data ignore)
-                        (if-let* ((keep-spaces (org-export--keep-spaces data info)))
-			    ;; Keep spaces in place of removed
-			    ;; element, if necessary.
-			    ;; Example: "Foo.[10%] Bar" would become
-			    ;; "Foo.Bar" if we do not keep spaces.
-                            (org-element-set data keep-spaces)
-			  (org-element-extract data)))
-		    (if (and (eq type 'headline)
-			     (eq (plist-get info :with-archived-trees)
-				 'headline)
-			     (org-element-property :archivedp data))
-			;; If headline is archived but tree below has
-			;; to be skipped, remove contents.
-			(org-element-set-contents data)
-		      ;; Move into recursive objects/elements.
-		      (mapc walk-data (org-element-contents data)))
-		    ;; Move into secondary string, if any.
-		    (dolist (p (cdr (assq type
-					  org-element-secondary-value-alist)))
-		      (mapc walk-data (org-element-property p data))))))))
-	   (definitions
-	    ;; Collect definitions before possibly pruning them so as
-	    ;; to avoid parsing them again if they are required.
-	    (org-element-map data '(footnote-definition footnote-reference)
-	      (lambda (f)
-		(cond
-		 ((org-element-type-p f 'footnote-definition) f)
-		 ((and (eq 'inline (org-element-property :type f))
-		       (org-element-property :label f))
-		  f)
-		 (t nil))))))
-    ;; If a select tag is active, also ignore the section before the
-    ;; first headline, if any.
-    (when selected
-      (let ((first-element (car (org-element-contents data))))
-	(when (org-element-type-p first-element 'section)
-	  (org-element-extract first-element))))
-    ;; Prune tree and communication channel.
-    (funcall walk-data data)
-    (dolist (entry (append
-		    ;; Priority is given to backend specific options.
-		    (org-export-get-all-options (plist-get info :back-end))
-		    org-export-options-alist))
-      (when (eq (nth 4 entry) 'parse)
-	(funcall walk-data (plist-get info (car entry)))))
-    (let ((missing (org-export--missing-definitions data definitions)))
-      (funcall walk-data missing)
-      (org-export--install-footnote-definitions missing data))
-    ;; Eventually set `:ignore-list'.
-    (plist-put info :ignore-list ignore)))
+  (let ((org-export--prune-special-col-cache (make-hash-table :test #'eq)))
+    (letrec ((ignore nil)
+	     ;; First find trees containing a select tag, if any.
+	     (selected
+              (let ((sel (org-export--selected-trees data info)))
+                (if (nthcdr 8 sel)
+                    (let ((ht (make-hash-table :test #'eq :size (length sel))))
+                      (dolist (el sel) (puthash el t ht))
+                      ht)
+                  sel)))
+	     ;; List tags that prevent export of headlines.
+	     (excluded (cl-mapcan (lambda (tag) (org-tags-expand tag t))
+				  (plist-get info :exclude-tags)))
+	     (walk-data
+	      (lambda (data)
+	        ;; Prune non-exportable elements and objects from tree.
+	        ;; As a special case, special rows and cells from tables
+	        ;; are stored in IGNORE, as they still need to be
+	        ;; accessed during export.
+	        (when data
+		  (let ((type (org-element-type data)))
+		    (if (org-export--skip-p data info selected excluded)
+		        (if (memq type '(table-cell table-row)) (push data ignore)
+                          (if-let* ((keep-spaces (org-export--keep-spaces data info)))
+			      ;; Keep spaces in place of removed
+			      ;; element, if necessary.
+			      ;; Example: "Foo.[10%] Bar" would become
+			      ;; "Foo.Bar" if we do not keep spaces.
+                              (org-element-set data keep-spaces)
+			    (org-element-extract data))
+                          (clrhash org-export--prune-special-col-cache))
+		      (if (and (eq type 'headline)
+			       (eq (plist-get info :with-archived-trees)
+				   'headline)
+			       (org-element-property :archivedp data))
+			  ;; If headline is archived but tree below has
+			  ;; to be skipped, remove contents.
+			  (progn
+                            (org-element-set-contents data)
+                            (clrhash org-export--prune-special-col-cache))
+		        ;; Move into recursive objects/elements.
+		        (mapc walk-data (org-element-contents data)))
+		      ;; Move into secondary string, if any.
+		      (dolist (p (cdr (assq type
+					    org-element-secondary-value-alist)))
+		        (mapc walk-data (org-element-property p data))))))))
+	     (definitions
+	      ;; Collect definitions before possibly pruning them so as
+	      ;; to avoid parsing them again if they are required.
+	      (org-element-map data '(footnote-definition footnote-reference)
+	        (lambda (f)
+		  (cond
+		   ((org-element-type-p f 'footnote-definition) f)
+		   ((and (eq 'inline (org-element-property :type f))
+		         (org-element-property :label f))
+		    f)
+		   (t nil))))))
+      ;; If a select tag is active, also ignore the section before the
+      ;; first headline, if any.
+      (when selected
+        (let ((first-element (car (org-element-contents data))))
+	  (when (org-element-type-p first-element 'section)
+	    (org-element-extract first-element))))
+      ;; Prune tree and communication channel.
+      (funcall walk-data data)
+      (dolist (entry (append
+		      ;; Priority is given to backend specific options.
+		      (org-export-get-all-options (plist-get info :back-end))
+		      org-export-options-alist))
+        (when (eq (nth 4 entry) 'parse)
+	  (funcall walk-data (plist-get info (car entry)))))
+      (let ((missing (org-export--missing-definitions data definitions)))
+        (funcall walk-data missing)
+        (org-export--install-footnote-definitions missing data))
+      ;; Eventually set `:ignore-list'.
+      (plist-put info :ignore-list ignore))))
 
 (defun org-export--find-missing-definition (label def-ht)
   "Find definition for footnote LABEL in DEF-HT or widened buffer."
@@ -3105,31 +3122,34 @@ Return code as a string."
                        backend info subtreep visible-only ext-plist))
 	   ;; Eventually transcode TREE.  Wrap the resulting string into
 	   ;; a template.
-	   (let* ((body (org-element-normalize-string
-		         (or (org-export-data (plist-get info :parse-tree) info)
-                             "")))
-		  (inner-template (cdr (assq 'inner-template
-					     (plist-get info :translate-alist))))
-		  (full-body (org-export-filter-apply-functions
-			      (plist-get info :filter-body)
-			      (if (not (functionp inner-template)) body
-			        (funcall inner-template body info))
-			      info))
-		  (template (cdr (assq 'template
-				       (plist-get info :translate-alist))))
-                  (output
-                   (if (or (not (functionp template)) body-only) full-body
-	             (funcall template full-body info))))
-             ;; Call citation export finalizer.
-             (when (plist-get info :with-cite-processors)
-               (setq output (org-cite-finalize-export output info)))
-	     ;; Remove all text properties since they cannot be
-	     ;; retrieved from an external process.  Finally call
-	     ;; final-output filter and return result.
-	     (org-no-properties
-	      (org-export-filter-apply-functions
-	       (plist-get info :filter-final-output)
-	       output info)))))))))
+           (plist-put info :org-export--transcoding t)
+           (unwind-protect
+	       (let* ((body (org-element-normalize-string
+		             (or (org-export-data (plist-get info :parse-tree) info)
+                                 "")))
+		      (inner-template (cdr (assq 'inner-template
+					         (plist-get info :translate-alist))))
+		      (full-body (org-export-filter-apply-functions
+			          (plist-get info :filter-body)
+			          (if (not (functionp inner-template)) body
+			            (funcall inner-template body info))
+			          info))
+		      (template (cdr (assq 'template
+				           (plist-get info :translate-alist))))
+                      (output
+                       (if (or (not (functionp template)) body-only) full-body
+	                 (funcall template full-body info))))
+                 ;; Call citation export finalizer.
+                 (when (plist-get info :with-cite-processors)
+                   (setq output (org-cite-finalize-export output info)))
+	         ;; Remove all text properties since they cannot be
+	         ;; retrieved from an external process.  Finally call
+	         ;; final-output filter and return result.
+	         (org-no-properties
+	          (org-export-filter-apply-functions
+	           (plist-get info :filter-final-output)
+	           output info)))
+             (plist-put info :org-export--transcoding nil))))))))
 
 (defun org-export--annotate-info (backend info &optional subtreep visible-only ext-plist)
   "Annotate the INFO plist according to the BACKEND.
@@ -4110,7 +4130,8 @@ delayed until the end of the process."
          (cond
           ((not l)
            (cl-incf count)
-           (puthash f count anon-num))
+           (unless (gethash f anon-num)
+             (puthash f count anon-num)))
           ((not (gethash l label-num))
            (cl-incf count)
            (puthash l count label-num)
@@ -4120,7 +4141,7 @@ delayed until the end of the process."
 
 (defun org-export--footnote-index (info data body-first)
   "Return cached footnote index for DATA (or parse tree) and BODY-FIRST."
-  (when info
+  (when (and info (plist-get info :org-export--transcoding))
     (let* ((tree (plist-get info :parse-tree))
            (root (or data tree))
            (ignore (plist-get info :ignore-list))
@@ -4302,8 +4323,10 @@ and the last level being considered as high enough, or nil."
   "Return numbered HEADLINE numbering as a list of numbers.
 INFO is a plist holding contextual information."
   (and (org-export-numbered-headline-p headline info)
-       (when-let* ((ht (org-export--headline-numbering-table info)))
-         (gethash headline ht))))
+       (if (plist-get info :org-export--transcoding)
+           (when-let* ((ht (org-export--headline-numbering-table info)))
+             (gethash headline ht))
+         (cdr (assq headline (plist-get info :headline-numbering))))))
 
 (defun org-export-numbered-headline-p (headline info)
   "Return a non-nil value if HEADLINE element should be numbered.
@@ -4961,6 +4984,26 @@ Vector layout is `[HEAD TAIL BY-DATUM BY-KEY BY-ID]'."
               (setq tail nil)))
           ht))))))
 
+(defun org-export--get-reference-direct (datum info)
+  "Resolve or create internal reference for DATUM directly on INFO's alist."
+  (let ((cache (plist-get info :internal-references)))
+    (or (car (rassq datum cache))
+        (let* ((crossrefs (plist-get info :crossrefs))
+               (cells (org-export-search-cells datum))
+               (new (or (cl-some
+                         (lambda (cell)
+                           (let ((stored (cdr (assoc cell crossrefs))))
+                             (when stored
+                               (let ((old (org-export-format-reference stored)))
+                                 (and (not (assoc old cache)) stored)))))
+                         cells)
+                        (org-export-new-reference cache)))
+               (reference-string (org-export-format-reference new)))
+          (dolist (cell cells) (push (cons cell new) cache))
+          (push (cons reference-string datum) cache)
+          (when info (plist-put info :internal-references cache))
+          reference-string))))
+
 (defun org-export-get-reference (datum info)
   "Return a unique reference for DATUM, as a string.
 
@@ -4980,68 +5023,140 @@ identifying DATUM within the document.
 
 This function also checks `:crossrefs' property for search cells
 matching DATUM before creating a new reference."
-  (let* ((rc (org-export--ref-cache info))
-         (cache (aref rc 0))
-         (by-datum (aref rc 2))
-         (by-key (aref rc 3))
-         (by-id (aref rc 4))
-         (existing (gethash datum by-datum '--missing)))
-    (if (not (eq existing '--missing))
-        existing
-      (let* ((crossrefs (plist-get info :crossrefs))
-             (crossrefs-ht (and crossrefs (org-export--crossrefs-table info)))
-             (cells (org-export-search-cells datum))
-             (new (or (cl-some
-                       (lambda (cell)
-                         (let ((stored (if crossrefs-ht
-                                           (gethash cell crossrefs-ht)
-                                         (cdr (assoc cell crossrefs)))))
-                           (when stored
-                             (let ((old (org-export-format-reference stored)))
-                               (and (not (gethash old by-key)) stored)))))
-                       cells)
-                      (let ((org-export--ref-used-alist cache)
-                            (org-export--ref-used-ht by-id))
-                        (org-export-new-reference cache))))
-             (reference-string (org-export-format-reference new))
-             (had-cache (consp cache)))
-        (dolist (cell cells)
-          (push (cons cell new) cache)
-          (when (integerp new) (puthash new t by-id)))
-        (push (cons reference-string datum) cache)
-        (puthash datum reference-string by-datum)
-        (puthash reference-string t by-key)
-        (aset rc 0 cache)
-        (unless had-cache (aset rc 1 (org-export--list-tail cache)))
-        (when info (plist-put info :internal-references cache))
-        reference-string))))
+  (if (not (plist-get info :org-export--transcoding))
+      (org-export--get-reference-direct datum info)
+    (let* ((rc (org-export--ref-cache info))
+           (cache (aref rc 0))
+           (by-datum (aref rc 2))
+           (by-key (aref rc 3))
+           (by-id (aref rc 4))
+           (existing (gethash datum by-datum '--missing)))
+      (if (not (eq existing '--missing))
+          existing
+        (let* ((crossrefs (plist-get info :crossrefs))
+               (crossrefs-ht (and crossrefs (org-export--crossrefs-table info)))
+               (cells (org-export-search-cells datum))
+               (new (or (cl-some
+                         (lambda (cell)
+                           (let ((stored (if crossrefs-ht
+                                             (gethash cell crossrefs-ht)
+                                           (cdr (assoc cell crossrefs)))))
+                             (when stored
+                               (let ((old (org-export-format-reference stored)))
+                                 (and (not (gethash old by-key)) stored)))))
+                         cells)
+                        (let ((org-export--ref-used-alist cache)
+                              (org-export--ref-used-ht by-id))
+                          (org-export-new-reference cache))))
+               (reference-string (org-export-format-reference new))
+               (had-cache (consp cache)))
+          (dolist (cell cells)
+            (push (cons cell new) cache)
+            (when (integerp new) (puthash new t by-id)))
+          (push (cons reference-string datum) cache)
+          (puthash datum reference-string by-datum)
+          (puthash reference-string t by-key)
+          (aset rc 0 cache)
+          (unless had-cache (aset rc 1 (org-export--list-tail cache)))
+          (plist-put info :internal-references cache)
+          reference-string)))))
 
-(defun org-export--ordinal-table (map-types predicate info)
-  "Return cached `eq' hash table of 1-based ordinals for MAP-TYPES and PREDICATE."
+(defun org-export--ordinal-cache (info)
+  "Return validated ordinal cache `[TREE IGN TAIL BE ELS-BY-TYPE CURSORS]'."
   (let* ((tree (plist-get info :parse-tree))
          (ignore (plist-get info :ignore-list))
          (backend (plist-get info :back-end))
          (cache (plist-get info :org-export--ordinal-cache)))
-    (unless (and cache
-                 (eq (aref cache 0) tree)
-                 (eq (aref cache 1) ignore)
-                 (or (null ignore) (null (cdr (aref cache 2))))
-                 (eq (aref cache 3) backend))
-      (setq cache (vector tree ignore (org-export--list-tail ignore)
-                          backend (make-hash-table :test #'equal)))
-      (when info (plist-put info :org-export--ordinal-cache cache)))
-    (let* ((bucket (aref cache 4))
-           (key (cons map-types predicate)))
-      (or (gethash key bucket)
-          (let ((ht (make-hash-table :test #'eq))
-                (counter 0))
-            (org-element-map tree map-types
-              (lambda (el)
-                (when (or (not predicate) (funcall predicate el info))
-                  (puthash el (cl-incf counter) ht))
-                nil)
-              info)
-            (puthash key ht bucket))))))
+    (if (and cache
+             (eq (aref cache 0) tree)
+             (eq (aref cache 1) ignore)
+             (or (null ignore) (null (cdr (aref cache 2))))
+             (eq (aref cache 3) backend))
+        cache
+      (let ((new (vector tree ignore (org-export--list-tail ignore) backend
+                         (make-hash-table :test #'equal)
+                         (make-hash-table :test #'equal))))
+        (plist-put info :org-export--ordinal-cache new)
+        new))))
+
+(defun org-export--ordinal-query-cached (element map-types predicate info)
+  "Return ELEMENT's ordinal via incremental cursor cache during transcoding."
+  (let* ((cache (org-export--ordinal-cache info))
+         (els-map (aref cache 4))
+         (cursors (aref cache 5))
+         (els-vec (or (gethash map-types els-map)
+                      (puthash map-types
+                               (vconcat
+                                (org-element-map (aref cache 0) map-types
+                                  #'identity info))
+                               els-map)))
+         (key (cons map-types predicate)))
+    (if (not predicate)
+        (let ((ht (or (gethash key cursors)
+                      (let ((new (make-hash-table :test #'eq
+                                                  :size (length els-vec))))
+                        (dotimes (i (length els-vec))
+                          (puthash (aref els-vec i) (1+ i) new))
+                        (puthash key new cursors)))))
+          (gethash element ht))
+      (let* ((state (or (gethash key cursors)
+                        (puthash key
+                                 (vector els-vec 0 0
+                                         (make-hash-table :test #'eq))
+                                 cursors)))
+             (results (aref state 3))
+             (hit (gethash element results)))
+        (cond
+         ((integerp hit) hit)
+         ((eq hit 'none) nil)
+         (t
+          (let ((pos (aref state 1))
+                (count (aref state 2))
+                (len (length els-vec)))
+            (catch 'found
+              (while (< pos len)
+                (let* ((el (aref els-vec pos))
+                       (ok (funcall predicate el info)))
+                  (setq pos (1+ pos))
+                  (aset state 1 pos)
+                  (if ok
+                      (progn
+                        (setq count (1+ count))
+                        (aset state 2 count)
+                        (puthash el count results)
+                        (when (eq el element) (throw 'found count)))
+                    (puthash el 'none results)
+                    (when (eq el element) (throw 'found nil)))))
+              nil))))))))
+
+(defun org-export--ordinal-direct (element info types predicate)
+  "Compute ELEMENT's ordinal directly via `org-element-map' with short-circuit."
+  (let ((counter 0))
+    (org-element-map (plist-get info :parse-tree)
+        (or (and types (cons (org-element-type element) types))
+            (org-element-type element))
+      (lambda (el)
+        (let ((cached (org-element-property :org-export--counter el)))
+          (cond
+           ((and (eq element el)
+                 (or (not predicate) (funcall predicate el info)))
+            (1+ counter))
+           ((and cached
+                 (equal predicate (car cached))
+                 (equal types (cadr cached)))
+            (setq counter (nth 2 cached))
+            nil)
+           ((not predicate)
+            (cl-incf counter)
+            (org-element-put-property
+             el :org-export--counter (list predicate types counter))
+            nil)
+           ((funcall predicate el info)
+            (cl-incf counter)
+            (org-element-put-property
+             el :org-export--counter (list predicate types counter))
+            nil))))
+      info 'first-match)))
 
 (defun org-export-get-ordinal (element info &optional types predicate)
   "Return ordinal number of an element or object.
@@ -5086,15 +5201,17 @@ objects of the same type."
     ((footnote-definition footnote-reference)
      (org-export-get-footnote-number element info))
     (otherwise
-     (when-let* ((el-type (org-element-type element)))
-       (when (plist-get info :parse-tree)
-         (let ((map-types (if types
-                              (if (memq el-type types)
-                                  types
-                                (cons el-type types))
-                            (list el-type))))
-           (gethash element
-                    (org-export--ordinal-table map-types predicate info))))))))
+     (if (not (plist-get info :org-export--transcoding))
+         (org-export--ordinal-direct element info types predicate)
+       (when-let* ((el-type (org-element-type element)))
+         (when (plist-get info :parse-tree)
+           (let ((map-types (if types
+                                (if (memq el-type types)
+                                    types
+                                  (cons el-type types))
+                              (list el-type))))
+             (org-export--ordinal-query-cached
+              element map-types predicate info))))))))
 
 ;;;; For Raw objects
 ;;
@@ -5423,48 +5540,71 @@ Bit 1 is `left', bit 2 is `right'.  Vector length is (1+ cols)."
         (setq i (1- i))))
     vborders-ht))
 
+(defun org-export--table-has-special-column-fast-p (table info)
+  "Cached `org-export-table-has-special-column-p' during prune/transcode."
+  (cond
+   ((and org-export--prune-special-col-cache table)
+    (let ((hit (gethash table org-export--prune-special-col-cache '--missing)))
+      (if (not (eq hit '--missing))
+          hit
+        (puthash table (org-export-table-has-special-column-p table)
+                 org-export--prune-special-col-cache))))
+   ((and info table (plist-get info :org-export--transcoding))
+    (aref (org-export--table-cache table info) 4))
+   (t (org-export-table-has-special-column-p table))))
+
 (defun org-export--build-table-cache (table info)
-  "Build O(R*C) per-table cache vector for TABLE under INFO."
+  "Build structural O(R*C) per-table cache vector for TABLE under INFO."
   (let* ((rows (org-element-contents table))
+         (nrows (length rows))
          (ignore (plist-get info :ignore-list))
          (has-special-col (org-export-table-has-special-column-p table))
          (special-ht (make-hash-table :test #'eq))
          (cell-col-ht (make-hash-table :test #'eq))
          (cell-exp-col-ht (make-hash-table :test #'eq))
          (row-ends-ht (make-hash-table :test #'eq))
-         (max-cols 0)
+         (row-cells-vec (make-vector nrows nil))
+         (row-types-vec (make-vector nrows 'rule))
+         (max-cols 0) (ridx 0)
          special-rows last-slash)
     (dolist (row rows)
       (when (eq (org-element-property :type row) 'standard)
-        (let ((cells (org-element-contents row))
-              (col 0) (exp-col 0) first-non-ign last-cell)
-          (when (org-export--table-row-special-p row has-special-col)
+        (let* ((cells (org-element-contents row))
+               (cvec (vconcat cells))
+               (specialp (org-export--table-row-special-p row has-special-col))
+               (row-ignored (org-export--ignored-p row info))
+               (col 0) (exp-col 0) first-non-ign last-cell)
+          (aset row-cells-vec ridx cvec)
+          (aset row-types-vec ridx (if specialp 'special 'regular))
+          (when specialp
             (puthash row t special-ht)
             (push row special-rows))
           (when (equal (org-element-contents (car cells)) '("/"))
             (setq last-slash row))
-          (let ((row-ignored (org-export--ignored-p row info)))
-            (dolist (cell cells)
-              (puthash cell col cell-col-ht)
-              (unless (or row-ignored (org-export--ignored-p cell info))
-                (unless first-non-ign (setq first-non-ign cell))
-                (puthash cell exp-col cell-exp-col-ht)
-                (setq exp-col (1+ exp-col)))
-              (setq last-cell cell col (1+ col))))
+          (dolist (cell cells)
+            (puthash cell col cell-col-ht)
+            (unless (or row-ignored (org-export--ignored-p cell info))
+              (unless first-non-ign (setq first-non-ign cell))
+              (puthash cell exp-col cell-exp-col-ht)
+              (setq exp-col (1+ exp-col)))
+            (setq last-cell cell col (1+ col)))
           (when (> col max-cols) (setq max-cols col))
-          (puthash row (cons first-non-ign last-cell) row-ends-ht))))
+          (puthash row (cons first-non-ign last-cell) row-ends-ht)))
+      (setq ridx (1+ ridx)))
     (vector rows (org-export--list-tail rows)
             ignore (org-export--list-tail ignore)
             has-special-col special-ht
             (org-export--table-row-vborders rows special-ht)
             (org-export--table-col-borders-vec last-slash)
             cell-col-ht cell-exp-col-ht row-ends-ht
-            (vector max-cols (nreverse special-rows) nil nil))))
+            (vector max-cols (nreverse special-rows) nil
+                    (make-vector max-cols nil) row-cells-vec row-types-vec))))
 
 (defun org-export--table-cache (table info)
-  "Return validated per-table cache vector for TABLE under INFO."
-  (if (not info)
-      (org-export--build-table-cache table nil)
+  "Return validated per-table cache vector for TABLE under INFO.
+Caches across calls only during `org-export-as' transcoding."
+  (if (not (and info (plist-get info :org-export--transcoding)))
+      (org-export--build-table-cache table info)
     (let* ((ht (or (plist-get info :org-export--table-cache)
                    (let ((new (make-hash-table :test #'eq)))
                      (plist-put info :org-export--table-cache new)
@@ -5499,86 +5639,62 @@ Bit 1 is `left', bit 2 is `right'.  Vector length is (1+ cols)."
             (when (eq (aref vec c) 'empty) (aset vec c nil)))
           (aset extra 2 vec)))))
 
-(defun org-export--table-count-numbers (rows special-ht align-vec start-col info)
-  "Deduce numeric column alignments in one row-major pass into ALIGN-VEC."
-  (let* ((max-cols (length align-vec))
-         (nums (make-vector max-cols 0))
-         (tots (make-vector max-cols 0))
-         (prev (make-vector max-cols nil)))
-    (dolist (row rows)
-      (unless (or (eq (org-element-property :type row) 'rule)
-                  (gethash row special-ht))
-        (let ((col 0))
-          (dolist (cell (org-element-contents row))
-            (when (and (>= col start-col) (< col max-cols)
-                       (null (aref align-vec col)))
-              (let ((value (org-export-data (org-element-contents cell) info)))
-                (aset tots col (1+ (aref tots col)))
-                (if (or (string-match org-table-number-regexp value)
-                        (and (string= value "") (aref prev col)))
-                    (progn (aset prev col t)
-                           (aset nums col (1+ (aref nums col))))
-                  (aset prev col nil))))
-            (setq col (1+ col)))
-          (let ((c (max col start-col)))
-            (while (< c max-cols)
-              (when (null (aref align-vec c))
-                (aset tots c (1+ (aref tots c)))
-                (when (aref prev c) (aset nums c (1+ (aref nums c)))))
-              (setq c (1+ c)))))))
-    (let ((c start-col))
-      (while (< c max-cols)
-        (when (null (aref align-vec c))
-          (let ((tot (aref tots c)))
-            (aset align-vec c
-                  (if (and (> tot 0)
-                           (>= (/ (float (aref nums c)) tot)
-                               org-table-number-fraction))
-                      'right
-                    'left))))
-        (setq c (1+ c))))))
-
-(defun org-export--table-alignments (tc info)
-  "Return lazily computed column alignment vector for table cache TC."
-  (let ((extra (aref tc 11)))
-    (or (aref extra 3)
-        (let* ((max-cols (aref extra 0))
-               (vec (make-vector max-cols nil))
-               (start-col (if (aref tc 4) 1 0))
-               need-numbers)
-          (dolist (row (aref extra 1))
-            (let ((col 0))
-              (dolist (cell (org-element-contents row))
-                (when (< col max-cols)
-                  (let ((value (org-element-contents cell)))
+(defun org-export--table-column-alignment (tc column info)
+  "Lazily compute alignment for COLUMN of table cache TC in column order."
+  (let* ((extra (aref tc 11))
+         (align-vec (aref extra 3)))
+    (when (and column (< column (length align-vec)))
+      (or (aref align-vec column)
+          (let* ((row-cells (aref extra 4))
+                 (row-types (aref extra 5))
+                 (n (length row-types))
+                 (number-cells 0)
+                 (total-cells 0)
+                 cookie-align prev-num)
+            (dotimes (i n)
+              (let ((kind (aref row-types i)))
+                (cond
+                 ((eq kind 'special)
+                  (let* ((rc (aref row-cells i))
+                         (cell (and (< column (length rc)) (aref rc column)))
+                         (value (and cell (org-element-contents cell))))
                     (when (and value (not (cdr value)) (stringp (car value))
                                (string-match "\\`<\\([lrc]\\)?\\([0-9]+\\)?>\\'"
                                              (car value))
                                (match-string 1 (car value)))
-                      (aset vec col
-                            (pcase (match-string 1 (car value))
-                              ("l" 'left) ("r" 'right) ("c" 'center))))))
-                (setq col (1+ col)))))
-          (let ((c start-col))
-            (while (and (< c max-cols) (not need-numbers))
-              (unless (aref vec c) (setq need-numbers t))
-              (setq c (1+ c))))
-          (when need-numbers
-            (org-export--table-count-numbers
-             (aref tc 0) (aref tc 5) vec start-col info))
-          (aset extra 3 vec)))))
+                      (setq cookie-align (match-string 1 (car value))))))
+                 ((and (eq kind 'regular) (not cookie-align))
+                  (let* ((rc (aref row-cells i))
+                         (cell (and (< column (length rc)) (aref rc column)))
+                         (value (org-export-data
+                                 (and cell (org-element-contents cell)) info)))
+                    (cl-incf total-cells)
+                    (if (not (or (string-match org-table-number-regexp value)
+                                 (and (string= value "") prev-num)))
+                        (setq prev-num nil)
+                      (setq prev-num t)
+                      (cl-incf number-cells)))))))
+            (aset align-vec column
+                  (cond ((equal cookie-align "l") 'left)
+                        ((equal cookie-align "r") 'right)
+                        ((equal cookie-align "c") 'center)
+                        ((and (> total-cells 0)
+                              (>= (/ (float number-cells) total-cells)
+                                  org-table-number-fraction))
+                         'right)
+                        (t 'left))))))))
 
 (defun org-export-table-row-is-special-p (table-row info)
   "Non-nil if TABLE-ROW is considered special."
   (when (eq (org-element-property :type table-row) 'standard)
     (let ((table (org-element-parent table-row)))
-      (if (and info table)
+      (if (and info table (plist-get info :org-export--transcoding))
           (gethash table-row (aref (org-export--table-cache table info) 5))
         (let ((first-cell (org-element-contents
                            (car (org-element-contents table-row)))))
           (or (equal first-cell '("/"))
               (and (member first-cell '(("^") ("_") ("$") ("!")))
-                   (org-export-table-has-special-column-p table)
+                   (org-export--table-has-special-column-fast-p table info)
                    t)
               (org-export--table-row-special-p table-row nil)))))))
 
@@ -5638,14 +5754,8 @@ Possible values are `left', `right' and `center'."
   (let* ((row (org-element-parent table-cell))
 	 (table (org-element-parent row))
          (tc (org-export--table-cache table info))
-         (column (gethash table-cell (aref tc 8)))
-         (align-vec (org-export--table-alignments tc info)))
-    (when (and column (< column (length align-vec)))
-      (or (aref align-vec column)
-          (progn
-            (org-export--table-count-numbers
-             (aref tc 0) (aref tc 5) align-vec column info)
-            (aref align-vec column))))))
+         (column (gethash table-cell (aref tc 8))))
+    (org-export--table-column-alignment tc column info)))
 
 (defun org-export-table-cell-borders (table-cell info)
   "Return TABLE-CELL borders.
@@ -6382,7 +6492,7 @@ OBJECT is either a `table-cell' or `table-element' type object."
             (if (null (gethash el first-ht))
                 (puthash el i first-ht)
               (unless last-ht
-                (setq last-ht (copy-hash-table first-ht)))
+                (setq last-ht (make-hash-table :test #'eq)))
               (puthash el i last-ht))))
         (puthash siblings
                  (vector (org-export--list-tail siblings) vec first-ht last-ht)
@@ -6405,10 +6515,11 @@ all of them."
 	  (if secondary (org-element-property secondary parent)
 	    (org-element-contents parent)))
 	 prev)
-    (if (and info (nthcdr 8 siblings))
+    (if (and info (plist-get info :org-export--transcoding) (nthcdr 8 siblings))
         (let* ((entry (org-export--sibling-entry siblings info))
                (vec (aref entry 1))
-               (idx (gethash blob (or (aref entry 3) (aref entry 2)))))
+               (idx (or (and (aref entry 3) (gethash blob (aref entry 3)))
+                        (gethash blob (aref entry 2)))))
           (when idx
             (let ((i (1- idx)))
               (catch 'exit
@@ -6446,7 +6557,7 @@ them."
 	  (if secondary (org-element-property secondary parent)
 	    (org-element-contents parent)))
 	 next)
-    (if (and info (nthcdr 8 siblings))
+    (if (and info (plist-get info :org-export--transcoding) (nthcdr 8 siblings))
         (let* ((entry (org-export--sibling-entry siblings info))
                (vec (aref entry 1))
                (len (length vec))

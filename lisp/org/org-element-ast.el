@@ -839,30 +839,14 @@ When DATUM is `plain-text', all the properties are removed."
 
 ;;;; AST queries
 
-(defvar org-element-ast--ignore-cache
-  (make-hash-table :test #'eq :weakness 'key)
-  "Weak cache mapping long IGNORE lists to `[SECOND-CONS LAST-CONS EQ-HT]'.")
-
 (defun org-element-ast--ignore-table (ignore)
-  "Return an `eq' hash table for IGNORE when it has > 8 items, or nil."
+  "Return a fresh local `eq' hash table for proper IGNORE with > 8 items."
   (when (consp ignore)
-    (let ((cached (gethash ignore org-element-ast--ignore-cache)))
-      (cond
-       ((and cached
-             (eq (aref cached 0) (cdr ignore))
-             (null (cdr (aref cached 1))))
-        (aref cached 2))
-       ((nthcdr 8 ignore)
-        (let ((ht (make-hash-table :test #'eq :size (length ignore)))
-              (tail ignore))
-          (while (consp tail)
-            (puthash (car tail) t ht)
-            (if (consp (cdr tail))
-                (setq tail (cdr tail))
-              (puthash ignore (vector (cdr ignore) tail ht)
-                       org-element-ast--ignore-cache)
-              (setq tail nil)))
-          ht))))))
+    (let ((len (proper-list-p ignore)))
+      (when (and len (> len 8))
+        (let ((ht (make-hash-table :test #'eq :size len)))
+          (dolist (el ignore) (puthash el t ht))
+          ht)))))
 
 (defun org-element-ast-map
     ( data types fun
@@ -916,15 +900,7 @@ Nil values returned from FUN do not appear in the results."
 	   (no-recursion (if (listp no-recursion) no-recursion
 			   (list no-recursion)))
            (fun (if (functionp fun) fun `(lambda (node) ,fun)))
-           (ignore-ht
-            (cond
-             ((hash-table-p ignore) ignore)
-             ((consp ignore)
-              (let ((cached (gethash ignore org-element-ast--ignore-cache)))
-                (and cached
-                     (eq (aref cached 0) (cdr ignore))
-                     (null (cdr (aref cached 1)))
-                     (aref cached 2))))))
+           (ignore-ht (and (hash-table-p ignore) ignore))
            (ignore-checks 0)
 	   --acc)
       (letrec ((--walk-tree
