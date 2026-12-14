@@ -26,7 +26,7 @@ fn search_pattern(
         &compiled,
         text.as_bytes(),
         start,
-        (text.len() - start) as isize,
+        (text.len() - start).cast_signed(),
         syntax,
         point,
     ))
@@ -94,7 +94,7 @@ fn sparse_fastmap_search_agrees_with_exhaustive_candidates() {
                                     &compiled,
                                     text.as_bytes(),
                                     start,
-                                    limit as isize - start as isize,
+                                    limit.cast_signed() - start.cast_signed(),
                                     &syntax,
                                     start,
                                 )
@@ -122,7 +122,7 @@ fn sparse_fastmap_rebuild_does_not_reuse_an_old_skip_byte() {
     let syntax = DefaultSyntaxLookup;
     let mut compiled = regex_compile("a", false, false).expect("compile");
     let search = |pattern: &CompiledPattern, text: &[u8]| {
-        re_search(pattern, text, 0, text.len() as isize, &syntax, 0)
+        re_search(pattern, text, 0, text.len().cast_signed(), &syntax, 0)
             .map(|(pos, regs)| (pos, regs.end[0]))
     };
     assert_eq!(search(&compiled, b"xa"), Some((1, 2)));
@@ -192,7 +192,7 @@ fn bounded_search_view_one_character_context_agrees_with_full_text() {
                                     &compiled,
                                     bytes,
                                     start,
-                                    (end - start) as isize,
+                                    (end - start).cast_signed(),
                                     &syntax,
                                     start,
                                 )
@@ -705,7 +705,7 @@ fn test_multibyte_charset_beyond_unicode_matches_only_its_own_codes() {
     // Patterns and text in Emacs's internal form.
     let search = |pattern: &[u8], text: &[u8]| {
         let compiled = crate::engine::compile::regex_compile_lisp(&crate::case_table::EmacsStr::multibyte(pattern), false, false).unwrap();
-        re_search(&compiled, text, 0, text.len() as isize, &syn, 0).map(|(at, _)| at)
+        re_search(&compiled, text, 0, text.len().cast_signed(), &syn, 0).map(|(at, _)| at)
     };
     // [#x110000] over #x11F600 then #x110000.
     assert_eq!(search(b"[\xf4\x90\x80\x80]", b"a\xf4\x9f\x98\x80b\xf4\x90\x80\x80"), Some(6));
@@ -724,7 +724,7 @@ fn test_print_and_graph_refuse_codes_without_a_category() {
     let syn = DefaultSyntaxLookup;
     let search = |pattern: &[u8], text: &[u8]| {
         let compiled = crate::engine::compile::regex_compile_lisp(&crate::case_table::EmacsStr::multibyte(pattern), false, false).unwrap();
-        re_search(&compiled, text, 0, text.len() as isize, &syn, 0).map(|(at, _)| at)
+        re_search(&compiled, text, 0, text.len().cast_signed(), &syn, 0).map(|(at, _)| at)
     };
     // #xD800, #x110000 and the raw byte #xE9, each before and after U+FFFD.
     for code in [&b"\xed\xa0\x80"[..], b"\xf4\x90\x80\x80", b"\xc1\xa9"] {
@@ -1122,7 +1122,7 @@ fn pike_fallback_only_on_catastrophe() {
     ] {
         let cp = regex_compile(pat, false, false).unwrap();
         let before = pike_fallback_count();
-        let _ = re_search(&cp, text, 0, text.len() as isize, &syn, 0);
+        let _ = re_search(&cp, text, 0, text.len().cast_signed(), &syn, 0);
         assert_eq!(
             pike_fallback_count(),
             before,
@@ -1216,7 +1216,7 @@ fn prefilter_is_built_by_the_first_long_forward_search() {
         "compiling builds no prefilter"
     );
     let short = b"xx unread-command-events";
-    let found = re_search(&cp, short, 0, short.len() as isize, &DefaultSyntaxLookup, 0);
+    let found = re_search(&cp, short, 0, short.len().cast_signed(), &DefaultSyntaxLookup, 0);
     assert_eq!(found.map(|(pos, _)| pos), Some(3));
     assert!(
         cp.prefilter.get().is_none(),
@@ -1224,7 +1224,7 @@ fn prefilter_is_built_by_the_first_long_forward_search() {
     );
     let mut long = vec![b'x'; 1000];
     long.extend_from_slice(b"unread-command-events");
-    let found = re_search(&cp, &long, 0, long.len() as isize, &DefaultSyntaxLookup, 0);
+    let found = re_search(&cp, &long, 0, long.len().cast_signed(), &DefaultSyntaxLookup, 0);
     assert_eq!(found.map(|(pos, _)| pos), Some(1000));
     assert!(
         cp.prefilter.get().is_some_and(Option::is_some),
@@ -1261,7 +1261,7 @@ fn bounded_bol_search_agrees_with_exhaustive_candidates() {
                             &compiled,
                             text.as_bytes(),
                             start,
-                            (end - start) as isize,
+                            (end - start).cast_signed(),
                             &syntax,
                             start,
                         )

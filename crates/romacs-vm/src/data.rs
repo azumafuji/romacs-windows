@@ -609,7 +609,7 @@ impl LispString {
     #[inline(always)]
     pub fn char_code(&self, c: coordinates::CharOffset) -> Option<u32> {
         if self.flags & (MULTIBYTE | ASCII) != MULTIBYTE {
-            return self.bytes.get(c.0).map(|&b| b as u32);
+            return self.bytes.get(c.0).map(|&b| u32::from(b));
         }
         self.multibyte_char_code(c)
     }
@@ -1310,7 +1310,7 @@ impl Vm {
                 let index = y.as_integer()?;
                 if p == Aset && x.tag() == 4 { return Err("array required".into()); }
                 // data.c Faref, Faset: a char-table's index is a character.
-                if matches!(self.object_if(x), Some(Object::CharTable(_))) && !(0..=crate::lstring::MAX_CHAR as i64).contains(&index) {
+                if matches!(self.object_if(x), Some(Object::CharTable(_))) && !(0..=i64::from(crate::lstring::MAX_CHAR)).contains(&index) {
                     return Err("character index required".into());
                 }
                 let index = usize::try_from(index).map_err(|_| "index out of range")?;
@@ -1320,8 +1320,8 @@ impl Vm {
                 if p == Aref {
                     return match self.object(x)? {
                         Object::String(s) | Object::RawString(s) => Value::integer(
-                            s.char_code(coordinates::CharOffset(index))
-                                .ok_or("index out of range")? as i64,
+                            i64::from(s.char_code(coordinates::CharOffset(index))
+                                .ok_or("index out of range")?),
                         ),
                         Object::BoolVector(v) => v.get(index).map(|b| if b { Value::TRUE } else { Value::NIL }).ok_or_else(|| "index out of range".into()),
                         Object::CharTable(_) => self.char_table_get(x, index),
@@ -1330,7 +1330,7 @@ impl Vm {
                             .copied()
                             .ok_or_else(|| "index out of range".into()),
                         Object::Bytes(v) => {
-                            Value::integer(*v.get(index).ok_or("index out of range")? as i64)
+                            Value::integer(i64::from(*v.get(index).ok_or("index out of range")?))
                         }
                         Object::SubCharTable(_)
                         | Object::Float(_)

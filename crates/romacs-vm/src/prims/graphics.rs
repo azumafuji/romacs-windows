@@ -136,7 +136,7 @@ fn clear_image_cache(cx; optional filter: Value, animation_cache: Value) {
 
 defsubr! { name = "image-cache-size", gnu = "image.c:13367", effect = Reads,
 fn image_cache_size(cx) {
-    Ok(Value::integer(cx.image_cache_bytes() as i64).unwrap())
+    Ok(Value::integer(cx.image_cache_bytes().cast_signed()).unwrap())
 }}
 
 defsubr! { name = "image-transforms-p", gnu = "image.c:13335", effect = Reads,
@@ -154,7 +154,7 @@ fn lookup_image(cx, spec: Value) -> Step {
     let parsed = cx.image_spec(spec)?.ok_or_else(invalid)?;
     let env = cx.image_env(Value::NIL)?;
     let (key, _, error) = cx.image_lookup(&parsed, &env)?;
-    let id = Value::integer(cx.image_cache_id(&key) as i64).unwrap();
+    let id = Value::integer(cx.image_cache_id(&key).cast_signed()).unwrap();
     logged(cx, id, error)
 }}
 

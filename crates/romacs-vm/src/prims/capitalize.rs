@@ -14,8 +14,8 @@ pub(crate) fn capitalized(cx: &mut Leaf<'_>, object: Value, initials: bool) -> O
         // casefiddle.c narrows XFIXNAT to int before checking the range.
         let ch = n as i32;
         if !(0..=0x0fff_ffff).contains(&ch) { return Ok(object); }
-        let flags = ch as u32 & 0x0fc0_0000;
-        let code = ch as u32 & !0x0fc0_0000;
+        let flags = ch.cast_unsigned() & 0x0fc0_0000;
+        let code = ch.cast_unsigned() & !0x0fc0_0000;
         let multibyte = cx.buffer_multibyte()? || code >= 256;
         let code = if !multibyte && (128..256).contains(&code) {
             code + BYTE8_OFFSET

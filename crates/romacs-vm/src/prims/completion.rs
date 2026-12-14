@@ -147,7 +147,7 @@ impl State {
             self.name,
             self.tortoise,
             Value::integer(self.steps).unwrap(),
-            Value::integer(self.walk as i64).unwrap(),
+            Value::integer(self.walk.cast_signed()).unwrap(),
         ]
     }
 
@@ -194,7 +194,7 @@ impl State {
             name,
             tortoise,
             steps: steps.integer_value().unwrap(),
-            walk: walk.integer_value().unwrap() as u64,
+            walk: walk.integer_value().unwrap().cast_unsigned(),
         }
     }
 
@@ -591,7 +591,7 @@ fn gotoh(pattern: &[u32], candidate: &[u32]) -> Option<(i64, Vec<i64>)> {
     const GAP_EXTEND: i32 = 1;
     const INFINITE: i32 = i32::MAX / 2;
     let width = candidate.len() + 1;
-    let at = |i: isize, j: isize| ((i + 1) as usize) * width + (j + 1) as usize;
+    let at = |i: isize, j: isize| (i + 1).cast_unsigned() * width + (j + 1).cast_unsigned();
     let mut m = vec![INFINITE; (pattern.len() + 1) * width];
     let mut d = vec![INFINITE; m.len()];
     // Leading gaps cost half an opening; D[-1,-1] promotes a match at the start.
@@ -600,21 +600,21 @@ fn gotoh(pattern: &[u32], candidate: &[u32]) -> Option<(i64, Vec<i64>)> {
     // The first match of the previous row: no earlier column can match now.
     let mut start = 0;
     for (i, &p) in pattern.iter().enumerate() {
-        let i = i as isize;
+        let i = i.cast_signed();
         let mut first = None;
         for j in start..candidate.len() {
-            let j = j as isize;
-            if candidate[j as usize] == p {
-                first.get_or_insert(j as usize);
+            let j = j.cast_signed();
+            if candidate[j.cast_unsigned()] == p {
+                first.get_or_insert(j.cast_unsigned());
                 m[at(i, j)] = m[at(i - 1, j - 1)].min(d[at(i - 1, j - 1)]);
             }
             d[at(i, j)] = (m[at(i, j - 1)] + GAP_OPEN).min(d[at(i, j - 1)] + GAP_EXTEND);
         }
         start = first.unwrap_or(start);
     }
-    let last = pattern.len() as isize - 1;
+    let last = pattern.len().cast_signed() - 1;
     // The first cheapest match of the last pattern character.
-    let (column, cost) = (0..candidate.len() as isize).map(|j| (j, m[at(last, j)]))
+    let (column, cost) = (0..candidate.len().cast_signed()).map(|j| (j, m[at(last, j)]))
         .fold((-1, INFINITE), |best, (j, cost)| if cost < best.1 { (j, cost) } else { best });
     if column < 0 { return None; }
     // Walk back: each earlier character matched where a match beat a gap.

@@ -58,7 +58,7 @@ pub(crate) fn initial_value(vm: &mut Vm, variable: &str) -> Value {
 fn uid_argument(cx: &Leaf<'_>, uid: Value) -> std::result::Result<u32, Fault> {
     let nat = |v: Value, limit: i64| v.integer_value().filter(|&n| (0..limit).contains(&n));
     let value: Option<u128> = if cx.kind(uid) == leaf::Kind::Float {
-        cx.float_value(uid).ok().filter(|d| *d >= 0.0 && d.fract() == 0.0 && *d < 1.0 + u32::MAX as f64).map(|d| d as u128)
+        cx.float_value(uid).ok().filter(|d| *d >= 0.0 && d.fract() == 0.0 && *d < 1.0 + f64::from(u32::MAX)).map(|d| d as u128)
     } else {
         let hi = cx.pair(uid).map_or(uid, |(car, _)| car);
         cx.bigint_value(hi).and_then(|n| u128::try_from(n).ok()).and_then(|top| match cx.pair(uid) {

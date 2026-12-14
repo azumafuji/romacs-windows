@@ -205,7 +205,7 @@ impl<'a> ChunkSearch<'a> {
             let step = if let Some((bytes, ws, we)) = self.chunk_bytes(cur, at) {
                 if at == origin && (origin == self.low || origin > ws) && limit <= we && (limit == self.high || limit + SEARCH_MARGIN <= we) {
                     (q.rebase)(ws);
-                    let out = regex::re_search(q.pat, bytes, origin - ws, (limit - origin) as isize, q.syntax, rel_point(self.point, ws, we))
+                    let out = regex::re_search(q.pat, bytes, origin - ws, (limit - origin).cast_signed(), q.syntax, rel_point(self.point, ws, we))
                         .map(|(p, r)| (ws + p, rebase_regs(r, ws)));
                     if out.is_none() { self.check_overflow(); }
                     return out;
@@ -230,7 +230,7 @@ impl<'a> ChunkSearch<'a> {
         let reach = we.min(limit);
         let horizon = we < limit || (limit < self.high && limit + SEARCH_MARGIN > we);
         (q.rebase)(ws);
-        match regex::re_search_horizon(q.pat, bytes, at - ws, (reach - at) as isize, q.syntax, rel_point(self.point, ws, we), horizon) {
+        match regex::re_search_horizon(q.pat, bytes, at - ws, (reach - at).cast_signed(), q.syntax, rel_point(self.point, ws, we), horizon) {
             HorizonSearch::Found(p, r) => Ok(Some((ws + p, rebase_regs(r, ws)))),
             HorizonSearch::NotFound => if self.check_overflow() || !horizon || regex::host::quit_pending() { Ok(None) } else { Err(reach) },
             HorizonSearch::HitHorizon(rel) => self.resolve_fwd_horizon(cur, q, ws + rel, reach, limit),
@@ -245,7 +245,7 @@ impl<'a> ChunkSearch<'a> {
         let pt = rel_point(self.point, ws, we);
         let bytes = self.window_bytes(cur, ws..we);
         (q.rebase)(ws);
-        match regex::re_search_horizon(q.pat, bytes, at - ws, (target - at) as isize, q.syntax, pt, horizon) {
+        match regex::re_search_horizon(q.pat, bytes, at - ws, (target - at).cast_signed(), q.syntax, pt, horizon) {
             HorizonSearch::Found(p, r) => Ok(Some((ws + p, rebase_regs(r, ws)))),
             HorizonSearch::NotFound => if self.check_overflow() || !horizon || regex::host::quit_pending() { Ok(None) } else { Err(target) },
             HorizonSearch::HitHorizon(rel) => self.resolve_fwd_horizon(cur, q, ws + rel, target, limit),
@@ -272,7 +272,7 @@ impl<'a> ChunkSearch<'a> {
             let pt = rel_point(self.point, ws, we);
             let bytes = self.window_bytes(cur, ws..we);
             (q.rebase)(ws);
-            match regex::re_search_horizon(q.pat, bytes, cand - ws, (target - cand) as isize, q.syntax, pt, horizon) {
+            match regex::re_search_horizon(q.pat, bytes, cand - ws, (target - cand).cast_signed(), q.syntax, pt, horizon) {
                 HorizonSearch::Found(p, r) => return Ok(Some((ws + p, rebase_regs(r, ws)))),
                 HorizonSearch::NotFound => return if self.check_overflow() || !horizon || regex::host::quit_pending() { Ok(None) } else { Err(target) },
                 HorizonSearch::HitHorizon(rel2) => {
@@ -290,7 +290,7 @@ impl<'a> ChunkSearch<'a> {
             && limit >= ws && (limit == self.low || limit > ws) && origin <= we && (origin == self.high || origin + SEARCH_MARGIN <= we)
         {
             (q.rebase)(ws);
-            let out = regex::re_search(q.pat, bytes, origin - ws, -((origin - limit) as isize), q.syntax, rel_point(self.point, ws, we))
+            let out = regex::re_search(q.pat, bytes, origin - ws, -(origin - limit).cast_signed(), q.syntax, rel_point(self.point, ws, we))
                 .map(|(p, r)| (ws + p, rebase_regs(r, ws)));
             if out.is_none() { self.check_overflow(); }
             return out;
@@ -321,7 +321,7 @@ impl<'a> ChunkSearch<'a> {
         if at >= interior_lo && at <= ws + sub.len() && !sub.is_empty() {
             (q.rebase)(ws);
             let pt = rel_point(self.point, ws, ws + sub.len());
-            match regex::re_search_horizon(q.pat, sub, at - ws, -((at - interior_lo) as isize), q.syntax, pt, horizon) {
+            match regex::re_search_horizon(q.pat, sub, at - ws, -(at - interior_lo).cast_signed(), q.syntax, pt, horizon) {
                 HorizonSearch::Found(p, r) => return Ok(Some((ws + p, rebase_regs(r, ws)))),
                 HorizonSearch::NotFound => {
                     if self.check_overflow() || regex::host::quit_pending() { return Ok(None); }

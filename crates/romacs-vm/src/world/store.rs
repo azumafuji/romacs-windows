@@ -701,7 +701,7 @@ impl World {
             return false;
         }
         let stable = input.stat().is_ok_and(|after| identity_name(&after) == identity_name(&before));
-        let settled = (before.mtime().max(before.ctime()).max(0) as u64).saturating_add(RACY_SECONDS) < now_seconds();
+        let settled = before.mtime().max(before.ctime()).max(0).cast_unsigned().saturating_add(RACY_SECONDS) < now_seconds();
         if remember && stable && settled {
             // The digest cache is derived: `cache` (`KEPT`).
             let _ = store_subdir(&self.store.join("ids")).and_then(|()| host::write_store_file(self.read_entry(&before), sha));
@@ -1460,7 +1460,7 @@ impl World {
         let worlds: Vec<Stored> = files.iter().map(|(key, files)| Stored {
             key: key.clone(),
             family: self.family(key),
-            used: files.iter().filter(|(n, _)| [".use", ".json", ".rwi"].iter().any(|s| n.ends_with(s))).map(|(_, m)| m.mtime().max(0) as u64).max().unwrap_or(0),
+            used: files.iter().filter(|(n, _)| [".use", ".json", ".rwi"].iter().any(|s| n.ends_with(s))).map(|(_, m)| m.mtime().max(0).cast_unsigned()).max().unwrap_or(0),
             bytes: files.iter().map(|(_, m)| m.blocks() * 512).sum(),
             busy: held(self.store.join(format!("{key}.lock"))) || held(self.store.join(format!("{key}.use"))),
             uncaptured: files.iter().any(|(n, _)| n.ends_with(".json")) && !files.iter().any(|(n, _)| n.ends_with(".rwi")),
@@ -1493,7 +1493,7 @@ impl World {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let old = host::symlink_metadata(entry.path())
-                    .is_ok_and(|m| m.file_type().is_file() && now_seconds().saturating_sub(m.mtime().max(0) as u64) > UNUSED);
+                    .is_ok_and(|m| m.file_type().is_file() && now_seconds().saturating_sub(m.mtime().max(0).cast_unsigned()) > UNUSED);
                 if old && identity_entry(&name) && !referenced.contains(&name) {
                     // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
                     host::remove_file(entry.path())?;

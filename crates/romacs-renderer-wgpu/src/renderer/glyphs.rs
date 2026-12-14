@@ -43,7 +43,7 @@ pub(super) fn coverage_background_color(bg: Color) -> [f32; 4] {
 fn root_clear_color(frame_glyphs: &FrameGlyphBuffer) -> wgpu::Color {
     let mut bg = frame_glyphs.background;
     bg.a *= frame_glyphs.background_alpha;
-    wgpu::Color { r: (bg.r * bg.a) as f64, g: (bg.g * bg.a) as f64, b: (bg.b * bg.a) as f64, a: bg.a as f64 }
+    wgpu::Color { r: f64::from(bg.r * bg.a), g: f64::from(bg.g * bg.a), b: f64::from(bg.b * bg.a), a: f64::from(bg.a) }
 }
 
 fn assert_frame_mapping(

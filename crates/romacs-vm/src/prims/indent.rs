@@ -10,7 +10,7 @@ fn done(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next { Ok(Step::Done(sav
 
 defsubr! { name = "insert-char", gnu = "editfns.c:1444", effect = Global,
 fn insert_char(cx, character: Value; optional count: Value, inherit: Value) -> Step {
-    let c = character.integer_value().filter(|&c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c))
+    let c = character.integer_value().filter(|&c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&c))
         .ok_or_else(|| Fault::Wrong("characterp", character))? as u32;
     let mut unit = [0; 5];
     let width = crate::lstring::char_string(c, &mut unit);

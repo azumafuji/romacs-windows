@@ -256,7 +256,7 @@ fn read_back(h: &Harness) -> Vec<u8> {
     let padded = unpadded.div_ceil(align) * align;
     let buf = h.renderer.device().create_buffer(&wgpu::BufferDescriptor {
         label: Some("readback"),
-        size: (padded * H) as u64,
+        size: u64::from(padded * H),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
@@ -913,7 +913,7 @@ fn read_tex(r: &WgpuRenderer, t: &wgpu::Texture) -> Vec<u8> {
         unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
     let buf = r.device().create_buffer(&wgpu::BufferDescriptor {
         label: None,
-        size: (padded * H) as u64,
+        size: u64::from(padded * H),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });

@@ -246,5 +246,5 @@ fn isolate_pss(cx; optional isolate: Value) {
 // kilobytes, as last sampled off the evaluator.
 defsubr! { name = "romacs--isolate-pool-memory", gnu = "romacs:isolate", effect = Global,
 fn isolate_pool_memory(cx) {
-    Value::integer(cx.isolate_pool_memory() as i64).map_err(Fault::Error)
+    Value::integer(cx.isolate_pool_memory().cast_signed()).map_err(Fault::Error)
 }}

@@ -249,7 +249,7 @@ pub(super) fn ret_needs_slow(en: &Engine<'_>) -> bool {
     }
     let frames = &en.vm.mutator_rest.frames;
     let len = frames.len();
-    len > en.frames_base && (frames[len - 1].mark as i32) < DERIVED as i32
+    len > en.frames_base && frames[len - 1].mark.cast_signed() < DERIVED.cast_signed()
 }
 /// Restore FRAME's engine state, store VALUE in its destination register, and
 /// return its continuation PC.

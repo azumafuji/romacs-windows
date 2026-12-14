@@ -51,7 +51,7 @@ fn character(c: Option<i64>) -> Value {
 
 /// A fixnum argument's value.
 fn fixnum(x: Value) -> Option<i64> {
-    x.tag_is(1).then_some(x.0 as i64 >> 2)
+    x.tag_is(1).then_some(x.0.cast_signed() >> 2)
 }
 
 /// Whether every character of T is one byte, so a byte offset is its

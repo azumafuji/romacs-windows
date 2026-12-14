@@ -60,7 +60,7 @@ fn decompose(d: f64) -> (BigInt, i32) {
     }
     let bits = d.to_bits();
     let exponent = ((bits >> 52) & 0x7ff) as i32;
-    let fraction = (bits & ((1 << 52) - 1)) as i64;
+    let fraction = (bits & ((1 << 52) - 1)).cast_signed();
     let (mut m, mut e) = if exponent == 0 {
         (fraction, -1074)
     } else {

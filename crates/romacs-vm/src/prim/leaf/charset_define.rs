@@ -92,13 +92,13 @@ impl Leaf<'_> {
             let hi = hi.integer_value().and_then(|n| u64::try_from(n).ok());
             if let Some((mid, lo)) = self.pair(tail) {
                 match (mid.integer_value(), lo.integer_value()) {
-                    (Some(mid), Some(lo)) if (0..1<<24).contains(&mid) && (0..65536).contains(&lo) => hi.filter(|h| *h <= u64::MAX >> 40).map(|h| h << 40).map(|h| h | (mid as u64)<<16 | lo as u64).or_else(|| hi.filter(|_| mid < 65536).and_then(|h| h.checked_mul(65536).map(|h| h | mid as u64))),
-                    _ => hi.and_then(|h| mid.integer_value().filter(|n| (0..65536).contains(n)).and_then(|l| h.checked_mul(65536).map(|h| h | l as u64))),
+                    (Some(mid), Some(lo)) if (0..1<<24).contains(&mid) && (0..65536).contains(&lo) => hi.filter(|h| *h <= u64::MAX >> 40).map(|h| h << 40).map(|h| h | mid.cast_unsigned()<<16 | lo.cast_unsigned()).or_else(|| hi.filter(|_| mid < 65536).and_then(|h| h.checked_mul(65536).map(|h| h | mid.cast_unsigned()))),
+                    _ => hi.and_then(|h| mid.integer_value().filter(|n| (0..65536).contains(n)).and_then(|l| h.checked_mul(65536).map(|h| h | l.cast_unsigned()))),
                 }
-            } else { hi.and_then(|h| tail.integer_value().filter(|n| (0..65536).contains(n)).and_then(|l| h.checked_mul(65536).map(|h| h | l as u64))) }
+            } else { hi.and_then(|h| tail.integer_value().filter(|n| (0..65536).contains(n)).and_then(|l| h.checked_mul(65536).map(|h| h | l.cast_unsigned()))) }
         } else if let Some(n) = v.integer_value() { u64::try_from(n).ok() }
         else if let Some(data::Object::Float(n)) = self.vm.object_if(v) {
-            if *n >= 0.0 && *n <= u32::MAX as f64 && n.fract() == 0.0 { Some(*n as u64) } else { None }
+            if *n >= 0.0 && *n <= f64::from(u32::MAX) && n.fract() == 0.0 { Some(*n as u64) } else { None }
         } else { None };
         value.and_then(|n| u32::try_from(n).ok()).ok_or_else(|| Fault::Error("Not an in-range integer, integral float, or cons of integers".into()))
     }
@@ -109,7 +109,7 @@ impl Leaf<'_> {
                 _ => unreachable!(),
             },
             Kind::CharTable => self.char_table_element(v, i),
-            Kind::String | Kind::Bytes => self.string_char(v, i)?.map(|c| int(c as i64)).ok_or_else(|| Fault::Range(v, int(i as i64))),
+            Kind::String | Kind::Bytes => self.string_char(v, i)?.map(|c| int(i64::from(c))).ok_or_else(|| Fault::Range(v, int(i as i64))),
             _ => Err(Fault::Wrong("arrayp", v)),
         }
     }
@@ -121,7 +121,7 @@ impl Leaf<'_> {
             let lo = self.charset_aref(a[2], 2*i)?;
             let hi = self.charset_aref(a[2], 2*i+1)?;
             space[2*i] = self.charset_range(lo, 0, 255)? as u32;
-            space[2*i+1] = self.charset_range(hi, space[2*i] as i64, 255)? as u32;
+            space[2*i+1] = self.charset_range(hi, i64::from(space[2*i]), 255)? as u32;
             if space[2*i+1] > 0 { dimension = i as i64+1; }
         }
         if a[1] != Value::NIL { dimension = self.charset_range(a[1], 1, 4)?; }
@@ -130,7 +130,7 @@ impl Leaf<'_> {
         let mut min = pack(0);
         let mut max = pack(1);
         let index = |code: u32, min: u32, index_offset: i32| -> i32 {
-            if linear { return code.wrapping_sub(min) as i32; }
+            if linear { return code.wrapping_sub(min).cast_signed(); }
             let mut idx = 0u32;
             let mut stride = 1u32;
             for i in 0..4 {
@@ -139,18 +139,18 @@ impl Leaf<'_> {
                 idx = idx.wrapping_add((byte-space[2*i]).wrapping_mul(stride));
                 stride = stride.wrapping_mul(space[2*i+1]-space[2*i]+1);
             }
-            idx.wrapping_sub(index_offset as u32) as i32
+            idx.wrapping_sub(index_offset.cast_unsigned()).cast_signed()
         };
         let mut index_offset = 0;
         if a[3] != Value::NIL {
             let code = self.charset_unsigned(a[3])?;
-            if code < min || code > max { return Err(Fault::Range3(int(min as i64), int(max as i64), a[3])); }
+            if code < min || code > max { return Err(Fault::Range3(int(i64::from(min)), int(i64::from(max)), a[3])); }
             index_offset = index(code, min, 0);
             min = code;
         }
         if a[4] != Value::NIL {
             let code = self.charset_unsigned(a[4])?;
-            if code < min || code > max { return Err(Fault::Range3(int(min as i64), int(max as i64), a[4])); }
+            if code < min || code > max { return Err(Fault::Range3(int(i64::from(min)), int(i64::from(max)), a[4])); }
             max = code;
         }
         let invalid = if a[10] != Value::NIL { self.charset_unsigned(a[10])? } else if min > 0 { 0 } else { max.checked_add(1).ok_or_else(|| Fault::Error("Attribute :invalid-code must be specified".into()))? };
@@ -208,7 +208,7 @@ impl Leaf<'_> {
                 let (entry, rest) = self.charset_pair(tail)?;
                 let (name, offset) = self.pair(entry).unwrap_or((entry, int(0)));
                 let index = self.charset_record(name)?;
-                let offset = self.charset_range(offset, i32::MIN as i64, i32::MAX as i64)?;
+                let offset = self.charset_range(offset, i64::from(i32::MIN), i64::from(i32::MAX))?;
                 let parent_id = self.vm.charsets.records[index].attrs[0];
                 let parent = self.vm.charsets.native_record(name).expect("validated parent");
                 min_char = min_char.min(parent.min_char);
@@ -225,9 +225,9 @@ impl Leaf<'_> {
         }
         let high = index(max, min, index_offset);
         let (min_char, max_char, fast_map) = if let Some(offset) = offset {
-            if 0x3f_ff_ff-offset < high as i64 { return Err(Fault::Error(format!("Unsupported max char: {high} + {max}d > MAX_CHAR (4194303)"))); }
-            let max_char = high as i64 + offset;
-            let min_char = index(min, min, index_offset) as i64 + offset;
+            if 0x3f_ff_ff-offset < i64::from(high) { return Err(Fault::Error(format!("Unsupported max char: {high} + {max}d > MAX_CHAR (4194303)"))); }
+            let max_char = i64::from(high) + offset;
+            let min_char = i64::from(index(min, min, index_offset)) + offset;
             (min_char, max_char, crate::charset::offset_fast_map(min_char, max_char))
         } else { parent_metadata.unwrap_or((0, 0, [0; 190])) };
         if a[15] != Value::NIL && !matches!(self.kind(a[15]), Kind::String | Kind::Bytes | Kind::Vector) { return Err(Fault::Wrong("vectorp", a[15])); }

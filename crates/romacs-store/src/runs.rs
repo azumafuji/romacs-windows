@@ -279,9 +279,9 @@ impl<V: PartialEq + DiffMasked + Default> Runs<V> {
             return;
         }
         if at > 0 && self.at(at - 1).is_some_and(|(v, _)| v.same_order(&value)) {
-            self.adjust_len(at - 1, len as isize);
+            self.adjust_len(at - 1, len.cast_signed());
         } else if self.at(at).is_some_and(|(v, _)| v.same_order(&value)) {
-            self.adjust_len(at, len as isize);
+            self.adjust_len(at, len.cast_signed());
         } else {
             self.splice(at..at, Runs::new(len, value));
         }
@@ -387,7 +387,7 @@ impl<V: PartialEq + DiffMasked + Default> Runs<V> {
         changed: bool,
         diff_bits: u64,
     ) -> bool {
-        let (len, delta) = (range.len(), range.len() as isize);
+        let (len, delta) = (range.len(), range.len().cast_signed());
         let (at_start, at_end) = (range.start == run.start, range.end == run.end);
         let left_eq = at_start && run.start > 0 && self.at(run.start - 1).is_some_and(|(v, _)| v.same_order(&now));
         let right_eq = at_end && self.at(run.end).is_some_and(|(v, _)| v.same_order(&now));

@@ -512,7 +512,7 @@ fn cold_successful_searches_take_no_dfa_lease() {
     let compiled = regex_compile("(defun \\([-a-z0-9]+\\)", false, true).unwrap();
     let text = b"(defun example-name)";
     let expected = with_dfa_mode(DfaMode::Off, || {
-        search(&compiled, text, 0, text.len() as isize, &syntax, 0)
+        search(&compiled, text, 0, text.len().cast_signed(), &syntax, 0)
     });
     assert!(expected.0.is_some());
     reset_dfa_stats();
@@ -520,7 +520,7 @@ fn cold_successful_searches_take_no_dfa_lease() {
         with_dfa_mode(DfaMode::On, || {
             for _ in 0..64 {
                 assert_eq!(
-                    search(&compiled, text, 0, text.len() as isize, &syntax, 0),
+                    search(&compiled, text, 0, text.len().cast_signed(), &syntax, 0),
                     expected
                 );
             }
@@ -561,10 +561,10 @@ fn cold_failure_threshold_filters_the_rest_of_the_same_search() {
             assert_eq!(dfa_stats().searches, 0);
             let before = matcher_entry_count();
             assert_eq!(
-                search(&compiled, &dense, 0, dense.len() as isize, &syntax, 0),
+                search(&compiled, &dense, 0, dense.len().cast_signed(), &syntax, 0),
                 (None, false)
             );
-            assert_eq!(matcher_entry_count() - before, COLD_THRESHOLD as u64);
+            assert_eq!(matcher_entry_count() - before, u64::from(COLD_THRESHOLD));
         });
     });
     assert!(compiled.dfa.initialized());
@@ -584,7 +584,7 @@ fn a_pattern_reading_the_lookup_never_builds_a_dfa() {
     let syntax = DefaultSyntaxLookup;
     let before = matcher_entry_count();
     let expected = with_dfa_mode(DfaMode::Off, || {
-        search(&compiled, &dense, 0, dense.len() as isize, &syntax, 0)
+        search(&compiled, &dense, 0, dense.len().cast_signed(), &syntax, 0)
     });
     let entries = matcher_entry_count() - before;
     assert_eq!(expected, (None, false));
@@ -594,7 +594,7 @@ fn a_pattern_reading_the_lookup_never_builds_a_dfa() {
             for _ in 0..4 {
                 let before = matcher_entry_count();
                 assert_eq!(
-                    search(&compiled, &dense, 0, dense.len() as isize, &syntax, 0),
+                    search(&compiled, &dense, 0, dense.len().cast_signed(), &syntax, 0),
                     expected
                 );
                 assert_eq!(matcher_entry_count() - before, entries);
@@ -616,7 +616,7 @@ fn table_free_classes_build_and_table_classes_stay_cold() {
         let compiled = regex_compile(pattern, false, false).unwrap();
         let text = b"file-0001.txt.~a1~ x.y.z.~bb~ q".repeat(4);
         let expected = with_dfa_mode(DfaMode::Off, || {
-            search(&compiled, &text, 0, text.len() as isize, &DefaultSyntaxLookup, 0)
+            search(&compiled, &text, 0, text.len().cast_signed(), &DefaultSyntaxLookup, 0)
         });
         with_cold_path(true, || {
             with_dfa_mode(DfaMode::On, || {
@@ -626,7 +626,7 @@ fn table_free_classes_build_and_table_classes_stay_cold() {
                             &compiled,
                             &text,
                             start,
-                            (text.len() - start) as isize,
+                            (text.len() - start).cast_signed(),
                             &DefaultSyntaxLookup,
                             0,
                         )
@@ -636,7 +636,7 @@ fn table_free_classes_build_and_table_classes_stay_cold() {
                             &compiled,
                             &text,
                             start,
-                            (text.len() - start) as isize,
+                            (text.len() - start).cast_signed(),
                             &DefaultSyntaxLookup,
                             0
                         ),
@@ -645,7 +645,7 @@ fn table_free_classes_build_and_table_classes_stay_cold() {
                     );
                 }
                 assert_eq!(
-                    search(&compiled, &text, 0, text.len() as isize, &DefaultSyntaxLookup, 0),
+                    search(&compiled, &text, 0, text.len().cast_signed(), &DefaultSyntaxLookup, 0),
                     expected
                 );
             });
@@ -693,7 +693,7 @@ fn file_name_handler_patterns_match_as_the_matcher() {
             for _ in 0..4 {
                 for name in &names {
                     for start in 0..=name.len() {
-                        let range = (name.len() - start) as isize;
+                        let range = (name.len() - start).cast_signed();
                         let reference = with_dfa_mode(DfaMode::Off, || {
                             search(&compiled, name, start, range, &DefaultSyntaxLookup, 0)
                         });
@@ -730,7 +730,7 @@ fn searches_skip_rejected_candidates_once_the_dfa_is_built() {
                 &compiled,
                 text,
                 start,
-                (text.len() - start) as isize,
+                (text.len() - start).cast_signed(),
                 &syntax,
                 0,
             );
@@ -747,7 +747,7 @@ fn searches_skip_rejected_candidates_once_the_dfa_is_built() {
                     &compiled,
                     text,
                     start,
-                    (text.len() - start) as isize,
+                    (text.len() - start).cast_signed(),
                     &syntax,
                     0,
                 )
@@ -763,7 +763,7 @@ fn searches_skip_rejected_candidates_once_the_dfa_is_built() {
                     &compiled,
                     text,
                     start,
-                    (text.len() - start) as isize,
+                    (text.len() - start).cast_signed(),
                     &syntax,
                     0,
                 )
@@ -798,7 +798,7 @@ fn inline_first_step_rejects_and_success_fallback_agree_with_verify() {
     let compiled = regex_compile("\\(?:^\\|x\\)\\(foo\\)\\([0-9]\\);", false, false).unwrap();
     let text = b"yfoo7;\nfoo8;";
     let expected = with_dfa_mode(DfaMode::Off, || {
-        search(&compiled, text, 0, text.len() as isize, &syntax, 0)
+        search(&compiled, text, 0, text.len().cast_signed(), &syntax, 0)
     });
     assert!(expected.0.is_some());
     prime(&compiled).unwrap();
@@ -806,7 +806,7 @@ fn inline_first_step_rejects_and_success_fallback_agree_with_verify() {
     with_first_step(false, || {
         with_dfa_mode(DfaMode::On, || {
             assert_eq!(
-                search(&compiled, text, 0, text.len() as isize, &syntax, 0),
+                search(&compiled, text, 0, text.len().cast_signed(), &syntax, 0),
                 expected
             );
         });
@@ -857,7 +857,7 @@ fn inline_first_step_rejects_and_success_fallback_agree_with_verify() {
         reset_dfa_stats();
         let entries = matcher_entry_count();
         let on = with_dfa_mode(DfaMode::On, || {
-            search(&compiled, text, 0, text.len() as isize, &syntax, 0)
+            search(&compiled, text, 0, text.len().cast_signed(), &syntax, 0)
         });
         assert_eq!(on, expected);
         assert_eq!(matcher_entry_count() - entries, 1);
@@ -867,7 +867,7 @@ fn inline_first_step_rejects_and_success_fallback_agree_with_verify() {
             let lease = DfaLease::acquire(&compiled).unwrap();
             assert!(!lease.inline_first_step_enabled());
             drop(lease);
-            search(&compiled, text, 0, text.len() as isize, &syntax, 0)
+            search(&compiled, text, 0, text.len().cast_signed(), &syntax, 0)
         });
         assert_eq!(verified, expected);
         assert_eq!(matcher_entry_count() - entries, 2);
@@ -1034,10 +1034,10 @@ fn a_rejection_that_could_overflow_runs_the_matcher() {
     with_dfa_mode(DfaMode::On, || {
         // Warm the slot: 16 failed entries build the DFA.
         for _ in 0..3 {
-            let _ = search(&compiled, short, 0, short.len() as isize, &syntax, 0);
+            let _ = search(&compiled, short, 0, short.len().cast_signed(), &syntax, 0);
         }
         assert!(matches!(*compiled.dfa.slot(), DfaSlot::Live(_)));
-        let (found, overflow) = search(&compiled, &long, 0, long.len() as isize, &syntax, 0);
+        let (found, overflow) = search(&compiled, &long, 0, long.len().cast_signed(), &syntax, 0);
         assert_eq!(found, None);
         assert!(overflow, "GNU's fail-stack overflow");
     });
@@ -1061,7 +1061,7 @@ fn mostly_matching_candidates_send_the_pattern_on_holiday() {
                 &failing_pattern,
                 failing,
                 0,
-                failing.len() as isize,
+                failing.len().cast_signed(),
                 &syntax,
                 0,
             );
@@ -1074,7 +1074,7 @@ fn mostly_matching_candidates_send_the_pattern_on_holiday() {
                     &compiled,
                     matching,
                     start,
-                    (matching.len() - start) as isize,
+                    (matching.len() - start).cast_signed(),
                     &syntax,
                     0,
                 );
@@ -1095,7 +1095,7 @@ fn mostly_matching_candidates_send_the_pattern_on_holiday() {
             &compiled,
             mixed_fail,
             0,
-            mixed_fail.len() as isize,
+            mixed_fail.len().cast_signed(),
             &syntax,
             0,
         );
@@ -1106,7 +1106,7 @@ fn mostly_matching_candidates_send_the_pattern_on_holiday() {
                     &compiled,
                     mixed_match,
                     start,
-                    (mixed_match.len() - start) as isize,
+                    (mixed_match.len() - start).cast_signed(),
                     &syntax,
                     0,
                 );
@@ -1129,8 +1129,8 @@ fn cold_successful_passes_with_eof_failures_never_build() {
     let text = b"z1 z2";
     let pass = || {
         [
-            search(&compiled, text, 0, text.len() as isize, &syntax, 0),
-            search(&compiled, text, 2, (text.len() - 2) as isize, &syntax, 0),
+            search(&compiled, text, 0, text.len().cast_signed(), &syntax, 0),
+            search(&compiled, text, 2, (text.len() - 2).cast_signed(), &syntax, 0),
             search(&compiled, text, text.len(), 0, &syntax, 0),
         ]
     };
@@ -1179,7 +1179,7 @@ fn cold_isolated_literal_failures_never_build() {
                     &compiled,
                     &text,
                     start,
-                    (text.len() - start) as isize,
+                    (text.len() - start).cast_signed(),
                     &syntax,
                     start,
                 );
@@ -1234,14 +1234,14 @@ fn inline_cached_prefix_keeps_consumed_accounting_and_captures() {
     let compiled = regex_compile("\\(zz\\)[0-9]", false, false).unwrap();
     let text = b"zzz zz7";
     let expected = with_dfa_mode(DfaMode::Off, || {
-        search(&compiled, text, 0, text.len() as isize, &syntax, 0)
+        search(&compiled, text, 0, text.len().cast_signed(), &syntax, 0)
     });
     assert!(expected.0.is_some());
     prime(&compiled).unwrap();
     with_first_step(false, || {
         with_dfa_mode(DfaMode::On, || {
             assert_eq!(
-                search(&compiled, text, 0, text.len() as isize, &syntax, 0),
+                search(&compiled, text, 0, text.len().cast_signed(), &syntax, 0),
                 expected
             );
         });
@@ -1272,13 +1272,13 @@ fn inline_cached_prefix_keeps_consumed_accounting_and_captures() {
         });
         let entries = matcher_entry_count();
         let on = with_dfa_mode(DfaMode::On, || {
-            search(&compiled, text, 0, text.len() as isize, &syntax, 0)
+            search(&compiled, text, 0, text.len().cast_signed(), &syntax, 0)
         });
         assert_eq!(on, expected);
         assert_eq!(matcher_entry_count() - entries, 1);
         let entries = matcher_entry_count();
         let verified = with_dfa_mode(DfaMode::Verify, || {
-            search(&compiled, text, 0, text.len() as isize, &syntax, 0)
+            search(&compiled, text, 0, text.len().cast_signed(), &syntax, 0)
         });
         assert_eq!(verified, expected);
         assert_eq!(matcher_entry_count() - entries, 4);

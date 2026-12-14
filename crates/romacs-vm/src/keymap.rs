@@ -429,7 +429,7 @@ impl Vm {
             && name.chars().count() == 1 {
             // event-convert-list uses SREF, the first byte, even for a
             // one-character multibyte symbol (keyboard.c:7864-7866).
-            base = Value::integer(name.as_bytes()[0] as i64)?;
+            base = Value::integer(i64::from(name.as_bytes()[0]))?;
         }
         if let Some(mut code) = base.integer_value() {
             if mask & (1 << 25) != 0 && (97..=122).contains(&code) {

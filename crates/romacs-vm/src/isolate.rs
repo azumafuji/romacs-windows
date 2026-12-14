@@ -514,7 +514,7 @@ impl Vm {
         let socket = self.isolates.fork_sockets.remove(&generation).ok_or_else(|| format!("no fork asked as {generation}"))?;
         if let Some(refusal) = self.isolate_fork_refusal() { return Err(refusal); }
         let (gate, release) = crate::host::pipe().map_err(|e| format!("fork gate: {e}"))?;
-        let zygote = crate::host::pid() as i32;
+        let zygote = crate::host::pid().cast_signed();
         let pid = crate::host::fork_isolate().map_err(|e| format!("fork: {e}"))?;
         if pid == 0 {
             drop(release);
@@ -912,7 +912,7 @@ impl Vm {
     /// region id being live, stays queued and the error is signalled.
     pub(crate) fn isolate_take(&mut self, id: u64) -> Result<Value> {
         let Some(frame) = self.peer_mut(id)?.inbox.pop_front() else { return Ok(Value::NIL) };
-        let generation = Value::integer(frame.generation as i64)?;
+        let generation = Value::integer(frame.generation.cast_signed())?;
         let value = match frame.payload {
             Payload::None => Value::NIL,
             Payload::Socket(socket) => {

@@ -222,7 +222,7 @@ fn compile_fastmap_walk(
                     if let Some(&bits) = pattern.charset_class_bits.get(&charset_op_pos) {
                         for c in 0u8..0x80 {
                             if posix_class_matches(
-                                c as u32,
+                                u32::from(c),
                                 bits,
                                 None,
                                 syntax,
@@ -331,7 +331,7 @@ fn compile_fastmap_walk(
                         break;
                     }
                     let offset = extract_number(bytecode, pc);
-                    pc = ((pc as i64) + 2 + (offset as i64)) as usize;
+                    pc = ((pc as i64) + 2 + i64::from(offset)) as usize;
                     // Continue walking from the jump target (don't break).
                 }
 
@@ -348,7 +348,7 @@ fn compile_fastmap_walk(
                     // Both the fallthrough (next opcode) and the jump target
                     // can start a match.  Push the jump target onto the
                     // worklist and continue with the fallthrough.
-                    let target = ((pc as i64) + (offset as i64)) as usize;
+                    let target = ((pc as i64) + i64::from(offset)) as usize;
                     worklist.push(target);
                     // Continue with the next opcode (fallthrough path).
                 }
@@ -362,7 +362,7 @@ fn compile_fastmap_walk(
                         break;
                     }
                     let offset = extract_number(bytecode, pc);
-                    let target = ((pc as i64) + 2 + (offset as i64)) as usize;
+                    let target = ((pc as i64) + 2 + i64::from(offset)) as usize;
                     worklist.push(target);
                     pc += 4; // skip offset + counter, continue with fallthrough
                 }
@@ -375,7 +375,7 @@ fn compile_fastmap_walk(
                         break;
                     }
                     let offset = extract_number(bytecode, pc);
-                    let target = ((pc as i64) + 2 + (offset as i64)) as usize;
+                    let target = ((pc as i64) + 2 + i64::from(offset)) as usize;
                     worklist.push(target);
                     pc += 4; // fallthrough
                 }

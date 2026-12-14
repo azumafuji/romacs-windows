@@ -8,11 +8,11 @@ fn buffer_modified_p(cx; optional buffer: Value) {
 }}
 defsubr! { name = "buffer-modified-tick", gnu = "buffer.c:1651", effect = Reads,
 fn buffer_modified_tick(cx; optional buffer: Value) {
-    Value::integer(cx.buffer_modification(buffer)?.modiff as i64).map_err(Fault::Error)
+    Value::integer(cx.buffer_modification(buffer)?.modiff.cast_signed()).map_err(Fault::Error)
 }}
 defsubr! { name = "buffer-chars-modified-tick", gnu = "buffer.c:1674", effect = Reads,
 fn buffer_chars_modified_tick(cx; optional buffer: Value) {
-    Value::integer(cx.buffer_modification(buffer)?.chars_modiff as i64).map_err(Fault::Error)
+    Value::integer(cx.buffer_modification(buffer)?.chars_modiff.cast_signed()).map_err(Fault::Error)
 }}
 defsubr! { name = "set-buffer-modified-p", gnu = "buffer.c:1561", effect = Global,
 fn set_buffer_modified_p(cx, flag: Value) -> Step {

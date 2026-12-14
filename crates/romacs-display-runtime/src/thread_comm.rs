@@ -560,7 +560,7 @@ impl RenderComms {
             romacs_display_protocol::present_trace::input_received(
                 frame,
                 libc::CLOCK_MONOTONIC as u32,
-                time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64,
+                time.tv_sec.cast_unsigned() * 1_000_000_000 + time.tv_nsec.cast_unsigned(),
             );
         }
     }

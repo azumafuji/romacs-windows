@@ -19,7 +19,7 @@ fn convert_position(text: TextRef<'_>, p: Primitive, value: Value) -> Result<Val
     let position = value.as_integer()?;
     if position < 1 { return Ok(Value::NIL); }
     if !text.multibyte() {
-        return Ok(if position as u64 <= text.len_bytes() as u64 + 1 { value } else { Value::NIL });
+        return Ok(if position.cast_unsigned() <= text.len_bytes() as u64 + 1 { value } else { Value::NIL });
     }
     let mut at = (position - 1) as usize;
     let result = if p == Primitive::CharToByte {

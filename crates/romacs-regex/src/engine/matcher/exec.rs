@@ -435,7 +435,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                                     undecided = true;
                                     break;
                                 }
-                                let tr = table.translate(tb as u32);
+                                let tr = table.translate(u32::from(tb));
                                 if tr >= 0x80 {
                                     undecided = true;
                                     break;
@@ -494,10 +494,10 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                 if SEALED
                     && bc_byte!(pc) == RegexOp::OnFailureJump as u8
                     && bc_byte!(pc + 3) == RegexOp::Jump as u8
-                    && ((pc as i64) + 6 + bc_num!(pc + 4) as i64) as usize == op_pc
+                    && ((pc as i64) + 6 + i64::from(bc_num!(pc + 4))) as usize == op_pc
                 {
                     let ofj_pc = pc;
-                    let exit = ((ofj_pc as i64) + 3 + bc_num!(ofj_pc + 1) as i64) as usize;
+                    let exit = ((ofj_pc as i64) + 3 + i64::from(bc_num!(ofj_pc + 1))) as usize;
                     'fused_exactn: loop {
                         push_failure_point!(ofj_pc, exit, FailureInput::Restore(d));
                         poll_quit!();
@@ -536,7 +536,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                 // at the exit with the string position kept, via try_fail.
                 if SEALED
                     && bc_byte!(pc) == RegexOp::Jump as u8
-                    && ((pc as i64) + 3 + bc_num!(pc + 1) as i64) as usize == op_pc
+                    && ((pc as i64) + 3 + i64::from(bc_num!(pc + 1))) as usize == op_pc
                 {
                     'ks_exactn: loop {
                         poll_quit!();
@@ -577,11 +577,11 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                 if SEALED
                     && op_pc >= 3
                     && bc_byte!(pc) == RegexOp::Jump as u8
-                    && ((pc as i64) + 3 + bc_num!(pc + 1) as i64) as usize == op_pc - 3
+                    && ((pc as i64) + 3 + i64::from(bc_num!(pc + 1))) as usize == op_pc - 3
                     && bc_byte!(op_pc - 3) == RegexOp::OnFailureJump as u8
                 {
                     let ofj_pc = op_pc - 3;
-                    let exit = ((ofj_pc as i64) + 3 + bc_num!(ofj_pc + 1) as i64) as usize;
+                    let exit = ((ofj_pc as i64) + 3 + i64::from(bc_num!(ofj_pc + 1))) as usize;
                     'star_exactn: loop {
                         push_failure_point!(ofj_pc, exit, FailureInput::Restore(d));
                         poll_quit!();
@@ -624,10 +624,10 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                         if SEALED
                             && bc_byte!(pc) == RegexOp::OnFailureJump as u8
                             && bc_byte!(pc + 3) == RegexOp::Jump as u8
-                            && ((pc as i64) + 6 + bc_num!(pc + 4) as i64) as usize == op_pc
+                            && ((pc as i64) + 6 + i64::from(bc_num!(pc + 4))) as usize == op_pc
                         {
                             let ofj_pc = pc;
-                            let exit = ((ofj_pc as i64) + 3 + bc_num!(ofj_pc + 1) as i64) as usize;
+                            let exit = ((ofj_pc as i64) + 3 + i64::from(bc_num!(ofj_pc + 1))) as usize;
                             loop {
                                 push_failure_point!(ofj_pc, exit, FailureInput::Restore(d));
                                 poll_quit!();
@@ -644,7 +644,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                         // runs inline with no frames and no dispatch.
                         if SEALED
                             && bc_byte!(pc) == RegexOp::Jump as u8
-                            && ((pc as i64) + 3 + bc_num!(pc + 1) as i64) as usize == op_pc
+                            && ((pc as i64) + 3 + i64::from(bc_num!(pc + 1))) as usize == op_pc
                         {
                             loop {
                                 poll_quit!();
@@ -662,11 +662,11 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                         if SEALED
                             && op_pc >= 3
                             && bc_byte!(pc) == RegexOp::Jump as u8
-                            && ((pc as i64) + 3 + bc_num!(pc + 1) as i64) as usize == op_pc - 3
+                            && ((pc as i64) + 3 + i64::from(bc_num!(pc + 1))) as usize == op_pc - 3
                             && bc_byte!(op_pc - 3) == RegexOp::OnFailureJump as u8
                         {
                             let ofj_pc = op_pc - 3;
-                            let exit = ((ofj_pc as i64) + 3 + bc_num!(ofj_pc + 1) as i64) as usize;
+                            let exit = ((ofj_pc as i64) + 3 + i64::from(bc_num!(ofj_pc + 1))) as usize;
                             loop {
                                 push_failure_point!(ofj_pc, exit, FailureInput::Restore(d));
                                 poll_quit!();
@@ -718,10 +718,10 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                         if SEALED
                             && bc_byte!(pc) == RegexOp::OnFailureJump as u8
                             && bc_byte!(pc + 3) == RegexOp::Jump as u8
-                            && ((pc as i64) + 6 + bc_num!(pc + 4) as i64) as usize == charset_op_pos
+                            && ((pc as i64) + 6 + i64::from(bc_num!(pc + 4))) as usize == charset_op_pos
                         {
                             let ofj_pc = pc;
-                            let exit = ((ofj_pc as i64) + 3 + bc_num!(ofj_pc + 1) as i64) as usize;
+                            let exit = ((ofj_pc as i64) + 3 + i64::from(bc_num!(ofj_pc + 1))) as usize;
                             loop {
                                 push_failure_point!(ofj_pc, exit, FailureInput::Restore(d));
                                 poll_quit!();
@@ -747,7 +747,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                         // runs inline with no frames and no dispatch.
                         if SEALED
                             && bc_byte!(pc) == RegexOp::Jump as u8
-                            && ((pc as i64) + 3 + bc_num!(pc + 1) as i64) as usize == charset_op_pos
+                            && ((pc as i64) + 3 + i64::from(bc_num!(pc + 1))) as usize == charset_op_pos
                         {
                             loop {
                                 poll_quit!();
@@ -774,12 +774,12 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                         if SEALED
                             && charset_op_pos >= 3
                             && bc_byte!(pc) == RegexOp::Jump as u8
-                            && ((pc as i64) + 3 + bc_num!(pc + 1) as i64) as usize
+                            && ((pc as i64) + 3 + i64::from(bc_num!(pc + 1))) as usize
                                 == charset_op_pos - 3
                             && bc_byte!(charset_op_pos - 3) == RegexOp::OnFailureJump as u8
                         {
                             let ofj_pc = charset_op_pos - 3;
-                            let exit = ((ofj_pc as i64) + 3 + bc_num!(ofj_pc + 1) as i64) as usize;
+                            let exit = ((ofj_pc as i64) + 3 + i64::from(bc_num!(ofj_pc + 1))) as usize;
                             loop {
                                 push_failure_point!(ofj_pc, exit, FailureInput::Restore(d));
                                 poll_quit!();
@@ -1002,27 +1002,27 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                 // for many seconds on a large input.
                 poll_quit!();
                 let offset = bc_num!(pc);
-                pc = ((pc as i64) + 2 + (offset as i64)) as usize;
+                pc = ((pc as i64) + 2 + i64::from(offset)) as usize;
             }
 
             RegexOp::OnFailureJump => {
                 let offset = bc_num!(pc);
                 pc += 2;
-                let fail_pc = ((pc as i64) + (offset as i64)) as usize;
+                let fail_pc = ((pc as i64) + i64::from(offset)) as usize;
                 push_failure_point!(op_pc, fail_pc, FailureInput::Restore(d));
             }
 
             RegexOp::OnFailureKeepStringJump => {
                 let offset = bc_num!(pc);
                 pc += 2;
-                let fail_pc = ((pc as i64) + (offset as i64)) as usize;
+                let fail_pc = ((pc as i64) + i64::from(offset)) as usize;
                 push_failure_point!(op_pc, fail_pc, FailureInput::KeepCurrent);
             }
 
             RegexOp::OnFailureJumpLoop => {
                 let offset = bc_num!(pc);
                 pc += 2;
-                let fail_pc = ((pc as i64) + (offset as i64)) as usize;
+                let fail_pc = ((pc as i64) + i64::from(offset)) as usize;
                 // Check for infinite loop (empty match detection).
                 if check_infinite_loop(frames, FailureOrigin(op_pc), d) {
                     // Would loop forever on empty match — skip the loop
@@ -1042,7 +1042,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                 // is not pushed.
                 let offset = bc_num!(pc);
                 pc += 2;
-                let fail_pc = ((pc as i64) + (offset as i64)) as usize;
+                let fail_pc = ((pc as i64) + i64::from(offset)) as usize;
                 debug_assert_eq!(bytecode[op_pc - 1], RegexOp::NoOp as u8);
                 if !check_infinite_loop(frames, FailureOrigin(op_pc - 1), d) {
                     push_failure_point!(op_pc, fail_pc, FailureInput::NastyloopRetry(d));
@@ -1057,7 +1057,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                 // on_failure_jump semantics if one survives.
                 let offset = bc_num!(pc);
                 pc += 2;
-                let fail_pc = ((pc as i64) + (offset as i64)) as usize;
+                let fail_pc = ((pc as i64) + i64::from(offset)) as usize;
                 push_failure_point!(op_pc, fail_pc, FailureInput::Restore(d));
             }
 
@@ -1085,7 +1085,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                     // Read the jump offset and push a failure point.
                     let offset = bc_num!(pc);
                     pc += 2; // skip the offset field
-                    let fail_pc = ((pc as i64) + (offset as i64)) as usize;
+                    let fail_pc = ((pc as i64) + i64::from(offset)) as usize;
                     pc += 2; // skip the counter field
                     // Infinite-loop detection (same as OnFailureJumpLoop)
                     if check_infinite_loop(frames, FailureOrigin(op_pc), d) {
@@ -1112,7 +1112,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                     });
                     set_counter(counters, counter_pos, count.saturating_sub(1));
                     let offset = bc_num!(pc);
-                    pc = ((pc as i64) + 2 + (offset as i64)) as usize;
+                    pc = ((pc as i64) + 2 + i64::from(offset)) as usize;
                 } else {
                     pc += 4; // Skip past offset + counter fields
                 }
@@ -1128,7 +1128,7 @@ pub(crate) fn re_match_loop<const SEALED: bool>(
                 pc += 2; // advance past the value field
                 // Target counter position: relative to position after
                 // the offset field (same convention as GNU).
-                let target_pos = ((pc as i64) - 2 + (rel_offset as i64)) as usize;
+                let target_pos = ((pc as i64) - 2 + i64::from(rel_offset)) as usize;
                 // GNU set_number_at writes through PUSH_NUMBER too.
                 push_failure_undo!(FailUndo::Counter {
                     pos: target_pos,

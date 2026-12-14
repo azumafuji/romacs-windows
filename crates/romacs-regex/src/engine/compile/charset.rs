@@ -116,7 +116,7 @@ pub(crate) fn compile_charset(
 
         // Decode a full Emacs character from the pattern.
         let (c, clen) =
-            decode_pattern_char(pattern, *p, pattern_multibyte).unwrap_or((b as u32, 1));
+            decode_pattern_char(pattern, *p, pattern_multibyte).unwrap_or((u32::from(b), 1));
         *p += clen;
 
         if b == b']' && !first {
@@ -139,7 +139,7 @@ pub(crate) fn compile_charset(
             if let Some(range_start) = pending_char.take() {
                 // Range: range_start - next_char
                 let (range_end, rlen) = decode_pattern_char(pattern, *p, pattern_multibyte)
-                    .unwrap_or((pattern[*p] as u32, 1));
+                    .unwrap_or((u32::from(pattern[*p]), 1));
                 *p += rlen;
                 let translate = buf.translate.as_ref();
                 add_charset_range(

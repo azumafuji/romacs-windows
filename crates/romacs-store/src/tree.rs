@@ -251,7 +251,7 @@ fn insert_interior<T: Item>(
     let Some(node) = link.as_mut() else { return };
     if node.prio < p1.max(p2) {
         let (left, mut rest) = split_with_prio(link.take(), at, p2);
-        shrink_first(&mut rest, -(len as isize), shrink);
+        shrink_first(&mut rest, -len.cast_signed(), shrink);
         let with_now = merge(Some(single(now, p1)), rest);
         *link = merge(left, with_now);
         return;

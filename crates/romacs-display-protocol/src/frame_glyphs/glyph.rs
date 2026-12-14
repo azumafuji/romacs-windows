@@ -79,7 +79,7 @@ impl DisplaySlotId {
         char_height: Px,
     ) -> Self {
         let row = y.cells_rounded(char_height).get();
-        let col = x.cells_rounded(char_width).get().min(u16::MAX as u32) as u16;
+        let col = x.cells_rounded(char_width).get().min(u32::from(u16::MAX)) as u16;
         Self {
             window_id,
             row,

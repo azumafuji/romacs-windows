@@ -202,21 +202,21 @@ impl Leaf<'_> {
             let mut i = 0;
             let mut last = 0;
             while i < chars.len() {
-                if chars[i] != b'\\' as u32 { i += 1; continue; }
+                if chars[i] != u32::from(b'\\') { i += 1; continue; }
                 let escape = i;
                 i += 1;
                 let Some(&c) = chars.get(i) else { return Err(self.formatted_error(INVALID_BACKSLASH)) };
                 i += 1;
-                let group = if c == b'&' as u32 { Some(Some((start, end))) }
-                    else if (b'1' as u32..=b'9' as u32).contains(&c) { Some(groups.get((c - b'0' as u32) as usize).copied().flatten()) }
+                let group = if c == u32::from(b'&') { Some(Some((start, end))) }
+                    else if (u32::from(b'1')..=u32::from(b'9')).contains(&c) { Some(groups.get((c - u32::from(b'0')) as usize).copied().flatten()) }
                     else { None };
                 if let Some(group) = group {
                     pieces.push((newtext, last, escape));
                     if let Some((a, b)) = group { pieces.push((string, a, b)); }
                     last = i;
-                } else if c == b'\\' as u32 {
+                } else if c == u32::from(b'\\') {
                     pieces.push((newtext, last, i - 1)); last = i;
-                } else if c != b'?' as u32 {
+                } else if c != u32::from(b'?') {
                     return Err(self.formatted_error(INVALID_BACKSLASH));
                 }
             }

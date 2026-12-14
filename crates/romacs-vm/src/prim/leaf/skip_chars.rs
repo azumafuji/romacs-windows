@@ -25,8 +25,8 @@ struct CharacterSet {
 /// set, says no `:]` is left in the set: a later `[:` searches a suffix of
 /// what this one searched, so a set of many `[:` parses in one pass.
 fn iso_class(chars: &[u32], unclosed: &mut bool) -> Option<std::result::Result<(u32, usize), Fault>> {
-    if *unclosed || chars.len() < 4 || chars[..2] != [b'[' as u32, b':' as u32] { return None; }
-    let Some(end) = chars[2..].windows(2).position(|w| w == [b':' as u32, b']' as u32]).map(|at| at + 2) else {
+    if *unclosed || chars.len() < 4 || chars[..2] != [u32::from(b'['), u32::from(b':')] { return None; }
+    let Some(end) = chars[2..].windows(2).position(|w| w == [u32::from(b':'), u32::from(b']')]).map(|at| at + 2) else {
         *unclosed = true;
         return None;
     };
@@ -40,7 +40,7 @@ impl CharacterSet {
     fn parse(string: crate::lstring::StrView<'_>) -> std::result::Result<Self, Fault> {
         let mut chars = Vec::with_capacity(string.len());
         chars.extend(string.chars());
-        let negate = chars.first() == Some(&(b'^' as u32));
+        let negate = chars.first() == Some(&u32::from(b'^'));
         let mut at = usize::from(negate);
         let mut ranges = Vec::with_capacity(chars.len());
         let (mut classes, mut upper, mut lower, mut unclosed) = (0, false, false, false);
@@ -55,16 +55,16 @@ impl CharacterSet {
             }
             let mut start = chars[at];
             at += 1;
-            if start == b'\\' as u32 {
+            if start == u32::from(b'\\') {
                 if at == chars.len() { break; }
                 start = chars[at];
                 at += 1;
             }
             let mut end = start;
-            if at + 1 < chars.len() && chars[at] == b'-' as u32 {
+            if at + 1 < chars.len() && chars[at] == u32::from(b'-') {
                 end = chars[at + 1];
                 at += 2;
-                if end == b'\\' as u32 && at < chars.len() {
+                if end == u32::from(b'\\') && at < chars.len() {
                     end = chars[at];
                     at += 1;
                 }

@@ -1923,7 +1923,7 @@ impl Vm {
             }
         };
         if let Some(string) = string {
-            if number < 0 || number as u64 > string.len() as u64 {
+            if number < 0 || number.cast_unsigned() > string.len() as u64 {
                 return Err(error());
             }
             let byte = match self.object_if(object) {

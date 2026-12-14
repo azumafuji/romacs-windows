@@ -80,18 +80,18 @@ pub(crate) fn resolve_modifier_mask(mut c: i64) -> i64 {
     }
     if c & CHAR_SHIFT != 0 {
         let low = c & 0o377;
-        if (b'A' as i64..=b'Z' as i64).contains(&low) {
+        if (i64::from(b'A')..=i64::from(b'Z')).contains(&low) {
             c &= !CHAR_SHIFT;
-        } else if (b'a' as i64..=b'z' as i64).contains(&low) {
-            c = (c & !CHAR_SHIFT) - (b'a' - b'A') as i64;
+        } else if (i64::from(b'a')..=i64::from(b'z')).contains(&low) {
+            c = (c & !CHAR_SHIFT) - i64::from(b'a' - b'A');
         } else if c & !MODIFIER_MASK <= 0x20 {
             c &= !CHAR_SHIFT;
         }
     }
     if c & CHAR_CTL != 0 {
-        if c & 0o377 == b' ' as i64 {
+        if c & 0o377 == i64::from(b' ') {
             c &= !0o177 & !CHAR_CTL;
-        } else if c & 0o377 == b'?' as i64 {
+        } else if c & 0o377 == i64::from(b'?') {
             c = 0o177 | (c & !0o177 & !CHAR_CTL);
         } else if (0o101..=0o132).contains(&(c & 0o137)) || (0o100..=0o137).contains(&(c & 0o177)) {
             c &= 0o37 | (!0o177 & !CHAR_CTL);

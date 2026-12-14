@@ -807,9 +807,9 @@ fn clip_box_bounds_a_shapeless_fill() {
     .expect("the shaped fill paints");
     let cut = rasterize_at(&boxed, "synthetic:box-solid", base, [0, 0, 0, 255], 64.0)
         .expect("the clip box alone bounds the fill, so it must paint");
-    let half_width = full.width as i32 / 2;
+    let half_width = full.width.cast_signed() / 2;
     assert!(
-        (half_width - 3..=half_width + 3).contains(&(cut.width as i32)),
+        (half_width - 3..=half_width + 3).contains(&cut.width.cast_signed()),
         "the box is half the glyph but the raster is {} px of {}",
         cut.width,
         full.width

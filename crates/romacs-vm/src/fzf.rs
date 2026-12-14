@@ -253,7 +253,7 @@ pub(crate) fn fuzzy_v2(s: &mut Scratch, text: &[u32], classes: &[Class], pattern
     }
     if m == 1 {
         let at = min + max_pos;
-        return Some(Found { start: at, end: at + 1, score: max_score as i32, positions: with_pos.then(|| vec![at]) });
+        return Some(Found { start: at, end: at + 1, score: i32::from(max_score), positions: with_pos.then(|| vec![at]) });
     }
 
     // Phase 3: the score matrix, each row from its character's first occurrence.
@@ -325,7 +325,7 @@ pub(crate) fn fuzzy_v2(s: &mut Scratch, text: &[u32], classes: &[Class], pattern
         }
         pos
     });
-    Some(Found { start: min + j, end: min + max_pos + 1, score: max_score as i32, positions })
+    Some(Found { start: min + j, end: min + max_pos + 1, score: i32::from(max_score), positions })
 }
 
 /// calculateScore: the score of PATTERN matched in order within START..END.
@@ -340,7 +340,7 @@ fn calculate_score(text: &[u32], classes: &[Class], pattern: &[u32], start: usiz
             if let Some(pos) = pos.as_mut() {
                 pos.push(idx);
             }
-            score += SCORE_MATCH as i32;
+            score += i32::from(SCORE_MATCH);
             let mut b = bonus(prev_class, class);
             if consecutive == 0 {
                 first_bonus = b;
@@ -350,12 +350,12 @@ fn calculate_score(text: &[u32], classes: &[Class], pattern: &[u32], start: usiz
                 }
                 b = max(b, max(first_bonus, BONUS_CONSECUTIVE));
             }
-            score += if pidx == 0 { b * BONUS_FIRST_CHAR_MULTIPLIER } else { b } as i32;
+            score += i32::from(if pidx == 0 { b * BONUS_FIRST_CHAR_MULTIPLIER } else { b });
             in_gap = false;
             consecutive += 1;
             pidx += 1;
         } else {
-            score += if in_gap { SCORE_GAP_EXTENSION } else { SCORE_GAP_START } as i32;
+            score += i32::from(if in_gap { SCORE_GAP_EXTENSION } else { SCORE_GAP_START });
             in_gap = true;
             consecutive = 0;
             first_bonus = 0;
@@ -452,7 +452,7 @@ pub(crate) fn exact(text: &[u32], classes: &[Class], pattern: &[u32], boundary: 
     let score = if boundary {
         // fzf scores with the bonus of the scan's last state.
         let underscore = '_' as u32;
-        let (mut score, mut deduct) = (b as i32, (b - BONUS_BOUNDARY) as i32 + 1);
+        let (mut score, mut deduct) = (i32::from(b), i32::from(b - BONUS_BOUNDARY) + 1);
         if start > 0 && text[start - 1] == underscore {
             score -= deduct + 1;
             deduct = 1;
@@ -460,7 +460,7 @@ pub(crate) fn exact(text: &[u32], classes: &[Class], pattern: &[u32], boundary: 
         if end < n && text[end] == underscore {
             score -= deduct;
         }
-        score + SCORE_MATCH as i32 * m as i32 + BONUS_BOUNDARY_WHITE as i32 * (m as i32 + 1)
+        score + i32::from(SCORE_MATCH) * m as i32 + i32::from(BONUS_BOUNDARY_WHITE) * (m as i32 + 1)
     } else {
         calculate_score(text, classes, pattern, start, end, false).0
     };
@@ -507,13 +507,13 @@ pub(crate) fn equal(text: &[u32], pattern: &[u32]) -> Option<Found> {
     let (&first, &last) = (pattern.first()?, pattern.last()?);
     let lead = if is_space(first) { 0 } else { leading_spaces(text) };
     let trail = if is_space(last) { 0 } else { trailing_spaces(text) };
-    if text.len() as isize - lead as isize - trail as isize != pattern.len() as isize
+    if text.len().cast_signed() - lead.cast_signed() - trail.cast_signed() != pattern.len().cast_signed()
         || text[lead..lead + pattern.len()] != *pattern {
         return None;
     }
     let m = pattern.len() as i32;
-    let white = BONUS_BOUNDARY_WHITE as i32;
-    found(lead, lead + pattern.len(), (SCORE_MATCH as i32 + white) * m + (BONUS_FIRST_CHAR_MULTIPLIER as i32 - 1) * white)
+    let white = i32::from(BONUS_BOUNDARY_WHITE);
+    found(lead, lead + pattern.len(), (i32::from(SCORE_MATCH) + white) * m + (i32::from(BONUS_FIRST_CHAR_MULTIPLIER) - 1) * white)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -703,7 +703,7 @@ fn rank_key(score: i32, item: Item<'_>, index: usize) -> (Reverse<u16>, u16, usi
     let text = item.original;
     let lead = leading_spaces(text);
     let len = if lead == text.len() { 0 } else { text.len() - lead - trailing_spaces(text) };
-    (Reverse(score.clamp(0, u16::MAX as i32) as u16), len.min(u16::MAX as usize) as u16, index)
+    (Reverse(score.clamp(0, i32::from(u16::MAX)) as u16), len.min(u16::MAX as usize) as u16, index)
 }
 
 /// How often a pass looks at its generation, in candidates.
@@ -909,7 +909,7 @@ mod tests {
         // TestLongString: past fzf's slab, V2 takes V1, with the same answer.
         let mut input = "x".repeat(u16::MAX as usize * 2);
         input.replace_range(u16::MAX as usize..u16::MAX as usize + 1, "z");
-        let at = u16::MAX as i64;
+        let at = i64::from(u16::MAX);
         assert_match(v2, true, &input, "zx", at, at + 2, M * 2 + CONSEC);
     }
 

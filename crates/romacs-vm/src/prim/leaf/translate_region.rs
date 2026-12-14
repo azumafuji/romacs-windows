@@ -6,7 +6,7 @@ use crate::coordinates::{ByteOffset, CharOffset};
 
 /// Fconcat's and `Fmake_string`'s check on a replacement character.
 fn character(v: Value) -> std::result::Result<u32, Fault> {
-    v.integer_value().filter(|&n| (0..=crate::lstring::MAX_CHAR as i64).contains(&n))
+    v.integer_value().filter(|&n| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&n))
         .map(|n| n as u32).ok_or_else(|| Fault::Wrong("characterp", v))
 }
 
@@ -27,7 +27,7 @@ impl Leaf<'_> {
             return Ok(match chars.get(c as usize) { Some(&n) if n != c => Mapping::Char(n), _ => Mapping::Same });
         }
         let value = self.vm.char_table_get(table, c as usize).map_err(Fault::Error)?;
-        if let Some(n) = value.integer_value().filter(|&n| (0..=crate::lstring::MAX_CHAR as i64).contains(&n)) {
+        if let Some(n) = value.integer_value().filter(|&n| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&n)) {
             return Ok(if n as u32 == c { Mapping::Same } else { Mapping::Char(n as u32) });
         }
         if let Ok(items) = self.vector_values(value) {

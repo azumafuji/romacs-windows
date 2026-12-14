@@ -543,7 +543,7 @@ impl Vm {
             }
             Shape::Overlay(_, range, _) => {
                 let (a, b) = range.unwrap_or((0, 0));
-                combine(a as u64, b as u64)
+                combine(u64::from(a), u64::from(b))
             }
             // Coherent with `equal' (VM2-TREESIT-HASH): GNU hashes the
             // node object's address, so `equal' nodes differ there.

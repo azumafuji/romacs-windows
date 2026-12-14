@@ -94,7 +94,7 @@ fn session_image_write(cx, file: Value, form: Value, buffers: Value) {
     let head = header(&parts);
     let body: u64 = parts.iter().map(|(_, len, _, _)| *len as u64).sum();
     match publish(cx, &path, &head, form_view.bytes(), &list) {
-        Ok(head) => Value::integer((head + body) as i64).map_err(Fault::Error),
+        Ok(head) => Value::integer((head + body).cast_signed()).map_err(Fault::Error),
         Err(e) => Err(file_fault(cx, "Writing session image", file, io_text(&e))),
     }
 }}

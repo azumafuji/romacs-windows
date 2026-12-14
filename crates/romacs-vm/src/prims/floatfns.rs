@@ -43,7 +43,7 @@ fn frexp_parts(x: f64) -> (f64, i64) {
     if x == 0.0 || !x.is_finite() { return (x, 0); }
     let (x, scale) = if x.abs() < f64::MIN_POSITIVE { (x * 2f64.powi(54), -54) } else { (x, 0) };
     let bits = x.to_bits();
-    let exponent = ((bits >> 52) & 0x7ff) as i64 - 1022;
+    let exponent = ((bits >> 52) & 0x7ff).cast_signed() - 1022;
     (f64::from_bits(bits & !(0x7ff << 52) | (1022 << 52)), exponent + scale)
 }
 
@@ -55,7 +55,7 @@ fn ldexp_value(mut x: f64, mut n: i64) -> f64 {
         else if n < -1022 { x *= min; n += 1022 - 53; }
     }
     let n = n.clamp(-1022, 1023);
-    x * f64::from_bits(((0x3ff + n) as u64) << 52)
+    x * f64::from_bits((0x3ff + n).cast_unsigned() << 52)
 }
 
 defsubr! { name = "frexp", gnu = "floatfns.c:182", effect = Pure,

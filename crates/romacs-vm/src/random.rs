@@ -23,8 +23,8 @@ impl Random {
     pub(crate) fn seeded(seed: u32) -> Self {
         let seed = if seed == 0 { 1 } else { seed };
         let mut state = [0i32; DEGREE];
-        state[0] = seed as i32;
-        let mut word = seed as i32;
+        state[0] = seed.cast_signed();
+        let mut word = seed.cast_signed();
         for slot in state.iter_mut().skip(1) {
             // state[i] = 16807 * state[i - 1] % 2147483647, without overflow.
             let (hi, lo) = (i64::from(word) / 127_773, i64::from(word) % 127_773);
@@ -56,8 +56,8 @@ impl Random {
     }
     /// random (): 31 bits.
     fn next(&mut self) -> u64 {
-        let value = (self.state[self.front] as u32).wrapping_add(self.state[self.rear] as u32);
-        self.state[self.front] = value as i32;
+        let value = self.state[self.front].cast_unsigned().wrapping_add(self.state[self.rear].cast_unsigned());
+        self.state[self.front] = value.cast_signed();
         self.front += 1;
         if self.front >= DEGREE {
             self.front = 0;
@@ -88,13 +88,13 @@ impl Random {
     /// (random): every fixnum equally likely (`make_ufixnum` wraps the bits).
     pub(crate) fn fixnum(&mut self) -> i64 {
         let bits = self.bits();
-        if bits >> (FIXNUM_BITS - 1) == 1 { bits as i64 - (1 << FIXNUM_BITS) } else { bits as i64 }
+        if bits >> (FIXNUM_BITS - 1) == 1 { bits.cast_signed() - (1 << FIXNUM_BITS) } else { bits.cast_signed() }
     }
     /// `get_random_fixnum`: [0, LIMIT) for a positive fixnum LIMIT.
     pub(crate) fn below(&mut self, limit: i64) -> i64 {
-        let difflim = INTMASK as i64 - limit + 1;
+        let difflim = INTMASK.cast_signed() - limit + 1;
         loop {
-            let r = self.bits() as i64;
+            let r = self.bits().cast_signed();
             let remainder = r % limit;
             if r - remainder <= difflim { return remainder; }
         }

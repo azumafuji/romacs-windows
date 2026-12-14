@@ -141,7 +141,7 @@ fn epsilon_successors(bytecode: &[u8], pc: usize) -> SmallVec<[usize; 2]> {
     let Some(op) = RegexOp::from_byte(bytecode[pc]) else {
         return out;
     };
-    let target = |pc: usize| (pc as i64 + 3 + extract_number(bytecode, pc + 1) as i64) as usize;
+    let target = |pc: usize| (pc as i64 + 3 + i64::from(extract_number(bytecode, pc + 1))) as usize;
     match op {
         RegexOp::NoOp
         | RegexOp::BegLine
@@ -395,14 +395,14 @@ impl Vm<'_> {
                     caps,
                 ),
                 RegexOp::Jump => {
-                    let target = (pc as i64 + 3 + extract_number(bytecode, pc + 1) as i64) as usize;
+                    let target = (pc as i64 + 3 + i64::from(extract_number(bytecode, pc + 1))) as usize;
                     scratch.stack.push((target, mask, caps));
                 }
                 RegexOp::OnFailureJump
                 | RegexOp::OnFailureKeepStringJump
                 | RegexOp::OnFailureJumpLoop
                 | RegexOp::OnFailureJumpSmart => {
-                    let target = (pc as i64 + 3 + extract_number(bytecode, pc + 1) as i64) as usize;
+                    let target = (pc as i64 + 3 + i64::from(extract_number(bytecode, pc + 1))) as usize;
                     match self.linear.loop_bit(pc) {
                         // CHECK_INFINITE_LOOP found this loop's failure point
                         // at this position: leave by the jump target only.

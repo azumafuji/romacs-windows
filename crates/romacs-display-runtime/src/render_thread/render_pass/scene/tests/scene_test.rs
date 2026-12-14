@@ -343,7 +343,7 @@ fn pixels(renderer: &WgpuRenderer, target: &wgpu::Texture) -> Vec<u8> {
     let padded = (W * 4).div_ceil(256) * 256;
     let buffer = renderer.device().create_buffer(&wgpu::BufferDescriptor {
         label: Some("runtime resize readback"),
-        size: (padded * H) as u64,
+        size: u64::from(padded * H),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });

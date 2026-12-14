@@ -2074,12 +2074,12 @@ mod tests {
             seed ^= seed << 17;
             c = match seed % 4 {
                 0 => (seed >> 8) as usize % bytes.len(),
-                _ => (c as i64 + (seed >> 8) as i64 % 41 - 20).clamp(0, bytes.len() as i64 - 1) as usize,
+                _ => (c as i64 + (seed >> 8).cast_signed() % 41 - 20).clamp(0, bytes.len() as i64 - 1) as usize,
             };
             assert_eq!(text.byte_of_char(CharOffset(c)), Ok(ByteOffset(bytes[c])), "char {c}");
             let b = bytes[(c + (seed >> 20) as usize % 9).min(bytes.len() - 1)];
             assert_eq!(text.char_of_byte(ByteOffset(b)).unwrap().0, bytes.binary_search(&b).unwrap(), "byte {b}");
-            let n = (seed >> 32) as i64 % 33 - 16;
+            let n = (seed >> 32).cast_signed() % 33 - 16;
             if let Some(at) = text.step_chars(ByteOffset(bytes[c]), n) {
                 assert_eq!(at.0, bytes[(c as i64 + n) as usize], "step {n} from char {c}");
             }

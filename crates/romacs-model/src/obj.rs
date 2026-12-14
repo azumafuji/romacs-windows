@@ -230,9 +230,9 @@ impl NumberWord {
         if self.significant_count == 0 {
             return Ok(if self.negative { -0.0 } else { 0.0 });
         }
-        let dropped = (self.significant_count - self.significant.len() as u64) as i64;
+        let dropped = (self.significant_count - self.significant.len() as u64).cast_signed();
         let signed_exp = if self.exp_negative { -self.exp } else { self.exp };
-        let exp = signed_exp - self.frac_digits as i64 + dropped - i64::from(self.sticky);
+        let exp = signed_exp - self.frac_digits.cast_signed() + dropped - i64::from(self.sticky);
         let mut text = String::with_capacity(self.significant.len() + 24);
         if self.negative {
             text.push('-');

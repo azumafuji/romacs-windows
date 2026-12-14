@@ -40,7 +40,7 @@ fn romacs_pbkdf2_hmac(cx, algorithm: Value, password: Value, salt: Value, iterat
     };
     let password = encoded(cx, password)?;
     let salt = encoded(cx, salt)?;
-    let iterations = count as u64;
+    let iterations = count.cast_unsigned();
     let block = cx.quittable(|cx| hashed(cx, |_, stop| Ok(crate::digest::pbkdf2_hmac_until(&name, &password, &salt, iterations, stop))))?;
     let Some(block) = block else {
         return Err(Fault::Error(format!("Invalid algorithm arg: {name}")));

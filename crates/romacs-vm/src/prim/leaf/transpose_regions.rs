@@ -183,7 +183,7 @@ impl Leaf<'_> {
         let char_at = |vm: &Vm, byte: u32| -> crate::Result<i64> {
             Ok(match &vm.objects[index] {
                 data::Object::Buffer(b) => b.char_of_byte(ByteOffset(byte as usize))?.0 as i64 + 1,
-                _ => byte as i64 + 1,
+                _ => i64::from(byte) + 1,
             })
         };
         let resolve = |vm: &Vm, anchor: AnchorId| match &vm.objects[index] {

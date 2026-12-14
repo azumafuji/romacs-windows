@@ -23,7 +23,7 @@ fn string_match(pattern: &str, text: &str) -> (Option<Vec<i64>>, bool) {
         &compiled,
         text.as_bytes(),
         0,
-        text.len() as isize,
+        text.len().cast_signed(),
         &syntax,
         0,
     );
@@ -288,14 +288,14 @@ fn unconstrained_terminal_loops_resolve_to_one_keep_string_frame_like_gnu() {
                 RegexOp::Jump as u8,
                 "{pattern:?} (fold {case_fold})"
             );
-            let body = (jump_at as i64 + 3 + extract_number(bc, jump_at + 1) as i64) as usize;
+            let body = (jump_at as i64 + 3 + i64::from(extract_number(bc, jump_at + 1))) as usize;
             let ofksj = body - 3;
             assert_eq!(
                 bc[ofksj],
                 RegexOp::OnFailureKeepStringJump as u8,
                 "{pattern:?} (fold {case_fold}): the jump back targets the body of a keep-string loop"
             );
-            let exit = (ofksj as i64 + 3 + extract_number(bc, ofksj + 1) as i64) as usize;
+            let exit = (ofksj as i64 + 3 + i64::from(extract_number(bc, ofksj + 1))) as usize;
             assert_eq!(
                 exit,
                 n - 1,

@@ -29,7 +29,7 @@ fn visited_file_modtime(cx) {
         VisitedModtime::Missing => Ok(Value::integer(-1).map_err(Fault::Error)?),
         VisitedModtime::Known { seconds, nanos, .. } => {
             if cx.variable_or_nil("current-time-list")? == Value::NIL {
-                let ticks = seconds as i128 * 1_000_000_000 + nanos as i128;
+                let ticks = i128::from(seconds) * 1_000_000_000 + i128::from(nanos);
                 let ticks = i64::try_from(ticks).ok().and_then(|n| Value::integer(n).ok())
                     .ok_or_else(|| Fault::unsupported("visited-file-modtime requiring bignum ticks"))?;
                 return Ok(cx.cons(ticks, Value::integer(1_000_000_000).unwrap()));
@@ -62,7 +62,7 @@ fn float_modtime_nanos(f: f64) -> std::result::Result<i128, Fault> {
     let bits = f.to_bits();
     let exponent = ((bits >> 52) & 0x7ff) as i32;
     let mantissa = (bits & ((1u64 << 52) - 1)) | if exponent == 0 { 0 } else { 1u64 << 52 };
-    let signed = if bits >> 63 == 0 { mantissa as i128 } else { -(mantissa as i128) };
+    let signed = if bits >> 63 == 0 { i128::from(mantissa) } else { -i128::from(mantissa) };
     let numerator = signed * 1_000_000_000;
     let power = if exponent == 0 { -1074 } else { exponent - 1023 - 52 };
     Ok(if power >= 0 { numerator << power }
@@ -82,20 +82,20 @@ fn explicit_modtime(cx: &Leaf<'_>, time: Value) -> std::result::Result<VisitedMo
         float_modtime_nanos(cx.float_value(time)?)?
     } else {
         let (high, tail) = cx.pair(time).ok_or_else(invalid)?;
-        let high = high.integer_value().ok_or_else(invalid)? as i128;
+        let high = i128::from(high.integer_value().ok_or_else(invalid)?);
         if let Some(hz) = tail.integer_value() {
             if hz <= 0 { return Err(invalid()) }
-            (high * 1_000_000_000).div_euclid(hz as i128)
+            (high * 1_000_000_000).div_euclid(i128::from(hz))
         } else {
             let (low, tail) = cx.pair(tail).ok_or_else(invalid)?;
-            let low = low.integer_value().ok_or_else(invalid)? as i128;
+            let low = i128::from(low.integer_value().ok_or_else(invalid)?);
             let (usec, psec) = if let Some((usec, rest)) = cx.pair(tail) {
                 (usec, cx.pair(rest).map_or(Value::integer(0).unwrap(), |(psec, _)| psec))
             } else {
                 (if tail == Value::NIL { Value::integer(0).unwrap() } else { tail }, Value::integer(0).unwrap())
             };
-            let usec = usec.integer_value().ok_or_else(invalid)? as i128;
-            let psec = psec.integer_value().ok_or_else(invalid)? as i128;
+            let usec = i128::from(usec.integer_value().ok_or_else(invalid)?);
+            let psec = i128::from(psec.integer_value().ok_or_else(invalid)?);
             (high * 65536 + low) * 1_000_000_000 + usec * 1000 + psec.div_euclid(1000)
         }
     };
@@ -179,7 +179,7 @@ pub(super) fn handler(cx: &mut Leaf<'_>, name: Value, operation: &str, args: Vec
 pub(super) fn file_offset(cx: &Leaf<'_>, v: Value) -> std::result::Result<u64, Fault> {
     if let Some(n) = v.integer_value() {
         if n >= 0 {
-            return Ok(n as u64);
+            return Ok(n.cast_unsigned());
         }
     } else if cx.kind(v) == Kind::Float {
         let f = cx.float_value(v)?;

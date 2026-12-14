@@ -27,7 +27,7 @@ impl Default for Forwarded {
         }
         store.eval_limit_index = Self::integer_index("max-lisp-eval-depth");
         let initial_limit = store.eval_limit();
-        store.eval_limit_fast = if initial_limit >= 100 { initial_limit as u64 } else { 0 };
+        store.eval_limit_fast = if initial_limit >= 100 { initial_limit.cast_unsigned() } else { 0 };
         let (Some(Fwd::Int(threshold)), Some(Fwd::Obj(percentage))) = (Forwarded::lookup("gc-cons-threshold"), Forwarded::lookup("gc-cons-percentage")) else { unreachable!() };
         store.gc_cons = (threshold as usize, percentage as usize);
         let (Some(Fwd::Int(done)), Some(Fwd::Obj(elapsed))) = (Forwarded::lookup("gcs-done"), Forwarded::lookup("gc-elapsed")) else { unreachable!() };
@@ -148,7 +148,7 @@ impl Forwarded {
         self.ints[index] = value;
         if index == self.eval_limit_index {
             self.eval_limit_fast = if value >= 100 && self.eval_limit_symbol == usize::MAX {
-                value as u64
+                value.cast_unsigned()
             } else {
                 0
             };

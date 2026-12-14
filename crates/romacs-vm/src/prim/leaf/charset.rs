@@ -74,7 +74,7 @@ impl Leaf<'_> {
     /// charset.c `Fencode_char`.
     pub fn encode_char(&mut self, ch: Value, name: Value) -> super::super::Out {
         let i = self.charset_record(name)?;
-        let c = ch.integer_value().filter(|&c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c)).ok_or_else(|| Fault::Wrong("characterp", ch))?;
+        let c = ch.integer_value().filter(|&c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&c)).ok_or_else(|| Fault::Wrong("characterp", ch))?;
         Ok(self.charset_encode(i, c as u32)?.map_or(Value::NIL, |code| Value::integer(code.into()).unwrap()))
     }
     pub(super) fn named_charset_id(&mut self, name: &str) -> std::result::Result<usize, Fault> {
@@ -100,7 +100,7 @@ impl Leaf<'_> {
     /// charset.c `Fsplit_char`: CH's charset by priority (`CHAR_CHARSET`), then
     /// `ENCODE_CHAR`'s code as one byte per dimension, most significant first.
     pub fn split_char(&mut self, ch: Value) -> super::super::Out {
-        let c = ch.integer_value().filter(|&c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c))
+        let c = ch.integer_value().filter(|&c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&c))
             .ok_or_else(|| Fault::Wrong("characterp", ch))? as u32;
         let id = self.char_charset_id(c)?;
         let i = self.vm.charsets.ids[id];
@@ -118,7 +118,7 @@ impl Leaf<'_> {
     }
     /// charset.c `Fchar_charset`.
     pub fn char_charset(&mut self, ch: Value, restriction: Value) -> super::super::Out {
-        let c = ch.integer_value().filter(|&c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c))
+        let c = ch.integer_value().filter(|&c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&c))
             .ok_or_else(|| Fault::Wrong("characterp", ch))? as u32;
         if restriction == Value::NIL {
             let id = self.char_charset_id(c)?;
@@ -220,7 +220,7 @@ impl Leaf<'_> {
         }
         let index = record.code_index(code);
         if index < 0 { return Ok(None); }
-        let index = index as u32;
+        let index = index.cast_unsigned();
         let Some(offset) = record.offset else {
             return Ok(self.charset_tables(i)?.decoder.get(&index).copied());
         };
@@ -278,7 +278,7 @@ impl Leaf<'_> {
         };
         if let Some(offset) = record.offset {
             let unified = record.unified;
-            let (start, end) = (record.code_index(from) as i64 + i64::from(offset), record.code_index(to) as i64 + i64::from(offset));
+            let (start, end) = (i64::from(record.code_index(from)) + i64::from(offset), i64::from(record.code_index(to)) + i64::from(offset));
             if unified { walk(self, calls)?; }
             calls.push(Run { start, end, walk: None });
         } else if record.attrs[3] != Value::NIL {

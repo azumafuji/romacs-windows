@@ -58,7 +58,7 @@ pub(crate) struct Block {
 pub(crate) fn block(frame: &FrameGlyphBuffer, animation: &TextAnimation) -> Option<Block> {
     let in_window = |glyph: &FrameGlyph| matches!(glyph,
         FrameGlyph::Char { slot_id, row_role, composed: None, .. }
-            if row_role.is_text_row() && slot_id.window_id.get() as u64 == animation.window);
+            if row_role.is_text_row() && slot_id.window_id.get().cast_unsigned() == animation.window);
     let first = frame.glyphs().filter(|glyph| in_window(glyph)).fold(None, |origin: Option<(u32, u16)>, glyph| {
         let FrameGlyph::Char { slot_id, .. } = glyph else { return origin };
         Some(origin.map_or((slot_id.row, slot_id.col), |(r, c)| (r.min(slot_id.row), c.min(slot_id.col))))

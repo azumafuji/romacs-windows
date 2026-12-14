@@ -74,7 +74,7 @@ fn alternation_anchored_search_entries() {
         let off = with_anchor_alt(false, || regex_compile(pattern, false, false)).unwrap();
         assert_eq!(on.start_anchor, StartAnchor::Line, "{pattern:?}");
         for start in 0..=text.len() {
-            let range = (text.len() - start) as isize;
+            let range = (text.len() - start).cast_signed();
             let before = matcher_entry_count();
             let with = re_search(&on, text, start, range, &syntax, 0);
             let entries_with = matcher_entry_count() - before;
@@ -92,7 +92,7 @@ fn alternation_anchored_search_entries() {
         }
         // From 0, only position 0 and the byte after each newline qualify.
         let before = matcher_entry_count();
-        let _ = re_search(&on, text, 0, text.len() as isize, &syntax, 0);
+        let _ = re_search(&on, text, 0, text.len().cast_signed(), &syntax, 0);
         let line_starts = 1 + text.iter().filter(|&&b| b == b'\n').count();
         assert!(
             matcher_entry_count() - before <= line_starts as u64,
@@ -150,7 +150,7 @@ fn alternation_anchor_fuzz_agrees_with_the_exhaustive_oracle() {
         }
         let text: Vec<u8> = (0..next(30)).map(|_| b"ab \t-+\n\nx"[next(9)]).collect();
         for start in 0..=text.len() {
-            for range in [(text.len() - start) as isize, -(start as isize)] {
+            for range in [(text.len() - start).cast_signed(), -start.cast_signed()] {
                 let got = re_search(&compiled, &text, start, range, &syntax, start);
                 let want = with_fastmap_disabled(|| {
                     re_search(&compiled, &text, start, range, &syntax, start)

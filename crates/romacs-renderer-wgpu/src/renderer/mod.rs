@@ -299,7 +299,7 @@ impl WgpuRenderer {
             return;
         }
         let scale = 1.0_f32;
-        let bmp_w = bitmap.width as f32 * scale;
+        let bmp_w = f32::from(bitmap.width) * scale;
         let period = bitmap.period as usize;
         // A periodic bitmap (e.g. `empty-line`, period 3) tiles its `period`-row
         // motif down the FULL row height — GNU `draw_fringe_bitmap_1` keys the
@@ -310,7 +310,7 @@ impl WgpuRenderer {
         let bmp_h = if period > 0 {
             row_height
         } else {
-            bitmap.height as f32 * scale
+            f32::from(bitmap.height) * scale
         };
 
         // Horizontal: center the bitmap in the fringe column (GNU left-justifies
@@ -340,7 +340,7 @@ impl WgpuRenderer {
             0
         };
 
-        let width_bits = bitmap.width.min(16) as u32;
+        let width_bits = u32::from(bitmap.width.min(16));
         let bitmap_rows = bitmap.bits.len();
         // Number of device rows to draw: clipped to the row height, and never
         // past the stored bitmap (a non-periodic bitmap draws its own height).

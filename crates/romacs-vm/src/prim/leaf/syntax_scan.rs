@@ -524,7 +524,7 @@ fn indexed_lists(view: &View<'_>, scanner: &mut Scanner<'_, View<'_>>, served: &
 }
 
 fn syntax_count(n: u64) -> Value {
-    Value::integer(n as i64).expect("count")
+    Value::integer(n.cast_signed()).expect("count")
 }
 
 impl Leaf<'_> {
@@ -654,7 +654,7 @@ impl Leaf<'_> {
     /// The current buffer's `CHARS_MODIFF`.
     pub(crate) fn syntax_chars_modiff(&mut self) -> std::result::Result<i64, Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        Ok(self.state_at(index).modification.chars_modiff as i64)
+        Ok(self.state_at(index).modification.chars_modiff.cast_signed())
     }
     pub(crate) fn syntax_set_point(&mut self, charpos: i64) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;

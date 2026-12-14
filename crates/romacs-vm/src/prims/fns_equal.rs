@@ -77,7 +77,7 @@ pub(super) fn for_each_tail_step(cx: &Leaf<'_>, tail: Value, tortoise: Value, st
     let tail = cx.pair(tail).expect("FOR_EACH_TAIL steps a cons").1;
     if tail == tortoise { return Err(Fault::Circular(tail)); }
     let steps = steps + 1;
-    let teleport = steps & 4095 == 0 && (steps as u64).is_power_of_two();
+    let teleport = steps & 4095 == 0 && steps.cast_unsigned().is_power_of_two();
     Ok((tail, if teleport { tail } else { tortoise }, steps))
 }
 
@@ -113,7 +113,7 @@ fn delete_equal(cx: &mut Leaf<'_>, elt: Value, seq: Value) -> Out {
     if let Ok(string) = cx.string_view(seq) {
         // !CHARACTERP (elt): nothing can match, SEQ itself is returned.
         let Some(target) = elt.integer_value()
-            .filter(|c| (0..=crate::lstring::MAX_CHAR as i64).contains(c)) else {
+            .filter(|c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(c)) else {
             return Ok(seq);
         };
         let bytes = string.bytes();
@@ -124,9 +124,9 @@ fn delete_equal(cx: &mut Leaf<'_>, elt: Value, seq: Value) -> Out {
             let (c, width) = if string.is_multibyte() {
                 crate::lstring::string_char(&bytes[at..])
             } else {
-                (bytes[at] as u32, 1)
+                (u32::from(bytes[at]), 1)
             };
-            if c as i64 == target { removed = true; } else { kept.extend_from_slice(&bytes[at..at + width]); }
+            if i64::from(c) == target { removed = true; } else { kept.extend_from_slice(&bytes[at..at + width]); }
             at += width;
         }
         return Ok(if removed { cx.make_string(kept, string.is_multibyte()) } else { seq });

@@ -524,7 +524,7 @@ impl Leaf<'_> {
             ImageColorContext::from_pixels(pick(self, ":foreground", env.foreground), pick(self, ":background", env.background))
         };
         let mask = self.image_mask_policy(spec);
-        let frame = ImageFrameIndex::new(spec.get(":index").and_then(|v| v.integer_value()).filter(|n| *n >= 0).unwrap_or(0) as u64);
+        let frame = ImageFrameIndex::new(spec.get(":index").and_then(|v| v.integer_value()).filter(|n| *n >= 0).unwrap_or(0).cast_unsigned());
         let limit = {
             let max = self.intern("max-image-size");
             let max = self.variable_value(max)?.unwrap_or(Value::NIL);

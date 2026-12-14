@@ -118,7 +118,7 @@ pub fn char_byte8_p(c: u32) -> bool {
 /// [`unibyte_to_char`] instead.
 #[inline]
 pub fn byte8_to_char(byte: u8) -> u32 {
-    byte as u32 + BYTE8_OFFSET
+    u32::from(byte) + BYTE8_OFFSET
 }
 
 /// Convert a unibyte byte (0x00..0xFF) to its multibyte character code.
@@ -129,7 +129,7 @@ pub fn byte8_to_char(byte: u8) -> u32 {
 #[inline]
 pub fn unibyte_to_char(byte: u8) -> u32 {
     if byte < 0x80 {
-        byte as u32
+        u32::from(byte)
     } else {
         byte8_to_char(byte)
     }
@@ -258,14 +258,14 @@ pub fn string_char(bytes: &[u8]) -> (u32, usize) {
 
     if b0 < 0x80 {
         // ASCII
-        (b0 as u32, 1)
+        (u32::from(b0), 1)
     } else if is_raw_byte_lead(b0) && bytes.len() >= 2 && (bytes[1] & 0xC0) == 0x80 {
         // Raw-byte overlong: 2 bytes → eight-bit character.
         let raw = ((b0 & 0x01) << 6) | (bytes[1] & 0x3F);
         (byte8_to_char(raw | 0x80), 2)
     } else if b0 < 0xE0 && bytes.len() >= 2 && (bytes[1] & 0xC0) == 0x80 {
         // 2-byte standard UTF-8
-        let c = ((b0 as u32 & 0x1F) << 6) | (bytes[1] as u32 & 0x3F);
+        let c = ((u32::from(b0) & 0x1F) << 6) | (u32::from(bytes[1]) & 0x3F);
         (c, 2)
     } else if b0 < 0xF0
         && bytes.len() >= 3
@@ -274,7 +274,7 @@ pub fn string_char(bytes: &[u8]) -> (u32, usize) {
     {
         // 3-byte
         let c =
-            ((b0 as u32 & 0x0F) << 12) | ((bytes[1] as u32 & 0x3F) << 6) | (bytes[2] as u32 & 0x3F);
+            ((u32::from(b0) & 0x0F) << 12) | ((u32::from(bytes[1]) & 0x3F) << 6) | (u32::from(bytes[2]) & 0x3F);
         (c, 3)
     } else if b0 < 0xF8
         && bytes.len() >= 4
@@ -283,10 +283,10 @@ pub fn string_char(bytes: &[u8]) -> (u32, usize) {
         && (bytes[3] & 0xC0) == 0x80
     {
         // 4-byte
-        let c = ((b0 as u32 & 0x07) << 18)
-            | ((bytes[1] as u32 & 0x3F) << 12)
-            | ((bytes[2] as u32 & 0x3F) << 6)
-            | (bytes[3] as u32 & 0x3F);
+        let c = ((u32::from(b0) & 0x07) << 18)
+            | ((u32::from(bytes[1]) & 0x3F) << 12)
+            | ((u32::from(bytes[2]) & 0x3F) << 6)
+            | (u32::from(bytes[3]) & 0x3F);
         (c, 4)
     } else if b0 == 0xF8
         && bytes.len() >= 5
@@ -296,10 +296,10 @@ pub fn string_char(bytes: &[u8]) -> (u32, usize) {
         && (bytes[4] & 0xC0) == 0x80
     {
         // 5-byte (F8 lead, Emacs extension)
-        let c = ((bytes[1] as u32 & 0x3F) << 18)
-            | ((bytes[2] as u32 & 0x3F) << 12)
-            | ((bytes[3] as u32 & 0x3F) << 6)
-            | (bytes[4] as u32 & 0x3F);
+        let c = ((u32::from(bytes[1]) & 0x3F) << 18)
+            | ((u32::from(bytes[2]) & 0x3F) << 12)
+            | ((u32::from(bytes[3]) & 0x3F) << 6)
+            | (u32::from(bytes[4]) & 0x3F);
         (c, 5)
     } else {
         // Invalid or truncated sequence — treat lead byte as raw byte

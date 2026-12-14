@@ -71,7 +71,7 @@ impl Leaf<'_> {
     }
     pub fn make_obarray(&mut self, size: Value) -> Out {
         let bits = if size == Value::NIL { obarray::DEFAULT_BITS } else {
-            let n = size.integer_value().filter(|&n| n >= 0).ok_or_else(|| Fault::Wrong("wholenump", size))? as u64;
+            let n = size.integer_value().filter(|&n| n >= 0).ok_or_else(|| Fault::Wrong("wholenump", size))?.cast_unsigned();
             let bits = 64 - n.leading_zeros();
             if bits > 31 { return Err(Fault::Range1(size)); }
             bits

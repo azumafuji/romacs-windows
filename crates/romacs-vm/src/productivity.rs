@@ -106,7 +106,7 @@ impl Vm {
         while let Some(c) = chars.next() {
             let at = codes.len() - chars.len() - 1;
             land(&mut landing, at..at + 1, out.len());
-            if c != b'%' as u32 {
+            if c != u32::from(b'%') {
                 // Only literal template characters are requoted (GNU editfns.c).
                 // Text produced by %s/%S is never passed through this branch.
                 let c = quoting_style.map_or(c, |style| requoted(style, c));

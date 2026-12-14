@@ -19,26 +19,26 @@ pub(crate) fn compare(a: &[u32], b: &[u32], too_expensive: isize, deadline: Opti
     fd.resize(diags, 0);
     bd.resize(diags, 0);
     let mut cx = Context {
-        a, b, fd, bd, offset: b.len() as isize + 1, too_expensive, deadline,
+        a, b, fd, bd, offset: b.len().cast_signed() + 1, too_expensive, deadline,
         quit: 0, aborted: false,
         deletions: vec![false; a.len()], insertions: vec![false; b.len()],
     };
-    if cx.compareseq(0, a.len() as isize, 0, b.len() as isize, false) { return None; }
+    if cx.compareseq(0, a.len().cast_signed(), 0, b.len().cast_signed(), false) { return None; }
     Some((cx.deletions, cx.insertions))
 }
 
 /// The change runs of an edit script, as editfns.c walks them: from the
 /// end backwards, each (A-START, A-END, B-START, B-END), zero-based.
 pub(crate) fn runs(deletions: &[bool], insertions: &[bool]) -> Vec<(usize, usize, usize, usize)> {
-    let (mut i, mut j) = (deletions.len() as isize, insertions.len() as isize);
-    let set = |bits: &[bool], k: isize| k > 0 && bits[k as usize - 1];
+    let (mut i, mut j) = (deletions.len().cast_signed(), insertions.len().cast_signed());
+    let set = |bits: &[bool], k: isize| k > 0 && bits[k.cast_unsigned() - 1];
     let mut out = Vec::new();
     while i >= 0 || j >= 0 {
         if set(deletions, i) || set(insertions, j) {
             let (end_a, end_b) = (i, j);
             while set(deletions, i) { i -= 1; }
             while set(insertions, j) { j -= 1; }
-            out.push((i as usize, end_a as usize, j as usize, end_b as usize));
+            out.push((i.cast_unsigned(), end_a.cast_unsigned(), j.cast_unsigned(), end_b.cast_unsigned()));
         }
         i -= 1;
         j -= 1;
@@ -74,11 +74,11 @@ impl Context<'_> {
     fn equal(&mut self, x: isize, y: isize) -> bool {
         self.quit = self.quit.wrapping_add(1);
         if self.quit == 0 && self.early_abort() { self.aborted = true; }
-        !self.aborted && self.a[x as usize] == self.b[y as usize]
+        !self.aborted && self.a[x.cast_unsigned()] == self.b[y.cast_unsigned()]
     }
 
-    fn f(&mut self, d: isize) -> &mut isize { &mut self.fd[(d + self.offset) as usize] }
-    fn b(&mut self, d: isize) -> &mut isize { &mut self.bd[(d + self.offset) as usize] }
+    fn f(&mut self, d: isize) -> &mut isize { &mut self.fd[(d + self.offset).cast_unsigned()] }
+    fn b(&mut self, d: isize) -> &mut isize { &mut self.bd[(d + self.offset).cast_unsigned()] }
 
     /// diffseq.h `diag`: the midpoint of the shortest edit script for
     /// [XOFF, XLIM) against [YOFF, YLIM), with the heuristics GNU enables.
@@ -231,14 +231,14 @@ impl Context<'_> {
             if self.aborted { return true; }
             if xoff == xlim {
                 for y in yoff..ylim {
-                    self.insertions[y as usize] = true;
+                    self.insertions[y.cast_unsigned()] = true;
                     if self.early_abort() { return true; }
                 }
                 return false;
             }
             if yoff == ylim {
                 for x in xoff..xlim {
-                    self.deletions[x as usize] = true;
+                    self.deletions[x.cast_unsigned()] = true;
                     if self.early_abort() { return true; }
                 }
                 return false;

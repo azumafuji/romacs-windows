@@ -529,7 +529,7 @@ fn parse_partial_xlfd(cx: &mut Leaf<'_>, name: &[u8], f: &[usize], font: Value) 
 /// `font_parse_xlfd`: again with the family taking surplus dashes.
 fn parse_xlfd(cx: &mut Leaf<'_>, name: &[u8], font: Value) -> std::result::Result<bool, Fault> {
     if parse_xlfd_1(cx, name, font, -1)? { return Ok(true); }
-    let segments = name.iter().filter(|&&b| b == b'-').count() as isize;
+    let segments = name.iter().filter(|&&b| b == b'-').count().cast_signed();
     Ok(segments > 14 && parse_xlfd_1(cx, name, font, segments)?)
 }
 
@@ -607,21 +607,21 @@ fn parse_fcname(cx: &mut Leaf<'_>, name: &[u8], font: Value) -> std::result::Res
         return Ok(true);
     }
     // GTK: a trailing size, then style words, scanning backwards.
-    let mut p = len as isize - 1;
-    while p >= 0 && name[p as usize].is_ascii_digit() { p -= 1; }
+    let mut p = len.cast_signed() - 1;
+    while p >= 0 && name[p.cast_unsigned()].is_ascii_digit() { p -= 1; }
     let mut size = None;
-    if p < len as isize - 1 && (p + 1 == 0 || name[p as usize] == b' ') {
-        size = Some(strtod(&name[(p + 1) as usize..]).0);
-    } else { p = len as isize; }
+    if p < len.cast_signed() - 1 && (p + 1 == 0 || name[p.cast_unsigned()] == b' ') {
+        size = Some(strtod(&name[(p + 1).cast_unsigned()..]).0);
+    } else { p = len.cast_signed(); }
     let (mut weight, mut slant, mut width) = (None, None, None);
     let mut family_end = None;
     while p > 0 {
         let mut q = p - 1;
         while q >= 0 {
-            if q > 0 && name[(q - 1) as usize] == b'\\' { q -= 1; } else if name[q as usize] == b' ' { break; }
+            if q > 0 && name[(q - 1).cast_unsigned()] == b'\\' { q -= 1; } else if name[q.cast_unsigned()] == b' ' { break; }
             q -= 1;
         }
-        let word = &name[(q + 1) as usize..p as usize];
+        let word = &name[(q + 1).cast_unsigned()..p.cast_unsigned()];
         let save = |slot: &mut Option<&'static str>, value: &'static str| if slot.is_none() { *slot = Some(value) };
         match word {
             b"Ultra-Light" => save(&mut weight, "ultra-light"),
@@ -634,7 +634,7 @@ fn parse_fcname(cx: &mut Leaf<'_>, name: &[u8], font: Value) -> std::result::Res
             b"Oblique" => save(&mut slant, "oblique"),
             b"Semi-Condensed" => save(&mut width, "semi-condensed"),
             b"Condensed" => save(&mut width, "condensed"),
-            _ => { family_end = Some(p as usize); break; }
+            _ => { family_end = Some(p.cast_unsigned()); break; }
         }
         p = q;
     }
@@ -1172,7 +1172,7 @@ fn query_font(cx, font_object: Value) {
 defsubr! { name = "font-has-char-p", gnu = "font.c:5335", effect = Reads,
 fn font_has_char_p(cx, font: Value, ch: Value; optional frame: Value) {
     check_font(cx, font)?;
-    let c = ch.integer_value().filter(|&c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c)).ok_or_else(|| Fault::Wrong("characterp", ch))?;
+    let c = ch.integer_value().filter(|&c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&c)).ok_or_else(|| Fault::Wrong("characterp", ch))?;
     if frame != Value::NIL && cx.kind(frame) != Kind::Frame { return Err(Fault::Wrong("framep", frame)); }
     let Some(object) = open(cx, font)? else { return Ok(Value::NIL) };
     let Some(opened) = opened_of(cx, object) else { return Ok(Value::NIL) };
@@ -1354,7 +1354,7 @@ fn font_get_glyphs(cx, font_object: Value, from: Value, to: Value; optional obje
         if !(0 <= start && start <= end && end <= size) { return Err(Fault::Range3(object, from, to)); }
         let mut chars = Vec::with_capacity((end - start) as usize);
         for &element in &elements[start as usize..end as usize] {
-            chars.push(element.integer_value().filter(|&c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c)).ok_or_else(|| Fault::Wrong("characterp", element))?);
+            chars.push(element.integer_value().filter(|&c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&c)).ok_or_else(|| Fault::Wrong("characterp", element))?);
         }
         chars
     };

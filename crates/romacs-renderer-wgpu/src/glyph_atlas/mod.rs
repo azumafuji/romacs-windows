@@ -557,7 +557,7 @@ impl WgpuGlyphAtlas {
                         .data
                         .chunks(3)
                         .map(|chunk| {
-                            ((chunk[0] as u16 + chunk[1] as u16 + chunk[2] as u16) / 3) as u8
+                            ((u16::from(chunk[0]) + u16::from(chunk[1]) + u16::from(chunk[2])) / 3) as u8
                         })
                         .collect();
                     (alpha, GlyphPixelKind::AlphaMask)
@@ -631,21 +631,21 @@ impl WgpuGlyphAtlas {
                 let oy = (-glyph.bearing_y - min_y).round() as i32;
                 for py in 0..glyph.height {
                     for px in 0..glyph.width {
-                        let dx = ox + px as i32;
-                        let dy = oy + py as i32;
-                        if dx < 0 || dy < 0 || dx >= total_w as i32 || dy >= total_h as i32 {
+                        let dx = ox + px.cast_signed();
+                        let dy = oy + py.cast_signed();
+                        if dx < 0 || dy < 0 || dx >= total_w.cast_signed() || dy >= total_h.cast_signed() {
                             continue;
                         }
                         let src_idx = (py * glyph.width + px) as usize;
                         if src_idx >= glyph.pixel_data.len() {
                             continue;
                         }
-                        let sa = glyph.pixel_data[src_idx] as u32;
+                        let sa = u32::from(glyph.pixel_data[src_idx]);
                         if sa == 0 {
                             continue;
                         }
-                        let dst = (dy as u32 * total_w + dx as u32) as usize;
-                        let da = mask[dst] as u32;
+                        let dst = (dy.cast_unsigned() * total_w + dx.cast_unsigned()) as usize;
+                        let da = u32::from(mask[dst]);
                         // Alpha-over of coverage (glyphs may overlap at joins).
                         mask[dst] = (sa + da * (255 - sa) / 255) as u8;
                     }
@@ -672,32 +672,32 @@ impl WgpuGlyphAtlas {
 
             for py in 0..glyph.height {
                 for px in 0..glyph.width {
-                    let dx = ox + px as i32;
-                    let dy = oy + py as i32;
-                    if dx < 0 || dy < 0 || dx >= total_w as i32 || dy >= total_h as i32 {
+                    let dx = ox + px.cast_signed();
+                    let dy = oy + py.cast_signed();
+                    if dx < 0 || dy < 0 || dx >= total_w.cast_signed() || dy >= total_h.cast_signed() {
                         continue;
                     }
-                    let dst_idx = ((dy as u32 * total_w + dx as u32) * bpp) as usize;
+                    let dst_idx = ((dy.cast_unsigned() * total_w + dx.cast_unsigned()) * bpp) as usize;
                     if glyph.pixel_kind != GlyphPixelKind::AlphaMask {
                         // RGBA source
                         let src_idx = ((py * glyph.width + px) * 4) as usize;
                         if src_idx + 3 < glyph.pixel_data.len() {
-                            let sa = glyph.pixel_data[src_idx + 3] as u32;
+                            let sa = u32::from(glyph.pixel_data[src_idx + 3]);
                             if sa > 0 {
                                 // Alpha composite (premultiplied)
-                                let da = composite[dst_idx + 3] as u32;
+                                let da = u32::from(composite[dst_idx + 3]);
                                 let inv_sa = 255 - sa;
-                                composite[dst_idx] = ((glyph.pixel_data[src_idx] as u32 * sa
-                                    + composite[dst_idx] as u32 * inv_sa)
+                                composite[dst_idx] = ((u32::from(glyph.pixel_data[src_idx]) * sa
+                                    + u32::from(composite[dst_idx]) * inv_sa)
                                     / 255)
                                     as u8;
                                 composite[dst_idx + 1] =
-                                    ((glyph.pixel_data[src_idx + 1] as u32 * sa
-                                        + composite[dst_idx + 1] as u32 * inv_sa)
+                                    ((u32::from(glyph.pixel_data[src_idx + 1]) * sa
+                                        + u32::from(composite[dst_idx + 1]) * inv_sa)
                                         / 255) as u8;
                                 composite[dst_idx + 2] =
-                                    ((glyph.pixel_data[src_idx + 2] as u32 * sa
-                                        + composite[dst_idx + 2] as u32 * inv_sa)
+                                    ((u32::from(glyph.pixel_data[src_idx + 2]) * sa
+                                        + u32::from(composite[dst_idx + 2]) * inv_sa)
                                         / 255) as u8;
                                 composite[dst_idx + 3] = (sa + da * inv_sa / 255) as u8;
                             }
@@ -706,17 +706,17 @@ impl WgpuGlyphAtlas {
                         // Alpha mask source — treat as white text with alpha
                         let src_idx = (py * glyph.width + px) as usize;
                         if src_idx < glyph.pixel_data.len() {
-                            let sa = glyph.pixel_data[src_idx] as u32;
+                            let sa = u32::from(glyph.pixel_data[src_idx]);
                             if sa > 0 {
-                                let da = composite[dst_idx + 3] as u32;
+                                let da = u32::from(composite[dst_idx + 3]);
                                 let inv_sa = 255 - sa;
                                 composite[dst_idx] =
-                                    ((255 * sa + composite[dst_idx] as u32 * inv_sa) / 255) as u8;
+                                    ((255 * sa + u32::from(composite[dst_idx]) * inv_sa) / 255) as u8;
                                 composite[dst_idx + 1] =
-                                    ((255 * sa + composite[dst_idx + 1] as u32 * inv_sa) / 255)
+                                    ((255 * sa + u32::from(composite[dst_idx + 1]) * inv_sa) / 255)
                                         as u8;
                                 composite[dst_idx + 2] =
-                                    ((255 * sa + composite[dst_idx + 2] as u32 * inv_sa) / 255)
+                                    ((255 * sa + u32::from(composite[dst_idx + 2]) * inv_sa) / 255)
                                         as u8;
                                 composite[dst_idx + 3] = (sa + da * inv_sa / 255) as u8;
                             }

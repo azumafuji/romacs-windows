@@ -84,7 +84,7 @@ impl Frame {
     fn new([root, minibuffer, terminal, parent]: [Value; 4], parameters: Vec<(Value, Value)>, id: u64, buffers: buffers::FrameBuffers) -> Self {
         Self {
             root, selected: root, minibuffer, terminal, parameters, live: true, id, parent, buffers,
-            left: 0, top: 0, width: 0, height: 0, border: 0, visible: parent == Value::NIL, z: id as i64, focus: Value::NIL,
+            left: 0, top: 0, width: 0, height: 0, border: 0, visible: parent == Value::NIL, z: id.cast_signed(), focus: Value::NIL,
             alpha_background: 1.0, hosts_minibuffer: false, fringes: [DEFAULT_FRINGE; 2], tab_bar_lines: 0, dividers: [0; 2],
             pane_header: PaneHeaderParams::default(), native: TopGeometry::default(), iconified: false,
         }
@@ -606,7 +606,7 @@ impl Vm {
     /// Raise (or lower) child FRAME above (below) its siblings.
     pub(super) fn restack_frame(&mut self, frame: Value, raise: bool) -> Result<()> {
         self.window_state.next_frame += 1;
-        let z = self.window_state.next_frame as i64;
+        let z = self.window_state.next_frame.cast_signed();
         self.frame_mut(frame)?.z = if raise { z } else { -z };
         self.display_state.invalidate();
         Ok(())

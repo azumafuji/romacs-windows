@@ -474,7 +474,7 @@ impl Vm {
             };
             let pattern = vm.regexp_cached(id)?;
             let syntax = syntax::VmSyntax::new(vm, matcher.syntax.clone());
-            let found = regex::re_search(pattern, bytes, 0, bytes.len() as isize, &syntax, usize::MAX);
+            let found = regex::re_search(pattern, bytes, 0, bytes.len().cast_signed(), &syntax, usize::MAX);
             vm.regexp_quit(armed)?;
             if regex::take_matcher_overflow() {
                 return Err(Fault::Text("error", regex::MATCHER_OVERFLOW_MESSAGE.into()));
@@ -575,7 +575,7 @@ impl Vm {
             vm.regexp_aim(id, multibyte)?;
             let compiled = vm.regexp_cached(id)?;
             let syntax = syntax::VmSyntax::new(vm, source);
-            let found = regex::re_search(compiled, bytes, 0, bytes.len() as isize, &syntax, usize::MAX).is_some();
+            let found = regex::re_search(compiled, bytes, 0, bytes.len().cast_signed(), &syntax, usize::MAX).is_some();
             if regex::take_matcher_overflow() {
                 return Err(Fault::Text("error", regex::MATCHER_OVERFLOW_MESSAGE.into()));
             }
@@ -605,7 +605,7 @@ impl Vm {
             let compiled = vm.regexp_cached(id)?;
             let syntax = syntax::VmSyntax::new(vm, source);
             let armed = vm.arm_regexp_quit();
-            let found = regex::re_search(compiled, &input.bytes, 0, input.bytes.len() as isize, &syntax, usize::MAX);
+            let found = regex::re_search(compiled, &input.bytes, 0, input.bytes.len().cast_signed(), &syntax, usize::MAX);
             vm.regexp_quit(armed)?;
             if regex::take_matcher_overflow() {
                 return Err(Fault::Text("error", regex::MATCHER_OVERFLOW_MESSAGE.into()));

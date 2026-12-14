@@ -69,7 +69,7 @@ fn search(pattern: &CompiledPattern, text: &[u8], start: usize) -> Option<(usize
         pattern,
         text,
         start,
-        (text.len() - start) as isize,
+        (text.len() - start).cast_signed(),
         &DefaultSyntaxLookup,
         0,
     )

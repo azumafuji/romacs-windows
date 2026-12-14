@@ -303,7 +303,7 @@ fn collect_prefix_literals(
                 if pc + 2 >= bytecode.len() {
                     return None;
                 }
-                let offset = extract_number(bytecode, pc + 1) as i64;
+                let offset = i64::from(extract_number(bytecode, pc + 1));
                 let target = ((pc as i64) + 3 + offset) as usize;
                 let fallthrough = pc + 3;
                 let mut v1 = visited.clone();

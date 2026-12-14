@@ -58,7 +58,7 @@ fn search_from(
         compiled,
         text,
         start,
-        (text.len() - start) as isize,
+        (text.len() - start).cast_signed(),
         &DefaultSyntaxLookup,
         point,
     );

@@ -5,8 +5,8 @@ use super::*;
 /// nanosecond kept, the magnitude of a reading before the epoch included.
 pub(crate) fn now_nanos() -> i128 {
     match crate::host::clock().duration_since(std::time::UNIX_EPOCH) {
-        Ok(duration) => duration.as_nanos() as i128,
-        Err(error) => -(error.duration().as_nanos() as i128),
+        Ok(duration) => duration.as_nanos().cast_signed(),
+        Err(error) => -error.duration().as_nanos().cast_signed(),
     }
 }
 
@@ -48,7 +48,7 @@ fn current_time(cx) {
 defsubr! { name = "get-internal-run-time", gnu = "sysdep.c:4527", effect = Global,
 fn get_internal_run_time(cx) {
     let used = crate::host::run_time().map_err(|_| Fault::Error("getrusage failed".into()))?;
-    let micros = used.as_micros() as i128;
+    let micros = used.as_micros().cast_signed();
     let format = cx.intern("current-time-list");
     // As (TICKS . HZ), make_lisp_s_us counts microseconds.
     if cx.variable_value(format)?.unwrap_or(Value::NIL) == Value::NIL {
@@ -672,11 +672,11 @@ fn decode_time(cx; optional time: Value, tz: Value, form: Value) {
     let c=calendar(seconds,z.offset)?;
     let sec=if let Some(n) = float.filter(|n| *n != 0.0) {
         let (ticks, hz) = float_ticks(n);
-        let ticks = ticks - num_bigint::BigInt::from(seconds as i128 - c.second as i128) * &hz;
+        let ticks = ticks - num_bigint::BigInt::from(i128::from(seconds) - i128::from(c.second)) * &hz;
         if hz == num_bigint::BigInt::from(1) { cx.bigint(ticks) }
         else { let ticks=cx.bigint(ticks); let hz=cx.bigint(hz); cx.cons(ticks,hz) }
     } else if precise && stamp.hz!=1 {
-        let ticks=(c.second as i128).checked_mul(stamp.hz).and_then(|n|n.checked_add(stamp.ticks.rem_euclid(stamp.hz))).ok_or_else(time_overflow)?;
+        let ticks=i128::from(c.second).checked_mul(stamp.hz).and_then(|n|n.checked_add(stamp.ticks.rem_euclid(stamp.hz))).ok_or_else(time_overflow)?;
         let ticks=cx.bigint(ticks.into()); let hz=cx.bigint(stamp.hz.into()); cx.cons(ticks,hz)
     } else {cx.bigint(c.second.into())};
     let offset=cx.bigint(z.offset.into());
@@ -707,7 +707,7 @@ fn significand_shift(n_bits: u64, d_bits: u64, below: impl FnOnce(i64) -> bool) 
 fn round_ratio(quotient: u64, twice: std::cmp::Ordering, shift: i64) -> f64 {
     let up = twice.is_gt() || (twice.is_eq() && quotient & 1 != 0);
     // 2^-SHIFT: a ratio of 128-bit words shifts by at most 180.
-    let scale = f64::from_bits(((1023 - shift) as u64) << 52);
+    let scale = f64::from_bits((1023 - shift).cast_unsigned() << 52);
     (quotient + u64::from(up)) as f64 * scale
 }
 
@@ -913,11 +913,11 @@ mod tests {
     #[test]
     fn current_time_tick_fixnum_boundaries_refuse_without_rounding() {
         for ticks in [
-            Value::MIN_FIXNUM as i128,
+            i128::from(Value::MIN_FIXNUM),
             -1,
             0,
             1,
-            Value::MAX_FIXNUM as i128,
+            i128::from(Value::MAX_FIXNUM),
         ] {
             assert_eq!(
                 ticks_value(ticks).ok().and_then(Value::integer_value),
@@ -926,10 +926,10 @@ mod tests {
             );
         }
         for ticks in [
-            Value::MIN_FIXNUM as i128 - 1,
-            Value::MAX_FIXNUM as i128 + 1,
-            i64::MIN as i128 - 1,
-            i64::MAX as i128 + 1,
+            i128::from(Value::MIN_FIXNUM) - 1,
+            i128::from(Value::MAX_FIXNUM) + 1,
+            i128::from(i64::MIN) - 1,
+            i128::from(i64::MAX) + 1,
         ] {
             assert!(
                 matches!(ticks_value(ticks), Err(Fault::Error(message)) if message == "VM2 current-time requiring bignum ticks is unsupported"),
@@ -945,9 +945,9 @@ mod tests {
             (0, [0, 0, 0, 0]),
             (65_538_000_003_004, [1, 2, 3, 4000]),
             (2_621_440_000_000_000_000, [40000, 0, 0, 0]),
-            (i64::MIN as i128 * 1_000_000_000, [-140_737_488_355_328, 0, 0, 0]),
+            (i128::from(i64::MIN) * 1_000_000_000, [-140_737_488_355_328, 0, 0, 0]),
             (
-                i64::MAX as i128 * 1_000_000_000 + 999_999_999,
+                i128::from(i64::MAX) * 1_000_000_000 + 999_999_999,
                 [140_737_488_355_327, 65535, 999_999, 999_000],
             ),
         ] {

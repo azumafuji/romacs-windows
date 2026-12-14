@@ -199,7 +199,7 @@ fn probe_at_exact_px(face: &freetype::Face, pixel_size: u32) -> Option<FontPxMet
             if c == 32 {
                 space_width = this_width;
             }
-            average_width += this_width as i64;
+            average_width += i64::from(this_width);
             n += 1;
         }
     }

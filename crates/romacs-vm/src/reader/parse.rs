@@ -143,7 +143,7 @@ use super::chunk::{CHUNK_FIRST, CHUNK_MAX, Chunk, DIRECT_FIRST};
 /// and its width: a unibyte string's bytes above 127 are raw bytes.
 pub(super) fn string_input_char(bytes: &[u8], multibyte: bool) -> Result<(u32, usize)> {
     if !multibyte {
-        let c = bytes[0] as u32;
+        let c = u32::from(bytes[0]);
         return Ok((if c >= 128 { c + 0x3f_ff_00 } else { c }, 1));
     }
     let width = match bytes[0] {
@@ -712,14 +712,14 @@ impl Reader<'_, '_, '_, '_, '_> {
         self.m.leaf((token.as_str(), radix), build::radix_integer)
     }
     fn numbered_dispatch(&mut self, first: u32, depth: usize) -> Result<usize> {
-        let mut number = (first - 48) as u64;
+        let mut number = u64::from(first - 48);
         let mut prefix = format!("#{}", char::from_u32(first).unwrap());
         while let Some(c) = self.peek().filter(CharacterCode::is_ascii_digit) {
             self.next()?;
             prefix.push(char::from_u32(c).unwrap());
             number = number
                 .checked_mul(10)
-                .and_then(|n| n.checked_add((c - 48) as u64))
+                .and_then(|n| n.checked_add(u64::from(c - 48)))
                 .filter(|n| *n <= i64::MAX as u64)
                 .ok_or_else(|| self.syntax(&prefix))?;
         }
@@ -777,7 +777,7 @@ impl Reader<'_, '_, '_, '_, '_> {
             }
             c = self.next()?;
             if c != 92 {
-                base = c as i64;
+                base = i64::from(c);
                 break;
             }
             c = self.next()?;
@@ -819,9 +819,9 @@ impl Reader<'_, '_, '_, '_, '_> {
                     }
                 }
                 if (128..=255).contains(&n) {
-                    n as i64 + 0x3f_ff_00
+                    i64::from(n) + 0x3f_ff_00
                 } else {
-                    n as i64
+                    i64::from(n)
                 }
             }
             117 | 85 | 120 => {
@@ -857,14 +857,14 @@ impl Reader<'_, '_, '_, '_, '_> {
                 } else if n > 0x3f_ff_ff {
                     return Err("unsupported non-Unicode character".into());
                 }
-                n as i64
+                i64::from(n)
             }
             78 => self.character_name()?,
             // Unsupported modifier syntax must not silently become a different character.
             67 | 77 | 83 | 72 | 65 | 94 => {
                 return Err("unsupported character modifier/name escape".into());
             }
-            _ => c as i64,
+            _ => i64::from(c),
         })
     }
     /// lread.c `read_char_escape`'s `\N{NAME}`, NAME read as GNU does
@@ -1187,7 +1187,7 @@ impl Reader<'_, '_, '_, '_, '_> {
             self.next()?;
             self.escape()?
         } else {
-            self.next()? as i64
+            i64::from(self.next()?)
         };
         let following = self.peek();
         self.unread_lookahead()?;

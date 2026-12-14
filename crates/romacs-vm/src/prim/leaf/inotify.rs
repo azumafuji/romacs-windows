@@ -28,7 +28,7 @@ pub(crate) fn records(bytes: &[u8]) -> Vec<Record> {
         let end = (at + HEADER + len).min(bytes.len());
         let name = &bytes[at + HEADER..end];
         let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
-        out.push(Record { wd: word(at) as i32, mask: word(at + 4), cookie: word(at + 8), name: name.to_vec() });
+        out.push(Record { wd: word(at).cast_signed(), mask: word(at + 4), cookie: word(at + 8), name: name.to_vec() });
         at = end;
     }
     out
@@ -106,7 +106,7 @@ mod tests {
 
     fn record(wd: i32, mask: u32, cookie: u32, name: &[u8], pad: usize) -> Vec<u8> {
         let mut bytes = Vec::new();
-        for word in [wd as u32, mask, cookie, (name.len() + pad) as u32] {
+        for word in [wd.cast_unsigned(), mask, cookie, (name.len() + pad) as u32] {
             bytes.extend(word.to_ne_bytes());
         }
         bytes.extend(name);

@@ -384,7 +384,7 @@ impl Leaf<'_> {
         let start = corpus.original.len();
         let view = self.vm.str_view(string).ok_or_else(|| Fault::Wrong("stringp", string))?;
         if view.bytes().is_ascii() {
-            corpus.original.extend(view.bytes().iter().map(|&b| b as u32));
+            corpus.original.extend(view.bytes().iter().map(|&b| u32::from(b)));
         } else {
             corpus.original.extend(view.chars());
         }

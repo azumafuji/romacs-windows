@@ -129,13 +129,13 @@ impl NativeTextInputPolicy {
                 .with_hint_and_purpose(ImeHint::NONE, ImePurpose::Normal)
                 .with_cursor_area(
                     PhysicalPosition::new(
-                        self.initial_cursor_area.x as f64,
-                        self.initial_cursor_area.y as f64,
+                        f64::from(self.initial_cursor_area.x),
+                        f64::from(self.initial_cursor_area.y),
                     )
                     .into(),
                     PhysicalSize::new(
-                        self.initial_cursor_area.width as f64,
-                        self.initial_cursor_area.height as f64,
+                        f64::from(self.initial_cursor_area.width),
+                        f64::from(self.initial_cursor_area.height),
                     )
                     .into(),
                 );

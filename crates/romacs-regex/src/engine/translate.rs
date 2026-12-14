@@ -64,7 +64,7 @@ impl WideTranslationMemo {
             return packed as u32;
         }
         let translated = table.translate(c);
-        slot.set(((c as u64) << 32) | translated as u64);
+        slot.set((u64::from(c) << 32) | u64::from(translated));
         translated
     }
 }
@@ -280,14 +280,14 @@ impl CaseTranslation {
     }
 
     pub(crate) fn translate_byte(&self, c: u8) -> u8 {
-        self.byte_slot(c as usize).unwrap_or(c as u32) as u8
+        self.byte_slot(c as usize).unwrap_or(u32::from(c)) as u8
     }
 
     /// The standard canonicalization of code C: what [`Self::standard`]
     /// translates it to.
     #[must_use]
     pub fn canonicalize_char(c: u32) -> u32 {
-        emacs_downcase_compat(c as i64) as u32
+        emacs_downcase_compat(i64::from(c)) as u32
     }
 }
 
@@ -305,7 +305,7 @@ pub(crate) fn re_tr(translate: &Option<CaseTranslation>, c: u32) -> u32 {
 /// meet an ASCII byte at almost every position.
 #[inline(always)]
 pub(crate) fn ascii_translated_leading_code(table: &CaseTranslation, byte: u8) -> usize {
-    let translated = table.translate(byte as u32);
+    let translated = table.translate(u32::from(byte));
     if translated < 0x80 {
         translated as usize
     } else {

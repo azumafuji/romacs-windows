@@ -164,7 +164,7 @@ fn next_char(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
         None => Ok(Step::Done(saved[0])),
         Some((code, width)) => {
             saved[3] = Value::integer((at + width) as i64).unwrap();
-            Ok(Step::Call { f: saved[2], args: vec![Value::integer(code as i64).unwrap()], then: emitted, saved })
+            Ok(Step::Call { f: saved[2], args: vec![Value::integer(i64::from(code)).unwrap()], then: emitted, saved })
         }
     }
 }

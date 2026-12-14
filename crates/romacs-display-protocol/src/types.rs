@@ -290,7 +290,7 @@ impl Color {
             r: lut[r],
             g: lut[g],
             b: lut[b],
-            a: a as f32 / 255.0,
+            a: f32::from(a) / 255.0,
         }
     }
 

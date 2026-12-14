@@ -36,8 +36,8 @@ fn search(
 fn short_folded_literal_miss_agrees_with_exhaustive_search() {
     crate::test_utils::init_test_tracing();
     let text = "Ж".repeat(90);
-    let legacy = search(false, "жq", text.as_bytes(), 0, text.len() as isize);
-    let optimized = search(true, "жq", text.as_bytes(), 0, text.len() as isize);
+    let legacy = search(false, "жq", text.as_bytes(), 0, text.len().cast_signed());
+    let optimized = search(true, "жq", text.as_bytes(), 0, text.len().cast_signed());
     assert_eq!(optimized.0, legacy.0);
     assert!(legacy.1 > 0, "the control must enter the matcher");
     assert_eq!(optimized.0, None);
@@ -71,7 +71,7 @@ fn short_folded_literal_preserves_registers_and_bounds() {
         ] {
             for &start in &positions {
                 for &stop in &positions {
-                    let range = stop as isize - start as isize;
+                    let range = stop.cast_signed() - start.cast_signed();
                     assert_eq!(
                         search(true, expression, text.as_bytes(), start, range).0,
                         search(false, expression, text.as_bytes(), start, range).0,
@@ -92,8 +92,8 @@ fn short_folded_literal_leaves_nonliteral_and_long_searches_on_general_path() {
         ("Жq+", "Жq".to_string()),
         ("Жq", format!("{}Жq", "ж".repeat(1000))),
     ] {
-        let optimized = search(true, expression, text.as_bytes(), 0, text.len() as isize);
-        let legacy = search(false, expression, text.as_bytes(), 0, text.len() as isize);
+        let optimized = search(true, expression, text.as_bytes(), 0, text.len().cast_signed());
+        let legacy = search(false, expression, text.as_bytes(), 0, text.len().cast_signed());
         assert_eq!(optimized.0, legacy.0, "fallback expression={expression:?}");
     }
 }

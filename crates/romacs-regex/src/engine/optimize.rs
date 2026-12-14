@@ -154,7 +154,7 @@ fn one_char_match_superset(buf: &CompiledPattern, pos: usize) -> Option<CharSupe
                 let (ch, _) = emacs_char::string_char(&bytecode[pos + 2..pos + 2 + count]);
                 set.add_char(ch);
             } else {
-                set.add_char(bytecode[pos + 2] as u32);
+                set.add_char(u32::from(bytecode[pos + 2]));
             }
         }
         RegexOp::AnyChar => {
@@ -263,7 +263,7 @@ fn continuation_first_superset(buf: &CompiledPattern, from: usize) -> Option<Cha
                 // endline is effectively `exactn \n` for this analysis
                 // (GNU mutually_exclusive_one, `case endline`).
                 RegexOp::EndLine => {
-                    set.add_char(b'\n' as u32);
+                    set.add_char(u32::from(b'\n'));
                     break;
                 }
 
@@ -294,7 +294,7 @@ fn continuation_first_superset(buf: &CompiledPattern, from: usize) -> Option<Cha
 
                 RegexOp::Jump => {
                     let offset = extract_number(bytecode, pc + 1);
-                    pc = ((pc as i64) + 3 + (offset as i64)) as usize;
+                    pc = ((pc as i64) + 3 + i64::from(offset)) as usize;
                 }
 
                 RegexOp::OnFailureJump
@@ -303,13 +303,13 @@ fn continuation_first_superset(buf: &CompiledPattern, from: usize) -> Option<Cha
                 | RegexOp::OnFailureJumpNastyloop
                 | RegexOp::OnFailureJumpSmart => {
                     let offset = extract_number(bytecode, pc + 1);
-                    worklist.push(((pc as i64) + 3 + (offset as i64)) as usize);
+                    worklist.push(((pc as i64) + 3 + i64::from(offset)) as usize);
                     pc += 3;
                 }
 
                 RegexOp::SucceedN | RegexOp::JumpN => {
                     let offset = extract_number(bytecode, pc + 1);
-                    worklist.push(((pc as i64) + 3 + (offset as i64)) as usize);
+                    worklist.push(((pc as i64) + 3 + i64::from(offset)) as usize);
                     pc += 5;
                 }
 
@@ -425,7 +425,7 @@ fn resolve_one_smart_jump(buf: &mut CompiledPattern, p3: usize, prev_start: Opti
         return;
     }
     let offset = extract_number(&buf.buffer, p3 + 1);
-    let p2 = ((p3 + 3) as i64 + offset as i64) as usize;
+    let p2 = ((p3 + 3) as i64 + i64::from(offset)) as usize;
     if p2 < p3 + 6 || p2 > buf.buffer.len() {
         return;
     }
@@ -434,7 +434,7 @@ fn resolve_one_smart_jump(buf: &mut CompiledPattern, p3: usize, prev_start: Opti
         return;
     }
     let back = extract_number(&buf.buffer, jump_at + 1);
-    if ((jump_at + 3) as i64 + back as i64) as usize != p3 {
+    if ((jump_at + 3) as i64 + i64::from(back)) as usize != p3 {
         return;
     }
     if mutually_exclusive_p(buf, p3 + 3, p2)

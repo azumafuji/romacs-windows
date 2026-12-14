@@ -307,8 +307,8 @@ impl GuiFrameWindowState {
             }
             request_ime_cursor_area(
                 window.as_ref(),
-                PhysicalPosition::new(area.x as f64, area.y as f64).into(),
-                PhysicalSize::new(area.width as f64, area.height as f64).into(),
+                PhysicalPosition::new(f64::from(area.x), f64::from(area.y)).into(),
+                PhysicalSize::new(f64::from(area.width), f64::from(area.height)).into(),
             );
         }
         self.last_ime_cursor_area = Some(area);

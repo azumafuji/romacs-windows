@@ -170,9 +170,9 @@ pub fn check(spec: &Spec, cap: &Capture) -> Result<Report, String> {
     let declared: Vec<char> = exp.rows.iter().flat_map(|r| r.text.chars()).collect();
     let model = FontModel::load(&spec.font, &alphabet(declared))?;
     let (cw, lh) = (model.cell_w, model.line_h());
-    let fringe = spec.frame.fringe as i32;
+    let fringe = spec.frame.fringe.cast_signed();
     let [ox, oy] = exp.origin;
-    let (w, h) = (cap.width as i32, cap.height as i32);
+    let (w, h) = (cap.width.cast_signed(), cap.height.cast_signed());
     let cols = exp
         .cols
         .unwrap_or_else(|| ((w - fringe - ox) / cw).max(0) as usize);
@@ -314,8 +314,8 @@ struct Area {
 /// Pixels outside the text grid: the fringes, and any remainder of the
 /// frame that whole cells do not cover.
 fn check_outside(spec: &Spec, exp: &Expect, cap: &Capture, a: &Area, report: &mut Report) {
-    let (w, h) = (cap.width as i32, cap.height as i32);
-    let fringe = spec.frame.fringe as i32;
+    let (w, h) = (cap.width.cast_signed(), cap.height.cast_signed());
+    let fringe = spec.frame.fringe.cast_signed();
     let [ox, oy] = a.origin;
     let (gx1, gy1) = (ox + a.cols as i32 * a.cw, oy + a.rows as i32 * a.lh);
     let in_fringe = |x: i32| fringe > 0 && (x < fringe || x >= w - fringe);

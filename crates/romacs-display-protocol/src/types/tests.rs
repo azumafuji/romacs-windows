@@ -613,7 +613,7 @@ fn srgb_u8_roundtrip_is_exact_through_the_lut_pair() {
     // unchanged: the TTY emit path relies on this to reproduce GNU's face
     // pixel bytes exactly.
     for v in 0..=255u8 {
-        let pixel = 0xFF00_0000 | ((v as u32) << 16) | ((v as u32) << 8) | v as u32;
+        let pixel = 0xFF00_0000 | (u32::from(v) << 16) | (u32::from(v) << 8) | u32::from(v);
         let c = Color::from_pixel(pixel);
         assert_eq!(
             Color::linear_component_to_srgb_u8(c.r),
@@ -636,8 +636,8 @@ fn srgb_u8_roundtrip_is_exact_through_the_lut_pair() {
 #[test]
 fn from_pixel_lut_matches_direct_srgb_conversion_bit_exactly() {
     for v in 0..=255u8 {
-        let via_lut = Color::from_pixel(0xFF00_0000 | (v as u32) << 16).r;
-        let direct = Color::srgb_component_to_linear(v as f32 / 255.0);
+        let via_lut = Color::from_pixel(0xFF00_0000 | u32::from(v) << 16).r;
+        let direct = Color::srgb_component_to_linear(f32::from(v) / 255.0);
         assert_eq!(via_lut.to_bits(), direct.to_bits(), "v={v}");
     }
 }

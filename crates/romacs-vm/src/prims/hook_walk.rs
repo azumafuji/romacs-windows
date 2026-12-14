@@ -235,7 +235,7 @@ fn blink_paren_idle(cx: &mut Leaf<'_>, _: &[Value]) -> std::result::Result<bool,
 fn electric_pair_idle(cx: &mut Leaf<'_>, _: &[Value]) -> std::result::Result<bool, Fault> {
     let Some(event) = value_of(cx, Known::LastCommandEvent)? else { return Ok(false) };
     if !is_character(event) { return Ok(false); }
-    let delimiter = |c: Option<i64>| matches!(c, Some(c) if [b'"', b'(', b')', b'$'].iter().any(|&d| c == d as i64));
+    let delimiter = |c: Option<i64>| matches!(c, Some(c) if [b'"', b'(', b')', b'$'].iter().any(|&d| c == i64::from(d)));
     if delimiter(cx.char_syntax(event)?.integer_value()) { return Ok(false); }
     let Some(text_table) = value_of(cx, Known::ElectricPairTextSyntaxTable)? else { return Ok(false) };
     if !matches!(cx.kind(text_table), Kind::CharTable | Kind::SyntaxTable)
@@ -269,5 +269,5 @@ fn open_newline_idle(cx: &mut Leaf<'_>, _: &[Value]) -> std::result::Result<bool
 }
 
 fn is_character(v: Value) -> bool {
-    v.integer_value().is_some_and(|c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c))
+    v.integer_value().is_some_and(|c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&c))
 }

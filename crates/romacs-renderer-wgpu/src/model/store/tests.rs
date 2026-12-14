@@ -640,7 +640,7 @@ fn highlight_resolution_follows_canvas_3d_precedence() {
     );
     let p = point.point.unwrap();
     assert_eq!((point.mesh, p.mesh), (None, 0));
-    assert!((p.radius as f64 - 0.5 / scene.radius()).abs() < 1e-7);
+    assert!((f64::from(p.radius) - 0.5 / scene.radius()).abs() < 1e-7);
 }
 
 // ----------------------------------------------------------------------
@@ -700,7 +700,7 @@ fn layers_resolve_in_order_with_their_colours() {
     match &resolved.layers[2].paint {
         GpuPaint::Point(p) => {
             assert_eq!(p.mesh, 0);
-            assert!((p.radius as f64 - 0.5 / scene.radius()).abs() < 1e-7);
+            assert!((f64::from(p.radius) - 0.5 / scene.radius()).abs() < 1e-7);
         }
         other => panic!("expected a point layer, got {other:?}"),
     }

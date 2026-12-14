@@ -103,7 +103,7 @@ pub(crate) enum StoreVal { Nil, Int(i64), KeyList(Arc<Vec<Key>>), Handle(Handle)
 impl romacs_store::Value for StoreVal {
     fn is_nil(&self) -> bool { matches!(self, Self::Nil) }
     fn key_list(keys: &[Key]) -> Self { if keys.is_empty() { Self::Nil } else { Self::KeyList(Arc::new(keys.to_vec())) } }
-    fn fixnum(n: u64) -> Self { Self::Int(n as i64) }
+    fn fixnum(n: u64) -> Self { Self::Int(n.cast_signed()) }
 }
 
 /// VM-owned pool deduplicating `eq` Lisp objects stored in `romacs-store`.

@@ -364,7 +364,7 @@ fn matches_display(face: &str, display: &Datum, mode: Background) -> Result<bool
             "background" => has(mode.name()),
             "min-colors" => match options.first() {
                 Some(Datum::Int(n)) => *n <= 1 << 24,
-                Some(Datum::Float(n)) => *n <= (1u32 << 24) as f64,
+                Some(Datum::Float(n)) => *n <= f64::from(1u32 << 24),
                 _ => return Err(spec_error(face, "min-colors needs a number", conjunct)),
             },
             "supports" => true,

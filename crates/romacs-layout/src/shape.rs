@@ -7,7 +7,7 @@ use romacs_layout_input::{ChildFrameSnapshot, FrameChrome, FrameSnapshot, Placed
 /// turned off, which is a blink, or whose buffer has none, which is not.
 pub(crate) fn hide_cursors_off(frame: &mut FrameGlyphBuffer, windows: &[PlacedWindowSnapshot]) {
     let ids = |hidden: fn(&WindowSnapshot) -> bool| -> Vec<i64> {
-        windows.iter().filter(|w| hidden(&w.snapshot)).map(|w| w.snapshot.id as i64).collect()
+        windows.iter().filter(|w| hidden(&w.snapshot)).map(|w| w.snapshot.id.cast_signed()).collect()
     };
     let blinked = ids(|w| w.cursor_off);
     frame.cursor_blinked_off = frame.window_cursors.iter().any(|c| c.active && blinked.contains(&c.window_id.get()));

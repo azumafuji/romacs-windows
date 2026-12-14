@@ -55,7 +55,7 @@ pub use romacs_display_protocol::model::ModelView;
 /// sphere fits the shorter one. `width` and `height` are the *logical* size,
 /// so a capped or rounded physical target frames the model as its glyph does.
 pub(crate) fn clip_scale(view: &ModelView, width: u32, height: u32) -> [f32; 2] {
-    let (w, h) = (width.max(1) as f64, height.max(1) as f64);
+    let (w, h) = (f64::from(width.max(1)), f64::from(height.max(1)));
     let s = view.zoom * 0.8;
     if w >= h {
         [(s * h / w) as f32, s as f32]
@@ -69,12 +69,12 @@ pub(crate) fn clip_scale(view: &ModelView, width: u32, height: u32) -> [f32; 2] 
 /// texture keeps the logical aspect ratio it is composited into.
 pub(crate) fn model_target_px(width: u32, height: u32, scale: f32, max_edge: u32) -> (u32, u32) {
     let scale = if scale.is_finite() && scale > 0.0 {
-        scale as f64
+        f64::from(scale)
     } else {
         1.0
     };
-    let (w, h) = (width.max(1) as f64 * scale, height.max(1) as f64 * scale);
-    let fit = (max_edge.max(1) as f64 / w.max(h)).min(1.0);
+    let (w, h) = (f64::from(width.max(1)) * scale, f64::from(height.max(1)) * scale);
+    let fit = (f64::from(max_edge.max(1)) / w.max(h)).min(1.0);
     let px = |v: f64| ((v * fit).round() as u32).clamp(1, max_edge.max(1));
     (px(w), px(h))
 }
@@ -110,8 +110,8 @@ pub(crate) fn geometry_bytes(vertices: u64, triangles: u64) -> u64 {
 /// GPU bytes of `width_px` x `height_px` render targets: resolved colour
 /// 4 B, MSAA colour 16 B and MSAA depth 16 B per pixel.
 pub(crate) fn target_bytes(width_px: u32, height_px: u32) -> u64 {
-    let px = width_px as u64 * height_px as u64;
-    px * (4 + 4 * SAMPLES as u64 + 4 * SAMPLES as u64)
+    let px = u64::from(width_px) * u64::from(height_px);
+    px * (4 + 4 * u64::from(SAMPLES) + 4 * u64::from(SAMPLES))
 }
 
 /// What to paint, already resolved against the scene (design §2): a whole
@@ -898,9 +898,9 @@ fn draw_uniform(draw: &ModelDraw) -> (CameraUniform, Vec<(u32, &[u32])>) {
     for (slot, (number, (color, paint))) in uniform.layers.iter_mut().zip(paints.into_iter().enumerate()) {
         slot.colour = [color[0], color[1], color[2], 1.0];
         match paint {
-            PaintRef::Mesh(mesh) => slot.paint[0] = mesh as f32 + 1.0,
+            PaintRef::Mesh(mesh) => slot.paint[0] = f32::from(mesh) + 1.0,
             PaintRef::Point(point) => {
-                slot.paint[1] = point.mesh as f32 + 1.0;
+                slot.paint[1] = f32::from(point.mesh) + 1.0;
                 slot.point = [point.centre[0], point.centre[1], point.centre[2], point.radius];
             }
             PaintRef::Faces(faces) => {
@@ -935,15 +935,15 @@ fn pick_weights(triangle: [[f64; 3]; 3], request: &PickRequest) -> Option<[f64; 
     let (w, h) = (request.size_px.0.max(1), request.size_px.1.max(1));
     let (x, y) = (request.texel.0.min(w - 1), request.texel.1.min(h - 1));
     let (lw, lh) = (
-        request.logical.0.max(1) as f64,
-        request.logical.1.max(1) as f64,
+        f64::from(request.logical.0.max(1)),
+        f64::from(request.logical.1.max(1)),
     );
     let scale = request.view.zoom * 0.8;
     let sx = scale * (lh / lw).min(1.0);
     let sy = scale * (lw / lh).min(1.0);
     let p = [
-        ((x as f64 + 0.5) / w as f64 * 2.0 - 1.0) / sx,
-        (1.0 - (y as f64 + 0.5) / h as f64 * 2.0) / sy,
+        ((f64::from(x) + 0.5) / f64::from(w) * 2.0 - 1.0) / sx,
+        (1.0 - (f64::from(y) + 0.5) / f64::from(h) * 2.0) / sy,
     ];
     let a = [q[1][0] - q[0][0], q[1][1] - q[0][1]];
     let b = [q[2][0] - q[0][0], q[2][1] - q[0][1]];

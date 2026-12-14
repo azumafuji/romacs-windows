@@ -349,7 +349,7 @@ impl Leaf<'_> {
 
     pub(super) fn coding_character(&self, value: Value, mnemonic: bool) -> Out {
         if mnemonic && matches!(self.kind(value), Kind::String | Kind::Bytes) {
-            return Ok(num(self.string_char_at(value, 0).map_or(0, |(c, _)| c as i64)));
+            return Ok(num(self.string_char_at(value, 0).map_or(0, |(c, _)| i64::from(c))));
         }
         if value.integer_value().is_some_and(|n| (0..=0x3f_ff_ff).contains(&n)) {
             Ok(value)

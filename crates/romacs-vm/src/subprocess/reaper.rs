@@ -150,7 +150,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("orphan");
         std::fs::write(&file, "").unwrap();
-        let pid = std::process::Command::new("true").spawn().unwrap().id() as i32;
+        let pid = std::process::Command::new("true").spawn().unwrap().id().cast_signed();
         reaper.adopt(vec![Orphan { pid, pidfd: crate::host::pidfd_open(pid), file: None }], refuse);
         reaper.adopt(vec![Orphan { pid, pidfd: crate::host::pidfd_open(pid), file: Some(file.clone()) }], refuse);
         assert!(reaper.lock().wake.is_none());

@@ -23,5 +23,5 @@ fn num_processors(cx; optional query: Value) {
         let limit = omp_threads("OMP_THREAD_LIMIT").unwrap_or(u64::MAX);
         omp_threads("OMP_NUM_THREADS").unwrap_or_else(|| crate::host::processors(crate::host::Processors::Current)).min(limit)
     };
-    Value::integer(count as i64).map_err(Fault::Error)
+    Value::integer(count.cast_signed()).map_err(Fault::Error)
 }}

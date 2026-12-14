@@ -14,7 +14,7 @@ impl RenderApp {
                 .child_frames
                 .frames
                 .get(&target.frame_id)
-                .map(|e| (e.abs_x as f64, e.abs_y as f64))
+                .map(|e| (f64::from(e.abs_x), f64::from(e.abs_y)))
                 .unwrap_or((0.0, 0.0))
         } else {
             (0.0, 0.0)
@@ -33,10 +33,10 @@ impl RenderApp {
             ));
 
         ImeCursorArea {
-            x: (x as f64 * scale_factor).round() as i32,
-            y: (y as f64 * scale_factor).round() as i32,
-            width: ((target.cell as f64 * scale_factor).max(1.0)).round() as u32,
-            height: ((target.height as f64 * scale_factor).max(1.0)).round() as u32,
+            x: (f64::from(x) * scale_factor).round() as i32,
+            y: (f64::from(y) * scale_factor).round() as i32,
+            width: ((f64::from(target.cell) * scale_factor).max(1.0)).round() as u32,
+            height: ((f64::from(target.height) * scale_factor).max(1.0)).round() as u32,
         }
     }
 

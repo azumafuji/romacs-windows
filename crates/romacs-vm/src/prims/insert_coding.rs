@@ -117,7 +117,7 @@ pub(super) fn modtime_value(cx: &mut Leaf<'_>, modtime: VisitedModtime) -> std::
         VisitedModtime::Unknown => checked_fixnum(0)?,
         VisitedModtime::Missing => checked_fixnum(-1)?,
         VisitedModtime::Known { seconds, nanos, size } => {
-            let size = checked_fixnum(size.map_or(-1, |s| s as i64))?;
+            let size = checked_fixnum(size.map_or(-1, |s| s.cast_signed()))?;
             let items = [checked_fixnum(seconds)?, checked_fixnum(nanos)?, size];
             cx.list(&items)
         }
@@ -133,7 +133,7 @@ pub(super) fn modtime_of(cx: &Leaf<'_>, value: Value) -> VisitedModtime {
     let (seconds, rest) = cx.pair(value).expect("modtime register");
     let (nanos, rest) = cx.pair(rest).expect("modtime register");
     let (size, _) = cx.pair(rest).expect("modtime register");
-    let size = size.integer_value().filter(|&s| s >= 0).map(|s| s as u64);
+    let size = size.integer_value().filter(|&s| s >= 0).map(|s| s.cast_unsigned());
     VisitedModtime::Known { seconds: seconds.integer_value().unwrap(), nanos: nanos.integer_value().unwrap(), size }
 }
 

@@ -178,6 +178,6 @@ fn memory_info(cx) -> Step {
 // collection never lowers one.
 defsubr! { name = "memory-use-counts", gnu = "alloc.c:7212", effect = Reads,
 fn memory_use_counts(cx) {
-    let counters = cx.consed().map(|n| Value::fixnum((n & Value::MAX_FIXNUM as u64) as i64).unwrap());
+    let counters = cx.consed().map(|n| Value::fixnum((n & Value::MAX_FIXNUM as u64).cast_signed()).unwrap());
     Ok(counters.iter().rev().fold(Value::NIL, |list, &n| cx.cons(n, list)))
 }}

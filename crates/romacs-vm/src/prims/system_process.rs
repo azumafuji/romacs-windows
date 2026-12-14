@@ -97,7 +97,7 @@ fn stat_fields(rest: &[u8]) -> Option<Stat> {
 /// RDEV's and whose minor range holds its minor, with the minor appended;
 /// "" when none does.
 fn tty_name(drivers: &[u8], rdev: i32) -> Vec<u8> {
-    let rdev = rdev as u32;
+    let rdev = rdev.cast_unsigned();
     let (major, minor) = ((rdev >> 8) & 0xfff, u64::from((rdev & 0xff) | ((rdev & 0xfff0_0000) >> 12)));
     let words: Vec<&[u8]> = drivers.split(u8::is_ascii_whitespace).filter(|w| !w.is_empty()).collect();
     for line in words.chunks(5) {
@@ -222,7 +222,7 @@ fn stat_attributes(cx: &mut Leaf<'_>, stat: &Stat, attrs: &mut Vec<(&'static str
     attrs.push(("majflt", int(stat.majflt.into())?));
     attrs.push(("cminflt", int(stat.cminflt.into())?));
     attrs.push(("cmajflt", int(stat.cmajflt.into())?));
-    let hz = crate::host::clock_ticks_per_second() as i64;
+    let hz = crate::host::clock_ticks_per_second().cast_signed();
     let mut jiffies = |name, ticks: u64| -> std::result::Result<(), Fault> {
         let time = super::time::ticks_time(cx, ticks.into(), hz)?;
         attrs.push((name, time));
@@ -238,10 +238,10 @@ fn stat_attributes(cx: &mut Leaf<'_>, stat: &Stat, attrs: &mut Vec<(&'static str
         // Each in ticks of HZ, as GNU converts them before its arithmetic.
         let at_hz = |nanos: i128| (nanos * i128::from(hz)).div_euclid(1_000_000_000);
         let now = match crate::host::clock().duration_since(std::time::UNIX_EPOCH) {
-            Ok(d) => d.as_nanos() as i128,
-            Err(e) => -(e.duration().as_nanos() as i128),
+            Ok(d) => d.as_nanos().cast_signed(),
+            Err(e) => -e.duration().as_nanos().cast_signed(),
         };
-        let uptime = at_hz(uptime.as_nanos() as i128);
+        let uptime = at_hz(uptime.as_nanos().cast_signed());
         let boot = at_hz(now) - uptime;
         let start = i128::from(stat.start);
         let lstart = super::time::ticks_time(cx, boot + start, hz)?;
@@ -256,7 +256,7 @@ fn stat_attributes(cx: &mut Leaf<'_>, stat: &Stat, attrs: &mut Vec<(&'static str
     attrs.push(("nice", int(stat.nice.into())?));
     attrs.push(("thcount", int(stat.thcount.into())?));
     attrs.push(("vsize", int((stat.vsize / 1024).into())?));
-    let rss = (stat.rss as u64).wrapping_mul(crate::host::page_size() >> 10);
+    let rss = stat.rss.cast_unsigned().wrapping_mul(crate::host::page_size() >> 10);
     attrs.push(("rss", int(rss.into())?));
     let total = total_memory(&crate::host::read_file("/proc/meminfo").unwrap_or_default());
     attrs.push(("pmem", cx.float((100.0 * rss as f64 / total as f64).min(100.0))));

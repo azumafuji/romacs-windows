@@ -211,13 +211,13 @@ impl Leaf<'_> {
         Ok(self.sxhash(value))
     }
     fn sxhash_fixnum(hash: u64) -> Value {
-        Value::fixnum((hash & ((1u64 << 60) - 1)) as i64).unwrap_or_else(|| unreachable!())
+        Value::fixnum((hash & ((1u64 << 60) - 1)).cast_signed()).unwrap_or_else(|| unreachable!())
     }
 
     pub fn sxhash_eq(&mut self, value: Value) -> Out {
         const MASK: u64 = (1 << 60) - 1;
         if !matches!(value.tag(), 0 | 3 | 4 | 5) || value == Value::NIL {
-            return Ok(Value::integer((value.0 & MASK) as i64).unwrap());
+            return Ok(Value::integer((value.0 & MASK).cast_signed()).unwrap());
         }
         let slot = self.vm.slot("#:vm2-sxhash-eq");
         if self.vm.var(slot) == Value::UNBOUND {
@@ -232,7 +232,7 @@ impl Leaf<'_> {
         let counter = self.vm.slot("#:vm2-next-eq-hash");
         let hash = self.vm.var(counter).integer_value().unwrap_or(0);
         let value_hash = Value::integer(hash).map_err(Fault::Error)?;
-        self.vm.set_var(counter, Value::integer(((hash as u64 + 1) & MASK) as i64).unwrap());
+        self.vm.set_var(counter, Value::integer(((hash.cast_unsigned() + 1) & MASK).cast_signed()).unwrap());
         self.vm.declaration_hash_put(table, value, value_hash).map_err(Fault::Error)?;
         Ok(value_hash)
     }

@@ -591,7 +591,7 @@ fn deleted(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next { Ok(Step::Done(Valu
 defsubr! { name = "frame-id", gnu = "frame.c:345", effect = Reads,
 fn frame_id(cx; optional frame: Value) {
     let frame = cx.windows().decode_live_frame(frame)?;
-    Ok(Value::integer(cx.windows().frame_display_id(frame)? as i64).unwrap())
+    Ok(Value::integer(cx.windows().frame_display_id(frame)?.cast_signed()).unwrap())
 }}
 defsubr! { name = "frame-parent", gnu = "frame.c:2180", effect = Reads,
 fn frame_parent(cx; optional frame: Value) { cx.windows().frame_parent(frame) }}

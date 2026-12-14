@@ -26,7 +26,7 @@ impl Writer {
         self.u(n as u64);
     }
     pub(crate) fn i(&mut self, n: i64) {
-        self.u(((n << 1) ^ (n >> 63)) as u64);
+        self.u(((n << 1) ^ (n >> 63)).cast_unsigned());
     }
     pub(crate) fn data(&mut self, b: &[u8]) {
         self.n(b.len());
@@ -99,7 +99,7 @@ impl<'a> Reader<'a> {
     }
     pub(crate) fn i(&mut self) -> Result<i64> {
         let u = self.u()?;
-        Ok(((u >> 1) as i64) ^ -((u & 1) as i64))
+        Ok((u >> 1).cast_signed() ^ -(u & 1).cast_signed())
     }
     pub(crate) fn data(&mut self) -> Result<&'a [u8]> {
         let n = self.count()?;

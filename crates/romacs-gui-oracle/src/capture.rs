@@ -58,15 +58,15 @@ impl Capture {
     }
 
     pub fn get(&self, x: i32, y: i32) -> Option<Rgb> {
-        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+        if x < 0 || y < 0 || x >= self.width.cast_signed() || y >= self.height.cast_signed() {
             return None;
         }
-        Some(self.px[(y as u32 * self.width + x as u32) as usize])
+        Some(self.px[(y.cast_unsigned() * self.width + x.cast_unsigned()) as usize])
     }
 
     pub fn set(&mut self, x: i32, y: i32, c: Rgb) {
-        if x >= 0 && y >= 0 && x < self.width as i32 && y < self.height as i32 {
-            self.px[(y as u32 * self.width + x as u32) as usize] = c;
+        if x >= 0 && y >= 0 && x < self.width.cast_signed() && y < self.height.cast_signed() {
+            self.px[(y.cast_unsigned() * self.width + x.cast_unsigned()) as usize] = c;
         }
     }
 }

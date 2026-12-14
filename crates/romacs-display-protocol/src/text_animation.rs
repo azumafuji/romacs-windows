@@ -292,7 +292,7 @@ fn text_slot(glyph: &FrameGlyph, animation: &TextAnimation) -> Option<DisplaySlo
             row_role,
             composed: None,
             ..
-        } if row_role.is_text_row() && slot_id.window_id.get() as u64 == animation.window => Some(*slot_id),
+        } if row_role.is_text_row() && slot_id.window_id.get().cast_unsigned() == animation.window => Some(*slot_id),
         _ => None,
     }
 }
@@ -323,7 +323,7 @@ pub fn located(frame: &FrameGlyphBuffer, animation: &TextAnimation) -> Option<Te
     for glyph in frame.glyphs() {
         if let FrameGlyph::Char { slot_id, char, y, row_role, composed: None, .. } = &glyph
             && row_role.is_text_row()
-            && slot_id.window_id.get() as u64 == animation.window
+            && slot_id.window_id.get().cast_unsigned() == animation.window
         {
             if *y > top - 0.5 && *y < top + height.max(1.0) { rows.push(slot_id.row); }
             if ours(*char) { owned.insert((slot_id.row, u32::from(slot_id.col - first_col))); }

@@ -311,7 +311,7 @@ impl WgpuRenderer {
             }
         }
         if let Some(upload) = self.arenas.rounded.upload(&self.device, &self.queue, &vertices) {
-            ctx.pass.set_blend_constant(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: opacity as f64 });
+            ctx.pass.set_blend_constant(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: f64::from(opacity) });
             ctx.pass.set_pipeline(if opacity == 1.0 { ctx.pipes.rounded_rect() } else { ctx.pipes.background_rounded_rect() });
             ctx.pass.set_vertex_buffer(0, upload.buffer_slice());
             ctx.pass.draw(0..u32::try_from(vertices.len()).unwrap_or(u32::MAX), 0..1);

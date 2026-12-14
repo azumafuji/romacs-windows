@@ -26,7 +26,7 @@ fn installed_quit_probe_aborts_a_backtracking_match() {
                     &compiled,
                     text,
                     0,
-                    text.len() as isize,
+                    text.len().cast_signed(),
                     &DefaultSyntaxLookup,
                     0,
                 )
@@ -83,7 +83,7 @@ fn a_quit_after_the_first_poll_aborts_a_backtracking_search() {
     let run = || {
         with_backtracker_forced(|| {
             dfa::filter::with_dfa_mode(dfa::filter::DfaMode::Off, || {
-                re_search(&compiled, text.as_bytes(), 0, text.len() as isize, &DefaultSyntaxLookup, 0).map(|(at, _)| at)
+                re_search(&compiled, text.as_bytes(), 0, text.len().cast_signed(), &DefaultSyntaxLookup, 0).map(|(at, _)| at)
             })
         })
     };
@@ -137,7 +137,7 @@ fn a_pattern_reading_the_lookup_follows_the_host_table() {
     let run = || {
         dfa::filter::with_dfa_mode(dfa::filter::DfaMode::On, || {
             dfa::filter::with_cold_path(false, || {
-                re_search(&compiled, text, 0, text.len() as isize, &lookup, 0).map(|(at, _)| at)
+                re_search(&compiled, text, 0, text.len().cast_signed(), &lookup, 0).map(|(at, _)| at)
             })
         })
     };

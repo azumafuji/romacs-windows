@@ -47,7 +47,7 @@ defsubr! { name = "romacs-instructions", gnu = "romacs:profiler", effect = Reads
 fn romacs_instructions(_cx) {
     // The evaluating thread's user-space instructions, nil without a counter.
     match crate::host::thread_instructions() {
-        Some(count) => Value::integer(count as i64).map_err(Fault::Error),
+        Some(count) => Value::integer(count.cast_signed()).map_err(Fault::Error),
         None => Ok(Value::NIL),
     }
 }}

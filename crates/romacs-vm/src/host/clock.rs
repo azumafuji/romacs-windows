@@ -160,7 +160,7 @@ pub fn collection_time() -> Duration {
 pub fn boot_clock() -> Option<Duration> {
     crate::host_calls::counted("boot-clock", || {
         let t = rustix::time::clock_gettime_dynamic(rustix::time::DynamicClockId::Boottime).ok()?;
-        Some(Duration::new(t.tv_sec as u64, t.tv_nsec as u32))
+        Some(Duration::new(t.tv_sec.cast_unsigned(), t.tv_nsec as u32))
     })
 }
 

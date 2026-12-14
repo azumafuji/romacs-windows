@@ -37,7 +37,7 @@ pub struct Pair {
 pub fn pair(spec: &Spec, a: &Capture, b: &Capture) -> Result<Pair, String> {
     let model = FontModel::load(&spec.font, &alphabet([]))?;
     let (cw, lh) = (model.cell_w, model.line_h());
-    let fringe = spec.frame.fringe as i32;
+    let fringe = spec.frame.fringe.cast_signed();
     let exp = spec.expect.as_ref();
     let [ox, oy] = exp.map_or([fringe, 0], |e| e.origin);
     if (a.width, a.height) != (b.width, b.height) {
@@ -47,7 +47,7 @@ pub fn pair(spec: &Spec, a: &Capture, b: &Capture) -> Result<Pair, String> {
         ));
     }
     let mut diffs = Vec::new();
-    let (w, h) = (a.width as i32, a.height as i32);
+    let (w, h) = (a.width.cast_signed(), a.height.cast_signed());
     let cols = exp
         .and_then(|e| e.cols)
         .unwrap_or_else(|| ((w - fringe - ox) / cw).max(0) as usize);
@@ -132,7 +132,7 @@ fn compare_outside(
     lh: i32,
     fringe: i32,
 ) -> Vec<PairDiff> {
-    let (w, h) = (a.width as i32, a.height as i32);
+    let (w, h) = (a.width.cast_signed(), a.height.cast_signed());
     let [ox, oy] = origin;
     let gx1 = ox + cols as i32 * cw;
     let mut regions: Vec<(&str, std::ops::Range<i32>)> = Vec::new();

@@ -743,7 +743,7 @@ impl Leaf<'_> {
         let nrows = (area.body_height + area.vscroll + line - 1) / line + 2 + 3;
         let current_absolute = var(self, "display-line-numbers-current-absolute")? != Value::NIL;
         let max_lnum = if mode == relative && !current_absolute { nrows - 2 } else { this_line + nrows - 1 }.max(1);
-        let mut width = max_lnum.ilog10() as i64 + 1;
+        let mut width = i64::from(max_lnum.ilog10()) + 1;
         if let Some(least) = var(self, "display-line-numbers-width")?.integer_value().filter(|&n| n >= 0) {
             let limit = area.columns - area.left_margin - area.right_margin - 5 - 2;
             width = width.max(least.clamp(1, limit.max(1)));

@@ -1713,7 +1713,7 @@ mod tests {
         // A same-size, unchanged-modtime external write is deliberately not
         // detected by GNU. The production C-x C-s route must never read it.
         std::fs::write(&file, vec![b'z'; original.len()]).unwrap();
-        let stamp = std::time::UNIX_EPOCH + std::time::Duration::new(meta.mtime() as u64, meta.mtime_nsec() as u32);
+        let stamp = std::time::UNIX_EPOCH + std::time::Duration::new(meta.mtime().cast_unsigned(), meta.mtime_nsec() as u32);
         std::fs::File::open(&file).unwrap().set_times(std::fs::FileTimes::new().set_modified(stamp)).unwrap();
         printed(&mut vm, "(fset 'insert-file-contents (lambda (&rest args) (signal 'error '(\"CONTENT_READ_FORBIDDEN\")))) nil");
         fileio_native_keys(&mut vm, &[24, 19]);

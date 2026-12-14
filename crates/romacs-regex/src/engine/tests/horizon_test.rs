@@ -52,7 +52,7 @@ fn chunked_fwd(pat: &CompiledPattern, t: &[u8], bounds: &[usize], origin: usize,
         } else {
             (floor_b(t, cur.saturating_sub(MARGIN)), if horizon { reach } else { ceil_b(t, limit + MARGIN) })
         };
-        match re_search_horizon(pat, &t[ws..we], cur - ws, (reach - cur) as isize, &syn, rel_pt(point, ws, we), horizon) {
+        match re_search_horizon(pat, &t[ws..we], cur - ws, (reach - cur).cast_signed(), &syn, rel_pt(point, ws, we), horizon) {
             HorizonSearch::Found(p, r) => return Some((ws + p, rebase(r, ws))),
             HorizonSearch::NotFound => if !horizon { return None; } else { cur = reach; }
             HorizonSearch::HitHorizon(rel) => {
@@ -62,7 +62,7 @@ fn chunked_fwd(pat: &CompiledPattern, t: &[u8], bounds: &[usize], origin: usize,
                     let target = (cand + span).min(limit);
                     let h = target < limit;
                     let we2 = ceil_b(t, if h { target } else { limit + MARGIN });
-                    match re_search_horizon(pat, &t[ws2..we2], cand - ws2, (target - cand) as isize, &syn, rel_pt(point, ws2, we2), h) {
+                    match re_search_horizon(pat, &t[ws2..we2], cand - ws2, (target - cand).cast_signed(), &syn, rel_pt(point, ws2, we2), h) {
                         HorizonSearch::Found(p, r) => return Some((ws2 + p, rebase(r, ws2))),
                         HorizonSearch::NotFound => if !h { return None; } else { cur = target; break; }
                         HorizonSearch::HitHorizon(r2) if ws2 + r2 > cand => { cur = ws2 + r2; break; }
@@ -88,7 +88,7 @@ fn chunked_bwd(pat: &CompiledPattern, t: &[u8], bounds: &[usize], origin: usize,
         } else {
             (floor_b(t, lo.saturating_sub(MARGIN)), if at_orig { ceil_b(t, origin + MARGIN) } else { ce }, !at_orig)
         };
-        match re_search_horizon(pat, &t[ws..we], cur - ws, -((cur - lo) as isize), &syn, rel_pt(point, ws, we), h) {
+        match re_search_horizon(pat, &t[ws..we], cur - ws, -(cur - lo).cast_signed(), &syn, rel_pt(point, ws, we), h) {
             HorizonSearch::Found(p, r) => return Some((ws + p, rebase(r, ws))),
             HorizonSearch::NotFound => { if lo <= limit { return None; } cur = floor_b(t, lo - 1).max(limit); }
             HorizonSearch::HitHorizon(rel) => {
@@ -149,8 +149,8 @@ fn assert_all_tiers((src, posix, fold): (&str, bool, bool), t: &[u8], bounds: &[
     let syn = DefaultSyntaxLookup;
     let (ref_f, ref_b, ref_l) = with_dfa_mode(DfaMode::Off, || {
         with_regex_engine_override(RegexEngineOverride::Backtracker, || (
-            re_search(&pat, t, origin, (lim_f - origin) as isize, &syn, point),
-            re_search(&pat, t, origin, -((origin - lim_b) as isize), &syn, point),
+            re_search(&pat, t, origin, (lim_f - origin).cast_signed(), &syn, point),
+            re_search(&pat, t, origin, -(origin - lim_b).cast_signed(), &syn, point),
             re_match(&pat, t, origin, t.len(), &syn, point),
         ))
     });

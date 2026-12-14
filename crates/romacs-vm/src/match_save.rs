@@ -101,7 +101,7 @@ impl Vm {
         saves.groups.extend_from_slice(&regexp.groups[..len]);
         let pin_len = if held == Held::Pinned { self.pin_groups(buffer, start..start + len)? } else { 0 };
         self.mutator.match_saves.saved.push(Saved { id, held, start, len, pin_start, pin_len });
-        Value::integer(id as i64)
+        Value::integer(id.cast_signed())
     }
 
     /// Pin the saved registers at SAVED, one-based positions in BUFFER, clamped

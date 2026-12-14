@@ -154,8 +154,8 @@ impl Leaf<'_> {
             .ok_or_else(|| crate::prim::Fault::Wrong("natnump", generation))?;
         let milliseconds = milliseconds.integer_value().filter(|&m| m >= 0)
             .ok_or_else(|| crate::prim::Fault::Wrong("natnump", milliseconds))?;
-        crate::host::call_deadline::arm(self.vm.mutator.quit.clone(), generation as u64,
-                                   std::time::Duration::from_millis(milliseconds as u64));
+        crate::host::call_deadline::arm(self.vm.mutator.quit.clone(), generation.cast_unsigned(),
+                                   std::time::Duration::from_millis(milliseconds.cast_unsigned()));
         Ok(Value::TRUE)
     }
 }

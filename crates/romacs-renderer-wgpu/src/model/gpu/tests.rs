@@ -32,7 +32,7 @@ fn read_rgba(device: &wgpu::Device, queue: &wgpu::Queue, gpu: &ModelGpu) -> Vec<
     let row = (w * 4).div_ceil(256) * 256;
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("model readback"),
-        size: (row * h) as u64,
+        size: u64::from(row * h),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
@@ -156,7 +156,7 @@ fn target_size_keeps_the_logical_aspect_when_capped() {
         (4000, 3000, 1.25),
     ] {
         let (pw, ph) = model_target_px(w, h, s, 2048);
-        let (logical, physical) = (w as f64 / h as f64, pw as f64 / ph as f64);
+        let (logical, physical) = (f64::from(w) / f64::from(h), f64::from(pw) / f64::from(ph));
         assert!(pw <= 2048 && ph <= 2048);
         assert!(
             (physical / logical - 1.0).abs() < 0.01,
@@ -404,7 +404,7 @@ fn nearer_triangle_wins_and_background_clears() {
     // l = normalize(-0.4,0.6,1) -> 0.28 + 0.72 * 0.8111 = 0.864.
     // bone red 0.92 * 0.864 = 0.795 -> 203 after sRGB encode of its decode.
     assert!(
-        (centre[0] as i32 - 203).abs() <= 2,
+        (i32::from(centre[0]) - 203).abs() <= 2,
         "near (unselected) bone triangle on top: {centre:?}"
     );
     assert!(centre[2] < 160, "not the blue background: {centre:?}");
@@ -442,7 +442,7 @@ fn background_is_srgb_and_lands_as_its_own_bytes() {
     let corner = pixel(&rgba, 16, 0, 0);
     for (got, want) in corner.iter().zip([5u8, 5, 8, 255]) {
         assert!(
-            (*got as i32 - want as i32).abs() <= 1,
+            (i32::from(*got) - i32::from(want)).abs() <= 1,
             "corner {corner:?} != sRGB bytes [5, 5, 8, 255]"
         );
     }
@@ -542,7 +542,7 @@ fn camera_fit_uses_the_logical_aspect() {
     // 2048x32 logical renders at 2048x32 (or less when capped); the fit is
     // the logical 64:1, whatever the physical rounding.
     let [sx, sy] = clip_scale(&v, 2048, 32);
-    assert!((sx as f64 - 0.8 / 64.0).abs() < 1e-7 && sy == 0.8);
+    assert!((f64::from(sx) - 0.8 / 64.0).abs() < 1e-7 && sy == 0.8);
 }
 
 #[test]
@@ -586,11 +586,11 @@ fn pick_intersection_retains_f64_precision_and_camera_fit() {
         let rotation = request.view.rotation();
         let q = [0, 1].map(|i| (0..3).map(|j| rotation[i][j] * point[j]).sum::<f64>());
         let scale = request.view.zoom * 0.8;
-        let sx = scale * (logical.1 as f64 / logical.0 as f64).min(1.0);
-        let sy = scale * (logical.0 as f64 / logical.1 as f64).min(1.0);
+        let sx = scale * (f64::from(logical.1) / f64::from(logical.0)).min(1.0);
+        let sy = scale * (f64::from(logical.0) / f64::from(logical.1)).min(1.0);
         let want = [
-            ((texel.0 as f64 + 0.5) / size_px.0 as f64 * 2.0 - 1.0) / sx,
-            (1.0 - (texel.1 as f64 + 0.5) / size_px.1 as f64 * 2.0) / sy,
+            ((f64::from(texel.0) + 0.5) / f64::from(size_px.0) * 2.0 - 1.0) / sx,
+            (1.0 - (f64::from(texel.1) + 0.5) / f64::from(size_px.1) * 2.0) / sy,
         ];
         assert!((q[0] - want[0]).abs() < 1e-14);
         assert!((q[1] - want[1]).abs() < 1e-14);
@@ -840,11 +840,11 @@ fn eight_layers_decode_across_mark_words_with_exact_colours() {
                 .collect();
             assert!(red.len() > 50, "face {f} paints {} pixels", red.len());
             let n = red.len() as f64;
-            let cx = red.iter().map(|p| p.0 as f64).sum::<f64>() / n;
-            let cy = red.iter().map(|p| p.1 as f64).sum::<f64>() / n;
+            let cx = red.iter().map(|p| f64::from(p.0)).sum::<f64>() / n;
+            let cy = red.iter().map(|p| f64::from(p.1)).sum::<f64>() / n;
             *red.iter()
                 .min_by(|a, b| {
-                    let d = |p: &(u32, u32)| (p.0 as f64 - cx).powi(2) + (p.1 as f64 - cy).powi(2);
+                    let d = |p: &(u32, u32)| (f64::from(p.0) - cx).powi(2) + (f64::from(p.1) - cy).powi(2);
                     d(a).total_cmp(&d(b))
                 })
                 .unwrap()
@@ -885,11 +885,11 @@ fn eight_layers_decode_across_mark_words_with_exact_colours() {
     // Independently of the renderer: the strip is flat, so every face has
     // one light factor, read off bone; a layer colour must then show as
     // colour x light (sRGB in, sRGB texture out), midtones included.
-    let light = bone[0][0] as f32 / 255.0 / MODEL_BONE_RGB[0];
+    let light = f32::from(bone[0][0]) / 255.0 / MODEL_BONE_RGB[0];
     for ch in 0..3 {
         let modelled = MODEL_BONE_RGB[ch] * light * 255.0;
         assert!(
-            (bone[0][ch] as f32 - modelled).abs() <= 2.0,
+            (f32::from(bone[0][ch]) - modelled).abs() <= 2.0,
             "bone {:?} light {light}",
             bone[0]
         );
@@ -903,7 +903,7 @@ fn eight_layers_decode_across_mark_words_with_exact_colours() {
         for ch in 0..3 {
             let modelled = colour[ch] * light * 255.0;
             assert!(
-                (px[ch] as f32 - modelled).abs() <= 2.0,
+                (f32::from(px[ch]) - modelled).abs() <= 2.0,
                 "face {f} channel {ch}: {px:?} vs {colour:?} x {light}"
             );
         }

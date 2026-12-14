@@ -112,10 +112,10 @@ impl WgpuRenderer {
             premultiplied
         };
         wgpu::Color {
-            r: clear.r as f64,
-            g: clear.g as f64,
-            b: clear.b as f64,
-            a: clear.a as f64,
+            r: f64::from(clear.r),
+            g: f64::from(clear.g),
+            b: f64::from(clear.b),
+            a: f64::from(clear.a),
         }
     }
 }

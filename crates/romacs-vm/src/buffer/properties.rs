@@ -467,7 +467,7 @@ impl Vm {
         let (a, z) = (a.min(z), a.max(z));
         let range_error = || Fault::Range(start, end);
         let region = if let Some(string) = string {
-            if a < 0 || z as u64 > string.len() as u64 { return Err(range_error()); }
+            if a < 0 || z.cast_unsigned() > string.len() as u64 { return Err(range_error()); }
             let has = matches!(self.object_if(object),
                 Some(Object::String(s) | Object::RawString(s)) if s.properties.has_intervals());
             Region::string(string, a as usize, z as usize, has)

@@ -429,7 +429,7 @@ pub(crate) fn spawn(spec: &Spawn<'_>) -> io::Result<i32> {
     // HOST(via process_spawn): spawned by the primitive (prim/leaf/process.rs)
     let child = command.spawn()?;
     // The Child handle is dropped without waiting: the table reaps the pid.
-    let pid = child.id() as i32;
+    let pid = child.id().cast_signed();
     crate::isolate::child_spawned(pid);
     Ok(pid)
 }

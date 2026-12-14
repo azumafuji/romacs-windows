@@ -28,10 +28,10 @@ pub(crate) fn char_string(code: u32, out: &mut [u8]) -> usize {
 pub(crate) fn decode_char(bytes: &[u8]) -> Option<(u32, usize)> {
     let &lead = bytes.first()?;
     let (width, mut code) = match lead {
-        0..=0x7f => return Some((lead as u32, 1)),
-        0xc0..=0xdf => (2, (lead & 0x1f) as u32),
-        0xe0..=0xef => (3, (lead & 0x0f) as u32),
-        0xf0..=0xf7 => (4, (lead & 7) as u32),
+        0..=0x7f => return Some((u32::from(lead), 1)),
+        0xc0..=0xdf => (2, u32::from(lead & 0x1f)),
+        0xe0..=0xef => (3, u32::from(lead & 0x0f)),
+        0xf0..=0xf7 => (4, u32::from(lead & 7)),
         0xf8 => (5, 0),
         _ => return None,
     };
@@ -39,7 +39,7 @@ pub(crate) fn decode_char(bytes: &[u8]) -> Option<(u32, usize)> {
         if byte & 0xc0 != 0x80 {
             return None;
         }
-        code = (code << 6) | (byte & 0x3f) as u32;
+        code = (code << 6) | u32::from(byte & 0x3f);
     }
     if lead <= 0xc1 {
         code += 0x3f_ff80;
@@ -56,17 +56,17 @@ pub(crate) fn decode_char(bytes: &[u8]) -> Option<(u32, usize)> {
 pub(crate) fn string_char(bytes: &[u8]) -> (u32, usize) {
     let lead = bytes[0];
     if lead < 0x80 {
-        return (lead as u32, 1);
+        return (u32::from(lead), 1);
     }
     let (width, mut code) = match lead {
-        0xc0..=0xdf => (2, (lead & 0x1f) as u32),
-        0xe0..=0xef => (3, (lead & 0x0f) as u32),
-        0xf0..=0xf7 => (4, (lead & 7) as u32),
+        0xc0..=0xdf => (2, u32::from(lead & 0x1f)),
+        0xe0..=0xef => (3, u32::from(lead & 0x0f)),
+        0xf0..=0xf7 => (4, u32::from(lead & 7)),
         0xf8 => (5, 0),
         _ => panic!("invalid internal string lead"),
     };
     for &byte in &bytes[1..width] {
-        code = (code << 6) | (byte & 0x3f) as u32;
+        code = (code << 6) | u32::from(byte & 0x3f);
     }
     if lead <= 0xc1 {
         code += 0x3f_ff80;
@@ -171,7 +171,7 @@ pub(crate) fn chars_of(mut bytes: &[u8], multibyte: bool) -> impl Iterator<Item 
         let (code, width) = if multibyte {
             string_char(bytes)
         } else {
-            (bytes[0] as u32, 1)
+            (u32::from(bytes[0]), 1)
         };
         bytes = &bytes[width..];
         Some(code)

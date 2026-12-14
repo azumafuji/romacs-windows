@@ -72,8 +72,8 @@ fn both_preludes_and_the_packed_struct_put_every_member_at_the_same_byte_offset(
             .map(|(_, offset)| *offset)
             .collect::<Vec<_>>(),
     );
-    assert_eq!(wgsl_span as u64, SURFACE_UNIFORM_BYTES);
-    assert_eq!(glsl_span as u64, SURFACE_UNIFORM_BYTES);
+    assert_eq!(u64::from(wgsl_span), SURFACE_UNIFORM_BYTES);
+    assert_eq!(u64::from(glsl_span), SURFACE_UNIFORM_BYTES);
     assert_eq!(
         std::mem::offset_of!(SurfaceUniforms, custom) as u32,
         expected[CUSTOM_MEMBER].1

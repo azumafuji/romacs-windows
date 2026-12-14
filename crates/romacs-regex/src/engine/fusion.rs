@@ -53,7 +53,7 @@ fn jump_target(bytecode: &[u8], pos: usize) -> Option<usize> {
     if pos + 3 > bytecode.len() {
         return None;
     }
-    let t = (pos as i64) + 3 + (extract_number(bytecode, pos + 1) as i64);
+    let t = (pos as i64) + 3 + i64::from(extract_number(bytecode, pos + 1));
     if t < 0 || t as usize > bytecode.len() {
         return None;
     }
@@ -190,7 +190,7 @@ fn any_target_inside(bytecode: &[u8], p: usize, region_end: usize) -> bool {
                 // All offset-bearing ops store their 2-byte offset right
                 // after the opcode byte and resolve as `pc + 2 + offset`
                 // with `pc` positioned after that opcode byte (== `pos+3`).
-                Some(((pc + 1) as i64 + 2 + extract_number(bytecode, pc + 1) as i64) as usize)
+                Some(((pc + 1) as i64 + 2 + i64::from(extract_number(bytecode, pc + 1))) as usize)
             }
             _ => None,
         };

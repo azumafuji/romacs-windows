@@ -653,7 +653,7 @@ impl<'a> Windows<'a> {
 
     pub(crate) fn window_use_time(&mut self, window: Value) -> Out {
         let w = self.live(window)?;
-        Self::int(self.get(w)?.use_time as i64)
+        Self::int(self.get(w)?.use_time.cast_signed())
     }
 
     /// GNU `CHECK_LIVE_WINDOW`: WINDOW, a live window (nil is none).

@@ -299,7 +299,7 @@ impl Leaf<'_> {
             "pty-in" => if p.pty_in { Value::TRUE } else { Value::NIL },
             "pty-out" => if p.pty_out { Value::TRUE } else { Value::NIL },
             "alive" => if p.alive { Value::TRUE } else { Value::NIL },
-            "nbytes-read" => fixnum(p.nbytes_read as i64),
+            "nbytes-read" => fixnum(p.nbytes_read.cast_signed()),
             "infd" => if self.process_infd(proc) { Value::TRUE } else { Value::NIL },
             "outfd" => if self.channel(proc).is_some_and(|c| c.outfd.is_some()) { Value::TRUE } else { Value::NIL },
             "raw-status-new" => if p.raw_status.is_some() { Value::TRUE } else { Value::NIL },
@@ -1274,7 +1274,7 @@ impl Leaf<'_> {
         let remote = remote.map_or(Value::NIL, |a| self.address_lisp(&a));
         let local = local.map_or(Value::NIL, |a| self.address_lisp(&a));
         let suffix = self.string(&suffix);
-        Ok(self.list(&[fixnum(serial as i64), host, service, remote, local, suffix]))
+        Ok(self.list(&[fixnum(serial.cast_signed()), host, service, remote, local, suffix]))
     }
     /// Give PROC the accepted channel CONNECTION.
     pub(crate) fn process_attach(&mut self, proc: Value, connection: i64) -> Out {

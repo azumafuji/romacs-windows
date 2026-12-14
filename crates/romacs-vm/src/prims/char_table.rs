@@ -36,7 +36,7 @@ fn set_char_table_range(cx, table: Value, range: Value, value: Value) {
 defsubr! { name = "char-table-range", gnu = "chartab.c:578", effect = Reads,
 fn char_table_range(cx, table: Value, range: Value) {
     if cx.kind(table) != crate::prim::leaf::Kind::CharTable { return Err(Fault::Wrong("char-table-p", table)); }
-    let character = |v: Value| v.integer_value().filter(|&n| (0..=crate::lstring::MAX_CHAR as i64).contains(&n))
+    let character = |v: Value| v.integer_value().filter(|&n| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&n))
         .map(|n| n as usize).ok_or_else(|| Fault::Wrong("characterp", v));
     if range == Value::NIL { return Ok(cx.map_table_default(table)); }
     if range.integer_value().is_some() {
@@ -68,7 +68,7 @@ fn optimize_char_table(cx, table: Value; optional test: Value) {
 
 fn uniprop_args(cx: &Leaf<'_>, table: Value, ch: Value) -> std::result::Result<usize, Fault> {
     if cx.kind(table) != crate::prim::leaf::Kind::CharTable { return Err(Fault::Wrong("char-table-p", table)); }
-    let c = ch.integer_value().filter(|&c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c))
+    let c = ch.integer_value().filter(|&c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&c))
         .ok_or_else(|| Fault::Wrong("characterp", ch))? as usize;
     if !cx.is_uniprop(table) { return Err(Fault::Error("Invalid Unicode property table".into())); }
     Ok(c)
@@ -136,7 +136,7 @@ fn put_unicode_property_internal(cx, table: Value, ch: Value, value: Value) {
     let encoded = match extra(cx, table, 2)?.integer_value() {
         // uniprop_encode_value_character
         Some(0) => {
-            if value != Value::NIL && !value.integer_value().is_some_and(|v| (0..=crate::lstring::MAX_CHAR as i64).contains(&v)) {
+            if value != Value::NIL && !value.integer_value().is_some_and(|v| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&v)) {
                 return Err(Fault::Wrong("integerp", value));
             }
             value

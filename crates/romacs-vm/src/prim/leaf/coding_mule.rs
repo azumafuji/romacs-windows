@@ -55,7 +55,7 @@ impl Source<'_> {
         self.at += 1;
         Some(match token {
             CodingToken::Byte(b) => i32::from(b),
-            CodingToken::Character(c) => -(c as i32),
+            CodingToken::Character(c) => -c.cast_signed(),
         })
     }
 
@@ -83,7 +83,7 @@ impl Source<'_> {
                 (first << 16) | (second << 8) | second
             }
         };
-        Ok((code & 0x7F_7F_7F) as u32)
+        Ok((code & 0x7F_7F_7F).cast_unsigned())
     }
 
     /// `emacs_mule_char`, with an explicit charset byte in the private forms.
@@ -96,7 +96,7 @@ impl Source<'_> {
         charsets: &[Option<usize>; 256],
     ) -> Sequence<(usize, u32)> {
         if first < 0x80 {
-            return Ok((ascii, first as u32));
+            return Ok((ascii, first.cast_unsigned()));
         }
         if first == 0x80 {
             return match self.read()? {
@@ -118,7 +118,7 @@ impl Source<'_> {
             }
             3 => (first, 2),
             4 => (self.read()?, 2),
-            _ => return Ok((eight_bit, first as u32)),
+            _ => return Ok((eight_bit, first.cast_unsigned())),
         };
         let index = usize::try_from(lead).map_err(|_| Invalid)?;
         let id = charsets[index].ok_or(Invalid)?;
@@ -128,7 +128,7 @@ impl Source<'_> {
             if byte < 0xA0 {
                 return Err(Invalid);
             }
-            code = (code << 8) | (byte as u32 & 0x7F);
+            code = (code << 8) | (byte.cast_unsigned() & 0x7F);
         }
         Ok((id, code))
     }

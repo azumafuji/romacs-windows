@@ -183,7 +183,7 @@ fn unicode_printable_char(c: char) -> bool {
 /// the byte8 range). Mirrors GNU `RE_CHAR_TO_MULTIBYTE`.
 pub(crate) fn regex_unibyte_to_char(byte: u8) -> u32 {
     if byte < 0x80 {
-        byte as u32
+        u32::from(byte)
     } else {
         emacs_char::unibyte_to_char(byte)
     }

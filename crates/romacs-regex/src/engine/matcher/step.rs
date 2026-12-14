@@ -99,7 +99,7 @@ pub fn match_exactn_char_at(
         && let Some(&text_byte) = text.get(d)
         && text_byte < 0x80
     {
-        let translated = re_tr(translate, text_byte as u32);
+        let translated = re_tr(translate, u32::from(text_byte));
         if translated < 0x80 {
             return if translated as u8 == ascii_pat_byte {
                 Some((1, 1))
@@ -132,12 +132,12 @@ pub fn match_exactn_char_at(
         if !emacs_char::char_byte8_p(translated) {
             translated = re_tr(translate, translated);
             if let Some(byte) = regex_char_to_unibyte(translated) {
-                translated = byte as u32;
+                translated = u32::from(byte);
             } else {
-                translated = buf_byte as u32;
+                translated = u32::from(buf_byte);
             }
         } else {
-            translated = buf_byte as u32;
+            translated = u32::from(buf_byte);
         }
         if translated as u8 != pat_byte {
             return None;
@@ -182,7 +182,7 @@ pub fn match_charset_at(
     // no-match, matching `re_text_char`'s bounds behavior.)
     let &first_byte = text.get(d)?;
     if first_byte < 0x80 {
-        let translated = re_tr(translate, first_byte as u32);
+        let translated = re_tr(translate, u32::from(first_byte));
         if translated < 0x80 {
             let negate = bytecode[charset_op_pos] == RegexOp::CharsetNot as u8;
             let header = bytecode[charset_op_pos + 1];
@@ -260,7 +260,7 @@ fn match_charset_at_slow(
         ch = re_tr(translate, ch);
         if let Some(byte) = regex_char_to_unibyte(ch) {
             unibyte_char = true;
-            ch = byte as u32;
+            ch = u32::from(byte);
         }
     } else {
         let mut converted = regex_unibyte_to_char(text[d]);
@@ -268,11 +268,11 @@ fn match_charset_at_slow(
             converted = re_tr(translate, converted);
             if let Some(byte) = regex_char_to_unibyte(converted) {
                 unibyte_char = true;
-                ch = byte as u32;
+                ch = u32::from(byte);
             }
         } else {
             unibyte_char = true;
-            ch = text[d] as u32;
+            ch = u32::from(text[d]);
         }
     }
 

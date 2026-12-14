@@ -79,7 +79,7 @@ pub(crate) fn validate_sealed_buffer(pattern: &CompiledPattern) -> bool {
                 // compiler ends every pattern with Succeed/PosixEnd at the
                 // old buffer end, which is where end-targeting jumps land.
                 let offset = extract_number(bytecode, pc + 1);
-                let target = pc as i64 + 3 + offset as i64;
+                let target = pc as i64 + 3 + i64::from(offset);
                 if target < 0 || target >= len as i64 || !is_boundary[target as usize] {
                     return false;
                 }
@@ -88,7 +88,7 @@ pub(crate) fn validate_sealed_buffer(pattern: &CompiledPattern) -> bool {
                 // Matcher convention: counter position = op_pc + 1 + offset,
                 // read/written as a 2-byte number.
                 let offset = extract_number(bytecode, pc + 1);
-                let target = pc as i64 + 1 + offset as i64;
+                let target = pc as i64 + 1 + i64::from(offset);
                 if target < 0 || target + 2 > len as i64 {
                     return false;
                 }
@@ -130,7 +130,7 @@ fn rewrite_keep_string_loops(orig: &[u8]) -> Option<Option<Vec<u8>>> {
             //   p2 - 3:  Jump                     → pc + 3 (body start)
             //   p2:      <continuation>
             let offset = extract_number(orig, pc + 1);
-            let p2 = (pc as i64 + 3 + offset as i64) as usize;
+            let p2 = (pc as i64 + 3 + i64::from(offset)) as usize;
             if p2 < pc + 6 || p2 > orig.len() {
                 return None;
             }
@@ -138,7 +138,7 @@ fn rewrite_keep_string_loops(orig: &[u8]) -> Option<Option<Vec<u8>>> {
             if orig.get(jump_at).copied() != Some(RegexOp::Jump as u8) {
                 return None;
             }
-            let jtarget = (jump_at as i64 + 3 + extract_number(orig, jump_at + 1) as i64) as usize;
+            let jtarget = (jump_at as i64 + 3 + i64::from(extract_number(orig, jump_at + 1))) as usize;
             if jtarget != pc + 3 {
                 return None;
             }
@@ -256,7 +256,7 @@ fn epsilon_successors(bytecode: &[u8], pc: usize) -> SmallVec<[usize; 2]> {
         RegexOp::StartMemory | RegexOp::StopMemory => out.push(pc + 2),
         RegexOp::Jump => {
             let offset = extract_number(bytecode, pc + 1);
-            out.push((pc as i64 + 3 + offset as i64) as usize);
+            out.push((pc as i64 + 3 + i64::from(offset)) as usize);
         }
         RegexOp::OnFailureJump
         | RegexOp::OnFailureKeepStringJump
@@ -265,7 +265,7 @@ fn epsilon_successors(bytecode: &[u8], pc: usize) -> SmallVec<[usize; 2]> {
         | RegexOp::OnFailureJumpSmart => {
             let offset = extract_number(bytecode, pc + 1);
             out.push(pc + 3);
-            out.push((pc as i64 + 3 + offset as i64) as usize);
+            out.push((pc as i64 + 3 + i64::from(offset)) as usize);
         }
         // Consuming ops, Succeed, and the ineligible ops break the cycle.
         _ => {}

@@ -180,7 +180,7 @@ pub(super) fn self_usage() -> io::Result<(Duration, Duration)> {
         }
         usage.assume_init()
     };
-    let part = |t: libc::timeval| Duration::new(t.tv_sec.max(0) as u64, (t.tv_usec.clamp(0, 999_999) as u32) * 1000);
+    let part = |t: libc::timeval| Duration::new(t.tv_sec.max(0).cast_unsigned(), (t.tv_usec.clamp(0, 999_999) as u32) * 1000);
     Ok((part(usage.ru_utime), part(usage.ru_stime)))
 }
 
@@ -295,7 +295,7 @@ pub(super) fn spawn(argv: &[CString], env: &[CString], dir: &CStr, fds: [RawFd; 
             let mut mask: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&mut mask);
             ok(libc::posix_spawnattr_setsigmask(attr, &mask))?;
-            let flags = libc::POSIX_SPAWN_SETSID as libc::c_int | libc::POSIX_SPAWN_SETSIGDEF | libc::POSIX_SPAWN_SETSIGMASK;
+            let flags = libc::c_int::from(libc::POSIX_SPAWN_SETSID) | libc::POSIX_SPAWN_SETSIGDEF | libc::POSIX_SPAWN_SETSIGMASK;
             ok(libc::posix_spawnattr_setflags(attr, flags as libc::c_short))
         })();
         let mut pid: libc::pid_t = 0;

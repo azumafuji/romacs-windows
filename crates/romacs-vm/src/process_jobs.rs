@@ -241,7 +241,7 @@ fn run(request: Request, mut command: std::process::Command, cancel: Arc<AtomicB
             return output;
         }
     };
-    let pid = child.id() as libc::pid_t;
+    let pid = child.id().cast_signed();
     crate::isolate::child_spawned(pid);
     let mut stdin = child.stdin.take();
     let mut stdout = child.stdout.take().unwrap();

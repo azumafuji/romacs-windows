@@ -110,13 +110,13 @@ fn bucket(bytes: &[u8], size: usize) -> usize {
     } else {
         let mut tail = 0u64;
         let mut i = 0;
-        if bytes.len() >= 4 { tail = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as u64; i = 4; }
-        if bytes.len() - i >= 2 { tail = (tail << 16) + u16::from_le_bytes(bytes[i..i+2].try_into().unwrap()) as u64; i += 2; }
-        if i < bytes.len() { tail = (tail << 8) + bytes[i] as u64; }
+        if bytes.len() >= 4 { tail = u64::from(u32::from_le_bytes(bytes[..4].try_into().unwrap())); i = 4; }
+        if bytes.len() - i >= 2 { tail = (tail << 16) + u64::from(u16::from_le_bytes(bytes[i..i+2].try_into().unwrap())); i += 2; }
+        if i < bytes.len() { tail = (tail << 8) + u64::from(bytes[i]); }
         hash = combine(hash, tail);
     }
     let reduced = (hash ^ (hash >> 32)) as u32;
-    ((reduced.wrapping_mul(2_654_435_769) as u64) >> (32 - size.trailing_zeros())) as usize
+    (u64::from(reduced.wrapping_mul(2_654_435_769)) >> (32 - size.trailing_zeros())) as usize
 }
 
 impl Vm {

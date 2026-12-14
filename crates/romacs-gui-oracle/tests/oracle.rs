@@ -179,8 +179,8 @@ fn copy_cell(cap: &mut Capture, from: (i32, i32), to: (i32, i32)) {
 
 fn shift(cap: &Capture, dx: i32, dy: i32) -> Capture {
     let mut out = Capture::new(cap.width, cap.height, WHITE);
-    for y in 0..cap.height as i32 {
-        for x in 0..cap.width as i32 {
+    for y in 0..cap.height.cast_signed() {
+        for x in 0..cap.width.cast_signed() {
             if let Some(p) = cap.get(x - dx, y - dy) {
                 out.set(x, y, p);
             }

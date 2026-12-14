@@ -15,7 +15,7 @@ impl Leaf<'_> {
         };
         let (mut lo, mut hi) = (position(start)?, position(end)?);
         if lo > hi { std::mem::swap(&mut lo, &mut hi); }
-        let character = |v: Value| v.integer_value().filter(|&c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c))
+        let character = |v: Value| v.integer_value().filter(|&c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&c))
             .map(|c| c as u32).ok_or_else(|| Fault::Wrong("characterp", v));
         let (from_c, to_c) = (character(from)?, character(to)?);
         let index = self.vm.buffer_index().map_err(Fault::Error)?;

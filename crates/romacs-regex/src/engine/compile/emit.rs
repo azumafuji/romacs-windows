@@ -67,8 +67,8 @@ impl CompiledPattern {
         let count = bytes.len();
         self.buffer.splice(at..at, bytes.iter().copied());
         if count != 0 {
-            shift_charset_keys(&mut self.multibyte_charsets, at, count as isize);
-            shift_charset_keys(&mut self.charset_class_bits, at, count as isize);
+            shift_charset_keys(&mut self.multibyte_charsets, at, count.cast_signed());
+            shift_charset_keys(&mut self.charset_class_bits, at, count.cast_signed());
         }
     }
 
@@ -126,7 +126,7 @@ fn shift_charset_keys<V>(map: &mut FxHashMap<usize, V>, at: usize, delta: isize)
     }
     let moved: Vec<(usize, V)> = map
         .extract_if(|&pos, _| pos >= at)
-        .map(|(pos, v)| ((pos as isize + delta) as usize, v))
+        .map(|(pos, v)| ((pos.cast_signed() + delta).cast_unsigned(), v))
         .collect();
     for (pos, v) in moved {
         map.insert(pos, v);
@@ -174,7 +174,7 @@ pub(crate) fn store_jump_at(
     target: usize,
 ) -> Result<(), RegexCompileError> {
     buffer[op_pos] = op as u8;
-    let offset = checked_i16_offset(target as isize - (op_pos + 3) as isize)?;
+    let offset = checked_i16_offset(target.cast_signed() - (op_pos + 3).cast_signed())?;
     store_number(buffer, op_pos + 1, offset);
     Ok(())
 }
@@ -219,7 +219,7 @@ pub(crate) fn insert_set_number_at(
     value: usize,
 ) -> Result<(), RegexCompileError> {
     buf.splice_bytecode(at, &[RegexOp::SetNumberAt as u8, 0, 0, 0, 0]);
-    let offset = checked_i16_offset(target_counter_offset as isize)?;
+    let offset = checked_i16_offset(target_counter_offset.cast_signed())?;
     store_number(&mut buf.buffer, at + 1, offset);
     store_number_u16(&mut buf.buffer, at + 3, checked_u16_counter(value)?);
     Ok(())

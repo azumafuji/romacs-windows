@@ -81,7 +81,7 @@ defsubr! { name = "string-to-number", gnu = "data.c:3092", effect = Pure,
             let n = num_bigint::BigInt::parse_bytes(&bytes[start..digits_end], radix).expect("radix digits");
             return Ok(cx.bigint(if negative { -n } else { n }));
         }
-        let n = if negative { -(magnitude as i64) } else { magnitude as i64 };
+        let n = if negative { -magnitude.cast_signed() } else { magnitude.cast_signed() };
         Ok(Value::integer(n).unwrap())
     }
 }

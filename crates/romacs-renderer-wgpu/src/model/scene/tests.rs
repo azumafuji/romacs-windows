@@ -145,7 +145,7 @@ fn scene_validation_and_framing_poll_cancellation() {
     // Many vertices, one triangle: polled through framing.
     calls.set(0);
     let mut points = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
-    points.extend((3..1_000_000).map(|i| [i as f64, 1.0, 0.0]));
+    points.extend((3..1_000_000).map(|i| [f64::from(i), 1.0, 0.0]));
     let vertices = ObjMesh {
         vertices: points,
         triangles: vec![[0, 1, 2]],

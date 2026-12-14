@@ -18,8 +18,8 @@ enum Resolved { Invalid, Unresolved, Program(Value) }
 fn resolve(cx: &mut Leaf<'_>, ccl: Value) -> std::result::Result<Resolved, Fault> {
     let len = cx.vector_len(ccl)?;
     if len <= HEADER_MAIN || len > i32::MAX as usize { return Ok(Resolved::Invalid); }
-    let int = |v: Value| v.integer_value().is_some_and(|n| (i32::MIN as i64..=i32::MAX as i64).contains(&n));
-    let index = |v: Value| v.integer_value().is_some_and(|n| (0..=i32::MAX as i64).contains(&n));
+    let int = |v: Value| v.integer_value().is_some_and(|n| (i64::from(i32::MIN)..=i64::from(i32::MAX)).contains(&n));
+    let index = |v: Value| v.integer_value().is_some_and(|n| (0..=i64::from(i32::MAX)).contains(&n));
     let mut items = Vec::with_capacity(len);
     let mut unresolved = false;
     for i in 0..len {

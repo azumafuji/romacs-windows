@@ -342,7 +342,7 @@ impl Nfa {
     fn epsilon(&self, pc: usize) -> Epsilon {
         let bytecode = &*self.bytecode;
         let jump_target =
-            |at: usize| (at as i64 + 3 + extract_number(bytecode, at + 1) as i64) as usize;
+            |at: usize| (at as i64 + 3 + i64::from(extract_number(bytecode, at + 1))) as usize;
         match RegexOp::from_byte(bytecode[pc]) {
             Some(RegexOp::NoOp) => Epsilon::Next(pc + 1),
             Some(RegexOp::StartMemory | RegexOp::StopMemory) => Epsilon::Next(pc + 2),

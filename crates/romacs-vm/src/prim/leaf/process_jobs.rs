@@ -16,7 +16,7 @@ impl Leaf<'_> {
     pub(crate) fn process_result(&mut self, id: i64) -> Out {
         let id = u64::try_from(id).map_err(|_| Fault::Error("Invalid process identity".into()))?;
         let Some(output) = self.vm.process_jobs.result(id).map_err(Fault::Error)? else { return Ok(Value::NIL); };
-        let status = output.status.map(|n| Value::integer(n as i64).unwrap()).unwrap_or(Value::NIL);
+        let status = output.status.map(|n| Value::integer(i64::from(n)).unwrap()).unwrap_or(Value::NIL);
         let stdout = self.string(&String::from_utf8_lossy(&output.stdout));
         let stderr = self.string(&String::from_utf8_lossy(&output.stderr));
         let error = output.error.as_deref().map(|s| self.string(s)).unwrap_or(Value::NIL);
@@ -35,7 +35,7 @@ impl Leaf<'_> {
         let ids = self.vm.process_jobs.ready();
         let mut list = Value::NIL;
         for id in ids.into_iter().rev() {
-            let id = Value::integer(id as i64).map_err(Fault::Error)?;
+            let id = Value::integer(id.cast_signed()).map_err(Fault::Error)?;
             list = self.cons(id, list);
         }
         Ok(list)

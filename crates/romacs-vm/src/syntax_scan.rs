@@ -579,7 +579,7 @@ impl<T: Text> Scanner<'_, T> {
             self.poll_counted(&mut steps)?;
             from = self.text.dec(from);
             let prev_syntax = syntax;
-            let mut c = self.text.char_at(from) as i32;
+            let mut c = self.text.char_at(from).cast_signed();
             syntax = self.text.syntax(from);
             let mut code = syntax & 0xff;
             let com2start = comstart_first(syntax) && comstart_second(prev_syntax)
@@ -967,7 +967,7 @@ impl<T: Text> Scanner<'_, T> {
                                 if stopbefore { At::Stop } else {
                                     cur!().last = prev_from.char;
                                     state.instring = if delimiter == Token::String {
-                                        self.text.char_at(prev_from) as i32
+                                        self.text.char_at(prev_from).cast_signed()
                                     } else {
                                         ST_STRING_STYLE
                                     };

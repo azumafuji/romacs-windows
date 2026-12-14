@@ -115,7 +115,7 @@ pub fn parent_pid() -> i32 {
         p_read(Fact::Pid, "ppid".into());
         return 0;
     }
-    crate::host_calls::counted("ppid", || std::os::unix::process::parent_id() as i32)
+    crate::host_calls::counted("ppid", || std::os::unix::process::parent_id().cast_signed())
 }
 
 /// The worker's end of an isolate's signals: SIGUSR1 notes an interrupt for
@@ -326,7 +326,7 @@ pub fn spawn_isolate(program: &Path, args: &[OsString], socket: OwnedFd) -> io::
     let mut command = command(program)?;
     command.arg("--isolate").arg("0").args(args).stdin(socket).stdout(std::process::Stdio::null());
     if let Ok(root) = super::env::found_runtime() { command.env("ROMACS_RUNTIME_ROOT", root); }
-    Ok(command.spawn()?.id() as i32)
+    Ok(command.spawn()?.id().cast_signed())
 }
 
 /// End this process now with CODE: no destructor, atexit handler or
@@ -344,7 +344,7 @@ static FORKED: AtomicBool = AtomicBool::new(false);
 /// caller (/proc/self/task): those a fork from the caller would lose.
 // HOST(pure): reads /proc/self/task
 pub fn other_threads() -> io::Result<Vec<i32>> {
-    let (main, caller) = (std::process::id() as i32, rustix::thread::gettid().as_raw_nonzero().get());
+    let (main, caller) = (std::process::id().cast_signed(), rustix::thread::gettid().as_raw_nonzero().get());
     let mut others = Vec::new();
     for entry in std::fs::read_dir("/proc/self/task")? {
         let tid = entry?.file_name().to_string_lossy().parse::<i32>().map_err(io::Error::other)?;

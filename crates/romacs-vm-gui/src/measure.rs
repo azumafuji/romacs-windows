@@ -108,13 +108,13 @@ mod tests {
             self.vm.display_apply_layout(&ends).unwrap();
             // A TAB's stretch stands for it as '\t'.
             let glyphs = frame.glyph_list().iter().filter_map(|g| match g {
-                FrameGlyph::Char { window_id, char, x, y, width, height, row_role, .. } if window_id.get() == id as i64 =>
+                FrameGlyph::Char { window_id, char, x, y, width, height, row_role, .. } if window_id.get() == id.cast_signed() =>
                     Some((*char, *x, *y, *width, *height, *row_role)),
-                FrameGlyph::Stretch { window_id, x, y, width, height, row_role, .. } if window_id.get() == id as i64 =>
+                FrameGlyph::Stretch { window_id, x, y, width, height, row_role, .. } if window_id.get() == id.cast_signed() =>
                     Some(('\t', *x, *y, *width, *height, *row_role)),
                 _ => None,
             }).collect();
-            let cursor = frame.window_cursors.iter().find(|c| c.window_id.get() == id as i64).map(|c| (c.x, c.y, c.width, c.height));
+            let cursor = frame.window_cursors.iter().find(|c| c.window_id.get() == id.cast_signed()).map(|c| (c.x, c.y, c.width, c.height));
             let rows = ends.iter().find(|e| e.id == id).map(|e| e.rows.clone()).unwrap_or_default();
             Paint { glyphs, cursor, window_width, window_height, rows }
         }

@@ -64,7 +64,7 @@ fn insert_from(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
             saved[1] = fixnum(next as i64 + 1);
             continue;
         }
-        let character = arg.integer_value().is_some_and(|c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c));
+        let character = arg.integer_value().is_some_and(|c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&c));
         if !character {
             match cx.string_chars(arg) {
                 Some(0) => { saved[1] = fixnum(next as i64 + 1); continue; }
@@ -266,7 +266,7 @@ fn self_insert_command(cx, n: Value; optional c: Value) -> Step {
     let event = cx.known_symbol(Known::LastCommandEvent);
     let c = if c == Value::NIL { cx.variable_value(event)?.unwrap_or(Value::NIL) } else { cx.store_variable(event, c)?; c };
     if count < 0 { return Err(Fault::Error(format!("Negative repetition argument {count}"))); }
-    let character = c.integer_value().is_some_and(|c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c));
+    let character = c.integer_value().is_some_and(|c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&c));
     let table = cx.known_symbol(Known::TranslationTableForInput);
     if count == 1 && character && cx.variable_value(table)?.unwrap_or(Value::NIL) == Value::NIL {
         if !amalgamate(cx)? {

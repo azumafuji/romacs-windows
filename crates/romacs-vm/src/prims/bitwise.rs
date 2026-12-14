@@ -113,7 +113,7 @@ defsubr! { name = "logcount", gnu = "data.c:3530", effect = Pure,
         } else {
             n.limbs().iter().map(|w| u64::from(w.count_ones())).sum()
         };
-        Value::integer(ones as i64).map_err(Fault::Error)
+        Value::integer(ones.cast_signed()).map_err(Fault::Error)
     }
 }
 

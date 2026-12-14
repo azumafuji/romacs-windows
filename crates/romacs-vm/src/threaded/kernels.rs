@@ -130,7 +130,7 @@ pub(super) fn sequence_read_value(vm: &Vm, x: Value, y: Value, argc: usize) -> V
         match object {
             data::Object::String(s) | data::Object::RawString(s) => s
                 .char_code(coordinates::CharOffset(at))
-                .and_then(|c| Value::fixnum(c as i64)),
+                .and_then(|c| Value::fixnum(i64::from(c))),
             data::Object::Vector(s) | data::Object::Record(s) => s.get(at).copied(),
             // A char table's own value when it is an immediate: nil
             // reads the parent, and a uniprop table's compressed block

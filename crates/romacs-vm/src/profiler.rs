@@ -201,7 +201,7 @@ impl Vm {
         // A plain load first: most boundaries see no tick, and need no swap.
         if let Some(cpu) = &self.profiler.cpu && cpu.ticks.load(Ordering::Relaxed) > 0 {
             let ticks = cpu.ticks.swap(0, Ordering::Relaxed);
-            self.profile_record(Which::Cpu, ticks.min(i64::MAX as u64) as i64);
+            self.profile_record(Which::Cpu, ticks.min(i64::MAX as u64).cast_signed());
         }
         if let Some(mark) = self.profiler.memory {
             let bytes = self.allocated_since(mark);
@@ -221,7 +221,7 @@ impl Vm {
     /// it compacted is the memory meter's new base.
     pub(super) fn profile_collection_end(&mut self) {
         if let Some(cpu) = &self.profiler.cpu {
-            let ticks = cpu.ticks.swap(0, Ordering::Relaxed).min(i64::MAX as u64) as i64;
+            let ticks = cpu.ticks.swap(0, Ordering::Relaxed).min(i64::MAX as u64).cast_signed();
             if let Some(log) = &mut self.profiler.cpu_log {
                 log.gc = saturated_add(log.gc, ticks);
             }
@@ -249,11 +249,11 @@ impl Vm {
     /// Bytes allocated since MARK: GNU's `malloc_probe` sizes, an entry and
     /// its payload as the allocation funnels count them (data.rs).
     fn allocated_since(&self, mark: HeapMark) -> i64 {
-        self.allocation.allocated.saturating_sub(mark.0).min(i64::MAX as u64) as i64
+        self.allocation.allocated.saturating_sub(mark.0).min(i64::MAX as u64).cast_signed()
     }
     fn profiler_log(&self) -> Log {
-        let depth = self.forwarded.integer("profiler-max-stack-depth").clamp(0, i32::MAX as i64) as usize;
-        let size = self.forwarded.integer("profiler-log-size").clamp(0, i32::MAX as i64) as usize;
+        let depth = self.forwarded.integer("profiler-max-stack-depth").clamp(0, i64::from(i32::MAX)) as usize;
+        let size = self.forwarded.integer("profiler-log-size").clamp(0, i64::from(i32::MAX)) as usize;
         Log::new(depth, size)
     }
 
@@ -267,7 +267,7 @@ impl Vm {
             return Err("Invalid sampling interval".into());
         }
         let ticks = Arc::new(AtomicU64::new(0));
-        let sampler = crate::host::cpu_sampler(interval as u64, ticks.clone())
+        let sampler = crate::host::cpu_sampler(interval.cast_unsigned(), ticks.clone())
             .map_err(|_| "Unable to start profiler timer".to_string())?;
         if self.profiler.cpu_log.is_none() {
             self.profiler.cpu_log = Some(self.profiler_log());

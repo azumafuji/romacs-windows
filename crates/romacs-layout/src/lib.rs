@@ -1070,7 +1070,7 @@ fn underline_placement(face: &Face, font: &romacs_display_protocol::font::Resolv
     }
     let position = if rules.use_position && font.underline.position >= 0 { font.underline.position }
         else { (font.descent_px.round() as i32 + 1) / 2 };
-    (UnderlinePosition::FontMetric { offset_from_baseline: position.max(rules.minimum_offset.min(i32::MAX as u32) as i32) }, thickness)
+    (UnderlinePosition::FontMetric { offset_from_baseline: position.max(rules.minimum_offset.min(i32::MAX as u32).cast_signed()) }, thickness)
 }
 
 /// A face's ascent, height, nominal advance and space width.

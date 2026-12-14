@@ -29,11 +29,11 @@ impl RasterizedWindowIcon {
         // Winit's cross-platform icon API expects straight-alpha RGBA.
         let mut rgba = self.premultiplied_rgba.clone();
         for px in rgba.chunks_exact_mut(4) {
-            let a = px[3] as f32 / 255.0;
+            let a = f32::from(px[3]) / 255.0;
             if a > 0.0 && a < 1.0 {
-                px[0] = (px[0] as f32 / a).min(255.0) as u8;
-                px[1] = (px[1] as f32 / a).min(255.0) as u8;
-                px[2] = (px[2] as f32 / a).min(255.0) as u8;
+                px[0] = (f32::from(px[0]) / a).min(255.0) as u8;
+                px[1] = (f32::from(px[1]) / a).min(255.0) as u8;
+                px[2] = (f32::from(px[2]) / a).min(255.0) as u8;
             }
         }
         winit::icon::RgbaIcon::new(rgba, self.width, self.height)

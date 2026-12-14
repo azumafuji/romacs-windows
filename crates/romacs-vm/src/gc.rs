@@ -853,14 +853,14 @@ impl Vm {
             let met = record.met().map_or(Value::NIL, |name| self.intern(name));
             let command = record.command.map_or(Value::NIL, |name| self.make_lisp_string(name.into_bytes(), true));
             let kind = self.intern(kind);
-            let ms = self.allocate_object(data::Object::Float(record.us as f64 / 1000.0));
+            let ms = self.allocate_object(data::Object::Float(f64::from(record.us) / 1000.0));
             let at = record.at.map_or(Value::NIL, |at| self.allocate_object(data::Object::Float(at)));
             let size = |n: usize| Value::integer(i64::try_from(n).expect("a heap's size fits i64")).expect("a heap's size fits fixnum");
             let late = self.allocate_object(data::Object::Float(record.late));
             let row = self.list_value(&[kind, ms, met, command, at, size(record.objects), size(record.bytes), late]);
             result = self.alloc_cons(row, result);
         }
-        self.alloc_cons(Value::integer(dropped as i64).expect("a count fits fixnum"), result)
+        self.alloc_cons(Value::integer(dropped.cast_signed()).expect("a count fits fixnum"), result)
     }
     /// Read every page of the tables a sweep writes, looking for a key press
     /// every `FAULT_POLL` pages: what the system swapped out while Romacs

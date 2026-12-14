@@ -151,10 +151,10 @@ fn decode_from<B: Iterator<Item = u8>>(bytes: &mut B, length: usize, url: bool, 
     loop {
         let Some((_, v)) = next(bytes) else { return Some(out) };
         if v == 0 { return None; }
-        let mut value = ((v - 1) as u32) << 18;
+        let mut value = (v - 1).cast_unsigned() << 18;
         let (_, v) = next(bytes)?;
         if v == 0 { return None; }
-        value += ((v - 1) as u32) << 12;
+        value += (v - 1).cast_unsigned() << 12;
         out.push((value >> 16) as u8);
         let Some((c, v)) = next(bytes) else { return short(out) };
         if c == b'=' {
@@ -166,12 +166,12 @@ fn decode_from<B: Iterator<Item = u8>>(bytes: &mut B, length: usize, url: bool, 
             continue;
         }
         if v == 0 { return None; }
-        value += ((v - 1) as u32) << 6;
+        value += (v - 1).cast_unsigned() << 6;
         out.push((value >> 8) as u8);
         let Some((c, v)) = next(bytes) else { return short(out) };
         if c == b'=' { continue; }
         if v == 0 { return None; }
-        value += (v - 1) as u32;
+        value += (v - 1).cast_unsigned();
         out.push(value as u8);
     }
 }

@@ -494,7 +494,7 @@ fn maybe_quit(cx) {
 // a status change, a finished connection, room to write): a caller compares two readings to
 // tell whether any wait found anything in between.
 defsubr! { name = "romacs--proc-activity", gnu = "romacs:process", effect = Reads,
-fn proc_activity(cx) { Value::integer(cx.process_activity() as i64).map_err(Fault::Error) }}
+fn proc_activity(cx) { Value::integer(cx.process_activity().cast_signed()).map_err(Fault::Error) }}
 
 defsubr! { name = "romacs--proc-input-pending", gnu = "process.c:5566", effect = Global,
 fn proc_input_pending(cx) { Ok(if cx.process_input_pending()? { Value::TRUE } else { Value::NIL }) }}

@@ -5,7 +5,7 @@ impl Leaf<'_> {
         let path = std::ffi::CString::new(path).map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))?;
         let usage = crate::host::statvfs(&path)?;
         let block = i128::from(usage.fragment);
-        Ok([i128::from(usage.blocks) * block, i128::from(usage.free) * block, i128::from(usage.available as i64) * block])
+        Ok([i128::from(usage.blocks) * block, i128::from(usage.free) * block, i128::from(usage.available.cast_signed()) * block])
     }
 
     pub(crate) fn file_attribute_identity(&mut self, id: u32, group: bool, named: bool) -> Value {

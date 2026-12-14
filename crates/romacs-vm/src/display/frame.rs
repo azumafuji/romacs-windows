@@ -172,7 +172,7 @@ impl Vm {
         let limit = rows.max(window_rows) as usize;
         let lines = crate::window::newlines(b, from, to, limit) as i32;
         let top = if start <= window_start { -lines } else { lines };
-        Ok((top, -top < rows as i32 && top < window_rows as i32))
+        Ok((top, -top < rows.cast_signed() && top < window_rows.cast_signed()))
     }
     /// The selected top-level frame at the start of a host redisplay.
     pub(crate) fn freeze_host_frame(&mut self) -> (std::time::Instant, Result<romacs_layout_input::FrameSnapshot>) {

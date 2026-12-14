@@ -233,10 +233,10 @@ impl Value {
     /// the native stack.
     #[inline(always)]
     pub fn fixnum(n: i64) -> Option<Self> {
-        (Self::MIN_FIXNUM..=Self::MAX_FIXNUM).contains(&n).then_some(Self(((n as u64) << 2) | 1))
+        (Self::MIN_FIXNUM..=Self::MAX_FIXNUM).contains(&n).then_some(Self((n.cast_unsigned() << 2) | 1))
     }
     pub(crate) fn integer_value(self) -> Option<i64> {
-        (self.tag() == 1).then_some((self.0 as i64) >> 2)
+        (self.tag() == 1).then_some(self.0.cast_signed() >> 2)
     }
     pub fn as_integer(self) -> Result<i64> {
         self.integer_value()

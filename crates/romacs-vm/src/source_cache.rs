@@ -102,7 +102,7 @@ impl Vm {
                 ];
                 let values = values
                     .into_iter()
-                    .map(|v| Value::integer(v as i64))
+                    .map(|v| Value::integer(v.cast_signed()))
                     .collect::<Result<Vec<_>>>()?;
                 Ok(self.allocate_object(data::Object::Vector(values)))
             }

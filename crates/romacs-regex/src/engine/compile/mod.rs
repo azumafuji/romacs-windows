@@ -150,7 +150,7 @@ pub fn regex_compile_lisp_with_translation(
             b'^' => {
                 if !(p == 1 || at_begline_loc_p(pattern_bytes, p)) {
                     goto_normal_char(
-                        c as u32,
+                        u32::from(c),
                         &mut buf,
                         &mut pending_exact,
                         &mut laststart,
@@ -170,7 +170,7 @@ pub fn regex_compile_lisp_with_translation(
             b'$' => {
                 if !(p == plen || at_endline_loc_p(pattern_bytes, p)) {
                     goto_normal_char(
-                        c as u32,
+                        u32::from(c),
                         &mut buf,
                         &mut pending_exact,
                         &mut laststart,
@@ -200,7 +200,7 @@ pub fn regex_compile_lisp_with_translation(
                 let Some(mut last) = laststart else {
                     // No previous expression to repeat — treat as literal
                     goto_normal_char(
-                        c as u32,
+                        u32::from(c),
                         &mut buf,
                         &mut pending_exact,
                         &mut laststart,
@@ -658,7 +658,7 @@ pub fn regex_compile_lisp_with_translation(
                             // atom is literal text beginning with `{`.
                             p = interval_start;
                             goto_normal_char(
-                                b'{' as u32,
+                                u32::from(b'{'),
                                 &mut buf,
                                 &mut pending_exact,
                                 &mut laststart,
@@ -681,7 +681,7 @@ pub fn regex_compile_lisp_with_translation(
                         if buf.multibyte && c2 >= 0x80 {
                             let char_start = p - 1;
                             let (code, len) = decode_pattern_char(pattern_bytes, char_start, true)
-                                .unwrap_or((c2 as u32, 1));
+                                .unwrap_or((u32::from(c2), 1));
                             p = char_start + len;
                             goto_normal_char(
                                 code,
@@ -692,7 +692,7 @@ pub fn regex_compile_lisp_with_translation(
                             );
                         } else {
                             goto_normal_char(
-                                c2 as u32,
+                                u32::from(c2),
                                 &mut buf,
                                 &mut pending_exact,
                                 &mut laststart,
@@ -710,7 +710,7 @@ pub fn regex_compile_lisp_with_translation(
                 if buf.multibyte && c >= 0x80 {
                     let char_start = p - 1;
                     let (code, len) = decode_pattern_char(pattern_bytes, char_start, true)
-                        .unwrap_or((c as u32, 1));
+                        .unwrap_or((u32::from(c), 1));
                     p = char_start + len;
                     goto_normal_char(
                         code,
@@ -721,7 +721,7 @@ pub fn regex_compile_lisp_with_translation(
                     );
                 } else {
                     goto_normal_char(
-                        c as u32,
+                        u32::from(c),
                         &mut buf,
                         &mut pending_exact,
                         &mut laststart,
@@ -913,7 +913,7 @@ fn goto_normal_char(
                 byte = translated_byte;
             }
         }
-        byte as u32
+        u32::from(byte)
     };
 
     let mut encoded = [0u8; emacs_char::MAX_MULTIBYTE_LENGTH];
@@ -956,6 +956,6 @@ fn decode_pattern_char(bytes: &[u8], pos: usize, multibyte: bool) -> Option<(u32
     if multibyte {
         Some(emacs_char::string_char(&bytes[pos..]))
     } else {
-        Some((bytes[pos] as u32, 1))
+        Some((u32::from(bytes[pos]), 1))
     }
 }

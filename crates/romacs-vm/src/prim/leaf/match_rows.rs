@@ -17,7 +17,7 @@ impl Words {
             return None;
         }
         query.sets.iter().map(|set| match &set[..] {
-            [term] if term.kind == Kind::Exact && !term.inverse && !term.text.contains(&(b' ' as u32)) => {
+            [term] if term.kind == Kind::Exact && !term.inverse && !term.text.contains(&u32::from(b' ')) => {
                 let word = term.text.iter().map(|&c| u8::try_from(c).ok().filter(u8::is_ascii)).collect::<Option<Vec<u8>>>()?;
                 Some((word, term.sensitive))
             }
@@ -116,7 +116,7 @@ impl Leaf<'_> {
         let row = self.elements(row)?.into_owned();
         let ascii = |corpus: &mut Corpus, fold: &Option<CaseFold>, text: &[u8]| {
             for &b in text {
-                corpus.original.push(b as u32);
+                corpus.original.push(u32::from(b));
                 if let Some(fold) = fold { corpus.folded.push(fold.ascii[b as usize]); }
             }
         };

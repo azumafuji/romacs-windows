@@ -684,7 +684,7 @@ mod gpu {
         let (cols, rows) = (110_u16, 36_u32);
         let (w, h) = (10 + u32::from(cols) * 9, 40 + rows * 22);
         let frame = super::super::super::tests::frame(1, rows, cols);
-        let animation = |top: i32| TextAnimation { window: 1, top, cols: cols.into(), rows, anchor: None, rise: None, row_byte: None, fps: 25, moving: top > -(rows as i32),
+        let animation = |top: i32| TextAnimation { window: 1, top, cols: cols.into(), rows, anchor: None, rise: None, row_byte: None, fps: 25, moving: top > -rows.cast_signed(),
                                                    still: true, kind: TextAnimationKind::Logo { cell_aspect: 9.0 / 22.0, epoch: 0, colours: Default::default() } };
         let mut renderer = WgpuRenderer::with_device(std::sync::Arc::new(device.clone()),
                                                      std::sync::Arc::new(queue.clone()), w, h, FORMAT, 1.0);
@@ -710,7 +710,7 @@ mod gpu {
         let Some(Drawn::Scene(at)) = first else { panic!("the landing draws as a scene: {first:?}") };
         assert!(at.x0 >= 5.0 && at.y0 >= 20.0, "the placement sits in the block: {at:?}");
         assert_eq!(placement.len(), 1);
-        assert_eq!(show(-(rows as i32)), (Some(Drawn::Hidden), vec![]), "out of view nothing of it is drawn");
+        assert_eq!(show(-rows.cast_signed()), (Some(Drawn::Hidden), vec![]), "out of view nothing of it is drawn");
         assert_eq!(show(0), (Some(Drawn::Scene(at)), placement.clone()), "back in view, the same placement where it was");
         let up = at - kurbo::Vec2::new(0.0, 22.0);
         assert_eq!(show(-1), (Some(Drawn::Scene(up)), placement.clone()), "one line up, it moves with the block");

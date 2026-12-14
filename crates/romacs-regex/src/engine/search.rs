@@ -168,7 +168,7 @@ pub fn start_anchor(bytecode: &[u8]) -> StartAnchor {
             RegexOp::NoOp => stack.push(pc + 1),
             RegexOp::StartMemory | RegexOp::StopMemory => stack.push(pc + 2),
             RegexOp::Jump => {
-                let target = pc as i64 + 3 + extract_number(bytecode, pc + 1) as i64;
+                let target = pc as i64 + 3 + i64::from(extract_number(bytecode, pc + 1));
                 let Ok(target) = usize::try_from(target) else {
                     return StartAnchor::None;
                 };
@@ -179,7 +179,7 @@ pub fn start_anchor(bytecode: &[u8]) -> StartAnchor {
             | RegexOp::OnFailureJumpLoop
             | RegexOp::OnFailureJumpNastyloop
             | RegexOp::OnFailureJumpSmart => {
-                let target = pc as i64 + 3 + extract_number(bytecode, pc + 1) as i64;
+                let target = pc as i64 + 3 + i64::from(extract_number(bytecode, pc + 1));
                 let Ok(target) = usize::try_from(target) else {
                     return StartAnchor::None;
                 };
@@ -217,7 +217,7 @@ fn syntax_lead_scan(
 /// Where a forward search's candidates end (and every candidate stops).
 #[inline]
 fn forward_end(start: usize, text_len: usize, range: isize) -> usize {
-    start.saturating_add(range.max(0) as usize).min(text_len)
+    start.saturating_add(range.max(0).cast_unsigned()).min(text_len)
 }
 
 /// Work per byte of the searched span that a forward search's candidates
@@ -649,7 +649,7 @@ fn search_unchecked(
                 }
             }
         } else {
-            let end = start.saturating_sub((-range) as usize);
+            let end = start.saturating_sub((-range).cast_unsigned());
             if use_fastmap {
                 let unfolded;
                 let folded = match translate {

@@ -17,7 +17,7 @@ impl Leaf<'_> {
         let id = self.vm.isolate_start(&program, &strings).map_err(Fault::Error)?;
         // A parked wait's descriptors lack the new worker's.
         self.vm.isolate_wake_waits();
-        Value::integer(id as i64).map_err(Fault::Error)
+        Value::integer(id.cast_signed()).map_err(Fault::Error)
     }
 
     pub(crate) fn isolate_post(&mut self, id: u64, kind: Value, generation: Value, value: Value) -> std::result::Result<(), Fault> {
@@ -149,7 +149,7 @@ impl Leaf<'_> {
     pub(crate) fn isolate_fork_request(&mut self, zygote: u64) -> Out {
         let id = self.vm.isolate_fork_request(zygote).map_err(Fault::Error)?;
         self.vm.isolate_wake_waits();
-        Value::integer(id as i64).map_err(Fault::Error)
+        Value::integer(id.cast_signed()).map_err(Fault::Error)
     }
 
     pub(crate) fn isolate_fork(&mut self, generation: u64) -> Out {
@@ -185,7 +185,7 @@ impl Leaf<'_> {
             (name, stamp).hash(&mut hasher);
         }
         // A fixnum: the digest's top bits dropped.
-        Value::integer((hasher.finish() >> 3) as i64).map_err(Fault::Error)
+        Value::integer((hasher.finish() >> 3).cast_signed()).map_err(Fault::Error)
     }
 
     pub(crate) fn isolate_name_process(&mut self, name: Value) -> Out {
@@ -206,13 +206,13 @@ impl Leaf<'_> {
         let Some((count, digest)) = crate::host::thread_affinity(tid) else { return Ok(Value::NIL) };
         let count = Value::integer(i64::from(count)).map_err(Fault::Error)?;
         // A fixnum: the digest's top bits dropped.
-        let digest = Value::integer((digest >> 3) as i64).map_err(Fault::Error)?;
+        let digest = Value::integer((digest >> 3).cast_signed()).map_err(Fault::Error)?;
         Ok(self.vm.keymap_cons(count, digest))
     }
 
     pub(crate) fn isolate_pss(&mut self, id: Option<u64>) -> Out {
         let kilobytes = self.vm.isolate_pss(id).map_err(Fault::Error)?;
-        Value::integer(kilobytes as i64).map_err(Fault::Error)
+        Value::integer(kilobytes.cast_signed()).map_err(Fault::Error)
     }
 
     pub(crate) fn isolate_pool_memory(&mut self) -> u64 {

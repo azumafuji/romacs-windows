@@ -466,8 +466,8 @@ fn median_color(px: &[Rgb], alpha: &[f32], min_alpha: f32) -> Rgb {
 
 /// Read every whole cell from `origin` to the capture's edges.
 pub fn read_grid(cap: &Capture, model: &FontModel, origin: [i32; 2]) -> Grid {
-    let cols = ((cap.width as i32 - origin[0]) / model.cell_w).max(0) as usize;
-    let rows = ((cap.height as i32 - origin[1]) / model.line_h()).max(0) as usize;
+    let cols = ((cap.width.cast_signed() - origin[0]) / model.cell_w).max(0) as usize;
+    let rows = ((cap.height.cast_signed() - origin[1]) / model.line_h()).max(0) as usize;
     read_grid_sized(cap, model, origin, rows, cols)
 }
 

@@ -326,5 +326,5 @@ fn lossage_size(cx; optional arg: Value) {
 // fills its reverse map again when this moves.
 defsubr! { name = "romacs--keymap-generation", gnu = "keymap.c:2505", effect = Reads,
 fn romacs_keymap_generation(cx) {
-    Value::integer((cx.keymap_generation() & 0x0fff_ffff_ffff_ffff) as i64).map_err(Fault::Error)
+    Value::integer((cx.keymap_generation() & 0x0fff_ffff_ffff_ffff).cast_signed()).map_err(Fault::Error)
 }}

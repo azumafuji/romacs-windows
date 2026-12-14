@@ -121,7 +121,7 @@ impl CollectionLog {
             self.dropped += 1;
             return None;
         }
-        let us = (elapsed_ns.unwrap_or(0) / 1_000).min(u32::MAX as u64) as u32;
+        let us = (elapsed_ns.unwrap_or(0) / 1_000).min(u64::from(u32::MAX)) as u32;
         Some(CollectionRecord { idle, explicit, minor, us, late, ..CollectionRecord::default() })
     }
 }

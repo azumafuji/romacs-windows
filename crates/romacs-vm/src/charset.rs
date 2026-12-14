@@ -7,7 +7,7 @@ pub(super) mod map;
 
 impl Record {
     pub fn code_index(&self, code: u32) -> i32 {
-        if self.linear { return code.wrapping_sub(self.min) as i32; }
+        if self.linear { return code.wrapping_sub(self.min).cast_signed(); }
         let mut index = 0u32;
         let mut stride = 1u32;
         for i in 0..4 {
@@ -16,12 +16,12 @@ impl Record {
             index = index.wrapping_add((byte-self.space[2*i]).wrapping_mul(stride));
             stride = stride.wrapping_mul(self.space[2*i+1]-self.space[2*i]+1);
         }
-        index.wrapping_sub(self.index_offset as u32) as i32
+        index.wrapping_sub(self.index_offset.cast_unsigned()).cast_signed()
     }
     /// GNU `INDEX_TO_CODE_POINT`.
     pub fn code_point(&self, index: u32) -> u32 {
         if self.linear { return index.wrapping_add(self.min); }
-        let mut index = index.wrapping_add(self.index_offset as u32);
+        let mut index = index.wrapping_add(self.index_offset.cast_unsigned());
         let mut code = 0;
         for i in 0..4 {
             let n = self.space[2*i+1] - self.space[2*i] + 1;
@@ -39,8 +39,8 @@ impl Record {
             if from < 0 || to < 0 { continue; }
             for (k, index) in (from..=to).enumerate() {
                 let c = entry.character + k as u32;
-                tables.encoder.entry(c).or_insert(index as u32);
-                tables.decoder.insert(index as u32, c);
+                tables.encoder.entry(c).or_insert(index.cast_unsigned());
+                tables.decoder.insert(index.cast_unsigned(), c);
             }
         }
         tables
@@ -53,14 +53,14 @@ impl Record {
     }
     pub(super) fn initialize_map(&mut self, entries: &[map::Entry]) {
         let Some(first) = entries.first() else { return };
-        let mut min_char = first.character as i64;
+        let mut min_char = i64::from(first.character);
         let mut max_char = min_char;
         let mut nonascii_min = 0x3f_ff_ff;
         for entry in entries {
             let from_index = self.code_index(entry.from);
             let to_index = self.code_index(entry.to);
             if from_index < 0 || to_index < 0 { continue; }
-            let from_char = entry.character as i64;
+            let from_char = i64::from(entry.character);
             let to_char = from_char + i64::from(to_index - from_index);
             if to_char > max_char { max_char = to_char; }
             else if from_char < min_char { min_char = from_char; }
@@ -270,7 +270,7 @@ impl Vm {
             let space_value = self.allocate_object(data::Object::Vector(
                 space
                     .iter()
-                    .map(|v| Value::integer(*v as i64).unwrap())
+                    .map(|v| Value::integer(i64::from(*v)).unwrap())
                     .collect(),
             ));
             let props = [
@@ -293,7 +293,7 @@ impl Vm {
                     ":ascii-compatible-p",
                     if compatible { Value::TRUE } else { Value::NIL },
                 ),
-                (":code-offset", Value::integer(offset as i64).unwrap()),
+                (":code-offset", Value::integer(i64::from(offset)).unwrap()),
             ];
             let mut plist = Value::NIL;
             for (key, value) in props.into_iter().rev() {
@@ -307,8 +307,8 @@ impl Vm {
             attrs[2] = plist;
             self.charsets.records.push(Record {
                 attrs,
-                min_char: offset as i64,
-                max_char: offset as i64 + if id == 3 { 0x3f_ff_7f } else { (space[1] | (space[3] << 8) | (space[5] << 16)) - space[0] } as i64,
+                min_char: i64::from(offset),
+                max_char: i64::from(offset) + i64::from(if id == 3 { 0x3f_ff_7f } else { (space[1] | (space[3] << 8) | (space[5] << 16)) - space[0] }),
                 fast_map: [0; 190],
                 linear: true,
                 index_offset: 0,
