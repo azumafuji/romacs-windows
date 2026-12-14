@@ -1170,37 +1170,70 @@ SORT-FUNCTION is a function to sort groups in the tree
       (setq tree (tabulated-list-groups-sort tree sort-function)))
     (tabulated-list-groups-flatten tree)))
 
+(defun tabulated-list--trie-child (node key)
+  "Return or create child of trie NODE for KEY."
+  (let* ((table (aref node 0))
+         (child (if table
+                    (gethash key table)
+                  (cdr (assoc key (aref node 1))))))
+    (unless child
+      (setq child (vector nil nil nil 0))
+      (let ((order (cons (cons key child) (aref node 1))))
+        (aset node 1 order)
+        (cond
+         (table
+          (puthash key child table))
+         ((nthcdr 4 order)
+          (setq table (make-hash-table :test #'equal))
+          (dolist (pair order)
+            (puthash (car pair) (cdr pair) table))
+          (aset node 0 table)))))
+    child))
+
+(defun tabulated-list--trie-add-entry (node entry)
+  "Add ENTRY to leaf trie NODE if not already present (under `eql')."
+  (let ((set (aref node 3)))
+    (if (hash-table-p set)
+        (unless (gethash entry set)
+          (puthash entry t set)
+          (aset node 2 (cons entry (aref node 2))))
+      (let ((entries (aref node 2)))
+        (unless (memql entry entries)
+          (setq entries (cons entry entries))
+          (aset node 2 entries)
+          (setq set (1+ set))
+          (if (> set 4)
+              (let ((ht (make-hash-table :test #'eql)))
+                (dolist (e entries)
+                  (puthash e t ht))
+                (aset node 3 ht))
+            (aset node 3 set)))))))
+
+(defun tabulated-list--trie-materialize (node)
+  "Convert trie NODE into the categorized alist/vector tree."
+  (mapcar (lambda (pair)
+            (let ((child (cdr pair)))
+              (cons (car pair)
+                    (if (aref child 1)
+                        (tabulated-list--trie-materialize child)
+                      (vconcat (nreverse (aref child 2)))))))
+          (nreverse (aref node 1))))
+
 (defun tabulated-list-groups-categorize (entries path-function)
   "Make a tree of groups from list of ENTRIES.
 On each entry from ENTRIES apply PATH-FUNCTION that should return a list of
 paths that the entry has on the group tree that means that every entry
 can belong to multiple categories.  Every path is a list of strings
 where every string is an outline heading at increasing level of deepness."
-  (let ((tree nil)
-        (hash (make-hash-table :test #'equal)))
-    (cl-labels
-        ((trie-add (list tree)
-           (when list
-             (setf (alist-get (car list) tree nil nil #'equal)
-                   (trie-add (cdr list)
-                             (alist-get (car list) tree nil nil #'equal)))
-             tree))
-         (trie-get (tree path)
-           (mapcar (lambda (elt)
-                     (cons (car elt)
-                           (if (cdr elt)
-                               (trie-get (cdr elt) (cons (car elt) path))
-                             (apply #'vector (nreverse
-                                              (gethash (reverse
-                                                        (cons (car elt) path))
-                                                       hash))))))
-                   (reverse tree))))
-      (dolist (entry entries)
-        (dolist (path (funcall path-function entry))
-          (unless (gethash path hash)
-            (setq tree (trie-add path tree)))
-          (cl-pushnew entry (gethash path hash))))
-      (trie-get tree nil))))
+  (let ((root (vector nil nil nil 0)))
+    (dolist (entry entries)
+      (dolist (path (funcall path-function entry))
+        (when path
+          (let ((node root))
+            (dolist (seg path)
+              (setq node (tabulated-list--trie-child node seg)))
+            (tabulated-list--trie-add-entry node entry)))))
+    (tabulated-list--trie-materialize root)))
 
 (defun tabulated-list-groups-sort (tree sort-function &optional level)
   "Sort TREE using the sort function SORT-FUN."

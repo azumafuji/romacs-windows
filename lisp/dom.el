@@ -83,17 +83,32 @@ A typical attribute is `href'."
   (declare (obsolete dom-inner-text "31.1"))
   (if (eq (dom-tag node) 'script)
       ""
-    (mapconcat
-     (lambda (elem)
-       (cond
-        ((stringp elem)
-         elem)
-        ((eq (dom-tag elem) 'script)
-         "")
-        (t
-         (dom-texts elem separator))))
-     (dom-children node)
-     (or separator " "))))
+    (let* ((sep (or separator " "))
+           (children (dom-children node))
+           (stack (and children (list (cons t children))))
+           parts)
+      (while stack
+        (let* ((frame (car stack))
+               (first (car frame))
+               (rest (cdr frame))
+               (elem (car rest))
+               (next (cdr rest)))
+          (if next
+              (progn
+                (setcar frame nil)
+                (setcdr frame next))
+            (setq stack (cdr stack)))
+          (unless first
+            (push sep parts))
+          (cond
+           ((stringp elem)
+            (push elem parts))
+           ((eq (dom-tag elem) 'script))
+           (t
+            (let ((sub (dom-children elem)))
+              (when sub
+                (push (cons t sub) stack)))))))
+      (mapconcat #'identity (nreverse parts)))))
 
 (defun dom-inner-text--1 (node)
   (dolist (child (dom-children node))
@@ -121,34 +136,63 @@ A typical attribute is `href'."
 (defun dom-by-tag (dom tag)
   "Return elements in DOM that is of type TAG.
 A name is a symbol like `td'."
-  (let ((matches (cl-loop for child in (dom-children dom)
-			  for matches = (and (not (stringp child))
-					     (dom-by-tag child tag))
-			  when matches
-			  append matches)))
-    (if (equal (dom-tag dom) tag)
-	(cons dom matches)
-      matches)))
+  (let* ((acc (and (equal (dom-tag dom) tag) (list dom)))
+         (children (dom-children dom))
+         (stack (and children (list children))))
+    (while stack
+      (let* ((frame (car stack))
+             (child (car frame))
+             (next (cdr frame)))
+        (if next
+            (setcar stack next)
+          (setq stack (cdr stack)))
+        (unless (stringp child)
+          (when (equal (dom-tag child) tag)
+            (push child acc))
+          (let ((sub (dom-children child)))
+            (when sub
+              (push sub stack))))))
+    (nreverse acc)))
 
 (defun dom-search (dom predicate)
   "Return elements in DOM where PREDICATE is non-nil.
 PREDICATE is called with the node as its only parameter."
-  (let ((matches (cl-loop for child in (dom-children dom)
-			  for matches = (and (not (stringp child))
-					     (dom-search child predicate))
-			  when matches
-			  append matches)))
-    (if (funcall predicate dom)
-	(cons dom matches)
-      matches)))
+  (let* ((acc (and (funcall predicate dom) (list dom)))
+         (children (dom-children dom))
+         (stack (and children (list children))))
+    (while stack
+      (let* ((frame (car stack))
+             (child (car frame))
+             (next (cdr frame)))
+        (if next
+            (setcar stack next)
+          (setq stack (cdr stack)))
+        (unless (stringp child)
+          (when (funcall predicate child)
+            (push child acc))
+          (let ((sub (dom-children child)))
+            (when sub
+              (push sub stack))))))
+    (nreverse acc)))
 
 (defun dom-strings (dom)
   "Return elements in DOM that are strings."
-  (cl-loop for child in (dom-children dom)
-	   if (stringp child)
-	   collect child
-	   else
-	   append (dom-strings child)))
+  (let* ((children (dom-children dom))
+         (stack (and children (list children)))
+         acc)
+    (while stack
+      (let* ((frame (car stack))
+             (child (car frame))
+             (next (cdr frame)))
+        (if next
+            (setcar stack next)
+          (setq stack (cdr stack)))
+        (if (stringp child)
+            (push child acc)
+          (let ((sub (dom-children child)))
+            (when sub
+              (push sub stack))))))
+    (nreverse acc)))
 
 (defun dom-by-class (dom match)
   "Return elements in DOM that have a class name that matches regexp MATCH."
@@ -165,17 +209,25 @@ PREDICATE is called with the node as its only parameter."
 (defun dom-elements (dom attribute match)
   "Find elements matching MATCH (a regexp) in ATTRIBUTE.
 ATTRIBUTE would typically be `class', `id' or the like."
-  (let ((matches (cl-loop for child in (dom-children dom)
-			  for matches = (and (not (stringp child))
-					     (dom-elements child attribute
-							   match))
-			  when matches
-			  append matches))
-	(attr (dom-attr dom attribute)))
-    (if (and attr
-	     (string-match match attr))
-	(cons dom matches)
-      matches)))
+  (let* ((attr (dom-attr dom attribute))
+         (acc (and attr (string-match match attr) (list dom)))
+         (children (dom-children dom))
+         (stack (and children (list children))))
+    (while stack
+      (let* ((frame (car stack))
+             (child (car frame))
+             (next (cdr frame)))
+        (if next
+            (setcar stack next)
+          (setq stack (cdr stack)))
+        (unless (stringp child)
+          (let ((cattr (dom-attr child attribute)))
+            (when (and cattr (string-match match cattr))
+              (push child acc)))
+          (let ((sub (dom-children child)))
+            (when sub
+              (push sub stack))))))
+    (nreverse acc)))
 
 (defun dom-remove-node (dom node)
   "Remove NODE from DOM."

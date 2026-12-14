@@ -357,20 +357,28 @@ only in the active region if `dired-mark-region' is non-nil."
                       (dired-file-set-difference
                        file-alist2 file-alist1
 		       predicate)))
-    (dired-fun-in-all-buffers
-     dir1 nil
-     (lambda ()
-       (dired-mark-if
-        (and (not (dired--hidden-p))
-             (member (dired-get-filename nil t) file-list1))
-        nil)))
-    (dired-fun-in-all-buffers
-     dir2 nil
-     (lambda ()
-       (dired-mark-if
-        (and (not (dired--hidden-p))
-             (member (dired-get-filename nil t) file-list2))
-        nil)))
+    (let ((file-set1 (make-hash-table :test #'equal :size (length file-list1)))
+          (file-set2 (make-hash-table :test #'equal :size (length file-list2))))
+      (dolist (f file-list1)
+        (puthash f t file-set1))
+      (dolist (f file-list2)
+        (puthash f t file-set2))
+      (dired-fun-in-all-buffers
+       dir1 nil
+       (lambda ()
+         (dired-mark-if
+          (and (not (dired--hidden-p))
+               (let ((f (dired-get-filename nil t)))
+                 (and f (gethash f file-set1))))
+          nil)))
+      (dired-fun-in-all-buffers
+       dir2 nil
+       (lambda ()
+         (dired-mark-if
+          (and (not (dired--hidden-p))
+               (let ((f (dired-get-filename nil t)))
+                 (and f (gethash f file-set2))))
+          nil))))
     (message "Marked in dir1: %s, in dir2: %s"
              (format-message (ngettext "%d file" "%d files" (length file-list1))
                              (length file-list1))
@@ -387,28 +395,49 @@ condition.  Two file items are considered to match if they are equal
 *and* PREDICATE evaluates to t."
   (if (or (null list1) (null list2))
       list1
-    (let (res)
-      (dolist (file1 list1)
-	(unless (let ((list list2))
-		  (while (and list
-			      (let* ((file2 (car list))
-                                     (fa1 (car (cddr file1)))
-                                     (fa2 (car (cddr file2))))
-                                (or
-                                 (not (equal (car file1) (car file2)))
-                                 (eval predicate
-                                       `((fa1 . ,fa1)
-                                         (fa2 . ,fa2)
-                                         (size1 . ,(file-attribute-size fa1))
-                                         (size2 . ,(file-attribute-size fa2))
-                                         (mtime1
-                                          . ,(float-time (file-attribute-modification-time fa1)))
-                                         (mtime2
-                                          . ,(float-time (file-attribute-modification-time fa2)))
-                                         )))))
-		    (setq list (cdr list)))
-		  list)
-	  (push file1 res)))
+    (let ((table2 (make-hash-table :test #'equal :size (length list2)))
+          res)
+      (if (null predicate)
+          (progn
+            (dolist (file2 list2)
+              (puthash (car file2) t table2))
+            (dolist (file1 list1)
+              (unless (gethash (car file1) table2)
+                (push file1 res))))
+        (let (dups)
+          (dolist (file2 list2)
+            (let* ((name (car file2))
+                   (existing (gethash name table2)))
+              (when (and existing (null (cdr existing)))
+                (push name dups))
+              (puthash name (cons file2 existing) table2)))
+          (dolist (name dups)
+            (puthash name (nreverse (gethash name table2)) table2)))
+        (let ((pred-fn nil))
+          (dolist (file1 list1)
+            (let ((matches (gethash (car file1) table2)))
+              (if (null matches)
+                  (push file1 res)
+                (unless pred-fn
+                  (setq pred-fn
+                        (eval `(lambda (fa1 fa2 size1 size2 mtime1 mtime2)
+                                 ,predicate)
+                              t)))
+                (let* ((fa1 (car (cddr file1)))
+                       (size1 (file-attribute-size fa1))
+                       (mtime1 (float-time (file-attribute-modification-time fa1)))
+                       (same nil))
+                  (while (and matches (not same))
+                    (let* ((file2 (car matches))
+                           (fa2 (car (cddr file2))))
+                      (if (funcall pred-fn fa1 fa2 size1
+                                   (file-attribute-size fa2)
+                                   mtime1
+                                   (float-time (file-attribute-modification-time fa2)))
+                          (setq matches (cdr matches))
+                        (setq same t))))
+                  (unless same
+                    (push file1 res))))))))
       (nreverse res))))
 
 (defun dired-files-attributes (dir)
@@ -678,6 +707,8 @@ passed as the second arg to `completing-read'."
 ;;; Cleaning a directory: flagging some backups for deletion
 
 (defvar dired-file-version-alist)
+(defvar dired--dir-versions-cache nil)
+(defvar dired--file-version-table nil)
 
 ;;;###autoload
 (defun dired-clean-directory (keep)
@@ -692,7 +723,9 @@ with a prefix argument."
   (setq keep (if keep (prefix-numeric-value keep) dired-kept-versions))
   (let ((early-retention (if (< keep 0) (- keep) kept-old-versions))
 	(late-retention (if (<= keep 0) dired-kept-versions keep))
-	(dired-file-version-alist ()))
+	(dired-file-version-alist ())
+	(dired--dir-versions-cache (make-hash-table :test #'equal))
+	(dired--file-version-table (make-hash-table :test #'equal)))
     (message "Cleaning numerical backups (keeping %d late, %d old)..."
 	     late-retention early-retention)
     ;; Look at each file.
@@ -704,18 +737,34 @@ with a prefix argument."
     ;; and remove the versions not to be deleted.
     (let ((fval dired-file-version-alist))
       (while fval
-	(let* ((sorted-v-list (cons 'q (sort (cdr (car fval)) '<)))
+	(let* ((cell (car fval))
+	       (sorted-v-list (cons 'q (sort (cdr cell) '<)))
 	       (v-count (length sorted-v-list)))
 	  (if (> v-count (+ early-retention late-retention))
 	      (rplacd (nthcdr early-retention sorted-v-list)
 		      (nthcdr (- v-count late-retention)
 			      sorted-v-list)))
-	  (rplacd (car fval)
-		  (cdr sorted-v-list)))
+	  (rplacd cell (cdr sorted-v-list))
+	  (when (nthcdr 16 (cdr cell))
+	    (let ((set (make-hash-table :test #'eql :size (length (cdr cell)))))
+	      (dolist (v (cdr cell))
+		(puthash v t set))
+	      (puthash (car cell) (cons 'set set) dired--file-version-table))))
 	(setq fval (cdr fval))))
     ;; Look at each file.  If it is a numeric backup file,
     ;; find it in a VERSION-NUMBER-LIST and maybe flag it for deletion.
-    (dired-map-dired-file-lines #'dired-trample-file-versions)
+    (when dired-file-version-alist
+      (save-excursion
+        (let (file buffer-read-only)
+          (goto-char (point-min))
+          (while (search-forward ".~" nil t)
+            (beginning-of-line)
+            (and (not (looking-at-p dired-re-dir))
+                 (not (eolp))
+                 (setq file (dired-get-filename nil t))
+                 (progn (end-of-line)
+                        (dired-trample-file-versions file)))
+            (forward-line 1)))))
     (message "Cleaning numerical backups...done")))
 
 
@@ -738,35 +787,67 @@ with a prefix argument."
 
 (defvar backup-extract-version-start)  ; used in backup-extract-version
 
+(defun dired--dir-backup-versions (dir)
+  "Return cached hash table mapping base filenames to version lists in DIR."
+  (let* ((key (or dir default-directory))
+	 (idx (gethash key dired--dir-versions-cache)))
+    (unless idx
+      (setq idx (make-hash-table :test #'equal))
+      (dolist (entry (file-name-all-completions "" dir))
+	(let ((pos 0))
+	  (while (setq pos (string-search ".~" entry pos))
+	    (let* ((base (substring entry 0 pos))
+		   (bkey (if completion-ignore-case (downcase base) base))
+		   (backup-extract-version-start (+ pos 2))
+		   (ver (backup-extract-version entry)))
+	      (push ver (gethash bkey idx))
+	      (setq pos (+ pos 2))))))
+      (puthash key idx dired--dir-versions-cache))
+    idx))
+
 (defun dired-collect-file-versions (fn)
   (let ((fn (file-name-sans-versions fn)))
     ;; Only do work if this file is not already in the alist.
-    (if (assoc fn dired-file-version-alist)
-	nil
-      ;; If it looks like file FN has versions, return a list of the versions.
-      ;;That is a list of strings which are file names.
-      ;;The caller may want to flag some of these files for deletion.
-      (let* ((base-versions
-	      (concat (file-name-nondirectory fn) ".~"))
-	     (backup-extract-version-start (length base-versions))
-	     (possibilities (file-name-all-completions
-			     base-versions
-			     (file-name-directory fn)))
-	     (versions (mapcar #'backup-extract-version possibilities)))
-	(if versions
-	    (setq dired-file-version-alist
-		  (cons (cons fn versions)
-			dired-file-version-alist)))))))
+    (if dired--file-version-table
+	(unless (gethash fn dired--file-version-table)
+	  (let* ((idx (dired--dir-backup-versions (file-name-directory fn)))
+		 (base (file-name-nondirectory fn))
+		 (bkey (if completion-ignore-case (downcase base) base))
+		 (versions (gethash bkey idx)))
+	    (when versions
+	      (let ((cell (cons fn (copy-sequence versions))))
+		(puthash fn cell dired--file-version-table)
+		(push cell dired-file-version-alist)))))
+      (if (assoc fn dired-file-version-alist)
+	  nil
+	;; If it looks like file FN has versions, return a list of the versions.
+	;;That is a list of strings which are file names.
+	;;The caller may want to flag some of these files for deletion.
+	(let* ((base-versions
+		(concat (file-name-nondirectory fn) ".~"))
+	       (backup-extract-version-start (length base-versions))
+	       (possibilities (file-name-all-completions
+			       base-versions
+			       (file-name-directory fn)))
+	       (versions (mapcar #'backup-extract-version possibilities)))
+	  (if versions
+	      (setq dired-file-version-alist
+		    (cons (cons fn versions)
+			  dired-file-version-alist))))))))
 
 (defun dired-trample-file-versions (fn)
   (let* ((start-vn (string-match-p "\\.~[0-9]+~$" fn))
-	 base-version-list)
-    (and start-vn
-	 (setq base-version-list	; there was a base version to which
-	       (assoc (substring fn 0 start-vn)	; this looks like a
-		      dired-file-version-alist))	; subversion
-	 (not (memq (string-to-number (substring fn (+ 2 start-vn)))
-		    base-version-list))	; this one doesn't make the cut
+	 (base (and start-vn (substring fn 0 start-vn)))
+	 (base-version-list
+	  (and base
+	       (if dired--file-version-table
+		   (gethash base dired--file-version-table)
+		 (assoc base dired-file-version-alist)))))
+    (and base-version-list
+	 (let ((ver (string-to-number (substring fn (+ 2 start-vn)))))
+	   (not (if (eq (car base-version-list) 'set)
+		    (gethash ver (cdr base-version-list))
+		  (memq ver (cdr base-version-list)))))
 	 (progn (beginning-of-line)
 		(delete-char 1)
 		(insert dired-del-marker)))))
@@ -2466,6 +2547,52 @@ unless OK-IF-ALREADY-EXISTS is non-nil."
 
 ;;; The basic function for half a dozen variations on cp/mv/ln/ln -s
 
+(defun dired--build-file-line-index ()
+  "Build a hash table mapping filenames to initial line numbers in buffer."
+  (let ((index (make-hash-table :test #'equal))
+        (line 1))
+    (save-excursion
+      (goto-char (point-min))
+      (while (not (eobp))
+        (let ((fn (dired-get-filename nil t)))
+          (when (and fn (not (gethash fn index)))
+            (puthash fn line index)))
+        (setq line (1+ line))
+        (forward-line 1)))
+    index))
+
+(defun dired--create-files-goto (file line-index last-line)
+  "Move point to FILE in the current Dired buffer, avoiding full rescans."
+  (unless (file-name-absolute-p file)
+    (error "File name `%s' is not absolute" file))
+  (let ((norm (directory-file-name file)))
+    (cond
+     ((equal norm (dired-get-filename nil t))
+      (dired-move-to-filename))
+     ((save-excursion
+        (and (zerop (forward-line 1))
+             (equal norm (dired-get-filename nil t))))
+      (forward-line 1)
+      (dired-move-to-filename))
+     ((not line-index)
+      (dired-goto-file file))
+     (t
+      (let ((target (gethash norm line-index)))
+        (cond
+         ((null target) nil)
+         ((and (integerp target)
+               (or (null last-line) (> target last-line)))
+          (let ((orig (point))
+                (found nil))
+            (while (and (not found) (zerop (forward-line 1)) (not (eobp)))
+              (when (equal norm (dired-get-filename nil t))
+                (setq found (dired-move-to-filename))))
+            (or found
+                (progn (goto-char orig)
+                       (dired-goto-file file)))))
+         (t
+          (dired-goto-file file))))))))
+
 (defun dired-create-files (file-creator operation fn-list name-constructor
 					&optional marker-char)
   "Create one or more new files from a list of existing files FN-LIST.
@@ -2491,38 +2618,49 @@ If optional argument MARKER-CHAR is non-nil, mark each
 newly-created file's Dired entry with the character MARKER-CHAR,
 or with the current marker character if MARKER-CHAR is t."
   (let (dired-create-files-failures failures
-	skipped (success-count 0) (total (length fn-list)))
+	skipped (success-count 0) (total (length fn-list))
+	(line-index (and (nthcdr 8 fn-list) (dired--build-file-line-index)))
+	(last-line nil))
     (let (to overwrite-query
 	     overwrite-backup-query)	; for dired-handle-overwrite
       (dolist (from fn-list)
         ;; Position point on the current file -- this is useful if
         ;; handling a number of files to show where we're working at.
-        (dired-goto-file from)
-        (setq to (funcall name-constructor from))
-        (if (equal to from)
-            (progn
-              (setq to nil)
-              (dired-log "Cannot %s to same file: %s\n"
-                         (downcase operation) from)))
-        (if (not to)
-            (setq skipped (cons (dired-make-relative from) skipped))
-          (let* ((overwrite (file-exists-p to))
-                 (dired-overwrite-confirmed ; for dired-handle-overwrite
-                  (and overwrite
-                       (let ((help-form (format-message
-                                         (substitute-command-keys "\
+        (let ((found-from (dired--create-files-goto from line-index last-line)))
+          (when (and found-from line-index)
+            (let ((ln (gethash (directory-file-name from) line-index)))
+              (when (integerp ln)
+                (setq last-line ln))))
+          (setq to (funcall name-constructor from))
+          (if (equal to from)
+              (progn
+                (setq to nil)
+                (dired-log "Cannot %s to same file: %s\n"
+                           (downcase operation) from)))
+          (if (not to)
+              (setq skipped (cons (dired-make-relative from) skipped))
+            (let* ((overwrite (file-exists-p to))
+                   (dired-overwrite-confirmed ; for dired-handle-overwrite
+                    (and overwrite
+                         (let ((help-form (format-message
+                                           (substitute-command-keys "\
 Type \\`SPC' or \\`y' to overwrite file `%s',
 \\`DEL' or \\`n' to skip to next,
 \\`ESC' or \\`q' to not overwrite any of the remaining files,
 \\`!' to overwrite all remaining files with no more questions.") to)))
-                         (dired-query 'overwrite-query
-                                      "Overwrite `%s'?" to))))
-                 ;; must determine if FROM is marked before file-creator
-                 ;; gets a chance to delete it (in case of a move).
-                 (actual-marker-char
-                  (cond  ((integerp marker-char) marker-char)
-                         (marker-char (dired-file-marker from)) ; slow
-                         (t nil))))
+                           (dired-query 'overwrite-query
+                                        "Overwrite `%s'?" to))))
+                   ;; must determine if FROM is marked before file-creator
+                   ;; gets a chance to delete it (in case of a move).
+                   (actual-marker-char
+                    (cond ((integerp marker-char) marker-char)
+                          ((and marker-char found-from)
+                           (save-excursion
+                             (beginning-of-line)
+                             (unless (equal ?\s (following-char))
+                               (following-char))))
+                          (marker-char (dired-file-marker from))
+                          (t nil))))
             ;; Handle the `dired-copy-file' file-creator specially
             ;; When copying a directory to another directory or
             ;; possibly to itself or one of its subdirectories.
@@ -2564,13 +2702,17 @@ Type \\`SPC' or \\`y' to overwrite file `%s',
                       (dired-remove-file to))
                   (setq success-count (1+ success-count))
                   (message "%s: %d of %d" operation success-count total)
-                  (dired-add-file to actual-marker-char))
+                  (dired-add-file to actual-marker-char)
+                  (when line-index
+                    (let ((norm-to (directory-file-name to)))
+                      (unless (gethash norm-to line-index)
+                        (puthash norm-to t line-index)))))
               (file-error		; FILE-CREATOR aborted
                (progn
                  (push (dired-make-relative from)
                        failures)
                  (dired-log "%s: `%s' to `%s' failed:\n%s\n"
-                            operation from to err))))))))
+                            operation from to err)))))))))
     (cond
      (dired-create-files-failures
       (setq failures (nconc failures dired-create-files-failures))
