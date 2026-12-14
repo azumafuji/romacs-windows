@@ -264,6 +264,16 @@ class InstallTests(unittest.TestCase):
                 self.assertFalse(desktop.exists())
                 self.assertFalse(icon.exists())
 
+    def test_existing_icon_theme_is_refreshed_when_its_icon_changes(self):
+        data = self.root / 'desktop data'
+        theme = data / 'icons/hicolor'
+        (theme / 'scalable/apps').mkdir(parents=True)
+        for action in ('--no-cef', '--no-cef', '--uninstall'):
+            os.utime(theme, (1, 1))
+            run = self.run_script(action, env_extra={'XDG_DATA_HOME': str(data)})
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertGreater(theme.stat().st_mtime, 1, action)
+
     def test_upgrade_moves_legacy_desktop_files_to_xdg(self):
         xdg = self.root / 'desktop data'
         env = {'XDG_DATA_HOME': str(xdg)}
