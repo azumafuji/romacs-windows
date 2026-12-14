@@ -98,6 +98,14 @@ pub enum Form {
 // SAFETY: a form's objects are rooted handles (`FormObject`), never raw Values.
 unsafe impl crate::brand::Plain for Form {}
 impl Form {
+    /// Decode an already-read Lisp form. JSON strings name symbols and arrays
+    /// represent lists. String and vector literals use one-key objects such
+    /// as `{"string":"text"}` and `{"vector":[1,2]}`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a number fits neither `i64` nor `f64`, or if any
+    /// value, including a list or vector member, has an unsupported shape.
     pub fn from_json(v: serde_json::Value) -> Result<Self> {
         match v {
             serde_json::Value::Number(n) => n
