@@ -5,7 +5,6 @@
 //! are Lisp calls, and a select that can block parks (`Step::Park`).
 use super::{Fault, Leaf, Next, Step, Then, Value, checked_fixnum};
 use crate::prim::leaf::Select;
-use crate::subprocess::Slot;
 use crate::Known;
 
 type Faulty<T> = std::result::Result<T, Fault>;
@@ -279,18 +278,6 @@ fn notified(cx: &mut Leaf<'_>, got: Value, saved: &[Value]) -> Next {
     resume(cx, flow)
 }
 
-/// PROC's status, brought up to date.
-fn status(cx: &mut Leaf<'_>, proc: Value) -> Faulty<Value> {
-    cx.update_status(proc);
-    cx.process_slot(proc, Slot::Status)
-}
-
-/// Whether PROC's :nowait connection has not completed.
-fn connecting(cx: &mut Leaf<'_>, proc: Value) -> Faulty<bool> {
-    let status = status(cx, proc)?;
-    Ok(cx.pair(status).is_some_and(|(head, _)| head == cx.wait_symbol(Known::Connect)))
-}
-
 /// Whether no filter or sentinel call is left (`romacs--process-spent-p`).
 fn spent(cx: &mut Leaf<'_>) -> Faulty<bool> {
     let left = cx.wait_value(Known::RomacsProcessDispatches)?;
@@ -302,9 +289,14 @@ fn spent(cx: &mut Leaf<'_>) -> Faulty<bool> {
 /// next timer.
 fn before_select(cx: &mut Leaf<'_>, mut wait: Wait) -> Faulty<Flow> {
     let proc = wait.target;
-    if proc != Value::NIL && status(cx, proc)? != cx.wait_symbol(Known::Run) && !connecting(cx, proc)? {
-        let got = checked_fixnum(wait.got)?;
-        return call(cx, Known::RomacsDrainProcess, &[proc, got], drained_wait, &wait);
+    if proc != Value::NIL {
+        let status = cx.update_status(proc)?;
+        if status != cx.wait_symbol(Known::Run)
+            && cx.pair(status).is_none_or(|(head, _)| head != cx.wait_symbol(Known::Connect))
+        {
+            let got = checked_fixnum(wait.got)?;
+            return call(cx, Known::RomacsDrainProcess, &[proc, got], drained_wait, &wait);
+        }
     }
     if spent(cx)? { return Ok(Flow::Finish(wait)); }
     if wait.got > 0 && wait.timeout > AFTER_OUTPUT_MICROS { wait.timeout = AFTER_OUTPUT_MICROS; }
@@ -406,7 +398,7 @@ fn after_select(cx: &mut Leaf<'_>, mut wait: Wait, ready: Value) -> Faulty<Flow>
             return call(cx, slot, &args, called_back, &wait);
         }
     }
-    if status(cx, ready)? == cx.wait_symbol(Known::Listen) {
+    if cx.update_status(ready)? == cx.wait_symbol(Known::Listen) {
         return call(cx, Known::RomacsServerAcceptConnection, &[ready], called_back, &wait);
     }
     wait.ready = ready;
