@@ -12,11 +12,11 @@ fn compare_strings(cx, first: Value, from: Value, to: Value, second: Value,
     let (other_start, other_end) = bounds(second, other_from, other_to, other_length)?;
     let (a, b) = (Span { text: first, start, end }, Span { text: second, start: other_start, end: other_end });
     let (order, matched) = cx.compare_text(a, b, fold != Value::NIL)?;
-    Ok(match order {
-        Ordering::Equal => Value::TRUE,
-        Ordering::Less => Value::integer(-((matched + 1) as i64)).unwrap(),
-        Ordering::Greater => Value::integer(matched + 1).unwrap(),
-    })
+    match order {
+        Ordering::Equal => Ok(Value::TRUE),
+        Ordering::Less => super::checked_fixnum(-crate::coordinates::CharOffset(matched).position()),
+        Ordering::Greater => super::checked_fixnum(matched + 1),
+    }
 }}
 
 /// STRING's length in characters.
@@ -30,7 +30,7 @@ fn bounds(
     to: Value,
     length: usize,
 ) -> std::result::Result<(usize, usize), Fault> {
-    let size = length as i64;
+    let size = crate::coordinates::text_count(length);
     let position = |value: Value, default| {
         if value == Value::NIL {
             return Ok(default);
@@ -41,16 +41,16 @@ fn bounds(
         Ok(if n < 0 { n + size } else { n })
     };
     let end = if to.integer_value().is_some_and(|n| n > size) {
-        Value::integer(size).unwrap()
+        super::checked_fixnum(size)?
     } else {
         to
     };
     let start = position(from, 0)?;
     let finish = position(end, size)?;
-    if !(0 <= start && start <= finish && finish <= size) {
-        return Err(Fault::Range3(string, from, end));
+    match (usize::try_from(start), usize::try_from(finish)) {
+        (Ok(start), Ok(finish)) if start <= finish && finish <= length => Ok((start, finish)),
+        _ => Err(Fault::Range3(string, from, end)),
     }
-    Ok((start as usize, finish as usize))
 }
 
 /// The order of the first LENGTH characters of the strings A and B, and

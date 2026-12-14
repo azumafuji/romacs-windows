@@ -25,7 +25,7 @@ fn encode_chars(chars: impl IntoIterator<Item = u32>, multibyte: bool) -> crate:
             let width = char_string(code, &mut encoded);
             bytes.extend_from_slice(&encoded[..width]);
         } else {
-            bytes.push(code as u8);
+            bytes.push(crate::lstring::low_byte(code));
         }
     }
     bytes
@@ -272,17 +272,18 @@ fn string_to_char(cx, string: Value) {
 // GNU length_internal takes an int even though its callers hold EMACS_INT.
 // Dotted list tails are deliberately not checked (fns.c:181-193).
 fn length_internal(cx: &Leaf<'_>, mut tail: Value, bound: i64) -> Result<i64, Fault> {
-    let mut remaining = bound as i32;
+    let bound = crate::repr::low_word(bound.cast_unsigned()).cast_signed();
+    let mut remaining = bound;
     let mut tortoise = tail;
     let mut traversed = 0u64;
     while let Some((_, cdr)) = cx.pair(tail) {
         remaining = remaining.wrapping_sub(1);
         if remaining <= 0 { return Ok(-1); }
         tail = cdr;
-        if bound as i32 >= 0xffff {
+        if bound >= 0xffff {
             if tail == tortoise { return Err(Fault::Circular(tail)); }
             traversed += 1;
-            if traversed & 4095 == 0 && traversed.is_power_of_two() { tortoise = tail; }
+            if traversed >= 4096 && traversed.is_power_of_two() { tortoise = tail; }
         }
     }
     Ok(i64::from(remaining))
@@ -290,11 +291,12 @@ fn length_internal(cx: &Leaf<'_>, mut tail: Value, bound: i64) -> Result<i64, Fa
 
 fn sequence_length(cx: &Leaf<'_>, value: Value) -> Result<i64, Fault> {
     if value == Value::NIL { return Ok(0); }
-    match cx.kind(value) {
-        Kind::String | Kind::Bytes => Ok(cx.string_shape(value)?.0 as i64),
-        Kind::Vector => Ok(cx.vector_len(value)? as i64),
-        _ => Err(Fault::Wrong("sequencep", value)),
-    }
+    let len = match cx.kind(value) {
+        Kind::String | Kind::Bytes => cx.string_shape(value)?.0,
+        Kind::Vector => cx.vector_len(value)?,
+        _ => return Err(Fault::Wrong("sequencep", value)),
+    };
+    i64::try_from(len).map_err(|_| Fault::Error("Sequence too long".into()))
 }
 
 defsubr! { name = "length<", gnu = "fns.c:196", effect = Pure,
@@ -403,6 +405,32 @@ mod tests {
         assert_eq!(printed("(string-to-char \"λx\")"), "955");
         assert_eq!(printed("(string-to-char \"\")"), "0");
     }
+    #[test]
+    fn gnu_int_arguments_use_the_low_signed_word() {
+        assert_eq!(printed("(list (length< '(x) #x100000001) (length= '(x) #x100000001)
+            (length> '(x y) #x100000001) (length< '(x) #x80000000)
+            (capitalize #x100000061) (capitalize #x180000061))"), "(nil t t t 65 6442451041)");
+    }
+
+    #[test]
+    fn unibyte_fill_keeps_the_low_byte_and_the_original_string() {
+        assert_eq!(printed("(let ((s (unibyte-string 128 255 0)))
+            (list (eq s (fillarray s #x141)) (multibyte-string-p s) (get-byte 1 s) (length s)))"),
+            "(t nil 65 3)");
+    }
+
+    #[test]
+    fn comparisons_check_both_arguments_and_clip_the_end() {
+        assert_eq!(printed(r#"(list (compare-strings "aαb" -2 99 "αc" nil nil)
+            (compare-strings "aαb" -2 nil "αa" nil nil) (compare-strings "aαb" -2 -1 "α" nil nil)
+            (condition-case e (compare-strings "abc" 5 99 "def" nil nil) (error e))
+            (condition-case e (compare-strings "abc" -5 'x "def" nil nil) (error e)))"#),
+            r#"(-2 2 t (args-out-of-range "abc" 5 3) (wrong-type-argument integerp x))"#);
+        assert_eq!(printed(r#"(list (string-version-lessp "a09.txt" "a10.txt")
+            (string-version-lessp 'a10 'a09) (string-version-lessp "a0001" "a1")
+            (string-version-lessp "a~1" "a"))"#), "(t nil nil t)");
+    }
+
     #[test] fn str_length_less() {
         assert_eq!(printed("(length< '(1 2) 3)"), "t");
         assert_eq!(printed("(length< '(1 . tail) 2)"), "t");
@@ -492,9 +520,9 @@ fn get_byte(cx; optional position: Value, string: Value) -> Next {
     if string != Value::NIL {
         let (len, multibyte) = cx.string_shape(string)?;
         let index = if position == Value::NIL { 0 } else {
-            let n = position.integer_value().filter(|n| *n >= 0).ok_or_else(|| Fault::Wrong("wholenump", position))?;
-            if n as usize >= len { return Err(args_out_of_range(cx, &[string, position])); }
-            n as usize
+            let n = position.index_value().ok_or_else(|| Fault::Wrong("wholenump", position))?;
+            if n >= len { return Err(args_out_of_range(cx, &[string, position])); }
+            n
         };
         // GNU reads the terminating NUL of an empty string.
         let Some(c) = cx.string_char(string, index)? else { return Ok(Step::Done(Value::integer(0).unwrap())) };
@@ -517,8 +545,7 @@ fn get_byte(cx; optional position: Value, string: Value) -> Next {
     }
     let at = if position == Value::NIL { point } else {
         let n = match (position.integer_value(), cx.marker_position(position)) {
-            (Some(n), _) => n,
-            (None, Some(Some(n))) => n,
+            (Some(n), _) | (None, Some(Some(n))) => n,
             (None, Some(None)) => return Err(Fault::Error("Marker does not point anywhere".into())),
             (None, None) => match cx.bigint_value(position) {
                 // fix_position clips a bignum to the fixnum range.
