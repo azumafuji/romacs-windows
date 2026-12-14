@@ -230,7 +230,7 @@ const PAST_THE_BARRIER: &[(&str, MayCall)] = &[
     ("unlogged_entry_mut", |file| ["table.rs", "prim/leaf/strings.rs"].contains(&file)),
     // Past the value-cell funnel (`slots.rs`: `Vm::var`, `Vm::set_var`): the
     // collector's reads and rewrites.
-    ("raw_value", |file| collector(file) || file == "slots.rs"),
+    ("raw_value", |file| matches!(file, "slots.rs" | "gc/mark.rs" | "gc_mark.rs" | "gc_check.rs")),
     ("raw_value_mut", |file| file == "gc/compact.rs" || file == "slots.rs"),
 ];
 
@@ -248,7 +248,7 @@ fn compactor(file: &str) -> bool {
 /// The collector, and the char table and keymap cursor files that give it
 /// their visits: those write node contents past `char_table.rs`'s funnel.
 fn char_table_collector(file: &str) -> bool {
-    matches!(file, "gc.rs" | "gc/compact.rs" | "gc_check.rs" | "char_table.rs" | "map_keymap.rs")
+    matches!(file, "gc/mark.rs" | "gc/compact.rs" | "gc_check.rs" | "char_table.rs" | "map_keymap.rs")
 }
 
 /// Each file under `src` that names a method of `PAST_THE_BARRIER` it may not,
