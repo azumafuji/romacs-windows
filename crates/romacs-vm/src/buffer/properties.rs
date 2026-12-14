@@ -1,5 +1,9 @@
 //! Text property lookup, range validation, hooks, undo and installation.
+#[path = "face_prop.rs"]
+mod face_prop;
+
 use super::{plan::{Change, Region}, PropertyEdit, PropertyPlan};
+use face_prop::FaceInstall;
 use crate::{
     annotations, coordinates::{ByteOffset, CharOffset}, data::{self, Object}, prim::{Fault, Out},
     properties::{Key, Plist}, HashSet, Known, Value, Vm,
@@ -89,65 +93,6 @@ impl Vm {
         })
     }
 
-    /// The undo entries (BEG END PROP OLD-VALUE) of CHANGE over RANGE of a
-    /// buffer, interval by interval in order, as `add_properties`,
-    /// `remove_properties` and `set_properties` record them.
-    fn property_undo(&self, object: Value, range: Range<ByteOffset>, change: &Change) -> Result<Vec<(i64, i64, Value, Value)>, Fault> {
-        let mut undo = Vec::new();
-        let mut at = range.start;
-        while at < range.end {
-            let next = self.runs_next_change(object, at, range.end);
-            let (b, e) = (self.char_position(object, at)?, self.char_position(object, next)?);
-            let mut record = |key: Key, old: Option<Value>| undo.push((b, e, key.symbol(), old.unwrap_or(Value::NIL)));
-            match change {
-                Change::Reset => {}
-                Change::Add(pairs) => for &(key, value) in pairs.iter() {
-                    let before = self.runs_get_property(object, at, key);
-                    if before != Some(value) { record(key, before); }
-                },
-                Change::Remove(keys) => for &key in keys {
-                    let before = self.runs_get_property(object, at, key);
-                    if before.is_some() { record(key, before); }
-                },
-                Change::Face { face, .. } => {
-                    let before = self.runs_get_property(object, at, Key::FACE);
-                    if before != Some(*face) { record(Key::FACE, before); }
-                }
-                Change::Set(pairs) => {
-                    // set_properties: each old property PROPERTIES gives
-                    // another value, then each new one the text lacked.
-                    let present = self.runs_properties_at(object, at);
-                    for &(key, value) in &present {
-                        // property_value is Qunbound for a key PROPERTIES lacks.
-                        if pairs.property(key) != Some(value) { record(key, Some(value)); }
-                    }
-                    for &(key, _) in pairs.iter() {
-                        if present.property(key).is_none() { record(key, None); }
-                    }
-                }
-            }
-            at = next;
-        }
-        Ok(undo)
-    }
-
-    /// The `face` of `add_properties` over RANGE of OBJECT: each interval whose face
-    /// is not FACE, with the list that combines them.
-    fn combined_faces(&mut self, object: Value, range: Range<ByteOffset>, face: Value, append: bool) -> Vec<(Range<ByteOffset>, Value)> {
-        let mut runs = Vec::new();
-        let mut at = range.start;
-        while at < range.end {
-            let next = self.runs_next_change(object, at, range.end);
-            let before = self.runs_get_property(object, at, Key::FACE);
-            if before != Some(face) { runs.push((at..next, before)); }
-            at = next;
-        }
-        runs.into_iter().map(|(run, before)| (run, match before {
-            None => face,
-            Some(old) => self.combined_face(old, face, append),
-        })).collect()
-    }
-
     /// modify_text_properties' tail for BUFFER, after its hooks: with HOOKS
     /// (modification hooks not inhibited) deactivate-mark is set; then the
     /// first-change entry and the modification count.
@@ -182,8 +127,14 @@ impl Vm {
             return Err(Fault::Signal(condition, data));
         }
         let index = plan.object.object_index().map_err(Fault::Error)?;
+        let faces = match plan.change {
+            Change::Face { face, append } => self.inside_quit_scope(|vm| {
+                vm.prepare_face_install(plan.object, plan.range.clone(), face, append)
+            })?,
+            _ => FaceInstall::None,
+        };
         if undo {
-            let undo = self.property_undo(plan.object, plan.range.clone(), &plan.change)?;
+            let undo = self.property_undo_streamed(plan.object, plan.range.clone(), &plan.change)?;
             let current = self.buffer_cell();
             self.set_buffer_cell(plan.object);
             let result = undo.iter().try_for_each(|(beg, end, prop, value)| {
@@ -192,10 +143,6 @@ impl Vm {
             self.set_buffer_cell(current);
             result?;
         }
-        let faces = match plan.change {
-            Change::Face { face, append } => self.combined_faces(plan.object, plan.range.clone(), face, append),
-            _ => Vec::new(),
-        };
         let (change, range) = (plan.change, plan.range);
         if let Object::Bytes(bytes) = self.objects.entry_mut(index) {
             let string = Box::new(data::LispString::from_bytes(bytes.clone(), false));
@@ -216,7 +163,7 @@ impl Vm {
         index: usize,
         change: Change,
         range: Range<ByteOffset>,
-        faces: Vec<(Range<ByteOffset>, Value)>,
+        faces: FaceInstall,
     ) {
         use crate::store_val::store_key;
         use romacs_store::{PropSet, Typed};
@@ -246,13 +193,14 @@ impl Vm {
                 }
             }
             Change::Remove(keys) => self.apply_prop_remove(index, bytes, &keys),
-            Change::Face { .. } => {
-                let fk = store_key(Key::FACE);
-                let sv_faces: Vec<_> = faces.into_iter().map(|(r, f)| (r.start.0..r.end.0, self.intern_store_val(f))).collect();
-                for (r, f) in sv_faces {
-                    self.apply_prop_put(index, r, &[(fk, f, Typed::None)], false);
+            Change::Face { .. } => match faces {
+                FaceInstall::None => {}
+                FaceInstall::Single(f) => {
+                    let sv = self.intern_store_val(f);
+                    self.apply_prop_put(index, bytes, &[(store_key(Key::FACE), sv, Typed::None)], false);
                 }
-            }
+                FaceInstall::Bulk(runs) => self.apply_prop_splice(index, bytes, runs),
+            },
         }
     }
 
@@ -344,14 +292,17 @@ impl Vm {
     /// the end; a single face becomes a two-element list.
     fn combined_face(&mut self, old: Value, face: Value, append: bool) -> Value {
         let cons = |vm: &mut Self, car, cdr| vm.alloc_cons(car, cdr);
-        let anonymous = self.cons_pair(old).ok().is_some_and(|(head, _)| {
-            head.index_if(7).and_then(|n| n.checked_sub(1)).and_then(|n| self.symbol_names.get(n)).is_some_and(|n| n.starts_with(':'))
-        });
-        if self.cons_pair(old).is_ok() && !anonymous {
-            if !append { return cons(self, face, old); }
-            let items = self.list_values(old).unwrap_or_default();
-            let tail = cons(self, face, Value::NIL);
-            return items.into_iter().rev().fold(tail, |rest, item| cons(self, item, rest));
+        if let Some((head, _)) = self.cons_pair_if(old) {
+            let anonymous = head.index_if(7)
+                .and_then(|n| n.checked_sub(1))
+                .and_then(|n| self.symbol_names.get(n))
+                .is_some_and(|n| n.starts_with(':'));
+            if !anonymous {
+                if !append { return cons(self, face, old); }
+                let items = self.list_values(old).unwrap_or_default();
+                let tail = cons(self, face, Value::NIL);
+                return items.into_iter().rev().fold(tail, |rest, item| cons(self, item, rest));
+            }
         }
         let tail = cons(self, if append { face } else { old }, Value::NIL);
         cons(self, if append { old } else { face }, tail)

@@ -1,0 +1,279 @@
+//! Bulk `add-face-text-property` run builder, single-splice installer, and
+//! O(log R + K) streamed undo helper for `buffer/properties.rs`.
+use super::super::plan::Change;
+use crate::{
+    coordinates::ByteOffset,
+    data::{self, Object},
+    prim::Fault,
+    properties::{Key, Plist},
+    Value, Vm,
+};
+use std::ops::Range;
+
+/// How a `Change::Face` edit installs onto the target's property runs.
+pub(super) enum FaceInstall {
+    None,
+    Single(Value),
+    Bulk(romacs_store::Runs<romacs_store::PropSet<crate::store_val::StoreVal>>),
+}
+
+impl Vm {
+    /// Append undo tuples for one coalesced property run `(b..e, set)`.
+    fn push_run_undo(
+        &self,
+        undo: &mut Vec<(i64, i64, Value, Value)>,
+        (b, e): (i64, i64),
+        set: &romacs_store::PropSet<crate::store_val::StoreVal>,
+        change: &Change,
+    ) {
+        let get = |k: Key| set.get(crate::store_val::store_key(k)).map(|p| self.store_pool.resolve(&p.value));
+        let mut record = |key: Key, old: Option<Value>| undo.push((b, e, key.symbol(), old.unwrap_or(Value::NIL)));
+        match change {
+            Change::Reset => {}
+            Change::Add(pairs) => for &(key, value) in pairs.iter() {
+                let before = get(key);
+                if before != Some(value) { record(key, before); }
+            },
+            Change::Remove(keys) => for &key in keys {
+                let before = get(key);
+                if before.is_some() { record(key, before); }
+            },
+            Change::Face { face, .. } => {
+                let before = get(Key::FACE);
+                if before != Some(*face) { record(Key::FACE, before); }
+            }
+            Change::Set(pairs) => {
+                let present: Vec<(Key, Value)> = set.props().iter()
+                    .map(|p| (crate::store_val::key_from_store(p.key), self.store_pool.resolve(&p.value)))
+                    .collect();
+                for &(key, value) in &present {
+                    if pairs.property(key) != Some(value) { record(key, Some(value)); }
+                }
+                for &(key, _) in pairs.iter() {
+                    if present.property(key).is_none() { record(key, None); }
+                }
+            }
+        }
+    }
+
+    /// The undo entries `(BEG END PROP OLD-VALUE)` of CHANGE over RANGE of a
+    /// buffer, interval by interval in order, streamed in O(log R + K).
+    pub(super) fn property_undo_streamed(
+        &self,
+        object: Value,
+        range: Range<ByteOffset>,
+        change: &Change,
+    ) -> Result<Vec<(i64, i64, Value, Value)>, Fault> {
+        let Some(runs) = self.object_prop_runs(object) else { return Ok(Vec::new()) };
+        let mut undo = Vec::new();
+        let mut iter = runs.iter(range.start.0..range.end.0).peekable();
+        let mut b = self.char_position(object, range.start)?;
+        while let Some((first_r, first_set)) = iter.next() {
+            let mut end_byte = first_r.end;
+            while let Some((next_r, next_set)) = iter.peek() {
+                if *next_set == first_set {
+                    end_byte = next_r.end;
+                    iter.next();
+                } else {
+                    break;
+                }
+            }
+            let e = self.char_position(object, ByteOffset(end_byte))?;
+            self.push_run_undo(&mut undo, (b, e), first_set, change);
+            b = e;
+        }
+        Ok(undo)
+    }
+
+    /// Snapshot the clipped property runs covering RANGE of OBJECT in O(log R + K).
+    fn clipped_prop_runs(
+        &self,
+        object: Value,
+        range: Range<ByteOffset>,
+    ) -> Result<Vec<(usize, romacs_store::PropSet<crate::store_val::StoreVal>)>, Fault> {
+        let bytes = range.start.0..range.end.0;
+        let mut out = Vec::new();
+        let mut covered = bytes.start;
+        if let Some(runs) = self.object_prop_runs(object) {
+            for (r, set) in runs.iter(bytes.clone()) {
+                if r.start > covered {
+                    out.try_reserve(1).map_err(|_| Fault::Error("memory exhausted".into()))?;
+                    out.push((r.start - covered, romacs_store::PropSet::default()));
+                }
+                out.try_reserve(1).map_err(|_| Fault::Error("memory exhausted".into()))?;
+                out.push((r.len(), set.clone()));
+                covered = r.end;
+            }
+        }
+        if covered < bytes.end {
+            out.try_reserve(1).map_err(|_| Fault::Error("memory exhausted".into()))?;
+            out.push((bytes.end - covered, romacs_store::PropSet::default()));
+        }
+        Ok(out)
+    }
+
+    /// Build replacement runs for `add-face-text-property` over RANGE of OBJECT
+    /// in O(log R + K), with a zero-Vec fast path when RANGE stays inside one run.
+    pub(super) fn prepare_face_install(
+        &mut self,
+        object: Value,
+        range: Range<ByteOffset>,
+        face: Value,
+        append: bool,
+    ) -> Result<FaceInstall, Fault> {
+        let bytes = range.start.0..range.end.0;
+        let fk = crate::store_val::store_key(Key::FACE);
+        let single = match self.object_prop_runs(object) {
+            None => Some(None),
+            Some(runs) if runs.is_empty() => Some(None),
+            Some(runs) => runs.at(bytes.start).filter(|(_, r)| r.end >= bytes.end)
+                .map(|(set, _)| set.get(fk).map(|p| self.store_pool.resolve(&p.value))),
+        };
+        if let Some(before) = single {
+            return Ok(match before {
+                Some(old) if old == face => FaceInstall::None,
+                None => FaceInstall::Single(face),
+                Some(old) => FaceInstall::Single(self.combined_face(old, face, append)),
+            });
+        }
+        self.build_face_runs(object, range, face, append)
+    }
+
+    fn build_face_runs(
+        &mut self,
+        object: Value,
+        range: Range<ByteOffset>,
+        face: Value,
+        append: bool,
+    ) -> Result<FaceInstall, Fault> {
+        let fk = crate::store_val::store_key(Key::FACE);
+        let mut runs = self.clipped_prop_runs(object, range)?;
+        let face_sv = self.intern_store_val(face);
+        let plain_set = romacs_store::PropSet::from_pairs(&[(fk, face_sv.clone(), romacs_store::Typed::None)]);
+        let mut idx = 0usize;
+        while idx < runs.len() {
+            if idx != 0 && idx.is_multiple_of(4096) {
+                self.native_poll()?;
+            }
+            // Coalesce adjacent runs that are PropSet-equal (different plist order)
+            // so they share the same combined face cons cell, matching GNU `intervals_equal`.
+            let mut end = idx + 1;
+            while end < runs.len() && runs[end].1 == runs[idx].1 {
+                end += 1;
+            }
+            let before = runs[idx].1.get(fk).map(|p| self.store_pool.resolve(&p.value));
+            match before {
+                Some(old) if old == face => {}
+                None => {
+                    for (_, set) in &mut runs[idx..end] {
+                        *set = if set.is_empty() {
+                            plain_set.clone()
+                        } else {
+                            set.put(fk, &face_sv, &romacs_store::Typed::None)
+                        };
+                    }
+                }
+                Some(old) => {
+                    let combined = self.combined_face(old, face, append);
+                    let sv = self.intern_store_val(combined);
+                    for (_, set) in &mut runs[idx..end] {
+                        *set = set.put(fk, &sv, &romacs_store::Typed::None);
+                    }
+                }
+            }
+            idx = end;
+        }
+        Ok(FaceInstall::Bulk(romacs_store::Runs::from_runs(runs)))
+    }
+
+    /// Replace RANGE of OBJECT's property runs with pre-built RUNS in one O(log R) splice.
+    pub(super) fn apply_prop_splice(
+        &mut self,
+        index: usize,
+        bytes: Range<usize>,
+        runs: romacs_store::Runs<romacs_store::PropSet<crate::store_val::StoreVal>>,
+    ) {
+        match self.objects.entry_mut(index) {
+            Object::Buffer(b) => {
+                b.had_intervals = true;
+                b.store_mut().splice_props(bytes, runs);
+            }
+            Object::ByteBuffer(b) => {
+                b.had_intervals = true;
+                b.store_mut().splice_props(bytes, runs);
+            }
+            Object::String(s) | Object::RawString(s) => {
+                let len = s.bytes().len();
+                let (mut all, uninterned) = std::mem::take(&mut s.properties).into_runs_of_len(len);
+                all.splice(bytes, runs);
+                s.properties = data::StringProperties::from_runs(all, uninterned);
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_face_bulk_splice_preserves_gnu_cons_identity_undo_and_other_props() {
+        for mb in ["t", "nil"] {
+            let mut vm = Vm::new();
+            vm.eval_source_raw(&format!(
+                r#"(progn
+                    (set-buffer-multibyte {mb})
+                    (setq buffer-undo-list nil)
+                    (insert "abcdefghij")
+                    (setq buffer-undo-list nil)
+                    (put-text-property 1 3 'face 'bold)
+                    (put-text-property 3 5 'foo 1)
+                    (put-text-property 3 5 'face 'bold)
+                    (put-text-property 5 7 'face 'underline)
+                    (put-text-property 7 9 'face '(:foreground "red"))
+                    (setq buffer-undo-list nil)
+                    (add-face-text-property 1 11 'underline))"#,
+            ))
+            .unwrap();
+            // Distinct intervals get distinct cons cells (GNU eq + next-single-property-change parity).
+            assert_eq!(
+                vm.eval_source_raw(
+                    "(let ((f1 (get-text-property 1 'face)) (f3 (get-text-property 3 'face)) (f5 (get-text-property 5 'face)) (f7 (get-text-property 7 'face)) (f9 (get-text-property 9 'face)))
+                       (and (equal f1 '(underline bold))
+                            (equal f3 '(underline bold))
+                            (not (eq f1 f3))
+                            (eq (next-single-property-change 1 'face) 3)
+                            (eq f5 'underline)
+                            (equal f7 '(underline (:foreground \"red\")))
+                            (eq f9 'underline)
+                            (eq (get-text-property 3 'foo) 1)))",
+                )
+                .unwrap(),
+                Value::TRUE,
+            );
+            // Undo list skips the unchanged 5..7 interval and records exact prior face values.
+            assert_eq!(
+                vm.eval_source_raw(
+                    "(equal buffer-undo-list '((nil face nil 9 . 11) (nil face (:foreground \"red\") 7 . 9) (nil face bold 3 . 5) (nil face bold 1 . 3)))",
+                )
+                .unwrap(),
+                Value::TRUE,
+            );
+            // Append on a string with multiple runs.
+            assert_eq!(
+                vm.eval_source_raw(
+                    "(let ((s (copy-sequence \"abcdef\")))
+                       (put-text-property 0 2 'face '(bold) s)
+                       (put-text-property 2 4 'face 'italic s)
+                       (add-face-text-property 0 6 'underline t s)
+                       (and (equal (get-text-property 0 'face s) '(bold underline))
+                            (equal (get-text-property 2 'face s) '(italic underline))
+                            (eq (get-text-property 4 'face s) 'underline)))",
+                )
+                .unwrap(),
+                Value::TRUE,
+            );
+        }
+    }
+}
