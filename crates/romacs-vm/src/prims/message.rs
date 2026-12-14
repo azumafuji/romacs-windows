@@ -49,13 +49,12 @@ fn formatted(cx: &mut Leaf<'_>, text: Value, _: &[Value]) -> Next {
     if !logging(cx)? || cx.try_append_whole_message(text)? {
         return logged(cx, Value::NIL, &[text]);
     }
-    if half_missing(cx)? { return install_half(cx, installed, vec![text]); }
-    installed(cx, Value::NIL, &[text])
+    with_log(cx, LOG_MESSAGE, &[text])
 }
 
-fn installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern(DOLOG), args: vec![saved[0]], then: logged, saved: vec![saved[0]] })
-}
+const LOG_MESSAGE: Then = |cx, _, saved| {
+    Ok(Step::Call { f: cx.intern(DOLOG), args: cx.step_vec(saved), then: logged, saved: cx.step_vec(saved) })
+};
 
 /// print.c strout into the echo area: TEXT is logged as part of a line,
 /// continuing the one printing left when EXTENDED (`message_buf_print`);
@@ -63,14 +62,12 @@ fn installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 pub(super) fn log_printed(cx: &mut Leaf<'_>, text: Value, extended: bool, result: Value) -> Next {
     if !logging(cx)? { return Ok(Step::Done(result)); }
     let part = if extended { cx.intern("extend") } else { Value::TRUE };
-    let saved = vec![text, part, result];
-    if half_missing(cx)? { return install_half(cx, printed, saved); }
-    printed(cx, Value::NIL, &saved)
+    with_log(cx, LOG_PRINTED, &[text, part, result])
 }
 
-fn printed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern(DOLOG), args: vec![saved[0], saved[1]], then: super::RETURN_SAVED, saved: vec![saved[2]] })
-}
+const LOG_PRINTED: Then = |cx, _, saved| {
+    Ok(Step::Call { f: cx.intern(DOLOG), args: cx.step_vec(&saved[..2]), then: super::RETURN_SAVED, saved: cx.step_vec(&saved[2..]) })
+};
 
 // Called with the log buffer current and undo disabled by message.el.
 defsubr! { name = "romacs--message-log-append", gnu = "xdisp.c:12333", effect = Global,
@@ -86,15 +83,14 @@ fn logging(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
     Ok(cx.variable_value(limit)?.unwrap_or(Value::NIL) != Value::NIL)
 }
 
-fn half_missing(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
+/// Run THEN with SAVED, installing the Lisp half on first use.
+fn with_log(cx: &mut Leaf<'_>, then: Then, saved: &[Value]) -> Next {
     let dolog = cx.intern(DOLOG);
-    Ok(cx.symbol_function(dolog)? == Value::NIL)
-}
-
-/// Install the Lisp half, then continue with THEN and SAVED.
-fn install_half(cx: &mut Leaf<'_>, then: Then, saved: Vec<Value>) -> Next {
+    if cx.symbol_function(dolog)? != Value::NIL {
+        return then(cx, Value::NIL, saved);
+    }
     let form = super::lisp_half(cx, "vm/message.el")?;
-    Ok(Step::Call { f: cx.intern("eval"), args: vec![form, Value::TRUE], then, saved })
+    Ok(Step::Call { f: cx.intern("eval"), args: vec![form, Value::TRUE], then, saved: cx.step_vec(saved) })
 }
 
 fn logged(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
