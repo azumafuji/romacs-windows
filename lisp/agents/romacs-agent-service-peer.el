@@ -37,19 +37,19 @@ ids to `romacs-agent-service--subscription' records."
 (defun romacs-agent-service--fail (code kind message &optional data)
   (signal 'romacs-agent-service-error (list code kind message data)))
 
-(defun romacs-agent-service--accept (_listener process _message)
-  (let ((rpc (romacs-agent-rpc-make process (romacs-agent-service--peer-make
-                                            :identity (romacs-agent-rpc-object "via" "local"
-                                                                               "login" (user-login-name))))))
+(defun romacs-agent-service--connect-peer (process identity)
+  (let* ((peer (romacs-agent-service--peer-make :identity identity))
+         (rpc (romacs-agent-rpc-make process peer)))
     (process-put process 'romacs-agent-rpc rpc)
     (push rpc romacs-agent-service--peers)))
 
+(defun romacs-agent-service--accept (_listener process _message)
+  (romacs-agent-service--connect-peer
+   process (romacs-agent-rpc-object "via" "local" "login" (user-login-name))))
+
 (defun romacs-agent-service--accept-relayed (_listener process _message)
-  "A connection from the relay: who called is its first message's to say
-\(`agents/transport'), before anything else is served it."
-  (let ((rpc (romacs-agent-rpc-make process (romacs-agent-service--peer-make))))
-    (process-put process 'romacs-agent-rpc rpc)
-    (push rpc romacs-agent-service--peers)))
+  "Wait for a relay's first message, `agents/transport', to name the caller."
+  (romacs-agent-service--connect-peer process nil))
 
 (defun romacs-agent-service--transport (rpc message)
   "Bind RPC, a relay's connection, to the caller MESSAGE names: its first
@@ -101,7 +101,24 @@ its login and its client's instance as it said them."
           :login (let ((login (and (hash-table-p identity) (gethash "login" identity)))) (and (stringp login) login))
           :client (romacs-agent-service--peer-instance peer))))
 
-;;; Continuation tokens
+;;; Paging
+
+(defun romacs-agent-service--page-units (units budget &optional started)
+  "Take whole JSON UNITS up to BUDGET bytes, in order.
+Take at least one unless the page already STARTED with other units.
+Return (VECTOR-TAKEN REST-OF-UNITS BYTES-LEFT)."
+  (let (taken)
+    (catch 'full
+      (while units
+        (let ((bytes (string-bytes (json-serialize (car units)))))
+          (when (and (or started taken) (> bytes budget))
+            (throw 'full nil))
+          (cl-decf budget bytes)
+          (push (pop units) taken))))
+    (list (vconcat (nreverse taken)) units budget)))
+
+(defun romacs-agent-service--expired-p (entry)
+  (> (- (float-time) (cadr entry)) romacs-agent-service--token-life))
 
 (defun romacs-agent-service--token (rpc state)
   "A continuation token of RPC's for STATE; its oldest token dies when it

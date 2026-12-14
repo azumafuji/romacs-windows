@@ -145,7 +145,7 @@ expired tokens are let go."
   (dolist (rpc romacs-agent-service--peers)
     (let ((peer (romacs-agent-rpc-data rpc)))
       (setf (romacs-agent-service--peer-tokens peer)
-            (cl-remove-if (lambda (entry) (> (- (float-time) (cadr entry)) romacs-agent-service--token-life))
+            (cl-remove-if #'romacs-agent-service--expired-p
                           (romacs-agent-service--peer-tokens peer)))))
   (when (romacs-agent-service--listening-p)
     (when (> (- (float-time) romacs-agent-service--whole-at) romacs-agent-service--whole-every)
@@ -241,6 +241,17 @@ from a client, of which none is defined, is ignored."
 
 ;;; Session queries
 
+(defun romacs-agent-service--page (rpc params)
+  "`agents/page': the rest of a paged reply, by its token."
+  (let* ((peer (romacs-agent-rpc-data rpc))
+         (token (gethash "more" params))
+         (entry (assoc token (romacs-agent-service--peer-tokens peer))))
+    (setf (romacs-agent-service--peer-tokens peer) (delq entry (romacs-agent-service--peer-tokens peer)))
+    (if (or (null entry) (romacs-agent-service--expired-p entry))
+        (romacs-agent-service--fail -32017 "stale" "The token expired: start the call again")
+      (let ((state (cddr entry)))
+        (funcall (or (plist-get state :page) #'romacs-agent-service--paged) rpc state)))))
+
 (defun romacs-agent-service--projects-list (_rpc _params)
   "`agents/projects.list': each project sessions worked in, newest first."
   (romacs-agent-service--catch-up)
@@ -250,32 +261,32 @@ from a client, of which none is defined, is ignored."
   "`agents/providers.list': enabled instances and the models they offer."
   (romacs-agent-service-catalog-providers))
 
+(defun romacs-agent-service--read-session (id)
+  "Read session ID without loading it into the editor."
+  (or (and (stringp id)
+           (or (romacs-agent-loaded id) (romacs-agent-index-session id)))
+      (romacs-agent-service--fail -32010 "unknown-session" "No such session")))
+
 (defun romacs-agent-service--open (rpc params)
-  "`agents/session.open': session ID's row and the cursor its live events
-follow from, the last record kept; then its subscription made.  It reads:
-a session not loaded stays so."
+  "Reply to `agents/session.open' with a row, cursor and pending requests."
   (romacs-agent-service--catch-up)
   (let* ((id (gethash "id" params))
-         (session (and (stringp id) (or (romacs-agent-loaded id) (romacs-agent-index-session id)))))
-    (unless session (romacs-agent-service--fail -32010 "unknown-session" "No such session"))
-    (let* ((seq (romacs-agent-service--last-seq session))
-           (cursor (romacs-agent-service--cursor session seq))
-           (reply (romacs-agent-rpc-object
-                   "revision" 0 "cursor" cursor
-                   "row" (or (gethash id (romacs-agent-service--list-rows romacs-agent-service--list)) :null)
-                   "pending" [] "answering" [] "queue" [] "undelivered" [] "more" :null))
-           (subscription (romacs-agent-service--subscription-make :cutoff seq)))
-      (let* ((requests (romacs-agent-service--requests session))
-             (page (romacs-agent-service--pending-page
-                    rpc (list :rest (let ((asked nil)) (maphash (lambda (_ each) (push (romacs-agent-service--request-wire each) asked)) requests)
-                                         (nreverse asked))))))
-        ;; What does not fit the reply comes in pages (`agents/page').
-        (puthash "pending" (gethash "pending" page) reply)
-        (puthash "more" (gethash "more" page) reply)
-        (setf (romacs-agent-service--subscription-pending subscription) requests))
-      ;; Made only once its reply is: a reply that fails subscribes nothing.
-      (puthash id subscription (romacs-agent-service--peer-open (romacs-agent-rpc-data rpc)))
-      reply)))
+         (session (romacs-agent-service--read-session id))
+         (seq (romacs-agent-service--last-seq session))
+         (cursor (romacs-agent-service--cursor session seq))
+         (row (gethash id (romacs-agent-service--list-rows romacs-agent-service--list)))
+         (requests (romacs-agent-service--requests session))
+         (pending (cl-loop for request being the hash-values of requests
+                           collect (romacs-agent-service--request-wire request)))
+         (page (romacs-agent-service--pending-page rpc (list :rest pending)))
+         (reply (romacs-agent-rpc-object
+                 "revision" 0 "cursor" cursor "row" (or row :null)
+                 "pending" (gethash "pending" page) "answering" [] "queue" []
+                 "undelivered" [] "more" (gethash "more" page))))
+    ;; A failed reply must leave no subscription.
+    (puthash id (romacs-agent-service--subscription-make :cutoff seq :pending requests)
+             (romacs-agent-service--peer-open (romacs-agent-rpc-data rpc)))
+    reply))
 
 (defun romacs-agent-service--history (rpc params)
   "`agents/session.history': session ID's record units with AFTER < seq
@@ -288,8 +299,7 @@ a session not loaded stays so."
                     (if (and (integerp n) (> n 0))
                         (min n romacs-agent-service--records)
                       romacs-agent-service--records)))
-         (session (and (stringp id) (or (romacs-agent-loaded id) (romacs-agent-index-session id)))))
-    (unless session (romacs-agent-service--fail -32010 "unknown-session" "No such session"))
+         (session (romacs-agent-service--read-session id)))
     (unless (and (integerp upto) (or (null after) (and (integerp after) (<= after upto))))
       (romacs-agent-service--fail -32602 "bad-params" "upto, and after when given, are seqs, after <= upto"))
     (romacs-agent-service-history-read

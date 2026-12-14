@@ -314,6 +314,32 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
     (should (equal (gethash "removed" second) ["b"]))
     (should (eq (gethash "reset" second) :false))))
 
+(ert-deftest romacs-agent-service-pages-rows-and-removed-ids-together ()
+  ;; The first row always fits.  Once it has, even the first removed id
+  ;; must fit the remaining bytes.  A continuation never resets again.
+  (let* ((rpc (romacs-agent-rpc-make nil (romacs-agent-service--peer-make)))
+         (row (romacs-agent-rpc-object "id" "a"))
+         (state (list :revision 4 :reset t :rows (list row) :removed '("é")))
+         (romacs-agent-service--unit-budget
+          (+ (string-bytes (json-serialize row)) (string-bytes (json-serialize "é"))))
+         (whole (romacs-agent-service--paged rpc state)))
+    (should (equal (gethash "removed" whole) ["é"]))
+    (should (eq (gethash "more" whole) :null))
+    (cl-decf romacs-agent-service--unit-budget)
+    (let* ((first (romacs-agent-service--paged rpc state))
+           (params (romacs-agent-rpc-object "more" (gethash "more" first)))
+           (next (romacs-agent-service--page rpc params)))
+      (should (equal (gethash "rows" first) (vector row)))
+      (should (equal (gethash "removed" first) []))
+      (should (eq (gethash "reset" first) t))
+      (should (eq (gethash "reset" next) :false))
+      (should (equal (gethash "revision" next) 4))
+      (should (equal (gethash "rows" next) []))
+      (should (equal (gethash "removed" next) ["é"]))
+      (should (eq (gethash "more" next) :null))
+      (should-error (romacs-agent-service--page rpc params)
+                    :type 'romacs-agent-service-error))))
+
 (ert-deftest romacs-agent-service-a-watch-lists-rows-as-registered ()
   ;; As recent, the rows come in the order the sessions were registered,
   ;; whatever their ids or directories.
@@ -800,6 +826,16 @@ itself."
          (event (aref sent 0)))
     (should (= (string-bytes (gethash "output" event)) (* 64 1024)))
     (should (equal (gethash "/output" (gethash "truncated" event)) 100000))))
+
+(ert-deftest romacs-agent-service-cuts-a-nested-request-at-a-character ()
+  (let* ((romacs-agent-service--string-limit 3)
+         (request (romacs-agent-rpc-object "a/~" ["éé" "abc"]))
+         (sent (romacs-agent-service--bounded-request request))
+         (cuts (gethash "truncated" sent)))
+    (should (equal (gethash "a/~" sent) ["é" "abc"]))
+    (should (= (hash-table-count cuts) 1))
+    (should (equal (gethash "/a~1~0/0" cuts) 4))
+    (should (equal (gethash "a/~" request) ["éé" "abc"]))))
 
 (ert-deftest romacs-agent-client-reopens-on-a-missed-revision ()
   ;; A notice past the next revision: something was missed, and the

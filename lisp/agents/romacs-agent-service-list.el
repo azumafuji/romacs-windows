@@ -337,36 +337,22 @@ and the ids removed after it."
   "STATE, a list reply's (:revision :reset :rows :removed), as one reply:
 whole units (rows, then removed ids) up to the budget, at least one, and
 a token continuing it."
-  (let ((budget romacs-agent-service--unit-budget)
-        (rows (plist-get state :rows)) (removed (plist-get state :removed))
-        (taken-rows nil) (taken-removed nil) (first t))
-    (cl-flet ((fits (unit) (let ((bytes (string-bytes (json-serialize unit))))
-                             (when (or first (<= bytes budget))
-                               (setq budget (- budget bytes) first nil)
-                               t))))
-      (while (and rows (fits (car rows))) (push (pop rows) taken-rows))
-      (unless rows
-        (while (and removed (fits (car removed))) (push (pop removed) taken-removed))))
+  (pcase-let* ((revision (plist-get state :revision))
+               (removed (plist-get state :removed))
+               (`(,rows ,rest ,budget)
+                (romacs-agent-service--page-units (plist-get state :rows)
+                                                   romacs-agent-service--unit-budget))
+               (`(,ids ,pending . ,_)
+                (if rest
+                    (list [] removed)
+                  (romacs-agent-service--page-units removed budget (> (length rows) 0)))))
     (romacs-agent-rpc-object
-     "revision" (plist-get state :revision) "reset" (if (plist-get state :reset) t :false)
-     "rows" (vconcat (nreverse taken-rows))
-     "removed" (vconcat (nreverse taken-removed))
-     ;; The rest continues this reply: no reset again.
-     "more" (if (or rows removed)
-                (romacs-agent-service--token rpc (list :revision (plist-get state :revision) :reset nil
-                                                       :rows rows :removed removed))
+     "revision" revision "reset" (if (plist-get state :reset) t :false)
+     "rows" rows "removed" ids
+     "more" (if (or rest pending)
+                (romacs-agent-service--token
+                 rpc (list :revision revision :reset nil :rows rest :removed pending))
               :null))))
-
-(defun romacs-agent-service--page (rpc params)
-  "`agents/page': the rest of a paged reply, by its token."
-  (let* ((peer (romacs-agent-rpc-data rpc))
-         (token (gethash "more" params))
-         (entry (assoc token (romacs-agent-service--peer-tokens peer))))
-    (setf (romacs-agent-service--peer-tokens peer) (delq entry (romacs-agent-service--peer-tokens peer)))
-    (if (or (null entry) (> (- (float-time) (cadr entry)) romacs-agent-service--token-life))
-        (romacs-agent-service--fail -32017 "stale" "The token expired: start the call again")
-      (let ((state (cddr entry)))
-        (funcall (or (plist-get state :page) #'romacs-agent-service--paged) rpc state)))))
 
 (provide 'romacs-agent-service-list)
 ;;; romacs-agent-service-list.el ends here

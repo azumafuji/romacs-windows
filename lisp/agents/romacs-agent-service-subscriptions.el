@@ -136,6 +136,16 @@ and length pushed to CUT, a cons whose car holds them."
                             value))))
         (t value)))
 
+(defun romacs-agent-service--truncate (object limit)
+  "Copy OBJECT with strings cut to LIMIT bytes, recording their full lengths."
+  (let* ((cut (list nil))
+         (sent (romacs-agent-service--cut object limit cut "")))
+    (when (car cut)
+      (let ((lengths (make-hash-table :test #'equal)))
+        (pcase-dolist (`(,path . ,bytes) (car cut)) (puthash path bytes lengths))
+        (puthash "truncated" lengths sent)))
+    sent))
+
 (defun romacs-agent-service--sendable-p (events)
   "Whether EVENTS can be sent as a notification's: within the unit's limit,
 and encodable where they stand in it (a harness's JSON may nest too deep)."
@@ -168,13 +178,7 @@ with the length it had.  A unit still over, or not encodable, is
         (let ((unit (romacs-agent-wire-unit (if session (romacs-agent-service--asked session events) events))))
           (cl-loop for limit in (list romacs-agent-service--string-limit 8192 1024)
                    for bounded = (vconcat (mapcar (lambda (event)
-                                                    (let* ((cut (list nil))
-                                                           (sent (romacs-agent-service--cut event limit cut "")))
-                                                      (when (car cut)
-                                                        (let ((lengths (make-hash-table :test #'equal)))
-                                                          (pcase-dolist (`(,path . ,bytes) (car cut)) (puthash path bytes lengths))
-                                                          (puthash "truncated" lengths sent)))
-                                                      sent))
+                                                    (romacs-agent-service--truncate event limit))
                                                   unit))
                    when (romacs-agent-service--sendable-p bounded)
                    return bounded)))
@@ -277,12 +281,7 @@ Use EVENTS' own approval when available, with its time."
 event's are, the cuts named under `truncated'; still over, its handle,
 kind and since alone, `oversize'."
   (or (cl-loop for limit in (list romacs-agent-service--string-limit 8192 1024)
-               for cut = (list nil)
-               for sent = (romacs-agent-service--cut request limit cut "")
-               when (car cut)
-               do (let ((lengths (make-hash-table :test #'equal)))
-                    (pcase-dolist (`(,path . ,bytes) (car cut)) (puthash path bytes lengths))
-                    (puthash "truncated" lengths sent))
+               for sent = (romacs-agent-service--truncate request limit)
                when (ignore-errors (<= (string-bytes (json-serialize sent)) romacs-agent-service--unit-limit))
                return sent)
       (romacs-agent-rpc-object "handle" (gethash "handle" request) "kind" (gethash "kind" request)
@@ -291,13 +290,15 @@ kind and since alone, `oversize'."
 (defun romacs-agent-service--pending-page (rpc state)
   "STATE's requests, its :rest, as one reply's pending: whole requests
 within a unit's budget, at least one, and a token continuing it."
-  (let ((budget romacs-agent-service--unit-budget) (rest (plist-get state :rest)) (taken nil) (first t))
-    (while (and rest (let ((bytes (string-bytes (json-serialize (car rest)))))
-                       (when (or first (<= bytes budget)) (setq budget (- budget bytes) first nil) t)))
-      (push (pop rest) taken))
+  (pcase-let ((`(,taken ,rest ,_)
+               (romacs-agent-service--page-units (plist-get state :rest)
+                                                  romacs-agent-service--unit-budget)))
     (romacs-agent-rpc-object
-     "pending" (vconcat (nreverse taken))
-     "more" (if rest (romacs-agent-service--token rpc (list :page #'romacs-agent-service--pending-page :rest rest)) :null))))
+     "pending" taken
+     "more" (if rest
+                (romacs-agent-service--token
+                 rpc (list :page #'romacs-agent-service--pending-page :rest rest))
+              :null))))
 
 (defun romacs-agent-service--resolution (session id events)
   "How SESSION's request ID left, as EVENTS, the record unit it left in,

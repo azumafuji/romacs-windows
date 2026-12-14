@@ -376,16 +376,21 @@ sent once while this editor runs."
                 (romacs-agent-rpc-object "state" "written"))
        (user-error (romacs-agent-service--fail -32012 "not-live" (error-message-string err)))))))
 
+(defun romacs-agent-service--option (params key)
+  "Return the nonempty string at KEY in PARAMS, or nil."
+  (let ((value (gethash key params)))
+    (and (stringp value) (not (string-empty-p value)) value)))
+
 (defun romacs-agent-service--selection (session params)
   "What `agents/select''s PARAMS ask SESSION to run on, (PROVIDER MODEL
 EFFORT): each one named, else as SESSION runs now; under another account
 than its own, that account's own model and effort where none is named."
-  (let* ((named (lambda (key) (let ((value (gethash key params))) (and (stringp value) (not (string-empty-p value)) value))))
-         (wanted (romacs-agent--wanted session))
-         (provider (or (funcall named "provider") (plist-get wanted :provider)))
+  (let* ((wanted (romacs-agent--wanted session))
+         (provider (or (romacs-agent-service--option params "provider") (plist-get wanted :provider)))
          (own (equal provider (plist-get wanted :provider))))
-    (list provider (or (funcall named "model") (and own (plist-get wanted :model)))
-          (or (funcall named "effort") (and own (plist-get wanted :effort))))))
+    (list provider
+          (or (romacs-agent-service--option params "model") (and own (plist-get wanted :model)))
+          (or (romacs-agent-service--option params "effort") (and own (plist-get wanted :effort))))))
 
 (defun romacs-agent-service--select (rpc params)
   "`agents/select': session ID run on MODEL at EFFORT under PROVIDER
@@ -407,6 +412,14 @@ unchanged when it runs on that already."
                       ('nil "unchanged") ('soon "queued") (_ "written")))
          (user-error (romacs-agent-service--fail -32602 "bad-params" (error-message-string err))))))))
 
+(defun romacs-agent-service--row-result (id applied)
+  "Refresh ID if the change was APPLIED, then report the list revision."
+  (when applied
+    (push id romacs-agent-service--dirty)
+    (romacs-agent-service--refresh))
+  (romacs-agent-rpc-object "state" (if applied "applied" "unknown")
+                           "revision" (romacs-agent-service--list-revision romacs-agent-service--list)))
+
 (defun romacs-agent-service--settle (rpc params)
   "`agents/settle': settle session ID when ON is true, else bring it back,
 loaded or not, as the board does (`romacs-agent-log-settle-recorded').  Its
@@ -418,12 +431,7 @@ list's revision once its row is made again."
      (let ((id (gethash "id" params)) (on (gethash "on" params)))
        (unless (and (stringp id) (memq on '(t :false)))
          (romacs-agent-service--fail -32602 "bad-params" "Settle takes an id and on, true or false"))
-       (let ((applied (romacs-agent-log-settle-recorded id (eq on :false))))
-         (when applied
-           (push id romacs-agent-service--dirty)
-           (romacs-agent-service--refresh))
-         (romacs-agent-rpc-object "state" (if applied "applied" "unknown")
-                                  "revision" (romacs-agent-service--list-revision romacs-agent-service--list)))))))
+       (romacs-agent-service--row-result id (romacs-agent-log-settle-recorded id (eq on :false)))))))
 
 (defun romacs-agent-service--rename (rpc params)
   "`agents/rename': name session ID TITLE (`romacs-agent-rename').
@@ -437,13 +445,8 @@ list's revision once its row is made again."
             (title (and (stringp raw) (string-trim raw))))
        (unless (and (stringp id) title (not (string-empty-p title)))
          (romacs-agent-service--fail -32602 "bad-params" "Rename takes an id and a non-empty title"))
-       (let ((applied (and (romacs-agent-get id)
-                           (progn (romacs-agent-rename id title) t))))
-         (when applied
-           (push id romacs-agent-service--dirty)
-           (romacs-agent-service--refresh))
-         (romacs-agent-rpc-object "state" (if applied "applied" "unknown")
-                                  "revision" (romacs-agent-service--list-revision romacs-agent-service--list)))))))
+       (romacs-agent-service--row-result
+        id (when (romacs-agent-get id) (romacs-agent-rename id title) t))))))
 
 (defun romacs-agent-service--asked-by (session handle)
   "The harness's id of what SESSION waits on that HANDLE (a table) names,
@@ -509,33 +512,38 @@ repeat after the service stops names it."
   (romacs-agent-service--command
    rpc "agents/start" params
    (lambda ()
-     (let* ((get (lambda (key) (let ((value (gethash key params))) (and (stringp value) (not (string-empty-p value)) value))))
-            (cwd (funcall get "cwd")) (progress romacs-agent-service--progress))
+     (let ((cwd (romacs-agent-service--option params "cwd"))
+           (progress romacs-agent-service--progress))
        (unless (and cwd (file-name-absolute-p cwd) (file-directory-p cwd))
          (romacs-agent-service--fail -32602 "bad-params" "cwd, a directory on the agents' host"))
-       ;; Its id made, and kept, before anything of it is: a repeat after a
-       ;; stop names it, whatever came of its start.
+       ;; Keep the ID before launching so a retry names the same session.
        (let ((id (romacs-agent--uuid)))
          (lambda (finish)
-           (funcall progress (romacs-agent-rpc-object "state" "unknown" "id" id "milestone" "allocated")
+           (funcall progress
+                    (romacs-agent-rpc-object "state" "unknown" "id" id "milestone" "allocated")
                     (lambda (answer)
-                      (let ((result
-                               (if (not (equal answer '(ok t)))
-                                   (list 'error -32603 "internal" "Its id was not kept: not started")
-                                 (condition-case err
-                                     (let ((session (romacs-agent-start
-                                                     cwd (funcall get "prompt") (funcall get "title") (funcall get "provider")
-                                                     (append (list :id id :tracked t)
-                                                             (and (funcall get "model") (list :model (funcall get "model")))
-                                                             (and (funcall get "effort") (list :effort (funcall get "effort")))
-                                                             (and (funcall get "parent") (list :parent (funcall get "parent")))))))
-                                       ;; Its host started, or waited for: answered as its
-                                       ;; launch comes out.
-                                       (romacs-agent-service--launched session finish (+ (float-time) romacs-agent-start-deadline))
-                                       'later)
-                                   (user-error (list 'error -32602 "bad-params" (error-message-string err)))
-                                   ((error quit) (list 'error -32603 "internal" (error-message-string err)))))))
-                        (unless (eq result 'later) (funcall finish result)))))))))))
+                      (if (equal answer '(ok t))
+                          (romacs-agent-service--launch id cwd params finish)
+                        (funcall finish '(error -32603 "internal" "Its id was not kept: not started")))))))))))
+
+(defun romacs-agent-service--launch (id cwd params finish)
+  "Start the tracked session ID in CWD with PARAMS and report to FINISH."
+  (condition-case err
+      (let* ((model (romacs-agent-service--option params "model"))
+             (effort (romacs-agent-service--option params "effort"))
+             (parent (romacs-agent-service--option params "parent"))
+             (options (append (list :id id :tracked t)
+                              (and model (list :model model))
+                              (and effort (list :effort effort))
+                              (and parent (list :parent parent))))
+             (session (romacs-agent-start cwd
+                                          (romacs-agent-service--option params "prompt")
+                                          (romacs-agent-service--option params "title")
+                                          (romacs-agent-service--option params "provider")
+                                          options)))
+        (romacs-agent-service--launched session finish (+ (float-time) romacs-agent-start-deadline)))
+    (user-error (funcall finish (list 'error -32602 "bad-params" (error-message-string err))))
+    ((error quit) (funcall finish (list 'error -32603 "internal" (error-message-string err))))))
 
 (defun romacs-agent-service--launched (session finish deadline)
   "Call FINISH with how SESSION's start came out: written once its host
