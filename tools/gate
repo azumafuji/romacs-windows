@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build and test the Romacs workspace as one job.
 
-    python3 tools/gate --lane nocore full
+    python3 tools/gate full
     tools/gate focused 'EXPR'
     tools/gate --repeat 60 focused 'EXPR'
     tools/gate changed [BASE]
@@ -103,15 +103,12 @@ TOOLCHAIN = SETTINGS.get('ROMACS_TOOLCHAIN_BIN', str(pathlib.Path(shutil.which('
 NEXTEST = SETTINGS.get('ROMACS_NEXTEST_BIN', str(pathlib.Path(shutil.which('cargo-nextest') or '/usr/bin/cargo-nextest').parent))
 SCCACHE = SETTINGS.get('ROMACS_SCCACHE', shutil.which('sccache') or
                        shutil.which('sccache', path=str(HOME / '.nix-profile/bin')) or 'sccache')
-# A desktop session's variables and a running editor's own launch ones
-# (the launcher's): no test sees them, so a gate or a check started from
-# inside Romacs runs its tests as a plain shell's would.
+# A gate started inside Romacs gives tests the same environment as a shell.
 EDITOR_LAUNCH = ('DISPLAY', 'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS',
                  'ROMACS_RUNTIME_ROOT', 'ROMACS_LISP_DIR', 'ROMACS_SOURCE_DIRECTORY', 'ROMACS_USAGE_LOG',
                  'ROMACS_GUI_FONT', 'ROMACS_GUI_FONT_SIZE')
 # A lane group names one directory of CACHE/lanes: its mirror, target and locks.
 GROUP = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]*')
-# What a gate's job may take (the deleted slot runner's bound).
 DEADLINE_MINUTES = 240
 DEFAULT_CACHE = HOME / '.cache/romacs-gate'
 CACHE = pathlib.Path(os.environ.get('ROMACS_GATE_CACHE', DEFAULT_CACHE)).absolute()
@@ -217,9 +214,7 @@ def env(src=None, names=None):
              CARGO_HOME=os.environ.get('CARGO_HOME', str(HOME / '.cargo')),
              TMPDIR=os.environ.get('TMPDIR', str(HOME / '.cache')),
              RUSTUP_TOOLCHAIN='', NEXTEST_EXPERIMENTAL_LIBTEST_JSON='1')
-    # Reconstruct the slot's fixed cache/wrapper policy outside admission too.
-    # Apply it to actual commands as well as fingerprints: inherited overrides
-    # cannot become a second, divergent source of effective execution inputs.
+    # Fingerprint the same cache and wrapper settings used by the build.
     e.update(RUSTC_WRAPPER=SCCACHE,
              SCCACHE_CLIENT_SIDE='1', SCCACHE_DIR=str(HOME / '.cache/sccache'),
              SCCACHE_CACHE_SIZE='20G', SCCACHE_CONF='/dev/null')
@@ -948,50 +943,20 @@ def __getattr__(name):
     raise AttributeError(name)
 
 
-def trunk(wt, base='beta'):
-    """BASE, or origin/BASE in a clone that has only the remote-tracking trunk."""
-    def resolves(rev):
-        return subprocess.run(['git', 'rev-parse', '--verify', '--quiet', rev], cwd=wt,
-                              stdout=subprocess.DEVNULL).returncode == 0
-    return f'origin/{base}' if not resolves(base) and resolves(f'origin/{base}') else base
-
-
-def changed_names(wt, base='beta', staged=False):
-    """The paths WT changes since its merge-base with BASE: the index when
-    STAGED, else the working tree including untracked files."""
-    base = out('git', 'merge-base', 'HEAD', trunk(wt, base), cwd=wt).decode().strip()
-    return impact(wt).changed_paths(wt, base, staged)
-
-
 def changed_checks(wt, tree, base='beta'):
-    """Select and run checks from the same frozen inputs, including the selector."""
-    since = out('git', 'merge-base', 'HEAD', trunk(wt, base), cwd=wt).decode().strip()
-    diff = out('git', 'diff', '--name-only', '--no-renames', '-z', since, tree, cwd=wt)
-    names = {os.fsdecode(name) for name in diff.split(b'\0') if name}
+    """Collect paths in the outer gate and use the frozen selector for all checks."""
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / 'lib'))
+    from git_changes import changed
+    names = changed(wt, base, tree=tree)
     with tempfile.TemporaryDirectory() as work:
         sh('tar', '-x', '-C', work, input=out('git', 'archive', tree, cwd=wt))
         selector = impact(work)
         files = selector.python_files(names)
         if files:
             sh(sys.executable, '-B', 'tools/lib/python_tests.py', *files, cwd=work)
-        return filter_for(names, work, selector)
-
-
-def filter_for(names, root=None, selector=None):
-    """Nextest filter for a change to the paths NAMES of the tree at ROOT (by
-    default this file's): what they can reach (tools/lib/impact.py); '' when
-    no Rust test is reached; None when that is everything."""
-    root = pathlib.Path(root) if root else pathlib.Path(__file__).resolve().parents[1]
-    selector = selector or impact(root)
-    if not selector.rust_needed(names):
-        return ''
-    return selector.select(names, root, selector.metadata_of(root))['filter']
-
-
-def changed_filter(wt, base='beta', staged=False):
-    """Nextest filter for the small gate: `filter_for` the paths WT changes
-    since its merge-base with BASE."""
-    return filter_for(changed_names(wt, base, staged=staged), wt)
+        if not selector.rust_needed(names):
+            return ''
+        return selector.select(names, work, selector.metadata_of(work))['filter']
 
 
 def crate_rules(names):

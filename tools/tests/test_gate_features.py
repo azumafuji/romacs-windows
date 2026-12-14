@@ -222,7 +222,8 @@ class NonincrementalGate(GateFixture):
     def setUp(self):
         super().setUp()
         tools = Path(__file__).resolve().parents[1]
-        self.write('tools/lib/impact.py', (tools / 'lib/impact.py').read_text())
+        for name in ('impact.py', 'git_changes.py'):
+            self.write(f'tools/lib/{name}', (tools / 'lib' / name).read_text())
         self.write('tools/lib/test_modules.py', 'if __name__ == "__main__": print("romacs-vm folded")\n')
         self.write('tools/lib/nonincremental_tests.txt',
                    'romacs-vm::default cost # instruction budget\n')

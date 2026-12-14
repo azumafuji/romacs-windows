@@ -1026,7 +1026,7 @@ class Receipts(unittest.TestCase):
         ref = self.wt / 'ledger/parity-reference.toml'
         ref.unlink()
         copied = self.run_dir / 'gate'
-        help_run = subprocess.run([gate.sys.executable, str(copied), '--help'],
+        help_run = subprocess.run([gate.sys.executable, '-IB', str(copied), '--help'],
                                   cwd=self.root, capture_output=True, text=True)
         self.assertEqual(help_run.returncode, 0, 'copied gate failed fresh startup: ' + help_run.stderr)
         run_dir = self.root / 'fresh-run'
@@ -1047,7 +1047,7 @@ g['build_and_run'] = build
 sys.argv = [sys.argv[1], *sys.argv[3:]]
 sys.exit(g['main']())
 '''
-        result = subprocess.run([gate.sys.executable, '-c', runner, str(copied), str(self.root),
+        result = subprocess.run([gate.sys.executable, '-IB', '-c', runner, str(copied), str(self.root),
             '--inner', '--worktree', str(self.wt), '--tree', receipt['tree'],
             '--run-dir', str(run_dir), '--group', 'fresh', 'full'],
             cwd=self.root, capture_output=True, text=True)
