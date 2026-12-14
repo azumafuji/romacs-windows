@@ -43,19 +43,14 @@ impl Vm {
     /// a `circular-list` signal names, so this is reproduced, not approximated.
     pub(crate) fn gnu_tails(&self, list: Value) -> TailEnd {
         let mut tail = list;
-        let mut tortoise = list;
-        let mut l: u64 = 0;
+        let mut walk = crate::annotations::TailWalk::new(list);
         let mut count = 0usize;
         while tail.tag_is(3) {
             let Ok((_, cdr)) = self.cons_pair(tail) else { break };
             count += 1;
             tail = cdr;
-            if tail == tortoise {
+            if walk.cycle(tail) {
                 return TailEnd::Circular(tail);
-            }
-            l += 1;
-            if l & 4095 == 0 && l.is_power_of_two() {
-                tortoise = tail;
             }
         }
         if tail == Value::NIL { TailEnd::Proper(count) } else { TailEnd::Dotted(tail) }
@@ -287,5 +282,23 @@ impl Vm {
             return Ok(seq);
         }
         Err("array required".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TailEnd, Value, Vm};
+
+    #[test]
+    fn a_cycle_after_a_prefix_reports_the_tail_chosen_at_step_4096() {
+        let mut vm = Vm::new();
+        let ring: Vec<_> = (0..6).map(|_| vm.alloc_cons(Value::NIL, Value::NIL)).collect();
+        for (&left, &right) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            let at = vm.writable_cons(left).unwrap();
+            vm.conses.set_cdr(at, right);
+        }
+        let head = vm.alloc_cons(Value::TRUE, ring[0]);
+        // The first step reaches ring[0]. Step 4096 reaches ring[3].
+        assert!(matches!(vm.gnu_tails(head), TailEnd::Circular(tail) if tail == ring[3]));
     }
 }
