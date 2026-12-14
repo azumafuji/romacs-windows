@@ -130,6 +130,9 @@ impl Scene {
     }
 
     /// Apply a diff, or say why not. `self` is never modified.
+    ///
+    /// # Errors
+    /// Rejects stale diffs, invalid operations and inconsistent resulting scenes.
     pub fn apply(&self, diff: &Diff, policy: Policy) -> Result<Self, Reject> {
         if diff.base != self.rev {
             return Err(Reject::new(Reason::Stale { current: self.rev }));

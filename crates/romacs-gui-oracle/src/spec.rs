@@ -16,6 +16,7 @@ pub struct Rgb(pub [u8; 3]);
 
 impl Rgb {
     /// Largest per-channel difference.
+    #[must_use]
     pub fn dist(self, other: Rgb) -> u8 {
         (0..3)
             .map(|i| self.0[i].abs_diff(other.0[i]))
@@ -168,6 +169,8 @@ pub struct CursorSpec {
 }
 
 impl Spec {
+    /// # Errors
+    /// Reports JSON syntax errors and fields that do not match the scene specification.
     pub fn from_json(text: &str) -> Result<Spec, String> {
         serde_json::from_str(text).map_err(|e| format!("spec: {e}"))
     }

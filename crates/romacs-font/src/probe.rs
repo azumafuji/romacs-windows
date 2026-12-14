@@ -48,6 +48,10 @@ use freetype::freetype_sys as ft;
 #[expect(unsafe_code, reason = "FreeType's variation calls, which freetype-rs does not wrap")]
 mod variations;
 
+pub(crate) fn open_face(library: &Library, file: &str, selector: u32) -> Option<freetype::Face> {
+    library.new_face(file, isize::try_from(selector).ok()?).ok()
+}
+
 /// Probe `file`[`face_index`] like GNU `font_open_entity`: try
 /// `pixel_size`, bumping upward (at most 15 times) until average
 /// width and height are positive.
@@ -58,7 +62,7 @@ fn probe_px_metrics(
     wght: Option<f32>,
 ) -> Option<FontPxMetrics> {
     let library = Library::init().ok()?;
-    let mut face = library.new_face(file, face_index as isize).ok()?;
+    let mut face = open_face(&library, file, face_index)?;
     // Variable fonts: GNU probes the MATCHED named instance (the
     // cairo scaled font carries the fontconfig pattern's wght), not
     // the default instance — thin/bold advances differ from regular
@@ -67,7 +71,7 @@ fn probe_px_metrics(
         apply_wght_axis(&library, &mut face, wght);
     }
     let start = pixel_size.max(1);
-    for psize in start..=start + 15 {
+    for psize in start..=start.saturating_add(15) {
         if let Some(metrics) = probe_at_exact_px(&face, psize)
             && metrics.average_width > 0
             && metrics.height > 0
@@ -87,11 +91,12 @@ fn probe_px_metrics(
 /// so weight resolution snaps a request to the nearest instance
 /// rather than synthesizing an arbitrary axis value (the renderer's
 /// emergency weight matching snaps to these).
+#[must_use]
 pub fn named_instance_wght_values(file: &str, face_index: u32) -> Vec<u16> {
     let Ok(library) = Library::init() else {
         return Vec::new();
     };
-    let Ok(mut face) = library.new_face(file, face_index as isize) else {
+    let Some(mut face) = open_face(&library, file, face_index) else {
         return Vec::new();
     };
     let Some(var) = variations::of(&library, &mut face) else {
@@ -104,19 +109,39 @@ pub fn named_instance_wght_values(file: &str, face_index: u32) -> Vec<u16> {
         .named_styles
         .iter()
         .filter_map(|coords| coords.get(wght))
-        // FT_Fixed 16.16 → integer CSS weight.
-        .map(|&value| (value as f64 / 65536.0).round())
-        .filter(|value| (1.0..=1000.0).contains(value))
-        .map(|value| value as u16)
+        .filter_map(|&value| named_weight(value))
         .collect();
     weights.sort_unstable();
     weights.dedup();
     weights
 }
 
+fn named_weight(value: ft::FT_Fixed) -> Option<u16> {
+    // Only positive CSS weights survive. Round a 16.16 half unit upward.
+    let weight = u16::try_from(value.checked_add(0x8000)? >> 16).ok()?;
+    (1..=1000).contains(&weight).then_some(weight)
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "variation identities and replay store 16.16 design coordinates at f32 precision"
+)]
+fn design_units(value: ft::FT_Fixed) -> f32 {
+    value as f32 / 65536.0
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "FreeType takes 16.16 units, truncating fractional bits and saturating at FT_Fixed bounds"
+)]
+fn fixed_units(value: f32) -> ft::FT_Fixed {
+    (f64::from(value) * 65536.0) as ft::FT_Fixed
+}
+
 /// Decode the complete axis tuple selected by a Fontconfig/FreeType
 /// encoded face selector. `FreeType` numbers named instances from one in
 /// bits 16-30; the raw collection face remains in bits 0-15.
+#[must_use]
 pub fn named_instance_variation_coords(
     file: &str,
     face_selector: u32,
@@ -128,7 +153,7 @@ pub fn named_instance_variation_coords(
     let Ok(library) = Library::init() else {
         return Vec::new();
     };
-    let Ok(mut face) = library.new_face(file, (face_selector & 0xffff) as isize) else {
+    let Some(mut face) = open_face(&library, file, face_selector & 0xffff) else {
         return Vec::new();
     };
     let Some(var) = variations::of(&library, &mut face) else {
@@ -141,7 +166,7 @@ pub fn named_instance_variation_coords(
         .iter()
         .zip(coords)
         .filter(|&(axis, value)| *value != axis.default)
-        .filter_map(|(axis, value)| FontVariationCoord::try_new(axis.tag as u32, *value as f32 / 65536.0))
+        .filter_map(|(axis, value)| FontVariationCoord::try_new(u32::try_from(axis.tag).ok()?, design_units(*value)))
         .collect()
 }
 
@@ -154,13 +179,18 @@ fn apply_wght_axis(library: &Library, face: &mut freetype::Face, wght: f32) {
     let coords: Vec<ft::FT_Fixed> = var
         .axes
         .iter()
-        .map(|axis| if axis.tag == WGHT { (f64::from(wght) * 65536.0) as ft::FT_Fixed } else { axis.default })
+        .map(|axis| if axis.tag == WGHT { fixed_units(wght) } else { axis.default })
         .collect();
     variations::set_design_coordinates(face, &coords);
 }
 
 /// The `wght` axis tag.
 const WGHT: ft::FT_ULong = u32::from_be_bytes(*b"wght") as ft::FT_ULong;
+
+/// Hinted 26.6 advances and extents round half up in the Cairo driver.
+pub(crate) fn hinted_pixels(value: impl Into<i64>) -> i64 {
+    value.into().saturating_add(32) >> 6
+}
 
 fn probe_at_exact_px(face: &freetype::Face, pixel_size: u32) -> Option<FontPxMetrics> {
     face.set_pixel_sizes(pixel_size, pixel_size).ok()?;
@@ -191,7 +221,7 @@ fn probe_at_exact_px(face: &freetype::Face, pixel_size: u32) -> Option<FontPxMet
         // half up (lround semantics for the non-negative advances
         // fonts produce).
         let advance = face.glyph().advance().x;
-        let this_width = ((advance + 32) >> 6) as i32;
+        let this_width = i32::try_from(hinted_pixels(advance)).ok()?;
         if this_width > 0 {
             if this_width > max_width {
                 max_width = this_width;
@@ -211,8 +241,8 @@ fn probe_at_exact_px(face: &freetype::Face, pixel_size: u32) -> Option<FontPxMet
     // backend with hint-metrics on these are the grid-fitted size
     // metrics.
     let size_metrics = face.size_metrics()?;
-    let ascent = ((size_metrics.ascender + 32) >> 6) as i32;
-    let descent = ((-size_metrics.descender + 32) >> 6) as i32;
+    let ascent = i32::try_from(hinted_pixels(size_metrics.ascender)).ok()?;
+    let descent = i32::try_from(hinted_pixels(size_metrics.descender.checked_neg()?)).ok()?;
 
     // ftcrfont_open: a scalable face's underline metrics, scaled to
     // the size, a thick line raised by half its thickness; none for
@@ -220,20 +250,20 @@ fn probe_at_exact_px(face: &freetype::Face, pixel_size: u32) -> Option<FontPxMet
     let raw = face.raw();
     let scalable = raw.face_flags & freetype::freetype_sys::FT_FACE_FLAG_SCALABLE != 0;
     let underline = if scalable && raw.units_per_EM > 0 {
-        let scale = |units: i64| (units * i64::from(pixel_size) / i64::from(raw.units_per_EM)) as i32;
+        let scale = |units: i64| i32::try_from(units * i64::from(pixel_size) / i64::from(raw.units_per_EM)).ok();
         romacs_display_protocol::font::FontUnderline::scaled(
-            scale(-i64::from(raw.underline_position)), scale(i64::from(raw.underline_thickness)))
+            scale(-i64::from(raw.underline_position))?, scale(i64::from(raw.underline_thickness))?)
     } else {
         romacs_display_protocol::font::FontUnderline::default()
     };
     Some(FontPxMetrics {
         pixel_size,
-        height: ascent + descent,
+        height: ascent.checked_add(descent)?,
         ascent,
         descent,
         max_width,
         space_width,
-        average_width: average_width as i32,
+        average_width: i32::try_from(average_width).ok()?,
         underline,
     })
 }

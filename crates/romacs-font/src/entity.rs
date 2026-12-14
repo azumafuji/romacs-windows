@@ -68,11 +68,13 @@ impl Catalog {
 /// Every installed family name, as GNU's `font-family-list` reads them:
 /// Fontconfig's distinct family sets, the first name of each, scalable or
 /// not, in listing order.
+#[must_use]
 pub fn families() -> Vec<String> {
     crate::resolver::catalog::list_families()
 }
 
 /// FAMILY's face in FILE at INDEX, as listed.
+#[must_use]
 pub fn find(family: &str, file: &str, index: u32) -> Option<Entity> {
     list(Some(family)).into_iter().find(|entity| entity.file == file && entity.index == index)
 }

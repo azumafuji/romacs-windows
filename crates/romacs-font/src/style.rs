@@ -34,16 +34,19 @@ impl FontRequest {
         }
     }
 
+    #[must_use]
     pub fn with_weight(mut self, weight: u16) -> Self {
         self.weight = weight;
         self
     }
 
+    #[must_use]
     pub fn with_slant(mut self, slant: FontSlantKind) -> Self {
         self.slant = slant;
         self
     }
 
+    #[must_use]
     pub fn with_width(mut self, width: u16) -> Self {
         self.width = width;
         self
@@ -156,6 +159,7 @@ pub struct StyleScore {
 impl StyleScore {
     /// GNU font.c:2133-2142 packs all style distances with bitwise OR.
     /// Shifts can overlap after duplicate orders; height remains deferred/zero.
+    #[must_use]
     pub fn ordered(self, state: romacs_layout_input::FontSelectionState) -> (u32, u32) {
         let [width, _height, weight, slant] = state.shifts();
         (self.compatibility,
@@ -169,6 +173,7 @@ impl StyleScore {
 /// width classes). Size does not
 /// participate: every candidate the resolver scores is scalable, for which
 /// GNU's size distance is zero.
+#[must_use]
 pub fn style_score(
     compatibility: u32,
     weight: u16,

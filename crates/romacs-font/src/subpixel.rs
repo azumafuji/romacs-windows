@@ -16,6 +16,7 @@ pub enum FontconfigSubpixelOrder {
 }
 
 impl FontconfigSubpixelOrder {
+    #[must_use]
     pub fn allows_horizontal_subpixel(self) -> bool {
         matches!(self, Self::Rgb | Self::Bgr | Self::Unknown)
     }

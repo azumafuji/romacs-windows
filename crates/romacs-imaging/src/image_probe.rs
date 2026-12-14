@@ -72,6 +72,7 @@ pub fn admit(source: ImageProbeSource<'_>, limit: ImageSizeLimit) -> Result<(), 
 ///
 /// `None` means the source carries no extent this crate can read without
 /// decoding it; the caller keeps whatever placeholder it would have used.
+#[must_use]
 pub fn probe_intrinsic_extent(source: ImageProbeSource<'_>) -> Option<ImageIntrinsicExtent> {
     // A decoder that panics on malformed input must not take the prober thread
     // down with it: one thread serves every image a session ever displays, and

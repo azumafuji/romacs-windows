@@ -63,8 +63,9 @@ pub struct Template {
 }
 
 impl Template {
+    #[must_use]
     pub fn at(&self, i: i32, j: i32) -> f32 {
-        self.cov[(j * self.w + i) as usize]
+        self.cov[(j * self.w + i).cast_unsigned() as usize]
     }
 }
 
@@ -77,6 +78,7 @@ pub struct FontModel {
 }
 
 impl FontModel {
+    #[must_use]
     pub fn line_h(&self) -> i32 {
         self.ascent + self.descent
     }
@@ -104,7 +106,9 @@ pub(crate) struct RawGlyph {
 }
 
 fn round26(v: impl Into<i64>) -> i32 {
-    (v.into() as f64 / 64.0).round() as i32
+    let value = v.into();
+    let rounded = value.saturating_add(32 * value.signum()) / 64;
+    i32::try_from(rounded).unwrap_or(if value < 0 { i32::MIN } else { i32::MAX })
 }
 
 pub(crate) fn load_face_bytes(
@@ -178,7 +182,11 @@ fn render_face_templates(
             let Some(raw) = render_glyph(f, ch, hint)? else {
                 continue;
             };
-            let cov = raw.bitmap.into_iter().map(|b| f32::from(b) / 255.0).collect();
+            let cov = raw
+                .bitmap
+                .into_iter()
+                .map(|b| f32::from(b) / 255.0)
+                .collect();
             out.push(Template {
                 ch,
                 style,
@@ -200,6 +208,9 @@ impl FontModel {
     /// `font->descent = lround (extents.descent)`, and cairo-ft takes those
     /// extents from the hinted `size->metrics`. The cell width is the
     /// hinted advance of `0`. A spec may override any of the three.
+    ///
+    /// # Errors
+    /// Reports font, metric, glyph rendering or template bank failures.
     pub fn load(spec: &FontSpec, alphabet: &[char]) -> Result<FontModel, String> {
         let lib = freetype::Library::init().map_err(|e| format!("freetype: {e}"))?;
         let (regular, regular_sha) = load_face_bytes(&lib, &spec.regular, spec.pixel_size)?;
@@ -236,5 +247,20 @@ impl FontModel {
             descent,
             templates,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::round26;
+
+    #[test]
+    fn fixed_point_metrics_round_half_pixels_away_from_zero() {
+        for (value, nearest) in [(0, 0), (31, 0), (32, 1), (64, 1), (95, 1), (96, 2)] {
+            assert_eq!(round26(value), nearest);
+            assert_eq!(round26(-value), -nearest);
+        }
+        assert_eq!(round26(i64::MAX), i32::MAX);
+        assert_eq!(round26(i64::MIN), i32::MIN);
     }
 }
