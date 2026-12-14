@@ -319,6 +319,17 @@ impl<V> OffsetTree<V> {
     /// Clamp entries with `start < pos < end` to `start + inserted` and shift
     /// entries with `pos >= end` by `inserted - (end - start)`.
     pub(super) fn edit_clamp_and_shift(&mut self, start: usize, end: usize, inserted: usize) {
+        if start >= end {
+            if inserted > 0 {
+                let idx = self.partition_point_lt(start);
+                if let Some(root) = &mut self.root
+                    && idx < root.count()
+                {
+                    root.adjust_gap(idx, 0, inserted);
+                }
+            }
+            return;
+        }
         let lo = self.partition_point_le(start);
         let hi = self.partition_point_lt(end);
         if lo == hi {
@@ -813,9 +824,13 @@ mod tests {
                     }
                 }
                 1 => {
-                    // edit_clamp_and_shift
-                    let start = next(max_pos + 1);
-                    let end = start + next(200);
+                    // edit_clamp_and_shift, including pure insertions at exact entry offsets.
+                    let start = if !model.is_empty() && next(3) == 0 {
+                        model[next(model.len())].0
+                    } else {
+                        next(max_pos + 1)
+                    };
+                    let end = if next(3) == 0 { start } else { start + next(200) };
                     let inserted = next(200);
                     let new_end = start + inserted;
                     tree.edit_clamp_and_shift(start, end, inserted);
@@ -864,5 +879,38 @@ mod tests {
             assert_eq!(tree.len(), model.len(), "len step {step}");
             assert_eq!(tree.to_vec(), model, "to_vec step {step}");
         }
+    }
+
+    #[test]
+    fn pure_insertion_at_exact_offsets_and_duplicates() {
+        let mut tree = OffsetTree::from_sorted([(0, "a"), (10, "b"), (10, "c"), (25, "d")]);
+        // Pure insert at pos == 0 shifts every entry.
+        tree.edit_clamp_and_shift(0, 0, 5);
+        assert_valid(&tree);
+        assert_eq!(tree.to_vec(), vec![(5, "a"), (15, "b"), (15, "c"), (30, "d")]);
+
+        // Pure insert at duplicate middle offset (15) shifts both duplicates and later entries.
+        tree.edit_clamp_and_shift(15, 15, 3);
+        assert_valid(&tree);
+        assert_eq!(tree.to_vec(), vec![(5, "a"), (18, "b"), (18, "c"), (33, "d")]);
+
+        // Pure insert at last entry offset (33) shifts only the last entry.
+        tree.edit_clamp_and_shift(33, 33, 7);
+        assert_valid(&tree);
+        assert_eq!(tree.to_vec(), vec![(5, "a"), (18, "b"), (18, "c"), (40, "d")]);
+
+        // Zero-length no-op edit at exact entry leaves everything intact.
+        tree.edit_clamp_and_shift(18, 18, 0);
+        assert_valid(&tree);
+        assert_eq!(tree.to_vec(), vec![(5, "a"), (18, "b"), (18, "c"), (40, "d")]);
+
+        // Range edit with duplicates at start (18) and end (40): start stays, >start <end clamps, >=end shifts.
+        let mut tree2 = OffsetTree::from_sorted([(18, "s1"), (18, "s2"), (22, "m1"), (22, "m2"), (40, "e1"), (40, "e2")]);
+        tree2.edit_clamp_and_shift(18, 40, 4);
+        assert_valid(&tree2);
+        assert_eq!(
+            tree2.to_vec(),
+            vec![(18, "s1"), (18, "s2"), (22, "m1"), (22, "m2"), (22, "e1"), (22, "e2")]
+        );
     }
 }

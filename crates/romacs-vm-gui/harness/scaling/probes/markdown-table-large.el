@@ -10,8 +10,9 @@
            (concat hdr sep (apply #'concat (make-list n row))))
   :body (progn
           (romacs-markdown--table-align it)
-          (romacs-markdown--table-grid it 120 nil)
+          ;; LITERAL=nil enables descriptive link hiding (`link_hide' + `shown').
+          (romacs-markdown--table-grid it 120 nil nil)
           (with-temp-buffer
             (insert it)
             (with-silent-modifications
-              (romacs-markdown--fontify (point-min) (point-max) nil)))))
+              (romacs-markdown--fontify (point-min) (point-max) nil nil t)))))

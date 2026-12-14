@@ -356,4 +356,91 @@ mod tests {
         assert_eq!(index.starts(), fresh.starts());
         assert_eq!(index.defs(), fresh.defs());
     }
+
+    #[test]
+    fn pure_insertion_at_definition_start_keeps_defs_in_sync() {
+        let mut text = String::from("[a]: /a\n\nPara 1.\n\n[b]: /b\n\nPara 2.\n\n[c]: /c\n\nTail.\n");
+        let mut index = Index::default();
+        sync_str(&mut index, &text);
+
+        // Pure insertion (start == end) at the exact start of [b]: /b.
+        let at_b = text.find("[b]: /b").unwrap();
+        let inserted = "Intro before b.\n\n";
+        text.insert_str(at_b, inserted);
+        index.edit(at_b, at_b, inserted.len());
+        sync_str(&mut index, &text);
+
+        let mut fresh = Index::default();
+        sync_str(&mut fresh, &text);
+        assert_eq!(index.starts(), fresh.starts());
+        assert_eq!(index.defs(), fresh.defs());
+        assert!(index.defines("a") && index.defines("b") && index.defines("c"));
+
+        // Now delete [b]: /b and verify no ghost definition remains.
+        let b_start = text.find("[b]: /b\n\n").unwrap();
+        let b_len = "[b]: /b\n\n".len();
+        text.replace_range(b_start..b_start + b_len, "");
+        index.edit(b_start, b_start + b_len, 0);
+        sync_str(&mut index, &text);
+
+        let mut fresh = Index::default();
+        sync_str(&mut fresh, &text);
+        assert_eq!(index.starts(), fresh.starts());
+        assert_eq!(index.defs(), fresh.defs());
+        assert!(index.defines("a") && !index.defines("b") && index.defines("c"));
+    }
+
+    #[test]
+    fn randomized_edits_preserve_defs_and_defines_parity() {
+        let mut text = String::from(
+            "[d0]: /0\n\nPara A [d0].\n\n[d1]: /1\n\nPara B [d1].\n\n[d2]: /2\n\nPara C.\n\n[d0]: /0b\n\nTail.\n",
+        );
+        let snippets = ["\n", "\n\n", "x", "[d1]: /new\n\n", "[d3]: /3\n\n", "para\n\n", "# H\n\n"];
+        let labels = ["d0", "d1", "d2", "d3"];
+        let mut index = Index::default();
+        sync_str(&mut index, &text);
+
+        let mut seed: u64 = 0xD1B5_4A32_D192_ED03;
+        let mut next = |m: usize| -> usize {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % (m.max(1) as u64)).unwrap_or(0)
+        };
+
+        for step in 0..400 {
+            let len = text.len();
+            let cur_defs = index.defs();
+            let start = if !cur_defs.is_empty() && next(3) == 0 {
+                cur_defs[next(cur_defs.len())].0.min(len)
+            } else {
+                next(len + 1)
+            };
+            let (end, insert) = if next(3) == 0 && start < len {
+                ((start + 1 + next(14)).min(len), "")
+            } else {
+                (start, snippets[next(snippets.len())])
+            };
+            text.replace_range(start..end, insert);
+            index.edit(start, end, insert.len());
+            sync_str(&mut index, &text);
+
+            let mut fresh = Index::default();
+            sync_str(&mut fresh, &text);
+            assert_eq!(index.starts(), fresh.starts(), "starts step {step}");
+            // Local slice parses may also record a later duplicate definition
+            // of a label already defined earlier; the set of defined labels and
+            // every unique label's first definition must always match fresh.
+            let mut inc_first: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+            for (pos, label) in index.defs() {
+                inc_first.entry(label).or_insert(pos);
+            }
+            let fresh_first: std::collections::BTreeMap<String, usize> =
+                fresh.defs().into_iter().map(|(pos, label)| (label, pos)).collect();
+            assert_eq!(inc_first, fresh_first, "first defs step {step} in\n{text}");
+            for label in labels {
+                assert_eq!(index.defines(label), fresh.defines(label), "defines({label}) step {step}");
+            }
+        }
+    }
 }
