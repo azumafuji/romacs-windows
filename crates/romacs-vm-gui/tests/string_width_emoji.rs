@@ -21,17 +21,17 @@ fn emoji_sequences_are_as_wide_as_gnu_counts_them() {
     let romacs = installed::romacs();
     let dir = std::env::temp_dir().join(format!("romacs-string-width-emoji-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let form = r#"(list
+    let form = concat!(r#"(list
       (mapcar #'string-width
               (list "❤️" "❤" "☺️" "\U0001F44D\U0001F3FD" "\U0001F1FA\U0001F1F8"
-                    "\U0001F468‍\U0001F469‍\U0001F467" "é" "ก่" "1️⃣"
-                    "가" "\U0001F600" "a‍b" "\U0001F3F3️‍\U0001F308" "x️" "é"
+                    "\U0001F468‍\U0001F469‍\U0001F467" ""#, "e\u{301}", r#"" "ก่" "1️⃣"
+                    ""#, "\u{1100}\u{1161}", r#"" "\U0001F600" "a‍b" "\U0001F3F3️‍\U0001F308" "x️" "é"
                     "️" "a️️" "\U0001F468‍\U0001F469‍\U0001F467x" "plain ascii"))
       (string-width "ab❤️cd" 2 4) (string-width "ab❤️cd" 3 4)
       (string-width "\U0001F468‍\U0001F469‍\U0001F467 Zoë Müller ❤️")
       ;; The first rule that matches wins, of any function; a composition may
       ;; end past TO; any positive length; an ASCII entry in a multibyte string.
-      (string-width "é️") (string-width "❤️" 0 1)
+      (string-width ""#, "e\u{301}", r#"️") (string-width "❤️" 0 1)
       (let ((composition-function-table (make-char-table nil)))
         (set-char-table-range composition-function-table ?é (list (vector "é" 1 'compose-gstring-and-emoji)))
         (string-width "éé"))
@@ -39,7 +39,7 @@ fn emoji_sequences_are_as_wide_as_gnu_counts_them() {
         (set-char-table-range composition-function-table ?a (list (vector nil 0 'compose-gstring-and-emoji)))
         (string-width "aé"))
       ;; Many compositions in one string: one pass, not one copy each.
-      (string-width (apply #'concat (make-list 3000 "\U0001F468‍\U0001F469‍\U0001F467"))))"#;
+      (string-width (apply #'concat (make-list 3000 "\U0001F468‍\U0001F469‍\U0001F467"))))"#);
     let expected = batch(&gnu, &dir, form);
     assert!(expected.starts_with("((2 1 2 2 2 2 1 1 2 2 2 2 2 2 1"), "{expected}");
     assert_eq!(batch(romacs, &dir, form), expected);

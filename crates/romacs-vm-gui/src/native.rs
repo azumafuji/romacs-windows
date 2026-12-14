@@ -6,6 +6,7 @@
 //! and `C-[', not RET, TAB and ESC (ledger/divergences/VM2-GUI-KEYS).
 //! lisp/romacs-editing.el makes an unbound one the character a terminal
 //! sent, through `function-key-map', as simple.el makes `return' RET.
+use romacs_display_protocol::px;
 use romacs_display_runtime::backend::wgpu::{
     ROMACS_ALT_MASK as ALT, ROMACS_CTRL_MASK as CTRL, ROMACS_HYPER_MASK as HYPER, ROMACS_META_MASK as META,
     ROMACS_SHIFT_MASK as SHIFT, ROMACS_SUPER_MASK as SUPER,
@@ -51,6 +52,7 @@ pub fn event_root(event: &InputEvent) -> Option<u64> {
     (id != 0).then_some(id)
 }
 
+#[must_use]
 pub fn translate(event: InputEvent) -> Option<CommandEvent> {
     let (key, modifiers) = match event {
         InputEvent::Tracked { event, .. } => return translate(*event),
@@ -59,7 +61,7 @@ pub fn translate(event: InputEvent) -> Option<CommandEvent> {
         _ => return None,
     };
     match key {
-        FrontendKey::Character(c) => character(c, modifiers),
+        FrontendKey::Character(c) => Some(character(c, modifiers)),
         FrontendKey::Keysym(k) => keysym(k, modifiers),
     }
 }
@@ -83,7 +85,7 @@ fn pointer(input: &PositionedPointerInput, outside: bool) -> Option<CommandEvent
     let position = input.position;
     // A release on a child frame still ends its press, outside every window.
     if outside && !matches!(input.action, PointerAction::Button { button: 1, pressed: false, .. }) { return None; }
-    let (x, y) = if outside { (-1, -1) } else { (position.x as i32, position.y as i32) };
+    let (x, y) = if outside { (-1, -1) } else { (px::whole(position.x.trunc()), px::whole(position.y.trunc())) };
     let (modifiers, action) = match input.action {
         PointerAction::Button { button: button @ 1, pressed: true, modifiers } => (modifiers, Action::Press(button)),
         PointerAction::Button { button: button @ 1, pressed: false, modifiers } => (modifiers, Action::Release(button)),
@@ -105,7 +107,7 @@ fn wheel(x: f32, y: f32) -> Option<Action> {
         (x, _) if x < 0.0 => ("left", -x),
         _ => return None,
     };
-    Some(Action::Wheel { direction, lines: lines as u32 })
+    Some(Action::Wheel { direction, lines: px::extent(lines) })
 }
 
 /// Whether EVENT is a pointer's on the windows of PAINTED, the top-level
@@ -114,7 +116,7 @@ fn wheel(x: f32, y: f32) -> Option<Action> {
 #[must_use]
 pub fn on_window(event: &InputEvent, painted: Option<&romacs_layout_input::FrameSnapshot>) -> bool {
     let (InputEvent::PositionedPointer(input), Some(frame)) = (unwrap_ref(event), painted) else { return false };
-    let tab_bar = frame.tab_bar.as_ref().is_some_and(|bar| input.position.y < bar.height as f32);
+    let tab_bar = frame.tab_bar.as_ref().is_some_and(|bar| input.position.y < px::of(bar.height));
     input.position.target_frame_id != 0 && input.position.target_frame_id == frame.id && !tab_bar
 }
 
@@ -136,11 +138,11 @@ pub fn releases(event: &InputEvent) -> bool {
 /// keys, as GNU's X and pgtk frames name them.
 fn keysym(k: u32, modifiers: u32) -> Option<CommandEvent> {
     let name = match k {
-        0..=0x7f | 0xa0..=0xff => return character(char::from_u32(k)?, modifiers),
-        0x0100_0000..=0x0110_ffff => return character(char::from_u32(k & 0xff_ff_ff)?, modifiers),
+        0..=0x7f | 0xa0..=0xff => return Some(character(char::from_u32(k)?, modifiers)),
+        0x0100_0000..=0x0110_ffff => return Some(character(char::from_u32(k & 0xff_ff_ff)?, modifiers)),
         // Shift+Tab is the function key `backtab', as ISO_Left_Tab is to
         // GNU; modifiers other than Shift stay on it.
-        0xff09 | 0xfe20 if modifiers & SHIFT != 0 => return named(modifiers & !SHIFT, "backtab"),
+        0xff09 | 0xfe20 if modifiers & SHIFT != 0 => return Some(named(modifiers & !SHIFT, "backtab")),
         // Backspace is DEL, but with Ctrl `C-backspace', a word's delete.
         0xff08 if modifiers & CTRL == 0 => return Some(CommandEvent::Character(with_bits(127, modifiers))),
         0xff08 => "backspace",
@@ -150,16 +152,16 @@ fn keysym(k: u32, modifiers: u32) -> Option<CommandEvent> {
         0xff09 => "tab", 0xff0d => "return", 0xff1b => "escape",
         0xff50 => "home", 0xff51 => "left", 0xff52 => "up", 0xff53 => "right", 0xff54 => "down",
         0xff55 => "prior", 0xff56 => "next", 0xff57 => "end", 0xffff => "delete", 0xff63 => "insert",
-        0xffbe..=0xffe0 => return named(modifiers, &format!("f{}", k - 0xffbe + 1)),
+        0xffbe..=0xffe0 => return Some(named(modifiers, &format!("f{}", k - 0xffbe + 1))),
         _ => return None,
     };
-    named(modifiers, name)
+    Some(named(modifiers, name))
 }
 
 /// A character typed with MODIFIERS, as keyboard.c `make_lispy_event`
 /// makes it: Shift is already in the character, and with Ctrl a letter's
 /// case follows Shift whatever caps lock says.
-fn character(c: char, modifiers: u32) -> Option<CommandEvent> {
+fn character(c: char, modifiers: u32) -> CommandEvent {
     if modifiers & CTRL != 0 {
         let c = if modifiers & SHIFT != 0 { single(c.to_uppercase()).unwrap_or(c) } else { single(c.to_lowercase()).unwrap_or(c) };
         let base = c.to_ascii_lowercase();
@@ -167,9 +169,9 @@ fn character(c: char, modifiers: u32) -> Option<CommandEvent> {
             let shift = if c.is_ascii_uppercase() { SHIFT } else { 0 };
             return named((modifiers & !SHIFT) | shift, base.encode_utf8(&mut [0; 4]));
         }
-        return Some(CommandEvent::Character(with_bits(make_ctrl_char(i64::from(u32::from(c))), modifiers)));
+        return CommandEvent::Character(with_bits(make_ctrl_char(i64::from(u32::from(c))), modifiers));
     }
-    Some(CommandEvent::Character(with_bits(i64::from(u32::from(c)), modifiers)))
+    CommandEvent::Character(with_bits(i64::from(u32::from(c)), modifiers))
 }
 
 fn single(mut chars: impl Iterator<Item = char>) -> Option<char> {
@@ -195,8 +197,8 @@ fn with_bits(c: i64, modifiers: u32) -> i64 {
 }
 
 /// The symbol event NAME with MODIFIERS, prefixed in GNU's order.
-fn named(modifiers: u32, name: &str) -> Option<CommandEvent> {
-    Some(CommandEvent::Named(prefix(modifiers) + name))
+fn named(modifiers: u32, name: &str) -> CommandEvent {
+    CommandEvent::Named(prefix(modifiers) + name)
 }
 
 /// MODIFIERS as GNU's event names prefix them.
@@ -211,29 +213,29 @@ mod tests {
     fn key(key: FrontendKey, modifiers: u32, pressed: bool) -> InputEvent {
         InputEvent::Key { key, modifiers, pressed, emacs_frame_id: 0 }
     }
-    fn chr(c: char, modifiers: u32) -> Option<CommandEvent> { translate(key(FrontendKey::Character(c), modifiers, true)) }
-    fn sym(k: u32, modifiers: u32) -> Option<CommandEvent> { translate(key(FrontendKey::Keysym(k), modifiers, true)) }
-    fn named(name: &str) -> Option<CommandEvent> { Some(CommandEvent::Named(name.into())) }
-    fn code(c: i64) -> Option<CommandEvent> { Some(CommandEvent::Character(c)) }
+    fn chr(c: char, modifiers: u32) -> CommandEvent { translate(key(FrontendKey::Character(c), modifiers, true)).unwrap() }
+    fn sym(k: u32, modifiers: u32) -> CommandEvent { translate(key(FrontendKey::Keysym(k), modifiers, true)).unwrap() }
+    fn named(name: &str) -> CommandEvent { CommandEvent::Named(name.into()) }
+
 
     #[test]
     fn control_backspace_keeps_its_word_delete_identity() {
         assert_eq!(sym(0xff08, CTRL), named("C-backspace"));
-        assert_eq!(sym(0xff08, META), code((1 << 27) | 127));
+        assert_eq!(sym(0xff08, META), CommandEvent::Character((1 << 27) | 127));
     }
 
     #[test]
     fn native_unicode_modifiers_named_keys_and_releases() {
-        assert_eq!(chr('Δ', 0), code('Δ' as i64));
-        assert_eq!(sym(0x0100_03bb, 0), code('λ' as i64));
-        assert_eq!(sym(0x65, CTRL), code(5));
-        assert_eq!(chr('x', META), code((1 << 27) | 120));
+        assert_eq!(chr('Δ', 0), CommandEvent::Character('Δ' as i64));
+        assert_eq!(sym(0x0100_03bb, 0), CommandEvent::Character('λ' as i64));
+        assert_eq!(sym(0x65, CTRL), CommandEvent::Character(5));
+        assert_eq!(chr('x', META), CommandEvent::Character((1 << 27) | i64::from(b'x')));
         assert_eq!(sym(0xff51, CTRL), named("C-left"));
-        assert_eq!(sym(0xff08, 0), code(127));
+        assert_eq!(sym(0xff08, 0), CommandEvent::Character(127));
         assert_eq!(sym(0xff0d, 0), named("return"));
         assert_eq!(sym(0xff0d, CTRL), named("C-return"));
-        assert_eq!(chr('j', CTRL), code(10));
-        assert_eq!(sym(0xffe1, 0), None);
+        assert_eq!(chr('j', CTRL), CommandEvent::Character(10));
+        assert_eq!(translate(key(FrontendKey::Keysym(0xffe1), 0, true)), None);
         assert_eq!(translate(key(FrontendKey::Character('x'), 0, false)), None);
     }
 
@@ -254,10 +256,10 @@ mod tests {
         // Caps lock: an upper-case letter without Shift is the letter.
         assert_eq!(chr('M', CTRL), named("C-m"));
         // The other control characters stay as GNU's GUI makes them.
-        assert_eq!(chr('h', CTRL), code(8));
-        assert_eq!(chr('g', CTRL), code(7));
-        assert_eq!(chr(']', CTRL), code(29));
-        assert_eq!(chr('@', CTRL), code(0));
+        assert_eq!(chr('h', CTRL), CommandEvent::Character(8));
+        assert_eq!(chr('g', CTRL), CommandEvent::Character(7));
+        assert_eq!(chr(']', CTRL), CommandEvent::Character(29));
+        assert_eq!(chr('@', CTRL), CommandEvent::Character(0));
         // Return, Tab and Escape are the function keys.
         assert_eq!(sym(0xff0d, 0), named("return"));
         assert_eq!(sym(0xff1b, 0), named("escape"));
@@ -279,13 +281,13 @@ mod tests {
     /// stays only on a letter's control character.
     #[test]
     fn control_space_and_question_mark_keep_their_keys() {
-        assert_eq!(chr(' ', CTRL), code((1 << 26) | 32));
-        assert_eq!(chr('?', CTRL | SHIFT), code((1 << 26) | 63));
-        assert_eq!(chr(' ', CTRL | META), code((1 << 27) | (1 << 26) | 32));
-        assert_eq!(chr('%', CTRL | SHIFT), code((1 << 26) | 37));
-        assert_eq!(chr('_', CTRL | SHIFT), code(31));
-        assert_eq!(chr('A', CTRL | SHIFT), code((1 << 25) | 1));
-        assert_eq!(chr('λ', CTRL), code((1 << 26) | 'λ' as i64));
+        assert_eq!(chr(' ', CTRL), CommandEvent::Character((1 << 26) | 32));
+        assert_eq!(chr('?', CTRL | SHIFT), CommandEvent::Character((1 << 26) | 63));
+        assert_eq!(chr(' ', CTRL | META), CommandEvent::Character((1 << 27) | (1 << 26) | 32));
+        assert_eq!(chr('%', CTRL | SHIFT), CommandEvent::Character((1 << 26) | i64::from(b'%')));
+        assert_eq!(chr('_', CTRL | SHIFT), CommandEvent::Character(31));
+        assert_eq!(chr('A', CTRL | SHIFT), CommandEvent::Character((1 << 25) | 1));
+        assert_eq!(chr('λ', CTRL), CommandEvent::Character((1 << 26) | 'λ' as i64));
     }
 
     fn pointer_event(target_frame_id: u64, x: f32, y: f32, action: PointerAction) -> InputEvent {
@@ -295,6 +297,16 @@ mod tests {
             target: PointerTarget::Presented { presentation: 1 },
             action,
         })
+    }
+
+    #[test]
+    fn native_coordinates_and_wheel_lines_truncate_toward_zero() {
+        let event = pointer_event(1, -3.75, 4.75, PointerAction::Scroll {
+            delta: ScrollDelta::Lines { x: 0.0, y: -1.75 }, modifiers: 0,
+        });
+        assert_eq!(translate(event), Some(CommandEvent::Pointer(PointerEvent {
+            x: -3, y: 4, modifiers: String::new(), action: Action::Wheel { direction: "down", lines: 1 },
+        })));
     }
 
     fn tracked(event: InputEvent) -> InputEvent {

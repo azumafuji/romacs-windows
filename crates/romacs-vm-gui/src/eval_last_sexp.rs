@@ -6,6 +6,9 @@ use romacs_vm::Vm;
 /// `eval-last-sexp` (elisp-mode.el) and is NAMED as one, so a command reply
 /// can never pass it off as GNU's. C-u uses the shared command prefix carrier.
 /// Keys are bound by `startup::STAND_INS`.
+///
+/// # Errors
+/// Returns the Lisp error if the commands cannot be defined.
 pub fn define(vm: &mut Vm) -> Result<(), String> {
     vm.eval_source(
         r#"
@@ -27,6 +30,9 @@ pub fn define(vm: &mut Vm) -> Result<(), String> {
 /// Define the bridge and bind C-x C-e and C-u to it (tests; the GUI binds
 /// through `startup::STAND_INS`).
 #[cfg(test)]
+///
+/// # Errors
+/// Propagates errors defining or binding the commands.
 pub fn install(vm: &mut Vm) -> Result<(), String> {
     define(vm)?;
     vm.eval_source("(global-set-key [24 5] 'romacs-gui-eval-last-sexp) (global-set-key [21] 'romacs-universal-argument)")?;
@@ -34,6 +40,10 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
 }
 
 /// Run after native command dispatch. Lisp slots keep request objects GC-rooted.
+///
+/// # Errors
+/// Returns an error if the request cannot be read or cleared, or if the
+/// result cannot be shown. Evaluation errors themselves go to the echo area.
 pub fn after_command(vm: &mut Vm) -> Result<(), String> {
     // The --gnu-lisp path omits the bridge.
     if vm.variable_non_nil("romacs-eval-request") != Some(true) { return Ok(()); }

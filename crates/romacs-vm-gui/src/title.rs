@@ -35,7 +35,7 @@ pub fn consider(vm: &mut Vm, sender: &romacs_display_runtime::paint_host::PaintS
     if host.borrow().title.text.as_ref() == Some(&title) { return; }
     host.borrow_mut().title.text = Some(title.clone());
     let shown = host.borrow().window_shown();
-    if let Some(server) = host.borrow_mut().server.as_mut() { server.title = title.clone(); }
+    if let Some(server) = host.borrow_mut().server.as_mut() { server.title.clone_from(&title); }
     if shown {
         host.borrow_mut().roots.update_title(id, &title);
         publish(sender, id, title);

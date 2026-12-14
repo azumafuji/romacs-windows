@@ -317,7 +317,9 @@ fn spawn_session_reader(
             guard.attach_state = TerminalAttachStatus::Connected;
             drop(guard);
             commands.connect(writer_stream);
-            read_loop(id, stream, &mut decoder, &shared, &pending, &commands);
+            read_loop(id, &stream, &mut decoder, &shared, &pending, &commands);
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            drop(stream);
         } else {
             commands.fail();
             mark_attach_failed(id, "Failed to clone terminal socket".into(), &shared, &pending);
@@ -330,7 +332,7 @@ fn spawn_session_reader(
 
 fn read_loop(
     id: u64,
-    stream: UnixStream,
+    stream: &UnixStream,
     decoder: &mut Decoder,
     shared: &Mutex<Shared>,
     pending: &PendingSessions,
@@ -349,12 +351,11 @@ fn read_loop(
                 Err(_) => break 'read,
             }
         }
-        match channel::receive(&stream, &mut buffer, &mut Vec::new()) {
+        match channel::receive(stream, &mut buffer, &mut Vec::new()) {
             Ok(count @ 1..) => decoder.push(&buffer[..count]),
             _ => break,
         }
     }
-    let _ = stream.shutdown(std::net::Shutdown::Both);
 }
 
 fn mark_attach_failed(id: u64, error: String, shared: &Mutex<Shared>, pending: &PendingSessions) {

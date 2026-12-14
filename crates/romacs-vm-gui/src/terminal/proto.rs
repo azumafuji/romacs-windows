@@ -191,7 +191,7 @@ pub fn default_color(index: usize) -> [u8; 3] {
     }
 }
 
-fn count(len: usize) -> u32 {
+pub(super) fn count(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
 }
 

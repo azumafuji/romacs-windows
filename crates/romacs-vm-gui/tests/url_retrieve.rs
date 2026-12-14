@@ -10,7 +10,7 @@ use std::net::TcpListener;
 use std::process::Command;
 
 /// Answer every request on every connection with 200 and its path.
-fn serve(listener: TcpListener) {
+fn serve(listener: &TcpListener) {
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         std::thread::spawn(move || {
@@ -36,7 +36,7 @@ fn url_retrieve_through_the_connection_pool_matches_pinned_gnu() {
     let romacs = installed::romacs();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || serve(listener));
+    std::thread::spawn(move || serve(&listener));
     let dir = std::env::temp_dir().join(format!("romacs-url-retrieve-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let form = format!(
@@ -65,7 +65,7 @@ fn url_retrieve_through_the_connection_pool_matches_pinned_gnu() {
 const GZIPPED: [u8; 32] = [31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 43, 78, 45, 42, 75, 77, 81, 72, 175, 202, 44, 224, 2, 0, 22, 8, 165, 63, 12, 0, 0, 0];
 
 /// Answer one request: gzip-encoded when it accepts gzip, else plain.
-fn serve_encoded(listener: TcpListener) {
+fn serve_encoded(listener: &TcpListener) {
     let Ok((stream, _)) = listener.accept() else { return };
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut writer = stream;
@@ -90,7 +90,7 @@ fn url_retrieve_decompresses_a_gzip_body_as_pinned_gnu() {
     let run = |binary: &str| {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let server = std::thread::spawn(move || serve_encoded(listener));
+        let server = std::thread::spawn(move || serve_encoded(&listener));
         let form = format!(
             "(progn (require 'url)
              (let ((url-proxy-services nil))

@@ -9,6 +9,8 @@
 //! print one line a case; the test compares them line by line.
 #[path = "support/installed.rs"]
 mod installed;
+#[path = "support/cases.rs"]
+mod cases;
 use std::process::Command;
 
 const PRELUDE: &str = r#";;; -*- lexical-binding: t -*-
@@ -68,31 +70,12 @@ const CASES: &str = r#"
 (let ((b (smd-buffer "héllo wörld!" "wör\\(ld\\)"))) (with-current-buffer b (save-match-data (transpose-regions 1 3 7 12 t)) (list (smd-state b) (buffer-string))))
 "#;
 
-/// The probe: PRELUDE, then each case's value, or the error it signals, on
-/// a line of its own.
-fn probe() -> String {
-    let mut text = PRELUDE.to_owned();
-    for case in CASES.lines().filter(|line| !line.is_empty()) {
-        text.push_str(&format!("(prin1 (condition-case e {case} (error (list 'signal e))))\n(terpri)\n"));
-    }
-    text
-}
-
-fn run(binary: &str, dir: &std::path::Path) -> (Option<i32>, String, String) {
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(dir.join("probe.el"), probe()).unwrap();
-    let output = Command::new(binary).args(["-Q", "--batch", "-l", "probe.el"]).current_dir(dir)
-        .env("HOME", dir).env("XDG_CONFIG_HOME", dir.join("config")).env("XDG_CACHE_HOME", dir.join("cache"))
-        .env("XDG_DATA_HOME", dir.join("data")).env("XDG_STATE_HOME", dir.join("state")).env("TMPDIR", dir)
-        .output().unwrap();
-    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
-    (output.status.code(), text(output.stdout), text(output.stderr))
-}
-
 #[test]
 fn save_match_data_matches_pinned_gnu() {
     let gnu = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let root = std::env::temp_dir().join(format!("romacs-save-match-data-{}", std::process::id()));
+    let probe = cases::probe(PRELUDE, CASES, "(terpri)");
+    let run = |binary: &str, dir: &std::path::Path| cases::run(Command::new(binary).env("TMPDIR", dir), dir, &probe);
     let expected = run(&gnu, &root.join("gnu"));
     let actual = run(installed::romacs(), &root.join("romacs"));
     let _ = std::fs::remove_dir_all(&root);

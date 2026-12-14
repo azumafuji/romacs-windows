@@ -2,16 +2,15 @@
 //! chain with a window system: every way of setting one reaches the
 //! display as a visual configuration, a refused value warns and leaves the
 //! display as it was, and each option starts at the renderer's default.
+#[path = "support/output.rs"]
+mod output;
+use output::printed;
 use romacs_vm_gui::{fonts, startup};
 use romacs_display_protocol::{CursorLookStyle, VisualConfig};
 use romacs_vm::Vm;
 use std::{cell::RefCell, rc::Rc};
 #[path = "support/home.rs"]
 mod home;
-
-fn printed(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("VM-ERROR {e}"))
-}
 
 /// A --loadup session whose display records each configuration it is sent.
 fn session() -> (Vm, Rc<RefCell<Vec<VisualConfig>>>) {
@@ -44,7 +43,7 @@ fn options_reach_the_display_however_they_are_set() {
     assert_eq!(last(&sent).cursor_look.style, CursorLookStyle::Soft);
 
     assert_eq!(printed(&mut vm, "(let ((romacs-cursor-look-glow-reach 9.0)) (plist-get (romacs-effect-get 'cursor-look) :glow-reach))"), "9.0");
-    assert_eq!(last(&sent).cursor_look.glow_reach, 6.0, "let's exit restores it");
+    assert_eq!(last(&sent).cursor_look.glow_reach.to_bits(), 6.0_f32.to_bits(), "let's exit restores it");
 
     let count = sent.borrow().len();
     let refused = printed(&mut vm, "(list (condition-case e (setq romacs-cursor-look-style 'bogus) (user-error (cadr e)))

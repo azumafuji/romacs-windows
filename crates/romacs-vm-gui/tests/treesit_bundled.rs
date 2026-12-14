@@ -3,6 +3,12 @@
 //! `treesit-language-source-alist', and the loader finds it after the
 //! user's grammar directories and before the system's, never for a
 //! language `treesit-load-name-override-list' names.
+#[path = "support/output.rs"]
+mod output;
+use output::printed;
+#[path = "support/evaluator.rs"]
+mod evaluator;
+use evaluator::on_evaluator;
 #[path = "support/installed.rs"]
 mod installed;
 use romacs_vm_gui::grammars;
@@ -36,14 +42,6 @@ fn bootstrapped(user: &Path) -> Vm {
     vm
 }
 
-fn printed(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("VM-ERROR {e}"))
-}
-
-fn on_big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-    std::thread::Builder::new().stack_size(64 << 20).spawn(f).unwrap().join().unwrap()
-}
-
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("romacs-treesit-bundled-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -60,7 +58,7 @@ fn scratch(name: &str) -> PathBuf {
 #[test]
 fn bundled_grammars_load_unless_overridden_and_before_the_systems() {
     let user = scratch("load");
-    let report = on_big_stack(move || {
+    let report = on_evaluator(move || {
         let mut vm = bootstrapped(&user);
         let exe = std::env::current_exe().unwrap().display().to_string();
         vec![
@@ -137,7 +135,7 @@ fn a_library_in_the_users_grammar_directory_comes_first() {
 #[test]
 fn bundled_grammars_match_the_install_recipes() {
     let user = scratch("pins");
-    let report = on_big_stack(move || {
+    let report = on_evaluator(move || {
         let mut vm = bootstrapped(&user);
         let mut files: Vec<String> = ["progmodes", "textmodes"].iter().flat_map(|dir| {
             std::fs::read_dir(root().join("lisp").join(dir)).unwrap().filter_map(Result::ok).map(|e| e.path())
@@ -174,7 +172,7 @@ fn bundled_grammars_match_the_install_recipes() {
 #[test]
 fn a_visit_parses_early_and_leaves_no_parse_unused() {
     let directory = scratch("visit");
-    on_big_stack(move || {
+    on_evaluator(move || {
         let mut vm = bootstrapped(&directory);
         let body = "int a;\n".repeat(1000);
         let write = |name: &str, text: String| {
@@ -236,7 +234,7 @@ fn type_n(vm: &mut Vm) -> (String, bool) {
 #[test]
 fn a_key_within_the_parse_budget_shows_its_final_face() {
     let user = scratch("final-face");
-    let faces = on_big_stack(move || {
+    let faces = on_evaluator(move || {
         let mut vm = bootstrapped(&user);
         [("c-ts-mode", "c-ts-mode", "int f (void)\n{\n  retur 0;\n}\n"),
          ("rust-ts-mode", "rust-ts-mode", "fn f() -> i32 {\n    retur 0;\n}\n"),
@@ -261,7 +259,7 @@ fn a_key_within_the_parse_budget_shows_its_final_face() {
 #[test]
 fn a_key_past_the_parse_budget_shows_before_its_parse() {
     let user = scratch("past-budget");
-    let seen = on_big_stack(move || {
+    let seen = on_evaluator(move || {
         let mut vm = bootstrapped(&user);
         let mut seen = Vec::new();
         for budget in [1, 0] {
@@ -341,7 +339,7 @@ fn closed_comment_face(vm: &mut Vm, frame: impl FnOnce(&mut Vm)) -> String {
 #[test]
 fn a_frame_without_pre_redisplay_loses_no_changed_ranges() {
     let user = scratch("changed-ranges");
-    let faces = on_big_stack(move || {
+    let faces = on_evaluator(move || {
         let mut vm = bootstrapped(&user);
         vm.set_background_wake(std::sync::Arc::new(|| {}));
         // A: the reparse on its thread lands before the frame's layout.
@@ -382,7 +380,7 @@ fn a_frame_without_pre_redisplay_loses_no_changed_ranges() {
 #[test]
 fn parsers_nothing_asks_hold_no_key_back() {
     let user = scratch("unasked");
-    let runs = on_big_stack(move || {
+    let runs = on_evaluator(move || {
         let mut vm = bootstrapped(&user);
         vm.set_background_wake(std::sync::Arc::new(|| {}));
         let text = format!("/** Add.\n * @param {{number}} x the thing\n */\nfunction f(x) {{\n  return x;\n}}\n{}function g(y) {{\n  retur y;\n}}\n",
@@ -414,7 +412,7 @@ fn parsers_nothing_asks_hold_no_key_back() {
 #[test]
 fn keys_in_a_woken_session_show_their_settled_faces() {
     let user = scratch("woken");
-    let runs = on_big_stack(move || {
+    let runs = on_evaluator(move || {
         let mut vm = bootstrapped(&user);
         vm.set_background_wake(std::sync::Arc::new(|| {}));
         [("c-ts-mode", "c-ts-mode", "int f (void)\n{\n  retur 0;\n}\n", "retur", 'n'),
@@ -435,4 +433,3 @@ fn keys_in_a_woken_session_show_their_settled_faces() {
         }
     }
 }
-

@@ -7,6 +7,8 @@
 //! at once. Both sessions print one line a case; the test compares them.
 #[path = "support/installed.rs"]
 mod installed;
+#[path = "support/cases.rs"]
+mod cases;
 use std::process::Command;
 
 const PRELUDE: &str = r#";;; -*- lexical-binding: t -*-
@@ -73,29 +75,12 @@ const CASES: &str = r#"
 (let* ((u (string-to-unibyte "pcs-multibyte-first")) (m (string-to-multibyte u)) (s (pcs-intern m))) (list (eq s (pcs-intern u)) (eq m (symbol-name s)) (multibyte-string-p (symbol-name s))))
 "#;
 
-fn probe() -> String {
-    let mut text = PRELUDE.to_owned();
-    for case in CASES.lines().filter(|line| !line.is_empty()) {
-        text.push_str(&format!("(prin1 (condition-case e {case} (error (list 'signal e))))\n(terpri)\n"));
-    }
-    text
-}
-
-fn run(binary: &str, dir: &std::path::Path) -> (Option<i32>, String, String) {
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(dir.join("probe.el"), probe()).unwrap();
-    let output = Command::new(binary).args(["-Q", "--batch", "-l", "probe.el"]).current_dir(dir)
-        .env("HOME", dir).env("XDG_CONFIG_HOME", dir.join("config")).env("XDG_CACHE_HOME", dir.join("cache"))
-        .env("XDG_DATA_HOME", dir.join("data")).env("XDG_STATE_HOME", dir.join("state"))
-        .output().unwrap();
-    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
-    (output.status.code(), text(output.stdout), text(output.stderr))
-}
-
 #[test]
 fn primitive_call_sites_match_pinned_gnu() {
     let gnu = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let root = std::env::temp_dir().join(format!("romacs-primitive-call-sites-{}", std::process::id()));
+    let probe = cases::probe(PRELUDE, CASES, "(terpri)");
+    let run = |binary: &str, dir: &std::path::Path| cases::run(&mut Command::new(binary), dir, &probe);
     let expected = run(&gnu, &root.join("gnu"));
     let actual = run(installed::romacs(), &root.join("romacs"));
     let _ = std::fs::remove_dir_all(&root);

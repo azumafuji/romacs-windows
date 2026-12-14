@@ -87,7 +87,7 @@ impl Shared {
     pub fn on_launch(&mut self, first: u64, after: Option<impl FnOnce() + 'static>) {
         self.launch_reply = Some(Box::new(move || {
             crate::startup::mark_phase("first-paint");
-            crate::reply(serde_json::json!({"ready":true,"presentation":first}))?;
+            crate::reply(&serde_json::json!({"ready":true,"presentation":first}))?;
             if let Some(after) = after { after(); }
             Ok(())
         }));
@@ -124,7 +124,7 @@ impl Shared {
                      animations: &[(u64, romacs_display_protocol::text_animation::TextAnimation)]) -> Option<Vec<romacs_vm::WindowEnd>> {
         let (painted, shown, presentation, ends, drawn_over) = self.painted.as_ref()?;
         (*presentation == self.presentation && self.in_flight.is_none_or(|(p, _)| p == *presentation)
-            && *shown == Some(selected) && crate::frames_alike(painted, frame) && drawn_over == animations).then(|| ends.clone())
+            && *shown == Some(selected) && crate::render::frames_alike(painted, frame) && drawn_over == animations).then(|| ends.clone())
     }
 
     /// The frame either loop last painted, if it is still on screen.
@@ -543,7 +543,7 @@ impl HostInput for GuiHost {
         }
         let presentation = crate::next_presentation(&self.shared)?;
         let snapshot = Rc::new(snapshot);
-        let crate::PromptPaint { ends, tab_bar, .. } = crate::paint_prompt(&mut self.engine.borrow_mut(), &self.sender, &self.images, presentation, (None, &snapshot))?;
+        let crate::render::PromptPaint { ends, tab_bar, .. } = crate::render::paint_prompt(&mut self.engine.borrow_mut(), &self.sender, &self.images, presentation, (None, &snapshot))?;
         self.shared.borrow_mut().roots.prompt_peer(snapshot, presentation, ends.clone(), tab_bar, accepted);
         Ok(ends)
     }
@@ -565,7 +565,7 @@ impl HostInput for GuiHost {
             shared.presentation
         };
         let snapshot = Rc::new(frame.frame.clone());
-        let crate::PromptPaint { glyphs, ends, receipt, .. } = crate::paint_prompt(&mut self.engine.borrow_mut(), &self.sender, &self.images, presentation, (Some(&frame), &snapshot))?;
+        let crate::render::PromptPaint { glyphs, ends, receipt, .. } = crate::render::paint_prompt(&mut self.engine.borrow_mut(), &self.sender, &self.images, presentation, (Some(&frame), &snapshot))?;
         *frame.submission = Some(receipt);
         let submitted = std::time::Instant::now();
         // Handed to the renderer, never waited for: the evaluator goes on to

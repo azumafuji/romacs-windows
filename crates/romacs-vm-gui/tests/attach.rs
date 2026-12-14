@@ -3,16 +3,18 @@
 //! plans, the pure list operations, the tray's cached string and batch
 //! insertion, edit mode, drafts reconciliation and preparation through the
 //! helper (tests/romacs-attach-test.el).
+#[path = "support/output.rs"]
+mod output;
+use output::printed;
+#[path = "support/evaluator.rs"]
+mod evaluator;
+use evaluator::on_evaluator;
 use romacs_vm_gui::{fonts, startup};
 use romacs_vm::Vm;
 #[path = "support/home.rs"]
 mod home;
 
 const LINE: u32 = 20;
-
-fn printed(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("VM-ERROR {e}"))
-}
 
 /// The helper as the workspace built it beside this test, if it did.
 fn helper() -> Option<std::path::PathBuf> {
@@ -22,7 +24,7 @@ fn helper() -> Option<std::path::PathBuf> {
 
 #[test]
 fn romacs_attach_lisp_tests_pass() {
-    let summary = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let summary = on_evaluator(move || {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1280, 800, LINE, 10).unwrap();
         vm.set_display_host(Some(Box::new(fonts::Display::new().unwrap())));
@@ -36,6 +38,6 @@ fn romacs_attach_lisp_tests_pass() {
             vm.load_file(&root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
         }
         printed(&mut vm, "(let ((s (romacs-test-run t))) (format \"%S\" s))")
-    }).unwrap().join().unwrap();
+    });
     assert!(summary.contains(":failed 0") && summary.contains(":errors 0"), "{summary}");
 }

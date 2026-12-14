@@ -10,15 +10,17 @@
 //! idle instead of auto-saved (lisp/session/romacs-checkpoint.el): no
 //! `#NAME#` file and no auto-save directory, until a buffer turns
 //! `auto-save-mode' on.
+#[path = "support/output.rs"]
+mod output;
+use output::printed;
+#[path = "support/evaluator.rs"]
+mod evaluator;
+use evaluator::on_evaluator;
 use romacs_vm_gui::{command, fonts, grammars, presentation, startup};
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
 use std::collections::VecDeque;
 #[path = "support/home.rs"]
 mod home;
-
-fn printed(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("VM-ERROR {e}"))
-}
 
 fn quoted(text: &str) -> String {
     serde_json::to_string(text).unwrap()
@@ -104,7 +106,7 @@ fn repeat(vm: &mut Vm, name: &str) -> String {
 
 #[test]
 fn an_interactive_session_turns_the_defaults_on_and_the_switch_turns_them_off() {
-    let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let report = on_evaluator(move || {
         let (mut vm, home) = session("on", false);
         let config = format!("{}/", home.join("config/romacs").display());
         let mut report = vec![];
@@ -151,7 +153,7 @@ fn an_interactive_session_turns_the_defaults_on_and_the_switch_turns_them_off() 
         report.push(pair(&mut vm, "off"));
         report.push(repeat(&mut vm, "repeat-off"));
         report
-    }).unwrap().join().unwrap();
+    });
     assert_eq!(report, [
         "(pgtk t t)",
         "(nil t nil nil t (savehist-mode global-auto-revert-mode omarchy-mode romacs-checkpoint-mode))",
@@ -174,7 +176,7 @@ fn an_interactive_session_turns_the_defaults_on_and_the_switch_turns_them_off() 
 /// files, and the `echo-keystrokes` which-key found.
 #[test]
 fn an_init_turning_the_modes_off_keeps_their_state() {
-    let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let report = on_evaluator(move || {
         let (mut vm, _) = session("init-off", false);
         vm.eval_source("(recentf-mode -1) (which-key-mode -1) (setopt savehist-mode nil)").unwrap();
         let mut report = vec![printed(&mut vm, "(list (with-temp-buffer (insert-file-contents recentf-save-file)
@@ -184,13 +186,13 @@ fn an_init_turning_the_modes_off_keeps_their_state() {
         typed(&mut vm, "a");
         report.push(printed(&mut vm, "(list savehist-mode repeat-mode global-auto-revert-mode romacs-defaults--pending)"));
         report
-    }).unwrap().join().unwrap();
+    });
     assert_eq!(report, ["(t t nil nil)", "(nil nil t nil)"]);
 }
 
 #[test]
 fn a_quick_session_keeps_gnus_values() {
-    let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let report = on_evaluator(move || {
         let (mut vm, home) = session("quick", true);
         vec![
             printed(&mut vm, "(list init-file-user romacs-defaults-mode)"),
@@ -207,7 +209,7 @@ fn a_quick_session_keeps_gnus_values() {
             pair(&mut vm, "quick"),
             printed(&mut vm, "(list savehist-mode recentf-mode repeat-mode global-auto-revert-mode which-key-mode romacs-defaults--pending)"),
         ]
-    }).unwrap().join().unwrap();
+    });
     assert_eq!(report, [
         "(nil nil)",
         "(nil nil nil nil nil nil nil nil side-window nil nil nil nil nil t)",
@@ -244,7 +246,7 @@ fn logs_show_the_whole_history_and_c_g_stops_one_arriving() {
           (prog1 (list (and (get-buffer-process (current-buffer)) t) (command-remapping 'keyboard-quit) (romacs-defaults-log-stop))
             (delete-process oob-log))))";
     let loaded = format!("(progn (require 'vc) {LIMITS})");
-    let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let report = on_evaluator(move || {
         let (mut vm, _) = session("log", false);
         let on = [LIMITS, LOG, STOPPED, RETAINED, &loaded].map(|form| printed(&mut vm, form));
         // A limit set before vc.el loads, here and with -Q; the switch
@@ -258,7 +260,7 @@ fn logs_show_the_whole_history_and_c_g_stops_one_arriving() {
         let quick = [LIMITS, LOG, "(progn (delete-process oob-log) nil)", "(progn (setopt vc-log-show-limit 7) nil)", &loaded]
             .map(|form| printed(&mut vm, form));
         (on, set, off, quick)
-    }).unwrap().join().unwrap();
+    });
     assert_eq!(report.0, ["(0 0)", "romacs-defaults-log-stop", "(signal \"arrived\\n\" nil)", "(t nil nil)", "(0 0)"]);
     assert_eq!(report.1, ["nil", "nil", "(1000 500)"]);
     assert_eq!(report.2, ["nil", "(500 500)"]);
@@ -271,7 +273,7 @@ fn logs_show_the_whole_history_and_c_g_stops_one_arriving() {
 /// stays, the numbers it turned on go, and the option is GNU's again.
 #[test]
 fn programming_buffers_number_their_lines_relatively() {
-    let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let report = on_evaluator(move || {
         let (mut vm, _home) = session("numbers", false);
         let numbers = "(mapcar (lambda (mode)
             (with-current-buffer (get-buffer-create (format \"n-%s\" mode)) (funcall mode)
@@ -287,7 +289,7 @@ fn programming_buffers_number_their_lines_relatively() {
         report.push(printed(&mut vm, "(with-current-buffer (get-buffer-create \"n-after\") (emacs-lisp-mode)
             (list display-line-numbers (bound-and-true-p oob-user-ran)))"));
         report
-    }).unwrap().join().unwrap();
+    });
     assert_eq!(report, [
         "(relative t t)",
         "((emacs-lisp-mode relative) (js-mode relative) (text-mode nil) (org-mode nil) (special-mode nil))",
@@ -304,7 +306,7 @@ fn long_lines_wrap_at_words_and_lists_truncate() {
         (with-current-buffer (get-buffer-create (format \"w-%s\" mode)) (funcall mode)
           (list mode truncate-lines word-wrap (and visual-line-mode t))))
         '(text-mode org-mode emacs-lisp-mode tabulated-list-mode))";
-    let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let report = on_evaluator(move || {
         let (mut vm, _home) = session("wrap", false);
         let mut report = vec![printed(&mut vm, "(list global-visual-line-mode truncate-partial-width-windows)")];
         report.push(printed(&mut vm, wraps));
@@ -313,7 +315,7 @@ fn long_lines_wrap_at_words_and_lists_truncate() {
         let (mut quick, _home) = session("wrap-quick", true);
         report.push(printed(&mut quick, wraps));
         report
-    }).unwrap().join().unwrap();
+    });
     let gnu = "((text-mode nil nil nil) (org-mode t nil nil) (emacs-lisp-mode nil nil nil) (tabulated-list-mode t nil nil))";
     assert_eq!(report, [
         "(t nil)",
@@ -327,7 +329,7 @@ fn long_lines_wrap_at_words_and_lists_truncate() {
 /// (`use-package-enable-imenu-support'); the switch takes the entry away.
 #[test]
 fn use_package_forms_are_in_imenu() {
-    let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let report = on_evaluator(move || {
         let (mut vm, _home) = session("imenu", false);
         let packages = "(progn (require 'lisp-mode)
             (list use-package-enable-imenu-support
@@ -336,7 +338,7 @@ fn use_package_forms_are_in_imenu() {
         vm.eval_source("(romacs-defaults-mode -1)").unwrap();
         report.push(printed(&mut vm, packages));
         report
-    }).unwrap().join().unwrap();
+    });
     assert_eq!(report, ["(t t)", "(nil nil)"]);
 }
 
@@ -345,7 +347,7 @@ fn use_package_forms_are_in_imenu() {
 /// (lisp/progmodes/romacs-ts-modes.el), and the regex mode's hook runs.
 #[test]
 fn files_of_bundled_languages_open_in_their_ts_modes() {
-    let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let report = on_evaluator(move || {
         let (mut vm, home) = session("treesit", false);
         let files: Vec<String> = ["x.rs", "x.py", "x.c", "x.json", "x.java", "x.kt", "x.kts"].iter().map(|name| {
             let path = home.join(name);
@@ -362,7 +364,7 @@ fn files_of_bundled_languages_open_in_their_ts_modes() {
         report.push(printed(&mut vm, &format!("(let (ran) (add-hook 'python-mode-hook (lambda () (push major-mode ran)))
             (kill-buffer (find-file-noselect {})) ran)", files[1])));
         report
-    }).unwrap().join().unwrap();
+    });
     assert_eq!(report, [
         r#"(("rs" rust-ts-mode (rust)) ("py" python-ts-mode (python)) ("c" c-ts-mode (c)) ("json" json-ts-mode (json)) ("java" java-ts-mode (java)) ("kt" kotlin-ts-mode (kotlin)) ("kts" kotlin-ts-mode (kotlin)))"#,
         r#"(("rs" rust-ts-mode (rust)) ("py" python-ts-mode (python)) ("c" c-ts-mode (c)) ("json" json-ts-mode (json)) ("java" java-ts-mode (java)) ("kt" kotlin-ts-mode (kotlin)) ("kts" kotlin-ts-mode (kotlin)))"#,
@@ -377,7 +379,7 @@ fn files_of_bundled_languages_open_in_their_ts_modes() {
 /// `file-locked-p`, and is left in place; nil asks nothing, as in GNU.
 #[test]
 fn an_edited_file_gets_no_lock_file_beside_it() {
-    let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let report = on_evaluator(move || {
         let (mut vm, home) = session("locks", false);
         let dir = home.join("edited");
         std::fs::create_dir_all(&dir).unwrap();
@@ -442,7 +444,7 @@ fn an_edited_file_gets_no_lock_file_beside_it() {
                (list (file-locked-p (oob-file \"c.txt\")) asked (file-symlink-p (oob-file \".#c.txt\")) (oob-locks)))",
         ];
         steps.iter().map(|form| printed(&mut vm, form)).collect::<Vec<_>>()
-    }).unwrap().join().unwrap();
+    });
     assert_eq!(report, [
         "nil",
         "(nil t)",
@@ -460,7 +462,7 @@ fn an_edited_file_gets_no_lock_file_beside_it() {
 /// auto-save/, made then. The switch gives GNU's `auto-save-default' back.
 #[test]
 fn an_edited_file_is_checkpointed_not_auto_saved() {
-    let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let report = on_evaluator(move || {
         let (mut vm, home) = session("auto-save", false);
         let file = home.join("edited.txt");
         std::fs::write(&file, "text\n").unwrap();
@@ -477,6 +479,6 @@ fn an_edited_file_is_checkpointed_not_auto_saved() {
         vm.eval_source("(romacs-defaults-mode -1)").unwrap();
         report.push(printed(&mut vm, "auto-save-default"));
         report
-    }).unwrap().join().unwrap();
+    });
     assert_eq!(report, ["(nil nil nil)", "(t t t)", "t"]);
 }

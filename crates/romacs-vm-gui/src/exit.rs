@@ -30,7 +30,7 @@ impl Exit {
 }
 
 /// Say END's line and end the process with its status.
-pub fn finish(end: Exit) -> ! {
+pub fn finish(end: &Exit) -> ! {
     romacs_vm_gui::stderr::line(&end.line());
     // The render thread's counters, for a harness that names a file.
     if let Some(path) = std::env::var_os("ROMACS_FRAME_STATS") {
@@ -91,6 +91,9 @@ pub fn installed() -> bool { INSTALLED.load(Ordering::Relaxed) }
 
 /// The session's panic report and ERROR events, from here on.
 pub fn install() {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    use tracing_subscriber::Layer;
     if INSTALLED.swap(true, Ordering::Relaxed) { return; }
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -101,13 +104,10 @@ pub fn install() {
             .or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
         let report = write_report(&thread, &site, &std::backtrace::Backtrace::force_capture().to_string());
         romacs_vm::host::event_line("romacs-panic", &json!({"thread": thread, "site": site,
-            "report": report.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|e| format!("not written: {e}"))}));
+            "report": report.as_ref().map_or_else(|e| format!("not written: {e}"), |p| p.display().to_string())}));
         *LAST_PANIC.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(format!("thread {thread} panicked at {site}: {}", truncate(&payload, 300)));
     }));
-    use tracing_subscriber::layer::SubscriberExt;
-    use tracing_subscriber::util::SubscriberInitExt;
-    use tracing_subscriber::Layer;
     // The root glyph pass's GPU durations, which ROMACS_GPU_FRAME_TIMING asks for.
     let gpu_timing = (std::env::var_os("ROMACS_GPU_FRAME_TIMING").as_deref() == Some(std::ffi::OsStr::new("1"))).then(|| {
         tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_ansi(false)
@@ -145,7 +145,7 @@ fn write_report(thread: &str, site: &str, backtrace: &str) -> std::io::Result<st
         .ok_or_else(|| std::io::Error::other("no XDG_STATE_HOME or HOME"))?;
     let dir = state.join("romacs/crashes");
     std::fs::create_dir_all(&dir)?;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let path = dir.join(format!("panic-{now}-{}.txt", std::process::id()));
     std::fs::write(&path, report_text(thread, site, backtrace, now))?;
     Ok(path)

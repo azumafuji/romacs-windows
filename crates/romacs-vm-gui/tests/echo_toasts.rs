@@ -5,6 +5,12 @@
 //! toast, neither hidden nor rebuilt, and up longer; other faces or text
 //! replace it; no message, C-g and a minibuffer hide it; the same text of
 //! another kind is another toast; a claimed message hides its toast.
+#[path = "support/output.rs"]
+mod output;
+use output::printed;
+#[path = "support/evaluator.rs"]
+mod evaluator;
+use evaluator::on_evaluator;
 use romacs_vm_gui::{echo, fonts, measure, presentation, startup};
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
@@ -23,10 +29,6 @@ impl HostInput for Keys {
         self.0.borrow_mut().pop_front().map(|code| HostEvent::Key(CommandEvent::Character(code)))
             .ok_or_else(|| "echo toasts key script exhausted".into())
     }
-}
-
-fn printed(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("VM-ERROR {e}"))
 }
 
 type Engine = Rc<RefCell<romacs_layout::LayoutEngine>>;
@@ -106,7 +108,7 @@ const DUE: &str = "(float-time (timer--time (nth 2 (car romacs-layer--toasts))))
 
 #[test]
 fn a_message_a_command_leaves_again_keeps_its_toast() {
-    let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let report = on_evaluator(move || {
         let mut s = session();
         let mut report = vec![printed(&mut s.vm, "(list romacs-complete-mode romacs-layer-toast-max)")];
         let sig = "\"sig: (A B)\"";
@@ -173,7 +175,7 @@ fn a_message_a_command_leaves_again_keeps_its_toast() {
         echo::sync_current_message(&mut s.vm).unwrap();
         report.push(format!("stale {} {}", s.vm.display_stale(&shown, &accepted).unwrap().is_stale(), printed(&mut s.vm, STATE)));
         report
-    }).unwrap().join().unwrap();
+    });
     assert_eq!(report, [
         "(t 1)",
         "((\"sig: (A B)\") nil t (stack) \"sig: (A B)\")",

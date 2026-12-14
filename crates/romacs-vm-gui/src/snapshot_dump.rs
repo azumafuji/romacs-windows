@@ -5,6 +5,7 @@
 //! names: two builds that realise faces in another order, or keep an
 //! unused face in a table, publish the same frame. Off unless set.
 use romacs_layout_input::{Face, FrameSnapshot};
+use std::fmt::Write as _;
 use std::io::Write;
 
 fn file() -> Option<&'static std::sync::Mutex<std::fs::File>> {
@@ -23,10 +24,10 @@ fn resolved<F: std::fmt::Debug>(debug: &str, faces: &[F]) -> String {
         out.push_str(&rest[..at]);
         let tail = &rest[at + "FaceHandle(".len()..];
         let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
-        match tail[..digits].parse::<usize>().ok().and_then(|n| faces.get(n)) {
-            Some(face) => out.push_str(&format!("Face({face:?})")),
-            None => out.push_str(&format!("FaceHandle(?{})", &tail[..digits])),
-        }
+        let _ = match tail[..digits].parse::<usize>().ok().and_then(|n| faces.get(n)) {
+            Some(face) => write!(out, "Face({face:?})"),
+            None => write!(out, "FaceHandle(?{})", &tail[..digits]),
+        };
         rest = &tail[digits..];
         rest = rest.strip_prefix(')').unwrap_or(rest);
     }

@@ -2,13 +2,16 @@
 //! `window-size-change-functions`, once, from the repaint's redisplay: the
 //! session installs window.c's change functions (lisp/vm/window-change.el)
 //! itself rather than waiting for the command loop's first key.
+#[path = "support/evaluator.rs"]
+mod evaluator;
+use evaluator::on_evaluator;
 use romacs_vm_gui::startup;
 use romacs_vm::Vm;
 #[path = "support/home.rs"]
 mod home;
 
 fn size_calls_after_an_early_resize(start: fn(&mut Vm)) -> String {
-    std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    on_evaluator(move || {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
         start(&mut vm);
@@ -19,7 +22,7 @@ fn size_calls_after_an_early_resize(start: fn(&mut Vm)) -> String {
         vm.frame_snapshot(1000, 600).unwrap();
         vm.frame_snapshot(1000, 600).unwrap();
         vm.eval_source("(prin1-to-string resize-log)").unwrap().display().unwrap()
-    }).unwrap().join().unwrap()
+    })
 }
 
 #[test]

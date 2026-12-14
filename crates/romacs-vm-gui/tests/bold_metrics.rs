@@ -5,6 +5,9 @@
 //! column's width the frame's character width whatever the weight, in
 //! `line-pixel-height`, `window-text-pixel-size`, `buffer-text-pixel-size`
 //! and `fit-window-to-buffer` alike, on the GUI's display with its layout.
+#[path = "support/evaluator.rs"]
+mod evaluator;
+use evaluator::on_evaluator;
 use romacs_vm_gui::{fonts, measure, startup};
 use romacs_vm::Vm;
 #[path = "support/home.rs"]
@@ -23,7 +26,7 @@ fn bold_rows_measure_and_lay_out_as_gnu() {
         // SAFETY: before any thread of this test process reads the environment.
         unsafe { std::env::set_var("FONTCONFIG_FILE", config) };
     }
-    let actual = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let actual = on_evaluator(move || {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1280, 800, 20, 10).unwrap();
         vm.set_display_host(Some(Box::new(fonts::Display::new().unwrap())));
@@ -55,7 +58,7 @@ fn bold_rows_measure_and_lay_out_as_gnu() {
             answers.push(answer.unwrap_or_else(|e| format!("VM-ERROR {e}")));
         }
         answers
-    }).unwrap().join().unwrap();
+    });
     assert_eq!(actual.len(), expected.len(), "bold_metrics.gnu is stale: rerun child_frames_oracle.py");
     for (i, (a, e)) in actual.iter().zip(&expected).enumerate() {
         println!("{i}: {a} | {e}");
