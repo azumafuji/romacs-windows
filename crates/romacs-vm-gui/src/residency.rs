@@ -28,7 +28,15 @@ const ASSETS_PER_PUBLICATION: usize = 16;
 /// Where images go: the renderer, through the paint channel.  `load' and
 /// `retire' answer false, sending nothing, while the channel is full.
 pub trait Sink {
+    /// Queue the pixels for an upload attempt.
+    ///
+    /// # Errors
+    /// Returns an error when the render thread has stopped.
     fn load(&self, id: u32, attempt: u64, decoded: Arc<SemanticImageDecoded>) -> Result<bool, String>;
+    /// Queue retirement of the renderer's copy.
+    ///
+    /// # Errors
+    /// Returns an error when the render thread has stopped.
     fn retire(&self, id: u32) -> Result<bool, String>;
     /// Free native surface ID once no presented frame draws it: false
     /// while the channel is full.
@@ -133,6 +141,9 @@ impl Images {
     /// not go waits for the next publication, the scene's root (that of
     /// the first frame) marked to go again.  A frame drawing an image the
     /// renderer lacks draws nothing there.
+    ///
+    /// # Errors
+    /// Propagates a sink error while uploading or retiring images.
     pub fn publish<'a>(&mut self, sink: &impl Sink, frames: impl IntoIterator<Item = &'a FrameGlyphBuffer>) -> Result<(), String> {
         self.take_lost(sink);
         let mut frames = frames.into_iter().peekable();
