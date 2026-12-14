@@ -133,7 +133,8 @@ impl Vm {
 
     pub(crate) fn visible_line_end(&mut self, window: Value, buffer: Value, mut to: usize, zv: usize) -> Result<usize> {
         while to < zv && to > 0 && self.hides_newline(window, buffer, to - 1)? {
-            to = self.shown_text(buffer)?.newline_after(to, zv).map_or(zv, |nl| nl + 1);
+            let run_end = self.hidden_run_end(window, buffer, to - 1, zv)?;
+            to = self.shown_text(buffer)?.newline_after(run_end, zv).map_or(zv, |nl| nl + 1);
             self.native_poll_text()?;
         }
         Ok(to)
@@ -417,7 +418,7 @@ impl Vm {
     fn next_visible_line(&mut self, window: Value, buffer: Value, mut at: usize, zv: usize) -> Result<Option<usize>> {
         while let Some(newline) = self.shown_text(buffer)?.newline_after(at, zv) {
             if !self.hides_newline(window, buffer, newline)? { return Ok(Some(newline + 1)); }
-            at = newline + 1;
+            at = self.hidden_run_end(window, buffer, newline, zv)?;
             self.native_poll_text()?;
         }
         Ok(None)
@@ -455,6 +456,39 @@ impl Vm {
         let found = self.previous_single_char_property_change_values(after, invisible, buffer, begv).map_err(crate::watchers::fault_text)?;
         let found = usize::try_from(found.integer_value().unwrap_or(1).saturating_sub(1)).unwrap_or(0);
         Ok(self.shown_text(buffer)?.byte_of_char(CharOffset(found))?.0)
+    }
+
+    fn hidden_run_end(&mut self, window: Value, buffer: Value, at: usize, zv: usize) -> Result<usize> {
+        let saved = self.replace_buffer_cell(buffer);
+        let out = self.hidden_run_end_in(window, buffer, at, zv);
+        self.set_buffer_cell(saved);
+        out
+    }
+
+    fn hidden_run_end_in(&mut self, window: Value, buffer: Value, at: usize, zv: usize) -> Result<usize> {
+        let invisible = self.known_symbol(Known::Invisible);
+        let initial = self.char_property_at_byte(buffer, at, invisible, Some(window))?.0;
+        let (start, stop) = match self.object_if(buffer) {
+            Some(crate::data::Object::Buffer(_)) => (ByteOffset(at), ByteOffset(zv)),
+            Some(crate::data::Object::ByteBuffer(_)) => {
+                let shown = self.shown_text(buffer)?;
+                (ByteOffset(shown.char_of_byte(ByteOffset(at))?.0), ByteOffset(shown.char_of_byte(ByteOffset(zv))?.0))
+            }
+            _ => return Err("buffer required".into()),
+        };
+        let found = self.next_value_change_with(
+            (buffer, invisible, initial),
+            (start, stop),
+            Some(window),
+            Self::native_poll_text,
+            std::convert::identity,
+        )?;
+        let Some(byte) = found else { return Ok(zv) };
+        match self.object_if(buffer) {
+            Some(crate::data::Object::Buffer(_)) => Ok(byte.0),
+            Some(crate::data::Object::ByteBuffer(_)) => Ok(self.shown_text(buffer)?.byte_of_char(CharOffset(byte.0))?.0),
+            _ => Err("buffer required".into()),
+        }
     }
 
     fn rows_are_lines(&mut self, window: Value, buffer: Value, at: std::ops::Range<usize>) -> Result<bool> {
@@ -510,5 +544,70 @@ pub(crate) fn shown_row_start(shown: &ShownText, b: &crate::text::Text, from: us
         Some(newline) if own(newline) => newline + 1,
         None if at == 0 => from,
         _ => shown.buffer_byte(at),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visible_line_end_skips_hidden_runs_and_respects_specs_and_narrowing() {
+        let mut vm = Vm::new();
+        vm.eval_source(r#"(progn
+            (setq buffer-invisibility-spec '(a (b . t)))
+            (insert "head\n")
+            (let ((p1 (1- (point))))
+              (dotimes (_ 200) (insert "a-line\n"))
+              (put-text-property p1 (point) 'invisible 'a))
+            (let ((p2 (point)))
+              (dotimes (_ 200) (insert "b-line\n"))
+              (put-text-property p2 (point) 'invisible 'b))
+            (let ((p3 (point)))
+              (insert "vis-1\nvis-2\n")
+              (put-text-property p3 (point) 'invisible 'c)))"#).unwrap();
+        let (win, buf) = (vm.selected_window_value().unwrap(), vm.buffer_cell());
+        let (to, zv) = {
+            let b = vm.shown_text(buf).unwrap();
+            let zv = b.accessible().end.0;
+            (b.newline_after(0, zv).unwrap() + 1, zv)
+        };
+        let end = vm.visible_line_end(win, buf, to, zv).unwrap();
+        let vis1_end = zv - "vis-2\n".len();
+        assert_eq!(end, vis1_end, "visible_line_end must jump past both hidden specs to end of vis-1");
+        // Narrow inside the hidden region: must stop at narrowed zv.
+        vm.eval_source("(narrow-to-region 1 100)").unwrap();
+        let zv_narrow = vm.shown_text(buf).unwrap().accessible().end.0;
+        assert_eq!(vm.visible_line_end(win, buf, to, zv_narrow).unwrap(), zv_narrow);
+    }
+
+    #[test]
+    fn visible_line_end_respects_window_scoped_invisible_overlays() {
+        let mut vm = Vm::new();
+        vm.eval_source(r#"(let ((buf (get-buffer-create " *motion-win-ov*"))
+                                (other (minibuffer-window)))
+            (set-window-buffer (selected-window) buf)
+            (set-buffer buf)
+            (insert "line-0\n")
+            (let ((p1 (1- (point))))
+              (dotimes (_ 20) (insert "part1\n"))
+              (let ((mid (point)))
+                (dotimes (_ 20) (insert "part2\n"))
+                (let ((ov-other (make-overlay p1 (point)))
+                      (ov-mine (make-overlay p1 mid)))
+                  (overlay-put ov-other 'invisible t)
+                  (overlay-put ov-other 'window other)
+                  (overlay-put ov-mine 'invisible t)
+                  (overlay-put ov-mine 'window (selected-window))))))"#).unwrap();
+        let (win, buf) = (vm.selected_window_value().unwrap(), vm.buffer_cell());
+        let (to, zv) = {
+            let b = vm.shown_text(buf).unwrap();
+            let zv = b.accessible().end.0;
+            (b.newline_after(0, zv).unwrap() + 1, zv)
+        };
+        let end = vm.visible_line_end(win, buf, to, zv).unwrap();
+        // Ends right after the first visible line in part2 (part2\n), NOT at zv.
+        let expected = "line-0\n".len() + 20 * "part1\n".len() + "part2\n".len();
+        assert_eq!(end, expected);
     }
 }
