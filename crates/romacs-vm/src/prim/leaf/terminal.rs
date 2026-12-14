@@ -72,13 +72,11 @@ impl Leaf<'_> {
             .vm
             .with_terminal_host(|host| {
                 let session = start(host, columns, rows)?;
-                match i64::try_from(session).ok().and_then(|id| Value::integer(id).ok()) {
-                    Some(value) => Ok((session, value)),
-                    None => {
-                        let _ = host.close(session);
-                        Err("Terminal session identity exhausted".to_owned())
-                    }
-                }
+                let Some(value) = Value::fixnum(session) else {
+                    let _ = host.close(session);
+                    return Err("Terminal session identity exhausted".to_owned());
+                };
+                Ok((session, value))
             })
             .and_then(|started| started)
             .map_err(Fault::Error)?;
@@ -392,7 +390,7 @@ impl Leaf<'_> {
             let crate::data::Object::Buffer(text) = self.vm.object(buffer).map_err(Fault::Error)? else {
                 return Ok(());
             };
-            let pos = |byte| text.char_of_byte(crate::coordinates::ByteOffset(byte)).map(|c| c.0 as i64 + 1);
+            let pos = |byte| text.char_of_byte(crate::coordinates::ByteOffset(byte)).map(crate::coordinates::CharOffset::position);
             let c = pos(cursor).map_err(Fault::Error)?;
             let s = pos(screen).map_err(Fault::Error)?;
             let ranges: Vec<(i64, i64)> = hidden
