@@ -682,7 +682,7 @@ impl Vm {
         }
         r
     }
-    fn constant(b: &mut Builder, value: Value) -> usize {
+    pub(super) fn constant(b: &mut Builder, value: Value) -> usize {
         let r = b.reg();
         b.emit(Op::Const(r, value));
         r

@@ -64,7 +64,7 @@ impl Vm {
             ui_key: None,
             visual: Box::default(),
             idle_since: None,
-            redisplay_since_mark: None,
+            redisplay_since_mark: crate::host_input::RedisplayMark::Unmarked,
             treesit_redisplay: TreesitRedisplay::default(),
             deferred_escapes: 0,
             face_keys: crate::prim::FaceKeys::EMPTY,

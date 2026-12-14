@@ -70,7 +70,7 @@ pub(crate) fn lisp_half(cx: &mut Leaf<'_>, path: &str) -> std::result::Result<Va
 /// A primitive can forward a Lisp call's result, discard it for a fixed
 /// answer, or return the value it kept in the first saved register.
 pub(crate) const RETURNED: Then = |_, value, _| Ok(Step::Done(value));
-const RETURN_NIL: Then = |_, _, _| Ok(Step::Done(Value::NIL));
+pub(crate) const RETURN_NIL: Then = |_, _, _| Ok(Step::Done(Value::NIL));
 const RETURN_TRUE: Then = |_, _, _| Ok(Step::Done(Value::TRUE));
 const RETURN_SAVED: Then = |_, _, saved| Ok(Step::Done(saved[0]));
 

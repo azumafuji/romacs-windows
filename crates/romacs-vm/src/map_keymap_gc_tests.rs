@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests {
     use crate::map_keymap::*;
-    use crate::{Vm, data};
+    use crate::{Vm, char_table, data};
     #[test]
     fn map_char_table_cursor_roots_its_shared_range() {
         let mut vm = Vm::new();
@@ -65,7 +65,7 @@ mod tests {
                     table: Chartab {
                         table: top,
                         frames: vec![
-                            Frame::new(root, top, 0, char_table::CharTable::LEN as i64 - 1),
+                            Frame::new(root, top, 0, i64::from(crate::lstring::MAX_CHAR)),
                             Frame::new(child.clone(), top, 65536, 131_071),
                         ],
                         val: Value::NIL,

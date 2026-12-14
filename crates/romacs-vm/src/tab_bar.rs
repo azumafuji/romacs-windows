@@ -6,7 +6,8 @@
 //! its characters use, all the frame's own. Its row is the frame's own
 //! too: the Lisp that makes it runs with the frame selected, as xdisp.c
 //! `update_tab_bar` selects it (`with_frame_selected`).
-use crate::{data::Object, Result, Value, Vm};
+use crate::{Result, Value, Vm, data::Object};
+use std::collections::{HashMap, hash_map::Entry};
 use romacs_layout_input::{FaceHandle, FaceRun, TabBarSnapshot, TextSlice};
 
 impl Vm {
@@ -35,32 +36,62 @@ impl Vm {
             Some(Object::String(_)) => String::from_utf8_lossy(&self.string_bytes(row)?).into_owned(),
             _ => String::new(),
         };
-        // Each run of one named face, from its first character.
-        let mut named: Vec<(usize, Option<String>)> = vec![];
-        if !text.is_empty() {
-            let bytes: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
-            for start in self.property_run_starts(row).map_err(crate::forwarded::fault_text)? {
-                let value = self.property_textget(row, start, face).map_err(crate::forwarded::fault_text)?;
-                let byte = bytes.get(start as usize).copied().unwrap_or(text.len());
-                named.push((byte, self.ml_face_name(value)));
-            }
-        }
+        let named = self.tab_bar_names(row, face, &text)?;
         let ft = self.face_table(&table);
         let base_name = if self.named(ft, "tab-bar").is_some() { "tab-bar" } else { "default" };
         let base = self.named(ft, base_name).ok_or("tab-bar face required")?;
         let mut faces = vec![ft.face(base)];
-        let mut handles = std::collections::HashMap::new();
+        let mut handles = HashMap::new();
         let mut face_runs = vec![];
         for (i, (start, name)) in named.iter().enumerate() {
             let end = named.get(i + 1).map_or(text.len(), |next| next.0);
             let Some(handle) = name.as_deref().and_then(|name| self.band_face(ft, name, base_name)) else { continue };
-            let local = *handles.entry(handle.0).or_insert_with(|| {
-                faces.push(ft.face(handle));
-                FaceHandle(faces.len() as u32 - 1)
-            });
+            let local = match handles.entry(handle.0) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    let id = u32::try_from(faces.len()).map_err(|_| "too many tab bar faces")?;
+                    faces.push(ft.face(handle));
+                    *entry.insert(FaceHandle(id))
+                }
+            };
             if *start < end { face_runs.push(FaceRun { bytes: *start..end, face: local }); }
         }
         Ok(Some(TabBarSnapshot { height: lines * self.window_state.line, text: TextSlice { extends: vec![], utf8: text, face_runs, raw: vec![] },
                                  face: FaceHandle(0), faces }))
+    }
+
+    /// Each run of a named face in byte order. Property starts advance in
+    /// character order, so one cursor suffices even for multibyte captions.
+    fn tab_bar_names(&self, row: Value, face: Value, text: &str) -> Result<Vec<(usize, Option<String>)>> {
+        if text.is_empty() { return Ok(Vec::new()); }
+        let starts = self.property_run_starts(row).map_err(crate::forwarded::fault_text)?;
+        let mut named = Vec::with_capacity(starts.len());
+        let mut cursor = text.char_indices();
+        let mut previous = 0;
+        for start in starts {
+            let value = self.property_textget(row, start, face).map_err(crate::forwarded::fault_text)?;
+            let index = usize::try_from(start).map_err(|_| "index out of range")?;
+            if index > previous { cursor.nth(index - previous - 1); }
+            named.push((cursor.offset(), self.ml_face_name(value)));
+            previous = index;
+        }
+        Ok(named)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Vm;
+
+    #[test]
+    fn caption_face_runs_start_at_multibyte_character_boundaries() {
+        let mut vm = Vm::new();
+        let face = vm.intern("face");
+        let row = vm.eval_source_raw(r#"(let ((s (copy-sequence "αx🙂z")))
+            (put-text-property 1 2 'face 'one s)
+            (put-text-property 3 4 'face 'two s)
+            s)"#).unwrap();
+        let runs = vm.tab_bar_names(row, face, "αx🙂z").unwrap();
+        assert_eq!(runs, [(0, None), (2, Some("one".into())), (3, None), (7, Some("two".into()))]);
     }
 }

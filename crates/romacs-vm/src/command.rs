@@ -1,5 +1,5 @@
 //! Owned command boundary. Lisp-visible state stays in ordinary traced slots.
-use super::{Builder, Form, Op, Primitive, Result, Value, Vm, data, threaded};
+use super::{Builder, Form, Primitive, Result, Value, Vm, data, threaded};
 use crate::repr::{call, quote, sym};
 use crate::brand::{Gc, Mx};
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,6 +116,15 @@ pub(crate) fn host_outcome(vm: &mut Vm, (): (), ran: Result<Value>) -> Result<Ho
     };
     Ok(Some((command, signal)))
 }
+fn head_is(form: Option<&Form>, name: &str) -> bool {
+    match form {
+        Some(Form::List(items) | Form::Dotted(items, _)) => {
+            matches!(items.first(), Some(Form::Sym(s)) if s == name)
+        }
+        _ => false,
+    }
+}
+
 impl Vm {
     pub(super) fn form_is_string(&self, form: &Form) -> bool {
         match form {
@@ -124,6 +133,38 @@ impl Vm {
             _ => false,
         }
     }
+    /// `defun' (byte-run.el:462-487) first takes its metadata forms in any
+    /// order, as `byte-run--parse-body' does (byte-run.el:324-356): the
+    /// first docstring (a string with more body, or `(:documentation
+    /// FORM)') unless a `declare' or `interactive' came before it, the
+    /// `declare' forms, and the first `interactive'. Out-of-order or
+    /// repeated ones are dropped (GNU warns). It rebuilds the lambda as
+    /// DOC, INTERACTIVE, BODY, with `(nil)' for an empty body.
+    fn definition_body(&self, body: &[Form]) -> Vec<Form> {
+        let (mut doc, mut declared, mut iform, mut j) = (None, false, None, 0);
+        while let Some(form) = body.get(j) {
+            let docstring = self.form_is_string(form) && j + 1 < body.len()
+                || head_is(Some(form), ":documentation");
+            if docstring {
+                if doc.is_none() && !declared && iform.is_none() {
+                    doc = Some(form.clone());
+                }
+            } else if head_is(Some(form), "declare") {
+                declared |= iform.is_none();
+            } else if head_is(Some(form), "interactive") {
+                iform.get_or_insert_with(|| form.clone());
+            } else {
+                break;
+            }
+            j += 1;
+        }
+        let mut rebuilt: Vec<Form> = doc.into_iter().chain(iform).chain(body[j..].iter().cloned()).collect();
+        if rebuilt.is_empty() {
+            rebuilt.push(sym("nil"));
+        }
+        rebuilt
+    }
+
     /// A lambda expression, compiled as GNU `Ffunction` (eval.c:575-623) builds
     /// an interpreted closure: after an optional docstring (a string with more
     /// body after it, or `(:documentation FORM)`), a leading `(interactive
@@ -145,48 +186,9 @@ impl Vm {
         definition: bool,
         exposed: bool,
     ) -> Result<usize> {
-        let head_is = |form: Option<&Form>, name: &str| match form {
-            Some(Form::List(items) | Form::Dotted(items, _)) => {
-                matches!(items.first(), Some(Form::Sym(s)) if s == name)
-            }
-            _ => false,
-        };
         let params = args.list()?;
-        // `defun' (byte-run.el:462-487) first takes its metadata forms in any
-        // order, as `byte-run--parse-body' does (byte-run.el:324-356): the
-        // first docstring (a string with more body, or `(:documentation
-        // FORM)') unless a `declare' or `interactive' came before it, the
-        // `declare' forms, and the first `interactive'. Out-of-order or
-        // repeated ones are dropped (GNU warns). It rebuilds the lambda as
-        // DOC, INTERACTIVE, BODY, with `(nil)' for an empty body.
-        let parsed: Vec<Form>;
-        let body: &[Form] = if definition {
-            let (mut doc, mut declared, mut iform, mut j) = (None, false, None, 0);
-            while let Some(form) = body.get(j) {
-                let docstring = self.form_is_string(form) && j + 1 < body.len()
-                    || head_is(Some(form), ":documentation");
-                if docstring {
-                    if doc.is_none() && !declared && iform.is_none() {
-                        doc = Some(form.clone());
-                    }
-                } else if head_is(Some(form), "declare") {
-                    declared |= iform.is_none();
-                } else if head_is(Some(form), "interactive") {
-                    iform.get_or_insert_with(|| form.clone());
-                } else {
-                    break;
-                }
-                j += 1;
-            }
-            let mut rebuilt: Vec<Form> = doc.into_iter().chain(iform).chain(body[j..].iter().cloned()).collect();
-            if rebuilt.is_empty() {
-                rebuilt.push(sym("nil"));
-            }
-            parsed = rebuilt;
-            &parsed
-        } else {
-            body
-        };
+        let parsed = definition.then(|| self.definition_body(body));
+        let body = parsed.as_deref().unwrap_or(body);
         // `(:documentation FORM)': GNU evaluates FORM when the closure is
         // made (eval_sub, eval.c:594-600) and takes it out of the body. Romacs
         // retains the resulting object in CLOSURE_DOC_STRING, as it does a
@@ -202,10 +204,7 @@ impl Vm {
             _ => 0,
         };
         if i == 1 {
-            let doc = self.literal(&body[0])?;
-            let register = builder.reg();
-            builder.emit(Op::Const(register, doc));
-            doc_register = Some(register);
+            doc_register = Some(Self::constant(builder, self.literal(&body[0])?));
         }
         // The metadata is parsed once, here, as Ffunction parses it: what
         // follows the docstring and the interactive form is the executable
@@ -270,14 +269,10 @@ impl Vm {
         // closure, as make-interpreted-closure's Fvector makes it.
         // The closure's key covers the spec and modes (`closure_key_extra').
         let key_extra = vec![spec.clone(), modes.clone().unwrap_or_else(|| sym("nil"))];
-        let spec_value = self.literal(&spec)?;
-        let spec_reg = builder.reg();
-        builder.emit(Op::Const(spec_reg, spec_value));
+        let spec_reg = Self::constant(builder, self.literal(&spec)?);
         let spec_reg = match modes {
             Some(modes) => {
-                let modes_value = self.literal(&modes)?;
-                let modes_reg = builder.reg();
-                builder.emit(Op::Const(modes_reg, modes_value));
+                let modes_reg = Self::constant(builder, self.literal(&modes)?);
                 Self::native_call(builder, Primitive::Vector.value(), &[spec_reg, modes_reg])
             }
             None => spec_reg,
@@ -292,7 +287,7 @@ impl Vm {
         let register = crate::prim::subr_named("#:vm2-set-interactive-form").expect("registration subr");
         let result = Self::native_call(builder, register, &[closure, spec_reg, thunk]);
         let result = if exposed { self.expose_closure(builder, params, executable, result)? } else { result };
-        let doc = match doc_register { Some(doc) => doc, None => { let doc = builder.reg(); builder.emit(Op::Const(doc, Value::NIL)); doc } };
+        let doc = doc_register.unwrap_or_else(|| Self::constant(builder, Value::NIL));
         Ok(Self::native_call(builder, Primitive::ClosureDocument.value(), &[result, doc, spec_reg]))
     }
     pub(super) fn initialize_command_bindings(&mut self, global: Value) {
@@ -405,7 +400,7 @@ impl Vm {
     /// # Errors
     /// As `command_keys`.
     pub fn command_event(&mut self, event: CommandEvent) -> Result<CommandOutcome> {
-        self.command_keys(std::slice::from_ref(&event))
+        self.command_keys(&[event])
     }
 }
 

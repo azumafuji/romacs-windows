@@ -25,6 +25,11 @@ enum Element {
     Default(Value),
 }
 
+#[inline]
+fn character_index(event: Value) -> Option<usize> {
+    event.index_value().filter(|&c| c < char_table::CharTable::LEN)
+}
+
 impl Vm {
     fn keymap_symbol(&mut self, name: &str) -> Value {
         Value::reference(self.slot(name) + 1, 7)
@@ -218,8 +223,8 @@ impl Vm {
     /// keymap, says of EVENT: a character table or a vector binds characters.
     fn keymap_object_binding(&self, entry: Value, event: Value) -> Result<Option<Element>> {
         Ok(match self.object_if(entry) {
-            Some(Object::CharTable(_)) => event.integer_value().filter(|&c| c >= 0 && c < char_table::CharTable::LEN as i64)
-                .map(|c| self.char_table_get(entry, c as usize)).transpose()?.filter(|&v| v != Value::NIL).map(Element::Binding),
+            Some(Object::CharTable(_)) => character_index(event)
+                .map(|c| self.char_table_get(entry, c)).transpose()?.filter(|&v| v != Value::NIL).map(Element::Binding),
             // access_keymap_1: a vector binds each character below its
             // length, a nil slot an explicit nil that shadows a parent.
             Some(Object::Vector(slots)) => event.index_value().and_then(|c| slots.get(c).copied()).map(Element::Binding),
@@ -233,15 +238,14 @@ impl Vm {
     fn keymap_prefixes(&mut self, found: Option<Value>, prefixes: &[Value]) -> Option<Value> {
         if prefixes.len() < 2 { return found; }
         let head = self.known_symbol(crate::known::Known::Keymap);
-        let composed: Vec<Value> = std::iter::once(head).chain(prefixes.iter().copied()).collect();
-        Some(self.list_value(&composed))
+        let maps = self.list_value(prefixes);
+        Some(self.keymap_cons(head, maps))
     }
     pub(super) fn keymap_store(&mut self, map: Value, event: Value, value: Value, remove: bool) -> Result<()> {
         self.note_keymap_change();
         let keymap_symbol = self.known_symbol(crate::known::Known::Keymap);
         let range = self.character_range(event)?;
-        // GNU uses t for an explicit nil binding in a char-table; nil means absent.
-        let table_value = if remove { Value::NIL } else if value == Value::NIL { Value::TRUE } else { value };
+        let span = event.index_value().map(|c| (c, c)).or(range);
         // Where a brand-new binding gets prepended. Normally the map itself, but a
         // nested sub-keymap element takes over below.
         let mut insertion = map;
@@ -251,57 +255,36 @@ impl Vm {
             if tail == Value::NIL { break; }
             let (entry, next) = self.cons_pair(tail)?;
             if entry == keymap_symbol { break; }
-            if let Some(Object::Vector(slots)) = self.object_if(entry) {
-                // store_in_keymap: a vector takes a character below its
-                // length, and the part of a range below it; the rest of the
-                // range, and a key past it, go after it.
-                let len = slots.len();
-                if let Some(c) = event.index_value().filter(|&c| c < len) {
-                    self.keymap_vector_fill(entry, c, c, value)?;
-                    return Ok(());
+            match self.object_if(entry) {
+                Some(Object::Vector(slots)) => {
+                    if self.store_vector(entry, slots.len(), span, value)? { return Ok(()); }
+                    insertion = tail;
                 }
-                if let Some((from, to)) = range.filter(|_| len > 0) {
-                    let last = to.min(len - 1);
-                    if from <= last { self.keymap_vector_fill(entry, from, last, value)?; }
-                    if last == to { return Ok(()); }
+                Some(Object::CharTable(_)) => {
+                    if let Some((from, to)) = span.filter(|&(_, end)| end < char_table::CharTable::LEN) {
+                        return self.set_keymap_table_range(entry, from, to, value, remove);
+                    }
+                    insertion = tail;
                 }
-                insertion = tail;
+                _ => {}
             }
-            if matches!(self.object_if(entry), Some(Object::CharTable(_))) {
-                let single = event.integer_value().filter(|&c| c >= 0 && c < char_table::CharTable::LEN as i64).map(|c| (c as usize, c as usize));
-                if let Some((from, to)) = single.or(range) {
-                    self.set_keymap_table_range(entry, from, to, table_value)?;
-                    return Ok(());
-                }
-                insertion = tail;
-            }
-            if let Ok((key, _)) = self.cons_pair(entry) {
-                // GNU `store_in_keymap`: an element that is itself `(keymap ...)` is a
-                // sub keymap, and the write is redirected into it -- "we want to update
-                // the sub-keymap since the main one might be temporary (built by
-                // access_keymap)". That is exactly the composite `access_keymap` returns
-                // for an inherited prefix: its first element is the LIVE own sub-map and
-                // its tail is the parent's. Appending to the composite instead would
-                // write into a temporary and be lost.
+            if let Some((key, rest)) = self.cons_pair_if(entry) {
+                // Inherited prefixes can be temporary composites. GNU's
+                // store_in_keymap writes into their first live sub-keymap.
                 if key == keymap_symbol {
                     insertion = entry;
                     previous = entry;
-                    tail = self.cons_pair(entry)?.1;
+                    tail = rest;
                     continue;
                 }
-                if let Some((from, to)) = range {
-                    // An alist binding of a character inside the range is set
-                    // (or removed); a one-character range is then done.
-                    if key.integer_value().is_some_and(|c| (from as i64..=to as i64).contains(&c)) {
-                        if remove { self.traversal(Primitive::Setcdr, previous, next)?; }
-                        else { self.traversal(Primitive::Setcdr, entry, value)?; }
-                        if from == to { return Ok(()); }
-                        if remove { tail = next; continue; }
-                    }
-                } else if key == event {
-                    if remove { self.traversal(Primitive::Setcdr, previous, next)?; }
-                    else { self.traversal(Primitive::Setcdr, entry, value)?; }
-                    return Ok(());
+                let matches = range.map_or(key == event, |(from, to)| {
+                    key.index_value().is_some_and(|c| (from..=to).contains(&c))
+                });
+                if matches {
+                    let (cell, replacement) = if remove { (previous, next) } else { (entry, value) };
+                    self.traversal(Primitive::Setcdr, cell, replacement)?;
+                    if range.is_none_or(|(from, to)| from == to) { return Ok(()); }
+                    if remove { tail = next; continue; }
                 }
             }
             previous = tail;
@@ -311,30 +294,40 @@ impl Vm {
         if tail != Value::NIL && self.cons_pair(tail)?.0 != keymap_symbol {
             return Err("circular keymap".into());
         }
-        if !remove {
-            // A range this keymap has no char-table for gets a new one.
-            let binding = if let Some((from, to)) = range {
-                let head = self.known_symbol(crate::known::Known::Keymap);
-                let table = self.allocate_object(Object::CharTable(Box::new(char_table::CharTable::new(head))));
-                self.set_keymap_table_range(table, from, to, table_value)?;
-                table
-            } else { self.keymap_cons(event, value) };
-            let old = self.cons_pair(insertion)?.1;
-            let new = self.keymap_cons(binding, old);
-            self.traversal(Primitive::Setcdr, insertion, new)?;
+        if remove { return Ok(()); }
+        self.prepend_binding(insertion, event, value, range)
+    }
+
+    fn prepend_binding(&mut self, insertion: Value, event: Value, value: Value, range: Option<(usize, usize)>) -> Result<()> {
+        // A range this keymap has no char-table for gets a new one.
+        let binding = if let Some((from, to)) = range {
+            let head = self.known_symbol(crate::known::Known::Keymap);
+            let table = self.allocate_object(Object::CharTable(Box::new(char_table::CharTable::new(head))));
+            self.set_keymap_table_range(table, from, to, value, false)?;
+            table
+        } else { self.keymap_cons(event, value) };
+        let old = self.cons_pair(insertion)?.1;
+        let new = self.keymap_cons(binding, old);
+        self.traversal(Primitive::Setcdr, insertion, new)?;
+        Ok(())
+    }
+    /// Store the part of SPAN that fits the vector. The scan continues
+    /// after a partial write so a later entry can take the rest.
+    fn store_vector(&mut self, vector: Value, len: usize, span: Option<(usize, usize)>, value: Value) -> Result<bool> {
+        let Some((from, to)) = span.filter(|_| len > 0) else { return Ok(false); };
+        let last = to.min(len - 1);
+        if from <= last {
+            let i = self.writable_object(vector)?;
+            if !matches!(self.objects.get(i), Some(Object::Vector(_))) { return Err("vector required".into()); }
+            // Log the old slots before writing a large vector.
+            self.update_elements(i, from..last + 1).map_err(|_| "args out of range")?.fill(value);
         }
-        Ok(())
+        Ok(last == to)
     }
-    /// A dense keymap's VECTOR binds FROM through TO to VALUE, as given.
-    fn keymap_vector_fill(&mut self, vector: Value, from: usize, to: usize, value: Value) -> Result<()> {
-        let i = self.writable_object(vector)?;
-        if !matches!(self.objects.get(i), Some(Object::Vector(_))) { return Err("vector required".into()); }
-        // Through the slot-write seam: a big vector's old slots go to the
-        // write log first.
-        self.update_elements(i, from..to + 1).map_err(|_| "args out of range")?.fill(value);
-        Ok(())
-    }
-    fn set_keymap_table_range(&mut self, table: Value, from: usize, to: usize, value: Value) -> Result<()> {
+
+    fn set_keymap_table_range(&mut self, table: Value, from: usize, to: usize, value: Value, remove: bool) -> Result<()> {
+        // GNU uses t for an explicit nil binding in a char-table; nil means absent.
+        let value = if remove { Value::NIL } else if value == Value::NIL { Value::TRUE } else { value };
         let slot = self.literal_table_slot(value);
         self.char_table_mut(table)?.set_range_slot(from, to, slot)
     }
@@ -558,10 +551,9 @@ impl Vm {
     /// `CHECK_CHARACTER_CDR`); None for any other event.
     fn character_range(&self, event: Value) -> Result<Option<(usize, usize)>> {
         let Some((from, to)) = self.cons_pair_if(event) else { return Ok(None) };
-        let character = |v: Value| v.integer_value().filter(|c| (0..char_table::CharTable::LEN as i64).contains(c));
-        let Some(from) = character(from) else { return Ok(None) };
-        let to = character(to).ok_or("character range end must be a character")?;
-        Ok(Some((from as usize, to as usize)))
+        let Some(from) = character_index(from) else { return Ok(None) };
+        let to = character_index(to).ok_or("character range end must be a character")?;
+        Ok(Some((from, to)))
     }
     /// `EVENT_HEAD` of a range: lookups use its first character.
     fn event_head(&self, event: Value) -> Value {
@@ -612,37 +604,55 @@ impl Vm {
                 events.push(self.keymap_symbol(&name));
             } else { return Err("unsupported kbd token".into()); }
         }
-        if events.iter().all(|v| v.integer_value().is_some_and(|c| (0..128).contains(&c))) {
-            Ok(self.byte_string(&events.iter().map(|v| v.as_integer().unwrap() as u8).collect::<Vec<_>>()))
-        } else { Ok(self.allocate_object(Object::Vector(events))) }
+        let ascii = events.iter().map(|v| {
+            u8::try_from(v.integer_value()?).ok().filter(u8::is_ascii)
+        }).collect::<Option<Vec<_>>>();
+        Ok(if let Some(bytes) = ascii {
+            self.allocate_object(data::unibyte_object(bytes))
+        } else {
+            self.allocate_object(Object::Vector(events))
+        })
     }
+
+    fn bind_sequence(&mut self, map: Value, sequence: Value, value: Value, remove: bool) -> Result<Value> {
+        let value = self.keyboard_macro_definition(value)?;
+        let events = self.key_events(sequence)?;
+        self.define_keymap_key(map, &events, value, remove)
+    }
+
     pub(super) fn keymap_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
         use Primitive::{CurrentGlobalMap, DefineKey, GlobalSetKey, Kbd, Keymapp, LookupKey, MakeSparseKeymap, UseLocalMap};
         self.ensure_keymaps();
-        let valid = match p { MakeSparseKeymap => n <= 1, Keymapp | UseLocalMap | Kbd => n == 1, DefineKey => (3..=4).contains(&n), LookupKey => (2..=3).contains(&n), GlobalSetKey => n == 2, CurrentGlobalMap => n == 0, _ => false };
-        if !valid { return Err("wrong primitive arity".into()); }
-        let args = self.mutator.stack[start..start + n].to_vec();
-        match p {
-            MakeSparseKeymap => Ok(self.sparse_keymap(args.first().copied().unwrap_or(Value::NIL))),
-            Keymapp => Ok(if self.resolve_keymap(args[0]).is_some() || self.autoloaded_keymap(args[0]) { Value::TRUE } else { Value::NIL }),
-            Kbd => self.parse_kbd(args[0]),
-            CurrentGlobalMap => Ok(self.var(self.names["#:vm2-global-keymap"])),
-            DefineKey | GlobalSetKey => {
-                let (map, sequence, value, remove) = if p == DefineKey { (args[0], args[1], args[2], n == 4 && args[3] != Value::NIL) }
-                else { (self.var(self.names["#:vm2-global-keymap"]), args[0], args[1], false) };
-                let value = self.keyboard_macro_definition(value)?;
-                let events = self.key_events(sequence)?;
-                let result = self.define_keymap_key(map, &events, value, remove)?;
-                Ok(if p == GlobalSetKey { Value::NIL } else { result })
+        let args = self.mutator.stack.get(start..).and_then(|stack| stack.get(..n));
+        match (p, args) {
+            (MakeSparseKeymap, Some(&[])) => Ok(self.sparse_keymap(Value::NIL)),
+            (MakeSparseKeymap, Some(&[prompt])) => Ok(self.sparse_keymap(prompt)),
+            (Keymapp, Some(&[map])) => {
+                let found = self.resolve_keymap(map).is_some() || self.autoloaded_keymap(map);
+                Ok(Value::from_bool(found))
             }
-            LookupKey => self.key_lookup_native(args[0], args[1], n == 3 && args[2] != Value::NIL),
-            UseLocalMap => {
-                if args[0] != Value::NIL && self.resolve_keymap(args[0]).is_none() { return Err("keymap required".into()); }
-                let index = self.buffer_index()?;
-                *self.local_keymap_mut(index) = args[0];
+            (Kbd, Some(&[key])) => self.parse_kbd(key),
+            (CurrentGlobalMap, Some(&[])) => Ok(self.var(self.names["#:vm2-global-keymap"])),
+            (GlobalSetKey, Some(&[sequence, value])) => {
+                let map = self.var(self.names["#:vm2-global-keymap"]);
+                self.bind_sequence(map, sequence, value, false)?;
                 Ok(Value::NIL)
             }
-            _ => unreachable!(),
+            (DefineKey, Some([map, sequence, value, remove @ ..])) if remove.len() <= 1 => {
+                let remove = remove.first().is_some_and(|&flag| flag != Value::NIL);
+                self.bind_sequence(*map, *sequence, *value, remove)
+            }
+            (LookupKey, Some([map, sequence, default @ ..])) if default.len() <= 1 => {
+                let default = default.first().is_some_and(|&flag| flag != Value::NIL);
+                self.key_lookup_native(*map, *sequence, default)
+            }
+            (UseLocalMap, Some(&[map])) => {
+                if map != Value::NIL && self.resolve_keymap(map).is_none() { return Err("keymap required".into()); }
+                let index = self.buffer_index()?;
+                *self.local_keymap_mut(index) = map;
+                Ok(Value::NIL)
+            }
+            _ => Err("wrong primitive arity".into()),
         }
     }
 }

@@ -8,10 +8,10 @@
 //! after it. The step's own writes tell no watcher, as GNU's C assigns
 //! them. Every exit, normal or not, ends the step's typing once: in the
 //! command's turn when one ran, else here (`Protect::unwound`).
-use super::turn::{Turn, fixnum, put, rotate, run_hook, step_id};
+use super::turn::{Turn, fixnum, protected, put, rotate, run_hook, step_id};
 use super::{Done, Known, M, Store, escape, fboundp_at, get, landed};
 use crate::brand::Gc;
-use crate::prim::{Fault, Guard, Leaf, Next, Protect, ReadCall, Step};
+use crate::prim::{Fault, Leaf, Next, Protect, ReadCall, Step};
 use crate::{Value, Vm};
 
 /// `romacs--command-loop-step`: one pass of the command loop. Value: the
@@ -33,13 +33,12 @@ fn read_step(cx: &mut Leaf<'_>, id: u64) -> Step {
 }
 
 /// The read, an escape from which ends the step's typing.
-const READ: Protect = Protect { guard: Guard::NONE, then: read, caught: read, thrown: read, unwound: Some(read_unwound), frame: crate::step_call::CallFrame::Ordinary };
-
-fn read_unwound(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    cx.vm_mut().reads.take_handoff();
-    cx.vm_mut().typing_end(step_id(saved[0]), false);
+const READ: Protect = protected(read, |cx, _, saved| {
+    let vm = cx.vm_mut();
+    vm.reads.take_handoff();
+    vm.typing_end(step_id(saved[0]), false);
     Ok(Step::Done(Value::NIL))
-}
+});
 
 /// The KEYS read: at a macro's end, or for a command not run, the step is
 /// over; else the command's turn, whose close ends the step's typing.
@@ -63,7 +62,9 @@ fn read(cx: &mut Leaf<'_>, keys: Value, saved: &[Value]) -> Next {
     };
     let label = vm.known_symbol(Known::Command);
     let body = vm.known_symbol(Known::RomacsCommandTurn);
-    super::turn::turn(cx, &Turn { label, object: keys, step: Some(id), value: keys, body, args: &[command, buffer, tick], busy: true })
+    Ok(super::turn::turn(cx, &Turn {
+        label, object: keys, step: Some(id), value: keys, body, args: &[command, buffer, tick], busy: true,
+    }))
 }
 
 /// The same step still owns the prompt and the next key, including C-g.
@@ -311,16 +312,13 @@ fn bounded(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 
 /// `call-interactively` under `command-execute`'s backtrace record, which
 /// every exit leaves.
-const EXECUTE: Protect = Protect { guard: Guard::NONE, then: executed, caught: executed, thrown: executed, unwound: Some(execute_unwound), frame: crate::step_call::CallFrame::Ordinary };
-
-fn leave_execute(vm: &mut Vm, saved: &[Value]) {
-    let mark = usize::try_from(saved[MARK].integer_value().expect("a saved mark")).expect("a saved mark");
-    vm.mutator.backtrace.leave(mark);
-}
-
-fn execute_unwound(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+const EXECUTE: Protect = protected(executed, |cx, _, saved| {
     leave_execute(cx.vm_mut(), saved);
     Ok(Step::Done(Value::NIL))
+});
+
+fn leave_execute(vm: &mut Vm, saved: &[Value]) {
+    vm.mutator.backtrace.leave(saved[MARK].saved_index());
 }
 
 fn executed(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
@@ -364,12 +362,8 @@ fn marked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let vm = cx.vm_mut();
     if get(vm, Known::DefiningKbdMacro) != Value::NIL && get(vm, Known::PrefixArg) == Value::NIL {
         let f = cx.known_symbol(Known::RomacsFinalizeKbdMacroChars);
-        return Ok(Step::Call { f, args: Vec::new(), then: finished, saved: Vec::new() });
+        return Ok(Step::Call { f, args: Vec::new(), then: crate::prim::prims::RETURN_NIL, saved: Vec::new() });
     }
-    Ok(Step::Done(Value::NIL))
-}
-
-fn finished(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
     Ok(Step::Done(Value::NIL))
 }
 

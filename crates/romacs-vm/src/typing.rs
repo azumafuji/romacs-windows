@@ -387,6 +387,7 @@ impl TypingPicture {
 
     /// The window as END says the layout painted it, `CURSOR_PAINTED` when its
     /// cursor was drawn: its painted buffer bytes and cursor.
+    #[must_use]
     pub fn painted(&self, end: &crate::WindowEnd, cursor_painted: bool) -> Option<SubmittedWindow> {
         (end.id == self.window_id).then(|| SubmittedWindow {
             window_id: end.id,
