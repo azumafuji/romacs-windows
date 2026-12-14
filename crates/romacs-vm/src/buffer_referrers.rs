@@ -9,7 +9,7 @@ pub(crate) struct Referrers {
     /// Every window.
     pub(crate) windows: Vec<usize>,
     /// Each buffer's markers and overlays, by the buffer's index: GNU's
-    /// BUF_MARKERS and overlay tree.
+    /// `BUF_MARKERS` and overlay tree.
     pub(super) chains: HashMap<usize, Chain>,
 }
 

@@ -130,14 +130,14 @@ impl PaletteStyles {
     fn from_placed(placed: &PlacedRow, faces: &FrameFaceMap) -> (Self, u64) {
         use std::hash::Hasher;
         let mut hasher = rustc_hash::FxHasher::default();
-        if placed.palette.len() <= 3 {
+        if let Ok(len) = u8::try_from(placed.palette.len()) && len <= 3 {
             let mut items = [None; 3];
             for (dst, &id) in items.iter_mut().zip(placed.palette.iter()) {
                 let cell = face_cell(faces, id);
                 hash_cell(&mut hasher, cell);
                 *dst = cell;
             }
-            return (Self::Inline { len: placed.palette.len() as u8, items }, hasher.finish());
+            return (Self::Inline { len, items }, hasher.finish());
         }
         let boxed: Box<[Option<Cell>]> = placed.palette.iter().map(|&id| {
             let cell = face_cell(faces, id);
@@ -203,7 +203,7 @@ impl KeptRow {
     }
 
     fn unpack(&self, out: &mut Vec<(CellKey, Cell)>) {
-        for g in self.row.glyphs.iter() {
+        for g in &self.row.glyphs {
             if g.kind != RowKind::Char { continue; }
             let Some(look) = self.palette.get(g.look.ink().at(g.slot)) else { continue };
             let ch = char::from_u32(g.ch).unwrap_or(char::REPLACEMENT_CHARACTER);
@@ -275,7 +275,8 @@ impl FaceTransitions {
     /// Row-identity diffing for frames whose text rows are all lasting `PlacedRow`s:
     /// unchanged rows are skipped in O(1) without unpacking glyphs.
     fn observe_placed(&mut self, new_rows: Vec<KeptRow>, now: Instant, duration: Duration) {
-        let mut prev_by_key: FxHashMap<(i64, u32), usize> = FxHashMap::with_capacity_and_hasher(self.rows.len(), Default::default());
+        let mut prev_by_key: FxHashMap<(i64, u32), usize> =
+            FxHashMap::with_capacity_and_hasher(self.rows.len(), rustc_hash::FxBuildHasher);
         for (i, row) in self.rows.iter().enumerate() {
             prev_by_key.insert((row.window, row.origin_y.to_bits()), i);
         }
@@ -512,6 +513,7 @@ fn extents_overlap((t1, b1): (f32, f32), (t2, b2): (f32, f32)) -> bool {
 }
 
 /// Whether glyph Y lies within a row's extent `[top, bot)` (or `== top` when degenerate).
+#[expect(clippy::float_cmp, reason = "degenerate zero-height row extent matches exact glyph Y")]
 fn y_in_extent(y: f32, (top, bot): (f32, f32)) -> bool {
     if top < bot { y >= top && y < bot } else { y == top }
 }
@@ -576,7 +578,7 @@ fn index_active_ys(active: &FxHashMap<CellKey, Transition>) -> FxHashMap<i64, Ve
     by_window
 }
 
-/// Whether ROW can hold any active transition in ACTIVE_YS.
+/// Whether ROW can hold any active transition in `active_ys`.
 fn row_overlaps_active(row: &FrameRow, active_ys: &FxHashMap<i64, Vec<f32>>) -> bool {
     let FrameRow::Placed(placed) = row else { return true };
     if placed.role != GlyphRowRole::Text { return false; }
@@ -733,9 +735,9 @@ mod placed_row_tests {
     use romacs_display_protocol::types::DisplayWindowId;
 
     fn make_row(text: &str) -> Arc<DisplayRow> {
-        let glyphs: Vec<RowGlyph> = text.chars().enumerate().map(|(c, ch)| RowGlyph {
-            x: (c as f32) * 8.0, y: 0.0, dy: 0.0, width: 8.0, height: 16.0, ascent: 12.0,
-            ch: ch as u32, byte: c as u32, slot: 0, kind: RowKind::Char,
+        let glyphs: Vec<RowGlyph> = (0u16..).zip(text.chars()).map(|(c, ch)| RowGlyph {
+            x: f32::from(c) * 8.0, y: 0.0, dy: 0.0, width: 8.0, height: 16.0, ascent: 12.0,
+            ch: ch as u32, byte: u32::from(c), slot: 0, kind: RowKind::Char,
             look: Look::new(BoxVerticalEdges::Both, RowInk::Face),
         }).collect();
         Arc::new(DisplayRow::new(glyphs, vec![]).lasting())
@@ -751,10 +753,10 @@ mod placed_row_tests {
             f.background = Color::BLACK;
             frame.faces.insert(f.id, f);
         }
-        for (r, (row, face)) in rows.iter().enumerate() {
+        for (r, (row, face)) in (0u16..).zip(rows.iter()) {
             let id = FaceId::new(*face);
             frame.rows.place(PlacedRow {
-                origin: (0.0, (r as f32) * 16.0), window: DisplayWindowId::new(window),
+                origin: (0.0, f32::from(r) * 16.0), window: DisplayWindowId::new(window),
                 role: GlyphRowRole::Text, clip: None, ink_clip: None, cell: (8.0, 16.0),
                 palette: Arc::from([id, id, id]), row: Arc::clone(row),
             });

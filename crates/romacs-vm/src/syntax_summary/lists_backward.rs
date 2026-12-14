@@ -40,10 +40,10 @@ impl LocalBoundary {
     fn merge(self, other: Self) -> Option<Self> {
         match (self, other) {
             (Self::Safe, x) | (x, Self::Safe) => Some(x),
-            (Self::NoSymbol, x) | (x, Self::NoSymbol) => Some(x),
-            (Self::Newline, Self::Newline) => Some(Self::Newline),
-            (Self::Newline, Self::SendCommentNewline(s))
-            | (Self::SendCommentNewline(s), Self::Newline) => Some(Self::SendCommentNewline(s)),
+            (Self::NoSymbol, Self::NoSymbol) => Some(Self::NoSymbol),
+            (Self::NoSymbol, Self::Newline) | (Self::Newline, Self::NoSymbol | Self::Newline) => Some(Self::Newline),
+            (Self::NoSymbol | Self::Newline, Self::SendCommentNewline(s))
+            | (Self::SendCommentNewline(s), Self::NoSymbol | Self::Newline) => Some(Self::SendCommentNewline(s)),
             (Self::SendCommentNewline(a), Self::SendCommentNewline(b)) => {
                 (a == b).then_some(Self::SendCommentNewline(a))
             }
@@ -86,6 +86,7 @@ impl BwdBoundary {
 
 /// Option flags that affect a backward list scan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
+#[expect(clippy::struct_excessive_bools, reason = "five independent Emacs syntax-scan option flags")]
 pub(crate) struct BwdFlags {
     pub sexpflag: bool,
     pub ignore_comments: bool,

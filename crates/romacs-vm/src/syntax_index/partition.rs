@@ -229,7 +229,7 @@ fn safe_cut<'a, T: Text>(scanner: &'a Scanner<'_, T>, total: usize) -> impl Fn(u
         if scan::comstartend_first(before) {
             let after = syntax(at);
             return !(scan::comstart_first(before) && scan::comstart_second(after))
-                && scanner.bwd_cut_safe(before, after);
+                && Scanner::<T>::bwd_cut_safe(before, after);
         }
         true
     }

@@ -636,40 +636,6 @@ impl FontResolver {
     }
 }
 
-#[cfg(test)]
-mod test_helpers {
-    use super::*;
-
-    impl FontResolver {
-        /// Candidates in score order; the first that opens and has CH wins.
-        pub(super) fn first_with_glyph(
-            &mut self,
-            faces: &[ListedFace],
-            request: &FontRequest,
-            ch: char,
-            compatibility: impl Fn(&ListedFace) -> u32,
-        ) -> Result<Option<CharResolution>, FontResolveError> {
-            let mut ranked: Vec<((u32, u32), usize)> = faces
-                .iter()
-                .enumerate()
-                .map(|(index, face)| (score(face, request, &compatibility).ordered(self.selection_order), index))
-                .collect();
-            ranked.sort();
-            for (_, index) in ranked {
-                let Ok(font) = self.instance(&faces[index], request.pixel_size) else { continue };
-                if let Some((glyph_id, advance_px)) = self.glyph_in(&font, ch) {
-                    return Ok(Some(CharResolution {
-                        glyph: ResolvedCharGlyph { resolved_font_id: font.id, glyph_id, advance_px },
-                        font,
-                        source: CharResolutionSource::Fallback,
-                    }));
-                }
-            }
-            Ok(None)
-        }
-    }
-}
-
 /// What a group's search came to.
 enum Group {
     Found(Box<CharResolution>),
@@ -843,4 +809,38 @@ fn best_face<'a>(
         .enumerate()
         .min_by_key(|(index, face)| (score(face, request, &compatibility).ordered(order), *index))
         .map(|(_, face)| face)
+}
+
+#[cfg(test)]
+mod test_helpers {
+    use super::*;
+
+    impl FontResolver {
+        /// Candidates in score order; the first that opens and has CH wins.
+        pub(super) fn first_with_glyph(
+            &mut self,
+            faces: &[ListedFace],
+            request: &FontRequest,
+            ch: char,
+            compatibility: impl Fn(&ListedFace) -> u32,
+        ) -> Result<Option<CharResolution>, FontResolveError> {
+            let mut ranked: Vec<((u32, u32), usize)> = faces
+                .iter()
+                .enumerate()
+                .map(|(index, face)| (score(face, request, &compatibility).ordered(self.selection_order), index))
+                .collect();
+            ranked.sort_unstable();
+            for (_, index) in ranked {
+                let Ok(font) = self.instance(&faces[index], request.pixel_size) else { continue };
+                if let Some((glyph_id, advance_px)) = self.glyph_in(&font, ch) {
+                    return Ok(Some(CharResolution {
+                        glyph: ResolvedCharGlyph { resolved_font_id: font.id, glyph_id, advance_px },
+                        font,
+                        source: CharResolutionSource::Fallback,
+                    }));
+                }
+            }
+            Ok(None)
+        }
+    }
 }

@@ -2,6 +2,8 @@
 //! `engine/linear_backward.rs`, and `re_search_bounded`): BOL/buffer anchors,
 //! reverse syntax-lead, linear backward Pike VM fallback, and bounded stop.
 
+#![expect(clippy::cast_possible_wrap, reason = "small test buffers fit in isize and i64")]
+
 use crate::engine::compile::regex_compile;
 use crate::engine::matcher::re_match;
 use crate::engine::matcher::route::{

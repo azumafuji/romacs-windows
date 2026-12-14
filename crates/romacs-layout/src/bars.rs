@@ -8,6 +8,7 @@ use romacs_font::FontResolver;
 use romacs_layout_input::{BandMarks, Columns, MeasureInput, NoFont, BAND_ACCENT, HeaderShape, TabBarSnapshot, TextSlice, FrameSnapshot, Face};
 
 /// SNAPSHOT's tab bar, pane headers and panes over its windows in FRAME.
+#[expect(clippy::cast_precision_loss, reason = "frame width in pixels fits in f32 mantissa")]
 pub(crate) fn paint_bars(frame: &mut FrameGlyphBuffer, snapshot: &FrameSnapshot, store: &mut Store, next_face: u32) -> Result<(), String> {
     let frame = &mut FrameGlyphBuilder::new(frame);
     if snapshot.tab_bar.is_some() || snapshot.pane_headers.is_some() {
@@ -39,24 +40,26 @@ pub(crate) fn clone_band_faces(
         (copied.id, copied.background) = (target, background);
         frame.faces.insert(target, copied);
     }
+    let default_u32 = u32::try_from(default).map_err(|e| e.to_string())?;
     let mut run = 0usize;
     for (byte, ch) in band.utf8.char_indices() {
         while band.face_runs.get(run).is_some_and(|r| r.bytes.end <= byte) { run += 1; }
-        let index = band.face_runs.get(run).filter(|r| r.bytes.contains(&byte)).map_or(default, |r| r.face.0 as usize);
-        let source = FaceId::new(face_base + index as u32);
+        let index = band.face_runs.get(run).filter(|r| r.bytes.contains(&byte)).map_or(default_u32, |r| r.face.0);
+        let source = FaceId::new(face_base + index);
         if let Some(&binding) = frame.char_fonts.get(&source).and_then(|chars| chars.get(&ch)) {
-            let target = FaceId::new(target_base + index as u32);
+            let target = FaceId::new(target_base + index);
             frame.char_fonts.entry(target).or_default().insert(ch, binding);
         }
     }
     Ok(())
 }
 
-/// Advance MAX_FACE past every band face id present in FRAME for BAND at `base + offset`.
+/// Advance `max_face` past every band face id present in FRAME for BAND at `base + offset`.
 pub(crate) fn advance_band_face_max(frame: &FrameGlyphBuffer, base: u32, offset: u32, band: &TextSlice, default: usize, max_face: &mut u32) {
     let target_base = base.saturating_add(offset);
-    for index in std::iter::once(default).chain(band.face_runs.iter().map(|run| run.face.0 as usize)) {
-        let id = FaceId::new(target_base.saturating_add(index as u32));
+    let default_idx = u32::try_from(default).unwrap_or(u32::MAX);
+    for index in std::iter::once(default_idx).chain(band.face_runs.iter().map(|run| run.face.0)) {
+        let id = FaceId::new(target_base.saturating_add(index));
         if frame.faces.contains_key(&id) { *max_face = (*max_face).max(id.get() + 1); }
     }
 }

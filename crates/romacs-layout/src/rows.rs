@@ -512,7 +512,8 @@ mod tests {
             let expected_mixed = layout.rows[..idx].iter().any(|r| r.mixed);
             let expected_sum: f32 = layout.rows[..idx].iter().map(|r| r.raw_height).sum();
             assert_eq!(layout.first_mixed < idx, expected_mixed, "idx {idx}");
-            assert_eq!(layout.raw_prefix[idx], expected_sum, "idx {idx}");
+            #[expect(clippy::float_cmp, reason = "exact integer-valued test heights sum without rounding error")]
+            { assert_eq!(layout.raw_prefix[idx], expected_sum, "idx {idx}"); }
         }
     }
 }

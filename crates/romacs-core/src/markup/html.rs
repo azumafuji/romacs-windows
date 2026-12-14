@@ -595,9 +595,10 @@ mod tests {
 
     #[test]
     fn attributes_dedup_across_hash_upgrade_threshold() {
+        use std::fmt::Write;
         let mut tag = String::from("<div");
         for i in 0..20 {
-            tag.push_str(&format!(" a{i}=\"{i}\""));
+            let _ = write!(tag, " a{i}=\"{i}\"");
         }
         // Duplicate before threshold, after threshold, valueless placeholder + later value, boolean dup.
         tag.push_str(" a0=\"dup\" a15=\"dup\" bare bare=\"ignored\" disabled disabled=\"no\">x</div>");

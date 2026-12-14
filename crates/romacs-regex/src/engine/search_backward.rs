@@ -1,6 +1,6 @@
 //! Backward search loops (`range < 0`) for [`crate::engine::search`].
 //!
-//! Mirrors the forward search's anchor skipping (`\``, `^` via `memrchr`),
+//! Mirrors the forward search's anchor skipping (`` \` ``, `^` via `memrchr`),
 //! syntax-lead scanning, `FinderRev`/fastmap scanning, and linear-time Pike VM
 //! fallback (`linear_backward::run_search_backward`) when candidate work
 //! exceeds its budget.
@@ -28,6 +28,7 @@ pub(crate) enum Step {
 }
 
 /// Parameters fixed across one backward search over `end..=start` stopping by `stop`.
+#[expect(clippy::struct_excessive_bools, reason = "independent backward search configuration flags")]
 pub(crate) struct BackwardArgs<'a> {
     pub(crate) pattern: &'a CompiledPattern,
     pub(crate) text: &'a [u8],

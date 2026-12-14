@@ -108,7 +108,7 @@ impl Index {
             let found = char_starts(&text, &parsed.tops, from);
             if cut.is_none_or(|c| found.binary_search(&c).is_ok()) {
                 return Some(self.commit_sync(
-                    SyncWindow { keep, held, after, k, from, cut, len },
+                    &SyncWindow { keep, held, after, k, from, cut, len },
                     &text,
                     &found,
                     parsed.labels,
@@ -122,7 +122,7 @@ impl Index {
 
     fn commit_sync(
         &mut self,
-        win: SyncWindow,
+        win: &SyncWindow,
         text: &str,
         found: &[usize],
         parsed_labels: Vec<(usize, String)>,
@@ -302,12 +302,13 @@ mod tests {
 
     #[test]
     fn incremental_label_diff_handles_replace_gain_loss_and_duplicates() {
+        use std::fmt::Write;
         let mut text = String::new();
         for i in 0..80 {
-            text.push_str(&format!("Paragraph {i}.\n\n"));
+            let _ = write!(text, "Paragraph {i}.\n\n");
         }
         for i in 0..40 {
-            text.push_str(&format!("[d{i}]: https://example.org/{i}\n\n"));
+            let _ = write!(text, "[d{i}]: https://example.org/{i}\n\n");
         }
         text.push_str("[d0]: https://example.org/dup0\n\nTail block.\n\nAfter tail.\n\n");
 

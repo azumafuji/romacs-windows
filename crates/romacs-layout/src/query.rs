@@ -1268,7 +1268,7 @@ mod tests {
         for k in [0, 150, 350, last] {
             let p = eng.query(&view, &ctx, &OneColumn, Query::XOf { pos: starts[k] + 2 }).unwrap();
             let Reply::XOf(place) = p else { panic!("expected XOf") };
-            assert_eq!(place.x, 20.0, "row {k}");
+            assert_eq!(place.x.to_bits(), 20.0f32.to_bits(), "row {k}");
         }
         // centre with negative row uses rows_below_height deep in the wrapped line.
         assert_eq!(eng.centre(&view, &ctx, &OneColumn, starts[350] + 1, Some(-3), 0.0).unwrap(), Some(starts[343]));

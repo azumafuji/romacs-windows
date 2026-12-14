@@ -353,7 +353,7 @@ impl<V> OffsetTree<V> {
         }
     }
 
-    /// Replace entries in index RANGE with NEW_ITEMS (given as ascending
+    /// Replace entries in index RANGE with `new_items` (given as ascending
     /// absolute positions), keeping every following entry at its existing
     /// absolute position, and return the removed values.
     pub(super) fn replace_range(&mut self, range: Range<usize>, new_items: Vec<(usize, V)>) -> Vec<V> {
@@ -792,8 +792,8 @@ mod tests {
 
     #[test]
     fn randomized_starts_and_defs_match_vec_model() {
-        let mut tree: OffsetTree<u32> = OffsetTree::from_sorted((0..2000).map(|i| (i * 10, i as u32)));
-        let mut model: Vec<(usize, u32)> = (0..2000).map(|i| (i * 10, i as u32)).collect();
+        let mut tree: OffsetTree<u32> = OffsetTree::from_sorted((0..2000u16).map(|i| (usize::from(i) * 10, u32::from(i))));
+        let mut model: Vec<(usize, u32)> = (0..2000u16).map(|i| (usize::from(i) * 10, u32::from(i))).collect();
         assert_valid(&tree);
         assert_eq!(tree.to_vec(), model);
 

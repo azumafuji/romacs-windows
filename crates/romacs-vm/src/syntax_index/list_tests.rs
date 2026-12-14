@@ -264,7 +264,7 @@ fn randomized_backward_list_scans_match_the_plain_scanner() {
             let ppss = BTreeMap::new();
             let mut scanner = Scanner { text: &text, begv: text.pos(begv), zv: text.pos(end), options, ppss: &ppss, defun_start: None, modiff: 0 };
             let sexpflag = round % 2 == 0;
-            let depth = match round % 4 { 0 => 0, 1 => 1, 2 => -1, _ => 0 };
+            let depth = match round % 4 { 1 => 1, 2 => -1, _ => 0 };
             for count in [-1, -3, -(end - begv + 2)] {
                 let expected = scanner.scan_lists(end, count, depth, sexpflag).map_err(|s| s.halt);
                 let actual = index.scan_lists(&mut scanner, bytes.len(), context.clone(), None, (end, count, depth), sexpflag)

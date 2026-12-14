@@ -7,7 +7,10 @@
 //! the resulting backward summary when the leaf was crossed cleanly.
 
 use super::forward::{Look, READY, leaf_mut};
-use super::*;
+use super::{
+    Context, Decline, Entry, Key, Node, ParseState, Scanner, Span, Stats, SyntaxIndex, Text,
+    offset, position,
+};
 use crate::syntax_scan::{Halt, Scan, ScanAt, Stopped};
 use crate::syntax_summary::lists::backward::{
     self as bwd_summary, BwdBoundary, BwdExact, BwdExcursion, BwdFlags, BwdKey, BwdLeafStep, BwdMode,
@@ -49,12 +52,11 @@ fn preserves_top<T: Text>(
     let key = top_key();
     match SyntaxIndex::span(stats, scanner, (node, start, context), key, None) {
         Ok(Span::Exact(summary)) => summary.exit() == key,
-        Ok(Span::Deep) => false,
         Err(Halt::Poll) => {
             *polled = true;
             false
         }
-        Err(_) => false,
+        Ok(Span::Deep) | Err(_) => false,
     }
 }
 
@@ -269,6 +271,7 @@ impl SyntaxIndex {
         true
     }
 
+    #[expect(clippy::option_option, reason = "outer None is cache miss, inner None is cached unsafe leaf")]
     fn bwd_excursion<T: Text>(
         stats: &mut Stats,
         look: Look,
@@ -314,6 +317,7 @@ impl SyntaxIndex {
         Some(whole)
     }
 
+    #[expect(clippy::option_option, reason = "outer None is cache miss, inner None is cached unsafe leaf")]
     fn bwd_exact<T: Text>(
         stats: &mut Stats,
         look: Look,
@@ -367,6 +371,7 @@ impl SyntaxIndex {
         Some(whole)
     }
 
+    #[expect(clippy::option_option, reason = "outer None is cache miss, inner None is cached unsafe leaf")]
     fn kept_bwd_excursion(look: Look, node: &Node, mode: BwdMode) -> Option<Option<BwdExcursion>> {
         node.spans.iter().find_map(|entry| match entry {
             Entry::BwdExcursion(owner, kept, span) if *owner == look.context && *kept == mode => Some(*span),

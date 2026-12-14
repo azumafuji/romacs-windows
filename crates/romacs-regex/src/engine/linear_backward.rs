@@ -123,6 +123,7 @@ fn add_thread_bwd(
             if scratch.seen[pc] == generation { continue; }
             scratch.seen[pc] = generation;
         } else {
+            #[expect(clippy::cast_possible_truncation, reason = "regex bytecode length fits in u32")]
             let stamp = scratch.masks.entry((pc as u32, mask)).or_insert(0);
             if *stamp == generation { continue; }
             *stamp = generation;
@@ -133,7 +134,7 @@ fn add_thread_bwd(
 }
 
 fn push_failure_branch(vm: &Vm<'_>, scratch: &mut BwdScratch, pc: usize, mask: u64) {
-    let target = (pc as i64 + 3 + extract_number(vm.bytecode, pc + 1) as i64) as usize;
+    let target = (pc + 3).wrapping_add_signed(isize::from(extract_number(vm.bytecode, pc + 1)));
     match vm.linear.loop_bit(pc) {
         Some(bit) if mask & bit != 0 => scratch.stack.push((target, mask)),
         bit => {
@@ -161,7 +162,7 @@ fn dispatch_bwd_op(
             if eval_zero_width(vm, op, d) { scratch.stack.push((pc + 1, mask)); }
         }
         RegexOp::Jump => {
-            let target = (pc as i64 + 3 + extract_number(bytecode, pc + 1) as i64) as usize;
+            let target = (pc + 3).wrapping_add_signed(isize::from(extract_number(bytecode, pc + 1)));
             scratch.stack.push((target, mask));
         }
         RegexOp::OnFailureJump | RegexOp::OnFailureKeepStringJump

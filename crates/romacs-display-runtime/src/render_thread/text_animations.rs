@@ -461,14 +461,14 @@ mod pruning_tests {
         let mut f = Face::new(FaceId::new(1));
         f.background = Color::BLACK;
         frame.faces.insert(f.id, f);
-        for r in 0..30usize {
-            let glyphs: Vec<RowGlyph> = "ab R cd".chars().enumerate().map(|(c, ch)| RowGlyph {
-                x: (c as f32) * 8.0, y: 0.0, dy: 0.0, width: 8.0, height: 16.0, ascent: 12.0,
-                ch: ch as u32, byte: c as u32, slot: 0, kind: RowKind::Char,
+        for r in 0..30u16 {
+            let glyphs: Vec<RowGlyph> = (0u16..).zip("ab R cd".chars()).map(|(c, ch)| RowGlyph {
+                x: f32::from(c) * 8.0, y: 0.0, dy: 0.0, width: 8.0, height: 16.0, ascent: 12.0,
+                ch: ch as u32, byte: u32::from(c), slot: 0, kind: RowKind::Char,
                 look: Look::new(BoxVerticalEdges::Both, RowInk::Face),
             }).collect();
             frame.rows.place(PlacedRow {
-                origin: (0.0, (r as f32) * 16.0), window: DisplayWindowId::new(1),
+                origin: (0.0, f32::from(r) * 16.0), window: DisplayWindowId::new(1),
                 role: GlyphRowRole::Text, clip: None, ink_clip: None, cell: (8.0, 16.0),
                 palette: Arc::from([FaceId::new(1); 3]),
                 row: Arc::new(DisplayRow::new(glyphs, vec![]).lasting()),

@@ -110,12 +110,9 @@ fn ensure_canon(cx: &mut Leaf<'_>, canon: &mut Option<CanonFold>) -> std::result
 
 fn compare_char_step(
     t1: &romacs_store::Text,
-    cur1: &mut romacs_store::text::Cursor<'_>,
-    cur2: &mut romacs_store::text::Cursor<'_>,
-    s1: &Span,
-    s2: &Span,
-    p1: &mut usize,
-    p2: &mut usize,
+    (cur1, cur2): (&mut romacs_store::text::Cursor<'_>, &mut romacs_store::text::Cursor<'_>),
+    (s1, s2): (&Span, &Span),
+    (p1, p2): (&mut usize, &mut usize),
     fold: bool,
     canon: Option<(&crate::char_table::TableReader<'_>, bool)>,
 ) -> std::result::Result<Option<Batch>, Fault> {
@@ -140,19 +137,16 @@ fn compare_char_step(
 }
 
 fn compare_same_mode_batch(
-    t1: &romacs_store::Text,
-    t2: &romacs_store::Text,
-    s1: &Span,
-    s2: &Span,
-    mut p1: usize,
-    mut p2: usize,
+    (t1, t2): (&romacs_store::Text, &romacs_store::Text),
+    (s1, s2): (&Span, &Span),
+    (mut p1, mut p2): (usize, usize),
     fold: bool,
     canon: Option<(&crate::char_table::TableReader<'_>, bool)>,
 ) -> std::result::Result<Batch, Fault> {
     let (mut cur1, mut cur2, mut budget) = (t1.cursor(), t2.cursor(), CHUNK);
     while p1 < s1.to && p2 < s2.to && budget > 0 {
         let (Some((b1, off1)), Some((b2, off2))) = (cur1.internal_bytes_at(p1), cur2.internal_bytes_at(p2)) else {
-            if let Some(stop) = compare_char_step(t1, &mut cur1, &mut cur2, s1, s2, &mut p1, &mut p2, fold, canon)? {
+            if let Some(stop) = compare_char_step(t1, (&mut cur1, &mut cur2), (s1, s2), (&mut p1, &mut p2), fold, canon)? {
                 return Ok(stop);
             }
             budget = budget.saturating_sub(1);
@@ -178,7 +172,7 @@ fn compare_same_mode_batch(
         }
         p1 += cs;
         p2 += cs;
-        if let Some(stop) = compare_char_step(t1, &mut cur1, &mut cur2, s1, s2, &mut p1, &mut p2, fold, canon)? {
+        if let Some(stop) = compare_char_step(t1, (&mut cur1, &mut cur2), (s1, s2), (&mut p1, &mut p2), fold, canon)? {
             return Ok(stop);
         }
         budget = budget.saturating_sub(cs.max(1));
@@ -187,12 +181,9 @@ fn compare_same_mode_batch(
 }
 
 fn compare_mixed_batch(
-    t1: &romacs_store::Text,
-    t2: &romacs_store::Text,
-    s1: &Span,
-    s2: &Span,
-    mut p1: usize,
-    mut p2: usize,
+    (t1, t2): (&romacs_store::Text, &romacs_store::Text),
+    (s1, s2): (&Span, &Span),
+    (mut p1, mut p2): (usize, usize),
     fold: bool,
     canon: Option<(&crate::char_table::TableReader<'_>, bool)>,
 ) -> std::result::Result<Batch, Fault> {
@@ -201,7 +192,7 @@ fn compare_mixed_batch(
         if p1 >= s1.to || p2 >= s2.to {
             return Ok(Batch::Done);
         }
-        if let Some(stop) = compare_char_step(t1, &mut cur1, &mut cur2, s1, s2, &mut p1, &mut p2, fold, canon)? {
+        if let Some(stop) = compare_char_step(t1, (&mut cur1, &mut cur2), (s1, s2), (&mut p1, &mut p2), fold, canon)? {
             return Ok(stop);
         }
     }
@@ -225,9 +216,9 @@ fn compare_buffer_substrings(cx, buffer1: Value, start1: Value, end1: Value, buf
             let reader = canon.map(|c| (vm.char_table_reader(c.table), c.native));
             let reader_ref = reader.as_ref().map(|(r, n)| (r, *n));
             if s1.multibyte == s2.multibyte {
-                compare_same_mode_batch(t1, t2, &s1, &s2, p1, p2, fold, reader_ref)?
+                compare_same_mode_batch((t1, t2), (&s1, &s2), (p1, p2), fold, reader_ref)?
             } else {
-                compare_mixed_batch(t1, t2, &s1, &s2, p1, p2, fold, reader_ref)?
+                compare_mixed_batch((t1, t2), (&s1, &s2), (p1, p2), fold, reader_ref)?
             }
         };
         match step {

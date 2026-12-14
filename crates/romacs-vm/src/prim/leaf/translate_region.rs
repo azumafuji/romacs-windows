@@ -10,15 +10,15 @@ const SCAN_CHUNK: usize = 4096;
 /// Fconcat's and Fmake_string's check on a replacement character.
 fn character(v: Value) -> std::result::Result<u32, Fault> {
     v.integer_value()
-        .filter(|&n| (0..=crate::lstring::MAX_CHAR as i64).contains(&n))
-        .map(|n| n as u32)
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&n| n <= crate::lstring::MAX_CHAR)
         .ok_or_else(|| Fault::Wrong("characterp", v))
 }
 
 #[inline]
 fn encode_char(c: u32, out: &mut Vec<u8>) -> usize {
-    if c < 0x80 {
-        out.push(c as u8);
+    if let Ok(b) = u8::try_from(c) && b < 0x80 {
+        out.push(b);
         return 1;
     }
     let mut encoded = [0; 5];
@@ -44,6 +44,7 @@ enum Mapping<'a> {
     Sequences(Value),
 }
 
+#[derive(Clone, Copy)]
 enum Rep<'a> {
     One(u32),
     Values(&'a [Value]),
@@ -66,6 +67,11 @@ struct Plan {
     all_in_place: bool,
 }
 
+#[expect(clippy::cast_possible_wrap, reason = "buffer byte spans fit in isize")]
+fn edit_delta(e: &Edit) -> isize {
+    e.new_len as isize - (e.old_end - e.old_start) as isize
+}
+
 fn map_point_byte(orig_pt: usize, edits: &[Edit]) -> usize {
     let mut delta: isize = 0;
     for e in edits {
@@ -73,15 +79,14 @@ fn map_point_byte(orig_pt: usize, edits: &[Edit]) -> usize {
             continue;
         }
         if orig_pt <= e.old_start {
-            return (orig_pt as isize + delta) as usize;
+            return orig_pt.wrapping_add_signed(delta);
         }
-        let diff = e.new_len as isize - (e.old_end - e.old_start) as isize;
         if orig_pt <= e.old_end {
-            return (e.old_start as isize + delta) as usize + e.new_len;
+            return e.old_start.wrapping_add_signed(delta) + e.new_len;
         }
-        delta += diff;
+        delta += edit_delta(e);
     }
-    (orig_pt as isize + delta) as usize
+    orig_pt.wrapping_add_signed(delta)
 }
 
 fn remap_markers(
@@ -96,7 +101,7 @@ fn remap_markers(
             if e.in_place {
                 ei += 1;
             } else if e.old_end < orig {
-                delta += e.new_len as isize - (e.old_end - e.old_start) as isize;
+                delta += edit_delta(e);
                 ei += 1;
             } else {
                 break;
@@ -104,10 +109,10 @@ fn remap_markers(
         }
         let new_pos = match edits.get(ei) {
             Some(e) if orig > e.old_start && orig < e.old_end => {
-                (e.old_start as isize + delta) as usize
+                e.old_start.wrapping_add_signed(delta)
             }
-            Some(e) if orig == e.old_end => (e.old_start as isize + delta) as usize + e.new_len,
-            _ => (orig as isize + delta) as usize,
+            Some(e) if orig == e.old_end => e.old_start.wrapping_add_signed(delta) + e.new_len,
+            _ => orig.wrapping_add_signed(delta),
         };
         out.push((id, new_pos, bias));
     }
@@ -167,12 +172,13 @@ fn lookup_mapping<'a>(
     let value = reader.get(c).map_err(Fault::Error)?;
     if let Some(n) = value
         .integer_value()
-        .filter(|&n| (0..=crate::lstring::MAX_CHAR as i64).contains(&n))
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&n| n <= crate::lstring::MAX_CHAR)
     {
-        return Ok(if n as u32 == c {
+        return Ok(if n == c {
             Mapping::Same
         } else {
-            Mapping::Char(n as u32)
+            Mapping::Char(n)
         });
     }
     if let Some(data::Object::Vector(items)) = vm.object_if(value) {
@@ -214,10 +220,8 @@ impl Plan {
     fn push_edit(
         &mut self,
         chars: &[u32],
-        gap_char: usize,
-        at: usize,
+        (gap_char, at, len): (usize, usize, usize),
         byte_pos: usize,
-        len: usize,
         rep: Rep<'_>,
         scalar: bool,
     ) -> std::result::Result<usize, Fault> {
@@ -361,7 +365,7 @@ impl Leaf<'_> {
                         Some((l, r)) => (l, r, false),
                     },
                 };
-                byte_pos += plan.push_edit(chars, gap_char, at, byte_pos, len, rep, scalar)?;
+                byte_pos += plan.push_edit(chars, (gap_char, at, len), byte_pos, rep, scalar)?;
                 at += len;
                 gap_char = at;
             }
@@ -425,23 +429,23 @@ impl Leaf<'_> {
                         idx += 1;
                         last = &plan.edits[idx];
                     }
-                    let from = (first.old_start as isize + delta) as usize;
-                    let to = (last.old_end as isize + delta) as usize;
+                    let from = first.old_start.wrapping_add_signed(delta);
+                    let to = last.old_end.wrapping_add_signed(delta);
                     let slice = &plan.out_bytes[first.new_start..last.new_start + last.new_len];
                     self.vm.text_at_mut(index)?.overwrite(ByteOffset(from)..ByteOffset(to), slice)?;
                     idx += 1;
                     continue;
                 }
                 let e = &plan.edits[idx];
-                let from = ByteOffset((e.old_start as isize + delta) as usize);
-                let to = ByteOffset((e.old_end as isize + delta) as usize);
+                let from = ByteOffset(e.old_start.wrapping_add_signed(delta));
+                let to = ByteOffset(e.old_end.wrapping_add_signed(delta));
                 let bytes = &plan.out_bytes[e.new_start..e.new_start + e.new_len];
                 let emptied = self.vm.text_at_mut(index).and_then(|mut t| {
                     t.replace_with_bias(to..to, bytes, true)?;
                     t.replace_with_bias_emptied(from..to, &[], false)
                 })?;
                 all_emptied.extend(emptied);
-                delta += e.new_len as isize - (e.old_end - e.old_start) as isize;
+                delta += edit_delta(e);
                 idx += 1;
             }
             Ok(())
@@ -456,6 +460,7 @@ impl Leaf<'_> {
         Ok(())
     }
 
+    #[expect(clippy::cast_possible_wrap, clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "accessible buffer char positions fit in positive i64 and usize")]
     pub fn translate_region_internal(
         &mut self,
         start: Value,

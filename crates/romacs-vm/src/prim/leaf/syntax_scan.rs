@@ -956,7 +956,7 @@ impl Leaf<'_> {
         let (Some(from), Some(count)) = (args[0].integer_value(), args[1].integer_value()) else { return Ok(false) };
         let (begv, zv, _) = self.syntax_bounds(index)?;
         let span = if count > 0 { zv.char - from.clamp(begv.char, zv.char) } else { from.clamp(begv.char, zv.char) - begv.char };
-        Ok(count.unsigned_abs() > span.max(0) as u64 && SyntaxIndex::pays(span))
+        Ok(count.unsigned_abs() > u64::try_from(span).unwrap_or(0) && SyntaxIndex::pays(span))
     }
 
     /// After a run's poll: a first run that handed over is served from

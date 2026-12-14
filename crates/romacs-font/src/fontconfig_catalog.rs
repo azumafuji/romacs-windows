@@ -312,7 +312,7 @@ impl FaceList {
         selection_order: romacs_layout_input::FontSelectionState,
     ) -> Arc<[usize]> {
         let key = (weight, slant, width, selection_order.shifts());
-        let mut orders = self.orders.lock().unwrap_or_else(|p| p.into_inner());
+        let mut orders = self.orders.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(order) = orders.get(&key) {
             return Arc::clone(order);
         }
@@ -340,11 +340,11 @@ impl FaceList {
         if start >= order.len() {
             return None;
         }
-        if start == 0 && self.empty_chars.lock().unwrap_or_else(|p| p.into_inner()).contains(&ch) {
+        if start == 0 && self.empty_chars.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&ch) {
             return None;
         }
         let mut missed = vec![0u64; self.group_count.div_ceil(64)];
-        let _serial = serialize();
+        let serial = serialize();
         for (pos, &face_idx) in order.iter().enumerate().skip(start) {
             let group = self.charset_group[face_idx] as usize;
             let (word, bit) = (group / 64, 1u64 << (group % 64));
@@ -357,9 +357,9 @@ impl FaceList {
             }
             missed[word] |= bit;
         }
-        drop(_serial);
+        drop(serial);
         if start == 0 {
-            self.empty_chars.lock().unwrap_or_else(|p| p.into_inner()).insert(ch);
+            self.empty_chars.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(ch);
         }
         None
     }
@@ -528,7 +528,7 @@ mod index_tests {
                 let mut ranked: Vec<((u32, u32), usize)> = ref_faces.iter().enumerate()
                     .map(|(i, f)| (crate::style::style_score(0, weight, slant, width, f.weight, f.slant, f.width).ordered(selection), i))
                     .collect();
-                ranked.sort();
+                ranked.sort_unstable();
                 let expected: Vec<ListedFace> = ranked.into_iter().map(|(_, i)| ref_faces[i].clone()).collect();
                 let mut got = Vec::new();
                 let mut start = 0;

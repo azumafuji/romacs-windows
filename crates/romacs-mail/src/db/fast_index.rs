@@ -313,7 +313,7 @@ fn unique_threads(thread_ids: &[i64]) -> Vec<i64> {
     if thread_ids.len() <= 1 {
         return thread_ids.to_vec();
     }
-    let mut seen = FxHashSet::with_capacity_and_hasher(thread_ids.len(), Default::default());
+    let mut seen = FxHashSet::with_capacity_and_hasher(thread_ids.len(), rustc_hash::FxBuildHasher);
     thread_ids.iter().copied().filter(|&t| seen.insert(t)).collect()
 }
 

@@ -329,7 +329,7 @@ impl FrameRows {
         }
     }
 
-    /// Change each glyph in rows passing ROW_FILTER with CHANGE, skipping
+    /// Change each glyph in rows passing `row_filter` with CHANGE, skipping
     /// non-matching rows without unpacking or copying them.
     pub fn update_rows(&mut self, mut row_filter: impl FnMut(&FrameRow) -> bool, mut change: impl FnMut(usize, &mut FrameGlyph)) {
         let body_len = self.counts[0];
@@ -345,7 +345,7 @@ impl FrameRows {
         }
     }
 
-    /// Keep the glyphs KEEP says in rows passing ROW_FILTER, skipping
+    /// Keep the glyphs KEEP says in rows passing `row_filter`, skipping
     /// non-matching rows without unpacking or copying them.
     pub fn retain_rows(&mut self, mut row_filter: impl FnMut(&FrameRow) -> bool, mut keep: impl FnMut(&FrameGlyph) -> bool) {
         let [body_count, bars_count] = &mut self.counts;
@@ -463,10 +463,10 @@ mod frame_rows_tests {
     use crate::frame_glyphs::{DisplaySlotId, GlyphRowRole};
     use crate::types::{Color, DisplayWindowId, FaceId};
 
-    fn placed_row(y: f32, count: usize, start_ch: u32) -> PlacedRow {
+    fn placed_row(y: f32, count: u16, start_ch: u32) -> PlacedRow {
         let glyphs: Vec<RowGlyph> = (0..count).map(|i| RowGlyph {
-            x: (i as f32) * 8.0, y: 0.0, dy: 0.0, width: 8.0, height: 16.0, ascent: 12.0,
-            ch: start_ch + i as u32, byte: i as u32, slot: 0, kind: RowKind::Char,
+            x: f32::from(i) * 8.0, y: 0.0, dy: 0.0, width: 8.0, height: 16.0, ascent: 12.0,
+            ch: start_ch + u32::from(i), byte: u32::from(i), slot: 0, kind: RowKind::Char,
             look: Look::new(BoxVerticalEdges::Both, RowInk::Face),
         }).collect();
         PlacedRow {
@@ -480,15 +480,15 @@ mod frame_rows_tests {
     #[test]
     fn tail_get_glyphs_from_update_and_retain_from_match_linear() {
         let mut rows = FrameRows::default();
-        for r in 0..40 {
-            rows.place(placed_row((r * 16) as f32, 10, b'a' as u32));
+        for r in 0..40u16 {
+            rows.place(placed_row(f32::from(r * 16), 10, u32::from(b'a')));
         }
         rows.begin_bars();
-        for i in 0..15 {
+        for i in 0..15u16 {
             rows.push(FrameGlyph::Stretch {
                 window_id: DisplayWindowId::new(1), row_role: GlyphRowRole::ModeLine, clip_rect: None,
                 slot_id: DisplaySlotId { window_id: DisplayWindowId::new(1), row: 40, col: i },
-                x: (i as f32) * 8.0, y: 640.0, width: 8.0, height: 16.0, bg: Color::BLACK,
+                x: f32::from(i) * 8.0, y: 640.0, width: 8.0, height: 16.0, bg: Color::BLACK,
                 face_id: FaceId::new(2), box_vertical_edges: BoxVerticalEdges::Both, tree: None, rule: None,
             });
         }
@@ -503,7 +503,7 @@ mod frame_rows_tests {
         let cloned = rows.clone();
         rows.update(414..415, |_, g| if let FrameGlyph::Stretch { width, .. } = g { *width = 99.0; });
         assert!(rows.shares(&cloned), "bar update must preserve body COW sharing");
-        assert!(matches!(rows.get(414), Some(FrameGlyph::Stretch { width, .. }) if width == 99.0));
+        assert!(matches!(rows.get(414), Some(FrameGlyph::Stretch { width, .. }) if width.to_bits() == 99.0f32.to_bits()));
         // retain_from removes only matching glyphs from index >= from.
         rows.retain_from(395, |g| !matches!(g, FrameGlyph::Stretch { .. }));
         assert_eq!(rows.len(), 400);

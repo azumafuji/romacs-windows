@@ -358,7 +358,7 @@ impl<'a> ChunkSearch<'a> {
             let (pt, stop) = (rel_point(self.point, ws, we), origin - ws);
             let bytes = self.window_bytes(cur, ws..we);
             (q.rebase)(ws);
-            let range = -((at - lo) as isize);
+            let range = -isize::try_from(at - lo).unwrap_or(isize::MAX);
             if let Some((p, r)) = regex::re_search_bounded(q.pat, bytes, at - ws, range, stop, q.syntax, pt) {
                 return Some((ws + p, rebase_regs(r, ws)));
             }

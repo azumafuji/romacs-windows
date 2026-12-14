@@ -378,59 +378,59 @@ mod tests {
         assert!(!m.land(id, &[vec![10..13]]));
     }
 
+    #[derive(Default)]
+    struct RefRangeSet(Vec<Range<usize>>);
+    impl RefRangeSet {
+        fn insert(&mut self, r: Range<usize>) {
+            if r.is_empty() { return; }
+            let first = self.0.partition_point(|x| x.end < r.start);
+            let last = self.0.partition_point(|x| x.start <= r.end);
+            let merged = self.0[first..last].iter().fold(r, |m, x| m.start.min(x.start)..m.end.max(x.end));
+            self.0.splice(first..last, [merged]);
+        }
+        fn remove(&mut self, r: Range<usize>) {
+            if r.is_empty() { return; }
+            let first = self.0.partition_point(|x| x.end <= r.start);
+            let last = self.0.partition_point(|x| x.start < r.end);
+            let kept: Vec<Range<usize>> = self.0[first..last].iter()
+                .flat_map(|x| [x.start..r.start.max(x.start).min(x.end), r.end.min(x.end).max(x.start)..x.end])
+                .filter(|x| !x.is_empty())
+                .collect();
+            self.0.splice(first..last, kept);
+        }
+        fn gaps(&self, r: Range<usize>) -> Vec<Range<usize>> {
+            let mut out = Vec::new();
+            let mut at = r.start;
+            let first = self.0.partition_point(|x| x.end <= r.start);
+            for x in self.0[first..].iter().take_while(|x| x.start < r.end) {
+                if x.start > at { out.push(at..x.start); }
+                at = at.max(x.end);
+            }
+            if at < r.end { out.push(at..r.end); }
+            out
+        }
+        fn edit(&mut self, start: usize, end: usize, inserted: usize) {
+            if start == end && inserted == 0 { return; }
+            self.remove(start..end);
+            let delta = |p: usize| p + inserted - (end - start);
+            let after = self.0.partition_point(|x| x.end <= start);
+            let rest: Vec<Range<usize>> = self.0.drain(after..).collect();
+            let moved = rest.into_iter().flat_map(|x| {
+                if x.start >= end { [delta(x.start)..delta(x.end), 0..0] } else { [x.start..start, delta(end)..delta(x.end)] }
+            });
+            moved.filter(|x| !x.is_empty()).collect::<Vec<_>>().into_iter().for_each(|x| self.insert(x));
+        }
+    }
+
     #[test]
     fn shifted_marks_match_naive_oracle_across_random_edits_and_jumps() {
-        #[derive(Default)]
-        struct RefRangeSet(Vec<Range<usize>>);
-        impl RefRangeSet {
-            fn insert(&mut self, r: Range<usize>) {
-                if r.is_empty() { return; }
-                let first = self.0.partition_point(|x| x.end < r.start);
-                let last = self.0.partition_point(|x| x.start <= r.end);
-                let merged = self.0[first..last].iter().fold(r, |m, x| m.start.min(x.start)..m.end.max(x.end));
-                self.0.splice(first..last, [merged]);
-            }
-            fn remove(&mut self, r: Range<usize>) {
-                if r.is_empty() { return; }
-                let first = self.0.partition_point(|x| x.end <= r.start);
-                let last = self.0.partition_point(|x| x.start < r.end);
-                let kept: Vec<Range<usize>> = self.0[first..last].iter()
-                    .flat_map(|x| [x.start..r.start.max(x.start).min(x.end), r.end.min(x.end).max(x.start)..x.end])
-                    .filter(|x| !x.is_empty())
-                    .collect();
-                self.0.splice(first..last, kept);
-            }
-            fn gaps(&self, r: Range<usize>) -> Vec<Range<usize>> {
-                let mut out = Vec::new();
-                let mut at = r.start;
-                let first = self.0.partition_point(|x| x.end <= r.start);
-                for x in self.0[first..].iter().take_while(|x| x.start < r.end) {
-                    if x.start > at { out.push(at..x.start); }
-                    at = at.max(x.end);
-                }
-                if at < r.end { out.push(at..r.end); }
-                out
-            }
-            fn edit(&mut self, start: usize, end: usize, inserted: usize) {
-                if start == end && inserted == 0 { return; }
-                self.remove(start..end);
-                let delta = |p: usize| p + inserted - (end - start);
-                let after = self.0.partition_point(|x| x.end <= start);
-                let rest: Vec<Range<usize>> = self.0.drain(after..).collect();
-                let moved = rest.into_iter().flat_map(|x| {
-                    if x.start >= end { [delta(x.start)..delta(x.end), 0..0] } else { [x.start..start, delta(end)..delta(x.end)] }
-                });
-                moved.filter(|x| !x.is_empty()).collect::<Vec<_>>().into_iter().for_each(|x| self.insert(x));
-            }
-        }
-
         let mut fast = Marks::default();
         let mut ref_checked = RefRangeSet::default();
         let mut len = 500usize;
         // Seed initial checked ranges and errors across the buffer.
         let init_errs: Vec<Range<usize>> = (0..50).map(|k| k * 10 + 1..k * 10 + 4).collect();
         let id = fast.begin(&[0..len]);
-        fast.land(id, &[init_errs.clone()]);
+        fast.land(id, std::slice::from_ref(&init_errs));
         ref_checked.insert(0..len);
         let mut ref_errors = init_errs;
 
@@ -439,7 +439,7 @@ mod tests {
             seed ^= seed << 13;
             seed ^= seed >> 7;
             seed ^= seed << 17;
-            seed as usize
+            usize::try_from(seed & 0x7fff_ffff).unwrap_or(0)
         };
 
         for step in 0..400 {
@@ -451,7 +451,7 @@ mod tests {
                     rel.push(1..3);
                 }
                 let job = fast.begin(&[s..e]);
-                fast.land(job, &[rel.clone()]);
+                fast.land(job, std::slice::from_ref(&rel));
                 ref_checked.insert(s..e);
                 let first = ref_errors.partition_point(|r| r.end <= s);
                 let last = ref_errors.partition_point(|r| r.start < e);

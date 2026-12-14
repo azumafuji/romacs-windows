@@ -58,7 +58,7 @@ enum CommentStep {
 impl<T: Text> Scanner<'_, T> {
     /// Whether `before` and `after` (syntaxes around a leaf cut) avoid
     /// splitting a two-character comment ender (`comend_first` + `comend_second`).
-    pub(crate) fn bwd_cut_safe(&self, before: i32, after: i32) -> bool {
+    pub(crate) fn bwd_cut_safe(before: i32, after: i32) -> bool {
         !(comend_first(before) && comend_second(after))
     }
 
@@ -70,6 +70,7 @@ impl<T: Text> Scanner<'_, T> {
     /// First offset `at` in `nominal..=hi` (`0 < at < total`) immediately after
     /// an unquoted non-nested `SENDCOMMENT` newline with no 2-char comment flags,
     /// scanning ASCII chunks with `Text::pass` to avoid per-char rope lookups.
+    #[expect(clippy::cast_possible_wrap, clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "validated buffer offsets fit in positive i64 and usize")]
     pub(crate) fn find_line_end_cut(&self, nominal: usize, hi: usize, total: usize) -> Option<usize> {
         let start = nominal.max(1);
         let limit = hi.min(total.saturating_sub(1));
@@ -395,6 +396,7 @@ impl<T: Text> Scanner<'_, T> {
     ) -> R<CommentStep> {
         let prev_syntax = st.syntax;
         let (raw_c, syntax) = self.text.read(from);
+        #[expect(clippy::cast_possible_wrap, reason = "Emacs character codes fit in positive i32")]
         let c = raw_c as i32;
         st.syntax = syntax;
         let mut code = syntax & 0xff;
@@ -402,11 +404,11 @@ impl<T: Text> Scanner<'_, T> {
             && comstyle == comment_style(prev_syntax, syntax)
             && (nested(prev_syntax) || nested(syntax)) == comnested;
         let mut com2end = comend_first(syntax) && comend_second(prev_syntax);
-        let comstart = com2start || code == SCOMMENT;
-        if com2end || comstart {
+        let is_comstart = com2start || code == SCOMMENT;
+        if com2end || is_comstart {
             if from.char == target { return Ok(CommentStep::Bail); }
             let next_syntax = self.text.syntax(self.text.dec(from));
-            if ((comstart || comnested) && comend_second(syntax) && comend_first(next_syntax))
+            if ((is_comstart || comnested) && comend_second(syntax) && comend_first(next_syntax))
                 || ((com2end || comnested) && comstart_second(syntax)
                     && comstyle == comment_style(syntax, prev_syntax) && comstart_first(next_syntax))
             {
@@ -446,8 +448,8 @@ impl<T: Text> Scanner<'_, T> {
             }
             SCOMMENT => {
                 if st.string_style != -1 || st.comment_lossage || st.string_lossage { return CommentStep::Bail; }
-                if !comnested { st.comstart_pos = Some(from); }
-                else { st.nesting -= 1; if st.nesting <= 0 { return CommentStep::NestedFound(from); } }
+                if comnested { st.nesting -= 1; if st.nesting <= 0 { return CommentStep::NestedFound(from); } }
+                else { st.comstart_pos = Some(from); }
             }
             SENDCOMMENT => {
                 if comment_style(syntax, 0) == comstyle

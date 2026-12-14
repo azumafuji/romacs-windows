@@ -394,9 +394,10 @@ mod tests {
 
     #[test]
     fn large_table_grid_and_align_preserve_inline_runs_and_links() {
+        use std::fmt::Write;
         let mut src = String::from("| H1 | H2 | H3 | H4 |\n|---|---|---|---|\n");
         for i in 0..200 {
-            src.push_str(&format!("| **b{i}** | `c{i}\\|x` | [l{i}](https://e.org/{i}) | ~~s{i}~~ |\n"));
+            let _ = writeln!(src, "| **b{i}** | `c{i}\\|x` | [l{i}](https://e.org/{i}) | ~~s{i}~~ |");
         }
         let g = grid(&src, 120, true, &|_| false, &narrow).expect("grid");
         assert!(g.text.contains("| b0 "));

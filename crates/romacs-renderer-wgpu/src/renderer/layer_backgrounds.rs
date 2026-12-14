@@ -559,20 +559,21 @@ mod row_bg_band_tests {
         let mut b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
         b.set_draw_context(wid, GlyphRowRole::Text, None);
         let edges = romacs_display_protocol::BoxVerticalEdges::Both;
-        for row in 0..200u32 {
-            let top = (row as f32) * 30.0;
+        for row in 0..200u16 {
+            let top = f32::from(row) * 30.0;
+            let row_u32 = u32::from(row);
             // Even rows mix a short ASCII glyph (top+3, h=25) and tall CJK (top, h=28) on baseline top+21.
-            b.add_char('a', (0.0, top + 3.0, row), (8.0, 25.0, 18.0), FaceId::new(1), edges);
+            b.add_char('a', (0.0, top + 3.0, row_u32), (8.0, 25.0, 18.0), FaceId::new(1), edges);
             if row % 2 == 0 {
-                b.add_char('田', (8.0, top, row), (16.0, 28.0, 21.0), FaceId::new(1), edges);
+                b.add_char('田', (8.0, top, row_u32), (16.0, 28.0, 21.0), FaceId::new(1), edges);
             }
             if row % 3 == 0 {
-                b.add_stretch((24.0, top + 3.0, row), (20.0, 25.0), hl, FaceId::new(1), romacs_display_protocol::frame_glyphs::StretchLook::default());
+                b.add_stretch((24.0, top + 3.0, row_u32), (20.0, 25.0), hl, FaceId::new(1), romacs_display_protocol::frame_glyphs::StretchLook::default());
             }
         }
         let bands = RowBgBands::collect(&frame, &frame.faces);
-        for row in 0..200u32 {
-            let top = (row as f32) * 30.0;
+        for row in 0..200u16 {
+            let top = f32::from(row) * 30.0;
             let expected = if row % 2 == 0 { (top, 28.0) } else { (top + 3.0, 25.0) };
             assert_eq!(bands.char_span(wid, FaceId::new(1), &frame.faces, top + 21.0, hl, top + 3.0, 25.0), expected, "char row {row}");
             assert_eq!(bands.stretch_span(wid, FaceId::new(1), &frame.faces, hl, top + 3.0, 25.0), expected, "stretch row {row}");

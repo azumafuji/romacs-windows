@@ -346,7 +346,7 @@ pub fn re_search(
 
 /// [`re_search`] with an explicit match `stop` bound (`stop >= start` for
 /// backward searches whose candidates lie strictly below the match limit).
-#[inline(always)]
+#[inline]
 #[allow(clippy::too_many_arguments)]
 pub fn re_search_bounded(
     pattern: &CompiledPattern,
@@ -507,7 +507,7 @@ fn search_unchecked(
                         if credit != 0 {
                             dfa_lease = dfa::filter::DfaLease::after_cold_failure(pattern, credit)
                                 .map(|l| if horizon { l.with_horizon(dfa_max_stop) } else { l });
-                            dfa_first_step = dfa_lease.as_ref().is_some_and(|lease| lease.inline_first_step_enabled());
+                            dfa_first_step = dfa_lease.as_ref().is_some_and(dfa::filter::DfaLease::inline_first_step_enabled);
                             dfa_cold_pending = !pattern.dfa.initialized();
                         }
                     }
@@ -727,7 +727,7 @@ fn search_unchecked(
                     if credit != 0 {
                         dfa_lease = dfa::filter::DfaLease::after_cold_failure(pattern, credit)
                             .map(|l| if horizon { l.with_horizon(dfa_max_stop) } else { l });
-                        dfa_first_step = dfa_lease.as_ref().is_some_and(|lease| lease.inline_first_step_enabled());
+                        dfa_first_step = dfa_lease.as_ref().is_some_and(dfa::filter::DfaLease::inline_first_step_enabled);
                         dfa_cold_pending = !pattern.dfa.initialized();
                     }
                 }

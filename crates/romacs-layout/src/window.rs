@@ -288,6 +288,66 @@ pub(crate) fn gutter(line_numbers: Option<&LineNumbers>, cell: f32, byte: usize)
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Paint { No, Whole, Cursor }
 
+fn publish_window_faces(
+    pass: &mut Pass<'_>,
+    snapshot: &WindowSnapshot,
+    frame: &mut FrameGlyphBuilder<'_>,
+    face_base: u32,
+    kept: &mut Kept,
+) -> Result<(Vec<Metrics>, crate::glyphless::Glyphless, u32, bool), String> {
+    let shown = pass.shown(kept)?.to_vec();
+    let Pass { table, keep, .. } = pass;
+    let before_faces = frame.faces.len();
+    let (mut base_count, mut max_face) = (0usize, face_base);
+    for index in 0..snapshot.faces.len() {
+        if index == 0 || keep[index] || shown[index].used {
+            base_count += 1;
+            #[expect(clippy::cast_possible_truncation, reason = "window face table fits in u32")]
+            { max_face = face_base + index as u32 + 1; }
+        }
+    }
+    let (metrics, glyphless) = faces::publish(
+        table, &shown, |index| keep[index], frame, face_base,
+        snapshot.underline_rules, kept.faces, kept.fonts,
+    )?;
+    let has_glyphless = frame.faces.len() > before_faces + base_count;
+    Ok((metrics, glyphless, max_face, has_glyphless))
+}
+
+fn paint_window_bands(
+    frame: &mut FrameGlyphBuilder<'_>,
+    snapshot: &WindowSnapshot,
+    (ox, oy, window_top, header_height, body_height): (f32, f32, f32, f32, f32),
+    (face_base, ids_len, has_glyphless): (u32, u32, bool),
+    (metrics, glyphless): (&[Metrics], &crate::glyphless::Glyphless),
+    max_face: &mut u32,
+) -> Result<(), String> {
+    let (left, right) = snapshot.chrome.insets();
+    let (band_x, band_width) = (ox - px::of(left), px::of(left + snapshot.width + right));
+    let mut copy = 0;
+    if let Some(band) = &snapshot.header_line {
+        copy += 1;
+        let bounds = Rect::new(band_x, window_top, band_width, header_height);
+        let stretches = (&snapshot.band_stretches.header_line[..], px::of(left));
+        crate::paint_band(frame, snapshot, band, snapshot.header_line_face, bounds, stretches, GlyphRowRole::HeaderLine, (face_base, copy), (metrics, glyphless))?;
+        crate::bars::advance_band_face_max(frame, face_base, ids_len * copy, band, snapshot.header_line_face.0 as usize, max_face);
+    }
+    if let Some(band) = &snapshot.mode_line {
+        copy += 1;
+        let bounds = Rect::new(band_x, oy + body_height, band_width, px::of(snapshot.height) - header_height - body_height);
+        let stretches = (&snapshot.band_stretches.mode_line[..], px::of(left));
+        crate::paint_band(frame, snapshot, band, snapshot.mode_line_face, bounds, stretches, GlyphRowRole::ModeLine, (face_base, copy), (metrics, glyphless))?;
+        crate::bars::advance_band_face_max(frame, face_base, ids_len * copy, band, snapshot.mode_line_face.0 as usize, max_face);
+    }
+    if has_glyphless {
+        let derived = ids_len.saturating_mul(3).saturating_add(face_base);
+        if let Some(id) = (derived..glyphless.end).rev().find(|&id| frame.faces.contains_key(&FaceId::new(id))) {
+            *max_face = (*max_face).max(id + 1);
+        }
+    }
+    Ok(())
+}
+
 /// Lay SNAPSHOT's window out and report its rows (`WindowEnd`); with a
 /// FRAME, paint it there at OX, OY, its ink reaching into PADDING beside
 /// its box, or as PAINT says only its cursor, with CURSOR where it owns one.
@@ -309,19 +369,9 @@ pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut Fr
     // A paint publishes the window's faces first: its glyphs name them.
     let published = match frame.as_deref_mut().filter(|_| paint == Paint::Whole) {
         Some(frame) => {
-            let shown = pass.shown(kept)?.to_vec();
-            let Pass { table, keep, .. } = &mut pass;
-            let before_faces = frame.faces.len();
-            let mut base_count = 0usize;
-            for index in 0..snapshot.faces.len() {
-                if index == 0 || keep[index] || shown[index].used {
-                    base_count += 1;
-                    max_face = face_base + index as u32 + 1;
-                }
-            }
-            let out = faces::publish(table, &shown, |index| keep[index], frame, face_base, snapshot.underline_rules, kept.faces, kept.fonts)?;
-            has_glyphless = frame.faces.len() > before_faces + base_count;
-            Some(out)
+            let (metrics, glyphless, mf, hg) = publish_window_faces(&mut pass, snapshot, frame, face_base, kept)?;
+            (max_face, has_glyphless) = (mf, hg);
+            Some((metrics, glyphless))
         }
         None => None,
     };
@@ -404,29 +454,10 @@ pub(crate) fn append_window(snapshot: &WindowSnapshot, mut frame: Option<&mut Fr
     // Each band's faces are the next table after the window's, so the
     // next window's faces start after them. The header and mode lines
     // span the whole window, margins and fringes included.
-    let (left, right) = snapshot.chrome.insets();
-    let (band_x, band_width) = (ox - px::of(left), px::of(left + snapshot.width + right));
-    let mut copy = 0;
-    if let Some(band) = &snapshot.header_line {
-        copy += 1;
-        let bounds = Rect::new(band_x, window_top, band_width, header_height);
-        let stretches = (&snapshot.band_stretches.header_line[..], px::of(left));
-        crate::paint_band(frame, snapshot, band, snapshot.header_line_face, bounds, stretches, GlyphRowRole::HeaderLine, (face_base, copy), (&metrics, &glyphless))?;
-        crate::bars::advance_band_face_max(frame, face_base, ids.len * copy, band, snapshot.header_line_face.0 as usize, &mut max_face);
-    }
-    if let Some(band) = &snapshot.mode_line {
-        copy += 1;
-        let bounds = Rect::new(band_x, oy + body_height, band_width, px::of(snapshot.height) - header_height - body_height);
-        let stretches = (&snapshot.band_stretches.mode_line[..], px::of(left));
-        crate::paint_band(frame, snapshot, band, snapshot.mode_line_face, bounds, stretches, GlyphRowRole::ModeLine, (face_base, copy), (&metrics, &glyphless))?;
-        crate::bars::advance_band_face_max(frame, face_base, ids.len * copy, band, snapshot.mode_line_face.0 as usize, &mut max_face);
-    }
-    if has_glyphless {
-        let derived = ids.len.saturating_mul(3).saturating_add(face_base);
-        if let Some(id) = (derived..glyphless.end).rev().find(|&id| frame.faces.contains_key(&FaceId::new(id))) {
-            max_face = max_face.max(id + 1);
-        }
-    }
+    paint_window_bands(
+        frame, snapshot, (ox, oy, window_top, header_height, body_height),
+        (face_base, ids.len, has_glyphless), (&metrics, &glyphless), &mut max_face,
+    )?;
     *next_face = max_face;
     Ok(view.end)
 }

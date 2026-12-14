@@ -192,7 +192,9 @@ impl Leaf<'_> {
                 }
             });
             for (ov, a_b, z_b) in found {
+                #[expect(clippy::cast_possible_wrap, reason = "buffer char positions fit in i64")]
                 let a = store.char_of_byte(ByteOffset(a_b)).map(|c| c.0 as i64 + 1).map_err(Fault::Error)?;
+                #[expect(clippy::cast_possible_wrap, reason = "buffer char positions fit in i64")]
                 let z = store.char_of_byte(ByteOffset(z_b)).map(|c| c.0 as i64 + 1).map_err(Fault::Error)?;
                 places.push(Place::Overlay(buf, ov, a, z));
             }
@@ -202,6 +204,7 @@ impl Leaf<'_> {
 
     /// The markers, overlay ends and sharing buffers' views inside the
     /// span, at their characters before the swap.
+    #[expect(clippy::cast_possible_wrap, clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "validated buffer char positions fit in positive i64 and usize")]
     fn transpose_places(&mut self, index: usize, [s1, _, _, e2]: [i64; 4]) -> std::result::Result<Vec<Place>, Fault> {
         let family = match self.vm.text_family(index) { f if f.is_empty() => vec![index], f => f };
         let (b1, f2) = {
@@ -245,6 +248,7 @@ impl Leaf<'_> {
 
     /// The pins of buffer INDEX's text (`match_save.rs`) at their
     /// characters before the swap: those in the span.
+    #[expect(clippy::cast_possible_wrap, clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "validated buffer char positions fit in positive i64 and usize")]
     fn transpose_pinned(&self, index: usize, [s1, _, _, e2]: [i64; 4]) -> crate::Result<Vec<(AnchorId, i64)>> {
         if s1 >= e2 { return Ok(Vec::new()); }
         let (markers, b1, f2) = match &self.vm.objects[index] {
