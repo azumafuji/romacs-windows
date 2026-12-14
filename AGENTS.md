@@ -77,12 +77,14 @@ your branch, as does `romacs_dev_guide` given a worktree.
   load time with keyed inputs, or derive at check time. Imported sources and
   pinned GNU recordings stay beside their recorders. Put workspace members
   under `crates/` and name every top-level entry in `ARCHITECTURE.md`.
-- `tools/lib/smells.py` compares both trees at the merge-base with
+- Keep all Rust targets free of compiler and Clippy warnings, including
+  `clippy::pedantic`. Run `python3 tools/check-derived` to check the workspace.
+- `tools/lib/smells.py` compares source against the merge-base with
   `ROMACS_BASE` (default `beta`). No new or growing files over 800 lines or
-  functions over 40 Lisp or 50 Rust code lines. Respect the warning, unsafe,
-  unused, primitive, generated, unwrap and unfinished-work checks. Declare
-  deliberate exceptions at the site with the reason as the check specifies
-  (`#[expect(lint, reason = "...")]`, `TODO(#N)` or `SMELL(kind): reason`).
+  functions over 40 Lisp or 50 Rust code lines. Respect the unsafe, unused,
+  primitive, generated, unwrap and unfinished-work checks. Explain deliberate
+  exceptions where they occur (`#[expect(lint, reason = "...")]`, `TODO(#N)`
+  or `SMELL(kind): reason`).
 
 ## Cost
 

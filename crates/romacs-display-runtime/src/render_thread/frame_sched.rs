@@ -101,7 +101,7 @@ pub(crate) enum DemandReason {
     Expose,
     /// A tick the coordinator did not ask for: the platform invalidated the
     /// surface (expose, resize, first map) or a runtime recovery path called
-    /// request_redraw on the window directly. Distinct from Expose, which
+    /// `request_redraw` on the window directly. Distinct from Expose, which
     /// attributes the coordinator's own re-queue of work a present failed to
     /// deliver.
     PlatformRedraw,
@@ -288,21 +288,17 @@ const TIMEOUT_BACKOFF: Duration = Duration::from_millis(50);
 /// constant time.
 fn next_max_rate_phase(anchor: EventTime, now: EventTime, period: Duration) -> EventTime {
     debug_assert!(anchor <= now);
-    let elapsed = now.saturating_since(anchor);
-    let remainder_nanos = elapsed.as_nanos() % period.as_nanos();
-    let until_next = if remainder_nanos == 0 {
-        period
-    } else {
-        period - Duration::from_nanos(remainder_nanos as u64)
-    };
-    now.plus(until_next)
+    let elapsed = now.saturating_since(anchor).as_nanos();
+    let nanos = period.as_nanos();
+    // On a phase boundary the next deadline is a full period away.
+    now.plus(Duration::from_nanos_u128(nanos - elapsed % nanos))
 }
 
 #[derive(Debug, Clone, Copy)]
 struct ScheduledDemand {
     at: EventTime,
     invalidation: Invalidation,
-    /// MaxRate period for phase-anchored rescheduling; None for At().
+    /// `MaxRate` period for phase-anchored rescheduling; None for `At()`.
     period: Option<Duration>,
 }
 
@@ -344,11 +340,11 @@ struct WindowSched {
     occluded: bool,
     /// One outstanding platform redraw request (coalescing token).
     request_pending: bool,
-    /// Demand consumed by the next begin_frame.
+    /// Demand consumed by the next `begin_frame`.
     due: DueDemand,
     /// Future deadline demands, at most one per reason.
     scheduled: EnumMap<DemandReason, Option<ScheduledDemand>>,
-    /// Phase anchors for MaxRate reasons: next allowed fire time.
+    /// Phase anchors for `MaxRate` reasons: next allowed fire time.
     anchors: EnumMap<DemandReason, Option<MaxRateAnchor>>,
     /// When the next scene may draw ahead of the platform's pacing.
     next_scene_at: Option<EventTime>,
@@ -513,7 +509,7 @@ impl FrameCoordinator {
     /// May a scene that just arrived draw at once, ahead of the platform's
     /// pacing? A key's scene does, on a surface whose newest image replaces
     /// a queued one: it is what the user waits for, and drawing it builds no
-    /// queue. Any other one a period does (`scene_drawn'): the evaluator
+    /// queue. Any other one a period does (`scene_drawn`): the evaluator
     /// paints when its last paint has drawn, so this is what holds a stream
     /// of scenes (streaming output, a timer's) to the display's rate. On FIFO
     /// a key's scene takes the slot too, since a second present inside the
@@ -639,12 +635,9 @@ impl FrameCoordinator {
             ws.occluded
         );
         match result {
-            SubmissionResult::Submitted => {}
-            SubmissionResult::AwaitingContent => {
-                // The plan has been consumed.  A committed frame arriving on
-                // the display channel will submit Redisplay and drive the next
-                // presentation; there is nothing useful to retry before then.
-            }
+            // The plan was consumed. Even when awaiting content, the next
+            // committed frame will submit Redisplay, so there is no retry.
+            SubmissionResult::Submitted | SubmissionResult::AwaitingContent => {}
             SubmissionResult::Skipped => {
                 // The plan's work never reached the screen; re-queue it.
                 ws.due.merge(plan.work, DemandReason::Expose);
@@ -703,10 +696,7 @@ impl FrameCoordinator {
 
     /// Whether a window is eligible to present (not occluded).
     pub(crate) fn is_eligible(&self, id: NativeWindowId) -> bool {
-        self.windows
-            .get(&id)
-            .map(|ws| ws.eligible())
-            .unwrap_or(true)
+        self.windows.get(&id).is_none_or(WindowSched::eligible)
     }
 
     /// Fold every deadline that has come due into the window's due work,
@@ -767,7 +757,7 @@ impl FrameCoordinator {
         self.windows
             .values()
             .filter(|ws| ws.eligible())
-            .filter_map(|ws| ws.earliest_deadline())
+            .filter_map(WindowSched::earliest_deadline)
             .min()
     }
 
@@ -784,10 +774,7 @@ impl FrameCoordinator {
 
     /// Whether a redraw request is outstanding for this window.
     pub(crate) fn request_pending(&self, id: NativeWindowId) -> bool {
-        self.windows
-            .get(&id)
-            .map(|ws| ws.request_pending)
-            .unwrap_or(false)
+        self.windows.get(&id).is_some_and(|ws| ws.request_pending)
     }
 }
 

@@ -11,9 +11,7 @@ fn assert_color_eq(actual: &Color, expected: &Color) {
             && (actual.g - expected.g).abs() < 1e-5
             && (actual.b - expected.b).abs() < 1e-5
             && (actual.a - expected.a).abs() < 1e-5,
-        "Colors differ: actual {:?} vs expected {:?}",
-        actual,
-        expected,
+        "Colors differ: actual {actual:?} vs expected {expected:?}",
     );
 }
 
@@ -28,13 +26,13 @@ fn frame_dimensions_leave_initial_state_unchanged() {
         assert_eq!(buf.len(), 0);
         assert!(buf.faces.is_empty());
         assert!(buf.active_cursor().is_none());
-        assert_eq!(buf.char_width, 8.0);
-        assert_eq!(buf.char_height, 16.0);
-        assert_eq!(buf.font_pixel_size, 14.0);
+        assert_eq!(Px(buf.char_width), Px(8.0));
+        assert_eq!(Px(buf.char_height), Px(16.0));
+        assert_eq!(Px(buf.font_pixel_size), Px(14.0));
         assert_color_eq(&buf.background, &Color::BLACK);
         assert_eq!(buf.frame_placement.frame().get(), 0);
         assert_eq!(buf.frame_placement.parent(), None);
-        assert_eq!(buf.background_alpha, 1.0);
+        assert_eq!(buf.background_alpha.to_bits(), 1.0_f32.to_bits());
     }
 }
 
@@ -67,7 +65,7 @@ fn set_face_with_font_registers_baseline_render_face() {
         .expect("face entry should exist");
     assert_eq!(face.id, FaceId::new(42));
     assert_eq!(face.font_family, "DejaVu Sans");
-    assert_eq!(face.font_size, 18.0);
+    assert_eq!(Px(face.font_size), Px(18.0));
     assert_eq!(face.font_weight, 700);
     assert!(face.attributes.contains(FaceAttributes::BOLD));
     assert!(face.attributes.contains(FaceAttributes::ITALIC));
@@ -98,15 +96,15 @@ fn add_char_appends_char_glyph() {
             ..
         } => {
             assert_eq!(*ch, 'H');
-            assert_eq!(*x, 10.0);
-            assert_eq!(*y, 20.0);
-            assert_eq!(*width, 8.0);
-            assert_eq!(*height, 16.0);
-            assert_eq!(*ascent, 12.0);
+            assert_eq!(Px(*x), Px(10.0));
+            assert_eq!(Px(*y), Px(20.0));
+            assert_eq!(Px(*width), Px(8.0));
+            assert_eq!(Px(*height), Px(16.0));
+            assert_eq!(Px(*ascent), Px(12.0));
             assert!(!buf.glyph_list()[0].row_role().unwrap().is_chrome());
             assert!(composed.is_none());
         }
-        other => panic!("Expected Char glyph, got {:?}", other),
+        other => panic!("Expected Char glyph, got {other:?}"),
     }
 }
 
@@ -227,7 +225,7 @@ fn add_char_resolves_its_face_from_the_table() {
             assert_eq!(rf.overline_color, Some(Color::BLUE));
             assert!(buf.glyph_list()[0].row_role().unwrap().is_chrome());
         }
-        other => panic!("Expected Char glyph, got {:?}", other),
+        other => panic!("Expected Char glyph, got {other:?}"),
     }
 }
 
@@ -293,9 +291,9 @@ fn add_composed_char_stores_text_and_base() {
             assert_eq!(*ch, '\u{1F468}');
             assert!(composed.is_some());
             assert_eq!(&**composed.as_ref().unwrap(), composed_text);
-            assert_eq!(*width, 24.0);
+            assert_eq!(Px(*width), Px(24.0));
         }
-        other => panic!("Expected Char glyph, got {:?}", other),
+        other => panic!("Expected Char glyph, got {other:?}"),
     }
 }
 
@@ -331,7 +329,7 @@ fn add_composed_char_uses_its_face_and_edges() {
             assert_color_eq(&rf.fg, &fg);
             assert_eq!(rf.bg, Color::TRANSPARENT);
         }
-        other => panic!("Expected Char glyph, got {:?}", other),
+        other => panic!("Expected Char glyph, got {other:?}"),
     }
 }
 
@@ -357,10 +355,10 @@ fn add_cursor_appends_window_cursor_visual() {
     assert_eq!(buf.window_cursors.len(), 1);
     let cursor = &buf.window_cursors[0];
     assert_eq!(cursor.window_id.get(), 42);
-    assert_eq!(cursor.x, 100.0);
-    assert_eq!(cursor.y, 200.0);
-    assert_eq!(cursor.width, 2.0);
-    assert_eq!(cursor.height, 16.0);
+    assert_eq!(Px(cursor.x), Px(100.0));
+    assert_eq!(Px(cursor.y), Px(200.0));
+    assert_eq!(Px(cursor.width), Px(2.0));
+    assert_eq!(Px(cursor.height), Px(16.0));
     assert_eq!(cursor.style, CursorStyle::Bar(2.0));
     assert_color_eq(&cursor.color, &cursor_color);
 }
@@ -417,8 +415,7 @@ fn add_cursor_all_styles() {
     for (i, expected_style) in expected.iter().enumerate() {
         assert_eq!(
             buf.window_cursors[i].style, *expected_style,
-            "Cursor {} has wrong style",
-            i
+            "Cursor {i} has wrong style"
         );
     }
 }
@@ -461,15 +458,15 @@ fn add_stretch_appends_stretch_glyph() {
             face_id,
             ..
         } => {
-            assert_eq!(*x, 0.0);
-            assert_eq!(*y, 100.0);
-            assert_eq!(*width, 800.0);
-            assert_eq!(*height, 16.0);
+            assert_eq!(Px(*x), Px(0.0));
+            assert_eq!(Px(*y), Px(100.0));
+            assert_eq!(Px(*width), Px(800.0));
+            assert_eq!(Px(*height), Px(16.0));
             assert_color_eq(stretch_bg, &bg);
             assert_eq!(*face_id, FaceId::new(5));
             assert!(!buf.glyph_list()[0].row_role().unwrap().is_chrome());
         }
-        other => panic!("Expected Stretch glyph, got {:?}", other),
+        other => panic!("Expected Stretch glyph, got {other:?}"),
     }
 }
 
@@ -564,7 +561,7 @@ fn replacing_a_face_updates_existing_glyphs_and_clears_old_decorations() {
     );
     let after = buf.resolved_face(face_id);
     assert_eq!(buf.faces[&id].font_family, "Fira Code");
-    assert_eq!(after.font_size, 24.0);
+    assert_eq!(Px(after.font_size), Px(24.0));
     assert_eq!(after.underline, UnderlineStyle::None);
     assert_eq!(after.underline_color, None);
     assert!(!after.strike_through);
@@ -722,7 +719,7 @@ fn add_background_adds_glyph() {
             assert_eq!(*bounds, Rect::new(10.0, 20.0, 780.0, 560.0));
             assert_color_eq(color, &bg);
         }
-        other => panic!("Expected Background glyph, got {:?}", other),
+        other => panic!("Expected Background glyph, got {other:?}"),
     }
 }
 
@@ -747,13 +744,13 @@ fn add_border_appends_border_glyph() {
             color,
             ..
         } => {
-            assert_eq!(*x, 400.0);
-            assert_eq!(*y, 0.0);
-            assert_eq!(*width, 1.0);
-            assert_eq!(*height, 600.0);
+            assert_eq!(Px(*x), Px(400.0));
+            assert_eq!(Px(*y), Px(0.0));
+            assert_eq!(Px(*width), Px(1.0));
+            assert_eq!(Px(*height), Px(600.0));
             assert_color_eq(color, &border_color);
         }
-        other => panic!("Expected Border glyph, got {:?}", other),
+        other => panic!("Expected Border glyph, got {other:?}"),
     }
 }
 
@@ -797,12 +794,12 @@ fn add_image_appends_image_glyph() {
                 ))
             );
             assert_eq!(image_id.get(), 42);
-            assert_eq!(*x, 100.0);
-            assert_eq!(*y, 200.0);
-            assert_eq!(*width, 320.0);
-            assert_eq!(*height, 240.0);
+            assert_eq!(Px(*x), Px(100.0));
+            assert_eq!(Px(*y), Px(200.0));
+            assert_eq!(Px(*width), Px(320.0));
+            assert_eq!(Px(*height), Px(240.0));
         }
-        other => panic!("Expected Image glyph, got {:?}", other),
+        other => panic!("Expected Image glyph, got {other:?}"),
     }
 }
 
@@ -847,7 +844,7 @@ fn full_frame_simulation() {
         None,
     );
     for (i, ch) in "Hello, Romacs!".chars().enumerate() {
-        buf_b.add_char(ch, (i as f32 * 8.0, 0.0, buf_b.slot_row(0.0)), (8.0, 16.0, 12.0), FaceId::new(0), BoxVerticalEdges::Both);
+        buf_b.add_char(ch, (crate::px::count(i) * 8.0, 0.0, buf_b.slot_row(0.0)), (8.0, 16.0, 12.0), FaceId::new(0), BoxVerticalEdges::Both);
     }
 
     // Window 1: cursor
@@ -912,8 +909,8 @@ fn full_frame_simulation() {
     assert_eq!(buf.window_cursors.len(), 2);
     assert!(buf.active_cursor().is_some());
     assert_eq!(buf.frame_placement.frame().get(), 0x1);
-    assert_eq!(buf.width, 1920.0);
-    assert_eq!(buf.height, 1080.0);
+    assert_eq!(Px(buf.width), Px(1920.0));
+    assert_eq!(Px(buf.height), Px(1080.0));
 
     // Verify chrome row count
     let chrome_count = buf

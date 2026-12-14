@@ -21,14 +21,13 @@ struct NamedSets {
 impl NamedSets {
     fn insert(&mut self, name: &str, id: i64) {
         let Ok(msg_id) = usize::try_from(id) else { return };
-        let set_id = match self.by_name.get(name) {
-            Some(&idx) => idx,
-            None => {
-                let Ok(idx) = u32::try_from(self.sets.len()) else { return };
-                self.sets.push(Bitset::default());
-                self.by_name.insert(name.to_owned(), idx);
-                idx
-            }
+        let set_id = if let Some(&idx) = self.by_name.get(name) {
+            idx
+        } else {
+            let Ok(idx) = u32::try_from(self.sets.len()) else { return };
+            self.sets.push(Bitset::default());
+            self.by_name.insert(name.to_owned(), idx);
+            idx
         };
         let set = &mut self.sets[set_id as usize];
         if set.contains(msg_id) {

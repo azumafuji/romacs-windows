@@ -6,6 +6,7 @@
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
+include!("support/eval_printed.rs");
 
 fn compare(name: &str, source: &str) {
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
@@ -22,17 +23,17 @@ fn compare(name: &str, source: &str) {
     let source = format!("(prin1-to-string (progn (defun bt-compile (function) function) {source}))");
     let actual = std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
         let mut vm = gnu_lisp(&[]);
-        vm.eval_source(&source).and_then(|v| v.display()).map(|s| serde_json::from_str::<String>(&s).unwrap_or(s))
+        eval_printed(&mut vm, &source)
     }).unwrap().join().unwrap();
     assert_eq!(actual.as_deref(), Ok(expected.as_str()), "{name}");
 }
 
 // Frames named in bt-frames-of, innermost first, as (EVALUATED FUNCTION ARGS).
-const FRAMES: &str = r#"(fset 'bt-frames (bt-compile (lambda ()
+const FRAMES: &str = r"(fset 'bt-frames (bt-compile (lambda ()
     (let (seen)
       (mapbacktrace (lambda (e f a _flags)
         (if (memq f '(bt-cb mapc mapcar mapcan mapconcat)) (setq seen (cons (list e f a) seen)))))
-      (nreverse seen)))))"#;
+      (nreverse seen)))))";
 
 #[test]
 fn callbacks_see_the_mapping_functions_frame() {
@@ -55,7 +56,7 @@ fn callbacks_see_the_mapping_functions_frame() {
 fn nonlocal_exits_leave_no_mapping_frame() {
     compare(
         "exits",
-        &format!(r#"(progn {FRAMES}
+        &format!(r"(progn {FRAMES}
       (fset 'bt-run (bt-compile (lambda (l)
         (let (cleanup inner)
           (list
@@ -71,7 +72,7 @@ fn nonlocal_exits_leave_no_mapping_frame() {
                      (condition-case nil (car x) (error (length (bt-frames)))))
                    l)
            inner)))))
-      (bt-run '(7 8)))"#),
+      (bt-run '(7 8)))"),
     );
 }
 

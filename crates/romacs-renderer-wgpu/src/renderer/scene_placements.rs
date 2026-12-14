@@ -8,6 +8,7 @@
 //! Its targets are charged to the shader-surface cache's media budget charges
 //! under the placement's id, never evictable.
 
+use romacs_display_protocol::px;
 use rustc_hash::FxHashMap;
 
 use super::WgpuRenderer;
@@ -26,13 +27,17 @@ impl WgpuRenderer {
     /// target as surface `id`. The list's samples may name the renderer's
     /// images and shader surfaces; `atlas` lends its texture bind group
     /// layout to a new placement's pass.
+    ///
+    /// # Errors
+    /// Returns an error for a missing root, failed scene pass or rejected surface.
     pub fn render_scene_placement(
         &mut self,
         id: u32,
         list: &DrawList,
         atlas: &WgpuGlyphAtlas,
     ) -> Result<SceneStats, String> {
-        let root = list.targets.last().ok_or("scene draw list has no targets")?.id;
+        let target = list.targets.last().ok_or("scene draw list has no targets")?;
+        let root = target.id;
         let (pass, installed) = self.scene_placements.passes.entry(id).or_insert_with(|| {
             (ScenePass::new(&self.device, &self.queue, atlas.bind_group_layout()), None)
         });
@@ -58,20 +63,19 @@ impl WgpuRenderer {
         let texture = pass.texture(root).ok_or("scene placement drew no root")?;
         let size = [texture.width(), texture.height()];
         if *installed != Some(size) {
-            let target = list.targets.last().map(|t| t.size).unwrap_or_default();
             let prepared = ShaderSurfaceCache::prepare_rendered(
                 &self.device,
                 self.caches.image.bind_group_layout(),
                 self.caches.image.sampler(),
                 texture.clone(),
                 pass.view(root).ok_or("scene placement drew no root")?.clone(),
-                (target.width.round() as u32, target.height.round() as u32),
+                (px::extent64(target.size.width.round()), px::extent64(target.size.height.round())),
                 (size[0], size[1]),
             )?
             .premultiplied();
             self.caches.surface.install_prepared(id, prepared);
             *installed = Some(size);
-            let bytes = pass.resident_bytes() as usize;
+            let bytes = usize::try_from(pass.resident_bytes()).unwrap_or(usize::MAX);
             self.caches.surface.charges.charge(id, bytes, false);
         }
         Ok(stats)

@@ -3,6 +3,7 @@
 //! calls its leaf: in a multibyte, narrowed or unibyte buffer, with markers,
 //! positions out of range, bignums and arguments of the wrong type.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 const SETUPS: &[&str] = &[
     "(insert \"aé🙂\\nЖb\\n\") (goto-char 3)",
@@ -41,7 +42,7 @@ fn outcome(setup: &str, call: &str, apply: bool) -> String {
            (condition-case e (let ((v {form})) (list v (point))) (error (list 'error e (point))))))"
     );
     let mut vm = Vm::new();
-    vm.eval_source(&source).and_then(|v| v.display()).unwrap_or_else(|e| format!("engine error {e}"))
+    eval_display(&mut vm, &source).unwrap_or_else(|e| format!("engine error {e}"))
 }
 
 #[test]

@@ -4,7 +4,7 @@
 //! inside it so sequential reads and small motions run in O(1) with zero tree
 //! walks, and random misses jump via the chunk's 512-byte block table.
 
-use crate::chunk::{Chunk, Encoding, decode_raw_multibyte};
+use crate::chunk::{Chunk, Encoding, decode_raw_multibyte, walk_raw_bytes};
 use crate::internal;
 use crate::text::{Text, Work};
 
@@ -415,19 +415,4 @@ fn walk_internal_chars(bytes: &[u8], target_c: usize, local_byte: &mut usize, lo
         while *local_byte > 0 && (bytes[*local_byte] & 0xC0) == 0x80 { *local_byte -= 1; }
         *local_char -= 1;
     }
-}
-
-fn walk_raw_bytes(bytes: &[u8], mut g: usize, mut r: usize, target: usize) -> (usize, bool, usize) {
-    let start_r = r;
-    while g < target && r < bytes.len() {
-        let w = 1 + usize::from(bytes[r] >= 0x80);
-        if g + w > target { return (r, false, r - start_r + 1); }
-        (g, r) = (g + w, r + 1);
-    }
-    while g > target && r > 0 {
-        r -= 1;
-        g -= 1 + usize::from(bytes[r] >= 0x80);
-        if g < target { return (r, false, start_r - r); }
-    }
-    (r, g == target, r.abs_diff(start_r))
 }

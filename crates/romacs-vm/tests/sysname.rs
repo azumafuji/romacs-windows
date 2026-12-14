@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 #[test]
 fn system_name_native_contract() {
@@ -11,11 +12,11 @@ fn system_name_native_contract() {
         ("(let ((system-name '(a b))) (eq system-name (system-name)))", "t"),
         ("(condition-case e (apply #'system-name '(1)) (error (list (car e) (car (cdr (cdr e))))))", "(wrong-number-of-arguments 1)"),
     ] {
-        let actual = vm.eval_source(source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, source);
         assert_eq!(actual.as_deref(), Ok(expected), "SYSTEM_NAME_NATIVE_CONTRACT: {source}");
     }
     vm.collect_garbage();
-    let actual = vm.eval_source("(eq system-name (system-name))").and_then(|v| v.display());
+    let actual = eval_display(&mut vm, "(eq system-name (system-name))");
     assert_eq!(actual.as_deref(), Ok("t"), "SYSTEM_NAME_GC_ROOT");
 }
 
@@ -29,6 +30,6 @@ fn system_name_initial_host() {
     let host = host.strip_suffix('\n').unwrap_or(&host).replace([' ', '\t'], "-");
     let mut vm = Vm::new();
     let source = format!("(equal (system-name) {})", serde_json::to_string(&host).unwrap());
-    let actual = vm.eval_source(&source).and_then(|v| v.display());
+    let actual = eval_display(&mut vm, &source);
     assert_eq!(actual.as_deref(), Ok("t"), "SYSTEM_NAME_INITIAL_HOST");
 }

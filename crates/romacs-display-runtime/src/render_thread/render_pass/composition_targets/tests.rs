@@ -33,3 +33,11 @@ fn mandatory_child_target_refuses_before_present_and_recovers() {
     drop(recovered);
 }
 
+
+#[test]
+fn only_exactly_opaque_output_can_bypass_conversion() {
+    assert!(opaque(1.0));
+    for alpha in [1.0_f32.next_down(), 1.0_f32.next_up(), 0.0, f32::NAN, f32::INFINITY] {
+        assert!(!opaque(alpha));
+    }
+}

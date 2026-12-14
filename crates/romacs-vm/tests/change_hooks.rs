@@ -3,9 +3,10 @@
 //! character modification hooks, no-op edits, inhibited and failing hooks,
 //! other buffers, strings, read-only text, the undo switches and boundaries.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (with-temp-buffer (insert "abcdef") (setq buffer-undo-list nil) (set-buffer-modified-p nil) (let ((log nil)) (set (make-local-variable 'first-change-hook) (list (lambda () (setq log (cons (list 'first inhibit-modification-hooks) log))))) (set (make-local-variable 'before-change-functions) (list (lambda (b e) (setq log (cons (list 'before b e inhibit-modification-hooks) log))))) (set (make-local-variable 'after-change-functions) (list (lambda (b e l) (setq log (cons (list 'after b e l inhibit-modification-hooks) log))))) (put-text-property 2 3 'modification-hooks (list (lambda (b e) (setq log (cons (list 'modhook b e inhibit-modification-hooks) log))))) (setq log (cons '-- log)) (list (put-text-property 1 4 'face 'bold) (put-text-property 1 4 'face 'bold) (add-text-properties 5 6 '(x 1 y 2)) (add-text-properties 5 6 '(x 1)) (remove-text-properties 5 6 '(x nil)) (remove-text-properties 5 6 '(zz nil)) (remove-list-of-text-properties 5 6 '(y)) (set-text-properties 5 6 nil) (set-text-properties 6 7 '(k v)) (nreverse log) buffer-undo-list (buffer-modified-p))))
 (with-temp-buffer (insert "abc") (setq buffer-undo-list nil) (let ((log nil) (tick (buffer-modified-tick)) (chars (buffer-chars-modified-tick))) (set (make-local-variable 'after-change-functions) (list (lambda (b e l) (setq log (cons (list b e l) log))))) (setq deactivate-mark nil) (list (let ((inhibit-modification-hooks t)) (put-text-property 1 2 'face 'bold)) log buffer-undo-list deactivate-mark (- (buffer-modified-tick) tick) (- (buffer-chars-modified-tick) chars) (set-text-properties 1 4 nil) (nreverse log) (set-text-properties 1 4 nil) (nreverse log))))
 (with-temp-buffer (insert "abc") (let ((log nil)) (set (make-local-variable 'before-change-functions) (list (lambda (b e) (error "boom")))) (set (make-local-variable 'after-change-functions) (list (lambda (b e l) (setq log (cons 'after log))))) (list (condition-case err (put-text-property 1 2 'face 'bold) (error err)) before-change-functions (get-text-property 1 'face) log (buffer-modified-p) (put-text-property 1 2 'face 'bold) (nreverse log) (get-text-property 1 'face))))
@@ -21,7 +22,7 @@ const CASES: &str = r###"
 (with-temp-buffer (insert "abcdef") (let ((m1 (copy-marker 2)) (m2 (copy-marker 4)) (log nil)) (set (make-local-variable 'before-change-functions) (list (lambda (b e) (let ((inhibit-modification-hooks t)) (save-excursion (goto-char 1) (insert "Z")))))) (set (make-local-variable 'after-change-functions) (list (lambda (b e l) (setq log (cons (list b e l) log))))) (list (put-text-property m1 m2 'face 'bold) (marker-position m1) (marker-position m2) (let ((p 1) (acc nil)) (while (<= p 7) (setq acc (cons (get-text-property p 'face) acc)) (setq p (1+ p))) (nreverse acc)) (nreverse log))))
 (with-temp-buffer (insert "abcdef") (put-text-property 1 4 'p 1) (let ((log nil)) (set (make-local-variable 'before-change-functions) (list (lambda (b e) (let ((inhibit-modification-hooks t)) (put-text-property 1 4 'p 2) (save-excursion (goto-char (point-max)) (insert "Z") (delete-char -1)))))) (set (make-local-variable 'after-change-functions) (list (lambda (b e l) (setq log (cons (list b e l) log))))) (list (add-text-properties 1 4 '(p 2)) (nreverse log) (progn (setq log nil) (setq before-change-functions (list (lambda (b e) (let ((inhibit-modification-hooks t)) (put-text-property 1 4 'p 3) (save-excursion (goto-char 1) (insert "Y")))))) (list (add-text-properties 2 5 '(p 3)) (nreverse log) (buffer-substring-no-properties 1 8) (get-text-property 2 'p) (get-text-property 3 'p) (get-text-property 4 'p) (get-text-property 5 'p))))))
 (with-temp-buffer (insert "aaXYZzz") (put-text-property 1 8 'p 1) (let ((log nil)) (set (make-local-variable 'before-change-functions) (list (lambda (b e) (let ((inhibit-modification-hooks t)) (save-excursion (goto-char 1) (delete-char 1) (insert "é")) (put-text-property 3 6 'p 2) (put-text-property 3 5 'q 1))))) (set (make-local-variable 'after-change-functions) (list (lambda (b e l) (setq log (cons (list b e l) log))))) (list (add-text-properties 3 6 '(p 2)) (nreverse log) (get-text-property 5 'p) (get-text-property 4 'q))))
-"###;
+"#;
 
 #[test]
 fn property_change_hooks_match_pinned_gnu() {
@@ -35,7 +36,7 @@ fn property_change_hooks_match_pinned_gnu() {
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             let text = |codes: &str| codes.trim_matches(|c| c == '(' || c == ')').split_whitespace()
                 .filter_map(|n| n.parse::<u32>().ok().and_then(char::from_u32)).collect::<String>();
@@ -59,7 +60,7 @@ fn calls(vm: &mut Vm, form: &str, count: usize) -> usize {
 /// Every keystroke that inserts runs the before- and after-change hooks.
 /// With one function on each hook an insertion enters 4 calls: the
 /// primitive, the two hooks, and the native activation that binds
-/// `inhibit-modification-hooks' around the before hook (prims/change.rs);
+/// `inhibit-modification-hooks` around the before hook (prims/change.rs);
 /// the after hook runs in the primitive's own. Its Lisp wrapper entered 25.
 #[test]
 fn an_insertion_with_change_hooks_enters_few_calls() {

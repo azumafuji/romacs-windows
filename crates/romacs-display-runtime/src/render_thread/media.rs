@@ -14,7 +14,7 @@ impl RenderApp {
     pub(super) fn has_active_shader_surfaces(&self) -> bool {
         self.renderer
             .as_ref()
-            .is_some_and(|r| r.has_active_shader_surfaces())
+            .is_some_and(romacs_renderer_wgpu::WgpuRenderer::has_active_shader_surfaces)
             // A dirty model redraws once (no continuous cadence).
             || self.models.has_dirty()
     }

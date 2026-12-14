@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 #[test]
 fn read_from_string_positions_and_faults() {
@@ -40,7 +41,7 @@ fn documented_reader_boundaries_are_not_claimed_as_gnu_parity() {
 }
 
 /// String literals read from Lisp strings take each run of plain characters
-/// in one pass (`Reader::string_literal_run'); GNU's results across the
+/// in one pass (`Reader::string_literal_run`); GNU's results across the
 /// run's edges: escapes and continuations inside it, multibyte and unibyte
 /// sources with raw bytes, a start after multibyte text, an END cutting the
 /// literal, and the position after it.
@@ -70,7 +71,7 @@ fn string_literal_runs_read_as_gnu_does() {
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             failures.push(format!("{case}\n  GNU    {expected}\n  Romacs {actual:?}"));
         }

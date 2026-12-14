@@ -171,7 +171,7 @@ impl SyntaxIndex {
         polled.map_or(Ok(at), Err)
     }
 
-    /// `parse`, and under `romacs-syntax-summaries-check' (CHECK) the
+    /// `parse`, and under `romacs-syntax-summaries-check` (CHECK) the
     /// scanner's parse too: their difference as an error. STATE changes
     /// only once both are done, so a poll in either leaves it as it was.
     pub(crate) fn parse_checked<T: Text>(&mut self, scanner: &mut Scanner<'_, T>, chars: usize, context: Context,
@@ -191,7 +191,7 @@ impl SyntaxIndex {
 
     /// Make the leaves a served parse of FROM..TO in a text of CHARS reads
     /// ready for context slot CONTEXT. Parses come back over the whole text
-    /// (`syntax-ppss', font-lock): a fresh tree is cut and checked whole, as
+    /// (`syntax-ppss`, font-lock): a fresh tree is cut and checked whole, as
     /// the cost of the first one that reads a part of the text worth that,
     /// not leaf by leaf as later ones reach them. A cut tree checks a
     /// context's leaf ends over the parse's own range, as one of a small

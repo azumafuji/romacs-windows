@@ -100,7 +100,7 @@ fn defined_calls_read_the_cell_after_arguments_and_void_calls_check_first() {
     );
 }
 
-/// GNU's `funcall_lambda` knows only `&optional` and `&rest`: any other `&'
+/// GNU's `funcall_lambda` knows only `&optional` and `&rest`: any other `&`
 /// name is an ordinary parameter, as a `defun` with `&key` finds.
 #[test]
 fn other_ampersand_names_are_ordinary_parameters() {

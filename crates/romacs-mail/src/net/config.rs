@@ -102,9 +102,8 @@ impl ImapConfig {
             .filter_map(|(pattern, mode)| {
                 let rank = match pattern.strip_suffix('*') {
                     Some(prefix) if name.starts_with(prefix) => prefix.len(),
-                    Some(_) => return None,
                     None if pattern == name || (inbox(pattern) && inbox(name)) => usize::MAX,
-                    None => return None,
+                    _ => return None,
                 };
                 Some((rank, mode.unwrap_or(self.sync)))
             })

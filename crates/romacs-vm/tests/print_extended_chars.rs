@@ -4,6 +4,7 @@
 #[path = "support/gnu_batch.rs"]
 mod gnu_batch;
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 /// Each string's printed characters through `prin1-to-string`, `format`'s
 /// `%S` and `%s`, and `prin1` to a function. Not into a buffer: buffers do
@@ -35,8 +36,7 @@ fn extended_characters_print_as_pinned_gnu() {
     let mut vm = Vm::new();
     for (string, expected) in STRINGS.iter().zip(expected) {
         let source = format!("(prin1-to-string {})", sinks(string));
-        let actual = vm.eval_source(&source).and_then(romacs_vm::Local::display)
-            .map(|s| serde_json::from_str::<String>(&s).unwrap_or(s));
+        let actual = eval_printed(&mut vm, &source);
         assert_eq!(actual, Ok(expected), "{string}");
     }
 }

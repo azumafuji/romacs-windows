@@ -46,10 +46,7 @@ fn uv_rect_from_content_rect() {
         NonZeroU32::new(512).unwrap(),
     );
     let uv = UvRect::from_content_rect(content, 2048);
-    assert_eq!(uv.min(), [0.0, 0.0]);
-    let eps = 0.001;
-    assert!((uv.max()[0] - 0.25).abs() < eps);
-    assert!((uv.max()[1] - 0.25).abs() < eps);
+    assert_eq!(uv, UvRect::new([0.0, 0.0], [0.25, 0.25]));
 }
 
 #[test]
@@ -80,7 +77,7 @@ fn rasterized_glyph_pixels_alpha_validation_wrong_length() {
             assert_eq!(expected, 4);
             assert_eq!(actual, 2);
         }
-        other => panic!("expected PixelDataLength, got {:?}", other),
+        other => panic!("expected PixelDataLength, got {other:?}"),
     }
 }
 

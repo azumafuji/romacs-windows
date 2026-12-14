@@ -9,7 +9,8 @@
 //! glibc's order. macOS's libc has the same calls (xlocale.h), and answers
 //! in its own order there, as GNU's build on macOS does.
 
-/// What `locale-info' asks for.
+/// What `locale-info` asks for.
+#[derive(Clone, Copy)]
 pub(crate) enum Item { Codeset, Days, Months, Paper }
 
 /// What it answers: bytes in the locale's encoding, or the paper's width
@@ -34,10 +35,10 @@ pub(crate) fn query(item: Item) -> Option<Info> {
     }
 }
 
-/// sysdep.c str_collate: wcscoll of character codes A and B, each read up to
+/// sysdep.c `str_collate`: wcscoll of character codes A and B, each read up to
 /// its first NUL as a wide string is, in LOCALE's collation (a locale name),
-/// else the environment's, as GNU's startup setlocale (LC_ALL, "") selects;
-/// IGNORE_CASE lowers both first (towlower). The error is GNU's message.
+/// else the environment's, as GNU's startup setlocale (`LC_ALL`, "") selects;
+/// `IGNORE_CASE` lowers both first (towlower). The error is GNU's message.
 pub(crate) fn collate(a: &[u32], b: &[u32], locale: Option<&std::ffi::CStr>, ignore_case: bool) -> Result<std::cmp::Ordering, String> {
     let mask = libc::LC_COLLATE_MASK | libc::LC_CTYPE_MASK;
     let name = locale.unwrap_or(c"");
@@ -103,9 +104,8 @@ impl Locale {
 
     /// `nl_langinfo_l`'s integer for ITEM: glibc keeps some items' values
     /// in the low bits of the pointer it returns.
-    #[expect(clippy::cast_possible_truncation, clippy::cast_possible_wrap, reason = "glibc keeps an int in the pointer's low 32 bits")]
     fn number(&self, item: libc::nl_item) -> i64 {
-        i64::from(self.langinfo(item).addr() as i32)
+        i64::from(crate::repr::low_word(self.langinfo(item).addr() as u64).cast_signed())
     }
 
     fn langinfo(&self, item: libc::nl_item) -> *const libc::c_char {

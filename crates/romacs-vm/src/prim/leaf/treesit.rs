@@ -27,17 +27,6 @@ pub(crate) enum Next {
     Call { f: Value, args: Vec<Value>, task: Value },
 }
 
-fn fixnum(n: i64) -> Value {
-    Value::integer(n).expect("fixnum")
-}
-/// GNU's C `ptrdiff_t -> uint32_t` offset conversion (treesit.c:3406, 3445):
-/// negative offsets before `visible_beg` wrap modulo 2^32 rather than clamping to 0.
-#[expect(clippy::cast_possible_truncation, reason = "matches GNU C ptrdiff_t-to-uint32_t wrap in treesit.c")]
-#[expect(clippy::cast_sign_loss, reason = "matches GNU C ptrdiff_t-to-uint32_t wrap in treesit.c")]
-fn ts_byte_offset(delta: i64) -> u32 {
-    delta as u32
-}
-
 impl Leaf<'_> {
     pub(crate) fn ts(&self, v: Value) -> Option<&ts::Object> {
         match self.vm.object_if(v) {
@@ -64,7 +53,7 @@ impl Leaf<'_> {
             _ => unreachable!("checked parser"),
         }
     }
-    fn ts_node(&self, v: Value) -> R<&ts::Node> {
+    fn ts_node(&self, v: Value) -> R<&ts::LispNode> {
         match self.ts(v) {
             Some(ts::Object::Node(n)) => Ok(n),
             _ => Err(Fault::Wrong("treesit-node-p", v)),
@@ -105,28 +94,12 @@ impl Leaf<'_> {
     fn ts_wrong(&mut self, predicate: Value, value: Value) -> Fault {
         self.ts_signal("wrong-type-argument", &[predicate, value])
     }
-    /// build_string: unibyte when ASCII.
+    /// `build_string`: unibyte when ASCII.
     fn ts_text_value(&mut self, bytes: &[u8]) -> Value {
         self.make_string(bytes.to_vec(), !bytes.is_ascii())
     }
-    fn ts_list_values(&self, mut list: Value) -> Vec<Value> {
-        let mut out = Vec::new();
-        while let Some((car, cdr)) = self.pair(list) {
-            out.push(car);
-            list = cdr;
-        }
-        out
-    }
-
-    pub(crate) fn ts_proper_list(&self, list: Value) -> R<Vec<Value>> {
-        let mut out = Vec::new();
-        let mut tail = list;
-        while tail != Value::NIL {
-            let Some((car, cdr)) = self.pair(tail) else { return Err(Fault::Wrong("listp", tail)) };
-            out.push(car);
-            tail = cdr;
-        }
-        Ok(out)
+    fn ts_list_values(&self, list: Value) -> Vec<Value> {
+        self.vm.list_prefix(list).collect()
     }
 
     /// One Brent cycle-checked tail step (`FOR_EACH_TAIL`), polling quit periodically.

@@ -111,14 +111,14 @@ impl WgpuGlyphAtlas {
                 };
                 let exact_glyph = ExactGlyph { glyph_id, font_size, enable_subpixel };
                 if let Some(image) = self.exact_glyph_image(&font, exact_glyph, face)
-                    && let Some(sub) = self.placed_sub_glyph(&image, glyph, pen_x, enable_subpixel)
+                    && let Some(sub) = self.placed_sub_glyph(image, glyph, pen_x, enable_subpixel)
                 {
                     sub_glyphs.push(sub);
                 }
             }
             pen_x += glyphs.iter().map(|glyph| glyph.x_advance).sum::<f32>();
         }
-        Self::composite_sub_glyphs(sub_glyphs)
+        RasterizeResult::composite(sub_glyphs)
     }
 
     /// What the fallback selects TEXT's fonts by: the family, weight and

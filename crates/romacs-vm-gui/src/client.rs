@@ -10,6 +10,7 @@
 //! are the server's launch options, used only when it starts one.
 use romacs_display_runtime::render_thread::DisplaySelection;
 use serde_json::{Value as Json, json};
+use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -61,11 +62,11 @@ fn position(arg: &str) -> Option<(u64, u64)> {
 
 fn parse(argv: &[String], cwd: &Path) -> Result<Request, String> {
     let mut request = Request { name: "romacs".into(), wait: true, start: true, ..Default::default() };
-    let mut args = argv.iter();
+    let mut remaining = argv.iter();
     let mut at = None;
     let mut files_only = false;
-    while let Some(arg) = args.next() {
-        let mut value = || args.next().cloned().ok_or_else(|| format!("{arg} needs a value\n{USAGE}"));
+    while let Some(arg) = remaining.next() {
+        let mut value = || remaining.next().cloned().ok_or_else(|| format!("{arg} needs a value\n{USAGE}"));
         match arg.as_str() {
             _ if files_only => request.files.push((cwd.join(arg), at.take())),
             "--" => files_only = true,
@@ -93,7 +94,7 @@ fn parse(argv: &[String], cwd: &Path) -> Result<Request, String> {
     Ok(request)
 }
 
-/// `$XDG_RUNTIME_DIR', else the private directory GNU's server.el would
+/// `$XDG_RUNTIME_DIR`, else the private directory GNU's server.el would
 /// use (`romacs_keeper::run::runtime_base`), the effective uid's, as
 /// `user-uid` gives it to `romacs-server-directory`.
 fn runtime_dir() -> PathBuf {
@@ -101,12 +102,16 @@ fn runtime_dir() -> PathBuf {
     romacs_keeper::run::runtime_base(var("XDG_RUNTIME_DIR"), var("TMPDIR"), rustix::process::geteuid().as_raw())
 }
 
+fn state_home(home: &Path) -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME").map_or_else(|| home.join(".local/state"), PathBuf::from)
+}
+
 pub fn socket_path(name: &str) -> PathBuf {
     runtime_dir().join("romacs").join(name).join("server.sock")
 }
 
 /// Refuse a server socket under a directory another user could have made
-/// or changed: without `$XDG_RUNTIME_DIR', each directory from the
+/// or changed: without `$XDG_RUNTIME_DIR`, each directory from the
 /// runtime directory down to SOCKET's must be a real directory, the
 /// effective uid's. Older servers made only the leaf private. Their
 /// ancestors may be readable, but only the owner may write them.
@@ -133,7 +138,7 @@ fn verify_socket_tree(base: &Path, socket: &Path) -> Result<(), String> {
 }
 
 /// Refuse a server that runs as another user, where its socket is not
-/// under `$XDG_RUNTIME_DIR', the system's own private directory.
+/// under `$XDG_RUNTIME_DIR`, the system's own private directory.
 fn verify_peer(stream: &UnixStream) -> Result<(), String> {
     if std::env::var_os("XDG_RUNTIME_DIR").is_some() { return Ok(()) }
     let uid = peer_uid(stream).map_err(|e| format!("server credentials: {e}"))?;
@@ -155,7 +160,7 @@ fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
 /// The systemd user unit that runs server NAME.
 pub(crate) fn unit(name: &str) -> String { format!("romacs-server-{name}") }
 
-/// The `systemd-run' command that starts server NAME's transient unit:
+/// The `systemd-run` command that starts server NAME's transient unit:
 /// EXE serving NAME with LAUNCH, in HOME, without the variables UNSET.
 fn unit_command(name: &str, exe: &Path, home: &Path, unset: &[&str], launch: &[String]) -> std::process::Command {
     let mut command = romacs_vm::host::child("systemd-run");
@@ -210,7 +215,7 @@ fn start(request: &Request) -> Result<Option<Started>, String> {
     let exe = std::env::current_exe().map_err(|e| format!("own executable: {e}"))?;
     let home = std::env::var_os("HOME").unwrap_or_else(|| "/".into());
     let mut launch = server_launch(&request.launch);
-    launch.extend(window_options(request).iter().map(|option| option.to_string()));
+    launch.extend(window_options(request).iter().map(ToString::to_string));
     // A systemd user unit is Linux's; macOS goes straight to the detached server.
     if cfg!(target_os = "linux") {
         let output = unit_command(&request.name, &exe, Path::new(&home), &unset, &launch)
@@ -222,8 +227,7 @@ fn start(request: &Request) -> Result<Option<Started>, String> {
             Err(error) => eprintln!("romacs: systemd-run: {error}"),
         }
     }
-    let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(&home).join(".local/state")).join("romacs");
+    let state = state_home(Path::new(&home)).join("romacs");
     std::fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
     let path = state.join(format!("server-{}.log", request.name));
     let log = std::fs::File::create(&path).map_err(|e| e.to_string())?;
@@ -291,8 +295,8 @@ fn run_detached(mut command: std::process::Command) -> Result<(), String> {
         .and_then(|status| if status.success() { Ok(()) } else { Err(format!("setsid: {status}")) })
 }
 
-/// `--server-exited NAME': the server unit's ExecStopPost. systemd says how
-/// the server ended ($SERVICE_RESULT, $EXIT_CODE, $EXIT_STATUS); an end
+/// `--server-exited NAME`: the server unit's `ExecStopPost`. systemd says how
+/// the server ended (`$SERVICE_RESULT`, `$EXIT_CODE`, `$EXIT_STATUS`); an end
 /// other than success (a crash, a kill, a failing status) shows the desktop
 /// notification a launcher shows for a standalone session, naming the
 /// journal that holds the server's output. A stop or a logout's TERM is a
@@ -304,11 +308,11 @@ pub fn exited(argv: &[String]) -> i32 {
     };
     let var = |key: &str| std::env::var(key).unwrap_or_default();
     let (result, code, status) = (var("SERVICE_RESULT"), var("EXIT_CODE"), var("EXIT_STATUS"));
-    let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(&std::env::var_os("HOME").unwrap_or_else(|| "/".into())).join(".local/state"));
+    let home = std::env::var_os("HOME").unwrap_or_else(|| "/".into());
+    let state = state_home(Path::new(&home));
     let session = record_end(&state, name, &var("INVOCATION_ID"), &result, &code, &status, now());
     if let Some((title, mut body)) = crash_notice(name, &result, &code, &status) {
-        if let Some(directory) = &session { body.push_str(&format!("\nSession: {}", directory.display())); }
+        if let Some(directory) = &session { let _ = write!(body, "\nSession: {}", directory.display()); }
         eprintln!("romacs: {title}; {body}");
         let _ = romacs_vm::host::child("notify-send").env_remove("LD_LIBRARY_PATH")
             .args(["-u", "critical", "-a", "Romacs", &title, &body]).status();
@@ -361,7 +365,7 @@ fn crash_notice(name: &str, result: &str, code: &str, status: &str) -> Option<(S
     Some((format!("Romacs exited ({how})"), format!("Log: journalctl --user -u {}", unit(name))))
 }
 
-/// LAUNCH as a server's: GNU's Lisp (`--loadup') unless it names a mode,
+/// LAUNCH as a server's: GNU's Lisp (`--loadup`) unless it names a mode,
 /// since a server runs server.el.
 fn server_launch(launch: &[String]) -> Vec<String> {
     let mode = launch.iter().any(|a| ["--loadup", "--gnu-lisp", "--no-gnu-lisp"].contains(&a.as_str()));
@@ -417,8 +421,11 @@ fn ended(pid: i32) -> Option<String> {
 
 /// Send one JSON-RPC request and read its reply's result or error.
 fn call(stream: &mut UnixStream, reader: &mut impl BufRead, id: u64, method: &str, params: Json) -> Result<Json, String> {
-    let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
-    stream.write_all(format!("{line}\n").as_bytes()).map_err(|e| format!("send: {e}"))?;
+    let mut request = json!({"jsonrpc": "2.0", "id": id, "method": method});
+    request["params"] = params;
+    let mut line = request.to_string();
+    line.push('\n');
+    stream.write_all(line.as_bytes()).map_err(|e| format!("send: {e}"))?;
     let mut reply = String::new();
     loop {
         reply.clear();
@@ -521,7 +528,7 @@ mod tests {
     }
 
     /// Without `$XDG_RUNTIME_DIR` (macOS sets none), the socket is under
-    /// the directory `romacs-server-directory` names: romacsUID under
+    /// the directory `romacs-server-directory` names: `romacsUID` under
     /// `$TMPDIR`, else under /tmp.
     #[test]
     fn a_socket_without_a_runtime_dir_is_under_the_temporary_directory_by_uid() {
@@ -572,7 +579,7 @@ mod tests {
         assert_eq!(crash_notice("work", "oom-kill", "killed", "KILL").unwrap().0, "Romacs exited (signal KILL)");
     }
 
-    fn args(list: &[&str]) -> Vec<String> { list.iter().map(|s| s.to_string()).collect() }
+    fn args(list: &[&str]) -> Vec<String> { list.iter().map(ToString::to_string).collect() }
 
     /// The server's unit keeps its pages out of swap, and the server's own
     /// command still follows systemd-run's options.

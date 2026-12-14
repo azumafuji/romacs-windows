@@ -201,7 +201,8 @@ pub(crate) mod tests {
         assert!(blocking_now().is_none_or(|now| now.since != seen.since), "not in progress once it returned");
         let (after, spent) = blocked();
         assert!(after > calls, "counted");
-        assert!(spent - time >= Duration::from_millis(20), "timed: {:?}", spent - time);
+        let elapsed = spent.checked_sub(time).expect("the blocking time only grows");
+        assert!(elapsed >= Duration::from_millis(20), "timed: {elapsed:?}");
     }
 
     #[test]

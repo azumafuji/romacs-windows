@@ -56,8 +56,8 @@ fn angular_frequency_and_damping_reject_non_positive_and_non_finite() {
         assert_eq!(AngularFrequency::new(bad), Err(MotionSpecError::NotFinite));
         assert_eq!(DampingRatio::new(bad), Err(MotionSpecError::NotFinite));
     }
-    assert_eq!(AngularFrequency::new(12.0).expect("positive").get(), 12.0);
-    assert_eq!(DampingRatio::new(1.0).expect("positive").get(), 1.0);
+    assert_eq!(AngularFrequency::new(12.0).expect("positive").get().to_bits(), 12.0_f32.to_bits());
+    assert_eq!(DampingRatio::new(1.0).expect("positive").get().to_bits(), 1.0_f32.to_bits());
 }
 
 // =======================================================================
@@ -165,14 +165,14 @@ fn spring_parameter_deserialization_preserves_validation_errors_and_positive_ext
         assert_eq!(
             AngularFrequency::deserialize(F32Deserializer::<Error>::new(value))
                 .unwrap()
-                .get(),
-            value
+                .get().to_bits(),
+            value.to_bits()
         );
         assert_eq!(
             DampingRatio::deserialize(F32Deserializer::<Error>::new(value))
                 .unwrap()
-                .get(),
-            value
+                .get().to_bits(),
+            value.to_bits()
         );
     }
 }
@@ -193,8 +193,8 @@ fn deserializing_rejects_values_the_constructors_reject() {
 fn easing_apply() {
     // EaseOutQuad: starts fast, ends slow
     assert!(TransitionEasing::EaseOutQuad.apply(0.5) > 0.5);
-    assert_eq!(TransitionEasing::EaseOutQuad.apply(0.0), 0.0);
-    assert_eq!(TransitionEasing::EaseOutQuad.apply(1.0), 1.0);
+    assert_eq!(TransitionEasing::EaseOutQuad.apply(0.0).to_bits(), 0.0_f32.to_bits());
+    assert_eq!(TransitionEasing::EaseOutQuad.apply(1.0).to_bits(), 1.0_f32.to_bits());
 
     // Linear
     let v = TransitionEasing::Linear.apply(0.5);
@@ -222,8 +222,7 @@ fn easing_roundtrip() {
         assert_eq!(
             easing.as_str().parse::<TransitionEasing>().unwrap(),
             *easing,
-            "Roundtrip failed for {:?}",
-            easing
+            "Roundtrip failed for {easing:?}"
         );
     }
 }
@@ -231,17 +230,16 @@ fn easing_roundtrip() {
 #[test]
 fn easing_clamps_input() {
     // Negative values should clamp to 0
-    assert_eq!(TransitionEasing::Linear.apply(-1.0), 0.0);
-    assert_eq!(TransitionEasing::EaseOutQuad.apply(-0.5), 0.0);
+    assert_eq!(TransitionEasing::Linear.apply(-1.0).to_bits(), 0.0_f32.to_bits());
+    assert_eq!(TransitionEasing::EaseOutQuad.apply(-0.5).to_bits(), 0.0_f32.to_bits());
     // Values > 1 should clamp to 1
-    assert_eq!(TransitionEasing::Linear.apply(2.0), 1.0);
-    assert_eq!(TransitionEasing::EaseOutCubic.apply(1.5), 1.0);
+    assert_eq!(TransitionEasing::Linear.apply(2.0).to_bits(), 1.0_f32.to_bits());
+    assert_eq!(TransitionEasing::EaseOutCubic.apply(1.5).to_bits(), 1.0_f32.to_bits());
     // Spring at clamped t=1 is very close to 1.0 but uses exponential decay
     let spring_at_max = TransitionEasing::Spring.apply(10.0);
     assert!(
         (spring_at_max - 1.0).abs() < 0.01,
-        "Spring at clamped max should be ~1.0, got {}",
-        spring_at_max
+        "Spring at clamped max should be ~1.0, got {spring_at_max}"
     );
 }
 
@@ -259,9 +257,7 @@ fn easing_all_boundaries() {
         let at_one = easing.apply(1.0);
         assert!(
             at_zero.abs() < 0.001,
-            "{:?} at t=0 should be ~0, got {}",
-            easing,
-            at_zero
+            "{easing:?} at t=0 should be ~0, got {at_zero}"
         );
         // Spring uses exponential decay: 1-(1+w)*e^(-w) which doesn't
         // reach exactly 1.0 at t=1.0 for finite omega. Use wider tolerance.
@@ -272,9 +268,7 @@ fn easing_all_boundaries() {
         };
         assert!(
             (at_one - 1.0).abs() < tolerance,
-            "{:?} at t=1 should be ~1, got {}",
-            easing,
-            at_one
+            "{easing:?} at t=1 should be ~1, got {at_one}"
         );
     }
 }
@@ -290,16 +284,12 @@ fn easing_monotonicity() {
     ];
     for easing in &easings {
         let mut prev = easing.apply(0.0);
-        for i in 1..=100 {
-            let t = i as f32 / 100.0;
+        for i in 1_u8..=100 {
+            let t = f32::from(i) / 100.0;
             let val = easing.apply(t);
             assert!(
                 val >= prev - 0.001,
-                "{:?} not monotonic at t={}: {} < {}",
-                easing,
-                t,
-                val,
-                prev
+                "{easing:?} not monotonic at t={t}: {val} < {prev}"
             );
             prev = val;
         }
@@ -312,24 +302,21 @@ fn easing_ease_out_cubic_deceleration() {
     let mid = TransitionEasing::EaseOutCubic.apply(0.5);
     assert!(
         mid > 0.5,
-        "EaseOutCubic at 0.5 should be > 0.5, got {}",
-        mid
+        "EaseOutCubic at 0.5 should be > 0.5, got {mid}"
     );
     // And it should be larger than EaseOutQuad at the same point
     let quad_mid = TransitionEasing::EaseOutQuad.apply(0.5);
     assert!(
         mid > quad_mid,
-        "EaseOutCubic({}) should > EaseOutQuad({}) at t=0.5",
-        mid,
-        quad_mid
+        "EaseOutCubic({mid}) should > EaseOutQuad({quad_mid}) at t=0.5"
     );
 }
 
 #[test]
 fn easing_ease_in_out_cubic_symmetry() {
     // EaseInOutCubic should be symmetric: f(0.5-x) + f(0.5+x) ≈ 1.0
-    for i in 0..=10 {
-        let x = i as f32 / 20.0; // 0.0, 0.05, ..., 0.5
+    for i in 0_u8..=10 {
+        let x = f32::from(i) / 20.0; // 0.0, 0.05, ..., 0.5
         let left = TransitionEasing::EaseInOutCubic.apply(0.5 - x);
         let right = TransitionEasing::EaseInOutCubic.apply(0.5 + x);
         assert!(

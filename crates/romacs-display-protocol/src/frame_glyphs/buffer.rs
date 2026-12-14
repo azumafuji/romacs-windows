@@ -3,73 +3,15 @@
 
 use super::{FrameGlyph, FrameGlyphBuffer, FrameRows, FringeBitmapData, MaterializedFaceData, WindowCursor};
 use crate::cursor::CursorStyle;
-use crate::face::{BoxType, Face, FaceAttributes, UnderlineStyle};
+use crate::face::{BoxLineWidth, BoxType, Face, FaceAttributes, UnderlineStyle};
+use crate::px;
 use crate::types::{Color, DisplayWindowId, FaceId, ImageId, Px};
 use rustc_hash::FxHashMap as HashMap;
 
 impl FrameGlyphBuffer {
-    fn synthesize_face(
-        &self,
-        face_id: FaceId,
-        fg: Color,
-        bg: Option<Color>,
-        font_family: &str,
-        font_weight: u16,
-        italic: bool,
-        font_size: f32,
-        underline: u8,
-        underline_color: Option<Color>,
-        strike_through: u8,
-        strike_through_color: Option<Color>,
-        overline: u8,
-        overline_color: Option<Color>,
-    ) -> Face {
-        let mut attrs = FaceAttributes::empty();
-        if font_weight >= 700 {
-            attrs |= FaceAttributes::BOLD;
-        }
-        if italic {
-            attrs |= FaceAttributes::ITALIC;
-        }
-        let underline_style = UnderlineStyle::from_gnu_code(underline).unwrap_or_default();
-        let has_underline = underline_style != UnderlineStyle::None;
-        if has_underline {
-            attrs |= FaceAttributes::UNDERLINE;
-        }
-        if strike_through > 0 {
-            attrs |= FaceAttributes::STRIKE_THROUGH;
-        }
-        if overline > 0 {
-            attrs |= FaceAttributes::OVERLINE;
-        }
-
-        Face {
-            id: face_id,
-            foreground: fg,
-            background: bg.unwrap_or(Color::TRANSPARENT),
-            underline_color: has_underline.then_some(underline_color).flatten(),
-            overline_color,
-            strike_through_color,
-            box_color: None,
-            font_family: font_family.to_string(),
-            font_size,
-            font_weight,
-            attributes: attrs,
-            underline_style,
-            box_type: BoxType::None,
-            box_line_width: Default::default(),
-            box_vertical_line_width: None,
-            font_ascent: 0,
-            font_descent: 0,
-            underline_thickness: 1,
-            lisp_name: None,
-            default_resolved_font_id: None,
-            underline_placement: crate::face::UnderlinePosition::default(),
-        }
-    }
-
     /// An empty buffer. It reserves nothing: its glyphs grow as a layout
     /// adds them, so a small child frame never holds a full frame's room.
+    #[must_use]
     pub fn new() -> Self {
         Self::unreserved()
     }
@@ -120,6 +62,7 @@ impl FrameGlyphBuffer {
     }
 
     /// Create a new buffer with specified dimensions
+    #[must_use]
     pub fn with_size(width: f32, height: f32) -> Self {
         Self { width, height, ..Self::new() }
     }
@@ -127,6 +70,7 @@ impl FrameGlyphBuffer {
     /// Give face `face_id` a baseline `Face` entry made of these attributes
     /// and font family, for a frame built by hand rather than by layout's
     /// realized faces.
+    #[expect(clippy::too_many_arguments, reason = "layout and hand-built frames publish these GNU face attributes together")]
     pub fn set_face_with_font(
         &mut self,
         face_id: FaceId,
@@ -143,24 +87,39 @@ impl FrameGlyphBuffer {
         overline: u8,
         overline_color: Option<Color>,
     ) {
-        self.faces.insert(
-            face_id,
-            self.synthesize_face(
-                face_id,
-                fg,
-                bg,
-                font_family,
-                font_weight,
-                italic,
-                font_size,
-                underline,
-                underline_color,
-                strike_through,
-                strike_through_color,
-                overline,
-                overline_color,
-            ),
-        );
+        let underline_style = UnderlineStyle::from_gnu_code(underline).unwrap_or_default();
+        let has_underline = underline_style != UnderlineStyle::None;
+        let mut attrs = FaceAttributes::empty();
+        attrs.set(FaceAttributes::BOLD, font_weight >= 700);
+        attrs.set(FaceAttributes::ITALIC, italic);
+        attrs.set(FaceAttributes::UNDERLINE, has_underline);
+        attrs.set(FaceAttributes::STRIKE_THROUGH, strike_through > 0);
+        attrs.set(FaceAttributes::OVERLINE, overline > 0);
+
+        let face = Face {
+            id: face_id,
+            foreground: fg,
+            background: bg.unwrap_or(Color::TRANSPARENT),
+            underline_color: has_underline.then_some(underline_color).flatten(),
+            overline_color,
+            strike_through_color,
+            box_color: None,
+            font_family: font_family.to_string(),
+            font_size,
+            font_weight,
+            attributes: attrs,
+            underline_style,
+            box_type: BoxType::None,
+            box_line_width: BoxLineWidth::default(),
+            box_vertical_line_width: None,
+            font_ascent: 0,
+            font_descent: 0,
+            underline_thickness: 1,
+            lisp_name: None,
+            default_resolved_font_id: None,
+            underline_placement: crate::face::UnderlinePosition::default(),
+        };
+        self.faces.insert(face_id, face);
     }
 
     /// Resolve the face-derived visual attributes for `face_id`.
@@ -170,12 +129,13 @@ impl FrameGlyphBuffer {
     /// `faces`, `background`, and `font_pixel_size`. The not-found fallback is
     /// white fg, frame background, font weight 400, the frame font pixel size,
     /// and no decorations.
+    #[must_use]
     pub fn resolved_face(&self, face_id: FaceId) -> MaterializedFaceData {
         if let Some(face) = self.faces.get(&face_id) {
             MaterializedFaceData {
                 fg: face.foreground,
                 bg: face.background,
-                font_ascent: face.font_ascent.max(0) as f32,
+                font_ascent: px::signed(i64::from(face.font_ascent.max(0))),
                 font_weight: face.font_weight,
                 italic: face.attributes.contains(FaceAttributes::ITALIC),
                 font_size: face.font_size,
@@ -219,6 +179,7 @@ impl FrameGlyphBuffer {
     }
 
     /// Add a decorative cursor at the exact rect layout gives it.
+    #[expect(clippy::too_many_arguments, reason = "layout and frame fixtures pass the four cursor coordinates separately")]
     pub fn add_cursor(
         &mut self,
         window_id: DisplayWindowId,
@@ -245,6 +206,7 @@ impl FrameGlyphBuffer {
     }
 
     /// Return the active (selected window's) cursor, if any.
+    #[must_use]
     pub fn active_cursor(&self) -> Option<&WindowCursor> {
         self.window_cursors.iter().find(|c| c.active)
     }
@@ -284,11 +246,13 @@ impl FrameGlyphBuffer {
     }
 
     /// Get glyph count
+    #[must_use]
     pub fn len(&self) -> usize {
         self.rows.len()
     }
 
     /// Check if empty
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }

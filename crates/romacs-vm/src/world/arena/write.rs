@@ -1,7 +1,10 @@
 //! Writing an arena as an image: its used prefix copied by the kernel
 //! from the memory file behind it, with its free blocks zeroed first
 //! (`write_image`, a builder's; `save::write_save`, a session's).
-use super::*;
+use super::{
+    AsFd, BACKING, BINS, BorrowedFd, CLASSES, FIRST_ARENA, Heap, IMAGE_ARENA, ImageFields, Locked,
+    PAGE, RUN_HEAD, Run, active, class_size, map,
+};
 
 /// Write the arena to FILE as an image with FIELDS (its length is set
 /// here), with holes where the arena never touched a page. The caller
@@ -13,10 +16,14 @@ use super::*;
 /// here loads heap memory as Rust values: the heap holds padding and
 /// unused capacity no Rust value initialized, and reading those bytes,
 /// even to test them for zero, would be undefined behaviour. The file's
-/// extents (SEEK_DATA) say which pages hold data, and copy_file_range,
+/// extents (`SEEK_DATA`) say which pages hold data, and `copy_file_range`,
 /// or pread into a buffer this function owns, moves it. The allocator's
 /// own loads here are of words it stored: the free-list links and run
 /// heads `scrub` follows.
+///
+/// # Errors
+/// The heap must be a builder's arena with room for the padded image.
+/// Copying or sizing the output file can also fail.
 ///
 /// # Safety
 /// FIELDS.root must be the address of a live allocation the image's reader

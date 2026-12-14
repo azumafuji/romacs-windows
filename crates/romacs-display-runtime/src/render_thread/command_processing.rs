@@ -73,9 +73,9 @@ impl RenderApp {
 
     pub(super) fn process_commands_with_waker(
         &mut self,
-        waker: Option<winit::event_loop::EventLoopProxy>,
+        waker: Option<&winit::event_loop::EventLoopProxy>,
     ) -> bool {
-        if let Some(waker) = &waker {
+        if let Some(waker) = waker {
             // A frame socket attached in this drain is read at once.
             #[cfg(target_os = "linux")]
             self.note_external_frames_waker(waker);
@@ -107,7 +107,6 @@ impl RenderApp {
                     self.lifecycle_flags
                         .request_shutdown(super::state::RenderShutdownReason::EvaluatorShutdown);
                     should_exit = true;
-                    continue;
                 }
                 RenderCommand::Window(c) => self.handle_window(c),
                 RenderCommand::Asset(c) => self.handle_asset(c),
@@ -123,7 +122,7 @@ impl RenderApp {
         match &self.clipboard {
             Ok(clipboard) => clipboard.submit(command),
             Err(err) => {
-                let (request, reply) = crate::clipboard::reject_command(command, err.clone());
+                let (request, reply) = crate::clipboard::reject_command(&command, err.clone());
                 self.comms.tell(crate::thread_comm::Fact::Reply { request, reply });
             }
         }

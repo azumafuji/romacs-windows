@@ -37,19 +37,15 @@ fn opaque_pixels(raster: &ColorGlyphRaster) -> Vec<[u8; 4]> {
         .collect()
 }
 
-fn mean(pixels: &[[u8; 4]]) -> [f32; 3] {
+fn mean(pixels: &[[u8; 4]]) -> [f64; 3] {
     let mut sum = [0f64; 3];
     for pixel in pixels {
         for channel in 0..3 {
             sum[channel] += f64::from(pixel[channel]);
         }
     }
-    let count = pixels.len() as f64;
-    [
-        (sum[0] / count) as f32,
-        (sum[1] / count) as f32,
-        (sum[2] / count) as f32,
-    ]
+    let count = f64::from(u32::try_from(pixels.len()).expect("bounded glyph area"));
+    sum.map(|total| total / count)
 }
 
 #[test]
@@ -78,7 +74,7 @@ fn colrv1_emoji_rasterizes_colored_pixels() {
     );
 
     let opaque = opaque_pixels(&raster);
-    let coverage = opaque.len() as f32 / (raster.width * raster.height) as f32;
+    let coverage = px::count(opaque.len()) / px::of(raster.width * raster.height);
     assert!(
         coverage > 0.3,
         "emoji covered only {:.1}% of its bitmap",
@@ -89,8 +85,7 @@ fn colrv1_emoji_rasterizes_colored_pixels() {
     let mean = mean(&opaque);
     assert!(
         mean[0] > mean[1] + 15.0 && mean[2] > mean[1] + 15.0,
-        "expected purple grapes, got mean rgb {:?}",
-        mean
+        "expected purple grapes, got mean rgb {mean:?}"
     );
 }
 
@@ -107,7 +102,7 @@ fn colrv1_emoji_keeps_its_advance_scale_across_sizes() {
         .expect("smiling face paints");
     // The face's emoji are square-ish; quadrupling the size must roughly
     // quadruple the raster, and the placement must scale with it.
-    let ratio = large.width as f32 / small.width as f32;
+    let ratio = px::of(large.width) / px::of(small.width);
     assert!(
         (3.0..=5.0).contains(&ratio),
         "16 px -> {} px, 64 px -> {} px",
@@ -185,7 +180,7 @@ fn zero_and_invalid_sizes_paint_nothing() {
     }
 }
 
-/// The COLRv1 painter follows the instance's coordinates: on the variable
+/// The `COLRv1` painter follows the instance's coordinates: on the variable
 /// Nabla face, two `EDPT` settings paint different layers of the same glyph.
 #[test]
 fn colrv1_variations_change_the_paint() {

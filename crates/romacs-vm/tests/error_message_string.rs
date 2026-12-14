@@ -1,9 +1,10 @@
-//! error-message-string against pinned GNU print_error_message: the
-//! condition's template, the `: ' and `, ' separators, and which data
+//! error-message-string against pinned GNU `print_error_message`: the
+//! condition's template, the `: ` and `, ` separators, and which data
 //! items print with princ rather than prin1.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
-const CASES: &str = r##"
+const CASES: &str = r#"
 (error-message-string '(user-error "abc"))
 (error-message-string (list 'user-error (string-to-unibyte "Thema changed; copy")))
 (error-message-string '(user-error "a" "b" 3))
@@ -27,7 +28,7 @@ const CASES: &str = r##"
 (let ((text-quoting-style 'grave)) (define-error 'romacs-test-quoted "Can't `frob' it") (error-message-string '(romacs-test-quoted 1)))
 (let ((text-quoting-style 'straight)) (define-error 'romacs-test-quoted "Can't `frob' it") (error-message-string '(romacs-test-quoted 1)))
 (error-message-string '(error "x `y' z"))
-"##;
+"#;
 
 fn oracle(expression: &str) -> String {
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
@@ -40,7 +41,7 @@ fn oracle(expression: &str) -> String {
 
 fn romacs(expression: &str) -> String {
     let source = format!("(prin1-to-string (condition-case e {expression} (error (list 'signal e))))");
-    match Vm::new().eval_source(&source).and_then(|v| v.display()) {
+    match eval_display(&mut Vm::new(), &source) {
         Ok(text) => text,
         Err(error) => format!("VM error: {error}"),
     }

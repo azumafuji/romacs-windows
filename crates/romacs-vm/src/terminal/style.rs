@@ -7,7 +7,7 @@ use std::sync::Arc;
 use romacs_layout_input::{CursorKind, Decor, Face, Line};
 
 /// Terminal defaults follow the editor theme: the default colours and the
-/// sixteen base colours (`ansi-color-*' faces) a session has not set itself;
+/// sixteen base colours (`ansi-color-*` faces) a session has not set itself;
 /// a colour the session set, and the 256-colour cube and greys, stay literal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, romacs_snapshot::Snapshot)]
 pub enum TerminalColor {
@@ -43,11 +43,11 @@ pub const DEFAULT_ANSI: [[u8; 3]; 16] = [
 /// A colour at the 0.66 factor a dim cell draws in (Alacritty's factor).
 #[must_use]
 pub const fn dim(rgb: [u8; 3]) -> [u8; 3] {
-    [
-        ((rgb[0] as u32 * 66) / 100) as u8,
-        ((rgb[1] as u32 * 66) / 100) as u8,
-        ((rgb[2] as u32 * 66) / 100) as u8,
-    ]
+    const fn channel(value: u8) -> u8 {
+        // The integer quotient is at most 168, so it fits in one byte.
+        ((value as u16 * 66) / 100).to_le_bytes()[0]
+    }
+    [channel(rgb[0]), channel(rgb[1]), channel(rgb[2])]
 }
 
 /// Underline variant mapped to `romacs_layout_input::Line::style`.
@@ -324,6 +324,14 @@ mod tests {
             weight: 400,
             italic: false,
             width: 5,
+        }
+    }
+
+    #[test]
+    fn dimming_truncates_each_component_at_sixty_six_percent() {
+        for value in u8::MIN..=u8::MAX {
+            let expected = u16::from(value) * 66 / 100;
+            assert_eq!(dim([value; 3]).map(u16::from), [expected; 3]);
         }
     }
 

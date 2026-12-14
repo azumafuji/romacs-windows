@@ -1,12 +1,12 @@
 //! Early and background trees, lazy parsing and the guard across Lisp notifiers.
-use super::{Fault, Leaf, Out, R, RefCell, Value, data, fixnum, native, ts};
+use super::{Fault, Leaf, Out, R, RefCell, Value, data, native, ts};
 use std::rc::Rc;
 
 impl Leaf<'_> {
     /// A tree for PARSER's parse that another parser of its buffer already
     /// has: one with the same grammar that sees all of the same accessible
     /// text and has parsed it since the last edit, so a copy replaces the
-    /// parse. c-ts-mode's `for-each' parser is why: until it finds a FOR_EACH
+    /// parse. c-ts-mode's `for-each` parser is why: until it finds a `FOR_EACH`
     /// tail it sees what the primary sees, and would parse every C file, and
     /// then every edit, a second time. A FIRST parse takes only a tree parsed
     /// from nothing, as its own would be; a reparse takes the twin's, which
@@ -19,7 +19,7 @@ impl Leaf<'_> {
     fn ts_twin_tree(&self, parser: Value, first: bool) -> Option<native::Tree> {
         let p = self.ts_parser(parser).ok()?;
         let (core, native) = (p.core.borrow(), p.native.borrow());
-        let length = (core.visible.1 - core.visible.0) as u32;
+        let length = u32::try_from(core.visible.1 - core.visible.0).ok()?;
         if !native.sees_all(length) {
             return None;
         }
@@ -43,7 +43,7 @@ impl Leaf<'_> {
         })
     }
 
-    /// `romacs--treesit-parse-early': start the first parse of the current
+    /// `romacs--treesit-parse-early`: start the first parse of the current
     /// buffer's accessible text for LANGUAGE, t when it started; LANGUAGE nil
     /// abandons one. Nothing starts in a buffer with parsers.
     pub(crate) fn ts_parse_early(&mut self, language: Value) -> Out {
@@ -73,7 +73,7 @@ impl Leaf<'_> {
         self.ts_registry_mut(base)?.early = early;
         Ok(Value::from_bool(started))
     }
-    /// `romacs--treesit-parsing-p': whether the current buffer's early parse
+    /// `romacs--treesit-parsing-p`: whether the current buffer's early parse
     /// has not given a tree yet, so that asking for one would wait.
     pub(crate) fn ts_parsing_p(&mut self) -> Out {
         let buffer = self.current_buffer()?;
@@ -94,7 +94,7 @@ impl Leaf<'_> {
         ts::note_early_landed();
         let (core, native) = (core.borrow(), native.borrow());
         let visible = core.visible;
-        if native.language().as_ref() != Some(&early.language) || !native.sees_all((visible.1 - visible.0) as u32) {
+        if native.language().as_ref() != Some(&early.language) || !native.sees_all(u32::try_from(visible.1 - visible.0).ok()?) {
             return None;
         }
         let (tree, region, edited) = early.finish(self.ts_buffer_text(base)?)?;
@@ -186,9 +186,9 @@ impl Leaf<'_> {
         !c.need_reparse && c.tree.is_some() && c.visible == (region.begv_byte, region.zv_byte)
     }
 
-    /// treesit_ensure_parsed up to its notifiers: the changed ranges when it
+    /// `treesit_ensure_parsed` up to its notifiers: the changed ranges when it
     /// parsed, None when no parse was due. A parse leaves the parser
-    /// `within_reparse' for its notifiers (`ts_reparse_done'); an error, not.
+    /// `within_reparse` for its notifiers (`ts_reparse_done`); an error, not.
     pub(crate) fn ts_reparse(&mut self, parser: Value) -> R<Option<Value>> {
         if self.ts_reparse_clean(parser) || self.ts_parser(parser)?.within_reparse {
             return Ok(None);
@@ -260,7 +260,7 @@ impl Leaf<'_> {
         let (buffer, native) = (p.buffer, p.native.clone());
         loop {
             let text = self.ts_buffer_text(buffer).filter(|_| self.lifecycle_live_p(buffer)).map(|t| &**t);
-            let reader = ts::Reader::new(text, ((visible.0 - 1) as usize, (visible.1 - 1) as usize));
+            let reader = ts::Reader::new(text, visible);
             if let Ok(tree) = native.borrow_mut().parse_until(old, &reader, &self.native_stop()) {
                 return Ok(tree);
             }
@@ -275,13 +275,13 @@ impl Leaf<'_> {
         let Some(changed) = changed else {
             let region = self.ts_region(buffer)?;
             let (begv, zv) = (self.ts_char(buffer, region.begv_byte)?, self.ts_char(buffer, region.zv_byte)?);
-            let whole = self.cons(fixnum(begv), fixnum(zv));
+            let whole = self.cons(Value::expect_fixnum(begv), Value::expect_fixnum(zv));
             return Ok(self.cons(whole, Value::NIL));
         };
         let mut pairs = Vec::with_capacity(changed.len());
         for (b, e) in changed {
             let (b, e) = (self.ts_char(buffer, visible_beg + i64::from(b))?, self.ts_char(buffer, visible_beg + i64::from(e))?);
-            pairs.push(self.cons(fixnum(b), fixnum(e)));
+            pairs.push(self.cons(Value::expect_fixnum(b), Value::expect_fixnum(e)));
         }
         Ok(self.list(&pairs))
     }

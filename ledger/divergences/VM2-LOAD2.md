@@ -1,5 +1,9 @@
-## Detail
+## Recursive source loads
 
-| crate | file | entries |
-|---|---|---|
-| VM2-LOAD2 | Re-entrant `load` of a file already being loaded | `Fload` refuses a file only when it is already being loaded more than three times (`src/lread.c:1309-1314`, "Recursive load"); `Frequire` refuses a feature only when it is already being required more than three times (`src/fns.c`, "Recursive `require' for feature `%s'"). `provide` takes effect when evaluated, so a file that provides before requiring its partner (calendar.el:163 then :164) satisfies the partner's `require` mid-load; a file whose partner requires it BEFORE it provides is loaded again, nested, and that is fine in GNU. Measured (`crates/romacs-vm/evidence/autoload-load/cyclic-require.txt`): loading calendar, org, org-agenda, gnus and vc-git from source makes 892 requires with 7 re-entrant ones, 6 already satisfied by an early `provide` and ONE genuine nested reload, `gnus-sum.el` required again from `gnus-group.el` | `provide` is immediate in VM2 too, so every early-provide cycle (calendar/cal-menu, cl-lib/cl-macs, cl-lib/cl-seq) behaves as in GNU, and the late-provide cycle errors as GNU does (condition `error`, VM2's text). But VM2's loader refuses ANY re-entrant load of a file still being loaded ("recursive source load"), so a file that loads itself, and the gnus-sum/gnus-group shape, fail where GNU succeeds (fixture: GNU `(gs 2 (gg gs))`, VM2 `(error)`) | **Package-observable** for Gnus (`gnus-sum`) and any file that re-enters its own load. Org and calendar do not need it. Not changed by vm2/autoload; belongs to the loader | <!-- symbols: load, require, provide, features -->
+| # | Operation | GNU | Romacs | Evidence |
+|---|---|---|---|---|
+| VM2-LOAD2 | A feature requires itself before calling `provide` | `require` counts active requests for that feature and reports a recursive require naming the feature. | The loader counts active loads of the same canonical file and reports a recursive load naming the file. It also caps total source nesting at 128. | For a single file requiring itself, both run its body four times. Compare GNU `src/fns.c` and `src/lread.c` with [source admission](../../crates/romacs-vm/src/loader/source.rs). The [load tests](../../crates/romacs-vm/tests/real_ert_load.rs) check a recursive `load` against GNU. | <!-- symbols: load, require -->
+
+A file can load again before it finishes. If A requires B before providing A,
+and B provides B before requiring A, both editors run A twice and load both
+features successfully.

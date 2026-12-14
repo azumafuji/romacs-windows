@@ -9,9 +9,11 @@
 //! sessions print one line a case; the test compares them.
 #[path = "support/installed.rs"]
 mod installed;
+#[path = "support/cases.rs"]
+mod cases;
 use std::process::Command;
 
-const PRELUDE: &str = r###";;; -*- lexical-binding: t -*-
+const PRELUDE: &str = r#";;; -*- lexical-binding: t -*-
 (setq process-error-pause-time 0)
 (defvar po-errors nil)
 (setq command-error-function (lambda (data context _caller) (push (list context data) po-errors)))
@@ -32,9 +34,9 @@ const PRELUDE: &str = r###";;; -*- lexical-binding: t -*-
       (when (buffer-live-p buf) (kill-buffer buf)))))
 (defun po-out (&optional text) (list "printf" (or text "abc\\ndef\\n")))
 (defun po-insert (s) (lambda (_p b) (with-current-buffer b (insert s))))
-"###;
+"#;
 
-const CASES: &str = r###"(po-run (po-out) #'ignore)
+const CASES: &str = r#"(po-run (po-out) #'ignore)
 (po-run (po-out) (lambda (p b) (with-current-buffer b (insert "XY") (set-marker (process-mark p) 2) (goto-char 1))))
 (po-run (po-out) (lambda (p b) (with-current-buffer b (insert "XY") (set-marker (process-mark p) 2) (goto-char 2))))
 (po-run (po-out) (lambda (p b) (with-current-buffer b (insert "XY") (set-marker (process-mark p) 2) (goto-char 3))))
@@ -72,26 +74,7 @@ const CASES: &str = r###"(po-run (po-out) #'ignore)
 (let ((p (make-process :name "w" :command '("sleep" "5") :noquery t)) (ran nil)) (run-at-time 0 nil (lambda () (setq ran 'ran))) (prog1 (list (accept-process-output p 0.05 nil t) ran) (delete-process p)))
 (let* ((p (make-process :name "w" :command '("sleep" "5") :noquery t)) (ran nil) (timer (run-at-time 0 nil (lambda () (setq ran 'ran))))) (prog1 (list (accept-process-output p 0.05 nil 1) ran) (cancel-timer timer) (delete-process p)))
 (let* ((log nil) (p (make-process :name "w" :command '("true") :noquery t :sentinel (lambda (_p m) (push m log))))) (while (process-live-p p) (accept-process-output p 0.05)) (accept-process-output nil 0 10) log)
-"###;
-
-fn probe() -> String {
-    let mut text = PRELUDE.to_owned();
-    for case in CASES.lines().filter(|line| !line.is_empty()) {
-        text.push_str(&format!("(prin1 (condition-case e {case} (error (list 'signal e))))\n(princ \"\\n@@\\n\")\n"));
-    }
-    text
-}
-
-fn run(binary: &str, dir: &std::path::Path) -> (Option<i32>, String, String) {
-    std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(dir.join("probe.el"), probe()).unwrap();
-    let output = Command::new(binary).args(["-Q", "--batch", "-l", "probe.el"]).current_dir(dir)
-        .env("HOME", dir).env("XDG_CONFIG_HOME", dir.join("config")).env("XDG_CACHE_HOME", dir.join("cache"))
-        .env("XDG_DATA_HOME", dir.join("data")).env("XDG_STATE_HOME", dir.join("state"))
-        .output().unwrap();
-    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
-    (output.status.code(), text(output.stdout), text(output.stderr))
-}
+"#;
 
 /// Each case's printed result, up to the separator line after it.
 fn results(output: &str) -> Vec<String> {
@@ -102,6 +85,8 @@ fn results(output: &str) -> Vec<String> {
 fn process_output_matches_pinned_gnu() {
     let gnu = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let root = std::env::temp_dir().join(format!("romacs-process-output-{}", std::process::id()));
+    let probe = cases::probe(PRELUDE, CASES, r#"(princ "\n@@\n")"#);
+    let run = |binary: &str, dir: &std::path::Path| cases::run(&mut Command::new(binary), dir, &probe);
     let expected = run(&gnu, &root.join("gnu"));
     let actual = run(installed::romacs(), &root.join("romacs"));
     let _ = std::fs::remove_dir_all(&root);

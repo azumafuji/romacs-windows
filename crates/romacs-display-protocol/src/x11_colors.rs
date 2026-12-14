@@ -19,7 +19,22 @@
 //! `rgb:R/G/B` / `rgbi:R/G/B` forms -- plus the name database. The evaluator
 //! reads the 16-bit channels; a renderer takes each channel's high byte.
 
-include!(concat!(env!("OUT_DIR"), "/x11_colors.rs"));
+/// Every name in file order, as `etc/rgb.txt` spells it.
+pub const X11_COLOR_NAMES: &[&str] = include!(concat!(env!("OUT_DIR"), "/x11_names.rs"));
+
+fn named_rgb(name: &str) -> Option<(u8, u8, u8)> {
+    include!(concat!(env!("OUT_DIR"), "/x11_lookup.rs"))
+}
+
+/// Look up one X11 color name, case-insensitively.
+#[must_use]
+pub fn x11_color_lookup(name: &str) -> Option<(u8, u8, u8)> {
+    if name.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase()) {
+        named_rgb(name)
+    } else {
+        named_rgb(&name.to_lowercase())
+    }
+}
 
 /// Resolve one color *value* the way GNU hands it to its color hook: a numeric
 /// spec (`#`-hex, `rgb:`, `rgbi:`) or a name in the X11 database.
@@ -74,7 +89,7 @@ fn parse_hex_color_comp(component: &[u8]) -> Option<u16> {
         value = (value << 4) | u32::from(digit);
     }
     let max_value = (1u32 << (digits * 4)) - 1;
-    Some((value * 65535 / max_value) as u16)
+    u16::try_from(value * u32::from(u16::MAX) / max_value).ok()
 }
 
 /// Decimal float component in [0,1], scaled to 16 bits.
@@ -98,7 +113,13 @@ fn parse_float_color_comp(component: &[u8]) -> Option<u16> {
         std::str::from_utf8(component).ok()?.parse().ok()?
     };
     if (0.0..=1.0).contains(&value) {
-        Some((value * 65535.0).round_ties_even() as u16)
+        let channel = (value * f64::from(u16::MAX)).round_ties_even();
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a normalized finite component rounds into the 16-bit channel range"
+        )]
+        Some(channel as u16)
     } else {
         None
     }

@@ -22,18 +22,11 @@ pub(super) struct Turns {
     /// Waiting command turns C-g was typed in the buffers of
     /// (`Vm::take_turn_quits`).
     pub(super) quits: Vec<romacs_core::TurnId>,
-    /// The host ran this redisplay's Lisp as a turn (`Vm::run_redisplay_turn`):
-    /// the frame's snapshot runs none.
-    pub(super) redisplay_hosted: bool,
     /// The terminal closed under the running turn, which stops at its wait.
     closed: bool,
     /// The user's selection the running resumed turn's replaced
     /// (`turn_selection.rs`).
     pub(super) swapped: Option<crate::turn_selection::Swapped>,
-    /// The running resumed turn's window went while it waited, and no
-    /// other shows its buffer: its next quit look signals instead
-    /// (`Vm::take_window_lost`).
-    pub(super) window_lost: bool,
     /// Waits a host turn blocked on in place, by site (`Vm::turn_blocks`).
     blocks: std::collections::BTreeMap<&'static str, u64>,
     /// The same, by the turn that blocked, until it takes them
@@ -147,6 +140,16 @@ pub(super) struct ParkedTurn {
 }
 
 impl Vm {
+    /// Turn-local debug stops leave and return with the stack. The call
+    /// counter belongs to the VM and continues in the incoming stack.
+    fn install_turn_stack(&mut self, mut next: Mutator, rest: MutatorRest) -> (Mutator, MutatorRest) {
+        self.mutator.backtrace.hand_off_tokens(&mut next.backtrace);
+        let old = std::mem::replace(&mut self.mutator, next);
+        let old_rest = std::mem::replace(&mut self.mutator_rest, rest);
+        self.sync_call_flags();
+        (old, old_rest)
+    }
+
     /// The running turn's state taken out of the VM, a fresh pair in its
     /// place: mutator and rest, bindings, loader, macro, typing, keys and
     /// command context.
@@ -154,17 +157,15 @@ impl Vm {
         let mut next = Mutator::new();
         next.process_signals = false;
         next.current_stream = self.mutator.current_stream;
-        self.mutator.backtrace.hand_off_tokens(&mut next.backtrace);
         let nested = self.owner_turns.spare.pop().unwrap_or_default();
         let mut input = CommandKeys::default();
         self.store_stream(Store::Park(&mut input, self.owner_turns.owner.and(self.running_turn())));
+        let callbacks = self.parked_callbacks();
+        let queues = self.parked_queues();
+        let (mutator, rest) = self.install_turn_stack(next, nested);
         ParkedTurn {
-            callbacks: self.parked_callbacks(),
-            queues: self.parked_queues(),
-            mutator: std::mem::replace(&mut self.mutator, next),
-            rest: std::mem::replace(&mut self.mutator_rest, nested),
-            bindings, input,
-            loader: self.loader.take_active(),
+            callbacks, queues, mutator, rest, bindings, input,
+            loader: std::mem::take(&mut self.loader.active),
             macros: self.macro_record.take_active(),
             typing: self.typing.park_active(),
             command_variables,
@@ -201,11 +202,9 @@ impl Vm {
     /// (`take_turn`).
     pub(super) fn put_turn(&mut self, id: romacs_core::TurnId, mut parked: ParkedTurn) {
         if parked.deferred_status { self.subprocesses.tick += 1; }
-        self.mutator.backtrace.hand_off_tokens(&mut parked.mutator.backtrace);
-        self.mutator = parked.mutator;
-        let rest = std::mem::replace(&mut self.mutator_rest, parked.rest);
+        let (_, rest) = self.install_turn_stack(parked.mutator, parked.rest);
         self.owner_turns.spare.push(rest);
-        self.loader.restore_active(parked.loader);
+        self.loader.active = parked.loader;
         self.macro_record.restore_active(parked.macros);
         self.store_stream(Store::Resume(&mut parked.input, id));
         self.typing.restore_active(parked.typing);
@@ -263,7 +262,7 @@ impl Vm {
     /// C-g in BUFFER, a waiting command turn's (LAST its key): the host
     /// resumes with `Woke::Quit` (`Vm::take_turn_quits`) the turn writing
     /// it, else the first waiting for it. The keys queued behind it run
-    /// after, as GNU's `cmd_error' leaves type-ahead alone (keyboard.c).
+    /// after, as GNU's `cmd_error` leaves type-ahead alone (keyboard.c).
     pub(crate) fn route_waiting_quit(&mut self, buffer: Value, last: Value) -> bool {
         if self.parked_prompt().is_some() || last.integer_value() != Some(crate::QUIT_CHAR) { return false; }
         let Some(id) = self.waiting_quit_target(buffer) else { return false };

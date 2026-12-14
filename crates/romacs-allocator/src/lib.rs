@@ -14,20 +14,21 @@ fn read_usize(name: &std::ffi::CStr) -> Option<usize> {
     // `len` is `value`'s size, the size jemalloc's `size_t` statistics have.
     // No new value is written (null, 0).
     let rc = unsafe {
-        tikv_jemalloc_sys::mallctl(name.as_ptr(), (&raw mut value).cast(), &mut len, std::ptr::null_mut(), 0)
+        tikv_jemalloc_sys::mallctl(name.as_ptr(), (&raw mut value).cast(), &raw mut len, std::ptr::null_mut(), 0)
     };
     (rc == 0).then_some(value)
 }
 
 /// The bytes the allocator's blocks hold and the bytes it keeps
 /// resident, as of now.
+#[must_use]
 pub fn stats() -> Option<(usize, usize)> {
     let mut epoch = 1u64;
     let mut len = size_of::<u64>();
     // SAFETY: "epoch" reads and writes a `uint64_t`; both pointers address
     // the live local `epoch`, and `len` is its size.
     unsafe {
-        tikv_jemalloc_sys::mallctl(c"epoch".as_ptr(), (&raw mut epoch).cast(), &mut len, (&raw mut epoch).cast(), len);
+        tikv_jemalloc_sys::mallctl(c"epoch".as_ptr(), (&raw mut epoch).cast(), &raw mut len, (&raw mut epoch).cast(), len);
     }
     Some((read_usize(c"stats.allocated")?, read_usize(c"stats.resident")?))
 }

@@ -1,5 +1,6 @@
 //! GNU editfns.c's host-name value and callable accessor.
-use super::*;
+use super::{Fault, Leaf, Next, Out, Step, Value, Vm, data};
+use crate::numbers::bignum_ops::NumRef;
 
 pub(crate) fn initial_value(vm: &mut Vm) -> Value {
     let host = crate::host::system_name().unwrap_or_else(|_| "unknown".into());
@@ -17,20 +18,23 @@ fn system_name(cx) {
 }}
 
 defsubr! { name = "emacs-pid", gnu = "editfns.c:1292", effect = Reads,
-fn emacs_pid(_cx) {
-    Ok(Value::integer(i64::from(crate::host::pid())).expect("pid is a fixnum"))
+fn emacs_pid(_cx) -> Value {
+    Value::expect_fixnum(crate::host::pid())
 }}
 
 // Fsleep_for: GNU waits in wait_reading_process_output, which also runs
 // timers and reads subprocess output (prims/process_wait.rs).
 defsubr! { name = "sleep-for", gnu = "dispnew.c:6894", effect = Global,
-fn sleep_for(cx, seconds: Value; optional milliseconds: Value) -> Step {
-    // extract_float: any integer or float.
-    let mut duration = if let Some(n) = seconds.integer_value() { n as f64 }
-        else if let Some(n) = cx.bigint_value(seconds) { if n.sign() == num_bigint::Sign::Minus { f64::NEG_INFINITY } else { f64::INFINITY } }
-        else { cx.float_value(seconds).map_err(|_| Fault::Wrong("numberp", seconds))? };
+fn sleep_for(cx, seconds: Value; optional milliseconds: Value) -> Next {
+    // A bignum already exceeds either end of the sleep interval.
+    let mut duration = match cx.number(seconds)? {
+        NumRef::Big(n) if n.is_negative() => f64::NEG_INFINITY,
+        NumRef::Big(_) => f64::INFINITY,
+        n => n.to_f64(),
+    };
     if milliseconds != Value::NIL {
-        duration += milliseconds.integer_value().ok_or_else(|| Fault::Wrong("fixnump", milliseconds))? as f64 / 1000.0;
+        let millis = milliseconds.integer_value().ok_or_else(|| Fault::Wrong("fixnump", milliseconds))?;
+        duration += NumRef::Fix(millis).to_f64() / 1000.0;
     }
     Ok(sleep_seconds(cx, duration))
 }}
@@ -47,7 +51,7 @@ pub(crate) fn sleep_seconds(cx: &mut Leaf<'_>, duration: f64) -> Step {
 }
 
 /// The wait returns as soon as it reads output, so wait again until the
-/// end time saved after the wait function, as Fsleep_for loops.
+/// end time saved after the wait function, as `Fsleep_for` loops.
 fn slept(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let remaining = cx.float_value(saved[1])? - now();
     if remaining <= 0.0 { return Ok(Step::Done(Value::NIL)); }
@@ -56,23 +60,22 @@ fn slept(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 
 fn sleep_slice(cx: &mut Leaf<'_>, remaining: f64, saved: &[Value]) -> Step {
     let limit = cx.float(remaining);
-    let zero = Value::integer(0).expect("fixnum");
+    let zero = Value::expect_fixnum(0);
     Step::Call { f: saved[0], args: vec![limit, Value::NIL, zero], then: slept, saved: saved.to_vec() }
 }
 
-/// current_timespec, as `float-time' reads it.
+/// `current_timespec`, as `float-time` reads it.
 fn now() -> f64 {
     crate::host::clock().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
-/// emacs.c:658-666's Fcopy_sequence of the variable: a fresh string (or nil).
+/// emacs.c:658-666's `Fcopy_sequence` of the variable: a fresh string (or nil).
 fn copied_variable(cx: &mut Leaf<'_>, name: &str) -> Out {
     let symbol = cx.intern(name);
     let value = cx.variable_value(symbol)?.unwrap_or(Value::NIL);
     if value == Value::NIL { return Ok(value); }
     let view = cx.string_view(value)?;
-    let (bytes, multibyte) = (view.bytes().to_vec(), view.is_multibyte());
-    Ok(cx.make_string(bytes, multibyte))
+    Ok(cx.make_string(view.bytes, view.multibyte))
 }
 
 defsubr! { name = "invocation-name", gnu = "emacs.c:658", effect = Reads,
@@ -83,17 +86,31 @@ fn invocation_directory(cx) { copied_variable(cx, "invocation-directory") }}
 
 // (romacs-runtime-epoch): the generation of the runtime tree this executable was built for.
 defsubr! { name = "romacs-runtime-epoch", gnu = "romacs:runtime-epoch", effect = Reads,
-fn romacs_runtime_epoch(cx) {
-    Ok(cx.string(crate::host::RUNTIME_EPOCH))
+fn romacs_runtime_epoch(cx) -> Value {
+    cx.string(crate::host::RUNTIME_EPOCH)
 }}
 
 // (romacs-version): the Romacs release this executable was built as, the
 // workspace's version (build.rs); `emacs-version' stays GNU's, for packages.
 defsubr! { name = "romacs-version", gnu = "romacs:version", effect = Reads,
-#[expect(clippy::unnecessary_wraps, reason = "a leaf primitive's body returns Out; a constant cannot fail")]
-fn romacs_version(cx) {
-    Ok(cx.string(env!("ROMACS_VERSION")))
+fn romacs_version(cx) -> Value {
+    cx.string(env!("ROMACS_VERSION"))
 }}
 
 defsubr! { name = "byteorder", gnu = "data.c:3695", effect = Pure,
-fn byteorder(_cx) { Ok(Value::integer(if cfg!(target_endian = "little") { 108 } else { 66 }).unwrap()) }}
+fn byteorder(_cx) -> Value { Value::expect_fixnum(if cfg!(target_endian = "little") { b'l' } else { b'B' }) }}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn sleep_accepts_signed_seconds_and_requires_fixnum_milliseconds() -> crate::Result<()> {
+        let mut vm = crate::Vm::new();
+        let result = vm.eval_source_raw("(list
+            (sleep-for -1 1) (sleep-for -1.5) (sleep-for -100000000000000000000)
+            (condition-case e (sleep-for 'bad) (error e))
+            (condition-case e (sleep-for 0 0.5) (error e)))")?;
+        assert_eq!(vm.display(result)?,
+            "(nil nil nil (wrong-type-argument numberp bad) (wrong-type-argument fixnump 0.5))");
+        Ok(())
+    }
+}

@@ -19,6 +19,7 @@ pub enum CursorStyle {
 
 impl CursorStyle {
     /// Returns true if this is a hollow cursor.
+    #[must_use]
     pub fn is_hollow(&self) -> bool {
         matches!(self, Self::Hollow)
     }
@@ -30,6 +31,7 @@ impl CursorStyle {
     /// filled box uses inverse video — the glyph under it is redrawn in the
     /// cursor foreground color during the text pass — so it is not separable
     /// from the static scene and must go through a full render.
+    #[must_use]
     pub fn is_clean_top_layer(&self) -> bool {
         !matches!(self, Self::FilledBox)
     }

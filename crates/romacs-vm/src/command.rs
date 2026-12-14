@@ -1,5 +1,5 @@
 //! Owned command boundary. Lisp-visible state stays in ordinary traced slots.
-use super::*;
+use super::{Builder, Form, Primitive, Result, Value, Vm, data, threaded};
 use crate::repr::{call, quote, sym};
 use crate::brand::{Gc, Mx};
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -8,7 +8,7 @@ pub enum CommandEvent {
     Named(String),
     /// A wheel or button event at a pixel of the top frame: the reader
     /// makes it Lisp's event, its position and click count with it
-    /// (`romacs--pointer-event').
+    /// (`romacs--pointer-event`).
     Pointer(PointerEvent),
 }
 impl CommandEvent {
@@ -22,7 +22,7 @@ impl CommandEvent {
     }
 }
 /// What the pointer did at (X, Y) of the top-level frame, in its pixels.
-/// MODIFIERS is the event symbol's modifier prefix (`C-M-').
+/// MODIFIERS is the event symbol's modifier prefix (`C-M-`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PointerEvent {
     pub x: i32,
@@ -38,7 +38,7 @@ pub enum PointerAction {
     Wheel { direction: &'static str, lines: u32 },
 }
 impl PointerAction {
-    /// The symbol's base: `down-mouse-1', `mouse-1', `wheel-down'.
+    /// The symbol's base: `down-mouse-1`, `mouse-1`, `wheel-down`.
     #[must_use]
     pub fn base(self) -> String {
         match self {
@@ -53,14 +53,14 @@ impl PointerAction {
 }
 impl PointerEvent {
     /// The event as the reader's Lisp takes it, which makes it a mouse
-    /// event: `(romacs-pointer PREFIX BASE X Y LINES AGE)', PREFIX and BASE
+    /// event: `(romacs-pointer PREFIX BASE X Y LINES AGE)`, PREFIX and BASE
     /// symbols, PREFIX nil for none, AGE the milliseconds since it arrived.
     pub(super) fn value(&self, vm: &mut Vm, age: std::time::Duration) -> Result<Value> {
         let head = vm.intern("romacs-pointer");
         let prefix = if self.modifiers.is_empty() { Value::NIL } else { vm.intern(&self.modifiers) };
         let base = vm.intern(&self.action.base());
-        let (x, y) = (Value::integer(i64::from(self.x))?, Value::integer(i64::from(self.y))?);
-        let lines = Value::integer(i64::from(self.action.lines()))?;
+        let (x, y) = (Value::integer(self.x)?, Value::integer(self.y)?);
+        let lines = Value::integer(self.action.lines())?;
         let age = Value::integer(i64::try_from(age.as_millis()).unwrap_or(i64::MAX >> 3))?;
         Ok(vm.list_value(&[head, prefix, base, x, y, lines, age]))
     }
@@ -116,6 +116,15 @@ pub(crate) fn host_outcome(vm: &mut Vm, (): (), ran: Result<Value>) -> Result<Ho
     };
     Ok(Some((command, signal)))
 }
+fn head_is(form: Option<&Form>, name: &str) -> bool {
+    match form {
+        Some(Form::List(items) | Form::Dotted(items, _)) => {
+            matches!(items.first(), Some(Form::Sym(s)) if s == name)
+        }
+        _ => false,
+    }
+}
+
 impl Vm {
     pub(super) fn form_is_string(&self, form: &Form) -> bool {
         match form {
@@ -124,17 +133,49 @@ impl Vm {
             _ => false,
         }
     }
-    /// A lambda expression, compiled as GNU `Ffunction' (eval.c:575-623) builds
+    /// `defun' (byte-run.el:462-487) first takes its metadata forms in any
+    /// order, as `byte-run--parse-body' does (byte-run.el:324-356): the
+    /// first docstring (a string with more body, or `(:documentation
+    /// FORM)') unless a `declare' or `interactive' came before it, the
+    /// `declare' forms, and the first `interactive'. Out-of-order or
+    /// repeated ones are dropped (GNU warns). It rebuilds the lambda as
+    /// DOC, INTERACTIVE, BODY, with `(nil)' for an empty body.
+    fn definition_body(&self, body: &[Form]) -> Vec<Form> {
+        let (mut doc, mut declared, mut iform, mut j) = (None, false, None, 0);
+        while let Some(form) = body.get(j) {
+            let docstring = self.form_is_string(form) && j + 1 < body.len()
+                || head_is(Some(form), ":documentation");
+            if docstring {
+                if doc.is_none() && !declared && iform.is_none() {
+                    doc = Some(form.clone());
+                }
+            } else if head_is(Some(form), "declare") {
+                declared |= iform.is_none();
+            } else if head_is(Some(form), "interactive") {
+                iform.get_or_insert_with(|| form.clone());
+            } else {
+                break;
+            }
+            j += 1;
+        }
+        let mut rebuilt: Vec<Form> = doc.into_iter().chain(iform).chain(body[j..].iter().cloned()).collect();
+        if rebuilt.is_empty() {
+            rebuilt.push(sym("nil"));
+        }
+        rebuilt
+    }
+
+    /// A lambda expression, compiled as GNU `Ffunction` (eval.c:575-623) builds
     /// an interpreted closure: after an optional docstring (a string with more
-    /// body after it, or `(:documentation FORM)'), a leading `(interactive
-    /// SPEC . MODES)' is taken out of the body and becomes the closure's
-    /// interactive spec, `[SPEC MODES]' when MODES is non-nil, as
-    /// make-interpreted-closure makes CLOSURE_INTERACTIVE (`command-modes'
-    /// reads MODES; `interactive-form' gives SPEC alone).
-    /// For a `defun' body, GNU's `defun' macro (byte-run.el) also lets the
-    /// `declare' forms come before it. Romacs closures have no
-    /// CLOSURE_INTERACTIVE slot, so the spec is registered against the closure
-    /// object by `#:vm2-set-interactive-form', with a thunk compiled in the
+    /// body after it, or `(:documentation FORM)`), a leading `(interactive
+    /// SPEC . MODES)` is taken out of the body and becomes the closure's
+    /// interactive spec, `[SPEC MODES]` when MODES is non-nil, as
+    /// make-interpreted-closure makes `CLOSURE_INTERACTIVE` (`command-modes`
+    /// reads MODES; `interactive-form` gives SPEC alone).
+    /// For a `defun` body, GNU's `defun` macro (byte-run.el) also lets the
+    /// `declare` forms come before it. Romacs closures have no
+    /// `CLOSURE_INTERACTIVE` slot, so the spec is registered against the closure
+    /// object by `#:vm2-set-interactive-form`, with a thunk compiled in the
     /// same lexical environment when SPEC must be evaluated (callint.c:309-319
     /// evaluates it in the closure's environment).
     pub(super) fn closure(
@@ -145,48 +186,9 @@ impl Vm {
         definition: bool,
         exposed: bool,
     ) -> Result<usize> {
-        let head_is = |form: Option<&Form>, name: &str| match form {
-            Some(Form::List(items) | Form::Dotted(items, _)) => {
-                matches!(items.first(), Some(Form::Sym(s)) if s == name)
-            }
-            _ => false,
-        };
         let params = args.list()?;
-        // `defun' (byte-run.el:462-487) first takes its metadata forms in any
-        // order, as `byte-run--parse-body' does (byte-run.el:324-356): the
-        // first docstring (a string with more body, or `(:documentation
-        // FORM)') unless a `declare' or `interactive' came before it, the
-        // `declare' forms, and the first `interactive'. Out-of-order or
-        // repeated ones are dropped (GNU warns). It rebuilds the lambda as
-        // DOC, INTERACTIVE, BODY, with `(nil)' for an empty body.
-        let parsed: Vec<Form>;
-        let body: &[Form] = if definition {
-            let (mut doc, mut declared, mut iform, mut j) = (None, false, None, 0);
-            while let Some(form) = body.get(j) {
-                let docstring = self.form_is_string(form) && j + 1 < body.len()
-                    || head_is(Some(form), ":documentation");
-                if docstring {
-                    if doc.is_none() && !declared && iform.is_none() {
-                        doc = Some(form.clone());
-                    }
-                } else if head_is(Some(form), "declare") {
-                    declared |= iform.is_none();
-                } else if head_is(Some(form), "interactive") {
-                    iform.get_or_insert_with(|| form.clone());
-                } else {
-                    break;
-                }
-                j += 1;
-            }
-            let mut rebuilt: Vec<Form> = doc.into_iter().chain(iform).chain(body[j..].iter().cloned()).collect();
-            if rebuilt.is_empty() {
-                rebuilt.push(sym("nil"));
-            }
-            parsed = rebuilt;
-            &parsed
-        } else {
-            body
-        };
+        let parsed = definition.then(|| self.definition_body(body));
+        let body = parsed.as_deref().unwrap_or(body);
         // `(:documentation FORM)': GNU evaluates FORM when the closure is
         // made (eval_sub, eval.c:594-600) and takes it out of the body. Romacs
         // retains the resulting object in CLOSURE_DOC_STRING, as it does a
@@ -202,10 +204,7 @@ impl Vm {
             _ => 0,
         };
         if i == 1 {
-            let doc = self.literal(&body[0])?;
-            let register = builder.reg();
-            builder.emit(Op::Const(register, doc));
-            doc_register = Some(register);
+            doc_register = Some(builder.constant(self.literal(&body[0])?));
         }
         // The metadata is parsed once, here, as Ffunction parses it: what
         // follows the docstring and the interactive form is the executable
@@ -215,7 +214,7 @@ impl Vm {
         let iform = interactive.then(|| &body[i]);
         self.closure_tail(builder, params, doc_register, iform, &crate::node::form_nodes(&executable), exposed)
     }
-    /// The register of the docstring a `(:documentation FORM)' element
+    /// The register of the docstring a `(:documentation FORM)` element
     /// DOCUMENTATION makes: FORM evaluated.
     pub(super) fn closure_documentation(&mut self, builder: &mut Builder, documentation: &Form) -> Result<usize> {
         let doc = match documentation {
@@ -228,7 +227,7 @@ impl Vm {
         self.expr(builder, &doc)
     }
     /// A closure of PARAMS and its EXECUTABLE body, its metadata parsed
-    /// (`closure'): the docstring in DOC_REGISTER, the interactive form
+    /// (`closure`): the docstring in `DOC_REGISTER`, the interactive form
     /// IFORM.
     pub(super) fn closure_tail(
         &mut self,
@@ -241,7 +240,7 @@ impl Vm {
     ) -> Result<usize> {
         let Some(iform) = iform else {
             let result = self.lambda_with_metadata(builder, params, executable, exposed)?;
-            return Ok(if let Some(doc) = doc_register { self.closure_native_call(builder, Primitive::ClosureDocument, &[result, doc]) } else { result });
+            return Ok(if let Some(doc) = doc_register { builder.native_call(Primitive::ClosureDocument.value(), &[result, doc]) } else { result });
         };
         // make-interpreted-closure (eval.c:539-544): the spec is (car (cdr
         // IFORM)); a non-nil cdr after it is MODES, kept with it as
@@ -270,15 +269,11 @@ impl Vm {
         // closure, as make-interpreted-closure's Fvector makes it.
         // The closure's key covers the spec and modes (`closure_key_extra').
         let key_extra = vec![spec.clone(), modes.clone().unwrap_or_else(|| sym("nil"))];
-        let spec_value = self.literal(&spec)?;
-        let spec_reg = builder.reg();
-        builder.emit(Op::Const(spec_reg, spec_value));
+        let spec_reg = builder.constant(self.literal(&spec)?);
         let spec_reg = match modes {
             Some(modes) => {
-                let modes_value = self.literal(&modes)?;
-                let modes_reg = builder.reg();
-                builder.emit(Op::Const(modes_reg, modes_value));
-                self.closure_native_call(builder, Primitive::Vector, &[spec_reg, modes_reg])
+                let modes_reg = builder.constant(self.literal(&modes)?);
+                builder.native_call(Primitive::Vector.value(), &[spec_reg, modes_reg])
             }
             None => spec_reg,
         };
@@ -290,10 +285,10 @@ impl Vm {
         self.mutator.keep_captures = saved_captures;
         let (closure, thunk) = parts?;
         let register = crate::prim::subr_named("#:vm2-set-interactive-form").expect("registration subr");
-        let result = Self::native_call(builder, register, &[closure, spec_reg, thunk]);
+        let result = builder.native_call(register, &[closure, spec_reg, thunk]);
         let result = if exposed { self.expose_closure(builder, params, executable, result)? } else { result };
-        let doc = match doc_register { Some(doc) => doc, None => { let doc = builder.reg(); builder.emit(Op::Const(doc, Value::NIL)); doc } };
-        Ok(self.closure_native_call(builder, Primitive::ClosureDocument, &[result, doc, spec_reg]))
+        let doc = doc_register.unwrap_or_else(|| builder.constant(Value::NIL));
+        Ok(builder.native_call(Primitive::ClosureDocument.value(), &[result, doc, spec_reg]))
     }
     pub(super) fn initialize_command_bindings(&mut self, global: Value) {
         for (code, name) in [
@@ -311,7 +306,7 @@ impl Vm {
             self.keymap_store(global, Value::integer(code).unwrap(), command, false)
                 .unwrap();
         }
-        for (low, high) in [(32, 126), (160, 0x10ffff)] {
+        for (low, high) in [(32, 126), (160, 0x10_ff_ff)] {
             let range =
                 self.keymap_cons(Value::integer(low).unwrap(), Value::integer(high).unwrap());
             let command = self.intern("self-insert-command");
@@ -350,7 +345,7 @@ impl Vm {
         self.end_command(ran, owns_owner)
     }
     /// A host command's end, RAN what it came to: the owner it set cleared
-    /// when OWNS_OWNER, and its outcome. Only a parkable run parks.
+    /// when `OWNS_OWNER`, and its outcome. Only a parkable run parks.
     pub(super) fn end_command(&mut self, ran: Result<HostRan>, owns_owner: bool) -> Result<CommandOutcome> {
         let ran = ran.map(|ran| ran.expect("only a parkable host command parks"));
         // An embedder's request ends as `eval_source`'s does: a pending escape
@@ -405,7 +400,7 @@ impl Vm {
     /// # Errors
     /// As `command_keys`.
     pub fn command_event(&mut self, event: CommandEvent) -> Result<CommandOutcome> {
-        self.command_keys(std::slice::from_ref(&event))
+        self.command_keys(&[event])
     }
 }
 
@@ -453,9 +448,9 @@ impl RecentKeys {
 }
 
 impl Vm {
-    /// record_char for an event, or with COMMAND the command loop's
+    /// `record_char` for an event, or with COMMAND the command loop's
     /// (nil . COMMAND), as the Lisp half reads them. Only the shapes
-    /// `RecentKey' holds are recorded: characters, symbol events and symbol
+    /// `RecentKey` holds are recorded: characters, symbol events and symbol
     /// commands; a mouse event or an anonymous command is left out.
     pub(crate) fn record_recent_value(&mut self, value: Value, command: bool) {
         let name = |vm: &Self| value.index_if(7).and_then(|i| vm.symbol_names.get(i.checked_sub(1)?)).cloned();
@@ -468,8 +463,8 @@ impl Vm {
         };
         if let Some(key) = key { self.recent_keys.push(key); }
     }
-    /// Frecent_keys: the recorded input events, oldest first, and with
-    /// INCLUDE_CMDS the commands as (nil . COMMAND).
+    /// `Frecent_keys`: the recorded input events, oldest first, and with
+    /// `INCLUDE_CMDS` the commands as (nil . COMMAND).
     pub(crate) fn recent_keys_value(&mut self, include_commands: bool) -> Value {
         let keys = self.recent_keys.entries.clone();
         let mut values = Vec::with_capacity(keys.len());

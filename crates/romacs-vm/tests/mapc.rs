@@ -1,11 +1,6 @@
 use romacs_vm::Vm;
-
-fn show(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source).and_then(|v| v.display()) {
-        Ok(s) => s,
-        Err(e) => format!("ERROR {e}"),
-    }
-}
+include!("support/eval_or_error.rs");
+use self::eval as show;
 
 #[test]
 fn mapc_returns_original_sequence_and_observes_callback_mutation() {
@@ -33,12 +28,12 @@ fn mapc_returns_original_sequence_and_observes_callback_mutation() {
 
 #[test]
 fn mapc_callback_collects_and_releases_objects_and_bytes() {
-    let mut vm = Vm::new();
-    vm.install_lisp_prelude().unwrap();
-    vm.set_collection_floor(1);
     // Identical source and symbol inventory on every iteration: compiler constants
     // and newly interned names cannot masquerade as a callback retention leak.
     const SOURCE: &str = "(let ((s (vector (make-string 4000 ?a) (make-string 4000 ?b) (make-string 4000 ?c))) (calls 0)) (list (eq s (mapc (lambda (x) (setq calls (1+ calls)) (let ((i 0)) (while (< i 12000) (cons x (make-string 80 ?z)) (setq i (1+ i))))) s)) calls (aref (aref s 2) 3999)))";
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    vm.set_collection_floor(1);
     assert_eq!(show(&mut vm, SOURCE), "(t 3 99)", "callback roots survive moving collection");
     vm.collect_garbage();
     vm.collect_garbage();

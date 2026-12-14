@@ -4,15 +4,13 @@
 //! `eval` of a name spelling one find an ordinary symbol instead, `mapatoms`
 //! walks none of them, and `unintern` and `obarray-clear` leave them be.
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
+use self::eval as printed;
 
 fn vm() -> Vm {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     vm
-}
-
-fn printed(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| panic!("{source}: {e}"))
 }
 
 /// Some of the VM's own symbols: a name slot, state the compiler binds,

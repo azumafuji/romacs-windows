@@ -21,7 +21,7 @@ pub(crate) fn line_motion(text: &(impl crate::text::Newlines + ?Sized), r: std::
 }
 
 /// The start of the line LINES lines from the one holding byte POINT of
-/// TEXT, within LOW..HIGH (`forward-line' from that line's start): at LOW
+/// TEXT, within LOW..HIGH (`forward-line` from that line's start): at LOW
 /// or HIGH when there are fewer lines.
 pub(crate) fn line_beginning(text: &(impl crate::text::Newlines + ?Sized), low: usize, high: usize, point: usize, lines: i64) -> usize {
     if lines < 0 {
@@ -37,8 +37,8 @@ pub(crate) fn line_beginning(text: &(impl crate::text::Newlines + ?Sized), low: 
     found.last.filter(|_| found.count == wanted).map_or(high, |i| i + 1)
 }
 
-/// GNU find_before_next_newline from byte POINT of TEXT within LOW..HIGH:
-/// for COUNT > 0 the COUNTth newline on, else the -COUNTth newline back;
+/// GNU `find_before_next_newline` from byte POINT of TEXT within LOW..HIGH:
+/// for COUNT > 0 the `COUNT`th newline on, else the `-COUNT`th newline back;
 /// with fewer newlines, HIGH or LOW.
 pub(crate) fn line_end_after(text: &(impl crate::text::Newlines + ?Sized), low: usize, high: usize, point: usize, count: i64) -> usize {
     if count == 0 { return point; }

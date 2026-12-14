@@ -34,7 +34,7 @@ pub(crate) struct TurnClaims {
     handed: Vec<(TurnId, ClaimKey)>,
     /// Turns woken from a claim wait that closed a cycle, each the
     /// youngest of its cycle: its retried write signals
-    /// `buffer-lock-cycle' (`claim_write`).
+    /// `buffer-lock-cycle` (`claim_write`).
     cycled: std::collections::BTreeSet<TurnId>,
     /// Writes into a buffer another turn holds that went through, by site.
     through: BTreeMap<&'static str, u64>,
@@ -42,7 +42,7 @@ pub(crate) struct TurnClaims {
     /// one count a call, however many gates its write passes.
     counted: bool,
     /// A process's output goes into its buffer with no Lisp run
-    /// (`romacs--read-process-output''s quiet insertion): a filter's write.
+    /// (`romacs--read-process-output`'s quiet insertion): a filter's write.
     quiet_filter: bool,
 }
 
@@ -380,5 +380,5 @@ fn claimed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     if !written.is_some_and(|id| cx.vm_mut().buffer_with_id_live(id)) {
         return Err(Fault::Error("Selecting deleted buffer".into()));
     }
-    Ok(Step::Call { f: saved[1], args: saved[2..].to_vec(), then: crate::prim::prims::returned, saved: Vec::new() })
+    Ok(Step::Call { f: saved[1], args: saved[2..].to_vec(), then: crate::prim::prims::RETURNED, saved: Vec::new() })
 }

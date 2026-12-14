@@ -18,7 +18,7 @@
 use serde::Serialize;
 
 use crate::capture::Capture;
-use crate::extract::{Grid, chars_alike, mode_of, read_grid_sized, styles_alike};
+use crate::extract::{Grid, chars_alike, mode_of, read_area, styles_alike};
 use crate::glyphs::{FontModel, Style, alphabet};
 use crate::spec::{Expect, Rgb, Side, Spec};
 
@@ -71,10 +71,12 @@ pub struct Report {
 }
 
 impl Report {
+    #[must_use]
     pub fn passed(&self) -> bool {
         self.failures.is_empty()
     }
 
+    #[must_use]
     pub fn has(&self, kind: Kind) -> bool {
         self.failures.iter().any(|f| f.kind == kind)
     }
@@ -144,6 +146,9 @@ fn want(spec: &Spec, exp: &Expect, row: usize, col: usize) -> Result<Want, Strin
     })
 }
 
+/// # Errors
+/// Reports a missing declaration, a font error or unsupported attributes.
+/// Differences in the captured scene are recorded in the returned report.
 pub fn check(spec: &Spec, cap: &Capture) -> Result<Report, String> {
     let exp = spec
         .expect
@@ -169,14 +174,14 @@ pub fn check(spec: &Spec, cap: &Capture) -> Result<Report, String> {
     }
     let declared: Vec<char> = exp.rows.iter().flat_map(|r| r.text.chars()).collect();
     let model = FontModel::load(&spec.font, &alphabet(declared))?;
-    let (cw, lh) = (model.cell_w, model.line_h());
-    let fringe = spec.frame.fringe as i32;
-    let [ox, oy] = exp.origin;
-    let (w, h) = (cap.width as i32, cap.height as i32);
-    let cols = exp
-        .cols
-        .unwrap_or_else(|| ((w - fringe - ox) / cw).max(0) as usize);
-    let rows = ((h - oy) / lh).max(0) as usize;
+    let grid = read_area(
+        cap,
+        &model,
+        exp.origin,
+        spec.frame.fringe.cast_signed(),
+        exp.cols,
+    );
+    let rows = grid.rows;
     if exp.rows.len() > rows {
         report.fail(
             Kind::Text,
@@ -185,17 +190,9 @@ pub fn check(spec: &Spec, cap: &Capture) -> Result<Report, String> {
             format!("{} rows declared, {rows} fit in the frame", exp.rows.len()),
         );
     }
-    let grid = read_grid_sized(cap, &model, [ox, oy], rows, cols);
     report.rows_read = (0..rows).map(|r| grid.row_text(r)).collect();
     check_cells(spec, exp, &model, &grid, &mut report)?;
-    let area = Area {
-        origin: [ox, oy],
-        rows,
-        cols,
-        cw,
-        lh,
-    };
-    check_outside(spec, exp, cap, &area, &mut report);
+    check_outside(spec, exp, cap, &grid, &mut report);
     Ok(report)
 }
 
@@ -303,21 +300,13 @@ fn check_cells(
     Ok(())
 }
 
-struct Area {
-    origin: [i32; 2],
-    rows: usize,
-    cols: usize,
-    cw: i32,
-    lh: i32,
-}
-
 /// Pixels outside the text grid: the fringes, and any remainder of the
 /// frame that whole cells do not cover.
-fn check_outside(spec: &Spec, exp: &Expect, cap: &Capture, a: &Area, report: &mut Report) {
-    let (w, h) = (cap.width as i32, cap.height as i32);
-    let fringe = spec.frame.fringe as i32;
-    let [ox, oy] = a.origin;
-    let (gx1, gy1) = (ox + a.cols as i32 * a.cw, oy + a.rows as i32 * a.lh);
+fn check_outside(spec: &Spec, exp: &Expect, cap: &Capture, grid: &Grid, report: &mut Report) {
+    let (w, h) = (cap.width.cast_signed(), cap.height.cast_signed());
+    let fringe = spec.frame.fringe.cast_signed();
+    let [ox, oy] = grid.origin;
+    let (gx1, gy1) = (grid.right(), grid.bottom());
     let in_fringe = |x: i32| fringe > 0 && (x < fringe || x >= w - fringe);
     let mut stray = 0usize;
     let mut first = None;
@@ -345,9 +334,14 @@ fn check_outside(spec: &Spec, exp: &Expect, cap: &Capture, a: &Area, report: &mu
             ),
         );
     }
-    if fringe == 0 {
-        return;
+    if fringe != 0 {
+        check_fringes(spec, exp, cap, grid, report);
     }
+}
+
+fn check_fringes(spec: &Spec, exp: &Expect, cap: &Capture, grid: &Grid, report: &mut Report) {
+    let (w, h) = (cap.width.cast_signed(), cap.height.cast_signed());
+    let fringe = spec.frame.fringe.cast_signed();
     let fbg = spec.frame.fringe_bg.unwrap_or(spec.frame.bg);
     let ffg = spec.frame.fringe_fg.unwrap_or(spec.frame.fg);
     for side in [Side::Left, Side::Right] {
@@ -372,12 +366,8 @@ fn check_outside(spec: &Spec, exp: &Expect, cap: &Capture, a: &Area, report: &mu
                 format!("{side:?} fringe background {bg}, declared {fbg}"),
             );
         }
-        for r in 0..=a.rows {
-            let (y0, y1) = if r < a.rows {
-                (oy + r as i32 * a.lh, oy + (r as i32 + 1) * a.lh)
-            } else {
-                (gy1, h)
-            };
+        for r in 0..=grid.rows {
+            let (y0, y1) = grid.band(r, h);
             let px = band(y0, y1);
             let ink = px.iter().filter(|p| p.dist(bg) > TOL_BG).count();
             let marked = exp

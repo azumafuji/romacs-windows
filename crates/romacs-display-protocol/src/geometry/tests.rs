@@ -27,7 +27,7 @@ fn signed_parent_geometry_translates_into_root_space_without_changing_its_size()
             .expect("finite translation");
 
     let rooted: GeometryRect<RootSurfaceSpace, LogicalPixels> = parent_to_root
-        .map_rect(child)
+        .map_rect(&child)
         .expect("finite translated geometry");
 
     assert_eq!((rooted.x(), rooted.y()), (115.0, 41.0));

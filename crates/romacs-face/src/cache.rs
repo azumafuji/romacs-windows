@@ -7,6 +7,7 @@
 //! anyone to forget to bump. Invalidation is only ever a memory question,
 //! answered by [`FaceCache::retain`].
 
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
@@ -27,22 +28,29 @@ pub struct FaceCache {
 }
 
 impl FaceCache {
+    #[must_use]
     pub fn new() -> FaceCache {
         FaceCache::default()
     }
 
-    /// The bound view for THEME under REMAP, built once per pair.
+    /// Bind `remap` to `theme` once per generation pair.
+    ///
+    /// # Errors
+    /// Returns [`FaceError::InheritanceCycle`] for a loop between remap entries.
     pub fn view(&mut self, theme: &Theme, remap: &Arc<Remap>) -> Result<Arc<View>, FaceError> {
         let key = (theme.generation(), remap.generation());
-        if let Some(v) = self.views.get(&key) {
-            return Ok(v.clone());
-        }
-        let v = Arc::new(View::bind(theme, remap)?);
-        self.views.insert(key, v.clone());
-        Ok(v)
+        let view = match self.views.entry(key) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(Arc::new(View::bind(theme, remap)?)),
+        };
+        Ok(view.clone())
     }
 
-    /// FACE realised under THEME and REMAP; `Ok(None)` for an unknown face.
+    /// Realise `face` under `theme` and `remap`, returning `Ok(None)` for
+    /// an unknown face.
+    ///
+    /// # Errors
+    /// Propagates [`Self::view`] errors without caching a face.
     pub fn realize(
         &mut self,
         theme: &Theme,
@@ -70,18 +78,22 @@ impl FaceCache {
         self.faces.retain(|(t, _, _), _| live.contains(t));
     }
 
+    #[must_use]
     pub fn len(&self) -> usize {
         self.faces.len()
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.faces.is_empty()
     }
 
+    #[must_use]
     pub fn hits(&self) -> u64 {
         self.hits
     }
 
+    #[must_use]
     pub fn misses(&self) -> u64 {
         self.misses
     }

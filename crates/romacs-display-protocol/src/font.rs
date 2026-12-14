@@ -7,7 +7,7 @@
 //! `docs/plans/2026-07-05-font-realization-render-boundary-design.md`.
 
 use crate::face::FrameFaceMap;
-use crate::types::FaceId;
+use crate::types::{FaceId, Px};
 use rustc_hash::FxHashMap as HashMap;
 
 mod asset;
@@ -37,6 +37,7 @@ pub enum FontSlantKind {
 pub struct FontAdvancePx(u32);
 
 impl FontAdvancePx {
+    #[must_use]
     pub fn new(value: f32) -> Option<Self> {
         (value.is_finite() && value > 0.0).then(|| Self(value.to_bits()))
     }
@@ -88,9 +89,7 @@ pub enum ResolvedFontAdvance {
 impl ResolvedFontAdvance {
     #[must_use]
     pub fn monospace_cells(advance_px: f32) -> Self {
-        FontAdvancePx::new(advance_px)
-            .map(Self::MonospaceCells)
-            .unwrap_or(Self::PerGlyph)
+        FontAdvancePx::new(advance_px).map_or(Self::PerGlyph, Self::MonospaceCells)
     }
 
     #[must_use]
@@ -103,7 +102,7 @@ impl ResolvedFontAdvance {
                 // GNU macfont_monospace_width_multiplier checks the rounded
                 // per-cell advance, rather than assuming every glyph is one
                 // cell or inferring a width from its Unicode character.
-                if multiplier > 1.0 && (measured_advance_px / multiplier).round() == cell.get() {
+                if multiplier > 1.0 && Px((measured_advance_px / multiplier).round()) == Px(cell.get()) {
                     multiplier * cell.get()
                 } else {
                     measured_advance_px.round()
@@ -155,7 +154,7 @@ pub struct ResolvedFont {
 
 /// GNU `font->underline_position` (pixels below the baseline; negative when
 /// the font gives none) and `font->underline_thickness` (0 when none), for
-/// the underline xterm.c draws (`x-use-underline-position-properties').
+/// the underline xterm.c draws (`x-use-underline-position-properties`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FontUnderline {
     pub position: i32,
@@ -173,8 +172,9 @@ impl Default for FontUnderline {
 
 impl FontUnderline {
     /// A scalable font's metrics, POSITION and THICKNESS already in pixels:
-    /// ftcrfont_open raises a line thicker than 2 pixels by half its
+    /// `ftcrfont_open` raises a line thicker than 2 pixels by half its
     /// thickness.
+    #[must_use]
     pub fn scaled(position: i32, thickness: i32) -> Self {
         Self {
             position: if thickness > 2 {
@@ -192,7 +192,7 @@ pub type ResolvedFontTable = HashMap<ResolvedFontId, ResolvedFont>;
 
 /// Backend-neutral glyph index in one exact [`ResolvedFont`].
 ///
-/// FreeType exposes the full unsigned 32-bit glyph-index domain. Keeping that
+/// `FreeType` exposes the full unsigned 32-bit glyph-index domain. Keeping that
 /// domain in the display protocol prevents fixed bitmap fonts from being
 /// truncated merely because Swash currently uses 16-bit indices.
 #[repr(transparent)]
@@ -203,14 +203,19 @@ pub type ResolvedFontTable = HashMap<ResolvedFontId, ResolvedFont>;
 pub struct ResolvedGlyphId(u32);
 
 impl ResolvedGlyphId {
+    #[must_use]
     pub const fn new(value: u32) -> Self {
         Self(value)
     }
 
+    #[must_use]
     pub const fn get(self) -> u32 {
         self.0
     }
 
+    /// The glyph index when the rasterizer supports only 16-bit indices.
+    #[must_use]
+    #[expect(clippy::cast_possible_truncation, reason = "the range check keeps the conversion const on stable Rust")]
     pub const fn as_u16(self) -> Option<u16> {
         if self.0 <= u16::MAX as u32 {
             Some(self.0 as u16)

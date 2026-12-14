@@ -1,5 +1,6 @@
 use romacs_vm::Vm;
 use std::path::PathBuf;
+include!("support/eval.rs");
 #[path = "support/source_only_bootstrap.rs"]
 mod source_only_bootstrap;
 use source_only_bootstrap::SourceOnlyEmacsLisp;
@@ -33,7 +34,7 @@ fn subrp_distinguishes_subrs_from_other_objects() {
         ("(funcall 'subrp (symbol-function 'car))", "t"),
         ("(list (fboundp 'subrp) (functionp 'subrp))", "(t t)"),
     ] {
-        let actual = vm.eval_source(form).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, form);
         assert_eq!(actual, Ok(expected.into()), "subrp kind assertion: {form}");
     }
 }

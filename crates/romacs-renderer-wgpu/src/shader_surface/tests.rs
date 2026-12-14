@@ -9,7 +9,7 @@ const TRIVIAL_GLSL: &str = "void mainImage(out vec4 fragColor, in vec2 fragCoord
 
 /// The uniform block naga built, as `(member name, byte offset)` plus the
 /// struct's byte span — the layout the GPU will actually use.
-fn naga_block_layout(module: &naga::Module) -> (Vec<(String, u32)>, u32) {
+fn naga_block_layout(module: &naga::Module) -> (Vec<(String, usize)>, u32) {
     let uniform = module
         .global_variables
         .iter()
@@ -29,7 +29,7 @@ fn naga_block_layout(module: &naga::Module) -> (Vec<(String, u32)>, u32) {
                 .map(|member| {
                     (
                         member.name.clone().expect("block members are named"),
-                        member.offset,
+                        member.offset as usize,
                     )
                 })
                 .collect(),
@@ -56,10 +56,10 @@ fn both_preludes_and_the_packed_struct_put_every_member_at_the_same_byte_offset(
     let glsl_module = frontend.parse(&options, &glsl).expect("prelude parses");
     let (glsl_members, glsl_span) = naga_block_layout(&glsl_module);
 
-    let expected: Vec<(String, u32)> = SURFACE_UNIFORM_BLOCK
+    let expected: Vec<(String, usize)> = SURFACE_UNIFORM_BLOCK
         .iter()
         .enumerate()
-        .map(|(index, member)| (member.wgsl_name.to_owned(), member_offset(index) as u32))
+        .map(|(index, member)| (member.wgsl_name.to_owned(), member_offset(index)))
         .collect();
     assert_eq!(wgsl_members, expected);
     assert_eq!(
@@ -72,10 +72,10 @@ fn both_preludes_and_the_packed_struct_put_every_member_at_the_same_byte_offset(
             .map(|(_, offset)| *offset)
             .collect::<Vec<_>>(),
     );
-    assert_eq!(wgsl_span as u64, SURFACE_UNIFORM_BYTES);
-    assert_eq!(glsl_span as u64, SURFACE_UNIFORM_BYTES);
+    assert_eq!(u64::from(wgsl_span), SURFACE_UNIFORM_BYTES);
+    assert_eq!(u64::from(glsl_span), SURFACE_UNIFORM_BYTES);
     assert_eq!(
-        std::mem::offset_of!(SurfaceUniforms, custom) as u32,
+        std::mem::offset_of!(SurfaceUniforms, custom),
         expected[CUSTOM_MEMBER].1
     );
 }

@@ -1,5 +1,5 @@
 //! Live Lisp face registry storage. Allocation does not collect inside a leaf.
-use super::*;
+use super::{Fault, Kind, Leaf, Value, Vm, data, hash};
 use crate::Known;
 
 /// The symbols the face primitives compare against, as `Known` resolves
@@ -68,7 +68,7 @@ const FACE_ATTRIBUTE_KEYS: [Known; LFACE_VECTOR_SLOTS] = [
     Known::KeyExtend,
 ];
 
-/// What `face-spec-recalc' reads of a face's symbol, in one walk of its plist.
+/// What `face-spec-recalc` reads of a face's symbol, in one walk of its plist.
 #[derive(Clone, Copy)]
 pub(crate) struct FaceProps {
     pub alias: Value,
@@ -151,15 +151,15 @@ impl Leaf<'_> {
         }
     }
 
-    /// What a function `:height' of the face NAME came to, None for none.
+    /// What a function `:height` of the face NAME came to, None for none.
     pub(crate) fn note_face_height(&mut self, name: String, height: Option<i64>) {
         match height {
-            Some(height) => { self.vm.display_state.face_heights.insert(name, height); }
-            None => { self.vm.display_state.face_heights.remove(&name); }
+            Some(height) => { self.vm.display_state.faces.heights.insert(name, height); }
+            None => { self.vm.display_state.faces.heights.remove(&name); }
         }
     }
 
-    /// xfaces.c clear_face_cache with face_change: realize every face
+    /// xfaces.c `clear_face_cache` with `face_change`: realize every face
     /// afresh and republish every window.
     pub(crate) fn clear_face_cache(&mut self) {
         self.vm.display_state.faces_changed();
@@ -169,11 +169,11 @@ impl Leaf<'_> {
         self.vm.display_state.free_realized_faces();
     }
 
-    pub(crate) fn face_keys(&self) -> FaceKeys { self.vm.face_keys }
+    pub(crate) fn face_keys(&self) -> FaceKeys { self.vm.display_state.faces.keys }
 
-    /// FACE's properties as `get' finds them: the first of each.
+    /// FACE's properties as `get` finds them: the first of each.
     pub(crate) fn face_props(&self, face: Value) -> std::result::Result<FaceProps, Fault> {
-        let keys = &self.vm.face_keys;
+        let keys = &self.vm.display_state.faces.keys;
         let mut props = FaceProps { alias: Value::NIL, no_inherit: Value::NIL, theme_face: Value::NIL, defface: Value::NIL,
                                     over: Value::NIL, customized: Value::NIL, saved: Value::NIL };
         let mut seen = 0u8;
@@ -196,28 +196,13 @@ impl Leaf<'_> {
         Ok(props)
     }
 
-    /// The vector's slots, read in place.
-    pub(crate) fn vector_slots(&self, vector: Value) -> Option<&[Value]> {
-        match self.vm.object_if(vector) {
-            Some(data::Object::Vector(slots)) => Some(&slots[..]),
-            _ => None,
-        }
-    }
-    /// The vector's slots, to rewrite in place through the write barrier
-    /// (`Vm::update_elements`): a frozen or image vector is refused.
-    pub(crate) fn vector_slots_mut(&mut self, vector: Value) -> std::result::Result<&mut [Value], Fault> {
-        let len = self.vector_len(vector)?;
-        let i = self.writable_object(vector)?;
-        self.vm.update_elements(i, 0..len).map_err(|_| Fault::Wrong("vectorp", vector))
-    }
-
     /// Whether romacs-frame.el's display record is missing: GNU's Lisp is
     /// not in this VM.
     pub(crate) fn display_record_missing(&self) -> bool {
         self.vm.var(self.vm.known_captured(Known::RomacsDisplay)) == Value::UNBOUND
     }
 
-    /// FRAME's memo table, made if CREATE (see `face_spec::recalc').
+    /// FRAME's memo table, made if CREATE (see `face_spec::recalc`).
     pub(crate) fn face_memos(&mut self, frame: Value, create: bool) -> super::super::Out {
         let root = self.vm.known_captured(Known::Vm2FrameFaceMemos);
         let mut table = self.vm.var(root);
@@ -240,7 +225,7 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn face_memo_put(&mut self, memos: Value, face: Value, memo: Value) -> std::result::Result<(), Fault> {
-        self.vm.declaration_hash_put(memos, face, memo).map(|_| ()).map_err(Fault::Error)
+        self.vm.declaration_hash_put(memos, face, memo).map_err(Fault::Error)
     }
 
     /// FRAME's own lface of FACE, nil for none; None while FRAME shows
@@ -263,14 +248,14 @@ impl Leaf<'_> {
         called.map_err(Fault::Error)
     }
 
-    /// `maybe_quit' between the items of a face loop: a quit goes on through
+    /// `maybe_quit` between the items of a face loop: a quit goes on through
     /// the primitive as it would through GNU's Lisp loop.
     pub(crate) fn face_loop_quit(&mut self) -> std::result::Result<(), Fault> {
         if !self.vm.quit_poll_due() { return Ok(()); }
         self.vm.quit_fault()
     }
 
-    /// `(condition-case () ... (error nil))' around FAULT: Ok when FAULT is
+    /// `(condition-case () ... (error nil))` around FAULT: Ok when FAULT is
     /// an error, and FAULT again when it is a quit or a throw.
     pub(crate) fn swallow_face_error(&mut self, fault: Fault) -> std::result::Result<(), Fault> {
         use crate::threaded::Escape;
@@ -292,12 +277,12 @@ impl Leaf<'_> {
     }
 
     /// The stored frame parameter KEY of FRAME, without the computed ones
-    /// `frame-parameter' adds: a read a face recalculation makes per spec.
+    /// `frame-parameter` adds: a read a face recalculation makes per spec.
     pub(crate) fn stored_frame_parameter(&self, frame: Value, key: Value) -> Value {
         self.vm.frame(frame).ok().and_then(|f| f.parameters.iter().find(|(k, _)| *k == key).map(|&(_, v)| v)).unwrap_or(Value::NIL)
     }
 
-    /// Every face of the new-frame registry with its `face' id.
+    /// Every face of the new-frame registry with its `face` id.
     pub(crate) fn face_ids(&mut self) -> std::result::Result<Vec<(i64, Value)>, Fault> {
         let table = self.face_table(Value::NIL, false)?;
         let entries = self.vm.declaration_hash_entries(table).map_err(Fault::Error)?;
@@ -435,7 +420,7 @@ impl Leaf<'_> {
         Ok(vector)
     }
 
-    /// The face whose `face-id' is ID, else nil.
+    /// The face whose `face-id` is ID, else nil.
     pub(crate) fn face_named_by_id(&mut self, id: i64) -> Value {
         let names = self.vm.slot("#:vm2-face-names");
         let mut list = self.vm.var(names);

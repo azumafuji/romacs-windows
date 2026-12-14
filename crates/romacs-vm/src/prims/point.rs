@@ -1,6 +1,6 @@
 //! GNU editfns.c's point and the accessible region's bounds, read and set:
 //! each tries its in-place case (`crate::point_reads`) first.
-use super::*;
+use super::{Fault, Value};
 use crate::point_reads;
 
 defsubr! { name = "point", gnu = "editfns.c:188", effect = Reads,

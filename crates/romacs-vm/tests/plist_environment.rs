@@ -2,6 +2,7 @@
 //! first, where the byte compiler keeps the properties a file being compiled
 //! puts (romacs#374), against pinned GNU. As GNU's `Fget`, a nil there is
 //! no override: the symbol's own plist answers.
+include!("support/eval_printed.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 #[path = "support/gnu_batch.rs"]
@@ -28,8 +29,7 @@ const PROBE: &str = r"(progn
 fn get_reads_the_overriding_plist_environment_as_pinned_gnu() {
     let expected = gnu_batch::outputs(&[format!("(prin1 {PROBE})")]).remove(0);
     let mut vm = gnu_lisp::gnu_lisp(&[]);
-    let actual = vm.eval_source(&format!("(prin1-to-string {PROBE})")).and_then(romacs_vm::Local::display)
-        .map(|s| serde_json::from_str::<String>(&s).unwrap_or(s));
+    let actual = eval_printed(&mut vm, &format!("(prin1-to-string {PROBE})"));
     assert_eq!(actual, Ok(expected));
     // Pinned GNU recurses until it crashes here: signalling reads the
     // condition's plist through `get` and meets the same environment.
@@ -54,7 +54,6 @@ fn get_finds_a_positioned_symbol_entry_as_pinned_gnu() {
     let expected = gnu_batch::outputs(&[format!("(prin1 {POSITIONED})")]).remove(0);
     assert_eq!(expected, "(t t t t)");
     let mut vm = gnu_lisp::gnu_lisp(&[]);
-    let actual = vm.eval_source(&format!("(prin1-to-string {POSITIONED})")).and_then(romacs_vm::Local::display)
-        .map(|s| serde_json::from_str::<String>(&s).unwrap_or(s));
+    let actual = eval_printed(&mut vm, &format!("(prin1-to-string {POSITIONED})"));
     assert_eq!(actual, Ok(expected));
 }

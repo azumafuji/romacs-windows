@@ -15,7 +15,8 @@ the table, `crates/romacs-vm/src/table/storage.rs` its elements,
 ## Hot paths
 - A hot handler, or a helper it inlines, makes no cold call that returns a
   value: a miss leaves by tail call for its slow handler. Inline tests read
-  `Table::inline_len` and `inline_get`.
+  `Table::len` and `Table::get`, both inlined. Check the dispatch assembly
+  after changing these accessors.
 
 ## Unsafe sites
 `store_parts`' unchecked card and colour are kept for cost: the checked path

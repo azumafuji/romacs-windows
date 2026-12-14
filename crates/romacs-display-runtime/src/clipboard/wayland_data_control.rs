@@ -68,7 +68,7 @@ impl Dispatch<ext_data_control_device_v1::ExtDataControlDeviceV1, ()> for Reader
         state: &mut Self,
         _: &ext_data_control_device_v1::ExtDataControlDeviceV1,
         event: ext_data_control_device_v1::Event,
-        _: &(),
+        (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
@@ -100,7 +100,7 @@ impl Dispatch<ext_data_control_offer_v1::ExtDataControlOfferV1, OfferMimes> for 
             mimes
                 .0
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(mime_type);
         }
     }
@@ -183,7 +183,7 @@ impl DataControlReader {
         let mime = {
             let mimes = offer
                 .data::<OfferMimes>()
-                .map(|mimes| mimes.0.lock().unwrap_or_else(|p| p.into_inner()).clone())
+                .map(|mimes| mimes.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone())
                 .unwrap_or_default();
             TextMime::choose(&mimes)
         };
@@ -227,9 +227,8 @@ fn read_to_end_before(
         let timeout = Timespec::try_from(remaining).map_err(|err| err.to_string())?;
         let mut fds = [PollFd::new(reader, PollFlags::IN)];
         match poll(&mut fds, Some(&timeout)) {
-            Ok(0) => continue,
+            Ok(0) | Err(rustix::io::Errno::INTR) => continue,
             Ok(_) => {}
-            Err(rustix::io::Errno::INTR) => continue,
             Err(err) => return Err(format!("data-control poll: {err}")),
         }
         match reader.read(&mut chunk) {

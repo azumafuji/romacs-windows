@@ -123,6 +123,10 @@ impl ExactFaceCache {
     }
 
     /// The exact face ASSET names, opening it on first use.
+    ///
+    /// # Errors
+    /// Returns the cached or newly encountered error if the asset cannot be
+    /// read or decoded, or its requested face cannot be opened.
     pub fn load(&mut self, asset: &FontOutlineAsset) -> Result<&ExactFace, FontSourceError> {
         let key = ExactFaceKey::from_asset(asset);
         if !self.faces.contains_key(&key) {

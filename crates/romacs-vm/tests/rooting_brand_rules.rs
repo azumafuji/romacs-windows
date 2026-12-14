@@ -24,8 +24,10 @@ fn converted() -> impl Iterator<Item = String> {
     [
         "autoload.rs", "command.rs", "command_loop/keyremap.rs", "command_loop/keyseq.rs",
         "command_loop/mod.rs", "command_loop/read_char.rs", "command_loop/stream.rs",
-        "host_input.rs", "window_change.rs", "prims/read.rs", "reader/mod.rs", "reader/parse.rs", "threaded.rs",
+        "host_input.rs", "window_change.rs", "prims/read.rs", "reader/mod.rs", "reader/parse.rs",
+        "reader/input.rs", "reader/escape.rs", "threaded.rs",
     ].into_iter().map(str::to_owned)
+        .chain(rust_files("command_loop/keyseq"))
         .chain(rust_files("threaded").into_iter().filter(|file| !file.ends_with("_tests.rs")))
 }
 
@@ -47,6 +49,8 @@ const BRAND: &str = "../../romacs-brand/src/lib.rs";
 /// SOURCE's tokens with `#[cfg(test)]` items removed.
 fn production(source: &str) -> Vec<Token> {
     use Token::{Ident, Punct};
+    const ITEMS: &[&str] = &["fn", "mod", "impl", "struct", "enum", "union", "trait", "const", "static", "use",
+                             "type", "extern", "unsafe", "async", "macro_rules"];
     let toks = tokens(source);
     let is = |k: usize, t: &Token| toks.get(k) == Some(t);
     let mut keep = vec![true; toks.len()];
@@ -72,8 +76,6 @@ fn production(source: &str) -> Vec<Token> {
                     j += 1;
                 }
             }
-            const ITEMS: &[&str] = &["fn", "mod", "impl", "struct", "enum", "union", "trait", "const", "static", "use",
-                                     "type", "extern", "unsafe", "async", "macro_rules"];
             let item = matches!(toks.get(j), Some(Ident(word)) if ITEMS.contains(&word.as_str()));
             let (mut depth, mut nested) = (0usize, 0usize);
             let end = loop {
@@ -125,7 +127,7 @@ fn enclosing_brace(toks: &[Token], close: &[Option<usize>], at: usize) -> Option
 
 /// Whether the expression ending at the token before AFTER is in tail
 /// position: only closes of tail blocks, `else` branches and match arms
-/// follow it to the end of its function's body (BODY_END).
+/// follow it to the end of its function's body (`BODY_END`).
 fn tail_after(toks: &[Token], close: &[Option<usize>], mut after: usize, body_end: usize) -> bool {
     use Token::{Ident, Punct};
     let arm = |o: usize| o >= 2 && toks[o - 1] == Punct('>') && toks[o - 2] == Punct('=');
@@ -196,9 +198,8 @@ fn closures(toks: &[Token], close: &[Option<usize>]) -> Vec<(usize, usize, bool)
             while j < toks.len() {
                 match toks[j] {
                     Punct('(' | '[' | '{') => depth += 1,
-                    Punct(')' | ']' | '}') if depth == 0 => break,
+                    Punct(')' | ']' | '}' | ',' | ';') if depth == 0 => break,
                     Punct(')' | ']' | '}') => depth -= 1,
-                    Punct(',' | ';') if depth == 0 => break,
                     _ => {}
                 }
                 j += 1;
@@ -591,14 +592,14 @@ fn the_state_and_key_checks_find_their_targets() {
         static HOOK: Option<fn(u8) -> Value> = None;
     "#;
     assert_eq!(statics_holding_value(statics), ["SAVED", "KEPT", "RAW", "PAIRED", "POOL", "WALK", "HOOK"]);
-    let keys = r#"
+    let keys = r"
         unsafe impl Key for EngineKey {}
         unsafe impl crate::brand::Key for AnotherKey {}
         unsafe impl brand::Key for Third {}
         unsafe impl<T> Key for Generic<T> {}
         // unsafe impl Key for Commented {}
         fn key_for() {}
-    "#;
+    ";
     assert_eq!(key_impls(keys), 4);
 }
 

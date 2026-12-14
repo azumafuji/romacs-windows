@@ -1,4 +1,4 @@
-use crate::{CursorLookStyle, EffectOperation, EffectValue, VisualConfig};
+use crate::{CursorLookStyle, EffectOperation, EffectValue, Px, VisualConfig};
 
 #[test]
 fn effect_updates_reject_unknown_properties_and_wrong_types() {
@@ -54,7 +54,7 @@ fn one_registry_configures_the_cursor_look() {
         ])
         .unwrap();
 
-    assert_eq!(configured.cursor_look.glow_reach, 18.0);
+    assert_eq!(Px(configured.cursor_look.glow_reach), Px(18.0));
     assert_eq!(configured.cursor_look.style, CursorLookStyle::Plain);
     assert!(
         configured

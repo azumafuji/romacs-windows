@@ -113,6 +113,7 @@ rustix = { version = "1.1.6", features = ["event", "fs", "use-libc-auxv"] }
 sha2 = "0.11"
 getrandom = "0.4"
 base64 = "0.22"
+data-encoding = "2.11"
 
 # Misc
 # Direct dep for the regex-emacs multi-literal SIMD prefilter

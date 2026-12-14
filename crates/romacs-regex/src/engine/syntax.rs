@@ -97,6 +97,7 @@ impl SyntaxLookup for DefaultSyntaxLookup {
 /// Audit finding #6 in `drafts/regex-search-audit.md` flagged that
 /// only `\c|` worked. This implementation covers the categories the
 /// CJK font-lock and bidi paths actually use.
+#[must_use]
 pub fn default_char_has_category(c: char, cat: u8) -> bool {
     let cp = c as u32;
     match cat {
@@ -122,12 +123,8 @@ pub fn default_char_has_category(c: char, cat: u8) -> bool {
                 || matches!(cp, 0x00C0..=0x00FF | 0x0100..=0x024F | 0x1E00..=0x1EFF)
         }
 
-        // g  -- Greek (Greek and Coptic block).
-        b'g' => matches!(cp, 0x0370..=0x03FF | 0x1F00..=0x1FFF),
-
-        // G  -- 2-byte Greek (fullwidth Greek). Rare; use the
-        // same practical bounds as `g` for now.
-        b'G' => matches!(cp, 0x0370..=0x03FF | 0x1F00..=0x1FFF),
+        // Greek and Coptic. The two-byte Greek category shares the range.
+        b'g' | b'G' => matches!(cp, 0x0370..=0x03FF | 0x1F00..=0x1FFF),
 
         // y  -- Cyrillic.
         b'y' | b'Y' => matches!(cp, 0x0400..=0x052F),
@@ -160,6 +157,28 @@ pub fn default_char_has_category(c: char, cat: u8) -> bool {
         // v  -- Vietnamese (Latin Extended Additional).
         b'v' => matches!(cp, 0x1E00..=0x1EFF),
 
+        // Base characters and combining marks.
+        b'.' if c.is_ascii() => c.is_ascii_graphic() || c == ' ',
+        b'.' | b'^' => {
+            let mark = matches!(cp, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F);
+            mark == (cat == b'^')
+        }
+
+        // Treat Hebrew and Arabic as strongly right-to-left.
+        b'R' | b'L' => {
+            let rtl =
+                matches!(cp, 0x0590..=0x05FF | 0x0600..=0x06FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF);
+            rtl == (cat == b'R')
+        }
+        // 6  -- digit (numeric).
+        b'6' => c.is_numeric(),
+
+        _ => east_asian_category(cp, cat),
+    }
+}
+
+fn east_asian_category(cp: u32, cat: u8) -> bool {
+    match cat {
         // h  -- Korean (Hangul Syllables + Jamo).
         // N  -- 2-byte Korean (same range here).
         b'h' | b'N' => {
@@ -198,31 +217,6 @@ pub fn default_char_has_category(c: char, cat: u8) -> bool {
                 | 0x30A0..=0x30FF
                 | 0xFF00..=0xFFEF
         ),
-
-        // .  -- Base (Unicode L,N,P,S,Zs).
-        b'.' => match c.is_ascii() {
-            true => c.is_ascii_graphic() || c == ' ',
-            false => {
-                !matches!(cp, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
-            }
-        },
-
-        // ^  -- Combining diacritic / mark (Unicode M).
-        b'^' => {
-            matches!(cp, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
-        }
-
-        // R  -- Strong R2L (right-to-left). Practical heuristic:
-        // Hebrew and Arabic ranges.
-        b'R' => matches!(cp, 0x0590..=0x05FF | 0x0600..=0x06FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF),
-
-        // L  -- Strong L2R (everything else).
-        b'L' => {
-            !matches!(cp, 0x0590..=0x05FF | 0x0600..=0x06FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF)
-        }
-
-        // 6  -- digit (numeric).
-        b'6' => c.is_numeric(),
 
         // Categories we don't recognize fall through as "no
         // membership" — same as GNU's behavior for an unset bit.

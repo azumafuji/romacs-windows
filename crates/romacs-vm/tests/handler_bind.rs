@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 #[test]
 fn uncaught_macro_errors_retain_their_native_diagnostic() {
@@ -52,7 +53,7 @@ fn non_unwinding_handlers_match_pinned_gnu() {
         assert!(output.status.success(), "{name}: {}", String::from_utf8_lossy(&output.stderr));
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
-        let actual = vm.eval_source(source).and_then(|value| value.display());
+        let actual = eval_display(&mut vm, source);
         assert_eq!(actual.as_deref(), Ok(expected.as_str()), "{name}: {source}");
     }
 }
@@ -103,7 +104,7 @@ fn load_errors_reach_outer_handlers_before_load_cleanup() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let expected = String::from_utf8(output.stdout).unwrap();
     let mut vm = Vm::new();
-    let actual = vm.eval_source(&source).and_then(|value| value.display());
+    let actual = eval_display(&mut vm, &source);
     std::fs::remove_file(path).unwrap();
     assert_eq!(actual.as_deref(), Ok(expected.as_str()));
 }

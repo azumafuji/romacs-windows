@@ -1,5 +1,5 @@
-//! An event with parameters is read by its head (keyboard.c read_key_sequence,
-//! EVENT_HEAD), though `lookup-key' given one as a key reads it as a list of
+//! An event with parameters is read by its head (keyboard.c `read_key_sequence`,
+//! `EVENT_HEAD`), though `lookup-key` given one as a key reads it as a list of
 //! modifiers.  The expected answers are pinned GNU's.
 use romacs_vm::Vm;
 

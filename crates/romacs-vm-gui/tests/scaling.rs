@@ -1,5 +1,5 @@
 //! The batch scaling probes (harness/scaling/probes.el, run by
-//! harness/scaling_live.py) against this build: every subsystem probe's
+//! `harness/scaling_live.py`) against this build: every subsystem probe's
 //! empirical exponent, its work at K*N against its work at N in fresh
 //! sessions, within its budget, or reported as known, ticketed debt. A
 //! per-item derivation over a growing collection fails here, with the

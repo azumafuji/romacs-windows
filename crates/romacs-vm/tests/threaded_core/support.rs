@@ -18,8 +18,8 @@ impl Value {
     fn tag_is(self, tag: u64) -> bool {
         self.0 & 7 == tag
     }
-    fn payload(self) -> u64 {
-        self.0 >> 3
+    fn index_if(self, tag: u64) -> Option<usize> {
+        self.tag_is(tag).then_some(self.0 >> 3)?.try_into().ok()
     }
     fn fixnum(n: i64) -> Option<Self> {
         Some(Self(((n.cast_unsigned()) << 2) | 1))

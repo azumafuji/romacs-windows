@@ -1,7 +1,9 @@
 //! Child frames from a real VM: each lays out as a frame of its own,
 //! placed over the root frame with its border and background, and the root
 //! frame's glyphs are the same with or without them.
-use romacs_display_protocol::{DisplayFrameId, FrameGlyph};
+pub mod support;
+
+use romacs_display_protocol::{DisplayFrameId, FrameGlyph, Px};
 use romacs_vm::Vm;
 
 fn chars(frame: &romacs_display_protocol::FrameGlyphBuffer) -> Vec<(char, f32, f32)> {
@@ -15,9 +17,7 @@ fn chars(frame: &romacs_display_protocol::FrameGlyphBuffer) -> Vec<(char, f32, f
 fn a_child_frame_is_laid_out_apart_over_an_unchanged_root() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    let face = vm.display_default_face().unwrap();
-    let (line, column) = romacs_layout::frame_metrics(&face).unwrap();
-    vm.set_frame_geometry(400, 300, line, column).unwrap();
+    let (line, column) = support::set_geometry(&mut vm, 400, 300);
     vm.eval_source("(progn (insert \"ROOT TEXT UNDER THE LAYER\") (set-buffer (get-buffer-create \"popup\")) (insert \"POPUP\") (setq mode-line-format nil))").unwrap();
     let before = vm.frame_snapshot(400, 300).unwrap();
     assert!(before.children.is_empty());
@@ -40,9 +40,9 @@ fn a_child_frame_is_laid_out_apart_over_an_unchanged_root() {
     assert_eq!(child.font_catalog_generation, root_after.font_catalog_generation, "a layer is drawn under its root's catalog");
     let rect = placement.outer_in_parent();
     assert_eq!((rect.x(), rect.y(), rect.width(), rect.height()),
-               (30.0, 5.0, (10 * column + 2) as f32, (2 * line + 2) as f32));
-    assert_eq!(child.border_width, 1.0);
-    assert_eq!(child.background, romacs_display_protocol::Color::from_pixel(0x102030));
+               (30.0, 5.0, support::px(10 * column + 2), support::px(2 * line + 2)));
+    assert_eq!(Px(child.border_width), Px(1.0));
+    assert_eq!(child.background, romacs_display_protocol::Color::from_pixel(0x10_20_30));
     // The child's text starts inside its border, in its own coordinates.
     let text = chars(child);
     assert_eq!(text.first().map(|&(c, x, y)| (c, x, y)), Some(('P', 1.0, 1.0)), "{text:?}");
@@ -57,9 +57,7 @@ fn a_child_frame_is_laid_out_apart_over_an_unchanged_root() {
 fn a_layer_publishes_its_selection_band() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    let face = vm.display_default_face().unwrap();
-    let (line, column) = romacs_layout::frame_metrics(&face).unwrap();
-    vm.set_frame_geometry(400, 300, line, column).unwrap();
+    let (line, _) = support::set_geometry(&mut vm, 400, 300);
     vm.eval_source("(progn (set-buffer (get-buffer-create \"popup\")) (insert \"one\\ntwo\\nthree\") (setq mode-line-format nil) \
                       (put-text-property 5 8 'face '(:background \"#ff0000\")))").unwrap();
     vm.eval_source("(setq c (romacs--create-frame `((parent-frame . ,(selected-frame)) (width . 10) (height . 3) (left . 0) (top . 5)))) \
@@ -78,8 +76,8 @@ fn a_layer_publishes_its_selection_band() {
     let (children, _) = engine.layout_children(&snapshot, 3, None).unwrap();
     let layer = children[0].layer;
     let band = layer.selection.expect("row 1 is shown");
-    assert_eq!((band.y, band.height), (line as f32, line as f32));
-    assert_eq!(band.color, romacs_display_protocol::Color::from_pixel(0xff0000));
+    assert_eq!((band.y, band.height), (support::px(line), support::px(line)));
+    assert_eq!(band.color, romacs_display_protocol::Color::from_pixel(0xff_00_00));
     // The window's whole width (no padding to inset into here), rounded;
     // the renderer draws it under the row's text.
     assert_eq!((band.x, band.width, band.radius), (0.0, children[0].width, 4.0));
@@ -98,8 +96,8 @@ fn a_layer_publishes_its_selection_band() {
     let (children, _) = engine.layout_children(&snapshot, 5, None).unwrap();
     let child = &children[0];
     assert_eq!((child.layer.radius, child.layer.shadow, child.layer.glow),
-               (12.0, Some([18.0, 6.0, 0.55]), Some(romacs_display_protocol::Color::from_pixel(0xd48a20))));
-    assert_eq!(child.border_width, 0.0);
+               (12.0, Some([18.0, 6.0, 0.55]), Some(romacs_display_protocol::Color::from_pixel(0xd4_8a_20))));
+    assert_eq!(Px(child.border_width), Px(0.0));
     // Its text's ink reaches into the padding, all but the layer's edge pixel.
     let clip = child.glyph_list().iter().find_map(|g| match g { FrameGlyph::Char { char: 'o', .. } => g.ink_clip(), _ => None }).unwrap();
     assert_eq!((clip.x, clip.x + clip.width), (1.0, child.width - 1.0), "{clip:?}");
@@ -112,7 +110,7 @@ fn a_layer_publishes_its_selection_band() {
     assert_eq!(radius(&mut vm), 17);
     vm.eval_source("(modify-frame-parameters c '((romacs-layer-radius . 12)))").unwrap();
     assert_eq!(radius(&mut vm), 12);
-    let glass = romacs_display_protocol::Color::from_pixel(0x102030);
+    let glass = romacs_display_protocol::Color::from_pixel(0x10_20_30);
     assert!(child.glyph_list().iter().any(|g| matches!(g, FrameGlyph::Char { char: 'o', face_id, .. }
         if child.resolved_face(*face_id).bg == glass)), "text shows the frame's background");
 }

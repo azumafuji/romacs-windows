@@ -83,17 +83,15 @@ fn map_keymap_deep_copy_and_char_table_parent() {
 
 #[test]
 fn map_keymap_real_autoload_top_and_embedded() {
-    let path = std::path::PathBuf::from(std::env::var("TMPDIR").unwrap())
-        .join(format!("map-keymap-autoload-{}.el", std::process::id()));
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("map-keymap.el");
     std::fs::write(&path, "(fset 'map-autoload '(keymap (loaded . works)))\n").unwrap();
     for map in [
         "'map-autoload",
         "(list 'keymap '(first . before) 'map-autoload)",
     ] {
         let source = format!(
-            "(progn (fset 'map-autoload '(autoload \"{}\" nil nil keymap)) (prin1-to-string (let (seen) (map-keymap (lambda (k v) (setq seen (cons (cons k v) seen))) {}) (nreverse seen))))",
-            path.display(),
-            map
+            "(progn (fset 'map-autoload '(autoload {path:?} nil nil keymap)) (prin1-to-string (let (seen) (map-keymap (lambda (k v) (setq seen (cons (cons k v) seen))) {map}) (nreverse seen))))"
         );
         let expected = if map == "'map-autoload" {
             "((loaded . works))"
@@ -112,7 +110,6 @@ fn map_keymap_real_autoload_top_and_embedded() {
         );
         assert_eq!(String::from_utf8(oracle.stdout).unwrap(), expected);
     }
-    std::fs::remove_file(path).unwrap();
 }
 
 #[test]

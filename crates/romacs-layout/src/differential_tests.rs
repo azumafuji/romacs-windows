@@ -5,7 +5,7 @@
 //! (`Store::window`), so these tests only make inputs: snapshots from a
 //! seeded generator, and sequences of edits laid out by one engine, whose
 //! cache then holds what the edits before left.
-use crate::LayoutEngine;
+use crate::{LayoutEngine, test_fonts::face};
 use romacs_display_protocol::Color;
 use romacs_layout_input::{BandStretches, BoxLine, CursorKinds, Decor, Extend, Face, FaceHandle, FaceRun, FontAlternativeState, FontSelectionState,
     FrameChrome, FrameSnapshot, Hscroll, InlineImage, LineNumbers, LineWrap, NoFont, PlacedWindowSnapshot, Stretch, StretchWidth, TextSlice,
@@ -30,10 +30,6 @@ impl Rng {
     fn below(&mut self, n: usize) -> usize { usize::try_from(self.next() % u64::try_from(n.max(1)).unwrap_or(1)).unwrap_or(0) }
     fn chance(&mut self, percent: usize) -> bool { self.below(100) < percent }
     fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T { &items[self.below(items.len())] }
-}
-
-fn face(family: &str, size: f32) -> Face {
-    Face { decor: Decor::default(), foreground: [220; 3], background: [10; 3], family: family.into(), pixel_size: size, weight: 400, italic: false, width: 5 }
 }
 
 /// A face table: the default face, then faces of other sizes, families,
@@ -139,13 +135,13 @@ fn snapshot(rng: &mut Rng, id: u64) -> WindowSnapshot {
             _ => {}
         }
     }
-    let mut wrap_flips: Vec<u32> = (0..rng.below(6)).map(|_| small(pick_char(rng))).collect();
+    let mut wrap_flips: Vec<usize> = (0..rng.below(6)).map(|_| pick_char(rng)).collect();
     wrap_flips.sort_unstable();
     wrap_flips.dedup();
-    let raw: Vec<u32> = chars.iter().filter(|c| c.1 == 'é').filter(|_| rng.chance(50)).map(|c| small(c.0)).collect();
+    let raw: Vec<usize> = chars.iter().filter(|c| c.1 == 'é').filter(|_| rng.chance(50)).map(|c| c.0).collect();
     let newlines: Vec<usize> = chars.iter().filter(|c| c.1 == '\n').map(|c| c.0).collect();
-    let mut extends: Vec<Extend> = newlines.iter().filter(|_| rng.chance(25)).map(|&byte| Extend { byte: small(byte), face: FaceHandle(1) }).collect();
-    if rng.chance(20) { extends.push(Extend { byte: small(utf8.len()), face: FaceHandle(2) }); }
+    let mut extends: Vec<Extend> = newlines.iter().filter(|_| rng.chance(25)).map(|&byte| Extend { byte, face: FaceHandle(1) }).collect();
+    if rng.chance(20) { extends.push(Extend { byte: utf8.len(), face: FaceHandle(2) }); }
     let starts: Vec<usize> = std::iter::once(0).chain(newlines.iter().map(|&n| n + 1)).collect();
     let line_numbers = rng.chance(25).then(|| LineNumbers { columns: 4, face: FaceHandle(0), current: FaceHandle(1),
         labels: {
@@ -368,8 +364,8 @@ fn faces_of_new_colours_stay_bounded() {
     window.text = TextSlice { utf8: "a fading line\nand another".into(), face_runs: vec![FaceRun { bytes: 2..8, face: FaceHandle(1) }], raw: vec![], extends: vec![] };
     (window.start_byte, window.point_byte) = (0, 0);
     (window.stretches, window.images, window.wrap_flips, window.line_numbers) = (vec![], vec![], vec![], None);
-    for step in 0..(crate::MAX_FACES as u32 + 50) {
-        let [r, g, b] = step.to_le_bytes()[..3].try_into().unwrap();
+    for step in 0..(small(crate::MAX_FACES) + 50) {
+        let [r, g, b, _] = step.to_le_bytes();
         window.faces[1].foreground = [r, g, b];
         engine.lay_out(&frame(vec![window.clone()]), &romacs_layout_input::OneColumn).unwrap();
     }
@@ -403,6 +399,38 @@ fn edits_under_a_label_inside_a_line_lay_out_as_whole() {
         window.point_byte = at;
         both(&mut engine, &frame(vec![window.clone()]), step as u64 + 1);
     }
+}
+
+/// The same missing character on two band backgrounds needs two digit
+/// faces. The following window must start after both copies.
+#[test]
+fn glyphless_band_copies_leave_the_next_window_its_own_faces() {
+    use romacs_display_protocol::{FrameGlyph, GlyphRowRole};
+    let mut engine = crate::test_fonts::engine();
+    let base = face("Liberation Mono", 20.0);
+    let mut first = crate::metrics_snapshot(&base);
+    (first.width, first.height) = (400, 100);
+    let mut second = first.clone();
+    second.id = 2;
+    second.text.utf8.push('x');
+    first.faces.extend([[255, 0, 0], [0, 0, 255]].map(|background| Face { background, ..base.clone() }));
+    let missing = '\u{0378}';
+    let band = TextSlice {
+        utf8: missing.into(), raw: vec![], extends: vec![],
+        face_runs: vec![FaceRun { bytes: 0..missing.len_utf8(), face: FaceHandle(0) }],
+    };
+    (first.header_line, first.header_line_face) = (Some(band.clone()), FaceHandle(1));
+    (first.mode_line, first.mode_line_face) = (Some(band), FaceHandle(2));
+    let input = std::rc::Rc::new(frame(vec![first, second]));
+    let (painted, _) = engine.layout_frame(&input, 1, None).unwrap();
+    let id = |role| painted.glyphs().find_map(|glyph| match glyph {
+        FrameGlyph::Char { row_role, face_id, .. } if row_role == role => Some(face_id),
+        _ => None,
+    }).unwrap();
+    let (header, mode) = (id(GlyphRowRole::HeaderLine), id(GlyphRowRole::ModeLine));
+    assert_eq!(painted.faces[&header].background, Color::RED);
+    assert_eq!(painted.faces[&mode].background, Color::BLUE);
+    assert_eq!(id(GlyphRowRole::Text).get(), mode.get() + 1);
 }
 
 /// Point moves while the face table grows (another window shows a new
@@ -508,6 +536,18 @@ fn barred(window: &WindowSnapshot, text: &str) -> FrameSnapshot {
     frame
 }
 
+#[test]
+fn a_rejected_header_cannot_erase_the_last_valid_header() {
+    let mut engine = crate::test_fonts::engine();
+    let window = snapshot(&mut Rng(5), 1);
+    let valid = std::rc::Rc::new(barred(&window, "12:00"));
+    let invalid = std::rc::Rc::new(barred(&window, "12:\n01"));
+    let (first, _) = engine.layout_frame(&valid, 1, None).unwrap();
+    assert_eq!(engine.layout_frame(&invalid, 2, None).unwrap_err(), "invalid pane header");
+    let (again, _) = engine.layout_frame(&valid, 3, None).unwrap();
+    assert!(again.glyphs().eq(first.glyphs()), "retry lost the original pane header");
+}
+
 /// A pane header that changes, a clock say, over windows that do not:
 /// the header is painted again and no window is walked, its cursor and
 /// glyphs the last frame's.
@@ -550,7 +590,7 @@ fn a_moved_point_repaints_the_bar_and_shares_the_windows_glyphs() {
     }
 }
 
-/// Crossing `MAX_FACES` between two `cursors_moved` paints clears `store.faces`
+/// Crossing `MAX_FACES` between two retained frame refreshes clears `store.faces`
 /// and `store.faces.fonts` without bumping `retired`: a pane header's icon must
 /// still resolve into `frame.fonts` across both a pill change and an
 /// icon-leave/icon-return reuse, and `Store::check` must pass.
@@ -584,7 +624,7 @@ fn header_icon_survives_max_faces_clear() {
     let mut cross_max_faces = |engine: &mut LayoutEngine| {
         while engine.store.faces.len() <= crate::MAX_FACES {
             step += 1;
-            let [r, g, b] = step.to_le_bytes()[..3].try_into().unwrap();
+            let [r, g, b, _] = step.to_le_bytes();
             filler.faces[1].foreground = [r, g, b];
             engine.lay_out(&frame(vec![filler.clone()]), &romacs_layout_input::OneColumn).unwrap();
         }
@@ -606,7 +646,7 @@ fn header_icon_survives_max_faces_clear() {
     check_fonts(&first, true);
     // Cross MAX_FACES so Paint 2's Store::rules clears store.faces and store.faces.fonts.
     cross_max_faces(&mut engine);
-    // Paint 2 (cursors_moved): the header's icon + pill foreground change.
+    // The second paint refreshes the header's icon and pill foreground.
     let (changed, _) = engine.layout_frame(&std::rc::Rc::new(make(1, " 1:11 *", [9, 8, 7], true)), 2, cursor).unwrap();
     check_fonts(&changed, true);
     // Paint 3: icon leaves (icon font pruned from frame.fonts).
@@ -704,7 +744,7 @@ fn a_tree_connector_survives_vscroll_on_a_tall_row() {
 
 /// A `(space :align-to right :rule hairline)` in a truncating window with
 /// no right fringe ends at the truncation glyph's column rather than being
-/// truncated whole: both layouts keep the rule, and no `$' shows for it.
+/// truncated whole: both layouts keep the rule, and no `$` shows for it.
 #[test]
 fn an_edge_aligned_rule_survives_a_truncating_window_without_a_fringe() {
     use romacs_layout_input::RuleStyle;

@@ -2,6 +2,8 @@
 //! glyph batches, and text decorations, run once for buffer text and once for
 //! overlay (mode-line/echo) text.
 
+use romacs_display_protocol::px;
+use super::geometry::add_rect;
 use romacs_display_protocol::types::{FaceId, Rect};
 
 mod tessellator;
@@ -137,7 +139,7 @@ impl WgpuRenderer {
         let pass = &mut ctx.pass;
         // Grayscale coverage keeps the foreground/background contract of LCD masks.
         let grayscale =
-            if ctx.params.frame_glyphs.background_alpha == 1.0 { ctx.pipes.grayscale_glyph() } else { ctx.pipes.transparent_glyph() };
+            if super::is_opaque(ctx.params.frame_glyphs.background_alpha) { ctx.pipes.grayscale_glyph() } else { ctx.pipes.transparent_glyph() };
         let coverage = [
             (grayscale, &streams.mask),
             (ctx.pipes.subpixel_glyph(), &streams.subpixel),
@@ -156,17 +158,17 @@ impl WgpuRenderer {
     }
 
     /// Add GLYPH's lines, a character's or a stretch's, to its pass's OUT.
-    pub(super) fn push_lines(&self, out: &mut PassLines, params: &FrameParams<'_>, glyph: &FrameGlyph) {
+    pub(super) fn push_lines(out: &mut PassLines, params: &FrameParams<'_>, glyph: &FrameGlyph) {
         match glyph {
-            FrameGlyph::Char { .. } => self.push_char_lines(out, params, glyph),
+            FrameGlyph::Char { .. } => Self::push_char_lines(out, params, glyph),
             // Stretches (align-to gaps in a mode line) take their face's lines too.
-            FrameGlyph::Stretch { .. } => self.push_stretch_lines(&mut out.stretches, params, glyph),
+            FrameGlyph::Stretch { .. } => Self::push_stretch_lines(&mut out.stretches, params, glyph),
             _ => {}
         }
     }
 
     /// Add the lines of GLYPH, a character, to OUT, clipped as it is.
-    fn push_char_lines(&self, out: &mut PassLines, params: &FrameParams<'_>, glyph: &FrameGlyph) {
+    fn push_char_lines(out: &mut PassLines, params: &FrameParams<'_>, glyph: &FrameGlyph) {
         let FrameGlyph::Char { window_id, x, y, baseline, width, height, ascent, face_id, clip_rect, .. } = glyph else { return };
         let (frame, (dx, dy)) = (params.frame_glyphs, params.offset);
         let paint = super::clip::FacePaint::new(*face_id, Rect::new(*x, *y, *width, *height), *clip_rect);
@@ -176,7 +178,7 @@ impl WgpuRenderer {
             _ => out.face.insert((face_id, frame.resolved_face(face_id))).1,
         };
         let (ul_position, ul_thick) = frame.faces.get(&face_id)
-            .map(|f| (f.underline_placement, f.underline_thickness as f32)).unwrap_or_default();
+            .map(|f| (f.underline_placement, px::signed(i64::from(f.underline_thickness)))).unwrap_or_default();
         let (gx, gy, baseline_y) = (*x + dx, *y + dy, *baseline + dy);
         let vertices = &mut out.chars;
         let start = vertices.len();
@@ -187,22 +189,22 @@ impl WgpuRenderer {
             let geometry = out.underline.geometry((window_id.get(), gx, gy, *width), ul_position, rf.underline == UnderlineStyle::Wave,
                                                   || ul_position.resolve(gy, *height, baseline_y, ul_thick));
             underline_segments(rf.underline, (gx, *width), (geometry.top_y, geometry.thickness),
-                               |x, y, w, h| self.add_rect(vertices, x, y, w, h, &color));
+                               |x, y, w, h| add_rect(vertices, x, y, w, h, &color));
         }
         if rf.overline {
-            self.add_rect(vertices, gx, gy, *width, ul_thick.max(1.0), &rf.overline_color.unwrap_or(rf.fg));
+            add_rect(vertices, gx, gy, *width, ul_thick.max(1.0), &rf.overline_color.unwrap_or(rf.fg));
         }
         if rf.strike_through {
             // About a third of the ascent above the baseline.
             let color = rf.strike_through_color.unwrap_or(rf.fg);
-            self.add_rect(vertices, gx, baseline_y - *ascent / 3.0, *width, ul_thick.max(1.0), &color);
+            add_rect(vertices, gx, baseline_y - *ascent / 3.0, *width, ul_thick.max(1.0), &color);
         }
         super::clip::clip_new_rects(vertices, start, moved(paint.clip(), params.offset).as_ref());
     }
 
     /// Add the lines GLYPH, a stretch, takes from its face to VERTICES,
     /// clipped as it is.
-    fn push_stretch_lines(&self, vertices: &mut Vec<RectInstance>, params: &FrameParams<'_>, glyph: &FrameGlyph) {
+    fn push_stretch_lines(vertices: &mut Vec<RectInstance>, params: &FrameParams<'_>, glyph: &FrameGlyph) {
         let FrameGlyph::Stretch { x, y, width, height, face_id, clip_rect, .. } = glyph else { return };
         let (frame, (dx, dy)) = (params.frame_glyphs, params.offset);
         let paint = super::clip::FacePaint::new(*face_id, Rect::new(*x, *y, *width, *height), *clip_rect);
@@ -213,35 +215,35 @@ impl WgpuRenderer {
         if !(underline || overline || strike) {
             return;
         }
-        let (gx, gy, ascent) = (*x + dx, *y + dy, face.font_ascent as f32);
-        let (baseline_y, ul_thick, fg) = (gy + ascent, face.underline_thickness as f32, face.foreground);
+        let (gx, gy, ascent) = (*x + dx, *y + dy, px::signed(i64::from(face.font_ascent)));
+        let (baseline_y, ul_thick, fg) = (gy + ascent, px::signed(i64::from(face.underline_thickness)), face.foreground);
         let start = vertices.len();
         if underline {
             let color = face.underline_color.unwrap_or(fg);
             let geometry = face.underline_placement.resolve(gy, *height, baseline_y, ul_thick);
             underline_segments(face.underline_style, (gx, *width), (geometry.top_y, geometry.thickness),
-                               |x, y, w, h| self.add_rect(vertices, x, y, w, h, &color));
+                               |x, y, w, h| add_rect(vertices, x, y, w, h, &color));
         }
         if overline {
-            self.add_rect(vertices, gx, gy, *width, ul_thick.max(1.0), &face.overline_color.unwrap_or(fg));
+            add_rect(vertices, gx, gy, *width, ul_thick.max(1.0), &face.overline_color.unwrap_or(fg));
         }
         if strike {
             let color = face.strike_through_color.unwrap_or(fg);
-            self.add_rect(vertices, gx, baseline_y - ascent / 3.0, *width, ul_thick.max(1.0), &color);
+            add_rect(vertices, gx, baseline_y - ascent / 3.0, *width, ul_thick.max(1.0), &color);
         }
         super::clip::clip_new_rects(vertices, start, moved(paint.clip(), params.offset).as_ref());
     }
 
     /// Add SPANS' fills and edges to FILLS and EDGES, each pass's apart:
     /// the text rows', then the chrome rows'.
-    pub(super) fn push_box_spans(&self, (fills, edges): (&mut [Vec<RectInstance>; 2], &mut [Vec<RectInstance>; 2]),
+    pub(super) fn push_box_spans((fills, edges): (&mut [Vec<RectInstance>; 2], &mut [Vec<RectInstance>; 2]),
                                  params: &FrameParams<'_>, spans: &[BoxSpan]) {
         let (dx, dy) = params.offset;
         for span in spans {
             let pass = usize::from(span.row_role.is_chrome());
-            self.append_required_box_background_fill_geometry(&mut fills[pass], span, dx, dy);
+            Self::append_required_box_background_fill_geometry(&mut fills[pass], span, dx, dy);
             if let Some(face) = params.faces.get(&span.face_id) {
-                self.append_box_border_geometry(&mut edges[pass], span, face, params.device_scale, dx, dy);
+                Self::append_box_border_geometry(&mut edges[pass], span, face, params.device_scale, dx, dy);
             }
         }
     }

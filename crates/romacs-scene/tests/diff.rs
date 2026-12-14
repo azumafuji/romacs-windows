@@ -9,7 +9,7 @@ use proptest::prelude::*;
 use romacs_scene::diff::{Diff, Op, Reason, Rev};
 use romacs_scene::motion::{Animate, Policy, Repeat};
 use romacs_scene::node::{
-    AnchorId, Channel, Dim, Flex, Kind, NodeId, NodeSpec, RectNode, SceneId, ShaderNode,
+    AnchorId, Channel, Dim, Flex, Kind, ModelNode, NodeId, NodeSpec, RectNode, SceneId, ShaderNode,
 };
 use romacs_scene::prop::{Prop, Value};
 use romacs_scene::scene::{MAX_DEPTH, Scene};
@@ -166,6 +166,29 @@ fn properties_typecheck_against_the_kind() {
 }
 
 #[test]
+fn discrete_numbers_keep_their_limits_and_reject_fractional_values() {
+    let shader = NodeSpec::new(1, Kind::Shader(ShaderNode::default()));
+    let model = NodeSpec::new(2, Kind::Model(ModelNode::default()));
+    let scene = apply(&empty(), vec![insert(0, 0, shader), insert(0, 1, model)]).unwrap();
+    for (id, prop, min, max, above) in [
+        (1, Prop::Z, -1_000_000.0, 1_000_000.0, 1_000_001.0),
+        (1, Prop::Fps, 0.0, 240.0, 241.0),
+        (2, Prop::Mesh, 0.0, 16_777_216.0, 16_777_218.0),
+    ] {
+        for value in [min, max] {
+            let next = apply(&scene, vec![set(id, prop, Value::Num(value))]).unwrap();
+            assert_eq!(next.value(NodeId(id), prop), Some(Value::Num(value)));
+        }
+        for bad in [min - 1.0, above, 0.5, f32::NAN, f32::INFINITY] {
+            assert_eq!(
+                reason(&scene, vec![set(id, prop, Value::Num(bad))]),
+                Reason::OutOfRange(prop)
+            );
+        }
+    }
+}
+
+#[test]
 fn motion_needs_interpolable_values_and_repeat_needs_a_tween() {
     let s = apply(&empty(), vec![insert(0, 0, rect(1))]).unwrap();
     let animated = |prop, value, animate| Op::Set {
@@ -275,7 +298,7 @@ fn anchors_are_refused_inside_flex_layout() {
 
 #[test]
 fn trees_deeper_than_the_bound_are_refused() {
-    let deep = (1..=MAX_DEPTH as u32 + 1)
+    let deep = (1..=u32::try_from(MAX_DEPTH + 1).expect("test node ids fit u32"))
         .rev()
         .fold(None::<NodeSpec>, |inner, id| {
             let g = group(id);
@@ -355,15 +378,14 @@ proptest! {
         // Build a starting scene from whichever seed ops apply one by one.
         let start = seed.into_iter().fold(empty(), |s, op| apply(&s, vec![op]).unwrap_or(s));
         let before = start.clone();
-        match apply(&start, diff.clone()) {
-            Ok(next) => {
-                prop_assert_eq!(next.rev(), Rev(start.rev().0 + 1));
-                prop_assert!(well_formed(&next));
-                // Applying op by op reaches the same tree.
-                let stepwise = diff.iter().try_fold(start.clone(), |s, op| apply(&s, vec![op.clone()]));
-                prop_assert_eq!(stepwise.map(|s| shape(&s)).ok(), Some(shape(&next)));
-            }
-            Err(_) => prop_assert_eq!(&start, &before),
+        if let Ok(next) = apply(&start, diff.clone()) {
+            prop_assert_eq!(next.rev(), Rev(start.rev().0 + 1));
+            prop_assert!(well_formed(&next));
+            // Applying op by op reaches the same tree.
+            let stepwise = diff.iter().try_fold(start.clone(), |s, op| apply(&s, vec![op.clone()]));
+            prop_assert_eq!(stepwise.map(|s| shape(&s)).ok(), Some(shape(&next)));
+        } else {
+            prop_assert_eq!(&start, &before);
         }
         prop_assert!(well_formed(&start));
     }

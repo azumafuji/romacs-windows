@@ -3,11 +3,12 @@
 //! pixel backend geometry (ledger/divergences VM2-WIN5), not GNU's 80x25
 //! terminal, so absolute sizes differ.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r"
 (list (- (window-total-width) (window-body-width)) (progn (set-window-margins nil 2 3) (prog1 (- (window-total-width) (window-body-width)) (set-window-margins nil nil nil))) (= (window-body-width nil t) (* (window-body-width) (frame-char-width))) (= (window-body-width nil 'remap) (window-body-width)) (- (window-pixel-height) (window-body-height nil t) (window-mode-line-height)) (= (window-body-height nil t) (* (window-body-height) (frame-char-height))) (window-body-height (minibuffer-window)) (- (window-total-width (minibuffer-window)) (window-body-width (minibuffer-window))) (condition-case e (window-body-width 'x) (error e)) (condition-case e (window-body-height 1) (error e)))
-"###;
+";
 
 #[test]
 fn window_body_sizes_match_pinned_gnu() {
@@ -21,7 +22,7 @@ fn window_body_sizes_match_pinned_gnu() {
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             let text = |codes: &str| codes.trim_matches(|c| c == '(' || c == ')').split_whitespace()
                 .filter_map(|n| n.parse::<u32>().ok().and_then(char::from_u32)).collect::<String>();

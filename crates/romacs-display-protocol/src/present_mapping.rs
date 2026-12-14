@@ -6,7 +6,7 @@
 
 use std::num::NonZeroU32;
 
-use crate::PresentationId;
+use crate::{PresentationId, px};
 use crate::geometry::{
     DeviceScale, FrameSpace, GeometryError, GeometryPoint, GeometryRect, GeometrySize,
     LogicalPixels, RootSurfaceSpace,
@@ -24,14 +24,19 @@ pub struct DrawableSurface {
 }
 
 impl DrawableSurface {
+    /// Convert nonzero device dimensions to a drawable logical surface.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if dividing by the scale overflows a logical dimension.
     pub fn new(
         device_width: NonZeroU32,
         device_height: NonZeroU32,
         device_scale: DeviceScale,
     ) -> Result<Self, GeometryError> {
         let logical_size = GeometrySize::<LogicalPixels>::from_px(
-            device_width.get() as f32 / device_scale.get(),
-            device_height.get() as f32 / device_scale.get(),
+            px::of(device_width.get()) / device_scale.get(),
+            px::of(device_height.get()) / device_scale.get(),
         )?;
         Ok(Self {
             device_width,
@@ -70,6 +75,11 @@ pub enum SurfaceState {
 }
 
 impl SurfaceState {
+    /// A zero width or height suspends drawing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a drawable surface has an unrepresentable logical size.
     pub fn from_device_size(
         width: u32,
         height: u32,

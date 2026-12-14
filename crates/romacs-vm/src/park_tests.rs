@@ -135,3 +135,60 @@ fn a_command_wait_parks_the_command_loop_step() {
         assert_eq!(vm.mutator.quit.busy_state(), BusyState::Idle);
     }
 }
+
+#[test]
+fn exit_stops_follow_the_parked_stack_across_another_turn() {
+    for call in ["(t-leaf 41)", "(apply #'t-leaf '(41))"] {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        vm.set_gc_moving(true);
+        vm.set_gc_verify(true);
+        vm.eval_source_raw(r"(progn
+            (defvar t-events nil)
+            (defun t-stop (&rest args)
+              (setq t-events (cons args t-events))
+              (list 'replaced (car (cdr args))))
+            (defun t-leaf (v)
+              (backtrace-debug 0 t 't-leaf)
+              (sleep-for 0.02)
+              (1+ v))
+            (defun t-peer () (backtrace-debug 0 t 't-peer) 99))").unwrap();
+        let id = TurnId(11);
+        let source = format!("(setq t-result (let ((debugger #'t-stop)) {call}))");
+        let mut step = vm.run_turn(id, &source).unwrap();
+        assert!(matches!(step, Step::Waiting(_)), "{step:?}");
+        assert!(!vm.call_hooks_active(), "a parked stack cannot arm its peer");
+        let peer = "(progn (garbage-collect) (let ((debugger #'t-stop)) (t-peer)))";
+        assert_eq!(vm.run_turn(TurnId(12), peer).unwrap(), Step::Done);
+        while step != Step::Done {
+            step = vm.resume_turn(id, host_wait(&step)).unwrap();
+        }
+        assert_eq!(show(&mut vm, "(list t-result t-events)"), "((replaced 42) ((exit 42) (exit 99)))");
+        assert!(!vm.call_hooks_active());
+    }
+}
+
+#[test]
+fn startup_observation_follows_the_call_counter_across_turns() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    vm.eval_source_raw("(progn (defun t-peer () 1) (defun t-resume () 2))").unwrap();
+    vm.mutator.backtrace.observe();
+    vm.sync_call_flags();
+    let id = TurnId(11);
+    let mut step = vm.run_turn(id, "(progn (sleep-for 0.02) (t-resume))").unwrap();
+    assert!(matches!(step, Step::Waiting(_)), "{step:?}");
+    let before = vm.mutator.backtrace.calls_entered();
+    assert_eq!(vm.run_turn(TurnId(12), "(t-peer)").unwrap(), Step::Done);
+    let after = vm.mutator.backtrace.calls_entered();
+    assert!(after > before);
+    while step != Step::Done {
+        step = vm.resume_turn(id, host_wait(&step)).unwrap();
+    }
+    let calls = vm.mutator.backtrace.observed();
+    vm.sync_call_flags();
+    assert!(vm.mutator.backtrace.calls_entered() > after);
+    let peer = vm.slot("t-peer");
+    let resume = vm.slot("t-resume");
+    assert_eq!(calls.into_iter().filter(|&s| s == peer || s == resume).collect::<Vec<_>>(), [peer, resume]);
+}

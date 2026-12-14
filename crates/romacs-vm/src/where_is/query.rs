@@ -140,7 +140,7 @@ impl Query {
             self.pending, count(self.at)?, self.later, Value::from_bool(self.remapped), self.found, self.carried])
     }
     pub(crate) fn from_values(values: &[Value]) -> Self {
-        let count = |value: Value| value.integer_value().and_then(|count| usize::try_from(count).ok()).unwrap_or(0);
+        let count = |value: Value| value.index_value().unwrap_or(0);
         Self {
             definition: values[0], firstonly: values[1], noindirect: values[2] != Value::NIL, no_remap: values[3] != Value::NIL, maps: values[4],
             modifier: values[5].integer_value().unwrap_or(0), stage: STAGES[count(values[6]).min(STAGES.len() - 1)], pending: values[7],

@@ -6,7 +6,7 @@ use super::{
 };
 use super::frames::{DERIVED, EXIT_FLAG};
 use super::slow_call::nested_then;
-use super::unwind::{quoted, unbind_lent, unbind_now};
+use super::unwind::{quoted, unbind_from};
 
 // Keep metadata allocation and cleanup out of threaded callers so optimized
 // non-LTO builds can tail-dispatch after the operation completes.
@@ -20,13 +20,13 @@ pub(super) fn leave_native(e: &mut Engine<'_>) {
     // collect if due, at the next tick. The request stays until a poll
     // settles it; an engine that may not collect (nested, or held) leaves it
     // to the one it returns to, polling at its own pace meanwhile.
-    if e.vm.poll_requested() && e.vm.may_collect(1) { e.budget = 0; }
+    if e.vm.engine_poll_requested() { e.budget = 0; }
 }
 #[inline(never)]
 pub(super) fn leave_call(e: &mut Engine<'_>, mark: usize) {
     if mark < DERIVED as usize {
         e.vm.trace_leave(mark);
-    } else if mark != NO_MARK && (e.vm.profiler.active || mark & EXIT_FLAG as usize != 0) {
+    } else if mark != NO_MARK && (e.vm.call_hooks_active() || mark & EXIT_FLAG as usize != 0) {
         leave_derived(e, mark);
     }
 }
@@ -35,20 +35,19 @@ pub(super) fn leave_call(e: &mut Engine<'_>, mark: usize) {
 #[cold]
 #[inline(never)]
 fn leave_derived(e: &mut Engine<'_>, mark: usize) {
-    if e.vm.profiler.active { e.vm.profile_boundary(); }
+    if e.vm.call_hooks_active() { e.vm.profile_boundary(); }
     if mark & EXIT_FLAG as usize != 0 {
         e.vm.mutator_rest.flagged_frames -= 1;
         e.vm.debug_hooks_changed();
     }
 }
-/// A normal return's leave: `ret' has run the hooks.
+/// A normal return's leave: `ret` has run the hooks.
 #[inline(never)]
 fn leave_return(e: &mut Engine<'_>, mark: usize) {
     if mark < DERIVED as usize {
         e.vm.mutator.backtrace.leave(mark);
     } else if mark & EXIT_FLAG as usize != 0 {
-        // A flagged derived call returning with the hooks off (another
-        // owner's turn reset them): its flag leaves with it.
+        // Drop a flag still attached to the frame at unwind.
         leave_derived(e, mark);
     }
 }
@@ -68,13 +67,12 @@ pub(super) fn trace_call<const LISP: bool>(e: &mut Engine<'_>, pc: Pc<'_>, targe
             CallKind::None => target,
         }
     };
-    if e.apply_function.is_some() || e.vm.profiler.active || !e.vm.mutator.backtrace.has_room() {
-        let base = e.frame_base() + start;
-        return trace_call_slow::<LISP>(e, function, base, argc);
-    }
     let offset = e.frame_base() + start;
+    if e.apply_function.is_some() || e.vm.call_hooks_active() || !e.vm.mutator.backtrace.has_room() {
+        return trace_call_slow::<LISP>(e, function, offset, argc);
+    }
     let arguments = backtrace::Arguments::Registers { stack: e.vm.mutator.stack.depth(), offset, count: argc };
-    e.vm.mutator.backtrace.enter_within(function, arguments, e.vm.mutator.dynamic.len())
+    e.vm.mutator.backtrace.enter(function, arguments, e.vm.mutator.dynamic.len())
 }
 /// `trace_call`'s other cases: a spread's callee, a hook armed, or no room
 /// in the activations. Arguments sit at `OFFSET..OFFSET+ARGC` in the running file.
@@ -96,14 +94,14 @@ fn trace_call_slow<const LISP: bool>(e: &mut Engine<'_>, function: Value, offset
         backtrace::Arguments::Registers { stack: e.vm.mutator.stack.depth(), offset, count: argc }
     };
     // One test for every call boundary hook; the hooked path is cold.
-    if e.vm.profiler.active {
+    if e.vm.call_hooks_active() {
         return hooked_call::<LISP>(e, function, arguments);
     }
     e.vm.mutator.backtrace.enter(function, arguments, e.vm.mutator.dynamic.len())
 }
 /// A call's backtrace entry while a hook is armed: the profilers sample the
 /// stack it is entered from, and a Lisp call may stop for
-/// `debug-on-next-call'.
+/// `debug-on-next-call`.
 #[cold]
 #[inline(never)]
 fn hooked_call<const LISP: bool>(e: &mut Engine<'_>, function: Value, args: backtrace::Arguments) -> usize {
@@ -112,9 +110,9 @@ fn hooked_call<const LISP: bool>(e: &mut Engine<'_>, function: Value, args: back
     if LISP { arm_debug_on_call(e, mark); }
     mark
 }
-/// GNU do_debug_on_call for the Lisp call MARK enters, when
-/// `debug-on-next-call' is set: clear it, flag the call debug-on-exit, and
-/// stop at the call's first poll, its frame in place (`debug_on_call').
+/// GNU `do_debug_on_call` for the Lisp call MARK enters, when
+/// `debug-on-next-call` is set: clear it, flag the call debug-on-exit, and
+/// stop at the call's first poll, its frame in place (`debug_on_call`).
 /// Primitives are no stops (DIVERGENCES DBG-NEXT-CALL); the variable stays
 /// set through them.
 #[cold]
@@ -128,7 +126,7 @@ pub(super) fn arm_debug_on_call(e: &mut Engine<'_>, mark: usize) {
     e.vm.profiler.debug_call = true;
     e.budget = 0;
 }
-/// GNU call_debugger's form: `debugger' on ARGS under its bindings. Run as
+/// GNU `call_debugger`'s form: `debugger` on ARGS under its bindings. Run as
 /// the engine's own code, it adds no frame under the debugger's.
 fn debugger_form(vm: &Vm, args: &[Value]) -> Form {
     let sym = |name: &str| Form::Sym(name.into());
@@ -141,8 +139,8 @@ fn debugger_form(vm: &Vm, args: &[Value]) -> Form {
                                sym("internal-when-entered-debugger"), sym("num-nonmacro-input-events")]);
     Form::List(vec![sym("progn"), note, Form::List(vec![sym("let"), bindings, Form::List(call)])])
 }
-/// `nested_then', with two hundred levels borrowed. The reserve is taken at
-/// the engine's depth, which `eval_depth' learns only at a nested boundary.
+/// `nested_then`, with two hundred levels borrowed. The reserve is taken at
+/// the engine's depth, which `eval_depth` learns only at a nested boundary.
 pub(super) fn nested_with_room<'a, 'b, B: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, call: Nested<'_>, b: B,
     then: impl FnOnce(&mut Engine<'a>, B, Value) + Copy + 'static) -> bool {
     let token = m.leaf((), |e, ()| {
@@ -159,8 +157,8 @@ pub(super) fn nested_with_room<'a, 'b, B: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: G
 /// suspended, borrowing two hundred levels; its value goes to the
 /// destination register of the instruction at DEST, when given. False with
 /// its escape pending.
-fn debugger_lent<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, form: &Form, dest: Option<Pc<'_>>) -> bool {
-    nested_with_room(m, gc, Nested::Form(form), dest.map(|pc| pc.a()), |e, dest, value| {
+fn debugger_lent<'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, form: &Form, dest: Option<Pc<'_>>) -> bool {
+    nested_with_room(m, gc, Nested::Form(form), dest.map(super::lend::Pc::a), |e, dest, value| {
         if let Some(dest) = dest { e.set_reg(dest, value); }
     })
 }
@@ -200,7 +198,7 @@ fn exit_form(e: &mut Engine<'_>, mark: usize, value: Value) -> Box<Form> {
     Box::new(debugger_form(e.vm, &[exit, value]))
 }
 #[inline(never)]
-fn debugged_call<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, form): (Pc<'x>, Box<Form>)) -> Continue<'x> {
+fn debugged_call<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (pc, form): (Pc<'x>, Box<Form>)) -> Continue<'x> {
     if debugger_lent(&mut m, gc.by_ref(), &form, None) { Continue::Poll(pc) } else { Continue::Stop }
 }
 /// GNU funcall's debug-on-exit: the debugger gets `(exit VALUE)` as a
@@ -213,7 +211,7 @@ fn debug_on_exit(mut e: Eng<'_, '_>, pc: Pc<'_>, mark: usize) -> Value {
     orchestrate(e, (pc, form), debugged_exit, continue_at)
 }
 #[inline(never)]
-fn debugged_exit<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, form): (Pc<'x>, Box<Form>)) -> Continue<'x> {
+fn debugged_exit<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (pc, form): (Pc<'x>, Box<Form>)) -> Continue<'x> {
     if debugger_lent(&mut m, gc.by_ref(), &form, Some(pc)) { Continue::Return(pc) } else { Continue::Stop }
 }
 /// The backtrace mark of a native entry of TARGET: the native activation's,
@@ -243,13 +241,13 @@ pub(super) fn enter_native<const APPLY: bool>(e: &mut Engine<'_>, pc: Pc<'_>, ta
 pub(super) fn ret_needs_slow(en: &Engine<'_>) -> bool {
     if en.vm.mutator.dynamic.len() != en.dynamic
         || en.controls.len() != en.controls_base
-        || en.vm.profiler.active
+        || en.vm.call_hooks_active()
     {
         return true;
     }
     let frames = &en.vm.mutator_rest.frames;
     let len = frames.len();
-    len > en.frames_base && (frames[len - 1].mark as i32) < DERIVED as i32
+    len > en.frames_base && frames[len - 1].mark.cast_signed() < DERIVED.cast_signed()
 }
 /// Restore FRAME's engine state, store VALUE in its destination register, and
 /// return its continuation PC.
@@ -286,17 +284,13 @@ pub(super) fn ret_slow(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
     let en: &mut Engine<'_> = &mut e;
     if en.vm.mutator.dynamic.len() != en.dynamic {
         let n = en.vm.mutator.dynamic.len() - en.dynamic;
-        match return_unbind_now(en, n) {
-            Some(true) => return Value::UNBOUND,
-            Some(false) => return continue_at(e, Continue::Return(pc)),
-            None => return orchestrate(e, (pc, n), return_lent, continue_at),
-        }
+        return orchestrate(e, (pc, n), return_unbound, continue_at);
     }
     if en.controls.len() != en.controls_base {
         return fail(en, "invalid image return through control region");
     }
     // The return's one hook test, in place of `trace_leave`'s.
-    if en.vm.profiler.active
+    if en.vm.call_hooks_active()
         && let Some(frame) = en.top_frame()
         && frame.mark as usize != NO_MARK
     {
@@ -308,7 +302,7 @@ pub(super) fn ret_slow(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
             }
             en.vm.profile_boundary();
         } else {
-            if en.vm.profiler.exit_flags && en.vm.mutator.backtrace.exit_flagged_from(mark) {
+            if en.vm.mutator.backtrace.exit_flagged_from(mark) {
                 return debug_on_exit(e, pc, mark);
             }
             en.vm.hooked_leave(mark);
@@ -317,16 +311,10 @@ pub(super) fn ret_slow(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
     let value = en.reg(pc.a());
     audited::return_popped(e, value)
 }
-/// `unbind_now` for a return, its signal made the pending escape: whether
-/// one signalled, or None for a lend. Out of line, and a register's worth:
-/// the escape returned through the frame kept `return_unbind`'s `ret` a call.
+/// Restore bindings before returning, out of line so the restore's result
+/// slot cannot turn the dispatch to `t_return` into a call. A watcher can
+/// collect, so the return value stays in its register.
 #[inline(never)]
-fn return_unbind_now(e: &mut Engine<'_>, n: usize) -> Option<bool> {
-    unbind_now(e, n).map(|signal| signal.map(|signal| e.escape = Some(signal)).is_some())
-}
-/// A return's unbinding with unlet watchers, which may collect; the return
-/// value is read from its register after.
-#[inline(never)]
-fn return_lent<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, n): (Pc<'x>, usize)) -> Continue<'x> {
-    if unbind_lent(&mut m, gc.by_ref(), n) { Continue::Stop } else { Continue::Return(pc) }
+fn return_unbound<'x, 'b>(mut m: Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, (pc, n): (Pc<'x>, usize)) -> Continue<'x> {
+    if unbind_from(&mut m, gc, n) { Continue::Stop } else { Continue::Return(pc) }
 }

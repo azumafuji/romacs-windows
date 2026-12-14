@@ -1,6 +1,6 @@
-//! The paren `show-paren-mode' shows near point (paren.el's
-//! `show-paren--locate-near-paren' and its two helpers): a few syntax reads
-//! around point over the scanner's view, which honours `syntax-table'
+//! The paren `show-paren-mode` shows near point (paren.el's
+//! `show-paren--locate-near-paren` and its two helpers): a few syntax reads
+//! around point over the scanner's view, which honours `syntax-table`
 //! properties as the scan does. Nothing here stops for Lisp.
 use super::{Pos, Text, SCHARQUOTE, SCLOSE, SESCAPE, SOPEN, SQUOTE, SWHITESPACE, prefix};
 
@@ -8,8 +8,8 @@ use super::{Pos, Text, SCHARQUOTE, SCLOSE, SESCAPE, SOPEN, SQUOTE, SWHITESPACE, 
 #[derive(Clone, Copy)]
 pub(crate) struct Bounds { pub begv: Pos, pub zv: Pos }
 
-/// The line around point as `beginning-of-line' and `end-of-line' see it,
-/// fields respected: `show-paren-when-point-in-periphery' reads it.
+/// The line around point as `beginning-of-line` and `end-of-line` see it,
+/// fields respected: `show-paren-when-point-in-periphery` reads it.
 #[derive(Clone, Copy)]
 pub(crate) struct Line { pub bol: i64, pub eol: i64 }
 
@@ -31,7 +31,7 @@ pub(crate) fn unescaped<T: Text>(text: &T, bounds: Bounds, pos: i64) -> bool {
     escapes.is_multiple_of(2)
 }
 
-/// `show-paren--categorize-paren': the unescaped paren after POS, if any.
+/// `show-paren--categorize-paren`: the unescaped paren after POS, if any.
 pub(crate) fn categorize<T: Text>(text: &T, bounds: Bounds, pos: i64) -> Option<Paren> {
     // `syntax-after' is nil outside the accessible text.
     if pos < bounds.begv.char || pos >= bounds.zv.char { return None; }
@@ -42,7 +42,7 @@ pub(crate) fn categorize<T: Text>(text: &T, bounds: Bounds, pos: i64) -> Option<
     }
 }
 
-/// `show-paren--locate-near-paren' at POINT: the paren just outside point,
+/// `show-paren--locate-near-paren` at POINT: the paren just outside point,
 /// else (INSIDE) just inside it, else (PERIPHERY, the line) at the code's
 /// edge when point is in the whitespace before or after it.
 pub(crate) fn locate<T: Text>(text: &T, bounds: Bounds, point: i64, inside: bool, periphery: Option<Line>) -> Option<Paren> {
@@ -65,7 +65,7 @@ pub(crate) fn locate<T: Text>(text: &T, bounds: Bounds, point: i64, inside: bool
     }
 }
 
-/// `back-to-indentation''s position on LINE: past the whitespace syntax
+/// `back-to-indentation`'s position on LINE: past the whitespace syntax
 /// after its start, then back over prefix characters.
 fn indentation<T: Text>(text: &T, bounds: Bounds, line: Line) -> i64 {
     let mut at = text.pos(line.bol);
@@ -84,7 +84,7 @@ fn indentation<T: Text>(text: &T, bounds: Bounds, line: Line) -> i64 {
 }
 
 /// The end of LINE's code: its end, back over spaces and tabs, no further
-/// back than INDENTATION (`(skip-chars-backward " \t" ind-pos)').
+/// back than INDENTATION (`(skip-chars-backward " \t" ind-pos)`).
 fn code_end<T: Text>(text: &T, eol: i64, indentation: i64) -> i64 {
     let mut at = text.pos(eol);
     while at.char > indentation {

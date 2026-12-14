@@ -1,8 +1,6 @@
 //! GNU src/keyboard.c's record of this command's keys (`this_command_keys`,
 //! `this_single_command_key_start`, `raw_keybuf`): the input stream's
 //! (`crate::command_loop::Streams`), which the key reader fills.
-// The stream's readers cannot fail, but a leaf primitive's body returns `Out`.
-#![expect(clippy::unnecessary_wraps, reason = "a leaf primitive's body returns Out; reading the input stream cannot fail")]
 use super::keyboard::{CHAR_META, event_array};
 use crate::Value;
 use crate::prim::{Fault, Leaf};
@@ -13,37 +11,37 @@ fn command_keys(cx: &Leaf<'_>) -> Vec<Value> {
 }
 
 defsubr! { name = "this-command-keys", gnu = "keyboard.c:12244", effect = Reads,
-fn this_command_keys(cx) {
+fn this_command_keys(cx) -> Value {
     let keys = command_keys(cx);
-    Ok(event_array(cx, &keys))
+    event_array(cx, &keys)
 }}
 
 defsubr! { name = "this-command-keys-vector", gnu = "keyboard.c:12290", effect = Reads,
-fn this_command_keys_vector(cx) {
+fn this_command_keys_vector(cx) -> Value {
     let keys = command_keys(cx);
-    Ok(cx.vector(&keys))
+    cx.vector(&keys)
 }}
 
 defsubr! { name = "this-single-command-keys", gnu = "keyboard.c:12302", effect = Reads,
-fn this_single_command_keys(cx) {
+fn this_single_command_keys(cx) -> Value {
     let keys = command_keys(cx);
     let start = cx.single_command_key_start();
-    Ok(cx.vector(&keys[start..]))
+    cx.vector(&keys[start..])
 }}
 
 defsubr! { name = "this-single-command-raw-keys", gnu = "keyboard.c:12316", effect = Reads,
-fn this_single_command_raw_keys(cx) {
+fn this_single_command_raw_keys(cx) -> Value {
     let keys = cx.raw_command_keys().to_vec();
-    Ok(cx.vector(&keys))
+    cx.vector(&keys)
 }}
 
 defsubr! { name = "clear-this-command-keys", gnu = "keyboard.c:12329", effect = Global,
-fn clear_this_command_keys(cx; optional keep_record: Value) {
+fn clear_this_command_keys(cx; optional keep_record: Value) -> Value {
     cx.store_command_keys(crate::command_loop::Store::TruncateKeys(0));
     if keep_record == Value::NIL {
         cx.clear_recent_keys();
     }
-    Ok(Value::NIL)
+    Value::NIL
 }}
 
 defsubr! { name = "set--this-command-keys", gnu = "keyboard.c:12257", effect = Global,
@@ -52,9 +50,9 @@ fn set_this_command_keys(cx, keys: Value) {
     // become this command's keys, a leading \370 spelled M-x.
     let text = cx.string_view(keys).map_err(|_| Fault::Wrong("stringp", keys))?;
     let mut events: Vec<Value> = text.chars().enumerate().map(|(i, c)| {
-        let c = c as i64;
+        let c = i64::from(c);
         // CHAR_BYTE8_P: a raw byte is the byte itself.
-        let c = if (0x3fff80..=0x3fffff).contains(&c) { c - 0x3fff00 } else { c };
+        let c = if (0x3f_ff_80..=0x3f_ff_ff).contains(&c) { c - 0x3f_ff_00 } else { c };
         Value::integer(if i == 0 && c == 248 { 'x' as i64 | CHAR_META } else { c }).unwrap()
     }).collect();
     if events.is_empty() {

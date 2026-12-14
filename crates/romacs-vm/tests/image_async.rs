@@ -7,6 +7,7 @@ use romacs_vm::Vm;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+include!("support/eval_ok.rs");
 
 /// What the fake worker does with a decode a query waits for.
 #[derive(Clone, Copy, PartialEq)]
@@ -25,7 +26,7 @@ fn facts(id: u64, pending: bool) -> romacs_vm::ImageFacts {
 }
 
 impl romacs_vm::DisplayHost for AsyncDisplay {
-    fn window_system(&self) -> &str { "pgtk" }
+    fn window_system(&self) -> &'static str { "pgtk" }
     fn display_name(&self) -> String { String::new() }
     fn list_fonts(&mut self, _: &romacs_vm::FontQuery) -> Vec<romacs_vm::FontEntity> { vec![] }
     fn font_families(&mut self) -> Vec<String> { vec![] }
@@ -85,10 +86,6 @@ fn session_of(wait: Wait, spec: &str) -> (Vm, Rc<RefCell<Log>>) {
 fn shown(vm: &mut Vm) -> (i64, i64) {
     let image = vm.frame_snapshot(800, 600).unwrap().windows[0].snapshot.images[0];
     (image.width, image.ascent + image.descent)
-}
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).unwrap().display().unwrap()
 }
 
 #[test]

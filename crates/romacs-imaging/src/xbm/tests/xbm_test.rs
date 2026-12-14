@@ -79,3 +79,10 @@ fn test_custom_colors() {
     assert_eq!(&rgba[0..4], &fg); // bit 0 set -> green
     assert_eq!(&rgba[4..8], &bg); // bit 1 unset -> gray
 }
+
+#[test]
+fn xbm_literals_store_the_low_byte() {
+    let source =
+        "#define t_width 8\n#define t_height 2\nstatic unsigned char t_bits[] = { 0x1234, 511 };";
+    assert_eq!(parse_xbm(source), Some((8, 2, vec![0x34, 0xff])));
+}

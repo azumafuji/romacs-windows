@@ -15,10 +15,12 @@ use crate::{
 pub struct PresentationId(u64);
 
 impl PresentationId {
+    #[must_use]
     pub const fn new(value: u64) -> Self {
         Self(value)
     }
 
+    #[must_use]
     pub const fn get(self) -> u64 {
         self.0
     }
@@ -76,18 +78,29 @@ impl PresentedFramePlacement {
         }
     }
 
+    fn in_root(self, parent_x: f32, parent_y: f32) -> Result<RootSurfaceRect, PlaceChildError> {
+        SpaceTranslation::<ParentFrameSpace, RootSurfaceSpace>::from_px(parent_x, parent_y)
+            .and_then(|offset| offset.map_rect(&self.outer_in_parent))
+            .map_err(|_| PlaceChildError::InvalidDerivedPlacement(self.frame))
+    }
+
+    #[must_use]
     pub const fn frame(self) -> DisplayFrameId {
         self.frame
     }
+    #[must_use]
     pub const fn presentation(self) -> PresentationId {
         self.presentation
     }
+    #[must_use]
     pub const fn parent(self) -> Option<DisplayFrameId> {
         self.parent
     }
+    #[must_use]
     pub const fn outer_in_parent(self) -> ParentFrameRect {
         self.outer_in_parent
     }
+    #[must_use]
     pub const fn z_order(self) -> i32 {
         self.z_order
     }
@@ -105,6 +118,7 @@ pub struct PlaceChildQuery {
 }
 
 impl PlaceChildQuery {
+    #[must_use]
     pub const fn new(frame: DisplayFrameId, presentation: PresentationId) -> Self {
         Self {
             frame,
@@ -123,18 +137,23 @@ pub struct PlacedFrame {
 }
 
 impl PlacedFrame {
+    #[must_use]
     pub const fn frame(&self) -> DisplayFrameId {
         self.frame
     }
+    #[must_use]
     pub const fn root(&self) -> DisplayFrameId {
         self.root
     }
+    #[must_use]
     pub const fn root_relative(&self) -> RootSurfaceRect {
         self.root_relative
     }
+    #[must_use]
     pub const fn clip_in_root(&self) -> PresentedClip {
         self.clip_in_root
     }
+    #[must_use]
     pub fn z_path(&self) -> &[i32] {
         &self.z_path
     }
@@ -164,6 +183,12 @@ pub enum PlaceChildError {
 }
 
 impl PresentedFrameScene {
+    /// Index the frames in a presentation and validate their ancestry.
+    ///
+    /// # Errors
+    ///
+    /// Rejects duplicate frame IDs, missing parents, cycles and roots away
+    /// from the origin.
     pub fn from_placements(
         placements: impl IntoIterator<Item = PresentedFramePlacement>,
     ) -> Result<Self, PlaceChildError> {
@@ -185,6 +210,12 @@ impl PresentedFrameScene {
         Ok(scene)
     }
 
+    /// Place the requested frame in root coordinates, clipped by all its ancestors.
+    ///
+    /// # Errors
+    ///
+    /// Reports missing or stale frames, invalid ancestry, or overflow while
+    /// translating or clipping a rectangle.
     pub fn place(&self, query: PlaceChildQuery) -> Result<PlacedFrame, PlaceChildError> {
         let placement = *self
             .frames
@@ -197,71 +228,48 @@ impl PresentedFrameScene {
                 available: placement.presentation,
             });
         }
-        let ancestry = self.ancestry(placement)?;
-        let mut parent_root_x = 0.0;
-        let mut parent_root_y = 0.0;
-        let mut root_relative = None;
-        let mut clip = None;
-        let mut z_path = Vec::with_capacity(ancestry.len());
-        for ancestor in ancestry.iter().rev() {
-            let parent_to_root = SpaceTranslation::<
-                ParentFrameSpace,
-                RootSurfaceSpace,
-                LogicalPixels,
-            >::from_px(parent_root_x, parent_root_y)
-            .map_err(|_| PlaceChildError::InvalidDerivedPlacement(ancestor.frame))?;
-            let outer = parent_to_root
-                .map_rect(ancestor.outer_in_parent)
-                .map_err(|_| PlaceChildError::InvalidDerivedPlacement(ancestor.frame))?;
-            parent_root_x = outer.x();
-            parent_root_y = outer.y();
-            clip = Some(match clip {
-                None => PresentedClip::Rect(outer),
-                Some(PresentedClip::Empty) => PresentedClip::Empty,
-                Some(PresentedClip::Rect(current)) => {
-                    match current
-                        .try_intersection(outer)
-                        .map_err(|_| PlaceChildError::InvalidDerivedPlacement(ancestor.frame))?
-                    {
-                        Some(visible) => PresentedClip::Rect(visible),
-                        None => PresentedClip::Empty,
-                    }
-                }
-            });
-            root_relative = Some(outer);
-            z_path.push(ancestor.z_order);
+        let (root, descendants) = self.ancestry(placement)?;
+        let mut outer = root.in_root(0.0, 0.0)?;
+        let mut clip = PresentedClip::Rect(outer);
+        let mut z_path = Vec::with_capacity(descendants.len() + 1);
+        z_path.push(root.z_order);
+        for child in descendants.into_iter().rev() {
+            outer = child.in_root(outer.x(), outer.y())?;
+            if let PresentedClip::Rect(visible) = clip {
+                clip = visible
+                    .try_intersection(outer)
+                    .map_err(|_| PlaceChildError::InvalidDerivedPlacement(child.frame))?
+                    .map_or(PresentedClip::Empty, PresentedClip::Rect);
+            }
+            z_path.push(child.z_order);
         }
         Ok(PlacedFrame {
             frame: placement.frame,
-            root: ancestry.last().expect("ancestry is nonempty").frame,
-            root_relative: root_relative.expect("ancestry is nonempty"),
-            clip_in_root: clip.expect("ancestry is nonempty"),
+            root: root.frame,
+            root_relative: outer,
+            clip_in_root: clip,
             z_path,
         })
     }
 
+    /// Return the root and the path up to it, starting at the requested frame.
     fn ancestry(
         &self,
-        placement: PresentedFramePlacement,
-    ) -> Result<Vec<PresentedFramePlacement>, PlaceChildError> {
-        let mut result = Vec::new();
-        let mut current = placement;
+        mut current: PresentedFramePlacement,
+    ) -> Result<(PresentedFramePlacement, Vec<PresentedFramePlacement>), PlaceChildError> {
+        let mut path = Vec::new();
         let mut seen = HashSet::new();
-        loop {
+        while let Some(parent) = current.parent {
             if !seen.insert(current.frame) {
                 return Err(PlaceChildError::AncestryCycle(current.frame));
             }
-            result.push(current);
-            let Some(parent) = current.parent else { break };
-            current = *self
-                .frames
-                .get(&parent)
-                .ok_or(PlaceChildError::MissingParent {
-                    frame: current.frame,
-                    parent,
-                })?;
+            path.push(current);
+            current = *self.frames.get(&parent).ok_or(PlaceChildError::MissingParent {
+                frame: current.frame,
+                parent,
+            })?;
         }
-        Ok(result)
+        Ok((current, path))
     }
 }
 

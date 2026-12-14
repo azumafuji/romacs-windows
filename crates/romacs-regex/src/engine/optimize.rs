@@ -7,7 +7,9 @@
 //! `on_failure_jump_smart`).
 
 use crate::emacs_char;
-use crate::engine::opcode::{RegexOp, extract_number, opcode_len, store_number};
+use crate::engine::opcode::{
+    RegexOp, extract_number, jump_offset, jump_target, opcode_len, store_number,
+};
 use crate::engine::pattern::CompiledPattern;
 use std::collections::HashSet;
 
@@ -27,24 +29,12 @@ pub fn pattern_max_match_chars(pattern: &CompiledPattern) -> Option<usize> {
         let op = RegexOp::from_byte(*bytecode.get(pc)?)?;
         match op {
             RegexOp::Exactn => total += *bytecode.get(pc + 1)? as usize,
-            RegexOp::AnyChar
-            | RegexOp::SyntaxSpec
-            | RegexOp::NotSyntaxSpec
-            | RegexOp::CategorySpec
-            | RegexOp::NotCategorySpec
-            | RegexOp::SyntaxSpecSet
-            | RegexOp::Charset
-            | RegexOp::CharsetNot => total += 1,
+            op if op.consumes() => total += 1,
             RegexOp::Duplicate | RegexOp::SucceedN | RegexOp::JumpN | RegexOp::SetNumberAt => {
                 return None;
             }
-            RegexOp::Jump
-            | RegexOp::OnFailureJump
-            | RegexOp::OnFailureKeepStringJump
-            | RegexOp::OnFailureJumpLoop
-            | RegexOp::OnFailureJumpNastyloop
-            | RegexOp::OnFailureJumpSmart
-                if extract_number(bytecode, pc + 1) < 0 =>
+            op if (op == RegexOp::Jump || op.is_split())
+                && extract_number(bytecode, pc + 1) < 0 =>
             {
                 return None;
             }
@@ -71,18 +61,7 @@ pub(crate) fn simple_one_char_body(buf: &CompiledPattern, start: usize, end: usi
     let Some(op) = bytecode.get(start).copied().and_then(RegexOp::from_byte) else {
         return false;
     };
-    if !matches!(
-        op,
-        RegexOp::AnyChar
-            | RegexOp::Exactn
-            | RegexOp::Charset
-            | RegexOp::CharsetNot
-            | RegexOp::SyntaxSpec
-            | RegexOp::NotSyntaxSpec
-            | RegexOp::SyntaxSpecSet
-            | RegexOp::CategorySpec
-            | RegexOp::NotCategorySpec
-    ) {
+    if !op.consumes() {
         return false;
     }
     if op == RegexOp::Exactn {
@@ -91,7 +70,7 @@ pub(crate) fn simple_one_char_body(buf: &CompiledPattern, start: usize, end: usi
             Some(&count) => count as usize,
             None => return false,
         };
-        let char_len = if buf.multibyte && count > 0 && start + 2 + count <= bytecode.len() {
+        let char_len = if buf.multibyte() && count > 0 && start + 2 + count <= bytecode.len() {
             emacs_char::string_char(&bytecode[start + 2..start + 2 + count]).1
         } else {
             1
@@ -150,11 +129,11 @@ fn one_char_match_superset(buf: &CompiledPattern, pos: usize) -> Option<CharSupe
             // the same holds for the sets compared against, so both
             // sides of the exclusivity test are in canonical space
             // (GNU compares RE_STRING_CHAR of the stored bytes too).
-            if buf.multibyte {
+            if buf.multibyte() {
                 let (ch, _) = emacs_char::string_char(&bytecode[pos + 2..pos + 2 + count]);
                 set.add_char(ch);
             } else {
-                set.add_char(bytecode[pos + 2] as u32);
+                set.add_char(u32::from(bytecode[pos + 2]));
             }
         }
         RegexOp::AnyChar => {
@@ -162,55 +141,45 @@ fn one_char_match_superset(buf: &CompiledPattern, pos: usize) -> Option<CharSupe
             set.ascii = !(1u128 << b'\n');
             set.high = true;
         }
-        RegexOp::Charset => {
-            let charset_pos = pos;
-            let bitmap_len = (*bytecode.get(pos + 1)? & 0x7F) as usize;
-            if pos + 2 + bitmap_len > bytecode.len() {
-                return None;
-            }
-            // POSIX-class bits can match table-dependent sets; give up.
-            if buf.charset_class_bits.contains_key(&charset_pos) {
-                return None;
-            }
-            for c in 0..(bitmap_len * 8).min(256) {
-                if (bytecode[pos + 2 + c / 8] >> (c % 8)) & 1 != 0 {
-                    set.add_char(c as u32);
-                }
-            }
-            if let Some(ranges) = buf.multibyte_charsets.get(&charset_pos) {
-                for &(lo, hi) in ranges {
-                    if lo < 0x80 {
-                        for c in lo..=hi.min(0x7F) {
-                            set.add_char(c);
-                        }
-                    }
-                    if hi >= 0x80 {
-                        set.high = true;
-                    }
-                }
-            }
-        }
-        RegexOp::CharsetNot => {
-            let _charset_pos = pos;
-            let bitmap_len = (*bytecode.get(pos + 1)? & 0x7F) as usize;
-            if pos + 2 + bitmap_len > bytecode.len() {
-                return None;
-            }
-            // Superset of "not in set": the bitmap complement plus all
-            // multibyte characters (class bits and ranges only REMOVE
-            // characters from a negated set, so ignoring them keeps
-            // this a superset).
-            for c in 0..128usize {
-                let in_bitmap =
-                    c / 8 < bitmap_len && (bytecode[pos + 2 + c / 8] >> (c % 8)) & 1 != 0;
-                if !in_bitmap {
-                    set.add_char(c as u32);
-                }
-            }
-            set.high = true;
+        RegexOp::Charset | RegexOp::CharsetNot => {
+            return charset_superset(buf, pos, op == RegexOp::CharsetNot);
         }
         // Syntax and category tests depend on runtime tables.
         _ => return None,
+    }
+    Some(set)
+}
+
+/// The first 16 bitmap bytes already have the bit order of the ASCII
+/// mask. Unset trailing bytes represent characters outside the set.
+fn charset_superset(buf: &CompiledPattern, pos: usize, negate: bool) -> Option<CharSuperset> {
+    let len = usize::from(*buf.buffer.get(pos + 1)? & 0x7f);
+    let bitmap = buf.buffer.get(pos + 2..pos + 2 + len)?;
+    let mut ascii = [0; 16];
+    let count = ascii.len().min(len);
+    ascii[..count].copy_from_slice(&bitmap[..count]);
+    let ascii = u128::from_le_bytes(ascii);
+    // Class bits and ranges only remove characters from a negated set.
+    if negate {
+        return Some(CharSuperset {
+            ascii: !ascii,
+            high: true,
+        });
+    }
+    if buf.charset_class_bits.contains_key(&pos) {
+        return None;
+    }
+    let mut set = CharSuperset {
+        ascii,
+        high: bitmap[count..].iter().any(|&b| b != 0),
+    };
+    if let Some(ranges) = buf.multibyte_charsets.get(&pos) {
+        for &(lo, hi) in ranges {
+            for c in lo..=hi.min(0x7f) {
+                set.add_char(c);
+            }
+            set.high |= hi >= 0x80;
+        }
     }
     Some(set)
 }
@@ -227,96 +196,37 @@ fn continuation_first_superset(buf: &CompiledPattern, from: usize) -> Option<Cha
     let mut worklist: Vec<usize> = vec![from];
     let mut visited: HashSet<usize> = HashSet::new();
 
-    while let Some(start_pc) = worklist.pop() {
-        let mut pc = start_pc;
-        loop {
-            if !visited.insert(pc) {
-                break;
-            }
-            if pc >= bytecode.len() {
-                // Pattern may end right after the loop: a shorter
-                // iteration count could produce an overall match, so the
-                // fast loop is not safe here.  (GNU's `unconstrained`
-                // refinement is applied separately, and only to an
-                // immediately terminal `Succeed`: see
-                // `unconstrained_terminal_success`.)
-                return None;
-            }
-            let op = RegexOp::from_byte(bytecode[pc])?;
+    while let Some(mut pc) = worklist.pop() {
+        while visited.insert(pc) {
+            // A possible success, including falling off the end, rules
+            // out exclusivity. An immediately terminal Succeed is handled
+            // separately by unconstrained_terminal_success.
+            let op = RegexOp::from_byte(*bytecode.get(pc)?)?;
             match op {
-                RegexOp::Succeed | RegexOp::PosixEnd => return None,
-
-                // Char-matching terminals: contribute their superset.
                 RegexOp::Exactn | RegexOp::AnyChar | RegexOp::Charset | RegexOp::CharsetNot => {
                     set.union(one_char_match_superset(buf, pc)?);
                     break;
                 }
-
-                // Table-dependent matchers: unanalyzable.
-                RegexOp::SyntaxSpec
-                | RegexOp::NotSyntaxSpec
-                | RegexOp::SyntaxSpecSet
-                | RegexOp::CategorySpec
-                | RegexOp::NotCategorySpec
-                | RegexOp::Duplicate => return None,
-
-                // endline is effectively `exactn \n` for this analysis
-                // (GNU mutually_exclusive_one, `case endline`).
+                // GNU mutually_exclusive_one treats endline as a newline.
                 RegexOp::EndLine => {
-                    set.add_char(b'\n' as u32);
+                    set.add_char(u32::from(b'\n'));
                     break;
                 }
-
-                // If the body matched a character we are not at
-                // end-of-buffer, so `endbuf` fails: exclusive on this
-                // path, nothing to add (GNU `case endbuf: return true`).
+                // If the body matched a character we were not at the end.
                 RegexOp::EndBuf => break,
-
-                // Other zero-width assertions cannot rescue a shorter
-                // iteration count on their own (the character test
-                // already fails there); walk through them.
-                RegexOp::BegLine
-                | RegexOp::BegBuf
-                | RegexOp::AtDot
-                | RegexOp::WordBound
-                | RegexOp::NotWordBound
-                | RegexOp::WordBeg
-                | RegexOp::WordEnd
-                | RegexOp::SymBeg
-                | RegexOp::SymEnd
-                | RegexOp::NoOp => {
-                    pc += 1;
-                }
-
-                RegexOp::StartMemory | RegexOp::StopMemory => {
-                    pc += 2;
-                }
-
                 RegexOp::Jump => {
-                    let offset = extract_number(bytecode, pc + 1);
-                    pc = ((pc as i64) + 3 + (offset as i64)) as usize;
+                    pc = jump_target(bytecode, pc);
+                    continue;
                 }
-
-                RegexOp::OnFailureJump
-                | RegexOp::OnFailureKeepStringJump
-                | RegexOp::OnFailureJumpLoop
-                | RegexOp::OnFailureJumpNastyloop
-                | RegexOp::OnFailureJumpSmart => {
-                    let offset = extract_number(bytecode, pc + 1);
-                    worklist.push(((pc as i64) + 3 + (offset as i64)) as usize);
-                    pc += 3;
-                }
-
-                RegexOp::SucceedN | RegexOp::JumpN => {
-                    let offset = extract_number(bytecode, pc + 1);
-                    worklist.push(((pc as i64) + 3 + (offset as i64)) as usize);
-                    pc += 5;
-                }
-
-                RegexOp::SetNumberAt => {
-                    pc += 5;
-                }
+                op if op.branches() => worklist.push(jump_target(bytecode, pc)),
+                RegexOp::StartMemory
+                | RegexOp::StopMemory
+                | RegexOp::NoOp
+                | RegexOp::SetNumberAt => {}
+                op if op.is_assertion() => {}
+                _ => return None,
             }
+            pc += opcode_len(bytecode, pc)?;
         }
     }
     Some(set)
@@ -365,7 +275,7 @@ fn unconstrained_terminal_success(
     body_end: usize,
     cont: usize,
 ) -> bool {
-    if buf.posix
+    if buf.posix()
         || !simple_one_char_body(buf, body_start, body_end)
         || one_char_match_superset(buf, body_start).is_none()
     {
@@ -424,8 +334,7 @@ fn resolve_one_smart_jump(buf: &mut CompiledPattern, p3: usize, prev_start: Opti
     if p3 + 3 > buf.buffer.len() {
         return;
     }
-    let offset = extract_number(&buf.buffer, p3 + 1);
-    let p2 = ((p3 + 3) as i64 + offset as i64) as usize;
+    let p2 = jump_target(&buf.buffer, p3);
     if p2 < p3 + 6 || p2 > buf.buffer.len() {
         return;
     }
@@ -433,15 +342,17 @@ fn resolve_one_smart_jump(buf: &mut CompiledPattern, p3: usize, prev_start: Opti
     if buf.buffer[jump_at] != RegexOp::Jump as u8 {
         return;
     }
-    let back = extract_number(&buf.buffer, jump_at + 1);
-    if ((jump_at + 3) as i64 + back as i64) as usize != p3 {
+    if jump_target(&buf.buffer, jump_at) != p3 {
         return;
     }
     if mutually_exclusive_p(buf, p3 + 3, p2)
         || unconstrained_terminal_success(buf, p3 + 3, jump_at, p2)
     {
+        let Some(back) = jump_offset(jump_at, p3 + 3) else {
+            return;
+        };
         buf.buffer[p3] = RegexOp::OnFailureKeepStringJump as u8;
-        store_number(&mut buf.buffer, jump_at + 1, back + 3);
+        store_number(&mut buf.buffer, jump_at + 1, back);
         return;
     }
     // Non-exclusive loop: keep-string is off the table, so a PP*-duplicated
@@ -467,9 +378,11 @@ fn resolve_one_smart_jump(buf: &mut CompiledPattern, p3: usize, prev_start: Opti
     {
         return;
     }
+    let Some(back) = jump_offset(body_start, first_p) else {
+        return;
+    };
     buf.buffer[body_start] = RegexOp::Jump as u8;
-    let back_to_first = first_p as i64 - (body_start as i64 + 3);
-    store_number(&mut buf.buffer, body_start + 1, back_to_first as i16);
+    store_number(&mut buf.buffer, body_start + 1, back);
     for byte in &mut buf.buffer[body_start + 3..p2] {
         *byte = RegexOp::NoOp as u8;
     }

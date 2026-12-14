@@ -93,7 +93,7 @@ fn the_no_match_data_path_reads_the_table_only_for_a_pattern_that_reads_it() {
     assert_eq!(eval(&mut vm, &lookup), "(plain-handler word-handler)");
 }
 
-/// `find-file-name-handler' keeps its compiled patterns when the mutator's
+/// `find-file-name-handler` keeps its compiled patterns when the mutator's
 /// pattern cache empties, as a parked turn's does at every
 /// collection: the next lookup compiles nothing and answers alike. A pattern
 /// changed in place is compiled afresh, and a table-reading pattern is
@@ -109,7 +109,7 @@ fn file_name_handler_patterns_outlive_the_pattern_cache() {
     assert_eq!(eval(&mut vm, lookup), "(remote gzip nil nil)");
     let compiled_after = super::plain::FILE_NAME_COMPILED.with(std::cell::Cell::get);
     assert_eq!(compiled_after - compiled_before, 3, "each handler pattern compiled once");
-    vm.mutator_rest.regexp_cache = Default::default();
+    vm.mutator_rest.regexp_cache = super::PatternCache::default();
     let copied = super::COPIED.with(std::cell::Cell::get);
     assert_eq!(eval(&mut vm, lookup), "(remote gzip nil nil)");
     assert_eq!(super::plain::FILE_NAME_COMPILED.with(std::cell::Cell::get), compiled_after, "no file-name pattern was compiled again");
@@ -117,17 +117,17 @@ fn file_name_handler_patterns_outlive_the_pattern_cache() {
     eval(&mut vm, r#"(modify-syntax-entry ?- "w" (standard-syntax-table))"#);
     assert_eq!(eval(&mut vm, r#"(find-file-name-handler "/a-b;x" 'file-exists-p)"#), "word");
     assert_eq!(super::plain::FILE_NAME_COMPILED.with(std::cell::Cell::get), compiled_after, "table-reading pattern is not re-classified");
-    eval(&mut vm, r#"(aset (car (car file-name-handler-alist)) 2 ?x)"#);
+    eval(&mut vm, r"(aset (car (car file-name-handler-alist)) 2 ?x)");
     assert_eq!(eval(&mut vm, r#"(find-file-name-handler "/ssh:host:/x" 'file-exists-p)"#), "nil");
     assert_eq!(super::plain::FILE_NAME_COMPILED.with(std::cell::Cell::get), compiled_after + 1, "mutated pattern compiled afresh");
 
     // A Lookup marker never counts as a cached Plain pattern, so an excluded
     // operation still runs the ordinary matcher and signals matcher errors.
-    eval(&mut vm, r#"(put 'only-open 'operations '(open-file))"#);
+    eval(&mut vm, r"(put 'only-open 'operations '(open-file))");
     eval(&mut vm, r#"(setq file-name-handler-alist (list (cons "[ ]+\\b" 'only-open)))"#);
     assert_eq!(eval(&mut vm, r#"(find-file-name-handler "a" 'file-exists-p)"#), "nil");
     assert_eq!(
-        eval(&mut vm, r#"(condition-case err (find-file-name-handler (make-string 400000 ?\s) 'file-exists-p) (error (car err)))"#),
+        eval(&mut vm, r"(condition-case err (find-file-name-handler (make-string 400000 ?\s) 'file-exists-p) (error (car err)))"),
         "error",
         "excluded Lookup handler must still signal matcher stack overflow"
     );

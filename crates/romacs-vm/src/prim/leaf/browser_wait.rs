@@ -25,7 +25,7 @@ pub(crate) struct BrowserWait {
 
 impl BrowserWait {
     fn retire(&self, vm: &mut Vm) {
-        let _ = vm.with_browser_host(|host| match self.target {
+        let _ = vm.ui.with_browser(|host| match self.target {
             WaitingFor::Reply => host.cancel(self.ticket.id),
             WaitingFor::Load(_) => host.unwatch(self.ticket.id),
         });
@@ -50,7 +50,7 @@ impl BrowserWait {
     }
 
     fn reply(self, cx: &mut Leaf<'_>) -> Next {
-        let result = cx.vm.with_browser_host(|host| host.take_reply(self.ticket.id)).map_err(Fault::Error)?;
+        let result = cx.vm.ui.with_browser(|host| host.take_reply(self.ticket.id)).map_err(Fault::Error)?;
         let Some(answer) = result else { return self.park(cx) };
         let json = answer.map_err(Fault::Error)?;
         let multibyte = !json.is_ascii();
@@ -77,7 +77,7 @@ impl Leaf<'_> {
         let page = natural_number(id)?;
         let (method, params) = (self.string_text(method)?, self.string_text(params)?);
         let deadline = self.browser_deadline(timeout)?;
-        let ticket = self.vm.with_browser_host(|host| host.call(page, &method, &params)).flatten().map_err(Fault::Error)?;
+        let ticket = self.vm.ui.with_browser(|host| host.call(page, &method, &params)).flatten().map_err(Fault::Error)?;
         BrowserWait { ticket, target: WaitingFor::Reply, deadline }.reply(self)
     }
 
@@ -86,7 +86,7 @@ impl Leaf<'_> {
     }
 
     fn browser_load(&mut self, page: u64, deadline: Option<std::time::Instant>) -> Next {
-        let ticket = self.vm.with_browser_host(|host| {
+        let ticket = self.vm.ui.with_browser(|host| {
             let ticket = host.watch(page)?;
             let settled = host.settled(page);
             if matches!(settled, Ok(false)) { return Ok(Some(ticket)) }
@@ -96,7 +96,7 @@ impl Leaf<'_> {
         if let Some(ticket) = ticket {
             return BrowserWait { ticket, target: WaitingFor::Load(page), deadline }.park(self);
         }
-        let state = self.vm.with_browser_host(|host| host.page_state(page)).flatten().map_err(Fault::Error)?;
+        let state = self.vm.ui.with_browser(|host| host.page_state(page)).flatten().map_err(Fault::Error)?;
         Ok(Step::Done(self.browser_state_plist(&state)))
     }
 }

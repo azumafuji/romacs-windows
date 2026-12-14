@@ -2,6 +2,7 @@
 //! initial check. The evaluator's completion wakes a visible mark, and the
 //! frame coordinator wakes the render thread for burst frames and visible seconds.
 
+use romacs_display_protocol::px;
 use super::frame_sched::{
     Cadence, DemandReason, FrameCoordinator, FrameDemand, Invalidation, NativeWindowId, PacingAction,
 };
@@ -128,7 +129,7 @@ fn mark_fits(window: &GuiFrameWindowState, mark: &BusyMark) -> bool {
         .current_frame
         .as_ref()
         .is_some_and(|frame| {
-            WgpuRenderer::busy_logo_fits(frame, window.content_size(), window.scale_factor() as f32, mark.owner.as_slice())
+            WgpuRenderer::busy_logo_fits(frame, window.content_size(), px::narrow(window.scale_factor()), mark.owner.as_slice())
         })
 }
 
@@ -382,7 +383,7 @@ mod tests {
         toast.update(start.plus(ms(100)), true, false, || panic!("not due"));
         toast.update(due, true, false, || vec![mark(1, start.plus(ms(330)))]);
         assert_eq!(toast.shown_since, None);
-        let due = due.plus(SHOW_AFTER - ms(20));
+        let due = start.plus(ms(330)).plus(SHOW_AFTER);
         assert_eq!(toast.check, Some(due));
         toast.update(due, true, false, || vec![mark(1, start.plus(ms(330)))]);
         assert_eq!(toast.shown_since, Some(due));

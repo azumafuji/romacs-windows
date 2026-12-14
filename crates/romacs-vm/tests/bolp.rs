@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 #[test]
 fn bolp_observes_newlines_empty_buffer_and_narrowing() {
@@ -12,6 +13,6 @@ fn bolp_observes_newlines_empty_buffer_and_narrowing() {
         ("(progn (set-buffer-multibyte nil) (insert \"a\\nb\") (goto-char 3) (funcall #'bolp))", "t"),
     ] {
         let mut vm = Vm::new();
-        assert_eq!(vm.eval_source(source).and_then(|v| v.display()), Ok(expected.into()), "bolp position contract: {source}");
+        assert_eq!(eval_display(&mut vm, source), Ok(expected.into()), "bolp position contract: {source}");
     }
 }

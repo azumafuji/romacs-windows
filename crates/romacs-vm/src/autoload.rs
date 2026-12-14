@@ -25,7 +25,7 @@
 //! record, FUNDEF and the saved match data in root frames, so a collection inside
 //! the load traces and forwards them all.
 pub(crate) mod parked;
-use super::*;
+use super::{Form, Result, Value, Vm, symbols, threaded};
 use crate::brand::{Gc, Mx};
 use crate::gc::RootFrame;
 
@@ -44,7 +44,7 @@ impl Vm {
     fn symbol_named(&self, v: Value, name: &str) -> bool {
         v.tag() == 7
             && v != Value::UNBOUND
-            && self.symbol_names.get(v.payload() as usize - 1).is_some_and(|n| n == name)
+            && self.symbol_names.get(v.payload() - 1).is_some_and(|n| n == name)
     }
     /// `AUTOLOADP`: a cons whose car is the symbol `autoload`.
     pub(super) fn autoload_object(&self, v: Value) -> bool {
@@ -86,13 +86,13 @@ impl Vm {
         let mut v = funname;
         let mut steps = 0;
         while v.tag() == 7 && v != Value::UNBOUND && v != Value::NIL {
-            let slot = v.payload() as usize - 1;
+            let slot = v.payload() - 1;
             let cell = self.slots.get(slot).ok_or("invalid symbol")?;
-            let (f, is_macro) = (cell.function, cell.is_macro);
+            let f = cell.function;
             if f == Value::UNBOUND || f == Value::NIL {
                 return Ok(Value::NIL);
             }
-            if is_macro {
+            if cell.is_macro() {
                 return Ok(cell.macro_cell);
             }
             v = f;
@@ -278,11 +278,11 @@ impl Vm {
             return;
         }
         let cell = &self.slots[slot];
-        let (old, is_macro) = (cell.function, cell.is_macro);
+        let old = cell.function;
         if old == Value::UNBOUND || old == Value::NIL {
             return;
         }
-        let old = if is_macro { cell.macro_cell } else { old };
+        let old = if cell.is_macro() { cell.macro_cell } else { old };
         let record = self.definition_record(slot, old);
         let tail = self.var(queue);
         let tail = if tail == Value::TRUE { Value::NIL } else { tail };
@@ -368,7 +368,7 @@ mod tests {
         vm.eval_source_raw(&format!("{GARBAGE} (autoload 'al-gc \"al-gc-nodef\")")).unwrap();
         vm.set_collection_floor(1);
         let symbol = vm.intern("al-gc");
-        let slot = symbol.payload() as usize - 1;
+        let slot = symbol.payload() - 1;
         let fundef = vm.slots[slot].function;
         let before = vm.heap_stats().collections;
         let result = vm.autoload_do_load(fundef, symbol, Value::NIL);
@@ -409,7 +409,7 @@ mod tests {
         vm.eval_source_raw("(autoload 'al-m-lazy \"al-m-lazy\" nil nil 'macro) (load \"al-m-lazy-user\") \
             (defun al-m-caller-lazy (n) (let ((kept (list n))) (cons kept (al-m-inner-lazy))))").unwrap();
         let closure = vm.slots[vm.names["al-m-inner-lazy"]].function;
-        let inner = vm.closures[usize::try_from(closure.payload()).unwrap()].function;
+        let inner = vm.closures[closure.payload()].function;
         assert!(vm.functions[inner].lazy.is_some(), "the inner function is lazy until its first call");
         let shown = vm.eval_source_raw("(al-m-caller-lazy 1)").unwrap();
         assert_eq!(vm.display(shown).unwrap(), "((1) 7 7)", "lazy");
@@ -506,7 +506,7 @@ mod tests {
         vm.eval_source_raw(&format!("{GARBAGE} (defun al-gc-existing () (list 'original 1)) (autoload 'al-gc-bad \"al-gc-bad\")")).unwrap();
         vm.set_collection_floor(1);
         let symbol = vm.intern("al-gc-bad");
-        let fundef = vm.slots[symbol.payload() as usize - 1].function;
+        let fundef = vm.slots[symbol.payload() - 1].function;
         let before = vm.heap_stats().collections;
         assert!(vm.autoload_do_load(fundef, symbol, Value::NIL).is_err());
         assert!(vm.heap_stats().collections > before);

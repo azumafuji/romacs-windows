@@ -15,6 +15,7 @@ publish = false
 # reference banks; romacs draws ordinary text with its own rasteriser.
 
 [dependencies]
+data-encoding.workspace = true
 flate2.workspace = true
 freetype-rs.workspace = true
 png.workspace = true

@@ -3,7 +3,7 @@
 //! here and declare the Lisp entry points in `src/prims/`.
 use crate::{
     Form, HashSet, Known, Primitive, Result, Value, VariableRedirect, Vm, annotations, char_table,
-    coordinates, data, hash, obarray,
+    data, hash, obarray,
 };
 use super::{Fault, Out};
 
@@ -26,26 +26,28 @@ impl<'a> Leaf<'a> {
         self.vm.mutator_rest.step_vecs.give(used);
     }
 
-    /// The automatic collection's trigger (`Vm::collection_budget').
+    /// The automatic collection's trigger (`Vm::collection_budget`).
     pub(crate) fn collection_budget(&self) -> (f64, f64) {
         self.vm.collection_budget()
     }
-    /// `memory-use-counts': (CONSES FLOATS VECTOR-CELLS SYMBOLS STRING-CHARS INTERVALS STRINGS).
+    /// `memory-use-counts`: (CONSES FLOATS VECTOR-CELLS SYMBOLS STRING-CHARS INTERVALS STRINGS).
     pub(crate) fn consed(&self) -> [u64; 7] {
         let c = &self.vm.allocation.consed;
         let symbols = self.vm.slots.len() as u64 + c.reused_symbols;
         [c.conses, c.floats, c.vector_cells, symbols, c.string_chars, 0, c.strings]
     }
-    /// `Vm::collection_share'.
+    /// `Vm::collection_share`.
     pub(crate) fn collection_share(&self) -> f64 {
         self.vm.collection_share()
     }
 
-    /// xdisp.c safe_calln (see `Vm::safe_call').
+    /// xdisp.c `safe_calln` (see `Vm::safe_call`).
     pub(crate) fn safe_call(&mut self, function: Value, args: &[Value]) -> Value {
         // REENTRY(safe_call, held): a leaf: its engine is not suspended
         self.vm.safe_call(function, args)
     }
+
+    pub(super) fn time_zone(&mut self) -> &mut super::prims::time_zone::TimeZone { &mut self.vm.time_zone }
 
     /// The VM, for a T2 chain outside `prim` whose steps work on it
     /// directly (`command_loop`).
@@ -77,7 +79,6 @@ impl<'a> Leaf<'a> {
     }
 }
 
-mod accounts;
 mod active_keymaps;
 pub(crate) mod agent_log;
 mod animate;
@@ -98,6 +99,7 @@ mod clipboard;
 mod coding;
 mod coding_mule;
 mod coding_safe;
+mod compare_buffer;
 mod compiled_lisp;
 mod completion;
 mod definitions;
@@ -159,6 +161,7 @@ mod quit_poll;
 mod random;
 mod reading;
 mod records;
+mod redisplay;
 pub(crate) mod remote;
 pub(crate) mod remote_proc;
 mod search;
@@ -174,10 +177,8 @@ mod symbol_cells;
 mod sympos;
 mod syntax_scan;
 mod terminal;
-mod redisplay;
 mod text_pixel_size;
 mod text_properties;
-mod time_zone;
 mod translate_region;
 mod transpose_regions;
 pub(crate) mod treesit;
@@ -213,4 +214,4 @@ pub(crate) use strings::ConcatPart;
 pub(crate) use syntax_scan::{NearParen, Op as SyntaxOp, Outcome as SyntaxOutcome};
 pub(crate) use text_pixel_size::{TextSizeArgs, LineLabels};
 pub(crate) use text_properties::{PropertyBegin, Retry};
-pub(crate) use values::natural_number;
+pub(crate) use values::{natural_number, substring_range};

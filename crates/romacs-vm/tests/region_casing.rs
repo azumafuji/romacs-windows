@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 #[path = "support/gnu_batch.rs"]
 mod gnu_batch;
@@ -26,11 +27,11 @@ fn casing_preserves_unicode_expansion_context_and_byte_strings() {
     let expression = format!("(append (prin1-to-string {input}) nil)");
     let expected = gnu_batch::outputs(&[format!("(prin1 {expression})")]);
     let mut vm = gnu_lisp::gnu_lisp(&[]);
-    let got = vm.eval_source(&expression).and_then(|v| v.display());
+    let got = eval_display(&mut vm, &expression);
     assert_eq!(got.as_deref(), Ok(expected[0].as_str()));
 }
 
-/// casify_region (casefiddle.c) for downcase-region and capitalize-region
+/// `casify_region` (casefiddle.c) for downcase-region and capitalize-region
 /// beside upcase-region and upcase-initials-region: the changed text, point,
 /// the buffer's modified state, the change hooks' arguments, the interactive
 /// spec, and a unibyte buffer's bytes.
@@ -71,7 +72,7 @@ fn region_casing_commands_match_gnu() {
 
 /// A case table whose upcase maps capital sigma to small sigma: upcase-region
 /// still gives a word-final changed sigma its final form, as GNU's
-/// case_character does in either direction.
+/// `case_character` does in either direction.
 #[test]
 fn region_casing_with_a_sigma_table_matches_gnu() {
     let oracle = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");

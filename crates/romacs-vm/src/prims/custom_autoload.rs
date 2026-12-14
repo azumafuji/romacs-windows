@@ -1,6 +1,6 @@
 //! Native Custom declaration metadata, without loading the GNU Custom UI,
 //! and the walk of a theme's settings.
-use super::*;
+use super::{Fault, Leaf, Out, Step, Value};
 
 defsubr! { name = "custom-autoload", gnu = "custom.el:681", effect = MutatesArgs,
 fn custom_autoload(cx, symbol: Value, load: Value; optional noset: Value) {
@@ -38,7 +38,7 @@ fn last_setting(cx: &Leaf<'_>, settings: Value, prop: Value, symbol: Value) -> O
 }
 
 defsubr! { name = "romacs--theme-setting-delete", gnu = "custom.el:962", effect = MutatesArgs,
-fn theme_setting_delete(cx, theme: Value, settings: Value, prop: Value, symbol: Value) -> Step {
+fn theme_setting_delete(cx, theme: Value, settings: Value, prop: Value, symbol: Value) -> Next {
     // `custom-push-theme''s (delq SETTING SETTINGS), SETTING the last of
     // THEME's SETTINGS for PROP and SYMBOL: the settings left.
     let key = (prop.0, symbol.0);

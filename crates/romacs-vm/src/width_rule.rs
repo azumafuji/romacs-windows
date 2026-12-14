@@ -1,21 +1,22 @@
-//! CHARACTER_WIDTH (buffer.h, character.h): the one rule Romacs counts a
-//! character's columns by, wherever it counts them: `char-width',
-//! `string-width', `current-column', `format''s precision, the mode line,
+//! `CHARACTER_WIDTH` (buffer.h, character.h): the one rule Romacs counts a
+//! character's columns by, wherever it counts them: `char-width`,
+//! `string-width`, `current-column`, `format`'s precision, the mode line,
 //! the pane headers, the mini-window and the display's glyphs.  A non-ASCII
-//! character takes its `char-width-table' entry (international/
+//! character takes its `char-width-table` entry (international/
 //! characters.el builds the table), a control character two columns under
-//! `ctl-arrow' and four without, a tab `tab-width' columns or the next tab
+//! `ctl-arrow` and four without, a tab `tab-width` columns or the next tab
 //! stop.  The variables are read once per scan into this value, which
 //! needs no VM, so a character costs a table lookup at most.
-use crate::char_table::CharTableView;
+use crate::char_table::{CharTable, CharTableView};
 use crate::data::Object;
-use crate::{Result, Value, Vm};
+use crate::{Known, Result, Value, Vm};
+use std::hash::{Hash, Hasher};
 
 #[derive(Clone)]
 pub(crate) struct WidthRule {
-    /// SANE_TAB_WIDTH.
+    /// `SANE_TAB_WIDTH`.
     pub(crate) tab: usize,
-    /// `char-width-table', then its parents: a table without a parent,
+    /// `char-width-table`, then its parents: a table without a parent,
     /// as the standard one, costs no allocation.
     table: Option<CharTableView>,
     parents: Vec<CharTableView>,
@@ -32,13 +33,29 @@ impl romacs_layout_input::Columns for WidthRule {
 }
 
 impl WidthRule {
-    /// C's columns, a tab `tab-width' of them (char_width's count).
+    /// Keep a view and revision of the same tables, including at most
+    /// 64 parents even if Lisp has built a cycle.
+    fn from_tables<'a>(tab: Value, ctl_arrow: Value, tables: impl Iterator<Item = &'a CharTable>) -> Self {
+        let tab = tab.index_value().filter(|n| (1..=1000).contains(n)).unwrap_or(8);
+        let ctl_arrow = !matches!(ctl_arrow, Value::NIL | Value::UNBOUND);
+        let mut key = rustc_hash::FxHasher::default();
+        ctl_arrow.hash(&mut key);
+        let mut views = tables.map(|table| {
+            table.edits().hash(&mut key);
+            table.view()
+        });
+        let table = views.next();
+        let parents = views.take(64).collect();
+        Self { tab, table, parents, ctl_arrow, key: key.finish() }
+    }
+
+    /// C's columns, a tab `tab-width` of them (`char_width`'s count).
     pub(crate) fn width(&self, c: u32) -> usize {
         match c {
             0x20..=0x7e => 1,
             0x80.. => {
                 let width = self.table.iter().chain(&self.parents).map(|t| t.get(c as usize)).find(|&w| w != Value::NIL);
-                width.and_then(|w| w.integer_value()).map_or(1, |w| if (0..=1000).contains(&w) { w as usize } else { 1000 })
+                width.and_then(Value::integer_value).map_or(1, |w| usize::try_from(w).unwrap_or(1000).min(1000))
             }
             0x09 => self.tab,
             0x0a => 0,
@@ -46,11 +63,11 @@ impl WidthRule {
         }
     }
     /// C's columns when it starts at COLUMN: a tab reaches the next stop
-    /// (scan_for_column's count).
+    /// (`scan_for_column`'s count).
     pub(crate) fn columns(&self, c: u32, column: usize) -> usize {
         if c == 0x09 { self.tab - column % self.tab } else { self.width(c) }
     }
-    /// Tab stops every TAB columns, `ctl-arrow' on, and every other
+    /// Tab stops every TAB columns, `ctl-arrow` on, and every other
     /// non-ASCII character one column: character.c's defaults.
     #[cfg(test)]
     pub(crate) fn plain(tab: usize) -> WidthRule { WidthRule { tab, table: None, parents: vec![], ctl_arrow: true, key: 0 } }
@@ -63,30 +80,57 @@ impl WidthRule {
 impl Vm {
     /// The current buffer's width rule.
     pub(crate) fn width_rule(&mut self) -> Result<WidthRule> {
-        use crate::known::Known;
-        let read = |vm: &mut Vm, k: Known| { let slot = vm.known_slot(k); vm.variable_value(slot) };
-        let (tab, ctl_arrow, table) = (read(self, Known::TabWidth)?, read(self, Known::CtlArrow)?, read(self, Known::CharWidthTable)?);
-        Ok(self.rule_of(tab, ctl_arrow, table))
+        let mut read = |k| { let slot = self.known_slot(k); self.variable_value(slot) };
+        let tab = read(Known::TabWidth)?;
+        let ctl_arrow = read(Known::CtlArrow)?;
+        let mut next = read(Known::CharWidthTable)?;
+        let tables = std::iter::from_fn(|| {
+            let Object::CharTable(table) = self.object_if(next)? else { return None };
+            next = table.parent();
+            Some(table.as_ref())
+        });
+        Ok(WidthRule::from_tables(tab, ctl_arrow, tables))
     }
     /// BUFFER's width rule, its own `tab-width' and `ctl-arrow'.
     pub(crate) fn buffer_width_rule(&mut self, buffer: Value) -> Result<WidthRule> {
-        use crate::known::Known;
-        let (tab, ctl_arrow) = (self.buffer_known(buffer, Known::TabWidth)?, self.buffer_known(buffer, Known::CtlArrow)?);
-        let table = self.buffer_known(buffer, Known::CharWidthTable)?;
-        Ok(self.rule_of(tab, ctl_arrow, table))
+        let saved = self.replace_buffer_cell(buffer);
+        let rule = self.width_rule();
+        self.set_buffer_cell(saved);
+        rule
     }
-    fn rule_of(&self, tab: Value, ctl_arrow: Value, mut table: Value) -> WidthRule {
-        let tab = tab.integer_value().filter(|n| (1..=1000).contains(n)).unwrap_or(8) as usize;
-        let ctl_arrow = ctl_arrow != Value::NIL && ctl_arrow != Value::UNBOUND;
-        let (mut first, mut parents) = (None, vec![]);
-        let mut key = rustc_hash::FxHasher::default();
-        std::hash::Hash::hash(&ctl_arrow, &mut key);
-        while let Some(Object::CharTable(t)) = self.object_if(table) {
-            if parents.len() >= 64 { break; }
-            if first.is_none() { first = Some(t.view()) } else { parents.push(t.view()) }
-            std::hash::Hash::hash(&t.edits(), &mut key);
-            table = t.parent();
-        }
-        WidthRule { tab, table: first, parents, ctl_arrow, key: std::hash::Hasher::finish(&key) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CharTable, Value, Vm, WidthRule};
+
+    #[test]
+    fn parent_edits_change_the_key_without_changing_a_frozen_width() {
+        let child = CharTable::new(Value::NIL);
+        let mut parent = CharTable::new(Value::NIL);
+        let wide = '界' as usize;
+        parent.set(wide, Value::expect_fixnum(2)).unwrap();
+        let before = WidthRule::from_tables(Value::NIL, Value::TRUE, [&child, &parent].into_iter());
+        parent.set(wide, Value::expect_fixnum(3)).unwrap();
+        let after = WidthRule::from_tables(Value::NIL, Value::TRUE, [&child, &parent].into_iter());
+        assert_ne!(before.key, after.key);
+        assert_eq!(before.string_columns("界"), 2);
+        assert_eq!(after.string_columns("界"), 3);
+        let cycle = WidthRule::from_tables(Value::NIL, Value::TRUE, std::iter::repeat(&child));
+        assert_eq!(cycle.parents.len(), 64);
+    }
+
+    #[test]
+    fn measuring_another_buffers_local_widths_restores_the_current_buffer() {
+        let mut vm = Vm::new();
+        vm.eval_source("(setq tab-width 9 ctl-arrow t)").unwrap();
+        let other = vm.eval_source_raw(r#"(save-current-buffer
+            (set-buffer (get-buffer-create "*other widths*"))
+            (setq tab-width 3 ctl-arrow nil)
+            (current-buffer))"#).unwrap();
+        let selected = vm.buffer_cell();
+        assert_eq!(vm.buffer_width_rule(other).unwrap().string_columns("\t\x01"), 7);
+        assert_eq!(vm.buffer_cell(), selected);
+        assert_eq!(vm.width_rule().unwrap().string_columns("\t\x01"), 11);
     }
 }

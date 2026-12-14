@@ -1,40 +1,37 @@
-//! Requests that write one message's content to a temporary file for Lisp
-//! to open: `part` (a decoded attachment) and `html` (the hardened HTML
-//! document a browser view renders).
+//! Show a message or extract content to files for Lisp to open.
 
-use super::{SharedState, req_i64};
-use crate::db::schema::open_reader;
-use crate::db::show::{extract_message_html, extract_message_part};
+use super::{Client, req_i64};
+use crate::db::show::{extract_message_html, extract_message_part, show_message, show_thread};
 use crate::mime::HtmlPrivacyPolicy;
 use crate::model::MailError;
-use rusqlite::Connection;
 use serde_json::{Value, json};
 
-pub(super) fn handle_part(
-    params: &Value,
-    reader_conn: Option<&Connection>,
-    shared: &SharedState,
-) -> Result<Value, MailError> {
+pub(super) fn show(params: &Value, client: &Client) -> Result<Value, MailError> {
+    let tmp_dir = &client.shared.paths.tmp_dir;
+    let messages =
+        client.with_reader(|conn| match params.get("message").and_then(Value::as_i64) {
+            Some(id) => show_message(conn, id, tmp_dir),
+            None => show_thread(conn, req_i64(params, "thread")?, tmp_dir),
+        })?;
+    Ok(json!({ "messages": messages }))
+}
+
+pub(super) fn part(params: &Value, client: &Client) -> Result<Value, MailError> {
     let message_id = req_i64(params, "message")?;
     let part_no = usize::try_from(req_i64(params, "part")?)
         .map_err(|_| MailError::Invalid("part must be a positive integer".into()))?;
-    let path = with_reader(reader_conn, shared, |conn| {
-        extract_message_part(conn, message_id, part_no, &shared.paths.tmp_dir)
+    let path = client.with_reader(|conn| {
+        extract_message_part(conn, message_id, part_no, &client.shared.paths.tmp_dir)
     })?;
     Ok(json!({ "path": path.to_string_lossy() }))
 }
 
-pub(super) fn handle_html(
-    params: &Value,
-    reader_conn: Option<&Connection>,
-    shared: &SharedState,
-) -> Result<Value, MailError> {
+pub(super) fn html(params: &Value, client: &Client) -> Result<Value, MailError> {
     let message_id = req_i64(params, "message")?;
     let policy = html_policy(params)?;
-    let tmp_dir = std::path::absolute(&shared.paths.tmp_dir)?;
-    let path = with_reader(reader_conn, shared, |conn| {
-        extract_message_html(conn, message_id, policy, &tmp_dir)
-    })?;
+    let tmp_dir = std::path::absolute(&client.shared.paths.tmp_dir)?;
+    let path =
+        client.with_reader(|conn| extract_message_html(conn, message_id, policy, &tmp_dir))?;
     Ok(json!({ "path": path.to_string_lossy(), "tmp_dir": tmp_dir.to_string_lossy() }))
 }
 
@@ -55,17 +52,5 @@ fn opt_bool(params: &Value, key: &str, default: bool) -> Result<bool, MailError>
         Some(_) => Err(MailError::Invalid(format!(
             "parameter '{key}' must be a boolean"
         ))),
-    }
-}
-
-/// `f` on the connection's reader, else on a fresh one.
-fn with_reader<T>(
-    reader_conn: Option<&Connection>,
-    shared: &SharedState,
-    f: impl FnOnce(&Connection) -> Result<T, MailError>,
-) -> Result<T, MailError> {
-    match reader_conn {
-        Some(conn) => f(conn),
-        None => f(&open_reader(&shared.paths.index_path)?),
     }
 }

@@ -5,6 +5,7 @@
 #[path = "support/gnu_batch.rs"]
 mod gnu_batch;
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 /// Each source's symbols read under a fresh obarray: what the read gave,
 /// whether the initial obarray then holds the name, and whether the fresh
@@ -32,7 +33,6 @@ const PROBE: &str = r###"(let* ((ob (obarray-make))
 fn reads_intern_into_the_bound_obarray_as_pinned_gnu() {
     let expected = gnu_batch::outputs(&[format!("(prin1 {PROBE})")]).remove(0);
     let mut vm = Vm::new();
-    let actual = vm.eval_source(&format!("(prin1-to-string {PROBE})")).and_then(romacs_vm::Local::display)
-        .map(|s| serde_json::from_str::<String>(&s).unwrap_or(s));
+    let actual = eval_printed(&mut vm, &format!("(prin1-to-string {PROBE})"));
     assert_eq!(actual, Ok(expected));
 }

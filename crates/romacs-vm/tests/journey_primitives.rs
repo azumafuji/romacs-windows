@@ -9,6 +9,7 @@
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
+include!("support/eval_printed.rs");
 
 /// Each EXPRESSION's printed value (or signal) in pinned GNU and in a
 /// Romacs on the loadup bootstrap, after SETUP in both; the mismatches.
@@ -17,7 +18,7 @@ fn mismatches(setup: &str, expressions: &[&str]) -> Vec<String> {
 }
 
 /// As [`mismatches`], GNU's answers read with each (EXPRESSION, GNU TEXT,
-/// ROMACS FORM) of BUILT_INS: in that expression's answer, GNU's TEXT naming
+/// ROMACS FORM) of `BUILT_INS`: in that expression's answer, GNU's TEXT naming
 /// where C defines a built-in stands for what Romacs's FORM evaluates to,
 /// its Rust file (ledger/divergences VM2-HELP-SOURCE); an empty ROMACS FORM
 /// drops GNU-only text from documented divergences (VM2-NO-CUSTOMIZE,
@@ -45,13 +46,11 @@ fn mismatches_where(setup: &str, expressions: &[&str], built_ins: &[(&str, &str,
                 expected = expected.replace(text, "");
                 continue;
             }
-            let file = vm.eval_source(form).and_then(|v| v.display()).unwrap();
+            let file = eval_display(&mut vm, form).unwrap();
             let file = file.trim_matches('"').to_owned();
             expected = expected.replace(text, &if text == "C-source" { format!("{file:?}") } else { format!("\u{2018}{file}\u{2019}") });
         }
-        let actual = vm.eval_source(&probe(expression)).and_then(|v| v.display()).map(|printed| {
-            serde_json::from_str::<String>(&printed).unwrap_or(printed)
-        }).unwrap_or_else(|e| format!("ERR {e}"));
+        let actual = eval_printed(&mut vm, &probe(expression)).unwrap_or_else(|e| format!("ERR {e}"));
         if actual != expected {
             failures.push(format!("{expression}\n  GNU    {expected}\n  Romacs {actual}"));
         }
@@ -86,7 +85,7 @@ fn posix_searches_take_the_longest_match() {
     ]);
 }
 
-/// `posix-string-match' matches remote-style names and local file visits stay intact.
+/// `posix-string-match` matches remote-style names and local file visits stay intact.
 #[test]
 fn a_file_visits_with_posix_string_match() {
     let file = std::env::temp_dir().join(format!("journey-primitives-{}.txt", std::process::id()));
@@ -110,13 +109,13 @@ fn ngettext_picks_the_singular_for_one() {
 }
 
 /// perform-replace's "Replaced N occurrence(s)" and occur's header count
-/// with `ngettext'.
+/// with `ngettext`.
 #[test]
 fn replace_and_occur_count_their_matches() {
     let messages = |body: &str| format!(
-        r#"(progn (with-current-buffer (messages-buffer) (let ((inhibit-read-only t)) (erase-buffer)))
+        r"(progn (with-current-buffer (messages-buffer) (let ((inhibit-read-only t)) (erase-buffer)))
                   (let ((inhibit-message t)) {body})
-                  (with-current-buffer (messages-buffer) (buffer-string)))"#);
+                  (with-current-buffer (messages-buffer) (buffer-string)))");
     assert_matches("(require 'replace)", &[
         &messages(r#"(with-temp-buffer (insert "foo foo foo") (goto-char 1) (perform-replace "foo" "bar" nil nil nil))"#),
         &messages(r#"(with-temp-buffer (insert "foo") (goto-char 1) (perform-replace "foo" "bar" nil nil nil))"#),
@@ -225,7 +224,7 @@ fn help_describes_a_function_a_variable_and_a_mode() {
 }
 
 /// loadup's Snarf-documentation gives the C variables their DOC
-/// docstrings: `documentation-property' reads them, help knows they are
+/// docstrings: `documentation-property` reads them, help knows they are
 /// C source's, and C-h v describes one as GNU does.
 #[test]
 fn c_variables_carry_their_doc_strings() {
@@ -249,8 +248,8 @@ fn c_variables_carry_their_doc_strings() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// icomplete's file-name completion of a `~USER' prefix lists
-/// `system-users', and a `~/' typed in the middle of a path loads neither
+/// icomplete's file-name completion of a `~USER` prefix lists
+/// `system-users`, and a `~/` typed in the middle of a path loads neither
 /// tramp nor ange-ftp, as in GNU.
 #[test]
 fn file_name_completion_reaches_system_users_and_loads_no_handler() {
@@ -318,7 +317,7 @@ fn eval_buffer_and_region_evaluate_as_gnu() {
 }
 
 /// Every command GNU defines in C, as Romacs defines it (in Rust or as a
-/// Lisp stand-in), with GNU's `interactive-form'; M-f through its binding.
+/// Lisp stand-in), with GNU's `interactive-form`; M-f through its binding.
 #[test]
 fn gnu_c_commands_have_gnu_interactive_forms() {
     let binary = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
@@ -330,8 +329,7 @@ fn gnu_c_commands_have_gnu_interactive_forms() {
     assert!(names.len() > 90, "GNU lists its C commands");
     let mut vm = gnu_lisp(&[]);
     // `signal-process' is Lisp in lisp/vm/subprocess.el, without GNU's spec yet.
-    let defined: Vec<String> = names.into_iter().filter(|name| name != "signal-process" && vm
-        .eval_source(&format!("(fboundp '{name})")).and_then(|v| v.display()).as_deref() == Ok("t")).collect();
+    let defined: Vec<String> = names.into_iter().filter(|name| name != "signal-process" && eval_display(&mut vm, &format!("(fboundp '{name})")).as_deref() == Ok("t")).collect();
     let forms: Vec<String> = defined.iter().map(|name| format!("(interactive-form '{name})")).collect();
     let mut expressions: Vec<&str> = forms.iter().map(String::as_str).collect();
     let motion = r#"(with-temp-buffer (insert "alpha beta gamma") (goto-char 1)
@@ -350,6 +348,6 @@ fn a_minibuffer_read_keeps_a_key_the_user_unbound() {
     let form = "(progn (define-key minibuffer-local-map \"\\C-j\" nil)
                   (condition-case nil (read-string \"x\") (error nil))
                   (list (lookup-key minibuffer-local-map \"\\C-j\") (lookup-key minibuffer-local-map \"\\r\")))";
-    let got = vm.eval_source(form).and_then(|v| v.display()).unwrap();
+    let got = eval_display(&mut vm, form).unwrap();
     assert_eq!(got, "(nil exit-minibuffer)");
 }

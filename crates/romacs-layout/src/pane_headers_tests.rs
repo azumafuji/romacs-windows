@@ -2,7 +2,7 @@
 //! `cfg(test)` a frame laid out from the last one is also laid out whole
 //! and the two must agree (`Store::check`).
 use romacs_display_protocol::frame_glyphs::{GlyphRowRole, RuleStyle};
-use romacs_display_protocol::{DisplayWindowId, FrameGlyph, FrameGlyphBuffer};
+use romacs_display_protocol::{DisplayWindowId, FrameGlyph, FrameGlyphBuffer, Px, px};
 use romacs_layout_input::{BandMarks, BandStretches, CursorKinds, Decor, Face, FaceHandle, FontAlternativeState, FontSelectionState, FontsetState,
     FrameChrome, FrameSnapshot, HeaderShape, Hscroll, LineWrap, NoFont, PaneHeaderSnapshot, PaneHeaders, Pill, PlacedWindowSnapshot, BAND_PAD, Segment,
     TextSlice, UnderlineRules, WindowChrome, WindowSnapshot};
@@ -122,7 +122,7 @@ fn a_pill_is_inset_from_the_header_top_and_bottom() {
 /// the VM makes it, and that row's height.
 fn fitted(mut snapshot: FrameSnapshot) -> (FrameSnapshot, f32) {
     let line = tab_line_glyph(&paint(&snapshot)).1;
-    for header in &mut snapshot.pane_headers.as_mut().unwrap().headers { header.height = (line + header.shape.room() as f32).round() as u32; }
+    for header in &mut snapshot.pane_headers.as_mut().unwrap().headers { header.height = px::extent((line + px::of(header.shape.room())).round()); }
     (snapshot, line)
 }
 
@@ -132,7 +132,7 @@ fn fitted(mut snapshot: FrameSnapshot) -> (FrameSnapshot, f32) {
 #[test]
 fn a_headers_text_is_centred_in_its_pill_and_the_pill_sits_high() {
     let (snapshot, line) = fitted(two_panes());
-    let height = (line + HeaderShape::Pill.room() as f32).round();
+    let height = (line + px::of(HeaderShape::Pill.room())).round();
     let painted = paint(&snapshot);
     let (y, glyph) = tab_line_glyph(&painted);
     let pill = painted.rounded_fills.iter().find(|fill| fill.bounds.x < 300.0).unwrap().bounds;
@@ -153,7 +153,7 @@ fn a_strip_is_ruled_off_the_body_below_it() {
     for header in &mut snapshot.pane_headers.as_mut().unwrap().headers { header.shape = HeaderShape::Strip; }
     let (snapshot, _) = fitted(snapshot);
     let painted = paint(&snapshot);
-    let height = snapshot.pane_headers.as_ref().unwrap().headers[0].height as f32;
+    let height = px::of(snapshot.pane_headers.as_ref().unwrap().headers[0].height);
     let (y, glyph) = tab_line_glyph(&painted);
     assert!((y - (height - (y + glyph))).abs() <= 1.0, "centred: {y}+{glyph} in {height}");
     assert!(hairlines(&painted).is_empty());
@@ -281,7 +281,6 @@ fn a_boxed_floating_header_paints_no_band_past_its_pill() {
 /// own as the painter lays it, never a cluster composed as a window's text
 /// measures one: a flag (two regional indicators) included.
 #[test]
-#[expect(clippy::cast_precision_loss, clippy::float_cmp, reason = "whole-pixel advances, summed exactly, far under 2^24 px")]
 fn a_floating_pills_width_is_its_band_measure() {
     let name = " \u{1F1FA}\u{1F1F8} News ";
     let mut pill = floating(2, 308, 28, [200, 210, 220]);
@@ -294,7 +293,7 @@ fn a_floating_pills_width_is_its_band_measure() {
     let input = romacs_layout_input::MeasureInput { font_selection: FontSelectionState::default(), font_alternatives: FontAlternativeState::default(),
         fontsets: snapshot.fontsets.clone(), no_font: NoFont::default(), faces: vec![snapshot.pane_headers.as_ref().unwrap().faces[1].clone()], text: text(name) };
     let band: f32 = engine.measure_band(&input, &romacs_layout_input::OneColumn).unwrap().iter().sum();
-    assert_eq!(pill.bounds.width, band, "the painter's pill, the band's measure");
-    let composed: f32 = engine.measure(&input, &romacs_layout_input::OneColumn).unwrap().glyphs.iter().map(|g| g.0 as f32).sum();
-    assert_ne!(composed, band, "a window's text composes the flag: its measure is not the band's");
+    assert_eq!(Px(pill.bounds.width), Px(band), "the painter's pill, the band's measure");
+    let composed: f32 = engine.measure(&input, &romacs_layout_input::OneColumn).unwrap().glyphs.iter().map(|g| px::of(g.0)).sum();
+    assert_ne!(Px(composed), Px(band), "a window's text composes the flag: its measure is not the band's");
 }

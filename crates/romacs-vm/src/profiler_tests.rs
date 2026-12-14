@@ -1,5 +1,5 @@
 //! profiler.c's contract: start/stop/running-p/log for both profilers,
-//! the log's backtrace vectors and special entries, `function-equal' and
+//! the log's backtrace vectors and special entries, `function-equal` and
 //! the hash test profiler.el defines over it.
 use crate::Vm;
 use std::sync::atomic::Ordering;
@@ -7,6 +7,42 @@ use std::sync::atomic::Ordering;
 fn eval(vm: &mut Vm, source: &str) -> String {
     let value = vm.eval_source_raw(source).unwrap_or_else(|e| panic!("{source}: {e}"));
     vm.display(value).unwrap()
+}
+
+#[test]
+fn the_last_hook_disarms_without_ending_observation() {
+    use crate::{CALL_OBSERVING, CALL_PROFILER, Value};
+
+    let mut vm = Vm::new();
+    let function = vm.intern("car");
+    vm.mutator.backtrace.observe();
+    vm.sync_call_flags();
+    assert_eq!(vm.call_flags, CALL_OBSERVING);
+
+    vm.profiler_memory_start().unwrap();
+    let trace = &mut vm.mutator.backtrace;
+    let args = trace.copied(&[Value::NIL]);
+    let mark = trace.enter(function, args, 0);
+    trace.set_debug_on_exit(trace.frames[mark].token, true);
+    vm.debug_hooks_changed();
+    assert!(vm.profiler_memory_stop());
+    assert_eq!(vm.call_flags, CALL_OBSERVING | CALL_PROFILER);
+
+    vm.trace_leave(mark);
+    assert_eq!(vm.call_flags, CALL_OBSERVING);
+    assert_eq!(vm.mutator.backtrace.observed(), [vm.slot("car")]);
+    vm.sync_call_flags();
+    assert_eq!(vm.call_flags, 0);
+}
+
+#[test]
+fn log_dimensions_are_bounded_before_allocating() {
+    let mut vm = Vm::new();
+    vm.forwarded.set_integer("profiler-max-stack-depth", -1);
+    vm.forwarded.set_integer("profiler-log-size", i64::MAX);
+    let log = vm.profiler_log();
+    assert_eq!(log.depth, 0);
+    assert_eq!(log.size, 2_147_483_647);
 }
 
 /// test/src/profiler-tests.el, both profilers.
@@ -129,12 +165,12 @@ fn a_collections_ticks_are_its_entry() {
     eval(&mut vm, "(profiler-cpu-stop)");
 }
 
-/// Ffunction_equal: one function, or closures of one code; profiler.el's
-/// `define-hash-table-test' over it makes a working table.
+/// `Ffunction_equal`: one function, or closures of one code; profiler.el's
+/// `define-hash-table-test` over it makes a working table.
 #[test]
 fn function_equal_and_its_hash_test() {
     let mut vm = Vm::new();
-    let source = r#"
+    let source = r"
       (progn
         (defalias 'pt-make (lambda (n) (lambda () n)))
         (let ((a (pt-make 1)) (b (pt-make 2)) (c (lambda () 3)))
@@ -144,7 +180,7 @@ fn function_equal_and_its_hash_test() {
             (puthash 'car 'car h)
             (garbage-collect)
             (list (function-equal a b) (function-equal a c) (function-equal 'car 'car) (function-equal 'car 'cdr)
-                  (gethash b h) (gethash c h) (gethash 'car h) (hash-table-count h) (hash-table-test h)))))"#;
+                  (gethash b h) (gethash c h) (gethash 'car h) (hash-table-count h) (hash-table-test h)))))";
     assert_eq!(eval(&mut vm, source), "(t nil t nil a nil car 2 pt-fe)");
 }
 
@@ -163,7 +199,7 @@ fn function_equal_and_its_hash_test() {
 #[test]
 fn a_burst_before_a_wait_is_charged_to_the_burst() {
     let mut vm = Vm::new();
-    let source = r#"
+    let source = r"
       (progn
         (defalias 'pt-burst (lambda () (let ((end (+ (float-time) 0.0002)) (n 0)) (while (< (float-time) end) (setq n (1+ n))) n)))
         (defalias 'pt-wait (lambda () (sleep-for 0.001)))
@@ -176,7 +212,7 @@ fn a_burst_before_a_wait_is_charged_to_the_burst() {
                                          ((memq 'pt-wait (append k nil)) (setq wait (+ wait v)))))
                      (profiler-cpu-log)))
           (profiler-cpu-stop)
-          (list (>= (+ burst wait) 40) (< (* 3 wait) burst) burst wait)))"#;
+          (list (>= (+ burst wait) 40) (< (* 3 wait) burst) burst wait)))";
     let result = eval(&mut vm, source);
     assert!(result.starts_with("(t t "), "{result}");
 }
@@ -192,7 +228,7 @@ fn a_memory_log_does_not_count_its_own_export() {
 
 /// Allocation into the entries a collection freed is allocation: after a
 /// sweep leaves a dead list's conses free below a live one, a function
-/// that conses into them is charged (gc.rs `Allocation::allocated').
+/// that conses into them is charged (gc.rs `Allocation::allocated`).
 #[test]
 fn allocation_into_freed_entries_is_charged() {
     let mut vm = Vm::new();
@@ -231,7 +267,7 @@ fn copies_are_charged_their_storage() {
 #[test]
 fn a_function_equal_key_survives_its_body_moving() {
     let mut vm = Vm::new();
-    let source = r#"
+    let source = r"
       (progn
         (define-hash-table-test 'pt-fe2 #'function-equal #'ignore)
         (let* ((junk (make-list 1000 nil))
@@ -240,11 +276,11 @@ fn a_function_equal_key_survives_its_body_moving() {
           (puthash f 99 h)
           (setq junk nil)
           (garbage-collect)
-          (list junk (gethash f h 'missing))))"#;
+          (list junk (gethash f h 'missing))))";
     assert_eq!(eval(&mut vm, source), "(nil 99)");
 }
 
-/// `romacs-instructions' counts the evaluating thread's work: a longer
+/// `romacs-instructions` counts the evaluating thread's work: a longer
 /// loop retires more instructions than a shorter one, and a repeat of the
 /// same loop costs about the same. Where the kernel refuses counters it is
 /// nil, never a made-up number.

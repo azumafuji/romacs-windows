@@ -12,13 +12,11 @@ fn main() {
             std::process::exit(inspect(&args));
         }
         if args.iter().any(|arg| arg == "--reconnect") {
-            match reconnecting(&args) {
-                Some(config) => reconnect::main(config),
-                None => {
-                    eprintln!("usage: romacs-mcp (--socket ABSOLUTE-PATH | --server NAME) --reconnect --session ID [--reply-timeout SECONDS] [--restart-pending FILE]");
-                    std::process::exit(1);
-                }
-            }
+            let Some(config) = reconnecting(&args) else {
+                eprintln!("usage: romacs-mcp (--socket ABSOLUTE-PATH | --server NAME) --reconnect --session ID [--reply-timeout SECONDS] [--restart-pending FILE]");
+                std::process::exit(1);
+            };
+            reconnect::main(config);
         }
         relay::main();
     }
@@ -72,11 +70,10 @@ pub(crate) fn inspect_answer(socket: &std::path::Path) -> std::io::Result<Vec<u8
     Ok(answer)
 }
 
-/// The native socket of the Romacs server NAME, where romacs-server.el
-/// puts it: `romacs/NAME/server.sock' under `$XDG_RUNTIME_DIR', else under
-/// romacsUID in `$TMPDIR', else in /tmp, UID the effective uid
-/// (`romacs-server--runtime-directory', `romacs_keeper::run::runtime_base`).
-/// None for a name the server would not take.
+/// The native socket `romacs/NAME/server.sock` under `$XDG_RUNTIME_DIR`.
+/// Without it, `romacs-server--runtime-directory` and
+/// `romacs_keeper::run::runtime_base` use `romacsUID` under `$TMPDIR` or
+/// `/tmp`, with the effective uid. Returns `None` for an invalid name.
 #[cfg(unix)]
 pub(crate) fn server_socket(name: &str) -> Option<std::path::PathBuf> {
     let valid = (1..=32).contains(&name.len()) && !name.starts_with('.')
@@ -97,7 +94,7 @@ fn runtime_base(runtime: Option<std::path::PathBuf>, temporary: Option<std::path
 #[cfg(unix)]
 fn reconnecting(args: &[String]) -> Option<reconnect::Config> {
     let (mut socket, mut session, mut restart_pending) = (None, None, None);
-    let mut reply_timeout = std::time::Duration::from_secs(120);
+    let mut reply_timeout = std::time::Duration::from_mins(2);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {

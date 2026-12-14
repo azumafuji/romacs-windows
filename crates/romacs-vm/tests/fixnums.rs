@@ -1,4 +1,5 @@
 use romacs_vm::{Fixed, Vm};
+include!("support/eval.rs");
 
 const BOUNDS: [i64; 10] = [
     -(1 << 61),
@@ -28,7 +29,7 @@ fn widened_fixnums_are_injective_and_roundtrip() {
         }
         let mut vm = Vm::new();
         let source = BOUNDS[i].to_string();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         assert_eq!(actual, Ok(source.clone()), "S109 reader/printer boundary");
         let printed = actual.unwrap();
         let reread = vm.read_source(&printed).unwrap().unwrap().0;
@@ -63,7 +64,7 @@ fn widened_fast_arithmetic_and_identity() {
         let actual = vm
             .compile_source(source)
             .and_then(|entry| vm.execute(entry))
-            .and_then(|v| v.display());
+            .and_then(romacs_vm::Local::display);
         assert_eq!(actual, Ok(expected.into()), "S109 fast arithmetic {source}");
     }
 }
@@ -71,9 +72,7 @@ fn widened_fast_arithmetic_and_identity() {
 #[test]
 fn fixnum_constants_and_predicates() {
     let mut vm = Vm::new();
-    let actual = vm
-        .eval_source("(list most-positive-fixnum most-negative-fixnum)")
-        .and_then(|v| v.display());
+    let actual = eval_display(&mut vm, "(list most-positive-fixnum most-negative-fixnum)");
     assert_eq!(
         actual,
         Ok("(2305843009213693951 -2305843009213693952)".into()),
@@ -81,7 +80,7 @@ fn fixnum_constants_and_predicates() {
     );
     for n in BOUNDS {
         let source = format!("(list (integerp {n}) (fixnump {n}) (bignump {n}))");
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         assert_eq!(
             actual,
             Ok("(t t nil)".into()),
@@ -90,7 +89,7 @@ fn fixnum_constants_and_predicates() {
     }
     for source in ["nil", "t", "1.0", "\"1\"", "'(1)", "[1]"] {
         let source = format!("(list (integerp {source}) (fixnump {source}) (bignump {source}))");
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         assert_eq!(
             actual,
             Ok("(nil nil nil)".into()),
@@ -103,7 +102,7 @@ fn fixnum_constants_and_predicates() {
             format!("(let (({name} 0)) {name})"),
         ] {
             let source = format!("(condition-case nil {body} (setting-constant 'constant))");
-            let actual = vm.eval_source(&source).and_then(|v| v.display());
+            let actual = eval_display(&mut vm, &source);
             assert_eq!(
                 actual,
                 Ok("constant".into()),
@@ -144,7 +143,7 @@ fn widened_weak_keys_survive_real_compaction() {
             let source = format!(
                 "(list (hash-table-count s109-table) (car (gethash (+ {n} 0) s109-table)))"
             );
-            let actual = vm.eval_source(&source).and_then(|v| v.display());
+            let actual = eval_display(&mut vm, &source);
             assert_eq!(
                 actual,
                 Ok("(1 42)".into()),
@@ -168,7 +167,7 @@ fn widened_captured_cells_and_literal_roots_survive_collection() {
     vm.set_collection_floor(1);
     let result = vm.eval_source("(defun s109-make (x) (lambda () (setq x (+ x 1)))) (setq s109-dead (s109-make 0)) (setq s109-dead nil) (setq s109-live (s109-make 1152921504606846976)) (let ((i 0)) (while (< i 25000) (cons i nil) (setq i (1+ i)))) (funcall s109-live) (funcall s109-live)");
     assert_eq!(
-        result.and_then(|v| v.display()),
+        result.and_then(romacs_vm::Local::display),
         Ok("1152921504606846978".into()),
         "S109 relocated cell and wide immediate"
     );
@@ -179,9 +178,7 @@ fn widened_captured_cells_and_literal_roots_survive_collection() {
     assert!(vm.heap_stats().reclaimed > 0, "S109 garbage was reclaimed");
     vm.clear_source_cache();
     vm.collect_garbage();
-    let result = vm
-        .eval_source("(funcall s109-live)")
-        .and_then(|v| v.display());
+    let result = eval_display(&mut vm, "(funcall s109-live)");
     assert_eq!(
         result,
         Ok("1152921504606846979".into()),

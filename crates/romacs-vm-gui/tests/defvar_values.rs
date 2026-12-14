@@ -84,10 +84,10 @@ fn subword_mode_moves_as_pinned_gnu() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `post-gc-hook' after a collection, against pinned GNU: once per
+/// `post-gc-hook` after a collection, against pinned GNU: once per
 /// collection, after the finalizers, and a function that signals leaves the
 /// hook. (A collection inside it differs on purpose: VM2-POST-GC,
-/// romacs-vm's `garbage_collect' tests.)
+/// romacs-vm's `garbage_collect` tests.)
 #[test]
 fn post_gc_hook_runs_as_pinned_gnu() {
     let gnu = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
@@ -108,7 +108,7 @@ fn post_gc_hook_runs_as_pinned_gnu() {
 }
 
 /// With no pointer, as batch has none: frame.c's answers and checks,
-/// through `mouse-position-function'.
+/// through `mouse-position-function`.
 #[test]
 fn mouse_position_with_no_pointer_is_pinned_gnu() {
     let gnu = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");

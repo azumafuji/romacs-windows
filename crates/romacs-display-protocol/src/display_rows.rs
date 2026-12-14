@@ -114,7 +114,6 @@ impl Look {
         Self(edges | ink << 3)
     }
 
-    #[must_use]
     pub const fn edges(self) -> BoxVerticalEdges {
         match self.0 & 0b111 {
             0 => BoxVerticalEdges::Unboxed,

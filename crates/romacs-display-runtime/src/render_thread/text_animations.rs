@@ -1,5 +1,5 @@
 //! The text animations a window draws over its evaluator frame
-//! (romacs_display_protocol::text_animation): their clock, their motion
+//! (`romacs_display_protocol::text_animation`): their clock, their motion
 //! time and the cells of the frame they reached.  Nothing here runs Lisp
 //! or waits for the evaluator; a tick only asks for a redraw, and every
 //! draw paints the cells over its copy of the current frame.
@@ -10,13 +10,13 @@
 //! focus costs nothing and is never caught up.
 //!
 //! Where the renderer allows dynamic effects (a GPU), an animation is drawn
-//! as a page scene (page_scenes.rs) over its blanked cells, at the display's
+//! as a page scene (`page_scenes.rs`) over its blanked cells, at the display's
 //! rate; elsewhere, and if the GPU refuses the scene, as its cells.  An
 //! overlaid kind (a mark, a sweep, a flash, a beacon) is drawn by the GPU
 //! over the frame that shows its window, the root frame or a child frame
 //! (`MotionOverlay`), and elsewhere not at all: its text shows.  A one-shot
 //! kind that has settled asks for no more frames.
-//! Under ROMACS_DIAGNOSTICS=1 each change of how an animation is drawn
+//! Under `ROMACS_DIAGNOSTICS=1` each change of how an animation is drawn
 //! (scene and where, cells, or out of view) is a line on stderr.
 use romacs_display_protocol::display_rows::{FrameRow, RowKind};
 use romacs_display_protocol::face::FaceAttributes;
@@ -304,7 +304,7 @@ impl Running {
             return;
         }
         let moved = self.moved;
-        if self.cells.as_ref().is_none_or(|(at, _)| *at != moved) {
+        if self.cells.as_ref().map(|(at, _)| *at) != Some(moved) {
             self.cells = Some((moved, self.animation.cells(moved)));
         }
         if let Some((_, cells)) = &self.cells { paint(frame, &placed, cells); }

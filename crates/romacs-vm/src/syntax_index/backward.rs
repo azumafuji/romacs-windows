@@ -23,8 +23,7 @@ fn bwd_flags<T: Text>(scanner: &Scanner<'_, T>, sexpflag: bool) -> BwdFlags {
         sexpflag,
         ignore_comments: scanner.options.ignore_comments,
         multibyte_symbol: scanner.options.multibyte_syntax_as_symbol,
-        open_paren_defun: scanner.options.open_paren_in_column_0_is_defun_start,
-        comment_ppss: scanner.options.comment_use_syntax_ppss,
+        comment_start: scanner.options.comment_start,
     }
 }
 

@@ -60,3 +60,13 @@ fn native_table_serializer_builds_a_valid_checksummed_sfnt() {
     ttf_parser::Face::parse(&rebuilt, 0).expect("rebuilt font is a standalone face");
     assert_eq!(WebFont::checksum(&rebuilt), 0xB1B0_AFBA);
 }
+
+#[test]
+fn sfnt_directory_search_fields_must_fit_their_words() {
+    assert_eq!(WebFont::sfnt_search_params(1), Some((16, 0, 0)));
+    assert_eq!(WebFont::sfnt_search_params(4095), Some((32768, 11, 32752)));
+    assert_eq!(WebFont::sfnt_search_params(4096), None);
+    assert_eq!(WebFont::sfnt_search_params(u16::MAX), None);
+    let tables = (0..4096).map(|tag| (tag, vec![1])).collect();
+    assert!(standalone_sfnt_from_tables(tables).is_none());
+}

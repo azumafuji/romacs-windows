@@ -2,7 +2,7 @@
 //! (`prims/insert_rows.rs`): what a print reads once (here), the rows printed
 //! with no Lisp called and nothing allocated in the heap (print.rs), and
 //! their properties as the store's sets, made at the insertion (layers.rs).
-use super::*;
+use super::{Fault, Leaf, Value, data};
 use crate::properties::Key;
 use crate::store_val::{store_key, StoreVal};
 use crate::width_rule::WidthRule;
@@ -225,5 +225,5 @@ impl Leaf<'_> {
 
 /// V as a natural number.
 fn natural(v: Value) -> R<usize> {
-    v.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", v))
+    v.index_value().ok_or_else(|| Fault::Wrong("natnump", v))
 }

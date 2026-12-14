@@ -23,7 +23,7 @@ const MOST_LINKS: usize = 3;
 const GNU_STEPS: usize = 100;
 
 defsubr! { name = "romacs--file-truename-local", gnu = "files.el:1393", effect = Global,
-fn file_truename_local(cx, filename: Value) -> Step {
+fn file_truename_local(cx, filename: Value) -> Next {
     // The Lisp caller made FILENAME absolute; anything else is its to walk.
     // Text only: a unibyte name with non-ASCII bytes, or a multibyte one
     // holding raw bytes or characters past Unicode, is GNU's to walk.

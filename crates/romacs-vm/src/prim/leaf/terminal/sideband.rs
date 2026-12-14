@@ -24,7 +24,7 @@ impl Leaf<'_> {
             items.extend([self.intern(":resume"), value]);
         }
         if let Some(&last) = events.completions.last() {
-            let exit = |code: Option<i32>| code.and_then(|code| Value::integer(i64::from(code)).ok()).unwrap_or(Value::NIL);
+            let exit = |code: Option<i32>| code.and_then(|code| Value::integer(code).ok()).unwrap_or(Value::NIL);
             let exits: Vec<Value> = events.completions.iter().map(|&code| exit(code)).collect();
             let list = self.vm.list_value(&exits);
             items.extend([self.intern(":completions"), list, self.intern(":finished"), Value::TRUE, self.intern(":exit"), exit(last)]);
@@ -49,7 +49,7 @@ impl Leaf<'_> {
     }
 
     fn status_plist(&mut self, status: &TerminalProgramStatus) -> Value {
-        let progress = status.progress.and_then(|n| Value::integer(i64::from(n)).ok()).unwrap_or(Value::NIL);
+        let progress = status.progress.and_then(|n| Value::integer(n).ok()).unwrap_or(Value::NIL);
         let values = [
             self.intern(":state"),
             self.intern(status.state.name()),
@@ -66,7 +66,7 @@ impl Leaf<'_> {
     }
 
     fn progress_plist(&mut self, progress: TerminalProgress) -> Value {
-        let percent = progress.percent.and_then(|n| Value::integer(i64::from(n)).ok()).unwrap_or(Value::NIL);
+        let percent = progress.percent.and_then(|n| Value::integer(n).ok()).unwrap_or(Value::NIL);
         let values = [self.intern(":state"), self.intern(progress.state.name()), self.intern(":percent"), percent];
         self.vm.list_value(&values)
     }
@@ -115,7 +115,7 @@ impl Leaf<'_> {
                 .unwrap_or(Value::NIL)
         };
         let marks = [command.prompt, command.input, command.output, command.done].map(position);
-        let exit = command.exit.and_then(|code| Value::integer(i64::from(code)).ok()).unwrap_or(Value::NIL);
+        let exit = command.exit.and_then(|code| Value::integer(code).ok()).unwrap_or(Value::NIL);
         Ok(self.vm.list_value(&[marks[0], marks[1], marks[2], marks[3], exit]))
     }
 }

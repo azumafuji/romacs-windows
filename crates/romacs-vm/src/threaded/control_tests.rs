@@ -73,7 +73,7 @@ fn inline_side_table_tracks_release_and_compaction() {
         program.entries.push(entry);
         program.inline_bodies.push(Some(InlineBody {
             primitive: None,
-            left: InlineOperand::Immediate(Imm::literal(Value::integer(10 + site as i64).unwrap()).unwrap()),
+            left: InlineOperand::Immediate(Imm::literal(Value::expect_fixnum(10 + site)).unwrap()),
             right: InlineOperand::Immediate(Imm::NIL),
         }));
     }
@@ -181,7 +181,7 @@ fn normal_escape_cannot_cross_activation_floor() {
     e.controls_base = 1;
     e.escape = Some(Escape::Normal(Value::TRUE));
     // A test's routing keeps no Value across it.
-    assert!(orchestrate(Eng::lend(&mut e, lend::test_gc()), (), route_escape, routed).is_none());
+    assert!(routed(Eng::lend(&mut e, lend::test_gc())).is_none());
     assert_eq!(e.error.as_deref(), Some("invalid image protect depth"));
     assert_eq!(e.controls.len(), 1);
 }

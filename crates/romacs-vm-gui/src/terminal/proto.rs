@@ -44,7 +44,7 @@ pub mod kind {
     pub const OPEN: u16 = 1;
     /// Session: raw bytes for the PTY.
     pub const INPUT: u16 = 2;
-    /// Session: u64 screen_gen + raw bytes; dropped by helper if screen switched.
+    /// Session: u64 `screen_gen` + raw bytes; dropped by helper if screen switched.
     pub const INPUT_GEN: u16 = 8;
     /// Session: u64 revision applied by the VM.
     pub const ACK: u16 = 3;
@@ -191,7 +191,7 @@ pub fn default_color(index: usize) -> [u8; 3] {
     }
 }
 
-fn count(len: usize) -> u32 {
+pub(super) fn count(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
 }
 
@@ -203,7 +203,10 @@ fn boolean(reader: &mut Reader<'_>) -> Result<bool, Error> {
     }
 }
 
-fn read_many<T>(reader: &mut Reader<'_>, mut read: impl FnMut(&mut Reader<'_>) -> Result<T, Error>) -> Result<Vec<T>, Error> {
+fn read_many<'data, T>(
+    reader: &mut Reader<'data>,
+    mut read: impl FnMut(&mut Reader<'data>) -> Result<T, Error>,
+) -> Result<Vec<T>, Error> {
     let mut values = Vec::new();
     for _ in 0..reader.u32()? {
         values.push(read(reader)?);
@@ -486,6 +489,7 @@ pub struct Incoming {
 }
 
 impl Incoming {
+    #[must_use]
     pub fn resets(&self) -> bool {
         self.damage.base == 0
     }
@@ -583,8 +587,8 @@ impl GridDamage {
         let reflowed = boolean(reader)?;
         let (drop_history, keep_history) = (reader.u32()?, reader.u32()?);
         let (cursor_line, cursor_column, cursor_wraps) = (reader.u16()?, reader.u16()?, boolean(reader)?);
-        let history = read_many(reader, |r| r.u64())?;
-        let screen = read_many(reader, |r| r.u64())?;
+        let history = read_many(reader, Reader::u64)?;
+        let screen = read_many(reader, Reader::u64)?;
         let rows = read_many(reader, |r| Ok((r.u64()?, read_row(r)?)))?;
         let reflow = read_many(reader, |r| {
             let id = r.u64()?;
@@ -724,7 +728,7 @@ mod tests {
 
     #[test]
     fn every_named_colour_survives() {
-        for index in 0..COLORS as u32 {
+        for index in 0..count(COLORS) {
             let name = named(index);
             assert_eq!(color_of(color_bits(Color::Named(name))), Color::Named(name));
         }

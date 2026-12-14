@@ -1,7 +1,8 @@
-//! fontset_font's order, stop markers, group order and retirement, over the
+//! `fontset_font`'s order, stop markers, group order and retirement, over the
 //! repository's fonts.
 use super::*;
-use romacs_layout_input::{Alternative, Fontset, FontsetMode, FontsetTarget};
+use romacs_display_protocol::Px;
+use romacs_layout_input::{Fontset, FontsetMode, FontsetTarget};
 use std::collections::HashMap;
 
 const FAMILY: &str = "JetBrainsMono Nerd Font";
@@ -15,19 +16,19 @@ fn fixtures() -> FontResolver {
     FontResolver::new().unwrap()
 }
 
-fn def(family: &str) -> Alternative {
-    Some(Arc::new(FontDef::family(family)))
+fn def(family: &str) -> Arc<FontDef> {
+    Arc::new(FontDef::family(family))
 }
 
-fn registry(name: &str, encoding: u32) -> Alternative {
-    Some(Arc::new(FontDef { registry: Some(name.into()), encoding, ..FontDef::default() }))
+fn registry(name: &str, encoding: u32) -> Arc<FontDef> {
+    Arc::new(FontDef { registry: Some(name.into()), encoding, ..FontDef::default() })
 }
 
 fn publish(resolver: &mut FontResolver, default: Fontset, frame: Option<Fontset>, order: &[(u32, u32)], revision: u64) {
     let default = Arc::new(default);
     let frame = frame.map_or_else(|| Arc::clone(&default), Arc::new);
     let order: HashMap<u32, u32> = order.iter().copied().collect();
-    let preferred = order.len() as u32;
+    let preferred = u32::try_from(order.len()).expect("fixture charset count");
     resolver.set_fontsets(Arc::new(FontsetState::new(default, frame, Arc::new(order), preferred, revision)));
 }
 
@@ -37,7 +38,7 @@ fn request() -> FontRequest {
 
 fn fallback_to_face() -> Fontset {
     let mut frame = Fontset::new("startup");
-    frame.add(FontsetTarget::Fallback, registry("iso10646-1", 0), FontsetMode::Overwrite);
+    frame.add(FontsetTarget::Fallback, Some(registry("iso10646-1", 0)), FontsetMode::Overwrite);
     frame
 }
 
@@ -45,7 +46,7 @@ fn fallback_to_face() -> Fontset {
 fn ascii_is_the_face_font_whatever_the_rules_say() {
     let mut resolver = fixtures();
     let mut rules = Fontset::new("d");
-    rules.add(FontsetTarget::Range(0, 0x3FFFFF), def(EMOJI), FontsetMode::Overwrite);
+    rules.add(FontsetTarget::Range(0, 0x3F_FF_FF), Some(def(EMOJI)), FontsetMode::Overwrite);
     publish(&mut resolver, rules, None, &[], 1);
     assert_eq!(resolver.resolve_char(&request(), 'a').unwrap().font.family, FAMILY);
 }
@@ -56,7 +57,7 @@ fn a_nil_alternative_stops_its_fontset_and_its_fallback() {
     let mut frame = fallback_to_face();
     frame.add(FontsetTarget::Range(0x416, 0x416), None, FontsetMode::Overwrite);
     let mut default = Fontset::new("d");
-    default.add(FontsetTarget::Fallback, def(FAMILY), FontsetMode::Overwrite);
+    default.add(FontsetTarget::Fallback, Some(def(FAMILY)), FontsetMode::Overwrite);
     publish(&mut resolver, default.clone(), Some(frame), &[], 1);
     // The frame's stop skips its own fallback; the default's goes on.
     assert_eq!(resolver.resolve_char(&request(), 'Ж').unwrap().font.family, FAMILY);
@@ -72,8 +73,8 @@ fn a_nil_alternative_stops_its_fontset_and_its_fallback() {
 fn unavailable_rules_find_nothing_though_a_font_has_the_character() {
     let mut resolver = fixtures();
     let mut rules = Fontset::new("d");
-    rules.add(FontsetTarget::Range(0x416, 0x416), def("No Such Family"), FontsetMode::Overwrite);
-    rules.add(FontsetTarget::Fallback, def("Also Missing"), FontsetMode::Overwrite);
+    rules.add(FontsetTarget::Range(0x416, 0x416), Some(def("No Such Family")), FontsetMode::Overwrite);
+    rules.add(FontsetTarget::Fallback, Some(def("Also Missing")), FontsetMode::Overwrite);
     publish(&mut resolver, rules, None, &[], 1);
     assert!(matches!(resolver.resolve_char(&request(), 'Ж'), Err(FontResolveError::NoCoveringFont { .. })));
 }
@@ -82,10 +83,26 @@ fn unavailable_rules_find_nothing_though_a_font_has_the_character() {
 fn a_rule_without_a_family_prefers_the_face_family() {
     let mut resolver = fixtures();
     let mut rules = Fontset::new("d");
-    rules.add(FontsetTarget::Range(0x416, 0x416), registry("iso10646-1", 0), FontsetMode::Overwrite);
+    rules.add(FontsetTarget::Range(0x416, 0x416), Some(registry("iso10646-1", 0)), FontsetMode::Overwrite);
     publish(&mut resolver, rules, None, &[], 1);
     assert_eq!(resolver.resolve_char(&request(), 'Ж').unwrap().font.family, FAMILY);
     assert_eq!(resolver.resolve_char(&FontRequest::new("Noto Sans Mono", 16.0), 'Ж').unwrap().font.family, "Noto Sans Mono");
+}
+
+#[test]
+fn realized_face_is_reused_until_opened_faces_are_cleared() {
+    let mut resolver = fixtures();
+    publish(&mut resolver, fallback_to_face(), None, &[], 1);
+    let first = resolver.resolve_char(&request(), 'Ж').unwrap();
+    let next = resolver.resolve_char(&request(), 'Я').unwrap();
+    assert_eq!(first.font.id, next.font.id);
+    assert_ne!(first.glyph.glyph_id, next.glyph.glyph_id);
+    assert_eq!(resolver.realized.values().map(Vec::len).sum::<usize>(), 1);
+
+    resolver.clear_fonts();
+    assert!(resolver.realized.is_empty());
+    assert!(resolver.opened.is_empty());
+    assert_eq!(resolver.resolve_char(&request(), 'Я').unwrap(), next);
 }
 
 #[test]
@@ -95,7 +112,7 @@ fn a_new_revision_retires_every_answer() {
     rules.add(FontsetTarget::Range(0x2600, 0x26FF), None, FontsetMode::Overwrite);
     publish(&mut resolver, rules.clone(), None, &[], 1);
     assert!(resolver.resolve_char(&request(), '☀').is_err());
-    rules.add(FontsetTarget::Range(0x2600, 0x26FF), def(EMOJI), FontsetMode::Overwrite);
+    rules.add(FontsetTarget::Range(0x2600, 0x26FF), Some(def(EMOJI)), FontsetMode::Overwrite);
     publish(&mut resolver, rules, None, &[], 2);
     assert_eq!(resolver.resolve_char(&request(), '☀').unwrap().font.family, EMOJI);
     assert_eq!(resolver.realized.len(), 1);
@@ -106,7 +123,7 @@ fn an_icon_answer_belongs_to_its_family_and_a_stop_reaches_it() {
     let mut resolver = fixtures();
     let icon = '\u{F0001}';
     let mut rules = Fontset::new("d");
-    rules.add(FontsetTarget::Range(u32::from(icon), u32::from(icon)), registry("iso10646-1", 0), FontsetMode::Overwrite);
+    rules.add(FontsetTarget::Range(u32::from(icon), u32::from(icon)), Some(registry("iso10646-1", 0)), FontsetMode::Overwrite);
     publish(&mut resolver, rules.clone(), None, &[], 1);
     let nerd = resolver.resolve_sole(&request(), icon).map(|found| found.font.family.clone()).ok();
     let mono = FontRequest::new("Noto Sans Mono", 16.0);
@@ -141,7 +158,7 @@ fn a_size_in_the_spec_beats_the_faces() {
     let mut rules = Fontset::new("d");
     rules.add(FontsetTarget::Range(0x2600, 0x26FF), Some(Arc::new(sized)), FontsetMode::Overwrite);
     publish(&mut resolver, rules, None, &[], 1);
-    assert_eq!(resolver.resolve_char(&request(), '☀').unwrap().font.pixel_size, 40.0);
+    assert_eq!(Px(resolver.resolve_char(&request(), '☀').unwrap().font.pixel_size), Px(40.0));
 }
 
 #[test]

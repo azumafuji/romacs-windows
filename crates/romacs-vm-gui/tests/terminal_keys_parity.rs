@@ -1,7 +1,7 @@
 //! The terminal encoder, moved from the host's key router into the VM
-//! (`romacs--term-encode-event'), sends the bytes the router sent: every
+//! (`romacs--term-encode-event`), sends the bytes the router sent: every
 //! host key, as the host translates it into the Lisp event a command sees,
-//! encodes as the router's encoder (frozen in `frozen/router_encode.rs')
+//! encodes as the router's encoder (frozen in `frozen/router_encode.rs`)
 //! encoded it, in both cursor modes.
 use romacs_vm_gui::native;
 #[path = "frozen/router_encode.rs"] mod terminal_input;
@@ -60,7 +60,7 @@ fn every_host_key_encodes_as_the_router_encoded_it() {
             let old = terminal_input::encode(&event, application_cursor);
             let form = format!("(condition-case nil (append (romacs--term-encode-event {} {}) nil) (error 'error))",
                                lisp(&command), if application_cursor { "t" } else { "nil" });
-            let new = vm.eval_source(&form).and_then(|v| v.display()).unwrap();
+            let new = vm.eval_source(&form).and_then(romacs_vm::Local::display).unwrap();
             let expected = match &old {
                 Ok(bytes) if bytes.is_empty() => "nil".to_owned(),
                 Ok(bytes) => format!("({})", bytes.iter().map(u8::to_string).collect::<Vec<_>>().join(" ")),

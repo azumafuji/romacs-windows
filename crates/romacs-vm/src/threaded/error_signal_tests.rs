@@ -164,7 +164,7 @@ fn error_data_survives_a_forced_moving_collection() {
 }
 
 /// A VM-internal message the escape fallback cannot classify still reaches
-/// the handler as `error' data. The witness is a printer setting this VM
+/// the handler as `error` data. The witness is a printer setting this VM
 /// refuses; pick another unsupported one if it becomes supported.
 #[test]
 fn unclassified_internal_error_keeps_its_message() {

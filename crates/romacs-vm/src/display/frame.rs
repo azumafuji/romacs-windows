@@ -1,179 +1,29 @@
-//! Frame and child-frame snapshots, text animations, pane chrome, cursor/style
+//! Frame and child-frame snapshots, pane chrome, cursor/style
 //! extraction, font selection/alternative/fontset state, and diagnostics.
 #[cfg(test)]
 use super::BUSY_COLOR_RESOLUTIONS;
-use crate::{Result, Value, Vm, coordinates, data::Object, prim};
-use romacs_layout_input::{Face, FaceHandle};
+use crate::{Result, Value, Vm, data::Object, prim};
+use romacs_display_protocol::px;
+use romacs_layout_input::{Face, FaceHandle, Style};
+
+mod animation;
+
+impl crate::frame::Frame {
+    fn parameter(&self, key: Value) -> Option<Value> {
+        self.parameters.iter().find_map(|&(k, v)| (k == key).then_some(v))
+    }
+}
+
+/// A family name as interned, including the two immediate symbols.
+fn alternative_name(names: &[String], symbol: Value) -> Option<&str> {
+    match symbol {
+        Value::NIL => Some("nil"),
+        Value::TRUE => Some("t"),
+        _ => names.get(symbol.index_if(7)?.checked_sub(1)?).map(String::as_str),
+    }
+}
 
 impl Vm {
-    /// The text animations the display draws over the frame being frozen
-    /// (romacs_display_protocol::text_animation): `romacs-animate--elements',
-    /// which lisp/ui/romacs-animate.el keeps, a list of (KEY WINDOW BUFFER
-    /// START COLS ROWS FPS MOVING KIND), each while WINDOW is live and shows
-    /// BUFFER, keyed by KEY and WINDOW.  START is the buffer position (or
-    /// marker) where the block's first row begins.  MOVING is t, nil (held
-    /// where it is) or `still' (motion is off: its still frame).  KIND is
-    /// (logo CELL-ASPECT EPOCH [RIBBON-FACE]), (working WORK EPOCH FACE BEATS), or one a
-    /// GPU draws over the block from START's character on
-    /// (`text_overlay_kind').
-    /// They travel with the frame, so each frame the display shows says
-    /// which animations it has: none once the buffer is no longer shown.
-    /// The block's row in WINDOW is counted here, from the window start
-    /// this frame's redisplay chose: a command that scrolls (M->, C-v,
-    /// recenter) moves the start after Lisp's hooks have run, so no Lisp
-    /// can know it.  A block out of the window's rows holds its motion.
-    pub fn text_animations(&mut self) -> Result<Vec<(u64, romacs_display_protocol::text_animation::TextAnimation)>> {
-        use romacs_display_protocol::text_animation::{TextAnimation, TextAnimationKind};
-        let slot = self.known_slot(crate::known::Known::AnimateElements);
-        let list = self.variable_value(slot).unwrap_or(Value::NIL);
-        if list == Value::NIL || list == Value::UNBOUND { return Ok(vec![]); }
-        let natural = |v: Value| v.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or("natural number required");
-        let still = self.intern("still");
-        let mut animations = vec![];
-        for entry in self.list_values(list)? {
-            let fields = self.list_values(entry)?;
-            let [key, window, buffer, start, cols, rows, fps, moving, kind] = fields[..] else { return Err("bad text animation entry".into()) };
-            let shown = match self.object_if(window) {
-                Some(Object::Window(w)) => w.buffer == buffer,
-                _ => false,
-            };
-            if !shown { continue; }
-            let rows = natural(rows)? as u32;
-            // A marker of the caller's, read as this frame freezes: one
-            // detached or in another buffer places nothing.
-            let start = match start.integer_value() {
-                Some(n) => n,
-                None => {
-                    if self.marker(start)?.buffer != buffer { continue; }
-                    match self.marker_position_value(start)?.integer_value() { Some(n) => n, None => continue }
-                }
-            };
-            let (top, in_view) = self.text_animation_row(window, start, rows)?;
-            let kind = self.text_animation_kind(kind)?;
-            // Keyed by animation and window: each window showing one has its
-            // own motion.
-            let window = self.window(window)?.id;
-            // A working thread, or a kind drawn over the text, is placed by
-            // the host where its layout lays START: a byte of the text it published.
-            let anchor = match kind {
-                TextAnimationKind::Working { .. } | TextAnimationKind::Mark { .. } | TextAnimationKind::RuleSweep { .. }
-                | TextAnimationKind::Flash { .. } | TextAnimationKind::Beacon { .. } => {
-                    let byte = self.shown_text(buffer).ok().and_then(|b| {
-                        let pos = (start.max(1) as usize - 1).min(b.len_chars());
-                        b.byte_of_char(coordinates::CharOffset(pos)).ok().map(|o| o.0)
-                    });
-                    match byte.and_then(|byte| self.display_state.published_byte(window, byte)) { Some(a) => Some(a), None => continue }
-                }
-                _ => None,
-            };
-            animations.push(((natural(key)? << 32) | (window & 0xffff_ffff), TextAnimation {
-                window, top, cols: natural(cols)? as u32, rows, anchor, rise: None, row_byte: None,
-                fps: natural(fps)? as u32, moving: (anchor.is_some() || in_view) && moving != Value::NIL && moving != still,
-                still: moving == still, kind,
-            }));
-        }
-        Ok(animations)
-    }
-    /// The kind of a text animation entry, KIND: (logo CELL-ASPECT EPOCH [RIBBON-FACE]) or
-    /// (working WORK EPOCH FACE BEATS), its faces read as this frame
-    /// freezes, so a theme switch recolours it.
-    fn text_animation_kind(&mut self, kind: Value) -> Result<romacs_display_protocol::text_animation::TextAnimationKind> {
-        use romacs_display_protocol::text_animation::TextAnimationKind;
-        let natural = |v: Value| v.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or("natural number required");
-        let logo = self.intern("logo");
-        let working = self.intern("working");
-        Ok(match self.list_values(kind)?[..] {
-            [head, cell_aspect, epoch, ref ribbon @ ..] if head == logo && ribbon.len() <= 1 => {
-                let cell_aspect = match (cell_aspect.integer_value(), self.object_if(cell_aspect)) {
-                    (Some(n), _) => n as f64,
-                    (None, Some(Object::Float(f))) => *f,
-                    _ => return Err("number required".into()),
-                };
-                // Its colours are faces, so the landing follows the theme.
-                let colours = romacs_display_protocol::text_animation::LogoColours {
-                    mark: self.display_face("romacs-landing-mark")?.foreground,
-                    word: self.display_face("romacs-landing-word")?.foreground,
-                    ribbon: ribbon.first().map(|face| {
-                        let name = self.symbol_name_of(*face).ok_or("face symbol required")?;
-                        self.display_face(&name).map(|f| f.foreground)
-                    }).transpose()?,
-                };
-                TextAnimationKind::Logo { cell_aspect, epoch: natural(epoch)?, colours }
-            }
-            // (working WORK EPOCH FACE BEATS): lisp/ui/romacs-working.el's
-            // thread, in FACE's foreground.
-            [head, work, epoch, face, beats] if head == working => {
-                use romacs_logo::working::Work;
-                let work = match self.symbol_name_of(work).as_deref() {
-                    Some("running") => Work::Running,
-                    Some("waiting") => Work::Waiting,
-                    Some("failed") => Work::Failed,
-                    _ => Work::Idle,
-                };
-                let face = self.symbol_name_of(face).ok_or("face symbol required")?;
-                TextAnimationKind::Working { work, beats: natural(beats)?, epoch: natural(epoch)?,
-                                             colour: self.display_face(&face)?.foreground,
-                                             bead: self.display_face("default")?.foreground }
-            }
-            ref items => self.text_overlay_kind(items)?.ok_or("bad text animation kind")?,
-        })
-    }
-    /// The kind ITEMS (a kind's head and arguments) name among those a GPU
-    /// draws over the block (`TextAnimationKind::overlaid'), their faces'
-    /// foregrounds read as this frame freezes: (mark STYLE EPOCH FACE
-    /// ACCENT-FACE), STYLE `glitch', `fade' or `spin'; (rule-sweep EPOCH
-    /// FACE ACCENT-FACE LOOPING); (flash EPOCH FACE DURATION-MS), 240 ms
-    /// when DURATION-MS is nil; (beacon EPOCH FACE).  None for another.
-    fn text_overlay_kind(&mut self, items: &[Value]) -> Result<Option<romacs_display_protocol::text_animation::TextAnimationKind>> {
-        use romacs_display_protocol::text_animation::{MarkStyle, TextAnimationKind};
-        let natural = |v: Value| v.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or("natural number required");
-        let Some((&head, args)) = items.split_first() else { return Ok(None) };
-        let head = self.symbol_name_of(head).unwrap_or_default();
-        Ok(Some(match (head.as_str(), args) {
-            ("mark", &[style, epoch, face, accent]) => {
-                let style = match self.symbol_name_of(style).as_deref() {
-                    Some("fade") => MarkStyle::Fade,
-                    Some("spin") => MarkStyle::Spin,
-                    _ => MarkStyle::Glitch,
-                };
-                TextAnimationKind::Mark { style, epoch: natural(epoch)?, colour: self.face_colour(face)?, accent: self.face_colour(accent)? }
-            }
-            ("rule-sweep", &[epoch, face, accent, looping]) => TextAnimationKind::RuleSweep {
-                epoch: natural(epoch)?, colour: self.face_colour(face)?, accent: self.face_colour(accent)?, looping: looping != Value::NIL,
-            },
-            ("flash", &[epoch, face, duration]) => TextAnimationKind::Flash {
-                epoch: natural(epoch)?, colour: self.face_colour(face)?,
-                duration_ms: if duration == Value::NIL { 240 } else { u32::try_from(natural(duration)?).unwrap_or(u32::MAX) },
-            },
-            ("beacon", &[epoch, face]) => TextAnimationKind::Beacon { epoch: natural(epoch)?, colour: self.face_colour(face)? },
-            _ => return Ok(None),
-        }))
-    }
-    /// FACE's foreground as this frame freezes, FACE a face symbol.
-    fn face_colour(&mut self, face: Value) -> Result<[u8; 3]> {
-        let face = self.symbol_name_of(face).ok_or("face symbol required")?;
-        Ok(self.display_face(&face)?.foreground)
-    }
-    /// The visual row of WINDOW where a block of ROWS lines starting at
-    /// buffer position START begins, counted in lines from the window's
-    /// start (negative above it), and whether any of its rows is in the
-    /// window.  Counts at most the lines that decide that.
-    fn text_animation_row(&mut self, window: Value, start: i64, rows: u32) -> Result<(i32, bool)> {
-        let w = self.window(window)?;
-        let (buffer, marker) = (w.buffer, w.start);
-        let window_rows = w.height / self.window_state.line.max(1);
-        let window_start = self.marker_position_value(marker)?.integer_value().unwrap_or(1);
-        let Ok(b) = self.shown_text(buffer) else { return Err("buffer required".into()) };
-        let byte = |pos: i64| -> Result<usize> {
-            let pos = (pos.max(1) as usize - 1).min(b.len_chars());
-            Ok(b.byte_of_char(coordinates::CharOffset(pos))?.0)
-        };
-        let (from, to) = (byte(start.min(window_start))?, byte(start.max(window_start))?);
-        let limit = rows.max(window_rows) as usize;
-        let lines = crate::window::newlines(b, from, to, limit) as i32;
-        let top = if start <= window_start { -lines } else { lines };
-        Ok((top, -top < rows as i32 && top < window_rows as i32))
-    }
     /// The selected top-level frame at the start of a host redisplay.
     pub(crate) fn freeze_host_frame(&mut self) -> (std::time::Instant, Result<romacs_layout_input::FrameSnapshot>) {
         // REENTRY(show_peers, clean): no Lisp values are held across peer callbacks
@@ -189,6 +39,9 @@ impl Vm {
     }
     /// Freeze every live leaf and the inactive minibuffer of the selected
     /// frame's top-level frame, WIDTH by HEIGHT; no heap handles escape.
+    ///
+    /// # Errors
+    /// Returns an error if redisplay or conversion of the selected frame fails.
     pub fn frame_snapshot(&mut self, width: u32, height: u32) -> Result<romacs_layout_input::FrameSnapshot> {
         self.ensure_windows()?;
         let mut frame = self.selected_root_id();
@@ -248,32 +101,30 @@ impl Vm {
         Ok(self.variable_value(slot)? != crate::Value::NIL)
     }
     /// The Lisp a redisplay runs before it reads the windows, in
-    /// redisplay_internal's order: prepare_menu_bars, then the window
+    /// `redisplay_internal`'s order: `prepare_menu_bars`, then the window
     /// change functions. Each runs only when it has something to do.
     pub(crate) fn prepare_redisplay(&mut self) -> Result<()> {
-        if std::mem::take(&mut self.owner_turns.redisplay_hosted) { return Ok(()); }
+        if std::mem::take(&mut self.display_state.hooks_ran_as_turn) { return Ok(()); }
         if self.redisplay_inhibited()? { return Ok(()); }
-        if self.treesit_redisplay.deferred.is_none() {
+        if !self.display_state.parses.deferred() {
             self.run_pre_redisplay()?;
             self.display_state.hooked = None;
         }
         self.run_window_change_functions()
     }
-    /// Top-level frame FRAME's pane chrome, from its `romacs-pane-radius',
-    /// `romacs-pane-dim' and `romacs-pane-chrome' parameters
-    /// (lisp/ui/romacs-chrome.el) and the `romacs-pane-focus' and
-    /// `romacs-pane-border' faces' foregrounds: the window with the focus edge
-    /// is the active pane's (`active_pane_window'), whether or not the frame
+    /// Top-level frame FRAME's pane chrome, from its `romacs-pane-radius`,
+    /// `romacs-pane-dim` and `romacs-pane-chrome` parameters
+    /// (lisp/ui/romacs-chrome.el) and the `romacs-pane-focus` and
+    /// `romacs-pane-border` faces' foregrounds: the window with the focus edge
+    /// is the active pane's (`active_pane_window`), whether or not the frame
     /// shows pane headers (VM2-PANE-CHROME), while the frame's panes hold
-    /// the input focus (`panes_focused'); otherwise none has it (0, no
+    /// the input focus; otherwise none has it (0, no
     /// window's id), and the focus colour stays for the headers and the logo.
     pub(crate) fn pane_chrome(&mut self, frame: Value) -> Result<romacs_layout_input::FrameChrome> {
         let radius = self.frame_parameter_of(frame, "romacs-pane-radius")?
-            .and_then(|v| v.integer_value()).and_then(|r| u32::try_from(r).ok()).unwrap_or(0);
-        let dim = match self.frame_parameter_of(frame, "romacs-pane-dim")? {
-            Some(v) => match self.object_if(v) { Some(Object::Float(f)) => *f as f32, _ => v.integer_value().unwrap_or(0) as f32 },
-            None => 0.0,
-        }.clamp(0.0, 1.0);
+            .and_then(Value::integer_value).and_then(|r| u32::try_from(r).ok()).unwrap_or(0);
+        let dim = self.frame_parameter_of(frame, "romacs-pane-dim")?
+            .and_then(|v| self.style_number(v)).unwrap_or(0.0).clamp(0.0, 1.0);
         // The edge and hairline are faces, so they follow every theme and
         // face change; only a frame that asks for pane chrome draws them.
         let drawn = self.frame_parameter_of(frame, "romacs-pane-chrome")?.is_some_and(|v| v != Value::NIL);
@@ -282,38 +133,26 @@ impl Vm {
         } else { (None, None) };
         let cursor = self.frame_colour_parameter(frame, "cursor-color")?;
         let style = self.frame_style(frame)?;
-        let selected = match self.panes_focused(frame)? {
-            Some(owner) => self.window(owner)?.id,
-            None => 0,
-        };
+        let (owner, focused) = self.active_pane_window(frame)?;
+        let selected = if focused { self.window(owner)?.id } else { 0 };
         let minibuffer = self.window(self.frame(frame)?.minibuffer)?.id;
         Ok(romacs_layout_input::FrameChrome { internal_border: self.host_border(frame), radius, dim, focus, border, cursor, selected, minibuffer, style, ..Default::default() })
-    }
-    /// The window of top-level frame FRAME holding the input focus, None when
-    /// the focus is elsewhere: in another frame, a child frame (an agent
-    /// composer) or the minibuffer a child frame hosts. A passive layer (a
-    /// toast) leaves it on the active pane's window.
-    pub(super) fn panes_focused(&mut self, frame: Value) -> Result<Option<Value>> {
-        let (owner, focused) = self.active_pane_window(frame)?;
-        let selected = self.selected_window_value()?;
-        let hosted = self.window(selected)?.mini && self.minibuffer_host(frame).is_some_and(|host| self.frame_shown(host));
-        Ok((focused && !hosted).then_some(owner))
     }
     /// FRAME's parameter NAME, if it has one.
     pub(crate) fn frame_parameter_of(&mut self, frame: Value, name: &str) -> Result<Option<Value>> {
         let key = self.intern(name);
-        Ok(self.frame(frame)?.parameters.iter().find(|(k, _)| *k == key).map(|&(_, v)| v))
+        Ok(self.frame(frame)?.parameter(key))
     }
     /// `frame_parameter_of` the parameter K.
     pub(crate) fn frame_parameter_known(&mut self, frame: Value, k: crate::known::Known) -> Result<Option<Value>> {
         let key = self.known_symbol(k);
-        Ok(self.frame(frame)?.parameters.iter().find(|(k, _)| *k == key).map(|&(_, v)| v))
+        Ok(self.frame(frame)?.parameter(key))
     }
     /// WINDOW's cursor in BUFFER, selected and not (xdisp.c
-    /// get_window_cursor_type): the buffer's `cursor-type', `t' meaning
-    /// the frame's `cursor-type' parameter (a box without one), and for an
-    /// unselected window `cursor-in-non-selected-windows', `t' meaning the
-    /// selected kind modified.  A nil `cursor-type' shows none either way.
+    /// `get_window_cursor_type`): the buffer's `cursor-type`, `t` meaning
+    /// the frame's `cursor-type` parameter (a box without one), and for an
+    /// unselected window `cursor-in-non-selected-windows`, `t` meaning the
+    /// selected kind modified.  A nil `cursor-type` shows none either way.
     pub(super) fn window_cursor_kinds(&mut self, window: Value, buffer: Value) -> Result<romacs_layout_input::CursorKinds> {
         use romacs_layout_input::{CursorKind, CursorKinds};
         let own = self.buffer_variable(buffer, "cursor-type")?;
@@ -343,47 +182,44 @@ impl Vm {
             CursorKinds { selected, unselected: self.specified_cursor(other) }
         })
     }
-    /// The cursor kind VALUE, a `cursor-type' setting, names.
+    /// The cursor kind VALUE, a `cursor-type` setting, names.
     fn specified_cursor(&mut self, value: Value) -> romacs_layout_input::CursorKind {
         use romacs_layout_input::CursorKind;
-        let name = |vm: &mut Self, v: Value| {
-            ["nil", "box", "hollow", "bar", "hbar"].into_iter().find(|name| vm.intern(name) == v)
+        let (symbol, size) = match self.cons_pair_if(value) {
+            Some((symbol, cdr)) => {
+                let Some(size) = cdr.integer_value().and_then(|n| u32::try_from(n).ok()) else { return CursorKind::Hollow };
+                (symbol, Some(size))
+            }
+            None => (value, None),
         };
-        match self.cons_pair(value) {
-            Ok((car, cdr)) => match cdr.as_integer().ok().and_then(|n| u32::try_from(n).ok()) {
-                Some(size) => CursorKind::specified(name(self, car), Some(size)),
-                None => CursorKind::Hollow,
-            },
-            Err(_) => CursorKind::specified(name(self, value), None),
+        let name = ["nil", "box", "hollow", "bar", "hbar"].into_iter().find(|name| self.intern(name) == symbol);
+        CursorKind::specified(name, size)
+    }
+    fn style_number(&self, v: Value) -> Option<f32> {
+        match self.object_if(v) {
+            Some(Object::Float(f)) => Some(px::narrow(*f)),
+            _ => v.integer_value().map(px::signed),
         }
     }
-    /// FRAME's material (`romacs-style'), a vector of its numbers
-    /// (`romacs-style--wire'), else the `flat' style.
-    fn frame_style(&mut self, frame: Value) -> Result<romacs_layout_input::Style> {
+
+    /// FRAME's material (`romacs-style`), a vector of its numbers
+    /// (`romacs-style--wire`), else the `flat` style.
+    fn frame_style(&mut self, frame: Value) -> Result<Style> {
         let value = self.frame_parameter_of(frame, "romacs-style")?;
-        let Some(Object::Vector(slots)) = value.and_then(|v| self.object_if(v)) else { return Ok(Default::default()) };
-        let &[layer, band, reach, drop, opacity, glow_reach, glow_opacity] = &slots[..] else { return Ok(Default::default()) };
-        let number = |v: Value| match self.object_if(v) {
-            Some(Object::Float(f)) => Some(*f as f32),
-            _ => v.integer_value().map(|n| n as f32),
-        };
-        let numbers = [layer, band, reach, drop, opacity, glow_reach, glow_opacity].map(number);
+        let Some(Object::Vector(slots)) = value.and_then(|v| self.object_if(v)) else { return Ok(Style::default()) };
+        let Ok(values) = <&[Value; 7]>::try_from(slots.as_slice()) else { return Ok(Style::default()) };
+        let numbers = values.map(|v| self.style_number(v));
         let [Some(layer_radius), Some(band_radius), Some(reach), Some(drop), Some(opacity), Some(glow_reach), Some(glow_opacity)] = numbers
-        else { return Ok(Default::default()) };
-        Ok(romacs_layout_input::Style { layer_radius, band_radius, shadow: [reach, drop, opacity], glow: [glow_reach, glow_opacity] })
+        else { return Ok(Style::default()) };
+        Ok(Style { layer_radius, band_radius, shadow: [reach, drop, opacity], glow: [glow_reach, glow_opacity] })
     }
-    /// FRAME's parameter NAME when it names a colour.
+    /// Cursor colours accept X11 names. The child background override
+    /// only applies to an explicit `#RRGGBB` colour.
     fn frame_colour_parameter(&mut self, frame: Value, name: &str) -> Result<Option<[u8; 3]>> {
         let value = self.frame_parameter_of(frame, name)?;
         let Some(text) = value.and_then(|v| self.source_string_if(v)) else { return Ok(None) };
-        Ok(romacs_display_protocol::x11_colors::x11_color_value(text).map(|(r, g, b)| [r, g, b]))
-    }
-    /// FRAME's parameter NAME when it is a `#RRGGBB' colour.
-    fn frame_hex_parameter(&mut self, frame: Value, name: &str) -> Result<Option<[u8; 3]>> {
-        let value = self.frame_parameter_of(frame, name)?;
-        let Some(text) = value.and_then(|v| self.source_string_if(v)) else { return Ok(None) };
-        let hex = text.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()));
-        Ok(hex.map(|h| std::array::from_fn(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap())))
+        if name == "background-color" && (!text.starts_with('#') || text.len() != 7) { return Ok(None); }
+        Ok(romacs_display_protocol::x11_color_value(text).map(Into::into))
     }
     /// Every shown descendant of the top-level frame whose id is TOP,
     /// lowest first: a visible frame whose ancestors are visible, placed in
@@ -403,19 +239,17 @@ impl Vm {
     }
     /// Background and glow colours for child frame FRAME with corner RADIUS.
     /// A glass layer (RADIUS > 0) takes its colours from faces; an unrounded
-    /// child frame falls back to its `background-color' parameter or default.
+    /// child frame falls back to its `background-color` parameter or default.
     fn child_frame_layer_colors(&mut self, frame: Value, radius: u32, default_bg: [u8; 3]) -> Result<([u8; 3], Option<[u8; 3]>)> {
         if radius == 0 {
-            return Ok((self.frame_hex_parameter(frame, "background-color")?.unwrap_or(default_bg), None));
+            return Ok((self.frame_colour_parameter(frame, "background-color")?.unwrap_or(default_bg), None));
         }
-        let named = |vm: &mut Self, parameter: &str, default: &str| -> Result<String> {
-            Ok(match vm.frame_parameter_of(frame, parameter)? {
-                Some(v) => vm.symbol_name_of(v).filter(|name| name != "nil").unwrap_or_else(|| default.into()),
-                None => default.into(),
-            })
+        let mut named = |parameter: &str, default: &str| -> Result<String> {
+            Ok(self.frame_parameter_of(frame, parameter)?.and_then(|v| self.symbol_name_of(v))
+                .filter(|name| name != "nil").unwrap_or_else(|| default.into()))
         };
-        let face = named(self, "romacs-layer-face", "romacs-layer-glass")?;
-        let glow = named(self, "romacs-layer-glow-face", "romacs-layer-glow")?;
+        let face = named("romacs-layer-face", "romacs-layer-glass")?;
+        let glow = named("romacs-layer-glow-face", "romacs-layer-glow")?;
         Ok((self.display_face(&face)?.background, Some(self.display_face(&glow)?.foreground)))
     }
     /// Freeze one shown child frame by ID under its top-level STYLE.
@@ -425,7 +259,7 @@ impl Vm {
         style: &romacs_layout_input::Style,
         echo_plate: &mut Option<([u8; 3], f32)>,
     ) -> Result<Option<romacs_layout_input::ChildFrameSnapshot>> {
-        let Some(frame) = self.frames().into_iter().find(|&f| self.frame(f).is_ok_and(|f| f.id == id)) else { return Ok(None) };
+        let Ok(frame) = self.frame_of_id(id) else { return Ok(None) };
         if !self.frame_shown(frame) { return Ok(None); }
         let (x, y) = self.frame_origin(frame)?;
         let f = self.frame(frame)?;
@@ -437,14 +271,14 @@ impl Vm {
         let border_color = if edge.background == default.background { default.foreground } else { edge.background };
         // A number is the layer's own; `t' is the style's, whichever is in force now.
         let radius = match self.frame_parameter_of(frame, "romacs-layer-radius")? {
-            Some(Value::TRUE) => style.layer_radius as u32,
-            value => value.and_then(|v| v.integer_value()).and_then(|r| u32::try_from(r).ok()).unwrap_or(0),
+            Some(Value::TRUE) => px::extent(style.layer_radius),
+            value => value.and_then(Value::integer_value).and_then(|r| u32::try_from(r).ok()).unwrap_or(0),
         };
         let (background, glow) = self.child_frame_layer_colors(frame, radius, default.background)?;
         // All FRAME's reads come before its windows' redisplay, which runs
         // Lisp that may collect and move it.
         let selection = self.frame_parameter_of(frame, "romacs-layer-selection")?
-            .and_then(|v| v.integer_value()).and_then(|row| u32::try_from(row).ok());
+            .and_then(Value::integer_value).and_then(|row| u32::try_from(row).ok());
         let shadow = self.frame_parameter_of(frame, "romacs-layer-shadow")?.is_some_and(|v| v != Value::NIL);
         let outline = match self.frame_parameter_of(frame, "romacs-layer-outline-face")?.and_then(|v| self.symbol_name_of(v)) {
             Some(face) if face != "nil" => Some(self.display_face(&face)?.foreground),
@@ -456,7 +290,7 @@ impl Vm {
         let mini = if hosts { Some(self.window(self.frame(self.top_frame(frame))?.minibuffer)?.id) } else { None };
         let mut windows = self.snapshot_leaves(self.leaf_ids(root)?, false)?;
         if let Some(mini) = mini {
-            *echo_plate = Some((background, radius as f32));
+            *echo_plate = Some((background, px::of(radius)));
             let local = |n: u32, origin: i32| u32::try_from(i64::from(n) - i64::from(origin)).unwrap_or(0);
             windows.extend(self.snapshot_leaves(vec![mini], false)?.into_iter().map(|placed|
                 romacs_layout_input::PlacedWindowSnapshot { x: local(placed.x, x), y: local(placed.y, y), ..placed }));
@@ -485,8 +319,6 @@ impl Vm {
             .filter(|&value| value != Value::UNBOUND)
             .unwrap_or(Value::NIL)
     }
-    /// Freeze live Lisp state, not a stale copy from the setter. Malformed later
-    /// user mutation is an error rather than silently missing fallback rows.
     /// `char-script-table''s `symbol' ranges.
     fn symbol_script_ranges(&mut self) -> Vec<(u32, u32)> {
         let (table, symbol) = (self.slot("char-script-table"), self.slot("symbol"));
@@ -507,14 +339,20 @@ impl Vm {
         }
         let (tick, charsets) = (self.charsets.ordered_tick, &self.charsets);
         let (state, changed) = self.display_state.fontsets.state(tick, || {
-            let rank: std::collections::HashMap<u32, u32> = charsets.ordered.iter().take_while(|&&id| Some(id) != charsets.non_preferred_head)
-                .enumerate().map(|(rank, &id)| (id as u32, rank as u32)).collect();
-            let preferred = rank.len() as u32;
+            // The fontset protocol only names 32-bit charset ids.
+            let rank: std::collections::HashMap<_, _> = charsets.ordered.iter()
+                .take_while(|&&id| Some(id) != charsets.non_preferred_head)
+                .filter_map(|&id| u32::try_from(id).ok()).zip(0_u32..).collect();
+            let preferred = u32::try_from(rank.len()).unwrap_or(u32::MAX);
             (rank, preferred)
         });
-        if changed { self.with_window_system_host(|host| host.set_fontsets(std::sync::Arc::clone(&state))); }
+        if changed { self.ui.with_window_system(|host| host.set_fontsets(std::sync::Arc::clone(&state))); }
         state
     }
+    /// The current alternative font families, including in-place Lisp edits.
+    ///
+    /// # Errors
+    /// Rejects circular or improper lists and non-symbol family names.
     pub fn font_alternative_state(&mut self) -> Result<romacs_layout_input::FontAlternativeState> {
         fn spine(vm: &Vm, original: Value) -> Result<Vec<Value>> {
             let mut seen = std::collections::HashSet::new();
@@ -535,7 +373,7 @@ impl Vm {
         for row in spine(self, self.font_alternative_family_value())? {
             let mut names = Vec::new();
             for symbol in spine(self, row)? {
-                let name = self.alternative_name(symbol).ok_or("symbolp required in alternative font family state")?;
+                let name = alternative_name(&self.symbol_names, symbol).ok_or("symbolp required in alternative font family state")?;
                 names.push(name.to_owned());
             }
             rows.push(names);
@@ -547,85 +385,43 @@ impl Vm {
         }
         Ok(self.display_state.font_alternatives.clone())
     }
-    /// An alternative family's name: a symbol's, nil's or t's.
-    fn alternative_name(&self, symbol: Value) -> Option<&str> {
-        if symbol == Value::NIL { return Some("nil"); }
-        if symbol == Value::TRUE { return Some("t"); }
-        symbol.index_if(7).and_then(|index| index.checked_sub(1)).and_then(|slot| self.symbol_names.get(slot)).map(String::as_str)
-    }
-    /// Whether the alternative families' alist Lisp holds now names other
-    /// families than the state last observed (`font_alternative_state').
-    /// The live alist is walked from the variable's value: while each of
-    /// its conses is, by its bits, the one kept when its names last
-    /// matched, with the car and cdr it held then, it names the same
-    /// symbols; else its names are compared, and the conses kept again. No
-    /// kept bits are read through. An in-place `aset' of a family's name
-    /// string slips past: its symbol stays.
+    /// A snapshot remembers the conses whose names it already checked.
+    /// A collection can move those cells without changing any family.
+    /// Recheck names only when the saved bits differ. Never dereference
+    /// the saved bits, only the live list rooted in the variable.
     pub(crate) fn font_alternatives_moved(&mut self) -> bool {
         let root = self.font_alternative_family_value();
-        if self.alternative_cells_hold(root) { return false; }
-        let renamed = self.font_alternatives_renamed();
-        self.display_state.alternative_cells = (!renamed).then(|| (root.0, self.alternative_cells(root)));
-        renamed
-    }
-    /// Whether ROOT, the alist's value now, walked along the rows
-    /// FONT_ALTERNATIVES names, meets the conses `alternative_cells' kept, in
-    /// order, holding what they held, and ends where they ended.
-    fn alternative_cells_hold(&self, root: Value) -> bool {
-        let Some((seen, cells)) = &self.display_state.alternative_cells else { return false };
-        if *seen != root.0 { return false; }
-        let mut kept = cells.iter();
-        let mut rows = root;
-        for names in self.display_state.font_alternatives.family_alist() {
-            let Ok((row, rest)) = self.cons_pair(rows) else { return false };
-            if kept.next() != Some(&(rows.0, row.0, rest.0)) { return false; }
-            let mut tail = row;
-            for _ in names {
-                let Ok((symbol, next)) = self.cons_pair(tail) else { return false };
-                if kept.next() != Some(&(tail.0, symbol.0, next.0)) { return false; }
-                tail = next;
+        if let Some((seen, cells)) = &self.display_state.alternative_cells && *seen == root.0 {
+            let mut kept = cells.iter();
+            if self.family_cells_match(root, |bits, _| kept.next() == Some(&bits)) && kept.next().is_none() {
+                return false;
             }
-            if tail != Value::NIL { return false; }
-            rows = rest;
         }
-        rows == Value::NIL && kept.next().is_none()
+        let mut cells = Vec::new();
+        let same = self.family_cells_match(root, |bits, member| {
+            cells.push(bits);
+            member.is_none_or(|(symbol, name)| alternative_name(&self.symbol_names, symbol) == Some(name))
+        });
+        self.display_state.alternative_cells = same.then_some((root.0, cells));
+        !same
     }
-    /// The conses of ROWS, the alternative families' alist, as
-    /// `alternative_cells' keeps them, along the rows FONT_ALTERNATIVES
-    /// names.
-    fn alternative_cells(&self, mut rows: Value) -> Vec<super::CellBits> {
-        let mut cells = vec![];
+
+    /// The published rows bound the walk even for a newly circular
+    /// list. Visit each outer cons, then each symbol with its expected
+    /// name. A bad tail forces the full validation in `font_alternative_state`.
+    fn family_cells_match(&self, mut rows: Value, mut visit: impl FnMut(super::CellBits, Option<(Value, &str)>) -> bool) -> bool {
         for names in self.display_state.font_alternatives.family_alist() {
-            let Ok((row, rest)) = self.cons_pair(rows) else { break };
-            cells.push((rows.0, row.0, rest.0));
-            let mut tail = row;
-            for _ in names {
-                let Ok((symbol, next)) = self.cons_pair(tail) else { break };
-                cells.push((tail.0, symbol.0, next.0));
-                tail = next;
-            }
-            rows = rest;
-        }
-        cells
-    }
-    /// Whether the alternative families' alist names other families than
-    /// the state last observed, read without allocating. A malformed or
-    /// circular one reads as renamed, for `font_alternative_state' to
-    /// report.
-    fn font_alternatives_renamed(&self) -> bool {
-        let mut rows = self.font_alternative_family_value();
-        for names in self.display_state.font_alternatives.family_alist() {
-            let Ok((row, rest)) = self.cons_pair(rows) else { return true };
-            let mut tail = row;
+            let Some((mut row, rest)) = self.cons_pair_if(rows) else { return false };
+            if !visit((rows.0, row.0, rest.0), None) { return false; }
             for name in names {
-                let Ok((symbol, next)) = self.cons_pair(tail) else { return true };
-                if self.alternative_name(symbol) != Some(name.as_str()) { return true; }
-                tail = next;
+                let Some((symbol, next)) = self.cons_pair_if(row) else { return false };
+                if !visit((row.0, symbol.0, next.0), Some((symbol, name))) { return false; }
+                row = next;
             }
-            if tail != Value::NIL { return true; }
+            if row != Value::NIL { return false; }
             rows = rest;
         }
-        rows != Value::NIL
+        rows == Value::NIL
     }
     pub fn font_selection_order(&self) -> [romacs_layout_input::FontSelectionAttribute; 4] {
         self.display_state.font_selection_order.order()
@@ -633,6 +429,10 @@ impl Vm {
     pub fn font_selection_state(&self) -> romacs_layout_input::FontSelectionState {
         self.display_state.font_selection_order
     }
+    /// The default face as realized for the painted frame.
+    ///
+    /// # Errors
+    /// Returns an error if the frame has no usable default face.
     pub fn display_default_face(&self) -> Result<Face> {
         self.snapshot_face("default")
     }
@@ -659,7 +459,7 @@ impl Vm {
         }
     }
     /// The face NAME as painting realizes it: one that is no face paints
-    /// in the default face (`painted_face').
+    /// in the default face (`painted_face`).
     pub(crate) fn display_face(&self, name: &str) -> Result<Face> {
         self.with_painted_table(|table| table.face(self.named(table, name).unwrap_or(FaceHandle(0))))
     }
@@ -703,9 +503,9 @@ impl Vm {
         std::mem::take(self.display_state.diagnostics.get_mut())
     }
     /// How a window-system frame shows a character no font has a glyph for:
-    /// `glyphless-char-display''s `no-font' extra slot, as
-    /// lookup_glyphless_char_display reads it for C -1, the graphical half
-    /// of a cons, nil or any other method being `empty-box'.
+    /// `glyphless-char-display`'s `no-font` extra slot, as
+    /// `lookup_glyphless_char_display` reads it for C -1, the graphical half
+    /// of a cons, nil or any other method being `empty-box`.
     pub(crate) fn no_font_display(&mut self) -> romacs_layout_input::NoFont {
         use romacs_layout_input::NoFont;
         let slot = self.known_slot(crate::known::Known::GlyphlessCharDisplay);
@@ -716,5 +516,27 @@ impl Vm {
         else if method == self.known_symbol(crate::known::Known::ThinSpace) { NoFont::ThinSpace }
         else if let Some(text) = self.str_view(method).and_then(|view| view.as_str().map(str::to_owned)) { NoFont::Acronym(text) }
         else { NoFont::EmptyBox }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Vm;
+
+    #[test]
+    fn alternative_families_follow_name_changes_and_reject_new_cycles() {
+        let mut vm = Vm::new();
+        vm.eval_source(r#"(setq families (internal-set-alternative-font-family-alist '(("A" "B") nil)))"#).unwrap();
+        assert!(!vm.font_alternatives_moved());
+        vm.eval_source("(setcdr (car families) (list 'B))").unwrap();
+        vm.collect_garbage();
+        assert!(!vm.font_alternatives_moved());
+        vm.eval_source("(setcar (car families) 'Changed)").unwrap();
+        assert!(vm.font_alternatives_moved());
+        assert_eq!(vm.font_alternative_state().unwrap().family_alist()[0], ["Changed", "B"]);
+        assert!(!vm.font_alternatives_moved());
+        vm.eval_source("(progn (setcdr families families) nil)").unwrap();
+        assert!(vm.font_alternatives_moved());
+        assert!(vm.font_alternative_state().is_err());
     }
 }

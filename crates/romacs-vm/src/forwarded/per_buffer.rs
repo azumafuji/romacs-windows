@@ -23,8 +23,8 @@ pub(crate) fn always_local_indices() -> impl Iterator<Item = usize> {
     ALWAYS_LOCAL.iter().enumerate().filter_map(|(i, &always)| always.then_some(i))
 }
 
-/// The always-local places every `kill-all-local-variables' resets to their
-/// defaults (reset_buffer_local_variables, buffer.c:1148-1163).
+/// The always-local places every `kill-all-local-variables` resets to their
+/// defaults (`reset_buffer_local_variables`, buffer.c:1148-1163).
 pub(super) const RESET_PLACES: [u16; 3] = [
     buffer_place("major-mode"),
     buffer_place("mode-name"),
@@ -44,7 +44,7 @@ pub(super) const VISIT_PLACES: [u16; 4] = [
     FILE_NAME, FILE_TRUENAME, buffer_place("buffer-read-only"), buffer_place("buffer-file-format"),
 ];
 
-/// The forwarded place of `buffer-undo-list', which every edit reads.
+/// The forwarded place of `buffer-undo-list`, which every edit reads.
 pub(crate) const UNDO_LIST_PLACE: u16 = buffer_place("buffer-undo-list");
 
 /// The forwarded place of the per-buffer built-in NAME: its rank among
@@ -77,6 +77,11 @@ pub(crate) fn always_local_names() -> &'static [&'static str] {
 }
 
 impl PerBuffer {
+    /// Whether GNU's `PER_BUFFER_VALUE_P` holds for I in every buffer.
+    #[inline]
+    pub(crate) fn always_local(i: u16) -> bool {
+        ALWAYS_LOCAL[usize::from(i)]
+    }
     /// How many per-buffer variables it has a slot for, each at its
     /// forwarded place (`Fwd::Buffer`).
     pub(crate) fn slots(&self) -> usize {
@@ -123,8 +128,8 @@ impl PerBuffer {
         self.bindings.get(i as usize).copied().flatten()
     }
     /// The forwarded indices with local values, in slot order.
-    pub(crate) fn set_indices(&self) -> impl Iterator<Item = usize> + '_ {
-        self.bindings.iter().enumerate().filter_map(|(i, value)| value.is_some().then_some(i))
+    pub(crate) fn set_indices(&self) -> impl Iterator<Item = u16> + '_ {
+        (0..=u16::MAX).zip(&self.bindings).filter_map(|(i, value)| value.is_some().then_some(i))
     }
     pub(super) fn set(&mut self, i: u16, value: Value) {
         let i = i as usize;
@@ -137,8 +142,8 @@ impl PerBuffer {
     /// Forget every binding but those at KEPT, every Lisp local and the
     /// name's string, keeping the visit metadata.
     pub(crate) fn retain_locals(&mut self, kept: &[u16]) {
-        for (i, value) in self.bindings.iter_mut().enumerate() {
-            if !kept.contains(&(i as u16)) { *value = None; }
+        for (i, value) in (0..=u16::MAX).zip(&mut self.bindings) {
+            if !kept.contains(&i) { *value = None; }
         }
         self.locals.clear();
         self.name_string = None;
@@ -160,5 +165,25 @@ impl PerBuffer {
         for (_, v) in self.bindings.iter_mut().enumerate().filter(|&(i, _)| Some(i) != skip) {
             if let Some(v) = v { visit(v); }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ALWAYS_LOCAL, PerBuffer, Value};
+
+    #[test]
+    fn forwarded_slots_include_the_last_place_without_aliasing_the_first() {
+        assert!(ALWAYS_LOCAL.len() <= usize::from(u16::MAX) + 1);
+        let mut fields = PerBuffer::default();
+        fields.set(0, Value::TRUE);
+        fields.set(u16::MAX, Value::NIL);
+        assert!(fields.set_indices().eq([0, u16::MAX]));
+        fields.retain_locals(&[u16::MAX]);
+        assert!(fields.set_indices().eq([u16::MAX]));
+        assert_eq!(fields.get(0), None);
+        assert_eq!(fields.get(u16::MAX), Some(Value::NIL));
+        fields.retain_locals(&[0]);
+        assert_eq!(fields.get(u16::MAX), None);
     }
 }

@@ -2,7 +2,9 @@ use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::allocator::{Allocation, ShelfAllocator};
-use super::types::*;
+use super::types::{
+    AnyAtlasEntry, GlyphAtlasConfig, GlyphAtlasError, GlyphMaterialKind, PageId, PixelSize,
+};
 
 pub(crate) struct AtlasPage {
     pub id: PageId,
@@ -222,7 +224,7 @@ impl super::WgpuGlyphAtlas {
         self.atlas_pages.refusals
     }
 
-    /// Hold at most MAX_PAGES pages of PAGE_SIZE pixels per material, emptied.
+    /// Hold at most `MAX_PAGES` pages of `PAGE_SIZE` pixels per material, emptied.
     #[cfg(test)]
     pub(crate) fn shrink(&mut self, page_size: u32, max_pages: usize) {
         self.atlas_config.page_size = page_size;

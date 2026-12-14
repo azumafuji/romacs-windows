@@ -48,7 +48,7 @@ fn entry_cache_accepts_optional_and_captured_functions_by_function_id() {
     let mut vm = Vm::new();
     vm.eval_source_raw("(defun mk (x) (lambda (a b c &optional d) (+ x a))) (defvar f (mk 7)) (funcall f 1 2 3)").unwrap();
     let target = vm.var(vm.names["f"]);
-    let function = vm.current_code(vm.closures[target.payload() as usize].function);
+    let function = vm.current_code(vm.closures[target.payload()].function);
     assert!(
         vm.mutator_rest.execution
             .entries

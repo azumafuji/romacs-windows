@@ -6,12 +6,13 @@
 //! queued, and removal. The expected value is pinned GNU 32.0.50's answer
 //! to the same forms on the same steps.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 #[cfg(target_os = "linux")]
 #[path = "support/gnu_ert_vm.rs"]
 mod gnu_ert_vm;
 
 #[cfg(target_os = "linux")]
-const CASE: &str = r###"
+const CASE: &str = r#"
 (defun file-notify-handle-event (object)
   "filenotify.el's handler, which a VM without GNU's Lisp lacks."
   (interactive "e")
@@ -51,10 +52,10 @@ const CASE: &str = r###"
         (case-wait (lambda () (memq 'ignored (apply #'append self))))
         (push (list (reverse self) (inotify-valid-p w)) r)))
     (list (nreverse r) (reverse log) (and (= (length cookies) 2) (equal (car cookies) (cadr cookies)) (/= 0 (car cookies))))))
-"###;
+"#;
 
 #[cfg(target_os = "linux")]
-const GNU: &str = r###"(((file-notify-error "Invalid descriptor ") (file-notify-error "Could not add watch for file") wrong-type-argument (file-notify-error "Unknown aspect" bogus) t 1 0 t nil nil nil t (after-sleep 0) (t nil) nil (((ignored)) nil)) ((0 (create) "a.txt" t) (1 (create) "a.txt" t) (0 (moved-from) "a.txt" t) (0 (moved-to) "b.txt" t) (0 (delete) "b.txt" t)) t)"###;
+const GNU: &str = r#"(((file-notify-error "Invalid descriptor ") (file-notify-error "Could not add watch for file") wrong-type-argument (file-notify-error "Unknown aspect" bogus) t 1 0 t nil nil nil t (after-sleep 0) (t nil) nil (((ignored)) nil)) ((0 (create) "a.txt" t) (1 (create) "a.txt" t) (0 (moved-from) "a.txt" t) (0 (moved-to) "b.txt" t) (0 (delete) "b.txt" t)) t)"#;
 
 #[cfg(target_os = "linux")] // Linux's: macOS refuses file notification.
 #[test]
@@ -89,12 +90,12 @@ fn a_watch_is_refused_without_inotify() {
 fn batch_read_without_a_watch_ends_at_end_of_input() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    let got = vm.eval_source("(condition-case e (read-event) (end-of-file (car e)))").and_then(|v| v.display()).unwrap();
+    let got = eval_display(&mut vm, "(condition-case e (read-event) (end-of-file (car e)))").unwrap();
     assert_eq!(got, "end-of-file");
 }
 
 /// keyboard.c insert-special-event: GNU's kind check, then the event waits
-/// in the special-event queue for read_char, which runs its binding.
+/// in the special-event queue for `read_char`, which runs its binding.
 #[test]
 fn insert_special_event_matches_gnu() {
     let mut vm = Vm::new();
@@ -120,13 +121,12 @@ fn batch_read_ends_when_a_timer_removes_the_last_watch() {
     let mut vm = gnu_ert_vm::bootstrapped();
     let dir = std::env::temp_dir().join(format!("romacs-inotify-timer-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let got = vm.eval_source(&format!(r#"(let ((w (inotify-add-watch {:?} 'create #'ignore)))
+    let got = eval_display(&mut vm, &format!(r"(let ((w (inotify-add-watch {:?} 'create #'ignore)))
           (run-with-timer 0.2 nil (lambda () (inotify-rm-watch w)))
           (catch 'guard
             (let ((guard (run-with-timer 3 nil (lambda () (throw 'guard 'hung)))))
               (prog1 (condition-case nil (read-event) (end-of-file 'end-of-input))
-                (cancel-timer guard)))))"#, dir.display().to_string()))
-        .and_then(|v| v.display()).unwrap_or_else(|e| format!("ERROR {e}"));
+                (cancel-timer guard)))))", dir.display().to_string())).unwrap_or_else(|e| format!("ERROR {e}"));
     std::fs::remove_dir(&dir).unwrap();
     assert_eq!(got, "end-of-input");
 }

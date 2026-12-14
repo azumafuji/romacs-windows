@@ -58,7 +58,7 @@ impl Leaf<'_> {
     /// alist of kind symbols to faces; a kind absent or nil gets none).
     /// With FROM, the text before it is unchanged since the last call, and
     /// only the blocks from the one before FROM's are written again. When
-    /// HIDE_LINKS is non-nil, also sync `invisible' `romacs-markdown-link'
+    /// `HIDE_LINKS` is non-nil, also sync `invisible` `romacs-markdown-link`
     /// on parser-owned labelled link syntax. The writes record no undo and
     /// run no hooks: the caller binds them off (`with-silent-modifications`),
     /// else this signals. Returns (START CHANGED . CODES).
@@ -314,7 +314,7 @@ impl Leaf<'_> {
         Ok(first)
     }
 
-    /// Cached `face` value for KINDS: direct for 0 or 1 kind, HashMap for 2+.
+    /// Cached `face` value for KINDS: direct for 0 or 1 kind, `HashMap` for 2+.
     fn markdown_cached_face(
         &mut self,
         table: &[Value; Kind::ALL.len()],
@@ -325,14 +325,12 @@ impl Leaf<'_> {
         match kinds {
             [] => Value::NIL,
             [kind] => single[kind.index()],
-            _ => match multi.get(kinds) {
-                Some(&value) => value,
-                None => {
-                    let value = self.markdown_face_value(table, kinds);
-                    multi.insert(kinds.to_vec(), value);
-                    value
-                }
-            },
+            _ => {
+                if let Some(&value) = multi.get(kinds) { return value; }
+                let value = self.markdown_face_value(table, kinds);
+                multi.insert(kinds.to_vec(), value);
+                value
+            }
         }
     }
 
@@ -375,7 +373,7 @@ impl Leaf<'_> {
         Ok(Some(Unlike { span: position(from)?..position(to)?, counted: counted.map(position).transpose()? }))
     }
 
-    /// Whether `face' values A and B are the same faces in the same order.
+    /// Whether `face` values A and B are the same faces in the same order.
     fn markdown_same_face(&self, mut a: Value, mut b: Value) -> bool {
         while a != b {
             match (self.pair(a), self.pair(b)) {
@@ -540,10 +538,10 @@ impl Leaf<'_> {
 
     /// The blocks of BEG..END of the current buffer, one Markdown document:
     /// each (KIND START END . PLIST), in document order. KIND is
-    /// `heading', `code', `table', `item', `quote', `rule' or `html'; PLIST
-    /// has `:depth' (nesting in lists and quotes), and `:level' for a
-    /// heading, `:language', `:body' (START . END) and `:lines' (list of
-    /// (START . END) per line of code content) for code, `:ordered' for an
+    /// `heading`, `code`, `table`, `item`, `quote`, `rule` or `html`; PLIST
+    /// has `:depth` (nesting in lists and quotes), and `:level` for a
+    /// heading, `:language`, `:body` (START . END) and `:lines` (list of
+    /// (START . END) per line of code content) for code, `:ordered` for an
     /// item.
     pub(crate) fn markdown_blocks(&mut self, beg: Value, end: Value) -> R<Value> {
         let (beg, end) = self.validate_region(beg, end)?;
@@ -572,11 +570,11 @@ impl Leaf<'_> {
 
     /// The kind name and plist entries of BLOCK, using POSITIONS for offsets.
     fn markdown_block_entry(&mut self, block: &markdown::Block, positions: &Positions) -> R<(&'static str, Vec<Value>)> {
-        let depth = Value::integer(i64::from(block.depth)).map_err(Fault::Error)?;
+        let depth = Value::integer(block.depth).map_err(Fault::Error)?;
         let mut plist = vec![self.intern(":depth"), depth];
         let kind = match &block.kind {
             BlockKind::Heading(level) => {
-                plist.extend([self.intern(":level"), Value::integer(i64::from(*level)).map_err(Fault::Error)?]);
+                plist.extend([self.intern(":level"), Value::integer(*level).map_err(Fault::Error)?]);
                 "heading"
             }
             BlockKind::Code { language, body, lines } => {
@@ -610,7 +608,7 @@ impl Leaf<'_> {
     }
 }
 
-/// The bytes of a text `markdown_write_runs' writes, and up to where the
+/// The bytes of a text `markdown_write_runs` writes, and up to where the
 /// text is as it was when last written, if it says.
 struct Write {
     range: std::ops::Range<usize>,
@@ -618,7 +616,7 @@ struct Write {
     mark_links: bool,
 }
 
-/// What `markdown_write_runs' wrote: the position it starts at, the first
+/// What `markdown_write_runs` wrote: the position it starts at, the first
 /// whose face it changed, or nil, and the code blocks whose text ends
 /// there, as Lisp lists (LANGUAGE BODY-START BODY-END GROWN-FROM).
 struct Written {
@@ -629,7 +627,7 @@ struct Written {
 
 /// Whether Lisp colours a code body of PARSED written in WRITE from before
 /// byte BEFORE: it recolours every body written whole, and may change faces
-/// there that `markdown_put_runs' does not see.
+/// there that `markdown_put_runs` does not see.
 fn recoloured_before(parsed: &markdown::Parsed, write: &Write, before: usize) -> bool {
     parsed.codes.iter().any(|c| c.body.start < before && c.body.end > write.range.start && c.body.start < write.range.end)
 }

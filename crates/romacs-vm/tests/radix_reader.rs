@@ -1,5 +1,6 @@
 //! A bignum read by the reader is traced through compaction.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 #[test]
 fn radix_bignum_constant_is_traced_through_compaction() {
@@ -29,6 +30,6 @@ fn radix_bignum_constant_is_traced_through_compaction() {
     drop(root);
     // The function must own a traced Form::Object, independently of our root.
     vm.collect_garbage();
-    let answer = vm.eval_source("(radix-retained)").and_then(|v| v.display());
+    let answer = eval_display(&mut vm, "(radix-retained)");
     assert_eq!(answer, Ok(expected.to_owned()), "RADIX_CONSTANT_FORWARDING");
 }

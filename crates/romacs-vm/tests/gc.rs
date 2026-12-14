@@ -9,16 +9,16 @@ fn allocation_far_exceeds_retained_heap() {
     vm.set_gc_verify(false);
     vm.set_collection_floor(16384);
     let f = vm.compile(&form(r#"["let",[["i",0]],["while",["<","i",1000000],["cons","i","nil"],["setq","i",["1+","i"]]],"i"]"#)).unwrap();
-    assert_eq!(vm.execute(f).unwrap().as_integer().unwrap(), 1000000);
+    assert_eq!(vm.execute(f).unwrap().as_integer().unwrap(), 1_000_000);
     assert!(
         vm.heap_objects() < 25000,
         "unreclaimed heap: {}",
         vm.heap_objects()
     );
-    assert_eq!(vm.heap_stats().allocations, 1000000);
+    assert_eq!(vm.heap_stats().allocations, 1_000_000);
     assert!(vm.heap_stats().collections > 20);
     vm.collect_garbage();
-    assert_eq!(vm.heap_stats().reclaimed, 1000000);
+    assert_eq!(vm.heap_stats().reclaimed, 1_000_000);
     assert_eq!(vm.heap_stats().live_bytes, 0);
     // A cons and its colour, at the floor.
     assert!(vm.heap_stats().capacity_bytes <= 16384 * 17);
@@ -77,7 +77,7 @@ fn embedder_roots_survive_automatic_gc_and_error_return() {
 fn long_generic_primitive_chains_keep_bounded_native_stack() {
     let mut vm = Vm::new();
     let f = vm.compile(&form(r#"["let",[["l",["cons",42,"nil"]],["i",0]],["while",["<","i",300000],["car","l"],["setq","i",["1+","i"]]],"i"]"#)).unwrap();
-    assert_eq!(vm.execute(f).unwrap().as_integer().unwrap(), 300000);
+    assert_eq!(vm.execute(f).unwrap().as_integer().unwrap(), 300_000);
 }
 #[test]
 fn idle_literals_and_entry_cache_copies_survive_compaction() {

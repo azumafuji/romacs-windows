@@ -1,6 +1,6 @@
-//! The current syntax table, read live for one engine call, as GNU's SYNTAX()
+//! The current syntax table, read live for one engine call, as GNU's `SYNTAX()`
 //! reads it; the borrow of the VM keeps it unchanged for that call.
-use super::*;
+use super::{Fault, Object, Primitive, SearchResult, Value, Vm, regex};
 use crate::char_table::CharTable;
 use regex::{SyntaxClass, SyntaxLookup};
 
@@ -153,7 +153,7 @@ mod tests {
 
 /// The table a search reads and, under `parse-sexp-lookup-properties',
 /// the subject whose `syntax-table' properties override it.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub(crate) struct SyntaxSource {
     table: Value,
     subject: Option<PropertySubject>,
@@ -165,7 +165,7 @@ impl SyntaxSource {
     }
 }
 
-/// A string or buffer whose `syntax-table' properties a search reads, and
+/// A string or buffer whose `syntax-table` properties a search reads, and
 /// the offset in it of the engine's first byte.
 #[derive(Clone, Copy)]
 struct PropertySubject {
@@ -182,8 +182,8 @@ pub(crate) struct VmSyntax<'a> {
     // CELL(Plain)
     ascii: [std::cell::Cell<Option<SyntaxClass>>; 128],
     /// The current buffer's category table (else the standard one), which
-    /// `\\cX' tests, as CHAR_HAS_CATEGORY reads `BVAR (current_buffer,
-    /// category_table)'.
+    /// `\\cX` tests, as `CHAR_HAS_CATEGORY` reads `BVAR (current_buffer,
+    /// category_table)`.
     // CELL(Passing): The category table's reader, borrowing the VM for one search, made at
     // its first `\\cX' test.
     categories: std::cell::OnceCell<Option<crate::char_table::TableReader<'a>>>,
@@ -240,19 +240,17 @@ impl<'a> VmSyntax<'a> {
     /// its first read in this call, as SYNTAX reads one array slot.
     #[inline]
     fn class(&self, code: u32) -> SyntaxClass {
-        match self.ascii.get(code as usize) {
-            Some(memo) => match memo.get() {
-                Some(class) => class,
-                None => { let class = self.read_class(code); memo.set(Some(class)); class }
-            },
-            None => self.read_class(code),
-        }
+        let Some(memo) = self.ascii.get(code as usize) else { return self.read_class(code) };
+        if let Some(class) = memo.get() { return class; }
+        let class = self.read_class(code);
+        memo.set(Some(class));
+        class
     }
     #[inline(never)]
     fn read_class(&self, code: u32) -> SyntaxClass {
         self.table.get(code).map_or(SyntaxClass::Whitespace, |entry| self.vm.syntax_entry_class(entry))
     }
-    /// The class a `syntax-table' property gives CODE at POS, if any.
+    /// The class a `syntax-table` property gives CODE at POS, if any.
     #[inline]
     fn property_class(&self, code: u32, pos: usize) -> Option<SyntaxClass> {
         let (base, reader) = self.reader.as_ref()?;
@@ -271,6 +269,12 @@ impl VmSyntax<'_> {
         self.property_class(code, pos).unwrap_or_else(|| self.class(code))
     }
 }
+
+/// A plain cache hit never needs a VM table or subject properties.
+pub(super) fn lookup<'a>(syntax: Option<&'a VmSyntax<'_>>) -> &'a dyn SyntaxLookup {
+    match syntax { Some(s) => s, None => &regex::DefaultSyntaxLookup }
+}
+
 impl SyntaxLookup for VmSyntax<'_> {
     fn char_syntax(&self, c: char) -> SyntaxClass {
         self.class(c as u32)
@@ -307,21 +311,7 @@ impl Vm {
     pub(crate) fn word_motion_syntax(
         &mut self,
     ) -> std::result::Result<SyntaxSource, crate::prim::Fault> {
-        self.regexp_syntax(None).map_err(|fault| match fault {
-            Fault::Wrong(predicate, value) => crate::prim::Fault::Wrong(predicate, value),
-            Fault::Internal(text) => crate::prim::Fault::Error(text),
-            Fault::Text(name, text) => {
-                let condition = self.intern(name);
-                let text = self.allocate_object(Object::String(Box::new(data::LispString::new(&text))));
-                let data = self.list_value(&[text]);
-                crate::prim::Fault::Signal(condition, data)
-            }
-            Fault::Signal(name, values) => {
-                let condition = self.intern(name);
-                let data = self.list_value(&values);
-                crate::prim::Fault::Signal(condition, data)
-            }
-        })
+        self.regexp_syntax(None).map_err(|fault| self.regexp_fault(fault))
     }
 
     fn regexp_standard_syntax(&mut self) -> Value {
@@ -426,7 +416,7 @@ impl Vm {
         self.syntax_table_of(value).is_some()
     }
     pub(crate) fn regexp_syntax_entry(&mut self, code: i64, matching: Value) -> Value {
-        if matching == Value::NIL && (0..16).contains(&code) {
+        if matching == Value::NIL && let Ok(class @ 0..=15) = usize::try_from(code) {
             let slot = self.slot("#:vm2-syntax-code-objects");
             if self.var(slot) == Value::UNBOUND {
                 let cell_value = self.allocate_object(Object::Vector(vec![Value::NIL; 16]));
@@ -435,12 +425,12 @@ impl Vm {
             let root = self.var(slot);
             let index = root.index(0).unwrap() - 1;
             if let Object::Vector(values) = &self.objects[index]
-                && values[code as usize] != Value::NIL { return values[code as usize]; }
-            let entry = self.list_value(&[Value::integer(code).unwrap()]);
-            if let Object::Vector(values) = self.objects.entry_mut(index) { values[code as usize] = entry; }
+                && values[class] != Value::NIL { return values[class]; }
+            let entry = self.list_value(&[Value::expect_fixnum(code)]);
+            if let Object::Vector(values) = self.objects.entry_mut(index) { values[class] = entry; }
             return entry;
         }
-        self.alloc_cons(Value::integer(code).unwrap(), matching)
+        self.alloc_cons(Value::expect_fixnum(code), matching)
     }
     /// TABLE when it is a syntax table; builds no error.
     fn syntax_table_of(&self, table: Value) -> Option<&CharTable> {
@@ -462,7 +452,7 @@ impl Vm {
         let entry = self.char_table_get(table, code as usize).ok()?;
         Some(self.syntax_entry_class(entry))
     }
-    /// Whether OBJECT, a search subject, has any `syntax-table' property.
+    /// Whether OBJECT, a search subject, has any `syntax-table` property.
     fn has_syntax_properties(&self, object: Value) -> bool {
         let sk = crate::store_val::store_key(crate::properties::Key::SYNTAX_TABLE);
         match self.object_if(object) {
@@ -550,7 +540,7 @@ impl Vm {
         p: Primitive,
         args: &[Value; 4],
     ) -> SearchResult<Value> {
-        use Primitive::*;
+        use Primitive::{CopySyntaxTable, ModifySyntaxEntry, SetSyntaxTable, StandardSyntaxTable, SyntaxTable};
         match p {
             StandardSyntaxTable => Ok(self.regexp_standard_syntax()),
             SyntaxTable => self.regexp_current_syntax(),
@@ -578,34 +568,37 @@ impl Vm {
                 }
                 Ok(args[0])
             }
-            ModifySyntaxEntry => {
-                // Patterns compiled against a table may have read the old classes.
-                self.forget_table_bound_patterns();
-                let (from, to) = if args[0].tag() == 3 {
-                    let (a, b) = self.cons_pair(args[0])?;
-                    (self.regexp_int(a)?, self.regexp_int(b)?)
-                } else {
-                    let c = self.regexp_int(args[0])?;
-                    (c, c)
-                };
-                let description = self.str_view(args[1]).ok_or_else(|| Fault::Wrong("stringp", args[1]))?.to_owned();
-                let parsed = parse_syntax_descriptor(&description).map_err(|message| Fault::Text("error", message))?;
-                let table = if args[2] == Value::NIL {
-                    self.regexp_current_syntax()?
-                } else {
-                    args[2]
-                };
-                self.regexp_syntax_table(table)?;
-                if from < 0 || to > 0x3fffff || from > to {
-                    return Err(Fault::Signal("args-out-of-range", vec![args[0]]));
-                }
-                let entry = parsed.map_or(Value::NIL, |(code, matching)| {
-                    self.regexp_syntax_entry(code, matching.map_or(Value::NIL, |c| Value::integer(i64::from(c)).unwrap()))
-                });
-                self.char_table_mut(table)?.set_range(from as usize, to as usize, entry)?;
-                Ok(Value::NIL)
-            }
+            ModifySyntaxEntry => self.modify_syntax_entry(args),
             _ => unreachable!("syntax dispatch"),
         }
+    }
+
+    fn modify_syntax_entry(&mut self, args: &[Value; 4]) -> SearchResult<Value> {
+        // Patterns compiled against a table may have read the old classes.
+        self.forget_table_bound_patterns();
+        let (from, to) = if args[0].tag() == 3 {
+            let (a, b) = self.cons_pair(args[0])?;
+            (super::fixnum(a)?, super::fixnum(b)?)
+        } else {
+            let c = super::fixnum(args[0])?;
+            (c, c)
+        };
+        let description = crate::lstring::OwnedStr::copy(self.str_view(args[1]).ok_or_else(|| Fault::Wrong("stringp", args[1]))?);
+        let parsed = parse_syntax_descriptor(&description).map_err(|message| Fault::Text("error", message))?;
+        let table = if args[2] == Value::NIL {
+            self.regexp_current_syntax()?
+        } else {
+            args[2]
+        };
+        self.regexp_syntax_table(table)?;
+        let range = usize::try_from(from).ok().zip(usize::try_from(to).ok());
+        let Some((from, to)) = range.filter(|&(a, b)| a <= b && b <= crate::lstring::MAX_CHAR as usize) else {
+            return Err(Fault::Signal("args-out-of-range", vec![args[0]]));
+        };
+        let entry = parsed.map_or(Value::NIL, |(code, matching)| {
+            self.regexp_syntax_entry(code, matching.map_or(Value::NIL, Value::expect_fixnum))
+        });
+        self.char_table_mut(table)?.set_range(from, to, entry)?;
+        Ok(Value::NIL)
     }
 }

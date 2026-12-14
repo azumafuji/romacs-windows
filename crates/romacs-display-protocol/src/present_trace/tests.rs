@@ -328,7 +328,7 @@ fn writer_drains_and_flushes_at_normal_shutdown() {
     stop.try_send(()).unwrap();
     let dropped = AtomicU64::new(3);
     let mut bytes = Vec::new();
-    write_records(BufWriter::new(&mut bytes), incoming, stopped, &dropped).unwrap();
+    write_records(BufWriter::new(&mut bytes), &incoming, &stopped, &dropped).unwrap();
     let lines: Vec<_> = bytes
         .split(|byte| *byte == b'\n')
         .filter(|line| !line.is_empty())
@@ -364,7 +364,7 @@ fn writer_stops_promptly_with_an_empty_queue() {
     let (stop, stopped) = bounded(1);
     stop.try_send(()).unwrap();
     let mut bytes = Vec::new();
-    write_records(&mut bytes, incoming, stopped, &AtomicU64::new(0)).unwrap();
+    write_records(&mut bytes, &incoming, &stopped, &AtomicU64::new(0)).unwrap();
     assert!(bytes.is_empty());
 }
 
@@ -377,8 +377,8 @@ fn writer_flushes_when_producers_disconnect() {
     let mut bytes = Vec::new();
     write_records(
         BufWriter::new(&mut bytes),
-        incoming,
-        stopped,
+        &incoming,
+        &stopped,
         &AtomicU64::new(0),
     )
     .unwrap();

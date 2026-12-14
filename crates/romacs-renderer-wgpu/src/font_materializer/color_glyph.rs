@@ -2,7 +2,7 @@
 //!
 //! Swash's color-outline source only understands COLR version 0's layer
 //! records.  A version 1 face keeps its paints in `BaseGlyphList`, and its
-//! emoji glyphs usually have empty `glyf` outlines, so a COLRv1 font draws
+//! emoji glyphs usually have empty `glyf` outlines, so a `COLRv1` font draws
 //! *nothing*: not the color layers, not a monochrome fallback.  This module
 //! traverses the paint graph with ttf-parser and rasterizes it with tiny-skia,
 //! producing the placement and pixel conventions the Swash-backed path
@@ -19,7 +19,19 @@ mod svg;
 
 use super::ExactFace;
 use super::raster_sources::{ColorGlyphSource, SfntFaceRasterSources, classify_sfnt_face};
+use romacs_display_protocol::px;
 use std::collections::HashMap;
+
+/// Limit color glyph surfaces to 1024² pixels. A typical 128px emoji
+/// occupies about 160px on a side.
+fn raster_size(width: f32, height: f32) -> Option<(u32, u32)> {
+    const SIDE: std::ops::RangeInclusive<f32> = 1.0..=1024.0;
+    if SIDE.contains(&width) && SIDE.contains(&height) {
+        Some((px::extent(width), px::extent(height)))
+    } else {
+        None
+    }
+}
 
 /// A rasterized color glyph, positioned relative to the pen origin.
 ///
@@ -183,3 +195,11 @@ mod svg_tests;
 #[cfg(test)]
 #[path = "color_glyph/tests/synthetic_colr_test.rs"]
 mod synthetic_colr_tests;
+
+#[cfg(test)]
+#[path = "color_glyph/tests/colr_tables.rs"]
+mod colr_tables;
+
+#[cfg(test)]
+#[path = "color_glyph/tests/gradient_test.rs"]
+mod gradient_tests;

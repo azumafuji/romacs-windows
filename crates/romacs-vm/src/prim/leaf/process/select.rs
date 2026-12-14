@@ -1,0 +1,269 @@
+//! Process polls across parked turns. Rebuild interests when a turn resumes.
+use super::{Leaf, Out, Result, Value, Vm, sp};
+use super::super::gnutls::Handshake;
+use crate::subprocess::{Channel, Wake};
+use std::os::fd::{AsRawFd, RawFd};
+
+/// The descriptors a process select polls, and the owner and meaning of each.
+type SelectSet = (Vec<(RawFd, i16)>, Vec<(Value, Wake)>);
+
+/// What a process select's first half leaves (`process_select_prepare`):
+/// its answer, or the descriptors to wait on until a deadline.
+pub(crate) enum Select {
+    Answer(Value),
+    Wait(Vec<(RawFd, i16)>, Option<std::time::Instant>),
+}
+
+impl Leaf<'_> {
+    /// Avoid entering Lisp for an idle pipe. Use the same interests as
+    /// the zero-time select, including connects, writes and internal TLS
+    /// buffers. Leave errors and ready events to the full pass.
+    pub(crate) fn process_channels_quiet(&mut self) -> bool {
+        let (fds, owners) = self.select_set(Value::NIL, false, Value::NIL, None, true);
+        self.decrypted(&owners).is_empty() && sp::poll_now(&fds).is_ok_and(|events| events.iter().all(|&event| event == 0))
+    }
+
+    fn decrypted(&mut self, owners: &[(Value, Wake)]) -> Vec<Value> {
+        owners.iter().filter(|(_, w)| matches!(w, Wake::Read)).map(|(p, _)| *p)
+            .filter(|&p| self.channel_mut(p).is_some_and(Channel::plaintext_pending))
+            .collect()
+    }
+
+    /// One pass of `wait_reading_process_output`'s select, up to its wait:
+    /// reap, and answer at once, or say what to wait on (`process_select_finish`
+    /// then reads the wait). The answer is the process whose channel is
+    /// readable (round robin), (connect PROC ERRNO REMOTE LOCAL) for a
+    /// finished :nowait connection, `writable` when `SEND_PROC`, the process
+    /// the waiting send writes, can take more, t when something else woke
+    /// the wait or a status changed, or nil on timeout. The wait is on the
+    /// descriptors `select_set` gives, for at most SECONDS (None: forever).
+    /// With `READ_KBD`, as `wait_reading_process_output`'s `READ_KBD`, the
+    /// keyboard's other sources wake it too: queued file notification
+    /// events end it with `input`, unread, for `read_char` to handle.
+    pub(crate) fn process_select_prepare(&mut self, wait_proc: Value, just_this: bool, seconds: Option<f64>,
+                                         read_kbd: bool, send_proc: Value, shared: Option<RawFd>) -> Result<Select> {
+        if self.reaped_status() { return Ok(Select::Answer(Value::TRUE)); }
+        let (mut fds, owners) = self.select_set(wait_proc, just_this, send_proc, shared, self.vm.process_turn());
+        if read_kbd {
+            fds.extend(self.vm.keyboard_notifications());
+        }
+        if wait_proc != Value::NIL && just_this && !self.process_infd(wait_proc) {
+            return Ok(Select::Answer(self.intern("terminated")));
+        }
+        // Records a TLS session already decrypted wake no descriptor
+        // (gnutls_record_check_pending in wait_reading_process_output).
+        let decrypted = self.decrypted(&owners);
+        if !decrypted.is_empty() {
+            self.vm.subprocesses.activity += 1;
+            return self.process_select_ready(&decrypted, Vec::new()).map(Select::Answer);
+        }
+        // A C-g this round's timers took into `quit-flag' quits at the
+        // next round's top (`romacs--maybe-quit'), after what is ready now
+        // is read, as GNU's does; the poll wakes only for a press still
+        // counted, so it does not wait for it. A reader's wait (GNU's
+        // READ_KBD -1) leaves it to read_char.
+        let held = !read_kbd && self.vm.quit_held();
+        let timeout = if held { Some(0.0) } else { seconds }.map(|s| std::time::Duration::from_secs_f64(s.clamp(0.0, 1e7)));
+        // A worker's interrupt or termination is its quit before the wait
+        // blocks (one an `inhibit-quit' since unbound held) and once it ended
+        // the wait; one still held leaves the events to dispatch.
+        if let Some(quit) = self.vm.worker_quit() {
+            return Err(quit);
+        }
+        Ok(Select::Wait(fds, crate::quit::deadline_after(timeout)))
+    }
+    /// Match WAITED and READY against the descriptors and interests
+    /// the processes still hold when this turn resumes.
+    pub(crate) fn process_select_finish(&mut self, wait_proc: Value, just_this: bool, read_kbd: bool, send_proc: Value,
+                                        waited: &[(RawFd, i16)], ready: std::result::Result<Vec<i16>, i32>) -> Out {
+        let revents = ready.map_err(|errno| self.file_errno("Failed select", &std::io::Error::from_raw_os_error(errno)))?;
+        if let Some(quit) = self.vm.worker_quit() {
+            return Err(quit);
+        }
+        if revents.iter().all(|&r| r == 0) {
+            return Ok(Value::NIL);
+        }
+        if read_kbd && self.vm.keyboard_notifications().any(|watch| {
+            waited.iter().zip(&revents).any(|(w, &r)| *w == watch && r != 0)
+        }) {
+            return Ok(self.intern("input"));
+        }
+        let named = self.process_read_fd(wait_proc);
+        let (fds, owners) = self.select_set(wait_proc, just_this, send_proc, named, self.vm.process_turn());
+        let remapped;
+        let ready = if waited.starts_with(&fds) {
+            &revents[..fds.len()]
+        } else {
+            remapped = fds.iter().map(|fd| waited.iter().position(|w| w == fd).map_or(0, |i| revents[i])).collect::<Vec<_>>();
+            &remapped
+        };
+        self.vm.subprocesses.activity += 1;
+        self.reap_children();
+        // A peer will drain the same wake. Reading something else and
+        // parking again would leave this turn asleep on an empty pipe.
+        if named.is_some_and(|fd| self.vm.held_by_parked_turn(fd))
+            && owners.iter().zip(ready).any(|(&(p, wake), &r)| p == wait_proc && matches!(wake, Wake::Read) && r != 0) {
+            return Ok(wait_proc);
+        }
+        self.process_select_woken(ready, &owners)
+    }
+    /// Flush queued writes. A finished :nowait connection takes precedence
+    /// over ordinary output, which in turn precedes a send's writable event
+    /// (the send's last bytes are still pending).
+    fn process_select_woken(&mut self, revents: &[i16], owners: &[(Value, Wake)]) -> Out {
+        let mut writable = false;
+        let mut readable = Vec::new();
+        let mut connected = Vec::new();
+        for (&r, &(proc, wake)) in revents.iter().zip(owners) {
+            if r == 0 {
+                continue;
+            }
+            match wake {
+                Wake::Read => readable.push(proc),
+                Wake::Write => {
+                    if let Some(channel) = self.channel_mut(proc) && channel.process_flush().is_err() {
+                        channel.outfd = None;
+                    }
+                }
+                Wake::Writable => writable = true,
+                Wake::Connect => connected.push(proc),
+                Wake::Handshake => match self.gnutls_handshake_poll(proc) {
+                    Handshake::Pending => {}
+                    Handshake::Ready => return Ok(self.tls_event(proc, Value::TRUE)),
+                    Handshake::Failed(code) => {
+                        let code = self.gnutls_make_error(code);
+                        return Ok(self.tls_event(proc, code));
+                    }
+                },
+                Wake::Child => {}
+            }
+        }
+        if writable && readable.is_empty() {
+            return Ok(self.intern("writable"));
+        }
+        self.process_select_ready(&readable, connected)
+    }
+    /// (tls PROC RESULT): PROC's handshake ended, with `gnutls_make_error`'s
+    /// RESULT.
+    fn tls_event(&mut self, proc: Value, result: Value) -> Value {
+        let tls = self.intern("tls");
+        self.list(&[tls, proc, result])
+    }
+    /// The descriptors the wait selects on, with what each readiness means:
+    /// `WAIT_PROC`'s alone when `JUST_THIS`, else every process's.
+    /// Only `SEND_PROC` polls its own `Writer::Send` queue. Only a parking
+    /// wait naming the same process can share a parked wait's wake.
+    fn select_set(&mut self, wait_proc: Value, just_this: bool, send_proc: Value, shared: Option<RawFd>, idle: bool) -> SelectSet {
+        let mut fds = Vec::new();
+        let mut owners = Vec::new();
+        let mut named = (wait_proc != Value::NIL && just_this).then_some(wait_proc);
+        let mut tail = if named.is_some() { Value::NIL } else { self.process_alist() };
+        while let Some(proc) = named.take().or_else(|| self.next_process(&mut tail).map(|(_, p)| p)) {
+            let Some(channel) = self.channel(proc) else { continue };
+            for ((fd, events), wake) in channel.interests(just_this && proc == wait_proc, proc == send_proc) {
+                if Some(fd) != shared && self.vm.held_by_parked_turn(fd) { continue; }
+                if matches!(wake, Wake::Read) && proc != wait_proc && proc != send_proc && self.output_holder(proc, idle).is_some() {
+                    continue;
+                }
+                fds.push((fd, events));
+                owners.push((proc, wake));
+            }
+        }
+        (fds, owners)
+    }
+    /// What the wait selected: a finished connection, else the readable
+    /// process to read, chosen as `wait_reading_process_output` chooses.
+    fn process_select_ready(&mut self, readable: &[Value], connected: Vec<Value>) -> Out {
+        for proc in connected {
+            if let Some(ready) = self.process_connect_poll(proc) {
+                return Ok(ready);
+            }
+        }
+        if readable.is_empty() {
+            return Ok(Value::TRUE);
+        }
+        let last = self.vm.subprocesses.last_read;
+        let prioritize = {
+            let symbol = self.intern("process-prioritize-lower-fds");
+            self.variable_value(symbol)?.unwrap_or(Value::NIL) != Value::NIL
+        };
+        let serial = |p| self.process_if(p).map_or(0, |p| p.serial);
+        let chosen = if prioritize { None } else { readable.iter().copied().find(|&p| serial(p) > last) }
+            .unwrap_or(readable[0]);
+        self.vm.subprocesses.last_read = serial(chosen);
+        Ok(chosen)
+    }
+}
+
+impl Vm {
+
+    /// Both keyboard waits watch inotify and the native file watcher.
+    fn keyboard_notifications(&self) -> impl Iterator<Item = (RawFd, i16)> {
+        [self.inotify.as_ref().map(AsRawFd::as_raw_fd), self.file_watch.wake_fd()]
+            .into_iter().flatten().map(|fd| (fd, libc::POLLIN))
+    }
+
+    /// The descriptors of every process the wait selects on, each with the
+    /// poll events it waits for: what an owner's loop waits on beside its
+    /// spawner (`romacs--isolate-wait`).
+    pub(crate) fn process_fds(&mut self) -> Vec<(RawFd, i16)> {
+        let idle = self.process_turn();
+        Leaf::new(self).select_set(Value::NIL, false, Value::NIL, None, idle).0
+    }
+
+    /// The descriptors the command loop's idle wait watches with the
+    /// keyboard, as `wait_reading_process_output` selects on every process's
+    /// (process.c:5358), each with the poll events it waits for.  They stay
+    /// open while the VM runs no Lisp.
+    pub fn process_wait_fds(&mut self) -> Vec<(RawFd, i16)> {
+        // The host also watches parked turns' polls. Only include channels
+        // the idle pass can actually service here.
+        self.input_wait_fds(true)
+    }
+
+    pub(crate) fn input_wait_fds(&mut self, idle: bool) -> Vec<(RawFd, i16)> {
+        let mut fds = Leaf::new(self).select_set(Value::NIL, false, Value::NIL, None, idle).0;
+        // The isolates' sockets and workers' pidfds wake the same wait,
+        // and so do file notification events, the keyboard's.
+        fds.extend(self.isolate_fds());
+        fds.extend(self.keyboard_notifications());
+        fds
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Leaf, Value, Vm, sp};
+    use std::os::fd::AsFd;
+
+    fn pipe(cx: &mut Leaf<'_>) -> Value {
+        let name = cx.string("pipe");
+        let Ok(proc) = cx.make_process(name) else { panic!("make-process") };
+        assert!(cx.process_pipe(proc).is_ok());
+        cx.set_process_reading(proc, true);
+        proc
+    }
+
+    #[test]
+    fn resumed_wait_matches_the_ready_descriptor_after_interests_change() -> std::io::Result<()> {
+        let mut vm = Vm::new();
+        let mut cx = Leaf::new(&mut vm);
+        let ready = pipe(&mut cx);
+        let other = pipe(&mut cx);
+        let nil = Value::NIL;
+        let (waited, _) = cx.select_set(nil, false, nil, None, false);
+        assert!(cx.process_channels_quiet());
+        let Some(writer) = cx.channel(ready).and_then(|c| c.child_stdout.as_ref()) else { panic!("pipe writer") };
+        assert_eq!(sp::write(writer.as_fd(), b"x")?, 1);
+        assert!(!cx.process_channels_quiet());
+        let events = sp::poll_now(&waited)?;
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0], 0);
+        // The second descriptor is now first. A positional zip loses its wake.
+        cx.set_process_reading(other, false);
+        assert_eq!(cx.process_select_finish(nil, false, false, nil, &waited, Ok(events)).ok(), Some(ready));
+        cx.set_process_reading(ready, false);
+        assert!(cx.process_channels_quiet());
+        Ok(())
+    }
+}

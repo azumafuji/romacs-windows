@@ -6,16 +6,19 @@
 
 use resvg::{tiny_skia, usvg};
 use std::borrow::Cow;
+use std::fmt::Write;
 use std::io::Read;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
-use std::sync::Arc;
 
 mod fonts;
+mod resources;
+use resources::restricted_image_href_resolver;
+pub use resources::{SvgResourceContext, resolve_embedded_image};
 
 use crate::decode::constrain_raster_extent;
+use romacs_display_protocol::px;
 use romacs_display_protocol::{
     ImageColorContext, ImageIntrinsicExtent, ImageRealization, ImageRotation, ImageSizeSpec,
     ResolvedImageGeometry,
@@ -24,18 +27,6 @@ use romacs_display_protocol::{
 pub struct DecodedSvg {
     pub geometry: ResolvedImageGeometry,
     pub rgba: Vec<u8>,
-}
-
-/// Filesystem authority available while parsing an in-memory SVG.
-///
-/// The isolated variant deliberately has no ambient current-directory
-/// fallback.  A base URI is an explicit capability originating in GNU's image
-/// spec and is the only way relative raster references can reach the filesystem.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub enum SvgResourceContext {
-    #[default]
-    Isolated,
-    BaseUri(String),
 }
 
 /// Whether an SVG is being inspected intrinsically or materialized for an
@@ -67,6 +58,7 @@ struct RootGeometry {
 const DEFAULT_DPI: f64 = 96.0;
 const FALLBACK_VIEWPORT_SIZE: f32 = 0.001;
 
+#[must_use]
 pub fn query_intrinsic_extent(data: &[u8]) -> Option<ImageIntrinsicExtent> {
     catch_unwind(AssertUnwindSafe(|| {
         load(data, &SvgResourceContext::Isolated, SvgColorMode::Intrinsic)
@@ -76,38 +68,61 @@ pub fn query_intrinsic_extent(data: &[u8]) -> Option<ImageIntrinsicExtent> {
     .flatten()
 }
 
-/// The intrinsic extent `load' takes from the root's `viewBox', `width' and
-/// `height', read from the root start tag in HEAD (a prefix of the document)
+/// The intrinsic extent `load` takes from the root's `viewBox`, `width` and
+/// `height`, read from the root start tag in HEAD (a prefix of the document)
 /// without parsing the rest.  None when the document is compressed, has a
-/// DOCTYPE (which the parser `load' uses refuses), no root tag in HEAD, or
+/// DOCTYPE (which the parser `load` uses refuses), no root tag in HEAD, or
 /// a root without dimensions (its extent is the drawing's).
+#[must_use]
 pub fn root_tag_intrinsic_extent(head: &[u8]) -> Option<ImageIntrinsicExtent> {
-    if head.starts_with(&[0x1f, 0x8b]) { return None; }
+    if head.starts_with(&[0x1f, 0x8b]) {
+        return None;
+    }
     let start = root_tag_start(head)?;
     let end = find_start_tag_insert_pos(head, start)?;
     let mut tag = head[start..end].to_vec();
     tag.extend_from_slice(b"/>");
     let geometry = root_geometry(&tag)?;
-    geometry.view_box_dimensions().or_else(|| ImageIntrinsicExtent::new(geometry.width?, geometry.height?))
+    geometry
+        .view_box_dimensions()
+        .or_else(|| ImageIntrinsicExtent::new(geometry.width?, geometry.height?))
 }
 
 /// Where the root element's start tag begins in HEAD, past the prolog: a
 /// byte order mark, white space, the XML declaration, processing
 /// instructions and comments.
 fn root_tag_start(head: &[u8]) -> Option<usize> {
-    let find = |from: usize, needle: &[u8]| head.get(from..)?.windows(needle.len()).position(|w| w == needle).map(|i| from + i);
-    let mut at = if head.starts_with(&[0xef, 0xbb, 0xbf]) { 3 } else { 0 };
+    let find = |from: usize, needle: &[u8]| {
+        head.get(from..)?
+            .windows(needle.len())
+            .position(|w| w == needle)
+            .map(|i| from + i)
+    };
+    let mut at = if head.starts_with(&[0xef, 0xbb, 0xbf]) {
+        3
+    } else {
+        0
+    };
     loop {
-        while head.get(at).is_some_and(u8::is_ascii_whitespace) { at += 1; }
+        while head.get(at).is_some_and(u8::is_ascii_whitespace) {
+            at += 1;
+        }
         let rest = head.get(at..)?;
-        at = if rest.starts_with(b"<?") { find(at, b"?>")? + 2 }
-        else if rest.starts_with(b"<!--") { find(at + 4, b"-->")? + 3 }
-        else if rest.starts_with(b"<!") { return None }
-        else if rest.starts_with(b"<") { return Some(at) }
-        else { return None };
+        at = if rest.starts_with(b"<?") {
+            find(at, b"?>")? + 2
+        } else if rest.starts_with(b"<!--") {
+            find(at + 4, b"-->")? + 3
+        } else if rest.starts_with(b"<!") {
+            return None;
+        } else if rest.starts_with(b"<") {
+            return Some(at);
+        } else {
+            return None;
+        };
     }
 }
 
+#[must_use]
 pub fn decode(
     data: &[u8],
     size: ImageSizeSpec,
@@ -116,7 +131,7 @@ pub fn decode(
     colors: ImageColorContext,
     resources: SvgResourceContext,
 ) -> Option<DecodedSvg> {
-    catch_unwind(AssertUnwindSafe(|| {
+    catch_unwind(AssertUnwindSafe(move || {
         decode_inner(data, size, rotation, realization, colors, &resources)
     }))
     .ok()
@@ -151,8 +166,8 @@ fn decode_inner(
     // documents and GNU's generated outer-viewBox behavior coherent.
     let (natural_width, natural_height) = loaded.intrinsic.dimensions();
     let transform = tiny_skia::Transform::from_scale(
-        raster_width as f32 / natural_width as f32,
-        raster_height as f32 / natural_height as f32,
+        px::of(raster_width) / px::narrow(natural_width),
+        px::of(raster_height) / px::narrow(natural_height),
     );
     resvg::render(&loaded.tree, transform, &mut pixmap.as_mut());
     let rgba = pixmap.take_demultiplied();
@@ -260,10 +275,8 @@ fn inject_root_face_color<'a>(
             "<rect width=\"100%\" height=\"100%\" fill=\"#{:06x}\"/>",
             background.rgb24()
         );
-        painted.splice(
-            geometry.start_tag_insert_pos + 1..geometry.start_tag_insert_pos + 1,
-            rect.bytes(),
-        );
+        let content = geometry.start_tag_insert_pos + 1;
+        painted.splice(content..content, rect.bytes());
     }
     if !geometry.has_root_color {
         let color = format!(" color=\"#{:06x}\"", colors.foreground().rgb24());
@@ -276,6 +289,7 @@ fn inject_root_face_color<'a>(
 }
 
 /// The document bytes a decode sees, gunzipped when the source is compressed.
+#[must_use]
 pub fn bounded_svg_data(data: &[u8]) -> Option<Cow<'_, [u8]>> {
     if !data.starts_with(&[0x1f, 0x8b]) {
         return Some(Cow::Borrowed(data));
@@ -304,12 +318,12 @@ fn normalize_root_dimensions(
     if let Some(range) = geometry.width_value_range.clone() {
         replacements.push((range, width_text));
     } else {
-        missing.push_str(&format!(" width=\"{width_text}\""));
+        let _ = write!(missing, " width=\"{width_text}\"");
     }
     if let Some(range) = geometry.height_value_range.clone() {
         replacements.push((range, height_text));
     } else {
-        missing.push_str(&format!(" height=\"{height_text}\""));
+        let _ = write!(missing, " height=\"{height_text}\"");
     }
     if !missing.is_empty() {
         replacements.push((
@@ -360,7 +374,10 @@ fn suppress_unresolved_percentages(data: &[u8]) -> Option<Cow<'_, [u8]>> {
             }
         }
         if node.is_element() && node.tag_name().name() == "style" {
-            for child in node.children().filter(|child| child.is_text()) {
+            for child in node
+                .children()
+                .filter(resvg::usvg::roxmltree::Node::is_text)
+            {
                 let range = child.range();
                 collect_stylesheet_percentage_ranges(
                     &text[range.clone()],
@@ -495,8 +512,8 @@ fn percentage_reference(
     };
 
     match (element, property.as_str()) {
-        (_, "stroke-width" | "stroke-dashoffset") => Some(geometry_reference()),
-        ("rect", "x" | "y" | "width" | "height" | "rx" | "ry")
+        (_, "stroke-width" | "stroke-dashoffset")
+        | ("rect", "x" | "y" | "width" | "height" | "rx" | "ry")
         | ("image" | "use" | "svg" | "foreignObject", "x" | "y" | "width" | "height")
         | ("circle", "cx" | "cy" | "r")
         | ("ellipse", "cx" | "cy" | "rx" | "ry")
@@ -723,7 +740,11 @@ impl RootGeometry {
     }
 }
 
-fn svg_options(data: &[u8], geometry: &RootGeometry, resources: &SvgResourceContext) -> usvg::Options<'static> {
+fn svg_options(
+    data: &[u8],
+    geometry: &RootGeometry,
+    resources: &SvgResourceContext,
+) -> usvg::Options<'static> {
     let defaults = usvg::Options::default();
     let default_size =
         if geometry.view_box.is_none() && (geometry.width.is_none() || geometry.height.is_none()) {
@@ -732,106 +753,12 @@ fn svg_options(data: &[u8], geometry: &RootGeometry, resources: &SvgResourceCont
             defaults.default_size
         };
     usvg::Options {
-        dpi: DEFAULT_DPI as f32,
+        dpi: px::narrow(DEFAULT_DPI),
         fontdb: fonts::font_database(data),
         image_href_resolver: restricted_image_href_resolver(resources),
         default_size,
         ..defaults
     }
-}
-
-fn restricted_image_href_resolver(
-    resources: &SvgResourceContext,
-) -> usvg::ImageHrefResolver<'static> {
-    let base_directory = match resources {
-        SvgResourceContext::Isolated => None,
-        SvgResourceContext::BaseUri(uri) => explicit_base_directory(uri),
-    };
-    usvg::ImageHrefResolver {
-        resolve_data: Box::new(resolve_embedded_image),
-        resolve_string: Box::new(move |href, _| {
-            resolve_relative_raster(href, base_directory.as_deref())
-        }),
-    }
-}
-
-fn explicit_base_directory(uri: &str) -> Option<PathBuf> {
-    // Network base URIs are never fetched. `file://` and ordinary local paths
-    // are the filesystem forms GNU packages use here.
-    let path = PathBuf::from(uri.strip_prefix("file://").unwrap_or(uri));
-    let directory = if path.is_dir() || uri.ends_with(['/', '\\']) {
-        path
-    } else {
-        path.parent()?.to_path_buf()
-    };
-    directory.canonicalize().ok()
-}
-
-fn resolve_relative_raster(href: &str, base_directory: Option<&Path>) -> Option<usvg::ImageKind> {
-    let base_directory = base_directory?;
-    let relative = Path::new(href);
-    if relative.is_absolute()
-        || relative
-            .components()
-            .any(|component| !matches!(component, Component::Normal(_) | Component::CurDir))
-    {
-        return None;
-    }
-    let candidate = base_directory.join(relative).canonicalize().ok()?;
-    if !candidate.starts_with(base_directory) {
-        return None;
-    }
-    let mut data = Vec::new();
-    std::fs::File::open(candidate)
-        .ok()?
-        .read_to_end(&mut data)
-        .ok()?;
-    validate_embedded_raster(&data)?;
-    raster_image_from_magic(Arc::new(data))
-}
-
-pub fn resolve_embedded_image(
-    mime: &str,
-    data: Arc<Vec<u8>>,
-    options: &usvg::Options<'_>,
-) -> Option<usvg::ImageKind> {
-    let raster = match mime {
-        "image/jpg" | "image/jpeg" => Some(usvg::ImageKind::JPEG(Arc::clone(&data))),
-        "image/png" => Some(usvg::ImageKind::PNG(Arc::clone(&data))),
-        "image/gif" => Some(usvg::ImageKind::GIF(Arc::clone(&data))),
-        "image/webp" => Some(usvg::ImageKind::WEBP(Arc::clone(&data))),
-        "text/plain" => raster_image_from_magic(Arc::clone(&data)),
-        _ => None,
-    };
-    if let Some(raster) = raster {
-        validate_embedded_raster(&data)?;
-        return Some(raster);
-    }
-
-    let data = bounded_svg_data(&data)?;
-    usvg::Tree::from_data_nested(data.as_ref(), options)
-        .ok()
-        .map(usvg::ImageKind::SVG)
-}
-
-fn raster_image_from_magic(data: Arc<Vec<u8>>) -> Option<usvg::ImageKind> {
-    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some(usvg::ImageKind::PNG(data))
-    } else if data.starts_with(&[0xff, 0xd8]) {
-        Some(usvg::ImageKind::JPEG(data))
-    } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
-        Some(usvg::ImageKind::GIF(data))
-    } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
-        Some(usvg::ImageKind::WEBP(data))
-    } else {
-        None
-    }
-}
-
-fn validate_embedded_raster(data: &[u8]) -> Option<()> {
-    let size = imagesize::blob_size(data).ok()?;
-    size.width.checked_mul(size.height)?.checked_mul(4)?;
-    Some(())
 }
 
 fn fallback_dimensions(tree: &usvg::Tree) -> Option<ImageIntrinsicExtent> {

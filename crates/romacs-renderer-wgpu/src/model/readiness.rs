@@ -28,10 +28,12 @@ pub struct Readiness {
 }
 
 impl Readiness {
+    #[must_use]
     pub fn rev(&self) -> u64 {
         self.rev
     }
 
+    #[must_use]
     pub fn settled(&self) -> u64 {
         self.settled
     }
@@ -72,6 +74,7 @@ impl Readiness {
         self.showing.clear();
     }
 
+    #[must_use]
     pub fn fence(&self) -> bool {
         !self.showing.is_empty()
             && self.showing.values().all(|&rev| rev == self.rev)

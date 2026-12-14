@@ -73,7 +73,7 @@ pub(crate) struct VertexArenas {
     pub(crate) glyph: FrameVertexArena<GlyphVertex>,
     pub(crate) coverage: FrameVertexArena<CoverageGlyphInstance>,
     /// Textured quads drawn through the image pipelines (inline/floating
-    /// images, videos, WebViews, blits, transition quads).
+    /// images, videos, `WebViews`, blits, transition quads).
     pub(crate) image: FrameVertexArena<GlyphVertex>,
     /// Solid-color vertex quads (overlays, rules, panes, effects).
     pub(crate) rect: FrameVertexArena<RectVertex>,
@@ -160,7 +160,7 @@ mod deferred_tests {
             .device
             .push_error_scope(wgpu::ErrorFilter::Validation);
         for (name, pipeline) in pipelines {
-            let _ = std::ops::Deref::deref(pipeline);
+            let _: &wgpu::RenderPipeline = pipeline;
             assert!(pipeline.is_ready(), "{name} did not finish compilation");
         }
         assert!(pollster::block_on(errors.pop()).is_none());

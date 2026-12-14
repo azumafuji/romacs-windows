@@ -39,7 +39,7 @@ struct Tally {
 fn inherit_names(d: &Datum) -> Vec<String> {
     match d {
         Datum::Nil => vec![],
-        Datum::List(v) => v.iter().map(|x| x.to_lisp()).collect(),
+        Datum::List(v) => v.iter().map(Datum::to_lisp).collect(),
         other => vec![other.to_lisp()],
     }
 }
@@ -70,7 +70,7 @@ fn compare(dump: &Dump, table: &[(String, Datum)], name: &str) -> Tally {
             .unwrap_or(Datum::symbol("unspecified"));
         let ours_inherit = match def.inherit() {
             None => vec!["unspecified".to_owned()],
-            Some(v) => v.iter().map(|s| s.to_string()).collect(),
+            Some(v) => v.iter().map(ToString::to_string).collect(),
         };
         let gnu_names = inherit_names(&gnu_inherit);
         t.own += 1;
@@ -283,8 +283,11 @@ fn modus_palettes_resolve_like_modus_including_rum() {
             )
             .unwrap()
         };
-        let (o, u, c) = (layer(":overrides"), layer(":user"), layer(":core"));
-        let p = Palette::layered(&[&o, &u, &c]).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let overrides = layer(":overrides");
+        let user = layer(":user");
+        let core = layer(":core");
+        let palette =
+            Palette::layered(&[&overrides, &user, &core]).unwrap_or_else(|e| panic!("{name}: {e}"));
         for entry in plist_get(&dump.palette, ":resolved")
             .and_then(Datum::as_list)
             .expect("resolved")
@@ -296,7 +299,7 @@ fn modus_palettes_resolve_like_modus_including_rum() {
                 Datum::Symbol(s) if &**s == "unspecified" => None,
                 other => panic!("{name}/{key}: {other}"),
             };
-            assert_eq!(p.get(key), Some(gnu), "{name}: palette entry {key}");
+            assert_eq!(palette.get(key), Some(gnu), "{name}: palette entry {key}");
             checked += 1;
         }
     }

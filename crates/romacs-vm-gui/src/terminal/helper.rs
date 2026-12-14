@@ -143,14 +143,10 @@ fn row_of(row: &alacritty_terminal::grid::Row<alacritty_terminal::term::cell::Ce
 
 /// A fresh random token for OSC 7577 (`OSC7577_TOKEN`), or None.
 fn resume_token() -> Option<String> {
-    use std::fmt::Write;
     use std::io::Read;
     let mut bytes = [0u8; 16];
     std::fs::File::open("/dev/urandom").and_then(|mut random| random.read_exact(&mut bytes)).ok()?;
-    Some(bytes.iter().fold(String::with_capacity(32), |mut hex, byte| {
-        let _ = write!(hex, "{byte:02x}");
-        hex
-    }))
+    Some(data_encoding::HEXLOWER.encode(&bytes))
 }
 
 /// This machine's name, for telling a remote OSC 7 host from a local one.

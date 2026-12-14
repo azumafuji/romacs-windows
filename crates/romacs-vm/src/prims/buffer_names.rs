@@ -1,16 +1,16 @@
-use super::*;
+use super::{Kind, Leaf, Next, Out, Step, Value};
 use crate::prim::Fault;
 defsubr! { name = "generate-new-buffer-name", gnu = "buffer.c:1252", effect = Reads,
 fn generate_new_buffer_name(cx, name: Value; optional ignore: Value) {
     generate(cx, name, ignore)
 }}
 
-/// Fgenerate_new_buffer_name: NAME if no live buffer has it (or it is
+/// `Fgenerate_new_buffer_name`: NAME if no live buffer has it (or it is
 /// IGNORE), else NAME<2>, NAME<3>...; a name starting with a space first
-/// tries NAME-N with N from get_random () % 1000000. The random name only
+/// tries NAME-N with N from `get_random` () % 1000000. The random name only
 /// spares the search, so a world build, which tracks the random state,
-/// searches: a temporary buffer made inside another (`with-temp-buffer'
-/// in `with-temp-buffer') is named the same in every build.
+/// searches: a temporary buffer made inside another (`with-temp-buffer`
+/// in `with-temp-buffer`) is named the same in every build.
 fn generate(cx: &mut Leaf<'_>, name: Value, ignore: Value) -> Out {
     // The usual case, NAME free, decided on NAME's own text; IGNORE, a
     // symbol or a string, is checked first, as GNU checks it.
@@ -59,7 +59,7 @@ fn name_of(cx: &mut Leaf<'_>, buffer: Value) -> Value {
 
 // Saved registers: the name rename-buffer was asked for, then UNIQUE.
 defsubr! { name = "rename-buffer", gnu = "buffer.c:1689", effect = Global,
-fn rename_buffer(cx, newname: Value; optional unique: Value) -> Step {
+fn rename_buffer(cx, newname: Value; optional unique: Value) -> Next {
     let buffer = cx.current_buffer()?;
     let old = name_of(cx, buffer);
     if !matches!(cx.kind(newname), Kind::String | Kind::Bytes) { return Err(Fault::Wrong("stringp", newname)); }
@@ -67,7 +67,9 @@ fn rename_buffer(cx, newname: Value; optional unique: Value) -> Step {
     let text = cx.buffer_name_text(newname)?;
     if text.is_empty() { return Err(Fault::Error("Empty string is invalid as a buffer name".into())); }
     let existing = cx.lifecycle_get(newname)?;
-    let name = if existing != Value::NIL {
+    let (name, string) = if existing == Value::NIL {
+        (text, newname)
+    } else {
         if unique == Value::NIL && existing == buffer { return Ok(Step::Done(old)); }
         if unique == Value::NIL {
             // error () formats through format-message.
@@ -78,9 +80,8 @@ fn rename_buffer(cx, newname: Value; optional unique: Value) -> Step {
         }
         let generated = generate(cx, newname, old)?;
         (cx.buffer_name_text(generated)?, generated)
-    } else { (text, newname) };
+    };
     // Frename_buffer keeps the string it names the buffer with.
-    let (name, string) = name;
     cx.rename_buffer_model(buffer, &name, string)?;
     // An auto-saved buffer that visits no file renames its auto-save file.
     let visited = cx.intern("buffer-file-name");
@@ -93,7 +94,7 @@ fn rename_buffer(cx, newname: Value; optional unique: Value) -> Step {
     list_update(cx, Value::NIL, &[requested, unique])
 }}
 
-/// run_buffer_list_update_hook, then uniquify's advice (preloaded in GNU).
+/// `run_buffer_list_update_hook`, then uniquify's advice (preloaded in GNU).
 fn list_update(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let buffer = cx.current_buffer()?;
     if cx.buffer_state(buffer).is_some_and(|s| !s.inhibit_buffer_hooks) {
@@ -115,23 +116,22 @@ fn renamed(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
 }
 
 defsubr! { name = "bury-buffer-internal", gnu = "buffer.c:2251", effect = Global,
-fn bury_buffer_internal(cx, buffer: Value) -> Step {
+fn bury_buffer_internal(cx, buffer: Value) -> Next {
     if !matches!(cx.kind(buffer), Kind::Buffer | Kind::ByteBuffer) { return Err(Fault::Wrong("bufferp", buffer)); }
     cx.bury_buffer_model(buffer)?;
     if cx.buffer_state(buffer).is_some_and(|s| !s.inhibit_buffer_hooks) {
         let hook = cx.intern("buffer-list-update-hook");
-        return Ok(Step::Call { f: cx.intern("run-hooks"), args: vec![hook], then: done_nil, saved: vec![] });
+        return Ok(Step::Call { f: cx.intern("run-hooks"), args: vec![hook], then: super::RETURN_NIL, saved: vec![] });
     }
     Ok(Step::Done(Value::NIL))
 }}
-fn done_nil(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next { Ok(Step::Done(Value::NIL)) }
 
 // Romacs: the buffer list ordered with BUFFERS first, then the others in
 // their order, as one change with one `buffer-list-update-hook': a session
 // image's restore (lisp/session/warm-restart.el) puts back a whole order, which
 // `bury-buffer-internal' would rebuild once per buffer.
 defsubr! { name = "romacs--lead-buffer-list", gnu = "romacs:session-image", effect = Global,
-fn lead_buffer_list(cx, buffers: Value) -> Step {
+fn lead_buffer_list(cx, buffers: Value) -> Next {
     let mut lead = Vec::new();
     let mut tail = buffers;
     while let Some((buffer, rest)) = cx.pair(tail) {
@@ -141,7 +141,7 @@ fn lead_buffer_list(cx, buffers: Value) -> Step {
     if tail != Value::NIL { return Err(Fault::Wrong("listp", buffers)); }
     cx.lead_buffer_order(&lead);
     let hook = cx.intern("buffer-list-update-hook");
-    Ok(Step::Call { f: cx.intern("run-hooks"), args: vec![hook], then: done_nil, saved: vec![] })
+    Ok(Step::Call { f: cx.intern("run-hooks"), args: vec![hook], then: super::RETURN_NIL, saved: vec![] })
 }}
 
 #[cfg(test)]

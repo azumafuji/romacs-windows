@@ -1,6 +1,7 @@
 //! The isolate lifecycle's transition (lisp/vm/isolate-lifecycle.el) as a
 //! pure function, each from a state built by hand.
 use romacs_vm::Vm;
+include!("support/eval_or_error.rs");
 
 fn vm() -> Vm {
     let mut vm = Vm::new();
@@ -10,8 +11,7 @@ fn vm() -> Vm {
 
 /// `(romacs--isolate-transition STATE EVENT)` printed, STATE a plist.
 fn step(vm: &mut Vm, state: &str, event: &str) -> String {
-    vm.eval_source(&format!("(romacs--isolate-transition '({state}) '{event})"))
-        .and_then(romacs_vm::Local::display)
+    eval_display(vm, &format!("(romacs--isolate-transition '({state}) '{event})"))
         .unwrap_or_else(|e| format!("ERROR {e}"))
 }
 
@@ -85,13 +85,12 @@ fn every_row_puts_what_callbacks_hear_last() {
                 let state = format!(":role {role} :phase {phase} :signal nil :forked {forked} :pending t :spent t :child {}",
                                     if role == "job" { "t" } else { "nil" });
                 for event in events {
-                    let order = vm.eval_source(&format!(
+                    let order = eval_display(&mut vm, &format!(
                         "(let ((seen-late nil) (bad nil))
                            (dolist (effect (cdr (romacs--isolate-transition '({state}) '{event})) bad)
                              (if (memq (car effect) '(settle resubmit hook))
                                  (setq seen-late t)
-                               (when seen-late (setq bad effect)))))"))
-                        .and_then(romacs_vm::Local::display).unwrap();
+                               (when seen-late (setq bad effect)))))")).unwrap();
                     assert_eq!(order, "nil", "{state} {event}");
                 }
             }
@@ -149,10 +148,6 @@ fn a_refused_hello_waits_for_nothing() {
     // A zygote of another build fails its queued jobs: any other would be refused too.
     assert_eq!(step(&mut vm, ":role zygote :phase live", "(hello-refused (why text))"),
                "(retired (forget-role) (signal 9) (end 9) (orphan-children (refused why text)) (settle isolate-refused (why text)) (hook isolate-refused (why text) nil))");
-}
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("ERROR {e}"))
 }
 
 #[test]

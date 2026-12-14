@@ -2,7 +2,7 @@
 //! per window, all of them in faces published once from their shared
 //! palette, each row owned by its window (`GlyphRowRole::TabLine`).
 use crate::bars::{Marked, band_chars, band_pills, bind_band_chars, paint_band_glyphs, paint_ground, publish_band_faces};
-use crate::{Backend, Store, color, faces, validate_runs};
+use crate::{Backend, Store, color, faces, px, validate_runs};
 use romacs_display_protocol::frame_glyphs::{FrameGlyphBuilder, GlyphRowRole, RuleStyle, StretchLook};
 use romacs_display_protocol::{DisplayWindowId, FaceId, Rect};
 use romacs_layout_input::{Face, FaceHandle, FaceRun, HeaderShape, PaneHeaderSnapshot, PaneHeaders, TextSlice};
@@ -108,9 +108,8 @@ fn lay_out(frame: &mut FrameGlyphBuilder<'_>, band: &Marked, window: DisplayWind
 }
 
 /// HEADER's rectangle in the frame.
-#[expect(clippy::cast_precision_loss, reason = "a frame is far under 2^24 px")]
 fn bounds(header: &PaneHeaderSnapshot) -> Rect {
-    Rect::new(header.x as f32, header.y as f32, header.width as f32, header.height as f32)
+    Rect::new(px::of(header.x), px::of(header.y), px::of(header.width), px::of(header.height))
 }
 
 /// TEXT with its face runs moved OFFSET faces along: into its copy of the palette.

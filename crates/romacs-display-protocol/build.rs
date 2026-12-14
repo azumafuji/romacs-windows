@@ -16,9 +16,15 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{self, Write};
 use std::path::PathBuf;
 
-fn main() {
+type Rgb = (u8, u8, u8);
+
+// Count original entries, not their aliases. A short table loses XPM colors (#545).
+const EXPECTED_ENTRIES: usize = 700;
+
+fn main() -> io::Result<()> {
     println!("cargo:rerun-if-env-changed=CARGO_WORKSPACE_DIR");
     let workspace = PathBuf::from(
         std::env::var_os("CARGO_WORKSPACE_DIR")
@@ -26,89 +32,63 @@ fn main() {
     );
     let rgb_path = workspace.join("etc/rgb.txt");
     println!("cargo:rerun-if-changed={}", rgb_path.display());
-
-    // A missing or unreadable database must fail the build: a silently empty
-    // table would resolve every name to nothing, which is the bug this table
-    // exists to prevent, not a state to ship.
     let content = fs::read_to_string(&rgb_path).unwrap_or_else(|error| {
         panic!(
             "cannot read the X11 color database {}: {error}",
             rgb_path.display()
         )
     });
-
-    // Parse rgb.txt: "R G B\t\tColorName". Names may contain spaces (`light
-    // blue`), so everything after the three numbers is the name. Both the
-    // spaced spelling and the spaces-collapsed one are keys: XPM colour values
-    // and Lisp colour specs in the wild use either.
-    let mut colors: BTreeMap<String, (u8, u8, u8)> = BTreeMap::new();
-    let mut names: Vec<String> = Vec::new();
-    let mut entries = 0;
-    for line in content.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') || line.starts_with('!') {
-            continue;
-        }
-        let mut parts = line.split_whitespace();
-        let components = (
-            parts.next().and_then(|s| s.parse::<u8>().ok()),
-            parts.next().and_then(|s| s.parse::<u8>().ok()),
-            parts.next().and_then(|s| s.parse::<u8>().ok()),
-        );
-        let name: String = parts.collect::<Vec<_>>().join(" ");
-        let (Some(red), Some(green), Some(blue)) = components else {
-            continue;
-        };
-        if name.is_empty() {
-            continue;
-        }
-        entries += 1;
-        names.push(name.clone());
-        let lower = name.to_lowercase();
-        let collapsed = lower.replace(' ', "");
-        colors.entry(lower).or_insert((red, green, blue));
-        colors.entry(collapsed).or_insert((red, green, blue));
-    }
-
-    let mut code = String::new();
-    code.push_str("/// Look up one X11 color name, case-insensitively.\n");
-    code.push_str("///\n");
-    code.push_str("/// Generated at build time from `etc/rgb.txt` -- do not edit;\n");
-    code.push_str("/// see `crates/romacs-display-protocol/build.rs`.\n");
-    code.push_str("#[must_use]\n");
-    code.push_str("pub fn x11_color_lookup(name: &str) -> Option<(u8, u8, u8)> {\n");
-    code.push_str("    match name.to_lowercase().as_str() {\n");
-    for (name, (red, green, blue)) in &colors {
-        code.push_str(&format!(
-            "        {name:?} => Some(({red}, {green}, {blue})),\n"
-        ));
-    }
-    code.push_str("        _ => None,\n");
-    code.push_str("    }\n");
-    code.push_str("}\n");
-    code.push_str("\n/// Every name of the X11 color database, as `etc/rgb.txt` spells it.\n");
-    code.push_str("pub const X11_COLOR_NAMES: &[&str] = &[\n");
-    for name in &names {
-        code.push_str(&format!("    {name:?},\n"));
-    }
-    code.push_str("];\n");
-
-    // A table that came out short resolves names to nothing, which is the
-    // failure this table exists to prevent (issue #545) -- so say so where
-    // cargo will actually read it. Cargo only takes directives from stdout, and
-    // a note on every build would be noise, so this is a real warning under a
-    // floor rather than a per-build line. The floor counts rgb.txt ENTRIES, the
-    // same quantity the drift-guard test counts; `colors` also holds each
-    // name's collapsed spelling, so it is the wrong thing to measure.
-    const EXPECTED_ENTRIES: usize = 700;
-    if entries < EXPECTED_ENTRIES {
+    let (names, colors) = database(&content);
+    if names.len() < EXPECTED_ENTRIES {
         println!(
-            "cargo:warning=the X11 color table has only {entries} entries (expected at least \
+            "cargo:warning=the X11 color table has only {} entries (expected at least \
              {EXPECTED_ENTRIES}) from {}",
+            names.len(),
             rgb_path.display()
         );
     }
 
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
-    fs::write(out_dir.join("x11_colors.rs"), code).expect("failed to write x11_colors.rs");
+    fs::write(out_dir.join("x11_names.rs"), format!("&{names:?}"))?;
+    let mut out = io::BufWriter::new(fs::File::create(out_dir.join("x11_lookup.rs"))?);
+    write_lookup(&mut out, colors)?;
+    out.flush()
+}
+
+/// Group aliases into one match arm per color so lookup has no table walk.
+fn write_lookup(out: &mut impl Write, colors: BTreeMap<String, Rgb>) -> io::Result<()> {
+    let mut aliases: BTreeMap<Rgb, Vec<String>> = BTreeMap::new();
+    for (name, rgb) in colors {
+        aliases.entry(rgb).or_default().push(format!("{name:?}"));
+    }
+    writeln!(out, "match name {{")?;
+    for (rgb, keys) in aliases {
+        writeln!(out, "    {} => Some({rgb:?}),", keys.join(" | "))?;
+    }
+    writeln!(out, "    _ => None,\n}}")
+}
+
+/// Keep original spellings for Lisp. Lookup also accepts names without spaces.
+fn database(content: &str) -> (Vec<String>, BTreeMap<String, Rgb>) {
+    let mut names = Vec::new();
+    let mut colors = BTreeMap::new();
+    for (name, rgb) in content.lines().filter_map(color) {
+        // First spelling wins even when spaces collapse to another entry.
+        let lower = name.to_lowercase();
+        names.push(name);
+        colors.entry(lower.replace(' ', "")).or_insert(rgb);
+        colors.entry(lower).or_insert(rgb);
+    }
+    (names, colors)
+}
+
+fn color(line: &str) -> Option<(String, Rgb)> {
+    let mut fields = line.split_whitespace();
+    let rgb = (
+        fields.next()?.parse().ok()?,
+        fields.next()?.parse().ok()?,
+        fields.next()?.parse().ok()?,
+    );
+    let name = fields.collect::<Vec<_>>().join(" ");
+    (!name.is_empty()).then_some((name, rgb))
 }

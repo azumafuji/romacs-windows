@@ -1,9 +1,9 @@
 //! The parser registry, included ranges and per-parser notifier lists.
-use super::{Fault, Kind, Leaf, Out, R, RefCell, Value, fixnum, native, ts};
+use super::{Fault, Kind, Leaf, Out, R, RefCell, Value, native, ts};
 use std::rc::Rc;
 
 impl Leaf<'_> {
-    /// treesit_check_parser: a parser that is not deleted.
+    /// `treesit_check_parser`: a parser that is not deleted.
     pub(crate) fn ts_check_parser(&mut self, parser: Value) -> R<()> {
         if self.ts_parser(parser)?.deleted {
             return Err(self.ts_signal("treesit-parser-deleted", &[parser]));
@@ -119,7 +119,7 @@ impl Leaf<'_> {
         Ok(Value::from_bool(self.ts_parser(parser)?.core.borrow().linecols.is_some()))
     }
 
-    /// treesit-parse-string's `BVAR (buffer, ts_parser_list) = Qnil': the
+    /// treesit-parse-string's `BVAR (buffer, ts_parser_list) = Qnil`: the
     /// temporary buffer forgets PARSER, so its edits no longer reach it.
     pub(crate) fn ts_detach(&mut self, parser: Value) -> Out {
         let base = self.ts_base(self.ts_parser(parser)?.buffer);
@@ -129,7 +129,7 @@ impl Leaf<'_> {
         Ok(Value::NIL)
     }
 
-    /// treesit_sync_visible_region for PARSER, and its ranges' fix-up.
+    /// `treesit_sync_visible_region` for PARSER, and its ranges' fix-up.
     pub(super) fn ts_sync_visible(&mut self, parser: Value) -> R<()> {
         let p = self.ts_parser(parser)?;
         let (buffer, core) = (p.buffer, p.core.clone());
@@ -156,21 +156,21 @@ impl Leaf<'_> {
         let (begv, zv) = (self.ts_char(buffer, region.begv_byte)?, self.ts_char(buffer, region.zv_byte)?);
         let (mut head, mut previous, mut tail) = (ranges, Value::NIL, ranges);
         while let Some((range, next)) = self.pair(tail) {
-            let (b, e) = self.pair(range).map(|(b, e)| (b.integer_value().unwrap_or(0), e.integer_value().unwrap_or(0))).unwrap_or((0, 0));
+            let (b, e) = self.pair(range).map_or((0, 0), |(b, e)| (b.integer_value().unwrap_or(0), e.integer_value().unwrap_or(0)));
             if e <= begv {
                 head = self.pair(head).map_or(Value::NIL, |(_, rest)| rest);
             } else if b >= zv {
                 if previous == Value::NIL { head = Value::NIL; } else { self.setcdr(previous, Value::NIL)?; }
                 break;
             } else {
-                if b < begv { self.setcar(range, fixnum(begv))?; }
-                if e > zv { self.setcdr(range, fixnum(zv))?; }
+                if b < begv { self.setcar(range, Value::expect_fixnum(begv))?; }
+                if e > zv { self.setcdr(range, Value::expect_fixnum(zv))?; }
             }
             previous = tail;
             tail = next;
         }
         if head == Value::NIL {
-            let zero = self.cons(fixnum(begv), fixnum(begv));
+            let zero = self.cons(Value::expect_fixnum(begv), Value::expect_fixnum(begv));
             head = self.cons(zero, Value::NIL);
         }
         self.ts_parser_mut(parser).last_set_ranges = head;
@@ -178,7 +178,7 @@ impl Leaf<'_> {
         self.ts_parser(parser)?.native.borrow_mut().set_included_ranges(&bytes);
         Ok(())
     }
-    /// treesit_make_ts_ranges: RANGES (characters) as offsets from the
+    /// `treesit_make_ts_ranges`: RANGES (characters) as offsets from the
     /// parser's visible beginning.
     fn ts_byte_ranges(&self, parser: Value, ranges: Value) -> R<Vec<(u32, u32)>> {
         let p = self.ts_parser(parser)?;
@@ -186,7 +186,7 @@ impl Leaf<'_> {
         self.ts_list_values(ranges).into_iter().filter_map(|r| self.pair(r)).map(|(b, e)| {
             let b = self.ts_byte(buffer, b.integer_value().unwrap_or(1))? - beg;
             let e = self.ts_byte(buffer, e.integer_value().unwrap_or(1))? - beg;
-            Ok((b as u32, e as u32))
+            Ok((ts::relative(b), ts::relative(e)))
         }).collect()
     }
 
@@ -212,7 +212,7 @@ impl Leaf<'_> {
         core.ahead = None;
         Ok(Value::NIL)
     }
-    /// treesit_check_range_argument, in the current buffer.
+    /// `treesit_check_range_argument`, in the current buffer.
     fn ts_check_ranges(&mut self, ranges: Value) -> R<()> {
         let buffer = self.current_buffer()?;
         let region = self.ts_region(buffer)?;

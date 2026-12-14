@@ -160,6 +160,43 @@ fn count_calls(vm: &mut Vm, body: &str, expected: &str) -> usize {
     allocs
 }
 
+#[test]
+fn integer_powers_do_not_copy_large_operands_for_small_results() {
+    let mut vm = Vm::new();
+    vm.set_collection_floor(usize::MAX / 4);
+    vm.eval_source("(setq odd (1+ (ash 1 8000)))").unwrap();
+    for (form, expected) in [("(expt -1 odd)", "-1"), ("(expt odd 0)", "1"), ("(expt 3 7)", "2187")] {
+        let allocations = count_calls(&mut vm, form, expected);
+        assert!(allocations <= 8, "{form}: {allocations} allocations for 1000 powers");
+    }
+}
+
+#[test]
+fn string_to_number_borrows_the_input_even_with_a_long_suffix() {
+    let mut vm = Vm::new();
+    vm.set_collection_floor(usize::MAX / 4);
+    vm.eval_source(r#"(setq text (concat "10" (make-string 65536 ?x)))"#).unwrap();
+    let allocations = count_calls(&mut vm, "(string-to-number text 16)", "16");
+    assert!(allocations <= 8, "{allocations} allocations for 1000 parses");
+}
+
+#[test]
+fn value_order_borrows_sequences_until_the_first_difference() {
+    let mut vm = Vm::new();
+    vm.set_collection_floor(usize::MAX / 4);
+    for (left, right) in [
+        ("(make-vector 1024 0)", "(make-vector 1024 1)"),
+        ("(make-record 'tag 1024 0)", "(make-record 'tag 1024 1)"),
+        ("(make-bool-vector 1024 nil)", "(make-bool-vector 1024 t)"),
+        ("(make-string 1024 65)", "(make-string 1024 66)"),
+        ("'alpha", "'beta"),
+    ] {
+        vm.eval_source(&format!("(setq A {left} B {right})")).unwrap();
+        let allocations = count_calls(&mut vm, "(value< A B)", "t");
+        assert!(allocations <= 8, "{left}: {allocations} allocations for 1000 comparisons");
+    }
+}
+
 /// A search or a syntax scan that calls no Lisp allocates nothing, as
 /// GNU's works in its C frame and one global set of registers: in a
 /// multibyte buffer with its own syntax table, `syntax-table` properties

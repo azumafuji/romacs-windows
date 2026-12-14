@@ -75,8 +75,8 @@ pub(crate) fn query(path: &str, password: Option<&str>, query: DocumentQuery, ca
 /// # Errors
 /// No engine is set, or no descriptor or worker could be made.
 pub(crate) fn start(path: String, password: Option<String>, query: DocumentQuery) -> Result<Ticket, DocumentHostError> {
-    let host = host()?;
     static POOL: OnceLock<Option<Pool>> = OnceLock::new();
+    let host = host()?;
     POOL.get_or_init(|| Pool::new(host, WORKERS)).as_ref()
         .ok_or_else(|| DocumentHostError::Failed("No document worker could start".to_owned()))?
         .start(path, password, query)

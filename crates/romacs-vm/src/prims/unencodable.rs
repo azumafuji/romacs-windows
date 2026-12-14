@@ -1,9 +1,9 @@
 //! GNU coding.c unencodable-char-position.
-use super::*;
+use super::{Leaf, Next, Step, Value};
 
 // Fcheck_coding_system first defines a coding system declared lazily.
 defsubr! { name = "unencodable-char-position", gnu = "coding.c:9209", effect = Global,
-fn unencodable_char_position(cx, start: Value, end: Value, coding: Value; optional count: Value, string: Value) -> Step {
+fn unencodable_char_position(cx, start: Value, end: Value, coding: Value; optional count: Value, string: Value) -> Next {
     let saved = vec![start, end, coding, count, string];
     if coding != Value::NIL && cx.coding_spec(coding)? == Value::NIL {
         return super::coding::realize(cx, coding, saved, checked);

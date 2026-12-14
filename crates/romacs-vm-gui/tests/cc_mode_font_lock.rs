@@ -2,7 +2,7 @@
 //! pinned GNU: every face run, the keyword list, and no `*Compile-Log*`.
 //! cc-fonts.el byte-compiles its matchers while it loads, where GNU loads
 //! the .elc it compiled them into; that compilation must succeed silently,
-//! or C buffers show `(void-function t)' and a compile log GNU never shows.
+//! or C buffers show `(void-function t)` and a compile log GNU never shows.
 //! Both sessions run in one private HOME and directory; the test compares
 //! exit status and stdout.
 #[path = "support/installed.rs"]

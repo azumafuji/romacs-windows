@@ -45,10 +45,7 @@ pub(super) fn coding_encode_unibyte(mut bytes: &[u8]) -> Vec<CodingToken> {
     let mut tokens = Vec::new();
     while !bytes.is_empty() {
         let (code, width) = crate::lstring::decode_char(bytes).unwrap_or((u32::from(bytes[0]), 1));
-        tokens.push(if code >= crate::lstring::BYTE8_OFFSET + 128 {
-            CodingToken::Byte((code - crate::lstring::BYTE8_OFFSET) as u8)
-        } else if width == 1 { CodingToken::Byte(code as u8) }
-        else { CodingToken::Character(code) });
+        tokens.push(CodingToken::source(code, width > 1));
         bytes = &bytes[width..];
     }
     tokens
@@ -73,7 +70,7 @@ fn coding_decode_utf8(tokens: &[CodingToken], bom: bool, dos: bool, pass: &mut P
             Some(token)
         }) else { break; };
         let byte = match token {
-            CodingToken::Character(code) => { chars.push(code as i32); continue; }
+            CodingToken::Character(code) => { chars.push(code.cast_signed()); continue; }
             CodingToken::Byte(byte) => byte,
         };
         if byte < 128 {
@@ -122,7 +119,7 @@ fn decode_multibyte(tokens: &[CodingToken], byte: u8, base: usize, mut at: usize
         else { return Some(coding_invalid_utf8(tokens, base, chars)); }
     }
     if let Some(code) = coding_external_utf8(&bytes[..width]) {
-        chars.push(code as i32);
+        chars.push(code.cast_signed());
         Some(at)
     } else {
         Some(coding_invalid_utf8(tokens, base, chars))
@@ -134,8 +131,8 @@ fn coding_invalid_utf8(tokens: &[CodingToken], base: usize, chars: &mut Vec<i32>
     let Some(&token) = tokens.get(base) else { return base };
     chars.push(match token {
         CodingToken::Byte(byte) if byte < 128 => i32::from(byte),
-        CodingToken::Byte(byte) => crate::lstring::BYTE8_OFFSET as i32 + i32::from(byte),
-        CodingToken::Character(code) => crate::lstring::BYTE8_OFFSET as i32 - code as i32,
+        CodingToken::Byte(byte) => crate::lstring::BYTE8_OFFSET.cast_signed() + i32::from(byte),
+        CodingToken::Character(code) => crate::lstring::BYTE8_OFFSET.cast_signed() - code.cast_signed(),
     });
     base + 1
 }
@@ -147,7 +144,7 @@ fn coding_external_utf8(bytes: &[u8]) -> Option<u32> {
         [0xc0..=0xdf, _] => (0x80, 0x1f),
         [0xe0..=0xef, _, _] => (0x800, 0x0f),
         [0xf0..=0xf7, _, _, _] => (0x10000, 0x07),
-        [0xf8..=0xfb, _, _, _, _] => (0x200000, 0x03),
+        [0xf8..=0xfb, _, _, _, _] => (0x20_00_00, 0x03),
         _ => return None,
     };
     let mut code = u32::from(bytes[0] & mask);
@@ -162,11 +159,11 @@ fn coding_flush_utf8(tokens: &[CodingToken], chars: &mut Vec<i32>) {
     for &token in tokens {
         match token {
             CodingToken::Byte(byte) if byte < 128 => chars.push(i32::from(byte)),
-            CodingToken::Byte(byte) => chars.push(crate::lstring::BYTE8_OFFSET as i32 + i32::from(byte)),
+            CodingToken::Byte(byte) => chars.push(crate::lstring::BYTE8_OFFSET.cast_signed() + i32::from(byte)),
             CodingToken::Character(code) => {
                 let mut bytes = Vec::new();
                 coding_emit(code, &mut bytes);
-                chars.extend(bytes.into_iter().map(|byte| crate::lstring::BYTE8_OFFSET as i32 + i32::from(byte)));
+                chars.extend(bytes.into_iter().map(|byte| crate::lstring::BYTE8_OFFSET.cast_signed() + i32::from(byte)));
             }
         }
     }
@@ -185,9 +182,9 @@ fn coding_charbuf(chars: &[i32], pass: &mut Pass) -> Vec<u32> {
         } else {
             while at < end {
                 let code = chars[at];
-                if code >= 0 { result.push(code as u32); at += 1; }
+                if code >= 0 { result.push(code.cast_unsigned()); at += 1; }
                 // GNU produce_chars treats negative charbuf entries as annotation spans.
-                else { at += (-code) as usize; }
+                else { at += code.unsigned_abs() as usize; }
             }
         }
         if !pass.check() { break; }
@@ -199,8 +196,8 @@ fn coding_charbuf(chars: &[i32], pass: &mut Pass) -> Vec<u32> {
 #[test]
 fn external_utf8_byte8_forms_preserve_internal_canonical_validation() {
     for code in crate::lstring::MAX_5_BYTE_CHAR + 1..=crate::lstring::MAX_CHAR {
-        let bytes = [0xf8, (0x80 | ((code >> 18) & 0x3f)) as u8, (0x80 | ((code >> 12) & 0x3f)) as u8,
-            (0x80 | ((code >> 6) & 0x3f)) as u8, (0x80 | (code & 0x3f)) as u8];
+        let trail = |shift: u32| u8::try_from(0x80 | ((code >> shift) & 0x3f)).unwrap();
+        let bytes = [0xf8, trail(18), trail(12), trail(6), trail(0)];
         assert_eq!(coding_external_utf8(&bytes), Some(code));
         assert_eq!(crate::lstring::decode_char(&bytes), None);
     }

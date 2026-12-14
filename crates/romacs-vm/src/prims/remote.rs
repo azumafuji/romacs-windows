@@ -1,6 +1,5 @@
 //! Native remote machine primitives (`romacs--remote-*`), backed by
 //! `crates/romacs-remote` (multiplexed binary RPC + push-invalidated cache).
-#![expect(clippy::unnecessary_wraps, reason = "leaf primitive bodies return Out")]
 use super::{Integer, Value};
 
 // Return non-nil if FILENAME uses remote syntax (such as /ssh:host:/path or /tailscale:host:/path).
@@ -189,7 +188,7 @@ fn remote_disconnect(cx, key: Value) {
 
 // Close all open remote connections and return the number closed.
 defsubr! { name = "romacs--remote-disconnect-all", gnu = "romacs:remote", effect = Global,
-fn remote_disconnect_all(cx) { Ok(cx.vm_remote_disconnect_all()) }}
+fn remote_disconnect_all(cx) -> Value { cx.vm_remote_disconnect_all() }}
 
 // Measure round-trip latency to the remote host of FILENAME in microseconds.
 defsubr! { name = "romacs--remote-ping", gnu = "romacs:remote", effect = Global,

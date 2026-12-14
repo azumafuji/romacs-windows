@@ -33,11 +33,11 @@ fn waiter() -> &'static Waiter {
 }
 
 fn run(waiter: &'static Waiter) {
-    let mut armed = waiter.armed.lock().unwrap_or_else(|e| e.into_inner());
+    let mut armed = waiter.armed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     loop {
         armed = match armed.as_ref().map(|a| a.at.saturating_duration_since(Instant::now())) {
-            None => waiter.changed.wait(armed).unwrap_or_else(|e| e.into_inner()),
-            Some(left) if left > Duration::ZERO => waiter.changed.wait_timeout(armed, left).unwrap_or_else(|e| e.into_inner()).0,
+            None => waiter.changed.wait(armed).unwrap_or_else(std::sync::PoisonError::into_inner),
+            Some(left) if left > Duration::ZERO => waiter.changed.wait_timeout(armed, left).unwrap_or_else(std::sync::PoisonError::into_inner).0,
             Some(_) => {
                 let Armed { generation, signal, .. } = armed.take().expect("armed");
                 EXPIRED.store(generation, Ordering::Release);
@@ -54,7 +54,7 @@ fn run(waiter: &'static Waiter) {
 pub fn arm(signal: Arc<QuitSignal>, generation: u64, budget: Duration) {
     CURRENT.store(generation, Ordering::Release);
     let waiter = waiter();
-    *waiter.armed.lock().unwrap_or_else(|e| e.into_inner()) = Some(Armed { generation, at: Instant::now() + budget, signal });
+    *waiter.armed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Armed { generation, at: Instant::now() + budget, signal });
     waiter.changed.notify_one();
 }
 
@@ -64,7 +64,7 @@ pub fn arm(signal: Arc<QuitSignal>, generation: u64, budget: Duration) {
 pub fn disarm(signal: &QuitSignal) {
     CURRENT.store(0, Ordering::Release);
     if let Some(waiter) = WAITER.get() {
-        *waiter.armed.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *waiter.armed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         waiter.changed.notify_one();
     }
     signal.set_deadline(false);
@@ -95,7 +95,7 @@ pub(crate) fn suspend(signal: &QuitSignal) -> Option<Suspended> {
     let generation = CURRENT.load(Ordering::Acquire);
     if generation == 0 { return None; }
     let armed = WAITER.get().and_then(|waiter| {
-        let armed = waiter.armed.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let armed = waiter.armed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         waiter.changed.notify_one();
         armed
     });

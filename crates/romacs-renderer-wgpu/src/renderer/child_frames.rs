@@ -1,12 +1,17 @@
-//! Child frame rendering methods for WgpuRenderer.
+//! Child frame rendering methods for `WgpuRenderer`.
 
 use super::super::glyph_atlas::WgpuGlyphAtlas;
-use super::super::vertex::{GlyphVertex, RectVertex, RoundedRectVertex};
 use super::WgpuRenderer;
-use super::glyph_pass::RoundedClip;
-use romacs_display_protocol::frame_glyphs::FrameGlyphBuffer;
-use romacs_display_protocol::types::{Color, Rect};
+use super::geometry::{Light, add_light, add_rect, add_rounded_rect};
+use super::glyph_pass::{ChildContent, RoundedClip, upload};
+use super::layer_media::textured_quad_vertices;
+use super::paint::color_pass;
+use super::scissor::SurfaceScissor;
+use crate::vertex::{RectVertex, RoundedRectVertex};
 use romacs_display_protocol::RootSurfaceRect;
+use romacs_display_protocol::frame_glyphs::FrameGlyphBuffer;
+use romacs_display_protocol::px;
+use romacs_display_protocol::types::{Color, Rect};
 
 /// A child picture whose opacity and required composition resources were checked.
 /// Consumed by rendering; the borrowed leases stay live until that draw finishes.
@@ -32,14 +37,16 @@ use romacs_display_protocol::RootSurfaceRect;
 /// ```
 pub struct PreparedChildFrame<'a> {
     child: &'a FrameGlyphBuffer,
-    alpha: f32,
     size: super::SnapshotSize,
     composition: ChildComposition<'a>,
 }
 
 enum ChildComposition<'a> {
     Direct,
-    Picture { picture: &'a super::SnapshotLease },
+    Picture {
+        picture: &'a super::SnapshotLease,
+        alpha: f32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -58,10 +65,17 @@ fn child_alpha(alpha: f32) -> f32 {
     }
 }
 
+fn needs_picture(child: &FrameGlyphBuffer, alpha: f32) -> bool {
+    !super::is_opaque(child.background_alpha) || !super::is_opaque(alpha)
+}
+
 impl<'a> PreparedChildFrame<'a> {
     /// Validate pre-admitted resources without allocating or drawing anything.
     /// Opacity and frame payload travel with the proof, so the draw cannot
     /// independently replace them with inputs requiring unreserved resources.
+    ///
+    /// # Errors
+    /// Translucent children require a scratch picture matching the target size.
     pub fn new(
         child: &'a FrameGlyphBuffer,
         alpha: f32,
@@ -69,18 +83,17 @@ impl<'a> PreparedChildFrame<'a> {
         picture: Option<&'a super::SnapshotLease>,
     ) -> Result<Self, ChildPreparationError> {
         let alpha = child_alpha(alpha);
-        let composition = if child.background_alpha != 1.0 || alpha != 1.0 {
+        let composition = if needs_picture(child, alpha) {
             let picture = picture.ok_or(ChildPreparationError::MissingPicture)?;
             if picture.size() != size {
                 return Err(ChildPreparationError::WrongSize);
             }
-            ChildComposition::Picture { picture }
+            ChildComposition::Picture { picture, alpha }
         } else {
             ChildComposition::Direct
         };
         Ok(Self {
             child,
-            alpha,
             size,
             composition,
         })
@@ -100,117 +113,148 @@ fn child_scissor(
     scale_factor: f32,
     surface_width: u32,
     surface_height: u32,
-) -> Option<(u32, u32, u32, u32)> {
-    let left = (clip.x() * scale_factor).floor().max(0.0) as u32;
-    let top = (clip.y() * scale_factor).floor().max(0.0) as u32;
-    let right = ((clip.x() + clip.width()) * scale_factor)
-        .ceil()
-        .clamp(0.0, surface_width as f32) as u32;
-    let bottom = ((clip.y() + clip.height()) * scale_factor)
-        .ceil()
-        .clamp(0.0, surface_height as f32) as u32;
-    if right > left && bottom > top {
-        Some((left, top, right - left, bottom - top))
-    } else {
-        None
+) -> Option<SurfaceScissor> {
+    let left = px::extent((clip.x() * scale_factor).floor());
+    let top = px::extent((clip.y() * scale_factor).floor());
+    let right = px::extent(((clip.x() + clip.width()) * scale_factor).ceil());
+    let bottom = px::extent(((clip.y() + clip.height()) * scale_factor).ceil());
+    SurfaceScissor::intersect(
+        (left, top, right.saturating_sub(left), bottom.saturating_sub(top)),
+        surface_width,
+        surface_height,
+    )
+}
+
+struct Shadow {
+    layers: u32,
+    offset: f32,
+    opacity: f32,
+}
+
+/// The child draws at full opacity into its own picture or directly into
+/// the root. The completed picture alone receives the lifecycle opacity.
+struct ChildChrome<'a> {
+    child: &'a FrameGlyphBuffer,
+    offset: (f32, f32),
+    radius: f32,
+    shadow: Option<Shadow>,
+}
+
+enum Layer {
+    Solid(Vec<RectVertex>),
+    Fill(Vec<RoundedRectVertex>),
+    Outline(Vec<RoundedRectVertex>),
+}
+
+impl ChildChrome<'_> {
+    fn lighting(&self) -> Option<Layer> {
+        let layer = &self.child.layer;
+        let (x, y) = self.offset;
+        let (width, height) = (self.child.width, self.child.height);
+        let mut light = Vec::new();
+        if let Some([reach, drop, opacity]) = layer.shadow {
+            let shade = Color::new(0.0, 0.0, 0.0, opacity);
+            add_light(
+                &mut light,
+                (x, y + drop, width, height),
+                self.radius,
+                &shade,
+                Light::Shadow(reach),
+            );
+        }
+        if let Some(glow) = layer.glow {
+            let [reach, opacity] = layer.glow_light;
+            let glow = Color::new(glow.r, glow.g, glow.b, opacity);
+            add_light(
+                &mut light,
+                (x, y, width, height),
+                self.radius,
+                &glow,
+                Light::Glow(reach),
+            );
+        }
+        (!light.is_empty()).then_some(Layer::Outline(light))
+    }
+
+    fn drop_shadow(&self) -> Layer {
+        let mut vertices = Vec::new();
+        if let Some(shadow) = &self.shadow {
+            let (x, y) = self.offset;
+            let (width, height) = (self.child.width, self.child.height);
+            for layer in (1..=shadow.layers).rev() {
+                let off = px::of(layer) * shadow.offset;
+                let opacity = shadow.opacity * (1.0 - px::of(layer - 1) / px::of(shadow.layers));
+                let shade = Color::new(0.0, 0.0, 0.0, opacity);
+                add_rect(&mut vertices, x + off, y + height, width, off, &shade);
+                add_rect(&mut vertices, x + width, y + off, off, height, &shade);
+                add_rect(&mut vertices, x + width, y + height, off, off, &shade);
+            }
+        }
+        Layer::Solid(vertices)
+    }
+
+    fn rounded(&self, thickness: f32, color: &Color) -> Vec<RoundedRectVertex> {
+        let mut vertices = Vec::with_capacity(6);
+        let (x, y) = self.offset;
+        add_rounded_rect(
+            &mut vertices,
+            x,
+            y,
+            self.child.width,
+            self.child.height,
+            thickness,
+            self.radius,
+            color,
+        );
+        vertices
+    }
+
+    fn background(&self) -> Layer {
+        let color = Color {
+            a: self.child.background_alpha,
+            ..self.child.background
+        };
+        if self.radius > 0.0 {
+            Layer::Fill(self.rounded(0.0, &color))
+        } else {
+            let mut vertices = Vec::with_capacity(6);
+            let (x, y) = self.offset;
+            add_rect(&mut vertices, x, y, self.child.width, self.child.height, &color);
+            Layer::Solid(vertices)
+        }
+    }
+
+    fn border(&self) -> Option<Layer> {
+        let width = rim_width(self.child, self.radius)?;
+        let color = if let Some(outline) = self.child.layer.outline {
+            Color::new(outline.r, outline.g, outline.b, 1.0)
+        } else if self.child.border_width > 0.0 {
+            self.child.border_color
+        } else {
+            Color::new(0.5, 0.5, 0.5, 0.3).srgb_to_linear()
+        };
+        Some(Layer::Outline(self.rounded(width, &color)))
     }
 }
 
 impl WgpuRenderer {
-    /// Draw a child's composed picture as an alpha-blended quad: the
-    /// image pipeline's blended variant composites `tex_color *
-    /// vertex_color`, so the alpha rides on the vertex color and the
-    /// draw-parameters snapshot stays the shared identity one.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn draw_child_crossfade_quad(
-        &mut self,
-        view: &wgpu::TextureView,
-        snapshot_bind_group: &wgpu::BindGroup,
-        x: f32,
-        y: f32,
-        width: f32,
-        height: f32,
-        surface_width: u32,
-        surface_height: u32,
-        alpha: f32,
-        scissor: Option<(u32, u32, u32, u32)>,
-    ) {
-        let logical_w = surface_width as f32 / self.scale_factor;
-        let logical_h = surface_height as f32 / self.scale_factor;
-        let draw = self.parameters([logical_w, logical_h]);
-
-        let (r, g, b, a) = (1.0_f32, 1.0_f32, 1.0_f32, alpha.clamp(0.0, 1.0));
-        let color = [r, g, b, a];
-        let mut vertices = Vec::with_capacity(6);
-        let quad = |vertices: &mut Vec<GlyphVertex>, x0: f32, y0: f32, x1: f32, y1: f32| {
-            for (position, tex_coords) in [
-                ([x0, y0], [0.0, 0.0]),
-                ([x1, y0], [1.0, 0.0]),
-                ([x1, y1], [1.0, 1.0]),
-                ([x0, y0], [0.0, 0.0]),
-                ([x1, y1], [1.0, 1.0]),
-                ([x0, y1], [0.0, 1.0]),
-            ] {
-                vertices.push(GlyphVertex {
-                    position,
-                    tex_coords,
-                    color,
-                });
-            }
-        };
-        quad(&mut vertices, x, y, x + width, y + height);
-        if let Some(upload) = self
-            .arenas
-            .glyph
-            .upload(&self.device, &self.queue, &vertices)
-        {
-            let mut encoder = self
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Child Frame Crossfade Quad Encoder"),
-                });
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Child Frame Crossfade Quad Pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                if let Some((sx, sy, sw, sh)) = scissor {
-                    pass.set_scissor_rect(sx, sy, sw, sh);
-                }
-                pass.set_pipeline(&self.pipelines.composition);
-                pass.set_bind_group(0, draw.binding(), &[]);
-                pass.set_bind_group(1, snapshot_bind_group, &[]);
-                pass.set_vertex_buffer(0, upload.buffer_slice());
-                pass.draw(0..vertices.len() as u32, 0..1);
-            }
-            self.submit_commands(std::iter::once(encoder.finish()));
-        }
-    }
-
     /// Render a child frame as a floating overlay on top of the parent frame.
     ///
     /// Draws shadow, background fill, and rounded border, then delegates all
     /// glyph rendering (text, cursors, images, etc.) to the glyph pass the
     /// root frame draws through (`render_child_content`).
-    /// Uses LoadOp::Load to composite on top of whatever was rendered before.
+    /// Uses `LoadOp::Load` to composite on top of whatever was rendered before.
     ///
     /// `alpha` scales the frame's whole picture — background, border, shadow
     /// and glyphs alike — toward transparent: the frame's own opacity.
     /// Non-opaque pictures are isolated before composition, so overlapping
     /// background fills never multiply opacity twice.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// # Errors
+    /// Returns the budget refusal if the scratch picture cannot be reserved.
+    ///
+    /// # Panics
+    /// The render target must have nonzero width and height.
     pub fn render_child_frame(
         &mut self,
         view: &wgpu::TextureView,
@@ -232,7 +276,7 @@ impl WgpuRenderer {
         let size = super::SnapshotSize::new(surface_width, surface_height)
             .expect("child target dimensions are nonzero");
         let alpha = child_alpha(alpha);
-        let picture = if child.background_alpha != 1.0 || alpha != 1.0 {
+        let picture = if needs_picture(child, alpha) {
             Some(self.acquire_snapshot(size)?)
         } else {
             None
@@ -241,10 +285,9 @@ impl WgpuRenderer {
             view,
             PreparedChildFrame {
                 child,
-                alpha,
                 size,
                 composition: match picture.as_ref() {
-                    Some(picture) => ChildComposition::Picture { picture },
+                    Some(picture) => ChildComposition::Picture { picture, alpha },
                     None => ChildComposition::Direct,
                 },
             },
@@ -264,7 +307,6 @@ impl WgpuRenderer {
 
     /// Draw using a mandatory composition lease reserved before acquisition
     /// and presentation sampling. All children in one pass may reuse it.
-    #[allow(clippy::too_many_arguments)]
     pub fn render_child_frame_prepared(
         &mut self,
         view: &wgpu::TextureView,
@@ -282,55 +324,47 @@ impl WgpuRenderer {
     ) {
         let PreparedChildFrame {
             child,
-            alpha,
             size,
             composition,
         } = prepared;
-        let surface_width = size.width();
-        let surface_height = size.height();
-        // Backgrounds replace one another inside the child's own picture;
-        // text is source-over coverage. Apply lifecycle opacity only once,
-        // to the completed premultiplied picture, not overlapping fills.
-        let picture = match composition {
-            ChildComposition::Picture { picture } => Some(picture),
-            ChildComposition::Direct => None,
+        let target = match composition {
+            ChildComposition::Picture { picture, .. } => {
+                self.clear_child_picture(picture.view());
+                picture.view()
+            }
+            ChildComposition::Direct => view,
         };
-        if let Some(picture) = picture {
-            self.clear_child_picture(picture.view());
-        }
-        let target = picture.map_or(view, |picture| picture.view());
-        self.render_child_frame_picture(
-            target,
+        let surface = (size.width(), size.height());
+        let offset = (offset_x, offset_y);
+        let chrome = ChildChrome {
             child,
-            offset_x,
-            offset_y,
-            clip_in_root,
-            glyph_atlas,
-            surface_width,
-            surface_height,
-            cursor_visible,
-            corner_radius,
-            shadow_enabled,
-            shadow_layers,
-            shadow_offset,
-            shadow_opacity,
-            if picture.is_some() { 1.0 } else { alpha },
-        );
-        // Its overlays go into the picture, so they fade with its text.
-        self.render_child_motion_overlays(target, (surface_width, surface_height), child, (offset_x, offset_y), clip_in_root);
-        if let Some(picture) = picture {
-            self.draw_child_crossfade_quad(
-                view,
-                picture.bind_group(),
-                0.0,
-                0.0,
-                surface_width as f32 / self.scale_factor,
-                surface_height as f32 / self.scale_factor,
-                surface_width,
-                surface_height,
-                alpha,
-                None,
-            );
+            offset,
+            radius: corner_radius.max(child.layer.radius),
+            shadow: shadow_enabled.then_some(Shadow {
+                layers: shadow_layers,
+                offset: shadow_offset,
+                opacity: shadow_opacity,
+            }),
+        };
+        let logical = [
+            px::of(size.width()) / self.scale_factor,
+            px::of(size.height()) / self.scale_factor,
+        ];
+        if let Some(scissor) = child_scissor(clip_in_root, self.scale_factor, size.width(), size.height()) {
+            self.child_chrome(target, logical, &chrome, scissor);
+            let content = ChildContent {
+                surface,
+                offset,
+                alpha: 1.0,
+                scissor: Some(scissor),
+                clip: (chrome.radius > 0.0).then(|| content_clip(child, offset, chrome.radius)),
+            };
+            self.render_child_content(target, child, glyph_atlas, cursor_visible, &content);
+        }
+        // Overlays go into the picture, so they fade with its text.
+        self.render_child_motion_overlays(target, surface, child, offset, clip_in_root);
+        if let ChildComposition::Picture { picture, alpha } = composition {
+            self.composite_child(view, picture.bind_group(), logical, alpha);
         }
     }
 
@@ -340,313 +374,124 @@ impl WgpuRenderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Child Picture Clear"),
             });
-        {
-            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Child Picture Clear"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+        let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+        drop(color_pass(&mut encoder, view, "Child Picture Clear", clear, None));
+        self.submit_commands([encoder.finish()]);
+    }
+
+    fn composite_child(
+        &mut self,
+        view: &wgpu::TextureView,
+        picture: &wgpu::BindGroup,
+        logical: [f32; 2],
+        alpha: f32,
+    ) {
+        let draw = self.parameters(logical);
+        let mut vertices = textured_quad_vertices(0.0, 0.0, logical[0], logical[1], 0.0, 1.0);
+        for vertex in &mut vertices {
+            vertex.color[3] = alpha;
+        }
+        let Some(upload) = self.arenas.glyph.upload(&self.device, &self.queue, &vertices) else {
+            return;
+        };
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Child Frame Crossfade Quad Encoder"),
             });
+        {
+            let mut pass = color_pass(
+                &mut encoder,
+                view,
+                "Child Frame Crossfade Quad Pass",
+                wgpu::LoadOp::Load,
+                None,
+            );
+            pass.set_pipeline(&self.pipelines.composition);
+            pass.set_bind_group(0, draw.binding(), &[]);
+            pass.set_bind_group(1, picture, &[]);
+            pass.set_vertex_buffer(0, upload.buffer_slice());
+            pass.draw(0..6, 0..1);
         }
         self.submit_commands([encoder.finish()]);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn render_child_frame_picture(
+    fn child_chrome(
         &mut self,
         view: &wgpu::TextureView,
-        child: &FrameGlyphBuffer,
-        offset_x: f32,
-        offset_y: f32,
-        clip_in_root: RootSurfaceRect,
-        glyph_atlas: &mut WgpuGlyphAtlas,
-        surface_width: u32,
-        surface_height: u32,
-        cursor_visible: bool,
-        corner_radius: f32,
-        shadow_enabled: bool,
-        shadow_layers: u32,
-        shadow_offset: f32,
-        shadow_opacity: f32,
-        alpha: f32,
+        logical: [f32; 2],
+        chrome: &ChildChrome<'_>,
+        scissor: SurfaceScissor,
     ) {
-        let logical_w = surface_width as f32 / self.scale_factor;
-        let logical_h = surface_height as f32 / self.scale_factor;
-        let draw = self.parameters_with_alpha([logical_w, logical_h], alpha);
-
-        let bw = child.border_width;
-        let frame_w = child.width;
-        let frame_h = child.height;
-        let corner_radius = corner_radius.max(child.layer.radius);
-        let bg_alpha = child.background_alpha * alpha;
-        let Some(scissor) = child_scissor(
-            clip_in_root,
-            self.scale_factor,
-            surface_width,
-            surface_height,
-        ) else {
-            return;
-        };
-
+        let child = chrome.child;
         tracing::debug!(
             "render_child_frame: size={:.0}x{:.0} offset=({:.1},{:.1}) border={:.1} glyphs={}",
-            frame_w,
-            frame_h,
-            offset_x,
-            offset_y,
-            bw,
+            child.width,
+            child.height,
+            chrome.offset.0,
+            chrome.offset.1,
+            child.border_width,
             child.len(),
         );
-
-        // A layer's lighting falls outside its rect: a soft shadow below it
-        // and its glow around it, clipped only by the surface.
-        if child.layer.shadow.is_some() || child.layer.glow.is_some() {
-            let mut light: Vec<RoundedRectVertex> = Vec::new();
-            if let Some([reach, drop, opacity]) = child.layer.shadow {
-                let shade = Color::new(0.0, 0.0, 0.0, opacity * alpha);
-                self.add_rounded_rect_styled(&mut light, (offset_x, offset_y + drop, frame_w, frame_h),
-                                             corner_radius, &shade, 11, reach);
-            }
-            if let Some(glow) = child.layer.glow {
-                let [reach, opacity] = child.layer.glow_light;
-                let glow = Color::new(glow.r, glow.g, glow.b, opacity * alpha);
-                self.add_rounded_rect_styled(&mut light, (offset_x, offset_y, frame_w, frame_h),
-                                             corner_radius, &glow, 12, reach);
-            }
-            if let Some(upload) = self.arenas.rounded.upload(&self.device, &self.queue, &light) {
-                let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Child Frame Light Encoder"),
-                });
-                {
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Child Frame Light Pass"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view,
-                            resolve_target: None,
-                            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    pass.set_pipeline(&self.pipelines.rounded_rect);
-                    pass.set_bind_group(0, draw.binding(), &[]);
-                    pass.set_vertex_buffer(0, upload.buffer_slice());
-                    pass.draw(0..light.len() as u32, 0..1);
-                }
-                self.submit_commands(std::iter::once(encoder.finish()));
-            }
-        }
-
-        // Child-frame-specific rendering: shadow + background + border.
-        {
+        let draw = self.parameters(logical);
+        // Lighting extends beyond the child's rectangle. Only the surface clips it.
+        if let Some(light) = chrome.lighting() {
             let mut encoder = self
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Child Frame Chrome Encoder"),
+                    label: Some("Child Frame Light Encoder"),
                 });
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Child Frame Chrome Pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
-
-                if shadow_enabled && shadow_layers > 0 {
-                    let mut shadow_verts: Vec<RectVertex> = Vec::new();
-                    let total_w = frame_w;
-                    let total_h = frame_h;
-                    let sx = offset_x;
-                    let sy = offset_y;
-                    for layer in (1..=shadow_layers).rev() {
-                        let off = layer as f32 * shadow_offset;
-                        let layer_alpha = shadow_opacity
-                            * (1.0 - (layer - 1) as f32 / shadow_layers as f32)
-                            * alpha;
-                        let c = Color::new(0.0, 0.0, 0.0, layer_alpha);
-                        self.add_rect(&mut shadow_verts, sx + off, sy + total_h, total_w, off, &c);
-                        self.add_rect(&mut shadow_verts, sx + total_w, sy + off, off, total_h, &c);
-                        self.add_rect(&mut shadow_verts, sx + total_w, sy + total_h, off, off, &c);
-                    }
-                    if let Some(upload) =
-                        self.arenas
-                            .rect
-                            .upload(&self.device, &self.queue, &shadow_verts)
-                    {
-                        pass.set_pipeline(&self.pipelines.rect);
-                        pass.set_bind_group(0, draw.binding(), &[]);
-                        pass.set_vertex_buffer(0, upload.buffer_slice());
-                        pass.draw(0..shadow_verts.len() as u32, 0..1);
-                    }
-                }
-            }
-
-            {
-                let bg = Color::new(
-                    child.background.r,
-                    child.background.g,
-                    child.background.b,
-                    bg_alpha,
-                );
-                if corner_radius > 0.0 {
-                    let mut bg_verts: Vec<RoundedRectVertex> = Vec::new();
-                    self.add_rounded_rect(
-                        &mut bg_verts,
-                        offset_x,
-                        offset_y,
-                        frame_w,
-                        frame_h,
-                        0.0,
-                        corner_radius,
-                        &bg,
-                    );
-                    if !bg_verts.is_empty() {
-                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("Child Frame BG Pass"),
-                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                view,
-                                resolve_target: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Load,
-                                    store: wgpu::StoreOp::Store,
-                                },
-                                depth_slice: None,
-                            })],
-                            depth_stencil_attachment: None,
-                            timestamp_writes: None,
-                            occlusion_query_set: None,
-                            multiview_mask: None,
-                        });
-                        pass.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
-                        if let Some(upload) =
-                            self.arenas
-                                .rounded
-                                .upload(&self.device, &self.queue, &bg_verts)
-                        {
-                            pass.set_pipeline(&self.pipelines.rounded_fill);
-                            pass.set_bind_group(0, draw.binding(), &[]);
-                            pass.set_vertex_buffer(0, upload.buffer_slice());
-                            pass.draw(0..bg_verts.len() as u32, 0..1);
-                        }
-                    }
-                } else {
-                    let mut bg_verts: Vec<RectVertex> = Vec::new();
-                    self.add_rect(&mut bg_verts, offset_x, offset_y, frame_w, frame_h, &bg);
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Child Frame BG Pass"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
-                            },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    pass.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
-                    if let Some(upload) =
-                        self.arenas
-                            .rect
-                            .upload(&self.device, &self.queue, &bg_verts)
-                    {
-                        pass.set_pipeline(&self.pipelines.rect);
-                        pass.set_bind_group(0, draw.binding(), &[]);
-                        pass.set_vertex_buffer(0, upload.buffer_slice());
-                        pass.draw(0..bg_verts.len() as u32, 0..1);
-                    }
-                }
-            }
-
-            if let Some(effective_bw) = rim_width(child, corner_radius) {
-                let mut border_verts: Vec<RoundedRectVertex> = Vec::new();
-                let bc = if let Some(outline) = child.layer.outline {
-                    Color::new(outline.r, outline.g, outline.b, alpha)
-                } else if bw > 0.0 {
-                    child.border_color
-                } else {
-                    Color::new(0.5, 0.5, 0.5, 0.3).srgb_to_linear()
-                };
-                self.add_rounded_rect(
-                    &mut border_verts,
-                    offset_x,
-                    offset_y,
-                    frame_w,
-                    frame_h,
-                    effective_bw,
-                    corner_radius,
-                    &bc,
-                );
-                if !border_verts.is_empty() {
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Child Frame Border Pass"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
-                                store: wgpu::StoreOp::Store,
-                            },
-                            depth_slice: None,
-                        })],
-                        depth_stencil_attachment: None,
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    });
-                    pass.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
-                    if let Some(upload) =
-                        self.arenas
-                            .rounded
-                            .upload(&self.device, &self.queue, &border_verts)
-                    {
-                        pass.set_pipeline(&self.pipelines.rounded_rect);
-                        pass.set_bind_group(0, draw.binding(), &[]);
-                        pass.set_vertex_buffer(0, upload.buffer_slice());
-                        pass.draw(0..border_verts.len() as u32, 0..1);
-                    }
-                }
-            }
-
-            self.submit_commands(std::iter::once(encoder.finish()));
+            self.child_layer(&mut encoder, view, "Child Frame Light Pass", &draw, None, &light);
+            self.submit_commands([encoder.finish()]);
         }
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Child Frame Chrome Encoder"),
+            });
+        let mut paint =
+            |label, layer| self.child_layer(&mut encoder, view, label, &draw, Some(scissor), &layer);
+        paint("Child Frame Chrome Pass", chrome.drop_shadow());
+        paint("Child Frame BG Pass", chrome.background());
+        if let Some(border) = chrome.border() {
+            paint("Child Frame Border Pass", border);
+        }
+        self.submit_commands([encoder.finish()]);
+    }
 
-        let content = super::glyph_pass::ChildContent {
-            surface: (surface_width, surface_height),
-            offset: (offset_x, offset_y),
-            alpha,
-            scissor: Some(scissor),
-            clip: (corner_radius > 0.0).then(|| content_clip(child, (offset_x, offset_y), corner_radius)),
+    fn child_layer(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        label: &'static str,
+        draw: &super::draw::DrawParameters,
+        scissor: Option<SurfaceScissor>,
+        layer: &Layer,
+    ) {
+        let mut pass = color_pass(encoder, view, label, wgpu::LoadOp::Load, None);
+        if let Some(clip) = scissor {
+            clip.apply(&mut pass);
+        }
+        let (pipeline, vertices) = match layer {
+            Layer::Solid(v) => (
+                &self.pipelines.rect,
+                upload(&self.device, &self.queue, &mut self.arenas.rect, v),
+            ),
+            Layer::Fill(v) => (
+                &self.pipelines.rounded_fill,
+                upload(&self.device, &self.queue, &mut self.arenas.rounded, v),
+            ),
+            Layer::Outline(v) => (
+                &self.pipelines.rounded_rect,
+                upload(&self.device, &self.queue, &mut self.arenas.rounded, v),
+            ),
         };
-        self.render_child_content(view, child, glyph_atlas, cursor_visible, &content);
+        if let Some(vertices) = vertices {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, draw.binding(), &[]);
+            pass.set_vertex_buffer(0, vertices.upload.buffer_slice());
+            pass.draw(0..vertices.count, 0..1);
+        }
     }
 }
 
@@ -654,8 +499,16 @@ impl WgpuRenderer {
 /// origin lands at OFFSET: inside its rim, clear of its corners.
 fn content_clip(child: &FrameGlyphBuffer, (x, y): (f32, f32), radius: f32) -> RoundedClip {
     let rim = rim_width(child, radius).unwrap_or(0.0);
-    let rect = Rect::new(x + rim, y + rim, child.width - 2.0 * rim, child.height - 2.0 * rim);
-    RoundedClip { rect, radius: radius - rim }
+    let rect = Rect::new(
+        x + rim,
+        y + rim,
+        child.width - 2.0 * rim,
+        child.height - 2.0 * rim,
+    );
+    RoundedClip {
+        rect,
+        radius: radius - rim,
+    }
 }
 
 /// How wide the rim CHILD, its corners RADIUS round, draws at its edge:

@@ -5,7 +5,7 @@
 //! One pure placement serves the renderer's draw and the render thread's
 //! hit test, so the two can never disagree about a pixel.
 
-use crate::types::Rect;
+use crate::{Rect, px};
 
 /// How a surface's texture fits its glyph's box (`:fit`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, romacs_snapshot::Snapshot)]
@@ -92,8 +92,7 @@ fn aspect(asked: Option<f32>, (width, height): (u32, u32)) -> Option<f32> {
     if let Some(ratio) = asked.filter(|r| r.is_finite() && *r > 0.0) {
         return Some(ratio);
     }
-    #[expect(clippy::cast_precision_loss, reason = "a texture edge is at most 16384 pixels")]
-    let ratio = width as f32 / height as f32;
+    let ratio = px::of(width) / px::of(height);
     (width > 0 && height > 0).then_some(ratio)
 }
 
@@ -109,10 +108,8 @@ fn contain((x, y, width, height): (f32, f32, f32, f32), ratio: f32) -> Option<Su
 /// leaves no seam.
 fn native((x, y, width, height): (f32, f32, f32, f32), (tw, th): (u32, u32), scale: f32) -> Option<SurfacePlacement> {
     let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
-    #[expect(clippy::cast_precision_loss, reason = "a texture edge is at most 16384 pixels")]
-    let (span_w, u) = native_span(width, tw as f32 / scale, 1.0 / scale);
-    #[expect(clippy::cast_precision_loss, reason = "a texture edge is at most 16384 pixels")]
-    let (span_h, v) = native_span(height, th as f32 / scale, 1.0 / scale);
+    let (span_w, u) = native_span(width, px::of(tw) / scale, 1.0 / scale);
+    let (span_h, v) = native_span(height, px::of(th) / scale, 1.0 / scale);
     (span_w > 0.0 && span_h > 0.0).then_some(SurfacePlacement { rect: Rect::new(x, y, span_w, span_h), uv: (0.0, 0.0, u, v) })
 }
 

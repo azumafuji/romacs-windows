@@ -7,7 +7,7 @@
 //! made again from the list. The lists stay the truth: what Lisp writes
 //! to them it writes as GNU's code does.
 //! An index holds Values as bits only, read while it is current.
-use crate::{Value, Vm};
+use crate::{Result, Value, Vm, table::watch::Watch};
 
 pub(crate) mod custom;
 pub(crate) mod features;
@@ -38,8 +38,8 @@ pub(crate) struct ListIndexes {
     load_list: Option<load_list::LoadList>,
     /// `timer-list`'s and `timer-idle-list`'s.
     timers: [Option<timers::TimerIndex>; 2],
-    groups: custom::Groups,
-    themes: custom::Themes,
+    groups: custom::Indexes<custom::Group>,
+    themes: custom::Indexes<custom::Theme>,
 }
 
 impl Vm {
@@ -48,61 +48,31 @@ impl Vm {
         let kind = kind as usize;
         Stamp([self.forwarded.collection_epoch, self.conses.watch.stores(kind), self.objects.watch.stores(kind)])
     }
-    /// The entry V names, a private cons or object: (whether a cons, its
-    /// index). An image's entries are never written, so never watched.
-    fn watched_entry(&self, v: Value) -> Option<(bool, usize)> {
-        if let Some(i) = v.index_if(3) {
-            return (i < self.conses.len()).then_some((true, i));
-        }
-        let i = v.index_if(0)?.checked_sub(1)?;
-        (i < self.objects.len()).then_some((false, i))
+    /// Cells added in front of STOP, or the whole list when STOP is nil.
+    /// A short prefix can extend an existing index. A longer one rebuilds it.
+    fn index_cells(&self, mut tail: Value, stop: Value) -> impl Iterator<Item = Result<(Value, Value)>> + '_ {
+        let limit = if stop == Value::NIL { self.list_limit() } else { 64 };
+        (0..=limit).map_while(move |n| {
+            if tail == stop { return None; }
+            let cell = std::mem::replace(&mut tail, stop);
+            Some(self.cons_pair(cell).and_then(|(entry, rest)| {
+                if n == limit { return Err("circular list".into()); }
+                tail = rest;
+                Ok((cell, entry))
+            }))
+        })
     }
-    /// A store into V, a cons or object, makes KIND's indexes stale.
-    pub(crate) fn watch_value(&mut self, v: Value, kind: Kind) {
-        match self.watched_entry(v) {
-            Some((true, i)) => self.conses.watch.watch(i, kind as usize),
-            Some((false, i)) => self.objects.watch.watch(i, kind as usize),
-            None => {}
-        }
-    }
-    /// What `watch_value` watched for KIND, WATCHED, is watched no longer.
-    pub(crate) fn unwatch_values(&mut self, watched: &mut Vec<Value>, kind: Kind) {
-        for v in watched.drain(..) {
-            match self.watched_entry(v) {
-                Some((true, i)) => self.conses.watch.unwatch(i, kind as usize),
-                Some((false, i)) => self.objects.watch.unwatch(i, kind as usize),
-                None => {}
+
+    /// Only private conses and objects can change. Frozen entries are
+    /// outside the tables, as are some entries a collection discarded.
+    fn change_watches(&mut self, kind: Kind, values: impl IntoIterator<Item = Value>,
+                      change: fn(&mut Watch, usize, usize)) {
+        for value in values {
+            if let Some(i) = value.index_if(3).filter(|&i| i < self.conses.len()) {
+                change(&mut self.conses.watch, i, kind as usize);
+            } else if let Some(i) = value.object_index_if().filter(|&i| i < self.objects.len()) {
+                change(&mut self.objects.watch, i, kind as usize);
             }
         }
-    }
-    /// Watch every cons stored as a `syntax-table` text property on buffer INDEX
-    /// when its property generation moved, returning the syntax-cons store count.
-    pub(crate) fn watch_syntax_properties(&mut self, index: usize) -> u64 {
-        let conses = if let crate::data::Object::Buffer(b) = &self.objects[index] {
-            let prop_gen = b.syntax_unset_cache().1;
-            let mut idx = b.syntax.borrow_mut();
-            if idx.watched_prop_gen == prop_gen {
-                Vec::new()
-            } else {
-                idx.watched_prop_gen = prop_gen;
-                let syn_k = crate::store_val::store_key(crate::properties::Key::SYNTAX_TABLE);
-                if b.store().has_prop_key(syn_k) {
-                    b.store()
-                        .prop_runs(0..b.len_bytes())
-                        .filter_map(|(_, set)| set.get(syn_k))
-                        .map(|prop| self.store_pool.resolve(&prop.value))
-                        .filter(|v| v.tag_is(3))
-                        .collect()
-                } else {
-                    Vec::new()
-                }
-            }
-        } else {
-            Vec::new()
-        };
-        for cons in conses {
-            self.watch_value(cons, Kind::Syntax);
-        }
-        self.conses.watch.stores(Kind::Syntax as usize)
     }
 }

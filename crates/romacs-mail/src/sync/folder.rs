@@ -19,6 +19,7 @@ use crate::net::imap::{FlagOp, ImapClient};
 use crate::net::{ErrorKind, NetError, SyncMode};
 use rusqlite::Connection;
 use serde::Serialize;
+use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
@@ -121,15 +122,12 @@ pub fn sync_folder<S: Read + Write>(
         .ok_or_else(|| folder_err("server sent no UIDVALIDITY"))?;
     let local = list_folder(&job.dir);
     let stored = load_folder(reader, &job.account, &job.server).map_err(folder_err)?;
-    let (mut state, adoption) = match stored {
-        Some(st) => {
-            check_uidvalidity(&st, uidvalidity).map_err(FolderError::Folder)?;
-            (st, None)
-        }
-        None => {
-            let a = adopt(job, uidvalidity, &local)?;
-            (a.state.clone(), Some(a))
-        }
+    let (mut state, adoption) = if let Some(st) = stored {
+        check_uidvalidity(&st, uidvalidity).map_err(FolderError::Folder)?;
+        (st, None)
+    } else {
+        let a = adopt(job, uidvalidity, &local)?;
+        (a.state.clone(), Some(a))
     };
 
     let lo = fetch_floor(job.mode, &state);
@@ -274,11 +272,10 @@ fn uid_set(uids: &[u32]) -> String {
         if !out.is_empty() {
             out.push(',');
         }
-        out.push_str(&if start == end {
-            start.to_string()
-        } else {
-            format!("{start}:{end}")
-        });
+        let _ = write!(out, "{start}");
+        if start != end {
+            let _ = write!(out, ":{end}");
+        }
         i += 1;
     }
     out
@@ -344,19 +341,16 @@ fn stage_new_messages<S: Read + Write>(
     commit: &mut SyncCommit,
 ) -> Result<(), FolderError> {
     for n in &plan.new {
-        let (base, flags) = match &n.present {
-            Some(f) => {
-                commit.new_files.push(f.path.clone());
-                (f.base.clone(), f.flags)
-            }
-            None => {
-                let body = client.uid_fetch_body(n.uid)?;
-                let base = download_base(commit.uidvalidity, n.uid);
-                let staged = stage_delivery(&job.dir, &base, &n.flags.letters(), &crlf_to_lf(&body))
-                    .map_err(folder_err)?;
-                commit.staged_files.push(staged);
-                (base, n.flags)
-            }
+        let (base, flags) = if let Some(f) = &n.present {
+            commit.new_files.push(f.path.clone());
+            (f.base.clone(), f.flags)
+        } else {
+            let body = client.uid_fetch_body(n.uid)?;
+            let base = download_base(commit.uidvalidity, n.uid);
+            let staged = stage_delivery(&job.dir, &base, &n.flags.letters(), &crlf_to_lf(&body))
+                .map_err(folder_err)?;
+            commit.staged_files.push(staged);
+            (base, n.flags)
         };
         commit.rows.push(Pair {
             uid: n.uid,

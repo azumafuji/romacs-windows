@@ -61,6 +61,7 @@ pub struct SnapshotSize {
 }
 
 impl SnapshotSize {
+    #[must_use]
     pub fn new(width: u32, height: u32) -> Option<Self> {
         Some(Self {
             width: NonZeroU32::new(width)?,
@@ -68,16 +69,19 @@ impl SnapshotSize {
         })
     }
 
+    #[must_use]
     pub fn width(&self) -> u32 {
         self.width.get()
     }
 
+    #[must_use]
     pub fn height(&self) -> u32 {
         self.height.get()
     }
 }
 
 /// Bytes one full-frame texture of this size and format occupies.
+#[must_use]
 pub fn texture_bytes(size: SnapshotSize, format: wgpu::TextureFormat) -> u64 {
     // Every format the pool is asked for is a single-plane colour format, so
     // one block copy is one texel; `None` would mean a depth/stencil aspect
@@ -181,20 +185,24 @@ impl<R> std::fmt::Debug for SnapshotLease<R> {
 }
 
 impl<R> SnapshotLease<R> {
+    #[must_use]
     pub fn id(&self) -> SnapshotId {
         self.0.id
     }
 
+    #[must_use]
     pub fn size(&self) -> SnapshotSize {
         self.0.size
     }
 }
 
 impl SnapshotLease<SnapshotResources> {
+    #[must_use]
     pub fn view(&self) -> &wgpu::TextureView {
         &self.0.resources.view
     }
 
+    #[must_use]
     pub fn bind_group(&self) -> &wgpu::BindGroup {
         &self.0.resources.bind_group
     }

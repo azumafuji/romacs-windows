@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 #[test]
 fn logb_matches_pinned_gnu_floatfns_values() {
@@ -44,7 +45,7 @@ fn logb_matches_pinned_gnu_floatfns_values() {
     ] {
         for function in ["logb", "funcall 'logb"] {
             let source = format!("({function} {argument})");
-            let actual = vm.eval_source(&source).and_then(|v| v.display());
+            let actual = eval_display(&mut vm, &source);
             assert_eq!(actual, Ok(expected.into()), "LOGB_GNU_VALUE: {source}");
         }
     }

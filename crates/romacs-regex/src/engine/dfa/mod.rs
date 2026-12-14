@@ -44,5 +44,4 @@ pub(crate) mod lazy;
 pub(crate) mod nfa;
 
 #[cfg(test)]
-#[allow(clippy::unusual_byte_groupings, clippy::needless_range_loop)]
 mod tests;

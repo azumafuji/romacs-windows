@@ -1,14 +1,17 @@
 //! One-shot landing in braille. The ordinary logo frame is also the Lisp
 //! still and loading screen, so only a moving landing takes this entrance.
 
-use super::{BRAILLE, Cell, Layout, View, WORD, frame, hash, layout, lit};
+use super::{BRAILLE, Cell, Layout, View, WORD, coordinate, frame, hash, layout, lit, raster_index};
+
+const ENTRANCE_MILLIS: u16 = 2800;
 
 /// Length of the entrance on both renderers, in milliseconds.
-pub const ENTRANCE_MS: u64 = 2800;
+pub const ENTRANCE_MS: u64 = ENTRANCE_MILLIS as u64;
 
 /// The moving landing at SECONDS of animation time in a valid VIEW.
+#[must_use]
 pub fn moving_frame(view: View, seconds: f64) -> Vec<Cell> {
-    let t = seconds * 1000.0 / ENTRANCE_MS as f64;
+    let t = seconds * 1000.0 / f64::from(ENTRANCE_MILLIS);
     if t >= 1.0 {
         return frame(view, seconds);
     }
@@ -20,8 +23,8 @@ pub fn moving_frame(view: View, seconds: f64) -> Vec<Cell> {
     let mut cells = vec![(' ', None); layout.cells.len()];
     let loose = (1.0 - t / 0.43).max(0.0).powi(2);
     for (i, &(bits, colour)) in layout.cells.iter().enumerate() {
-        let x = (0.5 + (i % view.cols) as f64) * view.cell_aspect;
-        let y = 0.5 + (i / view.cols) as f64;
+        let x = (0.5 + coordinate(i % view.cols)) * view.cell_aspect;
+        let y = 0.5 + coordinate(i / view.cols);
         let dx = (x - centre.0) / unit;
         let dy = (y - centre.1) / unit;
         if colour == WORD {
@@ -51,10 +54,10 @@ fn scatter(cells: &mut [Cell], layout: &Layout, i: usize, (dx, dy): (f64, f64), 
     let scale = height * 0.5 * (1.0 + 0.2 * loose);
     let col = (left + width * 0.5 + (dx * cos - dy * sin) * scale) / view.cell_aspect;
     let row = top + height * 0.5 + (dy * cos + dx * sin) * scale;
-    if col >= 0.0 && col < view.cols as f64 && row >= 0.0 && row < view.rows as f64 {
+    if col >= 0.0 && col < coordinate(view.cols) && row >= 0.0 && row < coordinate(view.rows) {
         let seed = hash(i, 1);
         let dots = if loose > 0.08 * seed { BRAILLE[i % 8].2 } else { bits };
-        cells[row as usize * view.cols + col as usize] = cell(dots, lit(colour, seed * loose));
+        cells[raster_index(row) * view.cols + raster_index(col)] = cell(dots, lit(colour, seed * loose));
     }
 }
 
@@ -64,7 +67,7 @@ fn strike(bits: u8, colour: u32, distance: f64, unit: f64, t: f64) -> Cell {
         return cell(bits, lit(colour, (1.0 - wave.abs() / 2.5).max(0.0)));
     }
     if t > 0.47 && t < 0.9 && wave.abs() < 0.5 {
-        return cell(if wave > 0.0 { 0x15 } else { 0x2a }, 0x52cfff);
+        return cell(if wave > 0.0 { 0x15 } else { 0x2a }, 0x52_cf_ff);
     }
     (' ', None)
 }
@@ -80,7 +83,7 @@ mod tests {
         let wave = moving_frame(view, 1.64);
         assert!(sparks.iter().any(|c| c.1.is_some()));
         assert!(!sparks.iter().any(|c| c.1 == Some(WORD)));
-        assert!(wave.iter().any(|c| c.1 == Some(0x52cfff)));
+        assert!(wave.iter().any(|c| c.1 == Some(0x52_cf_ff)));
         assert_eq!(moving_frame(view, 3.0), frame(view, 3.0));
     }
 }

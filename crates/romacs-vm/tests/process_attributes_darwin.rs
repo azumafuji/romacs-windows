@@ -1,5 +1,5 @@
 //! `process-attributes` and `list-system-processes` on macOS, from the
-//! kernel's process records (prims/system_process.rs `darwin`): the keys
+//! kernel's process records (`prims/system_process.rs` `darwin`): the keys
 //! of sysdep.c's Darwin branch in its order (`ttname` only with a
 //! controlling terminal, which a test may lack), this VM's own record, and a
 //! child's, which a live session's checkpoint relies on to tell it alive

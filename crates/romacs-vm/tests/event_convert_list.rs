@@ -1,10 +1,10 @@
 use romacs_vm::Vm;
 
-/// keyboard.c Fevent_convert_list against the pinned GNU: characters with
-/// shift and control folded in as make_ctrl_char does, symbols prefixed in
-/// apply_modifiers' order with the click bit printing nothing, nil as a
-/// base like any symbol, and both refusals. mouse.el's `mouse--click-1-maybe-follows-link' calls it on
-/// every mouse-1 that `key-translation-map' sees.
+/// keyboard.c `Fevent_convert_list` against the pinned GNU: characters with
+/// shift and control folded in as `make_ctrl_char` does, symbols prefixed in
+/// `apply_modifiers`' order with the click bit printing nothing, nil as a
+/// base like any symbol, and both refusals. mouse.el's `mouse--click-1-maybe-follows-link` calls it on
+/// every mouse-1 that `key-translation-map` sees.
 #[test]
 fn event_convert_list_matches_gnu() {
     let oracle = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");

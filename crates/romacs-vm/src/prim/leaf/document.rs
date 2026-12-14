@@ -46,22 +46,22 @@ impl Leaf<'_> {
         let path = std::path::PathBuf::from(self.string_text(path)?);
         let password = if password == Value::NIL { None } else { Some(self.string_text(password)?) };
         let size = (parse_natural(width)?.max(1), parse_natural(height)?.max(1));
-        let id = self.vm.with_display(|display| {
+        let id = self.vm.ui.with_display(|display| {
             if !display.open { return Err(error("Documents are shown on a graphical display")); }
             let id = display.surfaces.allocate();
             display.host.create_document(id, crate::DocumentCreate { path, password, size }).map_err(error)?;
             display.surfaces.insert(id, 0);
             Ok(id)
         }).unwrap_or_else(|| Err(error("Documents are shown on a graphical display")))?;
-        Value::integer(i64::from(id)).map_err(Fault::Error)
+        Value::integer(id).map_err(Fault::Error)
     }
 
     /// Send CHANGE to the live view ID.
     pub(crate) fn document_update(&mut self, id: Value, change: DocumentChange) -> Out {
         let id = parse_natural(id)?;
-        self.vm.ui_ref(|ui| ui.display.as_ref().and_then(|d| d.surfaces.meshes(id))).flatten()
+        self.vm.ui.read(|ui| ui.display.as_ref().and_then(|d| d.surfaces.meshes(id))).flatten()
             .ok_or_else(|| error("Document view is destroyed"))?;
-        self.vm.with_window_system_host(|host| host.update_document(id, change).map_err(error))
+        self.vm.ui.with_window_system(|host| host.update_document(id, change).map_err(error))
             .ok_or_else(|| error("Documents are shown on a graphical display"))??;
         Ok(Value::NIL)
     }

@@ -1,5 +1,5 @@
 //! GNU fns.c:272, Levenshtein distance in GNU characters or storage bytes.
-use super::*;
+use super::{Fault, Leaf, Value};
 
 /// Cells of a row between two looks at the cell count.
 const RUN: usize = 1 << 16;
@@ -39,7 +39,7 @@ fn string_distance(cx, string1: Value, string2: Value; optional bytecompare: Val
             from += run.len();
         }
     }
-    Value::integer(column[a.len()] as i64).map_err(Fault::Error)
+    Value::integer(column[a.len()]).map_err(Fault::Error)
 }}
 
 /// A run of one row's cells: COLUMN from the run's first cell, against

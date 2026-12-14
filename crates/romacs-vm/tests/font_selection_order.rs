@@ -9,9 +9,9 @@ fn invalid_font_selection_order_signals_exact_data() {
 
 #[test]
 fn font_selection_order_accepts_duplicates_and_preserves_lisp_variable() {
+    use romacs_layout_input::FontSelectionAttribute::Width;
     let mut vm = Vm::new();
     assert_eq!(vm.eval_source("(progn (setq face-font-selection-order 'sentinel) (list (internal-set-font-selection-order '(:width :width :width :width)) face-font-selection-order (boundp 'face-font-sort-order) (fboundp 'face-font-sort-order)))").unwrap().display().unwrap(), "(nil sentinel nil nil)");
-    use romacs_layout_input::FontSelectionAttribute::Width;
     assert_eq!(vm.font_selection_order(), [Width; 4], "PRIMITIVE_STORES_ORDER_FOR_SELECTION");
     let published = vm.frame_snapshot(400, 300).unwrap();
     assert_eq!(published.font_selection.order(), [Width; 4], "SNAPSHOT_CARRIES_SELECTION_ORDER");

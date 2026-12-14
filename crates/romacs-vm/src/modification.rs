@@ -9,7 +9,7 @@ pub(crate) struct Modification {
     pub chars_modiff: u64,
     pub save_modiff: u64,
     pub autosave_modiff: u64,
-    /// GNU `auto_save_failure_time': when an auto-save last took over a
+    /// GNU `auto_save_failure_time`: when an auto-save last took over a
     /// minute (seconds since the epoch), else 0.
     pub auto_save_failure: i64,
     /// GNU `BUF_COMPACT`: MODIFF when a collection last truncated the undo
@@ -33,7 +33,7 @@ impl Default for Modification {
 impl Modification {
     /// GNU `modiff_incr` (lisp.h): one plus floor(log2(len)), or one
     /// for zero. Storage callers supply the removed plus inserted character count.
-    /// A character edit sets CHARS_MODIFF to the resulting MODIFF, rather
+    /// A character edit sets `CHARS_MODIFF` to the resulting MODIFF, rather
     /// than independently incrementing it; property-only edits leave it alone.
     pub fn changed(&mut self, len: usize, chars: bool) {
         let increment = if len == 0 {
@@ -57,7 +57,7 @@ impl Modification {
     }
 
     /// GNU `Frestore_buffer_modified_p` (buffer.c): marking a clean buffer
-    /// dirty saves the old MODIFF and increments only MODIFF, not CHARS_MODIFF.
+    /// dirty saves the old MODIFF and increments only MODIFF, not `CHARS_MODIFF`.
     pub fn set_modified(&mut self, flag: bool) {
         if !flag {
             self.save_modiff = self.modiff;
