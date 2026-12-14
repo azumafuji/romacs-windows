@@ -155,17 +155,14 @@ impl Leaf<'_> {
     /// in priority order that encodes C; for a Unicode character past the
     /// prioritized head, `unicode'; else `emacs' or `eight-bit'.
     pub fn char_charset_id(&mut self, c: u32) -> std::result::Result<usize, Fault> {
-        if c < 0x80 { return self.named_charset_id("ascii"); }
-        let builtins = self.builtin_charset_ids()?;
+        let builtins = self.builtin_charset_ids();
         self.char_charset_id_with(c, builtins)
     }
-    fn builtin_charset_ids(&mut self) -> std::result::Result<BuiltinCharsetIds, Fault> {
-        Ok(BuiltinCharsetIds {
-            ascii: self.named_charset_id("ascii")?,
-            unicode: self.named_charset_id("unicode")?,
-            emacs: self.named_charset_id("emacs")?,
-            eight_bit: self.named_charset_id("eight-bit")?,
-        })
+    /// Fixed IDs of the pre-Lisp built-in charsets (`ensure_charsets`),
+    /// independent of obarray mutations such as `(unintern "emacs" nil)`.
+    fn builtin_charset_ids(&mut self) -> BuiltinCharsetIds {
+        self.vm.ensure_charsets();
+        BuiltinCharsetIds { ascii: 0, unicode: 2, emacs: 3, eight_bit: 4 }
     }
     fn char_charset_id_with(&mut self, c: u32, builtins: BuiltinCharsetIds) -> std::result::Result<usize, Fault> {
         if c < 0x80 { return Ok(builtins.ascii); }
@@ -227,9 +224,9 @@ impl Leaf<'_> {
     pub fn find_charsets(&mut self, start: Value, end: Value, table: Value) -> super::super::Out {
         let (source, multibyte, is_ascii) = self.charset_source(start, end)?;
         let mut tables = Vec::new();
-        self.translation_char_tables(table, &mut HashSet::default(), &mut tables)?;
+        self.quittable(|cx| cx.translation_char_tables(table, &mut tables))?;
         if multibyte && is_ascii {
-            let ascii = self.named_charset_id("ascii")?;
+            let ascii = self.builtin_charset_ids().ascii;
             return Ok(self.list(&[self.charset_id_name(ascii)]));
         }
         let found = self.quittable(|cx| cx.scan_charsets(source, multibyte, &tables))?;
@@ -241,16 +238,11 @@ impl Leaf<'_> {
             let is_ascii = view.multibyte && view.chars == view.bytes.len();
             return Ok((CharsetSource::String(start), view.multibyte, is_ascii));
         }
-        let (s, e) = (self.vm.text_property_position(start)?, self.vm.text_property_position(end)?);
-        let (s, e) = (s.min(e), s.max(e));
-        let buffer = self.current_buffer()?;
-        let text = self.vm.current_text().map_err(Fault::Error)?;
-        let (Ok(s_off), Ok(e_off)) = (usize::try_from(s.wrapping_sub(1)), usize::try_from(e.wrapping_sub(1))) else {
-            return Err(Fault::Range3(buffer, start, end));
+        let (s, e) = self.validate_region(start, end)?;
+        let (Ok(s_off), Ok(e_off)) = (usize::try_from(s - 1), usize::try_from(e - 1)) else {
+            return Err(Fault::Error("Args out of range".into()));
         };
-        if s < 1 || e_off > text.len_chars() {
-            return Err(Fault::Range3(buffer, start, end));
-        }
+        let text = self.vm.current_text().map_err(Fault::Error)?;
         let from = text.byte_of_char(crate::coordinates::CharOffset(s_off)).map_err(Fault::Error)?.0;
         let to = text.byte_of_char(crate::coordinates::CharOffset(e_off)).map_err(Fault::Error)?.0;
         let multibyte = text.multibyte();
@@ -263,7 +255,7 @@ impl Leaf<'_> {
         multibyte: bool,
         tables: &[Value],
     ) -> std::result::Result<std::collections::BTreeSet<usize>, Fault> {
-        let builtins = self.builtin_charset_ids()?;
+        let builtins = self.builtin_charset_ids();
         if multibyte {
             self.scan_multibyte_charsets(source, tables, builtins)
         } else {
@@ -723,6 +715,39 @@ mod tests {
         assert_eq!(
             vm.display(got).unwrap(),
             "(nil (ascii) (ascii) (ascii eight-bit) (eight-bit) (ascii eight-bit) (ascii) (ascii iso-8859-1 unicode) (ascii iso-8859-1) ((ascii iso-8859-1 unicode) (ascii iso-8859-1) (ascii)) (nil (ascii eight-bit) (eight-bit)))"
+        );
+    }
+
+    #[test]
+    fn find_charsets_narrowed_uninterned_builtin_and_dag_tables() {
+        let mut vm = Vm::new();
+        let got = vm.eval_source_raw(
+            "(list
+               ;; Narrowed buffer rejects inaccessible positions
+               (with-temp-buffer
+                 (insert \"abc\")
+                 (narrow-to-region 2 3)
+                 (condition-case e (find-charset-region 1 2) (args-out-of-range (car e))))
+               ;; Shared DAG translation table applies sublist twice, while true cycle errors
+               (let* ((t1 (make-char-table 'translation-table))
+                      (_ (aset t1 ?a ?b))
+                      (_ (aset t1 ?b ?é))
+                      (xs (list t1))
+                      (cyc (list t1)))
+                 (setcdr cyc cyc)
+                 (set-charset-priority 'iso-8859-1)
+                 (list (find-charset-string (string-to-multibyte \"aλ\") (list xs xs))
+                       (condition-case e (find-charset-string \"a\" cyc) (circular-list (car e)))))
+               ;; Uninterning builtin charset names does not break find-charset / char-charset
+               (progn
+                 (unintern \"emacs\" nil)
+                 (unintern \"unicode\" nil)
+                 (list (symbolp (char-charset ?λ))
+                       (length (find-charset-string (string-to-multibyte \"aλ\"))))))",
+        ).unwrap();
+        assert_eq!(
+            vm.display(got).unwrap(),
+            "(args-out-of-range ((iso-8859-1 unicode) circular-list) (t 2))"
         );
     }
 }

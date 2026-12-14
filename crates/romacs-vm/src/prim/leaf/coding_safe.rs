@@ -34,19 +34,36 @@ impl Leaf<'_> {
             if self.kind(standard) == Kind::CharTable { tables.push(standard); }
         }
         let mut out = Vec::new();
-        let mut seen = HashSet::default();
-        for table in tables { self.translation_char_tables(table, &mut seen, &mut out)?; }
+        for table in tables { self.translation_char_tables(table, &mut out)?; }
         Ok(out)
     }
     /// translate_char's walk: a char-table, or the tables of each element
-    /// of a list; anything else translates nothing.
-    pub(crate) fn translation_char_tables(&self, table: Value, seen: &mut HashSet<u64>, out: &mut Vec<Value>) -> std::result::Result<(), Fault> {
-        if self.kind(table) == Kind::CharTable { out.push(table); return Ok(()); }
-        let mut tail = table;
-        while let Some((car, cdr)) = self.pair(tail) {
-            if !seen.insert(tail.0) { return Err(Fault::Circular(table)); }
-            self.translation_char_tables(car, seen, out)?;
-            tail = cdr;
+    /// of a list; anything else translates nothing. Iterative with active-path
+    /// cycle detection so shared DAG sublists like `(list xs xs)` apply `xs`
+    /// twice (matching GNU) while true cycles signal `circular-list`.
+    pub(crate) fn translation_char_tables(&mut self, table: Value, out: &mut Vec<Value>) -> std::result::Result<(), Fault> {
+        enum Frame { Visit(Value), Leave(u64) }
+        let mut stack = vec![Frame::Visit(table)];
+        let mut active = HashSet::default();
+        let mut steps = super::quit_poll::Steps::default();
+        while let Some(frame) = stack.pop() {
+            if steps.tick() { self.native_poll()?; }
+            match frame {
+                Frame::Leave(cell) => { active.remove(&cell); }
+                Frame::Visit(val) => {
+                    if self.kind(val) == Kind::CharTable {
+                        out.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+                        out.push(val);
+                        continue;
+                    }
+                    let Some((car, cdr)) = self.pair(val) else { continue };
+                    if !active.insert(val.0) { return Err(Fault::Circular(table)); }
+                    stack.try_reserve(3).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+                    stack.push(Frame::Leave(val.0));
+                    if self.pair(cdr).is_some() { stack.push(Frame::Visit(cdr)); }
+                    stack.push(Frame::Visit(car));
+                }
+            }
         }
         Ok(())
     }

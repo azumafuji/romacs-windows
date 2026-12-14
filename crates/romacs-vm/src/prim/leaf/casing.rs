@@ -453,11 +453,12 @@ impl Leaf<'_> {
             while at < to && taken < CASE_CHUNK {
                 if let Some((slice, off)) = cur.internal_bytes_at(at) {
                     let avail = &slice[at - off..(to - off).min(slice.len())];
-                    let take = avail.len().min(CASE_CHUNK - taken);
-                    if avail[..take].is_ascii() {
-                        codes.extend(avail[..take].iter().map(|&byte| u32::from(byte)));
-                        at += take;
-                        taken += take;
+                    let limit = avail.len().min(CASE_CHUNK - taken);
+                    let ascii_len = avail[..limit].iter().take_while(|&&b| b < 0x80).count();
+                    if ascii_len > 0 {
+                        codes.extend(avail[..ascii_len].iter().map(|&byte| u32::from(byte)));
+                        at += ascii_len;
+                        taken += ascii_len;
                         continue;
                     }
                 }
@@ -561,31 +562,31 @@ impl Leaf<'_> {
             let text = self.vm.buffer_text(buffer, start, end)?;
             self.vm.record_delete(index, start, text, false).map_err(Fault::Error)?;
         }
-        let (edited, added) = match plan {
-            CasePlan::SameLength(CaseSpan { out, span }) => {
-                let edited = match span {
-                    Some((chars, bytes)) => {
-                        let mut target = self.vm.text_at_mut(index).map_err(Fault::Error)?;
-                        let from = target.read().byte_of_char(crate::coordinates::CharOffset((start - 1) as usize + chars.start)).map_err(Fault::Error)?;
-                        let to = target.read().byte_of_char(crate::coordinates::CharOffset((start - 1) as usize + chars.end)).map_err(Fault::Error)?;
-                        target.overwrite(from..to, &out[bytes]).map_err(Fault::Error)?;
-                        Some((start + chars.start as i64, start + chars.end as i64, 0))
-                    }
-                    None => None,
-                };
-                (edited, 0)
-            }
+        let mut added = 0i64;
+        let applied: std::result::Result<Option<(i64, i64, i64)>, Fault> = match plan {
+            CasePlan::SameLength(CaseSpan { out, span }) => match span {
+                Some((chars, bytes)) => {
+                    let mut target = self.vm.text_at_mut(index).map_err(Fault::Error)?;
+                    let from = target.read().byte_of_char(crate::coordinates::CharOffset((start - 1) as usize + chars.start)).map_err(Fault::Error)?;
+                    let to = target.read().byte_of_char(crate::coordinates::CharOffset((start - 1) as usize + chars.end)).map_err(Fault::Error)?;
+                    target.overwrite(from..to, &out[bytes]).map_err(Fault::Error)?;
+                    Ok(Some((start + chars.start as i64, start + chars.end as i64, 0)))
+                }
+                None => Ok(None),
+            },
             CasePlan::Bulk(Some(bulk)) => {
-                batch::apply_bulk_plan(self, index, &bulk)?;
-                (Some((bulk.first_char, bulk.last_char, bulk.added_chars)), bulk.added_chars)
+                match self.quittable(|cx| batch::apply_bulk_plan(cx, index, &bulk, &mut added)) {
+                    Ok(()) => Ok(bulk.has_change.then_some((bulk.first_char, bulk.last_char, bulk.added_chars))),
+                    Err(err) => Err(err),
+                }
             }
-            CasePlan::Bulk(None) => (None, 0),
+            CasePlan::Bulk(None) => Ok(None),
         };
         self.vm.display_state.version += 1;
         if recording {
             self.vm.record_insert(index, start, end - start + added, false).map_err(Fault::Error)?;
         }
-        Ok(edited)
+        applied
     }
 }
 
@@ -634,7 +635,7 @@ impl CaseSpan {
 
 #[cfg(test)]
 mod tests {
-    use super::CaseSpan;
+    use super::{CasePlan, CaseSpan, Leaf, RegionCase, batch};
 
     #[test]
     fn the_changes_are_one_span_from_the_first_to_the_last() {
@@ -699,6 +700,44 @@ mod tests {
     }
 
     #[test]
+    fn batched_casing_modiff_tick_and_unstorable_prefix_undo_parity() {
+        let mut vm = crate::Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        let got = vm.eval_source_raw(
+            "(list
+               ;; buffer-chars-modified-tick delta == 6 on \"ßß\" without AND with overlay
+               (with-temp-buffer
+                 (insert \"ßß\")
+                 (let ((t0 (buffer-chars-modified-tick)))
+                   (upcase-region 1 3)
+                   (list (- (buffer-chars-modified-tick) t0) (buffer-string))))
+               (with-temp-buffer
+                 (insert \"ßß\")
+                 (make-overlay 1 2)
+                 (let ((t0 (buffer-chars-modified-tick)))
+                   (upcase-region 1 3)
+                   (list (- (buffer-chars-modified-tick) t0) (buffer-string))))
+               ;; Unstorable mapping applies prefix cleanly with paired undo records
+               (with-temp-buffer
+                 (let* ((up (char-table-extra-slot (current-case-table) 0))
+                        (old (aref up 20013)))
+                   (unwind-protect
+                       (progn
+                         (aset up 20013 #x200000)
+                         (insert (string ?a ?b 20013 ?c ?d))
+                         (setq buffer-undo-list nil)
+                         (let ((err (condition-case e (upcase-region 1 (point-max)) (error (car e)))))
+                           (list err (append (buffer-string) nil)
+                                 (car buffer-undo-list) (car (cdr buffer-undo-list)))))
+                     (aset up 20013 old)))))",
+        ).unwrap();
+        assert_eq!(
+            vm.display(got).unwrap(),
+            "((6 \"SSSS\") (6 \"SSSS\") (error (65 66 20013 99 100) (1 . 6) (\"ab中cd\" . -1)))"
+        );
+    }
+
+    #[test]
     fn batched_casing_indirect_buffer_and_quit_safety() {
         let mut vm = crate::Vm::new();
         vm.install_lisp_prelude().unwrap();
@@ -716,5 +755,38 @@ mod tests {
                        (with-current-buffer b1 (list (buffer-string) (point))))))",
         ).unwrap();
         assert_eq!(vm.display(got).unwrap(), "(\"ASSBİC\" 5 (\"ASSBİC\" 5))");
+
+        // Actual mid-application quit on a 600-`ß` buffer with overlay + paired undo!
+        vm.eval_source_raw(
+            "(progn
+               (set-buffer (get-buffer-create \"case-quit\"))
+               (erase-buffer)
+               (insert (make-string 600 ?ß))
+               (make-overlay 1 10)
+               (setq buffer-undo-list nil))",
+        ).unwrap();
+        let signal = std::sync::Arc::new(crate::QuitSignal::new());
+        vm.share_quit_signal(signal.clone());
+        vm.enter_busy();
+        let plan = {
+            let mut leaf = Leaf { vm: &mut vm };
+            leaf.region_case_plan(1, 601, RegionCase::Up).ok().unwrap()
+        };
+        let CasePlan::Bulk(Some(bulk)) = plan else { panic!("expected BulkPlan") };
+        assert!(signal.interrupt());
+        let index = vm.buffer_index().unwrap();
+        let buffer = vm.buffer_cell();
+        let text = vm.buffer_text(buffer, 1, 601).ok().unwrap();
+        vm.record_delete(index, 1, text, false).unwrap();
+        let mut added = 0i64;
+        let res = {
+            let mut leaf = Leaf { vm: &mut vm };
+            leaf.quittable(|cx| batch::apply_bulk_plan(cx, index, &bulk, &mut added))
+        };
+        assert!(res.is_err(), "stepwise overlay casing must honor quit after first batch");
+        assert_eq!(added, 256, "exactly one 256-edit batch applied before quit");
+        vm.record_insert(index, 1, 600 + added, false).unwrap();
+        let after = vm.eval_source_raw("(list (buffer-size) (car buffer-undo-list))").unwrap();
+        assert_eq!(vm.display(after).unwrap(), "(856 (1 . 857))");
     }
 }

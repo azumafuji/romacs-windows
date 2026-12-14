@@ -8,6 +8,8 @@ use super::*;
 const STRIPE_WORDS: usize = 16;
 /// Bit-word operations between quit polls (~0.3 ms max between checks).
 const POLL_WORD_OPS: usize = 1 << 16;
+/// Byte/character chunk size between quit polls during prefix/suffix stripping & decoding.
+const POLL_PREPROCESS: usize = 64 * 1024;
 
 fn borrowed_str<'a>(cx: &'a Leaf<'_>, val: Value) -> std::result::Result<crate::lstring::StrView<'a>, Fault> {
     cx.string_ref(val).ok_or_else(|| Fault::Wrong("stringp", val))
@@ -15,56 +17,70 @@ fn borrowed_str<'a>(cx: &'a Leaf<'_>, val: Value) -> std::result::Result<crate::
 
 defsubr! { name = "string-distance", gnu = "fns.c:272", effect = Pure,
 fn string_distance(cx, string1: Value, string2: Value; optional bytecompare: Value) {
-    let s1 = borrowed_str(cx, string1)?;
-    let s2 = borrowed_str(cx, string2)?;
-    let bytes_mode = bytecompare != Value::NIL
-        || (!s1.multibyte && !s2.multibyte)
-        || (s1.bytes.len() == s1.chars && s2.bytes.len() == s2.chars);
-    let dist = if bytes_mode {
-        distance_bytes_entry(cx, string1, string2)?
+    let (bytes_mode, empty_dist) = {
+        let s1 = borrowed_str(cx, string1)?;
+        let s2 = borrowed_str(cx, string2)?;
+        let bytes_mode = bytecompare != Value::NIL
+            || (!s1.multibyte && !s2.multibyte)
+            || (s1.bytes.len() == s1.chars && s2.bytes.len() == s2.chars);
+        let empty = if s1.bytes.is_empty() || s2.bytes.is_empty() {
+            Some(if bytes_mode {
+                s1.bytes.len().max(s2.bytes.len())
+            } else {
+                s1.chars.max(s2.chars)
+            })
+        } else {
+            None
+        };
+        (bytes_mode, empty)
+    };
+    let dist = if let Some(d) = empty_dist {
+        d
     } else {
-        distance_chars_entry(cx, string1, string2)?
+        cx.quittable(|cx| {
+            if bytes_mode {
+                distance_bytes_entry(cx, string1, string2)
+            } else {
+                distance_chars_entry(cx, string1, string2)
+            }
+        })?
     };
     let dist = i64::try_from(dist).map_err(|_| Fault::Error("string too long".into()))?;
     Value::integer(dist).map_err(Fault::Error)
 }}
 
 fn distance_bytes_entry(cx: &mut Leaf<'_>, s1_val: Value, s2_val: Value) -> std::result::Result<usize, Fault> {
-    let (p_val, p_off, p_len, t_val, t_off, t_len) = {
-        let b1 = borrowed_str(cx, s1_val)?.bytes;
-        let b2 = borrowed_str(cx, s2_val)?.bytes;
-        let (off, l1, l2) = strip_affixes_u8(b1, b2);
-        if l1 == 0 || l2 == 0 {
-            return Ok(l1.max(l2));
-        }
-        if l1 <= l2 {
-            (s1_val, off, l1, s2_val, off, l2)
-        } else {
-            (s2_val, off, l2, s1_val, off, l1)
-        }
+    let (off, l1, l2) = strip_affixes_u8_polled(cx, s1_val, s2_val)?;
+    if l1 == 0 || l2 == 0 {
+        return Ok(l1.max(l2));
+    }
+    let ((p_val, p_off, p_len), (t_val, t_off, t_len)) = if l1 <= l2 {
+        ((s1_val, off, l1), (s2_val, off, l2))
+    } else {
+        ((s2_val, off, l2), (s1_val, off, l1))
     };
     if p_len <= 64 && t_len <= POLL_WORD_OPS {
         let p = &borrowed_str(cx, p_val)?.bytes[p_off..p_off + p_len];
         let t = &borrowed_str(cx, t_val)?.bytes[t_off..t_off + t_len];
         return Ok(myers_single_u8(p, t));
     }
-    cx.quittable(|cx| myers_u8_polled(cx, (p_val, p_off, p_len), (t_val, t_off, t_len)))
+    myers_u8_polled(cx, (p_val, p_off, p_len), (t_val, t_off, t_len))
 }
 
 fn distance_chars_entry(cx: &mut Leaf<'_>, s1_val: Value, s2_val: Value) -> std::result::Result<usize, Fault> {
-    let (a, b) = {
+    let (m1, m2, len1, len2) = {
         let s1 = borrowed_str(cx, s1_val)?;
         let s2 = borrowed_str(cx, s2_val)?;
-        let (r1, r2) = if s1.multibyte && s2.multibyte {
-            strip_multibyte_bytes(s1.bytes, s2.bytes)
-        } else {
-            (s1.bytes, s2.bytes)
-        };
-        let a = decode_chars_fallible(r1, s1.multibyte)?;
-        let b = decode_chars_fallible(r2, s2.multibyte)?;
-        (a, b)
+        (s1.multibyte, s2.multibyte, s1.bytes.len(), s2.bytes.len())
     };
-    let (off, l1, l2) = strip_affixes_u32(&a, &b);
+    let (r1, r2) = if m1 && m2 {
+        strip_multibyte_ranges_polled(cx, s1_val, s2_val)?
+    } else {
+        (0..len1, 0..len2)
+    };
+    let a = decode_chars_polled(cx, s1_val, r1, m1)?;
+    let b = decode_chars_polled(cx, s2_val, r2, m2)?;
+    let (off, l1, l2) = strip_affixes_u32_polled(cx, &a, &b)?;
     if l1 == 0 || l2 == 0 {
         return Ok(l1.max(l2));
     }
@@ -76,18 +92,105 @@ fn distance_chars_entry(cx: &mut Leaf<'_>, s1_val: Value, s2_val: Value) -> std:
     if pat.len() <= 64 && txt.len() <= POLL_WORD_OPS {
         return Ok(myers_single_u32(pat, txt));
     }
-    cx.quittable(|cx| myers_u32_polled(cx, pat, txt))
+    myers_u32_polled(cx, pat, txt)
 }
 
-fn decode_chars_fallible(bytes: &[u8], multibyte: bool) -> std::result::Result<Vec<u32>, Fault> {
+fn decode_chars_polled(
+    cx: &mut Leaf<'_>,
+    val: Value,
+    range: std::ops::Range<usize>,
+    multibyte: bool,
+) -> std::result::Result<Vec<u32>, Fault> {
     let mut out = Vec::new();
-    let est = if multibyte { bytes.len() / 2 } else { bytes.len() };
+    let len = range.len();
+    let est = if multibyte { len / 2 } else { len };
     out.try_reserve(est).map_err(|_| Fault::Error("Memory exhausted".into()))?;
-    for c in (crate::lstring::StrView { bytes, chars: 0, multibyte }).chars() {
-        out.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
-        out.push(c);
+    let mut at = range.start;
+    while at < range.end {
+        if at > range.start { cx.native_poll()?; }
+        let s = borrowed_str(cx, val)?.bytes;
+        let mut end = (at + POLL_PREPROCESS).min(range.end);
+        while multibyte && end < range.end && (s[end] & 0xc0 == 0x80) {
+            end += 1;
+        }
+        for c in (crate::lstring::StrView { bytes: &s[at..end], chars: 0, multibyte }).chars() {
+            out.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+            out.push(c);
+        }
+        at = end;
     }
     Ok(out)
+}
+
+fn common_prefix_u8_polled(cx: &mut Leaf<'_>, s1: Value, s2: Value) -> std::result::Result<usize, Fault> {
+    let total = borrowed_str(cx, s1)?.bytes.len().min(borrowed_str(cx, s2)?.bytes.len());
+    let mut at = 0;
+    while at < total {
+        if at > 0 { cx.native_poll()?; }
+        let end = (at + POLL_PREPROCESS).min(total);
+        let b1 = &borrowed_str(cx, s1)?.bytes[at..end];
+        let b2 = &borrowed_str(cx, s2)?.bytes[at..end];
+        let m = common_prefix_u8(b1, b2);
+        at += m;
+        if m < end - (at - m) { break; }
+    }
+    Ok(at)
+}
+
+fn common_suffix_u8_polled(cx: &mut Leaf<'_>, s1: Value, s2: Value, pre: usize) -> std::result::Result<usize, Fault> {
+    let (n1, n2) = (borrowed_str(cx, s1)?.bytes.len(), borrowed_str(cx, s2)?.bytes.len());
+    let total = (n1 - pre).min(n2 - pre);
+    let mut s = 0;
+    while s < total {
+        if s > 0 { cx.native_poll()?; }
+        let step = (total - s).min(POLL_PREPROCESS);
+        let b1 = &borrowed_str(cx, s1)?.bytes[n1 - s - step..n1 - s];
+        let b2 = &borrowed_str(cx, s2)?.bytes[n2 - s - step..n2 - s];
+        let m = common_suffix_u8(b1, b2);
+        s += m;
+        if m < step { break; }
+    }
+    Ok(s)
+}
+
+fn strip_affixes_u8_polled(cx: &mut Leaf<'_>, s1: Value, s2: Value) -> std::result::Result<(usize, usize, usize), Fault> {
+    let (n1, n2) = (borrowed_str(cx, s1)?.bytes.len(), borrowed_str(cx, s2)?.bytes.len());
+    if n1.min(n2) <= POLL_PREPROCESS {
+        let b1 = borrowed_str(cx, s1)?.bytes;
+        let b2 = borrowed_str(cx, s2)?.bytes;
+        return Ok(strip_affixes_u8(b1, b2));
+    }
+    let pre = common_prefix_u8_polled(cx, s1, s2)?;
+    let suf = common_suffix_u8_polled(cx, s1, s2, pre)?;
+    Ok((pre, n1 - pre - suf, n2 - pre - suf))
+}
+
+fn strip_multibyte_ranges_polled(
+    cx: &mut Leaf<'_>,
+    s1: Value,
+    s2: Value,
+) -> std::result::Result<(std::ops::Range<usize>, std::ops::Range<usize>), Fault> {
+    let (n1, n2) = (borrowed_str(cx, s1)?.bytes.len(), borrowed_str(cx, s2)?.bytes.len());
+    let mut pre = common_prefix_u8_polled(cx, s1, s2)?;
+    {
+        let a = borrowed_str(cx, s1)?.bytes;
+        let b = borrowed_str(cx, s2)?.bytes;
+        while pre > 0
+            && (a.get(pre).is_some_and(|&c| c & 0xc0 == 0x80)
+                || b.get(pre).is_some_and(|&c| c & 0xc0 == 0x80))
+        {
+            pre -= 1;
+        }
+    }
+    let mut suf = common_suffix_u8_polled(cx, s1, s2, pre)?;
+    {
+        let a = borrowed_str(cx, s1)?.bytes;
+        let b = borrowed_str(cx, s2)?.bytes;
+        while suf > 0 && (a[n1 - suf] & 0xc0 == 0x80 || b[n2 - suf] & 0xc0 == 0x80) {
+            suf -= 1;
+        }
+    }
+    Ok((pre..n1 - suf, pre..n2 - suf))
 }
 
 fn strip_affixes_u8(a: &[u8], b: &[u8]) -> (usize, usize, usize) {
@@ -122,31 +225,29 @@ fn common_suffix_u8(a: &[u8], b: &[u8]) -> usize {
     s
 }
 
-/// Strip matching prefix/suffix bytes of two multibyte GNU-internal strings,
-/// backing off to character boundaries (`byte & 0xc0 != 0x80`).
-fn strip_multibyte_bytes<'a>(a: &'a [u8], b: &'a [u8]) -> (&'a [u8], &'a [u8]) {
-    let mut pre = common_prefix_u8(a, b);
-    while pre > 0
-        && (a.get(pre).is_some_and(|&c| c & 0xc0 == 0x80)
-            || b.get(pre).is_some_and(|&c| c & 0xc0 == 0x80))
-    {
-        pre -= 1;
+fn strip_affixes_u32_polled(cx: &mut Leaf<'_>, a: &[u32], b: &[u32]) -> std::result::Result<(usize, usize, usize), Fault> {
+    let min_len = a.len().min(b.len());
+    let mut pre = 0;
+    while pre < min_len {
+        if pre > 0 { cx.native_poll()?; }
+        let end = (pre + POLL_PREPROCESS).min(min_len);
+        let m = a[pre..end].iter().zip(&b[pre..end]).take_while(|(x, y)| x == y).count();
+        pre += m;
+        if m < end - (pre - m) { break; }
     }
     let (ra, rb) = (&a[pre..], &b[pre..]);
-    let mut suf = common_suffix_u8(ra, rb);
-    while suf > 0
-        && (ra[ra.len() - suf] & 0xc0 == 0x80 || rb[rb.len() - suf] & 0xc0 == 0x80)
-    {
-        suf -= 1;
+    let rem_min = ra.len().min(rb.len());
+    let mut suf = 0;
+    while suf < rem_min {
+        if suf > 0 { cx.native_poll()?; }
+        let step = (rem_min - suf).min(POLL_PREPROCESS);
+        let sa = &ra[ra.len() - suf - step..ra.len() - suf];
+        let sb = &rb[rb.len() - suf - step..rb.len() - suf];
+        let m = sa.iter().rev().zip(sb.iter().rev()).take_while(|(x, y)| x == y).count();
+        suf += m;
+        if m < step { break; }
     }
-    (&ra[..ra.len() - suf], &rb[..rb.len() - suf])
-}
-
-fn strip_affixes_u32(a: &[u32], b: &[u32]) -> (usize, usize, usize) {
-    let pre = a.iter().zip(b).take_while(|(x, y)| x == y).count();
-    let (ra, rb) = (&a[pre..], &b[pre..]);
-    let suf = ra.iter().rev().zip(rb.iter().rev()).take_while(|(x, y)| x == y).count();
-    (pre, ra.len() - suf, rb.len() - suf)
+    Ok((pre, ra.len() - suf, rb.len() - suf))
 }
 
 /// One 64-bit Myers/Hyyrö bit-parallel DP word step.
@@ -508,7 +609,10 @@ mod tests {
     }
 
     fn run_u32(a: &[u32], b: &[u32]) -> usize {
-        let (off, l1, l2) = strip_affixes_u32(a, b);
+        let pre = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+        let (ra, rb) = (&a[pre..], &b[pre..]);
+        let suf = ra.iter().rev().zip(rb.iter().rev()).take_while(|(x, y)| x == y).count();
+        let (off, l1, l2) = (pre, ra.len() - suf, rb.len() - suf);
         if l1 == 0 || l2 == 0 { return l1.max(l2); }
         let (pat, txt) = if l1 <= l2 { (&a[off..off + l1], &b[off..off + l2]) } else { (&b[off..off + l2], &a[off..off + l1]) };
         if pat.len() <= 64 { return myers_single_u32(pat, txt); }
@@ -589,5 +693,17 @@ mod tests {
                      (string-distance \"αβγδε\" \"αβΧδε\" t)))",
         ).unwrap();
         assert_eq!(vm.display(got).unwrap(), "(0 1 2 2 1 0 3 1 1)");
+    }
+
+    #[test]
+    fn string_distance_quits_during_preprocessing() {
+        let mut vm = Vm::new();
+        vm.eval_source_raw("(setq sd-a (make-string 200000 ?a) sd-b (make-string 200000 ?a))").unwrap();
+        let signal = std::sync::Arc::new(crate::QuitSignal::new());
+        vm.share_quit_signal(signal.clone());
+        vm.enter_busy();
+        assert!(signal.interrupt());
+        let err = vm.eval_source_raw("(string-distance sd-a sd-b)").unwrap_err();
+        assert!(err.contains("quit"), "expected quit during prefix stripping, got {err}");
     }
 }
