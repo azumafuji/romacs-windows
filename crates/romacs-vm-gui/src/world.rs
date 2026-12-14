@@ -358,7 +358,7 @@ pub fn store_warning_form(reason: &str) -> String {
 /// store's checks keep a directory another local user owns, or could swap,
 /// from handing this session an image of theirs, which runs as code.
 /// Without them booting from source is the only start, as with
-/// ROMACS_WORLD=off, and a line in *Messages* says so, unshown.
+/// `ROMACS_WORLD=off`, and a line in *Messages* says so, unshown.
 fn store_note_form(reason: &str, images: bool) -> String {
     if !images {
         return "(let ((inhibit-message t)) (message \"Romacs started from source: this system has no world images yet\"))".to_owned();
