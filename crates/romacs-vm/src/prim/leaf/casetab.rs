@@ -346,6 +346,7 @@ impl Leaf<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Vm;
 
     fn roots(vm: &Vm, buffer: Value) -> [Value; 4] {
         match vm.object_if(buffer).unwrap() {

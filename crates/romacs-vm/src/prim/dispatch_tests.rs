@@ -124,11 +124,11 @@ defsubr! { name = "romacs--many-leaf-test", gnu = "data.c:1", effect = Pure,
 fn many_leaf(cx; rest args) { Ok(Value::integer(args.len() as i64).unwrap()) }}
 defsubr! { name = "romacs--optional-call-test", gnu = "data.c:1", effect = Pure,
 fn optional_call(cx, required: Integer; optional extra: Value) -> Step {
-    Ok(Step::Done(extra))
+    Step::Done(extra)
 }}
 defsubr! { name = "romacs--many-call-test", gnu = "data.c:1", effect = Pure,
 fn many_call(cx, required: Integer; rest args) -> Step {
-    Ok(Step::Done(Value::integer(args.len() as i64).unwrap()))
+    Step::Done(Value::integer(args.len() as i64).unwrap())
 }}
 defsubr! { name = "romacs--mixed-leaf-test", gnu = "data.c:1", effect = Pure,
 fn mixed_leaf(cx; optional extra: Value; rest args) {
@@ -136,7 +136,7 @@ fn mixed_leaf(cx; optional extra: Value; rest args) {
 }}
 defsubr! { name = "romacs--mixed-call-test", gnu = "data.c:1", effect = Pure,
 fn mixed_call(cx; optional extra: Value; rest args) -> Step {
-    Ok(Step::Done(cx.cons(extra, Value::integer(args.len() as i64).unwrap())))
+    Step::Done(cx.cons(extra, Value::integer(args.len() as i64).unwrap()))
 }}
 
 fn arity_result(

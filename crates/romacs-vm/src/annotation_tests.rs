@@ -1,4 +1,5 @@
 use super::*;
+use crate::{Form, data, text};
 
 #[test]
 fn keymap_query_preserves_the_threaded_register_allocation() {

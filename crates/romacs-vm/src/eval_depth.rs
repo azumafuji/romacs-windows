@@ -153,6 +153,7 @@ impl Vm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::forwarded;
 
     fn number(vm: &mut Vm, name: &str) -> i64 {
         let slot = vm.slot(name);

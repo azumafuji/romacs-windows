@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests {
     use crate::map_keymap::*;
+    use crate::{Vm, data};
     #[test]
     fn map_char_table_cursor_roots_its_shared_range() {
         let mut vm = Vm::new();

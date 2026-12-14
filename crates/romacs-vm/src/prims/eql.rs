@@ -9,6 +9,7 @@ fn eql(cx, first: Value, second: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Vm, prim::Leaf};
     #[test]
     fn native_bignum_eql_is_exact() {
         let mut vm = Vm::new();
@@ -17,7 +18,7 @@ mod tests {
         let a = cx.bigint(n.clone());
         let b = cx.bigint(n.clone());
         let c = cx.bigint(n + 1);
-        assert_eq!(eql(&mut cx, a, b).ok(), Some(Value::TRUE));
-        assert_eq!(eql(&mut cx, a, c).ok(), Some(Value::NIL));
+        assert_eq!(eql(&mut cx, a, b), Value::TRUE);
+        assert_eq!(eql(&mut cx, a, c), Value::NIL);
     }
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::{Arc, Closure, Form, Op};
 fn run(vm: &mut Vm, text: &str) -> Value { vm.eval_source_raw(text).unwrap() }
 #[test]
 fn obarray_compiled_call_retains_symbol_slot() {

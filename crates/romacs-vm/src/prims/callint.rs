@@ -937,6 +937,7 @@ fn oclosure_p(cx: &mut Leaf<'_>, fun: Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Vm;
 
     /// Every subr's interactive form that is Lisp, `(...)`, reads without the
     /// permission, as `call-interactively` reads it in a leaf: no `\N{NAME}`

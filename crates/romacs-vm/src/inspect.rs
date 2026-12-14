@@ -225,6 +225,7 @@ impl Vm {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::QuitSignal;
 
     /// One process, one inspection target: these tests take turns at it.
     static INSPECTION: std::sync::Mutex<()> = std::sync::Mutex::new(());

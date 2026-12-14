@@ -456,6 +456,7 @@ thread_local! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::threaded;
     fn form(text: &str) -> Form {
         Form::from_json(serde_json::from_str(text).unwrap()).unwrap()
     }

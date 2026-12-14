@@ -264,6 +264,7 @@ fn indirect_function(cx, object: Value; optional noerror: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Vm, data, prim::Body};
 
     fn printed(source: &str) -> String {
         let mut vm = Vm::new();

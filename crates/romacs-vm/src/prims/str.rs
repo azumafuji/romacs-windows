@@ -325,6 +325,7 @@ fn length_equal(cx, sequence: Value, length: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Vm, data};
     fn printed(source: &str) -> String {
         let mut vm = Vm::new();
         vm.set_collection_floor(1);

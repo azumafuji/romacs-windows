@@ -1860,6 +1860,7 @@ impl Vm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     /// A cache left stale by a collection that frees in place names nothing
     /// by the time a later one compacts: the old callee, the last closure
