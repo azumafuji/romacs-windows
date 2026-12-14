@@ -612,4 +612,5 @@ impl Text {
 mod contract;
 
 #[cfg(test)]
+#[path = "text/storage_tests.rs"]
 mod tests;

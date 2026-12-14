@@ -4,6 +4,7 @@ mod inherit;
 mod plist;
 mod yank;
 #[cfg(test)]
+#[path = "annotations/property_tests.rs"]
 mod tests;
 
 use defaults::{YANK_EXCLUDED, annotation_definition};
