@@ -2,11 +2,13 @@
 
 use crate::Rect;
 
+#[cfg(not(windows))]
 pub(crate) fn from_rect(rect: mupdf::Rect) -> Rect {
     [rect.x0, rect.y0, rect.x1, rect.y1]
 }
 
 /// The bounding box of a quad.
+#[cfg(not(windows))]
 pub(crate) fn from_quad(quad: &mupdf::Quad) -> Rect {
     let xs = [quad.ul.x, quad.ur.x, quad.ll.x, quad.lr.x];
     let ys = [quad.ul.y, quad.ur.y, quad.ll.y, quad.lr.y];

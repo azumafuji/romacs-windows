@@ -21,6 +21,9 @@ pub enum Error {
     Dropped,
     /// `MuPDF`'s wrapper panicked on this document; the worker's handle was reset.
     Panicked(String),
+    /// This build has no document engine: `MuPDF` is not built for its
+    /// platform (Windows, for now). Nothing was opened or rendered.
+    Unavailable,
 }
 
 impl fmt::Display for Error {
@@ -35,12 +38,14 @@ impl fmt::Display for Error {
             Error::EmptyRender => f.write_str("nothing to render: zero width, an empty page or an area off it"),
             Error::Dropped => f.write_str("the job was dropped: its document closed"),
             Error::Panicked(message) => write!(f, "the document engine panicked: {message}"),
+            Error::Unavailable => f.write_str("this build has no document engine: MuPDF is not built for Windows yet"),
         }
     }
 }
 
 impl std::error::Error for Error {}
 
+#[cfg(not(windows))]
 impl From<mupdf::Error> for Error {
     fn from(error: mupdf::Error) -> Self {
         match error {

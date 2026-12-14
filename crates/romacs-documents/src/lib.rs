@@ -12,16 +12,31 @@
 
 #![forbid(unsafe_code)]
 
+// MuPDF is not built for Windows yet (it needs libclang and an MSBuild build
+// of MuPDF): there, the engine is `engine_unavailable.rs`, whose every
+// operation answers `Error::Unavailable`.
+#[cfg(not(windows))]
+mod engine;
+#[cfg(windows)]
+#[path = "engine_unavailable.rs"]
 mod engine;
 mod error;
+#[cfg_attr(windows, expect(dead_code, reason = "only `union` serves Windows, where no page is ever rendered or selected"))]
 mod geometry;
 mod lines;
+#[cfg(not(windows))]
 mod mupdf_doc;
+#[cfg(not(windows))]
 mod oklab;
+#[cfg(not(windows))]
 mod queue;
+#[cfg(not(windows))]
 mod registry;
+#[cfg(not(windows))]
 mod render;
+#[cfg(not(windows))]
 mod select;
+#[cfg(not(windows))]
 mod worker;
 
 pub use engine::{Engine, JobHandle};

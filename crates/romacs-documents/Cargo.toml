@@ -7,7 +7,9 @@ license.workspace = true
 repository.workspace = true
 description = "The document engine behind Romacs's PDF viewer: MuPDF on a pool of worker threads"
 
-[dependencies]
+# MuPDF on every platform but Windows, where it is not built yet (it needs
+# libclang and an MSBuild build of MuPDF): src/engine_unavailable.rs.
+[target.'cfg(not(windows))'.dependencies]
 mupdf.workspace = true
 
 [lints]
