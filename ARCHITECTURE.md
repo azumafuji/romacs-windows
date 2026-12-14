@@ -18,10 +18,25 @@ publishes an immutable frame snapshot; the binary lays it out with
 thread draws it with `romacs-renderer-wgpu`.
 
 CPU-bound pure-Elisp batch work runs in pooled worker VMs (`isolate-spawn`)
-over frozen snapshots. Always-present local engines (mail, documents, terminal,
-spell) run in Rust, and stateful protocols, crash-prone runtimes or foreign
-ecosystems (CEF browser, agent host, keeper, BEAM services) run out of process
-over `AF_UNIX` sockets (`CONTRACT.md`).
+over frozen snapshots. Always-present local engines (mail, documents, spell)
+run in Rust. Stateful protocols, crash-prone runtimes and foreign ecosystems
+(CEF browser, terminal helper, agent host, keeper, BEAM services) run out
+of process over `AF_UNIX` sockets (`CONTRACT.md`).
+
+## Where to start
+
+- **Change a command.** Find its definition under [lisp/](lisp/). For a
+  primitive, search its Lisp name under [prims/](crates/romacs-vm/src/prims/).
+  The [VM guide](crates/romacs-vm/README.md) traces a form through evaluation.
+- **Change what a key does.** Start at [native input](crates/romacs-vm-gui/src/native.rs),
+  then the [command loop](crates/romacs-vm/src/command_loop/) and
+  [Lisp keyboard handling](lisp/vm/keyboard.el).
+- **Change what appears on screen.** Follow the [layout input](crates/romacs-layout-input/)
+  into [layout](crates/romacs-layout/), the [render thread](crates/romacs-display-runtime/src/render_thread/)
+  and [GPU rendering](crates/romacs-renderer-wgpu/).
+- **Work on agents.** Start with the [session API](lisp/agents/romacs-agent-api.el)
+  and [module map](lisp/agents/AGENTS.md). For messages crossing the process
+  boundary see the [agent protocol](doc/agent-protocol.org).
 
 ## Where things are
 
@@ -35,7 +50,7 @@ over `AF_UNIX` sockets (`CONTRACT.md`).
 | What a world image may hold | `crates/romacs-snapshot`, its derive in `crates/romacs-snapshot-derive` |
 | One Lisp machine (`romacs_vm::Vm`) | `crates/romacs-vm/src/lib.rs` |
 | The reader | `crates/romacs-vm/src/reader/` |
-| The interpreter and its dispatch | `crates/romacs-vm/src/threaded.rs` |
+| The interpreter and its dispatch | [Driver](crates/romacs-vm/src/threaded.rs), [instructions, calls, continuations and unwinding](crates/romacs-vm/src/threaded/) |
 | Garbage collection | `crates/romacs-vm/src/gc.rs`, `gc_mark.rs`; rooting types in `crates/romacs-brand` |
 | Primitives (`defsubr!`) | `crates/romacs-vm/src/prims/`, one file per subject |
 | Buffers, text and insertion | `crates/romacs-vm/src/buffer.rs`, `text.rs`, `insdel.rs` |
@@ -44,6 +59,7 @@ over `AF_UNIX` sockets (`CONTRACT.md`).
 | Windows, frames, the mode line | `crates/romacs-vm/src/window.rs`, `frame.rs`, `mode_line.rs` |
 | Keymaps and the command loop | `crates/romacs-vm/src/keymap.rs`, `command.rs` |
 | Regular expressions | `crates/romacs-regex` (GNU's regex-emacs.c, no evaluator) |
+| HTML and XML | [Readers and trees](crates/romacs-core/src/markup/), [Lisp conversion](crates/romacs-vm/src/prims/xml.rs) |
 | JSON scanning and sorted compact copy | `crates/romacs-json` (no evaluator) |
 | Spell checking: dictionaries, words, marks, the checking thread | `crates/romacs-vm/src/spell/` |
 | Syntax tables and scanning | `crates/romacs-vm/src/syntax_scan.rs`, `syntax_index.rs` |
@@ -65,6 +81,7 @@ over `AF_UNIX` sockets (`CONTRACT.md`).
 | Remote machines: multiplexed binary RPC agent, Tailscale direct transport, push-invalidated cache, and UI | `crates/romacs-remote-proto`, `crates/romacs-remote`, `lisp/remote/` |
 | External services: shared `CONTRACT.md` registry, private `AF_UNIX` NDJSON/JSON-RPC client, and `M-x romacs-services` UI | `lisp/session/romacs-service-core.el`, `lisp/session/romacs-service.el`, `lisp/session/romacs-service-socket.el`, `lisp/session/romacs-service-keeper.el`, `lisp/session/romacs-services-ui.el` |
 | The Lisp | `lisp/` by subsystem, ours (GNU's files at GNU's paths; GNU's later changes: `tools/lisp-upstream`); Romacs's own directories and `lisp/packages/` in `lisp/bundled.json` |
+| Session restore and checkpoints | [Warm restart](lisp/session/warm-restart.el), [checkpoint writer](lisp/session/romacs-checkpoint-write.el) |
 | What a session loads, in order | `lisp/session/romacs-loadup-bootstrap.el` |
 | Runtime data Lisp reads (`data-directory`) | `etc/` |
 | Fonts, icons, desktop entry, branding | `assets/` |
@@ -118,7 +135,7 @@ not.
 
 - **Checks:** `tools/check-derived` (derived files, pins, the smell and unsafe
   ratchets, the Python tests), `make gate-small` and `make gate-full` (Rust),
-  `make check` (Lisp). AGENTS.md says how to work here.
+  `make check` (Lisp). [Test commands](doc/testing.md) and [contributor rules](AGENTS.md).
 - **Unsafe:** a `// SAFETY:` comment on every site; a new site declares
   itself with `UNSAFE(reason)`.
 - **Smells:** each total held to the merge-base's by `tools/lib/smells.py`;

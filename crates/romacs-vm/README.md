@@ -1,51 +1,83 @@
-# romacs-vm
+# The Emacs Lisp machine
 
-Romacs's Elisp runtime: a Rust reader, lexical compiler, strand-private
-register VM, moving collector, source loader and local agent interface. The
-GUI host (`romacs-vm-gui`) runs on it: `--loadup` boots GNU's preloaded Lisp
-chain from source or restores it from a world image (`src/world`), and
-`--batch` does the same for noninteractive runs.
+The editor and the batch host both run on this crate. To change a command,
+[look in Lisp first](../../lisp/). To see how a form runs, follow it below.
+For the display and process boundaries see [the repository map](../../ARCHITECTURE.md).
 
-GNU 32.0.50 remains the semantic oracle. Deliberate departures belong in
-[the divergence ledger](../../ledger/divergences/README.md), beginning with scalar `aset` replacement.
-A recorded departure changes an exact expected result; it never disables a test.
+## Follow a form
 
-## Build and verify
-
-Run from the repository root with the configured Rust toolchain:
+Try `(+ 20 22)` from the repository root. The first command evaluates it.
+The second shows the compiler's instructions for the form alone.
 
 ```sh
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
-cargo build -p romacs-vm --bins
-cargo nextest run -p romacs-vm $(python3 tools/lib/test_modules.py targets romacs-vm)
-python3 crates/romacs-vm/tools/check_source.py \
-  --binary "$CARGO_TARGET_DIR/debug/romacs-vm" --output "$CARGO_TARGET_DIR/source-oracle.json"
+cargo build --profile gate --locked --offline -p romacs-vm --bin romacs-vm
+vm="${CARGO_TARGET_DIR:-target}/gate/romacs-vm"
+printf '%s\n' '(+ 20 22)' | "$vm" --source
+printf '%s\n' '(+ 20 22)' | "$vm" --source --dump-ir
 ```
 
-`-p romacs-vm` builds and tests this runtime without the GUI host.
-The test line runs the library's tests and the `all` target, which holds every
-`tests/FILE.rs` as a module, each test in a process of its own as the gates run
-them. A bare `cargo test -p romacs-vm` also builds each file as a target of its
-own and runs its tests a second time; `cargo test -p romacs-vm --test FILE`
-runs one file.
+1. [main.rs](src/main.rs) reads the request. [vm_init.rs](src/vm_init.rs)
+   builds the machine. Source evaluation loads the Lisp prelude in
+   [this order](src/prims/mod.rs). The IR-only path skips the prelude.
+2. [handle.rs](src/handle.rs) exposes `Vm::eval_source`.
+   [The reader](src/reader/mod.rs) reads top-level forms in order.
+   [Expansion](src/expand.rs), [compilation](src/compile.rs) and
+   [the intermediate representation](src/ir.rs) turn a form into a function.
+3. [threaded.rs](src/threaded.rs) drives execution.
+   [Instructions](src/threaded/inst.rs) are lowered from the readable IR.
+   The [execution modules](src/threaded/) handle calls, returns, signals
+   and unwinding. [Registers](src/registers.rs) keep active values reachable.
+4. [Primitive dispatch](src/prim/dispatch.rs) connects Lisp names to native
+   operations. Search for the name in [prims/](src/prims/). A primitive
+   gets the [leaf operations](src/prim/leaf/) it can perform directly.
+   If it needs a Lisp callback it can return a call request with the values
+   to keep, or use a [Lisp loop](../../lisp/vm/prelude.el).
+5. Results cross [the heap boundary](src/handle.rs) as a `Local` borrowing
+   the VM. Root values that must survive another evaluation or collection.
+   [The collector](src/gc.rs) traces and rewrites those references.
+
+## Find the owner
+
+| When changing | Start here |
+| --- | --- |
+| Machine state and initialization | [Vm](src/lib.rs), [constructor](src/vm_init.rs) |
+| Files, features, autoloads | [Loader](src/loader.rs), [autoload](src/autoload.rs), [compiled Lisp](src/compiled_lisp/) |
+| Startup or persisted sessions | [Worlds](src/world/), [editor loadup](../romacs-vm-gui/src/loadup.rs), [session restore](../../lisp/session/warm-restart.el) |
+| Keyboard input and waiting | [Command loop](src/command_loop/), [parked turns](src/park.rs), [write claims](../romacs-core/src/claims.rs) |
+| Buffers and their contents | [Buffer identity](src/buffer.rs), [text operations](src/text.rs), [versioned store](../romacs-store/) |
+| New native behavior | [Declarations](src/prims/), [leaf interface](src/prim/leaf.rs), [primitive contract](src/prim.rs) |
+| A primitive that predates `defsubr!` | [Legacy registry](src/legacy_prim/registry.rs) |
+| HTML or XML | [Plain Rust parsers](../romacs-core/src/markup/), [Lisp conversion](src/prims/xml.rs) |
+| A behavior that differs from GNU | [Divergences by ID](../../ledger/divergences/), [the pinned oracle](../../ledger/parity-reference.toml) |
+
+## Check a change
+
+Read [the local rules](AGENTS.md). Use one integration target while editing,
+for example `cargo test --profile gate --locked --offline -p romacs-vm --test heap_boundary`.
+For a broader run use the [grouped targets](../../doc/testing.md#rust) to avoid
+building every test file twice.
+
+```sh
+cargo nextest run --cargo-profile gate --locked --offline -p romacs-vm $(python3 tools/lib/test_modules.py targets romacs-vm)
+```
 
 ## Source and agent requests
 
 `romacs-vm --source` evaluates UTF-8 source on stdin, sequentially by top-level
 form, on the VM's Lisp prelude (`mapcar` and the rest). The prelude's runtime
-tree must be discoverable: a build in its target directory or an installed
-binary finds it; a copied binary needs `ROMACS_RUNTIME_ROOT=TREE`, the checkout's
-root. `--source --dump-ir` prints readable optimized IR without executing it,
+tree must be discoverable. A build in the usual target directory or an
+installed binary finds it. For a copied binary set `ROMACS_RUNTIME_ROOT` to
+the checkout root. `--source --dump-ir` prints readable optimized IR without executing it,
 on the bare VM, so it shows the form's functions alone.
 `Vm::read_source`, `Vm::compile_source` and `Vm::eval_source` expose these paths.
-The historical already-read JSON form transport remains available; JSON numbers
+The historical already-read JSON form transport remains available. JSON numbers
 may be integers or floats, strings denote symbols, arrays denote lists, and
-literal strings/vectors use `{"string":"text"}` / `{"vector":[1,2]}`.
+literal strings and vectors use `{"string":"text"}` / `{"vector":[1,2]}`.
 
 `--eval-stream` accepts newline-delimited JSON and flushes one reply per request.
 Definitions and globals persist. Source replies retain the printed `value` field
 and add a structured `result`. Requests can also register fixed-arity prepared
-lambdas or named calls, invoke handles, inspect their IR, or submit a batch:
+lambdas or named calls, invoke handles, inspect their IR, or submit a batch.
 
 ```json
 {"source":"(defun twice (x) (* x 2))"}
@@ -66,89 +98,36 @@ support optional/rest parameters.
 Invocation arguments use JSON numbers/strings/booleans/null, `{"symbol":"name"}`,
 `{"list":[...]}` or `{"vector":[...]}`. Typed results distinguish integers, floats,
 symbols, strings, bytes, conses, vectors, functions and buffers. Float results
-include their binary64 bits; nonfinite numeric JSON values are null, with the
-bits retaining the exact value. A batch runs sequentially, not transactionally;
-errors occupy their own reply element and do not cancel subsequent elements.
+include their binary64 bits. Nonfinite numeric JSON values are null with the
+bits retaining the exact value. Batches run in order. An error occupies its
+own reply element. Earlier effects remain and subsequent requests still run.
 
-This is a trusted local interface, not a sandbox. `process-lines` launches local
-programs synchronously without a shell or resource limits.
+Treat input as trusted local code. It can launch programs.
 
-## Source IR cache
+## [Source IR cache](src/source_cache.rs)
 
 The source key binds exact source text, cache ABI and the compiler fingerprint
 (all crate Rust sources, build inputs, toolchain, target and features). Entries
 retain compiled IR and version/status guards. Macro dependencies include expanded
-symbols and constant-expansion contents; arbitrary state-dependent expansion
-code recompiles rather than using an incomplete dependency guess. No global
+symbols and constant-expansion contents. Arbitrary state-dependent expansion
+code recompiles. No global
 constant inlining is implemented, so global values remain runtime slot reads.
 
 Mutable quoted/string/vector literals are conservatively excluded from source
-reuse: rereading source must not reuse a previously mutated literal. Prepared
-functions instead retain their literal identity across invocations.
+reuse to avoid sharing a mutated literal on a later read. Prepared functions
+retain their literal identity across invocations.
 
-Lisp inspection: `(eval-cache-stats)` returns
-`[hits compilations invalidations disk-hits entries]`;
+In Lisp, `(eval-cache-stats)` returns
+`[hits compilations invalidations disk-hits entries]`.
 `(eval-cache-entries)` returns sorted source keys. `(eval-cache-clear)` clears
-in-memory lookups, not compiled functions that may still be referenced by
-closures.
-
-Warm resubmission is an agent-only pattern; GNU/SBCL cold eval do not retain
-matching compiled state.
-
-## Source loading and bootstrap
-
-`load`, `require`, `provide` and `featurep` operate on real files and the Lisp
-`features` variable. `load-path` is configurable from Lisp or `Vm::set_load_path`.
-Source inputs accept strict UTF-8 and declared Latin-1/ASCII, with BOM and declared
-DOS/Mac line endings. Unsupported coding systems and `.elc` files fail explicitly.
-Missing-file `noerror` does not suppress evaluation errors or a missing `provide`.
-
-```sh
-"$CARGO_TARGET_DIR/debug/romacs-vm-load" lisp/loadup.el
-```
-
-The probe emits exact file/form/line progress, including the failing form. It
-loads the unmodified `debug-early.el` and enters `byte-run.el`; bootstrap currently
-stops at `byte-run.el` form 15, line 156, where a function-unquote inside evaluated
-quasiquote needs a real quasiquote/macro-expansion implementation. Successfully
-reading many inherited source literals does **not** establish their executability.
-`lisp/` is unchanged; its VM2-only coding migration must wait for VM2-owned loading.
-
-Nested loads retain and, when needed, rebase suspended register frames/handlers.
-Compaction is inhibited during these nested executions until the outer frame
-resumes; tests cover wider newly loaded functions, outer roots and error recovery.
-General nonlocal exits across load boundaries, autoloads, load-history/after-load machinery,
-full coding-system support and complete bootstrap remain unfinished. Buffer-name
-lookup currently supplies the initial `*scratch*`; a full named-buffer lifecycle
-is not implemented.
-
-## Heap objects and GC
-
-Unicode strings own UTF-8; byte strings enforce octets. Floats are boxed binary64
-leaf objects. All private object references move during mark/compact collection;
-embedder-held values require explicit mutable roots. Frozen-region values remain
-untraced and read-only (`src/frozen.rs`), and GUI startup restores a world image
-(`src/world/`).
-
-Release uses threaded sibling-call handlers; debug drives the same handlers one
-at a time. World-epoch entry caches and slot versions guard mutable function cells. Activations consult
-the dynamically bound `max-lisp-eval-depth`; register storage and native
-reentry stacks grow at guarded boundaries, and activations and the compiler
-refuse recoverably on low remaining native stack. There are signed 62-bit
-fixnums, plus arbitrary-precision integers read from radix and decimal
-constants and returned by `string-to-number`, but not yet produced by arithmetic
-or accepted by every consumer (see `ledger/divergences/VM2-TIME1.md` and the root
-ledger's RADIX1 and VM2-FMT1 rows). There is no JIT, no general tail-call
-promise, no full `error-conditions` hierarchy, no `unwind-protect`, and no shared
-concurrent mutator heap. The lexical-only language policy remains in effect.
+in-memory lookups. Compiled functions referenced by closures remain live.
 
 ## Oracle fixture portability
 
-`tests/fixtures/` contains maintained test inputs and GNU observations, not a
-directory of current performance claims. Store new run logs and timing reports
-under `target/evidence/`. Do not put disposable reports beside fixture files.
+`tests/fixtures/` contains maintained test inputs and GNU observations.
+Keep run logs and timing reports outside the source tree.
 
 Recording executable paths and diagnostic home prefixes are redacted as
-`<recording-path-redacted>` and `<recording-home>`; executable hashes, GNU
+`<recording-path-redacted>` and `<recording-home>`. Executable hashes, GNU
 revisions, forms, outputs and conditions remain authoritative. These
-placeholders are descriptive metadata, not executable paths.
+placeholders describe metadata and cannot be executed.
