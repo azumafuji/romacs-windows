@@ -372,7 +372,7 @@ fn make_frame_visible(cx; optional frame: Value) {
     if cx.windows().is_child_frame(frame)? {
         cx.windows().set_frame_visible(frame, true)?;
     } else {
-        cx.windows().set_top_frame_visibility(frame, true, false)?;
+        cx.windows().set_top_frame_visibility(frame, crate::frame::FrameVisibility::Visible)?;
     }
     Ok(frame)
 }}
@@ -386,7 +386,7 @@ fn make_frame_invisible(cx; optional frame: Value, force: Value) {
         if force == Value::NIL && !cx.windows().other_frames(frame, false)? {
             return Err(Fault::Error("Attempt to make invisible the sole visible or iconified frame".into()));
         }
-        cx.windows().set_top_frame_visibility(frame, false, false)?;
+        cx.windows().set_top_frame_visibility(frame, crate::frame::FrameVisibility::Hidden)?;
     }
     Ok(Value::NIL)
 }}
@@ -396,7 +396,7 @@ fn make_frame_invisible(cx; optional frame: Value, force: Value) {
 defsubr! { name = "iconify-frame", gnu = "frame.c:3591", effect = Global,
 fn iconify_frame(cx; optional frame: Value) {
     let frame = cx.windows().decode_live_frame(frame)?;
-    if !cx.windows().is_child_frame(frame)? { cx.windows().set_top_frame_visibility(frame, false, true)?; }
+    if !cx.windows().is_child_frame(frame)? { cx.windows().set_top_frame_visibility(frame, crate::frame::FrameVisibility::Iconified)?; }
     Ok(Value::NIL)
 }}
 

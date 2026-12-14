@@ -7,6 +7,7 @@ use super::font;
 use super::str::{char_code, character};
 use super::{Fault, Kind, Leaf, Out, Value};
 use romacs_layout_input::{FontDef, FontsetMode, FontsetTarget};
+use std::collections::{HashMap, hash_map::Entry};
 use std::sync::Arc;
 
 const SCRIPT_TABLE: &str = "#:vm2-script-table";
@@ -122,11 +123,12 @@ fn font_encoding(cx: &mut Leaf<'_>, name: &str) -> std::result::Result<u32, Faul
 }
 
 fn charset_id(cx: &mut Leaf<'_>, charset: Value) -> std::result::Result<u32, Fault> {
-    Ok(cx.charset_id_internal(charset)?.integer_value().unwrap_or(0) as u32)
+    let id = cx.charset_id_internal(charset)?.integer_value().unwrap_or(0);
+    Ok(crate::repr::low_word(id.cast_unsigned()))
 }
 
 /// The encodings found during one call, whose specs often repeat a registry.
-type Encodings = std::collections::HashMap<String, u32>;
+type Encodings = HashMap<String, u32>;
 
 /// An `Fset_fontset_font` FONT-SPEC argument as a font-def, None for nil, and
 /// the font's name.
@@ -146,12 +148,11 @@ fn font_def(cx: &mut Leaf<'_>, spec: Value, encodings: &mut Encodings) -> std::r
     };
     let mut def = font::font_def_of(cx, spec)?;
     let name = format!("{}-{}", def.family.as_deref().unwrap_or(""), def.registry.as_deref().unwrap_or(""));
-    def.encoding = match encodings.get(&name) {
-        Some(&encoding) => encoding,
-        None => {
-            let encoding = font_encoding(cx, &name)?;
-            encodings.insert(name, encoding);
-            encoding
+    def.encoding = match encodings.entry(name) {
+        Entry::Occupied(entry) => *entry.get(),
+        Entry::Vacant(entry) => {
+            let encoding = font_encoding(cx, entry.key())?;
+            *entry.insert(encoding)
         }
     };
     Ok(Some(def))
@@ -167,10 +168,11 @@ fn script_ranges(cx: &mut Leaf<'_>, script: Value) -> std::result::Result<Arc<Ve
     }
     let edits = cx.char_table_edits(table)?;
     if let Some(ranges) = cx.fontsets_mut().script(script.0, edits) { return Ok(ranges); }
-    let mut scripts: std::collections::HashMap<u64, Vec<(u32, u32)>> = Default::default();
+    let mut scripts: HashMap<u64, Vec<(u32, u32)>> = HashMap::new();
     for (from, to, value) in cx.char_table_runs(table)? { scripts.entry(value.0).or_default().push((from, to)); }
-    let ranges = Arc::new(scripts.get(&script.0).cloned().unwrap_or_default());
-    cx.fontsets_mut().set_scripts(scripts.into_iter().map(|(key, runs)| (key, Arc::new(runs))).collect());
+    let scripts: HashMap<_, _> = scripts.into_iter().map(|(key, runs)| (key, Arc::new(runs))).collect();
+    let ranges = scripts.get(&script.0).cloned().unwrap_or_default();
+    cx.fontsets_mut().set_scripts(scripts);
     Ok(ranges)
 }
 
@@ -189,7 +191,7 @@ fn merged_targets(targets: Vec<FontsetTarget>) -> Vec<FontsetTarget> {
     for target in targets {
         match target {
             FontsetTarget::Range(from, to) => ranges.push((from.min(to), from.max(to))),
-            other => others.push(other),
+            FontsetTarget::Fallback => others.push(target),
         }
     }
     ranges.sort_unstable();
@@ -238,7 +240,9 @@ fn font_targets(cx: &mut Leaf<'_>, characters: Value) -> std::result::Result<(Ve
     if cx.is_charset(characters) {
         ascii_changed |= cx.charset_ascii_compatible(characters)?;
         let runs = cx.charset_map_calls(characters, Value::NIL, Value::NIL)?;
-        targets.extend(runs.into_iter().map(|run| FontsetTarget::Range(run.start as u32, run.end as u32)));
+        // The fontset stores the low 32 bits of each signed charset endpoint.
+        let code = |n: i64| crate::repr::low_word(n.cast_unsigned());
+        targets.extend(runs.into_iter().map(|run| FontsetTarget::Range(code(run.start), code(run.end))));
     } else if !script {
         return Err(Fault::Error(format!("Invalid script or charset name: {}", cx.symbol_name(characters)?)));
     }
@@ -290,20 +294,20 @@ fn new_fontset(cx, name: Value, fontlist: Value) {
     if !matches!(cx.kind(name), Kind::String | Kind::Bytes) { return Err(Fault::Wrong("stringp", name)); }
     let lower = downcased(cx, name)?;
     let name = cx.string(&lower);
-    let id = match query(cx, name, Pattern::Wildcard)? {
-        Some(id) => { cx.fontsets_mut().edit(id).clear_rules(); id }
-        None => {
-            let (short, ascii) = font::fontset_name_parts(cx, &lower)?;
-            let id = cx.fontsets_mut().make(&lower);
-            cx.fontsets_mut().alias(&short, id);
-            let short = cx.string(&short);
-            let pair = cx.cons(name, short);
-            let aliases = cx.variable_or_nil("fontset-alias-alist")?;
-            let aliases = cx.cons(pair, aliases);
-            set_aliases(cx, aliases)?;
-            cx.fontsets_mut().edit(id).ascii = Some(ascii);
-            id
-        }
+    let id = if let Some(id) = query(cx, name, Pattern::Wildcard)? {
+        cx.fontsets_mut().edit(id).clear_rules();
+        id
+    } else {
+        let (short, ascii) = font::fontset_name_parts(cx, &lower)?;
+        let id = cx.fontsets_mut().make(&lower);
+        cx.fontsets_mut().alias(&short, id);
+        let short = cx.string(&short);
+        let pair = cx.cons(name, short);
+        let aliases = cx.variable_or_nil("fontset-alias-alist")?;
+        let aliases = cx.cons(pair, aliases);
+        set_aliases(cx, aliases)?;
+        cx.fontsets_mut().edit(id).ascii = Some(ascii);
+        id
     };
     let append = cx.intern("append");
     let mut encodings = Encodings::new();
@@ -382,7 +386,7 @@ fn fontset_font(cx, name: Value, ch: Value; optional all: Value) {
 
 /// The names of the fonts defs were realized to, looked up once per call:
 /// a def recurs in many runs.
-type OpenedNames = std::collections::HashMap<romacs_layout_input::OpenedDefFont, Option<String>>;
+type OpenedNames = HashMap<romacs_layout_input::OpenedDefFont, Option<String>>;
 
 /// The alternatives of a group as `fontset-info` lists them: (FONT
 /// OPENED-FONT ...), the nils left out.
@@ -392,15 +396,14 @@ fn info_alist(cx: &mut Leaf<'_>, group: &romacs_layout_input::Alternatives, name
     for def in group.to_vec().into_iter().flatten() {
         let mut item = vec![cx.string(&def.name)];
         for opened in state.opened(&def) {
-            let name = match names.get(&opened) {
-                Some(name) => name.clone(),
-                None => {
-                    let name = font::opened_name(cx, &opened)?;
-                    names.insert(opened, name.clone());
-                    name
+            let name = match names.entry(opened) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let name = font::opened_name(cx, entry.key())?;
+                    entry.insert(name)
                 }
             };
-            if let Some(name) = name { item.push(cx.string(&name)); }
+            if let Some(name) = name { item.push(cx.string(name)); }
         }
         items.push(cx.list(&item));
     }

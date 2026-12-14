@@ -1,9 +1,10 @@
 //! GNU xfaces.c's live face registry. The Lisp lface vectors are the one
 //! copy of a face: the display realizes from them when it shows a face, and
 //! a change on a displayed frame only drops what it had realized.
-use super::{Fault, Leaf, Next, Out, Step, Value};
+use super::{Fault, Leaf, Out, Step, Value};
 use crate::prim::leaf::Kind;
 use crate::prim::FaceKeys;
+use romacs_display_protocol::px;
 use romacs_face::registry::{new_lface, LFACE_ATTRIBUTES, LFACE_VECTOR_SIZE};
 
 pub(super) fn resolve(cx: &mut Leaf<'_>, mut face: Value, signal_cycle: bool) -> Out {
@@ -227,8 +228,7 @@ fn face_font(cx, face: Value; optional frame: Value, character: Value) {
         return Ok(if graphic_record(cx)? { cx.string("tty") } else { Value::NIL });
     }
     let ch = if character == Value::NIL { ' ' } else {
-        let code = character.integer_value().filter(|c| (0..=0x3f_ff_ff).contains(c)).ok_or_else(|| Fault::Wrong("characterp", character))?;
-        char::from_u32(code as u32).unwrap_or(char::REPLACEMENT_CHARACTER)
+        char::from_u32(super::str::character(character)?).unwrap_or(char::REPLACEMENT_CHARACTER)
     };
     let name = cx.symbol_name(resolved)?;
     Ok(match super::font::face_font(cx, &name, ch)? { Some(font) => cx.font_name_string(&font)?, None => Value::NIL })
@@ -345,20 +345,19 @@ fn valid_box(cx: &mut Leaf<'_>, value: Value) -> bool {
 
 /// bitmap-spec-p (xfaces.c:880): a file name, or (WIDTH HEIGHT DATA) with
 /// positive dimensions and DATA a string or bool-vector holding enough bits.
-fn bitmap_spec(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<bool, Fault> {
-    if matches!(cx.kind(value), Kind::String | Kind::Bytes) { return Ok(true); }
-    let Some((width, rest)) = cx.pair(value) else { return Ok(false); };
-    let Some((height, rest)) = cx.pair(rest) else { return Ok(false); };
-    let Some((data, rest)) = cx.pair(rest) else { return Ok(false); };
-    let (Some(w), Some(h)) = (width.integer_value(), height.integer_value()) else { return Ok(false); };
-    if rest != Value::NIL || w <= 0 || h <= 0 { return Ok(false); }
-    let bits = match cx.kind(data) {
-        Kind::String | Kind::Bytes => cx.string_view(data)?.bytes().len() as i64 * 8,
-        Kind::BoolVector => cx.bool_vector(data)?.len as i64,
-        _ => return Ok(false),
+fn bitmap_spec(cx: &Leaf<'_>, value: Value) -> bool {
+    if cx.string_ref(value).is_some() { return true; }
+    let Some((width, rest)) = cx.pair(value) else { return false; };
+    let Some((height, rest)) = cx.pair(rest) else { return false; };
+    let Some((data, rest)) = cx.pair(rest) else { return false; };
+    let (Some(w), Some(h)) = (width.index_value(), height.index_value()) else { return false; };
+    if rest != Value::NIL || w == 0 || h == 0 { return false; }
+    let bytes = if let Some(string) = cx.string_ref(data) {
+        string.bytes().len()
+    } else {
+        cx.bool_vector_size(data).unwrap_or(0) / 8
     };
-    let bytes_per_row = (w + 7) / 8;
-    Ok(bits >= h * bytes_per_row * 8)
+    bytes / h >= w.div_ceil(8)
 }
 
 /// xfaces.c `face_inheritance_cycle`: FACE's inheritance reaches CHILD (or a
@@ -394,7 +393,8 @@ fn test_height(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<Option<i6
     if let Some(n) = value.integer_value() { return Ok(Some(n)); }
     if cx.kind(value) == Kind::Float {
         let product = cx.float_value(value)? * 10.0;
-        return Ok((product.is_finite() && product.abs() < Value::MAX_FIXNUM as f64).then_some(product as i64));
+        let height = px::truncate64(product);
+        return Ok((product.is_finite() && height.unsigned_abs() <= Value::MAX_FIXNUM.cast_unsigned()).then_some(height));
     }
     function_height(cx, value, 10)
 }
@@ -543,7 +543,7 @@ fn check_attribute(cx: &mut Leaf<'_>, index: usize, value: Value, default_face: 
                     else { "Invalid inverse-video face attribute value" }, value));
             }
         }
-        STIPPLE => if value != Value::NIL && !bitmap_spec(cx, value)? {
+        STIPPLE => if value != Value::NIL && !bitmap_spec(cx, value) {
             return Err(signal(cx, "Invalid stipple attribute", value));
         },
         _ => unreachable!("every ordinary lface slot has an arm"),
@@ -795,7 +795,7 @@ fn gui_supports(cx: &mut Leaf<'_>, attrs: &[Value], default: Value) -> std::resu
     // The same face: a different size is still another font.
     let slot = lface_slot(":height");
     let height = merged[slot];
-    let unscaled = cx.kind(height) == Kind::Float && cx.float_value(height).is_ok_and(|f| f == 1.0);
+    let unscaled = matches!(cx.float_value(height), Ok(1.0));
     Ok(attrs[slot] != unspecified && attrs[slot] != reset && !unscaled
         && !cx.equal(height, defaults[slot]).map_err(|_| Fault::Circular(height))?)
 }
@@ -963,24 +963,24 @@ fn merge_face_attribute(cx, attribute: Value, value1: Value, value2: Value) -> N
     if cx.kind(value1) == Kind::Float {
         let scale = cx.float_value(value1)?;
         return Ok(Step::Done(if let Some(to) = value2.integer_value() {
-            Value::integer((scale * to as f64) as i64).map_err(Fault::Error)?
-        } else if cx.kind(value2) == Kind::Float {
-            let to = cx.float_value(value2)?;
-            cx.float(scale * to)
-        } else { value1 }));
+            super::checked_fixnum(px::truncate64(scale * px::signed64(to)))?
+        } else if let Ok(to) = cx.float_value(value2) { cx.float(scale * to) } else { value1 }));
     }
     let lambda = cx.pair(value1).is_some_and(|(car, _)| car == cx.intern("lambda") || car == cx.intern("closure"));
     if matches!(cx.kind(value1), Kind::Closure | Kind::Subr) || lambda
         || (cx.kind(value1) == Kind::Symbol && value1 != Value::NIL && cx.fboundp(value1)) {
-        return Ok(Step::Call { f: value1, args: vec![value2], then: merged_height, saved: vec![value1, value2] });
+        let (then, saved) = if value2.integer_value().is_some() {
+            (ABSOLUTE_HEIGHT, vec![value1])
+        } else { (super::RETURNED, vec![]) };
+        return Ok(Step::Call { f: value1, args: vec![value2], then, saved });
     }
     Ok(Step::Done(value1))
 }}
 
-/// A function's height, which stays absolute when VALUE2 was.
-fn merged_height(_: &mut Leaf<'_>, result: Value, saved: &[Value]) -> Next {
-    Ok(Step::Done(if saved[1].integer_value().is_some() && result.integer_value().is_none() { saved[0] } else { result }))
-}
+/// An absolute input height requires an absolute result.
+const ABSOLUTE_HEIGHT: super::Then = |_, result, saved| {
+    Ok(Step::Done(if result.integer_value().is_some() { result } else { saved[0] }))
+};
 
 // xfaces.c:794. THOROUGHLY also frees unused fonts in GNU; the display
 // host owns opened fonts here, so only the realized faces go.

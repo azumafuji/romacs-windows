@@ -49,9 +49,7 @@ fn color_cells(cx: &mut Leaf<'_>) -> std::result::Result<Value, Fault> {
 }
 
 fn number(cx: &Leaf<'_>, value: Value) -> std::result::Result<f64, Fault> {
-    if let Some(n) = value.integer_value() { return Ok(n as f64); }
-    if cx.kind(value) == Kind::Float { return cx.float_value(value); }
-    Err(Fault::Wrong("number-or-marker-p", value))
+    cx.number_value(value).ok_or_else(|| Fault::Wrong("number-or-marker-p", value))
 }
 
 fn window_system_matches(cx: &mut Leaf<'_>, keys: &FaceKeys, options: Value, system: Value) -> std::result::Result<bool, Fault> {
@@ -213,7 +211,8 @@ fn split_family(cx: &mut Leaf<'_>, family: Value, foundry: Value) -> (Value, Val
 /// The face and frame one replay writes.
 struct Replay {
     keys: FaceKeys,
-    class: Class,
+    /// Absent after a callback until the frame's class is read again.
+    class: Option<Class>,
     face: Value,
     frame: Value,
     lface: Value,
@@ -223,8 +222,6 @@ struct Replay {
     /// Whether what the display realized is gone since Lisp last ran: a
     /// callback may realize faces from the vector as it stands.
     invalidated: bool,
-    /// Whether Lisp ran since CLASS was read.
-    reentered: bool,
     /// The slots this replay wrote, by bit.
     written: u32,
     /// How many times a plist wrote `:inherit`.
@@ -243,11 +240,10 @@ impl Replay {
     /// The frame's class now: each spec is chosen on the frame as it is
     /// then, and a write may have flipped its background mode.
     fn class_now(&mut self, cx: &mut Leaf<'_>) -> std::result::Result<Class, Fault> {
-        if self.reentered {
-            self.class = frame_class(cx, &self.keys, self.frame)?;
-            self.reentered = false;
-        }
-        Ok(self.class)
+        if let Some(class) = self.class { return Ok(class); }
+        let class = frame_class(cx, &self.keys, self.frame)?;
+        self.class = Some(class);
+        Ok(class)
     }
 
     fn store(&mut self, cx: &mut Leaf<'_>, index: usize, value: Value) -> std::result::Result<(), Fault> {
@@ -264,7 +260,7 @@ impl Replay {
         if !self.effects || value == self.keys.unspecified || value == self.keys.ignore_defface || value == self.keys.reset { return Ok(()); }
         if cx.equal(old, value).map_err(|_| Fault::Circular(value))? { return Ok(()); }
         let done = slot_effects(cx, &self.keys, self.face, index, value, self.frame, false);
-        self.reentered = true;
+        self.class = None;
         self.invalidated = false;
         done
     }
@@ -276,7 +272,7 @@ impl Replay {
         // A function's :height runs Lisp in validation.
         if attr == keys.keywords[slot::HEIGHT - 1] {
             self.invalidated = false;
-            self.reentered |= !is_number(cx, value);
+            if !is_number(cx, value) { self.class = None; }
         }
         match checked? {
             Some((index, value)) => self.store(cx, index, value),
@@ -473,8 +469,8 @@ enum Memoed { Done, Replay { record: bool } }
 /// its inputs and frame class are ones a replay has already answered: the same
 /// vector, or the recorded slots stored, which is what the replay writes. The
 /// live vector is the check, so nothing has to report writing to it.
-fn from_memo(cx: &mut Leaf<'_>, replay: &Replay, props: &FaceProps, resources: Value) -> std::result::Result<Memoed, Fault> {
-    let (keys, class, face, frame, lface) = (&replay.keys, &replay.class, replay.face, replay.frame, replay.lface);
+fn from_memo(cx: &mut Leaf<'_>, replay: &Replay, class: &Class, props: &FaceProps, resources: Value) -> std::result::Result<Memoed, Fault> {
+    let (keys, face, frame, lface) = (&replay.keys, replay.face, replay.frame, replay.lface);
     let memos = cx.face_memos(frame, false)?;
     if memos == Value::NIL { return Ok(Memoed::Replay { record: true }); }
     let memo = cx.face_memo(memos, face);
@@ -497,7 +493,7 @@ fn from_memo(cx: &mut Leaf<'_>, replay: &Replay, props: &FaceProps, resources: V
 }
 
 /// Keep what REPLAY wrote for its class.
-fn record_memo(cx: &mut Leaf<'_>, replay: &Replay, props: &FaceProps, resources: Value) -> std::result::Result<(), Fault> {
+fn record_memo(cx: &mut Leaf<'_>, replay: &Replay, class: &Class, props: &FaceProps, resources: Value) -> std::result::Result<(), Fault> {
     let keys = replay.keys;
     let memos = cx.face_memos(replay.frame, true)?;
     let mut memo = cx.face_memo(memos, replay.face);
@@ -511,14 +507,14 @@ fn record_memo(cx: &mut Leaf<'_>, replay: &Replay, props: &FaceProps, resources:
     }
     let (at, stable, latest) = {
         let held = cx.vector_slots(memo).expect("a memo is a vector");
-        let latest = held[MEMO_LATEST].integer_value().unwrap_or(0) as usize;
-        let at = memo_result(held, &replay.class).unwrap_or(MEMO_RESULTS + (1 - latest) * RESULT_SIZE);
+        let latest = held[MEMO_LATEST].index_value().unwrap_or(0);
+        let at = memo_result(held, class).unwrap_or(MEMO_RESULTS + (1 - latest) * RESULT_SIZE);
         (at, held[MEMO_STABLE] != Value::NIL, (at - MEMO_RESULTS) / RESULT_SIZE)
     };
     if !stable { return Ok(()); }
     let index = |n: usize| Value::integer(n).unwrap();
     if replay.inherits > 1 { cx.vector_set(memo, index(MEMO_STABLE), Value::NIL)?; return Ok(()); }
-    let class = [replay.class.system, replay.class.cells, replay.class.display_type, replay.class.background];
+    let class = [class.system, class.cells, class.display_type, class.background];
     for (n, &value) in class.iter().enumerate() { cx.vector_set(memo, index(at + RESULT_CLASS + n), value)?; }
     cx.vector_set(memo, index(at + RESULT_MATCH), keys.unwritten)?;
     cx.vector_set(memo, index(at + RESULT_VALIDATE), if replay.inherits > 0 { Value::TRUE } else { Value::NIL })?;
@@ -546,16 +542,16 @@ fn recalc_in(cx: &mut Leaf<'_>, keys: &FaceKeys, class: &mut Class, face: Value,
     let shown = super::face::displayed_faces(cx, frame)? && props.no_inherit == Value::NIL;
     let resources = cx.variable_value(keys.face_x_resources)?.unwrap_or(Value::NIL);
     let mut record = false;
-    let mut replay = Replay { keys: *keys, class: *class, face, frame, lface, effects, shown, invalidated: false, reentered: false, written: 0, inherits: 0 };
+    let mut replay = Replay { keys: *keys, class: Some(*class), face, frame, lface, effects, shown, invalidated: false, written: 0, inherits: 0 };
     if !effects && props.theme_face == Value::NIL && props.over == Value::NIL {
-        match from_memo(cx, &replay, &props, resources)? {
+        match from_memo(cx, &replay, class, &props, resources)? {
             Memoed::Done => return Ok(Value::NIL),
             Memoed::Replay { record: wanted } => record = wanted,
         }
     }
     replay.run(cx, &props)?;
     *class = replay.class_now(cx)?;
-    if record { record_memo(cx, &replay, &props, resources)?; }
+    if record { record_memo(cx, &replay, class, &props, resources)?; }
     Ok(Value::NIL)
 }
 
@@ -704,8 +700,8 @@ fn romacs_face_restore(cx, face: Value, frame: Value, saved: Value) {
     let mut replay = match class {
         Some(class) => {
             let shown = super::face::displayed_faces(cx, frame)?;
-            Some(Replay { keys, class, face, frame, lface, effects: carries_effects(&keys, face), shown,
-                          invalidated: false, reentered: false, written: 0, inherits: 0 })
+            Some(Replay { keys, class: Some(class), face, frame, lface, effects: carries_effects(&keys, face), shown,
+                          invalidated: false, written: 0, inherits: 0 })
         }
         None => None,
     };

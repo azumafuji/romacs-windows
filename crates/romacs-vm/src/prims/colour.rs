@@ -46,17 +46,17 @@ fn rgb_bytes(cx: &mut Leaf<'_>, hex: Value) -> std::result::Result<[u8; 3], Faul
 }
 
 /// 8-bit sRGB [R, G, B] as Oklab [L, A, B], through CIE XYZ as color.el's `color-srgb-to-oklab`.
-fn oklab_of([r, g, b]: [u8; 3]) -> Triple {
-    let [r, g, b] = [r, g, b].map(|c| linear(f64::from(c) / 255.0));
-    let x = 0.412_456_4 * r + 0.357_576_1 * g + 0.180_437_5 * b;
-    let y = 0.212_667_29 * r + 0.715_152_2 * g + 0.072_175_0 * b;
-    let z = 0.019_333_9 * r + 0.119_192_0 * g + 0.950_304_1 * b;
-    let l = cbrt(x * 0.818_933_010_1 + y * 0.361_866_742_4 + z * -0.128_859_713_7);
-    let m = cbrt(x * 0.032_984_543_6 + y * 0.929_311_871_5 + z * 0.036_145_638_7);
-    let s = cbrt(x * 0.048_200_301_8 + y * 0.264_366_269_1 + z * 0.633_851_707_0);
-    [l * 0.210_454_255_3 + m * 0.793_617_785_0 + s * -0.004_072_046_8,
-     l * 1.977_998_495_1 + m * -2.428_592_205_0 + s * 0.450_593_709_9,
-     l * 0.025_904_037_1 + m * 0.782_771_766_2 + s * -0.808_675_766_0]
+fn oklab_of([red, green, blue]: [u8; 3]) -> Triple {
+    let [red, green, blue] = [red, green, blue].map(|c| linear(f64::from(c) / 255.0));
+    let x = 0.412_456_4 * red + 0.357_576_1 * green + 0.180_437_5 * blue;
+    let y = 0.212_667_29 * red + 0.715_152_2 * green + 0.072_175_0 * blue;
+    let z = 0.019_333_9 * red + 0.119_192_0 * green + 0.950_304_1 * blue;
+    let long = cbrt(x * 0.818_933_010_1 + y * 0.361_866_742_4 + z * -0.128_859_713_7);
+    let medium = cbrt(x * 0.032_984_543_6 + y * 0.929_311_871_5 + z * 0.036_145_638_7);
+    let short = cbrt(x * 0.048_200_301_8 + y * 0.264_366_269_1 + z * 0.633_851_707_0);
+    [long * 0.210_454_255_3 + medium * 0.793_617_785_0 + short * -0.004_072_046_8,
+     long * 1.977_998_495_1 + medium * -2.428_592_205_0 + short * 0.450_593_709_9,
+     long * 0.025_904_037_1 + medium * 0.782_771_766_2 + short * -0.808_675_766_0]
 }
 
 /// Oklab [L, A, B] clamped and rounded to 8-bit sRGB [R, G, B].
@@ -198,14 +198,14 @@ fn cbrt(f: f64) -> f64 {
 
 /// LAB as linear sRGB (R G B), not clamped, as color.el's
 /// `color-oklab-to-xyz` and `color-xyz-to-srgb` before the transfer curve.
-fn oklab_linear([big_l, a, b]: Triple) -> Triple {
-    let lc = 1.0 * big_l + 0.396_337_79 * a + 0.215_803_76 * b;
-    let mc = 1.000_000_01 * big_l + -0.105_561_34 * a + -0.063_854_17 * b;
-    let sc = 1.000_000_05 * big_l + -0.089_484_18 * a + -1.291_485_54 * b;
-    let (l, m, s) = (lc * lc * lc, mc * mc * mc, sc * sc * sc);
-    let x = l * 1.227_013_85 + m * -0.557_799_98 + s * 0.281_256_15;
-    let y = l * -0.040_580_18 + m * 1.112_256_87 + s * -0.071_676_68;
-    let z = l * -0.076_381_28 + m * -0.421_481_98 + s * 1.586_163_22;
+fn oklab_linear([lightness, red_green, yellow_blue]: Triple) -> Triple {
+    let lc = 1.0 * lightness + 0.396_337_79 * red_green + 0.215_803_76 * yellow_blue;
+    let mc = 1.000_000_01 * lightness + -0.105_561_34 * red_green + -0.063_854_17 * yellow_blue;
+    let sc = 1.000_000_05 * lightness + -0.089_484_18 * red_green + -1.291_485_54 * yellow_blue;
+    let (long, medium, short) = (lc * lc * lc, mc * mc * mc, sc * sc * sc);
+    let x = long * 1.227_013_85 + medium * -0.557_799_98 + short * 0.281_256_15;
+    let y = long * -0.040_580_18 + medium * 1.112_256_87 + short * -0.071_676_68;
+    let z = long * -0.076_381_28 + medium * -0.421_481_98 + short * 1.586_163_22;
     [3.240_454_2 * x + -1.537_138_5 * y + -0.498_531_4 * z,
      -0.969_266_0 * x + 1.876_010_8 * y + 0.041_556_0 * z,
      0.055_643_4 * x + -0.204_025_9 * y + 1.057_225_2 * z]

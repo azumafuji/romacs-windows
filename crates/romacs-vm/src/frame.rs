@@ -21,6 +21,9 @@ pub(super) use geometry::TopGeometry;
 pub(crate) use geometry::{PaneHeaderLineMode, PaneHeaderParams, PaneHeaderStyle};
 #[path = "frame_buffers.rs"] mod buffers;
 mod roots; pub use roots::NativeRoot;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FrameVisibility { Visible, Hidden, Iconified }
+#[expect(clippy::struct_excessive_bools, reason = "snapshots preserve separate live, visibility, iconification and minibuffer flags")]
 #[derive(Clone, romacs_snapshot::Snapshot)]
 // GC_PUBLIC: frame accessors
 pub(super) struct Frame {
@@ -115,6 +118,7 @@ pub(super) struct Terminal {
     pub live: bool,
     /// Coding system names of `TERMINAL_TERMINAL_CODING` and
     /// `TERMINAL_KEYBOARD_CODING` (terminal.c `create_terminal` defaults).
+    #[expect(clippy::struct_field_names, reason = "the snapshot distinguishes GNU terminal coding from keyboard coding")]
     pub terminal_coding: Value,
     pub keyboard_coding: Value,
     /// The parameter alist (terminal.c `param_alist`).
@@ -124,7 +128,7 @@ impl Terminal {
     pub fn visit_values(&mut self, f: &mut impl FnMut(&mut Value)) {
         f(&mut self.frame); f(&mut self.terminal_coding); f(&mut self.keyboard_coding); f(&mut self.params);
     }
-    pub fn storage_bytes(&self) -> usize { size_of::<Self>() }
+    pub fn storage_bytes(&self) -> usize { size_of_val(self) }
 }
 impl Vm {
     pub(super) fn frame_value_peek(&self) -> Value {
@@ -228,14 +232,7 @@ impl Vm {
         let parent_frame = self.frame(parent)?;
         let (minibuffer, terminal) = (parent_frame.minibuffer, parent_frame.terminal);
         let root = self.allocate_window_showing(buffer)?;
-        self.window_state.next_frame += 1;
-        let id = self.window_state.next_frame;
-        let buffers = self.frame_buffers_showing(buffer);
-        let frame = self.allocate_object(Object::Frame(Box::new(Frame::new([root, minibuffer, terminal, parent], parameters, id, buffers))));
-        self.window_mut(root)?.frame = frame;
-        let mut frames = self.frames();
-        frames.insert(0, frame);
-        self.set_frames(&frames);
+        let frame = self.install_frame([root, minibuffer, terminal, parent], buffer, parameters, false)?;
         self.set_child_geometry(frame, geometry)?;
         Ok(frame)
     }
@@ -249,29 +246,29 @@ impl Vm {
         self.ensure_windows()?;
         let terminal = self.frame(self.selected_top_frame())?.terminal;
         let root = self.allocate_window_showing(buffer)?;
-        let minibuffer = match mini {
-            Some(window) => window,
-            None => {
-                // make_frame: the mini-window shows the first minibuffer.
-                let buffer = match self.named_buffer(" *Minibuf-0*") {
-                    Some(buffer) => buffer,
-                    None => self.create_named_buffer(" *Minibuf-0*", false)?,
-                };
-                let window = self.allocate_window(buffer)?;
-                self.window_mut(window)?.mini = true;
-                window
-            }
+        let minibuffer = if let Some(window) = mini { window } else {
+            // make_frame: the mini-window shows the first minibuffer.
+            let name = " *Minibuf-0*";
+            let buffer = self.named_buffer(name).map_or_else(|| self.create_named_buffer(name, false), Ok)?;
+            let window = self.allocate_window(buffer)?;
+            self.window_mut(window)?.mini = true;
+            window
         };
+        let frame = self.install_frame([root, minibuffer, terminal, Value::NIL], buffer, parameters, mini.is_none())?;
+        self.display_state.invalidate();
+        Ok(frame)
+    }
+    fn install_frame(&mut self, parts: [Value; 4], buffer: Value, parameters: Vec<(Value, Value)>, own_mini: bool) -> Result<Value> {
         self.window_state.next_frame += 1;
         let id = self.window_state.next_frame;
         let buffers = self.frame_buffers_showing(buffer);
-        let frame = self.allocate_object(Object::Frame(Box::new(Frame::new([root, minibuffer, terminal, Value::NIL], parameters, id, buffers))));
+        let frame = self.allocate_object(Object::Frame(Box::new(Frame::new(parts, parameters, id, buffers))));
+        let [root, minibuffer, ..] = parts;
         self.window_mut(root)?.frame = frame;
-        if mini.is_none() { self.window_mut(minibuffer)?.frame = frame; }
+        if own_mini { self.window_mut(minibuffer)?.frame = frame; }
         let mut frames = self.frames();
         frames.insert(0, frame);
         self.set_frames(&frames);
-        self.display_state.invalidate();
         Ok(frame)
     }
     /// keyboard.c `internal_last_event_frame`: the frame the last input
@@ -353,19 +350,23 @@ impl Vm {
         leaves.into_iter().filter_map(|w| self.window(w).ok().map(|w| w.use_time)).max().unwrap_or(0)
     }
     /// Live top-level frames, newest first.
-    pub(crate) fn top_frames(&self) -> Vec<Value> {
-        self.frames().into_iter().filter(|&f| self.frame(f).is_ok_and(|f| f.live && f.parent == Value::NIL)).collect()
+    fn live_top_frames(&self) -> impl Iterator<Item = Value> + '_ {
+        self.frame_list().filter(|&f| self.frame(f).is_ok_and(|f| f.live && f.parent == Value::NIL))
     }
+    pub(crate) fn top_frames(&self) -> Vec<Value> { self.live_top_frames().collect() }
     /// frame.c `other_frames`: whether a top-level frame other than FRAME,
     /// without a `delete-before` parameter, is visible or iconified, or
     /// with FORCE exists at all: what lets FRAME be deleted. Child frames
     /// count for nothing.
     pub(super) fn other_frames(&mut self, frame: Value, force: bool) -> Result<bool> {
         let delete_before = self.intern("delete-before");
-        Ok(self.top_frames().into_iter().any(|f| f != frame && self.frame(f).is_ok_and(|x| {
-            let before = x.parameters.iter().any(|&(k, v)| k == delete_before && v != Value::NIL);
-            !before && (x.visible || x.iconified || force)
-        })))
+        for other in self.live_top_frames() {
+            if other == frame { continue; }
+            let candidate = self.frame(other)?;
+            let before = candidate.parameters.iter().any(|&(k, v)| k == delete_before && v != Value::NIL);
+            if !before && (candidate.visible || candidate.iconified || force) { return Ok(true); }
+        }
+        Ok(false)
     }
     /// A live frame other than FRAME whose minibuffer window is on FRAME:
     /// one that would lose it (frame.c's surrogate minibuffer frame).
@@ -647,8 +648,8 @@ impl crate::window::Windows<'_> {
         Ok(self.vm.window(v).map_err(internal)?.frame)
     }
     /// Whether V is a live minibuffer window.
-    pub(crate) fn is_minibuffer_window(&mut self, v: Value) -> std::result::Result<bool, Fault> {
-        Ok(self.vm.window(v).is_ok_and(|w| w.mini && w.live()))
+    pub(crate) fn is_minibuffer_window(&self, v: Value) -> bool {
+        self.vm.window(v).is_ok_and(|w| w.mini && w.live())
     }
     /// The minibuffer window a frame made with `(minibuffer . nil)' uses
     /// (make_frame_without_minibuffer): `default-minibuffer-frame''s when
@@ -684,13 +685,11 @@ impl crate::window::Windows<'_> {
         let native = (width.max(2 * column) + left + right + border, height.max(2 * line) + tab_bar + border);
         self.vm.set_top_frame_geometry(frame, native.0, native.1, line, column).map_err(internal)
     }
-    /// Show top-level FRAME, or hide it, ICONIFIED or not. A frame
-    /// without a window system stays visible, as a terminal frame does, and
-    /// so does one whose host does not manage its frames' windows.
-    pub(crate) fn set_top_frame_visibility(&mut self, frame: Value, visible: bool, iconified: bool) -> std::result::Result<(), Fault> {
+    /// Only a host managing its own top-level windows can hide or iconify them.
+    pub(crate) fn set_top_frame_visibility(&mut self, frame: Value, state: FrameVisibility) -> std::result::Result<(), Fault> {
         if !self.vm.window_system_open() || !self.vm.host_top_level_frames() { return Ok(()); }
         let f = self.vm.frame_mut(frame).map_err(internal)?;
-        let iconified = iconified && !visible;
+        let (visible, iconified) = (state == FrameVisibility::Visible, state == FrameVisibility::Iconified);
         if (f.visible, f.iconified) != (visible, iconified) {
             (f.visible, f.iconified) = (visible, iconified);
             self.vm.display_state.invalidate();
