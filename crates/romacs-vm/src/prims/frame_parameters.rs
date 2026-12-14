@@ -217,36 +217,41 @@ fn window_system_parameters(cx: &mut Leaf<'_>, alist: &mut Alist, [left, right]:
     }
 }
 
-#[test]
-fn initial_frame_reports_fresh_parameters_in_gnu_order() -> crate::Result<()> {
-    let mut vm = crate::Vm::new();
-    let value = vm.eval_source_raw(
-        r#"(progn
-             (modify-frame-parameters nil '((name . "first") (name . "later")))
-             (let ((a (frame-parameters)) (b (frame-parameters)))
-               (list (frame-parameter nil 'name)
-                     (car (car a)) (car (car (cdr a)))
-                     (eq a b) (eq (car a) (car b))
-                     (frame-parameter nil 'visibility)
-                     (frame-parameter nil 'minibuffer))))"#,
-    )?;
-    assert_eq!(
-        vm.display(value)?,
-        r#"("first" no-accept-focus visibility nil nil t t)"#
-    );
-    Ok(())
-}
+#[cfg(test)]
+mod tests {
+    use super::{Fault, Leaf, Value, frame_alist};
 
-#[test]
-fn frame_parameter_checks_the_frame_before_the_key() {
-    let mut vm = crate::Vm::new();
-    let mut cx = Leaf::new(&mut vm);
-    let key = Value::expect_fixnum(1);
-    assert!(matches!(
-        frame_alist(&mut cx, Value::TRUE, Some(key)),
-        Err(Fault::Wrong("framep", Value::TRUE))
-    ));
-    assert!(
-        matches!(frame_alist(&mut cx, Value::NIL, Some(key)), Err(Fault::Wrong("symbolp", v)) if v == key)
-    );
+    #[test]
+    fn initial_frame_reports_fresh_parameters_in_gnu_order() -> crate::Result<()> {
+        let mut vm = crate::Vm::new();
+        let value = vm.eval_source_raw(
+            r#"(progn
+                 (modify-frame-parameters nil '((name . "first") (name . "later")))
+                 (let ((a (frame-parameters)) (b (frame-parameters)))
+                   (list (frame-parameter nil 'name)
+                         (car (car a)) (car (car (cdr a)))
+                         (eq a b) (eq (car a) (car b))
+                         (frame-parameter nil 'visibility)
+                         (frame-parameter nil 'minibuffer))))"#,
+        )?;
+        assert_eq!(
+            vm.display(value)?,
+            r#"("first" no-accept-focus visibility nil nil t t)"#
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn frame_parameter_checks_the_frame_before_the_key() {
+        let mut vm = crate::Vm::new();
+        let mut cx = Leaf::new(&mut vm);
+        let key = Value::expect_fixnum(1);
+        assert!(matches!(
+            frame_alist(&mut cx, Value::TRUE, Some(key)),
+            Err(Fault::Wrong("framep", Value::TRUE))
+        ));
+        assert!(
+            matches!(frame_alist(&mut cx, Value::NIL, Some(key)), Err(Fault::Wrong("symbolp", v)) if v == key)
+        );
+    }
 }

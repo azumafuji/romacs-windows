@@ -785,4 +785,5 @@ impl Vm {
 mod record_tests;
 
 #[cfg(test)]
+#[path = "syntax_scan/syntax_tests.rs"]
 mod tests;
