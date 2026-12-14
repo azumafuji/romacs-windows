@@ -1127,7 +1127,7 @@ impl Vm {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))] // Linux's: worker VMs need a unix SOCK_SEQPACKET pair.
 mod tests {
     use super::*;
 

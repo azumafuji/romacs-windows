@@ -434,10 +434,12 @@ fn a_kernel_s_or_the_loader_s_quit_reaches_lisp_as_quit() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("long.el");
     std::fs::write(&file, format!("(setq long '({}))\n", (0..400_000).map(|i| i.to_string()).collect::<Vec<_>>().join(" "))).unwrap();
-    for form in ["(progn (setq big (make-list 2000000 1)) (condition-case nil (while t (append big nil)) (quit 'q)))".to_string(),
-                 "(progn (setq big (make-list 3000000 1)) (condition-case nil (while t (apply #'max big)) (quit 'q)))".to_string(),
-                 format!("(condition-case nil (while t (load {:?} nil t t)) (quit 'q))", file.display().to_string())] {
+    // Each list is made before the press can come, outside the handler.
+    for (setup, form) in [("(setq big (make-list 2000000 1))", "(condition-case nil (while t (append big nil)) (quit 'q))".to_string()),
+                          ("(setq big (make-list 3000000 1))", "(condition-case nil (while t (apply #'max big)) (quit 'q))".to_string()),
+                          ("nil", format!("(condition-case nil (while t (load {:?} nil t t)) (quit 'q))", file.display().to_string()))] {
         let (mut vm, signal) = busy_vm();
+        vm.eval_source_raw(setup).unwrap();
         let presser = { let signal = signal.clone(); std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(300)); signal.interrupt() }) };
         let outcome = vm.eval_source_raw(&form).map(|v| vm.display(v).unwrap());
         assert!(presser.join().unwrap(), "a busy evaluator takes the press");

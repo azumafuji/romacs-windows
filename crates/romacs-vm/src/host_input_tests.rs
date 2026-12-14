@@ -23,12 +23,14 @@ impl HostInput for SlowPaint {
 }
 
 /// `romacs--redisplay-since-mark' answers the first redisplay after its
-/// mark, not a later one, and nil after a new mark until one runs.
+/// mark, not a later one, and nil after a new mark until one runs. The
+/// first paints for 100 ms and the second at once, so an answer of 100
+/// ms or more is the first's.
 #[test]
 fn the_first_redisplay_after_a_mark_is_timed() {
     let mut vm = Vm::new();
     vm.set_frame_geometry(800, 600, 20, 10).unwrap();
-    vm.set_host_input(Some(Box::new(SlowPaint(vec![120, 121], vec![5, 40]))));
+    vm.set_host_input(Some(Box::new(SlowPaint(vec![120, 121], vec![100, 0]))));
     let got = vm
         .eval_source("(list (romacs--redisplay-since-mark t) (romacs--redisplay-since-mark)
                             (progn (romacs--read-host-event) (romacs--read-host-event) (romacs--redisplay-since-mark t))
@@ -38,7 +40,7 @@ fn the_first_redisplay_after_a_mark_is_timed() {
     let words: Vec<&str> = got.trim_matches(|c| c == '(' || c == ')').split(' ').collect();
     assert_eq!((words[0], words[1], words[3]), ("nil", "nil", "nil"), "{got}");
     let first: u64 = words[2].parse().expect(&got);
-    assert!((5_000..40_000).contains(&first), "{got}");
+    assert!(first >= 100_000, "{got}");
 }
 
 /// A read that waits for input redisplays inside the bracket

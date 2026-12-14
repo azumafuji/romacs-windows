@@ -196,8 +196,12 @@ mod copy_write_tests {
     /// byte, and on a pipe that took a prefix and then filled.
     #[test]
     fn a_copys_write_errs_as_write_all_does() {
-        let mut full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
-        assert_eq!(super::write_contents(&mut full, b"bytes").unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+        // macOS has no /dev/full.
+        #[cfg(target_os = "linux")]
+        {
+            let mut full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+            assert_eq!(super::write_contents(&mut full, b"bytes").unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+        }
         let (reader, writer) = rustix::pipe::pipe().unwrap();
         rustix::fs::fcntl_setfl(&writer, rustix::fs::OFlags::NONBLOCK).unwrap();
         let mut pipe = std::fs::File::from(writer);
