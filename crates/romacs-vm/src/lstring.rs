@@ -105,14 +105,6 @@ impl<'a> StrView<'a> {
         let multibyte = self.multibyte;
         byte_parts(self.bytes, multibyte, size).map(move |part| chars_of(part, multibyte))
     }
-
-    pub(crate) fn to_owned(self) -> OwnedStr {
-        OwnedStr {
-            bytes: self.bytes.to_vec(),
-            chars: self.chars,
-            multibyte: self.multibyte,
-        }
-    }
 }
 
 /// Byte slices ending at character boundaries in the internal string encoding.
@@ -185,6 +177,13 @@ pub(crate) struct OwnedStr {
     pub(crate) multibyte: bool,
 }
 impl OwnedStr {
+    pub(crate) fn copy(view: StrView<'_>) -> Self {
+        Self {
+            bytes: view.bytes.to_vec(),
+            chars: view.chars,
+            multibyte: view.multibyte,
+        }
+    }
     pub(crate) fn view(&self) -> StrView<'_> {
         StrView {
             bytes: &self.bytes,

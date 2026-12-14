@@ -38,7 +38,7 @@ impl Leaf<'_> {
     ) -> std::result::Result<crate::lstring::OwnedStr, Fault> {
         self.vm
             .str_view(v)
-            .map(crate::lstring::StrView::to_owned)
+            .map(crate::lstring::OwnedStr::copy)
             .ok_or_else(|| Fault::Wrong("stringp", v))
     }
     /// String V's text from character FROM on, through its own cursor

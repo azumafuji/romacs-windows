@@ -280,7 +280,7 @@ impl Vm {
                     return Err("wrong primitive arity".into());
                 }
                 let source = self.mutator.stack[start];
-                let text = self.str_view(source).ok_or("string required")?.to_owned();
+                let text = crate::lstring::OwnedStr::copy(self.str_view(source).ok_or("string required")?);
                 let properties = match self.object_if(source) {
                     Some(Object::String(s) | Object::RawString(s)) => s.properties.clone(),
                     _ => data::StringProperties::default(),
