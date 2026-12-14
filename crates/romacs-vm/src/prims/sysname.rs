@@ -1,5 +1,6 @@
 //! GNU editfns.c's host-name value and callable accessor.
 use super::{Fault, Leaf, Next, Out, Step, Value, Vm, data};
+use crate::numbers::bignum_ops::NumRef;
 
 pub(crate) fn initial_value(vm: &mut Vm) -> Value {
     let host = crate::host::system_name().unwrap_or_else(|_| "unknown".into());
@@ -18,19 +19,22 @@ fn system_name(cx) {
 
 defsubr! { name = "emacs-pid", gnu = "editfns.c:1292", effect = Reads,
 fn emacs_pid(_cx) -> Value {
-    Value::integer(crate::host::pid()).expect("pid is a fixnum")
+    Value::expect_fixnum(crate::host::pid())
 }}
 
 // Fsleep_for: GNU waits in wait_reading_process_output, which also runs
 // timers and reads subprocess output (prims/process_wait.rs).
 defsubr! { name = "sleep-for", gnu = "dispnew.c:6894", effect = Global,
 fn sleep_for(cx, seconds: Value; optional milliseconds: Value) -> Next {
-    // extract_float: any integer or float.
-    let mut duration = if let Some(n) = seconds.integer_value() { n as f64 }
-        else if let Some(n) = cx.bigint_value(seconds) { if n.sign() == num_bigint::Sign::Minus { f64::NEG_INFINITY } else { f64::INFINITY } }
-        else { cx.float_value(seconds).map_err(|_| Fault::Wrong("numberp", seconds))? };
+    // A bignum already exceeds either end of the sleep interval.
+    let mut duration = match cx.number(seconds)? {
+        NumRef::Big(n) if n.is_negative() => f64::NEG_INFINITY,
+        NumRef::Big(_) => f64::INFINITY,
+        n => n.to_f64(),
+    };
     if milliseconds != Value::NIL {
-        duration += milliseconds.integer_value().ok_or_else(|| Fault::Wrong("fixnump", milliseconds))? as f64 / 1000.0;
+        let millis = milliseconds.integer_value().ok_or_else(|| Fault::Wrong("fixnump", milliseconds))?;
+        duration += NumRef::Fix(millis).to_f64() / 1000.0;
     }
     Ok(sleep_seconds(cx, duration))
 }}
@@ -56,7 +60,7 @@ fn slept(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 
 fn sleep_slice(cx: &mut Leaf<'_>, remaining: f64, saved: &[Value]) -> Step {
     let limit = cx.float(remaining);
-    let zero = Value::integer(0).expect("fixnum");
+    let zero = Value::expect_fixnum(0);
     Step::Call { f: saved[0], args: vec![limit, Value::NIL, zero], then: slept, saved: saved.to_vec() }
 }
 
@@ -71,8 +75,7 @@ fn copied_variable(cx: &mut Leaf<'_>, name: &str) -> Out {
     let value = cx.variable_value(symbol)?.unwrap_or(Value::NIL);
     if value == Value::NIL { return Ok(value); }
     let view = cx.string_view(value)?;
-    let (bytes, multibyte) = (view.bytes().to_vec(), view.is_multibyte());
-    Ok(cx.make_string(bytes, multibyte))
+    Ok(cx.make_string(view.bytes, view.multibyte))
 }
 
 defsubr! { name = "invocation-name", gnu = "emacs.c:658", effect = Reads,
@@ -95,4 +98,19 @@ fn romacs_version(cx) -> Value {
 }}
 
 defsubr! { name = "byteorder", gnu = "data.c:3695", effect = Pure,
-fn byteorder(_cx) -> Value { Value::integer(if cfg!(target_endian = "little") { 108 } else { 66 }).unwrap() }}
+fn byteorder(_cx) -> Value { Value::expect_fixnum(if cfg!(target_endian = "little") { b'l' } else { b'B' }) }}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn sleep_accepts_signed_seconds_and_requires_fixnum_milliseconds() -> crate::Result<()> {
+        let mut vm = crate::Vm::new();
+        let result = vm.eval_source_raw("(list
+            (sleep-for -1 1) (sleep-for -1.5) (sleep-for -100000000000000000000)
+            (condition-case e (sleep-for 'bad) (error e))
+            (condition-case e (sleep-for 0 0.5) (error e)))")?;
+        assert_eq!(vm.display(result)?,
+            "(nil nil nil (wrong-type-argument numberp bad) (wrong-type-argument fixnump 0.5))");
+        Ok(())
+    }
+}

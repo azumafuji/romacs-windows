@@ -32,6 +32,7 @@ thread_local! {
 }
 
 // HOST(pure): the world build's recorder: thread-local state, no host access
+#[must_use]
 pub fn mode() -> Mode {
     MODE.get()
 }
