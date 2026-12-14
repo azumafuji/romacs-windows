@@ -2,32 +2,96 @@
 use super::OVERLAY_ORIGIN;
 use crate::{
     Result, Value, Vm, annotations,
-    annotations::Overlay,
+    annotations::{AnnotatedBuffer, Overlay},
     coordinates::{ByteOffset, CharOffset},
     data::Object,
     overlay_order::SortItem,
 };
-use romacs_store::Bias;
+use romacs_store::{Bias, Dir};
+use std::ops::Range;
+
+pub(super) enum Query {
+    At(usize),
+    In(Range<usize>),
+    IncludingEnd(Range<usize>),
+}
+
+impl AnnotatedBuffer {
+    /// Resolve the tree's ids in this buffer's overlay table. Callers
+    /// that already have checked byte offsets need no character conversion.
+    pub(super) fn visit_owned(
+        &self, query: Query, mut visit: impl FnMut(Value, Range<usize>) -> Result<()>,
+    ) -> Result<()> {
+        let (beg, end, point, include_end) = match query {
+            Query::At(at) => (at, at, true, false),
+            Query::In(r) => (r.start, r.end, false, r.end == self.len_bytes()),
+            Query::IncludingEnd(r) => (r.start, r.end, false, true),
+        };
+        let mut result = Ok(());
+        self.store().overlays().visit_in(
+            self.overlay_owner, beg, end, point, include_end,
+            &mut |id, start, end| {
+                if result.is_ok() && let Some(&v) = self.overlay_values.get(&id) {
+                    result = visit(v, start..end);
+                }
+            },
+        );
+        result
+    }
+
+    pub(super) fn matching_overlays(&self, query: Query) -> Result<Vec<Value>> {
+        let mut found = Vec::new();
+        self.visit_owned(query, |v, _| { found.push(v); Ok(()) })?;
+        Ok(found)
+    }
+
+    fn visit_overlay_bytes(
+        &self, range: Range<ByteOffset>, point: bool, mut visitor: impl FnMut(Value, Range<ByteOffset>),
+    ) -> Result<()> {
+        if range.start > range.end { return Err("invalid range".into()); }
+        self.char_of_byte(range.start)?;
+        self.char_of_byte(range.end)?;
+        let query = if point { Query::At(range.start.0) } else { Query::In(range.start.0..range.end.0) };
+        self.visit_owned(query, |value, span| {
+            visitor(value, ByteOffset(span.start)..ByteOffset(span.end));
+            Ok(())
+        })
+    }
+
+    fn add_overlay(
+        &mut self, id: romacs_store::AnchorId, overlay: Value, range: Range<usize>, bias: (Bias, Bias),
+    ) -> Result<()> {
+        let edit = romacs_store::OverlayEdit::Make {
+            range, owner: self.overlay_owner,
+            front_advance: bias.0 == Bias::Right, rear_advance: bias.1 == Bias::Right,
+        };
+        crate::text::apply_store_overlay(self.store_mut(), id, edit)?;
+        self.overlay_values.insert(id, overlay);
+        Ok(())
+    }
+}
+
+impl Overlay {
+    pub(super) fn own(&self, key: Value) -> Value {
+        self.properties.iter().find(|(k, _)| *k == key).map_or(Value::NIL, |&(_, value)| value)
+    }
+
+    pub(super) fn put(&mut self, key: Value, value: Value) {
+        if let Some((_, v)) = self.properties.iter_mut().find(|(k, _)| *k == key) {
+            *v = value;
+        } else {
+            self.properties.push((key, value));
+        }
+    }
+
+    pub(super) fn covers_insertion(&self, span: &Range<usize>, at: usize) -> bool {
+        span.start <= at && at <= span.end
+            && !(span.start == at && self.front == Bias::Right)
+            && !(span.end == at && self.rear != Bias::Right)
+    }
+}
 
 impl Vm {
-    /// The highest-priority overlay among OVERLAYS with a non-nil PROPERTY:
-    /// (VALUE, OVERLAY), or (nil, nil) when none has it.
-    pub(super) fn ordered_overlay_hit(&self, overlays: Vec<Value>, property: Value) -> Result<(Value, Value)> {
-        let mut having = vec![];
-        for overlay in overlays {
-            let value = self.overlay_get(overlay, property)?;
-            if value != Value::NIL { having.push((self.overlay_sort_item(overlay)?, value)); }
-        }
-        Ok(crate::overlay_order::highest_overlay(having, |h| h.0).map_or((Value::NIL, Value::NIL), |(item, value)| (value, item.overlay)))
-    }
-
-    /// buffer.c `make_sortvec_item` for a live OVERLAY: its range and its
-    /// `priority` as `overlay-get` reads it.
-    pub(crate) fn overlay_sort_item(&self, overlay: Value) -> Result<SortItem> {
-        let (start, end) = self.overlay_range(overlay)?.ok_or("live overlay required")?;
-        self.overlay_item_in(overlay, start, end)
-    }
-
     /// Use the bounds already supplied by an overlay-tree visit.
     pub(crate) fn overlay_item_in(&self, overlay: Value, start: usize, end: usize) -> Result<SortItem> {
         let priority = match self.names.get("priority") {
@@ -48,23 +112,6 @@ impl Vm {
         }
     }
 
-    /// buffer.c `sort_overlays`: OVERLAYS in increasing precedence, without
-    /// those whose `window` is a window other than SORTED when SORTED is a
-    /// window.
-    pub(super) fn sort_overlays_for(&self, mut overlays: Vec<Value>, sorted: Value) -> Result<Vec<Value>> {
-        if matches!(self.object_if(sorted), Some(Object::Window(_))) {
-            overlays.retain(|&overlay| self.overlay_applies_to(overlay, sorted));
-        }
-        self.sort_overlays(overlays)
-    }
-
-    /// buffer.c `sort_overlays` without a window: OVERLAYS in increasing
-    /// precedence.
-    pub(crate) fn sort_overlays(&self, overlays: Vec<Value>) -> Result<Vec<Value>> {
-        let items = overlays.into_iter().map(|o| self.overlay_sort_item(o)).collect::<Result<Vec<_>>>()?;
-        Ok(crate::overlay_order::sort_overlays(items, |&i| i).into_iter().map(|i| i.overlay).collect())
-    }
-
     /// Visit covering overlays without allocating a result list or Lisp conses.
     /// Positions and emitted ranges are zero-based UTF-8 byte boundaries.
     /// Identities must be rooted/re-written across collection like other Values.
@@ -74,7 +121,7 @@ impl Vm {
         position: ByteOffset,
         visitor: impl FnMut(Value, std::ops::Range<ByteOffset>),
     ) -> Result<()> {
-        self.visit_overlay_bytes(buffer, position..position, true, visitor)
+        self.annotated(buffer)?.visit_overlay_bytes(position..position, true, visitor)
     }
 
     /// Visit intersecting overlays, including empty overlays in the half-open range.
@@ -87,35 +134,7 @@ impl Vm {
         range: std::ops::Range<ByteOffset>,
         visitor: impl FnMut(Value, std::ops::Range<ByteOffset>),
     ) -> Result<()> {
-        self.visit_overlay_bytes(buffer, range, false, visitor)
-    }
-
-    pub(super) fn visit_overlay_bytes(
-        &self,
-        buffer: Value,
-        range: std::ops::Range<ByteOffset>,
-        point: bool,
-        mut visitor: impl FnMut(Value, std::ops::Range<ByteOffset>),
-    ) -> Result<()> {
-        let b = self.annotated(buffer)?;
-        if range.start > range.end {
-            return Err("invalid range".into());
-        }
-        b.char_of_byte(range.start)?;
-        b.char_of_byte(range.end)?;
-        b.store().overlays().visit_in(
-            b.overlay_owner,
-            range.start.0,
-            range.end.0,
-            point,
-            range.end.0 == b.len_bytes(),
-            &mut |id, start, end| {
-                if let Some(&value) = b.overlay_values.get(&id) {
-                    visitor(value, ByteOffset(start)..ByteOffset(end));
-                }
-            },
-        );
-        Ok(())
+        self.annotated(buffer)?.visit_overlay_bytes(range, false, visitor)
     }
 
     /// Next overlay endpoint strictly after a checked UTF-8 byte boundary, or buffer end.
@@ -130,17 +149,7 @@ impl Vm {
         }
         let b = self.annotated(buffer)?;
         b.char_of_byte(position)?;
-        Ok(ByteOffset(
-            b.store().overlays().next_change(b.overlay_owner, position.0, b.len_bytes()),
-        ))
-    }
-
-    /// `next_overlay_change_byte` in OBJECT's own bytes.
-    pub(super) fn next_overlay_change_own(&self, object: Value, at: ByteOffset) -> Result<ByteOffset> {
-        let Some(Object::ByteBuffer(_)) = self.object_if(object) else { return self.next_overlay_change_byte(object, at) };
-        let Some(text) = self.overlay_store(object) else { return Ok(ByteOffset(usize::MAX)) };
-        let next = self.next_overlay_change_byte(object, text.byte_of_char(CharOffset(at.0))?)?;
-        Ok(ByteOffset(text.char_of_byte(next)?.0))
+        Ok(b.overlay_boundary(Dir::Forward, position, ByteOffset(b.len_bytes())))
     }
 
     /// Read one overlay property by symbol name without Lisp evaluation or interning.
@@ -151,10 +160,7 @@ impl Vm {
             return Ok(Value::NIL);
         };
         let key = Value::reference(slot + 1, 7);
-        Ok(o.properties
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map_or(Value::NIL, |(_, v)| *v))
+        Ok(o.own(key))
     }
 
     pub(super) fn annotated(&self, buffer: Value) -> Result<&annotations::AnnotatedBuffer> {
@@ -216,28 +222,13 @@ impl Vm {
         self.mirror_shown(buffer)?;
         let unibyte = matches!(self.object(buffer)?, Object::ByteBuffer(_));
         for (v, start, end) in overlays {
-            let (front, rear) = {
-                let o = self.overlay(v)?;
-                (o.front == Bias::Right, o.rear == Bias::Right)
-            };
+            let o = self.overlay(v)?;
+            let bias = (o.front, o.rear);
             let id = self.anchor_ids.allocate(OVERLAY_ORIGIN);
             let target = self.overlay_store_mut(buffer)?;
-            let store_at = |t: &annotations::AnnotatedBuffer, at: usize| -> Result<usize> {
-                if unibyte { Ok(t.byte_of_char(CharOffset(at))?.0) } else { Ok(at) }
-            };
-            let (start, end) = (store_at(target, start)?, store_at(target, end)?);
-            let owner = target.overlay_owner;
-            crate::text::apply_store_overlay(
-                target.store_mut(),
-                id,
-                romacs_store::OverlayEdit::Make {
-                    range: start..end,
-                    front_advance: front,
-                    rear_advance: rear,
-                    owner,
-                },
-            )?;
-            target.overlay_values.insert(id, v);
+            let byte = |at| target.byte_of_char(CharOffset(at)).map(|b| b.0);
+            let range = if unibyte { byte(start)?..byte(end)? } else { start..end };
+            target.add_overlay(id, v, range, bias)?;
             let Object::Overlay(o) = self.object_mut(v)? else { unreachable!() };
             o.id = Some(id);
             self.overlay_changed(v)?;
@@ -425,25 +416,11 @@ impl Vm {
     }
 
     pub(crate) fn attach_overlay(&mut self, v: Value, buffer: Value, start: usize, end: usize) -> Result<()> {
-        let (front, rear) = {
-            let o = self.overlay(v)?;
-            (o.front == Bias::Right, o.rear == Bias::Right)
-        };
+        let o = self.overlay(v)?;
+        let bias = (o.front, o.rear);
         self.delete_overlay_object(v)?;
         let id = self.anchor_ids.allocate(OVERLAY_ORIGIN);
-        let target = self.overlay_store_mut(buffer)?;
-        let owner = target.overlay_owner;
-        crate::text::apply_store_overlay(
-            target.store_mut(),
-            id,
-            romacs_store::OverlayEdit::Make {
-                range: start..end,
-                front_advance: front,
-                rear_advance: rear,
-                owner,
-            },
-        )?;
-        target.overlay_values.insert(id, v);
+        self.overlay_store_mut(buffer)?.add_overlay(id, v, start..end, bias)?;
         let Object::Overlay(o) = self.object_mut(v)? else {
             unreachable!()
         };
@@ -501,11 +478,11 @@ impl Vm {
     /// symbol's PROP, else the first non-nil `char-property-alias-alist`
     /// alternative; never `default-text-properties`.
     pub(crate) fn overlay_get(&self, overlay: Value, prop: Value) -> Result<Value> {
-        let properties = &self.overlay(overlay)?.properties;
-        if properties.is_empty() { return Ok(Value::NIL); }
+        let o = self.overlay(overlay)?;
+        if o.properties.is_empty() { return Ok(Value::NIL); }
         let category = self.names.get("category").map(|&slot| Value::reference(slot + 1, 7));
         let mut fallback = Value::NIL;
-        for &(key, value) in properties {
+        for &(key, value) in &o.properties {
             if key == prop { return Ok(value); }
             if Some(key) == category && (value == Value::NIL || value == Value::TRUE || value.index(7).is_ok()) {
                 fallback = self.symbol_property(value, prop)?;
@@ -516,8 +493,8 @@ impl Vm {
             let Ok((key, aliases)) = self.cons_pair(entry) else { continue };
             if key != prop { continue; }
             for alias in self.list_values(aliases)? {
-                if let Some(&(_, value)) = properties.iter().find(|(k, _)| *k == alias)
-                    && value != Value::NIL { return Ok(value); }
+                let value = o.own(alias);
+                if value != Value::NIL { return Ok(value); }
             }
             break;
         }
@@ -525,12 +502,7 @@ impl Vm {
     }
 
     pub(crate) fn overlay_property(&self, v: Value, key: Value) -> Result<Value> {
-        Ok(self
-            .overlay(v)?
-            .properties
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map_or(Value::NIL, |(_, v)| *v))
+        Ok(self.overlay(v)?.own(key))
     }
 
     /// The display ignores an overlay whose `window` property names

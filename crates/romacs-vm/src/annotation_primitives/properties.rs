@@ -1,10 +1,11 @@
 //! Character and insertion properties from overlays and text.
+use super::overlays::Query;
 use crate::{
-    Result, Value, Vm,
+    Result, Value, Vm, annotations::{AnnotatedBuffer, PropertyText},
     coordinates::{ByteOffset, CharOffset},
-    data::Object,
+    data::Object, properties::Key,
 };
-use romacs_store::Bias;
+use std::ops::Range;
 
 impl Vm {
     pub(crate) fn get_char_property_values(
@@ -38,16 +39,17 @@ impl Vm {
             let byte = self.overlay_position(object, position, false)?;
             return self.char_property_at_byte(object, byte, property, window);
         }
-        let at = usize::try_from(position.as_integer()?).map_err(|_| "index out of range")?;
-        let raw = self.annotation_raw(object, at)?;
-        Ok((self.annotation_resolve(&raw, property)?, Value::NIL))
+        let at = position.as_integer()?;
+        if at < 0 { return Err("index out of range".into()); }
+        let place = self.annotation_place(object, at)?;
+        Ok((self.annotation_resolve(&place, property)?, Value::NIL))
     }
 
     /// `Fget_text_property` (POSITION, PROPERTY, OBJECT) for a buffer of
     /// either kind or a string: args-out-of-range outside its text.
     pub(crate) fn text_property_at(&self, object: Value, position: i64, property: Value) -> std::result::Result<Value, crate::prim::Fault> {
         use crate::prim::Fault;
-        let place = match usize::try_from(position).ok().map(|at| self.annotation_place(object, at)) {
+        let place = match (position >= 0).then(|| self.annotation_place(object, position)) {
             Some(Ok(place)) => place,
             Some(Err(e)) if e != "index out of range" => return Err(Fault::Error(e)),
             _ => {
@@ -66,36 +68,33 @@ impl Vm {
     /// the text, together with that overlay or nil. A multibyte buffer is
     /// read at BYTE, with no position converted.
     pub(crate) fn char_property_at_byte(&self, buffer: Value, byte: usize, property: Value, window: Option<Value>) -> Result<(Value, Value)> {
-        let object = self.object(buffer)?;
-        let text = match object {
-            Object::Buffer(b) => b,
-            Object::ByteBuffer(b) => b.shown().ok_or("unibyte buffer not mirrored")?,
-            _ => return Err("buffer required".into()),
-        };
-        let mut found = Vec::new();
-        text.store().overlays().visit_in(
-            text.overlay_owner,
-            byte,
-            byte,
-            true,
-            byte == text.len_bytes(),
-            &mut |id, _, _| {
-                if let Some(&overlay) = text.overlay_values.get(&id)
-                    && window.is_none_or(|w| self.overlay_applies_to(overlay, w))
-                {
-                    found.push(overlay);
-                }
-            },
-        );
-        let hit = self.ordered_overlay_hit(found, property)?;
-        if hit.0 != Value::NIL { return Ok(hit); }
-        let place = match object {
-            Object::Buffer(b) => Self::annotation_place_at_byte(b, &self.store_pool, ByteOffset(byte))?,
-            // A unibyte buffer keeps its properties by its own positions,
-            // not its mirror's bytes.
-            _ => self.annotation_place(buffer, text.char_of_byte(ByteOffset(byte))?.0 + 1)?,
-        };
+        let buffer = self.text(buffer)?;
+        let text = buffer.overlay_text().ok_or("unibyte buffer not mirrored")?;
+        let hit = self.overlay_hit(text, Query::At(byte), |overlay, _| {
+            if window.is_some_and(|w| !self.overlay_applies_to(overlay, w)) { return Ok(Value::NIL); }
+            self.overlay_get(overlay, property)
+        })?;
+        if let Some(hit) = hit { return Ok(hit); }
+        let at = if buffer.multibyte() { ByteOffset(byte) } else { ByteOffset(text.char_of_byte(ByteOffset(byte))?.0) };
+        let place = PropertyText::Buffer(buffer).place_at_byte(&self.store_pool, at)?;
         Ok((self.annotation_resolve(&place, property)?, Value::NIL))
+    }
+
+    /// The highest non-nil value and the overlay that supplied it. Reuse
+    /// the bounds from the tree for both character and insertion queries.
+    fn overlay_hit(
+        &self, text: &AnnotatedBuffer, query: Query,
+        mut read: impl FnMut(Value, &Range<usize>) -> Result<Value>,
+    ) -> Result<Option<(Value, Value)>> {
+        let mut having = Vec::new();
+        text.visit_owned(query, |overlay, span| {
+            let value = read(overlay, &span)?;
+            if value != Value::NIL {
+                having.push((self.overlay_item_in(overlay, span.start, span.end)?, value));
+            }
+            Ok(())
+        })?;
+        Ok(crate::overlay_order::highest_overlay(having, |h| h.0).map(|(item, value)| (value, item.overlay)))
     }
 
     /// Whether PROPERTY reads nil at every byte in BYTES of BUFFER, a
@@ -108,35 +107,22 @@ impl Vm {
         let Ok(Object::Buffer(b)) = self.object(buffer) else { return false };
         if !b.overlay_values.is_empty() {
             let mut present = false;
-            b.store().overlays().visit_in(
-                b.overlay_owner,
-                bytes.start,
-                bytes.end,
-                false,
-                true,
-                &mut |id, _, _| {
-                    if !present
-                        && let Some(&overlay) = b.overlay_values.get(&id)
-                        && !self.overlay_get(overlay, property).is_ok_and(|v| v == Value::NIL)
-                    {
-                        present = true;
-                    }
-                },
-            );
-            if present {
-                return false;
-            }
+            let visit = b.visit_owned(Query::IncludingEnd(bytes.clone()), |overlay, _| {
+                if !present { present = self.overlay_get(overlay, property)? != Value::NIL; }
+                Ok(())
+            });
+            if present || visit.is_err() { return false; }
         }
         let (aliases, defaults) = self.textget_variables();
         if defaults != Value::NIL && !matches!(self.annotation_plist(defaults, property), Ok(None | Some(Value::NIL))) {
             return false;
         }
         let range = bytes.start..bytes.end;
-        let unset = |key: crate::properties::Key| {
+        let unset = |key: Key| {
             b.store().props().prop_unlike_by(romacs_store::Dir::Forward, range.clone(), crate::store_val::store_key(key), |p| p.is_none()).is_none()
         };
         if aliases == Value::NIL {
-            return crate::properties::Key::of(property).is_none_or(unset) && unset(crate::properties::Key::CATEGORY);
+            return Key::of(property).is_none_or(unset) && unset(Key::CATEGORY);
         }
         self.deciding_keys(property).is_ok_and(|keys| keys.into_iter().all(unset))
     }
@@ -144,9 +130,10 @@ impl Vm {
     /// The text properties whose runs decide PROPERTY's char-property
     /// value: its own, `category`, and its `char-property-alias-alist`
     /// aliases. A PROPERTY that is no symbol has no runs of its own.
-    pub(crate) fn deciding_keys(&self, property: Value) -> Result<Vec<crate::properties::Key>> {
-        let mut keys: Vec<_> = crate::properties::Key::of(property).into_iter().collect();
-        for key in std::iter::once(crate::properties::Key::CATEGORY).chain(self.annotation_alias_keys(property)?) {
+    pub(crate) fn deciding_keys(&self, property: Value) -> Result<Vec<Key>> {
+        let mut keys: Vec<_> = Key::of(property).into_iter().collect();
+        let aliases = self.annotation_aliases(self.textget_variables().0, property)?;
+        for key in std::iter::once(Key::CATEGORY).chain(aliases.filter_map(Key::of)) {
             if !keys.contains(&key) { keys.push(key); }
         }
         Ok(keys)
@@ -177,34 +164,16 @@ impl Vm {
             return self.text_property_at(object, pos, property);
         };
         let begv = text.char_of_byte(text.accessible().start).map_err(Fault::Error)?.position();
-        if let Some(value) = self.insertion_overlay(object, pos, property).map_err(Fault::Error)? {
-            return Ok(value);
-        }
-        self.inherited_property(object, pos, begv, property)
-    }
-
-    /// The highest-precedence overlay that would cover an insertion at POS.
-    /// Its endpoint biases decide whether the new text is inside the overlay.
-    fn insertion_overlay(&self, object: Value, pos: i64, property: Value) -> Result<Option<Value>> {
-        let text = self.annotated(object)?;
-        let byte = |n| text.byte_of_char(CharOffset::clipped(n, text.len_chars()));
-        let at = byte(pos)?;
-        let mut candidates = Vec::new();
         // ITREE_FOREACH (posn - 1, posn + 1): every overlay meeting that span.
-        self.visit_overlay_bytes(object, byte(pos - 1)?..byte(pos + 1)?, false, |overlay, span| {
-            candidates.push((overlay, span));
-        })?;
-        let mut having = Vec::new();
-        for (overlay, span) in candidates {
-            let value = self.overlay_property(overlay, property)?;
-            if value == Value::NIL { continue; }
+        let byte = |n| text.byte_of_char(CharOffset::clipped(n, text.len_chars())).map(|b| b.0).map_err(Fault::Error);
+        let at = byte(pos)?;
+        let range = byte(pos - 1)?..byte(pos + 1)?;
+        let hit = self.overlay_hit(text, Query::In(range), |overlay, span| {
             let o = self.overlay(overlay)?;
-            let covers = span.start <= at && at <= span.end
-                && !(span.start == at && o.front == Bias::Right)
-                && !(span.end == at && o.rear != Bias::Right);
-            if covers { having.push((self.overlay_item_in(overlay, span.start.0, span.end.0)?, value)); }
-        }
-        Ok(crate::overlay_order::highest_overlay(having, |h| h.0).map(|(_, value)| value))
+            Ok(if o.covers_insertion(span, at) { o.own(property) } else { Value::NIL })
+        }).map_err(Fault::Error)?;
+        if let Some((value, _)) = hit { return Ok(value); }
+        self.inherited_property(object, pos, begv, property)
     }
 
     /// textprop.c `text_property_stickiness`: rear-sticky by default.

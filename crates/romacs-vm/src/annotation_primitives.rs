@@ -16,7 +16,8 @@ use crate::{
     coordinates::ByteOffset,
     data::Object,
 };
-use romacs_store::Bias;
+use overlays::Query;
+use romacs_store::{Bias, Dir};
 
 /// Store origin tag for overlay IDs (0 = markers, 1 = match pins, 2 = change holds).
 pub(crate) const OVERLAY_ORIGIN: u32 = 4;
@@ -60,11 +61,7 @@ impl Vm {
         use Primitive::{CopyMarker, MakeMarker, MarkerBuffer, MarkerInsertionType, MarkerPosition, SetMarker, SetMarkerInsertionType};
         let n = args.len();
         match p {
-            MakeMarker => Ok(self.allocate_object(Object::Marker(Box::new(Marker {
-                buffer: Value::NIL,
-                anchor: None,
-                bias: Bias::Left, last_position: 0
-            })))),
+            MakeMarker => Ok(self.allocate_object(Marker::detached(Bias::Left))),
             SetMarker => {
                 let buffer = if n == 3 && args[2] != Value::NIL {
                     args[2]
@@ -90,28 +87,16 @@ impl Vm {
     }
 
     fn copy_marker_primitive(&mut self, x: Value, args: &[Value]) -> Result<Value> {
-        let n = args.len();
+        let bias = args.get(1).copied().map_or(Bias::Left, annotation_bias);
         // Fcopy_marker: no MARKER makes a marker pointing nowhere.
-        if x == Value::NIL {
-            let bias = if n == 2 { annotation_bias(args[1]) } else { Bias::Left };
-            return Ok(self.allocate_object(Object::Marker(Box::new(Marker { buffer: Value::NIL, anchor: None, bias, last_position: 0 }))));
-        }
-        let pos = if x.as_integer().is_ok() {
-            x
+        let (pos, buffer) = if x == Value::NIL {
+            return Ok(self.allocate_object(Marker::detached(bias)));
+        } else if x.integer_value().is_some() {
+            (x, self.current_marker_buffer()?)
         } else {
-            self.marker_position_value(x)?
+            (self.marker_position_value(x)?, self.marker(x)?.buffer)
         };
-        let buffer = if x.as_integer().is_ok() {
-            self.current_marker_buffer()?
-        } else {
-            self.marker(x)?.buffer
-        };
-        let m = self.allocate_object(Object::Marker(Box::new(Marker {
-            buffer: Value::NIL,
-            anchor: None,
-            bias: if n == 2 { annotation_bias(args[1]) } else { Bias::Left },
-            last_position: 0,
-        })));
+        let m = self.allocate_object(Marker::detached(bias));
         self.set_marker_object(m, pos, buffer)
     }
 
@@ -178,16 +163,12 @@ impl Vm {
         // value is `eq' both to the overlay's own, which display
         // reads for some properties, and to the one the overlay
         // gave, through its category when it had none of its own.
-        let own = self.overlay(x)?.properties.iter().find(|(k, _)| *k == args[1]).map_or(Value::NIL, |&(_, v)| v);
+        let own = self.overlay(x)?.own(args[1]);
         let changed = own != args[2] || self.overlay_get(x, args[1]).map_or(true, |old| old != args[2]);
         let Object::Overlay(o) = self.object_mut(x)? else {
             unreachable!()
         };
-        if let Some((_, v)) = o.properties.iter_mut().find(|(k, _)| *k == args[1]) {
-            *v = args[2];
-        } else {
-            o.properties.push((args[1], args[2]));
-        }
+        o.put(args[1], args[2]);
         if changed { self.overlay_changed(x)?; }
         if self.overlay(x)?.buffer != Value::NIL
             && args[2] != Value::NIL
@@ -221,31 +202,23 @@ impl Vm {
         };
         let target = self.annotated(buffer)?;
         if p == NextOverlayChange {
-            let next = target.store().overlays().next_change(
-                target.overlay_owner,
-                a,
-                target.accessible().end.0,
-            );
-            return Value::integer(target.char_of_byte(ByteOffset(next))?.0 + 1);
+            let next = target.overlay_boundary(Dir::Forward, ByteOffset(a), target.accessible().end);
+            return Value::integer(target.char_of_byte(next)?.position());
         }
-        let mut found = Vec::new();
-        target.store().overlays().visit_in(
-            target.overlay_owner,
-            a,
-            b,
-            p == OverlaysAt,
-            b == target.len_bytes(),
-            &mut |id, _, _| {
-                if let Some(&v) = target.overlay_values.get(&id) {
-                    found.push(v);
+        let query = if p == OverlaysAt { Query::At(a) } else { Query::In(a..b) };
+        if p == OverlaysAt && let Some(&sorted) = args.get(1) && sorted != Value::NIL {
+            let window = matches!(self.object_if(sorted), Some(Object::Window(_)));
+            let mut items = Vec::new();
+            target.visit_owned(query, |overlay, span| {
+                if !window || self.overlay_applies_to(overlay, sorted) {
+                    items.push(self.overlay_item_in(overlay, span.start, span.end)?);
                 }
-            },
-        );
-        let sorted = args.get(1).copied().unwrap_or(Value::NIL);
-        if p == OverlaysAt && sorted != Value::NIL {
-            let found = self.sort_overlays_for(found, sorted)?;
-            return Ok(self.list_value(&found.into_iter().rev().collect::<Vec<_>>()));
+                Ok(())
+            })?;
+            let ordered = crate::overlay_order::sort_overlays(items, |&i| i);
+            return Ok(ordered.into_iter().fold(Value::NIL, |tail, item| self.alloc_cons(item.overlay, tail)));
         }
+        let found = target.matching_overlays(query)?;
         Ok(self.list_value(&found))
     }
 
@@ -265,20 +238,7 @@ impl Vm {
             self.clear_overlay_index(buffer)?;
             return Ok(Value::NIL);
         }
-        let mut found = Vec::new();
-        target.store().overlays().visit_in(
-            target.overlay_owner,
-            a,
-            b,
-            false,
-            b == target.len_bytes(),
-            &mut |id, _, _| {
-                if let Some(&v) = target.overlay_values.get(&id) {
-                    found.push(v);
-                }
-            },
-        );
-        for overlay in found {
+        for overlay in target.matching_overlays(Query::In(a..b))? {
             if self.overlay_get(overlay, key)? == value {
                 self.exclude_overlay_span(buffer, overlay, a, b)?;
             }

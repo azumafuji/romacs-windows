@@ -7,6 +7,12 @@ use crate::{
 };
 use romacs_store::Bias;
 
+impl Marker {
+    pub(super) fn detached(bias: Bias) -> Object {
+        Object::Marker(Box::new(Self { buffer: Value::NIL, anchor: None, bias, last_position: 0 }))
+    }
+}
+
 impl Vm {
     pub(crate) fn annotated_mut(&mut self, buffer: Value) -> Result<&mut annotations::AnnotatedBuffer> {
         let i = buffer.index(0)?.checked_sub(1).ok_or("buffer required")?;

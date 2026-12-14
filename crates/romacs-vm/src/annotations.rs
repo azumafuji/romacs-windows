@@ -2,42 +2,20 @@
 mod defaults;
 mod inherit;
 mod plist;
+mod text;
+pub(crate) use text::{Place, PropertyRuns, PropertyText, key_boundary};
 mod yank;
 #[cfg(test)]
 #[path = "annotations/property_tests.rs"]
 mod tests;
 
 use defaults::{YANK_EXCLUDED, annotation_definition};
-use crate::coordinates::{ByteOffset, CharOffset};
-use crate::data::Object;
+use crate::coordinates::ByteOffset;
 use crate::properties::{Key, Plist};
-use crate::store_val::{StorePool, StoreVal, key_from_store, store_key};
 use crate::text::Text;
 use crate::{Closure, Form, NameMap, Primitive, Result, Value, Vm};
 use std::ops::{Deref, DerefMut, Range};
 use std::sync::atomic::{AtomicU32, Ordering};
-
-/// Where one character's properties are: nowhere (`None`) or a store `PropSet`.
-pub(super) struct Place<'a>(Option<(&'a romacs_store::PropSet<StoreVal>, &'a StorePool)>);
-
-impl<'a> Place<'a> {
-    fn plain() -> Self { Self(None) }
-    fn store(set: Option<&'a romacs_store::PropSet<StoreVal>>, pool: &'a StorePool) -> Self {
-        Self(set.map(|s| (s, pool)))
-    }
-    /// The character's properties, newest first.
-    fn pairs(&self) -> Vec<(Key, Value)> {
-        self.0.map_or_else(Vec::new, |(set, pool)| {
-            set.props().iter().map(|p| (key_from_store(p.key), pool.resolve(&p.value))).collect()
-        })
-    }
-}
-impl Plist for Place<'_> {
-    fn property(&self, key: Key) -> Option<Value> {
-        let (set, pool) = self.0?;
-        set.get(store_key(key)).map(|p| pool.resolve(&p.value))
-    }
-}
 
 impl Vm {
     fn set_annotation_list(&mut self, slot: usize, entries: &[Value]) {
@@ -119,37 +97,7 @@ impl Vm {
     /// first; None without an interval tree (text that never had
     /// properties).
     pub(crate) fn object_intervals(&self, object: Value) -> Result<Option<Vec<crate::properties::Interval>>> {
-        fn runs_intervals(
-            runs: &romacs_store::Runs<romacs_store::PropSet<StoreVal>>,
-            pool: &StorePool,
-            had: bool,
-            len: usize,
-            char_of: impl Fn(usize) -> Result<usize>,
-        ) -> Result<Option<Vec<crate::properties::Interval>>> {
-            if len == 0 || (!had && runs.props_is_empty()) {
-                return Ok(None);
-            }
-            if runs.is_empty() {
-                return Ok(Some(vec![(char_of(0)?, char_of(len)?, Vec::new())]));
-            }
-            runs.iter(0..len)
-                .map(|(r, set)| {
-                    let pairs = set.props().iter().map(|p| (key_from_store(p.key), pool.resolve(&p.value))).collect();
-                    Ok((char_of(r.start)?, char_of(r.end)?, pairs))
-                })
-                .collect::<Result<Vec<_>>>()
-                .map(Some)
-        }
-        match self.object(object)? {
-            Object::String(s) | Object::RawString(s) => {
-                let offsets: Vec<usize> = (0..=s.len()).map(|i| s.byte_offset(CharOffset(i)).unwrap()).collect();
-                runs_intervals(s.properties.runs(), &self.store_pool, s.properties.has_intervals(), s.bytes().len(), |b| Ok(offsets.partition_point(|&o| o < b)))
-            }
-            Object::Bytes(_) => Ok(None),
-            Object::Buffer(t) => runs_intervals(t.store().props(), &self.store_pool, t.had_intervals, t.len_bytes(), |b| Ok(t.char_of_byte(ByteOffset(b))?.0)),
-            Object::ByteBuffer(t) => runs_intervals(t.store().props(), &self.store_pool, t.had_intervals, t.len_bytes(), Ok),
-            _ => Err("buffer-or-string-p".into()),
-        }
+        PropertyText::of(self.object(object)?).ok_or("buffer-or-string-p")?.intervals(&self.store_pool)
     }
     /// The symbol a text property's key names.
     pub(crate) fn property_key_symbol(&mut self, key: &str) -> Value {
@@ -161,51 +109,11 @@ impl Vm {
     }
     /// The properties of OBJECT's character AT (a buffer position, or a
     /// string index), validated as `Fget_text_property` validates it.
-    pub(super) fn annotation_place(&self, object: Value, at: usize) -> Result<Place<'_>> {
-        Self::annotation_place_in(self.object(object)?, &self.store_pool, at)
-    }
-    /// `annotation_place` in TEXT, the object itself.
-    fn annotation_place_in<'a>(text: &'a Object, pool: &'a StorePool, at: usize) -> Result<Place<'a>> {
-        Ok(match text {
-            Object::String(s) | Object::RawString(s) => {
-                let b = s.byte_offset(CharOffset(at)).ok_or("index out of range")?;
-                Place::store(s.properties.runs().at(b).map(|(set, _)| set), pool)
-            }
-            Object::Bytes(bytes) => {
-                if at > bytes.len() {
-                    return Err("index out of range".into());
-                }
-                Place::plain()
-            }
-            Object::Buffer(t) => {
-                let c = at.checked_sub(1).ok_or("index out of range")?;
-                let b = t.byte_of_char(CharOffset(c))?;
-                let r = t.accessible();
-                if b < r.start || b > r.end {
-                    return Err("index out of range".into());
-                }
-                Place::store(t.store().props_ref_at(b.0).map(|(s, _)| s), pool)
-            }
-            Object::ByteBuffer(t) => {
-                let b = ByteOffset(at.checked_sub(1).ok_or("index out of range")?);
-                if b < t.restriction.start || b > t.restriction.end {
-                    return Err("index out of range".into());
-                }
-                Place::store(t.store().props_ref_at(b.0).map(|(s, _)| s), pool)
-            }
-            _ => return Err("buffer or string required".into()),
-        })
-    }
-    /// `annotation_place` of the character at byte AT of TEXT, a multibyte
-    /// buffer's, read in its runs with no position converted.
-    pub(super) fn annotation_place_at_byte<'a>(text: &'a AnnotatedBuffer, pool: &'a StorePool, at: ByteOffset) -> Result<Place<'a>> {
-        let r = text.accessible();
-        if at < r.start || at > r.end {
-            return Err("index out of range".into());
-        }
-        Ok(Place::store(text.store().props_ref_at(at.0).map(|(s, _)| s), pool))
+    pub(super) fn annotation_place(&self, object: Value, at: i64) -> Result<Place<'_>> {
+        PropertyText::of(self.object(object)?).ok_or("buffer or string required")?.place(&self.store_pool, at)
     }
     pub(super) fn annotation_raw(&self, object: Value, at: usize) -> Result<Vec<(Key, Value)>> {
+        let at = i64::try_from(at).map_err(|_| "index out of range")?;
         Ok(self.annotation_place(object, at)?.pairs())
     }
     /// KEY among RAW, one character's own properties, else from its
@@ -217,7 +125,7 @@ impl Vm {
             return Ok(Some(v));
         }
         if let Some(category) = raw.property(Key::CATEGORY) {
-            let plist = self.annotation_symbol_plist(category)?;
+            let plist = self.symbol_plist(category)?;
             // GNU category nil, unlike directly stored nil, does not mask aliases/defaults.
             return Ok(self
                 .annotation_plist(plist, key)?
@@ -225,25 +133,20 @@ impl Vm {
         }
         Ok(None)
     }
-    /// KEY's aliases in ALIST, `char-property-alias-alist`: the rest of its
-    /// `assq` entry, found without copying anything of the others.
-    pub(super) fn annotation_alias_tail(&self, alist: Value, key: Value) -> Result<Value> {
-        let mut tail = alist;
+    /// The first matching alias entry. Check the entire alias list before
+    /// returning a borrowed walk over it, even if its first member matches.
+    pub(super) fn annotation_aliases(&self, mut alist: Value, key: Value) -> Result<impl Iterator<Item = Value> + '_> {
         for _ in 0..=self.list_limit() {
-            if tail == Value::NIL {
-                return Ok(Value::NIL);
-            }
-            let (entry, rest) = self.cons_pair(tail)?;
+            if alist == Value::NIL { return Ok(self.list_prefix(Value::NIL)); }
+            let (entry, rest) = self.cons_pair(alist)?;
             let (alias_key, aliases) = self.cons_pair(entry)?;
             if alias_key == key {
-                return Ok(aliases);
+                self.annotation_list_length(aliases)?;
+                return Ok(self.list_prefix(aliases));
             }
-            tail = rest;
+            alist = rest;
         }
         Err("circular list".into())
-    }
-    fn annotation_aliases(&self, key: Value) -> Result<Vec<Value>> {
-        self.list_values(self.annotation_alias_tail(self.textget_variables().0, key)?)
     }
     /// LIST's length, refused as `list_values` refuses a list that is
     /// improper or circular.
@@ -258,12 +161,6 @@ impl Vm {
         }
         Ok(length)
     }
-    /// The keys of KEY's aliases, which decide
-    /// [`Self::annotation_resolve`] of KEY where neither KEY nor `category`
-    /// gives it.
-    pub(super) fn annotation_alias_keys(&self, key: Value) -> Result<Vec<Key>> {
-        Ok(self.annotation_aliases(key)?.into_iter().filter_map(Key::of).collect())
-    }
     pub(super) fn annotation_resolve(&self, raw: &(impl Plist + ?Sized), key: Value) -> Result<Value> {
         if let Some(v) = self.annotation_base(raw, key)? {
             return Ok(v);
@@ -274,15 +171,10 @@ impl Vm {
         if alist == Value::NIL && defaults == Value::NIL {
             return Ok(Value::NIL);
         }
-        let mut aliases = self.annotation_alias_tail(alist, key)?;
-        // The aliases are read from their list, checked whole first: a
-        // read copies none of them.
-        for _ in 0..self.annotation_list_length(aliases)? {
-            let (alias, rest) = self.cons_pair(aliases)?;
+        for alias in self.annotation_aliases(alist, key)? {
             if let Some(v) = self.annotation_base(raw, alias)?.filter(|v| *v != Value::NIL) {
                 return Ok(v);
             }
-            aliases = rest;
         }
         Ok(self.annotation_plist(defaults, key)?.unwrap_or(Value::NIL))
     }
@@ -340,15 +232,16 @@ impl Vm {
         // The current buffer is looked up once, by `buffer_index`.
         let current = if object == Value::NIL { Some(self.buffer_index()?) } else { None };
         // validate_interval_range: CHECK_FIXNUM_COERCE_MARKER.
-        let at =
-            usize::try_from(self.scalar_position(self.mutator.stack[start])?).map_err(|_| "index out of range")?;
-        let place = match current {
-            Some(index) => Self::annotation_place_in(&self.objects[index], &self.store_pool, at)?,
-            None => self.annotation_place(object, at)?,
+        let at = self.scalar_position(self.mutator.stack[start])?;
+        if at < 0 { return Err("index out of range".into()); }
+        let source = match current {
+            Some(index) => &self.objects[index],
+            None => self.object(object)?,
         };
+        let place = PropertyText::of(source).ok_or("buffer or string required")?.place(&self.store_pool, at)?;
         if raw_query {
             let mut values = vec![];
-            for (key, value) in place.pairs() {
+            for (key, value) in place.iter() {
                 values.extend([key.symbol(), value]);
             }
             Ok(self.list_value(&values))
