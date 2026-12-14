@@ -357,7 +357,7 @@ fn line(snap: &FrameSchedSnapshot, at_us: u64) -> serde_json::Value {
 }
 
 /// VALUE on stderr as one line, in one write.
-fn write_line(value: &serde_json::Value) {
+pub(super) fn write_line(value: &serde_json::Value) {
     use std::io::Write;
     let mut line = serde_json::to_vec(value).unwrap_or_default();
     line.push(b'\n');

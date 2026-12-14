@@ -411,14 +411,6 @@ impl GlyphAtlasConfig {
     pub(crate) const DEFAULT_PADDING: u32 = 1;
     pub(crate) const DEFAULT_MAX_PAGES: usize = 8;
 
-    pub(crate) fn default_for_device(_device: &wgpu::Device) -> Self {
-        Self {
-            page_size: Self::DEFAULT_PAGE_SIZE,
-            padding: Self::DEFAULT_PADDING,
-            max_pages_per_material: Self::DEFAULT_MAX_PAGES,
-        }
-    }
-
     pub(crate) fn max_content_size(self) -> u32 {
         self.page_size.saturating_sub(2 * self.padding)
     }

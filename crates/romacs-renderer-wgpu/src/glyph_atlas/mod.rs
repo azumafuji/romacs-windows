@@ -498,7 +498,7 @@ impl WgpuGlyphAtlas {
             mipmap_filter: wgpu::MipmapFilterMode::Nearest,
             ..Default::default()
         });
-        let atlas_config = GlyphAtlasConfig::default_for_device(device);
+        let atlas_config = GlyphAtlasConfig::default();
 
         Self {
             atlas_cache: FxHashMap::default(),
