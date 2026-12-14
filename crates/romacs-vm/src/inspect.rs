@@ -10,6 +10,7 @@
 //! costs what a long one does. Redaction here needs no Lisp policy.
 use super::{Value, Vm, backtrace};
 use crate::data::Object;
+use std::fmt::Write as _;
 
 /// The frames kept, innermost first; the rest are counted.
 const FRAMES: usize = 256;
@@ -34,13 +35,19 @@ fn sensitive(text: &[u8]) -> bool {
 }
 
 fn json_string(out: &mut String, text: &str) {
-    out.push_str(&serde_json::Value::from(text).to_string());
+    let _ = write!(out, "{}", serde_json::Value::from(text));
+}
+
+/// The bounded prefix used for both symbols and string values.
+fn shown_prefix(text: &str) -> &str {
+    let len = text.chars().take(STRING_CHARS).map(char::len_utf8).sum::<usize>();
+    &text[..len]
 }
 
 /// A name, cut to what is shown: nothing past the cut is scanned or copied.
 fn name(out: &mut String, text: &str) {
-    let shown: String = text.chars().take(STRING_CHARS).collect();
-    json_string(out, &shown);
+    let shown = shown_prefix(text);
+    json_string(out, shown);
     if shown.len() < text.len() { out.push_str(r#","cut":true"#); }
 }
 
@@ -56,14 +63,14 @@ fn string_bytes(vm: &Vm, value: Value) -> Option<&[u8]> {
 
 fn string(out: &mut String, bytes: &[u8]) {
     if bytes.len() > SCAN_BYTES || sensitive(bytes) {
-        out.push_str(&format!(r#"{{"len":{},"redacted":true}}"#, bytes.len()));
+        let _ = write!(out, r#"{{"len":{},"redacted":true}}"#, bytes.len());
         return;
     }
     let text = String::from_utf8_lossy(bytes);
-    let shown: String = text.chars().take(STRING_CHARS).collect();
+    let shown = shown_prefix(&text);
     out.push_str(r#"{"str":"#);
-    json_string(out, &shown);
-    out.push_str(&format!(r#","len":{}}}"#, bytes.len()));
+    json_string(out, shown);
+    let _ = write!(out, r#","len":{}}}"#, bytes.len());
 }
 
 fn object_kind(object: &Object) -> &'static str {
@@ -97,7 +104,7 @@ pub(crate) fn snapshot_names(backtrace: &backtrace::Backtrace, frames: &[crate::
         }
         out.push_str(r#","args":"unavailable: in native"}"#);
     }
-    out.push_str(&format!(r#"],"depth":{depth},"in":"#));
+    let _ = write!(out, r#"],"depth":{depth},"in":"#);
     json_string(&mut out, place);
     out.push('}');
     out
@@ -114,7 +121,7 @@ impl Vm {
             if shown > 0 { out.push(','); }
             self.inspect_value(item, depth - 1, nodes, out);
         }
-        out.push_str(&format!(r#"],"len":{}}}"#, items.len()));
+        let _ = write!(out, r#"],"len":{}}}"#, items.len());
     }
     fn inspect_list(&self, list: Value, depth: usize, nodes: &mut usize, out: &mut String) {
         out.push_str(r#"{"list":["#);
@@ -143,7 +150,7 @@ impl Vm {
         if value == Value::NIL { return out.push_str("null"); }
         if value == Value::TRUE { return out.push_str("true"); }
         if value == Value::UNBOUND { return out.push_str(r#"{"type":"unbound"}"#); }
-        if let Some(n) = value.integer_value() { return out.push_str(&n.to_string()); }
+        if let Some(n) = value.integer_value() { let _ = write!(out, "{n}"); return; }
         match value.tag() {
             7 => match self.inspect_symbol(value) {
                 Some(symbol) => { out.push_str(r#"{"sym":"#); name(out, symbol); out.push('}'); }
@@ -160,9 +167,9 @@ impl Vm {
     fn inspect_object(&self, value: Value, depth: usize, nodes: &mut usize, out: &mut String) {
         if let Some(bytes) = string_bytes(self, value) { return string(out, bytes); }
         match self.object_if(value) {
-            Some(Object::Float(f)) if f.is_finite() => out.push_str(&f.to_string()),
+            Some(Object::Float(f)) if f.is_finite() => { let _ = write!(out, "{f}"); }
             Some(Object::Vector(items) | Object::Record(items)) if depth > 0 => self.inspect_items(items, depth, nodes, out),
-            Some(object) => out.push_str(&format!(r#"{{"type":"{}"}}"#, object_kind(object))),
+            Some(object) => { let _ = write!(out, r#"{{"type":"{}"}}"#, object_kind(object)); }
             None => out.push_str(r#"{"type":"unknown"}"#),
         }
     }
@@ -175,7 +182,7 @@ impl Vm {
             None => self.inspect_value(function, 0, &mut 1, out),
         }
         let args = self.backtrace_arguments_if(entry).unwrap_or(&[]);
-        out.push_str(&format!(r#","argc":{}"#, args.len()));
+        let _ = write!(out, r#","argc":{}"#, args.len());
         // Past the scan budget a name counts as sensitive, as a string does.
         if symbol.is_some_and(|symbol| symbol.len() > SCAN_BYTES || sensitive(symbol.as_bytes())) {
             out.push_str(r#","args":"redacted"}"#);
@@ -200,7 +207,7 @@ impl Vm {
             self.inspect_frame(entry, &mut out);
             shown += 1;
         }
-        out.push_str(&format!(r#"],"depth":{total},"shown":{shown}"#));
+        let _ = write!(out, r#"],"depth":{total},"shown":{shown}"#);
         let buffer = self.buffer_cell();
         if let Some(name) = self.buffer_state(buffer).ok().and_then(|state| state.name.as_deref()) {
             out.push_str(r#","buffer":"#);
@@ -365,7 +372,7 @@ pub(crate) mod tests {
         let probe_iters = 500u64;
         let t0 = std::time::Instant::now();
         vm.eval_source(&format!("(romacs-pbkdf2-hmac 'sha256 \"p\" \"s\" {probe_iters})")).unwrap();
-        let probe_us = (t0.elapsed().as_micros() as u64).max(1);
+        let probe_us = u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX).max(1);
         let iters = (probe_iters.saturating_mul(400_000) / probe_us).max(1_000);
         vm.eval_source(&format!("(progn
           (defun burn () (funcall (symbol-function 'romacs-pbkdf2-hmac) 'sha256 \"p\" \"s\" {iters}))

@@ -39,7 +39,7 @@ fn symbol_name(cx, symbol: Value) {
 
 defsubr! { name = "intern", gnu = "lread.c:4771", effect = Global,
 fn intern(cx, name: Value; optional obarray: Value) {
-    if let Some(Some(found)) = cx.initial_name_lookup(name, obarray) { return Ok(found); }
+    if let crate::obarray::InitialName::Found(found) = cx.initial_name_lookup(name, obarray) { return Ok(found); }
     let table = cx.resolve_obarray(obarray)?;
     cx.intern_in(table, name)
 }}
@@ -78,28 +78,16 @@ fn concat_fallback(cx: &mut Leaf<'_>, args: &[Value]) -> Out {
         }
     }
     let size = if multibyte { capacity.saturating_add(extra) } else { capacity };
-    let build = |cx: &Leaf<'_>, poll: bool| {
+    let build = |cx: &Leaf<'_>, poll| {
         let mut out = ConcatOutput::new(size, multibyte);
-        let mut strings = encoded_parts.iter().peekable();
-        let mut steps = crate::quit::Steps::default();
-        for (index, &arg) in args.iter().enumerate() {
-            if steps.tick() && poll && cx.concat_stop_due() { return Err(crate::quit::Stopped); }
-            if arg == Value::NIL { continue; }
-            let part = if strings.peek().is_some_and(|(i, _)| *i == index) {
-                strings.next().expect("piece indexed by argument").1.as_part()
-            } else {
-                cx.concat_part(arg).expect("validated string argument")
-            };
-            out.push(part, || poll && cx.concat_stop_due())?;
-        }
-        Ok(out.finish())
+        out.append(cx, args, &encoded_parts, poll)?;
+        Ok::<_, crate::quit::Stopped>(out.finish())
     };
-    let string = match build(cx, true) {
-        Ok(string) => string,
-        Err(crate::quit::Stopped) => {
-            cx.quittable(Leaf::native_poll)?;
-            build(cx, false).unwrap_or_else(|_| unreachable!())
-        }
+    let string = if let Ok(string) = build(cx, true) {
+        string
+    } else {
+        cx.quittable(Leaf::native_poll)?;
+        build(cx, false).unwrap_or_else(|_| unreachable!())
     };
     Ok(cx.concat_result(string))
 }
@@ -191,7 +179,26 @@ impl ConcatOutput {
         string
     }
 
-    fn push(&mut self, part: crate::prim::leaf::ConcatPart<'_>, mut stop: impl FnMut() -> bool)
+    /// Each non-string argument has already been encoded. Read the
+    /// strings in place, in argument order, until a poll stops the copy.
+    fn append(&mut self, cx: &Leaf<'_>, args: &[Value], encoded: &[(usize, Encoded)], poll: bool)
+        -> std::result::Result<(), crate::quit::Stopped> {
+        let mut strings = encoded.iter().peekable();
+        let mut steps = crate::quit::Steps::default();
+        for (index, &arg) in args.iter().enumerate() {
+            if steps.tick() && poll && cx.concat_stop_due() { return Err(crate::quit::Stopped); }
+            if arg == Value::NIL { continue; }
+            let part = if let Some((_, piece)) = strings.next_if(|(i, _)| *i == index) {
+                piece.as_part()
+            } else {
+                cx.concat_part(arg).expect("validated string argument")
+            };
+            self.push(&part, || poll && cx.concat_stop_due())?;
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, part: &crate::prim::leaf::ConcatPart<'_>, mut stop: impl FnMut() -> bool)
         -> std::result::Result<(), crate::quit::Stopped> {
         let at = self.bytes.len();
         self.chars += part.chars;
@@ -215,7 +222,7 @@ impl ConcatOutput {
                     let mut raw = chunk;
                     while !raw.is_empty() {
                         let (code, width) = crate::lstring::string_char(raw);
-                        dst.push(code as u8);
+                        dst.push(romacs_regex::emacs_char::char_to_byte8(code));
                         raw = &raw[width..];
                     }
                 } else {
@@ -467,7 +474,7 @@ pub(super) fn list_elements_into(cx: &mut Leaf<'_>, list: Value, mut values: Vec
         tail = rest;
         if tail == tortoise { return Err(Fault::Circular(tail)); }
         steps += 1;
-        if steps & 4095 == 0 {
+        if steps.is_multiple_of(4096) {
             if steps.is_power_of_two() { tortoise = tail; }
             cx.quittable(Leaf::native_poll)?;
         }

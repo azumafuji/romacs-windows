@@ -82,7 +82,7 @@ impl Leaf<'_> {
     /// `Vm::initial_name_lookup`: NAME in the initial obarray, when
     /// OBARRAY names it and NAME is a string.
     #[inline]
-    pub fn initial_name_lookup(&self, name: Value, obarray: Value) -> Option<Option<Value>> {
+    pub fn initial_name_lookup(&self, name: Value, obarray: Value) -> obarray::InitialName {
         self.vm.initial_name_lookup(name, obarray)
     }
     pub fn intern_in(&mut self, table: Value, name: Value) -> Out { self.vm.obarray_intern(table, name) }
