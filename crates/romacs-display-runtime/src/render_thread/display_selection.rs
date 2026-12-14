@@ -26,8 +26,13 @@ pub struct DisplaySelection {
 
 #[derive(Debug)]
 enum Backend {
+    #[cfg_attr(windows, expect(dead_code, reason = "Windows has no Wayland socket to name"))]
     Wayland(PathBuf),
+    #[cfg_attr(windows, expect(dead_code, reason = "Windows has no X11 display"))]
     X11,
+    /// The Win32 desktop, through winit's Windows backend.
+    #[cfg(windows)]
+    Windows,
 }
 
 impl DisplaySelection {
@@ -69,6 +74,19 @@ impl DisplaySelection {
         select(None, available, x11.as_deref())
     }
 
+    /// Select the native display for this launch: on Windows, the desktop.
+    /// A Wayland socket cannot be named there.
+    ///
+    /// # Errors
+    /// When a Wayland socket is named.
+    #[cfg(windows)]
+    pub fn from_env(explicit_wayland: Option<&OsStr>) -> Result<Self, String> {
+        if let Some(socket) = explicit_wayland {
+            return Err(format!("Wayland is not available on Windows: cannot open socket {}", Path::new(socket).display()));
+        }
+        Ok(DisplaySelection { name: OsString::from("windows"), backend: Backend::Windows })
+    }
+
     pub fn name(&self) -> &OsStr {
         &self.name
     }
@@ -77,6 +95,8 @@ impl DisplaySelection {
         match &self.backend {
             Backend::Wayland(path) => Some(path),
             Backend::X11 => None,
+            #[cfg(windows)]
+            Backend::Windows => None,
         }
     }
 
@@ -84,6 +104,9 @@ impl DisplaySelection {
         match self.backend {
             Backend::Wayland(_) => "GdkWaylandDisplay",
             Backend::X11 => "GdkX11Display",
+            // What GTK names its Windows display, the pgtk frame's class there.
+            #[cfg(windows)]
+            Backend::Windows => "GdkWin32Display",
         }
     }
 
@@ -91,10 +114,14 @@ impl DisplaySelection {
         match self.backend {
             Backend::Wayland(_) => PixelPolicy::Logical,
             Backend::X11 => PixelPolicy::Physical,
+            // winit reports the monitor's scale factor, as Wayland's compositor does.
+            #[cfg(windows)]
+            Backend::Windows => PixelPolicy::Logical,
         }
     }
 }
 
+#[cfg(unix)]
 fn select(
     explicit: Option<(&OsStr, PathBuf)>,
     available_wayland: Option<(&OsStr, PathBuf)>,

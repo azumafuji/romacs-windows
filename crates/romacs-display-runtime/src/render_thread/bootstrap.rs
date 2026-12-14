@@ -389,6 +389,15 @@ pub(crate) fn build_render_event_loop(display: &super::DisplaySelection) -> Resu
     build_render_event_loop_wayland_stream(stream, socket)
 }
 
+/// The Win32 event loop. Built, as on Linux, on the process's main thread
+/// (`PaintHost::new`), which winit's Windows backend requires.
+#[cfg(windows)]
+pub(crate) fn build_render_event_loop(display: &super::DisplaySelection) -> Result<EventLoop, String> {
+    EventLoop::builder()
+        .build()
+        .map_err(|error| format!("Cannot open the Windows display {}: {error}", display.name().to_string_lossy()))
+}
+
 /// The caller retains an owned socket duplicate for cancellation of the actual
 /// synchronous registry waits. Native construction remains on the caller.
 #[cfg(target_os = "linux")]

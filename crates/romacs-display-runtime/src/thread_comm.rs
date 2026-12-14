@@ -491,9 +491,13 @@ pub(crate) enum AssetCommand {
     #[cfg(target_os = "linux")]
     BrowserFramesAttach { stream: std::os::unix::net::UnixStream },
     /// Free SURFACE, which a browser page bound again showed as before.
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "only the Linux browser binds surfaces"))]
     BrowserFree { surface: u32 },
     /// Browser PAGE's paints are dropped and its surface freed.
-    BrowserUnbind { page: u64 },
+    BrowserUnbind {
+        #[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "no browser paints off Linux, so nothing reads the page"))]
+        page: u64,
+    },
 }
 
 
@@ -692,34 +696,6 @@ pub(crate) struct RenderComms {
 }
 
 impl RenderComms {
-    /// Record a pressed key's or a scroll's platform receive time in the
-    /// presentation trace, when one is open.
-    fn trace_input_received(event: &InputEvent) {
-        #[cfg(target_os = "linux")]
-        if romacs_display_protocol::present_trace::enabled() {
-            let frame = match event {
-                InputEvent::Key {
-                    pressed: true,
-                    emacs_frame_id,
-                    ..
-                } => *emacs_frame_id,
-                InputEvent::PositionedPointer(PositionedPointerInput {
-                    position,
-                    action: PointerAction::Scroll { .. },
-                    ..
-                }) => position.target_frame_id,
-                _ => return,
-            };
-            // The compositor's clock ID must match before subtraction.
-            let time = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
-            romacs_display_protocol::present_trace::input_received(
-                frame,
-                libc::CLOCK_MONOTONIC as u32,
-                time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64,
-            );
-        }
-    }
-
     fn should_log_delivery(event: &InputEvent) -> bool {
         matches!(
             event,
@@ -830,7 +806,7 @@ impl RenderComms {
         if let InputEvent::WindowClose { emacs_frame_id } = event {
             self.tell(Fact::FrameClosed(emacs_frame_id));
         }
-        Self::trace_input_received(&event);
+        crate::presentation_feedback::trace_input_received(&event);
         let event = match self.stamp_delivery(&event, delivery) {
             Some(delivery) => InputEvent::Tracked { delivery, event: Box::new(event) },
             None => event,

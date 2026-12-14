@@ -30,8 +30,14 @@
 //! end event: a session waiting on serial N ignores the end of a load that
 //! began before it asked.
 
+// The helper's private socket directory and the staging of its CEF runtime
+// are Unix: owner-only directories by uid and mode, and Unix sockets. The
+// browser helper is not available on Windows yet; the wire
+// protocol below is the same everywhere.
+#[cfg(unix)]
 pub mod endpoint;
 pub mod prompt;
+#[cfg(unix)]
 pub mod stage;
 
 pub use prompt::{Ask, Dialog, Download, DownloadAction, DownloadStatus, FileMode};

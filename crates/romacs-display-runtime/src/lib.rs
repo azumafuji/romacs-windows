@@ -67,7 +67,11 @@ pub fn frame_metrics_snapshot() -> FrameSchedSnapshot {
 /// process started, (IMPORTED, DROPPED), from any thread.
 #[must_use]
 pub fn browser_paint_counts() -> (u64, u64) {
-    browser_frames::paint_counts()
+    std::cfg_select! {
+        target_os = "linux" => browser_frames::paint_counts(),
+        // No browser imports paints where it does not run (Windows, for now).
+        _ => (0, 0),
+    }
 }
 
 pub(crate) fn wgpu_instance_descriptor_with_display(

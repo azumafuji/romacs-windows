@@ -9,6 +9,8 @@ description = "What the browser helper and a Romacs session say to each other: c
 
 [dependencies]
 romacs-record = { path = "../romacs-record" }
+
+[target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["fs"] }
 
 [lints]

@@ -16,6 +16,7 @@ pub(crate) struct RasterizedWindowIcon {
     premultiplied_rgba: Vec<u8>,
 }
 
+#[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "only the Wayland toplevel icon reads the size"))]
 impl RasterizedWindowIcon {
     pub(crate) const fn width(&self) -> u32 {
         self.width
@@ -119,6 +120,9 @@ impl WindowIconService {
             window.set_window_icon(Some(winit_icon));
         }
 
+        // Only Wayland takes a toplevel icon through the display.
+        #[cfg(not(target_os = "linux"))]
+        let _ = display;
         #[cfg(target_os = "linux")]
         if let Err(error) = self.wayland.apply(window, display, icon) {
             tracing::warn!(%error, "failed to set native Wayland toplevel icon");

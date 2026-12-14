@@ -664,9 +664,11 @@ fn exact_strike_index(face: &freetype::Face, target_ppem_26_6: i64) -> Option<u3
         .map(|index| index as u32)
 }
 
+/// `FT_Pos` is C's `long`: 32 bits on 32-bit targets and on Windows (LLP64),
+/// 64 elsewhere.
 fn ft_pos_i64(value: freetype::ffi::FT_Pos) -> i64 {
     std::cfg_select! {
-        target_pointer_width = "32" => i64::from(value),
+        any(target_pointer_width = "32", windows) => i64::from(value),
         _ => value,
     }
 }

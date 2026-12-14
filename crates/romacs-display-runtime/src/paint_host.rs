@@ -55,7 +55,6 @@ impl PaintHost {
     /// A server's host: no window until [`PaintSender::realize`] asks
     /// for one, and the session outlives each window it shows. The GPU
     /// starts with the first window and stays for the next.
-    #[cfg(target_os = "linux")]
     pub fn new(
         display: &DisplaySelection,
         width: u32,
@@ -91,7 +90,9 @@ impl PaintHost {
                 }))
                 .map_err(|error| error.to_string())?;
         }
-        let (busy_completion_watch, browser_bindings) = (render.busy_completion_watch.clone(), render.browser_bindings.clone());
+        let busy_completion_watch = render.busy_completion_watch.clone();
+        #[cfg(target_os = "linux")]
+        let browser_bindings = render.browser_bindings.clone();
         Ok((
             Self {
                 event_loop,
@@ -108,6 +109,7 @@ impl PaintHost {
                 requests: std::sync::atomic::AtomicU64::new(0),
                 busy_completion_watch,
                 input_cutoff,
+                #[cfg(target_os = "linux")]
                 browser_bindings,
             },
         ))

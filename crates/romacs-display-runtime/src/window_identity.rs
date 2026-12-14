@@ -95,6 +95,22 @@ fn linux_window_identity(attrs: WindowAttributes, wayland: bool) -> WindowAttrib
     }
 }
 
+/// Windows: restored from `ed053bae6^` (display-runtime's removed Windows
+/// path). Lisp's `mouse-wheel-scroll-amount` owns lines per detent, so the
+/// window asks for wheel units, and the system's multiplier is not applied a
+/// second time by mwheel.el; precision touchpads scroll smoothly.
+#[cfg(target_os = "windows")]
+pub(crate) fn apply_platform_window_identity(
+    attrs: WindowAttributes,
+    _event_loop: &dyn winit::event_loop::ActiveEventLoop,
+) -> WindowAttributes {
+    attrs.with_platform_attributes(Box::new(
+        winit::platform::windows::WindowAttributesWindows::default()
+            .with_use_system_scroll_speed(false)
+            .with_precision_touchpad(true),
+    ))
+}
+
 #[cfg(all(test, target_os = "linux"))]
 #[path = "tests/window_identity_test.rs"]
 mod tests;

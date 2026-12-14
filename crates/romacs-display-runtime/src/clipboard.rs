@@ -267,10 +267,6 @@ impl ClipboardBackend for ArboardClipboard {
                         None => self.clipboard.clear(),
                     }
                     .map_err(|err| err.to_string()),
-                    ClipboardSelection::Primary => {
-                        self.primary.store(text);
-                        Ok(())
-                    }
                 }
             }
         }
@@ -287,7 +283,6 @@ impl ClipboardBackend for ArboardClipboard {
             _ => {
                 match selection {
                     ClipboardSelection::Clipboard => Self::text_result(self.clipboard.get_text()),
-                    ClipboardSelection::Primary => Ok(self.primary.load()),
                 }
             }
         }

@@ -41,6 +41,7 @@ use crate::thread_comm::ClipboardSelection;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum TextAbsence {
     /// No selection owner.
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "only smithay-clipboard reports an empty selection; arboard's absence is indeterminate"))]
     NoSelection,
     /// An owner exists, but it offers none of the text MIMEs this backend reads.
     ///
