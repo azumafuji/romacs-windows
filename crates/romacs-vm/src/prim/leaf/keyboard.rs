@@ -92,7 +92,7 @@ impl Leaf<'_> {
     }
     /// `handle_user_signal`'s debugger entry for `debug-on-event` (quit.rs).
     pub(crate) fn debug_event(&mut self) {
-        self.vm.debug_event()
+        self.vm.debug_event();
     }
     /// keyboard.c `get_input_pending` over the host keyboard: a pending quit
     /// (`quit-flag`, or a `C-g` the host counted) is input, since `read_char`

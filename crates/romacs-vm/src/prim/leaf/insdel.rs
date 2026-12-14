@@ -46,7 +46,7 @@ impl Leaf<'_> {
         self.vm.hold_reset(hook)
     }
     pub(crate) fn disarm_reset(&mut self, at: usize) {
-        self.vm.disarm_reset(at)
+        self.vm.disarm_reset(at);
     }
     pub(crate) fn change_unmodified(&mut self) -> std::result::Result<bool, Fault> {
         self.vm.change_unmodified()
@@ -202,7 +202,7 @@ impl Leaf<'_> {
         self.vm.modify_text(from, to)
     }
     pub(crate) fn update_search_regs(&mut self, oldstart: i64, oldend: i64, newend: i64) {
-        self.vm.regexp_update_search_regs(oldstart, oldend, newend)
+        self.vm.regexp_update_search_regs(oldstart, oldend, newend);
     }
     /// The widening of `Ferase_buffer`: no labeled restriction stays
     /// (buffer.c:2490), then `Fwiden`.

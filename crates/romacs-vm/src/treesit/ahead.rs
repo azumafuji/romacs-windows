@@ -328,7 +328,7 @@ impl Vm {
                 }
                 None if (start && !treeless) || first => (),
                 None => continue,
-            };
+            }
             if self.treesit_start_ahead(buffer, parser, &core, wake.clone(), started.as_mut())? || core.borrow().waiting_slot {
                 state = State::Running;
             } else if core.borrow().ahead.is_some() && state == State::None {

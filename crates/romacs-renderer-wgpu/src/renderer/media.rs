@@ -11,7 +11,7 @@ impl WgpuRenderer {
     ) {
         self.caches
             .image
-            .upload_semantic_image(&self.device, &self.queue, load, decoded)
+            .upload_semantic_image(&self.device, &self.queue, load, decoded);
     }
 
     /// Check if image is ready for rendering
@@ -21,7 +21,7 @@ impl WgpuRenderer {
 
     /// Begin presentation-safe retirement of an image texture.
     pub fn retire_image(&mut self, image: ImageId) {
-        self.caches.image.retire(image)
+        self.caches.image.retire(image);
     }
 
     /// Replace the complete set of image identities retained by render

@@ -1889,7 +1889,7 @@ mod tests {
             self.0.len_chars()
         }
         fn widen(&mut self) {
-            self.0.widen()
+            self.0.widen();
         }
         fn byte_of_char(&self, c: usize) -> Result<usize> {
             self.0.byte_of_char(CharOffset(c)).map(|b| b.0)
@@ -1950,7 +1950,7 @@ mod tests {
             bad(Text::narrow(self, r))
         }
         fn widen(&mut self) {
-            Text::widen(self)
+            Text::widen(self);
         }
         fn accessible_chars(&self) -> Range<usize> {
             self.accessible()
@@ -2320,7 +2320,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "char-to-byte at 3")]
     fn the_contract_catches_a_stale_coordinate() {
-        contract::edits(|bytes, mode| contract::Stale::new(make(bytes, mode)))
+        contract::edits(|bytes, mode| contract::Stale::new(make(bytes, mode)));
     }
     #[test]
     fn rejected() { contract::rejected_edits(make) }

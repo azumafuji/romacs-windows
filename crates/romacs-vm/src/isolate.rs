@@ -835,7 +835,7 @@ impl Vm {
             // an exited worker's last frames first, and a zygote's `forked'
             // or `reaped' report before its children's deaths.
             let (mut forked, mut reaped, mut exited) = (Vec::new(), Vec::new(), Vec::new());
-            for (&id, worker) in self.isolates.workers.iter_mut() {
+            for (&id, worker) in &mut self.isolates.workers {
                 let gone = worker.status.is_none() && worker.pidfd.as_ref().is_some_and(|fd| ready.contains(&fd.as_raw_fd()));
                 if gone || ready.contains(&worker.peer.socket.as_raw_fd()) {
                     let before = worker.peer.inbox.len();

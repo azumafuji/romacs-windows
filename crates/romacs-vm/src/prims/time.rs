@@ -536,7 +536,7 @@ fn format_calendar(format: &str, c: &Calendar, z: &Zone, seconds: i64, nanos: i6
         let begin = i; i+=1;
         let mut pad = None; let mut upper = false; let mut swap = false; let mut plus = false;
         while i < chars.len() && "-_0+^#".contains(chars[i]) {
-            match chars[i] { '-' => pad=Some('\0'), '_' => pad=Some(' '), '0' => pad=Some('0'), '+' => {pad=Some('0'); plus=true;}, '^' => upper=true, '#' => swap=true, _=>() }; i+=1;
+            match chars[i] { '-' => pad=Some('\0'), '_' => pad=Some(' '), '0' => pad=Some('0'), '+' => {pad=Some('0'); plus=true;}, '^' => upper=true, '#' => swap=true, _=>() } i+=1;
         }
         let mut width = 0usize;
         while i < chars.len() && chars[i].is_ascii_digit() {

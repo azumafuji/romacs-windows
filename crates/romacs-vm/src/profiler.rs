@@ -164,7 +164,7 @@ impl Vm {
         if self.profiler.active {
             self.hooked_leave(mark);
         }
-        self.mutator.backtrace.leave(mark)
+        self.mutator.backtrace.leave(mark);
     }
     /// The hooks of leaving the entries from MARK: the profilers sample,
     /// and the leaving activations' debug-on-exit flags drop.

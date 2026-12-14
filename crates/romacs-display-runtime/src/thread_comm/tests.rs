@@ -429,7 +429,7 @@ fn render_command_image_retire() {
     let cmd = RenderCommand::Asset(AssetCommand::ImageRetire { image });
     match cmd {
         RenderCommand::Asset(AssetCommand::ImageRetire { image: actual }) => {
-            assert_eq!(actual, image)
+            assert_eq!(actual, image);
         }
         other => panic!("Expected ImageRetire, got {other:?}"),
     }
@@ -474,7 +474,7 @@ fn render_command_destroy_window() {
     });
     match cmd {
         RenderCommand::Window(WindowCommand::DestroyWindow { frame }) => {
-            assert_eq!(frame.raw_id(), 99)
+            assert_eq!(frame.raw_id(), 99);
         }
         other => panic!("Expected DestroyWindow, got {other:?}"),
     }
@@ -579,7 +579,7 @@ fn cross_thread_input_event_delivery() {
     let evt1 = emacs.input_rx.try_recv().unwrap();
     match evt1 {
         InputEvent::Key { key, .. } => {
-            assert_eq!(key, crate::host_types::FrontendKey::Keysym(0x61))
+            assert_eq!(key, crate::host_types::FrontendKey::Keysym(0x61));
         }
         other => panic!("Expected Key, got {other:?}"),
     }

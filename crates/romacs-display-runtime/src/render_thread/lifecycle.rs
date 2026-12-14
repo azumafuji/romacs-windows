@@ -215,7 +215,7 @@ impl RenderApp {
         if let Some(pending) = self.gpu_startup.take() {
             match pending.poll(&event_loop.create_proxy(), &mut self.gpu_workers) {
                 Ok(super::gpu_startup::GpuPoll::Pending(pending)) => {
-                    self.gpu_startup = Some(pending)
+                    self.gpu_startup = Some(pending);
                 }
                 Ok(super::gpu_startup::GpuPoll::Ready(prepared)) => self.install_wgpu(prepared),
                 Err(error) => {

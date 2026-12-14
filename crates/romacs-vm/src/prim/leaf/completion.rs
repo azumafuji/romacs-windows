@@ -364,7 +364,7 @@ impl Leaf<'_> {
         let folds = query.sets.iter().flatten().any(|term| !term.sensitive);
         let mut fold = if folds { Some(self.case_fold()?) } else { None };
         for term in query.sets.iter_mut().flatten().filter(|term| !term.sensitive) {
-            for c in term.text.iter_mut() { *c = self.fold_code(fold.as_mut(), *c)?; }
+            for c in &mut term.text { *c = self.fold_code(fold.as_mut(), *c)?; }
         }
         Ok((query, fold))
     }

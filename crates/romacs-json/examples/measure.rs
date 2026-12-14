@@ -54,7 +54,7 @@ fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [mode, path, calls] if matches!(mode.as_str(), "copy" | "scan") => {
-            repeat(mode, path, calls.parse().unwrap())
+            repeat(mode, path, calls.parse().unwrap());
         }
         [mode, paths @ ..] if mode == "corpus" && !paths.is_empty() => corpus(paths),
         _ => panic!("usage: measure (copy|scan) FILE CALLS | measure corpus JSONL..."),

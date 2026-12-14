@@ -685,7 +685,7 @@ impl Vm {
             Fwd::Buffer(i) if let_default => self.forwarded.defaults[i as usize] = old,
             Fwd::Buffer(i) => {
                 let owner = self.per_buffer_owner(local.expect("live owner"), i);
-                self.per_buffer_mut(owner).expect("live buffer").set(i, old)
+                self.per_buffer_mut(owner).expect("live buffer").set(i, old);
             }
         }
         Ok(())

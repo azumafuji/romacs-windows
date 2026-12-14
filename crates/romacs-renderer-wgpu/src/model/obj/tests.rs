@@ -607,7 +607,7 @@ fn errors_quote_a_short_prefix_of_the_offending_word() {
     let accented = format!("v 0 0 {}\n", "é".repeat(40));
     match parse(&accented).unwrap_err() {
         ObjError::BadNumber { text, .. } => {
-            assert!(text.starts_with("éé") && text.ends_with('…'), "{text}")
+            assert!(text.starts_with("éé") && text.ends_with('…'), "{text}");
         }
         other => panic!("unexpected {other:?}"),
     }

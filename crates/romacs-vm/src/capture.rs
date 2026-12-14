@@ -20,7 +20,7 @@ impl Bindings {
     fn index(code: &[Op], sites: &[Vec<usize>], regs: usize) -> Self {
         #[cfg(test)]
         INDEX_WORK.with(|work| {
-            work.set(work.get() + code.len() + regs + sites.iter().map(Vec::len).sum::<usize>())
+            work.set(work.get() + code.len() + regs + sites.iter().map(Vec::len).sum::<usize>());
         });
         let mut index = Self {
             mutated: vec![false; regs],

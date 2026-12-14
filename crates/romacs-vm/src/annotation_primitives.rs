@@ -1565,10 +1565,10 @@ impl Vm {
         if self.str_view(object).is_some() {
             let found = self.previous_property_change_values(position, Some(property), object, limit)?;
             return match () {
-                _ if found != Value::NIL => Ok(found),
-                _ if limit == Value::NIL => Ok(Value::integer(0).unwrap()),
-                _ if limit.integer_value().is_some() => Ok(limit),
-                _ => Err(Fault::Wrong("fixnump", limit)),
+                () if found != Value::NIL => Ok(found),
+                () if limit == Value::NIL => Ok(Value::integer(0).unwrap()),
+                () if limit.integer_value().is_some() => Ok(limit),
+                () => Err(Fault::Wrong("fixnump", limit)),
             };
         }
         let object = self.property_query_object(object)?;

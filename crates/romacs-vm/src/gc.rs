@@ -559,7 +559,7 @@ impl Vm {
     /// collection left. Right after a full, what its mark reached.
     pub(crate) fn live_census(&self) -> Census {
         let mut census = Census::default();
-        for object in self.objects.iter() { census.add(&gc_mark::census_of(object)); }
+        for object in &self.objects { census.add(&gc_mark::census_of(object)); }
         census
     }
     /// Snapshot before constructing the result, just as GNU snapshots gcstat.
@@ -1786,7 +1786,7 @@ impl Vm {
             data::Object::Window(w) => w.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
             data::Object::Obarray(t) => {
                 state.live_obarrays.push(i);
-                t.visit_values(&mut |v| if keep(v) { pending.push(*v) })
+                t.visit_values(&mut |v| if keep(v) { pending.push(*v) });
             }
             data::Object::Frame(f) => f.visit_values(&mut |v| if keep(v) { pending.push(*v) }),
             data::Object::Terminal(t) => t.visit_values(&mut |v| if keep(v) { pending.push(*v) }),

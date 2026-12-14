@@ -430,7 +430,7 @@ impl Vm {
     /// After a world restore: the counter past every revision the image's
     /// buffers carry, which another process's counter gave them.
     pub(crate) fn reseed_text_revisions(&self) {
-        for object in self.objects.iter() {
+        for object in &self.objects {
             if let crate::data::Object::Buffer(buffer) = object {
                 TEXT_REVISION.fetch_max(buffer.body().edits_revision().saturating_add(1), Ordering::Relaxed);
             }

@@ -502,11 +502,11 @@ fn declared_colour_tolerance_boundary() {
     for ed in EDITORS {
         let cap = capture(ed, "omega-hello.png");
         let off9 = with(spec("omega-hello.json"), |s| {
-            hello_run(s).fg = Some(Rgb([0xf6, 0, 0]))
+            hello_run(s).fg = Some(Rgb([0xf6, 0, 0]));
         });
         assert_fails(&off9, &cap, Kind::Colour, ed);
         let off7 = with(spec("omega-hello.json"), |s| {
-            hello_run(s).fg = Some(Rgb([0xf8, 0, 0]))
+            hello_run(s).fg = Some(Rgb([0xf8, 0, 0]));
         });
         assert_passes(&off7, &cap, ed);
     }
@@ -534,7 +534,7 @@ fn declared_cursor_elsewhere_or_absent_is_reported() {
         });
         assert_fails(&moved, &cap, Kind::Cursor, ed);
         let none = with(spec("omega-hello.json"), |s| {
-            s.expect.as_mut().unwrap().cursor = None
+            s.expect.as_mut().unwrap().cursor = None;
         });
         assert_fails(&none, &cap, Kind::Cursor, ed);
     }
@@ -545,11 +545,11 @@ fn declared_origin_one_pixel_off_is_reported() {
     for ed in EDITORS {
         let cap = capture(ed, "omega-hello.png");
         let s = with(spec("omega-hello.json"), |s| {
-            s.expect.as_mut().unwrap().origin = [1, 0]
+            s.expect.as_mut().unwrap().origin = [1, 0];
         });
         assert_fails(&s, &cap, Kind::Geometry, ed);
         let s = with(spec("omega-hello.json"), |s| {
-            s.expect.as_mut().unwrap().origin = [0, 1]
+            s.expect.as_mut().unwrap().origin = [0, 1];
         });
         assert_fails(&s, &cap, Kind::Geometry, ed);
     }

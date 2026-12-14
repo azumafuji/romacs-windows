@@ -347,8 +347,8 @@ mod tests {
         assert_eq!(key(&mut vm, 97, "(propertize \"sig: (A B)\" 'face 'bold)"),
                    ("(nil (\"sig: (A B)\" bold))".into(), "sig: (A B)".into()), "OTHER_FACES_REPLACE_IT");
         assert_eq!(key(&mut vm, 97, "\"other\""), ("(nil (\"other\" nil))".into(), "other".into()), "OTHER_TEXT_REPLACES_IT");
-        assert_eq!(key(&mut vm, 97, "nil"), ("(nil)".into(), "".into()), "NO_MESSAGE_CLEARS_IT");
-        assert_eq!(key(&mut vm, 97, "nil"), ("nil".into(), "".into()), "A_KEY_WITHOUT_A_MESSAGE_AFTER_NONE_TELLS_NOTHING");
+        assert_eq!(key(&mut vm, 97, "nil"), ("(nil)".into(), String::new()), "NO_MESSAGE_CLEARS_IT");
+        assert_eq!(key(&mut vm, 97, "nil"), ("nil".into(), String::new()), "A_KEY_WITHOUT_A_MESSAGE_AFTER_NONE_TELLS_NOTHING");
         assert_eq!(key(&mut vm, 97, "\"sig: (A B)\""), ("(nil (\"sig: (A B)\" nil))".into(), "sig: (A B)".into()));
         assert_eq!(key(&mut vm, 7, "nil"), ("(nil (\"Quit\" nil))".into(), "Quit".into()), "C_G_REPLACES_IT");
         assert_eq!(key(&mut vm, 97, "\"sig: (A B)\""), ("(nil (\"sig: (A B)\" nil))".into(), "sig: (A B)".into()));

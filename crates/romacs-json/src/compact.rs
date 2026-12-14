@@ -78,7 +78,7 @@ impl<'a> Tape<'a> {
                     continue;
                 }
                 EventKind::Number(kind) => {
-                    check_number(&input[event.start..event.end], kind, event.end)?
+                    check_number(&input[event.start..event.end], kind, event.end)?;
                 }
                 _ => {}
             }

@@ -156,7 +156,7 @@ impl Dispatch<wp_presentation::WpPresentation, ()> for Receipts {
         state: &mut Self,
         _: &wp_presentation::WpPresentation,
         event: wp_presentation::Event,
-        _: &(),
+        (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
@@ -200,7 +200,7 @@ impl Dispatch<wp_presentation_feedback::WpPresentationFeedback, Submission> for 
                 }));
             }
             wp_presentation_feedback::Event::Discarded => {
-                state.observe(NativeFeedback::Discarded(*submission))
+                state.observe(NativeFeedback::Discarded(*submission));
             }
             _ => {}
         }

@@ -1091,7 +1091,7 @@ impl Reader<'_, '_, '_, '_, '_> {
             match self.peek() {
                 Some(c) if !Self::empty_symbol_follows(c) => { let first = self.next()?; self.symbol_token(first)?; }
                 _ => self.token.clear(),
-            };
+            }
             let name = key_text(&self.token)?;
             let symbol = self.m.leaf((name, !uninterned), build::symbol);
             self.built(symbol).and_then(|symbol| self.located(symbol, start))

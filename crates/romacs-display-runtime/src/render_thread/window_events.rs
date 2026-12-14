@@ -541,11 +541,11 @@ impl RenderApp {
                         }
                     } else if self.frame_windows.is_primary_winit(window_id) {
                         if let Some(window_state) = self.frame_windows.primary_window_mut() {
-                            window_state.set_ime_enabled(true)
-                        };
+                            window_state.set_ime_enabled(true);
+                        }
                         if let Some(window_state) = self.frame_windows.primary_window_mut() {
-                            window_state.reset_ime_cursor_area()
-                        };
+                            window_state.reset_ime_cursor_area();
+                        }
                         if let Some(target) = self
                             .frame_windows
                             .primary_window()
@@ -562,14 +562,14 @@ impl RenderApp {
                         window_state.clear_ime_preedit();
                     } else if self.frame_windows.is_primary_winit(window_id) {
                         if let Some(window_state) = self.frame_windows.primary_window_mut() {
-                            window_state.set_ime_enabled(false)
-                        };
+                            window_state.set_ime_enabled(false);
+                        }
                         if let Some(ws) = self.frame_windows.primary_window_mut() {
-                            ws.render.clear_ime_preedit()
-                        };
+                            ws.render.clear_ime_preedit();
+                        }
                         if let Some(window_state) = self.frame_windows.primary_window_mut() {
-                            window_state.reset_ime_cursor_area()
-                        };
+                            window_state.reset_ime_cursor_area();
+                        }
                     }
                     tracing::info!("IME disabled");
                 }
@@ -580,8 +580,8 @@ impl RenderApp {
                     } else if self.frame_windows.is_primary_winit(window_id)
                         && let Some(ws) = self.frame_windows.primary_window_mut()
                     {
-                        ws.render.clear_ime_preedit()
-                    };
+                        ws.render.clear_ime_preedit();
+                    }
                     for ch in text.chars() {
                         if ch != '\0' {
                             let event = self.comms.prepared_input(InputEvent::Key {
@@ -608,8 +608,8 @@ impl RenderApp {
                         }
                     } else if self.frame_windows.is_primary_winit(window_id) {
                         if let Some(ws) = self.frame_windows.primary_window_mut() {
-                            ws.render.set_ime_preedit(text.clone(), cursor_range)
-                        };
+                            ws.render.set_ime_preedit(text.clone(), cursor_range);
+                        }
                         if let Some(target) = self
                             .frame_windows
                             .primary_window()

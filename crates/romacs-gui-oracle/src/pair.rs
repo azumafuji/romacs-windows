@@ -71,7 +71,7 @@ pub fn compare(model: &FontModel, a: &Grid, b: &Grid) -> Vec<PairDiff> {
             row: Some(r),
             col: Some(c),
             what,
-        })
+        });
     };
     for r in 0..a.rows.min(b.rows) {
         for c in 0..a.cols.min(b.cols) {

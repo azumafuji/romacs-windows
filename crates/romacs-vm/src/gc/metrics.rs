@@ -23,7 +23,7 @@ pub(super) fn table_bytes([conses, closures, cells, objects]: [usize; 4]) -> usi
 /// Storage held outside the table entries, used and reserved.
 pub(super) fn payload_bytes(closures: &Table<Closure>, objects: &Table<data::Object>) -> (usize, usize) {
     let (mut live, mut capacity) = (0, 0);
-    for c in closures.iter() {
+    for c in closures {
         live += (c.captures.len() + c.metadata.len()) * size_of::<Value>();
         capacity += (c.captures.capacity() + c.metadata.capacity()) * size_of::<Value>();
     }

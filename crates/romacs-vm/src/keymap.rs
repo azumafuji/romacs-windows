@@ -149,7 +149,7 @@ impl Vm {
         let Some(Object::Vector(events)) = self.object_if(value) else { return Ok(value) };
         if events.first().is_none_or(|event| !event.tag_is(3)) { return Ok(value); }
         let mut events = events.clone();
-        for event in events.iter_mut() {
+        for event in &mut events {
             if event.tag_is(3) && self.lucid_event_type_list_p(*event) { *event = self.key_event_from_list(*event)?; }
         }
         Ok(self.allocate_object(Object::Vector(events)))

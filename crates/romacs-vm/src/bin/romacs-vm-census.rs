@@ -80,7 +80,7 @@ fn main() {
         // The prelude is Romacs's Lisp implementation of GNU C primitives
         // (mapcar). GNU has those before loadup.el runs, so it is runtime.
         let prelude = vm.catching(|vm| vm.install_lisp_prelude().map(|_| ()));
-        if !matches!(prelude, Ok(Ok(_))) {
+        if !matches!(prelude, Ok(Ok(()))) {
             chain_panicked = prelude.is_err();
             chain.push(serde_json::json!({"file": "<vm2 lisp prelude>", "loaded": false, "forms_completed": 0}));
         } else {
@@ -93,7 +93,7 @@ fn main() {
                     if *is_form { vm.eval_source(input).map(|_| ()) }
                     else { vm.load_file(&link).map(|_| ()) }
                 }) {
-                    Ok(Ok(_)) => Ok(()),
+                    Ok(Ok(())) => Ok(()),
                     Ok(Err(error)) => Err(error),
                     Err(_) => {
                         chain_panicked = true;
@@ -162,7 +162,7 @@ fn main() {
     }
     report["file"] = file.to_string_lossy().into_owned().into();
     match result {
-        Ok(Ok(_)) => { report["ok"] = true.into(); }
+        Ok(Ok(())) => { report["ok"] = true.into(); }
         Ok(Err(error)) => { report["ok"] = false.into(); report["error"] = error.into(); }
         Err(_) => { report["ok"] = false.into(); report["panic"] = true.into(); }
     }

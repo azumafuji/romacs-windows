@@ -240,7 +240,7 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn face_memo_put(&mut self, memos: Value, face: Value, memo: Value) -> std::result::Result<(), Fault> {
-        self.vm.declaration_hash_put(memos, face, memo).map(|_| ()).map_err(Fault::Error)
+        self.vm.declaration_hash_put(memos, face, memo).map(|()| ()).map_err(Fault::Error)
     }
 
     /// FRAME's own lface of FACE, nil for none; None while FRAME shows

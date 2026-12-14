@@ -395,7 +395,7 @@ fn fresh_vm(args: &Args) -> Vm {
         std::process::exit(3);
     }
     match catch_unwind(AssertUnwindSafe(|| vm.install_lisp_prelude().map(|_| ()))) {
-        Ok(Ok(_)) => {}
+        Ok(Ok(())) => {}
         Ok(Err(e)) => {
             emit(json!({"event": "setup", "ok": false, "phase": "prelude", "error": e}));
             // HOST(escape): ends the process: its parent sees the status
@@ -411,7 +411,7 @@ fn fresh_vm(args: &Args) -> Vm {
 fn load_chain(vm: &mut Vm, args: &Args, from: usize, to: usize, chain: &mut Vec<Json>) -> bool {
     for link in &args.preload[from..to] {
         let result = match catch_unwind(AssertUnwindSafe(|| vm.load_file(link).map(|_| ()))) {
-            Ok(r) => r.map(|_| ()),
+            Ok(r) => r.map(|()| ()),
             Err(_) => panic_exit("chain", &link.display().to_string(), None),
         };
         let failed = result.is_err();
@@ -487,7 +487,7 @@ fn evaluate() {
     }
 
     match catch_unwind(AssertUnwindSafe(|| vm.load_file(&args.harness).map(|_| ()))) {
-        Ok(Ok(_)) => emit(json!({"event": "harness", "ok": true, "file": args.harness})),
+        Ok(Ok(())) => emit(json!({"event": "harness", "ok": true, "file": args.harness})),
         Ok(Err(e)) => {
             emit(json!({"event": "harness", "ok": false, "file": args.harness, "error": e}));
             // HOST(escape): ends the process: its parent sees the status
@@ -511,7 +511,7 @@ fn evaluate() {
     attach_cells(&mut vm);
     if let Some(audit) = &args.audit {
         match catch_unwind(AssertUnwindSafe(|| vm.load_file(audit).map(|_| ()))) {
-            Ok(Ok(_)) => emit(json!({"event": "audit", "ok": true, "file": audit})),
+            Ok(Ok(())) => emit(json!({"event": "audit", "ok": true, "file": audit})),
             Ok(Err(e)) => {
                 emit(json!({"event": "audit", "ok": false, "file": audit, "error": e}));
                 // HOST(escape): ends the process: its parent sees the status
@@ -558,7 +558,7 @@ fn evaluate() {
         let result = eval(&mut vm, source).map(|_| ());
         let registered = integer_of(&mut vm, "(romacs-gnu-tests--count)");
         match result {
-            Ok(_) => emit(
+            Ok(()) => emit(
                 json!({"event": "form", "ordinal": ordinal, "line": form["line"], "ok": true,
                                  "registered": registered.ok()}),
             ),
