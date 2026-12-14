@@ -16,6 +16,13 @@
 (require 'romacs-agent-driver)
 (require 'romacs-agent-providers)
 
+(defcustom romacs-agent-codex-program "codex"
+  "The Codex CLI executable.
+When left at the bare \"codex\" name, Romacs prefers Codex's auto-updated
+managed binary under `<codex-home>/packages/app-server-daemon/current/bin/codex'
+when executable; set an explicit path to pin a specific binary."
+  :type 'string :group 'romacs-agent)
+
 (defun romacs-agent--codex-managed-program (home)
   "Managed Codex app-server executable under HOME, or nil if absent."
   (let ((path (expand-file-name "packages/app-server-daemon/current/bin/codex" home)))
