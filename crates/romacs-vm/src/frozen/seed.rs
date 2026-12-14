@@ -71,34 +71,50 @@ impl Seed<'_> {
     /// Queue the definitions the entries walked since MARK mention, each
     /// symbol judged once, that do not cross by name.
     fn carry_mentions(&mut self, mark: Mark) {
-        let vm = self.walk.data.vm;
-        let mentions: Vec<Value> = self.walk.mentions(mark).to_vec();
-        for symbol in mentions {
+        let slots = &self.walk.data.vm.slots;
+        for &symbol in self.walk.mentions(mark) {
             let Some(slot) = symbol.index_if(7).and_then(|i| i.checked_sub(1)) else { continue };
-            if !self.judged.insert(symbol.0) || by_name(vm, slot) { continue; }
-            self.queue.push_back(definition(vm, (self.function, self.plist), symbol, slot));
+            if !self.judged.insert(symbol.0) || by_name(slots[slot].function) { continue; }
+            self.queue.push_back(definition(&slots[slot], (self.function, self.plist), symbol));
         }
+    }
+
+    /// The seed's encoding: `(CODE-FORMAT ZYGOTE-INCARNATION ENTRIES)`.
+    fn encode(mut self, incarnation: Value) -> Result<(Vec<u8>, Vec<Refused>)> {
+        self.walk.walk(incarnation, usize::MAX).map_err(|_| "the zygote's incarnation cannot be frozen")?;
+        let mut entries = Spine::Value(Value::NIL);
+        for entry in self.kept.iter().rev() {
+            let mut list = Spine::Value(Value::NIL);
+            for &value in entry.values.iter().rev().chain([entry.name, entry.kind].iter()) {
+                list = self.walk.cons(Spine::Value(value), list);
+            }
+            entries = self.walk.cons(list, entries);
+        }
+        let format = Value::integer(i64::try_from(super::code::code_format() >> 4).map_err(|_| "code format out of range")?)?;
+        let tail = self.walk.cons(entries, Spine::Value(Value::NIL));
+        let tail = self.walk.cons(Spine::Value(incarnation), tail);
+        let root = self.walk.cons(Spine::Value(format), tail);
+        Ok((self.walk.encode(root)?, self.refused))
     }
 }
 
 /// The definition of SYMBOL, at SLOT, carried by value: one unit of its
 /// `function` entry, FILE nil, and its `plist` entry.
-fn definition(vm: &Vm, (function, plist): (Value, Value), symbol: Value, slot: usize) -> Vec<Entry> {
+fn definition(slot: &crate::Slot, (function, plist): (Value, Value), symbol: Value) -> Vec<Entry> {
     vec![
-        Entry { kind: function, name: symbol, values: vec![vm.slots[slot].function, Value::NIL] },
-        Entry { kind: plist, name: symbol, values: vec![vm.slots[slot].plist] },
+        Entry { kind: function, name: symbol, values: vec![slot.function, Value::NIL] },
+        Entry { kind: plist, name: symbol, values: vec![slot.plist] },
     ]
 }
 
-/// Whether the definition of the symbol at SLOT crosses by name, the
-/// receiver's own being the same, or by value (O7m §2.6, D3): the one
-/// place that decides it, which will read whether the cell was written
-/// since the world was restored (`romacs--written-p`). Until then, only
-/// what no load can make differently crosses by name: a void cell, and a
-/// subr.
-fn by_name(vm: &Vm, slot: usize) -> bool {
-    let function = vm.slots[slot].function;
+/// Only a void cell and a subr are independent of what the sender
+/// loaded, so only those definitions cross by name (O7m §2.6, D3).
+fn by_name(function: Value) -> bool {
     function == Value::UNBOUND || function == Value::NIL || function.tag() == 6
+}
+
+fn seed_symbol_name(names: &[String], symbol: Value) -> &str {
+    symbol.index_if(7).and_then(|i| names.get(i.checked_sub(1)?)).map_or("", String::as_str)
 }
 
 impl Vm {
@@ -123,8 +139,7 @@ impl Vm {
             while let Some(unit) = seed.queue.pop_front() {
                 seed.unit(unit);
             }
-            let bytes = seed.encode(incarnation)?;
-            (bytes, seed.refused)
+            seed.encode(incarnation)?
         };
         // The encoded bytes count toward the next collection, as any
         // allocation's do: the object's own funnel charges it empty.
@@ -151,21 +166,21 @@ impl Vm {
             let items = self.list_items(root, 3)?;
             let (&kind, &name) = (items.first().ok_or("empty seed root")?, items.get(1).ok_or("seed root has no name")?);
             let file = items.get(2).copied().unwrap_or(Value::NIL);
-            let kind_name = self.seed_symbol_name(kind);
+            let kind_name = seed_symbol_name(&self.symbol_names, kind);
             if kind_name == "after-load" {
                 units.push(vec![Entry { kind, name, values: vec![file] }]);
                 continue;
             }
             let slot = name.index_if(7).and_then(|i| i.checked_sub(1)).ok_or("seed root names no symbol")?;
-            if matches!(kind_name.as_str(), "function" | "plist") && !by_name(self, slot) {
+            if matches!(kind_name, "function" | "plist") && !by_name(self.slots[slot].function) {
                 let unit = *definitions.entry(name.0).or_insert_with(|| {
-                    units.push(definition(self, kinds, name, slot));
+                    units.push(definition(&self.slots[slot], kinds, name));
                     units.len() - 1
                 });
                 if kind_name == "function" { units[unit][0].values[1] = file; }
                 continue;
             }
-            let values = match kind_name.as_str() {
+            let values = match kind_name {
                 "variable" => {
                     let base = self.indirect_variable(slot);
                     let special = if self.slot_is_special(base) { Value::TRUE } else { Value::NIL };
@@ -181,10 +196,6 @@ impl Vm {
             units.push(vec![Entry { kind, name, values }]);
         }
         Ok(units)
-    }
-
-    fn seed_symbol_name(&self, symbol: Value) -> String {
-        symbol.index_if(7).and_then(|i| self.symbol_names.get(i.checked_sub(1)?)).cloned().unwrap_or_default()
     }
 
     /// The items of LIST, no more than MAX of them: a longer or circular
@@ -206,7 +217,7 @@ impl Vm {
     /// items are read.
     fn plist_value(&self, plist: Value, key: &str, max: usize) -> Result<Value> {
         let items = self.list_items(plist, max)?;
-        Ok(items.chunks(2).find(|pair| self.seed_symbol_name(pair[0]) == key).and_then(|pair| pair.get(1).copied()).unwrap_or(Value::NIL))
+        Ok(items.chunks(2).find(|pair| seed_symbol_name(&self.symbol_names, pair[0]) == key).and_then(|pair| pair.get(1).copied()).unwrap_or(Value::NIL))
     }
 
     /// REFUSED as `(KIND NAME REASON . DETAIL)`.
@@ -227,25 +238,5 @@ impl Vm {
         let mut items = vec![kind, refused.name, why];
         items.extend(detail);
         self.list_value(&items)
-    }
-}
-
-impl Seed<'_> {
-    /// The seed's encoding: `(CODE-FORMAT ZYGOTE-INCARNATION ENTRIES)`.
-    fn encode(&mut self, incarnation: Value) -> Result<Vec<u8>> {
-        self.walk.walk(incarnation, usize::MAX).map_err(|_| "the zygote's incarnation cannot be frozen")?;
-        let mut entries = Spine::Value(Value::NIL);
-        for entry in self.kept.iter().rev() {
-            let mut list = Spine::Value(Value::NIL);
-            for &value in entry.values.iter().rev().chain([entry.name, entry.kind].iter()) {
-                list = self.walk.cons(Spine::Value(value), list);
-            }
-            entries = self.walk.cons(list, entries);
-        }
-        let format = Value::integer(i64::try_from(super::code::code_format() >> 4).map_err(|_| "code format out of range")?)?;
-        let tail = self.walk.cons(entries, Spine::Value(Value::NIL));
-        let tail = self.walk.cons(Spine::Value(incarnation), tail);
-        let root = self.walk.cons(Spine::Value(format), tail);
-        self.walk.encode(root)
     }
 }

@@ -410,7 +410,7 @@ pub(crate) fn read_header(r: &mut Reader, symbols: Symbols, vm: &Vm, objects: &m
         1 => Some(read_forms(r, symbols, vm, objects)?),
         _ => return Err("bad parameter list".into()),
     };
-    let environment = read_environment(r, captures, symbols, vm)?;
+    let environment = symbols.read_environment(r, captures, &vm.symbol_names, &vm.slots)?;
     let key = read_key(r)?;
     Ok(Function { capture_mutations: vec![], code: vec![], regs, captures, arity, required, rest,
                   sites: vec![], source: None, late: Box::default(), current: None, lazy: None, dynamic, environment, params, pending: None, key, macros: Box::default(),
@@ -436,53 +436,55 @@ fn read_key(r: &mut Reader) -> Result<Option<u128>> {
     }
 }
 
-fn read_environment(r: &mut Reader, captures: usize, symbols: Symbols, vm: &Vm) -> Result<Option<CaptureLayout>> {
-    match r.byte()? {
-        0 => return Ok(None),
-        1 => (),
-        _ => return Err("bad capture layout".into()),
+impl Symbols<'_> {
+    fn read_environment(self, r: &mut Reader, captures: usize, names: &[String], slots: &crate::slots::Slots) -> Result<Option<CaptureLayout>> {
+        match r.byte()? {
+            0 => return Ok(None),
+            1 => (),
+            _ => return Err("bad capture layout".into()),
+        }
+        let bare_context = r.byte()? != 0;
+        let special_count = r.count()?;
+        let specials = read_specials(r, special_count, self)?;
+        if r.count()? != captures {
+            return Err("capture layout does not match the body".into());
+        }
+        let slots = (0..captures).map(|_| self.read_capture_slot(r, captures, names, slots)).collect::<Result<Vec<_>>>()?;
+        Ok(Some(CaptureLayout { slots, specials, bare_context }))
     }
-    let bare_context = r.byte()? != 0;
-    let special_count = r.count()?;
-    let specials = read_specials(r, special_count, symbols)?;
-    if r.count()? != captures {
-        return Err("capture layout does not match the body".into());
-    }
-    let slots = (0..captures).map(|_| read_capture_slot(r, captures, symbols, vm)).collect::<Result<Vec<_>>>()?;
-    Ok(Some(CaptureLayout { slots, specials, bare_context }))
-}
 
-fn read_capture_slot(r: &mut Reader, captures: usize, symbols: Symbols, vm: &Vm) -> Result<CaptureSlot> {
-    let binding = match r.byte()? {
-        0 => CaptureBinding::Lexical,
-        1 => CaptureBinding::Late { shadow: None },
-        2 => {
-            let index = r.n()?;
-            if index >= captures {
-                return Err("invalid late capture shadow".into());
+    fn read_capture_slot(self, r: &mut Reader, captures: usize, names: &[String], slots: &crate::slots::Slots) -> Result<CaptureSlot> {
+        let binding = match r.byte()? {
+            0 => CaptureBinding::Lexical,
+            1 => CaptureBinding::Late { shadow: None },
+            2 => {
+                let index = r.n()?;
+                if index >= captures {
+                    return Err("invalid late capture shadow".into());
+                }
+                CaptureBinding::Late { shadow: Some(index) }
             }
-            CaptureBinding::Late { shadow: Some(index) }
-        }
-        _ => return Err("invalid capture binding".into()),
-    };
-    let tag = r.byte()?;
-    let name = if tag == 0 { None } else { Some(read_name(r, tag, symbols, vm)?) };
-    Ok(CaptureSlot { name, binding })
-}
+            _ => return Err("invalid capture binding".into()),
+        };
+        let tag = r.byte()?;
+        let name = if tag == 0 { None } else { Some(self.read_name(r, tag, names, slots)?) };
+        Ok(CaptureSlot { name, binding })
+    }
 
-pub(crate) fn read_name(r: &mut Reader, tag: u8, symbols: Symbols, vm: &Vm) -> Result<Name> {
-    let bad = || "compiled Lisp artifact: bad symbol";
-    match tag {
-        2 => {
-            let slot = *symbols.names.get(r.n()?).ok_or_else(bad)?;
-            Ok(Name::Source(vm.symbol_names[slot].clone()))
+    fn read_name(self, r: &mut Reader, tag: u8, names: &[String], slots: &crate::slots::Slots) -> Result<Name> {
+        let bad = || "compiled Lisp artifact: bad symbol";
+        match tag {
+            2 => {
+                let slot = *self.names.get(r.n()?).ok_or_else(bad)?;
+                Ok(Name::Source(names[slot].clone()))
+            }
+            3 => {
+                let slot = *self.uninterned.get(r.n()?).ok_or_else(bad)?;
+                let id = slots.identity(slot).ok_or_else(bad)?;
+                Ok(Name::Generated(id))
+            }
+            _ => Err(bad().into()),
         }
-        3 => {
-            let slot = *symbols.uninterned.get(r.n()?).ok_or_else(bad)?;
-            let id = vm.slots.identity(slot).ok_or_else(bad)?;
-            Ok(Name::Generated(id))
-        }
-        _ => Err(bad().into()),
     }
 }
 
@@ -493,7 +495,7 @@ fn read_form(r: &mut Reader, symbols: Symbols, vm: &Vm, objects: &mut Vec<Ref>) 
     Ok(match r.byte()? {
         0 => Form::Int(r.i()?),
         1 => Form::Float(f64::from_bits(r.u()?)),
-        tag @ (2 | 3) => match read_name(r, tag, symbols, vm)? {
+        tag @ (2 | 3) => match symbols.read_name(r, tag, &vm.symbol_names, &vm.slots)? {
             Name::Source(name) => Form::Sym(name),
             Name::Generated(id) => Form::Generated(id),
         },
@@ -586,12 +588,11 @@ pub(crate) fn install<F: Fn(Ref) -> Result<Value>>(
     Ok((ids, resolve))
 }
 
-impl Vm {
-    /// The function ID with its pending body decoded (`PendingBody`): its
-    /// code and closure sites, each operand checked as an install's are.
-    pub(crate) fn decode_pending(&self, id: usize) -> Result<Function> {
-        let f = self.functions.get(id).ok_or("invalid function")?;
-        let pending = f.pending.as_deref().ok_or("function is not pending")?;
+impl Function {
+    /// Decode the held code against its own header. The caller checks
+    /// operands that depend on the receiving VM's function and slot tables.
+    fn read_pending(&self) -> Result<Self> {
+        let pending = self.pending.as_deref().ok_or("function is not pending")?;
         let mut reader = Reader::new(&pending.bytes[pending.body.clone()]);
         let count = reader.count()?;
         let mut sites = Vec::with_capacity(count);
@@ -608,10 +609,17 @@ impl Vm {
         if !reader.done() {
             return Err(bad("body"));
         }
-        let decoded = Function { capture_mutations, code, regs: f.regs, captures: f.captures, arity: f.arity,
-                                 required: f.required, rest: f.rest, sites, source: None, late: Box::default(), current: None, lazy: None, dynamic: f.dynamic,
-                                 environment: f.environment.clone(), params: f.params.clone(), pending: None, key: f.key, macros: f.macros.clone(),
-                                 artifact: f.artifact };
+        Ok(Self { capture_mutations, code, regs: self.regs, captures: self.captures, arity: self.arity,
+                  required: self.required, rest: self.rest, sites, source: None, late: Box::default(), current: None, lazy: None, dynamic: self.dynamic,
+                  environment: self.environment.clone(), params: self.params.clone(), pending: None, key: self.key, macros: self.macros.clone(),
+                  artifact: self.artifact })
+    }
+}
+
+impl Vm {
+    /// Function ID's decoded and validated code, without installing it.
+    pub(crate) fn decode_pending(&self, id: usize) -> Result<Function> {
+        let decoded = self.functions.get(id).ok_or("invalid function")?.read_pending()?;
         validate_body(&decoded, |child| self.functions.get(child).map(|f| f.captures), self.slots.len())?;
         Ok(decoded)
     }
@@ -620,32 +628,10 @@ impl Vm {
     pub(super) fn materialize_pending_function(&mut self, id: usize) -> Result<()> {
         let f = self.functions.get(id).ok_or("invalid function")?;
         if f.pending.is_some() {
-            let decoded = self.function_code(id)?;
+            let decoded = Arc::new(self.decode_pending(id)?);
             self.functions.set(id, decoded);
         }
         Ok(())
-    }
-    /// The bytes function ID's body is held in until `function_code`
-    /// decodes it: a pending body's; none for a body held decoded.
-    pub(crate) fn function_held_bytes(&self, id: usize) -> usize {
-        self.functions
-            .get(id)
-            .and_then(|f| f.pending.as_deref())
-            .map_or(0, |p| p.body.len())
-    }
-    /// Function ID's eager code without installing it: its own, or its
-    /// pending body decoded. The function table is left as it was, so
-    /// whoever reads the code (a seed's encoding, O7m §2.1) leaves the
-    /// function's representation as it found it. A lazy body has no code yet.
-    pub(crate) fn function_code(&self, id: usize) -> Result<Arc<Function>> {
-        let f = self.functions.get(id).ok_or("invalid function")?;
-        if f.pending.is_some() {
-            Ok(Arc::new(self.decode_pending(id)?))
-        } else if f.lazy.is_some() {
-            Err("a lazily held function body".into())
-        } else {
-            Ok(Arc::clone(f))
-        }
     }
 }
 
@@ -734,7 +720,7 @@ pub(crate) fn resolve_primitive(bits: u64) -> Result<Value> {
 /// Bounds of every operand of a decoded body F, so only valid IR reaches
 /// threaded lowering. CAPTURES gives a child function's capture count; SLOTS
 /// bounds symbols.
-pub(crate) fn validate_body(f: &Function, captures: impl Fn(usize) -> Option<usize>, slots: usize) -> Result<()> {
+fn validate_body(f: &Function, captures: impl Fn(usize) -> Option<usize>, slots: usize) -> Result<()> {
     if !matches!(f.code.last(), Some(Op::Return(_) | Op::Jump(_))) {
         return Err(bad("function body"));
     }

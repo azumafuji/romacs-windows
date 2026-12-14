@@ -16,7 +16,7 @@ pub(crate) enum Backing {
 }
 
 impl Backing {
-    pub(crate) fn bytes(&self) -> std::io::Result<std::borrow::Cow<'_, [u8]>> {
+    pub(super) fn bytes(&self) -> std::io::Result<std::borrow::Cow<'_, [u8]>> {
         match self {
             Backing::Inline(bytes) => Ok(std::borrow::Cow::Borrowed(bytes)),
             Backing::Sealed(file) => crate::host::read_sealed(file).map(std::borrow::Cow::Owned),
@@ -62,11 +62,11 @@ pub(crate) struct Regions {
 
 /// What the attached regions add up to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Totals {
-    pub(crate) regions: usize,
-    pub(crate) conses: usize,
+pub(super) struct Totals {
+    pub(super) regions: usize,
+    pub(super) conses: usize,
     /// The pressure they put on the collector, in objects (`Region::weight`).
-    pub(crate) weight: usize,
+    pub(super) weight: usize,
 }
 
 impl Totals {
@@ -162,6 +162,12 @@ impl Regions {
         self.slots.get(id).and_then(|r| r.as_deref()).map_or(&[], |r| &r.symbols)
     }
 
+    /// A region can be forwarded without re-encoding only from its root.
+    fn rooted_at(&self, v: Value) -> Option<&Region> {
+        if !v.is_frozen() { return None; }
+        self.slots.get(region_of(v.payload()))?.as_deref().filter(|r| r.root == v)
+    }
+
     /// The regions placed since the last collection.
     pub(crate) fn young(&self) -> &[usize] {
         &self.young
@@ -179,12 +185,12 @@ impl Regions {
     }
 
     /// What the attached regions add up to, kept as regions come and go.
-    pub(crate) fn totals(&self) -> Totals {
+    pub(super) fn totals(&self) -> Totals {
         self.totals
     }
 
     /// The same, summed over every slot: what `totals` keeps.
-    pub(crate) fn summed(&self) -> Totals {
+    pub(super) fn summed(&self) -> Totals {
         self.slots.iter().flatten().fold(Totals::default(), |t, r| t + Totals::of(r))
     }
 
@@ -207,11 +213,11 @@ pub(crate) struct Region {
     pub(crate) conses: Vec<(Value, Value)>,
     pub(crate) objects: Vec<Object>,
     /// The VM's symbol for each descriptor, interned or made at attachment.
-    pub(crate) symbols: Vec<Value>,
-    pub(crate) root: Value,
+    symbols: Vec<Value>,
+    root: Value,
     /// Encoded length: the pressure the region puts on the collector.
     pub(crate) bytes: usize,
-    pub(crate) backing: Backing,
+    pub(super) backing: Backing,
 }
 
 impl Region {
@@ -228,8 +234,19 @@ fn frozen_value(region: usize, index: usize, tag: u64) -> Value {
     Value::reference(IMAGE | (region << REGION_SHIFT) | index, tag)
 }
 
-/// A decoded graph's conses and objects as values (`Vm::place`).
-type Placed = (Vec<(Value, Value)>, Vec<Object>);
+/// These entries can be resolved immediately, but hashing a key can read
+/// the graph. Build each index only after publishing the objects.
+struct PendingTable {
+    index: usize,
+    test: hash::Test,
+    entries: Vec<(Value, Value)>,
+}
+
+struct Placed {
+    conses: Vec<(Value, Value)>,
+    objects: Vec<Object>,
+    tables: Vec<PendingTable>,
+}
 
 /// Where decoded objects are placed: a region, or the private heap at the
 /// bases its arenas had when decoding began (nothing collects meanwhile).
@@ -252,12 +269,6 @@ impl Place {
 }
 
 impl Vm {
-    /// V's region, if it is in one this module made.
-    pub(crate) fn region(&self, v: Value) -> Option<&Region> {
-        if !Self::image_value(v) { return None; }
-        self.regions.get(region_of(v.payload()))?.as_deref()
-    }
-
     pub(crate) fn frozen_object(&self, payload: usize) -> Option<&Object> {
         let id = region_of(payload);
         if id == 0 { return None; }
@@ -295,7 +306,7 @@ impl Vm {
     }
 
     /// Live region ids, excluding the executable image.
-    pub(crate) fn region_count(&self) -> usize {
+    pub(super) fn region_count(&self) -> usize {
         self.regions.totals().regions
     }
 
@@ -311,7 +322,7 @@ impl Vm {
     /// Freeze ROOT: the same value when it is a region's root already, else
     /// an immutable copy in a new region.
     pub(crate) fn freeze(&mut self, root: Value) -> std::result::Result<Value, FreezeError> {
-        if root.is_frozen() && self.region(root).is_some_and(|r| r.root == root) { return Ok(root); }
+        if self.regions.rooted_at(root).is_some() { return Ok(root); }
         if matches!(root.tag(), 1) || root == Value::NIL || root == Value::TRUE { return Ok(root); }
         let bytes = self.encode_frozen(root).map_err(FreezeError::Refused)?;
         let backing = Backing::new(bytes).map_err(|e| FreezeError::Failed(e.to_string()))?;
@@ -327,21 +338,20 @@ impl Vm {
         let symbols = self.resolve_symbols(&decoded);
         let place = Place::Private { conses: self.conses.len(), objects: self.objects.len() };
         let value = |edge: Edge| place.value(edge, &symbols);
-        self.place_private(&decoded, &value).map_err(FreezeError::Failed)?;
-        Ok(value(decoded.root))
+        let root = value(decoded.root);
+        self.place_private(decoded, &value).map_err(FreezeError::Failed)?;
+        Ok(root)
     }
 
     /// Place DECODED's conses and objects in the private heap, appended to
     /// its arenas, VALUE resolving each edge (its conses and objects at the
     /// arenas' lengths now): a private copy, charged as one allocation.
-    pub(super) fn place_private(&mut self, decoded: &Decoded, value: &dyn Fn(Edge) -> Value) -> Result<()> {
+    pub(super) fn place_private(&mut self, decoded: Decoded, value: &dyn Fn(Edge) -> Value) -> Result<()> {
         let base = self.objects.len();
-        let (conses, objects) = self.place(decoded, value)?;
-        let mut tables = Vec::new();
+        let Placed { conses, objects, tables } = self.place(decoded, value)?;
         let mut profiled = conses.len() * size_of::<(Value, Value)>();
         let mut payload = 0;
-        for (i, object) in objects.iter().enumerate() {
-            if matches!(object, Object::HashTable(_)) { tables.push(i); }
+        for object in &objects {
             profiled += data::profiled_bytes(object);
             payload += data::payload_bytes(object);
             self.allocation.consed.count(object);
@@ -351,16 +361,14 @@ impl Vm {
         self.conses.extend(conses);
         self.charge_payload(payload);
         self.objects.extend(objects);
-        for i in tables {
-            let DecodedObject::HashTable { test, entries } = &decoded.objects[i] else { unreachable!() };
-            let entries: Vec<(Value, Value)> = entries.iter().map(|&(k, v)| (value(k), value(v))).collect();
-            let table = self.table_from_entries(*test, &entries);
+        for PendingTable { index, test, entries } in tables {
+            let table = self.table_from_entries(test, &entries);
             // Its placeholder was charged empty (above).
-            let empty = match &self.objects[base + i] { Object::HashTable(t) => t.storage_bytes(false), _ => 0 };
+            let empty = match &self.objects[base + index] { Object::HashTable(t) => t.storage_bytes(false), _ => 0 };
             let filled = table.storage_bytes(false).saturating_sub(empty);
             self.allocation.allocated += filled as u64;
             self.allocation.consed.vector_cells += (filled / size_of::<Value>()) as u64;
-            *self.objects.entry_mut(base + i) = Object::HashTable(Box::new(table));
+            *self.objects.entry_mut(base + index) = Object::HashTable(Box::new(table));
         }
         Ok(())
     }
@@ -369,12 +377,12 @@ impl Vm {
     /// id is live. The region raises the collector's count through
     /// `region_weight`, not `Allocation::allocated`, so it asks the engine
     /// for no poll: the budget's poll bounds what it makes due.
-    pub(crate) fn attach(&mut self, backing: Backing) -> Result<Value> {
+    pub(super) fn attach(&mut self, backing: Backing) -> Result<Value> {
         let bytes = backing.bytes().map_err(|e| e.to_string())?;
         let decoded = decode(&bytes)?;
         let length = bytes.len();
         drop(bytes);
-        self.attach_decoded(&decoded, length, backing).map_err(|(Taken::Full(e) | Taken::Malformed(e))| e)
+        self.attach_decoded(decoded, length, backing).map_err(|(Taken::Full(e) | Taken::Malformed(e))| e)
     }
 
     /// What a frame's BACKING is taken as (O7m §4.2): a data graph
@@ -384,35 +392,33 @@ impl Vm {
     pub(crate) fn take_backing(&mut self, backing: &Backing) -> std::result::Result<Value, Taken> {
         let bytes = backing.bytes().map_err(|e| Taken::Malformed(e.to_string()))?;
         if code::is_code(&bytes) {
-            return self.place_code(&Arc::new(bytes.into_owned())).map_err(Taken::Malformed);
+            let bytes = match backing {
+                Backing::Inline(bytes) => Arc::clone(bytes),
+                Backing::Sealed(_) => Arc::new(bytes.into_owned()),
+            };
+            return self.place_code(&bytes).map_err(Taken::Malformed);
         }
         let decoded = decode(&bytes).map_err(Taken::Malformed)?;
         let length = bytes.len();
         drop(bytes);
-        self.attach_decoded(&decoded, length, backing.clone())
+        self.attach_decoded(decoded, length, backing.clone())
     }
 
-    fn attach_decoded(&mut self, decoded: &Decoded, length: usize, backing: Backing) -> std::result::Result<Value, Taken> {
+    fn attach_decoded(&mut self, decoded: Decoded, length: usize, backing: Backing) -> std::result::Result<Value, Taken> {
         let Some(id) = self.regions.take_id() else {
             return Err(Taken::Full(format!("Too many frozen regions {}", MAX_REGIONS - 1)));
         };
         let place = Place::Region(id);
-        let symbols = self.resolve_symbols(decoded);
-        let (conses, objects) = match self.place(decoded, &|edge| place.value(edge, &symbols)) {
+        let symbols = self.resolve_symbols(&decoded);
+        let root = place.value(decoded.root, &symbols);
+        let Placed { conses, objects, tables } = match self.place(decoded, &|edge| place.value(edge, &symbols)) {
             Ok(placed) => placed,
             Err(e) => { self.regions.give_back(id); return Err(Taken::Malformed(e)); }
         };
-        let root = place.value(decoded.root, &symbols);
         self.regions.place(id, Box::new(Region { conses, objects, symbols, root, bytes: length, backing }));
-        // Hash tables hash their keys with this VM's function once their keys
-        // are readable, which needs the region in place.
-        let tables: Vec<usize> = decoded.objects.iter().enumerate().filter(|(_, o)| matches!(o, DecodedObject::HashTable { .. })).map(|(i, _)| i).collect();
-        for i in tables {
-            let DecodedObject::HashTable { test, entries } = &decoded.objects[i] else { unreachable!() };
-            let symbols = &self.regions[id].as_ref().expect("placed region").symbols;
-            let entries: Vec<(Value, Value)> = entries.iter().map(|&(k, v)| (place.value(k, symbols), place.value(v, symbols))).collect();
-            let table = self.table_from_entries(*test, &entries);
-            self.regions.set_object(id, i, Object::HashTable(Box::new(table)));
+        for PendingTable { index, test, entries } in tables {
+            let table = self.table_from_entries(test, &entries);
+            self.regions.set_object(id, index, Object::HashTable(Box::new(table)));
         }
         if self.region_count() >= self.regions.collect_at { self.request_full_collection(); }
         Ok(root)
@@ -429,49 +435,51 @@ impl Vm {
     /// DECODED's conses and objects as this VM's values, VALUE resolving
     /// each edge. Hash tables are placed empty: their index is built once
     /// their keys can be read.
-    fn place(&mut self, decoded: &Decoded, value: &dyn Fn(Edge) -> Value) -> Result<Placed> {
-        let conses = decoded.conses.iter().map(|&(a, b)| (value(a), value(b))).collect();
+    fn place(&mut self, decoded: Decoded, value: &dyn Fn(Edge) -> Value) -> Result<Placed> {
+        let pairs = |edges: Vec<(Edge, Edge)>| edges.into_iter().map(|(a, b)| (value(a), value(b))).collect();
+        let conses = pairs(decoded.conses);
         let mut objects = Vec::with_capacity(decoded.objects.len());
-        for object in &decoded.objects {
+        let mut tables = Vec::new();
+        for (index, object) in decoded.objects.into_iter().enumerate() {
             objects.push(match object {
-                DecodedObject::String { multibyte, object, bytes, runs } => {
-                    if *object {
-                        let mut string = data::LispString::from_bytes(bytes.clone(), *multibyte);
-                        let str_len = string.bytes().len();
-                        for (from, to, values) in runs {
-                            for (key, edge) in values {
-                                let k = self.intern_property_key(key);
-                                string.properties.put_value(str_len, *from..*to, k, value(*edge), false, &mut self.store_pool);
-                            }
+                DecodedObject::String { object: false, bytes, .. } => Object::Bytes(bytes),
+                DecodedObject::String { multibyte, bytes, runs, .. } => {
+                    let mut string = data::LispString::from_bytes(bytes, multibyte);
+                    let str_len = string.bytes().len();
+                    for (from, to, values) in runs {
+                        for (key, edge) in values {
+                            let k = self.intern_property_key(&key);
+                            string.properties.put_value(str_len, from..to, k, value(edge), false, &mut self.store_pool);
                         }
-                        if string.is_utf8() { Object::String(Box::new(string)) } else { Object::RawString(Box::new(string)) }
-                    } else {
-                        Object::Bytes(bytes.clone())
                     }
+                    if string.is_utf8() { Object::String(Box::new(string)) } else { Object::RawString(Box::new(string)) }
                 }
-                DecodedObject::Vector(items) => Object::Vector(items.iter().map(|&e| value(e)).collect()),
-                DecodedObject::Record(items) => Object::Record(items.iter().map(|&e| value(e)).collect()),
-                DecodedObject::Float(f) => Object::Float(*f),
-                DecodedObject::Bignum(bytes) => Object::Bignum(data::Bignum::from_signed_bytes_le(bytes)),
+                DecodedObject::Vector(items) => Object::Vector(items.into_iter().map(value).collect()),
+                DecodedObject::Record(items) => Object::Record(items.into_iter().map(value).collect()),
+                DecodedObject::Float(f) => Object::Float(f),
+                DecodedObject::Bignum(bytes) => Object::Bignum(data::Bignum::from_signed_bytes_le(&bytes)),
                 DecodedObject::BoolVector { len, bytes } => {
-                    let mut vector = data::BoolVector::new(*len, false)?;
-                    vector.bytes.copy_from_slice(bytes);
+                    let mut vector = data::BoolVector::new(len, false)?;
+                    vector.bytes.copy_from_slice(&bytes);
                     vector.mask_padding();
                     Object::BoolVector(Box::new(vector))
                 }
-                DecodedObject::HashTable { test, .. } => Object::HashTable(Box::new(hash::HashTable::new(*test, hash::Weakness::None, 0))),
+                DecodedObject::HashTable { test, entries } => {
+                    tables.push(PendingTable { index, test, entries: pairs(entries) });
+                    Object::HashTable(Box::new(hash::HashTable::new(test, hash::Weakness::None, 0)))
+                }
                 DecodedObject::CharTable { purpose, default, parent, extras, runs } => {
-                    let mut table = char_table::CharTable::new(value(*purpose));
+                    let mut table = char_table::CharTable::new(value(purpose));
                     table.initialize(extras.len(), Value::NIL)?;
-                    for (slot, &e) in extras.iter().enumerate() { table.set_extra(slot, value(e)); }
-                    table.set_default(value(*default));
-                    table.set_parent(value(*parent));
-                    for &(from, to, e) in runs { table.set_range(from, to, value(e))?; }
+                    for (slot, e) in extras.into_iter().enumerate() { table.set_extra(slot, value(e)); }
+                    table.set_default(value(default));
+                    table.set_parent(value(parent));
+                    for (from, to, e) in runs { table.set_range(from, to, value(e))?; }
                     Object::CharTable(Box::new(table))
                 }
             });
         }
-        Ok((conses, objects))
+        Ok(Placed { conses, objects, tables })
     }
 
     /// The backing of a frozen value that is its region's root, or of a
@@ -481,6 +489,6 @@ impl Vm {
         if let Some(Object::Backing(backing)) = self.object_if(v) {
             return Some(backing.clone());
         }
-        self.region(v).filter(|r| r.root == v).map(|r| r.backing.clone())
+        self.regions.rooted_at(v).map(|r| r.backing.clone())
     }
 }
