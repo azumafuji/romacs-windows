@@ -8,6 +8,8 @@
 //! pure function of the overlay (`overlay_paint`); only the mask's texture
 //! and the pass touch the GPU, through `svg_mask`.
 
+use romacs_display_protocol::px;
+use super::geometry::{add_rect, add_rounded_rect};
 use super::WgpuRenderer;
 use super::scissor::SurfaceScissor;
 use super::svg_mask::{MAX_TEXTURE_EDGE, MaskLayers, mark_vertices, outline, tile};
@@ -81,7 +83,6 @@ pub(super) fn fit_mark(block: Rect, aspect: f32) -> Option<Rect> {
 }
 
 /// The mark in BLOCK as SAMPLE shows it, in COLOUR moving toward ACCENT.
-#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a fitted mark's whole pixels, at most MAX_TEXTURE_EDGE")]
 fn mark_paint(block: Rect, sample: MarkSample, colour: [u8; 3], accent: [u8; 3]) -> OverlayPaint {
     let Some(mark) = outline().and_then(|outline| fit_mark(block, outline.aspect())) else {
         return OverlayPaint::default();
@@ -95,7 +96,7 @@ fn mark_paint(block: Rect, sample: MarkSample, colour: [u8; 3], accent: [u8; 3])
         let glint = linear(accent, sample.glint);
         vertices.extend(tile(turned, 0.0, turned.height, 0.0, [glint.r, glint.g, glint.b, glint.a]));
     }
-    OverlayPaint { mark: vertices, mask: Some((mark.width as u32, mark.height as u32)), ..Default::default() }
+    OverlayPaint { mark: vertices, mask: Some((px::extent(mark.width), px::extent(mark.height))), ..Default::default() }
 }
 
 /// The light's strength at slice K of the sweep: a soft glow about its
@@ -205,8 +206,7 @@ pub(super) fn overlay_cut(a: Option<Rect>, b: Option<Rect>, scale: f32, size: (u
     let top = (clip.y * scale).floor().max(0.0);
     let right = (clip.right() * scale).ceil().max(left);
     let bottom = (clip.bottom() * scale).ceil().max(top);
-    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "edges are clamped non-negative device pixels")]
-    let edges = (left as u32, top as u32, (right - left) as u32, (bottom - top) as u32);
+    let edges = (px::extent(left), px::extent(top), px::extent(right - left), px::extent(bottom - top));
     SurfaceScissor::intersect(edges, size.0, size.1).map_or(Cut::Away, Cut::To)
 }
 
@@ -214,7 +214,6 @@ impl WgpuRenderer {
     /// Draw OVERLAYS over VIEW (SIZE device pixels): those of a frame drawn
     /// at OFFSET (logical) in the root, cut to CLIP (logical, root), at
     /// ALPHA.
-    #[expect(clippy::cast_precision_loss, reason = "surface edges lie within the GPU texture size limit")]
     pub fn render_motion_overlays(
         &mut self,
         view: &wgpu::TextureView,
@@ -223,7 +222,7 @@ impl WgpuRenderer {
         (offset, clip, alpha): ((f32, f32), Option<Rect>, f32),
     ) {
         let scale = self.scale_factor;
-        let screen = [size.0 as f32, size.1 as f32];
+        let screen = [px::of(size.0), px::of(size.1)];
         for overlay in overlays {
             let own = overlay.clip.map(|c| Rect::new(c.x + offset.0, c.y + offset.1, c.width, c.height));
             let scissor = match overlay_cut(own, clip, scale, size) {
@@ -242,7 +241,7 @@ impl WgpuRenderer {
                 },
                 None => None,
             };
-            let layers = self.mask_layers(paint);
+            let layers = Self::mask_layers(paint);
             self.draw_mask_layers(view, (screen, alpha), &layers, mask.as_ref(), scissor);
         }
     }
@@ -263,13 +262,13 @@ impl WgpuRenderer {
         self.render_motion_overlays(view, size, &child.motion_overlays, (offset, Some(cut), 1.0));
     }
 
-    fn mask_layers(&self, paint: OverlayPaint) -> MaskLayers {
+    fn mask_layers(paint: OverlayPaint) -> MaskLayers {
         let mut layers = MaskLayers { mark: paint.mark, ..Default::default() };
         for (r, radius, colour) in &paint.boxes {
-            self.add_rounded_rect(&mut layers.rounded, r.x, r.y, r.width, r.height, 0.0, *radius, colour);
+            add_rounded_rect(&mut layers.rounded, r.x, r.y, r.width, r.height, 0.0, *radius, colour);
         }
         for (r, colour) in &paint.rects {
-            self.add_rect(&mut layers.rects, r.x, r.y, r.width, r.height, colour);
+            add_rect(&mut layers.rects, r.x, r.y, r.width, r.height, colour);
         }
         layers
     }

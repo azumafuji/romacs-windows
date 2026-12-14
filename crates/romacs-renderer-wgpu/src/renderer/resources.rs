@@ -160,7 +160,7 @@ mod deferred_tests {
             .device
             .push_error_scope(wgpu::ErrorFilter::Validation);
         for (name, pipeline) in pipelines {
-            let _ = std::ops::Deref::deref(pipeline);
+            let _: &wgpu::RenderPipeline = pipeline;
             assert!(pipeline.is_ready(), "{name} did not finish compilation");
         }
         assert!(pollster::block_on(errors.pop()).is_none());

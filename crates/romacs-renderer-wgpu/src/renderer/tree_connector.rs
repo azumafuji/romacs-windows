@@ -7,6 +7,7 @@
 //! and is cut there instead: a rail stops flat at its row's edges, and
 //! rows above and below meet it with no seam.
 
+use super::geometry::add_rounded_rect;
 use super::super::vertex::RoundedRectVertex;
 use super::WgpuRenderer;
 use super::clip::{clip_geometry, clip_new_rounded_vertices};
@@ -180,7 +181,7 @@ impl WgpuRenderer {
                 let start = vertices.len();
                 let b = piece.bounds;
                 let ring = piece.ring.unwrap_or(b.width.max(b.height) + 1.0);
-                self.add_rounded_rect(vertices, b.x, b.y, b.width, b.height, ring, piece.radius, &piece.color);
+                add_rounded_rect(vertices, b.x, b.y, b.width, b.height, ring, piece.radius, &piece.color);
                 clip_new_rounded_vertices(vertices, start, Some(&piece.clip));
             }
         }
@@ -194,7 +195,7 @@ impl WgpuRenderer {
         if let Some(upload) = self.arenas.rounded.upload(&self.device, &self.queue, &vertices) {
             ctx.pass.set_pipeline(ctx.pipes.rounded_rect());
             ctx.pass.set_vertex_buffer(0, upload.buffer_slice());
-            ctx.pass.draw(0..u32::try_from(vertices.len()).unwrap_or(u32::MAX), 0..1);
+            ctx.pass.draw(0..crate::vertex::draw_count(&vertices), 0..1);
         }
     }
 }

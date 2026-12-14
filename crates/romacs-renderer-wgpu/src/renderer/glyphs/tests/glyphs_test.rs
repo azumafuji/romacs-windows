@@ -1,3 +1,4 @@
+use romacs_display_protocol::types::Px;
 use super::frame_default_glyph_metrics;
 use romacs_display_protocol::face::BoxVerticalEdges;
 use romacs_display_protocol::frame_glyphs::{
@@ -164,7 +165,7 @@ fn merged_box_span_keeps_first_left_and_last_right_edge_ownership() {
 
     let spans = spans.finish();
     assert_eq!(spans.len(), 1);
-    assert_eq!(spans[0].width, 20.0);
+    assert_eq!(Px(spans[0].width), Px(20.0));
     assert_eq!(spans[0].box_vertical_edges, BoxVerticalEdges::Both);
 }
 
@@ -239,7 +240,7 @@ fn frame_default_glyph_metrics_derive_line_height_from_font_size() {
 
     let (font_size, line_height) =
         frame_default_glyph_metrics(&frame).expect("real font size yields metrics");
-    assert_eq!(font_size, 14.0);
+    assert_eq!(Px(font_size), Px(14.0));
     assert!((line_height - 16.8).abs() < 0.001);
 }
 

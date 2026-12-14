@@ -95,7 +95,7 @@ impl WgpuRenderer {
         stats.rows_tessellated = rows.segments.len() - kept;
         cost::add(cost::ROWS_REUSED, kept);
         cost::add(cost::ROWS_TESSELLATED, stats.rows_tessellated);
-        let mut out = self.direct_layers(params, &rows.direct);
+        let mut out = Self::direct_layers(params, &rows.direct);
         for (segment, key) in rows.segments.iter().zip(keys) {
             if let Some(row) = cache.rows.get(&key) {
                 move_row(&mut out, params, (segment, origin(segment.top, period)), &row.layers);
@@ -148,10 +148,10 @@ impl WgpuRenderer {
     }
 
     /// The layers of PARAMS' frame's DIRECT glyphs, drawn apart from its rows.
-    fn direct_layers(&self, params: &FrameParams<'_>, direct: &[&FrameGlyph]) -> Tessellated {
+    fn direct_layers(params: &FrameParams<'_>, direct: &[&FrameGlyph]) -> Tessellated {
         let (mut out, bands) = (Tessellated::default(), RowBgBands::default());
         for &glyph in direct {
-            self.push_glyph(&mut out, params, &bands, glyph);
+            Self::push_glyph(&mut out, params, &bands, glyph);
         }
         out
     }
@@ -200,18 +200,18 @@ impl RowCache {
 
 #[cfg(test)]
 mod tests {
+    use romacs_display_protocol::types::Px;
     use super::{origin, period};
 
     /// A row moves whole device pixels at any scale with a whole span.
     #[test]
-    #[expect(clippy::float_cmp, reason = "origins are whole multiples of a whole span: exact")]
     fn origins_lie_on_whole_device_pixels() {
         assert_eq!(period(1.0), Some(1.0));
         assert_eq!(period(2.0), Some(1.0));
         assert_eq!(period(1.25), Some(4.0));
         assert_eq!(period(1.5), Some(2.0));
-        assert_eq!(origin(13.0, period(1.25)), 12.0);
-        assert_eq!(origin(-3.0, period(1.5)), -4.0);
-        assert_eq!(origin(13.0, None), 0.0);
+        assert_eq!(Px(origin(13.0, period(1.25))), Px(12.0));
+        assert_eq!(Px(origin(-3.0, period(1.5))), Px(-4.0));
+        assert_eq!(Px(origin(13.0, None)), Px(0.0));
     }
 }

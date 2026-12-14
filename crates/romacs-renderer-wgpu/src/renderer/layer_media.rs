@@ -2,20 +2,47 @@
 //! images and shader surfaces.
 
 use romacs_display_protocol::frame_glyphs::{FrameGlyph, FrameGlyphBuffer};
-use romacs_display_protocol::surface_fit::{SurfaceFilter, SurfaceFit, SurfacePlacement, surface_clip, surface_place};
+use romacs_display_protocol::surface_fit::{
+    SurfaceFilter, SurfaceFit, SurfacePlacement, surface_clip, surface_place,
+};
 
+use crate::image_cache::ImageCache;
 use crate::shader_surface_cache::{CachedShaderSurface, ShaderSurfaceCache};
+use romacs_display_protocol::{ImageId, Rect};
 
 use super::super::vertex::GlyphVertex;
 use super::WgpuRenderer;
 use super::frame_pass::FramePassCtx;
 
-/// A textured quad gathered for a batched arena draw: the cache id to bind
-/// plus its six vertices. All quads of a phase upload as one arena region;
-/// each draws its own range so the draw sequence matches the gather order.
-pub(super) struct MediaQuad<Id> {
-    pub(super) id: Id,
-    pub(super) vertices: [GlyphVertex; 6],
+/// Keep the vertices contiguous for one arena upload. Binding keys stay in
+/// presentation order, one for each six-vertex quad.
+pub(super) struct MediaBatch<Key> {
+    pub(super) keys: Vec<Key>,
+    pub(super) vertices: Vec<[GlyphVertex; 6]>,
+}
+
+impl<Key: Copy> MediaBatch<Key> {
+    fn new() -> Self {
+        Self {
+            keys: Vec::new(),
+            vertices: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, key: Key, placement: SurfacePlacement, (dx, dy): (f32, f32)) {
+        let mut rect = placement.rect;
+        rect.x += dx;
+        rect.y += dy;
+        self.keys.push(key);
+        self.vertices.push(textured_quad(rect, placement.uv));
+    }
+
+    fn draws(&self) -> impl Iterator<Item = (Key, std::ops::Range<u32>)> + '_ {
+        self.keys
+            .iter()
+            .copied()
+            .zip((0u32..).step_by(6).map(|start| start..start + 6))
+    }
 }
 
 /// The quads of FRAME's surface glyphs that SURFACES holds, `offset` past
@@ -29,12 +56,22 @@ pub(super) struct MediaQuad<Id> {
 pub(super) fn surface_quads(
     surfaces: &mut ShaderSurfaceCache,
     frame: &FrameGlyphBuffer,
-    (offset_x, offset_y): (f32, f32),
+    offset: (f32, f32),
     scale: f32,
-) -> Vec<MediaQuad<(u32, SurfaceFilter)>> {
-    let mut quads = Vec::new();
+) -> MediaBatch<(u32, SurfaceFilter)> {
+    let mut quads = MediaBatch::new();
     for glyph in frame.rows.glyphs_where(|flags| flags.surfaces) {
-        let FrameGlyph::Surface { surface_id, presentation, x, y, width, height, clip_rect, .. } = &*glyph else {
+        let FrameGlyph::Surface {
+            surface_id,
+            presentation,
+            x,
+            y,
+            width,
+            height,
+            clip_rect,
+            ..
+        } = &*glyph
+        else {
             continue;
         };
         let id = surface_id.get();
@@ -43,7 +80,7 @@ pub(super) fn surface_quads(
         // whether it would show.
         let (fit, texture) = geometry.unwrap_or((SurfaceFit::Fill, (1, 1)));
         let placed = surface_place(*presentation, fit, (*x, *y, *width, *height), texture, scale);
-        let Some(SurfacePlacement { rect, uv: (u_min, v_min, u_max, v_max) }) = placed.and_then(|p| surface_clip(p, clip_rect.as_ref())) else {
+        let Some(placement) = placed.and_then(|p| surface_clip(p, clip_rect.as_ref())) else {
             continue;
         };
         surfaces.note_referenced(id);
@@ -52,15 +89,13 @@ pub(super) fn surface_quads(
             continue;
         }
         surfaces.mark_drawn(id);
-        let vertices = textured_quad_vertices_uv(rect.x + offset_x, rect.y + offset_y, rect.width, rect.height, u_min, u_max, v_min, v_max);
-        quads.push(MediaQuad { id: (id, presentation.filter), vertices });
+        quads.push((id, presentation.filter), placement, offset);
     }
     quads
 }
 
 /// Untinted (white) textured quad spanning the full u range and the given
 /// (possibly clip-trimmed) v range.
-// Default features use this only from test and feature-gated video/WebKit paths.
 pub(super) fn textured_quad_vertices(
     x: f32,
     y: f32,
@@ -69,52 +104,106 @@ pub(super) fn textured_quad_vertices(
     tex_v_min: f32,
     tex_v_max: f32,
 ) -> [GlyphVertex; 6] {
-    textured_quad_vertices_uv(x, y, width, height, 0.0, 1.0, tex_v_min, tex_v_max)
+    textured_quad(Rect::new(x, y, width, height), (0.0, tex_v_min, 1.0, tex_v_max))
 }
 
-pub(super) fn textured_quad_vertices_uv(
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-    tex_u_min: f32,
-    tex_u_max: f32,
-    tex_v_min: f32,
-    tex_v_max: f32,
-) -> [GlyphVertex; 6] {
-    let white = [1.0, 1.0, 1.0, 1.0];
-    [
-        GlyphVertex {
-            position: [x, y],
-            tex_coords: [tex_u_min, tex_v_min],
-            color: white,
-        },
-        GlyphVertex {
-            position: [x + width, y],
-            tex_coords: [tex_u_max, tex_v_min],
-            color: white,
-        },
-        GlyphVertex {
-            position: [x + width, y + height],
-            tex_coords: [tex_u_max, tex_v_max],
-            color: white,
-        },
-        GlyphVertex {
-            position: [x, y],
-            tex_coords: [tex_u_min, tex_v_min],
-            color: white,
-        },
-        GlyphVertex {
-            position: [x + width, y + height],
-            tex_coords: [tex_u_max, tex_v_max],
-            color: white,
-        },
-        GlyphVertex {
-            position: [x, y + height],
-            tex_coords: [tex_u_min, tex_v_max],
-            color: white,
-        },
-    ]
+fn textured_quad(rect: Rect, (u0, v0, u1, v1): (f32, f32, f32, f32)) -> [GlyphVertex; 6] {
+    GlyphVertex::quad(
+        [rect.x, rect.y, rect.right(), rect.bottom()],
+        [u0, v0, u1, v1],
+        [1.0; 4],
+    )
+}
+
+/// Trim the two ends of an image span. Compute each UV cut against the
+/// original length, preserving the image's fractional-pixel sampling.
+fn trim_axis(start: f32, length: f32, lower: f32, upper: f32) -> Option<(f32, f32, f32, f32)> {
+    let (mut origin, mut visible) = (start, length);
+    let (mut first, mut last) = (0.0, 1.0);
+    if origin < lower {
+        let cut = lower - origin;
+        if cut >= visible {
+            return None;
+        }
+        origin = lower;
+        visible -= cut;
+        if length > 0.0 {
+            first += cut / length;
+        }
+    }
+    if origin + visible > upper {
+        let cut = origin + visible - upper;
+        if cut >= visible {
+            return None;
+        }
+        visible -= cut;
+        if length > 0.0 {
+            last -= cut / length;
+        }
+    }
+    Some((origin, visible, first, last))
+}
+
+fn image_placement(rect: Rect, clip: Option<Rect>) -> Option<SurfacePlacement> {
+    let Some(clip) = clip else {
+        return Some(SurfacePlacement {
+            rect,
+            uv: (0.0, 0.0, 1.0, 1.0),
+        });
+    };
+    let (x, width, u0, u1) = trim_axis(rect.x, rect.width, clip.x, clip.right())?;
+    let (y, height, v0, v1) = trim_axis(rect.y, rect.height, clip.y, clip.bottom())?;
+    Some(SurfacePlacement {
+        rect: Rect::new(x, y, width, height),
+        uv: (u0, v0, u1, v1),
+    })
+}
+
+fn image_quads(
+    images: &ImageCache,
+    frame: &FrameGlyphBuffer,
+    offset: (f32, f32),
+    chrome: bool,
+) -> MediaBatch<ImageId> {
+    let mut quads = MediaBatch::new();
+    for glyph in frame.rows.glyphs_where(|flags| flags.images) {
+        let FrameGlyph::Image {
+            row_role,
+            image_id,
+            source_rect,
+            x,
+            y,
+            width,
+            height,
+            clip_rect,
+            ..
+        } = &*glyph
+        else {
+            continue;
+        };
+        if row_role.is_chrome() != chrome {
+            continue;
+        }
+        let Some(mut placed) = image_placement(Rect::new(*x, *y, *width, *height), *clip_rect) else {
+            continue;
+        };
+        if placed.rect.width <= 0.0 || placed.rect.height <= 0.0 || images.get(*image_id).is_none() {
+            continue;
+        }
+        let (u0, v0, u1, v1) = placed.uv;
+        let (left, top) = source_rect.map_uv(u0, v0);
+        let (right, bottom) = source_rect.map_uv(u1, v1);
+        if bottom <= top {
+            continue;
+        }
+        placed.uv = (left, top, right, bottom);
+        tracing::debug!(
+            "Rendering image {image_id} at ({x}, {y}) size {width}x{height} (clipped to {})",
+            placed.rect.height
+        );
+        quads.push(*image_id, placed, offset);
+    }
+    quads
 }
 
 impl WgpuRenderer {
@@ -123,148 +212,25 @@ impl WgpuRenderer {
     /// its images, then its shader surfaces.
     pub(super) fn draw_buffer_media(&mut self, ctx: &mut FramePassCtx<'_, '_>) {
         // A frame without images is not looked through.
-        if ctx.params.frame_glyphs.has_images() { self.draw_inline_images(ctx, false); }
+        if ctx.params.frame_glyphs.has_images() {
+            self.draw_inline_images(ctx, false);
+        }
         self.draw_inline_surfaces(ctx);
     }
 
     /// Draw inline images on top of text: chrome rows' (CHROME) over
     /// chrome backgrounds, or the others'.
     pub(super) fn draw_inline_images(&mut self, ctx: &mut FramePassCtx<'_, '_>, chrome: bool) {
-        let (frame_glyphs, (dx, dy)) = (ctx.params.frame_glyphs, ctx.params.offset);
-        // Gather quads for images with a ready texture (same skip logic the
-        // per-quad draw used), then upload once and draw per-image ranges.
-        let mut quads = Vec::new();
-
-        for glyph in frame_glyphs.rows.glyphs_where(|flags| flags.images) {
-            if let FrameGlyph::Image {
-                row_role, image_id,
-                source_rect,
-                x,
-                y,
-                width,
-                height,
-                clip_rect,
-                ..
-            } = &*glyph && row_role.is_chrome() == chrome
-            {
-                let effective_clip = *clip_rect;
-                let (
-                    draw_x,
-                    draw_y,
-                    clipped_width,
-                    clipped_height,
-                    tex_u_min,
-                    tex_u_max,
-                    tex_v_min,
-                    tex_v_max,
-                ) = if let Some(clip) = &effective_clip {
-                    let mut x0 = *x;
-                    let mut y0 = *y;
-                    let mut w0 = *width;
-                    let mut h0 = *height;
-                    let mut u0 = 0.0_f32;
-                    let mut u1 = 1.0_f32;
-                    let mut v0 = 0.0_f32;
-                    let mut v1 = 1.0_f32;
-                    let left = clip.x;
-                    let right = clip.x + clip.width;
-                    let top = clip.y;
-                    let bottom = clip.y + clip.height;
-                    if x0 < left {
-                        let cut = left - x0;
-                        if cut >= w0 {
-                            continue;
-                        }
-                        x0 = left;
-                        w0 -= cut;
-                        if *width > 0.0 {
-                            u0 += cut / *width;
-                        }
-                    }
-                    if x0 + w0 > right {
-                        let cut = (x0 + w0) - right;
-                        if cut >= w0 {
-                            continue;
-                        }
-                        w0 -= cut;
-                        if *width > 0.0 {
-                            u1 -= cut / *width;
-                        }
-                    }
-                    if y0 < top {
-                        let cut = top - y0;
-                        if cut >= h0 {
-                            continue;
-                        }
-                        y0 = top;
-                        h0 -= cut;
-                        if *height > 0.0 {
-                            v0 += cut / *height;
-                        }
-                    }
-                    if y0 + h0 > bottom {
-                        let cut = (y0 + h0) - bottom;
-                        if cut >= h0 {
-                            continue;
-                        }
-                        h0 -= cut;
-                        if *height > 0.0 {
-                            v1 -= cut / *height;
-                        }
-                    }
-                    (x0, y0, w0, h0, u0, u1, v0, v1)
-                } else {
-                    (*x, *y, *width, *height, 0.0, 1.0, 0.0, 1.0)
-                };
-
-                // Skip if fully clipped
-                if clipped_width <= 0.0 || clipped_height <= 0.0 {
-                    continue;
-                }
-                // Check if image texture is ready
-                if self.caches.image.get(*image_id).is_none() {
-                    continue;
-                }
-                let (tex_u_min, tex_v_min) = source_rect.map_uv(tex_u_min, tex_v_min);
-                let (tex_u_max, tex_v_max) = source_rect.map_uv(tex_u_max, tex_v_max);
-                if tex_v_max <= tex_v_min {
-                    continue;
-                }
-
-                tracing::debug!(
-                    "Rendering image {} at ({}, {}) size {}x{} (clipped to {})",
-                    image_id,
-                    x,
-                    y,
-                    width,
-                    height,
-                    clipped_height
-                );
-                // Create vertices for image quad (white color = no tinting)
-                quads.push(MediaQuad {
-                    id: *image_id,
-                    vertices: textured_quad_vertices_uv(
-                        draw_x + dx,
-                        draw_y + dy,
-                        clipped_width,
-                        clipped_height,
-                        tex_u_min,
-                        tex_u_max,
-                        tex_v_min,
-                        tex_v_max,
-                    ),
-                });
-            }
-        }
-
-        let all_vertices: Vec<GlyphVertex> = quads
-            .iter()
-            .flat_map(|quad| quad.vertices.iter().copied())
-            .collect();
+        let quads = image_quads(
+            &self.caches.image,
+            ctx.params.frame_glyphs,
+            ctx.params.offset,
+            chrome,
+        );
         let upload = self
             .arenas
             .image
-            .upload(&self.device, &self.queue, &all_vertices);
+            .upload(&self.device, &self.queue, quads.vertices.as_flattened());
 
         // Pipeline + uniforms are set even with zero images: the surface
         // phase that follows inherits this pipeline state.
@@ -274,10 +240,10 @@ impl WgpuRenderer {
             return;
         };
         render_pass.set_vertex_buffer(0, upload.buffer_slice());
-        for (i, quad) in quads.iter().enumerate() {
-            if let Some(cached) = self.caches.image.get(quad.id) {
+        for (id, range) in quads.draws() {
+            if let Some(cached) = self.caches.image.get(id) {
                 render_pass.set_bind_group(1, &cached.bind_group, &[]);
-                render_pass.draw((i * 6) as u32..(i * 6 + 6) as u32, 0..1);
+                render_pass.draw(range, 0..1);
             }
         }
     }
@@ -292,30 +258,36 @@ impl WgpuRenderer {
     /// calls `surface_mouse_hover`.
     pub(super) fn draw_inline_surfaces(&mut self, ctx: &mut FramePassCtx<'_, '_>) {
         self.caches.surface.note_composite();
-        let quads = surface_quads(&mut self.caches.surface, ctx.params.frame_glyphs, ctx.params.offset, self.scale_factor);
+        let quads = surface_quads(
+            &mut self.caches.surface,
+            ctx.params.frame_glyphs,
+            ctx.params.offset,
+            self.scale_factor,
+        );
         let image = &self.caches.image;
-        for &MediaQuad { id: (id, filter), .. } in &quads {
+        for &(id, filter) in &quads.keys {
             self.caches.surface.charges.touch(id);
             if filter == SurfaceFilter::Nearest {
-                self.caches.surface.ensure_nearest(id, &self.device, image.bind_group_layout(), image.nearest_sampler());
+                self.caches.surface.ensure_nearest(
+                    id,
+                    &self.device,
+                    image.bind_group_layout(),
+                    image.nearest_sampler(),
+                );
             }
         }
 
-        let all_vertices: Vec<GlyphVertex> = quads
-            .iter()
-            .flat_map(|quad| quad.vertices.iter().copied())
-            .collect();
         let Some(upload) = self
             .arenas
             .image
-            .upload(&self.device, &self.queue, &all_vertices)
+            .upload(&self.device, &self.queue, quads.vertices.as_flattened())
         else {
             return;
         };
 
         let render_pass = &mut ctx.pass;
         render_pass.set_vertex_buffer(0, upload.buffer_slice());
-        for (i, &MediaQuad { id: (id, filter), .. }) in quads.iter().enumerate() {
+        for ((id, filter), range) in quads.draws() {
             if let Some(cached) = self.caches.surface.get(id) {
                 render_pass.set_pipeline(if cached.premultiplied {
                     ctx.pipes.composition()
@@ -323,8 +295,46 @@ impl WgpuRenderer {
                     ctx.pipes.image()
                 });
                 render_pass.set_bind_group(1, cached.bind_group_for(filter), &[]);
-                render_pass.draw((i * 6) as u32..(i * 6 + 6) as u32, 0..1);
+                render_pass.draw(range, 0..1);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipping_both_ends_remaps_the_original_image_span() {
+        let image = Rect::new(0.25, 4.5, 16.0, 8.0);
+        let clip = Rect::new(2.25, 5.5, 10.0, 6.0);
+        let placed = image_placement(image, Some(clip));
+        assert_eq!(
+            placed,
+            Some(SurfacePlacement { rect: clip, uv: (0.125, 0.125, 0.75, 0.875) })
+        );
+        let edge = Rect::new(image.right(), 4.5, 1.0, 1.0);
+        assert_eq!(image_placement(image, Some(edge)), None);
+    }
+
+    #[test]
+    fn media_batches_keep_offsets_and_bindings_in_draw_order() {
+        let placement = SurfacePlacement {
+            rect: Rect::new(1.0, 3.0, 5.0, 7.0),
+            uv: (0.25, 0.0, 0.75, 0.5),
+        };
+        let mut batch = MediaBatch::new();
+        batch.push(7, placement, (8.0, -2.0));
+        batch.push(2, placement, (0.0, 0.0));
+        assert_eq!(batch.draws().collect::<Vec<_>>(), [(7, 0..6), (2, 6..12)]);
+        assert_eq!(
+            batch.vertices[0][0],
+            GlyphVertex { position: [9.0, 1.0], tex_coords: [0.25, 0.0], color: [1.0; 4] }
+        );
+        assert_eq!(
+            batch.vertices[1][2],
+            GlyphVertex { position: [6.0, 10.0], tex_coords: [0.75, 0.5], color: [1.0; 4] }
+        );
     }
 }

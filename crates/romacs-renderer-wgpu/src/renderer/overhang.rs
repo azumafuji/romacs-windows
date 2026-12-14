@@ -154,6 +154,7 @@ pub(super) fn push_coverage(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use romacs_display_protocol::types::Px;
 
     /// An overstrike, the clipped quad drawn again a pixel over, is cut to
     /// the clip again, its atlas rect cut with it.
@@ -162,7 +163,7 @@ mod tests {
         let quad = CoverageGlyphInstance { bounds: [10.0, 5.0, 20.0, 15.0], uv: [0.0, 0.0, 1.0, 1.0], fg_color: [1.0; 4], bg_color: [0.0; 4] };
         let clip = Rect::new(12.0, 5.0, 6.0, 10.0);
         let base = clip_coverage(quad, Some(&clip)).expect("base clipped");
-        assert_eq!(base.bounds, [12.0, 5.0, 18.0, 15.0]);
+        assert_eq!(base.bounds.map(Px), [12.0, 5.0, 18.0, 15.0].map(Px));
         assert!((base.uv[0] - 0.2).abs() < 1e-6 && (base.uv[2] - 0.8).abs() < 1e-6);
         let [left, top, right, bottom] = base.bounds;
         let shifted = CoverageGlyphInstance { bounds: [left + 1.0, top, right + 1.0, bottom], ..base };

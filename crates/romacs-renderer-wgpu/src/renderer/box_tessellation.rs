@@ -4,6 +4,7 @@
 //! turns that topology into sharp/3D geometry, so child frames cannot
 //! drift from the primary frame when a new edge policy is added.
 
+use super::geometry::add_rect;
 use romacs_display_protocol::DeviceScale;
 use romacs_display_protocol::face::{BoxType, Face};
 use romacs_display_protocol::types::{Color, Rect};
@@ -61,7 +62,6 @@ fn lighter_color(color: Color, factor: f64, delta: i64) -> Color {
 
 impl WgpuRenderer {
     pub(super) fn append_required_box_background_fill_geometry(
-        &self,
         vertices: &mut Vec<RectInstance>,
         span: &BoxSpan,
         offset_x: f32,
@@ -74,7 +74,7 @@ impl WgpuRenderer {
             return;
         };
         let start = vertices.len();
-        self.add_rect(
+        add_rect(
             vertices,
             span.x + offset_x,
             span.y + offset_y,
@@ -91,7 +91,6 @@ impl WgpuRenderer {
 
     /// Append one span's border.
     pub(super) fn append_box_border_geometry(
-        &self,
         sharp: &mut Vec<RectInstance>,
         span: &BoxSpan,
         face: &Face,
@@ -115,8 +114,8 @@ impl WgpuRenderer {
 
         let start = sharp.len();
         let (top_left, bottom_right) = sharp_edge_colors(face, box_color);
-        self.add_rect(sharp, x, y, span.width, border_width, &top_left);
-        self.add_rect(
+        add_rect(sharp, x, y, span.width, border_width, &top_left);
+        add_rect(
             sharp,
             x,
             y + span.height - border_width,
@@ -125,10 +124,10 @@ impl WgpuRenderer {
             &bottom_right,
         );
         if span.box_vertical_edges.owns_left() {
-            self.add_rect(sharp, x, y, side_width, span.height, &top_left);
+            add_rect(sharp, x, y, side_width, span.height, &top_left);
         }
         if span.box_vertical_edges.owns_right() {
-            self.add_rect(
+            add_rect(
                 sharp,
                 x + span.width - side_width,
                 y,

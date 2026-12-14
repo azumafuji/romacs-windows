@@ -1,6 +1,7 @@
 //! One text pass's characters tessellated through the glyph atlas into
 //! quads, batched by pipeline and atlas page in glyph order.
 
+use romacs_display_protocol::px;
 use rustc_hash::FxHashSet;
 
 use romacs_display_protocol::frame_glyphs::{FrameGlyph, MaterializedFaceData};
@@ -134,7 +135,7 @@ pub(in crate::renderer) struct TextTessellator<'r, 'p> {
 /// Whether FRAME's text may draw subpixel masks through ATLAS: only over
 /// an opaque frame, whose background the mask blends against.
 pub(in crate::renderer) fn subpixel_allowed(atlas: &WgpuGlyphAtlas, frame: &romacs_display_protocol::FrameGlyphBuffer) -> bool {
-    atlas.subpixel_enabled() && frame.background_alpha == 1.0
+    atlas.subpixel_enabled() && super::super::is_opaque(frame.background_alpha)
 }
 
 impl TextTessellator<'_, '_> {
@@ -211,7 +212,7 @@ impl TextTessellator<'_, '_> {
             glyph,
             face_id,
             font_size: rf.font_size,
-            origin: (x_int as f32, y_int as f32),
+            origin: (px::signed(i64::from(x_int)), px::signed(i64::from(y_int))),
             strict: moved(*clip_rect, offset),
             ink_clip: moved(glyph.ink_clip(), offset),
             fg: coverage_foreground_color(fg, fg.a),
@@ -278,7 +279,7 @@ impl TextTessellator<'_, '_> {
         let (metrics, uv, content) = (entry.metrics(), entry.uv(), entry.rect());
         let sf = self.renderer.scale_factor;
         let (left, top) = ((paint.origin.0 + metrics.bearing_x) / sf, (paint.origin.1 - metrics.bearing_y) / sf);
-        let ink = Rect::new(left, top, content.width() as f32 / sf, content.height() as f32 / sf);
+        let ink = Rect::new(left, top, px::of(content.width()) / sf, px::of(content.height()) / sf);
         if self.skip_ink::<INK_ONLY>(out, paint.index, ink, paint.ink_clip) {
             return;
         }
@@ -290,25 +291,10 @@ impl TextTessellator<'_, '_> {
         };
         let Some(quad) = clip_coverage(quad, paint.ink_clip.as_ref()) else { return };
         if matches!(entry, AnyAtlasEntry::Color(_)) {
-            out.color.push(entry, color_quad(&quad));
+            out.color.push(entry, GlyphVertex::quad(quad.bounds, quad.uv, [1.0; 4]));
             return;
         }
         let opaque = if matches!(entry, AnyAtlasEntry::Subpixel(_)) { &mut out.subpixel } else { &mut out.mask };
         push_coverage((entry, quad), (paint.strict, paint.ink_clip), opaque, &mut out.overhang);
     }
-}
-
-/// QUAD as a color glyph draws it through the image pipeline: six vertices
-/// in white, so the atlas's own colors show untinted.
-fn color_quad(quad: &CoverageGlyphInstance) -> [GlyphVertex; 6] {
-    let ([x0, y0, x1, y1], [u0, v0, u1, v1]) = (quad.bounds, quad.uv);
-    let vertex = |position, tex_coords| GlyphVertex { position, tex_coords, color: [1.0; 4] };
-    [
-        vertex([x0, y0], [u0, v0]),
-        vertex([x1, y0], [u1, v0]),
-        vertex([x1, y1], [u1, v1]),
-        vertex([x0, y0], [u0, v0]),
-        vertex([x1, y1], [u1, v1]),
-        vertex([x0, y1], [u0, v1]),
-    ]
 }
