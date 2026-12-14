@@ -116,6 +116,45 @@ when the question is declined, as GNU's do."
           (should (equal (romacs-remote-test--contents target) "new")))
       (ignore-errors (delete-directory tmp t)))))
 
+(ert-deftest romacs-remote-test-destination-appears-during-read ()
+  "A late local destination survives both copy and cross-host rename."
+  (let* ((tmp (make-temp-file "romacs-remote-ert-" t))
+         (source (concat "/mock:local:" tmp "/source"))
+         (target (expand-file-name "target" tmp))
+         (read-file (symbol-function 'romacs--remote-read-file)))
+    (unwind-protect
+        (progn
+          (romacs-remote-test--write source "source")
+          (dolist (op '(copy-file rename-file))
+            (cl-letf (((symbol-function 'romacs--remote-read-file)
+                       (lambda (file)
+                         (romacs-remote-test--write target "late")
+                         (funcall read-file file))))
+              (should-error (funcall op source target) :type 'file-already-exists))
+            (should (equal (romacs-remote-test--contents target) "late"))
+            (should (file-exists-p source))
+            (delete-file target)))
+      (delete-directory tmp t))))
+
+(ert-deftest romacs-remote-test-new-and-dangling-destinations ()
+  "Copy to a new name, but leave a dangling link alone."
+  (let* ((tmp (make-temp-file "romacs-remote-ert-" t))
+         (remote (concat "/mock:local:" tmp "/"))
+         (source (expand-file-name "source" tmp))
+         (link (expand-file-name "link" tmp))
+         (missing (expand-file-name "missing" tmp)))
+    (unwind-protect
+        (progn
+          (romacs-remote-test--write source "source")
+          (copy-file source (concat remote "copy"))
+          (rename-file (concat remote "copy") (concat remote "renamed"))
+          (make-symbolic-link missing link)
+          (should-error (copy-file (concat remote "renamed") link)
+                        :type 'file-already-exists)
+          (should-not (file-exists-p missing))
+          (should (equal (file-symlink-p link) missing)))
+      (delete-directory tmp t))))
+
 (ert-deftest romacs-remote-test-copy-directory-target ()
   "Remote `copy-directory' copies to NEWNAME itself, nests only under a
 directory name, and COPY-CONTENTS puts the children straight in, as GNU."

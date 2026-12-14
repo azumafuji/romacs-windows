@@ -141,14 +141,23 @@
         (pb (nth 5 (romacs--remote-parse b))))
     (and pa pb (equal pa pb))))
 
-(defun romacs-remote--check-overwrite (to ok)
-  "Refuse or ask before replacing an existing TO, as OK says.
-OK is an OK-IF-ALREADY-EXISTS argument: nil refuses, an integer asks,
-anything else allows, as GNU's `copy-file' and `rename-file' do."
-  (when (and (or (null ok) (integerp ok)) (file-exists-p to)
-             (not (and (integerp ok)
-                       (yes-or-no-p (format "File %s already exists; overwrite anyway? " to)))))
-    (signal 'file-already-exists (list "File already exists" to))))
+(defun romacs-remote--replace-p (to ok)
+  "Return non-nil if OK permits replacing TO, or signal on refusal.
+An integer asks only if TO already exists."
+  (cond ((and ok (not (integerp ok))) t)
+        ((not (or (file-exists-p to) (file-symlink-p to))) nil)
+        ((and (integerp ok)
+              (yes-or-no-p (format "File %s already exists; overwrite anyway? " to))) t)
+        (t (signal 'file-already-exists (list "File already exists" to)))))
+
+(defun romacs-remote--copy-bytes (from)
+  "Read FROM as bytes for a copy between hosts."
+  (if (romacs--remote-file-p from)
+      (car (romacs--remote-read-file from))
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      (insert-file-contents-literally from)
+      (buffer-string))))
 
 (defun romacs-remote--copy-file
     (file newname &optional ok-if-already-exists keep-time _preserve-uid-gid _preserve-permissions)
@@ -157,23 +166,12 @@ anything else allows, as GNU's `copy-file' and `rename-file' do."
         (to (expand-file-name newname)))
     (when (and (file-directory-p to) (not (file-directory-p from)))
       (setq to (expand-file-name (file-name-nondirectory from) to)))
-    (romacs-remote--check-overwrite to ok-if-already-exists)
-    (cond
-     ((romacs-remote--same-host-p from to)
-      (romacs--remote-copy from to t keep-time))
-     ((and (romacs--remote-file-p from) (not (romacs--remote-file-p to)))
-      (let* ((res (romacs--remote-read-file from))
-             (coding-system-for-write 'no-conversion))
-        (write-region (car res) nil to nil 'silent nil nil)))
-     ((and (not (romacs--remote-file-p from)) (romacs--remote-file-p to))
-      (let ((bytes (with-temp-buffer
-                     (set-buffer-multibyte nil)
-                     (insert-file-contents-literally from)
-                     (buffer-string))))
-        (romacs--remote-write-file to bytes nil nil t)))
-     (t
-      (let ((res (romacs--remote-read-file from)))
-        (romacs--remote-write-file to (car res) nil nil t))))))
+    (let ((replace (romacs-remote--replace-p to ok-if-already-exists)))
+      (if (romacs-remote--same-host-p from to)
+          (romacs--remote-copy from to replace keep-time)
+        (let ((bytes (romacs-remote--copy-bytes from))
+              (coding-system-for-write 'no-conversion))
+          (write-region bytes nil to nil 'silent nil (unless replace 'excl)))))))
 
 (defun romacs-remote--copy-directory (directory newname &optional keep-time parents copy-contents)
   "Recursively copy DIRECTORY to NEWNAME across local or remote hosts.
@@ -196,10 +194,9 @@ directory name and COPY-CONTENTS is nil, when the copy goes inside it."
   "Rename FILE to NEWNAME, staying remote-side when both share a host."
   (let ((from (expand-file-name file))
         (to (expand-file-name newname)))
-    (romacs-remote--check-overwrite to ok-if-already-exists)
     (if (romacs-remote--same-host-p from to)
-        (romacs--remote-rename from to t)
-      (romacs-remote--copy-file from to t t)
+        (romacs--remote-rename from to (romacs-remote--replace-p to ok-if-already-exists))
+      (romacs-remote--copy-file from to ok-if-already-exists t)
       (delete-file from))))
 
 (defun romacs-remote--file-local-copy (filename)
