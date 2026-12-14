@@ -235,6 +235,10 @@ fn a_property_walk_lisp_calls_quits() {
     let runs = "(progn (insert (make-string 8000 ?x)) \
       (let ((i 1)) (while (< i 8000) (put-text-property i (1+ i) 'face (if (= 0 (% i 2)) 'bold 'italic)) (setq i (1+ i)))))";
     reaches("next-single-char-property-change", runs, "(list 1 'display)", "t");
+    let other = format!(r#"(progn (setq target (get-buffer-create "other"))
+        (with-current-buffer target (set-buffer-multibyte nil) {runs}))"#);
+    reaches("previous-single-char-property-change", &other, "(list 8001 'display target)",
+            "(not (eq (current-buffer) target))");
 }
 
 #[test]
