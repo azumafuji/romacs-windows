@@ -3,7 +3,9 @@
 //! without converting it first. A `Value` node lives only while a compiler
 //! builder is open, which holds collection (`Vm::function`), so it neither
 //! moves nor is freed under the compiler.
-use super::{Binding, Builder, Form, GeneratedName, Known, Name, Op, Result, Value, Vm, eval_depth, expand, let_forms, prim, sealed};
+mod bindings;
+
+use super::{Builder, Form, GeneratedName, Known, Name, Op, Result, Value, Vm, eval_depth, expand, let_forms, prim, sealed};
 use crate::data::Object;
 
 #[derive(Clone, Copy)]
@@ -19,6 +21,16 @@ const LENGTH: usize = 1 << 22;
 impl<'a> From<&'a Form> for Node<'a> {
     fn from(form: &'a Form) -> Self {
         Node::F(form)
+    }
+}
+
+impl<'a> Node<'a> {
+    /// The original operands for the tree compiler, without rebuilding a tree.
+    fn tree_args(self) -> Option<&'a [Form]> {
+        match self {
+            Self::F(Form::List(items)) => items.get(1..),
+            _ => None,
+        }
     }
 }
 
@@ -253,8 +265,6 @@ impl Vm {
                 Rewrite::Call => {}
             }
         }
-        // The tree's own slice, for the shapes only the tree compiler handles.
-        let tree = match whole { Node::F(Form::List(a)) => Some(&a[1..]), _ => None };
         // GNU eval_sub dispatches on the head's function: a symbol
         // whose function is, through aliases, a special form is
         // that form, as byte-run.el's `inline' is `progn'.
@@ -343,40 +353,10 @@ impl Vm {
                 b.emit(Op::Const(r, Value::NIL));
                 Ok(r)
             }
-            "setq" => {
-                match tree {
-                    Some(tree) => if let Some(form) = let_forms::malformed_setq(tree) {
-                        return self.expr(b, &form);
-                    },
-                    None => if !self.setq_well_formed(rest) {
-                        return self.expr_converted(b, whole);
-                    },
-                }
-                let mut r = b.reg();
-                b.emit(Op::Const(r, Value::NIL));
-                for pair in rest.chunks_exact(2) {
-                    let name = self.node_name(pair[0])?;
-                    if matches!(name.source(), Some("nil" | "t")) {
-                        return Err("cannot set a constant".into());
-                    }
-                    r = self.expr_node(b, pair[1])?;
-                    self.set_variable(b, &name, r)?;
-                }
-                Ok(r)
-            }
+            "setq" => self.expr_setq(b, whole, rest),
             "romacs--map-list" if rest.len() >= 4 => self.map_list(b, rest),
-            "let" | "let*" if !rest.is_empty() => {
-                match tree {
-                    Some(tree) => if let Some(form) = let_forms::malformed_let(head == "let*", &tree[0]) {
-                        return self.expr(b, &form);
-                    },
-                    None => if !self.varlist_well_formed(rest[0]) {
-                        return self.expr_converted(b, whole);
-                    },
-                }
-                self.let_form(b, head == "let*", rest)
-            }
-            _ => match tree {
+            "let" | "let*" if !rest.is_empty() => self.expr_let(b, whole, head == "let*", rest[0], &rest[1..]),
+            _ => match whole.tree_args() {
                 Some(tree) => self.expr_tree_call(b, whole, head, tree),
                 None if matches!(head, "defvar" | "defconst") => match self.defvar_node(b, head, rest)? {
                     Some(r) => Ok(r),
@@ -386,20 +366,6 @@ impl Vm {
                 None => self.expr_plain_call(b, whole, head, rest),
             },
         }
-    }
-    /// Set the variable NAME to register VALUE, as `setq` does: its lexical
-    /// binding, else its global value.
-    pub(crate) fn set_variable(&mut self, b: &mut Builder, name: &Name, value: usize) -> Result<()> {
-        if let Some(&v) = b.env.get(name) {
-            self.write_binding(b, name, v, value);
-        } else {
-            let slot = match *name {
-                Name::Source(ref source) => self.slot(source),
-                Name::Generated(id) => self.generated_symbol(id).index(7)? - 1,
-            };
-            b.emit(Op::SetGlobal(slot, value));
-        }
-        Ok(())
     }
     /// Heads whose forms only the tree compiler handles: definitions, which
     /// lower to built trees, and `condition-case`.
@@ -416,29 +382,6 @@ impl Vm {
             Node::F(_) => false,
             Node::V(_) => self.node_head_is(node, name),
         }
-    }
-    /// Whether a datum `setq`'s ARGS pair bindable symbols with value forms,
-    /// so none of `let_forms::malformed_setq`'s signals applies.
-    fn setq_well_formed(&self, args: &[Node<'_>]) -> bool {
-        args.len().is_multiple_of(2) && args.chunks_exact(2).all(|pair| self.node_bindable(pair[0]))
-    }
-    /// Whether NODE is a symbol that may be bound or set.
-    fn node_bindable(&self, node: Node<'_>) -> bool {
-        match self.node_symbol(node) {
-            Some(Symbol::Named(name)) => !matches!(name, "nil" | "t") && !name.starts_with(':'),
-            Some(Symbol::Generated(_)) => true,
-            None => false,
-        }
-    }
-    /// `let_forms::well_formed_varlist` for a datum.
-    fn varlist_well_formed(&self, varlist: Node<'_>) -> bool {
-        let Ok(elts) = self.node_items(varlist) else { return false };
-        elts.into_iter().all(|elt| match elt {
-            Node::V(value) if self.cons_pair_if(value).is_some() => {
-                matches!(self.value_items(value), Some(binding) if matches!(binding.len(), 1 | 2) && self.node_bindable(binding[0]))
-            }
-            other => self.node_bindable(other),
-        })
     }
 }
 
@@ -831,71 +774,6 @@ impl Vm {
 }
 
 impl Vm {
-    /// A well-formed `let' (STAR: `let*') of REST: its varlist, then its body.
-    fn let_form(&mut self, b: &mut Builder, star: bool, rest: &[Node<'_>]) -> Result<usize> {
-        let saved = b.env.clone();
-        let saved_specials = b.local_specials.clone();
-        let mut pending = vec![];
-        let mut order: Vec<(Binding, bool)> = vec![];
-        let mut dyn_count = 0;
-        for spec in self.node_items(rest[0])? {
-            let (name, init) = if self.node_symbol(spec).is_some() {
-                (self.node_name(spec)?, None)
-            } else {
-                match self.node_items(spec) {
-                    Ok(l) if !l.is_empty() && l.len() <= 2 => (self.node_name(l[0])?, l.get(1).copied()),
-                    _ => return Err("bad let binding".into()),
-                }
-            };
-            if matches!(name.source(), Some("nil" | "t")) {
-                return Err("cannot bind a constant".into());
-            }
-            let value = if let Some(f) = init {
-                self.expr_node(b, f)?
-            } else {
-                let r = b.reg();
-                b.emit(Op::Const(r, Value::NIL));
-                r
-            };
-            let reg = b.reg();
-            b.emit(Op::Move(reg, value));
-            let cell = !self.binds_dynamically(b, &name, true);
-            if cell {
-                b.emit(Op::Cell(reg));
-            }
-            // Code `eval' compiles binds as GNU's interpreter
-            // does: dynamically when the symbol is special as
-            // the binding is made (VM2-LATE-SPECIAL1).
-            let late = cell && (self.mutator.evaluating || self.mutator.interpreting_source) && matches!(name, Name::Source(_));
-            let bind = (name, Binding { reg, cell, late, shadow: None });
-            if star {
-                let dynamic = self.bind(b, &bind);
-                dyn_count += dynamic;
-                order.push((bind.1, dynamic == 1));
-            } else {
-                pending.push(bind);
-            }
-        }
-        for bind in pending {
-            let dynamic = self.bind(b, &bind);
-            dyn_count += dynamic;
-            order.push((bind.1, dynamic == 1));
-        }
-        let r = self.progn_nodes(b, &rest[1..])?;
-        if order.iter().any(|(binding, _)| binding.late) {
-            // Last bound first, as the dynamic stack unwinds,
-            // each as `bind' made it.
-            for &(binding, dynamic) in order.iter().rev() {
-                if binding.late { b.emit(Op::UnbindLate(binding.reg)); }
-                else if dynamic { b.emit(Op::Unbind(1)); }
-            }
-        } else if dyn_count != 0 {
-            b.emit(Op::Unbind(dyn_count));
-        }
-        b.env = saved;
-        b.local_specials = saved_specials;
-        Ok(r)
-    }
     /// A call headed by a symbol no name reaches, uninterned or of another
     /// obarray: the same call as a named head's, by its slot. GNU `eval_sub`
     /// reads its function cell like any symbol's.
