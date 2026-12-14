@@ -1387,19 +1387,13 @@ impl Vm {
                     None => Ok(Value::NIL),
                 };
             }
-            let found = self.property_value_runs(
-                romacs_store::Dir::Forward,
-                runs,
-                property,
-                bytes,
-                |run, here| ((here == value) == equal).then_some(run.start),
-            )?;
-            if let RunWalk::Walked(found) = found {
+            if let RunWalk::Walked(found) = self.property_value_runs(romacs_store::Dir::Forward, runs, property, bytes, |run, here| ((here == value) == equal).then_some(run.start))? {
                 let Some(byte) = found else { return Ok(Value::NIL) };
                 return Value::integer(self.property_query_scalar(object, byte)?).map_err(Fault::Error);
             }
         }
         for at in from..to {
+            if (at - from).unsigned_abs().is_multiple_of(1024) { self.native_poll()?; }
             let raw = self.annotation_raw(object, at as usize).map_err(Fault::Error)?;
             if (self.annotation_resolve(&raw, property).map_err(Fault::Error)? == value) == equal {
                 return Value::integer(at).map_err(Fault::Error);
@@ -1885,8 +1879,10 @@ impl Vm {
         let here = self.property_textget(object, pos, prop)?;
         // The runs after POSITION, one at a time, as GNU walks intervals:
         // the cost is the runs passed, not the object's.
-        let mut at = bytes.start;
+        let (mut at, mut steps) = (bytes.start, 0u32);
         loop {
+            if steps.is_multiple_of(1024) { self.native_poll()?; }
+            steps = steps.wrapping_add(1);
             let next = self.property_next_text_boundary(object, at, bytes.end);
             if next >= bytes.end { return none(); }
             let b = self.property_query_scalar(object, next)?;
@@ -1932,8 +1928,11 @@ impl Vm {
         };
         let (mut at, mut b) = run(self, bytes.start)?;
         if let Some(prop) = prop {
-            let here = self.property_textget(object, pos - 1, prop)?;
+            let (here, mut steps) = (self.property_textget(object, pos - 1, prop)?, 0u32);
+            self.native_poll()?;
             while b > start && limit.is_none_or(|l| b > l) && self.property_textget(object, b - 1, prop)? == here {
+                steps = steps.wrapping_add(1);
+                if steps.is_multiple_of(1024) { self.native_poll()?; }
                 (at, b) = run(self, at)?;
             }
         }
