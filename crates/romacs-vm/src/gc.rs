@@ -36,6 +36,28 @@ pub(crate) struct RootFrame {
 // Value; every read, write and release checks the VM is the frame's.
 unsafe impl crate::brand::Plain for RootFrame {}
 
+impl RootFrame {
+    #[inline]
+    fn span(&self, vm: &Vm) -> std::ops::Range<usize> {
+        assert!(std::ptr::eq(self.vm, vm), "a root frame of another VM");
+        self.base..self.base + self.len
+    }
+
+    #[inline]
+    fn index(&self, vm: &Vm, i: usize) -> usize {
+        let span = self.span(vm);
+        assert!(i < self.len, "root frame index");
+        span.start + i
+    }
+
+    #[inline]
+    fn release(self, vm: &mut Vm) {
+        let span = self.span(vm);
+        assert_eq!(vm.mutator.external_roots.len(), span.end, "root frames are released in reverse order");
+        vm.mutator.external_roots.truncate(span.start);
+    }
+}
+
 /// What a completed mark holds, for the rest of the collection.
 struct Marked {
     marking: gc_mark::Marking,
@@ -368,19 +390,16 @@ impl Vm {
         RootFrame { base, len: values.len(), vm: std::ptr::from_ref(self) }
     }
     pub(crate) fn rooted(&self, frame: &RootFrame, i: usize) -> Value {
-        assert!(std::ptr::eq(frame.vm, self), "a root frame of another VM");
-        assert!(i < frame.len, "root frame index");
-        self.mutator.external_roots[frame.base + i]
+        let index = frame.index(self, i);
+        self.mutator.external_roots[index]
     }
     pub(crate) fn set_rooted(&mut self, frame: &RootFrame, i: usize, value: Value) {
-        assert!(std::ptr::eq(frame.vm, self), "a root frame of another VM");
-        assert!(i < frame.len, "root frame index");
-        self.mutator.external_roots[frame.base + i] = value;
+        let index = frame.index(self, i);
+        self.mutator.external_roots[index] = value;
     }
     /// FRAME's values, forwarded.
     pub(crate) fn rooted_values(&self, frame: &RootFrame) -> &[Value] {
-        assert!(std::ptr::eq(frame.vm, self), "a root frame of another VM");
-        &self.mutator.external_roots[frame.base..frame.base + frame.len]
+        &self.mutator.external_roots[frame.span(self)]
     }
     /// Release FRAME, returning its forwarded values.
     pub(crate) fn release_frame<const N: usize>(&mut self, frame: RootFrame) -> [Value; N] {
@@ -390,9 +409,7 @@ impl Vm {
         values
     }
     pub(crate) fn drop_frame(&mut self, frame: RootFrame) {
-        assert!(std::ptr::eq(frame.vm, self), "a root frame of another VM");
-        assert_eq!(self.mutator.external_roots.len(), frame.base + frame.len, "root frames are released in reverse order");
-        self.mutator.external_roots.truncate(frame.base);
+        frame.release(self);
     }
     /// GNU's `garbage_collection_inhibited`, derived from its owners: a
     /// collection may run only when no frame keeps heap Values in untraced
@@ -938,7 +955,7 @@ impl Vm {
         // key can still end it.
         if until_key && (!self.fault_in_sweep() || self.host_key_pending()) { return false; }
         if self.gc.stress.verify && n > 1 {
-            marked = self.verify_mark(marked, n, roots, &in_obarray);
+            marked = self.verify_mark(&marked, n, roots, &in_obarray);
         }
         let pads = self.commit_full_mark(roots, &mut marked, before, &mut lap);
         // Both taken here, by the collection they were planted for.
@@ -1038,13 +1055,10 @@ impl Vm {
                     fill: &[usize], maps: &[Vec<usize>]) {
         let mut rewrite = |v: &mut Value| {
             let tag = v.tag();
-            let arena = match tag {
-                // Same omission as the mark phase, same cause: tag 3..=5 was
-                // guarded against image values but tag 0 was not. A mapped
-                // string never moves, so rewriting its reference is wrong as
-                // well as out of bounds.
-                0 if *v != Value::NIL && !Self::image_value(*v) => 3,
-                3..=5 if !Self::image_value(*v) => (tag - 3) as usize,
+            // Mapped entries never move, including tag 0 strings.
+            let arena = match usize::try_from(tag) {
+                Ok(0) if *v != Value::NIL && !Self::image_value(*v) => 3,
+                Ok(kind @ 3..=5) if !Self::image_value(*v) => kind - 3,
                 _ => return,
             };
             let offset = usize::from(tag == 0);
@@ -1157,7 +1171,6 @@ impl Vm {
             data::Object::Frame(f) => f.visit_values(rewrite),
             data::Object::Terminal(t) => t.visit_values(rewrite),
             data::Object::WindowConfiguration(c) => c.visit_values(rewrite),
-            data::Object::Sqlite(_) | data::Object::Backing(_) | data::Object::FileChunks(_) | data::Object::Free => {}
             data::Object::Treesit(t) => t.visit_values(rewrite),
             data::Object::Finalizer(function) | data::Object::SymbolWithPos(function, _) => rewrite(function),
             data::Object::Process(p) => p.visit_values(rewrite),
@@ -1175,7 +1188,8 @@ impl Vm {
             | data::Object::Bignum(_)
             | data::Object::BoolVector(_)
             | data::Object::Bytes(..)
-            | data::Object::SyntaxTable(_) => {}
+            | data::Object::Sqlite(_) | data::Object::Backing(_) | data::Object::FileChunks(_)
+            | data::Object::Free | data::Object::SyntaxTable(_) => {}
         }
     }
 
@@ -1462,11 +1476,11 @@ impl Vm {
         }
         for turn in self.owner_turns.all_mut() {
             turn.mutator.resolved_buffer = None;
-            turn.rest.regexp_cache = Default::default();
+            turn.rest.regexp_cache = crate::regexp::PatternCache::default();
             for program in &mut turn.rest.spare_programs { program.forget_code(); }
         }
         for rest in &mut self.owner_turns.spare {
-            rest.regexp_cache = Default::default();
+            rest.regexp_cache = crate::regexp::PatternCache::default();
             for program in &mut rest.spare_programs { program.forget_code(); }
         }
     }
@@ -1524,7 +1538,7 @@ impl Vm {
             this.lowered_roots(minor_changed.as_deref(), &mut |v| if traced(v, in_obarray) { pending.push(v) });
             let mut key_pending = || host.as_mut().is_some_and(|host| host.key_pending());
             loop {
-                marking.add(&mut own, &mut pending);
+                own.add(&mut pending);
                 let drained = marking.round(&view, &mut own, KEY_POLL,
                     &mut |handed, pending| this.mark_serial(handed, in_obarray, pending, &mut state), &mut key_pending);
                 if !drained { return false; }
@@ -1699,7 +1713,7 @@ impl Vm {
     /// The re-mark's state goes on, its colours being these: the tables were
     /// last taken by it (`RawTable::holds`). It sweeps on the threads' N, so
     /// verify keeps the threaded sweep and its graves.
-    fn verify_mark(&mut self, threads: Marked, n: usize, roots: &[Value], in_obarray: &[bool]) -> Marked {
+    fn verify_mark(&mut self, threads: &Marked, n: usize, roots: &[Value], in_obarray: &[bool]) -> Marked {
         fn sorted<T: Ord + Clone>(list: &[T]) -> Vec<T> { let mut list = list.to_vec(); list.sort_unstable(); list }
         let colors = [self.conses.colors(), self.closures.colors(), self.cells.colors(), self.objects.colors()];
         self.clear_marks();

@@ -341,14 +341,14 @@ mod tests {
         let mut vm = imaged_bare("(progn (setq img-target nil) (setq img-caller (lambda () (funcall img-target))))");
         let (caller, _) = request_function(&mut vm, "img-caller");
         eval(&mut vm, "(setq img-target (lambda () (list 'new)))");
-        let (callee, _) = request_function(&mut vm, "img-target");
+        let (target, _) = request_function(&mut vm, "img-target");
         assert!(is_true(&mut vm, "(equal (funcall img-caller) '(new))"));
         let mut entered = Vec::new();
         vm.mutator_rest.execution.lowered_values(caller, &mut |_| {}, &mut |f| entered.push(f));
-        assert!(entered.contains(&callee), "the caller's lowered site entered the callee: {entered:?}");
+        assert!(entered.contains(&target), "the caller's lowered site entered the callee: {entered:?}");
         eval(&mut vm, "(setq img-target nil)");
         fulls(&mut vm);
-        assert!(kept(&vm, callee), "the callee lives through the lowered entry alone");
+        assert!(kept(&vm, target), "the callee lives through the lowered entry alone");
     }
 
     /// An image char table's nodes written since the restore are read by a
