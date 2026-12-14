@@ -3,17 +3,8 @@
 use super::*;
 use crate::coordinates::CharOffset;
 
-/// Text a primitive scans: internal bytes, their character count, and
-/// whether they are multibyte.
-pub(crate) struct TextSpan { pub bytes: Vec<u8>, pub chars: usize, pub multibyte: bool }
-
-impl TextSpan {
-    /// Only ASCII: what needs no encoding and has only the ascii charset.
-    pub(crate) fn ascii(&self) -> bool { if self.multibyte { self.chars == self.bytes.len() } else { self.bytes.is_ascii() } }
-    pub(crate) fn view(&self) -> crate::lstring::StrView<'_> {
-        crate::lstring::StrView { bytes: &self.bytes, chars: self.chars, multibyte: self.multibyte }
-    }
-}
+/// Text a primitive scans: internal bytes and whether they are multibyte.
+pub(crate) struct TextSpan { pub bytes: Vec<u8>, pub multibyte: bool }
 
 impl Leaf<'_> {
     /// get_translation_table (ATTRS, true) as translate_char applies it: its
@@ -78,7 +69,7 @@ impl Leaf<'_> {
     /// (validate_region's order).
     pub(crate) fn text_span(&mut self, start: Value, end: Value, swap: bool) -> std::result::Result<TextSpan, Fault> {
         if let Some(view) = self.vm.str_view(start) {
-            return Ok(TextSpan { bytes: view.bytes().to_vec(), chars: view.chars, multibyte: view.multibyte });
+            return Ok(TextSpan { bytes: view.bytes().to_vec(), multibyte: view.multibyte });
         }
         let (s, e) = (self.vm.text_property_position(start)?, self.vm.text_property_position(end)?);
         let (s, e) = if swap { (s.min(e), s.max(e)) } else { (s, e) };
@@ -93,7 +84,6 @@ impl Leaf<'_> {
         let to = text.byte_of_char(CharOffset(e as usize - 1)).map_err(Fault::Error)?;
         Ok(TextSpan {
             bytes: text.internal_bytes(from..to).map_err(Fault::Error)?.into_owned(),
-            chars: (e - s) as usize,
             multibyte: text.multibyte(),
         })
     }

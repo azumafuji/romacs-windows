@@ -7,13 +7,47 @@ use romacs_json::scanner::{Error, ErrorKind, Event, EventKind, NumberKind, Scann
 use std::hash::BuildHasher;
 use std::ops::Range;
 
-/// A string or the accessible suffix of a buffer.
-pub(super) enum Input {
+/// A string, a borrowed stack slice, a zero-copy single-chunk buffer slice,
+/// or a copied multi-chunk buffer window.
+pub(super) enum Input<'b> {
     String(Value),
+    Slice(&'b [u8]),
+    BufferChunk { index: usize, start: usize, end: usize },
     Buffer(Vec<u8>),
 }
 
-impl Input {
+/// Stack prefix size for `json-parse-buffer`: avoids both heap allocation and
+/// per-token piece-tree lookups for typical NDJSON/LSP values.
+pub(super) const INLINE_BUF: usize = 512;
+
+/// Borrow the contiguous GNU-internal bytes starting at `start` up to `end`
+/// from the single piece holding `start`.
+pub(super) fn contiguous_slice(
+    text: crate::text_access::TextRef<'_>,
+    start: usize,
+    end: usize,
+) -> &[u8] {
+    if start >= end {
+        return &[];
+    }
+    let mut cur = text.store_text().cursor();
+    if let Some((bytes, off)) = cur.internal_bytes_at(start) {
+        let lo = start - off;
+        let hi = (end - off).min(bytes.len());
+        return bytes.get(lo..hi).unwrap_or(&[]);
+    }
+    let Some((slice, _)) = cur.chunks_in(start..end).next() else {
+        return &[];
+    };
+    match slice {
+        romacs_store::Slice::Utf8(s) => s.as_bytes(),
+        romacs_store::Slice::Verbatim(b) => b,
+        romacs_store::Slice::Raw(b) if !text.multibyte() => b,
+        romacs_store::Slice::Raw(b) => &b[..b.iter().take_while(|&&c| c < 0x80).count()],
+    }
+}
+
+impl Input<'_> {
     fn bytes<'a>(&'a self, vm: &'a Vm) -> Option<&'a [u8]> {
         match self {
             Self::String(value) => match vm.object_if(*value) {
@@ -23,6 +57,11 @@ impl Input {
                 Some(data::Object::Bytes(bytes)) => Some(bytes),
                 _ => None,
             },
+            Self::Slice(bytes) => Some(bytes),
+            Self::BufferChunk { index, start, end } => {
+                let text = vm.text_at(*index).ok()?;
+                Some(contiguous_slice(text, *start, *end))
+            }
             Self::Buffer(bytes) => Some(bytes),
         }
     }
@@ -30,6 +69,11 @@ impl Input {
     fn slice<'a>(&'a self, vm: &'a Vm, span: Range<usize>) -> Option<&'a [u8]> {
         self.bytes(vm)?.get(span)
     }
+}
+
+pub(super) enum ParseResult {
+    Done(Value, usize),
+    Incomplete,
 }
 
 type Scanned<T> = std::result::Result<T, Error>;
@@ -65,9 +109,9 @@ struct Keys {
     name: Vec<u8>,
 }
 
-struct Parser<'l, 'a> {
+struct Parser<'l, 'a, 'b> {
     cx: &'l mut Leaf<'a>,
-    input: Input,
+    input: Input<'b>,
     multibyte: bool,
     conf: Config,
     scanner: Scanner,
@@ -76,7 +120,7 @@ struct Parser<'l, 'a> {
     keys: Keys,
 }
 
-impl Parser<'_, '_> {
+impl Parser<'_, '_, '_> {
     /// json_signal_error: (ERROR LINE nil POSITION) at the cursor the
     /// scanner reached. A multibyte caller's position counts characters.
     fn fail(&mut self, Error { kind, position }: Error) -> Fault {
@@ -294,16 +338,71 @@ impl Parser<'_, '_> {
         }
     }
 
-    fn parse(&mut self, whole: bool) -> Parsed<(Value, usize)> {
+    fn parse(&mut self, whole: bool, truncated: bool) -> Parsed<ParseResult> {
         let mut steps = super::super::quit_poll::Steps::default();
         loop {
             if steps.tick() {
                 self.cx.native_poll()?;
             }
-            if !self.advance().map_err(|error| self.fail(error))? {
-                if whole { self.skip_suffix(&mut steps)?; }
-                return self.finish(whole).map_err(|error| self.fail(error));
+            match self.advance() {
+                Ok(true) => {}
+                Ok(false) => {
+                    if whole { self.skip_suffix(&mut steps)?; }
+                    return match self.finish(whole) {
+                        Ok((value, used)) => {
+                            if truncated && !is_prefix_settled(self.input.bytes(self.cx.vm).unwrap_or(&[]), used) {
+                                Ok(ParseResult::Incomplete)
+                            } else {
+                                Ok(ParseResult::Done(value, used))
+                            }
+                        }
+                        Err(error) => self.handle_error(error, truncated),
+                    };
+                }
+                Err(error) => return self.handle_error(error, truncated),
             }
+        }
+    }
+
+    fn handle_error(&mut self, error: Error, truncated: bool) -> Parsed<ParseResult> {
+        if truncated {
+            let len = self.input.bytes(self.cx.vm).map_or(0, <[u8]>::len);
+            if error.kind == ErrorKind::Eof || error.position >= len {
+                return Ok(ParseResult::Incomplete);
+            }
+        }
+        Err(self.fail(error))
+    }
+}
+
+/// True when a prefix parse ending at `used` cannot be changed by bytes past
+/// `bytes.len()`: either at least one delimiter byte followed `used`, or the
+/// value ended with a self-delimiting `}`, `]` or `"`.
+fn is_prefix_settled(bytes: &[u8], used: usize) -> bool {
+    used < bytes.len() || matches!(bytes.get(used.saturating_sub(1)), Some(b'}' | b']' | b'"'))
+}
+
+/// Pure scanner pre-pass over a partial window: true when `buf` already holds
+/// one settled JSON value or a definite error strictly before `buf.len()`.
+pub(super) fn scan_prefix_complete(cx: &mut Leaf<'_>, buf: &[u8]) -> Parsed<bool> {
+    let mut scanner = Scanner::new(10_000);
+    let mut steps = super::super::quit_poll::Steps::default();
+    loop {
+        if steps.tick() {
+            cx.native_poll()?;
+        }
+        let at = scanner.position();
+        let at = at + usize::from(matches!(buf.get(at), Some(b':' | b',')));
+        if matches!(buf.get(at), Some(b' ' | b'\n' | b'\t' | b'\r'))
+            && buf.get(at..at + SPACE_RUN).is_some_and(|run| run.iter().all(u8::is_ascii_whitespace))
+            && scanner.skip_space_within(buf, SPACE_RUN)
+        {
+            continue;
+        }
+        match scanner.next(buf) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Ok(is_prefix_settled(buf, scanner.position())),
+            Err(error) => return Ok(error.kind != ErrorKind::Eof && error.position < buf.len()),
         }
     }
 }
@@ -338,11 +437,34 @@ fn fixnum(bytes: &[u8]) -> Option<Value> {
 
 pub(super) fn parse(
     cx: &mut Leaf<'_>,
-    input: Input,
+    input: Input<'_>,
     multibyte: bool,
     conf: Config,
     whole: bool,
 ) -> Parsed<(Value, usize)> {
+    match run_parser(cx, input, multibyte, conf, whole, false)? {
+        ParseResult::Done(value, used) => Ok((value, used)),
+        ParseResult::Incomplete => unreachable!("untruncated parse never returns Incomplete"),
+    }
+}
+
+pub(super) fn parse_truncated(
+    cx: &mut Leaf<'_>,
+    input: Input<'_>,
+    multibyte: bool,
+    conf: Config,
+) -> Parsed<ParseResult> {
+    run_parser(cx, input, multibyte, conf, false, true)
+}
+
+fn run_parser(
+    cx: &mut Leaf<'_>,
+    input: Input<'_>,
+    multibyte: bool,
+    conf: Config,
+    whole: bool,
+    truncated: bool,
+) -> Parsed<ParseResult> {
     Parser {
         cx,
         input,
@@ -353,5 +475,5 @@ pub(super) fn parse(
         containers: Vec::new(),
         keys: Keys::default(),
     }
-    .parse(whole)
+    .parse(whole, truncated)
 }
