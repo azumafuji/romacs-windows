@@ -145,7 +145,7 @@ fn recorder() -> Option<&'static Recorder> {
                         .append(true)
                         .open(path)
                         .and_then(|file| {
-                            write_records(BufWriter::new(file), incoming, stopped, &writer_dropped)
+                            write_records(BufWriter::new(file), &incoming, &stopped, &writer_dropped)
                         });
                     if let Err(error) = result {
                         tracing::warn!(%error, "cannot write presentation trace");
@@ -169,6 +169,7 @@ fn recorder() -> Option<&'static Recorder> {
 
 /// Environment configuration is cached once. Unset: no clocks or allocation.
 #[inline]
+#[must_use]
 pub fn enabled() -> bool {
     recorder().is_some()
 }
@@ -185,10 +186,10 @@ fn clock_ns(clock: libc::clockid_t) -> Option<u64> {
         tv_sec: 0,
         tv_nsec: 0,
     };
+    // HOST(libc::clock, pure): GUI presentation tracing shares the compositor's Linux clock.
     // SAFETY: clock_gettime writes to this valid, initialized timespec.
-    // HOST(libc::clock, pure): romacs-vm depends on this crate, so it cannot call host.rs; GUI present
-    // trace behind ROMACS_PRESENT_TRACE, not reached by the batch VM
-    if unsafe { libc::clock_gettime(clock, &mut time) } != 0 {
+    // UNSAFE(clock_gettime): the trace needs the raw platform clock ID and timestamp.
+    if unsafe { libc::clock_gettime(clock, &raw mut time) } != 0 {
         return None;
     }
     u64::try_from(time.tv_sec)
@@ -279,9 +280,11 @@ thread_local! {
     static DRAW_PLAN: std::cell::RefCell<Option<(String, String)>> = const { std::cell::RefCell::new(None) };
 }
 
+#[must_use]
 pub fn current_draw() -> Option<u64> {
     DRAW.with(std::cell::Cell::get)
 }
+#[must_use]
 pub fn current_draw_identity() -> (u64, PresentationId) {
     let (frame, presentation) = DRAW_IDENTITY.with(std::cell::Cell::get);
     (frame, PresentationId::new(presentation))
@@ -340,7 +343,6 @@ pub struct Span {
     end: Option<Stage>,
     frame: u64,
     presentation: PresentationId,
-    detail: Option<String>,
 }
 
 impl Span {
@@ -350,22 +352,11 @@ impl Span {
             end: enabled().then_some(end),
             frame,
             presentation: presentation.unwrap_or_else(|| PresentationId::new(0)),
-            detail: None,
         };
         if span.end.is_some() {
-            span.record(start);
+            record(start, frame, span.presentation);
         }
         span
-    }
-
-    fn record(&self, stage: Stage) {
-        if let Some(recorder) = recorder()
-            && let Some(mut record) =
-                stamp_with(recorder, stage, self.frame, self.presentation, sample)
-        {
-            record.detail = self.detail.clone();
-            recorder.send(record);
-        }
     }
 }
 
@@ -373,7 +364,7 @@ impl Drop for Span {
     #[inline]
     fn drop(&mut self) {
         if let Some(end) = self.end {
-            self.record(end);
+            record(end, self.frame, self.presentation);
         }
     }
 }
@@ -460,8 +451,8 @@ fn flush_records(writer: &mut impl Write, dropped: &AtomicU64) -> io::Result<()>
 
 fn write_records(
     mut writer: impl Write,
-    incoming: Receiver<Record>,
-    stopped: Receiver<()>,
+    incoming: &Receiver<Record>,
+    stopped: &Receiver<()>,
     dropped: &AtomicU64,
 ) -> io::Result<()> {
     loop {
@@ -493,7 +484,8 @@ fn write_records(
 pub fn shutdown() {
     if let Some(Some(recorder)) = RECORDER.get() {
         let _ = recorder.stop.try_send(());
-        if let Some(writer) = recorder.writer.lock().unwrap().take() {
+        let mut writer = recorder.writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(writer) = writer.take() {
             let _ = writer.join();
         }
     }

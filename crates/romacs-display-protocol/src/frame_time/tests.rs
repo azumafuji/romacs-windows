@@ -67,8 +67,8 @@ fn since_and_since_at_presentation_differ_by_exactly_the_interval() {
     assert_eq!(sample.since(observed), MS(100));
     assert_eq!(sample.since_at_presentation(observed), MS(116));
     assert_eq!(
-        sample.since_at_presentation(observed) - sample.since(observed),
-        sample.interval()
+        sample.since_at_presentation(observed).checked_sub(sample.since(observed)),
+        Some(sample.interval())
     );
 }
 
@@ -100,7 +100,7 @@ fn one_sample_ages_every_observation_against_the_same_instant() {
     let a = base;
     let b = base.plus(MS(10));
     let sample = FrameSample::new(base.plus(MS(100)), MS(16));
-    assert_eq!(sample.since(a) - sample.since(b), MS(10));
+    assert_eq!(sample.since(a).checked_sub(sample.since(b)), Some(MS(10)));
 }
 
 #[test]
