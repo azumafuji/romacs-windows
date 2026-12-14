@@ -1,5 +1,6 @@
 //! Resolved platform font identities and variation coordinates.
 
+use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroU64;
 
@@ -19,6 +20,7 @@ impl FontCatalogGeneration {
 
     /// Construct from a native/wire counter, mapping the reserved zero value
     /// to the initial live generation.
+    #[must_use]
     pub const fn from_raw(raw: u64) -> Self {
         match NonZeroU64::new(raw) {
             Some(value) => Self(value),
@@ -26,10 +28,12 @@ impl FontCatalogGeneration {
         }
     }
 
+    #[must_use]
     pub const fn get(self) -> u64 {
         self.0.get()
     }
 
+    #[must_use]
     pub const fn next(self) -> Self {
         match self.get().checked_add(1) {
             Some(next) => Self::from_raw(next),
@@ -85,6 +89,7 @@ impl FontVariationCoord {
     ///
     /// NaN and infinities cannot be replayed consistently by native APIs,
     /// shapers, or raster caches, so they are rejected at the protocol edge.
+    #[must_use]
     pub fn try_new(tag: u32, value: f32) -> Option<Self> {
         value.is_finite().then(|| Self {
             tag,
@@ -92,14 +97,17 @@ impl FontVariationCoord {
         })
     }
 
+    #[must_use]
     pub fn value(self) -> f32 {
         f32::from_bits(self.value_bits)
     }
 
+    #[must_use]
     pub const fn tag(self) -> u32 {
         self.tag
     }
 
+    #[must_use]
     pub const fn value_bits(self) -> u32 {
         self.value_bits
     }
@@ -135,6 +143,7 @@ impl<'de> serde::Deserialize<'de> for FontVariationCoord {
 pub struct FontVariationSet(Vec<FontVariationCoord>);
 
 impl FontVariationSet {
+    #[must_use]
     pub fn new(coords: Vec<FontVariationCoord>) -> Self {
         let mut by_tag = std::collections::BTreeMap::new();
         for coord in coords {
@@ -143,15 +152,18 @@ impl FontVariationSet {
         Self(by_tag.into_values().collect())
     }
 
+    #[must_use]
     pub fn as_slice(&self) -> &[FontVariationCoord] {
         &self.0
     }
 
+    #[must_use]
     pub fn into_vec(self) -> Vec<FontVariationCoord> {
         self.0
     }
 
     /// Reserved coordinate capacity, used only by heap-accounting code.
+    #[must_use]
     pub fn capacity(&self) -> usize {
         self.0.capacity()
     }
@@ -186,6 +198,7 @@ impl<'de> serde::Deserialize<'de> for FontVariationSet {
 /// `stable_key` is the durable cross-snapshot cache key and `file_path`
 /// is populated whenever a backend exposes a durable local file.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[must_use]
 pub struct ResolvedFontIdentity {
     pub backend: FontBackendKind,
     /// Durable backend-independent key:
@@ -297,6 +310,7 @@ impl ResolvedFontIdentity {
     }
 
     /// Selector accepted by `FreeType`, including named-instance bits.
+    #[must_use]
     pub fn freetype_selector(&self) -> Option<u32> {
         Some(self.face_selector.raw())
     }
@@ -308,6 +322,7 @@ impl ResolvedFontIdentity {
     /// `FreeType`'s named variable-font instances. Keeping this conversion at
     /// the identity boundary prevents layout and rendering from confusing a
     /// Fontconfig selector such as `0x0007_0000` with collection face 458752.
+    #[must_use]
     pub fn file_face_index(&self) -> u32 {
         self.face_selector.raw() & 0x0000_ffff
     }
@@ -338,7 +353,6 @@ fn append_variation_key(stable_key: &mut String, variation_coords: &[FontVariati
         }
         let tag = coord.tag().to_be_bytes();
         stable_key.extend(tag.into_iter().map(char::from));
-        stable_key.push('=');
-        stable_key.push_str(&format!("{:08x}", coord.value_bits()));
+        let _ = write!(stable_key, "={:08x}", coord.value_bits());
     }
 }

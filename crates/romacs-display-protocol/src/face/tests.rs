@@ -1,4 +1,5 @@
 use super::*;
+use crate::Px;
 
 #[test]
 fn box_line_width_preserves_gnu_inside_and_outside_semantics() {
@@ -6,12 +7,12 @@ fn box_line_width_preserves_gnu_inside_and_outside_semantics() {
     let inside = BoxLineWidth::from_gnu(-2);
     assert!(inside.is_visible());
     let inside_geometry = inside.logical_geometry(scale);
-    assert_eq!(inside_geometry.paint_thickness().get(), 1.0);
+    assert_eq!(inside_geometry.paint_thickness(), LogicalPixels::new(1.0).unwrap());
 
     let outside = BoxLineWidth::from_gnu(2);
     assert!(outside.is_visible());
     let outside_geometry = outside.logical_geometry(scale);
-    assert_eq!(outside_geometry.paint_thickness().get(), 1.0);
+    assert_eq!(outside_geometry.paint_thickness(), LogicalPixels::new(1.0).unwrap());
 }
 
 #[test]
@@ -70,7 +71,7 @@ fn test_default_face_values() {
     assert_eq!(face.foreground, Color::WHITE);
     assert_eq!(face.background, Color::BLACK);
     assert_eq!(face.font_family, "monospace");
-    assert_eq!(face.font_size, 10.0);
+    assert_eq!(Px(face.font_size), Px(10.0));
     assert_eq!(face.font_weight, 400);
     assert_eq!(face.attributes, FaceAttributes::empty());
     assert_eq!(face.underline_style, UnderlineStyle::None);
@@ -265,8 +266,7 @@ fn descent_line_underline_is_placed_at_the_row_bottom() {
     let geometry =
         UnderlinePosition::DescentLine { pixels_above: 0 }.resolve(20.0, 17.0, 33.0, 1.0);
 
-    assert_eq!(geometry.top_y, 36.0);
-    assert_eq!(geometry.thickness, 1.0);
+    assert_eq!(geometry, UnderlineGeometry { top_y: 36.0, thickness: 1.0 });
 }
 
 #[test]
@@ -274,21 +274,20 @@ fn descent_line_underline_honors_explicit_pixels_above() {
     let geometry =
         UnderlinePosition::DescentLine { pixels_above: 2 }.resolve(20.0, 17.0, 33.0, 1.0);
 
-    assert_eq!(geometry.top_y, 34.0);
-    assert_eq!(geometry.thickness, 1.0);
+    assert_eq!(geometry, UnderlineGeometry { top_y: 34.0, thickness: 1.0 });
 }
 
 // --- Enum default tests ---
 
 #[test]
 fn test_underline_style_default() {
-    let style: UnderlineStyle = Default::default();
+    let style = UnderlineStyle::default();
     assert_eq!(style, UnderlineStyle::None);
 }
 
 #[test]
 fn test_box_type_default() {
-    let bt: BoxType = Default::default();
+    let bt = BoxType::default();
     assert_eq!(bt, BoxType::None);
 }
 

@@ -42,14 +42,17 @@ impl FontFileAsset {
     /// This deliberately applies [`ResolvedFontIdentity::file_face_index`]:
     /// Fontconfig's selector may also contain `FreeType` named-instance bits,
     /// which are not part of a font-file collection index.
+    #[must_use]
     pub fn from_identity(identity: &ResolvedFontIdentity) -> Option<Self> {
         Self::new(identity.file_path.clone()?, identity.file_face_index())
     }
 
+    #[must_use]
     pub fn path(&self) -> &str {
         &self.path
     }
 
+    #[must_use]
     pub const fn face_index(&self) -> u32 {
         self.face_index
     }
@@ -96,18 +99,22 @@ impl FontMemoryAsset {
         })
     }
 
+    #[must_use]
     pub fn key(&self) -> &str {
         &self.key
     }
 
+    #[must_use]
     pub fn bytes(&self) -> &[u8] {
         self.bytes.as_slice()
     }
 
+    #[must_use]
     pub fn shared_bytes(&self) -> Arc<Vec<u8>> {
         Arc::clone(&self.bytes)
     }
 
+    #[must_use]
     pub const fn face_index(&self) -> u32 {
         self.face_index
     }
@@ -154,6 +161,7 @@ pub enum FontOutlineAsset {
 }
 
 impl FontOutlineAsset {
+    #[must_use]
     pub const fn face_index(&self) -> u32 {
         match self {
             Self::File(asset) => asset.face_index(),
@@ -161,6 +169,7 @@ impl FontOutlineAsset {
         }
     }
 
+    #[must_use]
     pub fn file(&self) -> Option<&FontFileAsset> {
         match self {
             Self::File(asset) => Some(asset),
@@ -168,6 +177,7 @@ impl FontOutlineAsset {
         }
     }
 
+    #[must_use]
     pub fn bytes(&self) -> Option<&[u8]> {
         match self {
             Self::File(_) => None,
