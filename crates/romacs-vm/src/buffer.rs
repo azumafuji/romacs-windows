@@ -426,7 +426,7 @@ impl Vm {
                 let w = self.window_mut(window)?;
                 // replace_buffer_in_windows_safely undedicates the window.
                 w.dedicated = Value::NIL;
-                (w.end_distance, w.end_valid) = (0, false);
+                w.viewport.change_buffer();
                 w.vscroll_px = 0;
             }
             if self.buffer_cell() == value {

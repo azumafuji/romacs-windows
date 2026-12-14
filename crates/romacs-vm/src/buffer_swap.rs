@@ -157,7 +157,7 @@ impl Vm {
         // A window's markers stay in its own buffer: point at BEGV and the
         // start at 1, as set-window-buffer starts (VM2-WB1).
         let windows: Vec<Value> = self.referrers().windows.clone().into_iter().filter_map(|i| match &self.objects[i] {
-            Object::Window(w) if !w.dead && (w.buffer == current || w.buffer == other) => Some(Value::reference(i + 1, 0)),
+            Object::Window(w) if !w.dead() && (w.buffer == current || w.buffer == other) => Some(Value::reference(i + 1, 0)),
             _ => None,
         }).collect();
         for window in windows {
@@ -454,7 +454,7 @@ impl Vm {
             .clone()
             .into_iter()
             .filter_map(|i| match &self.objects[i] {
-                Object::Window(w) if !w.dead && (w.buffer == primary || indirect.contains(&w.buffer)) => {
+                Object::Window(w) if !w.dead() && (w.buffer == primary || indirect.contains(&w.buffer)) => {
                     Some((Value::reference(i + 1, 0), w.buffer))
                 }
                 _ => None,

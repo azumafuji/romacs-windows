@@ -56,7 +56,7 @@ impl Vm {
             let (point, start) = (position(point)?, position(start)?);
             let state = self.window(window)?;
             let (hscroll, min_hscroll, suspend_auto_hscroll, old_point) =
-                (state.hscroll, state.min_hscroll, state.suspend_auto_hscroll, state.old_point);
+                (state.viewport.hscroll, state.viewport.min_hscroll, state.viewport.suspended, state.old_point);
             let old_point = if suspend_auto_hscroll && old_point != Value::NIL {
                 let marker = self.terminal_anchor(buffer, self.marker_position_value(old_point)?)?;
                 let bias = self.window_point_bias(buffer)?;
@@ -109,7 +109,7 @@ impl Vm {
             self.set_window_old_point(view.window, self.marker_position_value(view.old_point)?, buffer)?;
         }
         let window = self.window_mut(view.window)?;
-        (window.hscroll, window.min_hscroll, window.suspend_auto_hscroll) =
+        (window.viewport.hscroll, window.viewport.min_hscroll, window.viewport.suspended) =
             (view.hscroll, view.min_hscroll, view.suspend_auto_hscroll);
         if view.window == selected {
             let Object::Buffer(text) = self.object_mut(buffer)? else { return Err("Missing terminal buffer".into()) };

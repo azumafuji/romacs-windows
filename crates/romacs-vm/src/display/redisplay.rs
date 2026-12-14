@@ -371,7 +371,7 @@ impl Vm {
         let (width, height) = self.window_body_size(window)?;
         let key = self.shown_key(window, width, height)?;
         let w = self.window(window)?;
-        let (id, buffer, forced) = (w.id, w.buffer, w.force_start);
+        let (id, buffer, forced) = (w.id, w.buffer, w.viewport.force_start);
         let Some(end) = self.display_state.laid.get(&id).filter(|(known, _)| known.same_view(&key)).map(|(_, laid)| laid.end) else {
             return Ok(Ahead::Not);
         };

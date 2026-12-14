@@ -445,8 +445,8 @@ impl Vm {
     /// WINDOW's key from its HEAD.
     fn shown_key_from(&mut self, head: KeyHead, window: Value, width: u32, height: u32) -> Result<ShownKey> {
         let w = self.window(window)?;
-        let (x, hscroll, vscroll) = (w.x, w.hscroll, w.vscroll_px);
-        let (min_hscroll, suspended) = (w.min_hscroll, w.suspend_auto_hscroll);
+        let (x, hscroll, vscroll) = (w.x, w.viewport.hscroll, w.vscroll_px);
+        let (min_hscroll, suspended) = (w.viewport.min_hscroll, w.viewport.suspended);
         let root = self.frame(self.top_frame(w.frame)).map_or(Value::UNBOUND, |f| f.root);
         let root = self.window(root).map_or((0, 0), |r| (r.x, r.width));
         let buffer = head.buffer;
@@ -484,7 +484,7 @@ impl Vm {
                 let top = self.top_frame(self.window(window)?.frame);
                 let pane = self.frame_parameter_of(top, "romacs-pane-chrome")?.is_some_and(|v| v != Value::NIL);
                 let w = self.window(window)?;
-                (self.window_fringe_widths(window)?, [w.left_margin, w.right_margin], w.fringes_outside_margins, pane)
+                (self.window_fringe_widths(window)?, [w.left_margin, w.right_margin], w.fringes.outside_margins, pane)
             },
             root,
             metrics: (self.window_state.line, self.window_state.column),
@@ -578,7 +578,7 @@ impl Vm {
     fn reuse_shown(&mut self, root: usize, slot: usize, width: u32, height: u32) -> Result<Option<WindowSnapshot>> {
         let window = self.var(root);
         let w = self.window(window)?;
-        let (id, mini, forced, cursor_off) = (w.id, w.mini, w.force_start, w.cursor_off);
+        let (id, mini, forced, cursor_off) = (w.id, w.mini, w.viewport.force_start, w.cursor_off);
         if forced || !self.display_state.previous.contains_key(&id) {
             return Ok(None);
         }

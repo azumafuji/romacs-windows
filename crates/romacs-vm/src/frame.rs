@@ -466,7 +466,7 @@ impl Vm {
         for (v, x, y, w, h) in geometry {
             let window = self.window_mut(v)?;
             if (window.x, window.y, window.width, window.height) != (x, y, w, h) {
-                window.end_valid = false;
+                window.viewport.current = false;
             }
             (window.x, window.y, window.width, window.height) = (x, y, w, h);
         }

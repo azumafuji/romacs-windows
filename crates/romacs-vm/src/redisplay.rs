@@ -71,13 +71,13 @@ impl Vm {
     pub(crate) fn hscroll_window(&mut self, window: Value, published: Option<(&romacs_layout_input::WindowSnapshot, usize)>) -> Result<bool> {
         let w = self.window(window)?;
         if w.mini || !w.live() { return Ok(false); }
-        let (buffer, hscroll, min, old) = (w.buffer, w.hscroll, w.min_hscroll, w.old_point);
+        let (buffer, hscroll, min, old) = (w.buffer, w.viewport.hscroll, w.viewport.min_hscroll, w.old_point);
         let point = self.window_point_value(window)?.as_integer()?;
         // Moving point ends an explicit scroll's hold.
         let old = if old == Value::NIL { None } else { self.marker_position_value(old)?.integer_value() };
-        if self.window(window)?.suspend_auto_hscroll && old != Some(point) { self.window_mut(window)?.suspend_auto_hscroll = false; }
+        if self.window(window)?.viewport.suspended && old != Some(point) { self.window_mut(window)?.viewport.suspended = false; }
         self.set_window_old_point(window, Value::integer(point)?, buffer)?;
-        if self.window(window)?.suspend_auto_hscroll || self.buffer_variable(buffer, "auto-hscroll-mode")? == Value::NIL { return Ok(false); }
+        if self.window(window)?.viewport.suspended || self.buffer_variable(buffer, "auto-hscroll-mode")? == Value::NIL { return Ok(false); }
         // Only a truncated row needs scrolling: a window that continues its
         // lines and is not scrolled has none.
         if hscroll == 0 && self.window_line_wrap(window, buffer)? != romacs_layout_input::LineWrap::Truncate { return Ok(false); }
@@ -117,7 +117,7 @@ impl Vm {
         // Point's row in `current-line' mode can need the same amount
         // re-applied on another line: the snapshot places it by point.
         if new == hscroll { return Ok(false); }
-        self.window_mut(window)?.hscroll = new;
+        self.window_mut(window)?.viewport.hscroll = new;
         self.display_state.version += 1;
         Ok(true)
     }
@@ -148,8 +148,8 @@ impl Vm {
     pub(crate) fn redisplay_point_visibility(&mut self, window: Value, text_height: u32) -> Result<bool> {
         let w = self.window(window)?;
         if w.mini || !w.live() || text_height == 0 { return Ok(false); }
-        let (buffer, start_marker, forced) = (w.buffer, w.start, w.force_start);
-        self.window_mut(window)?.force_start = false;
+        let (buffer, start_marker, forced) = (w.buffer, w.start, w.viewport.force_start);
+        self.window_mut(window)?.viewport.force_start = false;
         self.mirror_shown(buffer)?;
         if self.shown_text(buffer).is_err() { return Ok(false); }
         let old_point = self.window_point_value(window)?.as_integer()?;
@@ -165,7 +165,7 @@ impl Vm {
         let moved = new_start.integer_value() != Some(old_start);
         if moved {
             self.set_marker_object(start_marker, new_start, buffer)?;
-            self.window_mut(window)?.end_valid = false;
+            self.window_mut(window)?.viewport.current = false;
         }
         if vis.clear_vscroll { self.set_window_vscroll_px(window, 0)?; }
         if new_point.integer_value() != Some(old_point) { self.set_window_point_position(window, new_point)?; }

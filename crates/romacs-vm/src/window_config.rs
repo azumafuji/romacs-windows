@@ -2,7 +2,7 @@
 //! each window object of the frame with its buffer, markers, sizes and
 //! persistent parameters; `set-window-configuration` rebuilds that tree from
 //! the same objects, reviving windows deleted since, as GNU does.
-use super::{Fault, HashMap, HashSet, Object, Out, Result, SELECTED, Value, Vm, Windows, coordinates, internal};
+use super::{Fault, Fringes, HashMap, HashSet, Object, Out, Result, SELECTED, Value, Vm, WindowKind, Windows, coordinates, internal};
 
 #[derive(Clone, romacs_snapshot::Snapshot)]
 pub(crate) struct SavedWindow {
@@ -15,7 +15,8 @@ pub(crate) struct SavedWindow {
     point: Value,
     parent: Value,
     children: Vec<Value>,
-    horizontal: bool,
+    kind: WindowKind,
+    combination_limit: Value,
     x: u32,
     y: u32,
     width: u32,
@@ -25,16 +26,13 @@ pub(crate) struct SavedWindow {
     left_margin: u32,
     right_margin: u32,
     /// GNU `p->left_fringe_width` and the rest (window.c:8296).
-    fringes: [Option<u32>; 2],
-    fringes_outside_margins: bool,
-    fringes_persistent: bool,
+    fringes: Fringes,
     vscroll_px: u32,
     hscroll: i64,
     min_hscroll: i64,
-    suspend_auto_hscroll: bool,
+    suspended: bool,
     /// GNU `p->old_pointm`: a copy of the window's old point marker.
     old_point: Value,
-    combination_limit: Value,
     /// GNU `p->dedicated`.
     dedicated: Value,
     /// (PARAMETER . VALUE) for each parameter `window-persistent-parameters`
@@ -87,8 +85,6 @@ impl WindowConfiguration {
                     && (a.x, a.y, a.width, a.height) == (b.x, b.y, b.width, b.height)
                     && (a.left_margin, a.right_margin) == (b.left_margin, b.right_margin)
                     && a.fringes == b.fringes
-                    && (a.fringes_outside_margins, a.fringes_persistent)
-                        == (b.fringes_outside_margins, b.fringes_persistent)
             })
     }
     pub(crate) fn visit_values(&mut self, f: &mut impl FnMut(&mut Value)) {
@@ -165,7 +161,8 @@ impl Vm {
             point,
             parent: w.parent,
             children: w.children.clone(),
-            horizontal: w.horizontal,
+            kind: w.kind,
+            combination_limit: w.combination_limit,
             x: w.x,
             y: w.y,
             width: w.width,
@@ -175,14 +172,11 @@ impl Vm {
             left_margin: w.left_margin,
             right_margin: w.right_margin,
             fringes: w.fringes,
-            fringes_outside_margins: w.fringes_outside_margins,
-            fringes_persistent: w.fringes_persistent,
             vscroll_px: w.vscroll_px,
-            hscroll: w.hscroll,
-            min_hscroll: w.min_hscroll,
-            suspend_auto_hscroll: w.suspend_auto_hscroll,
+            hscroll: w.viewport.hscroll,
+            min_hscroll: w.viewport.min_hscroll,
+            suspended: w.viewport.suspended,
             old_point,
-            combination_limit: w.combination_limit,
             dedicated: w.dedicated,
             parameters,
         });
@@ -252,7 +246,7 @@ impl Vm {
         };
         self.show_in_window(window, buffer)?;
         let w = self.window_mut(window)?;
-        w.end_valid = false;
+        w.viewport.current = false;
         w.start = start_marker;
         w.point = point_marker;
         Ok(())
@@ -304,27 +298,26 @@ impl Vm {
                 kept.insert(v.0, w.buffer);
             }
             let w = self.window_mut(v)?;
-            w.dead = true;
+            w.kind = WindowKind::Deleted;
             w.children.clear();
         }
         for p in &data.windows {
             let mini = self.window(p.window)?.mini;
             {
                 let w = self.window_mut(p.window)?;
-                w.dead = false;
+                w.kind = p.kind;
                 if !mini {
                     w.parent = p.parent;
                     w.children = p.children.clone();
-                    w.horizontal = p.horizontal;
                     (w.x, w.y, w.width, w.height) = (p.x, p.y, p.width, p.height);
                     w.normal_lines = p.normal_lines;
                     w.normal_cols = p.normal_cols;
                 }
                 w.left_margin = p.left_margin;
                 w.right_margin = p.right_margin;
-                (w.fringes, w.fringes_outside_margins, w.fringes_persistent) = (p.fringes, p.fringes_outside_margins, p.fringes_persistent);
+                w.fringes = p.fringes;
                 w.vscroll_px = p.vscroll_px;
-                (w.hscroll, w.min_hscroll, w.suspend_auto_hscroll) = (p.hscroll, p.min_hscroll, p.suspend_auto_hscroll);
+                (w.viewport.hscroll, w.viewport.min_hscroll, w.viewport.suspended) = (p.hscroll, p.min_hscroll, p.suspended);
                 w.combination_limit = p.combination_limit;
                 // Saved parameters are restored; a nil one only resets an
                 // existing non-nil value. Others are left alone.

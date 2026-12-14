@@ -538,7 +538,7 @@ impl Vm {
         let buffer_name = |buffer: Value| self.buffer_state(buffer).ok()
             .and_then(|state| state.name.as_deref()).map(|name| crate::symkey::escape_text(name).into_owned());
         Ok(Some(match self.object_if(value) {
-            Some(data::Object::Window(window)) => match buffer_name(window.buffer).filter(|_| !window.dead) {
+            Some(data::Object::Window(window)) => match buffer_name(window.buffer).filter(|_| !window.dead()) {
                 Some(name) => format!("#<window {} on {name}>", window.id),
                 None => format!("#<window {}>", window.id),
             },

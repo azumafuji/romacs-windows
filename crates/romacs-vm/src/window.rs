@@ -19,6 +19,8 @@ mod primitives;
 mod selection;
 mod shown;
 mod tree;
+mod view;
+use view::{Fringes, Viewport};
 
 pub(crate) use config::WindowConfiguration;
 pub(crate) use metrics::{Place, TextArea};
@@ -28,12 +30,24 @@ pub(crate) const ROOT: &str = "#:vm2-root-window";
 const MINI: &str = "#:vm2-minibuffer-window";
 const SELECTED: &str = "#:vm2-selected-window";
 
+/// A live leaf shows a buffer. An internal window divides its children
+/// along one axis. A deleted window has neither and may be revived by
+/// restoring a configuration. Its minibuffer identity survives deletion.
+#[derive(Clone, Copy, PartialEq, Eq, romacs_snapshot::Snapshot)]
+enum WindowKind {
+    Leaf,
+    Horizontal,
+    Vertical,
+    Deleted,
+}
+
 #[derive(Clone, romacs_snapshot::Snapshot)]
 // GC_PUBLIC: window accessors
 pub(super) struct Window {
     pub id: u64,
     pub frame: Value,
-    pub combination_limit: Value,
+    kind: WindowKind,
+    combination_limit: Value,
     // A buffer is stored here only by `show` and `new`, reached through
     // `Vm::show_in_window` and `Vm::allocate_window`, which record it as
     // named (`KillHints::window_named`); any other write stores nil
@@ -43,8 +57,6 @@ pub(super) struct Window {
     pub start: Value,
     pub parent: Value,
     pub children: Vec<Value>,
-    pub horizontal: bool,
-    pub dead: bool,
     pub mini: bool,
     pub x: u32,
     pub y: u32,
@@ -53,21 +65,13 @@ pub(super) struct Window {
     pub new_pixel: u32,
     pub left_margin: u32,
     pub right_margin: u32,
-    /// GNU `w->left_fringe_width` and `w->right_fringe_width` in pixels,
-    /// None for the frame's (-1), `w->fringes_outside_margins` and
-    /// `w->fringes_persistent` (window.h), as `set-window-fringes` set them.
-    pub fringes: [Option<u32>; 2],
-    pub fringes_outside_margins: bool,
-    pub fringes_persistent: bool,
+    pub fringes: Fringes,
     /// Per-window vertical scroll in pixels (GNU `w->vscroll`).
     pub vscroll_px: u32,
     /// Deferred scroll, applied after the frozen frame paints (D-ML1).
     pub pending_vscroll: Option<u32>,
-    /// GNU `w->hscroll`, in columns.
-    pub hscroll: i64,
-    pub min_hscroll: i64,
-    /// GNU `w->suspend_auto_hscroll` and `w->old_pointm`.
-    pub suspend_auto_hscroll: bool,
+    pub viewport: Viewport,
+    /// GNU `w->old_pointm`, tracked for automatic horizontal scrolling.
     pub old_point: Value,
     pub parameters: Vec<(Value, Value)>,
     /// GNU `w->display_table` (`set-window-display-table`).
@@ -89,11 +93,8 @@ pub(super) struct Window {
     pub use_time: u64,
     /// GNU `w->cursor_off_p` (dispnew.c `internal-show-cursor`).
     pub cursor_off: bool,
-    pub end_distance: usize,
-    pub end_valid: bool,
     /// How many times the window's buffer changed.
     pub(crate) shows: u64,
-    pub force_start: bool,
 }
 
 impl Window {
@@ -109,6 +110,7 @@ impl Window {
         Self {
             id,
             frame: Value::NIL,
+            kind: WindowKind::Leaf,
             combination_limit: Value::NIL,
             // Named by `Vm::allocate_window`, this function's only caller.
             buffer,
@@ -116,8 +118,6 @@ impl Window {
             start: Value::NIL,
             parent: Value::NIL,
             children: vec![],
-            horizontal: false,
-            dead: false,
             mini: false,
             x: 0,
             y: 0,
@@ -125,14 +125,10 @@ impl Window {
             height: 460,
             new_pixel: 0,
             left_margin: 0,
-            fringes: [None; 2],
-            fringes_outside_margins: false,
-            fringes_persistent: false,
+            fringes: Fringes::default(),
             vscroll_px: 0,
             pending_vscroll: None,
-            hscroll: 0,
-            min_hscroll: 0,
-            suspend_auto_hscroll: false,
+            viewport: Viewport::default(),
             old_point: Value::NIL,
             right_margin: 0,
             parameters: vec![],
@@ -146,10 +142,7 @@ impl Window {
             normal_cols: Value::NIL,
             use_time: 0,
             cursor_off: false,
-            end_distance: 0,
-            end_valid: false,
             shows: 0,
-            force_start: false,
         }
     }
 
@@ -189,7 +182,15 @@ impl Window {
     }
 
     pub fn live(&self) -> bool {
-        !self.dead && self.children.is_empty() && self.buffer != Value::NIL
+        self.kind == WindowKind::Leaf && self.buffer != Value::NIL
+    }
+
+    pub(super) fn dead(&self) -> bool {
+        self.kind == WindowKind::Deleted
+    }
+
+    fn horizontal(&self) -> bool {
+        self.kind == WindowKind::Horizontal
     }
 }
 
@@ -258,7 +259,7 @@ impl Vm {
         }
         while let Some(value) = pending.pop() {
             let window = self.window(value)?;
-            if window.dead { continue; }
+            if window.dead() { continue; }
             if window.live() && window.width > 0 && window.height > 0
                 && (window.buffer == buffer || (!family.is_empty() && family.contains(&(window.buffer.index(0)? - 1))))
             {
@@ -445,7 +446,7 @@ impl Vm {
         let w = self.window(v)?;
         let ok = match req {
             WindowReq::Live => w.live(),
-            WindowReq::Valid => !w.dead,
+            WindowReq::Valid => !w.dead(),
             WindowReq::Any => true,
         };
         if !ok {
@@ -480,7 +481,8 @@ impl Vm {
         let marker = self.window(v)?.point;
         self.set_marker_object(marker, pos, buffer)?;
         let pos = self.marker_position_value(marker)?.as_integer()?;
-        let at = self.text(buffer)?.byte_of_char(coordinates::CharOffset((pos - 1) as usize))?;
+        let offset = coordinates::CharOffset::from_position(pos).ok_or("index out of range")?;
+        let at = self.text(buffer)?.byte_of_char(offset)?;
         self.text_mut(buffer)?.set_point(at);
         Ok(())
     }
@@ -489,10 +491,7 @@ impl Vm {
     /// its end stale, and unless NOFORCE redisplay held to that start.
     pub(crate) fn set_window_start(&mut self, v: Value, position: Value, noforce: bool) -> Result<Value> {
         self.set_marker_object(self.window(v)?.start, position, self.window(v)?.buffer)?;
-        let w = self.window_mut(v)?;
-        w.end_valid = false;
-        // NOFORCE lets redisplay move the start to keep point visible.
-        if !noforce { w.force_start = true; }
+        self.window_mut(v)?.viewport.set_start(!noforce);
         Ok(position)
     }
 }
@@ -548,7 +547,7 @@ impl<'a> Windows<'a> {
         self.vm.ensure_windows().map_err(internal)?;
         let w = if v == Value::NIL { self.vm.window_root_peek(SELECTED) } else { v };
         match self.vm.object_if(w) {
-            Some(Object::Window(x)) if !x.dead => Ok(w),
+            Some(Object::Window(x)) if !x.dead() => Ok(w),
             _ => Err(Fault::Wrong("window-valid-p", v)),
         }
     }
@@ -584,7 +583,7 @@ impl<'a> Windows<'a> {
 
     pub(crate) fn window_valid_p(&mut self, object: Value) -> Value {
         let valid = object != Value::NIL
-            && matches!(self.vm.object_if(object), Some(Object::Window(w)) if !w.dead);
+            && matches!(self.vm.object_if(object), Some(Object::Window(w)) if !w.dead());
         if valid { Value::TRUE } else { Value::NIL }
     }
 
@@ -603,7 +602,7 @@ impl<'a> Windows<'a> {
         let v = self.valid(window)?;
         let w = self.get(v)?;
         Ok(match w.children.first() {
-            Some(&c) if w.horizontal == horizontal => c,
+            Some(&c) if w.horizontal() == horizontal => c,
             _ => Value::NIL,
         })
     }

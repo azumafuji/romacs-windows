@@ -5,7 +5,7 @@ use romacs_core::window_geometry::{
     self, AxisPlacement, CellSize, PreparedNode, SplitAxis,
 };
 
-use super::{Out, SELECTED, Windows, internal};
+use super::{Out, SELECTED, WindowKind, Windows, internal};
 use crate::{Result, Value, Vm, data::Object, prim::Fault};
 
 impl Vm {
@@ -24,7 +24,7 @@ impl Vm {
         Ok(PreparedNode {
             index,
             new_pixel: w.new_pixel,
-            axis: SplitAxis::from_horizontal(w.horizontal),
+            axis: SplitAxis::from_horizontal(w.horizontal()),
             children,
         })
     }
@@ -75,7 +75,7 @@ impl Vm {
                     w.normal_lines = w.new_normal;
                 }
             }
-            w.end_valid = false;
+            w.viewport.current = false;
         }
         Ok(())
     }
@@ -126,14 +126,14 @@ impl Vm {
             }
         }
         let w = self.window_mut(v)?;
-        w.dead = true;
+        w.kind = WindowKind::Deleted;
         w.buffer = Value::NIL;
         w.point = Value::NIL;
         w.start = Value::NIL;
         w.old_point = Value::NIL;
         w.parent = Value::NIL;
         w.children = vec![];
-        w.end_valid = false;
+        w.viewport.current = false;
         Ok(())
     }
 
@@ -146,14 +146,14 @@ impl Vm {
 
     pub(super) fn delete_window_value(&mut self, v: Value) -> Result<Value> {
         let w = self.window(v)?;
-        if w.dead {
+        if w.dead() {
             return Ok(Value::NIL);
         }
         let parent = w.parent;
         if parent == Value::NIL {
             return Err("Attempt to delete minibuffer or sole ordinary window".into());
         }
-        let horizontal = self.window(parent)?.horizontal;
+        let horizontal = self.window(parent)?.horizontal();
         let root = self.root_of(v)?;
         let root_size = if horizontal { self.window(root)?.width } else { self.window(root)?.height };
         if !self.prepared_check(root, horizontal, v)? || self.window(root)?.new_pixel != root_size {
@@ -200,7 +200,7 @@ impl Vm {
         if !self.window(self.frame(frame)?.selected)?.live() {
             let next = self.first_leaf(self.frame(frame)?.root)?;
             self.set_frame_window_selection(frame, next)?;
-            if self.window(selected)?.dead {
+            if self.window(selected)?.dead() {
                 self.set_buffer_cell(self.window(next)?.buffer);
                 let point = self.marker_position_value(self.window(next)?.point)?;
                 self.set_buffer_point_for_window(next, point)?;
@@ -215,7 +215,7 @@ impl Vm {
         if parent == Value::NIL
             || w.children.is_empty()
             || w.combination_limit != Value::NIL
-            || self.window(parent)?.horizontal != w.horizontal
+            || self.window(parent)?.horizontal() != w.horizontal()
         {
             return Ok(());
         }
@@ -226,8 +226,8 @@ impl Vm {
             .iter()
             .position(|c| *c == v)
             .ok_or("broken window parent")?;
-        p.children.splice(at..at + 1, children.iter().copied());
-        let (horizontal, extent) = (p.horizontal, if p.horizontal { p.width } else { p.height });
+        p.children.splice(at..=at, children.iter().copied());
+        let (horizontal, extent) = (p.horizontal(), if p.horizontal() { p.width } else { p.height });
         for c in children {
             // window.c:2646-2653: a promoted child's normal size is its
             // share of its new parent.
@@ -291,9 +291,9 @@ impl Vm {
 
     fn allocate_split_sibling(&mut self, v: Value, w: &super::Window, pixels: u32) -> Result<Value> {
         let reference = if w.live() { v } else { self.window_root_peek(SELECTED) };
-        let (buffer, left_margin, right_margin, fringes, outside) = {
+        let (buffer, left_margin, right_margin, fringes) = {
             let reference = self.window(reference)?;
-            (reference.buffer, reference.left_margin, reference.right_margin, reference.fringes, reference.fringes_outside_margins)
+            (reference.buffer, reference.left_margin, reference.right_margin, reference.fringes)
         };
         let new = self.allocate_window_showing(buffer)?;
         {
@@ -305,8 +305,7 @@ impl Vm {
             n.new_pixel = pixels;
             n.left_margin = left_margin;
             n.right_margin = right_margin;
-            n.fringes = fringes;
-            n.fringes_outside_margins = outside;
+            n.fringes = super::Fringes { persistent: false, ..fringes };
         }
         if w.live() {
             let point = self.window_point_value(v)?;
@@ -327,7 +326,7 @@ impl Vm {
     ) -> Result<Value> {
         let limit_slot = self.slot("window-combination-limit");
         let limit = self.variable_value(limit_slot)? == Value::TRUE;
-        if !limit && w.parent != Value::NIL && self.window(w.parent)?.horizontal == horizontal {
+        if !limit && w.parent != Value::NIL && self.window(w.parent)?.horizontal() == horizontal {
             return Ok(w.parent);
         }
         let p = self.allocate_window(Value::NIL)?;
@@ -341,7 +340,7 @@ impl Vm {
             node.y = w.y;
             node.width = w.width;
             node.height = w.height;
-            node.horizontal = horizontal;
+            node.kind = if horizontal { WindowKind::Horizontal } else { WindowKind::Vertical };
             node.new_pixel = old_size;
             node.normal_lines = w.normal_lines;
             node.normal_cols = w.normal_cols;
@@ -569,7 +568,7 @@ impl Windows<'_> {
             window.y = y;
             window.width = wd;
             window.height = ht;
-            window.end_valid = false;
+            window.viewport.current = false;
         }
         Ok(())
     }

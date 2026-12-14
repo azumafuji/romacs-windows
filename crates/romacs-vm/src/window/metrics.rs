@@ -3,7 +3,7 @@
 use romacs_core::window_geometry::{self, BodyWidthSpec, Part, Rect, WindowPartMetrics};
 
 use super::{Out, SELECTED, Windows, internal};
-use crate::{Value, data::Object, prim::Fault};
+use crate::{Value, coordinates::{CharOffset, text_count}, data::Object, prim::Fault};
 
 /// A live window as the display iterator sees it, in columns but for
 /// the mode line's pixels and the frame's character size.
@@ -191,14 +191,14 @@ impl Windows<'_> {
     /// `Fwindow_end` (window.c:1782) for WINDOW.
     pub(crate) fn window_end(&mut self, window: Value) -> std::result::Result<(Value, i64, i64), Fault> {
         let w = self.live(window)?;
-        let (start, buffer, distance) = { let x = self.get(w)?; (x.start, x.buffer, x.end_distance as i64) };
+        let (start, buffer, distance) = { let x = self.get(w)?; (x.start, x.buffer, text_count(x.viewport.distance)) };
         let top = self.vm.marker_position_value(start).map_err(internal)?.as_integer().map_err(internal)?;
         self.vm.mirror_shown(buffer).map_err(internal)?;
         let b = self.vm.shown_text(buffer).map_err(internal)?;
         let accessible = b.accessible();
-        let char_at = |byte| b.char_of_byte(byte).map(|c| c.0 as i64 + 1).map_err(internal);
+        let char_at = |byte| b.char_of_byte(byte).map(CharOffset::position).map_err(internal);
         let (begv, zv) = (char_at(accessible.start)?, char_at(accessible.end)?);
-        Ok((w, b.len_chars() as i64 + 1 - distance, top.clamp(begv, zv)))
+        Ok((w, CharOffset(b.len_chars()).position() - distance, top.clamp(begv, zv)))
     }
 
     /// `decode_live_window` and what xdisp.c `init_iterator` reads of the window.
@@ -221,7 +221,7 @@ impl Windows<'_> {
         let buffer = self.get(w)?.buffer;
         let current_line = self.vm.hscrolls_current_line(w, buffer).map_err(internal)?;
         let x = self.get(w)?;
-        let first_visible = if current_line { x.min_hscroll } else { x.hscroll };
+        let first_visible = if current_line { x.viewport.min_hscroll } else { x.viewport.hscroll };
         let width = i64::from(x.width);
         let body_width = (width - i64::from(x.left_margin + x.right_margin) * column - i64::from(fringes[0] + fringes[1]) - right_divider).max(0);
         let body_height = (i64::from(x.height) - mode_line - tab_line - header_line - bottom_divider).max(0);
@@ -326,7 +326,7 @@ impl Windows<'_> {
         let w = self.live(window)?;
         let [left, right] = self.vm.window_fringe_widths(w).map_err(internal)?;
         let x = self.get(w)?;
-        let (outside, persistent) = (Value::from_bool(x.fringes_outside_margins), Value::from_bool(x.fringes_persistent));
+        let (outside, persistent) = (Value::from_bool(x.fringes.outside_margins), Value::from_bool(x.fringes.persistent));
         let (l, r) = (Self::int(i64::from(left))?, Self::int(i64::from(right))?);
         Ok(self.vm.list_value(&[l, r, outside, persistent]))
     }
@@ -388,7 +388,7 @@ impl Windows<'_> {
     /// right, in pixels from its left edge.
     pub(crate) fn side_edges(&mut self, window: Value, area: &TextArea) -> std::result::Result<[[i64; 2]; 2], Fault> {
         let fringes = self.vm.window_fringe_widths(window).map_err(internal)?.map(i64::from);
-        let outside = self.get(window)?.fringes_outside_margins;
+        let outside = self.get(window)?.fringes.outside_margins;
         let margins = [area.left_margin * area.column, area.right_margin * area.column];
         Ok(window_geometry::side_edges(fringes, margins, area.body_width, outside))
     }
@@ -403,7 +403,7 @@ impl Windows<'_> {
         for window in leaves {
             let w = self.get(window)?;
             let (left, top, width, height) = (i64::from(w.x), i64::from(w.y), i64::from(w.width), i64::from(w.height));
-            let outside = w.fringes_outside_margins;
+            let outside = w.fringes.outside_margins;
             if !(left..left + width).contains(&x) || !(top..top + height).contains(&y) { continue; }
             let area = self.text_area(window, caller)?;
             let fringes = self.vm.window_fringe_widths(window).map_err(internal)?.map(i64::from);

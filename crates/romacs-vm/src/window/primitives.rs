@@ -69,7 +69,7 @@ impl Vm {
         // `frame-root-window` and `frame-selected-window` take FRAME-OR-WINDOW:
         // a valid window stands for its frame (window.c WINDOW_VALID_P).
         let frame = match self.window(a) {
-            Ok(w) if !w.dead && matches!(p, Primitive::FrameSelectedWindow | Primitive::FrameRootWindow) => w.frame,
+            Ok(w) if !w.dead() && matches!(p, Primitive::FrameSelectedWindow | Primitive::FrameRootWindow) => w.frame,
             _ if p == Primitive::SelectedWindow => self.frame_value_peek(),
             _ => self.frame_arg(a)?,
         };
@@ -217,7 +217,7 @@ impl Vm {
         }
         w.left_margin = new[0];
         w.right_margin = new[1];
-        w.end_valid = false;
+        w.viewport.current = false;
         Ok(Value::TRUE)
     }
 }

@@ -103,7 +103,7 @@ impl Vm {
         let w = self.window(v)?;
         let shown_in = match self.minibuffer_host(self.top_frame(w.frame)) { Some(host) if w.mini => host, _ => w.frame };
         let frame = self.frame(shown_in).map_or([0, 0], |f| f.fringes);
-        Ok([w.fringes[0].unwrap_or(frame[0]), w.fringes[1].unwrap_or(frame[1])])
+        Ok([w.fringes.widths[0].unwrap_or(frame[0]), w.fringes.widths[1].unwrap_or(frame[1])])
     }
 
     /// `set_window_fringes` (window.c:8544): WIDTHS take effect when the text
@@ -118,22 +118,22 @@ impl Vm {
         let update = window_geometry::evaluate_fringe_update(
             w.width,
             [w.left_margin, w.right_margin],
-            w.fringes,
+            w.fringes.widths,
             new,
             frame,
             column,
         );
         let mut changed = false;
         if update.fits {
-            w.fringes = new;
+            w.fringes.widths = new;
             changed = update.widths_changed;
-            if let Some(persistent) = persistent { w.fringes_persistent = persistent; }
+            if let Some(persistent) = persistent { w.fringes.persistent = persistent; }
         }
-        if outside != w.fringes_outside_margins {
-            w.fringes_outside_margins = outside;
+        if outside != w.fringes.outside_margins {
+            w.fringes.outside_margins = outside;
             changed = true;
         }
-        if changed { w.end_valid = false; }
+        if changed { w.viewport.current = false; }
         Ok(changed)
     }
 
@@ -327,7 +327,7 @@ impl Vm {
         let mut leaves = vec![];
         self.window_leaves(self.frame(root)?.root, &mut leaves)?;
         for v in leaves {
-            self.window_mut(v)?.end_valid = false;
+            self.window_mut(v)?.viewport.current = false;
         }
         self.display_state.version += 1;
         let height = self.top_geometry(root)?.height;
@@ -582,7 +582,7 @@ impl Vm {
         for (v, x, y, w, h) in layout.geometry {
             let window = self.window_mut(v)?;
             if (window.x, window.y, window.width, window.height) != (x, y, w, h) {
-                window.end_valid = false;
+                window.viewport.current = false;
             }
             window.x = x;
             window.y = y;
@@ -652,7 +652,7 @@ impl Vm {
             index,
             width: w.width,
             height: w.height,
-            axis: SplitAxis::from_horizontal(w.horizontal),
+            axis: SplitAxis::from_horizontal(w.horizontal()),
             normal_lines,
             children,
         })
@@ -711,8 +711,7 @@ impl Vm {
             let Object::Window(w) = self.objects.entry_mut(index) else {
                 unreachable!()
             };
-            w.end_distance = distance;
-            w.end_valid = true;
+            w.viewport.record_end(distance);
         }
         Ok(())
     }
