@@ -120,16 +120,14 @@ impl TriggerBracket {
         let start = crate::host::instruction_count();
         Self { start, empty: first.zip(start).map(|(a, b)| b.saturating_sub(a)) }
     }
-}
 
-impl DisplayStats {
-    /// A trigger check opened by BRACKET ended, finding the frame STALE.
-    pub(crate) fn trigger_end(&mut self, bracket: TriggerBracket, stale: bool) {
-        self.trigger_checks += 1;
-        self.trigger_stale += u64::from(stale);
-        if let (Some(from), Some(to), Some(empty)) = (bracket.start, crate::host::instruction_count(), bracket.empty) {
-            self.trigger_instructions += to.saturating_sub(from);
-            self.trigger_empty += empty;
+    /// Close this trigger check exactly once.
+    fn close(self, stats: &mut DisplayStats, stale: bool) {
+        stats.trigger_checks += 1;
+        stats.trigger_stale += u64::from(stale);
+        if let (Some(from), Some(to), Some(empty)) = (self.start, crate::host::instruction_count(), self.empty) {
+            stats.trigger_instructions += to.saturating_sub(from);
+            stats.trigger_empty += empty;
         }
     }
 }
@@ -143,7 +141,7 @@ impl Vm {
     }
     /// The decision BRACKET began ended, finding the frame STALE or not.
     pub fn trigger_close(&mut self, bracket: TriggerBracket, stale: bool) {
-        self.display_state.stats.trigger_end(bracket, stale);
+        bracket.close(&mut self.display_state.stats, stale);
     }
     /// A redisplay cycle begins on the evaluator; `redisplay_done` ends it.
     pub fn redisplay_begin(&mut self) {

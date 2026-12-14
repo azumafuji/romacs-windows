@@ -8,6 +8,29 @@ use romacs_layout_input::{BandStretches, Face, FaceHandle, TextSlice, WindowSnap
 /// Copies of the lists a conversion read, each with its value as read.
 type ReadCopies = Vec<(Value, BoundedDatum)>;
 
+/// A window conversion owns its mutable dependencies until publication.
+/// VALUES is None after reading a form or variable no copy can compare.
+#[derive(romacs_snapshot::Snapshot)]
+pub(super) struct Conversion {
+    window: u64,
+    values: Option<Vec<Value>>,
+    /// The values are unrooted. Never follow them past a collection.
+    collections: u64,
+    strings: bool,
+}
+
+impl Conversion {
+    fn new(window: u64) -> Self {
+        Self { window, values: Some(vec![]), collections: 0, strings: false }
+    }
+}
+
+impl super::DisplayState {
+    pub(super) fn converting(&self, window: u64) -> bool {
+        self.conversion.as_ref().is_some_and(|c| c.window == window)
+    }
+}
+
 /// The buffer-local variables a window's text, faces, start or mode line
 /// read, besides its buffer's text and the window itself.
 pub(super) const DISPLAY_VARIABLES: [&str; 39] = [
@@ -260,14 +283,11 @@ impl Vm {
     /// its questions convert kept while it runs and no longer (`shown_rows`).
     fn rebuild_keeping_rows(&mut self, root: usize, slot: usize, width: u32, height: u32) -> Result<WindowSnapshot> {
         let id = self.window(self.var(root))?.id;
-        let outer = self.display_state.converting.replace(id);
+        let outer = self.display_state.conversion.replace(Conversion::new(id));
         self.display_state.walks.remove(&id);
-        self.display_state.read.clear();
-        self.display_state.read_unknown = false;
-        self.display_state.read_strings = false;
         let built = self.rebuild_window(root, slot, width, height);
         self.display_state.walks.remove(&id);
-        self.display_state.converting = outer;
+        self.display_state.conversion = outer;
         built
     }
     /// The window in ROOT redisplayed in full: its point kept visible, its
@@ -323,7 +343,7 @@ impl Vm {
         let window = self.var(root);
         let w = self.window(window)?;
         let (id, buffer) = (w.id, w.buffer);
-        let ShownText { text: TextSlice { utf8, face_runs, raw, extends }, start_byte, point_byte, faces, base, range: _, at_zv, table, merged: _, segments: _, stretches, images, wrap_flips, line_numbers, marks } = shown;
+        let ShownText { text, start_byte, point_byte, faces, base, range: _, at_zv, table, merged: _, segments: _, stretches, images, wrap_flips, line_numbers, marks } = shown;
         let (mode_line, header_line, band_stretches) = self.band_slices(root, &table, bands, band_face, header_face)?;
         let header_line_rule = self.header_line_rule(window, &table, header_line.is_some())?;
         // Before FACES is published: what it asks for is realised as it asks.
@@ -331,7 +351,7 @@ impl Vm {
         let snapshot = WindowSnapshot {
             id, width, height, start_byte, point_byte,
             buffer_version: self.display_state.version,
-            text: TextSlice { extends, utf8, face_runs, raw },
+            text,
             mode_line,
             mode_line_face: self.named(self.face_table(&table), band_face).ok_or("mode-line face required")?,
             header_line,
@@ -492,21 +512,23 @@ impl Vm {
     /// Note VALUE, a list or vector a window's conversion read, for the
     /// window to be reused only while it is as it was (`read_as_published`).
     pub(crate) fn note_read(&mut self, value: Value) {
+        if self.display_state.conversion.is_none() { return; }
         let mutable = self.cons_pair(value).is_ok() || matches!(self.object_if(value), Some(Object::Vector(_)));
-        if mutable && self.display_state.converting.is_some() {
-            self.display_state.read.push(value);
+        if mutable && let Some(conversion) = &mut self.display_state.conversion && let Some(values) = &mut conversion.values {
+            if values.is_empty() { conversion.collections = self.gc.stats.collections; }
+            values.push(value);
         }
     }
     /// Note that a window's conversion read a form's or a variable's value:
     /// it is not reused.
     pub(crate) fn note_unknown(&mut self) {
-        if self.display_state.converting.is_some() { self.display_state.read_unknown = true; }
+        if let Some(conversion) = &mut self.display_state.conversion { conversion.values = None; }
     }
     /// Note that a window's conversion showed a string: the window is reused
     /// only until some string is written in place. A window that shows none
     /// is reused whatever other code writes.
     pub(crate) fn note_string(&mut self) {
-        if self.display_state.converting.is_some() { self.display_state.read_strings = true; }
+        if let Some(conversion) = &mut self.display_state.conversion { conversion.strings = true; }
     }
     /// VALUE, a list or a vector of glyphs, as data: none where it is too
     /// large or holds what no copy compares.
@@ -523,18 +545,19 @@ impl Vm {
     /// lists KEY's variables name, with their values: none where one has no
     /// copy, and the window is not reused.
     fn read_copies(&mut self, key: &ShownKey) -> Option<Vec<(Value, BoundedDatum)>> {
-        let lists: Vec<Value> = ROW_LISTS.iter().map(|&index| key.variables[index]).filter(|&value| self.cons_pair(value).is_ok()).collect();
-        let mut read = std::mem::take(&mut self.display_state.read);
-        read.sort_unstable_by_key(|value| value.0);
-        read.dedup();
-        if std::mem::take(&mut self.display_state.read_unknown) { return None; }
-        read.into_iter().chain(lists).map(|value| Some((value, self.read_copy(value)?))).collect()
+        let conversion = self.display_state.conversion.as_mut()?;
+        let mut values = conversion.values.take()?;
+        if !values.is_empty() && conversion.collections != key.collections { return None; }
+        values.sort_unstable_by_key(|value| value.0);
+        values.dedup();
+        let lists = ROW_LISTS.iter().map(|&index| key.variables[index]).filter(|&value| self.cons_pair(value).is_ok());
+        values.into_iter().chain(lists).map(|value| Some((value, self.read_copy(value)?))).collect()
     }
     /// What the conversion that published SNAPSHOT under KEY read that changes
     /// in place: copies of its lists (`read_copies`), and the string writes and
     /// image removals so far where it showed a string or an image.
     fn reads_of(&mut self, key: &ShownKey, snapshot: &WindowSnapshot) -> (Option<ReadCopies>, Option<u64>, Option<u64>) {
-        let strings = self.display_state.read_strings.then_some(self.display_state.string_writes);
+        let strings = self.display_state.conversion.as_ref().filter(|r| r.strings).map(|_| self.display_state.string_writes);
         let images = snapshot.images.iter().any(|image| image.surface == 0).then(|| self.images.removals());
         (self.read_copies(key), strings, images)
     }
@@ -585,7 +608,7 @@ impl Vm {
             // Point's row must be one the last paint showed whole, and its
             // cursor in the text area: the point-visibility step's checks.
             let Ok(b) = self.shown_text(key.buffer) else { return Ok(None) };
-            let byte_of = |pos: i64| b.byte_of_char(crate::coordinates::CharOffset((pos - 1).max(0) as usize)).map(|at| at.0);
+            let byte_of = |pos: i64| b.byte_of_char(crate::coordinates::CharOffset::from_position(pos).unwrap_or_default()).map(|at| at.0);
             let point_byte = byte_of(point)?;
             let (start_byte, offset) = if self.display_state.segments(id).is_some() {
                 // Display elements place the cursor: on an element at point.
@@ -642,5 +665,31 @@ impl Vm {
         let known = self.display_state.previous.get(&id).map_or(0, |p| p.faces.len());
         let added = ft.faces.borrow().get(known..).unwrap_or(&[]).to_vec();
         Ok(Some(FreshBands { mode_line, header_line, band_stretches, header_line_rule, mode_line_face, header_line_face, added }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Conversion, Value, Vm};
+
+    #[test]
+    fn nested_redisplay_preserves_reads_until_a_collection_invalidates_them() {
+        let mut vm = Vm::new();
+        vm.set_frame_geometry(400, 200, 20, 10).unwrap();
+        vm.display_state.conversion = Some(Conversion::new(u64::MAX));
+        let list = vm.alloc_cons(Value::TRUE, Value::NIL);
+        vm.note_read(list);
+        vm.note_string();
+        vm.frame_snapshot(400, 200).unwrap();
+        let outer = vm.display_state.conversion.as_ref().unwrap();
+        assert_eq!(outer.window, u64::MAX);
+        assert!(outer.strings);
+        assert_eq!(outer.values.as_ref().unwrap().len(), 1);
+        let before = outer.collections;
+        vm.eval_source_raw("(garbage-collect)").unwrap();
+        let window = vm.selected_window_value().unwrap();
+        let key = vm.shown_key(window, 400, 200).unwrap();
+        assert_ne!(before, key.collections);
+        assert!(vm.read_copies(&key).is_none());
     }
 }

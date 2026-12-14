@@ -9,8 +9,8 @@ use super::headers::{HeaderPlace, HeaderRecord};
 use super::render::{BarFaces, PieceOut, kept_pieces};
 use super::spec::HeaderLook;
 use crate::{Result, Value, Vm, window::HeaderPlacement};
-use romacs_display_protocol::{Point, Rect};
-use romacs_layout_input::{BandMarks, HeaderShape, Pill, PlacedWindowSnapshot, Segment};
+use romacs_display_protocol::{Point, Rect, px};
+use romacs_layout_input::{BandMarks, FaceHandle, HeaderShape, Pill, PlacedWindowSnapshot, Segment};
 
 /// How far a floating pill stays from its pane's body's left and top edges.
 pub(super) const FLOAT_INSET_X: u32 = 8;
@@ -113,7 +113,7 @@ impl Vm {
         let row = match &self.display_state.float_fit {
             Some((r, fit, row)) if *r == revision && *fit == face => *row,
             _ => {
-                let row = self.face_row_height(vec![face.clone()], vec![0])?;
+                let row = self.face_row_height(vec![face.clone()], vec![FaceHandle(0)])?;
                 self.display_state.float_fit = Some((revision, face, row));
                 row
             }
@@ -151,8 +151,8 @@ impl Vm {
         let Some(record) = self.pane_headers.0.remove(&id) else { return Ok(None) };
         let pill = self.painted_pill(&record);
         self.pane_headers.0.insert(id, record);
-        let at = |n: i64| crate::layout_view::px_f32(u32::try_from(n).unwrap_or(0));
-        Ok(pill?.filter(|(rect, radius)| rect.contains_rounded(Point::new(at(dx), at(dy)), *radius)).map(|_| (dx, dy)))
+        let point = Point::new(px::signed(dx), px::signed(dy));
+        Ok(pill?.filter(|(rect, radius)| rect.contains_rounded(point, *radius)).map(|_| (dx, dy)))
     }
 
     /// RECORD's pill as painted across its band: its box from the pill box's
@@ -161,9 +161,9 @@ impl Vm {
         let Some((band, _)) = &record.band else { return Ok(None) };
         let Some(pill) = band.marks.segments.iter().find_map(|s| s.pill) else { return Ok(None) };
         let advances = self.band_advances(&band.faces, band.face, &band.text)?;
-        let places = band.marks.places(&band.text, crate::layout_view::px_f32(record.width), HeaderShape::Float.pad(), &advances);
-        let height = crate::layout_view::px_f32(record.height);
-        Ok(pill_span(&band.marks, &band.text.utf8, &places).map(|(start, end)| (Rect::new(start, 0.0, end - start, height), crate::layout_view::px_f32(pill.radius))))
+        let places = band.marks.places(&band.text, px::of(record.width), HeaderShape::Float.pad(), &advances);
+        let height = px::of(record.height);
+        Ok(pill_span(&band.marks, &band.text.utf8, &places).map(|(start, end)| (Rect::new(start, 0.0, end - start, height), px::of(pill.radius))))
     }
 }
 

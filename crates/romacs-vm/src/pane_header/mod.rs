@@ -7,11 +7,14 @@
 //! `romacs--pane-header-text` (`romacs-pane-header-style` `none`, and
 //! `format-mode-line`).
 use super::mode_line;
-use crate::{data::Object, Known, Result, Value, Vm};
+use crate::{coordinates::CharOffset, data::Object, Known, Result, Value, Vm};
+use romacs_display_protocol::px;
 use romacs_layout_input::Face;
 
 #[path = "spec.rs"]
 mod spec;
+#[path = "indicators.rs"]
+mod indicators;
 #[path = "render.rs"]
 mod render;
 #[path = "click.rs"]
@@ -93,6 +96,9 @@ impl Vm {
     /// window's buffer name, `frame-title-format''s content, `multiple-frames',
     /// the literal system name and mode-line changes. Neither point nor GC
     /// alone forces reformatting.
+    ///
+    /// # Errors
+    /// Returns an error when the selected buffer or its title variables cannot be read.
     pub fn frame_title_key(&mut self) -> Result<(Option<u64>, u64)> {
         use std::hash::{Hash, Hasher};
         let window = self.selected_window_value()?;
@@ -145,7 +151,7 @@ impl Vm {
                 && proc.get(crate::subprocess::Slot::Buffer) == buf
             {
                 let (serial, tick, raw, status) = (proc.serial, proc.tick, proc.raw_status, proc.get(crate::subprocess::Slot::Status));
-                let st = raw.map_or_else(|| self.content_key(status), |r| (1, r as u64));
+                let st = raw.map_or_else(|| self.content_key(status), |r| (1, i64::from(r).cast_unsigned()));
                 return (serial, tick, st);
             }
             tail = rest;
@@ -171,32 +177,23 @@ impl Vm {
     /// painter adds none.
     pub(super) fn band_advances(&mut self, faces: &[Face], face: romacs_layout_input::FaceHandle, text: &romacs_layout_input::TextSlice) -> Result<Vec<f32>> {
         if !(self.display_state.hosted && self.has_layout_host()) {
-            let (rule, column) = (self.width_rule()?, crate::layout_view::px_f32(self.window_state.column.max(1)));
-            return Ok(text.utf8.chars().map(|c| rule.width(c as u32) as f32 * column).collect());
+            let (rule, column) = (self.width_rule()?, px::of(self.window_state.column.max(1)));
+            return Ok(text.utf8.chars().map(|c| px::count(rule.width(u32::from(c))) * column).collect());
         }
         let background = faces.get(face.0 as usize).ok_or("invalid band face")?.background;
-        let input = romacs_layout_input::MeasureInput {
-            font_selection: self.display_state.font_selection_order,
-            font_alternatives: self.font_alternative_state()?,
-            fontsets: self.fontset_state(),
-            no_font: self.no_font_display(),
-            faces: faces.iter().map(|f| Face { background, decor: romacs_layout_input::Decor { boxed: None, ..f.decor }, ..f.clone() }).collect(),
-            text: text.clone(),
-        };
+        let faces = faces.iter().map(|f| Face {
+            background, decor: romacs_layout_input::Decor { boxed: None, ..f.decor }, ..f.clone()
+        }).collect();
+        let input = self.text_measure_input(faces, text.clone())?;
         self.host_band_advances(&input)
     }
 
     fn set_buffer_point_clamped(&mut self, buffer: Value, pos: i64) -> Result<()> {
-        let pos = pos.max(1) as usize;
-        match self.object_mut(buffer)? {
-            Object::Buffer(b) => {
-                let acc = b.accessible();
-                let (begv, zv) = (b.char_of_byte(acc.start)?.0 + 1, b.char_of_byte(acc.end)?.0 + 1);
-                b.point = b.byte_of_char(crate::coordinates::CharOffset(pos.clamp(begv, zv) - 1))?;
-            }
-            Object::ByteBuffer(b) => b.point = crate::coordinates::ByteOffset((pos - 1).clamp(b.restriction.start.0, b.restriction.end.0)),
-            _ => return Err("buffer required".into()),
-        }
+        let mut text = self.text_mut(buffer)?;
+        let len = text.read().len_chars();
+        let at = CharOffset::from_position(pos.max(1)).unwrap_or(CharOffset(len));
+        let byte = text.read().byte_of_char(CharOffset(at.0.min(len)))?;
+        text.set_point_clipped(byte);
         Ok(())
     }
 
@@ -216,7 +213,6 @@ impl Vm {
         self.set_var(stack, pushed);
         let prev_building = self.display_state.building_band;
         self.display_state.building_band = true;
-        self.display_state.formatting_band += 1;
         let outcome = (|| {
             let (win, r1) = self.cons_pair(self.cons_pair(self.var(stack))?.0)?;
             let (buf, _) = self.cons_pair(r1)?;
@@ -229,7 +225,6 @@ impl Vm {
             state.clip = Some(columns);
             f(self, &state)
         })();
-        self.display_state.formatting_band -= 1;
         self.display_state.building_band = prev_building;
         if let Ok((top, rest)) = self.cons_pair(self.var(stack)) {
             self.set_var(stack, if rest == Value::NIL { Value::UNBOUND } else { rest });

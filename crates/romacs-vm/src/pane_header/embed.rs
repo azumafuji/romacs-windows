@@ -5,8 +5,8 @@
 //! `header-line` face of its own on the pane's canvas.
 use super::click::ClickPiece;
 use super::mode_line::Band;
-use super::render::{BarFaces, PieceOut, SlowCache};
-use crate::{Result, Value, Vm};
+use super::render::{PieceOut, Render};
+use crate::{Result, Vm};
 use std::ops::Range;
 
 /// The key a window's expanded header line is kept under: its window, its
@@ -81,46 +81,29 @@ pub(super) fn normalized(band: &Band) -> Band {
     out
 }
 
-/// What the `header-line` segment is drawn from: whether its header shows
-/// the header line (`EmbedHeaderLine`), its window's id, its columns and
-/// those its left side takes, whether a segment on its right side shows
-/// text before it, whether its pane is the active one, and the face of
-/// its plain text.
-#[derive(Clone, Copy)]
-pub(super) struct LinePlace {
-    pub(super) embedded: bool,
-    pub(super) window: u64,
-    pub(super) columns: usize,
-    pub(super) left: usize,
-    pub(super) after: bool,
-    pub(super) active: bool,
-    pub(super) plain: Option<romacs_layout_input::FaceHandle>,
-}
-
 impl Vm {
-    /// OWNER's header line onto OUT as PLACE says, two spaces before it
-    /// after another segment's text, cut to the room its left side leaves
-    /// after its last whole segment that fits (`PieceOut::cap_segments`),
-    /// its own colours dimmed off the active pane (`BarFaces::dimmed`);
-    /// nothing where its header does not show it.
-    pub(super) fn push_header_line(&mut self, place: LinePlace, faces: &mut BarFaces, slow: &mut SlowCache, (owner, buf): (&mut Value, &mut Value),
-                                   table: &super::super::TableRef, out: &mut PieceOut) -> Result<()> {
-        let room = place.columns.saturating_sub(place.left + ROOM);
-        if !place.embedded || room < 4 { return Ok(()); }
-        let format = self.raw_header_line_format(*owner)?;
-        let motion = self.header_line_motion(*owner, format)?;
-        let name = if motion.is_some() { super::name_hash(self.buffer_state(*buf)?.name.as_deref()) } else { 0 };
-        let key = (place.window, buf.0, self.content_key(format), self.mode_line_stamp(*buf), self.gc.stats.collections, place.columns, motion, name);
+    /// Add the header line to the right of the pane's other segments,
+    /// dim its own colours off the active pane, and keep whole segments
+    /// that fit in the remaining columns.
+    pub(super) fn push_header_line(&mut self, bar: &mut Render<'_>, plain: Option<romacs_layout_input::FaceHandle>,
+                                   out: &mut PieceOut) -> Result<()> {
+        let room = bar.columns.saturating_sub(bar.left + ROOM);
+        if !bar.embedded || room < 4 { return Ok(()); }
+        let format = self.raw_header_line_format(bar.owner)?;
+        let motion = self.header_line_motion(bar.owner, format)?;
+        let name = if motion.is_some() { super::name_hash(self.buffer_state(bar.buffer)?.name.as_deref()) } else { 0 };
+        let key = (bar.window, bar.buffer.0, self.content_key(format), self.mode_line_stamp(bar.buffer),
+                   self.gc.stats.collections, bar.columns, motion, name);
         let form = self.mode_line_form(format);
-        let band = normalized(&self.cached_band(&mut slow.header_line, key, owner, buf, place.columns, move |_, _| Ok(Some(form)))?);
-        if let Some((_, kept)) = &mut slow.header_line { kept.clone_from(&band); }
+        let band = normalized(&self.cached_band(&mut bar.slow.header_line, key, &mut bar.owner, &mut bar.buffer, bar.columns, move |_, _| Ok(Some(form)))?);
+        if let Some((_, kept)) = &mut bar.slow.header_line { kept.clone_from(&band); }
         let first = out.runs.len();
-        self.push_cached_band(&band, if place.after { "  " } else { "" }, place.plain, |n| ClickPiece::Band(HEADER_LINE_BAND, n), faces, table, out);
-        if !place.active {
-            for run in out.runs[first..].iter_mut().filter(|r| Some(r.face) != place.plain) { run.face = faces.dimmed(run.face); }
+        self.push_cached_band(&band, if bar.right_text { "  " } else { "" }, plain, |n| ClickPiece::Band(HEADER_LINE_BAND, n), bar, out);
+        if bar.look.is_some_and(|look| !look.active) {
+            for run in out.runs[first..].iter_mut().filter(|r| Some(r.face) != plain) { run.face = bar.palette.dimmed(run.face); }
         }
-        let rule = (!out.text.is_ascii() || out.text.len() > room).then(|| self.buffer_width_rule(*buf)).transpose()?;
-        out.cap_segments(room, place.plain, rule.as_ref());
+        let rule = (!out.text.is_ascii() || out.text.len() > room).then(|| self.buffer_width_rule(bar.buffer)).transpose()?;
+        out.cap_segments(room, plain, rule.as_ref());
         Ok(())
     }
 }

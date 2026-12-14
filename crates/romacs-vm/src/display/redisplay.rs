@@ -1,7 +1,7 @@
 //! Redisplay hooks, point visibility, window scroll hooks, fontification,
 //! and tree-sitter deferred/ahead parse scheduling.
 use super::{Bands, mode_line};
-use crate::{Form, Result, Value, Vm, coordinates::ByteOffset, data::Object, window};
+use crate::{Form, Result, Value, Vm, coordinates::{ByteOffset, CharOffset, text_count}, data::Object, window};
 
 /// What a window does about tree-sitter faces this frame
 /// (`Vm::treesit_parse_pending`).
@@ -185,13 +185,13 @@ impl Vm {
             }
         }
         if format.is_none() && header.is_none() { return Ok(Bands::default()); }
-        self.display_state.building_band = true;
+        let outer = std::mem::replace(&mut self.display_state.building_band, true);
         let outcome = (|| {
             let state = self.mode_line_state(root, buffer_slot, text_height)?;
             let [header_line, mode_line] = self.expand_bands(root, buffer_slot, &state, [header.as_ref(), format.as_ref()])?;
-            Ok(Bands { header_line, mode_line })
+            Ok(Bands { mode_line, header_line })
         })();
-        self.display_state.building_band = false;
+        self.display_state.building_band = outer;
         outcome
     }
     /// The mode-line FORMS (header line, mode line) of the window in ROOT
@@ -209,8 +209,8 @@ impl Vm {
         let Ok(b) = self.shown_text(buffer) else {
             return Err("Unicode display buffer required".into());
         };
-        let begv = b.char_of_byte(b.accessible().start)?.0 + 1;
-        let zv = b.char_of_byte(b.accessible().end)?.0 + 1;
+        let begv = b.char_of_byte(b.accessible().start)?.position();
+        let zv = b.char_of_byte(b.accessible().end)?.position();
         // The buffer's own point, as GNU saves PT: a unibyte buffer's display
         // mirror shows a point past ZV clipped, which must not come back.
         let text = self.text(buffer)?;
@@ -218,7 +218,7 @@ impl Vm {
         let real_selected = self.selected_window_value()?;
         if self.var(root) != real_selected {
             let point = self.window_point_value(self.var(root))?.as_integer()?;
-            let point = Value::integer(point.clamp(begv as i64, zv as i64))?;
+            let point = Value::integer(point.clamp(begv, zv))?;
             self.set_buffer_point_for_window(self.var(root), point)?;
         }
         // GNU display_mode_lines (xdisp.c:28114-28156) selects W only
@@ -229,12 +229,10 @@ impl Vm {
         self.set_var(saved, real_selected);
         self.frame_mut(self.frame_value_peek())?.selected = self.var(root);
         // display_mode_lines builds the header line before the mode line.
-        self.display_state.formatting_band += 1;
         let outcome = (|| Ok([
             forms[0].map(|form| self.mode_line_expand(form, state, mode_line::Target::Display)).transpose()?,
             forms[1].map(|form| self.mode_line_expand(form, state, mode_line::Target::Display)).transpose()?,
         ]))();
-        self.display_state.formatting_band -= 1;
         self.frame_mut(self.frame_value_peek())?.selected = self.var(saved);
         self.set_var(saved, Value::UNBOUND);
         // Resolve the traced buffer again after collecting :eval, restoring
@@ -268,8 +266,8 @@ impl Vm {
         if self.variable_value(functions)? == Value::NIL {
             return Ok(false);
         }
-        let at = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
-        let first = match crate::prim::Leaf::new(self).fontify_next(window, at(start), at(end), false) {
+        let (start, end) = (text_count(start), text_count(end));
+        let first = match crate::prim::Leaf::new(self).fontify_next(window, start, end, false) {
             Ok(Some(first)) => first,
             // Nothing to call at: no Lisp runs.
             Ok(None) => return Ok(false),
@@ -278,7 +276,7 @@ impl Vm {
                 return Ok(false);
             }
         };
-        if let Err(error) = self.fontify_walk(window, first, at(end)) {
+        if let Err(error) = self.fontify_walk(window, first, end) {
             self.display_state.diagnostics.get_mut().push(format!("fontification: {error}"));
         }
         // Lisp ran: no row converted before it stands, whatever it touched.
@@ -407,13 +405,13 @@ impl Vm {
     fn treesit_view_tree(&mut self, root: usize, buffer_slot: usize, text_height: u32) -> Result<Option<crate::treesit::view::View>> {
         let window = self.var(root);
         let Some((start, end)) = self.displayed_range(window, text_height)? else { return Ok(None) };
-        let at = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
-        if !matches!(crate::prim::Leaf::new(self).fontify_next(window, at(start), at(end), false), Ok(Some(_))) {
+        let next = crate::prim::Leaf::new(self).fontify_next(window, text_count(start), text_count(end), false);
+        if !matches!(next, Ok(Some(_))) {
             return Ok(None);
         }
         let buffer = self.var(buffer_slot);
         let Ok(b) = self.shown_text(buffer) else { return Ok(None) };
-        let (from, to) = (b.byte_of_char(crate::coordinates::CharOffset(start - 1))?.0, b.byte_of_char(crate::coordinates::CharOffset(end - 1))?.0);
+        let (from, to) = (b.byte_of_char(CharOffset(start - 1))?.0, b.byte_of_char(CharOffset(end - 1))?.0);
         self.treesit_view_begin(buffer, from, to)
     }
     /// The window in ROOT, waiting for its first parse, takes the stopgap
@@ -423,8 +421,7 @@ impl Vm {
     fn treesit_stopgap(&mut self, root: usize, text_height: u32) -> Result<()> {
         let window = self.var(root);
         let Some((start, end)) = self.displayed_range(window, text_height)? else { return Ok(()) };
-        let position = |n: usize| Value::integer(i64::try_from(n).unwrap_or(i64::MAX));
-        let args = [window, position(start)?, position(end)?];
+        let args = [window, Value::integer(start)?, Value::integer(end)?];
         let call = "(lambda (window start end) (when (fboundp 'romacs-treesit--stopgap) (romacs-treesit--stopgap window start end)))";
         // REENTRY(call_prepared_source_raw, clean): the arguments are fixnums and the window, which slots[root] holds and nothing reads back after the call
         if let Err(error) = self.call_prepared_source_raw(call, &args) {
@@ -574,6 +571,9 @@ impl Vm {
     /// a thread here (`treesit::ahead`), and frames keep being built this
     /// way until it lands: the parse then costs the evaluator nothing, and
     /// no key waits for it.
+    ///
+    /// # Errors
+    /// Fails if a displayed window, its buffer or its parser cannot be inspected.
     pub fn defer_parse(&mut self) -> Result<()> {
         use crate::treesit::ahead::State;
         let (mut running, mut kept, mut limit) = (false, Vec::new(), None);
@@ -598,10 +598,9 @@ impl Vm {
                         }
                     }
                 }
-                // The trees are there: this frame's parsers take them.
-                State::Landed => {}
                 State::None if due => kept.push(window),
-                State::None => {}
+                // This frame's parsers take any trees that have landed.
+                State::Landed | State::None => {}
             }
         }
         if !running && kept.is_empty() {

@@ -5,7 +5,19 @@ use romacs_face::{
     Attribute, BoundedDatum, FaceDef, LispGraph, LiveView, NodeView,
     Slot as FaceSlot, Value as FaceValue,
 };
+use romacs_display_protocol::px;
 use romacs_layout_input::{Face, FaceHandle};
+
+mod attributes;
+pub(super) use attributes::face_of_attrs;
+
+/// Table and band handles are 32-bit indices. An exhausted palette cannot
+/// represent another face, so let its caller use the base face.
+pub(super) fn append_face(faces: &mut Vec<Face>, face: Face) -> Option<FaceHandle> {
+    let index = u32::try_from(faces.len()).ok()?;
+    faces.push(face);
+    Some(FaceHandle(index))
+}
 
 /// The faces a snapshot publishes: `default` first, then what has been
 /// shown, realised from the lface vectors the first time something asks
@@ -76,9 +88,9 @@ impl FaceTable {
         let bucket = merged.entry(hasher.finish()).or_default();
         let mut faces = self.faces.borrow_mut();
         if let Some(&known) = bucket.iter().find(|&&i| faces[i as usize] == face) { return FaceHandle(known); }
-        faces.push(face);
-        bucket.push(faces.len() as u32 - 1);
-        FaceHandle(faces.len() as u32 - 1)
+        let Some(handle) = append_face(&mut faces, face) else { return FaceHandle(0) };
+        bucket.push(handle.0);
+        handle
     }
 }
 
@@ -334,27 +346,24 @@ impl Vm {
                 work.push(alias);
                 continue;
             }
-            match symbol.zip(frame).and_then(|(s, frame)| self.painted_lface(frame, s)) {
-                Some(lface) => {
-                    let def = self.lface_definition(&name, lface);
-                    work.extend(def.inherit().unwrap_or(&[]).iter().cloned());
-                    view.define(name, Some(def));
+            let definition = if let Some(lface) = symbol.zip(frame).and_then(|(s, frame)| self.painted_lface(frame, s)) {
+                let def = self.lface_definition(&name, lface);
+                work.extend(def.inherit().unwrap_or(&[]).iter().cloned());
+                Some(def)
+            } else {
+                // What a VM without faces.el paints: its two basic faces.
+                match &*name {
+                    "default" => { let mut def = FaceDef::default(); def.reset_default(); Some(def) }
+                    "mode-line" => {
+                        let mut def = FaceDef::default();
+                        let colour = BoundedDatum::parse("\"#303030\"").expect("a colour");
+                        def.set("mode-line", ":background", &colour).expect("a colour");
+                        Some(def)
+                    }
+                    _ => None,
                 }
-                None => {
-                    // What a VM without faces.el paints: its two basic faces.
-                    let def = match &*name {
-                        "default" => { let mut def = FaceDef::default(); def.reset_default(); Some(def) }
-                        "mode-line" => {
-                            let mut def = FaceDef::default();
-                            let colour = BoundedDatum::parse("\"#303030\"").expect("a colour");
-                            def.set("mode-line", ":background", &colour).expect("a colour");
-                            Some(def)
-                        }
-                        _ => None,
-                    };
-                    view.define(name, def);
-                }
-            }
+            };
+            view.define(name, definition);
         }
     }
     /// A table of `default` under REMAP in the top-level frame whose id is
@@ -369,8 +378,8 @@ impl Vm {
         if rounded {
             view.bind(&romacs_face::Remap::empty()).map_err(|e| e.to_string())?;
             if let FaceSlot::Set(FaceValue::Height(romacs_face::Height::Absolute(height))) = view.realize("default").get(Attribute::Height) {
-                let pixels = ((*height as f64 / 10.0) * 96.0 / 72.0 + 0.5).floor();
-                let realized = (pixels * 10.0 * 72.0 / 96.0 + 0.5).floor() as i64;
+                let pixels = ((px::signed64(*height) / 10.0) * 96.0 / 72.0 + 0.5).floor();
+                let realized = px::truncate64((pixels * 10.0 * 72.0 / 96.0 + 0.5).floor());
                 if realized != *height {
                     let mut def = romacs_face::FaceSource::def(&view, "default").cloned().unwrap_or_default();
                     if let Ok(value) = BoundedDatum::parse(&realized.to_string()) && def.set("default", ":height", &value).is_ok() {
@@ -385,13 +394,13 @@ impl Vm {
         Ok(FaceTable {
             faces: std::cell::RefCell::new(vec![default]),
             index: std::cell::RefCell::new(std::iter::once(("default".to_owned(), Some(0))).collect()),
-            over: Default::default(),
-            merged: Default::default(),
-            layered: Default::default(),
+            over: std::cell::RefCell::default(),
+            merged: std::cell::RefCell::default(),
+            layered: std::cell::RefCell::default(),
             view: std::cell::RefCell::new(view),
             id,
             frame,
-            floor: Default::default(),
+            floor: std::cell::Cell::default(),
             shown: std::cell::RefCell::default(),
         })
     }
@@ -406,11 +415,8 @@ impl Vm {
             if !view.contains(name) { None }
             else if view.blank(name) { Some(0) }
             else {
-                face_of_attrs(&view.realize(name), name).ok().map(|face| {
-                    let mut faces = table.faces.borrow_mut();
-                    faces.push(face);
-                    faces.len() as u32 - 1
-                })
+                face_of_attrs(&view.realize(name), name).ok()
+                    .and_then(|face| append_face(&mut table.faces.borrow_mut(), face)).map(|h| h.0)
             }
         };
         table.index.borrow_mut().insert(name.to_owned(), handle);
@@ -589,146 +595,8 @@ impl Vm {
     }
 }
 
-/// The display's face for realized ATTRS of the face NAME.
-/// The box a face's `:box' value draws, as xfaces.c realize_gui_face reads
-/// it: N (t is 1), N pixels high above and below and |N| wide at the
-/// sides; (VWIDTH . HWIDTH), the sides' and the top and bottom's own; a
-/// colour, 1 pixel in it; a plist of `:line-width' (either form), `:color'
-/// and `:style' (`released-button', `pressed-button', or `flat-button', a
-/// line in the face's BACKGROUND unless `:color' gives one).  Widths are
-/// GNU's, limited to 1000.
-fn face_box(slot: &FaceSlot, background: [u8; 3]) -> Option<romacs_layout_input::BoxLine> {
-    use romacs_face::Datum;
-    use romacs_layout_input::BoxLine;
-    let named = |name: &str| romacs_display_protocol::x11_color_value(name).map(|(r, g, b)| [r, g, b]);
-    let width = |n: i64| n.clamp(-1000, 1000) as i16;
-    // A scalar width: |N| at the sides, N above and below.
-    let scalar = |n: i64| (width(n).saturating_abs(), width(n));
-    let pair = |head: &[Datum], tail: &Datum| match (head, tail) {
-        ([Datum::Int(v)], Datum::Int(h)) => Some((width(*v), width(*h))),
-        _ => None,
-    };
-    let line = |(vertical, horizontal): (i16, i16)| BoxLine { vertical, horizontal, color: None, style: 1 };
-    let boxed = match slot {
-        FaceSlot::Set(FaceValue::Int(n)) if *n != 0 => line(scalar(*n)),
-        FaceSlot::Set(FaceValue::Str(name)) => BoxLine { color: named(name), ..line((1, 1)) },
-        FaceSlot::Set(FaceValue::Structured(datum)) => match &**datum {
-            Datum::Dotted(head, tail) => line(pair(head, tail)?),
-            Datum::List(items) => {
-                let mut boxed = line((1, 1));
-                let mut flat = false;
-                for item in items.chunks(2) {
-                    match item {
-                        [Datum::Symbol(key), Datum::Int(n)] if &**key == ":line-width" => {
-                            (boxed.vertical, boxed.horizontal) = scalar(*n);
-                        }
-                        [Datum::Symbol(key), Datum::Dotted(head, tail)] if &**key == ":line-width" => {
-                            if let Some(widths) = pair(head, tail) { (boxed.vertical, boxed.horizontal) = widths; }
-                        }
-                        [Datum::Symbol(key), Datum::Str(name)] if &**key == ":color" => boxed.color = named(name),
-                        [Datum::Symbol(key), Datum::Symbol(style)] if &**key == ":style" => match &**style {
-                            "released-button" => boxed.style = 2,
-                            "pressed-button" => boxed.style = 3,
-                            "flat-button" => flat = true,
-                            _ => {}
-                        },
-                        _ => {}
-                    }
-                }
-                // A flat button is a plain line, in the background unless
-                // its colour is given.
-                if flat { boxed.style = 1; boxed.color = boxed.color.or(Some(background)); }
-                boxed
-            }
-            _ => line((1, 1)),
-        },
-        _ => return None,
-    };
-    (boxed.vertical != 0 || boxed.horizontal != 0).then_some(boxed)
-}
-
 pub(super) fn decorated(face: &Face) -> bool {
     face.decor != romacs_layout_input::Decor::default()
-}
-
-/// The line a face's `:underline` (UNDERLINE), `:overline` or
-/// `:strike-through` value draws, as xfaces.c `realize_gui_face` reads it:
-/// t, the face's foreground; a colour, that colour; for an underline a
-/// plist of `:color` (a colour, or `foreground-color`) and `:style`
-/// (`line`, `double-line`, `wave`, `dots`, `dashes`).  An unknown colour
-/// is the foreground, as GNU's is when it cannot be loaded.
-fn face_line(slot: &FaceSlot, underline: bool) -> Option<romacs_layout_input::Line> {
-    use romacs_layout_input::Line;
-    let named = |name: &str| romacs_display_protocol::x11_color_value(name).map(|(r, g, b)| [r, g, b]);
-    match slot {
-        FaceSlot::Set(FaceValue::Bool(true)) => Some(Line { style: 1, color: None, position: None }),
-        FaceSlot::Set(FaceValue::Str(name)) => Some(Line { style: 1, color: named(name), position: None }),
-        FaceSlot::Set(FaceValue::Structured(datum)) if underline => {
-            let romacs_face::Datum::List(items) = &**datum else { return Some(Line { style: 1, color: None, position: None }) };
-            let (mut style, mut color, mut position) = (1, None, None);
-            for pair in items.chunks(2) {
-                match pair {
-                    [romacs_face::Datum::Symbol(key), romacs_face::Datum::Str(name)] if &**key == ":color" => color = named(name),
-                    [romacs_face::Datum::Symbol(key), romacs_face::Datum::Symbol(value)] if &**key == ":style" => {
-                        style = match &**value { "double-line" => 2, "wave" => 3, "dots" => 4, "dashes" => 5, _ => 1 };
-                    }
-                    // `:position t' puts it at the descent line, N that many
-                    // pixels above it.
-                    [romacs_face::Datum::Symbol(key), romacs_face::Datum::T] if &**key == ":position" => position = Some(0),
-                    [romacs_face::Datum::Symbol(key), romacs_face::Datum::Int(n)] if &**key == ":position" =>
-                        position = Some((*n).clamp(0, i64::from(u16::MAX)) as u16),
-                    _ => {}
-                }
-            }
-            Some(Line { style, color, position })
-        }
-        FaceSlot::Set(FaceValue::Structured(_)) => Some(Line { style: 1, color: None, position: None }),
-        _ => None,
-    }
-}
-
-/// THEME with its `default' face's height the point size of the font it
-/// opens, as GNU's frame keeps it (xfaces.c set_lface_from_font: a height of
-/// 140 opens 19 pixels at 96 dpi, which is 143): the height a remapping's
-/// relative `:height' scales (text-scale-mode, face-remap-add-relative).
-pub(super) fn face_of_attrs(attrs: &romacs_face::Attrs, name: &str) -> Result<Face> {
-    let string = |a| match attrs.get(a) {
-        FaceSlot::Set(FaceValue::Str(s)) => Ok(s.to_string()),
-        _ => Err("face string required".to_owned()),
-    };
-    let color = |a| -> Result<[u8; 3]> {
-        let s = string(a)?;
-        let (red, green, blue) = romacs_display_protocol::x11_color_value(&s)
-            .ok_or_else(|| format!("invalid face colour {s:?} for {name}"))?;
-        Ok([red, green, blue])
-    };
-    let size = match attrs.get(Attribute::Height) {
-        FaceSlot::Set(FaceValue::Height(romacs_face::Height::Absolute(h))) => {
-            *h as f32 * 96.0 / 720.0
-        }
-        _ => return Err("absolute face height required".into()),
-    };
-    let symbol = |a| match attrs.get(a) { FaceSlot::Set(FaceValue::Symbol(s)) => Some(s.to_string()), _ => None };
-    // xfaces.c realize_gui_face: inverse video swaps the realised colours.
-    let inverse = matches!(attrs.get(Attribute::InverseVideo), FaceSlot::Set(FaceValue::Bool(true)));
-    let (foreground, background) = (color(Attribute::Foreground)?, color(Attribute::Background)?);
-    let (foreground, background) = if inverse { (background, foreground) } else { (foreground, background) };
-    let decor = romacs_layout_input::Decor {
-        underline: face_line(attrs.get(Attribute::Underline), true),
-        overline: face_line(attrs.get(Attribute::Overline), false),
-        strike: face_line(attrs.get(Attribute::StrikeThrough), false),
-        boxed: face_box(attrs.get(Attribute::Box), background),
-    };
-    Ok(Face {
-        decor,
-        foreground,
-        background,
-        family: string(Attribute::Family)?,
-        pixel_size: size,
-        weight: symbol(Attribute::Weight).map_or(400, |w| romacs_face::attr::css_weight(&w)),
-        italic: symbol(Attribute::Slant).is_some_and(|s| matches!(s.as_str(), "italic" | "i" | "ot" | "oblique" | "o")),
-        width: symbol(Attribute::Width).map_or(5, |w| romacs_face::attr::width_class(&w)),
-    })
 }
 
 #[cfg(test)]
