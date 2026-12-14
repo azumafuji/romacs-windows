@@ -45,10 +45,7 @@ fn syntax(position: usize) -> Error {
 }
 
 fn count_value(cx: &mut Leaf<'_>, count: usize) -> Value {
-    i64::try_from(count)
-        .ok()
-        .and_then(Value::fixnum)
-        .unwrap_or_else(|| cx.bigint(num_bigint::BigInt::from(count)))
+    Value::fixnum(count).unwrap_or_else(|| cx.bigint(num_bigint::BigInt::from(count)))
 }
 
 fn quoted_span(event: Event) -> Range<usize> {
@@ -94,7 +91,7 @@ impl Parser<'_, '_> {
             .input
             .bytes(self.cx.vm)
             .map_or(&[][..], |bytes| &bytes[..position.min(bytes.len())]);
-        let line = before.iter().filter(|&&c| c == b'\n').count() + 1;
+        let line = memchr::memchr_iter(b'\n', before).count() + 1;
         let position = if self.multibyte {
             before.iter().filter(|&&c| c & 0xc0 != 0x80).count()
         } else {
