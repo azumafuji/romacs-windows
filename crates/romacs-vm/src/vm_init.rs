@@ -1,6 +1,6 @@
 //! VM construction, built-in primitive registration, and startup special declarations.
 use crate::{
-    CALL_OBSERVING, CALL_PROFILER, HashSet, LocalZone, PRIMITIVES,
+    CALL_OBSERVING, CALL_PROFILER, HashSet, PRIMITIVES,
     Primitive, Result, Value, Vm, buffer_order, cell_pairs,
     change_hold, char_table, charset, command_loop, command_set, display, environment, file_watch,
     forwarded, frozen, functions, gc_image, gc_mark, handle, isolate, known, loader, macro_record,
@@ -107,8 +107,7 @@ impl Vm {
             random: random::Random::from_entropy(),
             tracking: None,
             map_cursors: crate::map_keymap::Cursors::default(),
-            local_zone: LocalZone::Process,
-            zone_cache: None,
+            time_zone: prim::prims::time_zone::TimeZone::default(),
             recent_keys: crate::command::RecentKeys::default(),
             conses: crate::table::Table::default(),
             objects: crate::table::Table::default(),

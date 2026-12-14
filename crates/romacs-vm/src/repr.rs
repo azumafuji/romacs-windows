@@ -389,12 +389,6 @@ pub(crate) enum SpecialKind {
     Global = 2,
 }
 
-/// timefns.c's local time zone after set-time-zone-rule: the process's
-/// TZ (the start), the system wall clock (nil or `wall`), GNU's `utc_tz`
-/// (t or 0), or a rule string.
-#[derive(Clone, romacs_snapshot::Snapshot)]
-pub(crate) enum LocalZone { Process, Wall, Utc, Rule(String) }
-
 /// `Vm::call_flags` bit: profiler, debug-on-next-call, or debug-on-exit is active.
 pub(crate) const CALL_PROFILER: u8 = 1 << 0;
 /// `Vm::call_flags` bit: startup call observation is active (`Backtrace::observe`).
