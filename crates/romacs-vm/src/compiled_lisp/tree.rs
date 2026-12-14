@@ -33,8 +33,12 @@ pub(super) enum Outcome {
 
 /// Compile every file of the configured installation's Lisp trees whose
 /// artifact does not hold, JOBS at a time, then maintain the store once.
-/// The summary, as JSON; Err when this process cannot compile into a
-/// usable store, said before anything runs.
+/// Return the summary as JSON.
+///
+/// # Errors
+///
+/// Compilation requires a configured compiler, a world and a writable
+/// store. Failure to prune the store after compilation also returns Err.
 pub fn compile_tree(jobs: usize) -> std::result::Result<Json, String> {
     let started = host::monotonic();
     let configured = configured().ok_or("compiled Lisp is off in this process (ROMACS_COMPILED_LISP, ROMACS_WORLD)")?;
@@ -45,7 +49,7 @@ pub fn compile_tree(jobs: usize) -> std::result::Result<Json, String> {
     private_dir(&config.store)?;
     let mut files = tree_files(&config.runtime);
     // The longest compiles first: the run ends soonest.
-    files.sort_by_key(|path| std::cmp::Reverse(host::metadata(path).map(|m| m.len()).unwrap_or(0)));
+    files.sort_by_key(|path| std::cmp::Reverse(host::metadata(path).map_or(0, |m| m.len())));
     let mut outcomes = Vec::with_capacity(files.len());
     let mut queue: VecDeque<PathBuf> = files.into();
     // The first compile runs alone: it makes the compile world when there
@@ -67,48 +71,51 @@ pub fn compile_tree(jobs: usize) -> std::result::Result<Json, String> {
         load_path.as_deref().and_then(|load_path| held(configured, path, load_path))
             .unwrap_or_else(|| compile_child(configured, path).0)
     }));
+    summarize(&config.store, &outcomes, started)
+}
+
+fn summarize(store: &Path, outcomes: &[(PathBuf, Outcome)], started: std::time::Instant) -> std::result::Result<Json, String> {
     // Every artifact the run stands for is used now, as far as pruning
     // goes, and kept by this maintenance whatever the budget.
     let keep: HashSet<PathBuf> = outcomes.iter().filter_map(|(source, outcome)| match outcome {
         Outcome::Published { artifact, .. } => {
-            store::note_use(&config.store, artifact, source);
+            store::note_use(store, artifact, source);
             Some(artifact.clone())
         }
         Outcome::Failed(_) => None,
     }).collect();
     let kept_bytes: u64 = keep.iter().filter_map(|path| host::metadata(path).ok()).map(|m| m.len()).sum();
-    let pruned = store::prune(&config.store, store::BUDGET, &keep).map_err(|e| format!("{}: prune: {e}", config.store.display()))?;
+    let pruned = store::prune(store, store::BUDGET, &keep).map_err(|e| format!("{}: prune: {e}", store.display()))?;
     let lost: Vec<String> = keep.iter().filter(|path| store::open(path).is_err()).map(|p| p.display().to_string()).collect();
-    let mut summary = json!({
-        "store": config.store,
+    let store_bytes = tree_bytes(store);
+    let seconds = host::monotonic().saturating_duration_since(started).as_secs_f64();
+    let (mut compiled, mut compiled_before, mut held) = (0usize, 0usize, 0usize);
+    let (mut source_only, mut errors, mut failed) = (vec![], vec![], vec![]);
+    for (source, outcome) in outcomes {
+        let report = |why: &str| json!({"file": source.display().to_string(), "why": why});
+        if let Outcome::Published { held: true, .. } = outcome {
+            held += 1;
+        }
+        match outcome {
+            Outcome::Published { held: true, status: store::Status::Compiled, .. } => compiled_before += 1,
+            Outcome::Published { status: store::Status::Compiled, .. } => compiled += 1,
+            Outcome::Published { status: store::Status::Source(why), .. } => source_only.push(report(why)),
+            Outcome::Published { status: store::Status::Error(why), .. } => errors.push(report(why)),
+            Outcome::Failed(why) => failed.push(report(why)),
+        }
+    }
+    Ok(json!({
+        "store": store,
         "files": outcomes.len(),
-        "compiled": 0, "compiled_before": 0, "held": 0,
-        "source_only": [], "errors": [], "failed": [],
+        "compiled": compiled, "compiled_before": compiled_before, "held": held,
+        "source_only": source_only, "errors": errors, "failed": failed,
         "lost": lost,
         "artifact_bytes": kept_bytes,
         "over_budget": kept_bytes > store::BUDGET,
         "pruned": pruned.len(),
-        "store_bytes": tree_bytes(&config.store),
-        "seconds": host::monotonic().saturating_duration_since(started).as_secs_f64(),
-    });
-    for (source, outcome) in &outcomes {
-        let file = source.display().to_string();
-        if let Outcome::Published { held: true, .. } = outcome {
-            summary["held"] = json!(summary["held"].as_u64().unwrap_or(0) + 1);
-        }
-        let (field, entry) = match outcome {
-            Outcome::Published { held: true, status: store::Status::Compiled, .. } => ("compiled_before", None),
-            Outcome::Published { status: store::Status::Compiled, .. } => ("compiled", None),
-            Outcome::Published { status: store::Status::Source(why), .. } => ("source_only", Some(why.clone())),
-            Outcome::Published { status: store::Status::Error(why), .. } => ("errors", Some(why.clone())),
-            Outcome::Failed(why) => ("failed", Some(why.clone())),
-        };
-        match entry {
-            None => summary[field] = json!(summary[field].as_u64().unwrap_or(0) + 1),
-            Some(why) => summary[field].as_array_mut().expect("a list").push(json!({"file": file, "why": why})),
-        }
-    }
-    Ok(summary)
+        "store_bytes": store_bytes,
+        "seconds": seconds,
+    }))
 }
 
 /// WORK done on each of ITEMS by JOBS threads at once, in no set order.

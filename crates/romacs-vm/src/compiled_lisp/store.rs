@@ -429,7 +429,11 @@ fn remove_generation(dir: &Path, removed: &mut Vec<PathBuf>) {
 
 /// The CURRENT generation's use log rewritten to KEPT's lines, in order.
 fn rewrite_use_log(current: &Path, kept: &[(usize, String)]) -> std::io::Result<()> {
-    let text: String = kept.iter().map(|(_, line)| format!("{line}\n")).collect();
+    let mut text = String::new();
+    for (_, line) in kept {
+        text.push_str(line);
+        text.push('\n');
+    }
     let temporary = current.join(format!(".use.log.{}", host::pid()));
     // HOST(via prune): reached from the store's entry
     host::write_store_file(&temporary, text)?;
@@ -481,20 +485,23 @@ pub(crate) fn source_digest(store: &Path, source: &Path) -> std::io::Result<[u8;
     let ids = store.join("ids");
     let cached = ids.join(&identity);
     let cached_digest = host::read_store_file(&cached).ok().and_then(|text| {
-        (0..32).map(|i| u8::from_str_radix(text.get(2 * i..2 * i + 2)?, 16).ok()).collect::<Option<Vec<u8>>>()
-    });
-    let digest = match cached_digest {
-        Some(digest) => digest.try_into().expect("32 bytes"),
-        None => {
-            use std::io::Read;
-            let mut bytes = vec![];
-            (&file).read_to_end(&mut bytes)?;
-            let digest: [u8; 32] = Sha256::digest(&bytes).into();
-            if subdir(store).and_then(|()| subdir(&ids)).is_ok() {
-                let _ = host::write_store_file(&cached, hex(&digest));
-            }
-            digest
+        let mut digest = [0; 32];
+        for (i, byte) in digest.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(text.get(2 * i..2 * i + 2)?, 16).ok()?;
         }
+        Some(digest)
+    });
+    let digest = if let Some(digest) = cached_digest {
+        digest
+    } else {
+        use std::io::Read;
+        let mut bytes = vec![];
+        (&file).read_to_end(&mut bytes)?;
+        let digest: [u8; 32] = Sha256::digest(&bytes).into();
+        if subdir(store).and_then(|()| subdir(&ids)).is_ok() {
+            let _ = host::write_store_file(&cached, hex(&digest));
+        }
+        digest
     };
     MEMO.lock().unwrap().get_or_insert_default().insert(source.to_owned(), (identity, digest));
     Ok(digest)

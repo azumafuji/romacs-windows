@@ -241,7 +241,7 @@ impl Vm {
     ) -> Result<usize> {
         let Some(iform) = iform else {
             let result = self.lambda_with_metadata(builder, params, executable, exposed)?;
-            return Ok(if let Some(doc) = doc_register { self.closure_native_call(builder, Primitive::ClosureDocument, &[result, doc]) } else { result });
+            return Ok(if let Some(doc) = doc_register { Self::native_call(builder, Primitive::ClosureDocument.value(), &[result, doc]) } else { result });
         };
         // make-interpreted-closure (eval.c:539-544): the spec is (car (cdr
         // IFORM)); a non-nil cdr after it is MODES, kept with it as
@@ -278,7 +278,7 @@ impl Vm {
                 let modes_value = self.literal(&modes)?;
                 let modes_reg = builder.reg();
                 builder.emit(Op::Const(modes_reg, modes_value));
-                self.closure_native_call(builder, Primitive::Vector, &[spec_reg, modes_reg])
+                Self::native_call(builder, Primitive::Vector.value(), &[spec_reg, modes_reg])
             }
             None => spec_reg,
         };
@@ -293,7 +293,7 @@ impl Vm {
         let result = Self::native_call(builder, register, &[closure, spec_reg, thunk]);
         let result = if exposed { self.expose_closure(builder, params, executable, result)? } else { result };
         let doc = match doc_register { Some(doc) => doc, None => { let doc = builder.reg(); builder.emit(Op::Const(doc, Value::NIL)); doc } };
-        Ok(self.closure_native_call(builder, Primitive::ClosureDocument, &[result, doc, spec_reg]))
+        Ok(Self::native_call(builder, Primitive::ClosureDocument.value(), &[result, doc, spec_reg]))
     }
     pub(super) fn initialize_command_bindings(&mut self, global: Value) {
         for (code, name) in [

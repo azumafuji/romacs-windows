@@ -40,7 +40,7 @@ pub(crate) fn read_string<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Op
         let all = vm.str_view(stream).expect("a string stream").bytes.len();
         all - vm.str_view_from(stream, start).expect("a string stream").bytes.len()
     });
-    parse::read_input(m, gc, (Input::String { root, byte, character: start, end }, None), b, move |vm, b, read, _| then(vm, b, read))
+    parse::read_input(m, gc, (Input::String { root, byte, character: start, end, cacheable: true }, None), b, move |vm, b, read, _| then(vm, b, read))
 }
 
 /// The stream rooted at ROOT read under the permission: a string, a buffer
@@ -58,7 +58,7 @@ pub(crate) fn read_stream<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc
         (vm.str_view(stream).map(|view| view.len()), buffer, point.unwrap_or(0))
     });
     let input = match (length, buffer) {
-        (Some(end), _) => Input::String { root, byte: 0, character: 0, end },
+        (Some(end), _) => Input::String { root, byte: 0, character: 0, end, cacheable: true },
         (None, true) => Input::Buffer { root },
         (None, false) => Input::Function { root },
     };
@@ -152,7 +152,7 @@ impl Vm {
         if value.tag() != 3 {
             return self.datum_atom(value, mode);
         }
-        let head = self.cons_pair(value).map(|(head, _)| self.sympos_bare(head)).unwrap_or(Value::NIL);
+        let head = self.cons_pair(value).map_or(Value::NIL, |(head, _)| self.sympos_bare(head));
         if let Some(quoted) = self.eval_object_quote(value, head, mode) {
             return Ok(self.eval_quoted_form(quoted));
         }
@@ -292,32 +292,38 @@ impl Vm {
             return false;
         }
         let mut entered = vec![];
-        let mut children = vec![];
-        let mut tail = value;
-        while tail.tag() == 3 {
-            if !open.insert(tail.0) {
-                entered.iter().for_each(|v| { open.remove(v); });
-                return false;
+        let spelled = 'check: {
+            let mut children = vec![];
+            let mut tail = value;
+            while tail.tag() == 3 {
+                if !open.insert(tail.0) {
+                    break 'check false;
+                }
+                entered.push(tail.0);
+                let Ok((car, cdr)) = self.cons_pair(tail) else { break };
+                children.push(car);
+                tail = cdr;
             }
-            entered.push(tail.0);
-            let Ok((car, cdr)) = self.cons_pair(tail) else { break };
-            children.push(car);
-            tail = cdr;
+            if let Some(Object::Vector(items)) = self.object_if(tail) {
+                if !open.insert(tail.0) {
+                    break 'check false;
+                }
+                entered.push(tail.0);
+                children.extend_from_slice(items);
+            } else if tail != value { children.push(tail); }
+            children.iter().all(|&child| self.spellable(child, depth + 1, open, positions))
+        };
+        for key in entered {
+            open.remove(&key);
         }
-        if let Some(Object::Vector(items)) = self.object_if(tail) {
-            if !open.insert(tail.0) {
-                entered.iter().for_each(|v| { open.remove(v); });
-                return false;
-            }
-            entered.push(tail.0);
-            children.extend_from_slice(items);
-        } else if tail != value { children.push(tail); }
-        let spelled = children.iter().all(|&child| self.spellable(child, depth + 1, open, positions));
-        entered.iter().for_each(|v| { open.remove(v); });
         spelled
     }
     /// Compile source as one progn for readable IR inspection, without executing.
     /// Source-file eval still executes top-level forms sequentially.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reader or compiler error if a form cannot be read or compiled.
     pub fn compile_source(&mut self, source: &str) -> Result<usize> {
         let form = self.source_progn(source)?;
         // REENTRY(compile, held): an open compiler builder holds collection

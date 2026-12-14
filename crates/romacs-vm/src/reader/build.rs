@@ -2,13 +2,13 @@
 //! takes plain data (a token, a radix, root indices) and makes or reads the
 //! Values, leaving what it made in `external_roots` and returning the index.
 //! Nothing here calls Lisp but a pending variable's force, which is held.
-use crate::coordinates::ByteOffset;
+use crate::coordinates::{ByteOffset, CharOffset};
 use crate::gc::RootFrame;
 use crate::{Result, Value, Vm, data::Object};
 
 /// A leaf's datum, rooted: its index in `external_roots`; or the error's text
 /// and, when GNU's condition is known, the root of its `(CONDITION . DATA)`.
-pub(super) type Built = std::result::Result<usize, (String, Option<usize>)>;
+pub(super) type Built<T = usize> = std::result::Result<T, (String, Option<usize>)>;
 
 impl Vm {
     /// lread.c `oblookup_considering_shorthand`: the name TOKEN reads as under
@@ -121,15 +121,16 @@ impl Vm {
         while out.len() < n && at < end {
             // An ASCII run is taken from the text where it lies; ASCII
             // is never a raw byte's placeholder, so it is its own code.
-            let room = (end - at).min(n - out.len());
-            let ascii = push_ascii(&mut out, text.chunk_from(at), room);
+            let remaining = (end - at).min(n - out.len());
+            let ascii = push_ascii(&mut out, text.chunk_from(at), remaining);
             if ascii > 0 {
                 at += ascii;
                 continue;
             }
             let c = text
                 .char_at(ByteOffset(at))?
-                .ok_or("invalid buffer reader point")? as u32;
+                .and_then(|code| u32::try_from(code).ok())
+                .ok_or("invalid buffer reader point")?;
             if multibyte {
                 let width = crate::lstring::char_string(c, &mut [0; 5]);
                 out.push((c, width_u8(width)));
@@ -224,19 +225,19 @@ fn push_ascii(out: &mut Vec<(u32, u8)>, bytes: &[u8], n: usize) -> usize {
 /// one's code and width, as `string_char` reads them one at a time.
 pub(super) fn string_chars(vm: &mut Vm, (root, mut byte, n): (usize, usize, usize)) -> Result<Vec<(u32, u8)>> {
     let view = vm.str_view(vm.mutator.external_roots[root]).ok_or("string stream no longer exists")?;
-    let (bytes, multibyte) = (view.bytes(), view.is_multibyte());
+    let (source, multibyte) = (view.bytes(), view.is_multibyte());
     // The characters up to the first the string no longer holds (Lisp may
     // have shortened it): the reader errs only if it reaches that one.
     let mut out = Vec::with_capacity(n);
     while out.len() < n {
         // An ASCII run is its own codes, one byte each, in either representation.
-        let room = n - out.len();
-        let ascii = push_ascii(&mut out, bytes.get(byte..).unwrap_or_default(), room);
+        let remaining = n - out.len();
+        let ascii = push_ascii(&mut out, source.get(byte..).unwrap_or_default(), remaining);
         if ascii > 0 {
             byte += ascii;
             continue;
         }
-        let decoded = bytes.get(byte..).filter(|b| !b.is_empty()).ok_or_else(|| "string stream changed length".into())
+        let decoded = source.get(byte..).filter(|b| !b.is_empty()).ok_or_else(|| "string stream changed length".into())
             .and_then(|rest| super::parse::string_input_char(rest, multibyte));
         match decoded {
             Ok((c, width)) => {
@@ -373,12 +374,11 @@ fn decimal_integer(token: &str) -> Option<&str> {
 fn number(vm: &mut Vm, token: &str) -> Result<Option<usize>> {
     if let Some(integer) = decimal_integer(token) {
         // A fixnum when it fits, else a bignum.
-        let value = match integer.parse::<i64>().ok().and_then(|n| Value::integer(n).ok()) {
-            Some(value) => value,
-            None => {
-                let n: num_bigint::BigInt = integer.parse().map_err(|_| "invalid integer")?;
-                vm.bigint(n)
-            }
+        let value = if let Some(value) = integer.parse::<i64>().ok().and_then(Value::fixnum) {
+            value
+        } else {
+            let n: num_bigint::BigInt = integer.parse().map_err(|_| "invalid integer")?;
+            vm.bigint(n)
         };
         return Ok(Some(keep(vm, value)));
     }
@@ -427,24 +427,19 @@ fn special_float(token: &str) -> Option<f64> {
 /// The string literal of the characters S: multibyte when UNICODE (GNU
 /// `read_string_literal`: only for a character above 127 that is not a raw byte).
 pub(super) fn string_literal(vm: &mut Vm, (s, unicode): (&[u32], bool)) -> usize {
-    let value = if unicode {
-        let mut bytes = Vec::new();
+    let bytes = if unicode {
+        let mut bytes = Vec::with_capacity(s.len());
         for &c in s {
             let mut encoded = [0; 5];
             let n = crate::lstring::char_string(c, &mut encoded);
             bytes.extend_from_slice(&encoded[..n]);
         }
-        vm.make_lisp_string(bytes, true)
+        bytes
     } else {
-        let bytes = s.iter().map(|&c| if c >= 0x3f_ff_80 { (c - 0x3f_ff_00) as u8 } else { c as u8 }).collect::<Vec<_>>();
-        // A unibyte literal with bytes above 127 ("\351") is a byte string;
-        // ASCII keeps its string slot.
-        if bytes.is_ascii() {
-            vm.allocate_object(Object::String(Box::new(crate::data::LispString::from_bytes(bytes, false))))
-        } else {
-            vm.make_lisp_string(bytes, false)
-        }
+        // ASCII and byte8 codes both carry the original byte in the low octet.
+        s.iter().map(|code| code.to_le_bytes()[0]).collect()
     };
+    let value = vm.make_lisp_string(bytes, unicode);
     keep(vm, value)
 }
 /// The list or, when VECTOR, the vector of the values rooted at VALUES, a
@@ -506,63 +501,75 @@ pub(super) fn property_string(vm: &mut Vm, roots: &[usize]) -> Built {
     if !(roots.len() - 1).is_multiple_of(3) {
         return Err(syntax(vm, "Invalid string property list"));
     }
-    let plain = |e: String| (e, None);
     for triple in roots[1..].chunks_exact(3) {
         let start = vm.mutator.external_roots[triple[0]];
         let end = vm.mutator.external_roots[triple[1]];
         let plist = vm.mutator.external_roots[triple[2]];
-        let integerp = vm.intern("integer-or-marker-p");
-        let Some(a) = start.integer_value() else {
-            return Err(("invalid property start".into(), Some(condition(vm, "wrong-type-argument", &[integerp, start]))));
-        };
-        let Some(b) = end.integer_value() else {
-            return Err(("invalid property end".into(), Some(condition(vm, "wrong-type-argument", &[integerp, end]))));
-        };
-        let length = vm.str_view(value).unwrap().len();
-        if a < 0 || b < 0 || a as usize > length || b as usize > length {
-            return Err(("property range".into(), Some(condition(vm, "args-out-of-range", &[start, end]))));
+        let range = property_range(vm, value, start, end)?;
+        let pairs = property_pairs(vm, plist)?;
+        let uninterned = pairs.iter().any(|(key, _)| vm.is_uninterned_key(*key));
+        let stored: Vec<_> = pairs.into_iter().map(|(key, v)| {
+            (crate::store_val::store_key(key), vm.intern_store_val(v), romacs_store::Typed::None)
+        }).collect();
+        // Promote a byte string once. Later runs use the same string and its cursors.
+        let object = vm.object_mut(value).map_err(|e| (e, None))?;
+        if let Object::Bytes(bytes) = object {
+            let string = crate::data::LispString::from_bytes(std::mem::take(bytes), false);
+            *object = crate::data::string_object(string);
         }
-        let (a, b) = if a <= b { (a as usize, b as usize) } else { (b as usize, a as usize) };
-        let view = vm.str_view(value).unwrap();
-        let width = |code| crate::lstring::char_string(code, &mut [0; 5]);
-        let offset = |n| if view.is_multibyte() { view.chars().take(n).map(width).sum() } else { n };
-        let range = ByteOffset(offset(a))..ByteOffset(offset(b));
-        let mut pairs = Vec::new();
-        let mut cursor = plist;
-        while cursor != Value::NIL {
-            let (key, tail) = vm.cons_pair(cursor).map_err(plain)?;
-            if tail == Value::NIL {
-                return Err(error(vm, "Odd length text property list".into(), false));
-            }
-            let (val, tail) = vm.cons_pair(tail).map_err(plain)?;
-            let Some(key) = crate::properties::Key::of(key) else {
-                return Err(plain("reader properties require symbol keys".into()));
-            };
-            if pairs.iter().any(|(previous, _)| *previous == key) {
-                return Err(error(vm, "Reader cannot retain duplicate text property keys".into(), false));
-            }
-            pairs.push((key, val));
-            cursor = tail;
-            if pairs.len() > vm.list_limit() {
-                return Err(plain("circular property list".into()));
-            }
-        }
-        // The new literal may be an unibyte Bytes object: promote while preserving representation.
-        let view = vm.str_view(value).unwrap();
-        let mut string = crate::data::LispString::from_bytes(view.bytes().to_vec(), view.is_multibyte());
-        if let Object::String(s) | Object::RawString(s) = vm.object(value).map_err(plain)? {
-            string.properties = s.properties.clone();
-        }
-        let uninterned = pairs.iter().any(|(k, _)| vm.is_uninterned_key(*k));
-        let store_pairs: Vec<_> = pairs.into_iter().map(|(k, v)| (crate::store_val::store_key(k), vm.intern_store_val(v), romacs_store::Typed::None)).collect();
-        string.properties.set_props(string.bytes().len(), range.start.0..range.end.0, romacs_store::PropSet::from_pairs(&store_pairs), uninterned);
-        *vm.objects.entry_mut(value.index(0).map_err(plain)? - 1) = if string.is_utf8() {
-            Object::String(Box::new(string))
-        } else {
-            Object::RawString(Box::new(string))
-        };
+        let (Object::String(string) | Object::RawString(string)) = object else { return Err(syntax(vm, "#")) };
+        string.properties.set_props(string.bytes().len(), range, romacs_store::PropSet::from_pairs(&stored), uninterned);
     }
     Ok(root)
+}
+
+/// Both endpoints must be integers before their bounds are checked.
+/// The property store takes ordered byte offsets, the literal takes characters.
+fn property_range(vm: &mut Vm, value: Value, start: Value, end: Value) -> Built<std::ops::Range<usize>> {
+    let integerp = vm.intern("integer-or-marker-p");
+    for (index, endpoint) in [(start, "start"), (end, "end")] {
+        if index.integer_value().is_none() {
+            let signal = condition(vm, "wrong-type-argument", &[integerp, index]);
+            return Err((format!("invalid property {endpoint}"), Some(signal)));
+        }
+    }
+    let byte = |index: Value| {
+        let at = index.index_value()?;
+        match vm.object_if(value)? {
+            Object::String(s) | Object::RawString(s) => s.byte_offset(CharOffset(at)),
+            Object::Bytes(bytes) if at <= bytes.len() => Some(at),
+            _ => None,
+        }
+    };
+    let (Some(a), Some(b)) = (byte(start), byte(end)) else {
+        return Err(("property range".into(), Some(condition(vm, "args-out-of-range", &[start, end]))));
+    };
+    Ok(a.min(b)..a.max(b))
+}
+
+fn property_pairs(vm: &mut Vm, plist: Value) -> Built<Vec<(crate::properties::Key, Value)>> {
+    let plain = |e: String| (e, None);
+    let mut pairs = Vec::new();
+    let mut cursor = plist;
+    while cursor != Value::NIL {
+        let (key, tail) = vm.cons_pair(cursor).map_err(plain)?;
+        if tail == Value::NIL {
+            return Err(error(vm, "Odd length text property list".into(), false));
+        }
+        let (val, tail) = vm.cons_pair(tail).map_err(plain)?;
+        let Some(key) = crate::properties::Key::of(key) else {
+            return Err(plain("reader properties require symbol keys".into()));
+        };
+        if pairs.iter().any(|(previous, _)| *previous == key) {
+            return Err(error(vm, "Reader cannot retain duplicate text property keys".into(), false));
+        }
+        pairs.push((key, val));
+        cursor = tail;
+        if pairs.len() > vm.list_limit() {
+            return Err(plain("circular property list".into()));
+        }
+    }
+    Ok(pairs)
 }
 /// `#s(...)` of the values rooted at ROOTS: a record, or, when the first is
 /// the symbol `hash-table`, the table `hash_table_from_plist` builds.
@@ -600,21 +607,17 @@ pub(super) fn labelled(vm: &mut Vm, (slot, value): (usize, usize)) -> Built {
     if object == placeholder {
         return Err(syntax(vm, "nonsensical self-reference"));
     }
-    match object.index_if(3).filter(|_| !Vm::image_value(object)) {
-        // A cons: the placeholder becomes it, so references to the
-        // placeholder are references to the object.
-        Some(cons) => {
-            let pair = vm.conses[cons];
-            let at = placeholder.payload();
-            vm.conses.set_car(at, pair.0);
-            vm.conses.set_cdr(at, pair.1);
-            Ok(slot)
-        }
-        None => {
-            vm.mutator.external_roots[slot] = object;
-            substitute(vm, object, placeholder);
-            Ok(value)
-        }
+    if let Some(cons) = object.index_if(3).filter(|_| !Vm::image_value(object)) {
+        // The placeholder becomes the cons, retaining references to it.
+        let pair = vm.conses[cons];
+        let at = placeholder.payload();
+        vm.conses.set_car(at, pair.0);
+        vm.conses.set_cdr(at, pair.1);
+        Ok(slot)
+    } else {
+        vm.mutator.external_roots[slot] = object;
+        substitute(vm, object, placeholder);
+        Ok(value)
     }
 }
 /// `#N#`: the object labelled at SLOT, rooted again.
