@@ -5,7 +5,7 @@
 //! (`Store::window`), so these tests only make inputs: snapshots from a
 //! seeded generator, and sequences of edits laid out by one engine, whose
 //! cache then holds what the edits before left.
-use crate::LayoutEngine;
+use crate::{LayoutEngine, test_fonts::face};
 use romacs_display_protocol::Color;
 use romacs_layout_input::{BandStretches, BoxLine, CursorKinds, Decor, Extend, Face, FaceHandle, FaceRun, FontAlternativeState, FontSelectionState,
     FrameChrome, FrameSnapshot, Hscroll, InlineImage, LineNumbers, LineWrap, NoFont, PlacedWindowSnapshot, Stretch, StretchWidth, TextSlice,
@@ -30,10 +30,6 @@ impl Rng {
     fn below(&mut self, n: usize) -> usize { usize::try_from(self.next() % u64::try_from(n.max(1)).unwrap_or(1)).unwrap_or(0) }
     fn chance(&mut self, percent: usize) -> bool { self.below(100) < percent }
     fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T { &items[self.below(items.len())] }
-}
-
-fn face(family: &str, size: f32) -> Face {
-    Face { decor: Decor::default(), foreground: [220; 3], background: [10; 3], family: family.into(), pixel_size: size, weight: 400, italic: false, width: 5 }
 }
 
 /// A face table: the default face, then faces of other sizes, families,
@@ -368,8 +364,8 @@ fn faces_of_new_colours_stay_bounded() {
     window.text = TextSlice { utf8: "a fading line\nand another".into(), face_runs: vec![FaceRun { bytes: 2..8, face: FaceHandle(1) }], raw: vec![], extends: vec![] };
     (window.start_byte, window.point_byte) = (0, 0);
     (window.stretches, window.images, window.wrap_flips, window.line_numbers) = (vec![], vec![], vec![], None);
-    for step in 0..(crate::MAX_FACES as u32 + 50) {
-        let [r, g, b] = step.to_le_bytes()[..3].try_into().unwrap();
+    for step in 0..(small(crate::MAX_FACES) + 50) {
+        let [r, g, b, _] = step.to_le_bytes();
         window.faces[1].foreground = [r, g, b];
         engine.lay_out(&frame(vec![window.clone()]), &romacs_layout_input::OneColumn).unwrap();
     }
@@ -584,7 +580,7 @@ fn header_icon_survives_max_faces_clear() {
     let mut cross_max_faces = |engine: &mut LayoutEngine| {
         while engine.store.faces.len() <= crate::MAX_FACES {
             step += 1;
-            let [r, g, b] = step.to_le_bytes()[..3].try_into().unwrap();
+            let [r, g, b, _] = step.to_le_bytes();
             filler.faces[1].foreground = [r, g, b];
             engine.lay_out(&frame(vec![filler.clone()]), &romacs_layout_input::OneColumn).unwrap();
         }

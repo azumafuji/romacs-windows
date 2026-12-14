@@ -6,6 +6,11 @@
 //! test binary makes.
 
 use crate::LayoutEngine;
+use romacs_layout_input::{Decor, Face};
+
+pub(crate) fn face(family: &str, size: f32) -> Face {
+    Face { decor: Decor::default(), foreground: [220; 3], background: [10; 3], family: family.into(), pixel_size: size, weight: 400, italic: false, width: 5 }
+}
 
 /// Romacs Icons, which the GUI host registers (vm-gui fonts.rs).
 pub(crate) fn icons() {

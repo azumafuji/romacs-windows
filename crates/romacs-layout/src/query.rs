@@ -157,7 +157,7 @@ impl<'a, 'v> Env<'a, 'v> {
     }
 
     fn row_budget(&self, shift: f32) -> usize {
-        let cols = ((self.geom.width + shift) / self.metrics0.2.max(1.0)).ceil() as usize;
+        let cols = px::cells(((self.geom.width + shift) / self.metrics0.2.max(1.0)).ceil());
         cols.saturating_mul(2).max(128)
     }
 
@@ -228,12 +228,11 @@ impl<'a, 'v> Env<'a, 'v> {
         }
     }
 
-    #[expect(clippy::cast_precision_loss, reason = "line length in fast ASCII path is <= 256")]
     fn try_fast_ascii(&mut self, view: &'v dyn TextView, span: ViewSpan<'_>, context: &Context) -> Option<Wrapped> {
         let len = span.end - span.start;
         let cell = self.metrics0.2;
         let bound = context.last_x.min(self.geom.width);
-        if !self.fast_rows || context.shift != 0.0 || len > 256 || context.x0 + (len as f32) * cell >= bound {
+        if !self.fast_rows || context.shift != 0.0 || len > 256 || context.x0 + px::count(len) * cell >= bound {
             return None;
         }
         let range = span.start..span.end;
@@ -264,7 +263,7 @@ impl<'a, 'v> Env<'a, 'v> {
         Some(Wrapped {
             restart: Restart::start((ascent, height)), end: len, horizon: usize::MAX,
             raw_height: height, height, settled: None, continued: false, truncated: false,
-            mixed: false, pen: context.x0 + (len as f32) * cell, x0: context.x0, ops: None,
+            mixed: false, pen: context.x0 + px::count(len) * cell, x0: context.x0, ops: None,
         })
     }
 
@@ -732,7 +731,7 @@ fn place_on_row(
             let (dy, h) = probed_row.settled.map_or((0.0, p.rect.2), |ascent| settled_cursor(p.rect, ascent, probed_row.height));
             let left = place_truncated_left(p.place, shift);
             let right = cut_past || place_truncated_right(p.place, shift);
-            let rx = if left { (f64::from(p.place.line_x) - shift) as f32 } else { p.rect.0 };
+            let rx = if left { px::narrow(f64::from(p.place.line_x) - shift) } else { p.rect.0 };
             let tx = (p.place.line_x - vis.row.restart.continued - p.place.gutter).max(0.0);
             ([rx, vis.y + dy, p.rect.1, h], tx, left, right)
         }
@@ -791,7 +790,6 @@ fn rows_above_while<'v>(
     Ok((top, p_h))
 }
 
-#[expect(clippy::cast_precision_loss, reason = "window row counts fit in f32")]
 fn rows_below_height<'v>(
     env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>,
     pos: usize, lines: usize,
@@ -817,10 +815,9 @@ fn rows_below_height<'v>(
         let Some(next) = handle.next_line_start(view, zv) else { break };
         cur = next;
     }
-    Ok(total + (lines - taken) as f32 * line_h)
+    Ok(total + px::count(lines - taken) * line_h)
 }
 
-#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "window row counts are small non-negative integers")]
 fn centre<'v>(
     env: &mut Env<'_, 'v>, view: &'v dyn TextView, kept: &mut Kept<'_, '_>,
     pos: usize, row: Option<i64>, margin: f32,
@@ -828,21 +825,22 @@ fn centre<'v>(
     let body = env.ctx.body_height;
     if env.ctx.width == 0 || body <= 0.0 { return Ok(Some(pos)); }
     let line_h = env.metrics0.1.max(1.0);
-    let body_rows = (body / line_h).floor() as i64;
+    let body_rows = px::truncate((body / line_h).floor());
     let margin = margin.clamp(0.0, (body / 4.0).max(0.0));
-    let margin_rows = (margin / line_h).floor() as i64;
+    let margin_rows = px::truncate((margin / line_h).floor());
     match row {
         None => Ok(Some(centre_middle(env, view, kept, pos, body)?)),
         Some(k) if k >= 0 => {
-            let want = k.clamp(margin_rows, (body_rows - margin_rows - 1).max(margin_rows)) as usize;
+            let want = usize::try_from(k.clamp(margin_rows, (body_rows - margin_rows - 1).max(margin_rows))).unwrap_or(usize::MAX);
             let (top, _) = rows_above_while(env, view, kept, pos, |above, h, count, p_h| {
                 count < want && above + h + p_h <= body
             })?;
             Ok(Some(top))
         }
         Some(k) => {
-            let lines = k.saturating_neg().clamp(margin_rows + 1, (body_rows - margin_rows).max(margin_rows + 1)) as usize;
-            let target = body - rows_below_height(env, view, kept, pos, lines)?;
+            let minimum = margin_rows.saturating_add(1);
+            let lines = k.saturating_neg().clamp(minimum, (body_rows - margin_rows).max(minimum));
+            let target = body - rows_below_height(env, view, kept, pos, usize::try_from(lines).unwrap_or(usize::MAX))?;
             if target <= 0.0 { return Ok(None); }
             let (top, _) = rows_above_while(env, view, kept, pos, |above, h, _, _| above + h <= target)?;
             Ok(Some(top))
@@ -971,7 +969,7 @@ fn just_visible<'v>(
 mod tests {
     use super::*;
     use romacs_layout_input::{
-        Face, FaceHandle, FaceRun, FontAlternativeState, FontSelectionState, FontsetState,
+        Decor, Face, FaceHandle, FaceRun, FontAlternativeState, FontSelectionState, FontsetState,
         Hscroll, LineNumbers, LineWrap, NoFont, OneColumn, SliceView, TextSlice,
     };
     use std::cell::Cell;
@@ -991,7 +989,7 @@ mod tests {
             Self {
                 faces: [Face {
                     foreground: [255; 3], background: [0; 3], family: "monospace".into(),
-                    pixel_size: 16.0, weight: 400, italic: false, width: 5, decor: Default::default(),
+                    pixel_size: 16.0, weight: 400, italic: false, width: 5, decor: Decor::default(),
                 }],
                 alts: FontAlternativeState::default(), fontsets: Arc::new(FontsetState::default()),
                 no_font: NoFont::default(), line_numbers: None,
@@ -1106,7 +1104,8 @@ mod tests {
         assert_eq!((place.x, place.line_x, place.truncated_left, place.truncated_right), (20.0, 50.0, true, true));
 
         let p_left = q_vis(&mut engine, &view, &ctx, 0, Some(1)).unwrap();
-        assert!(p_left.left_hidden && p_left.rect[0] == -20.0);
+        assert!(p_left.left_hidden);
+        assert_eq!(romacs_display_protocol::Px(p_left.rect[0]), romacs_display_protocol::Px(-20.0));
 
         let p_right = q_vis(&mut engine, &view, &ctx, 0, Some(15)).unwrap();
         assert!(p_right.right_hidden);
