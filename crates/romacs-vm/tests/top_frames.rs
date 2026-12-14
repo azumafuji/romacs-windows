@@ -9,45 +9,26 @@ include!("support/eval.rs");
 #[path = "support/gui_probe.rs"]
 #[expect(dead_code, reason = "uses a prelude-only VM for the probe")]
 mod gui_probe;
-/// A host whose display shows any number of top-level frames, and which
-/// is never asked for input.
-struct Display;
+#[path = "support/frame_session.rs"]
+mod frame_session;
+use frame_session::session;
 
-impl HostInput for Display {
-    fn input_pending(&mut self) -> bool { false }
-    fn redisplay(&mut self, _: HostFrame) -> Result<Vec<romacs_vm::WindowEnd>, String> { Ok(vec![]) }
-    fn next_event(&mut self, _: Option<std::time::Duration>) -> Result<HostEvent, String> { Err("no input".into()) }
-    fn top_level_frames(&mut self) -> bool { true }
-}
-
+#[path = "support/frame_cases.rs"]
+mod frame_cases;
 use gui_probe::forms;
-
-fn session(host: bool) -> Vm {
-    let mut vm = Vm::new();
-    vm.install_lisp_prelude().unwrap();
-    vm.set_frame_geometry(800, 600, 20, 10).unwrap();
-    vm.set_display_host(Some(Box::new(gui_probe::Pgtk)));
-    assert!(vm.open_display());
-    vm.eval_source("(set-buffer \"*scratch*\")").unwrap();
-    if host { vm.set_host_input(Some(Box::new(Display))); }
-    vm
-}
 
 #[test]
 fn top_level_frames_match_pinned_gnu() {
     let probe = include_str!("top_frames.el");
     let expected: Vec<&str> = forms(include_str!("top_frames.gnu")).collect();
     let mut vm = session(true);
-    let actual: Vec<String> = forms(probe).map(|form| {
-        if form.starts_with("(setq ") {
-            vm.eval_source(form).map_or_else(|error| format!("setup failed: {error}"), |_| "-".to_owned())
-        } else {
-            gui_probe::printed(&mut vm, form)
-        }
-    }).collect();
-    assert_eq!(actual.len(), expected.len(), "top_frames.gnu is stale: rerun child_frames_oracle.py --probe");
-    let failures: Vec<String> = forms(probe).zip(&expected).zip(&actual).filter(|((_, gnu), romacs)| gnu != romacs)
-        .map(|((form, gnu), romacs)| format!("{form}\n  GNU    {gnu}\n  Romacs {romacs}")).collect();
+    let failures = frame_cases::differences(
+        &mut vm,
+        probe,
+        &expected,
+        None,
+        "top_frames.gnu is stale: rerun child_frames_oracle.py --probe",
+    );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 

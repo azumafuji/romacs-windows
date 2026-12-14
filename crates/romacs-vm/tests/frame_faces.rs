@@ -4,22 +4,15 @@
 //! Lisp runs with that frame selected (xdisp.c `update_tab_bar`), while the
 //! selection Lisp sees stays as it was.
 use romacs_layout_input::{Face, FrameSnapshot, WindowSnapshot};
-use romacs_vm::{HostEvent, HostFrame, HostInput, Vm};
+use romacs_vm::Vm;
 include!("support/eval_ok.rs");
 #[path = "support/gui_probe.rs"]
 #[expect(dead_code, reason = "only uses the display host on a prelude-only VM")]
 mod gui_probe;
 
-/// A host whose display shows any number of top-level frames, and which
-/// is never asked for input.
-struct Display;
-
-impl HostInput for Display {
-    fn input_pending(&mut self) -> bool { false }
-    fn redisplay(&mut self, _: HostFrame) -> Result<Vec<romacs_vm::WindowEnd>, String> { Ok(vec![]) }
-    fn next_event(&mut self, _: Option<std::time::Duration>) -> Result<HostEvent, String> { Err("no input".into()) }
-    fn top_level_frames(&mut self) -> bool { true }
-}
+#[path = "support/frame_session.rs"]
+mod frame_session;
+use frame_session::session;
 
 /// F, the initial frame, selected, on a dark default, and G, a second
 /// top-level frame on a light one showing "g-buf"; each with its own
@@ -27,13 +20,7 @@ impl HostInput for Display {
 /// its own `tab-bar' face and a tab bar whose caption names the frame and
 /// buffer it is made in. G's id.
 fn two_frames() -> (Vm, u64) {
-    let mut vm = Vm::new();
-    vm.install_lisp_prelude().unwrap();
-    vm.set_frame_geometry(800, 600, 20, 10).unwrap();
-    vm.set_display_host(Some(Box::new(gui_probe::Pgtk)));
-    assert!(vm.open_display());
-    vm.eval_source("(set-buffer \"*scratch*\")").unwrap();
-    vm.set_host_input(Some(Box::new(Display)));
+    let mut vm = session(true);
     eval(&mut vm, r##"(progn
       (setq F (selected-frame) G (romacs--create-frame '((width . 30) (height . 8))))
       (dolist (spec `((,F "#102030" "#ff0000") (,G "#f0e0d0" "#00ff00")))
