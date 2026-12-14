@@ -128,7 +128,8 @@ instances) is derived again when it changes.")
   Decoder events include:
       `handshake' events (:state PLIST) fold into its startup state.
       For the shared chat UI, :speed is the reported service tier's short
-      display name and :thinking the active reasoning item.  Clear each
+      display name, :thinking the active reasoning item and :compaction
+      non-nil while the harness is compacting context.  Clear each
       with nil when it no longer applies.  Only public summaries are text.
       `done' ends a turn: :error, :text, :reason, :limit (refused at
       its usage limit) and :failure `authentication' (its account's

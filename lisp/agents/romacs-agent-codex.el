@@ -569,7 +569,9 @@ with the chunks newest first until completion."
                (list :type 'delta :text (if shown "\n" (concat text "\n")) :message id)
                (list :type 'message-end :message id)))))
     ("reasoning" (when completed (romacs-agent--codex-summary-end id item shown)))
-    ("contextCompaction" (when completed (list (list :type 'status :text "Context compacted"))))
+    ("contextCompaction"
+     (cons (list :type 'handshake :state (list :compaction (not completed)))
+           (when completed (list (list :type 'status :text "Context compacted")))))
     ;; A plan proposed (plan mode): the completed item is the plan, no
     ;; request; proceeding with it is leaving plan mode (:proceed).
     ("plan" (when (and completed (stringp (gethash "text" item)))
@@ -701,7 +703,8 @@ not a model's own."
       ("thread/settings/updated"
        (when-let* ((patch (romacs-agent--codex-speed-patch (gethash "threadSettings" params))))
          (list (list :type 'handshake :state patch))))
-      ((or "thread/status/changed" "thread/compacted" "thread/readState/changed"
+      ("thread/compacted" '((:type handshake :state (:compaction nil))))
+      ((or "thread/status/changed" "thread/readState/changed"
            "mcpServer/startupStatus/updated" "remoteControl/status/changed" "skills/changed" "turn/diff/updated"
            "item/fileChange/outputDelta" "item/fileChange/patchUpdated" "item/reasoning/textDelta" "item/plan/delta"
            "hook/started" "hook/completed" "turn/moderationMetadata")

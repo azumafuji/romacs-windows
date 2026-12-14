@@ -203,10 +203,12 @@ Claude's log preserves the exact turn id."
         (romacs-agent--value (gethash "result" result))))))
 
 (defun romacs-agent--claude-status (line)
-  "The events of LINE, a status: a compaction's end has no status of its own."
+  "Decode status LINE, including the lifetime of a compaction."
   (let ((status (romacs-agent--value (gethash "status" line))))
     (cond ((equal (gethash "compact_result" line) "failed")
            (list (list :type 'error :text (format "Compaction failed: %s" (gethash "compact_error" line)))))
+          ((equal status "compacting") '((:type handshake :state (:compaction t))))
+          ((equal (gethash "compact_result" line) "success") '((:type handshake :state (:compaction nil))))
           (status (list (list :type 'status :text status))))))
 
 (defconst romacs-agent--claude-peer-open

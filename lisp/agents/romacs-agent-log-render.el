@@ -488,6 +488,22 @@ on RET."
 
 ;;; The separator and header
 
+(defun romacs-agent-log--quiet-context (session)
+  "Describe a quiet wait near SESSION's context limit, without guessing its cause."
+  (when-let* ((last (romacs-agent-last-time session))
+              ((or (null romacs-agent-log--blocks) (zerop (hash-table-count romacs-agent-log--blocks))))
+              ((>= (- (float-time) last) 15))
+              (pct (romacs-agent-context-percent session))
+              ((>= pct 90)))
+    (format "Waiting · last reported context %d%%" pct)))
+
+(defun romacs-agent-log--working-label (session)
+  "Describe SESSION's current work beside its animated thread."
+  (let ((state (romacs-agent-driver-state session)))
+    (cond ((plist-get state :compaction) "Compacting context")
+          ((plist-get state :thinking) "Thinking")
+          (t (romacs-agent-log--quiet-context session)))))
+
 (defun romacs-agent-log--doing (session)
   "What SESSION does now, as the separator says it: (STATE . WORDS).
 This chat's own facts come first: a request it shows still pending, or
@@ -510,7 +526,7 @@ working thread says it alone: busy or idle."
       ((guard (romacs-agent-composer-slash-doing (current-buffer)))
        (romacs-agent-composer-slash-doing (current-buffer)))
       ;; Busy or idle, the thread's motion says; what runs, its row does.
-      ('working (cons 'working (and (plist-get (romacs-agent-driver-state session) :thinking) "Thinking")))
+      ('working (cons 'working (romacs-agent-log--working-label session)))
       ;; Keep the word unless the transcript ends with the failure itself.
       ('failed
        (let ((end romacs-agent-log--end))
@@ -691,6 +707,9 @@ HISTORY says the chat shows a read-only transcript."
                    (memq (romacs-agent-state romacs-agent-log--session) '(starting running waiting-approval))
                    (not (romacs-agent--background-waiting-p romacs-agent-log--session)))
           (setq running t)
+          (when (and (equal romacs-agent-log--state '(working))
+                     (romacs-agent-log--quiet-context romacs-agent-log--session))
+            (romacs-agent-log--separator))
           (romacs-agent-log--header-show))))
     (unless (or running (not (timerp romacs-agent-log--ticker)))
       (cancel-timer romacs-agent-log--ticker)

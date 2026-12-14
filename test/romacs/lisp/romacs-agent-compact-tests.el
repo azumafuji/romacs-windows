@@ -42,10 +42,62 @@
 (defun romacs-agent-compact-tests--draw (session &rest event)
   (romacs-agent-ui--draw session event (current-buffer)))
 
+(ert-deftest romacs-agent-compaction-divider-follows-the-harness ()
+  (require 'romacs-agent-log)
+  (dolist (harness '(claude codex))
+    (let* ((session (romacs-agent--make :id "c" :harness harness :state 'running))
+           (item (romacs-mcp--object "type" "contextCompaction" "id" "a"))
+           (lines (if (eq harness 'claude) (romacs-agent-compact-tests--lines)
+                    (mapcar (lambda (method)
+                              (romacs-mcp--object "method" method "params" (romacs-mcp--object "item" item)))
+                            '("item/started" "item/completed")))))
+      (with-temp-buffer
+        (romacs-agent-log-mode)
+        (setq romacs-agent-log--session session)
+        (romacs-agent-compact-tests--events session (list (car lines)))
+        (should (equal (romacs-agent-log--doing session) '(working . "Compacting context")))
+        (romacs-agent-compact-tests--events session (cdr lines))
+        (should (equal (romacs-agent-log--doing session) '(working)))
+        (romacs-agent-compact-tests--events session (list (car lines)))
+        (romacs-agent--apply-event session '(:type error :text "Interrupted"))
+        (should (equal (romacs-agent-log--doing session) '(working)))))))
+
+(ert-deftest romacs-agent-quiet-full-context-divider ()
+  (require 'romacs-agent-log)
+  (dolist (harness '(agy codex))
+    (let* ((session (romacs-agent--make :id "c" :harness harness :state 'running))
+           (line (if (eq harness 'agy)
+                     (romacs-mcp--object "method" "session/update" "params"
+                                         (romacs-mcp--object "update" (romacs-mcp--object
+                                                                       "sessionUpdate" "usage_update"
+                                                                       "used" 950 "size" 1000)))
+                   (romacs-mcp--object "method" "thread/tokenUsage/updated" "params"
+                                       (romacs-mcp--object "tokenUsage" (romacs-mcp--object
+                                                                         "last" (romacs-mcp--object "totalTokens" 950)
+                                                                         "modelContextWindow" 1000))))))
+      (with-temp-buffer
+        (romacs-agent-log-mode)
+        (romacs-agent-compact-tests--events session (list line))
+        (setq romacs-agent-log--session session
+              romacs-agent-log--end (copy-marker (point-min) t)
+              romacs-agent-log--input (point-min-marker))
+        (setf (romacs-agent-last-time session) (- (float-time) 30))
+        (romacs-agent-log--separator t)
+        (should (string-search "Waiting · last reported context 95%" (buffer-string)))
+        (should (eq (romacs-agent-log--work romacs-agent-log--state) 'running))
+        (romacs-agent-log-draw session '(:type tool :state started :id "build" :name "Bash"))
+        (romacs-agent-log--separator)
+        (should-not (string-search "Waiting" (buffer-string)))
+        (romacs-agent-log-draw session '(:type tool :state completed :id "build" :output "ok"))
+        (setf (romacs-agent-last-time session) (float-time))
+        (romacs-agent-log--separator)
+        (should-not (string-search "Waiting" (buffer-string)))))))
+
 (ert-deftest romacs-agent-compaction-is-one-event ()
   (let ((session (romacs-agent--make :harness 'claude)))
     (should (equal (romacs-agent-compact-tests--events session (romacs-agent-compact-tests--lines))
-                   `((:type status :text "compacting")
+                   `((:type handshake :state (:compaction t))
+                     (:type handshake :state (:compaction nil))
                      (:type compacted :text ,romacs-agent-compact-tests--summary))))
     (should-not (romacs-agent-compacting session))))
 

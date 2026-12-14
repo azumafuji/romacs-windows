@@ -444,6 +444,9 @@ clear its stale approvals and mark the turn interrupted so resume ends it."
 
 (defun romacs-agent--apply-event (session event)
   "Apply a public EVENT to SESSION."
+  (when (and (memq (plist-get event :type) '(compacted done error exit))
+             (plist-get (romacs-agent-driver-state session) :compaction))
+    (romacs-agent--apply-driver-state session '(:compaction nil)))
   (pcase (plist-get event :type)
     ('session (romacs-agent--apply-session-event session event))
     ('usage (setf (romacs-agent-context-used session) (plist-get event :context-used)))
