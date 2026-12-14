@@ -286,7 +286,7 @@ impl Windows<'_> {
         self.live_frame(frame)?;
         let frame = if frame == Value::NIL { self.frame() } else { frame };
         let id = self.vm.frame(frame).map_err(internal)?.id;
-        self.vm.with_window_system_host(|host| host.set_frame_alpha(id, alpha, limit));
+        self.vm.ui.with_window_system(|host| host.set_frame_alpha(id, alpha, limit));
         Ok(())
     }
 
@@ -300,7 +300,7 @@ impl Windows<'_> {
         let name = (value != Value::NIL).then(|| self.vm.symbol_name_of(value).unwrap_or_default());
         let Some(state) = romacs_display_protocol::FrameFullscreen::of_parameter(name.as_deref()) else { return Ok(()) };
         let id = self.vm.frame(frame).map_err(internal)?.id;
-        self.vm.with_window_system_host(|host| host.set_frame_fullscreen(id, state));
+        self.vm.ui.with_window_system(|host| host.set_frame_fullscreen(id, state));
         Ok(())
     }
 
@@ -395,7 +395,7 @@ impl Windows<'_> {
     pub(crate) fn terminal_name(&mut self, object: Value) -> std::result::Result<(String, bool), Fault> {
         self.vm.ensure_windows().map_err(internal)?;
         self.terminal(object).ok_or_else(|| Fault::Wrong("terminal-live-p", object))?;
-        Ok(self.vm.with_window_system_host(|host| (host.display_name(), false)).unwrap_or_else(|| ("initial_terminal".into(), true)))
+        Ok(self.vm.ui.with_window_system(|host| (host.display_name(), false)).unwrap_or_else(|| ("initial_terminal".into(), true)))
     }
 
     /// terminal.c:443: a live terminal's type, as `framep`'s.

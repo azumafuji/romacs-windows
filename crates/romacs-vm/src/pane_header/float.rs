@@ -106,7 +106,7 @@ impl Vm {
     /// pill never draws (its border outlines it).
     pub(super) fn float_header_height(&mut self) -> Result<u32> {
         let room = HeaderShape::Float.room();
-        if !self.display_state.hosted || !self.has_layout_host() { return Ok(self.window_state.line + room); }
+        if !self.display_state.hosted || !self.ui.has_layout() { return Ok(self.window_state.line + room); }
         let mut face = self.display_face(FLOAT_FACE)?;
         face.decor.boxed = None;
         let revision = self.display_state.face_revision;

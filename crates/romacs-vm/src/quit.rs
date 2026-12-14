@@ -681,11 +681,6 @@ impl Vm {
     pub(crate) fn quit_input_pending(&self) -> bool {
         self.mutator.quit.pressed() || self.quit_variables()[0] != Value::NIL
     }
-
-    pub(crate) fn host_input_pending(&mut self) -> bool {
-        // A key a `switch-frame' went before is input not yet read.
-        self.deferred_event.is_some() || self.with_host_input(super::host_input::HostInput::input_pending).unwrap_or(false)
-    }
 }
 
 /// The failure of a primitive whose failures are text when a native poll's

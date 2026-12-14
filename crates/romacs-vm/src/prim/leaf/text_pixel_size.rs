@@ -170,7 +170,7 @@ impl Leaf<'_> {
         y_limit: Option<f32>,
     ) -> std::result::Result<Option<SpanMeasure>, Fault> {
         self.vm.showing(window, buffer, |vm| {
-            if !vm.has_layout_host() { return Ok(None); }
+            if !vm.ui.has_layout() { return Ok(None); }
             let opts = QueryOpts { width, body_height: Some(y_limit.unwrap_or(16_777_216.0)), vscroll_px: Some(0), point_byte: None };
             if vm.is_plain_for_query(window, buffer)? {
                 return measure_plain_span(vm, window, buffer, from, to, opts, y_limit);
@@ -282,7 +282,7 @@ impl Leaf<'_> {
         let goal = self.motion_goal(&area, cols.filter(|_| interactive))?.map(px::signed);
         let (buffer, pt) = (self.current_buffer()?, self.point_position()?);
         self.vm.mirror_shown(buffer).map_err(Fault::Error)?;
-        let moved = if self.vm.has_layout_host() && self.vm.shown_text(buffer).is_ok() {
+        let moved = if self.vm.ui.has_layout() && self.vm.shown_text(buffer).is_ok() {
             let byte = self.byte_of(buffer, pt)?;
             let moved = self.vm.showing(area.window, buffer, |vm| vm.rows_vertical_motion(area.window, byte, lines, goal));
             moved.map_err(|error| self.rows_fault(error))?.map(|(byte, moved)| self.position_of(buffer, byte).map(|at| (at, moved))).transpose()?
@@ -463,7 +463,7 @@ impl Leaf<'_> {
         // three columns more must hold the number, else there is none.
         let room = |x: i64, column: i64, special: i64| x < area.body_width.min(area.columns * column) - special - 3 * column;
         if !area.hosted { return Ok(room(glyphs, 1, 1).then_some(labels(1))); }
-        if !self.vm.has_layout_host() {
+        if !self.vm.ui.has_layout() {
             return Ok(room(glyphs * area.column, area.column, area.column).then_some(labels(area.column)));
         }
         // Both faces' digits and spaces advance alike, in rows no taller

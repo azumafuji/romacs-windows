@@ -259,7 +259,7 @@ impl Vm {
     /// compared by `eq`: a collection that moves them leaves it as it was.
     fn window_change_signature(&mut self) -> Result<(Vec<u64>, Vec<Value>)> {
         let mut numbers = vec![self.display_state.face_revision, u64::from(self.window_state.line), u64::from(self.window_state.column),
-                               u64::from(self.window_system_open())];
+                               u64::from(self.ui.window_system_open())];
         let mut objects = vec![self.frame_value_peek()];
         let lines = [self.known_slot(Known::ModeLineFormat), self.known_slot(Known::HeaderLineFormat)];
         for frame in self.frames() {

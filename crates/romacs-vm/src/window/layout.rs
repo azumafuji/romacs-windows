@@ -340,7 +340,7 @@ impl Vm {
     /// Top-level frame ROOT's tab bar lines, none on a frame without a
     /// window system; each is the frame's line tall.
     pub(crate) fn tab_bar_lines(&self, root: Value) -> u32 {
-        if !self.window_system_open() { return 0; }
+        if !self.ui.window_system_open() { return 0; }
         self.frame(root).map_or(0, |f| f.tab_bar_lines)
     }
 
@@ -363,7 +363,7 @@ impl Vm {
             Ok(f) if f.parent == Value::NIL && !mini && live => f.pane_header,
             _ => return Ok(HeaderPlacement::Legacy),
         };
-        let window_system = self.window_system_open();
+        let window_system = self.ui.window_system_open();
         if !window_system || params.style == crate::frame::PaneHeaderStyle::None { return Ok(HeaderPlacement::Legacy); }
         let header_line = self.raw_header_line_format(window)? != Value::NIL;
         let want = self.buffer_pane_want(buffer);

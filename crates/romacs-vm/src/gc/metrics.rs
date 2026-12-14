@@ -155,8 +155,8 @@ impl Vm {
     /// command variable, per collection: a key pays nothing.
     pub(crate) fn note_collection(&mut self, elapsed_ns: Option<u64>, idle: bool, minor: bool, late: f64) {
         let Some(mut record) = self.gc.collection_log.begin(elapsed_ns, idle, minor, late) else { return };
-        if self.idle_since.is_none() && !idle { record.command = self.command_name(); }
-        record.redisplay = record.command.is_none() && self.idle_since.is_some() && !self.has_host_input();
+        if self.ui.idle_since.is_none() && !idle { record.command = self.command_name(); }
+        record.redisplay = record.command.is_none() && self.ui.idle_since.is_some() && !self.ui.has_keyboard();
         record.key = record.command.is_none() && self.host_key_pending();
         record.at = elapsed_ns
             .and_then(|_| crate::host::clock().duration_since(std::time::UNIX_EPOCH).ok())

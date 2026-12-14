@@ -257,7 +257,7 @@ impl Vm {
         if right > 0 || full == rows(area / 2) { return Ok(full); }
         let glyph = self.line_glyphs(buffer)?[1].unwrap_or('\\');
         let cells = romacs_layout_input::Columns::columns(&rule, glyph).saturating_mul(column);
-        let reserved = if self.has_layout_host() {
+        let reserved = if self.ui.has_layout() {
             self.host_default_advance(glyph).map_or(cells, |(advance, _)| advance)
         } else { cells };
         Ok(rows(reserved))

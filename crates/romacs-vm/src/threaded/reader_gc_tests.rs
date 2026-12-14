@@ -299,7 +299,7 @@ fn a_panic_inside_suspended_calls_unwinds_the_suspension_state() {
     assert!(vm.mutator.external_roots.is_empty());
     assert_eq!((vm.mutator.running_engines, vm.mutator.gc_holds, vm.mutator.rooted_write), (0, 0, false));
     assert!(vm.mutator.signal_handlers.is_empty());
-    assert!(!vm.has_host_input() && vm.ui_key.is_none(), "the panicked wait held the last host: the UI goes with it");
+    assert!(!vm.ui.has_keyboard() && vm.ui.detached(), "the panicked wait held the last host: the UI goes with it");
     vm.set_host_input(None);
     vm.collect(&mut []);
     vm.set_gc_stress(1);

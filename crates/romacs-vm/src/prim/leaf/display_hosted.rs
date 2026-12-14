@@ -106,7 +106,7 @@ fn side(trees: &mut Vec<Stretch>, stretch: Stretch) -> ShownKind {
 /// less than the base width. Without a host, its columns.
 fn glyphless_pixels(source: &mut Source<'_, '_>, e: &Elem) -> R<i64> {
     let Shape::Glyphless { width, c, how } = e.shape else { return Ok(0) };
-    if !source.leaf().vm.has_layout_host() {
+    if !source.leaf().vm.ui.has_layout() {
         let column = i64::from(source.leaf().vm.window_state.column);
         return Ok(width * column);
     }

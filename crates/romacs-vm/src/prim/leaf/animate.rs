@@ -6,7 +6,7 @@ impl Leaf<'_> {
     /// not chosen its adapter or none is attached (a read's wait lends it
     /// out, and redisplay there runs Lisp).
     pub(crate) fn display_animates(&mut self) -> Value {
-        let animates = self.vm.with_host_input(crate::host_input::HostInput::display_animates).flatten();
+        let animates = self.vm.ui.with_input(crate::host_input::HostInput::display_animates).flatten();
         animates.map_or_else(|| self.intern("unknown"), Value::from_bool)
     }
 
@@ -26,7 +26,7 @@ impl Leaf<'_> {
         let counts = count(self, ":done").zip(count(self, ":of"));
         let status = { let key = self.intern(":status"); self.plist_value(details, key) };
         let failed = self.kind(status) == Kind::Symbol && self.symbol_name(status).is_ok_and(|name| name == "failed");
-        let took = self.vm.with_window_system_host(|host| host.startup_progress(&shown, &said, counts, failed)).unwrap_or(false);
+        let took = self.vm.ui.with_window_system(|host| host.startup_progress(&shown, &said, counts, failed)).unwrap_or(false);
         // Kept by the stage's symbol, a string stage's too, so two equal
         // names are one stage.
         let stage = if self.kind(stage) == Kind::Symbol { stage } else { self.intern(&shown) };
@@ -53,14 +53,14 @@ impl Leaf<'_> {
 
     /// `romacs--debug-lose-device`: t when the open display took the request.
     pub(crate) fn debug_lose_device(&mut self) -> Value {
-        let lost = self.vm.with_window_system_host(crate::display_host::DisplayHost::lose_device).unwrap_or(false);
+        let lost = self.vm.ui.with_window_system(crate::display_host::DisplayHost::lose_device).unwrap_or(false);
         Value::from_bool(lost)
     }
 
     /// One row per native output. The frame ids belong to the same
     /// observation as the geometry, even if a window has moved since.
     pub(crate) fn native_monitors(&mut self) -> Out {
-        let monitors = self.vm.monitor_outputs();
+        let monitors = self.vm.ui.monitor_outputs();
         let mut rows = Value::NIL;
         for m in monitors.into_iter().rev() {
             let name = m.name.as_deref().map_or(Value::NIL, |name| self.string(name));
@@ -81,7 +81,7 @@ impl Leaf<'_> {
 
     /// (X . Y) of the pointer over the host frame, else nil.
     pub(crate) fn pointer(&mut self) -> Value {
-        let Some((x, y)) = self.vm.with_host_input(crate::host_input::HostInput::pointer).flatten() else { return Value::NIL };
+        let Some((x, y)) = self.vm.ui.with_input(crate::host_input::HostInput::pointer).flatten() else { return Value::NIL };
         self.cons(Value::expect_fixnum(x), Value::expect_fixnum(y))
     }
 
@@ -96,7 +96,7 @@ impl Leaf<'_> {
             _ => return Err(crate::prim::Fault::Error("romacs--native-window: ACTION is query, show or hide".into())),
         };
         let root = self.vm.selected_root_id();
-        let shown = self.vm.with_host_input(|host| host.native_window(root, action)).flatten();
+        let shown = self.vm.ui.with_input(|host| host.native_window(root, action)).flatten();
         Ok(Value::from_bool(shown == Some(true)))
     }
 }

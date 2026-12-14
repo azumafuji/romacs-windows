@@ -78,7 +78,7 @@ fn a_collection_in_a_prompts_redisplay_is_recorded_as_met() {
     vm.set_host_input(Some(Box::new(SlowPaint(vec![120], vec![0]))));
     vm.eval_source("(setq mode-line-format '(:eval (progn (garbage-collect) \"m\")))").unwrap();
     vm.take_collections();
-    vm.idle_since = Some(crate::host::monotonic());
+    vm.ui.idle_since = Some(crate::host::monotonic());
     vm.eval_source("(romacs--read-host-event)").unwrap();
     let taken = vm.take_collections();
     let got = vm.display(taken).unwrap();
@@ -174,7 +174,7 @@ fn the_waits_lisp_may_collect() {
     let before = vm.heap_stats().collections;
     assert_eq!(shown(&mut vm, "(list (romacs--read-host-event) (make-string 2 ?k))"), "(120 \"kk\")");
     assert!(vm.heap_stats().collections > before, "the wait's Lisp collected");
-    assert!(vm.has_host_input(), "the host is back after the read");
+    assert!(vm.ui.has_keyboard(), "the host is back after the read");
 }
 
 /// A resize while waiting resizes the root window (Lisp, a request) and
@@ -194,7 +194,7 @@ fn a_resize_during_the_wait_resizes_and_waits_on() {
 fn a_closed_frame_quits_the_wait() {
     let mut vm = waiting(vec![HostEvent::Closed]);
     assert_eq!(shown(&mut vm, "(condition-case e (romacs--read-host-event) (quit e))"), "(quit . frame-closed)");
-    assert!(vm.has_host_input(), "the host is back after the quit");
+    assert!(vm.ui.has_keyboard(), "the host is back after the quit");
 }
 
 /// A read from a redisplay's Lisp, inside a wait, sees no host and reads
@@ -204,7 +204,7 @@ fn a_nested_read_sees_no_host() {
     let mut vm = waiting(vec![HostEvent::Key(CommandEvent::Character(120))]);
     shown(&mut vm, "(setq nested 'unread mode-line-format '(:eval (progn (setq nested (list (romacs--read-host-event))) \"m\")))");
     assert_eq!(shown(&mut vm, "(list (romacs--read-host-event) nested)"), "(120 (nil))");
-    assert!(vm.has_host_input(), "the host is back after the read");
+    assert!(vm.ui.has_keyboard(), "the host is back after the read");
 }
 
 /// A wait holds the UI's last host: a detach of the keyboard then keeps
@@ -214,12 +214,28 @@ fn a_nested_read_sees_no_host() {
 fn a_wait_keeps_the_ui_through_a_detach() {
     let mut vm = Vm::new();
     vm.set_host_input(Some(Box::new(Keys(vec![]))));
-    vm.ui(|ui| {
-        let host = ui.host_input.take().expect("attached");
-        ui.host_wait = Some(HostWait { host, deadline: None, event: None });
-    });
+    assert!(vm.ui.begin_wait(None));
     vm.set_host_input(None);
-    assert!(vm.ui_key.is_some() && !vm.has_host_input(), "the waiting host keeps the UI");
-    vm.ui_set(None, |ui| &mut ui.host_wait);
-    assert!(vm.ui_key.is_none(), "the wait held the last host");
+    assert!(!vm.ui.detached() && !vm.ui.has_keyboard(), "the waiting host keeps the UI");
+    vm.ui.set(None, |ui| &mut ui.host_wait);
+    assert!(vm.ui.detached(), "the wait held the last host");
+}
+
+#[test]
+fn a_pending_quit_precedes_the_deferred_key_and_keeps_its_frame() {
+    let key = |n| HostEvent::Key(CommandEvent::Character(n));
+    let mut vm = waiting(vec![key(122)]);
+    vm.ui.deferred_key = Some((key(120), 17));
+    assert!(vm.ui.input_pending());
+    assert!(vm.ui.begin_wait(None));
+    assert!(!vm.ui.begin_wait(None));
+    let quit = key(QUIT_CHAR);
+    assert_eq!(vm.ui.read_key(Some(quit.clone()), None), (Ok(quit), None));
+    assert_eq!(vm.ui.read_key(None, None), (Ok(key(120)), Some(17)));
+    assert_eq!(vm.ui.read_key(None, None), (Ok(key(122)), None));
+    assert_eq!(vm.ui.restore_keyboard(Err("cancelled".into())), Err("cancelled".into()));
+    assert!(vm.ui.has_keyboard());
+    vm.ui.deferred_key = Some((key(121), 18));
+    vm.ui.discard_input();
+    assert!(!vm.ui.input_pending());
 }

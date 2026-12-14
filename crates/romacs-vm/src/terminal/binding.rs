@@ -290,7 +290,7 @@ impl Vm {
             self.declare_terminal_errors()?;
         }
         let host = host.map(|h| Box::new(crate::host_calls::Counted(h)) as Box<dyn super::TerminalHost>);
-        self.ui_set(host, |ui| &mut ui.terminal_host);
+        self.ui.set(host, |ui| &mut ui.terminal_host);
         Ok(())
     }
 
@@ -318,7 +318,7 @@ impl Vm {
     /// # Errors
     /// Returns an error if no host is attached or SESSION is unknown.
     pub fn terminal_input_state(&mut self, session: u64) -> Result<super::TerminalInputState, String> {
-        self.with_terminal_host(|host| host.input_state(session))?
+        self.ui.with_terminal(|host| host.input_state(session))?
     }
 
     /// Send explicit input to a live terminal session.
@@ -326,11 +326,11 @@ impl Vm {
     /// # Errors
     /// Returns an error if no host is attached or writing fails.
     pub fn terminal_send(&mut self, session: u64, bytes: &[u8]) -> Result<(), String> {
-        self.with_terminal_host(|host| host.send(session, bytes))?
+        self.ui.with_terminal(|host| host.send(session, bytes))?
     }
 
     pub(crate) fn terminal_send_on_screen(&mut self, session: u64, alternate: bool, screen_gen: u64, bytes: &[u8]) -> Result<bool, String> {
-        self.with_terminal_host(|host| host.send_on_screen(session, alternate, screen_gen, bytes))?
+        self.ui.with_terminal(|host| host.send_on_screen(session, alternate, screen_gen, bytes))?
     }
 
     /// Resize the terminal grid and PTY as one native operation.
@@ -341,7 +341,7 @@ impl Vm {
         if columns == 0 || rows == 0 {
             return Err("Invalid terminal geometry".into());
         }
-        self.with_terminal_host(|host| host.resize(session, columns, rows))?
+        self.ui.with_terminal(|host| host.resize(session, columns, rows))?
     }
 
     /// Whether idle/background service work is needed, including hidden terminals.
@@ -359,7 +359,7 @@ impl Vm {
     /// # Errors
     /// Returns an error if applying a publication to its buffer fails.
     pub fn poll_terminal_output(&mut self) -> Result<bool, String> {
-        let Ok(ready) = self.with_terminal_host(super::TerminalHost::changed_sessions) else {
+        let Ok(ready) = self.ui.with_terminal(super::TerminalHost::changed_sessions) else {
             return Ok(false);
         };
         if self.terminal_bindings.is_empty() {
@@ -379,7 +379,7 @@ impl Vm {
                 continue;
             }
             if revision.is_none() || ready.contains(&session) {
-                let update = self.with_terminal_host(|host| host.publication(session))??;
+                let update = self.ui.with_terminal(|host| host.publication(session))??;
                 if self.apply_terminal_output(index, update)? {
                     changed |= self.buffer_text_is_displayed(buffer)?;
                 }
@@ -409,7 +409,7 @@ impl Vm {
         let Some(index) = self.terminal_bindings.index_of_session(session) else {
             return Ok(());
         };
-        self.with_terminal_host(|host| host.close(session))??;
+        self.ui.with_terminal(|host| host.close(session))??;
         let leave_alt = {
             let b = &self.terminal_bindings.bindings[index];
             b.alternate
@@ -438,7 +438,7 @@ impl Vm {
                     (b.session, b.attach_notified)
                 };
                 if !notified
-                    && let Ok(Some(err)) = self.with_terminal_host(|host| host.attach_error(session))
+                    && let Ok(Some(err)) = self.ui.with_terminal(|host| host.attach_error(session))
                 {
                     let b = &mut self.terminal_bindings.bindings[index];
                     b.attach_notified = true;
@@ -451,7 +451,7 @@ impl Vm {
                 let revision = batch.revision;
                 let result = self.apply_terminal_batch(index, *batch);
                 let applied = matches!(result, Ok(true));
-                let ack = self.with_terminal_host(|host| host.published(session, revision, applied));
+                let ack = self.ui.with_terminal(|host| host.published(session, revision, applied));
                 result.and_then(|ok| ack?.map(|()| ok))
             }
         }

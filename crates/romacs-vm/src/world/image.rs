@@ -72,10 +72,10 @@ impl Vm {
             ("signal_handlers", self.mutator.signal_handlers.is_empty()),
             ("propagated_escape", self.mutator.propagated_escape.is_none()),
             ("reads", self.reads.idle()), // no key read in progress (command_loop)
-            ("ui_key", self.ui_key.is_none()),
+            ("ui_key", self.ui.detached()),
             // Restored as the renderer's default, which the options in the
             // image must then also hold (lisp/ui/romacs-effects.el).
-            ("visual", *self.visual == romacs_display_protocol::VisualConfig::default()),
+            ("visual", *self.ui.visual == romacs_display_protocol::VisualConfig::default()),
             ("terminal_bindings", self.terminal_bindings.is_empty()),
             ("subprocesses", self.subprocesses.is_empty()),
             ("process_jobs", self.process_jobs.is_idle()),
@@ -91,7 +91,7 @@ impl Vm {
             ("execution", self.mutator_rest.execution.holds_nothing()),
             ("spare_programs", self.mutator_rest.spare_programs.is_empty()),
             ("pane_headers", self.pane_headers.is_empty()),
-            ("idle_since", self.idle_since.is_none()),
+            ("idle_since", self.ui.idle_since.is_none()),
             ("profiler", self.profiler.is_idle()),
             // A thread of this process: the running parse of a visit.
             ("treesit_early", crate::treesit::early_idle() && !self.objects.iter().any(|o| matches!(o, crate::data::Object::Buffer(b) if b.treesit.early.is_some()))),

@@ -306,7 +306,7 @@ impl Vm {
     /// QUERY's reply over WINDOW, and the faces a plain view, reading
     /// TABLE's faces, lacked for it; SHOWN's own faces when given.
     fn query_window(&mut self, window: Value, buffer: Value, shown: Option<&ShownText>, table: Option<&TableRef>, opts: QueryOpts, q: Query) -> Result<(Option<Reply>, Vec<Vec<Value>>)> {
-        if !self.has_layout_host() { return Ok((None, vec![])); }
+        if !self.ui.has_layout() { return Ok((None, vec![])); }
         // What a plain view's faces read: none in text without properties
         // or overlays.
         let needs_faces = shown.is_none() && (self.shown_text(buffer).is_ok_and(|text| !text.store().props_is_empty())
@@ -337,7 +337,7 @@ impl Vm {
             // A query over copied text, and its bytes: copies per query.
             crate::host_calls::count("layout.shown-query");
             crate::host_calls::add("layout.shown-bytes", s.text.utf8.len() as u64);
-            return Ok((self.ui_layout(|host| host.query(&s.view(), &ctx, &columns, q)).transpose()?, vec![]));
+            return Ok((self.ui.with_layout(|host| host.query(&s.view(), &ctx, &columns, q)).transpose()?, vec![]));
         }
         let Ok(text) = self.shown_text(buffer) else { return Ok((None, vec![])) };
         let mut view = BufferView::new(text);
@@ -345,7 +345,7 @@ impl Vm {
         if needs_faces && let Some(table) = table {
             view.faces = Some(ViewFaces { vm: self, props: RefCell::default(), text, table: self.face_table(table), window, keys, overlaid, overlays: RefCell::default(), missing: RefCell::default(), seen: RefCell::default() });
         }
-        let reply = self.ui_layout(|host| host.query(&view, &ctx, &columns, q)).transpose()?;
+        let reply = self.ui.with_layout(|host| host.query(&view, &ctx, &columns, q)).transpose()?;
         Ok((reply, view.faces.map(|f| f.missing.into_inner()).unwrap_or_default()))
     }
 
@@ -375,7 +375,7 @@ impl Vm {
 
     /// Run QUERY directly over an already-published `WindowSnapshot`.
     pub(crate) fn query_snapshot(&mut self, snapshot: &WindowSnapshot, buffer: Value, q: Query) -> Result<Option<Reply>> {
-        if !self.has_layout_host() { return Ok(None); }
+        if !self.ui.has_layout() { return Ok(None); }
         let columns = self.buffer_width_rule(buffer)?;
         if self.font_alternatives_moved() { self.font_alternative_state()?; }
         let (fontsets, no_font) = (self.fontset_state(), self.no_font_display());
@@ -389,7 +389,7 @@ impl Vm {
             point_byte: Some(snapshot.point_byte), font_selection: self.display_state.font_selection_order,
             font_alternatives: &self.display_state.font_alternatives, fontsets: &fontsets, no_font: &no_font,
         };
-        self.ui_layout(|host| host.query(&view, &ctx, &columns, q)).transpose()
+        self.ui.with_layout(|host| host.query(&view, &ctx, &columns, q)).transpose()
     }
 }
 

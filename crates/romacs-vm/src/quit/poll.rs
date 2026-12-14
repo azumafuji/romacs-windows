@@ -199,7 +199,7 @@ impl Vm {
             self.set_quit_variable("quit-flag", Value::TRUE);
         }
         let [flag, inhibit, throw_on_input] = self.quit_variables();
-        if flag == Value::NIL && throw_on_input != Value::NIL && self.host_input_pending() {
+        if flag == Value::NIL && throw_on_input != Value::NIL && self.ui.input_pending() {
             self.set_quit_variable("quit-flag", throw_on_input);
             let (escape, next_expired) = self.maybe_quit_taking(take);
             return (escape, expired || next_expired);

@@ -135,7 +135,7 @@ impl Windows<'_> {
 
     fn header_line_pixels(&mut self, w: Value, mode_line: bool) -> std::result::Result<i64, Fault> {
         if self.header_line_format_beside(w, mode_line)? == Value::NIL { return Ok(0); }
-        Ok(i64::from(if self.vm.display_state.hosted && self.vm.has_layout_host() {
+        Ok(i64::from(if self.vm.display_state.hosted && self.vm.ui.has_layout() {
             self.vm.host_band_height(w, true).map_err(internal)?
         } else {
             self.vm.window_state.line
@@ -162,7 +162,7 @@ impl Windows<'_> {
         if posint.is_some_and(|p| p < top || p > zv) || top < begv || top > zv || !self.vm.display_state.hosted {
             return Ok(None);
         }
-        if !self.vm.has_layout_host() { return Err(Self::displayed_window(caller)); }
+        if !self.vm.ui.has_layout() { return Err(Self::displayed_window(caller)); }
         Ok(Some((w, posint.unwrap_or(-1), top)))
     }
 
@@ -204,7 +204,7 @@ impl Windows<'_> {
     pub(crate) fn text_area(&mut self, window: Value, caller: &str) -> std::result::Result<TextArea, Fault> {
         let w = self.live(window)?;
         let hosted = self.vm.display_state.hosted;
-        if hosted && !self.vm.has_layout_host() { return Err(Self::displayed_window(caller)); }
+        if hosted && !self.vm.ui.has_layout() { return Err(Self::displayed_window(caller)); }
         let buffer = self.get(w)?.buffer;
         self.vm.mirror_shown(buffer).map_err(internal)?;
         let wants_mode_line = self.vm.window_wants_mode_line(w).map_err(internal)?;
@@ -308,7 +308,7 @@ impl Windows<'_> {
                 right_divider,
                 column: self.vm.window_state.column,
                 count_border: border,
-                window_system: self.vm.window_system_open(),
+                window_system: self.vm.ui.window_system_open(),
             }))
         } else {
             let wants_mode_line = self.vm.window_wants_mode_line(w).map_err(internal)?;

@@ -346,7 +346,7 @@ impl Vm {
             let preferred = u32::try_from(rank.len()).unwrap_or(u32::MAX);
             (rank, preferred)
         });
-        if changed { self.with_window_system_host(|host| host.set_fontsets(std::sync::Arc::clone(&state))); }
+        if changed { self.ui.with_window_system(|host| host.set_fontsets(std::sync::Arc::clone(&state))); }
         state
     }
     /// The current alternative font families, including in-place Lisp edits.

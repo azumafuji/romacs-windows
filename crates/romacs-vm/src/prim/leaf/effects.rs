@@ -18,20 +18,17 @@ impl Leaf<'_> {
             .chunks(2)
             .map(|pair| Ok((self.symbol_name(pair[0])?.trim_start_matches(':').to_owned(), self.effect_value(pair[1])?)))
             .collect::<std::result::Result<Vec<_>, Fault>>()?;
-        let next = self.vm.visual
+        let next = self.vm.ui.visual
             .apply_effects(&[EffectOperation::set(effect.as_str(), properties)])
             .map_err(|error| Fault::Error(error.to_string()))?;
-        if *self.vm.visual != next {
-            *self.vm.visual = next.clone();
-            self.vm.with_window_system_host(|host| host.set_visual_config(&next));
-        }
+        self.vm.ui.set_visual(next);
         Ok(Value::NIL)
     }
 
     /// `romacs-effect-get`: EFFECT's requested properties as a plist.
     pub(crate) fn effect_get(&mut self, effect: Value) -> Out {
         let effect = self.symbol_name(effect)?;
-        let values = self.vm.visual.effect_values(&effect).map_err(|error| Fault::Error(error.to_string()))?;
+        let values = self.vm.ui.visual.effect_values(&effect).map_err(|error| Fault::Error(error.to_string()))?;
         let mut items = Vec::with_capacity(values.len() * 2);
         for (property, value) in values {
             items.push(self.intern(&format!(":{property}")));
@@ -42,7 +39,7 @@ impl Leaf<'_> {
 
     /// `romacs-effect-names`: every effect.
     pub(crate) fn effect_names(&mut self) -> Value {
-        let names = self.vm.visual.effect_names();
+        let names = self.vm.ui.visual.effect_names();
         let names: Vec<Value> = names.iter().map(|name| self.intern(name)).collect();
         self.list(&names)
     }
