@@ -88,7 +88,7 @@ pub(super) struct Walk {
     segments: Vec<mini_window::Segment>,
     stretches: Vec<Stretch>,
     images: Vec<InlineImage>,
-    wrap_flips: Vec<u32>,
+    wrap_flips: Vec<usize>,
     relative: Vec<Relative>,
     marks: Vec<Mark>,
     /// Each row start past FROM: its display byte and buffer byte.
@@ -201,8 +201,8 @@ impl Walk {
             if last.face == first.face && last.bytes.end == first.bytes.start { last.bytes.end = first.bytes.end; } else { self.text.face_runs.push(first); }
         }
         self.text.face_runs.extend(runs);
-        self.text.raw.extend(more.text.raw.iter().map(|&r| r + shift as u32));
-        self.text.extends.extend(more.text.extends.iter().map(|e| Extend { byte: e.byte + shift as u32, face: e.face }));
+        self.text.raw.extend(more.text.raw.iter().map(|&r| r + shift));
+        self.text.extends.extend(more.text.extends.iter().map(|e| Extend { byte: e.byte + shift, face: e.face }));
         let mut segments = more.segments.into_iter().map(|s| mini_window::Segment { display: s.display + shift, ..s });
         if let (Some(last), Some(first)) = (self.segments.last_mut(), segments.next()) {
             let joins = !last.string && !first.string && last.buffer + last.len == first.buffer && last.display + last.len == first.display;
@@ -211,7 +211,7 @@ impl Walk {
         self.segments.extend(segments);
         self.stretches.extend(more.stretches.iter().map(|s| Stretch { byte: s.byte + shift, ..*s }));
         self.images.extend(more.images.iter().map(|i| InlineImage { byte: i.byte + shift, ..*i }));
-        self.wrap_flips.extend(more.wrap_flips.iter().map(|&w| w + shift as u32));
+        self.wrap_flips.extend(more.wrap_flips.iter().map(|&w| w + shift));
         self.relative.extend(more.relative.iter().map(|r| Relative { display: r.display + shift, ..*r }));
         self.marks.extend(more.marks.iter().map(|m| Mark { display: m.display + shift, ..*m }));
         self.rows.extend(more.rows.iter().map(|&(d, b)| (d + shift, b)));
@@ -375,11 +375,11 @@ impl Vm {
         let ft = self.face_table(&table);
         let faces = window_faces(self, ft, buffer);
         let mut text = TextSlice { utf8: walk.text.utf8[from..end].to_owned(), face_runs: runs_in(&walk.text.face_runs, from, end),
-            raw: walk.text.raw.iter().filter(|&&r| (from..end).contains(&(r as usize))).map(|&r| r - from as u32).collect(),
-            extends: within(&walk.text.extends, from, end, |e| e.byte as usize, |e, at| Extend { byte: at as u32, ..e }) };
+            raw: within(&walk.text.raw, from, end, |&r| r, |_, at| at),
+            extends: within(&walk.text.extends, from, end, |e| e.byte, |e, at| Extend { byte: at, ..e }) };
         let len = text.utf8.len();
         // The row ending at point-max extends the default face.
-        if question.at_zv && decorated(&faces.default) { text.extends.push(Extend { byte: len as u32, face: FaceHandle(0) }); }
+        if question.at_zv && decorated(&faces.default) { text.extends.push(Extend { byte: len, face: FaceHandle(0) }); }
         if !walk.elements {
             let base = question.shown.start;
             let line_numbers = question.labels.map(|labels| {
@@ -406,7 +406,7 @@ impl Vm {
         let mut stretches = within(&walk.stretches, from, end, |s| s.byte, |s, at| Stretch { byte: at, ..s });
         let relative: Vec<_> = within(&walk.relative, from, end, |r| r.display, |r, at| Relative { display: at, ..r }).into_iter().map(|r| (r.display, r.face, r.c, r.factor)).collect();
         let (images, wrap_flips) = (within(&walk.images, from, end, |i| i.byte, |i, at| InlineImage { byte: at, ..i }),
-                                    within(&walk.wrap_flips, from, end, |&w| w as usize, |_, at| at as u32));
+                                    within(&walk.wrap_flips, from, end, |&w| w, |_, at| at));
         if !relative.is_empty() {
             let published = faces.published(ft);
             self.relative_stretches(relative, published, &mut stretches)?;
@@ -555,7 +555,7 @@ impl Rows<'_> {
             let escaped = (ch.is_control() && ch != '\n' && ch != '\t') || b.is_raw_at(at);
             let face = if plain && at < run.0 && !escaped && (ch != '\n' || (run.1 == FaceHandle(0) && !default_lines)) { run.1 } else {
                 let (face, extend) = self.buffer_face(sources, at, ch)?;
-                if let Some(face) = extend { extends.push(Extend { byte: offset as u32, face }); }
+                if let Some(face) = extend { extends.push(Extend { byte: offset, face }); }
                 if plain && !escaped { run = (sources.run.1, face); }
                 face
             };
@@ -613,7 +613,7 @@ impl Rows<'_> {
             if let Some(display) = pending.take() { walk.starts.push((display, at)); }
             let display = walk.text.utf8.len();
             let (face, extend) = self.buffer_face(sources, at, ch)?;
-            if let Some(face) = extend { walk.text.extends.push(Extend { byte: display as u32, face }); }
+            if let Some(face) = extend { walk.text.extends.push(Extend { byte: display, face }); }
             walk.text.utf8.push(ch);
             match walk.text.face_runs.last_mut() {
                 Some(last) if last.face == face => last.bytes.end = display + 1,
@@ -639,14 +639,14 @@ impl Rows<'_> {
         let own = e.kind == crate::prim::ShownKind::Buffer;
         let face = if own {
             let (face, extend) = self.buffer_face(sources, at, e.c)?;
-            if let Some(face) = extend { walk.text.extends.push(Extend { byte: display as u32, face }); }
+            if let Some(face) = extend { walk.text.extends.push(Extend { byte: display, face }); }
             face
         } else {
             let face = self.vm.element_face(self.ft, sources, e.face, None)?;
             // A string's newline extends the string's face itself
             // (extend_face_to_end_of_line's `it->s').
             if e.c == '\n' && (face != FaceHandle(0) || decorated(&self.faces.default)) {
-                walk.text.extends.push(Extend { byte: display as u32, face });
+                walk.text.extends.push(Extend { byte: display, face });
             }
             if e.c.is_control() && e.c != '\n' && e.c != '\t' && let Some(escape) = self.escape { escape } else { face }
         };
@@ -663,7 +663,7 @@ impl Rows<'_> {
             Some(last) if last.face == face => last.bytes.end = walk.text.utf8.len(),
             _ => walk.text.face_runs.push(FaceRun { bytes: display..walk.text.utf8.len(), face }),
         }
-        if e.whitespace != matches!(shown, ' ' | '\t') { walk.wrap_flips.push(display as u32); }
+        if e.whitespace != matches!(shown, ' ' | '\t') { walk.wrap_flips.push(display); }
         let len = walk.text.utf8.len() - display;
         match walk.segments.last_mut() {
             Some(s) if !s.string && own && s.buffer + s.len == at && s.display + s.len == display => s.len += len,

@@ -353,7 +353,7 @@ pub struct TextSlice {
     pub face_runs: Vec<FaceRun>,
     /// Byte offsets into `utf8` of characters that are raw bytes
     /// (GNU's eight-bit characters), shown as `\NNN`; sorted.
-    pub raw: Vec<u32>,
+    pub raw: Vec<usize>,
     /// The newlines whose row paints past its text to the window's edge,
     /// each with the face it paints in; sorted by byte.
     pub extends: Vec<Extend>,
@@ -364,15 +364,14 @@ pub struct TextSlice {
 /// `:extend` is non-nil.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub struct Extend {
-    pub byte: u32,
+    pub byte: usize,
     pub face: FaceHandle,
 }
 impl TextSlice {
     /// Whether the character at BYTE is a raw byte.
     #[must_use]
     pub fn is_raw(&self, byte: usize) -> bool {
-        !self.raw.is_empty()
-            && u32::try_from(byte).is_ok_and(|at| self.raw.binary_search(&at).is_ok())
+        !self.raw.is_empty() && self.raw.binary_search(&byte).is_ok()
     }
 }
 
@@ -414,7 +413,7 @@ pub struct WindowSnapshot {
     /// sorted: a space or TAB there is no wrap whitespace, another
     /// character is. GNU's `IT_DISPLAYING_WHITESPACE` looks under a stretch
     /// or a string at the buffer's text.
-    pub wrap_flips: Vec<u32>,
+    pub wrap_flips: Vec<usize>,
     /// `display-line-numbers`: what starts each row.
     pub line_numbers: Option<LineNumbers>,
     /// The margins and fringes around the text area: WIDTH is the text

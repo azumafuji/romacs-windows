@@ -42,7 +42,7 @@ pub(crate) struct ShownText {
     pub(super) stretches: Vec<romacs_layout_input::Stretch>,
     /// The characters shown as images, in byte order.
     pub(super) images: Vec<romacs_layout_input::InlineImage>,
-    pub(super) wrap_flips: Vec<u32>,
+    pub(super) wrap_flips: Vec<usize>,
     pub(super) line_numbers: Option<romacs_layout_input::LineNumbers>,
     /// Which of its kept walk's marks TEXT's elements are, when one is kept
     /// (`shown_rows::Walk::published`).
@@ -162,12 +162,13 @@ impl Vm {
         // Each buffer segment's raw bytes, where the splice put it.
         let raw = spliced.segments.iter().filter(|s| !s.string).flat_map(|s| {
             let (display, from, len) = (s.display, s.buffer, s.len);
-            raw.iter().filter(move |&&p| (from..from + len).contains(&(p as usize))).map(move |&p| p - from as u32 + display as u32)
+            let first = raw.partition_point(|&p| p < from);
+            raw[first..].iter().take_while(move |&&p| p < from + len).map(move |&p| p - from + display)
         }).collect();
         // Each buffer newline's end-of-line face where the splice put
         // it, the end's at the new end, and a string's newlines in
         // the string's face (extend_face_to_end_of_line's `it->s').
-        let end = utf8.len() as u32;
+        let end = utf8.len();
         let mut moved: Vec<romacs_layout_input::Extend> = vec![];
         for s in &spliced.segments {
             if s.string {
@@ -175,16 +176,16 @@ impl Vm {
                     let byte = s.display + offset;
                     let face = runs.iter().find(|run| run.bytes.contains(&byte)).map_or(FaceHandle(0), |run| run.face);
                     if c == '\n' && (face != FaceHandle(0) || decorated(&shown.faces.default)) {
-                        moved.push(romacs_layout_input::Extend { byte: byte as u32, face });
+                        moved.push(romacs_layout_input::Extend { byte, face });
                     }
                 }
             } else {
-                let (from, len, display) = (s.buffer as u32, s.len as u32, s.display as u32);
+                let (from, len, display) = (s.buffer, s.len, s.display);
                 moved.extend(extends.iter().filter(|e| e.byte != end && (from..from + len).contains(&e.byte))
                     .map(|e| romacs_layout_input::Extend { byte: e.byte - from + display, face: e.face }));
             }
         }
-        moved.extend(extends.iter().filter(|e| e.byte == end).map(|e| romacs_layout_input::Extend { byte: spliced.text.len() as u32, face: e.face }));
+        moved.extend(extends.iter().filter(|e| e.byte == end).map(|e| romacs_layout_input::Extend { byte: spliced.text.len(), face: e.face }));
         moved.sort_by_key(|e| e.byte);
         moved.dedup_by_key(|e| e.byte);
         let (start, point) = (spliced.before_strings(shown.start_byte), spliced.cursor(shown.point_byte));

@@ -143,7 +143,7 @@ impl WordBreaks {
             let (mut end, mut inside) = (None, 0);
             for (byte, ch) in text[row..].char_indices().map(|(at, ch)| (row + at, ch)) {
                 if ch == '\n' { end = Some((byte + 1, None)); self.box_open = false; break; }
-                let whitespace = (ch == ' ' || ch == '\t') != snapshot.wrap_flips.binary_search_by_key(&byte, |&at| at as usize).is_ok();
+                let whitespace = (ch == ' ' || ch == '\t') != snapshot.wrap_flips.binary_search(&byte).is_ok();
                 // The box state before BYTE, where the row may restart.
                 let before = self.box_open;
                 if may_wrap && !whitespace { wrap_at = Some((byte, x, before)); }

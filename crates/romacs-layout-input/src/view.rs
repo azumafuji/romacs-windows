@@ -72,7 +72,7 @@ pub struct SliceView<'a> {
     pub text: &'a TextSlice,
     pub stretches: &'a [Stretch],
     pub images: &'a [InlineImage],
-    pub wrap_flips: &'a [u32],
+    pub wrap_flips: &'a [usize],
 }
 
 impl<'a> SliceView<'a> {
@@ -88,7 +88,7 @@ impl<'a> SliceView<'a> {
         text: &'a TextSlice,
         stretches: &'a [Stretch],
         images: &'a [InlineImage],
-        wrap_flips: &'a [u32],
+        wrap_flips: &'a [usize],
     ) -> Self {
         Self { text, stretches, images, wrap_flips }
     }
@@ -106,10 +106,9 @@ impl TextView for SliceView<'_> {
             out.push(Slice::Utf8(&utf8[start..end]));
             return;
         }
-        let first = self.text.raw.partition_point(|&b| (b as usize) < start);
+        let first = self.text.raw.partition_point(|&b| b < start);
         let mut cursor = start;
-        for &raw_pos in &self.text.raw[first..] {
-            let at = raw_pos as usize;
+        for &at in &self.text.raw[first..] {
             if at >= end { break; }
             if at > cursor { out.push(Slice::Utf8(&utf8[cursor..at])); }
             if let Some(ch) = utf8[at..end].chars().next() {
@@ -175,9 +174,8 @@ impl TextView for SliceView<'_> {
 
     fn wrap_flips(&self, range: Range<usize>, out: &mut Vec<usize>) {
         if self.wrap_flips.is_empty() || range.start >= range.end { return; }
-        let first = self.wrap_flips.partition_point(|&b| (b as usize) < range.start);
-        for &b in &self.wrap_flips[first..] {
-            let at = b as usize;
+        let first = self.wrap_flips.partition_point(|&b| b < range.start);
+        for &at in &self.wrap_flips[first..] {
             if at >= range.end { break; }
             out.push(at);
         }
@@ -329,6 +327,26 @@ mod tests {
         assert!(slice.is_raw(1));
         #[cfg(target_pointer_width = "64")]
         assert!(!slice.is_raw((1_usize << 32) + 1));
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn sparse_offsets_keep_their_high_bits() {
+        // Exercise the sparse indices without allocating a multi-gigabyte text.
+        let high = (1_usize << 32) + 3;
+        let text = TextSlice {
+            utf8: String::new(),
+            raw: vec![high],
+            face_runs: vec![],
+            extends: vec![],
+        };
+        assert!(!text.is_raw(3));
+        assert!(text.is_raw(high));
+        let flips = [3, high, high + 1];
+        let view = SliceView::with_elements(&text, &[], &[], &flips);
+        let mut positions = Vec::new();
+        view.wrap_flips(high..high + 1, &mut positions);
+        assert_eq!(positions, [high]);
     }
 
     #[test]

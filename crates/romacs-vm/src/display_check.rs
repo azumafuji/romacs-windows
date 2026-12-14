@@ -47,7 +47,7 @@ fn painted<'a>(runs: &'a [FaceRun], faces: &'a [Face]) -> Vec<(std::ops::Range<u
     runs.iter().map(|run| (run.bytes.clone(), faces.get(run.face.0 as usize))).collect()
 }
 
-fn extended<'a>(extends: &'a [Extend], faces: &'a [Face]) -> Vec<(u32, Option<&'a Face>)> {
+fn extended<'a>(extends: &'a [Extend], faces: &'a [Face]) -> Vec<(usize, Option<&'a Face>)> {
     extends.iter().map(|extend| (extend.byte, faces.get(extend.face.0 as usize))).collect()
 }
 

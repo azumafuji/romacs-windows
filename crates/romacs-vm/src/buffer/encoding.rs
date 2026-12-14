@@ -81,7 +81,7 @@ pub(super) fn unibyte_storage(
     let markers = t.store().markers();
     if !markers.is_empty() || !overlays.is_empty() {
         let raw_bytes = t.raw_byte_offsets();
-        let compact = |at: usize| at - raw_bytes.partition_point(|&p| (p as usize) < at);
+        let compact = |at: usize| at - raw_bytes.partition_point(|&p| p < at);
         for (_, start, end) in overlays {
             (*start, *end) = (compact(*start), compact(*end));
         }

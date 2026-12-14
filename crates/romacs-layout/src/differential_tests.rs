@@ -135,13 +135,13 @@ fn snapshot(rng: &mut Rng, id: u64) -> WindowSnapshot {
             _ => {}
         }
     }
-    let mut wrap_flips: Vec<u32> = (0..rng.below(6)).map(|_| small(pick_char(rng))).collect();
+    let mut wrap_flips: Vec<usize> = (0..rng.below(6)).map(|_| pick_char(rng)).collect();
     wrap_flips.sort_unstable();
     wrap_flips.dedup();
-    let raw: Vec<u32> = chars.iter().filter(|c| c.1 == 'é').filter(|_| rng.chance(50)).map(|c| small(c.0)).collect();
+    let raw: Vec<usize> = chars.iter().filter(|c| c.1 == 'é').filter(|_| rng.chance(50)).map(|c| c.0).collect();
     let newlines: Vec<usize> = chars.iter().filter(|c| c.1 == '\n').map(|c| c.0).collect();
-    let mut extends: Vec<Extend> = newlines.iter().filter(|_| rng.chance(25)).map(|&byte| Extend { byte: small(byte), face: FaceHandle(1) }).collect();
-    if rng.chance(20) { extends.push(Extend { byte: small(utf8.len()), face: FaceHandle(2) }); }
+    let mut extends: Vec<Extend> = newlines.iter().filter(|_| rng.chance(25)).map(|&byte| Extend { byte, face: FaceHandle(1) }).collect();
+    if rng.chance(20) { extends.push(Extend { byte: utf8.len(), face: FaceHandle(2) }); }
     let starts: Vec<usize> = std::iter::once(0).chain(newlines.iter().map(|&n| n + 1)).collect();
     let line_numbers = rng.chance(25).then(|| LineNumbers { columns: 4, face: FaceHandle(0), current: FaceHandle(1),
         labels: {
