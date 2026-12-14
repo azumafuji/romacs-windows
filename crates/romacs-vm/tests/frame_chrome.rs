@@ -348,8 +348,9 @@ fn a_dimmed_pane_keeps_aa_contrast() {
 fn themed_session() -> Vm {
     let mut vm = gnu_session();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    // Debug keeps the path literals quoted and escaped for Lisp.
     eval(&mut vm, &format!("(progn (push {:?} load-path) (push {:?} custom-theme-load-path) (require 'romacs-chrome) (romacs-chrome-refresh))",
-                           root.join("lisp/ui").as_os_str(), root.join("etc/themes").as_os_str()));
+                           root.join("lisp/ui").display(), root.join("etc/themes").display()));
     vm
 }
 
