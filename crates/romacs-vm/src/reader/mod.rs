@@ -146,7 +146,7 @@ impl Vm {
             1 => Ok(Form::Int(value.as_integer()?)),
             7 => {
                 let slot = value.index(7)? - 1;
-                Ok(if let Some(&id) = self.generated_slots.get(&slot) {
+                Ok(if let Some(id) = self.slots.identity(slot) {
                     Form::Generated(id)
                 } else {
                     Form::Sym(self.symbol_names[slot].clone())
@@ -201,7 +201,7 @@ impl Vm {
                 if let Ok((_, rest)) = self.cons_pair(value)
                     && let Some(slot) = head.index_if(7).and_then(|s| s.checked_sub(1))
                     && self.symbol_names[slot] == "quote"
-                    && !self.generated_slots.contains_key(&slot)
+                    && self.slots.identity(slot).is_none()
                     && !self.reclaimable(slot)
                     && let Ok((datum, Value::NIL)) = self.cons_pair(rest)
                     && !self.spellable(datum, depth + 1, &mut std::collections::HashSet::new(), false)

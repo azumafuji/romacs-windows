@@ -959,7 +959,7 @@ impl Vm {
         let Census { strings, string_bytes, vectors, vector_slots, vector_free, floats, buffers } = self.live_census();
         let rows: [(&str, usize, usize, Option<usize>); 9] = [
             ("conses", size_of::<(Value, Value)>(), self.conses.live(), Some(self.conses.capacity() - self.conses.live())),
-            ("symbols", size_of::<Slot>(), self.slots.len() - self.obarray_free_slots.len(), Some(self.obarray_free_slots.len())),
+            ("symbols", size_of::<Slot>(), self.slots.len() - self.slots.free_slots().len(), Some(self.slots.free_slots().len())),
             ("strings", size_of::<data::Object>() + size_of::<data::LispString>(), strings, Some(0)),
             ("string-bytes", 1, string_bytes, None),
             ("vectors", size_of::<data::Object>(), vectors, None),
@@ -1271,17 +1271,10 @@ impl Vm {
     /// free them.
     fn reclaim_obarray_symbols(&mut self, own: &[usize], live: &HashSet<usize>) {
         for &slot in own.iter().filter(|slot| !live.contains(slot)) {
-            let version = self.slots[slot].version.checked_add(1).expect("symbol version exhausted");
-            // The collector's write.
-            let reset = self.slots.collector_slot_mut(slot);
-            *reset = Slot::new();
-            reset.version = version;
-            self.slots.set_name(slot, Value::UNBOUND);
+            self.slots.collector_reclaim_symbol(slot);
             self.symbol_names[slot].clear();
             self.symbol_names[slot].shrink_to_fit();
             if let Some(redirect) = self.variable_redirects.get_mut(slot) { *redirect = None; }
-            if let Some(id) = self.generated_slots.remove(&slot) { self.generated_symbols.remove(&id); }
-            self.obarray_free_slots.push(slot);
         }
     }
     /// Release grossly oversized tables and free lists, but retain modest
@@ -1576,7 +1569,7 @@ impl Vm {
         self.mutator.backtrace.visit_values(&mut |v| rewrite(v));
         self.profiler.visit_values(&mut |v| rewrite(v));
         self.reclaim_obarray_symbols(&own_symbols, &obarray_symbols_live.reached);
-        for name in self.slots.collector_names_mut().chain(&mut self.constant_names) { rewrite(name); }
+        for name in self.slots.collector_names_mut() { rewrite(name); }
         for s in self.slots.collector_iter_mut() {
             rewrite(s.raw_value_mut());
             for v in [&mut s.function, &mut s.plist, &mut s.macro_cell] { rewrite(v); }
@@ -2083,7 +2076,7 @@ impl Vm {
         self.visit_turn_roots(&mut |v| if keep(v) { pending.push(*v) });
         pending.extend(self.doomed_finalizers.iter().copied());
         // The slots' names are read with the slots; nil's and t's have none.
-        pending.extend(self.constant_names.iter().copied().filter(|v| keep(v)));
+        pending.extend(self.slots.constant_names.iter().copied().filter(|v| keep(v)));
         pending.extend(self.terminal_bindings.values());
         // The order holds its buffers itself: a name slot is a symbol Lisp
         // can set, so it is no root to rely on.

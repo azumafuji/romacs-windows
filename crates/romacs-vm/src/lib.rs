@@ -276,10 +276,6 @@ pub struct Vm {
     standard_case_tables: [Value; 4],
     // GC_CLASS(Root)
     json_empty_vector: Value,
-    /// The slots of the symbols the VM's Rust names (`known::Known`), each
-    /// resolved on first use (usize::MAX until then).
-    // GC_CLASS(Free)
-    known_slots: [usize; known::KNOWN_COUNT],
     /// print.c's print_number_index: the last print-circle label assigned.
     // GC_CLASS(Free)
     print_number_index: usize,
@@ -539,37 +535,16 @@ pub struct Vm {
     names: names::Names,
     // GC_CLASS(Free)
     symbol_names: Vec<String>,
-    /// The names `symbol-name` kept for nil and t, which have no slot
-    /// (`Slots::name` holds the rest); UNBOUND for none yet.
-    // GC_CLASS(Root)
-    constant_names: [Value; 2],
     /// Counted-handle pool for Lisp values stored inside `romacs-store`.
     // GC_CLASS(Root)
     pub(crate) store_pool: store_val::StorePool,
     /// Monotonic serial counter for `romacs_store::AnchorId` handles.
     // GC_CLASS(Free)
     pub(crate) next_anchor_serial: u32,
-    // GC_CLASS(Free)
-    obarray_free_slots: Vec<usize>,
-    // GC_CLASS(Free)
-    generated_symbols: HashMap<GeneratedName, usize>,
-    // GC_CLASS(Free)
-    generated_slots: HashMap<usize, GeneratedName>,
     // GC_CLASS(Root)
     slots: slots::Slots,
-    /// The names declared special before their symbols are made (the C
-    /// variables, special from the start): `new_slot` takes a name's
-    /// declaration onto its slot, so a symbol made again after `unintern`
-    /// is not special.
     // GC_CLASS(Free)
-    unmade_specials: NameSet<String>,
-    /// Bumped whenever a declaration changes or a name stops naming its
-    /// symbol: it keys `kept_memo` and the display's variable slots.
-    // GC_CLASS(Free)
-    special_changes: u64,
-    /// `Vm::kept_specials`'s last answer (local_specials.rs).
-    // GC_CLASS(Free)
-    kept_memo: local_specials::KeptMemo,
+    specials: local_specials::Declarations,
     // Each function's ops hold constants, traced from the code that is live.
     // GC_CLASS(Root)
     functions: functions::Functions,

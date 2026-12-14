@@ -436,7 +436,7 @@ impl Vm {
         Some(form_stamp(&forms))
     }
     fn constant_macro(&self, slot: usize) -> bool {
-        if !self.generated_slots.is_empty() {
+        if self.slots.has_generated() {
             return false;
         }
         let Some(i) = self.slots[slot].function.index_if(4) else {

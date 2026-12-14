@@ -113,7 +113,7 @@ impl<'a> Encoder<'a> {
         Ok(index)
     }
     fn symbol_index(&mut self, slot: usize) -> usize {
-        if self.vm.generated_slots.contains_key(&slot) || self.vm.reclaimable(slot) {
+        if self.vm.slots.identity(slot).is_some() || self.vm.reclaimable(slot) {
             let next = self.uninterned_names.len();
             let index = *self.uninterned.entry(slot).or_insert(next);
             if index == next {

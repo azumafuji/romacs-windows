@@ -193,7 +193,7 @@ impl Vm {
             && name != Value::NIL
             && name != Value::TRUE
             && let Some(slot) = name.index_if(7).and_then(|slot| slot.checked_sub(1))
-            && !self.generated_slots.contains_key(&slot)
+            && self.slots.identity(slot).is_none()
         {
             return Ok((TOP_DECLARATION, Some(self.symbol_names[slot].clone())));
         }
