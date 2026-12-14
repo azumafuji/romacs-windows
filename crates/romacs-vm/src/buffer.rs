@@ -1,6 +1,12 @@
 //! Lisp positions are one-based scalars; retained buffer state is byte-canonical.
 use crate::{coordinates::*, data::Object, properties::{Key, Plist}, text::Text, *};
+mod names;
 mod plan;
+
+use names::with_buffer_key;
+pub(crate) use names::{
+    buffer_name_bytes, buffer_name_code, buffer_name_from_view, buffer_name_object, buffer_name_shown,
+};
 fn position(v: Value) -> Result<CharOffset> {
     usize::try_from(v.as_integer()?)
         .ok()
@@ -9,459 +15,7 @@ fn position(v: Value) -> Result<CharOffset> {
         .ok_or_else(|| "index out of range".into())
 }
 #[cfg(test)]
-mod model_tests {
-    use super::*;
-
-    #[test]
-    fn named_temporary_buffer_dies_on_normal_error_and_throw_exits() {
-        for source in [
-            "(with-temp-buffer (setq escaped-temp (current-buffer)))",
-            "(condition-case nil (with-temp-buffer (setq escaped-temp (current-buffer)) (error \"unwind\")) (error nil))",
-            "(catch 'escape (with-temp-buffer (setq escaped-temp (current-buffer)) (throw 'escape 7)))",
-        ] {
-            let mut vm = Vm::new();
-            vm.eval_source_raw(source).unwrap();
-            let slot = vm.slot("escaped-temp");
-            let buffer = vm.var(slot);
-            assert!(!vm.buffer_state(buffer).unwrap().live, "{source}");
-            assert!(vm.buffer_state(buffer).unwrap().name.is_none());
-            assert!(vm.require_live_buffer(buffer).is_err());
-            assert!(vm.named_buffer(" *temp*").is_none());
-        }
-    }
-
-    /// What killing a buffer visits: its own Lisp locals, markers and
-    /// overlays (GNU's local_var_alist and BUF_MARKERS), and the windows.
-    /// Another buffer's size does not change it.
-    fn kill_work(others: usize) -> (usize, usize, usize) {
-        let mut vm = Vm::new();
-        vm.eval_source_raw(&format!(r#"
-          (setq big (get-buffer-create "big") kb-markers nil kb-overlays nil i 0)
-          (set-buffer big)
-          (insert (make-string {others} ?x))
-          (while (< i {others})
-            (set (make-local-variable (intern (format "kb-local-%d" i))) i)
-            (setq kb-markers (cons (copy-marker (1+ i)) kb-markers))
-            (setq kb-overlays (cons (make-overlay (1+ i) (1+ i)) kb-overlays))
-            (setq i (1+ i)))"#)).unwrap();
-        // Listed now, so what follows reaches the indices through allocation,
-        // `set-marker', `move-overlay' and `make-local-variable'.
-        vm.referrers();
-        vm.local_slots(0);
-        vm.eval_source_raw(r#"
-          (setq tmp (get-buffer-create " tmp" t))
-          (set-buffer tmp)
-          (insert "xy")
-          (set (make-local-variable 'kb-tmp) 1)
-          (setq own (copy-marker 1) moved (car kb-markers) moved-overlay (car kb-overlays))
-          (set-marker moved 2 tmp)
-          (move-overlay moved-overlay 1 2 tmp)
-          (set-buffer big)"#).unwrap();
-        let slot = vm.slot("tmp");
-        let tmp = vm.var(slot);
-        let index = tmp.index(0).unwrap() - 1;
-        let work = (vm.local_slots(index).len(), vm.buffer_referrers(index).len(), vm.referrers().windows.len());
-        vm.eval_source_raw("(kill-buffer tmp)").unwrap();
-        let checks = vm.eval_source_raw(r#"
-          (list (marker-buffer own) (marker-buffer moved) (overlay-buffer moved-overlay)
-                (local-variable-p 'kb-tmp tmp)
-                (eq (marker-buffer (nth 1 kb-markers)) big) (eq (overlay-buffer (nth 1 kb-overlays)) big)
-                (buffer-local-value 'kb-local-0 big))"#).unwrap();
-        let checks = vm.list_values(checks).unwrap();
-        assert_eq!(&checks[..4], &[Value::NIL; 4], "the killed buffer's markers, overlays and locals are released");
-        assert_eq!(&checks[4..], &[Value::TRUE, Value::TRUE, Value::integer(0).unwrap()], "the other buffer's are untouched");
-        work
-    }
-
-    #[test]
-    fn killing_a_buffer_visits_its_own_state() {
-        let small = kill_work(10);
-        assert_eq!(small, kill_work(2000));
-        // Its own local, and the `deactivate-mark' its edits made local.
-        assert!(small.0 <= 2 && small.1 <= 3, "{small:?}");
-    }
-
-    /// After a collection, which keeps the referrers index and drops the
-    /// local one for the local tables to list again, a kill still releases
-    /// only the killed buffer's state.
-    #[test]
-    fn kill_after_collection_releases_own_state() {
-        let mut vm = Vm::new();
-        vm.eval_source_raw(r#"
-          (setq a (get-buffer-create "a") b (get-buffer-create "b"))
-          (set-buffer a) (insert "abc") (set (make-local-variable 'kb-x) 'a) (setq ma (copy-marker 2))
-          (set-buffer b) (insert "abc") (set (make-local-variable 'kb-x) 'b) (setq mb (copy-marker 2))
-          (garbage-collect)
-          (kill-buffer b)"#).unwrap();
-        let checks = vm.eval_source_raw("(list (marker-buffer mb) (local-variable-p 'kb-x b) (eq (marker-buffer ma) a) (buffer-local-value 'kb-x a))").unwrap();
-        let a = vm.intern("a");
-        assert_eq!(vm.list_values(checks).unwrap(), [Value::NIL, Value::NIL, Value::TRUE, a]);
-    }
-
-    /// The windows, and each buffer's markers and overlays that name it,
-    /// sorted; the chains' members that left them are no part of it.
-    fn referrers_meaning(vm: &Vm, referrers: &Referrers) -> (Vec<usize>, Vec<(usize, Vec<usize>)>) {
-        let mut windows = referrers.windows.clone();
-        windows.sort_unstable();
-        let mut chains: Vec<(usize, Vec<usize>)> = referrers.chains.iter().map(|(&buffer, chain)| {
-            let named = Value::reference(buffer + 1, 0);
-            let mut members: Vec<usize> = chain.members.iter().copied().filter(|&i| match vm.objects.get(i) {
-                Some(Object::Marker(m)) => m.buffer == named,
-                Some(Object::Overlay(o)) => o.buffer == named,
-                _ => false,
-            }).collect();
-            members.sort_unstable();
-            members.dedup();
-            (buffer, members)
-        }).filter(|(_, members)| !members.is_empty()).collect();
-        chains.sort_unstable();
-        (windows, chains)
-    }
-
-    /// A window made, and one made and deleted, from the window primitives
-    /// alone (`window_tests.rs`): a bare VM has no `window.el`.
-    const KR_WINDOWS: &str = "
-      (defun kr-window ()
-        (let ((a (selected-window))) (set-window-new-pixel a 230) (split-window-internal a 230 nil 0.5)))
-      (defun kr-window-dies ()
-        (let* ((a (selected-window)) (b (kr-window)))
-          (set-window-new-pixel (window-parent a) 460) (set-window-new-pixel a 460) (delete-window-internal b)))";
-
-    /// The index VM kept is the one a walk of its heap lists now, and
-    /// every entry names a live window, marker or overlay.
-    fn assert_referrers_kept(vm: &Vm) {
-        let kept = vm.referrers.as_ref().expect("the index survives the collection");
-        let mut afresh = Referrers::default();
-        for (i, object) in vm.objects.iter().enumerate() { afresh.list(i, object); }
-        assert_eq!(referrers_meaning(vm, kept), referrers_meaning(vm, &afresh));
-        for &i in &kept.windows { assert!(matches!(vm.objects.get(i), Some(Object::Window(_))), "window entry {i}"); }
-        for &i in kept.chains.values().flat_map(|chain| &chain.members) {
-            assert!(matches!(vm.objects.get(i), Some(Object::Marker(_) | Object::Overlay(_))), "chain entry {i}");
-        }
-    }
-
-    /// A collection keeps the referrers index rather than dropping it for a
-    /// walk of the heap: the windows, markers, overlays and buffers that
-    /// died leave it, and what a compaction moved is found where it went.
-    /// In place, as a minor and compacting, then with the slots it freed
-    /// used again, and under stress collections, whose compactions put
-    /// fillers below what moves.
-    #[test]
-    fn a_collection_keeps_the_referrers_index() {
-        let collections: [fn(&mut Vm); 3] = [|vm| vm.collect(&mut []), |vm| assert!(vm.collect_minor(&[])), Vm::collect_compacting];
-        for collect in collections {
-            let mut vm = Vm::new();
-            vm.eval_source_raw(KR_WINDOWS).unwrap();
-            // Settled, so that a minor finds the objects below young.
-            vm.collect(&mut []);
-            vm.eval_source_raw(r#"
-              (setq kr-garbage (make-list 50 nil))
-              (dotimes (i 50) (setcar (nthcdr i kr-garbage) (make-string 3 ?x)))
-              (setq kr (get-buffer-create "kr"))
-              (set-buffer kr) (insert "abcdef")
-              (copy-marker 2)
-              (delete-overlay (make-overlay 1 3))
-              (setq kr-marker (copy-marker 3) kr-overlay (make-overlay 2 4))
-              (with-current-buffer (get-buffer-create "kr-dead") (insert "ab") (copy-marker 1) (make-overlay 1 2))
-              (kill-buffer "kr-dead")
-              (kr-window-dies)
-              (setq kr-garbage nil)"#).unwrap();
-            let before = vm.referrers().clone();
-            collect(&mut vm);
-            assert_referrers_kept(&vm);
-            let after = vm.referrers.as_ref().unwrap();
-            assert!(after.windows.len() < before.windows.len(), "a window died");
-            let index = |vm: &mut Vm, name: &str| { let slot = vm.slot(name); vm.var(slot).index(0).unwrap() - 1 };
-            let (kr, marker, overlay) = (index(&mut vm, "kr"), index(&mut vm, "kr-marker"), index(&mut vm, "kr-overlay"));
-            let mut expected = vec![marker, overlay];
-            expected.sort_unstable();
-            assert_eq!(vm.buffer_referrers(kr), expected, "the dead marker and overlay left, the live ones are where they are");
-            vm.eval_source_raw("(with-current-buffer kr (delete-region 1 5))").unwrap();
-            let checks = vm.eval_source_raw("(list (marker-position kr-marker) (overlay-start kr-overlay) (overlay-end kr-overlay))").unwrap();
-            assert_eq!(vm.list_values(checks).unwrap(), [Value::integer(1).unwrap(); 3]);
-            // The freed slots, used again.
-            vm.eval_source_raw(r#"
-              (setq kr-again (list (copy-marker 2) (make-overlay 1 2) (kr-window)
-                                   (with-current-buffer (get-buffer-create "kr-new") (copy-marker 1))))"#).unwrap();
-            assert_referrers_kept(&vm);
-            collect(&mut vm);
-            assert_referrers_kept(&vm);
-        }
-        let mut vm = Vm::new();
-        vm.eval_source_raw(KR_WINDOWS).unwrap();
-        vm.referrers();
-        vm.eval_source_raw(r#"
-          (setq ks-a (get-buffer-create "ks-a") ks-b (get-buffer-create "ks-b") ks-kept nil)
-          (with-current-buffer ks-a (insert "abcdef"))
-          (with-current-buffer ks-b (insert "abcdef"))
-          (defun ks-step (i)
-            (let ((m (with-current-buffer ks-a (copy-marker 2))) (o (with-current-buffer ks-b (make-overlay 1 3))))
-              (when (= (% i 3) 0) (set-marker m 3 ks-b))
-              (when (= (% i 5) 0) (push m ks-kept) (push o ks-kept))
-              (unless (memq o ks-kept) (delete-overlay o))
-              (when (= (% i 50) 0) (kr-window-dies))))"#).unwrap();
-        // A stress collection comes at an engine's entry: each step is one,
-        // so collections land among the steps' markers, overlays and windows.
-        vm.set_gc_stress(3);
-        let before = vm.gc.stats.collections;
-        for i in 0..200 { vm.eval_source_raw(&format!("(ks-step {i})")).unwrap(); }
-        vm.set_gc_stress(0);
-        assert!(vm.gc.stats.collections - before >= 50, "{} stress collections", vm.gc.stats.collections - before);
-        assert_referrers_kept(&vm);
-    }
-
-    /// A marker that moved to another buffer, or left every buffer, and
-    /// died leaves every chain a sweep finds it in, not only its last
-    /// buffer's: no entry names a freed or cut slot, so a kill and a
-    /// compaction after the sweep read only live objects. Without the
-    /// verifying mode, whose sweep keeps the table's tail.
-    #[test]
-    fn a_sweep_drops_dead_markers_from_chains_they_left() {
-        let mut vm = Vm::new();
-        vm.eval_source_raw(r#"
-          (setq sa (get-buffer-create "sa") sb (get-buffer-create "sb"))
-          (with-current-buffer sa (insert "abcdef"))
-          (with-current-buffer sb (insert "abcdef"))"#).unwrap();
-        vm.referrers();
-        vm.eval_source_raw("
-          (let ((moved (with-current-buffer sa (copy-marker 2)))
-                (detached (with-current-buffer sa (copy-marker 3))))
-            (set-marker moved 2 sb)
-            (set-marker detached nil))
-          (dotimes (_ 100) (with-current-buffer sa (save-excursion (goto-char 4))))").unwrap();
-        vm.collect(&mut []);
-        let referrers = vm.referrers.as_ref().expect("the index survives the collection");
-        for &i in referrers.chains.values().flat_map(|chain| &chain.members) {
-            assert!(matches!(vm.objects.get(i), Some(Object::Marker(_) | Object::Overlay(_))), "entry {i} names a dead object");
-        }
-        vm.eval_source_raw("(kill-buffer sa)").unwrap();
-        vm.collect_compacting();
-        assert_eq!(vm.eval_source_raw("(buffer-live-p sb)").unwrap(), Value::TRUE);
-    }
-
-    /// `save-excursion` markers are listed in their buffer as they are made
-    /// and die detached: collections between excursions keep the chain to
-    /// what is live.
-    #[test]
-    fn excursions_between_collections_keep_chains_bounded() {
-        let mut vm = Vm::new();
-        vm.eval_source_raw(r#"(setq ex (get-buffer-create "ex")) (with-current-buffer ex (insert "abcdef"))"#).unwrap();
-        vm.referrers();
-        let slot = vm.slot("ex");
-        let ex = vm.var(slot).index(0).unwrap() - 1;
-        for _ in 0..20 {
-            vm.eval_source_raw("(dotimes (_ 200) (with-current-buffer ex (save-excursion (goto-char 3))))").unwrap();
-            vm.collect(&mut []);
-        }
-        let referrers = vm.referrers.as_ref().expect("the index survives the collections");
-        let listed = referrers.chains.get(&ex).map_or(0, |c| c.members.len());
-        assert!(listed < 64, "{listed}");
-    }
-
-    /// A marker moved back and forth between two buffers stays listed once
-    /// per move only until its chain is pruned.
-    #[test]
-    fn moving_markers_keeps_chains_bounded() {
-        let mut vm = Vm::new();
-        vm.eval_source_raw(r#"
-          (setq a (get-buffer-create "a") b (get-buffer-create "b") m (make-marker) i 0)
-          (with-current-buffer a (insert "abc"))
-          (with-current-buffer b (insert "abc"))"#).unwrap();
-        vm.referrers();
-        vm.eval_source_raw(r#"
-          (while (< i 5000) (set-marker m 1 a) (set-marker m 1 b) (setq i (1+ i)))"#).unwrap();
-        let slot = vm.slot("a");
-        let a = vm.var(slot).index(0).unwrap() - 1;
-        let listed = vm.referrers.as_ref().and_then(|r| r.chains.get(&a)).map_or(0, |c| c.members.len());
-        assert!(listed < 128, "{listed}");
-    }
-
-    /// A marker that moved from a base buffer to its indirect buffer is in
-    /// both chains; a deletion of the shared text records its adjustment once.
-    #[test]
-    fn family_marker_moved_between_buffers_is_adjusted_once() {
-        let mut vm = Vm::new();
-        vm.eval_source_raw(r#"
-          (setq base (get-buffer-create "base"))
-          (set-buffer base) (insert "abcdefgh")
-          (setq ind (make-indirect-buffer base "ind"))"#).unwrap();
-        vm.referrers();
-        let entries = vm.eval_source_raw(r#"
-          (setq m (copy-marker 4))
-          (set-marker m 4 ind)
-          (setq buffer-undo-list nil)
-          (delete-region 2 6)
-          (let ((n 0) (tail buffer-undo-list))
-            (while tail (if (and (consp (car tail)) (eq (car (car tail)) m)) (setq n (1+ n))) (setq tail (cdr tail)))
-            n)"#).unwrap();
-        assert_eq!(entries, Value::integer(1).unwrap());
-    }
-
-    /// `substring' finds a multibyte string's positions from its cursors:
-    /// slicing a string from start to end scans it about once, not once
-    /// per slice, and each slice holds the characters asked for.
-    #[test]
-    fn substring_walks_multibyte_strings_once() {
-        let mut vm = Vm::new();
-        let ok = vm.eval_source_raw(r#"
-          (setq s (apply #'string (let ((i 0) l) (while (< i 6000) (setq l (cons (aref [?é ?a ?字 4194303] (% i 4)) l) i (1+ i))) l))
-                i 0 ok t)
-          (while (< i 5990)
-            (let ((piece (substring s i (+ i 10))) (k 0))
-              (while (< k 10) (or (eq (aref piece k) (aref s (+ i k))) (setq ok nil)) (setq k (1+ k))))
-            (setq i (+ i 10)))
-          ok"#).unwrap();
-        assert_eq!(ok, Value::TRUE);
-        let slot = vm.slot("s");
-        let Some(Object::String(s) | Object::RawString(s)) = vm.object_if(vm.var(slot)) else { panic!("string") };
-        let scanned = s.scanned.get();
-        assert!(scanned > 0 && scanned < 4 * 6000, "{scanned}");
-    }
-
-    /// The current buffer's fresh resolutions and the character
-    /// conversions SOURCE costs, run in a multibyte buffer already current.
-    fn resolutions_and_conversions(vm: &mut Vm, source: &str) -> (usize, usize) {
-        let (resolved, converted) = (vm.test_stats.buffer_resolutions, crate::text::char_conversions());
-        vm.eval_source_raw(source).unwrap();
-        (vm.test_stats.buffer_resolutions - resolved, crate::text::char_conversions() - converted)
-    }
-
-    /// `eobp` and `bobp` compare point with the accessible bounds, and a
-    /// character loop finds the current buffer once, not per call: the
-    /// buffer is resolved once per value of its slot, and resolved again
-    /// after a kill or a collection.
-    #[test]
-    fn point_primitives_resolve_the_current_buffer_once() {
-        let mut vm = Vm::new();
-        vm.eval_source_raw("(set-buffer (get-buffer-create \"once\")) (insert (make-string 400 ?é)) (goto-char 200) (eobp)").unwrap();
-        let (resolved, converted) = resolutions_and_conversions(&mut vm, "(dotimes (_ 200) (eobp) (bobp))");
-        assert_eq!((resolved, converted), (0, 0), "eobp and bobp");
-        let (resolved, _) = resolutions_and_conversions(&mut vm,
-            "(goto-char (point-min)) (while (not (eobp)) (char-after) (forward-char 1))");
-        assert_eq!(resolved, 0, "a char-after and forward-char loop over 400 characters");
-        let (resolved, _) = resolutions_and_conversions(&mut vm,
-            "(with-temp-buffer (insert \"x\") (eobp) (eobp)) (eobp) (eobp)");
-        assert!(resolved <= 4, "one resolution per buffer made current, not per call: {resolved}");
-        vm.collect(&mut []);
-        // The point reads read the buffer cell in place (`crate::point_reads`).
-        let (resolved, _) = resolutions_and_conversions(&mut vm, "(line-end-position) (line-end-position)");
-        assert_eq!(resolved, 1, "a collection may move the buffer: resolved again, once");
-        let killed = vm.eval_source("(let ((k (current-buffer))) (kill-buffer k) (list (buffer-live-p (current-buffer)) (eq (current-buffer) k) (eobp)))")
-            .and_then(crate::Local::display);
-        assert_eq!(killed.as_deref(), Ok("(t nil t)"), "killing the current buffer makes another current");
-    }
-
-    #[test]
-    fn killed_buffer_loses_its_locals() {
-        let mut vm = Vm::new();
-        vm.eval_source_raw("(setq lifecycle-buffer (get-buffer-create \"locals-cleanup\" t)) (with-current-buffer lifecycle-buffer (set (make-local-variable 'lifecycle-local) 9))").unwrap();
-        let buffer_slot = vm.slot("lifecycle-buffer");
-        let index = vm.var(buffer_slot).index(0).unwrap() - 1;
-        let variable = vm.slot("lifecycle-local");
-        assert_eq!(vm.local_slots(index), [variable], "the buffer holds its local");
-        vm.eval_source_raw("(kill-buffer lifecycle-buffer)").unwrap();
-        assert!(vm.local_slots(index).is_empty(), "and drops it when killed");
-    }
-
-    #[test]
-    fn buffer_identity_and_ticks_survive_representation_changes_and_collection() {
-        let mut vm = Vm::new();
-        let buffer = vm.create_named_buffer("model-test", false).unwrap();
-        vm.set_buffer_cell(buffer);
-        vm.eval_source_raw("(insert \"abc\") (put-text-property 1 2 'model-property t)").unwrap();
-        let buffer = vm.buffer_cell();
-        assert_eq!((vm.buffer_state(buffer).unwrap().modiff, vm.buffer_state(buffer).unwrap().chars_modiff), (4, 3));
-        vm.convert_buffer_utf8(false).unwrap();
-        vm.collect(&mut []);
-        let buffer = vm.buffer_cell();
-        let state = vm.buffer_state(buffer).unwrap();
-        assert_eq!(state.name.as_deref(), Some("model-test"));
-        assert_eq!((state.modiff, state.chars_modiff), (4, 3));
-        assert!(state.live && state.modified());
-        vm.convert_buffer_utf8(true).unwrap();
-        assert_eq!(vm.named_buffer("model-test"), Some(vm.buffer_cell()));
-    }
-}
-
-/// GNU buffer names are Lisp strings, raw bytes included; the model keys
-/// buffers by a Rust string, so a raw-byte character of byte B stands in a
-/// name as the character U+10FF00+B, which no real name uses
-/// (ledger/divergences VM2-BUFNAME-RAW1). `buffer_name_text` and
-/// `buffer_name_value` convert at the Lisp boundary; `buffer_name_shown`
-/// gives the text GNU shows for it (`\NNN`).
-const RAW_NAME_BASE: u32 = 0x10ff00;
-
-/// F of the key text of the slot registering the buffer named NAME,
-/// `#:vm2-buffer:NAME`, built in one string the thread reuses (F may build
-/// another).
-fn with_buffer_key<R>(name: &str, f: impl FnOnce(&str) -> R) -> R {
-    thread_local! { static KEY: std::cell::Cell<String> = const { std::cell::Cell::new(String::new()) }; }
-    let mut key = KEY.take();
-    key.clear();
-    key.push_str("#:vm2-buffer:");
-    key.push_str(name);
-    let result = f(&key);
-    KEY.set(key);
-    result
-}
-
-pub(crate) fn buffer_name_from_view(view: &lstring::StrView<'_>) -> String {
-    if let Some(text) = view.as_str() {
-        return text.to_owned();
-    }
-    view.chars().map(|code| {
-        let raw = if code > lstring::MAX_5_BYTE_CHAR { Some(code - lstring::BYTE8_OFFSET) }
-            else if !view.is_multibyte() && code >= 0x80 { Some(code) } else { None };
-        match raw {
-            Some(byte) => char::from_u32(RAW_NAME_BASE + byte).expect("raw name placeholder"),
-            None => char::from_u32(code).unwrap_or('\u{fffd}'),
-        }
-    }).collect()
-}
-
-/// Whether NAME holds a raw-byte placeholder.
-fn buffer_name_has_raw(name: &str) -> bool {
-    name.chars().any(|c| u32::from(c) >= RAW_NAME_BASE + 0x80)
-}
-
-/// A model name character in Lisp's character space.
-pub(crate) fn buffer_name_code(c: char) -> u32 {
-    let code = u32::from(c);
-    if code >= RAW_NAME_BASE + 0x80 { code - RAW_NAME_BASE + lstring::BYTE8_OFFSET } else { code }
-}
-
-/// NAME encoded for a matcher that reads GNU internal bytes.
-pub(crate) fn buffer_name_bytes(name: &str) -> std::borrow::Cow<'_, [u8]> {
-    if !buffer_name_has_raw(name) {
-        return std::borrow::Cow::Borrowed(name.as_bytes());
-    }
-    let mut bytes = Vec::with_capacity(name.len());
-    for code in name.chars().map(buffer_name_code) {
-        let mut encoded = [0; 5];
-        let n = lstring::char_string(code, &mut encoded);
-        bytes.extend_from_slice(&encoded[..n]);
-    }
-    std::borrow::Cow::Owned(bytes)
-}
-
-/// A buffer name ready to enter Lisp's heap.
-pub(crate) fn buffer_name_object(name: &str) -> Object {
-    match buffer_name_bytes(name) {
-        std::borrow::Cow::Borrowed(_) => Object::String(Box::new(data::LispString::new(name))),
-        std::borrow::Cow::Owned(bytes) => data::string_object(data::LispString::from_bytes(bytes, true)),
-    }
-}
-
-/// The text GNU displays for the name: a raw byte as `\NNN`.
-pub(crate) fn buffer_name_shown(name: &str) -> std::borrow::Cow<'_, str> {
-    if !buffer_name_has_raw(name) {
-        return std::borrow::Cow::Borrowed(name);
-    }
-    std::borrow::Cow::Owned(name.chars().map(|c| match u32::from(c) {
-        code if code >= RAW_NAME_BASE + 0x80 => format!("\\{:03o}", code - RAW_NAME_BASE),
-        _ => c.to_string(),
-    }).collect())
-}
+mod model_tests;
 
 /// The properties of a unibyte string of OCTETS copied INTO at BASE for
 /// its multibyte form (`octets_to_multibyte`): each byte above 127 grows
@@ -537,6 +91,20 @@ pub(crate) struct Chain {
     /// The length when members that left were last dropped.
     pruned: usize,
 }
+impl Chain {
+    fn prune(&mut self, buffer: Value, objects: &table::Table<Object>) {
+        if self.members.len() < 2 * self.pruned.max(32) { return; }
+        self.members.retain(|&i| match objects.get(i) {
+            Some(Object::Marker(m)) => m.buffer == buffer,
+            Some(Object::Overlay(o)) => o.buffer == buffer,
+            _ => false,
+        });
+        self.members.sort_unstable();
+        self.members.dedup();
+        self.pruned = self.members.len();
+    }
+}
+
 impl Referrers {
     /// Note OBJECT, at index I, if it names a buffer.
     pub(crate) fn list(&mut self, i: usize, object: &Object) {
@@ -549,7 +117,7 @@ impl Referrers {
     }
     /// List the object at index I in BUFFER's chain, returned.
     fn attach(&mut self, buffer: Value, i: usize) -> Option<&mut Chain> {
-        let chain = self.chains.entry(chain_key(buffer)?).or_default();
+        let chain = self.chains.entry(buffer.object_index_if()?).or_default();
         chain.members.push(i);
         Some(chain)
     }
@@ -575,9 +143,10 @@ impl Referrers {
     }
 }
 
-/// The key of BUFFER's chain: its index in `objects`, or None for nil.
-fn chain_key(buffer: Value) -> Option<usize> {
-    buffer.index_if(0)?.checked_sub(1)
+pub(crate) fn detached_marker(bias: romacs_store::Bias) -> Object {
+    Object::Marker(Box::new(crate::annotations::Marker {
+        buffer: Value::NIL, anchor: None, bias, last_position: 0,
+    }))
 }
 
 impl Vm {
@@ -610,7 +179,7 @@ impl Vm {
     /// none, or holds one that no longer spells the name: another buffer's,
     /// copied with its store (an indirect buffer's), or one since changed.
     pub(crate) fn buffer_name_of(&mut self, buffer: Value) -> Result<Value> {
-        let index = buffer.index(0)? - 1;
+        let index = buffer.object_index()?;
         let (name, kept) = match self.object(buffer)? {
             Object::Buffer(b) => (b.state.name.as_deref(), b.per_buffer.name_string()),
             Object::ByteBuffer(b) => (b.state.name.as_deref(), b.per_buffer.name_string()),
@@ -633,27 +202,47 @@ impl Vm {
     pub(crate) fn buffer_state(&self, value: Value) -> Result<&bytes::BufferState> {
         Ok(self.text(value)?.state())
     }
+    /// A predicate must not make an error string for a non-buffer.
+    pub(crate) fn buffer_state_if(&self, value: Value) -> Option<&bytes::BufferState> {
+        match self.object_if(value)? {
+            Object::Buffer(b) => Some(&b.state),
+            Object::ByteBuffer(b) => Some(&b.state),
+            _ => None,
+        }
+    }
+    pub(crate) fn live_buffer_value(&self, value: Value) -> bool {
+        self.buffer_state_if(value).is_some_and(|s| s.live)
+    }
+    pub(crate) fn buffer_mark_value(&self, buffer: Value) -> Option<Value> {
+        self.per_buffer(buffer.object_index_if()?)?.editor_mark()
+    }
     pub(crate) fn buffer_state_mut(&mut self, value: Value) -> Result<&mut bytes::BufferState> {
-        match self.objects.get_entry_mut(value.index(0)?.checked_sub(1).ok_or("buffer required")?).ok_or("buffer required")? {
-            Object::Buffer(b) => Ok(&mut b.state),
-            Object::ByteBuffer(b) => Ok(&mut b.state),
-            _ => Err("buffer required".into()),
+        let index = value.index(0)?.checked_sub(1).ok_or("buffer required")?;
+        self.buffer_state_mut_at(index).ok_or_else(|| "buffer required".into())
+    }
+    fn buffer_state_mut_at(&mut self, index: usize) -> Option<&mut bytes::BufferState> {
+        match self.objects.get_entry_mut(index)? {
+            Object::Buffer(b) => Some(&mut b.state),
+            Object::ByteBuffer(b) => Some(&mut b.state),
+            _ => None,
         }
     }
     /// The published owner identity, as read by the display.
     pub(super) fn busy_buffer_id(&self, buffer: Value) -> Option<u64> {
-        let id = self.buffer_state(buffer).ok()?.display_id;
+        let id = self.buffer_state_if(buffer)?.display_id;
         (id != 0).then_some(id)
     }
 
     /// Whether the buffer with busy id ID (`buffer_id_at`) is live.
     pub(super) fn buffer_with_id_live(&self, id: u64) -> bool {
-        self.buffer_order().into_iter().any(|buffer| self.buffer_state(buffer).is_ok_and(|state| state.live && state.display_id == id))
+        self.buffer_order.iter().any(|buffer| {
+            self.buffer_state_if(buffer).is_some_and(|state| state.live && state.display_id == id)
+        })
     }
 
     /// Publish an identity on the first parked turn in BUFFER.
     pub(super) fn assign_busy_buffer_id(&mut self, buffer: Value) -> Option<u64> {
-        self.buffer_id_at(buffer.index(0).ok()?.checked_sub(1)?)
+        self.buffer_id_at(buffer.object_index_if()?)
     }
 
     /// The buffer at INDEX's published identity, assigned on first use:
@@ -661,11 +250,7 @@ impl Vm {
     pub(super) fn buffer_id_at(&mut self, index: usize) -> Option<u64> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let state = match self.objects.get_entry_mut(index)? {
-            Object::Buffer(b) => &mut b.state,
-            Object::ByteBuffer(b) => &mut b.state,
-            _ => return None,
-        };
+        let state = self.buffer_state_mut_at(index)?;
         if state.display_id == 0 { state.display_id = NEXT.fetch_add(1, Ordering::Relaxed); }
         Some(state.display_id)
     }
@@ -689,18 +274,14 @@ impl Vm {
     }
     /// The live buffer named NAME. A lookup makes nothing, as GNU's: a name
     /// no buffer ever had has no slot, and answers None.
-    pub(crate) fn named_buffer(&mut self, name: &str) -> Option<Value> {
+    pub(crate) fn named_buffer(&self, name: &str) -> Option<Value> {
         let slot = self.buffer_name_slot(name)?;
         self.buffer_at(slot)
     }
     /// The live buffer SLOT registers under its name.
     fn buffer_at(&self, slot: usize) -> Option<Value> {
         let value = self.var(slot);
-        let state = match self.object_if(value)? {
-            Object::Buffer(b) => &b.state,
-            Object::ByteBuffer(b) => &b.state,
-            _ => return None,
-        };
+        let state = self.buffer_state_if(value)?;
         (state.live && state.name_slot == Some(slot)).then_some(value)
     }
     /// Fget_buffer_create: the live buffer named NAME, else a new empty
@@ -735,17 +316,22 @@ impl Vm {
         let space = name.starts_with(' ');
         buffer.state.name = Some(name);
         buffer.state.name_slot = Some(slot);
-        buffer.case_tables = self.buffer_standard_case_roots()?;
+        buffer.case_tables = crate::prim::Leaf::new(self).standard_case_roots().map_err(|fault| {
+            let (condition, data) = self.fault(fault);
+            self.mutator.propagated_escape = Some(crate::threaded::Escape::Signal(condition, data));
+            "Cannot initialize buffer case tables".to_owned()
+        })?;
         let indirect = buffer.base != Value::NIL;
         let directory = self.inherited_directory();
         let value = self.allocate_object(Object::Buffer(Box::new(buffer)));
-        self.set_directory_of(value.index(0)? - 1, directory);
+        let index = value.object_index()?;
+        self.set_directory_of(index, directory);
         self.set_var(slot, value);
         // Fget_buffer_create: no undo for buffers whose names start with a
         // space. An indirect buffer shares its base's (Bug#18180).
         if !indirect {
             let undo = if space { Value::TRUE } else { Value::NIL };
-            self.set_undo_list_of(value.index(0)? - 1, undo);
+            self.set_undo_list_of(index, undo);
         }
         let node = self.buffer_order.push_back(value);
         self.buffer_state_mut(value)?.order_node = Some(node);
@@ -774,7 +360,7 @@ impl Vm {
         let state = self.buffer_state_mut(buffer)?;
         state.name = Some(name.to_owned());
         state.name_slot = Some(slot);
-        if string != Value::NIL && let Some(store) = self.per_buffer_mut(buffer.index(0)? - 1) {
+        if string != Value::NIL && let Some(store) = self.per_buffer_mut(buffer.object_index()?) {
             store.set_name_string(string);
         }
         self.display_state.version += 1;
@@ -788,19 +374,19 @@ impl Vm {
         for &node in leaders.iter().rev() { self.buffer_order.move_to_front(node); }
     }
     pub(crate) fn order_node(&self, buffer: Value) -> Option<u32> {
-        self.buffer_state(buffer).ok().and_then(|s| s.order_node)
+        self.buffer_state_if(buffer)?.order_node
     }
     /// buffer.c other_buffer_safely, the last defence of Fkill_buffer once
     /// `replace-buffer-in-windows' and `other-buffer' (`kill-buffer''s
     /// phases, prims/buffer_lifecycle.rs) have had their say: the first buffer in
-    /// ORDER other than BUFFER that is live, not hidden and not the
+    /// list order other than BUFFER that is live, not hidden and not the
     /// minibuffer's, a text buffer when a window will SHOW it, else a new
     /// *scratch*.
-    fn other_buffer_safely(&mut self, order: &[Value], buffer: Value, show: bool) -> Result<Value> {
-        let found = order.iter().copied().find(|&candidate| {
+    fn other_buffer_safely(&mut self, buffer: Value, show: bool) -> Result<Value> {
+        let found = self.buffer_order.iter().find(|&candidate| {
             candidate != buffer
                 && (!show || matches!(self.object_if(candidate), Some(Object::Buffer(_))))
-                && self.buffer_state(candidate).is_ok_and(|state| {
+                && self.buffer_state_if(candidate).is_some_and(|state| {
                     state.live && state.name.as_deref().is_some_and(|n| !n.starts_with(' '))
                 })
                 && self.minibuffer_window_buffer() != Some(candidate)
@@ -836,15 +422,7 @@ impl Vm {
     pub(crate) fn note_referrer(&mut self, buffer: Value, index: usize) {
         let (Some(referrers), objects) = (&mut self.referrers, &self.objects) else { return };
         let Some(chain) = referrers.attach(buffer, index) else { return };
-        if chain.members.len() < 2 * chain.pruned.max(32) { return; }
-        chain.members.retain(|&i| match objects.get(i) {
-            Some(Object::Marker(m)) => m.buffer == buffer,
-            Some(Object::Overlay(o)) => o.buffer == buffer,
-            _ => false,
-        });
-        chain.members.sort_unstable();
-        chain.members.dedup();
-        chain.pruned = chain.members.len();
+        chain.prune(buffer, objects);
     }
     /// The slots of the variables the buffer at object INDEX has a Lisp
     /// local of, in slot order: its own store's. The tests' view of it;
@@ -880,17 +458,8 @@ impl Vm {
         slots.dedup();
         slots
     }
-    pub(crate) fn kill_buffer_model(&mut self, value: Value) -> Result<()> {
-        if !self.buffer_state(value)?.live || self.minibuffer_window_buffer() == Some(value) { return Ok(()); }
-        self.kill_indirect_buffers(value)?;
-        // A live buffer is registered under its name alone (rename_buffer_model).
-        if let Some(slot) = self.buffer_state(value)?.name_slot
-            && self.var(slot) == value
-        {
-            self.set_var(slot, Value::UNBOUND);
-        }
-        self.unlist_buffer(value)?;
-        let index = value.index(0)? - 1;
+    /// Replace the dying buffer in every window and as the current buffer.
+    fn replace_killed_buffer(&mut self, value: Value) -> Result<()> {
         let windows: Vec<Value> = self.referrers().windows.clone().into_iter().filter_map(|i| {
             match &self.objects[i] {
                 Object::Window(w) if w.buffer == value => Some(Value::reference(i + 1, 0)),
@@ -898,8 +467,7 @@ impl Vm {
             }
         }).collect();
         if self.buffer_cell() == value || !windows.is_empty() {
-            let order = self.buffer_order();
-            let replacement = self.other_buffer_safely(&order, value, !windows.is_empty())?;
+            let replacement = self.other_buffer_safely(value, !windows.is_empty())?;
             let point = Value::integer(self.text(replacement)?.pt()?)?;
             for window in windows {
                 let (pt, start) = (self.window(window)?.point, self.window(window)?.start);
@@ -917,6 +485,10 @@ impl Vm {
                 self.set_buffer_cell(replacement);
             }
         }
+        Ok(())
+    }
+
+    fn detach_buffer_referrers(&mut self, value: Value, index: usize) -> Result<()> {
         // A killed buffer's markers keep where they were, as charpos does:
         // read now, while their anchors stand.
         let mut last_positions = std::collections::HashMap::new();
@@ -941,14 +513,26 @@ impl Vm {
             }
         }
         if let Some(referrers) = &mut self.referrers { referrers.chains.remove(&index); }
+        Ok(())
+    }
+
+    pub(crate) fn kill_buffer_model(&mut self, value: Value) -> Result<()> {
+        if !self.buffer_state(value)?.live || self.minibuffer_window_buffer() == Some(value) { return Ok(()); }
+        self.kill_indirect_buffers(value)?;
+        // A live buffer is registered under its name alone (rename_buffer_model).
+        if let Some(slot) = self.buffer_state(value)?.name_slot
+            && self.var(slot) == value
+        {
+            self.set_var(slot, Value::UNBOUND);
+        }
+        self.unlist_buffer(value)?;
+        let index = value.object_index()?;
+        self.replace_killed_buffer(value)?;
+        self.detach_buffer_referrers(value, index)?;
         // GNU kill-buffer resets ordinary locals but retains the visited filename.
         // Reuse the native per-buffer storage without retaining other locals:
         // the buffer's own Lisp locals go with it, and no other's are touched.
-        let fields = match self.object(value)? {
-            Object::Buffer(b) => &b.per_buffer,
-            Object::ByteBuffer(b) => &b.per_buffer,
-            _ => unreachable!(),
-        };
+        let Some(fields) = self.per_buffer(index) else { unreachable!("live buffer") };
         let kept = &crate::forwarded::LIFECYCLE_PLACES[1..];
         let has_filename = kept.iter().any(|&i| fields.get(i).is_some_and(|v| v != Value::NIL));
         let mut retained = if has_filename { fields.clone() } else { Default::default() };
@@ -1025,7 +609,7 @@ impl Vm {
         }
         let v = self.buffer_cell();
         self.require_live_buffer(v)?;
-        let index = v.index(0)? - 1;
+        let index = v.object_index()?;
         self.mutator.resolved_buffer = Some((v, index));
         Ok(index)
     }
@@ -1033,9 +617,8 @@ impl Vm {
     /// (a kill, a moving collection) fails here, in every test build.
     #[cfg(any(test, debug_assertions))]
     fn verify_resolved_buffer(&self, value: Value, index: usize) {
-        let live = matches!(self.objects.get(index), Some(Object::Buffer(b)) if b.state.live)
-            || matches!(self.objects.get(index), Some(Object::ByteBuffer(b)) if b.state.live);
-        assert!(live && value.index(0).ok() == Some(index + 1), "the resolved current buffer is stale");
+        assert!(value.object_index_if() == Some(index) && self.live_buffer_value(value),
+            "the resolved current buffer is stale");
     }
     pub(super) fn ensure_buffer_writable(&mut self) -> Result<()> {
         self.buffer_index()?;
@@ -2368,7 +1951,7 @@ impl Vm {
     /// there with ADVANCES (insertion-type t).
     pub(crate) fn watch_marker(&mut self, buffer: Value, position: i64, advances: bool) -> std::result::Result<Value, crate::prim::Fault> {
         let bias = if advances { romacs_store::Bias::Right } else { romacs_store::Bias::Left };
-        let marker = self.allocate_object(Object::Marker(Box::new(crate::annotations::Marker { buffer: Value::NIL, anchor: None, bias, last_position: 0 })));
+        let marker = self.allocate_object(detached_marker(bias));
         let position = Value::integer(position).map_err(crate::prim::Fault::Error)?;
         self.set_marker_object(marker, position, buffer).map_err(crate::prim::Fault::Error)?;
         Ok(marker)

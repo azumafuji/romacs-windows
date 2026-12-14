@@ -1,16 +1,6 @@
 use super::*;
-use crate::{annotations::Marker, data::Object, prim::Out};
+use crate::{buffer::detached_marker, data::Object, prim::Out};
 use romacs_store::Bias;
-
-impl Vm {
-    pub(crate) fn buffer_mark_value(&self, buffer: Value) -> Option<Value> {
-        match self.object_if(buffer) {
-            Some(Object::Buffer(b)) => b.per_buffer.editor_mark(),
-            Some(Object::ByteBuffer(b)) => b.per_buffer.editor_mark(),
-            _ => None,
-        }
-    }
-}
 
 impl Leaf<'_> {
     /// GNU `marker_position`: `None` if V is not a marker, `Some(None)`
@@ -37,14 +27,10 @@ impl Leaf<'_> {
     pub(crate) fn editor_mark_marker(&mut self) -> Out {
         let buffer = self.current_buffer()?;
         if let Some(marker) = self.vm.buffer_mark_value(buffer) { return Ok(marker); }
-        let marker = self.vm.allocate_object(Object::Marker(Box::new(Marker {
-            buffer: Value::NIL, anchor: None, bias: Bias::Left, last_position: 0
-        })));
-        match self.vm.objects.entry_mut(buffer.index(0).map_err(Fault::Error)? - 1) {
-            Object::Buffer(b) => b.per_buffer.set_editor_mark(marker),
-            Object::ByteBuffer(b) => b.per_buffer.set_editor_mark(marker),
-            _ => unreachable!(),
-        }
+        let marker = self.vm.allocate_object(detached_marker(Bias::Left));
+        let index = buffer.object_index().map_err(Fault::Error)?;
+        let Some(fields) = self.vm.per_buffer_mut(index) else { unreachable!("current buffer") };
+        fields.set_editor_mark(marker);
         Ok(marker)
     }
     pub(crate) fn editor_point_marker(&mut self) -> Out {
@@ -54,9 +40,7 @@ impl Leaf<'_> {
     pub(crate) fn editor_position_marker(&mut self, position: i64) -> Out {
         let buffer = self.current_buffer()?;
         let point = Value::integer(position).map_err(Fault::Error)?;
-        let marker = self.vm.allocate_object(Object::Marker(Box::new(Marker {
-            buffer: Value::NIL, anchor: None, bias: Bias::Left, last_position: 0
-        })));
+        let marker = self.vm.allocate_object(detached_marker(Bias::Left));
         self.vm.set_marker_object(marker, point, buffer).map_err(Fault::Error)
     }
     fn editor_check_activation(&mut self) -> std::result::Result<(), Fault> {
