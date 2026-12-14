@@ -622,7 +622,7 @@ impl Vm {
     }
     /// K's slot, for a reader that cannot resolve it: one of the names
     /// `capture_symbol_slots` resolves as the VM starts.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn known_captured(&self, k: Known) -> usize {
         let slot = self.slots.known[k as usize];
         debug_assert!(slot != usize::MAX, "{} is resolved at startup", k.name());

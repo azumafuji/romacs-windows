@@ -71,7 +71,7 @@ impl Vm {
 
     /// Whether SLOT's symbol is one the collector reclaims once unreached:
     /// of an obarray of its own, or uninterned.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn reclaimable(&self, slot: usize) -> bool {
         self.slots.get(slot).is_some_and(|s| s.home.reclaimable())
     }
