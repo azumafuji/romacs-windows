@@ -51,6 +51,15 @@ enum Symbol<'a> {
     Generated(GeneratedName),
 }
 
+impl Symbol<'_> {
+    fn bindable(self) -> bool {
+        match self {
+            Self::Named(name) => !matches!(name, "nil" | "t") && !name.starts_with(':'),
+            Self::Generated(_) => true,
+        }
+    }
+}
+
 /// FORMS as nodes.
 pub(crate) fn form_nodes(forms: &[Form]) -> Vec<Node<'_>> {
     forms.iter().map(Node::F).collect()
@@ -113,17 +122,12 @@ impl Vm {
         }
     }
 
-    /// Whether NODE is the symbol spelled NAME.
-    fn node_is(&self, node: Node<'_>, name: &str) -> bool {
-        self.node_spelling(node) == Some(name)
-    }
-
     /// Whether NODE is a list whose head is the symbol spelled NAME.
     fn node_head_is(&self, node: Node<'_>, name: &str) -> bool {
         match node {
             Node::F(Form::List(items) | Form::Dotted(items, _)) => matches!(items.first(), Some(Form::Sym(s)) if s == name),
             Node::F(_) => false,
-            Node::V(value) => self.cons_pair_if(value).is_some_and(|(head, _)| self.node_is(Node::V(head), name)),
+            Node::V(value) => self.cons_pair_if(value).is_some_and(|(head, _)| self.node_spelling(Node::V(head)) == Some(name)),
         }
     }
 
@@ -201,7 +205,7 @@ impl Vm {
         let Some((head, args)) = self.cons_pair_if(value) else {
             return Ok(self.expr_atom(b, value));
         };
-        if self.node_is(Node::V(head), "save-match-data") {
+        if self.node_spelling(Node::V(head)) == Some("save-match-data") {
             return self.expr_converted(b, Node::V(value));
         }
         if let Some(head_slot) = head.index_if(7).and_then(|slot| slot.checked_sub(1)) {

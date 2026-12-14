@@ -1,7 +1,7 @@
 //! Assignment and local bindings. Check a datum before compiling its
 //! initializers so malformed forms can use the tree compiler's signals.
 use super::{Node, Symbol};
-use crate::{Binding, Builder, Form, Name, Op, Result, Value, Vm, let_forms};
+use crate::{Binding, Builder, Form, Name, Op, Result, Value, Vm, expand, let_forms};
 
 #[derive(Clone, Copy)]
 enum Access {
@@ -73,30 +73,89 @@ enum Cleanup {
     Late(usize),
 }
 
-fn unbind_let(b: &mut Builder, order: &[Cleanup]) {
-    if order.is_empty() {
-        return;
+impl Builder {
+    /// Prepare a register when its value is ready. A parallel let delays
+    /// installing this binding until the other initializers have run.
+    fn prepare_binding(&mut self, reg: usize, cell: bool) -> Binding {
+        if cell { self.emit(Op::Cell(reg)); }
+        Binding { reg, cell, late: false, shadow: None }
     }
-    if order.iter().all(|item| matches!(item, Cleanup::Dynamic)) {
-        b.emit(Op::Unbind(order.len()));
-        return;
-    }
-    for item in order.iter().rev() {
-        b.emit(match *item {
-            Cleanup::Dynamic => Op::Unbind(1),
-            Cleanup::Late(reg) => Op::UnbindLate(reg),
+
+    /// Keep a late binding's hidden lexical value available under a fresh
+    /// compiler name. Reads and writes both consult it when forwarded.
+    fn install_binding(&mut self, name: Name, binding: Binding, slot: Option<usize>) -> Option<Cleanup> {
+        let Some(slot) = slot else {
+            self.env.insert(name, binding);
+            return None;
+        };
+        if !binding.late {
+            self.emit(Op::Bind(slot, binding.reg));
+            return Some(Cleanup::Dynamic);
+        }
+        self.emit(Op::BindLate(slot, binding.reg));
+        let shadow = self.env.get(&name).copied().map(|outer| {
+            let id = expand::generated_id();
+            self.env.insert(Name::Generated(id), outer);
+            id
         });
+        self.env.insert(name, Binding { shadow, ..binding });
+        Some(Cleanup::Late(binding.reg))
+    }
+
+    pub(crate) fn bind_parameters(
+        &mut self, parameters: Vec<Name>, mut dynamic_slot: impl FnMut(&Name) -> Option<usize>,
+    ) -> Result<usize> {
+        let mut dynamic = 0;
+        for name in parameters {
+            name.check_parameter()?;
+            let reg = self.reg();
+            let slot = dynamic_slot(&name);
+            let binding = self.prepare_binding(reg, slot.is_none());
+            dynamic += usize::from(self.install_binding(name, binding, slot).is_some());
+        }
+        Ok(dynamic)
+    }
+
+    fn unbind_scope(&mut self, order: &[Cleanup]) {
+        if order.is_empty() { return; }
+        if order.iter().all(|item| matches!(item, Cleanup::Dynamic)) {
+            self.emit(Op::Unbind(order.len()));
+            return;
+        }
+        for item in order.iter().rev() {
+            self.emit(match *item {
+                Cleanup::Dynamic => Op::Unbind(1),
+                Cleanup::Late(reg) => Op::UnbindLate(reg),
+            });
+        }
     }
 }
 
 impl Vm {
-    /// Whether NODE is a symbol that may be bound or set.
-    fn node_bindable(&self, node: Node<'_>) -> bool {
-        match self.node_symbol(node) {
-            Some(Symbol::Named(name)) => !matches!(name, "nil" | "t") && !name.starts_with(':'),
-            Some(Symbol::Generated(_)) => true,
-            None => false,
-        }
+    /// Recheck special declarations at installation, after any intervening
+    /// expansion. A late binding always keeps its run-time test and cleanup.
+    fn bind_local(&mut self, b: &mut Builder, (name, binding): (Name, Binding)) -> Option<Cleanup> {
+        let slot = (binding.late || self.binds_dynamically(&name, Some(&b.local_specials)))
+            .then(|| self.name_slot(&name));
+        b.install_binding(name, binding, slot)
+    }
+
+    pub(crate) fn condition_arm(
+        &mut self, b: &mut Builder, variable: &Name, payload: usize, body: &[Form], dest: usize,
+    ) -> Result<()> {
+        let saved = b.env.clone();
+        let cleanup = if variable.source() == Some("nil") {
+            None
+        } else {
+            let reg = b.copy_register(payload);
+            let binding = b.prepare_binding(reg, !self.binds_dynamically(variable, None));
+            self.bind_local(b, (variable.clone(), binding))
+        };
+        let result = b.sequence(body, |b, form| self.expr(b, form))?;
+        b.emit(Op::Move(dest, result));
+        b.unbind_scope(cleanup.as_slice());
+        b.env = saved;
+        Ok(())
     }
 
     pub(super) fn expr_setq(&mut self, b: &mut Builder, whole: Node<'_>, args: &[Node<'_>]) -> Result<usize> {
@@ -105,7 +164,7 @@ impl Vm {
             if let Some(form) = let_forms::malformed_setq(tree) {
                 return self.expr(b, &form);
             }
-        } else if !trailing.is_empty() || pairs.iter().any(|&[var, _]| !self.node_bindable(var)) {
+        } else if !trailing.is_empty() || pairs.iter().any(|&[var, _]| !self.node_symbol(var).is_some_and(Symbol::bindable)) {
             return self.expr_converted(b, whole);
         }
         let mut value = b.constant(Value::NIL);
@@ -141,7 +200,7 @@ impl Vm {
                 };
                 if !specs
                     .iter()
-                    .all(|&spec| self.binding_parts(spec).is_some_and(|(var, _)| self.node_bindable(var)))
+                    .all(|&spec| self.binding_parts(spec).is_some_and(|(var, _)| self.node_symbol(var).is_some_and(Symbol::bindable)))
                 {
                     return self.expr_converted(b, whole);
                 }
@@ -152,7 +211,7 @@ impl Vm {
         let saved_specials = b.local_specials.clone();
         let order = self.bind_let(b, star, &specs)?;
         let result = b.sequence(body, |b, &node| self.expr_node(b, node))?;
-        unbind_let(b, &order);
+        b.unbind_scope(&order);
         b.env = saved;
         b.local_specials = saved_specials;
         Ok(result)
@@ -191,47 +250,30 @@ impl Vm {
             None => b.constant(Value::NIL),
         };
         let reg = b.copy_register(value);
-        let cell = !self.binds_dynamically(b, &name, true);
-        if cell {
-            b.emit(Op::Cell(reg));
-        }
-        // In code compiled for `eval`, test whether a symbol is special
-        // at binding time (VM2-LATE-SPECIAL1).
-        let late = cell
+        let cell = !self.binds_dynamically(&name, Some(&b.local_specials));
+        let mut binding = b.prepare_binding(reg, cell);
+        // Code compiled for eval tests for specialness at binding time
+        // (VM2-LATE-SPECIAL1).
+        binding.late = cell
             && (self.mutator.evaluating || self.mutator.interpreting_source)
             && matches!(name, Name::Source(_));
-        Ok((
-            name,
-            Binding {
-                reg,
-                cell,
-                late,
-                shadow: None,
-            },
-        ))
+        Ok((name, binding))
     }
 
     /// `let*` binds immediately. `let` evaluates all initializers first.
     fn bind_let(&mut self, b: &mut Builder, star: bool, specs: &[Node<'_>]) -> Result<Vec<Cleanup>> {
         let mut pending = vec![];
         let mut order = vec![];
-        let mut bind = |vm: &mut Self, b: &mut Builder, pair: &(Name, Binding)| {
-            if vm.bind(b, pair) != 0 {
-                order.push(Cleanup::Dynamic);
-            } else if pair.1.late {
-                order.push(Cleanup::Late(pair.1.reg));
-            }
-        };
         for &spec in specs {
             let binding = self.let_binding(b, spec)?;
             if star {
-                bind(self, b, &binding);
+                order.extend(self.bind_local(b, binding));
             } else {
                 pending.push(binding);
             }
         }
-        for binding in &pending {
-            bind(self, b, binding);
+        for binding in pending {
+            order.extend(self.bind_local(b, binding));
         }
         Ok(order)
     }

@@ -112,30 +112,15 @@ impl Vm {
         result
     }
 
-    fn bind_lambda_params(&mut self, b: &mut Builder, parameters: Vec<Name>) -> Result<usize> {
-        let mut dynamic = 0;
-        for name in parameters {
-            name.check_parameter()?;
-            let reg = b.reg();
-            // Deliberately does NOT consult `b.local_specials`, unlike `let`.
-            // GNU's `funcall_lambda` (`src/eval.c:3433`) binds arguments by
-            // consing onto `lexenv` whenever `lexenv` is non-nil and never
-            // checks a local-special marker, while `Flet`/`FletX` do check
-            // `declared_special` and the interpreter environment. So a
-            // one-argument `(defvar x)` reaches a later `let` but never a
-            // lambda parameter. Verified on live GNU 32.0.50 interpreted with
-            // `lexical-binding: t`: the parameter form signals `void-variable`
-            // while the `let` form answers 18.
-            if self.binds_dynamically(b, &name, false) {
-                let slot = self.name_slot(&name);
-                b.emit(Op::Bind(slot, reg));
-                dynamic += 1;
-            } else {
-                b.env.insert(name, Binding { reg, cell: true, late: false, shadow: None });
-                b.emit(Op::Cell(reg));
-            }
+    /// A compiler temporary is not a Lisp symbol. It stays lexical even
+    /// under dynamic scope, unlike a real uninterned symbol.
+    pub(crate) fn binds_dynamically(&self, name: &Name, locals: Option<&LocalSpecials>) -> bool {
+        match name {
+            Name::Generated(id) => self.mutator.dynamic_scope && self.slots.generated_slot(*id).is_some(),
+            Name::Source(n) => self.mutator.dynamic_scope || self.special_name(n)
+                || self.mutator.pending_specials.contains(n.as_str())
+                || locals.is_some_and(|specials| specials.contains(n.as_str())),
         }
-        Ok(dynamic)
     }
 
     fn finish_function(&mut self, mut b: Builder, meta: FinishFn<'_>) -> Result<(usize, Vec<Name>)> {
@@ -189,7 +174,11 @@ impl Vm {
             parameters.push(name);
             Ok(())
         })?;
-        let dynamic = self.bind_lambda_params(&mut b, parameters)?;
+        // GNU funcall_lambda ignores local-special declarations. A one-argument
+        // defvar reaches a later let, never a lambda parameter (VM2-VD1).
+        let dynamic = b.bind_parameters(parameters, |name| {
+            self.binds_dynamically(name, None).then(|| self.name_slot(name))
+        })?;
         // BODY holds the executable forms, its metadata already parsed
         // (`closure'). Leading `declare' forms run nothing: do not invoke a
         // user-defined `declare' macro for them.
@@ -480,75 +469,6 @@ impl Vm {
         }
         for jump in ends { b.finish_jump(jump); }
         Ok(dest)
-    }
-
-    fn condition_arm(
-        &mut self,
-        b: &mut Builder,
-        variable: &Name,
-        payload: usize,
-        body: &[Form],
-        dest: usize,
-    ) -> Result<()> {
-        let saved = b.env.clone();
-        let dynamic = if variable.source() == Some("nil") {
-            0
-        } else {
-            let reg = b.copy_register(payload);
-            let cell = !self.binds_dynamically(b, variable, false);
-            if cell {
-                b.emit(Op::Cell(reg));
-            }
-            self.bind(
-                b,
-                &(variable.clone(), Binding { reg, cell, late: false, shadow: None }),
-            )
-        };
-        let result = b.sequence(body, |b, form| self.expr(b, form))?;
-        b.emit(Op::Move(dest, result));
-        if dynamic != 0 {
-            b.emit(Op::Unbind(dynamic));
-        }
-        b.env = saved;
-        Ok(())
-    }
-
-    /// Whether a binding of NAME is dynamic: every binding of a symbol
-    /// under dynamic scope, an uninterned one's too, as GNU's specbind binds
-    /// the symbol object; otherwise a special variable's, B's local specials
-    /// counting when LOCAL. A compiler temporary is no Lisp symbol, so it
-    /// stays a local and never takes a symbol slot.
-    pub(crate) fn binds_dynamically(&self, b: &Builder, name: &Name, local: bool) -> bool {
-        match name {
-            Name::Generated(id) => self.mutator.dynamic_scope && self.slots.generated_slot(*id).is_some(),
-            Name::Source(n) => self.mutator.dynamic_scope || self.special_name(n) || self.mutator.pending_specials.contains(n.as_str())
-                || (local && b.local_specials.contains(n.as_str())),
-        }
-    }
-
-    /// Bind NAME as BINDING says, in B's environment: 1 when the binding
-    /// is a static dynamic one (`Op::Bind`), else 0.  A late binding stays
-    /// late whatever the forms compiled since declared (its cleanup is
-    /// `Op::UnbindLate`), and keeps the lexical binding of NAME it hides.
-    pub(crate) fn bind(&mut self, b: &mut Builder, (name, binding): &(Name, Binding)) -> usize {
-        if binding.late {
-            let slot = self.name_slot(name);
-            b.emit(Op::BindLate(slot, binding.reg));
-            let shadow = b.env.get(name).copied().map(|outer| {
-                let id = expand::generated_id();
-                b.env.insert(Name::Generated(id), outer);
-                id
-            });
-            b.env.insert(name.clone(), Binding { shadow, ..*binding });
-            0
-        } else if self.binds_dynamically(b, name, true) {
-            let slot = self.name_slot(name);
-            b.emit(Op::Bind(slot, binding.reg));
-            1
-        } else {
-            b.env.insert(name.clone(), *binding);
-            0
-        }
     }
 }
 
