@@ -596,7 +596,7 @@ impl Vm {
                     args[2]
                 };
                 self.regexp_syntax_table(table)?;
-                if from < 0 || to > 0x3fffff || from > to {
+                if from < 0 || to > 0x3f_ff_ff || from > to {
                     return Err(Fault::Signal("args-out-of-range", vec![args[0]]));
                 }
                 let entry = parsed.map_or(Value::NIL, |(code, matching)| {

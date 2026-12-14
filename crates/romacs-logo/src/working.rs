@@ -81,50 +81,50 @@ mod tests {
 
     #[test]
     fn running_moves_and_idle_does_not() {
-        assert_ne!(thread(12, Work::Running, 0, 0xd48a20, 0xffffff, 0.0), thread(12, Work::Running, 0, 0xd48a20, 0xffffff, 0.3));
-        assert_eq!(thread(12, Work::Idle, 0, 0xd48a20, 0xffffff, 0.0), thread(12, Work::Idle, 0, 0xd48a20, 0xffffff, 5.0));
+        assert_ne!(thread(12, Work::Running, 0, 0xd4_8a_20, 0xff_ff_ff, 0.0), thread(12, Work::Running, 0, 0xd4_8a_20, 0xff_ff_ff, 0.3));
+        assert_eq!(thread(12, Work::Idle, 0, 0xd4_8a_20, 0xff_ff_ff, 0.0), thread(12, Work::Idle, 0, 0xd4_8a_20, 0xff_ff_ff, 5.0));
     }
 
     #[test]
     fn waiting_is_taut_and_still() {
-        let a = thread(8, Work::Waiting, 0, 0xd48a20, 0xffffff, 0.0);
-        assert!(a.iter().all(|c| c.0 == '⠿' && c.1 == Some(0xd48a20)), "taut and solid, as its still frame, in its colour");
-        assert_eq!(a, thread(8, Work::Waiting, 0, 0xd48a20, 0xffffff, 0.25), "no clock runs while the user is asked");
+        let a = thread(8, Work::Waiting, 0, 0xd4_8a_20, 0xff_ff_ff, 0.0);
+        assert!(a.iter().all(|c| c.0 == '⠿' && c.1 == Some(0xd4_8a_20)), "taut and solid, as its still frame, in its colour");
+        assert_eq!(a, thread(8, Work::Waiting, 0, 0xd4_8a_20, 0xff_ff_ff, 0.25), "no clock runs while the user is asked");
     }
 
     #[test]
     fn the_knot_is_told_by_its_shape_whatever_the_colours() {
         let dots = |cells: &[Cell], at: usize| (cells[at].0 as u32 - 0x2800).count_ones();
         for moved in [0.0, 0.3, 1.1] {
-            let (knotted, bare) = (thread(12, Work::Running, 5, 0xbebebe, 0xbebebe, moved), thread(12, Work::Running, 0, 0xbebebe, 0xbebebe, moved));
+            let (knotted, bare) = (thread(12, Work::Running, 5, 0xbe_be_be, 0xbe_be_be, moved), thread(12, Work::Running, 0, 0xbe_be_be, 0xbe_be_be, moved));
             assert!(dots(&knotted, 5) > dots(&bare, 5), "at {moved}");
         }
     }
 
     #[test]
     fn progress_steps_the_bead_and_time_alone_does_not() {
-        let bright = |cells: Vec<Cell>| cells.iter().position(|c| c.1 == Some(0xffffff));
-        let at = bright(thread(12, Work::Running, 3, 0x808080, 0xffffff, 0.0));
+        let bright = |cells: Vec<Cell>| cells.iter().position(|c| c.1 == Some(0xff_ff_ff));
+        let at = bright(thread(12, Work::Running, 3, 0x80_80_80, 0xff_ff_ff, 0.0));
         assert_eq!(at, Some(3));
         // The bead is a knot in the wave, so the wave reads through it,
         // and a one-cell thread still moves.
-        assert_ne!(thread(12, Work::Running, 3, 0x808080, 0xffffff, 0.0)[3].0, '⣿');
-        assert_ne!(thread(1, Work::Running, 0, 0x808080, 0xffffff, 0.0), thread(1, Work::Running, 0, 0x808080, 0xffffff, 0.6));
-        assert_eq!(bright(thread(12, Work::Running, 3, 0x808080, 0xffffff, 2.5)), at, "the bead waits for progress");
-        assert_eq!(bright(thread(12, Work::Running, 4, 0x808080, 0xffffff, 0.0)), Some(4));
-        assert_eq!(bright(thread(2, Work::Running, 1, 0x808080, 0xffffff, 0.0)), Some(1), "a narrow thread's bead moves too");
+        assert_ne!(thread(12, Work::Running, 3, 0x80_80_80, 0xff_ff_ff, 0.0)[3].0, '⣿');
+        assert_ne!(thread(1, Work::Running, 0, 0x80_80_80, 0xff_ff_ff, 0.0), thread(1, Work::Running, 0, 0x80_80_80, 0xff_ff_ff, 0.6));
+        assert_eq!(bright(thread(12, Work::Running, 3, 0x80_80_80, 0xff_ff_ff, 2.5)), at, "the bead waits for progress");
+        assert_eq!(bright(thread(12, Work::Running, 4, 0x80_80_80, 0xff_ff_ff, 0.0)), Some(4));
+        assert_eq!(bright(thread(2, Work::Running, 1, 0x80_80_80, 0xff_ff_ff, 0.0)), Some(1), "a narrow thread's bead moves too");
     }
 
     #[test]
     fn narrow_threads_are_drawn() {
         for cols in 1..4 {
-            assert!(thread(cols, Work::Failed, 0, 0x808080, 0xffffff, 0.0).iter().any(|c| c.0 != ' '), "{cols} cells");
+            assert!(thread(cols, Work::Failed, 0, 0x80_80_80, 0xff_ff_ff, 0.0).iter().any(|c| c.0 != ' '), "{cols} cells");
         }
     }
 
     #[test]
     fn failed_is_cut() {
-        let cells = thread(12, Work::Failed, 0, 0xff0000, 0xffffff, 0.0);
+        let cells = thread(12, Work::Failed, 0, 0xff_00_00, 0xff_ff_ff, 0.0);
         assert!(cells.iter().any(|c| c.0 == ' '));
         assert!(cells.iter().any(|c| c.0 != ' '));
     }
@@ -132,7 +132,7 @@ mod tests {
     #[test]
     fn every_cell_is_a_braille_dot_pattern() {
         for work in [Work::Idle, Work::Running, Work::Waiting, Work::Failed] {
-            for cell in thread(10, work, 0, 0x808080, 0xffffff, 1.7) {
+            for cell in thread(10, work, 0, 0x80_80_80, 0xff_ff_ff, 1.7) {
                 assert!(cell.0 == ' ' || ('\u{2800}'..='\u{28ff}').contains(&cell.0));
             }
         }

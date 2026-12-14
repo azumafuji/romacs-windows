@@ -53,7 +53,7 @@ pub(crate) fn read_entries(bytes: &[u8], min: u32, max: u32) -> Vec<Entry> {
         let (character, end) = hex(bytes, &mut at, next, &mut overflow);
         if end.is_none() { break; }
         lookahead = end;
-        if !overflow && from >= min && to <= max && from <= to && character <= 0x3fffff {
+        if !overflow && from >= min && to <= max && from <= to && character <= 0x3f_ff_ff {
             entries.push(Entry { from, to, character });
         }
     }

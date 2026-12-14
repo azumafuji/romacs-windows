@@ -4,7 +4,7 @@ use romacs_vm::Vm;
 fn scalar_mutation_d001_and_byte_strings_remain_strict() {
     let mut vm = Vm::new();
     // ledger/divergences D001: widths may change in scalar strings.
-    for (code, expected) in [(946, "aβc"), (955, "aλc"), (97, "aac"), (128512, "a😀c")] {
+    for (code, expected) in [(946, "aβc"), (955, "aλc"), (97, "aac"), (128_512, "a😀c")] {
         let v = vm
             .eval_source(&format!(
                 "(let ((s (copy-sequence \"aβc\"))) (aset s 1 {code}) s)"
@@ -12,7 +12,7 @@ fn scalar_mutation_d001_and_byte_strings_remain_strict() {
             .unwrap();
         assert_eq!(v.display().unwrap(), format!("\"{expected}\""));
     }
-    for code in [-1, 256, 955, 128512] {
+    for code in [-1, 256, 955, 128_512] {
         assert!(
             vm.eval_source(&format!("(aset (unibyte-string 0 1 255) 1 {code})"))
                 .is_err()
@@ -28,11 +28,11 @@ fn scalar_mutation_d001_and_byte_strings_remain_strict() {
     }
     // GNU: (t t 3 4) for characterp/encoded widths of 55296 and 1114112.
     // D001 deliberately allows storing them despite GNU's width restriction.
-    for (code, width) in [(55296, 3), (1114112, 4)] {
+    for (code, width) in [(55296, 3), (1_114_112, 4)] {
         let v = vm.eval_source(&format!("(let ((s (copy-sequence \"β\"))) (aset s 0 {code}) (list (aref s 0) (string-bytes s)))")).unwrap();
         assert_eq!(v.display().unwrap(), format!("({code} {width})"));
     }
-    for code in [-1, 4194304] {
+    for code in [-1, 4_194_304] {
         assert!(
             vm.eval_source(&format!("(aset (copy-sequence \"β\") 0 {code})"))
                 .is_err()

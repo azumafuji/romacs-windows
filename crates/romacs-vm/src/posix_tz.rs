@@ -168,7 +168,7 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
     let mp = month + if month > 2 { -3 } else { 9 };
-    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + (153 * mp + 2) / 5 + day - 1 - 719468
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + (153 * mp + 2) / 5 + day - 1 - 719_468
 }
 
 fn utc_year(t: i64) -> i64 {
@@ -226,11 +226,11 @@ mod tests {
     fn us_rule_switches_on_the_second_sunday_of_march() {
         let tz = PosixTz::parse("EST5EDT,M3.2.0,M11.1.0");
         // 2024-03-10 06:59:59 UTC is 01:59:59 EST; a second later is EDT.
-        assert_eq!(tz.at(1710053999).name, "EST");
-        assert_eq!(tz.at(1710054000), Local { name: "EDT".into(), offset: -4 * 3600, dst: true });
+        assert_eq!(tz.at(1_710_053_999).name, "EST");
+        assert_eq!(tz.at(1_710_054_000), Local { name: "EDT".into(), offset: -4 * 3600, dst: true });
         // 2024-11-03 05:59:59 UTC is 01:59:59 EDT; a second later is EST.
-        assert!(tz.at(1730613599).dst);
-        assert!(!tz.at(1730613600).dst);
+        assert!(tz.at(1_730_613_599).dst);
+        assert!(!tz.at(1_730_613_600).dst);
     }
 
     #[test]
@@ -241,7 +241,7 @@ mod tests {
         assert_eq!(PosixTz::parse("<+0330>-3:30").at(0).offset, 3 * 3600 + 1800);
         // Southern hemisphere: DST spans the new year.
         let tz = PosixTz::parse("AEST-10AEDT,M10.1.0,M4.1.0/3");
-        assert!(tz.at(1704067200).dst);
-        assert!(!tz.at(1719792000).dst);
+        assert!(tz.at(1_704_067_200).dst);
+        assert!(!tz.at(1_719_792_000).dst);
     }
 }

@@ -528,10 +528,10 @@ impl<'l, 'a> Source<'l, 'a> {
     /// GLYPH_CODE_CHAR, or a space for an invalid glyph code.
     fn glyph_char(&self, glyph: Value) -> u32 {
         match self.leaf.pair(glyph) {
-            Some((c, face)) if c.integer_value().is_some_and(|c| (0..=0x3fffff).contains(&c)) && face.integer_value().is_some_and(|f| f >= 0) =>
+            Some((c, face)) if c.integer_value().is_some_and(|c| (0..=0x3f_ff_ff).contains(&c)) && face.integer_value().is_some_and(|f| f >= 0) =>
                 c.integer_value().unwrap() as u32,
             Some(_) => 0x20,
-            None => glyph.integer_value().filter(|&g| g >= 0).map_or(0x20, |g| (g & 0x3fffff) as u32),
+            None => glyph.integer_value().filter(|&g| g >= 0).map_or(0x20, |g| (g & 0x3f_ff_ff) as u32),
         }
     }
     /// A glyph from the display table's slot, if it holds a glyph code.
@@ -539,7 +539,7 @@ impl<'l, 'a> Source<'l, 'a> {
         let table = self.look.display_table?;
         let glyph = self.extra(table, slot);
         let valid = match self.leaf.pair(glyph) {
-            Some((c, face)) => c.integer_value().is_some_and(|c| (0..=0x3fffff).contains(&c)) && face.integer_value().is_some_and(|f| f >= 0),
+            Some((c, face)) => c.integer_value().is_some_and(|c| (0..=0x3f_ff_ff).contains(&c)) && face.integer_value().is_some_and(|f| f >= 0),
             None => glyph.integer_value().is_some_and(|g| g >= 0),
         };
         valid.then(|| self.glyph_char(glyph))
@@ -827,7 +827,7 @@ fn char_at_byte(chars: &[(usize, u32)], byte: usize) -> usize {
 }
 
 fn unibyte_char(b: u8) -> u32 {
-    if b.is_ascii() { u32::from(b) } else { 0x3fff00 + u32::from(b) }
+    if b.is_ascii() { u32::from(b) } else { 0x3f_ff_00 + u32::from(b) }
 }
 
 /// printablep (character.c): not a control, surrogate or unassigned

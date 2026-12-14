@@ -135,7 +135,7 @@ impl Vm {
                 out.push((c, width_u8(width)));
                 at += width;
             } else {
-                out.push((if c >= 128 { c + 0x3fff00 } else { c }, 1));
+                out.push((if c >= 128 { c + 0x3f_ff_00 } else { c }, 1));
                 at += 1;
             }
         }
@@ -436,7 +436,7 @@ pub(super) fn string_literal(vm: &mut Vm, (s, unicode): (&[u32], bool)) -> usize
         }
         vm.make_lisp_string(bytes, true)
     } else {
-        let bytes = s.iter().map(|&c| if c >= 0x3fff80 { (c - 0x3fff00) as u8 } else { c as u8 }).collect::<Vec<_>>();
+        let bytes = s.iter().map(|&c| if c >= 0x3f_ff_80 { (c - 0x3f_ff_00) as u8 } else { c as u8 }).collect::<Vec<_>>();
         // A unibyte literal with bytes above 127 ("\351") is a byte string;
         // ASCII keeps its string slot.
         if bytes.is_ascii() {

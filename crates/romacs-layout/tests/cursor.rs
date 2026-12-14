@@ -11,7 +11,7 @@ fn point_uses_text_geometry_and_selection_switches_cursor_kind() {
     let mut snap = vm.frame_snapshot(800, 600).unwrap();
     let first = snap.windows[0].snapshot.id;
     let second = snap.windows[1].snapshot.id;
-    let rum = Color::from_pixel(0x9099d9);
+    let rum = Color::from_pixel(0x90_99_d9);
     let (frame, _) = romacs_layout::layout_frame_with_cursors(&snap, 1, first, rum).unwrap();
     assert_eq!(frame.window_cursors.len(), 2, "minibuffer has no cursor");
     let cursor = frame.active_cursor().unwrap();
@@ -50,7 +50,7 @@ fn cursor_type_kinds_are_the_published_cursor_styles() {
     vm.set_frame_geometry(800, 600, line, col).unwrap();
     vm.eval_source("(setq a (selected-window)) (set-window-new-pixel a 400) (setq b (split-window-internal a 400 t 0.5)) (set-buffer (get-buffer-create \"kinds\")) (insert \"abc\") (set-window-buffer a (current-buffer)) (set-window-buffer b (current-buffer))").unwrap();
     let mut snap = vm.frame_snapshot(800, 600).unwrap();
-    let (first, rum) = (snap.windows[0].snapshot.id, Color::from_pixel(0x9099d9));
+    let (first, rum) = (snap.windows[0].snapshot.id, Color::from_pixel(0x90_99_d9));
     let styles = |snap: &romacs_layout_input::FrameSnapshot| {
         let (frame, _) = romacs_layout::layout_frame_with_cursors(snap, 1, first, rum).unwrap();
         frame.window_cursors.iter().map(|c| (c.window_id.get() == first as i64, c.style)).collect::<Vec<_>>()
@@ -109,7 +109,7 @@ fn selected_minibuffer_shows_the_active_cursor_at_point() {
     let snap = vm.frame_snapshot(800, 600).unwrap();
     let mini = snap.windows.last().unwrap().snapshot.id;
     let main = snap.windows[0].snapshot.id;
-    let rum = Color::from_pixel(0x9099d9);
+    let rum = Color::from_pixel(0x90_99_d9);
     let (frame, _) = romacs_layout::layout_frame_with_cursors(&snap, 1, mini, rum).unwrap();
     let cursor = frame.active_cursor().expect("the active minibuffer has a cursor");
     assert_eq!(cursor.window_id.get(), mini as i64);
@@ -129,7 +129,7 @@ fn a_cursor_shown_off_is_not_published() {
     let (line, col) = romacs_layout::frame_metrics(&face).unwrap();
     vm.set_frame_geometry(800, 600, line, col).unwrap();
     vm.eval_source("(setq a (selected-window)) (set-window-new-pixel a 400) (setq b (split-window-internal a 400 t 0.5)) (set-buffer (get-buffer-create \"blink\")) (insert \"abc\") (set-window-buffer a (current-buffer)) (set-window-buffer b (current-buffer)) (setq mode-line-format '(\"%b\")) (select-window a)").unwrap();
-    let rum = Color::from_pixel(0x9099d9);
+    let rum = Color::from_pixel(0x90_99_d9);
     let cursors = |vm: &mut Vm| {
         let snap = vm.frame_snapshot(800, 600).unwrap();
         let (selected, other) = (snap.windows[0].snapshot.id, snap.windows[1].snapshot.id);
@@ -159,7 +159,7 @@ fn a_buffer_without_a_cursor_is_not_a_blink() {
     let cursor = |vm: &mut Vm| {
         let snap = vm.frame_snapshot(800, 600).unwrap();
         let selected = snap.windows[0].snapshot.id;
-        let (frame, _) = romacs_layout::layout_frame_with_cursors(&snap, 1, selected, Color::from_pixel(0x9099d9)).unwrap();
+        let (frame, _) = romacs_layout::layout_frame_with_cursors(&snap, 1, selected, Color::from_pixel(0x90_99_d9)).unwrap();
         (frame.window_cursors.len(), frame.cursor_blinked_off)
     };
     assert_eq!(cursor(&mut vm), (1, false));
@@ -182,7 +182,7 @@ fn a_cursor_only_change_reuses_the_last_layout() {
     let (line, col) = romacs_layout::frame_metrics(&face).unwrap();
     vm.set_frame_geometry(800, 600, line, col).unwrap();
     vm.eval_source("(set-buffer (get-buffer-create \"reuse\")) (insert \"abc\\ndef\") (set-window-buffer nil (current-buffer)) (setq mode-line-format '(\"%b\")) (goto-char 2)").unwrap();
-    let rum = Color::from_pixel(0x9099d9);
+    let rum = Color::from_pixel(0x90_99_d9);
     let mut snap = vm.frame_snapshot(800, 600).unwrap();
     let id = snap.windows[0].snapshot.id;
     let mut engine = romacs_layout::LayoutEngine::new().unwrap();

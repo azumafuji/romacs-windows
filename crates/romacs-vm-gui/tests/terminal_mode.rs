@@ -69,7 +69,7 @@ fn open(vm:&mut Vm) {
     vm.eval_source("(setq romacs-keeper-enabled nil)").unwrap();
     vm.eval_source("(romacs-term \"/bin/sh\")").unwrap(); vm.poll_terminal_output().unwrap();
 }
-const META: i64 = 0x8000000;
+const META: i64 = 0x0800_0000;
 fn ch(c: char) -> CommandEvent { CommandEvent::Character(c as i64) }
 fn named(name: &str) -> CommandEvent { CommandEvent::Named(name.into()) }
 /// Type KEYS through the Lisp command loop, COMMANDS commands of them;

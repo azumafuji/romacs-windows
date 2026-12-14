@@ -376,7 +376,7 @@ mod gpu {
 
     pub(super) fn encode(linear: f64) -> u8 {
         let l = linear.clamp(0.0, 1.0);
-        let c = if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+        let c = if l <= 0.003_130_8 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
         (c * 255.0).round() as u8
     }
 

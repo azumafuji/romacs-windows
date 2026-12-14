@@ -21,7 +21,7 @@ pub type Cell = (char, Option<u32>);
 /// Seconds between the starts of two sweeps of light.
 pub const SWEEP: f64 = 6.0;
 
-const WORD: u32 = 0xd8d8d8;
+const WORD: u32 = 0xd8_d8_d8;
 const MARK: &str = include_str!("../../romacs-display-runtime/assets/window-icon.svg");
 const WORDMARK: &str = include_str!("../../../assets/wordmark.svg");
 
@@ -297,7 +297,7 @@ pub fn frame(view: View, t: f64) -> Vec<Cell> {
         let bit = BRAILLE.iter().find(|(dx, dy, _)| *dx == x % 2 && *dy == y % 4).map_or(0, |b| b.2);
         let bits = cells[cell].0 as u32 - if cells[cell].0 == ' ' { 0x20 } else { 0x2800 };
         let grey = 0x30 + (b * 3.0).floor() as u32 * 0x10;
-        cells[cell] = (char::from_u32(0x2800 + (bits | u32::from(bit))).unwrap_or(' '), Some(grey * 0x010101));
+        cells[cell] = (char::from_u32(0x2800 + (bits | u32::from(bit))).unwrap_or(' '), Some(grey * 0x01_01_01));
     }
     cells
 }
@@ -335,8 +335,8 @@ mod tests {
     use super::*;
 
     /// The mark's two fills, as window-icon.svg gives them.
-    const RED: u32 = 0xff5f59;
-    const BLUE: u32 = 0x2fafff;
+    const RED: u32 = 0xff_5f_59;
+    const BLUE: u32 = 0x2f_af_ff;
 
     fn view() -> View { View { cols: 120, rows: 40, cell_aspect: 0.5 } }
 

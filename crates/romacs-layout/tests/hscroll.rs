@@ -46,7 +46,7 @@ fn frame_of(snapshot: WindowSnapshot) -> FrameSnapshot {
 fn lay_out(snapshot: WindowSnapshot) -> LaidOut {
     let x = snapshot.chrome.left_fringe;
     let frame = frame_of(snapshot);
-    let color = romacs_display_protocol::Color::from_pixel(0xffffff);
+    let color = romacs_display_protocol::Color::from_pixel(0xff_ff_ff);
     let (painted, mut ends) = romacs_layout::LayoutEngine::new().unwrap().layout_frame(&std::rc::Rc::new(frame.clone()), 1, Some((1, color))).unwrap();
     let mut rows: Vec<(i64, Vec<(i64, char)>)> = vec![];
     for g in &painted.glyph_list() {

@@ -432,9 +432,9 @@ mod tests {
     #[test]
     fn overwrite_replaces_and_nil_is_an_alternative() {
         let mut set = Fontset::new("f");
-        set.add(FontsetTarget::Range(0, 0x3FFFFF), def("A"), FontsetMode::Overwrite);
+        set.add(FontsetTarget::Range(0, 0x3F_FF_FF), def("A"), FontsetMode::Overwrite);
         set.add(FontsetTarget::Range(0x4E00, 0x9FFF), def("B"), FontsetMode::Append);
-        set.add(FontsetTarget::Range(0, 0x3FFFFF), None, FontsetMode::Overwrite);
+        set.add(FontsetTarget::Range(0, 0x3F_FF_FF), None, FontsetMode::Overwrite);
         assert_eq!(names(set.get(0x4E00)), ["nil"]);
         set.add(FontsetTarget::Fallback, def("F"), FontsetMode::Append);
         set.add(FontsetTarget::Fallback, def("G"), FontsetMode::Prepend);

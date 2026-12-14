@@ -146,7 +146,7 @@ fn byte_string_shims_keep_encoding_distinct_from_checked_octets() {
     assert!(view.is_multibyte());
     assert_eq!(view.len(), 1);
     assert_eq!(view.bytes().len(), 2);
-    assert_eq!(view.chars().next(), Some(4194303));
+    assert_eq!(view.chars().next(), Some(4_194_303));
 }
 #[test]
 fn explicit_buffer_boundaries_preserve_utf8_and_reject_invalid_octets() {
@@ -203,7 +203,7 @@ fn byte_boundary_shim_preserves_non_utf8_through_gc() {
 #[test]
 fn unicode_string_replacement_is_not_a_gnu_mode_operation() {
     let mut vm = Vm::new();
-    let f = vm.compile(&form(serde_json::json!(["let", [["s", {"string":"aλz"}]], ["aset", "s", 0, 128578], ["aset", "s", 1, 98], ["vector", ["length", "s"], ["aref", "s", 0], ["aref", "s", 1]]]))).unwrap();
+    let f = vm.compile(&form(serde_json::json!(["let", [["s", {"string":"aλz"}]], ["aset", "s", 0, 128_578], ["aset", "s", 1, 98], ["vector", ["length", "s"], ["aref", "s", 0], ["aref", "s", 1]]]))).unwrap();
     let result = vm.execute_raw(f);
     assert!(result.is_ok(), "Unicode scalar replacement: {result:?}");
     assert_eq!(vm.display(result.unwrap()).unwrap(), "[3 128578 98]");
@@ -240,7 +240,7 @@ fn string_property_identity_edges_move_with_compaction_and_width_changes() {
     let mut vm = Vm::new();
     vm.set_gc_moving(true);
     vm.allocate_object(Object::Bytes(vec![0]));
-    let f = vm.compile(&form(serde_json::json!(["let", [["s", {"string":"aλz"}]], ["put-text-property",1,2,["quote","x"],["vector",7],"s"], ["aset","s",1,128578], "s"]))).unwrap();
+    let f = vm.compile(&form(serde_json::json!(["let", [["s", {"string":"aλz"}]], ["put-text-property",1,2,["quote","x"],["vector",7],"s"], ["aset","s",1,128_578], "s"]))).unwrap();
     let string = vm.execute_raw(f).unwrap();
     let Object::String(s) = vm.object(string).unwrap() else {
         panic!()
@@ -328,7 +328,7 @@ fn buffers_and_property_graphs_survive_execute_rooted_and_nested_unwind() {
     // Keep the GC assertion about external roots, not the name registry.
     let registry = vm.slot("#:vm2-buffer:rooted-live");
     vm.set_var(registry, Value::UNBOUND);
-    let churn = vm.compile(&form(serde_json::json!(["let",[["i",0]],["while",["<","i",100000],["with-temp-buffer",["insert",{"string":"🙂"}]],["setq","i",["1+","i"]]],7]))).unwrap();
+    let churn = vm.compile(&form(serde_json::json!(["let",[["i",0]],["while",["<","i",100_000],["with-temp-buffer",["insert",{"string":"🙂"}]],["setq","i",["1+","i"]]],7]))).unwrap();
     assert_eq!(
         vm.execute_rooted(churn, &mut roots)
             .unwrap()

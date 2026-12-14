@@ -485,7 +485,7 @@ pub(super) fn encode_utf16_tokens(tokens: &[coding::CodingToken], (big, default,
             let c = match token {
                 coding::CodingToken::Byte(b) if b < 128 => u32::from(b),
                 coding::CodingToken::Byte(_) => default,
-                coding::CodingToken::Character(c) if c > 0x10FFFF => default,
+                coding::CodingToken::Character(c) if c > 0x10_FF_FF => default,
                 coding::CodingToken::Character(c) => c,
             };
             if c == u32::from(b'\n') && mode != 0 {

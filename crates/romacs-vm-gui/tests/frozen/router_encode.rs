@@ -21,7 +21,7 @@ pub fn encode(event: &InputEvent, application_cursor: bool) -> Result<Vec<u8>, S
         FrontendKey::Character(c) => Some(*c),
         FrontendKey::Keysym(k) => match *k {
             0..=0xff => char::from_u32(*k),
-            0x01000000..=0x0110ffff => char::from_u32(k & 0xffffff),
+            0x0100_0000..=0x0110_ffff => char::from_u32(k & 0xff_ff_ff),
             0xff08 => Some('\u{7f}'), 0xff09 => Some('\t'), 0xff0d => Some('\r'), 0xff1b => Some('\x1b'),
             _ => None,
         },

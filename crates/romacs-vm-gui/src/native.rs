@@ -137,7 +137,7 @@ pub fn releases(event: &InputEvent) -> bool {
 fn keysym(k: u32, modifiers: u32) -> Option<CommandEvent> {
     let name = match k {
         0..=0x7f | 0xa0..=0xff => return character(char::from_u32(k)?, modifiers),
-        0x01000000..=0x0110ffff => return character(char::from_u32(k & 0xffffff)?, modifiers),
+        0x0100_0000..=0x0110_ffff => return character(char::from_u32(k & 0xff_ff_ff)?, modifiers),
         // Shift+Tab is the function key `backtab', as ISO_Left_Tab is to
         // GNU; modifiers other than Shift stay on it.
         0xff09 | 0xfe20 if modifiers & SHIFT != 0 => return named(modifiers & !SHIFT, "backtab"),
@@ -225,7 +225,7 @@ mod tests {
     #[test]
     fn native_unicode_modifiers_named_keys_and_releases() {
         assert_eq!(chr('Δ', 0), code('Δ' as i64));
-        assert_eq!(sym(0x010003bb, 0), code('λ' as i64));
+        assert_eq!(sym(0x0100_03bb, 0), code('λ' as i64));
         assert_eq!(sym(0x65, CTRL), code(5));
         assert_eq!(chr('x', META), code((1 << 27) | 120));
         assert_eq!(sym(0xff51, CTRL), named("C-left"));

@@ -44,7 +44,7 @@ impl Leaf<'_> {
         }
         self.vm.charsets.records[i].unified = false;
         let record = &self.vm.charsets.records[i];
-        if record.offset.is_none_or(|offset| offset < 0x110000) {
+        if record.offset.is_none_or(|offset| offset < 0x11_00_00) {
             let symbol = self.symbol_name(name)?;
             return Err(Fault::Error(format!("Can\u{2019}t unify charset: {symbol}")));
         }
@@ -93,7 +93,7 @@ impl Leaf<'_> {
         for (at, &id) in ordered.iter().enumerate() {
             let i = self.vm.charsets.ids[id];
             if self.charset_encode(i, c)?.is_some() { return Ok(id); }
-            if c <= 0x10ffff && ordered.get(at + 1).copied() == head { return self.named_charset_id("unicode"); }
+            if c <= 0x10_ff_ff && ordered.get(at + 1).copied() == head { return self.named_charset_id("unicode"); }
         }
         self.named_charset_id(if c <= crate::lstring::MAX_5_BYTE_CHAR { "emacs" } else { "eight-bit" })
     }
@@ -226,7 +226,7 @@ impl Leaf<'_> {
         };
         let c = index + offset;
         // Vchar_unify_table maps the upper code space to Unicode.
-        if record.unified && (0x110000..=0x3FFF7F).contains(&c) {
+        if record.unified && (0x11_00_00..=0x3F_FF_7F).contains(&c) {
             return Ok(Some(self.charset_tables(i)?.decoder.get(&index).copied().unwrap_or(c)));
         }
         Ok(Some(c))

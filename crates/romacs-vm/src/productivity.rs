@@ -141,7 +141,7 @@ impl Vm {
             let piece = if spec.conversion == 'c' {
                 let code = value.integer_value()
                     .ok_or("Format specifier doesn't match argument type")?;
-                if !(0..=0x3fffff).contains(&code) {
+                if !(0..=0x3f_ff_ff).contains(&code) {
                     return Err("format character out of range".into());
                 }
                 let code = code as u32;

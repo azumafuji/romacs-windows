@@ -351,7 +351,7 @@ impl Leaf<'_> {
         if mnemonic && matches!(self.kind(value), Kind::String | Kind::Bytes) {
             return Ok(num(self.string_char_at(value, 0).map_or(0, |(c, _)| c as i64)));
         }
-        if value.integer_value().is_some_and(|n| (0..=0x3fffff).contains(&n)) {
+        if value.integer_value().is_some_and(|n| (0..=0x3f_ff_ff).contains(&n)) {
             Ok(value)
         } else {
             Err(Fault::Wrong("characterp", value))

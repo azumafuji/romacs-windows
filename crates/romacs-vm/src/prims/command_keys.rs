@@ -54,7 +54,7 @@ fn set_this_command_keys(cx, keys: Value) {
     let mut events: Vec<Value> = text.chars().enumerate().map(|(i, c)| {
         let c = c as i64;
         // CHAR_BYTE8_P: a raw byte is the byte itself.
-        let c = if (0x3fff80..=0x3fffff).contains(&c) { c - 0x3fff00 } else { c };
+        let c = if (0x3f_ff_80..=0x3f_ff_ff).contains(&c) { c - 0x3f_ff_00 } else { c };
         Value::integer(if i == 0 && c == 248 { 'x' as i64 | CHAR_META } else { c }).unwrap()
     }).collect();
     if events.is_empty() {

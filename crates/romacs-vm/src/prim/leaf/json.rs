@@ -48,7 +48,7 @@ fn out_string(out: &mut Vec<u8>, bytes: &[u8], multibyte: bool, skip: usize) -> 
                 0xf0..=0xf7 => {
                     let v = (u32::from(c & 0x07) << 18) | (u32::from(bytes[p + 1] & 0x3f) << 12)
                         | (u32::from(bytes[p + 2] & 0x3f) << 6) | u32::from(bytes[p + 3] & 0x3f);
-                    if v > 0x10ffff { return None; }
+                    if v > 0x10_ff_ff { return None; }
                     4
                 }
                 _ => return None,

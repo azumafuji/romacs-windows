@@ -5,7 +5,7 @@ use super::*;
 
 defsubr! { name = "char-width", gnu = "character.c:262", effect = Reads,
 fn char_width(cx, ch: Value) {
-    let c = ch.integer_value().filter(|c| (0..=0x3fffff).contains(c)).ok_or_else(|| Fault::Wrong("characterp", ch))?;
+    let c = ch.integer_value().filter(|c| (0..=0x3f_ff_ff).contains(c)).ok_or_else(|| Fault::Wrong("characterp", ch))?;
     cx.char_width(c as u32)
 }}
 

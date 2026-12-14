@@ -225,7 +225,7 @@ mod tests {
         let again = child(&child(&child(&historical.root, 1), 0), 0);
         assert!(!Arc::ptr_eq(&three, &again), "a write makes its path anew");
         assert_eq!(CharTableNode::get(&three, 65537), Value::TRUE);
-        for index in [0, 65535, 65536, 65537, 65663, 131071, CharTable::LEN - 1] {
+        for index in [0, 65535, 65536, 65537, 65663, 131_071, CharTable::LEN - 1] {
             assert_eq!(plain.get(index).unwrap(), historical.get(index).unwrap());
         }
         assert!(plain.uniform_print_fields().is_some());
@@ -239,7 +239,7 @@ mod tests {
         table.set(65537, Value::TRUE).unwrap();
         let retained = child(&table.root, 1);
         let weak = Arc::downgrade(&retained);
-        table.set_range(65536, 131071, Value::NIL).unwrap();
+        table.set_range(65536, 131_071, Value::NIL).unwrap();
         assert_eq!(table.root.slots[1].get(), Some(Value::NIL));
         assert_eq!(table.get(65537).unwrap(), Value::NIL);
         assert_eq!(CharTableNode::get(&retained, 65537), Value::TRUE);
@@ -1137,7 +1137,7 @@ impl Clone for CharTable {
 }
 
 impl CharTable {
-    pub const LEN: usize = 0x400000;
+    pub const LEN: usize = 0x40_00_00;
     pub(super) fn ascii_from_root(root: &CharTableNodeHandle) -> CharTableSlot {
         Self::root_ascii(root).clone()
     }

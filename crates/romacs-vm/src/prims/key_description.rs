@@ -12,7 +12,7 @@ const META: i64 = 1 << 27;
 fn character_description(ch: i64) -> Vec<u8> {
     let mut c = ch & ((META << 1) - 1);
     let base = c & !(ALT | SUPER | HYPER | SHIFT | CTRL | META);
-    if base > 0x3fffff { return format!("[{c}]").into_bytes(); }
+    if base > 0x3f_ff_ff { return format!("[{c}]").into_bytes(); }
     let tab_as_ci = base == 9 && c & META != 0;
     let mut out = Vec::new();
     for (bit, label) in [(ALT, "A-"), (CTRL, "C-"), (HYPER, "H-"),

@@ -318,7 +318,7 @@ impl Color {
     /// Convert a single linear component (0.0-1.0) back to sRGB.
     /// Inverse of `srgb_component_to_linear`.
     fn linear_component_to_srgb(c: f32) -> f32 {
-        if c <= 0.0031308 {
+        if c <= 0.003_130_8 {
             c * 12.92
         } else {
             1.055 * c.powf(1.0 / 2.4) - 0.055

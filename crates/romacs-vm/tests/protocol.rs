@@ -82,7 +82,7 @@ fn real_stream_registers_named_calls_invokes_and_exposes_ir() {
             .unwrap()
             .contains("return r")
     );
-    assert!(send(&mut input, &mut output, json!({"invoke":999999,"args":[]}))["error"].is_string());
+    assert!(send(&mut input, &mut output, json!({"invoke":999_999,"args":[]}))["error"].is_string());
     drop(input);
     assert!(child.wait().unwrap().success());
 }

@@ -6,14 +6,14 @@ use crate::{
 
 #[test]
 fn review_ascii_aset_flags_and_cost() {
-    let mut s = LispString::new(&"a".repeat(262144));
+    let mut s = LispString::new(&"a".repeat(262_144));
     s.set_code(CharOffset(0), 97).unwrap();
     assert_eq!(s.flag_scanned.get(), 0, "ASCII to ASCII must not scan the string for flags");
     s.set_code(CharOffset(0), 233).unwrap();
     assert!(s.is_utf8() && s.is_multibyte() && !s.is_ascii());
     s.set_code(CharOffset(0), 97).unwrap();
     assert!(s.is_utf8() && s.is_multibyte() && s.is_ascii());
-    s.set_code(CharOffset(0), 4194303).unwrap();
+    s.set_code(CharOffset(0), 4_194_303).unwrap();
     assert!(!s.is_utf8() && !s.is_ascii());
     s.set_code(CharOffset(0), 97).unwrap();
     assert!(s.is_utf8() && s.is_ascii() && s.is_multibyte());
@@ -84,7 +84,7 @@ fn string_coordinates_are_cached_and_mutation_invalidates() {
     }
     let mut seed = 17usize;
     for _ in 0..1000 {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         let i = seed % s.len();
         assert_eq!(s.get(CharOffset(i)), Some(expected[i]));
     }

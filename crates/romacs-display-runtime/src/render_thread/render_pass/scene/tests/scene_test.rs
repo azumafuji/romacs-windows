@@ -254,7 +254,7 @@ fn a_layer_shows_its_full_glow_on_its_first_frame_and_asks_for_no_more() {
     );
     render.set_current_frame(Some(root.clone()));
     let mut layer = picture(43, 42, 64.0);
-    layer.layer.glow = Some(Color::from_pixel(0xd48a20));
+    layer.layer.glow = Some(Color::from_pixel(0xd4_8a_20));
     layer.layer.glow_light = [6.0, 1.0];
     assert!(render.update_child_frame(layer));
     let style = ChildFrameStyle {

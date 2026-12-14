@@ -55,7 +55,7 @@ impl Record {
         let Some(first) = entries.first() else { return };
         let mut min_char = first.character as i64;
         let mut max_char = min_char;
-        let mut nonascii_min = 0x3fffff;
+        let mut nonascii_min = 0x3f_ff_ff;
         for entry in entries {
             let from_index = self.code_index(entry.from);
             let to_index = self.code_index(entry.to);
@@ -70,7 +70,7 @@ impl Record {
             }
             for c in from_char..=to_char {
                 // GNU's fastmap covers the complete Emacs character domain.
-                if c > 0x3fffff { break; }
+                if c > 0x3f_ff_ff { break; }
                 if c < 0x10000 { self.fast_map[c as usize >> 10] |= 1 << ((c >> 7) & 7); }
                 else { self.fast_map[(c as usize >> 15) + 62] |= 1 << ((c >> 12) & 7); }
             }
@@ -263,7 +263,7 @@ impl Vm {
                 None,
                 None,
                 false,
-                4194176,
+                4_194_176,
             ),
         ] {
             let name = self.intern(name);
@@ -308,7 +308,7 @@ impl Vm {
             self.charsets.records.push(Record {
                 attrs,
                 min_char: offset as i64,
-                max_char: offset as i64 + if id == 3 { 0x3fff7f } else { (space[1] | (space[3] << 8) | (space[5] << 16)) - space[0] } as i64,
+                max_char: offset as i64 + if id == 3 { 0x3f_ff_7f } else { (space[1] | (space[3] << 8) | (space[5] << 16)) - space[0] } as i64,
                 fast_map: [0; 190],
                 linear: true,
                 index_offset: 0,
@@ -318,7 +318,7 @@ impl Vm {
                 dimension,
                 min: space[0],
                 max: if id == 3 {
-                    0x3fff7f
+                    0x3f_ff_7f
                 } else {
                     space[1] | (space[3] << 8) | (space[5] << 16)
                 },
@@ -331,7 +331,7 @@ impl Vm {
                 invalid: if id == 4 {
                     0
                 } else if id == 3 {
-                    0x3fff80
+                    0x3f_ff_80
                 } else {
                     1 + (space[1] | (space[3] << 8) | (space[5] << 16))
                 },

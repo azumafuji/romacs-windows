@@ -701,11 +701,11 @@ fn translate_key_misc_function_band() {
 #[test]
 fn translate_key_xf86_band() {
     let expected: Vec<(NamedKey, u32)> = vec![
-        (NamedKey::BrowserBack, 0x1008ff26),
-        (NamedKey::BrowserForward, 0x1008ff27),
-        (NamedKey::Copy, 0x1008ff57),
-        (NamedKey::Cut, 0x1008ff58),
-        (NamedKey::Paste, 0x1008ff6d),
+        (NamedKey::BrowserBack, 0x1008_ff26),
+        (NamedKey::BrowserForward, 0x1008_ff27),
+        (NamedKey::Copy, 0x1008_ff57),
+        (NamedKey::Cut, 0x1008_ff58),
+        (NamedKey::Paste, 0x1008_ff6d),
     ];
     for (named, keysym) in expected {
         assert_eq!(
@@ -721,8 +721,8 @@ fn translate_key_xf86_band() {
 #[test]
 fn translate_key_keeps_unmapped_native_keys() {
     assert_eq!(
-        RenderApp::translate_keysym(&Key::Unidentified(NativeKey::Xkb(0x1008ff50))),
-        0x1008ff50,
+        RenderApp::translate_keysym(&Key::Unidentified(NativeKey::Xkb(0x1008_ff50))),
+        0x1008_ff50,
         "the raw keysym is the identity"
     );
 }
@@ -758,86 +758,86 @@ fn translate_key_suppresses_modifiers() {
 #[test]
 fn translate_key_names_the_media_launch_and_ime_families() {
     for (key, expected) in [
-        (NamedKey::AllCandidates, 0x00ff3d),         // MultipleCandidate
-        (NamedKey::Alphanumeric, 0x00ff2f),          // eisu-shift
-        (NamedKey::Attn, 0x00fd0e),                  // 3270_Attn
-        (NamedKey::AudioVolumeDown, 0x1008ff11),     // XF86AudioLowerVolume
-        (NamedKey::AudioVolumeMute, 0x1008ff12),     // XF86AudioMute
-        (NamedKey::AudioVolumeUp, 0x1008ff13),       // XF86AudioRaiseVolume
-        (NamedKey::BrightnessDown, 0x1008ff03),      // XF86MonBrightnessDown
-        (NamedKey::BrightnessUp, 0x1008ff02),        // XF86MonBrightnessUp
-        (NamedKey::BrowserFavorites, 0x1008ff30),    // XF86Favorites
-        (NamedKey::BrowserHome, 0x1008ff18),         // XF86HomePage
-        (NamedKey::BrowserRefresh, 0x1008ff29),      // XF86Refresh
-        (NamedKey::BrowserSearch, 0x1008ff1b),       // XF86Search
-        (NamedKey::Clear, 0x00ff0b),                 // clear
-        (NamedKey::Close, 0x1008ff56),               // XF86Close
-        (NamedKey::CodeInput, 0x00ff37),             // Codeinput
-        (NamedKey::Compose, 0x00ff20),               // Multi_key
-        (NamedKey::Convert, 0x00ff23),               // henkan
-        (NamedKey::CrSel, 0x00fd1c),                 // 3270_CursorSelect
-        (NamedKey::Eject, 0x1008ff2c),               // XF86Eject
-        (NamedKey::EraseEof, 0x00fd06),              // 3270_EraseEOF
-        (NamedKey::ExSel, 0x00fd1b),                 // 3270_ExSelect
-        (NamedKey::Execute, 0x00ff62),               // execute
-        (NamedKey::GroupFirst, 0x00fe0c),            // key-12
-        (NamedKey::GroupLast, 0x00fe0e),             // key-14
-        (NamedKey::GroupNext, 0x00fe08),             // key-8
-        (NamedKey::GroupPrevious, 0x00fe0a),         // key-10
-        (NamedKey::Hankaku, 0x00ff29),               // hankaku
-        (NamedKey::Help, 0x00ff6a),                  // help
-        (NamedKey::Hibernate, 0x1008ffa8),           // XF86Hibernate
-        (NamedKey::Hiragana, 0x00ff25),              // hiragana
-        (NamedKey::HiraganaKatakana, 0x00ff27),      // hiragana-katakana
-        (NamedKey::KanaMode, 0x00ff2d),              // kana-lock
-        (NamedKey::KanjiMode, 0x00ff21),             // kanji
-        (NamedKey::LaunchApplication1, 0x1008ff33),  // XF86MyComputer
-        (NamedKey::LaunchApplication2, 0x1008ff1d),  // XF86Calculator
-        (NamedKey::LaunchCalendar, 0x1008ff20),      // XF86Calendar
-        (NamedKey::LaunchMail, 0x1008ff19),          // XF86Mail
-        (NamedKey::LaunchMediaPlayer, 0x1008ff87),   // XF86Video
-        (NamedKey::LaunchMusicPlayer, 0x1008ff92),   // XF86Music
-        (NamedKey::LaunchPhone, 0x1008ff6e),         // XF86Phone
-        (NamedKey::LaunchScreenSaver, 0x1008ff2d),   // XF86ScreenSaver
-        (NamedKey::LaunchSpreadsheet, 0x1008ff5c),   // XF86Excel
-        (NamedKey::LaunchWebBrowser, 0x1008ff2e),    // XF86WWW
-        (NamedKey::LaunchWebCam, 0x1008ff8f),        // XF86WebCam
-        (NamedKey::LaunchWordProcessor, 0x1008ff89), // XF86Word
-        (NamedKey::LogOff, 0x1008ff61),              // XF86LogOff
-        (NamedKey::MailForward, 0x1008ff90),         // XF86MailForward
-        (NamedKey::MailReply, 0x1008ff72),           // XF86Reply
-        (NamedKey::MailSend, 0x1008ff7b),            // XF86Send
-        (NamedKey::MediaAudioTrack, 0x1008ff9b),     // XF86AudioCycleTrack
-        (NamedKey::MediaFastForward, 0x1008ff97),    // XF86AudioForward
-        (NamedKey::MediaPause, 0x1008ff31),          // XF86AudioPause
-        (NamedKey::MediaPlay, 0x1008ff14),           // XF86AudioPlay
-        (NamedKey::MediaRecord, 0x1008ff1c),         // XF86AudioRecord
-        (NamedKey::MediaRewind, 0x1008ff3e),         // XF86AudioRewind
-        (NamedKey::MediaStop, 0x1008ff15),           // XF86AudioStop
-        (NamedKey::MediaTrackNext, 0x1008ff17),      // XF86AudioNext
-        (NamedKey::MediaTrackPrevious, 0x1008ff16),  // XF86AudioPrev
-        (NamedKey::ModeChange, 0x00ff7e),            // Mode_switch
-        (NamedKey::New, 0x1008ff68),                 // XF86New
-        (NamedKey::NonConvert, 0x00ff22),            // muhenkan
-        (NamedKey::Open, 0x1008ff6b),                // XF86Open
-        (NamedKey::Play, 0x00fd16),                  // 3270_Play
-        (NamedKey::Power, 0x1008ff21),               // XF86PowerDown
-        (NamedKey::PreviousCandidate, 0x00ff3e),     // PreviousCandidate
-        (NamedKey::RandomToggle, 0x1008ff99),        // XF86AudioRandomPlay
-        (NamedKey::Romaji, 0x00ff24),                // romaji
-        (NamedKey::Save, 0x1008ff77),                // XF86Save
-        (NamedKey::Select, 0x00ff60),                // select
-        (NamedKey::SingleCandidate, 0x00ff3c),       // SingleCandidate
-        (NamedKey::SpellCheck, 0x1008ff7c),          // XF86Spell
-        (NamedKey::SplitScreenToggle, 0x1008ff7d),   // XF86SplitScreen
-        (NamedKey::Standby, 0x1008ff10),             // XF86Standby
-        (NamedKey::Subtitle, 0x1008ff9a),            // XF86Subtitle
-        (NamedKey::VideoModeNext, 0x1008fe22),       // XF86Next_VMode
-        (NamedKey::WakeUp, 0x1008ff2b),              // XF86WakeUp
-        (NamedKey::Zenkaku, 0x00ff28),               // zenkaku
-        (NamedKey::ZenkakuHankaku, 0x00ff2a),        // zenkaku-hankaku
-        (NamedKey::ZoomIn, 0x1008ff8b),              // XF86ZoomIn
-        (NamedKey::ZoomOut, 0x1008ff8c),             // XF86ZoomOut
+        (NamedKey::AllCandidates, 0x00_ff_3d),         // MultipleCandidate
+        (NamedKey::Alphanumeric, 0x00_ff_2f),          // eisu-shift
+        (NamedKey::Attn, 0x00_fd_0e),                  // 3270_Attn
+        (NamedKey::AudioVolumeDown, 0x1008_ff11),     // XF86AudioLowerVolume
+        (NamedKey::AudioVolumeMute, 0x1008_ff12),     // XF86AudioMute
+        (NamedKey::AudioVolumeUp, 0x1008_ff13),       // XF86AudioRaiseVolume
+        (NamedKey::BrightnessDown, 0x1008_ff03),      // XF86MonBrightnessDown
+        (NamedKey::BrightnessUp, 0x1008_ff02),        // XF86MonBrightnessUp
+        (NamedKey::BrowserFavorites, 0x1008_ff30),    // XF86Favorites
+        (NamedKey::BrowserHome, 0x1008_ff18),         // XF86HomePage
+        (NamedKey::BrowserRefresh, 0x1008_ff29),      // XF86Refresh
+        (NamedKey::BrowserSearch, 0x1008_ff1b),       // XF86Search
+        (NamedKey::Clear, 0x00_ff_0b),                 // clear
+        (NamedKey::Close, 0x1008_ff56),               // XF86Close
+        (NamedKey::CodeInput, 0x00_ff_37),             // Codeinput
+        (NamedKey::Compose, 0x00_ff_20),               // Multi_key
+        (NamedKey::Convert, 0x00_ff_23),               // henkan
+        (NamedKey::CrSel, 0x00_fd_1c),                 // 3270_CursorSelect
+        (NamedKey::Eject, 0x1008_ff2c),               // XF86Eject
+        (NamedKey::EraseEof, 0x00_fd_06),              // 3270_EraseEOF
+        (NamedKey::ExSel, 0x00_fd_1b),                 // 3270_ExSelect
+        (NamedKey::Execute, 0x00_ff_62),               // execute
+        (NamedKey::GroupFirst, 0x00_fe_0c),            // key-12
+        (NamedKey::GroupLast, 0x00_fe_0e),             // key-14
+        (NamedKey::GroupNext, 0x00_fe_08),             // key-8
+        (NamedKey::GroupPrevious, 0x00_fe_0a),         // key-10
+        (NamedKey::Hankaku, 0x00_ff_29),               // hankaku
+        (NamedKey::Help, 0x00_ff_6a),                  // help
+        (NamedKey::Hibernate, 0x1008_ffa8),           // XF86Hibernate
+        (NamedKey::Hiragana, 0x00_ff_25),              // hiragana
+        (NamedKey::HiraganaKatakana, 0x00_ff_27),      // hiragana-katakana
+        (NamedKey::KanaMode, 0x00_ff_2d),              // kana-lock
+        (NamedKey::KanjiMode, 0x00_ff_21),             // kanji
+        (NamedKey::LaunchApplication1, 0x1008_ff33),  // XF86MyComputer
+        (NamedKey::LaunchApplication2, 0x1008_ff1d),  // XF86Calculator
+        (NamedKey::LaunchCalendar, 0x1008_ff20),      // XF86Calendar
+        (NamedKey::LaunchMail, 0x1008_ff19),          // XF86Mail
+        (NamedKey::LaunchMediaPlayer, 0x1008_ff87),   // XF86Video
+        (NamedKey::LaunchMusicPlayer, 0x1008_ff92),   // XF86Music
+        (NamedKey::LaunchPhone, 0x1008_ff6e),         // XF86Phone
+        (NamedKey::LaunchScreenSaver, 0x1008_ff2d),   // XF86ScreenSaver
+        (NamedKey::LaunchSpreadsheet, 0x1008_ff5c),   // XF86Excel
+        (NamedKey::LaunchWebBrowser, 0x1008_ff2e),    // XF86WWW
+        (NamedKey::LaunchWebCam, 0x1008_ff8f),        // XF86WebCam
+        (NamedKey::LaunchWordProcessor, 0x1008_ff89), // XF86Word
+        (NamedKey::LogOff, 0x1008_ff61),              // XF86LogOff
+        (NamedKey::MailForward, 0x1008_ff90),         // XF86MailForward
+        (NamedKey::MailReply, 0x1008_ff72),           // XF86Reply
+        (NamedKey::MailSend, 0x1008_ff7b),            // XF86Send
+        (NamedKey::MediaAudioTrack, 0x1008_ff9b),     // XF86AudioCycleTrack
+        (NamedKey::MediaFastForward, 0x1008_ff97),    // XF86AudioForward
+        (NamedKey::MediaPause, 0x1008_ff31),          // XF86AudioPause
+        (NamedKey::MediaPlay, 0x1008_ff14),           // XF86AudioPlay
+        (NamedKey::MediaRecord, 0x1008_ff1c),         // XF86AudioRecord
+        (NamedKey::MediaRewind, 0x1008_ff3e),         // XF86AudioRewind
+        (NamedKey::MediaStop, 0x1008_ff15),           // XF86AudioStop
+        (NamedKey::MediaTrackNext, 0x1008_ff17),      // XF86AudioNext
+        (NamedKey::MediaTrackPrevious, 0x1008_ff16),  // XF86AudioPrev
+        (NamedKey::ModeChange, 0x00_ff_7e),            // Mode_switch
+        (NamedKey::New, 0x1008_ff68),                 // XF86New
+        (NamedKey::NonConvert, 0x00_ff_22),            // muhenkan
+        (NamedKey::Open, 0x1008_ff6b),                // XF86Open
+        (NamedKey::Play, 0x00_fd_16),                  // 3270_Play
+        (NamedKey::Power, 0x1008_ff21),               // XF86PowerDown
+        (NamedKey::PreviousCandidate, 0x00_ff_3e),     // PreviousCandidate
+        (NamedKey::RandomToggle, 0x1008_ff99),        // XF86AudioRandomPlay
+        (NamedKey::Romaji, 0x00_ff_24),                // romaji
+        (NamedKey::Save, 0x1008_ff77),                // XF86Save
+        (NamedKey::Select, 0x00_ff_60),                // select
+        (NamedKey::SingleCandidate, 0x00_ff_3c),       // SingleCandidate
+        (NamedKey::SpellCheck, 0x1008_ff7c),          // XF86Spell
+        (NamedKey::SplitScreenToggle, 0x1008_ff7d),   // XF86SplitScreen
+        (NamedKey::Standby, 0x1008_ff10),             // XF86Standby
+        (NamedKey::Subtitle, 0x1008_ff9a),            // XF86Subtitle
+        (NamedKey::VideoModeNext, 0x1008_fe22),       // XF86Next_VMode
+        (NamedKey::WakeUp, 0x1008_ff2b),              // XF86WakeUp
+        (NamedKey::Zenkaku, 0x00_ff_28),               // zenkaku
+        (NamedKey::ZenkakuHankaku, 0x00_ff_2a),        // zenkaku-hankaku
+        (NamedKey::ZoomIn, 0x1008_ff8b),              // XF86ZoomIn
+        (NamedKey::ZoomOut, 0x1008_ff8c),             // XF86ZoomOut
     ] {
         assert_eq!(
             RenderApp::translate_keysym(&Key::Named(key)),

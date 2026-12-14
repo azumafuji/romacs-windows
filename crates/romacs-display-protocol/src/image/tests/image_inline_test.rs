@@ -19,7 +19,7 @@ fn fractional_intrinsic_extent_keeps_the_ratio_through_geometry_resolution() {
 
     // GNU 31.1 image-size-oracle.el: scaling native dimensions gives
     // 68x23, while :height 17 uses the fractional ratio to give 51x17.
-    let intrinsic = ImageIntrinsicExtent::new(52.910000000000004, 17.75).unwrap();
+    let intrinsic = ImageIntrinsicExtent::new(52.910_000_000_000_004, 17.75).unwrap();
     let geometry = ImageRealization::with_device_scale(1.3, 2.0).resolve_geometry(
         ImageSizeSpec::default(),
         intrinsic,

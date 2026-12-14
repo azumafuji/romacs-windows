@@ -124,7 +124,7 @@ fn a_terminal_over_gnu_lisp_routes_keys_and_keeps_the_minibuffer_s() {
         vm.eval_source("(setq romacs--minibuf-level 0)").unwrap();
         // M-x reads its command in the minibuffer, whose keys are Emacs's.
         vm.eval_source("(setq ran nil) (defun tl-run () (interactive) (setq ran (list (buffer-name) romacs-term--latches)))").unwrap();
-        let mut keys = vec![CommandEvent::Character(0x8000000 | 'x' as i64)];
+        let mut keys = vec![CommandEvent::Character(0x0800_0000 | 'x' as i64)];
         keys.extend(chars("tl-run"));
         keys.push(CommandEvent::Named("return".into()));
         let signals = type_keys(&mut vm, keys, 1);

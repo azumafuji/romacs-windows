@@ -230,8 +230,8 @@ impl Leaf<'_> {
             let value = attribute(cx, name)?;
             Ok(cx.vm.str_view(value).and_then(|s| color_pixel(&String::from_utf8_lossy(s.bytes()))).unwrap_or(fallback))
         };
-        let foreground = color(self, ":foreground", 0x000000)?;
-        let background = color(self, ":background", 0xffffff)?;
+        let foreground = color(self, ":foreground", 0x00_00_00)?;
+        let background = color(self, ":background", 0xff_ff_ff)?;
         let family = attribute(self, ":family")?;
         let font_family = self.vm.str_view(family).map(|s| String::from_utf8_lossy(s.bytes()).into_owned()).unwrap_or_default();
         let (column, line) = (self.vm.window_state.column.max(1), self.vm.window_state.line.max(1));

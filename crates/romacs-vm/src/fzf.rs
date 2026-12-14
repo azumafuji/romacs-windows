@@ -1020,7 +1020,7 @@ mod tests {
         let exts = [".go", ".rb", ".py", ".md", ".c", ".txt"];
         let mut seed = 12345u32;
         let mut next = |n: usize| {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             (seed >> 8) as usize % n
         };
         (0..count).map(|_| {

@@ -123,7 +123,7 @@ fn characterp(_cx, object: Value; optional ignored: Value) {
 
 defsubr! { name = "max-char", gnu = "character.c:max-char", effect = Pure,
 fn max_char(_cx; optional unicode: Value) {
-    Ok(Value::integer(if unicode == Value::NIL { i64::from(MAX_CHAR) } else { 0x10ffff }).unwrap())
+    Ok(Value::integer(if unicode == Value::NIL { i64::from(MAX_CHAR) } else { 0x10_ff_ff }).unwrap())
 }}
 
 defsubr! { name = "char-to-string", gnu = "editfns.c:char-to-string", effect = Pure,

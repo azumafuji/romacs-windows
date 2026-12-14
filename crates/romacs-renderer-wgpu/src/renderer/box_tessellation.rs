@@ -152,9 +152,9 @@ mod relief_tests {
     #[test]
     fn relief_colours_are_gnu_s() {
         let srgb = |c: Color| [c.r, c.g, c.b].map(Color::linear_component_to_srgb_u8);
-        assert_eq!(srgb(lighter_color(Color::from_pixel(0x000000), 1.2, 0x8000)), [0x4c; 3]);
-        assert_eq!(srgb(lighter_color(Color::from_pixel(0x000000), 0.6, 0x4000)), [0x40; 3]);
-        assert_eq!(srgb(lighter_color(Color::from_pixel(0x808080), 1.2, 0x8000)), [0xb2; 3]);
-        assert_eq!(srgb(lighter_color(Color::from_pixel(0x808080), 0.6, 0x4000)), [0x47; 3]);
+        assert_eq!(srgb(lighter_color(Color::from_pixel(0x00_00_00), 1.2, 0x8000)), [0x4c; 3]);
+        assert_eq!(srgb(lighter_color(Color::from_pixel(0x00_00_00), 0.6, 0x4000)), [0x40; 3]);
+        assert_eq!(srgb(lighter_color(Color::from_pixel(0x80_80_80), 1.2, 0x8000)), [0xb2; 3]);
+        assert_eq!(srgb(lighter_color(Color::from_pixel(0x80_80_80), 0.6, 0x4000)), [0x47; 3]);
     }
 }

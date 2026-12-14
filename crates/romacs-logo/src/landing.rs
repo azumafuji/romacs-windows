@@ -64,7 +64,7 @@ fn strike(bits: u8, colour: u32, distance: f64, unit: f64, t: f64) -> Cell {
         return cell(bits, lit(colour, (1.0 - wave.abs() / 2.5).max(0.0)));
     }
     if t > 0.47 && t < 0.9 && wave.abs() < 0.5 {
-        return cell(if wave > 0.0 { 0x15 } else { 0x2a }, 0x52cfff);
+        return cell(if wave > 0.0 { 0x15 } else { 0x2a }, 0x52_cf_ff);
     }
     (' ', None)
 }
@@ -80,7 +80,7 @@ mod tests {
         let wave = moving_frame(view, 1.64);
         assert!(sparks.iter().any(|c| c.1.is_some()));
         assert!(!sparks.iter().any(|c| c.1 == Some(WORD)));
-        assert!(wave.iter().any(|c| c.1 == Some(0x52cfff)));
+        assert!(wave.iter().any(|c| c.1 == Some(0x52_cf_ff)));
         assert_eq!(moving_frame(view, 3.0), frame(view, 3.0));
     }
 }

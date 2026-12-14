@@ -74,7 +74,7 @@ fn source_literals_survive_executor_collections() {
 #[test]
 fn symbols_at_obarray_scale_have_stable_identity_and_constant_time_names() {
     let mut vm = Vm::new();
-    for i in 0..100000 {
+    for i in 0..100_000 {
         vm.read_source(&format!("symbol-{i}")).unwrap();
     }
     let first = format!("{:?}", vm.read_source("symbol-99999").unwrap().unwrap().0);

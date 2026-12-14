@@ -42,7 +42,7 @@ fn a_child_frame_is_laid_out_apart_over_an_unchanged_root() {
     assert_eq!((rect.x(), rect.y(), rect.width(), rect.height()),
                (30.0, 5.0, (10 * column + 2) as f32, (2 * line + 2) as f32));
     assert_eq!(child.border_width, 1.0);
-    assert_eq!(child.background, romacs_display_protocol::Color::from_pixel(0x102030));
+    assert_eq!(child.background, romacs_display_protocol::Color::from_pixel(0x10_20_30));
     // The child's text starts inside its border, in its own coordinates.
     let text = chars(child);
     assert_eq!(text.first().map(|&(c, x, y)| (c, x, y)), Some(('P', 1.0, 1.0)), "{text:?}");
@@ -79,7 +79,7 @@ fn a_layer_publishes_its_selection_band() {
     let layer = children[0].layer;
     let band = layer.selection.expect("row 1 is shown");
     assert_eq!((band.y, band.height), (line as f32, line as f32));
-    assert_eq!(band.color, romacs_display_protocol::Color::from_pixel(0xff0000));
+    assert_eq!(band.color, romacs_display_protocol::Color::from_pixel(0xff_00_00));
     // The window's whole width (no padding to inset into here), rounded;
     // the renderer draws it under the row's text.
     assert_eq!((band.x, band.width, band.radius), (0.0, children[0].width, 4.0));
@@ -98,7 +98,7 @@ fn a_layer_publishes_its_selection_band() {
     let (children, _) = engine.layout_children(&snapshot, 5, None).unwrap();
     let child = &children[0];
     assert_eq!((child.layer.radius, child.layer.shadow, child.layer.glow),
-               (12.0, Some([18.0, 6.0, 0.55]), Some(romacs_display_protocol::Color::from_pixel(0xd48a20))));
+               (12.0, Some([18.0, 6.0, 0.55]), Some(romacs_display_protocol::Color::from_pixel(0xd4_8a_20))));
     assert_eq!(child.border_width, 0.0);
     // Its text's ink reaches into the padding, all but the layer's edge pixel.
     let clip = child.glyph_list().iter().find_map(|g| match g { FrameGlyph::Char { char: 'o', .. } => g.ink_clip(), _ => None }).unwrap();
@@ -112,7 +112,7 @@ fn a_layer_publishes_its_selection_band() {
     assert_eq!(radius(&mut vm), 17);
     vm.eval_source("(modify-frame-parameters c '((romacs-layer-radius . 12)))").unwrap();
     assert_eq!(radius(&mut vm), 12);
-    let glass = romacs_display_protocol::Color::from_pixel(0x102030);
+    let glass = romacs_display_protocol::Color::from_pixel(0x10_20_30);
     assert!(child.glyph_list().iter().any(|g| matches!(g, FrameGlyph::Char { char: 'o', face_id, .. }
         if child.resolved_face(*face_id).bg == glass)), "text shows the frame's background");
 }

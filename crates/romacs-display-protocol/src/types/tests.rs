@@ -26,7 +26,7 @@ fn image_load_token_cannot_confuse_identity_with_attempt() {
 #[test]
 fn test_color_from_pixel() {
     // from_pixel converts sRGB to linear
-    let color = Color::from_pixel(0x00FF8040);
+    let color = Color::from_pixel(0x00FF_8040);
     // sRGB 1.0 → linear 1.0
     assert!((color.r - 1.0).abs() < 0.01);
     // sRGB 0.502 → linear ~0.214
@@ -121,7 +121,7 @@ fn test_srgb_to_linear_low_value_branch() {
 #[test]
 fn test_from_pixel_opaque_red() {
     // 0x00FF0000 = opaque red (alpha 0 treated as 255)
-    let c = Color::from_pixel(0x00FF0000);
+    let c = Color::from_pixel(0x00FF_0000);
     // red=1.0 sRGB -> 1.0 linear
     assert!((c.r - 1.0).abs() < 0.01);
     assert!((c.g).abs() < 0.01);
@@ -132,7 +132,7 @@ fn test_from_pixel_opaque_red() {
 #[test]
 fn test_from_pixel_with_alpha() {
     // 0x80804020 = alpha=0x80, r=0x80, g=0x40, b=0x20
-    let c = Color::from_pixel(0x80804020);
+    let c = Color::from_pixel(0x8080_4020);
     // alpha 0x80 = 128/255 ~ 0.502
     assert!((c.a - 128.0 / 255.0).abs() < 0.01);
     // r: sRGB 128/255 ~ 0.502, linear ~ 0.214
@@ -141,7 +141,7 @@ fn test_from_pixel_with_alpha() {
 
 #[test]
 fn test_from_pixel_pure_white() {
-    let c = Color::from_pixel(0x00FFFFFF);
+    let c = Color::from_pixel(0x00FF_FFFF);
     assert!((c.r - 1.0).abs() < 0.01);
     assert!((c.g - 1.0).abs() < 0.01);
     assert!((c.b - 1.0).abs() < 0.01);
@@ -149,7 +149,7 @@ fn test_from_pixel_pure_white() {
 
 #[test]
 fn test_from_pixel_pure_black() {
-    let c = Color::from_pixel(0x00000000);
+    let c = Color::from_pixel(0x0000_0000);
     // alpha 0 -> treated as 255, so a=1.0
     assert!((c.a - 1.0).abs() < 0.01);
     assert!((c.r).abs() < 0.01);
@@ -453,13 +453,13 @@ fn test_from_pixel_channel_extraction() {
     // 0xAARRGGBB format
 
     // Pure channels with explicit alpha
-    let red = Color::from_pixel(0xFFFF0000);
+    let red = Color::from_pixel(0xFFFF_0000);
     assert!((red.r - 1.0).abs() < 0.01, "red channel from 0xFFFF0000");
     assert!(red.g.abs() < 0.01, "green should be 0 in 0xFFFF0000");
     assert!(red.b.abs() < 0.01, "blue should be 0 in 0xFFFF0000");
     assert!((red.a - 1.0).abs() < 0.01, "alpha should be 1.0 for 0xFF");
 
-    let green = Color::from_pixel(0xFF00FF00);
+    let green = Color::from_pixel(0xFF00_FF00);
     assert!(green.r.abs() < 0.01, "red should be 0 in 0xFF00FF00");
     assert!(
         (green.g - 1.0).abs() < 0.01,
@@ -467,7 +467,7 @@ fn test_from_pixel_channel_extraction() {
     );
     assert!(green.b.abs() < 0.01, "blue should be 0 in 0xFF00FF00");
 
-    let blue = Color::from_pixel(0xFF0000FF);
+    let blue = Color::from_pixel(0xFF00_00FF);
     assert!(blue.r.abs() < 0.01, "red should be 0 in 0xFF0000FF");
     assert!(blue.g.abs() < 0.01, "green should be 0 in 0xFF0000FF");
     assert!((blue.b - 1.0).abs() < 0.01, "blue channel from 0xFF0000FF");
@@ -476,14 +476,14 @@ fn test_from_pixel_channel_extraction() {
 #[test]
 fn test_from_pixel_alpha_zero_treated_as_opaque() {
     // When alpha byte is 0x00, from_pixel treats it as fully opaque (255)
-    let c = Color::from_pixel(0x00804020);
+    let c = Color::from_pixel(0x0080_4020);
     assert!((c.a - 1.0).abs() < 0.01, "alpha 0x00 should become 1.0");
 }
 
 #[test]
 fn test_from_pixel_alpha_nonzero_preserved() {
     // When alpha is non-zero, it should be preserved as-is
-    let c = Color::from_pixel(0x40804020);
+    let c = Color::from_pixel(0x4080_4020);
     let expected_a = 0x40 as f32 / 255.0;
     assert!(
         (c.a - expected_a).abs() < 0.01,
@@ -495,7 +495,7 @@ fn test_from_pixel_alpha_nonzero_preserved() {
 
 #[test]
 fn test_from_pixel_full_alpha_ff() {
-    let c = Color::from_pixel(0xFF808080);
+    let c = Color::from_pixel(0xFF80_8080);
     assert!((c.a - 1.0).abs() < 0.01, "alpha 0xFF should be 1.0");
 }
 
@@ -573,19 +573,19 @@ fn test_color_transparent_components() {
 #[test]
 fn test_from_pixel_emacs_typical_colors() {
     // Emacs default foreground: #FFFFFF (white)
-    let white = Color::from_pixel(0x00FFFFFF);
+    let white = Color::from_pixel(0x00FF_FFFF);
     assert!((white.r - 1.0).abs() < 0.01);
     assert!((white.g - 1.0).abs() < 0.01);
     assert!((white.b - 1.0).abs() < 0.01);
 
     // Emacs default background: #000000 (black)
-    let black = Color::from_pixel(0x00000000);
+    let black = Color::from_pixel(0x0000_0000);
     assert!(black.r.abs() < 0.01);
     assert!(black.g.abs() < 0.01);
     assert!(black.b.abs() < 0.01);
 
     // A typical Emacs comment color: #7F7F7F (gray)
-    let gray = Color::from_pixel(0x007F7F7F);
+    let gray = Color::from_pixel(0x007F_7F7F);
     // sRGB 127/255 ~ 0.498, linear ~ 0.212
     assert!((gray.r - 0.212).abs() < 0.02);
     assert_eq!(gray.r, gray.g);
@@ -613,7 +613,7 @@ fn srgb_u8_roundtrip_is_exact_through_the_lut_pair() {
     // unchanged: the TTY emit path relies on this to reproduce GNU's face
     // pixel bytes exactly.
     for v in 0..=255u8 {
-        let pixel = 0xFF000000 | ((v as u32) << 16) | ((v as u32) << 8) | v as u32;
+        let pixel = 0xFF00_0000 | ((v as u32) << 16) | ((v as u32) << 8) | v as u32;
         let c = Color::from_pixel(pixel);
         assert_eq!(
             Color::linear_component_to_srgb_u8(c.r),
@@ -636,7 +636,7 @@ fn srgb_u8_roundtrip_is_exact_through_the_lut_pair() {
 #[test]
 fn from_pixel_lut_matches_direct_srgb_conversion_bit_exactly() {
     for v in 0..=255u8 {
-        let via_lut = Color::from_pixel(0xFF000000 | (v as u32) << 16).r;
+        let via_lut = Color::from_pixel(0xFF00_0000 | (v as u32) << 16).r;
         let direct = Color::srgb_component_to_linear(v as f32 / 255.0);
         assert_eq!(via_lut.to_bits(), direct.to_bits(), "v={v}");
     }

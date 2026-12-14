@@ -2033,7 +2033,7 @@ mod tests {
             .unwrap();
         let before = text.body.cursor.borrow().work();
         for (i, &b) in raw.iter().enumerate() {
-            let want = if b < 0x80 { u32::from(b) } else { 0x3FFF00 + u32::from(b) };
+            let want = if b < 0x80 { u32::from(b) } else { 0x3F_FF_00 + u32::from(b) };
             assert_eq!(text.character_of_char(CharOffset(i)), Ok(Some(want)));
         }
         let after_scan = text.body.cursor.borrow().work();
@@ -2136,7 +2136,7 @@ mod tests {
         let mut seed = 1u64;
         let long = "λЖ".repeat(100);
         for i in 0..1000 {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             let at = seed as usize % (chars.len() + 1);
             let end = (at + ((seed >> 16) as usize % 200)).min(chars.len());
             let added = ["", "a", "ΩΩ🙂", "ascii", long.as_str()][(seed >> 32) as usize % 5];
@@ -2162,7 +2162,7 @@ mod tests {
         let mut expected = String::new();
         let mut state = 1u64;
         for _ in 0..1000 {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             let len = expected.chars().count();
             let at = state as usize % (len + 1);
             let end = (at + ((state >> 16) as usize % 4)).min(len);
@@ -2201,33 +2201,33 @@ mod tests {
         assert_eq!(bytes_of(&t), internal);
         assert_eq!(t.len_chars(), 4);
         assert!(t.has_raw() && t.is_raw_at(1) && !t.is_raw_at(3));
-        assert_eq!(t.character_at(ByteOffset(1)), Ok(Some(0x3fffe9)));
+        assert_eq!(t.character_at(ByteOffset(1)), Ok(Some(0x3f_ff_e9)));
         assert_eq!(t.character_at(ByteOffset(3)), Ok(Some(0xe9)));
-        assert_eq!(t.character_of_char(CharOffset(1)), Ok(Some(0x3fffe9)));
+        assert_eq!(t.character_of_char(CharOffset(1)), Ok(Some(0x3f_ff_e9)));
         assert_eq!(t.character_of_char(CharOffset(2)), Ok(Some(0xe9)));
         assert_eq!(t.byte_of_char(CharOffset(3)), Ok(ByteOffset(5)));
         assert_eq!(&*t.internal(ByteOffset(1)..ByteOffset(3)).unwrap(), &[0xc1, 0xa9]);
         assert_eq!(&*t.internal(ByteOffset(3)..ByteOffset(5)).unwrap(), &[0xc3, 0xa9]);
-        assert_eq!(t.find_character(0x3fffe9, ByteOffset(0), ByteOffset(6)), Some(ByteOffset(1)));
+        assert_eq!(t.find_character(0x3f_ff_e9, ByteOffset(0), ByteOffset(6)), Some(ByteOffset(1)));
         assert_eq!(t.find_character(0xe9, ByteOffset(0), ByteOffset(6)), Some(ByteOffset(3)));
         assert_eq!(t.find_character(0xe9, ByteOffset(0), ByteOffset(3)), None);
         t.replace(ByteOffset(0)..ByteOffset(0), "xyz".as_bytes()).unwrap();
         assert!(t.is_raw_at(4) && !t.is_raw_at(1));
         assert_eq!(bytes_of(&t), &[b'x', b'y', b'z', b'a', 0xc1, 0xa9, 0xc3, 0xa9, b'b']);
         t.replace(ByteOffset(4)..ByteOffset(6), &[0xc0, 0x80]).unwrap();
-        assert_eq!(t.character_at(ByteOffset(4)), Ok(Some(0x3fff80)));
+        assert_eq!(t.character_at(ByteOffset(4)), Ok(Some(0x3f_ff_80)));
         t.replace(ByteOffset(3)..ByteOffset(6), b"").unwrap();
         assert!(!t.has_raw());
         assert_eq!(str_of(&t), "xyzéb");
         t.overwrite(ByteOffset(3)..ByteOffset(5), &[0xc1, 0xa9]).unwrap();
-        assert_eq!(t.character_at(ByteOffset(3)), Ok(Some(0x3fffe9)));
+        assert_eq!(t.character_at(ByteOffset(3)), Ok(Some(0x3f_ff_e9)));
         t.overwrite(ByteOffset(3)..ByteOffset(5), "é".as_bytes()).unwrap();
         assert!(!t.has_raw());
         let mut big = crate::text::Text::new("a".repeat(5000).as_bytes()).unwrap();
         big.replace(ByteOffset(2500)..ByteOffset(2500), &[0xc1, 0xbf]).unwrap();
         big.point = ByteOffset(big.len_bytes());
         assert!(big.append_utf8("tail"));
-        assert_eq!(big.character_at(ByteOffset(2500)), Ok(Some(0x3fffff)));
+        assert_eq!(big.character_at(ByteOffset(2500)), Ok(Some(0x3f_ff_ff)));
         assert_eq!(&bytes_of(&big)[2500..2502], &[0xc1, 0xbf]);
         assert_eq!(big.len_chars(), 5005);
     }

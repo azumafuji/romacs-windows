@@ -45,7 +45,7 @@ fn fallback_to_face() -> Fontset {
 fn ascii_is_the_face_font_whatever_the_rules_say() {
     let mut resolver = fixtures();
     let mut rules = Fontset::new("d");
-    rules.add(FontsetTarget::Range(0, 0x3FFFFF), def(EMOJI), FontsetMode::Overwrite);
+    rules.add(FontsetTarget::Range(0, 0x3F_FF_FF), def(EMOJI), FontsetMode::Overwrite);
     publish(&mut resolver, rules, None, &[], 1);
     assert_eq!(resolver.resolve_char(&request(), 'a').unwrap().font.family, FAMILY);
 }

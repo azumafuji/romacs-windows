@@ -160,7 +160,7 @@ fn leaf_gnu_float_bits_identity_and_structural_equality() {
 #[test]
 fn leaf_symbols_and_default_obarray_preserve_identity_and_cells() {
     let mut vm = Vm::new();
-    let generated = vm.generated_symbol(GeneratedName(987654));
+    let generated = vm.generated_symbol(GeneratedName(987_654));
     let mut cx = Leaf::new(&mut vm);
     assert_eq!(cx.obarray_lookup("leaf-new-symbol"), None);
     let symbol = cx.intern("leaf-new-symbol");

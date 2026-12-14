@@ -237,7 +237,7 @@ fn a_row_s_extend_face_paints_to_the_text_area_s_edge() {
     assert_eq!(stretches.len(), 1, "{stretches:?}");
     let (x, y, width, bg) = stretches[0];
     assert_eq!((x, y, x + width), (b.0 + b.2, b.1, 400.0));
-    assert_eq!(bg, Color::from_pixel(0x203040));
+    assert_eq!(bg, Color::from_pixel(0x20_30_40));
 }
 
 /// A face's underline goes where xterm.c puts it: at the descent line less
@@ -350,7 +350,7 @@ fn a_boxed_run_shares_its_row_s_baseline_and_carries_over_rows() {
         windows: vec![romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot: snapshot.clone() }], background_alpha: 1.0,
         children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None, no_font: Default::default(),
     };
-    let (frame, _) = romacs_layout::layout_frame_with_cursors(&placed, 1, snapshot.id, Color::from_pixel(0xffffff)).unwrap();
+    let (frame, _) = romacs_layout::layout_frame_with_cursors(&placed, 1, snapshot.id, Color::from_pixel(0xff_ff_ff)).unwrap();
     let cursor = frame.active_cursor().unwrap();
     assert_eq!((cursor.x, cursor.width), (chars[1].1 - 4.0, chars[1].3 + 4.0));
     // A run wider than the row: its continued part opens no left edge.
@@ -526,10 +526,10 @@ fn images_take_their_slots_on_the_rows_baseline() {
         FrameGlyph::Stretch { x, y, width, height, bg, .. } if *width == 2.0 || *height == 2.0 => Some((*x, *y, *width, *height, *bg)),
         _ => None,
     }).collect();
-    assert_eq!(strips, [(x - 2.0, y - 2.0, 44.0, 2.0, Color::from_pixel(0x4c4c4c)), (x - 2.0, y + 40.0, 44.0, 2.0, Color::from_pixel(0x404040))]);
+    assert_eq!(strips, [(x - 2.0, y - 2.0, 44.0, 2.0, Color::from_pixel(0x4c_4c_4c)), (x - 2.0, y + 40.0, 44.0, 2.0, Color::from_pixel(0x40_40_40))]);
     // The failed image on the next row: a one-pixel outline in the face's foreground.
     let outline = frame.glyph_list().iter().filter(|g| matches!(g, FrameGlyph::Stretch { bg, width, height, .. }
-        if *bg == Color::from_pixel(0xffffff) && (*width == 1.0 || *height == 1.0))).count();
+        if *bg == Color::from_pixel(0xff_ff_ff) && (*width == 1.0 || *height == 1.0))).count();
     assert_eq!(outline, 4);
 }
 

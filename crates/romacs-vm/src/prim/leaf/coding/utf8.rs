@@ -147,7 +147,7 @@ fn coding_external_utf8(bytes: &[u8]) -> Option<u32> {
         [0xc0..=0xdf, _] => (0x80, 0x1f),
         [0xe0..=0xef, _, _] => (0x800, 0x0f),
         [0xf0..=0xf7, _, _, _] => (0x10000, 0x07),
-        [0xf8..=0xfb, _, _, _, _] => (0x200000, 0x03),
+        [0xf8..=0xfb, _, _, _, _] => (0x20_00_00, 0x03),
         _ => return None,
     };
     let mut code = u32::from(bytes[0] & mask);

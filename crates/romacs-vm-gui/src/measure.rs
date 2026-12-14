@@ -103,7 +103,7 @@ mod tests {
             assert_eq!(self.eval("(cdr (assq 'check-mismatches (romacs--display-stats)))"), "0", "{:?}", self.vm.take_display_diagnostics());
             let window = &snapshot.windows[0];
             let (id, window_width, window_height) = (window.snapshot.id, window.snapshot.width, window.snapshot.height);
-            let color = romacs_display_protocol::Color::from_pixel(0xffffff);
+            let color = romacs_display_protocol::Color::from_pixel(0xff_ff_ff);
             let (frame, ends) = self.engine.borrow_mut().layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, Some((id, color))).unwrap();
             self.vm.display_apply_layout(&ends).unwrap();
             // A TAB's stretch stands for it as '\t'.

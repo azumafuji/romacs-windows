@@ -9,7 +9,7 @@ fn category(cx: &Leaf<'_>, value: Value) -> std::result::Result<usize, Fault> {
 }
 
 fn character(value: Value) -> std::result::Result<usize, Fault> {
-    value.integer_value().filter(|c| (0..=0x3fffff).contains(c)).map(|c| c as usize).ok_or_else(|| Fault::Wrong("characterp", value))
+    value.integer_value().filter(|c| (0..=0x3f_ff_ff).contains(c)).map(|c| c as usize).ok_or_else(|| Fault::Wrong("characterp", value))
 }
 
 defsubr! { name = "make-category-set", gnu = "category.c:72", effect = Pure,

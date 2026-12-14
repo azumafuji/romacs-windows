@@ -1431,7 +1431,7 @@ fn char_font(cx: &mut Leaf<'_>, ch: i64) -> Out {
 defsubr! { name = "internal-char-font", gnu = "font.c:4762", effect = Reads,
 fn internal_char_font(cx, position: Value; optional ch: Value) -> Step {
     if position == Value::NIL {
-        let Some(c) = ch.integer_value().filter(|c| (0..=0x3fffff).contains(c)) else { return Err(Fault::Wrong("characterp", ch)) };
+        let Some(c) = ch.integer_value().filter(|c| (0..=0x3f_ff_ff).contains(c)) else { return Err(Fault::Wrong("characterp", ch)) };
         // Without a display, terminal_glyph_code: the initial terminal has none.
         if !cx.has_font_host() { return Ok(Step::Done(Value::NIL)); }
         return Ok(Step::Done(char_font(cx, c)?));

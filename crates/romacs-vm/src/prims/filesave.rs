@@ -260,7 +260,7 @@ fn make_temp_name(cx, prefix: Value) {
     // Randomness is read from the kernel without creating any path.
     let mut random = host::random_source().map_err(|e| errno(cx, "Creating file name with prefix", &[prefix], &e))?;
     const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    for _ in 0..238328 {
+    for _ in 0..238_328 {
         let mut suffix = Vec::with_capacity(6);
         while suffix.len() < 6 {
             let mut byte = [0];
@@ -370,7 +370,7 @@ fn make_temp_file_internal(cx, prefix: Value, dir_flag: Value, suffix: Value, te
         attempt += 1;
         match made {
             Ok(()) => break path,
-            Err(e) if e.raw_os_error() == Some(libc::EEXIST) && attempt < 238328 => continue,
+            Err(e) if e.raw_os_error() == Some(libc::EEXIST) && attempt < 238_328 => continue,
             Err(e) => return Err(errno(cx, operation, &[prefix], &e)),
         }
     };

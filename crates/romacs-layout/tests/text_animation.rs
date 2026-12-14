@@ -42,7 +42,7 @@ fn logo(top: i32, cols: u32, rows: u32) -> TextAnimation {
 
 /// CELLS from a string: each character red, a space empty.
 fn cells(text: &str) -> Vec<(char, Option<u32>)> {
-    text.chars().map(|c| (c, (c != ' ').then_some(0xff5f59))).collect()
+    text.chars().map(|c| (c, (c != ' ').then_some(0xff_5f_59))).collect()
 }
 
 fn foreground(frame: &FrameGlyphBuffer, row: u32, col: u16) -> Color {
@@ -59,7 +59,7 @@ fn the_block_shows_the_animation_cells_in_their_colours() {
     assert_eq!(shown(&frame, 0), "\u{2847}\u{28ff} a");
     assert_eq!(shown(&frame, 1), "b  c");
     assert_eq!(shown(&frame, 2), "below");
-    assert_eq!(foreground(&frame, 0, 0), Color::from_pixel(0xff5f59));
+    assert_eq!(foreground(&frame, 0, 0), Color::from_pixel(0xff_5f_59));
     assert_eq!(glyph(&frame, 0, 2, face), plain, "an empty cell keeps the evaluator's face");
     // A cell row 1 had no glyph for is placed on the grid like its row's.
     let x = |row, col| glyph(&frame, row, col, |g| match g { FrameGlyph::Char { x, .. } => Some(*x), _ => None });

@@ -27,7 +27,7 @@ fn lay_out_in(text: TextSlice, point_byte: usize, width: u32, faces: Vec<Face>) 
     let frame = FrameSnapshot { id: 1, font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), width: 400, height: 100,
         windows: vec![PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot: window }], background_alpha: 1.0, children: vec![], tab_bar: None,
         chrome: Default::default(), pane_headers: None, no_font: Default::default() };
-    LayoutEngine::new().unwrap().layout_frame(&std::rc::Rc::new(frame.clone()), 1, Some((1, Color::from_pixel(0xffffff)))).unwrap().0
+    LayoutEngine::new().unwrap().layout_frame(&std::rc::Rc::new(frame.clone()), 1, Some((1, Color::from_pixel(0xff_ff_ff)))).unwrap().0
 }
 
 fn measured(text: &str) -> Vec<u32> {

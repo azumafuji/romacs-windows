@@ -75,7 +75,7 @@ impl Leaf<'_> {
             let to = to.integer_value().filter(|n| *n >= 0).ok_or_else(|| Fault::Wrong("wholenump", to))? as u32;
             let character = self.charset_aref(map, i+1)?;
             let c = character.integer_value().filter(|n| *n >= 0).ok_or_else(|| Fault::Wrong("wholenump", character))?;
-            if from >= min && to <= max && from <= to && c <= 0x3fffff {
+            if from >= min && to <= max && from <= to && c <= 0x3f_ff_ff {
                 entries.push(crate::charset::map::Entry { from, to, character: c as u32 });
             }
         }
@@ -163,7 +163,7 @@ impl Leaf<'_> {
             let n = a[7].integer_value().filter(|n| *n >= 0).ok_or_else(|| Fault::Wrong("wholenump", a[7]))?;
             if (n > 0 && n <= 128) || n >= 256 { return Err(Fault::Error(format!("Invalid emacs-mule-id: {n}"))); } n
         };
-        let offset = if a[11] != Value::NIL { Some(a[11].integer_value().filter(|n| (0..=0x3fffff).contains(n)).ok_or_else(|| Fault::Wrong("characterp", a[11]))?) } else { None };
+        let offset = if a[11] != Value::NIL { Some(a[11].integer_value().filter(|n| (0..=0x3f_ff_ff).contains(n)).ok_or_else(|| Fault::Wrong("characterp", a[11]))?) } else { None };
         let mut subset = Value::NIL;
         let parent_metadata = if offset.is_none() && a[12] == Value::NIL && a[13] != Value::NIL {
             let parent = self.charset_pair(a[13])?.0;
@@ -201,7 +201,7 @@ impl Leaf<'_> {
             }
             let mut tail = a[14];
             let mut parents = Vec::new();
-            let mut min_char = 0x3fffff;
+            let mut min_char = 0x3f_ff_ff;
             let mut max_char = 0;
             let mut fast_map = [0u8; 190];
             while tail != Value::NIL {
@@ -225,7 +225,7 @@ impl Leaf<'_> {
         }
         let high = index(max, min, index_offset);
         let (min_char, max_char, fast_map) = if let Some(offset) = offset {
-            if 0x3fffff-offset < high as i64 { return Err(Fault::Error(format!("Unsupported max char: {high} + {max}d > MAX_CHAR (4194303)"))); }
+            if 0x3f_ff_ff-offset < high as i64 { return Err(Fault::Error(format!("Unsupported max char: {high} + {max}d > MAX_CHAR (4194303)"))); }
             let max_char = high as i64 + offset;
             let min_char = index(min, min, index_offset) as i64 + offset;
             (min_char, max_char, crate::charset::offset_fast_map(min_char, max_char))

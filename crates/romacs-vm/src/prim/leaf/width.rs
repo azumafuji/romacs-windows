@@ -34,10 +34,10 @@ impl Leaf<'_> {
                 let mut width = 0;
                 for glyph in glyphs {
                     let c = match self.pair(glyph) {
-                        Some((c, face)) if c.integer_value().is_some_and(|c| (0..=0x3fffff).contains(&c))
+                        Some((c, face)) if c.integer_value().is_some_and(|c| (0..=0x3f_ff_ff).contains(&c))
                             && face.integer_value().is_some_and(|f| f >= 0) => c.integer_value(),
                         Some(_) => None,
-                        None => glyph.integer_value().filter(|&g| g >= 0).map(|g| g & 0x3fffff),
+                        None => glyph.integer_value().filter(|&g| g >= 0).map(|g| g & 0x3f_ff_ff),
                     };
                     if let Some(c) = c { width += rule.width(c as u32) as i64; }
                 }

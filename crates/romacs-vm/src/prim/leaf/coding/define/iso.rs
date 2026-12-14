@@ -14,7 +14,7 @@ impl Leaf<'_> {
         let reg96 = b.integer_value().ok_or_else(|| Fault::Wrong("fixnump", b))?;
         let (request_copy, requests) = self.iso_requests(args[15])?;
         let flags = args[16].integer_value().filter(|n| *n >= 0).ok_or_else(|| Fault::Wrong("wholenump", args[16]))?
-            & 0x7fffffff;
+            & 0x7fff_ffff;
         let full = self.kind(args[3]) == Kind::Symbol && args[3] == self.intern("iso-2022");
         let flags = flags | if full { FULL_SUPPORT } else { 0 };
         if flags & FULL_SUPPORT != 0 && !full {

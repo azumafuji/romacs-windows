@@ -335,7 +335,7 @@ fn a_dimmed_pane_keeps_aa_contrast() {
     let face = Vm::new().display_default_face().unwrap();
     let [fg, bg] = [face.foreground, face.background].map(|c| c.map(|v| f64::from(v) / 255.0));
     let to_linear = |c: f64| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
-    let to_srgb = |c: f64| if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+    let to_srgb = |c: f64| if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
     let dim = 0.3;
     let srgb: [f64; 3] = std::array::from_fn(|i| fg[i] * (1.0 - dim) + bg[i] * dim);
     let light: [f64; 3] = std::array::from_fn(|i| to_srgb(to_linear(fg[i]) * (1.0 - dim) + to_linear(bg[i]) * dim));

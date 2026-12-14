@@ -311,7 +311,7 @@ impl Vm {
             self.keymap_store(global, Value::integer(code).unwrap(), command, false)
                 .unwrap();
         }
-        for (low, high) in [(32, 126), (160, 0x10ffff)] {
+        for (low, high) in [(32, 126), (160, 0x10_ff_ff)] {
             let range =
                 self.keymap_cons(Value::integer(low).unwrap(), Value::integer(high).unwrap());
             let command = self.intern("self-insert-command");

@@ -175,7 +175,7 @@ fn decode_toolbar_pixels(data: &[u8]) -> Vec<u8> {
         data,
         ImageSizeSpec::default(),
         ImageRotation::None,
-        ImageColorContext::from_pixels(0xff0000, 0xabcdef)
+        ImageColorContext::from_pixels(0xff_00_00, 0xab_cd_ef)
             .with_background_policy(romacs_display_protocol::ImageBackgroundPolicy::Transparent),
         ImageRealization::with_device_scale(1.0, 1.0),
         ImageFrameIndex::default(),
@@ -257,7 +257,7 @@ fn png_intrinsic_binary_alpha_is_not_a_clipping_bitmap() {
             request.mask = policy;
             let decoded = decoder.decode_pixels(request).unwrap();
             assert_eq!(decoded.metadata().mask, ImageMaskKind::AlphaChannel);
-            assert_eq!(decoded.metadata().background, 0x123456);
+            assert_eq!(decoded.metadata().background, 0x12_34_56);
             assert!(decoded.metadata().background_transparent);
             assert_eq!(decoded.data.as_slice(), rgba.as_slice());
         }
@@ -275,7 +275,7 @@ fn semantic_decoder_completes_masks_and_background_from_real_pixels() {
         let bytes = png_bytes([0x12, 0x34, 0x56, alpha].repeat(4), 2, 2);
         let result = decoder.decode(semantic_request(bytes)).unwrap();
         assert_eq!(result.layout.dimensions(), (2, 2));
-        assert_eq!(result.background, 0x123456);
+        assert_eq!(result.background, 0x12_34_56);
         assert_eq!(result.background_transparent, transparent);
         assert_eq!(result.mask, mask);
     }
@@ -358,7 +358,7 @@ fn semantic_decoder_completes_animation_metadata_and_retires_sequences() {
     let mut request = semantic_request(animated_gif_bytes());
     request.frame = ImageFrameIndex::new(1);
     let result = decoder.decode(request).unwrap();
-    assert_eq!(result.background, 0x00ff00);
+    assert_eq!(result.background, 0x00_ff_00);
     assert_eq!(result.embedded.frame_count(), Some(2));
     assert_eq!(
         result.embedded.frame_delay(),

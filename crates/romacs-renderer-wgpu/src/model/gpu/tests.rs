@@ -559,9 +559,9 @@ fn byte_accounting_matches_the_design_formula() {
 #[test]
 fn pick_intersection_retains_f64_precision_and_camera_fit() {
     let triangle = [
-        [-0.9, -0.8, 0.1234567890123],
-        [0.8, -0.7, -0.2345678901234],
-        [0.1, 0.9, 0.3456789012345],
+        [-0.9, -0.8, 0.123_456_789_012_3],
+        [0.8, -0.7, -0.234_567_890_123_4],
+        [0.1, 0.9, 0.345_678_901_234_5],
     ];
     for (yaw, pitch, logical, size_px, texel) in [
         (0.0, 0.0, (200, 100), (128, 64), (64, 32)),

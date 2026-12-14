@@ -310,5 +310,5 @@ fn test_face_attributes_bitflags_all() {
     assert!(all.contains(FaceAttributes::INVERSE));
     assert!(all.contains(FaceAttributes::BOX));
     // All 7 flags set: bits 0-6
-    assert_eq!(all.bits(), 0b1111111);
+    assert_eq!(all.bits(), 0b111_1111);
 }

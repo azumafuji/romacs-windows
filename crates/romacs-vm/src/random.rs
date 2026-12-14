@@ -143,9 +143,9 @@ mod tests {
     fn matches_glibc_random() {
         let mut random = Random::seeded(1);
         let got: Vec<u64> = (0..5).map(|_| random.next()).collect();
-        assert_eq!(got, [1804289383, 846930886, 1681692777, 1714636915, 1957747793]);
+        assert_eq!(got, [1_804_289_383, 846_930_886, 1_681_692_777, 1_714_636_915, 1_957_747_793]);
         let mut random = Random::seeded(0xdead_beef);
         let got: Vec<u64> = (0..3).map(|_| random.next()).collect();
-        assert_eq!(got, [352217057, 918588210, 499345174]);
+        assert_eq!(got, [352_217_057, 918_588_210, 499_345_174]);
     }
 }

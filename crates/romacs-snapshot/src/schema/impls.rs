@@ -1040,7 +1040,7 @@ mod store_tests {
     #[test]
     fn store_buffer_copy_and_copy_step_preserve_both_kinds() {
         let mut raw = vec![0x80u8, b'a', 0xFF];
-        raw.extend_from_slice(&romacs_store::internal::encode(0x110000).unwrap());
+        raw.extend_from_slice(&romacs_store::internal::encode(0x11_00_00).unwrap());
         let mb: romacs_store::Buffer<()> = romacs_store::Buffer::new(&romacs_store::Piece::from_bytes(raw.clone(), true), true);
         let ub: romacs_store::Buffer<()> = romacs_store::Buffer::new(&romacs_store::Piece::octets(&raw), false);
         let mut copier = Copier::new();

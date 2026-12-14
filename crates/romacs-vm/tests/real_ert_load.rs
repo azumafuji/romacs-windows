@@ -883,7 +883,7 @@ fn edit_undo_matches_gnu() {
     // command boundary. The states print at the end, as the undo entries
     // they share keep growing.
     let state = "(setq rt-states (cons (list (buffer-string) (point) buffer-undo-list) rt-states))";
-    let keys: [i64; 9] = [97, 98, 99, 127, 100, 2, 101, 67108911, 67108911];
+    let keys: [i64; 9] = [97, 98, 99, 127, 100, 2, 101, 67_108_911, 67_108_911];
     let script = format!("(progn (switch-to-buffer (get-buffer-create \"typing\")) (buffer-enable-undo) (defvar rt-states nil) (add-hook 'post-command-hook (lambda () {state})) (execute-kbd-macro (kbd \"a b c DEL d C-b e C-/ C-/\")) (prin1 (string-to-list (prin1-to-string (last (nreverse rt-states) 9)))))");
     let expected = gnu(&script);
     vm.eval_source("(progn (switch-to-buffer (get-buffer-create \"typing\")) (buffer-enable-undo) (defvar rt-states nil))").unwrap();

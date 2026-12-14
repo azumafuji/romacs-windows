@@ -140,9 +140,9 @@ fn face_paint_keeps_the_text_area() {
 fn child_frame_cursor_color_overrides_root_and_falls_back() {
     use romacs_display_protocol::Color;
     let mut engine = romacs_layout::LayoutEngine::new().unwrap();
-    let root_color = Color::from_pixel(0xdc8a78);
+    let root_color = Color::from_pixel(0xdc_8a_78);
     let child_rgb = [0x88, 0x39, 0xef];
-    let child_color = Color::from_pixel(0x8839ef);
+    let child_color = Color::from_pixel(0x88_39_ef);
     let mut child = layer(window(3, "hello", 0), 10, 8);
     child.cursor_color = Some(child_rgb);
     let snap = root(240, vec![placed(0, window(1, "root", 0))], vec![child]);

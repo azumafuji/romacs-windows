@@ -96,7 +96,7 @@ fn chars(frame: &romacs_display_protocol::FrameGlyphBuffer, role: GlyphRowRole) 
 fn fringes_paint_beside_the_text_area_in_the_fringe_face() {
     let painted = lay_out(frame(window("ab", LineWrap::Window), None));
     let fringes: Vec<_> = painted.glyph_list().iter().filter_map(|g| match g {
-        FrameGlyph::Background { bounds, color } if *color == romacs_display_protocol::Color::from_pixel(0xc80000) => Some((bounds.x, bounds.width)),
+        FrameGlyph::Background { bounds, color } if *color == romacs_display_protocol::Color::from_pixel(0xc8_00_00) => Some((bounds.x, bounds.width)),
         _ => None,
     }).collect();
     assert_eq!(fringes, vec![(0.0, 8.0), (108.0, 8.0)]);
@@ -208,7 +208,7 @@ fn a_header_paints_its_band_and_clips_its_text() {
         FrameGlyph::Char { row_role: GlyphRowRole::TabLine, face_id, .. } => Some(*face_id),
         _ => None,
     }).unwrap();
-    assert_eq!(painted.faces[&face].background, romacs_display_protocol::Color::from_pixel(0x1e2832));
+    assert_eq!(painted.faces[&face].background, romacs_display_protocol::Color::from_pixel(0x1e_28_32));
 }
 
 /// A band's own overline is a rule across it, in the line's colour, not only
@@ -230,7 +230,7 @@ fn a_header_s_overline_runs_across_it() {
         }).collect::<Vec<_>>()
     };
     let line = romacs_layout_input::Line { style: 1, color: Some([0x2e, 0x29, 0x22]), position: None };
-    assert_eq!(bar(Some(line)), [(4.0, 150.0, 108.0, romacs_display_protocol::Color::from_pixel(0x2e2922))]);
+    assert_eq!(bar(Some(line)), [(4.0, 150.0, 108.0, romacs_display_protocol::Color::from_pixel(0x2e_29_22))]);
     assert_eq!(bar(None), []);
 }
 
@@ -317,13 +317,13 @@ fn a_header_draws_pills_and_icons() {
         _ => None,
     }).collect();
     let fill = painted.rounded_fills[0];
-    assert_eq!((fill.radius, fill.color), (6.0, romacs_display_protocol::Color::from_pixel(0x5a1414)));
+    assert_eq!((fill.radius, fill.color), (6.0, romacs_display_protocol::Color::from_pixel(0x5a_14_14)));
     assert_eq!(fill.bounds.x, glyphs[1].3, "{:?}", glyphs[1]);
     assert!((fill.bounds.x + fill.bounds.width - (glyphs[2].3 + glyphs[2].2)).abs() < 0.01);
     assert!(fill.bounds.y > 150.0 && fill.bounds.y + fill.bounds.height < 170.0);
     // The pill's text in its own foreground; outside it, the face's.
-    assert_eq!(painted.faces[&glyphs[1].1].foreground, romacs_display_protocol::Color::from_pixel(0x010203));
-    assert_ne!(painted.faces[&glyphs[3].1].foreground, romacs_display_protocol::Color::from_pixel(0x010203));
+    assert_eq!(painted.faces[&glyphs[1].1].foreground, romacs_display_protocol::Color::from_pixel(0x01_02_03));
+    assert_ne!(painted.faces[&glyphs[3].1].foreground, romacs_display_protocol::Color::from_pixel(0x01_02_03));
     assert_eq!(glyphs[3].0, '\u{F0CFB}');
     assert_eq!(glyphs[3].2, glyphs[0].2, "an icon is one column");
     // The accent block: the second background, 3 pixels at the left edge.
@@ -397,8 +397,8 @@ fn every_window_but_the_mini_window_is_a_pane() {
     snapshot.chrome = romacs_layout_input::FrameChrome { internal_border: 6, radius: 6, dim: 0.12, focus: Some([212, 138, 32]), busy_caption: None, busy_plate: None,
                                                          border: Some([40, 40, 40]), cursor: None, selected: 1, minibuffer: 3, style: Default::default() };
     let panes = lay_out(snapshot).panes;
-    let accent = romacs_display_protocol::Color::from_pixel(0xd48a20);
-    let line = romacs_display_protocol::Color::from_pixel(0x282828);
+    let accent = romacs_display_protocol::Color::from_pixel(0xd4_8a_20);
+    let line = romacs_display_protocol::Color::from_pixel(0x28_28_28);
     assert_eq!(panes.iter().map(|p| (p.bounds.x, p.bounds.width, p.bounds.height, p.radius, p.edge, p.dim)).collect::<Vec<_>>(),
                [(0.0, 116.0, 200.0, 6.0, Some(accent), 0.0), (152.0, 116.0, 200.0, 6.0, Some(line), 0.12)]);
 }

@@ -78,7 +78,7 @@ fn p1a_aset_utf8_slot_invariant_both_directions() {
 // (233) or a RawString (4194303), and live objects/bytes must stay flat.
 #[test]
 fn p1a_gc_property_only_values_survive_for_both_string_owners() {
-    for code in [233, 4194303] {
+    for code in [233, 4_194_303] {
         let mut vm = Vm::new();
         vm.set_collection_floor(1);
         let source = format!("(let ((s (make-string 2 {code}))) (put-text-property 0 2 'p1a-only (cons 777 nil) s) s)");

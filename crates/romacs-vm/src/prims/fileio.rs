@@ -56,7 +56,7 @@ fn verify_visited_file_modtime(cx; optional buffer: Value) -> Step {
 
 fn float_modtime_nanos(f: f64) -> std::result::Result<i128, Fault> {
     if f.is_nan() { return Err(Fault::Error("Invalid time specification".into())) }
-    if !f.is_finite() || !(-9223372036854775808.0..9223372036854775808.0).contains(&f) {
+    if !f.is_finite() || !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&f) {
         return Err(Fault::Error("Specified time is not representable".into()));
     }
     let bits = f.to_bits();

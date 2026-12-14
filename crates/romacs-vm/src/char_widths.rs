@@ -431,7 +431,7 @@ pub(crate) const DUMPED: &[(u32, u32, Init)] = &[
     (0x1faef, 0x1fafa, Init::Fixnum(2)),
     (0x20000, 0x3ffff, Init::Fixnum(2)),
     (0xe0001, 0xe01ef, Init::Fixnum(0)),
-    (0x184000, 0x186283, Init::Fixnum(2)),
-    (0x200180, 0x2001dd, Init::Fixnum(2)),
-    (0x3fff80, 0x3fffff, Init::Fixnum(4)),
+    (0x18_40_00, 0x18_62_83, Init::Fixnum(2)),
+    (0x20_01_80, 0x20_01_dd, Init::Fixnum(2)),
+    (0x3f_ff_80, 0x3f_ff_ff, Init::Fixnum(4)),
 ];

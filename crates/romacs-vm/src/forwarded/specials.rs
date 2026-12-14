@@ -246,7 +246,7 @@ pub(crate) static C_SPECIALS: &[CVariable] = &[
     CVariable { name: "post-command-hook", gnu: "keyboard.c:14061", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "post-select-region-hook", gnu: "keyboard.c:14469", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "pre-command-hook", gnu: "keyboard.c:14045", kind: Kind::Lisp(Init::Nil) },
-    CVariable { name: "printable-chars", gnu: "character.c:1131", kind: Kind::Lisp(Init::CharTable(&CharTableInit { purpose: None, extras: &[], init: Init::Nil, ranges: &[(32, 126, Init::True), (160, 0x3fff7f, Init::True)] })) },
+    CVariable { name: "printable-chars", gnu: "character.c:1131", kind: Kind::Lisp(Init::CharTable(&CharTableInit { purpose: None, extras: &[], init: Init::Nil, ranges: &[(32, 126, Init::True), (160, 0x3f_ff_7f, Init::True)] })) },
     CVariable { name: "process-adaptive-read-buffering", gnu: "process.c:8948", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "process-coding-system-alist", gnu: "coding.c:12051", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "process-connection-type", gnu: "process.c:8940", kind: Kind::Lisp(Init::True) },

@@ -116,7 +116,7 @@ fn bucket(bytes: &[u8], size: usize) -> usize {
         hash = combine(hash, tail);
     }
     let reduced = (hash ^ (hash >> 32)) as u32;
-    ((reduced.wrapping_mul(2654435769) as u64) >> (32 - size.trailing_zeros())) as usize
+    ((reduced.wrapping_mul(2_654_435_769) as u64) >> (32 - size.trailing_zeros())) as usize
 }
 
 impl Vm {

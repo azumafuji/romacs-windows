@@ -12,8 +12,8 @@ pub(crate) fn char_string(code: u32, out: &mut [u8]) -> usize {
         }
         0x80..=0x7ff => (code, 2, 0xc0),
         0x800..=0xffff => (code, 3, 0xe0),
-        0x10000..=0x1fffff => (code, 4, 0xf0),
-        0x200000..=MAX_5_BYTE_CHAR => (code, 5, 0xf8),
+        0x10000..=0x1f_ff_ff => (code, 4, 0xf0),
+        0x20_00_00..=MAX_5_BYTE_CHAR => (code, 5, 0xf8),
         _ => (code - 0x3f_ff80, 2, 0xc0),
     };
     out[0] = lead | (value >> (6 * (width - 1))) as u8;

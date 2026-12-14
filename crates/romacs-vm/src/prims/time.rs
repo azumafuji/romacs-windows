@@ -504,15 +504,15 @@ fn civil_days(year: i64, month: i64, day: i64) -> i64 {
     let era = y.div_euclid(400);
     let yoe = y-era*400;
     let mp = month + if month > 2 { -3 } else { 9 };
-    era*146097 + yoe*365 + yoe/4 - yoe/100 + (153*mp+2)/5 + day-1 - 719468
+    era*146_097 + yoe*365 + yoe/4 - yoe/100 + (153*mp+2)/5 + day-1 - 719_468
 }
 fn calendar(seconds: i64, offset: i64) -> std::result::Result<Calendar, Fault> {
     let local = seconds.checked_add(offset).ok_or_else(time_overflow)?;
     let days = local.div_euclid(86400);
-    let z = days+719468;
-    let era = z.div_euclid(146097);
-    let doe = z-era*146097;
-    let yoe = (doe-doe/1460+doe/36524-doe/146096)/365;
+    let z = days+719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z-era*146_097;
+    let yoe = (doe-doe/1460+doe/36524-doe/146_096)/365;
     let mut year = yoe+era*400;
     let doy = doe-(365*yoe+yoe/4-yoe/100);
     let mp = (5*doy+2)/153;
@@ -941,14 +941,14 @@ mod tests {
     #[test]
     fn current_time_list_preserves_negative_subseconds_and_large_seconds() {
         for (nanos, expected) in [
-            (-1, [-1, 65535, 999999, 999000]),
+            (-1, [-1, 65535, 999_999, 999_000]),
             (0, [0, 0, 0, 0]),
-            (65538000003004, [1, 2, 3, 4000]),
-            (2621440000000000000, [40000, 0, 0, 0]),
-            (i64::MIN as i128 * 1000000000, [-140737488355328, 0, 0, 0]),
+            (65_538_000_003_004, [1, 2, 3, 4000]),
+            (2_621_440_000_000_000_000, [40000, 0, 0, 0]),
+            (i64::MIN as i128 * 1_000_000_000, [-140_737_488_355_328, 0, 0, 0]),
             (
-                i64::MAX as i128 * 1000000000 + 999999999,
-                [140737488355327, 65535, 999999, 999000],
+                i64::MAX as i128 * 1_000_000_000 + 999_999_999,
+                [140_737_488_355_327, 65535, 999_999, 999_000],
             ),
         ] {
             assert_eq!(

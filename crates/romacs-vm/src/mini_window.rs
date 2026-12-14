@@ -154,7 +154,7 @@ fn displayed(c: u32, out: &mut String) {
         0x0a => out.push('\n'),
         0x09 => out.push('\t'),
         0x00..=0x1f | 0x7f => { out.push('^'); out.push(char::from_u32(c ^ 0x40).unwrap()); }
-        0x3fff80..=0x3fffff => out.push_str(&format!("\\{:o}", c - 0x3fff00)),
+        0x3f_ff_80..=0x3f_ff_ff => out.push_str(&format!("\\{:o}", c - 0x3f_ff_00)),
         _ => out.push(char::from_u32(c).unwrap_or('\u{fffd}')),
     }
 }

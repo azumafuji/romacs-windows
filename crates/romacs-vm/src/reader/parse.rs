@@ -144,7 +144,7 @@ use super::chunk::{CHUNK_FIRST, CHUNK_MAX, Chunk, DIRECT_FIRST};
 pub(super) fn string_input_char(bytes: &[u8], multibyte: bool) -> Result<(u32, usize)> {
     if !multibyte {
         let c = bytes[0] as u32;
-        return Ok((if c >= 128 { c + 0x3fff00 } else { c }, 1));
+        return Ok((if c >= 128 { c + 0x3f_ff_00 } else { c }, 1));
     }
     let width = match bytes[0] {
         0..=0x7f => 1,
@@ -327,7 +327,7 @@ impl Reader<'_, '_, '_, '_, '_> {
             }
             Input::Function { root } => {
                 let frame = self.m.leaf((*root, None), build::stream_call)?;
-                Ok(self.call(frame)?.filter(|n| (0..=0x3fffff).contains(n)).map(|n| n as u32))
+                Ok(self.call(frame)?.filter(|n| (0..=0x3f_ff_ff).contains(n)).map(|n| n as u32))
             }
             Input::Buffer { root } => {
                 let root = *root;
@@ -782,8 +782,8 @@ impl Reader<'_, '_, '_, '_, '_> {
             }
             c = self.next()?;
         }
-        modifiers |= base & 0x0fc00000;
-        base &= !0x0fc00000;
+        modifiers |= base & 0x0fc0_0000;
+        base &= !0x0fc0_0000;
         for _ in 0..controls {
             if (64..=95).contains(&base) || (97..=122).contains(&base) {
                 base &= 31;
@@ -819,7 +819,7 @@ impl Reader<'_, '_, '_, '_, '_> {
                     }
                 }
                 if (128..=255).contains(&n) {
-                    n as i64 + 0x3fff00
+                    n as i64 + 0x3f_ff_00
                 } else {
                     n as i64
                 }
@@ -848,13 +848,13 @@ impl Reader<'_, '_, '_, '_, '_> {
                     return Err("invalid Unicode escape".into());
                 }
                 if c == 120 {
-                    if n > 0x0fffffff {
+                    if n > 0x0fff_ffff {
                         return Err("Hex character out of range".into());
                     }
                     if digits < 3 && (128..=255).contains(&n) {
-                        n += 0x3fff00;
+                        n += 0x3f_ff_00;
                     }
-                } else if n > 0x3fffff {
+                } else if n > 0x3f_ff_ff {
                     return Err("unsupported non-Unicode character".into());
                 }
                 n as i64
@@ -895,11 +895,11 @@ impl Reader<'_, '_, '_, '_, '_> {
         let Some(hex) = name.strip_prefix("U+") else {
             let frame = self.m.leaf(name.as_str(), build::name_call);
             return self.call(frame)?
-                .filter(|&code| (0..=0x10ffff).contains(&code) && !(0xd800..=0xdfff).contains(&code))
+                .filter(|&code| (0..=0x10_ff_ff).contains(&code) && !(0xd800..=0xdfff).contains(&code))
                 .ok_or_else(|| format!("\\N{{{name}}}"));
         };
         u32::from_str_radix(hex, 16).ok()
-            .filter(|&code| !hex.starts_with('+') && code <= 0x10ffff && !(0xd800..=0xdfff).contains(&code))
+            .filter(|&code| !hex.starts_with('+') && code <= 0x10_ff_ff && !(0xd800..=0xdfff).contains(&code))
             .map(i64::from)
             .ok_or_else(|| format!("\\N{{{name}}}"))
     }
@@ -1112,7 +1112,7 @@ impl Reader<'_, '_, '_, '_, '_> {
         let mut unicode = false;
         loop {
             self.run(|c| c != 34 && c != 92, |c| {
-                unicode |= (128..0x3fff80).contains(&c);
+                unicode |= (128..0x3f_ff_80).contains(&c);
                 s.push(c);
             });
             match self.next()? {
@@ -1126,12 +1126,12 @@ impl Reader<'_, '_, '_, '_, '_> {
                 }
                 92 => {
                     let n = self.escape()?;
-                    let mut modifiers = n & 0x0fc00000;
-                    let mut ch = n & !0x0fc00000;
+                    let mut modifiers = n & 0x0fc0_0000;
+                    let mut ch = n & !0x0fc0_0000;
                     let mut raw_char = false;
-                    if (0x3fff80..=0x3fffff).contains(&ch) {
+                    if (0x3f_ff_80..=0x3f_ff_ff).contains(&ch) {
                         raw_char = true;
-                        ch -= 0x3fff00;
+                        ch -= 0x3f_ff_00;
                     } else if ch >= 128 {
                         unicode = true;
                     }
@@ -1155,17 +1155,17 @@ impl Reader<'_, '_, '_, '_, '_> {
                     if modifiers != 0 {
                         return Err("Invalid modifier in string".into());
                     }
-                    if ch > 0x3fffff {
+                    if ch > 0x3f_ff_ff {
                         return Err("Invalid character in string".into());
                     }
                     s.push(if raw_char && (128..=255).contains(&ch) {
-                        ch as u32 + 0x3fff00
+                        ch as u32 + 0x3f_ff_00
                     } else {
                         ch as u32
                     });
                 }
                 c => {
-                    if (128..0x3fff80).contains(&c) {
+                    if (128..0x3f_ff_80).contains(&c) {
                         unicode = true;
                     }
                     s.push(c);
@@ -1194,9 +1194,9 @@ impl Reader<'_, '_, '_, '_, '_> {
         if following.is_some_and(|c| !Self::char_literal_follows(c)) {
             return Err("invalid character literal".into());
         }
-        let base = n & !0x0fc00000;
-        let n = if (0x3fff80..=0x3fffff).contains(&base) {
-            (n & 0x0fc00000) | (base - 0x3fff00)
+        let base = n & !0x0fc0_0000;
+        let n = if (0x3f_ff_80..=0x3f_ff_ff).contains(&base) {
+            (n & 0x0fc0_0000) | (base - 0x3f_ff_00)
         } else {
             n
         };

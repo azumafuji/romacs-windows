@@ -58,7 +58,7 @@ const REPLY_SVG: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="no"?
 /// and the whole icon vanishes.
 #[test]
 fn face_background_rect_keeps_default_black_paths_masked_against_face_bg() {
-    let colors = ImageColorContext::from_pixels(0x1885f3, 0x333333);
+    let colors = ImageColorContext::from_pixels(0x18_85_f3, 0x33_33_33);
     let decoded = decode(
         REPLY_SVG.as_bytes(),
         ImageSizeSpec::new(
