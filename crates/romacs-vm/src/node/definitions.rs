@@ -109,7 +109,7 @@ impl Vm {
             if !(minimum..=3).contains(&args.len()) {
                 return self.expr_converted(b, whole);
             }
-            let Some(name) = self.node_sym(args[0]).filter(|name| !matches!(*name, "nil" | "t")) else {
+            let Some(name) = self.node_spelling(args[0]).filter(|name| !matches!(*name, "nil" | "t")) else {
                 return self.expr_converted(b, whole);
             };
             name.to_owned()

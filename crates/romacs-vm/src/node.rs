@@ -106,7 +106,7 @@ impl Vm {
         })
     }
 
-    fn node_sym<'a>(&'a self, node: Node<'a>) -> Option<&'a str> {
+    fn node_spelling<'a>(&'a self, node: Node<'a>) -> Option<&'a str> {
         match self.node_symbol(node)? {
             Symbol::Named(name) => Some(name),
             Symbol::Generated(_) => None,
@@ -115,8 +115,9 @@ impl Vm {
 
     /// Whether NODE is the symbol spelled NAME.
     fn node_is(&self, node: Node<'_>, name: &str) -> bool {
-        self.node_sym(node) == Some(name)
+        self.node_spelling(node) == Some(name)
     }
+
     /// Whether NODE is a list whose head is the symbol spelled NAME.
     fn node_head_is(&self, node: Node<'_>, name: &str) -> bool {
         match node {
@@ -125,6 +126,13 @@ impl Vm {
             Node::V(value) => self.cons_pair_if(value).is_some_and(|(head, _)| self.node_is(Node::V(head), name)),
         }
     }
+
+    /// A dotted tree never counts as a call. A datum's spine is checked when
+    /// the caller reads its operands.
+    pub(crate) fn node_list_head_is(&self, node: Node<'_>, name: &str) -> bool {
+        !matches!(node, Node::F(Form::Dotted(..))) && self.node_head_is(node, name)
+    }
+
     /// Whether NODE is a string constant (`form_is_string`).
     fn node_is_string(&self, node: Node<'_>) -> bool {
         match node {
@@ -132,6 +140,7 @@ impl Vm {
             Node::V(value) => self.str_view(value).is_some(),
         }
     }
+
     /// NODE as the compiler's tree: a `Value` converted as an expansion is
     /// (its objects carried as they are). For the forms the compiler builds
     /// around a node, and for the shapes only the tree compiler handles.
@@ -141,6 +150,7 @@ impl Vm {
             Node::V(value) => self.expansion_form(value, 0),
         }
     }
+
     /// NODE's value as a quoted constant: the datum itself, as GNU's `quote`
     /// returns it, or a tree's literal.
     fn node_literal(&mut self, node: Node<'_>) -> Result<Value> {
@@ -149,6 +159,7 @@ impl Vm {
             Node::V(value) => Ok(value),
         }
     }
+
     /// NODES' values as one list.
     pub(crate) fn node_list_literal(&mut self, nodes: &[Node<'_>]) -> Result<Value> {
         let values = nodes.iter().map(|&node| self.node_literal(node)).collect::<Result<Vec<_>>>()?;
@@ -168,12 +179,20 @@ impl Vm {
             }
         }
     }
+
     pub(crate) fn expr_node(&mut self, b: &mut Builder, node: Node<'_>) -> Result<usize> {
         match node {
             Node::F(form) => self.expr(b, form),
             Node::V(value) => self.expr_value(b, value),
         }
     }
+
+    pub(crate) fn constant(b: &mut Builder, value: Value) -> usize {
+        let reg = b.reg();
+        b.emit(Op::Const(reg, value));
+        reg
+    }
+
     pub(crate) fn progn_nodes(&mut self, b: &mut Builder, forms: &[Node<'_>]) -> Result<usize> {
         let mut out = Self::constant(b, Value::NIL);
         for &f in forms {
@@ -181,6 +200,7 @@ impl Vm {
         }
         Ok(out)
     }
+
     /// A datum compiled as `expr` compiles its tree. Expanded where it is: a
     /// macro gets its arguments as they are and its expansion compiles as a
     /// datum in turn. The regimes that defer or interpret (`expr_inner`),
@@ -218,6 +238,7 @@ impl Vm {
         };
         self.expr_call(b, Node::V(value), &items)
     }
+
     /// An atom datum: a constant, or a variable's value.
     fn expr_atom(&mut self, b: &mut Builder, value: Value) -> Result<usize> {
         match self.node_symbol(Node::V(value)) {
@@ -241,6 +262,11 @@ impl Vm {
     /// `expr_unexpanded`'s list case, for a tree's form and a datum alike.
     pub(crate) fn expr_call(&mut self, b: &mut Builder, whole: Node<'_>, items: &[Node<'_>]) -> Result<usize> {
         let rest = &items[1..];
+        // Borrow a tree's name directly. A datum's spelling lives in the VM,
+        // whose symbol table can change while compiling the call.
+        if let Node::F(Form::Sym(name)) = items[0] {
+            return self.named_call(b, whole, name, rest);
+        }
         let head = match self.node_symbol(items[0]) {
             Some(Symbol::Named(name)) => name.to_owned(),
             Some(Symbol::Generated(id)) => return self.generated_call(b, whole, id, rest),
@@ -248,7 +274,7 @@ impl Vm {
             None => return self.expr_converted(b, whole),
         };
         let head = head.as_str();
-        if matches!(whole, Node::V(_)) && expand::rewrites(head) {
+        if expand::rewrites(head) {
             return self.datum_rewrite(b, whole, head, rest);
         }
         self.named_call(b, whole, head, rest)
@@ -259,9 +285,7 @@ impl Vm {
         // whose function is, through aliases, a special form is
         // that form, as byte-run.el's `inline' is `progn'.
         let special = special_form_min(head).is_some();
-        if !special
-            && let Some(form) = self.special_form_alias(head)
-        {
+        if !special && let Some(form) = self.special_form_alias(head) {
             return self.call_alias(b, form, rest);
         }
         match (head, rest) {
@@ -295,24 +319,6 @@ impl Vm {
         }
     }
 
-    /// Whether NODE is a proper list headed by the symbol spelled NAME, as a
-    /// tree's `Form::List` (not a dotted one) is.
-    pub(crate) fn node_list_head_is(&self, node: Node<'_>, name: &str) -> bool {
-        match node {
-            Node::F(Form::List(items)) => matches!(items.first(), Some(Form::Sym(s)) if s == name),
-            Node::F(_) => false,
-            Node::V(_) => self.node_head_is(node, name),
-        }
-    }
-}
-
-impl Vm {
-    pub(super) fn constant(b: &mut Builder, value: Value) -> usize {
-        let r = b.reg();
-        b.emit(Op::Const(r, value));
-        r
-    }
-
     fn lambda_node(&mut self, b: &mut Builder, whole: Node<'_>, args: &[Node<'_>]) -> Result<usize> {
         match whole.tree_args() {
             Some(parts) => self.closure(b, &parts[0], &parts[1..], false, false),
@@ -326,24 +332,22 @@ impl Vm {
     fn closure_node(&mut self, b: &mut Builder, args: Node<'_>, body: &[Node<'_>]) -> Result<usize> {
         let params = self.node_form(args)?;
         let params = params.list()?;
-        let (mut doc, body) = if body.first().is_some_and(|&node| self.node_head_is(node, ":documentation")) {
-            let documentation = self.node_form(body[0])?;
-            (Some(self.closure_documentation(b, &documentation)?), &body[1..])
-        } else {
-            (None, body)
+        let (doc, body) = match body {
+            [first, rest @ ..] if self.node_head_is(*first, ":documentation") => {
+                let documentation = self.node_form(*first)?;
+                (Some(self.closure_documentation(b, &documentation)?), rest)
+            }
+            [first, rest @ ..] if !rest.is_empty() && self.node_is_string(*first) => {
+                (Some(Self::constant(b, self.node_literal(*first)?)), rest)
+            }
+            _ => (None, body),
         };
-        let i = usize::from(doc.is_none() && body.len() > 1 && self.node_is_string(body[0]));
-        if i == 1 {
-            let value = self.node_literal(body[0])?;
-            doc = Some(Self::constant(b, value));
-        }
-        let iform = match body.get(i) {
-            Some(&node) if self.node_head_is(node, "interactive") => Some(self.node_form(node)?),
-            _ => None,
+        let (iform, body) = match body {
+            [first, rest @ ..] if self.node_head_is(*first, "interactive") => (Some(self.node_form(*first)?), rest),
+            _ => (None, body),
         };
-        let nil = [Node::V(Value::NIL)];
-        let start = i + usize::from(iform.is_some());
-        let executable = if body.len() == start { &nil[..] } else { &body[start..] };
+        let empty = [Node::V(Value::NIL)];
+        let executable = if body.is_empty() { &empty } else { body };
         self.closure_tail(b, params, doc, iform.as_ref(), executable, false)
     }
 }

@@ -107,7 +107,7 @@ impl Vm {
     fn quoted_maphash(&self, function: Node<'_>) -> bool {
         self.node_items(function).is_ok_and(|parts| {
             matches!(parts.as_slice(), [kind, name]
-                if matches!(self.node_sym(*kind), Some("function" | "quote")) && self.node_is(*name, "maphash"))
+                if matches!(self.node_spelling(*kind), Some("function" | "quote")) && self.node_is(*name, "maphash"))
         })
     }
 
