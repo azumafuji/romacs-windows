@@ -93,11 +93,11 @@ fn dense_keymap_prompt_and_character_slot_roundtrip() {
 
 #[test]
 fn dense_keymap_slots_survive_moving_gc_without_retention() {
-    let mut vm = Vm::new();
-    vm.set_gc_moving(true);
     // Fixed source, fixed symbols, copied payload: neither fresh interned symbols
     // nor a compiler-retained literal can masquerade as retained table storage.
     const SOURCE: &str = "(setq dense-root (make-keymap)) (define-key dense-root [97] (vector (copy-sequence \"slot-payload\"))) (define-key dense-root [945] (vector (copy-sequence \"unicode-payload\"))) nil";
+    let mut vm = Vm::new();
+    vm.set_gc_moving(true);
     let mut retained = vec![];
     for round in 0..4 {
         for _ in 0..200 { vm.allocate_object(data::Object::Vector(vec![])); }
@@ -142,6 +142,19 @@ fn keymap_prefixes_symbols_meta_and_too_long() {
     check(&mut vm, "(fset 'prefix (make-sparse-keymap)) (define-key m [f1] 'prefix) (define-key m [f1 f2] 'symbol-prefix) (define-key m [134217848] 'meta-x) (list (keymapp 'prefix) (lookup-key m [f1 f2]) (lookup-key m \"\\ex\"))", "(t symbol-prefix meta-x)");
     check(&mut vm, "(define-key m \"z\" 'command) (condition-case nil (define-key m \"zz\" 'bad) (error 'blocked))", "blocked");
     check(&mut vm, "(list (lookup-key m [134217848 97]) (lookup-key m [134217849 97]))", "(1 1)");
+}
+
+#[test]
+fn a_vector_and_its_following_table_share_a_character_range() {
+    let mut vm = Vm::new();
+    check(&mut vm, "(setq v (make-vector 100 nil) m (list 'keymap v))
+        (define-key m [(98 . 101)] 'run)
+        (list (aref v 97) (aref v 98) (aref v 99)
+              (lookup-key m [100]) (lookup-key m [101]) (lookup-key m [102]))",
+        "(nil run run run run nil)");
+    check(&mut vm, "(define-key m [(99 . 100)] nil t)
+        (list (aref v 98) (aref v 99) (lookup-key m [100]) (lookup-key m [101]))",
+        "(run nil nil run)");
 }
 
 #[test]

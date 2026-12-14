@@ -263,6 +263,7 @@ impl Value {
     pub(crate) fn integer_value(self) -> Option<i64> {
         self.tag_is(1).then_some(self.0.cast_signed() >> 2)
     }
+    #[inline]
     pub(crate) fn index_value(self) -> Option<usize> {
         self.integer_value()?.try_into().ok()
     }

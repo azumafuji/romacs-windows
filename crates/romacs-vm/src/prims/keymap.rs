@@ -301,16 +301,15 @@ fn recent_keys(cx; optional include_cmds: Value) -> Value {
 // newest; anything else is a `user-error' with GNU's message.
 defsubr! { name = "lossage-size", gnu = "keyboard.c:12173", effect = Global,
 fn lossage_size(cx; optional arg: Value) {
-    const MIN: i64 = 100;
-    const MAX: i64 = i32::MAX as i64 / 64;
+    const MIN: usize = 100;
+    const MAX: usize = i32::MAX.cast_unsigned() as usize / 64;
     if arg != Value::NIL {
-        let message = match arg.integer_value() {
-            Some(n) if n < 0 => Some("Value must be a positive integer".to_owned()),
+        let message = match arg.index_value() {
             None => Some("Value must be a positive integer".to_owned()),
-            Some(n) if n as usize == cx.lossage_limit() => None,
+            Some(n) if n == cx.lossage_limit() => None,
             Some(n) if n < MIN => Some(format!("Value must be >= {MIN}")),
             Some(n) if n > MAX => Some(format!("Value must be <= {MAX}")),
-            Some(n) => { cx.set_lossage_limit(n as usize); None }
+            Some(n) => { cx.set_lossage_limit(n); None }
         };
         if let Some(message) = message {
             let message = cx.string(&message);

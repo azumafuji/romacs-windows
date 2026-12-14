@@ -9,30 +9,30 @@ const SHIFT: i64 = 1 << 25;
 const CTRL: i64 = 1 << 26;
 const META: i64 = 1 << 27;
 
-fn character_description(ch: i64) -> Vec<u8> {
-    let mut c = ch & ((META << 1) - 1);
-    let base = c & !(ALT | SUPER | HYPER | SHIFT | CTRL | META);
-    if base > 0x3f_ff_ff { return format!("[{c}]").into_bytes(); }
-    let tab_as_ci = base == 9 && c & META != 0;
-    let mut out = Vec::new();
+fn modifiers(out: &mut Vec<u8>, bits: i64) {
     for (bit, label) in [(ALT, "A-"), (CTRL, "C-"), (HYPER, "H-"),
                          (META, "M-"), (SHIFT, "S-"), (SUPER, "s-")] {
-        if c & bit != 0 || (bit == CTRL && ((base < 32 && !matches!(base, 9 | 13 | 27)) || tab_as_ci)) {
-            out.extend_from_slice(label.as_bytes());
-            c &= !bit;
-        }
+        if bits & bit != 0 { out.extend_from_slice(label.as_bytes()); }
     }
-    match c {
+}
+
+fn character_description(c: i64) -> Vec<u8> {
+    let base = crate::repr::low_word(c.cast_unsigned()) & crate::lstring::MAX_CHAR;
+    let tab_as_ci = base == 9 && c & META != 0;
+    let control = (base < 32 && !matches!(base, 9 | 13 | 27)) || tab_as_ci;
+    let mut out = Vec::new();
+    modifiers(&mut out, if control { c | CTRL } else { c });
+    match base {
         27 => out.extend_from_slice(b"ESC"),
         9 if tab_as_ci => out.push(b'i'),
         9 => out.extend_from_slice(b"TAB"),
         13 => out.extend_from_slice(b"RET"),
-        0..=31 => out.push((c + if c > 0 && c <= 26 { 96 } else { 64 }) as u8),
+        0..=31 => out.push(b"@abcdefghijklmnopqrstuvwxyz[\\]^_"[base as usize]),
         127 => out.extend_from_slice(b"DEL"),
         32 => out.extend_from_slice(b"SPC"),
         _ => {
             let mut bytes = [0; 5];
-            let len = char_string(c as u32, &mut bytes);
+            let len = char_string(base, &mut bytes);
             out.extend_from_slice(&bytes[..len]);
         },
     }
@@ -41,11 +41,11 @@ fn character_description(ch: i64) -> Vec<u8> {
 
 fn events(cx: &Leaf<'_>, sequence: Value) -> std::result::Result<Vec<Value>, Fault> {
     if sequence == Value::NIL { return Ok(Vec::new()); }
-    if let Ok(view) = cx.string_view(sequence) {
-        return Ok(view.chars().map(|c| {
+    if let Some(view) = cx.string_ref(sequence) {
+        return view.chars().map(|c| {
             let c = i64::from(c);
-            Value::integer(if !view.is_multibyte() && c & 128 != 0 { c ^ (128 | META) } else { c }).unwrap()
-        }).collect());
+            Value::integer(if !view.is_multibyte() && c & 128 != 0 { c ^ (128 | META) } else { c }).map_err(Fault::Error)
+        }).collect();
     }
     if let Ok(values) = cx.vector_values(sequence) { return Ok(values); }
     if cx.pair(sequence).is_some() {
@@ -121,9 +121,7 @@ fn describe_modified(cx: &Leaf<'_>, key: Value, no_angles: bool) -> std::result:
     };
     if name.chars == 1 { return Ok(Some((modified_character(i64::from(name.bytes[0]), bits), true))); }
     let mut bytes = Vec::new();
-    for (bit, label) in [(ALT,"A-"),(CTRL,"C-"),(HYPER,"H-"),(META,"M-"),(SHIFT,"S-"),(SUPER,"s-")] {
-        if bits & bit != 0 { bytes.extend_from_slice(label.as_bytes()); }
-    }
+    modifiers(&mut bytes, bits);
     bytes.extend(name.bytes);
     Ok(Some(if no_angles { (bytes, name.multibyte) } else { built(symbol_description(&bytes)) }))
 }
@@ -237,6 +235,7 @@ mod tests {
             "(key-description [27 27 97])", "(key-description [27 f1])",
             "(key-description [27 134217825])", "(key-description [27])",
             "(key-description [0 9 13 27 32 127 233])",
+            "(key-description [1 26 28 29 30 31])",
             "(key-description (unibyte-string 225))",
             "(key-description '(24 108))", "(single-key-description 'C-M-f1)",
             "(single-key-description 'C-M-f1 t)", "(single-key-description '(mouse-1 (1 2)))",
