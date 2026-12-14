@@ -11,13 +11,18 @@
 //! before anything can take `&mut Vm`, so no phase of a collection overlaps a
 //! thread it did not start. What a sweep frees that owns memory is a `Grave`,
 //! `Send` by construction, dropped after the pause.
+mod pools;
+
+pub use pools::{forbid_threads, set_workers};
+pub(crate) use pools::{ArenaSettle, threads, trim_after_graves};
+use pools::{on_dropper, pool};
 use super::{Arc, Closure, Form, Function, Name, Op, Value, VariableRedirect, Vm, data, threaded};
 use crate::gc::{Dead, traced};
 use crate::table::{RangeSwept, RawTable};
 use crossbeam_deque::{Injector, Steal};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 /// Values in a chunk; a thread holding twice this offers one.
@@ -29,50 +34,6 @@ const RANGE: usize = 1 << 14;
 const SPINS: u32 = 1024;
 const YIELDS: u32 = 16;
 
-/// Threads a mark may use, set by the process's own entry point.
-static WORKERS: AtomicUsize = AtomicUsize::new(1);
-
-/// No collection in this process uses threads, whatever anything asks.
-static FORBIDDEN: AtomicBool = AtomicBool::new(false);
-
-/// Mark on N threads from now on: what a session's entry point asks. Nothing
-/// about threads is in a `Vm` or a world.
-pub fn set_workers(n: usize) {
-    WORKERS.store(n.max(1), Ordering::Relaxed);
-}
-
-/// This process may fork, and a zygote must hold no thread
-/// (`isolate_fork_refusal`): the rule that overrides every setting,
-/// `ROMACS_GC_WORKERS` included, which an isolate inherits.
-pub fn forbid_threads() {
-    FORBIDDEN.store(true, Ordering::Release);
-}
-
-/// The threads a collection uses, ASKED being a test mode's (0: none): one in
-/// a build, in a process that may fork, and in a builder, whose pool would
-/// land in the heap that becomes its image. An idle collection's look for a
-/// key stays on the calling thread, which holds the host; the others stop
-/// when it finds one.
-pub(super) fn threads(asked: usize) -> usize {
-    if crate::host::mode() != crate::host::Mode::Off || FORBIDDEN.load(Ordering::Acquire) || crate::world::arena::heap_is_image() {
-        return 1;
-    }
-    match asked {
-        0 => WORKERS.load(Ordering::Relaxed),
-        n => n,
-    }
-}
-
-/// A pool of its own, as the global one runs the user's fuzzy matching. Made
-/// by the first collection that wants threads, at its N: the number is the
-/// process's (`set_workers`), and a test asking for more gets these. Every VM
-/// in the process shares it, so one collection's scope can wait behind
-/// another's tasks: a longer pause, never a deadlock.
-fn pool(n: usize) -> &'static rayon::ThreadPool {
-    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
-    POOL.get_or_init(|| threads_named("romacs-gc", n))
-}
-
 /// Whether a collection's graves are with the dropper now, any VM's. One
 /// batch waits at a time: while it does, later collections drop theirs where
 /// they swept them, so a slow dropper holds at most one collection's dead
@@ -83,44 +44,6 @@ static DROPPING: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 pub(crate) fn dropping() -> bool {
     DROPPING.load(Ordering::Acquire)
-}
-
-/// The thread that drops graves, apart from the pool, so that no collection
-/// after it waits for a drop.
-fn undertaker() -> &'static rayon::ThreadPool {
-    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
-    POOL.get_or_init(|| threads_named("romacs-gc-graves", 1))
-}
-
-/// Give back what an idle collection freed: behind its graves on the thread
-/// that drops them, so that their storage is free by then and nobody waits.
-/// Where a collection has no threads, here.
-pub(super) fn trim_after_graves(asked: usize) {
-    if threads(asked) == 1 { return crate::world::arena::trim(); }
-    // HOST(pure): schedules work on the graves' Rayon pool of this process, no outside resource (rule 5)
-    undertaker().spawn(|| {
-        crate::world::arena::trim();
-        #[cfg(test)]
-        test::TRIMS.fetch_add(1, Ordering::AcqRel);
-    });
-}
-
-/// A VM's last field: once the VM's other fields are dropped, the arena's
-/// free memory goes back to the system (`world::arena::settle`), on the
-/// graves' thread, behind any graves the VM left.
-#[derive(Default, romacs_snapshot::Snapshot)]
-pub(crate) struct ArenaSettle;
-
-impl Drop for ArenaSettle {
-    fn drop(&mut self) {
-        // HOST(pure): schedules work on the graves' Rayon pool of this process, no outside resource (rule 5)
-        undertaker().spawn(crate::world::arena::settle);
-    }
-}
-
-fn threads_named(name: &'static str, n: usize) -> rayon::ThreadPool {
-    let pool = crate::host::with_signals_blocked(|| rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(move |i| format!("{name}-{i}")).build());
-    pool.expect("collector threads")
 }
 
 /// What a mark's threads may read of an object, and all of it: nothing a
@@ -532,8 +455,7 @@ impl Marking {
         if DROPPING.swap(true, Ordering::AcqRel) { return drop(batch); }
         #[cfg(test)]
         self.buried.fetch_add(batch.iter().map(Vec::len).sum(), Ordering::AcqRel);
-        // HOST(pure): schedules work on the graves' Rayon pool of this process, no outside resource (rule 5)
-        undertaker().spawn(move || {
+        on_dropper(move || {
             #[cfg(test)]
             test::slow_drop();
             drop(batch);
