@@ -171,15 +171,11 @@ impl Leaf<'_> {
     ) -> R<Decoded> {
         let list = self.coding_charset_ids(attrs)?;
         let ascii = self.named_charset_id("ascii")?;
-        let byte = |at: usize| match tokens.get(at) {
-            Some(CodingToken::Byte(b)) => Some(*b),
-            _ => None,
-        };
         let mut runs = Runs::default();
         let mut out = Vec::with_capacity(tokens.len());
         let mut at = 0;
         while at < tokens.len() {
-            let Some(c) = byte(at) else {
+            let CodingToken::Byte(c) = tokens[at] else {
                 out.push(tokens[at]);
                 at += 1;
                 continue;
@@ -191,25 +187,17 @@ impl Leaf<'_> {
                 s.carryover = 1;
                 break;
             }
-            let decoded = double_code(c, byte(at + 1), sjis, &list);
-            let decoded = match decoded {
-                Some((id, code, width)) => {
-                    self.charset_decode(self.vm.charsets.ids[id], code)?.map(|ch| (id, ch, width))
+            if let Some((id, code, width)) = double_code(c, tokens.get(at + 1), sjis, &list)
+                && let Some(ch) = self.charset_decode(self.vm.charsets.ids[id], code)?
+            {
+                if id != ascii {
+                    runs.record(out.len(), id);
                 }
-                None => None,
-            };
-            match decoded {
-                Some((id, ch, width)) => {
-                    if id != ascii {
-                        runs.record(out.len(), id);
-                    }
-                    out.push(CodingToken::decoded(ch));
-                    at += width;
-                }
-                None => {
-                    out.push(CodingToken::Byte(c));
-                    at += 1;
-                }
+                out.push(CodingToken::decoded(ch));
+                at += width;
+            } else {
+                out.push(CodingToken::Byte(c));
+                at += 1;
             }
         }
         let runs = runs.finish(out.len());
@@ -255,14 +243,16 @@ impl Leaf<'_> {
 }
 
 /// A decoded charset id, character code and width, before the charset table lookup.
-fn double_code(c: u8, next: Option<u8>, sjis: bool, list: &[usize]) -> Option<(usize, u32, usize)> {
+fn double_code(c: u8, next: Option<&CodingToken>, sjis: bool, list: &[usize]) -> Option<(usize, u32, usize)> {
     if c < 0x80 {
         return Some((list[0], u32::from(c), 1));
     }
     if sjis && (0xA1..=0xDF).contains(&c) {
         return Some((list[1], u32::from(c & 0x7F), 1));
     }
-    let trail = next?;
+    let Some(&CodingToken::Byte(trail)) = next else {
+        return None;
+    };
     let code = u32::from(c) << 8 | u32::from(trail);
     if sjis {
         if trail < 0x40 || trail == 0x7F || trail > 0xFC {
