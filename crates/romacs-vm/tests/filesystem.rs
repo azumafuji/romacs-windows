@@ -25,3 +25,27 @@ fn filesystem_usage_and_named_attribute_ids_follow_native_contracts() {
     assert_eq!(printed(&mut vm, "(let ((file-name-handler-alist '((\"remote\" . fs-handler)))) (condition-case e (file-system-info \"/remote\") (error 'refused)))"), "refused", "FILESYSTEM_BAD_HANDLER_REFUSED");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn symlink_attributes_preserve_non_utf8_target_bytes() {
+    use std::ffi::OsStr;
+    use std::os::unix::{ffi::OsStrExt, fs::symlink};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut vm = Vm::new();
+    for (name, target, expected) in [
+        ("raw", b"a\xffz".as_slice(), "(t 3 t 4194303)"),
+        ("utf8", "aλz".as_bytes(), "(t 3 t 955)"),
+        ("ascii", b"abc".as_slice(), "(t 3 nil 98)"),
+    ] {
+        let path = dir.path().join(name);
+        symlink(OsStr::from_bytes(target), &path).unwrap();
+        let file = serde_json::to_string(&path).unwrap();
+        let form = format!(
+            "(let* ((file-name-handler-alist nil) (name {file})
+                    (link (file-symlink-p name)) (attr (car (file-attributes name))))
+               (list (equal link attr) (length attr) (multibyte-string-p attr) (aref attr 1)))"
+        );
+        assert_eq!(printed(&mut vm, &form), expected, "{name}");
+    }
+}

@@ -89,22 +89,28 @@ fn attributes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> N
     Ok(Step::Done(native_attributes(cx, &path, id_format)?))
 }
 
+/// Decode a link target like any other file name, including raw bytes.
+fn symlink_target(cx: &mut Leaf<'_>, path: &std::path::Path) -> Option<Value> {
+    use std::os::unix::ffi::OsStrExt;
+    let target = crate::host::read_link(path).ok()?;
+    Some(cx.file_name_value(target.as_os_str().as_bytes()))
+}
+
 /// The attributes of the file PATH names, not following a symlink, in
 /// ID-FORMAT; nil when it cannot be examined.
 pub(super) fn native_attributes(cx: &mut Leaf<'_>, path: &std::path::Path, id_format: Value) -> Out {
     use std::os::unix::fs::MetadataExt;
     let integer = cx.intern("integer");
     let named = id_format != Value::NIL && id_format != integer;
-    let metadata = match crate::host::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(_) => return Ok(Value::NIL),
+    let Ok(metadata) = crate::host::symlink_metadata(path) else { return Ok(Value::NIL) };
+    let file_type = if metadata.file_type().is_dir() {
+        Value::TRUE
+    } else if metadata.file_type().is_symlink() {
+        let Some(target) = symlink_target(cx, path) else { return Ok(Value::NIL) };
+        target
+    } else {
+        Value::NIL
     };
-    let file_type = if metadata.file_type().is_dir() { Value::TRUE }
-    else if metadata.file_type().is_symlink() {
-        let target = match crate::host::read_link(path) { Ok(target) => target, Err(_) => return Ok(Value::NIL) };
-        let target = target.to_str().ok_or_else(|| Fault::Error("VM2 file-attributes non-UTF-8 symlink target decoding unsupported".into()))?;
-        cx.make_string(target.as_bytes().to_vec(), !target.is_ascii())
-    } else { Value::NIL };
     let links = cx.bigint(metadata.nlink().into());
     let uid = cx.file_attribute_identity(metadata.uid(), false, named);
     let gid = cx.file_attribute_identity(metadata.gid(), true, named);
@@ -128,12 +134,7 @@ fn symlink_expanded(cx: &mut Leaf<'_>, filename: Value, _: &[Value]) -> Next {
         return Ok(Step::Call { f: handler, args: vec![operation, filename], then: super::returned, saved: vec![] });
     }
     let path = cx.file_name_path(filename)?;
-    let target = match crate::host::read_link(path) {
-        Ok(target) => target,
-        Err(_) => return Ok(Step::Done(Value::NIL)),
-    };
-    use std::os::unix::ffi::OsStrExt;
-    Ok(Step::Done(cx.file_name_value(target.as_os_str().as_bytes())))
+    Ok(Step::Done(symlink_target(cx, &path).unwrap_or(Value::NIL)))
 }
 
 defsubr! { name = "file-symlink-p", gnu = "fileio.c:3162", effect = Global,
