@@ -63,7 +63,6 @@ struct Reader<'a, 'r, 'm, 'b, 'g> {
     m: &'r mut Mx<'m, 'b, Vm>,
     gc: Option<Gc<'g, 'b>>,
     input: Input<'a>,
-    unibyte: bool,
     /// Whether symbols may take a shorthand (`build::shorthands`): read at
     /// the start and again whenever Lisp has run.
     shorthands: bool,
@@ -138,7 +137,7 @@ impl Reader<'_, '_, '_, '_, '_> {
         if matches!(self.input, Input::Function { .. }) {
             self.unread_lookahead()?;
         }
-        if self.unibyte && !token.is_ascii() {
+        if !token.is_ascii() && self.input.unibyte() {
             token = crate::symkey::unibyte_key(key_text(&token)?).into_bytes();
         }
         self.token = token;
@@ -559,20 +558,14 @@ impl Reader<'_, '_, '_, '_, '_> {
 impl<'a, 'r, 'm, 'b, 'g> Reader<'a, 'r, 'm, 'b, 'g> {
     #[inline]
     fn begin(m: &'r mut Mx<'m, 'b, Vm>, gc: Option<Gc<'g, 'b>>, input: Input<'a>, locate: Option<usize>) -> (Self, usize) {
-        let stream = match &input {
-            Input::String { root, .. } | Input::Buffer { root, .. } => Some(*root),
-            _ => None,
-        };
-        let (mark, unibyte, shorthands) = m.leaf(stream, |vm, stream| {
-            let unibyte = stream.is_some_and(|root| build::unibyte_source(vm, root));
-            (vm.mutator.external_roots.len(), unibyte, build::shorthands(vm, ()))
+        let (mark, shorthands) = m.leaf((), |vm, ()| {
+            (vm.mutator.external_roots.len(), build::shorthands(vm, ()))
         });
         let reader = Self {
             m,
             gc,
             input,
             locate,
-            unibyte,
             shorthands,
             token: Vec::new(),
             items: Vec::new(),

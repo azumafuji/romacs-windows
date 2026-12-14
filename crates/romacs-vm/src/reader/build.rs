@@ -176,15 +176,22 @@ pub(super) fn name_call(vm: &mut Vm, name: &str) -> RootFrame {
     vm.root_frame(&[function, string, Value::TRUE])
 }
 
-/// GNU captures the source's representation when it starts a read.
-pub(super) fn unibyte_source(vm: &Vm, root: usize) -> bool {
+/// Symbol offsets start at point for a buffer and at zero for a marker.
+/// Refill resolves the byte cursor and reports a dead buffer or detached marker.
+pub(super) fn buffer_stream(vm: &mut Vm, (root, locate): (usize, bool)) -> Option<(usize, bool)> {
     let source = vm.mutator.external_roots[root];
-    if let Some(view) = vm.str_view(source) {
-        return !view.multibyte;
-    }
-    vm.reader_buffer_location(source).is_ok_and(|(buffer, _)| {
-        matches!(vm.object_if(buffer), Some(Object::ByteBuffer(_)))
-    })
+    let unibyte = match vm.object_if(source)? {
+        Object::Buffer(_) => false,
+        Object::ByteBuffer(_) => true,
+        Object::Marker(marker) => return Some((0, matches!(vm.object_if(marker.buffer), Some(Object::ByteBuffer(_))))),
+        _ => return None,
+    };
+    let point = if locate {
+        vm.text(source).and_then(crate::text_access::TextRef::pt).ok().and_then(|pt| usize::try_from(pt).ok()).unwrap_or(0)
+    } else {
+        0
+    };
+    Some((point, unibyte))
 }
 
 /// The symbol NAME interned (`read_symbol`), or made uninterned.

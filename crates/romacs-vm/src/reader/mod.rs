@@ -34,13 +34,15 @@ pub(crate) fn read_next<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'
 /// permission, calling no Lisp. THEN consumes it at once.
 pub(crate) fn read_string<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Option<Gc<'_, 'b>>, (root, start, end): (usize, usize, usize), b: B,
     then: impl FnOnce(&mut Vm, B, Read) -> R + Copy + 'static) -> R {
-    let byte = m.leaf((root, start), |vm, (root, start)| {
-        // START's byte through the string's own cursor (`Vm::str_view_from`).
+    let (byte, unibyte) = m.leaf((root, start), |vm, (root, start)| {
         let stream = vm.mutator.external_roots[root];
-        let all = vm.str_view(stream).expect("a string stream").bytes.len();
-        all - vm.str_view_from(stream, start).expect("a string stream").bytes.len()
+        let view = vm.str_view(stream).expect("a string stream");
+        let byte = if start == 0 { 0 } else {
+            view.bytes.len() - vm.str_view_from(stream, start).expect("a string stream").bytes.len()
+        };
+        (byte, !view.multibyte)
     });
-    parse::read_input(m, gc, (Input::string(root, byte, start, end), None), b, move |vm, b, read, _| then(vm, b, read))
+    parse::read_input(m, gc, (Input::string(root, byte, start..end, unibyte), None), b, move |vm, b, read, _| then(vm, b, read))
 }
 
 /// The stream rooted at ROOT read under the permission: a string, a buffer
@@ -50,17 +52,15 @@ pub(crate) fn read_string<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Op
 /// a buffer's point (lread.c `readchar_offset`).
 pub(crate) fn read_stream<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, (root, locate): (usize, bool), b: B,
     then: impl FnOnce(&mut Vm, B, Read) -> R + Copy + 'static) -> R {
-    let (length, buffer, start) = m.leaf(root, |vm, root| {
-        let stream = vm.mutator.external_roots[root];
-        let buffer = matches!(vm.object_if(stream), Some(Object::Buffer(_) | Object::ByteBuffer(_) | Object::Marker(_)));
-        let point = matches!(vm.object_if(stream), Some(Object::Buffer(_) | Object::ByteBuffer(_)))
-            .then(|| vm.text(stream).and_then(crate::text_access::TextRef::pt).ok().and_then(|pt| usize::try_from(pt).ok())).flatten();
-        (vm.str_view(stream).map(|view| view.len()), buffer, point.unwrap_or(0))
+    let string = m.leaf(root, |vm, root| {
+        vm.str_view(vm.mutator.external_roots[root]).map(|view| (view.len(), !view.multibyte))
     });
-    let input = match (length, buffer) {
-        (Some(end), _) => Input::string(root, 0, 0, end),
-        (None, true) => Input::Buffer { root, chunk: None },
-        (None, false) => Input::Function { root },
+    let (input, start) = if let Some((end, unibyte)) = string {
+        (Input::string(root, 0, 0..end, unibyte), 0)
+    } else if let Some((point, unibyte)) = m.leaf((root, locate), build::buffer_stream) {
+        (Input::Buffer { root, unibyte, chunk: None }, point)
+    } else {
+        (Input::Function { root }, 0)
     };
     parse::read_input(m, Some(gc), (input, locate.then_some(start)), b, move |vm, b, read, _| then(vm, b, read))
 }

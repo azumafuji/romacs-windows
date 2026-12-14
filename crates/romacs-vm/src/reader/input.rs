@@ -19,12 +19,14 @@ pub(in crate::reader) enum Input<'a> {
         direct: usize,
         character: usize,
         end: usize,
+        unibyte: bool,
         /// Lisp can mutate the string, invalidating the cached byte offset.
         cacheable: bool,
     },
     /// A buffer, read from its point, or a marker, from its position.
     Buffer {
         root: usize,
+        unibyte: bool,
         chunk: Option<Chunk>,
     },
     Function {
@@ -33,8 +35,16 @@ pub(in crate::reader) enum Input<'a> {
 }
 
 impl Input<'_> {
-    pub(in crate::reader) fn string(root: usize, byte: usize, character: usize, end: usize) -> Self {
-        Self::String { root, chunk: Chunk::at(byte), direct: 0, character, end, cacheable: true }
+    pub(in crate::reader) fn string(root: usize, byte: usize, range: std::ops::Range<usize>, unibyte: bool) -> Self {
+        Self::String {
+            root, chunk: Chunk::at(byte), direct: 0, character: range.start,
+            end: range.end, unibyte, cacheable: true,
+        }
+    }
+
+    /// GNU captures the source representation before a read can call Lisp.
+    pub(super) fn unibyte(&self) -> bool {
+        matches!(self, Self::String { unibyte: true, .. } | Self::Buffer { unibyte: true, .. })
     }
 
     /// Take one ASCII host character or an already decoded character.
@@ -225,7 +235,7 @@ impl Reader<'_, '_, '_, '_, '_> {
                 let frame = self.m.leaf((*root, None), build::stream_call)?;
                 Ok(self.call(frame)?.filter(|&code| code <= MAX_CHAR))
             }
-            Input::Buffer { root, chunk } => {
+            Input::Buffer { root, chunk, .. } => {
                 let at = chunk.as_ref().map(|c| c.byte);
                 let n = chunk.as_ref().map_or(CHUNK_FIRST, |c| c.want);
                 let (byte, chars) = self.m.leaf((*root, at, n), build::buffer_chars)?;
@@ -240,7 +250,7 @@ impl Reader<'_, '_, '_, '_, '_> {
     /// read must start there, even if a callback moves the stream.
     #[inline]
     pub(super) fn commit_buffer(&mut self) -> Result<()> {
-        if let Input::Buffer { root, chunk } = &mut self.input
+        if let Input::Buffer { root, chunk, .. } = &mut self.input
             && let Some(cursor) = chunk {
             self.m.leaf((*root, cursor.byte), build::buffer_commit)?;
             *chunk = None;
