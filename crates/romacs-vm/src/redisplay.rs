@@ -363,7 +363,7 @@ impl Vm {
     pub(crate) fn scroll_visible_place(&mut self, window: Value, buffer: Value, start: usize, point: usize, body_px: u32) -> Result<Option<romacs_layout_input::PlacedPos>> {
         if !self.has_layout_host() || point < start { return Ok(None); }
         let vscroll = self.window(window)?.vscroll_px;
-        let opts = crate::layout_view::QueryOpts { body_height: Some(crate::layout_view::px_f32(body_px)), vscroll_px: Some(vscroll), point_byte: Some(point), width: None };
+        let opts = crate::layout_view::QueryOpts { body_height: Some(romacs_display_protocol::px::of(body_px)), vscroll_px: Some(vscroll), point_byte: Some(point), width: None };
         let q = romacs_layout_input::Query::Visible { start, pos: Some(point) };
         if self.is_plain_for_query(window, buffer)? {
             return Ok(match self.query_plain(window, buffer, opts, q)? { Some(romacs_layout_input::Reply::Visible(p)) => p, _ => None });

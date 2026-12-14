@@ -202,7 +202,7 @@ impl Vm {
             let covers = span.start <= at && at <= span.end
                 && !(span.start == at && o.front == Bias::Right)
                 && !(span.end == at && o.rear != Bias::Right);
-            if covers { having.push((self.overlay_sort_item(overlay)?, value)); }
+            if covers { having.push((self.overlay_item_in(overlay, span.start.0, span.end.0)?, value)); }
         }
         Ok(crate::overlay_order::highest_overlay(having, |h| h.0).map(|(_, value)| value))
     }

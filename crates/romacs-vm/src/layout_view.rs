@@ -11,6 +11,7 @@ use crate::known::Known;
 use crate::properties::Key;
 use crate::text::{Text, TextBody};
 use crate::{Result, Value, Vm};
+use romacs_display_protocol::px;
 use romacs_layout_input::{Face, FaceHandle, FaceRun, Query, Reply, Slice, SliceView, TextView, WindowCtx, WindowSnapshot};
 use std::cell::RefCell;
 use std::ops::Range;
@@ -153,7 +154,7 @@ impl<'a> ViewFaces<'a> {
             if start >= end || matches!(self.vm.object_if(shown_in), Some(Object::Window(_))) && shown_in != self.window { return; }
             let (priority, secondary) = self.vm.sort_priority(get(priority));
             let item = crate::overlay_order::SortItem { overlay, start, end, priority, secondary, inserted: o.inserted };
-            out.push((item, start, end, get(face)));
+            out.push((item, get(face)));
         });
         out
     }
@@ -237,9 +238,6 @@ pub(crate) struct QueryOpts {
     pub(crate) vscroll_px: Option<u32>,
     pub(crate) point_byte: Option<usize>,
 }
-
-#[expect(clippy::cast_precision_loss, reason = "window pixel dimensions fit in f32")]
-pub(crate) fn px_f32(v: u32) -> f32 { v as f32 }
 
 impl Vm {
     /// O(1) check whether WINDOW showing BUFFER can use zero-copy `BufferView`.
@@ -329,7 +327,7 @@ impl Vm {
             _ => unreachable!(),
         };
         let ctx = WindowCtx {
-            window_id, width: opts.width.unwrap_or(width), body_height: opts.body_height.unwrap_or(px_f32(height)),
+            window_id, width: opts.width.unwrap_or(width), body_height: opts.body_height.unwrap_or(px::of(height)),
             vscroll_px: opts.vscroll_px.unwrap_or(vscroll), hscroll, wrap, tab_width, left_fringe, right_fringe,
             line_glyphs, line_numbers: shown.and_then(ShownText::line_numbers), faces, point_byte: opts.point_byte,
             font_selection: self.display_state.font_selection_order,
@@ -383,7 +381,7 @@ impl Vm {
         let (fontsets, no_font) = (self.fontset_state(), self.no_font_display());
         let view = SliceView::with_elements(&snapshot.text, &snapshot.stretches, &snapshot.images, &snapshot.wrap_flips);
         let ctx = WindowCtx {
-            window_id: snapshot.id, width: snapshot.width, body_height: px_f32(snapshot.height),
+            window_id: snapshot.id, width: snapshot.width, body_height: px::of(snapshot.height),
             vscroll_px: snapshot.vscroll_px, hscroll: snapshot.hscroll, wrap: snapshot.wrap,
             tab_width: snapshot.tab_width, left_fringe: snapshot.chrome.left_fringe,
             right_fringe: snapshot.chrome.right_fringe, line_glyphs: snapshot.chrome.line_glyphs,

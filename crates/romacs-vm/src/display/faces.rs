@@ -143,23 +143,22 @@ impl WindowFaces {
     }
 }
 
-/// A face overlay over a span: its sort item, its bytes and its `face`.
-pub(crate) type FaceOverlay = (SortItem, usize, usize, Value);
+/// The sort item carries the overlay's byte bounds and priority.
+pub(crate) type FaceOverlay = (SortItem, Value);
 
 /// The faces of OVERLAYS covering AT, the highest priority first, and
 /// the first byte after AT, at most END, where one starts or ends.
 pub(crate) fn overlay_layers(overlays: &[FaceOverlay], end: usize, at: usize) -> (Vec<Value>, usize) {
     let mut next = end.max(at + 1);
     let mut covering = Vec::new();
-    for &(item, start, end, face) in overlays {
-        if at < start {
-            next = next.min(start);
-        } else if at < end {
-            next = next.min(end);
+    for &(item, face) in overlays {
+        if at < item.start {
+            next = next.min(item.start);
+        } else if at < item.end {
+            next = next.min(item.end);
             covering.push((item, face));
         }
     }
-    if covering.len() < 2 { return (covering.into_iter().map(|(_, face)| face).filter(|&face| face != Value::NIL).collect(), next); }
     let layers = crate::overlay_order::sort_overlays(covering, |o| o.0).into_iter().rev()
         .map(|(_, face)| face).filter(|&face| face != Value::NIL).collect();
     (layers, next)

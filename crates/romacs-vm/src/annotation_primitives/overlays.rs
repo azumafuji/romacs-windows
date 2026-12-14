@@ -25,6 +25,11 @@ impl Vm {
     /// `priority` as `overlay-get` reads it.
     pub(crate) fn overlay_sort_item(&self, overlay: Value) -> Result<SortItem> {
         let (start, end) = self.overlay_range(overlay)?.ok_or("live overlay required")?;
+        self.overlay_item_in(overlay, start, end)
+    }
+
+    /// Use the bounds already supplied by an overlay-tree visit.
+    pub(crate) fn overlay_item_in(&self, overlay: Value, start: usize, end: usize) -> Result<SortItem> {
         let priority = match self.names.get("priority") {
             Some(&slot) => self.overlay_get(overlay, Value::reference(slot + 1, 7))?,
             None => Value::NIL,

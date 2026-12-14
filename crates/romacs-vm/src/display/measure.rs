@@ -34,7 +34,7 @@ impl ElementFaces {
     /// is merged among the overlays as GNU sorts them.
     pub(super) fn add_region(&mut self, range: std::ops::Range<usize>, face: Value) {
         let item = SortItem { overlay: Value::NIL, start: range.start, end: range.end, priority: 0, secondary: 100, inserted: u64::MAX };
-        self.overlays.push((item, range.start, range.end, face));
+        self.overlays.push((item, face));
     }
 
     /// The layers covering AT, ordered by priority, and the first byte
@@ -55,7 +55,7 @@ impl ElementFaces {
             // not transitive); merging skips its nil face.
             let value = vm.overlay_get(overlay, face)?;
             if range.start < range.end && vm.overlay_applies_to(overlay, window) {
-                overlays.push((vm.overlay_sort_item(overlay)?, range.start.0, range.end.0, value));
+                overlays.push((vm.overlay_item_in(overlay, range.start.0, range.end.0)?, value));
             }
         }
         let aliases = vm.list_values(vm.annotation_variable("char-property-alias-alist"))?;
