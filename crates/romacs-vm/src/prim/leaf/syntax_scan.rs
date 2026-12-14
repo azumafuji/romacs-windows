@@ -499,26 +499,41 @@ impl Leaf<'_> {
             None
         };
         if let Some(decline) = decline {
-            buffer_text(self.vm, index).syntax.borrow_mut().stats.declined[decline as usize] += 1;
+            buffer_text(&self.vm.objects[index]).syntax.borrow_mut().stats.declined[decline as usize] += 1;
             return Ok(None);
         }
         let [_, check] = self.vm.summary_variables().map_err(Fault::Error)?;
-        Ok(Some(self.served_context((index, table), options, check)))
+        self.served_context((index, table), options, check)
     }
 
     /// The context the summaries of the buffer at INDEX serve a scan in,
     /// under TABLE and OPTIONS, the property changes since they last
     /// served taken.
-    fn served_context(&mut self, (index, table): (usize, Value), options: scan::Options, check: bool) -> Served {
+    fn served_context(&mut self, (index, table): (usize, Value), options: scan::Options, check: bool)
+        -> std::result::Result<Option<Served>, Fault> {
         // Summaries hold no Values: only taking property changes needs the
         // entry, and so the barrier.
-        if buffer_text(self.vm, index).has_syntax_changes() {
+        if buffer_text(&self.vm.objects[index]).has_syntax_changes() {
             let data::Object::Buffer(buffer) = self.vm.objects.entry_mut(index) else { unreachable!("a multibyte buffer") };
             buffer.sync_syntax_properties();
         }
         let properties = options.propertize_done.is_some();
         // A `syntax-table' property may name a table or a mutable cons cell.
-        let prop_writes = if properties { (self.vm.char_table_writes(), self.vm.watch_syntax_properties(index)) } else { (0, 0) };
+        let prop_writes = if properties {
+            let text = buffer_text(&self.vm.objects[index]);
+            let generation = text.syntax_unset_cache().1;
+            if text.syntax.borrow().watched_prop_gen != generation {
+                let stop = self.native_stop();
+                if view::watch_syntax_properties(text, &self.vm.store_pool, &mut self.vm.conses, &stop).is_err() {
+                    self.native_poll()?;
+                    return Ok(None);
+                }
+                text.syntax.borrow_mut().watched_prop_gen = generation;
+            }
+            (self.vm.char_table_writes(), self.vm.conses.watch.stores(crate::list_index::Kind::Syntax as usize))
+        } else {
+            (0, 0)
+        };
         let context = Context {
             table: self.vm.char_table_serial(table),
             writes: self.vm.char_table_versions(table),
@@ -526,7 +541,7 @@ impl Leaf<'_> {
             escaped_ends: options.comment_end_can_be_escaped,
             properties,
         };
-        Served { context, check }
+        Ok(Some(Served { context, check }))
     }
 
     /// How a scan, OP's with ARGS, uses the summaries of the buffer at
@@ -585,10 +600,10 @@ impl Leaf<'_> {
         if !directed || !matches!(self.vm.objects[index], data::Object::Buffer(_)) { return Ok(None); }
         let [inhibited, check] = self.vm.summary_variables().map_err(Fault::Error)?;
         if inhibited {
-            buffer_text(self.vm, index).syntax.borrow_mut().stats.list_declined[Decline::Inhibited as usize] += 1;
+            buffer_text(&self.vm.objects[index]).syntax.borrow_mut().stats.list_declined[Decline::Inhibited as usize] += 1;
             return Ok(None);
         }
-        Ok(Some(self.served_context((index, table), options, check)))
+        self.served_context((index, table), options, check)
     }
 
     /// The variables a scan obeys, from SAVED (a rerun's flags) or read
@@ -679,7 +694,7 @@ impl Leaf<'_> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let data::Object::Buffer(_) = &self.vm.objects[index] else { return Ok(Value::NIL) };
         let (stats, leaves, bytes, unsafe_cuts) = {
-            let summaries = buffer_text(self.vm, index).syntax.borrow();
+            let summaries = buffer_text(&self.vm.objects[index]).syntax.borrow();
             (summaries.stats, summaries.leaves(), summaries.storage_bytes(), summaries.unsafe_cuts())
         };
         let int = syntax_count;

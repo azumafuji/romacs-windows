@@ -58,12 +58,34 @@ fn utf8_width(lead: u8) -> usize {
     match lead { 0..0x80 => 1, 0xc0..0xe0 => 2, 0xe0..0xf0 => 3, _ => 4 }
 }
 
-/// The text of the multibyte buffer at INDEX.
-pub(super) fn buffer_text(vm: &Vm, index: usize) -> &crate::text::Text {
-    match &vm.objects[index] {
+/// The text of the multibyte buffer being scanned.
+pub(super) fn buffer_text(buffer: &data::Object) -> &crate::text::Text {
+    match buffer {
         data::Object::Buffer(b) => b,
         _ => unreachable!("a multibyte buffer"),
     }
+}
+
+/// A syntax property may be a cons Lisp can change without editing the text.
+/// Mark its table entry once per property generation. A later store into any
+/// marked cell invalidates summaries that used syntax properties.
+pub(super) fn watch_syntax_properties(
+    text: &crate::text::TextBody,
+    pool: &crate::store_val::StorePool,
+    conses: &mut crate::table::Table<(Value, Value)>,
+    stop: &crate::quit::NativeStop,
+) -> Result<(), crate::quit::Stopped> {
+    let key = crate::store_val::store_key(crate::properties::Key::SYNTAX_TABLE);
+    if !text.store().has_prop_key(key) { return Ok(()); }
+    let mut steps = crate::quit::Steps::default();
+    for (_, props) in text.store().prop_runs(0..text.len_bytes()) {
+        if steps.tick() && stop.due() { return Err(crate::quit::Stopped); }
+        let Some(prop) = props.get(key) else { continue };
+        if let Some(i) = pool.resolve(&prop.value).index_if(3).filter(|&i| i < conses.len()) {
+            conses.watch.watch(i, crate::list_index::Kind::Syntax as usize);
+        }
+    }
+    Ok(())
 }
 
 /// What `View::ascii` holds for a character not read yet: no syntax code,

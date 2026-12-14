@@ -75,32 +75,4 @@ impl Vm {
             }
         }
     }
-    /// Watch every cons stored as a `syntax-table` text property on buffer INDEX
-    /// when its property generation moved, returning the syntax-cons store count.
-    pub(crate) fn watch_syntax_properties(&mut self, index: usize) -> u64 {
-        let conses: Vec<_> = if let crate::data::Object::Buffer(b) = &self.objects[index] {
-            let prop_gen = b.syntax_unset_cache().1;
-            let mut idx = b.syntax.borrow_mut();
-            if idx.watched_prop_gen == prop_gen {
-                Vec::new()
-            } else {
-                idx.watched_prop_gen = prop_gen;
-                let syn_k = crate::store_val::store_key(crate::properties::Key::SYNTAX_TABLE);
-                if b.store().has_prop_key(syn_k) {
-                    b.store()
-                        .prop_runs(0..b.len_bytes())
-                        .filter_map(|(_, set)| set.get(syn_k))
-                        .map(|prop| self.store_pool.resolve(&prop.value))
-                        .filter(|v| v.tag_is(3))
-                        .collect()
-                } else {
-                    Vec::new()
-                }
-            }
-        } else {
-            Vec::new()
-        };
-        self.change_watches(Kind::Syntax, conses, Watch::watch);
-        self.conses.watch.stores(Kind::Syntax as usize)
-    }
 }

@@ -148,7 +148,7 @@ fn a_pending_quit_stops_a_list_scan_before_its_setup() {
     };
     assert!(outcome.is_err(), "the scan quits");
     let index = vm.buffer_index().unwrap();
-    let leaves = super::buffer_text(&vm, index).syntax.borrow().leaves();
+    let leaves = super::buffer_text(&vm.objects[index]).syntax.borrow().leaves();
     assert_eq!(leaves, 0, "no leaf is cut");
 }
 
@@ -253,7 +253,7 @@ fn a_pending_quit_at_an_unbound_scan_counts_its_decline() {
     };
     assert!(outcome.is_err(), "the scan quits");
     let index = vm.buffer_index().unwrap();
-    let quits = super::buffer_text(&vm, index).syntax.borrow().stats.list_declined[super::Decline::Quit as usize];
+    let quits = super::buffer_text(&vm.objects[index]).syntax.borrow().stats.list_declined[super::Decline::Quit as usize];
     assert_eq!(quits, 1, "the indexed entry counted the quit");
 }
 
@@ -292,6 +292,37 @@ fn a_pending_quit_stops_an_indexed_scan_on_entry() {
     assert!(matches!(run, Err(scan::Stopped { halt: Halt::Poll, .. })), "the scan stops on entry");
     let after = text.syntax.borrow().stats;
     assert_eq!((after.folds, after.skipped, after.leaf_scans), (before.folds, before.skipped, before.leaf_scans));
+}
+
+#[test]
+fn an_interrupted_property_walk_leaves_the_next_scan_to_finish_the_watches() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    vm.eval_source_raw(r#"(progn (set-buffer (get-buffer-create "property watches"))
+        (insert (make-string 5000 ?a))
+        (let ((x (cons 0 nil)) (i 1))
+          (while (< i 4500)
+            (put-text-property i (1+ i) 'syntax-table x)
+            (setq i (+ i 2)))))"#).unwrap();
+    let index = vm.buffer_index().unwrap();
+    let table = vm.buffer_syntax_table(index);
+    let options = super::scan::Options { propertize_done: Some(i64::MAX), ..super::scan::Options::default() };
+    let args = [Value::integer(1).unwrap(), Value::integer(1).unwrap()];
+    let serve = |vm: &mut Vm| super::Leaf { vm }.quittable(|leaf| {
+        leaf.lists_served(super::Op::ScanLists, &args, index, table, options)
+    });
+    let current = |vm: &Vm| {
+        let text = super::buffer_text(&vm.objects[index]);
+        text.syntax.borrow().watched_prop_gen == text.syntax_unset_cache().1
+    };
+    let signal = std::sync::Arc::new(crate::QuitSignal::new());
+    vm.share_quit_signal(signal.clone());
+    vm.enter_busy();
+    assert!(signal.interrupt());
+    assert!(serve(&mut vm).is_err(), "pending quit must interrupt the property walk");
+    assert!(!current(&vm), "a partial walk must not publish the generation");
+    assert!(matches!(serve(&mut vm), Ok(Some(_))));
+    assert!(current(&vm));
 }
 
 #[test]
