@@ -16,7 +16,7 @@ impl Leaf<'_> {
     }
 
     /// GNU calls `display-warning`, which writes to stderr in batch.
-    pub fn batch_warning(&self, kind: &str, text: &str) {
+    pub fn batch_warning(kind: &str, text: &str) {
         // HOST(escape): stdout and stderr are sends another process reads
         eprintln!("Warning ({kind}): {text}");
     }
@@ -35,45 +35,37 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn text_quoting_style(&mut self) -> std::result::Result<&'static str, Fault> {
-        let variable = self.intern("text-quoting-style");
-        let value = self.variable_value(variable)?.unwrap_or(Value::NIL);
+        let value = self.variable_or_nil("text-quoting-style")?;
         // GNU doc.c default_to_grave_quoting_style and Ftext_quoting_style.
         // Non-nil explicit styles bypass both the capability flag and table.
-        let style = if value == Value::NIL {
-            let flag = self.intern("internal--text-quoting-flag");
-            if self.variable_value(flag)?.unwrap_or(Value::NIL) == Value::NIL {
-                "grave"
-            } else {
-                let variable = self.intern("standard-display-table");
-                let table = self.variable_value(variable)?.unwrap_or(Value::NIL);
-                // disptab.h: DISP_TABLE_P requires purpose AND all 18 slots
-                // (six ordinary slots plus twelve box-drawing slots).
-                let purpose = self.intern("display-table");
-                let display_table = match self.vm.object_if(table) {
-                    Some(data::Object::CharTable(t)) => t.extras().len() == 18
-                        && t.purpose() == purpose,
-                    _ => false,
-                };
-                let grave = if display_table {
-                    // U+2018 uses char_table_ref, including defaults/parents.
-                    let vector = self.vm.char_table_get(table, 0x2018).map_err(Fault::Error)?;
-                    matches!(self.vm.object_if(vector), Some(data::Object::Vector(v))
-                        if v.len() == 1 && v[0].integer_value() == Some(96))
-                } else {
-                    false
-                };
-                if grave { "grave" } else { "curve" }
-            }
+        if value == Value::NIL {
+            self.default_quoting_style()
+        } else if value == self.intern("grave") {
+            Ok("grave")
+        } else if value == self.intern("straight") {
+            Ok("straight")
         } else {
-            if value == self.intern("grave") {
-                "grave"
-            } else if value == self.intern("straight") {
-                "straight"
-            } else {
-                "curve"
-            }
-        };
-        Ok(style)
+            Ok("curve")
+        }
+    }
+
+    fn default_quoting_style(&mut self) -> std::result::Result<&'static str, Fault> {
+        if self.variable_or_nil("internal--text-quoting-flag")? == Value::NIL {
+            return Ok("grave");
+        }
+        let table = self.variable_or_nil("standard-display-table")?;
+        // disptab.h requires the purpose AND all 18 slots (six ordinary,
+        // twelve box-drawing). U+2018 uses char_table_ref, including parents.
+        let purpose = self.intern("display-table");
+        if !matches!(self.vm.object_if(table), Some(data::Object::CharTable(t))
+            if t.extras().len() == 18 && t.purpose() == purpose)
+        {
+            return Ok("curve");
+        }
+        let vector = self.vm.char_table_get(table, 0x2018).map_err(Fault::Error)?;
+        let grave = matches!(self.vm.object_if(vector), Some(data::Object::Vector(v))
+            if v.len() == 1 && v[0].integer_value() == Some(96));
+        Ok(if grave { "grave" } else { "curve" })
     }
 
     /// OBJECT printed to STREAM's text, each unreadable object it meets
@@ -233,11 +225,11 @@ impl Leaf<'_> {
         let data::Object::Buffer(target) = self.vm.objects.entry_mut(buffer.index(0).unwrap() - 1) else {
             return Err(Fault::Error("printing to unibyte buffer markers is not supported".into()));
         };
-        let at = target.byte_of_char(crate::coordinates::CharOffset(position as usize - 1)).map_err(Fault::Error)?;
+        let outside = || Fault::Error("Marker is outside the accessible part of the buffer".into());
+        let offset = crate::coordinates::CharOffset::from_position(position).ok_or_else(outside)?;
+        let at = target.byte_of_char(offset).map_err(Fault::Error)?;
         let accessible = target.accessible();
-        if at < accessible.start || at > accessible.end {
-            return Err(Fault::Error("Marker is outside the accessible part of the buffer".into()));
-        }
+        if at < accessible.start || at > accessible.end { return Err(outside()); }
         let old = target.point;
         target.point = at;
         Ok((old, at))

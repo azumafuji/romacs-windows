@@ -121,7 +121,8 @@ impl Leaf<'_> {
         let extra = usize::from(!part);
         let mut bytes = if unibyte && view.multibyte {
             let mut bytes = Vec::with_capacity(view.len() + extra);
-            bytes.extend(view.chars().map(|code| code as u8));
+            // A unibyte message log retains each character's low byte.
+            bytes.extend(view.chars().map(|code| code.to_le_bytes()[0]));
             bytes
         } else if !unibyte && !view.multibyte && !view.bytes.is_ascii() {
             crate::text::octets_to_multibyte(view.bytes)
