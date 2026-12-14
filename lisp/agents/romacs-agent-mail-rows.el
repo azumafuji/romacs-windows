@@ -13,10 +13,6 @@
 (require 'cl-lib)
 (require 'romacs-agent-rows)
 
-(defun romacs-agent-mail-rows--in (input key)
-  "Return INPUT field KEY when INPUT is a hash table."
-  (and (hash-table-p input) (gethash key input)))
-
 (defun romacs-agent-mail-rows--out (output key)
   "Return OUTPUT JSON object field KEY, or nil."
   (when-let* ((rec (romacs-agent-rows--json output)))
@@ -28,11 +24,11 @@
 
 (defun romacs-agent-mail-rows--search-row (input)
   "Format starting row for `mail_search' INPUT."
-  (let ((q (or (romacs-agent-mail-rows--in input "query")
-               (romacs-agent-mail-rows--in input "from")
-               (romacs-agent-mail-rows--in input "subject")
-               (romacs-agent-mail-rows--in input "text")
-               (and (eq (romacs-agent-mail-rows--in input "unread") t) "unread")
+  (let ((q (or (romacs-agent-rows--get input "query")
+               (romacs-agent-rows--get input "from")
+               (romacs-agent-rows--get input "subject")
+               (romacs-agent-rows--get input "text")
+               (and (eq (romacs-agent-rows--get input "unread") t) "unread")
                "*")))
     (format "search mail · %s" (truncate-string-to-width (format "%s" q) 56 nil nil "…"))))
 
@@ -40,7 +36,7 @@
   "Format ended row for `mail_search' INPUT and OUTPUT."
   (let ((total (romacs-agent-mail-rows--out output "total"))
         (q (or (romacs-agent-mail-rows--out output "query")
-               (romacs-agent-mail-rows--in input "query") "*")))
+               (romacs-agent-rows--get input "query") "*")))
     (concat "search mail"
             (romacs-agent-rows--dim (format " · %s · %s"
                                             (truncate-string-to-width (format "%s" q) 44 nil nil "…")
@@ -48,8 +44,8 @@
 
 (defun romacs-agent-mail-rows--read-row (input)
   "Format starting row for `mail_read' INPUT."
-  (let ((tid (romacs-agent-mail-rows--in input "thread"))
-        (mid (romacs-agent-mail-rows--in input "message")))
+  (let ((tid (romacs-agent-rows--get input "thread"))
+        (mid (romacs-agent-rows--get input "message")))
     (cond (tid (format "read thread %s" tid))
           (mid (format "read message %s" mid))
           (t "read current mail"))))
@@ -69,8 +65,8 @@
 
 (defun romacs-agent-mail-rows--tag-row (input)
   "Format starting row for `mail_tag' INPUT."
-  (let ((act (romacs-agent-mail-rows--in input "action"))
-        (dry (eq (romacs-agent-mail-rows--in input "dry_run") t)))
+  (let ((act (romacs-agent-rows--get input "action"))
+        (dry (eq (romacs-agent-rows--get input "dry_run") t)))
     (format "%s mail%s" (if dry "preview tag" "tag")
             (if (stringp act) (concat " · " act) ""))))
 
@@ -85,11 +81,11 @@
 
 (defun romacs-agent-mail-rows--compose-row (verb input)
   "Format starting row for VERB (`draft' or `send') from INPUT."
-  (let ((mode (or (romacs-agent-mail-rows--in input "mode")
-                  (and (romacs-agent-mail-rows--in input "draft") "draft")
+  (let ((mode (or (romacs-agent-rows--get input "mode")
+                  (and (romacs-agent-rows--get input "draft") "draft")
                   "compose"))
-        (to (romacs-agent-mail-rows--in input "to"))
-        (subj (romacs-agent-mail-rows--in input "subject")))
+        (to (romacs-agent-rows--get input "to"))
+        (subj (romacs-agent-rows--get input "subject")))
     (concat verb " mail"
             (romacs-agent-rows--dim
              (concat " · " mode
@@ -98,8 +94,8 @@
 
 (defun romacs-agent-mail-rows--draft-row (input)
   "Format starting row for `mail_draft' INPUT."
-  (let ((act (romacs-agent-mail-rows--in input "action"))
-        (draft (romacs-agent-mail-rows--in input "draft")))
+  (let ((act (romacs-agent-rows--get input "action"))
+        (draft (romacs-agent-rows--get input "draft")))
     (if (and (stringp act) (not (equal act "create")))
         (concat "draft " act
                 (when (stringp draft) (romacs-agent-rows--dim (concat " · " draft))))
@@ -107,7 +103,7 @@
 
 (defun romacs-agent-mail-rows--draft-ended (input output)
   "Format ended row for `mail_draft' INPUT and OUTPUT."
-  (let ((act (or (romacs-agent-mail-rows--in input "action") "create")))
+  (let ((act (or (romacs-agent-rows--get input "action") "create")))
     (pcase act
       ("list"
        (let ((ds (romacs-agent-mail-rows--out output "drafts")))
@@ -126,8 +122,8 @@
 (defun romacs-agent-mail-rows--send-ended (input output)
   "Format ended row for `mail_send' INPUT and OUTPUT."
   (let ((status (or (romacs-agent-mail-rows--out output "status") "sent"))
-        (to (or (romacs-agent-mail-rows--out output "to") (romacs-agent-mail-rows--in input "to")))
-        (subj (or (romacs-agent-mail-rows--out output "subject") (romacs-agent-mail-rows--in input "subject"))))
+        (to (or (romacs-agent-mail-rows--out output "to") (romacs-agent-rows--get input "to")))
+        (subj (or (romacs-agent-mail-rows--out output "subject") (romacs-agent-rows--get input "subject"))))
     (concat (if (equal status "dry_run") "dry-run send" "sent mail")
             (romacs-agent-rows--dim
              (concat (when (stringp to) (concat " · " (truncate-string-to-width to 28 nil nil "…")))
@@ -166,12 +162,12 @@
                             :ended #'romacs-agent-mail-rows--read-ended)
   (romacs-agent-rows-define "mail_attachment"
                             :row (lambda (in) (format "extract attachment%s"
-                                                      (if-let* ((n (romacs-agent-mail-rows--in in "name")))
+                                                      (if-let* ((n (romacs-agent-rows--get in "name")))
                                                           (concat " · " n) "")))
                             :ended #'romacs-agent-mail-rows--attachment-ended)
   (romacs-agent-rows-define "mail_contacts"
                             :row (lambda (in) (format "find contacts · %s"
-                                                      (or (romacs-agent-mail-rows--in in "query") "")))
+                                                      (or (romacs-agent-rows--get in "query") "")))
                             :ended #'romacs-agent-mail-rows--contacts-ended)
   (romacs-agent-rows-define "mail_tag" :row #'romacs-agent-mail-rows--tag-row
                             :ended #'romacs-agent-mail-rows--tag-ended)
@@ -187,10 +183,10 @@
                             :ended #'romacs-agent-mail-rows--send-ended)
   (romacs-agent-rows-define "mail_sync"
                             :row (lambda (in) (format "sync mail%s"
-                                                      (if-let* ((a (romacs-agent-mail-rows--in in "account")))
+                                                      (if-let* ((a (romacs-agent-rows--get in "account")))
                                                           (concat " · " a) "")))
                             :ended (lambda (in out)
-                                     (cond ((eq (romacs-agent-mail-rows--in in "dry_run") t) "mail sync dry-run")
+                                     (cond ((eq (romacs-agent-rows--get in "dry_run") t) "mail sync dry-run")
                                            ((equal (romacs-agent-mail-rows--out out "status") "noop") "mail sync noop")
                                            (t "started mail sync")))))
 

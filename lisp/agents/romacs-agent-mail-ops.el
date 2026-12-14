@@ -13,6 +13,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'romacs-mcp)
+(require 'romacs-display)
 (require 'romacs-agent-mail-query)
 (require 'romacs-agent-mail-compose)
 
@@ -220,7 +221,7 @@ Never loads `romacs-mail' when it is not already loaded."
     (require 'romacs-mail-search)
     (save-window-excursion (romacs-mail-search query))
     (when-let* ((buf (get-buffer (format "*romacs-mail-search: %s*" query))))
-      (romacs-agent-mail--show-beside buf)))
+      (romacs-display-buffer-beside buf)))
   (let ((next-off (if (< (+ offset (length rows)) total) (+ offset (length rows)) :null)))
     (cl-flet ((answer (hit-map)
                 (funcall resolve
@@ -431,7 +432,7 @@ Never loads `romacs-mail' when it is not already loaded."
        (let* ((buf (romacs-agent-mail--find-draft-buffer draft-name))
               (summary (romacs-agent-mail--update-draft buf arguments)))
          (when (eq (romacs-agent-mail--bool-arg arguments "show") t)
-           (romacs-agent-mail--show-beside buf))
+           (romacs-display-buffer-beside buf))
          summary))
       ("discard"
        (unless draft-name (user-error "action \"discard\" requires draft buffer name"))
@@ -443,7 +444,7 @@ Never loads `romacs-mail' when it is not already loaded."
           (cl-flet ((finish (orig-msg)
                       (let* ((buf (romacs-agent-mail--build-compose mode arguments orig-msg))
                              (summary (romacs-agent-mail--compose-summary buf)))
-                        (when show (romacs-agent-mail--show-beside buf))
+                        (when show (romacs-display-buffer-beside buf))
                         (puthash "shown" (if show t :false) summary)
                         (funcall resolve summary))))
             (if (equal mode "compose")
