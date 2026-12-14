@@ -59,22 +59,17 @@ fn write_colors(
     names: &[String],
     colors: BTreeMap<String, Rgb>,
 ) -> io::Result<()> {
-    // All spellings that resolve to the same color share a match arm.
-    let mut aliases: BTreeMap<Rgb, Vec<String>> = BTreeMap::new();
-    for (name, rgb) in colors {
-        aliases.entry(rgb).or_default().push(format!("{name:?}"));
-    }
     writeln!(
         out,
         "/// Every name in file order, as `etc/rgb.txt` spells it."
     )?;
     writeln!(out, "pub const X11_COLOR_NAMES: &[&str] = &{names:?};")?;
-    writeln!(out, "fn named_rgb(name: &str) -> Option<(u8, u8, u8)> {{")?;
-    writeln!(out, "    match name {{")?;
-    for (rgb, keys) in aliases {
-        writeln!(out, "        {} => Some({rgb:?}),", keys.join(" | "))?;
+    // BTreeMap iteration orders the aliases for binary search.
+    writeln!(out, "static X11_COLORS: &[(&str, Rgb)] = &[")?;
+    for (name, rgb) in colors {
+        writeln!(out, "    ({name:?}, {rgb:?}),")?;
     }
-    writeln!(out, "        _ => None,\n    }}\n}}")
+    writeln!(out, "];")
 }
 
 /// Keep original spellings for Lisp. Lookup also accepts names without spaces.

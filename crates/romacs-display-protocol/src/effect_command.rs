@@ -4,7 +4,7 @@
 //! named here once, in `set_property` and `effect_values`, and the schema
 //! tests pin those two to the published schema.
 
-use crate::{CursorLookStyle, VisualConfig};
+use crate::{CursorLookStyle, VisualConfig, px};
 use serde::de::IntoDeserializer;
 use std::fmt;
 
@@ -66,6 +66,11 @@ impl std::error::Error for EffectConfigError {}
 impl VisualConfig {
     /// Apply all operations to a new snapshot.  The receiver is never
     /// mutated, so callers publish only after every operation validates.
+    ///
+    /// # Errors
+    ///
+    /// Rejects unknown effects or properties, invalid property values and
+    /// an unknown final cursor style.
     pub fn apply_effects(&self, operations: &[EffectOperation]) -> Result<Self, EffectConfigError> {
         let mut next = self.clone();
         // A style is checked once every operation has applied, so the last
@@ -95,11 +100,16 @@ impl VisualConfig {
         Ok(next)
     }
 
+    #[must_use]
     pub fn effect_names(&self) -> Vec<String> {
         EFFECTS.iter().map(|name| lisp_name(name)).collect()
     }
 
     /// EFFECT's properties, in alphabetical order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if no effect has that name.
     pub fn effect_values(
         &self,
         effect: &str,
@@ -175,7 +185,7 @@ fn parse_style(name: &str) -> Result<CursorLookStyle, EffectConfigError> {
 fn number(property: &str, value: &EffectValue) -> Result<f32, Option<&'static str>> {
     let value = match value {
         EffectValue::Number(value) => *value,
-        EffectValue::Integer(value) => *value as f64,
+        EffectValue::Integer(value) => px::signed64(*value),
         _ => return Err(Some("a number")),
     };
     if !value.is_finite() {
@@ -190,7 +200,7 @@ fn number(property: &str, value: &EffectValue) -> Result<f32, Option<&'static st
     if value < 0.0 {
         return Err(Some("a non-negative number"));
     }
-    Ok(value as f32)
+    Ok(px::narrow(value))
 }
 
 /// VALUE as a face transition's milliseconds: a whole number up to
