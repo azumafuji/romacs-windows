@@ -123,8 +123,8 @@ fn the_default_face_s_lines_extend_and_strings_extend_their_own_face() {
     assert!(w.text.extends.iter().all(|e| e.face.0 != 0));
     eval(&mut vm, "(set-face-attribute 'default nil :underline t)");
     let w = window(&mut vm);
-    let defaults: Vec<u32> = w.text.extends.iter().filter(|e| e.face.0 == 0).map(|e| e.byte).collect();
-    assert_eq!(defaults, [1, u32::try_from(w.text.utf8.len()).unwrap()], "{:?}", w.text.extends);
+    let defaults: Vec<_> = w.text.extends.iter().filter(|e| e.face.0 == 0).map(|e| e.byte).collect();
+    assert_eq!(defaults, [1, w.text.utf8.len()], "{:?}", w.text.extends);
 }
 
 #[test]
