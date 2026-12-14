@@ -5658,27 +5658,27 @@ Caches across calls only during `org-export-as' transcoding."
          'right)
         (t 'left)))
 
-(defun org-export--table-alignment-vector (table column info &optional min-cols)
+(defun org-export--table-alignment-vector (table row column info)
   "Return GNU's `:table-cell-alignment-cache' vector for TABLE at COLUMN."
   (when info
     (let* ((cache (or (plist-get info :table-cell-alignment-cache)
                       (let ((ht (make-hash-table :test #'eq)))
                         (plist-put info :table-cell-alignment-cache ht)
                         ht)))
-           (need (max (1+ column) (or min-cols 0)))
            (vec (or (gethash table cache)
-                    (puthash table (make-vector need nil) cache))))
+                    (puthash table
+                             (make-vector (length (org-element-contents row)) nil)
+                             cache))))
       (when (>= column (length vec))
-        (setq vec (vconcat vec (make-list (- need (length vec)) nil)))
+        (setq vec (vconcat vec (make-list (- (1+ column) (length vec)) nil)))
         (puthash table vec cache))
       vec)))
 
-(defun org-export--table-column-alignment (table tc column info)
+(defun org-export--table-column-alignment (table row tc column info)
   "Lazily compute alignment for COLUMN of TABLE/TC in column order."
   (when column
     (let* ((extra (aref tc 11))
-           (max-cols (aref extra 0))
-           (align-vec (org-export--table-alignment-vector table column info max-cols)))
+           (align-vec (org-export--table-alignment-vector table row column info)))
       (or (and align-vec (aref align-vec column))
           (let* ((cache-ht (and info (plist-get info :org-export--table-cache)))
                  (row-cells (aref extra 4))
@@ -5716,9 +5716,7 @@ Caches across calls only during `org-export-as' transcoding."
               (setq rows-tail (cdr rows-tail) i (1+ i)))
             (let ((res (org-export--table-alignment-result
                         cookie-align number-cells total-cells)))
-              (when-let* ((cur-vec (org-export--table-alignment-vector
-                                    table column info max-cols)))
-                (aset cur-vec column res))
+              (when align-vec (aset align-vec column res))
               res))))))
 
 (defun org-export-table-row-is-special-p (table-row info)
@@ -5792,7 +5790,7 @@ Possible values are `left', `right' and `center'."
 	 (table (org-element-parent row))
          (tc (org-export--table-cache table info))
          (column (gethash table-cell (aref tc 8))))
-    (org-export--table-column-alignment table tc column info)))
+    (org-export--table-column-alignment table row tc column info)))
 
 (defun org-export-table-cell-borders (table-cell info)
   "Return TABLE-CELL borders.

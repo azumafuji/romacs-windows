@@ -719,6 +719,30 @@
     (should (string-match-p "class=\"org-left\">3<" html))
     (should (string-match-p "class=\"org-left\">2<" html))))
 
+(ert-deftest perf2-ox-filter-nested-alignment-query-ragged-wider-row ()
+  "Nested alignment query on a wider later row matches GNU's vector-growth semantics."
+  (let* ((adopted nil)
+         (org-export-with-author nil) (org-export-with-date nil)
+         (org-export-with-creator nil) (org-html-validation-link nil)
+         (org-export-time-stamp-file nil) (org-export-use-babel nil)
+         (org-export-filter-plain-text-functions
+          (list (lambda (text _be info)
+                  (when (and (not adopted) (equal text "2"))
+                    (setq adopted t)
+                    (let* ((tbl (org-element-map (plist-get info :parse-tree)
+                                    'table #'identity info t))
+                           (row2 (nth 1 (org-element-contents tbl)))
+                           (row3 (nth 2 (org-element-contents tbl))))
+                      (org-element-adopt
+                          row2 (org-element-create 'table-cell nil "3"))
+                      (org-export-table-cell-alignment
+                       (nth 2 (org-element-contents row3)) info)))
+                  text)))
+         (html (org-export-string-as "| a | x |\n| b |\n| c | 2 | z |\n" 'html t)))
+    (should (string-match-p "class=\"org-left\">x<" html))
+    (should (string-match-p "class=\"org-right\">3<" html))
+    (should (string-match-p "class=\"org-right\">2<" html))))
+
 (ert-deftest perf2-ox-ast-map-live-delq-ignore ()
   "Callback mutating IGNORE list via `delq' mid-traversal is observed live."
   (let* ((doc (mapconcat (lambda (i) (format "P%d.\n" i))
