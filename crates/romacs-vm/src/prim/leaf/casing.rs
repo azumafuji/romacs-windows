@@ -2,6 +2,7 @@
 use super::*;
 use icu_casemap::CaseMapper;
 mod batch;
+mod prep;
 
 /// Committed change span `(first, last, added)` paired with any deferred fault.
 pub(crate) type CasifyOutcome = (Option<(i64, i64, i64)>, Option<Fault>);

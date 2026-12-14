@@ -9,6 +9,8 @@ use crate::coordinates::{ByteOffset, CharOffset};
 use crate::{Value, Vm, data};
 use romacs_store::{AnchorId, Bias};
 
+pub(super) use super::prep::prepare_bulk_apply;
+
 const STEPWISE_BATCH: usize = 256;
 const SIGMA: u32 = 0x3a3;
 
@@ -40,38 +42,38 @@ pub(super) struct DeferredUnstorable {
 }
 
 pub(super) struct CaseEdit {
-    old_start: usize,
-    old_end: usize,
+    pub(super) old_start: usize,
+    pub(super) old_end: usize,
     new_start: usize,
-    new_len: usize,
+    pub(super) new_len: usize,
     orig_end_idx: usize,
     char_delta: isize,
-    in_place: bool,
+    pub(super) in_place: bool,
 }
 
 pub(super) struct PreparedBulk {
-    new_pt: usize,
-    remapped: Vec<(AnchorId, usize, Bias)>,
-    spliced_props: Option<romacs_store::Runs<romacs_store::PropSet<crate::store_val::StoreVal>>>,
+    pub(super) new_pt: usize,
+    pub(super) remapped: Vec<(AnchorId, usize, Bias)>,
+    pub(super) spliced_props: Option<romacs_store::Runs<romacs_store::PropSet<crate::store_val::StoreVal>>>,
 }
 
 pub(super) struct BulkPlan {
     start: i64,
-    span_start: usize,
-    span_end: usize,
+    pub(super) span_start: usize,
+    pub(super) span_end: usize,
     out_bytes: Vec<u8>,
-    edits: Vec<CaseEdit>,
-    all_in_place: bool,
+    pub(super) edits: Vec<CaseEdit>,
+    pub(super) all_in_place: bool,
     pub(super) has_change: bool,
     pub(super) first_char: i64,
     pub(super) last_char: i64,
     pub(super) added_chars: i64,
     modiff_delta: u64,
     deferred: Option<DeferredUnstorable>,
-    prepared: Option<PreparedBulk>,
+    pub(super) prepared: Option<PreparedBulk>,
 }
 
-fn can_bulk(vm: &Vm, index: usize) -> bool {
+pub(super) fn can_bulk(vm: &Vm, index: usize) -> bool {
     matches!(
         &vm.objects[index],
         data::Object::Buffer(b)
@@ -136,183 +138,8 @@ fn check_projected(
 }
 
 #[expect(clippy::cast_possible_wrap, reason = "buffer byte spans fit in isize")]
-fn edit_delta(e: &CaseEdit) -> isize {
+pub(super) fn edit_delta(e: &CaseEdit) -> isize {
     e.new_len as isize - (e.old_end - e.old_start) as isize
-}
-
-fn map_point_byte_polled(
-    cx: &mut Leaf<'_>,
-    orig_pt: usize,
-    edits: &[CaseEdit],
-) -> std::result::Result<usize, Fault> {
-    let mut delta = 0isize;
-    for (idx, e) in edits.iter().enumerate() {
-        if idx > 0 && idx % PREP_POLL_ITEMS == 0 {
-            cx.native_poll()?;
-        }
-        if e.in_place { continue; }
-        if orig_pt <= e.old_start {
-            return Ok(orig_pt.wrapping_add_signed(delta));
-        }
-        if orig_pt <= e.old_end {
-            return Ok(e.old_start.wrapping_add_signed(delta) + e.new_len);
-        }
-        delta += edit_delta(e);
-    }
-    Ok(orig_pt.wrapping_add_signed(delta))
-}
-
-const PREP_POLL_ITEMS: usize = 4096;
-
-fn remap_markers_polled(
-    cx: &mut Leaf<'_>,
-    saved: Vec<(AnchorId, usize, Bias)>,
-    edits: &[CaseEdit],
-) -> std::result::Result<Vec<(AnchorId, usize, Bias)>, Fault> {
-    let mut out = Vec::new();
-    out.try_reserve(saved.len())
-        .map_err(|_| Fault::Error("Memory exhausted".into()))?;
-    let (mut ei, mut delta, mut steps) = (0usize, 0isize, 0usize);
-    for (id, orig, bias) in saved {
-        steps += 1;
-        if steps >= PREP_POLL_ITEMS {
-            steps = 0;
-            cx.native_poll()?;
-        }
-        while ei < edits.len() {
-            let e = &edits[ei];
-            if e.in_place {
-                ei += 1;
-            } else if e.old_end < orig {
-                delta += edit_delta(e);
-                ei += 1;
-            } else {
-                break;
-            }
-            steps += 1;
-            if steps >= PREP_POLL_ITEMS {
-                steps = 0;
-                cx.native_poll()?;
-            }
-        }
-        let new_pos = match edits.get(ei) {
-            Some(e) if orig > e.old_start && orig < e.old_end => {
-                e.old_start.wrapping_add_signed(delta)
-            }
-            Some(e) if orig == e.old_end => e.old_start.wrapping_add_signed(delta) + e.new_len,
-            _ => orig.wrapping_add_signed(delta),
-        };
-        out.push((id, new_pos, bias));
-    }
-    Ok(out)
-}
-
-fn push_prop_run(
-    runs: &mut Vec<(usize, romacs_store::PropSet<crate::store_val::StoreVal>)>,
-    len: usize,
-    set: romacs_store::PropSet<crate::store_val::StoreVal>,
-) -> std::result::Result<(), Fault> {
-    if let Some(last) = runs.last_mut() && last.1 == set {
-        last.0 += len;
-        return Ok(());
-    }
-    runs.try_reserve(1)
-        .map_err(|_| Fault::Error("Memory exhausted".into()))?;
-    runs.push((len, set));
-    Ok(())
-}
-
-fn build_spliced_props_polled(
-    cx: &mut Leaf<'_>,
-    index: usize,
-    plan: &BulkPlan,
-) -> std::result::Result<Option<romacs_store::Runs<romacs_store::PropSet<crate::store_val::StoreVal>>>, Fault> {
-    let empty = matches!(&cx.vm.objects[index], data::Object::Buffer(b) if b.store().props_is_empty());
-    if empty {
-        return Ok(None);
-    }
-    let mut runs = Vec::new();
-    let mut cursor = plan.span_start;
-    let mut steps = 0usize;
-    for e in &plan.edits {
-        steps += 1;
-        if steps >= PREP_POLL_ITEMS {
-            steps = 0;
-            cx.native_poll()?;
-        }
-        if e.in_place { continue; }
-        if cursor < e.old_start {
-            collect_prop_runs_polled(cx, index, cursor..e.old_start, &mut runs, &mut steps)?;
-        }
-        if e.new_len > 0 {
-            let data::Object::Buffer(b) = &cx.vm.objects[index] else {
-                return Err(Fault::Error("buffer required".into()));
-            };
-            push_prop_run(&mut runs, e.new_len, b.store().props_at(e.old_start))?;
-        }
-        cursor = e.old_end;
-    }
-    if cursor < plan.span_end {
-        collect_prop_runs_polled(cx, index, cursor..plan.span_end, &mut runs, &mut steps)?;
-    }
-    Ok(Some(romacs_store::Runs::from_runs(runs)))
-}
-
-fn collect_prop_runs_polled(
-    cx: &mut Leaf<'_>,
-    index: usize,
-    range: std::ops::Range<usize>,
-    runs: &mut Vec<(usize, romacs_store::PropSet<crate::store_val::StoreVal>)>,
-    steps: &mut usize,
-) -> std::result::Result<(), Fault> {
-    let mut at = range.start;
-    while at < range.end {
-        let next = {
-            let data::Object::Buffer(b) = &cx.vm.objects[index] else {
-                return Err(Fault::Error("buffer required".into()));
-            };
-            let mut end = at;
-            for (seg, set) in b.store().prop_runs(at..range.end) {
-                push_prop_run(runs, seg.len(), set.clone())?;
-                end = seg.end;
-                *steps += 1;
-                if *steps >= PREP_POLL_ITEMS {
-                    break;
-                }
-            }
-            end
-        };
-        if next <= at { break; }
-        at = next;
-        if *steps >= PREP_POLL_ITEMS {
-            *steps = 0;
-            cx.native_poll()?;
-        }
-    }
-    Ok(())
-}
-
-/// Pre-compute remapped markers and spliced property runs inside the
-/// interruptible planning phase before live buffer mutation or undo starts.
-pub(super) fn prepare_bulk_apply(
-    cx: &mut Leaf<'_>,
-    plan: &mut BulkPlan,
-) -> std::result::Result<(), Fault> {
-    let index = cx.vm.buffer_index().map_err(Fault::Error)?;
-    if !plan.has_change || plan.all_in_place || !can_bulk(cx.vm, index) {
-        return Ok(());
-    }
-    let (orig_pt, saved_markers) = {
-        let data::Object::Buffer(b) = &cx.vm.objects[index] else {
-            return Err(Fault::Error("buffer required".into()));
-        };
-        (b.point.0, b.store().markers().between(plan.span_start, plan.span_end))
-    };
-    let new_pt = map_point_byte_polled(cx, orig_pt, &plan.edits)?;
-    let remapped = remap_markers_polled(cx, saved_markers, &plan.edits)?;
-    let spliced_props = build_spliced_props_polled(cx, index, plan)?;
-    plan.prepared = Some(PreparedBulk { new_pt, remapped, spliced_props });
-    Ok(())
 }
 
 struct StreamState {
@@ -821,5 +648,20 @@ mod tests {
                      (aset up 20013 old)))))",
         ).unwrap();
         assert_eq!(vm.display(got).unwrap(), "((6 \"SSSS\") (6 \"SSSS\") (error (65 66 20013 99 100) (1 . 6) (\"ab中cd\" . -1)))");
+    }
+
+    #[test]
+    fn bulk_casing_preserves_distinct_plist_property_order_across_adjacent_runs() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        let got = vm.eval_source_raw(
+            "(with-temp-buffer
+               (insert \"ßß\")
+               (set-text-properties 1 2 '(a 1 b 2))
+               (set-text-properties 2 3 '(b 2 a 1))
+               (upcase-region 1 3)
+               (list (buffer-string) (text-properties-at 1) (text-properties-at 3)))",
+        ).unwrap();
+        assert_eq!(vm.display(got).unwrap(), "(\"SSSS\" (a 1 b 2) (b 2 a 1))");
     }
 }
