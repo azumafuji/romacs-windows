@@ -1998,11 +1998,20 @@ the value of point at the beginning of the line for that buffer."
 (defun ibuffer-current-buffers-with-marks (curbufs)
   "Return a list like (BUF . MARK) of all open buffers."
   (let ((bufs (ibuffer-current-state-list)))
-    (mapcar (lambda (buf) (let ((e (assq buf bufs)))
-			    (if e
-				e
-			      (cons buf ?\s))))
-	    curbufs)))
+    (if (nthcdr 8 bufs)
+        (let ((table (make-hash-table :test #'eq :size (length bufs))))
+          (dolist (e bufs)
+            (unless (gethash (car e) table)
+              (puthash (car e) e table)))
+          (mapcar (lambda (buf)
+                    (or (gethash buf table)
+                        (cons buf ?\s)))
+                  curbufs))
+      (mapcar (lambda (buf) (let ((e (assq buf bufs)))
+                              (if e
+                                  e
+                                (cons buf ?\s))))
+              curbufs))))
 
 (defun ibuffer-buf-matches-predicates (buf predicates)
   (let ((hit nil)
