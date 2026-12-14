@@ -56,7 +56,8 @@ extern "C" fn premap() {
     }
     // UNSAFE(parsing as a str would need the C string's length first; strtoull reads it in place, allocating nothing)
     // SAFETY: AT is getenv's NUL-terminated value; a null end pointer is allowed.
-    let at = unsafe { libc::strtoull(at, std::ptr::null_mut(), 16) } as usize;
+    let address = unsafe { libc::strtoull(at, std::ptr::null_mut(), 16) };
+    let Ok(at) = usize::try_from(address) else { return };
     let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE;
     // UNSAFE(rustix's mmap_anonymous is itself unsafe, and a fixed address is the point of the probe)
     // SAFETY: MAP_FIXED_NOREPLACE never replaces a mapping: the page is new or
@@ -78,7 +79,7 @@ fn with_limits(mut command: Command, stack: u64, address_space: u64) -> Command 
         command.pre_exec(move || {
             for (resource, limit) in [(libc::RLIMIT_STACK, stack), (libc::RLIMIT_AS, address_space)] {
                 let limit = libc::rlimit { rlim_cur: limit, rlim_max: limit };
-                if libc::setrlimit(resource, &limit) != 0 { return Err(std::io::Error::last_os_error()); }
+                if libc::setrlimit(resource, &raw const limit) != 0 { return Err(std::io::Error::last_os_error()); }
             }
             Ok(())
         })
@@ -115,7 +116,7 @@ fn act_in_role() -> bool {
             // As a user whose umask lets everyone write: the builder this
             // spawns inherits it.
             rustix::process::umask(rustix::fs::Mode::empty());
-            launch(&store.unwrap())
+            launch(&store.unwrap());
         }
         Ok("probe") => probe(),
         Ok("probe-race") => probe_race(),
@@ -438,7 +439,7 @@ fn stray(store: &Path) {
         // inaccessible: it faults, which is what the parent expects. Rust
         // code never reads the address, and the instruction writes nothing.
         unsafe {
-            std::arch::asm!("mov {0}, byte ptr [{1}]", out(reg_byte) _, in(reg) carry as usize, options(nostack, readonly));
+            std::arch::asm!("mov {0}, byte ptr [{1}]", out(reg_byte) _, in(reg) carry, options(nostack, readonly));
         }
         println!("WORLD-IMAGE {}", json!({"read": true}));
     }
@@ -770,7 +771,7 @@ fn image_blocks(store: &Path) {
                 "linked": (after.small_free, after.runs_kept) != (census.small_free, census.runs_kept),
             }));
         }
-        _ => println!("WORLD-IMAGE {}", json!({"mode": "not restored"})),
+        Launch::Chain { .. } => println!("WORLD-IMAGE {}", json!({"mode": "not restored"})),
     }
 }
 
@@ -1063,7 +1064,7 @@ fn a_build_that_fails_to_publish_records_its_failure() {
         unsafe { command.pre_exec(|| {
             libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
             let limit = libc::rlimit { rlim_cur: 1 << 20, rlim_max: libc::RLIM_INFINITY };
-            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
         }) };
         command
     };
@@ -1208,7 +1209,7 @@ fn pruning_waits_for_a_launcher_between_opening_and_locking() {
     assert_eq!(outcome(&mut child_of(PAUSED, "launch", &store)), restored());
     let key: String = world(&store).key.iter().map(|b| format!("{b:02x}")).collect();
     std::fs::remove_file(store.join(format!("{key}.rwi"))).unwrap();
-    let week_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86400);
+    let week_ago = std::time::SystemTime::now() - std::time::Duration::from_hours(8 * 24);
     for (name, _) in files(&store) {
         if name.starts_with(&key) {
             let path = store.join(&name);
@@ -1231,15 +1232,15 @@ fn pruning_waits_for_a_launcher_between_opening_and_locking() {
     // Another recipe's launch prunes the store meanwhile: the paused world
     // is old and not its own, so it would go, lock file and all.
     let other = World::new(store.clone(), vec!["consumer another".into()]).unwrap();
-    let pruner = std::thread::spawn(move || other.prune().unwrap());
+    let prune_thread = std::thread::spawn(move || other.prune().unwrap());
     std::thread::sleep(std::time::Duration::from_millis(300));
-    assert!(!pruner.is_finished(), "pruning waits for the store lock the launcher holds");
+    assert!(!prune_thread.is_finished(), "pruning waits for the store lock the launcher holds");
     std::fs::write(pause.join("resume"), "").unwrap();
     let output = launcher.wait_with_output().unwrap();
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains(&format!("WORLD-IMAGE {}", restored())), "{text}");
     // Once the launcher held the world's lock, pruning found it held.
-    let pruned = pruner.join().unwrap();
+    let pruned = prune_thread.join().unwrap();
     assert!(!pruned.contains(&key), "{pruned:?}");
     assert!(store.join(format!("{key}.lock")).exists() && store.join("store.lock").exists());
     let _ = std::fs::remove_dir_all(&scratch);
@@ -1250,7 +1251,7 @@ fn pruning_waits_for_a_launcher_between_opening_and_locking() {
 fn stale(store: &Path) -> String {
     let key: String = world(store).key.iter().map(|b| format!("{b:02x}")).collect();
     std::fs::remove_file(store.join(format!("{key}.rwi"))).unwrap();
-    let week_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86400);
+    let week_ago = std::time::SystemTime::now() - std::time::Duration::from_hours(8 * 24);
     for (name, _) in files(store) {
         if name.starts_with(&key) {
             let path = store.join(&name);
@@ -1285,13 +1286,13 @@ fn pruning_waits_for_a_builder_between_opening_and_locking() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let other = World::new(store.clone(), vec!["consumer another".into()]).unwrap();
-    let pruner = std::thread::spawn(move || other.prune().unwrap());
+    let prune_thread = std::thread::spawn(move || other.prune().unwrap());
     std::thread::sleep(std::time::Duration::from_millis(300));
-    assert!(!pruner.is_finished(), "pruning waits for the store lock the builder holds");
+    assert!(!prune_thread.is_finished(), "pruning waits for the store lock the builder holds");
     std::fs::write(pause.join("resume"), "").unwrap();
     let output = builder.wait_with_output().unwrap();
     assert!(String::from_utf8_lossy(&output.stdout).contains(r#""mode":"built""#), "{output:?}");
-    assert!(!pruner.join().unwrap().contains(&key));
+    assert!(!prune_thread.join().unwrap().contains(&key));
     // What it built is the world's: a launch boots from it.
     assert_eq!(outcome(&mut child_of(PAUSED_BUILDER, "launch", &store)), restored());
     let _ = std::fs::remove_dir_all(&scratch);

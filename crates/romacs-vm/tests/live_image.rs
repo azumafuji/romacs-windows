@@ -99,7 +99,7 @@ fn pass(vm: &mut Vm, budget: Duration) -> (usize, Json) {
         if let Some(last) = vm.live_image_last().filter(|last| Some(last.generation) != previous) {
             return (steps, json!({"file": last.path, "generation": last.generation}));
         }
-        assert!(start.elapsed() < Duration::from_secs(60), "no image: {}", eval(vm, "(romacs--live-image-state)"));
+        assert!(start.elapsed() < Duration::from_mins(1), "no image: {}", eval(vm, "(romacs--live-image-state)"));
     }
 }
 

@@ -16,11 +16,7 @@ struct FakeTerm {
     default_colors: [Option<[u8; 3]>; 2],
     cursor_byte: usize,
     screen_start_byte: usize,
-    alternate_screen: bool,
-    running: bool,
-    application_cursor: bool,
-    bracketed_paste: bool,
-    cursor_shape: TerminalCursorShape,
+    input: TerminalInputState,
     title: Option<String>,
     cwd: Option<String>,
     bell: u64,
@@ -28,24 +24,13 @@ struct FakeTerm {
 }
 
 impl FakeTerm {
-    fn input_state(&self) -> TerminalInputState {
-        TerminalInputState {
-            running: self.running,
-            application_cursor: self.application_cursor,
-            bracketed_paste: self.bracketed_paste,
-            alternate_screen: self.alternate_screen,
-            cursor_shape: self.cursor_shape,
-            ..Default::default()
-        }
-    }
-
     fn to_batch(&self) -> TerminalBatch {
         TerminalBatch {
             base: 0,
             revision: self.revision,
-            alternate_screen: self.alternate_screen,
-            screen_gen: u64::from(self.alternate_screen),
-            cursor_shape: self.cursor_shape,
+            alternate_screen: self.input.alternate_screen,
+            screen_gen: u64::from(self.input.alternate_screen),
+            cursor_shape: self.input.cursor_shape,
             default_colors: self.default_colors,
             palette: std::sync::Arc::from([]),
             title: self.title.clone(),
@@ -58,7 +43,7 @@ impl FakeTerm {
                 styles: self.styles.clone(), links: Vec::new(),
                 cursor_byte: self.cursor_byte,
                 screen_start_byte: self.screen_start_byte,
-                alternate_screen: self.alternate_screen,
+                alternate_screen: self.input.alternate_screen,
             }],
         }
     }
@@ -81,7 +66,7 @@ impl TerminalHost for Host {
     fn create(&mut self, _: &str, _: &str, _: u16, _: u16) -> Result<u64, String> { Ok(1) }
     fn send(&mut self, _: u64, bytes: &[u8]) -> Result<(), String> { self.0.borrow_mut().sent.push(bytes.to_vec()); Ok(()) }
     fn resize(&mut self, _: u64, columns: u16, rows: u16) -> Result<(), String> { self.0.borrow_mut().resized.push((columns, rows)); Ok(()) }
-    fn input_state(&mut self, _: u64) -> Result<TerminalInputState, String> { Ok(self.0.borrow().screen.input_state()) }
+    fn input_state(&mut self, _: u64) -> Result<TerminalInputState, String> { Ok(self.0.borrow().screen.input) }
     fn changed_sessions(&mut self) -> Vec<u64> { if std::mem::take(&mut self.0.borrow_mut().pending) { vec![1] } else { vec![] } }
     fn publication(&mut self, _: u64) -> Result<TerminalPublication, String> {
         let mut state = self.0.borrow_mut();
@@ -106,11 +91,11 @@ fn default_screen() -> FakeTerm {
         default_colors: [None; 2],
         cursor_byte: 9,
         screen_start_byte: 0,
-        alternate_screen: false,
-        running: true,
-        application_cursor: false,
-        bracketed_paste: false,
-        cursor_shape: TerminalCursorShape::Block,
+        input: TerminalInputState {
+            running: true,
+            cursor_shape: TerminalCursorShape::Block,
+            ..TerminalInputState::default()
+        },
         title: None,
         cwd: None,
         bell: 0,
@@ -347,7 +332,7 @@ fn exit_preserves_navigation_and_sending_after_exit_is_typed() {
     vm.eval_source("(romacs--term-follow terminal-id nil) (goto-char 2)").unwrap();
     {
         let mut s = state.borrow_mut();
-        s.screen.running = false;
+        s.screen.input.running = false;
         s.screen.revision += 1;
         s.pending = true;
         s.screen.text = "one\nλtwo\nFINAL".into();
@@ -441,11 +426,11 @@ fn terminal_sessions_keep_independent_buffers_and_close_ownership() {
         fn create(&mut self, _: &str, _: &str, _: u16, _: u16) -> Result<u64, String> { self.next += 1; Ok(self.next) }
         fn send(&mut self, _: u64, _: &[u8]) -> Result<(), String> { Ok(()) }
         fn resize(&mut self, _: u64, _: u16, _: u16) -> Result<(), String> { Ok(()) }
-        fn input_state(&mut self, id: u64) -> Result<TerminalInputState, String> { Ok(self.values.borrow()[id as usize - 1].input_state()) }
+        fn input_state(&mut self, id: u64) -> Result<TerminalInputState, String> { Ok(self.values.borrow()[usize::try_from(id).unwrap() - 1].input) }
         fn changed_sessions(&mut self) -> Vec<u64> { std::mem::take(&mut *self.pending.borrow_mut()) }
         fn publication(&mut self, id: u64) -> Result<TerminalPublication, String> {
             self.reads.borrow_mut().push(id);
-            Ok(TerminalPublication::Delta(Box::new(self.values.borrow()[id as usize - 1].to_batch())))
+            Ok(TerminalPublication::Delta(Box::new(self.values.borrow()[usize::try_from(id).unwrap() - 1].to_batch())))
         }
         fn close(&mut self, id: u64) -> Result<(), String> { self.closed.borrow_mut().push(id); Ok(()) }
     }
@@ -607,7 +592,7 @@ fn cursor_shape_and_metadata_events_flow_from_protocol_v3() {
     let (mut vm, state) = setup();
     {
         let mut s = state.borrow_mut();
-        s.screen.cursor_shape = TerminalCursorShape::Beam;
+        s.screen.input.cursor_shape = TerminalCursorShape::Beam;
         s.screen.title = Some("shell-title".into());
         s.screen.cwd = Some("/tmp".into());
         s.screen.bell = 1;
@@ -630,8 +615,11 @@ fn cursor_shape_and_metadata_events_flow_from_protocol_v3() {
 fn a_publication_that_fills_the_terminals_face_table_shows_its_own_colors() {
     let (mut vm, state) = setup();
     vm.poll_terminal_output().unwrap();
-    for frame in 0..10_u32 {
-        let color = |cell: usize| { let n = frame * 600 + cell as u32; [1, (n >> 8) as u8, n as u8] };
+    for frame in 0..10 {
+        let color = |cell: usize| {
+            let [green, blue] = u16::try_from(frame * 600 + cell).unwrap().to_be_bytes();
+            [1, green, blue]
+        };
         let text = vec!["x".repeat(75); 8].join("\n");
         let cells: Vec<usize> = text.char_indices().filter(|(_, c)| *c == 'x').map(|(at, _)| at).collect();
         let style = |cell| TerminalStyle {
@@ -892,7 +880,7 @@ fn indirect_clone_survives_alternate_screen_round_trip_and_gc() {
     // Enter alternate screen and collect garbage.
     {
         let mut s = state.borrow_mut();
-        s.screen.alternate_screen = true;
+        s.screen.input.alternate_screen = true;
         s.screen.text = "VIM".into();
         s.screen.cursor_byte = 3;
         s.screen.revision += 1;
@@ -908,7 +896,7 @@ fn indirect_clone_survives_alternate_screen_round_trip_and_gc() {
     // Return to primary screen and collect garbage again.
     {
         let mut s = state.borrow_mut();
-        s.screen.alternate_screen = false;
+        s.screen.input.alternate_screen = false;
         s.screen.text = "alpha\nbeta\ngamma\n".into();
         s.screen.cursor_byte = s.screen.text.len();
         s.screen.revision += 1;
@@ -927,7 +915,7 @@ fn indirect_clone_survives_alternate_screen_round_trip_and_gc() {
 fn show_screen(vm: &mut Vm, state: &Rc<RefCell<State>>, alternate: bool, text: &str) {
     {
         let mut s = state.borrow_mut();
-        s.screen.alternate_screen = alternate;
+        s.screen.input.alternate_screen = alternate;
         s.screen.text = text.into();
         s.screen.cursor_byte = text.len();
         s.screen.revision += 1;
@@ -974,7 +962,7 @@ fn save_excursion_across_alternate_screen_never_leaks_backing_buffer() {
     // Switch to alternate screen while inside save-excursion.
     {
         let mut s = state.borrow_mut();
-        s.screen.alternate_screen = true;
+        s.screen.input.alternate_screen = true;
         s.screen.text = "ALT".into();
         s.screen.cursor_byte = 3;
         s.screen.revision += 1;
@@ -990,7 +978,7 @@ fn save_excursion_across_alternate_screen_never_leaks_backing_buffer() {
     // Returning to primary screen reflects the restored point (3).
     {
         let mut s = state.borrow_mut();
-        s.screen.alternate_screen = false;
+        s.screen.input.alternate_screen = false;
         s.screen.text = "one\nλtwo".into();
         s.screen.cursor_byte = 9;
         s.screen.revision += 1;
@@ -1292,7 +1280,7 @@ fn silent_exit_and_hidden_ranges_are_exposed_to_lisp() {
     let _ = vm.eval_source("(romacs--term-drain-events)").unwrap();
     assert!(!vm.has_terminal_events());
     // Silent process exit with no grid delta still emits `:exited t' once.
-    state.borrow_mut().screen.running = false;
+    state.borrow_mut().screen.input.running = false;
     vm.poll_terminal_output().unwrap();
     assert!(vm.has_terminal_events(), "SILENT_EXIT_QUEUES_TERMINAL_EVENT");
     let drained = vm.eval_source("(romacs--term-drain-events)").unwrap().display().unwrap();

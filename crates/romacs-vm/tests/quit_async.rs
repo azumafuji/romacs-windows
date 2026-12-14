@@ -61,7 +61,7 @@ fn quit_after_marker(vm: &mut Vm, signal: &Arc<QuitSignal>, source: &str, marker
     let presser = std::thread::spawn(move || {
         let start = Instant::now();
         while !marker_.exists() {
-            assert!(start.elapsed() < Duration::from_secs(60), "the first form never ran");
+            assert!(start.elapsed() < Duration::from_mins(1), "the first form never ran");
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(signal_.interrupt(), "a busy evaluator takes the press");

@@ -49,9 +49,9 @@ fn items<'a>(trace: &'a Json, list: &str, kind: &str) -> Vec<&'a Json> {
     trace[list].as_array().unwrap().iter().filter(|r| r["kind"] == kind).collect()
 }
 
-fn uncaptured(trace: &Json) -> Vec<(String, usize)> {
+fn uncaptured(trace: &Json) -> Vec<(String, u64)> {
     trace["uncaptured"].as_array().unwrap().iter()
-        .map(|r| (r["what"].as_str().or(r["kind"].as_str()).unwrap().to_owned(), r["site"]["line"].as_u64().unwrap_or(0) as usize))
+        .map(|r| (r["what"].as_str().or(r["kind"].as_str()).unwrap().to_owned(), r["site"]["line"].as_u64().unwrap_or(0)))
         .collect()
 }
 
@@ -417,6 +417,7 @@ fn records_keep_names_that_are_not_utf8_distinct() {
 
 #[test]
 fn a_case_query_records_the_filesystem_facts_restore_asks_again() {
+    const PER_DIRECTORY: [u64; 3] = [0xef53, 0xf2f5_2010, 0x0102_1994];
     let dir = scratch("case");
     std::fs::create_dir_all(dir.join("d")).unwrap();
     // /dev/shm is a tmpfs, whose directories carry a casefold flag.
@@ -430,9 +431,8 @@ fn a_case_query_records_the_filesystem_facts_restore_asks_again() {
     // Flags are asked only of a filesystem whose folding is per directory
     // (ext4, f2fs, tmpfs). TMPDIR may be any of them, so the trace's own
     // recorded types say which queries asked: /dev/shm, a tmpfs, always does.
-    const PER_DIRECTORY: [u32; 3] = [0xef53, 0xf2f5_2010, 0x0102_1994];
     let expected: Vec<&str> = facts.iter().filter(|r| r["probe"] == "fs-type")
-        .flat_map(|r| match r["result"].as_u64().map(|t| PER_DIRECTORY.contains(&(t as u32))) {
+        .flat_map(|r| match r["result"].as_u64().map(|t| PER_DIRECTORY.contains(&t)) {
             Some(true) => vec!["fs-type", "dir-flags"],
             _ => vec!["fs-type"],
         })

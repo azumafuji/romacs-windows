@@ -1,5 +1,6 @@
 use romacs_vm::Vm;
 use serde_json::Value;
+include!("support/clock.rs");
 include!("support/eval.rs");
 
 fn cases() -> Vec<Value> {
@@ -49,12 +50,6 @@ fn time_arithmetic_retains_bignum_results_across_collection() {
 
 #[test]
 fn time_convert_nil_reads_live_clock_in_each_output_form() {
-    let nanos = || {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos() as i128
-    };
     for source in [
         "(time-convert nil t)",
         "(time-convert nil 1000000000)",
@@ -63,9 +58,9 @@ fn time_convert_nil_reads_live_clock_in_each_output_form() {
         "(let ((current-time-list t)) (time-convert (time-convert nil nil) 1000000000))",
     ] {
         let mut vm = Vm::new();
-        let before = nanos();
+        let before = now_nanos();
         let result = vm.eval_source(source).unwrap().display().unwrap();
-        let after = nanos();
+        let after = now_nanos();
         let ticks = result
             .strip_prefix('(')
             .unwrap()
@@ -79,13 +74,13 @@ fn time_convert_nil_reads_live_clock_in_each_output_form() {
         );
     }
     let mut vm = Vm::new();
-    let before = nanos().div_euclid(1_000_000_000);
+    let before = now_nanos().div_euclid(1_000_000_000);
     let result = vm
         .eval_source("(time-convert nil 'integer)")
         .unwrap()
         .display()
         .unwrap();
-    let after = nanos().div_euclid(1_000_000_000);
+    let after = now_nanos().div_euclid(1_000_000_000);
     let seconds = result.parse::<i128>().unwrap();
     assert!(before <= seconds && seconds <= after);
 }

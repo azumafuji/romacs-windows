@@ -104,7 +104,7 @@ fn cases(port: u16) -> Vec<String> {
 
 /// How long one GNU oracle call may take, and how many times a call that
 /// ran out of it is tried.
-const GNU_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+const GNU_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(1);
 const GNU_ATTEMPTS: usize = 3;
 
 /// GNU's batch output for ARGS: bounded in time, stdin closed, a call that
@@ -272,7 +272,7 @@ fn tls_capability_claims_sessions_only() {
 /// handshake included, rather than waiting for it. The bootstrap is not
 /// the subject and a loaded host slows it: it has a bound of its own.
 fn bounded(limit: std::time::Duration, body: impl FnOnce(Vm) + Send + 'static) {
-    const BOOTSTRAP: std::time::Duration = std::time::Duration::from_secs(600);
+    const BOOTSTRAP: std::time::Duration = std::time::Duration::from_mins(10);
     let (phase, reached) = std::sync::mpsc::channel();
     let worker = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
         let mut vm = gnu_lisp(&[]);
@@ -319,7 +319,7 @@ fn a_stalled_handshake_is_cut_off_by_the_bound() {
 /// of hanging the suite; the whole test is bounded too (`bounded`).
 #[test]
 fn a_large_echo_completes_every_time() {
-    bounded(std::time::Duration::from_secs(240), large_echoes);
+    bounded(std::time::Duration::from_mins(4), large_echoes);
 }
 
 fn large_echoes(mut vm: Vm) {
@@ -387,7 +387,7 @@ fn an_eof_after_a_large_send_cuts_nothing() {
 /// fails the round instead of waiting for ever; the whole test is bounded.
 #[test]
 fn a_nowait_tls_connection_opens_every_time() {
-    bounded(std::time::Duration::from_secs(240), nowait_connections);
+    bounded(std::time::Duration::from_mins(4), nowait_connections);
 }
 
 fn nowait_connections(mut vm: Vm) {

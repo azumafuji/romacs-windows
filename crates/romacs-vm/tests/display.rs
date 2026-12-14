@@ -93,7 +93,7 @@ fn source_scene_snapshot_and_external_mutation() {
     let mut vm = Vm::new();
     let empty = vm.display_snapshot(640, 480).expect("snapshot API");
     assert_eq!(empty.faces[0].family, "Liberation Mono");
-    assert_eq!(empty.faces[0].pixel_size, 20.0);
+    assert_eq!(empty.faces[0].pixel_size.to_bits(), 20.0_f32.to_bits());
     vm.eval_source(SCENE).expect("source scene");
     let s = vm.display_snapshot(640, 480).unwrap();
     assert_eq!(s.text.utf8, "Ωμέγα Hello\n");

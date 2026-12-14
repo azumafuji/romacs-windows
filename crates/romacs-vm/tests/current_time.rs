@@ -1,5 +1,5 @@
 use romacs_vm::Vm;
-use std::time::{SystemTime, UNIX_EPOCH};
+include!("support/clock.rs");
 include!("support/eval_signal.rs");
 
 // CLOCK_REALTIME, like GNU current_timespec, may be stepped by the OS. The
@@ -8,13 +8,6 @@ include!("support/eval_signal.rs");
 
 fn eval(vm: &mut Vm, source: &str) -> String {
     eval_signal(vm, source, "ERROR:")
-}
-
-fn now_nanos() -> i128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos() as i128
 }
 
 #[test]

@@ -7,6 +7,7 @@
 //! directory), the cases on those run too.
 use romacs_vm::Vm;
 include!("support/eval.rs");
+include!("support/pixels.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 #[path = "support/own_test.rs"]
@@ -387,7 +388,7 @@ impl romacs_vm::LayoutHost for Cells {
     fn lay_out(&mut self, frame: &romacs_layout_input::FrameSnapshot, _: &dyn romacs_layout_input::Columns) -> Result<Vec<romacs_vm::WindowEnd>, String> {
         let w = &frame.windows[0].snapshot;
         let len = w.text.utf8.len();
-        Ok(vec![romacs_vm::WindowEnd { id: w.id, end: len, visible_end: len, body_height: w.height as f32, rows: vec![], origin_y: 0.0, point: None }])
+        Ok(vec![romacs_vm::WindowEnd { id: w.id, end: len, visible_end: len, body_height: pixels(w.height), rows: vec![], origin_y: 0.0, point: None }])
     }
     fn query(&mut self, view: &dyn romacs_layout_input::TextView, ctx: &romacs_layout_input::WindowCtx<'_>, columns: &dyn romacs_layout_input::Columns, query: romacs_layout_input::Query) -> Result<romacs_layout_input::Reply, String> {
         romacs_layout::LayoutEngine::cells(25, 10).query(view, ctx, columns, query)

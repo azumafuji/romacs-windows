@@ -376,7 +376,7 @@ fn walk_twins(
     reuses: &mut Session, full: &mut Session, name: &str,
     make: fn(&mut Session), settings: &str, steps: &[String],
 ) -> usize {
-    let mut reused = 0;
+    let mut hits = 0;
     for s in [&mut *reuses, &mut *full] {
         s.eval("(setq-default mode-line-format \"band\")");
         make(s);
@@ -387,13 +387,13 @@ fn walk_twins(
         let before = reuses.count("windows-reused");
         reuses.eval(step);
         let shown = reuses.shown();
-        reused += usize::from(reuses.count("windows-reused") > before);
+        hits += usize::from(reuses.count("windows-reused") > before);
         full.eval(step);
         full.eval("(force-window-update)");
         assert_eq!(shown, full.shown(), "{name}, {settings}: step {at}, {step}");
     }
-    eprintln!("{name}, {settings}: {reused} of {} steps reused", steps.len());
-    reused
+    eprintln!("{name}, {settings}: {hits} of {} steps reused", steps.len());
+    hits
 }
 
 /// Every position of the window's first 120 characters, then the moves that
@@ -449,13 +449,13 @@ fn walk_trial(
     reuses: &mut Session, full: &mut Session, name: &str,
     make: fn(&mut Session), settings: &str, steps: &[String],
 ) -> usize {
-    let reused = walk_twins(reuses, full, name, make, settings, steps);
+    let hits = walk_twins(reuses, full, name, make, settings, steps);
     for s in [reuses, full] {
         s.discard(name);
         // Switching buffers resets horizontal scroll. Vertical scroll belongs to the window.
         s.vm.eval_source("(set-window-vscroll nil 0 t)").unwrap();
     }
-    reused
+    hits
 }
 
 #[test]
@@ -563,9 +563,10 @@ impl romacs_vm::DisplayHost for Decoder {
     fn char_font(&mut self, face: &romacs_vm::FaceFont, ch: char) -> Option<(romacs_vm::OpenedFont, u32)> { self.pgtk.char_font(face, ch) }
     fn decode_image(&mut self, query: romacs_vm::ImageQuery) -> Result<romacs_vm::ImageFacts, String> {
         let romacs_vm::ImageSource::File(path) = query.source else { return Err("no file".into()) };
-        let width = std::fs::metadata(path).map_err(|e| e.to_string())?.len() as u32;
+        let bytes = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+        let width = u32::try_from(bytes).map_err(|e| e.to_string())?;
         self.next += 1;
-        Ok(romacs_vm::ImageFacts { id: self.next, width, height: 20, mask: false, metadata: Default::default(), pending: false, background: None })
+        Ok(romacs_vm::ImageFacts { id: self.next, width, height: 20, mask: false, metadata: romacs_display_protocol::image::ImageEmbeddedMetadata::EMPTY, pending: false, background: None })
     }
 }
 fn imaged() -> Session {
@@ -593,19 +594,19 @@ fn compare_row_change(
     };
     let before = reuses.count("windows-reused");
     for at in 0..3 {
-        let (reused, forced) = step(reuses, full, "(forward-char 1)");
-        assert_eq!(reused, forced, "{name}: step {at}, before the change");
+        let (shown, forced) = step(reuses, full, "(forward-char 1)");
+        assert_eq!(shown, forced, "{name}: step {at}, before the change");
     }
     assert!(reuses.count("windows-reused") > before, "{name}: the window is reused before the change");
     let rebuilt = reuses.count("windows-rebuilt");
     for s in [&mut *reuses, &mut *full] { s.eval(change); }
-    let (reused, forced) = step(reuses, full, motion);
-    assert_eq!(reused, forced, "{name}: the change {change} shows, point {point}");
+    let (shown, forced) = step(reuses, full, motion);
+    assert_eq!(shown, forced, "{name}: the change {change} shows, point {point}");
     assert!(reuses.count("windows-rebuilt") > rebuilt, "{name}: {change} is converted for, point {point}");
     let before = reuses.count("windows-reused");
     for at in 0..4 {
-        let (reused, forced) = step(reuses, full, "(forward-char 1)");
-        assert_eq!(reused, forced, "{name}: step {at}, after the change");
+        let (shown, forced) = step(reuses, full, "(forward-char 1)");
+        assert_eq!(shown, forced, "{name}: step {at}, after the change");
     }
     assert!(reuses.count("windows-reused") > before, "{name}: the window is reused again after {change}");
 }
@@ -746,8 +747,8 @@ fn a_flushed_image_shows_where_the_window_is_reused() {
             std::fs::write(&file, vec![b'x'; then]).unwrap();
             for s in [&mut reuses, &mut full] { s.eval("(image-flush image-spec t)"); s.eval(point); }
             full.eval("(force-window-update)");
-            let (reused, forced) = (reuses.shown(), full.shown());
-            assert_eq!(reused, forced, "{name}: the flushed image shows, point {moved}");
+            let (shown, forced) = (reuses.shown(), full.shown());
+            assert_eq!(shown, forced, "{name}: the flushed image shows, point {moved}");
         }
         std::fs::remove_file(&file).unwrap();
     }
@@ -765,9 +766,9 @@ fn an_image_whose_file_appears_is_shown_where_the_window_is_reused() {
     std::fs::write(&file, vec![b'x'; 33]).unwrap();
     for s in [&mut reuses, &mut full] { s.eval("(image-flush image-spec t)"); s.eval("(forward-char 1)"); }
     full.eval("(force-window-update)");
-    let (reused, forced) = (reuses.shown(), full.shown());
+    let (shown, forced) = (reuses.shown(), full.shown());
     std::fs::remove_file(&file).unwrap();
-    assert_eq!(reused, forced, "the file that appeared shows");
+    assert_eq!(shown, forced, "the file that appeared shows");
 }
 
 /// One image descriptor shown in a buffer and in its indirect clone, as EWW's

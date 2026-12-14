@@ -324,7 +324,7 @@ fn child_frames_have_their_own_opacity() {
     assert_eq!(answer.display().unwrap(),
                "(50 70 (args-out-of-range 0 100) (wrong-type-argument numberp a) 3 nil (40 . 60) (args-out-of-range 0.0 1.0) 1.5 nil)");
     let snapshot = vm.frame_snapshot(800, 600).unwrap();
-    assert_eq!(snapshot.background_alpha, 1.0, "the host frame keeps its own");
+    assert_eq!(snapshot.background_alpha.to_bits(), 1.0_f32.to_bits(), "the host frame keeps its own");
     assert_eq!(snapshot.children.iter().map(|c| c.background_alpha).collect::<Vec<_>>(), [0.5]);
     let id = snapshot.children[0].id;
     assert_eq!(*setters.borrow(), [(id, [0.7, 0.7], 0.2), (id, [0.4, 0.6], 0.2)]);

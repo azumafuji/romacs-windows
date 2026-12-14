@@ -121,10 +121,10 @@ fn unchanged_redisplay_calls_nothing() {
 fn first_snapshot_shows_the_fontified_faces() {
     let mut vm = romacs_vm(CASES[0].1);
     let snapshot = vm.display_snapshot(400, 200).unwrap();
-    let red = snapshot.faces.iter().position(|face| face.foreground == [255, 0, 0]).expect("the red face") as u32;
+    let red = snapshot.faces.iter().position(|face| face.foreground == [255, 0, 0]).expect("the red face");
     let start = snapshot.start_byte;
     let run = snapshot.text.face_runs.iter().find(|run| run.bytes.start == start).unwrap();
-    assert_eq!((run.bytes.clone(), run.face.0), (start..start + 4, red));
+    assert_eq!((run.bytes.clone(), run.face.0), (start..start + 4, u32::try_from(red).unwrap()));
 }
 
 /// Collections inside the functions move nothing redisplay still reads.
