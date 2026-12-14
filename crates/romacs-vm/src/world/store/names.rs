@@ -7,6 +7,16 @@ pub(super) fn world_file(name: &str) -> Option<(&str, &str)> {
     key.bytes().all(|b| b.is_ascii_hexdigit()).then_some((key, suffix))
 }
 
+/// Whether NAME is a digest-cache entry's: `identity_name`'s shape.
+pub(super) fn identity_entry(name: &str) -> bool {
+    // A file read's entry (`World::read_entry`) is named alike, prefixed.
+    let name = name.strip_prefix("read-").unwrap_or(name);
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let fields: Vec<&str> = name.split('-').collect();
+    fields.len() == 5 && fields[..3].iter().all(|f| digits(f))
+        && fields[3..].iter().all(|f| f.split_once('.').is_some_and(|(a, b)| digits(a) && digits(b)))
+}
+
 #[test]
 fn a_world_file_needs_a_hex_key_and_a_dot() {
     let key = "a".repeat(64);
