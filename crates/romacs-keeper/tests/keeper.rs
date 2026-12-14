@@ -37,7 +37,7 @@ impl Fixture {
     fn under(depth: &Path, idle_ms: u64) -> Self {
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
         let dir = runtime.join(format!("rk{}-{}", std::process::id(), FIXTURES.fetch_add(1, Ordering::SeqCst)));
-        std::fs::create_dir_all(dir.join(depth)).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
         let socket = dir.join(depth).join("keeper.sock");
         let idle = idle_ms.to_string();
         let status = if std::env::var_os("ROMACS_KEEPER_TEST_UNIT").is_some() {
@@ -55,6 +55,16 @@ impl Fixture {
     fn client(&self) -> Client { Client::attach(&self.socket).unwrap() }
 
     fn session(&self) -> Session { Session::start(&self.socket) }
+}
+
+#[test]
+fn a_keeper_started_first_creates_a_private_server_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let keeper = Fixture::under(Path::new("romacs/work"), 60_000);
+    for path in ["romacs", "romacs/work"] {
+        let mode = std::fs::metadata(keeper.dir.join(path)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
 }
 
 impl Drop for Fixture {

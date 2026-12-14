@@ -80,7 +80,10 @@ fn serve(table: Table, build: Build) -> Result<(), String> {
 fn start(socket: &Path, detaching: bool, idle_ms: Option<u64>, build: Build) -> Result<(), String> {
     let mut report = if detaching { Some(detached().map_err(|e| e.to_string())?) } else { None };
     let mut ready = || { if let Some(mut report) = report.take() { let _ = report.write_all(b"ready"); } };
-    if let Some(parent) = socket.parent() { std::fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+    if let Some(parent) = socket.parent() {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent).map_err(|e| e.to_string())?;
+    }
     let Some(lock) = lock(socket).map_err(|e| e.to_string())? else {
         // Another keeper serves this socket, or is about to.
         ready();
