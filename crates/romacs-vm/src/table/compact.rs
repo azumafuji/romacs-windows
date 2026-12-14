@@ -48,7 +48,7 @@ impl<T> Table<T> {
             i += 1;
             live
         });
-        self.watch.compact_keep(&map.indices, 1 << (crate::list_index::Kind::Syntax as usize));
+        self.watch.compact(map);
         self.dense();
     }
     /// N fillers in front of every entry, which move up past them.

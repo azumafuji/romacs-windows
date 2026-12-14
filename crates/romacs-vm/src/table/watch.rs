@@ -60,21 +60,20 @@ impl Watch {
     pub(crate) fn stores(&self, kind: usize) -> u64 {
         self.stores[kind]
     }
-    /// Pack marks for surviving entries in retain order, preserving only bits in `keep_mask`.
-    pub(crate) fn compact_keep(&mut self, map: &[usize], keep_mask: u8) {
-        if self.marks.is_empty() { return; }
-        let mut next = Vec::new();
-        let mut dst = 0usize;
-        for (old, &mapped) in map.iter().enumerate() {
-            if mapped == usize::MAX { continue; }
-            let kept = self.marks.get(old).copied().unwrap_or(0) & keep_mask;
-            if kept != 0 {
-                if next.len() <= dst { next.resize(dst + 1, 0); }
-                next[dst] = kept;
-            }
-            dst += 1;
+    /// Syntax properties outlive a collection. All other indexes rebuild.
+    /// Pack marks in place, before the table prepends the padding slots.
+    pub(super) fn compact(&mut self, map: &super::Relocation) {
+        let syntax = 1 << (crate::list_index::Kind::Syntax as usize);
+        let mut len = 0;
+        for old in 0..self.marks.len() {
+            let Some(destination) = map.destination(old) else { continue };
+            // Removing holes never moves an entry ahead of the read cursor.
+            let dense = destination - map.padding;
+            let kept = self.marks[old] & syntax;
+            self.marks[dense] = kept;
+            if kept != 0 { len = dense + 1; }
         }
-        self.marks = next;
+        self.marks.truncate(len);
     }
     /// Shift watch marks up by N slots when entries are prepended.
     pub(crate) fn prepend(&mut self, n: usize) {

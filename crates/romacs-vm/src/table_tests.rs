@@ -711,6 +711,25 @@ fn a_changed_table_is_not_held() {
 }
 
 #[test]
+fn compaction_moves_syntax_watches_but_drops_collection_scoped_indexes() {
+    let syntax = crate::list_index::Kind::Syntax as usize;
+    let features = crate::list_index::Kind::Features as usize;
+    let mut t = conses(10);
+    for old in [1, 3, 5, 6, 9] { t.mark(old); }
+    for old in [0, 1, 3, 4, 6, 8] { t.watch.watch(old, syntax); }
+    for old in [1, 5, 9] { t.watch.watch(old, features); }
+    let map = t.compaction_map(2);
+    t.collector_compact(&map, |_| {});
+    t.collector_prepend(map.padding, || (Value::NIL, Value::NIL));
+    assert_eq!(t.len(), 7);
+    for (i, stores) in [0, 0, 1, 2, 2, 3, 3].into_iter().enumerate() {
+        t.set_car(i, Value::TRUE);
+        assert_eq!(t.watch.stores(syntax), stores, "slot {i}");
+        assert_eq!(t.watch.stores(features), 0, "slot {i}");
+    }
+}
+
+#[test]
 fn padded_compaction_and_slot_reuse_keep_syntax_watches_exact() {
     let syntax = crate::list_index::Kind::Syntax as usize;
     let mut t = conses(6);
