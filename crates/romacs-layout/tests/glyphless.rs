@@ -3,7 +3,7 @@
 //! and never stops layout.
 pub mod support;
 
-use romacs_display_protocol::{FrameGlyph, FrameGlyphBuffer};
+use romacs_display_protocol::{FrameGlyph, FrameGlyphBuffer, Px};
 use romacs_layout::LayoutEngine;
 use romacs_layout_input::{BandMarks, Face, FaceHandle, FaceRun, FrameSnapshot, MeasureInput, NoFont, PaneHeaderSnapshot,
     PaneHeaders, Segment, TabBarSnapshot, WindowSnapshot};
@@ -65,7 +65,7 @@ fn hex_code_paints_a_box_of_the_code_as_wide_as_measured() {
     let shown = chars(&frame);
     let (a, b) = (shown.iter().find(|c| c.0 == 'a').unwrap(), shown.iter().find(|c| c.0 == 'b').unwrap());
     // `b' starts where the glyph the measurement answered ends.
-    assert_eq!(b.1 - (a.1 + a.3), widths[1] as f32, "{shown:?} {widths:?}");
+    assert_eq!(Px(b.1 - (a.1 + a.3)), Px(support::px(widths[1])), "{shown:?} {widths:?}");
     assert!(widths[1] > widths[0], "GNU's two rows of four digits and bars are wider than a cell here: {widths:?}");
     // Its code in two rows, "03" over "78", in smaller characters, inside it.
     let digits: Vec<_> = shown.iter().filter(|c| c.1 > a.1 && c.1 < b.1).collect();
@@ -75,8 +75,8 @@ fn hex_code_paints_a_box_of_the_code_as_wide_as_measured() {
     let bars = bars(&frame, [255, 255, 255]);
     let x0 = a.1 + a.3;
     assert_eq!(bars.len(), 4, "{bars:?}");
-    assert!(bars.iter().all(|&(x, _, w, h)| x >= x0 && x + w <= b.1 && (w == 1.0 || h == 1.0)), "{bars:?}");
-    assert!(bars.iter().any(|&(x, _, w, _)| x == x0 && w == widths[1] as f32), "{bars:?}");
+    assert!(bars.iter().all(|&(x, _, w, h)| x >= x0 && x + w <= b.1 && (w.eq(&1.0) || h.eq(&1.0))), "{bars:?}");
+    assert!(bars.iter().any(|&(x, _, w, _)| (x, w) == (x0, support::px(widths[1]))), "{bars:?}");
     // The mode line shows one too.
     assert!(frame.glyph_list().iter().any(|g| matches!(g, FrameGlyph::Char { char: '7', row_role: romacs_display_protocol::GlyphRowRole::ModeLine, .. })));
     // Nothing is drawn for the character itself.

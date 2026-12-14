@@ -2,7 +2,7 @@
 //! xdisp.c `display_tab_bar`), on a 10-pixel cell.
 pub mod support;
 
-use romacs_display_protocol::{FrameGlyph, frame_glyphs::{FringeSide, GlyphRowRole}};
+use romacs_display_protocol::{BoxVerticalEdges, FrameGlyph, Px, frame_glyphs::{FringeSide, GlyphRowRole}};
 use romacs_layout_input::{BandMarks, BitmapAlign, Face, FaceHandle, FaceRun, FrameSnapshot, FringeBitmap, Indicators, LineWrap,
     PaneHeaderSnapshot, PaneHeaders, Pill, Segment, TabBarSnapshot, TextSlice, WindowChrome, WindowSnapshot};
 
@@ -65,7 +65,7 @@ fn extents(painted: &romacs_display_protocol::FrameGlyphBuffer, band: &Band) -> 
     let places = header.places(&vec![shown[0].1; header.text.utf8.chars().count()]);
     let [_, centre, _, right, _] = header.marks.zones(&header.text);
     let markers: Vec<usize> = centre.chain(right).collect();
-    let places: Vec<_> = places.into_iter().map(|p| p.map(|(x, w)| (band.x as f32 + x, w))).collect();
+    let places: Vec<_> = places.into_iter().map(|p| p.map(|(x, w)| (support::px(band.x) + x, w))).collect();
     let drawn: Vec<(f32, f32)> = places.iter().enumerate().filter(|(i, _)| !markers.contains(i)).filter_map(|(_, p)| *p).collect();
     assert_eq!(shown.iter().map(|g| g.0).collect::<Vec<_>>(), drawn.iter().map(|g| g.0).collect::<Vec<_>>(), "painted where placed");
     (places, markers)
@@ -172,8 +172,8 @@ fn the_tab_bar_paints_its_row_above_the_windows() {
     assert_eq!(chars(&painted, GlyphRowRole::TabBar), " a  b ");
     let extents = romacs_layout::tab_bar_extents(&painted);
     assert_eq!(extents.len(), 6);
-    assert_eq!(extents[0].0, 0.0);
-    assert!(extents.windows(2).all(|w| w[0].0 + w[0].1 == w[1].0));
+    assert_eq!(Px(extents[0].0), Px(0.0));
+    assert!(extents.windows(2).all(|w| (w[0].0 + w[0].1).eq(&w[1].0)));
 }
 
 /// A pane header (VM2-PANE-HEADER): its band where the snapshot puts it,
@@ -194,7 +194,7 @@ fn a_header_paints_its_band_and_clips_its_text() {
     let shown = chars(&painted, GlyphRowRole::TabLine);
     assert!(shown.len() < 16 && "abcdefghijklmnop".starts_with(&shown), "{shown}");
     assert_eq!((extents.len(), marker), (16, vec![]));
-    assert_eq!(extents[0].unwrap().0, 4.0 + 12.0, "inside the padding");
+    assert_eq!(Px(extents[0].unwrap().0), Px(4.0 + 12.0), "inside the padding");
     assert!(extents[shown.len() - 1].is_some_and(|(x, w)| x + w <= 4.0 + 108.0 - 12.0));
     assert!(extents[shown.len()..].iter().all(Option::is_none));
     let ground = painted.glyph_list().iter().any(|g| matches!(g, FrameGlyph::Background { bounds, .. }
@@ -222,7 +222,7 @@ fn a_header_s_overline_runs_across_it() {
             face: FaceHandle(0), faces: vec![bar_face], marks: BandMarks::default(),
         });
         lay_out(snapshot).glyph_list().iter().filter_map(|g| match g {
-            FrameGlyph::Background { bounds, color } if bounds.height == 1.0 => Some((bounds.x, bounds.y, bounds.width, *color)),
+            FrameGlyph::Background { bounds, color } if bounds.height.eq(&1.0) => Some((bounds.x, bounds.y, bounds.width, *color)),
             _ => None,
         }).collect::<Vec<_>>()
     };
@@ -285,7 +285,7 @@ fn a_header_splits_at_its_marker() {
     assert_eq!(index, vec![4]);
     let (right_x, right_w) = extents[7].unwrap();
     assert!((right_x + right_w - (116.0 - 12.0)).abs() < 0.01, "{extents:?}");
-    assert_eq!(extents[0].unwrap().0, 12.0, "inside the padding");
+    assert_eq!(Px(extents[0].unwrap().0), Px(12.0), "inside the padding");
     let (gap_x, gap_w) = extents[4].unwrap();
     assert!((gap_x + gap_w - extents[5].unwrap().0).abs() < 0.01);
     // A left side too long for the room: a prefix of it, no right side over it.
@@ -317,16 +317,16 @@ fn a_header_draws_pills_and_icons() {
     }).collect();
     let fill = painted.rounded_fills[0];
     assert_eq!((fill.radius, fill.color), (6.0, romacs_display_protocol::Color::from_pixel(0x5a_14_14)));
-    assert_eq!(fill.bounds.x, glyphs[1].3, "{:?}", glyphs[1]);
+    assert_eq!(Px(fill.bounds.x), Px(glyphs[1].3), "{:?}", glyphs[1]);
     assert!((fill.bounds.x + fill.bounds.width - (glyphs[2].3 + glyphs[2].2)).abs() < 0.01);
     assert!(fill.bounds.y > 150.0 && fill.bounds.y + fill.bounds.height < 170.0);
     // The pill's text in its own foreground; outside it, the face's.
     assert_eq!(painted.faces[&glyphs[1].1].foreground, romacs_display_protocol::Color::from_pixel(0x01_02_03));
     assert_ne!(painted.faces[&glyphs[3].1].foreground, romacs_display_protocol::Color::from_pixel(0x01_02_03));
     assert_eq!(glyphs[3].0, '\u{F0CFB}');
-    assert_eq!(glyphs[3].2, glyphs[0].2, "an icon is one column");
+    assert_eq!(Px(glyphs[3].2), Px(glyphs[0].2), "an icon is one column");
     // The accent block: the second background, 3 pixels at the left edge.
-    assert!(painted.glyph_list().iter().any(|g| matches!(g, FrameGlyph::Background { bounds, .. } if bounds.y == 150.0 && bounds.width == 3.0)));
+    assert!(painted.glyph_list().iter().any(|g| matches!(g, FrameGlyph::Background { bounds, .. } if bounds.y.eq(&150.0) && bounds.width.eq(&3.0))));
 }
 
 /// A header's centred zone (modeline.md §14): the characters after
@@ -370,11 +370,11 @@ fn an_icon_in_text_paints_and_measures_one_column() {
         _ => None,
     }).collect();
     assert_eq!(widths.iter().map(|w| w.0).collect::<String>(), text);
-    assert_eq!(widths[1].1, widths[0].1, "an icon is one column: {widths:?}");
+    assert_eq!(Px(widths[1].1), Px(widths[0].1), "an icon is one column: {widths:?}");
     let input = support::measure_input(snapshot.text, snapshot.faces);
     let measured = romacs_layout::LayoutEngine::new().unwrap().measure(&input, &romacs_layout_input::OneColumn).unwrap();
     let advances: Vec<u32> = measured.glyphs.iter().map(|g| g.0).collect();
-    assert_eq!(advances, widths.iter().map(|w| w.1.round() as u32).collect::<Vec<_>>());
+    assert_eq!(advances, widths.iter().map(|w| support::whole(w.1.round())).collect::<Vec<_>>());
 }
 
 /// Panes (VM2-PANE-CHROME): each window's box, fringes included, but the
@@ -404,7 +404,7 @@ fn every_window_but_the_mini_window_is_a_pane() {
 /// edge inside it: text over a boxed `tab-bar` takes its box.
 #[test]
 fn the_tab_bar_s_boxed_text_is_one_box_run() {
-    use romacs_display_protocol::BoxVerticalEdges::{self, Left, Neither, Right};
+    use BoxVerticalEdges::{Left, Neither, Right};
     use romacs_layout_input::{BoxLine, Decor};
     let boxed = Face { decor: Decor { boxed: Some(BoxLine { vertical: 1, horizontal: 1, color: Some([200, 10, 10]), style: 1 }), ..Default::default() },
                        ..face([200; 3], [30, 40, 50]) };
@@ -418,6 +418,25 @@ fn the_tab_bar_s_boxed_text_is_one_box_run() {
     assert_eq!(cells[..3], [Left, Neither, Right]);
 }
 
+type Cell = (f32, char, BoxVerticalEdges, f32, f32, Option<f32>);
+
+// What the bar paints, in x order: a character or `_' for a stretch,
+// its edges, its top and bottom, and a character's baseline.
+fn bar_cells(bar: Band) -> Vec<Cell> {
+    let mut snapshot = frame(window("x", LineWrap::Window), None);
+    set_header(&mut snapshot, bar);
+    let painted = lay_out(snapshot);
+    let mut cells: Vec<Cell> = painted.glyph_list().iter().filter_map(|g| match g {
+        FrameGlyph::Char { char, x, y, height, baseline, box_vertical_edges, row_role: GlyphRowRole::TabLine, .. } =>
+            Some((*x, *char, *box_vertical_edges, *y, *y + *height, Some(*baseline))),
+        FrameGlyph::Stretch { x, y, height, box_vertical_edges, row_role: GlyphRowRole::TabLine, .. } =>
+            Some((*x, '_', *box_vertical_edges, *y, *y + *height, None)),
+        _ => None,
+    }).collect();
+    cells.sort_by(|a, b| a.0.total_cmp(&b.0));
+    cells
+}
+
 /// A boxed band is one box run, as a mode line is: its characters and the
 /// stretches filling its room, every cell the band's height on one
 /// baseline, and no character a box of its own, as each was. A segment
@@ -425,7 +444,7 @@ fn the_tab_bar_s_boxed_text_is_one_box_run() {
 /// is not painted against it.
 #[test]
 fn a_bar_s_box_is_one_run_and_a_segment_s_its_own() {
-    use romacs_display_protocol::BoxVerticalEdges::{self, Both, Left, Neither, Right};
+    use BoxVerticalEdges::{Both, Left, Neither, Right};
     use romacs_layout_input::{BoxLine, Decor};
     let line = |color, width| Decor { boxed: Some(BoxLine { vertical: width, horizontal: width, color: Some(color), style: 1 }), ..Default::default() };
     let boxed = |decor| Face { decor, ..face([200; 3], [30, 40, 50]) };
@@ -434,55 +453,38 @@ fn a_bar_s_box_is_one_run_and_a_segment_s_its_own() {
         text: TextSlice { face_runs: runs, ..support::slice(text) },
         face: FaceHandle(0), faces, marks,
     };
-    // What the bar paints, in x order: a character or `_' for a stretch,
-    // its edges, its top and bottom, and a character's baseline.
-    let cells = |bar| {
-        let mut snapshot = frame(window("x", LineWrap::Window), None);
-        set_header(&mut snapshot, bar);
-        let painted = lay_out(snapshot);
-        let mut cells: Vec<(f32, char, BoxVerticalEdges, f32, f32, Option<f32>)> = painted.glyph_list().iter().filter_map(|g| match g {
-            FrameGlyph::Char { char, x, y, height, baseline, box_vertical_edges, row_role: GlyphRowRole::TabLine, .. } =>
-                Some((*x, *char, *box_vertical_edges, *y, *y + *height, Some(*baseline))),
-            FrameGlyph::Stretch { x, y, height, box_vertical_edges, row_role: GlyphRowRole::TabLine, .. } =>
-                Some((*x, '_', *box_vertical_edges, *y, *y + *height, None)),
-            _ => None,
-        }).collect();
-        cells.sort_by(|a, b| a.0.total_cmp(&b.0));
-        cells
-    };
-    type Cell = (f32, char, BoxVerticalEdges, f32, f32, Option<f32>);
     let shape = |cells: &[Cell]| cells.iter().map(|c| (c.1, c.2)).collect::<Vec<_>>();
     // The band's box over a segment with its own: one baseline, and every
     // cell fills the band, the box's lines on its edges.
     let own = vec![FaceRun { bytes: 0..2, face: FaceHandle(1) }];
     let two = || vec![boxed(line([200, 10, 10], 1)), boxed(line([10, 200, 10], 1))];
-    let shown = cells(bar("abcd", own.clone(), two(), BandMarks::default()));
+    let shown = bar_cells(bar("abcd", own.clone(), two(), BandMarks::default()));
     assert_eq!(shape(&shown), [('_', Both), ('a', Left), ('b', Right), ('c', Left), ('d', Neither), ('_', Right)], "{shown:?}");
-    assert!(shown.iter().all(|c| c.3 == 150.0 && c.4 == 172.0), "{shown:?}");
+    assert!(shown.iter().all(|c| (c.3, c.4) == (150.0, 172.0)), "{shown:?}");
     let baselines: Vec<_> = shown.iter().filter_map(|c| c.5).collect();
-    assert!(baselines.windows(2).all(|w| w[0] == w[1]), "{baselines:?}");
+    assert!(baselines.windows(2).all(|w| w[0].eq(&w[1])), "{baselines:?}");
     // A character whose face has no box stays in the band's run: a stretch
     // of the band's lies under it, as a mode line's faces merge over its own.
     let none = vec![boxed(line([200, 10, 10], 1)), boxed(Decor::default())];
-    let shown = cells(bar("ab", vec![FaceRun { bytes: 0..1, face: FaceHandle(1) }], none, BandMarks::default()));
+    let shown = bar_cells(bar("ab", vec![FaceRun { bytes: 0..1, face: FaceHandle(1) }], none, BandMarks::default()));
     let stretches: Vec<_> = shown.iter().filter(|c| c.1 == '_').map(|c| c.2).collect();
     assert_eq!(stretches, [Left, Neither, Right], "the run goes on under `a': {shown:?}");
     assert_eq!(shown.iter().find(|c| c.1 == 'b').map(|c| c.2), Some(Neither));
     // A band of no box: no stretches, and a segment's run ends with it.
     let plain = || vec![boxed(Decor::default()), boxed(line([10, 200, 10], 1))];
-    let shown = cells(bar("abcd", own.clone(), plain(), BandMarks::default()));
+    let shown = bar_cells(bar("abcd", own.clone(), plain(), BandMarks::default()));
     assert_eq!(shape(&shown).iter().take(2).copied().collect::<Vec<_>>(), [('a', Left), ('b', Right)]);
     assert!(!shown.iter().any(|c| c.1 == '_'));
     // A marker's room between two characters of one box, with no band box
     // to fill it: two runs.
     let marker = Segment { bytes: 1..2, name: "right-align".into(), pill: None };
     let all = vec![FaceRun { bytes: 0..3, face: FaceHandle(1) }];
-    let shown = cells(bar("a b", all, plain(), BandMarks { segments: vec![marker], icons: vec![] }));
+    let shown = bar_cells(bar("a b", all, plain(), BandMarks { segments: vec![marker], icons: vec![] }));
     assert_eq!(shape(&shown), [('a', Both), ('b', Both)], "{shown:?}");
     // A character the band clips ends the run before it.
     let long = "l".repeat(40);
     let run = vec![FaceRun { bytes: 0..40, face: FaceHandle(1) }];
-    let shown = cells(bar(&long, run, plain(), BandMarks::default()));
+    let shown = bar_cells(bar(&long, run, plain(), BandMarks::default()));
     assert_eq!(shown.last().map(|c| c.2), Some(Right), "{shown:?}");
 }
 

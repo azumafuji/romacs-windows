@@ -1,6 +1,6 @@
 pub mod support;
 
-use romacs_display_protocol::{Color, FrameGlyph, GlyphRowRole};
+use romacs_display_protocol::{Color, FrameGlyph, GlyphRowRole, Px, Rect};
 use romacs_layout_input::{Face, FaceHandle, FaceRun, TextSlice, WindowSnapshot};
 
 fn scene() -> WindowSnapshot {
@@ -33,9 +33,8 @@ fn busy_logo_area_stops_at_the_per_window_mode_line() {
     let area = frame.busy_logo_text_area.unwrap();
     let mode_line = frame.glyph_list().iter().filter(|g| g.row_role() == Some(GlyphRowRole::ModeLine))
         .find_map(FrameGlyph::clip_rect).unwrap();
-    assert_eq!((area.x, area.y, area.width), (5.0, 5.0, 100.0));
-    assert_eq!(area.height, ends[0].body_height);
-    assert_eq!(area.bottom(), mode_line.y);
+    assert_eq!(area, Rect::new(5.0, 5.0, 100.0, ends[0].body_height));
+    assert_eq!(Px(area.bottom()), Px(mode_line.y));
     assert!(area.bottom() < 65.0);
 }
 
@@ -73,28 +72,19 @@ fn band_is_bottom_anchored_font_measured_and_body_clipped() {
         })
         .expect("mode-line background missing");
     assert_eq!(color, Color::BLUE);
-    assert_eq!(bounds.x, 0.0);
-    assert_eq!(bounds.width, frame.width);
-    assert_eq!(bounds.y + bounds.height, frame.height);
-    let font = frame.fonts.values().find(|f| f.pixel_size == 30.0).unwrap();
-    assert_eq!(bounds.height, (font.ascent_px + font.descent_px).ceil());
+    assert_eq!((bounds.x, bounds.width), (0.0, frame.width));
+    assert_eq!(Px(bounds.bottom()), Px(frame.height));
+    let font = frame.fonts.values().find(|f| f.pixel_size.eq(&30.0)).unwrap();
+    assert_eq!(Px(bounds.height), Px((font.ascent_px + font.descent_px).ceil()));
     let mut band = String::new();
     let mut body = String::new();
     for glyph in &frame.glyph_list() {
-        if let FrameGlyph::Char {
-            char,
-            row_role,
-            clip_rect,
-            y,
-            face_id,
-            ..
-        } = glyph
-        {
+        if let FrameGlyph::Char { char, row_role, clip_rect, y, face_id, .. } = glyph {
             let clip = clip_rect.unwrap();
             if *row_role == GlyphRowRole::ModeLine {
                 band.push(*char);
                 assert_eq!(clip, bounds);
-                assert_eq!(*y, bounds.y);
+                assert_eq!(Px(*y), Px(bounds.y));
                 assert_eq!(frame.faces[face_id].background, Color::BLUE);
                 assert_eq!(frame.faces[face_id].id, *face_id);
                 if *char == 'Ω' {
@@ -112,8 +102,7 @@ fn band_is_bottom_anchored_font_measured_and_body_clipped() {
             } else {
                 body.push(*char);
                 assert_eq!(*row_role, GlyphRowRole::Text);
-                assert_eq!(clip.y, 0.0);
-                assert_eq!(clip.height, bounds.y);
+                assert_eq!((clip.y, clip.height), (0.0, bounds.y));
                 assert!(*y < bounds.y);
             }
         }
@@ -192,8 +181,8 @@ fn vscroll_moves_body_not_band_and_tiny_windows_are_clipped() {
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        positions(&next, GlyphRowRole::Text)[0],
-        positions(&first, GlyphRowRole::Text)[0] - 7.0
+        Px(positions(&next, GlyphRowRole::Text)[0]),
+        Px(positions(&first, GlyphRowRole::Text)[0] - 7.0)
     );
     assert_eq!(
         positions(&next, GlyphRowRole::ModeLine),
@@ -202,7 +191,7 @@ fn vscroll_moves_body_not_band_and_tiny_windows_are_clipped() {
     scrolled.height = 1;
     let tiny = romacs_layout::layout(&scrolled, 3).unwrap();
     assert!(positions(&tiny, GlyphRowRole::Text).is_empty());
-    assert!(tiny.glyph_list().iter().any(|g| matches!(g, FrameGlyph::Background { bounds, .. } if bounds.y == 0.0 && bounds.height == 1.0)));
+    assert!(tiny.glyph_list().iter().any(|g| matches!(g, FrameGlyph::Background { bounds, .. } if (bounds.y, bounds.height) == (0.0, 1.0))));
 }
 
 #[test]
@@ -257,7 +246,7 @@ fn header_line_is_top_anchored_and_its_faces_stay_the_windows() {
     }).collect();
     let band: String = chars.iter().filter(|c| c.1 == GlyphRowRole::HeaderLine).map(|c| c.0).collect();
     assert_eq!(band, "head");
-    let band_height = (frame.fonts.values().find(|f| f.pixel_size == 20.0).map(|f| f.ascent_px + f.descent_px).unwrap()).ceil();
+    let band_height = (frame.fonts.values().find(|f| f.pixel_size.eq(&20.0)).map(|f| f.ascent_px + f.descent_px).unwrap()).ceil();
     let first = chars.iter().find(|c| c.1 == GlyphRowRole::Text && c.3 == 1).unwrap();
     assert_eq!((first.0, first.2), ('b', band_height), "text starts below the header line");
     assert!(chars.iter().all(|c| c.1 != GlyphRowRole::HeaderLine || c.2 == 0.0));

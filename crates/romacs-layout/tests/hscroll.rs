@@ -4,7 +4,7 @@
 //! truncation glyph past a row's last position (`set_cursor_from_row`).
 pub mod support;
 
-use romacs_display_protocol::{FrameGlyph, frame_glyphs::{FringeSide, GlyphRowRole}};
+use romacs_display_protocol::{FrameGlyph, Px, frame_glyphs::{FringeSide, GlyphRowRole}};
 use romacs_layout_input::{BitmapAlign, Face, FaceHandle, FrameSnapshot, FringeBitmap, Hscroll, Indicators, LineWrap,
     WindowChrome, WindowEnd, WindowSnapshot};
 
@@ -12,7 +12,7 @@ fn face() -> Face {
     support::face("Liberation Mono", 16.0)
 }
 
-fn cell() -> f32 { romacs_layout::frame_metrics(&face()).unwrap().1 as f32 }
+fn cell() -> u32 { romacs_layout::frame_metrics(&face()).unwrap().1 }
 
 /// A window ten cells wide showing TEXT with point at byte POINT, scrolled
 /// HSCROLL cells (on point's row `POINT_ROW` cells), with 8-pixel fringes
@@ -20,7 +20,8 @@ fn cell() -> f32 { romacs_layout::frame_metrics(&face()).unwrap().1 as f32 }
 fn window(text: &str, point: usize, (hscroll, point_row): (u32, u32), fringes: bool) -> WindowSnapshot {
     let bitmap = |number| FringeBitmap { number, bits: vec![0x1800; 8], width: 8, align: BitmapAlign::Center, period: 0, face: FaceHandle(0) };
     let indicators = Indicators { truncation: [Some(bitmap(3)), Some(bitmap(4))], ..Indicators::default() };
-    let px = |cells: u32| cells * cell() as u32;
+    let column = cell();
+    let px = |cells: u32| cells * column;
     WindowSnapshot {
         point_byte: point,
         hscroll: Hscroll { rows: px(hscroll), point_row: px(point_row) },
@@ -48,17 +49,19 @@ fn lay_out(snapshot: WindowSnapshot) -> LaidOut {
     let frame = frame_of(snapshot);
     let color = romacs_display_protocol::Color::from_pixel(0xff_ff_ff);
     let (painted, mut ends) = romacs_layout::LayoutEngine::new().unwrap().layout_frame(&std::rc::Rc::new(frame), 1, Some((1, color))).unwrap();
-    let mut rows: Vec<(i64, Vec<(i64, char)>)> = vec![];
+    let mut rows: Vec<(i32, Vec<(i32, char)>)> = vec![];
     for g in &painted.glyph_list() {
         if let FrameGlyph::Char { char, x, y, row_role: GlyphRowRole::Text, .. } = g {
-            match rows.iter_mut().find(|(at, _)| *at == *y as i64) {
-                Some((_, row)) => row.push((*x as i64, *char)),
-                None => rows.push((*y as i64, vec![(*x as i64, *char)])),
+            let y = support::coordinate(*y);
+            let glyph = (support::coordinate(*x), *char);
+            match rows.iter_mut().find(|(at, _)| *at == y) {
+                Some((_, row)) => row.push(glyph),
+                None => rows.push((y, vec![glyph])),
             }
         }
     }
-    let rows = rows.into_iter().map(|(_, mut row)| { row.sort(); row.into_iter().map(|(_, c)| c).collect() }).collect();
-    let cursor = painted.window_cursors.first().map(|c| (c.x - x as f32, c.width));
+    let rows = rows.into_iter().map(|(_, mut row)| { row.sort_unstable(); row.into_iter().map(|(_, c)| c).collect() }).collect();
+    let cursor = painted.window_cursors.first().map(|c| (c.x - support::px(x), c.width));
     let marks = painted.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::FringeBitmap { bitmap_index, side, .. } => Some((*bitmap_index, *side)),
         _ => None,
@@ -80,7 +83,7 @@ fn scrolled_rows_show_from_the_scrolled_column_with_both_truncations() {
 #[test]
 fn the_cursor_stays_inside_the_text_area_and_reports_where_point_is() {
     let text = "abcdefghijklmnopqrstuvwxyz\n";
-    let c = cell();
+    let c = support::px(cell());
     // Point past the right edge: on the row's end, as GNU's glyph_after.
     let (_, cursor, _, end) = lay_out(window(text, 26, (0, 0), true));
     assert_eq!(cursor.map(|c| c.0), Some(10.0 * c), "in the right fringe after a full row");
@@ -97,7 +100,7 @@ fn the_cursor_stays_inside_the_text_area_and_reports_where_point_is() {
     // inverts; without fringes, the left truncation glyph.
     let (_, cursor, _, end) = lay_out(window(text, 2, (14, 14), true));
     assert_eq!(cursor.map(|c| c.0), Some(0.0));
-    assert_eq!(end.point.unwrap().line_x, 2.0 * c);
+    assert_eq!(Px(end.point.unwrap().line_x), Px(2.0 * c));
     assert_eq!(inverted(window(text, 2, (14, 14), true)), vec!['o']);
     assert_eq!(inverted(window(text, 2, (14, 14), false)), vec!['$']);
 }
@@ -137,7 +140,7 @@ fn a_left_truncation_glyph_stays_on_its_own_row() {
         FrameGlyph::Char { char: '$', x, y, .. } if *x == 0.0 => Some(*y),
         _ => None,
     }).collect();
-    let line = romacs_layout::frame_metrics(&face()).unwrap().0 as f32;
+    let line = support::px(romacs_layout::frame_metrics(&face()).unwrap().0);
     assert_eq!(marks.first(), Some(&0.0), "the first row's mark is at its row's top");
     assert!(marks.len() == 2 && marks[1] >= line, "the second row's mark is on the second row: {marks:?}");
 }
@@ -149,7 +152,7 @@ fn a_left_truncation_glyph_stays_on_its_own_row() {
 /// placed on the last layout, publishes the same cursor.
 #[test]
 fn a_cursor_clamped_off_a_partly_scrolled_character_shows_on_it() {
-    let c = cell();
+    let c = support::px(cell());
     // 15 px: one cell and a half, near enough, of any font that shows `b'
     // partly (asserted below).
     let half = |mut snapshot: WindowSnapshot| {
@@ -166,7 +169,7 @@ fn a_cursor_clamped_off_a_partly_scrolled_character_shows_on_it() {
     let (b, edge) = (char_x('b').expect("b partly shows"), 8.0);
     assert!(b < edge && b + c > edge, "b starts left of the text area ({b}) and shows its rest");
     let cursor = frame.active_cursor().unwrap();
-    assert_eq!(cursor.x, edge, "the cursor clamps to the text area");
+    assert_eq!(Px(cursor.x), Px(edge), "the cursor clamps to the text area");
     assert_eq!(cursor.char_cell, Some(romacs_display_protocol::CharCell { x: b, width: c, byte: Some(1) }), "on b, unclipped");
     assert_eq!(covered(&frame), vec!['b'], "not c, under the box at {}", char_x('c').unwrap());
     // From point on e, a move to b places only the cursor anew.
@@ -213,9 +216,10 @@ fn inverted_both_ways(at: impl Fn(usize) -> WindowSnapshot, from: usize, point: 
     covered(&whole)
 }
 
-/// The whole pixels in X, X in 0 to 65535.
+/// Floor a scroll distance to whole pixels, capped at the test's maximum.
 fn whole_px(x: f32) -> u32 {
-    (0..=u32::from(u16::MAX)).take_while(|&px| f64::from(px) <= f64::from(x)).last().unwrap()
+    assert!(x >= 0.0, "invalid scroll distance {x}");
+    support::whole(x.min(f32::from(u16::MAX)))
 }
 
 /// Point on `a`, wholly scrolled out, shows on `b`, the first glyph in
@@ -286,7 +290,7 @@ fn point_scrolled_out_onto_the_left_mark_sits_where_the_mark_does() {
     let scroll = whole_px(b - a);
     let window = |point| vm_window(insert, 0, scroll, point);
     let (whole, _) = romacs_layout::layout_frame_with_cursors(&frame_of(window(0)), 1, probe.id, color).unwrap();
-    assert_eq!(whole.active_cursor().unwrap().y, at(&whole, '$').1, "the cursor sits where `$` does");
+    assert_eq!(Px(whole.active_cursor().unwrap().y), Px(at(&whole, '$').1), "the cursor sits where `$` does");
     assert_eq!(inverted_both_ways(window, 3, 0), vec!['$']);
 }
 

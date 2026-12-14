@@ -114,3 +114,41 @@ pub fn measure_input(text: TextSlice, faces: Vec<Face>) -> MeasureInput {
         no_font: NoFont::default(),
     }
 }
+
+/// Fixture dimensions are small enough for an exact conversion to pixels.
+///
+/// # Panics
+/// If the dimension exceeds `u16::MAX`.
+#[must_use]
+pub fn px(n: u32) -> f32 {
+    let Ok(n) = u16::try_from(n) else {
+        panic!("fixture dimension out of range: {n}");
+    };
+    f32::from(n)
+}
+
+/// Group glyphs by whole pixel, truncating towards zero even left of the window.
+///
+/// # Panics
+/// If the coordinate is nonfinite or its magnitude exceeds `u16::MAX`.
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "discard subpixels after checking the fixture's coordinate range"
+)]
+pub fn coordinate(value: f32) -> i32 {
+    assert!(
+        value.abs() <= f32::from(u16::MAX),
+        "fixture coordinate out of range: {value}"
+    );
+    value as i32
+}
+
+/// The number of complete pixels or cells that fit, zero for negative space.
+///
+/// # Panics
+/// If the available space exceeds `u16::MAX`.
+#[must_use]
+pub fn whole(value: f32) -> u32 {
+    coordinate(value.max(0.0)).cast_unsigned()
+}

@@ -2,7 +2,7 @@
 //! painted, with point inside it on that glyph (GNU's composition).
 pub mod support;
 
-use romacs_display_protocol::{Color, FrameGlyph, FrameGlyphBuffer};
+use romacs_display_protocol::{Color, FrameGlyph, FrameGlyphBuffer, Px};
 use romacs_layout::LayoutEngine;
 use romacs_layout_input::{Face, FaceHandle, FaceRun, TextSlice, WindowSnapshot};
 use support::slice;
@@ -46,9 +46,9 @@ fn a_zwj_sequence_is_one_glyph_as_wide_as_measured() {
     let widths = measured(&text);
     // a, the sequence's five characters, b: the glyph at the first, the rest none.
     assert_eq!(widths.len(), 7);
-    assert_eq!(widths[1] as f32, shown[1].3);
+    assert_eq!(Px(support::px(widths[1])), Px(shown[1].3));
     assert!(widths[2..6].iter().all(|&w| w == 0), "{widths:?}");
-    assert_eq!(shown[2].2, shown[1].2 + shown[1].3, "b follows the one glyph");
+    assert_eq!(Px(shown[2].2), Px(shown[1].2 + shown[1].3), "b follows the one glyph");
 }
 
 #[test]
@@ -62,7 +62,7 @@ fn vs16_composes_its_base_for_the_emoji_presentation() {
     let published = frame.shaped_clusters.values().find_map(|by_text| by_text.get(HEART)).expect("VS-16's glyph is published");
     let emoji = &frame.fonts[&published[0].resolved_font_id];
     assert_ne!(emoji.family, "Liberation Mono", "{}", emoji.family);
-    assert_eq!(published[0].x_advance, shown[0].3, "measured as painted");
+    assert_eq!(Px(published[0].x_advance), Px(shown[0].3), "measured as painted");
 }
 
 #[test]
@@ -84,7 +84,7 @@ fn a_face_boundary_inside_vs16_keeps_the_emoji_glyph() {
         let frame = lay_out_in(TextSlice { face_runs: runs.clone(), ..slice(HEART) }, 0, 400, vec![face(), other]);
         let published = frame.shaped_clusters.values().find_map(|by_text| by_text.get(HEART)).unwrap_or_else(|| panic!("{runs:?}"));
         assert_ne!(frame.fonts[&published[0].resolved_font_id].family, "Liberation Mono", "{runs:?}");
-        assert_eq!(glyphs(&frame)[0].3, published[0].x_advance, "{runs:?}");
+        assert_eq!(Px(glyphs(&frame)[0].3), Px(published[0].x_advance), "{runs:?}");
     }
 }
 
@@ -94,7 +94,7 @@ fn no_row_breaks_inside_a_sequence_wider_than_the_window() {
     let glyph = glyphs(&wide)[0].3;
     let starts: Vec<usize> = FAMILY.char_indices().map(|(at, _)| at).collect();
     for at in starts {
-        let frame = lay_out_in(slice(format!("{FAMILY}\n")), at, glyph as u32 - 4, vec![face()]);
+        let frame = lay_out_in(slice(format!("{FAMILY}\n")), at, support::whole(glyph) - 4, vec![face()]);
         let cursor = &frame.window_cursors[0];
         assert_eq!((cursor.x, cursor.y), (0.0, 0.0), "point at byte {at}");
         assert_eq!(glyphs(&frame).iter().filter(|g| g.1.is_some()).count(), 1);

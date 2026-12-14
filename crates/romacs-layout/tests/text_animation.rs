@@ -4,7 +4,7 @@
 pub mod support;
 
 use romacs_display_protocol::text_animation::{LogoColours, TextAnimation, TextAnimationKind, clear, paint};
-use romacs_display_protocol::{Color, FrameGlyph, FrameGlyphBuffer};
+use romacs_display_protocol::{Color, FrameGlyph, FrameGlyphBuffer, Px};
 use romacs_layout_input::{Face, FaceRun, TextSlice, WindowSnapshot};
 
 fn window(text: &str, face_runs: Vec<FaceRun>) -> WindowSnapshot {
@@ -28,7 +28,7 @@ fn shown(frame: &FrameGlyphBuffer, row: u32) -> String {
         FrameGlyph::Char { slot_id, char, .. } if slot_id.window_id.get() == 7 && slot_id.row == row => Some((slot_id.col, *char)),
         _ => None,
     }).collect();
-    cells.sort();
+    cells.sort_unstable();
     cells.into_iter().map(|(_, c)| c).collect()
 }
 
@@ -60,7 +60,7 @@ fn the_block_shows_the_animation_cells_in_their_colours() {
     assert_eq!(glyph(&frame, 0, 2, face), plain, "an empty cell keeps the evaluator's face");
     // A cell row 1 had no glyph for is placed on the grid like its row's.
     let x = |row, col| glyph(&frame, row, col, |g| match g { FrameGlyph::Char { x, .. } => Some(*x), _ => None });
-    assert_eq!(x(1, 3), x(0, 3));
+    assert_eq!(Px(x(1, 3)), Px(x(0, 3)));
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn a_window_below_and_right_of_the_frame_corner_shows_its_block() {
             FrameGlyph::Char { slot_id, char, .. } if slot_id.window_id.get() == 9 => Some((slot_id.row, slot_id.col, *char)),
             _ => None,
         }).collect();
-        cells.sort();
+        cells.sort_unstable();
         let first = cells[0].0;
         (0..3).map(|r| cells.iter().filter(|c| c.0 == first + r).map(|c| c.2).collect()).collect()
     };

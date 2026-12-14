@@ -25,7 +25,10 @@ fn frame_layout_consumes_real_vm_window_tree() {
         FrameGlyph::Char { char, x, y, clip_rect, face_id, .. } => Some((*char, *x, *y, *clip_rect, *face_id)),
         _ => None,
     }).collect();
-    assert!(chars.iter().any(|(c, _, y, clip, _)| *c == 'L' && *y == upper as f32 && clip.is_some_and(|r| r.y == upper as f32)), "lower window must be offset/clipped: {chars:?}");
+    let lower_y = support::px(upper);
+    assert!(chars.iter().any(|(c, _, y, clip, _)| {
+        *c == 'L' && y.eq(&lower_y) && clip.is_some_and(|r| r.y.eq(&lower_y))
+    }), "lower window must be offset/clipped: {chars:?}");
     let end_of = |id| ends.iter().find(|end| end.id == id).map(|end| (end.end, end.visible_end));
     // Each window shows its whole text, end position included.
     assert_eq!(end_of(snapshot.windows[0].snapshot.id), Some((3, 4)));
@@ -127,7 +130,7 @@ fn margins_consuming_the_body_still_render_the_frame() {
     // The MUST: laying this out must succeed and keep the frame renderable.
     let (frame, ends) = romacs_layout::layout_frame(&snapshot, 11)
         .expect("a body consumed by margins must not fail layout");
-    assert_eq!((frame.width, frame.height), (width as f32, 300.0));
+    assert_eq!((frame.width, frame.height), (support::px(width), 300.0));
     assert_eq!(ends.len(), snapshot.windows.len(),
                "every window must still report a window-end");
     // An empty body displays nothing, so window-end equals window-start.
@@ -193,7 +196,7 @@ fn an_empty_body_positioned_outside_the_frame_still_renders() {
     // The MUST: this must lay out, not abort the frame.
     let (frame, ends) = romacs_layout::layout_frame(&snapshot, 11)
         .expect("an empty body outside the frame must not fail layout");
-    assert_eq!((frame.width, frame.height), (width as f32, 300.0));
+    assert_eq!((frame.width, frame.height), (support::px(width), 300.0));
     assert_eq!(ends.len(), snapshot.windows.len());
     for (placed, romacs_layout_input::WindowEnd { id, end, .. }) in snapshot.windows.iter().zip(&ends) {
         assert_eq!(*id, placed.snapshot.id);
@@ -212,10 +215,12 @@ fn background_opacity_reaches_every_paint() {
     support::set_geometry(&mut vm, 400, 300);
     let mut engine = romacs_layout::LayoutEngine::new().unwrap();
     let mut snapshot = vm.frame_snapshot(400, 300).unwrap();
-    assert_eq!(engine.layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap().0.background_alpha, 1.0);
+    let opacity = engine.layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap().0.background_alpha;
+    assert!(opacity.eq(&1.0), "expected opacity 1.0, got {opacity}");
     snapshot.background_alpha = 0.8;
     assert!(snapshot.lays_out_like(&snapshot.clone()), "opacity alone needs no new layout");
-    assert_eq!(engine.layout_frame(&std::rc::Rc::new(snapshot.clone()), 2, None).unwrap().0.background_alpha, 0.8);
+    let opacity = engine.layout_frame(&std::rc::Rc::new(snapshot.clone()), 2, None).unwrap().0.background_alpha;
+    assert!(opacity.eq(&0.8), "expected opacity 0.8, got {opacity}");
     // A child frame paints with its own.
     vm.eval_source("(romacs--create-frame `((parent-frame . ,(selected-frame)) (width . 10) (height . 3)))").unwrap();
     let mut snapshot = vm.frame_snapshot(400, 300).unwrap();

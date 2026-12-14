@@ -3,7 +3,7 @@
 //! frame's glyphs are the same with or without them.
 pub mod support;
 
-use romacs_display_protocol::{DisplayFrameId, FrameGlyph};
+use romacs_display_protocol::{DisplayFrameId, FrameGlyph, Px};
 use romacs_vm::Vm;
 
 fn chars(frame: &romacs_display_protocol::FrameGlyphBuffer) -> Vec<(char, f32, f32)> {
@@ -40,8 +40,8 @@ fn a_child_frame_is_laid_out_apart_over_an_unchanged_root() {
     assert_eq!(child.font_catalog_generation, root_after.font_catalog_generation, "a layer is drawn under its root's catalog");
     let rect = placement.outer_in_parent();
     assert_eq!((rect.x(), rect.y(), rect.width(), rect.height()),
-               (30.0, 5.0, (10 * column + 2) as f32, (2 * line + 2) as f32));
-    assert_eq!(child.border_width, 1.0);
+               (30.0, 5.0, support::px(10 * column + 2), support::px(2 * line + 2)));
+    assert_eq!(Px(child.border_width), Px(1.0));
     assert_eq!(child.background, romacs_display_protocol::Color::from_pixel(0x10_20_30));
     // The child's text starts inside its border, in its own coordinates.
     let text = chars(child);
@@ -76,7 +76,7 @@ fn a_layer_publishes_its_selection_band() {
     let (children, _) = engine.layout_children(&snapshot, 3, None).unwrap();
     let layer = children[0].layer;
     let band = layer.selection.expect("row 1 is shown");
-    assert_eq!((band.y, band.height), (line as f32, line as f32));
+    assert_eq!((band.y, band.height), (support::px(line), support::px(line)));
     assert_eq!(band.color, romacs_display_protocol::Color::from_pixel(0xff_00_00));
     // The window's whole width (no padding to inset into here), rounded;
     // the renderer draws it under the row's text.
@@ -97,7 +97,7 @@ fn a_layer_publishes_its_selection_band() {
     let child = &children[0];
     assert_eq!((child.layer.radius, child.layer.shadow, child.layer.glow),
                (12.0, Some([18.0, 6.0, 0.55]), Some(romacs_display_protocol::Color::from_pixel(0xd4_8a_20))));
-    assert_eq!(child.border_width, 0.0);
+    assert_eq!(Px(child.border_width), Px(0.0));
     // Its text's ink reaches into the padding, all but the layer's edge pixel.
     let clip = child.glyph_list().iter().find_map(|g| match g { FrameGlyph::Char { char: 'o', .. } => g.ink_clip(), _ => None }).unwrap();
     assert_eq!((clip.x, clip.x + clip.width), (1.0, child.width - 1.0), "{clip:?}");
