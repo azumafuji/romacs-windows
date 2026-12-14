@@ -26,7 +26,7 @@ fn face_at(snapshot: &WindowSnapshot, byte: usize) -> &Face {
 
 /// The end-of-line face of the row the newline at BYTE ends, if any.
 fn extend_at(snapshot: &WindowSnapshot, byte: usize) -> Option<&Face> {
-    snapshot.text.extends.iter().find(|e| e.byte as usize == byte).map(|e| &snapshot.faces[e.face.0 as usize])
+    snapshot.text.extends.iter().find(|e| e.byte == byte).map(|e| &snapshot.faces[e.face.0 as usize])
 }
 
 #[test]
