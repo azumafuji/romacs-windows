@@ -108,19 +108,24 @@ pub fn socket_path(name: &str) -> PathBuf {
 /// Refuse a server socket under a directory another user could have made
 /// or changed: without `$XDG_RUNTIME_DIR', each directory from the
 /// runtime directory down to SOCKET's must be a real directory, the
-/// effective uid's, mode 700, as romacs-server.el makes them.
+/// effective uid's. Older servers made only the leaf private. Their
+/// ancestors may be readable, but only the owner may write them.
 fn verify_private_dirs(socket: &Path) -> Result<(), String> {
     if std::env::var_os("XDG_RUNTIME_DIR").is_some() { return Ok(()) }
-    let base = runtime_dir();
+    verify_socket_tree(&runtime_dir(), socket)
+}
+
+fn verify_socket_tree(base: &Path, socket: &Path) -> Result<(), String> {
     let uid = rustix::process::geteuid().as_raw();
-    for dir in [base.clone(), base.join("romacs"), socket.parent().map(Path::to_path_buf).unwrap_or_default()] {
-        let st = match rustix::fs::lstat(&dir) {
+    let leaf = socket.parent().ok_or("missing socket directory")?;
+    for (dir, forbidden) in [(base, 0o022), (base.join("romacs").as_path(), 0o022), (leaf, 0o077)] {
+        let st = match rustix::fs::lstat(dir) {
             Ok(st) => st,
             Err(rustix::io::Errno::NOENT) => return Ok(()),
             Err(error) => return Err(format!("{}: {error}", dir.display())),
         };
         let directory = rustix::fs::FileType::from_raw_mode(st.st_mode) == rustix::fs::FileType::Directory;
-        if !directory || st.st_uid != uid || st.st_mode & 0o077 != 0 {
+        if !directory || st.st_uid != uid || st.st_mode & forbidden != 0 {
             return Err(format!("{} is not a private directory of this user", dir.display()));
         }
     }
@@ -493,6 +498,27 @@ pub fn main(argv: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_socket_ancestors_can_be_readable_but_never_writable_by_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().join("legacy");
+        let parent = base.join("romacs");
+        let leaf = parent.join("work");
+        let socket = leaf.join("server.sock");
+        std::fs::create_dir_all(&leaf).unwrap();
+        let mode = |dir: &Path, bits| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(bits)).unwrap();
+        mode(&base, 0o755);
+        mode(&parent, 0o755);
+        mode(&leaf, 0o700);
+        verify_socket_tree(&base, &socket).unwrap();
+        mode(&leaf, 0o755);
+        assert!(verify_socket_tree(&base, &socket).is_err());
+        mode(&leaf, 0o700);
+        mode(&parent, 0o775);
+        assert!(verify_socket_tree(&base, &socket).is_err());
+    }
 
     /// Without `$XDG_RUNTIME_DIR` (macOS sets none), the socket is under
     /// the directory `romacs-server-directory` names: romacsUID under
