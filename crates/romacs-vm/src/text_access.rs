@@ -274,21 +274,6 @@ impl<'a> TextRef<'a> {
 
     /// Character codes of checked byte range R, promoting unibyte bytes >= 128
     /// to raw-byte characters (`make_char_multibyte`).
-    pub(crate) fn char_codes(self, r: Range<ByteOffset>) -> Result<Vec<u32>> {
-        match self {
-            Self::Multibyte(b) => {
-                let chars = b.char_of_byte(r.end)?.0 - b.char_of_byte(r.start)?.0;
-                let bytes = b.internal(r)?;
-                Ok(crate::lstring::StrView { bytes: &bytes, chars, multibyte: true }.chars().collect())
-            }
-            Self::Unibyte(b) => Ok(b
-                .slice_bytes(r.start.0..r.end.0)?
-                .iter()
-                .map(|&c| if c < 0x80 { u32::from(c) } else { u32::from(c) + crate::lstring::BYTE8_OFFSET })
-                .collect()),
-        }
-    }
-
     /// Borrow a single chunk starting at byte AT (up to the chunk's end); empty at EOF.
     pub(crate) fn chunk_from(self, at: usize) -> &'a [u8] {
         crate::text::store_chunk_from(self.store_text(), at)

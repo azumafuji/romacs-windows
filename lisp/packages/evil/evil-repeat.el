@@ -176,11 +176,19 @@ in `evil-repeat-info' and clear variables."
   "Abort current repeation."
   (evil-repeat-reset 'abort))
 
+(defvar evil-repeat-info--head nil
+  "Head cons cell of `evil-repeat-info' matching `evil-repeat-info--tail'.")
+
+(defvar evil-repeat-info--tail nil
+  "Last cons cell of `evil-repeat-info' for O(1) appends.")
+
 (defun evil-repeat-reset (flag)
   "Clear all repeat recording variables.
 Set `evil-recording-repeat' to FLAG."
   (setq evil-recording-repeat flag
         evil-repeat-info nil
+        evil-repeat-info--head nil
+        evil-repeat-info--tail nil
         evil-repeat-buffer nil))
 
 (defsubst evil-repeat-record-position (&optional pos)
@@ -200,6 +208,8 @@ Set `evil-recording-repeat' to FLAG."
          evil-recording-repeat
          evil-recording-current-command
          evil-repeat-info
+         evil-repeat-info--head
+         evil-repeat-info--tail
          evil-repeat-changes
          evil-repeat-pos
          evil-repeat-keys
@@ -256,7 +266,23 @@ Return non-nil if so."
 (defun evil-repeat-record (info)
   "Append INFO to `evil-repeat-info'."
   (when (evil-repeat-recording-p)
-    (setq evil-repeat-info (nconc evil-repeat-info (list info)))))
+    (let ((cell (list info)))
+      (cond
+       ((null evil-repeat-info)
+        (setq evil-repeat-info cell
+              evil-repeat-info--head cell
+              evil-repeat-info--tail cell))
+       ((and (eq evil-repeat-info evil-repeat-info--head)
+             (consp evil-repeat-info--tail)
+             (null (cdr evil-repeat-info--tail)))
+        (setcdr evil-repeat-info--tail cell)
+        (setq evil-repeat-info--tail cell))
+       (t
+        (let ((tail (last evil-repeat-info)))
+          (setcdr tail cell)
+          (setq evil-repeat-info--head evil-repeat-info
+                evil-repeat-info--tail cell)))))
+    evil-repeat-info))
 
 ;; called from `pre-command-hook'
 (defun evil-repeat-pre-hook ()

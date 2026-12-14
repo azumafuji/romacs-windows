@@ -268,8 +268,10 @@ filter is active, so the rows shown are those it sorts and keeps."
     ;; A sort may move the rows, a filter hide or show them.
     (if (or tabulated-list-sort-key tabulated-list--filter)
         (gnosis-dashboard-table-print t)
-      (dolist (entry new-entries)
-        (gnosis-dashboard-table-replace (car entry) (cadr entry))))))
+      (let ((cols-map (make-hash-table :test 'equal :size (length new-entries))))
+        (dolist (entry new-entries)
+          (puthash (car entry) (cadr entry) cols-map))
+        (gnosis-dashboard-table-replace-many cols-map)))))
 
 (defun gnosis-dashboard--remove-entries (ids)
   "Remove IDS from the collection and its displayed rows.
@@ -289,7 +291,7 @@ Settle pending rendering before deleting the affected lines."
           gnosis-dashboard-themata-current-ids
           (cl-remove-if (lambda (id) (gethash id id-set))
                         gnosis-dashboard-themata-current-ids))
-    (dolist (id ids) (gnosis-dashboard-table-delete id))))
+    (gnosis-dashboard-table-delete-many id-set)))
 
 (defun gnosis-dashboard-update-entry (id)
   "Update thema ID in the current themata view after `gnosis-save-hook'.

@@ -135,13 +135,12 @@ usually more efficient than that of a simplified version:
   (save-match-data
     ;; Recurse on the sorted list.
     (let* ((max-lisp-eval-depth 10000)
-	   (completion-ignore-case nil)
-	   (completion-regexp-list nil)
 	   (open (cond ((stringp paren) paren) (paren "\\(")))
 	   (re (if strings
-                   (regexp-opt-group
-                    (delete-dups (sort strings))
-                    (or open t) (not open))
+                   (let* ((vec (sort (vconcat strings) #'string<))
+                          (len (regexp-opt--dedup-vector vec)))
+                     (regexp-opt--group-range vec 0 len 0 0
+                                              (or open t) (not open)))
                  ;; No strings: return an unmatchable regexp.
                  (concat (or open "\\(?:") regexp-unmatchable "\\)"))))
       (cond ((eq paren 'words)
@@ -173,96 +172,216 @@ This means the number of non-shy regexp grouping constructs
 
 ;;; Workhorse functions.
 
+(defun regexp-opt--dedup-vector (vec)
+  "Compact adjacent duplicate strings in sorted vector VEC in place.
+Return the count of unique strings."
+  (let ((len (length vec)))
+    (if (<= len 1)
+        len
+      (let ((write 1)
+            (read 1)
+            (prev (aref vec 0)))
+        (while (< read len)
+          (let ((cur (aref vec read)))
+            (unless (equal cur prev)
+              (when (/= write read)
+                (aset vec write cur))
+              (setq prev cur
+                    write (1+ write))))
+          (setq read (1+ read)))
+        write))))
+
+(defun regexp-opt--range-prefix-len (vec lo hi off trim)
+  "Return longest common prefix length for sorted slices VEC[LO..HI)."
+  (let* ((s1 (aref vec lo))
+         (s2 (aref vec (1- hi))))
+    (if (/= (aref s1 off) (aref s2 off))
+        0
+      (let* ((e1 (- (length s1) trim))
+             (e2 (- (length s2) trim))
+             (cmp (compare-strings s1 off e1 s2 off e2)))
+        (if (eq cmp t)
+            (- e1 off)
+          (1- (abs cmp)))))))
+
+(defun regexp-opt--range-suffix-len (vec lo hi off trim)
+  "Return longest common suffix length for non-empty slices VEC[LO..HI)."
+  (let* ((s1 (aref vec lo))
+         (e1 (- (length s1) trim))
+         (s2 (aref vec (1- hi)))
+         (e2 (- (length s2) trim)))
+    (if (/= (aref s1 (1- e1)) (aref s2 (1- e2)))
+        0
+      (let ((sfx 1)
+            (limit (min (- e1 off) (- e2 off))))
+        (while (and (< sfx limit)
+                    (= (aref s1 (- e1 1 sfx))
+                       (aref s2 (- e2 1 sfx))))
+          (setq sfx (1+ sfx)))
+        (let ((i (1+ lo))
+              (last-i (1- hi)))
+          (while (and (< i last-i) (> sfx 0))
+            (let* ((s (aref vec i))
+                   (e (- (length s) trim))
+                   (lim (min sfx (- e off)))
+                   (k 0))
+              (while (and (< k lim)
+                          (= (aref s1 (- e1 1 k))
+                             (aref s (- e 1 k))))
+                (setq k (1+ k)))
+              (setq sfx k))
+            (setq i (1+ i))))
+        sfx))))
+
+(defun regexp-opt--range-sorted-p (vec lo hi off trim)
+  "Return non-nil if slices VEC[LO..HI) with OFF and TRIM are sorted."
+  (let ((i lo)
+        (limit (1- hi))
+        (ok t))
+    (while (and ok (< i limit))
+      (let* ((s1 (aref vec i))
+             (s2 (aref vec (1+ i)))
+             (cmp (compare-strings s1 off (- (length s1) trim)
+                                   s2 off (- (length s2) trim))))
+        (when (and (integerp cmp) (> cmp 0))
+          (setq ok nil)))
+      (setq i (1+ i)))
+    ok))
+
+(defun regexp-opt--group-suffix (vec lo hi off trim sfx
+                                     open-group close-group)
+  "Format VEC[LO..HI) sharing a common suffix of length SFX."
+  (let* ((s1 (aref vec lo))
+         (e1 (- (length s1) trim))
+         (suffix (substring-no-properties s1 (- e1 sfx) e1))
+         (new-trim (+ trim sfx))
+         (inner
+          (if (regexp-opt--range-sorted-p vec lo hi off new-trim)
+              (regexp-opt--group-range vec lo hi off new-trim t t)
+            (let* ((n (- hi lo))
+                   (sub (make-vector n nil))
+                   (i 0))
+              (while (< i n)
+                (let ((s (aref vec (+ lo i))))
+                  (aset sub i (substring-no-properties
+                               s off (- (length s) new-trim))))
+                (setq i (1+ i)))
+              (setq sub (sort sub #'string<))
+              (regexp-opt--group-range sub 0 n 0 0 t t)))))
+    (concat open-group inner (regexp-quote suffix) close-group)))
+
+(defun regexp-opt--group-partition (vec lo hi off trim
+                                        open-group close-group
+                                        open-charset close-charset)
+  "Partition VEC[LO..HI) by first char at OFF, handling 1-char charsets."
+  (let ((letters nil)
+        (i lo))
+    (while (< i hi)
+      (let ((s (aref vec i)))
+        (when (= (- (length s) off trim) 1)
+          (push (aref s off) letters)))
+      (setq i (1+ i)))
+    (if (cdr letters)
+        (let ((rest nil))
+          (setq i lo)
+          (while (< i hi)
+            (let ((s (aref vec i)))
+              (when (> (- (length s) off trim) 1)
+                (push s rest)))
+            (setq i (1+ i)))
+          (if rest
+              (let ((rvec (vconcat (nreverse rest))))
+                (concat open-group
+                        (regexp-opt--group-range
+                         rvec 0 (length rvec) off trim nil nil)
+                        "\\|" (regexp-opt-charset letters)
+                        close-group))
+            (concat open-charset
+                    (regexp-opt-charset letters)
+                    close-charset)))
+      (let ((parts (and (> (length open-group) 0) (list open-group)))
+            (b-lo lo)
+            (first-bucket t))
+        (while (< b-lo hi)
+          (let ((ch (aref (aref vec b-lo) off))
+                (b-hi (1+ b-lo)))
+            (while (and (< b-hi hi)
+                        (= (aref (aref vec b-hi) off) ch))
+              (setq b-hi (1+ b-hi)))
+            (if first-bucket
+                (setq first-bucket nil)
+              (push "\\|" parts))
+            (push (regexp-opt--group-range vec b-lo b-hi off trim nil nil)
+                  parts)
+            (setq b-lo b-hi)))
+        (when (> (length close-group) 0)
+          (push close-group parts))
+        (apply #'concat (nreverse parts))))))
+
+(defun regexp-opt--group-range (vec lo hi off trim &optional paren lax)
+  "Return regexp matching sorted string slices VEC[LO..HI) at OFF..len-TRIM."
+  (let* ((open-group (cond ((stringp paren) paren) (paren "\\(?:") (t "")))
+         (close-group (if paren "\\)" ""))
+         (open-charset (if lax "" open-group))
+         (close-charset (if lax "" close-group)))
+    (cond
+     ((>= lo hi) "")
+     ((= (1+ lo) hi)
+      (let* ((s (aref vec lo))
+             (end (- (length s) trim))
+             (llen (- end off))
+             (slice (if (and (= off 0) (= trim 0))
+                        s
+                      (substring-no-properties s off end))))
+        (if (= llen 1)
+            (concat open-charset (regexp-quote slice) close-charset)
+          (concat open-group (regexp-quote slice) close-group))))
+     ((= (- (length (aref vec lo)) off trim) 0)
+      (concat open-charset
+              (regexp-opt--group-range vec (1+ lo) hi off trim t t) "?"
+              close-charset))
+     (t
+      (let ((pfx (regexp-opt--range-prefix-len vec lo hi off trim)))
+        (if (> pfx 0)
+            (let ((prefix (substring-no-properties (aref vec lo) off (+ off pfx))))
+              (concat open-group
+                      (regexp-quote prefix)
+                      (regexp-opt--group-range vec lo hi (+ off pfx) trim t t)
+                      close-group))
+          (let ((sfx (regexp-opt--range-suffix-len vec lo hi off trim)))
+            (if (> sfx 0)
+                (regexp-opt--group-suffix vec lo hi off trim sfx
+                                          open-group close-group)
+              (regexp-opt--group-partition
+               vec lo hi off trim
+               open-group close-group open-charset close-charset)))))))))
+
 (defun regexp-opt-group (strings &optional paren lax)
   "Return a regexp to match a string in the sorted list STRINGS.
 If PAREN non-nil, output regexp parentheses around returned regexp.
 If LAX non-nil, don't output parentheses if it doesn't require them.
 Merges keywords to avoid backtracking in Emacs's regexp matcher."
-  ;; The basic idea is to find the shortest common prefix or suffix, remove it
-  ;; and recurse.  If there is no prefix, we divide the list into two so that
-  ;; (at least) one half will have at least a one-character common prefix.
+  (cond
+   ((null strings) "")
+   ((null (cdr strings))
+    (let* ((open-group (cond ((stringp paren) paren) (paren "\\(?:") (t "")))
+           (close-group (if paren "\\)" ""))
+           (s (car strings)))
+      (if (= (length s) 1)
+          (concat (if lax "" open-group) (regexp-quote s) (if lax "" close-group))
+        (concat open-group (regexp-quote s) close-group))))
+   (t
+    (let ((vec (vconcat strings)))
+      (regexp-opt--group-range vec 0 (length vec) 0 0 paren lax)))))
 
-  ;; Also we delay the addition of grouping parenthesis as long as possible
-  ;; until we're sure we need them, and try to remove one-character sequences
-  ;; so we can use character sets rather than grouping parenthesis.
-  (let* ((open-group (cond ((stringp paren) paren) (paren "\\(?:") (t "")))
-	 (close-group (if paren "\\)" ""))
-	 (open-charset (if lax "" open-group))
-	 (close-charset (if lax "" close-group)))
-    (cond
-     ;;
-     ;; If there are no strings, just return the empty string.
-     ((= (length strings) 0)
-      "")
-     ;;
-     ;; If there is only one string, just return it.
-     ((= (length strings) 1)
-      (if (= (length (car strings)) 1)
-	  (concat open-charset (regexp-quote (car strings)) close-charset)
-	(concat open-group (regexp-quote (car strings)) close-group)))
-     ;;
-     ;; If there is an empty string, remove it and recurse on the rest.
-     ((= (length (car strings)) 0)
-      (concat open-charset
-	      (regexp-opt-group (cdr strings) t t) "?"
-	      close-charset))
-     ;;
-     ;; If there are several one-char strings, use charsets
-     ((and (= (length (car strings)) 1)
-           (any (lambda (s) (= (length s) 1)) (cdr strings)))
-      (let (letters rest)
-	;; Collect one-char strings
-	(dolist (s strings)
-	  (if (= (length s) 1) (push (string-to-char s) letters) (push s rest)))
-
-	(if rest
-	    ;; several one-char strings: take them and recurse
-	    ;; on the rest (first so as to match the longest).
-	    (concat open-group
-		    (regexp-opt-group (nreverse rest))
-		    "\\|" (regexp-opt-charset letters)
-		    close-group)
-	  ;; all are one-char strings: just return a character set.
-	  (concat open-charset
-		  (regexp-opt-charset letters)
-		  close-charset))))
-     ;;
-     ;; We have a list of different length strings.
-     (t
-      (let ((prefix (try-completion "" strings)))
-	(if (> (length prefix) 0)
-	    ;; common prefix: take it and recurse on the suffixes.
-	    (let* ((n (length prefix))
-		   (suffixes (mapcar (lambda (s) (substring s n)) strings)))
-	      (concat open-group
-		      (regexp-quote prefix)
-		      (regexp-opt-group suffixes t t)
-		      close-group))
-
-	  (let* ((sgnirts (mapcar #'reverse strings))
-		 (xiffus (try-completion "" sgnirts)))
-	    (if (> (length xiffus) 0)
-		;; common suffix: take it and recurse on the prefixes.
-		(let* ((n (- (length xiffus)))
-		       (prefixes
-			;; Sorting is necessary in cases such as ("ad" "d").
-			(sort (mapcar (lambda (s) (substring s 0 n)) strings)
-                              :in-place t)))
-		  (concat open-group
-			  (regexp-opt-group prefixes t t)
-			  (regexp-quote (nreverse xiffus))
-			  close-group))
-
-	      ;; Otherwise, divide the list into those that start with a
-	      ;; particular letter and those that do not, and recurse on them.
-	      (let* ((char (substring-no-properties (car strings) 0 1))
-		     (half1 (all-completions char strings))
-		     (half2 (nthcdr (length half1) strings)))
-		(concat open-group
-			(regexp-opt-group half1)
-			"\\|" (regexp-opt-group half2)
-			close-group))))))))))
-
+(defun regexp-opt--push-range (start end chars)
+  "Push character range START..END onto reversed character list CHARS."
+  (if (> end (+ start 2))
+      (cons end (cons ?- (cons start chars)))
+    (while (<= start end)
+      (push start chars)
+      (setq start (1+ start)))
+    chars))
 
 (defun regexp-opt-charset (chars)
   "Return a regexp to match a character in CHARS.
@@ -272,59 +391,41 @@ never matches anything."
   (declare (pure t) (side-effect-free t))
   ;; The basic idea is to find character ranges.  Also we take care in the
   ;; position of character set meta characters in the character set regexp.
-  ;;
-  (let* ((charmap (make-char-table 'regexp-opt-charset))
-	 (start -1) (end -2)
-	 (charset "")
-	 (bracket "") (dash "") (caret ""))
-    ;;
-    ;; Make a character map but extract character set meta characters.
+  (let ((rest nil)
+        (bracket "") (dash "") (caret ""))
     (dolist (char chars)
       (cond
-       ((eq char ?\])
-	(setq bracket "]"))
-       ((eq char ?^)
-	(setq caret "^"))
-       ((eq char ?-)
-	(setq dash "-"))
-       (t
-	(aset charmap char t))))
-    ;;
-    ;; Make a character set from the map using ranges where applicable.
-    (map-char-table
-     (lambda (c v)
-       (when v
-	 (if (consp c)
-	     (if (= (1- (car c)) end) (setq end (cdr c))
-	       (if (> end (+ start 2))
-		   (setq charset (format "%s%c-%c" charset start end))
-		 (while (>= end start)
-		   (setq charset (format "%s%c" charset start))
-		   (setq start (1+ start))))
-	       (setq start (car c) end (cdr c)))
-	   (if (= (1- c) end) (setq end c)
-	     (if (> end (+ start 2))
-	       (setq charset (format "%s%c-%c" charset start end))
-	     (while (>= end start)
-	       (setq charset (format "%s%c" charset start))
-	       (setq start (1+ start))))
-	     (setq start c end c)))))
-     charmap)
-    (when (>= end start)
-      (if (> end (+ start 2))
-	  (setq charset (format "%s%c-%c" charset start end))
-	(while (>= end start)
-	  (setq charset (format "%s%c" charset start))
-	  (setq start (1+ start)))))
-
-    ;; Make sure that ] is first, ^ is not first, - is first or last.
-    (let ((all (concat bracket charset caret dash)))
-      (pcase (length all)
-        (0 regexp-unmatchable)
-        (1 (regexp-quote all))
-        (_ (if (string-equal all "^-")
-               "[-^]"
-             (concat "[" all "]")))))))
+       ((eq char ?\]) (setq bracket "]"))
+       ((eq char ?^) (setq caret "^"))
+       ((eq char ?-) (setq dash "-"))
+       (t (push char rest))))
+    (let ((charset ""))
+      (when rest
+        (setq rest (sort rest #'<))
+        (let ((start (car rest))
+              (end (car rest))
+              (parts nil))
+          (setq rest (cdr rest))
+          (while rest
+            (let ((c (car rest)))
+              (cond
+               ((= c end) nil)
+               ((= c (1+ end)) (setq end c))
+               (t
+                (setq parts (regexp-opt--push-range start end parts)
+                      start c
+                      end c))))
+            (setq rest (cdr rest)))
+          (setq parts (regexp-opt--push-range start end parts))
+          (setq charset (concat (nreverse parts)))))
+      ;; Make sure that ] is first, ^ is not first, - is first or last.
+      (let ((all (concat bracket charset caret dash)))
+        (pcase (length all)
+          (0 regexp-unmatchable)
+          (1 (regexp-quote all))
+          (_ (if (string-equal all "^-")
+                 "[-^]"
+               (concat "[" all "]"))))))))
 
 
 (provide 'regexp-opt)

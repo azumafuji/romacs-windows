@@ -97,32 +97,6 @@ impl Leaf<'_> {
             multibyte: text.multibyte(),
         })
     }
-    /// One side of compare-buffer-substrings (editfns.c:1752): BUFFER (nil,
-    /// a buffer or its name) from START to END, each nil for that end of its
-    /// accessible text and in either order, as character codes; a unibyte
-    /// buffer's bytes above 127 are raw-byte characters (make_char_multibyte).
-    pub(crate) fn buffer_substring_codes(&mut self, buffer: Value, start: Value, end: Value) -> std::result::Result<Vec<u32>, Fault> {
-        let buffer = if buffer == Value::NIL { self.current_buffer()? } else {
-            let found = self.lifecycle_get(buffer)?;
-            if found == Value::NIL {
-                return Err(Fault::Error(match self.vm.str_view(buffer) {
-                    Some(_) => format!("No buffer named {}", self.string_text(buffer)?),
-                    None => "Invalid buffer argument".into(),
-                }));
-            }
-            if !self.lifecycle_live_p(found) { return Err(Fault::Error("Selecting deleted buffer".into())); }
-            found
-        };
-        let position = |leaf: &Self, v: Value, default: i64| if v == Value::NIL { Ok(default) } else { leaf.fix_position(v) };
-        let text = self.vm.text(buffer).map_err(Fault::Error)?;
-        let (begv, zv) = text.bounds().map_err(Fault::Error)?;
-        let (s, e) = (position(self, start, begv)?, position(self, end, zv)?);
-        let (s, e) = (s.min(e), s.max(e));
-        if !(begv <= s && e <= zv) { return Err(Fault::Range(start, end)); }
-        let from = text.byte_of_char(CharOffset(s as usize - 1)).map_err(Fault::Error)?;
-        let to = text.byte_of_char(CharOffset(e as usize - 1)).map_err(Fault::Error)?;
-        text.char_codes(from..to).map_err(Fault::Error)
-    }
     /// Validate buffer positions START..END and return `(from_byte, to_byte, from_char_1based, multibyte, is_ascii)`
     /// without copying buffer bytes.
     fn buffer_byte_range(&mut self, start: Value, end: Value, swap: bool) -> std::result::Result<(usize, usize, i64, bool, bool), Fault> {

@@ -175,9 +175,9 @@ impl Store {
     /// and painted into FRAME at ORIGIN, its ink reaching into PADDING beside
     /// its box, with CURSOR when given; under CHECK, laid out whole beside
     /// and compared.
-    fn window(&mut self, snapshot: &WindowSnapshot, frame: Option<&mut FrameGlyphBuffer>, (origin, padding): ((f32, f32), ink::Room), cursor: Option<(bool, Color)>, no_font: &NoFont, columns: &dyn Columns) -> Result<WindowEnd, String> {
+    fn window(&mut self, snapshot: &WindowSnapshot, frame: Option<&mut FrameGlyphBuffer>, (origin, padding): ((f32, f32), ink::Room), cursor: Option<(bool, Color)>, no_font: &NoFont, (columns, next_face): (&dyn Columns, &mut u32)) -> Result<WindowEnd, String> {
         let Some(frame) = frame else {
-            let end = self.kept(columns, |kept| window::append_window(snapshot, None, kept, origin, padding, None, window::Paint::No))?;
+            let end = self.kept(columns, |kept| window::append_window(snapshot, None, kept, origin, padding, None, (window::Paint::No, next_face)))?;
             if self.check {
                 let mut whole = new_frame(1, snapshot.width.max(1), snapshot.height.max(1), 1, self.catalog)?;
                 let oracle = whole::append_window(snapshot, &mut FrameGlyphBuilder::new(&mut whole), self.resolver()?, origin, padding, None, no_font)?;
@@ -187,7 +187,7 @@ impl Store {
         };
         self.resolver()?;
         let before = self.check.then(|| frame.clone());
-        let end = self.kept(columns, |kept| window::append_window(snapshot, Some(&mut FrameGlyphBuilder::new(frame)), kept, origin, padding, cursor, window::Paint::Whole))?;
+        let end = self.kept(columns, |kept| window::append_window(snapshot, Some(&mut FrameGlyphBuilder::new(frame)), kept, origin, padding, cursor, (window::Paint::Whole, next_face)))?;
         if let Some(mut whole) = before {
             let oracle = whole::append_window(snapshot, &mut FrameGlyphBuilder::new(&mut whole), self.resolver()?, origin, padding, cursor, no_font)?;
             if oracle != end { self.mismatch(&format!("window {} ends {end:?}, whole {oracle:?}", snapshot.id)); }
@@ -237,10 +237,8 @@ struct Bars {
 }
 
 impl Bars {
-    fn of(frame: &FrameGlyphBuffer) -> Self {
-        Bars { fills: frame.rounded_fills.len(),
-            faces: frame.faces.keys().map(|id| id.get() + 1).max().unwrap_or(0),
-            fonts: frame.fonts.keys().copied().collect() }
+    fn of(frame: &FrameGlyphBuffer, faces: u32) -> Self {
+        Bars { fills: frame.rounded_fills.len(), faces, fonts: frame.fonts.keys().copied().collect() }
     }
 
     fn undo_glyphs(&self, frame: &mut FrameGlyphBuffer) {
@@ -338,7 +336,7 @@ impl LayoutEngine {
         store.rules(snapshot.font_selection, &snapshot.font_alternatives, &snapshot.fontsets, &snapshot.no_font);
         snapshot.windows.first().ok_or("empty frame")?;
         store.cache.begin();
-        let ends = placed_windows(&snapshot.windows, (snapshot.width, snapshot.height)).map(|placed| placed.and_then(|placed| store.window(&placed.snapshot, None, ((px::of(placed.x), px::of(placed.y)), ink::Room::default()), None, &snapshot.no_font, columns))).collect();
+        let ends = placed_windows(&snapshot.windows, (snapshot.width, snapshot.height)).map(|placed| placed.and_then(|placed| store.window(&placed.snapshot, None, ((px::of(placed.x), px::of(placed.y)), ink::Room::default()), None, &snapshot.no_font, (columns, &mut 0)))).collect();
         store.cache.finish();
         ends
     }
@@ -413,7 +411,7 @@ impl LayoutEngine {
         let mut frame = new_frame(1, snapshot.width, snapshot.height, presentation, self.store.catalog)?;
         frame.background = color(snapshot.faces.first().ok_or("missing face")?.background);
         self.store.cache.begin();
-        self.store.window(snapshot, Some(&mut frame), ((0.0, 0.0), ink::Room::default()), None, &NoFont::default(), &romacs_layout_input::OneColumn)?;
+        self.store.window(snapshot, Some(&mut frame), ((0.0, 0.0), ink::Room::default()), None, &NoFont::default(), (&romacs_layout_input::OneColumn, &mut 0))?;
         self.store.cache.finish();
         Ok(frame)
     }
@@ -469,11 +467,11 @@ fn cursors_moved(snapshot: &FrameSnapshot, frame: &mut FrameGlyphBuffer, mut bar
         for placed in &snapshot.windows {
             let owns = |&(id, _): &(u64, Color)| placed.snapshot.mode_line.is_some() || id == placed.snapshot.id;
             let cursor = cursor.filter(owns).map(|(id, color)| (id == placed.snapshot.id, color));
-            ends.push(store.kept(&romacs_layout_input::OneColumn, |kept| window::append_window(&placed.snapshot, Some(&mut FrameGlyphBuilder::new(frame)), kept, (px::of(placed.x), px::of(placed.y)), ink::Room::default(), cursor, window::Paint::Cursor))?);
+            ends.push(store.kept(&romacs_layout_input::OneColumn, |kept| window::append_window(&placed.snapshot, Some(&mut FrameGlyphBuilder::new(frame)), kept, (px::of(placed.x), px::of(placed.y)), ink::Room::default(), cursor, (window::Paint::Cursor, &mut 0)))?);
         }
         store.cache.finish();
     }
-    if bars.is_some() { paint_bars(frame, snapshot, store)?; }
+    if let Some(bars) = bars { paint_bars(frame, snapshot, store, bars.faces)?; }
     Ok(())
 }
 
@@ -488,6 +486,7 @@ fn layout_frame_inner(shape: Shape<'_>, presentation: u64, cursor: Option<(u64, 
     frame.busy_caption = busy_caption.map(|ink| (color(ink), FaceId::of_default()));
     let mut ends = Vec::with_capacity(windows.len());
     let paddings = ink::paddings(windows, shape.size.0, padding);
+    let mut next_face = 0u32;
     store.cache.begin();
     for (placed, &padding) in placed_windows(windows, shape.size).zip(&paddings) {
         let placed = placed?;
@@ -495,9 +494,8 @@ fn layout_frame_inner(shape: Shape<'_>, presentation: u64, cursor: Option<(u64, 
         // line) only while it is the selected window, i.e. a prompt is active.
         let owns = |&(id, _): &(u64, Color)| placed.snapshot.mode_line.is_some() || id == placed.snapshot.id;
         let cursor = cursor.filter(owns).map(|(id, color)| (id == placed.snapshot.id, color));
-        let echo_face = (placed.snapshot.id == shape.minibuffer())
-            .then(|| frame.faces.keys().map(|id| id.get() + 1).max().unwrap_or(0));
-        ends.push(store.window(&placed.snapshot, Some(&mut frame), ((px::of(placed.x), px::of(placed.y)), padding), cursor, &snapshot.no_font, &romacs_layout_input::OneColumn)?);
+        let echo_face = (placed.snapshot.id == shape.minibuffer()).then_some(next_face);
+        ends.push(store.window(&placed.snapshot, Some(&mut frame), ((px::of(placed.x), px::of(placed.y)), padding), cursor, &snapshot.no_font, (&romacs_layout_input::OneColumn, &mut next_face))?);
         if let (Some(ink), Some(face)) = (busy_caption, echo_face.map(FaceId::new))
             && frame.faces.contains_key(&face)
         {
@@ -505,9 +503,9 @@ fn layout_frame_inner(shape: Shape<'_>, presentation: u64, cursor: Option<(u64, 
         }
     }
     store.cache.finish();
-    let bars = Bars::of(&frame);
+    let bars = Bars::of(&frame, next_face);
     // A child frame has no bars, nor panes.
-    if shape.chrome.is_some() { paint_bars(&mut frame, snapshot, store)?; }
+    if shape.chrome.is_some() { paint_bars(&mut frame, snapshot, store, next_face)?; }
     place_busy_logo(&mut frame, shape, &ends);
     Ok(((frame, bars), ends))
 }
@@ -684,18 +682,7 @@ fn paint_band(frame: &mut FrameGlyphBuilder<'_>, snapshot: &WindowSnapshot, band
     frame.add_background(bounds.x, bounds.y, bounds.width, bounds.height, background);
     frame.set_draw_context(DisplayWindowId::new(i64::try_from(snapshot.id).map_err(|e| e.to_string())?), role, Some(bounds));
     let offset = u32::try_from(snapshot.faces.len()).map_err(|e| e.to_string())?.checked_mul(copy).ok_or("too many faces")?;
-    for index in 0..snapshot.faces.len() {
-        let source = FaceId::new(face_base + index as u32);
-        let target = FaceId::new(face_base.checked_add(offset).and_then(|v| v.checked_add(index as u32)).ok_or("too many faces")?);
-        let Some(copied) = frame.faces.get(&source) else { continue };
-        let mut copied = copied.clone();
-        copied.id = target;
-        copied.background = background;
-        frame.faces.insert(target, copied);
-        if let Some(chars) = frame.char_fonts.get(&source).cloned() {
-            frame.char_fonts.insert(target, chars);
-        }
-    }
+    bars::clone_band_faces(frame, band, default, (face_base, offset), background)?;
     use romacs_display_protocol::BoxVerticalEdges as Edges;
     // The band's face fills its rest (display_mode_line), so a boxed band
     // face's run goes on into the fill, whose end closes it.
@@ -740,17 +727,19 @@ fn paint_band(frame: &mut FrameGlyphBuilder<'_>, snapshot: &WindowSnapshot, band
             }
             // The right side outside the text is the glyph's own; a
             // glyphless character's cell in the run is its background.
+            let box_edges = if step.boxed { edges(step.side == 0.0 && opening, step.ends) } else { Edges::Both };
             let at_cell = match glyphless.get(index, ch) {
-                Some(shown) => glyphless.paint(frame, index, shown, bounds.x + x + step.lead, bounds.y, (ascent, height), id, false, step.trail),
+                Some(shown) => {
+                    let at = glyphless.paint(frame, index, shown, bounds.x + x + step.lead, bounds.y, (ascent, height), id, false, step.trail);
+                    if step.boxed { set_glyph_box_edges(frame, at, box_edges); }
+                    at
+                }
                 None => {
-                    glyph_of(frame, ch, bounds.x + x + step.lead, bounds.y, advance + step.trail, (ascent, height), id);
+                    frame.add_char(ch, (bounds.x + x + step.lead, bounds.y, frame.slot_row(bounds.y)), (advance + step.trail, height, ascent), id, box_edges);
                     frame.rows.len() - 1
                 }
             };
-            if step.boxed {
-                set_glyph_box_edges(frame, at_cell, edges(step.side == 0.0 && opening, step.ends));
-                boxed_top |= step.top > 0.0;
-            }
+            if step.boxed { boxed_top |= step.top > 0.0; }
             open_glyph = step.open.then_some(at_cell);
         }
         x += advance + step.lead + step.trail;

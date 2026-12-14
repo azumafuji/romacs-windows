@@ -762,6 +762,24 @@ impl Anchors {
         self.has_tags = [false; 2];
     }
 
+    /// Anchors moved by deleting `a..b` for undo: left-biased in `(a + 1)..=b`
+    /// and right-biased in `a..b`, as `(id, byte_pos, bias, birth)` in O(log m + k).
+    #[must_use]
+    pub fn moving_on_delete(&self, a: usize, b: usize) -> Vec<(AnchorId, usize, Bias, u64)> {
+        let (a, b) = (narrow(a), narrow(b));
+        if self.is_empty() || a >= b { return Vec::new(); }
+        let mut sides = [Vec::new(), Vec::new()];
+        self.collect(self.roots[0], KEEP, (a + 1, b), &mut sides[0]);
+        self.collect(self.roots[1], KEEP, (a, b - 1), &mut sides[1]);
+        let mut out = Vec::with_capacity(sides[0].len() + sides[1].len());
+        for (tree, found) in sides.into_iter().enumerate() {
+            for (t, pos) in found {
+                if let Some(id) = self.e(t).id { out.push((id, pos as usize, bias_of(tree == 1), self.e(t).birth)); }
+            }
+        }
+        out
+    }
+
     /// The anchors at positions A..=B in the order they were made: GNU's
     /// marker chain and overlay order.
     #[must_use]
@@ -996,5 +1014,44 @@ pub(crate) mod tests {
         let serials = |v: Vec<AnchorId>| v.into_iter().map(|i| i.serial).collect::<Vec<_>>();
         assert_eq!(serials(t.in_range(3, 9)), vec![1, 2, 3, 4]);
         assert_eq!(serials(t.in_range(3, 6)), vec![2, 3, 4]);
+    }
+
+    #[test]
+    fn moving_on_delete_excludes_stationary_boundary_anchors() {
+        let mut t = Anchors::default();
+        t.create(id(1), 5, Bias::Left);   // at a, stays -> excluded
+        t.create(id(2), 5, Bias::Right);  // at a, advances on reinsert -> included
+        t.create(id(3), 7, Bias::Left);   // strictly inside -> included
+        t.create(id(4), 7, Bias::Right);  // strictly inside -> included
+        t.create(id(5), 10, Bias::Left);  // at b, collapses -> included
+        t.create(id(6), 10, Bias::Right); // at b, advances back -> excluded
+        t.create(id(7), 4, Bias::Right);  // before a -> excluded
+        t.create(id(8), 11, Bias::Left);  // after b -> excluded
+        // Also exercise lazy tags via an insert before querying.
+        t.insert(0, 2, true); // shifts all by +2: range becomes 7..12
+        let mut got: Vec<_> = t
+            .moving_on_delete(7, 12)
+            .into_iter()
+            .map(|(aid, pos, bias, birth)| (aid.serial, pos, bias, birth))
+            .collect();
+        got.sort_by_key(|x| x.0);
+        assert_eq!(
+            got,
+            vec![
+                (2, 7, Bias::Right, 1),
+                (3, 9, Bias::Left, 2),
+                (4, 9, Bias::Right, 3),
+                (5, 12, Bias::Left, 4),
+            ]
+        );
+        assert!(t.moving_on_delete(7, 7).is_empty());
+        assert!(t.moving_on_delete(12, 7).is_empty());
+        // Pure boundary query with no moving markers returns empty.
+        let mut b = Anchors::default();
+        for i in 0..200 {
+            b.create(id(i), 10, Bias::Left);
+            b.create(id(200 + i), 20, Bias::Right);
+        }
+        assert!(b.moving_on_delete(10, 20).is_empty());
     }
 }

@@ -2,7 +2,7 @@
 //! Only strings support dropping the entire interval tree. Buffers retain
 //! their character positions so hooks and undo can use them.
 use crate::{
-    coordinates::ByteOffset, lstring::StrView, prim::Fault, properties::Key, Value,
+    coordinates::ByteOffset, prim::Fault, properties::Key, Value,
 };
 use std::ops::Range;
 
@@ -66,16 +66,7 @@ impl Region {
         Self { range, target: Target::Buffer { start, end }, has_intervals }
     }
 
-    pub(super) fn string(string: StrView<'_>, start: usize, end: usize, has_intervals: bool) -> Self {
-        let offset = |index| ByteOffset(if string.is_multibyte() {
-            string.chars().take(index)
-                .map(|code| crate::lstring::char_string(code, &mut [0; 5]))
-                .sum()
-        } else {
-            index
-        });
-        let range = offset(start)..offset(end);
-        let whole = range.start.0 == 0 && range.end.0 == string.bytes().len();
+    pub(super) fn string(range: Range<ByteOffset>, whole: bool, has_intervals: bool) -> Self {
         Self { range, target: Target::String { whole }, has_intervals }
     }
 

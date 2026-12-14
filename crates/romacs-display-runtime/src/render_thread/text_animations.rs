@@ -18,9 +18,12 @@
 //! kind that has settled asks for no more frames.
 //! Under ROMACS_DIAGNOSTICS=1 each change of how an animation is drawn
 //! (scene and where, cells, or out of view) is a line on stderr.
-use romacs_display_protocol::{FrameGlyph, FrameGlyphBuffer};
-use romacs_display_protocol::text_animation::{TextAnimation, clear, clear_within, paint};
+use romacs_display_protocol::display_rows::{FrameRow, RowKind};
+use romacs_display_protocol::face::FaceAttributes;
+use romacs_display_protocol::{FaceId, FrameGlyph, FrameGlyphBuffer, Rect};
+use romacs_display_protocol::text_animation::{TextAnimation, clear, paint};
 use romacs_renderer_wgpu::{WgpuGlyphAtlas, WgpuRenderer};
+use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -219,11 +222,12 @@ impl TextAnimations {
     /// shows painted over a copy of it; None when it shows none.  Scenes and
     /// cells stay the root frame's.
     pub(crate) fn painted_child(&mut self, child: &FrameGlyphBuffer) -> Option<FrameGlyphBuffer> {
-        if !self.running.values().any(|r| r.animation.kind.overlaid() && shows_window(child, r.animation.window)) {
+        let windows = visible_windows(child);
+        if !self.running.values().any(|r| r.animation.kind.overlaid() && windows.contains(&r.animation.window)) {
             return None;
         }
         let mut painted = child.clone();
-        self.paint_over(&mut painted, false);
+        self.paint_over_with(&mut painted, false, &windows);
         Some(painted)
     }
 
@@ -231,19 +235,31 @@ impl TextAnimations {
     /// out or stale): the overlaid animations of the windows it shows are
     /// out of view, and ask for no frames until a frame shows them again.
     pub(crate) fn hide_child(&mut self, child: &FrameGlyphBuffer) {
+        if !self.running.values().any(|r| r.animation.kind.overlaid()) { return; }
+        let windows = visible_windows(child);
         for running in self.running.values_mut() {
-            if running.animation.kind.overlaid() && shows_window(child, running.animation.window) {
+            if running.animation.kind.overlaid() && windows.contains(&running.animation.window) {
                 running.report(Drawn::Hidden);
             }
         }
     }
 
     fn paint_over(&mut self, frame: &mut FrameGlyphBuffer, root: bool) {
+        if self.running.is_empty() { return; }
+        let windows = if self.running.values().any(|r| r.animation.kind.overlaid()) {
+            visible_windows(frame)
+        } else {
+            FxHashSet::default()
+        };
+        self.paint_over_with(frame, root, &windows);
+    }
+
+    fn paint_over_with(&mut self, frame: &mut FrameGlyphBuffer, root: bool, windows: &FxHashSet<u64>) {
         let (dynamic, halted) = (self.dynamic, self.halted());
         let mut changed = false;
         for running in self.running.values_mut() {
             let overlaid = running.animation.kind.overlaid();
-            if (overlaid && !shows_window(frame, running.animation.window)) || (!overlaid && !root) { continue; }
+            if (overlaid && !windows.contains(&running.animation.window)) || (!overlaid && !root) { continue; }
             changed |= if overlaid {
                 running.paint_overlay(frame, dynamic, halted)
             } else {
@@ -310,7 +326,7 @@ impl Running {
             self.report(Drawn::Hidden);
             return false;
         };
-        if animation.kind.covers() { clear_within(frame, animation.window, overlay.rect); }
+        if animation.kind.covers() { clear_within_pruned(frame, animation.window, overlay.rect); }
         let r = overlay.rect;
         self.report(Drawn::Overlay(kurbo::Rect::new(f64::from(r.x), f64::from(r.y), f64::from(r.right()), f64::from(r.bottom()))));
         frame.motion_overlays.push(overlay);
@@ -335,10 +351,72 @@ impl Running {
     }
 }
 
-/// Whether FRAME shows window WINDOW's text.
-fn shows_window(frame: &FrameGlyphBuffer, window: u64) -> bool {
-    frame.glyphs().any(|glyph| matches!(glyph,
-        FrameGlyph::Char { slot_id, row_role, .. } if row_role.is_text_row() && slot_id.window_id.get().cast_unsigned() == window))
+/// Windows whose text rows show at least one character in FRAME, without
+/// unpacking `PlacedRow` glyphs.
+fn visible_windows(frame: &FrameGlyphBuffer) -> FxHashSet<u64> {
+    let mut windows = FxHashSet::default();
+    for row in frame.rows.rows() {
+        match row {
+            FrameRow::Placed(placed) if placed.role.is_text_row() => {
+                let id = placed.window.get().cast_unsigned();
+                if !windows.contains(&id)
+                    && placed.row.glyphs.iter().any(|g| matches!(g.kind, RowKind::Char | RowKind::Composed))
+                {
+                    windows.insert(id);
+                }
+            }
+            FrameRow::Loose { glyphs, .. } => {
+                for glyph in glyphs.iter() {
+                    if let FrameGlyph::Char { slot_id, row_role, .. } = glyph && row_role.is_text_row() {
+                        windows.insert(slot_id.window_id.get().cast_unsigned());
+                    }
+                }
+            }
+            FrameRow::Placed(_) => {}
+        }
+    }
+    windows
+}
+
+/// Whether ROW may contain a text character of WINDOW whose vertical centre
+/// lies strictly inside RECT.
+fn row_intersects_rect(row: &FrameRow, window: u64, rect: Rect) -> bool {
+    let FrameRow::Placed(placed) = row else { return true };
+    placed.role.is_text_row()
+        && placed.window.get().cast_unsigned() == window
+        && placed.origin.1 + placed.row.extent.1 > rect.y
+        && placed.origin.1 + placed.row.extent.0 < rect.bottom()
+}
+
+/// Take WINDOW's text cells inside RECT out of FRAME, pruning to rows whose
+/// window and Y-extent intersect RECT without unpacking non-overlapping rows.
+fn clear_within_pruned(frame: &mut FrameGlyphBuffer, window: u64, rect: Rect) {
+    if !frame.rows.rows().any(|row| row_intersects_rect(row, window, rect)) {
+        return;
+    }
+    let decorated = FaceAttributes::UNDERLINE | FaceAttributes::OVERLINE | FaceAttributes::STRIKE_THROUGH
+        | FaceAttributes::INVERSE | FaceAttributes::BOX;
+    let background = frame.background;
+    let plain: FxHashSet<FaceId> = frame.faces.iter()
+        .filter(|(_, face)| face.background == background && !face.attributes.intersects(decorated))
+        .map(|(id, _)| *id)
+        .collect();
+    let inside = |glyph: &FrameGlyph| match glyph {
+        FrameGlyph::Char { slot_id, row_role, x, y, width, height, .. } => {
+            row_role.is_text_row() && slot_id.window_id.get().cast_unsigned() == window
+                && x + width / 2.0 > rect.x && x + width / 2.0 < rect.right()
+                && y + height / 2.0 > rect.y && y + height / 2.0 < rect.bottom()
+        }
+        _ => false,
+    };
+    frame.rows.retain_rows(
+        |row| row_intersects_rect(row, window, rect),
+        |glyph| !(inside(glyph) && matches!(glyph, FrameGlyph::Char { face_id, .. } if plain.contains(face_id))),
+    );
+    frame.rows.update_rows(
+        |row| row_intersects_rect(row, window, rect),
+        |_, glyph| if inside(glyph) && let FrameGlyph::Char { char, .. } = glyph { *char = ' '; },
+    );
 }
 
 impl super::state::RenderApp {
@@ -364,3 +442,56 @@ fn redraw(window: &mut super::frame_windows::GuiFrameWindowState) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod pruning_tests {
+    use super::*;
+    use romacs_display_protocol::display_rows::{DisplayRow, Look, PlacedRow, RowGlyph, RowInk};
+    use romacs_display_protocol::face::{BoxVerticalEdges, Face};
+    use romacs_display_protocol::frame_glyphs::GlyphRowRole;
+    use romacs_display_protocol::text_animation::{MarkStyle, TextAnimationKind, clear_within};
+    use romacs_display_protocol::types::{Color, DisplayWindowId};
+    use std::sync::Arc;
+
+    #[test]
+    fn visible_windows_and_clear_within_pruned_match_reference_and_preserve_untouched_rows() {
+        let mut frame = FrameGlyphBuffer::new();
+        frame.char_width = 8.0;
+        frame.background = Color::BLACK;
+        let mut f = Face::new(FaceId::new(1));
+        f.background = Color::BLACK;
+        frame.faces.insert(f.id, f);
+        for r in 0..30u16 {
+            let glyphs: Vec<RowGlyph> = (0u16..).zip("ab R cd".chars()).map(|(c, ch)| RowGlyph {
+                x: f32::from(c) * 8.0, y: 0.0, dy: 0.0, width: 8.0, height: 16.0, ascent: 12.0,
+                ch: ch as u32, byte: u32::from(c), slot: 0, kind: RowKind::Char,
+                look: Look::new(BoxVerticalEdges::Both, RowInk::Face),
+            }).collect();
+            frame.rows.place(PlacedRow {
+                origin: (0.0, f32::from(r) * 16.0), window: DisplayWindowId::new(1),
+                role: GlyphRowRole::Text, clip: None, ink_clip: None, cell: (8.0, 16.0),
+                palette: Arc::from([FaceId::new(1); 3]),
+                row: Arc::new(DisplayRow::new(glyphs, vec![]).lasting()),
+            });
+        }
+        assert!(visible_windows(&frame).contains(&1));
+        assert!(!visible_windows(&frame).contains(&2));
+        let mut expected = frame.clone();
+        let rect = Rect::new(24.0, 160.0, 16.0, 16.0);
+        clear_within(&mut expected, 1, rect);
+        let mut actual = frame.clone();
+        clear_within_pruned(&mut actual, 1, rect);
+        assert_eq!(actual.glyphs().collect::<Vec<_>>(), expected.glyphs().collect::<Vec<_>>());
+        let placed = actual.rows.rows().filter(|r| matches!(r, FrameRow::Placed(_))).count();
+        assert_eq!(placed, 29, "only the 1 overlapping row should be unpacked");
+        let mut anims = TextAnimations { dynamic: true, ..Default::default() };
+        let mark = TextAnimationKind::Mark { style: MarkStyle::Fade, epoch: 1, colour: [255; 3], accent: [0; 3] };
+        anims.replace(vec![(1, TextAnimation {
+            window: 1, top: 10, cols: 2, rows: 1, anchor: Some(3), rise: Some((160.0, 16.0)),
+            row_byte: Some(3), fps: 30, moving: true, still: false, kind: mark,
+        })]);
+        anims.paint(&mut frame);
+        assert_eq!(frame.motion_overlays.len(), 1);
+        assert_eq!(frame.rows.rows().filter(|r| matches!(r, FrameRow::Placed(_))).count(), 29);
+    }
+}

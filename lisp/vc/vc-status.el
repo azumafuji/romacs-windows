@@ -227,10 +227,14 @@ Recent commits exclude commits already listed in Unpushed."
   "Fold and unfold sections as STATE had them, and put point back."
   (pcase-let ((`(,folded ,open ,at ,slot ,hunk) state))
     (dolist (kind folded) (when-let* ((s (vc-status--find kind))) (romacs-sections-collapse s)))
-    (when-let* ((reopen (seq-filter (lambda (s) (member (vc-status--key s) open))
-                                    (mapcan (lambda (r) (copy-sequence (romacs-section-children r)))
-                                            (romacs-sections-roots)))))
-      (romacs-sections-expand-all reopen))
+    (when open
+      (let ((want (make-hash-table :test #'equal :size (length open)))
+            (reopen nil))
+        (dolist (k open) (puthash k t want))
+        (dolist (r (romacs-sections-roots))
+          (dolist (s (romacs-section-children r))
+            (when (gethash (vc-status--key s) want) (push s reopen))))
+        (when reopen (romacs-sections-expand-all (nreverse reopen)))))
     (let* ((top (and at (vc-status--find (car at))))
            (children (and top (romacs-section-children top)))
            (target (or (and (cdr at) (seq-find (lambda (s) (equal (vc-status--key s) at)) children))

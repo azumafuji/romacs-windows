@@ -37,8 +37,10 @@ fn syntax_leads() {
     ] {
         assert_eq!(lead_of(pattern), expected, "{pattern:?}");
     }
-    let folded = regex_compile("\\s|", false, true).expect("pattern compiles");
-    assert_eq!(syntax_lead(&folded), None);
+    let folded_pure = regex_compile("\\s|", false, true).expect("pattern compiles");
+    assert_eq!(syntax_lead(&folded_pure).map(|l| l.parts()), Some((vec![], class(SyntaxClass::StringFence))));
+    let folded_lit = regex_compile("\\s|\\|a", false, true).expect("pattern compiles");
+    assert_eq!(syntax_lead(&folded_lit), None);
 }
 
 /// The standard table with `syntax-table` properties at some positions.

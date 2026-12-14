@@ -410,14 +410,8 @@ impl FontResolver {
     /// face and def is tried first.
     fn search_def(&mut self, def: &Arc<FontDef>, request: &FontRequest, ch: char, state: &FontsetState) -> Result<Option<CharResolution>, FontResolveError> {
         let key = (request.cache_key(), romacs_layout_input::fontset::def_key(def));
-        for font in self.realized.get(&key).cloned().unwrap_or_default() {
-            if let Some((glyph_id, advance_px)) = self.glyph_in(&font, ch) {
-                return Ok(Some(CharResolution {
-                    glyph: ResolvedCharGlyph { resolved_font_id: font.id, glyph_id, advance_px },
-                    font,
-                    source: CharResolutionSource::Fallback,
-                }));
-            }
+        if let Some(found) = self.find_in_realized(&key, ch) {
+            return Ok(Some(found));
         }
         let Some((chars, registry_lang)) = registry_constraints(def) else { return Ok(None) };
         let mut langs = def.lang.clone();
@@ -436,11 +430,7 @@ impl FontResolver {
         for family in families {
             let spec = ListSpec { family, foundry: def.foundry.clone(), chars: chars.clone(), langs: langs.clone() };
             let Some(list) = self.listing(spec) else { continue };
-            let mut faces = list.covering(ch);
-            if let Some(otf) = &def.otf {
-                faces.retain(|face| otf_matches(otf, face));
-            }
-            if let Some(found) = self.first_with_glyph(&faces, &styled, ch, |_| 0)? {
+            if let Some(found) = self.first_from_list(&list, &styled, ch, def.otf.as_ref())? {
                 state.note_opened(def, OpenedDefFont {
                     family: found.font.family.clone(),
                     file: found.font.identity.file_path.clone().unwrap_or_default(),
@@ -449,6 +439,48 @@ impl FontResolver {
                 });
                 self.realized.entry(key).or_default().push(found.font.clone());
                 return Ok(Some(found));
+            }
+        }
+        Ok(None)
+    }
+
+    fn find_in_realized(&mut self, key: &(RequestKey, usize), ch: char) -> Option<CharResolution> {
+        let len = self.realized.get(key).map_or(0, Vec::len);
+        for i in 0..len {
+            let (file, selector, px, id) = {
+                let font = &self.realized[key][i];
+                let Some(file) = font.identity.file_path.clone() else { continue };
+                let Some(selector) = font.identity.freetype_selector() else { continue };
+                (file, selector, font.pixel_size, font.id)
+            };
+            if let Some((glyph_id, advance_px)) = self.opened_face(&file, selector, px).and_then(|f| f.glyph(ch)) {
+                return Some(CharResolution {
+                    glyph: ResolvedCharGlyph { resolved_font_id: id, glyph_id, advance_px },
+                    font: self.realized[key][i].clone(),
+                    source: CharResolutionSource::Fallback,
+                });
+            }
+        }
+        None
+    }
+
+    /// Walk LIST in cached style-score order without cloning `ListedFace`s,
+    /// stopping at the first openable face covering CH (and matching OTF).
+    fn first_from_list(
+        &mut self, list: &FaceList, request: &FontRequest, ch: char, otf: Option<&romacs_layout_input::OtfSpec>,
+    ) -> Result<Option<CharResolution>, FontResolveError> {
+        let order = list.style_order(request.weight, request.slant, request.width, self.selection_order);
+        let mut start = 0;
+        while let Some((pos, face)) = list.next_covering(&order, start, ch) {
+            start = pos + 1;
+            if otf.is_some_and(|spec| !otf_matches(spec, face)) { continue; }
+            let Ok(font) = self.instance(face, request.pixel_size) else { continue };
+            if let Some((glyph_id, advance_px)) = self.glyph_in(&font, ch) {
+                return Ok(Some(CharResolution {
+                    glyph: ResolvedCharGlyph { resolved_font_id: font.id, glyph_id, advance_px },
+                    font,
+                    source: CharResolutionSource::Fallback,
+                }));
             }
         }
         Ok(None)
@@ -465,48 +497,6 @@ impl FontResolver {
         let list = catalog::list_constrained(&concrete).map(Arc::new);
         self.lists.insert(spec, list.clone());
         list
-    }
-
-    /// Candidates in score order; the first that opens and has CH wins.
-    fn first_with_glyph(
-        &mut self,
-        faces: &[ListedFace],
-        request: &FontRequest,
-        ch: char,
-        compatibility: impl Fn(&ListedFace) -> u32,
-    ) -> Result<Option<CharResolution>, FontResolveError> {
-        let mut ranked: Vec<((u32, u32), usize)> = faces
-            .iter()
-            .enumerate()
-            .map(|(index, face)| {
-                (
-                    score(face, request, &compatibility).ordered(self.selection_order),
-                    index,
-                )
-            })
-            .collect();
-        ranked.sort();
-        for (_, index) in ranked {
-            let font = match self.instance(&faces[index], request.pixel_size) {
-                Ok(font) => font,
-                Err(error) => {
-                    tracing::debug!(target: "font_resolver", %error, "skipping unopenable candidate");
-                    continue;
-                }
-            };
-            if let Some((glyph_id, advance_px)) = self.glyph_in(&font, ch) {
-                return Ok(Some(CharResolution {
-                    glyph: ResolvedCharGlyph {
-                        resolved_font_id: font.id,
-                        glyph_id,
-                        advance_px,
-                    },
-                    font,
-                    source: CharResolutionSource::Fallback,
-                }));
-            }
-        }
-        Ok(None)
     }
 
     fn glyph_in(&mut self, font: &ResolvedFont, ch: char) -> Option<(ResolvedGlyphId, f32)> {
@@ -819,4 +809,38 @@ fn best_face<'a>(
         .enumerate()
         .min_by_key(|(index, face)| (score(face, request, &compatibility).ordered(order), *index))
         .map(|(_, face)| face)
+}
+
+#[cfg(test)]
+mod test_helpers {
+    use super::*;
+
+    impl FontResolver {
+        /// Candidates in score order; the first that opens and has CH wins.
+        pub(super) fn first_with_glyph(
+            &mut self,
+            faces: &[ListedFace],
+            request: &FontRequest,
+            ch: char,
+            compatibility: impl Fn(&ListedFace) -> u32,
+        ) -> Result<Option<CharResolution>, FontResolveError> {
+            let mut ranked: Vec<((u32, u32), usize)> = faces
+                .iter()
+                .enumerate()
+                .map(|(index, face)| (score(face, request, &compatibility).ordered(self.selection_order), index))
+                .collect();
+            ranked.sort_unstable();
+            for (_, index) in ranked {
+                let Ok(font) = self.instance(&faces[index], request.pixel_size) else { continue };
+                if let Some((glyph_id, advance_px)) = self.glyph_in(&font, ch) {
+                    return Ok(Some(CharResolution {
+                        glyph: ResolvedCharGlyph { resolved_font_id: font.id, glyph_id, advance_px },
+                        font,
+                        source: CharResolutionSource::Fallback,
+                    }));
+                }
+            }
+            Ok(None)
+        }
+    }
 }

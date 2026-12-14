@@ -184,3 +184,120 @@ fn edit_list_text(rng: &mut Rng, index: &mut SyntaxIndex, bytes: &mut Vec<u8>, p
         index.touch(start, end);
     }
 }
+
+#[test]
+fn a_warm_backward_list_scan_reads_only_edited_and_end_leaves() {
+    let reads = std::cell::Cell::new(0);
+    let table = |c| {
+        reads.set(reads.get() + 1);
+        match c {
+            b';' => scan::SCOMMENT,
+            b'\n' => scan::SENDCOMMENT,
+            _ => dialect(c),
+        }
+    };
+    let mut body = b"(\n".to_vec();
+    for _ in 0..4000 {
+        body.extend_from_slice(b"  (ab [cd] \"(\" ef) ; note )\n");
+    }
+    body.push(b')');
+    let mut text = Plain { text: body, table };
+    let mut index = SyntaxIndex::default();
+    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let ppss = BTreeMap::new();
+    let run = |index: &mut SyntaxIndex, text: &Plain<_>| {
+        let options = scan::Options { ignore_comments: true, ..scan::Options::default() };
+        let end = text.pos(i64::MAX);
+        let mut scanner = Scanner { text, begv: text.pos(1), zv: end, options, ppss: &ppss, defun_start: None, modiff: 0 };
+        index.scan_lists(&mut scanner, text.text.len(), context.clone(), None, (end.char, -1, 0), false).map_err(|s| s.halt)
+    };
+    assert_eq!(run(&mut index, &text), Ok(Some(1)));
+    assert_eq!(run(&mut index, &text), Ok(Some(1)));
+    let skipped_before = index.stats.skipped;
+    let folds_before = index.stats.folds[0] + index.stats.folds[1];
+    reads.set(0);
+    assert_eq!(run(&mut index, &text), Ok(Some(1)));
+    assert!(index.stats.skipped - skipped_before >= 108_000, "warm backward scan folded {} chars", index.stats.skipped - skipped_before);
+    let warm_folds = (index.stats.folds[0] + index.stats.folds[1]) - folds_before;
+    assert!(warm_folds <= 25, "expected O(log N) inner-node folds, got {warm_folds}");
+    assert!(reads.get() <= 8 * LEAF, "{} syntax reads on warm backward scan", reads.get());
+    let mid = text.text.len() / 2;
+    text.text.insert(mid, b' ');
+    index.edit(mid, mid, 1);
+    reads.set(0);
+    assert_eq!(run(&mut index, &text), Ok(Some(1)));
+    assert!(reads.get() <= 12 * LEAF, "{} syntax reads after one local edit", reads.get());
+}
+
+#[test]
+fn randomized_backward_list_scans_match_the_plain_scanner() {
+    let mut rng = Rng(0xbacd_7a57_4219_e001);
+    let (mut served, mut errors, mut calls) = (0u64, 0usize, 0usize);
+    for case in 0..240 {
+        let options = scan::Options {
+            ignore_comments: case % 2 == 0,
+            comment_end_can_be_escaped: case % 4 < 2,
+            multibyte_syntax_as_symbol: case % 8 < 4,
+            open_paren_in_column_0_is_defun_start: case % 3 == 0,
+            propertize_done: Some(i64::MAX),
+            ..scan::Options::default()
+        };
+        let mut context = Context { table: 1, writes: 0, escaped_ends: options.comment_end_can_be_escaped, properties: true };
+        let leaf = if case % 3 == 0 { 64 + rng.below(32) } else { 4 + rng.below(16) };
+        let mut index = SyntaxIndex { leaf, ..SyntaxIndex::default() };
+        let mut table = random_table(&mut rng);
+        if case % 3 == 0 {
+            table[usize::from(b';')] = scan::SCOMMENT;
+            table[usize::from(b'\n')] = scan::SENDCOMMENT;
+        }
+        let len = if case % 3 == 0 { 320 + rng.below(200) } else { 64 + rng.below(192) };
+        let mut bytes = random_text(&mut rng, len);
+        let mut properties = vec![None; len];
+        for round in 0..8 {
+            if round > 0 {
+                edit_list_text(&mut rng, &mut index, &mut bytes, &mut properties, &table, options.multibyte_syntax_as_symbol);
+                if rng.chance(15) { table = random_table(&mut rng); context.writes += 1; }
+            }
+            let plain = Plain { text: bytes.clone(), table: |c| table.get(usize::from(c)).copied().unwrap_or(scan::SCLOSE) };
+            let text = Propertied { plain: &plain, properties: &properties };
+            let (begv, end) = list_bounds(&mut rng, bytes.len());
+            let ppss = BTreeMap::new();
+            let mut scanner = Scanner { text: &text, begv: text.pos(begv), zv: text.pos(end), options, ppss: &ppss, defun_start: None, modiff: 0 };
+            let sexpflag = round % 2 == 0;
+            let depth = match round % 4 { 1 => 1, 2 => -1, _ => 0 };
+            for count in [-1, -3, -(end - begv + 2)] {
+                let expected = scanner.scan_lists(end, count, depth, sexpflag).map_err(|s| s.halt);
+                let actual = index.scan_lists(&mut scanner, bytes.len(), context.clone(), None, (end, count, depth), sexpflag)
+                    .map_err(|s| s.halt);
+                assert_eq!(actual, expected, "case {case} round {round} leaf {leaf} bounds {begv}..{end} count {count} depth {depth} sexp {sexpflag}");
+                errors += usize::from(actual.is_err());
+                calls += 1;
+            }
+        }
+        served += index.stats.list_served;
+    }
+    assert!(served > 100 && errors > 0, "backward served {served}/{calls}, errors {errors}");
+}
+
+#[test]
+fn short_backward_scan_in_large_raw_buffer_materializes_bounded_leaves() {
+    let mut body = vec![b' '; 200_000];
+    body.extend_from_slice(b"(abc)");
+    let reads = std::cell::Cell::new(0usize);
+    let table = |c| {
+        reads.set(reads.get() + 1);
+        dialect(c)
+    };
+    let text = Plain { text: body, table };
+    let mut index = SyntaxIndex::default();
+    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let options = scan::Options::default();
+    let ppss = BTreeMap::new();
+    let end = text.pos(i64::MAX);
+    let mut scanner = Scanner { text: &text, begv: text.pos(1), zv: end, options, ppss: &ppss, defun_start: None, modiff: 0 };
+    let found = index.scan_lists(&mut scanner, text.text.len(), context, None, (end.char, -1, 0), false).map_err(|s| s.halt);
+    assert_eq!(found, Ok(Some(200_001)));
+    let leaves = index.leaves();
+    assert!(leaves <= 24, "short backward scan materialized {leaves} leaves on a 200KB raw buffer");
+    assert!(reads.get() <= 4 * LEAF, "short backward scan read {} chars on a 200KB raw buffer", reads.get());
+}

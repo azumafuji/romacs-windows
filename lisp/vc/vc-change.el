@@ -466,18 +466,19 @@ blank line after it, which folds with it, outside every hunk."
                          (vc-change--insert-patch section out start end)))))))
 
 (defun vc-change--fetch-patches (sections)
-  "Fetch every patch of SECTIONS in one backend call per change they are of,
-and give each its own.  A file a call has no patch of, as an untracked
-one, is fetched alone."
+  "Fetch every patch of SECTIONS in one backend call per change.
+A file a call has no patch of, as an untracked one, is fetched alone."
   (pcase-dolist (`(,change . ,sections)
                  (seq-group-by (lambda (s) (vc-change--entry-change (romacs-section-data s))) sections))
     (vc-change-call change 'change-patches (vc-change--change-ends change)
-                     (lambda (out spans error)
-                       (dolist (section sections)
-                         (let ((span (and out (assoc (plist-get (romacs-section-data section) :file) spans))))
-                           (cond (span (vc-change--insert-patch section out (cadr span) (cddr span)))
-                                 (error (vc-change--insert-error section error))
-                                 (t (vc-change--fetch-patch section)))))))))
+                    (lambda (out spans error)
+                      (let ((by-file (and out spans (make-hash-table :test #'equal :size (length spans)))))
+                        (when by-file (dolist (sp spans) (unless (gethash (car sp) by-file) (puthash (car sp) (cdr sp) by-file))))
+                        (dolist (section sections)
+                          (let ((span (and by-file (gethash (plist-get (romacs-section-data section) :file) by-file))))
+                            (cond (span (vc-change--insert-patch section out (car span) (cdr span)))
+                                  (error (vc-change--insert-error section error))
+                                  (t (vc-change--fetch-patch section))))))))))
 
 ;;;; Visiting
 
@@ -917,21 +918,20 @@ what a revert checks, and a working-tree file's reviewed mark is kept by."
   (append entry (list :fingerprint (vc-change--disk-print entry root))))
 
 (defun vc-change--files-arrived (files error)
-  "Show FILES, or ERROR; unfold the files kept open and go back to the one
-point was on (`vc-change--keep')."
+  "Show FILES, or ERROR; unfold kept files and restore point (`vc-change--keep')."
   (vc-change-end-write)
   (let ((root (vc-change-root vc-change--change)))
-    (setq vc-change--files (mapcar (lambda (entry) (vc-change-fingerprint entry root)) files)
-          vc-change--error error))
+    (setq vc-change--files (mapcar (lambda (entry) (vc-change-fingerprint entry root)) files) vc-change--error error))
   (when (derived-mode-p 'vc-change-mode)
-    (vc-change--read-marks)
-    (with-demoted-errors "Recording the change's files: %S" (vc-change-record-progress)))
+    (vc-change--read-marks) (with-demoted-errors "Recording the change's files: %S" (vc-change-record-progress)))
   (vc-change--render)
-  (pcase-let ((`(,open . ,at) vc-change--keep)
-              (sections (romacs-sections-roots)))
+  (pcase-let ((`(,open . ,at) vc-change--keep) (sections (romacs-sections-roots)))
     (when-let* ((reopen (if (and vc-change-unfold-limit (<= (length sections) vc-change-unfold-limit))
                             sections
-                          (seq-filter (lambda (s) (member (plist-get (romacs-section-data s) :file) open)) sections))))
+                          (when open
+                            (let ((want (make-hash-table :test #'equal :size (length open))))
+                              (dolist (f open) (puthash f t want))
+                              (seq-filter (lambda (s) (gethash (plist-get (romacs-section-data s) :file) want)) sections))))))
       (romacs-sections-expand-all reopen))
     (when-let* ((back (seq-find (lambda (s) (equal (plist-get (romacs-section-data s) :file) at)) sections)))
       (goto-char (romacs-section-start back)))))

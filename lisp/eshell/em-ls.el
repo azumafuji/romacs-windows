@@ -599,16 +599,15 @@ relative to that directory."
 	  (let ((default-directory (expand-file-name dir)))
 	    (if show-recursive
 		(eshell-ls-entries
-		 (let ((e entries) (good-entries (list t)))
-		   (while e
-		     (unless (let ((len (length (caar e))))
-			       (and (eq (aref (caar e) 0) ?.)
+		 (let (good-entries)
+		   (dolist (entry entries (nreverse good-entries))
+		     (let* ((name (car entry))
+			    (len (length name)))
+		       (unless (and (eq (aref name 0) ?.)
 				    (or (= len 1)
 					(and (= len 2)
-					     (eq (aref (caar e) 1) ?.)))))
-		       (nconc good-entries (list (car e))))
-		     (setq e (cdr e)))
-		   (cdr good-entries))
+					     (eq (aref name 1) ?.))))
+			 (push entry good-entries)))))
 		 nil root-dir)
 	      (eshell-ls-files (eshell-ls-sort-entries entries)
 			       size-width))))))))

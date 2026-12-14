@@ -366,8 +366,9 @@ Scanning, it reads the buffer: over twenty times as much at 100 KB."
                  start end small large)
         (should (< small 1500000))
         (should (< large (* 2 small)))
-        (should (> (elec-pair-forward-tests--scanning
-                     (elec-pair-forward-tests--cost 100000 start end))
+        (should (> (let ((romacs-inhibit-syntax-summaries t))
+                     (elec-pair-forward-tests--scanning
+                       (elec-pair-forward-tests--cost 100000 start end)))
                    (* 20 small)))))))
 
 (defun elec-pair-forward-tests--mismatch-cost ()
