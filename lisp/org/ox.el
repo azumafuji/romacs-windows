@@ -1750,6 +1750,19 @@ Signals `circular-list' or `wrong-type-argument' if LIST is improper."
         (setq tail nil)))
     ht))
 
+(defun org-export--ignore-for-ast-map (info)
+  "Return `eq' hash set for `:ignore-list' during transcoding when long, else list."
+  (when-let* ((ignore (plist-get info :ignore-list)))
+    (if (not (plist-get info :org-export--transcoding))
+        ignore
+      (let ((entry (plist-get info :org-export--ignore-set)))
+        (if (and entry (eq (aref entry 0) ignore) (null (cdr (aref entry 1))))
+            (aref entry 2)
+          (let ((len (proper-list-p ignore)))
+            (if (and len (> len 8))
+                (org-export--build-ignore-set ignore len info)
+              ignore)))))))
+
 (defun org-export--ignored-p (datum info)
   "Return non-nil when DATUM is listed in INFO's `:ignore-list'."
   (when-let* ((ignore (plist-get info :ignore-list)))
@@ -2604,6 +2617,20 @@ channel, as a plist.  It must return a string or nil.")
 ;; filters returning a nil value but stops whenever a filter returns
 ;; an empty string.
 
+(defun org-export--invalidate-transcoding-caches (info)
+  "Clear transcoding sidecar caches on INFO."
+  (when info
+    (dolist (k '(:org-export--ignore-set
+                 :org-export--footnote-index
+                 :org-export--headline-numbering-ht
+                 :org-export--ref-cache
+                 :org-export--crossrefs-ht
+                 :org-export--ordinal-cache
+                 :org-export--table-cache
+                 :org-export--sibling-cache))
+      (when (plist-get info k)
+        (plist-put info k nil)))))
+
 (defun org-export-filter-apply-functions (filters value info)
   "Call every function in FILTERS.
 
@@ -2618,14 +2645,24 @@ empty string ends the process, which returns the empty string.
 
 Call is done in a LIFO fashion, to be sure that developer
 specified filters, if any, are called first."
-  (catch :exit
-    (let* ((backend (plist-get info :back-end))
-	   (backend-name (and backend (org-export-backend-name backend))))
-      (dolist (filter filters value)
-	(let ((result (funcall filter value backend-name info)))
-	  (cond ((not result))
-		((equal result "") (throw :exit ""))
-		(t (setq value result))))))))
+  (if (not filters)
+      value
+    (let ((was-transcoding (and info (plist-get info :org-export--transcoding))))
+      (when was-transcoding
+        (org-export--invalidate-transcoding-caches info)
+        (plist-put info :org-export--transcoding nil))
+      (unwind-protect
+          (catch :exit
+            (let* ((backend (plist-get info :back-end))
+	           (backend-name (and backend (org-export-backend-name backend))))
+              (dolist (filter filters value)
+	        (let ((result (funcall filter value backend-name info)))
+	          (cond ((not result))
+		        ((equal result "") (throw :exit ""))
+		        (t (setq value result)))))))
+        (when was-transcoding
+          (org-export--invalidate-transcoding-caches info)
+          (plist-put info :org-export--transcoding t))))))
 
 (defun org-export-install-filters (info)
   "Install filters properties in communication channel.
@@ -5061,73 +5098,38 @@ matching DATUM before creating a new reference."
           (plist-put info :internal-references cache)
           reference-string)))))
 
-(defun org-export--ordinal-cache (info)
-  "Return validated ordinal cache `[TREE IGN TAIL BE ELS-BY-TYPE CURSORS]'."
+(defun org-export--ordinal-query-cached (element map-types info)
+  "Return ELEMENT's ordinal for MAP-TYPES (nil predicate) during transcoding."
   (let* ((tree (plist-get info :parse-tree))
          (ignore (plist-get info :ignore-list))
-         (backend (plist-get info :back-end))
          (cache (plist-get info :org-export--ordinal-cache)))
-    (if (and cache
-             (eq (aref cache 0) tree)
-             (eq (aref cache 1) ignore)
-             (or (null ignore) (null (cdr (aref cache 2))))
-             (eq (aref cache 3) backend))
-        cache
-      (let ((new (vector tree ignore (org-export--list-tail ignore) backend
-                         (make-hash-table :test #'equal)
-                         (make-hash-table :test #'equal))))
-        (plist-put info :org-export--ordinal-cache new)
-        new))))
-
-(defun org-export--ordinal-query-cached (element map-types predicate info)
-  "Return ELEMENT's ordinal via incremental cursor cache during transcoding."
-  (let* ((cache (org-export--ordinal-cache info))
-         (els-map (aref cache 4))
-         (cursors (aref cache 5))
-         (els-vec (or (gethash map-types els-map)
-                      (puthash map-types
-                               (vconcat
-                                (org-element-map (aref cache 0) map-types
-                                  #'identity info))
-                               els-map)))
-         (key (cons map-types predicate)))
-    (if (not predicate)
-        (let ((ht (or (gethash key cursors)
-                      (let ((new (make-hash-table :test #'eq
-                                                  :size (length els-vec))))
-                        (dotimes (i (length els-vec))
-                          (puthash (aref els-vec i) (1+ i) new))
-                        (puthash key new cursors)))))
-          (gethash element ht))
-      (let* ((state (or (gethash key cursors)
-                        (puthash key
-                                 (vector els-vec 0 0
-                                         (make-hash-table :test #'eq))
-                                 cursors)))
-             (results (aref state 3))
-             (hit (gethash element results)))
-        (cond
-         ((integerp hit) hit)
-         ((eq hit 'none) nil)
-         (t
-          (let ((pos (aref state 1))
-                (count (aref state 2))
-                (len (length els-vec)))
-            (catch 'found
-              (while (< pos len)
-                (let* ((el (aref els-vec pos))
-                       (ok (funcall predicate el info)))
-                  (setq pos (1+ pos))
-                  (aset state 1 pos)
-                  (if ok
-                      (progn
-                        (setq count (1+ count))
-                        (aset state 2 count)
-                        (puthash el count results)
-                        (when (eq el element) (throw 'found count)))
-                    (puthash el 'none results)
-                    (when (eq el element) (throw 'found nil)))))
-              nil))))))))
+    (unless (and cache
+                 (eq (aref cache 0) tree)
+                 (eq (aref cache 1) ignore)
+                 (or (null ignore) (null (cdr (aref cache 2)))))
+      (setq cache (vector tree ignore (org-export--list-tail ignore)
+                          (make-hash-table :test #'equal)))
+      (plist-put info :org-export--ordinal-cache cache))
+    (let* ((bucket (aref cache 3))
+           (ht (or (gethash map-types bucket)
+                   (let* ((new (make-hash-table :test #'eq))
+                          (counter 0)
+                          (objects? (cl-intersection
+                                     (cons 'plain-text org-element-all-objects)
+                                     map-types))
+                          (no-rec (unless objects?
+                                    (append org-element-all-objects
+                                            (cl-set-difference
+                                             org-element-all-elements
+                                             org-element-greater-elements)))))
+                     (org-element-ast-map tree map-types
+                       (lambda (el)
+                         (puthash el (cl-incf counter) new)
+                         nil)
+                       (org-export--ignore-for-ast-map info)
+                       nil no-rec nil (not objects?))
+                     (puthash map-types new bucket)))))
+      (gethash element ht))))
 
 (defun org-export--ordinal-direct (element info types predicate)
   "Compute ELEMENT's ordinal directly via `org-element-map' with short-circuit."
@@ -5201,7 +5203,7 @@ objects of the same type."
     ((footnote-definition footnote-reference)
      (org-export-get-footnote-number element info))
     (otherwise
-     (if (not (plist-get info :org-export--transcoding))
+     (if (or predicate (not (plist-get info :org-export--transcoding)))
          (org-export--ordinal-direct element info types predicate)
        (when-let* ((el-type (org-element-type element)))
          (when (plist-get info :parse-tree)
@@ -5211,7 +5213,7 @@ objects of the same type."
                                   (cons el-type types))
                               (list el-type))))
              (org-export--ordinal-query-cached
-              element map-types predicate info))))))))
+              element map-types info))))))))
 
 ;;;; For Raw objects
 ;;

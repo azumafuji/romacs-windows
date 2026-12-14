@@ -839,15 +839,6 @@ When DATUM is `plain-text', all the properties are removed."
 
 ;;;; AST queries
 
-(defun org-element-ast--ignore-table (ignore)
-  "Return a fresh local `eq' hash table for proper IGNORE with > 8 items."
-  (when (consp ignore)
-    (let ((len (proper-list-p ignore)))
-      (when (and len (> len 8))
-        (let ((ht (make-hash-table :test #'eq :size len)))
-          (dolist (el ignore) (puthash el t ht))
-          ht)))))
-
 (defun org-element-ast-map
     ( data types fun
       &optional
@@ -901,7 +892,6 @@ Nil values returned from FUN do not appear in the results."
 			   (list no-recursion)))
            (fun (if (functionp fun) fun `(lambda (node) ,fun)))
            (ignore-ht (and (hash-table-p ignore) ignore))
-           (ignore-checks 0)
 	   --acc)
       (letrec ((--walk-tree
 	        (lambda (--data)
@@ -916,14 +906,7 @@ Nil values returned from FUN do not appear in the results."
 		     ((and ignore
                            (if ignore-ht
                                (gethash --data ignore-ht)
-                             (if (and (= (setq ignore-checks
-                                               (1+ ignore-checks))
-                                         4)
-                                      (setq ignore-ht
-                                            (org-element-ast--ignore-table
-                                             ignore)))
-                                 (gethash --data ignore-ht)
-                               (memq --data ignore)))))
+                             (memq --data ignore))))
 		     ;; List of elements or objects.
 		     ((eq --type 'anonymous)
                       (mapc --walk-tree (org-element-contents --data)))

@@ -336,7 +336,7 @@
     ;; `org-element-ast-map' with large list, mutated list, and optional hash-table ignore.
     (let ((kept (org-element-ast-map tree 'paragraph #'identity ignored)))
       (should (= (length kept) 11))
-      (when (fboundp 'org-element-ast--ignore-table)
+      (when (fboundp 'org-export--ignore-for-ast-map)
         (let ((ht (make-hash-table :test #'eq)))
           (dolist (el ignored) (puthash el t ht))
           (should (equal kept (org-element-ast-map tree 'paragraph #'identity ht)))))
@@ -554,6 +554,116 @@
     (plist-put info :org-export--transcoding t)
     (should-error (org-export-get-previous-element (nth 1 ps) info)
                   :type 'circular-list)))
+
+(ert-deftest perf2-ox-filter-headline-ref-and-numbering-mutation ()
+  "Headline filter `setcar'/`setcdr' on refs and numbering takes effect during export."
+  (let* ((done nil)
+         (h2-ref nil)
+         (org-export-with-author nil) (org-export-with-date nil)
+         (org-export-with-creator nil) (org-html-validation-link nil)
+         (org-export-time-stamp-file nil) (org-export-use-babel nil)
+         (org-export-with-toc nil)
+         (org-export-filter-headline-functions
+          (list (lambda (text _be info)
+                  (unless done
+                    (setq done t)
+                    (let* ((hls (org-element-map (plist-get info :parse-tree)
+                                    'headline #'identity info))
+                           (h1 (nth 0 hls))
+                           (h2 (nth 1 hls))
+                           (ref-pair (rassq h1 (plist-get info :internal-references)))
+                           (num-pair (assq h2 (plist-get info :headline-numbering))))
+                      (when ref-pair (setcar ref-pair "org000002a"))
+                      (when num-pair (setcdr num-pair '(9)))
+                      (setq h2-ref (org-export-get-reference h2 info))))
+                  text)))
+         (html (org-export-string-as
+                "* H1\nBody 1.\n* H2\nBody 2.\n" 'html t
+                '(:crossrefs (((headline "H2") . 42))))))
+    (should (stringp h2-ref))
+    (should-not (equal h2-ref "org000002a"))
+    (should (string-match-p "section-number-2\">9\\.<" html))))
+
+(ert-deftest perf2-ox-filter-table-cell-adopt ()
+  "Table-cell filter calling `org-element-adopt' on row 2 preserves valid alignment."
+  (let* ((adopted nil)
+         (org-export-with-author nil) (org-export-with-date nil)
+         (org-export-with-creator nil) (org-html-validation-link nil)
+         (org-export-time-stamp-file nil) (org-export-use-babel nil)
+         (org-export-filter-table-cell-functions
+          (list (lambda (text _be info)
+                  (unless adopted
+                    (setq adopted t)
+                    (let* ((tbl (org-element-map (plist-get info :parse-tree)
+                                    'table #'identity info t))
+                           (row2 (nth 1 (org-element-contents tbl)))
+                           (extra (org-element-create 'table-cell nil "extra")))
+                      (org-element-adopt row2 extra)))
+                  text)))
+         (html (org-export-string-as "| a | b |\n| c | d |\n" 'html t)))
+    (should (string-match-p ">extra<" html))
+    (should-not (string-match-p "org-nil" html))
+    (should (string-match-p "class=\"org-left\">extra" html))))
+
+(ert-deftest perf2-ox-filter-paragraph-delq-ignore-list ()
+  "Paragraph filter `delq' on interior `:ignore-list' entry exports that cell."
+  (let* ((done nil)
+         (org-export-with-author nil) (org-export-with-date nil)
+         (org-export-with-creator nil) (org-html-validation-link nil)
+         (org-export-time-stamp-file nil) (org-export-use-babel nil)
+         (doc (concat
+               "Trigger paragraph.\n\n"
+               "| # | r1 |\n| # | r2 |\n| # | r3 |\n| # | r4 |\n| # | r5 |\n"
+               "| # | r6 |\n| # | r7 |\n| # | r8 |\n| # | r9 |\n| # | r10 |\n"))
+         (org-export-filter-paragraph-functions
+          (list (lambda (text _be info)
+                  (unless done
+                    (setq done t)
+                    (let ((ig (plist-get info :ignore-list)))
+                      (when (nth 4 ig) (delq (nth 4 ig) ig))))
+                  text)))
+         (html (org-export-string-as doc 'html t)))
+    (should (string-match-p ">#<" html))))
+
+(ert-deftest perf2-ox-filter-ordinal-predicate-options ()
+  "Paragraph filter changing `:html-inline-image-rules' updates ordinal immediately."
+  (let* ((observed nil)
+         (org-export-with-author nil) (org-export-with-date nil)
+         (org-export-with-creator nil) (org-html-validation-link nil)
+         (org-export-time-stamp-file nil) (org-export-use-babel nil)
+         (org-export-filter-paragraph-functions
+          (list (lambda (text _be info)
+                  (unless observed
+                    (let ((lnk (org-element-map (plist-get info :parse-tree)
+                                   'link #'identity info t)))
+                      (let ((o1 (org-export-get-ordinal
+                                 lnk info nil #'org-html-standalone-image-p)))
+                        (plist-put info :html-inline-image-rules
+                                   '(("file" . "\\.jpg\\'")))
+                        (let ((o2 (org-export-get-ordinal
+                                   lnk info nil #'org-html-standalone-image-p)))
+                          (setq observed (list o1 o2))))))
+                  text))))
+    (org-export-string-as "[[file:pic.png]]\n" 'html t)
+    (should (equal observed '(1 nil)))))
+
+(ert-deftest perf2-ox-ast-map-live-delq-ignore ()
+  "Callback mutating IGNORE list via `delq' mid-traversal is observed live."
+  (let* ((doc (mapconcat (lambda (i) (format "P%d.\n" i))
+                         (number-sequence 1 11) "\n"))
+         (pair (perf2-ox--parse-info doc))
+         (tree (car pair))
+         (ps (org-element-map tree 'paragraph #'identity))
+         (ig (cl-subseq ps 2 11))
+         (p7 (nth 6 ps))
+         (visited nil))
+    (org-element-ast-map tree 'paragraph
+      (lambda (p)
+        (push p visited)
+        (when (eq p (nth 0 ps))
+          (delq p7 ig)))
+      ig)
+    (should (memq p7 visited))))
 
 (provide 'perf2-org-export-tests)
 ;;; perf2-org-export-tests.el ends here
