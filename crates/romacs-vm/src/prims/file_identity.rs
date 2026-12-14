@@ -2,6 +2,9 @@
 //! The GUI's stronger visit lookup is deliberately separately named.
 use super::{Fault, Leaf, Next, Step, Value};
 use super::fileio::find_file_name_handler;
+use crate::prim::leaf::Kind;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
 defsubr! { name = "get-file-buffer", gnu = "buffer.c:493", effect = Global,
 fn get_file_buffer(cx, filename: Value) -> Next {
@@ -12,16 +15,22 @@ fn file_buffer_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next
     let operation = cx.intern("get-file-buffer");
     let f = find_file_name_handler(cx, expanded, operation)?;
     if f != Value::NIL {
-        return Ok(Step::Call { f, args: vec![operation, expanded], then: handled_buffer, saved: vec![] });
+        // GNU ignores any handler result other than a buffer.
+        return Ok(Step::Call {
+            f, args: vec![operation, expanded], saved: vec![],
+            then: |cx, value, _| Ok(Step::Done(match cx.kind(value) {
+                Kind::Buffer | Kind::ByteBuffer => value,
+                _ => Value::NIL,
+            })),
+        });
     }
     let path = cx.file_name_bytes(expanded)?;
     Ok(Step::Done(cx.file_visits().into_iter().find(|(_, name, _, _)| *name == path)
         .map_or(Value::NIL, |(buffer, _, _, _)| buffer)))
 }
 
-/// buffer.c:509: a handler's value that is not a buffer is nil.
-fn handled_buffer(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(if matches!(cx.kind(value), crate::prim::leaf::Kind::Buffer | crate::prim::leaf::Kind::ByteBuffer) { value } else { Value::NIL }))
+fn as_path(bytes: &[u8]) -> &Path {
+    Path::new(std::ffi::OsStr::from_bytes(bytes))
 }
 
 /// Whether GNU would call a handler of NAME for OPERATION.
@@ -39,9 +48,8 @@ fn find_buffer_visiting(cx, filename: Value) -> Next {
     let Some(expanded) = super::expand_file_name::expand(cx, filename, Value::NIL)? else { return lisp(cx) };
     // Visits are compared as host bytes (ENCODE_FILE): a raw-named visit
     // is found by its raw name.
-    use std::os::unix::ffi::OsStrExt;
     let path = cx.file_name_path(expanded)?;
-    let bytes = path.as_os_str().as_bytes().to_vec();
+    let bytes = path.as_os_str().as_bytes();
     if selected(cx, expanded, "get-file-buffer")? { return lisp(cx); }
     let visits = cx.file_visits();
     if let Some((buffer, _, _, _)) = visits.iter().find(|(_, name, _, _)| *name == bytes) {
@@ -54,10 +62,9 @@ fn find_buffer_visiting(cx, filename: Value) -> Next {
     for operation in ["file-truename", "abbreviate-file-name", "file-attributes"] {
         if selected(cx, true_value, operation)? { return lisp(cx); }
     }
-    let as_path = |bytes: &[u8]| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(bytes));
     if let Some((buffer, _, _, _)) = visits.iter().find(|(_, name, _, saved)| {
-        saved.as_deref().map(as_path) == Some(truename.clone())
-            && crate::host::canonicalize(as_path(name)).unwrap_or_else(|_| as_path(name)) == truename
+        saved.as_deref().map(as_path) == Some(truename.as_path())
+            && crate::host::canonicalize(as_path(name)).as_deref().unwrap_or_else(|_| as_path(name)) == truename
     }) {
         return Ok(Step::Done(*buffer));
     }
