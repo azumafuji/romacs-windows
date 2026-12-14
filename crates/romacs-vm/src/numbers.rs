@@ -123,7 +123,7 @@ pub(super) mod op {
 impl Number {
     fn float(&self) -> f64 {
         match self {
-            Self::Integer(n) => integer_float(&Bignum::from_bigint(n.clone())),
+            Self::Integer(n) => integer_float(&Bignum::from_bigint(n)),
             Self::Float(n) => *n,
         }
     }

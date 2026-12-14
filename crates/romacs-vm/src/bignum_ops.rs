@@ -33,7 +33,7 @@ impl Bignum {
         }
     }
 
-    pub(crate) fn from_bigint(n: BigInt) -> Self {
+    pub(crate) fn from_bigint(n: &BigInt) -> Self {
         let negative = n.sign() == Sign::Minus;
         let limbs: Box<[u64]> = n.magnitude().iter_u64_digits().collect();
         Self::from_limbs(negative, limbs)
@@ -235,12 +235,10 @@ impl IntResult {
 
     #[inline]
     pub(crate) fn from_bigint(n: BigInt) -> Self {
-        if let Ok(small) = i64::try_from(&n)
-            && let Some(v) = Value::fixnum(small)
-        {
-            return Self::Fix(v);
+        match i64::try_from(n) {
+            Ok(small) => Self::from_i128(i128::from(small)),
+            Err(large) => Self::Big(Bignum::from_bigint(&large.into_original())),
         }
-        Self::Big(Bignum::from_bigint(n))
     }
 }
 

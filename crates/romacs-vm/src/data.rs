@@ -814,11 +814,7 @@ impl Vm {
         }
         let integer = num_bigint::BigInt::parse_bytes(digits.as_bytes(), radix)
             .ok_or("invalid integer digits")?;
-        if let Ok(n) = i64::try_from(&integer)
-            && let Ok(value) = Value::integer(n) {
-            return Ok(value);
-        }
-        Ok(self.allocate_bignum(Bignum::from_bigint(integer)))
+        Ok(self.bigint(integer))
     }
 
     /// Whether string VALUE's flag says its bytes are UTF-8 (no scan);
