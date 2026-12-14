@@ -272,71 +272,55 @@ fn local_symbol(refs: &mut impl CodeRefs, slot: usize, deps: &mut Deps) -> Resul
     })
 }
 
-fn write_op(refs: &mut impl CodeRefs, out: &mut Writer, op: Op, consts: &mut Vec<Value>, deps: &mut Deps) -> Result<()> {
-    let n = |out: &mut Writer, xs: &[usize]| xs.iter().for_each(|&x| out.n(x));
-    match op {
-        Op::Const(d, v) => {
-            out.byte(0);
-            n(out, &[d]);
-            let r = refs.constant(consts, v)?;
-            write_local(out, deps, r);
-        }
-        Op::Closure(d, id, site) => {
-            out.byte(11);
-            let f = refs.function(id)?;
-            n(out, &[d, deps.child(f), site]);
-        }
-        Op::Direct(d, s, start, k) => {
-            out.byte(16);
-            let s = local_symbol(refs, s, deps)?;
-            n(out, &[d, s, start, k]);
-        }
-        Op::Condition(d, v, t) => {
-            out.byte(20);
-            n(out, &[d]);
-            let r = refs.constant(consts, v)?;
-            write_local(out, deps, r);
-            n(out, &[t]);
-        }
-        op => write_plain_op(refs, out, op, deps)?,
+/// An opcode and its unsigned operands in the body format.
+fn instruction(out: &mut Writer, tag: u8, operands: &[usize]) {
+    out.byte(tag);
+    for &operand in operands {
+        out.n(operand);
     }
-    Ok(())
 }
 
-/// An op that names no value, function or cache: registers, jump targets
-/// and symbols.
-fn write_plain_op(refs: &mut impl CodeRefs, out: &mut Writer, op: Op, deps: &mut Deps) -> Result<()> {
-    let n = |out: &mut Writer, xs: &[usize]| xs.iter().for_each(|&x| out.n(x));
-    let mut s = |slot: usize| local_symbol(refs, slot, deps);
+fn write_op(refs: &mut impl CodeRefs, out: &mut Writer, op: Op, consts: &mut Vec<Value>, deps: &mut Deps) -> Result<()> {
+    let mut symbol = |slot| local_symbol(refs, slot, deps);
     match op {
-        Op::Move(a, b) => { out.byte(1); n(out, &[a, b]) }
-        Op::Cell(a) => { out.byte(2); n(out, &[a]) }
-        Op::ReadCell(a, b) => { out.byte(3); n(out, &[a, b]) }
-        Op::WriteCell(a, b) => { out.byte(4); n(out, &[a, b]) }
-        Op::Global(d, x) => { out.byte(5); n(out, &[d, s(x)?]) }
-        Op::SetGlobal(x, r) => { out.byte(6); n(out, &[s(x)?, r]) }
-        Op::Bind(x, r) => { out.byte(7); n(out, &[s(x)?, r]) }
-        Op::Unbind(k) => { out.byte(8); n(out, &[k]) }
-        Op::BindLate(x, r) => { out.byte(25); n(out, &[s(x)?, r]) }
-        Op::UnbindLate(r) => { out.byte(26); n(out, &[r]) }
-        Op::ReadLate(d, c, x) => { out.byte(27); n(out, &[d, c, s(x)?]) }
-        Op::WriteLate(c, x, y) => { out.byte(28); n(out, &[c, x, s(y)?]) }
-        Op::LateForwarded(d, c) => { out.byte(29); n(out, &[d, c]) }
-        Op::Jump(t) => { out.byte(9); n(out, &[t]) }
-        Op::Unless(r, t) => { out.byte(10); n(out, &[r, t]) }
-        Op::Define(x, r) => { out.byte(12); n(out, &[s(x)?, r]) }
-        Op::DefineMacro(x, r) => { out.byte(13); n(out, &[s(x)?, r]) }
-        Op::Call(d, x, start, k) => { out.byte(15); n(out, &[d, x, start, k]) }
-        Op::MapCall(d, x, start, t) => { out.byte(30); n(out, &[d, x, start, t]) }
-        Op::MapNext(start, t) => { out.byte(31); n(out, &[start, t]) }
-        Op::Sealed(d, x, start, k) => { out.byte(17); n(out, &[d, s(x)?, start, k]) }
-        Op::Return(r) => { out.byte(18); n(out, &[r]) }
-        Op::Catch(d, x, t) => { out.byte(19); n(out, &[d, x, t]) }
-        Op::PopHandlers(k) => { out.byte(21); n(out, &[k]) }
-        Op::Protect(d, c, e) => { out.byte(22); n(out, &[d, c, e]) }
-        Op::LeaveProtect(r) => { out.byte(23); n(out, &[r]) }
+        Op::Const(dst, value) => {
+            instruction(out, 0, &[dst]);
+            write_local(out, deps, refs.constant(consts, value)?);
+        }
+        Op::Move(dst, src) => instruction(out, 1, &[dst, src]),
+        Op::Cell(reg) => instruction(out, 2, &[reg]),
+        Op::ReadCell(dst, cell) => instruction(out, 3, &[dst, cell]),
+        Op::WriteCell(cell, src) => instruction(out, 4, &[cell, src]),
+        Op::Global(dst, slot) => instruction(out, 5, &[dst, symbol(slot)?]),
+        Op::SetGlobal(slot, src) => instruction(out, 6, &[symbol(slot)?, src]),
+        Op::Bind(slot, src) => instruction(out, 7, &[symbol(slot)?, src]),
+        Op::Unbind(count) => instruction(out, 8, &[count]),
+        Op::Jump(target) => instruction(out, 9, &[target]),
+        Op::Unless(reg, target) => instruction(out, 10, &[reg, target]),
+        Op::Closure(dst, id, site) => instruction(out, 11, &[dst, deps.child(refs.function(id)?), site]),
+        Op::Define(slot, src) => instruction(out, 12, &[symbol(slot)?, src]),
+        Op::DefineMacro(slot, src) => instruction(out, 13, &[symbol(slot)?, src]),
+        Op::Call(dst, fun, start, count) => instruction(out, 15, &[dst, fun, start, count]),
+        Op::Direct(dst, slot, start, count) => instruction(out, 16, &[dst, symbol(slot)?, start, count]),
+        Op::Sealed(dst, slot, start, count) => instruction(out, 17, &[dst, symbol(slot)?, start, count]),
+        Op::Return(reg) => instruction(out, 18, &[reg]),
+        Op::Catch(dst, tag, target) => instruction(out, 19, &[dst, tag, target]),
+        Op::Condition(dst, value, target) => {
+            instruction(out, 20, &[dst]);
+            write_local(out, deps, refs.constant(consts, value)?);
+            out.n(target);
+        }
+        Op::PopHandlers(count) => instruction(out, 21, &[count]),
+        Op::Protect(dst, cleanup, end) => instruction(out, 22, &[dst, cleanup, end]),
+        Op::LeaveProtect(reg) => instruction(out, 23, &[reg]),
         Op::ResumeExit => out.byte(24),
-        Op::Const(..) | Op::Closure(..) | Op::Direct(..) | Op::Condition(..) => unreachable!("write_op encodes it"),
+        Op::BindLate(slot, src) => instruction(out, 25, &[symbol(slot)?, src]),
+        Op::UnbindLate(reg) => instruction(out, 26, &[reg]),
+        Op::ReadLate(dst, cell, slot) => instruction(out, 27, &[dst, cell, symbol(slot)?]),
+        Op::WriteLate(cell, src, slot) => instruction(out, 28, &[cell, src, symbol(slot)?]),
+        Op::LateForwarded(dst, cell) => instruction(out, 29, &[dst, cell]),
+        Op::MapCall(dst, fun, start, target) => instruction(out, 30, &[dst, fun, start, target]),
+        Op::MapNext(start, target) => instruction(out, 31, &[start, target]),
     }
     Ok(())
 }
@@ -607,22 +591,21 @@ impl Vm {
     /// code and closure sites, each operand checked as an install's are.
     pub(crate) fn decode_pending(&self, id: usize) -> Result<Function> {
         let f = self.functions.get(id).ok_or("invalid function")?;
-        let p = f.pending.as_deref().ok_or("function is not pending")?;
-        let mut r = Reader::new(&p.bytes[p.body.clone()]);
-        let n = r.count()?;
-        let mut sites = Vec::with_capacity(n);
-        for _ in 0..n {
-            let k = r.count()?;
-            sites.push((0..k).map(|_| r.n()).collect::<Result<Vec<_>>>()?);
+        let pending = f.pending.as_deref().ok_or("function is not pending")?;
+        let mut reader = Reader::new(&pending.bytes[pending.body.clone()]);
+        let count = reader.count()?;
+        let mut sites = Vec::with_capacity(count);
+        for _ in 0..count {
+            let registers = reader.count()?;
+            sites.push((0..registers).map(|_| reader.n()).collect::<Result<Vec<_>>>()?);
         }
-        let n = r.count()?;
-        let capture_mutations = (0..n).map(|_| Ok(r.byte()? != 0)).collect::<Result<Vec<_>>>()?;
-        let n = r.count()?;
-        let mut code = Vec::with_capacity(n);
-        for _ in 0..n {
-            code.push(read_op(&mut r, p)?);
+        let capture_mutations = (0..reader.count()?).map(|_| Ok(reader.byte()? != 0)).collect::<Result<Vec<_>>>()?;
+        let count = reader.count()?;
+        let mut code = Vec::with_capacity(count);
+        for _ in 0..count {
+            code.push(read_op(&mut reader, pending)?);
         }
-        if !r.done() {
+        if !reader.done() {
             return Err(bad("body"));
         }
         let decoded = Function { capture_mutations, code, regs: f.regs, captures: f.captures, arity: f.arity,
@@ -764,33 +747,27 @@ pub(crate) fn validate_body(f: &Function, captures: impl Fn(usize) -> Option<usi
 }
 
 fn operands_valid(f: &Function, op: Op, captures: &impl Fn(usize) -> Option<usize>, slots: usize) -> bool {
-    let r = |r: usize| r < f.regs;
-    let s = |s: usize| s < slots;
-    let jump = |t: usize| t < f.code.len();
+    let reg = |index: usize| index < f.regs;
+    let jump = |target: usize| target < f.code.len();
     let window = |start: usize, n: usize| n <= 4096 && start.checked_add(n).is_some_and(|end| end <= f.regs);
     match op {
-        Op::Const(d, _) | Op::Cell(d) | Op::Return(d) | Op::LeaveProtect(d) => r(d),
-        Op::Move(d, x) | Op::ReadCell(d, x) | Op::WriteCell(d, x) => r(d) && r(x),
-        Op::ReadLate(d, x, slot) | Op::WriteLate(d, x, slot) => r(d) && r(x) && s(slot),
-        Op::BindLate(slot, d) => s(slot) && r(d),
-        Op::UnbindLate(d) => r(d),
-        Op::LateForwarded(d, x) => r(d) && r(x),
-        Op::Global(d, x) => r(d) && s(x),
-        Op::SetGlobal(x, d) | Op::Bind(x, d) | Op::Define(x, d) | Op::DefineMacro(x, d) => s(x) && r(d),
+        Op::Const(dst, _) | Op::Cell(dst) | Op::Return(dst) | Op::LeaveProtect(dst) | Op::UnbindLate(dst) => reg(dst),
+        Op::Move(dst, src) | Op::ReadCell(dst, src) | Op::WriteCell(dst, src) | Op::LateForwarded(dst, src) => reg(dst) && reg(src),
+        Op::ReadLate(dst, src, slot) | Op::WriteLate(dst, src, slot) => reg(dst) && reg(src) && slot < slots,
+        Op::Global(dst, slot) | Op::SetGlobal(slot, dst) | Op::Bind(slot, dst) | Op::BindLate(slot, dst)
+        | Op::Define(slot, dst) | Op::DefineMacro(slot, dst) => slot < slots && reg(dst),
         Op::Unbind(n) | Op::PopHandlers(n) => n <= f.code.len(),
-        Op::Protect(d, cleanup, end) => r(d) && jump(cleanup) && jump(end),
+        Op::Protect(dst, cleanup, end) => reg(dst) && jump(cleanup) && jump(end),
         Op::ResumeExit => true,
-        Op::Jump(t) => jump(t),
-        Op::Unless(d, t) => r(d) && jump(t),
-        Op::Catch(d, x, t) => r(d) && r(x) && jump(t),
-        Op::Condition(d, _, t) => r(d) && jump(t),
-        Op::Closure(d, id, site) => r(d) && f.sites.get(site).is_some_and(|regs| {
-            captures(id) == Some(regs.len()) && regs.iter().all(|x| r(*x))
+        Op::Jump(target) => jump(target),
+        Op::Unless(dst, target) | Op::Condition(dst, _, target) => reg(dst) && jump(target),
+        Op::Catch(dst, tag, target) => reg(dst) && reg(tag) && jump(target),
+        Op::Closure(dst, id, site) => reg(dst) && f.sites.get(site).is_some_and(|regs| {
+            captures(id) == Some(regs.len()) && regs.iter().copied().all(reg)
         }),
-        Op::Call(d, x, start, n) => r(d) && r(x) && window(start, n),
-        Op::MapCall(d, x, start, t) => r(d) && r(x) && window(start, 3) && jump(t),
-        Op::MapNext(start, t) => window(start, 3) && jump(t),
-        Op::Direct(d, x, start, n) => r(d) && s(x) && window(start, n),
-        Op::Sealed(d, x, start, n) => r(d) && s(x) && window(start, n),
+        Op::Call(dst, fun, start, n) => reg(dst) && reg(fun) && window(start, n),
+        Op::MapCall(dst, fun, start, target) => reg(dst) && reg(fun) && window(start, 3) && jump(target),
+        Op::MapNext(start, target) => window(start, 3) && jump(target),
+        Op::Direct(dst, slot, start, n) | Op::Sealed(dst, slot, start, n) => reg(dst) && slot < slots && window(start, n),
     }
 }
