@@ -77,6 +77,7 @@ impl Drop for Cell {
 /// An ordered list of alternatives: `front' in order, then `back' reversed.
 /// Prepending and appending are O(1) and share all that came before.
 #[derive(Clone, Default, romacs_snapshot::Snapshot)]
+#[must_use]
 pub struct Alternatives {
     front: Link,
     back: Link,
@@ -88,8 +89,8 @@ impl std::fmt::Debug for Alternatives {
     }
 }
 
-fn cons(entry: Alternative, next: &Link) -> Link {
-    Some(Arc::new(Cell { entry, next: next.clone() }))
+fn cons(entry: Alternative, next: Link) -> Arc<Cell> {
+    Arc::new(Cell { entry, next })
 }
 
 fn link_eq(a: &Link, b: &Link) -> bool {
@@ -102,18 +103,19 @@ fn link_eq(a: &Link, b: &Link) -> bool {
 
 impl Alternatives {
     pub fn one(entry: Alternative) -> Self {
-        Self { front: cons(entry, &None), back: None }
+        Self { front: Some(cons(entry, None)), back: None }
     }
 
     pub fn prepended(&self, entry: Alternative) -> Self {
-        Self { front: cons(entry, &self.front), back: self.back.clone() }
+        Self { front: Some(cons(entry, self.front.clone())), back: self.back.clone() }
     }
 
     pub fn appended(&self, entry: Alternative) -> Self {
-        Self { front: self.front.clone(), back: cons(entry, &self.back) }
+        Self { front: self.front.clone(), back: Some(cons(entry, self.back.clone())) }
     }
 
     /// The alternatives in order.
+    #[must_use]
     pub fn to_vec(&self) -> Vec<Alternative> {
         let walk = |mut link: &Link, out: &mut Vec<Alternative>| {
             while let Some(cell) = link {
@@ -130,6 +132,7 @@ impl Alternatives {
     }
 
     /// What names this list while it is held.
+    #[must_use]
     pub fn identity(&self) -> (usize, usize) {
         let address = |link: &Link| link.as_ref().map_or(0, |cell| Arc::as_ptr(cell) as usize);
         (address(&self.front), address(&self.back))
@@ -158,25 +161,25 @@ pub enum FontsetMode {
     Append,
 }
 
-const FANOUT: usize = 64;
+const FANOUT: u32 = 64;
 /// The characters the root slot covers: 2^24, past `MAX_CHAR`.
 const ROOT_SPAN: u32 = 1 << 24;
 
 #[derive(Clone, romacs_snapshot::Snapshot)]
 enum Slot {
     Uniform(Option<Alternatives>),
-    Node(Arc<[Slot; FANOUT]>),
+    Node(Arc<[Slot; FANOUT as usize]>),
 }
 
 impl Default for Slot {
     fn default() -> Self { Slot::Uniform(None) }
 }
 
-fn added(old: Option<&Alternatives>, entry: &Alternative, mode: FontsetMode) -> Alternatives {
+fn added(old: Option<&Alternatives>, entry: Alternative, mode: FontsetMode) -> Alternatives {
     match (mode, old) {
-        (FontsetMode::Prepend, Some(old)) => old.prepended(entry.clone()),
-        (FontsetMode::Append, Some(old)) => old.appended(entry.clone()),
-        _ => Alternatives::one(entry.clone()),
+        (FontsetMode::Prepend, Some(old)) => old.prepended(entry),
+        (FontsetMode::Append, Some(old)) => old.appended(entry),
+        _ => Alternatives::one(entry),
     }
 }
 
@@ -194,7 +197,7 @@ impl Edit<'_> {
     fn list(&mut self, old: Option<&Alternatives>) -> Alternatives {
         let old = old.filter(|_| self.mode != FontsetMode::Overwrite);
         let key = old.map_or((0, 0), Alternatives::identity);
-        self.made.entry(key).or_insert_with(|| added(old, self.entry, self.mode)).clone()
+        self.made.entry(key).or_insert_with(|| added(old, self.entry.clone(), self.mode)).clone()
     }
 }
 
@@ -208,9 +211,9 @@ impl Slot {
                 Slot::Uniform(old) => *old = Some(edit.list(old.as_ref())),
                 Slot::Node(_) if edit.mode == FontsetMode::Overwrite => *self = Slot::Uniform(Some(edit.list(None))),
                 Slot::Node(node) => {
-                    let child = span / FANOUT as u32;
-                    for (i, slot) in Arc::make_mut(node).iter_mut().enumerate() {
-                        slot.add(base + i as u32 * child, child, from, to, edit);
+                    let child = span / FANOUT;
+                    for (i, slot) in (0..FANOUT).zip(Arc::make_mut(node)) {
+                        slot.add(base + i * child, child, from, to, edit);
                     }
                 }
             }
@@ -221,7 +224,7 @@ impl Slot {
             *self = Slot::Node(Arc::new(std::array::from_fn(|_| uniform.clone())));
         }
         let Slot::Node(node) = self else { unreachable!() };
-        let child = span / FANOUT as u32;
+        let child = span / FANOUT;
         let first = (from.max(base) - base) / child;
         let last = (to.min(base + (span - 1)) - base) / child;
         let node = Arc::make_mut(node);
@@ -231,13 +234,13 @@ impl Slot {
     }
 
     fn get(&self, code: u32) -> Option<&Alternatives> {
-        let (mut slot, mut child) = (self, ROOT_SPAN / FANOUT as u32);
+        let (mut slot, mut child) = (self, ROOT_SPAN / FANOUT);
         loop {
             match slot {
                 Slot::Uniform(alternatives) => return alternatives.as_ref(),
                 Slot::Node(node) => {
-                    slot = &node[(code / child) as usize % FANOUT];
-                    child /= FANOUT as u32;
+                    slot = &node[(code / child % FANOUT) as usize];
+                    child /= FANOUT;
                 }
             }
         }
@@ -248,9 +251,9 @@ impl Slot {
         match self {
             Slot::Uniform(alternatives) => visit(base, base + (span - 1), alternatives.as_ref()),
             Slot::Node(node) => {
-                let child = span / FANOUT as u32;
-                for (i, slot) in node.iter().enumerate() {
-                    slot.runs(base + i as u32 * child, child, visit);
+                let child = span / FANOUT;
+                for (i, slot) in (0..FANOUT).zip(node.iter()) {
+                    slot.runs(base + i * child, child, visit);
                 }
             }
         }
@@ -268,6 +271,7 @@ pub struct Fontset {
 }
 
 impl Fontset {
+    #[must_use]
     pub fn new(name: impl Into<String>) -> Self {
         Self { name: name.into(), ..Self::default() }
     }
@@ -275,7 +279,7 @@ impl Fontset {
     /// `FONTSET_ADD`: ENTRY for TARGET by MODE.
     pub fn add(&mut self, target: FontsetTarget, entry: Alternative, mode: FontsetMode) {
         match target {
-            FontsetTarget::Fallback => self.fallback = Some(added(self.fallback.as_ref(), &entry, mode)),
+            FontsetTarget::Fallback => self.fallback = Some(added(self.fallback.as_ref(), entry, mode)),
             FontsetTarget::Range(from, to) => {
                 let mut edit = Edit { entry: &entry, mode, made: HashMap::new() };
                 self.rules.add(0, ROOT_SPAN, from.min(to), from.max(to), &mut edit);
@@ -289,10 +293,12 @@ impl Fontset {
     }
 
     /// CH's alternatives in this fontset alone.
+    #[must_use]
     pub fn get(&self, code: u32) -> Option<&Alternatives> {
         self.rules.get(code)
     }
 
+    #[must_use]
     pub fn fallback(&self) -> Option<&Alternatives> {
         self.fallback.as_ref()
     }
@@ -317,6 +323,7 @@ impl Fontset {
         }
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.fallback.is_none() && matches!(self.rules, Slot::Uniform(None))
     }
@@ -332,6 +339,7 @@ pub struct OpenedDefFont {
 }
 
 /// A def's identity in [`FontsetState::note_opened`]'s record.
+#[must_use]
 pub fn def_key(def: &Arc<FontDef>) -> usize {
     Arc::as_ptr(def) as usize
 }
@@ -359,7 +367,7 @@ pub struct FontsetState {
 
 impl std::fmt::Debug for FontsetState {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("FontsetState").field("revision", &self.revision).finish()
+        formatter.debug_struct("FontsetState").field("revision", &self.revision).finish_non_exhaustive()
     }
 }
 
@@ -371,11 +379,13 @@ impl PartialEq for FontsetState {
 
 impl FontsetState {
     /// A state with its own realization record, for REVISION.
+    #[must_use]
     pub fn new(default: Arc<Fontset>, frame: Arc<Fontset>, charset_order: Arc<HashMap<u32, u32>>, preferred_charsets: u32, revision: u64) -> Self {
         Self { default, frame, charset_order, preferred_charsets, default_font_symbols: Arc::default(), opened: Arc::default(), revision }
     }
 
     /// Whether CODE is a symbol the face's own font takes first.
+    #[must_use]
     pub fn default_font_first(&self, code: u32) -> bool {
         let ranges = &self.default_font_symbols;
         let index = ranges.partition_point(|&(_, to)| to < code);
@@ -383,6 +393,7 @@ impl FontsetState {
     }
 
     /// No rules at all: no Lisp runtime has written any.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.default.is_empty() && self.frame.is_empty()
     }
@@ -397,6 +408,7 @@ impl FontsetState {
     }
 
     /// The fonts DEF was realized to.
+    #[must_use]
     pub fn opened(&self, def: &Arc<FontDef>) -> Vec<OpenedDefFont> {
         self.opened.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&def_key(def)).cloned().unwrap_or_default()
     }
@@ -406,8 +418,8 @@ impl FontsetState {
 mod tests {
     use super::*;
 
-    fn def(family: &str) -> Alternative {
-        Some(Arc::new(FontDef::family(family)))
+    fn def(family: &str) -> Arc<FontDef> {
+        Arc::new(FontDef::family(family))
     }
 
     fn names(alternatives: Option<&Alternatives>) -> Vec<String> {
@@ -417,9 +429,9 @@ mod tests {
     #[test]
     fn an_edit_splits_only_what_it_covers_and_later_rules_add_in_place() {
         let mut set = Fontset::new("f");
-        set.add(FontsetTarget::Range(0x370, 0x3FF), def("A"), FontsetMode::Overwrite);
-        set.add(FontsetTarget::Range(0x3A0, 0x3AF), def("B"), FontsetMode::Prepend);
-        set.add(FontsetTarget::Range(0x3A8, 0x400), def("C"), FontsetMode::Append);
+        set.add(FontsetTarget::Range(0x370, 0x3FF), Some(def("A")), FontsetMode::Overwrite);
+        set.add(FontsetTarget::Range(0x3A0, 0x3AF), Some(def("B")), FontsetMode::Prepend);
+        set.add(FontsetTarget::Range(0x3A8, 0x400), Some(def("C")), FontsetMode::Append);
         assert_eq!(names(set.get(0x370)), ["A"]);
         assert_eq!(names(set.get(0x3A0)), ["B", "A"]);
         assert_eq!(names(set.get(0x3A8)), ["B", "A", "C"]);
@@ -432,21 +444,21 @@ mod tests {
     #[test]
     fn overwrite_replaces_and_nil_is_an_alternative() {
         let mut set = Fontset::new("f");
-        set.add(FontsetTarget::Range(0, 0x3F_FF_FF), def("A"), FontsetMode::Overwrite);
-        set.add(FontsetTarget::Range(0x4E00, 0x9FFF), def("B"), FontsetMode::Append);
+        set.add(FontsetTarget::Range(0, 0x3F_FF_FF), Some(def("A")), FontsetMode::Overwrite);
+        set.add(FontsetTarget::Range(0x4E00, 0x9FFF), Some(def("B")), FontsetMode::Append);
         set.add(FontsetTarget::Range(0, 0x3F_FF_FF), None, FontsetMode::Overwrite);
         assert_eq!(names(set.get(0x4E00)), ["nil"]);
-        set.add(FontsetTarget::Fallback, def("F"), FontsetMode::Append);
-        set.add(FontsetTarget::Fallback, def("G"), FontsetMode::Prepend);
+        set.add(FontsetTarget::Fallback, Some(def("F")), FontsetMode::Append);
+        set.add(FontsetTarget::Fallback, Some(def("G")), FontsetMode::Prepend);
         assert_eq!(names(set.fallback()), ["G", "F"]);
     }
 
     #[test]
     fn an_edit_leaves_a_published_copy_alone() {
         let mut set = Fontset::new("f");
-        set.add(FontsetTarget::Range(0x41, 0x5A), def("A"), FontsetMode::Overwrite);
+        set.add(FontsetTarget::Range(0x41, 0x5A), Some(def("A")), FontsetMode::Overwrite);
         let published = set.clone();
-        set.add(FontsetTarget::Range(0x41, 0x41), def("B"), FontsetMode::Prepend);
+        set.add(FontsetTarget::Range(0x41, 0x41), Some(def("B")), FontsetMode::Prepend);
         assert_eq!(names(published.get(0x41)), ["A"]);
         assert_eq!(names(set.get(0x41)), ["B", "A"]);
     }
@@ -454,8 +466,8 @@ mod tests {
     #[test]
     fn runs_merge_what_one_rule_wrote() {
         let mut set = Fontset::new("f");
-        set.add(FontsetTarget::Range(0x100, 0x20000), def("A"), FontsetMode::Overwrite);
-        set.add(FontsetTarget::Range(0x300, 0x301), def("B"), FontsetMode::Overwrite);
+        set.add(FontsetTarget::Range(0x100, 0x20000), Some(def("A")), FontsetMode::Overwrite);
+        set.add(FontsetTarget::Range(0x300, 0x301), Some(def("B")), FontsetMode::Overwrite);
         let mut runs = Vec::new();
         set.runs(|from, to, list| runs.push((from, to, names(Some(list)))));
         assert_eq!(runs, [(0x100, 0x2FF, vec!["A".to_string()]), (0x300, 0x301, vec!["B".to_string()]), (0x302, 0x20000, vec!["A".to_string()])]);
@@ -464,9 +476,9 @@ mod tests {
     #[test]
     fn adding_to_a_range_keeps_each_run_one_run() {
         let mut set = Fontset::new("f");
-        set.add(FontsetTarget::Range(0x100, 0x20000), def("A"), FontsetMode::Overwrite);
-        set.add(FontsetTarget::Range(0x300, 0x301), def("B"), FontsetMode::Overwrite);
-        set.add(FontsetTarget::Range(0x100, 0x20000), def("C"), FontsetMode::Append);
+        set.add(FontsetTarget::Range(0x100, 0x20000), Some(def("A")), FontsetMode::Overwrite);
+        set.add(FontsetTarget::Range(0x300, 0x301), Some(def("B")), FontsetMode::Overwrite);
+        set.add(FontsetTarget::Range(0x100, 0x20000), Some(def("C")), FontsetMode::Append);
         let mut runs = Vec::new();
         set.runs(|from, to, list| runs.push((from, to, names(Some(list)))));
         let list = |names: [&str; 2]| names.map(String::from).to_vec();

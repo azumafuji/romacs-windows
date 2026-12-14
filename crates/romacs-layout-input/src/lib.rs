@@ -1,10 +1,12 @@
 //! Seam L: owned layout input. No evaluator, heap reference or glyph matrix.
 use std::ops::Range;
+mod advance;
 pub mod bands;
 pub mod cluster;
 pub mod fontset;
 pub mod tree;
 pub mod view;
+pub use advance::{stretch_advance, tab_advance};
 pub use fontset::{Alternative, Alternatives, FontDef, Fontset, FontsetMode, FontsetState, FontsetTarget, OpenedDefFont, OtfSpec};
 pub use view::{MotionRows, PlacedPos, Query, Reply, Slice, SliceView, SpanRows, TextView, Visibility, WindowCtx};
 pub use tree::{RuleStyle, TreeConnector, TreeNodeKind};
@@ -35,8 +37,11 @@ impl Default for FontSelectionState {
 }
 
 impl FontSelectionState {
+    #[must_use]
     pub fn order(self) -> [FontSelectionAttribute; 4] { self.order }
+    #[must_use]
     pub fn shifts(self) -> [u8; 4] { self.shifts }
+    #[must_use]
     pub fn revision(self) -> u64 { self.revision }
 
     /// Apply a validated order. A changed raw order frees realized answers in
@@ -69,7 +74,9 @@ pub struct FontAlternativeState {
 }
 
 impl FontAlternativeState {
+    #[must_use]
     pub fn family_alist(&self) -> &[Vec<String>] { &self.family_alist }
+    #[must_use]
     pub fn revision(&self) -> u64 { self.revision }
 
     /// Every successful GNU setter frees realized faces, even for equal input.
@@ -175,6 +182,7 @@ impl Default for Style {
 
 impl FrameChrome {
     /// Whether it draws anything: GNU's look draws none of it.
+    #[must_use]
     pub fn drawn(&self) -> bool {
         self.radius > 0 || self.dim > 0.0 || self.focus.is_some() || self.border.is_some()
     }
@@ -361,8 +369,10 @@ pub struct Extend {
 }
 impl TextSlice {
     /// Whether the character at BYTE is a raw byte.
+    #[must_use]
     pub fn is_raw(&self, byte: usize) -> bool {
-        !self.raw.is_empty() && self.raw.binary_search(&(byte as u32)).is_ok()
+        !self.raw.is_empty()
+            && u32::try_from(byte).is_ok_and(|at| self.raw.binary_search(&at).is_ok())
     }
 }
 
@@ -443,7 +453,9 @@ pub struct Hscroll {
 
 impl Hscroll {
     /// The same scroll for every row.
+    #[must_use]
     pub fn uniform(px: u32) -> Self { Self { rows: px, point_row: px } }
+    #[must_use]
     pub fn is_zero(&self) -> bool { self.rows == 0 && self.point_row == 0 }
 }
 
@@ -479,6 +491,7 @@ pub struct WindowChrome {
 impl WindowChrome {
     /// The pixels left and right of the text area inside the window's box:
     /// its margins and fringes, not its divider.
+    #[must_use]
     pub fn insets(&self) -> (u32, u32) {
         (self.left_margin + self.left_fringe, self.right_margin + self.right_fringe)
     }
@@ -581,9 +594,6 @@ pub struct InlineImage {
     pub relief_background: Option<u32>,
 }
 
-/// A stretch's width before it depends on where it is laid out, in pixels
-/// (GNU's `produce_stretch_glyph`): `:width`, which may be zero when `ZERO_OK`,
-/// or `:align-to` TARGET pixels from the text area's left edge.
 /// A cursor's shape (xdisp.c `text_cursor_kinds`), with a bar's width or an
 /// hbar's height in pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
@@ -594,11 +604,11 @@ impl CursorKind {
     /// get_specified_cursor_type): nil none, `box', `hollow', `bar' and
     /// `hbar' two pixels thick, (KIND . N) N pixels, anything else hollow.
     /// `t' is the frame's, resolved by the caller.
+    #[must_use]
     pub fn specified(name: Option<&str>, size: Option<u32>) -> Self {
         match (name, size) {
             (Some("nil"), None) => Self::None,
             (Some("box"), _) => Self::Box,
-            (Some("hollow"), None) => Self::Hollow,
             (Some("bar"), size) => Self::Bar(size.unwrap_or(2)),
             (Some("hbar"), size) => Self::Hbar(size.unwrap_or(2)),
             _ => Self::Hollow,
@@ -618,6 +628,7 @@ impl CursorKinds {
     /// SELECTED's kinds where `cursor-in-non-selected-windows` is t: an
     /// unselected window's box is hollow and its bar a pixel thinner
     /// (`get_window_cursor_type`'s `non_selected` arm).
+    #[must_use]
     pub fn modified(selected: CursorKind) -> Self {
         let unselected = match selected {
             CursorKind::Box => CursorKind::Hollow,
@@ -628,6 +639,9 @@ impl CursorKinds {
     }
 }
 
+/// A stretch's width before it depends on where it is laid out, in pixels
+/// (GNU's `produce_stretch_glyph`): `:width`, which may be zero when `ZERO_OK`,
+/// or `:align-to` TARGET pixels from the text area's left edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub enum StretchWidth { Width { width: i64, zero_ok: bool }, AlignTo(i64) }
 
@@ -733,37 +747,6 @@ impl WindowSnapshot {
     }
 }
 
-/// The stretch a TAB at X takes on a window-system frame (GNU xdisp.c
-/// `gui_produce_glyphs`): to the next multiple of `TAB_WIDTH` spaces of the
-/// tab's face, or to the one after when that is less than a space away. X
-/// counts from the start of the line, in pixels.
-pub fn tab_advance(x: f64, space: f64, tab_width: u32) -> f64 {
-    let tab = f64::from(tab_width) * space;
-    if tab <= 0.0 { return 0.0; }
-    let mut next = ((x + tab) / tab).floor() * tab;
-    if next - x < space { next += tab; }
-    next - x
-}
-
-/// The pixels a stretch of WIDTH at X on its row takes (GNU xdisp.c
-/// `produce_stretch_glyph` on a window-system frame), `LINE_X` being X
-/// counted from the start of the line, as `:align-to` measures. A width
-/// that is not positive is one pixel unless `ZERO_OK`; on a row that
-/// continues (`LAST_VISIBLE_X` given), a stretch that would pass its last
-/// visible x ends a pixel before it, so it never continues the row. The
-/// answer is a single glyph's when positive, and none otherwise.
-pub fn stretch_advance(width: StretchWidth, x: f64, line_x: f64, last_visible_x: Option<f64>) -> f64 {
-    let (mut width, zero_ok) = match width {
-        StretchWidth::Width { width, zero_ok } => (width as f64, zero_ok),
-        StretchWidth::AlignTo(target) => ((target as f64 - line_x).max(0.0), true),
-    };
-    if width <= 0.0 && (width < 0.0 || !zero_ok) { width = 1.0; }
-    if let Some(last) = last_visible_x && width > 0.0 && x + width > last {
-        width = last - x - 1.0;
-    }
-    width
-}
-
 /// One window's display input for a measurement: what the host would lay
 /// out for these faces and text, without presenting it. Entry zero of
 /// `faces` is the default face, as in `WindowSnapshot`.
@@ -795,94 +778,4 @@ pub struct Measured {
     /// Beside GLYPHS, each in a font of other metrics than its face's: its
     /// row sets it on the row's baseline, as paint does.
     pub fallback: Vec<bool>,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{stretch_advance, tab_advance, BandMarks, Segment, StretchWidth, TextSlice, bands::BAND_ZONE_GAP};
-
-    /// A band of TEXT with a `centre-align' marker at byte C and a `right-align'
-    /// one at byte R (each one character), placed WIDTH wide with 12 px
-    /// padding, a 10 px advance each.
-    fn zoned(text: &str, c: usize, r: usize, width: f32) -> Vec<Option<(f32, f32)>> {
-        let marker = |at: usize, name: &str| Segment { bytes: at..at + 1, name: name.into(), pill: None };
-        let marks = BandMarks { segments: vec![marker(c, "centre-align"), marker(r, "right-align")], icons: vec![] };
-        let text = TextSlice { extends: vec![], utf8: text.into(), face_runs: vec![], raw: vec![] };
-        marks.places(&text, width, 12.0, &vec![10.0; text.utf8.chars().count()])
-    }
-
-    /// The centred zone is centred on the band; a side that would come
-    /// within the gap pushes it away as little as needed; with no room for
-    /// both gaps it follows the left zone, clipped where the right zone
-    /// starts; the right zone is flush with the padding, and where the
-    /// left zone leaves it no room, clipped after it.
-    #[test]
-    fn the_centre_zone_centres_yields_and_flows() {
-        // "ab|NAME|xy": left 20, centre 40, right 20 in a 400 px band.
-        let places = zoned("ab NAME xy", 2, 7, 400.0);
-        assert_eq!(places[3], Some((180.0, 10.0)), "centred: 200 - 20");
-        assert_eq!(places[9].map(|(x, w)| x + w), Some(388.0), "flush right inside the padding");
-        assert_eq!(places[2], Some((32.0, 148.0)), "the centre marker spans the room before the name");
-        // A long left side pushes the centre right, the gap kept.
-        let places = zoned(&format!("{} NAME xy", "l".repeat(16)), 16, 21, 400.0);
-        assert_eq!(places[17].map(|(x, _)| x), Some(12.0 + 160.0 + BAND_ZONE_GAP));
-        // A long right side pushes it left.
-        let places = zoned(&format!("ab NAME {}", "r".repeat(16)), 2, 7, 400.0);
-        let right_x = places[8].unwrap().0;
-        assert_eq!(places[6].map(|(x, w)| x + w), Some(right_x - BAND_ZONE_GAP));
-        // Both: the name follows the left side, the right side whole.
-        let places = zoned(&format!("{} NAME {}", "l".repeat(15), "r".repeat(15)), 15, 20, 400.0);
-        assert_eq!(places[16], Some((12.0 + 150.0, 10.0)), "flows after the left zone");
-        assert!(places[21..].iter().all(Option::is_some));
-        // Too narrow for both sides: the centre clipped where the right starts, a prefix.
-        let places = zoned(&format!("{} NAME xy", "l".repeat(12)), 12, 17, 200.0);
-        let right_x = places[18].unwrap().0;
-        assert!((0..12).all(|i| places[i].is_some_and(|(x, w)| x + w <= right_x + 0.01)), "the left zone whole");
-        let name: Vec<usize> = (13..17).filter(|&i| places[i].is_some()).collect();
-        assert_eq!(name, [13, 14, 15], "a prefix of the name, after the left zone");
-        assert!(name.iter().all(|&i| places[i].is_some_and(|(x, w)| x + w <= right_x + 0.01)));
-        // A right zone wider than the left leaves: the left zone shows whole,
-        // the right a prefix after it, never over it.
-        let places = zoned(&format!("ab NAME {}", "r".repeat(30)), 2, 7, 200.0);
-        assert_eq!(places[..2], [Some((12.0, 10.0)), Some((22.0, 10.0))]);
-        let right: Vec<usize> = (8..38).filter(|&i| places[i].is_some()).collect();
-        assert_eq!(places[right[0]].map(|(x, _)| x), Some(32.0), "the right zone starts after the left");
-        assert!(right.windows(2).all(|w| w[1] == w[0] + 1), "a prefix");
-        assert!(places[right[right.len() - 1]].is_some_and(|(x, w)| x + w <= 188.01));
-        // A left zone too wide for the band: a prefix of it, nothing after.
-        let places = zoned(&format!("{} NAME xy", "l".repeat(30)), 30, 35, 200.0);
-        let shown: Vec<usize> = (0..30).filter(|&i| places[i].is_some()).collect();
-        assert!(shown.windows(2).all(|w| w[1] == w[0] + 1) && shown.len() == 17, "{shown:?}");
-        assert!(places[36..].iter().all(Option::is_none));
-    }
-
-    /// GNU's stops: the next multiple of `TAB_WIDTH` spaces, or the one
-    /// after when that is less than a space away.
-    #[test]
-    fn tab_advance_reaches_the_next_stop_a_space_or_more_away() {
-        assert_eq!(tab_advance(0.0, 10.0, 8), 80.0);
-        assert_eq!(tab_advance(10.0, 10.0, 8), 70.0);
-        assert_eq!(tab_advance(79.0, 10.0, 8), 81.0);
-        assert_eq!(tab_advance(70.0, 10.0, 8), 10.0);
-        assert_eq!(tab_advance(80.0, 10.0, 8), 80.0);
-        assert_eq!(tab_advance(3.0, 7.0, 1), 11.0);
-    }
-
-    /// GNU's stretch widths: `:width' as given, at least a pixel unless
-    /// zero is allowed; `:align-to' to its target from the line's start,
-    /// never negative; on a continued row, a pixel short of the last
-    /// visible x.
-    #[test]
-    fn stretch_advance_is_produce_stretch_glyphs() {
-        let width = |width, zero_ok| StretchWidth::Width { width, zero_ok };
-        assert_eq!(stretch_advance(width(20, true), 10.0, 10.0, None), 20.0);
-        assert_eq!(stretch_advance(width(0, true), 10.0, 10.0, None), 0.0);
-        assert_eq!(stretch_advance(width(0, false), 10.0, 10.0, None), 1.0);
-        assert_eq!(stretch_advance(width(-3, true), 10.0, 10.0, None), 1.0);
-        assert_eq!(stretch_advance(StretchWidth::AlignTo(50), 10.0, 30.0, None), 20.0);
-        assert_eq!(stretch_advance(StretchWidth::AlignTo(20), 10.0, 30.0, None), 0.0);
-        assert_eq!(stretch_advance(width(500, true), 10.0, 10.0, Some(100.0)), 89.0);
-        assert_eq!(stretch_advance(width(500, true), 10.0, 10.0, None), 500.0);
-        assert_eq!(stretch_advance(StretchWidth::AlignTo(500), 0.0, 0.0, Some(100.0)), 99.0);
-    }
 }

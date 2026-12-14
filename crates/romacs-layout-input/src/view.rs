@@ -56,9 +56,13 @@ pub trait TextView {
 
 /// Static table of every single octet, so `SliceView` can borrow `Slice::Raw`.
 const RAW_BYTE_TABLE: [u8; 256] = {
-    let (mut t, mut i) = ([0u8; 256], 0);
-    while i < 256 { t[i] = i as u8; i += 1; }
-    t
+    let mut bytes = [0; 256];
+    let mut byte = u8::MAX;
+    while byte > 0 {
+        bytes[byte as usize] = byte;
+        byte -= 1;
+    }
+    bytes
 };
 
 /// Stand-in `TextView` over a `TextSlice` and optional display-element tables
@@ -312,6 +316,20 @@ pub struct PlacedPos {
 mod tests {
     use super::*;
     use crate::FaceHandle;
+
+    #[test]
+    fn raw_offsets_do_not_wrap_onto_earlier_bytes() {
+        let slice = TextSlice {
+            utf8: "aé".into(),
+            raw: vec![1],
+            face_runs: vec![],
+            extends: vec![],
+        };
+        assert!(!slice.is_raw(0));
+        assert!(slice.is_raw(1));
+        #[cfg(target_pointer_width = "64")]
+        assert!(!slice.is_raw((1_usize << 32) + 1));
+    }
 
     #[test]
     fn slice_view_reads_slices_newlines_and_runs() {
