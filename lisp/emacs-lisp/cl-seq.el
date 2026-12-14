@@ -425,6 +425,17 @@ This is a destructive function; it reuses the storage of SEQ whenever possible.
           (setq rev (cdr rev)))))
     (nconc prefix kept (if (and copy p) (copy-sequence p) p))))
 
+(defun cl--array-slice (seq from to)
+  "Return slice [FROM, TO) of array SEQ for reassembly with `concat'/`vconcat'."
+  (if (or (stringp seq) (vectorp seq))
+      (substring seq from to)
+    (let ((res nil)
+          (i to))
+      (while (> i from)
+        (setq i (1- i))
+        (push (aref seq i) res))
+      res)))
+
 (defun cl--dedup-array-hash (seq start end from-end test key)
   "Remove duplicates in [START, END) of array SEQ using hash table TEST."
   (let* ((len (length seq))
@@ -450,8 +461,8 @@ This is a destructive function; it reuses the storage of SEQ whenever possible.
               (push elt kept))))))
     (if (and (= start 0) (= end len))
         (if (stringp seq) (concat kept) (vconcat kept))
-      (let ((prefix (and (> start 0) (substring seq 0 start)))
-            (suffix (and (< end len) (substring seq end))))
+      (let ((prefix (and (> start 0) (cl--array-slice seq 0 start)))
+            (suffix (and (< end len) (cl--array-slice seq end len))))
         (if (stringp seq)
             (concat prefix kept suffix)
           (vconcat prefix kept suffix))))))
@@ -464,6 +475,7 @@ This is a destructive function; it reuses the storage of SEQ whenever possible.
     (let* ((len (length seq))
            (end (if cl-end (min cl-end len) len))
            (htest (and (not cl-if)
+                       (>= cl-start 0)
                        (> (- end cl-start) cl--hash-threshold)
                        (cl--hashable-test cl-test cl-test-not))))
       (cond

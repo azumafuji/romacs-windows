@@ -465,9 +465,9 @@ This does not modify SEQUENCE."
 
 (defun seq--long-p (sequence n)
   "Return non-nil if SEQUENCE has more than N elements."
-  (if (sequencep sequence)
-      (length> sequence n)
-    (> (seq-length sequence) n)))
+  (cond ((listp sequence) (length> sequence n))
+        ((arrayp sequence) (> (length sequence) n))
+        (t (> (seq-length sequence) n))))
 
 (defun seq--to-hash-set (sequence test)
   "Return a hash table with test TEST containing all elements of SEQUENCE."
@@ -935,9 +935,7 @@ This does not modify SEQUENCE1 or SEQUENCE2."
   "Apply FUNCTION to each element of SEQUENCE.
 Separate the elements of SEQUENCE into an alist using the results as
 keys.  Keys are compared using `equal'.  This does not modify SEQUENCE."
-  (if (if (sequencep sequence)
-          (length> sequence 16)
-        (> (seq-length sequence) 16))
+  (if (seq--long-p sequence 16)
       (seq--group-by-hash function sequence)
     (seq--group-by-small function sequence)))
 

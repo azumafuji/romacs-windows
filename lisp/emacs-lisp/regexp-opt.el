@@ -266,7 +266,7 @@ Return the count of unique strings."
                   (aset sub i (substring-no-properties
                                s off (- (length s) new-trim))))
                 (setq i (1+ i)))
-              (sort sub #'string<)
+              (setq sub (sort sub #'string<))
               (regexp-opt--group-range sub 0 n 0 0 t t)))))
     (concat open-group inner (regexp-quote suffix) close-group)))
 
