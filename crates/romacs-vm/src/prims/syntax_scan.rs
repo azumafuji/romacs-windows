@@ -16,8 +16,8 @@ fn syntax_class_to_char(cx, syntax: Value) {
     let class = syntax.integer_value().ok_or_else(|| Fault::Wrong("fixnump", syntax))?;
     let spec = crate::syntax_scan::SYNTAX_CODE_SPEC;
     match usize::try_from(class).ok().and_then(|class| spec.get(class)) {
-        Some(&c) => Ok(Value::integer(c).expect("character")),
-        None => Err(Fault::Range(Value::integer(spec.len() as i64 - 1).expect("fixnum"), syntax)),
+        Some(&c) => Ok(Value::expect_fixnum(c)),
+        None => Err(Fault::Range(Value::expect_fixnum(spec.len() - 1), syntax)),
     }
 }}
 
@@ -28,7 +28,7 @@ defsubr! { name = "forward-comment", gnu = "syntax.c:2436", effect = Global,
 fn forward_comment(cx, count: Value) -> Next {
     let function = cx.forward_comment_function()?;
     if function != Value::NIL {
-        return Ok(Step::Call { f: function, args: vec![count], then: returned, saved: vec![] });
+        return Ok(Step::Call { f: function, args: vec![count], then: super::returned, saved: vec![] });
     }
     start(cx, Op::ForwardComment, &[count])
 }}
@@ -73,13 +73,9 @@ fn romacs_syntax_summaries_stats(cx) { cx.syntax_summaries_stats() }}
 /// answer, the scan's memory.
 const ARGS: usize = 9;
 
-fn returned(_cx: &mut Leaf<'_>, value: Value, _saved: &[Value]) -> Next {
-    Ok(Step::Done(value))
-}
-
 fn start(cx: &mut Leaf<'_>, op: Op, args: &[Value]) -> Next {
     let mut saved = [Value::NIL; ARGS];
-    saved[0] = Value::integer(op.code()).expect("operation");
+    saved[0] = Value::expect_fixnum(op.code());
     saved[1..=args.len()].copy_from_slice(args);
     run(cx, &saved)
 }
