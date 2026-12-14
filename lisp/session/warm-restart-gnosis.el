@@ -4,6 +4,10 @@
 ;; Derived from warm-restart.el (a GNU Emacs package for the same hand-off
 ;; between two Emacs processes) by Thanos Apollo, version 0.4.1.
 
+;;; Commentary:
+;; Record enough information to reopen a Gnosis view against its database
+;; when the new session activates it.
+
 ;;; Code:
 
 (require 'desktop)

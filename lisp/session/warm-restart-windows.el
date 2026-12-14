@@ -4,6 +4,10 @@
 ;; Derived from warm-restart.el (a GNU Emacs package for the same hand-off
 ;; between two Emacs processes) by Thanos Apollo, version 0.4.1.
 
+;;; Commentary:
+;; Rebuild the saved splits and buffer histories using the buffers that
+;; survived restore.  Reapply the layout when the frame changes size.
+
 ;;; Code:
 
 (require 'cl-lib)

@@ -2,6 +2,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+;; Start here for the handshake on a direct or relayed connection and for
+;; the lifetime of a client's page tokens.
+
 ;;; Code:
 
 (require 'cl-lib)

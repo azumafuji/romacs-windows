@@ -4,6 +4,10 @@
 ;; Derived from warm-restart.el (a GNU Emacs package for the same hand-off
 ;; between two Emacs processes) by Thanos Apollo, version 0.4.1.
 
+;;; Commentary:
+;; Prepare the replacement process and follow its startup.  The pending
+;; image belongs to the server named in the launch plan.
+
 ;;; Code:
 
 (require 'cl-lib)

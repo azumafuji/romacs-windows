@@ -2,6 +2,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+;; A command ID names a saved result.  Reconnecting clients can retry a
+;; request without sending the same instruction to the agent twice.
+
 ;;; Code:
 
 (require 'cl-lib)

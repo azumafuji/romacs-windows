@@ -4,6 +4,10 @@
 ;; Derived from warm-restart.el (a GNU Emacs package for the same hand-off
 ;; between two Emacs processes) by Thanos Apollo, version 0.4.1.
 
+;;; Commentary:
+;; The old process publishes an image for a named server.  The new
+;; process claims the pending file when it starts.
+
 ;;; Code:
 
 (defvar warm-restart-directory)

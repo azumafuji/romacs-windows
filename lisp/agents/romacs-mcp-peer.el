@@ -2,6 +2,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+;; A reply belongs to the connection that requested it.  Keep the peer
+;; and request ID together while a tool waits for its result.
+
 ;;; Code:
 
 (require 'cl-lib)

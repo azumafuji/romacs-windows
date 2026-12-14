@@ -4,6 +4,10 @@
 ;; Derived from warm-restart.el (a GNU Emacs package for the same hand-off
 ;; between two Emacs processes) by Thanos Apollo, version 0.4.1.
 
+;;; Commentary:
+;; Recreate one buffer from its record.  A buffer can recover its contents
+;; before the packages that provide its modes have loaded.
+
 ;;; Code:
 
 (require 'cl-lib)

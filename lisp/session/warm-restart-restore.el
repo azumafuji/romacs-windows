@@ -4,6 +4,10 @@
 ;; Derived from warm-restart.el (a GNU Emacs package for the same hand-off
 ;; between two Emacs processes) by Thanos Apollo, version 0.4.1.
 
+;;; Commentary:
+;; Apply the image in stages and account for each recovered buffer.
+;; See warm-restart-buffer.el for the work on a single record.
+
 ;;; Code:
 
 (require 'cl-lib)

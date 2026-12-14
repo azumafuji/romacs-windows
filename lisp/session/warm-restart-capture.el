@@ -4,6 +4,10 @@
 ;; Derived from warm-restart.el (a GNU Emacs package for the same hand-off
 ;; between two Emacs processes) by Thanos Apollo, version 0.4.1.
 
+;;; Commentary:
+;; Decide what each live buffer needs to survive a restart and turn that
+;; decision into a record and any text blobs it references.
+
 ;;; Code:
 
 (require 'cl-lib)

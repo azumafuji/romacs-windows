@@ -4,6 +4,10 @@
 ;; Derived from warm-restart.el (a GNU Emacs package for the same hand-off
 ;; between two Emacs processes) by Thanos Apollo, version 0.4.1.
 
+;;; Commentary:
+;; The writer and reader share the record format here.  Packages can
+;; describe a buffer in terms the next session can reconstruct.
+
 ;;; Code:
 
 (require 'cl-lib)

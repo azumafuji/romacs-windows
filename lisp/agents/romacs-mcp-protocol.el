@@ -2,6 +2,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+;; The registry supplies both the tools clients can discover and the
+;; handlers that run their requests.  See romacs-mcp-peer.el for replies.
+
 ;;; Code:
 
 (require 'cl-lib)
