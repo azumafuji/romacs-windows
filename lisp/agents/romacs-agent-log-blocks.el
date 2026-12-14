@@ -547,7 +547,7 @@ show)."
 (defun romacs-agent-log--live-state (block limit)
   "Return BLOCK's rolling-tail state vector sized for at least LIMIT lines.
 State is [RING WRITE FILL PARTIAL ENDS-NL OFFS]."
-  (let ((cur (romacs-agent-log-call-streamed block)) (cap (max 1 limit)))
+  (let ((cur (romacs-agent-log-call-streamed block)) (cap (max 64 limit)))
     (cond
      ((and (vectorp cur) (>= (length (aref cur 0)) cap)) cur)
      ((vectorp cur)
@@ -585,12 +585,18 @@ State is [RING WRITE FILL PARTIAL ENDS-NL OFFS]."
     n))
 
 (defun romacs-agent-log--live-shown (st limit)
-  "Return up to LIMIT most recent lines from rolling-tail state ST."
+  "Return up to LIMIT most recent lines from ST within a 64K total char cap."
   (when (> limit 0)
     (let* ((ring (aref st 0)) (cap (length ring)) (w (aref st 1)) (fill (aref st 2))
            (ends-nl (aref st 4)) (take (min fill (if ends-nl limit (1- limit))))
-           (out (unless ends-nl (list (aref st 3)))))
-      (dotimes (k take) (push (aref ring (% (+ w cap -1 (- k)) cap)) out))
+           (out (unless ends-nl (list (aref st 3))))
+           (budget (if ends-nl 65535 (- 65536 (length (aref st 3))))) (k 0))
+      (while (and (< k take) (> budget 0))
+        (when out (setq budget (1- budget)))
+        (let* ((line (aref ring (% (+ w cap -1 (- k)) cap))) (len (length line)))
+          (if (<= len budget) (progn (push line out) (setq budget (- budget len)))
+            (push (substring line (- len budget)) out) (setq budget 0)))
+        (setq k (1+ k)))
       out)))
 
 (defun romacs-agent-log--live (block text)
