@@ -545,171 +545,9 @@ fn write_if_changed(path: &Path, content: &str) {
     if fs::read(path).ok().as_deref() != Some(content.as_bytes()) { fs::write(path, content).unwrap(); }
 }
 
-fn generate_primitives(root: &Path, out: &Path) {
-    let dir = root.join("src/prims");
-    let mut files = Vec::new();
-    rust_files(&dir, &mut files);
-    files.sort();
-    let mut mods = std::collections::BTreeMap::new();
-    let mut rows = Vec::new();
-    for path in &files {
-        let relative = path.strip_prefix(&dir).unwrap();
-        // Nested domain files are independent generated modules; the root
-        // mod.rs is already included by prim.rs and needs no module declaration.
-        let module = if relative == Path::new("mod.rs") {
-            String::new()
-        } else {
-            relative
-                .with_extension("")
-                .components()
-                .map(|c| c.as_os_str().to_str().unwrap().to_owned())
-                .collect::<Vec<_>>()
-                .join("__")
-        };
-        let source = path
-            .strip_prefix(root)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
-        if !module.is_empty() {
-            assert!(
-                module.chars().enumerate().all(|(i, c)| c == '_'
-                    || if i == 0 {
-                        c.is_alphabetic()
-                    } else {
-                        c.is_alphanumeric()
-                    }),
-                "invalid primitive module name: {}",
-                path.display()
-            );
-            assert!(
-                mods.insert(module.clone(), (path, source_gate(&source)))
-                    .is_none(),
-                "duplicate primitive module {module}"
-            );
-        }
-        let text = fs::read_to_string(path).unwrap();
-        let lines: Vec<&str> = text.lines().collect();
-        let ts = tokens(path, &text);
-        for (i, token) in ts.iter().enumerate() {
-            if token.text == "static"
-                || (token.text == "thread_local" && ts.get(i + 1).is_some_and(|t| t.text == "!"))
-            {
-                primitive_error(
-                    path,
-                    token.line,
-                    "static and thread_local! are forbidden under src/prims",
-                );
-            }
-            if token.text == "defsubr" && ts.get(i + 1).is_some_and(|t| t.text == "!") {
-                let mut row = declaration(path, &ts, i, &module, &source);
-                // A primitive Romacs adds has no record in GNU's DOC: the
-                // comment above its defsubr! is its docstring, and one
-                // without that comment is refused here.
-                if row.gnu.starts_with("romacs:") {
-                    row.doc = doc_above(&lines, token.line);
-                    if row.doc.is_none() {
-                        primitive_error(path, token.line, &format!(
-                            "{} is a Romacs primitive with no docstring: write what it takes and returns in a \
-                             `//` comment directly above its defsubr!", row.name));
-                    }
-                }
-                rows.push(row);
-            }
-        }
-    }
-    rows.sort_by(|a, b| a.gate.cmp(&b.gate).then_with(|| a.name.cmp(&b.name)));
-    let mut rust_names = std::collections::BTreeSet::new();
-    let mut names = std::collections::BTreeSet::new();
-    for row in &rows {
-        assert!(
-            names.insert(row.name.clone()),
-            "primitive {} declared twice",
-            row.name
-        );
-        assert!(
-            rust_names.insert((&row.module, &row.ident)),
-            "primitive Rust identifier {} declared twice in {}",
-            row.ident,
-            row.source
-        );
-    }
-    // Read the actual legacy table, rather than maintaining another name list.
-    let lib = root.join("src/lib.rs");
-    let legacy = tokens(&lib, &fs::read_to_string(&lib).unwrap());
-    let starts: Vec<_> = legacy
-        .windows(2)
-        .enumerate()
-        .filter(|(_, w)| w[0].text == "PRIMITIVES" && w[1].text == ":")
-        .map(|(i, _)| i)
-        .collect();
-    assert_eq!(
-        starts.len(),
-        1,
-        "primitive registry: expected one legacy PRIMITIVES declaration"
-    );
-    let mut h = Header {
-        tokens: &legacy,
-        pos: starts[0],
-        path: &lib,
-        line: legacy[starts[0]].line,
-    };
-    while h.peek() != "=" && !h.peek().is_empty() {
-        h.pos += 1;
-    }
-    h.expect("=");
-    h.expect("&");
-    h.expect("[");
-    while h.peek() != "]" {
-        h.expect("(");
-        let name = h.string();
-        assert!(
-            names.insert(name.clone()),
-            "primitive {name} declared twice (legacy PRIMITIVES collision)"
-        );
-        h.expect(",");
-        // The tuple's implementation expression belongs to Rust, not this scanner.
-        while h.peek() != ")" {
-            match h.peek() {
-                "" | "]" | "}" => h.fail("malformed legacy primitive tuple"),
-                "(" | "[" | "{" => h.group(),
-                _ => h.pos += 1,
-            }
-        }
-        h.expect(")");
-        if h.peek() != "]" {
-            h.expect(",");
-        }
-    }
-    let modules: String = mods
-        .iter()
-        .map(|(module, (path, gate))| {
-            format!(
-                "{}#[path = {:?}] pub(crate) mod {module};\n",
-                gate_attribute(*gate),
-                path.display().to_string()
-            )
-        })
-        .collect();
-    let table: String = rows
-        .iter()
-        .map(|r| {
-            let module = if r.module.is_empty() {
-                String::new()
-            } else {
-                format!("{}::", r.module)
-            };
-            format!("    {}prims::{module}{}::DESC,\n", gate_attribute(r.gate), r.ident)
-        })
-        .collect();
-    let manifest: Vec<_> = rows.iter().filter(|r| r.gate.is_none()).map(|r| format!(
-        "{{\"name\":{},\"rust\":{},\"ident\":{},\"gnu\":{},\"effect\":{},\"min\":{},\"max\":{}}}",
-        json_string(&r.name), json_string(&format!("{}:{}", r.source, r.line)), json_string(&r.ident), json_string(&r.gnu), json_string(&r.effect), r.arity, r.max.map_or_else(|| json_string("many"), |n| n.to_string()))).collect();
-    write_if_changed(&out.join("primitive_docs.rs"), &primitive_docs(&rows));
-    write_if_changed(&out.join("prims_mods.rs"), &modules);
-    write_if_changed(&out.join("generated_prims.rs"), &format!("pub(crate) static GENERATED: &[PrimDesc] = &[\n{table}];\n"));
-    write_if_changed(&out.join("primitives.json"), &format!("[{}]\n", manifest.join(",\n")));
-}
+#[path = "build/registry.rs"]
+mod registry;
+use registry::generate_primitives;
 
 /// TOKENS without the items `#[cfg(test)]' or `#[test]' marks: test code
 /// declares variables production never does.
@@ -751,13 +589,6 @@ fn production_tokens(tokens: &[Token]) -> Vec<&Token> {
 /// variable over a list of names (or of tuples headed by one).  (NAME,
 /// FILE relative to the source tree, LINE of its name's literal, that
 /// literal), the first for each name, for `romacs--rust-definition'.
-fn legacy_sites(root: &Path) -> String {
-    fs::read_to_string(root.join("src/lib.rs")).unwrap().lines().enumerate().filter_map(|(n, line)| {
-        let end = line.trim_start().strip_prefix("(\"")?.find("\", Primitive::")?;
-        Some(format!("    ({:?}, {}),\n", &line.trim_start()[2..2 + end], n + 1))
-    }).collect()
-}
-
 fn generate_variable_sites(root: &Path, out: &Path) {
     fn walk(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
         let mut paths: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
@@ -811,9 +642,7 @@ fn generate_variable_sites(root: &Path, out: &Path) {
             }
         }
     }
-    let legacy = legacy_sites(root);
-    write_if_changed(&out.join("variable_sites.rs"), &format!("pub(crate) static VARIABLE_SITES: &[(&str, &str, u32, &str)] = &[\n{rows}];\n\
-        pub(crate) static LEGACY_SITES: &[(&str, u32)] = &[\n{legacy}];\n"));
+    write_if_changed(&out.join("variable_sites.rs"), &format!("pub(crate) static VARIABLE_SITES: &[(&str, &str, u32, &str)] = &[\n{rows}];\n"));
 }
 
 #[cfg(test)]
@@ -860,7 +689,7 @@ fn main() {
     let mut hash = runtime_epoch_build::build_hash(&root.join("../.."));
     println!("cargo:rerun-if-changed=src");
     sources(&root, &root.join("src"), &mut hash);
-    for path in [root.join("Cargo.toml"), root.join("build.rs"), root.join("../../Cargo.lock")] {
+    for path in [root.join("Cargo.toml"), root.join("build.rs"), root.join("build/registry.rs"), root.join("../../Cargo.lock")] {
         println!("cargo:rerun-if-changed={}", path.display());
         let bytes = fs::read(&path).unwrap_or_else(|error| {
             panic!(

@@ -22,7 +22,7 @@ What counts, summed over the workspace (`report` shows each crate's share):
               once, however many targets compile its code. Lints are capped
               at warn, so a deny-by-default lint is counted rather than
               stopping the count.
-  legacy_primitives  primitives lib.rs registers through its own enum, the
+  legacy_primitives  primitives registered through the legacy enum, the
               second route beside `defsubr!` (tools/lib/primitive_index.py)
   primitives_outside_prims  `defsubr! { name = ... }` declarations outside
               PRIMS (the harness's own tests and probes)
@@ -405,7 +405,7 @@ def layout(root, strays):
     'generated': [undeclared ...], 'legacy_primitives': N, 'primitives_outside_prims': N}."""
     names = tracked(root)
     members = tomllib.loads((Path(root) / 'Cargo.toml').read_text())['workspace']['members']
-    primitives = primitive_index.vm2_primitives(Path(root).resolve() / 'crates/romacs-vm/src').values()
+    primitives = primitive_index.primitives(Path(root).resolve() / 'crates/romacs-vm/src').values()
     return {'root': sorted({name.split('/', 1)[0] for name in names}),
             'members_outside_crates': sorted(m for m in members if not m.startswith('crates/')),
             'legacy_primitives': sum('variant' in p for p in primitives),
@@ -696,7 +696,7 @@ def report(now, top=12):
                       f'longest undeclared Lisp functions ({len(over)} over '
                       f'{lisp_functions.LONG_FUNCTION_LINES} code lines):', *functions, '',
                       f'layout: {len(lay["root"])} top-level entries, {lay["legacy_primitives"]} primitives '
-                      f'registered in lib.rs, {lay["primitives_outside_prims"]} undeclared outside {PRIMS}, '
+                      f'registered in the legacy table, {lay["primitives_outside_prims"]} undeclared outside {PRIMS}, '
                       f'{len(lay["generated"])} undeclared generated files tracked',
                       *(f'{n:>7} {path}' for path, n in sorted(now['strays'].items()))])
 

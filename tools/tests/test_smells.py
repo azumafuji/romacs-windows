@@ -640,6 +640,23 @@ class TwoLanesTest(unittest.TestCase):
         self.commit(name)
         self.assertEqual(self.check(), (0, []))
 
+    def test_legacy_table_move_still_counts_all_ordinals_against_the_old_layout(self):
+        src = 'crates/romacs-vm/src'
+        self.write(f'{src}/lib.rs', 'const PRIMITIVES: &[(&str, Primitive)] = &[\n'
+                   '    (\n        "car",\n        Primitive::Car,\n    ),\n];\n')
+        self.commit('multiline legacy entry')
+        self.git('checkout', '-q', '-b', 'move')
+        self.write(f'{src}/lib.rs', 'mod legacy_prim;\n')
+        registry = f'{src}/legacy_prim/registry.rs'
+        self.write(registry, 'legacy! {\n    Car = "car",\n}\n')
+        self.commit('one list')
+        self.assertEqual(self.check(), (0, []))
+        self.write(registry, 'legacy! {\n    Car = "car",\n    Cons = "cons",\n}\n')
+        self.commit('one new legacy primitive')
+        status, problems = self.check()
+        self.assertEqual(status, 1)
+        self.assertTrue(any('legacy_primitives: 2, above the 1' in p for p in problems), problems)
+
     def test_two_declared_smells_merge_without_a_conflict(self):
         self.lane('one', 'crates/romacs-vm/src/one.rs',
                   '// TODO(#7): split the table.\n#[expect(dead_code, reason = "a probe")]\nfn one() {}\n')
