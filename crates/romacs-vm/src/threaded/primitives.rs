@@ -119,8 +119,11 @@ pub(crate) fn primitive_target(p: Primitive) -> Kernel {
     }
 }
 fn feature_call(vm: &mut Vm, p: Primitive, start: usize, argc: usize) -> Result<Value> {
-    let values = vm.mutator.stack[start..start + argc].to_vec();
-    vm.feature_primitive(p, &values)
+    match vm.mutator.stack[start..start + argc] {
+        [feature] => vm.feature_primitive(p, &[feature]),
+        [feature, subfeature] => vm.feature_primitive(p, &[feature, subfeature]),
+        _ => Err("wrong primitive arity".into()),
+    }
 }
 
 /// Attribute the whole legacy primitive call on both dispatch paths,
