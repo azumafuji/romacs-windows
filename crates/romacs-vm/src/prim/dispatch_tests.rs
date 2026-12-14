@@ -258,9 +258,8 @@ fn widened_arity_many_and_optional_many_work_for_both_tiers() {
 }
 
 // Exercise the build-time declaration parser with the same runtime harness.
-#[allow(dead_code)]
 mod arity_registry {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/build.rs"));
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/build/registry.rs"));
 
     /// A site leaf has no activation. A primitive that reads the stack
     /// must keep its frame by declaring a Step body.

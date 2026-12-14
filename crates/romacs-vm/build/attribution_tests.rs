@@ -1,10 +1,11 @@
-use super::*;
+use super::{fs, generate_primitives, generate_variable_sites, rust_files};
+use std::env;
 
 struct Fixture(std::path::PathBuf);
 
 impl Fixture {
     fn new(name: &str) -> Self {
-        let base = env::temp_dir().join(format!("vm2-attribution-{}-{name}", std::process::id()));
+        let base = env::temp_dir().join(format!("romacs-attribution-{}-{name}", std::process::id()));
         fs::create_dir(&base).unwrap();
         Self(base)
     }
@@ -127,4 +128,24 @@ fn actual_test_image_preserves_production_manifest_ordinals() {
             "production ordinal {ordinal}"
         );
     }
+}
+
+#[test]
+fn variable_sites_exclude_tests_and_follow_literal_and_named_lists() {
+    let base = Fixture::new("variables");
+    let file = base.0.join("variables.rs");
+    fs::write(&file, r#"
+        #[cfg(test)] mod tests { fn probe() { declare_special_raw("skipped"); } }
+        const NAMES: &[&str] = &["one", "two"];
+        fn install() {
+            declare_special_raw("direct");
+            for name in NAMES { declare_special_raw(name); }
+            for (var, _) in [("three", 0), ("four", 1)] { declare_special_raw(var); }
+        }
+    "#).unwrap();
+    generate_variable_sites(&base.0, &base.0, &[file]);
+    let sites = fs::read_to_string(base.0.join("variable_sites.rs")).unwrap();
+    let names: Vec<_> = sites.lines().filter_map(|line| line.trim().strip_prefix("(\""))
+        .map(|entry| entry.split('"').next().unwrap()).collect();
+    assert_eq!(names, ["direct", "one", "two", "three", "four"]);
 }
