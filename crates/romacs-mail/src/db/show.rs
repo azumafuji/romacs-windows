@@ -89,29 +89,74 @@ fn show_rows(conn: &Connection, db_rows: Vec<DbMsgRow>, tmp_dir: &Path) -> Resul
     Ok(out)
 }
 
+/// Writer that counts serialized JSON bytes without allocating a DOM or String.
+struct ByteCounter(usize);
+
+impl std::io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(serde::Serialize)]
+struct ShowEnvelope<'a> {
+    messages: &'a [ShowMessage],
+}
+
+fn serialized_envelope_len(msgs: &[ShowMessage]) -> Result<usize, MailError> {
+    let mut counter = ByteCounter(0);
+    serde_json::to_writer(&mut counter, &ShowEnvelope { messages: msgs })?;
+    Ok(counter.0)
+}
+
+/// Exact byte length of `s` serialized as a JSON string by `serde_json`.
+fn json_string_len(s: &str) -> usize {
+    let mut len = 2 + s.len();
+    for &b in s.as_bytes() {
+        match b {
+            b'"' | b'\\' | 0x08 | 0x0c | b'\n' | b'\r' | b'\t' => len += 1,
+            0x00..=0x1f => len += 5,
+            _ => {}
+        }
+    }
+    len
+}
+
 /// Ensure the serialized `show` reply fits under `MAX_LINE_BYTES` by spilling the largest
 /// remaining inline bodies to `body_file` until within budget.
 fn enforce_show_line_budget(msgs: &mut [ShowMessage], tmp_dir: &Path) -> Result<(), MailError> {
-    loop {
-        let payload = serde_json::json!({ "messages": msgs }).to_string();
-        if payload.len() <= SHOW_REPLY_BUDGET {
-            return Ok(());
-        }
-        let largest = msgs
-            .iter()
-            .enumerate()
-            .filter_map(|(i, m)| m.body.as_ref().map(|b| (i, b.len())))
-            .filter(|(_, len)| *len > 0)
-            .max_by_key(|(_, len)| *len)
-            .map(|(i, _)| i);
-        let Some(idx) = largest else {
-            return Ok(());
-        };
-        if let Some(body) = msgs[idx].body.take() {
-            let file_path = write_body_tmp(msgs[idx].id, &body, tmp_dir)?;
-            msgs[idx].body_file = Some(file_path);
-        }
+    let mut total = serialized_envelope_len(msgs)?;
+    if total <= SHOW_REPLY_BUDGET {
+        return Ok(());
     }
+    let mut candidates: Vec<(usize, usize)> = msgs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| m.body.as_ref().filter(|b| !b.is_empty()).map(|b| (i, b.len())))
+        .collect();
+    // Match `Iterator::max_by_key` tie-breaking: larger length first, then later index.
+    candidates.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+    for (idx, _) in candidates {
+        if total <= SHOW_REPLY_BUDGET {
+            break;
+        }
+        let old_bf_len = msgs[idx].body_file.as_deref().map_or(4, json_string_len);
+        let Some(body) = msgs[idx].body.take() else {
+            continue;
+        };
+        let old_body_len = json_string_len(&body);
+        let file_path = write_body_tmp(msgs[idx].id, &body, tmp_dir)?;
+        let new_bf_len = json_string_len(&file_path);
+        msgs[idx].body_file = Some(file_path);
+        total = total + 4 + new_bf_len - old_body_len - old_bf_len;
+    }
+    debug_assert_eq!(total, serialized_envelope_len(msgs).unwrap_or(total));
+    Ok(())
 }
 
 fn write_body_tmp(msg_id: i64, body: &str, tmp_dir: &Path) -> Result<String, MailError> {
@@ -300,5 +345,75 @@ mod tests {
         assert_eq!(std::fs::read(&p2).expect("read p2"), b"<p>two</p>");
         let mode = std::fs::metadata(&p1).expect("meta").permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    fn make_show_msg(id: i64, body: &str) -> ShowMessage {
+        ShowMessage {
+            id,
+            message_id: format!("m{id}@example.org"),
+            date: id,
+            from: "Ann <ann@example.org>".into(),
+            to: "Bob <bob@example.org>".into(),
+            cc: String::new(),
+            subject: "Budget test".into(),
+            tags: vec!["inbox".into()],
+            path: format!("/mail/{id}.eml"),
+            body: Some(body.into()),
+            body_file: None,
+            encrypted: false,
+            signed: false,
+            has_html: false,
+            attachments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn json_string_len_matches_serde_json_for_all_ascii_and_utf8() {
+        let mut all_ascii = String::new();
+        for b in 0u8..=127 {
+            all_ascii.push(b as char);
+        }
+        let samples = [
+            "",
+            "plain ascii",
+            "quotes \" and \\ backslash",
+            "controls \x00\x01\x07\x08\x09\x0a\x0b\x0c\x0d\x1f",
+            "unicode αβγ 日本語 🚀",
+            &all_ascii,
+        ];
+        for s in samples {
+            let expected = serde_json::to_string(s).expect("serialize").len();
+            assert_eq!(json_string_len(s), expected, "mismatch for {s:?}");
+        }
+    }
+
+    #[test]
+    fn enforce_show_line_budget_spills_largest_bodies_to_exact_budget() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // 10 messages of 150 KiB each (~1.5 MiB > 1 MiB budget), including escaped chars.
+        let big = "line\"\\\n\x01".repeat(18_000);
+        let small = "keep inline".to_owned();
+        let mut msgs: Vec<ShowMessage> = (0..10).map(|i| make_show_msg(i, &big)).collect();
+        msgs.push(make_show_msg(10, &small));
+
+        enforce_show_line_budget(&mut msgs, dir.path()).expect("enforce");
+        let serialized = serde_json::json!({ "messages": &msgs }).to_string();
+        assert!(serialized.len() <= SHOW_REPLY_BUDGET);
+        // Smallest message stays inline; ties among equal-length big messages spill highest index first.
+        assert_eq!(msgs[10].body.as_deref(), Some(small.as_str()));
+        assert!(msgs[10].body_file.is_none());
+        let spilled_count = msgs.iter().filter(|m| m.body.is_none()).count();
+        assert!(spilled_count >= 4 && spilled_count < 10);
+        // Spilled indices must be the highest-index big ones (9, 8, ...).
+        for i in (10 - spilled_count)..10 {
+            assert!(msgs[i].body.is_none(), "msg {i} should be spilled");
+            assert_eq!(
+                std::fs::read_to_string(msgs[i].body_file.as_ref().expect("path")).expect("read"),
+                big
+            );
+        }
+        for i in 0..(10 - spilled_count) {
+            assert!(msgs[i].body.is_some(), "msg {i} should remain inline");
+        }
     }
 }
