@@ -1,27 +1,22 @@
-//! Strand-local stop-at-wait-point compacting collector. No process-global state.
+//! A strand's collector stops at wait points and compacts on request.
+//! `accounting` decides when to collect, `stress` forces collections for tests,
+//! `metrics` measures the heap and `aftermath` queues work for Lisp.
 use super::*;
 
 mod accounting;
 mod aftermath;
+mod metrics;
 mod stress;
 
 pub(crate) use accounting::{Accounting, Allocation, Consed};
 pub(crate) use aftermath::Aftermath;
+pub use metrics::HeapStats;
+pub(crate) use metrics::Census;
+use metrics::{CollectionLog, Lap, Phase, PHASES};
+#[cfg(test)]
+pub(crate) use metrics::COLLECTION_RECORDS;
 #[cfg(test)]
 pub(crate) use stress::Faults;
-
-#[derive(Clone, Copy, Debug, Default, romacs_snapshot::Snapshot)]
-pub struct HeapStats {
-    pub collections: u64,
-    pub allocations: u64,
-    pub reclaimed: u64,
-    pub live_objects: usize,
-    pub live_bytes: usize,
-    pub capacity_bytes: usize,
-    /// Wall time spent collecting, every collection included (GNU's
-    /// `gc-elapsed' reports it).
-    pub elapsed_ns: u64,
-}
 
 /// Values a native frame keeps across a call that can run Lisp: a span of
 /// `external_roots`, pushed before the call and read back by index after it,
@@ -38,77 +33,6 @@ pub(crate) struct RootFrame {
 // SAFETY: a frame holds indices into its VM's traced `external_roots`, never a
 // Value; every read, write and release checks the VM is the frame's.
 unsafe impl crate::brand::Plain for RootFrame {}
-
-/// Records a session keeps between its usage log's writes: at one a minute
-/// or so, this holds a burst; past it collections are only counted.
-pub(crate) const COLLECTION_RECORDS: usize = 256;
-
-/// A finished collection, for a real pause to name itself in the usage log
-/// (lisp/session/romacs-usage-log.el). MS bounds what a key or command waited.
-#[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]
-pub(crate) struct CollectionRecord {
-    /// The idle pass's or a prompt's: it gave way to no key while marking.
-    pub(crate) idle: bool,
-    /// Asked for by `garbage-collect' or the host.
-    pub(crate) explicit: bool,
-    /// A minor: only what was made since the last collection could go.
-    pub(crate) minor: bool,
-    /// Its pause in microseconds: a 120 Hz frame is 8.3 ms.
-    pub(crate) us: u32,
-    /// The command it ran in or at the end of, "anonymous" for a closure: a
-    /// key ended the last idleness and nothing has begun another.
-    pub(crate) command: Option<String>,
-    /// Outside a command, a key press was queued when it ended.
-    pub(crate) key: bool,
-    /// In a prompt's redisplay, the host taken for the read: no key can be
-    /// seen, and one pressed waits.
-    pub(crate) redisplay: bool,
-    /// When it ended, in seconds as `float-time` reads, if a clock timed it
-    /// (`host::collection_clock`).
-    pub(crate) at: Option<f64>,
-    /// What it left live in the private heap: `private_objects`, and
-    /// `Vm::live_bytes_estimate`.
-    pub(crate) objects: usize,
-    pub(crate) bytes: usize,
-    /// Objects past the trigger when it began, at the collector's charge
-    /// (`collection_budget`): mostly what allocation ran on between falling
-    /// due and the poll that took it. A minor's is the bytes handed out past
-    /// `MINOR_BYTES` over a cons's 16 (`Vm::young_bytes`), which weigh each
-    /// object by its size: not the full's charge, object for object. A
-    /// trigger that moved down (a lowered threshold or percentage, a lifted
-    /// floor, minors allowed again) or a hold that just ended gives a large
-    /// value with a prompt poll, so a consumer sizing a nursery from it reads
-    /// its upper percentiles with that in mind. A float, as the trigger is.
-    pub(crate) late: f64,
-}
-
-/// The collections since `Vm::take_collections', at most COLLECTION_RECORDS.
-#[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]
-pub(crate) struct CollectionLog {
-    records: Vec<CollectionRecord>,
-    /// Collections past the limit.
-    dropped: u64,
-    /// The running collection was asked for.
-    pub(crate) explicit: bool,
-}
-
-/// What a collection does, in order.
-#[derive(Clone, Copy)]
-pub(crate) enum Phase { Setup, Roots, Mark, Weak, Retire, Census, Obarray, Sweep, Shrink, Settle, Rewrite }
-/// The names `romacs--gc-phases' answers, by `Phase'.
-const PHASES: [&str; 11] = ["setup", "roots", "mark", "weak", "retire", "census", "obarray", "sweep", "shrink", "settle", "rewrite"];
-/// Where the last completed collection's time went, in nanoseconds by
-/// `Phase': zero in a world build, whose heap never depends on a clock.
-#[derive(Clone, Copy, Debug, Default, romacs_snapshot::Snapshot)]
-pub(crate) struct GcTimes {
-    pub(crate) ns: [u64; PHASES.len()],
-    /// Entries marked, per table: conses, closures, cells, objects.
-    pub(crate) marked: [usize; 4],
-    /// Entries the collection found in each table.
-    pub(crate) entries: [usize; 4],
-    /// Image entries a full read as roots, per table (`Vm::image_roots`).
-    pub(crate) remembered: [usize; 4],
-}
 
 /// What a completed mark holds, for the rest of the collection.
 struct Marked {
@@ -210,47 +134,6 @@ struct MarkState {
     last_mark: (usize, usize),
 }
 
-/// A running phase clock (`GcTimes').
-pub(crate) struct Lap(pub(crate) Option<std::time::Instant>);
-impl Lap {
-    pub(crate) fn start() -> Self { Self(crate::host::collection_clock()) }
-    /// Charge the time since the last lap to PHASE of TIMES.
-    pub(crate) fn lap(&mut self, times: &mut GcTimes, phase: Phase) {
-        let Some(at) = self.0 else { return };
-        // HOST(Instant::now, pure): a collection's phase clock (`romacs--gc-phases'), running only once
-        // `host::collection_clock' started it, which no builder does, its heap being the image
-        let now = std::time::Instant::now();
-        times.ns[phase as usize] += (now - at).as_nanos() as u64;
-        self.0 = Some(now);
-    }
-}
-
-/// What the objects table holds live, by `garbage-collect's statistics'
-/// kinds: counted by a walk when they are asked for (`Vm::live_census`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Census {
-    pub(crate) strings: usize,
-    pub(crate) string_bytes: usize,
-    pub(crate) vectors: usize,
-    /// Slots of vectors and records.
-    pub(crate) vector_slots: usize,
-    pub(crate) vector_free: usize,
-    pub(crate) floats: usize,
-    pub(crate) buffers: usize,
-}
-impl Census {
-    pub(crate) fn add(&mut self, other: &Self) {
-        self.strings += other.strings;
-        self.string_bytes += other.string_bytes;
-        self.vectors += other.vectors;
-        self.vector_slots += other.vector_slots;
-        self.vector_free += other.vector_free;
-        self.floats += other.floats;
-        self.buffers += other.buffers;
-    }
-}
-
-
 /// What a freed cons or cell holds under `ROMACS_GC_VERIFY': a primitive
 /// index no table has, which no operation accepts.
 pub(crate) const POISON: Value = Value(((u32::MAX as u64) << 3) | 6);
@@ -322,27 +205,10 @@ pub struct RetentionReport {
     pub collections: u64,
 }
 
-/// Run WORKLOAD at ascending SIZES and require retention to be flat in **both**
-/// objects and bytes.
-///
-/// Three independent lanes have shipped the same defect through a green suite by
-/// asserting only one of the two dimensions: a buffer-local table whose
-/// `live_objects` stayed at 5 while `live_bytes` went 41,480 -> 82,672 ->
-/// 165,056; a weak-key table that removed entries without ever compacting its
-/// storage; and a window parent that dropped children with `retain`, which does
-/// not reduce capacity. Objects alone cannot see a container that frees entries
-/// but keeps its buffer, and bytes alone cannot see an object leak inside a
-/// fixed allocation, so a retention test has to assert both or it is measuring
-/// half the heap.
-///
-/// Flat, not merely sub-linear: a workload whose final state is identical at
-/// every size must retain an identical amount, so any growth at all is the bug.
-/// The panic names which dimension grew and prints both series, because "bytes
-/// grew" and "objects grew" have completely different causes.
-///
-/// WORKLOAD must leave the heap in the *same* logical state for every size --
-/// build `n` things and dispose of them -- otherwise flatness is not the
-/// property you want and this helper is the wrong tool.
+/// Run WORKLOAD at ascending SIZES. Each run must leave the same logical
+/// state, so both object and byte counts must be flat after collection.
+/// A growing buffer-local table once kept five objects while its storage
+/// doubled twice. Conversely a fixed allocation can hide leaked objects.
 #[cfg(test)]
 pub fn assert_no_retention_growth(
     vm: &mut Vm,
@@ -391,6 +257,20 @@ pub fn assert_no_retention_growth(
         report.bytes
     );
     report
+}
+
+/// Every Value FUNCTION's code, lazy body and pending body hold, to rewrite
+/// or mark: the table's functions.
+pub(crate) fn visit_function_values(function: &mut Function, f: &mut impl FnMut(&mut Value)) {
+    for op in &mut function.code {
+        op.visit_values(&mut |v| f(v));
+    }
+    for lazy in function.lazy.iter_mut().chain(&mut function.source) {
+        f(&mut Arc::get_mut(lazy).expect("lazy body is private at a wait point").body);
+    }
+    if let Some(body) = &mut function.pending {
+        body.values.iter_mut().for_each(f);
+    }
 }
 
 impl Vm {
@@ -560,8 +440,8 @@ impl Vm {
         }
         set
     }
-    /// [`stress::Stress`]: collect at every Nth Lisp entry; 0 turns it off. The
-    /// verify and moving modes stay as they are.
+    /// Collect every Nth Lisp entry. Zero disables the interval without
+    /// changing the verify or moving modes.
     pub fn set_gc_stress(&mut self, every: u32) {
         self.gc.stress.set_interval(every);
     }
@@ -608,24 +488,14 @@ impl Vm {
     pub(crate) fn settle_poll(&mut self) {
         self.allocation.settle_poll();
     }
-    /// GNU `maybe_garbage_collect' (alloc.c:5740-5809): collect once the
-    /// allocation since the last collection reaches `gc-cons-threshold'
-    /// (at least 80000 bytes) or, when `gc-cons-percentage' is a float, a
-    /// proportion of the live heap (`deferral'). Allocation is counted
-    /// in objects charged CONS_BYTES each, plus the payload bytes (string
-    /// text, vector slots) made since; the live heap is what a collection
-    /// traverses, retained objects and compiled code units. Both variables
-    /// are read live, so binding them takes effect at once.
+    /// Read the live Lisp thresholds at each poll (alloc.c:5740-5809).
+    /// A full collection waits for both thresholds, a minor for the
+    /// nursery budget. See `Accounting::budget` and `Accounting::minor_due`.
     pub(crate) fn collection_due(&self) -> bool {
         self.full_due() || self.gc.minor_due(&self.allocation, &self.forwarded)
     }
-    /// Whether the automatic collection about to run is a minor: allocation
-    /// since the last collection alone made it due, or stress forced it
-    /// where minors are allowed (stress that frees in place), so that every
-    /// forced collection puts a minor before verify's oracle. Whatever else
-    /// asked is owed a full: the heap's growth, a scarce region id, or the
-    /// request code compiled since the last one, which only a full at a
-    /// request's boundary retires.
+    /// In-place stress can force a minor before verification. Heap growth,
+    /// scarce region IDs or request code due for retirement require a full.
     pub(crate) fn minor_chosen(&self) -> bool {
         // Owed where it can be paid: only a collection at a request's
         // boundary retires request code and starts the count again.
@@ -633,7 +503,7 @@ impl Vm {
             && self.request_code.since_collection >= self.code_collection_threshold();
         !self.full_due() && !code && self.gc.minor_chosen(&self.allocation, &self.forwarded)
     }
-    /// Whether a full collection is due, by GNU's rule above.
+    /// A request for a full collection overrides normal pacing.
     pub(crate) fn full_due(&self) -> bool {
         // Frozen region ids are scarce (or a test requested a full collection).
         if self.allocation.collect_full {
@@ -655,17 +525,13 @@ impl Vm {
     pub(crate) fn measure_retained_payload(&mut self) {
         self.gc.retained_payload = self.objects.iter().map(crate::data::payload_bytes).sum();
     }
-    /// How far the next automatic collection is along, 1 being due: the
-    /// larger of the objects allocated over their trigger and the request
-    /// code compiled over its threshold (`finish_request'), which only a
-    /// collection at a request boundary retires.
+    /// Fraction of the heap or code budget used, whichever is greater.
+    /// Only a collection at a request boundary can retire request code.
     pub(crate) fn collection_share(&self) -> f64 {
         let (allocated, budget) = self.collection_budget();
         (allocated / budget).max(self.code_share())
     }
-    /// Whether `collection_share`, or with `OBJECTS_ONLY` the objects' share
-    /// alone, is over 1/FACTOR, the budget's proportional part computed only
-    /// past the threshold's (`under_threshold`).
+    /// Has the share passed 1/FACTOR? With OBJECTS_ONLY, ignore code.
     pub(crate) fn collection_share_over(&self, factor: f64, objects_only: bool) -> bool {
         if !objects_only && factor * self.code_share() > 1.0 { return true; }
         if self.gc.under_threshold(self.heap_objects(), &self.forwarded, factor) { return false; }
@@ -698,31 +564,18 @@ impl Vm {
         census
     }
     /// Snapshot before constructing the result, just as GNU snapshots gcstat.
-    /// Object arenas share spare storage: no typed free string/float/buffer pools.
-    /// Text properties are runs in the text's store, no interval objects, so
-    /// GNU's `intervals' row, which memory-report reads, counts none.
     pub(crate) fn garbage_collect_statistics(&mut self) -> Value {
-        let Census { strings, string_bytes, vectors, vector_slots, vector_free, floats, buffers } = self.live_census();
-        let rows: [(&str, usize, usize, Option<usize>); 9] = [
-            ("conses", size_of::<(Value, Value)>(), self.conses.live(), Some(self.conses.capacity() - self.conses.live())),
-            ("symbols", size_of::<Slot>(), self.slots.len() - self.slots.free_slots().len(), Some(self.slots.free_slots().len())),
-            ("strings", size_of::<data::Object>() + size_of::<data::LispString>(), strings, Some(0)),
-            ("string-bytes", 1, string_bytes, None),
-            ("vectors", size_of::<data::Object>(), vectors, None),
-            ("vector-slots", size_of::<Value>(), vector_slots, Some(vector_free)),
-            ("floats", size_of::<data::Object>(), floats, Some(0)),
-            ("intervals", 0, 0, Some(0)),
-            ("buffers", size_of::<data::Object>(), buffers, None),
-        ];
+        let rows = self.live_census().rows(&self.conses, &self.slots);
         let mut result = Value::NIL;
+        let count = |n: usize| Value::integer(n as i64).expect("heap count fits fixnum");
         for (name, size, used, free) in rows.into_iter().rev() {
-            let mut row = Value::NIL;
-            if let Some(free) = free { row = self.keymap_cons(Value::integer(free as i64).expect("heap count fits fixnum"), row); }
-            row = self.keymap_cons(Value::integer(used as i64).expect("heap count fits fixnum"), row);
-            row = self.keymap_cons(Value::integer(size as i64).expect("heap count fits fixnum"), row);
+            let tail = match free {
+                Some(free) => self.list_value(&[count(size), count(used), count(free)]),
+                None => self.list_value(&[count(size), count(used)]),
+            };
             let symbol = self.intern(name);
-            row = self.keymap_cons(symbol, row);
-            result = self.keymap_cons(row, result);
+            let row = self.alloc_cons(symbol, tail);
+            result = self.alloc_cons(row, result);
         }
         result
     }
@@ -862,69 +715,17 @@ impl Vm {
         });
         Some(!pending.is_empty())
     }
-    /// Allocated heap accounting; unreachable objects are included until collection.
-    /// After collection these are retained/live counts, excluding compiler and image.
+    /// Heap statistics include unreachable allocations until collection.
+    /// Only the object count includes the weight of frozen regions.
     pub fn heap_stats(&self) -> HeapStats {
-        fn object_storage_bytes(o: &data::Object, capacity: bool, native_nodes: &mut HashSet<usize>) -> usize {
-            match o {
-                data::Object::Float(_) | data::Object::Finalizer(_) | data::Object::SymbolWithPos(..) | data::Object::Backing(_) | data::Object::Free => 0,
-                data::Object::Bignum(n) => size_of_val(n.limbs()),
-                data::Object::Window(w) => w.storage_bytes(),
-                data::Object::Frame(f) => f.storage_bytes(),
-                data::Object::Terminal(t) => t.storage_bytes(),
-                data::Object::WindowConfiguration(c) => c.storage_bytes(),
-                data::Object::Sqlite(h) => h.storage_bytes(),
-                data::Object::Treesit(t) => t.storage_bytes(),
-                data::Object::Process(p) => p.storage_bytes(),
-                data::Object::String(v) | data::Object::RawString(v) => v.storage_bytes(capacity),
-                data::Object::Bytes(v) => if capacity { v.capacity() } else { v.len() },
-                data::Object::FileChunks(piece) => piece.storage_bytes(capacity),
-                data::Object::BoolVector(v) => size_of::<data::BoolVector>() + if capacity { v.bytes.capacity() } else { v.bytes.len() },
-                data::Object::ByteBuffer(b) => size_of::<bytes::ByteBuffer>() + b.storage_bytes(capacity),
-                data::Object::Marker(_) => size_of::<annotations::Marker>(),
-                data::Object::Overlay(o) => size_of::<annotations::Overlay>() + (if capacity { o.properties.capacity() } else { o.properties.len() }) * size_of::<(Value, Value)>(),
-                data::Object::Vector(v) | data::Object::Record(v) => (if capacity { v.capacity() } else { v.len() }) * size_of::<Value>(),
-                data::Object::CharTable(t) => t.storage_bytes_seen(capacity, native_nodes),
-                data::Object::SubCharTable(node) => char_table::CharTableNode::storage_bytes(node, capacity, native_nodes),
-                data::Object::Buffer(t) => size_of::<annotations::AnnotatedBuffer>() + t.storage_bytes(capacity),
-                data::Object::SyntaxTable(t) => size_of_val(t) + t.len() * size_of::<(u32, romacs_regex::SyntaxClass)>(),
-                data::Object::HashTable(t) => t.storage_bytes(capacity),
-                data::Object::Obarray(t) => t.storage_bytes(capacity),
-            }
-        }
-        let mut s = self.gc.stats;
-        s.allocations += (self.heap_objects() - self.gc.retained) as u64;
-        s.live_objects = self.heap_objects();
-        s.live_bytes = self.table_bytes()
-            + self
-                .closures
-                .iter()
-                .map(|c| (c.captures.len() + c.metadata.len()) * 8)
-                .sum::<usize>();
-        // Native nodes may be retained by both tables and suspended cursors.
-        // Keep this accounting separate from the moving arena object counts.
-        let mut native_nodes = HashSet::default();
-        s.live_bytes += self
-            .objects
-            .iter()
-            .map(|o| object_storage_bytes(o, false, &mut native_nodes))
-            .sum::<usize>();
-        s.capacity_bytes = self.conses.capacity_bytes()
-            + self.cells.capacity_bytes()
-            + self.closures.capacity_bytes()
-            + self
-                .closures
-                .iter()
-                .map(|c| (c.captures.capacity() + c.metadata.capacity()) * 8)
-                .sum::<usize>();
-        native_nodes.clear();
-        s.capacity_bytes += self.objects.capacity_bytes()
-            + self
-                .objects
-                .iter()
-                .map(|o| object_storage_bytes(o, true, &mut native_nodes))
-                .sum::<usize>();
-        s
+        let mut stats = self.gc.stats;
+        stats.live_objects = self.heap_objects();
+        stats.allocations += (stats.live_objects - self.gc.retained) as u64;
+        let (live, capacity) = metrics::payload_bytes(&self.closures, &self.objects);
+        stats.live_bytes = metrics::table_bytes(self.live_counts()) + live;
+        stats.capacity_bytes = self.conses.capacity_bytes() + self.cells.capacity_bytes()
+            + self.closures.capacity_bytes() + self.objects.capacity_bytes() + capacity;
+        stats
     }
     /// Where a compaction moves each table's entries, and the fillers
     /// in front of each (`Table::compaction_map`), in the order conses,
@@ -1011,34 +812,20 @@ impl Vm {
     /// it, IDLE as in `collect_until_key`. One look at the host and one at the
     /// command variable, per collection: a key pays nothing.
     pub(super) fn note_collection(&mut self, elapsed_ns: Option<u64>, idle: bool, minor: bool, late: f64) {
-        let explicit = std::mem::take(&mut self.gc.collection_log.explicit);
-        if self.gc.collection_log.records.len() >= COLLECTION_RECORDS {
-            self.gc.collection_log.dropped += 1;
-            return;
-        }
-        let command = if self.idle_since.is_none() && !idle { self.command_name() } else { None };
-        let redisplay = command.is_none() && self.idle_since.is_some() && !self.has_host_input();
-        let key = command.is_none() && self.host_key_pending();
-        let us = (elapsed_ns.unwrap_or(0) / 1_000).min(u32::MAX as u64) as u32;
-        let at = elapsed_ns
+        let Some(mut record) = self.gc.collection_log.begin(elapsed_ns, idle, minor, late) else { return };
+        if self.idle_since.is_none() && !idle { record.command = self.command_name(); }
+        record.redisplay = record.command.is_none() && self.idle_since.is_some() && !self.has_host_input();
+        record.key = record.command.is_none() && self.host_key_pending();
+        record.at = elapsed_ns
             .and_then(|_| crate::host::clock().duration_since(std::time::UNIX_EPOCH).ok())
             .map(|since| since.as_secs_f64());
-        let (objects, bytes) = (self.private_objects(), self.live_bytes_estimate());
-        self.gc.collection_log.records.push(CollectionRecord { idle, explicit, minor, us, command, key, redisplay, at, objects, bytes, late });
+        record.objects = self.private_objects();
+        record.bytes = metrics::table_bytes(self.live_counts()) + self.gc.marked_payload;
+        self.gc.collection_log.records.push(record);
     }
-    /// What the tables hold at their entries' own sizes.
-    fn table_bytes(&self) -> usize {
-        self.conses.live() * std::mem::size_of::<(Value, Value)>()
-            + self.cells.live() * std::mem::size_of::<Value>()
-            + self.closures.live() * std::mem::size_of::<Closure>()
-            + self.objects.live() * std::mem::size_of::<data::Object>()
-    }
-    /// The live heap's size just after a collection, without a walk: the
-    /// tables, and the payload the last full's mark summed. It leaves out what
-    /// only `heap_stats`, which walks, sees: buffers' text, windows and the
-    /// rest; the untraced image's payload; and frozen regions.
-    fn live_bytes_estimate(&self) -> usize {
-        self.table_bytes() + self.gc.marked_payload
+    /// Live entries in the same order as `GcTimes::marked`.
+    fn live_counts(&self) -> [usize; 4] {
+        [self.conses.live(), self.closures.live(), self.cells.live(), self.objects.live()]
     }
     /// The running command's name, or the last one's in the command loop's
     /// tail (`romacs--command-loop-top' has cleared the running one).
@@ -1062,30 +849,18 @@ impl Vm {
         let CollectionLog { records, dropped, .. } = std::mem::take(&mut self.gc.collection_log);
         let mut result = Value::NIL;
         for record in records.into_iter().rev() {
-            let kind = if record.minor { "minor" } else if record.idle { "idle" } else if record.explicit { "explicit" } else { "automatic" };
-            let met = match (&record.command, record.key, record.redisplay) {
-                (Some(_), ..) => self.intern("command"),
-                (None, true, _) => self.intern("key"),
-                (None, false, true) => self.intern("redisplay"),
-                (None, false, false) => Value::NIL,
-            };
+            let kind = record.kind();
+            let met = record.met().map_or(Value::NIL, |name| self.intern(name));
             let command = record.command.map_or(Value::NIL, |name| self.make_lisp_string(name.into_bytes(), true));
             let kind = self.intern(kind);
             let ms = self.allocate_object(data::Object::Float(record.us as f64 / 1000.0));
             let at = record.at.map_or(Value::NIL, |at| self.allocate_object(data::Object::Float(at)));
             let size = |n: usize| Value::integer(i64::try_from(n).expect("a heap's size fits i64")).expect("a heap's size fits fixnum");
             let late = self.allocate_object(data::Object::Float(record.late));
-            let mut row = self.keymap_cons(late, Value::NIL);
-            row = self.keymap_cons(size(record.bytes), row);
-            row = self.keymap_cons(size(record.objects), row);
-            row = self.keymap_cons(at, row);
-            row = self.keymap_cons(command, row);
-            row = self.keymap_cons(met, row);
-            row = self.keymap_cons(ms, row);
-            row = self.keymap_cons(kind, row);
-            result = self.keymap_cons(row, result);
+            let row = self.list_value(&[kind, ms, met, command, at, size(record.objects), size(record.bytes), late]);
+            result = self.alloc_cons(row, result);
         }
-        self.keymap_cons(Value::integer(dropped as i64).expect("a count fits fixnum"), result)
+        self.alloc_cons(Value::integer(dropped as i64).expect("a count fits fixnum"), result)
     }
     /// Read every page of the tables a sweep writes, looking for a key press
     /// every `FAULT_POLL` pages: what the system swapped out while Romacs
@@ -1111,6 +886,25 @@ impl Vm {
     /// Whether the host has a key press queued (`HostInput::key_pending').
     pub(super) fn host_key_pending(&mut self) -> bool {
         self.with_host_input(|host| host.key_pending()).unwrap_or(false)
+    }
+    /// The running mutator's bindings, to rewrite: the saved values and
+    /// their buffers.
+    fn rewrite_bindings(&mut self, rewrite: &mut impl FnMut(&mut Value)) {
+        // HOST(dynamic:saved): collector: forwards the saved values and buffers
+        for (_, v, buffer, _) in &mut self.mutator.dynamic {
+            rewrite(v);
+            rewrite(buffer);
+        }
+    }
+    /// The running mutator's bindings as roots onto PENDING: each binding's
+    /// saved and active values, buffer and symbol.
+    fn binding_roots(&self, pending: &mut Vec<Value>) {
+        // HOST(dynamic:saved): collector: marks the saved values
+        for &(slot, old, buffer, _) in &self.mutator.dynamic {
+            // Both saved and active values stay roots even if Lisp switches
+            // away from their buffer during the dynamic extent.
+            pending.extend([old, self.var(slot), buffer, Value::reference(slot + 1, 7)]);
+        }
     }
     /// Forward the caller's roots and the evaluator and buffer roots at
     /// the collection boundary. A terminal binding retains its saved maps.
@@ -1596,7 +1390,7 @@ impl Vm {
         // charged nor how they changed size since enters it.
         self.gc.payload_bytes = self.payload_settled.saturating_add(marked_payload.saturating_sub(old_payload));
         lap.lap(&mut self.gc.times, Phase::Sweep);
-        self.gc.times.marked = [self.conses.live(), self.closures.live(), self.cells.live(), self.objects.live()];
+        self.gc.times.marked = self.live_counts();
         if self.gc.stress.verify { self.check_settled(); }
         self.settle_minor();
     }
@@ -1607,9 +1401,8 @@ impl Vm {
         self.slots.settle();
         self.allocation.since = crate::epoch::commit_point();
     }
-    /// A minor's books: the young start again from here, and no poll is
-    /// pending. What the last full kept stays the base a full is paced
-    /// from, so what this promoted counts toward the next one.
+    /// Start a new nursery. The last full collection remains the baseline
+    /// so promoted objects count toward the next full.
     fn settle_minor(&mut self) {
         // A forced collection is over (a full's takes its fillers with it).
         self.gc.stress.shift = false;
@@ -1620,7 +1413,7 @@ impl Vm {
         self.settle_writes();
         self.allocation.collected();
     }
-    /// A collection's books, BEFORE being the objects it found.
+    /// Settle a full collection that found BEFORE objects.
     fn settle_collection(&mut self, before: usize) {
         self.settle_writes();
         self.gc.retained = self.heap_objects();
@@ -1634,7 +1427,7 @@ impl Vm {
         if self.gc.job_over_budget() { crate::isolate::job_memory_exit(); }
         self.gc.stats.reclaimed += before.saturating_sub(self.gc.retained) as u64;
         self.gc.stats.collections += 1;
-        self.gc.times.marked = [self.conses.live(), self.closures.live(), self.cells.live(), self.objects.live()];
+        self.gc.times.marked = self.live_counts();
     }
     /// What a collection drops before it marks, and a mark twin's parent
     /// before it forks (phoenix M1): the caches that name objects by value
@@ -2002,16 +1795,13 @@ impl Vm {
     /// The last completed collection: ((PHASE . SECONDS)...), then
     /// (marked CONSES CLOSURES CELLS OBJECTS) and (entries ...) likewise; then
     /// (image ...), the restored image's entries, and (remembered ...), those
-    /// of them the last full read.
+    /// of them the last full read. Finally (store-pool ALLOCATED LIVE).
     pub(crate) fn gc_phases(&mut self) -> Value {
         let times = self.gc.times;
         let counts = |vm: &mut Vm, name: &str, row: [usize; 4]| {
-            let mut list = Value::NIL;
-            for n in row.into_iter().rev() {
-                list = vm.keymap_cons(Value::integer(n as i64).expect("a count fits fixnum"), list);
-            }
+            let list = vm.list_value(&row.map(|n| Value::integer(n as i64).expect("a count fits fixnum")));
             let symbol = vm.intern(name);
-            vm.keymap_cons(symbol, list)
+            vm.alloc_cons(symbol, list)
         };
         let entries = counts(self, "entries", times.entries);
         let marked = counts(self, "marked", times.marked);
@@ -2019,20 +1809,15 @@ impl Vm {
         let remembered = counts(self, "remembered", times.remembered);
         let pool_live = Value::integer(self.store_pool.live_slots() as i64).unwrap_or(Value::NIL);
         let pool_alloc = Value::integer(self.store_pool.allocated_slots() as i64).unwrap_or(Value::NIL);
-        let pool_tail = self.keymap_cons(pool_live, Value::NIL);
-        let pool_tail = self.keymap_cons(pool_alloc, pool_tail);
+        let pool_tail = self.list_value(&[pool_alloc, pool_live]);
         let pool_sym = self.intern("store-pool");
-        let store_pool = self.keymap_cons(pool_sym, pool_tail);
-        let mut result = self.keymap_cons(store_pool, Value::NIL);
-        result = self.keymap_cons(remembered, result);
-        result = self.keymap_cons(image, result);
-        result = self.keymap_cons(entries, result);
-        result = self.keymap_cons(marked, result);
+        let store_pool = self.alloc_cons(pool_sym, pool_tail);
+        let mut result = self.list_value(&[marked, entries, image, remembered, store_pool]);
         for (name, ns) in PHASES.iter().zip(times.ns).rev() {
             let symbol = self.intern(name);
             let seconds = self.allocate_object(data::Object::Float(ns as f64 / 1e9));
-            let row = self.keymap_cons(symbol, seconds);
-            result = self.keymap_cons(row, result);
+            let row = self.alloc_cons(symbol, seconds);
+            result = self.alloc_cons(row, result);
         }
         result
     }
@@ -2840,6 +2625,18 @@ mod tests {
         }
     }
     #[test]
+    fn phase_report_keeps_the_lisp_row_and_table_order() {
+        let mut vm = Vm::new();
+        vm.gc.times.marked = [1, 2, 3, 4];
+        vm.gc.times.entries = [5, 6, 7, 8];
+        vm.gc.times.remembered = [9, 10, 11, 12];
+        let report = vm.gc_phases();
+        let rows = vm.list_values(report).unwrap();
+        let counts: Vec<_> = rows[PHASES.len()..].iter().map(|&v| vm.display(v).unwrap()).collect();
+        assert_eq!(counts, ["(marked 1 2 3 4)", "(entries 5 6 7 8)", "(image 0 0 0 0)", "(remembered 9 10 11 12)", "(store-pool 0 0)"]);
+    }
+
+    #[test]
     fn statistics_measure_real_storage_and_exclude_private_slots() {
         fn rows(vm: &mut Vm) -> HashMap<String, Vec<i64>> {
             let mut result = HashMap::default();
@@ -3178,42 +2975,6 @@ mod tests {
         assert_eq!((vm.conses.unused(), vm.cells.unused(), vm.closures.unused(), vm.objects.unused(), vm.heap_objects()), (1, 1, 1, 1, 1), "counted free");
         assert_eq!((vm.conses.len(), vm.cells.len(), vm.objects.len()), (2, 1, 1), "never cut");
         assert_eq!(vm.alloc_cons(Value::NIL, Value::NIL), Value::reference(2, 3), "never reused");
-    }
-}
-
-impl Vm {
-    /// The running mutator's bindings, to rewrite: the saved values and
-    /// their buffers.
-    fn rewrite_bindings(&mut self, rewrite: &mut impl FnMut(&mut Value)) {
-        // HOST(dynamic:saved): collector: marks the saved values
-        for (_, v, buffer, _) in &mut self.mutator.dynamic {
-            rewrite(v);
-            rewrite(buffer);
-        }
-    }
-    /// The running mutator's bindings as roots onto PENDING: each binding's
-    /// saved and active values, buffer and symbol.
-    fn binding_roots(&self, pending: &mut Vec<Value>) {
-        // HOST(dynamic:saved): collector: forwards the saved values
-        for &(slot, old, buffer, _) in &self.mutator.dynamic {
-            // Both saved and active values stay roots even if Lisp switches
-            // away from their buffer during the dynamic extent.
-            pending.extend([old, self.var(slot), buffer, Value::reference(slot + 1, 7)]);
-        }
-    }
-}
-
-/// Every Value FUNCTION's code, lazy body and pending body hold, to rewrite
-/// or mark: the table's functions.
-pub(crate) fn visit_function_values(function: &mut Function, f: &mut impl FnMut(&mut Value)) {
-    for op in &mut function.code {
-        op.visit_values(&mut |v| f(v));
-    }
-    for lazy in function.lazy.iter_mut().chain(&mut function.source) {
-        f(&mut Arc::get_mut(lazy).expect("lazy body is private at a wait point").body);
-    }
-    if let Some(body) = &mut function.pending {
-        body.values.iter_mut().for_each(f);
     }
 }
 

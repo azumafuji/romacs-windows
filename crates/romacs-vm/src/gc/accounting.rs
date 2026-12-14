@@ -1,5 +1,5 @@
 //! Heap accounting and the allocation limits set by embedders and workers.
-use super::{CollectionLog, GcTimes, HeapStats, stress::Stress};
+use super::{metrics::{CollectionLog, GcTimes, HeapStats}, stress::Stress};
 use crate::{Value, forwarded::Forwarded};
 
 /// Bytes charged per heap object against `gc-cons-threshold': GNU's cons.
