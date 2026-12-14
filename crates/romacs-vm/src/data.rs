@@ -965,9 +965,7 @@ impl Vm {
     /// would grow the handler eightfold.
     #[inline(never)]
     pub(super) fn alloc_cons_unflagged(&mut self, car: Value, cdr: Value) -> Value {
-        self.allocation.allocated += size_of::<(Value, Value)>() as u64;
-        self.allocation.consed.conses += 1;
-        Value::reference(self.conses.alloc((car, cdr)), 3)
+        self.alloc_cons(car, cdr)
     }
     /// A new cell holding VALUE: its index (a cell Value is tag 5).
     #[inline]
@@ -978,8 +976,7 @@ impl Vm {
     /// As `alloc_cell`, for the `cell` handler.
     #[inline]
     pub(super) fn alloc_cell_unflagged(&mut self, value: Value) -> usize {
-        self.allocation.allocated += size_of::<Value>() as u64;
-        self.cells.alloc(value)
+        self.alloc_cell(value)
     }
     /// A new closure.
     #[inline]
