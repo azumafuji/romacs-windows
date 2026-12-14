@@ -260,8 +260,7 @@ impl Leaf<'_> {
         let attrs = field(self, spec, 0)?;
         if field(self, attrs, 3)? == self.intern("raw-text") { return Ok(Value::NIL); }
         let ascii_compatible = field(self, attrs, 5)? != Value::NIL;
-        let charsets = field(self, attrs, 4)?;
-        let charsets: Vec<usize> = self.coding_items(charsets)?.iter().filter_map(|id| id.integer_value()).map(|id| id as usize).collect();
+        let charsets = self.coding_charset_ids(attrs)?;
         let tables = self.coding_encode_translation(attrs)?;
         let check = EncodeCheck { ascii_compatible, charsets: &charsets, tables: &tables };
         let positions = if string == Value::NIL {
@@ -272,7 +271,7 @@ impl Leaf<'_> {
         } else {
             self.unencodable_in_string(string, start, end, count, check)?
         };
-        Ok(if count == Value::NIL { positions.first().copied().unwrap_or(Value::NIL) } else { self.coding_list(&positions) })
+        Ok(if count == Value::NIL { positions.first().copied().unwrap_or(Value::NIL) } else { self.list(&positions) })
     }
     /// Ffind_coding_systems_region_internal: t when the text needs no
     /// encoding (unibyte or ASCII), else the base coding systems of
@@ -303,8 +302,7 @@ impl Leaf<'_> {
             if spec == Value::NIL { continue; }
             let attrs = self.vector_get(spec, Value::integer(0).expect("index"))?;
             if self.vector_get(attrs, Value::integer(0).expect("index"))? != name { continue; }
-            let charsets = self.vector_get(attrs, Value::integer(4).expect("index"))?;
-            let charsets = self.coding_items(charsets)?.iter().filter_map(|id| id.integer_value()).map(|id| id as usize).collect::<Vec<_>>();
+            let charsets = self.coding_charset_ids(attrs)?;
             let tables = self.coding_encode_translation(attrs)?;
             candidates.push((name, charsets, tables));
         }
@@ -320,7 +318,7 @@ impl Leaf<'_> {
         result.extend(candidates.iter().map(|(name, _, _)| *name));
         result.push(self.intern("raw-text"));
         result.push(self.intern("no-conversion"));
-        Ok(self.coding_list(&result))
+        Ok(self.list(&result))
     }
     /// Ffind_operation_coding_system up to calling a function entry: the
     /// answer, or Err with the function to call with the argument list.
@@ -383,7 +381,7 @@ impl Leaf<'_> {
         state: crate::subprocess::StreamDecodeState,
         last: bool,
     ) -> std::result::Result<(Value, StreamPass), Fault> {
-        self.coding_symbol(coding)?;
+        self.check_symbol(coding)?;
         let system = self.string_coding(coding, Value::NIL)?;
         let sp = StreamPass { state, last, carryover: 0 };
         if self.coding_ascii_copy(system, bytes, false)? {
@@ -432,7 +430,6 @@ pub(super) fn decode_utf16_tokens(
     pass: &mut coding::Pass,
 ) -> Vec<coding::CodingToken> {
     let unit = |a: u8, b: u8| if big { u32::from(a) << 8 | u32::from(b) } else { u32::from(b) << 8 | u32::from(a) };
-    let char_token = |c: u32| if c < 128 { coding::CodingToken::Byte(c as u8) } else { coding::CodingToken::Character(c) };
     let mut at = 0;
     let check_bom = bom && pass.stream.as_ref().is_none_or(|s| !s.state.utf16_bom_checked);
     if check_bom {
@@ -462,10 +459,10 @@ pub(super) fn decode_utf16_tokens(
                 surrogate = 0;
             } else {
                 let (a, b) = if big { (surrogate >> 8, surrogate & 0xff) } else { (surrogate & 0xff, surrogate >> 8) };
-                out.extend([char_token(a), char_token(b)]);
-                if (0xD800..=0xDBFF).contains(&c) { surrogate = c; } else { out.push(char_token(c)); }
+                out.extend([coding::CodingToken::decoded(a), coding::CodingToken::decoded(b)]);
+                if (0xD800..=0xDBFF).contains(&c) { surrogate = c; } else { out.push(coding::CodingToken::decoded(c)); }
             }
-        } else if (0xD800..=0xDBFF).contains(&c) { surrogate = c; } else { out.push(char_token(c)); }
+        } else if (0xD800..=0xDBFF).contains(&c) { surrogate = c; } else { out.push(coding::CodingToken::decoded(c)); }
     }
     if let Some(s) = pass.stream.as_mut() { s.state.utf16_surrogate = if s.last { 0 } else { surrogate }; }
     out

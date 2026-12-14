@@ -107,7 +107,7 @@ fn invalid_window_placement_is_rejected_not_drawn() {
 /// margins `(30 . 30)` leave a 160px body, and splitting into two 320px windows
 /// leaves both bodies at 0 with redisplay still returning.
 ///
-/// So a zero-width body is legal and VM2's zero-width snapshot is parity. What
+/// So a zero-width body is legal and Romacs's zero-width snapshot is parity. What
 /// must not happen is `layout_frame` rejecting it, which propagates out of the
 /// GUI loop and kills redisplay -- the failure mode s121 was repaired to
 /// prevent.
@@ -117,7 +117,7 @@ fn margins_consuming_the_body_still_render_the_frame() {
     let face = vm.display_default_face().unwrap();
     let (line, column) = romacs_layout::frame_metrics(&face).unwrap();
     // The geometry has to satisfy both halves of GNU's behaviour: 60 columns of
-    // margin must FIT the window they are assigned to (or GNU and VM2 both
+    // margin must FIT the window they are assigned to (or GNU and Romacs both
     // rightly refuse them, src/window.c:8477), yet must EXCEED a half-width
     // window after the split. So frame > 60 cols and half < 60 cols, i.e. a
     // frame of 61..120 columns. The lane measured this at 640px with an 8px

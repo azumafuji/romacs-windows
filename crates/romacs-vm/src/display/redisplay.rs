@@ -67,7 +67,7 @@ impl Vm {
         if list.iter().all(|&w| w == selected) { return Ok(Value::NIL); }
         Ok(self.list_value(&list))
     }
-    /// Fredisplay's part VM2 does inside a command (VM2-REDISPLAY1): each
+    /// Fredisplay's part Romacs does inside a command (VM2-REDISPLAY1): each
     /// live window's point visibility (`keep_point_visible'), its buffer
     /// current and at the text height the next layout gives it, so
     /// `window-start' and `window-end' answer what the screen will show
@@ -269,7 +269,7 @@ impl Vm {
             return Ok(false);
         }
         let at = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
-        let first = match crate::prim::fontify_next(self, window, at(start), at(end), false) {
+        let first = match crate::prim::Leaf::new(self).fontify_next(window, at(start), at(end), false) {
             Ok(Some(first)) => first,
             // Nothing to call at: no Lisp runs.
             Ok(None) => return Ok(false),
@@ -408,7 +408,7 @@ impl Vm {
         let window = self.var(root);
         let Some((start, end)) = self.displayed_range(window, text_height)? else { return Ok(None) };
         let at = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
-        if !matches!(crate::prim::fontify_next(self, window, at(start), at(end), false), Ok(Some(_))) {
+        if !matches!(crate::prim::Leaf::new(self).fontify_next(window, at(start), at(end), false), Ok(Some(_))) {
             return Ok(None);
         }
         let buffer = self.var(buffer_slot);

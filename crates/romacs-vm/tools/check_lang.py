@@ -6,7 +6,7 @@ import argparse
 import json
 from pathlib import Path
 import subprocess
-from bench import GNU, ROOT, read_form
+from bench import DEBUG_BINARY, gnu, read_form
 
 CASES = {
     "lexical-binding": ["lexical-binding", "'lexical-binding"],
@@ -55,29 +55,34 @@ CASES = {
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--binary", default=str(ROOT / "target/debug/romacs-vm"))
+    parser.add_argument("--binary", default=DEBUG_BINARY)
     parser.add_argument("--evidence", help="also write the cases to this JSON file")
     args = parser.parse_args()
-    version = subprocess.check_output([GNU, "-Q", "--batch", "--eval", "(princ emacs-version)"], text=True)
+    version = subprocess.check_output([gnu(), "-Q", "--batch", "--eval", "(princ emacs-version)"], text=True)
     if version != "32.0.50":
         raise RuntimeError(f"GNU 32.0.50 required, got {version}")
     rows = []
     for form, sources in CASES.items():
         for source in sources:
             data = read_form(source)
-            oracle = subprocess.check_output([GNU, "-Q", "--batch", "--eval", "(progn (set-language-environment \"UTF-8\") (set-terminal-coding-system 'utf-8-unix))", "--eval", "(require 'cl-lib)",
+            oracle = subprocess.check_output([gnu(), "-Q", "--batch", "--eval", "(progn (set-language-environment \"UTF-8\") (set-terminal-coding-system 'utf-8-unix))", "--eval", "(require 'cl-lib)",
                 "--eval", "(require 'json)", "--eval", "(setq lexical-binding t)",
                 "--eval", f"(princ (decode-coding-string (json-serialize (condition-case e (vector \"value\" (prin1-to-string (eval (read {json.dumps(source, ensure_ascii=False)}) t))) (error (vector \"error\" (symbol-name (car e)))))) 'utf-8))"], text=True)
             kind, expected = json.loads(oracle)
             result = subprocess.run([args.binary], input=data, capture_output=True)
             got = result.stdout.decode().strip()
             ir = subprocess.run([args.binary, "--dump-ir"], input=data, capture_output=True)
-            passed = (result.returncode == 0 and got == expected) if kind == "value" else (
-                result.returncode != 0 and ((expected == "void-variable" and b"unbound variable" in result.stderr) or (expected == "no-catch" and b"no-catch" in result.stderr)))
+            if kind == "value":
+                passed = result.returncode == 0 and got == expected
+            else:
+                # The VM prints a Lisp condition, including its arguments.
+                condition = result.stderr.strip()
+                passed = (kind == "error" and result.returncode == 1 and not result.stdout
+                          and condition.startswith(f"vm2: ({expected} ".encode()) and condition.endswith(b")"))
             rows.append(dict(form=form, source=source, transport=json.loads(data), expected=expected, kind=kind,
                 actual=got, error=result.stderr.decode(), passed=passed,
                 ir_ok=ir.returncode == 0, ir=ir.stdout.decode()))
-    out = {"gnu": GNU, "version": version, "cases": rows}
+    out = {"gnu": gnu(), "version": version, "cases": rows}
     if args.evidence:
         Path(args.evidence).write_text(json.dumps(out, indent=2) + "\n")
     failures = [r for r in rows if not r["passed"] or not r["ir_ok"]]

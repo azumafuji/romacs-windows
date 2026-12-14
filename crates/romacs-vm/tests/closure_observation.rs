@@ -1,6 +1,5 @@
-//! Semantic guards for the inherited opaque-closure observation pins.
-//! These are bounded VM2 contracts, not closure-slot/GNU parity: VM2-CLOSEQ1
-//! and VM2-FR5-1 remain open. No function body is retained for printing.
+//! What Lisp can observe about opaque closures (VM2-CLOSEQ1, VM2-FR5-1).
+//! The printer has no retained function body to show.
 use romacs_vm::Vm;
 
 fn check(source: &str, expected: &str, contract: &str) {
@@ -28,7 +27,7 @@ fn closure_conditions_preserve_kind_predicate_and_offending_identity() {
 
 #[test]
 fn closure_sequences_keep_the_exact_early_refusal_without_callbacks() {
-    // GNU walks closure slots here. VM2 instead refuses before invoking any
+    // GNU walks closure slots here. Romacs instead refuses before invoking any
     // callback, even a missing/invalid/wrong-arity one. Do not call this printing.
     for operation in [
         "(vconcat f)",

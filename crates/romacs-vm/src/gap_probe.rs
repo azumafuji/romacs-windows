@@ -49,12 +49,6 @@ mod on {
         segments: Vec<Segment>,
     }
 
-    fn thread_cpu() -> Duration {
-        // HOST(rustix::query, pure): the probe's own clock, in a test build only.
-        let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
-        Duration::new(u64::try_from(t.tv_sec).unwrap_or(0), u32::try_from(t.tv_nsec).unwrap_or(0))
-    }
-
     impl Probe {
         fn new() -> Self {
             // HOST(std::env::var_os, pure): the probe's output file, in a test build only.
@@ -63,7 +57,7 @@ mod on {
             let ms = std::env::var("ROMACS_GAP_PROBE_MS").ok().and_then(|s| s.parse().ok()).unwrap_or(50);
             // HOST(Instant::now, pure): the probe's own clock, in a test build only.
             let now = std::time::Instant::now();
-            let cpu = thread_cpu();
+            let cpu = crate::host::thread_cpu_time();
             Self { out, threshold: Duration::from_millis(ms), last: now, span_start: now, span_cpu: cpu,
                    cpu_read: (now, cpu), stack: Vec::new(), segments: Vec::new() }
         }
@@ -73,7 +67,7 @@ mod on {
             // HOST(Instant::now, pure): the probe's own clock, in a test build only.
             let now = std::time::Instant::now();
             if now.duration_since(self.cpu_read.0) > Duration::from_millis(1) {
-                self.cpu_read = (now, thread_cpu());
+                self.cpu_read = (now, crate::host::thread_cpu_time());
             }
             now
         }
@@ -100,7 +94,7 @@ mod on {
             let span = now.duration_since(self.span_start);
             if span >= self.threshold {
                 self.charge(now, frames);
-                let cpu = thread_cpu();
+                let cpu = crate::host::thread_cpu_time();
                 self.cpu_read = (now, cpu);
                 self.report(span, cpu.saturating_sub(self.span_cpu));
             } else {

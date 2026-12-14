@@ -175,7 +175,7 @@
       (funcall check (romacs-ui-faces--tone-face 'chip tone) (list bg glass) 4.5))
     ;; A light theme's gamut-starved hue (teal) reads lighter, at 4.5:1.
     (cl-loop for face across romacs-ui-hue-faces
-             do (funcall check face (list bg) (if (romacs-ui-faces--light-p bg) 4.5 5.5)))
+             do (funcall check face (list bg) (if (romacs-ui-faces-light-p bg) 4.5 5.5)))
     (dolist (tone romacs-ui-callout-tones)
       (let ((tint (romacs-ui-tests--attr specs (romacs-ui-faces--tone-face 'callout tone) :background)))
         (funcall check (romacs-ui-faces--tone-face 'callout-rail tone) (list tint) 4.5)
@@ -217,9 +217,9 @@ themes Rum, Everforest, Matte Black and Catppuccin Latte realise them.")
              (row (romacs-ui-tests--attr derived 'romacs-ui-row-inactive :background))
              (active-lift (romacs-color-contrast active bg))
              (lift (romacs-color-contrast row bg)))
-        (should (>= (+ 0.005 active-lift) (if (romacs-ui-faces--light-p bg) 1.22 1.38)))
+        (should (>= (+ 0.005 active-lift) (if (romacs-ui-faces-light-p bg) 1.22 1.38)))
         (should (< lift active-lift))
-        (should (>= (+ 0.005 lift) (if (romacs-ui-faces--light-p bg) 1.11 1.19)))
+        (should (>= (+ 0.005 lift) (if (romacs-ui-faces-light-p bg) 1.11 1.19)))
         ;; Clearly quieter than active row itself.
         (should (< (- lift 1.0) (* 0.60 (- active-lift 1.0))))
         ;; Between bg and active in lightness too.
@@ -254,7 +254,7 @@ themes Rum, Everforest, Matte Black and Catppuccin Latte realise them.")
              (band-active-c (romacs-color-contrast band-active bg))
              (hue (romacs-ui-faces--hue band 0.005))
              (hl-line (romacs-ui-faces--hue (plist-get colours :hl-line) 0.025)))
-        (should (>= (+ 0.005 band-c) (if (romacs-ui-faces--light-p bg) 1.07 1.14)))
+        (should (>= (+ 0.005 band-c) (if (romacs-ui-faces-light-p bg) 1.07 1.14)))
         ;; Marked alone stays quieter than the active cursor (at most ~55% of its lift).
         (should (<= (- band-c 1.0) (* 0.55 (- active-c 1.0))))
         ;; Marked+cursor adds at least a full cursor step above marked alone.

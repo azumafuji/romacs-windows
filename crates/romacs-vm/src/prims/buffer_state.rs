@@ -55,9 +55,9 @@ pub(crate) fn barf_if_read_only(cx: &mut crate::prim::leaf::Leaf<'_>, position: 
     } else {
         position.integer_value().ok_or_else(|| Fault::Wrong("fixnump", position))?
     };
-    let read_only = super::fileio::var(cx, "buffer-read-only")?;
+    let read_only = cx.variable_or_nil("buffer-read-only")?;
     if read_only != Value::NIL
-        && super::fileio::var(cx, "inhibit-read-only")? == Value::NIL
+        && cx.variable_or_nil("inhibit-read-only")? == Value::NIL
         && {
             let buffer = cx.decode_buffer(Value::NIL)?;
             let property = cx.intern("inhibit-read-only");

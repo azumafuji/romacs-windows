@@ -231,7 +231,7 @@ fn a_refreshed_prepared_call_keeps_its_arguments_across_collection() {
 
 /// Finalizers and `post-gc-hook' at a safepoint, under forced moving
 /// collections: the loop's own Values must survive every collection, at back
-/// edges and at calls alike. (`threaded_reader_gc_tests' proves the widening.)
+/// edges and at calls alike. (`threaded::reader_gc_tests` proves the widening.)
 #[test]
 fn finishing_a_collection_at_a_safepoint_keeps_the_frame() {
     let source = "(progn

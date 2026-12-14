@@ -94,21 +94,19 @@ pub(super) struct PipelineKit {
     format: wgpu::TextureFormat,
     /// Group 0 only: the draw parameters.
     plain: wgpu::PipelineLayout,
-    /// Group 0 and a glyph atlas page.
-    glyph: wgpu::PipelineLayout,
-    /// Group 0 and an image texture.
-    image: wgpu::PipelineLayout,
+    /// Group 0 and a sampled texture, either a glyph atlas page or an image.
+    textured: wgpu::PipelineLayout,
     shaders: Shaders,
 }
 
 impl PipelineKit {
     /// The kit drawing into FORMAT on DEVICE, its draws' parameters bound
-    /// by UNIFORMS and their images by IMAGES.
+    /// by UNIFORMS and their glyphs and images by TEXTURES.
     pub(super) fn new(
         device: &Arc<wgpu::Device>,
         format: wgpu::TextureFormat,
         uniforms: &wgpu::BindGroupLayout,
-        images: &wgpu::BindGroupLayout,
+        textures: &wgpu::BindGroupLayout,
     ) -> Self {
         let layout = |label, groups: &[Option<&wgpu::BindGroupLayout>]| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -117,13 +115,11 @@ impl PipelineKit {
                 immediate_size: 0,
             })
         };
-        let atlas = glyph_bind_group_layout(device);
         Self {
             device: Arc::clone(device),
             format,
             plain: layout("Rect Pipeline Layout", &[Some(uniforms)]),
-            glyph: layout("Glyph Pipeline Layout", &[Some(uniforms), Some(&atlas)]),
-            image: layout("Image Pipeline Layout", &[Some(uniforms), Some(images)]),
+            textured: layout("Textured Pipeline Layout", &[Some(uniforms), Some(textures)]),
             shaders: Shaders::new(device),
         }
     }
@@ -202,7 +198,7 @@ impl PipelineKit {
     fn glyph(&self) -> Pipeline {
         let shader = &self.shaders.glyph;
         let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
-        self.build(Spec::new(("Glyph Pipeline", &self.glyph, shader), GlyphVertex::desc(), ("fs_main", blend)))
+        self.build(Spec::new(("Glyph Pipeline", &self.textured, shader), GlyphVertex::desc(), ("fs_main", blend)))
     }
 
     /// Coverage glyphs in MASK's composite, or blended over what is there when TRANSPARENT.
@@ -211,14 +207,14 @@ impl PipelineKit {
         let blend = transparent.then_some(wgpu::BlendState::ALPHA_BLENDING);
         let shader = &self.shaders.coverage;
         let label = "Coverage Glyph Pipeline";
-        let spec = Spec::new((label, &self.glyph, shader), CoverageGlyphInstance::desc(), (fragment, blend));
+        let spec = Spec::new((label, &self.textured, shader), CoverageGlyphInstance::desc(), (fragment, blend));
         self.build(Spec { topology: wgpu::PrimitiveTopology::TriangleStrip, ..spec })
     }
 
     /// Textured quads in the glyph vertex format: images and copies of pictures.
     fn image(&self, blend: Option<wgpu::BlendState>, fragment: &'static str) -> Pipeline {
         let shader = &self.shaders.image;
-        self.build(Spec::new(("Image Pipeline", &self.image, shader), GlyphVertex::desc(), (fragment, blend)))
+        self.build(Spec::new(("Image Pipeline", &self.textured, shader), GlyphVertex::desc(), (fragment, blend)))
     }
 }
 
@@ -235,29 +231,4 @@ fn background_blend(premultiplied: bool) -> wgpu::BlendState {
             operation: wgpu::BlendOperation::Add,
         },
     }
-}
-
-/// A glyph atlas page: its texture and filtering sampler, read by fragments.
-fn glyph_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("Glyph Bind Group Layout"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-        ],
-    })
 }

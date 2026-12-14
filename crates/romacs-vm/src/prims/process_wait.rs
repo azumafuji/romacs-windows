@@ -75,16 +75,8 @@ fn now_micros() -> i64 {
     }
 }
 
-fn fixnum(n: i64) -> Faulty<Value> {
-    Value::integer(n).map_err(Fault::Error)
-}
-
 fn optional(n: Option<i64>) -> Faulty<Value> {
-    n.map_or(Ok(Value::NIL), fixnum)
-}
-
-fn flag(b: bool) -> Value {
-    if b { Value::TRUE } else { Value::NIL }
+    n.map_or(Ok(Value::NIL), checked_fixnum)
 }
 
 #[expect(clippy::cast_possible_truncation, reason = "seconds of a wait, as microseconds")]
@@ -106,9 +98,9 @@ impl Wait {
     fn save(&self, cx: &mut Leaf<'_>) -> Faulty<Vec<Value>> {
         let limit = match self.limit { Limit::Timeout => 0, Limit::Minimum => 1, Limit::Forever => 2, Limit::Idle => 3 };
         Ok(cx.step_vec(&[
-            fixnum(limit)?, optional(self.end)?, fixnum(self.got)?, fixnum(self.prev_nbytes)?, optional(self.got_output_end)?,
-            optional(self.timer_delay)?, self.timers_run, self.wait_proc, fixnum(self.just)?, flag(self.read_kbd),
-            self.send_proc, fixnum(self.timeout)?, self.ready, flag(self.boolean),
+            checked_fixnum(limit)?, optional(self.end)?, checked_fixnum(self.got)?, checked_fixnum(self.prev_nbytes)?, optional(self.got_output_end)?,
+            optional(self.timer_delay)?, self.timers_run, self.wait_proc, checked_fixnum(self.just)?, Value::from_bool(self.read_kbd),
+            self.send_proc, checked_fixnum(self.timeout)?, self.ready, Value::from_bool(self.boolean),
         ]))
     }
     fn load(saved: &[Value]) -> Wait {
@@ -312,7 +304,7 @@ fn spent(cx: &mut Leaf<'_>) -> Faulty<bool> {
 fn before_select(cx: &mut Leaf<'_>, mut wait: Wait) -> Faulty<Flow> {
     let proc = wait.wait_proc;
     if proc != Value::NIL && status(cx, proc)? != cx.wait_symbol(Known::Run) && !connecting(cx, proc)? {
-        let got = fixnum(wait.got)?;
+        let got = checked_fixnum(wait.got)?;
         return call(cx, Known::RomacsDrainProcess, &[proc, got], drained_wait, &wait);
     }
     if spent(cx)? { return Ok(Flow::Finish(wait)); }
@@ -352,7 +344,7 @@ fn select(cx: &mut Leaf<'_>, wait: Wait) -> Faulty<Flow> {
         Select::Wait(fds, deadline) => {
             let mut saved = wait.save(cx)?;
             for &(fd, events) in &fds {
-                saved.extend([fixnum(i64::from(fd))?, fixnum(i64::from(events))?]);
+                saved.extend([checked_fixnum(i64::from(fd))?, checked_fixnum(i64::from(events))?]);
             }
             Ok(Flow::Step(Step::Park { wait: Box::new(super::process::select_wait(fds, deadline).selecting(held, just_this)), then: polled, saved }))
         }
@@ -482,5 +474,5 @@ fn finish(cx: &mut Leaf<'_>, mut wait: Wait) -> Next {
         let nbytes = cx.process_nbytes(wait.wait_proc)?;
         if nbytes != wait.prev_nbytes { wait.got = nbytes - wait.prev_nbytes; }
     }
-    Ok(Step::Done(if wait.boolean { flag(wait.got > 0) } else { fixnum(wait.got)? }))
+    Ok(Step::Done(if wait.boolean { Value::from_bool(wait.got > 0) } else { checked_fixnum(wait.got)? }))
 }

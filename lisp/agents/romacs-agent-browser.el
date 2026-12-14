@@ -663,7 +663,7 @@ type's name or a schema, and REQUIRED, their names."
   `(romacs-mcp-register-tool
     ,name ,description
     (romacs-agent-browser--schema (append '(("instance" . "string")) ,properties) ,required)
-    (lambda (arguments) (romacs-mcp--instance arguments) (,function arguments))
+    (lambda (arguments) (romacs-mcp-check-instance arguments) (,function arguments))
     ,@annotations))
 
 (defconst romacs-agent-browser--which

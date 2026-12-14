@@ -14,7 +14,8 @@ impl Fixture {
         let out = root.join("out");
         fs::create_dir_all(root.join("src/prims/tests")).unwrap();
         fs::create_dir(&out).unwrap();
-        fs::write(root.join("src/lib.rs"), "static PRIMITIVES: &[()] = &[];").unwrap();
+        fs::create_dir(root.join("src/legacy_prim")).unwrap();
+        fs::write(root.join("src/legacy_prim/registry.rs"), "legacy! { Car = \"car\", }").unwrap();
         for (file, name, ident) in [
             ("domain.rs", "z-production", "production"),
             ("early.rs", "y-production", "early"),
@@ -25,7 +26,7 @@ impl Fixture {
                 "defsubr! {{ name = \"{name}\", gnu = \"fns.c:1\", effect = Pure, fn {ident}(cx) {{ Ok(Value::NIL) }} }}"
             )).unwrap();
         }
-        generate_primitives(&root, &out);
+        generate_primitives(&root, &out, &rust_files(&root.join("src")));
         (
             fs::read_to_string(out.join("prims_mods.rs")).unwrap(),
             fs::read_to_string(out.join("generated_prims.rs")).unwrap(),

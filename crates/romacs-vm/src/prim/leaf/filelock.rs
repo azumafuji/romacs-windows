@@ -1,5 +1,4 @@
-//! Integration proposal: install as src/prim/leaf/filelock.rs, then `mod filelock;`
-//! alongside `mod fileio;` in prim.rs. Never executes Lisp or collects.
+//! File lock ownership checks and nonce creation for the file primitives.
 use super::*;
 impl Leaf<'_> {
     pub(crate) fn filelock_process_exists(&self, pid: i32) -> bool {

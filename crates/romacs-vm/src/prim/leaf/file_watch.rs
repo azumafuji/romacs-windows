@@ -2,34 +2,12 @@
 //! synchronous watch registration/removal/validity, native modtime stale
 //! filtering for buffer watches, and enqueueing surviving deliveries onto
 //! `romacs--special-events`.
-use super::{Fault, Leaf, Value, Vm};
+use super::{Fault, Leaf, Out, Value};
 use crate::file_watch::{Action, Client, Delivery, Spec, Target};
 use crate::forwarded::VisitedModtime;
 use std::ffi::OsStr;
-use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-
-type Out = std::result::Result<Value, Fault>;
-
-impl Vm {
-    /// Wakeup eventfd of the native file watcher, while any watch or
-    /// delivery is live.
-    pub(crate) fn file_watch_fd(&self) -> Option<RawFd> {
-        self.file_watch.wake_fd()
-    }
-
-    /// Both file-notification descriptors keyboard waits poll: the raw
-    /// `inotify-*` descriptor and the native file-watch wakeup eventfd.
-    pub(crate) fn keyboard_notify_fds(&self) -> [Option<RawFd>; 2] {
-        [self.file_notify_fd(), self.file_watch_fd()]
-    }
-
-    /// One atomic load: whether routed deliveries wait for main.
-    pub(crate) fn file_watch_pending(&self) -> bool {
-        self.file_watch.has_deliveries()
-    }
-}
 
 impl Leaf<'_> {
     /// Register a watch for DIR (and optional basename NAME) with CHANGE /
@@ -202,9 +180,9 @@ impl Leaf<'_> {
 
     fn delivery_event_with_action(&mut self, desc: Value, action: Action, file: &[u8], file1: Option<&[u8]>) -> Value {
         let act_sym = self.intern(action_symbol(action));
-        let file_val = decode_file_bytes(self, file);
+        let file_val = self.file_name_value(file);
         if let Some(f1) = file1 {
-            let f1_val = decode_file_bytes(self, f1);
+            let f1_val = self.file_name_value(f1);
             self.vm.list_value(&[desc, act_sym, file_val, f1_val])
         } else {
             self.vm.list_value(&[desc, act_sym, file_val])
@@ -261,13 +239,5 @@ fn action_symbol(action: Action) -> &'static str {
         Action::Renamed => "renamed",
         Action::Stopped => "stopped",
         Action::Overflow => "rescan",
-    }
-}
-
-fn decode_file_bytes(cx: &mut Leaf<'_>, bytes: &[u8]) -> Value {
-    if bytes.is_ascii() {
-        cx.make_string(bytes.to_vec(), false)
-    } else {
-        cx.make_string(crate::text::octets_as_multibyte(bytes).0, true)
     }
 }

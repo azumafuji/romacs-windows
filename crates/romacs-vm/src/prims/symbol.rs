@@ -24,7 +24,7 @@ fn setplist(cx, symbol: Value, newplist: Value) {
     cx.set_symbol_plist(symbol, newplist)
 }}
 
-// GNU SUBRP tests PVEC_SUBR, including native-compiled Lisp. VM2 compiled
+// GNU SUBRP tests PVEC_SUBR, including native-compiled Lisp. Romacs compiled
 // Lisp closures retain Kind::Closure; they are not native-comp subrs.
 defsubr! { name = "subrp", gnu = "data.c:510", effect = Pure,
 fn subrp(cx, object: Value) {
@@ -47,11 +47,8 @@ fn module_function_p(_cx, _object: Value) {
 }}
 
 // GNU requires a closure whose CLOSURE_CODE is a string (data.c:536).
-// VM2 closures hold its own register code, not GNU bytecode; neither the
-// GNU #[...] reader nor make-byte-code is implemented, and a closure loaded
-// from compiled Lisp is a `compiled-closure', as GNU's native code is not
-// byte code either. Thus no representable object satisfies this predicate
-// (VM2-BYTECODE1): its callers read slots 1 and 2 as bytecode and constants.
+// Romacs closures hold register code. Returning t would let callers
+// interpret slots 1 and 2 as bytecode and constants (VM2-BYTECODE1).
 defsubr! { name = "byte-code-function-p", gnu = "data.c:531", effect = Pure,
 fn byte_code_function_p(_cx, _object: Value) {
     Ok(Value::NIL)

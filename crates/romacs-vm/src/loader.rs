@@ -281,7 +281,7 @@ impl Vm {
             return Err("symbol required".into());
         }
         let Some(&slot) = self.names.get("features") else {
-            return Ok(self.unmade_specials.contains("features") && self.names.get("emacs").is_some_and(|&s| Value::reference(s + 1, 7) == feature));
+            return Ok(self.specials.unmade.contains("features") && self.names.get("emacs").is_some_and(|&s| Value::reference(s + 1, 7) == feature));
         };
         self.features_member(self.var(slot), feature)
     }
@@ -665,7 +665,7 @@ impl Vm {
         // forms are eagerly macroexpanded only if `internal-macroexpand-for-
         // load' (macroexp.el) is already fbound. Otherwise each form goes
         // through eval_sub, which expands a form only when it is reached and
-        // leaves closure bodies unexpanded (R215). VM2 compiles eagerly in
+        // leaves closure bodies unexpanded (R215). Romacs compiles eagerly in
         // the first regime and lazily in the second.
         let expander = self.slot("internal-macroexpand-for-load");
         let lazy = matches!(self.slots[expander].function, f if f == Value::UNBOUND || f == Value::NIL);

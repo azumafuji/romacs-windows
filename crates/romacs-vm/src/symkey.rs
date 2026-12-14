@@ -2,7 +2,7 @@
 //!
 //! A symbol's name is a Lisp string. GNU's multibyte encoding also holds
 //! raw-byte characters and characters beyond Unicode.
-//! VM2 keys its symbol table, its read forms and its printer output by
+//! Romacs keys its symbol table, its read forms and its printer output by
 //! Rust `String`s, so such a name is carried in them through an injective
 //! escape: every Unicode scalar stands for itself except the noncharacter
 //! U+FDD0, which is doubled; any other character is U+FDD0 followed by two

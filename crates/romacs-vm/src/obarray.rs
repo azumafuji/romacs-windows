@@ -130,7 +130,7 @@ impl Vm {
     /// the initial one (lread.c reads into `Vobarray`); None for the
     /// initial one, whose symbols the reader interns by name.
     pub(crate) fn reading_obarray(&self) -> Option<Value> {
-        let slot = self.known_slots[crate::known::Known::Obarray as usize];
+        let slot = self.slots.known[crate::known::Known::Obarray as usize];
         if slot == usize::MAX { return None; }
         let table = self.var(slot);
         match self.object_if(table) {
@@ -165,7 +165,7 @@ impl Vm {
     /// resolve, fault or text. None sends any other case the general way.
     #[inline]
     pub(super) fn initial_name_lookup(&self, name: Value, obarray: Value) -> Option<Option<Value>> {
-        let obarray_slot = self.known_slots[crate::known::Known::Obarray as usize];
+        let obarray_slot = self.slots.known[crate::known::Known::Obarray as usize];
         let table = match obarray {
             Value::NIL if obarray_slot != usize::MAX => self.var(obarray_slot),
             Value::NIL => return None,
@@ -203,16 +203,16 @@ impl Vm {
     /// including across a minor GC.
     pub(super) fn keep_symbol_name(&mut self, symbol: Value, name: Value) {
         match symbol {
-            Value::NIL => self.constant_names[0] = name,
-            Value::TRUE => self.constant_names[1] = name,
+            Value::NIL => self.slots.constant_names[0] = name,
+            Value::TRUE => self.slots.constant_names[1] = name,
             _ => if let Some(slot) = symbol.index_if(7).and_then(|n| n.checked_sub(1)) { self.slots.set_name(slot, name) },
         }
     }
     /// The name SYMBOL was made with, or `keep_symbol_name' kept.
     pub(super) fn kept_symbol_name(&self, symbol: Value) -> Option<Value> {
         match symbol {
-            Value::NIL => Some(self.constant_names[0]).filter(|&name| name != Value::UNBOUND),
-            Value::TRUE => Some(self.constant_names[1]).filter(|&name| name != Value::UNBOUND),
+            Value::NIL => Some(self.slots.constant_names[0]).filter(|&name| name != Value::UNBOUND),
+            Value::TRUE => Some(self.slots.constant_names[1]).filter(|&name| name != Value::UNBOUND),
             _ => self.slots.name(symbol.index_if(7)?.checked_sub(1)?),
         }
     }
@@ -253,9 +253,8 @@ impl Vm {
         Ok(symbol)
     }
     fn new_own_symbol(&mut self, text: String, name: Value, home: Home) -> Value {
-        let slot = if let Some(slot) = self.obarray_free_slots.pop() {
+        let slot = if let Some(slot) = self.slots.reuse(home) {
             self.allocation.consed.reused_symbols += 1;
-            self.slots.set_home(slot, home);
             slot
         } else {
             let slot = self.slots.len();
@@ -263,19 +262,11 @@ impl Vm {
             self.symbol_names.push(String::new());
             slot
         };
-        self.assign_symbol_identity(slot);
+        self.slots.assign_identity(slot, expand::generated_id());
         self.symbol_names[slot] = text;
         self.slots.set_name(slot, name);
         Value::reference(slot + 1, 7)
     }
-    /// Syntax retained for future expansion must keep naming this symbol
-    /// after a new symbol takes its spelling in the initial obarray.
-    pub(super) fn assign_symbol_identity(&mut self, slot: usize) {
-        let id = expand::generated_id();
-        self.generated_slots.insert(slot, id);
-        self.generated_symbols.insert(id, slot);
-    }
-
     pub(super) fn obarray_unintern(&mut self, table: Value, symbol: Value) -> bool {
         let initial = matches!(self.object_if(table), Some(Object::Obarray(t)) if t.initial);
         if initial {
@@ -283,7 +274,7 @@ impl Vm {
             // A VM symbol of its own is in no obarray (names.rs).
             if let Some(&slot) = self.names.get(&name).filter(|&&slot| Value::reference(slot + 1, 7) == symbol && self.in_initial_obarray(slot)) {
                 self.names.remove(&name);
-                self.special_changes += 1;
+                self.specials.changed();
                 self.detach_initial_symbol(slot);
                 return true;
             }

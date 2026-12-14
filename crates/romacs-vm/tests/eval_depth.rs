@@ -336,9 +336,9 @@ fn macro_expansion_depth_signals_without_native_overflow() {
 }
 
 /// Per-level depth accounting, pinned against GNU at 45b0f7699df with
-/// `max-lisp-eval-depth` 100. VM2 compiles everything, so its regime is GNU
+/// `max-lisp-eval-depth` 100. Romacs compiles everything, so its regime is GNU
 /// BYTECODE's: GNU byte-compiled reaches 48 eval-reentry levels and 96 call
-/// levels (interpreted: 30 and 45); VM2 reaches 50 and 99 because GNU's
+/// levels (interpreted: 30 and 45); Romacs reaches 50 and 99 because GNU's
 /// batch top level holds a few frames (command-line, load, byte-code) that
 /// a fresh VM request does not. An `eval` reentry costs two units in both.
 #[test]

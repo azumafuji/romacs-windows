@@ -149,7 +149,7 @@ struct Syms {
 }
 
 fn fault(message: &str) -> Fault { Fault::Error(message.into()) }
-fn unsupported(what: &str) -> Fault { Fault::Error(format!("VM2 window-text-pixel-size {what} is unsupported")) }
+pub(super) fn unsupported(what: &str) -> Fault { Fault::unsupported(format_args!("window-text-pixel-size {what}")) }
 
 /// A replacing display specification (handle_single_display_spec).
 /// A margin's string or space shows outside the text area.
@@ -936,8 +936,5 @@ impl Leaf<'_> {
     pub(super) fn buffer_byte(&self, buffer: Value, pos: i64) -> R<usize> {
         let Ok(b) = self.vm.shown_text(buffer) else { return Err(fault("text buffer required")) };
         Ok(b.byte_of_char(CharOffset((pos - 1).max(0) as usize)).map_err(Fault::Error)?.0)
-    }
-    pub(crate) fn number_value(&self, v: Value) -> Option<f64> {
-        v.integer_value().map(|n| n as f64).or_else(|| self.float_value(v).ok())
     }
 }

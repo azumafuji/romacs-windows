@@ -41,7 +41,7 @@ fn message(cx, format_string: Value; rest args) -> Step {
     }
     let mut all = cx.step_vec(&[format_string]);
     all.extend_from_slice(args);
-    let format = crate::prim::legacy_value(crate::Primitive::Format).expect("format is registered");
+    let format = crate::Primitive::Format.value();
     Ok(Step::Call { f: format, args: all, then: formatted, saved: vec![] })
 }}
 

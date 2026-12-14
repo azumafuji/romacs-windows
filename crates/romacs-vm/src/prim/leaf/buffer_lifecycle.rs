@@ -2,17 +2,100 @@ use super::*;
 use crate::prim::Out;
 use crate::data::Object;
 
-impl Vm {
-    pub(crate) fn live_buffer_value(&self, value: Value) -> bool {
-        match self.object_if(value) {
-            Some(Object::Buffer(b)) => b.state.live,
-            Some(Object::ByteBuffer(b)) => b.state.live,
-            _ => false,
+impl Leaf<'_> {
+    /// GNU `Fcurrent_buffer`, creating the lazy `*scratch*` like every
+    /// buffer primitive does.
+    pub fn current_buffer(&mut self) -> std::result::Result<Value, Fault> {
+        self.vm.buffer_index().map_err(Fault::Error)?;
+        Ok(self.vm.buffer_cell())
+    }
+
+    pub(crate) fn decode_buffer(&mut self, value: Value) -> std::result::Result<Value, Fault> {
+        if value == Value::NIL {
+            return self.current_buffer();
+        }
+        if !self.lifecycle_buffer_p(value) {
+            return Err(Fault::Wrong("bufferp", value));
+        }
+        Ok(value)
+    }
+
+    pub(crate) fn lifecycle_buffer(&mut self, arg: Value, create: bool, inhibit: bool) -> std::result::Result<(Value, bool), Fault> {
+        if self.lifecycle_buffer_p(arg) { return Ok((arg, false)); }
+        let name = self.buffer_name_text(arg)?;
+        if !create {
+            return self.vm.named_buffer(&name).map(|buffer| (buffer, false))
+                .ok_or_else(|| Fault::Error(format!("No buffer named {name}")));
+        }
+        let (buffer, created) = self.vm.get_or_make_buffer(name).map_err(|error| {
+            match self.vm.mutator.propagated_escape.take() {
+                Some(crate::threaded::Escape::Signal(condition, data)) => Fault::Signal(condition, data),
+                Some(crate::threaded::Escape::Error { condition, object, .. }) => {
+                    let (_, data) = self.vm.cons_pair(object).expect("normalized signal object");
+                    Fault::Signal(condition, data)
+                }
+                escape => {
+                    self.vm.mutator.propagated_escape = escape;
+                    Fault::Error(error)
+                }
+            }
+        })?;
+        if !created { return Ok((buffer, false)); }
+        self.vm.buffer_state_mut(buffer).map_err(Fault::Error)?.inhibit_buffer_hooks = inhibit;
+        Ok((buffer, true))
+    }
+    pub(crate) fn kill_buffer(&mut self, buffer: Value) -> std::result::Result<(), Fault> {
+        self.vm.kill_buffer_model(buffer).map_err(Fault::Error)
+    }
+
+    /// BUFFER's state, None for any other object: no error is made.
+    pub(crate) fn buffer_state(&self, buffer: Value) -> Option<&crate::bytes::BufferState> {
+        self.vm.buffer_state_if(buffer)
+    }
+
+    /// The model's name for the buffer name string VALUE.
+    pub fn buffer_name_text(&self, value: Value) -> std::result::Result<String, Fault> {
+        self.vm.buffer_name_text(value).ok_or_else(|| Fault::Wrong("stringp", value))
+    }
+    pub fn buffer_name_exists(&self, name: &str) -> bool {
+        (name == "*scratch*" && self.vm.scratch_unmade()) || self.vm.buffer_name_slot(name)
+            .is_some_and(|slot| {
+                self.buffer_state(self.vm.var(slot))
+                    .is_some_and(|state| state.live && state.name.as_deref() == Some(name))
+            })
+    }
+    /// GNU concat2 retains NAME's text properties, not those of IGNORE.
+    pub fn buffer_name_string(&mut self, name: Value, bytes: Vec<u8>, multibyte: bool) -> Value {
+        let properties = match self.vm.object_if(name) {
+            Some(data::Object::String(s) | data::Object::RawString(s)) => Some(s.properties.clone()),
+            _ => None,
+        };
+        if let Some(properties) = properties.filter(|p| !p.is_empty()) {
+            let mut string = data::LispString::from_bytes(bytes, multibyte);
+            let len = string.bytes().len();
+            string.properties = properties.into_for_len(len);
+            let string = Box::new(string);
+            let object = if string.is_utf8() { data::Object::String(string) }
+                else { data::Object::RawString(string) };
+            self.vm.allocate_object(object)
+        } else {
+            self.vm.make_lisp_string(bytes, multibyte)
         }
     }
-}
 
-impl Leaf<'_> {
+    /// Whether the current buffer's text is multibyte (a unibyte buffer
+    /// is a byte buffer), as `enable-multibyte-characters' says.
+    pub(crate) fn buffer_multibyte(&mut self) -> std::result::Result<bool, Fault> {
+        let i = self.vm.buffer_index().map_err(Fault::Error)?;
+        Ok(matches!(self.vm.objects[i], data::Object::Buffer(_)))
+    }
+
+    /// Stream the current buffer's text from character position START to
+    /// END as store chunks, without materializing a contiguous copy.
+    pub fn scan_region<R>(&mut self, start: i64, end: i64, scan: impl FnOnce(&romacs_store::Text, std::ops::Range<usize>, bool) -> R) -> std::result::Result<Option<R>, Fault> {
+        self.vm.with_region_chunks(start, end, scan).map_err(Fault::Error)
+    }
+
     /// Fset_buffer: BUFFER-OR-NAME, a live buffer or the name of one, made
     /// current. `*scratch*' is made when it is named and missing, as every
     /// buffer primitive makes it.
@@ -56,10 +139,7 @@ impl Leaf<'_> {
         Ok(Value::NIL)
     }
     pub fn lifecycle_buffer_p(&self, value: Value) -> bool {
-        matches!(
-            self.vm.object_if(value),
-            Some(Object::Buffer(_) | Object::ByteBuffer(_))
-        )
+        self.buffer_state(value).is_some()
     }
     pub fn lifecycle_live_p(&self, value: Value) -> bool {
         self.vm.live_buffer_value(value)
@@ -84,12 +164,7 @@ impl Leaf<'_> {
     }
     /// F of BUFFER's whole text in GNU's internal form, as its gap holds it.
     pub fn with_buffer_internal_bytes<T>(&self, buffer: Value, f: impl FnOnce(&[u8]) -> T) -> std::result::Result<T, Fault> {
-        let text = self
-            .vm
-            .text(buffer)
-            .map_err(|_| Fault::Wrong("bufferp", buffer))?;
-        let bytes = text.all_internal_bytes();
-        Ok(f(&bytes))
+        self.with_buffer_text(buffer, |bytes, _| f(bytes))
     }
     pub fn lifecycle_get(&mut self, value: Value) -> Out {
         if self.lifecycle_buffer_p(value) {
@@ -115,7 +190,7 @@ impl Leaf<'_> {
         if function == Value::NIL { return false; }
         let slot = self.vm.known_slot(crate::known::Known::WindowReplacer);
         function != self.vm.var(slot)
-            || self.vm.buffer_state(buffer).is_ok_and(|s| s.kill_hints.window_named())
+            || self.buffer_state(buffer).is_some_and(|s| s.kill_hints.window_named())
     }
     /// DEFINITION, window.el's own `replace-buffer-in-windows`, recorded as
     /// window.el makes it: the function a kill may skip while the cell holds
@@ -128,7 +203,7 @@ impl Leaf<'_> {
     /// BUFFER, being a live buffer other than BUFFER whose name does not
     /// start with a space.
     pub fn other_buffer_candidate(&self, b: Value, buffer: Value) -> bool {
-        b != buffer && self.vm.buffer_state(b).is_ok_and(|s| s.live && !s.name.as_deref().is_some_and(|n| n.starts_with(' ')))
+        b != buffer && self.buffer_state(b).is_some_and(|s| s.live && !s.name.as_deref().is_some_and(|n| n.starts_with(' ')))
     }
     /// `other-buffer`'s choice against BUFFER with no FRAME predicate
     /// (buffer.c Fother_buffer): of FRAME's list, then the buffer list, the
@@ -165,7 +240,7 @@ impl Leaf<'_> {
     pub fn plain_kill(&mut self, buffer: Value) -> std::result::Result<Option<Value>, Fault> {
         let current = self.current_buffer()?;
         let Some(mini) = self.vm.minibuffer_window_buffer() else { return Ok(None) };
-        let Ok(state) = self.vm.buffer_state(buffer) else { return Ok(None) };
+        let Some(state) = self.buffer_state(buffer) else { return Ok(None) };
         if !state.live || !state.inhibit_buffer_hooks || mini == buffer || mini == current
             || self.vm.buffer_names_a_file(buffer)
             || matches!(self.vm.object_if(buffer), Some(Object::Buffer(b)) if !b.indirect.is_empty())
@@ -183,7 +258,7 @@ impl Leaf<'_> {
     /// Fkill_buffer): an interactive session, no keyboard macro running,
     /// BUFFER visiting a file and modified since its last save.
     pub(crate) fn kill_asks_to_save(&mut self, buffer: Value) -> std::result::Result<bool, Fault> {
-        if !self.vm.buffer_names_a_file(buffer) || !self.vm.buffer_state(buffer).is_ok_and(|s| s.modified()) {
+        if !self.vm.buffer_names_a_file(buffer) || !self.buffer_state(buffer).is_some_and(|s| s.modified()) {
             return Ok(false);
         }
         let quiet = |cx: &mut Self, name: &str| -> std::result::Result<bool, Fault> {
@@ -201,7 +276,7 @@ impl Leaf<'_> {
     /// BUFFER's file truename when a kill unlocks it (unlock_buffer): it is
     /// modified and has one.
     pub(crate) fn kill_unlocks(&mut self, buffer: Value) -> std::result::Result<Option<Value>, Fault> {
-        if !self.vm.buffer_state(buffer).is_ok_and(|s| s.modified()) { return Ok(None); }
+        if !self.buffer_state(buffer).is_some_and(|s| s.modified()) { return Ok(None); }
         let symbol = self.known_symbol(Known::BufferFileTruename);
         let truename = self.buffer_local_read(symbol, buffer)?;
         Ok(self.is_readable_string(truename).then_some(truename))
@@ -212,9 +287,9 @@ impl Leaf<'_> {
     }
     /// buffer-list: the live buffers in the buffer list's order.
     pub fn lifecycle_list(&mut self) -> Value {
-        let order: Vec<Value> = self.vm.buffer_order().into_iter()
-            .filter(|&b| self.vm.buffer_state(b).is_ok_and(|s| s.live)).collect();
-        order.into_iter().rev().fold(Value::NIL, |tail, b| self.cons(b, tail))
+        let order: Vec<Value> = self.vm.buffer_order.iter()
+            .filter(|&b| self.lifecycle_live_p(b)).collect();
+        self.list(&order)
     }
     pub(crate) fn buffer_order_walk(&self) -> crate::buffer_order::BufferOrderWalk {
         self.vm.buffer_order.walk()
@@ -299,9 +374,9 @@ impl Leaf<'_> {
         if !matches!(self.vm.object_if(buffer), Some(Object::Buffer(b)) if !b.indirect.is_empty()) {
             return Value::NIL;
         }
-        let order: Vec<Value> = self.vm.buffer_order().into_iter()
-            .filter(|&b| self.buffer_base(b) == buffer && self.vm.buffer_state(b).is_ok_and(|s| s.live)).collect();
-        order.into_iter().rev().fold(Value::NIL, |tail, b| self.cons(b, tail))
+        let order: Vec<Value> = self.vm.buffer_order.iter()
+            .filter(|&b| self.buffer_base(b) == buffer && self.lifecycle_live_p(b)).collect();
+        self.list(&order)
     }
     pub fn lifecycle_killable(&self, buffer: Value) -> bool {
         self.lifecycle_live_p(buffer) && self.vm.minibuffer_window_buffer() != Some(buffer)

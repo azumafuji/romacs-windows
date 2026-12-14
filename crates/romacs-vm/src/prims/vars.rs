@@ -73,9 +73,8 @@ fn defvaralias(cx, new_alias: Value, base_variable: Value; optional docstring: V
 
 // GNU eval.c:2411. Installs `(autoload FILE DOCSTRING INTERACTIVE TYPE)` in
 // FUNCTION's cell through defalias's fset (data.c:971-1000), unless FUNCTION
-// is already defined other than as an autoload. Calling the object later is
-// the evaluator's business, not this primitive's (ledger/divergences
-// VM2-AUTOLOAD1: VM2 does not load FILE on call).
+// is already defined other than as an autoload. The evaluator loads FILE
+// when called (autoload.rs, ledger/divergences VM2-AUTOLOAD1).
 defsubr! { name = "autoload", gnu = "eval.c:2411", effect = Global,
 fn autoload(cx, function: Value, file: Value; optional docstring: Value, interactive: Value, kind: Value) {
     let function = symbol(cx, function)?;
@@ -99,7 +98,7 @@ fn autoload(cx, function: Value, file: Value; optional docstring: Value, interac
 
 // GNU data.c:1960 `default_value`: the default binding through aliases, or
 // `None` when void. An interned keyword is bound to itself in GNU
-// (lread.c intern_sym); VM2 self-evaluates keywords without filling the value
+// (lread.c intern_sym); Romacs self-evaluates keywords without filling the value
 // cell, so an empty keyword cell reads as the keyword. An uninterned `:x` is an
 // ordinary symbol in both.
 pub(crate) fn default_value(cx: &mut Leaf<'_>, v: Value) -> std::result::Result<Option<Value>, Fault> {
@@ -168,7 +167,7 @@ pub(crate) fn function_p(cx: &mut Leaf<'_>, object: Value) -> std::result::Resul
 // keyword is SYMBOL_NOWRITE and may only be "set" to itself, which is a no-op;
 // every other constant signals setting-constant. A plain variable's value cell
 // is its current binding, a `let' binding included (set_internal); a localized
-// variable's default cell is written whatever buffer is current. VM2 holds
+// variable's default cell is written whatever buffer is current. Romacs holds
 // both in the slot at the end of the alias chain (Leaf::default_cell_set),
 // which notifies variable watchers.
 defsubr! { name = "set-default", gnu = "data.c:2130", effect = Global,
@@ -242,7 +241,7 @@ fn internal_delete_indirect_variable(cx, symbol: Value) {
     let symbol = self::symbol(cx, symbol)?;
     if cx.variable_alias(symbol)?.is_none() {
         let text = cx.byte_string(b"Cannot undeclare a variable that is not an alias");
-        let data = cx.coding_list(&[text, symbol]);
+        let data = cx.list(&[text, symbol]);
         return Err(Fault::Signal(cx.intern("error"), data));
     }
     cx.delete_variable_alias(symbol);

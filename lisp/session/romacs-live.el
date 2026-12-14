@@ -45,8 +45,8 @@
 (declare-function isolate-on-done "isolate" (future callback))
 (declare-function isolate-await "isolate" (future &optional timeout))
 (declare-function isolate-main-p "isolate" ())
-(declare-function romacs-mcp-defer "romacs-mcp" (poll &optional deadline))
-(declare-function romacs-mcp--instance "romacs-mcp" (arguments))
+(declare-function romacs-mcp-defer "romacs-mcp-peer" (poll &optional deadline cleanup))
+(declare-function romacs-mcp-check-instance "romacs-mcp-peer" (arguments))
 (declare-function cl-struct-slot-info "cl-macs" (struct-type))
 
 (defgroup romacs-live nil
@@ -211,8 +211,8 @@ relative to its `load-path' directory); return its file."
 
 ;;;; Pruning the store
 
-(declare-function warm-restart--directory "warm-restart" ())
-(declare-function romacs-restart--directory "warm-restart" ())
+(declare-function warm-restart--directory "warm-restart-paths" ())
+(declare-function romacs-restart--directory "warm-restart-launch" ())
 
 (defvar romacs-live--touch-timer nil
   "The hourly timer marking the ledger's store directories used.")
@@ -1335,7 +1335,7 @@ The report is in the *romacs-live* buffer (`romacs-live-ledger')."
 ;;;###autoload
 (defun romacs-live-mcp-update (arguments)
   "The `romacs_live_update' tool: ARGUMENTS name the source."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let* ((files (gethash "files" arguments)) (text (gethash "source" arguments)) (repo (gethash "repository" arguments))
          (source (cond ((and files (> (length files) 0))
                         (list :kind 'files :files (mapcar (lambda (f) (expand-file-name f repo)) (append files nil))))

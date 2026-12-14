@@ -139,8 +139,8 @@ fn output(cx: &mut Leaf<'_>, result: Value, text: Value, stream: Value) -> Next 
     }
     next_char(cx, vec![result, text, stream, Value::integer(0).unwrap()])
 }
-/// print.c PRINTPREPARE: `t` is the echo area unless `noninteractive`; in
-/// VM2, when the embedder renders one (`Vm::set_echo_area_host`).
+/// print.c PRINTPREPARE. A stream of `t` selects the echo area when the
+/// host supplies it and `noninteractive` is nil.
 fn echo_area_shown(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
     let noninteractive = cx.intern("noninteractive");
     Ok(cx.hidden_value(crate::prim::ECHO_AREA_HOST) != Value::NIL

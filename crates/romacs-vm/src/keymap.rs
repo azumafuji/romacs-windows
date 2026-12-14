@@ -58,8 +58,7 @@ impl Vm {
         self.initialize_keymaps();
     }
     pub(super) fn initialize_keymaps(&mut self) {
-        // GNU installs the prefix/global maps from subr.el; VM2 boots without
-        // loading subr.el. Only the data skeleton is installed, not commands.
+        // A bare VM needs the maps before subr.el installs any commands.
         for name in ["global-map", "esc-map", "ctl-x-map", "function-key-map", "key-translation-map", "special-event-map"] {
             let map = self.sparse_keymap(Value::NIL);
             self.declare_special_raw(name, map);

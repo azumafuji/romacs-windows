@@ -1,7 +1,7 @@
 //! The point primitives' common case, read or moved in place in the current
 //! multibyte buffer: each primitive's leaf tries it first, and the threaded
 //! engine runs it at a direct call site as GNU's byte code runs an opcode
-//! (threaded.rs `kernel`). None leaves the call to the leaf's general path:
+//! (`point_op` in threaded/kernels.rs). None leaves the call to the leaf's general path:
 //! no buffer yet, a unibyte buffer, a marker or bignum argument, a motion
 //! that reaches the accessible region's edge.
 //!

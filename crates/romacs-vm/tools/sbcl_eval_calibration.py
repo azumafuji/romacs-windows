@@ -2,16 +2,15 @@
 """Evaluator-only calibration, distinct from the external eval-stream gate.
 Every engine checks every result and prints one final integer. Cold requests
 read and eval each time. Prepared/general rows compile once then call repeatedly.
-There is NO VM2 content cache in this probe, and no warm-cache claim.
+There is NO Romacs content cache in this probe, and no warm-cache claim.
 """
 import os as _portable_os
-import argparse
 import hashlib
 import json
 from pathlib import Path
 import statistics
 import subprocess
-from bench import guarded, load, COUNTER, SOURCE
+from bench import COUNTER, gnu, guarded, load, slope_parser
 
 SBCL = _portable_os.environ.get('ROMACS_SBCL', 'sbcl')
 CL = {
@@ -33,7 +32,7 @@ def command(engine, source, expected, count, probe):
             (while (< i {count}) (setq answer {body})
               (unless (= answer {expected}) (error "calibration answer"))
               (setq i (1+ i))) (princ {expected})))'''
-        return ['/usr/bin/emacs', '-Q', '--batch', '--eval', expression]
+        return [gnu(), '-Q', '--batch', '--eval', expression]
     prepared = engine.endswith('compiled')
     mode = ':interpret' if engine.endswith('interpret') else ':compile'
     prepare = f"(compile nil '(lambda () {source}))" if prepared else 'nil'
@@ -44,11 +43,10 @@ def command(engine, source, expected, count, probe):
     return [SBCL, '--noinform', '--non-interactive', '--eval', expression]
 
 def main():
-    parser = argparse.ArgumentParser()
+    parser = slope_parser()
     parser.add_argument('--probe', required=True)
-    parser.add_argument('--output', required=True)
     args = parser.parse_args()
-    original = {name:body.replace('N','20') for name,_,body in load(SOURCE,'calibration_cases').CASES if name != 'buf-insert'}
+    original = {name:body.replace('N','20') for name,_,body in load(args.source,'calibration_cases').CASES if name != 'buf-insert'}
     original['tiny-add'] = '(+ 1 2)'
     CL['tiny-add'] = '(+ 1 2)'
     attributes = load(COUNTER,'calibration_counter').attributes
@@ -57,7 +55,7 @@ def main():
         Path(args.output).write_text(json.dumps(report,indent=2)+'\n')
     try:
         for name, elisp in original.items():
-            expected = int(subprocess.check_output(['/usr/bin/emacs','-Q','--batch','--eval',f'(progn (setq lexical-binding t) (princ {elisp}))'],text=True))
+            expected = int(subprocess.check_output([gnu(),'-Q','--batch','--eval',f'(progn (setq lexical-binding t) (princ {elisp}))'],text=True))
             row = {'name':name,'elisp':elisp,'common_lisp':CL[name],'expected':expected,'medians':{},'slopes':{}}
             for engine in ['vm2-eval','gnu-eval','sbcl-compile','sbcl-interpret','vm2-prepared','gnu-compiled','sbcl-compiled']:
                 source = CL[name] if engine.startswith('sbcl') else elisp

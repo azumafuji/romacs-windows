@@ -159,7 +159,7 @@ impl Leaf<'_> {
             }
         }
         let names: Vec<Value> = found.into_iter().map(|id| self.charset_id_name(id)).collect();
-        Ok(self.coding_list(&names))
+        Ok(self.list(&names))
     }
     /// charset.c Fmap_charset_chars's argument handling: the clamped code
     /// range, then map_charset_chars's calls in order.
@@ -368,7 +368,7 @@ impl Leaf<'_> {
         let names: Vec<Value> = self.vm.charsets.ordered.iter()
             .map(|&id| self.vm.charsets.records[self.vm.charsets.ids[id]].attrs[1]).collect();
         if highestp != Value::NIL { return Ok(names.first().copied().unwrap_or(Value::NIL)); }
-        Ok(names.into_iter().rev().fold(Value::NIL, |tail, name| self.cons(name, tail)))
+        Ok(self.list(&names))
     }
     pub fn charset_alias(&mut self, alias: Value, name: Value) -> super::super::Out {
         let i = self.charset_record(name)?;

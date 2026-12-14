@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Feed each GNU-read top-level form of FILE to one VM2 --eval-stream session.
+"""Feed each GNU-read top-level form of FILE to one Romacs --eval-stream session.
 Usage: drive.py VM2_BIN FILE...   Prints per-file accepted/total, first error, error histogram."""
 import json, subprocess, sys, collections, os
 vm2 = sys.argv[1]

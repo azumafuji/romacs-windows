@@ -1,4 +1,4 @@
-//! VM2 hash tables: moving-collector contracts.
+//! Hash tables under a moving collector.
 use romacs_vm::Vm;
 
 /// Printed result, or the error text: a failure surfaces at the caller's
@@ -193,7 +193,7 @@ fn maphash_survives_collections_inside_its_body() {
 }
 
 /// Recorded divergences (ledger/divergences H2, H3): each fails loudly or is
-/// pinned to its exact VM2 answer, so a change in either direction is seen.
+/// pinned to its exact Romacs answer, so a change in either direction is seen.
 #[test]
 fn divergences_are_loud_and_pinned() {
     let mut vm = Vm::new();

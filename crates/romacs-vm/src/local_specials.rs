@@ -57,12 +57,57 @@ impl From<NameSet<String>> for LocalSpecials {
     }
 }
 
-/// The last set `Vm::kept_specials` answered for, under the specials state
-/// it answered in, and its answer.
+/// A declaration made before the symbol exists moves onto its first slot.
+/// After `unintern`, a new symbol with the old spelling starts afresh.
 #[derive(Default, romacs_snapshot::Snapshot)]
-pub(crate) struct KeptMemo(Option<(LocalSpecials, u64, Arc<[usize]>)>);
+pub(crate) struct Declarations {
+    pub(crate) unmade: NameSet<String>,
+    revision: u64,
+    kept: Option<(LocalSpecials, Arc<[usize]>)>,
+}
+
+impl Declarations {
+    /// A declaration changed or a name lost its symbol. Invalidate the
+    /// closure memo and the display's cached variable slots together.
+    pub(crate) fn changed(&mut self) {
+        self.revision += 1;
+        self.kept = None;
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+}
 
 impl Vm {
+    /// `special-variable-p' of SLOT's symbol: declared special now.
+    #[inline(always)]
+    pub(crate) fn slot_is_special(&self, slot: usize) -> bool {
+        self.slots[slot].declared_special
+    }
+    /// Declare SLOT's symbol special, or not, as the VM's own startup does.
+    pub(crate) fn declare_special_slot(&mut self, slot: usize, special: bool) {
+        if self.slots[slot].declared_special != special {
+            self.slots.set_special(slot, special);
+            self.specials.changed();
+        }
+    }
+    /// Declare NAME special even before the initial obarray has its symbol.
+    pub(crate) fn declare_special_name(&mut self, name: &str) {
+        match self.names.get(name) {
+            Some(&slot) => self.declare_special_slot(slot, true),
+            None => { self.specials.unmade.insert(name.to_owned()); }
+        }
+    }
+    /// Whether NAME's symbol in the initial obarray is special, made or not
+    /// yet: what the compiler asks of a name it binds.
+    pub(crate) fn special_name(&self, name: &str) -> bool {
+        match self.names.get(name) {
+            Some(&slot) => self.slots[slot].declared_special,
+            None => self.specials.unmade.contains(name),
+        }
+    }
+
     /// The slots of SET's names a closure made under it keeps, sorted by
     /// name: those not special everywhere already (eval.c Fdefvar keeps a
     /// value-less `defvar` in the interpreter environment only for a
@@ -72,10 +117,8 @@ impl Vm {
         if set.is_empty() {
             return Arc::from([]);
         }
-        let key = self.special_changes;
-        if let Some((held, at, kept)) = &self.kept_memo.0
+        if let Some((held, kept)) = &self.specials.kept
             && held.same(set)
-            && *at == key
         {
             return kept.clone();
         }
@@ -88,10 +131,35 @@ impl Vm {
         }
         kept.sort_unstable_by(|&a, &b| self.symbol_names[a].cmp(&self.symbol_names[b]));
         let kept: Arc<[usize]> = kept.into();
-        // Interning above may move no specials state, but read it again so
-        // the memo holds the key its answer is valid under.
-        let key = self.special_changes;
-        self.kept_memo.0 = Some((set.clone(), key, kept.clone()));
+        self.specials.kept = Some((set.clone(), kept.clone()));
         kept
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kept_slots_follow_the_declaration_and_its_symbol() {
+        let mut vm = Vm::new();
+        let name = "test-closure-special";
+        let mut local = LocalSpecials::default();
+        local.insert(name.to_owned());
+
+        let slot = vm.slot(name);
+        let kept = vm.kept_specials(&local);
+        assert_eq!(&*kept, &[slot]);
+        assert!(Arc::ptr_eq(&kept, &vm.kept_specials(&local)));
+
+        vm.declare_special_name(name);
+        assert!(vm.kept_specials(&local).is_empty());
+
+        let table = vm.initial_obarray();
+        let symbol = vm.intern(name);
+        assert!(vm.obarray_unintern(table, symbol));
+        let fresh = vm.slot(name);
+        assert_ne!(fresh, slot);
+        assert_eq!(&*vm.kept_specials(&local), &[fresh]);
     }
 }

@@ -36,18 +36,11 @@ impl PassthroughConfig {
 }
 
 impl Vm {
-    fn buf_var(&mut self, buffer: Value, name: &str) -> Result<Value, String> {
-        let slot = self.slot(name);
-        let value = self.value_in_buffer(slot, buffer)?;
-        Ok(if value == Value::UNBOUND { Value::NIL } else { value })
-    }
-
     fn sym_var(&mut self, buffer: Value, sym: Value) -> Result<Value, String> {
         if sym.tag() != 7 {
             return Ok(Value::NIL);
         }
-        let value = self.value_in_buffer(sym.index(7)? - 1, buffer)?;
-        Ok(if value == Value::UNBOUND { Value::NIL } else { value })
+        self.value_in_buffer_or_nil(sym.index(7)? - 1, buffer)
     }
 
     fn passthrough_blocked_by_state(&mut self, buffer: Value, key: Value) -> Result<bool, String> {
@@ -64,26 +57,26 @@ impl Vm {
             "overriding-local-map",
             "keyboard-translate-table",
         ] {
-            if self.buf_var(buffer, name)? != Value::NIL {
+            if self.named_buffer_value_or_nil(buffer, name)? != Value::NIL {
                 return Ok(true);
             }
         }
         for name in ["input-decode-map", "key-translation-map"] {
-            let map = self.buf_var(buffer, name)?;
+            let map = self.named_buffer_value_or_nil(buffer, name)?;
             if let Some(map) = self.resolve_keymap(map)
                 && self.lookup_one_event(map, key, false, true) != Ok(Value::NIL)
             {
                 return Ok(true);
             }
         }
-        let method = self.buf_var(buffer, "input-method-function")?;
+        let method = self.named_buffer_value_or_nil(buffer, "input-method-function")?;
         Ok(method != Value::NIL && method != self.intern("list"))
     }
 
     fn passthrough_blocked_by_hooks(&mut self, buffer: Value, track_hook: Value) -> Result<bool, String> {
         for hook in ["pre-command-hook", "post-command-hook"] {
             let slot = self.slot(hook);
-            let local = self.buf_var(buffer, hook)?;
+            let local = self.value_in_buffer_or_nil(slot, buffer)?;
             if local == self.var(slot) {
                 continue;
             }
@@ -130,15 +123,15 @@ impl Vm {
         remapped: Option<Value>,
     ) -> Result<bool, String> {
         let mut alists = Vec::new();
-        let mut tail = self.buf_var(buffer, "emulation-mode-map-alists")?;
+        let mut tail = self.named_buffer_value_or_nil(buffer, "emulation-mode-map-alists")?;
         for _ in 0..64 {
             let Ok((head, rest)) = self.cons_pair(tail) else { break };
             let resolved = if head.tag() == 7 { self.sym_var(buffer, head)? } else { head };
             alists.push(resolved);
             tail = rest;
         }
-        alists.push(self.buf_var(buffer, "minor-mode-overriding-map-alist")?);
-        alists.push(self.buf_var(buffer, "minor-mode-map-alist")?);
+        alists.push(self.named_buffer_value_or_nil(buffer, "minor-mode-overriding-map-alist")?);
+        alists.push(self.named_buffer_value_or_nil(buffer, "minor-mode-map-alist")?);
         for alist in alists {
             let mut tail = alist;
             for _ in 0..4096 {

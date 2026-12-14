@@ -1,4 +1,4 @@
-;;; prelude.el --- VM2 T3 tier: loops that call Lisp  -*- lexical-binding: t -*-
+;;; prelude.el --- Primitive loops that call Lisp  -*- lexical-binding: t -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
@@ -490,11 +490,11 @@ and forward again however it exits."
 
 ;;; The debugger on the signal path
 
-;; GNU eval.c maybe_call_debugger.  The signal path (threaded_signal.rs
+;; GNU eval.c maybe_call_debugger.  The signal path (threaded/signal_handlers.rs
 ;; debugger_wanted) has already found the debugger considered for the error,
 ;; `inhibit-debugger' nil and `debug-on-quit' or `debug-on-error' non-nil;
 ;; when this says yes, it calls `debugger' itself under call_debugger's
-;; bindings (threaded.rs call_debugger), so no frame of this file's sits
+;; bindings (threaded/unwind.rs call_debugger), so no frame of this file's sits
 ;; between the debugger and the error.
 (defun romacs--call-debugger-p (conditions error)
   "Whether to call `debugger' for ERROR, whose CONDITIONS are its

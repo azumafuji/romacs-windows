@@ -232,18 +232,14 @@ impl Leaf<'_> {
         self.make_string(text.as_bytes().to_vec(), !text.is_ascii())
     }
 
-    fn doc_list(&mut self, values: &[Value]) -> Value {
-        values.iter().rev().fold(Value::NIL, |tail, &v| self.cons(v, tail))
-    }
-
     fn doc_plist(&mut self, pairs: Vec<(&str, Value)>) -> Value {
         let flat: Vec<Value> = pairs.into_iter().flat_map(|(key, value)| [self.intern(key), value]).collect();
-        self.doc_list(&flat)
+        self.list(&flat)
     }
 
     fn doc_rect(&mut self, rect: &PageRect) -> Value {
         let numbers: Vec<Value> = rect.iter().map(|&n| self.float(f64::from(n))).collect();
-        self.doc_list(&numbers)
+        self.list(&numbers)
     }
 
     fn doc_optional_string(&mut self, text: Option<&str>) -> Value {
@@ -259,25 +255,25 @@ impl Leaf<'_> {
             }
             DocumentAnswer::Labels(labels) => {
                 let labels: Vec<Value> = labels.iter().map(|l| self.doc_optional_string(l.as_deref())).collect();
-                self.doc_list(&labels)
+                self.list(&labels)
             }
             DocumentAnswer::Outline(headings) => {
                 let headings: Vec<Value> = headings.iter().map(|(level, title, page)| {
                     let title = self.doc_string(title);
                     self.doc_plist(vec![(":level", natural(*level)), (":title", title), (":page", page.map_or(Value::NIL, natural))])
                 }).collect();
-                self.doc_list(&headings)
+                self.list(&headings)
             }
             DocumentAnswer::Text(text) => self.doc_string(&text),
             DocumentAnswer::Links(links) => {
                 let links: Vec<Value> = links.iter().map(|(rect, target)| self.doc_link(rect, target)).collect();
-                self.doc_list(&links)
+                self.list(&links)
             }
             DocumentAnswer::Hits(hits) => self.doc_hits(&hits),
             DocumentAnswer::Selection { text, rects } => {
                 let text = self.doc_string(&text);
                 let rects: Vec<Value> = rects.iter().map(|r| self.doc_rect(r)).collect();
-                let rects = self.doc_list(&rects);
+                let rects = self.list(&rects);
                 self.doc_plist(vec![(":text", text), (":rects", rects)])
             }
             DocumentAnswer::Picture { width, height, area } => {
@@ -297,19 +293,19 @@ impl Leaf<'_> {
         for (hit, (page, rects)) in (0u32..).zip(hits) {
             for rect in rects {
                 let rect = self.doc_rect(rect);
-                boxes.push(self.doc_list(&[doc_natural(*page), rect, doc_natural(hit)]));
+                boxes.push(self.list(&[doc_natural(*page), rect, doc_natural(hit)]));
             }
         }
-        self.doc_list(&boxes)
+        self.list(&boxes)
     }
 
     /// TEXTS as (TEXT RECT) each.
     fn doc_texts(&mut self, texts: &[(String, PageRect)]) -> Value {
         let texts: Vec<Value> = texts.iter().map(|(text, rect)| {
             let (text, rect) = (self.doc_string(text), self.doc_rect(rect));
-            self.doc_list(&[text, rect])
+            self.list(&[text, rect])
         }).collect();
-        self.doc_list(&texts)
+        self.list(&texts)
     }
 
     fn doc_link(&mut self, rect: &PageRect, target: &LinkTarget) -> Value {

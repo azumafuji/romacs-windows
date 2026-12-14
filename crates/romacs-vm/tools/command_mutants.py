@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mutation proof in a disposable VM2 copy; never edits the live candidate."""
+"""Run mutation checks in a disposable copy of Romacs."""
 import hashlib
 import json
 import os

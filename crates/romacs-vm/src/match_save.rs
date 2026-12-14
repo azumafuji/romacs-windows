@@ -119,9 +119,7 @@ impl Vm {
             for position in [start, end] {
                 let clamped = (position as i64).clamp(1, z as i64 + 1) as usize - 1;
                 let byte = text.read().byte_of_char(CharOffset(clamped))?.0;
-                let serial = self.next_anchor_serial;
-                self.next_anchor_serial = serial.wrapping_add(1).max(1);
-                let anchor = AnchorId { origin: PIN_ORIGIN, serial };
+                let anchor = self.anchor_ids.allocate(PIN_ORIGIN);
                 text.set_marker(anchor, byte, Bias::Left)?;
                 pins.push(anchor);
                 count += 1;

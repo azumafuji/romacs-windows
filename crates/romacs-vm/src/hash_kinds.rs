@@ -6,8 +6,7 @@ pub(crate) enum Test {
     Eq,
     Eql,
     Equal,
-    /// A `define-hash-table-test` NAME whose predicate VM2 has natively
-    /// (`native_test`): that predicate, with a hash that agrees with it.
+    /// A `define-hash-table-test` name and its native predicate and hash.
     User(Value, Native),
 }
 /// The predicates a user-defined test may name.

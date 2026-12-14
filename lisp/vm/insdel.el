@@ -1,5 +1,5 @@
 (progn
-;;; insdel.el --- VM2: the Lisp half of buffer text changes  -*- lexical-binding: t -*-
+;;; insdel.el --- Buffer change hooks and marker handling  -*- lexical-binding: t -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
@@ -44,8 +44,8 @@ buffer more like the file, not less."
   "Call FUNCTION, then return POSITIONS where markers at them moved.
 A nil position stays nil.  These are GNU's preserve and start/end markers
 \(PRESERVE_VALUE, PRESERVE_START_END): not insertion types, unchained
-after the hooks and left to the collector after a non-local exit.  A VM2
-unibyte buffer holds no markers: there POSITIONS stay as they are."
+after the hooks and left to the collector after a non-local exit.
+In a unibyte buffer, leave POSITIONS unchanged."
   (if (not enable-multibyte-characters)
       (progn (funcall function) positions)
     ;; Loops, not `mapcar': this runs around every change that has a hook.
@@ -233,8 +233,8 @@ the after hooks exit.  The value is RESULT."
 (defun romacs--after-change-deferred-p ()
   "Whether signal_after_change defers the current buffer's change:
 `combine-after-change-calls' is on, `before-change-functions' is nil or
-only a local `syntax-ppss-flush-cache', and the buffer has no overlays
-\(a VM2 unibyte buffer holds none)."
+only a local `syntax-ppss-flush-cache', and the buffer is unibyte
+or has no overlays."
   (and combine-after-change-calls
        (or (null before-change-functions)
            (and (eq (car-safe before-change-functions) t)
@@ -282,7 +282,7 @@ deferred changes' combined region, in their buffer, and forget them."
   "The rest of cmds.c `self-insert-command' once N and C are checked:
 `undo-auto-amalgamate' for a single character, then a character C is
 translated by `translation-table-for-input' and inserted N times, and a
-non-character rings the bell (`ding'; VM2 has none without it)."
+non-character calls `ding' if defined."
   (if (and (< n 2) (fboundp 'undo-auto-amalgamate)) (undo-auto-amalgamate))
   (if (not (characterp c))
       (if (fboundp 'ding) (ding))

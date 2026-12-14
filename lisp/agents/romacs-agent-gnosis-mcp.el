@@ -64,7 +64,7 @@ ACTION-ARGS maps each action name to its list of allowed argument keys."
   (romacs-mcp-register-tool
    name description (romacs-agent-gnosis--schema (mapcar #'car action-args) properties)
    (lambda (arguments)
-     (romacs-mcp--instance arguments)
+     (romacs-mcp-check-instance arguments)
      (let ((action (romacs-agent-gnosis--req-string arguments "action")))
        (romacs-agent-gnosis--check-action-args name action arguments action-args)
        (let ((value (funcall handler action arguments)))

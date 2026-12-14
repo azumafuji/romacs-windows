@@ -22,7 +22,7 @@ fn gnu(form: &str, expected: &str) {
 
 #[test]
 fn uninterned_symbols_carry_their_own_plist() {
-    // The reported defect: VM2 keyed plists by NAME, so an uninterned symbol
+    // The reported defect: Romacs keyed plists by NAME, so an uninterned symbol
     // from `make-symbol' signalled (error "symbol required").
     gnu(
         "(let ((a (make-symbol \"foo\")) (b (make-symbol \"foo\"))) (put a 'p 1) (put 'foo 'p 3) \

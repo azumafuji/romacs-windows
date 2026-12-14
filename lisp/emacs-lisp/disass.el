@@ -172,8 +172,8 @@ redefine OBJECT if it is a symbol."
 	    (insert "\n"))))
     (cond ((byte-code-function-p obj)
 	   (disassemble-1 obj indent))
-          ;; Romacs: a closure loaded from compiled Lisp holds VM2 code, not
-          ;; byte code (ledger/divergences VM2-BYTECODE1).
+          ;; Compiled Romacs closures have no byte code to disassemble
+          ;; (ledger/divergences VM2-BYTECODE1).
           ((compiled-function-p obj)
            (indent-to indent)
            (insert "  compiled Lisp: no byte code to show\n"))

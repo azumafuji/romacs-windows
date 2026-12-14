@@ -483,7 +483,7 @@ affixation it saw pushed on the list in cell ASKED."
   (romacs-agent-picker--with
       ((romacs-agent-providers `(("codex" :config-dir ,root :program ,program)))
        (romacs-agent-models '((codex ("c" :label "C" :efforts ("low" "high") :default-effort "low") ("d")))))
-    (cl-letf (((symbol-function 'romacs-mcp--instance) #'ignore))
+    (cl-letf (((symbol-function 'romacs-mcp-check-instance) #'ignore))
       (let* ((provider (aref (gethash "providers" (romacs-agent-tools--capabilities (romacs-mcp--object))) 0))
              (models (gethash "models" provider))
              (option (aref (gethash "options" (aref models 0)) 0)))

@@ -46,10 +46,9 @@ impl Vm {
             Some(code) => self.make_lisp_string(code.as_bytes().to_vec(), false),
             None => self.intern("reset"),
         };
-        let flag = |on: bool| if on { Value::TRUE } else { Value::NIL };
         let names: Vec<Value> = modifier_names(edge.modifiers).into_iter().map(|name| self.intern(name)).collect();
         let modifiers = self.list_value(&names);
-        self.list_value(&[head, code, flag(edge.pressed), flag(edge.repeat), modifiers])
+        self.list_value(&[head, code, Value::from_bool(edge.pressed), Value::from_bool(edge.repeat), modifiers])
     }
 
     /// Run EDGE as the special event it is, between commands, as

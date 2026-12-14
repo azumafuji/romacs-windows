@@ -697,7 +697,7 @@ request, unless a stop of it comes meanwhile."
   "Watch, or with stop no longer watch, ARGUMENTS' unit or file for the
 task taskId (the caller's own by default), which the caller is or
 delegated; a unit not running now is refused."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let* ((caller (romacs-agent-tools--caller))
          (task (romacs-agent-tools--known
                 (or (gethash "taskId" arguments) caller (user-error "taskId is required: you are no task"))))

@@ -14,6 +14,8 @@ use super::record::{
 };
 use super::{bytes, os, sys};
 
+mod chunks;
+
 // Reads and probes.
 
 // HOST(block): reads by path: a FIFO, socket or device can block
@@ -248,8 +250,8 @@ impl Input {
             return Ok(captured.take(usize::try_from(limit).unwrap_or(usize::MAX))?.chunks(step).map(<[u8]>::to_vec).collect());
         }
         self.0.seek(SeekFrom::Start(offset))?;
-        let size_left = self.0.metadata().map_or(0, |m| m.len()).saturating_sub(offset).min(limit);
-        crate::prim::prims::fileio_stream::read_chunks_exact(&mut self.0, size_left, limit, step)
+        let size_left = self.0.metadata().map_or(0, |m| m.len()).saturating_sub(offset);
+        chunks::read(&mut self.0, size_left, limit, step)
     }
 
     /// One read into BUFFER: the count, 0 at the end.

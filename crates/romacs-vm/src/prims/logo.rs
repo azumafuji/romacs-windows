@@ -2,7 +2,6 @@
 //! `romacs--logo-frame`, the Romacs mark and wordmark in braille cells
 //! (lisp/ui/romacs-landing.el).
 use super::leaf_scalars::number;
-use super::orderless::list;
 use super::*;
 
 // The logo's frame, COLS by ROWS cells joined by newlines, for cells
@@ -40,7 +39,7 @@ fn romacs_logo_frame(cx, cols: Value, rows: Value, cell_aspect: Value; optional 
             Some(&(_, face)) => face,
             None => {
                 let hex = cx.string(&format!("#{colour:06x}"));
-                let face = list(cx, &[foreground, hex]);
+                let face = cx.list(&[foreground, hex]);
                 faces.push((colour, face));
                 face
             }

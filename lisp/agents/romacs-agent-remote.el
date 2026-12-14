@@ -105,16 +105,13 @@ RETRY timer and the seconds it waits (DELAY)."
 
 ;;; Mirrors
 
-(defun romacs-agent-remote--value (value)
-  (unless (memq value '(:null :false)) value))
-
 (defun romacs-agent-remote--mirror (source row)
   "SOURCE's session of ROW, a row the service sent, made or brought up to
 date from it: the same record for its id each time."
   (let* ((id (gethash "id" row))
          (session (or (gethash id (romacs-agent-remote-sessions source))
                       (puthash id (romacs-agent--make :id id) (romacs-agent-remote-sessions source))))
-         (get (lambda (key) (romacs-agent-remote--value (gethash key row)))))
+         (get (lambda (key) (romacs-agent--value (gethash key row)))))
     (setf (romacs-agent-title session) (funcall get "title")
           (romacs-agent-cwd session) (funcall get "cwd")
           (romacs-agent-harness session) (and (funcall get "harness") (intern (funcall get "harness")))

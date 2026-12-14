@@ -141,15 +141,14 @@ fn insert_file_contents_coding_matches_gnu() {
     let mut vm = bootstrapped();
     let dir = std::env::temp_dir().join(format!("rt-insert-coding-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    // Only a local buffer-file-coding-system: GNU's startup sets the default
-    // (set-locale-environment), which the loadup chain does not run. Undo
-    // lists are compared where GNU records no insertion: VM2 records no
-    // insertion undo (ledger/divergences VM2-EDIT-HOOKS1).
+    // Compare buffer-file-coding-system only when local. The loadup chain
+    // skips set-locale-environment, which sets the default in GNU's startup.
+    // Compare undo lists only when GNU records no insertion (VM2-EDIT-HOOKS1).
     let state = "last-coding-system-used (buffer-string) (and (local-variable-p 'buffer-file-coding-system) buffer-file-coding-system) (point) (buffer-modified-p) enable-multibyte-characters";
     let read = format!("(with-temp-buffer (list (cdr (insert-file-contents FILE)) {state}))");
     let big = [vec![b'x'; 6000], b"\n;; Local Variables:\n;; coding: latin-1\n;; End:\n\xe9\n".to_vec()].concat();
     // The charset detector, with iso-latin-1 ahead of the ISO-2022
-    // categories VM2 cannot detect.
+    // categories Romacs cannot detect.
     let encode = "(default-file-name-coding-system 'utf-8-unix) (file-name-coding-system nil) (set-auto-coding-function (lambda (f n) (setq seen (list last-coding-system-used (multibyte-string-p f) (equal f (encode-coding-string FILE 'utf-8-unix t)) n)) 'latin-1)))";
     let latin = "(let ((saved (coding-system-priority-list))) (unwind-protect (progn (set-coding-system-priority 'iso-latin-1) (with-temp-buffer (list (cdr (insert-file-contents FILE)) last-coding-system-used (buffer-string)))) (apply #'set-coding-system-priority saved)))";
     let cases: Vec<(&str, Vec<u8>, String)> = vec![
@@ -1079,7 +1078,7 @@ fn file_names_links_and_copies_match_gnu() {
         r#"(list (condition-case e (make-directory-internal "sub") (error e)) (condition-case e (rename-file "a" "ln") (error e)))"#,
         // files.el's directory walk. Names are made relative by hand:
         // `file-relative-name' and `copy-directory' (through `file-truename')
-        // probe every ancestor's case sensitivity, which VM2 refuses when a
+        // probe every ancestor's case sensitivity, which Romacs refuses when a
         // shared ancestor changes during the probe.
         r#"(mapcar (lambda (f) (substring f (length default-directory))) (directory-files-recursively default-directory "" t))"#,
         r#"(mapcar (lambda (f) (substring f (length default-directory))) (directory-files-recursively default-directory "e" nil nil t))"#,
@@ -1364,7 +1363,7 @@ fn default_directory_and_expansion_match_gnu() {
         r#"(with-temp-buffer (setq default-directory (expand-file-name "sub/deep/")) (list (file-exists-p "leaf") (with-temp-buffer (file-exists-p "leaf")) (progn (kill-all-local-variables) (file-exists-p "leaf"))))"#,
         // copy-directory into a NEWNAME ending in a slash. One call only:
         // its file-truename probes each ancestor's case sensitivity, which
-        // VM2 refuses when a shared ancestor changes during the probe.
+        // Romacs refuses when a shared ancestor changes during the probe.
         r#"(progn (make-directory "sub/dest") (copy-directory "sub/deep" "sub/dest/") (directory-files "sub/dest" nil "^[^.]"))"#,
         // `/:'-quoted names and directories go through file-name-non-special.
         r#"(list (file-name-quote default-directory) (file-name-unquote (file-name-quote default-directory)) (file-name-quoted-p (file-name-quote "a")) (executable-find "sh") (let ((default-directory (file-name-quote default-directory))) (list (expand-file-name "a") (expand-file-name "/:~/x") (file-exists-p "a") (file-directory-p "sub") (file-regular-p "sub/inner") (file-exists-p "absent") (executable-find "sh") (locate-file "inner" '("sub")))))"#,

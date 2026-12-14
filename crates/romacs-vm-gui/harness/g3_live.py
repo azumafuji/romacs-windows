@@ -49,7 +49,7 @@ def run(args, variant, flags, metrics, gnu=False):
                 if gnu:
                     ready=runtime/'ready'; source=runtime/'scene.el'
                     scene=g2.scene(args,metrics,''); scene['frame']['height']=300
-                    # Drive GNU through the SAME prepared-size transaction the VM2
+                    # Drive GNU through the SAME prepared-size transaction the Romacs
                     # scene uses (VM_SETUP above), not high-level `split-window`.
                     # High-level split applies a Lisp rounding policy before the C
                     # primitive ever sees the request: window.el:2735-2741 rounds a
