@@ -664,7 +664,7 @@ fn hand_typing(vm: &mut Vm) {
 fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<crate::threaded::Resize>, bool)> {
     let deadline = with_waiting(vm, |wait| wait.deadline);
     let mut timeout = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
-    let mut fds = vm.process_wait_fds();
+    let mut fds = vm.input_wait_fds(vm.process_turn());
     let own = fds.len();
     // Watch parked peers too. Only an untouched prompt can lend them the VM.
     let (buried, buried_deadline) = vm.watch_buried();

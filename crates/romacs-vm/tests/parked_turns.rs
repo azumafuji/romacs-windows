@@ -1334,6 +1334,10 @@ fn an_unnamed_accept_runs_the_filter_that_completes_its_command() {
     await_file(&dir.path().join("ready"));
     let pass = vm.run_process_turn(TurnId(2)).unwrap();
     assert!(pass.is_none(), "the idle pass took the command's output: {pass:?}");
+    // The host watches the turn's own poll separately. Its idle set must
+    // not keep waking for a reply the idle pass cannot consume.
+    let idle = vm.process_wait_fds();
+    assert!(romacs_vm::poll_now(&idle).unwrap().iter().all(|&event| event == 0), "idle woke on {idle:?}");
     let polled = romacs_vm::poll_now(&fds).unwrap();
     assert!(polled.iter().any(|&event| event != 0));
     let end = vm.resume_command_turn(TurnId(1), Woke::Polled(polled)).unwrap();

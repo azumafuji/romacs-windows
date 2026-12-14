@@ -57,6 +57,11 @@ impl Vm {
     /// As `run_turn`'s. A quit that ends the pass is the next key.
     pub fn run_process_turn(&mut self, id: TurnId) -> Result<Option<Step>> {
         if !crate::command_loop::process_idle(self) { return Ok(None); }
+        let mut cx = Leaf::new(self);
+        if !cx.process_ticks_pending() {
+            if cx.reaped_status() { return Ok(Some(Step::Done)); }
+            if cx.process_channels_quiet() { return Ok(None); }
+        }
         self.as_wait(|vm| vm.run_background_turn(id, "(let ((romacs--process-turn t)) (romacs--process-idle))"))
             .map(|pass| pass.unwrap_or(Some(Step::Done)))
     }
