@@ -1007,33 +1007,10 @@ impl Vm {
 
     fn insert_before_markers_primitive(&mut self, args: &[Value]) -> Result<Value> {
         let index = self.buffer_index()?;
-        if !self.text_at(index)?.multibyte() {
-            let (bytes, properties) = self.unibyte_insertion(args)?;
-            let at = self.text_at(index)?.point();
-            self.text_at_mut(index)?.replace_with_bias(at..at, &bytes, true)?;
-            if !properties.is_empty() {
-                let (runs, uninterned) = properties.into_runs_of_len(bytes.len());
-                if let Object::ByteBuffer(b) = self.objects.entry_mut(index) {
-                    b.had_intervals = true;
-                    b.has_uninterned_key |= uninterned;
-                    b.store_mut().splice_props(at.0..at.0 + bytes.len(), runs);
-                }
-            }
-            self.display_state.version += 1;
-            return Ok(Value::NIL);
-        }
-        let buffer = self.current_annotation_buffer()?;
-        let mut properties = data::StringProperties::default();
-        let bytes = self.insertion_text(args, &mut properties)?;
-        let marks = self.family_record(index);
-        let at = self.text(buffer)?.point();
-        let edited = self.text_mut(buffer)?.replace_with_bias(at..at, &bytes, true);
-        if edited.is_ok() && !properties.is_empty() {
-            let (runs, uninterned) = properties.into_runs_of_len(bytes.len());
-            self.annotated_mut(buffer)?.prop_splice(at.0..at.0 + bytes.len(), runs, uninterned);
-        }
-        self.family_fetch(marks);
-        edited?;
+        let multibyte = self.text_at(index)?.multibyte();
+        if multibyte { self.current_annotation_buffer()?; }
+        self.insert_at_point(index, args, true)?;
+        if !multibyte { self.display_state.version += 1; }
         // An insertion empties no overlay; GNU's evaporates nothing.
         Ok(Value::NIL)
     }
