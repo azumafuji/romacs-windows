@@ -1,4 +1,4 @@
-;;; prelude.el --- VM2 T3 tier: loops that call Lisp  -*- lexical-binding: t -*-
+;;; prelude.el --- Primitive loops that call Lisp  -*- lexical-binding: t -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>

@@ -15,7 +15,7 @@ fn atom(cx, object: Value) {
 }}
 
 // GNU data.c:541: t iff OBJECT is a closure whose code slot is a cons, i.e.
-// an interpreted function. Every closure VM2 builds from Lisp source --
+// an interpreted function. Every closure Romacs builds from Lisp source --
 // eagerly or lazily compiled (R215) -- is one GNU would hold interpreted;
 // one of code loaded from a compiled-Lisp artifact is compiled, as a `.elc'
 // load's is (`compiled-function-p', VM2-BYTECODE1). GNU itself

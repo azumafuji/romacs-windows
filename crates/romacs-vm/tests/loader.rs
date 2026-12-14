@@ -153,7 +153,7 @@ fn source_coding_is_explicit_and_invalid_utf8_is_not_replaced() {
 
 /// D2 for symbols: a raw byte in a symbol read from explicit UTF-8 source is
 /// a raw-byte character of its name, as in a string; the symbol interns,
-/// prints and compares as GNU's. A genuine U+FDD0 (VM2's internal key
+/// prints and compares as GNU's. A genuine U+FDD0 (Romacs's internal key
 /// escape, symkey.rs) is an ordinary name character. Pinned GNU 32.0.50.
 #[test]
 fn raw_bytes_in_source_symbols_keep_their_characters() {

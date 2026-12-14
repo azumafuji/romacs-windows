@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Guarded S6 calibration. VM2-warm retains source IR; GNU/SBCL eval read and
 interpret/compile anew. This agent-only warm-state asymmetry is intentional.
-Cold VM2 clears its source lookup before every request (same persistent VM).
+Cold Romacs clears its source lookup before every request (same persistent VM).
 Prepared handles bypass the source frontend after registration. Startup and
 registration costs remain in raw counts, but amortize out of adjacent slopes.
 """

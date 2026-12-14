@@ -1,7 +1,7 @@
 //! Display, terminal, face and file-name primitives the GNU tree reaches at
 //! load time: force-window-update (window.c:4492), redraw-display
 //! (dispnew.c:3252), the terminal parameter alist (terminal.c:536-585),
-//! tty-display-color-p/-cells (term.c:2284-2311; VM2's terminals are not
+//! tty-display-color-p/-cells (term.c:2284-2311; Romacs's terminals are not
 //! text terminals), file-name-concat (fileio.c:846) and
 //! internal-copy-lisp-face (xfaces.c:3145). Expected answers are pinned GNU
 //! 32.0.50's (`emacs -Q --batch`), in one VM as GNU evaluated them.

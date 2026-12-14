@@ -185,8 +185,7 @@ impl Vm {
             // restores are input-stream cells (forwarded.rs, Fwd::Stream).
             "command-history",
             // minibuf.c / buffer.c DEFVARs read by call-interactively's
-            // add-to-history fallback and `*' code. GNU's buffer-read-only
-            // is per-buffer; VM2's is one global (DIVERGENCES VM2-CALLINT1).
+            // add-to-history fallback and `*' code (VM2-CALLINT1).
             "history-delete-duplicates",
             "buffer-read-only",
             "inhibit-read-only",

@@ -4,7 +4,7 @@
 //! pinned GNU ERT and the target with ordinary load semantics, optionally applies
 //! the named Romacs batch adapter, then evaluates
 //! an observer reporter which calls `ert-run-tests-batch`; it never enters the
-//! reduced mini accessor path. Mini mode (the default) uses VM2's Lisp prelude,
+//! reduced mini accessor path. Mini mode (the default) uses Romacs's Lisp prelude,
 //! the loadup bootstrap chain as far as it reaches, the test harness, then every top-level form of the test file, each
 //! through `Vm::eval_source` so that one failing form does not hide the rest.
 //! Then every test the harness registered runs, in registration order.
@@ -231,7 +231,7 @@ fn string_of(vm: &mut Vm, source: &str) -> Result<String, String> {
     })?;
     let text = v.display()?;
     if let Some(inner) = text.strip_prefix("#u8(").and_then(|t| t.strip_suffix(')')) {
-        // A unibyte string (VM2 returns `symbol-name' of a pure-ASCII or
+        // A unibyte string (Romacs returns `symbol-name' of a pure-ASCII or
         // UTF-8 name this way); decode its octets, refusing non-UTF-8.
         let bytes = inner
             .split_whitespace()

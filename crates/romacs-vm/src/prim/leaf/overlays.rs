@@ -12,7 +12,7 @@ impl Leaf<'_> {
     }
 
     /// GNU keeps an overlay's plist newest-first (`overlay-put' prepends a
-    /// new property); VM2 keeps insertion order, so the copy is reversed.
+    /// new property); Romacs keeps insertion order, so the copy is reversed.
     pub fn overlay_plist(&mut self, overlay: Value) -> std::result::Result<Value, Fault> {
         let properties = match self.vm.object(overlay) {
             Ok(Object::Overlay(o)) => o.properties.clone(),

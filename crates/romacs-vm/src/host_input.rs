@@ -1,17 +1,9 @@
 //! Keyboard input read in the middle of an evaluation: the wait in GNU's
 //! keyboard.c `read_char' (redisplay, then `wait_reading_process_output').
 //!
-//! GNU prompts by recursion: `read_minibuf' runs a recursive edit whose
-//! `read_char' redisplays and blocks for a key while every outer C frame stays
-//! suspended on the native stack. VM2 has the same shape. The Lisp half of
-//! `read-from-minibuffer' (prims/minibuf.el) calls `romacs--read-host-event'
-//! for each key; that primitive is lent from its engine as `load' is
-//! (threaded.rs `loader_body'): the waiting engines are suspended, their
-//! registers and code traced, so a redisplay that runs Lisp (a mode-line
-//! `:eval') executes in its own engine and may collect. The wait is
-//! orchestration (`crate::brand`, `wait_for_event'): it holds no `Value', its
-//! Lisp runs in requests, and the host sees only plain frame data and answers
-//! with plain events.
+//! While a prompt waits, the collector traces the suspended engines'
+//! registers and code. Redisplay Lisp such as a mode-line `:eval' can
+//! run and collect. The host exchanges plain frame data and events.
 //!
 //! A VM with no host attached keeps batch GNU's behaviour: the primitive
 //! returns nil (end of input) and `read-from-minibuffer' still signals

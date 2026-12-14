@@ -76,7 +76,7 @@ impl Windows<'_> {
         Ok(Value::NIL)
     }
 
-    /// Decorations VM2 does not draw: scroll bars are 0 pixels.
+    /// Decorations Romacs does not draw: scroll bars are 0 pixels.
     pub(crate) fn live_zero(&mut self, window: Value) -> Out {
         self.live(window)?;
         Self::int(0)

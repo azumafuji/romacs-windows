@@ -452,9 +452,8 @@ fn lower_frame(cx; optional frame: Value) {
     Ok(Value::NIL)
 }}
 
-// Fredisplay: nil while a keyboard macro runs, else t. VM2 paints only
-// after the command (VM2-REDISPLAY1), but settles each window's start now,
-// so what Lisp asks of the display after it is credible.
+// Settle each window's start before Lisp next queries the display
+// (VM2-REDISPLAY1). A keyboard macro suppresses redisplay.
 defsubr! { name = "redisplay", gnu = "dispnew.c:7020", effect = Global,
 fn redisplay(cx; optional _force: Value) -> Step {
     let macro_ = cx.intern("executing-kbd-macro");
@@ -605,8 +604,7 @@ fn previous_window(cx; optional window: Value, minibuf: Value, all_frames: Value
 
 defsubr! { name = "redraw-frame", gnu = "dispnew.c:3243", effect = Global,
 fn redraw_frame(cx; optional frame: Value) {
-    // decode_live_frame, then redraw_frame: the one frame VM2 has, as
-    // redraw-display redraws it.
+    // Validate the frame before scheduling the redraw.
     cx.windows().check_live_frame(frame)?;
     cx.windows().redraw_display()
 }}

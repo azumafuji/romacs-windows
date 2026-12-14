@@ -1,4 +1,4 @@
-;;; External reader oracle only; VM2 never uses this for input conversion.
+;;; External reader oracle only; Romacs never uses this for input conversion.
 (require 'json)
 (require 'lisp-mode)
 (let* ((input (getenv "VM2_CORPUS_INPUT"))

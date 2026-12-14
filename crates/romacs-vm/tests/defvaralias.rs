@@ -1,5 +1,5 @@
 //! `defvaralias` semantics: the alias redirect must be
-//! honoured by every reader and writer VM2 has, and it must survive a moving
+//! honoured by every reader and writer Romacs has, and it must survive a moving
 //! collection (it holds a slot ID, so the VALUE moves inside the base slot).
 use romacs_vm::Vm;
 

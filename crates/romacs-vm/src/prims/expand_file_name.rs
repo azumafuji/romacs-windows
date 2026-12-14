@@ -131,7 +131,7 @@ fn canonical_value(cx: &mut Leaf<'_>, name: Value, default: Value) -> std::resul
     let mut name = name;
     // Keep the bytes; give the result the multibyteness GNU settles on (an
     // ASCII side converts, else both become unibyte). When both are ASCII
-    // NAME keeps its own: VM2 reads every string literal as multibyte where
+    // NAME keeps its own: Romacs reads every string literal as multibyte where
     // GNU reads an ASCII one as unibyte, so converting would only make
     // ordinary names unibyte copies that are no longer EQ to the argument.
     if multibyte != default_view.is_multibyte() && !(nm.is_ascii() && dir.is_ascii()) {

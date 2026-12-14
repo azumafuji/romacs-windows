@@ -182,7 +182,7 @@ fn killing_the_displayed_buffer_ends_fontification_not_redisplay() {
 
 #[test]
 fn deleting_the_window_drops_it_from_the_frame() {
-    // VM2's window primitives, as GNU's window.el is not loaded.
+    // Romacs's window primitives, as GNU's window.el is not loaded.
     let mut vm = romacs_vm("(progn \
         (setq romacs-fl-a (selected-window)) \
         (let ((half (/ (window-pixel-height romacs-fl-a) 2))) \

@@ -29,7 +29,7 @@ fn char_table_subtype(cx, table: Value) {
 fn keymap_parent(cx: &Leaf<'_>, keymap: Value) -> std::result::Result<Value, Fault> {
     let keymap = cx.keymap(keymap).ok_or_else(|| Fault::Wrong("keymapp", keymap))?;
     let mut list = cx.pair(keymap).map_or(Value::NIL, |(_, tail)| tail);
-    // A cyclic keymap hangs GNU here; VM2 stops at the list limit.
+    // A cyclic keymap hangs GNU here; Romacs stops at the list limit.
     for _ in 0..=cx.list_limit() {
         let Some((_, tail)) = cx.pair(list) else { break };
         if cx.keymap(list).is_some() {

@@ -182,7 +182,7 @@ impl Leaf<'_> {
         let buffer = if buffer == Value::NIL { self.current_buffer()? } else { buffer };
         match self.vm.object_if(buffer) {
             Some(data::Object::Buffer(_)) => Ok(buffer),
-            // A unibyte buffer's text is not a rope: VM2 parses multibyte
+            // A unibyte buffer's text is not a rope: Romacs parses multibyte
             // buffers only (VM2-TREESIT-RUNTIME).
             Some(data::Object::ByteBuffer(_)) => Err(needs_multibyte()),
             _ => Err(Fault::Wrong("bufferp", buffer)),

@@ -4,7 +4,7 @@
 //!
 //! * COLD (default): `romacs-vm-census FILE LOADPATH...`. Nothing is
 //!   preloaded; the raw-capability diagnostic the census has always measured.
-//! * WARM: `romacs-vm-census --preload LINK ... -- FILE LOADPATH...`. VM2's
+//! * WARM: `romacs-vm-census --preload LINK ... -- FILE LOADPATH...`. Romacs's
 //!   built-in Lisp prelude is installed, then each bootstrap-chain LINK (GNU
 //!   `lisp/loadup.el` order) is loaded, stopping at the first link that fails,
 //!   exactly as far as the chain reaches. Only then is FILE measured. The
@@ -77,7 +77,7 @@ fn main() {
     let mut chain = Vec::new();
     let mut chain_panicked = false;
     if warm {
-        // The prelude is VM2's Lisp implementation of GNU C primitives
+        // The prelude is Romacs's Lisp implementation of GNU C primitives
         // (mapcar). GNU has those before loadup.el runs, so it is runtime.
         let prelude = vm.catching(|vm| vm.install_lisp_prelude().map(|_| ()));
         if !matches!(prelude, Ok(Ok(_))) {

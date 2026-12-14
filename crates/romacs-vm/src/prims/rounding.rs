@@ -6,7 +6,7 @@
 //! GNU divides exactly: a float operand is scaled to an integer
 //! (`double_integer_scale`, `rescale_for_division`) and the quotient is an
 //! mpz division, so `(round 1.5 0.5)` and `(ceiling 0.1 0.01)` see the exact
-//! binary values, never a rounded float quotient. VM2 does the same with each
+//! binary values, never a rounded float quotient. Romacs does the same with each
 //! double as an odd integer times a power of two, in big integers; fixnums
 //! divide directly.
 use super::*;

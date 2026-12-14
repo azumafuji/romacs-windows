@@ -1,7 +1,7 @@
 //! GNU composite.c primitives.
 use super::*;
 
-// GNU replaces its gstring cache and clears the face cache. VM2 composes no
+// GNU replaces its gstring cache and clears the face cache. Romacs composes no
 // characters and keeps neither cache (ledger/divergences VM2-COMPOSITE1).
 defsubr! { name = "clear-composition-cache", gnu = "composite.c:692", effect = Global,
 fn clear_composition_cache(cx) {
@@ -11,7 +11,7 @@ fn clear_composition_cache(cx) {
 
 // composite.c:624 compose_text: the `composition' text property
 // ((LENGTH . COMPONENTS) . MODIFICATION-FUNC) over FROM..TO of OBJECT, which
-// redisplay and `find-composition' read. VM2's display draws no
+// redisplay and `find-composition' read. Romacs's display draws no
 // compositions (VM2-COMPOSITE1); the property is GNU's.
 fn compose_text(cx: &mut Leaf<'_>, from: i64, to: i64, components: Value, function: Value, object: Value, result: Value) -> Next {
     let length = Value::integer(to - from).map_err(Fault::Error)?;

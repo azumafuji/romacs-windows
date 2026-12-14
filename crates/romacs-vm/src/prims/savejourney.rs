@@ -250,7 +250,7 @@ fn file_name_directory(cx, filename: Value) -> Step {
 }}
 
 /// A unibyte non-ASCII NAME is an encoded file name (ENCODE_FILE's output,
-/// which `set-auto-coding-function' receives). VM2 file names are UTF-8, so
+/// which `set-auto-coding-function' receives). Romacs file names are UTF-8, so
 /// its bytes name the same file as the multibyte string they spell.
 fn decoded_name(cx: &mut Leaf<'_>, name: Value) -> std::result::Result<Value, Fault> {
     let view = cx.string_view(name)?;

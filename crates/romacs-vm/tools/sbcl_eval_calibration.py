@@ -2,7 +2,7 @@
 """Evaluator-only calibration, distinct from the external eval-stream gate.
 Every engine checks every result and prints one final integer. Cold requests
 read and eval each time. Prepared/general rows compile once then call repeatedly.
-There is NO VM2 content cache in this probe, and no warm-cache claim.
+There is NO Romacs content cache in this probe, and no warm-cache claim.
 """
 import os as _portable_os
 import argparse

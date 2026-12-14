@@ -756,7 +756,7 @@ impl Vm {
     pub(crate) fn buffer_order(&self) -> Vec<Value> {
         self.buffer_order.iter().collect()
     }
-    /// *scratch* exists from startup in GNU; VM2 makes it on first use, so
+    /// *scratch* exists from startup in GNU; Romacs makes it on first use, so
     /// until it has been made once, its name counts as taken.
     pub(crate) fn scratch_unmade(&self) -> bool {
         !self.names.contains_key("#:vm2-buffer:*scratch*")

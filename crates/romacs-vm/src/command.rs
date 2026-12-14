@@ -140,7 +140,7 @@ impl Vm {
     /// make-interpreted-closure makes CLOSURE_INTERACTIVE (`command-modes'
     /// reads MODES; `interactive-form' gives SPEC alone).
     /// For a `defun' body, GNU's `defun' macro (byte-run.el) also lets the
-    /// `declare' forms come before it. VM2 closures have no
+    /// `declare' forms come before it. Romacs closures have no
     /// CLOSURE_INTERACTIVE slot, so the spec is registered against the closure
     /// object by `#:vm2-set-interactive-form', with a thunk compiled in the
     /// same lexical environment when SPEC must be evaluated (callint.c:309-319
@@ -196,7 +196,7 @@ impl Vm {
             body
         };
         // `(:documentation FORM)': GNU evaluates FORM when the closure is
-        // made (eval_sub, eval.c:594-600) and takes it out of the body. VM2
+        // made (eval_sub, eval.c:594-600) and takes it out of the body. Romacs
         // retains the resulting object in CLOSURE_DOC_STRING, as it does a
         // string docstring taken from the body below.
         let (mut doc_register, body) = if head_is(body.first(), ":documentation") {

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What a log compares backtraces by: GNU's `function-equal'. A closure is
-/// its code (CLOSURE_CODE: VM2's compiled function, or an explicit
+/// its code (CLOSURE_CODE: Romacs's compiled function, or an explicit
 /// closure's body), anything else itself.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Identity {

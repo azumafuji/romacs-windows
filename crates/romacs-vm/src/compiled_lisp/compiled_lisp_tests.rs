@@ -91,7 +91,7 @@ fn a_units_functions_are_compiled_functions() {
     assert_eq!(kinds(&mut vm, "(unit-kind-f 1)"), compiled, "a closure it makes");
     assert_eq!(kinds(&mut vm, "(symbol-function 'unit-kind-f)"), compiled, "after its first call");
     assert_eq!(kinds(&mut vm, "(symbol-function 'unit-kinds)"), "(interpreted-function interpreted-function nil t)");
-    // Its code is VM2's, not a bytecode string; slot 2 is its environment.
+    // Its code is Romacs's, not a bytecode string; slot 2 is its environment.
     let slots = "(let ((f (unit-kind-f 4))) (list (condition-case e (aref f 1) (error (car e))) (aref f 2) (prin1-to-string f)))";
     assert_eq!(vm.eval_source(slots).unwrap().display().unwrap(), r##"(wrong-type-argument ((n . 4)) "#<compiled-closure>")"##);
 }
