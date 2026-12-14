@@ -240,19 +240,25 @@ impl FaceTransitions {
         }
         // Finished ones neither go on nor count towards the cap.
         self.prune(now);
-        if let Some(new_rows) = collect_placed_rows(frame)
-            && self.cells.is_empty()
-        {
-            self.observe_placed(new_rows, now, duration);
-            return;
-        }
+        let new_rows = match collect_placed_rows(frame) {
+            Some(new_rows) if self.cells.is_empty() => {
+                self.observe_placed(new_rows, now, duration);
+                return;
+            }
+            other => other,
+        };
         if !self.rows.is_empty() {
             unpack_kept_rows(&self.rows, &mut self.cells);
             self.rows.clear();
         }
         snapshot(frame, &mut self.scratch);
         let changes = self.compare(now, duration);
-        std::mem::swap(&mut self.cells, &mut self.scratch);
+        if let Some(new_rows) = new_rows {
+            self.cells.clear();
+            self.rows = new_rows;
+        } else {
+            std::mem::swap(&mut self.cells, &mut self.scratch);
+        }
         self.apply_changes(changes, now);
     }
 
@@ -325,7 +331,7 @@ impl FaceTransitions {
         });
         let stable: FxHashSet<i64> = counts.iter().filter(|c| c.stable()).map(|c| c.window).collect();
         let mut changes = Changes { started: Vec::new(), kept: Vec::new(), bulk: false };
-        keep_matched_active(&self.active, new_rows, new_matched, &stable, &mut changes.kept);
+        keep_matched_active(&self.active, new_rows, new_matched, &stable, [&prev_diff, &new_diff], &mut changes.kept);
         self.collect_diff(&prev_diff, &new_diff, &stable, now, duration, &mut changes);
         changes.bulk = changes.started.len() + changes.kept.len() > MAX_BULK_CELLS;
         changes
@@ -498,6 +504,18 @@ fn unpack_kept_rows(rows: &[KeptRow], out: &mut Vec<(CellKey, Cell)>) {
     sort_cells(out);
 }
 
+/// Whether two row vertical extents can share a glyph Y coordinate: half-open
+/// `[top, bot)` when both have positive height (touching adjacent rows do not
+/// overlap), closed when either is degenerate.
+fn extents_overlap((t1, b1): (f32, f32), (t2, b2): (f32, f32)) -> bool {
+    if t1 < b1 && t2 < b2 { t1 < b2 && t2 < b1 } else { t1 <= b2 && t2 <= b1 }
+}
+
+/// Whether glyph Y lies within a row's extent `[top, bot)` (or `== top` when degenerate).
+fn y_in_extent(y: f32, (top, bot): (f32, f32)) -> bool {
+    if top < bot { y >= top && y < bot } else { y == top }
+}
+
 /// Unmatch any matched row whose Y extent overlaps an unmatched row in the same
 /// window, so cross-row Y collisions are handled identically to a full diff.
 fn promote_overlapping(prev: &[KeptRow], new: &[KeptRow], prev_matched: &mut [bool], new_matched: &mut [bool]) {
@@ -509,8 +527,8 @@ fn promote_overlapping(prev: &[KeptRow], new: &[KeptRow], prev_matched: &mut [bo
         if !m { dirty.entry(row.window).or_default().push(row.y_range()); }
     }
     let overlaps = |row: &KeptRow, ranges: &[(f32, f32)]| {
-        let (t, b) = row.y_range();
-        ranges.iter().any(|&(dt, db)| t <= db && dt <= b)
+        let range = row.y_range();
+        ranges.iter().any(|&dirty_range| extents_overlap(range, dirty_range))
     };
     for (row, m) in prev.iter().zip(prev_matched.iter_mut()) {
         if *m && dirty.get(&row.window).is_some_and(|rs| overlaps(row, rs)) { *m = false; }
@@ -520,10 +538,12 @@ fn promote_overlapping(prev: &[KeptRow], new: &[KeptRow], prev_matched: &mut [bo
     }
 }
 
-/// Retain active transitions belonging to unchanged matched rows in stable windows.
+/// Retain active transitions belonging to unchanged matched rows in stable
+/// windows, excluding any key already handled by DIFFS (`[prev_diff, new_diff]`).
 fn keep_matched_active(
     active: &FxHashMap<CellKey, Transition>, new_rows: &[KeptRow], new_matched: &[bool],
-    stable: &FxHashSet<i64>, kept: &mut Vec<(CellKey, Transition)>,
+    stable: &FxHashSet<i64>, diffs: [&[(CellKey, Cell)]; 2],
+    kept: &mut Vec<(CellKey, Transition)>,
 ) {
     if active.is_empty() { return; }
     let mut ranges: FxHashMap<i64, Vec<(f32, f32)>> = FxHashMap::default();
@@ -533,8 +553,11 @@ fn keep_matched_active(
         }
     }
     for (&key, &t) in active {
+        if diffs.iter().any(|diff| diff.binary_search_by_key(&key, |(k, _)| *k).is_ok()) {
+            continue;
+        }
         let y = f32::from_bits(key.1);
-        if ranges.get(&key.0).is_some_and(|rs| rs.iter().any(|&(top, bot)| y >= top && y <= bot)) {
+        if ranges.get(&key.0).is_some_and(|rs| rs.iter().any(|&range| y_in_extent(y, range))) {
             kept.push((key, t));
         }
     }
@@ -779,5 +802,79 @@ mod placed_row_tests {
         fast.observe(&f3, t0 + Duration::from_millis(30), dur);
         slow.observe(&to_loose(&f3), t0 + Duration::from_millis(30), dur);
         assert_eq!(fast.active.len(), slow.active.len());
+    }
+
+    #[test]
+    fn adjacent_row_edit_never_double_counts_active_transitions_or_trips_bulk() {
+        let (grey, blue) = (Color::rgb(0.4, 0.4, 0.4), Color::rgb(0.1, 0.2, 0.9));
+        let line90 = "x".repeat(90);
+        let shared: Vec<Arc<DisplayRow>> = (0..30).map(|_| make_row(&line90)).collect();
+        let f1 = make_frame(1, &shared.iter().map(|r| (Arc::clone(r), 1)).collect::<Vec<_>>(), grey, blue);
+        // Row 17 (90 chars, > MAX_BULK_CELLS / 2) starts easing on F1 -> F2.
+        let mut rows2: Vec<_> = shared.iter().map(|r| (Arc::clone(r), 1)).collect();
+        rows2[17].1 = 2;
+        let f2 = make_frame(1, &rows2, grey, blue);
+        // Adjacent Row 18 edits on F2 -> F3 (total active should stay 90, NOT 180 > MAX_BULK_CELLS!).
+        let mut rows3 = rows2.clone();
+        rows3[18].0 = make_row(&format!("{}y", "x".repeat(89)));
+        let f3 = make_frame(1, &rows3, grey, blue);
+        // CLOCK: unit test synthetic base instant for adjacent-row regression test
+        let t0 = Instant::now();
+        let dur = Duration::from_millis(100);
+        let (mut fast, mut slow) = (FaceTransitions::default(), FaceTransitions::default());
+        for (i, frame) in [&f1, &f2, &f3].into_iter().enumerate() {
+            let at = t0 + Duration::from_millis(10 * i as u64);
+            fast.observe(frame, at, dur);
+            slow.observe(&to_loose(frame), at, dur);
+        }
+        assert_eq!(fast.active.len(), 90, "row 17's 90 transitions must stay active without bulk cancel");
+        assert_eq!(fast.active.len(), slow.active.len());
+        assert_eq!(
+            fast.active.keys().copied().collect::<FxHashSet<_>>(),
+            slow.active.keys().copied().collect::<FxHashSet<_>>(),
+        );
+    }
+
+    #[test]
+    fn placed_loose_placed_recovers_fast_path_with_exact_parity() {
+        let (grey, blue) = (Color::rgb(0.4, 0.4, 0.4), Color::rgb(0.1, 0.2, 0.9));
+        let shared: Vec<Arc<DisplayRow>> = (0..20).map(|i| make_row(&format!("line-{i:02}-text"))).collect();
+        let f1 = make_frame(1, &shared.iter().map(|r| (Arc::clone(r), 1)).collect::<Vec<_>>(), grey, blue);
+        let mut rows2: Vec<_> = shared.iter().map(|r| (Arc::clone(r), 1)).collect();
+        rows2[5].1 = 2;
+        let f2_loose = to_loose(&make_frame(1, &rows2, grey, blue));
+        let mut rows3 = rows2.clone();
+        rows3[9].1 = 2;
+        let f3_placed = make_frame(1, &rows3, grey, blue);
+        let mut rows4 = rows3.clone();
+        rows4[12].1 = 2;
+        let f4_placed = make_frame(1, &rows4, grey, blue);
+        // CLOCK: unit test synthetic base instant for placed->loose->placed recovery test
+        let t0 = Instant::now();
+        let dur = Duration::from_millis(100);
+        let (mut fast, mut slow) = (FaceTransitions::default(), FaceTransitions::default());
+        fast.observe(&f1, t0, dur);
+        slow.observe(&to_loose(&f1), t0, dur);
+        assert!(fast.cells.is_empty() && !fast.rows.is_empty());
+
+        fast.observe(&f2_loose, t0 + Duration::from_millis(10), dur);
+        slow.observe(&f2_loose, t0 + Duration::from_millis(10), dur);
+        assert!(!fast.cells.is_empty() && fast.rows.is_empty());
+        assert_eq!(fast.active.len(), slow.active.len());
+
+        // Loose -> Placed must clear `cells` and re-populate `rows` so next frame uses fast path.
+        fast.observe(&f3_placed, t0 + Duration::from_millis(20), dur);
+        slow.observe(&to_loose(&f3_placed), t0 + Duration::from_millis(20), dur);
+        assert!(fast.cells.is_empty() && fast.rows.len() == 20, "fast path must recover immediately");
+        assert_eq!(fast.active.len(), slow.active.len());
+
+        // Subsequent Placed -> Placed runs in fast path with exact parity.
+        fast.observe(&f4_placed, t0 + Duration::from_millis(30), dur);
+        slow.observe(&to_loose(&f4_placed), t0 + Duration::from_millis(30), dur);
+        assert!(fast.cells.is_empty() && fast.rows.len() == 20);
+        assert_eq!(
+            fast.active.keys().copied().collect::<FxHashSet<_>>(),
+            slow.active.keys().copied().collect::<FxHashSet<_>>(),
+        );
     }
 }

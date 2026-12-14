@@ -110,7 +110,7 @@ impl RowBgBands {
         let bottom = y + height;
         let Some(bands) = self.stretches.get(&(window_id.get(), Self::color_key(bg))) else { return (y, height) };
         let hi = bands.partition_point(|&(top, ..)| top <= y + 0.5);
-        let lo = bands[..hi].partition_point(|&(_, _, max_bot)| max_bot < bottom - 0.5);
+        let lo = bands[..hi].partition_point(|&(_, _, max_bot)| max_bot + 0.5 < bottom);
         bands[lo..hi].iter()
             .find(|&&(top, bot, _)| top <= y + 0.5 && bottom <= bot + 0.5 && bot - top > height)
             .map_or((y, height), |&(top, bot, _)| (top, bot - top))

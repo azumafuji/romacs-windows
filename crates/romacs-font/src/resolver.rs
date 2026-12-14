@@ -449,8 +449,8 @@ impl FontResolver {
         for i in 0..len {
             let (file, selector, px, id) = {
                 let font = &self.realized[key][i];
-                let file = font.identity.file_path.clone()?;
-                let selector = font.identity.freetype_selector()?;
+                let Some(file) = font.identity.file_path.clone() else { continue };
+                let Some(selector) = font.identity.freetype_selector() else { continue };
                 (file, selector, font.pixel_size, font.id)
             };
             if let Some((glyph_id, advance_px)) = self.opened_face(&file, selector, px).and_then(|f| f.glyph(ch)) {
