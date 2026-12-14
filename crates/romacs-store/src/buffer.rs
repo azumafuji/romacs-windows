@@ -3,7 +3,7 @@
 //! [`Op`]s applied through [`Buffer::apply`],
 //! which logs the op under the next version: `(text, version)` names it.
 
-use crate::anchors::{AnchorId, Anchors, Bias};
+use crate::anchors::{AnchorId, Anchors, Bias, parked_ids};
 use crate::apply::Delta;
 use crate::internal::Unheld;
 use crate::oplog::{Chunk, OpLog};
@@ -84,9 +84,6 @@ impl Place {
         self.begv..self.zv
     }
 }
-
-/// The anchor maker that parked places use, apart from markers'.
-const PARKED: u32 = u32::MAX;
 
 /// One version of a text, shared by the buffers that show it.
 #[derive(Clone)]
@@ -281,15 +278,15 @@ impl<V: Value> Buffer<V> {
     /// right) that edits move. Only a text with more than one buffer parks.
     pub fn park(&mut self, key: u32, place: &Place) {
         let markers = Arc::make_mut(&mut self.markers);
-        for (k, (pos, bias)) in parked(place).into_iter().enumerate() {
-            markers.create(parked_id(key, k), pos, bias);
+        for (id, (pos, bias)) in parked_ids(key).into_iter().zip(parked(place)) {
+            markers.create(id, pos, bias);
         }
     }
 
     /// The place parked under KEY, unparked; None when none is.
     pub fn unpark(&mut self, key: u32) -> Option<Place> {
         let markers = Arc::make_mut(&mut self.markers);
-        let ids = [0, 1, 2].map(|k| parked_id(key, k));
+        let ids = parked_ids(key);
         let [point, begv, zv] = ids.map(|id| markers.resolve(id));
         for id in ids {
             markers.remove(id);
@@ -526,15 +523,6 @@ fn parked(place: &Place) -> [(usize, Bias); 3] {
         (place.begv, Bias::Left),
         (place.zv, Bias::Right),
     ]
-}
-
-/// The anchor of the Kth position of the place parked under KEY.
-fn parked_id(key: u32, k: usize) -> AnchorId {
-    let k = u32::try_from(k).unwrap_or(0);
-    AnchorId {
-        origin: PARKED,
-        serial: key.wrapping_mul(3).wrapping_add(k),
-    }
 }
 
 /// Fold TOUCHED `(version, position)` oldest-first into STEPS in place,
