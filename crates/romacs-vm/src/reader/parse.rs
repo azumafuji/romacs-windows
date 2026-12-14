@@ -557,6 +557,7 @@ impl Reader<'_, '_, '_, '_, '_> {
 }
 
 impl<'a, 'r, 'm, 'b, 'g> Reader<'a, 'r, 'm, 'b, 'g> {
+    #[inline]
     fn begin(m: &'r mut Mx<'m, 'b, Vm>, gc: Option<Gc<'g, 'b>>, input: Input<'a>, locate: Option<usize>) -> (Self, usize) {
         let stream = match &input {
             Input::String { root, .. } | Input::Buffer { root, .. } => Some(*root),
@@ -610,7 +611,7 @@ pub(super) fn read_input<'b, B: Plain, R: Plain>(m: &mut Mx<'_, 'b, Vm>, gc: Opt
     });
     let result = result.map_err(|message| reader.locate_error(initial_byte, message));
     // A buffer stream is left where the read reached, whatever its outcome.
-    let result = match (reader.commit(), result) {
+    let result = match (reader.commit_buffer(), result) {
         (Err(e), Ok(_)) => Err(e),
         (_, result) => result,
     };

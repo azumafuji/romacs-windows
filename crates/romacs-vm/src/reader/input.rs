@@ -159,16 +159,17 @@ impl Reader<'_, '_, '_, '_, '_> {
     pub(super) fn call(&mut self, frame: RootFrame) -> Result<Option<u32>> {
         // Lisp may move the stream or change its text: leave the position
         // where the read has reached, and read on afresh after.
-        self.commit()?;
+        self.commit_buffer()?;
+        if let Input::String { chunk, cacheable, .. } = &mut self.input {
+            *chunk = Chunk::at(chunk.byte);
+            *cacheable = false;
+        }
         let called = match self.gc.as_mut() {
             Some(gc) => crate::threaded::call_frame(self.m, gc.by_ref(), &frame, (), |_, (), value| value.map(crate::Value::integer_value)),
             None => Err("this read calls no Lisp: no function stream, and no `\\N{NAME}' by name".into()),
         };
         self.m.leaf(frame, Vm::drop_frame);
         self.shorthands = self.m.leaf((), build::shorthands);
-        if let Input::String { cacheable, .. } = &mut self.input {
-            *cacheable = false;
-        }
         Ok(called?.and_then(|code| u32::try_from(code).ok()))
     }
     /// Scan runs in place, falling back to `next` at each refill.
@@ -235,18 +236,14 @@ impl Reader<'_, '_, '_, '_, '_> {
         }
     }
 
-    /// Publish consumed buffer bytes to point or the marker. Drop all
-    /// speculative reads before Lisp can change the stream.
-    pub(super) fn commit(&mut self) -> Result<()> {
-        match &mut self.input {
-            Input::Buffer { root, chunk } => {
-                if let Some(cursor) = chunk {
-                    self.m.leaf((*root, cursor.byte), build::buffer_commit)?;
-                }
-                *chunk = None;
-            }
-            Input::String { chunk, .. } => *chunk = Chunk::at(chunk.byte),
-            _ => {}
+    /// Publish the consumed bytes to point or the marker. The next buffer
+    /// read must start there, even if a callback moves the stream.
+    #[inline]
+    pub(super) fn commit_buffer(&mut self) -> Result<()> {
+        if let Input::Buffer { root, chunk } = &mut self.input
+            && let Some(cursor) = chunk {
+            self.m.leaf((*root, cursor.byte), build::buffer_commit)?;
+            *chunk = None;
         }
         Ok(())
     }
