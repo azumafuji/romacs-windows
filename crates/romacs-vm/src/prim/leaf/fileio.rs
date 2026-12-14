@@ -7,7 +7,7 @@
 //! inserted characters live in the buffer's rope, which the collector does not
 //! move. The only Lisp objects the file primitives keep are the strings they
 //! store in per-buffer variables (`buffer-file-name`), which the buffer's own
-//! `visit_values` traces (forwarded.rs COLLECTOR CONTRACT).
+//! `visit_values_but` traces (`forwarded/per_buffer.rs`).
 use super::*;
 use crate::coordinates::ByteOffset;
 use crate::properties::Key;
@@ -126,8 +126,7 @@ impl Leaf<'_> {
     pub fn fileio_modtime(&mut self, buffer: Value) -> std::result::Result<(crate::forwarded::VisitedModtime, Option<Value>), Fault> {
         let current = self.current_buffer()?;
         let target = if buffer == Value::NIL { current } else { buffer };
-        let state = target.index(0).ok().and_then(|i| i.checked_sub(1))
-            .and_then(|i| self.vm.per_buffer(i))
+        let state = target.object_index_if().and_then(|i| self.vm.per_buffer(i))
             .ok_or_else(|| Fault::Wrong("bufferp", target))?.modtime;
         // T1 leaf: no callbacks or collection. Restore even on variable errors.
         self.vm.set_buffer_cell(target);

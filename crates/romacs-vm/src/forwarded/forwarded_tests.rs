@@ -1,6 +1,7 @@
 //! Collector proofs for forwarded (built-in) variable storage at the level the
 //! public API cannot see: the raw moving-heap index held in `Forwarded`.
 use super::*;
+use super::builtins::CVariable;
 
 #[test]
 fn clear_one_preserves_visit_metadata_and_traces_remaining_slots() {
@@ -30,6 +31,17 @@ fn clear_one_preserves_visit_metadata_and_traces_remaining_slots() {
     assert_eq!((now.live_objects, now.live_bytes), (baseline.live_objects, baseline.live_bytes));
 }
 
+#[test]
+fn per_buffer_resets_and_visits_use_the_declared_places() {
+    let store = Forwarded::default();
+    let name = |i: u16| C_VARIABLES[store.buffer_vars[usize::from(i)]].name;
+    assert_eq!(RESET_PLACES.map(name), ["major-mode", "mode-name", "buffer-invisibility-spec"]);
+    assert_eq!(LIFECYCLE_PLACES.map(name), ["default-directory", "buffer-file-name", "buffer-file-truename"]);
+    assert_eq!(per_buffer::VISIT_PLACES.map(name), [
+        "buffer-file-name", "buffer-file-truename", "buffer-read-only", "buffer-file-format",
+    ]);
+    assert_eq!(ALWAYS_LOCAL.len(), store.buffer_vars.len());
+}
 
 fn garbage(vm: &mut Vm) {
     vm.eval_source_raw("(let ((i 0) (g nil)) (while (< i 2000) (setq g (cons i g)) (setq i (1+ i))) nil)").unwrap();

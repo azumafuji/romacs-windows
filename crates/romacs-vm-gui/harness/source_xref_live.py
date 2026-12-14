@@ -76,7 +76,7 @@ def main():
         engine.ask(JOURNEY)
         for word, file, text in (('read-string', 'crates/romacs-vm/src/prims/minibuf.rs', 'name = "read-string"'),
                                  ('car', 'crates/romacs-vm/src/legacy_prim/registry.rs', 'Car = "car"'),
-                                 ('fill-column', 'crates/romacs-vm/src/forwarded.rs', 'CVariable { name: "fill-column"'),
+                                 ('fill-column', 'crates/romacs-vm/src/forwarded/builtins.rs', 'CVariable { name: "fill-column"'),
                                  ('when', 'lisp/subr.el', '(defmacro when ')):
             at(engine, word)
             engine.keys(M('.'))
