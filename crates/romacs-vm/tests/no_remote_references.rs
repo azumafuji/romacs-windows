@@ -149,11 +149,15 @@ fn every_vm_field_and_object_variant_has_a_class() {
     let mut vm = member_declarations(&vm_body);
     let mut problems = Vec::new();
     // Each flattened only while Vm declares it once, as the struct alone.
-    for (field, ty) in [("mutator", "Mutator"), ("mutator_rest", "MutatorRest")] {
-        let at = vm.iter().position(|(name, _)| name == field).expect("Vm holds both mutator parts");
+    for (field, module, ty) in [
+        ("mutator", "mutator", "Mutator"),
+        ("mutator_rest", "mutator", "MutatorRest"),
+        ("aftermath", "gc", "Aftermath"),
+    ] {
+        let at = vm.iter().position(|(name, _)| name == field).expect("Vm holds each classified part");
         let (_, index) = vm.remove(at);
-        assert!(vm_body.get(index + 1..index + 7).is_some_and(|t| t == [":", "mutator", ":", ":", ty, ","]),
-                "Vm declares `{field}: mutator::{ty}`");
+        assert!(vm_body.get(index + 1..index + 7).is_some_and(|t| t == [":", module, ":", ":", ty, ","]),
+                "Vm declares `{field}: {module}::{ty}`");
     }
     let positions = |words: &[String], lines: &[usize]| {
         member_declarations(words).into_iter().map(|(name, at)| (name, lines[at])).collect::<Vec<_>>()
@@ -163,11 +167,15 @@ fn every_vm_field_and_object_variant_has_a_class() {
     let mut fields = positions(&body, &lines);
     let (body, lines) = body_of(&mutator, "struct", "MutatorRest");
     fields.extend(positions(&body, &lines));
+    let aftermath = source("gc/aftermath.rs");
+    let (body, lines) = body_of(&aftermath, "struct", "Aftermath");
+    let callbacks = positions(&body, &lines);
+    problems.extend(classes("gc/aftermath.rs", &aftermath, &callbacks));
     let (body, lines) = body_of(&data, "enum", "Object");
     let variants = positions(&body, &lines);
-    let field_names: BTreeSet<_> = vm.iter().chain(&fields).map(|(name, _)| name).collect();
-    assert_eq!(field_names.len(), vm.len() + fields.len(), "a field name occurs in more than one VM part");
-    assert!(vm.len() + fields.len() > 100 && variants.len() > 20, "the class scan found too little");
+    let field_names: BTreeSet<_> = vm.iter().chain(&fields).chain(&callbacks).map(|(name, _)| name).collect();
+    assert_eq!(field_names.len(), vm.len() + fields.len() + callbacks.len(), "a field name occurs in more than one VM part");
+    assert!(vm.len() + fields.len() + callbacks.len() > 100 && variants.len() > 20, "the class scan found too little");
     problems.extend(classes("lib.rs", &lib, &vm));
     problems.extend(classes("mutator.rs", &mutator, &fields));
     problems.extend(classes("data.rs", &data, &variants));

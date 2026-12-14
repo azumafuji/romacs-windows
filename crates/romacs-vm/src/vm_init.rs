@@ -1,6 +1,6 @@
 //! VM construction, built-in primitive registration, and startup special declarations.
 use crate::{
-    CALL_OBSERVING, CALL_PROFILER, GcAccounting, HashSet, LocalZone, PRIMITIVES,
+    CALL_OBSERVING, CALL_PROFILER, HashSet, LocalZone, PRIMITIVES,
     Primitive, Result, TreesitRedisplay, Value, Vm, buffer_order, cell_pairs,
     change_hold, char_table, charset, command_loop, command_set, display, environment, file_watch,
     forwarded, frozen, functions, gc_image, gc_mark, handle, isolate, known, loader, macro_record,
@@ -85,9 +85,8 @@ impl Vm {
             forwarded: forwarded::Forwarded::default(),
             streams: command_loop::Streams::default(),
             reads: command_loop::Reads::default(),
-            gc: GcAccounting::new(),
+            gc: crate::gc::Accounting::new(),
             world_image: gc_image::WorldImage::default(),
-            job_budget: None,
             allocation: Default::default(),
             names: names::Names::default(),
             symbol_names: vec![],
@@ -114,10 +113,7 @@ impl Vm {
             completion_walks: 0,
             command_set: command_set::CommandSet::default(),
             completion_case_memo: None,
-            finalizers: vec![],
-            doomed_finalizers: Default::default(),
-            post_gc_due: false,
-            undo_offers_due: false,
+            aftermath: Default::default(),
             rooted: handle::RootSet::default(),
             settle: gc_mark::ArenaSettle,
         };

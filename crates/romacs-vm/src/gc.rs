@@ -1,6 +1,11 @@
 //! Strand-local stop-at-wait-point compacting collector. No process-global state.
 use super::*;
 
+mod accounting;
+mod aftermath;
+pub(crate) use accounting::Accounting;
+pub(crate) use aftermath::Aftermath;
+
 #[derive(Clone, Copy, Debug, Default, romacs_snapshot::Snapshot)]
 pub struct HeapStats {
     pub collections: u64,
@@ -803,7 +808,7 @@ impl Vm {
     }
     /// Whether this VM's automatic collections may be minors at all.
     fn minor_allowed(&self) -> bool {
-        self.gc.stress.minor && !self.will_compact() && self.job_budget.is_none()
+        self.gc.stress.minor && !self.will_compact() && self.gc.job_budget.is_none()
     }
     /// Whether the automatic collection about to run is a minor: allocation
     /// since the last collection alone made it due, or stress forced it
@@ -834,20 +839,14 @@ impl Vm {
     /// less: so under the budget too, its proportional part (which reads
     /// `gc-cons-percentage`) not computed.
     fn under_threshold(&self, factor: f64) -> bool {
-        self.job_budget.is_none() && self.gc.floor.is_none() && factor * self.allocated_objects() < self.threshold_objects()
+        self.gc.job_budget.is_none() && self.gc.floor.is_none() && factor * self.allocated_objects() < self.threshold_objects()
     }
     /// The objects allocated since the last collection, and how many make
     /// the next automatic one due (GNU's `gc_threshold').
     pub(crate) fn collection_budget(&self) -> (f64, f64) {
         let allocated = self.allocated_objects();
-        // A job's growth over the heap it was forked with, not the live
-        // heap's share: an ordinary job never collects.
-        if let Some((base, objects)) = self.job_budget {
-            return (allocated, objects.saturating_sub(self.job_live().saturating_sub(base)).max(1) as f64);
-        }
-        // An embedder's floor overrides, as GNU's memory-full state does.
-        if let Some(floor) = self.gc.floor {
-            return (allocated, self.gc.retained.saturating_mul(2).max(floor).saturating_sub(self.gc.retained) as f64);
+        if let Some(budget) = self.gc.budget_override() {
+            return (allocated, budget as f64);
         }
         let threshold = self.threshold_objects();
         let percentage = match self.forwarded.gc_cons_percentage() {
@@ -864,29 +863,10 @@ impl Vm {
         });
         (allocated, threshold.max(proportional))
     }
-    /// In a child forked for one job: BYTES of growth over the heap it was
-    /// forked with, at the collector's charge per object, pace its
-    /// collections in place of the default rule. A collection in a child
-    /// rewrites what it shares with its zygote, so an ordinary job should
-    /// never run one; its garbage dies with the process.
-    pub(crate) fn set_job_budget(&mut self, bytes: usize) {
-        let objects = (bytes / CONS_BYTES as usize).max(1);
-        self.job_budget = Some((self.job_live(), objects));
-    }
-    /// What the last collection kept, in objects at the collector's charge:
-    /// the retained objects and the payload allocation charged for them.
-    fn job_live(&self) -> usize {
-        self.gc.retained + self.gc.retained_payload / CONS_BYTES as usize
-    }
     /// Measure the payload the heap holds now, for `job_live`: a zygote's
     /// baseline, a child's after each collection. One pass over the objects.
     pub(crate) fn measure_retained_payload(&mut self) {
         self.gc.retained_payload = self.objects.iter().map(crate::data::payload_bytes).sum();
-    }
-    /// Whether what survived the last collection alone exceeds the job's
-    /// budget: the child's memory is exhausted.
-    fn job_over_budget(&self) -> bool {
-        self.job_budget.is_some_and(|(base, objects)| self.job_live().saturating_sub(base) > objects)
     }
     /// How far the next automatic collection is along, 1 being due: the
     /// larger of the objects allocated over their trigger and the request
@@ -934,7 +914,7 @@ impl Vm {
         self.payload_settled = 0;
         self.allocation.collected_at = self.allocation.allocated;
         self.settle_poll();
-        if self.job_budget.is_some() { self.measure_retained_payload(); }
+        if self.gc.job_budget.is_some() { self.measure_retained_payload(); }
     }
     /// A forced stress collection is due at this Lisp entry.
     pub(crate) fn stress_due(&mut self) -> bool {
@@ -1005,12 +985,12 @@ impl Vm {
     pub(crate) fn post_gc_hook_due(&mut self) -> bool {
         // Asked after every collection: a hook never interned is nil, and
         // asking interns nothing.
-        if self.post_gc_due && let Some(&hook) = self.names.get("post-gc-hook") {
-            self.post_gc_due = self.variable_value(hook).is_ok_and(|value| value != Value::NIL);
+        if self.aftermath.post_gc_due && let Some(&hook) = self.names.get("post-gc-hook") {
+            self.aftermath.post_gc_due = self.variable_value(hook).is_ok_and(|value| value != Value::NIL);
         } else {
-            self.post_gc_due = false;
+            self.aftermath.post_gc_due = false;
         }
-        self.post_gc_due
+        self.aftermath.post_gc_due
     }
     /// `romacs--run-finalizers' when a collection left doomed finalizers or a
     /// `post-gc-hook' to run, and the prelude defines it. Lisp runs them, never
@@ -1027,7 +1007,7 @@ impl Vm {
     /// at. Most polls find none.
     #[inline]
     pub(crate) fn aftermath_flagged(&self) -> bool {
-        !self.doomed_finalizers.is_empty() || self.undo_offers_due || self.post_gc_due
+        self.aftermath.queued() || self.aftermath.post_gc_due
     }
     /// A collection's aftermath waits: doomed finalizers (one may yet add to
     /// the hook), `undo-outer-limit-function' to ask, or a collection ended
@@ -1036,7 +1016,7 @@ impl Vm {
     /// engine's): the hook is read once per collection, the flag clearing
     /// when it is nil (`post_gc_hook_due').
     pub(crate) fn aftermath_pending(&mut self) -> bool {
-        !self.doomed_finalizers.is_empty() || self.undo_offers_due || self.post_gc_hook_due()
+        self.aftermath.queued() || self.post_gc_hook_due()
     }
     /// The gate for every automatic path, with OWN engines of its own running
     /// (1 at an engine's poll or wait, 0 at a request's end): the runner, when
@@ -1054,19 +1034,6 @@ impl Vm {
     /// engine that is neither fails `may_collect`.
     pub(crate) fn aftermath_held(&self) -> bool {
         self.mutator.unwinding != 0 || self.mutator.aftermath_runs != 0 || self.mutator_rest.suspended.iter().any(threaded::Suspended::in_cleanup)
-    }
-    /// alloc.c queue_doomed_finalizers and mark_finalizer_list: the
-    /// finalizers marking has not reached are marked, with their functions,
-    /// to survive until they run, and go to DOOMED, which the collection
-    /// moves to the doomed queue once it can no longer give way to a key
-    /// (`collect_marked'). True when any was doomed.
-    fn doom_finalizers(&self, pending: &mut Vec<Value>, doomed: &mut Vec<Value>) -> bool {
-        let found: Vec<Value> = self.finalizers.iter().copied()
-            .filter(|&f| !(Self::image_value(f) || self.objects.marked(f.payload() as usize - 1)))
-            .collect();
-        pending.extend_from_slice(&found);
-        doomed.extend_from_slice(&found);
-        !found.is_empty()
     }
     /// GNU `sweep_weak_table (h, false)`, run whenever the worklist drains:
     /// an entry whose keep rule already holds makes its other half live.
@@ -1462,7 +1429,7 @@ impl Vm {
         self.gc.marked_payload = payload;
         self.settle_cell_pairs();
         self.gc.times.entries = [self.conses.len(), self.closures.len(), self.cells.len(), self.objects.len()];
-        self.doom(&doomed);
+        self.aftermath.doom(&doomed);
         self.gc.stats.allocations += before.saturating_sub(self.gc.retained) as u64;
         let pads = self.gc.stress.take_pads();
         self.drop_weak(&weak_tables, untraced_lists, &obarray_symbols_live, &region_marks);
@@ -1576,7 +1543,7 @@ impl Vm {
         self.visit_runtime_tables(&mut |v| rewrite(v));
         for v in &mut self.standard_case_tables { rewrite(v); }
         rewrite(&mut self.mutator.command_point.1);
-        for v in self.finalizers.iter_mut().chain(self.doomed_finalizers.iter_mut()) { rewrite(v); }
+        self.aftermath.rewrite(&rewrite);
         self.charsets.rewrite(&rewrite);
         self.rewrite_bindings(&mut |v| rewrite(v));
         // Keyed by the list's bits, which move with it.
@@ -1672,14 +1639,6 @@ impl Vm {
             self.cells.collector_entries_mut()[i] = value;
             // An edge into the image no store recorded.
             self.cells.remember(i);
-        }
-    }
-    /// The finalizers a mark DOOMED leave the live list for the doomed one.
-    fn doom(&mut self, doomed: &[Value]) {
-        if !doomed.is_empty() {
-            let gone: HashSet<u64> = doomed.iter().map(|f| f.0).collect();
-            self.finalizers.retain(|f| !gone.contains(&f.0));
-            self.doomed_finalizers.extend(doomed.iter().copied());
         }
     }
     /// What a completed mark drops before anything is freed: the weak
@@ -1869,7 +1828,7 @@ impl Vm {
         { self.gc.stress.minor_holders_read = state.holders_read; }
         let MarkState { weak_tables, untraced_lists, obarray_symbols_live: symbols, region_marks: regions, .. } = state;
         self.settle_cell_pairs();
-        self.doom(&doomed);
+        self.aftermath.doom(&doomed);
         self.drop_weak(&weak_tables, untraced_lists, &symbols, &regions);
         // No weak entry into a young region is left (above).
         self.sweep_young_regions(&regions);
@@ -1918,7 +1877,7 @@ impl Vm {
         // The one place a job child's growth is measured, whatever asked for
         // the collection: past its budget it ends now, natively, and its
         // spawner replies for the job (VM2-ISOLATE-MEMORY).
-        if self.job_over_budget() { crate::isolate::job_memory_exit(); }
+        if self.gc.job_over_budget() { crate::isolate::job_memory_exit(); }
         self.gc.stats.reclaimed += before.saturating_sub(self.gc.retained) as u64;
         self.gc.stats.collections += 1;
         self.gc.times.marked = [self.conses.live(), self.closures.live(), self.cells.live(), self.objects.live()];
@@ -2021,7 +1980,7 @@ impl Vm {
                     marking.add(&mut own, &mut pending);
                     continue;
                 }
-                if !std::mem::replace(&mut finalizers_doomed, true) && this.doom_finalizers(&mut pending, &mut doomed) {
+                if !std::mem::replace(&mut finalizers_doomed, true) && this.aftermath.find_unreachable(&this.objects, &mut pending, &mut doomed) {
                     marking.add(&mut own, &mut pending);
                     continue;
                 }
@@ -2073,7 +2032,7 @@ impl Vm {
             engine.visit_state_values(&mut |v| if keep(v) { pending.push(*v) });
         }
         self.visit_turn_roots(&mut |v| if keep(v) { pending.push(*v) });
-        pending.extend(self.doomed_finalizers.iter().copied());
+        pending.extend(self.aftermath.doomed());
         // The slots' names are read with the slots; nil's and t's have none.
         pending.extend(self.slots.constant_names.iter().copied().filter(|v| keep(v)));
         pending.extend(self.terminal_bindings.values());

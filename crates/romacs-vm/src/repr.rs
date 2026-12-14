@@ -1,6 +1,6 @@
 //! Core VM representation types: forms, tagged values, hash state, variable
 //! redirects, and cohesive non-root VM state clusters.
-use crate::{Vm, brand, forwarded, gc, handle};
+use crate::{Vm, brand, forwarded, handle};
 
 pub(crate) type NameMap<K, V> = std::collections::HashMap<K, V, NameState>;
 pub(crate) type NameSet<K> = std::collections::HashSet<K, NameState>;
@@ -355,54 +355,6 @@ pub(crate) enum LocalZone { Process, Wall, Utc, Rule(String) }
 pub(crate) const CALL_PROFILER: u8 = 1 << 0;
 /// `Vm::call_flags` bit: startup call observation is active (`Backtrace::observe`).
 pub(crate) const CALL_OBSERVING: u8 = 1 << 1;
-
-/// GC accounting, timing, log, pacing, and stress state (`gc.rs`).
-#[derive(romacs_snapshot::Snapshot)]
-pub(crate) struct GcAccounting {
-    pub(crate) stats: gc::HeapStats,
-    /// Where the last collection's time went (`romacs--gc-phases').
-    pub(crate) times: gc::GcTimes,
-    /// The collections since the usage log last read them.
-    pub(crate) collection_log: gc::CollectionLog,
-    pub(crate) retained: usize,
-    /// Payload bytes (string text, vector slots) allocated since the last
-    /// collection, which GNU charges to `consing_until_gc' with the objects
-    /// themselves (alloc.c make_uninit_multibyte_string, allocate_vectorlike).
-    pub(crate) payload_bytes: usize,
-    /// The payload (`data::payload_bytes`) the last full's mark traced:
-    /// with `retained', the live heap the proportional rule paces by, so
-    /// a big kept vector or string spaces out the collections that trace it.
-    pub(crate) marked_payload: usize,
-    /// Compiled code units (IR ops, lowered instructions) the last
-    /// collection traced: with `retained', what a collection traverses.
-    pub(crate) code: usize,
-    /// An embedder's pacing floor (`set_collection_floor'), which replaces
-    /// the Lisp pacing variables while set.
-    pub(crate) floor: Option<usize>,
-    /// The payload the last collection kept, as allocation charges it
-    /// (`data::payload_bytes`), measured only for a job's budget
-    /// (`Vm::job_live`).
-    pub(crate) retained_payload: usize,
-    /// Test mode: a moving collection at every Nth Lisp entry (`gc.rs`).
-    pub(crate) stress: gc::Stress,
-}
-
-impl GcAccounting {
-    pub(crate) fn new() -> Self {
-        Self {
-            stats: gc::HeapStats::default(),
-            times: gc::GcTimes::default(),
-            collection_log: gc::CollectionLog::default(),
-            retained: 0,
-            payload_bytes: 0,
-            marked_payload: 0,
-            code: 0,
-            floor: None,
-            retained_payload: 0,
-            stress: gc::Stress::from_env(),
-        }
-    }
-}
 
 /// Tree-sitter deferred/plain redisplay tracking (`display.rs`).
 #[derive(Default, romacs_snapshot::Snapshot)]
