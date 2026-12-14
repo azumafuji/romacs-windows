@@ -3,6 +3,7 @@
 //! settled exactly once, and charged a frame only when the frame shows the
 //! very state its step left, the bytes the step edited among those painted.
 use romacs_display_protocol::frame_time::{EventTime, observe_platform_now};
+use romacs_display_protocol::px;
 use romacs_display_protocol::submission::SubmissionReceipt;
 use romacs_layout_input::{FrameSnapshot, PointPlace, Row, WindowSnapshot};
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, KeyOutcome, Outcome, Vm, WindowEnd};
@@ -10,7 +11,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 include!("support/eval.rs");
-include!("support/pixels.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 
@@ -57,7 +57,7 @@ fn alike(a: &FrameSnapshot, b: &FrameSnapshot) -> bool {
 fn laid(snapshot: &WindowSnapshot, paint: Paint) -> WindowEnd {
     let len = snapshot.text.utf8.len();
     let visible_end = match paint { Paint::Head(n) => (snapshot.start_byte + n).min(len + 1), _ => len + 1 };
-    WindowEnd { id: snapshot.id, end: len, visible_end, body_height: pixels(snapshot.height),
+    WindowEnd { id: snapshot.id, end: len, visible_end, body_height: px::of(snapshot.height),
         rows: vec![Row { start: snapshot.start_byte, y: 0.0, height: 20.0 }], origin_y: 0.0, point: Some(PointPlace::default()) }
 }
 
