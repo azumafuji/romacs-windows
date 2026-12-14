@@ -224,7 +224,7 @@ fn credential_in_build(path: &Path) -> io::Result<()> {
 // HOST(pure): opens /dev/urandom, which never blocks
 pub fn random_source() -> io::Result<Input> {
     if building() {
-        p_read(Fact::Seed, "random source".into());
+        p_read(Fact::Seed, "random source");
     }
     File::open("/dev/urandom").map(|file| Input(file, None, None))
 }
@@ -519,7 +519,7 @@ pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
 // HOST(pure): a stat, a listing or a path query
 pub fn absolute(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     if building() && path.as_ref().is_relative() {
-        p_read(Fact::CurrentDir, format!("working directory, for {}", bytes(path.as_ref())));
+        p_read(Fact::CurrentDir, &format!("working directory, for {}", bytes(path.as_ref())));
     }
     crate::host_calls::counted("absolute", || std::path::absolute(&path))
 }

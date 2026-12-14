@@ -135,7 +135,7 @@ pub fn set_parent_death_signal(signal: i32) -> io::Result<()> {
 #[must_use]
 pub fn parent_pid() -> i32 {
     if building() {
-        p_read(Fact::Pid, "ppid".into());
+        p_read(Fact::Pid, "ppid");
         return 0;
     }
     crate::host_calls::counted("ppid", || std::os::unix::process::parent_id().cast_signed())

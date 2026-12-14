@@ -286,7 +286,7 @@ fn env_read(form: &str, name: &[u8], value: Option<&OsString>) {
     match class(Fact::Env(name), None) {
         // A compile process (`Mode::Record`) pins nothing: a per-process
         // name it reads is an input like any other.
-        FactClass::P if capturing() => p_read(Fact::Env(name), format!("env {shown} ({form})")),
+        FactClass::P if capturing() => p_read(Fact::Env(name), &format!("env {shown} ({form})")),
         _ => record("env", json!({"form": form, "name": encoded(name), "value": value.map(|v| encoded(v.as_bytes()))})),
     }
 }
@@ -355,7 +355,7 @@ pub fn inherited_env() -> Vec<(OsString, OsString)> {
 // HOST(pure): reads the environment, the arguments or a path: a query
 pub fn env_snapshot() -> Vec<(OsString, OsString)> {
     if building() {
-        p_read(Fact::Environment, "environment".into());
+        p_read(Fact::Environment, "environment");
     }
     crate::host_calls::counted("environment", inherited_env)
 }

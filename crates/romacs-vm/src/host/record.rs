@@ -2,6 +2,7 @@
 //! and fact replay for the host boundary.
 use serde_json::{Value as Json, json};
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::fs::Metadata;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -32,7 +33,7 @@ thread_local! {
 
 // HOST(pure): the world build's recorder: thread-local state, no host access
 pub fn mode() -> Mode {
-    MODE.with(Cell::get)
+    MODE.get()
 }
 
 pub(super) fn building() -> bool {
@@ -49,11 +50,9 @@ pub(super) fn capturing() -> bool {
 /// (`Mode::Record`).
 // HOST(pure): the world build's recorder: thread-local state, no host access
 pub fn enter_record() {
-    BUILD.with(|b| *b.borrow_mut() = Some(Build {
-        pinned: Pinned { clock: SystemTime::UNIX_EPOCH, pid: 0, seed: [0; 4] }, phase: Phase::Recipe, startups: 0, dump: false,
-        site: None, records: Vec::new(), uncaptured: Vec::new(), seen: Default::default(), written: Default::default(),
-    }));
-    MODE.with(|m| m.set(Mode::Record));
+    let pinned = Pinned { clock: SystemTime::UNIX_EPOCH, pid: 0, seed: [0; 4] };
+    BUILD.set(Some(Build::new(pinned, Phase::Recipe)));
+    MODE.set(Mode::Record);
 }
 
 /// Stop recording: the keyed records and the recorder's own (`record`
@@ -62,12 +61,12 @@ pub fn enter_record() {
 // HOST(pure): the world build's recorder: thread-local state, no host access
 #[must_use]
 pub fn leave_record() -> Vec<Json> {
-    MODE.with(|m| m.set(Mode::Off));
-    let Some(build) = BUILD.with(|b| b.borrow_mut().take()) else { return vec![] };
-    let written: std::collections::HashSet<Vec<u8>> = build.written.iter().map(|p| p.as_os_str().as_bytes().to_vec()).collect();
+    MODE.set(Mode::Off);
+    let Some(build) = BUILD.take() else { return vec![] };
+    let written: HashSet<&[u8]> = build.written.iter().map(|p| p.as_os_str().as_bytes()).collect();
     build.records.into_iter()
         .filter(|r| keyed(r) || r["kind"] == "loaded" || r["kind"] == "resolved")
-        .filter(|r| !decoded(&r["path"]).is_some_and(|path| written.contains(&path)))
+        .filter(|r| !decoded(&r["path"]).is_some_and(|path| written.contains(path.as_slice())))
         .map(|mut r| { r.as_object_mut().map(|o| o.remove("site")); r })
         .collect()
 }
@@ -246,19 +245,33 @@ struct Build {
     site: Option<Rc<Site>>,
     records: Vec<Json>,
     uncaptured: Vec<Json>,
-    seen: std::collections::HashSet<String>,
+    seen: HashSet<String>,
     /// In `Mode::Record`, the paths this process's own effects wrote: a
     /// later read of one is of the compile's making, not an input.
-    written: std::collections::HashSet<PathBuf>,
+    written: HashSet<PathBuf>,
 }
 
 impl Build {
+    fn new(pinned: Pinned, phase: Phase) -> Self {
+        Self {
+            pinned, phase, startups: 0, dump: false, site: None,
+            records: Vec::new(), uncaptured: Vec::new(), seen: HashSet::new(), written: HashSet::new(),
+        }
+    }
+
     fn site(&self) -> Json {
         self.site.as_ref().map_or(Json::Null, |s| s.json())
     }
 
-    /// Push ITEM onto the records or what the build cannot capture, once.
-    fn push(&mut self, uncaptured: bool, item: Json) {
+    /// Keep the first occurrence of each fact at each site.
+    fn push(&mut self, uncaptured: bool, kind: &str, fields: Json) {
+        let mut item = serde_json::Map::new();
+        item.insert("kind".into(), kind.into());
+        item.insert("site".into(), self.site());
+        if let Json::Object(fields) = fields {
+            item.extend(fields);
+        }
+        let item = Json::Object(item);
         let key = format!("{uncaptured}{item}");
         if self.seen.insert(key) {
             if uncaptured { self.uncaptured.push(item) } else { self.records.push(item) }
@@ -289,11 +302,8 @@ pub(super) fn is_baked_system_name() -> bool {
 /// Start recording a build on this thread, in `Phase::Init`.
 // HOST(pure): the world build's recorder: thread-local state, no host access
 pub fn enter_build(pinned: Pinned) {
-    BUILD.with(|b| *b.borrow_mut() = Some(Build {
-        pinned, phase: Phase::Init, startups: 0, dump: false, site: None,
-        records: Vec::new(), uncaptured: Vec::new(), seen: Default::default(), written: Default::default(),
-    }));
-    MODE.with(|m| m.set(Mode::Build));
+    BUILD.set(Some(Build::new(pinned, Phase::Init)));
+    MODE.set(Mode::Build);
 }
 
 /// Stop recording: `{"records": [...], "uncaptured": [...]}`, in first-occurrence
@@ -301,8 +311,8 @@ pub fn enter_build(pinned: Pinned) {
 // HOST(pure): the world build's recorder: thread-local state, no host access
 #[must_use]
 pub fn leave_build() -> Option<Json> {
-    MODE.with(|m| m.set(Mode::Off));
-    BUILD.with(|b| b.borrow_mut().take()).map(|b| json!({"records": b.records, "uncaptured": b.uncaptured}))
+    MODE.set(Mode::Off);
+    BUILD.take().map(|b| json!({"records": b.records, "uncaptured": b.uncaptured}))
 }
 
 /// The VM is made: the recipe starts.
@@ -350,28 +360,35 @@ pub(crate) fn in_recipe() -> bool {
 // HOST(pure): the world build's recorder: thread-local state, no host access
 pub(crate) fn switch_startup(on: bool) -> bool {
     with_build(|b| {
-        let from = match on { true => Phase::Recipe, false => Phase::Startup };
-        let run = if on { b.startups } else { b.startups.saturating_sub(1) };
+        let (from, to, run) = if on {
+            (Phase::Recipe, Phase::Startup, b.startups)
+        } else {
+            (Phase::Startup, Phase::Recipe, b.startups.saturating_sub(1))
+        };
         let allowed = b.phase == from
             && b.site.as_ref().is_some_and(|s| STARTUP.get(run).is_some_and(|file| s.file.ends_with(file)));
         if allowed {
-            b.phase = if on { Phase::Startup } else { Phase::Recipe };
+            b.phase = to;
             b.startups += usize::from(on);
         }
-        let item = json!({"kind": "startup", "site": b.site(), "on": on});
-        b.push(!allowed, item);
+        b.push(!allowed, "startup", json!({"on": on}));
         allowed
     }).unwrap_or(false)
 }
 
 /// Restores the enclosing site when a top-level form ends.
-pub struct SiteGuard(Option<Option<Rc<Site>>>);
+pub struct SiteGuard(PreviousSite);
+
+enum PreviousSite {
+    Inactive,
+    Restore(Option<Rc<Site>>),
+}
 
 impl Drop for SiteGuard {
     // HOST(pure): the world build's recorder: thread-local state, no host access
     fn drop(&mut self) {
-        if let Some(previous) = self.0.take() {
-            with_build(|b| b.site = previous);
+        if let PreviousSite::Restore(previous) = &mut self.0 {
+            with_build(|b| b.site = previous.take());
         }
     }
 }
@@ -390,17 +407,18 @@ pub fn form_site(file: &Path, line: usize, head: &str) -> SiteGuard {
 // HOST(pure): the world build's recorder: thread-local state, no host access
 pub(crate) fn enter_site(site: impl FnOnce() -> Site) -> SiteGuard {
     if !building() {
-        return SiteGuard(None);
+        return SiteGuard(PreviousSite::Inactive);
     }
     let site = Rc::new(site());
-    SiteGuard(with_build(|b| b.site.replace(site)))
+    let previous = with_build(|b| PreviousSite::Restore(b.site.replace(site)));
+    SiteGuard(previous.unwrap_or(PreviousSite::Inactive))
 }
 
 /// Whether a query of PATH is keyed. A relative PATH resolves against the
 /// working directory, so its query is a P read instead.
 pub(super) fn keyed_path(path: &Path, kind: &str) -> bool {
     if path.is_relative() {
-        p_read(Fact::CurrentDir, format!("working directory, for {kind} {}", bytes(path)));
+        p_read(Fact::CurrentDir, &format!("working directory, for {kind} {}", bytes(path)));
         return false;
     }
     true
@@ -409,13 +427,7 @@ pub(super) fn keyed_path(path: &Path, kind: &str) -> bool {
 /// Record a K fact: KIND with FIELDS and the current site.
 // HOST(pure): the world build's recorder: thread-local state, no host access
 pub(crate) fn record(kind: &str, fields: Json) {
-    with_build(|b| {
-        let mut item = json!({"kind": kind, "site": b.site()});
-        if let Some(obj) = item.as_object_mut() {
-            obj.extend(fields.as_object().cloned().unwrap_or_default());
-        }
-        b.push(false, item);
-    });
+    with_build(|b| b.push(false, kind, fields));
 }
 
 /// Note what the build cannot capture: KIND with FIELDS and the current site.
@@ -425,23 +437,17 @@ pub(crate) fn note_uncaptured(kind: &str, fields: Json) {
     if !capturing() {
         return;
     }
-    with_build(|b| {
-        let mut item = json!({"kind": kind, "site": b.site()});
-        if let Some(obj) = item.as_object_mut() {
-            obj.extend(fields.as_object().cloned().unwrap_or_default());
-        }
-        b.push(true, item);
-    });
+    with_build(|b| b.push(true, kind, fields));
 }
 
 /// A P fact WHAT is read: recorded where a world may hold it, else noted
 /// as not captured.
-pub(super) fn p_read(fact: Fact<'_>, what: String) {
+pub(super) fn p_read(fact: Fact<'_>, what: &str) {
     if !capturing() {
         return;
     }
     // Asked before the build is borrowed: it records, and notes a timer's allowance.
-    let reseed = reseed_reads(&what);
+    let reseed = reseed_reads(what);
     with_build(|b| {
         let site = b.site.as_deref();
         let allowed = match (b.phase, class(fact, site)) {
@@ -451,8 +457,7 @@ pub(super) fn p_read(fact: Fact<'_>, what: String) {
             (Phase::Recipe, _) if reseed => Some("reseed"),
             _ => None,
         };
-        let item = json!({"kind": "p-read", "site": b.site(), "what": what, "allowed": allowed});
-        b.push(allowed.is_none(), item);
+        b.push(allowed.is_none(), "p-read", json!({"what": what, "allowed": allowed}));
     });
 }
 
@@ -463,16 +468,20 @@ pub fn unrecorded<T>(f: impl FnOnce() -> T) -> T {
     if mode() != Mode::Record {
         return f();
     }
-    MODE.with(|m| m.set(Mode::Off));
+    MODE.set(Mode::Off);
     let result = f();
-    MODE.with(|m| m.set(Mode::Record));
+    MODE.set(Mode::Record);
     result
 }
 
 /// PATH is written by this process's own effect: noted in `Mode::Record`.
 pub(super) fn wrote(path: &Path) {
     if mode() == Mode::Record {
-        let path = if path.is_relative() { std::env::current_dir().map(|d| d.join(path)).unwrap_or_else(|_| path.to_owned()) } else { path.to_owned() };
+        let path = if path.is_relative() {
+            std::env::current_dir().map_or_else(|_| path.to_owned(), |d| d.join(path))
+        } else {
+            path.to_owned()
+        };
         with_build(|b| b.written.insert(path));
     }
 }
@@ -513,7 +522,7 @@ pub(super) fn file_read(path: &Path, result: &io::Result<impl AsRef<[u8]>>) {
     }
     // This process's own entries (its umask, its maps): a per-process fact.
     if path.starts_with("/proc/self") {
-        p_read(Fact::Pid, format!("{} read", bytes(path)));
+        p_read(Fact::Pid, &format!("{} read", bytes(path)));
         return;
     }
     let result = match result {
@@ -521,7 +530,7 @@ pub(super) fn file_read(path: &Path, result: &io::Result<impl AsRef<[u8]>>) {
         Err(e) => errno(e),
     };
     if keyed_path(path, "read") {
-        record("file-read", json!({"path": path_json(path), "result": result}));
+        record("file-read", Json::from_iter([("path", path_json(path)), ("result", result)]));
     }
 }
 
@@ -530,7 +539,7 @@ pub(super) fn probed(kind: &str, path: &Path, result: Json) {
         return;
     }
     if keyed_path(path, kind) {
-        record("probe", json!({"probe": kind, "path": path_json(path), "result": result}));
+        record("probe", Json::from_iter([("probe", kind.into()), ("path", path_json(path)), ("result", result)]));
     }
 }
 
@@ -546,7 +555,7 @@ pub(super) fn stat_json(meta: &io::Result<Metadata>) -> Json {
 
 /// A machine or user fact, recorded with its value.
 pub(super) fn host_fact(fact: &str, value: Json) {
-    record("host", json!({"fact": fact, "value": value}));
+    record("host", Json::from_iter([("fact", fact.into()), ("value", value)]));
 }
 
 // Replay.
@@ -594,7 +603,7 @@ pub fn replay(record: &Json) -> Option<Json> {
     use std::os::unix::ffi::OsStringExt;
     let kind = record["kind"].as_str()?;
     let path = || decoded(&record["path"]).map(|bytes| PathBuf::from(OsString::from_vec(bytes)));
-    let saved = (mode(), BUILD.with(|b| b.borrow_mut().take()));
+    let saved = (mode(), BUILD.take());
     enter_build(Pinned { clock: SystemTime::UNIX_EPOCH, pid: 0, seed: [0; 4] });
     begin_recipe();
     let asked = (|| -> Option<()> {
@@ -616,8 +625,8 @@ pub fn replay(record: &Json) -> Option<Json> {
         Some(())
     })();
     let trace = leave_build();
-    MODE.with(|m| m.set(saved.0));
-    BUILD.with(|b| *b.borrow_mut() = saved.1);
+    MODE.set(saved.0);
+    BUILD.set(saved.1);
     asked?;
     let mut answer = trace?["records"].as_array()?.iter()
         .find(|r| r["kind"] == record["kind"] && r["probe"] == record["probe"] && r["fact"] == record["fact"])?.clone();
@@ -658,7 +667,7 @@ fn replay_probe(kind: &str, path: PathBuf) -> Option<()> {
 fn replay_env(record: &Json) -> Option<()> {
     use super::env::{self, EnvList};
     let name = decoded(&record["name"])?;
-    MODE.with(|m| m.set(Mode::Record));
+    MODE.set(Mode::Record);
     match record["form"].as_str()? {
         "host" => { let _ = env::getenv(std::str::from_utf8(&name).ok()?); }
         "process" => env::lisp_env(EnvList::Process, &name),
@@ -691,9 +700,9 @@ fn ask_user_db(key: &Json) -> Option<()> {
     if let Some(list) = key.as_str() {
         match list { "users" => { process::account_names(false); } "groups" => { process::account_names(true); } _ => return None }
     } else if let Some(uid) = key["uid"].as_u64() {
-        let _ = process::user_by_uid(uid as u32, 1 << 16);
+        let _ = process::user_by_uid(super::low_word(uid), 1 << 16);
     } else if let Some(gid) = key["gid"].as_u64() {
-        let _ = process::group_by_gid(gid as u32, 1 << 16);
+        let _ = process::group_by_gid(super::low_word(gid), 1 << 16);
     } else if key.get("group").is_some() {
         let _ = process::group_by_name(&std::ffi::CString::new(decoded(&key["group"])?).ok()?, 1 << 16);
     } else {
@@ -713,6 +722,29 @@ pub fn keyed(record: &Json) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_sites_restore_the_outer_site_and_keep_first_occurrences() {
+        let inactive = form_site(Path::new("other.el"), 1, "(ignored)");
+        enter_build(Pinned { clock: SystemTime::UNIX_EPOCH, pid: 0, seed: [0; 4] });
+        {
+            let _outer = form_site(Path::new("outer.el"), 1, "(outer)");
+            drop(inactive);
+            host_fact("question", json!(1));
+            {
+                let _inner = form_site(Path::new("inner.el"), 1, "(inner)");
+                host_fact("question", json!(1));
+            }
+            host_fact("question", json!(1));
+            host_fact("question", json!(2));
+        }
+        host_fact("question", json!(1));
+        let trace = leave_build().expect("a build trace");
+        let facts: Vec<_> = trace["records"].as_array().unwrap().iter()
+            .map(|r| (r["site"]["form"].as_str(), r["value"].as_u64()))
+            .collect();
+        assert_eq!(facts, [(Some("(outer)"), Some(1)), (Some("(inner)"), Some(1)), (Some("(outer)"), Some(2)), (None, Some(1))]);
+    }
 
     /// A file's stat holds whatever its device and inode, which a copy
     /// changes; any other field still decides, and other kinds compare whole.

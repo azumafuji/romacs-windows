@@ -162,7 +162,7 @@ pub fn boot_clock() -> Option<Duration> {
 // HOST(pure): a clock, a meter or entropy: a query
 #[must_use]
 pub fn memory_info() -> Option<[u64; 4]> {
-    p_read(Fact::Machine, "memory-info".into());
+    p_read(Fact::Machine, "memory-info");
     crate::host_calls::counted("memory-info", || {
         let si = rustix::system::sysinfo();
         let unit = u64::from(si.mem_unit);
@@ -175,7 +175,7 @@ pub fn memory_info() -> Option<[u64; 4]> {
 // HOST(pure): a clock, a meter or entropy: a query
 #[must_use]
 pub fn load_average() -> Option<Vec<f64>> {
-    p_read(Fact::Machine, "load-average".into());
+    p_read(Fact::Machine, "load-average");
     crate::host_calls::counted("load-average", || {
         #[expect(clippy::cast_precision_loss, reason = "getloadavg rounds the kernel's fixed-point word to double before scaling")]
         let loads = rustix::system::sysinfo().loads.map(|load| load as f64 / 65_536.0);
@@ -204,7 +204,7 @@ pub fn zone_file(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
 // HOST(pure): a clock, a meter or entropy: a query
 pub fn clock() -> SystemTime {
     if capturing() {
-        p_read(Fact::Clock, "clock".into());
+        p_read(Fact::Clock, "clock");
         return pinned_clock();
     }
     crate::host_calls::counted("clock", SystemTime::now)
@@ -219,7 +219,7 @@ pub fn clock() -> SystemTime {
 // HOST(pure): a clock, a meter or entropy: a query
 pub fn run_time() -> io::Result<Duration> {
     if capturing() {
-        p_read(Fact::Monotonic, "run time".into());
+        p_read(Fact::Monotonic, "run time");
         return Ok(Duration::ZERO);
     }
     crate::host_calls::counted("run-time", live_run_time)
@@ -238,7 +238,7 @@ pub(crate) fn live_run_time() -> io::Result<Duration> {
 #[must_use]
 pub fn monotonic() -> Instant {
     if building() {
-        p_read(Fact::Monotonic, "monotonic clock".into());
+        p_read(Fact::Monotonic, "monotonic clock");
     }
     romacs_display_protocol::call_count::count_monotonic();
     Instant::now()
@@ -268,7 +268,7 @@ pub fn stat_clock() -> Option<Instant> {
 // HOST(pure): a clock, a meter or entropy: a query
 pub fn random_seed() -> io::Result<[u8; 4]> {
     if capturing() {
-        p_read(Fact::Seed, "random seed".into());
+        p_read(Fact::Seed, "random seed");
         return Ok(pinned_seed());
     }
     let mut bytes = [0u8; 4];

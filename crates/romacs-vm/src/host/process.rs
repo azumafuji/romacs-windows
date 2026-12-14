@@ -40,7 +40,7 @@ pub fn event_line(tag: &str, value: &Json) {
 // HOST(pure): a process, user or system query
 pub fn current_dir() -> io::Result<PathBuf> {
     if building() {
-        p_read(Fact::CurrentDir, "working directory".into());
+        p_read(Fact::CurrentDir, "working directory");
     }
     crate::host_calls::counted("cwd", std::env::current_dir)
 }
@@ -61,7 +61,7 @@ pub fn current_exe() -> io::Result<PathBuf> {
 // HOST(pure): a process, user or system query
 pub fn pid() -> u32 {
     if capturing() {
-        p_read(Fact::Pid, "pid".into());
+        p_read(Fact::Pid, "pid");
         return pinned_pid();
     }
     crate::host_calls::counted("pid", std::process::id)
@@ -169,7 +169,9 @@ pub fn egid() -> u32 {
 // HOST(block): an NSS lookup, which can wait on sssd or LDAP
 pub fn user_by_uid(uid: u32, buffer: usize) -> Result<Passwd, i32> {
     let result = blocking("getpwuid", "block", || sys::passwd(Ok(uid), buffer));
-    user_db(json!({"uid": uid}), &result);
+    if building() {
+        user_db(json!({"uid": uid}), &result);
+    }
     result
 }
 
@@ -181,20 +183,35 @@ pub fn user_by_uid(uid: u32, buffer: usize) -> Result<Passwd, i32> {
 // HOST(block): an NSS lookup, which can wait on sssd or LDAP
 pub fn user_by_name(name: &CStr, buffer: usize) -> Result<Passwd, i32> {
     let result = blocking("getpwnam", "block", || sys::passwd(Err(name), buffer));
-    user_db(json!({"name": encoded(name.to_bytes())}), &result);
+    if building() {
+        user_db(json!({"name": encoded(name.to_bytes())}), &result);
+    }
     result
 }
 
 /// A user-database answer, recorded as a digest of the fields read.
 fn user_db(key: Json, result: &Result<Passwd, i32>) {
-    if building() {
-        let result = match result {
-            Ok(p) => json!(crate::digest::sha256_hex(&[Some(p.uid.to_string().as_bytes()), p.name.as_deref(), Some(&p.gecos), p.dir.as_deref()].map(|f| f.map(<[u8]>::to_vec)).iter()
-                .flat_map(|f| f.as_ref().map_or(vec![0xff], |f| [f.as_slice(), &[0]].concat())).collect::<Vec<u8>>())),
-            Err(status) => json!({"status": status}),
-        };
-        record("user-db", json!({"key": key, "result": result}));
+    let result = match result {
+        Ok(p) => Json::String(passwd_digest(p)),
+        Err(status) => json!({"status": status}),
+    };
+    record("user-db", Json::from_iter([("key", key), ("result", result)]));
+}
+
+/// The recorded format ends each present field with NUL. An absent
+/// field contributes a single 0xff, distinct from an empty field.
+fn passwd_digest(entry: &Passwd) -> String {
+    let uid = entry.uid.to_string();
+    let mut bytes = Vec::new();
+    for field in [Some(uid.as_bytes()), entry.name.as_deref(), Some(entry.gecos.as_slice()), entry.dir.as_deref()] {
+        if let Some(field) = field {
+            bytes.extend_from_slice(field);
+            bytes.push(0);
+        } else {
+            bytes.push(0xff);
+        }
     }
+    crate::digest::sha256_hex(&bytes)
 }
 
 /// Look up the group name for GID with BUFFER bytes for `getgrgid_r`.
@@ -254,7 +271,7 @@ pub fn system_name() -> io::Result<String> {
     let result = std::fs::read_to_string("/proc/sys/kernel/hostname");
     if building() {
         if is_baked_system_name() && capturing() {
-            p_read(Fact::SystemName, "system-name".into());
+            p_read(Fact::SystemName, "system-name");
         } else {
             host_fact("system-name", match &result { Ok(name) => json!(name), Err(e) => errno(e) });
         }
@@ -277,7 +294,7 @@ pub enum Processors {
 // HOST(pure): a process, user or system query
 #[must_use]
 pub fn processors(set: Processors) -> u64 {
-    p_read(Fact::Processors, "processors".into());
+    p_read(Fact::Processors, "processors");
     crate::host_calls::counted("processors", || count_processors(set))
 }
 
@@ -614,4 +631,17 @@ pub fn sqlite_open(name: &[u8]) -> io::Result<()> {
 // HOST(acquisition): the world build's guard on foreign calls; the call is classed where it runs
 pub fn foreign(what: impl FnOnce() -> String) -> io::Result<()> {
     gate(|| format!("foreign {}", what()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passwd_facts_keep_the_field_boundaries_and_absent_fields() {
+        let entry = Passwd { uid: 42, name: Some(b"me".to_vec()), gecos: Vec::new(), dir: None };
+        assert_eq!(passwd_digest(&entry), crate::digest::sha256_hex(b"42\0me\0\0\xff"));
+        let entry = Passwd { name: None, gecos: vec![0xfe], dir: Some(Vec::new()), ..entry };
+        assert_eq!(passwd_digest(&entry), crate::digest::sha256_hex(b"42\0\xff\xfe\0\0"));
+    }
 }
