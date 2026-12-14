@@ -4349,6 +4349,13 @@ and agenda spans 7 or 14 days.")
 (defvar org-starting-day nil) ; local variable in the agenda buffer
 (defvar org-arg-loc nil) ; local variable
 
+(defun org-agenda--concat-chunks (chunks)
+  "Concatenate reversed list of entry lists CHUNKS without mutating inputs."
+  (let (res)
+    (dolist (chunk (nreverse chunks) (nreverse res))
+      (dolist (item chunk)
+        (push item res)))))
+
 ;;;###autoload
 (defun org-agenda-list (&optional arg start-day span with-hour)
   "Produce a daily/weekly view from all files in variable `org-agenda-files'.
@@ -4491,7 +4498,8 @@ items if they have an hour specification like [h]h:mm."
 		(setq rtn (apply #'org-agenda-get-day-entries
 				 file date
 				 org-agenda-entry-types)))))
-	    (setq rtnall (append rtnall rtn)))) ;; all entries
+	    (when rtn (push rtn rtnall)))) ;; all entries
+	(setq rtnall (org-agenda--concat-chunks rtnall))
 	(when (or rtnall org-agenda-show-all-dates)
 	  (setq day-cnt (1+ day-cnt))
 	  (insert
@@ -4865,7 +4873,8 @@ is active."
 			(push txt ee)
 			(goto-char (max (1- end) last-search-end))))))))))
 	(setq rtn (nreverse ee))
-	(setq rtnall (append rtnall rtn)))
+	(when rtn (push rtn rtnall)))
+      (setq rtnall (org-agenda--concat-chunks rtnall))
       (org-agenda--insert-overriding-header
 	(with-temp-buffer
 	  (insert "Search words: ")
@@ -4971,7 +4980,8 @@ for a keyword.  A numeric prefix directly selects the Nth keyword in
 	(catch 'nextfile
 	  (org-check-agenda-file file)
 	  (setq todo-entries (org-agenda-get-day-entries file today :todo))
-	  (setq all-todo-entries (append all-todo-entries todo-entries))))
+	  (when todo-entries (push todo-entries all-todo-entries))))
+      (setq all-todo-entries (org-agenda--concat-chunks all-todo-entries))
       (org-agenda--insert-overriding-header
         (with-temp-buffer
 	  (insert "Global list of TODO items of type: ")
@@ -5061,9 +5071,10 @@ The prefix arg TODO-ONLY limits the search to TODO entries."
 			 (error "No such file %s" file)))
 	  (if (not buffer)
 	      ;; If file does not exist, error message to agenda
-	      (setq rtn (list
-			 (format "ORG-AGENDA-ERROR: No such org-file %s" file))
-		    rtnall (append rtnall rtn))
+	      (push (setq rtn
+			  (list
+			   (format "ORG-AGENDA-ERROR: No such org-file %s" file)))
+		    rtnall)
 	    (with-current-buffer buffer
 	      (unless (derived-mode-p 'org-mode)
 		(error "Agenda file %s is not in Org mode" file))
@@ -5076,7 +5087,8 @@ The prefix arg TODO-ONLY limits the search to TODO entries."
 		  (setq rtn (org-scan-tags 'agenda
 					   matcher
 					   org--matcher-tags-todo-only))
-		  (setq rtnall (append rtnall rtn))))))))
+		  (when rtn (push rtn rtnall))))))))
+      (setq rtnall (org-agenda--concat-chunks rtnall))
       (org-agenda--insert-overriding-header
         (with-temp-buffer
 	  (insert "Headlines with TAGS match: ")

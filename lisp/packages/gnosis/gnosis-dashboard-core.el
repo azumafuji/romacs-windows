@@ -175,6 +175,25 @@ Refuse to reuse unrelated or file-visiting buffers with the same name."
 (defvar-local gnosis-dashboard--selected-ids nil
   "Selected IDs in this dashboard buffer.")
 
+(defvar-local gnosis-dashboard--selected-set nil
+  "Cached `equal' hash set for `gnosis-dashboard--selected-ids'.")
+
+(defvar-local gnosis-dashboard--selected-set-source nil
+  "List identity (`eq') cached in `gnosis-dashboard--selected-set'.")
+
+(defun gnosis-dashboard--selected-table ()
+  "Return an `equal' hash set matching `gnosis-dashboard--selected-ids'."
+  (unless (and gnosis-dashboard--selected-set
+               (eq gnosis-dashboard--selected-set-source
+                   gnosis-dashboard--selected-ids))
+    (let ((set (make-hash-table :test 'equal
+                                :size (length gnosis-dashboard--selected-ids))))
+      (dolist (id gnosis-dashboard--selected-ids)
+        (puthash id t set))
+      (setq gnosis-dashboard--selected-set set
+            gnosis-dashboard--selected-set-source gnosis-dashboard--selected-ids)))
+  gnosis-dashboard--selected-set)
+
 
 
 (defvar-local gnosis-dashboard--history nil
@@ -415,7 +434,9 @@ Detaching the file must not revive the former database or selection."
   (gnosis-dashboard--cancel-load)
   (setq gnosis-dashboard--buffer-owner nil
         gnosis-dashboard--database nil
-        gnosis-dashboard--selected-ids nil))
+        gnosis-dashboard--selected-ids nil
+        gnosis-dashboard--selected-set nil
+        gnosis-dashboard--selected-set-source nil))
 
 (defun gnosis-dashboard--refresh-entries ()
   "Read current collection data before native revert redraws the table.
@@ -431,7 +452,7 @@ once the fresh query succeeds, so canceled callbacks cannot append stale data."
     (gnosis-dashboard--cancel-load)
     (setq gnosis-dashboard--selected-ids
           (and (eq database gnosis-dashboard--database)
-               (seq-intersection gnosis-dashboard--selected-ids ids #'equal))
+               (gnosis-dashboard--keep gnosis-dashboard--selected-ids ids))
           gnosis-dashboard--database database
           tabulated-list-entries entries
           tabulated-list--original-order (make-hash-table :test 'eq))
@@ -462,7 +483,9 @@ once the fresh query succeeds, so canceled callbacks cannot append stale data."
   (setq tabulated-list-padding 2
         tabulated-list-entries nil
 	tabulated-list-sort-key nil
-	gnosis-dashboard--selected-ids nil)
+	gnosis-dashboard--selected-ids nil
+	gnosis-dashboard--selected-set nil
+	gnosis-dashboard--selected-set-source nil)
   (display-line-numbers-mode 0))
 
 (defun gnosis-dashboard--row-end ()
@@ -498,8 +521,7 @@ unmarked rows and the header."
   "Project selected IDs onto newly rendered rows between BEG and END."
   (remove-overlays beg end 'gnosis-mark t)
   (when gnosis-dashboard--selected-ids
-    (let ((selected (make-hash-table :test 'equal)))
-      (dolist (id gnosis-dashboard--selected-ids) (puthash id t selected))
+    (let ((selected (gnosis-dashboard--selected-table)))
       (save-excursion
         (goto-char beg)
         (while (< (point) end)
@@ -533,7 +555,7 @@ shown, refuse."
     (if entry
         (let ((beg (line-beginning-position))
               (end (gnosis-dashboard--row-end)))
-          (if (member id gnosis-dashboard--selected-ids)
+          (if (gethash id (gnosis-dashboard--selected-table))
               (progn
                 (remove-overlays beg end 'gnosis-mark t)
 		(setq gnosis-dashboard--selected-ids
@@ -558,8 +580,9 @@ shown, refuse."
   (gnosis-dashboard--check-rendering)
   (if-let* ((id (tabulated-list-get-id)))
       (progn
-        (setq gnosis-dashboard--selected-ids
-              (remove id gnosis-dashboard--selected-ids))
+        (when (gethash id (gnosis-dashboard--selected-table))
+          (setq gnosis-dashboard--selected-ids
+                (remove id gnosis-dashboard--selected-ids)))
         (remove-overlays (line-beginning-position) (gnosis-dashboard--row-end)
                          'gnosis-mark t)
         (forward-line 1))
