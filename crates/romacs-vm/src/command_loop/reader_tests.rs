@@ -244,3 +244,59 @@ fn discard_input_drains_host_input() {
     assert!(queued.lock().unwrap().is_empty());
     assert_eq!(shown(&mut vm, "(input-pending-p)"), "nil");
 }
+
+#[test]
+fn translations_can_shrink_then_expand_past_the_binding() {
+    // The first read declares the translation maps special before this let.
+    let mut vm = moving_vm();
+    let got = shown(&mut vm, "(progn
+        (use-local-map (make-sparse-keymap))
+        (define-key (current-local-map) [f5] 'done)
+        (let ((input-decode-map (make-sparse-keymap))
+              (local-function-key-map (make-sparse-keymap))
+              (key-translation-map (make-sparse-keymap))
+              (unread-command-events (list 'f90 'f91 'f12)))
+          (define-key input-decode-map [f90 f91] [f92])
+          (define-key local-function-key-map [f92] [f93 f94])
+          (define-key key-translation-map [f93 f94] [f5 f6])
+          (list (read-key-sequence-vector nil) romacs--key-sequence-command
+                (this-command-keys-vector) (this-single-command-raw-keys) unread-command-events)))");
+    vm.set_gc_stress(0);
+    assert_eq!(got, "([f5 f6] done [f5 f6] [f90 f91] (f12))");
+}
+
+#[test]
+fn a_command_watcher_invalidates_the_remapping_across_a_collection() {
+    let mut vm = moving_vm();
+    let got = shown(&mut vm, "(progn
+        (use-local-map (make-sparse-keymap))
+        (define-key (current-local-map) [f5] 'forward-char)
+        (define-key (current-local-map) [remap forward-char] 'before)
+        (add-variable-watcher 'romacs--key-sequence-command
+          (lambda (&rest _)
+            (garbage-collect)
+            (define-key (current-local-map) [remap forward-char] 'after)))
+        (let ((unread-command-events (list 'f5)))
+          (list (read-key-sequence-vector nil) romacs--key-sequence-command romacs--key-sequence-remapped)))");
+    vm.set_gc_stress(0);
+    assert_eq!(got, "([f5] forward-char after)");
+}
+
+#[test]
+fn a_reduced_click_survives_a_filter_without_rewriting_the_record() {
+    let mut vm = moving_vm();
+    let got = shown(&mut vm, "(progn
+        (use-local-map (make-sparse-keymap))
+        (define-key (current-local-map) [mouse-9]
+          (list 'menu-item \"x\" 'ignore :filter (lambda (binding) (garbage-collect) binding)))
+        (let* ((position (list (selected-window) 1))
+               (click (list 'triple-mouse-9 position 3))
+               (unread-command-events (list click 'f12)))
+          (list (equal (read-key-sequence-vector nil) (vector (list 'mouse-9 position)))
+                romacs--key-sequence-command
+                (eq click (aref (this-command-keys-vector) 0))
+                (eq click (aref (this-single-command-raw-keys) 0))
+                unread-command-events)))");
+    vm.set_gc_stress(0);
+    assert_eq!(got, "(t ignore t t (f12))");
+}
