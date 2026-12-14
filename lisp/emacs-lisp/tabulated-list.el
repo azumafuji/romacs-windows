@@ -1170,54 +1170,15 @@ SORT-FUNCTION is a function to sort groups in the tree
       (setq tree (tabulated-list-groups-sort tree sort-function)))
     (tabulated-list-groups-flatten tree)))
 
-(defun tabulated-list--trie-lookup (node key)
-  "Look up live child for KEY under trie NODE."
-  (let ((table (aref node 0)))
-    (if table
-        (gethash key table)
-      (cdr (assoc key (aref node 1))))))
-
-(defun tabulated-list--trie-find-archived (node path)
-  "Return existing leaf node for non-empty PATH under archived children of NODE."
-  (let ((cur node)
-        (seg (car path))
-        (found nil))
-    (let ((layers (aref cur 4)))
-      (while (and layers (not found))
-        (let* ((layer (car layers))
-               (tbl (car layer)))
-          (setq found (if tbl (gethash seg tbl) (cdr (assoc seg (cdr layer))))
-                layers (cdr layers)))))
-    (setq cur found
-          path (cdr path))
-    (while (and cur path)
-      (let* ((k (car path))
-             (next (tabulated-list--trie-lookup cur k)))
-        (unless next
-          (let ((layers (aref cur 4)))
-            (while (and layers (not next))
-              (let* ((layer (car layers))
-                     (tbl (car layer)))
-                (setq next (if tbl (gethash k tbl) (cdr (assoc k (cdr layer))))
-                      layers (cdr layers))))))
-        (setq cur next
-              path (cdr path))))
-    (and cur (aref cur 2) cur)))
-
-(defun tabulated-list--trie-archive-children (node)
-  "Detach live children of trie NODE into its archive slot."
-  (when (aref node 1)
-    (aset node 4 (cons (cons (aref node 0) (aref node 1)) (aref node 4)))
-    (aset node 0 nil)
-    (aset node 1 nil)))
-
 (defun tabulated-list--trie-child (node key)
   "Return or create live child of trie NODE for KEY."
-  (let ((child (tabulated-list--trie-lookup node key)))
+  (let* ((table (aref node 0))
+         (child (if table
+                    (gethash key table)
+                  (cdr (assoc key (aref node 1))))))
     (unless child
-      (setq child (vector nil nil nil 0 nil))
-      (let ((order (cons (cons key child) (aref node 1)))
-            (table (aref node 0)))
+      (setq child (vector nil nil nil))
+      (let ((order (cons (cons key child) (aref node 1))))
         (aset node 1 order)
         (cond
          (table
@@ -1229,24 +1190,24 @@ SORT-FUNCTION is a function to sort groups in the tree
           (aset node 0 table)))))
     child))
 
-(defun tabulated-list--trie-add-entry (node entry)
-  "Add ENTRY to leaf trie NODE if not already present (under `eql')."
-  (let ((set (aref node 3)))
+(defun tabulated-list--bucket-add (bucket entry)
+  "Add ENTRY to BUCKET if not already present (under `eql')."
+  (let ((set (aref bucket 1)))
     (if (hash-table-p set)
         (unless (gethash entry set)
           (puthash entry t set)
-          (aset node 2 (cons entry (aref node 2))))
-      (let ((entries (aref node 2)))
+          (aset bucket 0 (cons entry (aref bucket 0))))
+      (let ((entries (aref bucket 0)))
         (unless (memql entry entries)
           (setq entries (cons entry entries))
-          (aset node 2 entries)
+          (aset bucket 0 entries)
           (setq set (1+ set))
           (if (> set 4)
               (let ((ht (make-hash-table :test #'eql)))
                 (dolist (e entries)
                   (puthash e t ht))
-                (aset node 3 ht))
-            (aset node 3 set)))))))
+                (aset bucket 1 ht))
+            (aset bucket 1 set)))))))
 
 (defun tabulated-list--trie-materialize (node)
   "Convert trie NODE into the categorized alist/vector tree."
@@ -1255,7 +1216,7 @@ SORT-FUNCTION is a function to sort groups in the tree
               (cons (car pair)
                     (if (aref child 1)
                         (tabulated-list--trie-materialize child)
-                      (vconcat (nreverse (aref child 2)))))))
+                      (vconcat (nreverse (aref (aref child 2) 0)))))))
           (nreverse (aref node 1))))
 
 (defun tabulated-list-groups-categorize (entries path-function)
@@ -1264,34 +1225,25 @@ On each entry from ENTRIES apply PATH-FUNCTION that should return a list of
 paths that the entry has on the group tree that means that every entry
 can belong to multiple categories.  Every path is a list of strings
 where every string is an outline heading at increasing level of deepness."
-  (let ((root (vector nil nil nil 0 nil)))
+  (let ((root (vector nil nil nil))
+        (path-hash (make-hash-table :test #'equal)))
     (dolist (entry entries)
       (dolist (path (funcall path-function entry))
-        (if (null path)
-            (progn
-              (unless (aref root 2)
-                (tabulated-list--trie-archive-children root))
-              (tabulated-list--trie-add-entry root entry))
-          (let ((node root)
-                (rest path)
-                (archived-leaf nil))
-            (while (and rest (not archived-leaf))
-              (let* ((seg (car rest))
-                     (next (tabulated-list--trie-lookup node seg)))
-                (if next
-                    (setq node next
-                          rest (cdr rest))
-                  (if (and (aref node 4)
-                           (setq archived-leaf
-                                 (tabulated-list--trie-find-archived node rest)))
-                      nil
-                    (setq node (tabulated-list--trie-child node seg)
-                          rest (cdr rest))))))
-            (if archived-leaf
-                (tabulated-list--trie-add-entry archived-leaf entry)
-              (unless (aref node 2)
-                (tabulated-list--trie-archive-children node))
-              (tabulated-list--trie-add-entry node entry))))))
+        (let ((bucket (gethash path path-hash)))
+          (if bucket
+              (tabulated-list--bucket-add bucket entry)
+            (setq bucket (vector (list entry) 1))
+            (puthash path bucket path-hash)
+            (if (null path)
+                (progn
+                  (aset root 0 nil)
+                  (aset root 1 nil))
+              (let ((node root))
+                (dolist (seg path)
+                  (setq node (tabulated-list--trie-child node seg)))
+                (aset node 0 nil)
+                (aset node 1 nil)
+                (aset node 2 bucket)))))))
     (tabulated-list--trie-materialize root)))
 
 (defun tabulated-list-groups-sort (tree sort-function &optional level)

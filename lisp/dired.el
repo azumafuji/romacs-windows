@@ -4358,9 +4358,19 @@ only the marked files, or none if no files are marked."
                 (forward-line 1)))))
         (when (and (> (hash-table-count fn-set) 0)
                    (dired--find-hidden-pos (point-min) (point-max)))
-          (maphash (lambda (_norm fn) (dired-remove-entry fn)) fn-set))
+          (maphash (lambda (_norm fn)
+                     (condition-case err
+                         (dired-remove-entry fn)
+                       (error
+                        (dired-log "%s: %s\n"
+                                   (car err) (error-message-string err)))))
+                   fn-set))
         (dolist (fn (nreverse fns))
-          (dired-clean-up-after-deletion fn))))))
+          (condition-case err
+              (dired-clean-up-after-deletion fn)
+            (error
+             (dired-log "%s: %s\n"
+                        (car err) (error-message-string err)))))))))
 
 (defun dired--record-other-buffer-deletions (cur-buf fn count pending)
   "Propagate deletion of FN to other Dired buffers besides CUR-BUF."
@@ -4433,7 +4443,13 @@ only the marked files, or none if no files are marked."
                                (length failures) count)
                        failures))))
               (when (and pending (> (hash-table-count pending) 0))
-                (maphash #'dired--flush-deleted-entries pending)))))
+                (maphash (lambda (buf fns)
+                           (condition-case err
+                               (dired--flush-deleted-entries buf fns)
+                             (error
+                              (dired-log "%s: %s\n"
+                                         (car err) (error-message-string err)))))
+                         pending)))))
       (message "(No deletions performed)")))
   (dired-move-to-filename))
 

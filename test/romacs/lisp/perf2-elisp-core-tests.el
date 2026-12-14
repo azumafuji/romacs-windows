@@ -284,37 +284,29 @@
     (should (vectorp (cdr (assoc "All" res))))
     (should (equal (mapcar #'car (cdr (assoc "G0" res))) '("even" "odd")))
     (should (equal (mapcar #'car (append (cdr (assoc "even" (cdr (assoc "G0" res)))) nil))
-                   '(0 14))))
-  (let ((pref (tabulated-list-groups-categorize
-               '(e1 e2)
-               (lambda (e) (if (eq e 'e1) '(("A")) '(("A" "B")))))))
-    (should (equal pref '(("A" ("B" . [e2]))))))
-  (should (equal (tabulated-list-groups-categorize
-                  '(e1 e2)
-                  (lambda (e) (if (eq e 'e1) '(("A" "B")) '(("A")))))
-                 '(("A" . [e2]))))
-  (should (equal (tabulated-list-groups-categorize
-                  '(e1 e2 e3)
-                  (lambda (e) (cond ((eq e 'e1) '(("A" "B")))
-                                    ((eq e 'e2) '(("A")))
-                                    (t '(("A" "B"))))))
-                 '(("A" . [e2]))))
-  (should (equal (tabulated-list-groups-categorize
-                  '(e1 e2 e3)
-                  (lambda (e) (cond ((eq e 'e1) '(("A")))
-                                    ((eq e 'e2) '(nil))
-                                    (t '(("B"))))))
-                 '(("B" . [e3]))))
-  (should (null (tabulated-list-groups-categorize
-                 '(e1 e2)
-                 (lambda (e) (if (eq e 'e1) '(("A")) '(nil))))))
-  (should (equal (tabulated-list-groups-categorize
-                  '(e1 e2 e3 e4)
-                  (lambda (e) (cond ((eq e 'e1) '(("A")))
-                                    ((eq e 'e2) '(nil))
-                                    ((eq e 'e3) '(("B")))
-                                    (t '(nil)))))
-                 '(("B" . [e3])))))
+                   '(0 14)))))
+
+(ert-deftest perf2-tabulated-list-prefix-and-nil-path-parity ()
+  "Verify `tabulated-list-groups-categorize' on strict prefixes and nil paths."
+  (dolist (case
+           '((((e1 ("A")) (e2 ("A" "B"))) . (("A" ("B" . [e2]))))
+             (((e1 ("A" "B")) (e2 ("A"))) . (("A" . [e2])))
+             (((e1 ("A" "B")) (e2 ("A")) (e3 ("A" "B"))) . (("A" . [e2])))
+             (((e1 ("A")) (e2 nil) (e3 ("B"))) . (("B" . [e3])))
+             (((e1 ("A")) (e2 nil)) . nil)
+             (((e1 ("A")) (e2 nil) (e3 ("B")) (e4 nil)) . (("B" . [e3])))
+             (((e1 ("A" "B")) (e2 nil) (e3 ("A" "C")) (e4 ("A" "B")))
+              . (("A" ("C" . [e3]))))
+             (((e1 ("A")) (e2 nil) (e3 ("A" "B")) (e4 ("A")))
+              . (("A" ("B" . [e3]))))
+             (((e1 ("A" "B" "C")) (e2 ("A" "B")) (e3 ("A"))
+               (e4 ("A" "B" "D")) (e5 ("A" "B")))
+              . (("A" ("B" ("D" . [e4])))))))
+    (let ((pairs (car case)))
+      (should (equal (tabulated-list-groups-categorize
+                      (mapcar #'car pairs)
+                      (lambda (e) (cdr (assq e pairs))))
+                     (cdr case))))))
 
 (ert-deftest perf2-dom-traversal-parity ()
   "Verify `dom-by-tag', `dom-search', `dom-strings', `dom-elements', `dom-texts'."
@@ -465,6 +457,40 @@
         (when (buffer-live-p b1) (kill-buffer b1))
         (when (buffer-live-p b2) (kill-buffer b2))
         (delete-directory dir t)))))
+
+(ert-deftest perf2-dired-deferred-flush-hidden-subdir-no-escape ()
+  "Verify deleting 10 files from s1 while parent buffer hides s1 does not error."
+  (let* ((dir (make-temp-file "perf2-hdefer-" t))
+         (s1 (expand-file-name "s1" dir))
+         (s2 (expand-file-name "s2" dir))
+         parent sub files)
+    (unwind-protect
+        (progn
+          (make-directory s1)
+          (make-directory s2)
+          (dotimes (i 10)
+            (push (perf2-test--touch s1 (format "k%02d.txt" i) "x") files))
+          (perf2-test--touch s2 "keep.txt" "x")
+          (setq files (nreverse files)
+                parent (dired-noselect dir))
+          (with-current-buffer parent
+            (dired-insert-subdir s1)
+            (dired-insert-subdir s2)
+            (dired-goto-subdir s1)
+            (dired-hide-subdir 1))
+          (setq sub (dired-noselect s1))
+          (with-current-buffer sub
+            (let ((inhibit-read-only t))
+              (dired-mark-remembered (mapcar (lambda (f) (cons f ?*)) files)))
+            (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+              (dired-do-delete 'marked)))
+          (dolist (f files)
+            (should-not (file-exists-p f)))
+          (with-current-buffer parent
+            (should (dired-goto-file (expand-file-name "keep.txt" s2)))))
+      (when (buffer-live-p sub) (kill-buffer sub))
+      (when (buffer-live-p parent) (kill-buffer parent))
+      (delete-directory dir t))))
 
 (ert-deftest perf2-minibuffer-group-by-parity ()
   "Verify `minibuffer--group-by' on small, large, nil-key, and propertized inputs."
