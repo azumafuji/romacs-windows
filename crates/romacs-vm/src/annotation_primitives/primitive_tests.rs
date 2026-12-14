@@ -3,9 +3,10 @@ use crate::{
     annotations::{Marker, Overlay},
     coordinates::{ByteOffset, CharOffset},
     data::{self, Object},
+    properties::Key,
     text,
 };
-use romacs_store::Bias;
+use romacs_store::{AnchorId, Bias};
 
 #[test]
 fn keymap_query_preserves_the_threaded_register_allocation() {
@@ -29,6 +30,19 @@ fn keymap_query_preserves_the_threaded_register_allocation() {
     assert!(vm.mutator.stack.is_empty());
 }
 
+fn install_markers(buffer: &mut annotations::AnnotatedBuffer, expected: &[(usize, Bias)]) -> Vec<AnchorId> {
+    expected
+        .iter()
+        .enumerate()
+        .map(|(i, &(p, b))| {
+            let byte = buffer.byte_of_char(CharOffset(p)).unwrap();
+            let id = AnchorId { origin: 0, serial: u32::try_from(i + 1).unwrap() };
+            crate::text::apply_store_marker(buffer.store_mut(), id, Some((byte.0, b))).unwrap();
+            id
+        })
+        .collect()
+}
+
 #[test]
 fn mixed_buffer_anchor_coordinates_across_directory_boundaries() {
     let source = "English Ελληνικά Кириллица\n".repeat(600);
@@ -38,16 +52,7 @@ fn mixed_buffer_anchor_coordinates_across_directory_boundaries() {
         .step_by(5)
         .map(|p| (p, if p & 1 == 0 { Bias::Left } else { Bias::Right }))
         .collect();
-    let handles: Vec<_> = expected
-        .iter()
-        .enumerate()
-        .map(|(i, &(p, b))| {
-            let byte = buffer.byte_of_char(CharOffset(p)).unwrap();
-            let id = romacs_store::AnchorId { origin: 0, serial: i as u32 + 1 };
-            crate::text::apply_store_marker(buffer.store_mut(), id, Some((byte.0, b))).unwrap();
-            id
-        })
-        .collect();
+    let handles = install_markers(&mut buffer, &expected);
     for step in 0..80 {
         let a = 480 + step * 3;
         let b = a + 35;
@@ -73,41 +78,26 @@ fn mixed_buffer_anchor_coordinates_across_directory_boundaries() {
         }
     }
 }
-#[test]
-fn annotation_graphs_compact_and_dead_marker_slots_are_reused() {
-    let mut vm = Vm::new();
-    vm.set_gc_moving(true);
-    assert_eq!(
-        size_of::<Object>(),
-        32,
-        "annotation variants must not inflate every heap object"
-    );
-    eprintln!(
-        "marker={} overlay={} object={}",
-        size_of::<Marker>(),
-        size_of::<Overlay>(),
-        size_of::<Object>()
-    );
-    vm.allocate_object(Object::String(Box::new(data::LispString::new("dead"))));
-    let buffer = vm.allocate_object(Object::Buffer(Box::new(
-        text::Text::new("aλЖz".as_bytes()).unwrap().into(),
-    )));
-    let anchor = vm
-        .create_buffer_marker(buffer, 0, 1, Bias::Right)
-        .unwrap();
-    let marker = vm.allocate_object(Object::Marker(Box::new(Marker {
-        buffer,
-        anchor: Some(anchor),
-        bias: Bias::Right, last_position: 0
-    })));
-    let overlay = vm.allocate_object(Object::Overlay(Box::new(Overlay {
+
+fn detached_overlay(vm: &mut Vm) -> Value {
+    vm.allocate_object(Object::Overlay(Box::new(Overlay {
         buffer: Value::NIL,
         id: None,
         front: Bias::Left,
         rear: Bias::Right,
         properties: Vec::new(),
         inserted: 0,
+    })))
+}
+
+fn make_annotation_cycle(vm: &mut Vm, buffer: Value, anchor: AnchorId) -> Key {
+    let marker = vm.allocate_object(Object::Marker(Box::new(Marker {
+        buffer,
+        anchor: Some(anchor),
+        bias: Bias::Right,
+        last_position: 0,
     })));
+    let overlay = detached_overlay(vm);
     vm.move_overlay_object(
         overlay,
         Value::integer(2).unwrap(),
@@ -126,11 +116,12 @@ fn annotation_graphs_compact_and_dead_marker_slots_are_reused() {
     if let Object::Overlay(o) = vm.objects.entry_mut(overlay.index(0).unwrap() - 1) {
         o.properties.push((Value::reference(slot + 1, 7), property));
     }
-    let mut roots = [buffer];
-    vm.collect(&mut roots);
-    assert_ne!(roots[0], buffer, "dead prefix must force compaction");
+    key
+}
+
+fn check_annotation_cycle(vm: &Vm, buffer: Value, key: Key) -> (Value, Value) {
     let mut found = Vec::new();
-    vm.visit_overlays_at(roots[0], ByteOffset(1), |v, _| found.push(v)).unwrap();
+    vm.visit_overlays_at(buffer, ByteOffset(1), |v, _| found.push(v)).unwrap();
     let overlay = found[0];
     assert_eq!(found, [overlay]);
     assert_eq!(
@@ -139,13 +130,13 @@ fn annotation_graphs_compact_and_dead_marker_slots_are_reused() {
         vm.overlay(overlay).unwrap().properties[0].1
     );
     let o = vm.overlay(overlay).unwrap();
-    assert_eq!(o.buffer, roots[0]);
+    assert_eq!(o.buffer, buffer);
     let Object::Vector(v) = vm.object(o.properties[0].1).unwrap() else {
         panic!()
     };
     let marker = v[0];
     assert_eq!(v[1], overlay);
-    assert_eq!(v[2], roots[0]);
+    assert_eq!(v[2], buffer);
     let Object::String(s) = vm.object(v[3]).unwrap() else {
         panic!()
     };
@@ -153,27 +144,51 @@ fn annotation_graphs_compact_and_dead_marker_slots_are_reused() {
         s.properties.runs().at(0).and_then(|(set, _)| set.get(crate::store_val::store_key(key))).map(|p| vm.store_pool.resolve(&p.value)),
         Some(overlay)
     );
-    assert_eq!(vm.marker(marker).unwrap().buffer, roots[0]);
+    assert_eq!(vm.marker(marker).unwrap().buffer, buffer);
+    (marker, overlay)
+}
+
+fn check_annotation_sizes() {
+    assert_eq!(
+        size_of::<Object>(),
+        32,
+        "annotation variants must not inflate every heap object"
+    );
+    eprintln!(
+        "marker={} overlay={} object={}",
+        size_of::<Marker>(),
+        size_of::<Overlay>(),
+        size_of::<Object>()
+    );
+}
+
+#[test]
+fn annotation_graphs_compact_and_dead_marker_slots_are_reused() {
+    let mut vm = Vm::new();
+    vm.set_gc_moving(true);
+    check_annotation_sizes();
+    vm.allocate_object(Object::String(Box::new(data::LispString::new("dead"))));
+    let buffer = vm.allocate_object(Object::Buffer(Box::new(
+        text::Text::new("aλЖz".as_bytes()).unwrap().into(),
+    )));
+    let anchor = vm.create_buffer_marker(buffer, 0, 1, Bias::Right).unwrap();
+    let key = make_annotation_cycle(&mut vm, buffer, anchor);
+    let mut roots = [buffer];
+    vm.collect(&mut roots);
+    assert_ne!(roots[0], buffer, "dead prefix must force compaction");
+    let (marker, overlay) = check_annotation_cycle(&vm, roots[0], key);
     vm.annotated_mut(roots[0])
         .unwrap()
         .replace(ByteOffset(1)..ByteOffset(1), "ξЮ".as_bytes())
         .unwrap();
-    assert_eq!(
-        vm.marker_position_value(marker)
-            .unwrap()
-            .as_integer()
-            .unwrap(),
-        4
-    );
+    assert_eq!(vm.marker_position_value(marker).unwrap().as_integer().unwrap(), 4);
     assert_eq!(vm.overlay_range(overlay).unwrap(), Some((1, 9)));
     // Remove the buffer-owned overlay edge: the marker/property cycle becomes unreachable.
     vm.delete_overlay_object(overlay).unwrap();
     vm.collect(&mut roots);
     assert_eq!(vm.heap_objects(), 1);
     assert!(vm.annotated(roots[0]).unwrap().store().markers().is_empty());
-    let new = vm
-        .create_buffer_marker(roots[0], 0, 0, Bias::Left)
-        .unwrap();
+    let new = vm.create_buffer_marker(roots[0], 0, 0, Bias::Left).unwrap();
     assert_ne!(new, anchor);
     assert_eq!(
         vm.annotated(roots[0]).unwrap().store().markers().resolve(anchor),
@@ -182,28 +197,16 @@ fn annotation_graphs_compact_and_dead_marker_slots_are_reused() {
     vm.collect(&mut []);
     assert_eq!(vm.heap_objects(), 0);
 }
-#[test]
-fn notmuch_buffer_queries_use_the_interval_index() {
-    let mut vm = Vm::new();
-    let buffer = vm.allocate_object(Object::Buffer(Box::new(
-        text::Text::new(&vec![b'x'; 886 * 1024]).unwrap().into(),
-    )));
-    vm.set_buffer_cell(buffer);
+
+fn notmuch_overlays(vm: &mut Vm, buffer: Value) -> Vec<Value> {
     let mut overlays = vec![Value::NIL; 6673];
     for j in 0..6673 {
         let i = (j * 197) % 6673;
-        let v = vm.allocate_object(Object::Overlay(Box::new(Overlay {
-            buffer: Value::NIL,
-            id: None,
-            front: Bias::Left,
-            rear: Bias::Right,
-            properties: Vec::new(),
-            inserted: 0,
-        })));
+        let v = detached_overlay(vm);
         vm.move_overlay_object(
             v,
-            Value::integer(i as i64 * 100 + 1).unwrap(),
-            Value::integer(i as i64 * 100 + 51).unwrap(),
+            Value::integer(i * 100 + 1).unwrap(),
+            Value::integer(i * 100 + 51).unwrap(),
             buffer,
         )
         .unwrap();
@@ -214,8 +217,12 @@ fn notmuch_buffer_queries_use_the_interval_index() {
         vm.annotated(buffer).unwrap().store().overlays().owner_len(vm.annotated(buffer).unwrap().overlay_owner),
         6673
     );
+    overlays
+}
+
+fn check_notmuch_queries(vm: &mut Vm, overlays: &[Value]) {
     for i in [0, 1, 3336, 6672] {
-        let at = Value::integer(i as i64 * 100 + 26).unwrap();
+        let at = Value::integer(i * 100 + 26).unwrap();
         vm.mutator.stack.test_vec().push(at);
         let result = vm
             .annotation_primitive(Primitive::OverlaysAt, 0, 1)
@@ -223,7 +230,7 @@ fn notmuch_buffer_queries_use_the_interval_index() {
         vm.mutator.stack.test_vec().clear();
         assert_eq!(vm.list_values(result).unwrap(), [overlays[i]]);
         vm.mutator.stack.test_vec()
-            .extend([at, Value::integer(i as i64 * 100 + 30).unwrap()]);
+            .extend([at, Value::integer(i * 100 + 30).unwrap()]);
         let result = vm
             .annotation_primitive(Primitive::OverlaysIn, 0, 2)
             .unwrap();
@@ -234,23 +241,14 @@ fn notmuch_buffer_queries_use_the_interval_index() {
             .annotation_primitive(Primitive::NextOverlayChange, 0, 1)
             .unwrap();
         vm.mutator.stack.test_vec().clear();
-        assert_eq!(next.as_integer().unwrap(), i as i64 * 100 + 51);
+        assert_eq!(next.as_integer().unwrap(), i64::try_from(i * 100 + 51).unwrap());
     }
-    let b = vm.annotated_mut(buffer).unwrap();
-    b.replace(ByteOffset(4090)..ByteOffset(4120), "λЖEnglish".as_bytes())
-        .unwrap();
-    let mut before_append = b.len_bytes();
-    b.point = ByteOffset(before_append);
-    let mark = romacs_store::AnchorId { origin: 0, serial: 99 };
-    crate::text::apply_store_marker(b.store_mut(), mark, Some((before_append, Bias::Right))).unwrap();
-    for _ in 0..9276 {
-        assert!(b.append_utf8("λЖ"));
-        before_append += "λЖ".len();
-        assert_eq!(b.store().markers().resolve(mark), Some(before_append));
-    }
+}
+
+fn check_overlay_visitors(vm: &Vm, buffer: Value, expected: Value) {
     let mut called = 0;
     vm.visit_overlays_at(buffer, ByteOffset(1025), |value, range| {
-        assert_eq!(value, overlays[10]);
+        assert_eq!(value, expected);
         assert_eq!(range, ByteOffset(1000)..ByteOffset(1050));
         called += 1;
     })
@@ -271,6 +269,31 @@ fn notmuch_buffer_queries_use_the_interval_index() {
     );
     assert_eq!(called, 0);
 }
+
+#[test]
+fn notmuch_buffer_queries_use_the_interval_index() {
+    let mut vm = Vm::new();
+    let buffer = vm.allocate_object(Object::Buffer(Box::new(
+        text::Text::new(&vec![b'x'; 886 * 1024]).unwrap().into(),
+    )));
+    vm.set_buffer_cell(buffer);
+    let overlays = notmuch_overlays(&mut vm, buffer);
+    check_notmuch_queries(&mut vm, &overlays);
+    let b = vm.annotated_mut(buffer).unwrap();
+    b.replace(ByteOffset(4090)..ByteOffset(4120), "λЖEnglish".as_bytes())
+        .unwrap();
+    let mut before_append = b.len_bytes();
+    b.point = ByteOffset(before_append);
+    let mark = romacs_store::AnchorId { origin: 0, serial: 99 };
+    crate::text::apply_store_marker(b.store_mut(), mark, Some((before_append, Bias::Right))).unwrap();
+    for _ in 0..9276 {
+        assert!(b.append_utf8("λЖ"));
+        before_append += "λЖ".len();
+        assert_eq!(b.store().markers().resolve(mark), Some(before_append));
+    }
+    check_overlay_visitors(&vm, buffer, overlays[10]);
+}
+
 #[test]
 fn same_range_overlay_move_validates_and_checks_effective_evaporation() {
     let mut vm = Vm::new();
@@ -336,14 +359,7 @@ fn three_overlays_moved_9276_times_reuse_their_slots() {
     )));
     let mut overlays = Vec::new();
     for _ in 0..3 {
-        let v = vm.allocate_object(Object::Overlay(Box::new(Overlay {
-            buffer: Value::NIL,
-            id: None,
-            front: Bias::Left,
-            rear: Bias::Right,
-            properties: Vec::new(),
-            inserted: 0,
-        })));
+        let v = detached_overlay(&mut vm);
         vm.move_overlay_object(
             v,
             Value::integer(1).unwrap(),
@@ -358,8 +374,8 @@ fn three_overlays_moved_9276_times_reuse_their_slots() {
         let a = (i * 197) % 8000;
         vm.move_overlay_object(
             v,
-            Value::integer(a as i64 + 1).unwrap(),
-            Value::integer(a as i64 + 8).unwrap(),
+            Value::integer(a + 1).unwrap(),
+            Value::integer(a + 8).unwrap(),
             buffer,
         )
         .unwrap();
