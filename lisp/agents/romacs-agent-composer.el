@@ -35,9 +35,7 @@
 (declare-function romacs-agent-state "romacs-agent-core" (session))
 (declare-function romacs-agent-harness "romacs-agent-core" (session))
 (declare-function romacs-agent-options "romacs-agent-core" (session))
-(declare-function romacs-agent-context-used "romacs-agent-core" (session))
-(declare-function romacs-agent-context-window "romacs-agent-core" (session))
-(declare-function romacs-agent-compacting "romacs-agent-core" (session))
+(declare-function romacs-agent-context-percent "romacs-agent-core" (session))
 (declare-function romacs-agent--run-hook "romacs-agent-core" (hook &rest args))
 (declare-function romacs-agent-mode-kind-of "romacs-agent-drivers" (harness mode &optional plan))
 (declare-function romacs-agent--background-waiting-p "romacs-agent-drivers" (session))
@@ -265,14 +263,6 @@ ending in HINT, a `romacs-key-hint' template, or the default resume hint."
         (concat " " (romacs-agent-composer--mark 'romacs-agent-composer-pill-mark) " " lead
                 (romacs-input-format-hint
                  (or hint (default-value 'romacs-agent-composer-resume-hint))))))))
-
-(defun romacs-agent-composer--context-pct (session)
-  "Integer context usage percentage for SESSION, or nil when unknown."
-  (when-let* ((session)
-              (used (romacs-agent-context-used session))
-              (window (romacs-agent-context-window session))
-              ((and (numberp used) (numberp window) (> window 0))))
-    (min 100 (max 0 (round (* 100.0 (/ (float used) window)))))))
 
 (defun romacs-agent-composer--fx-rim (fx)
   "Glass rim & glow face for slash action FX plist."
@@ -686,7 +676,7 @@ Separate command from `romacs-agent-composer-dismiss' so key hints show
     (with-current-buffer chat
       (let ((pct (or before-pct
                      (and (equal name "compact")
-                          (romacs-agent-composer--context-pct romacs-agent-log--session)))))
+                          (romacs-agent-context-percent romacs-agent-log--session)))))
         (setq romacs-agent-composer--fx
               (list :name name :phase 'active :start (float-time)
                     :deferred (and deferred t) :before-pct pct)))
@@ -727,13 +717,10 @@ Separate command from `romacs-agent-composer-dismiss' so key hints show
            (fx (buffer-local-value 'romacs-agent-composer--fx chat))
            (active (and fx (eq (plist-get fx :phase) 'active)))
            (name (and active (plist-get fx :name))))
-      ;; Auto-detect compaction started by the harness or a queued /compact.
-      (when (and (not active)
-                 (or (and (eq type 'record-state) (romacs-agent-compacting session))
-                     (and (eq type 'input)
-                          (equal (car (romacs-agent-composer-slash-match (plist-get event :text))) "compact"))))
+      (when (and (not active) (eq type 'input)
+                 (equal (car (romacs-agent-composer-slash-match (plist-get event :text))) "compact"))
         (romacs-agent-composer-slash-start
-         chat "compact" :before-pct (romacs-agent-composer--context-pct session))
+         chat "compact" :before-pct (romacs-agent-context-percent session))
         (setq fx (buffer-local-value 'romacs-agent-composer--fx chat)
               active t name "compact"))
       (when active
@@ -742,14 +729,14 @@ Separate command from `romacs-agent-composer-dismiss' so key hints show
           (pcase type
             ('error (romacs-agent-composer-slash-finish chat 'failed))
             ('done (romacs-agent-composer-slash-finish
-                    chat 'done (romacs-agent-composer--context-pct session)))
+                    chat 'done (romacs-agent-context-percent session)))
             ('compacted
              (when (eq (romacs-agent-state session) 'idle)
                (romacs-agent-composer-slash-finish
-                chat 'done (romacs-agent-composer--context-pct session))))
+                chat 'done (romacs-agent-context-percent session))))
             ('exit (romacs-agent-composer-slash-finish
                     chat (if (eql (plist-get event :status) 0) 'done 'failed)
-                    (romacs-agent-composer--context-pct session)))))
+                    (romacs-agent-context-percent session)))))
          ((equal name "clear")
           (pcase type
             ('renewed (romacs-agent-composer-slash-finish chat 'done))

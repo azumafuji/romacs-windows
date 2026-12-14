@@ -203,10 +203,12 @@ Claude's log preserves the exact turn id."
         (romacs-agent--value (gethash "result" result))))))
 
 (defun romacs-agent--claude-status (line)
-  "The events of LINE, a status: a compaction's end has no status of its own."
+  "Decode status LINE, including the lifetime of a compaction."
   (let ((status (romacs-agent--value (gethash "status" line))))
     (cond ((equal (gethash "compact_result" line) "failed")
            (list (list :type 'error :text (format "Compaction failed: %s" (gethash "compact_error" line)))))
+          ((equal status "compacting") (romacs-agent--compaction-events t))
+          ((equal (gethash "compact_result" line) "success") (romacs-agent--compaction-events nil))
           (status (list (list :type 'status :text status))))))
 
 (defconst romacs-agent--claude-peer-open
@@ -610,13 +612,11 @@ failed compaction's end says no API error of its own."
     (romacs-agent--claude-decode-output line context)))
 
 (defun romacs-agent--claude-decode-output (line context)
-  "Decode Claude Code's output LINE using the previous CONTEXT."
+  "Decode LINE with CONTEXT, recognizing a summary only just after its boundary."
   (let* ((type (gethash "type" line))
          (parent (romacs-agent--value (gethash "parent_tool_use_id" line)))
          (compacting (plist-get context :compacting))
          (boundary (and (equal type "system") (equal (gethash "subtype" line) "compact_boundary"))))
-    ;; Only the next line can be the summary: a compaction cut short leaves
-    ;; no mark for a later run's line to match.
     (append (unless (eq compacting boundary)
               (list (list :type 'record-state :state (list :compacting boundary))))
             (pcase type
