@@ -94,6 +94,30 @@ fn remapping_onto_inheriting_face_is_valid() {
     );
 }
 #[test]
+fn live_and_immutable_views_share_alias_precedence_and_cycle_detection() {
+    let mut defs = registry(&[("a", "((t :height 123))"), ("b", "((t :inherit a))")]);
+    defs.alias("old", "a").unwrap();
+    let base = base(113);
+    let mut live = LiveView::new(&base);
+    let theme = Theme::build(Arc::new(defs), None, Background::Dark, base).unwrap();
+    for name in ["default", "a", "b"] {
+        live.define(name.into(), theme.definition(name).cloned());
+    }
+    live.alias("old".into(), "a".into());
+    let remap = Remap::from_alist(&d("((old (:weight bold) b) (a (:weight light)))")).unwrap();
+    live.bind(&remap).unwrap();
+    let expected = View::bind(&theme, &remap).unwrap().realize("a").unwrap();
+    assert_eq!(attrs_get(&expected, A::Weight), d("bold"));
+    assert_eq!(attrs_get(&expected, A::Height), d("123"));
+    assert_eq!(live.realize("old"), expected);
+
+    let cycle = Remap::from_alist(&d("((a b) (b old))")).unwrap();
+    let error = View::bind(&theme, &cycle).unwrap_err();
+    assert_eq!(live.bind(&cycle), Err(error));
+    assert_eq!(live.realize("a"), expected);
+}
+
+#[test]
 fn aliases_resolve_in_inheritance_and_lookup() {
     let mut df = registry(&[
         ("real", "((t :foreground \"green\"))"),
