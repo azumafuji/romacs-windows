@@ -1,5 +1,6 @@
 //! Image coordinate spaces, size limits, rotation, and GNU geometry resolution.
 
+use crate::px;
 use std::marker::PhantomData;
 
 /// Coordinate space carried by an [`ImageExtent`].
@@ -89,7 +90,7 @@ impl ImageIntrinsicExtent {
     /// rounding is over the limit.
     #[must_use]
     pub fn native_ceiling(self) -> ImageNativeExtent {
-        ImageNativeExtent::new(intrinsic_bound(self.width), intrinsic_bound(self.height))
+        ImageNativeExtent::new(px::extent64(self.width.ceil()), px::extent64(self.height.ceil()))
     }
 }
 
@@ -155,7 +156,8 @@ impl ImageSizeLimit {
     /// extent, per axis.
     ///
     /// `frame` is `None` for GNU's null-frame case, which compares against a
-    /// fixed 1024x1024 (`src/image.c:1830`).
+    /// fixed 1024x1024 (`src/image.c:1830`). Truncation admits the largest
+    /// integer within each limit. NaN admits nothing and infinity admits all.
     #[must_use]
     pub fn from_frame_ratio(ratio: f64, frame: Option<ImageNativeExtent>) -> Self {
         let (frame_width, frame_height) = match frame {
@@ -164,8 +166,8 @@ impl ImageSizeLimit {
         };
         Self {
             maximum: ImageNativeExtent::new(
-                ratio_bound(ratio * frame_width),
-                ratio_bound(ratio * frame_height),
+                px::extent64(ratio * frame_width),
+                px::extent64(ratio * frame_height),
             ),
         }
     }
@@ -195,33 +197,6 @@ impl Default for ImageSizeLimit {
     fn default() -> Self {
         Self::from_frame_ratio(10.0, None)
     }
-}
-
-/// `width <= X` for an integer width is `width <= floor (X)`.
-///
-/// A bound that is not a number, or not positive, admits nothing — which is
-/// the verdict the comparison itself reaches, since every comparison against a
-/// NaN is false. An infinite ratio is GNU's "no limit at all" and saturates to
-/// the widest extent the type can hold.
-fn ratio_bound(bound: f64) -> u32 {
-    if bound.is_nan() || bound <= 0.0 {
-        return 0;
-    }
-    if bound >= f64::from(u32::MAX) {
-        return u32::MAX;
-    }
-    bound.floor() as u32
-}
-
-/// The integer extent a fractional source extent is compared as.
-fn intrinsic_bound(dimension: f64) -> u32 {
-    if dimension.is_nan() || dimension <= 0.0 {
-        return 0;
-    }
-    if dimension >= f64::from(u32::MAX) {
-        return u32::MAX;
-    }
-    dimension.ceil() as u32
 }
 
 /// An image the loader refuses because of [`ImageSizeLimit`].
@@ -326,9 +301,10 @@ impl ResolvedImageGeometry {
 /// GPU upload cannot consult different scale-factor snapshots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ImageRealization {
-    layout_scale_bits: u32,
-    device_scale_bits: u32,
-    report_scale_bits: u32,
+    // Normalized f32 bits give equal scale factors one cache key.
+    layout: u32,
+    device: u32,
+    report: u32,
 }
 
 impl ImageRealization {
@@ -352,13 +328,13 @@ impl ImageRealization {
         Self {
             // Normalize signed zero so equal numeric realizations have one
             // cache identity.
-            layout_scale_bits: if layout_scale == 0.0 {
+            layout: if layout_scale == 0.0 {
                 0.0_f32.to_bits()
             } else {
                 layout_scale.to_bits()
             },
-            device_scale_bits: device_scale.to_bits(),
-            report_scale_bits: report_scale.to_bits(),
+            device: device_scale.to_bits(),
+            report: report_scale.to_bits(),
         }
     }
 
@@ -371,33 +347,31 @@ impl ImageRealization {
 
     #[must_use]
     pub fn layout_scale(self) -> f32 {
-        f32::from_bits(self.layout_scale_bits)
+        f32::from_bits(self.layout)
     }
 
     #[must_use]
     pub fn device_scale(self) -> f32 {
-        f32::from_bits(self.device_scale_bits)
+        f32::from_bits(self.device)
     }
 
     #[must_use]
     pub fn report_scale(self) -> f32 {
-        f32::from_bits(self.report_scale_bits)
+        f32::from_bits(self.report)
     }
 
     /// Convert a GNU image dimension to integer logical layout pixels.
     #[must_use]
     pub fn layout_dimension(self, dimension: u32) -> u32 {
-        ((f64::from(dimension) * f64::from(self.layout_scale()))
-            .round()
-            .max(1.0)) as u32
+        let logical = f64::from(dimension) * f64::from(self.layout_scale());
+        px::extent64(logical.round()).max(1)
     }
 
     /// Convert an integer logical extent to physical texture pixels.
     #[must_use]
     pub(crate) fn raster_dimension(self, layout_dimension: u32) -> u32 {
-        ((f64::from(layout_dimension) * f64::from(self.device_scale()))
-            .ceil()
-            .max(1.0)) as u32
+        let physical = f64::from(layout_dimension) * f64::from(self.device_scale());
+        px::extent64(physical.ceil()).max(1)
     }
 
     /// Scale factor for GNU `compute_image_size` / `Fimage_size` pixel space.
@@ -536,11 +510,10 @@ impl ImageRotation {
         if (reduced - nearest).abs() > 1e-6 {
             return Self::None;
         }
-        match nearest as i32 {
-            0 | 360 => Self::None,
-            90 => Self::Quarter,
-            180 => Self::Half,
-            270 => Self::ThreeQuarter,
+        match nearest {
+            90.0 => Self::Quarter,
+            180.0 => Self::Half,
+            270.0 => Self::ThreeQuarter,
             _ => Self::None,
         }
     }
@@ -556,9 +529,9 @@ impl ImageRotation {
 
     /// Apply the turn without erasing the extent's coordinate-space marker.
     #[must_use]
-    pub(crate) fn orient_extent<Space>(self, extent: ImageExtent<Space>) -> ImageExtent<Space> {
-        let (width, height) = self.orient(extent.width(), extent.height());
-        ImageExtent::new(width, height)
+    pub(crate) fn orient_extent<Space>(self, mut extent: ImageExtent<Space>) -> ImageExtent<Space> {
+        (extent.width, extent.height) = self.orient(extent.width, extent.height);
+        extent
     }
 }
 
@@ -605,8 +578,8 @@ impl ImageSizeSpec {
             (None, None) => (
                 // GNU compute_image_size passes double dimensions to the
                 // integer SIZE parameter of scale_image_size here only.
-                scale_size(native_width as u32, 1.0, scale),
-                scale_size(native_height as u32, 1.0, scale),
+                scale_size(px::extent64(native_width), 1.0, scale),
+                scale_size(px::extent64(native_height), 1.0, scale),
             ),
         };
 
@@ -630,7 +603,7 @@ impl ImageSizeSpec {
 fn scale_size(size: u32, divisor: f64, multiplier: f64) -> u32 {
     let scaled = f64::from(size) * multiplier / divisor;
     if scaled.is_finite() && scaled >= 1.0 {
-        scaled.ceil() as u32
+        px::extent64(scaled.ceil())
     } else {
         1
     }

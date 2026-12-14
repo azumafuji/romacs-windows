@@ -184,6 +184,6 @@ fn report_scale_one_leaves_layout_as_image_pixels() {
 fn image_pixel_scale_snaps_default_hidpi_product_to_one() {
     // 1/1.25 × 1.25 is not bit-exact in f32; snap so native 333 stays 333.
     let realization = ImageRealization::new(1.0 / 1.25, 1.25, 1.25);
-    assert_eq!(realization.image_pixel_scale(), 1.0);
+    assert_eq!(realization.image_pixel_scale().to_bits(), 1.0_f64.to_bits());
     assert!((realization.layout_scale() - 0.8).abs() < 1e-6);
 }
