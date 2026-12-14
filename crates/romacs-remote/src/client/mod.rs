@@ -86,7 +86,7 @@ impl RemoteManager {
     pub fn new(cache_ttl: Duration) -> Self {
         Self {
             conns: Mutex::new(HashMap::new()),
-            procs: Arc::new(Mutex::new(HashMap::new())),
+            procs: ProcTable::default(),
             watches: Arc::new(Mutex::new(VecDeque::new())),
             cache_ttl,
         }
@@ -418,17 +418,20 @@ impl RemoteManager {
     ) -> Result<RemoteProcBridge, RpcError> {
         let conn = self.get_or_connect(remote)?;
         let cwd = if remote.localname.is_empty() { conn.hello.home.clone() } else { remote.localname.clone() };
+        let ((out_r, out_w), (in_r, in_w), err) = bridge_pipes(separate_stderr)?;
+        let spawn = procs::spawning(&self.procs, &conn.key);
         let (proc_id, remote_pid, tty_name) = match conn.call(Request::ProcSpawn {
             program, args, cwd, env, pty, separate_stderr,
         })? {
             Response::ProcSpawned { proc_id, pid, tty_name } => (proc_id, pid, tty_name),
             other => return Err(RpcError::new(ErrorCode::Io, format!("unexpected spawn reply: {other:?}"))),
         };
-        let key = (conn.key.clone(), proc_id);
-        let ((out_r, out_w), (in_r, in_w), err) = bridge_pipes(separate_stderr).inspect_err(|_| procs::forget(&self.procs, &key))?;
         let (err_r, err_w) = err.map_or((None, None), |(r, w)| (Some(r), Some(File::from(w))));
-        let conn_key = key.0.clone();
-        procs::claim(&self.procs, key, File::from(out_w), err_w);
+        let conn_key = conn.key.clone();
+        if let Err(error) = spawn.claim(proc_id, File::from(out_w), err_w) {
+            let _ = conn.fire_and_forget(Request::ProcSignal { proc_id, signal: rustix::process::Signal::KILL.as_raw() });
+            return Err(RpcError::from_io(&error));
+        }
         spawn_stdin_forwarder(Arc::clone(&conn), proc_id, in_r);
         Ok(RemoteProcBridge {
             conn_key, proc_id, remote_pid, tty_name, stdout_read: out_r, stdin_write: in_w, stderr_read: err_r,

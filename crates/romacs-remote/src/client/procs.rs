@@ -1,149 +1,141 @@
-//! The remote processes a connection has spawned, each bridged to local
-//! pipes. A server sends a process's output and exit on the same stream as
-//! its `ProcSpawned` reply, and may send them first: the native server and
-//! the Python fallback both start a process's pumps before they answer.
-//! Events for a process not yet claimed wait in its entry, and `claim`
-//! hands them to its pipes in order, so none is lost and the exit always
-//! closes them.
+//! A process may write and exit before its ProcSpawned reply. Keep early
+//! events only during spawn, then serialize replay and live delivery on
+//! the process's own pipe lock. Neither a full pipe nor a stalled replay
+//! holds the manager's table lock.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fs::File;
-use std::io::Write;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::io::{self, Write};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
+use romacs_remote_proto::frame::MAX_FRAME_LEN;
 use romacs_remote_proto::msg::Event;
 
-/// A process by its connection's key and its id there.
-pub(super) type ProcKey = (String, u64);
-
-/// Every bridged process of a manager, and the events of those not yet
-/// claimed.
-pub(super) type ProcTable = Arc<Mutex<HashMap<ProcKey, Entry>>>;
-
-/// What a remote process's pipes have become, and its exit once it came.
+type ProcKey = (String, u64);
+pub(super) type ProcTable = Arc<Mutex<Processes>>;
 pub(super) type ExitStatus = (Option<i32>, Option<i32>);
 
-pub(super) enum Entry {
-    /// Its events so far, oldest first, before its spawn reply was taken.
-    Early(Vec<Event>),
-    Bridged(Sink),
+#[derive(Default)]
+pub(super) struct Processes {
+    pending: HashMap<String, Pending>,
+    pipes: HashMap<ProcKey, Arc<Mutex<Sink>>>,
 }
 
-pub(super) struct Sink {
-    stdout_tx: Option<File>,
-    stderr_tx: Option<File>,
-    exit_status: Option<ExitStatus>,
-    /// Events a replay has yet to write, oldest first: `Some` while the
-    /// replay holds the pipes.
-    replay: Option<VecDeque<Event>>,
+#[derive(Default)]
+struct Pending {
+    spawns: usize,
+    bytes: usize,
+    early: HashMap<u64, Vec<Event>>,
 }
 
-fn lock(table: &ProcTable) -> std::sync::MutexGuard<'_, HashMap<ProcKey, Entry>> {
-    table.lock().unwrap_or_else(PoisonError::into_inner)
+struct Sink {
+    stdout: Option<File>,
+    stderr: Option<File>,
+    exit: Option<ExitStatus>,
+    early: Vec<Event>,
 }
 
-/// Deliver EV, a `ProcOutput` or `ProcExit` of KEY: to its pipes once it
-/// is claimed, else into its entry until it is.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn event_bytes(event: &Event) -> usize {
+    size_of::<Event>() + match event { Event::ProcOutput { data, .. } => data.capacity(), _ => 0 }
+}
+
+/// The reader must reach the reply even when early output fills a pipe.
+/// Limit all outstanding early events on a connection to one frame's
+/// budget. Fail the spawn explicitly on overflow instead of losing bytes.
+impl Pending {
+    fn push(&mut self, id: u64, event: Event) {
+        self.bytes = self.bytes.saturating_add(event_bytes(&event));
+        if self.bytes <= MAX_FRAME_LEN {
+            self.early.entry(id).or_default().push(event);
+        }
+    }
+
+    fn take(&mut self, id: u64) -> io::Result<Vec<Event>> {
+        if self.bytes > MAX_FRAME_LEN {
+            return Err(io::Error::other("remote process output exceeded the pre-spawn buffer"));
+        }
+        let events = self.early.remove(&id).unwrap_or_default();
+        self.bytes -= events.iter().map(event_bytes).sum::<usize>();
+        Ok(events)
+    }
+}
+
+/// Drop unclaimed events on every return path, including RPC and pipe errors.
+pub(super) struct Spawn<'a>(&'a ProcTable, &'a str);
+
+pub(super) fn spawning<'a>(table: &'a ProcTable, conn: &'a str) -> Spawn<'a> {
+    lock(table).pending.entry(conn.to_owned()).or_default().spawns += 1;
+    Spawn(table, conn)
+}
+
+impl Drop for Spawn<'_> {
+    fn drop(&mut self) {
+        let mut table = lock(self.0);
+        if let Some(pending) = table.pending.get_mut(self.1) {
+            pending.spawns -= 1;
+            if pending.spawns == 0 { table.pending.remove(self.1); }
+        }
+    }
+}
+
 pub(super) fn deliver(table: &ProcTable, key: ProcKey, ev: Event) {
     let mut guard = lock(table);
-    match guard.get_mut(&key) {
-        None => {
-            guard.insert(key, Entry::Early(vec![ev]));
-        }
-        Some(Entry::Early(events)) => events.push(ev),
-        Some(Entry::Bridged(sink)) => match &mut sink.replay {
-            Some(queue) => queue.push_back(ev),
-            None => apply(&mut sink.stdout_tx, &mut sink.stderr_tx, &mut sink.exit_status, ev),
-        },
+    if let Some(sink) = guard.pipes.get(&key).cloned() {
+        drop(guard);
+        lock(&sink).write(Some(ev));
+    } else if let Some(pending) = guard.pending.get_mut(&key.0) {
+        pending.push(key.1, ev);
     }
 }
 
-/// Write an output event to its pipe; on the exit, close both pipes and
-/// keep the status.
-fn apply(stdout: &mut Option<File>, stderr: &mut Option<File>, exit: &mut Option<ExitStatus>, ev: Event) {
-    match ev {
-        Event::ProcOutput { stderr: is_stderr, data, .. } => {
-            let target = if is_stderr { stderr.as_mut().or(stdout.as_mut()) } else { stdout.as_mut() };
-            if let Some(file) = target {
-                let _ = file.write_all(&data);
+impl Sink {
+    /// Whichever writer gets here first must drain early events first.
+    fn write(&mut self, live: Option<Event>) {
+        for event in std::mem::take(&mut self.early).into_iter().chain(live) {
+            match event {
+                Event::ProcOutput { stderr, data, .. } => {
+                    let target = if stderr { self.stderr.as_mut().or(self.stdout.as_mut()) } else { self.stdout.as_mut() };
+                    if let Some(file) = target { let _ = file.write_all(&data); }
+                }
+                Event::ProcExit { exit_code, signal, .. } => {
+                    self.stdout = None;
+                    self.stderr = None;
+                    self.exit = Some((exit_code, signal));
+                }
+                _ => {}
             }
         }
-        Event::ProcExit { exit_code, signal, .. } => {
-            *stdout = None;
-            *stderr = None;
-            *exit = Some((exit_code, signal));
+    }
+}
+
+impl Spawn<'_> {
+    /// Start replay off the caller, which has yet to receive the read end.
+    pub(super) fn claim(self, id: u64, stdout: File, stderr: Option<File>) -> io::Result<()> {
+        let mut table = lock(self.0);
+        let pending = table.pending.get_mut(self.1).ok_or_else(|| io::Error::other("missing spawn"))?;
+        let early = pending.take(id)?;
+        let replay = !early.is_empty();
+        let sink = Arc::new(Mutex::new(Sink { stdout: Some(stdout), stderr, exit: None, early }));
+        if replay {
+            let writer = Arc::clone(&sink);
+            thread::Builder::new().name(format!("romacs-rpreplay-{id}")).spawn(move || lock(&writer).write(None))?;
         }
-        _ => {}
+        table.pipes.insert((self.1.to_owned(), id), sink);
+        Ok(())
     }
 }
 
-/// Bridge KEY to the pipes STDOUT and STDERR, now that its spawn reply has
-/// come. Events that came first are written by a thread of their own,
-/// since they may be more than a pipe holds before the caller reads it;
-/// those that come meanwhile queue behind them.
-pub(super) fn claim(table: &ProcTable, key: ProcKey, stdout: File, stderr: Option<File>) {
-    let mut guard = lock(table);
-    let early = match guard.remove(&key) {
-        Some(Entry::Early(events)) => events,
-        _ => Vec::new(),
-    };
-    if early.is_empty() {
-        let sink = Sink { stdout_tx: Some(stdout), stderr_tx: stderr, exit_status: None, replay: None };
-        guard.insert(key, Entry::Bridged(sink));
-        return;
-    }
-    let sink = Sink { stdout_tx: None, stderr_tx: None, exit_status: None, replay: Some(early.into()) };
-    guard.insert(key.clone(), Entry::Bridged(sink));
-    drop(guard);
-    let table = Arc::clone(table);
-    let name = format!("romacs-rpreplay-{}", key.1);
-    let _ = thread::Builder::new().name(name).spawn(move || replay(&table, &key, Some(stdout), stderr));
-}
-
-/// Write KEY's queued events to STDOUT and STDERR until none is left, then
-/// hand the pipes back to its sink, or close them at its exit.
-fn replay(table: &ProcTable, key: &ProcKey, mut stdout: Option<File>, mut stderr: Option<File>) {
-    loop {
-        let ev = {
-            let mut guard = lock(table);
-            let Some(Entry::Bridged(sink)) = guard.get_mut(key) else { return };
-            let next = sink.replay.as_mut().and_then(VecDeque::pop_front);
-            match next {
-                Some(Event::ProcExit { exit_code, signal, .. }) => {
-                    sink.replay = None;
-                    sink.exit_status = Some((exit_code, signal));
-                    return;
-                }
-                Some(ev) => ev,
-                None => {
-                    sink.replay = None;
-                    sink.stdout_tx = stdout.take();
-                    sink.stderr_tx = stderr.take();
-                    return;
-                }
-            }
-        };
-        apply(&mut stdout, &mut stderr, &mut None, ev);
-    }
-}
-
-/// KEY's exit status once it has exited, forgetting the process then.
+/// A status poll must never wait for the caller to drain its own pipe.
 pub(super) fn take_exit(table: &ProcTable, key: &ProcKey) -> Option<ExitStatus> {
     let mut guard = lock(table);
-    let done = match guard.get(key) {
-        Some(Entry::Bridged(sink)) => sink.exit_status,
-        _ => None,
-    };
-    if done.is_some() {
-        guard.remove(key);
-    }
-    done
-}
-
-/// Forget KEY: its spawn reply came but it could not be bridged.
-pub(super) fn forget(table: &ProcTable, key: &ProcKey) {
-    lock(table).remove(key);
+    let status = guard.pipes.get(key)?.try_lock().ok()?.exit?;
+    guard.pipes.remove(key);
+    Some(status)
 }
 
 #[cfg(test)]
@@ -186,11 +178,12 @@ mod tests {
     #[test]
     fn output_and_exit_before_the_claim_reach_its_pipe_and_close_it() {
         let table = ProcTable::default();
+        let spawn = spawning(&table, "mock");
         deliver(&table, key(), output(b"40 120\n"));
         deliver(&table, key(), output(b"PTY_OK\n"));
         deliver(&table, key(), exit(0));
         let (mut read, write) = pipe();
-        claim(&table, key(), write, None);
+        spawn.claim(1, write, None).unwrap();
         let mut text = String::new();
         read.read_to_string(&mut text).unwrap();
         assert_eq!(text, "40 120\nPTY_OK\n", "every early output, in order, then end of file");
@@ -200,26 +193,51 @@ mod tests {
     #[test]
     fn early_output_beyond_a_pipe_neither_blocks_the_claim_nor_passes_later_output() {
         let table = ProcTable::default();
+        let spawn = spawning(&table, "mock");
         let chunk = vec![b'x'; 16 * 1024];
         for _ in 0..64 {
             deliver(&table, key(), output(&chunk));
         }
         let (mut read, write) = pipe();
-        claim(&table, key(), write, None);
-        deliver(&table, key(), output(b"tail"));
-        deliver(&table, key(), exit(3));
+        spawn.claim(1, write, None).unwrap();
+        let sender = Arc::clone(&table);
+        let producer = thread::spawn(move || {
+            for _ in 0..64 { deliver(&sender, key(), output(&[b'y'; 16 * 1024])); }
+            deliver(&sender, key(), output(b"tail"));
+            deliver(&sender, key(), exit(3));
+        });
+        assert_eq!(take_exit(&table, &key()), None);
+        assert!(!producer.is_finished());
+        let other = spawning(&table, "mock");
+        drop(other);
+        assert!(lock(&table).pending.is_empty());
         let mut bytes = Vec::new();
         read.read_to_end(&mut bytes).unwrap();
-        assert_eq!(bytes.len(), 64 * chunk.len() + 4);
-        assert!(bytes.ends_with(b"xtail"), "output after the claim follows the early output");
+        producer.join().unwrap();
+        assert_eq!(bytes.len(), 128 * chunk.len() + 4);
+        assert!(bytes[..64 * chunk.len()].iter().all(|&b| b == b'x'));
+        assert!(bytes.ends_with(b"ytail"), "output after the claim follows the early output");
         assert_eq!(exit_of(&table), Some((Some(3), None)));
+    }
+
+    #[test]
+    fn failed_spawns_leave_no_buffer_for_late_events() {
+        let table = ProcTable::default();
+        let spawn = spawning(&table, "mock");
+        deliver(&table, key(), output(&vec![0; MAX_FRAME_LEN]));
+        let (_read, write) = pipe();
+        assert!(spawn.claim(1, write, None).is_err());
+        deliver(&table, key(), output(b"late"));
+        assert!(lock(&table).pending.is_empty());
+        assert!(lock(&table).pipes.is_empty());
     }
 
     #[test]
     fn output_after_the_claim_goes_straight_to_its_pipe() {
         let table = ProcTable::default();
+        let spawn = spawning(&table, "mock");
         let (mut read, write) = pipe();
-        claim(&table, key(), write, None);
+        spawn.claim(1, write, None).unwrap();
         deliver(&table, key(), output(b"live"));
         assert_eq!(take_exit(&table, &key()), None, "no exit yet");
         deliver(&table, key(), exit(0));
