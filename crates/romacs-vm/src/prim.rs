@@ -2241,7 +2241,7 @@ mod leaf {
     mod font;
     mod value_order;
     mod completion;
-    pub(crate) use completion::{NativeSpec, OrderlessPass, OrderlessSpec};
+    pub(crate) use completion::{CompletionWalks, NativeSpec, OrderlessPass, OrderlessSpec};
     pub(crate) use insert_rows::PrintedRows;
     mod backtrace;
     mod profiler;
@@ -2299,7 +2299,7 @@ thread_local! {
 pub(crate) fn name_lookups() -> usize {
     NAME_LOOKUPS.with(std::cell::Cell::get)
 }
-pub(crate) use leaf::{Leaf, Kind, NearParen, SyntaxOp, SyntaxOutcome, CallOutput, CallSpec, Target, strerror, TextSizeArgs, Elements, FaceKey, FaceKeys, FaceProps, Shown, ShownKind, LineLabels};
+pub(crate) use leaf::{CompletionWalks, Leaf, Kind, NearParen, SyntaxOp, SyntaxOutcome, CallOutput, CallSpec, Target, strerror, TextSizeArgs, Elements, FaceKey, FaceKeys, FaceProps, Shown, ShownKind, LineLabels};
 #[cfg(test)]
 pub(crate) use leaf::{NO_RUNS, RUN_CHARS};
 

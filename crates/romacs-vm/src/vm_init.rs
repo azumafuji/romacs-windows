@@ -11,21 +11,26 @@ use crate::{
 use crate::TestStats;
 
 impl Vm {
-    /// The specials that say how text properties are read and yanked
-    /// (textprop.c, subr.el), and the slots `get-text-property' reads.
-    fn declare_text_property_specials(&mut self) {
-        self.declare_special_raw("default-text-properties", Value::NIL);
-        self.declare_special_raw("char-property-alias-alist", Value::NIL);
-        for name in ["text-property-default-nonsticky", "yank-excluded-properties", "yank-handled-properties"] {
-            self.declare_special_name(name);
-        }
+    /// Build a cold machine in symbol-slot order, before loading Lisp.
+    pub fn new() -> Self {
+        // Capture emacs_wd when the machine starts.
+        let _ = environment::startup_directory();
+        let mut vm = Self::empty();
+        vm.register_builtins();
+        vm.declare_core_specials();
+        vm.capture_symbol_slots();
+        vm.declare_editor_specials();
+        vm.declare_search_specials();
+        vm.initialize_conditions();
+        vm.declare_output_specials();
+        vm.declare_command_specials();
+        vm.initialize_forwarded_symbols();
+        vm.finish_initialization()
     }
 
-    // SMELL(long-function): the VM's one constructor, a field a line
-    pub fn new() -> Self {
-        // emacs_wd is taken when Emacs starts, not when first used.
-        let _ = environment::startup_directory();
-        let mut vm = Self {
+    // SMELL(long-function): the VM's initial field values, one per line
+    fn empty() -> Self {
+        Self {
             charsets: charset::Registry::default(),
             standard_case_tables: [Value::NIL; 4],
             json_empty_vector: Value::NIL,
@@ -110,57 +115,63 @@ impl Vm {
             conses: Default::default(),
             objects: Default::default(),
             referrers: None,
-            completion_walks: 0,
+            completion_walks: Default::default(),
             command_set: command_set::CommandSet::default(),
-            completion_case_memo: None,
             aftermath: Default::default(),
             rooted: handle::RootSet::default(),
             settle: gc_mark::ArenaSettle,
-        };
+        }
+    }
+
+    fn register_builtins(&mut self) {
         // The built-in property keys are the first symbols, each at its
         // place among them: Rust names them as constants.
         for (index, name) in properties::Key::BUILTIN.iter().enumerate() {
-            assert_eq!(vm.slot(name), index, "the built-in property key `{name}' is not symbol {index}");
+            assert_eq!(self.slot(name), index, "the built-in property key `{name}' is not symbol {index}");
         }
-        for index in 0..PRIMITIVES.len() {
-            let d = prim::descriptor(index).unwrap();
-            let i = vm.slot(d.name());
-            vm.slots[i].function = Value::reference(index, 6);
+        for &(name, primitive) in PRIMITIVES {
+            let slot = self.slot(name);
+            self.slots[slot].function = Value::reference(primitive as usize, 6);
         }
-        vm.register_generated();
-        let not = vm.slot("not");
-        vm.slots[not].function = Value::reference(Primitive::Null as usize, 6);
-        vm.declare_special_raw("#:vm2-current-buffer", Value::NIL);
-        vm.declare_special_raw(change_hold::HOLD, Value::NIL);
-        vm.declare_special_raw("enable-multibyte-characters", Value::TRUE);
-        vm.declare_special_raw(
+        self.register_generated();
+        let not = self.slot("not");
+        self.slots[not].function = Value::reference(Primitive::Null as usize, 6);
+    }
+
+    fn declare_core_specials(&mut self) {
+        self.declare_special_raw("#:vm2-current-buffer", Value::NIL);
+        self.declare_special_raw(change_hold::HOLD, Value::NIL);
+        self.declare_special_raw("enable-multibyte-characters", Value::TRUE);
+        self.declare_special_raw(
             "most-positive-fixnum",
             Value::integer(Value::MAX_FIXNUM).unwrap(),
         );
-        vm.declare_special_raw(
+        self.declare_special_raw(
             "most-negative-fixnum",
             Value::integer(Value::MIN_FIXNUM).unwrap(),
         );
-        vm.initialize_loader();
-        vm.initialize_autoload();
-        vm.declare_fileio_specials();
+        self.initialize_loader();
+        self.initialize_autoload();
+        self.declare_fileio_specials();
         // HOST(slot:exec-path, slot:initial-environment, slot:process-environment): declares the
         // environment specials by name; reads no slot
-        for name in ["process-environment", "initial-environment", "exec-path"] { vm.declare_special_name(name); }
+        for name in ["process-environment", "initial-environment", "exec-path"] { self.declare_special_name(name); }
         // C specials are special before their symbols are first interned, so
         // already-read forms compile their bindings dynamically.
         for name in forwarded::C_SPECIALS.iter().map(|v| v.name).filter(|name| !forwarded::NOT_SPECIAL.contains(name)) {
-            vm.declare_special_name(name);
+            self.declare_special_name(name);
         }
-        vm.capture_symbol_slots();
-        vm.declare_special_raw("inhibit-eol-conversion", Value::NIL);
-        vm.declare_special_raw("text-quoting-style", Value::NIL);
-        vm.declare_special_raw("internal--text-quoting-flag", Value::TRUE);
-        vm.declare_text_property_specials();
-        vm.declare_special_raw("font-lock-defaults", Value::NIL);
+    }
+
+    fn declare_editor_specials(&mut self) {
+        self.declare_special_raw("inhibit-eol-conversion", Value::NIL);
+        self.declare_special_raw("text-quoting-style", Value::NIL);
+        self.declare_special_raw("internal--text-quoting-flag", Value::TRUE);
+        self.declare_text_property_specials();
+        self.declare_special_raw("font-lock-defaults", Value::NIL);
         // keyboard.c:13843: the command that entered the innermost
         // minibuffer, which read_minibuf binds (lisp/vm/minibuf.el).
-        vm.declare_special_raw("current-minibuffer-command", Value::NIL);
+        self.declare_special_raw("current-minibuffer-command", Value::NIL);
         for name in [
             "kill-ring",
             "kill-buffer-hook",
@@ -172,60 +183,79 @@ impl Vm {
             // restores are input-stream cells (forwarded.rs, Fwd::Stream).
             "command-history",
             // minibuf.c / buffer.c DEFVARs read by call-interactively's
-            // add-to-history fallback and `*' code. GNU's buffer-read-only
-            // is per-buffer; VM2's is one global (DIVERGENCES VM2-CALLINT1).
+            // add-to-history fallback and `*' code (VM2-CALLINT1).
             "history-delete-duplicates",
             "buffer-read-only",
             "inhibit-read-only",
             "inhibit-mouse-event-check",
         ] {
-            vm.declare_special_raw(name, Value::NIL);
+            self.declare_special_raw(name, Value::NIL);
         }
-        vm.declare_special_raw("kill-ring-max", Value::integer(120).unwrap());
+        self.declare_special_raw("kill-ring-max", Value::integer(120).unwrap());
         // minibuf.c: DEFVAR_LISP ("history-length", ...) = make_fixnum (100).
-        vm.declare_special_raw("history-length", Value::integer(100).unwrap());
-        vm.declare_special_raw("case-fold-search", Value::TRUE);
-        vm.declare_special_raw("completion-ignore-case", Value::NIL);
-        vm.declare_special_raw("completion-regexp-list", Value::NIL);
-        vm.declare_special_raw("case-symbols-as-words", Value::NIL);
+        self.declare_special_raw("history-length", Value::integer(100).unwrap());
+    }
+
+    fn declare_search_specials(&mut self) {
+        self.declare_special_raw("case-fold-search", Value::TRUE);
+        self.declare_special_raw("completion-ignore-case", Value::NIL);
+        self.declare_special_raw("completion-regexp-list", Value::NIL);
+        self.declare_special_raw("case-symbols-as-words", Value::NIL);
         // Declared automatically local at its first lookup (`Vm::binding`).
-        vm.declare_special_raw("inhibit-changing-match-data", Value::NIL);
-        vm.declare_special_raw("#:vm2-match-buffer", Value::NIL);
-        vm.declare_special_raw("#:vm2-standard-syntax", Value::NIL);
-        vm.declare_special_raw("parse-sexp-lookup-properties", Value::NIL);
-        vm.initialize_conditions();
+        self.declare_special_raw("inhibit-changing-match-data", Value::NIL);
+        self.declare_special_raw("#:vm2-match-buffer", Value::NIL);
+        self.declare_special_raw("#:vm2-standard-syntax", Value::NIL);
+        self.declare_special_raw("parse-sexp-lookup-properties", Value::NIL);
+    }
+
+    fn declare_output_specials(&mut self) {
         for name in ["float-output-format", "print-gensym", "print-continuous-numbering", "print-number-table", "print-integers-as-characters", "print-unreadable-function", "print-charset-text-property", "print-symbols-bare"] {
-            vm.declare_special_raw(name, Value::NIL);
+            self.declare_special_raw(name, Value::NIL);
         }
-        vm.declare_special_raw("print-quoted", Value::TRUE);
-        vm.declare_special_raw("standard-output", Value::TRUE);
+        self.declare_special_raw("print-quoted", Value::TRUE);
+        self.declare_special_raw("standard-output", Value::TRUE);
         // xdisp.c: GNU ERT uses the native log limit when collecting results.
-        vm.declare_special_raw("message-log-max", Value::integer(1000).unwrap());
-        vm.declare_special_raw("meta-prefix-char", Value::integer(27).unwrap());
-        let command_error_default = vm.intern("command-error-default-function");
-        vm.declare_special_raw("command-error-function", command_error_default);
-        let ignore = vm.intern("ignore");
-        vm.declare_special_raw("pre-redisplay-function", ignore);
-        vm.declare_special_raw("this-command-keys-shift-translated", Value::NIL);
+        self.declare_special_raw("message-log-max", Value::integer(1000).unwrap());
+    }
+
+    fn declare_command_specials(&mut self) {
+        self.declare_special_raw("meta-prefix-char", Value::integer(27).unwrap());
+        let command_error_default = self.intern("command-error-default-function");
+        self.declare_special_raw("command-error-function", command_error_default);
+        let ignore = self.intern("ignore");
+        self.declare_special_raw("pre-redisplay-function", ignore);
+        self.declare_special_raw("this-command-keys-shift-translated", Value::NIL);
         // HOST(delayed-variable): declares the variable; reads no slot
-        vm.declare_special_raw("transient-mark-mode", Value::NIL);
-        vm.declare_special_raw("standard-input", Value::TRUE);
+        self.declare_special_raw("transient-mark-mode", Value::NIL);
+        self.declare_special_raw("standard-input", Value::TRUE);
         for name in ["print-length", "print-level", "print-escape-nonascii", "print-escape-multibyte", "print-escape-control-characters", "print-circle", "print-escape-newlines", "menu-bar-mode", "truncate-lines"] {
-            vm.declare_special_raw(name, Value::NIL);
+            self.declare_special_raw(name, Value::NIL);
         }
-        vm.declare_special_raw("buffer-list-update-hook", Value::NIL);
-        vm.declare_special_raw("macroexp--dynvars", Value::NIL);
-        vm.declare_special_raw("menu-bar-lines", Value::integer(0).unwrap());
-        vm.declare_special_name("major-mode");
+        self.declare_special_raw("buffer-list-update-hook", Value::NIL);
+        self.declare_special_raw("macroexp--dynvars", Value::NIL);
+        self.declare_special_raw("menu-bar-lines", Value::integer(0).unwrap());
+        self.declare_special_name("major-mode");
+    }
+
+    fn initialize_forwarded_symbols(&mut self) {
         // GNU's DEFVAR macros mark every built-in variable special.
         for name in forwarded::Forwarded::names() {
-            vm.declare_special_name(name);
+            self.declare_special_name(name);
         }
         for k in [known::Known::KeyNull, known::Known::KeyFalse] {
-            let slot = vm.known_slot(k);
-            vm.set_var(slot, Value::reference(slot + 1, 7));
+            let slot = self.known_slot(k);
+            self.set_var(slot, Value::reference(slot + 1, 7));
         }
-        vm.finish_initialization()
+    }
+
+    /// The specials that say how text properties are read and yanked
+    /// (textprop.c, subr.el), and the slots `get-text-property' reads.
+    fn declare_text_property_specials(&mut self) {
+        self.declare_special_raw("default-text-properties", Value::NIL);
+        self.declare_special_raw("char-property-alias-alist", Value::NIL);
+        for name in ["text-property-default-nonsticky", "yank-excluded-properties", "yank-handled-properties"] {
+            self.declare_special_name(name);
+        }
     }
 
     fn finish_initialization(mut self) -> Self {
