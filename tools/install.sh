@@ -604,17 +604,21 @@ desktop_asset_is_ours() {
     return 1
 }
 
-# GNOME watches the theme root, not its scalable/apps subdirectory.
-refresh_icon_theme() {
-    touch -cm -- "${1%/scalable/apps/*}" || warn "could not refresh the icon theme for $(tilde "$1")."
+# GNOME watches the theme root in whole seconds. A second touch in the
+# same second would leave its cache valid.
+refresh_icon_themes() {
+    local file theme
+    for file in "$@"; do
+        [[ $file == */"$icon_path" ]] || continue
+        theme=${file%/scalable/apps/*}
+        if [[ $(stat -Lc %Y -- "$theme") == "$(date +%s)" ]]; then sleep 1; fi
+        touch -cm -- "$theme" || warn "could not refresh the icon theme for $(tilde "$file")."
+    done
 }
 
 remove_desktop_assets() {
-    local file
     rm -f -- "$@"
-    for file in "$@"; do
-        if [[ $file == */"$icon_path" ]]; then refresh_icon_theme "$file"; fi
-    done
+    refresh_icon_themes "$@"
 }
 
 prepare_desktop_move() {
@@ -648,10 +652,11 @@ lock_install() {
 # older release remains.  Nothing counts until `release_committed': a
 # failure or Ctrl-C before it rolls back (`rollback_release').
 place_release() {
-    local i helper
+    local i helper existing_theme=0
     lock_install
     check_link romacs
     prepare_desktop_move
+    if [ -d "$data_home/icons/hicolor" ]; then existing_theme=1; fi
     mkdir -p -- "$opt" "$bin" "${desktop_file%/*}" "${icon_file%/*}"
     staging=$(mktemp -d "$opt/.romacs-new.XXXXXX")
     tar -xzf "$1" -C "$staging" || die "couldn't unpack the release; nothing was installed."
@@ -685,7 +690,7 @@ place_release() {
     chmod 0644 -- "$icon_tmp"
     mv -T -- "$icon_tmp" "$icon_file"
     icon_tmp=''
-    refresh_icon_theme "$icon_file"
+    if [ "$existing_theme" -eq 1 ]; then refresh_icon_themes "$icon_file"; fi
     desktop_tmp=$(mktemp "${desktop_file%/*}/.romacs-install.XXXXXX")
     write_desktop_entry >"$desktop_tmp"
     chmod 0644 -- "$desktop_tmp"
@@ -722,6 +727,7 @@ rollback_release() {
                 rm -f -- "${integration[i]}" || ok=0
             fi
         done
+        refresh_icon_themes "${integration[@]}"
     fi
     if [ "$ok" -eq 0 ]; then
         warn "couldn't roll the install back fully."
