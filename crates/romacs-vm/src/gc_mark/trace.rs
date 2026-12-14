@@ -151,7 +151,7 @@ impl Marking {
 /// their own: `IN_OBARRAY`), onto STACK, and the functions its closure sites
 /// and pending body name onto CODE: a table function's (`trace_code`, which
 /// adds its lowered code).
-pub(crate) fn function_edges(function: &crate::Function, in_obarray: &[bool], slots: &crate::slots::Slots, stack: &mut Vec<Value>, code: &mut Vec<usize>) {
+fn function_edges(function: &crate::Function, in_obarray: &[bool], slots: &crate::slots::Slots, stack: &mut Vec<Value>, code: &mut Vec<usize>) {
     let source = function.lazy.iter().chain(&function.source);
     stack.extend(source.clone().map(|lazy| lazy.body));
     code.extend(function.current);

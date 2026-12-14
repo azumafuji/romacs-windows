@@ -15,7 +15,6 @@ mod pools;
 mod trace;
 
 pub use pools::{forbid_threads, set_workers};
-pub(crate) use trace::function_edges;
 pub(crate) use pools::{ArenaSettle, threads, trim_after_graves};
 use pools::{on_dropper, pool};
 use super::{Arc, Closure, Function, Value, VariableRedirect, Vm, data, threaded};
