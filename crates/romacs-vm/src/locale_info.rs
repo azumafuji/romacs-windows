@@ -9,6 +9,7 @@
 //! glibc's order.
 
 /// What `locale-info` asks for.
+#[derive(Clone, Copy)]
 pub(crate) enum Item { Codeset, Days, Months, Paper }
 
 /// What it answers: bytes in the locale's encoding, or the paper's width
@@ -96,9 +97,8 @@ impl Locale {
 
     /// `nl_langinfo_l`'s integer for ITEM: glibc keeps some items' values
     /// in the low bits of the pointer it returns.
-    #[expect(clippy::cast_possible_truncation, clippy::cast_possible_wrap, reason = "glibc keeps an int in the pointer's low 32 bits")]
     fn number(&self, item: libc::nl_item) -> i64 {
-        i64::from(self.langinfo(item).addr() as i32)
+        i64::from(crate::repr::low_word(self.langinfo(item).addr() as u64).cast_signed())
     }
 
     fn langinfo(&self, item: libc::nl_item) -> *const libc::c_char {

@@ -447,12 +447,13 @@ fn set_signal_mask(mask: Option<&libc::sigset_t>) -> libc::sigset_t {
 /// NUMERIC: its IPv4 and IPv6 addresses in its order, or `gai_strerror`'s
 /// reason. std's resolver takes no family or flags.
 pub(super) fn lookup_addresses(name: &CStr, family: i32, numeric: bool) -> Result<Vec<std::net::IpAddr>, String> {
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use std::net::IpAddr;
     // UNSAFE(rustix has no getaddrinfo, and std's resolver takes no family or flags)
     // SAFETY: an all-zero addrinfo is the documented "no hints" value;
     // NAME and HINTS outlive the call; each node of the list getaddrinfo
-    // returns holds a sockaddr of its family. Read only the address
-    // field without assuming alignment, then free the whole list once.
+    // returns holds a sockaddr of its family. Read just the address
+    // field at its native offset as network-order octets, whose array
+    // has alignment one, then free the whole list once.
     unsafe {
         let mut hints: libc::addrinfo = std::mem::zeroed();
         hints.ai_family = family;
@@ -470,12 +471,14 @@ pub(super) fn lookup_addresses(name: &CStr, family: i32, numeric: bool) -> Resul
         while let Some(ai) = entry.as_ref() {
             match ai.ai_family {
                 libc::AF_INET => {
-                    let address = &raw const (*ai.ai_addr.cast::<libc::sockaddr_in>()).sin_addr.s_addr;
-                    addresses.push(IpAddr::V4(Ipv4Addr::from(u32::from_be(address.read_unaligned()))));
+                    let offset = std::mem::offset_of!(libc::sockaddr_in, sin_addr.s_addr);
+                    let octets = ai.ai_addr.wrapping_byte_add(offset).cast::<[u8; 4]>();
+                    addresses.push(IpAddr::from(octets.read()));
                 }
                 libc::AF_INET6 => {
-                    let address = &raw const (*ai.ai_addr.cast::<libc::sockaddr_in6>()).sin6_addr.s6_addr;
-                    addresses.push(IpAddr::V6(Ipv6Addr::from(address.read_unaligned())));
+                    let offset = std::mem::offset_of!(libc::sockaddr_in6, sin6_addr.s6_addr);
+                    let octets = ai.ai_addr.wrapping_byte_add(offset).cast::<[u8; 16]>();
+                    addresses.push(IpAddr::from(octets.read()));
                 }
                 _ => {}
             }
@@ -513,6 +516,17 @@ pub(super) fn signal_text(signal: i32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numeric_addresses_keep_network_order_in_both_families() -> Result<(), String> {
+        for (name, family) in [(c"192.0.2.17", libc::AF_INET), (c"2001:db8:31::ab", libc::AF_INET6)] {
+            let addresses = lookup_addresses(name, family, true)?;
+            assert_eq!(addresses.len(), 1);
+            assert_eq!(addresses[0].to_string().as_bytes(), name.to_bytes());
+        }
+        assert!(lookup_addresses(c"192.0.2.17", libc::AF_INET6, true).is_err());
+        Ok(())
+    }
 
     #[test]
     fn passwd_keeps_absent_fields_absent() {

@@ -14,7 +14,7 @@ fn effect_get(cx, effect: Value) { cx.effect_get(effect) }}
 
 // The effects there are.
 defsubr! { name = "romacs-effect-names", gnu = "romacs:display", effect = Reads,
-fn effect_names(cx) { cx.effect_names() }}
+fn effect_names(cx) -> Value { cx.effect_names() }}
 
 // EFFECT's properties, each (KEYWORD KIND . NAMES).
 defsubr! { name = "romacs-effect-schema", gnu = "romacs:display", effect = Reads,

@@ -50,7 +50,7 @@ pub(crate) struct KeyEvent<'a> {
 
 /// A character event: an integer with GNU modifier bits above the character.
 pub(crate) fn character_event(code: i64) -> Option<KeyEvent<'static>> {
-    let base = char::from_u32((code & 0x003f_ffff) as u32)?;
+    let base = char::from_u32(crate::repr::low_word(code.cast_unsigned()) & crate::lstring::MAX_CHAR)?;
     Some(KeyEvent {
         base: Base::Char(base),
         shift: code & SHIFT != 0,
@@ -252,6 +252,14 @@ mod tests {
     }
     fn key(name: &str, app: bool) -> Vec<u8> {
         encode(symbol_event(name), mode(app)).unwrap()
+    }
+
+    #[test]
+    fn character_events_keep_the_low_character_and_reject_non_unicode_codes() {
+        let event = character_event(i64::MIN | META | 0x03bb);
+        assert_eq!(event.map(|key| (key.base, key.meta)), Some((Base::Char('λ'), true)));
+        assert!(character_event(0xd800).is_none());
+        assert!(character_event(0x11_0000).is_none());
     }
 
     #[test]

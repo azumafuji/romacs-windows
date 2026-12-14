@@ -5,4 +5,4 @@ use super::Value;
 // device-loss recovery rebuilds the GPU state while the session runs: t when
 // the request reached a display with a device, nil without one.
 defsubr! { name = "romacs--debug-lose-device", gnu = "romacs:display", effect = Global,
-fn debug_lose_device(cx) { cx.debug_lose_device() }}
+fn debug_lose_device(cx) -> Value { cx.debug_lose_device() }}

@@ -8,7 +8,7 @@ use super::{Kind, Step, Value};
 // window, `unknown' until the window has chosen its adapter and while no
 // host is attached.
 defsubr! { name = "romacs--display-animates", gnu = "romacs:display", effect = Reads,
-fn display_animates(cx) { cx.display_animates() }}
+fn display_animates(cx) -> Value { cx.display_animates() }}
 
 // What startup is doing: STAGE a symbol or string naming the step (`init',
 // `agents', `restore'), LABEL what it is at, or nil, for the screen a
@@ -36,7 +36,7 @@ fn startup_progress(cx, stage: Value; optional label: Value, state: Value) -> Ne
 // Where the pointer is over the host frame, in pixels: (X . Y), as GNU's
 // `mouse_position_hook' finds it; nil with no pointer over the frame, or no display.
 defsubr! { name = "romacs--pointer", gnu = "romacs:display", effect = Reads,
-fn pointer(cx) { cx.pointer() }}
+fn pointer(cx) -> Value { cx.pointer() }}
 // The latest native outputs as (NAME GEOMETRY ROOT-IDS) records. A
 // query requests a fresh observation without waiting for the compositor.
 defsubr! { name = "romacs--native-monitors", gnu = "romacs:display", effect = Reads,

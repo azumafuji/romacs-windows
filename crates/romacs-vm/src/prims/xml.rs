@@ -109,7 +109,7 @@ fn romacs_xml_read_element(cx, start: Value, end: Value) {
         }
         match markup::read_first_element(text) {
             Read::Element(node, after) => {
-                let position = from + text[..after].chars().count() as i64;
+                let position = from + crate::coordinates::text_count(text[..after].chars().count());
                 let element = dom(cx, &node);
                 let position = Value::integer(position).map_err(Fault::Error)?;
                 return Ok(cx.cons(element, position));
@@ -123,3 +123,18 @@ fn romacs_xml_read_element(cx, start: Value, end: Value) {
         }
     }
 }}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn xml_reader_returns_character_positions_beyond_the_first_window() -> crate::Result<()> {
+        let mut vm = crate::Vm::new();
+        let result = vm.eval_source_raw(r#"(with-temp-buffer
+            (insert "α<p>" (make-string 5000 955) "</p><next/>")
+            (let ((pair (romacs--xml-read-element 2 (point-max))))
+              (list (car (car pair)) (length (nth 2 (car pair))) (cdr pair)
+                    (romacs--xml-read-element 2 101))))"#)?;
+        assert_eq!(vm.display(result)?, "(p 5000 5009 incomplete)");
+        Ok(())
+    }
+}

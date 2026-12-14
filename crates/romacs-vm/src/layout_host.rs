@@ -9,6 +9,11 @@ use romacs_layout_input::{Columns, FrameSnapshot, MeasureInput, Measured, Query,
 /// character cells (a batch session's) counts a character's COLUMNS by
 /// the VM's width rule, given with each question.
 pub trait LayoutHost {
+    /// Measure INPUT without presenting it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if font resolution or layout fails.
     fn measure(&mut self, input: &MeasureInput, columns: &dyn Columns) -> Result<Measured, String>;
     /// The advance of each of INPUT's characters as the host paints a
     /// band of them (a pane header): each character on its own, no cluster
@@ -18,11 +23,14 @@ pub trait LayoutHost {
     /// # Errors
     ///
     /// Returns an error if font resolution or layout fails.
-    #[expect(clippy::cast_precision_loss, reason = "an advance is far under 2^24 px")]
     fn measure_band(&mut self, input: &MeasureInput, columns: &dyn Columns) -> Result<Vec<f32>, String> {
-        Ok(self.measure(input, columns)?.glyphs.iter().map(|g| g.0 as f32).collect())
+        Ok(self.measure(input, columns)?.glyphs.iter().map(|g| romacs_display_protocol::px::of(g.0)).collect())
     }
     /// What painting FRAME would report, presenting nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if font resolution or layout fails.
     fn lay_out(&mut self, frame: &FrameSnapshot, columns: &dyn Columns) -> Result<Vec<WindowEnd>, String>;
     /// Answer pure layout QUERY over VIEW and CTX without building a snapshot.
     ///

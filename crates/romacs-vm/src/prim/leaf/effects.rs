@@ -41,10 +41,10 @@ impl Leaf<'_> {
     }
 
     /// `romacs-effect-names`: every effect.
-    pub(crate) fn effect_names(&mut self) -> Out {
+    pub(crate) fn effect_names(&mut self) -> Value {
         let names = self.vm.visual.effect_names();
         let names: Vec<Value> = names.iter().map(|name| self.intern(name)).collect();
-        Ok(self.list(&names))
+        self.list(&names)
     }
 
     /// `romacs-effect-schema': EFFECT's properties, each (KEYWORD KIND
