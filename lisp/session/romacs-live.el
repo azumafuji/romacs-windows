@@ -177,8 +177,7 @@ absolute) to the name load-history has it by: the build's copy, a store
 copy of the ledger's, or a file by its own name."
   (let ((table (make-hash-table :test #'equal))
         (stored (make-hash-table :test #'equal)))
-    (pcase-dolist (`(,path . ,file) romacs-live--retired)
-      (puthash file path stored))
+    (pcase-dolist (`(,path . ,file) romacs-live--retired) (puthash file path stored))
     (dolist (entry (plist-get romacs-live-ledger :entries))
       (puthash (file-truename (plist-get entry :file)) (plist-get entry :path) stored))
     (dolist (entry (reverse load-history))
@@ -408,7 +407,7 @@ macro or struct of, not among RECORDS: they load again after them."
   "The plan of SURVEY (`romacs-live-survey') for a session that LOADED
 \(`romacs-live--loaded'): a plist `:label', `:records' in load order,
 `:refusals' and `:warnings'.  A record is the survey's file with
-`:action' (`load', `stage', `revert', `dependent' or `deleted'), its
+`:action' (`load', `stage', `revert', `dependent', `unstage' or `deleted'), its
 `:forms', `:old-forms', `:diff', `:requires' and `:provides'."
   (let* ((refusals (copy-sequence (plist-get survey :refusals)))
          (warnings (copy-sequence (plist-get survey :warnings)))
@@ -428,7 +427,7 @@ macro or struct of, not among RECORDS: they load again after them."
           (let* ((path (plist-get file :path))
                  (action (cond ((null (plist-get file :new))
                                 ;; Gone from the source: a staged copy goes too.
-                                (if (and (romacs-live--entry path) (not (plist-get file :loaded))) 'revert 'deleted))
+                                (if (and (romacs-live--entry path) (not (gethash path loaded))) 'unstage 'deleted))
                                ((and (equal (plist-get file :new) (plist-get file :build-blob))
                                      (or (romacs-live--entry path) (assoc path romacs-live--retired))) 'revert)
                                ((plist-get file :loaded) 'load)
@@ -664,6 +663,7 @@ by before, and any other copy of the build's or the ledger's."
                         (let ((file (car-safe entry)))
                           (and (stringp file) (not (equal file keep))
                                (equal (or (and (equal file previous) path)
+                                          (car (rassoc file romacs-live--retired))
                                           (romacs-live--relative file roots)
                                           (let ((e (cl-find-if (lambda (e) (equal (plist-get e :file) file))
                                                                (plist-get romacs-live-ledger :entries))))
@@ -752,12 +752,13 @@ from the build's tree, once its copy's directory is gone."
          (fields (and store (romacs-live--entry-fields record store label)))
          (row (list :path path :action action :diff (plist-get record :diff))))
     (pcase action
-      ('stage (romacs-live--set-entry (append fields (list :state 'staged))) row)
-      ('unstage (romacs-live--set-entry (list :path path)) row)
+      ((or 'stage 'unstage)
+       (romacs-live--set-entry (if fields (append fields (list :state 'staged)) (list :path path)))
+       (setq romacs-live--retired (assoc-delete-all path romacs-live--retired))
+       row)
       (_
        (let ((previous (romacs-live--entry path)))
-         (unless (eq action 'dependent)
-           (romacs-live--set-entry (or fields (list :path path))))
+         (unless (eq action 'dependent) (romacs-live--set-entry (or fields (list :path path))))
          (let ((result (romacs-live--reload record name loaded-p defaults roots)))
            (if (plist-get result :error)
                (when-let* ((partial (or fields previous)))
@@ -775,8 +776,7 @@ from the build's tree, once its copy's directory is gone."
          (row (list :path path :action action :diff (plist-get record :diff))))
     (when entry
       (romacs-live--set-entry (list :path path))
-      (when file
-        (setf (alist-get path romacs-live--retired nil nil #'equal) file))
+      (when file (setf (alist-get path romacs-live--retired nil nil #'equal) file))
       (setq row (plist-put row :warnings (list (romacs-live--retirement-warning file)))))
     row))
 
@@ -820,8 +820,7 @@ and UNBIND-GONE; the report (`romacs-live-apply')."
   (let ((rows nil) (failed nil))
     (cl-loop for record in (plist-get plan :records)
              until failed
-             do (if (or (eq (plist-get record :action) 'deleted)
-                        (and (eq (plist-get record :action) 'revert) (null (plist-get record :new))))
+             do (if (memq (plist-get record :action) '(deleted unstage))
                     (push (romacs-live--delete record loaded) rows)
                   (let ((row (romacs-live--load record loaded (plist-get plan :label) defaults roots)))
                     (push row rows)
@@ -1088,9 +1087,10 @@ paths start at one column.")
 (defun romacs-live--summary-counts (report)
   "REPORT's counts with the recovery advice for deleted live files."
   (concat (romacs-live--counts report)
-          (when-let* ((warning (cl-loop for row in (plist-get report :rows)
-                                       thereis (and (memq (plist-get row :action) '(deleted unstage))
-                                                    (car (plist-get row :warnings))))))
+          (when-let* ((warning (cl-loop for action in '(deleted unstage)
+                                       thereis (cl-loop for row in (plist-get report :rows)
+                                                        thereis (and (eq (plist-get row :action) action)
+                                                                     (car (plist-get row :warnings)))))))
             (concat " · " warning))))
 
 (defun romacs-live-summary (report)
