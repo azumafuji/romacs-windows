@@ -1,12 +1,9 @@
 //! `features`' index: the features of the list it was made from, and the
 //! cells `provide` consed on since, so `featurep`, `provide` and `require`
 //! ask a set instead of walking the list (fns.c Fmemq).
-use super::{Kind, Stamp};
+use super::{Kind, Stamp, Watch};
 use crate::{Result, Value, Vm};
 use std::collections::HashSet;
-
-/// New cells past which a list is indexed again rather than followed.
-const FOLLOWED: usize = 64;
 
 pub(crate) struct FeatureIndex {
     /// The list the set is of.
@@ -18,71 +15,42 @@ pub(crate) struct FeatureIndex {
     cells: Vec<Value>,
 }
 
+impl FeatureIndex {
+    fn extend(&mut self, cells: impl Iterator<Item = Result<(Value, Value)>>) -> Result<()> {
+        for pair in cells {
+            let (cell, feature) = pair?;
+            self.cells.push(cell);
+            self.members.insert(feature.0);
+        }
+        Ok(())
+    }
+}
+
 impl Vm {
-    /// Fmemq of FEATURE in LIST, `features`: by the index when LIST is a
-    /// true list, else by GNU's walk, with its refusals.
+    /// Fmemq ends at the first match, even in a dotted or circular list.
+    /// Only a proper list gets an index and watches.
     pub(crate) fn features_member(&mut self, list: Value, feature: Value) -> Result<bool> {
-        let index = match self.list_indexes.features.take() {
-            Some(mut index) if index.stamp == self.list_stamp(Kind::Features) => {
-                if self.follow_features(&mut index, list) { Some(index) } else { self.index_features(list, Some(index)) }
+        let stamp = self.list_stamp(Kind::Features);
+        let mut index = self.list_indexes.features.take().unwrap_or_else(|| FeatureIndex {
+            head: Value::NIL, stamp, members: HashSet::new(), cells: Vec::new(),
+        });
+        let mut watched = index.cells.len();
+        if index.stamp != stamp || index.head == Value::NIL
+            || index.extend(self.index_cells(list, index.head)).is_err()
+        {
+            self.change_watches(Kind::Features, index.cells.drain(..watched), Watch::unwatch);
+            index.cells.clear();
+            index.members.clear();
+            watched = 0;
+            if let Err(error) = index.extend(self.index_cells(list, Value::NIL)) {
+                return if index.members.contains(&feature.0) { Ok(true) } else { Err(error) };
             }
-            stale => self.index_features(list, stale),
-        };
-        let Some(index) = index else { return self.walk_features(list, feature) };
+        }
+        self.change_watches(Kind::Features, index.cells[watched..].iter().copied(), Watch::watch);
         let found = index.members.contains(&feature.0);
+        (index.head, index.stamp) = (list, stamp);
         self.list_indexes.features = Some(index);
         Ok(found)
-    }
-    /// Take into INDEX the cells LIST consed onto the list INDEX is of:
-    /// false when LIST does not reach that list in a few cells.
-    fn follow_features(&mut self, index: &mut FeatureIndex, list: Value) -> bool {
-        let (mut tail, mut new) = (list, Vec::new());
-        while tail != index.head {
-            let Some((feature, rest)) = self.cons_pair_if(tail) else { return false };
-            if new.len() == FOLLOWED { return false; }
-            new.push((tail, feature));
-            tail = rest;
-        }
-        for (cell, feature) in new {
-            self.watch_value(cell, Kind::Features);
-            index.cells.push(cell);
-            index.members.insert(feature.0);
-        }
-        index.head = list;
-        true
-    }
-    /// The index of LIST, STALE's cells unwatched; None unless LIST is a
-    /// true list.
-    fn index_features(&mut self, list: Value, stale: Option<FeatureIndex>) -> Option<FeatureIndex> {
-        let mut cells = stale.map(|index| index.cells).unwrap_or_default();
-        self.unwatch_values(&mut cells, Kind::Features);
-        let (mut members, mut tail) = (HashSet::new(), list);
-        for _ in 0..=self.list_limit() {
-            if tail == Value::NIL {
-                for &cell in &cells { self.watch_value(cell, Kind::Features); }
-                return Some(FeatureIndex { head: list, stamp: self.list_stamp(Kind::Features), members, cells });
-            }
-            let (feature, rest) = self.cons_pair_if(tail)?;
-            members.insert(feature.0);
-            cells.push(tail);
-            tail = rest;
-        }
-        None
-    }
-    /// GNU's Fmemq walk: the first match ends it, a dotted or circular list
-    /// is refused.
-    fn walk_features(&self, mut tail: Value, feature: Value) -> Result<bool> {
-        for _ in 0..=self.list_limit() {
-            if tail == Value::NIL {
-                return Ok(false);
-            }
-            let (head, next) = self.cons_pair(tail)?;
-            if head == feature {
-                return Ok(true);
-            }
-            tail = next;
-        }
-        Err("circular list".into())
     }
 }
 
@@ -108,5 +76,25 @@ mod tests {
         assert_eq!(shown(&mut vm, "(progn (setcdr features (cons 'fi-d (cdr features))) (list (featurep 'fi-d) (featurep 'fi-c)))"), "(t t)");
         assert_eq!(shown(&mut vm, "(progn (setcar (cdr features) 'fi-e) (list (featurep 'fi-d) (featurep 'fi-e)))"), "(nil t)");
         assert_eq!(shown(&mut vm, "(progn (garbage-collect) (provide 'fi-f) (list (featurep 'fi-f) (featurep 'fi-e) (featurep 'fi-d)))"), "(t t nil)");
+    }
+
+    #[test]
+    fn prepends_and_malformed_tails_keep_first_match_semantics() {
+        let mut vm = Vm::new();
+        let found = vm.intern("found");
+        let absent = vm.intern("absent");
+        let mut list = vm.alloc_cons(found, crate::Value::NIL);
+        for count in [0, 1, 63, 64, 65, 129] {
+            for _ in 0..count { list = vm.alloc_cons(crate::Value::TRUE, list); }
+            assert_eq!(vm.features_member(list, found), Ok(true));
+            assert_eq!(vm.features_member(list, absent), Ok(false));
+        }
+        let dotted = vm.alloc_cons(found, crate::Value::TRUE);
+        assert_eq!(vm.features_member(dotted, found), Ok(true));
+        assert_eq!(vm.features_member(dotted, absent).unwrap_err(), vm.cons_pair(crate::Value::TRUE).unwrap_err());
+        vm.conses.set_cdr(dotted.index(3).unwrap(), dotted);
+        assert_eq!(vm.features_member(dotted, found), Ok(true));
+        assert_eq!(vm.features_member(dotted, absent).unwrap_err(), "circular list");
+        assert!(vm.list_indexes.features.is_none());
     }
 }
