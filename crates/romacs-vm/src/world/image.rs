@@ -52,6 +52,9 @@ impl Vm {
         Ok(AtRest(self))
     }
     /// Why this VM cannot be captured, or Ok when it can.
+    ///
+    /// # Errors
+    /// Names the first VM field still in use, including process state and caches.
     pub fn world_quiescent(&self) -> Result<(), String> {
         let checks: [(&str, bool); 40] = [
             ("stack", self.mutator.stack.is_empty()),
@@ -218,6 +221,9 @@ impl Vm {
 /// the process exits after it. CARRY travels as it is, unencoded: the image
 /// records its type's tag and name, and `restore` checks both beside the
 /// key.
+///
+/// # Errors
+/// Fails if the VM cannot settle into a dense image or the file cannot hold it.
 pub fn capture<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: Vm, carry: T, file: &std::fs::File, key: [u8; 32]) -> Result<usize, String> {
     let fields = settled_root(vm.at_rest_for_image(true)?, carry, key)?;
     // UNSAFE(write_image's root is a promise only this caller can keep)

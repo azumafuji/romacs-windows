@@ -21,6 +21,10 @@ use super::{
 /// own loads here are of words it stored: the free-list links and run
 /// heads `scrub` follows.
 ///
+/// # Errors
+/// The heap must be a builder's arena with room for the padded image.
+/// Copying or sizing the output file can also fail.
+///
 /// # Safety
 /// FIELDS.root must be the address of a live allocation the image's reader
 /// takes ownership of.

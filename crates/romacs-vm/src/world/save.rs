@@ -254,8 +254,10 @@ fn cpu_since(from: Duration) -> u32 {
 /// The median, 99th percentile and most of TIMES.
 fn quantiles(mut times: Vec<u32>) -> [u32; 3] {
     times.sort_unstable();
-    let at = |q: f64| times.get(((times.len().saturating_sub(1)) as f64 * q).round() as usize).copied().unwrap_or(0);
-    [at(0.5), at(0.99), at(1.0)]
+    let Some(last) = times.len().checked_sub(1) else { return [0; 3] };
+    // Measure p99 from the last step. Round a half step toward that end.
+    let p99 = last - (last + 49) / 100;
+    [times[last.div_ceil(2)], times[p99], times[last]]
 }
 
 /// This thread's CPU time so far.
@@ -513,23 +515,28 @@ impl Vm {
             || saver.attempted == Some(saver.features) || saver.refused == Some(self.allocation.since) {
             return None;
         }
-        let (delay, world) = match saver.slots {
-            Some(slots) => slots,
-            None => {
-                let slots = (self.slot("romacs-live-image-idle-delay"), self.slot("isolate-world"));
-                *self.live_image.slots.insert(slots)
-            }
+        let (delay, world) = if let Some(slots) = saver.slots {
+            slots
+        } else {
+            let slots = (self.slot("romacs-live-image-idle-delay"), self.slot("isolate-world"));
+            *self.live_image.slots.insert(slots)
         };
         if matches!(self.var(world), crate::Value::NIL | crate::Value::UNBOUND) {
             return None;
         }
-        let delay = self.var(delay);
-        let seconds = delay.integer_value().map(|n| n as f64).or_else(|| match self.object_if(delay) {
-            Some(crate::data::Object::Float(seconds)) => Some(*seconds),
-            _ => None,
-        });
-        let delay = Duration::try_from_secs_f64(seconds?).ok()?;
+        let delay = self.live_image_delay(self.var(delay))?;
         Some(delay.saturating_sub(since.elapsed()))
+    }
+
+    fn live_image_delay(&self, delay: crate::Value) -> Option<Duration> {
+        let seconds = if let Some(n) = delay.integer_value() {
+            crate::numbers::bignum_ops::NumRef::Fix(n).to_f64()
+        } else if let Some(crate::data::Object::Float(seconds)) = self.object_if(delay) {
+            *seconds
+        } else {
+            return None;
+        };
+        Duration::try_from_secs_f64(seconds).ok()
     }
 
     /// Whether a live image's pass is under way: begun, not yet copied.
@@ -583,4 +590,28 @@ impl Vm {
         let saver = &self.live_image;
         (saver.asked.is_some(), saver.pass.is_some() || saver.writer.is_some(), saver.abandoned, saver.why.as_deref(), saver.last.as_ref())
     }
+}
+
+#[test]
+fn report_ranks_round_halfway_toward_the_slower_step() {
+    assert_eq!(quantiles(Vec::new()), [0; 3]);
+    assert_eq!(quantiles(vec![8, 1, 3, 5]), [5, 8, 8]);
+    assert_eq!(quantiles((0..=50).collect()), [25, 50, 50]);
+    assert_eq!(quantiles((0..=51).collect()), [26, 50, 51]);
+    assert_eq!(quantiles((0..=150).collect()), [75, 149, 150]);
+}
+
+#[test]
+fn live_image_delay_accepts_only_nonnegative_fixnums_and_finite_durations() {
+    use crate::Value;
+    let mut vm = Vm::new();
+    let fractional = vm.allocate_float(0.125);
+    let infinite = vm.allocate_float(f64::INFINITY);
+    let big = vm.bigint((1_u64 << 61).into());
+    for invalid in [Value::NIL, Value::integer(-1).unwrap(), infinite, big] {
+        assert_eq!(vm.live_image_delay(invalid), None);
+    }
+    assert_eq!(vm.live_image_delay(fractional), Some(Duration::from_millis(125)));
+    let max = Value::integer(Value::MAX_FIXNUM).unwrap();
+    assert_eq!(vm.live_image_delay(max), Some(Duration::from_secs(1 << 61)));
 }
