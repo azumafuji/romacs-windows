@@ -116,6 +116,10 @@ impl<'a> TextRef<'a> {
             Self::Unibyte(_) => Ok(ByteOffset(at.0)),
         }
     }
+    /// The byte offset of a one-based character position.
+    pub(crate) fn byte_of_position(self, position: i64) -> Result<ByteOffset> {
+        self.byte_of_char(CharOffset::from_position(position).ok_or("position out of range")?)
+    }
     /// The Lisp position (a character position from 1) of byte offset AT.
     pub(crate) fn position(self, at: ByteOffset) -> Result<i64> {
         i64::try_from(self.char_of_byte(at)?.0)
@@ -568,6 +572,16 @@ impl Vm {
     pub(crate) fn current_text_mut(&mut self) -> Result<TextMut<'_>> {
         let index = self.buffer_index()?;
         self.text_at_mut(index)
+    }
+    /// Copy an ordered range of Lisp positions, including text outside
+    /// the restriction when recording undo or editing a shared buffer.
+    pub(crate) fn buffer_substring_at(
+        &mut self, index: usize, span: Range<i64>, with_properties: bool,
+    ) -> Result<Value> {
+        let text = self.text_at(index)?;
+        let bytes = text.byte_of_position(span.start)?..text.byte_of_position(span.end)?;
+        let object = self.text_substring_object(index, bytes, with_properties)?;
+        Ok(self.allocate_object(object))
     }
     /// Byte range R of buffer INDEX as a Lisp string object, keeping text
     /// properties when `WITH_PROPERTIES` is true.

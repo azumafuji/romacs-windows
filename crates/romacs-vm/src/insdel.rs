@@ -115,11 +115,7 @@ impl Vm {
 
     /// The byte offset of the current buffer's character position POSITION.
     fn change_byte(&self, buffer: Value, position: i64) -> Faulty<ByteOffset> {
-        let at = CharOffset::from_position(position).ok_or_else(|| Fault::Error("position out of range".into()))?;
-        match self.object_if(buffer) {
-            Some(Object::Buffer(b)) => b.byte_of_char(at).map_err(Fault::Error),
-            _ => Ok(ByteOffset(at.0)),
-        }
+        self.text(buffer).and_then(|text| text.byte_of_position(position)).map_err(Fault::Error)
     }
 
 

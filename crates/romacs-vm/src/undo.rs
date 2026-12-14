@@ -11,7 +11,7 @@
 //! that an abandoned mark leaves the lists as they were: GNU truncates first.
 use super::{HashSet, Known, Result, Value, Vm, data, gc_mark};
 use data::Object;
-use crate::coordinates::{ByteOffset, CharOffset};
+use crate::coordinates::text_count;
 
 mod replay;
 
@@ -495,7 +495,7 @@ impl Vm {
     pub(crate) fn record_delete(&mut self, buffer: usize, beg: i64, text: Value, record_markers: bool) -> Result<()> {
         if self.undo_list_of(buffer) == Value::TRUE { return Ok(()); }
         let unmodified = !self.buffer_state(Value::reference(buffer + 1, 0))?.modified();
-        let length = self.str_view(text).ok_or("deleted text required")?.len() as i64;
+        let length = text_count(self.str_view(text).ok_or("deleted text required")?.len());
         let at_end = self.text_at(buffer)?.pt()? == beg + length;
         self.record_point(buffer, beg, unmodified)?;
         if record_markers {
@@ -548,16 +548,8 @@ impl Vm {
     /// properties, recorded as deleted and as many inserted.
     pub(crate) fn record_change_span(&mut self, buffer: usize, beg: i64, length: i64) -> Result<()> {
         if self.undo_list_of(buffer) == Value::TRUE || length == 0 { return Ok(()); }
-        let (from, to) = ((beg - 1) as usize, (beg - 1 + length) as usize);
-        let object = match &self.objects[buffer] {
-            Object::Buffer(b) => {
-                let (a, z) = (b.byte_of_char(CharOffset(from))?, b.byte_of_char(CharOffset(to))?);
-                data::string_object(b.lisp_string(a..z)?)
-            }
-            Object::ByteBuffer(b) => b.text_object(ByteOffset(from)..ByteOffset(to)),
-            _ => return Err("buffer required".into()),
-        };
-        let text = self.allocate_object(object);
+        let end = beg.checked_add(length).ok_or("position out of range")?;
+        let text = self.buffer_substring_at(buffer, beg..end, true)?;
         self.record_delete(buffer, beg, text, false)?;
         self.record_insert(buffer, beg, length, false)
     }

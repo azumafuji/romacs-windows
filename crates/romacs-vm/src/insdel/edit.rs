@@ -262,15 +262,8 @@ impl Vm {
         self.buffer_string(buffer, from, to, false)
     }
     fn buffer_string(&mut self, buffer: Value, from: i64, to: i64, properties: bool) -> Faulty<Value> {
-        let (a, b) = (self.change_byte(buffer, from)?, self.change_byte(buffer, to)?);
-        let index = buffer
-            .index_if(0)
-            .and_then(|i| i.checked_sub(1))
-            .ok_or_else(|| Fault::Error("buffer required".into()))?;
-        let object = self
-            .text_substring_object(index, a..b, properties)
-            .map_err(Fault::Error)?;
-        Ok(self.allocate_object(object))
+        let index = buffer.object_index_if().ok_or_else(|| Fault::Error("buffer required".into()))?;
+        self.buffer_substring_at(index, from..to, properties).map_err(Fault::Error)
     }
 
     /// `record_marker_adjustments` for the deletion of characters FROM..TO of
