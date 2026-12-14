@@ -234,8 +234,8 @@ pub(crate) enum Step {
 pub(crate) struct PrepareError {
     pub errstr: String,
     pub errmsg: Option<String>,
-    pub code: i64,
-    pub extended: i64,
+    pub code: c_int,
+    pub extended: c_int,
 }
 
 fn text(pointer: *const std::ffi::c_char) -> Option<String> {
@@ -281,7 +281,7 @@ impl Connection {
         let mut db = std::ptr::null_mut();
         // UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
         // SAFETY: `name` is NUL-terminated and `db` receives the handle.
-        let result = unsafe { ffi::sqlite3_open_v2(name.as_ptr(), &mut db, flags, std::ptr::null()) };
+        let result = unsafe { ffi::sqlite3_open_v2(name.as_ptr(), &raw mut db, flags, std::ptr::null()) };
         // A failed open may still return a handle, which closing frees.
         let connection = Self { db };
         (result == ffi::SQLITE_OK).then(|| Arc::new(connection))
@@ -320,7 +320,7 @@ impl Connection {
             while rest.len() > 1 {
                 let (mut statement, used) = match self.prepare_next(rest, -1) {
                     Ok(prepared) => prepared,
-                    Err(e) => return Step::Error(c_int::try_from(e.code).unwrap_or(ffi::SQLITE_ERROR)),
+                    Err(e) => return Step::Error(e.code),
                 };
                 let used = used.min(rest.len() - 1);
                 // A prepare that consumed nothing leaves nothing it could run.
@@ -407,7 +407,7 @@ impl Connection {
         // UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
         // SAFETY: `db` is open; SQL is read for LENGTH bytes or, with -1, up
         // to the NUL it then ends with (`exec`), and TAIL is left within them.
-        let code = unsafe { ffi::sqlite3_prepare_v2(self.db, sql.as_ptr().cast(), length, &mut stmt, std::ptr::from_mut(&mut tail)) };
+        let code = unsafe { ffi::sqlite3_prepare_v2(self.db, sql.as_ptr().cast(), length, &raw mut stmt, &raw mut tail) };
         // On an error the library leaves STMT null: nothing to finalize.
         if code != ffi::SQLITE_OK {
             // UNSAFE(this module is libsqlite3-sys's one boundary: see the module doc)
@@ -421,8 +421,8 @@ impl Connection {
             return Err(PrepareError {
                 errstr: text(errstr).unwrap_or_default(),
                 errmsg: text(errmsg),
-                code: i64::from(code),
-                extended: i64::from(extended),
+                code,
+                extended,
             });
         }
         // SQLite left TAIL within SQL, at or past its start.
@@ -471,7 +471,7 @@ impl Statement {
         // the call returns.
         let result = unsafe {
             match value {
-                Bind::Text(bytes) => ffi::sqlite3_bind_text64(self.raw(), index, bytes.as_ptr().cast(), bytes.len() as u64, ffi::SQLITE_TRANSIENT(), ffi::SQLITE_UTF8 as u8),
+                Bind::Text(bytes) => ffi::sqlite3_bind_text64(self.raw(), index, bytes.as_ptr().cast(), bytes.len() as u64, ffi::SQLITE_TRANSIENT(), ffi::SQLITE_UTF8.to_le_bytes()[0]),
                 Bind::Blob(bytes) => ffi::sqlite3_bind_blob64(self.raw(), index, bytes.as_ptr().cast(), bytes.len() as u64, ffi::SQLITE_TRANSIENT()),
                 Bind::Integer(n) => ffi::sqlite3_bind_int64(self.raw(), index, *n),
                 Bind::Float(x) => ffi::sqlite3_bind_double(self.raw(), index, *x),
@@ -522,7 +522,7 @@ impl Statement {
             let count = ffi::sqlite3_column_count(self.raw());
             (0..count).map(|i| {
                 let bytes = |pointer: *const u8| {
-                    let length = ffi::sqlite3_column_bytes(self.raw(), i) as usize;
+                    let length = usize::try_from(ffi::sqlite3_column_bytes(self.raw(), i)).unwrap_or_default();
                     if pointer.is_null() { Vec::new() } else { std::slice::from_raw_parts(pointer, length).to_vec() }
                 };
                 match ffi::sqlite3_column_type(self.raw(), i) {

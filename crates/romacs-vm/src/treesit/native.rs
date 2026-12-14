@@ -12,13 +12,18 @@ use tree_sitter::ffi;
 #[path = "query_oracle_tests.rs"]
 mod query_oracle;
 
-pub(crate) use ffi::{TSInputEdit, TSPoint};
+pub(super) use tree_sitter::{InputEdit, Point};
 use ffi::TSNode;
 pub(crate) use super::query::{GrammarGraphs, Match, PredicateStep, Query};
 
-pub(crate) const ABI_VERSION: u32 = tree_sitter::LANGUAGE_VERSION as u32;
-pub(crate) const MIN_ABI_VERSION: u32 = tree_sitter::MIN_COMPATIBLE_LANGUAGE_VERSION as u32;
-pub(crate) const POINT_1_0: TSPoint = TSPoint { row: 1, column: 0 };
+pub(crate) const ABI_VERSION: u32 = ffi::TREE_SITTER_LANGUAGE_VERSION;
+pub(crate) const MIN_ABI_VERSION: u32 = ffi::TREE_SITTER_MIN_COMPATIBLE_LANGUAGE_VERSION;
+pub(super) const POINT_1_0: Point = Point { row: 1, column: 0 };
+
+/// The Rust binding widens these 32-bit runtime fields to `usize`.
+pub(super) fn runtime_field(value: usize) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
+}
 
 /// A grammar: the `TSLanguage` of a library that is never closed (GNU
 /// keeps every grammar for the session), or one linked in.
@@ -114,7 +119,7 @@ impl Language {
         Language(tree_sitter::Language::new(function))
     }
     pub(crate) fn abi_version(&self) -> u32 {
-        self.0.abi_version() as u32
+        runtime_field(self.0.abi_version())
     }
     /// The loaded grammar's `TSLanguage` address: its identity for the
     /// session, since no grammar library is ever closed (`Library`), so no
@@ -136,7 +141,7 @@ impl Language {
 /// tree only, copying the subtrees the generation shares, so a node sees its
 /// generation as it was made (as GNU's nodes keep their offsets).
 pub(crate) struct Tree {
-    tree: tree_sitter::Tree,
+    inner: tree_sitter::Tree,
     revision: Revision,
     comparison: Option<Arc<Comparison>>,
     parsed_from_scratch: bool,
@@ -190,13 +195,9 @@ impl Loose {
     }
 }
 
-fn point(p: TSPoint) -> tree_sitter::Point {
-    tree_sitter::Point { row: p.row as usize, column: p.column as usize }
-}
-
 impl Tree {
     fn new(tree: tree_sitter::Tree, parsed_from_scratch: bool, reparse_checks: u32) -> Self {
-        Self { tree, revision: Revision::new(), comparison: None, parsed_from_scratch, reparse_checks, generation: None }
+        Self { inner: tree, revision: Revision::new(), comparison: None, parsed_from_scratch, reparse_checks, generation: None }
     }
 
     pub(crate) fn parsed_from_scratch(&self) -> bool {
@@ -225,47 +226,39 @@ impl Tree {
 
     /// `ts_tree_edit` of this tree, as GNU edits its tree; the generation its
     /// nodes read stays as it was.
-    pub(crate) fn edit(&mut self, edit: &TSInputEdit) {
+    pub(crate) fn edit(&mut self, edit: &InputEdit) {
         self.comparison = None;
         if let Some(edits) = self.revision.edits.checked_add(1) {
             self.revision.edits = edits;
         } else {
             self.revision = Revision::new();
         }
-        self.tree.edit(&tree_sitter::InputEdit {
-            start_byte: edit.start_byte as usize,
-            old_end_byte: edit.old_end_byte as usize,
-            new_end_byte: edit.new_end_byte as usize,
-            start_position: point(edit.start_point),
-            old_end_position: point(edit.old_end_point),
-            new_end_position: point(edit.new_end_point),
-        });
+        self.inner.edit(edit);
     }
     /// The generation this publication's nodes read, frozen at the first ask.
     pub(crate) fn generation(&mut self) -> Arc<Generation> {
-        Arc::clone(self.generation.get_or_insert_with(|| Arc::new(Generation { tree: self.tree.clone() })))
+        Arc::clone(self.generation.get_or_insert_with(|| Arc::new(Generation { tree: self.inner.clone() })))
     }
     /// This tree, new from a parse, to send to another thread.
     pub(crate) fn loose(self) -> Loose {
-        Loose { tree: self.tree, parsed_from_scratch: self.parsed_from_scratch }
+        Loose { tree: self.inner, parsed_from_scratch: self.parsed_from_scratch }
     }
     /// `ts_tree_copy` for another thread to parse from: a tree of its own,
     /// sharing this one's subtrees. No node is made of it here.
     pub(crate) fn share(&self) -> Loose {
-        Loose { tree: self.tree.clone(), parsed_from_scratch: self.parsed_from_scratch }
+        Loose { tree: self.inner.clone(), parsed_from_scratch: self.parsed_from_scratch }
     }
     /// `ts_tree_copy`: a tree of its own to edit, sharing this one's subtrees
     /// until the edits part them, so O(1) in the tree's size, with this
     /// tree's revision and comparison. Its nodes are a generation of its own.
     pub(crate) fn duplicate(&self) -> Tree {
-        Tree { tree: self.tree.clone(), revision: self.revision.clone(), comparison: self.comparison.clone(),
+        Tree { inner: self.inner.clone(), revision: self.revision.clone(), comparison: self.comparison.clone(),
                parsed_from_scratch: self.parsed_from_scratch, reparse_checks: self.reparse_checks, generation: None }
     }
     /// `ts_tree_get_changed_ranges` from OLD to this tree, as byte ranges.
     pub(crate) fn changed_since(&self, old: &Tree) -> Vec<(u32, u32)> {
         COMPARISONS.with(|n| n.set(n.get() + 1));
-        old.tree.changed_ranges(&self.tree)
-            .map(|r| (r.start_byte as u32, r.end_byte as u32)).collect()
+        byte_ranges(old.inner.changed_ranges(&self.inner))
     }
 
     pub(crate) fn publish_comparison(&mut self, old: Revision, included: Vec<(u32, u32)>, changed: Vec<(u32, u32)>) {
@@ -290,7 +283,7 @@ impl Tree {
     }
 
     pub(crate) fn included_ranges(&self) -> Vec<(u32, u32)> {
-        byte_ranges(&self.tree.included_ranges())
+        byte_ranges(self.inner.included_ranges())
     }
 }
 
@@ -303,13 +296,12 @@ impl Generation {
     }
 }
 
-fn byte_ranges(ranges: &[tree_sitter::Range]) -> Vec<(u32, u32)> {
-    let byte = |offset: usize| u32::try_from(offset).unwrap_or(u32::MAX);
-    ranges.iter().map(|range| (byte(range.start_byte), byte(range.end_byte))).collect()
+fn byte_ranges(ranges: impl IntoIterator<Item = tree_sitter::Range>) -> Vec<(u32, u32)> {
+    ranges.into_iter().map(|range| (runtime_field(range.start_byte), runtime_field(range.end_byte))).collect()
 }
 
 /// One read of a parse: a run of the text, or a raw byte's two internal
-/// bytes (`mod.rs` `Reader`).
+/// bytes (`input::Reader`).
 pub(crate) enum Chunk<'a> {
     Text(&'a [u8]),
     /// A placeholder's character in GNU's internal form: its LEN bytes.
@@ -380,7 +372,7 @@ impl Parser {
     }
     /// `ts_parser_included_ranges`, as `set_included_ranges` takes them.
     pub(crate) fn included_ranges(&self) -> Vec<(u32, u32)> {
-        self.0.as_ref().map_or_else(Vec::new, |parser| byte_ranges(&parser.included_ranges()))
+        self.0.as_ref().map_or_else(Vec::new, |parser| byte_ranges(parser.included_ranges()))
     }
     /// Whether its included ranges show all of a text of LENGTH bytes: the
     /// runtime's default, or one range that covers it.
@@ -428,7 +420,7 @@ impl Parser {
         };
         let options = tree_sitter::ParseOptions::new().progress_callback(&mut progress);
         let Some(parser) = &mut self.0 else { return Ok(None) };
-        let tree = parser.parse_with_options(&mut |offset, _| source.read(offset), old.map(|old| &old.tree), Some(options));
+        let tree = parser.parse_with_options(&mut |offset, _| source.read(offset), old.map(|old| &old.inner), Some(options));
         if stopped {
             parser.reset();
             return Err(crate::quit::Stopped);
@@ -438,7 +430,7 @@ impl Parser {
 }
 
 /// A node of a live tree generation. Copy, as the runtime's `TSNode` is; the
-/// caller keeps its generation alive (`treesit::Node::tree`). `Send`, as the
+/// caller keeps its generation alive (`treesit::LispNode::tree`). `Send`, as the
 /// crate's node is: a generation is a frozen tree.
 #[derive(Clone, Copy)]
 pub(crate) struct Node(tree_sitter::Node<'static>);
@@ -487,13 +479,13 @@ impl Node {
         }
     }
     pub(crate) fn start(self) -> u32 {
-        self.ts().start_byte() as u32
+        runtime_field(self.ts().start_byte())
     }
     pub(crate) fn end(self) -> u32 {
-        self.ts().end_byte() as u32
+        runtime_field(self.ts().end_byte())
     }
     pub(crate) fn child_count(self, named: bool) -> u32 {
-        if named { self.ts().named_child_count() as u32 } else { self.ts().child_count() }
+        if named { runtime_field(self.ts().named_child_count()) } else { self.ts().child_count() }
     }
     pub(crate) fn child(self, index: u32, named: bool) -> Option<Node> {
         if named { self.0.named_child(index) } else { self.0.child(index) }.map(Node)
@@ -551,9 +543,9 @@ impl Cursor {
     pub(crate) fn previous_sibling(&mut self) -> bool {
         self.0.goto_previous_sibling()
     }
-    /// `ts_tree_cursor_goto_first_child_for_byte`: the child's index or -1.
-    pub(crate) fn first_child_for_byte(&mut self, byte: u32) -> i64 {
-        self.0.goto_first_child_for_byte(byte as usize).map_or(-1, |index| index as i64)
+    /// Whether the cursor moved to a child spanning or following BYTE.
+    pub(crate) fn first_child_for_byte(&mut self, byte: u32) -> bool {
+        self.0.goto_first_child_for_byte(byte as usize).is_some()
     }
 }
 
@@ -582,7 +574,7 @@ pub(crate) fn goto_node(cursor: &mut Cursor, target: Node, start: u32, end: u32,
     if limit <= 0 { return false; }
     let mut node = cursor.node();
     if node.same(target) { return true; }
-    if !((start != end && cursor.first_child_for_byte(start) != -1) || cursor.first_child()) {
+    if !((start != end && cursor.first_child_for_byte(start)) || cursor.first_child()) {
         return false;
     }
     node = cursor.node();

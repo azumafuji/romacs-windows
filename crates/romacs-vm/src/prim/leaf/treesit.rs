@@ -27,14 +27,6 @@ pub(crate) enum Next {
     Call { f: Value, args: Vec<Value>, task: Value },
 }
 
-/// GNU's C `ptrdiff_t -> uint32_t` offset conversion (treesit.c:3406, 3445):
-/// negative offsets before `visible_beg` wrap modulo 2^32 rather than clamping to 0.
-#[expect(clippy::cast_possible_truncation, reason = "matches GNU C ptrdiff_t-to-uint32_t wrap in treesit.c")]
-#[expect(clippy::cast_sign_loss, reason = "matches GNU C ptrdiff_t-to-uint32_t wrap in treesit.c")]
-fn ts_byte_offset(delta: i64) -> u32 {
-    delta as u32
-}
-
 impl Leaf<'_> {
     pub(crate) fn ts(&self, v: Value) -> Option<&ts::Object> {
         match self.vm.object_if(v) {
@@ -61,7 +53,7 @@ impl Leaf<'_> {
             _ => unreachable!("checked parser"),
         }
     }
-    fn ts_node(&self, v: Value) -> R<&ts::Node> {
+    fn ts_node(&self, v: Value) -> R<&ts::LispNode> {
         match self.ts(v) {
             Some(ts::Object::Node(n)) => Ok(n),
             _ => Err(Fault::Wrong("treesit-node-p", v)),

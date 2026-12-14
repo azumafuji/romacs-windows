@@ -1,15 +1,15 @@
 //! GNU sqlite.c: `SQLite` databases and result sets (`prim/leaf/sqlite.rs`).
-use super::{Fault, Kind, Leaf, Next, Step, Value};
+use super::{Leaf, Next, Step, Value};
 
 defsubr! { name = "sqlite-open", gnu = "sqlite.c:280", effect = Global,
 fn sqlite_open(cx; optional file: Value, readonly: Value, disable_uri: Value) -> Next {
-    if file == Value::NIL { return Ok(Step::Done(cx.sqlite_open(None, readonly, disable_uri)?)); }
+    if file == Value::NIL { return Ok(Step::Done(cx.sqlite_open(None, readonly, disable_uri))); }
     super::fileio::expanding(cx, file, open_expanded, vec![readonly, disable_uri])
 }}
 
 fn open_expanded(cx: &mut Leaf<'_>, file: Value, saved: &[Value]) -> Next {
     let path = cx.string_text(file)?.into_bytes();
-    Ok(Step::Done(cx.sqlite_open(Some(path), saved[0], saved[1])?))
+    Ok(Step::Done(cx.sqlite_open(Some(path), saved[0], saved[1])))
 }
 
 defsubr! { name = "sqlite-close", gnu = "sqlite.c:329", effect = Global,
@@ -58,11 +58,7 @@ fn sqlite_pragma(cx, db: Value, pragma: Value) {
 
 defsubr! { name = "sqlite-load-extension", gnu = "sqlite.c:711", effect = Global,
 fn sqlite_load_extension(cx, db: Value, module: Value) -> Next {
-    cx.sqlite_database(db)?;
-    if !matches!(cx.kind(module), Kind::String | Kind::Bytes) { return Err(Fault::Wrong("stringp", module)); }
-    if !cx.sqlite_extension_allowed(&cx.string_text(module)?) {
-        return Err(cx.sqlite_extension_refused());
-    }
+    cx.sqlite_check_extension(db, module)?;
     super::fileio::expanding(cx, module, extension_expanded, vec![db])
 }}
 

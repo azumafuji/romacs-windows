@@ -69,18 +69,20 @@ pub(crate) fn bounds(text: &FrozenText, visible: (usize, usize), (start, end): (
 /// accessible bytes (0-based); wider at an edge of the view that cuts a
 /// form the window shows.
 fn parse(text: &FrozenText, language: &native::Language, region: (usize, usize), shown: (usize, usize)) -> Option<native::Tree> {
+    let offset = |at: usize| u32::try_from(at.checked_sub(region.0)?).ok();
+    let window = (offset(shown.0)?, offset(shown.1)?);
+    let reader = Reader { text: Some(text), visible: region };
     let mut margins = (BEFORE, AFTER);
     let mut attempt = 0;
     loop {
         let (from, to) = bounds(text, region, shown, margins);
         let mut scratch = native::Parser::new();
         scratch.set_language(language);
-        let ranges = [((from - region.0) as u32, (to - region.0) as u32)];
+        let ranges = [(offset(from)?, offset(to)?)];
         if (from, to) != region && !scratch.set_included_ranges(&ranges) {
             return None;
         }
-        let mut tree = scratch.parse(None, &Reader::new(Some(text), region))?;
-        let window = ((shown.0 - region.0) as u32, (shown.1 - region.0) as u32);
+        let mut tree = scratch.parse(None, &reader)?;
         let (start, end) = cut(&mut tree, window);
         let (start, end) = (start && from > region.0, end && to < region.1);
         if attempt == RETRIES || !(start || end) {
@@ -140,11 +142,12 @@ impl Vm {
             let super::Object::Parser(p) = &**object else { continue };
             let native = p.native.clone();
             let visible = core.borrow().visible;
-            let region = ((visible.0 - 1) as usize, (visible.1 - 1) as usize);
+            let Ok(length) = u32::try_from(visible.1 - visible.0) else { continue };
             let Some(language) = native.borrow().language() else { continue };
-            if !native.borrow().sees_all((region.1 - region.0) as u32) {
+            if !native.borrow().sees_all(length) {
                 continue;
             }
+            let region = super::input::offsets(visible);
             let shown = (start.max(region.0), end.min(region.1));
             let Some(tree) = parse(&frozen, &language, region, shown) else { continue };
             {
