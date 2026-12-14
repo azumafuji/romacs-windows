@@ -39,18 +39,43 @@ fn process_attributes(cx, pid: Value) -> Next {
     Ok(Step::Done(attributes(cx, pid)?))
 }}
 
-/// `CHECK_NUMBER`, then `CONS_TO_INTEGER` (pid, `pid_t`, ...): an integer, an
-/// integral float or a (HIGH . LOW) cons within `pid_t`.
-fn process_id(cx: &Leaf<'_>, pid: Value) -> std::result::Result<i64, Fault> {
-    let out_of_range = || Fault::Error("Not an in-range integer, integral float, or cons of integers".into());
-    let (min, max) = (i64::from(i32::MIN), i64::from(i32::MAX));
-    if let Some(n) = pid.integer_value() { return Some(n).filter(|n| (min..=max).contains(n)).ok_or_else(out_of_range); }
-    if cx.kind(pid) == Kind::Float {
-        let d = cx.float_value(pid)?;
-        return (d >= min as f64 && d < 1.0 + max as f64 && d.fract() == 0.0).then_some(d as i64).ok_or_else(out_of_range);
+fn pid_range_error() -> Fault {
+    Fault::Error("Not an in-range integer, integral float, or cons of integers".into())
+}
+
+/// Both process.c callers check NUMBERP before CONS_TO_INTEGER. Never
+/// narrow a larger value to another process ID or round toward PID zero.
+pub(super) fn process_id(cx: &Leaf<'_>, pid: Value) -> Result<i32, Fault> {
+    match cx.kind(pid) {
+        Kind::Integer => pid.integer_value().and_then(|n| i32::try_from(n).ok()).ok_or_else(pid_range_error),
+        Kind::Float => {
+            let n = cx.float_value(pid)?;
+            let magnitude = crate::numbers::exact_unsigned(n.abs()).ok_or_else(pid_range_error)?;
+            let signed = if n < 0.0 { -i128::from(magnitude) } else { i128::from(magnitude) };
+            i32::try_from(signed).map_err(|_| pid_range_error())
+        }
+        Kind::Bignum => Err(pid_range_error()),
+        _ => Err(Fault::Wrong("numberp", pid)),
     }
-    if cx.bigint_value(pid).is_some() { return Err(out_of_range()); }
-    Err(Fault::Wrong("numberp", pid))
+}
+
+/// A missing process name can be a decimal PID. Check the entire name
+/// even if its numeric prefix already overflows.
+pub(super) fn decimal_pid(name: &str) -> Result<Option<i32>, Fault> {
+    let digits = name.strip_prefix(['+', '-']).unwrap_or(name);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) { return Ok(None); }
+    name.parse().map(Some).map_err(|_| pid_range_error())
+}
+
+pub(super) fn signal_number(cx: &Leaf<'_>, code: Value) -> Result<i32, Fault> {
+    if let Some(n) = code.integer_value() {
+        return i32::try_from(n).map_err(|_| {
+            Fault::Range3(code, Value::expect_fixnum(i32::MIN), Value::expect_fixnum(i32::MAX))
+        });
+    }
+    if cx.kind(code) != Kind::Symbol { return Err(Fault::Wrong("symbolp", code)); }
+    let name = cx.symbol_name_ref(code)?;
+    crate::subprocess::signal_number(name).ok_or_else(|| Fault::Error(format!("Undefined signal name {name}")))
 }
 
 /// The fields of /proc/PID/stat after the command name that GNU reads.
@@ -172,7 +197,7 @@ fn account_name(cx: &mut Leaf<'_>, name: Vec<u8>) -> Value {
 
 /// sysdep.c `system_process_attributes` (GNU/Linux): nil when /proc/PID is
 /// missing, else the alist in GNU's order.
-fn attributes(cx: &mut Leaf<'_>, pid: i64) -> Out {
+fn attributes(cx: &mut Leaf<'_>, pid: i32) -> Out {
     use std::os::unix::fs::MetadataExt;
     let dir = format!("/proc/{pid}");
     let Ok(meta) = crate::host::metadata(&dir) else { return Ok(Value::NIL) };
@@ -271,6 +296,36 @@ fn cx_integer(n: i128) -> std::result::Result<Value, Fault> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_ids_and_signal_numbers_must_fit_the_host() {
+        let mut vm = crate::Vm::new();
+        let mut cx = Leaf::new(&mut vm);
+        for n in [i32::MIN, -1, 0, 1, i32::MAX] {
+            let code = Value::expect_fixnum(n);
+            let float = cx.float(f64::from(n));
+            assert_eq!(process_id(&cx, code).ok(), Some(n));
+            assert_eq!(process_id(&cx, float).ok(), Some(n));
+            assert!(matches!(decimal_pid(&n.to_string()), Ok(Some(id)) if id == n));
+            assert_eq!(signal_number(&cx, code).ok(), Some(n));
+        }
+        for n in [-2_147_483_649, 2_147_483_648, 4_294_967_296, 4_294_967_297, 4_294_967_305_i64] {
+            let code = Value::expect_fixnum(n);
+            assert!(matches!(process_id(&cx, code), Err(Fault::Error(_))));
+            assert!(matches!(decimal_pid(&n.to_string()), Err(Fault::Error(_))));
+            assert!(matches!(signal_number(&cx, code), Err(Fault::Range3(value, min, max))
+                if value == code && min == Value::expect_fixnum(i32::MIN)
+                                 && max == Value::expect_fixnum(i32::MAX)));
+        }
+        for n in [-2_147_483_649.0, 2_147_483_648.0, -3.2, 0.5, f64::NAN, f64::INFINITY] {
+            let float = cx.float(n);
+            assert!(matches!(process_id(&cx, float), Err(Fault::Error(_))));
+        }
+        let huge = cx.bigint(u128::MAX.into());
+        assert!(matches!(process_id(&cx, huge), Err(Fault::Error(_))));
+        assert!(matches!(signal_number(&cx, huge), Err(Fault::Wrong("symbolp", _))));
+        assert!(matches!(decimal_pid("4294967296x"), Ok(None)));
+    }
 
     #[test]
     fn stat_line_fields() {

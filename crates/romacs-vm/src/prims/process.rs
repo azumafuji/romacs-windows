@@ -306,38 +306,33 @@ fn process_running_child_p(cx; optional process: Value) {
 defsubr! { name = "waiting-for-user-input-p", gnu = "process.c:8484", effect = Reads,
 fn waiting_for_user_input_p(_cx) -> Value { Value::NIL }}
 
+fn signal_pid(cx: &mut Leaf<'_>, process: Value) -> Result<Option<i32>, Fault> {
+    let process = match cx.kind(process) {
+        Kind::Integer | Kind::Bignum | Kind::Float => return super::system_process::process_id(cx, process).map(Some),
+        Kind::String => {
+            let found = cx.process_named(process)?;
+            if found == Value::NIL {
+                return super::system_process::decimal_pid(&cx.string_text(process)?);
+            }
+            found
+        }
+        _ => get_process(cx, process)?,
+    };
+    if process == Value::NIL { return Ok(None); }
+    let pid = cx.process_numeric(process, "pid")?;
+    if pid.integer_value().is_none_or(|n| n <= 0) {
+        let name = cx.string_text(cx.process_slot(process, Slot::Name)?)?;
+        return Err(Fault::Error(format!("Cannot signal process {name}")));
+    }
+    super::system_process::process_id(cx, pid).map(Some)
+}
+
 defsubr! { name = "internal-default-signal-process", gnu = "process.c:7365", effect = Global,
 fn internal_default_signal_process(cx, process: Value, sigcode: Value; optional remote: Value) {
-    let mut process = process;
-    if matches!(cx.kind(process), Kind::String) {
-        let found = cx.process_named(process)?;
-        process = if found != Value::NIL { found } else {
-            match cx.string_text(process)?.parse::<i64>() {
-                Ok(n) => Value::integer(n).map_err(Fault::Error)?,
-                Err(_) => return Ok(Value::NIL),
-            }
-        };
-    } else if process.integer_value().is_none() && !matches!(cx.kind(process), Kind::Float) {
-        process = get_process(cx, process)?;
-    }
-    if process == Value::NIL { return Ok(Value::NIL); }
-    let pid = if let Some(n) = process.integer_value() { n } else if matches!(cx.kind(process), Kind::Float) {
-        cx.float_value(process)? as i64
-    } else {
-        let pid = cx.process_numeric(process, "pid")?.integer_value().unwrap_or(0);
-        if pid <= 0 {
-            let name = cx.string_text(cx.process_slot(process, Slot::Name)?)?;
-            return Err(Fault::Error(format!("Cannot signal process {name}")));
-        }
-        pid
-    };
-    let signo = if let Some(n) = sigcode.integer_value() { n as i32 } else {
-        if cx.kind(sigcode) != Kind::Symbol { return Err(Fault::Wrong("symbolp", sigcode)); }
-        let name = cx.symbol_name(sigcode)?;
-        crate::subprocess::signal_number(&name).ok_or_else(|| Fault::Error(format!("Undefined signal name {name}")))?
-    };
-    let result = if crate::host::kill(pid as i32, signo).is_ok() { 0 } else { -1 };
-    Value::integer(result).map_err(Fault::Error)
+    let Some(pid) = signal_pid(cx, process)? else { return Ok(Value::NIL); };
+    let signo = super::system_process::signal_number(cx, sigcode)?;
+    let result = if crate::host::kill(pid, signo).is_ok() { 0 } else { -1 };
+    Ok(Value::expect_fixnum(result))
 }}
 
 // Internal leaves for lisp/vm/subprocess.el.
