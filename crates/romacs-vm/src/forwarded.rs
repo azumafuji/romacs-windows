@@ -5,7 +5,7 @@
 //! (lisp.h): its value cell holds no Lisp value but a `Lisp_Fwd` naming C
 //! storage of one of four kinds, and every variable operation dispatches on it:
 //!
-//! | GNU (data.c / eval.c)              | VM2                              |
+//! | GNU (data.c / eval.c)              | Romacs                           |
 //! |------------------------------------|----------------------------------|
 //! | `do_symval_forwarding`             | [`Vm::forwarded_value`]          |
 //! | `store_symval_forwarding`          | `Vm::store_forwarded`            |
@@ -22,7 +22,7 @@
 //! them on every key. A `let` of one records its stream and restores that
 //! stream's cell; its watchers see what GNU reports for its class.
 //!
-//! VM2's redirect is [`VariableRedirect::Forwarded`], resolved lazily from the
+//! Romacs's redirect is [`VariableRedirect::Forwarded`], resolved lazily from the
 //! symbol NAME like the other redirects, so a code image (which rebuilds slots
 //! by name) acquires it too, and an uninterned symbol of the same name never
 //! does. The symbol's own value cell stays UNBOUND and is never read.
@@ -67,7 +67,7 @@ pub(crate) enum Fwd {
 
 /// GNU `enum Lisp_Fwd_Predicate`, checked by `store_symval_forwarding` for a
 /// non-nil value stored into a per-buffer variable. Only the predicates of
-/// variables VM2 defines are present.
+/// variables Romacs defines are present.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Predicate {
     Integerp,
@@ -95,15 +95,15 @@ const HOST_CONFIGURATION: &str = if cfg!(target_arch = "x86_64") {
 /// variable.
 pub(crate) static C_SPECIALS: &[CVariable] = &[
     CVariable { name: "inhibit-x-resources", gnu: "emacs.c:3596", kind: Kind::Bool(false) },
-    // VM2 compiles every form lexically, so the variable reads t, as in a
-    // lexical-binding file; GNU's default is nil (VM2-LEXBIND1).
+    // A fresh buffer defaults to lexical binding. A source load chooses
+    // its binding regime from its file cookie (VM2-LEXBIND1).
     CVariable { name: "lexical-binding", gnu: "lread.c:5761", kind: Kind::Lisp(Init::True) },
     // run-window-scroll-functions (window.c:3862) runs it through ordinary
     // lookup; modes make it buffer-local, as hooks are. xdisp.c:38881 nil.
     CVariable { name: "window-scroll-functions", gnu: "xdisp.c:38865", kind: Kind::Lisp(Init::Nil) },
     // mule-cmds.el's reset-language-environment reads it.
     CVariable { name: "default-process-coding-system", gnu: "coding.c:12133", kind: Kind::Lisp(Init::Nil) },
-    // DEFVAR_KBOARD; VM2's single keyboard is the initial terminal's (VM2-WIN5).
+    // The initial terminal supplies this DEFVAR_KBOARD (VM2-WIN5).
     CVariable { name: "window-system", gnu: "dispnew.c:7522", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "initial-window-system", gnu: "dispnew.c:7507", kind: Kind::Lisp(Init::Nil) },
     // DEFVAR_KBOARD; read_char applies it (lisp/vm/keyboard.el).
@@ -264,7 +264,7 @@ pub(crate) static C_SPECIALS: &[CVariable] = &[
     CVariable { name: "load-path-filter-function", gnu: "lread.c:5808", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "load-read-function", gnu: "lread.c:5697", kind: Kind::Lisp(Init::Symbol("read")) },
     CVariable { name: "lread--unescaped-character-literals", gnu: "lread.c:5775", kind: Kind::Lisp(Init::Nil) },
-    // thread.c's value in a build without threads: VM2 has no thread
+    // thread.c's value in a build without threads: Romacs has no thread
     // objects and does not provide `threads' (ledger/divergences VM2-THREAD1).
     CVariable { name: "main-thread", gnu: "thread.c:1307", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "make-cursor-line-fully-visible", gnu: "xdisp.c:38931", kind: Kind::Lisp(Init::True) },
@@ -527,7 +527,7 @@ pub(crate) enum Kind {
     Lisp(Init),
     /// `DEFVAR_BOOL`.
     Bool(bool),
-    /// `DEFVAR_INT` (an `intmax_t` in GNU; VM2 has fixnums only).
+    /// `DEFVAR_INT` uses an `intmax_t` in GNU. These slots take fixnums.
     Int(i64),
     /// `DEFVAR_PER_BUFFER` with a positive `PER_BUFFER_IDX`: local in a
     /// buffer only once set there.
@@ -560,9 +560,7 @@ pub(crate) struct CVariable {
     pub kind: Kind,
 }
 
-/// Every built-in variable VM2 defines, and why. GNU has 948; VM2 defines
-/// only those the bootstrap chain, the census or the variable harness
-/// actually reached (ruling R216: no speculative ports).
+/// Built-in variables required by the bootstrap, runtime and packages.
 pub(crate) static C_VARIABLES: &[CVariable] = &[
     // The collector's pacing reads both (`Vm::collection_due`), scaling the
     // percentage internally. The threshold starts at 128 MiB, not GNU's
@@ -607,8 +605,7 @@ pub(crate) static C_VARIABLES: &[CVariable] = &[
     CVariable { name: "source-directory", gnu: "lread.c:5724", kind: Kind::Lisp(Init::SourceDirectory) },
     // 3/3 files; dispnew.c initialises it to nil.
     CVariable { name: "standard-display-table", gnu: "dispnew.c:7560", kind: Kind::Lisp(Init::Nil) },
-    // 2/1 files; emacs.c:3611 builds it from the version VM2 is measured
-    // against (GNU 32.0.50).
+    // emacs.c:3611 uses the version of the pinned GNU build.
     CVariable { name: "emacs-version", gnu: "emacs.c:3604", kind: Kind::Lisp(Init::Str("32.0.50")) },
     // 1/0 files; keyboard.c:13955 XSETINT (Vhelp_char, Ctl ('H')).
     CVariable { name: "help-char", gnu: "keyboard.c:13951", kind: Kind::Lisp(Init::Fixnum(8)) },
@@ -622,23 +619,14 @@ pub(crate) static C_VARIABLES: &[CVariable] = &[
     CVariable { name: "window-combination-limit", gnu: "window.c:9512", kind: Kind::Lisp(Init::Symbol("window-size")) },
     CVariable { name: "window-combination-resize", gnu: "window.c:9491", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "window-resize-pixelwise", gnu: "window.c:9575", kind: Kind::Bool(false) },
-    // Variable harness (R216 task 2): a DEFVAR_BOOL that subr.el reads.
-    // get-load-suffixes (lread.c:961) reads both; it is reached through
-    // GNU's Lisp locate-library (subr.el:3440) once lazy bodies replaced
-    // VM2's native one. GNU 32.0.50 here is built with modules
-    // (MODULES_SUFFIX ".so"), so ".so" leads load-suffixes. load-file-rep-
-    // suffixes is the C value (""); the dumped GNU image adds ".gz" from
-    // jka-cmpr-hook.el, which VM2 has not loaded.
+    // GNU 32.0.50 was built with modules, so .so leads the search.
+    // These are the C defaults before jka-cmpr-hook.el adds .gz.
     CVariable { name: "load-suffixes", gnu: "lread.c:5580", kind: Kind::Lisp(Init::List(&[Init::Str(".so"), Init::Str(".elc"), Init::Str(".el")])) },
     CVariable { name: "load-file-rep-suffixes", gnu: "lread.c:5616", kind: Kind::Lisp(Init::List(&[Init::Str("")])) },
     // Romacs loads no native modules, so nil, as GNU built without them.
     CVariable { name: "module-file-suffix", gnu: "lread.c:5595", kind: Kind::Lisp(Init::Nil) },
-    // Census (warm): pcase.el form 12 (line 173) reads after-load-alist and
-    // form 52 (line 1190) binds current-load-list. Both are nil in C. GNU's
-    // C maintains them while it runs (load specbinds current-load-list,
-    // LOADHIST_ATTACH conses onto it, provide runs after-load-alist); VM2's
-    // loader binds it to (FILE) but attaches no definitions and runs no
-    // after-load callbacks (ledger/divergences VM2-LOADHIST1).
+    // The loader binds current-load-list for each file and publishes
+    // the completed entry in load-history. See VM2-LOADHIST1.
     CVariable { name: "after-load-alist", gnu: "lread.c:5637", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "current-load-list", gnu: "lread.c:5693", kind: Kind::Lisp(Init::Nil) },
     // `load' binds these as a `let' does, so their watchers see GNU's
@@ -651,7 +639,7 @@ pub(crate) static C_VARIABLES: &[CVariable] = &[
     CVariable { name: "load-history", gnu: "lread.c:5652", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "eval-buffer-list", gnu: "lread.c:5771", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "enable-recursive-minibuffers", gnu: "minibuf.c:2603", kind: Kind::Bool(false) },
-    // read-from-minibuffer / read-string (prims/minibuf.rs, lane vm2/minibuf):
+    // read-from-minibuffer / read-string (prims/minibuf.rs):
     // the C variables read_minibuf and its command loop read. All nil/false
     // in C except history-add-new-input (minibuf.c:2594) and the prompt
     // properties (minibuf.c:2697, list2 (Qread_only, Qt); GNU's faces.el:2914
@@ -774,9 +762,9 @@ pub(crate) static C_VARIABLES: &[CVariable] = &[
     CVariable { name: "user-real-login-name", gnu: "editfns.c:4869", kind: Kind::Lisp(Init::UserIdentity("user-real-login-name")) },
     CVariable { name: "data-directory", gnu: "callproc.c:2119", kind: Kind::Lisp(Init::RuntimeFile("etc", true)) },
     // GNU's is its libexec directory (init_callproc_1); the helper programs
-    // VM2 runs live beside its own executable (VM2-EXECDIR1).
+    // Romacs runs live beside its own executable (VM2-EXECDIR1).
     CVariable { name: "exec-directory", gnu: "callproc.c:2114", kind: Kind::Lisp(Init::Invocation(false)) },
-    // GNU's build-time PATH_INFO; VM2's is under its runtime root.
+    // GNU's build-time PATH_INFO; Romacs's is under its runtime root.
     CVariable { name: "configure-info-directory", gnu: "callproc.c:2127", kind: Kind::Lisp(Init::RuntimeFile("info", false)) },
     CVariable { name: "invocation-name", gnu: "emacs.c:3556", kind: Kind::Lisp(Init::Invocation(true)) },
     CVariable { name: "invocation-directory", gnu: "emacs.c:3560", kind: Kind::Lisp(Init::Invocation(false)) },
@@ -1304,7 +1292,7 @@ pub(crate) enum SetFlag {
     Bind,
 }
 
-/// The text a forwarded store fault takes across VM2's string-error
+/// The text a forwarded store fault takes across Romacs's string-error
 /// boundaries; [`Vm::forwarded_condition`] turns it back into GNU's condition.
 pub(crate) fn fault_text(fault: Fault) -> String {
     match fault {
@@ -1708,10 +1696,8 @@ impl Vm {
         }
         self.startup_directory_value()
     }
-    /// The process directory as a directory name (init_buffer). init_buffer
-    /// makes it unibyte and GNU's startup.el later decodes it; VM2 runs no
-    /// such startup, so it is decoded here: unibyte when ASCII (as GNU's
-    /// decoding leaves it), multibyte when other UTF-8, else its raw bytes.
+    /// Decode the process directory when the first buffer needs it, before
+    /// startup.el runs. Keep ASCII and invalid UTF-8 as raw bytes.
     /// No file name handler exists yet when the first buffer is made, so
     /// init_buffer's `/:' quoting never applies.
     pub(crate) fn startup_directory_value(&mut self) -> Value {
@@ -1844,8 +1830,7 @@ impl Vm {
                 if i == *NEXT_CALL { self.debug_hooks_changed(); }
             }
             Fwd::Int(i) => {
-                // CHECK_INTEGER; VM2 has no bignums, so every integer fits
-                // and GNU's overflow-error arm is unreachable.
+                // Forwarded integer slots accept only immediate fixnums.
                 let n = value.integer_value().ok_or_else(|| Fault::Wrong("integerp", value))?;
                 self.forwarded.set_int(i as usize, n);
             }
@@ -1868,7 +1853,7 @@ impl Vm {
                     }
                 }
                 // GNU writes the buffer's slot whether or not its flag is
-                // set; an unflagged slot always mirrors the default, so VM2
+                // set; an unflagged slot always mirrors the default, so Romacs
                 // keeps only flagged (local) values.
                 let buffer = self.per_buffer_owner(buffer, i);
                 if self.per_buffer_local_p(buffer, i) {
@@ -2120,12 +2105,9 @@ pub(crate) fn not_buffer_local(vm: &Vm, slot: usize) -> String {
     format!("{PLAIN_ERROR}Symbol {} may not be buffer-local", vm.symbol_names[slot])
 }
 
-/// The DEFVAR_LISP variables `insert-file-contents' and `write-region' read
-/// (all nil in C; GNU's -Q image fills `file-name-handler-alist',
-/// `file-coding-system-alist' and `set-auto-coding-function' from Lisp, VM2
-/// keeps nil). Declared special with GNU's C value so a `let' of one is
-/// dynamic and seen by the primitive, and buffer-local where packages make
-/// the change hooks local.
+/// The DEFVAR_LISP variables `insert-file-contents' and `write-region'
+/// read start as nil. Their special bindings let the primitives see a
+/// caller's `let' before the Lisp defaults load.
 const FILEIO_SPECIALS: [(&str, &str); 17] = [
     ("first-change-hook", "buffer.c:5738"),
     ("inhibit-read-only", "buffer.c:5897"),

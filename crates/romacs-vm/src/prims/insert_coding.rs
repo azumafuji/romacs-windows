@@ -437,7 +437,7 @@ fn insert_file_contents_undecide(cx, data: Value) {
 // Internal: fileio.c:4378-4400, the work buffer made current (its
 // directory set by the caller): writable, no file, no undo, and SAMPLE as
 // its unibyte text with point at its beginning. GNU deletes the buffer's
-// overlays; VM2 refuses a work buffer holding any (fileio_set_multibyte_flag).
+// overlays; Romacs refuses a work buffer holding any (fileio_set_multibyte_flag).
 defsubr! { name = "romacs--code-converting-work", gnu = "fileio.c:4378", effect = Global,
 fn code_converting_work(cx, sample: Value) {
     cx.bset("buffer-read-only", Value::NIL)?;
@@ -693,8 +693,8 @@ fn decode_bytes(cx: &mut Leaf<'_>, r: &[Value]) -> std::result::Result<Option<(V
     Ok(Some((decoded, name)))
 }
 
-/// BYTES decoded by CODING; a coding type VM2 has no decoder for refuses
-/// naming the system the decision chose.
+/// Decode BYTES with CODING. If no decoder exists, name the system
+/// chosen by the detection step in the error.
 fn decode_with(cx: &mut Leaf<'_>, bytes: Value, coding: Value) -> Out {
     cx.coding_convert_string(bytes, coding, Value::TRUE, Value::NIL, false).map_err(|fault| match fault {
         Fault::Error(message) if message.starts_with("VM2 string conversion for the ") => {

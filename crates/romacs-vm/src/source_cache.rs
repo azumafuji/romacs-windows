@@ -616,7 +616,7 @@ impl Vm {
         if !self.is_macro(slot) {
             return Ok(None);
         }
-        // An alias head counts as an expansion of its own (VM2's former
+        // An alias head counts as an expansion of its own (Romacs's former
         // limit counted it before testing, then the macro).
         self.macro_record.expansions += 1 + usize::from(slot != head);
         if self.mutator.expanding.len() >= 128 || self.macro_record.expansions > 4096 {

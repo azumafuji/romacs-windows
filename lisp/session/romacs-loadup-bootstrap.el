@@ -122,7 +122,7 @@ and the reader use by default.")
 (load "indent.el" nil t t)
 ;; GNU cl-generic, loaded through Romacs's type-query bridge.
 (require 'romacs-cl-generic)
-;; cl-print's closure method walks body slots VM2 closures do not expose
+;; cl-print's closure method walks body slots Romacs closures do not expose
 ;; (VM2-CLOSEQ1).
 (with-eval-after-load 'cl-print (require 'romacs-cl-print))
 ;; One walk for every frame's locals (ledger/divergences DBG-GET-FRAMES).
@@ -144,8 +144,8 @@ and the reader use by default.")
 (require 'romacs-function-documentation)
 (load "emacs-lisp/seq.el" nil t t)
 (load "emacs-lisp/nadvice.el" nil t t)
-;; VM2 code is compiled when defined: `byte-compile' of a function value
-;; returns it (VM2-BYTECOMP1).
+;; Romacs compiles functions when defined, so `byte-compile' returns an
+;; existing function value unchanged (VM2-BYTECOMP1).
 (require 'romacs-bytecomp)
 ;; GNU cl-print reads an interpreted function's slots, which Romacs's
 ;; closures keep private (VM2-ERT-BATCH1): whenever cl-print loads (debug.el's

@@ -25,7 +25,7 @@ executable.
 - The preludes, the halves among them, compile before GNU's Lisp loads: a
   subr.el macro (`ignore-errors`, `with-file-modes`) compiles as a call that
   signals `invalid-function`, so use only what `crates/romacs-vm/src/expand.rs`
-  expands. A keymap primitive at top level installs VM2's own `global-map`,
+  expands. A keymap primitive at top level installs Romacs's own `global-map`,
   which subr.el's `defvar` then keeps.
 - No `load-history` entry names the preludes or the halves: their
   definitions stand in for GNU's C.

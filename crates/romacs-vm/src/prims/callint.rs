@@ -19,9 +19,8 @@ fn index(v: Value) -> usize {
     v.integer_value().expect("index register") as usize
 }
 
-/// GNU `indirect_function` (data.c): follow symbol function cells; a void
-/// cell ends the chain as nil. `fset`/`defalias` refuse cycles; the bound
-/// only keeps a cycle VM2 could not build from becoming a hang.
+/// Follow symbol function cells, returning nil for a void cell.
+/// Bound the walk even though `fset` and `defalias` refuse cycles.
 fn indirect(cx: &Leaf<'_>, f: Value) -> std::result::Result<Value, Fault> {
     let mut f = cx.sympos_bare(f);
     for _ in 0..=cx.symbol_limit() {
@@ -108,9 +107,8 @@ pub(super) fn prefix_numeric(cx: &mut Leaf<'_>, raw: Value) -> Value {
 // ---------------------------------------------------------------------------
 // funcall-interactively
 
-// GNU's body is `Ffuncall' inside a specpdl frame; `called-interactively-p'
-// (subr.el) finds the frame by walking the backtrace. VM2 has no backtrace
-// frames, so the mark itself is not observable (ledger/divergences VM2-CALLINT1).
+// GNU's `called-interactively-p' looks for this call in the backtrace.
+// Keep the call visible to Lisp (ledger/divergences VM2-CALLINT1).
 defsubr! { name = "funcall-interactively", gnu = "callint.c:239", effect = Global,
 fn funcall_interactively(cx, function: Value; rest args) -> Step {
     Ok(Step::Call { f: function, args: args.to_vec(), then: super::returned, saved: vec![] })
@@ -158,7 +156,7 @@ fn form_of(cx: &mut Leaf<'_>, cmd: Value) -> Next {
                 Ok(Step::Done(list(cx, &[interactive, spec])))
             }
         },
-        // GNU's CLOSURE_INTERACTIVE slot is VM2's registration table; without it an OClosure asks
+        // GNU's CLOSURE_INTERACTIVE slot is Romacs's registration table; without it an OClosure asks
         // the generic `oclosure-interactive-form' (data.c:1186), other closures give nil.
         Kind::Closure => match cx.interactive_spec(fun) {
             Some((spec, _)) => Ok(Step::Done(list(cx, &[interactive, spec]))),
@@ -375,7 +373,7 @@ fn got_form(cx: &mut Leaf<'_>, form: Value, saved: &[Value]) -> Next {
     let mut saved = saved.to_vec();
     if !matches!(cx.kind(specs), Kind::String | Kind::Bytes) {
         // callint.c:309-340: evaluate the spec. GNU evaluates it in an
-        // interpreted closure's lexical environment; VM2 calls the closure's
+        // interpreted closure's lexical environment; Romacs calls the closure's
         // registered spec thunk, compiled in that same environment, when the
         // spec is the closure's own. Any other spec (an `interactive-form'
         // property, a lambda list, a subr's) is evaluated as GNU does for a
@@ -397,10 +395,8 @@ fn got_form(cx: &mut Leaf<'_>, form: Value, saved: &[Value]) -> Next {
     prefix_codes(cx, saved)
 }
 
-/// The arguments of a non-string spec. RECORD-FLAG puts the call on
-/// `command-history' (callint.c:322-333; no input events exist in VM2, so the
-/// other condition never holds), then the command runs through the symbol
-/// `funcall-interactively' as `Fapply' would.
+/// RECORD-FLAG puts the arguments of a non-string spec on
+/// `command-history' before `funcall-interactively' runs the command.
 fn got_values(cx: &mut Leaf<'_>, values: Value, saved: &[Value]) -> Next {
     let mut saved = saved.to_vec();
     let args = proper_list(cx, values)?;
@@ -452,8 +448,7 @@ fn add_to_history(cx: &mut Leaf<'_>, item: Value, saved: Vec<Value>) -> Next {
     if cx.symbol_function(f)? != Value::NIL {
         return Ok(Step::Call { f, args: vec![history, item, Value::NIL, Value::TRUE], then: recorded, saved });
     }
-    // add-to-history is subr.el Lisp, not yet loadable in VM2; this is its
-    // body for KEEP-ALL t (subr.el:2703-2735).
+    // Before subr.el loads, implement its KEEP-ALL t case (subr.el:2703-2735).
     keep_all_history(cx, history, item)?;
     recorded(cx, Value::NIL, &saved)
 }
@@ -590,7 +585,7 @@ fn prefix_codes_in(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: std::borrow::
             }
             b'^' => {
                 // `call0 (Qhandle_shift_selection)'. GNU always has it (simple.el
-                // is preloaded); in a VM2 world without simple.el it is void and
+                // is preloaded); in a Romacs world without simple.el it is void and
                 // the shift-selection step is skipped (VM2-CALLINT1).
                 let f = cx.known_symbol(Known::HandleShiftSelection);
                 if cx.symbol_function(f)? != Value::NIL && !shift_selection_idle(cx)? {
@@ -659,8 +654,8 @@ fn arg_codes(cx: &mut Leaf<'_>, mut saved: Vec<Value>, spec: std::borrow::Cow<'s
     while pos < spec.len() {
         let line_end = spec[pos + 1..].iter().position(|&b| b == b'\n').map_or(spec.len(), |i| pos + 1 + i);
         let prompt = &spec[pos + 1..line_end];
-        // callint_message = Fformat_message (prompt, previous args): VM2 has
-        // no format-message, so a prompt with a `%' is not supported yet.
+        // GNU expands % using the previous arguments. This path accepts
+        // literal prompts only.
         if prompt.contains(&b'%') {
             return Err(unsupported("a `%' in an interactive prompt"));
         }
@@ -862,7 +857,7 @@ fn finish(cx: &mut Leaf<'_>, saved: Vec<Value>) -> Next {
 // to a call of this with the closure, SPEC, and a thunk evaluating SPEC in
 // the closure's lexical environment (nil when SPEC is a string or nil). It
 // stands in for GNU's CLOSURE_INTERACTIVE slot (eval.c:604-612,
-// make-interpreted-closure), which VM2 closures do not have.
+// make-interpreted-closure), which Romacs closures do not have.
 defsubr! { name = "#:vm2-set-interactive-form", gnu = "eval.c:604", effect = Global,
 fn set_interactive_form(cx, closure: Value, spec: Value, thunk: Value) {
     if cx.kind(closure) != Kind::Closure {
@@ -951,7 +946,7 @@ fn command_predicate(
 // ---------------------------------------------------------------------------
 // command-modes
 
-// GNU `Fcommand_modes` (data.c:1218-1278). VM2 subrs declare no modes.
+// GNU `Fcommand_modes` (data.c:1218-1278). Romacs subrs declare no modes.
 defsubr! { name = "command-modes", gnu = "data.c:1218", effect = Reads,
 fn command_modes(cx, command: Value) {
     if indirect(cx, command)? == Value::NIL {

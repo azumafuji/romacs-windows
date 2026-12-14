@@ -2,7 +2,7 @@
 //! evaluation (host_input.rs): GNU keyboard.c `read_char' redisplays, then
 //! waits, while the command that prompted stays suspended.
 //!
-//! Expected minibuffer contents come from live GNU 32.0.50, not from VM2:
+//! GNU 32.0.50 supplied the expected minibuffer contents through
 //! `ert-simulate-keys' with a `post-command-hook' recording `buffer-string'
 //! in the minibuffer (evidence: crates/romacs-vm-gui/evidence/prompt/
 //! gnu-prompt.el and gnu-prompt.out). GNU printed, for keys "a b c RET" at
@@ -110,7 +110,7 @@ fn c_g_signals_minibuffer_quit() {
     assert_eq!(eval(&mut vm, "(read-string \"Q: \")"), "\"z\"");
 }
 
-/// Without a host keyboard VM2 stays batch GNU (minibuf.c:659).
+/// Without a host keyboard Romacs stays batch GNU (minibuf.c:659).
 #[test]
 fn detached_host_is_batch_end_of_file() {
     let (mut vm, seen) = vm_with(vec![key('a'), RET], false);

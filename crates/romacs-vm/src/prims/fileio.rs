@@ -9,17 +9,9 @@
 //! file name handlers as GNU does; `write-region' refuses the annotation
 //! functions.
 //!
-//! Supported subset (ledger/divergences VM2-FILEIO1 lists the rest):
-//!
-//! * Decoding: GNU's decision and coding.c's detection in its priority
-//!   order, through the native string decoder. Detection refuses where it
-//!   would need a detector VM2 lacks (ISO-2022 escapes, UTF-16 for 8-bit text
-//!   with NUL bytes, the charset, CCL and CJK categories), and text holding
-//!   raw bytes cannot enter a multibyte buffer.
-//! * Encoding: GNU's choose_write_coding_system, then the native string
-//!   encoder (`encode-coding-string''s coding types) over the region's text,
-//!   multibyte or unibyte.
-//! * Regular input files only; no REPLACE, no `~user'.
+//! Coding systems and their limits are described in VM2-FILEIO1.
+//! Decoding follows the detection priorities in coding.c, then uses the
+//! string decoder. Encoding uses the same coding types as `encode-coding-string'.
 use super::*;
 use crate::prim::leaf::Kind;
 use crate::forwarded::VisitedModtime;
@@ -159,7 +151,7 @@ pub(super) fn file_errno(cx: &mut Leaf<'_>, string: &str, name: Value, error: &s
     Fault::Signal(condition, cx.cons(string, errdata))
 }
 
-/// The named refusal every unsupported path takes: `(error "VM2 ...")'.
+/// Name the unsupported file operation in the Lisp error.
 pub(super) fn refuse(what: &str) -> Fault {
     Fault::Error(format!("VM2 {what} is unsupported"))
 }

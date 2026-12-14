@@ -168,7 +168,7 @@ fn uninterned_namesake_is_not_forwarded() {
 }
 
 /// Every entry cites its GNU DEFVAR as FILE.c:LINE and names a distinct
-/// variable; the table is the single source of what VM2 defines.
+/// variable; the table is the single source of what Romacs defines.
 #[test]
 fn table_entries_are_unique_and_cite_gnu() {
     let mut seen = std::collections::HashSet::new();

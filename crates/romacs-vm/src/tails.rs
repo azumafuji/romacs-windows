@@ -97,7 +97,7 @@ impl Vm {
                 })
             }
             // fns.c Fnreverse: SEQ itself (already partly reversed) is the datum.
-            // The image refusal is VM2's own contract, not a GNU condition:
+            // The image refusal is Romacs's own contract, not a GNU condition:
             // leave it to the generic path rather than invent a type error.
             Nreverse if error == crate::frozen::READ_ONLY => None,
             Nreverse => {
@@ -176,7 +176,7 @@ impl Vm {
     /// fns.c Fnreverse. SCOPED: called by the engine's own call target
     /// (`Vm::kernel_poll`).
     fn nreverse_list<const SCOPED: bool>(&mut self, seq: Value) -> Result<Value> {
-        // VM2 contract (tests/gc.rs, tests/image_startup.rs): an image
+        // Romacs contract (tests/gc.rs, tests/image_startup.rs): an image
         // cons is never written and the refusal precedes every write.
         // Image edges reach only image objects, so the private prefix ends
         // at the first image cons; Brent's walk finds it, a private end or

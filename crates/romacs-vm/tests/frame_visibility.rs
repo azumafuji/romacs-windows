@@ -1,6 +1,5 @@
-//! Frame visibility (frame.c) and FRAME-OR-WINDOW arguments (window.c)
-//! against pinned GNU: GNU's batch terminal frame, like VM2's one frame,
-//! is always visible.
+//! Frame visibility (frame.c) and FRAME-OR-WINDOW arguments (window.c).
+//! Both the initial frame here and pinned GNU's batch frame stay visible.
 use romacs_vm::Vm;
 
 /// One expression per line.

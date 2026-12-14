@@ -271,7 +271,7 @@ fn file_name_completion_reaches_system_users_and_loads_no_handler() {
     ]);
 }
 
-/// eshell's esh-util loads ange-ftp in VM2 (ledger/divergences VM2-EWCLOAD1);
+/// eshell's esh-util loads ange-ftp in Romacs (ledger/divergences VM2-EWCLOAD1);
 /// a local file still visits as GNU's does.
 #[test]
 fn a_file_visits_after_eshell_loads() {

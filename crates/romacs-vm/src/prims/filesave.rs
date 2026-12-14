@@ -203,7 +203,7 @@ fn set_file_modes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) 
 
 // Fdefault_file_modes and Fset_default_file_modes: the permission bits of
 // newly created files, the complement of the process umask.  GNU keeps the
-// mask in realmask; VM2 reads the process's own ([`umask`]).
+// mask in realmask; Romacs reads the process's own ([`umask`]).
 defsubr! { name = "default-file-modes", gnu = "fileio.c:3730", effect = Reads,
 fn default_file_modes(cx) {
     let _ = cx;

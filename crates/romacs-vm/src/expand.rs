@@ -419,7 +419,7 @@ pub(crate) fn expand(f: &Form) -> Result<Option<Form>> {
             }),
         ),
         // GNU editfns.c:843 `save-current-buffer' (a special form): run
-        // BODY, then make the buffer that was current, current again. VM2's
+        // BODY, then make the buffer that was current, current again. Romacs's
         // current buffer is the special slot `with-current-buffer' binds
         // above, so this is the same binding without the `set-buffer'.
         // Reached by GNU window.el (`with-current-buffer' in split-window-below).

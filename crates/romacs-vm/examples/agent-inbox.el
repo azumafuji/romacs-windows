@@ -1,5 +1,5 @@
 ;;; agent-inbox.el --- Read-only inbox summary -*- lexical-binding: t; -*-
-;;; Small real agent task, evaluated by VM2 without GNU reading the source.
+;;; Small real agent task, evaluated by Romacs without GNU reading the source.
 ;; No shell interpolation, no message bodies, no index mutations.
 (defun agent-unread-inbox ()
   "Return a notmuch-backed inbox summary."

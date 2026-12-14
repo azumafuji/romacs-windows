@@ -1406,11 +1406,9 @@ impl Vm {
         let data = self.list_value(&data);
         Ok((condition, symbol, data))
     }
-    /// The predicate VM2 has natively that the `define-hash-table-test'
-    /// definition USER, the (TEST HASH) of the symbol NAME, names:
-    /// `function-equal' with any hash (no hash that agrees with it can be
-    /// told from the native one), `equal-including-properties' with
-    /// `sxhash-equal-including-properties'.
+    /// Match NAME's `define-hash-table-test' pair (TEST HASH) to a native
+    /// implementation. Any compatible hash works for `function-equal'.
+    /// `equal-including-properties' needs `sxhash-equal-including-properties'.
     fn native_test(&mut self, name: Value, user: Value) -> Option<Native> {
         let (predicate, tail) = self.cons_pair(user).ok()?;
         let hash = self.cons_pair(tail).ok()?.0;

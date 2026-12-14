@@ -331,9 +331,8 @@ impl Census {
 }
 
 
-/// What `memory-use-counts' reports, in its units; symbols are counted from
-/// the symbol table, and VM2 has no intervals
-/// to count (VM2-MEMCOUNT1).
+/// Counters for `memory-use-counts'. The symbol table counts symbols.
+/// Text properties have no interval objects to count (VM2-MEMCOUNT1).
 #[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Consed {
     pub(crate) conses: u64,
@@ -374,7 +373,7 @@ const POLL_STEP: u64 = 256 << 10;
 /// Bytes handed out since the last collection that make a minor due: 256K
 /// objects at a cons's charge. A late poll adds up to `POLL_STEP`.
 const MINOR_BYTES: u64 = (256 << 10) * CONS_BYTES as u64;
-/// alloc.c:7508, the C initializer of `memory-signal-data`. VM2 has no such
+/// alloc.c:7508, the C initializer of `memory-signal-data`. Romacs has no such
 /// variable, so GNU's startup.el:1738 rewrite is not observable (VM2-FR5-2).
 pub(crate) const MEMORY_FULL: &str = "Memory exhausted--use M-x save-some-buffers then exit and restart Emacs";
 /// GNU's floor under `gc-cons-threshold' (alloc.c:5747, GC_DEFAULT_THRESHOLD / 10).

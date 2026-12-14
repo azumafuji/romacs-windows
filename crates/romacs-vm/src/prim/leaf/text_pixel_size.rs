@@ -859,8 +859,7 @@ impl Leaf<'_> {
         })
     }
 
-    /// The tab, header and mode lines MODE-LINES asks for. VM2 draws no
-    /// tab line (ledger/divergences VM2-WIN3).
+    /// Sum the tab, header and mode lines requested by MODE-LINES (VM2-WIN3).
     fn mode_line_heights(&mut self, area: &TextArea, mode_lines: Value) -> std::result::Result<i64, Fault> {
         let names = [self.intern("mode-line"), self.intern("tab-line"), self.intern("header-line")];
         let shown = |name: Value| mode_lines == Value::TRUE || mode_lines == name;

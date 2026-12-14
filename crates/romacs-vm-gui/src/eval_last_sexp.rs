@@ -1,7 +1,7 @@
 //! Last-sexp evaluation bridge; the VM owns reading, execution, and printing.
 use romacs_vm::Vm;
 
-/// The bridge's commands, defined with VM2's own `defun` (before GNU's
+/// The bridge's commands, defined with Romacs's own `defun` (before GNU's
 /// byte-run.el replaces it). Its C-x C-e command is a romacs stand-in for GNU's
 /// `eval-last-sexp` (elisp-mode.el) and is NAMED as one, so a command reply
 /// can never pass it off as GNU's. C-u uses the shared command prefix carrier.
@@ -35,14 +35,14 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
 
 /// Run after native command dispatch. Lisp slots keep request objects GC-rooted.
 pub fn after_command(vm: &mut Vm) -> Result<(), String> {
-    // Not installed under --gnu-lisp: GNU's defun cannot make commands yet.
+    // The --gnu-lisp path omits the bridge.
     if vm.variable_non_nil("romacs-eval-request") != Some(true) { return Ok(()); }
     let request = vm.eval_source("romacs-eval-request")?;
     let request = request.display()?;
     vm.eval_source("(setq romacs-eval-request nil)")?;
     let result = (|| -> Result<String, Failure> {
-        // Not with-current-buffer: after loadup that is GNU's subr.el macro over
-        // the special form save-current-buffer, which VM2 does not have yet.
+        // Read from the buffer captured when the command ran, restoring
+        // the current buffer even if the request signals.
         let value = vm.eval_source("(let ((old (current-buffer))) (unwind-protect (progn (set-buffer romacs-eval-buffer) (buffer-substring-no-properties (point-min) romacs-eval-point)) (set-buffer old)))")?;
         // display prints strings as JSON; decode only this Rust-owned copy.
         let source: String =

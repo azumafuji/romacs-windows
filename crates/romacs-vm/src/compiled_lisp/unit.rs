@@ -1,5 +1,4 @@
-//! One compiled unit: the VM2 function tree a top-level form compiled to,
-//! and the constants its code holds, as bytes; and back into a VM.
+//! Encode and restore the function tree and constants of a compiled top-level form.
 //!
 //! Constants are a graph of nodes, so sharing and cycles survive. Its
 //! functions are encoded by the shared function codec (`function_codec`),

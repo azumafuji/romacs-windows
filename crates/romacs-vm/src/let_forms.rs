@@ -1,7 +1,7 @@
 //! Malformed special forms (eval.c Flet, FletX, Fsetq, Fcondition_case,
 //! Fdefvar, Fdefconst). GNU checks a special form's shape as it evaluates
 //! it, so a bad one signals only when it runs, after whatever GNU
-//! evaluates first. VM2 compiles ahead of time; a malformed form compiles
+//! evaluates first. Romacs compiles ahead of time; a malformed form compiles
 //! to exactly those evaluations followed by GNU's signal, so a closure
 //! holding it can still be made. The signal builds its data afresh each
 //! time, as GNU's xsignal does, so a handler that mutates it changes no

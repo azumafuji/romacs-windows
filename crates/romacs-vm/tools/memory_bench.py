@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """RSS guardrail and terminal post-collection live-byte accounting.
 
-GNU includes its preloaded Lisp world; VM2 includes only runtime objects (not
+GNU includes its preloaded Lisp world; Romacs includes only runtime objects (not
 compiler IR/register backing). RSS includes the entire process in both cases.
 No claim that terminal live bytes equal peak live bytes.
 """

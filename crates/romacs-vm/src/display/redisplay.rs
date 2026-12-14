@@ -67,7 +67,7 @@ impl Vm {
         if list.iter().all(|&w| w == selected) { return Ok(Value::NIL); }
         Ok(self.list_value(&list))
     }
-    /// Fredisplay's part VM2 does inside a command (VM2-REDISPLAY1): each
+    /// Fredisplay's part Romacs does inside a command (VM2-REDISPLAY1): each
     /// live window's point visibility (`keep_point_visible'), its buffer
     /// current and at the text height the next layout gives it, so
     /// `window-start' and `window-end' answer what the screen will show

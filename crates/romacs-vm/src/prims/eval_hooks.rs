@@ -19,7 +19,7 @@ use super::vars::{default_value, find_symbol_value};
 //
 // GNU's `NILP (Vrun_hooks)' early return is not modelled: Vrun_hooks is a C
 // global (eval.c:44, not a DEFVAR) that is nil only before initialisation
-// and while dying, neither of which Lisp can observe in VM2.
+// and while dying, neither of which Lisp can observe in Romacs.
 defsubr! { name = "run-hooks", gnu = "eval.c:2883", effect = Global,
 fn run_hooks(cx; rest hooks) -> Step {
     next_hook(cx, &[], hooks, Mode::All)

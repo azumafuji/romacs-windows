@@ -208,9 +208,8 @@ fn defalias_refuses_a_cyclic_alias_even_inside_an_autoload() {
     assert_eq!(shown(&mut vm, "(progn (defalias 'al-c-x 'al-c-y) (defalias 'al-c-y 'al-c-z) (defalias 'al-c-z 'al-c-x))"), "(signal (cyclic-function-indirection al-c-z))");
     assert_eq!(shown(&mut vm, "(defalias 'al-c-mm '(macro . al-c-mm))"), "al-c-mm");
     vm.eval_source("(autoload 'al-cyc-m \"al-cyc\" nil nil 'macro)").unwrap();
-    // GNU signals (cyclic-function-indirection al-cyc-target) out of the load;
-    // VM2's loader drops a signal's condition and data (VM2-LOAD1), so only
-    // "it signals" is compared here. GNU: signalled.
+    // GNU signals (cyclic-function-indirection al-cyc-target) out of
+    // the load. Check only that it signals (VM2-LOAD1).
     assert_eq!(shown(&mut vm, "(condition-case nil (progn (autoload-do-load (symbol-function 'al-cyc-m) 'al-cyc-m) 'no-signal) (error 'signalled))"), "signalled");
     assert_eq!(shown(&mut vm, "(list (car-safe (symbol-function 'al-cyc-m)) (symbol-function 'al-cyc-target))"), "(autoload nil)");
 }

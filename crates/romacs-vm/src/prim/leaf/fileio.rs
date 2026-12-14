@@ -50,7 +50,7 @@ pub(crate) fn visited_modtime_matches(state: crate::forwarded::VisitedModtime, p
 /// What GNU's insert/write code reads about `current_buffer` before it acts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BufferShape {
-    /// Unibyte (`enable-multibyte-characters` nil): a VM2 `ByteBuffer`.
+    /// Unibyte (`enable-multibyte-characters` nil): a Romacs `ByteBuffer`.
     pub unibyte: bool,
     /// `BEG == Z`: the whole buffer, ignoring narrowing, is empty.
     pub empty: bool,
@@ -168,7 +168,7 @@ impl Leaf<'_> {
         crate::host::close_file(file)
     }
 
-    /// GNU `Fcurrent_buffer`, creating VM2's lazy `*scratch*` like every
+    /// GNU `Fcurrent_buffer`, creating Romacs's lazy `*scratch*` like every
     /// buffer primitive does.
     pub fn current_buffer(&mut self) -> std::result::Result<Value, Fault> {
         self.vm.buffer_index().map_err(Fault::Error)?;

@@ -314,7 +314,7 @@ fn process_running_child_p(cx; optional process: Value) {
     cx.process_running_child(process)
 }}
 
-// waiting_for_user_input_p is READ_KBD of the innermost wait; VM2's waits
+// waiting_for_user_input_p is READ_KBD of the innermost wait; Romacs's waits
 // never read the keyboard (subprocess.el), so it is always 0.
 defsubr! { name = "waiting-for-user-input-p", gnu = "process.c:8484", effect = Reads,
 fn waiting_for_user_input_p(_cx) { Ok(Value::NIL) }}

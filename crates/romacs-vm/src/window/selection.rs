@@ -48,7 +48,7 @@ impl Vm {
             let (point, st) = (self.window(v)?.point, self.window(v)?.start);
             let pos = Value::integer(self.buffer_point_position(buffer)?)?;
             self.set_marker_object(point, pos, buffer)?;
-            // VM2 keeps no per-buffer last window start (ledger/divergences VM2-WB1).
+            // Romacs keeps no per-buffer last window start (ledger/divergences VM2-WB1).
             self.set_marker_object(st, Value::integer(1)?, buffer)?;
             self.set_window_old_point(v, pos, buffer)?;
             let w = self.window_mut(v)?;

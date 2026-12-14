@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guarded, whole-process external eval: identical JSON AST requests to VM2/GNU.
+"""Guarded, whole-process external eval: identical JSON AST requests to Romacs/GNU.
 
 The request bodies are imported verbatim from slope_bench.CASES (only N changes).
 Each request is parsed, compiled/evaluated, executed, serialized, and flushed.
@@ -43,7 +43,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--binary', default=str(ROOT / 'target/release/romacs-vm'))
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--vm2-source', action='store_true', help='Send native source requests to VM2, not GNU-read Form JSON')
+    parser.add_argument('--vm2-source', action='store_true', help='Send native source requests to Romacs, not GNU-read Form JSON')
     parser.add_argument('--iterations', type=int, default=20)
     parser.add_argument('--requests', type=int, nargs=3, default=[256, 512, 1024])
     args = parser.parse_args()

@@ -73,9 +73,8 @@ fn defvaralias(cx, new_alias: Value, base_variable: Value; optional docstring: V
 
 // GNU eval.c:2411. Installs `(autoload FILE DOCSTRING INTERACTIVE TYPE)` in
 // FUNCTION's cell through defalias's fset (data.c:971-1000), unless FUNCTION
-// is already defined other than as an autoload. Calling the object later is
-// the evaluator's business, not this primitive's (ledger/divergences
-// VM2-AUTOLOAD1: VM2 does not load FILE on call).
+// is already defined other than as an autoload. The evaluator loads FILE
+// when called (autoload.rs, ledger/divergences VM2-AUTOLOAD1).
 defsubr! { name = "autoload", gnu = "eval.c:2411", effect = Global,
 fn autoload(cx, function: Value, file: Value; optional docstring: Value, interactive: Value, kind: Value) {
     let function = symbol(cx, function)?;
@@ -99,7 +98,7 @@ fn autoload(cx, function: Value, file: Value; optional docstring: Value, interac
 
 // GNU data.c:1960 `default_value`: the default binding through aliases, or
 // `None` when void. An interned keyword is bound to itself in GNU
-// (lread.c intern_sym); VM2 self-evaluates keywords without filling the value
+// (lread.c intern_sym); Romacs self-evaluates keywords without filling the value
 // cell, so an empty keyword cell reads as the keyword. An uninterned `:x` is an
 // ordinary symbol in both.
 pub(crate) fn default_value(cx: &mut Leaf<'_>, v: Value) -> std::result::Result<Option<Value>, Fault> {

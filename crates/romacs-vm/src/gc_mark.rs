@@ -635,7 +635,7 @@ impl Marking {
                         w.stack.push(Value::reference(target + 1, 7));
                     }
                     w.stack.extend([s.function, s.macro_cell].into_iter().filter(keep));
-                    // GNU alloc.c:6673 marks `u.s.plist` with the symbol. VM2
+                    // GNU alloc.c:6673 marks `u.s.plist` with the symbol. Romacs
                     // symbols are never reclaimed (DIVERGENCES VM2-BOOT4), so a
                     // plist is a root for every slot, interned or not.
                     if keep(&s.plist) { w.stack.push(s.plist); }

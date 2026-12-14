@@ -626,7 +626,7 @@ impl<'a> Windows<'a> {
         Ok(size)
     }
 
-    /// window.c:5003. VM2 derives a window's total size from its pixel size,
+    /// window.c:5003. Romacs derives a window's total size from its pixel size,
     /// so this validates FRAME and returns t (ledger/divergences VM2-WIN1).
     pub(crate) fn window_resize_apply_total(&mut self, frame: Value) -> Out {
         self.live_frame(frame)?;
