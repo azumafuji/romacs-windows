@@ -63,7 +63,12 @@ impl LayoutEngine {
         let last = match &mut self.last {
             Some(last) if last.cursor == cursor && last.snapshot.lays_out_like(snapshot) => last,
             Some(last) if last.cursor == cursor && last.can_reuse_windows(snapshot) => {
-                last.refresh(snapshot, &mut self.store)?;
+                // Refresh edits the retained frame in place. On failure it
+                // no longer represents the snapshot that would reuse it.
+                if let Err(error) = last.refresh(snapshot, &mut self.store) {
+                    self.last = None;
+                    return Err(error);
+                }
                 last
             }
             slot => {
