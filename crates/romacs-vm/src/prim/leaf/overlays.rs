@@ -1,6 +1,6 @@
 //! Buffer-owned overlay operations; no evaluation or collection at this boundary.
 use super::{Fault, Leaf, Value};
-use crate::coordinates::ByteOffset;
+use crate::coordinates::{ByteOffset, CharOffset};
 use crate::data::Object;
 
 impl Leaf<'_> {
@@ -69,29 +69,54 @@ impl Leaf<'_> {
             let Object::ByteBuffer(b) = self.vm.object(buffer).map_err(Fault::Error)? else {
                 unreachable!("decode_buffer validated the buffer")
             };
-            return Value::integer(b.restriction.start.0 as i64 + 1).map_err(Fault::Error);
+            return Value::integer(CharOffset(b.restriction.start.0).position()).map_err(Fault::Error);
         };
         // GNU bounds the search below by BEGV, not above by ZV. POS can
         // lie outside the buffer, so clamp only for character-to-byte conversion.
         let cutoff = if position <= 1 {
             0
-        } else if position > b.len_chars() as i64 + 1 {
-            b.len_bytes().saturating_add(1)
+        } else if let Some(at) = CharOffset::from_position(position).filter(|at| at.0 <= b.len_chars()) {
+            b.byte_of_char(at).map_err(Fault::Error)?.0
         } else {
-            b.byte_of_char(crate::coordinates::CharOffset((position - 1) as usize))
-                .map_err(Fault::Error)?
-                .0
+            b.len_bytes().saturating_add(1)
         };
         let previous = b.store().overlays().previous_change(
             b.overlay_owner,
             cutoff,
             b.accessible().start.0,
         );
-        let previous = b
-            .char_of_byte(ByteOffset(previous))
-            .map_err(Fault::Error)?
-            .0 as i64
-            + 1;
-        Value::integer(previous).map_err(Fault::Error)
+        let previous = b.char_of_byte(ByteOffset(previous)).map_err(Fault::Error)?;
+        Value::integer(previous.position()).map_err(Fault::Error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn previous_overlay_change_uses_the_lower_limit_and_full_text() -> crate::Result<()> {
+        let mut vm = crate::Vm::new();
+        vm.install_lisp_prelude()?;
+        let result = vm.eval_source_raw(r#"
+            (progn
+              (insert "aéδ漢bc")
+              (make-overlay 2 4)
+              (make-overlay 5 7)
+              (let ((m (copy-marker 6)))
+                (narrow-to-region 3 5)
+                (list
+                 (previous-overlay-change -1000000000000000000000000)
+                 (previous-overlay-change 0)
+                 (previous-overlay-change 1)
+                 (previous-overlay-change 3)
+                 (previous-overlay-change 4)
+                 (previous-overlay-change 5)
+                 (previous-overlay-change m)
+                 (previous-overlay-change 7)
+                 (previous-overlay-change 8)
+                 (previous-overlay-change 1000000000000000000000000)
+                 (condition-case err (previous-overlay-change (make-marker)) (error (car err)))
+                 (condition-case err (previous-overlay-change nil) (wrong-type-argument (car (cdr err)))))))"#)?;
+        assert_eq!(vm.display(result)?, "(3 3 3 3 3 4 5 5 7 7 error integer-or-marker-p)");
+        Ok(())
     }
 }
