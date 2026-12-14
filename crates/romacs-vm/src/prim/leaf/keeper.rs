@@ -85,7 +85,6 @@ impl Leaf<'_> {
 
     /// A handle's row as a property list.
     fn keeper_row(&mut self, row: &Row) -> Value {
-        let boolean = |on: bool| if on { Value::TRUE } else { Value::NIL };
         let process = |pid: u32| if pid == 0 { Value::NIL } else { integer(pid) };
         let slots: Vec<Value> = (0..64i64).filter(|slot| row.open >> slot & 1 == 1).map(|slot: i64| integer(slot)).collect();
         let items = [
@@ -93,12 +92,12 @@ impl Leaf<'_> {
             (":kind", self.string(&row.tag)),
             (":version", integer(row.version)),
             (":metadata", self.make_string(row.metadata.clone(), false)),
-            (":kept", boolean(row.kept)),
+            (":kept", Value::from_bool(row.kept)),
             (":deadline", if row.deadline == 0 { Value::NIL } else { self.float(std::time::Duration::from_millis(row.deadline).as_secs_f64()) }),
             (":pid", process(row.pid)),
             (":status", self.keeper_status(row.status)),
             (":owner", process(row.owner)),
-            (":owner-alive", boolean(row.owner_alive)),
+            (":owner-alive", Value::from_bool(row.owner_alive)),
             (":open", self.vm.list_value(&slots)),
         ];
         self.plist(&items)

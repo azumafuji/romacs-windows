@@ -1231,14 +1231,13 @@ impl Vm {
             return Err(HashFault::Arity(p, n));
         }
         let args = &self.mutator.stack[start..start + n];
-        let truth = |b: bool| if b { Value::TRUE } else { Value::NIL };
         match p {
             MakeHashTable => {
                 let options = self.hash_table_options(args)?;
                 self.make_hash_table(options)
             }
-            HashTableP => Ok(truth(self.table(args[0]).is_ok())),
-            HashTableContainsP => Ok(truth(self.table_lookup(args[1], args[0], |_, _| ())?.found.is_some())),
+            HashTableP => Ok(Value::from_bool(self.table(args[0]).is_ok())),
+            HashTableContainsP => Ok(Value::from_bool(self.table_lookup(args[1], args[0], |_, _| ())?.found.is_some())),
             Clrhash => {
                 let v = args[0];
                 self.table(v)?;

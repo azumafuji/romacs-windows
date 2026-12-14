@@ -326,8 +326,7 @@ impl Windows<'_> {
         let w = self.live(window)?;
         let [left, right] = self.vm.window_fringe_widths(w).map_err(internal)?;
         let x = self.get(w)?;
-        let flag = |b: bool| if b { Value::TRUE } else { Value::NIL };
-        let (outside, persistent) = (flag(x.fringes_outside_margins), flag(x.fringes_persistent));
+        let (outside, persistent) = (Value::from_bool(x.fringes_outside_margins), Value::from_bool(x.fringes_persistent));
         let (l, r) = (Self::int(i64::from(left))?, Self::int(i64::from(right))?);
         Ok(self.vm.list_value(&[l, r, outside, persistent]))
     }

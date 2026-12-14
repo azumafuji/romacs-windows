@@ -134,11 +134,10 @@ impl Query {
         })
     }
     pub(crate) fn values(&self) -> Faulty<[Value; Self::VALUES]> {
-        let flag = |flag: bool| if flag { Value::TRUE } else { Value::NIL };
         let count = |count: usize| integer(i64::try_from(count).unwrap_or(i64::MAX));
         let stage = STAGES.iter().position(|stage| *stage == self.stage).unwrap_or(0);
-        Ok([self.definition, self.firstonly, flag(self.noindirect), flag(self.no_remap), self.maps, integer(self.modifier)?, count(stage)?,
-            self.pending, count(self.at)?, self.later, flag(self.remapped), self.found, self.carried])
+        Ok([self.definition, self.firstonly, Value::from_bool(self.noindirect), Value::from_bool(self.no_remap), self.maps, integer(self.modifier)?, count(stage)?,
+            self.pending, count(self.at)?, self.later, Value::from_bool(self.remapped), self.found, self.carried])
     }
     pub(crate) fn from_values(values: &[Value]) -> Self {
         let count = |value: Value| value.integer_value().and_then(|count| usize::try_from(count).ok()).unwrap_or(0);

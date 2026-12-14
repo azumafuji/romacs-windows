@@ -430,7 +430,6 @@ impl Leaf<'_> {
         shape: TerminalCursorShape,
         (bell, screen_gen): (u64, u64),
     ) -> std::result::Result<Vec<Value>, Fault> {
-        let flag = |on: bool| if on { Value::TRUE } else { Value::NIL };
         let mut items = vec![self.intern(":buffer"), buffer];
         if screen_pending {
             items.extend([self.intern(":screen-pending"), Value::TRUE]);
@@ -444,7 +443,7 @@ impl Leaf<'_> {
             (":shell-foreground", state.shell_foreground),
             (":focus-events", state.focus_events),
         ] {
-            items.extend([self.intern(key), flag(on)]);
+            items.extend([self.intern(key), Value::from_bool(on)]);
         }
         items.extend([
             self.intern(":screen-gen"),

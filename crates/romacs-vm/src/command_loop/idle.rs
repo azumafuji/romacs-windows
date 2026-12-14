@@ -669,10 +669,9 @@ pub(crate) fn idle_round(call: crate::prim::ReadCall<'_, '_, '_, '_>) -> bool {
     let outcome = pass(m, gc, auto_save).map(|p| (p.ran, p.message, p.delay, p.collect));
     m.leaf((out, outcome), |vm, (out, outcome)| {
         let value = outcome.map(|(ran, message, delay, collect)| {
-            let flag = |on: bool| if on { Value::TRUE } else { Value::NIL };
             #[expect(clippy::cast_possible_truncation, reason = "microseconds of a delay, saturated")]
             let micros = delay.map_or(Value::NIL, |delay| Value::integer((delay * 1e6).ceil() as i64).unwrap_or(Value::NIL));
-            vm.list_value(&[flag(ran), flag(message), micros, flag(collect)])
+            vm.list_value(&[Value::from_bool(ran), Value::from_bool(message), micros, Value::from_bool(collect)])
         });
         super::landed(vm, out, value)
     })

@@ -11,10 +11,6 @@ use crate::{Result, Value, Vm};
 /// scale's bits, so a new scale is a size change though no size is.
 type State = [Value; 7];
 
-fn flag(on: bool) -> Value {
-    if on { Value::TRUE } else { Value::NIL }
-}
-
 impl Windows<'_> {
     /// The calls window.c's run would make now, in its order: for a window,
     /// (local SYMBOL BUFFER WINDOW CHECK-LIVE), its buffer's SYMBOL
@@ -60,7 +56,7 @@ impl Windows<'_> {
                 buffer_change |= window_buffer_change;
                 size_change |= window_size_change;
                 let mut call = |vm: &mut crate::Vm, symbol: Value, buffer: Value, check: bool| {
-                    plan.push(vm.list_value(&[local, symbol, buffer, window, flag(check)]));
+                    plan.push(vm.list_value(&[local, symbol, buffer, window, Value::from_bool(check)]));
                 };
                 if window_buffer_change {
                     if let Some(old) = old {
@@ -74,7 +70,7 @@ impl Windows<'_> {
                 if window_buffer_change || window_size_change || selection { call(self.vm, state_functions, buffer, true); }
             }
             let deleted = states.len() < self.change_length(old_states);
-            let flags = [buffer_change, size_change, frame_selected_change || selected_window_change, deleted].map(flag);
+            let flags = [buffer_change, size_change, frame_selected_change || selected_window_change, deleted].map(Value::from_bool);
             plan.push(self.vm.list_value(&[frame_call, frame, flags[0], flags[1], flags[2], flags[3]]));
         }
         Ok(self.vm.list_value(&plan))

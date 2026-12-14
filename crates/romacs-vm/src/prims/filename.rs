@@ -187,8 +187,7 @@ fn completion_expanded(cx: &mut Leaf<'_>, directory: Value, saved: &[Value]) -> 
     for candidate in completion_candidates(cx, file, &path, directory)? {
         let excludable = excludable(cx, &candidate, file_bytes, &ignored, fold)?;
         let name = candidate.value;
-        let flag = |b: bool| if b { Value::TRUE } else { Value::NIL };
-        entries.push(cx.vector(&[name, flag(excludable), flag(candidate.regexps), flag(candidate.directoryp)]));
+        entries.push(cx.vector(&[name, Value::from_bool(excludable), Value::from_bool(candidate.regexps), Value::from_bool(candidate.directoryp)]));
     }
     let mut list = Value::NIL;
     for entry in entries.into_iter().rev() { list = cx.cons(entry, list); }

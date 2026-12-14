@@ -71,8 +71,7 @@ impl Leaf<'_> {
             None => Value::NIL,
             Some(written) => self.written_plist(&written),
         };
-        let flag = |on: bool| if on { Value::TRUE } else { Value::NIL };
-        Ok(plist(self, &[("asked", flag(asked)), ("running", flag(running)), ("abandoned", count(abandoned)), ("why", why), ("last", last)]))
+        Ok(plist(self, &[("asked", Value::from_bool(asked)), ("running", Value::from_bool(running)), ("abandoned", count(abandoned)), ("why", why), ("last", last)]))
     }
 
     /// WRITTEN as a plist: its file, time, generation and pass.

@@ -83,10 +83,6 @@ fn optional(n: Option<i64>) -> Faulty<Value> {
     n.map_or(Ok(Value::NIL), fixnum)
 }
 
-fn flag(b: bool) -> Value {
-    if b { Value::TRUE } else { Value::NIL }
-}
-
 #[expect(clippy::cast_possible_truncation, reason = "seconds of a wait, as microseconds")]
 fn micros_of(seconds: f64) -> i64 {
     (seconds * 1e6) as i64
@@ -107,8 +103,8 @@ impl Wait {
         let limit = match self.limit { Limit::Timeout => 0, Limit::Minimum => 1, Limit::Forever => 2, Limit::Idle => 3 };
         Ok(cx.step_vec(&[
             fixnum(limit)?, optional(self.end)?, fixnum(self.got)?, fixnum(self.prev_nbytes)?, optional(self.got_output_end)?,
-            optional(self.timer_delay)?, self.timers_run, self.wait_proc, fixnum(self.just)?, flag(self.read_kbd),
-            self.send_proc, fixnum(self.timeout)?, self.ready, flag(self.boolean),
+            optional(self.timer_delay)?, self.timers_run, self.wait_proc, fixnum(self.just)?, Value::from_bool(self.read_kbd),
+            self.send_proc, fixnum(self.timeout)?, self.ready, Value::from_bool(self.boolean),
         ]))
     }
     fn load(saved: &[Value]) -> Wait {
@@ -482,5 +478,5 @@ fn finish(cx: &mut Leaf<'_>, mut wait: Wait) -> Next {
         let nbytes = cx.process_nbytes(wait.wait_proc)?;
         if nbytes != wait.prev_nbytes { wait.got = nbytes - wait.prev_nbytes; }
     }
-    Ok(Step::Done(if wait.boolean { flag(wait.got > 0) } else { fixnum(wait.got)? }))
+    Ok(Step::Done(if wait.boolean { Value::from_bool(wait.got > 0) } else { fixnum(wait.got)? }))
 }

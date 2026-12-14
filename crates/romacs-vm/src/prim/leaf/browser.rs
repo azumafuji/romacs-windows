@@ -222,11 +222,10 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn browser_state_plist(&mut self, state: &BrowserPageState) -> Value {
-        let flag = |on: bool| if on { Value::TRUE } else { Value::NIL };
         let (url, title, progress) = (self.browser_text(&state.url), self.browser_text(&state.title), self.float(f64::from(state.progress)));
-        self.browser_plist(vec![(":url", url), (":title", title), (":loading", flag(state.loading)), (":progress", progress),
-                                (":can-go-back", flag(state.can_go_back)), (":can-go-forward", flag(state.can_go_forward)),
-                                (":editable-focus", flag(state.editable_focus)), (":dead", flag(state.dead))])
+        self.browser_plist(vec![(":url", url), (":title", title), (":loading", Value::from_bool(state.loading)), (":progress", progress),
+                                (":can-go-back", Value::from_bool(state.can_go_back)), (":can-go-forward", Value::from_bool(state.can_go_forward)),
+                                (":editable-focus", Value::from_bool(state.editable_focus)), (":dead", Value::from_bool(state.dead))])
     }
 
     /// N as a Lisp integer, a bignum past the fixnums: a server's word
@@ -300,11 +299,10 @@ impl Leaf<'_> {
         let mut text = |value: &Option<String>| value.as_deref().map_or(Value::NIL, |text| self.browser_text(text));
         let (dir, version, note, error) = (text(&status.cef_dir), text(&status.cef_version), text(&status.note), text(&status.error));
         let headless = text(&status.headless);
-        let flag = |on: bool| if on { Value::TRUE } else { Value::NIL };
         let count = |n: Result<i64, std::num::TryFromIntError>| Value::integer(n.unwrap_or(i64::MAX)).map_err(Fault::Error);
         let (pages, paints) = (count(i64::try_from(status.pages))?, count(i64::try_from(status.paints))?);
         let dropped = count(i64::try_from(status.paints_dropped))?;
-        Ok(self.browser_plist(vec![(":running", flag(status.running)), (":starting", flag(status.starting)), (":pages", pages),
+        Ok(self.browser_plist(vec![(":running", Value::from_bool(status.running)), (":starting", Value::from_bool(status.starting)), (":pages", pages),
                                    (":cef-dir", dir), (":cef-version", version), (":note", note), (":headless", headless),
                                    (":paints", paints), (":paints-dropped", dropped), (":error", error)]))
     }
