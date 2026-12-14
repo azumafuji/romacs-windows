@@ -160,6 +160,23 @@ fn count_calls(vm: &mut Vm, body: &str, expected: &str) -> usize {
     allocs
 }
 
+#[test]
+fn value_order_borrows_sequences_until_the_first_difference() {
+    let mut vm = Vm::new();
+    vm.set_collection_floor(usize::MAX / 4);
+    for (left, right) in [
+        ("(make-vector 1024 0)", "(make-vector 1024 1)"),
+        ("(make-record 'tag 1024 0)", "(make-record 'tag 1024 1)"),
+        ("(make-bool-vector 1024 nil)", "(make-bool-vector 1024 t)"),
+        ("(make-string 1024 65)", "(make-string 1024 66)"),
+        ("'alpha", "'beta"),
+    ] {
+        vm.eval_source(&format!("(setq A {left} B {right})")).unwrap();
+        let allocations = count_calls(&mut vm, "(value< A B)", "t");
+        assert!(allocations <= 8, "{left}: {allocations} allocations for 1000 comparisons");
+    }
+}
+
 /// A search or a syntax scan that calls no Lisp allocates nothing, as
 /// GNU's works in its C frame and one global set of registers: in a
 /// multibyte buffer with its own syntax table, `syntax-table` properties
