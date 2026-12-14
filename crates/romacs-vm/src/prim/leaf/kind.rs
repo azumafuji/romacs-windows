@@ -151,14 +151,13 @@ impl Leaf<'_> {
             Some(data::Object::Finalizer(_)) => Kind::Finalizer,
             Some(data::Object::SymbolWithPos(..)) => Kind::SymbolWithPos,
             Some(data::Object::Backing(_)) => Kind::Backing,
-            Some(data::Object::FileChunks(_)) => Kind::Invalid,
             Some(data::Object::Treesit(t)) => match &**t {
                 crate::treesit::Object::Parser(_) => Kind::TreesitParser,
                 crate::treesit::Object::Node(_) => Kind::TreesitNode,
                 crate::treesit::Object::Query(_) => Kind::TreesitQuery,
                 crate::treesit::Object::Task(_) => Kind::Invalid,
             },
-            Some(data::Object::Free) | None => Kind::Invalid,
+            Some(data::Object::FileChunks(_) | data::Object::Free) | None => Kind::Invalid,
         }
     }
 

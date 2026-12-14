@@ -20,11 +20,6 @@ macro_rules! legacy {
 
 pub(crate) const PRIMITIVES_FILE: &str = file!();
 
-/// The gap probe names a primitive by its ordinal.
-pub(crate) fn legacy_primitive_name(primitive: Primitive) -> &'static str {
-    PRIMITIVES[primitive as usize].0
-}
-
 legacy! {
     Add = "+", (0, None);
     Div = "/", (1, None);
@@ -265,6 +260,10 @@ legacy! {
 }
 
 impl Primitive {
+    pub(crate) fn name(self) -> &'static str {
+        PRIMITIVES[self as usize].0
+    }
+
     pub(crate) fn accepts(self, argc: usize) -> bool {
         let (min, max) = self.arity();
         argc >= min && max.is_none_or(|limit| argc <= limit)

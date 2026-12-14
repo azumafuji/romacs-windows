@@ -63,7 +63,7 @@ pub(super) fn read_body<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, rea
 #[inline]
 pub(super) fn measured_primitive_value(e: &mut Engine<'_>, p: Primitive, start: usize, argc: usize, desc: &crate::prim_call::CallDesc) -> Option<Value> {
     let _native = crate::stall_sample::NativeGuard::enter(Value::reference(p as usize, 6).0);
-    crate::gap_probe::enter(e.vm, move || crate::legacy_primitive_name(p));
+    crate::gap_probe::enter(e.vm, move || p.name());
     let value = primitive_value(e, p, start, argc, desc.adapter, desc.kernel);
     crate::gap_probe::exit(e.vm);
     value

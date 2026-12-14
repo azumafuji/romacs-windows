@@ -78,8 +78,8 @@ fn romacs_rust_definition(cx, object: Value, kind: Value) {
             // A defsubr's file!() is the path its module was included by:
             // from the crate on.
             Some(crate::prim::Descriptor::Generated(d)) => Some((d.file.rfind("crates/romacs-vm/").map_or(d.file, |i| &d.file[i..]), Some(d.line), format!("name = \"{}\"", d.name))),
-            Some(crate::prim::Descriptor::Legacy(name, p)) => Some((crate::PRIMITIVES_FILE,
-                Some(crate::prim::LEGACY_SITES[p as usize]), format!("{p:?} = {name:?}"))),
+            Some(crate::prim::Descriptor::Legacy(p)) => Some((crate::PRIMITIVES_FILE,
+                Some(crate::prim::LEGACY_SITES[p as usize]), format!("{p:?} = {:?}", p.name()))),
             None => None,
         }
     };

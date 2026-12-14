@@ -28,7 +28,7 @@ const COMPILER_ID: &str = env!("ROMACS_COMPILER_ID");
 mod symbols;
 mod unbind;
 mod legacy_prim;
-use legacy_prim::registry::{Primitive, PRIMITIVES, PRIMITIVES_FILE, legacy_primitive_name};
+use legacy_prim::registry::{Primitive, PRIMITIVES, PRIMITIVES_FILE};
 mod vm_display;
 mod vm_init;
 pub use repr::{Form, GeneratedName, Result};

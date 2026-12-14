@@ -292,7 +292,7 @@ pub(crate) trait Arg: Sized {
     fn check(cx: &Leaf<'_>, v: Value) -> std::result::Result<Self, Fault>;
 }
 impl Arg for Value {
-    #[inline(always)]
+    #[inline]
     fn check(_: &Leaf<'_>, v: Value) -> std::result::Result<Self, Fault> {
         Ok(v)
     }
@@ -300,7 +300,7 @@ impl Arg for Value {
 /// A fixnum argument checked with the `integerp` predicate.
 pub(crate) struct Integer(pub i64);
 impl Arg for Integer {
-    #[inline(always)]
+    #[inline]
     fn check(_: &Leaf<'_>, v: Value) -> std::result::Result<Self, Fault> {
         v.integer_value()
             .map(Integer)
@@ -398,45 +398,42 @@ include!(concat!(env!("OUT_DIR"), "/variable_sites.rs"));
 /// The single ordinal lookup boundary for legacy and generated subrs.
 #[derive(Clone, Copy)]
 pub(crate) enum Descriptor {
-    Legacy(&'static str, Primitive),
+    Legacy(Primitive),
     Generated(&'static PrimDesc),
 }
 impl Descriptor {
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::Legacy(name, _) => name,
+            Self::Legacy(p) => p.name(),
             Self::Generated(d) => d.name,
         }
     }
     // Traversal kernels specialize a legacy descriptor at compile time. Keep
     // this projection inline across gate-profile codegen units so their next
     // handler remains a sibling call (traversal's bounded-stack regression).
-    #[inline(always)]
+    #[inline]
     pub(crate) fn legacy(self) -> Option<Primitive> {
         match self {
-            Self::Legacy(_, p) => Some(p),
+            Self::Legacy(p) => Some(p),
             Self::Generated(_) => None,
         }
     }
 }
-#[inline(always)]
+#[inline]
 pub(crate) fn descriptor(index: usize) -> Option<Descriptor> {
-    if index < PRIMITIVES.len() {
-        let &(name, p) = PRIMITIVES.get(index)?;
-        Some(Descriptor::Legacy(name, p))
-    } else {
-        GENERATED
-            .get(index - PRIMITIVES.len())
-            .map(Descriptor::Generated)
+    match PRIMITIVES.get(index) {
+        Some(&(_, p)) => Some(Descriptor::Legacy(p)),
+        None => GENERATED.get(index - PRIMITIVES.len()).map(Descriptor::Generated),
     }
 }
+#[inline]
 pub(crate) fn legacy(v: Value) -> Option<Primitive> {
     descriptor(v.index_if(6)?)?.legacy()
 }
 
 pub(crate) fn arity(value: Value) -> Option<(usize, Option<usize>)> {
     Some(match descriptor(value.index_if(6)?)? {
-        Descriptor::Legacy(_, primitive) => primitive.arity(),
+        Descriptor::Legacy(primitive) => primitive.arity(),
         Descriptor::Generated(desc) => (desc.min, desc.max),
     })
 }
@@ -468,11 +465,11 @@ pub(crate) fn count() -> usize {
 }
 
 /// Tag-6 payloads at or above `PRIMITIVES.len()` name generated primitives.
-#[inline(always)]
+#[inline]
 pub(crate) fn generated(v: Value) -> Option<&'static PrimDesc> {
     match descriptor(v.index_if(6)?)? {
         Descriptor::Generated(d) => Some(d),
-        _ => None,
+        Descriptor::Legacy(_) => None,
     }
 }
 
