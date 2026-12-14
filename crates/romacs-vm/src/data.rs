@@ -7,6 +7,7 @@ pub(crate) use crate::numbers::bignum_ops::Bignum;
 #[cfg(test)]
 #[path = "string_cursor_tests.rs"]
 mod string_cursor_tests;
+mod lists;
 #[path = "str_bytes.rs"]
 mod str_bytes;
 #[path = "string_cursor.rs"]
@@ -1139,53 +1140,6 @@ impl Vm {
                 Ok(self.list_value(&values))
             }
         }
-    }
-    pub(super) fn list_value(&mut self, values: &[Value]) -> Value {
-        let mut tail = Value::NIL;
-        for &value in values.iter().rev() {
-            tail = self.alloc_cons(value, tail);
-        }
-        tail
-    }
-    pub(super) fn list_values(&self, mut value: Value) -> Result<Vec<Value>> {
-        let mut values = Vec::new();
-        while value != Value::NIL {
-            let pair = self.cons_pair(value)?;
-            values.push(pair.0);
-            value = pair.1;
-            if values.len() > self.list_limit() {
-                return Err("circular list".into());
-            }
-        }
-        Ok(values)
-    }
-    /// `list_values` for a primitive's own walk (`copy-sequence`, `append`,
-    /// `apply`'s spread): polled every `KERNEL_CHUNK` elements
-    /// (`Vm::kernel_poll`, SCOPED from its engine target), nothing yet made
-    /// from the elements.
-    pub(super) fn list_values_polled<const SCOPED: bool>(&mut self, value: Value) -> Result<Vec<Value>> {
-        let mut values = Vec::new();
-        self.push_list_values::<SCOPED>(value, &mut values)?;
-        Ok(values)
-    }
-    /// As `list_values_polled`, onto the end of VALUES.
-    pub(super) fn push_list_values<const SCOPED: bool>(&mut self, mut value: Value, values: &mut Vec<Value>) -> Result<()> {
-        // One compare a step, for the circularity bound and the poll both.
-        let limit = self.list_limit();
-        let mut taken = 0;
-        let mut check = crate::quit::KERNEL_CHUNK.min(limit + 1);
-        while value != Value::NIL {
-            let (car, cdr) = self.cons_pair(value)?;
-            values.push(car);
-            value = cdr;
-            taken += 1;
-            if taken >= check {
-                if taken > limit { return Err("circular list".into()); }
-                self.kernel_poll::<SCOPED>()?;
-                check = (check + crate::quit::KERNEL_CHUNK).min(limit + 1);
-            }
-        }
-        Ok(())
     }
     #[inline(never)]
     /// `apply`'s spread, written at AT, the caller's end: (FUNCTION, AT,

@@ -43,9 +43,6 @@ const STANDARD: [(&[u16], BitmapAlign, u8); 24] = {
         (&[0x00, 0x3c, 0x00], Top, 3), // empty-line, one period of GNU's 72 rows
     ]
 };
-/// The numbers above the standard bitmaps `define-fringe-bitmap` gives.
-pub(crate) const FIRST_USER_BITMAP: i64 = STANDARD.len() as i64 + 1;
-
 /// Which fringe a buffer's indicator setting puts an indicator in.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Side { Left = 0, Right = 1 }
@@ -93,7 +90,7 @@ impl Vm {
         for k in [crate::known::Known::BufferDisplayTable, crate::known::Known::StandardDisplayTable] {
             let table = self.buffer_known(buffer, k)?;
             if let Some(slots) = self.display_table_line_slots(table) {
-                return Ok(slots.map(|glyph| self.plain_glyph(glyph)));
+                return Ok(slots.map(Self::plain_glyph));
             }
         }
         Ok([None; 2])
@@ -108,8 +105,8 @@ impl Vm {
 
     /// GLYPH, a glyph code, as the character it shows when it has no face
     /// (`GLYPH_CODE_CHAR`, `GLYPH_CODE_FACE` 0).
-    pub(crate) fn plain_glyph(&self, glyph: Value) -> Option<char> {
-        glyph.integer_value().filter(|&code| code >= 0 && code >> 22 == 0).and_then(|code| char::from_u32(code as u32))
+    fn plain_glyph(glyph: Value) -> Option<char> {
+        char::from_u32(u32::try_from(glyph.integer_value()?).ok()?)
     }
 
     /// `update_window_fringes`'s choices for BUFFER's rows: each logical
@@ -133,9 +130,9 @@ impl Vm {
             [top, bottom, up, down] = [side(setting); 4];
         } else if let Ok((first, _)) = self.cons_pair(setting) && self.cons_pair(first).is_ok() {
             let entry = |vm: &mut Self, key: &str| { let key = vm.intern(key); vm.assq_cdr(key, setting) };
-            if let Some(all) = entry(self, "t")? { [top, bottom, up, down] = [side(all); 4]; }
+            if let Some(all) = entry(self, "t") { [top, bottom, up, down] = [side(all); 4]; }
             for (key, place) in [("top", &mut top), ("bottom", &mut bottom), ("up", &mut up), ("down", &mut down)] {
-                if let Some(v) = entry(self, key)? { *place = side(v); }
+                if let Some(v) = entry(self, key) { *place = side(v); }
             }
         } else if setting != Value::NIL {
             (top, bottom) = (Some(Side::Left), Some(Side::Left));
@@ -173,10 +170,10 @@ impl Vm {
         let default = self.default_value(slot)?;
         for alist in [local, default] {
             if alist == Value::UNBOUND { continue; }
-            let Some(entry) = self.assq_cdr(key, alist)? else { continue };
+            let Some(entry) = self.assq_cdr(key, alist) else { continue };
             if entry == Value::NIL { return Ok(None); }
             let symbol = match self.cons_pair(entry) {
-                Ok(_) => self.list_nth(entry, side as usize),
+                Ok(_) => self.list_prefix(entry).nth(side as usize),
                 Err(_) => Some(entry),
             };
             if let Some(symbol) = symbol.filter(|&s| s != Value::TRUE) {
@@ -189,47 +186,33 @@ impl Vm {
     /// The bitmap SYMBOL names (its `fringe' property), standard or
     /// defined, in the face `set-fringe-bitmap-face' gave it or FACE.
     pub(crate) fn fringe_bitmap(&mut self, symbol: Value, face: FaceHandle, table: &TableRef) -> Result<Option<FringeBitmap>> {
-        let Some(number) = self.property(symbol, "fringe")?.integer_value() else { return Ok(None) };
-        let name = self.property(symbol, FACE)?;
+        let Some(number) = self.property(symbol, "fringe").integer_value() else { return Ok(None) };
+        let name = self.property(symbol, FACE);
         let face = if name == Value::NIL { face } else { self.display(name).ok().and_then(|n| self.named(self.face_table(table), &n)).unwrap_or(face) };
         let number16 = u16::try_from(number).map_err(|e| e.to_string())?;
-        let definition = self.property(symbol, DEFINITION)?;
-        if definition == Value::NIL && (1..FIRST_USER_BITMAP).contains(&number) {
-            let (bits, align, period) = STANDARD[number as usize - 1];
+        let definition = self.property(symbol, DEFINITION);
+        if definition == Value::NIL {
+            let Some(index) = number16.checked_sub(1) else { return Ok(None) };
+            let Some(&(bits, align, period)) = STANDARD.get(usize::from(index)) else { return Ok(None) };
             return Ok(Some(FringeBitmap { number: number16, bits: bits.iter().map(|b| b << 8).collect(), width: 8, align, period, face }));
         }
-        if definition == Value::NIL { return Ok(None); }
-        let item = |vm: &Self, i| vm.list_nth(definition, i).unwrap_or(Value::NIL);
-        let mut bits = vec![];
-        let mut rows = item(self, 0);
-        while let Ok((row, rest)) = self.cons_pair(rows) {
-            bits.push(row.integer_value().unwrap_or(0) as u16);
-            rows = rest;
-        }
-        let width = item(self, 1).integer_value().unwrap_or(8).clamp(1, 16) as u8;
-        let align = match self.display(item(self, 2))?.as_str() { "top" => BitmapAlign::Top, "bottom" => BitmapAlign::Bottom, _ => BitmapAlign::Center };
-        let period = if item(self, 3) != Value::NIL { bits.len().min(255) as u8 } else { 0 };
+        let mut fields = self.list_prefix(definition);
+        let mut item = || fields.next().unwrap_or(Value::NIL);
+        let bits: Vec<_> = self.list_prefix(item()).map(|row| {
+            // Bitmap rows occupy the low 16 bits, including signed rows.
+            let [lo, hi, ..] = row.integer_value().unwrap_or(0).to_le_bytes();
+            u16::from_le_bytes([lo, hi])
+        }).collect();
+        let width = item().integer_value().unwrap_or(8).max(1);
+        let width = u8::try_from(width).unwrap_or(16).min(16);
+        let align = match self.display(item())?.as_str() { "top" => BitmapAlign::Top, "bottom" => BitmapAlign::Bottom, _ => BitmapAlign::Center };
+        let period = if item() == Value::NIL { 0 } else { u8::try_from(bits.len()).unwrap_or(u8::MAX) };
         Ok(Some(FringeBitmap { number: number16, bits, width, align, period, face }))
     }
 
-    /// The cdr of KEY's first entry in ALIST, None when it has none.
-    fn assq_cdr(&self, key: Value, mut alist: Value) -> Result<Option<Value>> {
-        while let Ok((entry, rest)) = self.cons_pair(alist) {
-            if let Ok((k, v)) = self.cons_pair(entry) && k == key { return Ok(Some(v)); }
-            alist = rest;
-        }
-        Ok(None)
-    }
-
     /// SYMBOL's property NAME, nil when it has none or is no symbol.
-    fn property(&mut self, symbol: Value, name: &str) -> Result<Value> {
+    fn property(&mut self, symbol: Value, name: &str) -> Value {
         let key = self.intern(name);
-        Ok(self.symbol_property(symbol, key).unwrap_or(Value::NIL))
-    }
-
-    /// The Nth element of LIST, None past its end.
-    fn list_nth(&self, mut list: Value, n: usize) -> Option<Value> {
-        for _ in 0..n { list = self.cons_pair(list).ok()?.1; }
-        self.cons_pair(list).ok().map(|(car, _)| car)
+        self.symbol_property(symbol, key).unwrap_or(Value::NIL)
     }
 }
