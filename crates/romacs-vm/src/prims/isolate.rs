@@ -1,11 +1,12 @@
 //! Isolates' leaf primitives (vm-concurrency design §4): the substrate
 //! lisp/vm/isolate.el's `isolate-*` API runs on. Not in GNU
 //! (ledger/divergences VM2-ISOLATE). Peer 0 is a worker's parent.
-use super::{Fault, Integer, Leaf, Value};
+use super::{Fault, Integer, Value};
+use crate::prim::leaf::natural_number;
+use crate::repr::low_word;
 
-fn id(cx: &Leaf<'_>, isolate: Value) -> std::result::Result<u64, Fault> {
-    let _ = cx;
-    isolate.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", isolate))
+fn size(value: Value) -> std::result::Result<usize, Fault> {
+    value.index_value().ok_or_else(|| Fault::Wrong("natnump", value))
 }
 
 // (romacs--isolate-start PROGRAM ARGS): a worker process running PROGRAM
@@ -20,7 +21,7 @@ fn isolate_start(cx, program: Value, args: Value) {
 // `error' or `message' frame sends VALUE frozen.
 defsubr! { name = "romacs--isolate-post", gnu = "romacs:isolate", effect = Global,
 fn isolate_post(cx, isolate: Value, kind: Value, generation: Value, value: Value) {
-    cx.isolate_post(id(cx, isolate)?, kind, generation, value)?;
+    cx.isolate_post(natural_number(isolate)?, kind, generation, value)?;
     Ok(Value::NIL)
 }}
 
@@ -32,9 +33,10 @@ fn isolate_post(cx, isolate: Value, kind: Value, generation: Value, value: Value
 defsubr! { name = "romacs--isolate-wait", gnu = "romacs:isolate", effect = Global,
 fn isolate_wait(cx, timeout: Value; optional processes: Value, park: Value) -> Next {
     let timeout = if timeout == Value::NIL { None } else {
-        Some(cx.float_value(timeout).or_else(|_| timeout.integer_value().map(|n| n as f64).ok_or_else(|| Fault::Wrong("numberp", timeout)))?)
+        let seconds = cx.number_value(timeout).ok_or_else(|| Fault::Wrong("numberp", timeout))?;
+        std::time::Duration::try_from_secs_f64(seconds.max(0.0)).ok()
     };
-    cx.isolate_wait(timeout.and_then(|s| std::time::Duration::try_from_secs_f64(s.max(0.0)).ok()), processes != Value::NIL, park != Value::NIL)
+    cx.isolate_wait(timeout, processes != Value::NIL, park != Value::NIL)
 }}
 
 // (romacs--isolate-wake): wake the turns parked on isolate waits, each to
@@ -52,51 +54,51 @@ fn isolate_wake(cx) -> Value {
 // spent and taken as (frame-error GENERATION (KIND REASON)).  Nil when none waits.
 defsubr! { name = "romacs--isolate-take", gnu = "romacs:isolate", effect = Global,
 fn isolate_take(cx, isolate: Value) {
-    cx.isolate_take(id(cx, isolate)?)
+    cx.isolate_take(natural_number(isolate)?)
 }}
 
 // (romacs--isolate-signal ID SIGNAL): SIGNAL (a number) to worker ID; one
 // its zygote has not reported yet gets the last asked once it is.
 defsubr! { name = "romacs--isolate-signal", gnu = "romacs:isolate", effect = Global,
 fn isolate_signal(cx, isolate: Value, signal: Integer) {
-    cx.isolate_signal(id(cx, isolate)?, signal.0)
+    cx.isolate_signal(natural_number(isolate)?, low_word(signal.0.cast_unsigned()).cast_signed())
 }}
 
 // (romacs--isolate-reap ID): worker ID's wait status once it exited, else nil.
 defsubr! { name = "romacs--isolate-reap", gnu = "romacs:isolate", effect = Global,
 fn isolate_reap(cx, isolate: Value) {
-    cx.isolate_reap(id(cx, isolate)?)
+    cx.isolate_reap(natural_number(isolate)?)
 }}
 
 // (romacs--isolate-signal-children ID): SIGHUP to the groups of the
 // children worker ID reported and did not retire; the outcomes.
 defsubr! { name = "romacs--isolate-signal-children", gnu = "romacs:isolate", effect = Global,
 fn isolate_signal_children(cx, isolate: Value) {
-    cx.isolate_signal_children(id(cx, isolate)?)
+    cx.isolate_signal_children(natural_number(isolate)?)
 }}
 
 // (romacs--isolate-children ID): the pids worker ID reported and has not retired.
 defsubr! { name = "romacs--isolate-children", gnu = "romacs:isolate", effect = Reads,
 fn isolate_children(cx, isolate: Value) {
-    cx.isolate_children(id(cx, isolate)?)
+    Ok(cx.isolate_children(natural_number(isolate)?))
 }}
 
 // (romacs--isolate-close ID): forget worker ID; t if it was known.
 defsubr! { name = "romacs--isolate-close", gnu = "romacs:isolate", effect = Global,
 fn isolate_close(cx, isolate: Value) {
-    Ok(if cx.isolate_close(id(cx, isolate)?) { Value::TRUE } else { Value::NIL })
+    Ok(Value::from_bool(cx.isolate_close(natural_number(isolate)?)))
 }}
 
 // (romacs--isolate-pid ID): worker ID's process id, or nil.
 defsubr! { name = "romacs--isolate-pid", gnu = "romacs:isolate", effect = Reads,
 fn isolate_pid(cx, isolate: Value) {
-    cx.isolate_pid(id(cx, isolate)?)
+    Ok(cx.isolate_pid(natural_number(isolate)?))
 }}
 
 // (romacs--isolate-frames ID): frames read from peer ID and not yet taken.
 defsubr! { name = "romacs--isolate-frames", gnu = "romacs:isolate", effect = Reads,
 fn isolate_frames(cx, isolate: Value) {
-    Value::integer(cx.isolate_frames(id(cx, isolate)?)).map_err(Fault::Error)
+    Value::integer(cx.isolate_frames(natural_number(isolate)?)).map_err(Fault::Error)
 }}
 
 // (romacs--isolate-parent-p): t in a worker, which has a parent peer 0.
@@ -110,8 +112,7 @@ fn isolate_parent_p(cx) -> Value {
 // goes (`Vm::isolate_claim_job'). Jobs do not nest.
 defsubr! { name = "romacs--isolate-claim", gnu = "romacs:isolate", effect = Global,
 fn isolate_claim(cx, generation: Value) {
-    let generation = generation.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", generation))?;
-    cx.isolate_claim_job(generation).map_err(Fault::Error)?;
+    cx.isolate_claim_job(natural_number(generation)?).map_err(Fault::Error)?;
     Ok(Value::NIL)
 }}
 
@@ -160,7 +161,7 @@ fn isolate_executable(cx) {
 // worker of this VM's; its id. Its pid comes with the zygote's report.
 defsubr! { name = "romacs--isolate-fork-request", gnu = "romacs:isolate", effect = Global,
 fn isolate_fork_request(cx, isolate: Value) {
-    cx.isolate_fork_request(id(cx, isolate)?)
+    cx.isolate_fork_request(natural_number(isolate)?)
 }}
 
 // (romacs--isolate-fork GENERATION): in a zygote, fork the child the
@@ -168,26 +169,26 @@ fn isolate_fork_request(cx, isolate: Value) {
 // child, which then serves the spawner as a worker of its own.
 defsubr! { name = "romacs--isolate-fork", gnu = "romacs:isolate", effect = Global,
 fn isolate_fork(cx, generation: Value) {
-    cx.isolate_fork(id(cx, generation)?)
+    cx.isolate_fork(natural_number(generation)?)
 }}
 
 // (romacs--isolate-release GENERATION): in a zygote, report the child
 // forked for GENERATION to the spawner, then let it run.
 defsubr! { name = "romacs--isolate-release", gnu = "romacs:isolate", effect = Global,
 fn isolate_release(cx, generation: Value) {
-    cx.isolate_release(id(cx, generation)?)
+    cx.isolate_release(natural_number(generation)?)
 }}
 
 // (romacs--isolate-fork-refusal): why this worker cannot fork now, or nil.
 defsubr! { name = "romacs--isolate-fork-refusal", gnu = "romacs:isolate", effect = Reads,
-fn isolate_fork_refusal(cx) {
+fn isolate_fork_refusal(cx) -> Value {
     cx.isolate_fork_refusal()
 }}
 
 // (romacs--isolate-reserve N): room in the heap's tables for N more entries.
 defsubr! { name = "romacs--isolate-reserve", gnu = "romacs:isolate", effect = Global,
 fn isolate_reserve(cx, needed: Value) {
-    cx.isolate_reserve(id(cx, needed)? as usize);
+    cx.isolate_reserve(size(needed)?);
     Ok(Value::NIL)
 }}
 
@@ -216,7 +217,7 @@ fn isolate_forked(cx) {
 // them signals memory exhaustion.
 defsubr! { name = "romacs--isolate-job-budget", gnu = "romacs:isolate", effect = Global,
 fn isolate_job_budget(cx, bytes: Value) {
-    cx.isolate_job_budget(id(cx, bytes)? as usize);
+    cx.isolate_job_budget(size(bytes)?);
     Ok(Value::NIL)
 }}
 
@@ -230,14 +231,14 @@ fn isolate_thread_id(_cx) {
 // TID may run on, DIGEST equal while the set is; nil once it is gone.
 defsubr! { name = "romacs--isolate-affinity", gnu = "romacs:isolate", effect = Reads,
 fn isolate_affinity(cx, tid: Value) {
-    cx.isolate_affinity(id(cx, tid)? as i32)
+    cx.isolate_affinity(low_word(natural_number(tid)?).cast_signed())
 }}
 
 // (romacs--isolate-pss &optional ID): worker ID's proportional memory, or
 // every live worker's together, in kilobytes.
 defsubr! { name = "romacs--isolate-pss", gnu = "romacs:isolate", effect = Reads,
 fn isolate_pss(cx; optional isolate: Value) {
-    let isolate = if isolate == Value::NIL { None } else { Some(id(cx, isolate)?) };
+    let isolate = if isolate == Value::NIL { None } else { Some(natural_number(isolate)?) };
     cx.isolate_pss(isolate)
 }}
 

@@ -178,9 +178,12 @@ impl Leaf<'_> {
         Ok(set)
     }
 
-    /// Encode one `SessionRow` as the 23-element list `romacs-agent-store--row-columns` expects.
+    fn opt_str(&mut self, text: Option<&str>) -> Value {
+        text.map_or(Value::NIL, |s| self.string(s))
+    }
+
+    /// Encode one `SessionRow` in the order `romacs-agent-store--row-of` reads.
     fn agent_row_value(&mut self, row: &SessionRow) -> Out {
-        let opt_s = |s: &Option<String>, cx: &mut Self| s.as_deref().map_or(Value::NIL, |t| cx.string(t));
         let opt_f = |f: Option<f64>, cx: &mut Self| f.map_or(Value::NIL, |v| cx.float(v));
         let opt_i = |n: Option<i64>| -> Result<Value> {
             match n {
@@ -193,10 +196,10 @@ impl Leaf<'_> {
             self.string(&row.dir),
             self.string(&row.harness),
             self.string(&row.provider),
-            opt_s(&row.model, self),
-            opt_s(&row.title, self),
-            opt_s(&row.cwd, self),
-            opt_s(&row.parent, self),
+            self.opt_str(row.model.as_deref()),
+            self.opt_str(row.title.as_deref()),
+            self.opt_str(row.cwd.as_deref()),
+            self.opt_str(row.parent.as_deref()),
             self.string(&row.state),
             opt_f(row.last_time, self),
             opt_f(row.cost, self),
@@ -204,17 +207,17 @@ impl Leaf<'_> {
             Value::integer(row.done_seq).map_err(Fault::Error)?,
             opt_i(row.seen_seq)?,
             opt_i(row.settled_seq)?,
-            opt_s(&row.effort, self),
+            self.opt_str(row.effort.as_deref()),
             Value::integer(row.plan).map_err(Fault::Error)?,
-            opt_s(&row.permission_mode, self),
+            self.opt_str(row.permission_mode.as_deref()),
             opt_i(row.context_used)?,
             opt_i(row.context_window)?,
             opt_f(row.resume_time, self),
             Value::integer(row.failed).map_err(Fault::Error)?,
             opt_i(row.plan_offer)?,
-            opt_s(&row.config_dir, self),
-            opt_s(&row.harness_session, self),
-            opt_s(&row.imported_path, self),
+            self.opt_str(row.config_dir.as_deref()),
+            self.opt_str(row.harness_session.as_deref()),
+            self.opt_str(row.imported_path.as_deref()),
         ];
         Ok(self.vm.list_value(&fields))
     }
@@ -396,17 +399,15 @@ impl Leaf<'_> {
         }
     }
 
-    fn opt_str(&mut self, s: &Option<String>) -> Value {
-        s.as_deref().map_or(Value::NIL, |t| self.string(t))
-    }
-
     /// Incrementally describe one Claude/Codex transcript file up to 1 MiB.
     pub(crate) fn agent_transcript_describe(&mut self, path: Value, size: i64, harness: Value) -> Out {
         gated()?;
         let path = self.agent_rows_root(path)?;
         let size = u64::try_from(size.max(0)).unwrap_or(0);
         let head = transcripts::describe_file(&path, size, self.parse_transcript_harness(harness)?);
-        let (id, cwd, prompt) = (self.opt_str(&head.id), self.opt_str(&head.cwd), self.opt_str(&head.prompt));
+        let id = self.opt_str(head.id.as_deref());
+        let cwd = self.opt_str(head.cwd.as_deref());
+        let prompt = self.opt_str(head.prompt.as_deref());
         Ok(self.plist(&[(":unreadable", Value::from_bool(head.unreadable)), (":id", id), (":cwd", cwd), (":prompt", prompt)]))
     }
 
@@ -449,9 +450,9 @@ impl Leaf<'_> {
             (":cached", Value::from_bool(item.cached)), (":unreadable", Value::from_bool(item.unreadable)),
             (":path", self.string(&item.path)), (":size", number(item.size)?),
             (":mtime", self.float(item.mtime)), (":harness", self.intern(item.harness.as_str())),
-            (":provider", self.string(&item.provider)), (":config-dir", self.opt_str(&item.config_dir)),
-            (":id", self.opt_str(&item.id)), (":cwd", self.opt_str(&item.cwd)),
-            (":prompt", self.opt_str(&item.prompt)),
+            (":provider", self.string(&item.provider)), (":config-dir", self.opt_str(item.config_dir.as_deref())),
+            (":id", self.opt_str(item.id.as_deref())), (":cwd", self.opt_str(item.cwd.as_deref())),
+            (":prompt", self.opt_str(item.prompt.as_deref())),
         ];
         Ok(self.plist(&fields))
     }

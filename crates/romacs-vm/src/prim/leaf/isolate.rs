@@ -65,8 +65,8 @@ impl Leaf<'_> {
         self.vm.isolate_take(id).map_err(Fault::Error)
     }
 
-    pub(crate) fn isolate_signal(&mut self, id: u64, signal: i64) -> Out {
-        self.vm.isolate_signal(id, signal as i32).map_err(Fault::Error)?;
+    pub(crate) fn isolate_signal(&mut self, id: u64, signal: i32) -> Out {
+        self.vm.isolate_signal(id, signal).map_err(Fault::Error)?;
         Ok(Value::NIL)
     }
 
@@ -83,9 +83,8 @@ impl Leaf<'_> {
         self.vm.isolate_signal_children(id).map_err(Fault::Error)
     }
 
-    pub(crate) fn isolate_children(&mut self, id: u64) -> Out {
-        let pids: Vec<Value> = self.vm.isolate_children(id).into_iter().map(|p| Value::integer(p).expect("pid fits")).collect();
-        Ok(self.vm.list_value(&pids))
+    pub(crate) fn isolate_children(&mut self, id: u64) -> Value {
+        self.vm.isolate_children(id)
     }
 
     pub(crate) fn isolate_close(&mut self, id: u64) -> bool {
@@ -94,8 +93,8 @@ impl Leaf<'_> {
         self.vm.isolate_close(id)
     }
 
-    pub(crate) fn isolate_pid(&mut self, id: u64) -> Out {
-        Ok(self.vm.isolate_pid(id).map_or(Value::NIL, |p| Value::integer(p).expect("pid fits")))
+    pub(crate) fn isolate_pid(&self, id: u64) -> Value {
+        self.vm.isolate_pid(id).map_or(Value::NIL, Value::expect_fixnum)
     }
 
     pub(crate) fn isolate_frames(&self, id: u64) -> usize {
@@ -164,11 +163,8 @@ impl Leaf<'_> {
         Ok(Value::NIL)
     }
 
-    pub(crate) fn isolate_fork_refusal(&mut self) -> Out {
-        Ok(match self.vm.isolate_fork_refusal() {
-            Some(reason) => self.vm.make_lisp_string(reason.into_bytes(), true),
-            None => Value::NIL,
-        })
+    pub(crate) fn isolate_fork_refusal(&mut self) -> Value {
+        crate::isolate::fork_refusal().map_or(Value::NIL, |reason| self.vm.make_lisp_string(reason.into_bytes(), true))
     }
 
     pub(crate) fn isolate_reserve(&mut self, needed: usize) {

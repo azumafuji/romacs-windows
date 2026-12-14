@@ -73,13 +73,7 @@ fn key(source: &str) -> String {
     hash.update(COMPILER.as_bytes());
     hash.update([0]);
     hash.update(source.as_bytes());
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(64);
-    for b in hash.finalize() {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 15) as usize] as char);
-    }
-    out
+    crate::digest::hex(&hash.finalize())
 }
 impl Vm {
     pub(super) fn cache_primitive(&mut self, p: Primitive, n: usize) -> Result<Value> {
@@ -276,10 +270,11 @@ impl Vm {
             }
             let same = match value.tag() {
                 3 => match (self.cons_pair(value), recorded.next()) {
-                    (Ok((car, cdr)), Some(LambdaNode::Cons(node, was_car, was_cdr))) => {
+                    (Ok((car, cdr)), Some(LambdaNode::Cons(node, head, tail)))
+                        if (*node, *head, *tail) == (value, car, cdr) => {
                         pending.push(cdr);
                         pending.push(car);
-                        (*node, *was_car, *was_cdr) == (value, car, cdr)
+                        true
                     }
                     _ => false,
                 },
