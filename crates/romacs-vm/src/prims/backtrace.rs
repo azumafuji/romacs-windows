@@ -1,28 +1,25 @@
 //! Inspect genuine call activations; callbacks run through ordinary T2 calls.
-use super::{Fault, Leaf, Next, Step, Value};
+use super::{Fault, Leaf, Step, Value};
 
 defsubr! { name = "mapbacktrace", gnu = "eval.c:4050", effect = Global,
 fn mapbacktrace(cx, function: Value; optional base: Value) -> Next {
     let token = cx.backtrace_first(base)?.unwrap_or(0);
-    next_frame(cx, function, token)
+    Ok(next_frame(cx, function, token))
 }}
-fn next_frame(cx: &mut Leaf<'_>, function: Value, token: usize) -> Next {
-    let Some((args, next)) = cx.backtrace_entry(token)? else {
-        return Ok(Step::Done(Value::NIL));
+fn next_frame(cx: &mut Leaf<'_>, function: Value, token: usize) -> Step {
+    let Some((args, next)) = cx.backtrace_entry(token) else {
+        return Step::Done(Value::NIL);
     };
-    Ok(Step::Call {
+    Step::Call {
         f: function,
         args,
-        then: next_result,
-        saved: vec![
-            function,
-            Value::integer(next).expect("backtrace token"),
-        ],
-    })
+        then: NEXT_RESULT,
+        saved: vec![function, Value::expect_fixnum(next)],
+    }
 }
-fn next_result(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    next_frame(cx, saved[0], saved[1].saved_index())
-}
+const NEXT_RESULT: super::Then = |cx, _, saved| {
+    Ok(next_frame(cx, saved[0], saved[1].saved_index()))
+};
 defsubr! { name = "backtrace--locals", gnu = "eval.c:4263", effect = Reads,
 fn backtrace_locals(cx, level: Value; optional base: Value) -> Next {
     cx.backtrace_locals(level, base).map(Step::Done)

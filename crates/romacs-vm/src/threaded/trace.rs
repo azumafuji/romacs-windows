@@ -68,13 +68,12 @@ pub(super) fn trace_call<const LISP: bool>(e: &mut Engine<'_>, pc: Pc<'_>, targe
             CallKind::None => target,
         }
     };
-    if e.apply_function.is_some() || e.vm.profiler.active || !e.vm.mutator.backtrace.has_room() {
-        let base = e.frame_base() + start;
-        return trace_call_slow::<LISP>(e, function, base, argc);
-    }
     let offset = e.frame_base() + start;
+    if e.apply_function.is_some() || e.vm.profiler.active || !e.vm.mutator.backtrace.has_room() {
+        return trace_call_slow::<LISP>(e, function, offset, argc);
+    }
     let arguments = backtrace::Arguments::Registers { stack: e.vm.mutator.stack.depth(), offset, count: argc };
-    e.vm.mutator.backtrace.enter_within(function, arguments, e.vm.mutator.dynamic.len())
+    e.vm.mutator.backtrace.enter(function, arguments, e.vm.mutator.dynamic.len())
 }
 /// `trace_call`'s other cases: a spread's callee, a hook armed, or no room
 /// in the activations. Arguments sit at `OFFSET..OFFSET+ARGC` in the running file.
