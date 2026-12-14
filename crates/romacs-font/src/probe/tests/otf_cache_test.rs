@@ -198,7 +198,7 @@ fn replacement_in_place_changes_and_failures_do_not_pin_stale_metadata() {
     let first = counted(&cache, font.path(), 0, &mut reads).unwrap();
     let original_time = std::fs::metadata(&font.0).unwrap().modified().unwrap();
     let replacement = Fixture::new(&sfnt(0, b"calt"));
-    std::fs::File::open(&replacement.0)
+    std::fs::OpenOptions::new().write(true).open(&replacement.0)
         .unwrap()
         .set_times(std::fs::FileTimes::new().set_modified(original_time))
         .unwrap();
@@ -208,7 +208,7 @@ fn replacement_in_place_changes_and_failures_do_not_pin_stale_metadata() {
     assert_eq!(second.gsub[0].lang_syses[0].features, ["calt"]);
     // Same inode, same length, and restored mtime: ctime still invalidates.
     std::fs::write(&font.0, sfnt(0, b"liga")).unwrap();
-    std::fs::File::open(&font.0)
+    std::fs::OpenOptions::new().write(true).open(&font.0)
         .unwrap()
         .set_times(std::fs::FileTimes::new().set_modified(original_time))
         .unwrap();
@@ -295,26 +295,36 @@ fn px_metrics_are_probed_once_per_unchanged_file_and_size() {
     // Same bytes, same length, restored mtime: the new ctime still misses.
     let modified = std::fs::metadata(&font.0).unwrap().modified().unwrap();
     std::fs::write(&font.0, std::fs::read(romacs_test_fonts::noto_sans_mono_variable()).unwrap()).unwrap();
-    std::fs::File::open(&font.0).unwrap().set_times(std::fs::FileTimes::new().set_modified(modified)).unwrap();
+    std::fs::OpenOptions::new().write(true).open(&font.0).unwrap().set_times(std::fs::FileTimes::new().set_modified(modified)).unwrap();
     assert_eq!(px_counted(&cache, font.path(), 19, &mut probes), Some(direct));
     assert_eq!(probes, 3);
 }
 
-// The FreeType probe exists only with the Fontconfig adapter.
+// The file is made unreadable with mode 000 on Unix; on Windows, by a handle
+// open with no sharing, which fails every other open until it is dropped.
 #[test]
 fn unreadable_or_missing_fonts_are_not_cached() {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let font = Fixture::new(&std::fs::read(romacs_test_fonts::noto_sans_mono_variable()).unwrap());
     let cache = px_cache();
     let mut probes = 0;
+    #[cfg(unix)]
     std::fs::set_permissions(&font.0, std::fs::Permissions::from_mode(0o000)).unwrap();
+    #[cfg(windows)]
+    let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 0).open(&font.0).unwrap();
     // Root reads it anyway; the retry below is what matters.
     let unreadable = std::fs::read(&font.0).is_err();
     let first = px_counted(&cache, font.path(), 19, &mut probes);
     if unreadable {
         assert_eq!(first, None);
     }
+    #[cfg(windows)]
+    assert!(unreadable, "a handle with no sharing makes the file unreadable");
+    #[cfg(unix)]
     std::fs::set_permissions(&font.0, std::fs::Permissions::from_mode(0o644)).unwrap();
+    #[cfg(windows)]
+    drop(held);
     assert!(px_counted(&cache, font.path(), 19, &mut probes).is_some());
     assert_eq!(probes, 2, "a failed probe is retried");
     std::fs::remove_file(&font.0).unwrap();

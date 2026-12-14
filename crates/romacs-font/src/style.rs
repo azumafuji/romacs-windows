@@ -106,6 +106,7 @@ pub(crate) fn gnu_width(class: u16) -> u16 {
 
 /// OS/2 width class for a Fontconfig `FC_WIDTH` value (the same numerics as
 /// GNU's `width_table`), bucketed as layout's Fontconfig adapter does.
+#[cfg(any(unix, test))]
 pub(crate) fn width_class_from_fontconfig(width: i32) -> u16 {
     match width {
         i32::MIN..=56 => 1,
@@ -121,6 +122,7 @@ pub(crate) fn width_class_from_fontconfig(width: i32) -> u16 {
 }
 
 /// CSS weight for a Fontconfig `FC_WEIGHT` value.
+#[cfg(any(unix, test))]
 pub(crate) fn css_weight_from_fontconfig(weight: i32) -> u16 {
     match weight {
         i32::MIN..=20 => 100,

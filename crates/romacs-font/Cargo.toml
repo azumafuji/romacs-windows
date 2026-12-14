@@ -21,9 +21,13 @@ rustc-hash.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 ttf-parser.workspace = true
+freetype-rs.workspace = true
+
+# Fontconfig is the catalog on Unix; Windows reads its font folders through
+# fontdb (src/windows_catalog.rs).
+[target.'cfg(unix)'.dependencies]
 fontconfig.workspace = true
 yeslogic-fontconfig-sys.workspace = true
-freetype-rs.workspace = true
 
 [dev-dependencies]
 romacs-renderer-wgpu = { workspace = true, features = ["test-gpu"] }

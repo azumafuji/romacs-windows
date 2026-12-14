@@ -52,14 +52,23 @@ fn subpixel_cache() -> &'static std::sync::Mutex<Option<FontconfigSubpixelOrder>
     &CACHE
 }
 
+/// Windows: no Fontconfig answers for the display, so the order is unknown,
+/// which keeps horizontal subpixel positioning allowed, as an unknown order
+/// does on Unix.
+#[cfg(windows)]
+fn query_default_subpixel_order() -> FontconfigSubpixelOrder {
+    FontconfigSubpixelOrder::Unknown
+}
+
+#[cfg(unix)]
 fn query_default_subpixel_order() -> FontconfigSubpixelOrder {
     use fontconfig_sys::constants::{
         FC_RGBA, FC_RGBA_BGR, FC_RGBA_NONE, FC_RGBA_RGB, FC_RGBA_VBGR, FC_RGBA_VRGB,
     };
-    let Some(fc) = crate::fontconfig_catalog::handle() else {
+    let Some(fc) = crate::catalog::handle() else {
         return FontconfigSubpixelOrder::Unknown;
     };
-    let _serial = crate::fontconfig_catalog::serialize();
+    let _serial = crate::catalog::serialize();
     let Ok(mut pattern) = fontconfig::Pattern::new(fc) else {
         return FontconfigSubpixelOrder::Unknown;
     };

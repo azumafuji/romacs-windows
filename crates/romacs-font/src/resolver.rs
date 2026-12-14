@@ -62,7 +62,7 @@ pub struct CharResolution {
     pub source: CharResolutionSource,
 }
 
-pub(crate) use crate::fontconfig_catalog::{self as catalog, FaceList, ListSpec, ListedFace};
+pub(crate) use crate::catalog::{self, FaceList, ListSpec, ListedFace};
 
 
 /// Generic family names Fontconfig resolves through alias rules rather than

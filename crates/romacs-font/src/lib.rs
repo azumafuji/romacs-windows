@@ -25,9 +25,19 @@
 pub mod cluster;
 pub mod entity;
 pub mod font_match;
+#[cfg(unix)]
 #[expect(unsafe_code, reason = "the Fontconfig C API, wrapped once for the catalog")]
 mod fc;
+#[cfg(unix)]
 mod fontconfig_catalog;
+#[cfg(windows)]
+mod windows_catalog;
+/// The platform's font catalog: Fontconfig on Unix, the Windows font folders
+/// (through fontdb) on Windows. Both answer the same questions.
+#[cfg(unix)]
+pub(crate) use fontconfig_catalog as catalog;
+#[cfg(windows)]
+pub(crate) use windows_catalog as catalog;
 mod frame;
 pub mod instance;
 pub mod probe;
@@ -46,12 +56,13 @@ pub use style::{FontRequest, StyleScore, style_score};
 ///
 /// Registration is additive. Resolvers created afterwards observe it; an
 /// existing resolver keeps the answers it already cached.
-/// Load the platform font catalog (Fontconfig's configuration and cache),
+/// Load the platform font catalog (Fontconfig's configuration and cache, or the
+/// Windows font folders),
 /// which every resolver shares, so a later caller finds it loaded.
 pub fn load_catalog() {
-    let _ = fontconfig_catalog::handle();
+    let _ = catalog::handle();
 }
 
 pub fn register_font_file(path: &std::path::Path) -> bool {
-    fontconfig_catalog::register_font_file(path)
+    catalog::register_font_file(path)
 }

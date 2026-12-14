@@ -368,6 +368,7 @@ struct FontFileIdentity {
 }
 
 impl FontFileIdentity {
+    #[cfg(unix)]
     fn for_file(file: &str) -> Option<Self> {
         // Inode and device distinguish replacement, and ctime catches
         // in-place changes even if mtime is restored.
@@ -382,6 +383,26 @@ impl FontFileIdentity {
             device: metadata.dev(),
             inode: metadata.ino(),
             changed: (metadata.ctime(), metadata.ctime_nsec()),
+        })
+    }
+
+    /// Windows: std's stable metadata has no file index, volume serial or
+    /// change time: the creation time stands for the inode, and `changed`
+    /// repeats the last write, so a same-length rewrite with its time put
+    /// back is missed. NTFS tunnelling can also reuse a creation time.
+    #[cfg(windows)]
+    fn for_file(file: &str) -> Option<Self> {
+        use std::os::windows::fs::MetadataExt;
+        let metadata = std::fs::metadata(file).ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+        Some(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok()?,
+            device: 0,
+            inode: metadata.creation_time(),
+            changed: (i64::try_from(metadata.last_write_time()).ok()?, 0),
         })
     }
 }
@@ -477,6 +498,32 @@ pub fn otf_capability(file: &str, face_index: u32) -> Option<OtfCapability> {
     otf_capability_in(otf_capability_cache(), file, face_index, |file| read_capability(file, face_index))
 }
 
+/// BUF from FILE at OFFSET, all of it, without moving any shared cursor
+/// another reader of FILE relies on (the file is this reader's own).
+#[cfg(unix)]
+fn read_exact_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
+}
+
+/// Windows: `seek_read` may answer short, so it is asked again for the rest,
+/// as `read_exact_at` does on Unix.
+#[cfg(windows)]
+fn read_exact_at(file: &std::fs::File, mut buf: &mut [u8], mut offset: u64) -> std::io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        match file.seek_read(buf, offset) {
+            Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => {
+                buf = &mut buf[n..];
+                offset += n as u64;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 /// The largest layout table `read_capability` reads: a font's run to a few
 /// megabytes, and a larger one (a sparse file's, say) is not allocated.
 const LAYOUT_TABLE_LIMIT: u64 = 64 << 20;
@@ -486,7 +533,6 @@ const LAYOUT_TABLE_LIMIT: u64 = 64 << 20;
 /// directory and the tables a face needs are a small part. Ok(None) for a
 /// face ttf-parser refuses, as `otf_capability_from_bytes` would.
 fn read_capability(file: &str, face_index: u32) -> std::io::Result<Option<OtfCapability>> {
-    use std::os::unix::fs::FileExt;
     let file = std::fs::File::open(file)?;
     let len = file.metadata()?.len();
     // The first NEED of FILE's LENGTH bytes at OFFSET; None where the
@@ -496,7 +542,7 @@ fn read_capability(file: &str, face_index: u32) -> std::io::Result<Option<OtfCap
             return Ok(None);
         }
         let mut data = vec![0; usize::try_from(length.min(need)).map_err(std::io::Error::other)?];
-        file.read_exact_at(&mut data, offset)?;
+        read_exact_at(&file, &mut data, offset)?;
         Ok(Some(data))
     };
     let be32 = |bytes: &[u8], at: usize| u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);

@@ -23,7 +23,7 @@ pub struct Entity {
     pub index: u32,
 }
 
-fn entity(face: crate::fontconfig_catalog::ListedFace) -> Entity {
+fn entity(face: crate::catalog::ListedFace) -> Entity {
     let (weight, slant, width) = face.fc_style;
     // ftfont.c ftfont_pattern_entity: weights from regular up to medium are
     // regular, and Fontconfig's slants sit 100 below GNU's.
@@ -45,7 +45,7 @@ fn entity(face: crate::fontconfig_catalog::ListedFace) -> Entity {
 pub fn list(family: Option<&str>) -> Vec<Entity> {
     let faces = match family {
         Some(family) => list_family(family, None),
-        None => crate::fontconfig_catalog::list_faces(None, None),
+        None => crate::catalog::list_faces(None, None),
     };
     faces.into_iter().map(entity).collect()
 }
@@ -61,7 +61,7 @@ pub struct Catalog(u64);
 impl Catalog {
     /// The current catalog, None without Fontconfig.
     pub fn current() -> Option<Self> {
-        crate::fontconfig_catalog::generation().map(Self)
+        crate::catalog::generation().map(Self)
     }
 }
 
