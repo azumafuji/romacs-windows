@@ -287,7 +287,7 @@ fn treesit_parse_string(cx, string: Value, language: Value) -> Next {
     if cx.kind(language) != Kind::Symbol { return Err(Fault::Wrong("symbolp", language)); }
     if !cx.is_string(string) { return Err(Fault::Wrong("stringp", string)); }
     with_half(cx, "romacs--treesit-parse-string", |cx, _, saved| {
-        Ok(Step::Call { f: cx.intern("romacs--treesit-parse-string"), args: saved.to_vec(), then: super::returned, saved: vec![] })
+        Ok(Step::Call { f: cx.intern("romacs--treesit-parse-string"), args: saved.to_vec(), then: super::RETURNED, saved: vec![] })
     }, vec![string, language])
 }}
 
