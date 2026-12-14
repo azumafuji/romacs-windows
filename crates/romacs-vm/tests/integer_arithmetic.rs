@@ -294,3 +294,18 @@ fn i128_min_divisor_rounding_does_not_overflow() {
         check(expr, expected, "FIXNUM_ROUND_TIES_TO_EVEN");
     }
 }
+
+#[test]
+fn integer_powers_keep_parity_and_validate_both_arguments() {
+    check(
+        r"(let* ((even (ash 1 8000)) (odd (1+ even)))
+            (list (expt 0 0) (expt 0 odd) (expt 1 even) (expt -1 even) (expt -1 odd)
+                  (expt 3 -2) (expt -2.0 3) (expt 2 3.0) (expt -3 39) (expt even 0)
+                  (condition-case err (expt 2 even) (error err))
+                  (condition-case err (expt 'first 'second) (error err))
+                  (condition-case err (expt 0 'second) (error err))))",
+        "(1 0 1 1 -1 0.1111111111111111 -8.0 8.0 -4052555153018976267 1 (overflow-error) \
+         (wrong-type-argument numberp first) (wrong-type-argument numberp second))",
+        "expt",
+    );
+}

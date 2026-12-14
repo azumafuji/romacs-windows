@@ -243,6 +243,27 @@ impl IntResult {
 }
 
 impl IntRef<'_> {
+    pub(crate) fn try_to_i64(self) -> Option<i64> {
+        match self {
+            Self::Fix(n) => Some(n),
+            Self::Big(n) => n.try_to_i64(),
+        }
+    }
+
+    pub(crate) fn to_bigint(self) -> BigInt {
+        match self {
+            Self::Fix(n) => BigInt::from(n),
+            Self::Big(n) => n.to_bigint(),
+        }
+    }
+
+    pub(crate) fn is_odd(self) -> bool {
+        match self {
+            Self::Fix(n) => n & 1 != 0,
+            Self::Big(n) => n.limbs.first().is_some_and(|word| word & 1 != 0),
+        }
+    }
+
     #[inline]
     pub(crate) fn is_zero(self) -> bool {
         match self {
@@ -275,7 +296,16 @@ fn fixnum_float_cmp(n: i64, f: f64) -> Option<Ordering> {
     }
 }
 
-impl NumRef<'_> {
+impl<'a> NumRef<'a> {
+    #[inline]
+    pub(crate) fn integer(self) -> Option<IntRef<'a>> {
+        match self {
+            Self::Fix(n) => Some(IntRef::Fix(n)),
+            Self::Big(n) => Some(IntRef::Big(n)),
+            Self::Float(_) => None,
+        }
+    }
+
     /// Compare exactly across integer representations and floats. Only a
     /// NaN is unordered, even when the integer cannot be represented in f64.
     #[inline]

@@ -161,6 +161,17 @@ fn count_calls(vm: &mut Vm, body: &str, expected: &str) -> usize {
 }
 
 #[test]
+fn integer_powers_do_not_copy_large_operands_for_small_results() {
+    let mut vm = Vm::new();
+    vm.set_collection_floor(usize::MAX / 4);
+    vm.eval_source("(setq odd (1+ (ash 1 8000)))").unwrap();
+    for (form, expected) in [("(expt -1 odd)", "-1"), ("(expt odd 0)", "1"), ("(expt 3 7)", "2187")] {
+        let allocations = count_calls(&mut vm, form, expected);
+        assert!(allocations <= 8, "{form}: {allocations} allocations for 1000 powers");
+    }
+}
+
+#[test]
 fn string_to_number_borrows_the_input_even_with_a_long_suffix() {
     let mut vm = Vm::new();
     vm.set_collection_floor(usize::MAX / 4);
