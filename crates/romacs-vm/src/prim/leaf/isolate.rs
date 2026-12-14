@@ -104,11 +104,6 @@ impl Leaf<'_> {
         self.vm.isolate_inbox_len(id)
     }
 
-    pub(crate) fn isolate_ids(&mut self) -> Out {
-        let ids: Vec<Value> = self.vm.isolate_ids().into_iter().map(|i| Value::integer(i as i64).expect("id fits")).collect();
-        Ok(self.vm.list_value(&ids))
-    }
-
     pub(crate) fn isolate_has_parent(&self) -> bool {
         self.vm.isolate_has_parent()
     }

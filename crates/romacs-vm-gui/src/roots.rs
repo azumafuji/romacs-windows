@@ -300,8 +300,8 @@ pub(super) fn close(vm: &mut Vm, root: u64) -> Result<bool, String> {
     }
 }
 
-pub(super) fn window_event(vm: &mut Vm, host: &Host, event: &crate::InputEvent, root: u64,
-                           (view_width, view_height): (&mut u32, &mut u32)) -> Result<bool, String> {
+pub(super) fn window_event(vm: &mut Vm, host: &Host, engine: &RefCell<romacs_layout::LayoutEngine>,
+                           event: &crate::InputEvent, root: u64, (view_width, view_height): (&mut u32, &mut u32)) -> Result<bool, String> {
     use crate::InputEvent;
     if matches!(event, InputEvent::WindowFailed { .. }) {
         if let Err(error) = vm.window_failed(root) { crate::echo::show(vm, &error)?; }
@@ -320,7 +320,7 @@ pub(super) fn window_event(vm: &mut Vm, host: &Host, event: &crate::InputEvent, 
                 if vm.root_size(root) != Some((width, height)) {
                     (*view_width, *view_height) = (width, height);
                     if let Some(server) = host.borrow_mut().server.as_mut() { server.size = (width, height); }
-                    let (lh, cw) = romacs_layout::frame_metrics(&vm.display_default_face()?)?;
+                    let (lh, cw) = crate::measure::frame_cell(vm, engine)?;
                     vm.set_frame_geometry(width, height, lh, cw)?;
                 }
             } else {

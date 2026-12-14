@@ -12,7 +12,7 @@
 //! | `set_internal`, FORWARDED arm      | [`Vm::set_forwarded`]            |
 //! | `default_value`, FORWARDED arm     | [`Vm::forwarded_default`]        |
 //! | `set_default_internal`, FORWARDED  | [`Vm::set_forwarded_default`]    |
-//! | `specbind` + `do_specbind`         | [`Vm::bind_forwarded`]           |
+//! | `specbind` + `do_specbind`         | [`Vm::forwarded_binding`]        |
 //! | `do_one_unbind` (LET/DEFAULT/LOCAL)| [`Vm::unbind_forwarded`]         |
 //!
 //! A KBOARD variable (`Lisp_Fwd_Kboard_Obj`) is a context cell of the

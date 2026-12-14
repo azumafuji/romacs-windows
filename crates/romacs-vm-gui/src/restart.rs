@@ -146,11 +146,9 @@ fn wait_until(deadline: Instant, mut done: impl FnMut() -> bool) -> bool {
     done()
 }
 
-fn unit(server: &str) -> String { format!("romacs-server-{server}") }
-
 /// The server unit's state, or None without a user manager.
 fn unit_state(server: &str) -> Option<String> {
-    let out = romacs_vm::host::child("systemctl").args(["--user", "show", "-p", "ActiveState", "--value", &unit(server)])
+    let out = romacs_vm::host::child("systemctl").args(["--user", "show", "-p", "ActiveState", "--value", &crate::client::unit(server)])
         .stdin(std::process::Stdio::null()).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
@@ -411,7 +409,7 @@ fn tail(text: &str) -> String {
 /// finds no server answering and starts its own.
 fn stop(server: &str, pid: Option<u32>) {
     if unit_state(server).is_some_and(|state| state == "active" || state == "activating") {
-        let _ = romacs_vm::host::child("systemctl").args(["--user", "stop", &unit(server)]).status();
+        let _ = romacs_vm::host::child("systemctl").args(["--user", "stop", &crate::client::unit(server)]).status();
     }
     if let Some(pid) = pid.filter(|&pid| alive(pid)) {
         signal(pid, rustix::process::Signal::TERM);

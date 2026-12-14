@@ -51,7 +51,6 @@ sha1 = "0.11"
 zeroize = "1.9"
 # decompress.c zlib-decompress-region: raw DEFLATE under hand-parsed gzip/zlib framing.
 flate2.workspace = true
-unicode-segmentation = "1.13.2"
 # Narrow ICU4X casing provider: simple scalar + contextual full-string Unicode.
 icu_casemap = "=2.3.0"
 icu_locale_core = "=2.3.0"

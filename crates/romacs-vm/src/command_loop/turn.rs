@@ -3,8 +3,7 @@
 //! it with `(owner--turn-start KIND OBJECT)`, runs its body, and closes it on
 //! every exit, normal or not: `(romacs-turn-end KIND OUTCOME)` iff the start
 //! returned, then the step's typing end. On beta nothing keeps a label stack
-//! (§2.7): KIND goes to the owner hooks and no further. The Lisp entry
-//! `romacs--turn` lands with its first caller (L1b-0).
+//! (§2.7): KIND goes to the owner hooks and no further.
 //!
 //! A turn is a T2 chain (`prim::Step`) in its caller's continuation
 //! activation, its body a call of a T2 primitive under an unwind cleanup
@@ -240,7 +239,7 @@ const CLOSE_UNWOUND: Protect = Protect { guard: Guard::NONE, then: typing_unwoun
 /// The turn closed: the step's typing ends, and the caller's step answers
 /// its value.
 fn closed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    if let Some(id) = saved[T_STEP].integer_value() { cx.vm_mut().typing_end(step_id(Value::integer(id).expect("a step id")), true); }
+    if saved[T_STEP] != Value::NIL { cx.vm_mut().typing_end(step_id(saved[T_STEP]), true); }
     Ok(Step::Done(saved[T_VALUE]))
 }
 
