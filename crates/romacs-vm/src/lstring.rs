@@ -3,11 +3,16 @@ pub(crate) const MAX_CHAR: u32 = 0x3f_ffff;
 pub(crate) const MAX_5_BYTE_CHAR: u32 = 0x3f_ff7f;
 pub(crate) const BYTE8_OFFSET: u32 = 0x3f_ff00;
 
+/// The low octet stored by unibyte operations and byte8 characters.
+pub(crate) const fn low_byte(code: u32) -> u8 {
+    code.to_le_bytes()[0]
+}
+
 pub(crate) fn char_string(code: u32, out: &mut [u8]) -> usize {
     assert!(code <= MAX_CHAR, "character out of range");
     let (value, width, lead) = match code {
         0..=0x7f => {
-            out[0] = code as u8;
+            out[0] = low_byte(code);
             return 1;
         }
         0x80..=0x7ff => (code, 2, 0xc0),
@@ -16,9 +21,9 @@ pub(crate) fn char_string(code: u32, out: &mut [u8]) -> usize {
         0x20_00_00..=MAX_5_BYTE_CHAR => (code, 5, 0xf8),
         _ => (code - 0x3f_ff80, 2, 0xc0),
     };
-    out[0] = lead | (value >> (6 * (width - 1))) as u8;
+    out[0] = lead | low_byte(value >> (6 * (width - 1)));
     for (i, byte) in out.iter_mut().enumerate().take(width).skip(1) {
-        *byte = 0x80 | ((value >> (6 * (width - i - 1))) & 0x3f) as u8;
+        *byte = 0x80 | (low_byte(value >> (6 * (width - i - 1))) & 0x3f);
     }
     width
 }

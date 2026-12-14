@@ -28,7 +28,7 @@ impl Leaf<'_> {
     }
     /// String V's text, borrowed: nothing copied, None for a value that
     /// is no readable string (`is_readable_string`).
-    #[inline(always)]
+    #[inline]
     pub(crate) fn string_ref(&self, v: Value) -> Option<crate::lstring::StrView<'_>> {
         self.vm.str_view(v)
     }
@@ -209,7 +209,7 @@ impl Leaf<'_> {
     pub fn clear_string(&mut self, value: Value) -> std::result::Result<Value, Fault> {
         if Vm::image_value(value) { return Err(self.read_only(value)); }
         self.vm.display_state.string_writes += 1;
-        let bytes=self.string_view(value)?.bytes.len();
+        let bytes = self.string_ref(value).ok_or_else(|| Fault::Wrong("stringp", value))?.bytes.len();
         // The old text is wiped where it lies, not only replaced.
         let i = self.writable_object(value)?;
         let entry = self.vm.objects.unlogged_entry_mut(i);
@@ -218,44 +218,36 @@ impl Leaf<'_> {
             data::Object::Bytes(old) => zeroize::Zeroize::zeroize(old),
             _ => {}
         }
-        *entry = data::Object::Bytes(vec![0;bytes]);
+        *entry = data::Object::Bytes(vec![0; bytes]);
         Ok(Value::NIL)
     }
 
     pub fn fill_string(&mut self, value: Value, code: u32) -> std::result::Result<Value, Fault> {
         if Vm::image_value(value) { return Err(self.read_only(value)); }
         self.vm.display_state.string_writes += 1;
-        let view = self.string_view(value)?;
-        let mut bytes = Vec::new();
-        if view.multibyte {
-            let mut encoded=[0;5]; let width=crate::lstring::char_string(code,&mut encoded);
-            if width * view.chars != view.bytes.len() { return Err(Fault::Error("Attempt to change byte length of a string".into())); }
-            for _ in 0..view.chars { bytes.extend_from_slice(&encoded[..width]); }
-        } else { bytes.resize(view.chars, code as u8); }
-        let old = self.object_mut(value)?;
-        let properties = match old { data::Object::String(s) | data::Object::RawString(s) => Some(s.properties.clone()), _=>None };
-        let mut string = data::LispString::from_bytes(bytes, view.multibyte);
-        if let Some(mut properties) = properties {
-            // Resize the original layers, retaining stamps, ordering and run identity.
-            // After each resize, the following old character starts at the new offset.
-            if !properties.is_empty() {
-                let mut byte = 0;
-                let new_width = if view.multibyte { string.bytes().len() / view.chars } else { 1 };
-                for code in view.chars() {
-                    let old_width = if view.multibyte {
-                        let mut encoded = [0; 5];
-                        crate::lstring::char_string(code, &mut encoded)
-                    } else { 1 };
-                    if old_width != new_width {
-                        properties.resize_character(byte..byte + old_width, new_width);
-                    }
-                    byte += new_width;
-                }
-            }
-            string.properties = properties;
+        let view = self.string_ref(value).ok_or_else(|| Fault::Wrong("stringp", value))?;
+        let mut encoded = [0; 5];
+        let width = if view.multibyte {
+            crate::lstring::char_string(code, &mut encoded)
+        } else {
+            encoded[0] = crate::lstring::low_byte(code);
+            1
+        };
+        if view.chars.checked_mul(width) != Some(view.bytes.len()) {
+            return Err(Fault::Error("Attempt to change byte length of a string".into()));
         }
-        *old = if !view.multibyte && matches!(old,data::Object::Bytes(_)) { data::Object::Bytes(string.bytes().to_vec()) }
-            else if string.is_utf8() { data::Object::String(Box::new(string)) } else { data::Object::RawString(Box::new(string)) };
+        let count = view.chars;
+        let old = self.object_mut(value)?;
+        match old {
+            data::Object::Bytes(bytes) => bytes.fill(encoded[0]),
+            data::Object::String(s) | data::Object::RawString(s) => {
+                let bytes = encoded[..width].repeat(count);
+                let mut string = data::LispString::from_bytes(bytes, s.is_multibyte());
+                string.properties = filled_properties(s, width);
+                *old = data::string_object(string);
+            }
+            _ => return Err(Fault::Wrong("stringp", value)),
+        }
         Ok(value)
     }
 
@@ -306,4 +298,23 @@ impl Leaf<'_> {
         let result = self.vm.copied(copied);
         Ok(self.vm.allocate_object(result))
     }
+}
+
+/// Retain property stamps and ordering. Each resize moves the next old
+/// character to its new offset, even when the total byte length is unchanged.
+fn filled_properties(old: &mut data::LispString, width: usize) -> data::StringProperties {
+    let mut properties = std::mem::take(&mut old.properties);
+    if old.is_multibyte() && !properties.is_empty() {
+        let mut bytes = old.bytes();
+        let mut at = 0;
+        while !bytes.is_empty() {
+            let (_, previous) = crate::lstring::string_char(bytes);
+            if previous != width {
+                properties.resize_character(at..at + previous, width);
+            }
+            bytes = &bytes[previous..];
+            at += width;
+        }
+    }
+    properties
 }
