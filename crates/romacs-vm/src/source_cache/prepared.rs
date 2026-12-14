@@ -54,6 +54,13 @@ impl Vm {
                 }),
         })
     }
+    /// Prepare one fixed-arity lambda for repeated calls in this VM.
+    ///
+    /// # Errors
+    ///
+    /// Fails if reading, compiling or evaluating the lambda fails, if the
+    /// source has extra forms, or if the closure captures values or needs
+    /// more than 4096 arguments.
     pub fn prepare_source(&mut self, source: &str) -> Result<PreparedHandle> {
         // REENTRY(prepared_function, clean): no caller Values
         let prepared = self.prepared_function(source)?;
@@ -71,11 +78,7 @@ impl Vm {
         self.invoke_prepared_with(handle, args, false)
     }
     fn invoke_prepared_with(&mut self, handle: PreparedHandle, args: &[Value], propagate: bool) -> Result<Value> {
-        let p = self
-            .source_cache
-            .prepared
-            .get(handle.0)
-            .ok_or("invalid prepared handle")?;
+        let p = self.prepared(handle)?;
         if !p.guard.as_ref().is_some_and(|e| self.cache_valid(e)) {
             let source = p.source.clone();
             // Remaking the lambda runs Lisp: ARGS are rooted across it and
@@ -83,7 +86,7 @@ impl Vm {
             let frame = self.root_frame(args);
             // REENTRY(prepared_function, rooted): ARGS are a frame across the refresh, read back for the call
             let updated = self.prepared_function(&source);
-            let args: Vec<Value> = (0..args.len()).map(|i| self.rooted(&frame, i)).collect();
+            let args = self.rooted_values(&frame).to_vec();
             self.drop_frame(frame);
             self.source_cache.prepared[handle.0] = updated?;
             return self.call_prepared(handle, &args, propagate);
@@ -125,17 +128,20 @@ impl Vm {
         let frame = self.root_frame(args);
         // REENTRY(prepare_source, rooted): ARGS are a frame across the preparation, read back for the call
         let handle = self.prepare_source(source);
-        let args: Vec<Value> = (0..args.len()).map(|i| self.rooted(&frame, i)).collect();
+        let args = self.rooted_values(&frame).to_vec();
         self.drop_frame(frame);
         // REENTRY(invoke_prepared_with, clean): ARGS are passed on, never used after the call
         self.invoke_prepared_with(handle?, &args, propagate)
     }
+    fn prepared(&self, handle: PreparedHandle) -> Result<&Prepared> {
+        self.source_cache.prepared.get(handle.0).ok_or_else(|| "invalid prepared handle".into())
+    }
+    /// Dump the IR of the handle's current function.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the handle is invalid or its function cannot be inspected.
     pub fn prepared_ir(&self, handle: PreparedHandle) -> Result<String> {
-        let p = self
-            .source_cache
-            .prepared
-            .get(handle.0)
-            .ok_or("invalid prepared handle")?;
-        self.dump_ir(p.function)
+        self.dump_ir(self.prepared(handle)?.function)
     }
 }
