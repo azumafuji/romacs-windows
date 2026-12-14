@@ -10,25 +10,13 @@
 //! double as an odd integer times a power of two, in big integers; fixnums
 //! divide directly.
 use super::{Fault, Leaf, Out, Value};
-use crate::numbers::bignum_ops::{self, NumRef};
+use crate::numbers::bignum_ops::{self, Bignum, IntResult, NumRef};
 use num_bigint::{BigInt, Sign};
 use num_integer::Integer;
-use std::result::Result;
 
 fn signal(cx: &mut Leaf<'_>, condition: &str) -> Fault {
     let condition = cx.intern(condition);
     Fault::Signal(condition, Value::NIL)
-}
-
-/// `make_integer`: a fixnum, or a bignum past the fixnum range.
-#[inline]
-fn integer(cx: &mut Leaf<'_>, n: i128) -> Out {
-    if let Ok(small) = i64::try_from(n)
-        && let Some(v) = Value::fixnum(small)
-    {
-        return Ok(v);
-    }
-    Ok(cx.bigint(BigInt::from(n)))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -60,11 +48,11 @@ fn decompose(d: f64) -> (BigInt, i32) {
 }
 
 fn round_away(mode: Mode, negative: bool, q: &BigInt, r: &BigInt, d: &BigInt) -> bool {
-    let exact = r.sign() == Sign::NoSign;
+    if r.sign() == Sign::NoSign { return false; }
     match mode {
         Mode::Truncate => false,
-        Mode::Floor => !exact && negative,
-        Mode::Ceiling => !exact && !negative,
+        Mode::Floor => negative,
+        Mode::Ceiling => !negative,
         Mode::Round => {
             let twice = r.magnitude() * 2u32;
             match twice.cmp(d.magnitude()) {
@@ -76,31 +64,35 @@ fn round_away(mode: Mode, negative: bool, q: &BigInt, r: &BigInt, d: &BigInt) ->
     }
 }
 
-fn finish_div_rem(mode: Mode, negative: bool, q: BigInt, r: &BigInt, d: &BigInt) -> BigInt {
-    if round_away(mode, negative, &q, r, d) {
-        if negative { q - 1i64 } else { q + 1i64 }
-    } else {
-        q
+fn scaled(n: NumRef<'_>) -> (BigInt, i32) {
+    match n {
+        NumRef::Fix(i) => (BigInt::from(i), 0),
+        NumRef::Big(i) => (i.to_bigint(), 0),
+        NumRef::Float(x) => decompose(x),
     }
 }
 
-/// The exact quotient of (NM * 2^NE) / (DM * 2^DE), rounded by MODE:
-/// floor2, ceiling2 and round2 (floatfns.c:448, :466) on Q, truncated toward
-/// zero, and its remainder R.
-fn exact(cx: &mut Leaf<'_>, mode: Mode, (nm, ne): (BigInt, i32), (dm, de): (BigInt, i32)) -> Out {
-    let n = if ne > de { nm << (ne - de) as usize } else { nm };
-    let d = if de > ne { dm << (de - ne) as usize } else { dm };
+/// Scale to a common exponent before dividing, as in GNU's `rounding_driver`.
+fn exact(n: NumRef<'_>, d: NumRef<'_>, mode: Mode) -> IntResult {
+    let (mut n, ne) = scaled(n);
+    let (mut d, de) = scaled(d);
+    if ne > de { n <<= ne.abs_diff(de); }
+    if de > ne { d <<= de.abs_diff(ne); }
+    rounded_quotient(n, d, mode)
+}
+
+fn rounded_quotient(n: BigInt, d: BigInt, mode: Mode) -> IntResult {
     if mode == Mode::Truncate {
-        return Ok(cx.bigint(n / d));
+        return IntResult::from_bigint(n / d);
     }
     let (q, r) = n.div_rem(&d);
     let negative = (n.sign() == Sign::Minus) != (d.sign() == Sign::Minus);
-    Ok(cx.bigint(finish_div_rem(mode, negative, q, &r, &d)))
-}
-
-/// GNU `double_integer_scale` > `DBL_MANT_DIG` - `DBL_MIN_EXP`, i.e. not finite.
-fn finite(cx: &mut Leaf<'_>, x: f64) -> Result<(), Fault> {
-    if x.is_finite() { Ok(()) } else { Err(signal(cx, "overflow-error")) }
+    let rounded = if round_away(mode, negative, &q, &r, &d) {
+        if negative { q - 1i64 } else { q + 1i64 }
+    } else {
+        q
+    };
+    IntResult::from_bigint(rounded)
 }
 
 fn round_i128(n: i128, d: i128, mode: Mode) -> i128 {
@@ -121,7 +113,7 @@ fn round_i128(n: i128, d: i128, mode: Mode) -> i128 {
     }
 }
 
-fn round_big_big(n: &bignum_ops::Bignum, d: &bignum_ops::Bignum, mode: Mode) -> Result<i128, BigInt> {
+fn round_big_big(n: &Bignum, d: &Bignum, mode: Mode) -> IntResult {
     let negative = n.is_negative() != d.is_negative();
     if mode != Mode::Round
         && let Some((q, rem_nonzero)) = bignum_ops::try_exact_small_quotient(n, d)
@@ -133,117 +125,72 @@ fn round_big_big(n: &bignum_ops::Bignum, d: &bignum_ops::Bignum, mode: Mode) -> 
             Mode::Ceiling => signed + i128::from(rem_nonzero && !negative),
             Mode::Round => unreachable!(),
         };
-        return Ok(adjusted);
+        return IntResult::from_i128(adjusted);
     }
-    let (nb, db) = (n.to_bigint(), d.to_bigint());
-    if mode == Mode::Truncate {
-        return Err(nb / db);
-    }
-    let (q, r) = nb.div_rem(&db);
-    Err(finish_div_rem(mode, negative, q, &r, &db))
+    rounded_quotient(n.to_bigint(), d.to_bigint(), mode)
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    reason = "y is already rounded to an integral value within fixnum range"
-)]
-fn driver_float_only(cx: &mut Leaf<'_>, x: f64, mode: Mode) -> Out {
-    // emacs_rint is rint (ties to even); ceiling is ceil. Then
-    // double_to_integer: a non-finite value is overflow-error.
-    finite(cx, x)?;
+fn round_float(n: f64, mode: Mode) -> IntResult {
     let y = match mode {
-        Mode::Round => x.round_ties_even(),
-        Mode::Floor => x.floor(),
-        Mode::Ceiling => x.ceil(),
-        Mode::Truncate => x.trunc(),
+        Mode::Round => n.round_ties_even(),
+        Mode::Floor => n.floor(),
+        Mode::Ceiling => n.ceil(),
+        Mode::Truncate => n.trunc(),
     };
-    if y >= (Value::MIN_FIXNUM as f64)
-        && y <= (Value::MAX_FIXNUM as f64)
-        && let Some(v) = Value::fixnum(y as i64)
-    {
-        return Ok(v);
+    if let Some(magnitude) = crate::numbers::exact_unsigned(y.abs()) {
+        let n = i128::from(magnitude);
+        return IntResult::from_i128(if y < 0.0 { -n } else { n });
     }
-    // An integral double is M * 2^E exactly.
-    let (n, e) = decompose(y);
-    Ok(cx.bigint(if e >= 0 { n << e.cast_unsigned() } else { n >> (-e).cast_unsigned() }))
+    // An integer with magnitude at least 2^64 has a positive binary exponent.
+    let (mantissa, exponent) = decompose(y);
+    IntResult::from_bigint(mantissa << exponent.unsigned_abs())
 }
 
-fn driver_mixed(cx: &mut Leaf<'_>, arg: Value, divisor: Value, mode: Mode) -> Out {
-    let (nf, df) = match (cx.number(arg)?, cx.number(divisor)?) {
-        (NumRef::Float(x), NumRef::Float(y)) => (Some(x), Some(y)),
-        (NumRef::Float(x), _) => (Some(x), None),
-        (_, NumRef::Float(y)) => (None, Some(y)),
-        _ => unreachable!(),
-    };
-    if let Some(y) = df {
-        if y.is_infinite() && nf.is_none_or(f64::is_finite) {
-            return integer(cx, 0);
+fn divide(n: NumRef<'_>, d: NumRef<'_>, mode: Mode) -> IntResult {
+    match (n, d) {
+        (NumRef::Fix(n), NumRef::Fix(d)) => {
+            IntResult::from_i128(round_i128(i128::from(n), i128::from(d), mode))
         }
-        finite(cx, y)?;
+        (NumRef::Big(n), NumRef::Big(d)) => round_big_big(n, d, mode),
+        (NumRef::Big(n), NumRef::Fix(1)) => IntResult::Big(n.clone()),
+        (NumRef::Big(n), NumRef::Fix(-1)) => IntResult::from_bignum(n.negated()),
+        (NumRef::Big(n), NumRef::Fix(d)) => {
+            round_big_big(n, &Bignum::from_i128(i128::from(d)), mode)
+        }
+        (NumRef::Fix(n), NumRef::Big(d)) => {
+            if let Some(d) = d.try_to_i128() {
+                IntResult::from_i128(round_i128(i128::from(n), d, mode))
+            } else {
+                round_big_big(&Bignum::from_i128(i128::from(n)), d, mode)
+            }
+        }
+        _ => exact(n, d, mode),
     }
-    if let Some(x) = nf {
-        finite(cx, x)?;
-    }
-    let part = |v: NumRef<'_>| match v {
-        NumRef::Fix(i) => (BigInt::from(i), 0),
-        NumRef::Big(i) => (i.to_bigint(), 0),
-        NumRef::Float(x) => decompose(x),
-    };
-    let n = part(cx.number(arg)?);
-    let d = part(cx.number(divisor)?);
-    exact(cx, mode, n, d)
 }
 
 fn driver(cx: &mut Leaf<'_>, arg: Value, divisor: Value, mode: Mode) -> Out {
     let n = cx.number(arg)?;
     if divisor == Value::NIL {
-        return match n {
-            NumRef::Fix(_) | NumRef::Big(_) => Ok(arg),
-            NumRef::Float(x) => driver_float_only(cx, x, mode),
-        };
+        let NumRef::Float(x) = n else { return Ok(arg) };
+        if !x.is_finite() { return Err(signal(cx, "overflow-error")); }
+        return Ok(cx.int_result(round_float(x, mode)));
     }
     let d = cx.number(divisor)?;
-    match d {
-        NumRef::Fix(0) => return Err(signal(cx, "arith-error")),
-        NumRef::Float(0.0) => return Err(signal(cx, "arith-error")),
-        NumRef::Big(b) if b.sign() == Sign::NoSign => return Err(signal(cx, "arith-error")),
-        _ => {}
+    let zero = match d {
+        NumRef::Fix(i) => i == 0,
+        NumRef::Float(y) => y == 0.0,
+        NumRef::Big(b) => b.sign() == Sign::NoSign,
+    };
+    if zero { return Err(signal(cx, "arith-error")); }
+    if matches!(n, NumRef::Float(x) if !x.is_finite())
+        || matches!(d, NumRef::Float(y) if y.is_nan())
+    {
+        return Err(signal(cx, "overflow-error"));
     }
-    match (n, d) {
-        (NumRef::Fix(n), NumRef::Fix(d)) => {
-            integer(cx, round_i128(i128::from(n), i128::from(d), mode))
-        }
-        (NumRef::Big(n), NumRef::Big(d)) => match round_big_big(n, d, mode) {
-            Ok(q) => integer(cx, q),
-            Err(q) => Ok(cx.bigint(q)),
-        },
-        (NumRef::Big(n), NumRef::Fix(d)) => {
-            if d == 1 {
-                return Ok(cx.bigint(n.to_bigint()));
-            }
-            if d == -1 {
-                let neg = n.to_bigint();
-                return Ok(cx.bigint(-neg));
-            }
-            let d_big = bignum_ops::Bignum::from_i128(i128::from(d));
-            match round_big_big(n, &d_big, mode) {
-                Ok(q) => integer(cx, q),
-                Err(q) => Ok(cx.bigint(q)),
-            }
-        }
-        (NumRef::Fix(n), NumRef::Big(d)) => {
-            if let Some(di) = d.try_to_i128() {
-                return integer(cx, round_i128(i128::from(n), di, mode));
-            }
-            let n_big = bignum_ops::Bignum::from_i128(i128::from(n));
-            match round_big_big(&n_big, d, mode) {
-                Ok(q) => integer(cx, q),
-                Err(q) => Ok(cx.bigint(q)),
-            }
-        }
-        _ => driver_mixed(cx, arg, divisor, mode),
+    if matches!(d, NumRef::Float(y) if y.is_infinite()) {
+        return Ok(Value::expect_fixnum(0));
     }
+    Ok(cx.int_result(divide(n, d, mode)))
 }
 
 defsubr! { name = "ceiling", gnu = "floatfns.c:524", effect = Pure,

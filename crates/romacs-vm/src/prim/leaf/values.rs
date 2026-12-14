@@ -1,6 +1,6 @@
 //! Primitive access to pairs, vectors, numbers, equality and hashes.
 use super::{Fault, Leaf, Value, Vm, data, hash};
-use crate::numbers::bignum_ops::NumRef;
+use crate::numbers::bignum_ops::{IntResult, NumRef};
 use crate::prim::Out;
 
 /// A nonnegative fixnum for a host argument checked with `natnump`.
@@ -192,6 +192,10 @@ impl Leaf<'_> {
     pub(crate) fn bignum_ref(&self, v: Value) -> Option<&crate::data::Bignum> { self.vm.bignum_ref(v) }
     pub(crate) fn int_ref(&self, v: Value) -> Option<crate::numbers::bignum_ops::IntRef<'_>> { self.vm.int_ref(v) }
     pub fn bigint(&mut self, n: num_bigint::BigInt) -> Value { self.vm.bigint(n) }
+
+    /// Materialize an exact arithmetic result after releasing the borrowed operands.
+    #[inline]
+    pub(crate) fn int_result(&mut self, n: IntResult) -> Value { self.vm.int_result(n) }
     pub fn float(&mut self, value: f64) -> Value { self.vm.allocate_float(value) }
 
     /// `floatp`: where `float_value` answers, with no error built.
