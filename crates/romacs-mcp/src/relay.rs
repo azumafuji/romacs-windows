@@ -107,7 +107,7 @@ impl Drop for Connection {
     }
 }
 
-fn supervise(events: Receiver<Event>, timeout: Duration) -> Result<(), String> {
+fn supervise(events: &Receiver<Event>, timeout: Duration) -> Result<(), String> {
     let mut upstream = None;
     let mut stdout = None;
     let mut drain = None;
@@ -133,8 +133,7 @@ fn supervise(events: Receiver<Event>, timeout: Duration) -> Result<(), String> {
             .into_iter()
             .flatten()
             .min()
-            .map(|d| d.saturating_duration_since(now))
-            .unwrap_or(Duration::from_mins(1));
+            .map_or(Duration::from_mins(1), |d| d.saturating_duration_since(now));
         match events.recv_timeout(wait) {
             Ok(Event::Writing(d)) => {
                 let deadline = Some(Instant::now() + timeout);
@@ -211,7 +210,7 @@ fn relay(config: Config) -> Result<(), String> {
             let _ = tx.send(event);
         })
         .map_err(|e| format!("stdout worker: {e}"))?;
-    supervise(rx, config.timeout)
+    supervise(&rx, config.timeout)
 }
 
 pub(crate) fn main() {

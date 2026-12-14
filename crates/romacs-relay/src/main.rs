@@ -325,9 +325,8 @@ fn pump<S: Read + Write>(ws: &mut WebSocket<S>, local: UnixStream, carry: fn(&st
 /// Serve one connection from tailscale's Serve on STREAM.
 fn serve_one(mut stream: UnixStream, service: &Path, page: Option<&Path>, allowed: &[String]) {
     if stream.set_read_timeout(Some(DEADLINE)).is_err() || stream.set_write_timeout(Some(DEADLINE)).is_err() { return }
-    let head = match read_head(&mut stream) {
-        Ok(head) => head,
-        Err(_) => return respond(&mut stream, "400 Bad Request", "text/plain", b"bad request\n"),
+    let Ok(head) = read_head(&mut stream) else {
+        return respond(&mut stream, "400 Bad Request", "text/plain", b"bad request\n");
     };
     if let Some(why) = refusal(&head, allowed) {
         return respond(&mut stream, "403 Forbidden", "text/plain", format!("{why}\n").as_bytes());
@@ -586,7 +585,8 @@ fn own_uid() -> Result<u32, String> {
 
 /// Whether META is a directory of UID's alone.
 fn private(meta: &std::fs::Metadata, uid: u32) -> bool {
-    meta.is_dir() && meta.uid() == uid && meta.mode() & 0o077 == 0
+    const GROUP_AND_OTHER: u32 = 0o077;
+    meta.is_dir() && meta.uid() == uid && meta.mode() & GROUP_AND_OTHER == 0
 }
 
 /// Whether META is a directory of UID's that no one else may change: an
@@ -663,13 +663,13 @@ fn listen(socket: &Path) -> Result<(UnixListener, std::fs::File), String> {
     Ok((listener, lock))
 }
 
-fn serve(socket: &Path, service: PathBuf, page: Option<PathBuf>) -> Result<(), String> {
+fn serve(socket: &Path, service: &Path, page: Option<&Path>) -> Result<(), String> {
     let (listener, _lock) = listen(socket)?;
     let file = allowlist_file();
     for stream in listener.incoming().map_while(Result::ok) {
         // Read anew for each caller: an edited allowlist counts at once.
         let allowed = allowlist(&file);
-        let (service, page) = (service.clone(), page.clone());
+        let (service, page) = (service.to_owned(), page.map(Path::to_owned));
         std::thread::spawn(move || serve_one(stream, &service, page.as_deref(), &allowed));
     }
     Ok(())
@@ -728,18 +728,18 @@ fn open(url: String, (host, port): (String, u16), tls: Arc<rustls::ClientConfig>
 }
 
 /// Carry LOCAL, one connection to the local socket, over a WebSocket to URL.
-fn connect_one(local: UnixStream, url: &str, endpoint: (String, u16), tls: Arc<rustls::ClientConfig>) {
-    let Some((mut ws, refill)) = open(url.to_owned(), endpoint, tls) else { return };
+fn connect_one(local: UnixStream, url: String, endpoint: (String, u16), tls: Arc<rustls::ClientConfig>) {
+    let Some((mut ws, refill)) = open(url, endpoint, tls) else { return };
     pump(&mut ws, local, |_| true, refill);
 }
 
-fn connect(url: String, socket: &Path) -> Result<(), String> {
-    let endpoint = endpoint(&url)?;
+fn connect(url: &str, socket: &Path) -> Result<(), String> {
+    let endpoint = endpoint(url)?;
     let (listener, _lock) = listen(socket)?;
     let tls = tls();
     for local in listener.incoming().map_while(Result::ok) {
-        let (url, endpoint, tls) = (url.clone(), endpoint.clone(), tls.clone());
-        std::thread::spawn(move || connect_one(local, &url, endpoint, tls));
+        let (url, endpoint, tls) = (url.to_owned(), endpoint.clone(), tls.clone());
+        std::thread::spawn(move || connect_one(local, url, endpoint, tls));
     }
     Ok(())
 }
@@ -776,7 +776,7 @@ fn main() {
         "serve" => {
             let service = option("--service").map(PathBuf::from);
             let page = option("--page").map(PathBuf::from);
-            (|| serve(&socket.map_or_else(default_socket, Ok)?, service.map_or_else(default_service, Ok)?, page))()
+            (|| serve(&socket.map_or_else(default_socket, Ok)?, &service.map_or_else(default_service, Ok)?, page.as_deref()))()
         }
         "stdio" => {
             let service = option("--service").map(PathBuf::from);
@@ -787,7 +787,7 @@ fn main() {
             if result.is_ok() { std::process::exit(0) }
             result
         }
-        "connect" => match (rest.first().cloned(), socket) {
+        "connect" => match (rest.first(), socket) {
             (Some(url), Some(socket)) => connect(url, &socket),
             _ => Err(USAGE.into()),
         },
@@ -846,8 +846,8 @@ mod tests {
         // As an editor makes them: 0755.
         mode(&runtime.join("romacs"), 0o755);
         mode(&runtime.join("romacs/agents"), 0o755);
-        let made = private_dir_in(runtime.clone(), &runtime.join("romacs/agents/remote/remote.sock"), uid).unwrap();
-        assert_eq!(std::fs::metadata(&made).unwrap().mode() & 0o777, 0o700);
+        let private_dir = private_dir_in(runtime.clone(), &runtime.join("romacs/agents/remote/remote.sock"), uid).unwrap();
+        assert_eq!(std::fs::metadata(&private_dir).unwrap().mode() & 0o777, 0o700);
         // The socket's own directory open to others: refused, not changed.
         assert!(private_dir_in(runtime.clone(), &runtime.join("romacs/agents/remote.sock"), uid).is_err());
         assert_eq!(std::fs::metadata(runtime.join("romacs/agents")).unwrap().mode() & 0o777, 0o755);

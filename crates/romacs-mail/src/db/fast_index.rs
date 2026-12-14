@@ -220,12 +220,11 @@ impl FastIndex {
 
 fn insert_named(sets: &mut FxHashMap<String, Bitset>, name: &str, id: i64) {
     let Ok(i) = usize::try_from(id) else { return };
-    match sets.get_mut(name) {
-        Some(set) => set.insert(i),
-        None => {
-            let mut set = Bitset::default();
-            set.insert(i);
-            sets.insert(name.to_owned(), set);
-        }
+    if let Some(set) = sets.get_mut(name) {
+        set.insert(i);
+    } else {
+        let mut set = Bitset::default();
+        set.insert(i);
+        sets.insert(name.to_owned(), set);
     }
 }

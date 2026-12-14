@@ -1,5 +1,4 @@
-//! Markers and overlay ends: byte positions that move with edits, with
-//! GNU's insertion types.
+//! Markers and overlay ends move with byte edits using GNU's insertion types.
 //!
 //! Two treaps, one per bias, each ordered by position, whose subtrees carry
 //! pending tags (`Tag`, applied to descendants, not the node), so an edit
@@ -133,12 +132,12 @@ impl Default for Anchors {
 }
 
 impl Anchors {
-    #[inline(always)]
+    #[inline]
     fn e(&self, t: u32) -> &Entry {
         self.arena.get(t as usize)
     }
 
-    #[inline(always)]
+    #[inline]
     fn e_mut(&mut self, t: u32) -> &mut Entry {
         self.arena.get_mut(t as usize)
     }
@@ -158,6 +157,7 @@ impl Anchors {
         self.e_mut(t).tag = KEEP;
     }
 
+    #[expect(clippy::inline_always, reason = "Avoid an out-of-line Entry copy on every tagged treap step")]
     #[inline(always)]
     fn push_entry(&mut self, t: u32) -> Entry {
         let e = *self.e(t);
@@ -167,7 +167,7 @@ impl Anchors {
         e
     }
 
-    #[inline(always)]
+    #[inline]
     fn set_parent(&mut self, child: u32, parent: u32) {
         if child != NIL && self.e(child).p != parent {
             self.e_mut(child).p = parent;
@@ -399,7 +399,7 @@ impl Anchors {
         }
     }
 
-    #[inline(always)]
+    #[inline]
     fn slot(&self, id: AnchorId) -> Option<u32> {
         self.slots.get(&id).copied()
     }

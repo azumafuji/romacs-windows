@@ -173,7 +173,7 @@ fn retained_prefix_requires_exact_outer_failure() {
     assert!(!retained_bindings_failure(true, file, &exact.replace("(void-function map-keymap)", "(void-variable map-keymap)")), "RETAIN_EXACT_CONDITION");
 }
 
-fn emit(event: Json) {
+fn emit(event: &Json) {
     // HOST(escape): stdout and stderr are sends another process reads
     let mut out = std::io::stdout().lock();
     writeln!(out, "{event}").expect("stdout");
@@ -215,7 +215,7 @@ fn shown(v: romacs_vm::Local<'_>) -> String {
 }
 
 fn panic_exit(phase: &str, detail: &str, test: Option<&str>) -> ! {
-    emit(json!({"event": "panic", "phase": phase, "test": test, "detail": detail}));
+    emit(&json!({"event": "panic", "phase": phase, "test": test, "detail": detail}));
     // HOST(escape): ends the process: its parent sees the status
     std::process::exit(70)
 }
@@ -287,7 +287,7 @@ fn run_real(vm: &mut Vm, args: &Args, file: &str) -> ! {
             let failed_forms = report["steps"].as_array().map(|steps| steps.iter()
                 .filter(|step| step["status"] != "ok").collect::<Vec<_>>());
             emit(
-                json!({"event": "setup", "ok": false, "phase": "test-load", "file": file, "error": e, "failed_forms": failed_forms}),
+                &json!({"event": "setup", "ok": false, "phase": "test-load", "file": file, "error": e, "failed_forms": failed_forms}),
             );
             // HOST(escape): ends the process: its parent sees the status
             std::process::exit(4);
@@ -296,7 +296,7 @@ fn run_real(vm: &mut Vm, args: &Args, file: &str) -> ! {
     }
     if let Err((panic, error)) = eval(vm, &format!("(setq ert-scoreboard-selector {})", args.selector)) {
         if panic { panic_exit("selector", &error, None); }
-        emit(json!({"event": "setup", "ok": false, "phase": "selector", "error": error}));
+        emit(&json!({"event": "setup", "ok": false, "phase": "selector", "error": error}));
         // HOST(escape): ends the process: its parent sees the status
         std::process::exit(4);
     }
@@ -319,14 +319,14 @@ fn run_real(vm: &mut Vm, args: &Args, file: &str) -> ! {
         }
         Ok(value) => {
             emit(
-                json!({"event": "setup", "ok": false, "phase": "reporter", "error": format!("reporter must return 0 or 1, got {value}")}),
+                &json!({"event": "setup", "ok": false, "phase": "reporter", "error": format!("reporter must return 0 or 1, got {value}")}),
             );
             // HOST(escape): ends the process: its parent sees the status
             std::process::exit(4);
         }
         Err((true, e)) => panic_exit("reporter", &e, None),
         Err((false, e)) => {
-            emit(json!({"event": "setup", "ok": false, "phase": "reporter", "error": e}));
+            emit(&json!({"event": "setup", "ok": false, "phase": "reporter", "error": e}));
             // HOST(escape): ends the process: its parent sees the status
             std::process::exit(4);
         }
@@ -360,24 +360,23 @@ fn fresh_vm(args: &Args) -> Vm {
     let mut vm = Vm::new();
     vm.world_begin();
     if let Err((_, error)) = eval(&mut vm, "(setq noninteractive t)") {
-        emit(json!({"event": "setup", "ok": false, "phase": "batch-mode", "error": error}));
+        emit(&json!({"event": "setup", "ok": false, "phase": "batch-mode", "error": error}));
         // HOST(escape): ends the process: its parent sees the status
         std::process::exit(3);
     }
-    let quote = |text: &str| format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
     // GNU's init_cmdargs: `command-line-args' is the process's own argv.
-    let argv: Vec<String> = std::env::args().map(|arg| quote(&arg)).collect();
-    if let Err((_, error)) = eval(&mut vm, &format!("(setq command-line-args (list {}))", argv.join(" "))) {
-        emit(json!({"event": "setup", "ok": false, "phase": "command-line-args", "error": error}));
+    let command_line: Vec<String> = std::env::args().map(|arg| lisp_string(&arg)).collect();
+    if let Err((_, error)) = eval(&mut vm, &format!("(setq command-line-args (list {}))", command_line.join(" "))) {
+        emit(&json!({"event": "setup", "ok": false, "phase": "command-line-args", "error": error}));
         // HOST(escape): ends the process: its parent sees the status
         std::process::exit(3);
     }
     if let Some(emacs) = &args.invocation {
         let (Some(name), Some(directory)) = (emacs.file_name(), emacs.parent()) else { usage() };
         let set = format!("(setq invocation-name {} invocation-directory {})",
-                          quote(&name.to_string_lossy()), quote(&format!("{}/", directory.display())));
+                          lisp_string(&name.to_string_lossy()), lisp_string(&format!("{}/", directory.display())));
         if let Err((_, error)) = eval(&mut vm, &set) {
-            emit(json!({"event": "setup", "ok": false, "phase": "invocation", "error": error}));
+            emit(&json!({"event": "setup", "ok": false, "phase": "invocation", "error": error}));
             // HOST(escape): ends the process: its parent sees the status
             std::process::exit(3);
         }
@@ -385,19 +384,19 @@ fn fresh_vm(args: &Args) -> Vm {
     // GNU batch runs on its initial terminal frame: 80 columns by 25 lines
     // of 1x1 characters (ledger/divergences VM2-WIN5).
     if let Err(error) = vm.set_frame_geometry(80, 25, 1, 1) {
-        emit(json!({"event": "setup", "ok": false, "phase": "batch-geometry", "error": error}));
+        emit(&json!({"event": "setup", "ok": false, "phase": "batch-geometry", "error": error}));
         // HOST(escape): ends the process: its parent sees the status
         std::process::exit(3);
     }
     if let Err(e) = vm.set_load_path(&args.load_path) {
-        emit(json!({"event": "setup", "ok": false, "phase": "load-path", "error": e}));
+        emit(&json!({"event": "setup", "ok": false, "phase": "load-path", "error": e}));
         // HOST(escape): ends the process: its parent sees the status
         std::process::exit(3);
     }
     match catch_unwind(AssertUnwindSafe(|| vm.install_lisp_prelude().map(|_| ()))) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
-            emit(json!({"event": "setup", "ok": false, "phase": "prelude", "error": e}));
+            emit(&json!({"event": "setup", "ok": false, "phase": "prelude", "error": e}));
             // HOST(escape): ends the process: its parent sees the status
             std::process::exit(3);
         }
@@ -410,9 +409,8 @@ fn fresh_vm(args: &Args) -> Vm {
 /// and stopped the chain.
 fn load_chain(vm: &mut Vm, args: &Args, from: usize, to: usize, chain: &mut Vec<Json>) -> bool {
     for link in &args.preload[from..to] {
-        let result = match catch_unwind(AssertUnwindSafe(|| vm.load_file(link).map(|_| ()))) {
-            Ok(r) => r,
-            Err(_) => panic_exit("chain", &link.display().to_string(), None),
+        let Ok(result) = catch_unwind(AssertUnwindSafe(|| vm.load_file(link).map(|_| ()))) else {
+            panic_exit("chain", &link.display().to_string(), None)
         };
         let failed = result.is_err();
         let retained = result.as_ref().is_err_and(|error| retained_bindings_failure(args.measurement_regime, link, error));
@@ -432,7 +430,7 @@ const EVALUATOR_STACK_SIZE: usize = 64 * 1024 * 1024;
 
 fn main() {
     if let Err(error) = romacs_vm::host::catch_user_signals() {
-        emit(json!({"event": "setup", "ok": false, "phase": "user-signals", "error": error.to_string()}));
+        emit(&json!({"event": "setup", "ok": false, "phase": "user-signals", "error": error.to_string()}));
         // HOST(escape): ends the process: its parent sees the status
         std::process::exit(3);
     }
@@ -445,7 +443,7 @@ fn main() {
         Ok(Ok(())) => {}
         Ok(Err(_)) => panic_exit("evaluator", "panic", None),
         Err(error) => {
-            emit(json!({"event": "setup", "ok": false, "phase": "evaluator", "error": error.to_string()}));
+            emit(&json!({"event": "setup", "ok": false, "phase": "evaluator", "error": error.to_string()}));
             // HOST(escape): ends the process: its parent sees the status
             std::process::exit(3);
         }
@@ -454,12 +452,12 @@ fn main() {
 
 fn evaluate() {
     let args = parse();
-    let world_out = args.world_trace.clone().zip(args.world_child.clone());
+    let world_out = args.world_trace.as_deref().zip(args.world_child.as_deref());
     if let Some(out) = &args.world_trace && args.world_child.is_none() {
         world::trace(out);
     }
     if args.kind == HarnessKind::Real && let Err(e) = native_output_to_stdout() {
-        emit(json!({"event": "setup", "ok": false, "phase": "output", "error": e.to_string()}));
+        emit(&json!({"event": "setup", "ok": false, "phase": "output", "error": e.to_string()}));
         // HOST(escape): ends the process: its parent sees the status
         std::process::exit(3);
     }
@@ -472,122 +470,156 @@ fn evaluate() {
             // HOST(escape): ends the process: its parent sees the status
             std::process::exit(2)
         });
-    let file = plan["file"].as_str().unwrap_or_else(|| usage()).to_owned();
-    let forms = plan["forms"].as_array().cloned().unwrap_or_default();
+    let file = plan["file"].as_str().unwrap_or_else(|| usage());
+    let forms = plan["forms"].as_array().map_or(&[][..], Vec::as_slice);
 
     if world_out.is_some() {
         world::begin();
     }
     let (mut vm, mut chain, from) = world::boot(&args);
     load_chain(&mut vm, &args, from, args.preload.len(), &mut chain);
-    emit(json!({"event": "chain", "entries": chain, "regime": if args.measurement_regime { "MEASUREMENT REGIME: retained failed bindings prefix" } else if args.ert_bootstrap { "gnu-ert" } else { "standard" }}));
+    emit(&json!({"event": "chain", "entries": chain, "regime": if args.measurement_regime { "MEASUREMENT REGIME: retained failed bindings prefix" } else if args.ert_bootstrap { "gnu-ert" } else { "standard" }}));
     if (args.kind == HarnessKind::Real || args.ert_bootstrap) && chain.iter().any(|entry| entry["loaded"] == false && entry["retained_failed_prefix"] != true) {
         // HOST(escape): ends the process: its parent sees the status
         std::process::exit(3);
     }
 
-    match catch_unwind(AssertUnwindSafe(|| vm.load_file(&args.harness).map(|_| ()))) {
-        Ok(Ok(())) => emit(json!({"event": "harness", "ok": true, "file": args.harness})),
-        Ok(Err(e)) => {
-            emit(json!({"event": "harness", "ok": false, "file": args.harness, "error": e}));
+    load_harness(&mut vm, &args);
+    // A world's trace ends the process (`world::finish`).
+    if let Some((out, _)) = world_out { world::finish(&mut vm, out) }
+    attach_cells(&mut vm);
+    probe(&mut vm, &args);
+    if args.kind == HarnessKind::Real {
+        run_real(&mut vm, &args, file);
+    }
+    load_forms(&mut vm, file, forms);
+    run_mini(&mut vm, &args);
+}
+
+fn report_load(event: &str, file: &std::path::Path, load: std::thread::Result<Result<(), String>>) {
+    match load {
+        Ok(Ok(())) => emit(&json!({"event": event, "ok": true, "file": file})),
+        Ok(Err(error)) => {
+            emit(&json!({"event": event, "ok": false, "file": file, "error": error}));
             // HOST(escape): ends the process: its parent sees the status
             std::process::exit(4);
         }
-        Err(_) => panic_exit("harness", "panic", None),
+        Err(_) => panic_exit(event, "panic", None),
     }
+}
+
+fn load_harness(vm: &mut Vm, args: &Args) {
+    let load = catch_unwind(AssertUnwindSafe(|| vm.load_file(&args.harness).map(|_| ())));
+    report_load("harness", &args.harness, load);
     if args.ert_batch_adapter {
-        match eval(&mut vm, "(require 'romacs-ert-batch)") {
-            Ok(_) => emit(json!({"event": "ert-adapter", "name": "romacs-batch", "automatic_window_isolation": false, "condition_format": "native-prin1"})),
+        match eval(vm, "(require 'romacs-ert-batch)") {
+            Ok(_) => emit(&json!({"event": "ert-adapter", "name": "romacs-batch", "automatic_window_isolation": false, "condition_format": "native-prin1"})),
             Err((true, error)) => panic_exit("ert-adapter", &error, None),
             Err((false, error)) => {
-                emit(json!({"event": "setup", "ok": false, "phase": "ert-adapter", "error": error}));
+                emit(&json!({"event": "setup", "ok": false, "phase": "ert-adapter", "error": error}));
                 // HOST(escape): ends the process: its parent sees the status
                 std::process::exit(4);
             }
         }
     }
-    // A world's trace ends the process (`world::finish`).
-    if let Some((out, _)) = &world_out { world::finish(&mut vm, out) }
-    attach_cells(&mut vm);
+}
+
+fn probe(vm: &mut Vm, args: &Args) {
     if let Some(audit) = &args.audit {
-        match catch_unwind(AssertUnwindSafe(|| vm.load_file(audit).map(|_| ()))) {
-            Ok(Ok(())) => emit(json!({"event": "audit", "ok": true, "file": audit})),
-            Ok(Err(e)) => {
-                emit(json!({"event": "audit", "ok": false, "file": audit, "error": e}));
-                // HOST(escape): ends the process: its parent sees the status
-                std::process::exit(4);
-            }
-            Err(_) => panic_exit("audit", "panic", None),
-        }
+        let load = catch_unwind(AssertUnwindSafe(|| vm.load_file(audit).map(|_| ())));
+        report_load("audit", audit, load);
     }
     for expr in &args.probe {
-        let r = eval(&mut vm, expr);
-        let shown = match r {
-            Ok(v) => Ok(shown(v)),
-            Err((_, e)) => Err(e),
-        };
-        emit(
-            json!({"event": "probe", "expr": expr, "value": shown.as_ref().ok(), "error": shown.as_ref().err()}),
-        );
+        let shown = eval(vm, expr).map(shown).map_err(|(_, e)| e);
+        emit(&json!({"event": "probe", "expr": expr, "value": shown.as_ref().ok(), "error": shown.as_ref().err()}));
     }
+}
 
-    if args.kind == HarnessKind::Real {
-        run_real(&mut vm, &args, &file);
-    }
-
+fn load_forms(vm: &mut Vm, file: &str, forms: &[Json]) {
     // GNU `load` binds these while the file's forms run (lread.c; the
     // load history's `current-load-list' starts as (FILE), which
     // `macroexp-file-name' and so `ert-resource-directory' read); ERT runs
     // the tests later, after `load` has returned and unbound them.
     let bind = format!(
         "(setq load-file-name {0} load-true-file-name {0} current-load-list (list {0}) load-in-progress t)",
-        lisp_string(&file)
+        lisp_string(file)
     );
-    if let Err((_, e)) = eval(&mut vm, &bind) {
-        emit(json!({"event": "setup", "ok": false, "phase": "load-file-name", "error": e}));
+    if let Err((_, e)) = eval(vm, &bind) {
+        emit(&json!({"event": "setup", "ok": false, "phase": "load-file-name", "error": e}));
     }
-    for form in &forms {
-        let ordinal = form["ordinal"].clone();
+    for form in forms {
+        let ordinal = &form["ordinal"];
         let Some(source) = form["source"].as_str() else {
             emit(
-                json!({"event": "form", "ordinal": ordinal, "line": form["line"], "ok": false,
+                &json!({"event": "form", "ordinal": ordinal, "line": form["line"], "ok": false,
                         "error": format!("not extractable: {}", form["unextractable"])}),
             );
             continue;
         };
-        let result = eval(&mut vm, source).map(|_| ());
-        let registered = integer_of(&mut vm, "(romacs-gnu-tests--count)");
+        let result = eval(vm, source).map(|_| ());
+        let registered = integer_of(vm, "(romacs-gnu-tests--count)");
         match result {
             Ok(()) => emit(
-                json!({"event": "form", "ordinal": ordinal, "line": form["line"], "ok": true,
+                &json!({"event": "form", "ordinal": ordinal, "line": form["line"], "ok": true,
                                  "registered": registered.ok()}),
             ),
             Err((true, e)) => panic_exit("form", &e, None),
             Err((false, e)) => emit(
-                json!({"event": "form", "ordinal": ordinal, "line": form["line"],
+                &json!({"event": "form", "ordinal": ordinal, "line": form["line"],
                                            "ok": false, "error": e.chars().take(2000).collect::<String>(),
                                            "registered": registered.ok()}),
             ),
         }
     }
-    if let Err((_, e)) = eval(&mut vm, "(setq load-file-name nil load-true-file-name nil current-load-list nil load-in-progress nil)") {
-        emit(json!({"event": "setup", "ok": false, "phase": "unbind-load-file-name", "error": e}));
+    if let Err((_, e)) = eval(vm, "(setq load-file-name nil load-true-file-name nil current-load-list nil load-in-progress nil)") {
+        emit(&json!({"event": "setup", "ok": false, "phase": "unbind-load-file-name", "error": e}));
     }
+}
 
-    let count = match integer_of(&mut vm, "(romacs-gnu-tests--count)") {
+fn mini_outcome(vm: &mut Vm, i: usize, name: &str) -> Json {
+    match eval(vm, &format!("(romacs-gnu-tests--run {i})")) {
+        Err((true, e)) => panic_exit("test", &e, Some(name)),
+        Err((false, e)) => {
+            json!({"outcome": "vm-fault", "detail": e.chars().take(2000).collect::<String>()})
+        }
+        Ok(_) => {
+            let kind = string_of(vm, "(symbol-name (car romacs-gnu-tests--last))");
+            let detail = eval(vm, "(cdr romacs-gnu-tests--last)")
+                .map_or_else(|(_, e)| format!("#<detail error: {e}>"), shown);
+            match kind {
+                Ok(k) => {
+                    json!({"outcome": k, "detail": detail.chars().take(2000).collect::<String>()})
+                }
+                Err(e) => json!({"outcome": "harness-error", "detail": e}),
+            }
+        }
+    }
+}
+
+/// `run.py` counts no pass if the requested audit is missing.
+fn take_audit(vm: &mut Vm) -> Option<Json> {
+    let lines = string_of(vm, "(romacs-gnu-tests--audit-take)").ok()?;
+    Some(Json::Array(lines.lines().map(|line| {
+        let (condition, datum) = line.split_once(' ').unwrap_or((line, ""));
+        json!([condition, datum])
+    }).collect()))
+}
+
+fn run_mini(vm: &mut Vm, args: &Args) {
+    let count = match integer_of(vm, "(romacs-gnu-tests--count)") {
         Ok(n) => n,
         Err(e) => {
-            emit(json!({"event": "setup", "ok": false, "phase": "count", "error": e}));
+            emit(&json!({"event": "setup", "ok": false, "phase": "count", "error": e}));
             // HOST(escape): ends the process: its parent sees the status
             std::process::exit(4);
         }
     };
     for i in 0..count {
-        let name = match string_of(&mut vm, &format!("(romacs-gnu-tests--name {i})")) {
+        let name = match string_of(vm, &format!("(romacs-gnu-tests--name {i})")) {
             Ok(n) => n,
             Err(e) => {
                 emit(
-                    json!({"event": "setup", "ok": false, "phase": "name", "index": i, "error": e}),
+                    &json!({"event": "setup", "ok": false, "phase": "name", "index": i, "error": e}),
                 );
                 continue;
             }
@@ -595,52 +627,20 @@ fn evaluate() {
         if args.skip.contains(&name) {
             continue;
         }
-        emit(json!({"event": "start", "test": name}));
+        emit(&json!({"event": "start", "test": name}));
         if args.audit.is_some() {
             // Whatever top-level forms caught belongs to no test.
-            let _ = string_of(&mut vm, "(romacs-gnu-tests--audit-take)");
+            let _ = string_of(vm, "(romacs-gnu-tests--audit-take)");
         }
-        let outcome = match eval(&mut vm, &format!("(romacs-gnu-tests--run {i})")) {
-            Err((true, e)) => panic_exit("test", &e, Some(&name)),
-            Err((false, e)) => {
-                json!({"outcome": "vm-fault", "detail": e.chars().take(2000).collect::<String>()})
-            }
-            Ok(_) => {
-                let kind = string_of(&mut vm, "(symbol-name (car romacs-gnu-tests--last))");
-                let detail = eval(&mut vm, "(cdr romacs-gnu-tests--last)")
-                    .map(|v| shown(v))
-                    .unwrap_or_else(|(_, e)| format!("#<detail error: {e}>"));
-                match kind {
-                    Ok(k) => {
-                        json!({"outcome": k, "detail": detail.chars().take(2000).collect::<String>()})
-                    }
-                    Err(e) => json!({"outcome": "harness-error", "detail": e}),
-                }
-            }
-        };
-        let expected = string_of(&mut vm, &format!("(romacs-gnu-tests--expected {i})"))
+        let outcome = mini_outcome(vm, i, &name);
+        let expected = string_of(vm, &format!("(romacs-gnu-tests--expected {i})"))
             .unwrap_or_else(|e| format!("#<error: {e}>"));
-        // Absent: no audit was asked for, or it could not be read. run.py
-        // then counts no pass for this test (fail-closed).
-        let caught = args.audit.as_ref().and_then(|_| {
-            string_of(&mut vm, "(romacs-gnu-tests--audit-take)")
-                .ok()
-                .map(|lines| {
-                    lines
-                        .lines()
-                        .map(|l| {
-                            let (condition, datum) = l.split_once(' ').unwrap_or((l, ""));
-                            json!([condition, datum])
-                        })
-                        .collect::<Vec<_>>()
-                })
-        });
         let mut result = json!({"event": "result", "test": name, "expected": expected,
                                 "outcome": outcome["outcome"], "detail": outcome["detail"]});
-        if let Some(caught) = caught {
-            result["caught"] = Json::Array(caught);
+        if args.audit.is_some() && let Some(caught) = take_audit(vm) {
+            result["caught"] = caught;
         }
-        emit(result);
+        emit(&result);
     }
-    emit(json!({"event": "done", "registered": count}));
+    emit(&json!({"event": "done", "registered": count}));
 }

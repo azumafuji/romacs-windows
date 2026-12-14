@@ -353,7 +353,6 @@ pub fn start_server_with_rescan(
         sync.configure(&initial_cfg);
     }
     shared.find.refresh_book(&paths.index_path);
-
     if !initial_cfg.root.is_empty() {
         shared.queue_index();
     }
@@ -525,7 +524,7 @@ fn dispatch_method(
         "part" => parts::handle_part(params, reader_conn, shared),
         "html" => parts::handle_html(params, reader_conn, shared),
         "tag" => handle_tag(params, shared),
-        "addresses" => find::handle_addresses(params, shared),
+        "addresses" => Ok(find::handle_addresses(params, shared)),
         "configure" => handle_configure(params, shared),
         "sync" => handle_sync(params, shared),
         other => Err(MailError::Unsupported(format!("unknown method: {other}"))),
@@ -807,6 +806,7 @@ fn writer_loop(
             Err(RecvTimeoutError::Timeout) => {}
         }
     }
+    drop(rx); // Disconnect senders before closing SQLite.
 }
 
 fn handle_write_cmd(

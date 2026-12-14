@@ -143,8 +143,8 @@ fn an_open_never_waits_behind_a_busy_worker() {
     has_started.recv_timeout(WAIT).expect("the gate runs");
     let other = write_book("other", 3);
     let (opened, has_opened) = channel();
-    let opener = engine.clone();
-    std::thread::spawn(move || opened.send(opener.open(&other, None).map(|info| info.pages)));
+    let worker = engine.clone();
+    std::thread::spawn(move || opened.send(worker.open(&other, None).map(|info| info.pages)));
     let pages = has_opened.recv_timeout(Duration::from_secs(10));
     release.send(()).expect("release");
     assert_eq!(pages.expect("the open answers while the worker is busy"), Ok(3));

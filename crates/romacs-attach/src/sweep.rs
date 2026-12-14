@@ -55,6 +55,10 @@ pub fn evictions<P: Clone>(mut files: Vec<(std::time::SystemTime, u64, P)>, budg
 }
 
 /// Sweep ROOT (`$XDG_CACHE_HOME/romacs/attach`): its totals after.
+///
+/// # Errors
+/// Returns an error if inspecting an entry or removing a stale directory
+/// or evicted file fails.
 pub fn sweep(root: &Path, budget: u64, max_files: u64) -> std::io::Result<Totals> {
     sweep_staging(root)?;
     let mut files = vec![];

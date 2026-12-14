@@ -159,8 +159,8 @@ fn struct_copy(fields: &[Field<'_>], copied: Option<&syn::Path>) -> Tokens {
     } else {
         quote! { #(#cfgs)* #member: ::std::default::Default::default(), }
     }).collect();
-    let copies = walked.iter().map(|Field { member, cfgs, .. }| quote! { #(#cfgs)* #member: ::romacs_snapshot::Schema::copy(&self.#member, c), });
-    let whole = fix(quote! { Self { #(#copies)* #(#defaults)* } });
+    let initializers = walked.iter().map(|Field { member, cfgs, .. }| quote! { #(#cfgs)* #member: ::romacs_snapshot::Schema::copy(&self.#member, c), });
+    let whole = fix(quote! { Self { #(#initializers)* #(#defaults)* } });
     let steps = walked.iter().map(|Field { member, cfgs, .. }| quote! {
         #(#cfgs)* {
             if p.at == k {
@@ -318,9 +318,10 @@ fn variant_weigh(variant: &syn::Variant) -> Tokens {
     }
     let bindings: Vec<_> = (0..variant.fields.len()).map(|at| format_ident!("f{}", at)).collect();
     let members = variant.fields.iter().enumerate().map(|(at, field)| field.ident.clone().map_or_else(|| Member::Unnamed(Index::from(at)), Member::Named));
-    let pattern = match &variant.fields {
-        Fields::Named(_) => quote! { Self::#ident { #(#members: #bindings),* } },
-        _ => quote! { Self::#ident(#(#bindings),*) },
+    let pattern = if let Fields::Named(_) = &variant.fields {
+        quote! { Self::#ident { #(#members: #bindings),* } }
+    } else {
+        quote! { Self::#ident(#(#bindings),*) }
     };
     quote! { #(#cfgs)* #pattern => { #(::romacs_snapshot::Schema::weigh(#bindings, budget);)* } }
 }

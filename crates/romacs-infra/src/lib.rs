@@ -18,6 +18,7 @@ use std::path::PathBuf;
 /// This is the **build** machine's path — for binaries shipped through
 /// `cargo nextest archive`, wrong on every other runner.  Only
 /// [`workspace_root`] should read it; call sites never choose it directly.
+#[must_use]
 pub fn cargo_workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_WORKSPACE_DIR"))
 }

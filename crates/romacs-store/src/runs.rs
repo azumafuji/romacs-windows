@@ -74,14 +74,14 @@ pub(crate) struct RunSummary<V> {
 }
 
 impl<V> Summary for RunSummary<V> {
-    #[inline(always)]
+    #[inline]
     fn len(&self) -> usize {
         self.len
     }
 }
 
 impl<V: DiffMasked + Default> MonoidSummary for RunSummary<V> {
-    #[inline(always)]
+    #[inline]
     fn add_len(&mut self, delta: isize) {
         self.len = self.len.wrapping_add_signed(delta);
     }
@@ -95,7 +95,7 @@ struct Run<V> {
 
 impl<V> Summarized for Run<V> {
     type Summary = RunSummary<V>;
-    #[inline(always)]
+    #[inline]
     fn item_len(&self) -> usize {
         self.len
     }

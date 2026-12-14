@@ -5,6 +5,7 @@
 //! the cache, `ROMACS_TEST_FONTS_DIR` or `~/.cache/romacs-test-fonts`. A test
 //! asking for an asset the cache lacks panics and names that script.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -14,8 +15,7 @@ use std::sync::OnceLock;
 /// the compile-time constant otherwise (see romacs-infra).
 pub fn workspace_root() -> PathBuf {
     std::env::var_os("NEXTEST_WORKSPACE_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_WORKSPACE_DIR")))
+        .map_or_else(|| PathBuf::from(env!("CARGO_WORKSPACE_DIR")), PathBuf::from)
 }
 
 /// The cache the fetch script fills: OVERRIDE, else HOME's
@@ -169,9 +169,15 @@ pub fn bundled_iosevka() -> [PathBuf; 4] {
 /// A Fontconfig configuration under ROOT whose only font directories are
 /// `FONT_DIRS` (none: only the fonts a test registers), with its cache under
 /// ROOT too; its path, for `FONTCONFIG_FILE`, so no host font takes part.
+///
+/// # Errors
+/// Fails if ROOT cannot be created or the configuration cannot be written.
 pub fn isolated_fontconfig(root: &Path, font_dirs: &[&Path]) -> io::Result<PathBuf> {
     fs::create_dir_all(root)?;
-    let dirs: String = font_dirs.iter().map(|dir| format!("<dir>{}</dir>", dir.display())).collect();
+    let mut dirs = String::new();
+    for dir in font_dirs {
+        write!(dirs, "<dir>{}</dir>", dir.display()).map_err(io::Error::other)?;
+    }
     let config = root.join("fonts.conf");
     fs::write(&config, format!("<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\">\n\
         <fontconfig>{dirs}<cachedir>{}</cachedir></fontconfig>\n", root.join("cache").display()))?;

@@ -346,12 +346,12 @@ impl IndexWord {
         } else {
             self.magnitude
         };
-        let count = count as i64;
+        let count = i64::try_from(count).map_err(|_| ObjError::IndexOutOfRange { line })?;
         let resolved = if n > 0 { n - 1 } else { count + n };
-        if n == 0 || resolved < 0 || resolved >= count {
+        if resolved >= count {
             return Err(ObjError::IndexOutOfRange { line });
         }
-        Ok(resolved as u32)
+        u32::try_from(resolved).map_err(|_| ObjError::IndexOutOfRange { line })
     }
 }
 
