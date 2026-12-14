@@ -507,7 +507,7 @@ impl Vm {
                 out.cap(PROCESS_MAX, dim, rule.as_ref());
             }
             Builtin::GlobalMode => {
-                let band = self.cached_band(&mut slow.global_mode, (window, buf.0, ep, gc, columns), owner, buf, columns, |vm, b| vm.global_mode_form(b))?;
+                let band = self.cached_band(&mut slow.global_mode, (window, buf.0, ep, gc, columns), owner, buf, columns, crate::Vm::global_mode_form)?;
                 self.push_cached_band(&band, "", None, |n| ClickPiece::Band(0, n), faces, table, out);
             }
             Builtin::MinorModes => {

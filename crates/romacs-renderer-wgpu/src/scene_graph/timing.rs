@@ -85,7 +85,7 @@ impl SceneTimer {
                     Some(durations(&targets, ticks, period_ns))
                 });
                 readback.unmap();
-                let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+                let mut state = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 *state = timings.map_or(State::Idle, State::Ready);
             });
     }
@@ -103,7 +103,7 @@ impl SceneTimer {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 

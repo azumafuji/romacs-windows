@@ -82,7 +82,7 @@ fn image_metadata(cx, spec: Value; optional frame: Value) -> Step {
     // GNU's `img->lisp_data': a GIF's `(count N delay D extension-data E)',
     // a WebP's `(delay D count N)'.
     let count = metadata.frame_count().map(|n| Value::integer(i64::from(n)).unwrap());
-    let delay = metadata.frame_delay().and_then(|d| d.seconds()).map(|s| cx.float(s));
+    let delay = metadata.frame_delay().and_then(romacs_display_protocol::ImageFrameDelay::seconds).map(|s| cx.float(s));
     let mut extension = Value::NIL;
     for (code, data) in entry.extension.iter().rev() {
         let data = cx.make_string(data.clone(), false);

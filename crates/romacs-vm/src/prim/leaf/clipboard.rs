@@ -5,7 +5,7 @@ impl Leaf<'_> {
     pub(crate) fn clipboard_text(&mut self) -> Out {
         // No Lisp callback or GC occurs during the host's bounded wait. End the
         // host borrow before allocating the returned, owned Unicode text.
-        let text = self.vm.with_host_input(|host| host.clipboard_text())
+        let text = self.vm.with_host_input(crate::host_input::HostInput::clipboard_text)
             .ok_or_else(|| Fault::Error("native clipboard is unavailable".into()))?
             .map_err(Fault::Error)?;
         Ok(match text {

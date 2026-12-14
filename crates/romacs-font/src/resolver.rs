@@ -485,7 +485,7 @@ impl FontResolver {
                 )
             })
             .collect();
-        ranked.sort();
+        ranked.sort_unstable();
         for (_, index) in ranked {
             let font = match self.instance(&faces[index], request.pixel_size) {
                 Ok(font) => font,

@@ -87,7 +87,7 @@ pub fn finish(vm: &mut Vm, out: &Path) -> ! {
     crate::emit(json!({"event": "world-trace", "out": out, "records": records, "uncaptured": uncaptured,
                        "error": written.as_ref().err().map(ToString::to_string)}));
     // HOST(escape): ends the process: its parent sees the status
-    std::process::exit(if written.is_err() { 3 } else if uncaptured > 0 { 1 } else { 0 })
+    std::process::exit(if written.is_err() { 3 } else { i32::from(uncaptured > 0) })
 }
 
 /// How many leading preloads a world holds: the loadup bootstrap and every

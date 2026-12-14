@@ -203,7 +203,7 @@ fn eval<'vm>(vm: &'vm mut Vm, source: &str) -> Result<romacs_vm::Local<'vm>, (bo
             true,
             p.downcast_ref::<String>()
                 .cloned()
-                .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                .or_else(|| p.downcast_ref::<&str>().map(ToString::to_string))
                 .unwrap_or_else(|| "panic".into()),
         )),
     }
@@ -235,7 +235,7 @@ fn string_of(vm: &mut Vm, source: &str) -> Result<String, String> {
         // UTF-8 name this way); decode its octets, refusing non-UTF-8.
         let bytes = inner
             .split_whitespace()
-            .map(|n| n.parse::<u8>())
+            .map(str::parse::<u8>)
             .collect::<Result<Vec<u8>, _>>()
             .map_err(|_| format!("harness returned malformed octets {text}"))?;
         return String::from_utf8(bytes).map_err(|_| format!("harness returned non-UTF-8 {text}"));
@@ -315,7 +315,7 @@ fn run_real(vm: &mut Vm, args: &Args, file: &str) -> ! {
     match result {
         Ok(status) if status == "0" || status == "1" => {
             // HOST(escape): ends the process: its parent sees the status
-            std::process::exit(if status == "0" { 0 } else { 1 });
+            std::process::exit(i32::from(status != "0"));
         }
         Ok(value) => {
             emit(
@@ -385,7 +385,7 @@ fn fresh_vm(args: &Args) -> Vm {
     // GNU batch runs on its initial terminal frame: 80 columns by 25 lines
     // of 1x1 characters (ledger/divergences VM2-WIN5).
     if let Err(error) = vm.set_frame_geometry(80, 25, 1, 1) {
-        emit(json!({"event": "setup", "ok": false, "phase": "batch-geometry", "error": error.to_string()}));
+        emit(json!({"event": "setup", "ok": false, "phase": "batch-geometry", "error": error}));
         // HOST(escape): ends the process: its parent sees the status
         std::process::exit(3);
     }
@@ -441,7 +441,7 @@ fn main() {
         .stack_size(EVALUATOR_STACK_SIZE)
         // HOST(pure): starts a thread of this process, no outside resource (rule 5)
         .spawn(evaluate);
-    match evaluator.map(|thread| thread.join()) {
+    match evaluator.map(std::thread::JoinHandle::join) {
         Ok(Ok(())) => {}
         Ok(Err(_)) => panic_exit("evaluator", "panic", None),
         Err(error) => {

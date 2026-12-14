@@ -246,8 +246,8 @@ mod tests {
         let (mut a, mut b) = (Vm::new(), Vm::new());
         a.set_host_input(Some(Box::new(NoKeys)));
         assert!(a.has_host_input() && a.ui_key.is_some());
-        assert_eq!(a.with_host_input(|host| host.input_pending()), Some(false));
-        assert!(!b.has_host_input() && b.with_host_input(|host| host.input_pending()).is_none(), "B has no keyboard of A's");
+        assert_eq!(a.with_host_input(super::super::host_input::HostInput::input_pending), Some(false));
+        assert!(!b.has_host_input() && b.with_host_input(super::super::host_input::HostInput::input_pending).is_none(), "B has no keyboard of A's");
         a.set_layout_host(Some(Box::new(NoLayout)));
         a.set_host_input(None);
         assert!(!a.has_host_input() && a.ui_key.is_some(), "the layout host keeps the entry");

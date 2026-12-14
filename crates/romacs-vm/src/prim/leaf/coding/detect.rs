@@ -82,7 +82,7 @@ impl Leaf<'_> {
         // inhibit_flag (encode_inhibit_flag (ATTR), VARIABLE).
         let mut inhibit = |index: i64, variable: &str| -> R<bool> {
             let flag = self.vector_get(attrs, num(index))?;
-            let encoded = if flag == Value::NIL { -1 } else if flag == Value::TRUE { 1 } else { 0 };
+            let encoded = if flag == Value::NIL { -1 } else { i32::from(flag == Value::TRUE) };
             Ok(0 < encoded + i32::from(self.flag_variable(variable)?))
         };
         Ok((inhibit(27, "inhibit-null-byte-detection")?, inhibit(28, "inhibit-iso-escape-detection")?))

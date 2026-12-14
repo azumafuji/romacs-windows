@@ -49,7 +49,7 @@ fn indent_to_steps(cx: &mut Leaf<'_>, column: i64, minimum: i64) -> Next {
     let result = Value::integer(goal).map_err(Fault::Error)?;
     if from == goal { return Ok(Step::Done(result)); }
     let tabs_mode = cx.intern("indent-tabs-mode");
-    let tab = { let v = cx.intern("tab-width"); cx.variable_value(v)?.and_then(|v| v.integer_value()).filter(|n| (1..=1000).contains(n)).unwrap_or(8) };
+    let tab = { let v = cx.intern("tab-width"); cx.variable_value(v)?.and_then(Value::integer_value).filter(|n| (1..=1000).contains(n)).unwrap_or(8) };
     let mut from = from;
     let mut tabs = 0;
     if cx.variable_value(tabs_mode)?.is_some_and(|v| v != Value::NIL) {

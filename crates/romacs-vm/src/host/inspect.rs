@@ -75,7 +75,7 @@ struct InspectQueue {
 
 impl InspectStore {
     fn lock(&self) -> MutexGuard<'_, InspectQueue> {
-        self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
     fn push(&self, snapshot: InspectSnapshot) {
         let mut queue = self.lock();
@@ -105,7 +105,7 @@ impl InspectStore {
         loop {
             if queue.stopped { return None; }
             if let Some(snapshot) = queue.pending.pop_front() { return Some(snapshot); }
-            queue = self.changed.wait(queue).unwrap_or_else(|poisoned| poisoned.into_inner());
+            queue = self.changed.wait(queue).unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
 }
@@ -120,7 +120,7 @@ struct InspectListener {
 }
 
 fn inspect_lock<T>(mutex: &'static Mutex<T>) -> MutexGuard<'static, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Which thread answers inspections: the evaluator's, the one that started

@@ -649,7 +649,7 @@ impl Handle {
             State::Set { statement, .. } => format!(
                 "#<sqlite db={} stmt={} name={}>",
                 pointer(statement.as_ref().map_or(0, |s| s.connection().address())),
-                pointer(statement.as_ref().map_or(0, |s| s.address())),
+                pointer(statement.as_ref().map_or(0, Statement::address)),
                 self.name
             ),
         }

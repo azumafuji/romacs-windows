@@ -188,7 +188,7 @@ fn frame_alist(cx: &mut Leaf<'_>, frame: Value, font: bool) -> std::result::Resu
     for (key, value) in cx.windows().frame_buffer_parameters(frame)? { store(&mut alist, key, value); }
     // make_initial_frame: one menu-bar line while menu-bar-mode is on.
     let menu = cx.intern("menu-bar-mode");
-    let lines = if cx.variable_value(menu)?.is_some_and(|v| v != Value::NIL) { 1 } else { 0 };
+    let lines = i64::from(cx.variable_value(menu)?.is_some_and(|v| v != Value::NIL));
     store(&mut alist, cx.intern("menu-bar-lines"), Value::integer(lines).unwrap());
     let ([left, right], tab_bar_lines) = cx.windows().frame_chrome(frame)?;
     store(&mut alist, cx.intern("tab-bar-lines"), Value::integer(i64::from(tab_bar_lines)).unwrap());
@@ -375,7 +375,7 @@ fn minibuffer_window(cx: &mut Leaf<'_>, frame: Value) -> std::result::Result<Val
 fn size_param(cx: &Leaf<'_>, value: Value, unit: u32, parent: u32) -> Option<u32> {
     let (head, tail) = cx.pair(value).unzip();
     let text_pixels = head.filter(|&h| cx.symbol_name(h).is_ok_and(|name| name == "text-pixels")).and(tail);
-    if let Some(n) = text_pixels.and_then(|n| n.integer_value()) { return u32::try_from(n).ok(); }
+    if let Some(n) = text_pixels.and_then(Value::integer_value) { return u32::try_from(n).ok(); }
     if let Some(n) = value.integer_value() { return u32::try_from(n).ok().map(|n| n * unit); }
     cx.float_value(value).ok().filter(|f| (0.0..=1.0).contains(f)).map(|f| (f * f64::from(parent)) as u32)
 }
@@ -400,7 +400,7 @@ fn requested_geometry(cx: &mut Leaf<'_>, parent: Value, mut geometry: ChildGeome
     let (column, line) = (char_size(cx, true)?, char_size(cx, false)?);
     let (parent_width, parent_height) = (native(cx, parent, true)?, native(cx, parent, false)?);
     let border = ["child-frame-border-width", "internal-border-width"].iter()
-        .find_map(|name| lookup(cx, name).and_then(|v| v.integer_value()).and_then(|n| u32::try_from(n).ok()));
+        .find_map(|name| lookup(cx, name).and_then(Value::integer_value).and_then(|n| u32::try_from(n).ok()));
     if let Some(border) = border { geometry.border = border; }
     if let Some(width) = lookup(cx, "width").and_then(|v| size_param(cx, v, column, parent_width)) { geometry.width = width; }
     if let Some(height) = lookup(cx, "height").and_then(|v| size_param(cx, v, line, parent_height)) { geometry.height = height; }

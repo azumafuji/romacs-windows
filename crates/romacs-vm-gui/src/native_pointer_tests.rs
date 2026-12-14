@@ -150,7 +150,7 @@ fn with_display(check: impl FnOnce(&mut Vm, &crate::measure::Host) + Send + 'sta
 
 fn printed(vm: &mut Vm, form: &str) -> String {
     vm.eval_source(form)
-        .and_then(|v| v.display())
+        .and_then(romacs_vm::Local::display)
         .unwrap_or_else(|error| format!("VM-ERROR {error}"))
 }
 

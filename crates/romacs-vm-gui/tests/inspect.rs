@@ -121,7 +121,7 @@ fn a_restarted_listener_owns_its_own_store() {
     let (answer, _) = inspect(&session.dir);
     assert_eq!(answer["status"], "ok", "{answer}");
     std::thread::sleep(Duration::from_millis(300));
-    let saved = std::fs::read_dir(session.dir.join("store")).map_or(0, |entries| entries.count());
+    let saved = std::fs::read_dir(session.dir.join("store")).map_or(0, Iterator::count);
     assert_eq!(saved, 0, "a stopped writer took a later listener's snapshot");
 }
 

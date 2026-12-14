@@ -9,7 +9,7 @@ impl Leaf<'_> {
         if !matches!(self.vm.object_if(v), Some(data::Object::Marker(_))) {
             return None;
         }
-        Some(self.vm.marker_position_value(v).ok().and_then(|p| p.integer_value()))
+        Some(self.vm.marker_position_value(v).ok().and_then(Value::integer_value))
     }
 
     /// The marker’s position, or its last position when detached.

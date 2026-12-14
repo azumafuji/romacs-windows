@@ -389,7 +389,7 @@ impl FontsetState {
 
     /// Record that DEF was realized to FONT.
     pub fn note_opened(&self, def: &Arc<FontDef>, font: OpenedDefFont) {
-        let mut opened = self.opened.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut opened = self.opened.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let fonts = opened.entry(def_key(def)).or_default();
         if !fonts.contains(&font) {
             fonts.push(font);
@@ -398,7 +398,7 @@ impl FontsetState {
 
     /// The fonts DEF was realized to.
     pub fn opened(&self, def: &Arc<FontDef>) -> Vec<OpenedDefFont> {
-        self.opened.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&def_key(def)).cloned().unwrap_or_default()
+        self.opened.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&def_key(def)).cloned().unwrap_or_default()
     }
 }
 

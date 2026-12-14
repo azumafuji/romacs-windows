@@ -160,7 +160,7 @@ fn pruned_document(text: &str, glyph_id: u16) -> Option<String> {
     let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     let mut current = target;
     while let Some(parent) = current.parent_element() {
-        for child in parent.children().filter(|child| child.is_element()) {
+        for child in parent.children().filter(resvg::usvg::roxmltree::Node::is_element) {
             if child == current {
                 continue;
             }
@@ -248,7 +248,7 @@ fn has_attribute(start_tag: &str, name: &str) -> bool {
         let before_ok = rest[..index]
             .chars()
             .next_back()
-            .is_none_or(|c| c.is_whitespace());
+            .is_none_or(char::is_whitespace);
         let after = &rest[index + name.len()..];
         if before_ok && after.trim_start().starts_with('=') {
             return true;

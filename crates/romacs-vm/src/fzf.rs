@@ -802,7 +802,7 @@ mod tests {
         let text = if case_sensitive { original.clone() } else { codes(&input.to_lowercase()) };
         let got = algo(&text, &classes, &codes(&pattern)).map(|f| match f.positions {
             Some(mut p) if !p.is_empty() => {
-                p.sort();
+                p.sort_unstable();
                 (p[0] as i64, p[p.len() - 1] as i64 + 1, f.score)
             }
             _ => (f.start as i64, f.end as i64, f.score),

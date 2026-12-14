@@ -38,8 +38,8 @@ fn cases(lib: &Path) -> Vec<Case> {
     use Compare::*;
     let (order, bad) = (lib.join("t-order.el").display().to_string(), lib.join("t-bad.el").display().to_string());
     let lib = lib.display().to_string();
-    let case = |args: &[&str], stderr| Case { args: args.iter().map(|a| a.to_string()).collect(), compare: if stderr { LastStderr } else { Stdout } };
-    let both = |args: &[&str]| Case { args: args.iter().map(|a| a.to_string()).collect(), compare: Both };
+    let case = |args: &[&str], stderr| Case { args: args.iter().map(ToString::to_string).collect(), compare: if stderr { LastStderr } else { Stdout } };
+    let both = |args: &[&str]| Case { args: args.iter().map(ToString::to_string).collect(), compare: Both };
     vec![
         case(&["-Q", "--batch", "--eval",
                "(progn (add-hook 'kill-emacs-hook (lambda () (princ \"hook\\n\"))) (princ (format \"%S %S\\n\" noninteractive command-line-args-left)))",

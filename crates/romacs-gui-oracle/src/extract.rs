@@ -654,7 +654,7 @@ pub fn styles_alike(model: &FontModel, ch: char, a: Style, b: Style) -> bool {
 /// independent within a pass, so this changes wall time only.
 fn par_map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
     let threads = std::thread::available_parallelism()
-        .map_or(1, |p| p.get())
+        .map_or(1, std::num::NonZero::get)
         .min(8)
         .min(n.max(1));
     let chunk = n.div_ceil(threads.max(1)).max(1);

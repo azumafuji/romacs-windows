@@ -736,7 +736,7 @@ pub(crate) fn validate_children(root: &FrameGlyphBuffer, children: &[FrameGlyphB
     for child in children {
         let placement = child.frame_placement;
         let id = placement.frame().get();
-        let parented = placement.parent().map(|p| p.get()).is_some_and(|p| p == root_id || ids.contains(&p));
+        let parented = placement.parent().map(romacs_display_protocol::DisplayFrameId::get).is_some_and(|p| p == root_id || ids.contains(&p));
         if id == root_id
             || !parented
             || !ids.insert(id)

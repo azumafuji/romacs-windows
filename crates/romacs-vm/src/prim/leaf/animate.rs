@@ -6,7 +6,7 @@ impl Leaf<'_> {
     /// not chosen its adapter or none is attached (a read's wait lends it
     /// out, and redisplay there runs Lisp).
     pub(crate) fn display_animates(&mut self) -> Out {
-        let animates = self.vm.with_host_input(|host| host.display_animates()).flatten();
+        let animates = self.vm.with_host_input(crate::host_input::HostInput::display_animates).flatten();
         Ok(match animates {
             Some(true) => Value::TRUE,
             Some(false) => Value::NIL,
@@ -61,7 +61,7 @@ impl Leaf<'_> {
 impl Leaf<'_> {
     /// `romacs--debug-lose-device`: t when the open display took the request.
     pub(crate) fn debug_lose_device(&mut self) -> Out {
-        let lost = self.vm.with_window_system_host(|host| host.lose_device()).unwrap_or(false);
+        let lost = self.vm.with_window_system_host(crate::display_host::DisplayHost::lose_device).unwrap_or(false);
         Ok(if lost { Value::TRUE } else { Value::NIL })
     }
 }
@@ -91,7 +91,7 @@ impl Leaf<'_> {
 
     /// (X . Y) of the pointer over the host frame, else nil.
     pub(crate) fn pointer(&mut self) -> Out {
-        let Some((x, y)) = self.vm.with_host_input(|host| host.pointer()).flatten() else { return Ok(Value::NIL) };
+        let Some((x, y)) = self.vm.with_host_input(crate::host_input::HostInput::pointer).flatten() else { return Ok(Value::NIL) };
         let [x, y] = [x, y].map(|n| Value::integer(i64::from(n)).expect("a pixel is a fixnum"));
         Ok(self.cons(x, y))
     }

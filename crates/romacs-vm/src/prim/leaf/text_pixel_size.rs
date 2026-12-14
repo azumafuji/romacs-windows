@@ -264,7 +264,7 @@ impl Leaf<'_> {
             // A window not laid out yet ends where motion reaches; one
             // the measurement cannot follow keeps its last end.
             let laid = self.vm.window_layout(w).map_err(Fault::Error)?.map(|laid| laid.end);
-            let walked = if laid.is_none() { self.window_end(w, Value::TRUE).ok().and_then(|v| v.integer_value()) } else { None };
+            let walked = if laid.is_none() { self.window_end(w, Value::TRUE).ok().and_then(Value::integer_value) } else { None };
             let buffer = self.vm.window(w).map_err(Fault::Error)?.buffer;
             let Ok(b) = self.vm.shown_text(buffer) else { continue };
             let end = match (laid, walked) {

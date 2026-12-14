@@ -194,7 +194,7 @@ impl Leaf<'_> {
         let end = (beg - 1 + i64::from(n.node.end())) as usize;
         let s = start.min(text.len_bytes());
         let e = end.min(text.len_bytes()).max(s);
-        let bytes = text.internal(ByteOffset(s)..ByteOffset(e)).map(|c| c.into_owned()).unwrap_or_default();
+        let bytes = text.internal(ByteOffset(s)..ByteOffset(e)).map(std::borrow::Cow::into_owned).unwrap_or_default();
         Ok((bytes, (buffer, start)))
     }
 

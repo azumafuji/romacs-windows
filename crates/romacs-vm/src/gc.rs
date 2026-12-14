@@ -885,7 +885,7 @@ impl Vm {
     }
     /// Whether the host has a key press queued (`HostInput::key_pending`).
     pub(super) fn host_key_pending(&mut self) -> bool {
-        self.with_host_input(|host| host.key_pending()).unwrap_or(false)
+        self.with_host_input(super::host_input::HostInput::key_pending).unwrap_or(false)
     }
     /// The running mutator's bindings, to rewrite: the saved values and
     /// their buffers.
@@ -1573,7 +1573,7 @@ impl Vm {
         self.lambda_lists = lists;
         let finished = finished.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         if !finished { return None; }
-        let code_marks = code_marks.into_iter().map(|mark| mark.into_inner()).collect();
+        let code_marks = code_marks.into_iter().map(std::sync::atomic::AtomicBool::into_inner).collect();
         let payload = marking.marked_payload(&own);
         Some(Marked { marking, own, doomed, code_marks, payload, state })
     }

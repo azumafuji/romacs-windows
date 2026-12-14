@@ -338,7 +338,7 @@ impl RenderApp {
         // Everything re-renders from the kept CPU frames on the next pass.
         self.frame_windows.mark_top_level_dirty();
         self.frame_windows
-            .for_each_top_level_window(|window_state| window_state.request_redraw());
+            .for_each_top_level_window(super::frame_windows::GuiFrameWindowState::request_redraw);
 
         // Tell the evaluator: declarative surfaces re-create on the
         // next redisplay walk, video memo IDs remain stable for the restored
@@ -381,7 +381,7 @@ fn configure_surface(
     size: winit::dpi::PhysicalSize<u32>,
 ) -> wgpu::SurfaceConfiguration {
     let caps = surface.get_capabilities(adapter);
-    let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(caps.formats[0]);
+    let format = caps.formats.iter().copied().find(wgpu::TextureFormat::is_srgb).unwrap_or(caps.formats[0]);
     let config = wgpu::SurfaceConfiguration {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         format,

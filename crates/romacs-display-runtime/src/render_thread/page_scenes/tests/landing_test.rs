@@ -277,7 +277,7 @@ mod gpu {
 
     fn device(software: bool) -> Option<Device> {
         static DEVICES: std::sync::Mutex<Vec<(bool, Option<Device>)>> = std::sync::Mutex::new(Vec::new());
-        let mut devices = DEVICES.lock().unwrap_or_else(|e| e.into_inner());
+        let mut devices = DEVICES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some((_, found)) = devices.iter().find(|(s, _)| *s == software) {
             return found.clone();
         }

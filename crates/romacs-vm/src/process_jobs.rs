@@ -57,7 +57,7 @@ impl Jobs {
         if !cfg!(target_os = "linux") {
             return Err("asynchronous CLI jobs require Linux process-group supervision".into());
         }
-        if request.argv.first().is_none_or(|arg| arg.is_empty()) {
+        if request.argv.first().is_none_or(String::is_empty) {
             return Err("CLI job requires a program".into());
         }
         if !request.directory.is_absolute() {

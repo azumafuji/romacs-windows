@@ -60,7 +60,7 @@ fn every_host_key_encodes_as_the_router_encoded_it() {
             let old = terminal_input::encode(&event, application_cursor);
             let form = format!("(condition-case nil (append (romacs--term-encode-event {} {}) nil) (error 'error))",
                                lisp(&command), if application_cursor { "t" } else { "nil" });
-            let new = vm.eval_source(&form).and_then(|v| v.display()).unwrap();
+            let new = vm.eval_source(&form).and_then(romacs_vm::Local::display).unwrap();
             let expected = match &old {
                 Ok(bytes) if bytes.is_empty() => "nil".to_owned(),
                 Ok(bytes) => format!("({})", bytes.iter().map(u8::to_string).collect::<Vec<_>>().join(" ")),

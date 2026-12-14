@@ -354,7 +354,7 @@ impl Windows<'_> {
 
     pub(super) fn minibuf_level(&mut self) -> i64 {
         let slot = self.vm.slot("romacs--minibuf-level");
-        self.vm.variable_value(slot).ok().and_then(|v| v.integer_value()).unwrap_or(0)
+        self.vm.variable_value(slot).ok().and_then(Value::integer_value).unwrap_or(0)
     }
 
     /// minibuf.c:215: find the window showing the innermost prompt's buffer.

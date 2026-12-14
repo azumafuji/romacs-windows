@@ -779,7 +779,7 @@ fn inputs_hold(&mut self, store: &Path, artifact: &store::Artifact, load_path: &
             }
             Err(reason) => {
                 compile_report(&source, &reason);
-                (store::Status::Error(reason.to_string()), vec![])
+                (store::Status::Error(reason), vec![])
             }
         };
         // A unit that kept a path of the tree (`macroexp-file-name' under

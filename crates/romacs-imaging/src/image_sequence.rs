@@ -234,7 +234,7 @@ impl Drop for ImageSequenceReservation {
         self.cache
             .state
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .finish_decode(self.sequence);
     }
 }
@@ -249,7 +249,7 @@ impl ImageSequenceCache {
     pub fn reserve(self: &Arc<Self>, sequence: ImageSequenceId) -> ImageSequenceReservation {
         self.state
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .begin_decode(sequence);
         ImageSequenceReservation {
             cache: Arc::clone(self),
@@ -284,7 +284,7 @@ impl ImageSequenceCache {
         decode: impl FnOnce() -> Option<Arc<DecodedImageSequence>>,
     ) -> ImageSequenceResolution {
         let decode_lease = {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(entry) = state.entry_for(sequence) {
                 return entry.resolve(frame);
             }
@@ -314,7 +314,7 @@ impl ImageSequenceCache {
         sequence: ImageSequenceId,
         decoded: Arc<DecodedImageSequence>,
     ) -> Arc<DecodedImageSequence> {
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if state.is_retired(sequence) {
             return decoded;
         }
@@ -352,7 +352,7 @@ impl ImageSequenceCache {
     }
 
     pub fn retire(&self, retirement: ImageSequenceRetirement) {
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match retirement {
             ImageSequenceRetirement::One(sequence) => {
                 state.remove(sequence);
@@ -385,14 +385,14 @@ impl ImageSequenceCache {
     fn contains(&self, sequence: ImageSequenceId) -> bool {
         self.state
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entries
             .contains_key(&sequence)
     }
 
     #[cfg(test)]
     fn stats(&self) -> ImageSequenceCacheStats {
-        let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         ImageSequenceCacheStats {
             hits: state.hits,
             misses: state.misses,
@@ -400,7 +400,7 @@ impl ImageSequenceCache {
     }
 
     pub fn publish_size_snapshot(&self, snapshot: &std::sync::atomic::AtomicU64) {
-        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         snapshot.store(
             state.total_bytes as u64,
             std::sync::atomic::Ordering::Release,
@@ -411,7 +411,7 @@ impl ImageSequenceCache {
     pub fn resident_bytes(&self) -> usize {
         self.state
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .total_bytes
     }
 }
@@ -434,7 +434,7 @@ impl Drop for DecodeLease<'_> {
             .cache
             .state
             .lock()
-            .unwrap_or_else(|error| error.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.finish_decode(self.sequence);
     }
 }

@@ -162,7 +162,7 @@ fn start(request: &Request) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("own executable: {e}"))?;
     let home = std::env::var_os("HOME").unwrap_or_else(|| "/".into());
     let mut launch = server_launch(&request.launch);
-    launch.extend(window_options(request).iter().map(|option| option.to_string()));
+    launch.extend(window_options(request).iter().map(ToString::to_string));
     let output = unit_command(&request.name, &exe, Path::new(&home), &unset, &launch)
         .stdin(std::process::Stdio::null()).output();
     match output {
@@ -416,7 +416,7 @@ mod tests {
         assert_eq!(crash_notice("work", "oom-kill", "killed", "KILL").unwrap().0, "Romacs exited (signal KILL)");
     }
 
-    fn args(list: &[&str]) -> Vec<String> { list.iter().map(|s| s.to_string()).collect() }
+    fn args(list: &[&str]) -> Vec<String> { list.iter().map(ToString::to_string).collect() }
 
     /// The server's unit keeps its pages out of swap, and the server's own
     /// command still follows systemd-run's options.

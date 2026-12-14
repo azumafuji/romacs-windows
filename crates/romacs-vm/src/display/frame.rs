@@ -269,7 +269,7 @@ impl Vm {
     /// window's id), and the focus colour stays for the headers and the logo.
     pub(crate) fn pane_chrome(&mut self, frame: Value) -> Result<romacs_layout_input::FrameChrome> {
         let radius = self.frame_parameter_of(frame, "romacs-pane-radius")?
-            .and_then(|v| v.integer_value()).and_then(|r| u32::try_from(r).ok()).unwrap_or(0);
+            .and_then(Value::integer_value).and_then(|r| u32::try_from(r).ok()).unwrap_or(0);
         let dim = match self.frame_parameter_of(frame, "romacs-pane-dim")? {
             Some(v) => match self.object_if(v) { Some(Object::Float(f)) => *f as f32, _ => v.integer_value().unwrap_or(0) as f32 },
             None => 0.0,
@@ -438,13 +438,13 @@ impl Vm {
         // A number is the layer's own; `t' is the style's, whichever is in force now.
         let radius = match self.frame_parameter_of(frame, "romacs-layer-radius")? {
             Some(Value::TRUE) => style.layer_radius as u32,
-            value => value.and_then(|v| v.integer_value()).and_then(|r| u32::try_from(r).ok()).unwrap_or(0),
+            value => value.and_then(Value::integer_value).and_then(|r| u32::try_from(r).ok()).unwrap_or(0),
         };
         let (background, glow) = self.child_frame_layer_colors(frame, radius, default.background)?;
         // All FRAME's reads come before its windows' redisplay, which runs
         // Lisp that may collect and move it.
         let selection = self.frame_parameter_of(frame, "romacs-layer-selection")?
-            .and_then(|v| v.integer_value()).and_then(|row| u32::try_from(row).ok());
+            .and_then(Value::integer_value).and_then(|row| u32::try_from(row).ok());
         let shadow = self.frame_parameter_of(frame, "romacs-layer-shadow")?.is_some_and(|v| v != Value::NIL);
         let outline = match self.frame_parameter_of(frame, "romacs-layer-outline-face")?.and_then(|v| self.symbol_name_of(v)) {
             Some(face) if face != "nil" => Some(self.display_face(&face)?.foreground),

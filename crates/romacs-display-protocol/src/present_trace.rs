@@ -280,10 +280,10 @@ thread_local! {
 }
 
 pub fn current_draw() -> Option<u64> {
-    DRAW.with(|draw| draw.get())
+    DRAW.with(std::cell::Cell::get)
 }
 pub fn current_draw_identity() -> (u64, PresentationId) {
-    let (frame, presentation) = DRAW_IDENTITY.with(|i| i.get());
+    let (frame, presentation) = DRAW_IDENTITY.with(std::cell::Cell::get);
     (frame, PresentationId::new(presentation))
 }
 

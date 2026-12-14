@@ -360,7 +360,7 @@ fn suppress_unresolved_percentages(data: &[u8]) -> Option<Cow<'_, [u8]>> {
             }
         }
         if node.is_element() && node.tag_name().name() == "style" {
-            for child in node.children().filter(|child| child.is_text()) {
+            for child in node.children().filter(resvg::usvg::roxmltree::Node::is_text) {
                 let range = child.range();
                 collect_stylesheet_percentage_ranges(
                     &text[range.clone()],

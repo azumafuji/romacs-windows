@@ -104,8 +104,7 @@ impl Leaf<'_> {
         }
         Ok(if !lowercase && multiletter { 1 }
             else if !nonuppercase_initial && multiletter { 2 }
-            else if !nonuppercase_initial && uppercase { 1 }
-            else { 0 })
+            else { u8::from(!nonuppercase_initial && uppercase) })
     }
 
     /// The characters of FROM..TO of the current buffer: a unibyte

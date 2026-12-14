@@ -321,7 +321,7 @@ impl Vm {
     /// Whether a minibuffer is active (minibuf.c `minibuf_level`).
     fn minibuffer_active(&mut self) -> bool {
         let slot = self.slot("romacs--minibuf-level");
-        self.variable_value(slot).ok().and_then(|v| v.integer_value()).is_some_and(|level| level > 0)
+        self.variable_value(slot).ok().and_then(Value::integer_value).is_some_and(|level| level > 0)
     }
 }
 

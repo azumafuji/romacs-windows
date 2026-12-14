@@ -261,7 +261,7 @@ fn ensure_primary_frame(app: &mut RenderApp) -> Option<&mut GuiFrameRenderState>
             &device,
             app.frame_windows
                 .primary_window()
-                .map_or(1.0, |ws| ws.scale_factor()));
+                .map_or(1.0, super::super::frame_windows::GuiFrameWindowState::scale_factor));
         if let Some(window_state) = app.frame_windows.primary_window_mut() {
             window_state.render = __render;
         }

@@ -1032,7 +1032,7 @@ pub(crate) mod test {
     /// One test at a time of those that set the statics above.
     static ALONE: Mutex<()> = Mutex::new(());
     pub(crate) fn alone() -> std::sync::MutexGuard<'static, ()> {
-        let guard = ALONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = ALONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // What an earlier test left for the dropper is gone first.
         let start = std::time::Instant::now();
         while super::dropping() && start.elapsed() < Duration::from_secs(20) { std::thread::yield_now(); }
@@ -1435,7 +1435,7 @@ mod tests {
     fn said(unwound: std::thread::Result<()>) -> String {
         match unwound {
             Ok(()) => String::new(),
-            Err(payload) => payload.downcast_ref::<String>().cloned().or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default(),
+            Err(payload) => payload.downcast_ref::<String>().cloned().or_else(|| payload.downcast_ref::<&str>().map(ToString::to_string)).unwrap_or_default(),
         }
     }
 

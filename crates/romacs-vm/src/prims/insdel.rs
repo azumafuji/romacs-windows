@@ -332,7 +332,7 @@ fn amalgamation_plan(cx: &mut Leaf<'_>, count: Value, buffers: Value) -> std::re
         let symbol = cx.known_symbol(name);
         cx.variable_value(symbol)
     };
-    let limit = value(cx, Known::AmalgamatingUndoLimit)?.and_then(|v| v.integer_value());
+    let limit = value(cx, Known::AmalgamatingUndoLimit)?.and_then(Value::integer_value);
     let (Some(count), Some(limit)) = (count.integer_value(), limit) else { return Ok(None) };
     let (Some(this), Some(last)) = (value(cx, Known::ThisCommand)?, value(cx, Known::LastCommand)?) else {
         return Ok(None);

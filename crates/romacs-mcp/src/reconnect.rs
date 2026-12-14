@@ -302,10 +302,10 @@ struct Relay {
 }
 
 impl Relay {
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> { self.state.lock().unwrap_or_else(|e| e.into_inner()) }
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> { self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
 
     fn to_harness(&self, line: &str) {
-        let mut out = self.stdout.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = self.stdout.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let _ = writeln!(out, "{line}");
         let _ = out.flush();
     }

@@ -342,7 +342,7 @@ impl Vm {
     }
     /// Whether the host shows more top-level frames than the first.
     pub(crate) fn host_top_level_frames(&mut self) -> bool {
-        self.with_host_input(|host| host.top_level_frames()).unwrap_or(false)
+        self.with_host_input(super::host_input::HostInput::top_level_frames).unwrap_or(false)
     }
     /// frame.el `frame-use-time': the highest `window-use-time' of any
     /// window in FRAME's window tree, 0 for none.

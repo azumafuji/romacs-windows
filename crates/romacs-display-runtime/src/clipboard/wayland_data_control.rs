@@ -100,7 +100,7 @@ impl Dispatch<ext_data_control_offer_v1::ExtDataControlOfferV1, OfferMimes> for 
             mimes
                 .0
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(mime_type);
         }
     }
@@ -183,7 +183,7 @@ impl DataControlReader {
         let mime = {
             let mimes = offer
                 .data::<OfferMimes>()
-                .map(|mimes| mimes.0.lock().unwrap_or_else(|p| p.into_inner()).clone())
+                .map(|mimes| mimes.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone())
                 .unwrap_or_default();
             TextMime::choose(&mimes)
         };

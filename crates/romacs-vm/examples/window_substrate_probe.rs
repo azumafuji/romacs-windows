@@ -32,7 +32,7 @@ fn main() {
                 "(condition-case e (window-list) (error e))",
                 "(condition-case e (display-buffer (current-buffer)) (error e))",
             ] {
-                let result = vm.eval_source(source).and_then(|value| value.display());
+                let result = vm.eval_source(source).and_then(romacs_vm::Local::display);
                 println!("PROBE {source} => {result:?}");
             }
         })

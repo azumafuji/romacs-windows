@@ -44,7 +44,7 @@ pub(crate) fn serialize() -> std::sync::MutexGuard<'static, State> {
     static LOCK: std::sync::Mutex<State> = std::sync::Mutex::new(State {
         files: Vec::new(), config: None, generation: 0, sorts: (0, BTreeMap::new()),
     });
-    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// What the catalog answers from.

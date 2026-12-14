@@ -37,7 +37,7 @@ fn bootstrapped(user: &Path) -> Vm {
 }
 
 fn printed(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"))
+    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("VM-ERROR {e}"))
 }
 
 fn on_big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
@@ -140,7 +140,7 @@ fn bundled_grammars_match_the_install_recipes() {
     let report = on_big_stack(move || {
         let mut vm = bootstrapped(&user);
         let mut files: Vec<String> = ["progmodes", "textmodes"].iter().flat_map(|dir| {
-            std::fs::read_dir(root().join("lisp").join(dir)).unwrap().filter_map(|e| e.ok()).map(|e| e.path())
+            std::fs::read_dir(root().join("lisp").join(dir)).unwrap().filter_map(Result::ok).map(|e| e.path())
                 .filter(|p| p.extension().is_some_and(|x| x == "el")
                     && std::fs::read_to_string(p).is_ok_and(|t| t.contains("'treesit-language-source-alist")))
                 .map(|p| format!("{:?}", p.display().to_string()))

@@ -661,7 +661,7 @@ impl RenderComms {
         }
         let delivery = matches!(&event, InputEvent::Key { pressed: true, .. })
             .then(|| romacs_display_protocol::input_progress::InputDelivery::with_ingress(ingress));
-        let receipt = delivery.as_ref().map(|delivery| delivery.receipt());
+        let receipt = delivery.as_ref().map(romacs_display_protocol::input_progress::InputDelivery::receipt);
         Some((self.stamped(event, delivery), receipt))
     }
 

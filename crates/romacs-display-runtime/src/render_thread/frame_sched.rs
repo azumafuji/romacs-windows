@@ -705,7 +705,7 @@ impl FrameCoordinator {
     pub(crate) fn is_eligible(&self, id: NativeWindowId) -> bool {
         self.windows
             .get(&id)
-            .map(|ws| ws.eligible())
+            .map(WindowSched::eligible)
             .unwrap_or(true)
     }
 
@@ -767,7 +767,7 @@ impl FrameCoordinator {
         self.windows
             .values()
             .filter(|ws| ws.eligible())
-            .filter_map(|ws| ws.earliest_deadline())
+            .filter_map(WindowSched::earliest_deadline)
             .min()
     }
 

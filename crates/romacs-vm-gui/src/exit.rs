@@ -97,12 +97,12 @@ pub fn install() {
         default(info);
         let thread = std::thread::current().name().unwrap_or("unnamed").to_owned();
         let site = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
-        let payload = info.payload().downcast_ref::<&str>().map(|s| s.to_string())
+        let payload = info.payload().downcast_ref::<&str>().map(ToString::to_string)
             .or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
         let report = write_report(&thread, &site, &std::backtrace::Backtrace::force_capture().to_string());
         romacs_vm::host::event_line("romacs-panic", &json!({"thread": thread, "site": site,
             "report": report.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|e| format!("not written: {e}"))}));
-        *LAST_PANIC.lock().unwrap_or_else(|e| e.into_inner()) =
+        *LAST_PANIC.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(format!("thread {thread} panicked at {site}: {}", truncate(&payload, 300)));
     }));
     use tracing_subscriber::layer::SubscriberExt;
@@ -121,12 +121,12 @@ pub fn install() {
 
 /// The end a panic on WHOSE thread made, from the last panic said.
 pub fn panicked(whose: &str) -> Exit {
-    let panic = LAST_PANIC.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let panic = LAST_PANIC.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
     Exit::new("panic", format!("{whose}: {}", panic.as_deref().unwrap_or("no panic report")), 101)
 }
 
 fn with_last_error(detail: String) -> String {
-    match LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner()).as_deref() {
+    match LAST_ERROR.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_deref() {
         Some(error) => format!("{detail}; last error: {error}"),
         None => detail,
     }
@@ -168,7 +168,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ErrorLines {
         if ERRORS_SAID.fetch_add(1, Ordering::Relaxed) < ERRORS_TO_SAY {
             romacs_vm::host::event_line("romacs-error", &json!({"target": target, "message": message.0}));
         }
-        *LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("{target}: {}", truncate(&message.0, 500)));
+        *LAST_ERROR.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(format!("{target}: {}", truncate(&message.0, 500)));
     }
 }
 

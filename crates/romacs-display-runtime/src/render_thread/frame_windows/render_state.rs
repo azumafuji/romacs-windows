@@ -423,8 +423,8 @@ impl GuiFrameRenderState {
         if romacs_display_protocol::present_trace::enabled() {
             let detail = format!(
                 "old_presentation={} new_presentation={} old_was_drawn={}",
-                previous_presentation.map_or(0, |p| p.get()),
-                next_presentation.map_or(0, |p| p.get()),
+                previous_presentation.map_or(0, romacs_display_protocol::PresentationId::get),
+                next_presentation.map_or(0, romacs_display_protocol::PresentationId::get),
                 previous_presentation.is_some() && self.trace_last_drawn == previous_presentation
             );
             romacs_display_protocol::present_trace::record_detail(

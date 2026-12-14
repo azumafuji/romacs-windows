@@ -278,7 +278,7 @@ impl Vm {
         let (minimum, at_descent) = (value(Known::UnderlineMinimumOffset), value(Known::UnderlineAtDescentLine));
         let position = value(Known::UseUnderlinePositionProperties);
         romacs_layout_input::UnderlineRules {
-            minimum_offset: minimum.and_then(|v| v.integer_value()).map_or(1, |v| v.clamp(0, i64::from(u32::MAX)) as u32),
+            minimum_offset: minimum.and_then(Value::integer_value).map_or(1, |v| v.clamp(0, i64::from(u32::MAX)) as u32),
             at_descent_line: at_descent.is_some_and(|v| v != Value::NIL),
             use_position: position.is_none_or(|v| v != Value::NIL),
         }

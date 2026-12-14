@@ -50,7 +50,7 @@ fn bold_rows_measure_and_lay_out_as_gnu() {
             let answer = if form.starts_with("(setq ") {
                 vm.eval_source(form).map(|_| "-".to_string())
             } else {
-                vm.eval_source(form).and_then(|v| v.display())
+                vm.eval_source(form).and_then(romacs_vm::Local::display)
             };
             answers.push(answer.unwrap_or_else(|e| format!("VM-ERROR {e}")));
         }

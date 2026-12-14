@@ -142,11 +142,7 @@ fn tokens(path: &Path, source: &str) -> Vec<Token> {
         // Raw strings (including byte/C strings) must precede identifier lexing.
         let prefix = if source[i..].starts_with("br") || source[i..].starts_with("cr") {
             2
-        } else if bytes[i] == b'r' {
-            1
-        } else {
-            0
-        };
+        } else { usize::from(bytes[i] == b'r') };
         let mut quote = i + prefix;
         if prefix != 0 {
             while bytes.get(quote) == Some(&b'#') {

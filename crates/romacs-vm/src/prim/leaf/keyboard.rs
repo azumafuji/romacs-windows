@@ -110,7 +110,7 @@ impl Leaf<'_> {
     /// `romacs--take-key-repeats`: (REPEATS AFTER-PRESS LONGEST-HOLD-MS)
     /// from the attached host's display, else nil.
     pub(crate) fn take_key_repeats(&mut self) -> crate::prim::Out {
-        let Some(counts) = self.vm.with_host_input(|host| host.take_key_repeats()).flatten() else { return Ok(Value::NIL) };
+        let Some(counts) = self.vm.with_host_input(crate::host_input::HostInput::take_key_repeats).flatten() else { return Ok(Value::NIL) };
         let int = |n: u64| Value::integer(i64::try_from(n).unwrap_or(i64::MAX)).map_err(Fault::Error);
         let after_press = counts.after_press.iter().map(|&n| int(n)).collect::<std::result::Result<Vec<_>, _>>()?;
         let after_press = self.vector_from(after_press);

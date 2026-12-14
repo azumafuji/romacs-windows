@@ -24,6 +24,6 @@ impl Leaf<'_> {
         }
         // No name made yet: the one its key stands for, not the key.
         let key = self.symbol_key(value).ok_or_else(|| Fault::Wrong("symbolp", value))?;
-        Ok(self.read_symbol_name(value, key, |name| name.to_owned()))
+        Ok(self.read_symbol_name(value, key, crate::lstring::StrView::to_owned))
     }
 }

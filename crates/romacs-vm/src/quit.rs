@@ -987,7 +987,7 @@ impl Vm {
 
     pub(crate) fn host_input_pending(&mut self) -> bool {
         // A key a `switch-frame' went before is input not yet read.
-        self.deferred_event.is_some() || self.with_host_input(|host| host.input_pending()).unwrap_or(false)
+        self.deferred_event.is_some() || self.with_host_input(super::host_input::HostInput::input_pending).unwrap_or(false)
     }
 }
 

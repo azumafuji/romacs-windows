@@ -129,7 +129,7 @@ impl Leaf<'_> {
         }
         let readmax = {
             let symbol = self.intern("read-process-output-max");
-            self.variable_value(symbol)?.and_then(|v| v.integer_value()).unwrap_or(65536)
+            self.variable_value(symbol)?.and_then(Value::integer_value).unwrap_or(65536)
         };
         let mut process = Process::new(0, readmax.clamp(1, i64::from(i32::MAX)) as usize);
         let mark = self.vm.allocate_object(data::Object::Marker(Box::new(Marker {
@@ -525,7 +525,7 @@ impl Leaf<'_> {
             }
             let handshaking = channel.tls.as_deref().is_some_and(|s| s.active && s.stage == crate::tls::stage::HANDSHAKE_TRIED);
             if !connecting && handshaking && let Some(fd) = &channel.infd {
-                let out = if channel.tls.as_deref().is_some_and(|s| s.wants_write()) { libc::POLLOUT } else { 0 };
+                let out = if channel.tls.as_deref().is_some_and(crate::tls::Session::wants_write) { libc::POLLOUT } else { 0 };
                 fds.push((fd.as_raw_fd(), libc::POLLIN | out));
                 owners.push((proc, Wake::Handshake));
             } else if !connecting && (channel.reading || (just_this && proc == wait_proc)) && let Some(fd) = &channel.infd {

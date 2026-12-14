@@ -136,7 +136,7 @@ fn system_trust() -> &'static [CertificateDer<'static>] {
         ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"]
             .iter()
             .find_map(|path| {
-                let certs: Vec<_> = CertificateDer::pem_file_iter(path).ok()?.filter_map(|c| c.ok()).collect();
+                let certs: Vec<_> = CertificateDer::pem_file_iter(path).ok()?.filter_map(Result::ok).collect();
                 (!certs.is_empty()).then_some(certs)
             })
             .unwrap_or_default()
@@ -177,7 +177,7 @@ fn trust_store(params: &Params) -> Result<rustls::RootCertStore, BootError> {
 
 fn client_identity(params: &Params) -> Result<Option<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)>, BootError> {
     let Some((key, cert)) = params.keylist.first() else { return Ok(None) };
-    let certs = CertificateDer::pem_file_iter(cert).and_then(|i| i.collect::<Result<Vec<_>, _>>())
+    let certs = CertificateDer::pem_file_iter(cert).and_then(Iterator::collect::<Result<Vec<_>, _>>)
         .map_err(|_| BootError::Code(code::FILE_ERROR))?;
     let key = PrivateKeyDer::from_pem_file(key).map_err(|_| BootError::Code(code::FILE_ERROR))?;
     Ok(Some((certs, key)))

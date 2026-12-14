@@ -199,7 +199,7 @@ fn file_name_as_directory(cx, file: Value) -> Step {
         return Ok(Step::Call { f: handler, args: vec![operation, file], then: directory_file_returned, saved: vec![] });
     }
     let multibyte = cx.string_view(file)?.is_multibyte();
-    let mut bytes = cx.string_bytes(file)?.to_vec();
+    let mut bytes = cx.string_bytes(file)?;
     if bytes.is_empty() { bytes.extend_from_slice(b"./"); }
     else if bytes.last() != Some(&b'/') { bytes.push(b'/'); }
     Ok(Step::Done(cx.make_string(bytes, multibyte)))
@@ -219,7 +219,7 @@ fn directory_file_name(cx, directory: Value) -> Step {
         return Ok(Step::Call { f: handler, args: vec![operation, directory], then: directory_file_returned, saved: vec![] });
     }
     let multibyte = cx.string_view(directory)?.is_multibyte();
-    let mut bytes = cx.string_bytes(directory)?.to_vec();
+    let mut bytes = cx.string_bytes(directory)?;
     if !(bytes.len() == 2 && bytes[0] == b'/') {
         while bytes.len() > 1 && bytes.last() == Some(&b'/') { bytes.pop(); }
     }

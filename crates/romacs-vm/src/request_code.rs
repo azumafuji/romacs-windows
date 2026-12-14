@@ -474,20 +474,19 @@ mod tests {
         let mut vm = Vm::new();
         vm.eval_form_raw(&form(r#"["+",1,2]"#)).unwrap();
         let id = vm.request_code.live.iter().position(|live| !live).unwrap();
-        assert_eq!(vm.execute_raw(id).unwrap_err().to_string(), "invalid function");
+        assert_eq!(vm.execute_raw(id).unwrap_err(), "invalid function");
         assert_eq!(
-            vm.execute_rooted(id, &mut []).unwrap_err().to_string(),
+            vm.execute_rooted(id, &mut []).unwrap_err(),
             "invalid function"
         );
         assert_eq!(
             threaded::execute_args(&mut vm, id, &[])
-                .unwrap_err()
-                .to_string(),
+                .unwrap_err(),
             "invalid function"
         );
-        assert_eq!(vm.dump_ir(id).unwrap_err().to_string(), "invalid function");
+        assert_eq!(vm.dump_ir(id).unwrap_err(), "invalid function");
         assert_eq!(
-            vm.execute_raw(usize::MAX).unwrap_err().to_string(),
+            vm.execute_raw(usize::MAX).unwrap_err(),
             "invalid function"
         );
         let live = vm.compile(&form(r#"["+",20,22]"#)).unwrap();

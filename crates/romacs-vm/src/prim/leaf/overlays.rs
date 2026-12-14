@@ -40,7 +40,7 @@ impl Leaf<'_> {
 
     pub fn delete_all_overlays(&mut self, buffer: Value) -> std::result::Result<Value, Fault> {
         let buffer = self.decode_buffer(buffer)?;
-        self.vm.clear_overlay_index(buffer).map_err(|e| Fault::Error(e.to_string()))?;
+        self.vm.clear_overlay_index(buffer).map_err(Fault::Error)?;
         Ok(Value::NIL)
     }
 
@@ -69,7 +69,7 @@ impl Leaf<'_> {
             let Object::ByteBuffer(b) = self.vm.object(buffer).map_err(Fault::Error)? else {
                 unreachable!("decode_buffer validated the buffer")
             };
-            return Value::integer(b.restriction.start.0 as i64 + 1).map_err(|e| Fault::Error(e.to_string()));
+            return Value::integer(b.restriction.start.0 as i64 + 1).map_err(Fault::Error);
         };
         // GNU bounds the search below by BEGV, not above by ZV. POS can
         // lie outside the buffer, so clamp only for character-to-byte conversion.
@@ -79,7 +79,7 @@ impl Leaf<'_> {
             b.len_bytes().saturating_add(1)
         } else {
             b.byte_of_char(crate::coordinates::CharOffset((position - 1) as usize))
-                .map_err(|e| Fault::Error(e.to_string()))?
+                .map_err(Fault::Error)?
                 .0
         };
         let previous = b.store().overlays().previous_change(
@@ -89,9 +89,9 @@ impl Leaf<'_> {
         );
         let previous = b
             .char_of_byte(ByteOffset(previous))
-            .map_err(|e| Fault::Error(e.to_string()))?
+            .map_err(Fault::Error)?
             .0 as i64
             + 1;
-        Value::integer(previous).map_err(|e| Fault::Error(e.to_string()))
+        Value::integer(previous).map_err(Fault::Error)
     }
 }

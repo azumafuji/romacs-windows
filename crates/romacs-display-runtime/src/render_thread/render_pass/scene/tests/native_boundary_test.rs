@@ -102,7 +102,7 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
         render.compositor.child_frames.frames[&43].applied_frame_alpha,
         renderer.gpu_budget().pooled_bytes(),
         pressure.size(),
-        render.native_content_src.as_ref().map(|p| p.id())
+        render.native_content_src.as_ref().map(romacs_renderer_wgpu::SnapshotLease::id)
     );
     assert!(matches!(
         prepare_frame_targets(&mut renderer, &mut render, surface),

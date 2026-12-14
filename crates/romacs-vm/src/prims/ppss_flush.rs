@@ -18,7 +18,7 @@ struct Planned { beg: i64, done: i64, cells: [(Value, Option<Flush>); 2] }
 
 fn planned(cx: &mut Leaf<'_>, args: &[Value]) -> Answer<Option<Planned>> {
     let Some(beg) = args.first().and_then(|v| v.integer_value()) else { return Ok(None) };
-    let Some(done) = value_of(cx, Known::SyntaxPropertizeDone)?.and_then(|v| v.integer_value()) else { return Ok(None) };
+    let Some(done) = value_of(cx, Known::SyntaxPropertizeDone)?.and_then(Value::integer_value) else { return Ok(None) };
     let (Some(wide), Some(narrow)) = (value_of(cx, Known::SyntaxPpssWide)?, value_of(cx, Known::SyntaxPpssNarrow)?) else {
         return Ok(None);
     };

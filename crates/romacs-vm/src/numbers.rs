@@ -478,7 +478,7 @@ impl Vm {
             return Ok(Value::TRUE);
         }
         if n == 0 {
-            return Value::integer(if p == Mul { 1 } else { 0 });
+            return Value::integer(i64::from(p == Mul));
         }
         if n == 2 && matches!(p, Add | Sub | Mul | Div) {
             return self.numeric_binary(p, self.mutator.stack[start], self.mutator.stack[start + 1]);

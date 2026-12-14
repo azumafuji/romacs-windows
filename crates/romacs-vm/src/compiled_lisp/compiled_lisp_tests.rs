@@ -168,7 +168,7 @@ fn char_tables_keep_identity_and_refuse_what_runs_cannot_keep() {
         let form = vm.expansion_form(datum, 0).unwrap();
         let mut names = unit::Names::default();
         let refused = vm.compile_unit(&form, NameSet::default(), &mut names).expect_err(why);
-        assert!(refused.to_string().contains("cannot be serialised") && refused.to_string().contains(why), "{refused}");
+        assert!(refused.contains("cannot be serialised") && refused.contains(why), "{refused}");
     }
 }
 

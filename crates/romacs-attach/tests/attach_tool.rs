@@ -413,7 +413,7 @@ fn text_that_looks_like_an_image_goes_as_text() {
 fn stripping_converts_what_it_cannot_strip_and_conversion_follows_the_rule() {
     let dir = tempfile::tempdir().unwrap();
     let src = write(dir.path(), "a.tiff", &encoded(&picture(12, 8), image::ImageFormat::Tiff));
-    let formats = |f: &[&str]| f.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let formats = |f: &[&str]| f.iter().map(ToString::to_string).collect::<Vec<_>>();
     let out = prepare(&src, &dir.path().join("store"),
                       &Options { strip: true, formats: formats(&["png", "tiff"]), ..Default::default() }).unwrap();
     assert_eq!((out.mime, out.size), (Some("image/png"), Some((12, 8))));

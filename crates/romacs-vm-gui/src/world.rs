@@ -260,7 +260,7 @@ pub fn build_here(world: &World) -> Result<(), String> {
 fn build_and_exit(world: &World) -> ! {
     let result = build(world);
     if let Err(error) = &result { eprintln!("romacs-world: build failed: {error}"); }
-    std::process::exit(if result.is_ok() { 0 } else { 1 })
+    std::process::exit(i32::from(result.is_err()))
 }
 
 /// The warning a session shows once when its world store cannot be used

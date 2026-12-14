@@ -177,7 +177,7 @@ mod tests {
             let mut vm = Vm::new();
             INDEX_WORK.with(|work| work.set(0));
             let entry = vm.compile_source(&source).unwrap();
-            let work = INDEX_WORK.with(|work| work.get());
+            let work = INDEX_WORK.with(std::cell::Cell::get);
             assert_eq!(vm.execute_raw(entry).unwrap().as_integer().unwrap(), 7);
             if let Some(prior) = previous {
                 assert!(

@@ -236,7 +236,7 @@ impl Started {
             Some(l) => l.status(),
             None => "GNU Lisp not loaded (the default; --loadup runs loadup.el); every journey key is a romacs stand-in".into(),
         };
-        if let Some(stop) = self.loadup.as_ref().and_then(|l| l.gnu_would_stop()) {
+        if let Some(stop) = self.loadup.as_ref().and_then(super::loadup::Loadup::gnu_would_stop) {
             text.push_str(&format!("; GNU's own dump would have stopped at {stop}"));
         }
         if self.launch != Launch::GnuOnly {
@@ -1741,7 +1741,7 @@ mod tests {
             if modified { printed(&mut vm, "(insert \"local edit\")"); }
             std::fs::write(&file, "external edit\n").unwrap();
             let before = printed(&mut vm, "(buffer-string)");
-            let outcome = vm.eval_source("(romacs-gui-save-buffer)").map(|_| ()).map_err(|e| e.to_string());
+            let outcome = vm.eval_source("(romacs-gui-save-buffer)").map(|_| ());
             assert_eq!(std::fs::read_to_string(&file).unwrap(), "external edit\n", "save overwrote an external writer (modified={modified}, outcome={outcome:?})");
             assert_eq!(printed(&mut vm, "(buffer-string)"), before);
             if modified { assert_eq!(printed(&mut vm, "(car romacs-gui-pending)"), "save", "dirty supersession must prompt"); }
@@ -2377,7 +2377,7 @@ mod tests {
         let dir = lisp_dir().canonicalize().unwrap();
         let owned = runtime_of(&dir).unwrap().to_path_buf();
         let (gnu_only, loadup) = on_evaluator(move || {
-            let query = |vm: &mut Vm, form: &str| vm.eval_source(form).and_then(|v| v.display()).unwrap_or_else(|e| format!("ERR {e}"));
+            let query = |vm: &mut Vm, form: &str| vm.eval_source(form).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("ERR {e}"));
             let (mut vm, loadup) = crate::test_world::chain(crate::test_world::Boot::GNU_ONLY);
             resume_loadup(&mut vm, Launch::GnuOnly, loadup).unwrap();
             let gnu_only = query(&mut vm, "(list (fboundp 'gnosis-dashboard) (featurep 'romacs-bundled-autoloads))");
@@ -2627,7 +2627,7 @@ mod tests {
             let (mut vm, loadup) = crate::test_world::chain(crate::test_world::Boot::GNU_ONLY);
             resume_loadup(&mut vm, Launch::GnuOnly, loadup).unwrap();
             let found = vm.eval_source("(locate-file-internal \"package-x\" load-path '(\".elc\" \".el\"))")
-                .and_then(|v| v.display()).map_err(|e| e.to_string());
+                .and_then(romacs_vm::Local::display);
             assert_eq!(found,
                 Ok(lisp_string(&in_vm.join("obsolete/package-x.el").to_string_lossy())),
                 "locate-file-internal: load-path must resolve GNU before bundled Lisp after loadup");

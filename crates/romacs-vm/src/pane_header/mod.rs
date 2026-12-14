@@ -237,7 +237,7 @@ impl Vm {
                 && let Ok((old_buf, r3)) = self.cons_pair(r2) && let Ok((old_sel, _)) = self.cons_pair(r3)
             {
                 if let Some(pt) = saved_pt && self.buffer_state(buf_v).is_ok_and(|b| b.live) { let _ = self.set_buffer_point_clamped(buf_v, pt); }
-                if self.window(old_sel).is_ok_and(|w| w.live()) { self.frame_mut(self.frame_value_peek())?.selected = old_sel; }
+                if self.window(old_sel).is_ok_and(super::super::window::Window::live) { self.frame_mut(self.frame_value_peek())?.selected = old_sel; }
                 if self.buffer_state(old_buf).is_ok_and(|b| b.live) { self.set_buffer_cell(old_buf); }
             }
         }

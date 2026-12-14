@@ -138,7 +138,7 @@ fn style_face_name(cx: &mut Leaf<'_>, slot: usize, value: Value) -> Option<Strin
     let table = table(slot);
     let row = (value.integer_value()? >> 4 & 0xF) as usize;
     match table.get(row) {
-        Some((_, names)) => names.first().map(|name| name.to_string()),
+        Some((_, names)) => names.first().map(ToString::to_string),
         None => style_name(cx, slot, value),
     }
 }
@@ -282,7 +282,7 @@ fn put_extra(cx: &mut Leaf<'_>, font: Value, prop: Value, value: Value) -> std::
     // Ordered as string-lessp orders the names (font.c), not by their keys.
     let at = entries.iter().position(|&entry| {
         let key = cx.pair(entry).map_or(Value::NIL, |(key, _)| key);
-        cx.string_order(prop, key).is_ok_and(|order| order.is_lt())
+        cx.string_order(prop, key).is_ok_and(std::cmp::Ordering::is_lt)
     }).unwrap_or(entries.len());
     let entry = cx.cons(prop, value);
     entries.insert(at, entry);
@@ -1125,7 +1125,7 @@ fn find_font(cx, font_spec: Value; optional frame: Value) {
 defsubr! { name = "font-family-list", gnu = "font.c:4442", effect = Reads,
 fn font_family_list(cx; optional frame: Value) {
     cx.windows().check_live_frame(frame)?;
-    let families = cx.with_font_host(|host| host.font_families()).unwrap_or_default();
+    let families = cx.with_font_host(crate::display_host::DisplayHost::font_families).unwrap_or_default();
     let mut list = Value::NIL;
     for family in families.iter().rev() { let name = cx.string(family); list = cx.cons(name, list); }
     Ok(list)
@@ -1379,7 +1379,7 @@ fn font_get_glyphs(cx, font_object: Value, from: Value, to: Value; optional obje
 // from them goes, as free_realized_fontsets.
 defsubr! { name = "clear-font-cache", gnu = "font.c:4576", effect = Global,
 fn clear_font_cache(cx) {
-    cx.with_font_host(|host| host.clear_font_cache());
+    cx.with_font_host(crate::display_host::DisplayHost::clear_font_cache);
     cx.forget_font_objects();
     cx.fontsets_mut().touch();
     cx.note_fontset_change();

@@ -467,7 +467,7 @@ fn pending_dirty_primary_window_is_not_redrawable_active_work() {
         !app.frame_windows
             .windows
             .values()
-            .any(|window_state| window_state.has_presentable_dirty_content()),
+            .any(super::frame_windows::GuiFrameWindowState::has_presentable_dirty_content),
         "a pending window has no native surface to receive RedrawRequested"
     );
 }
@@ -483,7 +483,7 @@ fn adopt_primary_window_command_updates_existing_primary_render_state_identity()
         &device,
         app.frame_windows
             .primary_window()
-            .map_or(1.0, |ws| ws.scale_factor()),
+            .map_or(1.0, super::frame_windows::GuiFrameWindowState::scale_factor),
     );
     if let Some(window_state) = app.frame_windows.primary_window_mut() {
         window_state.render = __render;
@@ -514,7 +514,7 @@ fn adopted_primary_pointer_target_uses_real_frame_id() {
         &device,
         app.frame_windows
             .primary_window()
-            .map_or(1.0, |ws| ws.scale_factor()),
+            .map_or(1.0, super::frame_windows::GuiFrameWindowState::scale_factor),
     );
     if let Some(window_state) = app.frame_windows.primary_window_mut() {
         window_state.render = __render;

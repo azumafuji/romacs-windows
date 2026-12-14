@@ -408,7 +408,7 @@ impl Shared {
 fn attach(shared: &Arc<Mutex<Shared>>, mut stream: UnixStream, request: &Json, harness: bool) -> Option<u64> {
     let from = request.pointer("/attach/from").and_then(Json::as_u64).unwrap_or(0);
     let steal = request.pointer("/attach/steal").and_then(Json::as_bool).unwrap_or(false);
-    let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+    let mut shared = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if shared.attached.is_some() && !steal {
         let _ = writeln!(stream, "{}", json!({"refused": "attached", "pid": std::process::id()}));
         return None;
@@ -503,7 +503,7 @@ fn serve(shared: Arc<Mutex<Shared>>, stream: UnixStream, harness: bool) {
     for line in lines.map_while(Result::ok) {
         let Ok(request) = serde_json::from_str::<Json>(&line) else { continue };
         if let Some(note) = request.get("note") {
-            if !shared.lock().unwrap_or_else(|e| e.into_inner()).note(id, note) { return; }
+            if !shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).note(id, note) { return; }
             continue;
         }
         if !harness { continue; }
@@ -511,10 +511,10 @@ fn serve(shared: Arc<Mutex<Shared>>, stream: UnixStream, harness: bool) {
         // The harness's stdin first, then the journal briefly: lines are
         // journaled in the order they are written, and a writer blocked on
         // a full stdin never holds the journal (the output, the exit).
-        let stdin = shared.lock().unwrap_or_else(|e| e.into_inner()).stdin.clone();
-        let mut stdin = stdin.lock().unwrap_or_else(|e| e.into_inner());
+        let stdin = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).stdin.clone();
+        let mut stdin = stdin.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let seq = {
-            let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+            let mut shared = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             // A server whose attachment was stolen writes nothing more, nor
             // one whose harness's exit is journaled: a line written now
             // would have no record.
@@ -527,12 +527,12 @@ fn serve(shared: Arc<Mutex<Shared>>, stream: UnixStream, harness: bool) {
         let written = stdin.as_mut().map(|stdin| writeln!(stdin, "{text}").and_then(|()| stdin.flush()));
         // Still holding the stdin: the next line's records come after these.
         if matches!(written, Some(Ok(()))) {
-            shared.lock().unwrap_or_else(|e| e.into_inner()).written(seq);
+            shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).written(seq);
         } else {
             eprintln!("romacs-agent-host: harness stdin closed");
         }
     }
-    let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+    let mut shared = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if shared.attached.as_ref().map(|(attached, _)| *attached) == Some(id) { shared.attached = None; }
 }
 
@@ -692,7 +692,7 @@ fn run(config: Config) -> Result<i32, String> {
         let writing = shared.clone();
         std::thread::spawn(move || {
             if writer.as_mut().is_some_and(|w| w.write_all(text.as_bytes()).and_then(|()| w.flush()).is_ok()) {
-                writing.lock().unwrap_or_else(|e| e.into_inner()).written(seq);
+                writing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).written(seq);
             }
             drop(writer);
         });
@@ -724,10 +724,10 @@ fn run(config: Config) -> Result<i32, String> {
                 }
                 if batch.len() >= OUTPUT_BATCH || !reader.buffer().contains(&b'\n') { break; }
             }
-            reading.lock().unwrap_or_else(|e| e.into_inner()).output(&batch);
+            reading.lock().unwrap_or_else(std::sync::PoisonError::into_inner).output(&batch);
             batch.clear();
         }
-        if !batch.is_empty() { reading.lock().unwrap_or_else(|e| e.into_inner()).output(&batch); }
+        if !batch.is_empty() { reading.lock().unwrap_or_else(std::sync::PoisonError::into_inner).output(&batch); }
         let _ = drained_tx.send(());
     });
     let status = wait_while_kept(&mut child, &config.dir)?;
@@ -735,7 +735,7 @@ fn run(config: Config) -> Result<i32, String> {
     // its stdout open.
     let _ = drained.recv_timeout(std::time::Duration::from_secs(1));
     let code = status.code().unwrap_or(128 + std::os::unix::process::ExitStatusExt::signal(&status).unwrap_or(0));
-    shared.lock().unwrap_or_else(|e| e.into_inner()).exit(code);
+    shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).exit(code);
     let _ = std::fs::remove_file(&config.socket);
     Ok(0)
 }
@@ -756,7 +756,7 @@ fn run_notes(config: &Config, listener: UnixListener, store: Store, seq: u64) ->
     let start = std::time::Instant::now();
     loop {
         std::thread::sleep(std::time::Duration::from_millis(50));
-        let shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+        let shared = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let had = shared.next_attachment > 0;
         if shared.attached.is_none() && (had || start.elapsed() > NOTES_WAIT) { break; }
     }

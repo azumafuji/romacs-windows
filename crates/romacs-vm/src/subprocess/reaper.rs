@@ -82,7 +82,7 @@ impl Reaper {
         loop {
             let (fds, timeout) = {
                 let state = self.lock();
-                let fds: Vec<_> = std::iter::once(wake.as_raw_fd()).chain(state.orphans.iter().filter_map(|o| o.pidfd.as_ref().map(|fd| fd.as_raw_fd()))).map(|fd| (fd, libc::POLLIN)).collect();
+                let fds: Vec<_> = std::iter::once(wake.as_raw_fd()).chain(state.orphans.iter().filter_map(|o| o.pidfd.as_ref().map(rustix::fd::AsRawFd::as_raw_fd))).map(|fd| (fd, libc::POLLIN)).collect();
                 (fds, state.orphans.iter().any(|o| o.pidfd.is_none()).then(|| std::time::Duration::from_millis(100)))
             };
             let _ = poll(&fds, timeout);

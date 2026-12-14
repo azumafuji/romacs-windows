@@ -1021,7 +1021,7 @@ mod tests {
         let (org, calendar, absent, nested, path) = on_evaluator(move || {
             let mut vm = Vm::new();
             drive(&mut vm, &in_vm).unwrap();
-            let mut ask = |s: &str| vm.eval_source(s).and_then(|v| v.display())
+            let mut ask = |s: &str| vm.eval_source(s).and_then(romacs_vm::Local::display)
                 .unwrap_or_else(|e| format!("lookup error: {e}"));
             let found = (ask("(locate-file-internal \"org\" load-path '(\".elc\" \".el\"))"), ask("(locate-file-internal \"calendar\" load-path '(\".elc\" \".el\"))"),
                          ask("(list (locate-file-internal \"xterm\" load-path '(\".elc\" \".el\")) (locate-file-internal \"analyze\" load-path '(\".elc\" \".el\")) (locate-file-internal \"latin-pre\" load-path '(\".elc\" \".el\")))"),

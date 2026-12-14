@@ -367,7 +367,7 @@ impl Vm {
                 .collect::<Result<Vec<_>>>()?;
             return Ok(self.allocate_object(data::unibyte_object(b)));
         }
-        if n != if p == BufferString { 0 } else { 1 } {
+        if n != usize::from(p != BufferString) {
             return Err("wrong primitive arity".into());
         }
         if p == EncodeUtf8 {

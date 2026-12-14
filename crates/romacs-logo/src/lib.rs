@@ -175,7 +175,7 @@ struct Layout {
 /// VIEW's layout, from a small cache: a frame of the same view reuses it.
 fn layout(view: View) -> Arc<Layout> {
     static CACHE: Mutex<Vec<Arc<Layout>>> = Mutex::new(Vec::new());
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(found) = cache.iter().find(|l| l.view == view) { return found.clone(); }
     let made = Arc::new(lay_out(view));
     cache.insert(0, made.clone());

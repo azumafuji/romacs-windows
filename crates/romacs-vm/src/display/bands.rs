@@ -190,7 +190,7 @@ impl Vm {
         self.display_state.formatting_band -= 1;
         // unwind_format_mode_line: the old selection, if it lives, then the old current buffer.
         let old = self.var(saved_window);
-        if self.window(old).is_ok_and(|w| w.live()) { self.select_window_value(old, false)?; }
+        if self.window(old).is_ok_and(super::super::window::Window::live) { self.select_window_value(old, false)?; }
         if self.buffer_state(self.var(saved_buffer)).is_ok_and(|b| b.live) {
             self.set_buffer_cell(self.var(saved_buffer));
         }

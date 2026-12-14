@@ -69,7 +69,7 @@ impl Vm {
         let mut windows = Vec::new();
         if self.window_leaves(f.root, &mut windows).is_err() { return Vec::new(); }
         if mini { windows.push(f.minibuffer); }
-        windows.retain(|&w| self.window(w).is_ok_and(|w| w.live()));
+        windows.retain(|&w| self.window(w).is_ok_and(super::window::Window::live));
         windows
     }
 

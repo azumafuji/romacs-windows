@@ -449,7 +449,7 @@ fn boot(store: Option<PathBuf>, wait: bool) -> Result<Vm, String> {
                 Ok(len) => romacs_vm::host::event_line("romacs-world", &serde_json::json!({"event": "world-build", "ok": true, "image_bytes": len})),
                 Err(error) => eprintln!("romacs-world: build failed: {error}"),
             }
-            std::process::exit(if result.is_ok() { 0 } else { 1 })
+            std::process::exit(i32::from(result.is_err()))
         }
         Launch::Chain { reason } => {
             diagnose(&serde_json::json!({"mode": "source", "reason": reason}));

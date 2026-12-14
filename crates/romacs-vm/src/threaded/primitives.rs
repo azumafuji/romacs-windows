@@ -201,7 +201,7 @@ fn display_error(e: &mut Engine<'_>, start: usize, argc: usize) {
     };
     // Taken before the data list is built, for the unhandled-signal
     // diagnostic, which still reports the author's text.
-    e.error = e.vm.source_string(message).ok().map(|s| s.to_owned());
+    e.error = e.vm.source_string(message).ok().map(ToOwned::to_owned);
     let condition = e.vm.intern("error");
     let data = e.vm.list_value(&[message]);
     e.escape = Some(Escape::Signal(condition, data));

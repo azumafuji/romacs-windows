@@ -160,7 +160,7 @@ pub(super) fn nested_with_room<'a, 'b, B: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: G
 /// destination register of the instruction at DEST, when given. False with
 /// its escape pending.
 fn debugger_lent<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, form: &Form, dest: Option<Pc<'_>>) -> bool {
-    nested_with_room(m, gc, Nested::Form(form), dest.map(|pc| pc.a()), |e, dest, value| {
+    nested_with_room(m, gc, Nested::Form(form), dest.map(super::lend::Pc::a), |e, dest, value| {
         if let Some(dest) = dest { e.set_reg(dest, value); }
     })
 }

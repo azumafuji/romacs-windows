@@ -760,7 +760,7 @@ usage: romacs-vm-gui [--loadup | --gnu-lisp | --no-gnu-lisp] [OPTION...] [FILE..
 /// A session marks on several threads. Only sessions ask: an isolate worker
 /// and the tools may fork, and must hold no thread.
 fn use_collector_threads() {
-    romacs_vm::set_gc_workers(std::thread::available_parallelism().map_or(1, |n| n.get()).min(8));
+    romacs_vm::set_gc_workers(std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(8));
 }
 
 fn main() {
@@ -1249,7 +1249,7 @@ fn loadup_report(exprs: Vec<String>) -> Result<(), String> {
         eprintln!("romacs: {} ({:.1}s); GNU's dump would stop at {}", report.status(), report.seconds,
                   report.gnu_would_stop().unwrap_or_else(|| "nothing".into()));
         for expr in exprs {
-            let printed = vm.eval_source(&expr).and_then(|v| v.display());
+            let printed = vm.eval_source(&expr).and_then(romacs_vm::Local::display);
             println!("eval\t{expr}\t{}", match printed { Ok(p) => p, Err(e) => format!("ERROR {e}") });
         }
         Ok(())

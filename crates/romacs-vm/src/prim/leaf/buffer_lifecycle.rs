@@ -258,7 +258,7 @@ impl Leaf<'_> {
     /// `Fkill_buffer`): an interactive session, no keyboard macro running,
     /// BUFFER visiting a file and modified since its last save.
     pub(crate) fn kill_asks_to_save(&mut self, buffer: Value) -> std::result::Result<bool, Fault> {
-        if !self.vm.buffer_names_a_file(buffer) || !self.buffer_state(buffer).is_some_and(|s| s.modified()) {
+        if !self.vm.buffer_names_a_file(buffer) || !self.buffer_state(buffer).is_some_and(crate::bytes::BufferState::modified) {
             return Ok(false);
         }
         let quiet = |cx: &mut Self, name: &str| -> std::result::Result<bool, Fault> {
@@ -276,7 +276,7 @@ impl Leaf<'_> {
     /// BUFFER's file truename when a kill unlocks it (`unlock_buffer`): it is
     /// modified and has one.
     pub(crate) fn kill_unlocks(&mut self, buffer: Value) -> std::result::Result<Option<Value>, Fault> {
-        if !self.buffer_state(buffer).is_some_and(|s| s.modified()) { return Ok(None); }
+        if !self.buffer_state(buffer).is_some_and(crate::bytes::BufferState::modified) { return Ok(None); }
         let symbol = self.known_symbol(Known::BufferFileTruename);
         let truename = self.buffer_local_read(symbol, buffer)?;
         Ok(self.is_readable_string(truename).then_some(truename))

@@ -38,7 +38,7 @@ impl WidthRule {
             0x20..=0x7e => 1,
             0x80.. => {
                 let width = self.table.iter().chain(&self.parents).map(|t| t.get(c as usize)).find(|&w| w != Value::NIL);
-                width.and_then(|w| w.integer_value()).map_or(1, |w| if (0..=1000).contains(&w) { w as usize } else { 1000 })
+                width.and_then(Value::integer_value).map_or(1, |w| if (0..=1000).contains(&w) { w as usize } else { 1000 })
             }
             0x09 => self.tab,
             0x0a => 0,

@@ -307,7 +307,7 @@ impl Vm {
         if buf != dormant {
             return Ok(());
         }
-        let last_pos = self.marker_position_value(marker).ok().and_then(|v| v.integer_value());
+        let last_pos = self.marker_position_value(marker).ok().and_then(Value::integer_value);
         if let Some(a) = anchor
             && self.live_buffer_value(dormant)
         {

@@ -5,7 +5,7 @@ impl Leaf<'_> {
     pub(crate) fn process_start(&mut self, argv: Value, input: Value, directory: Value, seconds: i64) -> Out {
         let values = self.vm.list_values(argv).map_err(Fault::Error)?;
         let argv = values.into_iter().map(|v| self.string_text(v)).collect::<std::result::Result<Vec<_>, _>>()?;
-        let input = self.string_view(input)?.bytes.to_vec();
+        let input = self.string_view(input)?.bytes;
         let directory = std::path::PathBuf::from(self.string_text(directory)?);
         let seconds = u64::try_from(seconds).map_err(|_| Fault::Error("Invalid process timeout".into()))?;
         let request = crate::process_jobs::Request { argv, input, directory, timeout: std::time::Duration::from_secs(seconds) };

@@ -514,7 +514,7 @@ fn sorted_for_rendering_same_z_order_is_stable_count() {
     let order = mgr.sorted_for_rendering();
     assert_eq!(order.len(), 3);
     let mut sorted = order.to_vec();
-    sorted.sort();
+    sorted.sort_unstable();
     assert_eq!(sorted, vec![1, 2, 3]);
 }
 

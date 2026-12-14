@@ -47,7 +47,7 @@ pub fn load(vm: &mut Vm, path: &Path) -> Result<bool, String> {
     if !answer.is_t() { return Err(named(path, &String::from_utf8_lossy(answer.bytes()?))); }
     // The loader's error names the file already (`FILE: line N form M:
     // ...`); one that does not is named once here.
-    vm.load_file(path).map_err(|error| named(path, &error.to_string()))?;
+    vm.load_file(path).map_err(|error| named(path, &error))?;
     Ok(true)
 }
 

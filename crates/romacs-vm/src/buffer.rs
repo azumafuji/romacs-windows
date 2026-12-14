@@ -569,14 +569,14 @@ impl Vm {
     pub(crate) fn byte_position(&self, buffer: Value, position: i64) -> std::result::Result<ByteOffset, Fault> {
         let index = usize::try_from(position - 1).map_err(|_| Fault::Error("position out of range".into()))?;
         match self.object_if(buffer) {
-            Some(Object::Buffer(b)) => b.byte_of_char(CharOffset(index)).map_err(|e| Fault::Error(e.to_string())),
+            Some(Object::Buffer(b)) => b.byte_of_char(CharOffset(index)).map_err(Fault::Error),
             _ => Ok(ByteOffset(index)),
         }
     }
     /// The character position of byte AT in BUFFER.
     pub(crate) fn char_position(&self, buffer: Value, at: ByteOffset) -> std::result::Result<i64, Fault> {
         match self.object_if(buffer) {
-            Some(Object::Buffer(b)) => Ok(b.char_of_byte(at).map_err(|e| Fault::Error(e.to_string()))?.0 as i64 + 1),
+            Some(Object::Buffer(b)) => Ok(b.char_of_byte(at).map_err(Fault::Error)?.0 as i64 + 1),
             _ => Ok(at.0 as i64 + 1),
         }
     }

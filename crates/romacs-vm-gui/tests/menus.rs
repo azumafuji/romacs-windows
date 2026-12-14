@@ -12,7 +12,7 @@ const META: i64 = 1 << 27;
 type Engine = std::rc::Rc<std::cell::RefCell<romacs_layout::LayoutEngine>>;
 
 fn printed(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"))
+    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("VM-ERROR {e}"))
 }
 
 fn paint(vm: &mut Vm, engine: &Engine) {

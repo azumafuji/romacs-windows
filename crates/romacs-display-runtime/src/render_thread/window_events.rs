@@ -116,7 +116,7 @@ impl RenderApp {
         let dirty = self
             .frame_windows
             .get(emacs_fid)
-            .is_some_and(|window_state| window_state.has_presentable_dirty_content());
+            .is_some_and(super::frame_windows::GuiFrameWindowState::has_presentable_dirty_content);
         let id = super::frame_sched::NativeWindowId(emacs_fid);
         *plan = self.frame_coordinator.platform_redraw_plan(id, plan.tick, dirty);
         if !plan.should_present {

@@ -793,7 +793,7 @@ impl Vm {
         // Text a multibyte buffer cannot hold is refused, named at the
         // position it would have from FROM, before undo records anything
         // or point moves.
-        if bytes.is_none() && let Some(view) = self.str_view(text).filter(|view| view.is_multibyte()) {
+        if bytes.is_none() && let Some(view) = self.str_view(text).filter(super::lstring::StrView::is_multibyte) {
             crate::text::check_held(view.bytes(), from as usize).map_err(Fault::Error)?;
         }
         if self.undo_list_of(index) != Value::TRUE {

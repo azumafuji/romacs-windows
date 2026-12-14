@@ -384,7 +384,7 @@ pub(crate) fn spawn(spec: &Spawn<'_>) -> io::Result<i32> {
         let fds = [duplicate_above_stdio(spec.stdin)?, duplicate_above_stdio(spec.stdout)?, duplicate_above_stdio(spec.stderr)?];
         let env: Vec<Vec<u8>> = spec.env.iter().filter(|e| e.contains(&b'=')).cloned().collect();
         // HOST(via process_spawn): spawned by the primitive (prim/leaf/process.rs)
-        let pid = crate::host::spawn_child(spec.argv, &env, spec.dir, fds.each_ref().map(|fd| fd.as_raw_fd()))?;
+        let pid = crate::host::spawn_child(spec.argv, &env, spec.dir, fds.each_ref().map(rustix::fd::AsRawFd::as_raw_fd))?;
         crate::isolate::child_spawned(pid);
         return Ok(pid);
     }

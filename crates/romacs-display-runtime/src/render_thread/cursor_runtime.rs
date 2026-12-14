@@ -53,7 +53,7 @@ impl RenderApp {
         if !self
             .frame_windows
             .primary_window()
-            .is_some_and(|ws| ws.ime_enabled())
+            .is_some_and(super::frame_windows::GuiFrameWindowState::ime_enabled)
             && !self
                 .frame_windows
                 .primary_window()

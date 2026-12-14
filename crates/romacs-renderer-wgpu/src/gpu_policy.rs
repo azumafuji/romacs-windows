@@ -15,7 +15,7 @@ static MAKING_INSTANCE: Mutex<()> = Mutex::new(());
 /// one per device-loss recovery, after the last is gone; tests share one
 /// (`test_gpu`).
 pub fn new_instance(descriptor: wgpu::InstanceDescriptor) -> wgpu::Instance {
-    let _one_at_a_time = MAKING_INSTANCE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _one_at_a_time = MAKING_INSTANCE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     wgpu::Instance::new(descriptor)
 }
 

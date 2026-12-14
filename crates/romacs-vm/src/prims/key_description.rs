@@ -146,7 +146,7 @@ fn modified_character(mut c: i64, mut bits: i64) -> Vec<u8> {
 /// never its escaped key; None when V is no symbol.
 fn symbol_name_text(cx: &Leaf<'_>, v: Value) -> Option<crate::lstring::OwnedStr> {
     let key = cx.symbol_key(v)?;
-    Some(cx.read_symbol_name(v, key, |name| name.to_owned()))
+    Some(cx.read_symbol_name(v, key, crate::lstring::StrView::to_owned))
 }
 
 /// BYTES as GNU's `build_string` makes them a string: multibyte only when

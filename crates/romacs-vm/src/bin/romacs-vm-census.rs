@@ -186,7 +186,7 @@ fn main() {
     });
     if report["ok"] == false && let Some(source) = cause {
         let replay = format!("(condition-case census--replay {source} (error census--replay))");
-        let replayed = vm.catching(|vm| vm.eval_source(&replay).and_then(|v| v.display()));
+        let replayed = vm.catching(|vm| vm.eval_source(&replay).and_then(romacs_vm::Local::display));
         if let Ok(replay_result) = replayed {
             let text = match replay_result { Ok(text) => text, Err(error) => error };
             report["diagnostic_condition"] = text.clone().into();
@@ -212,7 +212,7 @@ fn main() {
                     let stub = format!("(let ((s (intern {name}))) (unless (fboundp s) (fset s (lambda (&rest census--args) (error {marker})))))");
                     let _ = vm.eval_source(&stub);
                 }
-                if let Ok(result) = vm.catching(|vm| vm.eval_source(&replay).and_then(|v| v.display())) {
+                if let Ok(result) = vm.catching(|vm| vm.eval_source(&replay).and_then(romacs_vm::Local::display)) {
                     report["candidate_replay"] = result.unwrap_or_else(|e| e).into();
                 }
             }

@@ -160,7 +160,7 @@ impl Leaf<'_> {
             }
             standard
         } else { current };
-        Ok(roots[if down { 0 } else { 1 }])
+        Ok(roots[usize::from(!down)])
     }
 
     /// The current buffer's case-canon table, the one completion folds with.
@@ -203,7 +203,7 @@ impl Leaf<'_> {
     pub(crate) fn case_table(&mut self, down: bool) -> std::result::Result<super::casing::CaseTable, Fault> {
         let table = self.current_case_mapping(down)?;
         self.vm.flatten_table(table);
-        let native = self.native_case_mapping(table, if down { 0 } else { 1 });
+        let native = self.native_case_mapping(table, usize::from(!down));
         Ok(super::casing::CaseTable { table, native, down })
     }
 

@@ -132,7 +132,7 @@ impl Windows<'_> {
     fn change_states(&mut self, frame: Value) -> std::result::Result<Vec<State>, Fault> {
         let mut windows = vec![];
         self.frame_windows(frame, &mut windows)?;
-        windows.retain(|&window| self.get(window).is_ok_and(|w| w.live()));
+        windows.retain(|&window| self.get(window).is_ok_and(super::Window::live));
         windows.into_iter().map(|window| {
             let (buffer, width, height) = { let w = self.get(window)?; (w.buffer, w.width, w.height) };
             let body_width = self.window_body_size(window, Value::TRUE, true)?;

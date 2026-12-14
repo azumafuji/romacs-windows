@@ -17,7 +17,7 @@ fn list_system_processes(cx) -> Step {
     };
     // directory_files_internal's "[0-9]+" matches, in the order read,
     // each through string-to-number.
-    let pids: Vec<i64> = entries.filter_map(|e| e.ok()).map(|e| e.file_name())
+    let pids: Vec<i64> = entries.filter_map(std::result::Result::ok).map(|e| e.file_name())
         .filter_map(|name| name.to_str().filter(|n| n.bytes().any(|c| c.is_ascii_digit())).map(leading_number))
         .collect();
     let mut list = Value::NIL;

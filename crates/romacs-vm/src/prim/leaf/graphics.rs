@@ -178,7 +178,7 @@ impl Leaf<'_> {
         if file.is_some() { return Ok(data.is_none()) }
         let Some(data) = data else { return Ok(false) };
         if self.vm.str_view(data).is_some_and(|s| xbm_file_p(s.bytes())) { return Ok(true) }
-        let dim = |key: &str| spec.get(key).and_then(|v| v.integer_value());
+        let dim = |key: &str| spec.get(key).and_then(Value::integer_value);
         let (Some(width), Some(height)) = (dim(":data-width"), dim(":data-height")) else { return Ok(false) };
         let stride = dim(":stride").unwrap_or(width);
         Ok(match self.kind(data) {
@@ -399,7 +399,7 @@ impl Leaf<'_> {
         } else {
             spec.get(":data").and_then(|d| self.vm.str_view(d)).map_or(vec![], |s| s.bytes().to_vec())
         };
-        let index = spec.get(":index").and_then(|v| v.integer_value()).unwrap_or(0).max(0) as usize;
+        let index = spec.get(":index").and_then(Value::integer_value).unwrap_or(0).max(0) as usize;
         Ok(gif_frame_extensions(&bytes, index))
     }
 
@@ -440,7 +440,7 @@ impl Leaf<'_> {
         let ascent = if ascent_spec.is_some_and(|a| a == self.intern("center")) {
             (tall + env.font_ascent - env.font_descent + 1) / 2
         } else {
-            let percent = ascent_spec.and_then(|a| a.integer_value()).unwrap_or(50);
+            let percent = ascent_spec.and_then(Value::integer_value).unwrap_or(50);
             (tall as f64 * (percent as f64 / 100.0)) as i64
         };
         let mut descent = h - ascent;
@@ -451,7 +451,7 @@ impl Leaf<'_> {
         if x + w == width { advance += hmargin; }
         let image = if entry.failed { 0 } else { u32::try_from(entry.facts.id).unwrap_or(0) };
         // `:relief', as image.c's lookup_image takes it into img->relief.
-        let relief = if entry.failed { 0 } else { spec.get(":relief").and_then(|r| r.integer_value()).unwrap_or(0).clamp(-0x7fff, 0x7fff) };
+        let relief = if entry.failed { 0 } else { spec.get(":relief").and_then(Value::integer_value).unwrap_or(0).clamp(-0x7fff, 0x7fff) };
         Ok(Some(romacs_layout_input::InlineImage {
             byte: 0, image, surface: 0, presentation: romacs_display_protocol::SurfacePresentation::default(), width: advance, ascent, descent: descent.max(0),
             body_x: if x == 0 { hmargin } else { 0 }, body_y: if y == 0 { vmargin } else { 0 },
@@ -487,7 +487,7 @@ impl Leaf<'_> {
             Some(m) => self.pair(m).map_or((0, 0), |(a, d)| (a.integer_value().unwrap_or(0) as u32, d.integer_value().unwrap_or(0) as u32)),
             None => (0, 0),
         };
-        if let Some(r) = spec.get(":relief").and_then(|r| r.integer_value()) {
+        if let Some(r) = spec.get(":relief").and_then(Value::integer_value) {
             let r = r.unsigned_abs().min(u64::from(u32::MAX)) as u32;
             h = h.saturating_add(r);
             v = v.saturating_add(r);
@@ -524,7 +524,7 @@ impl Leaf<'_> {
             ImageColorContext::from_pixels(pick(self, ":foreground", env.foreground), pick(self, ":background", env.background))
         };
         let mask = self.image_mask_policy(spec);
-        let frame = ImageFrameIndex::new(spec.get(":index").and_then(|v| v.integer_value()).filter(|n| *n >= 0).unwrap_or(0).cast_unsigned());
+        let frame = ImageFrameIndex::new(spec.get(":index").and_then(Value::integer_value).filter(|n| *n >= 0).unwrap_or(0).cast_unsigned());
         let limit = {
             let max = self.intern("max-image-size");
             let max = self.variable_value(max)?.unwrap_or(Value::NIL);
@@ -607,9 +607,9 @@ impl Leaf<'_> {
     /// XBM raw `:data` (a packed-bit string, a bool-vector, or a vector of
     /// rows) as an in-memory XBM file the host's XBM loader reads.
     fn xbm_bits_file(&mut self, spec: &Spec, data: Value) -> std::result::Result<Vec<u8>, Fault> {
-        let dim = |key: &str| spec.get(key).and_then(|v| v.integer_value()).unwrap_or(0) as usize;
+        let dim = |key: &str| spec.get(key).and_then(Value::integer_value).unwrap_or(0) as usize;
         let (width, height) = (dim(":data-width"), dim(":data-height"));
-        let stride = spec.get(":stride").and_then(|v| v.integer_value()).map_or(width, |n| n as usize);
+        let stride = spec.get(":stride").and_then(Value::integer_value).map_or(width, |n| n as usize);
         let row_bytes = width.div_ceil(8);
         // Each row's bits, least significant bit first as XBM stores them.
         let bit_row = |bits: &dyn Fn(usize) -> bool| -> Vec<u8> {
@@ -653,7 +653,7 @@ impl Leaf<'_> {
 /// GNU's placeholder for an image that failed to load: `:width' x
 /// `:height', else 30 x 30, with no pixels.
 fn placeholder(spec: &Spec) -> ImageFacts {
-    let dim = |key: &str| spec.get(key).and_then(|v| v.integer_value()).filter(|n| *n >= 0).map_or(30, |n| n as u32);
+    let dim = |key: &str| spec.get(key).and_then(Value::integer_value).filter(|n| *n >= 0).map_or(30, |n| n as u32);
     placeholder_sized(dim(":width"), dim(":height"))
 }
 
@@ -692,7 +692,7 @@ impl crate::Vm {
     /// laid out again when one shows differently (`reshown`).  The loaders' messages, for *Messages*, and
     /// whether any finished (the frame on screen shows them).
     pub fn image_completions(&mut self) -> (Vec<String>, bool) {
-        let Some(finished) = self.with_window_system_host(|host| host.finished_decodes()) else { return (vec![], false) };
+        let Some(finished) = self.with_window_system_host(crate::display_host::DisplayHost::finished_decodes) else { return (vec![], false) };
         if finished.is_empty() { return (vec![], false); }
         let (mut messages, mut relayout) = (vec![], false);
         for (id, result) in finished {

@@ -505,7 +505,7 @@ impl Vm {
     /// positive number.
     pub(crate) fn treesit_show_limit(&mut self) -> i64 {
         let slot = self.slot("romacs-treesit-show-before-parse");
-        self.variable_value(slot).ok().and_then(|limit| limit.integer_value()).unwrap_or(0)
+        self.variable_value(slot).ok().and_then(Value::integer_value).unwrap_or(0)
     }
     /// Whether BUFFER's small edit is still due its parse this frame
     /// (`Unshown::small`, `Registry::reparse_due`) once the parse before
@@ -554,7 +554,7 @@ impl Vm {
     /// most a parse can count when it is larger.
     fn treesit_parse_budget(&mut self) -> u32 {
         let slot = self.slot("romacs-treesit-parse-budget");
-        let budget = self.variable_value(slot).ok().and_then(|budget| budget.integer_value()).unwrap_or(0);
+        let budget = self.variable_value(slot).ok().and_then(Value::integer_value).unwrap_or(0);
         u32::try_from(budget.max(0)).unwrap_or(u32::MAX)
     }
     /// Parse a small edit due in a shown buffer before the next frame, if

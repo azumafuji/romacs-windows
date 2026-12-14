@@ -368,7 +368,7 @@ fn file_name_handler_checks_regexp_before_operations() {
               (condition-case err (find-file-name-handler "/example" 'file-remote-p)
                 (error (car err)))))"#);
         for _ in 0..2 {
-            let result = vm.eval_source(&form).and_then(|value| value.display()).unwrap();
+            let result = vm.eval_source(&form).and_then(crate::handle::Local::display).unwrap();
             assert_eq!(result, expected, "{pattern} with {operations}");
         }
     }
@@ -386,7 +386,7 @@ fn file_name_handler_checks_mutated_regexp_again() {
           (find-file-name-handler "x" 'file-remote-p)
           (aset pattern 0 91)
           (condition-case err (find-file-name-handler "x" 'file-remote-p)
-            (error (car err)))))"#).and_then(|value| value.display()).unwrap();
+            (error (car err)))))"#).and_then(crate::handle::Local::display).unwrap();
     assert_eq!(result, "invalid-regexp");
 }
 

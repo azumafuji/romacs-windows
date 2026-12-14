@@ -30,7 +30,7 @@ pub(crate) fn count_copied(n: usize) {
 /// `test-hooks` feature, which only test targets enable.
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn copied_bytes() -> usize {
-    COPIED.with(|c| c.get())
+    COPIED.with(std::cell::Cell::get)
 }
 #[cfg(test)]
 thread_local! {

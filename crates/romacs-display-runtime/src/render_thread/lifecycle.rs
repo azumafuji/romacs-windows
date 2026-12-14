@@ -31,7 +31,7 @@ impl RenderApp {
             return;
         }
         let primary = self.frame_windows.primary_window();
-        let (width, height) = primary.map_or((0, 0), |ws| ws.native_size());
+        let (width, height) = primary.map_or((0, 0), super::frame_windows::GuiFrameWindowState::native_size);
         tracing::info!(
             "Render thread resumed: primary_window_exists={} size={}x{} title={:?}",
             primary.and_then(|ws| ws.window()).is_some(),
@@ -139,7 +139,7 @@ impl RenderApp {
                 }
                 Err(e) => {
                     tracing::error!("Failed to create window: {:?}", e);
-                    self.startup_error = Some(e.to_string());
+                    self.startup_error = Some(e);
                 }
             }
         }
@@ -270,7 +270,7 @@ impl RenderApp {
         if self.device_lost.take_repaint() {
             self.frame_windows.mark_top_level_dirty();
             self.frame_windows
-                .for_each_top_level_window(|window_state| window_state.request_redraw());
+                .for_each_top_level_window(super::frame_windows::GuiFrameWindowState::request_redraw);
         }
         if self.gpu.is_none() {
             if self.process_startup_commands() {
@@ -577,7 +577,7 @@ impl RenderApp {
             .window()
             .and_then(|window| window.current_monitor())
             .and_then(|monitor| monitor.current_video_mode())
-            .and_then(|mode| mode.refresh_rate_millihertz().map(|rate| rate.get()));
+            .and_then(|mode| mode.refresh_rate_millihertz().map(std::num::NonZero::get));
         Self::display_rate_limit(reported_millihertz)
     }
 

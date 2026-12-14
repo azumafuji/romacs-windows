@@ -583,8 +583,8 @@ impl GridDamage {
         let reflowed = boolean(reader)?;
         let (drop_history, keep_history) = (reader.u32()?, reader.u32()?);
         let (cursor_line, cursor_column, cursor_wraps) = (reader.u16()?, reader.u16()?, boolean(reader)?);
-        let history = read_many(reader, |r| r.u64())?;
-        let screen = read_many(reader, |r| r.u64())?;
+        let history = read_many(reader, romacs_record::Reader::u64)?;
+        let screen = read_many(reader, romacs_record::Reader::u64)?;
         let rows = read_many(reader, |r| Ok((r.u64()?, read_row(r)?)))?;
         let reflow = read_many(reader, |r| {
             let id = r.u64()?;

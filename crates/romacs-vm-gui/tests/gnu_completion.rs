@@ -61,7 +61,7 @@ fn attach_typing_ahead(vm: &mut Vm, text: &str, after: usize) -> Frames {
 }
 
 fn printed(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"))
+    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("VM-ERROR {e}"))
 }
 
 fn quoted(text: &str) -> String {

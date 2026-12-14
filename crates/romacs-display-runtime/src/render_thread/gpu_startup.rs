@@ -36,7 +36,7 @@ pub(super) struct GpuWorkers(Vec<std::thread::JoinHandle<()>>);
 
 impl GpuWorkers {
     fn keep(&mut self, worker: std::thread::JoinHandle<()>) {
-        let (done, running) = std::mem::take(&mut self.0).into_iter().partition(|w| w.is_finished());
+        let (done, running) = std::mem::take(&mut self.0).into_iter().partition(std::thread::JoinHandle::is_finished);
         Self::join(done);
         self.0 = running;
         self.0.push(worker);
@@ -171,8 +171,7 @@ impl PendingGpu {
                     let device = pollster::block_on(romacs_renderer_wgpu::request_renderer_device(
                         &worker_adapter,
                         "Romacs Render Thread Device",
-                    ))
-                    .map_err(|error| error.to_string());
+                    ));
                     crate::paint_host::trace_gpu("device");
                     device
                 })?;
