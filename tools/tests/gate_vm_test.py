@@ -116,6 +116,7 @@ class Projection(unittest.TestCase):
 
 class Receipts(unittest.TestCase):
     def setUp(self):
+        self.enterContext(mock.patch.dict('os.environ', {}))  # inner sets the captured Git root.
         self.enterContext(mock.patch.object(gate, '_pinned_oracle', return_value='/fixture/oracle'))
 
     def test_full_writes_green_receipt_with_exact_passed_test(self):

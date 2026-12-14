@@ -1,5 +1,6 @@
 """What the small gate selects, from a real repository's history: what the
 change since its base reaches (tools/lib/impact.py)."""
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -73,6 +74,32 @@ class ChangedFilter(unittest.TestCase):
                              cwd=self.repo, capture_output=True, text=True)
         self.assertEqual(req.returncode, 1, req.stdout + req.stderr)
         self.assertIn('required tests did not pass', req.stdout)
+
+    def cache_run(self, home, **settings):
+        result = subprocess.run([sys.executable, '-IB', str(ROOT / 'tools/gate'), 'changed'],
+                                env=dict(HOME=str(home), PATH=os.defpath, **settings),
+                                cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_new_cache_uses_the_project_name(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.cache_run(home)
+        self.assertTrue((home / '.cache/romacs-gate').is_dir())
+        self.assertFalse((home / '.cache/emax-gate').exists())
+
+    def test_existing_cache_keeps_one_store_for_locks_and_receipts(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        old, new = home / '.cache/emax-gate', home / '.cache/romacs-gate'
+        lease = old / 'lanes/cleanup/lease'
+        lease.parent.mkdir(parents=True)
+        lease.touch()
+        (old / 'receipts.jsonl').write_text('history')
+        self.cache_run(home, ROMACS_GATE_CACHE=str(home / 'elsewhere'))
+        self.assertTrue((home / 'elsewhere').is_dir())
+        self.assertFalse(new.exists())
+        self.cache_run(home)
+        self.assertTrue((new / 'lanes/cleanup/lease').samefile(lease))
+        self.assertEqual((new / 'receipts.jsonl').read_text(), 'history')
 
     def test_changed_runs_desktop_tests_in_the_selected_tree_without_cargo(self):
         self.write('tools/install-desktop')

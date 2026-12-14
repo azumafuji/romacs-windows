@@ -17,13 +17,13 @@ cost and codegen tests run directly in the default suites without a second build
 VM and support tests run beside a disjoint display suite. Full runs with at
 least four VM workers lend two to batch work in the display suite, keeping
 the graphics limit and total worker count unchanged.
-Frozen tracked and untracked inputs are mirrored into a persistent source of
-the lane group's, without touching the worktree or index. The job runs
-here, in a systemd scope capped at --mem, under its deadline, holding the
-group's lock, so one gate of a group runs at a time. Tests use private HOME/XDG/TMPDIR and
-no inherited display or session bus. Receipts bind verdict, tree, gate, runner,
-oracle, effective environments and exact nextest test outcomes. Reuse requires
-a complete green receipt, an identical clean tree and identical environment.
+Each group has a locked source mirror and build directory in ~/.cache/romacs-gate
+(override with ROMACS_GATE_CACHE). The gate freezes tracked and untracked inputs
+without modifying the checkout or index. A systemd scope caps memory at --mem.
+Tests use private HOME/XDG/TMPDIR and no inherited display or session bus.
+Receipts bind the verdict to the tree, gate, runner, oracle, environment and
+exact test outcomes. Reuse requires a complete green receipt, an identical
+clean tree and identical environment.
 Build-only receipts and stress runs cannot substitute for full acceptance.
 """
 import argparse, fcntl, hashlib, json, os, pathlib, re, shlex, shutil, signal, subprocess, sys, tempfile, time, tomllib
@@ -75,7 +75,8 @@ HOME = pathlib.Path.home()
 GROUP = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]*')
 # What a gate's job may take (the deleted slot runner's bound).
 DEADLINE_MINUTES = 240
-CACHE = pathlib.Path(os.environ.get('ROMACS_GATE_CACHE', HOME / '.cache/emax-gate')).absolute()
+DEFAULT_CACHE = HOME / '.cache/romacs-gate'
+CACHE = pathlib.Path(os.environ.get('ROMACS_GATE_CACHE', DEFAULT_CACHE)).absolute()
 SHORT = pathlib.Path(os.environ.get('ROMACS_GATE_SCRATCH', HOME / '.cache/ng')).absolute()
 DISPLAY_PACKAGES = {
     'romacs-display-runtime', 'romacs-renderer-wgpu',
@@ -356,8 +357,20 @@ def environment_difference(receipt, current):
     return '; '.join(differences) or 'toolchain/Cargo configuration'
 
 
-def freeze(wt, staged=False):
+def prepare_cache():
+    """Keep earlier gates' locks, targets and receipts in the same directory."""
+    old = HOME / '.cache/emax-gate'
+    use_default = CACHE == DEFAULT_CACHE and 'ROMACS_GATE_CACHE' not in os.environ
+    if use_default and not CACHE.exists() and old.is_dir():
+        try:
+            CACHE.symlink_to(old, target_is_directory=True)
+        except FileExistsError:
+            pass  # Another gate may have created it.
     CACHE.mkdir(parents=True, exist_ok=True)
+
+
+def freeze(wt, staged=False):
+    prepare_cache()
     with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
         e = dict(os.environ, GIT_INDEX_FILE=f'{tmp}/index')
         index = out('git', 'rev-parse', '--git-path', 'index', cwd=wt).decode().strip()
@@ -372,10 +385,7 @@ def mirror(group):
 
 
 def group_lease(group):
-    """The open lease on GROUP's mirror and target, held until this process
-    ends, or None when another gate holds it: the group's queue lock
-    (`group_queue') serializes the gates, but only this one is held by the job
-    itself."""
+    """Hold GROUP's mirror and target for the job, or return None if busy."""
     path = CACHE / 'lanes' / group / 'lease'
     path.parent.mkdir(parents=True, exist_ok=True)
     stream = open(path, 'a')
@@ -1012,27 +1022,28 @@ def provision_fixtures(src):
 
 
 def inner(args):
-    global ORACLE
-    wt, run_dir = pathlib.Path(args.worktree), pathlib.Path(args.run_dir)
-    # The measured tree is an extracted archive with NO .git, but in-gate
-    # checks that ask git about the tree (no_remote_references.rs,
-    # lisp_tree_compiles.rs) need git plumbing. Offer them the candidate
-    # worktree as a git root instead of writing a .git into the measured tree:
-    # a check that walks the tree would see a .git written into it as part of the archive, and
-    # git would otherwise report the worktree's index rather than the archive.
-    # ROMACS_* is already carried into the test environment and the environment
-    # fingerprint by env(), so this is visible to the receipt, not hidden from it.
-    os.environ['ROMACS_VACUITY_GIT_ROOT'] = str(wt)
-    os.environ['ROMACS_VACUITY_GIT_TREE'] = args.tree
+    run_dir = pathlib.Path(args.run_dir)
+    prepare_cache()
     run_dir.mkdir(parents=True, exist_ok=True)
     lease = group_lease(args.group)
     if lease is None:
         print(f'gate: RED (incomplete: another gate of group {args.group} holds its mirror; '
               'wait for it, or give this one its own --group)', flush=True)
         return 1
+    with lease:
+        return run_frozen(args, run_dir)
+
+
+def run_frozen(args, run_dir):
+    global ORACLE
+    # Tests in the git-less mirror query the captured tree via the worktree.
+    # Both values are bound into the receipt by environment_identity.
+    wt = pathlib.Path(args.worktree)
+    os.environ['ROMACS_VACUITY_GIT_ROOT'] = str(wt)
+    os.environ['ROMACS_VACUITY_GIT_TREE'] = args.tree
     t0 = time.monotonic()
     src = mirror(args.group)
-    fingerprint, env_hashes, tool_hashes = None, {}, {}
+    identity = None, {}, {}
     failed, reason, suites = None, None, {}
     build_only = args.mode == 'build'
     try:
@@ -1040,7 +1051,7 @@ def inner(args):
             root = pathlib.Path(tree)
             sh('tar', '-x', '-C', tree, input=out('git', 'archive', args.tree, cwd=wt))
             ORACLE = _override_oracle(args.oracle) if args.oracle else _pinned_oracle(root)
-            fingerprint, env_hashes, tool_hashes = environment_identity(src, root)
+            identity = environment_identity(src, root)
             sync(root, src)
         if not build_only:
             provision_fixtures(src)
@@ -1054,6 +1065,18 @@ def inner(args):
         reason = f'required tool unavailable: {error}'
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         reason = 'build/test input unavailable or invalid'
+    receipt = run_receipt(args, run_dir, suites, failed, reason, identity)
+    save_receipt(run_dir, receipt)
+    print(f"gate: {receipt['verdict']}: {args.mode} "
+          f'({time.monotonic() - t0:.0f}s); logs in {run_dir}', flush=True)
+    if receipt['reason']:
+        print(f"gate: {receipt['reason']}", flush=True)
+    for name in failed if receipt['complete'] else ():
+        print(f'gate: FAIL {name}', flush=True)
+    return 0 if receipt['verdict'] == 'GREEN' else 1
+
+
+def run_receipt(args, run_dir, suites, failed, reason, identity):
     selected, passed, outcomes = {}, set(), {}
     try:
         for suite in suites:
@@ -1071,7 +1094,7 @@ def inner(args):
     except (OSError, ValueError, KeyError, TypeError):
         failed, reason = None, 'invalid test events'
     complete = failed is not None
-    full = args.mode == 'full'
+    full, build_only = args.mode == 'full', args.mode == 'build'
     nonempty = any(selected.values())
     if complete and not nonempty and not build_only:
         reason = 'no tests matched the filter'
@@ -1080,27 +1103,24 @@ def inner(args):
     if complete and not set(args.require) <= passed:
         reason = 'required tests did not pass'
     green = complete and not failed and not reason and (build_only or nonempty)
-    receipt = dict(schema=2, verdict='GREEN' if green else 'RED', complete=complete,
-                   tree=args.tree, gate_sha=digest(__file__),
-                   oracle_sha=digest(ORACLE), oracle_source='override' if args.oracle else 'pin',
-                   env_fp=fingerprint, env_hashes=env_hashes,
-                   tool_hashes=tool_hashes, suites=suites,
-                   tier=2 if full and args.expr == 'all()' else 1, reason=reason, mode=args.mode,
-                   expr=args.expr, repeat=args.repeat, outcomes=outcomes,
-                   selected=selected, passed=sorted(passed))
+    fingerprint, env_hashes, tool_hashes = identity
+    return dict(schema=2, verdict='GREEN' if green else 'RED', complete=complete,
+                tree=args.tree, gate_sha=digest(__file__),
+                oracle_sha=digest(ORACLE), oracle_source='override' if args.oracle else 'pin',
+                env_fp=fingerprint, env_hashes=env_hashes,
+                tool_hashes=tool_hashes, suites=suites,
+                tier=2 if full and args.expr == 'all()' else 1, reason=reason, mode=args.mode,
+                expr=args.expr, repeat=args.repeat, outcomes=outcomes,
+                selected=selected, passed=sorted(passed))
+
+
+def save_receipt(run_dir, receipt):
     data = json.dumps(receipt, sort_keys=True) + '\n'
     (run_dir / 'receipt.tmp').write_text(data)
     os.replace(run_dir / 'receipt.tmp', run_dir / 'receipt.json')
     with open(CACHE / 'receipts.jsonl', 'a') as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         f.write(data)
-    print(f'gate: {"GREEN" if green else "RED"}: {args.mode} '
-          f'({time.monotonic() - t0:.0f}s); logs in {run_dir}', flush=True)
-    if reason:
-        print(f'gate: {reason}', flush=True)
-    for name in failed or ():
-        print(f'gate: FAIL {name}', flush=True)
-    return 0 if green else 1
 
 
 def default_jobs():
