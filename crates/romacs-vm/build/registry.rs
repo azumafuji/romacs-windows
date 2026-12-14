@@ -1,19 +1,16 @@
 //! Read Rust's primitive declarations for dispatch, help and source navigation.
 //! Names must be unique across both `defsubr!` and the legacy table.
-use super::{Header, Path, PrimitiveRow, declaration, doc_above, fs, gate_attribute, json_string,
-            primitive_docs, primitive_error, rust_files, source_gate, tokens, write_if_changed};
+use super::{Header, Path, PathBuf, PrimitiveRow, declaration, doc_above, fs, gate_attribute, json_string,
+            primitive_docs, primitive_error, source_gate, tokens, write_if_changed};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Modules<'a> = BTreeMap<String, (&'a Path, Option<&'static str>)>;
 
-pub(super) fn generate_primitives(root: &Path, out: &Path) {
+pub(super) fn generate_primitives(root: &Path, out: &Path, files: &[PathBuf]) {
     let dir = root.join("src/prims");
-    let mut files = Vec::new();
-    rust_files(&dir, &mut files);
-    files.sort();
     let mut mods = Modules::new();
     let mut rows = Vec::new();
-    for path in &files {
+    for path in files.iter().filter(|path| path.starts_with(&dir)) {
         let (module, source) = register_module(root, &dir, path, &mut mods);
         read_declarations(path, &module, &source, &mut rows);
     }

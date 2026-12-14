@@ -1,32 +1,26 @@
 use sha2::{Digest, Sha256};
-use std::{env, fs, path::Path, process::Command};
+use std::{env, fs, path::{Path, PathBuf}, process::Command};
 
 #[path = "runtime_epoch_build.rs"]
 mod runtime_epoch_build;
 
-fn sources(root: &Path, dir: &Path, hash: &mut Sha256) {
-    let mut paths: Vec<_> = fs::read_dir(dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    paths.sort();
-    for path in paths {
-        if path.is_dir() {
-            sources(root, &path, hash);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            println!("cargo:rerun-if-changed={}", path.display());
-            hash.update(
-                path.strip_prefix(root)
-                    .unwrap()
-                    .to_string_lossy()
-                    .as_bytes(),
-            );
-            let bytes = fs::read(&path).unwrap();
-            hash.update((bytes.len() as u64).to_le_bytes());
-            hash.update(bytes);
+fn rust_files(dir: &Path) -> Vec<PathBuf> {
+    fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                collect(&path, files);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                files.push(path);
+            }
         }
     }
+    let mut files = Vec::new();
+    collect(dir, &mut files);
+    files.sort();
+    files
 }
+
 // A small lexical scanner, not a line/substring matcher. Bodies remain Rust's
 // responsibility; the declaration grammar here intentionally mirrors defsubr!.
 #[derive(Debug)]
@@ -483,17 +477,6 @@ fn declaration(path: &Path, ts: &[Token], pos: usize, module: &str, source: &str
     }
 }
 
-fn rust_files(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            rust_files(&path, files);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            files.push(path);
-        }
-    }
-}
-
 // Rust Debug string escaping isn't JSON escaping (e.g. \u{7f}).
 fn json_string(value: &str) -> String {
     let mut out = String::from("\"");
@@ -589,22 +572,14 @@ fn production_tokens(tokens: &[Token]) -> Vec<&Token> {
 /// variable over a list of names (or of tuples headed by one).  (NAME,
 /// FILE relative to the source tree, LINE of its name's literal, that
 /// literal), the first for each name, for `romacs--rust-definition'.
-fn generate_variable_sites(root: &Path, out: &Path) {
-    fn walk(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
-        let mut paths: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
-        paths.sort();
-        for path in paths {
-            if path.is_dir() { walk(&path, files); }
-            else if path.extension().is_some_and(|e| e == "rs") && !path.file_name().unwrap().to_string_lossy().contains("test") { files.push(path); }
-        }
-    }
-    let (mut files, mut seen, mut rows) = (vec![], std::collections::HashSet::new(), String::new());
-    walk(&root.join("src"), &mut files);
+fn generate_variable_sites(root: &Path, out: &Path, files: &[PathBuf]) {
+    let (mut seen, mut rows) = (std::collections::HashSet::new(), String::new());
     for path in files {
-        let src = fs::read_to_string(&path).unwrap();
+        if path.file_name().unwrap().to_string_lossy().contains("test") { continue; }
+        let src = fs::read_to_string(path).unwrap();
         if !src.contains("CVariable") && !src.contains("declare_special_raw") { continue; }
         let relative = format!("crates/romacs-vm/{}", path.strip_prefix(root).unwrap().display());
-        let all = tokens(&path, &src);
+        let all = tokens(path, &src);
         let toks = production_tokens(&all);
         let text = |i: usize| toks.get(i).map_or("", |t| t.text.as_str());
         let string = |i: usize| toks.get(i).and_then(|t| t.string.clone());
@@ -679,27 +654,35 @@ fn release_version(workspace: &Path) {
     println!("cargo:rustc-env=ROMACS_VERSION={version}");
 }
 
+fn hash_inputs(root: &Path, files: &[PathBuf], hash: &mut Sha256) {
+    println!("cargo:rerun-if-changed=src");
+    for path in files {
+        hash.update(path.strip_prefix(root).unwrap().to_string_lossy().as_bytes());
+        hash_file(path, hash);
+    }
+    for path in ["Cargo.toml", "build.rs", "build/registry.rs", "../../Cargo.lock"] {
+        hash_file(&root.join(path), hash);
+    }
+}
+
+fn hash_file(path: &Path, hash: &mut Sha256) {
+    println!("cargo:rerun-if-changed={}", path.display());
+    let bytes = fs::read(path)
+        .unwrap_or_else(|error| panic!("cannot read compiler identity input {}: {error}", path.display()));
+    hash.update((bytes.len() as u64).to_le_bytes());
+    hash.update(bytes);
+}
+
 fn main() {
     let root = env::current_dir().unwrap();
-    let out = std::path::PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     release_version(&root.join("../.."));
     name_build_tree(&root, &out);
-    generate_primitives(&root, &out);
-    generate_variable_sites(&root, &out);
+    let files = rust_files(&root.join("src"));
+    generate_primitives(&root, &out, &files);
+    generate_variable_sites(&root, &out, &files);
     let mut hash = runtime_epoch_build::build_hash(&root.join("../.."));
-    println!("cargo:rerun-if-changed=src");
-    sources(&root, &root.join("src"), &mut hash);
-    for path in [root.join("Cargo.toml"), root.join("build.rs"), root.join("build/registry.rs"), root.join("../../Cargo.lock")] {
-        println!("cargo:rerun-if-changed={}", path.display());
-        let bytes = fs::read(&path).unwrap_or_else(|error| {
-            panic!(
-                "cannot read compiler identity input {}: {error}",
-                path.display()
-            )
-        });
-        hash.update((bytes.len() as u64).to_le_bytes());
-        hash.update(bytes);
-    }
+    hash_inputs(&root, &files, &mut hash);
     let mut features: Vec<_> = env::vars()
         .filter(|(name, _)| {
             name.starts_with("CARGO_FEATURE_")

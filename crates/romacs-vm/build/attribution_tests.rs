@@ -26,7 +26,7 @@ impl Fixture {
                 "defsubr! {{ name = \"{name}\", gnu = \"fns.c:1\", effect = Pure, fn {ident}(cx) {{ Ok(Value::NIL) }} }}"
             )).unwrap();
         }
-        generate_primitives(&root, &out);
+        generate_primitives(&root, &out, &rust_files(&root.join("src")));
         (
             fs::read_to_string(out.join("prims_mods.rs")).unwrap(),
             fs::read_to_string(out.join("generated_prims.rs")).unwrap(),

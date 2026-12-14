@@ -286,9 +286,8 @@ mod arity_registry {
 
     #[test]
     fn stack_readers_keep_their_frame() {
-        let mut files = Vec::new();
-        rust_files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/prims"), &mut files);
-        for path in files {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/prims");
+        for path in rust_files(&dir) {
             check_stack_readers(&path, &fs::read_to_string(&path).unwrap());
         }
     }
