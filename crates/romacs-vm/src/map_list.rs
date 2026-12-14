@@ -22,21 +22,32 @@ impl Vm {
         if matches!(result.source(), Some("t")) || result.source().is_some_and(|name| name.starts_with(':')) {
             return Err("cannot set a constant".into());
         }
+        b.map_loop(given, list, count, |b, value| {
+            if result.source() != Some("nil") {
+                b.write_variable(&result, value, |name| self.name_slot(name));
+            }
+            b.sequence(&rest[4..], |b, &node| self.expr_node(b, node))
+        })
+    }
+}
+
+impl Builder {
+    fn map_loop(
+        &mut self, given: usize, list: usize, count: usize,
+        body: impl FnOnce(&mut Self, usize) -> Result<usize>,
+    ) -> Result<usize> {
         // FUNCTION's value, kept from BODY: a `setq' of its variable there
         // does not change which function later turns call.
-        let function = b.copy_register(given);
-        let start = b.reg();
-        b.copy_register(list);
-        b.copy_register(count);
-        let value = b.reg();
-        let turn = b.emit(Op::MapCall(value, function, start, 0));
-        if result.source() != Some("nil") {
-            b.write_variable(&result, value, |name| self.name_slot(name));
-        }
-        b.sequence(&rest[4..], |b, &node| self.expr_node(b, node))?;
-        b.emit(Op::MapNext(start, turn));
-        b.code[turn] = Op::MapCall(value, function, start, b.code.len());
-        Ok(b.constant(Value::NIL))
+        let function = self.copy_register(given);
+        let start = self.reg();
+        self.copy_register(list);
+        self.copy_register(count);
+        let value = self.reg();
+        let turn = self.emit(Op::MapCall(value, function, start, 0));
+        body(self, value)?;
+        self.emit(Op::MapNext(start, turn));
+        self.code[turn] = Op::MapCall(value, function, start, self.code.len());
+        Ok(self.constant(Value::NIL))
     }
 }
 
