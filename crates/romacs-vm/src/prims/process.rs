@@ -569,7 +569,7 @@ fn proc_send_eof(cx, process: Value) { cx.process_send_eof(process)?; Ok(process
 
 defsubr! { name = "romacs--proc-signal", gnu = "process.c:7096", effect = Global,
 fn proc_signal(cx, process: Value, signo: Integer, current_group: Value) {
-    cx.process_send_signal(process, signo.0 as i32, current_group)
+    cx.process_send_signal(process, super::system_process::signal_code(signo)?, current_group)
 }}
 
 defsubr! { name = "romacs--proc-kill-for-delete", gnu = "process.c:1129", effect = Global,

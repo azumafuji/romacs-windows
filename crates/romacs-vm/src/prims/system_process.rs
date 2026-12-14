@@ -1,7 +1,7 @@
 //! GNU process.c list-system-processes and process-attributes, with
 //! sysdep.c's /proc reading (the GNU/Linux branch). Reading is pure over the
 //! files' bytes; the host boundary supplies them.
-use super::{Fault, Kind, Leaf, Out, Step, Value};
+use super::{Fault, Integer, Kind, Leaf, Out, Step, Value};
 
 defsubr! { name = "list-system-processes", gnu = "process.c:8524", effect = Global,
 fn list_system_processes(cx) -> Next {
@@ -67,12 +67,15 @@ pub(super) fn decimal_pid(name: &str) -> Result<Option<i32>, Fault> {
     name.parse().map(Some).map_err(|_| pid_range_error())
 }
 
+/// process.c's check_integer_range for a signal supplied as a fixnum.
+pub(super) fn signal_code(Integer(n): Integer) -> Result<i32, Fault> {
+    i32::try_from(n).map_err(|_| {
+        Fault::Range3(Value::expect_fixnum(n), Value::expect_fixnum(i32::MIN), Value::expect_fixnum(i32::MAX))
+    })
+}
+
 pub(super) fn signal_number(cx: &Leaf<'_>, code: Value) -> Result<i32, Fault> {
-    if let Some(n) = code.integer_value() {
-        return i32::try_from(n).map_err(|_| {
-            Fault::Range3(code, Value::expect_fixnum(i32::MIN), Value::expect_fixnum(i32::MAX))
-        });
-    }
+    if let Some(n) = code.integer_value() { return signal_code(Integer(n)); }
     if cx.kind(code) != Kind::Symbol { return Err(Fault::Wrong("symbolp", code)); }
     let name = cx.symbol_name_ref(code)?;
     crate::subprocess::signal_number(name).ok_or_else(|| Fault::Error(format!("Undefined signal name {name}")))
@@ -301,7 +304,7 @@ mod tests {
     fn process_ids_and_signal_numbers_must_fit_the_host() {
         let mut vm = crate::Vm::new();
         let mut cx = Leaf::new(&mut vm);
-        for n in [i32::MIN, -1, 0, 1, i32::MAX] {
+        for n in [i32::MIN, -1, 0, 1, 2, 3, 9, 18, 20, i32::MAX] {
             let code = Value::expect_fixnum(n);
             let float = cx.float(f64::from(n));
             assert_eq!(process_id(&cx, code).ok(), Some(n));
