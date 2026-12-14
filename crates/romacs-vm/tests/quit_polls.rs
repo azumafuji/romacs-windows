@@ -77,9 +77,8 @@ const LONG: &[(&str, &str)] = &[
     // 500 rows a call from a list, any number from Lisp.
     ("prim/leaf/insert_rows/print.rs", "fn print_rows_until("),
     ("prim/leaf/match_rows.rs", "fn matching_rows("),
-    // A list's or vector's elements: `sequence`, which `form_inner` dispatches to.
-    ("reader/parse.rs", "fn sequence(&mut self, vector: bool"),
-    ("reader/parse.rs", "fn aggregate(&mut self"),
+    // Lists, vectors, records, char-tables and propertized strings share one loop.
+    ("reader/parse.rs", "fn sequence(&mut self, kind: Sequence"),
 ];
 
 /// What a poll looks like in a loop's function.
