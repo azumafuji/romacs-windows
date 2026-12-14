@@ -109,7 +109,7 @@ fn file_name_handler_patterns_outlive_the_pattern_cache() {
     assert_eq!(eval(&mut vm, lookup), "(remote gzip nil nil)");
     let compiled_after = super::plain::FILE_NAME_COMPILED.with(std::cell::Cell::get);
     assert_eq!(compiled_after - compiled_before, 3, "each handler pattern compiled once");
-    vm.mutator_rest.regexp_cache = Default::default();
+    vm.mutator_rest.regexp_cache = super::PatternCache::default();
     let copied = super::COPIED.with(std::cell::Cell::get);
     assert_eq!(eval(&mut vm, lookup), "(remote gzip nil nil)");
     assert_eq!(super::plain::FILE_NAME_COMPILED.with(std::cell::Cell::get), compiled_after, "no file-name pattern was compiled again");

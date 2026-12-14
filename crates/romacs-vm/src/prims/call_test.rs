@@ -17,10 +17,10 @@ fn romacs_t2_assoc(cx, key: Value, alist: Value, testfn: Value) -> Next {
     scan(cx, key, alist, alist, testfn, 0)
 }}
 
-fn scan(cx: &mut Leaf<'_>, key: Value, alist: Value, mut tail: Value, testfn: Value, mut n: i64) -> Next {
+fn scan(cx: &mut Leaf<'_>, key: Value, alist: Value, mut tail: Value, testfn: Value, mut n: usize) -> Next {
     while let Some((car, cdr)) = cx.pair(tail) {
         n += 1;
-        if n as usize > cx.list_limit() {
+        if n > cx.list_limit() {
             return Err(Fault::Circular(alist));
         }
         if let Some((candidate, _)) = cx.pair(car) {
@@ -29,7 +29,7 @@ fn scan(cx: &mut Leaf<'_>, key: Value, alist: Value, mut tail: Value, testfn: Va
                     return Ok(Step::Done(car));
                 }
             } else {
-                let n = Value::integer(n).expect("list limit is a fixnum");
+                let n = Value::expect_fixnum(n);
                 return Ok(Step::Call {
                     f: testfn,
                     args: vec![candidate, key],
@@ -54,5 +54,5 @@ fn tested(cx: &mut Leaf<'_>, matched: Value, saved: &[Value]) -> Next {
         return Ok(Step::Done(car));
     }
     let next = cx.pair(tail).map_or(Value::NIL, |(_, cdr)| cdr);
-    scan(cx, key, alist, next, testfn, n.integer_value().expect("saved count"))
+    scan(cx, key, alist, next, testfn, n.saved_index())
 }
