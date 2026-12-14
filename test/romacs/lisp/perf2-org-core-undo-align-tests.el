@@ -86,9 +86,12 @@
     (dotimes (i 12)
       (org-id-add-location (format "bulk-%d" i) (format "/tmp/bulk-%d.org" i)))
     (should (null (org-id-add-location "bulk-dup" "/tmp/bulk-5.org")))
-    (setq org-id-files (delete "/tmp/bulk-5.org" org-id-files))
+    ;; In-place mutations WITHOUT setq: `delete' middle element and `nconc' tail.
+    (delete "/tmp/bulk-5.org" org-id-files)
     (should (equal (car (org-id-add-location "bulk-readd" "/tmp/bulk-5.org"))
                    "/tmp/bulk-5.org"))
+    (nconc org-id-files (list "/tmp/tail-nconc.org"))
+    (should (null (org-id-add-location "bulk-tail" "/tmp/tail-nconc.org")))
     (setcar org-id-files "/tmp/head-replaced.org")
     (should (equal (car (org-id-add-location "bulk-readd2" "/tmp/bulk-5.org"))
                    "/tmp/bulk-5.org"))))
@@ -226,6 +229,41 @@
       (kill-buffer ag)
       (kill-buffer src))))
 
+(ert-deftest perf2-org-agenda-bulk-toggle-all-equal-and-diary ()
+  "Verify `org-agenda-bulk-toggle-all' removes equal-not-eq marks and skips diary links."
+  (cl-destructuring-bind (src ag markers) (perf2-test--make-agenda-fixture 4)
+    (unwind-protect
+        (with-current-buffer ag
+          (let* ((eq-copy (with-current-buffer src
+                            (copy-marker (marker-position (nth 0 markers)))))
+                 (diary-m (with-current-buffer src (copy-marker (point-max))))
+                 (org-agenda-bulk-marked-entries nil))
+            (unwind-protect
+                (progn
+                  ;; Add a diary-link line with `org-hd-marker' + `org-agenda-diary-link'.
+                  (goto-char (point-max))
+                  (insert (propertize "  diary: Event"
+                                      'org-hd-marker diary-m
+                                      'org-agenda-diary-link t
+                                      'txt "Event")
+                          "\n")
+                  ;; Mark entry 0, then replace its stored marker with an equal-not-eq copy.
+                  (goto-char (point-min))
+                  (forward-line 1)
+                  (org-agenda-bulk-mark)
+                  (setq org-agenda-bulk-marked-entries (list eq-copy))
+                  (org-agenda-bulk-toggle-all)
+                  ;; Entry 0 must be unmarked via `equal', entries 1..3 marked, diary skipped.
+                  (should-not (member eq-copy org-agenda-bulk-marked-entries))
+                  (should-not (member diary-m org-agenda-bulk-marked-entries))
+                  (should (equal org-agenda-bulk-marked-entries
+                                 (list (nth 3 markers) (nth 2 markers) (nth 1 markers)))))
+              (set-marker eq-copy nil)
+              (set-marker diary-m nil))))
+      (dolist (m markers) (set-marker m nil))
+      (kill-buffer ag)
+      (kill-buffer src))))
+
 (ert-deftest perf2-org-agenda-bulk-action-indexed-and-fallback ()
   "Verify `org-agenda-bulk-action' works with source edits, deletions, and non-eq copies."
   (cl-destructuring-bind (src ag markers) (perf2-test--make-agenda-fixture 15)
@@ -356,6 +394,59 @@
                     '((eq (regexp . "\\(\\s-*\\)=") (spacing . 1))) nil)
       (should (equal (buffer-string) "a = 1\n")))))
 
+(ert-deftest perf2-align-region-midline-regfunc-and-reversed-groups ()
+  "Verify mid-line section breaks, backward-jumping regfunc, and reversed groups."
+  ;; Mid-line section separator ";" with repeat t (GNU parity repro).
+  (with-temp-buffer
+    (let ((indent-tabs-mode t)
+          (align-to-tab-stop t)
+          (tab-width 8))
+      (insert "a = 1 ; b = 2\nccc = 3 ; d = 4\n")
+      (align-region (point-min) (point-max) ";"
+                    '((r (regexp . "\\(\\s-*\\)=") (repeat . t)))
+                    nil)
+      (should (equal (buffer-string) "a\t= 1 ; b = 2\nccc\t\t= 3 ; d = 4\n"))))
+  ;; Backward-jumping regfunc: hits 2nd exclude, jumps back into 1st exclude
+  ;; (verifying excl-cursor resets), then aligns unexcluded matches.
+  (with-temp-buffer
+    (let ((indent-tabs-mode nil)
+          (align-to-tab-stop nil)
+          (step 0))
+      (insert "\"a = 1\" x = 2 \"b = 3\"\nlongname = 4\n")
+      (let* ((find-eq (lambda (n)
+                        (save-excursion
+                          (goto-char (point-min))
+                          (dotimes (_ n) (re-search-forward "\\(\\s-*\\)="))
+                          (match-data))))
+             (m1 (funcall find-eq 1))
+             (m2 (funcall find-eq 2))
+             (m3 (funcall find-eq 3))
+             (m4 (funcall find-eq 4))
+             (regfunc (lambda (_bound _noerr)
+                        (setq step (1+ step))
+                        (let ((md (pcase step (1 m3) (2 m1) (3 m2) (4 m4))))
+                          (when md
+                            (set-match-data md)
+                            (goto-char (match-end 0))
+                            t)))))
+        (align-region (point-min) (point-max) 'entire
+                      `((r (regexp . ,regfunc) (repeat . t) (spacing . 1)))
+                      '((str (regexp . "\"\\([^\"]*\\)\"") (repeat . t))))
+        (should (equal (buffer-string)
+                       "\"a = 1\" x = 2 \"b = 3\"\nlongname  = 4\n")))))
+  ;; Reversed group order (2 1) where match-beginning(2) > match-end(1) with excludes.
+  (with-temp-buffer
+    (let ((indent-tabs-mode nil)
+          (align-to-tab-stop nil))
+      (insert "a = 1 : x # c = 2 : y\nlong = 3 : z\n")
+      (align-region (point-min) (point-max) 'entire
+                    '((r (regexp . "\\(\\s-*\\)=[^:\n]*\\(\\s-*\\):")
+                         (group . (2 1))
+                         (spacing . 1)))
+                    '((cmt (regexp . "#\\(.*\\)$"))))
+      (should (equal (buffer-string)
+                     "a    = 1     : x # c = 2 : y\nlong = 3  : z\n")))))
+
 ;;; 5. simple.el selective undo differential fuzz tests
 
 (defun perf2-test--ref-adjust-pos (pos deltas &optional use-<)
@@ -469,6 +560,32 @@
                     (should (equal (undo-make-selective-list a b)
                                    (perf2-test--ref-selective-list a b))))))
             (set-marker m nil)))))))
+
+(ert-deftest perf2-undo-treap-random-isolation-and-group-promotion ()
+  "Verify selective undo leaves global `random' state untouched and promotes groups."
+  (random "perf2-undo-seed")
+  (let ((expected-rand (random)))
+    (with-temp-buffer
+      (let (ul)
+        (dotimes (i 30)
+          (push (if (zerop (mod i 2))
+                    (cons (+ 1 (* i 2)) (+ 3 (* i 2)))
+                  (cons "ab" (+ 1 (* i 2))))
+                ul))
+        (push '(500 . 502) ul)
+        (setq buffer-undo-list ul)
+        (random "perf2-undo-seed")
+        (let ((res (undo-make-selective-list 450 550)))
+          (should (= (random) expected-rand))
+          (should (equal res (perf2-test--ref-selective-list 450 550)))))))
+  ;; Single combine-change-calls group adding >16 deltas promotes immediately.
+  (with-temp-buffer
+    (let* ((sub (cl-loop for i from 1 to 25 collect (cons (* i 2) (+ (* i 2) 2))))
+           (group `(apply -50 (2 . 52) undo--wrap-and-run-primitive-undo 2 52 ,sub))
+           (ul (list '(300 . 305) nil group '(400 . 405))))
+      (setq buffer-undo-list ul)
+      (should (equal (undo-make-selective-list 250 500)
+                     (perf2-test--ref-selective-list 250 500))))))
 
 ;;; 6. project.el parity
 

@@ -3934,12 +3934,14 @@ list can be applied to the current buffer."
                       (push (pop list-i) selective-list)))))
             (let ((next (undo--add-deltas undo-elt undo-deltas)))
               (unless (eq next undo-deltas)
-                (setq undo-deltas next)
-                (unless (vectorp undo-deltas)
-                  (setq delta-count (1+ delta-count))
+                (unless (vectorp next)
+                  (let ((p next))
+                    (while (and p (not (eq p undo-deltas)))
+                      (setq delta-count (1+ delta-count)
+                            p (cdr p))))
                   (when (> delta-count 16)
-                    (setq undo-deltas
-                          (undo--delta-index-from-list undo-deltas))))))))))
+                    (setq next (undo--delta-index-from-list next))))
+                (setq undo-deltas next)))))))
       (pop ulist))
     (nreverse selective-list)))
 
@@ -4055,9 +4057,15 @@ is not *inside* the region START...END."
     (cons adj-beg
           (max adj-beg (undo-adjust-pos end deltas t)))))
 
-(defsubst undo--pw-node (l r slope off)
+(defsubst undo--pw-rand (index)
+  "Advance local deterministic LCG in INDEX without touching global `random'."
+  (let ((seed (logand (+ (* (aref index 3) 1103515245) 12345) #x1fffffff)))
+    (aset index 3 seed)
+    seed))
+
+(defsubst undo--pw-node (prio l r slope off)
   "Create a piecewise-affine treap node covering [L, R] (nil = infinity)."
-  (vector (random) nil nil l r slope off 0))
+  (vector prio nil nil l r slope off 0))
 
 (defsubst undo--pw-apply (node d)
   "Shift NODE's domain by D and slope-1 offset by -D (lazily for children)."
@@ -4104,7 +4112,7 @@ is not *inside* the region START...END."
       (aset tail side (or a b))
       res))))
 
-(defun undo--pw-split (node key)
+(defun undo--pw-split (node key index)
   "Split piecewise-affine treap NODE at KEY iteratively into (LEFT . RIGHT).
 LEFT covers (-inf, KEY - 1]; RIGHT covers [KEY, +inf)."
   (let* ((l-root (vector 0 nil nil))
@@ -4125,7 +4133,7 @@ LEFT covers (-inf, KEY - 1]; RIGHT covers [KEY, +inf)."
           (setq r-tail cur cur (aref cur 1)))
          (t
           (let* ((old-right (aref cur 2))
-                 (rp (random))
+                 (rp (undo--pw-rand index))
                  (rnode (vector (if (and (not (eq r-tail r-root))
                                          (> rp (aref r-tail 0)))
                                     (aref cur 0)
@@ -4164,22 +4172,22 @@ LEFT covers (-inf, KEY - 1]; RIGHT covers [KEY, +inf)."
                 node nil)))))
     res))
 
-(defun undo--pw-compose (tree p delta use-<)
+(defun undo--pw-compose (tree p delta use-< index)
   "Return TREE right-composed with single undo delta (P . DELTA)."
   (cond
    ((= delta 0) tree)
    ((< delta 0)
     (let* ((cut (if use-< (1+ p) p))
            (s (- delta))
-           (s1 (undo--pw-split tree cut))
+           (s1 (undo--pw-split tree cut index))
            (left (car s1))
-           (s2 (undo--pw-split (cdr s1) (+ cut s)))
+           (s2 (undo--pw-split (cdr s1) (+ cut s) index))
            (right (cdr s2)))
       (when right
         (undo--pw-apply right delta))
       (undo--pw-merge left right)))
    (t
-    (let* ((s1 (undo--pw-split tree p))
+    (let* ((s1 (undo--pw-split tree p index))
            (left (car s1))
            (right (cdr s1))
            (parent nil)
@@ -4190,7 +4198,7 @@ LEFT covers (-inf, KEY - 1]; RIGHT covers [KEY, +inf)."
         (setq parent cur cur (aref cur 1))
         (undo--pw-push cur))
       (let* ((val (if (aref cur 5) (+ p (aref cur 6)) (aref cur 6)))
-             (mid (undo--pw-node p (+ p delta) nil val)))
+             (mid (undo--pw-node (undo--pw-rand index) p (+ p delta) nil val)))
         (if (eql (aref cur 4) p)
             (if parent
                 (aset parent 1 (aref cur 2))
@@ -4202,15 +4210,15 @@ LEFT covers (-inf, KEY - 1]; RIGHT covers [KEY, +inf)."
 
 (defun undo--delta-index-push (index p delta)
   "Compose delta (P . DELTA) into treap INDEX and return INDEX."
-  (aset index 1 (undo--pw-compose (aref index 1) p delta nil))
-  (aset index 2 (undo--pw-compose (aref index 2) p delta t))
+  (aset index 1 (undo--pw-compose (aref index 1) p delta nil index))
+  (aset index 2 (undo--pw-compose (aref index 2) p delta t index))
   index)
 
 (defun undo--delta-index-from-list (deltas)
   "Build a piecewise-affine treap index from oldest-first list DELTAS."
-  (let ((index (vector 'undo--delta-index
-                       (undo--pw-node nil nil t 0)
-                       (undo--pw-node nil nil t 0))))
+  (let ((index (vector 'undo--delta-index nil nil 123456789)))
+    (aset index 1 (undo--pw-node (undo--pw-rand index) nil nil t 0))
+    (aset index 2 (undo--pw-node (undo--pw-rand index) nil nil t 0))
     (dolist (d (reverse deltas) index)
       (undo--delta-index-push index (car d) (cdr d)))))
 

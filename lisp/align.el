@@ -1607,16 +1607,16 @@ aligner would have dealt with are."
                                 (aset region-vec index
                                       (cons region (aref region-vec index)))
                               (when (or (null region-vec)
-                                        (>= index (length region-vec)))
+                                        (>= region-count (length region-vec)))
                                 (setq region-vec
                                       (align--grow-bucket-vector
-                                       region-vec (1+ index))
+                                       region-vec (1+ region-count))
                                       props-vec
                                       (align--grow-bucket-vector
-                                       props-vec (1+ index))))
-                              (aset region-vec index (list region))
-                              (aset props-vec index props)
-                              (setq region-count (1+ index))))
+                                       props-vec (1+ region-count))))
+                              (aset region-vec region-count (list region))
+                              (aset props-vec region-count props)
+                              (setq region-count (1+ region-count))))
                           ;; If any further rule matches are found
                           ;; before `eol', they are on the same
                           ;; line as this one; this can only
