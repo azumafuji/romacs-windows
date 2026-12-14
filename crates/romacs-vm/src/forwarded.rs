@@ -560,7 +560,8 @@ pub(crate) struct CVariable {
     pub kind: Kind,
 }
 
-/// Built-in variables required by the bootstrap, runtime and packages.
+/// The subset of GNU's 948 built-in variables reached by the bootstrap,
+/// runtime and packages (ruling R216).
 pub(crate) static C_VARIABLES: &[CVariable] = &[
     // The collector's pacing reads both (`Vm::collection_due`), scaling the
     // percentage internally. The threshold starts at 128 MiB, not GNU's
@@ -605,7 +606,7 @@ pub(crate) static C_VARIABLES: &[CVariable] = &[
     CVariable { name: "source-directory", gnu: "lread.c:5724", kind: Kind::Lisp(Init::SourceDirectory) },
     // 3/3 files; dispnew.c initialises it to nil.
     CVariable { name: "standard-display-table", gnu: "dispnew.c:7560", kind: Kind::Lisp(Init::Nil) },
-    // emacs.c:3611 uses the version of the pinned GNU build.
+    // 2/1 files. emacs.c:3611 uses the version of the pinned GNU build.
     CVariable { name: "emacs-version", gnu: "emacs.c:3604", kind: Kind::Lisp(Init::Str("32.0.50")) },
     // 1/0 files; keyboard.c:13955 XSETINT (Vhelp_char, Ctl ('H')).
     CVariable { name: "help-char", gnu: "keyboard.c:13951", kind: Kind::Lisp(Init::Fixnum(8)) },
@@ -619,12 +620,16 @@ pub(crate) static C_VARIABLES: &[CVariable] = &[
     CVariable { name: "window-combination-limit", gnu: "window.c:9512", kind: Kind::Lisp(Init::Symbol("window-size")) },
     CVariable { name: "window-combination-resize", gnu: "window.c:9491", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "window-resize-pixelwise", gnu: "window.c:9575", kind: Kind::Bool(false) },
+    // Variable harness (R216 task 2). locate-library (subr.el:3440)
+    // reaches both lists through get-load-suffixes (lread.c:961).
     // GNU 32.0.50 was built with modules, so .so leads the search.
     // These are the C defaults before jka-cmpr-hook.el adds .gz.
     CVariable { name: "load-suffixes", gnu: "lread.c:5580", kind: Kind::Lisp(Init::List(&[Init::Str(".so"), Init::Str(".elc"), Init::Str(".el")])) },
     CVariable { name: "load-file-rep-suffixes", gnu: "lread.c:5616", kind: Kind::Lisp(Init::List(&[Init::Str("")])) },
     // Romacs loads no native modules, so nil, as GNU built without them.
     CVariable { name: "module-file-suffix", gnu: "lread.c:5595", kind: Kind::Lisp(Init::Nil) },
+    // In the warm census pcase.el form 12 (line 173) read after-load-alist
+    // and form 52 (line 1190) bound current-load-list.
     // The loader binds current-load-list for each file and publishes
     // the completed entry in load-history. See VM2-LOADHIST1.
     CVariable { name: "after-load-alist", gnu: "lread.c:5637", kind: Kind::Lisp(Init::Nil) },
@@ -634,8 +639,8 @@ pub(crate) static C_VARIABLES: &[CVariable] = &[
     CVariable { name: "load-file-name", gnu: "lread.c:5672", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "load-true-file-name", gnu: "lread.c:5680", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "load-in-progress", gnu: "lread.c:5633", kind: Kind::Bool(false) },
-    // Backtrace collection/printing reads these native defaults. Source-history
-    // merging remains VM2-LOADHIST1; eval-buffer/eval-region are unsupported.
+    // eval-buffer and eval-region in lisp/vm/prelude.el bind eval-buffer-list
+    // for the backtrace and update load-history (VM2-LOADHIST1).
     CVariable { name: "load-history", gnu: "lread.c:5652", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "eval-buffer-list", gnu: "lread.c:5771", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "enable-recursive-minibuffers", gnu: "minibuf.c:2603", kind: Kind::Bool(false) },

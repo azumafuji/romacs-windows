@@ -19,7 +19,8 @@ fn index(v: Value) -> usize {
     v.integer_value().expect("index register") as usize
 }
 
-/// Follow symbol function cells, returning nil for a void cell.
+/// GNU `indirect_function` (data.c) follows symbol function cells to
+/// their definition, returning nil for a void cell.
 /// Bound the walk even though `fset` and `defalias` refuse cycles.
 fn indirect(cx: &Leaf<'_>, f: Value) -> std::result::Result<Value, Fault> {
     let mut f = cx.sympos_bare(f);
@@ -395,8 +396,8 @@ fn got_form(cx: &mut Leaf<'_>, form: Value, saved: &[Value]) -> Next {
     prefix_codes(cx, saved)
 }
 
-/// RECORD-FLAG puts the arguments of a non-string spec on
-/// `command-history' before `funcall-interactively' runs the command.
+/// For a non-string spec, RECORD-FLAG adds the call to `command-history'
+/// before `funcall-interactively' runs the command (callint.c:322-333).
 fn got_values(cx: &mut Leaf<'_>, values: Value, saved: &[Value]) -> Next {
     let mut saved = saved.to_vec();
     let args = proper_list(cx, values)?;
