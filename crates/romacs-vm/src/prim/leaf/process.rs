@@ -1070,7 +1070,7 @@ impl Leaf<'_> {
             self.process_tick(proc);
             continued = Value::TRUE;
         }
-        if self.remote_try_signal(proc, signo)? { return Ok(continued); }
+        if self.remote_try_signal(proc, signo).is_some() { return Ok(continued); }
         if self.process(proc)?.alive {
             let gid = i32::try_from(gid).map_err(|_| Fault::Error("Invalid process group".into()))?;
             let _ = crate::host::kill(-gid, signo);
@@ -1089,7 +1089,7 @@ impl Leaf<'_> {
         let p = self.process_mut(proc);
         p.raw_status = None;
         let pid = p.pid;
-        if std::mem::take(&mut p.alive) && !self.remote_try_signal(proc, libc::SIGKILL)? {
+        if std::mem::take(&mut p.alive) && self.remote_try_signal(proc, libc::SIGKILL).is_none() {
             let pid = i32::try_from(pid).map_err(|_| Fault::Error("Invalid process ID".into()))?;
             let _ = crate::host::kill(-pid, libc::SIGKILL);
             self.vm.subprocesses.deleted.push((pid, None));

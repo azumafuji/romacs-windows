@@ -149,11 +149,10 @@ impl Leaf<'_> {
         Ok(())
     }
 
-    pub(crate) fn remote_try_signal(&mut self, proc: Value, signo: i32) -> std::result::Result<bool, Fault> {
-        let remote_id = self.channel(proc).and_then(|c| c.remote_proc.clone());
-        let Some((conn_key, proc_id)) = remote_id else { return Ok(false) };
-        let _ = self.vm.remote.signal_process(&conn_key, proc_id, signo);
-        Ok(true)
+    /// None for a local process. A failed bridge send still belongs to the bridge.
+    pub(crate) fn remote_try_signal(&self, proc: Value, signo: i32) -> Option<bool> {
+        let (key, id) = self.channel(proc)?.remote_proc.as_ref()?;
+        Some(self.vm.remote.signal_process(key, *id, signo).is_ok())
     }
 
     pub(crate) fn remote_try_window_size(
@@ -279,15 +278,33 @@ mod tests {
         Ok((proc, pid))
     }
 
-    fn attach_bridge(cx: &mut Leaf<'_>, pid: i32) -> std::io::Result<Value> {
+    fn attach_bridge(cx: &mut Leaf<'_>, remote_pid: u32) -> std::io::Result<Value> {
         let remote = process(cx, "bridge");
         let (stdout_read, stdin_write) = crate::host::pipe()?;
         let bridge = romacs_remote::client::RemoteProcBridge {
-            conn_key: "fixture".into(), proc_id: 1, remote_pid: pid.cast_unsigned(),
+            conn_key: "fixture".into(), proc_id: 1, remote_pid,
             tty_name: None, stdout_read, stdin_write, stderr_read: None,
         };
         assert!(cx.attach_remote_bridge(remote, bridge, false, Value::NIL).is_ok());
         Ok(remote)
+    }
+
+    #[test]
+    fn process_signals_use_the_bridge_or_report_failure() -> std::io::Result<()> {
+        let mut vm = crate::Vm::new();
+        // This disconnected bridge deliberately has no representable local PID.
+        attach_bridge(&mut Leaf::new(&mut vm), u32::MAX)?;
+        let signals = r#"(list (internal-default-signal-process "bridge" 0)
+                               (internal-default-signal-process (get-process "bridge") 0))"#;
+        let result = vm.eval_source(signals).and_then(crate::Local::display);
+        assert_eq!(result.as_deref(), Ok("(-1 -1)"));
+        let mut cx = Leaf::new(&mut vm);
+        let name = cx.string("bridge");
+        let Ok(remote) = cx.process_named(name) else { panic!("missing bridge") };
+        assert!(cx.process_read_done(remote, 0, 0).is_ok());
+        let result = vm.eval_source(signals).and_then(crate::Local::display);
+        assert_eq!(result.as_deref(), Ok("(-1 -1)"));
+        Ok(())
     }
 
     #[test]
@@ -296,7 +313,7 @@ mod tests {
         let mut cx = Leaf::new(&mut vm);
         let (local, pid) = waitable_child(&mut cx)?;
         // Newest first in process-alist, so the bridge gets the first look.
-        let remote = attach_bridge(&mut cx, pid)?;
+        let remote = attach_bridge(&mut cx, pid.cast_unsigned())?;
         cx.reap_children();
         assert_eq!(cx.process_exit_status(local).ok(), Some(Value::expect_fixnum(37)));
         assert_eq!(cx.process_numeric(remote, "pid").ok(), Some(Value::expect_fixnum(pid)));
@@ -314,7 +331,7 @@ mod tests {
         let mut vm = crate::Vm::new();
         let mut cx = Leaf::new(&mut vm);
         let (local, pid) = waitable_child(&mut cx)?;
-        let remote = attach_bridge(&mut cx, pid)?;
+        let remote = attach_bridge(&mut cx, pid.cast_unsigned())?;
         for proc in [local, remote] {
             assert!(cx.process_read_done(proc, -1, i64::from(libc::EBADF)).is_ok());
             assert!(cx.channel(proc).is_none());

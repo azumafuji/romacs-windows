@@ -306,32 +306,52 @@ fn process_running_child_p(cx; optional process: Value) {
 defsubr! { name = "waiting-for-user-input-p", gnu = "process.c:8484", effect = Reads,
 fn waiting_for_user_input_p(_cx) -> Value { Value::NIL }}
 
-fn signal_pid(cx: &mut Leaf<'_>, process: Value) -> Result<Option<i32>, Fault> {
+enum SignalTarget {
+    Pid(i32),
+    Child(Value),
+}
+
+fn signal_target(cx: &mut Leaf<'_>, process: Value) -> Result<Option<SignalTarget>, Fault> {
     let process = match cx.kind(process) {
-        Kind::Integer | Kind::Bignum | Kind::Float => return super::system_process::process_id(cx, process).map(Some),
+        Kind::Integer | Kind::Bignum | Kind::Float => return super::system_process::process_id(cx, process).map(|id| Some(SignalTarget::Pid(id))),
         Kind::String => {
             let found = cx.process_named(process)?;
             if found == Value::NIL {
-                return super::system_process::decimal_pid(&cx.string_text(process)?);
+                return Ok(super::system_process::decimal_pid(&cx.string_text(process)?)?.map(SignalTarget::Pid));
             }
             found
         }
         _ => get_process(cx, process)?,
     };
     if process == Value::NIL { return Ok(None); }
-    let pid = cx.process_numeric(process, "pid")?;
-    if pid.integer_value().is_none_or(|n| n <= 0) {
+    if cx.process(process)?.pid <= 0 {
         let name = cx.string_text(cx.process_slot(process, Slot::Name)?)?;
         return Err(Fault::Error(format!("Cannot signal process {name}")));
     }
-    super::system_process::process_id(cx, pid).map(Some)
+    Ok(Some(SignalTarget::Child(process)))
+}
+
+impl SignalTarget {
+    fn send(self, cx: &Leaf<'_>, signo: i32) -> Result<bool, Fault> {
+        let pid = match self {
+            Self::Pid(pid) => pid,
+            Self::Child(proc) => {
+                let child = cx.process(proc)?;
+                // Once deactivated this may be a remote or reused PID.
+                if !child.alive { return Ok(false); }
+                if let Some(sent) = cx.remote_try_signal(proc, signo) { return Ok(sent); }
+                super::system_process::process_id(cx, Value::expect_fixnum(child.pid))?
+            }
+        };
+        Ok(crate::host::kill(pid, signo).is_ok())
+    }
 }
 
 defsubr! { name = "internal-default-signal-process", gnu = "process.c:7365", effect = Global,
 fn internal_default_signal_process(cx, process: Value, sigcode: Value; optional remote: Value) {
-    let Some(pid) = signal_pid(cx, process)? else { return Ok(Value::NIL); };
+    let Some(target) = signal_target(cx, process)? else { return Ok(Value::NIL); };
     let signo = super::system_process::signal_number(cx, sigcode)?;
-    let result = if crate::host::kill(pid, signo).is_ok() { 0 } else { -1 };
+    let result = if target.send(cx, signo)? { 0 } else { -1 };
     Ok(Value::expect_fixnum(result))
 }}
 
