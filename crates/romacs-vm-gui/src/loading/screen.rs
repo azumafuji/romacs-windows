@@ -81,13 +81,11 @@ impl Screen {
 
     fn highlight(&mut self, start: usize, foreground: [u8; 3]) {
         // Handle zero belongs to the default face, even when its ink matches.
-        let index = self.faces[1..].iter().position(|f| f.foreground == foreground);
-        let index = match index {
-            Some(offset) => offset + 1,
-            None => {
-                self.faces.push(Face { foreground, ..self.faces[0].clone() });
-                self.faces.len() - 1
-            }
+        let index = if let Some(offset) = self.faces[1..].iter().position(|f| f.foreground == foreground) {
+            offset + 1
+        } else {
+            self.faces.push(Face { foreground, ..self.faces[0].clone() });
+            self.faces.len() - 1
         };
         // At most one colour per logo cell (400 by 200), plus bar and failure.
         let face = FaceHandle(u32::try_from(index).unwrap_or_default());

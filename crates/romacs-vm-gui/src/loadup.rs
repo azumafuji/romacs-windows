@@ -272,7 +272,7 @@ fn run(vm: &mut Vm, file: &Path, search: &[PathBuf], adapt: bool) -> Result<Load
     let trace = evaluate_forms(vm, &loadup, &source, &spans, &sites, search)?;
     let rows = trace.rows(vm, sites, search, &file_name)?;
     Ok(Loadup { loadup, forms: spans.len(), rows, form_failures: trace.failures, seconds: 0.0, subdirs: vec![],
-                load_path_len: 0, command_definitions: vec![] })
+                subdirs_skipped: vec![], load_path_len: 0, command_definitions: vec![] })
 }
 
 #[derive(Default)]
