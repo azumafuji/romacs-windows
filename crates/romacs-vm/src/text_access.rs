@@ -208,7 +208,7 @@ impl<'a> TextRef<'a> {
         }
         romacs_store::Piece::internal(bytes).map_err(|unheld| {
             let pos = self.char_of_byte(self.point()).map_or(0, |c| c.0) + 1;
-            crate::text::unheld_message(unheld, pos)
+            crate::text::unheld_message(&unheld, pos)
         })
     }
 

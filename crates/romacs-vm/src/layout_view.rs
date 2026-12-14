@@ -438,7 +438,7 @@ mod tests {
         let narrow = BufferView::new(&text);
         assert_eq!((narrow.bounds(), narrow.newline_before(11, 0), narrow.newline_after(24, full.len())), (6..26, None, None));
         assert_eq!(read_str(&narrow, 0..full.len()), &full[6..26]);
-        let raw_text = Text::from_piece(romacs_store::Piece::from_raw(vec![0x80, b'\n', 0xFF, b'x'], true));
+        let raw_text = Text::from_piece(&romacs_store::Piece::from_raw(vec![0x80, b'\n', 0xFF, b'x'], true));
         let raw_view = BufferView::new(&raw_text);
         assert_eq!((raw_view.newline_after(0, raw_text.len_bytes()), raw_view.newline_before(raw_text.len_bytes(), 0)), (Some(2), Some(2)));
         let mut raw_out = Vec::new();
