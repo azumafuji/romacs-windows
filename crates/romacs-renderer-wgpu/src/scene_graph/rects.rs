@@ -17,6 +17,7 @@ use super::color::linear_premultiplied;
 use super::draw::{Color, RectPaint};
 use crate::vertex::RoundedRectVertex;
 use kurbo::{Affine, Point, Rect};
+use romacs_display_protocol::px;
 
 /// `style_params.x` values; the WGSL `TERM_*` constants match.
 pub(super) const TERM_BODY: f32 = 0.0;
@@ -45,7 +46,7 @@ pub(super) fn rect_quads(
         let sigma = (shadow.blur / 2.0).max(0.0);
         let term = Term {
             kind: TERM_SHADOW,
-            param: sigma as f32,
+            param: px::narrow(sigma),
             shape,
             radius: clamp_radius(shape, radius + shadow.spread.max(0.0)),
             stroke_width: 0.0,
@@ -58,7 +59,7 @@ pub(super) fn rect_quads(
     if let Some(glow) = paint.glow.filter(|g| g.color.a > 0.0 && g.radius > 0.0) {
         let term = Term {
             kind: TERM_GLOW,
-            param: glow.radius as f32,
+            param: px::narrow(glow.radius),
             shape: paint.rect,
             radius,
             stroke_width: 0.0,
@@ -146,12 +147,12 @@ fn push_quad(
     let vertex = |local: Point| {
         let device = to_device * local;
         RoundedRectVertex {
-            position: [device.x as f32, device.y as f32],
+            position: [device.x, device.y].map(px::narrow),
             color: linear_premultiplied(term.color, opacity),
-            rect_min: [term.shape.x0 as f32, term.shape.y0 as f32],
-            rect_max: [term.shape.x1 as f32, term.shape.y1 as f32],
-            params: [term.stroke_width as f32, term.radius as f32],
-            style_params: [term.kind, term.param, local.x as f32, local.y as f32],
+            rect_min: [term.shape.x0, term.shape.y0].map(px::narrow),
+            rect_max: [term.shape.x1, term.shape.y1].map(px::narrow),
+            params: [term.stroke_width, term.radius].map(px::narrow),
+            style_params: [term.kind, term.param, px::narrow(local.x), px::narrow(local.y)],
             color2: linear_premultiplied(term.color2, opacity),
         }
     };
@@ -180,13 +181,14 @@ pub(super) fn scale_range(transform: Affine) -> (f64, f64) {
     let spread = (sum * sum - 4.0 * det * det).max(0.0).sqrt();
     (
         ((sum - spread) / 2.0).max(0.0).sqrt(),
-        ((sum + spread) / 2.0).sqrt(),
+        sum.midpoint(spread).sqrt(),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use romacs_display_protocol::types::Px;
     use crate::scene_graph::draw::{Glow, Shadow, Stroke};
     use kurbo::Vec2;
 
@@ -206,8 +208,8 @@ mod tests {
         let quads = rect_quads(&card(), Affine::IDENTITY, 1.0, 1.0);
         assert_eq!(quads.len(), 6);
         assert!(quads.iter().all(|v| v.style_params[0] == TERM_BODY));
-        assert_eq!(quads[0].rect_min, [10.0, 20.0]);
-        assert_eq!(quads[0].params, [0.0, 8.0]);
+        assert_eq!(quads[0].rect_min.map(Px), [10.0, 20.0].map(Px));
+        assert_eq!(quads[0].params.map(Px), [0.0, 8.0].map(Px));
     }
 
     #[test]
@@ -246,11 +248,11 @@ mod tests {
         });
         let quad = rect_quads(&paint, Affine::IDENTITY, 1.0, 1.0);
         // shape = rect + offset grown by spread; the quad adds 3 sigma + fringe.
-        assert_eq!(quad[0].rect_min, [12.0, 24.0]);
+        assert_eq!(quad[0].rect_min.map(Px), [12.0, 24.0].map(Px));
         let reach = 2.0 + 6.0 * SHADOW_EXTENT_SIGMAS + FRINGE_PX;
         assert_eq!(
-            quad[0].position,
-            [(14.0 - reach) as f32, (26.0 - reach) as f32]
+            quad[0].position.map(Px),
+            [14.0 - reach, 26.0 - reach].map(px::narrow).map(Px)
         );
     }
 
@@ -260,9 +262,9 @@ mod tests {
         let quad = rect_quads(&card(), transform, 1.0, 1.5);
         let fringe = FRINGE_PX / 3.0;
         let local = 10.0 - fringe;
-        assert_eq!(quad[0].style_params[2], local as f32);
-        assert_eq!(quad[0].position[0], ((5.0 + 2.0 * local) * 1.5) as f32);
-        assert_eq!(quad[0].rect_min, [10.0, 20.0]);
+        assert_eq!(Px(quad[0].style_params[2]), Px(px::narrow(local)));
+        assert_eq!(Px(quad[0].position[0]), Px(px::narrow((5.0 + 2.0 * local) * 1.5)));
+        assert_eq!(quad[0].rect_min.map(Px), [10.0, 20.0].map(Px));
     }
 
     #[test]
@@ -273,7 +275,7 @@ mod tests {
         assert!((low - 3.0).abs() < 1e-9 && (high - 3.0).abs() < 1e-9);
         // A squashed axis widens the local fringe so it still covers device pixels.
         let squashed = rect_quads(&card(), Affine::scale_non_uniform(4.0, 0.25), 1.0, 1.0);
-        assert_eq!(squashed[0].style_params[3], (20.0 - FRINGE_PX * 4.0) as f32);
+        assert_eq!(Px(squashed[0].style_params[3]), Px(px::narrow(20.0 - FRINGE_PX * 4.0)));
     }
 
     #[test]
@@ -284,8 +286,8 @@ mod tests {
             color: Color::rgba(1.0, 0.0, 0.0, 0.5),
         });
         let body = rect_quads(&paint, Affine::IDENTITY, 0.5, 1.0);
-        assert_eq!(body[0].style_params[1], 0.5);
-        assert_eq!(body[0].color2[3], 0.5, "stroke colour keeps its own alpha");
+        assert!(body[0].style_params[1].eq(&0.5));
+        assert!(body[0].color2[3].eq(&0.5), "stroke colour keeps its own alpha");
     }
 
     #[test]
@@ -296,8 +298,8 @@ mod tests {
         paint.fill = Some(Color::rgb8(1, 2, 3));
         paint.radius = 500.0;
         assert_eq!(
-            rect_quads(&paint, Affine::IDENTITY, 1.0, 1.0)[0].params[1],
-            25.0
+            Px(rect_quads(&paint, Affine::IDENTITY, 1.0, 1.0)[0].params[1]),
+            Px(25.0)
         );
     }
 }
