@@ -660,11 +660,11 @@ they hold as the log grows."
 
 (romacs-mcp-register-tool
  "romacs_task_send"
- "Delivery: queued until the task's turn ends unless steer is true, which reaches a running task at its next tool \
-boundary. Send a message to a task you delegated, or to another task of your own parent (your parent gets a copy with its \
+ "Delivery: mode auto (default) starts an idle task, steers a running steerable turn at its next tool \
+boundary, or queues behind it (while starting, waiting on approval, or unsteerable). Send a message to a task you delegated, or to another task of your own parent (your parent gets a copy with its \
 next wake, never woken for it); any other session is refused. It reads it as a <romacs-message> naming you, and \
 answers as its last line says: your own task by its turn's reply when that wakes you (wake end or all), else by romacs_task_reply; inReplyTo links this one to a message it answers. An idle task gets \
-it at once; one whose harness ended is resumed for it. mode queue (default: all waiting go together as its next turn, the newest superseding the rest where they conflict); replace: in place of your messages still waiting for it; \
+it at once; one whose harness ended is resumed for it. mode auto (default); queue (or steer false: wait for the next turn; all waiting go together, the newest superseding the rest where they conflict); replace: in place of your messages still waiting for it; \
 interrupt: its turn cut short, then this first. A task's next turn end wakes its parent with its reply by its wake rule. Continue independent work, do not poll. Answers the messageId (and messageNumber: a parent's messages to its task are numbered 1, 2, 3..., the task sees each, and \
 results and wakes name the last they had), its delivery (steered into the running turn, interrupting it, queued behind it, or sent as its next turn now: a steer no turn can take is queued or sent) and the task's short record \
 (taskId, status, title, provider, model, next, resultChars, lastMessageRead, unreadMessages, queued), never its last result: romacs_task_status reads that."
@@ -674,7 +674,7 @@ results and wakes name the last they had), its delivery (steered into the runnin
                 "instance" (romacs-mcp--object "type" "string") "taskId" (romacs-mcp--object "type" "string")
                 "message" (romacs-mcp--object "type" "string")
                 "steer" (romacs-mcp--object "type" "boolean"
-                                            "description" "Into the running turn, at its next tool boundary (default false).")
+                                            "description" "true steers into the running turn; false forces mode queue (default unset: mode auto).")
                 "mode" (romacs-mcp--object "type" "string" "enum" (vconcat romacs-agent-tools--send-modes))
                 "inReplyTo" (romacs-mcp--object "type" "string"
                                                 "description" "The id of a message this one answers."))
@@ -693,7 +693,7 @@ Answers the reply's messageId and the sender's short record, as romacs_task_send
                 "instance" (romacs-mcp--object "type" "string")
                 "messageId" (romacs-mcp--object "type" "string") "text" (romacs-mcp--object "type" "string")
                 "steer" (romacs-mcp--object "type" "boolean"
-                                            "description" "Into the running turn, at its next tool boundary (default false).")
+                                            "description" "true steers into the running turn; false forces mode queue (default unset: mode auto).")
                 "mode" (romacs-mcp--object "type" "string" "enum" (vconcat romacs-agent-tools--send-modes)))
   "required" ["messageId" "text"] "additionalProperties" :false)
  #'romacs-agent-tools--reply)

@@ -1489,3 +1489,212 @@ message's record for TEXT, `interrupted' each interrupted."
         (should-not (romacs-agent-queue a))
         (should (equal (romacs-agent-delegate-tests--sent a) `((,mine "delivered" :null :null))))
         (should (equal (theirs-read) `((,theirs "delivered" :null :null))))))))
+
+(ert-deftest romacs-agent-delegate-auto-delivery-starts-idle-steers-running-and-queues-unsteerable ()
+  (romacs-agent-delegate-tests--sending parent
+    (cl-flet ((auto-send (task text &optional explicit)
+                (romacs-agent-tools--send
+                 (apply #'romacs-mcp--object "taskId" (romacs-agent-id task) "message" text
+                        (and explicit (list "mode" "auto"))))))
+      ;; Running and steerable: default and explicit mode auto steer into the turn.
+      (should (equal (gethash "delivery" (auto-send a "steer-default")) "steered"))
+      (should (equal (gethash "delivery" (auto-send a "steer-auto" t)) "steered"))
+      (should (equal (mapcar #'cdr written) '("steer-auto" "steer-default")))
+      (should-not (romacs-agent-queue a))
+      ;; Idle: starts a turn immediately and reports sent.
+      (setf (romacs-agent-state a) 'idle)
+      (should (equal (gethash "delivery" (auto-send a "start-idle")) "sent"))
+      (should (equal (cdar written) "start-idle"))
+      (should-not (romacs-agent-queue a))
+      ;; Startup gap (starting state, harness not ready yet): queues as next turn.
+      (setf (romacs-agent-state a) 'starting (romacs-agent-driver-state a) nil)
+      (should (equal (gethash "delivery" (auto-send a "while-starting")) "queued"))
+      (should (= (romacs-agent-queue-length a) 1))
+      (should (eq (romacs-agent-item-kind (car (romacs-agent-queue a))) 'next))
+      (setf (romacs-agent-queue a) nil (romacs-agent-queue-tail a) nil (romacs-agent-queue-length a) 0
+            (romacs-agent-state a) 'running (romacs-agent-driver-state a) '(:ready t)
+            (romacs-agent-startup-pending a) t)
+      (should (equal (gethash "delivery" (auto-send a "startup-pending")) "queued"))
+      (should (= (romacs-agent-queue-length a) 1))
+      (should (eq (romacs-agent-item-kind (car (romacs-agent-queue a))) 'next))
+      (setf (romacs-agent-queue a) nil (romacs-agent-queue-tail a) nil (romacs-agent-queue-length a) 0
+            (romacs-agent-startup-pending a) nil)
+      ;; Startup gap (Codex running before turn id is named): queues as next turn.
+      (setf (romacs-agent-harness b) 'codex (romacs-agent-state b) 'running
+            (romacs-agent-driver-state b) '(:ready t :thread "t"))
+      (should (equal (gethash "delivery" (auto-send b "codex-gap")) "queued"))
+      (should (= (romacs-agent-queue-length b) 1))
+      (should (eq (romacs-agent-item-kind (car (romacs-agent-queue b))) 'next))
+      (setf (romacs-agent-queue b) nil (romacs-agent-queue-tail b) nil (romacs-agent-queue-length b) 0)
+      ;; Once Codex names its turn, auto steers.
+      (setf (romacs-agent-driver-state b) '(:ready t :thread "t" :turn "turn-1"))
+      (should (equal (gethash "delivery" (auto-send b "codex-live")) "steered"))
+      (should (equal (car written) '("b" . "codex-live")))
+      ;; Waiting on approval or pending approval table: never auto-steers.
+      (setf (romacs-agent-state a) 'waiting-approval)
+      (should (equal (gethash "delivery" (auto-send a "wait-approval")) "queued"))
+      (setf (romacs-agent-queue a) nil (romacs-agent-queue-tail a) nil (romacs-agent-queue-length a) 0
+            (romacs-agent-state a) 'running)
+      (puthash "req-1" (romacs-mcp--object) (romacs-agent-approvals a))
+      (should (equal (gethash "delivery" (auto-send a "live-approval")) "queued"))
+      (clrhash (romacs-agent-approvals a))
+      (setf (romacs-agent-queue a) nil (romacs-agent-queue-tail a) nil (romacs-agent-queue-length a) 0)
+      ;; Per-turn harness or active compaction: queues instead of steering.
+      (cl-letf (((symbol-function 'romacs-agent--per-turn-p) (lambda (_) t)))
+        (should (equal (gethash "delivery" (auto-send a "per-turn")) "queued")))
+      (setf (romacs-agent-queue a) nil (romacs-agent-queue-tail a) nil (romacs-agent-queue-length a) 0
+            (romacs-agent-driver-state a) '(:ready t :compaction t))
+      (should (equal (gethash "delivery" (auto-send a "compacting")) "queued"))
+      (should (= (romacs-agent-queue-length a) 1))
+      (ignore #'drain))))
+
+(ert-deftest romacs-agent-delegate-auto-delivery-preserves-explicit-queue-and-steer-contract ()
+  (romacs-agent-delegate-tests--sending parent
+    ;; Explicit mode queue and explicit steer false still queue on a running steerable task.
+    (should (equal (gethash "delivery" (send a "explicit-queue" "queue")) "queued"))
+    (should (equal (gethash "delivery"
+                            (romacs-agent-tools--send
+                             (romacs-mcp--object "taskId" (romacs-agent-id a) "message" "steer-false" "steer" :false)))
+                   "queued"))
+    (should (equal (gethash "delivery"
+                            (romacs-agent-tools--send
+                             (romacs-mcp--object "taskId" (romacs-agent-id a) "message" "auto-false"
+                                                 "mode" "auto" "steer" :false)))
+                   "queued"))
+    (should-not written)
+    (should (= (romacs-agent-queue-length a) 3))
+    ;; Explicit steer true works with omitted, auto, and queue modes, and rejects replace/interrupt.
+    (should (equal (gethash "delivery"
+                            (romacs-agent-tools--send
+                             (romacs-mcp--object "taskId" (romacs-agent-id a) "message" "steer-true-auto"
+                                                 "mode" "auto" "steer" t)))
+                   "steered"))
+    (should (equal (gethash "delivery"
+                            (romacs-agent-tools--send
+                             (romacs-mcp--object "taskId" (romacs-agent-id a) "message" "steer-true-queue"
+                                                 "mode" "queue" "steer" t)))
+                   "steered"))
+    (should (string-search "mode queue"
+                           (cadr (should-error
+                                  (romacs-agent-tools--send
+                                   (romacs-mcp--object "taskId" (romacs-agent-id a) "message" "bad"
+                                                       "mode" "replace" "steer" t))
+                                  :type 'user-error))))
+    (should-error (romacs-agent-tools--send
+                   (romacs-mcp--object "taskId" (romacs-agent-id a) "message" "bad"
+                                       "mode" "steer" "steer" :false))
+                  :type 'user-error)
+    ;; Tool schemas advertise mode auto.
+    (dolist (tool '("romacs_task_send" "romacs_task_reply"))
+      (let* ((entry (alist-get tool romacs-mcp-tools nil nil #'equal))
+             (enum (gethash "enum" (gethash "mode" (gethash "properties" (plist-get entry :schema))))))
+        (should (member "auto" (append enum nil)))))
+    (ignore #'drain)))
+
+(ert-deftest romacs-agent-delegate-auto-delivery-preserves-user-queue-and-wire-contract ()
+  (romacs-agent-delegate-tests--sending parent
+    ;; User queued message, explicit mode queue, and explicit steer false do not block auto steering.
+    (romacs-agent-send-later a "user-queued" nil nil nil nil t)
+    (should (equal (gethash "delivery" (send a "explicit-later" "queue")) "queued"))
+    (should (equal (gethash "delivery"
+                            (romacs-agent-tools--send
+                             (romacs-mcp--object "taskId" (romacs-agent-id a) "message" "explicit-false"
+                                                 "steer" :false)))
+                   "queued"))
+    (should (equal (gethash "delivery"
+                            (romacs-agent-tools--send
+                             (romacs-mcp--object "taskId" (romacs-agent-id a) "message" "auto-now")))
+                   "steered"))
+    (should (equal (mapcar #'cdr written) '("auto-now")))
+    (should (equal (mapcar #'romacs-agent-item-text (romacs-agent-queue a))
+                   '("user-queued" "explicit-later" "explicit-false")))
+    ;; Held user draft still holds behind it via queue dispatch (no write, reports queued).
+    (setf (romacs-agent-item-held (car (romacs-agent-queue a))) t)
+    (should (equal (gethash "delivery"
+                            (romacs-agent-tools--send
+                             (romacs-mcp--object "taskId" (romacs-agent-id a) "message" "behind-hold")))
+                   "queued"))
+    (should (equal (mapcar #'cdr written) '("auto-now")))
+    ;; Earlier auto-queued message from same sender during Codex startup gap preserves send order.
+    (setf (romacs-agent-harness b) 'codex (romacs-agent-state b) 'running
+          (romacs-agent-driver-state b) '(:ready t :thread "t"))
+    (should (equal (gethash "delivery"
+                            (romacs-agent-tools--send
+                             (romacs-mcp--object "taskId" (romacs-agent-id b) "message" "first-gap")))
+                   "queued"))
+    (setf (romacs-agent-driver-state b) '(:ready t :thread "t" :turn "turn-1"))
+    ;; Same sender does not overtake its earlier non-explicit waiting message.
+    (should (equal (gethash "delivery"
+                            (romacs-agent-tools--send
+                             (romacs-mcp--object "taskId" (romacs-agent-id b) "message" "second-after-gap")))
+                   "queued"))
+    ;; A different sender (sibling a) is not blocked by parent's waiting auto message.
+    (cl-letf (((symbol-function 'romacs-agent-tools--caller) (lambda () (romacs-agent-id a))))
+      (should (equal (gethash "delivery"
+                              (romacs-agent-tools--send
+                               (romacs-mcp--object "taskId" (romacs-agent-id b) "message" "sibling-steer")))
+                     "steered")))
+    (should (equal (car written) '("b" . "sibling-steer")))
+    ;; Draining b delivers first-gap and second-after-gap together in order, once.
+    (setq written nil)
+    (drain b)
+    (should (equal (mapcar #'cdr written) '("first-gap\n\nsecond-after-gap")))
+    (should-not (romacs-agent-queue b))
+    ;; MCP JSON wire decoding: omitted mode, explicit mode auto, explicit steer false/true, explicit queue.
+    (setf (romacs-agent-state b) 'running)
+    (cl-flet ((wire-send (json-text)
+                (let* ((args (json-parse-string json-text :object-type 'hash-table
+                                                :null-object :null :false-object :false))
+                       (res (romacs-mcp--call (romacs-mcp--object "name" "romacs_task_send" "arguments" args) nil)))
+                  (should (eq (gethash "isError" res) :false))
+                  (json-parse-string (gethash "text" (aref (gethash "content" res) 0))))))
+      (let ((id (romacs-agent-id b)))
+        (should (equal (gethash "delivery" (wire-send (format "{\"taskId\":%S,\"message\":\"wire-default\"}" id)))
+                       "steered"))
+        (should (equal (gethash "delivery" (wire-send (format "{\"taskId\":%S,\"message\":\"wire-auto\",\"mode\":\"auto\"}" id)))
+                       "steered"))
+        (should (equal (gethash "delivery" (wire-send (format "{\"taskId\":%S,\"message\":\"wire-false\",\"steer\":false}" id)))
+                       "queued"))
+        (should (equal (gethash "delivery" (wire-send (format "{\"taskId\":%S,\"message\":\"wire-queue\",\"mode\":\"queue\"}" id)))
+                       "queued"))
+        (should (equal (gethash "delivery" (wire-send (format "{\"taskId\":%S,\"message\":\"wire-true\",\"steer\":true}" id)))
+                       "steered"))))))
+
+(ert-deftest romacs-agent-delegate-auto-delivery-replies-and-completed-workers ()
+  (romacs-agent-delegate-tests--sending a
+    (setf (romacs-agent-state parent) 'running (romacs-agent-driver-state parent) '(:ready t))
+    (let ((asked (romacs-agent-tools--message "parent" parent)))
+      (romacs-agent-delegate-tests--receive a asked "status?")
+      ;; Default reply steers into a running steerable sender.
+      (let ((steered (romacs-agent-tools--reply (romacs-mcp--object "messageId" (plist-get asked :id) "text" "progress"))))
+        (should (equal (gethash "delivery" steered) "steered"))
+        (should (equal (car written) '(nil . "progress"))))
+      ;; Explicit steer false on reply still queues.
+      (let ((queued (romacs-agent-tools--reply
+                     (romacs-mcp--object "messageId" (plist-get asked :id) "text" "after" "steer" :false))))
+        (should (equal (gethash "delivery" queued) "queued"))
+        (should (= (romacs-agent-queue-length parent) 1)))
+      ;; Idle sender gets reply immediately as sent.
+      (setf (romacs-agent-queue parent) nil (romacs-agent-queue-tail parent) nil (romacs-agent-queue-length parent) 0
+            (romacs-agent-state parent) 'idle)
+      (let ((sent (romacs-agent-tools--reply (romacs-mcp--object "messageId" (plist-get asked :id) "text" "final"))))
+        (should (equal (gethash "delivery" sent) "sent"))
+        (should (equal (car written) '(nil . "final")))))
+    ;; Completed worker whose harness ended: auto resumes it, queues once, delivers once when ready.
+    (let ((resumed nil))
+      (setf (romacs-agent-state b) 'ended (romacs-agent-driver-state b) nil)
+      (cl-letf (((symbol-function 'romacs-agent-tools--caller) (lambda () (romacs-agent-id parent)))
+                ((symbol-function 'romacs-agent--continue)
+                 (lambda (session)
+                   (push session resumed)
+                   (setf (romacs-agent-state session) 'starting))))
+        (let ((record (romacs-agent-tools--send
+                       (romacs-mcp--object "taskId" (romacs-agent-id b) "message" "follow-up"))))
+          (should (equal resumed (list b)))
+          (should (equal (gethash "delivery" record) "queued"))
+          (should (= (romacs-agent-queue-length b) 1)))
+        (setq written nil)
+        (setf (romacs-agent-driver-state b) '(:ready t))
+        (drain b)
+        (should (equal (mapcar #'cdr written) '("follow-up")))
+        (should-not (romacs-agent-queue b))))))
