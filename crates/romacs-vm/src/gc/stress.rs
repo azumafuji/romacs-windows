@@ -1,5 +1,6 @@
 //! Collector stress modes and fault injection for this process.
 //! World images retain the previous padding but refresh the process settings.
+use crate::Vm;
 
 /// Forced movement and in-place stress are independent settings.
 /// A request to move every collection takes precedence over in-place stress.
@@ -145,6 +146,33 @@ impl Stress {
         };
         self.pads = pads;
         pads
+    }
+}
+
+impl Vm {
+    /// Collect every Nth Lisp entry. Zero disables the interval without
+    /// changing the verify or moving modes.
+    pub fn set_gc_stress(&mut self, every: u32) {
+        self.gc.stress.set_interval(every);
+    }
+    /// Mark on N threads, in this VM, for a test. A process that may fork
+    /// must not (`gc_mark::set_workers`).
+    pub fn set_gc_threads(&mut self, n: usize) {
+        self.gc.stress.threads = n;
+    }
+    /// Turn `ROMACS_GC_VERIFY` on or off, for a fixture that needs free
+    /// entries reused (or quarantined).
+    pub fn set_gc_verify(&mut self, verify: bool) {
+        self.gc.stress.verify = verify;
+    }
+    /// Let automatic collections be minors, or not (`ROMACS_GC_MINOR`).
+    pub fn set_gc_minor(&mut self, minor: bool) {
+        self.gc.stress.minor = minor;
+    }
+    /// Make every collection compact, as stress collections do, or return
+    /// to compacting on demand (`will_compact`).
+    pub fn set_gc_moving(&mut self, moving: bool) {
+        self.gc.stress.compaction.always = moving;
     }
 }
 

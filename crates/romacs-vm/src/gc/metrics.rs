@@ -368,6 +368,69 @@ impl Vm {
     }
 }
 
+/// What a retention probe measured at each workload size.
+#[cfg(test)]
+#[derive(Clone, Debug, Default)]
+pub struct RetentionReport {
+    pub sizes: Vec<usize>,
+    pub objects: Vec<usize>,
+    pub bytes: Vec<usize>,
+    pub collections: u64,
+}
+
+/// Run WORKLOAD at ascending SIZES. Each run must leave the same logical
+/// state, so both object and byte counts must be flat after collection.
+/// A growing buffer-local table once kept five objects while its storage
+/// doubled twice. Conversely a fixed allocation can hide leaked objects.
+#[cfg(test)]
+pub fn assert_no_retention_growth(
+    vm: &mut Vm,
+    sizes: &[usize],
+    mut workload: impl FnMut(&mut Vm, usize),
+) -> RetentionReport {
+    assert!(
+        sizes.len() >= 3,
+        "a retention probe needs at least three sizes to distinguish flat from growing, got {sizes:?}"
+    );
+    let before = vm.heap_stats().collections;
+    let mut report = RetentionReport::default();
+    for &n in sizes {
+        workload(vm, n);
+        vm.collect(&mut []);
+        let s = vm.heap_stats();
+        report.sizes.push(n);
+        report.objects.push(s.live_objects);
+        report.bytes.push(s.live_bytes);
+        eprintln!(
+            "retention size={n} collections={} objects={} bytes={} capacity={}",
+            s.collections, s.live_objects, s.live_bytes, s.capacity_bytes
+        );
+    }
+    report.collections = vm.heap_stats().collections - before;
+    assert_eq!(
+        report.collections,
+        sizes.len() as u64,
+        "each size must be measured after exactly one counted collection: {report:?}"
+    );
+    let flat = |v: &[usize]| v.iter().all(|x| *x == v[0]);
+    assert!(
+        flat(&report.objects),
+        "retained OBJECTS grew with workload size -- an object leak: sizes={:?} objects={:?} bytes={:?}",
+        report.sizes,
+        report.objects,
+        report.bytes
+    );
+    assert!(
+        flat(&report.bytes),
+        "retained BYTES grew while objects stayed flat -- a container that drops \
+         entries without reclaiming storage: sizes={:?} objects={:?} bytes={:?}",
+        report.sizes,
+        report.objects,
+        report.bytes
+    );
+    report
+}
+
 #[cfg(test)]
 mod tests {
     use super::{COLLECTION_RECORDS, CollectionLog};

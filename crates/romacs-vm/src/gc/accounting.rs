@@ -1,6 +1,6 @@
 //! Heap accounting and the allocation limits set by embedders and workers.
 use super::{metrics::{CollectionLog, GcTimes, HeapStats}, stress::Stress};
-use crate::{Value, forwarded::Forwarded};
+use crate::{Value, Vm, forwarded::Forwarded};
 
 /// Bytes charged per heap object against `gc-cons-threshold`: GNU's cons.
 const CONS_BYTES: u8 = 16;
@@ -245,6 +245,73 @@ impl Accounting {
     /// budget: the child's memory is exhausted.
     pub(super) fn job_over_budget(&self) -> bool {
         self.job_budget.is_some_and(|(base, objects)| self.job_live().saturating_sub(base) > objects)
+    }
+}
+
+impl Vm {
+    /// A primitive's return can act on a request only when this engine
+    /// is free to collect. A held request survives for a later poll.
+    #[inline]
+    pub(crate) fn engine_poll_requested(&self) -> bool {
+        self.allocation.poll_requested() && self.may_collect(1)
+    }
+    /// Read the live Lisp thresholds at each poll (alloc.c:5740-5809).
+    /// A full collection waits for both thresholds, a minor for the
+    /// nursery budget. See `Accounting::budget` and `Accounting::minor_due`.
+    pub(crate) fn collection_due(&self) -> bool {
+        self.full_due() || self.gc.minor_due(&self.allocation, &self.forwarded)
+    }
+    /// In-place stress can force a minor before verification. Heap growth,
+    /// scarce region IDs or request code due for retirement require a full.
+    pub(crate) fn minor_chosen(&self) -> bool {
+        // Owed where it can be paid: only a collection at a request's
+        // boundary retires request code and starts the count again.
+        let code = self.mutator.stack.at_rest() && self.owner_turns.none_parked()
+            && self.request_code.since_collection >= self.code_collection_threshold();
+        !self.full_due() && !code && self.gc.minor_chosen(&self.allocation, &self.forwarded)
+    }
+    /// A request for a full collection overrides normal pacing.
+    pub(crate) fn full_due(&self) -> bool {
+        // Frozen region ids are scarce (or a test requested a full collection).
+        if self.allocation.collect_full {
+            return true;
+        }
+        if self.gc.under_threshold(self.heap_objects(), &self.forwarded, 1.0) { return false; }
+        let (allocated, budget) = self.collection_budget();
+        allocated >= budget
+    }
+    /// The objects allocated since the last full and the next full's trigger.
+    pub(crate) fn collection_budget(&self) -> (f64, f64) {
+        self.gc.budget(self.heap_objects(), &self.forwarded, |value| match self.object_if(value) {
+            Some(crate::data::Object::Float(f)) => Some(*f),
+            _ => None,
+        })
+    }
+    /// Fraction of the heap or code budget used, whichever is greater.
+    /// Only a collection at a request boundary can retire request code.
+    pub(crate) fn collection_share(&self) -> f64 {
+        let (allocated, budget) = self.collection_budget();
+        (allocated / budget).max(self.code_share())
+    }
+    /// Has the share passed 1/FACTOR? With `OBJECTS_ONLY`, ignore code.
+    pub(crate) fn collection_share_over(&self, factor: f64, objects_only: bool) -> bool {
+        if !objects_only && factor * self.code_share() > 1.0 { return true; }
+        if self.gc.under_threshold(self.heap_objects(), &self.forwarded, factor) { return false; }
+        let (allocated, budget) = self.collection_budget();
+        factor * allocated / budget > 1.0
+    }
+    /// The request code compiled since the last collection over its threshold.
+    fn code_share(&self) -> f64 {
+        metric(self.request_code.since_collection as u64) / metric(self.code_collection_threshold() as u64)
+    }
+    /// Objects past the automatic trigger now (`CollectionRecord::late`):
+    /// a minor's, `MINOR_BYTES` since the last collection, or a full's.
+    pub(crate) fn collection_late(&self, minor: bool) -> f64 {
+        if minor {
+            return self.allocation.minor_late();
+        }
+        let (allocated, budget) = self.collection_budget();
+        (allocated - budget).max(0.0)
     }
 }
 
