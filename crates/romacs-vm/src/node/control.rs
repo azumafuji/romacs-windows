@@ -67,7 +67,7 @@ impl Vm {
         self.progn_nodes(b, body)?;
         b.emit(Op::Jump(start));
         b.code[end] = Op::Unless(test, b.code.len());
-        Ok(Self::constant(b, Value::NIL))
+        Ok(b.constant(Value::NIL))
     }
 
     /// The datum equivalents of the tree rewrites in expand.rs. An ordinary
@@ -113,7 +113,7 @@ impl Vm {
 
     fn short_circuit(&mut self, b: &mut Builder, and: bool, args: &[Node<'_>]) -> Result<usize> {
         if args.is_empty() {
-            return Ok(Self::constant(b, if and { Value::TRUE } else { Value::NIL }));
+            return Ok(b.constant(if and { Value::TRUE } else { Value::NIL }));
         }
         let result = b.reg();
         let mut exits = vec![];
@@ -161,8 +161,7 @@ impl Vm {
 
     fn expr_prog1(&mut self, b: &mut Builder, value: Node<'_>, rest: &[Node<'_>]) -> Result<usize> {
         let value = self.expr_node(b, value)?;
-        let result = b.reg();
-        b.emit(Op::Move(result, value));
+        let result = b.copy_register(value);
         self.progn_nodes(b, rest)?;
         Ok(result)
     }

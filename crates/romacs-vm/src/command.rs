@@ -204,7 +204,7 @@ impl Vm {
             _ => 0,
         };
         if i == 1 {
-            doc_register = Some(Self::constant(builder, self.literal(&body[0])?));
+            doc_register = Some(builder.constant(self.literal(&body[0])?));
         }
         // The metadata is parsed once, here, as Ffunction parses it: what
         // follows the docstring and the interactive form is the executable
@@ -240,7 +240,7 @@ impl Vm {
     ) -> Result<usize> {
         let Some(iform) = iform else {
             let result = self.lambda_with_metadata(builder, params, executable, exposed)?;
-            return Ok(if let Some(doc) = doc_register { Self::native_call(builder, Primitive::ClosureDocument.value(), &[result, doc]) } else { result });
+            return Ok(if let Some(doc) = doc_register { builder.native_call(Primitive::ClosureDocument.value(), &[result, doc]) } else { result });
         };
         // make-interpreted-closure (eval.c:539-544): the spec is (car (cdr
         // IFORM)); a non-nil cdr after it is MODES, kept with it as
@@ -269,11 +269,11 @@ impl Vm {
         // closure, as make-interpreted-closure's Fvector makes it.
         // The closure's key covers the spec and modes (`closure_key_extra').
         let key_extra = vec![spec.clone(), modes.clone().unwrap_or_else(|| sym("nil"))];
-        let spec_reg = Self::constant(builder, self.literal(&spec)?);
+        let spec_reg = builder.constant(self.literal(&spec)?);
         let spec_reg = match modes {
             Some(modes) => {
-                let modes_reg = Self::constant(builder, self.literal(&modes)?);
-                Self::native_call(builder, Primitive::Vector.value(), &[spec_reg, modes_reg])
+                let modes_reg = builder.constant(self.literal(&modes)?);
+                builder.native_call(Primitive::Vector.value(), &[spec_reg, modes_reg])
             }
             None => spec_reg,
         };
@@ -285,10 +285,10 @@ impl Vm {
         self.mutator.keep_captures = saved_captures;
         let (closure, thunk) = parts?;
         let register = crate::prim::subr_named("#:vm2-set-interactive-form").expect("registration subr");
-        let result = Self::native_call(builder, register, &[closure, spec_reg, thunk]);
+        let result = builder.native_call(register, &[closure, spec_reg, thunk]);
         let result = if exposed { self.expose_closure(builder, params, executable, result)? } else { result };
-        let doc = doc_register.unwrap_or_else(|| Self::constant(builder, Value::NIL));
-        Ok(Self::native_call(builder, Primitive::ClosureDocument.value(), &[result, doc, spec_reg]))
+        let doc = doc_register.unwrap_or_else(|| builder.constant(Value::NIL));
+        Ok(builder.native_call(Primitive::ClosureDocument.value(), &[result, doc, spec_reg]))
     }
     pub(super) fn initialize_command_bindings(&mut self, global: Value) {
         for (code, name) in [

@@ -319,6 +319,18 @@ pub(crate) struct Builder {
 }
 
 impl Builder {
+    pub(crate) fn constant(&mut self, value: Value) -> usize {
+        let reg = self.reg();
+        self.emit(Op::Const(reg, value));
+        reg
+    }
+
+    pub(crate) fn copy_register(&mut self, source: usize) -> usize {
+        let dest = self.reg();
+        self.emit(Op::Move(dest, source));
+        dest
+    }
+
     /// Capture the registers in the function's ABI order and emit its closure.
     pub(crate) fn emit_closure(&mut self, id: usize, names: &[Name]) -> usize {
         let site = self.sites.len();

@@ -108,7 +108,7 @@ impl Vm {
         } else if !trailing.is_empty() || pairs.iter().any(|&[var, _]| !self.node_bindable(var)) {
             return self.expr_converted(b, whole);
         }
-        let mut value = Self::constant(b, Value::NIL);
+        let mut value = b.constant(Value::NIL);
         for &[var, init] in pairs {
             let name = self.node_name(var)?;
             if matches!(name.source(), Some("nil" | "t")) {
@@ -188,10 +188,9 @@ impl Vm {
         name.check_parameter()?;
         let value = match init {
             Some(form) => self.expr_node(b, form)?,
-            None => Self::constant(b, Value::NIL),
+            None => b.constant(Value::NIL),
         };
-        let reg = b.reg();
-        b.emit(Op::Move(reg, value));
+        let reg = b.copy_register(value);
         let cell = !self.binds_dynamically(b, &name, true);
         if cell {
             b.emit(Op::Cell(reg));

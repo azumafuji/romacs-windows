@@ -1,7 +1,7 @@
 //! Call targets, loader guards and consecutive argument registers.
 use crate::data::Object;
 use crate::repr::call;
-use crate::{Builder, Form, GeneratedName, Node, Op, Result, Vm, sealed};
+use crate::{Builder, Form, GeneratedName, Node, Op, Result, Value, Vm, sealed};
 
 #[derive(Clone, Copy)]
 enum Target<'a> {
@@ -29,6 +29,68 @@ impl Builder {
         let start = self.next;
         self.next += count;
         start
+    }
+
+    fn move_args(&mut self, args: &[usize]) -> usize {
+        let start = self.reserve_args(args.len());
+        for (i, &arg) in args.iter().enumerate() {
+            self.emit(Op::Move(start + i, arg));
+        }
+        start
+    }
+
+    /// The helper's Lisp function cell may be rebound while a special form
+    /// runs. Keep the immutable native callable itself in the instruction.
+    pub(crate) fn native_call(&mut self, callable: Value, args: &[usize]) -> usize {
+        let target = self.constant(callable);
+        let start = self.move_args(args);
+        let result = self.reg();
+        self.emit(Op::Call(result, target, start, args.len()));
+        result
+    }
+
+    pub(crate) fn call_thunk(&mut self, thunk: usize) -> usize {
+        let result = self.reg();
+        self.emit(Op::Call(result, thunk, self.next, 0));
+        result
+    }
+
+    fn void_call(&mut self, slot: usize) -> usize {
+        let result = self.reg();
+        self.emit(Op::Direct(result, slot, self.next, 0));
+        result
+    }
+
+    /// Check the cell before evaluating any arguments. An unbound head
+    /// signals immediately. The caller patches the jump past the real call.
+    fn void_cell_guard(&mut self, slot: usize, reader: usize) -> usize {
+        let symbol = self.constant(Value::reference(slot + 1, 7));
+        let cell = self.reg();
+        self.emit(Op::Sealed(cell, reader, symbol, 1));
+        let bound = self.jump_if_true(cell);
+        self.void_call(slot);
+        let after = self.emit(Op::Jump(0));
+        self.finish_jump(bound);
+        after
+    }
+
+    /// Resolve names after the arguments. Compiling a nested form can
+    /// run a macro that changes which symbol the name designates.
+    fn emit_call(
+        &mut self, target: Target<'_>, start: usize, count: usize, guard: Option<usize>,
+        slot: impl FnOnce(&str) -> usize,
+    ) -> usize {
+        let result = self.reg();
+        self.emit(match target {
+            Target::Register(f) => Op::Call(result, f, start, count),
+            Target::Named(name) => Op::Direct(result, slot(name), start, count),
+            Target::Generated(id) => Op::Direct(result, id, start, count),
+            Target::Sealed(name) => Op::Sealed(result, slot(name), start, count),
+        });
+        if let Some(after) = guard {
+            self.finish_jump(after);
+        }
+        result
     }
 }
 
@@ -92,12 +154,6 @@ impl Vm {
         }
     }
 
-    /// Source lambdas can encounter a definition mid-call. A plain load
-    /// form keeps its loader guard, and artifacts keep byte-code order.
-    fn defer_void_call(&self, b: &Builder) -> bool {
-        !self.mutator.compiling_unit && (!b.loader_order || self.mutator.defer_expansion_errors)
-    }
-
     fn late_call(&mut self, b: &mut Builder, whole: Node<'_>, slot: usize) -> Result<usize> {
         self.record_late(slot);
         if self.mutator.reached_head.take_if(|head| *head == slot).is_none() {
@@ -105,9 +161,7 @@ impl Vm {
         }
         // This thunk is itself retryable on a cell change. Signal now
         // without even expanding an argument of the missing function.
-        let r = b.reg();
-        b.emit(Op::Direct(r, slot, b.next, 0));
-        Ok(r)
+        Ok(b.void_call(slot))
     }
 
     fn call_nodes(
@@ -123,10 +177,12 @@ impl Vm {
             Target::Register(_) | Target::Sealed(_) => None,
         };
         let guard = if let Some(slot) = slot.filter(|&slot| self.function_void(slot)) {
-            if self.defer_void_call(b) {
+            // Source lambdas may encounter a definition mid-call. A plain
+            // load keeps its guard, and artifacts keep byte-code order.
+            if !self.mutator.compiling_unit && (!b.loader_order || self.mutator.defer_expansion_errors) {
                 return self.late_call(b, whole, slot);
             }
-            b.loader_order.then(|| self.void_cell_guard(b, slot))
+            b.loader_order.then(|| b.void_cell_guard(slot, self.slot("symbol-function")))
         } else {
             None
         };
@@ -138,24 +194,13 @@ impl Vm {
             && self.node_list_head_is(args[0], "ignore");
         for (i, &arg) in args.iter().enumerate() {
             let value = if oclosure && i == 1 {
-                self.oclosure_node(b, arg)?
+                self.oclosure_argument(b, arg)?
             } else {
                 self.expr_node(b, arg)?
             };
             b.emit(Op::Move(start + i, value));
         }
-        Ok(self.emit_call(b, target, start, args.len(), guard))
-    }
-
-    /// `oclosure_argument` for a node.
-    fn oclosure_node(&mut self, b: &mut Builder, node: Node<'_>) -> Result<usize> {
-        match node {
-            Node::F(form) => self.oclosure_argument(b, form),
-            Node::V(_) => {
-                let form = self.node_form(node)?;
-                self.oclosure_argument(b, &form)
-            }
-        }
+        Ok(b.emit_call(target, start, args.len(), guard, |name| self.slot(name)))
     }
 
     /// Definition helpers receive already compiled arguments. Their calls
@@ -167,37 +212,11 @@ impl Vm {
             && self.names.get(head).is_none_or(|&slot| self.function_void(slot))
         {
             let slot = self.slot(head);
-            Some(self.void_cell_guard(b, slot))
+            Some(b.void_cell_guard(slot, self.slot("symbol-function")))
         } else {
             None
         };
-        let start = b.reserve_args(args.len());
-        for (i, &arg) in args.iter().enumerate() {
-            b.emit(Op::Move(start + i, arg));
-        }
-        self.emit_call(b, target, start, args.len(), guard)
-    }
-
-    fn emit_call(
-        &mut self,
-        b: &mut Builder,
-        target: Target<'_>,
-        start: usize,
-        count: usize,
-        guard: Option<usize>,
-    ) -> usize {
-        let result = b.reg();
-        // Resolve names after the arguments. Compiling a nested form can
-        // run a macro that changes which symbol the name designates.
-        b.emit(match target {
-            Target::Register(f) => Op::Call(result, f, start, count),
-            Target::Named(name) => Op::Direct(result, self.slot(name), start, count),
-            Target::Generated(slot) => Op::Direct(result, slot, start, count),
-            Target::Sealed(name) => Op::Sealed(result, self.slot(name), start, count),
-        });
-        if let Some(after) = guard {
-            b.finish_jump(after);
-        }
-        result
+        let start = b.move_args(args);
+        b.emit_call(target, start, args.len(), guard, |name| self.slot(name))
     }
 }

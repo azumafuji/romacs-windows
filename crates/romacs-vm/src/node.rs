@@ -8,7 +8,7 @@ mod calls;
 mod control;
 mod definitions;
 
-use super::{Builder, Form, GeneratedName, Known, Name, Op, Result, Value, Vm, eval_depth, expand};
+use super::{Builder, Form, GeneratedName, Known, Name, Result, Value, Vm, eval_depth, expand};
 use crate::prim::prims::special_forms::special_form_min;
 use crate::repr::nil;
 
@@ -187,14 +187,8 @@ impl Vm {
         }
     }
 
-    pub(crate) fn constant(b: &mut Builder, value: Value) -> usize {
-        let reg = b.reg();
-        b.emit(Op::Const(reg, value));
-        reg
-    }
-
     pub(crate) fn progn_nodes(&mut self, b: &mut Builder, forms: &[Node<'_>]) -> Result<usize> {
-        let mut out = Self::constant(b, Value::NIL);
+        let mut out = b.constant(Value::NIL);
         for &f in forms {
             out = self.expr_node(b, f)?;
         }
@@ -243,12 +237,12 @@ impl Vm {
     fn expr_atom(&mut self, b: &mut Builder, value: Value) -> Result<usize> {
         match self.node_symbol(Node::V(value)) {
             // GNU eval_sub: nil, t and non-symbol atoms evaluate to themselves.
-            None | Some(Symbol::Named("nil" | "t")) => Ok(Self::constant(b, value)),
+            None | Some(Symbol::Named("nil" | "t")) => Ok(b.constant(value)),
             Some(Symbol::Generated(id)) => Ok(b.read_variable(&Name::Generated(id), |name| self.name_slot(name))),
             Some(Symbol::Named(name)) => {
                 let name = name.to_owned();
                 if name.starts_with(':') {
-                    Ok(Self::constant(b, self.intern(&name)))
+                    Ok(b.constant(self.intern(&name)))
                 } else {
                     Ok(b.read_variable(&Name::Source(name), |name| self.name_slot(name)))
                 }
@@ -304,7 +298,7 @@ impl Vm {
                 self.lambda_node(b, *form, &parts[1..])
             }
             ("lambda", [_, _, ..]) => self.lambda_node(b, whole, rest),
-            ("quote" | "function", [form]) => Ok(Self::constant(b, self.node_literal(*form)?)),
+            ("quote" | "function", [form]) => Ok(b.constant(self.node_literal(*form)?)),
             ("interactive", _) => self.expr(b, &nil()),
             ("setq", _) => self.expr_setq(b, whole, rest),
             ("romacs--map-list", [_, _, _, _, ..]) => self.map_list(b, rest),
@@ -338,7 +332,7 @@ impl Vm {
                 (Some(self.closure_documentation(b, &documentation)?), rest)
             }
             [first, rest @ ..] if !rest.is_empty() && self.node_is_string(*first) => {
-                (Some(Self::constant(b, self.node_literal(*first)?)), rest)
+                (Some(b.constant(self.node_literal(*first)?)), rest)
             }
             _ => (None, body),
         };

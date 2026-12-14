@@ -24,12 +24,10 @@ impl Vm {
         }
         // FUNCTION's value, kept from BODY: a `setq' of its variable there
         // does not change which function later turns call.
-        let function = b.reg();
-        b.emit(Op::Move(function, given));
+        let function = b.copy_register(given);
         let start = b.reg();
-        let (tail, left) = (b.reg(), b.reg());
-        b.emit(Op::Move(tail, list));
-        b.emit(Op::Move(left, count));
+        b.copy_register(list);
+        b.copy_register(count);
         let value = b.reg();
         let turn = b.emit(Op::MapCall(value, function, start, 0));
         if result.source() != Some("nil") {
@@ -38,9 +36,7 @@ impl Vm {
         self.progn_nodes(b, &rest[4..])?;
         b.emit(Op::MapNext(start, turn));
         b.code[turn] = Op::MapCall(value, function, start, b.code.len());
-        let r = b.reg();
-        b.emit(Op::Const(r, Value::NIL));
-        Ok(r)
+        Ok(b.constant(Value::NIL))
     }
 }
 

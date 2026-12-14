@@ -4,52 +4,34 @@ use crate::{Builder, Form, Op, Primitive, Result, Value, Vm, annotations::Marker
 use romacs_store::Bias;
 
 impl Vm {
-    // Use immutable native callable constants: rebinding Lisp function cells
-    // inside BODY must not intercept a special form's save/restore machinery.
-    fn excursion_call(b: &mut Builder, primitive: Primitive, args: &[usize]) -> usize {
-        Self::native_call(b, primitive.value(), args)
-    }
-    pub(super) fn native_call(b: &mut Builder, callable: Value, args: &[usize]) -> usize {
-        let target = b.reg();
-        b.emit(Op::Const(target, callable));
-        let start = b.next;
-        for &arg in args {
-            let r = b.reg();
-            b.emit(Op::Move(r, arg));
-        }
-        let dest = b.reg();
-        b.emit(Op::Call(dest, target, start, args.len()));
-        dest
-    }
-
     pub(super) fn save_excursion(&mut self, b: &mut Builder, body: &[crate::node::Node<'_>]) -> Result<usize> {
         use Primitive::{Eq, SelectedWindow, SetWindowPoint, WindowBuffer, WindowLiveP};
         let subr = |name| crate::prim::subr_named(name).expect("save-excursion subr");
-        let marker = Self::native_call(b, subr("romacs--save-excursion"), &[]);
-        let window = Self::excursion_call(b, SelectedWindow, &[]);
-        let shown = Self::excursion_call(b, WindowBuffer, &[window]);
-        let original = Self::native_call(b, subr("current-buffer"), &[]);
-        let was_shown = Self::excursion_call(b, Eq, &[shown, original]);
+        let marker = b.native_call(subr("romacs--save-excursion"), &[]);
+        let window = b.native_call(SelectedWindow.value(), &[]);
+        let shown = b.native_call(WindowBuffer.value(), &[window]);
+        let original = b.native_call(subr("current-buffer"), &[]);
+        let was_shown = b.native_call(Eq.value(), &[shown, original]);
         let dest = b.reg();
         let protect = b.emit(Op::Protect(dest, 0, 0));
         let result = self.progn_nodes(b, body)?;
         b.emit(Op::LeaveProtect(result));
         let cleanup = b.code.len();
-        let buffer = Self::native_call(b, subr("romacs--restore-excursion"), &[marker]);
+        let buffer = b.native_call(subr("romacs--restore-excursion"), &[marker]);
         let dead = b.emit(Op::Unless(buffer, 0));
         let not_shown = b.emit(Op::Unless(was_shown, 0));
-        let live = Self::excursion_call(b, WindowLiveP, &[window]);
+        let live = b.native_call(WindowLiveP.value(), &[window]);
         let dead_window = b.emit(Op::Unless(live, 0));
-        let selected = Self::excursion_call(b, SelectedWindow, &[]);
-        let same = Self::excursion_call(b, Eq, &[window, selected]);
+        let selected = b.native_call(SelectedWindow.value(), &[]);
+        let same = b.native_call(Eq.value(), &[window, selected]);
         let different = b.emit(Op::Unless(same, 0));
         let same_window = b.emit(Op::Jump(0));
         b.code[different] = Op::Unless(same, b.code.len());
-        let shown_now = Self::excursion_call(b, WindowBuffer, &[window]);
-        let still_shown = Self::excursion_call(b, Eq, &[shown_now, buffer]);
+        let shown_now = b.native_call(WindowBuffer.value(), &[window]);
+        let still_shown = b.native_call(Eq.value(), &[shown_now, buffer]);
         let changed = b.emit(Op::Unless(still_shown, 0));
-        let restored = Self::native_call(b, subr("point"), &[]);
-        Self::excursion_call(b, SetWindowPoint, &[window, restored]);
+        let restored = b.native_call(subr("point"), &[]);
+        b.native_call(SetWindowPoint.value(), &[window, restored]);
         let end = b.code.len();
         for (branch, reg) in [(dead, buffer), (not_shown, was_shown), (dead_window, live), (changed, still_shown)] {
             b.code[branch] = Op::Unless(reg, end);
@@ -84,13 +66,13 @@ impl Vm {
         let subr = |name| crate::prim::subr_named(name).ok_or("save-match-data subr");
         let buffer = b.reg();
         b.emit(Op::Global(buffer, self.names["#:vm2-match-buffer"]));
-        let saved = Self::native_call(b, subr("romacs--save-match-data")?, &[buffer]);
+        let saved = b.native_call(subr("romacs--save-match-data")?, &[buffer]);
         let dest = b.reg();
         let protect = b.emit(Op::Protect(dest, 0, 0));
         let result = self.progn(b, body)?;
         b.emit(Op::LeaveProtect(result));
         let cleanup = b.code.len();
-        Self::native_call(b, subr("romacs--restore-match-data")?, &[saved, buffer]);
+        b.native_call(subr("romacs--restore-match-data")?, &[saved, buffer]);
         b.emit(Op::ResumeExit);
         b.code[protect] = Op::Protect(dest, cleanup, b.code.len());
         Ok(dest)
@@ -160,13 +142,13 @@ impl Vm {
     /// restore it on every exit. Cleanup does not change the current buffer.
     pub(super) fn save_restriction(&mut self, b: &mut Builder, body: &[crate::node::Node<'_>]) -> Result<usize> {
         let subr = |name| crate::prim::subr_named(name).expect("save-restriction subr");
-        let saved = Self::native_call(b, subr("romacs--save-restriction"), &[]);
+        let saved = b.native_call(subr("romacs--save-restriction"), &[]);
         let dest = b.reg();
         let protect = b.emit(Op::Protect(dest, 0, 0));
         let result = self.progn_nodes(b, body)?;
         b.emit(Op::LeaveProtect(result));
         let cleanup = b.code.len();
-        Self::native_call(b, subr("romacs--restore-restriction"), &[saved]);
+        b.native_call(subr("romacs--restore-restriction"), &[saved]);
         b.emit(Op::ResumeExit);
         b.code[protect] = Op::Protect(dest, cleanup, b.code.len());
         Ok(dest)

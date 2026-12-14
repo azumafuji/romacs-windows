@@ -88,7 +88,7 @@ impl Vm {
             Op::Define(slot, self.closure(b, params, body, true, false)?)
         };
         b.emit(definition);
-        Ok(Self::constant(b, Value::reference(slot + 1, 7)))
+        Ok(b.constant(Value::reference(slot + 1, 7)))
     }
 
     pub(super) fn defvar_node(
@@ -128,7 +128,7 @@ impl Vm {
                 None => self.initialize_datum(b, head, symbol, args)?,
             }
         }
-        Ok(Self::constant(b, symbol))
+        Ok(b.constant(symbol))
     }
 
     /// GNU's loader binds one interpreter environment for the file.
@@ -146,7 +146,7 @@ impl Vm {
             if let Some(forms) = tree {
                 self.expr(b, &call("#:vm2-defvar-file-local", vec![quote(forms[0].clone())]))?;
             } else {
-                let quoted = Self::constant(b, symbol);
+                let quoted = b.constant(symbol);
                 self.call_registers(b, "#:vm2-defvar-file-local", &[quoted]);
             }
         }
@@ -171,12 +171,12 @@ impl Vm {
     }
 
     fn initialize_datum(&mut self, b: &mut Builder, head: &str, symbol: Value, args: &[Node<'_>]) -> Result<()> {
-        let quoted = Self::constant(b, symbol);
+        let quoted = b.constant(symbol);
         let doc = match args.get(2) {
             Some(&doc) => self.node_literal(doc)?,
             None => Value::NIL,
         };
-        let doc = Self::constant(b, doc);
+        let doc = b.constant(doc);
         if head == "defconst" {
             let value = self.expr_node(b, args[1])?;
             self.call_registers(b, "defconst-1", &[quoted, value, doc]);

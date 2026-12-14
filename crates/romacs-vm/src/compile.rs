@@ -193,8 +193,7 @@ impl Vm {
     }
 
     pub(crate) fn progn(&mut self, b: &mut Builder, forms: &[Form]) -> Result<usize> {
-        let mut out = b.reg();
-        b.emit(Op::Const(out, Value::NIL));
+        let mut out = b.constant(Value::NIL);
         for f in forms {
             out = self.expr(b, f)?;
         }
@@ -338,9 +337,7 @@ impl Vm {
     /// call is reached (GNU expands F then, eval.c `eval_sub`).
     pub(super) fn reach_thunk(&mut self, b: &mut Builder, f: Node<'_>) -> Result<usize> {
         let thunk = self.lazy_lambda(b, &[], &[f], true)?;
-        let r = b.reg();
-        b.emit(Op::Call(r, thunk, b.next, 0));
-        Ok(r)
+        Ok(b.call_thunk(thunk))
     }
 
     /// The special form HEAD's function names through a chain of symbol
@@ -369,25 +366,6 @@ impl Vm {
     /// `fmakunbound' or `(fset F nil)' emptied it (GNU's void cell is nil).
     pub(crate) fn function_void(&self, slot: usize) -> bool {
         matches!(self.slots[slot].function, Value::UNBOUND | Value::NIL)
-    }
-
-    /// SLOT's cell read when reached: a void one takes the call at once, with
-    /// no arguments, so its (void-function HEAD) comes before any argument
-    /// runs. The caller compiles the call and points the jump returned past it.
-    pub(crate) fn void_cell_guard(&mut self, b: &mut Builder, slot: usize) -> usize {
-        let symbol = b.reg();
-        b.emit(Op::Const(symbol, Value::reference(slot + 1, 7)));
-        let cell = b.reg();
-        let reader = self.slot("symbol-function");
-        b.emit(Op::Sealed(cell, reader, symbol, 1));
-        let void = b.emit(Op::Unless(cell, 0));
-        let bound = b.emit(Op::Jump(0));
-        b.code[void] = Op::Unless(cell, b.code.len());
-        let r = b.reg();
-        b.emit(Op::Direct(r, slot, b.next, 0));
-        let after = b.emit(Op::Jump(0));
-        b.code[bound] = Op::Jump(b.code.len());
-        after
     }
 
     /// The slot of a call's head: by name, or for a symbol no name reaches
@@ -467,32 +445,21 @@ impl Vm {
         if let Some(expanded) = expand::expand(f)? {
             return self.expr(b, &expanded);
         }
-        let emit_const = |b: &mut Builder, value: Value| {
-            let r = b.reg();
-            b.emit(Op::Const(r, value));
-            Ok(r)
-        };
         match f {
             Form::Dotted(items, tail) => self.compile_dotted(b, items, tail),
-            Form::Float(_) | Form::String(_) | Form::Bytes(_) | Form::Vector(_) => {
-                let value = self.literal(f)?;
-                emit_const(b, value)
+            Form::Int(_) | Form::Float(_) | Form::String(_) | Form::Bytes(_) | Form::Vector(_) => {
+                Ok(b.constant(self.literal(f)?))
             }
-            Form::Int(n) => emit_const(b, Value::integer(*n)?),
             // GNU eval_sub: an object that is neither a symbol nor a cons
             // evaluates to itself; one with position asks the flag as it runs.
             Form::Object(object) => {
                 let value = object.value(self)?;
                 if let Some(form) = self.positioned_form(value)? { return self.expr(b, &form); }
-                emit_const(b, value)
+                Ok(b.constant(value))
             }
-            Form::Sym(s) if s == "nil" || s == "t" => emit_const(b, if s == "nil" { Value::NIL } else { Value::TRUE }),
-            Form::Sym(s) if s.starts_with(':') => {
-                let value = self.intern(s);
-                emit_const(b, value)
-            }
+            Form::Sym(s) if s == "nil" || s == "t" || s.starts_with(':') => Ok(b.constant(self.intern(s))),
             Form::Sym(_) | Form::Generated(_) => Ok(b.read_variable(&f.name()?, |name| self.name_slot(name))),
-            Form::List(a) if a.is_empty() => emit_const(b, Value::NIL),
+            Form::List(a) if a.is_empty() => Ok(b.constant(Value::NIL)),
             Form::List(a) => {
                 if !matches!(&a[0], Form::Sym(_) | Form::Generated(_)) {
                     return self.compile_non_symbol_head(b, a);
@@ -564,8 +531,7 @@ impl Vm {
         let dynamic = if variable.source() == Some("nil") {
             0
         } else {
-            let reg = b.reg();
-            b.emit(Op::Move(reg, payload));
+            let reg = b.copy_register(payload);
             let cell = !self.binds_dynamically(b, variable, false);
             if cell {
                 b.emit(Op::Cell(reg));
