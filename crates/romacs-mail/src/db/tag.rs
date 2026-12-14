@@ -1,11 +1,14 @@
 //! Tag mutation in `SQLite` and Maildir flag mirroring (honoring `readonly`).
 
+use crate::db::eval::{self, Clock};
+use crate::db::fast_index::FastIndex;
 use crate::db::index::update_message_excluded_mask;
 use crate::db::search::params_to_values;
 use crate::db::threads::refresh_one_thread;
 use crate::maildir::{apply_flag_rename, is_archive_export_folder, plan_flag_rename};
 use crate::model::MailError;
 use crate::query::compiler::compile_message_where;
+use crate::query::parser::parse_query;
 use rusqlite::{Connection, params};
 use rustc_hash::FxHashSet;
 use std::path::Path;
@@ -40,6 +43,23 @@ pub fn apply_tags(
     apply_tags_shown(conn, query, false, add, remove, now_unix, utc_offset, readonly)
 }
 
+/// Parameters for a tag mutation over a query.
+#[derive(Debug, Clone, Copy)]
+pub struct TagEdit<'a> {
+    /// Query selecting messages to mutate.
+    pub query: &'a str,
+    /// When true, exclude default `spam`/`deleted`/`muted` unless named in `query`.
+    pub shown: bool,
+    /// Tags to add to matching messages.
+    pub add: &'a [String],
+    /// Tags to remove from matching messages.
+    pub remove: &'a [String],
+    /// Clock for resolving relative date terms in `query`.
+    pub clock: Clock,
+    /// When true, skip Maildir flag mirroring on disk.
+    pub readonly: bool,
+}
+
 /// [`apply_tags`], but with `shown` the messages a view shows: those
 /// `query` matches less the default spam/deleted/muted exclusions it
 /// does not name, as a search applies them.
@@ -57,9 +77,45 @@ pub fn apply_tags_shown(
     utc_offset: i64,
     readonly: bool,
 ) -> Result<TagResult, MailError> {
-    let (msg_where, args) = compile_message_where(query, now_unix, utc_offset, shown)?;
-    let targets = find_matching_messages(conn, &msg_where, &args)?;
-    apply_tags_to(conn, targets, add, remove, readonly)
+    let edit = TagEdit {
+        query,
+        shown,
+        add,
+        remove,
+        clock: Clock { now: now_unix, utc_offset },
+        readonly,
+    };
+    apply_tags_with_index(conn, None, &edit)
+}
+
+/// Apply tags using `fast` in memory to find matching messages when available,
+/// falling back to `SQLite` otherwise.
+///
+/// # Errors
+/// Returns `MailError::Query`, `MailError::Db`, or `MailError::Io`.
+pub fn apply_tags_with_index(
+    conn: &mut Connection,
+    fast: Option<&FastIndex>,
+    edit: &TagEdit<'_>,
+) -> Result<TagResult, MailError> {
+    let targets = if let Some(fi) = fast {
+        let expr = parse_query(edit.query)?;
+        let matched = eval::matching(fi, conn, &expr, edit.clock, edit.shown)?;
+        matched
+            .iter()
+            .filter(|&id| fi.is_live(id))
+            .filter_map(|id| i64::try_from(id).ok().map(|mid| (mid, fi.thread_of(id))))
+            .collect()
+    } else {
+        let (msg_where, args) = compile_message_where(
+            edit.query,
+            edit.clock.now,
+            edit.clock.utc_offset,
+            edit.shown,
+        )?;
+        find_matching_messages(conn, &msg_where, &args)?
+    };
+    apply_tags_to(conn, targets, edit.add, edit.remove, edit.readonly)
 }
 
 /// Apply `add` and `remove` tags to the given `(message, thread)` ids, mirroring
@@ -221,4 +277,67 @@ fn mirror_maildir_flags(tx: &Connection, msg_id: i64) -> Result<(), MailError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::schema::open_writer;
+    use tempfile::TempDir;
+
+    fn seed_tag_db() -> (TempDir, Connection) {
+        let tmp = TempDir::new().expect("tempdir");
+        let conn = open_writer(&tmp.path().join("idx.sqlite")).expect("open");
+        conn.execute_batch(
+            "INSERT INTO threads (id, newest, subject, authors, total, unread, tags, attach, visible) VALUES
+               (1, 1700001000, 'Alpha', 'Ann', 1, 0, 'inbox', 0, 1),
+               (2, 1700002000, 'Beta', 'Bob', 1, 0, 'inbox spam', 0, 0),
+               (3, 1700003000, 'Gamma', 'Cam', 1, 0, 'inbox', 0, 1);
+             INSERT INTO messages (id, message_id, thread_id, date, from_addr, from_name, to_addr, cc_addr, subject, excluded_mask) VALUES
+               (1, 'a@ex', 1, 1700001000, 'a@ex', 'Ann', 'me@ex', '', 'Alpha', 0),
+               (2, 'b@ex', 2, 1700002000, 'b@ex', 'Bob', 'me@ex', '', 'Beta', 1),
+               (3, 'c@ex', 3, 1700003000, 'c@ex', 'Cam', 'me@ex', '', 'Gamma', 0);
+             INSERT INTO tags (message_id, tag) VALUES
+               (1, 'inbox'), (2, 'inbox'), (2, 'spam'), (3, 'inbox');",
+        )
+        .expect("seed");
+        (tmp, conn)
+    }
+
+    #[test]
+    fn fast_index_tag_resolution_matches_sqlite_shown_and_unshown() {
+        let (_t1, mut c_fast) = seed_tag_db();
+        let (_t2, mut c_sql) = seed_tag_db();
+        let fi = FastIndex::load(&c_fast).expect("load");
+        let clock = Clock { now: 1_700_050_000, utc_offset: 0 };
+
+        let edit_shown = TagEdit {
+            query: "tag:inbox and date:2023-11-14..2023-11-15",
+            shown: true,
+            add: &["marked".into()],
+            remove: &[],
+            clock,
+            readonly: true,
+        };
+        let r_fast = apply_tags_with_index(&mut c_fast, Some(&fi), &edit_shown).expect("fast");
+        let r_sql = apply_tags_with_index(&mut c_sql, None, &edit_shown).expect("sql");
+        assert_eq!(r_fast.messages_changed, r_sql.messages_changed);
+        assert_eq!(r_fast.changed_threads, r_sql.changed_threads);
+        assert_eq!(r_fast.changed_threads, vec![1, 3]);
+
+        // Unshown reaches spam message 2 too
+        let edit_all = TagEdit {
+            query: "tag:inbox",
+            shown: false,
+            add: &["all-hit".into()],
+            remove: &[],
+            clock,
+            readonly: true,
+        };
+        let r_fast2 = apply_tags_with_index(&mut c_fast, Some(&fi), &edit_all).expect("fast2");
+        let r_sql2 = apply_tags_with_index(&mut c_sql, None, &edit_all).expect("sql2");
+        assert_eq!(r_fast2.messages_changed, 3);
+        assert_eq!(r_fast2.messages_changed, r_sql2.messages_changed);
+        assert_eq!(r_fast2.changed_threads, r_sql2.changed_threads);
+    }
 }
