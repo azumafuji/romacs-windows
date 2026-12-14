@@ -1,6 +1,6 @@
 //! One-pass direct byte streaming codecs for `Codec::Charset`, `ShiftJis`, and
 //! `Big5`, bypassing intermediate `Vec<CodingToken>` passes on common inputs.
-use super::{ByteSlot, CharsetDecodeCache, Runs, double_code_byte};
+use super::{ByteSlot, CharsetDecodeCache, FastCharset, Runs, double_code_byte};
 use super::super::{CHUNK, CharsetRun, Fault, Leaf, Pass, R, Value, coding_emit, coding_safe, num};
 
 #[inline]
@@ -62,7 +62,7 @@ impl Leaf<'_> {
                     at += 1;
                 }
                 ByteSlot::Multi(s, e) => {
-                    if let Some((ch, width, id)) = self.decode_multi_bytes_at(src, at, (s, e), &cache)? {
+                    if let Some((ch, width, id)) = self.decode_multi_bytes_at(src, at, (s, e), &mut cache)? {
                         if id != ascii { runs.record(out.len(), id); }
                         coding_emit(ch, &mut out);
                         utf8 &= char::from_u32(ch).is_some();
@@ -84,13 +84,16 @@ impl Leaf<'_> {
         src: &[u8],
         at: usize,
         span: (u32, u32),
-        cache: &CharsetDecodeCache,
+        cache: &mut CharsetDecodeCache,
     ) -> R<Option<(u32, usize, usize)>> {
-        for &(id, dec_idx, dim) in &cache.multi[span.0 as usize..span.1 as usize] {
+        let want_flat = cache.want_flat;
+        for idx in span.0 as usize..span.1 as usize {
+            let (id, dec_idx, dim) = cache.multi[idx];
             let width = usize::from(dim);
             let Some(slice) = src.get(at..at + width) else { continue; };
             let code = slice.iter().fold(0u32, |acc, &b| (acc << 8) | u32::from(b));
-            if let Some(c) = self.decode_via_fast(&cache.decoders[dec_idx], code)? {
+            let (rec_idx, slot) = &mut cache.decoders[dec_idx];
+            if let Some(c) = self.decode_lazy_slot(slot, *rec_idx, want_flat, code)? {
                 return Ok(Some((c, width, id)));
             }
         }
@@ -109,13 +112,8 @@ impl Leaf<'_> {
         let list = self.coding_charset_ids(attrs)?;
         let ascii = self.named_charset_id("ascii")?;
         let want_flat = src.len() >= 256;
-        let mut decoders = Vec::with_capacity(list.len());
-        for &id in &list {
-            decoders.push(self.prepare_fast_charset(self.vm.charsets.ids[id], want_flat)?);
-        }
-        let roman_ascii = list.first() == Some(&ascii)
-            && !decoders[0].slow
-            && self.vm.charsets.records[decoders[0].rec_idx].ascii_compatible;
+        let mut decoders: Vec<Option<FastCharset>> = (0..list.len()).map(|_| None).collect();
+        let roman_ascii = list.first() == Some(&ascii) && self.is_plain_ascii_charset(self.vm.charsets.ids[ascii]);
         let mut runs = Runs::default();
         let mut out = Vec::new();
         out.try_reserve(src.len()).map_err(|_| Fault::Error("memory exhausted".into()))?;
@@ -132,15 +130,15 @@ impl Leaf<'_> {
                 at += 1;
                 continue;
             }
-            if at + 1 == src.len()
-                && coding_safe::is_double_lead(c, sjis, list.len() > 3)
-                && let Some(s) = pass.stream.as_mut().filter(|s| !s.last)
-            {
-                s.carryover = 1;
-                break;
+            if at + 1 == src.len() && coding_safe::is_double_lead(c, sjis, list.len() > 3) {
+                if let Some(s) = pass.stream.as_mut().filter(|s| !s.last) {
+                    s.carryover = 1;
+                    break;
+                }
+                runs.end(out.len());
             }
             if let Some((slot, id, code, width)) = double_code_byte(c, src.get(at + 1).copied(), sjis, &list)
-                && let Some(ch) = self.decode_via_fast(&decoders[slot], code)?
+                && let Some(ch) = self.decode_lazy_slot(&mut decoders[slot], self.vm.charsets.ids[id], want_flat, code)?
             {
                 if id != ascii { runs.record(out.len(), id); }
                 emit_decoded_char(ch, &mut out, &mut utf8);
@@ -167,10 +165,10 @@ impl Leaf<'_> {
     ) -> R<()> {
         let ascii_compatible = self.vector_get(attrs, num(5))? != Value::NIL;
         let list = self.vector_get(attrs, num(4))?;
-        let mut encoders = Vec::new();
+        let mut encoders: Vec<(usize, Option<FastCharset>)> = Vec::new();
         for id in self.coding_items(list)? {
             let Some(id) = id.integer_value().and_then(|n| usize::try_from(n).ok()) else { continue; };
-            encoders.push(self.prepare_fast_charset(self.vm.charsets.ids[id], false)?);
+            encoders.push((self.vm.charsets.ids[id], None));
         }
         let default = u8::try_from(self.vector_get(attrs, num(11))?.integer_value().unwrap_or(32) & 0xFF).unwrap_or(32);
         bytes.try_reserve(src.len()).map_err(|_| Fault::Error("memory exhausted".into()))?;
@@ -188,13 +186,13 @@ impl Leaf<'_> {
                         bytes.push(b'\r');
                         if mode == 1 { bytes.push(b'\n'); }
                     } else {
-                        self.emit_cached_char(u32::from(b'\r'), &encoders, &mut cache, default, bytes)?;
-                        if mode == 1 { self.emit_cached_char(u32::from(b'\n'), &encoders, &mut cache, default, bytes)?; }
+                        self.emit_cached_char(u32::from(b'\r'), &mut encoders, &mut cache, default, bytes)?;
+                        if mode == 1 { self.emit_cached_char(u32::from(b'\n'), &mut encoders, &mut cache, default, bytes)?; }
                     }
                 } else if ascii_compatible {
                     bytes.push(b);
                 } else {
-                    self.emit_cached_char(u32::from(b), &encoders, &mut cache, default, bytes)?;
+                    self.emit_cached_char(u32::from(b), &mut encoders, &mut cache, default, bytes)?;
                 }
                 at += 1;
             } else if matches!(b, 0xC0 | 0xC1) && let Some(&b1) = src.get(at + 1) {
@@ -202,7 +200,7 @@ impl Leaf<'_> {
                 at += 2;
             } else {
                 let (ch, width) = crate::lstring::string_char(&src[at..]);
-                self.emit_cached_char(ch, &encoders, &mut cache, default, bytes)?;
+                self.emit_cached_char(ch, &mut encoders, &mut cache, default, bytes)?;
                 at += width;
             }
         }

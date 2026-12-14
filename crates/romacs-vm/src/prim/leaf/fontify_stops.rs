@@ -46,7 +46,8 @@ impl Leaf<'_> {
             pos = if self.shown_invisible_kind(buffer, window, pos)? != 0 {
                 self.skip_hidden(buffer, window, (pos, end), false)?.0
             } else if self.unfontified_at(buffer, pos, fontified)? {
-                self.vm.next_keys_change(buffer, (pos, end), &keys).map_err(Fault::Error)?
+                // Unsuccessful fontification advances through every overlay stop (GNU compute_stop_pos).
+                self.vm.next_keys_or_overlay_change(buffer, (pos, end), &keys).map_err(Fault::Error)?
             } else {
                 pos
             };
@@ -72,5 +73,31 @@ impl Leaf<'_> {
     fn unfontified_at(&mut self, buffer: Value, pos: i64, fontified: Value) -> R<bool> {
         let at = Value::integer(pos).map_err(Fault::Error)?;
         Ok(self.vm.get_char_property_values(at, fontified, buffer).map_err(Fault::Error)? == Value::NIL)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Value, Vm};
+
+    #[test]
+    fn unsuccessful_fontification_visits_face_only_overlay_boundaries() {
+        let mut vm = Vm::new();
+        vm.eval_source_raw(
+            r#"(progn
+                (insert "abcdef")
+                (let ((ov (make-overlay 3 5)))
+                  (overlay-put ov 'face 'bold))
+                (setq visited nil)
+                (let ((pos (romacs--fontify-next nil 1 7)))
+                  (while pos
+                    (setq visited (cons pos visited))
+                    (setq pos (romacs--fontify-next nil pos 7 t)))))"#,
+        )
+        .unwrap();
+        assert_eq!(vm.eval_source_raw("(equal (nreverse visited) '(1 3 5))").unwrap(), Value::TRUE);
+        // Once fontified, face-only overlays are skipped completely.
+        vm.eval_source_raw("(put-text-property 1 7 'fontified t)").unwrap();
+        assert_eq!(vm.eval_source_raw("(romacs--fontify-next nil 1 7)").unwrap(), Value::NIL);
     }
 }

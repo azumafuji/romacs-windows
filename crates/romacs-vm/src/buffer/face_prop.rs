@@ -17,8 +17,17 @@ pub(super) enum FaceInstall {
     Bulk(romacs_store::Runs<romacs_store::PropSet<crate::store_val::StoreVal>>),
 }
 
+/// Pre-computed, interruptible payloads for a property edit, built before
+/// MODIFF, first-change undo, or text-property mutation.
+pub(super) struct PreparedInstall {
+    pub(super) faces: FaceInstall,
+    pub(super) undo: Vec<(i64, i64, Value, Value)>,
+}
+
+const POLL_RUNS: usize = 4096;
+
 impl Vm {
-    /// Append undo tuples for one coalesced property run `(b..e, set)`.
+    /// Append undo tuples for one physical property run `(b..e, set)`.
     fn push_run_undo(
         &self,
         undo: &mut Vec<(i64, i64, Value, Value)>,
@@ -57,57 +66,84 @@ impl Vm {
     }
 
     /// The undo entries `(BEG END PROP OLD-VALUE)` of CHANGE over RANGE of a
-    /// buffer, interval by interval in order, streamed in O(log R + K).
+    /// buffer, physical interval by interval in order, streamed in O(log R + K)
+    /// with quit polling every `POLL_RUNS` intervals.
     pub(super) fn property_undo_streamed(
-        &self,
+        &mut self,
         object: Value,
         range: Range<ByteOffset>,
         change: &Change,
     ) -> Result<Vec<(i64, i64, Value, Value)>, Fault> {
-        let Some(runs) = self.object_prop_runs(object) else { return Ok(Vec::new()) };
         let mut undo = Vec::new();
-        let mut iter = runs.iter(range.start.0..range.end.0).peekable();
+        let mut covered = range.start.0;
+        let end = range.end.0;
+        if covered >= end || self.object_prop_runs(object).is_none() {
+            return Ok(undo);
+        }
         let mut b = self.char_position(object, range.start)?;
-        while let Some((first_r, first_set)) = iter.next() {
-            let mut end_byte = first_r.end;
-            while let Some((next_r, next_set)) = iter.peek() {
-                if *next_set == first_set {
-                    end_byte = next_r.end;
-                    iter.next();
-                } else {
-                    break;
+        while covered < end {
+            let mut steps = 0usize;
+            let mut paused = false;
+            if let Some(runs) = self.object_prop_runs(object) {
+                for (r, set) in runs.iter(covered..end) {
+                    if steps == POLL_RUNS {
+                        paused = true;
+                        break;
+                    }
+                    let e = self.char_position(object, ByteOffset(r.end))?;
+                    self.push_run_undo(&mut undo, (b, e), set, change);
+                    b = e;
+                    covered = r.end;
+                    steps += 1;
                 }
             }
-            let e = self.char_position(object, ByteOffset(end_byte))?;
-            self.push_run_undo(&mut undo, (b, e), first_set, change);
-            b = e;
+            if paused {
+                self.native_poll()?;
+                continue;
+            }
+            break;
         }
         Ok(undo)
     }
 
-    /// Snapshot the clipped property runs covering RANGE of OBJECT in O(log R + K).
+    /// Snapshot the physical clipped property runs covering RANGE of OBJECT in
+    /// O(log R + K), polling for quit every `POLL_RUNS` intervals.
     fn clipped_prop_runs(
-        &self,
+        &mut self,
         object: Value,
         range: Range<ByteOffset>,
     ) -> Result<Vec<(usize, romacs_store::PropSet<crate::store_val::StoreVal>)>, Fault> {
         let bytes = range.start.0..range.end.0;
         let mut out = Vec::new();
         let mut covered = bytes.start;
-        if let Some(runs) = self.object_prop_runs(object) {
-            for (r, set) in runs.iter(bytes.clone()) {
-                if r.start > covered {
+        while covered < bytes.end {
+            let mut steps = 0usize;
+            let mut paused = false;
+            if let Some(runs) = self.object_prop_runs(object) {
+                for (r, set) in runs.iter(covered..bytes.end) {
+                    if steps == POLL_RUNS {
+                        paused = true;
+                        break;
+                    }
+                    if r.start > covered {
+                        out.try_reserve(1).map_err(|_| Fault::Error("memory exhausted".into()))?;
+                        out.push((r.start - covered, romacs_store::PropSet::default()));
+                    }
                     out.try_reserve(1).map_err(|_| Fault::Error("memory exhausted".into()))?;
-                    out.push((r.start - covered, romacs_store::PropSet::default()));
+                    out.push((r.len(), set.clone()));
+                    covered = r.end;
+                    steps += 1;
                 }
-                out.try_reserve(1).map_err(|_| Fault::Error("memory exhausted".into()))?;
-                out.push((r.len(), set.clone()));
-                covered = r.end;
             }
-        }
-        if covered < bytes.end {
-            out.try_reserve(1).map_err(|_| Fault::Error("memory exhausted".into()))?;
-            out.push((bytes.end - covered, romacs_store::PropSet::default()));
+            if paused {
+                self.native_poll()?;
+                continue;
+            }
+            if covered < bytes.end {
+                out.try_reserve(1).map_err(|_| Fault::Error("memory exhausted".into()))?;
+                out.push((bytes.end - covered, romacs_store::PropSet::default()));
+            }
+            break;
         }
         Ok(out)
     }
@@ -139,6 +175,8 @@ impl Vm {
         self.build_face_runs(object, range, face, append)
     }
 
+    /// Transform each physical interval's `face` property in place, polling for
+    /// quit every `POLL_RUNS` intervals (preserving GNU's per-interval cons identity).
     fn build_face_runs(
         &mut self,
         object: Value,
@@ -150,38 +188,26 @@ impl Vm {
         let mut runs = self.clipped_prop_runs(object, range)?;
         let face_sv = self.intern_store_val(face);
         let plain_set = romacs_store::PropSet::from_pairs(&[(fk, face_sv.clone(), romacs_store::Typed::None)]);
-        let mut idx = 0usize;
-        while idx < runs.len() {
-            if idx != 0 && idx.is_multiple_of(4096) {
+        for (idx, (_, set)) in runs.iter_mut().enumerate() {
+            if idx != 0 && idx.is_multiple_of(POLL_RUNS) {
                 self.native_poll()?;
             }
-            // Coalesce adjacent runs that are PropSet-equal (different plist order)
-            // so they share the same combined face cons cell, matching GNU `intervals_equal`.
-            let mut end = idx + 1;
-            while end < runs.len() && runs[end].1 == runs[idx].1 {
-                end += 1;
-            }
-            let before = runs[idx].1.get(fk).map(|p| self.store_pool.resolve(&p.value));
+            let before = set.get(fk).map(|p| self.store_pool.resolve(&p.value));
             match before {
                 Some(old) if old == face => {}
                 None => {
-                    for (_, set) in &mut runs[idx..end] {
-                        *set = if set.is_empty() {
-                            plain_set.clone()
-                        } else {
-                            set.put(fk, &face_sv, &romacs_store::Typed::None)
-                        };
-                    }
+                    *set = if set.is_empty() {
+                        plain_set.clone()
+                    } else {
+                        set.put(fk, &face_sv, &romacs_store::Typed::None)
+                    };
                 }
                 Some(old) => {
                     let combined = self.combined_face(old, face, append);
                     let sv = self.intern_store_val(combined);
-                    for (_, set) in &mut runs[idx..end] {
-                        *set = set.put(fk, &sv, &romacs_store::Typed::None);
-                    }
+                    *set = set.put(fk, &sv, &romacs_store::Typed::None);
                 }
             }
-            idx = end;
         }
         Ok(FaceInstall::Bulk(romacs_store::Runs::from_runs(runs)))
     }
@@ -216,6 +242,8 @@ impl Vm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{buffer::PropertyEdit, prim::Leaf, quit::QuitSignal};
+    use std::sync::Arc;
 
     #[test]
     fn add_face_bulk_splice_preserves_gnu_cons_identity_undo_and_other_props() {
@@ -275,5 +303,67 @@ mod tests {
                 Value::TRUE,
             );
         }
+    }
+
+    #[test]
+    fn add_face_reversed_plists_keep_distinct_cons_and_separate_undo() {
+        let mut vm = Vm::new();
+        vm.eval_source_raw(
+            "(progn
+                (setq buffer-undo-list nil)
+                (insert \"abcd\")
+                (setq buffer-undo-list nil)
+                (set-text-properties 1 3 '(face bold foo 1))
+                (set-text-properties 3 5 '(foo 1 face bold))
+                (setq buffer-undo-list nil)
+                (add-face-text-property 1 5 'underline))",
+        )
+        .unwrap();
+        assert_eq!(
+            vm.eval_source_raw(
+                "(let ((f1 (get-text-property 1 'face))
+                       (f3 (get-text-property 3 'face)))
+                   (and (equal f1 '(underline bold))
+                        (equal f3 '(underline bold))
+                        (not (eq f1 f3))
+                        (eq (next-single-property-change 1 'face) 3)
+                        (equal buffer-undo-list '((nil face bold 3 . 5) (nil face bold 1 . 3)))))",
+            )
+            .unwrap(),
+            Value::TRUE,
+        );
+    }
+
+    #[test]
+    fn add_face_quit_mid_build_leaves_buffer_unmodified_and_undo_empty() {
+        let mut vm = Vm::new();
+        let signal = Arc::new(QuitSignal::new());
+        vm.share_quit_signal(signal.clone());
+        vm.enter_busy();
+        vm.eval_source_raw(
+            "(progn
+                (insert (make-string 4097 ?a))
+                (let ((i 1))
+                  (while (<= i 4097)
+                    (put-text-property i (1+ i) 'face (if (= (% i 2) 0) 'bold 'italic))
+                    (setq i (1+ i))))
+                (set-buffer-modified-p nil)
+                (setq buffer-undo-list nil))",
+        )
+        .unwrap();
+        let quit = vm.intern("quit");
+        let face = vm.intern("underline");
+        let start = Value::integer(1).unwrap();
+        let end = Value::integer(4098).unwrap();
+        // Arm a quit press before invoking add-face-text-property's native path.
+        assert!(signal.interrupt(), "busy VM takes quit press");
+        let edit = PropertyEdit::Face { face, append: false };
+        let res = Leaf::new(&mut vm).property_begin(&edit, start, end, Value::NIL);
+        assert!(matches!(res, Err(Fault::Signal(sym, _)) if sym == quit), "expected quit signal");
+        vm.mutator.quit_unwinding = false;
+        assert_eq!(vm.eval_source_raw("(buffer-modified-p)").unwrap(), Value::NIL);
+        assert_eq!(vm.eval_source_raw("buffer-undo-list").unwrap(), Value::NIL);
+        assert_eq!(vm.eval_source_raw("(get-text-property 1 'face)").unwrap(), vm.intern("italic"));
+        assert_eq!(vm.eval_source_raw("(get-text-property 2 'face)").unwrap(), vm.intern("bold"));
     }
 }

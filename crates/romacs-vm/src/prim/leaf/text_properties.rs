@@ -109,11 +109,13 @@ impl Leaf<'_> {
             }
         };
         let plan = self.vm.property_plan(edit, start, end, buffer, !rescan)?;
-        self.vm.property_modify_tail(buffer, retry.hooks)?;
-        let Some(plan) = plan else { return Ok(None) };
+        let Some(plan) = plan else {
+            self.vm.property_modify_tail(buffer, retry.hooks)?;
+            return Ok(None);
+        };
         let positions = (plan.start, plan.end);
         let undo = self.vm.keeps_undo(buffer)?;
-        self.vm.property_install(plan, undo)?;
+        self.vm.property_apply(plan, retry.hooks, undo)?;
         Ok(Some(positions))
     }
 

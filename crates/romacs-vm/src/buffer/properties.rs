@@ -3,7 +3,7 @@
 mod face_prop;
 
 use super::{plan::{Change, Region}, PropertyEdit, PropertyPlan};
-use face_prop::FaceInstall;
+use face_prop::{FaceInstall, PreparedInstall};
 use crate::{
     annotations, coordinates::{ByteOffset, CharOffset}, data::{self, Object}, prim::{Fault, Out},
     properties::{Key, Plist}, HashSet, Known, Value, Vm,
@@ -119,25 +119,35 @@ impl Vm {
         Ok(self.undo_list_of(index) != Value::TRUE)
     }
 
-    /// Install PLAN, recording its undo entries first with UNDO, for a
-    /// buffer that keeps undo.
-    pub(crate) fn property_install(&mut self, plan: PropertyPlan, undo: bool) -> Result<(), Fault> {
+    /// Prepare any interruptible payloads (bulk face runs and streamed undo
+    /// records) before MODIFF, first-change undo, or text-property mutation.
+    fn prepare_property_install(&mut self, plan: &PropertyPlan, undo: bool) -> Result<PreparedInstall, Fault> {
         if Self::image_value(plan.object) {
             let (condition, data) = self.read_only_signal(plan.object);
             return Err(Fault::Signal(condition, data));
         }
+        self.inside_quit_scope(|vm| {
+            let faces = match plan.change {
+                Change::Face { face, append } => vm.prepare_face_install(plan.object, plan.range.clone(), face, append)?,
+                _ => FaceInstall::None,
+            };
+            let undo = if undo {
+                vm.property_undo_streamed(plan.object, plan.range.clone(), &plan.change)?
+            } else {
+                Vec::new()
+            };
+            Ok(PreparedInstall { faces, undo })
+        })
+    }
+
+    /// Commit a prepared property change (non-interruptible): records undo
+    /// entries, promotes unibyte `Bytes` if needed, and installs the runs.
+    fn commit_property_install(&mut self, plan: PropertyPlan, prepared: PreparedInstall) -> Result<(), Fault> {
         let index = plan.object.object_index().map_err(Fault::Error)?;
-        let faces = match plan.change {
-            Change::Face { face, append } => self.inside_quit_scope(|vm| {
-                vm.prepare_face_install(plan.object, plan.range.clone(), face, append)
-            })?,
-            _ => FaceInstall::None,
-        };
-        if undo {
-            let undo = self.property_undo_streamed(plan.object, plan.range.clone(), &plan.change)?;
+        if !prepared.undo.is_empty() {
             let current = self.buffer_cell();
             self.set_buffer_cell(plan.object);
-            let result = undo.iter().try_for_each(|(beg, end, prop, value)| {
+            let result = prepared.undo.iter().try_for_each(|(beg, end, prop, value)| {
                 self.record_property_change(*beg, *end, *prop, *value).map_err(Fault::Error)
             });
             self.set_buffer_cell(current);
@@ -149,13 +159,20 @@ impl Vm {
             *self.objects.entry_mut(index) = if string.is_utf8() { Object::String(string) } else { Object::RawString(string) };
         }
         let is_buffer = self.buffer_state_if(plan.object).is_some();
-        self.install_property_change(index, change, range, faces);
+        self.install_property_change(index, change, range, prepared.faces);
         if is_buffer {
             self.display_state.version += 1;
         } else {
             self.display_state.string_writes += 1;
         }
         Ok(())
+    }
+
+    /// Install PLAN, recording its undo entries first with UNDO, for a
+    /// buffer that keeps undo.
+    pub(crate) fn property_install(&mut self, plan: PropertyPlan, undo: bool) -> Result<(), Fault> {
+        let prepared = self.prepare_property_install(&plan, undo)?;
+        self.commit_property_install(plan, prepared)
     }
 
     fn install_property_change(
@@ -260,10 +277,12 @@ impl Vm {
 
     /// The whole of a property change that runs no Lisp: HOOKS says whether
     /// modification hooks were not inhibited (none being set), UNDO whether
-    /// a buffer keeps undo.
+    /// a buffer keeps undo. Interruptible preparation runs before MODIFF or
+    /// first-change undo so a mid-build quit leaves the buffer untouched.
     pub(crate) fn property_apply(&mut self, plan: PropertyPlan, hooks: bool, undo: bool) -> Result<(), Fault> {
+        let prepared = self.prepare_property_install(&plan, undo)?;
         if self.buffer_state_if(plan.object).is_some() { self.property_modify_tail(plan.object, hooks)?; }
-        self.property_install(plan, undo)
+        self.commit_property_install(plan, prepared)
     }
 
     /// A property edit on a string, which has no change hooks.

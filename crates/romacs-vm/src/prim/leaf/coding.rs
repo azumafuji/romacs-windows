@@ -181,8 +181,9 @@ impl Leaf<'_> {
                 Conversion::Detected(found) => { system = self.string_coding(found, buffer)?; pass.stream = stream; }
                 Conversion::Stopped => { self.native_poll()?; pass = Pass { stop: crate::quit::NativeStop::never(), stopped: false, stream }; }
                 Conversion::Complete { coding, bytes, multibyte, runs, measured } => {
+                    let result = self.coding_result_string(bytes, multibyte, runs, measured)?;
                     self.store_variable(last, coding)?;
-                    return Ok((self.coding_result_string(bytes, multibyte, runs, measured)?, pass.stream));
+                    return Ok((result, pass.stream));
                 }
             }
         }
@@ -490,7 +491,7 @@ impl Leaf<'_> {
             .map_err(|_| Fault::Error("memory exhausted".into()))?;
         let mut cursor = 0usize;
         for (idx, (from, to, id)) in runs.into_iter().enumerate() {
-            if idx != 0 && idx.is_multiple_of(CHUNK) {
+            if idx != 0 && idx.is_multiple_of(4096) {
                 self.native_poll()?;
             }
             if from >= to { continue; }

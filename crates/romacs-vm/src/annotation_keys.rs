@@ -40,6 +40,24 @@ impl Vm {
     /// property named in KEYS or an overlay carrying a matching key/alias/
     /// `category` may change.
     pub(crate) fn next_keys_change(&self, buffer: Value, (pos, end): (i64, i64), keys: &[crate::properties::Key]) -> Result<i64> {
+        self.next_keys_change_with_mask(buffer, (pos, end), keys, None)
+    }
+
+    /// Like [`Self::next_keys_change`], but also stops at every overlay
+    /// endpoint regardless of its property mask (used when advancing past a
+    /// position left unfontified by `fontification-functions`, matching GNU
+    /// `compute_stop_pos`).
+    pub(crate) fn next_keys_or_overlay_change(&self, buffer: Value, (pos, end): (i64, i64), keys: &[crate::properties::Key]) -> Result<i64> {
+        self.next_keys_change_with_mask(buffer, (pos, end), keys, Some(u64::MAX))
+    }
+
+    fn next_keys_change_with_mask(
+        &self,
+        buffer: Value,
+        (pos, end): (i64, i64),
+        keys: &[crate::properties::Key],
+        overlay_mask: Option<u64>,
+    ) -> Result<i64> {
         let text = self.shown_text(buffer)?;
         let (at, limit) = (text.byte_of_char(offset(pos)?)?, text.byte_of_char(offset(end)?)?);
         let text_next = match self.object_if(buffer) {
@@ -60,7 +78,7 @@ impl Vm {
             }
             _ => return Ok(position(text.char_of_byte(self.next_property_boundary(buffer, at, limit)?.min(limit))?)?.max(pos + 1).min(end)),
         };
-        let mask = self.keys_overlay_mask(buffer, keys);
+        let mask = overlay_mask.unwrap_or_else(|| self.keys_overlay_mask(buffer, keys));
         let next = if mask == 0 {
             text_next
         } else if let Some(o) = self.overlay_store(buffer) {

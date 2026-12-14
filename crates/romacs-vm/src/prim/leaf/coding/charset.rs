@@ -79,7 +79,7 @@ enum ByteSlot {
 struct CharsetDecodeCache {
     slots: [ByteSlot; 256],
     multi: Vec<(usize, usize, u8)>,
-    decoders: Vec<FastCharset>,
+    decoders: Vec<(usize, Option<FastCharset>)>,
     want_flat: bool,
 }
 
@@ -238,6 +238,27 @@ impl Leaf<'_> {
         }
     }
 
+    fn decode_lazy_slot(
+        &mut self,
+        slot: &mut Option<FastCharset>,
+        rec_idx: usize,
+        want_flat: bool,
+        code: u32,
+    ) -> R<Option<u32>> {
+        if slot.is_none() {
+            *slot = Some(self.prepare_fast_charset(rec_idx, want_flat)?);
+        }
+        let Some(fc) = slot.as_ref() else { return Ok(None); };
+        self.decode_via_fast(fc, code)
+    }
+
+    fn is_plain_ascii_charset(&self, rec_idx: usize) -> bool {
+        let rec = &self.vm.charsets.records[rec_idx];
+        rec.ascii_compatible
+            && !(rec.attrs[6] != Value::NIL && rec.offset.is_none())
+            && !(rec.offset.is_none() && rec.attrs[3] == Value::NIL)
+    }
+
     fn probe_byte_slot(&mut self, valids: Value, byte: u8, cache: &mut CharsetDecodeCache) -> R<ByteSlot> {
         let entry = self.vector_get(valids, num(i64::from(byte)))?;
         let start = cache.multi.len();
@@ -258,11 +279,10 @@ impl Leaf<'_> {
                 }
                 return Ok(None);
             }
-            let dec_idx = if let Some(idx) = cache.decoders.iter().position(|d| d.rec_idx == rec_idx) {
+            let dec_idx = if let Some(idx) = cache.decoders.iter().position(|(r, _)| *r == rec_idx) {
                 idx
             } else {
-                let fc = leaf.prepare_fast_charset(rec_idx, cache.want_flat)?;
-                cache.decoders.push(fc);
+                cache.decoders.push((rec_idx, None));
                 cache.decoders.len() - 1
             };
             cache.multi.push((id, dec_idx, dim));
@@ -295,9 +315,11 @@ impl Leaf<'_> {
         tokens: &[CodingToken],
         at: usize,
         span: (u32, u32),
-        cache: &CharsetDecodeCache,
+        cache: &mut CharsetDecodeCache,
     ) -> R<Option<(u32, usize, usize)>> {
-        for &(id, dec_idx, dim) in &cache.multi[span.0 as usize..span.1 as usize] {
+        let want_flat = cache.want_flat;
+        for idx in span.0 as usize..span.1 as usize {
+            let (id, dec_idx, dim) = cache.multi[idx];
             let width = usize::from(dim);
             let Some(code) = tokens.get(at..at + width).and_then(|slice| {
                 slice.iter().try_fold(0u32, |code, token| match token {
@@ -307,7 +329,8 @@ impl Leaf<'_> {
             }) else {
                 continue;
             };
-            if let Some(c) = self.decode_via_fast(&cache.decoders[dec_idx], code)? {
+            let (rec_idx, slot) = &mut cache.decoders[dec_idx];
+            if let Some(c) = self.decode_lazy_slot(slot, *rec_idx, want_flat, code)? {
                 return Ok(Some((c, width, id)));
             }
         }
@@ -354,7 +377,7 @@ impl Leaf<'_> {
                     at += 1;
                 }
                 ByteSlot::Multi(s, e) => {
-                    if let Some((c, width, id)) = self.decode_multi_at(tokens, at, (s, e), &cache)? {
+                    if let Some((c, width, id)) = self.decode_multi_at(tokens, at, (s, e), &mut cache)? {
                         if id != ascii { runs.record(out.len(), id); }
                         out.push(CodingToken::Character(c));
                         at += width;
@@ -383,10 +406,7 @@ impl Leaf<'_> {
         let list = self.coding_charset_ids(attrs)?;
         let ascii = self.named_charset_id("ascii")?;
         let want_flat = tokens.len() >= 256;
-        let mut decoders = Vec::with_capacity(list.len());
-        for &id in &list {
-            decoders.push(self.prepare_fast_charset(self.vm.charsets.ids[id], want_flat)?);
-        }
+        let mut decoders: Vec<Option<FastCharset>> = (0..list.len()).map(|_| None).collect();
         let mut runs = Runs::default();
         let mut out = Vec::new();
         out.try_reserve(tokens.len()).map_err(|_| Fault::Error("memory exhausted".into()))?;
@@ -401,15 +421,15 @@ impl Leaf<'_> {
                 at += 1;
                 continue;
             };
-            if at + 1 == tokens.len()
-                && coding_safe::is_double_lead(c, sjis, list.len() > 3)
-                && let Some(s) = pass.stream.as_mut().filter(|s| !s.last)
-            {
-                s.carryover = 1;
-                break;
+            if at + 1 == tokens.len() && coding_safe::is_double_lead(c, sjis, list.len() > 3) {
+                if let Some(s) = pass.stream.as_mut().filter(|s| !s.last) {
+                    s.carryover = 1;
+                    break;
+                }
+                runs.end(out.len());
             }
             if let Some((slot, id, code, width)) = double_code(c, tokens.get(at + 1), sjis, &list)
-                && let Some(ch) = self.decode_via_fast(&decoders[slot], code)?
+                && let Some(ch) = self.decode_lazy_slot(&mut decoders[slot], self.vm.charsets.ids[id], want_flat, code)?
             {
                 if id != ascii { runs.record(out.len(), id); }
                 out.push(CodingToken::decoded(ch));
@@ -426,7 +446,7 @@ impl Leaf<'_> {
     fn emit_cached_char(
         &mut self,
         c: u32,
-        encoders: &[FastCharset],
+        encoders: &mut [(usize, Option<FastCharset>)],
         cache: &mut [(u32, u32, u8); 256],
         default: u8,
         bytes: &mut Vec<u8>,
@@ -436,8 +456,21 @@ impl Leaf<'_> {
             (entry.1, entry.2)
         } else {
             let mut found = (0u32, 0u8);
-            for enc in encoders {
-                if let Some(code) = self.encode_via_fast(enc, c)? {
+            for (rec_idx, slot) in encoders.iter_mut() {
+                if slot.is_none() {
+                    let rec = &self.vm.charsets.records[*rec_idx];
+                    let direct = !(rec.attrs[6] != Value::NIL && rec.offset.is_none())
+                        && !(rec.offset.is_none() && rec.attrs[3] == Value::NIL);
+                    if !rec.unified && direct && !(c < 128 && rec.ascii_compatible)
+                        && (!rec.fast_map_has(c) || i64::from(c) < rec.min_char || i64::from(c) > rec.max_char)
+                    {
+                        continue;
+                    }
+                    *slot = Some(self.prepare_fast_charset(*rec_idx, false)?);
+                }
+                if let Some(enc) = slot.as_ref()
+                    && let Some(code) = self.encode_via_fast(enc, c)?
+                {
                     found = (code, enc.dim);
                     break;
                 }
@@ -468,11 +501,10 @@ impl Leaf<'_> {
     ) -> R<()> {
         let ascii_compatible = self.vector_get(attrs, num(5))? != Value::NIL;
         let list = self.vector_get(attrs, num(4))?;
-        let mut encoders = Vec::new();
+        let mut encoders: Vec<(usize, Option<FastCharset>)> = Vec::new();
         for id in self.coding_items(list)? {
             let Some(id) = id.integer_value().and_then(|n| usize::try_from(n).ok()) else { continue; };
-            let rec_idx = self.vm.charsets.ids[id];
-            encoders.push(self.prepare_fast_charset(rec_idx, false)?);
+            encoders.push((self.vm.charsets.ids[id], None));
         }
         let default = u8::try_from(self.vector_get(attrs, num(11))?.integer_value().unwrap_or(32) & 0xFF).unwrap_or(32);
         bytes.try_reserve(tokens.len()).map_err(|_| Fault::Error("memory exhausted".into()))?;
@@ -489,7 +521,7 @@ impl Leaf<'_> {
                 CodingToken::Byte(byte) => u32::from(byte),
                 CodingToken::Character(c) => c,
             };
-            self.emit_cached_char(c, &encoders, &mut cache, default, bytes)?;
+            self.emit_cached_char(c, &mut encoders, &mut cache, default, bytes)?;
         }
         Ok(())
     }
@@ -608,6 +640,69 @@ mod tests {
                    '([97 256 512 4194303 98 257 513 99]
                      nil test-cs-a test-cs-b test-cs-b test-cs-b test-cs-a test-cs-b test-cs-b
                      [97 128 192 255 98 129 193 99]))",
+            )
+            .unwrap(),
+            Value::TRUE,
+        );
+    }
+
+    #[test]
+    fn lazy_charset_decode_skips_unused_unify_map() {
+        let mut vm = Vm::new();
+        vm.eval_source_raw(
+            r#"(progn
+                (define-charset-internal 'unused 2 [161 254 64 254 0 0 0 0] 41280 65278 nil nil nil nil nil nil #x110000 nil nil nil nil nil)
+                (unify-charset 'unused "romacs-no-such-map")
+                (define-coding-system-internal 'probe-big5 ?B 'big5 '(ascii unused) t nil nil nil nil ?? nil nil 'unix)
+                (define-coding-system-internal 'probe-cs ?C 'charset '(ascii unused) t nil nil nil nil ?? nil nil 'unix))"#,
+        )
+        .unwrap();
+        // Raw byte #x80 never invokes 'unused -> must not attempt to load "romacs-no-such-map".
+        assert_eq!(
+            vm.eval_source_raw("(equal (vconcat (decode-coding-string (unibyte-string #x80) 'probe-big5)) [4194176])").unwrap(),
+            Value::TRUE,
+        );
+        // Encoding ASCII on an ascii-compatible charset coding system never loads 'unused either.
+        assert_eq!(
+            vm.eval_source_raw(r#"(equal (encode-coding-string "abc" 'probe-cs) "abc")"#).unwrap(),
+            Value::TRUE,
+        );
+    }
+
+    #[test]
+    fn double_byte_eof_incomplete_lead_closes_charset_run() {
+        let mut vm = Vm::new();
+        vm.eval_source_raw(
+            "(progn
+                (define-charset-internal 'test-kana 1 [33 95 0 0 0 0 0 0] 33 95 nil nil nil nil nil nil 65377 nil nil nil nil nil)
+                (define-charset-internal 'test-kanji 2 [33 126 33 126 0 0 0 0] 8481 32382 nil nil nil nil nil nil 19968 nil nil nil nil nil)
+                (define-charset-internal 'test-big5 2 [64 254 161 254 0 0 0 0] 41280 65278 nil nil nil nil nil nil 12288 nil nil nil nil nil)
+                (define-coding-system-internal 'test-sjis ?S 'shift-jis '(ascii test-kana test-kanji) t nil nil nil nil ?? nil nil 'unix)
+                (define-coding-system-internal 'test-b5 ?B 'big5 '(ascii test-big5) t nil nil nil nil ?? nil nil 'unix))",
+        )
+        .unwrap();
+        // Incomplete SJIS lead #x81 at EOF ends active run (p1 = nil); non-lead #xff stays in run (p1 = test-kana).
+        assert_eq!(
+            vm.eval_source_raw(
+                "(let ((eof (decode-coding-string (unibyte-string #xa1 #x81) 'test-sjis))
+                       (inv (decode-coding-string (unibyte-string #xa1 #xff) 'test-sjis)))
+                   (and (eq (get-text-property 0 'charset eof) 'test-kana)
+                        (eq (get-text-property 1 'charset eof) nil)
+                        (eq (get-text-property 0 'charset inv) 'test-kana)
+                        (eq (get-text-property 1 'charset inv) 'test-kana)))",
+            )
+            .unwrap(),
+            Value::TRUE,
+        );
+        // Incomplete Big5 lead #xa1 at EOF ends active run (p1 = nil); non-lead #x80 stays in run (p1 = test-big5).
+        assert_eq!(
+            vm.eval_source_raw(
+                "(let ((eof (decode-coding-string (unibyte-string #xa1 #x40 #xa1) 'test-b5))
+                       (inv (decode-coding-string (unibyte-string #xa1 #x40 #x80) 'test-b5)))
+                   (and (eq (get-text-property 0 'charset eof) 'test-big5)
+                        (eq (get-text-property 1 'charset eof) nil)
+                        (eq (get-text-property 0 'charset inv) 'test-big5)
+                        (eq (get-text-property 1 'charset inv) 'test-big5)))",
             )
             .unwrap(),
             Value::TRUE,
