@@ -1,6 +1,6 @@
 //! `Fwhere_is_internal` itself: which of the sequences bound to a
 //! definition run it, in which order, and which is its first key.
-use super::{candidates, elements, equal, integer, stringp, symbolp, variable, Faulty, Stop, Walk, META, NON_META_MODIFIERS};
+use super::{candidates, elements, equal, integer, variable, Faulty, Stop, Walk, META, NON_META_MODIFIERS};
 use crate::keymap::Walked;
 use crate::prim::{Fault, Kind, Leaf};
 use crate::{HashMap, Value};
@@ -183,7 +183,7 @@ impl Query {
         loop {
             match self.stage {
                 // A remapped command's keys are those of the command it is remapped to.
-                Stage::Remap if symbolp(cx, self.definition) => return Ok(Next::Lookup(Self::remap_key(cx, self.definition))),
+                Stage::Remap if cx.kind(self.definition) == Kind::Symbol => return Ok(Next::Lookup(Self::remap_key(cx, self.definition))),
                 Stage::Remap => { self.looked_up(cx, Value::NIL)?; }
                 Stage::Advertised => match cx.pair(self.later) {
                     Some((key, _)) => return Ok(Next::Lookup(key)),
@@ -224,7 +224,7 @@ impl Query {
                 Ok(None)
             }
             // A binding another keymap shadows does not run the definition.
-            Stage::Sequence if self.remapped && binding != Value::NIL && symbolp(cx, binding) => {
+            Stage::Sequence if self.remapped && binding != Value::NIL && cx.kind(binding) == Kind::Symbol => {
                 (self.carried, self.stage) = (binding, Stage::Remapped);
                 Ok(None)
             }
@@ -269,7 +269,7 @@ impl Query {
         // The keys of a command remapped to the definition come later.
         if let ([first, command], false, false) = (&events[..], self.no_remap, self.remapped)
             && *first == cx.intern("remap")
-            && symbolp(cx, *command)
+            && cx.kind(*command) == Kind::Symbol
         {
             let maps = elements(cx, self.maps)?;
             let sequences = self.candidates(cx, &maps, *command)?;
@@ -277,7 +277,7 @@ impl Query {
             return Ok(None);
         }
         // One entry stands for a menu's strings; the cache shares SEQUENCE.
-        if events.last().is_some_and(|&last| stringp(cx, last)) {
+        if events.last().is_some_and(|&last| cx.is_string(last)) {
             *events.last_mut().expect("an event") = cx.string("(any string)");
             sequence = cx.vector(&events);
         }
