@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""VM2 gate inventory, mirror, completion and receipt regressions; no Cargo build."""
+"""VM gate inventory, mirror, completion and receipt regressions; no Cargo build."""
 import argparse
 import contextlib
 import importlib.machinery
 import importlib.util
 import io
 import json
+import os
 import pathlib
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -19,25 +21,76 @@ gate = importlib.util.module_from_spec(spec)
 loader.exec_module(gate)
 
 
+class PinDiscovery(unittest.TestCase):
+    def setUp(self):
+        self.home = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.config = self.home / '.config/environment.d/40-romacs-pins.conf'
+        self.config.parent.mkdir(parents=True)
+        for tool in ('rust/cargo', 'rust/rustc', 'nextest/cargo-nextest', 'bin/wtype', 'bin/labwc',
+                     'gui/emacs', 'display/weston', 'display/Xvfb', 'display/xauth', 'display/xdpyinfo',
+                     '.nix-profile/bin/sccache'):
+            path = self.home / tool
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.symlink_to('/bin/true')
+        pins = {'ROMACS_TOOLCHAIN_BIN': 'rust', 'ROMACS_NEXTEST_BIN': 'nextest',
+                'ROMACS_TEST_LABWC': 'bin/labwc', 'ROMACS_DISPLAY_TOOLS': 'display',
+                'ROMACS_GNU_SOURCE': 'source', 'ROMACS_GNU_GUI_BINARY': 'gui/emacs',
+                'ROMACS_GATE_FONTCONFIG': 'fonts.conf'}
+        (self.home / 'fonts.conf').touch()
+        self.config.write_text(''.join(f'{key}={self.home / name}\n' for key, name in pins.items())
+                               + 'ROMACS_GATE_CACHE=/unrelated\nROMACS_TEST_WTYPE=$UNEXPANDED\n'
+                               + '/usr/bin/touch was-executed\n')
+
+    def probe(self, **overrides):
+        script = """
+import os, pathlib, runpy, shutil, sys
+before = dict(os.environ)
+gate = runpy.run_path(sys.argv[1])
+assert dict(os.environ) == before
+gate['env'].__globals__['ORACLE'] = '/bin/true'
+home = pathlib.Path.home()
+assert gate['CACHE'] == home / '.cache/romacs-gate'
+assert gate['env']()['ROMACS_GNU_SOURCE'] == str(home / 'source')
+assert gate['WTYPE'] == str(home / 'bin/wtype')
+gate['environment_identity'](home)
+gate['prepare_shell']()
+assert shutil.which('cargo') == str(home / 'rust/cargo')
+assert shutil.which('cargo-nextest') == str(home / 'nextest/cargo-nextest')
+"""
+        return subprocess.run([sys.executable, '-IB', '-c', script, gate.__file__],
+                              env=dict(HOME=str(self.home), PATH=str(self.home / 'bin'), **overrides),
+                              cwd=self.home, text=True, capture_output=True)
+
+    def test_stripped_shell_finds_known_paths_without_sourcing_shell_code(self):
+        result = self.probe()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.home / 'was-executed').exists())
+
+    def test_explicit_missing_pin_still_refuses_admission(self):
+        result = self.probe(ROMACS_TOOLCHAIN_BIN=str(self.home / 'absent'))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('MissingTool: cargo', result.stderr)
+
+
 class WorkspaceInventory(unittest.TestCase):
     def test_all_members_are_partitioned_without_duplicates(self):
         names = ['romacs-vm', 'romacs-layout', 'new-support-crate']
         metadata = {'workspace_members': names, 'packages': [dict(id=n, name=n) for n in names]
                     + [dict(id='external', name='external')]}
         suites = gate.workspace_suites(metadata)
-        self.assertEqual(suites, {'vm2': ['new-support-crate', 'romacs-vm'],
+        self.assertEqual(suites, {'vm': ['new-support-crate', 'romacs-vm'],
                                  'display': ['romacs-layout']})
         self.assertEqual(sorted(sum(suites.values(), [])), sorted(names))
 
     def test_oracle_suites_are_not_excluded(self):
         names = ['romacs-vm', 'romacs-display-runtime',
-                 'romacs-renderer-wgpu', 'new-vm2-oracle-tests']
+                 'romacs-renderer-wgpu', 'new-vm-oracle-tests']
         metadata = {'workspace_members': names, 'packages': [dict(id=n, name=n) for n in names]}
         suites = gate.workspace_suites(metadata)
         self.assertEqual(set(sum(suites.values(), [])), set(names))
-        self.assertIn('new-vm2-oracle-tests', suites['vm2'])
+        self.assertIn('new-vm-oracle-tests', suites['vm'])
 
-    def test_missing_vm2_is_refused(self):
+    def test_missing_vm_is_refused(self):
         with self.assertRaises(ValueError):
             gate.workspace_suites({'workspace_members': [], 'packages': []})
 
@@ -48,11 +101,11 @@ class WorkspaceInventory(unittest.TestCase):
 
 class Scheduling(unittest.TestCase):
     def test_only_full_runs_lend_vm_slots_to_batch_work(self):
-        budget = {'vm2': 4, 'display': 1}
-        self.assertEqual(gate.full_workers(budget, 'all()', 1), {'vm2': 2, 'display': 3})
+        budget = {'vm': 4, 'display': 1}
+        self.assertEqual(gate.full_workers(budget, 'all()', 1), {'vm': 2, 'display': 3})
         self.assertEqual(gate.full_workers(budget, 'test(scale)', 1), budget)
         self.assertEqual(gate.full_workers(budget, 'all()', 2), budget)
-        serial = {'vm2': 1, 'display': 1}
+        serial = {'vm': 1, 'display': 1}
         self.assertEqual(gate.full_workers(serial, 'all()', 1), serial)
 
     def test_graphics_limit_applies_by_default(self):
@@ -116,6 +169,7 @@ class Projection(unittest.TestCase):
 
 class Receipts(unittest.TestCase):
     def setUp(self):
+        self.enterContext(mock.patch.dict(os.environ, {}))  # inner sets the captured Git root.
         self.enterContext(mock.patch.object(gate, '_pinned_oracle', return_value='/fixture/oracle'))
 
     def test_full_writes_green_receipt_with_exact_passed_test(self):
@@ -129,9 +183,9 @@ class Receipts(unittest.TestCase):
                                       repeat=1, require=['romacs-vm::romacs_vm$probe'])
 
             def completed(src, run_dir, expr, threads, run, t0, suites, repeat):
-                suites['vm2'] = ['romacs-vm']
+                suites['vm'] = ['romacs-vm']
                 suites['feature-romacs-vm+l1'] = ['romacs-vm']
-                (run_dir / 'vm2.jsonl').write_text(json.dumps(dict(
+                (run_dir / 'vm.jsonl').write_text(json.dumps(dict(
                     type='test', event='ok', name='romacs-vm::romacs_vm$probe')) + '\n')
                 (run_dir / 'feature-romacs-vm+l1.jsonl').write_text(json.dumps(dict(
                     type='test', event='ok', name='romacs-vm::l1_substrate$probe')) + '\n')
@@ -150,7 +204,7 @@ class Receipts(unittest.TestCase):
             self.assertEqual(receipt['verdict'], 'GREEN')
             self.assertTrue(receipt['complete'])
             self.assertEqual(receipt['passed'], ['romacs-vm::l1_substrate$probe', *args.require])
-            self.assertEqual(receipt['selected'], {'vm2': 1, 'feature-romacs-vm+l1': 1})
+            self.assertEqual(receipt['selected'], {'vm': 1, 'feature-romacs-vm+l1': 1})
             self.assertEqual(receipt['outcomes']['feature-romacs-vm+l1']['ok'], 1)
 
     def test_incomplete_build_preserves_failure_reason_in_receipt(self):

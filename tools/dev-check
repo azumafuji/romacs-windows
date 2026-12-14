@@ -45,9 +45,8 @@ One line a stage and one a finding, each with its fix. Exit 1 when a stage
 fails, 2 when one could not run.
 
 cargo and cargo-nextest are looked for on PATH, then in the host's pins
-ROMACS_TOOLCHAIN_BIN and ROMACS_NEXTEST_BIN, which an agent's shell has even
-where its PATH lacks the toolchain. Found there, they are put on PATH for what
-this check runs.
+ROMACS_TOOLCHAIN_BIN and ROMACS_NEXTEST_BIN. If an agent shell lacks the pins,
+tools/gate reads the host defaults in environment.d/40-romacs-pins.conf.
 """
 import argparse
 from collections import Counter
@@ -66,6 +65,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/lib'))
 import agents_md  # noqa: E402
 import gap_callers  # noqa: E402
+import git_changes  # noqa: E402
 import lisp_layout  # noqa: E402
 import generated_files  # noqa: E402
 import impact  # noqa: E402
@@ -80,7 +80,7 @@ ADVICE = {'additive': 'both sides add at the same place; fix: merge the trunk in
 
 
 def load_gate(root=ROOT):
-    """tools/gate as a module: the trunk and the paths a branch changes are its to name."""
+    """The gate owns the pinned tools, display packages and test environment."""
     loader = importlib.machinery.SourceFileLoader('romacs_gate', str(root / 'tools/gate'))
     gate = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(gate)
@@ -599,9 +599,9 @@ def main():
     parser.add_argument('--threads', type=int, default=8, help='test workers of the tests stage')
     parser.add_argument('--binary', help='the Romacs the lint runs; default as tools/romacs-lint: $ROMACS_TEST_BINARY, else the gate build')
     args = parser.parse_args()
-    gate = load_gate()
-    trunk = gate.trunk(ROOT, args.trunk)
-    names = gate.changed_names(ROOT, trunk)
+    load_gate().prepare_shell()
+    trunk = git_changes.trunk(ROOT, args.trunk)
+    names = git_changes.changed(ROOT, trunk)
     if args.quick:
         return quick(ROOT, names, trunk, args.binary, args.threads)
     stages = [('forecast', *forecast(ROOT, trunk)), ('generated', *generated(ROOT)), ('agents', *agents(ROOT)),
