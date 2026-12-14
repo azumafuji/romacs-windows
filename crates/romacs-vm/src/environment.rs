@@ -32,7 +32,7 @@ impl Vm {
     pub(super) fn initialize_environment_slot(&mut self, name: &str) {
         if !matches!(name, "process-environment" | "initial-environment" | "exec-path") { return; }
         let Some(entries) = self.environment_snapshot.take() else { return; };
-        let path = entries.iter().rev().find_map(|entry| entry.strip_prefix(b"PATH=")).map(<[u8]>::to_vec);
+        let directories = exec_path(entries.iter().rev().find_map(|entry| entry.strip_prefix(b"PATH=")));
         let values = entries.into_iter().rev().map(|bytes| {
             let multibyte = multibyte(&bytes);
             self.make_lisp_string(bytes, multibyte)
@@ -41,7 +41,7 @@ impl Vm {
         let initial = self.list_value(&values);
         self.declare_special_raw("process-environment", process);
         self.declare_special_raw("initial-environment", initial);
-        let directories = exec_path(path.as_deref()).into_iter().map(|bytes| {
+        let directories = directories.into_iter().map(|bytes| {
             let multibyte = multibyte(&bytes);
             self.make_lisp_string(bytes, multibyte)
         }).collect::<Vec<_>>();
