@@ -6,7 +6,7 @@
 ;;; Commentary:
 
 ;; A tool call naming an argument its schema does not take is refused,
-;; never run with the argument dropped (romacs-mcp.el `romacs-mcp--arguments').
+;; never run with the argument dropped (romacs-mcp-protocol.el `romacs-mcp--arguments').
 ;; The refusal says what to send instead: a close field when one is near,
 ;; else the fields taken.  A client whose tool list came from another build
 ;; or an earlier session of the server sends fields that list shows and

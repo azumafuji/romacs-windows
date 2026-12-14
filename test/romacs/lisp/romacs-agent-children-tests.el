@@ -155,7 +155,7 @@
       (unwind-protect
           (progn
             (should (equal (romacs-agent-children-tests--summary parent) "1 failed"))
-            (cl-letf (((symbol-function 'romacs-mcp--instance) #'ignore)
+            (cl-letf (((symbol-function 'romacs-mcp-check-instance) #'ignore)
                       ((symbol-function 'romacs-agent-tools--caller) (lambda () (romacs-agent-id parent)))
                       ((symbol-function 'romacs-agent-stop) #'ignore))
               (romacs-agent-tools--cancel (romacs-mcp--object "taskId" (romacs-agent-id session))))
@@ -178,7 +178,7 @@
       (puthash (romacs-agent-id writer) writer romacs-agent--sessions)
       (romacs-agent--index writer)
       (unwind-protect
-          (cl-letf (((symbol-function 'romacs-mcp--instance) #'ignore)
+          (cl-letf (((symbol-function 'romacs-mcp-check-instance) #'ignore)
                     ((symbol-function 'romacs-agent-tools--caller) (lambda () (romacs-agent-id parent)))
                     ((symbol-function 'romacs-agent-index-unloaded) #'ignore)
                     ((symbol-function 'romacs-agent-stop) (lambda (s &rest _) (push s stopped))))

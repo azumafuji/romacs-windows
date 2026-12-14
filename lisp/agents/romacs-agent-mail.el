@@ -74,7 +74,7 @@ Optional ANNOTATIONS are descriptive MCP tool hints."
   `(romacs-mcp-register-tool
     ,name ,description
     (romacs-agent-mail--schema ,properties ,required)
-    (lambda (arguments) (romacs-mcp--instance arguments) (,fn arguments))
+    (lambda (arguments) (romacs-mcp-check-instance arguments) (,fn arguments))
     ,@annotations))
 
 (romacs-agent-mail--tool "mail_status"

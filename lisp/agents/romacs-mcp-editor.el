@@ -55,7 +55,7 @@ OFFSET addresses native enumeration slots, including excluded entries.
 Names exceeding 256 characters and internal buffers (a name starting with a
 space, as a minibuffer's) are skipped.
 A page can be empty and truncated; refresh after native catalogue changes."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let* ((offset (romacs-mcp--editor-integer arguments "offset" 0 most-positive-fixnum))
          (limit (romacs-mcp--editor-integer arguments "limit" 1 32))
          (remaining (nthcdr offset (buffer-list)))
@@ -98,7 +98,7 @@ A page can be empty and truncated; refresh after native catalogue changes."
 Resolve the current native namesake, check optional EXPECTEDTICK and preserve
 current buffer, point and restriction.  Coordinates are widened, 1-based and
 end-exclusive.  A name plus tick is not an enduring buffer or mutation identity."
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let* ((name (gethash "name" arguments))
          (count (romacs-mcp--editor-integer arguments "maxChars" 1 4096))
          (expected (gethash "expectedTick" arguments :absent))

@@ -163,7 +163,7 @@ harness."
             (or harnesses (romacs-agent-limits-harnesses)))))
 
 (defun romacs-agent-limits--tool (arguments)
-  (romacs-mcp--instance arguments)
+  (romacs-mcp-check-instance arguments)
   (let ((harness (gethash "harness" arguments)))
     (when (and harness (not (gethash (intern-soft harness) romacs-agent--driver-table)))
       (user-error "No harness %s" harness))

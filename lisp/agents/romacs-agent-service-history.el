@@ -17,6 +17,7 @@
 (require 'subr-x)
 (require 'romacs-agent)
 (require 'romacs-agent-rpc)
+(require 'romacs-agent-service-peer)
 (require 'romacs-agent-events)
 (require 'romacs-agent-history)
 (require 'romacs-agent-kept)
@@ -78,18 +79,14 @@ FROM is the seq records begin at, or nil when at the session's start."
 
 (defun romacs-agent-service-history--units-page (rpc state)
   "Page STATE (:ops :from :cursor :reset :units) into one bounded reply."
-  (let* ((ops (plist-get state :ops))
-         (budget (plist-get ops :unit-budget))
-         (units (plist-get state :units))
-         (taken nil)
-         (first t))
-    (while (and units (let ((bytes (string-bytes (json-serialize (car units)))))
-                        (when (or first (<= bytes budget)) (setq budget (- budget bytes) first nil) t)))
-      (push (pop units) taken))
+  (pcase-let* ((ops (plist-get state :ops))
+               (`(,taken ,units ,_)
+                (romacs-agent-service--page-units (plist-get state :units)
+                                                   (plist-get ops :unit-budget))))
     (romacs-agent-rpc-object
      "cursor" (plist-get state :cursor) "reset" (if (plist-get state :reset) t :false)
      "from" (or (plist-get state :from) :null)
-     "units" (vconcat (nreverse taken))
+     "units" taken
      "more" (if units
                 (funcall (plist-get ops :token) rpc
                          (list :page #'romacs-agent-service-history--units-page
