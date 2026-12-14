@@ -47,6 +47,10 @@ pub const MAX_BYTES: usize = 16 << 20;
 pub struct BoundedDatum(Datum);
 
 impl BoundedDatum {
+    /// Check a raw tree before cloning it.
+    ///
+    /// # Errors
+    /// Rejects trees exceeding the nesting, cons count or expanded byte limits.
     pub fn new(raw: &Datum) -> Result<Self, DatumError> {
         Self::check(raw)?;
         Ok(Self(raw.clone()))
@@ -83,10 +87,18 @@ impl BoundedDatum {
         Ok(())
     }
 
+    /// Read one printed datum with [`Datum::parse`].
+    ///
+    /// # Errors
+    /// Rejects malformed or trailing input and values over the size or depth limits.
     pub fn parse(text: &str) -> Result<Self, DatumError> {
         Datum::parse(text).map(Self)
     }
 
+    /// Copy the value at `root` with [`Datum::from_graph`].
+    ///
+    /// # Errors
+    /// Rejects cycles, unsupported atoms and values over the size or depth limits.
     pub fn from_graph<G: LispGraph>(graph: &G, root: G::Node) -> Result<Self, DatumError> {
         Datum::from_graph(graph, root).map(Self)
     }
@@ -117,6 +129,7 @@ impl PartialEq<BoundedDatum> for Datum {
 }
 
 /// Untrusted owned Lisp data. Use `BoundedDatum` at every face boundary.
+#[must_use]
 #[derive(Clone, Debug, PartialEq, romacs_snapshot::Snapshot)]
 pub enum Datum {
     Nil,
@@ -181,6 +194,30 @@ pub enum DatumError {
     Syntax(usize, &'static str),
 }
 
+struct ListFrame<N> {
+    items: Vec<Datum>,
+    cursor: N,
+    // These conses stay on the path until the list is complete.
+    spine: Vec<N>,
+}
+
+impl<N> ListFrame<N> {
+    fn new(cursor: N) -> Self {
+        Self {
+            items: Vec::new(),
+            cursor,
+            spine: Vec::new(),
+        }
+    }
+
+    fn finish(self, tail: &NodeView<'_, N>, bytes: &mut usize) -> Result<Datum, DatumError> {
+        Ok(match tail {
+            NodeView::Nil => Datum::List(self.items),
+            other => Datum::Dotted(self.items, Box::new(atom_datum(other, bytes)?)),
+        })
+    }
+}
+
 impl Datum {
     pub fn symbol(name: &str) -> Datum {
         match name {
@@ -202,11 +239,13 @@ impl Datum {
         }
     }
 
+    #[must_use]
     pub fn is_nil(&self) -> bool {
         matches!(self, Datum::Nil)
     }
 
     /// The symbol name, for `nil`, `t` and other symbols.
+    #[must_use]
     pub fn as_symbol(&self) -> Option<&str> {
         match self {
             Datum::Nil => Some("nil"),
@@ -216,11 +255,13 @@ impl Datum {
         }
     }
 
+    #[must_use]
     pub fn is_keyword(&self) -> bool {
         matches!(self, Datum::Symbol(s) if s.starts_with(':'))
     }
 
     /// Elements of a proper list; `nil` is the empty list.
+    #[must_use]
     pub fn as_list(&self) -> Option<&[Datum]> {
         match self {
             Datum::Nil => Some(&[]),
@@ -229,86 +270,64 @@ impl Datum {
         }
     }
 
-    /// Convert a Lisp value. Iterative; rejects cycles, over-deep nesting and
-    /// oversized structure. See the module docs.
+    /// Copy a Lisp value iteratively, expanding shared sublists at each use.
+    ///
+    /// # Errors
+    /// Rejects unsupported nodes, references back to an active list and
+    /// values exceeding [`MAX_DEPTH`], [`MAX_CONSES`] or [`MAX_BYTES`].
     pub fn from_graph<G: LispGraph>(graph: &G, root: G::Node) -> Result<Datum, DatumError> {
-        struct Frame<N> {
-            items: Vec<Datum>,
-            next: Option<N>,
-            /// Cons cells of this list's spine walked so far; they are on the
-            /// current path until the frame completes.
-            spine: Vec<N>,
+        let mut bytes = 0;
+        match graph.view(root) {
+            NodeView::Cons(..) => {}
+            atom => return atom_datum(&atom, &mut bytes),
         }
-        let mut on_path: FxHashSet<G::Node> = FxHashSet::default();
-        let mut stack: Vec<Frame<G::Node>> = Vec::new();
-        let mut visited = 0usize;
-        let mut bytes = 0usize;
-        let mut pending = Some(root);
+        let mut list = ListFrame::new(root);
+        let mut parents = Vec::new();
+        let mut on_path = FxHashSet::default();
+        let mut visited = 0;
         loop {
-            // Convert `pending` (an element or the root) or continue the top frame.
-            if let Some(node) = pending.take() {
-                match graph.view(node) {
-                    NodeView::Cons(..) => {
-                        if on_path.contains(&node) {
-                            return Err(DatumError::Circular("a list contains itself"));
-                        }
-                        if stack.len() >= MAX_DEPTH {
-                            return Err(DatumError::TooDeep);
-                        }
-                        stack.push(Frame {
-                            items: Vec::new(),
-                            next: Some(node),
-                            spine: Vec::new(),
-                        });
-                    }
-                    atom => {
-                        let d = atom_datum(atom, &mut bytes)?;
-                        match stack.last_mut() {
-                            Some(top) => top.items.push(d),
-                            None => return Ok(d),
-                        }
-                    }
-                }
-                continue;
-            }
-            let Some(top) = stack.last_mut() else {
-                unreachable!("an empty stack returns above");
-            };
-            let cursor = top.next.take().expect("frame without cursor");
-            match graph.view(cursor) {
+            match graph.view(list.cursor) {
                 NodeView::Cons(car, cdr) => {
-                    if !on_path.insert(cursor) {
+                    if !on_path.insert(list.cursor) {
                         return Err(DatumError::Circular("a list's tail returns to itself"));
                     }
                     visited += 1;
                     if visited > MAX_CONSES {
                         return Err(DatumError::TooLarge);
                     }
-                    top.spine.push(cursor);
-                    top.next = Some(cdr);
-                    pending = Some(car);
+                    list.spine.push(list.cursor);
+                    list.cursor = cdr;
+                    match graph.view(car) {
+                        NodeView::Cons(..) => {
+                            if on_path.contains(&car) {
+                                return Err(DatumError::Circular("a list contains itself"));
+                            }
+                            if parents.len() + 1 >= MAX_DEPTH {
+                                return Err(DatumError::TooDeep);
+                            }
+                            parents.push(list);
+                            list = ListFrame::new(car);
+                        }
+                        atom => list.items.push(atom_datum(&atom, &mut bytes)?),
+                    }
                 }
                 tail => {
-                    let frame = stack.pop().expect("top exists");
-                    for c in &frame.spine {
-                        on_path.remove(c);
+                    for cell in &list.spine {
+                        on_path.remove(cell);
                     }
-                    let d = match tail {
-                        NodeView::Nil => Datum::List(frame.items),
-                        other => {
-                            Datum::Dotted(frame.items, Box::new(atom_datum(other, &mut bytes)?))
-                        }
+                    let value = list.finish(&tail, &mut bytes)?;
+                    let Some(parent) = parents.pop() else {
+                        return Ok(value);
                     };
-                    match stack.last_mut() {
-                        Some(parent) => parent.items.push(d),
-                        None => return Ok(d),
-                    }
+                    list = parent;
+                    list.items.push(value);
                 }
             }
         }
     }
 
     /// Print as GNU `prin1` would for the data a face can hold.
+    #[must_use]
     pub fn to_lisp(&self) -> String {
         let mut out = String::new();
         self.write_lisp(&mut out);
@@ -349,6 +368,10 @@ impl Datum {
     /// `'x` and `;` comments, and rejects everything else. Nesting is bounded by
     /// [`MAX_DEPTH`], quotes included, with the same cons/payload limits as
     /// graph conversion. The printed source itself must also fit `MAX_BYTES`.
+    ///
+    /// # Errors
+    /// Returns [`DatumError::Syntax`] for invalid or trailing input and a
+    /// limit error for excessive nesting, cons cells or bytes.
     pub fn parse(text: &str) -> Result<Datum, DatumError> {
         if text.len() > MAX_BYTES {
             return Err(DatumError::TooManyBytes);
@@ -356,6 +379,8 @@ impl Datum {
         let mut r = Reader {
             s: text.as_bytes(),
             i: 0,
+            stack: Vec::new(),
+            conses: 0,
         };
         let d = r.read()?;
         r.skip_ws();
@@ -367,8 +392,8 @@ impl Datum {
     }
 }
 
-fn atom_datum<N>(view: NodeView<'_, N>, bytes: &mut usize) -> Result<Datum, DatumError> {
-    if let NodeView::Str(s) | NodeView::Symbol(s) = &view {
+fn atom_datum<N>(view: &NodeView<'_, N>, bytes: &mut usize) -> Result<Datum, DatumError> {
+    if let NodeView::Str(s) | NodeView::Symbol(s) = view {
         *bytes = bytes.saturating_add(s.len());
         if *bytes > MAX_BYTES {
             return Err(DatumError::TooManyBytes);
@@ -377,9 +402,9 @@ fn atom_datum<N>(view: NodeView<'_, N>, bytes: &mut usize) -> Result<Datum, Datu
     Ok(match view {
         NodeView::Nil => Datum::Nil,
         NodeView::T => Datum::T,
-        NodeView::Int(i) => Datum::Int(i),
-        NodeView::Float(f) => Datum::Float(f),
-        NodeView::Str(s) => Datum::Str(s.into()),
+        NodeView::Int(i) => Datum::Int(*i),
+        NodeView::Float(f) => Datum::Float(*f),
+        NodeView::Str(s) => Datum::Str((*s).into()),
         NodeView::Symbol(s) => Datum::symbol(s),
         NodeView::Other(kind) => return Err(DatumError::Unsupported(kind)),
         NodeView::Cons(..) => unreachable!("conses are frames"),
@@ -387,8 +412,9 @@ fn atom_datum<N>(view: NodeView<'_, N>, bytes: &mut usize) -> Result<Datum, Datu
 }
 
 /// GNU float printing for the values faces use (`1.0`, `1.2`, `0.8`).
+#[must_use]
 pub fn float_to_lisp(f: f64) -> String {
-    if f.is_finite() && f == f.trunc() && f.abs() < 1e16 {
+    if f.abs() < 1e16 && f.fract() == 0.0 {
         format!("{f:.1}")
     } else {
         format!("{f}")
@@ -408,9 +434,22 @@ fn write_lisp_string(s: &str, out: &mut String) {
     out.push('"');
 }
 
+enum Tail {
+    Proper,
+    Pending,
+    Dotted(Datum),
+}
+
+enum Frame {
+    Quote,
+    List(Vec<Datum>, Tail),
+}
+
 struct Reader<'a> {
     s: &'a [u8],
     i: usize,
+    stack: Vec<Frame>,
+    conses: usize,
 }
 
 impl Reader<'_> {
@@ -429,105 +468,99 @@ impl Reader<'_> {
     }
 
     fn read(&mut self) -> Result<Datum, DatumError> {
-        // Iterative: each open paren pushes a frame; `'x` pushes a quote frame.
-        enum F {
-            List(Vec<Datum>, Option<Datum>, bool),
-            Quote,
-        }
-        let mut stack: Vec<F> = Vec::new();
-        let mut conses = 0usize;
         loop {
             self.skip_ws();
             let Some(&c) = self.s.get(self.i) else {
                 return Err(DatumError::Syntax(self.i, "unexpected end"));
             };
-            let mut value = match c {
-                b'(' => {
+            let value = match c {
+                b'(' | b'\'' => {
                     self.i += 1;
-                    if stack.len() >= MAX_DEPTH {
+                    if self.stack.len() >= MAX_DEPTH {
                         return Err(DatumError::TooDeep);
                     }
-                    stack.push(F::List(Vec::new(), None, false));
-                    continue;
-                }
-                b'\'' => {
-                    self.i += 1;
-                    if stack.len() >= MAX_DEPTH {
-                        return Err(DatumError::TooDeep);
-                    }
-                    stack.push(F::Quote);
+                    self.stack.push(if c == b'(' {
+                        Frame::List(Vec::new(), Tail::Proper)
+                    } else {
+                        Frame::Quote
+                    });
                     continue;
                 }
                 b')' => {
                     self.i += 1;
-                    match stack.pop() {
-                        Some(F::List(items, tail, dot_pending)) => {
-                            if dot_pending {
-                                return Err(DatumError::Syntax(self.i, "dot without tail"));
-                            }
-                            // `(a . (b c))' is `(a b c)', `(a . nil)' is `(a)'.
-                            match tail {
-                                Some(Datum::List(rest)) => {
-                                    Datum::List(items.into_iter().chain(rest).collect())
-                                }
-                                Some(Datum::Dotted(rest, t)) => {
-                                    Datum::Dotted(items.into_iter().chain(rest).collect(), t)
-                                }
-                                Some(Datum::Nil) | None => Datum::list(items),
-                                Some(t) => Datum::Dotted(items, Box::new(t)),
-                            }
-                        }
-                        _ => return Err(DatumError::Syntax(self.i, "unbalanced )")),
-                    }
+                    self.close_list()?
                 }
                 b'"' => self.read_string()?,
                 _ => {
                     let tok = self.read_token()?;
                     if tok == "." {
-                        match stack.last_mut() {
-                            Some(F::List(items, None, dot)) if !items.is_empty() && !*dot => {
-                                *dot = true;
-                                continue;
-                            }
-                            _ => return Err(DatumError::Syntax(self.i, "misplaced dot")),
+                        if let Some(Frame::List(items, tail @ Tail::Proper)) = self.stack.last_mut()
+                            && !items.is_empty()
+                        {
+                            *tail = Tail::Pending;
+                            continue;
                         }
+                        return Err(DatumError::Syntax(self.i, "misplaced dot"));
                     }
                     token_datum(&tok)
                 }
             };
-            // Deliver `value` to the enclosing frames.
-            loop {
-                match stack.last_mut() {
-                    None => return Ok(value),
-                    Some(F::Quote) => {
-                        stack.pop();
-                        conses += 2;
-                        if conses > MAX_CONSES {
-                            return Err(DatumError::TooLarge);
-                        }
-                        value = Datum::List(vec![Datum::symbol("quote"), value]);
+            if let Some(root) = self.deliver(value)? {
+                return Ok(root);
+            }
+        }
+    }
+
+    fn close_list(&mut self) -> Result<Datum, DatumError> {
+        let Some(Frame::List(mut items, tail)) = self.stack.pop() else {
+            return Err(DatumError::Syntax(self.i, "unbalanced )"));
+        };
+        // A proper tail splices into the list, as in `(a . (b c))`.
+        Ok(match tail {
+            Tail::Pending => return Err(DatumError::Syntax(self.i, "dot without tail")),
+            Tail::Proper | Tail::Dotted(Datum::Nil) => Datum::list(items),
+            Tail::Dotted(Datum::List(rest)) => {
+                items.extend(rest);
+                Datum::List(items)
+            }
+            Tail::Dotted(Datum::Dotted(rest, end)) => {
+                items.extend(rest);
+                Datum::Dotted(items, end)
+            }
+            Tail::Dotted(atom) => Datum::Dotted(items, Box::new(atom)),
+        })
+    }
+
+    fn deliver(&mut self, mut value: Datum) -> Result<Option<Datum>, DatumError> {
+        while let Some(frame) = self.stack.last_mut() {
+            match frame {
+                Frame::Quote => {
+                    self.stack.pop();
+                    self.conses += 2;
+                    if self.conses > MAX_CONSES {
+                        return Err(DatumError::TooLarge);
                     }
-                    Some(F::List(items, tail, dot)) => {
-                        if *dot {
-                            if tail.is_some() {
-                                return Err(DatumError::Syntax(self.i, "two tails"));
-                            }
-                            *dot = false;
-                            *tail = Some(value);
-                        } else if tail.is_some() {
+                    value = Datum::List(vec![Datum::symbol("quote"), value]);
+                }
+                Frame::List(items, tail) => {
+                    match tail {
+                        Tail::Pending => *tail = Tail::Dotted(value),
+                        Tail::Dotted(_) => {
                             return Err(DatumError::Syntax(self.i, "element after tail"));
-                        } else {
-                            conses += 1;
-                            if conses > MAX_CONSES {
+                        }
+                        Tail::Proper => {
+                            self.conses += 1;
+                            if self.conses > MAX_CONSES {
                                 return Err(DatumError::TooLarge);
                             }
                             items.push(value);
                         }
-                        break;
                     }
+                    return Ok(None);
                 }
             }
         }
+        Ok(Some(value))
     }
 
     fn read_string(&mut self) -> Result<Datum, DatumError> {

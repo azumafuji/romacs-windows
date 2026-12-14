@@ -346,7 +346,7 @@ fn graph_atoms_are_borrowed_until_budget_check() {
     struct Atom(String);
     impl LispGraph for Atom {
         type Node = ();
-        fn view(&self, _: ()) -> NodeView<'_, ()> {
+        fn view(&self, (): ()) -> NodeView<'_, ()> {
             NodeView::Str(&self.0)
         }
     }
