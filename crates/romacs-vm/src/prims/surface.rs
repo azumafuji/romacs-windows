@@ -40,7 +40,7 @@ fn romacs_surface_capture_pointer(cx, id: Value) { cx.surface_capture_pointer(id
 
 // Let any pointer capture go; the pointer shows again.  Nil.
 defsubr! { name = "romacs-surface-release-pointer", gnu = "romacs:display", effect = Global,
-fn romacs_surface_release_pointer(cx) { cx.surface_release_pointer() }}
+fn romacs_surface_release_pointer(cx) -> Value { cx.surface_release_pointer() }}
 
 // Drop producer PRODUCER-ID's pictures on stream STREAM-ID from now on;
 // its surface keeps the last until `romacs-surface-destroy'.  Nil.

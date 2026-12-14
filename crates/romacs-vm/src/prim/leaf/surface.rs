@@ -94,9 +94,9 @@ impl Leaf<'_> {
     }
 
     /// `romacs-surface-release-pointer`: let any capture go. Nil.
-    pub(crate) fn surface_release_pointer(&mut self) -> Out {
+    pub(crate) fn surface_release_pointer(&mut self) -> Value {
         self.vm.release_surface_pointer(romacs_display_protocol::surface_pointer::PointerResetReason::Released);
-        Ok(Value::NIL)
+        Value::NIL
     }
 
     /// `romacs-surface-unbind` STREAM PRODUCER: PRODUCER's pictures on

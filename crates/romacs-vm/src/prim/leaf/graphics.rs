@@ -2,11 +2,13 @@
 //! `parse_image_spec` and each type's `*_image_p` validate them, their
 //! loading through the display host, and the primitives' bodies
 //! (`prims/graphics.rs`).
+mod xbm;
+
 use super::{Fault, Kind, Leaf, Value};
 use crate::graphics::{Dependency, ImageEntry, ImageFacts, ImageKey, ImageQuery, ImageSource, KeyValue};
 use romacs_display_protocol::{
     AxisSize, ImageColorContext, ImageEmbeddedMetadata, ImageFrameIndex, ImageHeuristicMask, ImageMaskPolicy,
-    ImageNativeExtent, ImageRealization, ImageRotation, ImageSizeLimit, ImageSizeSpec,
+    ImageNativeExtent, ImageRealization, ImageRotation, ImageSizeLimit, ImageSizeSpec, px,
 };
 
 /// GNU `enum image_value_type`.
@@ -89,6 +91,18 @@ pub(crate) struct ImageEnv {
     pub frame_pixels: (u32, u32),
 }
 
+impl ImageEnv {
+    fn set_font(&mut self, font: &crate::display_host::OpenedFont) {
+        // The image environment stores a single word per metric.
+        let extent = |n: i64| crate::repr::low_word(n.max(1).cast_unsigned());
+        self.font_size = extent(font.pixel_size);
+        self.font_height = extent(font.ascent.wrapping_add(font.descent));
+        self.font_width = extent(if font.average_width > 0 { font.average_width } else { font.space_width });
+        self.font_ascent = font.ascent;
+        self.font_descent = font.descent;
+    }
+}
+
 impl Leaf<'_> {
     /// GNU `valid_image_p`: SPEC is `(image . PLIST)` whose `:type` names a
     /// type this display decodes and whose plist that type's
@@ -132,7 +146,7 @@ impl Leaf<'_> {
         }
         if table.iter().any(|(k, _, mandatory)| *mandatory && !values.iter().any(|(n, _)| n == k)) { return Ok(None) }
         let spec = Spec { kind, values };
-        Ok(self.image_source_ok(&spec)?.then_some(spec))
+        Ok(self.image_source_ok(&spec).then_some(spec))
     }
 
     fn image_value_ok(&self, check: Check, value: Value) -> bool {
@@ -158,47 +172,27 @@ impl Leaf<'_> {
     /// Each type's `*_image_p` beyond its keywords: exactly one of `:file`
     /// and `:data`, XBM's raw `:data` forms of their dimensions, XPM's
     /// `:color-symbols` an alist of strings.
-    fn image_source_ok(&mut self, spec: &Spec) -> std::result::Result<bool, Fault> {
+    fn image_source_ok(&self, spec: &Spec) -> bool {
         let (file, data) = (spec.get(":file"), spec.get(":data"));
         if spec.kind != "xbm" {
-            if file.is_some() == data.is_some() { return Ok(false) }
+            if file.is_some() == data.is_some() { return false }
             if spec.kind == "xpm" && let Some(symbols) = spec.get(":color-symbols") {
                 let mut tail = symbols;
                 for _ in 0..self.list_limit() {
                     if tail == Value::NIL { break }
-                    let Some((entry, rest)) = self.pair(tail) else { return Ok(false) };
-                    let Some((name, color)) = self.pair(entry) else { return Ok(false) };
-                    if self.vm.str_view(name).is_none() || self.vm.str_view(color).is_none() { return Ok(false) }
+                    let Some((entry, rest)) = self.pair(tail) else { return false };
+                    let Some((name, color)) = self.pair(entry) else { return false };
+                    if self.vm.str_view(name).is_none() || self.vm.str_view(color).is_none() { return false }
                     tail = rest;
                 }
             }
-            return Ok(true);
+            return true;
         }
         // xbm_image_p.
-        if file.is_some() { return Ok(data.is_none()) }
-        let Some(data) = data else { return Ok(false) };
-        if self.vm.str_view(data).is_some_and(|s| xbm_file_p(s.bytes())) { return Ok(true) }
-        let dim = |key: &str| spec.get(key).and_then(Value::integer_value);
-        let (Some(width), Some(height)) = (dim(":data-width"), dim(":data-height")) else { return Ok(false) };
-        let stride = dim(":stride").unwrap_or(width);
-        Ok(match self.kind(data) {
-            Kind::Vector => {
-                let rows = self.vector_values(data)?;
-                rows.len() as i64 >= height && rows[..height as usize].iter().all(|&row| {
-                    if let Some(s) = self.vm.str_view(row) { (s.chars as i64) >= stride / 8 }
-                    else { self.bool_vector_size(row).is_some_and(|n| n >= width) }
-                })
-            }
-            _ if self.vm.str_view(data).is_some() => self.vm.str_view(data).unwrap().chars as i64 >= stride / 8 * height,
-            _ => match self.bool_vector_size(data) {
-                Some(n) => !(height > 1 && stride != (width + 7) / 8 * 8) && n / height >= stride,
-                None => false,
-            },
-        })
-    }
-
-    fn bool_vector_size(&self, v: Value) -> Option<i64> {
-        match self.vm.object_if(v) { Some(crate::data::Object::BoolVector(b)) => Some(b.len as i64), _ => None }
+        if file.is_some() { return data.is_none() }
+        let Some(data) = data else { return false };
+        if self.vm.str_view(data).is_some_and(|s| xbm_file_p(s.bytes())) { return true }
+        self.raw_xbm_valid(spec, data)
     }
 
     /// The environment GNU's `lookup_image` sees for FRAME (nil, the
@@ -241,15 +235,14 @@ impl Leaf<'_> {
         // face's realized font's pixel size, height and average width.
         let font = self.default_font_request().ok()
             .and_then(|request| self.with_font_host(|host| host.char_font(&request, ' ')).flatten()).map(|(font, _)| font);
-        let (font_size, font_height, font_width) = font.as_ref().map_or((line, line, column), |f| {
-            let width = if f.average_width > 0 { f.average_width } else { f.space_width };
-            (f.pixel_size.max(1) as u32, (f.ascent + f.descent).max(1) as u32, width.max(1) as u32)
-        });
-        let (font_ascent, font_descent) = font.map_or((i64::from(line), 0), |f| (f.ascent, f.descent));
         let frame = self.vm.frame(frame).map_err(Fault::Error)?.id;
-        let device_scale = native.device_scale;
-        Ok(ImageEnv { frame, foreground, background, font_size, font_height, font_width, font_family, font_ascent, font_descent, device_scale,
-                      column, line, frame_pixels })
+        let mut env = ImageEnv {
+            frame, foreground, background, font_size: line, font_height: line, font_width: column,
+            font_family, device_scale: native.device_scale, font_ascent: i64::from(line), font_descent: 0,
+            column, line, frame_pixels,
+        };
+        if let Some(font) = font { env.set_font(&font); }
+        Ok(env)
     }
 
     /// ENV for an image in FACE: its colours, family and realized font.
@@ -258,9 +251,7 @@ impl Leaf<'_> {
         (env.foreground, env.background, env.font_family) = (pixel(face.foreground), pixel(face.background), face.family.clone());
         let request = crate::FaceFont { family: face.family.clone(), pixel_size: face.pixel_size, weight: face.weight, italic: face.italic, width: face.width };
         if let Some((f, _)) = self.with_font_host(|host| host.char_font(&request, ' ')).flatten() {
-            let width = if f.average_width > 0 { f.average_width } else { f.space_width };
-            (env.font_size, env.font_height, env.font_width) = (f.pixel_size.max(1) as u32, (f.ascent + f.descent).max(1) as u32, width.max(1) as u32);
-            (env.font_ascent, env.font_descent) = (f.ascent, f.descent);
+            env.set_font(&f);
         }
     }
 
@@ -279,14 +270,16 @@ impl Leaf<'_> {
 
     /// GNU `image_get_dimension': a natural number of pixels, or `(N . em)',
     /// `(N . ch)', `(N . cw)' of the face's font.
-    fn image_dimension(&mut self, spec: &Spec, key: &str, env: &ImageEnv) -> std::result::Result<Option<u32>, Fault> {
-        let Some(value) = spec.get(key) else { return Ok(None) };
-        if let Some(n) = value.integer_value().filter(|n| *n >= 0) { return Ok(Some(n.min(i64::from(i32::MAX)) as u32)) }
-        let Some((n, unit)) = self.pair(value) else { return Ok(None) };
-        let Some(n) = self.number_value(n) else { return Ok(None) };
+    fn image_dimension(&mut self, spec: &Spec, key: &str, env: &ImageEnv) -> Option<u32> {
+        let value = spec.get(key)?;
+        if let Some(n) = value.integer_value().filter(|n| *n >= 0) {
+            return Some(i32::try_from(n).unwrap_or(i32::MAX).cast_unsigned());
+        }
+        let (n, unit) = self.pair(value)?;
+        let n = self.number_value(n)?;
         let base = if unit == self.intern("em") { env.font_size } else if unit == self.intern("ch") { env.font_height }
-            else if unit == self.intern("cw") { env.font_width } else { return Ok(None) };
-        Ok(Some((f64::from(base) * n).ceil().max(0.0) as u32))
+            else if unit == self.intern("cw") { env.font_width } else { return None };
+        Some(px::extent64((f64::from(base) * n).ceil()))
     }
 
     /// A copy of a Lisp value for a key.
@@ -297,13 +290,10 @@ impl Leaf<'_> {
         if let Some(s) = self.vm.str_view(v) { return KeyValue::bytes(s.bytes()) }
         match self.vm.object_if(v) {
             Some(crate::data::Object::Float(f)) => return KeyValue::Float(f.to_bits()),
-            Some(crate::data::Object::BoolVector(_)) => {
-                let bits = self.bool_vector_bits(v);
-                let packed: Vec<u8> = bits.chunks(8).map(|c| c.iter().rev().fold(0, |byte, &b| byte << 1 | u8::from(b))).collect();
-                return KeyValue::Bits(bits.len(), Box::new(KeyValue::bytes(&packed)));
-            }
+            Some(crate::data::Object::BoolVector(bits)) =>
+                return KeyValue::Bits(bits.len, Box::new(KeyValue::bytes(&xbm::packed_bits(bits)))),
             Some(crate::data::Object::Vector(items)) =>
-                return KeyValue::Vector(items.clone().into_iter().map(|i| self.key_value(i, depth + 1)).collect()),
+                return KeyValue::Vector(items.iter().map(|&i| self.key_value(i, depth + 1)).collect()),
             _ => {}
         }
         if self.kind(v) == Kind::Symbol { return self.symbol_name(v).map_or(KeyValue::Object(v.0), KeyValue::Symbol) }
@@ -399,7 +389,7 @@ impl Leaf<'_> {
         } else {
             spec.get(":data").and_then(|d| self.vm.str_view(d)).map_or(vec![], |s| s.bytes().to_vec())
         };
-        let index = spec.get(":index").and_then(Value::integer_value).unwrap_or(0).max(0) as usize;
+        let index = spec.get(":index").and_then(Value::index_value).unwrap_or(0);
         Ok(gif_frame_extensions(&bytes, index))
     }
 
@@ -423,9 +413,7 @@ impl Leaf<'_> {
         for (i, whole) in [width, height, width, height].into_iter().enumerate() {
             let Some((value, rest)) = self.pair(tail) else { break };
             if let Some(n) = value.integer_value() { part[i] = n; }
-            else if let Some(f) = self.vm.object_if(value).and_then(|o| match o { crate::data::Object::Float(f) => Some(*f), _ => None }) {
-                part[i] = (f * whole as f64) as i64;
-            }
+            else if let Ok(f) = self.float_value(value) { part[i] = px::truncate64(f * px::signed64(whole)); }
             tail = rest;
         }
         let [mut x, mut y, mut w, mut h] = part;
@@ -435,13 +423,13 @@ impl Leaf<'_> {
         if y + h > height { h = height - y; }
         if w <= 0 || h <= 0 { return Ok(None); }
         // image_ascent: the slice's height with the margins it has.
-        let tall = if h == height { height + vmargin } else if y == 0 { h + vmargin } else { h };
+        let ascent_height = if h == height || y == 0 { h + vmargin } else { h };
         let ascent_spec = spec.get(":ascent");
         let ascent = if ascent_spec.is_some_and(|a| a == self.intern("center")) {
-            (tall + env.font_ascent - env.font_descent + 1) / 2
+            (ascent_height + env.font_ascent - env.font_descent + 1) / 2
         } else {
-            let percent = ascent_spec.and_then(Value::integer_value).unwrap_or(50);
-            (tall as f64 * (percent as f64 / 100.0)) as i64
+            let percent = ascent_spec.and_then(Value::integer_value).and_then(|n| u8::try_from(n).ok()).unwrap_or(50);
+            px::truncate64(px::signed64(ascent_height) * (f64::from(percent) / 100.0))
         };
         let mut descent = h - ascent;
         if y == 0 { descent += vmargin; }
@@ -482,17 +470,12 @@ impl Leaf<'_> {
 
     /// `:margin` plus `:relief`'s magnitude on each side (`lookup_image`).
     fn image_margins(&self, spec: &Spec) -> (u32, u32) {
-        let (mut h, mut v) = match spec.get(":margin") {
-            Some(m) if m.integer_value().is_some() => { let n = m.integer_value().unwrap() as u32; (n, n) }
-            Some(m) => self.pair(m).map_or((0, 0), |(a, d)| (a.integer_value().unwrap_or(0) as u32, d.integer_value().unwrap_or(0) as u32)),
-            None => (0, 0),
-        };
-        if let Some(r) = spec.get(":relief").and_then(Value::integer_value) {
-            let r = r.unsigned_abs().min(u64::from(u32::MAX)) as u32;
-            h = h.saturating_add(r);
-            v = v.saturating_add(r);
-        }
-        (h, v)
+        let margin = spec.get(":margin").unwrap_or(Value::NIL);
+        let (horizontal, vertical) = self.pair(margin).unwrap_or((margin, margin));
+        let relief = spec.get(":relief").and_then(Value::integer_value)
+            .and_then(|n| i32::try_from(n).ok()).map_or(0, i32::unsigned_abs);
+        let total = |v: Value| v.integer_value().and_then(|n| u32::try_from(n).ok()).unwrap_or(0).saturating_add(relief);
+        (total(horizontal), total(vertical))
     }
 
     /// The decode SPEC asks for, and the absolute file it reads; the
@@ -509,14 +492,14 @@ impl Leaf<'_> {
             let data = spec.get(":data").unwrap();
             let bytes = match self.vm.str_view(data) {
                 Some(s) if spec.kind != "xbm" || xbm_file_p(s.bytes()) => s.bytes().to_vec(),
-                _ => self.xbm_bits_file(spec, data)?,
+                _ => self.xbm_bits_file(spec, data).ok_or_else(|| Fault::Error("Invalid image specification".into()))?,
             };
             let base_uri = spec.get(":base-uri").and_then(|v| self.vm.str_view(v)).map(|s| String::from_utf8_lossy(s.bytes()).into_owned());
             (ImageSource::Data { bytes, base_uri }, None)
         };
         let size = ImageSizeSpec::new(
-            AxisSize::resolve(self.image_dimension(spec, ":width", env)?, self.image_dimension(spec, ":max-width", env)?),
-            AxisSize::resolve(self.image_dimension(spec, ":height", env)?, self.image_dimension(spec, ":max-height", env)?));
+            AxisSize::resolve(self.image_dimension(spec, ":width", env), self.image_dimension(spec, ":max-width", env)),
+            AxisSize::resolve(self.image_dimension(spec, ":height", env), self.image_dimension(spec, ":max-height", env)));
         let rotation = spec.get(":rotation").and_then(|v| self.number_value(v)).map_or(ImageRotation::None, ImageRotation::from_degrees);
         let colors = {
             let pick = |cx: &Self, key: &str, fallback: u32| spec.get(key).and_then(|v| cx.vm.str_view(v))
@@ -534,7 +517,7 @@ impl Leaf<'_> {
             } else { ImageSizeLimit::UNLIMITED }
         };
         let query = ImageQuery { kind: spec.kind.clone(), source, size, rotation,
-                                 realization: ImageRealization::new(scale as f32, env.device_scale, 1.0), colors, mask, frame, limit };
+                                 realization: ImageRealization::new(px::narrow(scale), env.device_scale, 1.0), colors, mask, frame, limit };
         Ok(Ok((query, file)))
     }
 
@@ -604,68 +587,25 @@ impl Leaf<'_> {
         Ok(dirs.iter().map(|d| expand(d)).find(|p| crate::host::probe(crate::host::Probe::IsFile, p)).map(|p| p.to_string_lossy().into_owned()))
     }
 
-    /// XBM raw `:data` (a packed-bit string, a bool-vector, or a vector of
-    /// rows) as an in-memory XBM file the host's XBM loader reads.
-    fn xbm_bits_file(&mut self, spec: &Spec, data: Value) -> std::result::Result<Vec<u8>, Fault> {
-        let dim = |key: &str| spec.get(key).and_then(Value::integer_value).unwrap_or(0) as usize;
-        let (width, height) = (dim(":data-width"), dim(":data-height"));
-        let stride = spec.get(":stride").and_then(Value::integer_value).map_or(width, |n| n as usize);
-        let row_bytes = width.div_ceil(8);
-        // Each row's bits, least significant bit first as XBM stores them.
-        let bit_row = |bits: &dyn Fn(usize) -> bool| -> Vec<u8> {
-            (0..row_bytes).map(|byte| (0..8).fold(0u8, |acc, bit| {
-                let x = byte * 8 + bit;
-                if x < width && bits(x) { acc | (1 << bit) } else { acc }
-            })).collect()
-        };
-        let mut rows: Vec<Vec<u8>> = vec![];
-        if self.kind(data) == Kind::Vector {
-            for row in self.vector_values(data)?.into_iter().take(height) {
-                if let Some(s) = self.vm.str_view(row) {
-                    let b = s.bytes().to_vec();
-                    rows.push(bit_row(&|x| b.get(x / 8).is_some_and(|byte| byte & (1 << (x % 8)) != 0)));
-                } else {
-                    let b = self.bool_vector_bits(row);
-                    rows.push(bit_row(&|x| b.get(x).copied().unwrap_or(false)));
-                }
-            }
-        } else if let Some(s) = self.vm.str_view(data) {
-            let b = s.bytes().to_vec();
-            let stride_bytes = stride / 8;
-            for y in 0..height {
-                let start = y * stride_bytes;
-                rows.push(bit_row(&|x| b.get(start + x / 8).is_some_and(|byte| byte & (1 << (x % 8)) != 0)));
-            }
-        } else {
-            let b = self.bool_vector_bits(data);
-            for y in 0..height { rows.push(bit_row(&|x| b.get(y * stride + x).copied().unwrap_or(false))); }
-        }
-        let bytes: Vec<String> = rows.concat().iter().map(|b| format!("0x{b:02x}")).collect();
-        Ok(format!("#define image_width {width}\n#define image_height {height}\nstatic char image_bits[] = {{\n{}}};\n",
-                   bytes.join(", ")).into_bytes())
-    }
-
-    fn bool_vector_bits(&self, v: Value) -> Vec<bool> {
-        match self.vm.object_if(v) { Some(crate::data::Object::BoolVector(b)) => (0..b.len).map(|i| b.get(i).unwrap_or(false)).collect(), _ => vec![] }
-    }
 }
 
 /// GNU's placeholder for an image that failed to load: `:width' x
 /// `:height', else 30 x 30, with no pixels.
 fn placeholder(spec: &Spec) -> ImageFacts {
-    let dim = |key: &str| spec.get(key).and_then(Value::integer_value).filter(|n| *n >= 0).map_or(30, |n| n as u32);
-    placeholder_sized(dim(":width"), dim(":height"))
+    placeholder_sized(|key| spec.get(key).and_then(Value::integer_value))
 }
 
-fn placeholder_sized(width: u32, height: u32) -> ImageFacts {
+fn placeholder_sized(get: impl Fn(&str) -> Option<i64>) -> ImageFacts {
+    // The failed-image fields keep the low word of a nonnegative dimension.
+    let dim = |key| get(key).and_then(|n| u64::try_from(n).ok()).map_or(30, crate::repr::low_word);
+    let (width, height) = (dim(":width"), dim(":height"));
     ImageFacts { id: 0, width, height, mask: false, metadata: ImageEmbeddedMetadata::EMPTY, background: None, pending: false }
 }
 
 /// `placeholder` from KEY's copy of the spec.
 fn placeholder_of_key(key: &ImageKey) -> ImageFacts {
-    let dim = |name: &str| key.plist.iter().find(|(k, _)| k == name)
-        .and_then(|(_, v)| match v { KeyValue::Integer(n) if *n >= 0 => Some(*n as u32), _ => None }).unwrap_or(30);
-    placeholder_sized(dim(":width"), dim(":height"))
+    placeholder_sized(|name| key.plist.iter().find(|(k, _)| k == name)
+        .and_then(|(_, v)| match v { KeyValue::Integer(n) => Some(*n), _ => None }))
 }
 
 /// An image loader's error, logged to `*Messages*` unshown (GNU's `image_error`).
@@ -710,6 +650,9 @@ impl crate::Vm {
     /// `image_completions`, each loader's error logged to *Messages*
     /// unshown (GNU's `image_error`); whether any decode finished, so the
     /// frame on screen goes again.
+    ///
+    /// # Errors
+    /// Propagates an error from Lisp while logging a failed decode.
     pub fn land_images(&mut self) -> crate::Result<bool> {
         let (messages, landed) = self.image_completions();
         for message in messages {
