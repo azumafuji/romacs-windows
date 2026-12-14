@@ -13,7 +13,7 @@
 //! image any part of which differs from its digest, before any of it is
 //! used.
 use super::*;
-use super::file_error::io_text;
+use crate::prim::leaf::io_text;
 use crate::host;
 use std::io::Write;
 use std::path::Path;

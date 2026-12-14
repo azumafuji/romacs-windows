@@ -13,6 +13,15 @@ use crate::coordinates::ByteOffset;
 use crate::properties::Key;
 mod stream;
 
+/// Keep the system message without the suffix Rust adds for an OS error.
+pub(in crate::prim) fn io_text(error: &std::io::Error) -> String {
+    let mut text = error.to_string();
+    if let Some(end) = text.rfind(" (os error ") {
+        text.truncate(end);
+    }
+    text
+}
+
 /// Extract `VisitedModtime` from OS file metadata.
 pub(crate) fn metadata_modtime(meta: &std::fs::Metadata) -> crate::forwarded::VisitedModtime {
     use std::os::unix::fs::MetadataExt;
@@ -110,11 +119,12 @@ impl Leaf<'_> {
     }
 
     /// DECODE_FILE keeps ASCII unibyte and preserves invalid bytes as raw characters.
-    pub(in crate::prim) fn file_name_value(&mut self, bytes: &[u8]) -> Value {
+    pub(in crate::prim) fn file_name_value<'a>(&mut self, bytes: impl Into<std::borrow::Cow<'a, [u8]>>) -> Value {
+        let bytes = bytes.into();
         if bytes.is_ascii() {
-            return self.make_string(bytes.to_vec(), false);
+            return self.make_string(bytes.into_owned(), false);
         }
-        self.make_string(crate::text::octets_as_multibyte(bytes).0, true)
+        self.make_string(crate::text::octets_as_multibyte(&bytes).0, true)
     }
 
     /// Whether the regexp cache already establishes a file name pattern's validity.

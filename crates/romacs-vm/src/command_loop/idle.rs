@@ -74,7 +74,7 @@ fn dispatch<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, read: bo
     }
     let notify = if read { Known::RomacsFileNotifyDispatch } else { Known::RomacsFileNotifyIdle };
     if m.leaf(read, move |vm, _| {
-        if vm.file_watch_pending() {
+        if vm.file_watch.has_deliveries() {
             let _ = Leaf::new(vm).file_watch_drain_to_special();
         }
         (var(vm, Known::RomacsSpecialEvents) != Value::NIL || var(vm, Known::RomacsInotifyWatchList) != Value::NIL)

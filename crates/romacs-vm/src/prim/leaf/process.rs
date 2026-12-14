@@ -410,9 +410,7 @@ impl Leaf<'_> {
         if self.reaped_status() { return Ok(Select::Answer(Value::TRUE)); }
         let (mut fds, owners) = self.select_set(wait_proc, just_this, send_proc, shared, self.vm.process_turn());
         if read_kbd {
-            for fd in self.vm.keyboard_notify_fds().into_iter().flatten() {
-                fds.push((fd, libc::POLLIN));
-            }
+            fds.extend(self.vm.keyboard_notifications());
         }
         if wait_proc != Value::NIL && just_this && !self.process_infd(wait_proc) {
             return Ok(Select::Answer(self.sym("terminated")));
@@ -450,12 +448,10 @@ impl Leaf<'_> {
         if revents.iter().all(|&r| r == 0) {
             return Ok(Value::NIL);
         }
-        if read_kbd {
-            for fd in self.vm.keyboard_notify_fds().into_iter().flatten() {
-                if waited.iter().zip(&revents).any(|(w, &r)| *w == (fd, libc::POLLIN) && r != 0) {
-                    return Ok(self.sym("input"));
-                }
-            }
+        if read_kbd && self.vm.keyboard_notifications().any(|watch| {
+            waited.iter().zip(&revents).any(|(w, &r)| *w == watch && r != 0)
+        }) {
+            return Ok(self.sym("input"));
         }
         let named = self.process_read_fd(wait_proc);
         let (fds, owners) = self.select_set(wait_proc, just_this, send_proc, named, self.vm.process_turn());
@@ -915,7 +911,7 @@ impl Leaf<'_> {
             libc::EACCES => "permission-denied",
             _ => "file-error",
         };
-        let text = strerror(errno);
+        let text = crate::host::error_text(errno);
         let message = self.string(string);
         let text = self.make_string(text.clone().into_bytes(), !text.is_ascii());
         let tail = self.cons(text, data);
@@ -1378,6 +1374,12 @@ impl Vm {
         })
     }
 
+    /// Both keyboard waits watch inotify and the native file watcher.
+    fn keyboard_notifications(&self) -> impl Iterator<Item = (RawFd, i16)> {
+        [self.inotify.as_ref().map(AsRawFd::as_raw_fd), self.file_watch.wake_fd()]
+            .into_iter().flatten().map(|fd| (fd, libc::POLLIN))
+    }
+
     /// The descriptors of every process the wait selects on, each with the
     /// poll events it waits for: what an owner's loop waits on beside its
     /// spawner (`romacs--isolate-wait`).
@@ -1401,9 +1403,7 @@ impl Vm {
         // The isolates' sockets and workers' pidfds wake the same wait,
         // and so do file notification events, the keyboard's.
         fds.extend(self.isolate_fds());
-        for fd in self.keyboard_notify_fds().into_iter().flatten() {
-            fds.push((fd, libc::POLLIN));
-        }
+        fds.extend(self.keyboard_notifications());
         fds
     }
 }
@@ -1465,8 +1465,3 @@ pub(crate) enum CallOutput {
 /// nil (discard) or a file. WAIT: the caller waits for the child.
 pub(crate) struct CallSpec { pub argv: Vec<Vec<u8>>, pub env: Vec<Vec<u8>>, pub dir: Vec<u8>, pub infile: Vec<u8>,
                              pub output: CallOutput, pub error: CallOutput, pub wait: bool }
-
-/// emacs_strerror.
-pub(crate) fn strerror(errno: i32) -> String {
-    crate::host::error_text(errno)
-}

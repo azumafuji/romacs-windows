@@ -197,10 +197,11 @@ pub(crate) use completion::{CompletionWalks, NativeSpec, OrderlessPass, Orderles
 pub(crate) use display_hosted::{Elements, FaceKey, Shown, ShownKind};
 pub(crate) use eieio_slots::SlotLayout;
 pub(crate) use face::{FaceKeys, FaceProps};
+pub(super) use fileio::io_text;
 pub(crate) use fileio::{metadata_modtime, visited_modtime_matches};
 pub(crate) use insert_rows::PrintedRows;
 pub(crate) use kind::Kind;
-pub(crate) use process::{CallOutput, CallSpec, Select, Target, strerror};
+pub(crate) use process::{CallOutput, CallSpec, Select, Target};
 pub(crate) use records::Source;
 pub(crate) use string_compare::Span;
 pub(crate) use strings::ConcatPart;

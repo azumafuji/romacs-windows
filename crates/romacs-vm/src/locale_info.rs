@@ -45,14 +45,14 @@ pub(crate) fn collate(a: &[u32], b: &[u32], locale: Option<&std::ffi::CStr>, ign
         found => found,
     };
     let loc = loc.map_err(|err| {
-        format!("Invalid locale {}: {}", name.to_string_lossy(), crate::prim::strerror(err.raw_os_error().unwrap_or(0)))
+        format!("Invalid locale {}: {}", name.to_string_lossy(), crate::host::error_text(err.raw_os_error().unwrap_or(0)))
     })?;
     let wide = |s: &[u32]| -> Vec<libc::wchar_t> {
         s.iter().map(|&c| to_wchar(if ignore_case { loc.lower(c) } else { c })).chain([0]).collect()
     };
     loc.collate(&wide(a), &wide(b))
         .map(|res| res.cmp(&0))
-        .map_err(|err| format!("Invalid string for collation: {}", crate::prim::strerror(err)))
+        .map_err(|err| format!("Invalid string for collation: {}", crate::host::error_text(err)))
 }
 
 /// Convert a Unicode/Emacs code point (`u32`) to the platform's `libc::wchar_t`.

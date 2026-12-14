@@ -1,6 +1,7 @@
 //! Lisp conditions for filesystem errors. Directory and lock operations
 //! always name their operation. GNU report_file_errno omits it for EEXIST.
 use super::{Fault, Leaf, Value};
+use crate::prim::leaf::io_text;
 use std::io;
 
 /// Read and write primitives report the system message for the saved errno.
@@ -32,13 +33,4 @@ fn signal(cx: &mut Leaf<'_>, operation: Option<&str>, paths: &[Value], error: &i
         data = cx.cons(name, data);
     }
     Fault::Signal(cx.intern(condition), data)
-}
-
-/// Keep the system message without the suffix Rust adds for an OS error.
-pub(super) fn io_text(error: &io::Error) -> String {
-    let mut text = error.to_string();
-    if let Some(end) = text.rfind(" (os error ") {
-        text.truncate(end);
-    }
-    text
 }

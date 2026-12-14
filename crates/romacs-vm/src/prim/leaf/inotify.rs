@@ -1,10 +1,10 @@
 //! GNU inotify.c's descriptor from a leaf: one inotify instance per VM,
 //! made by the first watch and closed when Lisp drops the last
 //! (lisp/vm/inotify.el keeps GNU's watch list). The keyboard waits poll it
-//! (`Vm::file_notify_fd`); the records are read only when Lisp asks, so the
+//! (`Vm::keyboard_notifications`); the records are read only when Lisp asks, so the
 //! kernel's queue is GNU's keyboard buffer for these events.
 use super::*;
-use std::os::fd::{AsFd, AsRawFd, RawFd};
+use std::os::fd::AsFd;
 
 /// One `struct inotify_event': its descriptor, mask, cookie and name bytes
 /// (empty for an event on the watched file itself).
@@ -34,20 +34,11 @@ pub(crate) fn records(bytes: &[u8]) -> Vec<Record> {
     out
 }
 
-impl Vm {
-    /// The inotify descriptor the keyboard waits poll, while any watch is.
-    pub(crate) fn file_notify_fd(&self) -> Option<RawFd> {
-        self.inotify.as_ref().map(|fd| fd.as_raw_fd())
-    }
-}
-
 impl Leaf<'_> {
     /// report_file_notify_error: (file-notify-error STRING ERRNO-TEXT . DATA).
     pub(super) fn file_notify_error(&mut self, what: &str, error: &std::io::Error, data: Value) -> Fault {
-        let text = error.to_string();
-        let text = text.rsplit_once(" (os error ").map_or(text.as_str(), |(s, _)| s);
         let data = if data == Value::NIL || self.pair(data).is_some() { data } else { self.cons(data, Value::NIL) };
-        let text = self.string(text);
+        let text = self.string(&io_text(error));
         let data = self.cons(text, data);
         let what = self.string(what);
         let data = self.cons(what, data);
@@ -91,12 +82,7 @@ impl Leaf<'_> {
             .map_err(|e| self.file_notify_error("Error while reading file system events", &e, Value::NIL))?;
         let mut events = Vec::new();
         for record in records(&bytes) {
-            // DECODE_FILE under a UTF-8 `file-name-coding-system'.
-            let name = match record.name {
-                name if name.is_empty() => Value::NIL,
-                name if name.is_ascii() => self.make_string(name, false),
-                name => self.make_string(crate::text::octets_as_multibyte(&name).0, true),
-            };
+            let name = if record.name.is_empty() { Value::NIL } else { self.file_name_value(record.name) };
             let fields = [
                 Value::integer(i64::from(record.wd)).expect("fixnum"),
                 Value::integer(i64::from(record.mask)).expect("fixnum"),

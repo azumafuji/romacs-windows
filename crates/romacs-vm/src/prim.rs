@@ -26,7 +26,7 @@ pub(crate) use leaf::agent_log::AgentLogs;
 pub(crate) use leaf::browser_wait::BrowserWait;
 pub(crate) use leaf::{
     CallOutput, CallSpec, CompletionWalks, Elements, FaceKey, FaceKeys, FaceProps, Kind, Leaf, LineLabels, NearParen,
-    Shown, ShownKind, SyntaxOp, SyntaxOutcome, Target, TextSizeArgs, strerror,
+    Shown, ShownKind, SyntaxOp, SyntaxOutcome, Target, TextSizeArgs,
 };
 #[cfg(test)]
 pub(crate) use leaf::{NO_RUNS, RUN_CHARS};
