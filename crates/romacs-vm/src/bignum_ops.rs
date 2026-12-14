@@ -59,7 +59,7 @@ impl Bignum {
     }
 
     pub(crate) fn from_signed_bytes_le(bytes: &[u8]) -> Self {
-        Self::from_bigint(BigInt::from_signed_bytes_le(bytes))
+        Self::from_bigint(&BigInt::from_signed_bytes_le(bytes))
     }
 
     #[expect(
