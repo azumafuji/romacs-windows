@@ -17,17 +17,8 @@ fn entry_cache_is_40_bytes_without_drop() {
 #[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn hot_handlers_are_fetch_aligned() {
-    use audited::*;
-    let typed: [Handler; 44] = [
-        t_mov, t_mov_wide, t_constant, t_constant_wide, t_unless, t_unless_wide, t_jump, t_map_call, t_map_next,
-        t_car, t_cdr, t_add, t_sub, t_mul, t_inc, t_dec, t_less, t_greater, t_less_equal, t_greater_equal,
-        t_equal, t_divide, t_null, t_consp, t_eq,
-        t_bind_late, t_unbind_late, t_read_late, t_late_forwarded, t_write_late, t_read_cell, t_write_cell,
-        t_cell, t_assign_global, t_bind, t_unbind, t_global, t_return, t_call, t_sealed_call, t_cold,
-        t_closure, t_direct, t_direct_kernel,
-    ];
-    for handler in typed {
-        assert_eq!((handler as usize) % 64, 0);
+    for &(name, handler) in audited::TYPED_HANDLERS {
+        assert_eq!((handler as usize) % 64, 0, "{name} must start on a cache line");
     }
 }
 

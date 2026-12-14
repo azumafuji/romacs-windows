@@ -6,7 +6,7 @@
 //! fit a byte takes the `_wide` handler, through the validated slot
 //! (`Regs::slot`). Each handler ends in one dispatch in tail position, with
 //! no `Drop` or address-taken local across it, so it compiles to a jump
-//! (`tools/check_threading.py` checks).
+//! (`threaded/dispatch_tests.rs` checks each handler in the optimized binary).
 #![forbid(unsafe_code)]
 use super::audited::{
     cold_lend, direct_call, direct_miss, go, invoke, invoke_call, invoke_direct, invoke_prim,

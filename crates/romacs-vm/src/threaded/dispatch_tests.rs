@@ -24,6 +24,11 @@
 //! longer shown in its profile must leave the list. GNU binutils' `nm` and
 //! `objdump`, on the gate's PATH, read the binary; the test fails, it does
 //! not skip, when they cannot.
+//!
+//! Run this check on its own with
+//! `CARGO_INCREMENTAL=0 cargo test --profile gate --locked --offline -p romacs-vm --lib threaded::dispatch_tests::every_dispatch_is_a_jump -- --exact`.
+//! To read another optimized test binary, set `ROMACS_DISPATCH_BINARY`
+//! to its path and `ROMACS_DISPATCH_PROFILE` to `gate` or `release`.
 use super::Inst;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -501,7 +506,7 @@ fn every_dispatch_is_a_jump() {
         })
         .collect();
     let Reading { dispatching, broken } = read_dispatch(&functions, &slots);
-    for required in ["audited::t_return", "audited::t_global", "audited::t_cons", "audited::t_mov", "audited::t_car"] {
+    for &(required, _) in super::audited::TYPED_HANDLERS {
         assert!(dispatching.contains(required), "{required} was not found dispatching: the reading of the binary is broken");
     }
     let named = std::env::var("ROMACS_DISPATCH_PROFILE").ok().filter(|p| ["gate", "release"].contains(&p.as_str()));

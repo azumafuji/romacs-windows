@@ -756,6 +756,10 @@ macro_rules! handlers {
                 enter::<$kind, _>(e, r, pc, super::hot::$name)
             }
         )*
+        #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+        pub(super) const TYPED_HANDLERS: &[(&str, Handler)] = &[
+            $((concat!("audited::", stringify!($name)), $name)),*
+        ];
         /// Whether HANDLER is a typed one: only validation may install it.
         pub(super) fn is_typed(handler: Handler) -> bool {
             false $(|| std::ptr::fn_addr_eq(handler, $name as Handler))*
