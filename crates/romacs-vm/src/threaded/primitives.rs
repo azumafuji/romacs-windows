@@ -189,7 +189,7 @@ pub(super) fn leaf_call(mut e: Eng<'_, '_>, pc: Pc<'_>, leaf: prim::LeafBody, st
         let target = leaf_target(en, pc);
         return leaf_failed(e, pc, target, start, argc);
     }
-    if en.vm.poll_requested() && en.vm.may_collect(1) {
+    if en.vm.engine_poll_requested() {
         en.budget = 0;
     }
     en.set_reg(pc.a(), value);
@@ -242,7 +242,7 @@ pub(super) fn cached_primitive(
             enter_native::<false>(&mut e, pc, target, start, argc);
             return Value::UNBOUND;
         };
-        if e.vm.poll_requested() && e.vm.may_collect(1) {
+        if e.vm.engine_poll_requested() {
             e.budget = 0;
         }
         e.set_reg(pc.a(), value);

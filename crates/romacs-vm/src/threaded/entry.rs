@@ -395,21 +395,21 @@ pub(super) fn start(engine: &mut Engine<'_>, function: usize, args: &[Value], on
 }
 
 pub(super) fn poll(engine: &mut Engine<'_>, mut gc: Gc<'_, '_>) -> Option<Value> {
-    if engine.vm.stress_due() && engine.vm.may_collect(1) {
+    if engine.vm.gc.stress.due() && engine.vm.may_collect(1) {
         orchestrate(Eng::lend(engine, gc.by_ref()), (), entry_collect, done);
     }
-    // A poll allocation asked for (`Vm::poll_requested`) outlives the engine
+    // A poll allocation asked for (`Allocation::poll_requested`) outlives the engine
     // that asked: an entry collects if one is due, so forms run an engine
     // each (a loaded file's) collect between them, as GNU's eval_sub does,
     // and the first tick takes the rest (aftermath, a quit). With nothing
     // due it settles here, as a poll would, so engines that never tick do
     // not each look again; an engine that may not collect leaves the request
     // to one that may, as `leave_native` does.
-    if engine.vm.poll_requested() && engine.vm.may_collect(1) {
+    if engine.vm.engine_poll_requested() {
         if engine.vm.collection_due() {
             orchestrate(Eng::lend(engine, gc.by_ref()), (), entry_collect, done);
         } else if !engine.vm.aftermath_pending() {
-            engine.vm.settle_poll();
+            engine.vm.allocation.settle_poll();
         }
         engine.budget = 0;
     }
@@ -489,7 +489,7 @@ pub(super) fn finish(engine: &mut Engine<'_>, marks: Marks, mut value: Value, mu
     engine.vm.mutator.execution_fatal = engine.fatal_image_failure;
     engine.vm.mutator.rooted_write = marks.rooted_write;
     // Aftermath it left pending is polled for soon by the engine it returns to.
-    if engine.vm.aftermath_pending() { engine.vm.request_poll(); }
+    if engine.vm.aftermath_pending() { engine.vm.allocation.request_poll(); }
     engine.vm.mutator.running_engines -= 1;
     match engine.error.take() {
         Some(error) => Err(error),

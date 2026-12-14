@@ -20,7 +20,7 @@ pub(super) fn leave_native(e: &mut Engine<'_>) {
     // collect if due, at the next tick. The request stays until a poll
     // settles it; an engine that may not collect (nested, or held) leaves it
     // to the one it returns to, polling at its own pace meanwhile.
-    if e.vm.poll_requested() && e.vm.may_collect(1) { e.budget = 0; }
+    if e.vm.engine_poll_requested() { e.budget = 0; }
 }
 #[inline(never)]
 pub(super) fn leave_call(e: &mut Engine<'_>, mark: usize) {

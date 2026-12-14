@@ -5,7 +5,7 @@ use crate::{Value, forwarded::Forwarded};
 /// Bytes charged per heap object against `gc-cons-threshold`: GNU's cons.
 const CONS_BYTES: u8 = 16;
 /// Allocation between the running engine's requests to poll for a
-/// collection (`Vm::poll_requested`).
+/// collection (`Allocation::poll_requested`).
 const POLL_STEP: u64 = 256 << 10;
 /// Bytes handed out since the last collection that make a minor due: 256K
 /// objects at a cons's charge. A late poll adds up to `POLL_STEP`.
@@ -44,18 +44,18 @@ fn deferral(p: f64) -> f64 {
 pub(crate) struct Allocation {
     /// Bytes the funnels have handed out, ever. Two meters read it: the
     /// memory profiler's (profiler.rs), which table growth no longer
-    /// measures, and the engine's request to poll (`Vm::poll_requested`).
+    /// measures, and the engine's request to poll (`Allocation::poll_requested`).
     /// So every funnel adds what it allocates, whatever its kind.
     pub(crate) allocated: u64,
     /// Where ALLOCATED next asks the running engine to poll: `POLL_STEP`
-    /// past the last settled request, or 0 to poll now (`Vm::request_poll`).
-    pub(crate) poll_at: u64,
+    /// past the last settled request, or 0 to poll now (`Allocation::request_poll`).
+    poll_at: u64,
     /// GNU's consing counters, ever (`memory-use-counts`).
     pub(crate) consed: Consed,
     /// The next collection compacts (`Vm::collect_compacting`).
     pub(crate) compact: bool,
     /// A full collection was explicitly requested (e.g. frozen regions under
-    /// id pressure, `Vm::request_full_collection`).
+    /// id pressure, `Allocation::request_full_collection`).
     pub(crate) collect_full: bool,
     /// ALLOCATED when the last collection ended: what was handed out since
     /// is the young, and makes a minor due (`Accounting::minor_due`).
@@ -88,7 +88,26 @@ impl Allocation {
         metric(self.young_bytes().saturating_sub(MINOR_BYTES)) / f64::from(CONS_BYTES)
     }
 
-    pub(super) fn settle_poll(&mut self) {
+    /// Whether the running engine should poll at its next tick: allocation
+    /// passed another `POLL_STEP` since the last settled request, or
+    /// something asked for a poll.
+    #[inline]
+    pub(crate) fn poll_requested(&self) -> bool {
+        self.allocated >= self.poll_at
+    }
+    /// Ask the running engine, or the one it returns to, to poll soon.
+    pub(crate) fn request_poll(&mut self) {
+        self.poll_at = 0;
+    }
+    /// Ask for a full collection at the next ordinary safepoint (e.g. when
+    /// frozen region ids cross `frozen::COLLECT_AT`).
+    pub(crate) fn request_full_collection(&mut self) {
+        self.collect_full = true;
+        self.request_poll();
+    }
+    /// A poll or a collection settled the request: the next is `POLL_STEP`
+    /// of allocation away.
+    pub(crate) fn settle_poll(&mut self) {
         self.poll_at = self.allocated + POLL_STEP;
     }
 

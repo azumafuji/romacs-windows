@@ -32,7 +32,7 @@ pub(super) fn poll_resume(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
     // Due but held (a nested engine): the request stays for the engine
     // that may collect.
     let collect = if e.vm.collection_due() { e.vm.may_collect(1) } else {
-        e.vm.settle_poll();
+        e.vm.allocation.settle_poll();
         false
     };
     orchestrate(e, (pc, collect), polled, continue_at)

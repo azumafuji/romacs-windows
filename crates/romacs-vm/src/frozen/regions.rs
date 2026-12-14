@@ -420,7 +420,7 @@ impl Vm {
             let table = self.table_from_entries(test, &entries);
             self.regions.set_object(id, index, Object::HashTable(Box::new(table)));
         }
-        if self.region_count() >= self.regions.collect_at { self.request_full_collection(); }
+        if self.region_count() >= self.regions.collect_at { self.allocation.request_full_collection(); }
         Ok(root)
     }
 

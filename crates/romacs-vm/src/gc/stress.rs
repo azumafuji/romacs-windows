@@ -126,7 +126,7 @@ impl Stress {
 
     /// Count one Lisp entry. A forced shift survives intervening calls
     /// until a collection can run.
-    pub(super) fn due(&mut self) -> bool {
+    pub(crate) fn due(&mut self) -> bool {
         if self.every == 0 {
             return false;
         }

@@ -468,29 +468,11 @@ impl Vm {
     pub fn set_gc_moving(&mut self, moving: bool) {
         self.gc.stress.compaction.always = moving;
     }
-    /// Whether the running engine should poll at its next tick: allocation
-    /// passed another `POLL_STEP` since the last settled request, or
-    /// something asked for a poll. A primitive's return tests it, as GNU's
-    /// `maybe_gc` runs at every call; compiled code's own allocation is
-    /// left to the budget's poll.
+    /// A primitive's return can act on a request only when this engine
+    /// is free to collect. A held request survives for a later poll.
     #[inline]
-    pub(crate) fn poll_requested(&self) -> bool {
-        self.allocation.allocated >= self.allocation.poll_at
-    }
-    /// Ask the running engine, or the one it returns to, to poll soon.
-    pub(crate) fn request_poll(&mut self) {
-        self.allocation.poll_at = 0;
-    }
-    /// Ask for a full collection at the next ordinary safepoint (e.g. when
-    /// frozen region ids cross `frozen::COLLECT_AT`).
-    pub(crate) fn request_full_collection(&mut self) {
-        self.allocation.collect_full = true;
-        self.request_poll();
-    }
-    /// A poll or a collection settled the request: the next is `POLL_STEP`
-    /// of allocation away.
-    pub(crate) fn settle_poll(&mut self) {
-        self.allocation.settle_poll();
+    pub(crate) fn engine_poll_requested(&self) -> bool {
+        self.allocation.poll_requested() && self.may_collect(1)
     }
     /// Read the live Lisp thresholds at each poll (alloc.c:5740-5809).
     /// A full collection waits for both thresholds, a minor for the
@@ -549,10 +531,6 @@ impl Vm {
         }
         let (allocated, budget) = self.collection_budget();
         (allocated - budget).max(0.0)
-    }
-    /// A forced stress collection is due at this Lisp entry.
-    pub(crate) fn stress_due(&mut self) -> bool {
-        self.gc.stress.due()
     }
     /// Whether a Value is retained by the current mark: immediates, symbols,
     /// primitives and executable-image objects always survive; a frozen
