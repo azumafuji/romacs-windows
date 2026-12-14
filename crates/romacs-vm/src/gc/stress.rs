@@ -1,6 +1,19 @@
 //! Collector stress modes and fault injection for this process.
 //! World images retain the previous padding but refresh the process settings.
 
+/// Forced movement and in-place stress are independent settings.
+/// A request to move every collection takes precedence over in-place stress.
+#[derive(Clone, Copy, Debug, Default, romacs_snapshot::Snapshot)]
+pub(super) struct Compaction {
+    /// Every collection compacts ([`crate::Vm::set_gc_moving`]): the fixtures that
+    /// prove rooting under the moving collector.
+    pub(super) always: bool,
+    /// Stress collections free in place instead of moving
+    /// (`ROMACS_GC_INPLACE`): free entries are reused at once, so a Value a
+    /// native frame kept names something else.
+    pub(super) inplace: bool,
+}
+
 /// Test mode: every Nth Lisp entry (`threaded::execute_args`) collects and
 /// moves every live object, so a heap Value a native frame kept in a Rust
 /// local across the call becomes a wrong object. Enabled by
@@ -17,16 +30,10 @@ pub(crate) struct Stress {
     /// (`Table::sweep`), so a stale reference to it is seen, not hidden by
     /// the entry's next tenant.
     pub(crate) verify: bool,
-    /// Every collection compacts ([`crate::Vm::set_gc_moving`]): the fixtures that
-    /// prove rooting under the moving collector.
-    pub(super) moving: bool,
+    pub(super) compaction: Compaction,
     /// Mark on this many threads, whatever the process would
     /// (`ROMACS_GC_WORKERS` or [`crate::Vm::set_gc_threads`]); 0 leaves that to it.
     pub(crate) threads: usize,
-    /// Stress collections free in place instead of moving
-    /// (`ROMACS_GC_INPLACE`): free entries are reused at once, so a Value a
-    /// native frame kept names something else.
-    pub(super) inplace: bool,
     /// Automatic collections may be minors: on, unless `ROMACS_GC_MINOR` is
     /// 0 or [`crate::Vm::set_gc_minor`] says otherwise.
     pub(super) minor: bool,
@@ -55,11 +62,17 @@ pub(crate) struct Faults {
     pub(crate) skip_properties: bool,
     /// The first chunk a pool worker takes panics.
     pub(crate) worker_panics: bool,
-    /// A cons allocated between the mark and the scan, or the sweep.
-    pub(crate) allocate_before_scan: bool,
-    pub(crate) allocate_before_sweep: bool,
+    pub(crate) allocate: AllocationFaults,
     /// A minor panics once it has begun, before its mark.
     pub(crate) minor_panics: bool,
+}
+
+/// Inject a cons allocation after marking, when the tables must stay put.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, romacs_snapshot::Snapshot)]
+pub(crate) struct AllocationFaults {
+    pub(crate) before_scan: bool,
+    pub(crate) before_sweep: bool,
 }
 
 impl Stress {
@@ -74,13 +87,19 @@ impl Stress {
         let inplace = std::env::var_os("ROMACS_GC_INPLACE").is_some_and(|v| !v.is_empty() && v != "0");
         // HOST(std::env::var_os, pure): allow automatic minor collections, reread on restore
         let minor = std::env::var_os("ROMACS_GC_MINOR").is_none_or(|v| v != "0");
-        Self { every, verify, threads, inplace, minor, ..Self::default() }
+        let compaction = Compaction { inplace, ..Compaction::default() };
+        Self { every, verify, compaction, threads, minor, ..Self::default() }
     }
     /// This process's test mode, from its environment, for a VM a world
     /// carried here: the fillers the last collection left stay counted.
     pub(crate) fn rearm(&mut self) {
         let fresh = Self::from_env();
-        (self.every, self.entries, self.verify, self.threads, self.inplace, self.minor) = (fresh.every, fresh.entries, fresh.verify, fresh.threads, fresh.inplace, fresh.minor);
+        self.every = fresh.every;
+        self.entries = 0;
+        self.verify = fresh.verify;
+        self.threads = fresh.threads;
+        self.compaction.inplace = fresh.compaction.inplace;
+        self.minor = fresh.minor;
         // A child or a restored VM plants none of its parent's faults.
         #[cfg(test)]
         { self.faults = Faults::default(); }
@@ -88,9 +107,9 @@ impl Stress {
     /// Changing the interval resets the counter and forced shift. Preserve
     /// the other modes and any faults the test has already planted.
     pub(super) fn set_interval(&mut self, every: u32) {
-        let Self { verify, moving, threads, inplace, minor, .. } = *self;
+        let Self { verify, compaction, threads, minor, .. } = *self;
         *self = Self {
-            every, verify, moving, threads, inplace, minor,
+            every, verify, compaction, threads, minor,
             #[cfg(test)]
             faults: self.faults,
             #[cfg(test)]
@@ -102,7 +121,7 @@ impl Stress {
     /// Compaction is a long stall that no key can end. A normal sweep
     /// gives back its dead tail without moving anything.
     pub(super) fn compacts(&self, requested: bool) -> bool {
-        requested || (self.every > 0 && !self.inplace) || self.moving
+        requested || self.compaction.always || (self.every > 0 && !self.compaction.inplace)
     }
 
     /// Count one Lisp entry. A forced shift survives intervening calls
@@ -126,5 +145,28 @@ impl Stress {
         };
         self.pads = pads;
         pads
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Stress;
+
+    #[test]
+    fn explicit_compaction_overrides_in_place_stress() {
+        let mut stress = Stress::default();
+        assert!(!stress.compacts(false));
+        stress.set_interval(1);
+        assert!(stress.compacts(false));
+        stress.compaction.inplace = true;
+        assert!(!stress.compacts(false));
+        assert!(stress.compacts(true));
+        stress.compaction.always = true;
+        assert!(stress.compacts(false));
+        stress.set_interval(0);
+        assert!(stress.compacts(false));
+        stress.compaction.always = false;
+        stress.set_interval(1);
+        assert!(!stress.compacts(false));
     }
 }

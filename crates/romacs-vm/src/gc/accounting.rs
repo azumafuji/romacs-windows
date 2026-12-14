@@ -3,7 +3,7 @@ use super::{metrics::{CollectionLog, GcTimes, HeapStats}, stress::Stress};
 use crate::{Value, forwarded::Forwarded};
 
 /// Bytes charged per heap object against `gc-cons-threshold`: GNU's cons.
-const CONS_BYTES: i64 = 16;
+const CONS_BYTES: u8 = 16;
 /// Allocation between the running engine's requests to poll for a
 /// collection (`Vm::poll_requested`).
 const POLL_STEP: u64 = 256 << 10;
@@ -17,6 +17,20 @@ const MIN_CONS_THRESHOLD: i64 = 80_000;
 const DEFERRAL_SCALE: f64 = 10.0;
 /// The most traced heaps a large setting can defer by.
 const MAX_DEFERRAL: f64 = 18.0;
+
+/// GC ratios and elapsed seconds are doubles. Keep counters exact until
+/// the calculation, including whole-cons payload charges.
+#[expect(clippy::cast_precision_loss, reason = "GC measurements round counts above 2^53 to the nearest representable double")]
+pub(super) fn metric(count: u64) -> f64 {
+    count as f64
+}
+
+/// A table can keep only whole entries from its share of a collection budget.
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss,
+    reason = "floor nonnegative budgets to whole slots, saturating at usize::MAX")]
+pub(super) fn table_slack(budget: f64) -> usize {
+    budget as usize
+}
 
 /// `gc-cons-percentage` P as traced heaps to wait for, in proportion up to
 /// `MAX_DEFERRAL`; a negative or NaN P leaves only the threshold, as GNU's does.
@@ -71,7 +85,7 @@ impl Allocation {
     }
 
     pub(super) fn minor_late(&self) -> f64 {
-        self.young_bytes().saturating_sub(MINOR_BYTES) as f64 / CONS_BYTES as f64
+        metric(self.young_bytes().saturating_sub(MINOR_BYTES)) / f64::from(CONS_BYTES)
     }
 
     pub(super) fn settle_poll(&mut self) {
@@ -85,7 +99,8 @@ impl Allocation {
 }
 
 fn threshold_objects(vars: &Forwarded) -> f64 {
-    vars.gc_cons_threshold().max(MIN_CONS_THRESHOLD) as f64 / CONS_BYTES as f64
+    let bytes = vars.gc_cons_threshold().max(MIN_CONS_THRESHOLD);
+    metric(bytes.cast_unsigned()) / f64::from(CONS_BYTES)
 }
 
 /// GC accounting, timing, log, pacing, and stress state (`gc.rs`).
@@ -145,7 +160,8 @@ impl Accounting {
 
     /// The payload charge is in whole conses, in addition to the objects.
     fn allocated_objects(&self, objects: usize) -> f64 {
-        objects.saturating_sub(self.retained) as f64 + (self.payload_bytes / CONS_BYTES as usize) as f64
+        let payload = self.payload_bytes / usize::from(CONS_BYTES);
+        metric(objects.saturating_sub(self.retained) as u64) + metric(payload as u64)
     }
 
     /// Avoid looking up `gc-cons-percentage` until the threshold is met.
@@ -159,7 +175,7 @@ impl Accounting {
     pub(super) fn budget(&self, objects: usize, vars: &Forwarded, float: impl FnOnce(Value) -> Option<f64>) -> (f64, f64) {
         let allocated = self.allocated_objects(objects);
         if let Some(budget) = self.budget_override() {
-            return (allocated, budget as f64);
+            return (allocated, metric(budget as u64));
         }
         let threshold = threshold_objects(vars);
         let percentage = match vars.gc_cons_percentage() {
@@ -167,8 +183,8 @@ impl Accounting {
             Err(initial) => Some(initial),
         };
         let proportional = percentage.map_or(0.0, |p| {
-            let live = self.retained + self.code + self.marked_payload / CONS_BYTES as usize;
-            deferral(p) * live as f64
+            let live = self.retained + self.code + self.marked_payload / usize::from(CONS_BYTES);
+            deferral(p) * metric(live as u64)
         });
         (allocated, threshold.max(proportional))
     }
@@ -188,13 +204,13 @@ impl Accounting {
     /// rewrites what it shares with its zygote, so an ordinary job should
     /// never run one; its garbage dies with the process.
     pub(crate) fn set_job_budget(&mut self, bytes: usize) {
-        let objects = (bytes / CONS_BYTES as usize).max(1);
+        let objects = (bytes / usize::from(CONS_BYTES)).max(1);
         self.job_budget = Some((self.job_live(), objects));
     }
     /// What the last collection kept, in objects at the collector's charge:
     /// the retained objects and the payload allocation charged for them.
     fn job_live(&self) -> usize {
-        self.retained + self.retained_payload / CONS_BYTES as usize
+        self.retained + self.retained_payload / usize::from(CONS_BYTES)
     }
     /// Whether what survived the last collection alone exceeds the job's
     /// budget: the child's memory is exhausted.
@@ -208,16 +224,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gc_metrics_round_large_counts_and_keep_whole_slots() {
+        let exact = 1_u64 << 53;
+        assert_eq!(metric(exact + 1).to_bits(), 9_007_199_254_740_992_f64.to_bits());
+        assert_eq!(metric(exact + 3).to_bits(), 9_007_199_254_740_996_f64.to_bits());
+        assert_eq!(metric(u64::MAX).to_bits(), 18_446_744_073_709_551_616_f64.to_bits());
+        assert_eq!(table_slack(9.75), 9);
+        assert_eq!(table_slack(-1.0), 0);
+        assert_eq!(table_slack(f64::NAN), 0);
+        assert_eq!(table_slack(f64::MAX), usize::MAX);
+    }
+
+    #[test]
     fn gc_cons_percentage_defers_in_proportion_without_a_cliff() {
-        assert_eq!(DEFERRAL_SCALE, 10.0, "the measured choice (VM2-GC-PACING)");
+        assert_eq!(DEFERRAL_SCALE.to_bits(), 10.0_f64.to_bits(), "the measured choice (VM2-GC-PACING)");
         assert!((deferral(0.1) - 1.0).abs() < 1e-12, "GNU's default");
         assert!((deferral(0.2) - 2.0).abs() < 1e-12);
         assert!((deferral(0.6) - 6.0).abs() < 1e-12, "gcmh-style settings stay proportional");
         for large in [1.8, 2.0, 1e300, f64::INFINITY] {
-            assert_eq!(deferral(large), MAX_DEFERRAL, "{large}");
+            assert_eq!(deferral(large).to_bits(), MAX_DEFERRAL.to_bits(), "{large}");
         }
-        assert_eq!(deferral(-0.5), 0.0);
-        assert_eq!(deferral(f64::NAN), 0.0);
+        assert_eq!(deferral(-0.5).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(deferral(f64::NAN).to_bits(), 0.0_f64.to_bits());
     }
 
     #[test]
@@ -226,9 +254,9 @@ mod tests {
         assert_eq!(gc.budget_override(), None);
         gc.floor = Some(10);
         assert_eq!(gc.budget_override(), Some(6));
-        gc.set_job_budget(3 * CONS_BYTES as usize);
+        gc.set_job_budget(3 * usize::from(CONS_BYTES));
         assert_eq!(gc.budget_override(), Some(3));
-        gc.retained_payload += CONS_BYTES as usize;
+        gc.retained_payload += usize::from(CONS_BYTES);
         assert_eq!(gc.budget_override(), Some(2));
         gc.retained += 2;
         assert!(!gc.job_over_budget());

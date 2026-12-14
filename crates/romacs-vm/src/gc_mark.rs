@@ -1467,7 +1467,7 @@ mod tests {
             // The sweep's, which moving stress would replace.
             vm.set_gc_stress(0);
             vm.eval_source_raw("(defvar kept (make-list 1000 nil))").unwrap();
-            if scan { vm.gc.stress.faults.allocate_before_scan = true } else { vm.gc.stress.faults.allocate_before_sweep = true }
+            if scan { vm.gc.stress.faults.allocate.before_scan = true } else { vm.gc.stress.faults.allocate.before_sweep = true }
             let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vm.collect_garbage()));
             let said = said(unwound);
             assert!(said.contains("a table changed between its mark and its sweep"), "before the {}: {said:?}", if scan { "scan" } else { "sweep" });
