@@ -1,5 +1,5 @@
 //! Explicit collection is an engine request, never a collecting leaf.
-use super::{Fault, Next, Step, Value};
+use super::{Fault, Step, Value};
 
 defsubr! { name = "garbage-collect", gnu = "alloc.c:6030", effect = Global,
 fn garbage_collect(_cx) -> Step {

@@ -2,7 +2,7 @@
 //! (state in `prim/leaf/process.rs`, descriptors in `subprocess.rs`). What
 //! runs filters, sentinels, timers or hooks is Lisp in lisp/vm/subprocess.el,
 //! composed from the `romacs--proc-*` leaves below.
-use super::{Fault, Integer, Kind, Leaf, Next, Out, Step, Value};
+use super::{Fault, Integer, Kind, Leaf, Out, Step, Value};
 use crate::quit::WaitRecord;
 use crate::prim::{CallOutput, CallSpec};
 use crate::subprocess::Slot;

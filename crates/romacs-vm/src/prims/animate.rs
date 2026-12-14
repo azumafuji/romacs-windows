@@ -1,6 +1,6 @@
 //! What the display tells Lisp's animations (lisp/ui/romacs-animate.el).
 //! The animations themselves travel with each frame (`Vm::text_animations`).
-use super::{Kind, Next, Step, Value};
+use super::{Kind, Step, Value};
 
 // Whether this display shows animation drawn frame by frame (Lisp's,
 // lisp/ui/romacs-animate.el): t on a GPU, nil on a software rasterizer (every
