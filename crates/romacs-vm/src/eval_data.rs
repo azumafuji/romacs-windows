@@ -328,7 +328,7 @@ impl Vm {
     /// under print-gensym uninterned symbols.
     fn circle_candidate(&self, v: Value, gensym: bool) -> bool {
         v.tag() == 3
-            || (gensym && self.printed_as_gensym(v) && self.in_no_obarray(v.payload() as usize - 1))
+            || (gensym && self.printed_as_gensym(v) && self.in_no_obarray(v.payload() - 1))
             || matches!(self.object_if(v), Some(data::Object::Record(_) | data::Object::CharTable(_) | data::Object::HashTable(_)))
             || matches!(self.object_if(v), Some(data::Object::Vector(v)) if !v.is_empty())
             || self.str_view(v).is_some_and(|s| !s.bytes().is_empty())

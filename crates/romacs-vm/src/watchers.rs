@@ -110,7 +110,7 @@ impl Vm {
         WRITE_KINDS[index]
     }
     fn perform_queued(&mut self, frame: &RootFrame, i: usize) -> std::result::Result<(), Fault> {
-        let slot = usize::try_from(self.rooted(frame, 4 * i).payload()).expect("a symbol's slot") - 1;
+        let slot = self.rooted(frame, 4 * i).payload() - 1;
         let kind = self.queued_kind(frame, i);
         let write = NativeWrite { kind, slot, value: self.rooted(frame, 4 * i + 1) };
         let buffer = self.rooted(frame, 4 * i + 2);

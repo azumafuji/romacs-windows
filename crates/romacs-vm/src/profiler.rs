@@ -355,7 +355,7 @@ pub(super) fn code_identity(closures: &crate::table::Table<Closure>, f: Value) -
     if f.tag() != 4 {
         return None;
     }
-    let closure = closures.get(f.payload() as usize)?;
+    let closure = closures.get(f.payload())?;
     Some(match closure.metadata.get(1) {
         Some(&body) => Identity::Body(body),
         None => Identity::Code(closure.function),

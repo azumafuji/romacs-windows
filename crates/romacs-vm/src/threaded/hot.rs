@@ -192,7 +192,7 @@ pub(super) fn t_eq<'f>(mut e: Hot<'f, '_, '_>, mut r: Regs<'f>, pc: Pc<'f, Kerne
 /// A capture cell's index, if V names one.
 #[inline]
 fn cell(v: Value) -> Option<usize> {
-    v.tag_is(5).then(|| v.payload() as usize)
+    v.tag_is(5).then(|| v.payload())
 }
 /// A late binding's value, V its register's: its cell's, or V itself where
 /// the binding was unboxed (no closure shares it).

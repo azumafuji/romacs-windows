@@ -84,8 +84,8 @@ pub(super) fn quiet_insert(vm: &mut Vm, s: Value) -> Option<bool> {
     if s == Value::NIL || !s.tag_is(0) || t == Value::NIL || !t.tag_is(0) || s == t {
         return None;
     }
-    let a = s.payload() as usize - 1;
-    let b = t.payload() as usize - 1;
+    let a = s.payload() - 1;
+    let b = t.payload() - 1;
     if a.max(b) >= vm.objects.len() {
         return None;
     }
@@ -113,7 +113,7 @@ pub(super) fn sequence_read_value(vm: &Vm, x: Value, y: Value, argc: usize) -> V
     if x == Value::NIL || !x.tag_is(0) {
         return Value::UNBOUND;
     }
-    let Some(object) = vm.objects.get(x.payload() as usize - 1) else {
+    let Some(object) = vm.objects.get(x.payload() - 1) else {
         return Value::UNBOUND;
     };
     let result = if argc == 1 {
@@ -210,7 +210,7 @@ pub(super) fn nconc2_value(vm: &mut Vm, list: Value, tail: Value) -> Value {
         if !last.tag_is(3) || Vm::image_value(last) || steps > limit {
             return Value::UNBOUND;
         }
-        let Some(&(_, next)) = vm.conses.inline_get(last.payload() as usize) else {
+        let Some(&(_, next)) = vm.conses.inline_get(last.payload()) else {
             return Value::UNBOUND;
         };
         if !next.tag_is(3) {
@@ -219,6 +219,6 @@ pub(super) fn nconc2_value(vm: &mut Vm, list: Value, tail: Value) -> Value {
         last = next;
         steps += 1;
     }
-    vm.conses.set_cdr(last.payload() as usize, tail);
+    vm.conses.set_cdr(last.payload(), tail);
     list
 }

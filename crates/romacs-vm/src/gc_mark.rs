@@ -849,7 +849,7 @@ impl Marking {
                     return 0;
                 }
                 limit -= 1;
-                let i = v.payload() as usize;
+                let i = v.payload();
                 if !self.conses.claim(i) {
                     if self.verify && self.conses.is_free(i) { self.refuse_stale("cons", i); }
                     break;
@@ -863,18 +863,18 @@ impl Marking {
             }
             let tag = v.tag();
             if tag == 7 {
-                if v != Value::UNBOUND && in_obarray.get(v.payload() as usize - 1).copied().unwrap_or(false) { w.serial.push(v); }
+                if v != Value::UNBOUND && in_obarray.get(v.payload() - 1).copied().unwrap_or(false) { w.serial.push(v); }
                 continue;
             }
             // Mapped objects are untraced by contract: the collector must
             // never read an image page (PROT_NONE proofs assert it).
             if Vm::image_value(v) {
-                if crate::frozen::region_of(v.payload() as usize) != 0 { w.serial.push(v); }
+                if crate::frozen::region_of(v.payload()) != 0 { w.serial.push(v); }
                 continue;
             }
             match tag {
                 0 if v != Value::NIL => {
-                    let i = v.payload() as usize - 1;
+                    let i = v.payload() - 1;
                     if !self.objects.claim(i) {
                         if self.verify && self.objects.is_free(i) { self.refuse_stale("object", i); }
                         continue;
@@ -915,7 +915,7 @@ impl Marking {
                     if w.serial.len() >= 32 { self.hand_over(w); }
                 }
                 4 => {
-                    let i = v.payload() as usize;
+                    let i = v.payload();
                     if !self.closures.claim(i) {
                         if self.verify && self.closures.is_free(i) { self.refuse_stale("closure", i); }
                         continue;
@@ -927,7 +927,7 @@ impl Marking {
                     w.code.push(closure.function);
                 }
                 5 => {
-                    let i = v.payload() as usize;
+                    let i = v.payload();
                     if !self.cells.claim(i) {
                         if self.verify && self.cells.is_free(i) { self.refuse_stale("cell", i); }
                         continue;
@@ -1308,7 +1308,7 @@ mod tests {
         let mut doomed = Vec::new();
         while at != Value::NIL {
             let (string, next) = vm.cons_pair(at).unwrap();
-            doomed.push(string.payload() as usize - 1);
+            doomed.push(string.payload() - 1);
             at = next;
         }
         vm.eval_source_raw("(setq pk-doomed nil) (garbage-collect)").unwrap();

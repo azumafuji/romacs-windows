@@ -215,7 +215,7 @@ fn display_error(e: &mut Engine<'_>, start: usize, argc: usize) {
 fn leaf_target(vm: &Vm, entries: &[EntryCache], site: usize, k_f: Value) -> Value {
     let mut v = if site == inst::K_SITE { k_f } else { entries[site].target };
     while v.tag_is(7) && v != Value::UNBOUND {
-        v = vm.slots[v.payload() as usize - 1].function;
+        v = vm.slots[v.payload() - 1].function;
     }
     v
 }

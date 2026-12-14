@@ -648,15 +648,15 @@ impl Vm {
                     stack.extend([cdr, car]);
                 }
                 (4, _) => {
-                    let closure = &self.closures[v.payload() as usize];
+                    let closure = &self.closures[v.payload()];
                     hasher.update(closure.function.to_le_bytes());
                     hasher.update([closure.captures.len(), closure.metadata.len()].map(usize::to_le_bytes).concat());
                     stack.push(closure.document);
                     stack.extend(closure.metadata.iter().chain(&closure.captures).rev());
                 }
-                (5, _) => stack.push(self.read_capture_cell(v.payload() as usize)),
+                (5, _) => stack.push(self.read_capture_cell(v.payload())),
                 (7, _) if v != Value::UNBOUND => {
-                    let slot = v.payload() as usize - 1;
+                    let slot = v.payload() - 1;
                     let name = &self.symbol_names[slot];
                     framed(&mut hasher, name.as_bytes());
                     let interned = self.names.get(name) == Some(&slot);

@@ -20,7 +20,7 @@ impl Leaf<'_> {
     /// nil. One at a time, so a `throw` out of one leaves the rest doomed.
     pub(crate) fn take_doomed_finalizer(&mut self) -> Value {
         while let Some(finalizer) = self.vm.aftermath.take_doomed() {
-            if let data::Object::Finalizer(function) = self.vm.objects.entry_mut(finalizer.payload() as usize - 1) {
+            if let data::Object::Finalizer(function) = self.vm.objects.entry_mut(finalizer.payload() - 1) {
                 let function = std::mem::replace(function, Value::NIL);
                 if function != Value::NIL { return function; }
             }

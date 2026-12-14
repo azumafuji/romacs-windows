@@ -470,7 +470,7 @@ impl<'a> Walk<'a> {
         match value.tag() {
             7 => {
                 if value == Value::UNBOUND || self.symbol_memo.contains_key(&value.0) { return Ok(Step::Seen); }
-                let slot = value.payload() as usize - 1;
+                let slot = value.payload() - 1;
                 let interned = self.vm.named_slot(slot);
                 let name = self.vm.symbol_names.get(slot).cloned().unwrap_or_default();
                 self.symbol_memo.insert(value.0, self.symbols.len());
@@ -895,13 +895,13 @@ impl Vm {
     /// Whether V is frozen: in a region this module made (never the
     /// executable image, whose values are `Fixed`).
     pub(crate) fn frozen(v: Value) -> bool {
-        Self::image_value(v) && region_of(v.payload() as usize) != 0
+        Self::image_value(v) && region_of(v.payload()) != 0
     }
 
     /// V's region, if it is in one this module made.
     pub(crate) fn region(&self, v: Value) -> Option<&Region> {
         if !Self::image_value(v) { return None; }
-        self.regions.get(region_of(v.payload() as usize))?.as_deref()
+        self.regions.get(region_of(v.payload()))?.as_deref()
     }
 
     pub(crate) fn frozen_object(&self, payload: usize) -> Option<&Object> {

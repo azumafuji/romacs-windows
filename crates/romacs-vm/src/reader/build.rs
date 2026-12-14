@@ -605,7 +605,7 @@ pub(super) fn labelled(vm: &mut Vm, (slot, value): (usize, usize)) -> Built {
         // placeholder are references to the object.
         Some(cons) => {
             let pair = vm.conses[cons];
-            let at = placeholder.payload() as usize;
+            let at = placeholder.payload();
             vm.conses.set_car(at, pair.0);
             vm.conses.set_cdr(at, pair.1);
             Ok(slot)

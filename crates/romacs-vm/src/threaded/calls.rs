@@ -144,11 +144,11 @@ pub(super) fn invoke(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize
                             break 'enter (Value::UNBOUND, function, argc);
                         }
                         EntryTarget::Leaf(leaf) if entry.simple_arity == SYMBOL_LEAF_ENTRY + argc => {
-                            crate::stall_sample::set_leaf(en.vm.slots[target.payload() as usize - 1].function.0);
+                            crate::stall_sample::set_leaf(en.vm.slots[target.payload() - 1].function.0);
                             return leaf_call(e, pc, leaf, start, argc);
                         }
                         EntryTarget::Lowered(function) => {
-                            let callee = en.vm.slots[target.payload() as usize - 1].function;
+                            let callee = en.vm.slots[target.payload() - 1].function;
                             break 'enter (callee, function, entry.simple_arity);
                         }
                         _ => {}
@@ -170,7 +170,7 @@ pub(super) fn invoke(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize
             }
             return resolve_entry(e, pc, target, start, argc);
         }
-        let Some(closure) = en.vm.closures.get(target.payload() as usize) else {
+        let Some(closure) = en.vm.closures.get(target.payload()) else {
             return fail(en, "invalid closure reference");
         };
         let function = en.vm.current_code(closure.function);
@@ -329,7 +329,7 @@ pub(super) fn invoke_full(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: 
 fn resolve_closure(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, argc: usize) -> Value {
     let en: &mut Engine<'_> = &mut e;
     let site = pc.site();
-    let Some(closure) = en.vm.closures.get(target.payload() as usize) else {
+    let Some(closure) = en.vm.closures.get(target.payload()) else {
         return fail(en, "invalid closure reference");
     };
     let Some(function) = live_code(en, closure.function) else {

@@ -503,7 +503,7 @@ impl Vm {
 
     fn lexical_pair(&mut self, name: Value, capture: Value) -> Value {
         if capture.tag() == 5 {
-            let index = capture.payload() as usize;
+            let index = capture.payload();
             if let Some(pair) = self.cell_pairs.get(index) {
                 return pair;
             }

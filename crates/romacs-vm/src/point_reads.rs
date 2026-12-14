@@ -22,7 +22,7 @@ fn current(vm: &Vm) -> Option<&AnnotatedBuffer> {
     if v == Value::NIL || !v.tag_is(0) {
         return None;
     }
-    match vm.objects.get(v.payload() as usize - 1)? {
+    match vm.objects.get(v.payload() - 1)? {
         Object::Buffer(t) => Some(t),
         _ => None,
     }
@@ -33,7 +33,7 @@ fn current(vm: &Vm) -> Option<&AnnotatedBuffer> {
 #[inline(always)]
 fn current_mut(vm: &mut Vm) -> Option<&mut AnnotatedBuffer> {
     current(vm)?;
-    let index = vm.buffer_cell().payload() as usize - 1;
+    let index = vm.buffer_cell().payload() - 1;
     match vm.objects.get_entry_mut(index)? {
         Object::Buffer(t) => Some(t),
         _ => None,
@@ -113,7 +113,7 @@ pub(crate) fn goto_char(vm: &mut Vm, x: Value) -> Option<Value> {
     let at = if ascii(t) { ByteOffset(c) } else { t.byte_of_char(CharOffset(c)).ok()? };
     let at = at.clamp(accessible.start, accessible.end);
     // A move in another turn's buffer: the general case parks on it.
-    if at != t.point && !vm.claim_free(vm.buffer_cell().payload() as usize - 1) { return None; }
+    if at != t.point && !vm.claim_free(vm.buffer_cell().payload() - 1) { return None; }
     current_mut(vm)?.point = at;
     Some(x)
 }
@@ -215,7 +215,7 @@ pub(crate) fn eolp(vm: &mut Vm, _: Value) -> Option<Value> {
 fn move_chars(vm: &mut Vm, n: i64) -> Option<Value> {
     current(vm)?;
     // A move in another turn's buffer: the general case parks on it.
-    if n != 0 && !vm.claim_free(vm.buffer_cell().payload() as usize - 1) { return None; }
+    if n != 0 && !vm.claim_free(vm.buffer_cell().payload() - 1) { return None; }
     let t = current_mut(vm)?;
     let accessible = t.accessible();
     if ascii(t) {

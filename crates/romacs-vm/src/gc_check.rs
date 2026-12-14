@@ -202,7 +202,7 @@ impl Vm {
     /// V's children onto VALUES and CODE, the first time the walk meets it.
     fn reference_value(&mut self, v: Value, r: &mut Reached, values: &mut Vec<Value>, code: &mut Vec<usize>, native: &mut HashSet<usize>) {
         if Self::image_value(v) {
-            let id = crate::frozen::region_of(v.payload() as usize);
+            let id = crate::frozen::region_of(v.payload());
             if id != 0 && !std::mem::replace(&mut r.regions[id], true) {
                 values.extend_from_slice(self.region_symbols(id));
             }
@@ -211,11 +211,11 @@ impl Vm {
         let first = |seen: &mut Vec<bool>, i: usize| i < seen.len() && !std::mem::replace(&mut seen[i], true);
         match v.tag() {
             3 => {
-                let i = v.payload() as usize;
+                let i = v.payload();
                 if first(&mut r.tables[0], i) { values.extend([self.conses[i].0, self.conses[i].1]); }
             }
             4 => {
-                let i = v.payload() as usize;
+                let i = v.payload();
                 if first(&mut r.tables[1], i) {
                     let closure = &self.closures[i];
                     values.extend_from_slice(&closure.captures);
@@ -225,11 +225,11 @@ impl Vm {
                 }
             }
             5 => {
-                let i = v.payload() as usize;
+                let i = v.payload();
                 if first(&mut r.tables[2], i) { values.push(self.cell_pairs.get(i).unwrap_or(self.cells[i])); }
             }
             7 if v.payload() >= 1 => {
-                let slot = v.payload() as usize - 1;
+                let slot = v.payload() - 1;
                 if self.reclaimable(slot) && r.symbols.insert(slot) {
                     let s = &self.slots[slot];
                     values.extend([self.slots.names()[slot], s.raw_value(), s.function, s.macro_cell, s.plist]);
@@ -239,7 +239,7 @@ impl Vm {
                 }
             }
             0 if v != Value::NIL => {
-                let i = v.payload() as usize - 1;
+                let i = v.payload() - 1;
                 if !first(&mut r.tables[3], i) { return; }
                 let mut push = |v: &mut Value| values.push(*v);
                 use data::Object;
@@ -307,7 +307,7 @@ mod tests {
         vm.eval_source_raw("(setq oracle-list (list 1 2 3))").unwrap();
         vm.collect(&mut []);
         let young = vm.eval_source_raw("(setcar oracle-list (list 4))").unwrap();
-        (vm, usize::try_from(young.payload()).expect("an index"))
+        (vm, young.payload())
     }
 
     /// A stand-in for a minor's mark: every entry in use but conses entry

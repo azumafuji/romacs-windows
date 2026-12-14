@@ -136,7 +136,7 @@ mod tests {
         }
         pairs.retain(|cell| cell % 2 == 0);
         assert_eq!((pairs.cell_of(pair(11)), pairs.cell_of(pair(12))), (None, Some(2)));
-        pairs.rewrite(|cell, p| (cell != 0).then(|| (cell + 100, pair(p.payload() as usize + 100))));
+        pairs.rewrite(|cell, p| (cell != 0).then(|| (cell + 100, pair(p.payload() + 100))));
         assert_eq!((pairs.cell_of(pair(112)), pairs.get(102), pairs.iter().count()), (Some(102), Some(pair(112)), 1));
         assert!(pairs.is_paired(102) && !pairs.is_paired(2), "the bits follow a rewrite");
         pairs.check(|_| true, |_| true);

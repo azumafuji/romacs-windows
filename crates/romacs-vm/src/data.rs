@@ -1092,7 +1092,7 @@ impl Vm {
     /// (`frozen.rs`). Such a value is never traced, moved or written.
     #[inline(always)]
     pub(super) fn image_value(v: Value) -> bool {
-        matches!(v.tag(), 0 | 3) && v.payload() as usize & crate::frozen::IMAGE != 0
+        matches!(v.tag(), 0 | 3) && v.payload() & crate::frozen::IMAGE != 0
     }
     #[inline(always)]
     pub(super) fn list_limit(&self) -> usize {

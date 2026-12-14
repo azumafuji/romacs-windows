@@ -183,7 +183,7 @@ fn child_marks(vm: &mut Vm, roots: &[Value]) -> Result<Vec<u8>, String> {
     vm.clear_marks();
     vm.mark_only(roots, false);
     let plain = marks(vm);
-    let extra_objects: Vec<u64> = extras.iter().filter(|v| v.tag() == 0).map(|v| v.payload() - 1).collect();
+    let extra_objects: Vec<u64> = extras.iter().filter(|v| v.tag() == 0).map(|v| (v.payload() - 1) as u64).collect();
     Ok(encode(&twin, &plain, &extra_objects, [rounds, bound_rounds, bound_us, spent()]))
 }
 

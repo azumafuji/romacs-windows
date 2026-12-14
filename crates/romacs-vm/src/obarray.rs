@@ -36,7 +36,7 @@ impl Obarray {
         for entry in self.entries.values_mut().filter(|e| e.present) { visit(&mut entry.symbol); }
     }
     pub(super) fn reclaim_removed(&mut self, live: &HashSet<usize>) {
-        self.entries.retain(|_, e| e.present || live.contains(&(e.symbol.payload() as usize - 1)));
+        self.entries.retain(|_, e| e.present || live.contains(&(e.symbol.payload() - 1)));
         self.entries.shrink_to_fit();
     }
     fn lookup(&self, bytes: &[u8], chars: usize) -> Option<Value> {
@@ -270,7 +270,7 @@ impl Vm {
     pub(super) fn obarray_unintern(&mut self, table: Value, symbol: Value) -> bool {
         let initial = matches!(self.object_if(table), Some(Object::Obarray(t)) if t.initial);
         if initial {
-            let name = if symbol == Value::NIL { "nil".to_owned() } else if symbol == Value::TRUE { "t".to_owned() } else { self.symbol_names[symbol.payload() as usize - 1].clone() };
+            let name = if symbol == Value::NIL { "nil".to_owned() } else if symbol == Value::TRUE { "t".to_owned() } else { self.symbol_names[symbol.payload() - 1].clone() };
             // A VM symbol of its own is in no obarray (names.rs).
             if let Some(&slot) = self.names.get(&name).filter(|&&slot| Value::reference(slot + 1, 7) == symbol && self.in_initial_obarray(slot)) {
                 self.names.remove(&name);

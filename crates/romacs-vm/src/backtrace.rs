@@ -414,7 +414,7 @@ impl Vm {
             let Some(slot) = function
                 .payload()
                 .checked_sub(1)
-                .and_then(|i| self.slots.get(i as usize))
+                .and_then(|i| self.slots.get(i))
             else {
                 return Ok(function);
             };

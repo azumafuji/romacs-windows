@@ -112,9 +112,9 @@ impl Leaf<'_> {
         match v.tag() {
             1 => Kind::Integer,
             3 if self.pair(v).is_some() => Kind::Cons,
-            4 if (v.payload() as usize) < self.vm.closures.len() => Kind::Closure,
-            5 if (v.payload() as usize) < self.vm.cells.len() => Kind::Cell,
-            6 if crate::prim::descriptor(v.payload() as usize).is_some() => Kind::Subr,
+            4 if (v.payload()) < self.vm.closures.len() => Kind::Closure,
+            5 if (v.payload()) < self.vm.cells.len() => Kind::Cell,
+            6 if crate::prim::descriptor(v.payload()).is_some() => Kind::Subr,
             7 if self.symbol_index(v).is_some() => Kind::Symbol,
             // `object_if` checks the private table before the frozen image.
             0 => self.object_kind(v),

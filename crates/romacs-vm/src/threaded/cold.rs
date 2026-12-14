@@ -90,11 +90,11 @@ fn write_failed(e: &mut Engine<'_>, outcome: Result<()>, value: Value) -> Result
 /// A late binding lives in a shared cell or, when unboxed, the register itself.
 fn late_value(e: &Engine<'_>, reg: usize) -> Value {
     let v = e.reg(reg);
-    if v.tag_is(5) { e.vm.read_capture_cell(v.payload() as usize) } else { v }
+    if v.tag_is(5) { e.vm.read_capture_cell(v.payload()) } else { v }
 }
 fn late_store(e: &mut Engine<'_>, reg: usize, value: Value) {
     let v = e.reg(reg);
-    if v.tag_is(5) { e.vm.write_capture_cell(v.payload() as usize, value) } else { e.set_reg(reg, value) }
+    if v.tag_is(5) { e.vm.write_capture_cell(v.payload(), value) } else { e.set_reg(reg, value) }
 }
 
 /// specbind of SLOT to VALUE from compiled code or a call site when no

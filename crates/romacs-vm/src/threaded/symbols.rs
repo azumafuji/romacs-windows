@@ -172,5 +172,5 @@ pub(super) fn t2_resolve(e: &mut Engine<'_>, target: Value) -> Option<Value> {
 /// `t`'s, which is no slot reference, by its name (`Leaf::cell_slot`).
 fn called_slot(vm: &Vm, target: Value) -> Option<usize> {
     if target == Value::TRUE { return vm.names.get("t").copied(); }
-    (target.tag_is(7) && target != Value::UNBOUND).then(|| target.payload() as usize - 1)
+    (target.tag_is(7) && target != Value::UNBOUND).then(|| target.payload() - 1)
 }

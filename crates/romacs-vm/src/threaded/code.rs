@@ -487,7 +487,7 @@ mod tests {
     fn function(vm: &mut Vm, source: &str, name: &str) -> (Function, Vec<Lowered>) {
         vm.eval_source_raw(source).unwrap();
         let closure = vm.slots[vm.names[name]].function;
-        let id = vm.closures[usize::try_from(closure.payload()).unwrap()].function;
+        let id = vm.closures[closure.payload()].function;
         vm.materialize_pending_function(id).unwrap();
         let function = Function::clone(&vm.functions[id]);
         let body = function.code.iter().map(|&op| lower(vm, op)).collect();
@@ -611,7 +611,7 @@ mod tests {
         let mut vm = Vm::new();
         vm.eval_source_raw("(defun st-cut (x) (setq x (car x)) x)").unwrap();
         let closure = vm.slots[vm.names["st-cut"]].function;
-        let id = vm.closures[usize::try_from(closure.payload()).unwrap()].function;
+        let id = vm.closures[closure.payload()].function;
         vm.materialize_pending_function(id).unwrap();
         assert!(matches!(std::sync::Arc::make_mut(vm.functions.change(id)).code.pop(), Some(Op::Return(_))));
         let error = vm.eval_source_raw("(st-cut '(1))").unwrap_err();
@@ -634,7 +634,7 @@ mod tests {
             assert_eq!(vm.display(value).unwrap(), expected);
         }
         let closure = vm.slots[vm.names["st-wide"]].function;
-        let id = vm.current_code(vm.closures[usize::try_from(closure.payload()).unwrap()].function);
+        let id = vm.current_code(vm.closures[closure.payload()].function);
         let code = &vm.mutator_rest.execution.code[id];
         let has = |handler: Handler| code.iter().any(|i| std::ptr::fn_addr_eq(i.handler, handler));
         for (name, handler) in [

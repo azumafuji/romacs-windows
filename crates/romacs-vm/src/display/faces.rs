@@ -175,7 +175,7 @@ impl LispGraph for Graph<'_> {
             return NodeView::Other("not-unicode-string");
         }
         if v.tag() == 7 {
-            let i = v.payload() as usize;
+            let i = v.payload();
             if i > 0
                 && self.0.slots.identity(i - 1).is_none()
                 && let Some(s) = self.0.symbol_names.get(i - 1)

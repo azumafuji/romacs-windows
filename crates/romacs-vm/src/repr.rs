@@ -187,7 +187,7 @@ impl Imm {
     pub(crate) fn new(vm: &Vm, value: Value) -> Option<Self> {
         let fixed = match value.tag() {
             1 | 6 => true,
-            7 => value.payload() == 0 || !vm.reclaimable(value.payload() as usize - 1),
+            7 => value.payload() == 0 || !vm.reclaimable(value.payload() - 1),
             _ => value == Value::NIL || value == Value::TRUE,
         };
         fixed.then_some(Imm(value))
@@ -210,7 +210,7 @@ impl Value {
     pub const MIN_FIXNUM: i64 = -(1i64 << 61);
     // Logical tags retain their arena numbers. Physical 101 belongs to fixnums;
     // cells use 010 with a one-based payload, leaving bare 010 for t.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn tag(self) -> u64 {
         if self.0 & 3 == 1 {
             1
@@ -220,9 +220,11 @@ impl Value {
             self.0 & 7
         }
     }
-    #[inline(always)]
-    pub(crate) fn payload(self) -> u64 {
-        (self.0 >> 3) - u64::from(self.0 & 7 == 2 && self != Self::TRUE)
+    /// The table index encoded by a reference. Cell indices are stored one-based.
+    #[inline]
+    pub(crate) fn payload(self) -> usize {
+        let index = (self.0 >> 3) - u64::from(self.tag_is(5));
+        usize::try_from(index).expect("a reference was encoded from a native index")
     }
     /// Encode a signed number or native count without wrapping into a negative fixnum.
     pub fn integer(n: impl TryInto<i64>) -> Result<Self> {
@@ -263,17 +265,13 @@ impl Value {
             Self(((index as u64) << 3) | tag)
         }
     }
-    /// The payload of a reference of logical tag TAG. Every caller passes a
-    /// constant: a tag that is its own three bits (0, 3, 4, 6, 7) is then one
-    /// mask and compare, and only fixnums and cells take `tag`'s decode.
-    #[inline(always)]
+    /// The index of a reference with logical tag TAG. Check the tag before
+    /// decoding so a fixnum or a symbol is never used as an unrelated index.
+    #[inline]
     pub(crate) fn index_if(self, tag: u64) -> Option<usize> {
-        match tag {
-            0 | 3 | 4 | 6 | 7 => (self.0 & 7 == tag).then_some((self.0 >> 3) as usize),
-            _ => (self.tag() == tag).then_some(self.payload() as usize),
-        }
+        self.tag_is(tag).then(|| self.payload())
     }
-    #[inline(always)]
+    #[inline]
     pub(crate) fn index(self, tag: u64) -> Result<usize> {
         self.index_if(tag).ok_or_else(|| wrong_tag(tag))
     }
@@ -281,7 +279,7 @@ impl Value {
     /// constant. A tag that is its own three bits is one mask and compare,
     /// as in `index_if`. `tag() == TAG` also pays the fixnum test, which
     /// LLVM does not fold away: a cons test is 8 instructions against 3.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn tag_is(self, tag: u64) -> bool {
         match tag {
             0 | 3 | 4 | 6 | 7 => self.0 & 7 == tag,
@@ -318,7 +316,7 @@ fn wrong_tag(tag: u64) -> String {
         "wrong value type (expected tag 4)", "wrong value type (expected tag 5)",
         "wrong value type (expected tag 6)", "wrong value type (expected tag 7)",
     ];
-    TEXT.get(tag as usize).map_or_else(|| format!("wrong value type (expected tag {tag})"), |&text| text.into())
+    usize::try_from(tag).ok().and_then(|i| TEXT.get(i)).map_or_else(|| format!("wrong value type (expected tag {tag})"), |&text| text.into())
 }
 
 /// A variable's declaration as one with buffer-local values: written at
@@ -463,6 +461,21 @@ mod tests {
         assert!(Value::integer(u64::MAX).is_err());
         #[cfg(target_pointer_width = "64")]
         assert!(Value::integer(usize::MAX).is_err());
+    }
+
+    #[test]
+    fn reference_indices_respect_logical_tags_and_one_based_cells() {
+        for tag in [0, 3, 4, 5, 6, 7] {
+            for index in [0, 1, 23, 65_535] {
+                let v = Value::reference(index, tag);
+                assert_eq!(v.payload(), index);
+                for expected in 0..=7 {
+                    assert_eq!(v.index_if(expected), (tag == expected).then_some(index));
+                }
+            }
+        }
+        assert_eq!(Value::TRUE.index_if(5), None);
+        assert_eq!(Value::expect_fixnum(-1).index_if(5), None);
     }
 
     #[test]

@@ -470,7 +470,7 @@ impl Vm {
     fn shape(&self, v: Value) -> Shape<'_> {
         match v.tag() {
             3 => Shape::Cons,
-            4 => match self.closures.get(v.payload() as usize) {
+            4 => match self.closures.get(v.payload()) {
                 Some(c) => Shape::Closure(c.function, &c.captures, c.metadata.get(4).copied().unwrap_or(c.document), &c.metadata),
                 None => Shape::Opaque,
             },
@@ -1054,7 +1054,7 @@ impl Vm {
         hit: impl FnOnce(&HashTable, usize) -> T,
     ) -> Hashed<Lookup<T>> {
         let t = self.table(table)?;
-        let index = table.payload() as usize - 1;
+        let index = table.payload() - 1;
         let t = if t.stale {
             self.freshen_table(table);
             self.table(table)?
@@ -1242,7 +1242,7 @@ impl Vm {
                 let v = args[0];
                 self.table(v)?;
                 Self::check_table_writable(v)?;
-                self.table_mut(v.payload() as usize - 1).0.clear();
+                self.table_mut(v.payload() - 1).0.clear();
                 Ok(v)
             }
             DefineHashTableTest => {

@@ -60,7 +60,7 @@ impl Aftermath {
     pub(super) fn find_unreachable(&self, objects: &Table<Object>, pending: &mut Vec<Value>, doomed: &mut Vec<Value>) -> bool {
         let start = doomed.len();
         doomed.extend(self.finalizers.iter().copied().filter(|&f| {
-            !(Vm::image_value(f) || objects.marked(f.payload() as usize - 1))
+            !(Vm::image_value(f) || objects.marked(f.payload() - 1))
         }));
         pending.extend_from_slice(&doomed[start..]);
         doomed.len() != start

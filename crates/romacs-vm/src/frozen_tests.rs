@@ -357,7 +357,7 @@ fn frozen_tables_hash_portably_across_region_ids_and_intern_orders() {
         for i in 0..intern_first { b.intern(&format!("padding-symbol-{i}")); }
         for _ in 0..pad { b.eval_source_raw("(freeze (list 'pad))").unwrap(); }
         let root = b.attach(Backing::Inline(std::sync::Arc::new(bytes.clone()))).unwrap();
-        assert_eq!(region_of(root.payload() as usize), pad + 1);
+        assert_eq!(region_of(root.payload()), pad + 1);
         b.declare_special_raw("tables", root);
         assert_eq!(eval(&mut b, "(list (gethash \"str\" (car tables)) (gethash (list 1 \"x\") (car tables)) (gethash 'sym (car tables)) (gethash 1.5 (car tables)) (gethash 7 (car tables)) (gethash 'missing (car tables)))"), "(by-string by-list by-symbol by-float by-fixnum nil)");
         assert_eq!(eval(&mut b, "(list (gethash 'a (cadr tables)) (gethash 2 (cadr tables)) (gethash :kw (cadr tables)) (gethash 'b (cadr tables)))"), "(1 two k nil)");

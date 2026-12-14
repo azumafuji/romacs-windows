@@ -167,7 +167,7 @@ pub(crate) fn traced(v: Value, in_obarray: &[bool]) -> bool {
     match v.tag() {
         0 => v != Value::NIL,
         3..=5 => true,
-        7 => v.payload() >= 1 && in_obarray.get(v.payload() as usize - 1).copied().unwrap_or(false),
+        7 => v.payload() >= 1 && in_obarray.get(v.payload() - 1).copied().unwrap_or(false),
         _ => false,
     }
 }
@@ -584,10 +584,10 @@ impl Vm {
     /// value survives iff its region is marked (REGIONS).
     fn survives(&self, symbols: &KeptSymbols, regions: &[bool], v: Value) -> bool {
         if Self::image_value(v) {
-            let id = crate::frozen::region_of(v.payload() as usize);
+            let id = crate::frozen::region_of(v.payload());
             return id == 0 || regions.get(id).copied().unwrap_or(false);
         }
-        let i = v.payload() as usize;
+        let i = v.payload();
         match v.tag() {
             0 if v != Value::NIL => self.objects.marked(i - 1),
             3 => self.conses.marked(i),
@@ -1072,7 +1072,7 @@ impl Vm {
                 _ => return,
             };
             let offset = usize::from(tag == 0);
-            let i = maps[arena][v.payload() as usize - offset];
+            let i = maps[arena][v.payload() - offset];
             assert_ne!(i, usize::MAX, "rewriting an unmarked root");
             *v = Value::reference(i + offset, tag);
         };
@@ -1107,7 +1107,7 @@ impl Vm {
             let mut cell = Value::reference(i, 5);
             rewrite(&mut cell);
             rewrite(&mut pair);
-            Some((cell.payload() as usize, pair))
+            Some((cell.payload(), pair))
         });
         self.cells.collector_compact(&maps[2], rewrite);
     }
@@ -1755,7 +1755,7 @@ impl Vm {
         let keep = |v: &Value| traced(*v, in_obarray);
         let v = handed.value();
         if v.tag() == 7 {
-            let slot = v.payload() as usize - 1;
+            let slot = v.payload() - 1;
             if self.reclaimable(slot) && state.obarray_symbols_live.insert(slot) {
                 let s = &self.slots[slot];
                 pending.extend([self.slots.names()[slot], s.raw_value(), s.function, s.plist, s.macro_cell]);
@@ -1768,13 +1768,13 @@ impl Vm {
         // A frozen value marks its region, whose symbols are then roots;
         // the region's own values are never traced (`frozen.rs`).
         if Self::image_value(v) {
-            let id = crate::frozen::region_of(v.payload() as usize);
+            let id = crate::frozen::region_of(v.payload());
             if id != 0 && !std::mem::replace(&mut state.region_marks[id], true) {
                 pending.extend_from_slice(self.region_symbols(id));
             }
             return;
         }
-        let i = v.payload() as usize - 1;
+        let i = v.payload() - 1;
         let object = handed.object();
         #[cfg(test)]
         { state.holders_read[usize::from(shares_nodes(object))] += usize::from(shares_storage(object)); }
@@ -2189,9 +2189,9 @@ mod tests {
         vm.eval_source_raw("(entry-caller)").unwrap();
         vm.collect(&mut []);
         let caller = vm.eval_source_raw("(symbol-function 'entry-caller)").unwrap();
-        let function = vm.current_code(vm.closures[usize::try_from(caller.payload()).unwrap()].function);
+        let function = vm.current_code(vm.closures[caller.payload()].function);
         let young = vm.eval_source_raw("(let ((held (list 1 2))) #'(lambda () held))").unwrap();
-        assert!(!vm.closures.old(usize::try_from(young.payload()).unwrap()), "made since the collection");
+        assert!(!vm.closures.old(young.payload()), "made since the collection");
         assert!(vm.mutator_rest.execution.plant_entry(function, young), "the caller has lowered code in the idle program");
         vm.collect_minor(&[]);
     }
@@ -2342,7 +2342,7 @@ mod tests {
         let pair = vm.alloc_cons(Value::NIL, Value::integer(5).unwrap());
         vm.cell_pairs.insert(cell, pair);
         assert!(vm.collect_minor(&roots));
-        assert!(vm.conses.old(usize::try_from(pair.payload()).unwrap()), "the pair survived, and is old");
+        assert!(vm.conses.old(pair.payload()), "the pair survived, and is old");
         assert_eq!(vm.cell_pairs.get(cell), Some(pair));
     }
 
@@ -2686,7 +2686,7 @@ mod tests {
                     numbers.push(number.integer_value().unwrap());
                     row = next;
                 }
-                result.insert(vm.symbol_names[name.payload() as usize - 1].clone(), numbers);
+                result.insert(vm.symbol_names[name.payload() - 1].clone(), numbers);
                 list = next;
             }
             result
@@ -2815,7 +2815,7 @@ mod tests {
         let lost = vm.alloc_cons(Value::integer(2).unwrap(), Value::NIL);
         let (conses, objects) = (vm.conses.len(), vm.objects.len());
         vm.mark_only(&[table, reached], true);
-        let marked = |v: Value| vm.conses.marked(v.payload() as usize);
+        let marked = |v: Value| vm.conses.marked(v.payload());
         assert!(marked(reached));
         assert!(!marked(lost), "nothing reaches it");
         assert!(marked(key) && marked(value), "a weak entry is kept");
@@ -2839,7 +2839,7 @@ mod tests {
         assert_eq!(visits, 50, "each table of the chain is looked through once");
         let (mut table, mut chain) = (Some(first), 0);
         while let Some(t) = table {
-            assert!(vm.objects.marked(t.payload() as usize - 1), "table {chain} of the chain is kept");
+            assert!(vm.objects.marked(t.payload() - 1), "table {chain} of the chain is kept");
             chain += 1;
             table = match vm.object(t).unwrap() {
                 data::Object::HashTable(h) => h.entries().map(|(_, _, value)| value).next(),
@@ -3005,7 +3005,7 @@ mod tests {
         vm.collect(&mut roots);
         assert_eq!(vm.conses[0], (POISON, POISON));
         assert_eq!(vm.cells[cell], POISON);
-        assert_eq!(vm.closures[closure.payload() as usize].function, usize::MAX);
+        assert_eq!(vm.closures[closure.payload()].function, usize::MAX);
         assert!(vm.object(object).is_err());
         assert_eq!((vm.conses.unused(), vm.cells.unused(), vm.closures.unused(), vm.objects.unused(), vm.heap_objects()), (1, 1, 1, 1, 1), "counted free");
         assert_eq!((vm.conses.len(), vm.cells.len(), vm.objects.len()), (2, 1, 1), "never cut");

@@ -695,7 +695,7 @@ impl Vm {
         if self.is_macro(slot) { return None; }
         if f == Value::TRUE { return self.names.get("t").copied(); }
         let ends = f.tag() != 7 || f == Value::NIL || f == Value::UNBOUND;
-        (!ends).then(|| f.payload() as usize - 1)
+        (!ends).then(|| f.payload() - 1)
     }
     /// Record an expansion through HEAD's cell, just resolved to END: every
     /// link of its alias chain and the macro at its end, as they are now.

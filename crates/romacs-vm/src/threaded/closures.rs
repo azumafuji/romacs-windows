@@ -125,7 +125,7 @@ fn populate_closure_frame(
         };
         en.vm.mutator.stack.copy_within(src..src + positional, dst);
         if captures != 0 {
-            let c = &en.vm.closures[target.payload() as usize].captures;
+            let c = &en.vm.closures[target.payload()].captures;
             en.vm.mutator.stack[new_base..new_base + c.len()].copy_from_slice(c);
         }
         en.vm.mutator.stack[dst + positional..dst + arity].fill(Value::NIL);
@@ -142,7 +142,7 @@ fn populate_closure_frame(
 fn enter_closure_slow(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, argc: usize) -> Value {
     let en: &mut Engine<'_> = &mut e;
     let function = if target.tag_is(4) {
-        en.vm.current_code(en.vm.closures[target.payload() as usize].function)
+        en.vm.current_code(en.vm.closures[target.payload()].function)
     } else if let EntryTarget::Lowered(function) = en.entries[pc.site()].cached {
         function
     } else {
@@ -239,7 +239,7 @@ fn rest_list_from_stack(vm: &mut Vm, from: usize, len: usize) -> Value {
 #[inline(never)]
 pub(super) fn t2_enter_closure(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, argc: usize) -> Value {
     let en: &mut Engine<'_> = &mut e;
-    let Some(closure) = en.vm.closures.get(target.payload() as usize) else {
+    let Some(closure) = en.vm.closures.get(target.payload()) else {
         return fail(en, "invalid closure reference");
     };
     // A lazy or stale function's width is fixed only once resolved, so the

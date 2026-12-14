@@ -197,10 +197,10 @@ impl<'a> Encoder<'a> {
     /// it, as in the compile process. Not stored when Lisp holds its lexical
     /// pair (`aref` slot 2): the unit would rebuild the two apart.
     fn cell(&mut self, v: Value, out: &mut Writer) -> Result<()> {
-        if self.vm.cell_pairs.get(v.payload() as usize).is_some() {
+        if self.vm.cell_pairs.get(v.payload()).is_some() {
             return Err(unserialisable("a capture whose lexical pair is shared"));
         }
-        let content = self.vm.read_capture_cell(v.payload() as usize);
+        let content = self.vm.read_capture_cell(v.payload());
         out.byte(NODE_CELL);
         let r = self.value(content)?;
         write_ref(out, r);
@@ -580,7 +580,7 @@ fn materialise(vm: &mut Vm, nodes: &[Node], ids: &[usize], names: &[usize], unin
             }
             Node::Cell(content) => {
                 let content = resolve(content)?;
-                vm.cells.set(v.payload() as usize, content);
+                vm.cells.set(v.payload(), content);
             }
             Node::CharTable([purpose, default, parent], extras, runs) => {
                 let (purpose, default, parent, extras) = (resolve(purpose)?, resolve(default)?, resolve(parent)?, all(extras)?);
