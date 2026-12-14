@@ -31,7 +31,7 @@ defsubr! { name = "romacs--buffer-name-completions", gnu = "romacs:minibuffer", 
 fn romacs_buffer_name_completions(cx, string: Value; optional except: Value) {
     let fold = fold_case(cx)?;
     let prefix = cx.buffer_name_prefix(string, fold)?;
-    let regexps = variable(cx, "completion-regexp-list")? != Value::NIL;
+    let regexps = cx.variable_or_nil("completion-regexp-list")? != Value::NIL;
     let except = cx.buffer_completion_exclusion(except);
     let empty = prefix.is_empty();
     let mut matcher = None;
@@ -105,12 +105,8 @@ fn number(n: usize) -> Value {
 fn index(n: Value) -> usize {
     n.integer_value().unwrap() as usize
 }
-fn variable(cx: &mut Leaf<'_>, name: &str) -> std::result::Result<Value, Fault> {
-    let symbol = cx.intern(name);
-    Ok(cx.variable_value(symbol)?.unwrap_or(Value::NIL))
-}
 fn fold_case(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
-    Ok(variable(cx, "completion-ignore-case")? != Value::NIL)
+    Ok(cx.variable_or_nil("completion-ignore-case")? != Value::NIL)
 }
 
 struct State {
@@ -330,7 +326,7 @@ fn candidate_name(
 
 /// The `completion-regexp-list' regexps, through FOR_EACH_TAIL.
 fn regexp_patterns(cx: &mut Leaf<'_>) -> std::result::Result<Vec<Value>, Fault> {
-    let mut tail = variable(cx, "completion-regexp-list")?;
+    let mut tail = cx.variable_or_nil("completion-regexp-list")?;
     let (mut slow, mut steps, mut patterns) = (tail, 0, vec![]);
     while let Some((pattern, _)) = cx.pair(tail) {
         patterns.push(pattern);
@@ -340,7 +336,7 @@ fn regexp_patterns(cx: &mut Leaf<'_>) -> std::result::Result<Vec<Value>, Fault> 
 }
 
 fn matches_regexps(cx: &mut Leaf<'_>, name: Value) -> std::result::Result<bool, Fault> {
-    let mut tail = variable(cx, "completion-regexp-list")?;
+    let mut tail = cx.variable_or_nil("completion-regexp-list")?;
     let (mut slow, mut steps) = (tail, 0);
     let fold = fold_case(cx)?;
     while let Some((pattern, _)) = cx.pair(tail) {
@@ -360,7 +356,7 @@ fn walk(cx: &mut Leaf<'_>, mut state: State) -> Next {
     let input = cx.completion_input(state.input, !fold)?;
     let length = input.chars;
     let keyed = matches!(cx.kind(state.collection), Kind::HashTable | Kind::Obarray);
-    let regexps = variable(cx, "completion-regexp-list")? != Value::NIL;
+    let regexps = cx.variable_or_nil("completion-regexp-list")? != Value::NIL;
     // Compiled at the first candidate that reaches them, as GNU checks them.
     let mut matcher = None;
     let commandp = cx.intern("commandp");

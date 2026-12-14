@@ -173,7 +173,7 @@ fn heap_file_fold(cx) {
 // answers for a remote host.
 defsubr! { name = "memory-info", gnu = "alloc.c:7154", effect = Global,
 fn memory_info(cx) -> Step {
-    let directory = super::fileio::var(cx, "default-directory")?;
+    let directory = cx.variable_or_nil("default-directory")?;
     if let Some(call) = super::fileio::handler(cx, directory, "memory-info", vec![])? { return call; }
     let Some(info) = crate::host::memory_info() else { return Ok(Step::Done(Value::NIL)) };
     let list = info.iter().rev().fold(Value::NIL, |list, bytes| {

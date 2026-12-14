@@ -6,10 +6,6 @@ use crate::host;
 use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
 use std::path::Path;
 
-fn variable(cx: &mut Leaf<'_>, name: &str) -> Out {
-    let symbol = cx.intern(name);
-    Ok(cx.variable_value(symbol)?.unwrap_or(Value::NIL))
-}
 fn nil_done(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next { Ok(Step::Done(Value::NIL)) }
 fn call(cx: &mut Leaf<'_>, name: &str, args: Vec<Value>, then: crate::prim::Then, saved: Vec<Value>) -> Next {
     Ok(Step::Call { f: cx.intern(name), args, then, saved })
@@ -27,12 +23,12 @@ fn io_fault(cx: &mut Leaf<'_>, operation: &str, file: Value, e: std::io::Error) 
 }
 fn errno(n: i32) -> std::io::Error { std::io::Error::from_raw_os_error(n) }
 fn host(cx: &mut Leaf<'_>) -> std::result::Result<Vec<u8>, Fault> {
-    let name = variable(cx, "system-name")?;
+    let name = cx.variable_or_nil("system-name")?;
     if name == Value::NIL { return Ok(Vec::new()); }
     Ok(cx.string_bytes(name)?.into_iter().map(|c| if c == b'@' { b'-' } else { c }).collect())
 }
 fn login(cx: &mut Leaf<'_>) -> std::result::Result<Vec<u8>, Fault> {
-    let name = variable(cx, "user-login-name")?;
+    let name = cx.variable_or_nil("user-login-name")?;
     if name != Value::NIL { return Ok(cx.string_bytes(name).unwrap_or_default()); }
     if let Some(name) = host::getenv("LOGNAME").or_else(|| host::getenv("USER")) {
         return Ok(name.as_os_str().as_bytes().to_vec());
@@ -139,7 +135,7 @@ fn dispatch(cx: &mut Leaf<'_>, file: Value, mode: i64, handled: crate::prim::The
     if handler != Value::NIL {
         return Ok(Step::Call { f: handler, args: vec![operation, file], then: handled, saved: vec![] });
     }
-    if mode == 1 && variable(cx, "create-lockfiles")? == Value::NIL {
+    if mode == 1 && cx.variable_or_nil("create-lockfiles")? == Value::NIL {
         return supersession(cx, Value::NIL, &[file, Value::NIL]);
     }
     // make_lock_file_name: Fexpand_file_name, then the Lisp naming.

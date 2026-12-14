@@ -70,7 +70,7 @@ use super::fileio::{expanding, handler};
 /// Fexpand_file_name (FILENAME, BVAR (current_buffer, directory)), as
 /// set-file-modes and set-file-times expand.
 fn expanding_in_buffer(cx: &mut Leaf<'_>, filename: Value, then: crate::prim::Then, saved: Vec<Value>) -> Next {
-    let directory = super::fileio::var(cx, "default-directory")?;
+    let directory = cx.variable_or_nil("default-directory")?;
     super::expand_file_name::expanding(cx, filename, directory, then, saved)
 }
 

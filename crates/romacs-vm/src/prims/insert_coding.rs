@@ -16,7 +16,7 @@
 //! around the empty-buffer decision, `save-current-buffer' around the work
 //! buffer, and `let' of the two inhibit variables around `format-decode'.
 use super::*;
-use super::fileio::{file_errno, refuse, var};
+use super::fileio::{file_errno, refuse};
 use super::write_coding::{need, raw_text_coding_system};
 use crate::forwarded::VisitedModtime;
 
@@ -152,7 +152,7 @@ pub(super) fn start(cx: &mut Leaf<'_>, read: Read) -> Next {
     let bits = [(read.empty_undo, EMPTY_UNDO), (read.had_text, HAD_TEXT), (read.modifying, MODIFYING)]
         .iter().filter(|(on, _)| *on).map(|(_, bit)| bit).sum::<i64>();
     r[FLAGS] = fixnum(bits)?;
-    let csr = var(cx, "coding-system-for-read")?;
+    let csr = cx.variable_or_nil("coding-system-for-read")?;
     if r[BYTES] == Value::NIL {
         // fileio.c:4201: a visited missing file keeps coding-system-for-read
         // in buffer-file-coding-system, then decides at notfound.
@@ -177,7 +177,7 @@ pub(super) fn start(cx: &mut Leaf<'_>, read: Read) -> Next {
             at(&mut r, Stage::Check);
             return advance(cx, r);
         }
-        if var(cx, "set-auto-coding-function")? != Value::NIL {
+        if cx.variable_or_nil("set-auto-coding-function")? != Value::NIL {
             return auto_coding_work(cx, r);
         }
         return alist(cx, r, Value::NIL);
@@ -249,8 +249,8 @@ fn resume_read(cx: &mut Leaf<'_>, r: Vec<Value>) -> Next {
 /// (convert_string_nocopy: `last-coding-system-used' is left as it was).
 fn encoded_name(cx: &mut Leaf<'_>, name: Value) -> std::result::Result<Value, Fault> {
     if !cx.string_view(name)?.is_multibyte() { return Ok(name); }
-    let mut coding = var(cx, "file-name-coding-system")?;
-    if coding == Value::NIL { coding = var(cx, "default-file-name-coding-system")?; }
+    let mut coding = cx.variable_or_nil("file-name-coding-system")?;
+    if coding == Value::NIL { coding = cx.variable_or_nil("default-file-name-coding-system")?; }
     if coding == Value::NIL { return Ok(name); }
     let last = cx.intern("last-coding-system-used");
     let recorded = cx.variable_value(last)?.unwrap_or(Value::NIL);
@@ -308,7 +308,7 @@ fn auto_closure(cx: &mut Leaf<'_>, closure: Value, saved: &[Value]) -> Next {
     let sample = r[DATA];
     r[DATA] = Value::NIL;
     let n = fixnum(cx.string_view(sample)?.bytes().len() as i64)?;
-    let directory = var(cx, "default-directory")?;
+    let directory = cx.variable_or_nil("default-directory")?;
     let name = encoded_name(cx, r[ORIG])?;
     let args = vec![name, n, directory, sample];
     Ok(Step::Call { f: closure, args, then: auto_answered, saved: r })
@@ -351,7 +351,7 @@ fn alist_answered(cx: &mut Leaf<'_>, pair: Value, saved: &[Value]) -> Next {
 /// while `set-auto-coding-function' and the alist decide, and
 /// decide_coding_unwind takes them back on every exit (`decide_closure').
 fn decide_empty(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
-    let csr = var(cx, "coding-system-for-read")?;
+    let csr = cx.variable_or_nil("coding-system-for-read")?;
     if csr != Value::NIL {
         r[CODING] = csr;
         at(&mut r, Stage::Check);
@@ -359,7 +359,7 @@ fn decide_empty(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
     }
     // The name the function sees, encoded before the buffer changes.
     r[DATA] = r[ORIG];
-    if r[INSERTED] != fixnum(0)? && var(cx, "set-auto-coding-function")? != Value::NIL {
+    if r[INSERTED] != fixnum(0)? && cx.variable_or_nil("set-auto-coding-function")? != Value::NIL {
         r[DATA] = encoded_name(cx, r[ORIG])?;
     }
     cached_closure_then(
@@ -388,7 +388,7 @@ fn decide_closure(cx: &mut Leaf<'_>, closure: Value, saved: &[Value]) -> Next {
     let name = r[DATA];
     let buffer = cx.current_buffer()?;
     let multibyte = if cx.buffer_shape()?.unibyte { Value::NIL } else { Value::TRUE };
-    let undo = var(cx, "buffer-undo-list")?;
+    let undo = cx.variable_or_nil("buffer-undo-list")?;
     let tail = cx.cons(undo, buffer);
     r[DATA] = cx.cons(multibyte, tail);
     cx.bset("buffer-undo-list", Value::TRUE)?;
@@ -609,7 +609,7 @@ fn replace_deleted(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     // insertion is checked there, after the deletion, as insert_from_buffer's
     // prepare_to_modify_buffer checks it.
     cx.goto_char_position(from.integer_value().expect("replace position"))?;
-    let inhibit = var(cx, "inhibit-read-only")?;
+    let inhibit = cx.variable_or_nil("inhibit-read-only")?;
     if let Err(refusal) = cx.fileio_check_insertion(inhibit) {
         restore_point(cx, &r)?;
         return Err(refusal);
@@ -655,7 +655,7 @@ fn decode(cx: &mut Leaf<'_>, r: &[Value]) -> std::result::Result<Option<(Value, 
     // The string decoder reports through last-coding-system-used, which
     // insert-file-contents sets only once the text is in (fileio.c:5171).
     let lcsu = cx.intern("last-coding-system-used");
-    let old = var(cx, "last-coding-system-used")?;
+    let old = cx.variable_or_nil("last-coding-system-used")?;
     // The text is decoded into a string before any of it goes in, so the
     // decode quits per pass. The change's hooks have run, as GNU's read,
     // which quits, runs after them (fileio.c prepare_to_modify_buffer).
@@ -689,7 +689,7 @@ fn decode_bytes(cx: &mut Leaf<'_>, r: &[Value]) -> std::result::Result<Option<(V
         coding = cx.vector_get(eols, fixnum(index as i64)?)?;
     }
     let decoded = decode_with(cx, bytes, coding)?;
-    let name = var(cx, "last-coding-system-used")?;
+    let name = cx.variable_or_nil("last-coding-system-used")?;
     Ok(Some((decoded, name)))
 }
 
@@ -810,7 +810,7 @@ fn visited(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
         cx.set_buffer_modified(Value::NIL, true)?;
         if native {
             // fileio.c:5164-5167: Funlock_file the truename, then the name.
-            let truename = var(cx, "buffer-file-truename")?;
+            let truename = cx.variable_or_nil("buffer-file-truename")?;
             if truename != Value::NIL {
                 return Ok(Step::Call { f: cx.intern("unlock-file"), args: vec![truename], then: truename_unlocked, saved: r });
             }
@@ -921,7 +921,7 @@ fn insert_file_contents_format(cx, inserted: Value, visit: Value, empty_undo: Va
     let mut f = vec![Value::NIL; F_REGISTERS];
     f[..3].copy_from_slice(&[inserted, visit, empty_undo]);
     // Save the old undo list and record no undo for decoding.
-    f[F_OLD_UNDO] = var(cx, "buffer-undo-list")?;
+    f[F_OLD_UNDO] = cx.variable_or_nil("buffer-undo-list")?;
     f[F_OLD_INSERTED] = inserted;
     cx.bset("buffer-undo-list", Value::TRUE)?;
     let format_decode = cx.intern("format-decode");
@@ -931,7 +931,7 @@ fn insert_file_contents_format(cx, inserted: Value, visit: Value, empty_undo: Va
 fn format_decoded(cx: &mut Leaf<'_>, insval: Value, saved: &[Value]) -> Next {
     let mut f = saved.to_vec();
     f[F_INSERTED] = inserted_chars(cx, insval)?;
-    let tail = var(cx, "after-insert-file-functions")?;
+    let tail = cx.variable_or_nil("after-insert-file-functions")?;
     f[F_TAIL] = tail;
     f[F_TORTOISE] = tail;
     f[F_MAX] = fixnum(2)?;

@@ -58,7 +58,7 @@ fn query(cx: &mut Leaf<'_>, name: Value, how: Pattern) -> std::result::Result<Op
     let lower = downcased(cx, name)?;
     if how != Pattern::Regexp && let Some(id) = cx.fontsets().named(&lower) { return Ok(Some(id)); }
     let mut full = None;
-    let aliases = super::fileio::var(cx, "fontset-alias-alist")?;
+    let aliases = cx.variable_or_nil("fontset-alias-alist")?;
     if how != Pattern::Regexp && aliases != cx.hidden_value(INDEXED_ALIASES) {
         let mut tail = aliases;
         while let Some((pair, rest)) = cx.pair(tail) {
@@ -105,7 +105,7 @@ fn check_name(cx: &mut Leaf<'_>, name: Value, frame: Value) -> std::result::Resu
 /// find_font_encoding's answer for NAME: the encoding charset's id, ascii
 /// for no match.
 fn font_encoding(cx: &mut Leaf<'_>, name: &str) -> std::result::Result<u32, Fault> {
-    let mut tail = super::fileio::var(cx, "font-encoding-alist")?;
+    let mut tail = cx.variable_or_nil("font-encoding-alist")?;
     let text = cx.string(name);
     while let Some((element, rest)) = cx.pair(tail) {
         tail = rest;
@@ -159,7 +159,7 @@ fn font_def(cx: &mut Leaf<'_>, spec: Value, encodings: &mut Encodings) -> std::r
 /// `char-script-table''s ranges of SCRIPT: one walk of the table serves
 /// every script until the table changes.
 fn script_ranges(cx: &mut Leaf<'_>, script: Value) -> std::result::Result<Arc<Vec<(u32, u32)>>, Fault> {
-    let table = super::fileio::var(cx, "char-script-table")?;
+    let table = cx.variable_or_nil("char-script-table")?;
     if table != cx.hidden_value(SCRIPT_TABLE) {
         cx.set_hidden_value(SCRIPT_TABLE, table);
         cx.fontsets_mut().script(0, u64::MAX);
@@ -227,7 +227,7 @@ fn add_font(cx: &mut Leaf<'_>, id: usize, characters: Value, spec: Value, add: V
         }
         targets.push(FontsetTarget::Range(from, to));
     } else if cx.kind(characters) == Kind::Symbol {
-        let table = super::fileio::var(cx, "char-script-table")?;
+        let table = cx.variable_or_nil("char-script-table")?;
         let zero = Value::integer(0).unwrap();
         let scripts = cx.char_table_extra(table, zero, None)?;
         let script = listed(cx, scripts, characters);
@@ -290,7 +290,7 @@ fn new_fontset(cx, name: Value, fontlist: Value) {
             cx.fontsets_mut().alias(&short, id);
             let short = cx.string(&short);
             let pair = cx.cons(name, short);
-            let aliases = super::fileio::var(cx, "fontset-alias-alist")?;
+            let aliases = cx.variable_or_nil("fontset-alias-alist")?;
             let aliases = cx.cons(pair, aliases);
             set_aliases(cx, aliases)?;
             cx.fontsets_mut().edit(id).ascii = Some(ascii);
@@ -429,7 +429,7 @@ fn romacs_fontset_info(cx, fontset: Value; optional frame: Value) {
 // find_font_encoding: what `font-encoding-alist' gives NAME, nil for no match.
 defsubr! { name = "romacs--font-encoding", gnu = "font.c:497", effect = Reads,
 fn romacs_font_encoding(cx, name: Value) {
-    let mut tail = super::fileio::var(cx, "font-encoding-alist")?;
+    let mut tail = cx.variable_or_nil("font-encoding-alist")?;
     while let Some((element, rest)) = cx.pair(tail) {
         tail = rest;
         let Some((regexp, value)) = cx.pair(element) else { continue };
@@ -445,7 +445,7 @@ defsubr! { name = "romacs--make-frame-fontset", gnu = "fontset.c:1790", effect =
 fn romacs_make_frame_fontset(cx, name: Value, aliases: Value, font_name: Value) {
     let text = cx.string_text(name)?;
     let id = match cx.fontsets().named(&text) { Some(id) => id, None => cx.fontsets_mut().make(&text) };
-    let mut alist = super::fileio::var(cx, "fontset-alias-alist")?;
+    let mut alist = cx.variable_or_nil("fontset-alias-alist")?;
     let mut tail = aliases;
     while let Some((alias, rest)) = cx.pair(tail) {
         let alias_text = cx.string_text(alias)?;
@@ -467,7 +467,7 @@ fn romacs_make_frame_fontset(cx, name: Value, aliases: Value, font_name: Value) 
 // rules once, and a batch session starts without them, as GNU's.
 defsubr! { name = "romacs--stage-fontsets", gnu = "romacs:fontset", effect = Global,
 fn romacs_stage_fontsets(cx) {
-    let aliases = super::fileio::var(cx, "fontset-alias-alist")?;
+    let aliases = cx.variable_or_nil("fontset-alias-alist")?;
     cx.set_hidden_value(STAGED_ALIASES, aliases);
     cx.fontsets_mut().stage();
     let default = cx.string(crate::fontsets::DEFAULT_NAME);

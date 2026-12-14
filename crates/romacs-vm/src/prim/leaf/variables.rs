@@ -181,6 +181,11 @@ impl Leaf<'_> {
         // HOST(dynamic:saved): reads the bound variable, owner or flag, not the saved value
         Ok(self.vm.mutator.dynamic.iter().any(|(bound, ..)| *bound == slot))
     }
+    /// Read a named special variable through aliases. Treat a void binding as nil.
+    pub(in crate::prim) fn variable_or_nil(&mut self, name: &str) -> Out {
+        let symbol = self.intern(name);
+        Ok(self.variable_value(symbol)?.unwrap_or(Value::NIL))
+    }
     /// GNU `find_symbol_value`: the current binding through aliases,
     /// `None` when void. nil and t are their own values.
     pub fn variable_value(&mut self, v: Value) -> std::result::Result<Option<Value>, Fault> {

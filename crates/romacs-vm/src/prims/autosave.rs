@@ -43,7 +43,7 @@ fn half_installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 // `romacs--auto-save-done', as GNU's does until do_auto_save_unwind.
 defsubr! { name = "romacs--auto-save-1", gnu = "fileio.c:6249", effect = Global,
 fn auto_save_1(cx) -> Step {
-    let filename = super::fileio::var(cx, "buffer-file-name")?;
+    let filename = cx.variable_or_nil("buffer-file-name")?;
     if !matches!(cx.kind(filename), crate::prim::leaf::Kind::String | crate::prim::leaf::Kind::Bytes) {
         return write_auto_save(cx, Value::integer(0o666).unwrap(), &[]);
     }
@@ -65,8 +65,8 @@ fn remote_modes(cx: &mut Leaf<'_>, modes: Value, _: &[Value]) -> Next {
 fn write_auto_save(cx: &mut Leaf<'_>, bits: Value, _: &[Value]) -> Next {
     let auto_saving = cx.vm_mut().own_symbol(AUTO_SAVING);
     cx.store_variable(auto_saving, bits)?;
-    let name = super::fileio::var(cx, "buffer-auto-save-file-name")?;
-    let visit = if super::fileio::var(cx, "auto-save-visited-file-name")? == Value::NIL { cx.intern("lambda") } else { Value::TRUE };
+    let name = cx.variable_or_nil("buffer-auto-save-file-name")?;
+    let visit = if cx.variable_or_nil("auto-save-visited-file-name")? == Value::NIL { cx.intern("lambda") } else { Value::TRUE };
     let args = vec![Value::NIL, Value::NIL, name, Value::NIL, visit, Value::NIL, Value::NIL];
     Ok(Step::Call { f: cx.intern("write-region"), args, then: super::fileio::returned, saved: vec![] })
 }

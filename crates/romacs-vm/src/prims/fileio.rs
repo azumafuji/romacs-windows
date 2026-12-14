@@ -26,7 +26,7 @@ fn visited_file_modtime(cx) {
         VisitedModtime::Unknown => Ok(Value::integer(0).map_err(Fault::Error)?),
         VisitedModtime::Missing => Ok(Value::integer(-1).map_err(Fault::Error)?),
         VisitedModtime::Known { seconds, nanos, .. } => {
-            if var(cx, "current-time-list")? == Value::NIL {
+            if cx.variable_or_nil("current-time-list")? == Value::NIL {
                 let ticks = seconds as i128 * 1_000_000_000 + nanos as i128;
                 let ticks = i64::try_from(ticks).ok().and_then(|n| Value::integer(n).ok())
                     .ok_or_else(|| refuse("visited-file-modtime requiring bignum ticks"))?;
@@ -156,13 +156,6 @@ pub(super) fn refuse(what: &str) -> Fault {
     Fault::Error(format!("VM2 {what} is unsupported"))
 }
 
-/// The value of special variable NAME, nil when void (the C value of every
-/// variable read here is nil).
-pub(super) fn var(cx: &mut Leaf<'_>, name: &str) -> std::result::Result<Value, Fault> {
-    let symbol = cx.intern(name);
-    Ok(cx.variable_value(symbol)?.unwrap_or(Value::NIL))
-}
-
 fn symbol_is(cx: &mut Leaf<'_>, v: Value, names: &[&str]) -> bool {
     cx.is_symbol(v) && cx.symbol_name(v).is_ok_and(|n| names.contains(&n.as_str()))
 }
@@ -200,7 +193,7 @@ pub(super) fn file_name_value(cx: &mut Leaf<'_>, bytes: &[u8]) -> Value {
 /// Whether the current buffer auto-saves into its visited file:
 /// Fstring_equal of its file name and its auto-save file name.
 pub(super) fn auto_saving_into_visited(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
-    let (file, auto) = (var(cx, "buffer-file-name")?, var(cx, "buffer-auto-save-file-name")?);
+    let (file, auto) = (cx.variable_or_nil("buffer-file-name")?, cx.variable_or_nil("buffer-auto-save-file-name")?);
     Ok(cx.is_string(file) && cx.is_string(auto) && cx.string_bytes(file)? == cx.string_bytes(auto)?)
 }
 
@@ -253,7 +246,7 @@ fn insert_file_contents(cx, filename: Value; optional visit: Value, beg: Value, 
     super::buffer_state::barf_if_read_only(cx, Value::NIL)?;
     let shape = cx.buffer_shape()?;
     // fileio.c:4126 empty_undo_list_p.
-    let empty_undo = visit != Value::NIL && var(cx, "buffer-undo-list")? == Value::NIL && shape.empty;
+    let empty_undo = visit != Value::NIL && cx.variable_or_nil("buffer-undo-list")? == Value::NIL && shape.empty;
     let empty_undo = if empty_undo { Value::TRUE } else { Value::NIL };
     // fileio.c:4153-4155: CHECK_STRING inside Fexpand_file_name.
     if !cx.is_string(filename) { return Err(Fault::Wrong("stringp", filename)); }
@@ -312,7 +305,7 @@ fn insert_expanded(cx: &mut Leaf<'_>, orig: Value, saved: &[Value]) -> Next {
     if !meta.file_type().is_file() {
         return Err(refuse("insert-file-contents of a non-regular file"));
     }
-    let inhibit = var(cx, "inhibit-read-only")?; if !visiting && end_offset > beg_offset && replace == Value::NIL { cx.fileio_check_insertion(inhibit)?; } // REPLACE checks the ranges it changes.
+    let inhibit = cx.variable_or_nil("inhibit-read-only")?; if !visiting && end_offset > beg_offset && replace == Value::NIL { cx.fileio_check_insertion(inhibit)?; } // REPLACE checks the ranges it changes.
     // BEG..END through the boundary, which sees the bytes consumed; a seek
     // or read error discards what was read.
     let mut file = file;
@@ -428,10 +421,10 @@ fn handler_excludes_operation(cx: &Leaf<'_>, operation: Value, mut operations: V
 pub(super) fn find_file_name_handler(cx: &mut Leaf<'_>, filename: Value, operation: Value) -> Out {
     if !cx.is_string(filename) { return Err(Fault::Wrong("stringp", filename)); }
     let operations_key = cx.intern("operations");
-    let inhibited = if var(cx, "inhibit-file-name-operation")? == operation {
-        var(cx, "inhibit-file-name-handlers")?
+    let inhibited = if cx.variable_or_nil("inhibit-file-name-operation")? == operation {
+        cx.variable_or_nil("inhibit-file-name-handlers")?
     } else { Value::NIL };
-    let mut chain = var(cx, "file-name-handler-alist")?;
+    let mut chain = cx.variable_or_nil("file-name-handler-alist")?;
     let mut selected = Value::NIL;
     let mut position = None;
     let mut tortoise = chain;
@@ -585,15 +578,15 @@ fn write_visit_expanded(cx: &mut Leaf<'_>, visit_file: Value, saved: &[Value]) -
     } else { None };
     // build_annotations (fileio.c:5604) and the post-annotation call (5811);
     // an auto-save uses `buffer-auto-save-file-format' unless it is t.
-    let auto_format = var(cx, "buffer-auto-save-file-format")?;
-    let format = if auto_saving(cx)?.is_some() && auto_format != Value::TRUE { auto_format } else { var(cx, "buffer-file-format")? };
-    if var(cx, "write-region-annotate-functions")? != Value::NIL
-        || var(cx, "write-region-post-annotation-function")? != Value::NIL
+    let auto_format = cx.variable_or_nil("buffer-auto-save-file-format")?;
+    let format = if auto_saving(cx)?.is_some() && auto_format != Value::TRUE { auto_format } else { cx.variable_or_nil("buffer-file-format")? };
+    if cx.variable_or_nil("write-region-annotate-functions")? != Value::NIL
+        || cx.variable_or_nil("write-region-post-annotation-function")? != Value::NIL
         || (!cx.is_string(start) && format != Value::NIL) {
         return Err(refuse("write-region annotations"));
     }
     // choose_write_coding_system's CODING_MODE_SELECTIVE_DISPLAY (fileio.c:5455).
-    if !cx.is_string(start) && var(cx, "selective-display")? == Value::TRUE {
+    if !cx.is_string(start) && cx.variable_or_nil("selective-display")? == Value::TRUE {
         return Err(refuse("write-region with selective-display t"));
     }
     // A nil START widens (fileio.c:5593) and then means BEGV..ZV.
@@ -743,7 +736,7 @@ fn write_unlocked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 /// wrote, as `message' does.
 fn report_written(cx: &mut Leaf<'_>, append: Value, visit: Value, visit_file: Value) -> Next {
     let quietly = visit != Value::NIL && visit != Value::TRUE && !cx.is_string(visit);
-    if quietly || auto_saving(cx)?.is_some() || var(cx, "noninteractive")? != Value::NIL {
+    if quietly || auto_saving(cx)?.is_some() || cx.variable_or_nil("noninteractive")? != Value::NIL {
         return Ok(Step::Done(Value::NIL));
     }
     let format = if append.integer_value().is_some() || cx.kind(append) == Kind::Float { "Updated %s" }
@@ -796,7 +789,7 @@ fn write_file(cx: &mut Leaf<'_>, r: &[Value]) -> Out {
         cx.fileio_emit_prepared(&mut file, prepared)?.map_err(|e| file_errno(cx, "Write error", name, &e))?;
         // fileio.c:5699: inhibit defaults to t. Retry EINTR; EINVAL means
         // this descriptor does not support fsync (e.g. devices and pipes).
-        if auto_save_bits.is_none() && var(cx, "write-region-inhibit-fsync")? == Value::NIL {
+        if auto_save_bits.is_none() && cx.variable_or_nil("write-region-inhibit-fsync")? == Value::NIL {
             loop {
                 match cx.fileio_sync_output(&file) {
                     Ok(()) => break,
@@ -876,7 +869,7 @@ fn locate_next(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
 /// A result still relative expands against the buffer's directory.
 fn locate_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
     if cx.string_bytes(expanded)?.first() == Some(&b'/') { return locate_absolute(cx, expanded, saved); }
-    let directory = var(cx, "default-directory")?;
+    let directory = cx.variable_or_nil("default-directory")?;
     super::expand_file_name::expanding(cx, expanded, directory, locate_absolute, saved.to_vec())
 }
 

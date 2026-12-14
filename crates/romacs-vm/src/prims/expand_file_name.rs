@@ -6,7 +6,7 @@
 //! the recursive expansions in Rust and stops at the first handler call, so a
 //! file primitive expands natively exactly when GNU would call no Lisp.
 use super::*;
-use super::fileio::{find_file_name_handler, var};
+use super::fileio::find_file_name_handler;
 use crate::prim::leaf::Kind;
 
 fn stringp(cx: &Leaf<'_>, v: Value) -> bool {
@@ -27,7 +27,7 @@ fn handled(cx: &mut Leaf<'_>, matched: Value, name: Value, default: Value) -> st
     let handler = find_file_name_handler(cx, matched, operation)?;
     if handler == Value::NIL { return Ok(None); }
     if cx.is_native_remote_handler(handler)? {
-        let dir = if default == Value::NIL { var(cx, "default-directory")? } else { default };
+        let dir = if default == Value::NIL { cx.variable_or_nil("default-directory")? } else { default };
         return Ok(Some(Ok(Step::Done(cx.remote_expand_file_name(name, dir)?))));
     }
     Ok(Some(Ok(Step::Call { f: handler, args: vec![operation, name, default], then: handler_value, saved: vec![] })))
@@ -52,7 +52,7 @@ fn expand_file_name(cx, name: Value; optional default_directory: Value) -> Step 
     let mut default = default_directory;
     if default == Value::NIL {
         if let Some(dir) = unread_directory(cx, name)? { return finish(cx, name, dir, true); }
-        let dir = var(cx, "default-directory")?;
+        let dir = cx.variable_or_nil("default-directory")?;
         if stringp(cx, dir) {
             if cx.string_bytes(dir)?.first() == Some(&b'/') {
                 check_name(cx, dir)?;
@@ -60,7 +60,7 @@ fn expand_file_name(cx, name: Value; optional default_directory: Value) -> Step 
             } else {
                 // A relative or `~' buffer directory expands against an
                 // absolute invocation-directory, else the root.
-                let invocation = var(cx, "invocation-directory")?;
+                let invocation = cx.variable_or_nil("invocation-directory")?;
                 let absdir = if stringp(cx, invocation) && cx.string_bytes(invocation)?.first() == Some(&b'/') {
                     invocation
                 } else { root(cx) };
@@ -114,7 +114,7 @@ fn finish(cx: &mut Leaf<'_>, name: Value, default: Value, unread: bool) -> Next 
     // The result can name a remote file again ("/foo/../user@host:/x").
     if let Some(call) = handled(cx, result, result, default)? {
         // Its handler is given the directory: a read the tracking sees.
-        if unread { var(cx, "default-directory")?; }
+        if unread { cx.variable_or_nil("default-directory")?; }
         return call;
     }
     Ok(Step::Done(result))
@@ -211,8 +211,8 @@ fn home_bytes(cx: &mut Leaf<'_>, home: Vec<u8>, multibyte: &mut bool) -> std::re
 /// `default-file-name-coding-system'. Undecoded bytes cannot join a
 /// multibyte result, so no coding system is refused.
 fn decode_file(cx: &mut Leaf<'_>, name: Value) -> std::result::Result<Value, Fault> {
-    let mut coding = var(cx, "file-name-coding-system")?;
-    if coding == Value::NIL { coding = var(cx, "default-file-name-coding-system")?; }
+    let mut coding = cx.variable_or_nil("file-name-coding-system")?;
+    if coding == Value::NIL { coding = cx.variable_or_nil("default-file-name-coding-system")?; }
     if coding == Value::NIL {
         return Err(Fault::Error("VM2 expand-file-name undecoded non-ASCII HOME is unsupported".into()));
     }

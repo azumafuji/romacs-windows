@@ -251,7 +251,7 @@ pub(crate) fn read_chunks_exact(
     Ok(chunks)
 }
 
-use super::fileio::{refuse, var};
+use super::fileio::refuse;
 use super::{Fault, Leaf, Value};
 
 #[derive(Clone, Copy)]
@@ -267,7 +267,7 @@ fn fixnum(n: i64) -> std::result::Result<Value, Fault> {
 fn inhibit_detect_flag(cx: &mut Leaf<'_>, attrs: Value, index: i64, name: &str) -> std::result::Result<bool, Fault> {
     let flag = cx.vector_get(attrs, fixnum(index)?)?;
     let encoded = if flag == Value::NIL { -1 } else if flag == Value::TRUE { 1 } else { 0 };
-    Ok(0 < encoded + i32::from(var(cx, name)? != Value::NIL))
+    Ok(0 < encoded + i32::from(cx.variable_or_nil(name)? != Value::NIL))
 }
 
 fn stream_plan_undecided(
@@ -289,7 +289,7 @@ fn stream_plan_undecided(
         if cx.quittable(|cx| cx.file_piece_without_special(bytes, forbid))? != Some(true) {
             return Ok(None);
         }
-        let scan_eol = !inhibit_eol && var(cx, "disable-ascii-optimization")? == Value::NIL;
+        let scan_eol = !inhibit_eol && cx.variable_or_nil("disable-ascii-optimization")? == Value::NIL;
         let final_coding = if cx.kind(eols) == crate::prim::leaf::Kind::Vector && scan_eol && has_lf {
             cx.vector_get(eols, fixnum(0)?)?
         } else {
@@ -336,7 +336,7 @@ fn stream_plan(cx: &mut Leaf<'_>, bytes: Value, coding: Value) -> std::result::R
         return Ok(None);
     }
     let eols = cx.vector_get(spec, fixnum(2)?)?;
-    let inhibit_eol = var(cx, "inhibit-eol-conversion")? != Value::NIL;
+    let inhibit_eol = cx.variable_or_nil("inhibit-eol-conversion")? != Value::NIL;
     let kind = cx.vector_get(attrs, fixnum(3)?)?;
     if kind == cx.intern("undecided") {
         return stream_plan_undecided(cx, bytes, coding, attrs, eols, inhibit_eol);
@@ -353,7 +353,7 @@ fn stream_plan(cx: &mut Leaf<'_>, bytes: Value, coding: Value) -> std::result::R
     }
     if cx.kind(eols) == crate::prim::leaf::Kind::Vector {
         let Some((is_ascii, has_lf)) = cx.file_piece_summary(bytes) else { return Ok(None) };
-        if is_ascii && var(cx, "disable-ascii-optimization")? != Value::NIL {
+        if is_ascii && cx.variable_or_nil("disable-ascii-optimization")? != Value::NIL {
             return Ok(None);
         }
         if cx.quittable(|cx| cx.file_piece_without_special(bytes, SPECIAL_CR))? != Some(true) {

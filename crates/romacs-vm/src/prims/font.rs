@@ -909,7 +909,7 @@ pub(super) fn font_def_of(cx: &mut Leaf<'_>, spec: Value) -> std::result::Result
         pixel_size: u32::try_from(pixel_size(cx, spec, 0)).ok().filter(|&size| size > 0),
         ..Default::default()
     };
-    let (mut extra, script_table) = (slot(cx, spec, EXTRA), super::fileio::var(cx, "script-representative-chars")?);
+    let (mut extra, script_table) = (slot(cx, spec, EXTRA), cx.variable_or_nil("script-representative-chars")?);
     while let Some((pair, rest)) = cx.pair(extra) {
         extra = rest;
         let Some((key, value)) = cx.pair(pair) else { continue };
@@ -1250,7 +1250,7 @@ fn font_match_p(cx, spec: Value, font: Value) {
         match name_of(cx, key).as_deref() {
             Some(":lang") => return Ok(Value::NIL),
             Some(":script") => {
-                let table = super::fileio::var(cx, "script-representative-chars")?;
+                let table = cx.variable_or_nil("script-representative-chars")?;
                 let Some(chars) = script_chars(cx, table, value) else { continue };
                 if !is_object { return Ok(Value::NIL); }
                 let Some(opened) = opened_of(cx, font) else { return Ok(Value::NIL) };

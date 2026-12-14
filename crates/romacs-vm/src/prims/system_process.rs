@@ -5,7 +5,7 @@ use super::*;
 
 defsubr! { name = "list-system-processes", gnu = "process.c:8524", effect = Global,
 fn list_system_processes(cx) -> Step {
-    let directory = super::fileio::var(cx, "default-directory")?;
+    let directory = cx.variable_or_nil("default-directory")?;
     if let Some(call) = super::fileio::handler(cx, directory, "list-system-processes", vec![])? { return call; }
     let entries = match crate::host::read_dir("/proc") {
         Ok(entries) => entries,
@@ -33,7 +33,7 @@ fn leading_number(name: &str) -> i64 {
 
 defsubr! { name = "process-attributes", gnu = "process.c:8542", effect = Global,
 fn process_attributes(cx, pid: Value) -> Step {
-    let directory = super::fileio::var(cx, "default-directory")?;
+    let directory = cx.variable_or_nil("default-directory")?;
     if let Some(call) = super::fileio::handler(cx, directory, "process-attributes", vec![pid])? { return call; }
     let pid = process_id(cx, pid)?;
     Ok(Step::Done(attributes(cx, pid)?))
@@ -155,7 +155,7 @@ fn command_line(cmdline: &[u8], comm: &[u8]) -> Vec<u8> {
 /// code_convert_string_norecord (BYTES, Vlocale_coding_system, 0): decoded
 /// without recording the coding system; as given when there is none.
 fn locale_decoded(cx: &mut Leaf<'_>, bytes: Vec<u8>) -> Out {
-    let coding = super::fileio::var(cx, "locale-coding-system")?;
+    let coding = cx.variable_or_nil("locale-coding-system")?;
     if coding == Value::NIL { return Ok(cx.make_string(bytes, false)); }
     let last = cx.intern("last-coding-system-used");
     let saved = cx.variable_value(last)?.unwrap_or(Value::NIL);

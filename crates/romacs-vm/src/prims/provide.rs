@@ -6,7 +6,7 @@ fn provide(cx, feature: Value; optional subfeatures: Value) -> Step {
     let given = feature;
     let feature = cx.sympos_bare(feature);
     cx.provide_feature(feature, subfeatures)?;
-    let alist = super::fileio::var(cx, "after-load-alist")?;
+    let alist = cx.variable_or_nil("after-load-alist")?;
     Ok(Step::Call { f: cx.intern("assq"), args: vec![feature, alist], then: hooks, saved: vec![given] })
 }}
 

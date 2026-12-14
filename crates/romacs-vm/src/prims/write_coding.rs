@@ -8,7 +8,7 @@
 //! `Fcheck_coding_system'). Each is a `Step::Call'; the choice so far waits in
 //! the registers below and the walk resumes at its recorded stage.
 use super::*;
-use super::fileio::{var, write_chosen};
+use super::fileio::write_chosen;
 
 // Registers: write-region's arguments as GNU passes them on (START and END
 // resolved to positions or the string, FILENAME expanded, LOCKNAME
@@ -65,11 +65,11 @@ pub(super) fn choose(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
         at(&mut r, Stage::Finish);
         return advance(cx, r);
     }
-    let csw = var(cx, "coding-system-for-write")?;
+    let csw = cx.variable_or_nil("coding-system-for-write")?;
     if csw != Value::NIL {
         r[VAL] = csw;
         at(&mut r, Stage::Finish);
-        if var(cx, "coding-system-require-warning")? != Value::NIL && let Some(f) = select_function(cx)? {
+        if cx.variable_or_nil("coding-system-require-warning")? != Value::NIL && let Some(f) = select_function(cx)? {
             // Confirm that VAL can surely encode the current region.
             let t_val = cx.coding_list(&[Value::TRUE, csw]);
             let args = vec![r[START], r[END], t_val, Value::NIL, r[FILENAME]];
@@ -81,7 +81,7 @@ pub(super) fn choose(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
     // conversion or the user chose it: keep it even in a unibyte buffer.
     let symbol = cx.intern("buffer-file-coding-system");
     let buffer = cx.current_buffer()?;
-    let mut val = var(cx, "buffer-file-coding-system")?;
+    let mut val = cx.variable_or_nil("buffer-file-coding-system")?;
     if val == Value::NIL || !cx.has_buffer_local(symbol, buffer)? {
         val = Value::NIL;
         if cx.buffer_shape()?.unibyte { set(&mut r, FORCE_RAW_TEXT); }
@@ -132,7 +132,7 @@ fn advance(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
                 r[VAL] = match cx.pair(pair) { Some((_, cdr)) => cdr, None => Value::NIL };
                 if r[VAL] == Value::NIL {
                     // Not decided: the current buffer's value.
-                    r[VAL] = var(cx, "buffer-file-coding-system")?;
+                    r[VAL] = cx.variable_or_nil("buffer-file-coding-system")?;
                     set(&mut r, USING_DEFAULT);
                 }
                 at(&mut r, Stage::Check);
@@ -186,7 +186,7 @@ fn advance(cx: &mut Leaf<'_>, mut r: Vec<Value>) -> Next {
 /// `Ffboundp (Vselect_safe_coding_system_function)': the function to call,
 /// if any. Ffboundp signals for a non-symbol value.
 fn select_function(cx: &mut Leaf<'_>) -> std::result::Result<Option<Value>, Fault> {
-    let f = var(cx, "select-safe-coding-system-function")?;
+    let f = cx.variable_or_nil("select-safe-coding-system-function")?;
     if cx.kind(f) != Kind::Symbol { return Err(Fault::Wrong("symbolp", f)); }
     Ok((f != Value::NIL && cx.fboundp(f)).then_some(f))
 }

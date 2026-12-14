@@ -180,9 +180,9 @@ fn completion_expanded(cx: &mut Leaf<'_>, directory: Value, saved: &[Value]) -> 
         Ok(found) => found,
         Err(handled) => return Ok(handled),
     };
-    let fold = super::fileio::var(cx, "completion-ignore-case")? != Value::NIL;
+    let fold = cx.variable_or_nil("completion-ignore-case")? != Value::NIL;
     let mut ignored = vec![];
-    let mut tail = super::fileio::var(cx, "completion-ignored-extensions")?;
+    let mut tail = cx.variable_or_nil("completion-ignored-extensions")?;
     while let Some((element, rest)) = cx.pair(tail) {
         if cx.is_readable_string(element) { ignored.push(element); }
         tail = rest;
@@ -250,7 +250,7 @@ struct Candidate {
 /// with FILE (ignoring case under `completion-ignore-case'), in
 /// enumeration order, "." and ".." first.
 fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path, directory: Value) -> std::result::Result<Vec<Candidate>, Fault> {
-    let fold = super::fileio::var(cx, "completion-ignore-case")? != Value::NIL;
+    let fold = cx.variable_or_nil("completion-ignore-case")? != Value::NIL;
     // FILE as host bytes (ENCODE_FILE), compared with each entry's bytes
     // before decoding, as file_name_completion compares them.
     let prefix = cx.file_name_bytes(file)?;
@@ -262,7 +262,7 @@ fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path,
     // Rust omits the dot entries, which GNU sees first on Linux file systems.
     let dots = [".", ".."].map(|name| Ok((std::ffi::OsString::from(name), Some(true))));
     let entries = entries.map(|entry| entry.map(|e| (e.file_name(), e.file_type().ok().filter(|t| !std::fs::FileType::is_symlink(t)).as_ref().map(std::fs::FileType::is_dir))));
-    let regexps = super::fileio::var(cx, "completion-regexp-list")? != Value::NIL;
+    let regexps = cx.variable_or_nil("completion-regexp-list")? != Value::NIL;
     // Compiled at the first entry that reaches them, as GNU checks them.
     let mut matcher = None;
     let mut out = vec![];
@@ -288,7 +288,7 @@ fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path,
         });
         let matched = !regexps || {
             if matcher.is_none() {
-                let (mut tail, mut patterns) = (super::fileio::var(cx, "completion-regexp-list")?, vec![]);
+                let (mut tail, mut patterns) = (cx.variable_or_nil("completion-regexp-list")?, vec![]);
                 while let Some((pattern, rest)) = cx.pair(tail) { patterns.push(pattern); tail = rest; }
                 matcher = Some(cx.completion_matcher(&patterns, fold, true, None)?);
             }
@@ -306,7 +306,7 @@ fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path,
 /// Whether VALUE matches every `completion-regexp-list' regexp, each
 /// compiled for it alone.
 fn regexps_match(cx: &mut Leaf<'_>, value: Value, fold: bool) -> std::result::Result<bool, Fault> {
-    let mut regexps = super::fileio::var(cx, "completion-regexp-list")?;
+    let mut regexps = cx.variable_or_nil("completion-regexp-list")?;
     while let Some((regexp, rest)) = cx.pair(regexps) {
         if !cx.file_completion_regexp_match(regexp, value, fold)? { return Ok(false); }
         regexps = rest;
