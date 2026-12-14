@@ -22,6 +22,12 @@ const EXPRESSIONS: &[&str] = &[
     r#"(format "%2$s %1$s" (propertize "one" 'face 'bold) "two")"#,
     r#"(format-message "`%s' %s" (propertize "q" 'face 'bold) "z")"#,
     r#"(format "%s" (propertize "" 'face 'bold))"#,
+    // A raw byte occupies two internal bytes once the result also has
+    // Unicode. Keep both the literal's and the field's property boundaries.
+    r#"(format "λ%s" (propertize (unibyte-string 255) 'face 'bold))"#,
+    r#"(format (propertize (unibyte-string 255 37 115) 'face 'italic) (propertize "λ" 'help-echo "h"))"#,
+    r#"(format (propertize "α%6sβ" 'face 'italic) (propertize (unibyte-string 255 65) 'help-echo "x"))"#,
+    r#"(format "%3sλ%s" (propertize (unibyte-string 195 169) 'face 'bold) (propertize "x" 'face 'italic))"#,
     // A propertied format string: the padded field takes the argument's
     // properties on both sides (styled_format's fmt_props).
     r#"(format (propertize "%5s|" 'face 'italic) (propertize "ab" 'face 'bold))"#,

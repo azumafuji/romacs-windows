@@ -299,7 +299,7 @@ impl Vm {
         let Some(text) = quoted else { return template };
         let Ok(style) = prim::Leaf::new(self).text_quoting_style() else { return template };
         let text: String = text.chars()
-            .map(|c| char::from_u32(crate::productivity::requoted(style, c as u32)).unwrap_or(c))
+            .map(|c| char::from_u32(crate::format::requoted(style, c as u32)).unwrap_or(c))
             .collect();
         self.allocate_object(data::Object::String(Box::new(data::LispString::new(&text))))
     }

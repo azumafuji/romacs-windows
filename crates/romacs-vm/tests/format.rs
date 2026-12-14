@@ -15,6 +15,19 @@ fn mixed_raw_octets_and_unicode_follow_d002_without_silent_decoding() {
 }
 
 #[test]
+fn raw_template_bytes_stay_separate_when_a_field_requires_unicode() {
+    let mut vm = Vm::new();
+    for (source, expected) in [
+        (r#"(format (unibyte-string 255 37 115) "λ")"#, "[4194303 955]"),
+        ("(format (unibyte-string 195 169 37 99) 945)", "[4194243 4194217 945]"),
+        ("(format (unibyte-string 195 169 37 99) 111)", "[195 169 111]"),
+    ] {
+        let value = vm.eval_source(&format!("(vconcat {source})")).unwrap();
+        assert_eq!(value.display().unwrap(), expected, "{source}");
+    }
+}
+
+#[test]
 fn percent_s_accepts_both_unibyte_constructors() {
     let mut vm = Vm::new();
     for source in [

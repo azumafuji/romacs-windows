@@ -1,3 +1,4 @@
+//! Parse one conversion and apply field width, sign, padding and precision.
 use crate::{Result, numbers::decimal};
 use num_bigint::{BigInt, Sign};
 use std::{iter::{Copied, Peekable}, slice::Iter};

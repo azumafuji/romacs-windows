@@ -111,7 +111,7 @@ pub(crate) fn integer_field(digits: &str, mode: char, precision: usize, alternat
     }
 }
 
-/// GNU dtoastr tries DBL_DIG significant digits, then more until the
+/// GNU dtoastr tries `DBL_DIG` significant digits, then more until the
 /// result reads back exactly. Subnormal numbers start at one digit.
 pub(crate) fn print_float(n: f64) -> String {
     if !n.is_finite() {

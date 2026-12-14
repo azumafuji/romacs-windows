@@ -225,6 +225,7 @@ use local_specials::LocalSpecials;
 pub use loader::{Step as LoadStep, StepStatus as LoadStepStatus};
 mod autoload;
 mod eval_form;
+mod format;
 mod productivity;
 mod protocol;
 mod reader;
