@@ -285,61 +285,6 @@ pub(crate) fn name_lookups() -> usize {
     NAME_LOOKUPS.with(std::cell::Cell::get)
 }
 
-/// The stretches SPECS, a list, make in WINDOW's header or mode line
-/// (Leaf::band_stretches).
-pub(crate) fn band_stretches(vm: &mut Vm, window: Value, specs: Value) -> std::result::Result<Vec<Option<romacs_layout_input::StretchWidth>>, Fault> {
-    Leaf::new(vm).band_stretches(window, specs)
-}
-
-/// The display elements WINDOW shows of its buffer from FROM, a line
-/// start, to TO, as a host paints them (Leaf::window_shown_elements).
-pub(crate) fn window_shown_elements(vm: &mut Vm, window: Value, from: i64, to: i64) -> std::result::Result<Elements, Fault> {
-    Leaf::new(vm).window_shown_elements(window, from, to)
-}
-
-/// What `type-of` names V, for Rust with no leaf of its own (a seed's
-/// refusals, `frozen/seed.rs`); a record by its kind alone.
-pub(crate) fn type_name(vm: &mut Vm, v: Value) -> &'static str {
-    let kind = Leaf::new(vm).kind(v);
-    kind.type_name().map_or(if kind == Kind::Record { "record" } else { "object" }, crate::known::Known::name)
-}
-
-pub(crate) fn window_text_shows_glyphs(vm: &mut Vm, window: Value, from: usize, to: usize) -> std::result::Result<bool, Fault> {
-    Leaf::new(vm).window_text_shows_glyphs(window, from, to)
-}
-
-/// The line numbers WINDOW shows from position FIRST (`Leaf::window_line_numbers`).
-pub(crate) fn window_line_numbers(vm: &mut Vm, window: Value, first: i64) -> std::result::Result<Option<LineLabels>, Fault> {
-    Leaf::new(vm).window_line_numbers(window, first)
-}
-
-/// The first position from POS before END where redisplay calls
-/// `fontification-functions` in the current buffer as WINDOW shows it,
-/// PAST the stretch a call at POS left as it was (`Leaf::fontify_next`).
-pub(crate) fn fontify_next(vm: &mut Vm, window: Value, pos: i64, end: i64, past: bool) -> std::result::Result<Option<i64>, Fault> {
-    Leaf::new(vm).fontify_next(window, pos, end, past)
-}
-
-/// The current buffer's `point-max`.
-pub(crate) fn point_max(vm: &mut Vm) -> std::result::Result<i64, Fault> {
-    Ok(Leaf::new(vm).buffer_shape()?.zv)
-}
-
-/// The effective `text-quoting-style' (Leaf::text_quoting_style).
-pub(crate) fn text_quoting_style(vm: &mut Vm) -> std::result::Result<&'static str, Fault> {
-    Leaf::new(vm).text_quoting_style()
-}
-
-/// Realize C-initialized coding variables before their first Lisp observation.
-/// Like the charset slot hook, this preserves allocation-free VM construction.
-pub(crate) fn initialize_coding_slot(vm: &mut Vm, name: &str) {
-    if matches!(name, "coding-system-list" | "coding-system-alist" | "coding-category-list")
-        || name.starts_with("coding-category-")
-    {
-        assert!(Leaf::new(vm).coding_init().is_ok(), "coding seed initialization failed");
-    }
-}
-
 /// GNU's CHECK_* macros as types: the parameter type IS the check, so arity,
 /// coercion and the signalled predicate are declared, never re-implemented.
 pub(crate) trait Arg: Sized {

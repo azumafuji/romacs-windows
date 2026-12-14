@@ -123,18 +123,3 @@ impl Leaf<'_> {
         Ok(crate::FaceFont { family: face.family, pixel_size: face.pixel_size, weight: face.weight, italic: face.italic, width: face.width })
     }
 }
-
-impl Vm {
-    /// xdisp.c decode_mode_spec_coding: CODING's mnemonic (`-' while it is
-    /// undecided, a space in a unibyte buffer) for a window-system frame's `%z'.
-    pub(crate) fn mode_spec_coding(&mut self, coding: Value, multibyte: bool) -> crate::Result<String> {
-        let mut leaf = Leaf { vm: self };
-        let spec = if coding == Value::NIL { Value::NIL } else { leaf.coding_spec(coding).unwrap_or(Value::NIL) };
-        let index = |n: i64| Value::integer(n).unwrap();
-        let mnemonic = if spec == Value::NIL { None } else {
-            let attrs = leaf.vector_get(spec, index(0)).map_err(|_| "coding spec")?;
-            leaf.vector_get(attrs, index(2)).ok().and_then(|c| c.integer_value()).and_then(|c| char::from_u32(c as u32))
-        };
-        Ok(match (multibyte, spec != Value::NIL) { (false, _) => ' ', (true, false) => '-', (true, true) => mnemonic.unwrap_or('-') }.to_string())
-    }
-}

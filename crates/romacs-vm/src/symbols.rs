@@ -130,11 +130,11 @@ impl Vm {
         self.initialize_variable_redirect(name, i);
         self.initialize_annotation_slot(name, i);
         self.initialize_case_table_slot(name, i);
-        self.initialize_face_slot(name, i);
+        prim::Leaf::new(self).initialize_face_slot(name, i);
         self.initialize_environment_slot(name);
         self.initialize_c_special(name, i);
         if name == "charset-list" { self.ensure_charsets(); }
-        prim::initialize_coding_slot(self, name);
+        prim::Leaf::new(self).initialize_coding_slot(name);
         if was_unmade && name == "features" {
             // fns.c:6827: `features' starts as `(emacs)', materialized on
             // first intern so `Vm::new' leaves the heap empty.

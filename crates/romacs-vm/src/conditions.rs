@@ -259,7 +259,7 @@ impl Vm {
             // an explicit error/file-error message is user data and stays literal.
             let quoted = self.message_string(template).ok().filter(|t| t.contains(['`', '\''])).map(str::to_owned);
             // GNU's safe_call1 keeps the template when substitution fails.
-            let style = quoted.as_ref().and_then(|_| crate::prim::text_quoting_style(self).ok());
+            let style = quoted.as_ref().and_then(|_| crate::prim::Leaf::new(self).text_quoting_style().ok());
             let template = match (quoted, style) {
                 (Some(text), Some(style)) => {
                     let text: String = text.chars()

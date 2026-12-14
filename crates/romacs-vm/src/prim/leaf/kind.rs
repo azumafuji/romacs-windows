@@ -83,6 +83,12 @@ impl Kind {
 }
 
 impl Leaf<'_> {
+    /// The diagnostic type name for V, using the storage kind for records.
+    pub(crate) fn type_name(&self, v: Value) -> &'static str {
+        let kind = self.kind(v);
+        kind.type_name().map_or(if kind == Kind::Record { "record" } else { "object" }, crate::known::Known::name)
+    }
+
     /// `symbolp`: exactly where `kind` answers Symbol, without the
     /// object classification `kind` runs first.
     pub fn is_symbol(&self, v: Value) -> bool {

@@ -141,28 +141,16 @@ impl FaceKeys {
     }
 }
 
-impl Vm {
-    /// `#:vm2-defface': FACE from SPEC, without faces.el.
-    pub(crate) fn declare_face(&mut self, face: Value, spec: Value) -> crate::Result<()> {
-        let mut leaf = Leaf { vm: self };
-        crate::prim::prims::face_spec::declare(&mut leaf, face, spec).map_err(|_| "cannot declare face".to_owned())?;
-        self.display_state.faces_changed();
-        Ok(())
-    }
-
-    // Like obarray, materialize the C-initialized hash on first symbol use,
-    // keeping construction heap-free without making boundp observe a void cell.
+impl Leaf<'_> {
+    /// The global face table exists as soon as its symbol is interned.
     pub(crate) fn initialize_face_slot(&mut self, name: &str, slot: usize) {
         if name == "face--new-frame-defaults" {
-            let table = hash::HashTable::new(hash::Test::Eq, hash::Weakness::None, 8);
-            let cell_value = self.allocate_object(data::Object::HashTable(Box::new(table)));
-            self.set_var(slot, cell_value);
-            self.declare_special_slot(slot, true);
+            let table = self.face_table_new(hash::Weakness::None);
+            self.vm.set_var(slot, table);
+            self.vm.declare_special_slot(slot, true);
         }
     }
-}
 
-impl Leaf<'_> {
     /// What a function `:height' of the face NAME came to, None for none.
     pub(crate) fn note_face_height(&mut self, name: String, height: Option<i64>) {
         match height {

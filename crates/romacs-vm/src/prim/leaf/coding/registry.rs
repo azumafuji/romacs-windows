@@ -6,6 +6,15 @@ use crate::{HashSet, data, hash};
 const ROOT: &str = "#:vm2-coding-system-registry";
 
 impl Leaf<'_> {
+    /// Materialize coding variables at first observation so VM construction stays heap-free.
+    pub(crate) fn initialize_coding_slot(&mut self, name: &str) {
+        if matches!(name, "coding-system-list" | "coding-system-alist" | "coding-category-list")
+            || name.starts_with("coding-category-")
+        {
+            assert!(self.coding_init().is_ok(), "coding seed initialization failed");
+        }
+    }
+
     pub(in crate::prim::leaf) fn coding_items(&self, mut list: Value) -> R<Vec<Value>> {
         let original = list;
         let mut seen = HashSet::default();
@@ -243,6 +252,15 @@ impl Leaf<'_> {
         self.coding_init()?;
         let slot = self.vm.slot(ROOT);
         self.vm.declaration_hash_get(self.vm.var(slot), name).map(|v| v.unwrap_or(Value::NIL)).map_err(Fault::Error)
+    }
+
+    /// The character for this coding system in a mode line, if defined.
+    pub(crate) fn coding_mnemonic(&mut self, coding: Value) -> crate::Result<Option<char>> {
+        if coding == Value::NIL { return Ok(None); }
+        let spec = self.coding_spec(coding).unwrap_or(Value::NIL);
+        if spec == Value::NIL { return Ok(None); }
+        let attrs = self.vector_get(spec, num(0)).map_err(|_| "coding spec")?;
+        Ok(self.vector_get(attrs, num(2)).ok().and_then(Value::integer_value).and_then(|c| char::from_u32(c as u32)))
     }
 
     pub(crate) fn coding_p(&mut self, name: Value) -> Out {
