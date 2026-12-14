@@ -41,15 +41,12 @@ or in the VM's `gnu` target if it boots GNU Lisp. Each package's
 test uses [own_test.rs](../crates/romacs-vm/tests/support/own_test.rs).
 Run `python3 tools/lib/test_modules.py targets PACKAGE` for the Cargo flags.
 
-`python3 tools/check-derived` runs `python3 tools/lib/smells.py check`.
-It counts each distinct compiler warning once across all workspace targets.
-Rustc and default Clippy warnings must be zero. A pedantic lint can have at
-most its count at the merge-base. Once a lint reaches zero it stays there.
-The check reads `clippy-driver -W help` and requires the driver version to
-match `cargo clippy -V`. Use
-`python3 tools/lib/smells.py report` to see counts by lint and crate.
+`python3 tools/check-derived` rejects any rustc or Clippy warning across the
+workspace, including `clippy::pedantic`. This applies to tests, examples and
+build scripts too. Run `python3 tools/lib/smells.py report` to see distinct
+diagnostics by crate and lint.
 
-To treat every warning as an error across all targets, run
+To see each warning at its source, run
 
 ```sh
 cargo clippy --locked --offline --workspace --all-targets -- -W clippy::pedantic -D warnings

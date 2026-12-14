@@ -140,10 +140,8 @@ not.
   `make check` (Lisp). [Test commands](doc/testing.md) and [contributor rules](AGENTS.md).
 - **Unsafe:** a `// SAFETY:` comment on every site; a new site declares
   itself with `UNSAFE(reason)`.
-- [Source checks](tools/lib/smells.py) reject compiler and default Clippy
-  warnings. [Pedantic lints](doc/testing.md#rust) can only decrease or stay
-  level, each measured against the merge-base. Declare deliberate exceptions
-  where they occur.
+- [Source checks](tools/lib/smells.py) require [every Rust target](doc/testing.md#rust)
+  to build without compiler or Clippy warnings, including pedantic lints.
 - **GNU:** a source of behaviour, not of architecture.
 - **Other languages:** the machine stays Rust and Emacs Lisp, one build with
   no foreign runtime. Another ecosystem (Pandoc, Python, the BEAM) comes in
