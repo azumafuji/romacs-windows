@@ -32,6 +32,11 @@ pub enum RootSurfaceSpace {}
 pub struct LogicalPixels(f32);
 
 impl LogicalPixels {
+    /// A signed logical distance.
+    ///
+    /// # Errors
+    ///
+    /// Rejects NaN and infinite distances.
     pub fn new(value: f32) -> Result<Self, GeometryError> {
         if value.is_finite() {
             Ok(Self(value))
@@ -65,6 +70,11 @@ pub struct GeometryPoint<Space, Unit = LogicalPixels> {
 }
 
 impl<Space> GeometryPoint<Space, LogicalPixels> {
+    /// A point at the given logical coordinates.
+    ///
+    /// # Errors
+    ///
+    /// Rejects non-finite coordinates.
     pub fn from_px(x: f32, y: f32) -> Result<Self, GeometryError> {
         Ok(Self {
             x: LogicalPixels::new(x)?,
@@ -98,6 +108,11 @@ pub struct GeometrySize<Unit = LogicalPixels> {
 }
 
 impl GeometrySize<LogicalPixels> {
+    /// A size in logical pixels, allowing zero on either axis.
+    ///
+    /// # Errors
+    ///
+    /// Rejects negative or non-finite dimensions.
     pub fn from_px(width: f32, height: f32) -> Result<Self, GeometryError> {
         let (width, height) = (LogicalPixels::new(width)?, LogicalPixels::new(height)?);
         if width.get() < 0.0 || height.get() < 0.0 {
@@ -124,6 +139,11 @@ pub struct GeometryRect<Space, Unit = LogicalPixels> {
 }
 
 impl<Space> GeometryRect<Space, LogicalPixels> {
+    /// A rectangle at a signed origin with nonnegative dimensions.
+    ///
+    /// # Errors
+    ///
+    /// Rejects non-finite inputs and negative dimensions.
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Result<Self, GeometryError> {
         Ok(Self {
             origin: GeometryPoint::from_px(x, y)?,
@@ -161,20 +181,28 @@ impl<Space> GeometryRect<Space, LogicalPixels> {
         self.size.height()
     }
 
+    /// Compute the far edges before clipping so overflow on either
+    /// rectangle is reported even if the other rectangle hides it.
+    fn far_edges(self) -> Result<(f32, f32), GeometryError> {
+        let right = self.x() + self.width();
+        let bottom = self.y() + self.height();
+        if right.is_finite() && bottom.is_finite() {
+            Ok((right, bottom))
+        } else {
+            Err(GeometryError::InvalidGeometry)
+        }
+    }
+
+    /// The common area of two rectangles, or `None` if they only touch or miss.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if an edge or the size of the intersection overflows.
     pub fn try_intersection(self, other: Self) -> Result<Option<Self>, GeometryError> {
         let left = self.x().max(other.x());
         let top = self.y().max(other.y());
-        let self_right = self.x() + self.width();
-        let other_right = other.x() + other.width();
-        let self_bottom = self.y() + self.height();
-        let other_bottom = other.y() + other.height();
-        if !self_right.is_finite()
-            || !other_right.is_finite()
-            || !self_bottom.is_finite()
-            || !other_bottom.is_finite()
-        {
-            return Err(GeometryError::InvalidGeometry);
-        }
+        let (self_right, self_bottom) = self.far_edges()?;
+        let (other_right, other_bottom) = other.far_edges()?;
         let right = self_right.min(other_right);
         let bottom = self_bottom.min(other_bottom);
         if right <= left || bottom <= top {
@@ -239,6 +267,11 @@ pub struct SpaceTranslation<From, To, Unit = LogicalPixels> {
 }
 
 impl<From, To> SpaceTranslation<From, To, LogicalPixels> {
+    /// Translate from the source space by the given logical offsets.
+    ///
+    /// # Errors
+    ///
+    /// Rejects non-finite offsets.
     pub fn from_px(dx: f32, dy: f32) -> Result<Self, GeometryError> {
         Ok(Self {
             dx: LogicalPixels::new(dx)?,
@@ -250,14 +283,10 @@ impl<From, To> SpaceTranslation<From, To, LogicalPixels> {
     /// RECT moved into `To`, its size unchanged.
     pub(crate) fn map_rect(
         self,
-        rect: GeometryRect<From, LogicalPixels>,
+        rect: &GeometryRect<From, LogicalPixels>,
     ) -> Result<GeometryRect<To, LogicalPixels>, GeometryError> {
-        GeometryRect::new(
-            rect.x() + self.dx.get(),
-            rect.y() + self.dy.get(),
-            rect.width(),
-            rect.height(),
-        )
+        let origin = GeometryPoint::from_px(rect.x() + self.dx.get(), rect.y() + self.dy.get())?;
+        Ok(GeometryRect { origin, size: rect.size })
     }
 }
 
@@ -271,6 +300,11 @@ pub struct DeviceScale(f32);
 impl DeviceScale {
     pub const ONE: Self = Self(1.0);
 
+    /// The number of device pixels in one logical pixel.
+    ///
+    /// # Errors
+    ///
+    /// Rejects zero, negative and non-finite scales.
     pub fn new(scale: f32) -> Result<Self, InvalidDeviceScale> {
         if scale.is_finite() && scale > 0.0 {
             Ok(Self(scale))

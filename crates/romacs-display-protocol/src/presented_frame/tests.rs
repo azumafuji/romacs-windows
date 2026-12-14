@@ -204,3 +204,14 @@ fn fully_clipped_descendant_stays_empty_through_remaining_ancestry() {
         .unwrap();
     assert_eq!(placed.clip_in_root(), PresentedClip::Empty);
 }
+
+#[test]
+fn the_root_keeps_its_own_clip_and_z_order() {
+    let root = placement(7, 42, None, parent_rect(0.0, 0.0, 640.0, 360.0), -3);
+    let scene = PresentedFrameScene::from_placements([root]).unwrap();
+    let placed = scene.place(PlaceChildQuery::new(root.frame(), root.presentation())).unwrap();
+    assert_eq!(placed.root(), root.frame());
+    assert_eq!(placed.root_relative(), root_rect(0.0, 0.0, 640.0, 360.0));
+    assert_eq!(placed.clip_in_root(), PresentedClip::Rect(placed.root_relative()));
+    assert_eq!(placed.z_path(), &[-3]);
+}
