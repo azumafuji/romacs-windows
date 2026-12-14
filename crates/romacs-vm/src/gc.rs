@@ -3,8 +3,12 @@ use super::*;
 
 mod accounting;
 mod aftermath;
-pub(crate) use accounting::Accounting;
+mod stress;
+
+pub(crate) use accounting::{Accounting, Allocation, Consed};
 pub(crate) use aftermath::Aftermath;
+#[cfg(test)]
+pub(crate) use stress::Faults;
 
 #[derive(Clone, Copy, Debug, Default, romacs_snapshot::Snapshot)]
 pub struct HeapStats {
@@ -34,67 +38,6 @@ pub(crate) struct RootFrame {
 // SAFETY: a frame holds indices into its VM's traced `external_roots`, never a
 // Value; every read, write and release checks the VM is the frame's.
 unsafe impl crate::brand::Plain for RootFrame {}
-
-/// Test mode: every Nth Lisp entry (`threaded::execute_args`) collects and
-/// moves every live object, so a heap Value a native frame kept in a Rust
-/// local across the call becomes a wrong object. Enabled by
-/// `ROMACS_GC_STRESS=N` or [`Vm::set_gc_stress`]; off (0) by default.
-#[derive(Clone, Copy, Debug, Default, romacs_snapshot::Snapshot)]
-pub(crate) struct Stress {
-    every: u32,
-    entries: u32,
-    /// Dead fillers the last collection left at the front of each arena.
-    pads: usize,
-    /// The collection about to run is a forced one.
-    shift: bool,
-    /// `ROMACS_GC_VERIFY': a freed entry is poisoned and never reused
-    /// (`Table::sweep'), so a stale reference to it is seen, not hidden by
-    /// the entry's next tenant.
-    pub(crate) verify: bool,
-    /// Every collection compacts ([`Vm::set_gc_moving`]): the fixtures that
-    /// prove rooting under the moving collector.
-    moving: bool,
-    /// Mark on this many threads, whatever the process would
-    /// (`ROMACS_GC_WORKERS' or [`Vm::set_gc_threads`]); 0 leaves that to it.
-    pub(crate) threads: usize,
-    /// Stress collections free in place instead of moving
-    /// (`ROMACS_GC_INPLACE'): free entries are reused at once, so a Value a
-    /// native frame kept names something else.
-    inplace: bool,
-    /// Automatic collections may be minors: on, unless `ROMACS_GC_MINOR` is
-    /// 0 or [`Vm::set_gc_minor`] says otherwise.
-    minor: bool,
-    /// Faults a test plants in this VM's collections, and no other's.
-    #[cfg(test)]
-    pub(crate) faults: Faults,
-    /// Graves this VM's collections have handed the dropper (or held, for a
-    /// test that holds them), for a test to ask.
-    #[cfg(test)]
-    pub(crate) buried: usize,
-    /// The last mark's weak rounds and `lambda_lists` entries traced, for a
-    /// test to ask.
-    #[cfg(test)]
-    pub(crate) last_mark: (usize, usize),
-    /// The buffers, and the holders of char-table nodes (`shares_nodes`),
-    /// the last minor read, for a test to ask.
-    #[cfg(test)]
-    pub(crate) minor_holders_read: [usize; 2],
-}
-
-/// What a test breaks in a collection, to see a check catch it.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Default, romacs_snapshot::Snapshot)]
-pub(crate) struct Faults {
-    /// No string's properties handed over, in what both marks share.
-    pub(crate) skip_properties: bool,
-    /// The first chunk a pool worker takes panics.
-    pub(crate) worker_panics: bool,
-    /// A cons allocated between the mark and the scan, or the sweep.
-    pub(crate) allocate_before_scan: bool,
-    pub(crate) allocate_before_sweep: bool,
-    /// A minor panics once it has begun, before its mark.
-    pub(crate) minor_panics: bool,
-}
 
 /// Records a session keeps between its usage log's writes: at one a minute
 /// or so, this holds a burst; past it collections are only counted.
@@ -282,34 +225,6 @@ impl Lap {
     }
 }
 
-/// What the funnels count as they hand entries out (`Vm::alloc_cons' and its
-/// siblings, data.rs).
-#[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]
-pub(crate) struct Allocation {
-    /// Bytes the funnels have handed out, ever. Two meters read it: the
-    /// memory profiler's (profiler.rs), which table growth no longer
-    /// measures, and the engine's request to poll (`Vm::poll_requested`).
-    /// So every funnel adds what it allocates, whatever its kind.
-    pub(crate) allocated: u64,
-    /// Where ALLOCATED next asks the running engine to poll: `POLL_STEP`
-    /// past the last settled request, or 0 to poll now (`Vm::request_poll`).
-    pub(crate) poll_at: u64,
-    /// GNU's consing counters, ever (`memory-use-counts').
-    pub(crate) consed: Consed,
-    /// The next collection compacts (`Vm::collect_compacting').
-    pub(crate) compact: bool,
-    /// A full collection was explicitly requested (e.g. frozen regions under
-    /// id pressure, `Vm::request_full_collection`).
-    pub(crate) collect_full: bool,
-    /// ALLOCATED when the last collection ended: what was handed out since
-    /// is the young, and makes a minor due (`Vm::minor_due`).
-    pub(crate) collected_at: u64,
-    /// The epoch the last collection ended at (`crate::epoch`): storage
-    /// stamped below it holds only what that collection, or one before,
-    /// promoted.
-    pub(crate) since: u64,
-}
-
 /// What the objects table holds live, by `garbage-collect's statistics'
 /// kinds: counted by a walk when they are asked for (`Vm::live_census`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -336,18 +251,6 @@ impl Census {
 }
 
 
-/// Counters for `memory-use-counts'. The symbol table counts symbols.
-/// Text properties have no interval objects to count (VM2-MEMCOUNT1).
-#[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]
-pub(crate) struct Consed {
-    pub(crate) conses: u64,
-    pub(crate) floats: u64,
-    pub(crate) vector_cells: u64,
-    pub(crate) reused_symbols: u64,
-    pub(crate) string_chars: u64,
-    pub(crate) strings: u64,
-}
-
 /// What a freed cons or cell holds under `ROMACS_GC_VERIFY': a primitive
 /// index no table has, which no operation accepts.
 pub(crate) const POISON: Value = Value(((u32::MAX as u64) << 3) | 6);
@@ -370,24 +273,9 @@ struct NestingMark {
     macro_record: crate::macro_record::RecordMark,
 }
 
-/// Bytes charged per heap object against `gc-cons-threshold': GNU's cons.
-const CONS_BYTES: i64 = 16;
-/// Allocation between the running engine's requests to poll for a
-/// collection (`Vm::poll_requested`).
-const POLL_STEP: u64 = 256 << 10;
-/// Bytes handed out since the last collection that make a minor due: 256K
-/// objects at a cons's charge. A late poll adds up to `POLL_STEP`.
-const MINOR_BYTES: u64 = (256 << 10) * CONS_BYTES as u64;
 /// alloc.c:7508, the C initializer of `memory-signal-data`. Romacs has no such
 /// variable, so GNU's startup.el:1738 rewrite is not observable (VM2-FR5-2).
 pub(crate) const MEMORY_FULL: &str = "Memory exhausted--use M-x save-some-buffers then exit and restart Emacs";
-/// GNU's floor under `gc-cons-threshold' (alloc.c:5747, GC_DEFAULT_THRESHOLD / 10).
-const MIN_CONS_THRESHOLD: i64 = 80_000;
-/// Traced heaps a collection waits for, per unit of `gc-cons-percentage':
-/// GNU's 0.1 collects after one traced heap (VM2-GC-PACING).
-const DEFERRAL_SCALE: f64 = 10.0;
-/// The most traced heaps a large setting can defer by.
-const MAX_DEFERRAL: f64 = 18.0;
 /// Whether the mark must visit V: a heap reference, or a symbol interned in
 /// an obarray of its own, the only symbols a collection reclaims. Anything
 /// else the mark would pop and discard.
@@ -424,64 +312,6 @@ const KEY_POLL: usize = 2_048;
 /// Pages of a table an idle collection reads between its looks for a key
 /// press before its sweep (`Vm::fault_in_sweep').
 const FAULT_POLL: usize = 64;
-/// `gc-cons-percentage' P as traced heaps to wait for, in proportion up to
-/// MAX_DEFERRAL; a negative or NaN P leaves only the threshold, as GNU's does.
-pub(crate) fn deferral(p: f64) -> f64 {
-    if p.is_nan() { 0.0 } else { (p * DEFERRAL_SCALE).clamp(0.0, MAX_DEFERRAL) }
-}
-
-impl Stress {
-    pub(crate) fn from_env() -> Self {
-        // HOST(std::env::var, pure): the collector's thread count for a test (ROMACS_GC_WORKERS): what a
-        // collection leaves is the same at any count; invisible to Lisp, read again on restore
-        // (Stress::rearm)
-        let every = std::env::var("ROMACS_GC_STRESS").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
-        // HOST(std::env::var_os, pure): the collector's in-place stress mode (ROMACS_GC_INPLACE): stress
-        // collections free in place instead of moving; invisible to Lisp, read again on restore
-        // (Stress::rearm)
-        let verify = std::env::var_os("ROMACS_GC_VERIFY").is_some_and(|v| !v.is_empty() && v != "0");
-        // HOST(std::env::var, pure): the collector's test mode (ROMACS_GC_STRESS): collections are
-        // invisible to Lisp, so no world keys it, and a restored VM reads it again (Stress::rearm)
-        let threads = std::env::var("ROMACS_GC_WORKERS").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
-        // HOST(std::env::var_os, pure): the collector's verify mode (ROMACS_GC_VERIFY): freed entries are
-        // poisoned, never reused; invisible to Lisp, read again on restore (Stress::rearm)
-        let inplace = std::env::var_os("ROMACS_GC_INPLACE").is_some_and(|v| !v.is_empty() && v != "0");
-        // HOST(std::env::var_os, pure): whether automatic collections may be minors (ROMACS_GC_MINOR): a
-        // minor frees only what nothing reaches, as a full does; invisible to Lisp, read again on
-        // restore (Stress::rearm)
-        let minor = std::env::var_os("ROMACS_GC_MINOR").is_none_or(|v| v != "0");
-        Self { every, verify, threads, inplace, minor, ..Self::default() }
-    }
-    /// This process's test mode, from its environment, for a VM a world
-    /// carried here: the fillers the last collection left stay counted.
-    pub(crate) fn rearm(&mut self) {
-        let fresh = Self::from_env();
-        (self.every, self.entries, self.verify, self.threads, self.inplace, self.minor) = (fresh.every, fresh.entries, fresh.verify, fresh.threads, fresh.inplace, fresh.minor);
-        // A child or a restored VM plants none of its parent's faults.
-        #[cfg(test)]
-        { self.faults = Faults::default(); }
-    }
-    /// Count one Lisp entry; true when this one must collect.
-    pub(crate) fn due(&mut self) -> bool {
-        if self.every == 0 {
-            return false;
-        }
-        self.entries += 1;
-        self.entries.is_multiple_of(self.every)
-    }
-    /// Fillers for the next collection: a forced one changes the count from
-    /// the last, so every object with no other garbage below it moves.
-    fn take_pads(&mut self) -> usize {
-        let pads = match std::mem::take(&mut self.shift) {
-            false => 0,
-            true if self.pads == 1 => 2,
-            true => 1,
-        };
-        self.pads = pads;
-        pads
-    }
-}
-
 /// What a retention probe measured at each workload size.
 #[cfg(test)]
 #[derive(Clone, Debug, Default)]
@@ -730,15 +560,10 @@ impl Vm {
         }
         set
     }
-    /// [`Stress`]: collect at every Nth Lisp entry; 0 turns it off. The
+    /// [`stress::Stress`]: collect at every Nth Lisp entry; 0 turns it off. The
     /// verify and moving modes stay as they are.
     pub fn set_gc_stress(&mut self, every: u32) {
-        let Stress { verify, moving, threads, inplace, minor, .. } = self.gc.stress;
-        #[cfg(test)]
-        let (faults, buried) = (self.gc.stress.faults, self.gc.stress.buried);
-        self.gc.stress = Stress { every, verify, moving, threads, inplace, minor, ..Stress::default() };
-        #[cfg(test)]
-        { (self.gc.stress.faults, self.gc.stress.buried) = (faults, buried); }
+        self.gc.stress.set_interval(every);
     }
     /// Mark on N threads, in this VM, for a test. A process that may fork
     /// must not (`gc_mark::set_workers').
@@ -755,7 +580,7 @@ impl Vm {
         self.gc.stress.minor = minor;
     }
     /// Make every collection compact, as stress collections do, or return
-    /// to compacting on demand (`compacts').
+    /// to compacting on demand (`will_compact`).
     pub fn set_gc_moving(&mut self, moving: bool) {
         self.gc.stress.moving = moving;
     }
@@ -781,7 +606,7 @@ impl Vm {
     /// A poll or a collection settled the request: the next is `POLL_STEP`
     /// of allocation away.
     pub(crate) fn settle_poll(&mut self) {
-        self.allocation.poll_at = self.allocation.allocated + POLL_STEP;
+        self.allocation.settle_poll();
     }
     /// GNU `maybe_garbage_collect' (alloc.c:5740-5809): collect once the
     /// allocation since the last collection reaches `gc-cons-threshold'
@@ -792,23 +617,7 @@ impl Vm {
     /// traverses, retained objects and compiled code units. Both variables
     /// are read live, so binding them takes effect at once.
     pub(crate) fn collection_due(&self) -> bool {
-        self.full_due() || self.minor_due()
-    }
-    /// Whether a minor is due: minors are on, nothing asks this VM to move
-    /// its heap or paces it as a job's child, `MINOR_BYTES` were handed out
-    /// since the last collection, and `gc-cons-threshold` is not at
-    /// `most-positive-fixnum`, GNU's idiom for no collection at all.
-    pub(crate) fn minor_due(&self) -> bool {
-        self.minor_allowed() && self.young_bytes() >= MINOR_BYTES && self.forwarded.gc_cons_threshold() < Value::MAX_FIXNUM
-    }
-    /// The bytes the funnels handed out since the last collection
-    /// (`Allocation::allocated`): what makes a minor due.
-    fn young_bytes(&self) -> u64 {
-        self.allocation.allocated - self.allocation.collected_at
-    }
-    /// Whether this VM's automatic collections may be minors at all.
-    fn minor_allowed(&self) -> bool {
-        self.gc.stress.minor && !self.will_compact() && self.gc.job_budget.is_none()
+        self.full_due() || self.gc.minor_due(&self.allocation, &self.forwarded)
     }
     /// Whether the automatic collection about to run is a minor: allocation
     /// since the last collection alone made it due, or stress forced it
@@ -822,7 +631,7 @@ impl Vm {
         // boundary retires request code and starts the count again.
         let code = self.mutator.stack.at_rest() && self.owner_turns.none_parked()
             && self.request_code.since_collection >= self.code_collection_threshold();
-        !self.full_due() && !code && (self.minor_due() || (self.gc.stress.shift && self.minor_allowed()))
+        !self.full_due() && !code && self.gc.minor_chosen(&self.allocation, &self.forwarded)
     }
     /// Whether a full collection is due, by GNU's rule above.
     pub(crate) fn full_due(&self) -> bool {
@@ -830,38 +639,16 @@ impl Vm {
         if self.allocation.collect_full {
             return true;
         }
-        if self.under_threshold(1.0) { return false; }
+        if self.gc.under_threshold(self.heap_objects(), &self.forwarded, 1.0) { return false; }
         let (allocated, budget) = self.collection_budget();
         allocated >= budget
     }
-    /// Whether FACTOR times the objects allocated is under
-    /// `gc-cons-threshold`'s share, by the default rule, which never budgets
-    /// less: so under the budget too, its proportional part (which reads
-    /// `gc-cons-percentage`) not computed.
-    fn under_threshold(&self, factor: f64) -> bool {
-        self.gc.job_budget.is_none() && self.gc.floor.is_none() && factor * self.allocated_objects() < self.threshold_objects()
-    }
-    /// The objects allocated since the last collection, and how many make
-    /// the next automatic one due (GNU's `gc_threshold').
+    /// The objects allocated since the last full and the next full's trigger.
     pub(crate) fn collection_budget(&self) -> (f64, f64) {
-        let allocated = self.allocated_objects();
-        if let Some(budget) = self.gc.budget_override() {
-            return (allocated, budget as f64);
-        }
-        let threshold = self.threshold_objects();
-        let percentage = match self.forwarded.gc_cons_percentage() {
-            Ok(value) => match self.object_if(value) {
-                Some(data::Object::Float(f)) => Some(*f),
-                _ => None,
-            },
-            Err(initial) => Some(initial),
-        };
-        let proportional = percentage.map_or(0.0, |p| {
-            // A cons, the unit, traces two slots.
-            let live = self.gc.retained + self.gc.code + self.gc.marked_payload / CONS_BYTES as usize;
-            deferral(p) * live as f64
-        });
-        (allocated, threshold.max(proportional))
+        self.gc.budget(self.heap_objects(), &self.forwarded, |value| match self.object_if(value) {
+            Some(data::Object::Float(f)) => Some(*f),
+            _ => None,
+        })
     }
     /// Measure the payload the heap holds now, for `job_live`: a zygote's
     /// baseline, a child's after each collection. One pass over the objects.
@@ -881,18 +668,9 @@ impl Vm {
     /// past the threshold's (`under_threshold`).
     pub(crate) fn collection_share_over(&self, factor: f64, objects_only: bool) -> bool {
         if !objects_only && factor * self.code_share() > 1.0 { return true; }
-        if self.under_threshold(factor) { return false; }
+        if self.gc.under_threshold(self.heap_objects(), &self.forwarded, factor) { return false; }
         let (allocated, budget) = self.collection_budget();
         factor * allocated / budget > 1.0
-    }
-    /// The objects allocated since the last collection, at the collector's
-    /// charge: what `collection_budget` measures against its budget.
-    fn allocated_objects(&self) -> f64 {
-        self.heap_objects().saturating_sub(self.gc.retained) as f64 + (self.gc.payload_bytes / CONS_BYTES as usize) as f64
-    }
-    /// `gc-cons-threshold` in objects: the least budget the default rule gives.
-    fn threshold_objects(&self) -> f64 {
-        self.forwarded.gc_cons_threshold().max(MIN_CONS_THRESHOLD) as f64 / CONS_BYTES as f64
     }
     /// The request code compiled since the last collection over its threshold.
     fn code_share(&self) -> f64 {
@@ -902,25 +680,14 @@ impl Vm {
     /// a minor's, `MINOR_BYTES` since the last collection, or a full's.
     pub(crate) fn collection_late(&self, minor: bool) -> f64 {
         if minor {
-            return self.young_bytes().saturating_sub(MINOR_BYTES) as f64 / CONS_BYTES as f64;
+            return self.allocation.minor_late();
         }
         let (allocated, budget) = self.collection_budget();
         (allocated - budget).max(0.0)
     }
-    /// After a collection: no payload charged since, no poll pending, and the
-    /// vector slots the live heap keeps, for the proportional rule.
-    fn settle_payload(&mut self) {
-        self.gc.payload_bytes = 0;
-        self.payload_settled = 0;
-        self.allocation.collected_at = self.allocation.allocated;
-        self.settle_poll();
-        if self.gc.job_budget.is_some() { self.measure_retained_payload(); }
-    }
     /// A forced stress collection is due at this Lisp entry.
     pub(crate) fn stress_due(&mut self) -> bool {
-        let due = self.gc.stress.due();
-        self.gc.stress.shift |= due;
-        due
+        self.gc.stress.due()
     }
     /// The live objects by kind, counted by a walk of the objects table:
     /// the image's permanent entries as they are, each other one a
@@ -1173,20 +940,10 @@ impl Vm {
         let maps: Vec<Vec<usize>> = tables.into_iter().map(|table| table.0).collect();
         (fill, maps)
     }
-    /// Whether this collection compacts the tables, moving their entries
-    /// and rewriting every reference: when asked (`collect_compacting') and
-    /// always under the stress and moving modes. Nothing else moves the
-    /// heap: a compaction is a long stall that no key press can end, and a
-    /// sweep gives back a dead tail without one.
-    fn compacts(&mut self) -> bool {
-        let compacts = self.will_compact();
-        self.allocation.compact = false;
-        compacts
-    }
-    /// Whether the next collection compacts (`compacts'), asking nothing:
-    /// a mark twin's check names entries by where they are (`twin.rs').
+    /// A mark twin names entries by where they are. Ask whether they
+    /// will move without consuming the request (`twin.rs`).
     pub(crate) fn will_compact(&self) -> bool {
-        self.allocation.compact || (self.gc.stress.every > 0 && !self.gc.stress.inplace) || self.gc.stress.moving
+        self.gc.stress.compacts(self.allocation.compact)
     }
     /// A collection stopped: the tables hold no marks.
     pub(crate) fn clear_marks(&mut self) {
@@ -1206,9 +963,7 @@ impl Vm {
         self.closures.settle_old();
         self.cells.settle_old();
         self.objects.settle_old();
-        self.functions.settle();
-        self.slots.settle();
-        self.commit_epoch();
+        self.settle_writes();
     }
     /// Whether every table is as a completed collection leaves it: its
     /// entries old and clean, its log empty.
@@ -1459,7 +1214,7 @@ impl Vm {
                 t.reclaim_removed(&obarray_symbols_live.reached);
             }
         }
-        let compacting = self.compacts();
+        let compacting = self.gc.stress.compacts(std::mem::take(&mut self.allocation.compact));
         lap.lap(&mut self.gc.times, Phase::Census);
         if !compacting {
             self.reclaim_obarray_symbols(&own_symbols, &obarray_symbols_live.reached);
@@ -1845,10 +1600,11 @@ impl Vm {
         if self.gc.stress.verify { self.check_settled(); }
         self.settle_minor();
     }
-    /// The end of a collection, or of a promotion, to what records writes
-    /// past the entries: the epoch storage is stamped against from now on
-    /// (`crate::epoch`).
-    fn commit_epoch(&mut self) {
+    /// Every promotion clears the code and symbol write sets and commits
+    /// the epoch used by text and shared char-table storage.
+    fn settle_writes(&mut self) {
+        self.functions.settle();
+        self.slots.settle();
         self.allocation.since = crate::epoch::commit_point();
     }
     /// A minor's books: the young start again from here, and no poll is
@@ -1861,19 +1617,17 @@ impl Vm {
         self.regions.age();
         self.payload_settled = self.gc.payload_bytes;
         self.store_pool.settle_minor();
-        self.functions.settle();
-        self.slots.settle();
-        self.commit_epoch();
-        self.allocation.collected_at = self.allocation.allocated;
-        self.settle_poll();
+        self.settle_writes();
+        self.allocation.collected();
     }
     /// A collection's books, BEFORE being the objects it found.
     fn settle_collection(&mut self, before: usize) {
-        self.functions.settle();
-        self.slots.settle();
-        self.commit_epoch();
+        self.settle_writes();
         self.gc.retained = self.heap_objects();
-        self.settle_payload();
+        self.gc.payload_bytes = 0;
+        self.payload_settled = 0;
+        self.allocation.collected();
+        if self.gc.job_budget.is_some() { self.measure_retained_payload(); }
         // The one place a job child's growth is measured, whatever asked for
         // the collection: past its budget it ends now, natively, and its
         // spawner replies for the job (VM2-ISOLATE-MEMORY).
@@ -2287,19 +2041,6 @@ impl Vm {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn gc_cons_percentage_defers_in_proportion_without_a_cliff() {
-        assert_eq!(DEFERRAL_SCALE, 10.0, "the measured choice (VM2-GC-PACING)");
-        assert!((deferral(0.1) - 1.0).abs() < 1e-12, "GNU's default");
-        assert!((deferral(0.2) - 2.0).abs() < 1e-12);
-        assert!((deferral(0.6) - 6.0).abs() < 1e-12, "gcmh-style settings stay proportional");
-        for large in [1.8, 2.0, 1e300, f64::INFINITY] {
-            assert_eq!(deferral(large), MAX_DEFERRAL, "{large}");
-        }
-        assert_eq!(deferral(-0.5), 0.0);
-        assert_eq!(deferral(f64::NAN), 0.0);
-    }
 
     /// A cache left stale by a collection that frees in place names nothing
     /// by the time a later one compacts: the old callee, the last closure

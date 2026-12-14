@@ -1,5 +1,92 @@
 //! Heap accounting and the allocation limits set by embedders and workers.
-use super::{CONS_BYTES, CollectionLog, GcTimes, HeapStats, Stress};
+use super::{CollectionLog, GcTimes, HeapStats, stress::Stress};
+use crate::{Value, forwarded::Forwarded};
+
+/// Bytes charged per heap object against `gc-cons-threshold': GNU's cons.
+const CONS_BYTES: i64 = 16;
+/// Allocation between the running engine's requests to poll for a
+/// collection (`Vm::poll_requested`).
+const POLL_STEP: u64 = 256 << 10;
+/// Bytes handed out since the last collection that make a minor due: 256K
+/// objects at a cons's charge. A late poll adds up to `POLL_STEP`.
+const MINOR_BYTES: u64 = (256 << 10) * CONS_BYTES as u64;
+/// GNU's floor under `gc-cons-threshold' (alloc.c:5747, GC_DEFAULT_THRESHOLD / 10).
+const MIN_CONS_THRESHOLD: i64 = 80_000;
+/// Traced heaps a collection waits for, per unit of `gc-cons-percentage':
+/// GNU's 0.1 collects after one traced heap (VM2-GC-PACING).
+const DEFERRAL_SCALE: f64 = 10.0;
+/// The most traced heaps a large setting can defer by.
+const MAX_DEFERRAL: f64 = 18.0;
+
+/// `gc-cons-percentage' P as traced heaps to wait for, in proportion up to
+/// MAX_DEFERRAL; a negative or NaN P leaves only the threshold, as GNU's does.
+fn deferral(p: f64) -> f64 {
+    if p.is_nan() { 0.0 } else { (p * DEFERRAL_SCALE).clamp(0.0, MAX_DEFERRAL) }
+}
+
+/// What the funnels count as they hand entries out (`Vm::alloc_cons' and its
+/// siblings, data.rs).
+#[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]
+pub(crate) struct Allocation {
+    /// Bytes the funnels have handed out, ever. Two meters read it: the
+    /// memory profiler's (profiler.rs), which table growth no longer
+    /// measures, and the engine's request to poll (`Vm::poll_requested`).
+    /// So every funnel adds what it allocates, whatever its kind.
+    pub(crate) allocated: u64,
+    /// Where ALLOCATED next asks the running engine to poll: `POLL_STEP`
+    /// past the last settled request, or 0 to poll now (`Vm::request_poll`).
+    pub(crate) poll_at: u64,
+    /// GNU's consing counters, ever (`memory-use-counts').
+    pub(crate) consed: Consed,
+    /// The next collection compacts (`Vm::collect_compacting').
+    pub(crate) compact: bool,
+    /// A full collection was explicitly requested (e.g. frozen regions under
+    /// id pressure, `Vm::request_full_collection`).
+    pub(crate) collect_full: bool,
+    /// ALLOCATED when the last collection ended: what was handed out since
+    /// is the young, and makes a minor due (`Accounting::minor_due`).
+    pub(crate) collected_at: u64,
+    /// The epoch the last collection ended at (`crate::epoch`): storage
+    /// stamped below it holds only what that collection, or one before,
+    /// promoted.
+    pub(crate) since: u64,
+}
+
+/// Counters for `memory-use-counts'. The symbol table counts symbols.
+/// Text properties have no interval objects to count (VM2-MEMCOUNT1).
+#[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]
+pub(crate) struct Consed {
+    pub(crate) conses: u64,
+    pub(crate) floats: u64,
+    pub(crate) vector_cells: u64,
+    pub(crate) reused_symbols: u64,
+    pub(crate) string_chars: u64,
+    pub(crate) strings: u64,
+}
+
+impl Allocation {
+    /// Bytes handed out since the last collection, full or minor.
+    fn young_bytes(&self) -> u64 {
+        self.allocated - self.collected_at
+    }
+
+    pub(super) fn minor_late(&self) -> f64 {
+        self.young_bytes().saturating_sub(MINOR_BYTES) as f64 / CONS_BYTES as f64
+    }
+
+    pub(super) fn settle_poll(&mut self) {
+        self.poll_at = self.allocated + POLL_STEP;
+    }
+
+    pub(super) fn collected(&mut self) {
+        self.collected_at = self.allocated;
+        self.settle_poll();
+    }
+}
+
+fn threshold_objects(vars: &Forwarded) -> f64 {
+    vars.gc_cons_threshold().max(MIN_CONS_THRESHOLD) as f64 / CONS_BYTES as f64
+}
 
 /// GC accounting, timing, log, pacing, and stress state (`gc.rs`).
 #[derive(Default, romacs_snapshot::Snapshot)]
@@ -40,9 +127,55 @@ impl Accounting {
         Self { stress: Stress::from_env(), ..Self::default() }
     }
 
+    /// Moving collections and jobs with their own budget require a full.
+    fn minor_allowed(&self, allocation: &Allocation) -> bool {
+        self.stress.minor && !self.stress.compacts(allocation.compact) && self.job_budget.is_none()
+    }
+
+    /// GNU's most-positive-fixnum threshold suppresses automatic minors.
+    pub(super) fn minor_due(&self, allocation: &Allocation, vars: &Forwarded) -> bool {
+        self.minor_allowed(allocation)
+            && allocation.young_bytes() >= MINOR_BYTES
+            && vars.gc_cons_threshold() < Value::MAX_FIXNUM
+    }
+
+    pub(super) fn minor_chosen(&self, allocation: &Allocation, vars: &Forwarded) -> bool {
+        self.minor_due(allocation, vars) || (self.stress.shift && self.minor_allowed(allocation))
+    }
+
+    /// The payload charge is in whole conses, in addition to the objects.
+    fn allocated_objects(&self, objects: usize) -> f64 {
+        objects.saturating_sub(self.retained) as f64 + (self.payload_bytes / CONS_BYTES as usize) as f64
+    }
+
+    /// Avoid looking up `gc-cons-percentage` until the threshold is met.
+    pub(super) fn under_threshold(&self, objects: usize, vars: &Forwarded, factor: f64) -> bool {
+        self.job_budget.is_none() && self.floor.is_none()
+            && factor * self.allocated_objects(objects) < threshold_objects(vars)
+    }
+
+    /// A full waits for both the absolute threshold and the live heap's
+    /// proportional share. Resolve a bound percentage only if needed.
+    pub(super) fn budget(&self, objects: usize, vars: &Forwarded, float: impl FnOnce(Value) -> Option<f64>) -> (f64, f64) {
+        let allocated = self.allocated_objects(objects);
+        if let Some(budget) = self.budget_override() {
+            return (allocated, budget as f64);
+        }
+        let threshold = threshold_objects(vars);
+        let percentage = match vars.gc_cons_percentage() {
+            Ok(value) => float(value),
+            Err(initial) => Some(initial),
+        };
+        let proportional = percentage.map_or(0.0, |p| {
+            let live = self.retained + self.code + self.marked_payload / CONS_BYTES as usize;
+            deferral(p) * live as f64
+        });
+        (allocated, threshold.max(proportional))
+    }
+
     /// A forked job's growth allowance takes precedence over an embedder's
     /// pacing floor. Without either, the Lisp thresholds govern collection.
-    pub(super) fn budget_override(&self) -> Option<usize> {
+    fn budget_override(&self) -> Option<usize> {
         if let Some((base, objects)) = self.job_budget {
             return Some(objects.saturating_sub(self.job_live().saturating_sub(base)).max(1));
         }
@@ -73,6 +206,19 @@ impl Accounting {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gc_cons_percentage_defers_in_proportion_without_a_cliff() {
+        assert_eq!(DEFERRAL_SCALE, 10.0, "the measured choice (VM2-GC-PACING)");
+        assert!((deferral(0.1) - 1.0).abs() < 1e-12, "GNU's default");
+        assert!((deferral(0.2) - 2.0).abs() < 1e-12);
+        assert!((deferral(0.6) - 6.0).abs() < 1e-12, "gcmh-style settings stay proportional");
+        for large in [1.8, 2.0, 1e300, f64::INFINITY] {
+            assert_eq!(deferral(large), MAX_DEFERRAL, "{large}");
+        }
+        assert_eq!(deferral(-0.5), 0.0);
+        assert_eq!(deferral(f64::NAN), 0.0);
+    }
 
     #[test]
     fn a_job_pays_for_growth_after_fork_and_overrides_the_floor() {
