@@ -4,122 +4,29 @@
 //! property vector (font.h `FONT_TYPE_INDEX` ... `FONT_EXTRA_INDEX`), a
 //! font-object followed by its name, full name, file and metrics. On the
 //! initial terminal no font opens, as on GNU's.
-use super::font_xlfd::{self, expand_wildcards};
-use super::{Fault, Leaf, Next, Out, Step, Value};
-use crate::display_host::{FontEntity, FontQuery, GlyphMetrics, OpenedFont};
-use crate::prim::leaf::Kind;
+use super::{Fault, Kind, Leaf, Next, Out, Step, Value};
+use super::face::signal;
+use super::font_host::{
+    char_font, entity_of, font_dpi, frame_pixel_size, glyph_metrics, make_entity, open,
+    open_entity, opened_of, pixel_size, query_of,
+};
+use super::font_name::{intern_prop, parse_name, parse_xlfd, unparse_xlfd};
+use super::font_record::{
+    ADSTYLE, ASCENT, AVERAGE_WIDTH, AVGWIDTH, CAPABILITY, DESCENT, DPI, EXTRA, FAMILY, FILE,
+    FOUNDRY, FULLNAME, FontKind, MAX_WIDTH, NAME, REGISTRY, SIZE, SPACE_WIDTH, check_font,
+    name_of, new_spec, property_slot, put, put_extra, slot, style_face_name, style_name, style_numeric,
+};
 use romacs_display_protocol::px;
-use std::fmt::Write;
 
-// font.h font_property_index, as record slots (the type is slot 0).
-const TYPE: usize = 1;
-const FOUNDRY: usize = 2;
-const FAMILY: usize = 3;
-const ADSTYLE: usize = 4;
-const REGISTRY: usize = 5;
-pub(crate) const WEIGHT: usize = 6;
-pub(crate) const SLANT: usize = 7;
-pub(crate) const WIDTH: usize = 8;
-const SIZE: usize = 9;
-const DPI: usize = 10;
-const SPACING: usize = 11;
-const AVGWIDTH: usize = 12;
-const EXTRA: usize = 13;
-const SPEC_SLOTS: usize = 14;
-const ENTITY_SLOTS: usize = 15;
-const NAME: usize = 15;
-const FULLNAME: usize = 16;
-const FILE: usize = 17;
-// A font-object's metrics (GNU's struct font).
-const ASCENT: usize = 18;
-const DESCENT: usize = 19;
-const MAX_WIDTH: usize = 20;
-const SPACE_WIDTH: usize = 21;
-const AVERAGE_WIDTH: usize = 22;
-const CAPABILITY: usize = 23;
-const OBJECT_SLOTS: usize = 24;
+pub(super) use super::font_host::opened_name;
+pub(crate) use super::font_host::{BACKEND, face_font, frame_font};
+pub(crate) use super::font_record::{SLANT, WEIGHT, WIDTH, style_value};
 
-/// font.c `font_property_table`'s keys in index order: the first twelve are
-/// slots, the rest live in the extra alist.
-const PROPERTIES: [&str; 15] = [":type", ":foundry", ":family", ":adstyle", ":registry", ":weight", ":slant",
-    ":width", ":size", ":dpi", ":spacing", ":avgwidth", ":lang", ":script", ":otf"];
-const EXTRA_INDEX: usize = 12;
-
-/// font.c `weight_table`, `slant_table` and `width_table`: numeric value and
-/// names, the first the canonical one.
-type StyleTable = &'static [(i64, &'static [&'static str])];
-const WEIGHTS: StyleTable = &[(0, &["thin"]), (40, &["ultra-light", "ultralight", "extra-light", "extralight"]),
-    (50, &["light"]), (55, &["semi-light", "semilight", "demilight"]), (80, &["regular", "normal", "unspecified", "book"]),
-    (100, &["medium"]), (180, &["semi-bold", "semibold", "demibold", "demi-bold", "demi"]), (200, &["bold"]),
-    (205, &["extra-bold", "extrabold", "ultra-bold", "ultrabold"]), (210, &["black", "heavy"]),
-    (250, &["ultra-heavy", "ultraheavy"])];
-const SLANTS: StyleTable = &[(0, &["reverse-oblique", "ro"]), (10, &["reverse-italic", "ri"]),
-    (100, &["normal", "r", "unspecified"]), (200, &["italic", "i", "ot"]), (210, &["oblique", "o"])];
-const WIDTHS: StyleTable = &[(50, &["ultra-condensed", "ultracondensed"]),
-    (63, &["extra-condensed", "extracondensed"]), (75, &["condensed", "compressed", "narrow"]),
-    (87, &["semi-condensed", "semicondensed", "demicondensed"]), (100, &["normal", "medium", "regular", "unspecified"]),
-    (113, &["semi-expanded", "semiexpanded", "demiexpanded"]), (125, &["expanded"]),
-    (150, &["extra-expanded", "extraexpanded"]), (200, &["ultra-expanded", "ultraexpanded", "wide"])];
-
-fn table(slot: usize) -> StyleTable {
-    match slot { WEIGHT => WEIGHTS, SLANT => SLANTS, _ => WIDTHS }
-}
-
-/// The low byte selects a style row and alias, four bits each.
-fn style_indices(n: i64) -> (usize, usize) {
-    let code = n.to_le_bytes()[0];
-    (usize::from(code >> 4), usize::from(code & 15))
-}
-fn encode(numeric: i64, row: usize, name: usize) -> Option<i64> {
-    Some((numeric << 8) | (i64::try_from(row).ok()? << 4) | i64::try_from(name).ok()?)
-}
-
-/// `font_style_to_value` with NOERROR: choose the nearest row, ties downward.
-fn style_by_number(table: StyleTable, numeric: i64) -> Option<i64> {
-    let row = table.partition_point(|(n, _)| *n < numeric);
-    let at = |i: usize| encode(table.get(i)?.0, i, 0);
-    if row == 0 || table.get(row).is_some_and(|(n, _)| *n == numeric) { return at(row); }
-    if row == table.len() || numeric - table[row - 1].0 <= table[row].0 - numeric {
-        at(row - 1)
-    } else {
-        at(row)
-    }
-}
-/// The style names `font_style_to_value` registered past TABLE's own rows,
-/// one per row, numeric value 100, as GNU appends them to its table.
-const EXTRAS: &str = "#:vm2-font-style-extras";
-fn extras(cx: &mut Leaf<'_>, slot: usize) -> Vec<String> {
-    let mut list = cx.hidden_value(&format!("{EXTRAS}-{slot}"));
-    let mut names = Vec::new();
-    while let Some((name, rest)) = cx.pair(list) { names.push(cx.symbol_name(name).unwrap_or_default()); list = rest; }
-    names
-}
-/// `font_style_to_value` for a symbol: the table's rows, then the names
-/// registered past them, exactly and then case-insensitively; with
-/// NOERROR an unknown name is registered.
-pub(crate) fn style_value(cx: &mut Leaf<'_>, slot: usize, name: &str, noerror: bool) -> Option<i64> {
-    let table = table(slot);
-    let extra = extras(cx, slot);
-    let row_of = |same: &dyn Fn(&str) -> bool| table.iter().enumerate()
-        .find_map(|(row, (numeric, names))| encode(*numeric, row, names.iter().position(|n| same(n))?))
-        .or_else(|| encode(100, table.len() + extra.iter().position(|n| same(n))?, 0));
-    if let Some(n) = row_of(&|n| n == name).or_else(|| row_of(&|n| n.eq_ignore_ascii_case(name))) { return Some(n); }
-    if !noerror { return None; }
-    let row = table.len() + extra.len();
-    let key = format!("{EXTRAS}-{slot}");
-    let mut list = Value::NIL;
-    for name in extra.iter().map(String::as_str).chain([name]).rev() {
-        let symbol = cx.intern(name);
-        list = cx.cons(symbol, list);
-    }
-    cx.set_hidden_value(&key, list);
-    encode(100, row, 0)
-}
 // FONT_WEIGHT_NAME_NUMERIC and its kin, as xfaces.c's merge_face_ref tests a
 // face's :weight, :slant or :width: whether NAME is a style KIND has.
 defsubr! { name = "romacs--font-style-p", gnu = "romacs:font", effect = Reads,
 fn romacs_font_style_p(cx, kind: Value, name: Value) {
-    let slot = match cx.symbol_name(kind)?.as_str() {
+    let slot = match cx.symbol_name_ref(kind)? {
         "weight" => WEIGHT,
         "slant" => SLANT,
         "width" => WIDTH,
@@ -127,630 +34,21 @@ fn romacs_font_style_p(cx, kind: Value, name: Value) {
     };
     if name == Value::NIL || cx.kind(name) != Kind::Symbol { return Ok(Value::NIL); }
     let name = cx.symbol_name(name)?;
-    Ok(if style_value(cx, slot, &name, false).is_some() { Value::TRUE } else { Value::NIL })
+    Ok(Value::from_bool(style_value(cx, slot, &name, false).is_some()))
 }}
 
-fn style_name(cx: &mut Leaf<'_>, slot: usize, value: Value) -> Option<String> {
-    let n = value.integer_value()?;
-    let (row, name) = style_indices(n);
-    let table = table(slot);
-    match table.get(row) {
-        Some((_, names)) => names.get(name).map(|name| (*name).to_owned()),
-        None => extras(cx, slot).into_iter().nth(row - table.len()).filter(|_| name == 0),
-    }
-}
-/// `font_style_symbolic` for a face: the style's row's first name.
-fn style_face_name(cx: &mut Leaf<'_>, slot: usize, value: Value) -> Option<String> {
-    let table = table(slot);
-    let (row, _) = style_indices(value.integer_value()?);
-    match table.get(row) {
-        Some((_, names)) => names.first().map(ToString::to_string),
-        None => style_name(cx, slot, value),
-    }
-}
-fn style_symbol(cx: &mut Leaf<'_>, slot: usize, value: Value) -> Value {
-    match style_name(cx, slot, value) { Some(name) => cx.intern(&name), None => Value::NIL }
-}
-fn style_numeric(value: Value) -> Option<i64> { value.integer_value().map(|n| n >> 8) }
-
-/// `signal_error`: `error` with MESSAGE and ARG, ARG a one-element list
-/// unless it is a proper list.
-fn signal_error(cx: &mut Leaf<'_>, message: &str, arg: Value) -> Fault {
-    let mut tail = arg;
-    let proper = loop {
-        match cx.pair(tail) { Some((_, rest)) => tail = rest, None => break tail == Value::NIL }
-    };
-    let arg = if proper { arg } else { cx.cons(arg, Value::NIL) };
-    let message = cx.string(message);
-    let data = cx.cons(message, arg);
-    Fault::Signal(cx.intern("error"), data)
-}
-fn error(_cx: &mut Leaf<'_>, message: String) -> Fault { Fault::Error(message) }
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind3 { Spec, Entity, Object }
-fn font_kind(cx: &mut Leaf<'_>, value: Value) -> Option<Kind3> {
-    let slots = cx.record_slots(value)?;
-    let (tag, count) = (*slots.first()?, slots.len());
-    [(Kind3::Spec, "font-spec", SPEC_SLOTS), (Kind3::Entity, "font-entity", ENTITY_SLOTS), (Kind3::Object, "font-object", OBJECT_SLOTS)]
-        .into_iter().find(|(_, name, len)| tag == cx.intern(name) && count == *len).map(|(kind, _, _)| kind)
-}
-fn check_font(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<Kind3, Fault> {
-    font_kind(cx, value).ok_or_else(|| Fault::Wrong("font", value))
-}
-fn check_spec(cx: &mut Leaf<'_>, value: Value) -> std::result::Result<(), Fault> {
-    if font_kind(cx, value) == Some(Kind3::Spec) { Ok(()) } else { Err(Fault::Wrong("font-spec", value)) }
-}
-fn slot(cx: &Leaf<'_>, font: Value, index: usize) -> Value {
-    cx.record_slots(font).and_then(|slots| slots.get(index).copied()).unwrap_or(Value::NIL)
-}
-fn make_font(cx: &mut Leaf<'_>, tag: &str, len: usize) -> Out {
-    let mut slots = vec![Value::NIL; len];
-    slots[0] = cx.intern(tag);
-    cx.record(slots)
-}
-fn name_of(cx: &Leaf<'_>, value: Value) -> Option<String> {
-    if value == Value::NIL { return None; }
-    if cx.kind(value) == Kind::Symbol { return cx.symbol_name(value).ok(); }
-    cx.string_view(value).ok().map(|s| String::from_utf8_lossy(s.bytes()).into_owned())
-}
-
-/// font.c `get_font_prop_index`.
-fn property_index(cx: &mut Leaf<'_>, key: Value) -> Option<usize> {
-    PROPERTIES.iter().position(|name| key == cx.intern(name))
-}
-
-/// `font_prop_validate`: VALUE regularized for property IDX, else
-/// `invalid font property`.
-fn validate(cx: &mut Leaf<'_>, idx: usize, value: Value) -> Out {
-    if value == Value::NIL { return Ok(value); }
-    let prop = cx.intern(PROPERTIES[idx]);
-    let regular = match idx {
-        // font_prop_validate_symbol
-        0..=4 | 12 | 13 => {
-            let value = if matches!(cx.kind(value), Kind::String | Kind::Bytes) {
-                let name = name_of(cx, value).unwrap_or_default();
-                cx.intern(&name)
-            } else { value };
-            if cx.kind(value) != Kind::Symbol { None }
-            else if idx == 4 { let name = cx.symbol_name(value)?.to_lowercase(); Some(cx.intern(&name)) }
-            else { Some(value) }
-        }
-        // font_prop_validate_style
-        5..=7 => {
-            let table = table(idx + 1);
-            if let Some(n) = value.integer_value() {
-                let (row, name) = style_indices(n);
-                let extra = extras(cx, idx + 1).len();
-                let valid = match table.get(row) {
-                    Some((numeric, names)) => name < names.len() && *numeric == n >> 8,
-                    None => row < table.len() + extra && name == 0 && n >> 8 == 100,
-                };
-                valid.then_some(value)
-            } else if cx.kind(value) == Kind::Symbol {
-                let name = cx.symbol_name(value)?;
-                style_value(cx, idx + 1, &name, false).map(|n| Value::integer(n).unwrap())
-            } else { None }
-        }
-        // font_prop_validate_non_neg
-        8 | 9 | 11 => {
-            let ok = value.integer_value().is_some_and(|n| n >= 0)
-                || (cx.kind(value) == Kind::Float && cx.float_value(value)? >= 0.0);
-            ok.then_some(value)
-        }
-        10 => spacing(cx, value),
-        // font_prop_validate_otf
-        _ => otf_valid(cx, value).then_some(value),
-    };
-    regular.ok_or_else(|| { let pair = cx.cons(prop, value); signal_error(cx, "invalid font property", pair) })
-}
-/// `font_prop_validate_spacing`.
-fn spacing(cx: &mut Leaf<'_>, value: Value) -> Option<Value> {
-    if value == Value::NIL || value.integer_value().is_some_and(|n| (0..=110).contains(&n)) { return Some(value); }
-    if cx.kind(value) != Kind::Symbol { return None; }
-    let name = cx.symbol_name(value).ok()?;
-    let n = match name.as_bytes() { [b'c' | b'C'] => 110, [b'm' | b'M'] => 100, [b'p' | b'P'] => 0, [b'd' | b'D'] => 90, _ => return None };
-    Some(Value::integer(n).unwrap())
-}
-fn otf_valid(cx: &Leaf<'_>, value: Value) -> bool {
-    let Some((script, mut tail)) = cx.pair(value) else { return false };
-    if cx.kind(script) != Kind::Symbol { return false; }
-    if tail == Value::NIL { return true; }
-    let Some((_, rest)) = cx.pair(tail) else { return false };
-    tail = rest;
-    for _ in 0..2 {
-        if tail == Value::NIL { return true; }
-        let Some((features, rest)) = cx.pair(tail) else { return false };
-        let mut list = features;
-        while let Some((feature, next)) = cx.pair(list) {
-            if cx.kind(feature) != Kind::Symbol { return false; }
-            list = next;
-        }
-        if list != Value::NIL { return false; }
-        tail = rest;
-    }
-    true
-}
-
-/// `font_put_extra`: replace PROP's entry, else insert it keeping the alist
-/// sorted by property name.
-fn put_extra(cx: &mut Leaf<'_>, font: Value, prop: Value, value: Value) -> std::result::Result<(), Fault> {
-    let extra = slot(cx, font, EXTRA);
-    let mut tail = extra;
-    while let Some((entry, rest)) = cx.pair(tail) {
-        if cx.pair(entry).is_some_and(|(key, _)| key == prop) { cx.setcdr(entry, value)?; return Ok(()); }
-        tail = rest;
-    }
-    cx.symbol_name(prop)?; // PROP must be a symbol.
-    let mut entries = Vec::new();
-    let mut tail = extra;
-    while let Some((entry, rest)) = cx.pair(tail) { entries.push(entry); tail = rest; }
-    // Ordered as string-lessp orders the names (font.c), not by their keys.
-    let at = entries.iter().position(|&entry| {
-        let key = cx.pair(entry).map_or(Value::NIL, |(key, _)| key);
-        cx.string_order(prop, key).is_ok_and(std::cmp::Ordering::is_lt)
-    }).unwrap_or(entries.len());
-    let entry = cx.cons(prop, value);
-    entries.insert(at, entry);
-    let list = entries.into_iter().rev().fold(tail, |rest, entry| cx.cons(entry, rest));
-    cx.record_set(font, EXTRA, list)
-}
-
-// --- font names (font.c font_parse_name and font_unparse_xlfd) ---------------
-
-/// `font_intern_prop`: "*" is nil; all digits an integer unless `FORCE_SYMBOL`.
-fn intern_prop(cx: &mut Leaf<'_>, text: &[u8], force_symbol: bool) -> Value {
-    if text == b"*" { return Value::NIL; }
-    if !force_symbol && !text.is_empty() && text.iter().all(u8::is_ascii_digit)
-        && let Some(n) = std::str::from_utf8(text).ok().and_then(|t| t.parse::<i64>().ok())
-        && let Ok(n) = Value::integer(n) {
-        return n;
-    }
-    cx.intern(&String::from_utf8_lossy(text))
-}
-/// `FONT_SET_STYLE`: NAME's value, registering a name the table lacks.
-fn set_style(cx: &mut Leaf<'_>, font: Value, slot_index: usize, name: &str) -> std::result::Result<(), Fault> {
-    let encoded = style_value(cx, slot_index, name, true).unwrap();
-    cx.record_set(font, slot_index, Value::integer(encoded).unwrap())
-}
-/// C strtod over the start of TEXT.
-fn strtod(text: &[u8]) -> (f64, usize) {
-    let end = text.iter().position(|b| !(b.is_ascii_digit() || *b == b'.')).unwrap_or(text.len());
-    (std::str::from_utf8(&text[..end]).ok().and_then(|t| t.parse().ok()).unwrap_or(0.0), end)
-}
-
-// font.c XLFD field indices.
-const XLFD_PIXEL: usize = 6;
-const XLFD_POINT: usize = 7;
-const XLFD_RESX: usize = 8;
-const XLFD_RESY: usize = 9;
-const XLFD_SPACING: usize = 10;
-const XLFD_AVGWIDTH: usize = 11;
-
-/// `font_parse_xlfd_1`: a fully specified XLFD (14 fields), else one with
-/// wildcards standing for the fields it omits.
-fn parse_xlfd_1(cx: &mut Leaf<'_>, name: &[u8], font: Value, surplus: usize) -> std::result::Result<bool, Fault> {
-    if name.is_empty() { return Ok(false); }
-    let (f, i) = font_xlfd::boundaries(name, surplus);
-    if i != 14 { return parse_partial_xlfd(cx, name, &f[..=i], font); }
-    let field = |n: usize| &name[f[n]..f[n + 1].saturating_sub(1).max(f[n])];
-    let foundry = intern_prop(cx, field(0), true);
-    cx.record_set(font, FOUNDRY, foundry)?;
-    let family = intern_prop(cx, field(1), true);
-    cx.record_set(font, FAMILY, family)?;
-    for (n, slot_index) in [(2, WEIGHT), (3, SLANT), (4, WIDTH)] {
-        let text = field(n);
-        if text == b"*" { continue; }
-        let Some(encoded) = style_value(cx, slot_index, &String::from_utf8_lossy(text), false) else { return Ok(false) };
-        cx.record_set(font, slot_index, Value::integer(encoded).unwrap())?;
-    }
-    let adstyle = intern_prop(cx, field(5), true);
-    cx.record_set(font, ADSTYLE, adstyle)?;
-    let registry = &name[f[font_xlfd::REGISTRY]..];
-    let registry = if registry == b"*-*" { Value::NIL } else { intern_prop(cx, registry, true) };
-    cx.record_set(font, REGISTRY, registry)?;
-    let pixel = intern_prop(cx, field(6), false);
-    if pixel.integer_value().is_some() {
-        cx.record_set(font, SIZE, pixel)?;
-    } else if font_kind(cx, font) == Some(Kind3::Entity) {
-        return Ok(false);
-    } else if name[f[7]..].first().is_some_and(u8::is_ascii_digit) {
-        let digits = name[f[7]..].iter().take_while(|b| b.is_ascii_digit()).count();
-        let points = std::str::from_utf8(&name[f[7]..f[7] + digits]).ok().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0) / 10.0;
-        let size = cx.float(points);
-        cx.record_set(font, SIZE, size)?;
-    }
-    let dpi = intern_prop(cx, field(9), false);
-    if dpi != Value::NIL && dpi.integer_value().is_none() { return Ok(false); }
-    cx.record_set(font, DPI, dpi)?;
-    let spacing_value = intern_prop(cx, field(10), false);
-    if spacing_value != Value::NIL {
-        match spacing(cx, spacing_value) {
-            Some(n) if n.integer_value().is_some() => cx.record_set(font, SPACING, n)?,
-            _ => return Ok(false),
-        }
-    }
-    let avg = field(11);
-    let avg = intern_prop(cx, avg.strip_prefix(b"~").unwrap_or(avg), false);
-    if avg != Value::NIL && avg.integer_value().is_none() { return Ok(false); }
-    cx.record_set(font, AVGWIDTH, avg)?;
-    Ok(true)
-}
-fn partial_fields(cx: &mut Leaf<'_>, name: &[u8], f: &[usize]) -> Option<[Value; 14]> {
-    let count = f.len() - 1;
-    let (mut props, mut wild) = ([Value::NIL; 14], false);
-    for j in 0..count {
-        let start = f[j];
-        if name.get(start) == Some(&b'*') {
-            if name.get(start + 1).is_some_and(|&b| b != b'-') { return None; }
-            wild = true;
-        } else if j + 1 < count {
-            props[j] = intern_prop(cx, &name[start..f[j + 1].saturating_sub(1).max(start)], false);
-        } else {
-            props[j] = intern_prop(cx, &name[start..f[count]], false);
-        }
-    }
-    if !wild { return None; }
-    expand_wildcards(cx, &props[..count])
-}
-
-/// `font_parse_xlfd_1`'s wildcarded branch: the fields F marks, placed by
-/// `expand_wildcards`.
-fn parse_partial_xlfd(cx: &mut Leaf<'_>, name: &[u8], f: &[usize], font: Value) -> std::result::Result<bool, Fault> {
-    if font_kind(cx, font) == Some(Kind3::Entity) { return Ok(false); }
-    let Some(props) = partial_fields(cx, name, f) else { return Ok(false) };
-    cx.record_set(font, FOUNDRY, props[0])?;
-    cx.record_set(font, FAMILY, props[1])?;
-    for (n, slot_index) in [(2, WEIGHT), (3, SLANT), (4, WIDTH)] {
-        let value = props[n];
-        if value == Value::NIL { continue; }
-        let encoded = if let Some(numeric) = value.integer_value() {
-            style_by_number(table(slot_index), numeric)
-        } else {
-            let name = cx.symbol_name(value)?;
-            style_value(cx, slot_index, &name, true)
-        };
-        let Some(encoded) = encoded else { return Ok(false) };
-        cx.record_set(font, slot_index, Value::integer(encoded).unwrap())?;
-    }
-    cx.record_set(font, ADSTYLE, props[5])?;
-    let text = |cx: &Leaf<'_>, v: Value| name_of(cx, v).unwrap_or_default();
-    let registry = match (props[font_xlfd::REGISTRY], props[font_xlfd::ENCODING]) {
-        (Value::NIL, Value::NIL) => None,
-        (Value::NIL, encoding) => Some(format!("*-{}", text(cx, encoding))),
-        (registry, Value::NIL) => Some(format!("{}-*", text(cx, registry))),
-        (registry, encoding) => Some(format!("{}-{}", text(cx, registry), text(cx, encoding))),
-    };
-    if let Some(registry) = registry { let symbol = cx.intern(&registry); cx.record_set(font, REGISTRY, symbol)?; }
-    if props[XLFD_PIXEL].integer_value().is_some() {
-        cx.record_set(font, SIZE, props[XLFD_PIXEL])?;
-    } else if let Some(point) = props[XLFD_POINT].integer_value() {
-        let size = cx.float(px::signed64(point) / 10.0);
-        cx.record_set(font, SIZE, size)?;
-    }
-    if props[XLFD_RESX].integer_value().is_some() { cx.record_set(font, DPI, props[XLFD_RESY])?; }
-    if props[XLFD_SPACING] != Value::NIL {
-        match spacing(cx, props[XLFD_SPACING]) {
-            Some(n) if n.integer_value().is_some() => cx.record_set(font, SPACING, n)?,
-            _ => return Ok(false),
-        }
-    }
-    if props[XLFD_AVGWIDTH].integer_value().is_some() { cx.record_set(font, AVGWIDTH, props[XLFD_AVGWIDTH])?; }
-    Ok(true)
-}
-
-/// `font_parse_xlfd`: again with the family taking surplus dashes.
-fn parse_xlfd(cx: &mut Leaf<'_>, name: &[u8], font: Value) -> std::result::Result<bool, Fault> {
-    if parse_xlfd_1(cx, name, font, 0)? { return Ok(true); }
-    let segments = memchr::memchr_iter(b'-', name).count();
-    Ok(segments > 14 && parse_xlfd_1(cx, name, font, segments - 14)?)
-}
-
-const FC_WEIGHTS: [&str; 14] = ["thin", "ultra-light", "light", "semi-light", "book", "medium", "normal", "semibold",
-    "demibold", "bold", "ultra-bold", "black", "heavy", "ultra-heavy"];
-
-/// An unescaped colon introduces Fontconfig properties. A dash starts the
-/// point size only when the text through the next colon is a decimal.
-fn fc_delimiter(name: &[u8]) -> Option<usize> {
-    let mut at = 0;
-    while at < name.len() {
-        match name[at] {
-            b'\\' => { at += 2; continue; }
-            b':' => return Some(at),
-            b'-' => {
-                let mut non_digits = name[at + 1..].iter().copied()
-                    .take_while(|&b| b != b':').filter(|b| !b.is_ascii_digit());
-                if matches!(non_digits.next(), None | Some(b'.')) && non_digits.next().is_none() {
-                    return Some(at);
-                }
-            }
-            _ => {}
-        }
-        at += 1;
-    }
-    None
-}
-
-fn fc_keyword(cx: &mut Leaf<'_>, font: Value, text: &str) -> std::result::Result<(), Fault> {
-    if FC_WEIGHTS.contains(&text) { return set_style(cx, font, WEIGHT, text); }
-    if ["roman", "italic", "oblique"].contains(&text) { return set_style(cx, font, SLANT, text); }
-    let spacing = match text { "charcell" => 110, "mono" => 100, "proportional" => 0, _ => return Ok(()) };
-    cx.record_set(font, SPACING, Value::expect_fixnum(spacing))
-}
-
-/// A keyword or a property (including its initial colon).
-fn fc_property(cx: &mut Leaf<'_>, font: Value, field: &[u8]) -> std::result::Result<(), Fault> {
-    let Some(eq) = memchr::memchr(b'=', field) else {
-        return fc_keyword(cx, font, &String::from_utf8_lossy(&field[1..]));
-    };
-    let prop = if &field[..eq] == b":pixelsize" { Some(8) } else {
-        let key = intern_prop(cx, &field[..eq], true);
-        property_index(cx, key)
-    };
-    let value = intern_prop(cx, &field[eq + 1..], false);
-    if let Some(idx) = prop.filter(|&idx| (1..EXTRA_INDEX).contains(&idx)) {
-        let value = validate(cx, idx, value)?;
-        cx.record_set(font, idx + 1, value)?;
-    }
-    Ok(())
-}
-
-/// `font_parse_fcname`: Fontconfig `FAMILY[-SIZE][:PROP[=VAL]]...` or GTK
-/// `FAMILY [STYLE...] [SIZE]`.
-fn parse_fcname(cx: &mut Leaf<'_>, name: &[u8], font: Value) -> std::result::Result<bool, Fault> {
-    if name.is_empty() { return Ok(false); }
-    let Some(end) = fc_delimiter(name) else {
-        parse_gtk_name(cx, name, font)?;
-        return Ok(true);
-    };
-    if end > 0 {
-        let family = intern_prop(cx, &name[..end], true);
-        cx.record_set(font, FAMILY, family)?;
-    }
-    let mut props = &name[end..];
-    if let Some(size) = props.strip_prefix(b"-") {
-        let (points, used) = strtod(size);
-        let value = cx.float(points);
-        cx.record_set(font, SIZE, value)?;
-        props = &size[used..];
-    }
-    while !props.is_empty() {
-        let end = memchr::memchr(b':', &props[1..]).map_or(props.len(), |i| i + 1);
-        fc_property(cx, font, &props[..end])?;
-        props = &props[end..];
-    }
-    Ok(true)
-}
-
-/// GTK: a trailing size, then style words, scanning backwards.
-fn parse_gtk_name(cx: &mut Leaf<'_>, mut name: &[u8], font: Value) -> std::result::Result<(), Fault> {
-    let digits = name.iter().rposition(|b| !b.is_ascii_digit()).map_or(0, |i| i + 1);
-    let mut size = None;
-    if digits < name.len() && (digits == 0 || name[digits - 1] == b' ') {
-        size = Some(strtod(&name[digits..]).0);
-        name = &name[..digits.saturating_sub(1)];
-    }
-    let (mut weight, mut slant, mut width) = (None, None, None);
-    while !name.is_empty() {
-        let mut start = name.len();
-        while start > 0 {
-            if start >= 2 && name[start - 2] == b'\\' { start -= 2; }
-            else if name[start - 1] == b' ' { break; }
-            else { start -= 1; }
-        }
-        let word = &name[start..];
-        let save = |slot: &mut Option<&'static str>, value: &'static str| if slot.is_none() { *slot = Some(value) };
-        match word {
-            b"Ultra-Light" => save(&mut weight, "ultra-light"),
-            b"Light" => save(&mut weight, "light"),
-            b"Book" => save(&mut weight, "book"),
-            b"Medium" => save(&mut weight, "medium"),
-            b"Semi-Bold" => save(&mut weight, "semi-bold"),
-            b"Bold" => save(&mut weight, "bold"),
-            b"Italic" => save(&mut slant, "italic"),
-            b"Oblique" => save(&mut slant, "oblique"),
-            b"Semi-Condensed" => save(&mut width, "semi-condensed"),
-            b"Condensed" => save(&mut width, "condensed"),
-            _ => break,
-        }
-        name = &name[..start.saturating_sub(1)];
-    }
-    if !name.is_empty() {
-        let family = intern_prop(cx, name, true);
-        cx.record_set(font, FAMILY, family)?;
-    }
-    if let Some(points) = size { let value = cx.float(points); cx.record_set(font, SIZE, value)?; }
-    for (slot_index, value) in [(WEIGHT, weight), (SLANT, slant), (WIDTH, width)] {
-        if let Some(value) = value { set_style(cx, font, slot_index, value)?; }
-    }
-    Ok(())
-}
-/// `font_parse_name`.
-fn parse_name(cx: &mut Leaf<'_>, name: &[u8], font: Value) -> std::result::Result<bool, Fault> {
-    if name.first() == Some(&b'-') || name.contains(&b'*') || name.contains(&b'?') { parse_xlfd(cx, name, font) }
-    else { parse_fcname(cx, name, font) }
-}
-
-/// `font_unparse_xlfd`, `PIXEL_SIZE` standing for a size of 0.
-fn unparse_xlfd(cx: &mut Leaf<'_>, font: Value, pixel_size: i64) -> String {
-    let [weight, slant, width] = [WEIGHT, SLANT, WIDTH].map(|index| {
-        let value = slot(cx, font, index);
-        style_name(cx, index, value).map_or("*".to_owned(), |name| name.chars().filter(|c| !matches!(c, '-' | '?' | ',' | '"')).collect())
-    });
-    let field = |index: usize, registry: bool| match name_of(cx, slot(cx, font, index)) {
-        None => if registry { "*-*".to_owned() } else { "*".to_owned() },
-        Some(name) if registry && !name.contains('-') => format!("{name}{}-*", if name.ends_with('*') { "" } else { "*" }),
-        Some(name) => name,
-    };
-    let size = slot(cx, font, SIZE);
-    let pixel = if let Some(n) = size.integer_value() {
-        let v = if n > 0 { n } else { pixel_size };
-        if v > 0 { format!("{v}-*") } else { "*-*".to_owned() }
-    } else if let Ok(points) = cx.float_value(size) { format!("*-{:.0}", points * 10.0) } else { "*-*".to_owned() };
-    let dpi = slot(cx, font, DPI).integer_value().map_or("*-*".to_owned(), |v| format!("{v}-{v}"));
-    let spacing = slot(cx, font, SPACING).integer_value().map_or("*", |n| match n { ..=0 => "p", 1..=90 => "d", 91..=100 => "m", _ => "c" });
-    let avg = slot(cx, font, AVGWIDTH).integer_value().map_or("*".to_owned(), |n| n.to_string());
-    format!("-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}-{}", field(FOUNDRY, false), field(FAMILY, false), weight, slant,
-        width, field(ADSTYLE, false), pixel, dpi, spacing, avg, field(REGISTRY, true))
-}
-/// `font_unparse_fcname`.
-fn unparse_fcname(cx: &mut Leaf<'_>, font: Value, pixel_size: i64) -> String {
-    let mut name = name_of(cx, slot(cx, font, FAMILY)).unwrap_or_default();
-    let size = slot(cx, font, SIZE);
-    if let Some(n) = size.integer_value() {
-        let pixels = if n != 0 { n } else { pixel_size };
-        if pixels > 0 { let _ = write!(name, ":pixelsize={pixels}"); }
-    } else if let Ok(points) = cx.float_value(size) {
-        let points = px::truncate64(points);
-        if points > 0 {
-            if !name.is_empty() { name.push('-'); }
-            let _ = write!(name, "{points}");
-        }
-    }
-    if let Some(foundry) = name_of(cx, slot(cx, font, FOUNDRY)) { let _ = write!(name, ":foundry={foundry}"); }
-    for (index, key) in [(WEIGHT, "weight"), (SLANT, "slant"), (WIDTH, "width")] {
-        let value = slot(cx, font, index);
-        if let Some(style) = style_name(cx, index, value) { let _ = write!(name, ":{key}={style}"); }
-    }
-    if let Some(dpi) = slot(cx, font, DPI).integer_value() { let _ = write!(name, ":dpi={dpi}"); }
-    if let Some(spacing) = slot(cx, font, SPACING).integer_value() { let _ = write!(name, ":spacing={spacing}"); }
-    if let Some(avg) = slot(cx, font, AVGWIDTH).integer_value() {
-        name.push_str(if avg == 0 { ":scalable=true" } else { ":scalable=false" });
-    }
-    name
-}
-
-// --- the display's fonts as entities and objects ------------------------------
-
-/// The backend GNU's pgtk build reports for its fonts (`font-backend`).
-pub(crate) const BACKEND: &str = "ftcrhb";
-
-fn entity_slots(cx: &mut Leaf<'_>, entity: &FontEntity, slots: &mut [Value]) {
-    slots[TYPE] = cx.intern(BACKEND);
-    slots[FOUNDRY] = entity.foundry.as_deref().map_or(Value::NIL, |name| cx.intern(name));
-    slots[FAMILY] = cx.intern(&entity.family);
-    slots[REGISTRY] = cx.intern(&entity.registry);
-    for (index, numeric) in [(WEIGHT, entity.weight), (SLANT, entity.slant), (WIDTH, entity.width)] {
-        slots[index] = style_by_number(table(index), numeric).map_or(Value::NIL, Value::expect_fixnum);
-    }
-    slots[SIZE] = Value::integer(0).unwrap();
-    slots[SPACING] = entity.spacing.map_or(Value::NIL, |n| Value::integer(n).unwrap());
-    slots[AVGWIDTH] = Value::integer(0).unwrap();
-    // ftfont.c keeps the face's file and index as :font-entity.
-    let file = cx.string(&entity.file);
-    let place = cx.cons(file, Value::integer(entity.index).unwrap());
-    let key = cx.intern(":font-entity");
-    let entry = cx.cons(key, place);
-    slots[EXTRA] = cx.cons(entry, Value::NIL);
-}
-fn make_entity(cx: &mut Leaf<'_>, entity: &FontEntity) -> Out {
-    let mut slots = vec![Value::NIL; ENTITY_SLOTS];
-    slots[0] = cx.intern("font-entity");
-    entity_slots(cx, entity, &mut slots);
-    cx.record(slots)
-}
-/// The entity behind ENTITY's record, read back from its slots.
-fn entity_of(cx: &mut Leaf<'_>, font: Value) -> Option<FontEntity> {
-    let key = cx.intern(":font-entity");
-    let mut extra = slot(cx, font, EXTRA);
-    let mut place = None;
-    while let Some((entry, rest)) = cx.pair(extra) {
-        if let Some((k, v)) = cx.pair(entry) && k == key { place = cx.pair(v); }
-        extra = rest;
-    }
-    let (file, index) = place?;
-    Some(FontEntity {
-        foundry: name_of(cx, slot(cx, font, FOUNDRY)),
-        family: name_of(cx, slot(cx, font, FAMILY))?,
-        weight: style_numeric(slot(cx, font, WEIGHT))?,
-        slant: style_numeric(slot(cx, font, SLANT))?,
-        width: style_numeric(slot(cx, font, WIDTH))?,
-        spacing: slot(cx, font, SPACING).integer_value(),
-        registry: name_of(cx, slot(cx, font, REGISTRY)).unwrap_or_default(),
-        file: name_of(cx, file)?,
-        index: u32::try_from(index.integer_value()?).ok()?,
-    })
-}
-/// OPENED's font-object: the one made when the display first opened that
-/// font at that size, as font.c `font_open_entity` returns the object on the
-/// entity's list, else a new one, kept. So a font asked for again (by
-/// `char-displayable-p` in a mode line, at every redisplay) costs a lookup,
-/// not a record, two names and its OpenType tables.
-fn font_object(cx: &mut Leaf<'_>, opened: &OpenedFont) -> Out {
-    if let Some(object) = cx.cached_font_object(&opened.entity, opened.pixel_size) { return Ok(object); }
-    let object = make_object(cx, opened)?;
-    cx.cache_font_object(opened.entity.clone(), opened.pixel_size, object);
-    Ok(object)
-}
-
-/// `font_build_object`: the opened font's record, named as GNU names it.
-fn make_object(cx: &mut Leaf<'_>, opened: &OpenedFont) -> Out {
-    let mut slots = vec![Value::NIL; OBJECT_SLOTS];
-    slots[0] = cx.intern("font-object");
-    entity_slots(cx, &opened.entity, &mut slots);
-    let object = cx.record(slots)?;
-    let xlfd = unparse_xlfd(cx, object, opened.pixel_size);
-    let full = unparse_fcname(cx, object, opened.pixel_size);
-    let integer = |n: i64| Value::integer(n).unwrap();
-    let name = cx.font_name_string(&xlfd)?;
-    let full = cx.string(&full);
-    let file = cx.string(&opened.entity.file);
-    // font-info's CAPABILITY, (opentype GSUB . GPOS) as hbfont.c gives it.
-    let gsub = otf_list(cx, &opened.otf.0);
-    let gpos = otf_list(cx, &opened.otf.1);
-    let tables = cx.cons(gsub, gpos);
-    let format = cx.intern("opentype");
-    let capability = cx.cons(format, tables);
-    for (index, value) in [(SIZE, integer(opened.pixel_size)), (NAME, name), (FULLNAME, full), (FILE, file),
-        (ASCENT, integer(opened.ascent)), (DESCENT, integer(opened.descent)), (MAX_WIDTH, integer(opened.max_width)),
-        (SPACE_WIDTH, integer(opened.space_width)), (AVERAGE_WIDTH, integer(opened.average_width)), (CAPABILITY, capability)] {
-        cx.record_set(object, index, value)?;
-    }
-    Ok(object)
-}
-
-/// ((SCRIPT (LANGSYS FEATURE ...) ...) ...), each tag a symbol.
-fn otf_list(cx: &mut Leaf<'_>, table: &crate::OtfTable) -> Value {
-    let mut scripts = Vec::new();
-    for (script, langs) in table {
-        let mut entries = Vec::new();
-        for (lang, features) in langs {
-            let mut list = Value::NIL;
-            for feature in features.iter().rev() { let tag = cx.intern(feature); list = cx.cons(tag, list); }
-            let lang = lang.as_deref().map_or(Value::NIL, |tag| cx.intern(tag));
-            entries.push(cx.cons(lang, list));
-        }
-        let list = cx.list(&entries);
-        let tag = cx.intern(script);
-        scripts.push(cx.cons(tag, list));
-    }
-    cx.list(&scripts)
-}
-
-/// The query FONT's properties make (`font_list_entities`).
-fn query_of(cx: &Leaf<'_>, font: Value) -> FontQuery {
-    FontQuery {
-        family: name_of(cx, slot(cx, font, FAMILY)),
-        foundry: name_of(cx, slot(cx, font, FOUNDRY)),
-        weight: style_numeric(slot(cx, font, WEIGHT)),
-        slant: style_numeric(slot(cx, font, SLANT)),
-        width: style_numeric(slot(cx, font, WIDTH)),
-        spacing: slot(cx, font, SPACING).integer_value(),
-        registry: name_of(cx, slot(cx, font, REGISTRY)),
-    }
-}
 /// `font_parse_family_registry` over a fresh spec, as `Fset_fontset_font` takes
 /// a (FAMILY . REGISTRY) cons: FAMILY may hold a foundry, REGISTRY an
 /// encoding.
 pub(super) fn spec_from_family_registry(cx: &mut Leaf<'_>, family: Value, registry: Value) -> Out {
-    let spec = make_font(cx, "font-spec", SPEC_SLOTS)?;
+    let spec = new_spec(cx)?;
     if family != Value::NIL {
         let text = cx.string_text(family).map_err(|_| Fault::Wrong("stringp", family))?;
-        let (foundry, name) = match text.split_once('-') { Some((foundry, name)) => (Some(foundry.to_string()), name.to_string()), None => (None, text) };
-        if let Some(foundry) = foundry {
+        let name = if let Some((foundry, name)) = text.split_once('-') {
             let value = intern_prop(cx, foundry.as_bytes(), true);
             cx.record_set(spec, FOUNDRY, value)?;
-        }
+            name
+        } else { &text };
         let value = intern_prop(cx, name.as_bytes(), true);
         cx.record_set(spec, FAMILY, value)?;
     }
@@ -765,10 +63,10 @@ pub(super) fn spec_from_family_registry(cx: &mut Leaf<'_>, family: Value, regist
 
 /// `(font-spec :name NAME)`.
 pub(super) fn spec_from_name(cx: &mut Leaf<'_>, name: Value) -> Out {
-    let spec = make_font(cx, "font-spec", SPEC_SLOTS)?;
+    let spec = new_spec(cx)?;
     let text = cx.string_text(name)?;
     if !parse_name(cx, text.as_bytes(), spec)? {
-        return Err(signal_error(cx, "Invalid font name", name));
+        return Err(signal(cx, "Invalid font name", name));
     }
     let key = cx.intern(":name");
     put_extra(cx, spec, key, name)?;
@@ -776,7 +74,7 @@ pub(super) fn spec_from_name(cx: &mut Leaf<'_>, name: Value) -> Out {
 }
 
 pub(super) fn is_spec(cx: &mut Leaf<'_>, value: Value) -> bool {
-    font_kind(cx, value) == Some(Kind3::Spec)
+    FontKind::of(cx, value) == Some(FontKind::Spec)
 }
 
 /// A symbol's list, or the one symbol: an `:otf' feature or `:lang' value.
@@ -808,18 +106,16 @@ fn otf_spec(cx: &Leaf<'_>, value: Value) -> Option<romacs_layout_input::OtfSpec>
     let (langsys, rest) = cx.pair(rest).unwrap_or((Value::NIL, Value::NIL));
     let (gsub, rest) = cx.pair(rest).unwrap_or((Value::NIL, Value::NIL));
     let (gpos, _) = cx.pair(rest).unwrap_or((Value::NIL, Value::NIL));
-    Some(romacs_layout_input::OtfSpec { script, langsys: name_of(cx, langsys).filter(|_| langsys != Value::NIL), gsub: otf_features(cx, gsub), gpos: otf_features(cx, gpos) })
+    Some(romacs_layout_input::OtfSpec { script, langsys: name_of(cx, langsys), gsub: otf_features(cx, gsub), gpos: otf_features(cx, gpos) })
 }
 
 /// A font-spec reduced to a font-def, its charsets left for the caller.
-pub(super) fn font_def_of(cx: &mut Leaf<'_>, spec: Value) -> std::result::Result<romacs_layout_input::FontDef, Fault> {
-    let text = |cx: &Leaf<'_>, index| { let value = slot(cx, spec, index); (value != Value::NIL).then(|| name_of(cx, value)).flatten() };
-    let style = |cx: &mut Leaf<'_>, index| { let value = slot(cx, spec, index); (value != Value::NIL).then(|| style_name(cx, index, value)).flatten() };
-    let (weight, slant, width) = (style(cx, WEIGHT), style(cx, SLANT), style(cx, WIDTH));
+pub(super) fn font_def_of(cx: &mut Leaf<'_>, spec: Value) -> Result<romacs_layout_input::FontDef, Fault> {
+    let [weight, slant, width] = [WEIGHT, SLANT, WIDTH].map(|i| style_name(cx, i, slot(cx, spec, i)));
     let mut def = romacs_layout_input::FontDef {
-        family: text(cx, FAMILY),
-        foundry: text(cx, FOUNDRY),
-        registry: text(cx, REGISTRY).map(|registry| registry.to_lowercase()),
+        family: name_of(cx, slot(cx, spec, FAMILY)),
+        foundry: name_of(cx, slot(cx, spec, FOUNDRY)),
+        registry: name_of(cx, slot(cx, spec, REGISTRY)).map(|registry| registry.to_lowercase()),
         name: unparse_xlfd(cx, spec, 0),
         weight: weight.as_deref().map(romacs_face::attr::css_weight),
         width: width.as_deref().map(romacs_face::attr::width_class),
@@ -849,12 +145,12 @@ pub(super) fn font_def_of(cx: &mut Leaf<'_>, spec: Value) -> std::result::Result
 
 /// A new fontset's NAME, in XLFD format: its registry, `fontset-*`, the
 /// short alias, and the name with registry iso8859-1, its ASCII font.
-pub(super) fn fontset_name_parts(cx: &mut Leaf<'_>, name: &str) -> std::result::Result<(String, String), Fault> {
-    let spec = make_font(cx, "font-spec", SPEC_SLOTS)?;
-    if !parse_xlfd(cx, name.as_bytes(), spec)? { return Err(error(cx, "Fontset name must be in XLFD format".into())); }
+pub(super) fn fontset_name_parts(cx: &mut Leaf<'_>, name: &str) -> Result<(String, String), Fault> {
+    let spec = new_spec(cx)?;
+    if !parse_xlfd(cx, name.as_bytes(), spec)? { return Err(Fault::Error("Fontset name must be in XLFD format".into())); }
     let short = name_of(cx, slot(cx, spec, REGISTRY)).unwrap_or_default();
     if !short.starts_with("fontset-") || short.len() < 9 {
-        return Err(error(cx, "Registry field of fontset name must be \"fontset-*\"".into()));
+        return Err(Fault::Error("Registry field of fontset name must be \"fontset-*\"".into()));
     }
     let registry = cx.intern("iso8859-1");
     cx.record_set(spec, REGISTRY, registry)?;
@@ -862,108 +158,34 @@ pub(super) fn fontset_name_parts(cx: &mut Leaf<'_>, name: &str) -> std::result::
     Ok((short, ascii))
 }
 
-/// The XLFD name of the font a def was realized to.
-pub(super) fn opened_name(cx: &mut Leaf<'_>, font: &romacs_layout_input::OpenedDefFont) -> std::result::Result<Option<String>, Fault> {
-    let Some(opened) = cx.with_font_host(|host| host.opened_def_font(font)).flatten() else { return Ok(None) };
-    let object = font_object(cx, &opened)?;
-    Ok(name_of(cx, slot(cx, object, NAME)))
-}
-
-fn font_dpi(cx: &Leaf<'_>, font: Value) -> f64 {
-    px::signed64(slot(cx, font, DPI).integer_value().unwrap_or(96))
-}
-
-/// `font_pixel_size`: an integer size, else points at the frame's 96 dpi.
-fn pixel_size(cx: &Leaf<'_>, font: Value, default: i64) -> i64 {
-    let size = slot(cx, font, SIZE);
-    if let Some(n) = size.integer_value() { return if n > 0 { n } else { default }; }
-    match cx.float_value(size) {
-        Ok(points) => px::truncate64(points * font_dpi(cx, font) / 72.0 + 0.5),
-        Err(_) => default,
-    }
-}
-/// The default face's pixel size, as GNU's frame font's.
-fn frame_pixel_size(cx: &Leaf<'_>) -> std::result::Result<i64, Fault> {
-    Ok(px::truncate(cx.default_font_request()?.pixel_size.round()))
-}
-/// `font_open_entity` and friends: FONT (spec, entity or object) opened on
-/// the display, a spec filled from the default face as `font_load_for_lface`
-/// does. None when nothing matches or opens.
-fn open(cx: &mut Leaf<'_>, font: Value) -> std::result::Result<Option<Value>, Fault> {
-    let kind = check_font(cx, font)?;
-    if kind == Kind3::Object { return Ok(Some(font)); }
-    let default = frame_pixel_size(cx)?;
-    let size = pixel_size(cx, font, default);
-    let entity = if kind == Kind3::Entity { entity_of(cx, font) } else {
-        let mut query = query_of(cx, font);
-        if query.family.is_none() { query.family = Some(cx.default_font_request()?.family); }
-        cx.with_font_host(|host| host.list_fonts(&query).into_iter().next()).flatten()
-    };
-    let Some(entity) = entity else { return Ok(None) };
-    match cx.with_font_host(|host| host.open_font(&entity, size)).flatten() {
-        Some(opened) => Ok(Some(font_object(cx, &opened)?)),
-        None => Ok(None),
-    }
-}
-
-/// The frame's font's name while the frame is on a display: the default
-/// face's font, the one its ASCII characters draw with.
-pub(crate) fn frame_font(cx: &mut Leaf<'_>) -> std::result::Result<Option<String>, Fault> {
-    face_font(cx, "default", ' ')
-}
-
-/// xfaces.c `Fface_font` on a display: the name of the font the face FACE
-/// draws CH with, as painting resolves it from the face's family and
-/// pixel size. None without a display, or for a face painting cannot
-/// realize.
-pub(crate) fn face_font(cx: &mut Leaf<'_>, face: &str, ch: char) -> std::result::Result<Option<String>, Fault> {
-    if !cx.has_font_host() { return Ok(None); }
-    let Ok(request) = cx.face_font_request(face) else { return Ok(None) };
-    let key = request.key();
-    if ch == ' ' && let Some(name) = cx.cached_face_font(&key) { return Ok(Some(name)); }
-    let Some((opened, _)) = cx.with_font_host(|host| host.char_font(&request, ch)).flatten() else { return Ok(None) };
-    // font_build_object's name: the entity's XLFD at the opened size.
-    let entity = make_entity(cx, &opened.entity)?;
-    let name = unparse_xlfd(cx, entity, opened.pixel_size);
-    if ch == ' ' { cx.cache_face_font(key, name.clone()); }
-    Ok(Some(name))
-}
-
-// --- primitives -----------------------------------------------------------------
-
 defsubr! { name = "fontp", gnu = "font.c:3999", effect = Reads,
 fn fontp(cx, object: Value; optional extra_type: Value) {
-    let kind = font_kind(cx, object);
-    let want = if extra_type == Value::NIL { return Ok(if kind.is_some() { Value::TRUE } else { Value::NIL }) }
-        else if extra_type == cx.intern("font-spec") { Kind3::Spec }
-        else if extra_type == cx.intern("font-entity") { Kind3::Entity }
-        else if extra_type == cx.intern("font-object") { Kind3::Object }
-        else { return Err(Fault::Wrong("font-extra-type", extra_type)) };
-    Ok(if kind == Some(want) { Value::TRUE } else { Value::NIL })
+    let kind = FontKind::of(cx, object);
+    if extra_type == Value::NIL { return Ok(Value::from_bool(kind.is_some())); }
+    let want = FontKind::from_tag(cx, extra_type).ok_or_else(|| Fault::Wrong("font-extra-type", extra_type))?;
+    Ok(Value::from_bool(kind == Some(want)))
 }}
 
 defsubr! { name = "font-spec", gnu = "font.c:4018", effect = Reads,
 fn font_spec(cx; rest args) {
-    let spec = make_font(cx, "font-spec", SPEC_SLOTS)?;
+    let spec = new_spec(cx)?;
     let name_key = cx.intern(":name");
     for pair in args.chunks(2) {
         let key = pair[0];
         if cx.kind(key) != Kind::Symbol { return Err(Fault::Wrong("symbolp", key)); }
         let Some(&value) = pair.get(1) else {
             let name = cx.symbol_name(key)?;
-            return Err(error(cx, format!("No value for key ‘{name}’")));
+            return Err(Fault::Error(format!("No value for key ‘{name}’")));
         };
         if key == name_key {
             let text = cx.string_view(value)?;
             if !parse_name(cx, text.bytes(), spec)? {
-                return Err(error(cx, format!("Invalid font name: {}", String::from_utf8_lossy(text.bytes()))));
+                return Err(Fault::Error(format!("Invalid font name: {}", String::from_utf8_lossy(text.bytes()))));
             }
             put_extra(cx, spec, key, value)?;
-        } else if let Some(idx) = property_index(cx, key) {
-            let value = validate(cx, idx, value)?;
-            if idx < EXTRA_INDEX { cx.record_set(spec, idx + 1, value)?; } else { put_extra(cx, spec, key, value)?; }
         } else {
-            put_extra(cx, spec, key, value)?;
+            let index = property_slot(cx, key);
+            put(cx, spec, key, index, value)?;
         }
     }
     Ok(spec)
@@ -973,10 +195,10 @@ defsubr! { name = "font-get", gnu = "font.c:4210", effect = Reads,
 fn font_get(cx, font: Value, key: Value) {
     let kind = check_font(cx, font)?;
     if cx.kind(key) != Kind::Symbol { return Err(Fault::Wrong("symbolp", key)); }
-    match property_index(cx, key) {
-        Some(idx @ 5..=7) => { let value = slot(cx, font, idx + 1); return Ok(style_symbol(cx, idx + 1, value)); }
-        Some(idx) if idx < EXTRA_INDEX => return Ok(slot(cx, font, idx + 1)),
-        _ => {}
+    if let Some(index) = property_slot(cx, key).filter(|&i| i < EXTRA) {
+        let value = slot(cx, font, index);
+        if !(WEIGHT..=WIDTH).contains(&index) { return Ok(value); }
+        return Ok(style_name(cx, index, value).map_or(Value::NIL, |name| cx.intern(&name)));
     }
     let mut extra = slot(cx, font, EXTRA);
     while let Some((entry, rest)) = cx.pair(extra) {
@@ -985,7 +207,7 @@ fn font_get(cx, font: Value, key: Value) {
     }
     // A font-object answers its OpenType capability, (GSUB . GPOS); Romacs's
     // fonts have no combining capability of their own.
-    if kind == Kind3::Object && key == cx.intern(":otf") {
+    if kind == FontKind::Object && key == cx.intern(":otf") {
         return Ok(cx.pair(slot(cx, font, CAPABILITY)).map_or(Value::NIL, |(_, tables)| tables));
     }
     Ok(Value::NIL)
@@ -993,43 +215,36 @@ fn font_get(cx, font: Value, key: Value) {
 
 defsubr! { name = "font-put", gnu = "font.c:4358", effect = Global,
 fn font_put(cx, font: Value, prop: Value, val: Value) {
-    match property_index(cx, prop) {
-        Some(idx) if idx < EXTRA_INDEX => {
-            check_spec(cx, font)?;
-            let value = validate(cx, idx, val)?;
-            cx.record_set(font, idx + 1, value)?;
-        }
-        idx => {
-            if [":name", ":script", ":lang", ":otf"].iter().any(|name| prop == cx.intern(name)) { check_spec(cx, font)?; }
-            else { check_font(cx, font)?; }
-            let value = match idx { Some(idx) => validate(cx, idx, val)?, None => val };
-            put_extra(cx, font, prop, value)?;
-        }
+    let index = property_slot(cx, prop);
+    if index.is_some() || prop == cx.intern(":name") {
+        FontKind::Spec.require(cx, font)?;
+    } else {
+        check_font(cx, font)?;
     }
+    put(cx, font, prop, index, val)?;
     Ok(val)
 }}
 
 defsubr! { name = "list-fonts", gnu = "font.c:4394", effect = Reads,
 fn list_fonts(cx, font_spec: Value; optional frame: Value, num: Value, prefer: Value) {
     cx.windows().check_live_frame(frame)?;
-    check_spec(cx, font_spec)?;
+    FontKind::Spec.require(cx, font_spec)?;
     let limit = if num == Value::NIL { usize::MAX } else {
         let n = num.integer_value().ok_or_else(|| Fault::Wrong("fixnump", num))?;
         if n <= 0 { return Ok(Value::NIL); }
         usize::try_from(n).unwrap_or(usize::MAX)
     };
-    if prefer != Value::NIL { check_spec(cx, prefer)?; }
+    if prefer != Value::NIL { FontKind::Spec.require(cx, prefer)?; }
     let query = query_of(cx, font_spec);
     let entities = cx.with_font_host(|host| host.list_fonts(&query)).unwrap_or_default();
-    let mut list = Vec::new();
-    for entity in entities.iter().take(limit) { list.push(make_entity(cx, entity)?); }
+    let list = entities.iter().take(limit).map(|entity| make_entity(cx, entity)).collect::<Result<Vec<_>, _>>()?;
     Ok(cx.list(&list))
 }}
 
 defsubr! { name = "find-font", gnu = "font.c:4466", effect = Reads,
 fn find_font(cx, font_spec: Value; optional frame: Value) {
     cx.windows().check_live_frame(frame)?;
-    check_spec(cx, font_spec)?;
+    FontKind::Spec.require(cx, font_spec)?;
     let query = query_of(cx, font_spec);
     let first = cx.with_font_host(|host| host.list_fonts(&query).into_iter().next()).flatten();
     match first { Some(entity) => make_entity(cx, &entity), None => Ok(Value::NIL) }
@@ -1048,9 +263,9 @@ defsubr! { name = "font-xlfd-name", gnu = "font.c:4478", effect = Reads,
 fn font_xlfd_name(cx, font: Value; optional fold_wildcards: Value, _long_xlfds: Value) {
     let kind = check_font(cx, font)?;
     let mut name = match (kind, name_of(cx, slot(cx, font, NAME))) {
-        (Kind3::Object, Some(name)) if name.starts_with('-') => name,
+        (FontKind::Object, Some(name)) if name.starts_with('-') => name,
         _ => {
-            let pixels = if kind == Kind3::Object { slot(cx, font, SIZE).integer_value().unwrap_or(0) } else { 0 };
+            let pixels = if kind == FontKind::Object { slot(cx, font, SIZE).integer_value().unwrap_or(0) } else { 0 };
             let name = unparse_xlfd(cx, font, pixels);
             if name.len() >= 256 && _long_xlfds == Value::NIL { return Ok(Value::NIL); }
             name
@@ -1062,30 +277,13 @@ fn font_xlfd_name(cx, font: Value; optional fold_wildcards: Value, _long_xlfds: 
     Ok(cx.string(&name))
 }}
 
-/// `CHECK_FONT_GET_OBJECT`.
-fn check_object(cx: &mut Leaf<'_>, font: Value) -> std::result::Result<(), Fault> {
-    if font_kind(cx, font) == Some(Kind3::Object) { Ok(()) } else { Err(Fault::Wrong("font-object", font)) }
-}
-
-/// The `OpenedFont` a font-object is.
-fn opened_of(cx: &mut Leaf<'_>, font: Value) -> Option<OpenedFont> {
-    let entity = entity_of(cx, font)?;
-    let size = slot(cx, font, SIZE).integer_value()?;
-    cx.with_font_host(|host| host.open_font(&entity, size)).flatten()
-}
-
 defsubr! { name = "query-font", gnu = "font.c:5277", effect = Reads,
 fn query_font(cx, font_object: Value) {
-    check_object(cx, font_object)?;
-    let capability = slot(cx, font_object, CAPABILITY);
-    let items: Vec<Value> = [NAME, FILE, SIZE, MAX_WIDTH, ASCENT, DESCENT, SPACE_WIDTH, AVERAGE_WIDTH].iter().map(|&index| slot(cx, font_object, index)).chain([capability]).collect();
+    FontKind::Object.require(cx, font_object)?;
+    let items = [NAME, FILE, SIZE, MAX_WIDTH, ASCENT, DESCENT, SPACE_WIDTH, AVERAGE_WIDTH, CAPABILITY]
+        .map(|index| slot(cx, font_object, index));
     Ok(cx.vector(&items))
 }}
-
-fn glyph_metrics(cx: &mut Leaf<'_>, font: &OpenedFont, code: u32) -> Option<GlyphMetrics> {
-    let c = char::from_u32(code)?;
-    cx.with_font_host(|host| host.glyph_metrics(font, c)).flatten()
-}
 
 defsubr! { name = "font-has-char-p", gnu = "font.c:5335", effect = Reads,
 fn font_has_char_p(cx, font: Value, ch: Value; optional frame: Value) {
@@ -1101,7 +299,7 @@ fn font_has_char_p(cx, font: Value, ch: Value; optional frame: Value) {
 // 120, as in GNU.
 defsubr! { name = "open-font", gnu = "font.c:5242", effect = Reads,
 fn open_font(cx, font_entity: Value; optional size: Value, frame: Value) {
-    if font_kind(cx, font_entity) != Some(Kind3::Entity) { return Err(Fault::Wrong("font-entity", font_entity)); }
+    FontKind::Entity.require(cx, font_entity)?;
     cx.face_frame(frame, true)?;
     let pixels = if size == Value::NIL {
         // An entity without a size opens at the frame's, as ftcrfont_open.
@@ -1118,10 +316,7 @@ fn open_font(cx, font_entity: Value; optional size: Value, frame: Value) {
         if pixels == 0 { 120 } else { pixels }
     };
     let Some(entity) = entity_of(cx, font_entity) else { return Ok(Value::NIL) };
-    match cx.with_font_host(|host| host.open_font(&entity, pixels)).flatten() {
-        Some(opened) => font_object(cx, &opened),
-        None => Ok(Value::NIL),
-    }
+    Ok(open_entity(cx, &entity, pixels)?.unwrap_or(Value::NIL))
 }}
 
 /// `font_match_p`'s style and size test: FONT differs from SPEC in nothing
@@ -1157,10 +352,10 @@ fn otf_features_match(table: &crate::OtfTable, spec: &romacs_layout_input::OtfSp
 
 defsubr! { name = "font-match-p", gnu = "font.c:5492", effect = Reads,
 fn font_match_p(cx, spec: Value, font: Value) {
-    check_spec(cx, spec)?;
-    check_font(cx, font)?;
+    FontKind::Spec.require(cx, spec)?;
+    let is_object = check_font(cx, font)? == FontKind::Object;
     if !matches_spec(cx, spec, font) { return Ok(Value::NIL); }
-    let (mut extra, is_object) = (slot(cx, spec, EXTRA), font_kind(cx, font) == Some(Kind3::Object));
+    let mut extra = slot(cx, spec, EXTRA);
     while let Some((pair, rest)) = cx.pair(extra) {
         extra = rest;
         let Some((key, value)) = cx.pair(pair) else { continue };
@@ -1171,20 +366,7 @@ fn font_match_p(cx, spec: Value, font: Value) {
                 let Some(chars) = script_chars(cx, table, value) else { continue };
                 if !is_object { return Ok(Value::NIL); }
                 let Some(opened) = opened_of(cx, font) else { return Ok(Value::NIL) };
-                let has = |cx: &mut Leaf<'_>, c: Value| script_code(c).and_then(|code| glyph_metrics(cx, &opened, code)).is_some();
-                // A list wants every character, a vector one of them.
-                let ok = if let Ok(any) = cx.vector_values(chars) {
-                    any.is_empty() || any.into_iter().any(|c| has(cx, c))
-                } else {
-                    let mut list = chars;
-                    let mut all = true;
-                    while let Some((c, more)) = cx.pair(list) {
-                        list = more;
-                        all = all && has(cx, c);
-                    }
-                    all
-                };
-                if !ok { return Ok(Value::NIL); }
+                if !script_matches(cx, &opened, chars) { return Ok(Value::NIL); }
             }
             Some(":otf") => {
                 if !is_object { return Ok(Value::NIL); }
@@ -1197,6 +379,19 @@ fn font_match_p(cx, spec: Value, font: Value) {
     }
     Ok(Value::TRUE)
 }}
+
+/// A script list requires every character, a vector any one of them.
+fn script_matches(cx: &mut Leaf<'_>, opened: &crate::OpenedFont, mut chars: Value) -> bool {
+    let has = |cx: &mut Leaf<'_>, c| script_code(c).and_then(|code| glyph_metrics(cx, opened, code)).is_some();
+    if let Ok(any) = cx.vector_values(chars) {
+        return any.is_empty() || any.into_iter().any(|c| has(cx, c));
+    }
+    while let Some((c, more)) = cx.pair(chars) {
+        if !has(cx, c) { return false; }
+        chars = more;
+    }
+    true
+}
 
 /// Representative characters use the low word of an integer in the script table.
 fn script_code(value: Value) -> Option<u32> {
@@ -1216,17 +411,16 @@ defsubr! { name = "font-face-attributes", gnu = "font.c:4278", effect = Reads,
 fn font_face_attributes(cx, font: Value; optional frame: Value) {
     cx.face_frame(frame, true)?;
     let font = if matches!(cx.kind(font), Kind::String | Kind::Bytes) {
-        let spec = make_font(cx, "font-spec", SPEC_SLOTS)?;
+        let spec = new_spec(cx)?;
         let text = cx.string_text(font)?;
-        if !parse_name(cx, text.as_bytes(), spec)? { return Err(signal_error(cx, "Invalid font name", font)); }
+        if !parse_name(cx, text.as_bytes(), spec)? { return Err(signal(cx, "Invalid font name", font)); }
         spec
-    } else if font_kind(cx, font).is_some() { font } else { return Err(signal_error(cx, "Invalid font object", font)); };
-    let mut items = Vec::new();
+    } else if FontKind::of(cx, font).is_some() { font } else { return Err(signal(cx, "Invalid font object", font)); };
+    let mut items = Vec::with_capacity(10);
     let family = slot(cx, font, FAMILY);
     if family != Value::NIL {
-        items.push(cx.intern(":family"));
         let name = name_of(cx, family).unwrap_or_default();
-        items.push(cx.string(&name));
+        items.extend([cx.intern(":family"), cx.string(&name)]);
     }
     let size = slot(cx, font, SIZE);
     let height = if let Some(pixels) = size.integer_value() {
@@ -1234,14 +428,11 @@ fn font_face_attributes(cx, font: Value; optional frame: Value) {
         Some(px::truncate64(tenths * 72.27 / font_dpi(cx, font) + 0.5))
     } else { cx.float_value(size).ok().map(|points| px::truncate64(points).wrapping_mul(10)) };
     if let Some(height) = height {
-        items.push(cx.intern(":height"));
-        items.push(Value::integer(height).map_err(Fault::Error)?);
+        items.extend([cx.intern(":height"), super::checked_fixnum(height)?]);
     }
     for (key, index) in [(":weight", WEIGHT), (":slant", SLANT), (":width", WIDTH)] {
-        let value = slot(cx, font, index);
-        if value != Value::NIL && let Some(name) = style_face_name(cx, index, value) {
-            items.push(cx.intern(key));
-            items.push(cx.intern(&name));
+        if let Some(name) = style_face_name(cx, index, slot(cx, font, index)) {
+            items.extend([cx.intern(key), cx.intern(&name)]);
         }
     }
     Ok(cx.list(&items))
@@ -1249,7 +440,7 @@ fn font_face_attributes(cx, font: Value; optional frame: Value) {
 
 /// `validate_subarray`: negative indices count from the end. Check both
 /// bounds' types before reporting a range error with the original arguments.
-fn glyph_range(object: Value, from: Value, to: Value, size: usize) -> std::result::Result<std::ops::Range<usize>, Fault> {
+fn glyph_range(object: Value, from: Value, to: Value, size: usize) -> Result<std::ops::Range<usize>, Fault> {
     let bound = |v: Value| {
         let n = v.integer_value().ok_or_else(|| Fault::Wrong("integerp", v))?;
         let i = usize::try_from(n.unsigned_abs()).ok();
@@ -1261,7 +452,7 @@ fn glyph_range(object: Value, from: Value, to: Value, size: usize) -> std::resul
     }
 }
 
-fn glyph_chars(cx: &mut Leaf<'_>, object: Value, from: Value, to: Value) -> std::result::Result<Vec<u32>, Fault> {
+fn glyph_chars(cx: &mut Leaf<'_>, object: Value, from: Value, to: Value) -> Result<Vec<u32>, Fault> {
     if object == Value::NIL {
         let span = cx.text_span(from, to, true)?;
         return Ok(if span.multibyte {
@@ -1283,7 +474,7 @@ fn glyph_chars(cx: &mut Leaf<'_>, object: Value, from: Value, to: Value) -> std:
 
 defsubr! { name = "font-get-glyphs", gnu = "font.c:5362", effect = Reads,
 fn font_get_glyphs(cx, font_object: Value, from: Value, to: Value; optional object: Value) {
-    check_object(cx, font_object)?;
+    FontKind::Object.require(cx, font_object)?;
     let chars = glyph_chars(cx, object, from, to)?;
     if chars.is_empty() { return Ok(Value::NIL); }
     let Some(opened) = opened_of(cx, font_object) else { return Ok(Value::NIL) };
@@ -1314,7 +505,7 @@ fn clear_font_cache(cx) -> Value {
 
 defsubr! { name = "font-info", gnu = "font.c:5594", effect = Reads,
 fn font_info(cx, name: Value; optional frame: Value) {
-    let is_font = font_kind(cx, name).is_some();
+    let is_font = FontKind::of(cx, name).is_some();
     if !is_font && !matches!(cx.kind(name), Kind::String | Kind::Bytes) { return Err(Fault::Wrong("stringp", name)); }
     cx.windows().check_live_frame(frame)?;
     if !cx.has_font_host() {
@@ -1324,34 +515,35 @@ fn font_info(cx, name: Value; optional frame: Value) {
         if is_font || !cx.string_view(name).is_ok_and(|n| n.bytes() == b"tty") { return Ok(Value::NIL); }
         let width = cx.windows().frame_char_size(frame, true)?;
         let height = cx.windows().frame_char_size(frame, false)?;
-        let zero = Value::integer(0).map_err(Fault::Error)?;
+        let zero = Value::expect_fixnum(0);
         let format = cx.intern("x");
         let capability = cx.cons(format, Value::NIL);
         return Ok(cx.vector(&[name, name, height, height, zero, zero, zero, width, height, zero, width, width, Value::NIL, capability]));
     }
     let font = if is_font { name } else {
-        let spec = make_font(cx, "font-spec", SPEC_SLOTS)?;
+        let spec = new_spec(cx)?;
         let text = cx.string_view(name)?;
         if !parse_name(cx, text.bytes(), spec)? { return Ok(Value::NIL); }
         spec
     };
     let Some(object) = open(cx, font)? else { return Ok(Value::NIL) };
-    let get = |cx: &Leaf<'_>, index: usize| slot(cx, object, index);
-    let (ascent, descent) = (get(cx, ASCENT).integer_value().unwrap_or(0), get(cx, DESCENT).integer_value().unwrap_or(0));
-    let integer = |n: i64| Value::integer(n).unwrap();
-    let values = [get(cx, NAME), get(cx, FULLNAME), get(cx, SIZE), integer(ascent + descent), integer(0), integer(0), integer(0),
-        get(cx, MAX_WIDTH), integer(ascent), integer(descent), get(cx, SPACE_WIDTH), get(cx, AVERAGE_WIDTH), get(cx, FILE),
-        get(cx, CAPABILITY)];
+    let get = |index| slot(cx, object, index);
+    let (ascent, descent) = (get(ASCENT).integer_value().unwrap_or(0), get(DESCENT).integer_value().unwrap_or(0));
+    let zero = Value::expect_fixnum(0);
+    let values = [get(NAME), get(FULLNAME), get(SIZE), super::checked_fixnum(ascent + descent)?, zero, zero, zero,
+        get(MAX_WIDTH), Value::expect_fixnum(ascent), Value::expect_fixnum(descent),
+        get(SPACE_WIDTH), get(AVERAGE_WIDTH), get(FILE), get(CAPABILITY)];
     Ok(cx.vector(&values))
 }}
 
-/// The font and glyph code the frame draws CH with: (FONT-OBJECT . CODE).
-fn char_font(cx: &mut Leaf<'_>, ch: i64) -> Out {
-    let Some(ch) = u32::try_from(ch).ok().and_then(char::from_u32) else { return Ok(Value::NIL) };
-    let request = cx.default_font_request()?;
-    let Some((opened, code)) = cx.with_font_host(|host| host.char_font(&request, ch)).flatten() else { return Ok(Value::NIL) };
-    let object = font_object(cx, &opened)?;
-    Ok(cx.cons(object, Value::integer(code).unwrap()))
+fn character_position(cx: &mut Leaf<'_>, position: Value) -> Out {
+    let shape = cx.buffer_shape()?;
+    let at = position.integer_value().or_else(|| cx.marker_position(position))
+        .ok_or_else(|| Fault::Wrong("integer-or-marker-p", position))?;
+    if !(shape.begv <= at && at < shape.zv) {
+        return Err(Fault::Range3(position, Value::expect_fixnum(shape.begv), Value::expect_fixnum(shape.zv)));
+    }
+    Ok(Value::expect_fixnum(at))
 }
 
 defsubr! { name = "internal-char-font", gnu = "font.c:4762", effect = Reads,
@@ -1362,20 +554,16 @@ fn internal_char_font(cx, position: Value; optional ch: Value) -> Next {
         if !cx.has_font_host() { return Ok(Step::Done(Value::NIL)); }
         return Ok(Step::Done(char_font(cx, c)?));
     }
-    let shape = cx.buffer_shape()?;
-    let at = position.integer_value().or_else(|| cx.marker_position(position))
-        .ok_or_else(|| Fault::Wrong("integer-or-marker-p", position))?;
-    if !(shape.begv <= at && at < shape.zv) {
-        return Err(Fault::Range3(position, Value::integer(shape.begv).unwrap(), Value::integer(shape.zv).unwrap()));
-    }
-    if ch != Value::NIL && ch.integer_value().is_none_or(|c| c < 0) { return Err(Fault::Wrong("wholenump", ch)); }
+    let at = character_position(cx, position)?;
+    let code = ch.integer_value();
+    if ch != Value::NIL && code.is_none_or(|c| c < 0) { return Err(Fault::Wrong("wholenump", ch)); }
     let buffer = cx.current_buffer()?;
     if cx.windows().get_buffer_window(buffer, Value::NIL)? == Value::NIL || !cx.has_font_host() {
         return Ok(Step::Done(Value::NIL));
     }
-    if ch != Value::NIL { return Ok(Step::Done(char_font(cx, ch.integer_value().unwrap())?)); }
+    if let Some(code) = code { return Ok(Step::Done(char_font(cx, code)?)); }
     let f = cx.intern("char-after");
-    Ok(Step::Call { f, args: vec![Value::integer(at).unwrap()], then: font_of_char, saved: vec![] })
+    Ok(Step::Call { f, args: vec![at], then: font_of_char, saved: vec![] })
 }}
 fn font_of_char(cx: &mut Leaf<'_>, ch: Value, _: &[Value]) -> Next {
     Ok(Step::Done(match ch.integer_value() { Some(c) => char_font(cx, c)?, None => Value::NIL }))
@@ -1390,23 +578,18 @@ fn font_at(cx, position: Value; optional window: Value, string: Value) -> Step {
 fn font_at_window(cx: &mut Leaf<'_>, buffer: Value, saved: &[Value]) -> Next {
     let (position, string) = (saved[0], saved[1]);
     if string == Value::NIL {
-        if buffer != cx.current_buffer()? { return Err(error(cx, "Specified window is not displaying the current buffer".into())); }
-        let shape = cx.buffer_shape()?;
-        let at = position.integer_value().or_else(|| cx.marker_position(position))
-            .ok_or_else(|| Fault::Wrong("integer-or-marker-p", position))?;
-        if !(shape.begv <= at && at < shape.zv) {
-            return Err(Fault::Range3(position, Value::integer(shape.begv).unwrap(), Value::integer(shape.zv).unwrap()));
-        }
+        if buffer != cx.current_buffer()? { return Err(Fault::Error("Specified window is not displaying the current buffer".into())); }
+        let at = character_position(cx, position)?;
         if !cx.has_font_host() { return Ok(Step::Done(Value::NIL)); }
         let f = cx.intern("char-after");
-        return Ok(Step::Call { f, args: vec![Value::integer(at).unwrap()], then: font_object_of_char, saved: vec![] });
+        return Ok(Step::Call { f, args: vec![at], then: font_object_of_char, saved: vec![] });
     }
     let at = position.integer_value().ok_or_else(|| Fault::Wrong("fixnump", position))?;
     cx.string_shape(string)?;
     let ch = match usize::try_from(at) { Ok(at) => cx.string_char(string, at)?, Err(_) => None };
     let Some(ch) = ch else { return Err(Fault::Range(string, position)) };
     if !cx.has_font_host() { return Ok(Step::Done(Value::NIL)); }
-    font_object_of_char(cx, Value::integer(ch).unwrap(), &[])
+    font_object_of_char(cx, Value::expect_fixnum(ch), &[])
 }
 fn font_object_of_char(cx: &mut Leaf<'_>, ch: Value, _: &[Value]) -> Next {
     let found = match ch.integer_value() { Some(c) => char_font(cx, c)?, None => Value::NIL };
@@ -1433,6 +616,30 @@ mod tests {
             assert_eq!(vm.display(result)?, expected, "{name}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn font_properties_keep_slot_numbers_and_error_data() {
+        use super::super::printed;
+        assert_eq!(printed(r#"(let ((f (font-spec :name "Acme-12:weight=bold:width=condensed:pixelsize=17:spacing=m"
+                                      :registry "ISO10646-1" :lang 'en :script 'latin)))
+            (list (font-get f :family) (font-get f :weight) (font-get f :width) (font-get f :size)
+                  (font-get f :spacing) (font-get f :registry) (font-get f :lang) (font-get f :script)))"#),
+            "(Acme bold condensed 17 100 iso10646-1 en latin)");
+        assert_eq!(printed(r#"(let ((f (font-spec :name "-*-Acme-bold-r-normal-*-*-125-96-96-m-~80-iso10646-1")))
+            (list (font-get f :size) (font-get f :dpi) (font-get f :spacing) (font-get f :avgwidth)))"#),
+            "(12.5 96 100 80)");
+        assert_eq!(printed("(list (condition-case e (font-spec :weight '(bad)) (error e))
+                                  (condition-case e (font-put (font-spec) :weight '(bad . value)) (error e)))"),
+            r#"((error "invalid font property" :weight bad) (error "invalid font property" (:weight bad . value)))"#);
+    }
+
+    #[test]
+    fn font_records_check_both_tag_and_length() {
+        assert_eq!(super::super::printed("(list (fontp (font-spec)) (fontp (record 'font-spec 1))
+            (condition-case e (font-put nil :lang 'foo) (error e))
+            (condition-case e (font-put nil :foo 'foo) (error e)))"),
+            "(t nil (wrong-type-argument font-spec nil) (wrong-type-argument font nil))");
     }
 
     #[test]
