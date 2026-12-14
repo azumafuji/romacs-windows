@@ -4,6 +4,12 @@
 //! the chip, never also as a toast; the echo area's message and *Messages*
 //! stay GNU's; the next command that moves point or edits hides it; and
 //! toasts follow the echo area, fading when the next command clears it.
+#[path = "support/output.rs"]
+mod output;
+use output::printed;
+#[path = "support/evaluator.rs"]
+mod evaluator;
+use evaluator::on_evaluator;
 use romacs_vm_gui::{command, fonts, measure, presentation, startup};
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
 use std::collections::VecDeque;
@@ -25,10 +31,6 @@ impl HostInput for Keys {
 fn attach(vm: &mut Vm, text: &str) {
     let keys = text.chars().map(|c| HostEvent::Key(CommandEvent::Character(c as i64))).collect();
     vm.set_host_input(Some(Box::new(Keys(keys))));
-}
-
-fn printed(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("VM-ERROR {e}"))
 }
 
 type Engine = std::rc::Rc<std::cell::RefCell<romacs_layout::LayoutEngine>>;
@@ -63,7 +65,7 @@ const STATE: &str = "(list (and (frame-visible-p (romacs-layer--frame (romacs-ev
 
 #[test]
 fn eval_results_show_once_in_a_chip_after_the_sexp() {
-    let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let report = on_evaluator(move || {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1280, 800, LINE, 10).unwrap();
         vm.set_display_host(Some(Box::new(fonts::Display::new().unwrap())));
@@ -258,7 +260,7 @@ fn eval_results_show_once_in_a_chip_after_the_sexp() {
         keys(&mut vm, &engine, &[6]);
         report.push(printed(&mut vm, STATE));
         report
-    }).unwrap().join().unwrap();
+    });
     for line in &report { println!("{line}"); }
     assert_eq!(report, [
         "(t t t)",

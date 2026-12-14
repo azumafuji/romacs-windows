@@ -3,6 +3,9 @@
 //! `replace-buffer-in-windows` (whose `switch-to-prev-buffer` asks for the
 //! frame's `buffer-list`), and a sole *scratch*, its own `other-buffer`,
 //! is kept. Compared with pinned GNU -Q --batch on the same form.
+#[path = "support/evaluator.rs"]
+mod evaluator;
+use evaluator::on_evaluator;
 use romacs_vm_gui::startup;
 use romacs_vm::Vm;
 #[path = "support/home.rs"]
@@ -28,7 +31,7 @@ fn kill_buffer_replaces_windows_and_keeps_a_sole_scratch_as_gnu() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let gnu = String::from_utf8(output.stdout).unwrap();
     assert_eq!(gnu, r#"(t nil "*scratch*" nil "*scratch*")"#);
-    let mine = std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+    let mine = on_evaluator(|| {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
         home::private_home(&mut vm, "kill-buffer");
@@ -38,6 +41,6 @@ fn kill_buffer_replaces_windows_and_keeps_a_sole_scratch_as_gnu() {
         vm.eval_source("(setq inhibit-startup-screen t)").unwrap();
         startup::finish_loadup(&mut vm, &started).unwrap();
         vm.eval_source(&format!("(prin1-to-string {FORM})")).unwrap().display().unwrap()
-    }).unwrap().join().unwrap();
+    });
     assert_eq!(mine, format!("{gnu:?}"));
 }

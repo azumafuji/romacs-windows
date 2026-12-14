@@ -2,6 +2,9 @@
 //! Ctrl+[ are keys of their own, RET, TAB and ESC where nothing binds them,
 //! and the Tab key is the function key `tab` (ledger/divergences/VM2-GUI-KEYS).
 //! Every key here is made by the host's own translation (`native.rs`).
+#[path = "support/evaluator.rs"]
+mod evaluator;
+use evaluator::on_evaluator;
 use romacs_display_runtime::{backend::wgpu::*, host_types::FrontendKey, thread_comm::InputEvent};
 use romacs_vm::{CommandEvent, Vm};
 use romacs_vm_gui::{native, startup};
@@ -45,7 +48,7 @@ fn type_keys(vm: &mut Vm, keys: Vec<CommandEvent>, commands: usize) -> Vec<Strin
 
 #[test]
 fn gui_control_keys_are_their_own_keys_and_fall_back_to_ret_tab_and_esc() {
-    std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+    on_evaluator(|| {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
         home::private_home(&mut vm, "gui-keys");
@@ -122,5 +125,5 @@ fn gui_control_keys_are_their_own_keys_and_fall_back_to_ret_tab_and_esc() {
                 (unless (and (key-valid-p text) (equal (key-parse text) key)
                              (key-valid-p prefixed) (equal (key-parse prefixed) (vconcat [24] key)))
                   (push text bad)))))"), "nil");
-    }).unwrap().join().unwrap();
+    });
 }

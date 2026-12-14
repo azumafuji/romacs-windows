@@ -1,3 +1,6 @@
+#[path = "support/evaluator.rs"]
+mod evaluator;
+use evaluator::on_evaluator;
 use romacs_vm_gui::{command, fonts, startup};
 use romacs_vm::{CommandEvent, MOUSE_REPORT_CLICK, MOUSE_SGR, TerminalBatch, TerminalCursorShape, TerminalDelta, TerminalEdit, TerminalHost, TerminalInputState, TerminalPublication, TerminalSideband, TerminalStyle, TerminalStyleRun, Vm};
 use std::{cell::RefCell, rc::Rc};
@@ -9,9 +12,30 @@ thread_local! {
     static FOREGROUND: std::cell::Cell<romacs_vm::TerminalColor> = const { std::cell::Cell::new(romacs_vm::TerminalColor::Rgb([200,30,20])) };
 }
 /// The fake terminal: what it shows and the bytes it was sent.
-struct State { created: u64, text: String, cursor: usize, screen: usize, revision: u64, alternate: bool, screen_gen: u64, mouse_mode: u8, bracketed: bool, pending: bool, exited: bool, child: bool, title: Option<String>, bell: u64, clipboard: Option<String>, sent: Vec<Vec<u8>>, sent_by_session: Vec<(u64, Vec<u8>)> }
+#[derive(Default)]
+struct State {
+    created: u64,
+    text: String,
+    cursor: usize,
+    screen: usize,
+    revision: u64,
+    input: TerminalInputState,
+    pending: bool,
+    title: Option<String>,
+    bell: u64,
+    clipboard: Option<String>,
+    sent: Vec<Vec<u8>>,
+    sent_by_session: Vec<(u64, Vec<u8>)>,
+}
 type Shared = Rc<RefCell<State>>;
 impl State {
+    fn shell() -> Shared {
+        let input = TerminalInputState { running: true, shell_foreground: true, ..TerminalInputState::default() };
+        Rc::new(RefCell::new(Self {
+            text: "$ ".into(), cursor: 2, revision: 1, input, ..Self::default()
+        }))
+    }
+
     /// Show TEXT with the cursor at its end, from SCREEN, as a publication.
     fn show(&mut self, text: &str, screen: usize) { self.text = text.into(); self.cursor = text.len(); self.screen = screen; self.revision += 1; self.pending = true; }
 }
@@ -23,8 +47,7 @@ impl TerminalHost for Host {
     fn resize(&mut self, _: u64, _: u16, _: u16) -> Result<(),String> { Ok(()) }
     fn close(&mut self, _: u64) -> Result<(),String> { Ok(()) }
     fn input_state(&mut self, _: u64) -> Result<TerminalInputState,String> {
-        let s = self.0.borrow();
-        Ok(TerminalInputState { running:!s.exited, application_cursor:false, bracketed_paste:s.bracketed, alternate_screen:s.alternate, screen_gen:s.screen_gen, mouse_mode:s.mouse_mode, shell_foreground:!s.child, ..Default::default() })
+        Ok(self.0.borrow().input)
     }
     fn changed_sessions(&mut self) -> Vec<u64> { let mut s = self.0.borrow_mut(); if std::mem::take(&mut s.pending) { (1..=s.created).collect() } else { vec![] } }
     fn publication(&mut self, _: u64) -> Result<TerminalPublication,String> {
@@ -33,11 +56,11 @@ impl TerminalHost for Host {
         let styles = if s.text.is_empty() { vec![] } else { vec![TerminalStyleRun { bytes:0..1, style }] };
         let clipboard = s.clipboard.take();
         Ok(TerminalPublication::Delta(Box::new(TerminalBatch {
-            base: 0, revision: s.revision, alternate_screen: s.alternate, screen_gen: s.screen_gen, cursor_shape: TerminalCursorShape::Block,
+            base: 0, revision: s.revision, alternate_screen: s.input.alternate_screen, screen_gen: s.input.screen_gen, cursor_shape: TerminalCursorShape::Block,
             default_colors: [None; 2], palette: std::sync::Arc::from([]), title: s.title.clone(), cwd: None, bell: s.bell, clipboard,
             sideband: TerminalSideband::default(), grids: vec![TerminalDelta {
                 edits: vec![TerminalEdit { bytes: 0..0, text: s.text.clone() }],
-                keep_styles: 0..0, styles, links: Vec::new(), cursor_byte: s.cursor, screen_start_byte: s.screen, alternate_screen: s.alternate,
+                keep_styles: 0..0, styles, links: Vec::new(), cursor_byte: s.cursor, screen_start_byte: s.screen, alternate_screen: s.input.alternate_screen,
             }],
         })))
     }
@@ -56,7 +79,7 @@ impl romacs_vm::HostInput for Keyboard {
     }
 }
 fn setup() -> (Vm,Shared) {
-    let state=Rc::new(RefCell::new(State { created:0, text:"$ ".into(), cursor:2, screen:0, revision:1, alternate:false, screen_gen:0, mouse_mode:0, bracketed:false, pending:false, exited:false, child:false, title:None, bell:0, clipboard:None, sent:vec![], sent_by_session:vec![] }));
+    let state = State::shell();
     let mut vm=Vm::new();
     vm.set_collection_floor(1); vm.set_frame_geometry(1000,700,20,10).unwrap();
     vm.set_terminal_host(Some(Box::new(Host(state.clone())))).unwrap();
@@ -145,7 +168,7 @@ fn yank_sends_the_kill_as_a_paste() {
     vm.eval_source("(setq interprogram-paste-function nil kill-ring (list \"one\\ntwo\" \"a\\e[201~b\\003c\") kill-ring-yank-pointer kill-ring)").unwrap();
     type_keys(&mut vm, &state, keys(&[CommandEvent::Character(25)]), 1);
     assert_eq!(sent(&state), vec![b"one\rtwo".to_vec()], "AN_UNBRACKETED_PASTE_SENDS_LINE_ENDS_AS_RET");
-    state.borrow_mut().bracketed = true;
+    state.borrow_mut().input.bracketed_paste = true;
     vm.eval_source("(setq kill-ring-yank-pointer kill-ring)").unwrap();
     // The second kill, bracketed, its ESC and ETX dropped.
     vm.eval_source("(romacs-term-yank 2)").unwrap();
@@ -193,7 +216,7 @@ fn c_c_c_j_leaves_the_cursor_and_returns() {
     assert_eq!(sent(&state), vec![b"x".to_vec()], "TYPING_AFTER_LEAVING_SENDS");
     assert_eq!(printed(&mut vm, "(plist-get (romacs--term-state romacs-term-session) :following)"), "t", "TYPING_RETURNS");
     // An exited terminal's buffer is plain already: no mode to switch.
-    { let mut s = state.borrow_mut(); s.exited = true; s.show("$ exit", 0); }
+    { let mut s = state.borrow_mut(); s.input.running = false; s.show("$ exit", 0); }
     vm.poll_terminal_output().unwrap();
     assert_eq!(printed(&mut vm, "(condition-case e (romacs-term-leave) (user-error (car (cdr e))))"), "\"The terminal has exited\"",
                "NO_LEAVING_AN_EXITED_TERMINAL");
@@ -209,7 +232,7 @@ fn input_and_free_modes_hold_on_every_screen() {
     let following = |vm: &mut Vm| printed(vm, "(list (plist-get (romacs--term-state romacs-term-session) :following) (romacs-term-input-mode))");
     let c = CommandEvent::Character;
     for alternate in [false, true] {
-        { let mut s = state.borrow_mut(); s.alternate = alternate; s.show(if alternate { "nano\nline two\n" } else { "one\ntwo\n$ " }, 0); }
+        { let mut s = state.borrow_mut(); s.input.alternate_screen = alternate; s.show(if alternate { "nano\nline two\n" } else { "one\ntwo\n$ " }, 0); }
         vm.poll_terminal_output().unwrap();
         sent(&state);
         // C-c is a prefix: a quit, an undefined suffix and C-c C-c leak no byte but ETX.
@@ -237,15 +260,15 @@ fn input_and_free_modes_hold_on_every_screen() {
     // to input: the text it was freed over is gone.
     type_keys(&mut vm, &state, keys(&[c(3), c(10)]), 1);
     assert_eq!(following(&mut vm), "(nil free)");
-    { let mut s = state.borrow_mut(); s.alternate = false; s.show("$ ", 0); }
+    { let mut s = state.borrow_mut(); s.input.alternate_screen = false; s.show("$ ", 0); }
     vm.poll_terminal_output().unwrap();
     assert_eq!(following(&mut vm), "(t input)", "A_SCREEN_SWITCH_RETURNS_TO_INPUT");
     // C-q in an exited terminal says so before it reads a key.
-    { let mut s = state.borrow_mut(); s.exited = true; s.show("$ exit", 0); }
+    { let mut s = state.borrow_mut(); s.input.running = false; s.show("$ exit", 0); }
     vm.poll_terminal_output().unwrap();
     assert_eq!(printed(&mut vm, "(condition-case e (romacs-term-send-next-key) (user-error (car (cdr e))))"), "\"The terminal has exited\"", "C_Q_IN_AN_EXITED_TERMINAL");
     // An exited terminal is plain text already.
-    { let mut s = state.borrow_mut(); s.alternate = false; s.exited = true; s.show("$ exit", 0); }
+    { let mut s = state.borrow_mut(); s.input.alternate_screen = false; s.input.running = false; s.show("$ exit", 0); }
     vm.poll_terminal_output().unwrap();
     assert_eq!(printed(&mut vm, "(romacs-term-input-mode)"), "nil", "AN_EXITED_TERMINAL_HAS_NO_MODE");
 }
@@ -286,10 +309,10 @@ fn the_prefix_argument_chooses_the_terminal_buffer() {
     assert_eq!(run(&mut vm, "'(4)"), "*romacs-term*<3>", "C_U_MAKES_A_NEW_TERMINAL");
     assert_eq!(state.borrow().created, 4);
     // An exited terminal starts afresh under its own name.
-    state.borrow_mut().exited = true;
+    state.borrow_mut().input.running = false;
     assert_eq!(run(&mut vm, "nil"), "*romacs-term*", "AN_EXITED_TERMINAL_KEEPS_ITS_NAME");
     assert_eq!(state.borrow().created, 5, "AND_STARTS_AGAIN");
-    state.borrow_mut().exited = false;
+    state.borrow_mut().input.running = true;
     assert_eq!(run(&mut vm, "nil"), "*romacs-term*");
     assert_eq!(state.borrow().created, 5);
     assert_eq!(printed(&mut vm, "(length (delq nil (mapcar (lambda (b) (string-match \"\\`\\*romacs-term\\*\" (buffer-name b))) (buffer-list))))"), "4", "ONE_BUFFER_PER_TERMINAL");
@@ -320,7 +343,7 @@ fn a_buffer_that_is_no_terminal_keeps_its_name_and_text() {
 fn a_restart_from_the_exited_terminal_keeps_its_directory() {
     let (mut vm,state)=setup(); open(&mut vm);
     vm.eval_source("(setq default-directory \"/tmp/\")").unwrap();
-    state.borrow_mut().exited = true;
+    state.borrow_mut().input.running = false;
     assert_eq!(printed(&mut vm, "(progn (romacs-term) default-directory)"), "\"/tmp/\"", "THE_NEW_TERMINAL_STARTS_WHERE_THE_OLD_ONE_WAS");
     assert_eq!(state.borrow().created, 2);
 }
@@ -340,7 +363,7 @@ fn the_hint_waits_for_the_echo_area() {
 fn the_alternate_screen_takes_every_key_but_its_exceptions() {
     let (mut vm,state)=setup(); open(&mut vm);
     vm.eval_source("(setq ran nil) (define-key global-map [24 ?t] (lambda () (interactive) (setq ran 'c-x-t)))").unwrap();
-    { let mut s = state.borrow_mut(); s.alternate = true; s.show("vim", 0); }
+    { let mut s = state.borrow_mut(); s.input.alternate_screen = true; s.show("vim", 0); }
     vm.poll_terminal_output().unwrap();
     type_keys(&mut vm, &state, keys(&[CommandEvent::Character(25), CommandEvent::Character(22), named("escape"),
                                       CommandEvent::Character(24), ch('t')]), 4);
@@ -355,7 +378,7 @@ fn a_sequence_keeps_the_route_it_started_with() {
     // waits for the screen to be shown rather than reach a screen the
     // user has not seen.
     vm.eval_source("(setq ran nil pre-command-hook (cons (lambda () (setq ran (cons this-command ran))) pre-command-hook))").unwrap();
-    let vim: Before = Some(Box::new(|s: &mut State| { s.alternate = true; s.show("vim", 0); }));
+    let vim: Before = Some(Box::new(|s: &mut State| { s.input.alternate_screen = true; s.show("vim", 0); }));
     let signals = type_keys(&mut vm, &state, vec![(CommandEvent::Character(3), None), (CommandEvent::Character(11), vim)], 1);
     assert_eq!(signals, vec![Some("user-error (\"Wait for the active terminal screen\")".to_owned())]);
     assert_eq!(printed(&mut vm, "(list ran (plist-get (romacs--term-state romacs-term-session) :alternate))"), "((romacs-term-interrupt) t)",
@@ -447,7 +470,7 @@ fn plain_passthrough_keys_skip_the_command_loop_when_the_keymaps_agree() {
     // Global command hooks, as every real init has, keep it.
     vm.eval_source("(set-default 'pre-command-hook '(ignore)) (set-default 'post-command-hook (cons 'ignore (default-value 'post-command-hook)))").unwrap();
     assert!(fast(&mut vm, ch('a')), "GLOBAL_COMMAND_HOOKS_ARE_SKIPPED");
-    state.borrow_mut().alternate = true; state.borrow_mut().show("vim", 0); vm.poll_terminal_output().unwrap();
+    state.borrow_mut().input.alternate_screen = true; state.borrow_mut().show("vim", 0); vm.poll_terminal_output().unwrap();
     assert!(fast(&mut vm, CommandEvent::Character(25)) && !fast(&mut vm, CommandEvent::Character(3)) && !fast(&mut vm, CommandEvent::Character(24)),
             "THE_ALTERNATE_SCREEN_S_MAP_DECIDES");
 }
@@ -542,11 +565,11 @@ fn terminal_commands_declare_their_mode_and_its_hints_show_real_keys() {
 /// arriving there leaves the other pane's header as it was.
 #[test]
 fn a_terminal_shows_in_its_own_pane_s_header() {
-    std::thread::Builder::new().stack_size(64 << 20).spawn(terminal_header_is_its_pane_s).unwrap().join().unwrap();
+    on_evaluator(terminal_header_is_its_pane_s);
 }
 /// The `--loadup` GUI session, its chrome and pane headers, with the fake terminal.
 fn terminal_header_is_its_pane_s() {
-    let state=Rc::new(RefCell::new(State { created:0, text:"$ ".into(), cursor:2, screen:0, revision:1, alternate:false, screen_gen:0, mouse_mode:0, bracketed:false, pending:false, exited:false, child:false, title:None, bell:0, clipboard:None, sent:vec![], sent_by_session:vec![] }));
+    let state = State::shell();
     let mut vm=Vm::new();
     vm.set_frame_geometry(1000,700,20,10).unwrap();
     vm.set_display_host(Some(Box::new(fonts::Display::new().unwrap())));
@@ -590,7 +613,7 @@ fn screen_generation_guards_prompted_input_and_mouse_routes_follow_negotiated_mo
     vm.eval_source("(setq saved-origin (romacs-term--input-origin))").unwrap();
     {
         let mut s = state.borrow_mut();
-        s.screen_gen = 2;
+        s.input.screen_gen = 2;
         s.show("$ ", 0);
     }
     vm.poll_terminal_output().unwrap();
@@ -601,13 +624,13 @@ fn screen_generation_guards_prompted_input_and_mouse_routes_follow_negotiated_mo
     );
     // B8: SGR bit alone never activates mouse routing; tracking bits do, and pixel coordinates convert identically.
     assert_eq!(printed(&mut vm, "(romacs-term--route)"), "passthrough");
-    state.borrow_mut().mouse_mode = MOUSE_SGR;
+    state.borrow_mut().input.mouse_mode = MOUSE_SGR;
     assert_eq!(printed(&mut vm, "(romacs-term--route)"), "passthrough", "SGR_ONLY_MUST_NOT_CONSUME_CLICKS");
     vm.eval_source("(romacs-term--sequence-start)").unwrap();
     assert_eq!(printed(&mut vm, "(key-binding [down-mouse-1])"), "nil", "SGR_ONLY_MUST_NOT_BIND_MOUSE_MAP");
     vm.eval_source("(romacs-term--sequence-end)").unwrap();
 
-    state.borrow_mut().mouse_mode = MOUSE_REPORT_CLICK | MOUSE_SGR;
+    state.borrow_mut().input.mouse_mode = MOUSE_REPORT_CLICK | MOUSE_SGR;
     assert_eq!(printed(&mut vm, "(romacs-term--route)"), "passthrough-mouse");
     vm.eval_source("(romacs-term--sequence-start)").unwrap();
     assert_eq!(printed(&mut vm, "(list (key-binding [down-mouse-1]) (key-binding [mouse-1]))"),
@@ -617,7 +640,7 @@ fn screen_generation_guards_prompted_input_and_mouse_routes_follow_negotiated_mo
     vm.eval_source("(funcall (key-binding [mouse-1]) (list 'mouse-1 (list (selected-window) 1 '(45 . 42))))").unwrap();
     vm.eval_source("(romacs-term--sequence-end)").unwrap();
     assert_eq!(sent(&state), vec![b"\x1b[<0;5;3M".to_vec(), b"\x1b[<0;5;3m".to_vec()]);
-    state.borrow_mut().mouse_mode = MOUSE_REPORT_CLICK;
+    state.borrow_mut().input.mouse_mode = MOUSE_REPORT_CLICK;
     vm.eval_source("(romacs-term-mouse-down (list 'down-mouse-1 (list (selected-window) 1 '(45 . 42))))").unwrap();
     assert_eq!(sent(&state), vec![vec![0x1b, b'[', b'M', 32, 37, 35]]);
     // Clear recorded press before testing cross-pane drag.
@@ -626,7 +649,7 @@ fn screen_generation_guards_prompted_input_and_mouse_routes_follow_negotiated_mo
     state.borrow_mut().sent_by_session.clear();
     // Cross-pane drag: press in terminal A (session 1), release in terminal B (session 2).
     // Release must go to terminal A, never terminal B.
-    state.borrow_mut().mouse_mode = MOUSE_REPORT_CLICK | MOUSE_SGR;
+    state.borrow_mut().input.mouse_mode = MOUSE_REPORT_CLICK | MOUSE_SGR;
     vm.eval_source(r#"
         (setq win-a (selected-window))
         (set-window-new-pixel win-a (- (window-pixel-height win-a) 300))
@@ -648,7 +671,7 @@ fn screen_generation_guards_prompted_input_and_mouse_routes_follow_negotiated_mo
     vm.eval_source("(romacs-term-mouse-down (list 'down-mouse-1 (list win-a 1 '(45 . 42))))").unwrap();
     {
         let mut s = state.borrow_mut();
-        s.screen_gen = 5;
+        s.input.screen_gen = 5;
         s.show("$ ", 0);
     }
     vm.poll_terminal_output().unwrap();

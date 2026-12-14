@@ -7,6 +7,12 @@
 //! the mini-window grows to hold them and shrinks back when the minibuffer
 //! exits; GNU's `find-file-noselect' visits. The GUI delivers Return as C-j
 //! (ledger/divergences VM2-HOSTIN1).
+#[path = "support/output.rs"]
+mod output;
+use output::printed;
+#[path = "support/evaluator.rs"]
+mod evaluator;
+use evaluator::on_evaluator;
 use romacs_vm_gui::{command, fonts, presentation, startup};
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
@@ -19,7 +25,7 @@ const LINE: u32 = 20;
 type Frames = Rc<RefCell<Vec<(String, u32)>>>;
 
 struct Keys {
-    keys: VecDeque<HostEvent>,
+    pending: VecDeque<HostEvent>,
     frames: Frames,
     /// Keys read so far, and after how many the rest count as typed ahead.
     read: usize,
@@ -27,7 +33,7 @@ struct Keys {
 }
 impl HostInput for Keys {
     fn input_pending(&mut self) -> bool {
-        self.read > self.ahead_after && !self.keys.is_empty()
+        self.read > self.ahead_after && !self.pending.is_empty()
     }
     fn redisplay(&mut self, frame: HostFrame) -> Result<Vec<romacs_vm::WindowEnd>, String> {
         let mini = &frame.frame.windows.last().unwrap().snapshot;
@@ -36,7 +42,7 @@ impl HostInput for Keys {
     }
     fn next_event(&mut self, _: Option<std::time::Duration>) -> Result<HostEvent, String> {
         self.read += 1;
-        match self.keys.pop_front() {
+        match self.pending.pop_front() {
             Some(key) => Ok(key),
             // A typed-ahead script quits whatever still reads, so a wrong
             // command fails the test instead of waiting forever.
@@ -56,12 +62,8 @@ fn attach(vm: &mut Vm, text: &str) -> Frames {
 fn attach_typing_ahead(vm: &mut Vm, text: &str, after: usize) -> Frames {
     let frames = Frames::default();
     let keys = text.chars().map(|c| HostEvent::Key(CommandEvent::Character(c as i64))).collect();
-    vm.set_host_input(Some(Box::new(Keys { keys, frames: frames.clone(), read: 0, ahead_after: after })));
+    vm.set_host_input(Some(Box::new(Keys { pending: keys, frames: frames.clone(), read: 0, ahead_after: after })));
     frames
-}
-
-fn printed(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("VM-ERROR {e}"))
 }
 
 fn quoted(text: &str) -> String {
@@ -103,7 +105,7 @@ fn gnu_completion_reads_commands_files_and_buffers_through_icomplete() {
         std::fs::write(root.join("work").join(name), "zq\n").unwrap();
     }
     let work = format!("{}/", root.join("work").display());
-    let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let report = on_evaluator(move || {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1280, 800, LINE, 10).unwrap();
         home::private_home(&mut vm, "gnu-completion");
@@ -177,7 +179,7 @@ fn gnu_completion_reads_commands_files_and_buffers_through_icomplete() {
         report.push(printed(&mut vm, "(list (buffer-name (window-buffer (selected-window))) (car buffer-name-history))"));
         report.push(texts.iter().any(|t| t.contains("Switch to buffer (default ") && t.contains("alpha-kt-buffer")).to_string());
         report
-    }).unwrap().join().unwrap();
+    });
     let _ = std::fs::remove_dir_all(&root);
     assert_eq!(report, [
         "((fzf) t one-column historical nil nil 0.15 t t t t t icomplete-force-complete grow-only)",
@@ -198,7 +200,7 @@ fn gnu_completion_reads_commands_files_and_buffers_through_icomplete() {
 /// once exited with a candidate computed for that first key.
 #[test]
 fn romacs_complete_is_the_default_on_a_window_system_and_return_takes_the_typed_input() {
-    let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let report = on_evaluator(move || {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1280, 800, LINE, 10).unwrap();
         vm.set_display_host(Some(Box::new(fonts::Display::new().unwrap())));
@@ -396,7 +398,7 @@ fn romacs_complete_is_the_default_on_a_window_system_and_return_takes_the_typed_
               (list (window-pixel-height (minibuffer-window)) (frame-text-height f) (cdr (frame-position f))
                     (<= (+ (cdr (frame-position f)) (frame-pixel-height f)) (- (romacs-complete--mode-line-top (frame-parent f)) 20)))))"));
         report
-    }).unwrap().join().unwrap();
+    });
     assert_eq!(report, ["(pgtk t t nil nil pgtk)", "None", r#"(ran "rc-ahead-target")"#,
                         "(top t t romacs-layer-glass 10 t t)",
                         // Layers are placed in the frame's native pixels, outside the
@@ -427,7 +429,7 @@ fn romacs_complete_is_the_default_on_a_window_system_and_return_takes_the_typed_
 /// Romacs's; the ported schemes bring their own chrome.
 #[test]
 fn chrome_colours_follow_the_theme() {
-    let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let report = on_evaluator(move || {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1280, 800, LINE, 10).unwrap();
         vm.set_display_host(Some(Box::new(fonts::Display::new().unwrap())));
@@ -482,7 +484,7 @@ fn chrome_colours_follow_the_theme() {
         }
         vm.eval_source("(progn (romacs-layer-toast-clear) (mapc #'disable-theme custom-enabled-themes) (enable-theme 'default))").unwrap();
         report
-    }).unwrap().join().unwrap();
+    });
     // Themes, default bg, selected row, match; painted edge, hairline, glow, glass.
     assert_eq!(report, [
         // The stock theme, `default': Rum's look, its own chrome colours.
@@ -531,7 +533,7 @@ const THIRD_PARTY_THEMES: &str = r##"(progn
 /// `light` "grey50", as pinned GNU's specs give.
 #[test]
 fn a_theme_switch_recomputes_the_background_mode() {
-    let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let report = on_evaluator(move || {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1280, 800, LINE, 10).unwrap();
         vm.set_display_host(Some(Box::new(fonts::Display::new().unwrap())));
@@ -560,7 +562,7 @@ fn a_theme_switch_recomputes_the_background_mode() {
             report.push(printed(&mut vm, &format!("(progn {step} (bm-probe))")));
         }
         report
-    }).unwrap().join().unwrap();
+    });
     assert_eq!(report, [
         // The stock theme, `default', is dark.
         r##"((default) dark "#a99c84" t)"##,
@@ -641,7 +643,7 @@ fn romacs_omarchy_tests_pass() {
 
 /// FILE's `romacs-deftest's, in a fresh `--loadup' session.
 fn theme_lisp_tests_pass(file: &'static str) {
-    let summary = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let summary = on_evaluator(move || {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1280, 800, LINE, 10).unwrap();
         vm.set_display_host(Some(Box::new(fonts::Display::new().unwrap())));
@@ -652,7 +654,7 @@ fn theme_lisp_tests_pass(file: &'static str) {
             vm.load_file(&root.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
         }
         printed(&mut vm, "(let ((s (romacs-test-run t))) (format \"%S\" s))")
-    }).unwrap().join().unwrap();
+    });
     assert!(summary.contains(":failed 0") && summary.contains(":errors 0"), "{summary}");
 }
 
@@ -662,7 +664,7 @@ fn theme_lisp_tests_pass(file: &'static str) {
 /// weight, and plain text with the normal one.
 #[test]
 fn faces_paint_their_weight_and_slant() {
-    let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let report = on_evaluator(move || {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1280, 800, LINE, 10).unwrap();
         vm.set_display_host(Some(Box::new(fonts::Display::new().unwrap())));
@@ -684,7 +686,7 @@ fn faces_paint_their_weight_and_slant() {
         let header = headers.headers.iter().find(|h| h.text.utf8.contains("fw")).expect("the fw header");
         report.push(face_at(&header.text, &headers.faces, header.text.utf8.find("fw").expect("the buffer name")));
         report
-    }).unwrap().join().unwrap();
+    });
     // bold, italic, org-level-1, org-level-2, plain; the header's tab.
     assert_eq!(report, [(700, false), (400, true), (800, false), (600, false), (400, false), (700, false)]);
 }

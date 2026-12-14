@@ -2,6 +2,12 @@
 //! chain with a window system: every kind takes its look from one table, a
 //! key grid lays groups out in bands that fit, which-key's popup is a
 //! `panel' and an eval chip a `cursor'.
+#[path = "support/output.rs"]
+mod output;
+use output::printed;
+#[path = "support/evaluator.rs"]
+mod evaluator;
+use evaluator::on_evaluator;
 use romacs_vm_gui::{command, fonts, measure, presentation, startup};
 use romacs_vm::{CommandEvent, Vm};
 #[path = "support/home.rs"]
@@ -10,10 +16,6 @@ mod home;
 const META: i64 = 1 << 27;
 
 type Engine = std::rc::Rc<std::cell::RefCell<romacs_layout::LayoutEngine>>;
-
-fn printed(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("VM-ERROR {e}"))
-}
 
 fn paint(vm: &mut Vm, engine: &Engine) {
     let snapshot = vm.frame_snapshot(1280, 800).unwrap();
@@ -37,7 +39,7 @@ fn register_fonts() {
 
 #[test]
 fn menus_share_one_look_and_motion() {
-    let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let report = on_evaluator(move || {
         register_fonts();
         let mut vm = Vm::new();
         vm.set_frame_geometry(1280, 800, 20, 10).unwrap();
@@ -340,7 +342,7 @@ fn menus_share_one_look_and_motion() {
             (setq repeat-echo-function #'repeat-echo-message)
             (nreverse r))"));
         report
-    }).unwrap().join().unwrap();
+    });
     for line in &report { println!("{line}"); }
     assert_eq!(report, [
         "(t t panel 8 10 t)",
@@ -405,7 +407,7 @@ impl romacs_vm::HostInput for HostKeys {
 /// help key inside the read.
 #[test]
 fn key_hint_cards() {
-    let report = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let report = on_evaluator(move || {
         register_fonts();
         let mut vm = Vm::new();
         vm.set_frame_geometry(1280, 800, 20, 10).unwrap();
@@ -568,7 +570,7 @@ fn key_hint_cards() {
                           (car (last (split-string (car pages) \"\\n\")))))
                   (romacs-popup--card-pages (list (list \"<XF86AudioLowerVolume>\" \"lower\" nil 'global 0) (list \"a\" \"b\" nil 'global 1)) 1 10)))"));
         report
-    }).unwrap().join().unwrap();
+    });
     for line in &report { println!("{line}"); }
     assert_eq!(report, [
         "((\"a\" \"forward-char\" nil global) (\"b\" \"backward-char\" nil global) (\"d\" \"undo\" nil mode) (\"p\" \"prefix\" t global))",
