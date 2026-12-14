@@ -1,5 +1,9 @@
 //! Primitive requests, continuation activations and their resumption.
-use super::*;
+use super::{
+    CF_NATIVE, CF_SPREAD, Continue, Control, ControlKind, Eng, Engine, Escape, Frame, Inst,
+    NO_MARK, Pc, Primitive, SignalHandler, Slow, Value, WINDOW, audited, continue_at, depth_room,
+    fail, lend, orchestrate, prim, release_control, release_requests,
+};
 use super::apply::t2_prepare_apply;
 use super::calls::{PrimitivePath, primitive_path, SYMBOL_LEAF_ENTRY, invoke_full};
 use super::closures::{enter_closure, t2_enter_closure};

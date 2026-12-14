@@ -1,5 +1,8 @@
 //! Lowering and storage of compiled functions, call sites and inline bodies.
-use super::*;
+use super::{
+    Code, Engine, Imm, Op, Primitive, Result, Value, Vm, WINDOW, code, lower, prim, sealed,
+    visit_code,
+};
 
 #[derive(Clone, Copy)]
 pub(super) enum EntryTarget {

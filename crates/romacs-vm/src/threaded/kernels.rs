@@ -1,5 +1,5 @@
 //! Fast operations behind the audited instruction handlers.
-use super::*;
+use super::{Engine, Value, Vm, audited, coordinates, data, numbers, traversal, watched};
 
 /// Float arithmetic or comparison for `threaded/hot.rs`'s non-fixnum fallback.
 #[inline(always)]

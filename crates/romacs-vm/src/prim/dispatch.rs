@@ -1,7 +1,10 @@
 //! Running a primitive through the engine, from entry to a value, a
 //! continuation, or a signal. Leaf calls cannot collect.
 
-use super::*;
+use super::{
+    Body, Fault, GENERATED, Leaf, LeafBody, Out, PRIMITIVES, PrimDesc, Result, Step, Then, Value,
+    Vm, generated, prims,
+};
 
 /// A reading primitive's OUTCOME, written where its caller reads it: the value
 /// first in OUT, or a signal's condition and data after it. The condition

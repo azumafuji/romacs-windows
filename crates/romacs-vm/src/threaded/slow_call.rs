@@ -1,5 +1,8 @@
 //! Calls requiring a load, a lambda-list walk or a nested Lisp run.
-use super::*;
+use super::{
+    Continue, Eng, Engine, Escape, Gc, Nested, Orch, Pc, Plain, Primitive, RootFrame, Value, Vm,
+    continue_at, fail, lend, orchestrate, raise,
+};
 use super::calls::invoke_full;
 use super::cold::bind_special;
 use super::continuation::t2_dispatch;

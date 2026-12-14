@@ -1,5 +1,9 @@
 //! Native entry, register file ownership, parking and return to the caller.
-use super::*;
+use super::{
+    Code, Eng, Engine, Escape, Form, Gc, InlineBody, Inst, K_FUNCTION, K_RES, NameMap, Orch,
+    Program, Result, SYMBOL_ENTRIES, SymbolEntry, Value, Vm, WINDOW, backtrace, call_window,
+    eval_depth, execute_args_inner, file_limit, lend, orchestrate,
+};
 use super::poll::interrupt_quit;
 use super::program::lower_function;
 

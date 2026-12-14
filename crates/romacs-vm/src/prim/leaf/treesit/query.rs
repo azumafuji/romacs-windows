@@ -1,5 +1,5 @@
 //! Expand Lisp patterns, compile queries on demand and combine fontification settings.
-use super::*;
+use super::{Fault, Kind, Leaf, Out, R, Value, fixnum, native, ts};
 
 /// treesit_query_string_string: STRING as a query string literal.
 fn query_string(bytes: &[u8]) -> Vec<u8> {

@@ -1,5 +1,5 @@
 //! The parser registry, included ranges and per-parser notifier lists.
-use super::*;
+use super::{Fault, Kind, Leaf, Out, R, RefCell, Value, fixnum, native, ts};
 use std::rc::Rc;
 
 impl Leaf<'_> {

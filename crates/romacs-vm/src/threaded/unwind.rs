@@ -1,5 +1,9 @@
 //! Escapes, handlers and unwinding across control regions and frames.
-use super::*;
+use super::{
+    DEBUGGER_HELPER, Eng, Engine, Form, Gc, Inst, K_CODE, K_FUNCTION, Nested, Op, Orch, Result,
+    SignalHandler, Value, Vm, data, handle, lend, prepare_signal, prim, release_control,
+    speculative,
+};
 use super::poll::drain_writes;
 use super::trace::{leave_call, leave_native};
 

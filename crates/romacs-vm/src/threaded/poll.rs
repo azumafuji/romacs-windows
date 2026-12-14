@@ -1,5 +1,8 @@
 //! Safepoints, quit, blocking waits, queued writes and collection.
-use super::*;
+use super::{
+    Code, Continue, Eng, Engine, Escape, Gc, Imm, K_RES, Nested, Orch, Pc, Value, Vm, continue_at,
+    continue_lent, eval_depth, lend, native_stack_failure, orchestrate, prim, raise,
+};
 use super::continuation::step_at;
 use super::trace::{debug_on_call, nested_with_room};
 
@@ -8,9 +11,9 @@ use super::trace::{debug_on_call, nested_with_room};
 pub(super) fn poll_resume(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
     e.budget = 10_000;
     #[cfg(test)]
-    POLLS.with(|polls| polls.set(polls.get() + 1));
+    super::POLLS.with(|polls| polls.set(polls.get() + 1));
     #[cfg(test)]
-    POLL_LOW.with(|low| low.set(low.get().min(eval_depth::stack_pointer())));
+    super::POLL_LOW.with(|low| low.set(low.get().min(eval_depth::stack_pointer())));
     // R193: the dispatch below must be a sibling call or every poll keeps a
     // frame: gdb on the gate-built (non-LTO) romacs-gnu-ert adapter showed
     // 74,600 poll_resume frames and SIGABRT under `(while t)` when the

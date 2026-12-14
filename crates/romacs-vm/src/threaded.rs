@@ -9,7 +9,10 @@
 //! The hot handlers hold no `unsafe`: they run over the audited core's
 //! capabilities (`threaded/audited.rs`, `threaded/hot.rs`), on code made only
 //! by `code::validate` (`threaded/code.rs`), in files `Registers` owns.
-use super::*;
+use super::{
+    Arc, Closure, Form, Function, Imm, NameMap, Op, Primitive, Result, Value, VariableRedirect, Vm,
+    backtrace, coordinates, data, eval_depth, handle, hash, mutator, numbers, prim, regexp, sealed,
+};
 use crate::brand::{Gc, Plain, orchestrate};
 use crate::gc::RootFrame;
 #[cfg(test)]

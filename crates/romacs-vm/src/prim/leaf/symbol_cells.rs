@@ -1,5 +1,5 @@
 //! Symbol names, intern tables, properties and function cells.
-use super::*;
+use super::{Fault, HashSet, Kind, Leaf, Value, data, obarray};
 use crate::prim::Out;
 
 impl Leaf<'_> {

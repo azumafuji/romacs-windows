@@ -1,5 +1,8 @@
 //! Direct and generic dispatch, call-site resolution and cache versions.
-use super::*;
+use super::{
+    CallKind, Eng, Engine, EntryCache, Hot, Pc, Primitive, Value, Vm, depth_room, dispatch_hot,
+    fail, lend, prim,
+};
 use super::apply::{apply, apply_remembered};
 use super::closures::{enter_closure, simple_arity};
 use super::primitives::{cached_primitive, enter_generated, leaf_call, primitive};

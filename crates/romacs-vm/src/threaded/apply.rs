@@ -1,5 +1,8 @@
 //! Spreading apply arguments and dispatching the resulting call.
-use super::*;
+use super::{
+    CF_APPLY_FN, CF_SPREAD, Eng, Engine, Hot, Pc, Primitive, Value, dispatch_hot, fail, prim,
+    watched,
+};
 use super::calls::{LEAF_ENTRY, SYMBOL_LEAF_ENTRY, invoke_full};
 use super::frames::grow_registers;
 use super::poll::drain_after;

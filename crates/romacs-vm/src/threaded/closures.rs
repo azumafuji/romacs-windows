@@ -1,5 +1,9 @@
 //! Closure calls, arguments, captures and frame entry.
-use super::*;
+use super::{
+    CF_APPLY_MARK, CF_NATIVE, CF_SPREAD, Code, Eng, Engine, Frame, Function, Hot, Inst, K_CODE,
+    K_F, K_FUNCTION, K_SAVED_N, NO_MARK, Pc, Value, Vm, WINDOW, depth_room, dispatch_hot,
+    eval_depth, fail,
+};
 use super::calls::{GENERAL_ENTRY, live_code};
 use super::continuation::{K_ARGS_N, k_width};
 use super::frames::{DERIVED, frame_room};

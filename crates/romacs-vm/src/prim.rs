@@ -11,7 +11,7 @@
 //!   across Lisp calls and gives them back to a plain function pointer.
 //! * A reader works under the engine's collection permission (`ReadCall`).
 //! * Lisp loops over leaf cursors live in `lisp/vm/` (see `prims::PRELUDES`).
-use super::*;
+use super::{HashSet, Known, PRIMITIVES, Primitive, Result, Value, Vm, data};
 
 mod dispatch;
 mod leaf;

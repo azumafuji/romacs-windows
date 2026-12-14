@@ -1,5 +1,5 @@
 //! Primitive access to pairs, vectors, numbers, equality and hashes.
-use super::*;
+use super::{Fault, Leaf, Value, Vm, data, hash};
 use crate::prim::Out;
 
 impl Leaf<'_> {

@@ -1,5 +1,9 @@
 //! Generated and legacy primitive calls, leaf failures and loader entry.
-use super::*;
+use super::{
+    CF_APPLY_MARK, CF_NATIVE, Code, Continue, Eng, Engine, EntryCache, Escape, Gc, Hot, Imm, K_F,
+    Nested, Orch, Pc, Primitive, Result, Value, Vm, continue_at, dispatch_hot, hash, inst, lend,
+    orchestrate, prim, regexp, take_step,
+};
 use super::calls::{PrimitivePath, primitive_path};
 use super::poll::{after_if, drain_after};
 use super::trace::{enter_native, leave_native};

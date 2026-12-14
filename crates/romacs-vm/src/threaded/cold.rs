@@ -1,5 +1,8 @@
 //! Cold instructions, variable access and watched bindings.
-use super::*;
+use super::{
+    Closure, Continue, Eng, Engine, Escape, Gc, Op, Orch, Pc, Result, RootFrame, Value,
+    VariableRedirect, Vm, Write, continue_at, lend, orchestrate, raise,
+};
 use super::poll::after_if;
 use super::unwind::{cold_exit_control, cold_push_control, unbind_lent, unbind_now};
 

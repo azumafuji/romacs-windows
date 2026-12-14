@@ -1,5 +1,5 @@
 //! Language remapping, grammar discovery, loading and the session cache.
-use super::*;
+use super::{Fault, Leaf, Out, R, Value, fixnum, native, ts};
 
 type Grammar = (native::Language, Option<String>);
 

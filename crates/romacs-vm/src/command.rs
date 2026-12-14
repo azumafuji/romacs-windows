@@ -426,7 +426,7 @@ pub(crate) struct RecentKeys {
 
 impl Default for RecentKeys {
     fn default() -> Self {
-        Self { entries: Default::default(), limit: 300 }
+        Self { entries: std::collections::VecDeque::new(), limit: 300 }
     }
 }
 

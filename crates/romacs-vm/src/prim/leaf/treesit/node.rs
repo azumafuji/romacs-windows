@@ -1,5 +1,7 @@
 //! Node validity, navigation, positions and subtree measurements.
-use super::*;
+use super::{
+    Fault, Kind, Leaf, Out, R, RECURSION_LIMIT, Value, fixnum, native, ts, ts_byte_offset,
+};
 
 impl Leaf<'_> {
     /// The root node of PARSER's current tree; a parser never parsed (its

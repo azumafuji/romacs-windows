@@ -20,7 +20,7 @@ mod per_buffer;
 mod specials;
 mod storage;
 
-use super::*;
+use super::{Let, Result, Value, VariableRedirect, Vm, data};
 use builtins::Predicate;
 pub(crate) use builtins::{C_VARIABLES, Init, Kind, StreamClass};
 use per_buffer::{ALWAYS_LOCAL, RESET_PLACES};

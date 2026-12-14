@@ -1,5 +1,5 @@
 //! Function-cell resolution and the symbol cache for continuation calls.
-use super::*;
+use super::{Engine, EntryCache, Value, Vm, fail, prim};
 use super::calls::SYMBOL_LEAF_ENTRY;
 use super::program::EntryTarget;
 

@@ -35,7 +35,7 @@ fn convert_position(text: TextRef<'_>, p: Primitive, value: Value) -> Result<Val
 
 impl Vm {
     pub(crate) fn buffer_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
-        use Primitive::*;
+        use Primitive::{DeleteRegion, Insert, InsertFileBytes, Narrow, Widen};
         let value = self.buffer_primitive_inner(p, start, n)?;
         if matches!(p, Insert | DeleteRegion | Narrow | Widen | InsertFileBytes) {
             self.display_state.version += 1;
@@ -44,7 +44,10 @@ impl Vm {
     }
 
     fn buffer_primitive_inner(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
-        use Primitive::*;
+        use Primitive::{
+            ByteToChar, CharToByte, DeleteRegion, GetProperty, Insert, MakeMarker, Narrow,
+            SetMultibyte, Substring, Widen,
+        };
         if (p as usize) >= MakeMarker as usize { return self.annotation_primitive(p, start, n); }
         if (p as usize) >= SetMultibyte as usize { return self.edge_primitive(p, start, n); }
         let mut args = self.buffer_primitive_args(p, start, n)?;
@@ -100,7 +103,9 @@ impl Vm {
     /// slot replaced by its position (CHECK_FIXNUM_COERCE_MARKER); other
     /// arguments, such as a property value, are left alone.
     fn buffer_primitive_args(&self, p: Primitive, start: usize, n: usize) -> Result<Vec<Value>> {
-        use Primitive::*;
+        use Primitive::{
+            ByteToChar, CharToByte, DeleteRegion, GetProperty, Insert, Narrow, Substring, Widen,
+        };
         let positions: &[usize] = match p {
             CharToByte | GetProperty => &[0],
             DeleteRegion | Substring | Narrow => &[0, 1],
@@ -345,7 +350,10 @@ impl Vm {
     }
 
     fn edge_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {
-        use Primitive::*;
+        use Primitive::{
+            BufferString, ByteString, DecodeBufferUtf8, DecodeUtf8, EncodeBufferUtf8, EncodeUtf8,
+            InsertFileBytes, IsMultibyte, StringToBytes,
+        };
         if matches!(p, EncodeBufferUtf8 | DecodeBufferUtf8) {
             if n != 0 {
                 return Err("wrong primitive arity".into());
@@ -381,7 +389,7 @@ impl Vm {
     }
 
     fn convert_string(&mut self, p: Primitive, v: Value) -> Result<Value> {
-        use Primitive::*;
+        use Primitive::{DecodeUtf8, IsMultibyte};
         if p == IsMultibyte {
             return Ok(if self.str_view(v).is_some_and(|view| view.is_multibyte()) { Value::TRUE } else { Value::NIL });
         }

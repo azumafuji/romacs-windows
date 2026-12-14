@@ -12,7 +12,7 @@
 //! image contract needs GNU's read-only error behind a raw VM error and a
 //! generated `Fault` can only become a Lisp condition. `substring` has neither
 //! constraint and lives in `prims/fns_core.rs`.
-use super::*;
+use super::{Primitive, Result, Value, Vm, data};
 
 /// Where GNU `FOR_EACH_TAIL` (lisp.h) stops on LIST.
 pub(crate) enum TailEnd {

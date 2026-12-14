@@ -175,6 +175,7 @@ impl<T, R: Register> Slices<'_, T, R> {
 
 impl TimSort {
     /// A sort of N elements, N > 1, and its first comparison.
+    #[must_use]
     pub fn start(n: usize) -> (Self, Need) {
         let mut sort = Self {
             n, minrun: minrun(n), min_gallop: GALLOP_WIN_MIN, at: At::RunFirst, then: Then::TrimA,
@@ -185,12 +186,14 @@ impl TimSort {
         (sort, need)
     }
     /// Elements of scratch the merges need after the input's N.
+    #[must_use]
     pub const fn scratch(n: usize) -> usize {
         n / 2 + 1
     }
     /// The merge stack's registers for a sort of N elements: it holds at
     /// most one stretch more than N has bits (powersort's bound, Munro and
     /// Wild), and one more while a run is pushed.
+    #[must_use]
     pub const fn stack(n: usize) -> usize {
         3 * (usize::BITS - n.leading_zeros() + 2) as usize
     }
@@ -636,6 +639,7 @@ pub const REGISTERS: usize = 28;
 
 impl TimSort {
     /// Its registers: integers only.
+    #[must_use]
     pub fn save(&self) -> [usize; REGISTERS] {
         let g = &self.gallop;
         [
@@ -648,6 +652,7 @@ impl TimSort {
     /// Restore the registers produced by `save`. Reject unknown states and
     /// a stack deeper than the input allows.
     #[expect(clippy::many_single_char_names, reason = "sort.c's names for its registers")]
+    #[must_use]
     pub fn load(registers: &[usize; REGISTERS]) -> Option<Self> {
         let &[n, minrun, min_gallop, at, then, lo, run, descending, power, i, l, r, hi,
               a, b, na, nb, acount, bcount, right, key, base, len, hint, ofs, last, stage, depth] = registers;

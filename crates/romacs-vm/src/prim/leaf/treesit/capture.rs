@@ -1,5 +1,5 @@
 //! Query matches, predicate calls and fontification batches. Lisp values stay in the task.
-use super::*;
+use super::{Fault, Leaf, Next, R, RefCell, Value, fixnum, native, ts};
 use crate::coordinates::ByteOffset;
 
 /// One predicate's verdict on a match.

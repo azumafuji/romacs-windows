@@ -1,5 +1,5 @@
 //! Value cells, dynamic bindings, aliasing and watched writes.
-use super::*;
+use super::{Fault, Leaf, Out, Value, VariableRedirect};
 
 impl Leaf<'_> {
     /// WRITE from this leaf (`Vm::write_from_native'). A failure comes back

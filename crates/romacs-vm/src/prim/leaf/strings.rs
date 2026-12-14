@@ -1,5 +1,5 @@
 //! Lisp string views, construction and mutation. Borrowed views stay inside the leaf.
-use super::*;
+use super::{Fault, Leaf, Value, Vm, data};
 use crate::prim::Out;
 
 /// The encoding facts and annotations a concat source already holds.

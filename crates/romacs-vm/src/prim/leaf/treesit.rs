@@ -2,7 +2,7 @@
 //! worker jobs belong to `crate::treesit`. Each primitive that calls Lisp
 //! keeps its values in a traced task or saved registers until the
 //! continuation in `prims/treesit.rs` resumes it.
-use super::*;
+use super::{Fault, Kind, Leaf, Out, Value, data};
 use crate::treesit::{self as ts, native};
 use std::cell::RefCell;
 

@@ -1,5 +1,8 @@
 //! Suspended roots, activation records and register file growth.
-use super::*;
+use super::{
+    Arc, CallKind, Code, Control, Engine, EntryCache, Escape, Function, Inst, K_CODE, K_F,
+    K_FUNCTION, K_SAVED, K_SAVED_N, Value, Vm, eval_depth, mutator, native_stack_failure, raise,
+};
 use super::continuation::{K_ARGS_N, K_THEN, free_level_packed};
 
 /// A suspended engine's own state, moved here while a nested call or a
@@ -190,7 +193,7 @@ fn clear_registers(m: &mut mutator::Mutator, rest: &mut mutator::MutatorRest, fu
         }
     }
     #[cfg(test)]
-    CLEARED.with(|log| log.borrow_mut().push(cleared));
+    super::CLEARED.with(|log| log.borrow_mut().push(cleared));
 }
 
 pub(super) fn visit_code(code: &mut [Code], visit: &mut impl FnMut(&mut Value)) {

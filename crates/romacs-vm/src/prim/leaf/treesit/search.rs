@@ -1,5 +1,5 @@
 //! Thing predicates and resumable cursor walks for searches and sparse trees.
-use super::*;
+use super::{Fault, Kind, Leaf, Next, R, RECURSION_LIMIT, RefCell, Value, native, ts};
 
 /// A thing predicate's verdict on a node, or the function it must call
 /// first (guarded when GNU checks the call left the tree alone).

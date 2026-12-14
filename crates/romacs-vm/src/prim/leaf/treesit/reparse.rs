@@ -1,5 +1,5 @@
 //! Early and background trees, lazy parsing and the guard across Lisp notifiers.
-use super::*;
+use super::{Fault, Leaf, Out, R, RefCell, Value, data, fixnum, native, ts};
 use std::rc::Rc;
 
 impl Leaf<'_> {

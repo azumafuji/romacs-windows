@@ -1,5 +1,5 @@
 //! Accessible buffer text, character and byte positions, and line/column caches.
-use super::*;
+use super::{Fault, Kind, Leaf, Out, R, Value, data, fixnum, ts};
 use crate::coordinates::{ByteOffset, CharOffset};
 use crate::treesit::{Linecol, owner::needs_multibyte};
 

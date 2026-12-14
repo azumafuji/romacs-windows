@@ -1,5 +1,5 @@
 //! Metadata for commands, documentation, loading and customization.
-use super::*;
+use super::{Fault, Leaf, Value, annotations, hash};
 use crate::prim::Out;
 
 impl Leaf<'_> {

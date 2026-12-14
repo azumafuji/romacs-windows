@@ -1,7 +1,10 @@
 //! The primitive's view of the machine. Only this module and its children
 //! can access the backing field directly. Group leaf operations by subject
 //! here and declare the Lisp entry points in `src/prims/`.
-use super::super::*;
+use crate::{
+    Form, HashSet, Known, Primitive, Result, Value, VariableRedirect, Vm, annotations, char_table,
+    coordinates, data, hash, obarray,
+};
 use super::{Fault, Out};
 
 pub(crate) struct Leaf<'a> {

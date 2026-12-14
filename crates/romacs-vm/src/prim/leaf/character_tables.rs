@@ -1,5 +1,5 @@
 //! Character table contents, parents, defaults and range assignments.
-use super::*;
+use super::{Fault, HashSet, Leaf, Value, char_table, data};
 use crate::prim::Out;
 
 impl Leaf<'_> {
