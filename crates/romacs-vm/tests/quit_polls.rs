@@ -67,7 +67,13 @@ const LONG: &[(&str, &str)] = &[
     ("prim/leaf/skip_chars.rs", "pub fn skip_characters("),
     ("prims/fns_distance.rs", "fn string_distance(cx"),
     ("prims/compare_buffer.rs", "fn compare_buffer_substrings(cx"),
-    ("annotation_primitives/changes.rs", "fn property_single_change("),
+    // Buffer motion and forward character-property queries supply the
+    // poll to the same loop. Check both suppliers as well as that loop.
+    ("motion.rs", "fn hidden_run_end_in("),
+    ("annotation_primitives/changes.rs", "fn next_char_change("),
+    ("annotation_primitives/changes.rs", "fn next_value_change_with<"),
+    ("annotation_primitives/changes.rs", "fn previous_char_change("),
+    ("annotation_primitives/runs.rs", "fn find_property_run("),
     // 500 rows a call from a list, any number from Lisp.
     ("prim/leaf/insert_rows/print.rs", "fn print_rows_until("),
     ("prim/leaf/match_rows.rs", "fn matching_rows("),
@@ -77,7 +83,7 @@ const LONG: &[(&str, &str)] = &[
 ];
 
 /// What a poll looks like in a loop's function.
-const POLLS: &[&str] = &["native_poll", "kernel_poll", ".due()", "stop_due()", "self.poll()", "self.poll_counted(", "pass.", "stop()", "native_stop_due()"];
+const POLLS: &[&str] = &["native_poll", "kernel_poll", ".due()", "stop_due()", "self.poll()", "poll(self)?", "self.poll_counted(", "pass.", "stop()", "native_stop_due()"];
 
 const MARK: &str = "// NOPOLL:";
 

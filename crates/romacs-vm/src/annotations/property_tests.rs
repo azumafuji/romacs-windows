@@ -164,6 +164,10 @@ fn motion_filters_other_windows_and_returns_the_buffers_own_octet_offset() {
             (overlay-put other 'window (minibuffer-window)))
           (selected-window))"#).unwrap();
     let query = (vm.buffer_cell(), vm.intern("invisible"), Value::TRUE);
+    let interrupted = vm.next_value_change_with(
+        query, (ByteOffset(0), ByteOffset(5)), Some(window), |_| Err("quit"), |_| "lookup",
+    );
+    assert_eq!(interrupted, Err("quit"));
     for (filter, end) in [(None, 1), (Some(window), 4)] {
         let next = vm.next_value_change_with(
             query, (ByteOffset(0), ByteOffset(5)), filter, Vm::native_poll_text, std::convert::identity,
