@@ -117,27 +117,27 @@ pub(super) fn insert_next(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next 
 }
 
 defsubr! { name = "insert", gnu = "editfns.c:1354", effect = Global,
-fn insert(cx; rest args) -> Step {
+fn insert(cx; rest args) -> Next {
     insert_family(cx, 0, args)
 }}
 
 defsubr! { name = "insert-and-inherit", gnu = "editfns.c:1377", effect = Global,
-fn insert_and_inherit(cx; rest args) -> Step {
+fn insert_and_inherit(cx; rest args) -> Next {
     insert_family(cx, 1, args)
 }}
 
 defsubr! { name = "insert-before-markers", gnu = "editfns.c:1397", effect = Global,
-fn insert_before_markers(cx; rest args) -> Step {
+fn insert_before_markers(cx; rest args) -> Next {
     insert_family(cx, 2, args)
 }}
 
 defsubr! { name = "insert-before-markers-and-inherit", gnu = "editfns.c:1422", effect = Global,
-fn insert_before_markers_and_inherit(cx; rest args) -> Step {
+fn insert_before_markers_and_inherit(cx; rest args) -> Next {
     insert_family(cx, 3, args)
 }}
 
 defsubr! { name = "romacs--insert-printed", gnu = "print.c:202", effect = Global,
-fn insert_printed(cx, text: Value) -> Step {
+fn insert_printed(cx, text: Value) -> Next {
     insert_family(cx, 4, &[text])
 }}
 
@@ -180,14 +180,14 @@ pub(super) fn delete_done(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 }
 
 defsubr! { name = "delete-region", gnu = "editfns.c:2681", effect = Global,
-fn delete_region(cx, start: Value, end: Value) -> Step {
+fn delete_region(cx, start: Value, end: Value) -> Next {
     let (from, to) = cx.validate_region(start, end)?;
     if from == to { return Ok(Step::Done(Value::NIL)); }
     delete_steps(cx, false, from, to)
 }}
 
 defsubr! { name = "delete-and-extract-region", gnu = "editfns.c:2692", effect = Global,
-fn delete_and_extract_region(cx, start: Value, end: Value) -> Step {
+fn delete_and_extract_region(cx, start: Value, end: Value) -> Next {
     let (from, to) = cx.validate_region(start, end)?;
     if from == to { return Ok(Step::Done(cx.byte_string(&[]))); }
     delete_steps(cx, true, from, to)
@@ -195,7 +195,7 @@ fn delete_and_extract_region(cx, start: Value, end: Value) -> Step {
 
 // Ferase_buffer: widen, then del_range (BEG, Z).
 defsubr! { name = "erase-buffer", gnu = "buffer.c:2484", effect = Global,
-fn erase_buffer(cx) -> Step {
+fn erase_buffer(cx) -> Next {
     cx.widen_current()?;
     let (_, begv, zv) = cx.point_extent()?;
     if begv == zv { return Ok(Step::Done(Value::NIL)); }
@@ -209,7 +209,7 @@ fn done(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
 // Fcombine_after_change_execute: only the Lisp half defers changes, so
 // without it none are pending.
 defsubr! { name = "combine-after-change-execute", gnu = "insdel.c:2475", effect = Global,
-fn combine_after_change_execute(cx) -> Step {
+fn combine_after_change_execute(cx) -> Next {
     if half_missing(cx)? { return Ok(Step::Done(Value::NIL)); }
     Ok(Step::Call { f: cx.intern("romacs--combine-after-change-execute"), args: vec![], then: done, saved: vec![] })
 }}
@@ -217,7 +217,7 @@ fn combine_after_change_execute(cx) -> Step {
 // Fdelete_char: undo-auto-amalgamate for a single character, then
 // del_range from point, or kill-forward-chars with KILLFLAG.
 defsubr! { name = "delete-char", gnu = "cmds.c:221", effect = Global,
-fn delete_char(cx, n: Value; optional killflag: Value) -> Step {
+fn delete_char(cx, n: Value; optional killflag: Value) -> Next {
     let count = n.integer_value().ok_or_else(|| Fault::Wrong("fixnump", n))?;
     if count.abs() < 2 && !amalgamate(cx)? {
         return Ok(Step::Call { f: cx.known_symbol(Known::UndoAutoAmalgamate), args: vec![], then: delete_chars, saved: vec![n, killflag] });
@@ -241,7 +241,7 @@ fn delete_chars(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 // simple.el's command for a VM without it; simple.el's own definition
 // replaces this one when it loads.
 defsubr! { name = "delete-backward-char", gnu = "simple.el:1478", effect = Global,
-fn delete_backward_char(cx, n: Value; optional killflag: Value) -> Step {
+fn delete_backward_char(cx, n: Value; optional killflag: Value) -> Next {
     let count = n.integer_value().ok_or_else(|| Fault::Wrong("fixnump", n))?;
     let n = Value::integer(-count).map_err(Fault::Error)?;
     Ok(Step::Call { f: cx.intern("delete-char"), args: vec![n, killflag], then: done, saved: vec![] })
@@ -258,7 +258,7 @@ const SELF_INSERT: i64 = 8;
 // other than 1, a translation table and non-characters take the Lisp
 // half's `romacs--self-insert'.
 defsubr! { name = "self-insert-command", gnu = "cmds.c:263", effect = Global,
-fn self_insert_command(cx, n: Value; optional c: Value) -> Step {
+fn self_insert_command(cx, n: Value; optional c: Value) -> Next {
     let count = n.integer_value().ok_or_else(|| Fault::Wrong("fixnump", n))?;
     // The claim of the text before the undo amalgamation writes anything.
     let index = cx.vm_mut().buffer_index().map_err(Fault::Error)?;
@@ -427,7 +427,7 @@ fn overlay_change_hooks(cx, beg: Value, end: Value) {
 // off, and one prepare (`romacs--prepare-change') and after-change for the
 // whole region.
 defsubr! { name = "replace-region-contents", gnu = "editfns.c:1922", effect = Global,
-fn replace_region_contents(cx, beg: Value, end: Value, source: Value; optional max_secs: Value, max_costs: Value, inherit: Value) -> Step {
+fn replace_region_contents(cx, beg: Value, end: Value, source: Value; optional max_secs: Value, max_costs: Value, inherit: Value) -> Next {
     let (from, to) = cx.validate_region(beg, end)?;
     let saved = cx.step_vec(&[fixnum(from), fixnum(to), source, max_secs, max_costs, inherit]);
     if half_missing(cx)? { return install_half(cx, replace_region, saved); }
@@ -449,7 +449,7 @@ fn validate_region_pair(cx, beg: Value, end: Value) {
 // checks, then its hooks when any can run. The value is the before hooks'
 // (PRESERVE . OVERLAYS), whose overlays signal_after_change runs again.
 defsubr! { name = "romacs--prepare-change", gnu = "insdel.c:2196", effect = Global,
-fn prepare_change(cx, beg: Value, end: Value) -> Step {
+fn prepare_change(cx, beg: Value, end: Value) -> Next {
     let from = beg.integer_value().ok_or_else(|| Fault::Wrong("fixnump", beg))?;
     let to = end.integer_value().ok_or_else(|| Fault::Wrong("fixnump", end))?;
     let prepared = cx.prepare_change(from, to)?;
@@ -483,7 +483,7 @@ const REPLACE_WIDTH: usize = 7;
 
 // replace_range (insdel.c:1463) with its hooks, inheriting no properties.
 defsubr! { name = "romacs--replace-range", gnu = "insdel.c:1463", effect = Global,
-fn replace_range(cx, from: Value, to: Value, source: Value, adjust: Value) -> Step {
+fn replace_range(cx, from: Value, to: Value, source: Value, adjust: Value) -> Next {
     let start = from.integer_value().ok_or_else(|| Fault::Wrong("fixnump", from))?;
     let end = to.integer_value().ok_or_else(|| Fault::Wrong("fixnump", to))?;
     let prepared = cx.prepare_change(start, end)?;

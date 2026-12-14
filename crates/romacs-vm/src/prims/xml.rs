@@ -4,9 +4,9 @@ use super::{Fault, Kind, Leaf, Value};
 use romacs_core::markup::{self, Node, Read};
 
 defsubr! { name = "libxml-available-p", gnu = "xml.c:321", effect = Pure,
-fn libxml_available_p(cx) {
+fn libxml_available_p(cx) -> Value {
     let _ = cx;
-    Ok(Value::TRUE)
+    Value::TRUE
 }}
 
 /// `parse_region`'s text: START..END (default the accessible buffer, in

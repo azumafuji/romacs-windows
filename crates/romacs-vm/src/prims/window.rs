@@ -11,8 +11,8 @@
 use super::{Fault, Leaf, Next, Step, Value};
 
 defsubr! { name = "window-valid-p", gnu = "window.c:323", effect = Reads,
-fn window_valid_p(cx, object: Value) {
-    Ok(cx.windows().window_valid_p(object))
+fn window_valid_p(cx, object: Value) -> Value {
+    cx.windows().window_valid_p(object)
 }}
 
 defsubr! { name = "window-frame", gnu = "window.c:342", effect = Reads,
@@ -121,7 +121,7 @@ fn window_list_1(cx; optional window: Value, minibuf: Value, all_frames: Value) 
 }}
 
 defsubr! { name = "delete-other-windows-internal", gnu = "window.c:3467", effect = Global,
-fn delete_other_windows_internal(cx; optional window: Value, root: Value) -> Step {
+fn delete_other_windows_internal(cx; optional window: Value, root: Value) -> Next {
     let (window, root) = cx.windows().delete_other_windows_target(window, root)?;
     if window == root {
         return Ok(Step::Done(Value::NIL));
@@ -165,7 +165,7 @@ fn apply_window_subtree_expansion(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) 
 }
 
 defsubr! { name = "run-window-scroll-functions", gnu = "window.c:3852", effect = Global,
-fn run_window_scroll_functions(cx; optional window: Value) -> Step {
+fn run_window_scroll_functions(cx; optional window: Value) -> Next {
     // GNU passes the hook WINDOW as given, nil when omitted, not the
     // decoded window (window.c:3867).
     let (_, buffer, start) = cx.windows().scroll_functions_call(window)?;
@@ -232,8 +232,8 @@ fn window_fringes(cx; optional window: Value) {
 }}
 
 defsubr! { name = "frame-live-p", gnu = "frame.c:326", effect = Reads,
-fn frame_live_p(cx, object: Value) {
-    Ok(cx.windows().frame_live_p(object))
+fn frame_live_p(cx, object: Value) -> Value {
+    cx.windows().frame_live_p(object)
 }}
 
 defsubr! { name = "frame-char-height", gnu = "frame.c:4345", effect = Reads,
@@ -305,7 +305,7 @@ fn set_window_next_buffers(cx, window: Value, next_buffers: Value) {
 // old one (record-window-buffer, window.el); set_window_buffer then runs
 // window-scroll-functions in the new buffer.
 defsubr! { name = "set-window-buffer", gnu = "window.c:4432", effect = Global,
-fn set_window_buffer(cx, window: Value, buffer_or_name: Value; optional keep_margins: Value) -> Step {
+fn set_window_buffer(cx, window: Value, buffer_or_name: Value; optional keep_margins: Value) -> Next {
     let (window, buffer, changed) = cx.windows().set_window_buffer_check(window, buffer_or_name)?;
     // A window strongly dedicated to its buffer keeps it; a weakly
     // dedicated one stops being dedicated.
@@ -454,7 +454,7 @@ fn lower_frame(cx; optional frame: Value) {
 // Settle each window's start before Lisp next queries the display
 // (VM2-REDISPLAY1). A keyboard macro suppresses redisplay.
 defsubr! { name = "redisplay", gnu = "dispnew.c:7020", effect = Global,
-fn redisplay(cx; optional _force: Value) -> Step {
+fn redisplay(cx; optional _force: Value) -> Next {
     let macro_ = cx.intern("executing-kbd-macro");
     if cx.variable_value(macro_)?.is_some_and(|m| m != Value::NIL) { return Ok(Step::Done(Value::NIL)); }
     // Under `inhibit-redisplay' GNU's redisplay does nothing.
@@ -569,14 +569,14 @@ fn frame_internal_border_width(cx; optional frame: Value) {
 // line past `long-line-threshold'; Romacs's redisplay has no long-line
 // optimizations, so none is ever in effect (ledger/divergences VM2-LONGLINE1).
 defsubr! { name = "long-line-optimizations-p", gnu = "xdisp.c:20409", effect = Reads,
-fn long_line_optimizations_p(_cx) {
-    Ok(Value::NIL)
+fn long_line_optimizations_p(_cx) -> Value {
+    Value::NIL
 }}
 
 // window.c Fselect_window; record_buffer (buffer.c:2218) runs
 // buffer-list-update-hook unless the buffer inhibits its hooks.
 defsubr! { name = "select-window", gnu = "window.c:604", effect = Global,
-fn select_window(cx, window: Value; optional norecord: Value) -> Step {
+fn select_window(cx, window: Value; optional norecord: Value) -> Next {
     select(cx, window, norecord != Value::NIL, None)
 }}
 /// `Fselect_window` of WINDOW, answering VALUE, or else the window selected.

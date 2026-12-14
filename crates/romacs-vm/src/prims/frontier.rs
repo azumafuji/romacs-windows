@@ -113,12 +113,12 @@ fn property_key(cx: &mut Leaf<'_>, key: Value) -> Result<crate::properties::Key,
 }
 
 defsubr! { name = "secure-hash-algorithms", gnu = "fns.c:6092", effect = Pure,
-fn secure_hash_algorithms(cx) {
+fn secure_hash_algorithms(cx) -> Value {
     let mut list = Value::NIL;
     for name in ["md5", "sha1", "sha224", "sha256", "sha384", "sha512",
                  "sha3-224", "sha3-256", "sha3-384", "sha3-512"].into_iter().rev() {
         let symbol = cx.intern(name);
         list = cx.cons(symbol, list);
     }
-    Ok(list)
+    list
 }}

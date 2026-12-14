@@ -6,7 +6,7 @@
 use super::{Fault, Leaf, Next, Step, Value};
 
 defsubr! { name = "zlib-available-p", gnu = "decompress.c:202", effect = Pure,
-fn zlib_available_p(_cx) { Ok(Value::TRUE) }}
+fn zlib_available_p(_cx) -> Value { Value::TRUE }}
 
 // decompress.c:223. The decompressed bytes go in after the region and the
 // region is then deleted, one change for the hooks (romacs--decompressed in
@@ -15,7 +15,7 @@ fn zlib_available_p(_cx) { Ok(Value::TRUE) }}
 // is nil, or with ALLOW-PARTIAL the decoded part replaces it and the value
 // is the count of unread bytes.
 defsubr! { name = "zlib-decompress-region", gnu = "decompress.c:223", effect = Global,
-fn zlib_decompress_region(cx, start: Value, end: Value; optional allow_partial: Value) -> Step {
+fn zlib_decompress_region(cx, start: Value, end: Value; optional allow_partial: Value) -> Next {
     let (from, to) = cx.validate_region(start, end)?;
     if cx.buffer_multibyte()? {
         return Err(Fault::Error("This function can be called only in unibyte buffers".into()));
@@ -43,7 +43,7 @@ fn returned(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done
 // when decompression fails. The value is (INHIBITED . OVERLAYS) for
 // `romacs--decompress-change'.
 defsubr! { name = "romacs--decompress-prepare", gnu = "decompress.c:263", effect = Global,
-fn decompress_prepare(cx, from: Value, to: Value) -> Step {
+fn decompress_prepare(cx, from: Value, to: Value) -> Next {
     let position = |v: Value| v.integer_value().ok_or_else(|| Fault::Wrong("fixnump", v));
     let (start, end) = (position(from)?, position(to)?);
     let prepared = cx.prepare_change(start, end)?;
@@ -69,7 +69,7 @@ fn modified(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
 // still balance the before hooks, as GNU's unwind's do. PREPARED is
 // `romacs--decompress-prepare''s value.
 defsubr! { name = "romacs--decompress-change", gnu = "decompress.c:263", effect = Global,
-fn decompress_change(cx, from: Value, to: Value, text: Value, prepared: Value) -> Step {
+fn decompress_change(cx, from: Value, to: Value, text: Value, prepared: Value) -> Next {
     let position = |v: Value| v.integer_value().ok_or_else(|| Fault::Wrong("fixnump", v));
     let (from, to) = (position(from)?, position(to)?);
     let overlays = cx.pair(prepared).map_or(Value::NIL, |(_, overlays)| overlays);

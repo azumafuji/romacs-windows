@@ -1,7 +1,7 @@
 use super::Value;
 
 defsubr! { name = "case-table-p", gnu = "casetab.c:35", effect = Pure,
-fn case_table_p(cx, value: Value) { Ok(if cx.case_table_p(value) { Value::TRUE } else { Value::NIL }) }}
+fn case_table_p(cx, value: Value) -> Value { if cx.case_table_p(value) { Value::TRUE } else { Value::NIL } }}
 
 defsubr! { name = "current-case-table", gnu = "casetab.c:65", effect = Reads,
 fn current_case_table(cx) { cx.current_case_mapping(true) }}

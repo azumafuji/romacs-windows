@@ -30,7 +30,7 @@ fn isolate_post(cx, isolate: Value, kind: Value, generation: Value, value: Value
 // too; t if any. With PARK, the main VM's turn parks at a wait that can
 // block (`romacs--isolate-pump', an await's boundary).
 defsubr! { name = "romacs--isolate-wait", gnu = "romacs:isolate", effect = Global,
-fn isolate_wait(cx, timeout: Value; optional processes: Value, park: Value) -> Step {
+fn isolate_wait(cx, timeout: Value; optional processes: Value, park: Value) -> Next {
     let timeout = if timeout == Value::NIL { None } else {
         Some(cx.float_value(timeout).or_else(|_| timeout.integer_value().map(|n| n as f64).ok_or_else(|| Fault::Wrong("numberp", timeout)))?)
     };
@@ -40,10 +40,9 @@ fn isolate_wait(cx, timeout: Value; optional processes: Value, park: Value) -> S
 // (romacs--isolate-wake): wake the turns parked on isolate waits, each to
 // look again: a future resolved where no frame was read for it.
 defsubr! { name = "romacs--isolate-wake", gnu = "romacs:isolate", effect = Global,
-#[expect(clippy::unnecessary_wraps, reason = "the primitive ABI requires Out even for an infallible notification")]
-fn isolate_wake(cx) {
+fn isolate_wake(cx) -> Value {
     cx.isolate_wake();
-    Ok(Value::NIL)
+    Value::NIL
 }}
 
 // (romacs--isolate-take ID): the next frame from peer ID as (KIND
@@ -102,8 +101,8 @@ fn isolate_frames(cx, isolate: Value) {
 
 // (romacs--isolate-parent-p): t in a worker, which has a parent peer 0.
 defsubr! { name = "romacs--isolate-parent-p", gnu = "romacs:isolate", effect = Reads,
-fn isolate_parent_p(cx) {
-    Ok(if cx.isolate_has_parent() { Value::TRUE } else { Value::NIL })
+fn isolate_parent_p(cx) -> Value {
+    if cx.isolate_has_parent() { Value::TRUE } else { Value::NIL }
 }}
 
 // (romacs--isolate-claim GENERATION): in a worker, GENERATION's job runs
@@ -118,16 +117,16 @@ fn isolate_claim(cx, generation: Value) {
 
 // (romacs--isolate-interrupted-p): take the pending interrupt, if any.
 defsubr! { name = "romacs--isolate-interrupted-p", gnu = "romacs:isolate", effect = Global,
-fn isolate_interrupted_p(cx) {
+fn isolate_interrupted_p(cx) -> Value {
     let taken = cx.process_signals() && crate::host::take_interrupt();
-    Ok(if taken { Value::TRUE } else { Value::NIL })
+    if taken { Value::TRUE } else { Value::NIL }
 }}
 
 // (romacs--isolate-terminated-p): a termination signal was noted, or the
 // spawner's socket has closed.
 defsubr! { name = "romacs--isolate-terminated-p", gnu = "romacs:isolate", effect = Reads,
-fn isolate_terminated_p(cx) {
-    Ok(if (cx.process_signals() && crate::host::terminate_pending()) || cx.isolate_parent_closed() { Value::TRUE } else { Value::NIL })
+fn isolate_terminated_p(cx) -> Value {
+    if (cx.process_signals() && crate::host::terminate_pending()) || cx.isolate_parent_closed() { Value::TRUE } else { Value::NIL }
 }}
 
 // (romacs--isolate-hello-check TEXT): why a worker's hello TEXT failed

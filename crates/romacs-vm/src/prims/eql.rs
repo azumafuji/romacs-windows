@@ -2,8 +2,8 @@
 use super::Value;
 
 defsubr! { name = "eql", gnu = "fns.c:2800", effect = Pure,
-fn eql(cx, first: Value, second: Value) {
-    Ok(if cx.eql(first, second) { Value::TRUE } else { Value::NIL })
+fn eql(cx, first: Value, second: Value) -> Value {
+    if cx.eql(first, second) { Value::TRUE } else { Value::NIL }
 }}
 
 #[cfg(test)]

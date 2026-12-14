@@ -36,7 +36,7 @@ fn sort_elements(n: usize) -> usize {
 }
 
 defsubr! { name = "sort", gnu = "fns.c:2447", effect = Global,
-fn sort(cx, sequence: Value; rest options) -> Step {
+fn sort(cx, sequence: Value; rest options) -> Next {
     let (mut lessp, mut key, mut reverse, mut inplace) = (Value::NIL, Value::NIL, Value::NIL, Value::NIL);
     if options.len() == 1 {
         lessp = options[0];

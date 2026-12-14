@@ -13,7 +13,7 @@ use super::*;
 // TESTFN compares with `eq` alone (GNU also tries `equal`) and never enters
 // Lisp (doctrine C5), and a cycle is caught by the list limit, naming ALIST.
 defsubr! { name = "romacs--t2-assoc", gnu = "fns.c:2006", effect = Global,
-fn romacs_t2_assoc(cx, key: Value, alist: Value, testfn: Value) -> Step {
+fn romacs_t2_assoc(cx, key: Value, alist: Value, testfn: Value) -> Next {
     scan(cx, key, alist, alist, testfn, 0)
 }}
 

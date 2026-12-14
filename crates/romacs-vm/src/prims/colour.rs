@@ -670,9 +670,9 @@ fn xw_color_defined_p(cx, color: Value; optional _frame: Value) {
 
 // The names of the X11 colour database.
 defsubr! { name = "xw-defined-colors", gnu = "xfns.c", effect = Pure,
-fn xw_defined_colors(cx; optional _frame: Value) {
+fn xw_defined_colors(cx; optional _frame: Value) -> Value {
     let names: Vec<Value> = romacs_display_protocol::X11_COLOR_NAMES.iter().map(|n| cx.string(n)).collect();
-    Ok(cx.list(&names))
+    cx.list(&names)
 }}
 
 #[cfg(test)]

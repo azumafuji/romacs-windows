@@ -23,7 +23,7 @@ fn display_animates(cx) { cx.display_animates() }}
 // past the screen; a failure there is said, and startup goes on), unless
 // the launch screen showed it and its :status is other than `running'.
 defsubr! { name = "romacs-startup-progress", gnu = "romacs:display", effect = Global,
-fn startup_progress(cx, stage: Value; optional label: Value, state: Value) -> Step {
+fn startup_progress(cx, stage: Value; optional label: Value, state: Value) -> Next {
     let shown = cx.startup_progress(stage, label, state)?;
     // The view runs past the screen, and for a step the screen shows that
     // goes on (it moves to the card once the first frame is up); never for

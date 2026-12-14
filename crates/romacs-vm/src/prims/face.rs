@@ -262,11 +262,11 @@ fn internal_get_lisp_face_attribute(cx, face: Value, attribute: Value; optional 
 }}
 
 defsubr! { name = "face-attribute-relative-p", gnu = "xfaces.c:4193", effect = Pure,
-fn face_attribute_relative_p(cx, attribute: Value, value: Value) {
-    Ok(if value == cx.intern("unspecified") || value == cx.intern(":ignore-defface")
+fn face_attribute_relative_p(cx, attribute: Value, value: Value) -> Value {
+    if value == cx.intern("unspecified") || value == cx.intern(":ignore-defface")
         || (attribute == cx.intern(":height") && value.integer_value().is_none()) {
         Value::TRUE
-    } else { Value::NIL })
+    } else { Value::NIL }
 }}
 
 defsubr! { name = "internal-lisp-face-attribute-values", gnu = "xfaces.c:4295", effect = Pure,
@@ -957,7 +957,7 @@ fn color_values_from_color_spec(cx, spec: Value) {
 // VALUE2; for :height, merge_face_heights (VALUE1, VALUE2, VALUE1): a scale
 // applies to VALUE2 and a function is called on it.
 defsubr! { name = "merge-face-attribute", gnu = "xfaces.c:4214", effect = Global,
-fn merge_face_attribute(cx, attribute: Value, value1: Value, value2: Value) -> Step {
+fn merge_face_attribute(cx, attribute: Value, value1: Value, value2: Value) -> Next {
     if value1 == cx.intern("unspecified") || value1 == cx.intern(":ignore-defface") { return Ok(Step::Done(value2)); }
     if attribute != cx.intern(":height") || value1.integer_value().is_some() { return Ok(Step::Done(value1)); }
     if cx.kind(value1) == Kind::Float {
@@ -985,7 +985,7 @@ fn merged_height(_: &mut Leaf<'_>, result: Value, saved: &[Value]) -> Next {
 // xfaces.c:794. THOROUGHLY also frees unused fonts in GNU; the display
 // host owns opened fonts here, so only the realized faces go.
 defsubr! { name = "clear-face-cache", gnu = "xfaces.c:794", effect = Global,
-fn clear_face_cache(cx; optional thoroughly: Value) {
+fn clear_face_cache(cx; optional thoroughly: Value) -> Value {
     cx.clear_face_cache();
-    Ok(Value::NIL)
+    Value::NIL
 }}

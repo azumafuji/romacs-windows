@@ -9,7 +9,7 @@ use crate::where_is::{Chain, Keyelt, Query, Reached, Stop, Wrappers};
 // the query as it stands (`Query::values'), then the walk that met the
 // filter.
 defsubr! { name = "where-is-internal", gnu = "keymap.c:2588", effect = Global,
-fn where_is_internal(cx, definition: Value; optional keymap: Value, firstonly: Value, noindirect: Value, no_remap: Value) -> Step {
+fn where_is_internal(cx, definition: Value; optional keymap: Value, firstonly: Value, noindirect: Value, no_remap: Value) -> Next {
     let query = Query::new(cx, definition, keymap, firstonly, noindirect != Value::NIL, no_remap != Value::NIL)?;
     where_is_step(cx, query)
 }}
@@ -46,7 +46,7 @@ fn where_is_filtered(cx: &mut Leaf<'_>, result: Value, saved: &[Value]) -> Next 
 // step that may apply a menu filter: SAVED is KEYMAP and PREFIX, then that
 // walk's.
 defsubr! { name = "accessible-keymaps", gnu = "keymap.c:2010", effect = Global,
-fn accessible_keymaps(cx, keymap: Value; optional prefix: Value) -> Step {
+fn accessible_keymaps(cx, keymap: Value; optional prefix: Value) -> Next {
     sequence_length(cx, prefix)?;
     if prefix == Value::NIL {
         let map = crate::where_is::keymap_noload(cx, keymap).filter(|map| cx.pair(*map).is_some()).ok_or_else(|| Fault::Wrong("keymapp", keymap))?;
@@ -105,7 +105,7 @@ fn sequence_length(cx: &Leaf<'_>, sequence: Value) -> std::result::Result<usize,
 // Fkeymap__get_keyelt.  SAVED is AUTOLOAD and the cycle detection's state
 // (`Chain'), kept while a menu item's `:filter' runs.
 defsubr! { name = "keymap--get-keyelt", gnu = "keymap.c:646", effect = Global,
-fn keymap_get_keyelt(cx, object: Value, autoload: Value) -> Step {
+fn keymap_get_keyelt(cx, object: Value, autoload: Value) -> Next {
     keyelt_step(cx, object, autoload, Chain::new(object))
 }}
 fn keyelt_step(cx: &mut Leaf<'_>, object: Value, autoload: Value, chain: Chain) -> Next {

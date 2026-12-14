@@ -16,7 +16,7 @@ pub(super) fn utf8_file_names(cx: &mut Leaf<'_>, operation: &str) -> std::result
 }
 
 defsubr! { name = "directory-files", gnu = "dired.c:379", effect = Global,
-fn directory_files(cx, directory: Value; optional full: Value, pattern: Value, nosort: Value, count: Value) -> Step {
+fn directory_files(cx, directory: Value; optional full: Value, pattern: Value, nosort: Value, count: Value) -> Next {
     if cx.string_bytes(directory)?.contains(&0) { return Err(Fault::Wrong("filenamep", directory)); }
     super::fileio::expanding(cx, directory, files_expanded, vec![full, pattern, nosort, count, Value::NIL, Value::NIL])
 }}
@@ -24,7 +24,7 @@ fn directory_files(cx, directory: Value; optional full: Value, pattern: Value, n
 // Each entry with its attributes in ID-FORMAT: (NAME . ATTRIBUTES).
 defsubr! { name = "directory-files-and-attributes", gnu = "dired.c:407", effect = Global,
 fn directory_files_and_attributes(cx, directory: Value; optional full: Value, pattern: Value, nosort: Value,
-                                  id_format: Value, count: Value) -> Step {
+                                  id_format: Value, count: Value) -> Next {
     if cx.string_bytes(directory)?.contains(&0) { return Err(Fault::Wrong("filenamep", directory)); }
     super::fileio::expanding(cx, directory, files_expanded, vec![full, pattern, nosort, count, Value::TRUE, id_format])
 }}
@@ -121,7 +121,7 @@ fn list_directory(cx: &mut Leaf<'_>, directory: Value, file: Value, saved: &[Val
 // `completion-regexp-list' regexp, a directory's name ending in a slash, in
 // reverse enumeration order. "./" and "../" are entries too.
 defsubr! { name = "file-name-all-completions", gnu = "dired.c:486", effect = Global,
-fn file_name_all_completions(cx, file: Value, directory: Value) -> Step {
+fn file_name_all_completions(cx, file: Value, directory: Value) -> Next {
     completion_expanding(cx, directory, all_completions_expanded, vec![file])
 }}
 
@@ -148,7 +148,7 @@ fn all_completions_expanded(cx: &mut Leaf<'_>, directory: Value, saved: &[Value]
 // file_name_completion's loop over the matches, which calls PREDICATE with
 // `default-directory' bound to DIRECTORY, is Lisp (lisp/vm/dired.el).
 defsubr! { name = "file-name-completion", gnu = "dired.c:451", effect = Global,
-fn file_name_completion(cx, file: Value, directory: Value; optional predicate: Value) -> Step {
+fn file_name_completion(cx, file: Value, directory: Value; optional predicate: Value) -> Next {
     completion_expanding(cx, directory, completion_expanded, vec![file, predicate])
 }}
 
@@ -319,7 +319,7 @@ fn excludable(cx: &mut Leaf<'_>, candidate: &Candidate, file_bytes: usize, ignor
 }
 
 defsubr! { name = "substitute-in-file-name", gnu = "fileio.c:2046", effect = Global,
-fn substitute_in_file_name(cx, filename: Value) -> Step {
+fn substitute_in_file_name(cx, filename: Value) -> Next {
     let multibyte = cx.string_view(filename)?.is_multibyte();
     let operation = cx.intern("substitute-in-file-name");
     let handler = super::fileio::find_file_name_handler(cx, filename, operation)?;

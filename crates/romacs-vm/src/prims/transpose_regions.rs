@@ -9,7 +9,7 @@ use super::insdel::fixnum;
 // S1..E2 are the regions in buffer order and A1..B2 as given, each
 // validated before the hooks ran.
 defsubr! { name = "transpose-regions", gnu = "editfns.c:4539", effect = Global,
-fn transpose_regions(cx, startr1: Value, endr1: Value, startr2: Value, endr2: Value; optional leave_markers: Value) -> Step {
+fn transpose_regions(cx, startr1: Value, endr1: Value, startr2: Value, endr2: Value; optional leave_markers: Value) -> Next {
     let Some((args, [s1, e1, s2, e2])) = cx.transpose_regions_span(startr1, endr1, startr2, endr2)? else { return Ok(Step::Done(Value::NIL)) };
     let prepared = cx.prepare_change(s1, e2)?;
     if (prepared.before || cx.after_change_runs(false, false)?) && super::insdel::half_missing(cx)? {

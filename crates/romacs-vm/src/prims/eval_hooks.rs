@@ -21,7 +21,7 @@ use super::vars::{default_value, find_symbol_value};
 // global (eval.c:44, not a DEFVAR) that is nil only before initialisation
 // and while dying, neither of which Lisp can observe in Romacs.
 defsubr! { name = "run-hooks", gnu = "eval.c:2883", effect = Global,
-fn run_hooks(cx; rest hooks) -> Step {
+fn run_hooks(cx; rest hooks) -> Next {
     next_hook(cx, &[], hooks, Mode::All)
 }}
 
@@ -29,7 +29,7 @@ fn run_hooks(cx; rest hooks) -> Step {
 // nil (RET never leaves Qnil, and the whole-value branch returns
 // funcall_nil's nil), recorded live.
 defsubr! { name = "run-hook-with-args", gnu = "eval.c:2908", effect = Global,
-fn run_hook_with_args(cx, hook: Value; rest args) -> Step {
+fn run_hook_with_args(cx, hook: Value; rest args) -> Next {
     next_hook(cx, args, std::slice::from_ref(&hook), Mode::All)
 }}
 
@@ -193,17 +193,17 @@ fn call_then(cx: &mut Leaf<'_>, f: Value, then: crate::prim::Then, args: &[Value
 
 
 defsubr! { name = "run-hook-with-args-until-failure", gnu = "eval.c:2951", effect = Global,
-fn run_hook_with_args_until_failure(cx, hook: Value; rest args) -> Step {
+fn run_hook_with_args_until_failure(cx, hook: Value; rest args) -> Next {
     next_hook(cx, args, std::slice::from_ref(&hook), Mode::UntilFailure)
 }}
 
 defsubr! { name = "run-hook-with-args-until-success", gnu = "eval.c:2927", effect = Global,
-fn run_hook_with_args_until_success(cx, hook: Value; rest args) -> Step {
+fn run_hook_with_args_until_success(cx, hook: Value; rest args) -> Next {
     next_hook(cx, args, std::slice::from_ref(&hook), Mode::UntilSuccess)
 }}
 
 defsubr! { name = "run-hook-wrapped", gnu = "eval.c:2981", effect = Global,
-fn run_hook_wrapped(cx, hook: Value, wrap_function: Value; rest args) -> Step {
+fn run_hook_wrapped(cx, hook: Value, wrap_function: Value; rest args) -> Next {
     let args: Vec<Value> = std::iter::once(wrap_function).chain(args.iter().copied()).collect();
     next_hook(cx, &args, std::slice::from_ref(&hook), Mode::Wrapped)
 }}

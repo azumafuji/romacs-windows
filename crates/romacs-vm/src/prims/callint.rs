@@ -68,8 +68,8 @@ fn proper_list(cx: &Leaf<'_>, list: Value) -> std::result::Result<Vec<Value>, Fa
 // prefix-numeric-value
 
 defsubr! { name = "prefix-numeric-value", gnu = "callint.c:803", effect = Pure,
-fn prefix_numeric_value(cx, raw: Value) {
-    Ok(prefix_numeric(cx, raw))
+fn prefix_numeric_value(cx, raw: Value) -> Value {
+    prefix_numeric(cx, raw)
 }}
 
 /// GNU `Fprefix_numeric_value` (callint.c:810-823).
@@ -97,14 +97,14 @@ pub(super) fn prefix_numeric(cx: &mut Leaf<'_>, raw: Value) -> Value {
 // Keep the call visible to Lisp (ledger/divergences VM2-CALLINT1).
 defsubr! { name = "funcall-interactively", gnu = "callint.c:239", effect = Global,
 fn funcall_interactively(cx, function: Value; rest args) -> Step {
-    Ok(Step::Call { f: function, args: args.to_vec(), then: super::returned, saved: vec![] })
+    Step::Call { f: function, args: args.to_vec(), then: super::returned, saved: vec![] }
 }}
 
 // ---------------------------------------------------------------------------
 // interactive-form
 
 defsubr! { name = "interactive-form", gnu = "data.c:1134", effect = Global,
-fn interactive_form(cx, cmd: Value) -> Step {
+fn interactive_form(cx, cmd: Value) -> Next {
     form_of(cx, cmd)
 }}
 
@@ -214,7 +214,7 @@ const RECORD_THEN_FAIL: i64 = 1;
 const ARG_FROM_TTY: i64 = 2;
 
 defsubr! { name = "call-interactively", gnu = "callint.c:256", effect = Global,
-fn call_interactively(cx, function: Value; optional record_flag: Value, keys: Value) -> Step {
+fn call_interactively(cx, function: Value; optional record_flag: Value, keys: Value) -> Next {
     // callint.c:282-299, in GNU's order: save the command variables, check
     // KEYS (CHECK_VECTOR), take the prefix, then ask `interactive-form'
     // through its symbol (so advice on it applies).
@@ -806,7 +806,7 @@ fn set_interactive_form(cx, closure: Value, spec: Value, thunk: Value) {
 }}
 
 defsubr! { name = "commandp", gnu = "eval.c:2301", effect = Global,
-fn commandp(cx, function: Value; optional for_call_interactively: Value) -> Step {
+fn commandp(cx, function: Value; optional for_call_interactively: Value) -> Next {
     command_predicate(cx, function, for_call_interactively, command_result, vec![])
 }}
 

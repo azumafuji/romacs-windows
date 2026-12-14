@@ -11,7 +11,7 @@ use super::*;
 // that returns `signal-in-then' makes the continuation itself signal,
 // outside the protection.
 defsubr! { name = "romacs--t2-protected", gnu = "keyboard.c:1925", effect = Global,
-fn romacs_t2_protected(cx, conditions: Value, functions: Value) -> Step {
+fn romacs_t2_protected(cx, conditions: Value, functions: Value) -> Next {
     call_next(cx, conditions, functions, Value::NIL)
 }}
 

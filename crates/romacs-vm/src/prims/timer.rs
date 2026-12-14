@@ -105,7 +105,7 @@ fn timer_set(cx: &mut Leaf<'_>, timer: Value, slot: Value, value: Value) -> Resu
 }
 
 defsubr! { name = "romacs--timer-cell", gnu = "timer.el:179", effect = Reads,
-fn timer_cell(cx, timer: Value, timers: Value, idle: Value) -> Step {
+fn timer_cell(cx, timer: Value, timers: Value, idle: Value) -> Next {
     // (memq TIMER TIMERS), TIMERS being `timer-idle-list' when IDLE else
     // `timer-list'.
     match cx.vm_mut().timer_cell(idle != Value::NIL, timers, timer) {
@@ -115,7 +115,7 @@ fn timer_cell(cx, timer: Value, timers: Value, idle: Value) -> Step {
 }}
 
 defsubr! { name = "romacs--timer-delete", gnu = "timer.el:233", effect = MutatesArgs,
-fn timer_delete(cx, timer: Value, timers: Value, idle: Value) -> Step {
+fn timer_delete(cx, timer: Value, timers: Value, idle: Value) -> Next {
     // (delq TIMER TIMERS), TIMERS being `timer-idle-list' when IDLE else
     // `timer-list': the list's new head.
     let idle = idle != Value::NIL;
@@ -257,12 +257,12 @@ fn delay(cx: &mut Leaf<'_>, due: Due) -> Result<Value, Fault> {
 }
 
 defsubr! { name = "romacs--timer-time", gnu = "keyboard.c:4735", effect = Reads,
-fn timer_time(cx, timer: Value) {
+fn timer_time(cx, timer: Value) -> Value {
     // decode_timer, as seconds: when TIMER fires, or nil.
-    Ok(match decode_timer(cx, timer) {
+    match decode_timer(cx, timer) {
         Some(nanos) => float_seconds(cx, nanos),
         None => Value::NIL,
-    })
+    }
 }}
 
 defsubr! { name = "romacs--timer-next", gnu = "keyboard.c:4763", effect = Reads,
@@ -299,7 +299,7 @@ const ORDINARY: usize = 2;
 const TIMERS: usize = 3;
 
 defsubr! { name = "romacs--timer-check", gnu = "keyboard.c:4851", effect = Global,
-fn timer_check(cx) -> Step {
+fn timer_check(cx) -> Next {
     // keyboard.c timer_check: run every ripe timer, idle ones only while
     // Emacs is idle; answer the seconds until the next, or nil. Once the
     // pass has run `romacs-timer-pass-budget' and input is pending, it
@@ -308,7 +308,7 @@ fn timer_check(cx) -> Step {
 }}
 
 defsubr! { name = "romacs--timer-run-ripe", gnu = "keyboard.c:4851", effect = Global,
-fn timer_run_ripe(cx) -> Step {
+fn timer_run_ripe(cx) -> Next {
     // One ripe timer of the live lists, run as a host turn of its own
     // (`Vm::run_timer_turn`): t once it has run, nil when none is ripe.
     let (timers, idle_timers) = live_lists(cx)?;
@@ -323,7 +323,7 @@ fn ran_ripe(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
 }
 
 defsubr! { name = "romacs--timer-check-idle", gnu = "keyboard.c:2830", effect = Global,
-fn timer_check_idle(cx) -> Step {
+fn timer_check_idle(cx) -> Next {
     // What keyboard.c read_char does before it blocks for a command key
     // with no time limit: start idling, reach a safe point (what
     // collections left pending runs here, unless this wait is reached
@@ -415,7 +415,7 @@ fn micros(cx: &Leaf<'_>, seconds: Value) -> Result<i64, Fault> {
 }
 
 defsubr! { name = "romacs--timer-start-idle", gnu = "keyboard.c:4695", effect = Global,
-fn timer_start_idle(cx) -> Step {
+fn timer_start_idle(cx) -> Next {
     match start_idle(cx)? {
         Some(redefined) => Ok(Step::Call { f: redefined, args: Vec::new(), then: started, saved: Vec::new() }),
         None => Ok(Step::Done(Value::NIL)),
@@ -443,17 +443,17 @@ fn started(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
 }
 
 defsubr! { name = "romacs--timer-stop-idle", gnu = "keyboard.c:4706", effect = Global,
-fn timer_stop_idle(cx) {
+fn timer_stop_idle(cx) -> Value {
     cx.set_idle_since(None);
-    Ok(Value::NIL)
+    Value::NIL
 }}
 
 defsubr! { name = "romacs--set-idle", gnu = "keyboard.c:4695", effect = Global,
-fn set_idle(cx, idle: Value) {
+fn set_idle(cx, idle: Value) -> Value {
     // The state timer_start_idle (IDLE non-nil) and timer_stop_idle set,
     // with no idle timer rearmed.
     cx.set_idle_since((idle != Value::NIL).then(crate::host::monotonic));
-    Ok(Value::NIL)
+    Value::NIL
 }}
 
 defsubr! { name = "internal-timer-start-idle", gnu = "timer.el:578", effect = Global,

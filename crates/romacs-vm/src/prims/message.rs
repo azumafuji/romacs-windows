@@ -20,7 +20,7 @@ fn ngettext(cx, msgid: Value, msgid_plural: Value, n: Value) {
 }}
 
 defsubr! { name = "message", gnu = "editfns.c:3197", effect = Global,
-fn message(cx, format_string: Value; rest args) -> Step {
+fn message(cx, format_string: Value; rest args) -> Next {
     // GNU message1 (0): nil or "" clears the echo area and logs nothing;
     // in batch, message_to_stderr writes an empty line.
     let empty = cx.string_shape(format_string).is_ok_and(|(len, _)| len == 0);

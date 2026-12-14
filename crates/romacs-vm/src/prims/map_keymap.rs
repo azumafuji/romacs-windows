@@ -28,7 +28,7 @@ fn resume(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     }
 }
 defsubr! { name = "map-keymap", gnu = "keymap.c:625", effect = Global,
-fn map_keymap(cx, function: Value, keymap: Value; optional sort_first: Value) -> Step {
+fn map_keymap(cx, function: Value, keymap: Value; optional sort_first: Value) -> Next {
     if sort_first != Value::NIL {
         let f = cx.intern("map-keymap-sorted");
         return Ok(Step::Call { f, args: vec![function, keymap], then: super::returned, saved: vec![] });
@@ -37,7 +37,7 @@ fn map_keymap(cx, function: Value, keymap: Value; optional sort_first: Value) ->
     start(cx, function, cursor)
 }}
 defsubr! { name = "map-keymap-internal", gnu = "keymap.c:613", effect = Global,
-fn map_keymap_internal(cx, function: Value, keymap: Value) -> Step {
+fn map_keymap_internal(cx, function: Value, keymap: Value) -> Next {
     let cursor = cx.map_cursor(keymap, true);
     start(cx, function, cursor)
 }}

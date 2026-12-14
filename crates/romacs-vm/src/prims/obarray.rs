@@ -2,8 +2,8 @@
 use super::{Fault, Leaf, Next, Step, Value};
 
 defsubr! { name = "obarrayp", gnu = "lread.c:5072", effect = Pure,
-fn obarrayp(cx, object: Value) {
-    Ok(if cx.is_obarray(object) { Value::TRUE } else { Value::NIL })
+fn obarrayp(cx, object: Value) -> Value {
+    if cx.is_obarray(object) { Value::TRUE } else { Value::NIL }
 }}
 defsubr! { name = "obarray-make", gnu = "lread.c:5052", effect = Pure,
 fn obarray_make(cx; optional size: Value) { cx.make_obarray(size) }}
@@ -23,7 +23,7 @@ fn unintern(cx, name: Value, obarray: Value) {
     cx.unintern_in(table, name)
 }}
 defsubr! { name = "mapatoms", gnu = "lread.c:5119", effect = Global,
-fn mapatoms(cx, function: Value; optional obarray: Value) -> Step {
+fn mapatoms(cx, function: Value; optional obarray: Value) -> Next {
     let table = cx.resolve_obarray(obarray)?;
     walk(cx, vec![function, table, Value::integer(0).unwrap(), Value::UNBOUND])
 }}

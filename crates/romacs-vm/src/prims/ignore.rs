@@ -11,8 +11,8 @@ use super::Value;
 //
 // (fn &rest ARGUMENTS)
 defsubr! { name = "ignore", gnu = "romacs:ignore.rs", effect = Pure,
-fn ignore(_cx; rest _arguments) {
-    Ok(Value::NIL)
+fn ignore(_cx; rest _arguments) -> Value {
+    Value::NIL
 }}
 
 // Ignore ARGUMENTS, do nothing, and return t.
@@ -21,6 +21,6 @@ fn ignore(_cx; rest _arguments) {
 //
 // (fn &rest ARGUMENTS)
 defsubr! { name = "always", gnu = "romacs:ignore.rs", effect = Pure,
-fn always(_cx; rest _arguments) {
-    Ok(Value::TRUE)
+fn always(_cx; rest _arguments) -> Value {
+    Value::TRUE
 }}

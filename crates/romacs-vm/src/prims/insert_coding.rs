@@ -906,7 +906,7 @@ const F_REGISTERS: usize = 10;
 
 // Internal: the body of fileio.c:5189-5306 inside its bindings.
 defsubr! { name = "romacs--insert-file-contents-format", gnu = "fileio.c:5189", effect = Global,
-fn insert_file_contents_format(cx, inserted: Value, visit: Value, empty_undo: Value) -> Step {
+fn insert_file_contents_format(cx, inserted: Value, visit: Value, empty_undo: Value) -> Next {
     let mut f = vec![Value::NIL; F_REGISTERS];
     f[..3].copy_from_slice(&[inserted, visit, empty_undo]);
     // Save the old undo list and record no undo for decoding.

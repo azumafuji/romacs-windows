@@ -2,8 +2,8 @@
 use super::{Leaf, Value};
 
 defsubr! { name = "keywordp", gnu = "data.c:383", effect = Pure,
-fn keywordp(cx, object: Value) {
-    Ok(if is_keyword(cx, object) { Value::TRUE } else { Value::NIL })
+fn keywordp(cx, object: Value) -> Value {
+    if is_keyword(cx, object) { Value::TRUE } else { Value::NIL }
 }}
 
 // GNU data.c:388: SYMBOLP, then `SREF (SYMBOL_NAME (object), 0) == ':'` (the

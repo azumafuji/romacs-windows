@@ -91,18 +91,18 @@ fn finished(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 }
 
 defsubr! { name = "add-text-properties", gnu = "textprop.c:1296", effect = Global,
-fn add_text_properties(cx, start: Value, end: Value, properties: Value; optional object: Value) -> Step {
+fn add_text_properties(cx, start: Value, end: Value, properties: Value; optional object: Value) -> Next {
     property_change(cx, 0, start, end, properties, object)
 }}
 
 defsubr! { name = "set-text-properties", gnu = "textprop.c:1330", effect = Global,
-fn set_text_properties(cx, start: Value, end: Value, properties: Value; optional object: Value) -> Step {
+fn set_text_properties(cx, start: Value, end: Value, properties: Value; optional object: Value) -> Next {
     property_change(cx, 1, start, end, properties, object)
 }}
 
 // The names are PROPERTIES' keys: every other element, walked by cddr.
 defsubr! { name = "remove-text-properties", gnu = "textprop.c:1554", effect = Global,
-fn remove_text_properties(cx, start: Value, end: Value, properties: Value; optional object: Value) -> Step {
+fn remove_text_properties(cx, start: Value, end: Value, properties: Value; optional object: Value) -> Next {
     let mut names = Vec::new();
     let mut tail = properties;
     for _ in 0..=cx.list_limit() {
@@ -115,7 +115,7 @@ fn remove_text_properties(cx, start: Value, end: Value, properties: Value; optio
 }}
 
 defsubr! { name = "remove-list-of-text-properties", gnu = "textprop.c:1683", effect = Global,
-fn remove_list_of_text_properties(cx, start: Value, end: Value, list_of_properties: Value; optional object: Value) -> Step {
+fn remove_list_of_text_properties(cx, start: Value, end: Value, list_of_properties: Value; optional object: Value) -> Next {
     let mut names = Vec::new();
     let mut tail = list_of_properties;
     for _ in 0..=cx.list_limit() {
@@ -139,7 +139,7 @@ fn get_pos_property(cx, position: Value, prop: Value; optional object: Value) {
 
 // Fput_text_property: add_text_properties_1 with (PROPERTY VALUE), always nil.
 defsubr! { name = "put-text-property", gnu = "textprop.c:1314", effect = Global,
-fn put_text_property(cx, start: Value, end: Value, property: Value, value: Value; optional object: Value) -> Step {
+fn put_text_property(cx, start: Value, end: Value, property: Value, value: Value; optional object: Value) -> Next {
     let plist = |cx: &mut Leaf<'_>| { let tail = cx.cons(value, Value::NIL); cx.cons(property, tail) };
     property_edit(cx, 3, &PropertyEdit::Put(property, value), start, end, plist, object)
 }}
@@ -147,7 +147,7 @@ fn put_text_property(cx, start: Value, end: Value, property: Value, value: Value
 // Fadd_face_text_property: FACE prepended (or with APPENDP appended) to each
 // character's face, nondestructively; always nil.
 defsubr! { name = "add-face-text-property", gnu = "textprop.c:1345", effect = Global,
-fn add_face_text_property(cx, start: Value, end: Value, face: Value; optional appendp: Value, object: Value) -> Step {
+fn add_face_text_property(cx, start: Value, end: Value, face: Value; optional appendp: Value, object: Value) -> Next {
     property_change(cx, if appendp == Value::NIL { 4 } else { 5 }, start, end, face, object)
 }}
 

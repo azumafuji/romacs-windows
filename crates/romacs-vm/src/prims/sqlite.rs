@@ -2,7 +2,7 @@
 use super::{Fault, Kind, Leaf, Next, Step, Value};
 
 defsubr! { name = "sqlite-open", gnu = "sqlite.c:280", effect = Global,
-fn sqlite_open(cx; optional file: Value, readonly: Value, disable_uri: Value) -> Step {
+fn sqlite_open(cx; optional file: Value, readonly: Value, disable_uri: Value) -> Next {
     if file == Value::NIL { return Ok(Step::Done(cx.sqlite_open(None, readonly, disable_uri)?)); }
     super::fileio::expanding(cx, file, open_expanded, vec![readonly, disable_uri])
 }}
@@ -57,7 +57,7 @@ fn sqlite_pragma(cx, db: Value, pragma: Value) {
 }}
 
 defsubr! { name = "sqlite-load-extension", gnu = "sqlite.c:711", effect = Global,
-fn sqlite_load_extension(cx, db: Value, module: Value) -> Step {
+fn sqlite_load_extension(cx, db: Value, module: Value) -> Next {
     cx.sqlite_database(db)?;
     if !matches!(cx.kind(module), Kind::String | Kind::Bytes) { return Err(Fault::Wrong("stringp", module)); }
     if !cx.sqlite_extension_allowed(&cx.string_text(module)?) {
@@ -93,17 +93,17 @@ fn sqlite_finalize(cx, set: Value) {
 }}
 
 defsubr! { name = "sqlite-version", gnu = "sqlite.c:846", effect = Pure,
-fn sqlite_version(cx) {
-    Ok(cx.sqlite_version())
+fn sqlite_version(cx) -> Value {
+    cx.sqlite_version()
 }}
 
 defsubr! { name = "sqlitep", gnu = "sqlite.c:858", effect = Pure,
-fn sqlitep(cx, object: Value) {
-    Ok(cx.sqlitep(object))
+fn sqlitep(cx, object: Value) -> Value {
+    cx.sqlitep(object)
 }}
 
 defsubr! { name = "sqlite-available-p", gnu = "sqlite.c:869", effect = Pure,
-fn sqlite_available_p(cx) {
+fn sqlite_available_p(cx) -> Value {
     let _ = cx;
-    Ok(Value::TRUE)
+    Value::TRUE
 }}

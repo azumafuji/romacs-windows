@@ -12,15 +12,15 @@ enum Mode {
 }
 
 defsubr! { name = "try-completion", gnu = "minibuf.c:1615", effect = Global,
-fn try_completion(cx, string: Value, collection: Value; optional predicate: Value) -> Step {
+fn try_completion(cx, string: Value, collection: Value; optional predicate: Value) -> Next {
     prepare(cx, Mode::Try, string, collection, predicate)
 }}
 defsubr! { name = "all-completions", gnu = "minibuf.c:1846", effect = Global,
-fn all_completions(cx, string: Value, collection: Value; optional predicate: Value) -> Step {
+fn all_completions(cx, string: Value, collection: Value; optional predicate: Value) -> Next {
     prepare(cx, Mode::All, string, collection, predicate)
 }}
 defsubr! { name = "test-completion", gnu = "minibuf.c:2062", effect = Global,
-fn test_completion(cx, string: Value, collection: Value; optional predicate: Value) -> Step {
+fn test_completion(cx, string: Value, collection: Value; optional predicate: Value) -> Next {
     prepare(cx, Mode::Test, string, collection, predicate)
 }}
 
@@ -81,14 +81,14 @@ fn buffer_regexp_matches(cx: &mut Leaf<'_>, matcher: &mut Option<crate::regexp::
 // definition or interning changed since the last call: judging again each symbol whose
 // definition or interning changed, and every alias.
 defsubr! { name = "romacs-command-symbols", gnu = "romacs:commands", effect = Reads,
-fn romacs_command_symbols(cx) {
+fn romacs_command_symbols(cx) -> Value {
     // A verdict that only Lisp can give, or an error `commandp' would
     // signal, keeps the symbol: callers filter with `commandp' itself.
     for (slot, symbol) in cx.command_set_stale() {
         let member = !matches!(super::callint::command_verdict(cx, symbol, Value::NIL), Ok(Verdict::Known(false)));
         cx.command_set_mark(slot, member);
     }
-    Ok(cx.command_set_symbols())
+    cx.command_set_symbols()
 }}
 // A number that grows with each definition, each change to whether a symbol that has a
 // function definition is in the initial obarray, and each write to the plist of a symbol in

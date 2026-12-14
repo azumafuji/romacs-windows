@@ -37,8 +37,8 @@ pub(super) fn nil(cx: &mut Leaf<'_>, k: Known) -> std::result::Result<bool, Faul
 // its Lisp (command_loop/dispatch.rs `native'), or nil: for tests and for
 // telling which commands run natively.
 defsubr! { name = "romacs--native-command", gnu = "romacs:command-loop", effect = Reads,
-fn native_command(cx, command: Value) {
-    Ok(cx.native_command(command))
+fn native_command(cx, command: Value) -> Value {
+    cx.native_command(command)
 }}
 
 // simple.el `keyboard-quit': with no active mark, no keyboard macro being
@@ -48,7 +48,7 @@ fn native_command(cx, command: Value) {
 // or advised) and signals `quit', and so does this, calling those two by
 // name; else it is the Lisp.
 defsubr! { name = "keyboard-quit", gnu = "simple.el:9826", effect = Global,
-fn keyboard_quit(cx) -> Step {
+fn keyboard_quit(cx) -> Next {
     let quiet = nil(cx, Known::MarkActive)? && nil(cx, Known::DefiningKbdMacro)?
         && nil(cx, Known::CompletionInRegionMode)? && nil(cx, Known::DebugOnQuit)?
         && cx.known_unwatched(Known::SavedRegionSelection);

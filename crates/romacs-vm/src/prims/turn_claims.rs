@@ -53,11 +53,11 @@ fn turn_claim_throughs(cx) {
 // exits (lisp/vm/minibuf.el): the next read reuses that buffer, and a turn
 // parked after its prompt would otherwise hold every later prompt.
 defsubr! { name = "romacs--release-claim", gnu = "romacs:turns", effect = Global,
-fn release_claim(cx, buffer: Value) {
+fn release_claim(cx, buffer: Value) -> Value {
     if let Some(index) = buffer.index(0).ok().and_then(|index| index.checked_sub(1)) {
         cx.vm_mut().claims_release_buffer(index);
     }
-    Ok(Value::NIL)
+    Value::NIL
 }}
 
 // (romacs-turn-waits): the turns the host has parked, as an alist of
@@ -78,16 +78,15 @@ fn turn_waits(cx) {
 // (romacs-turn-background-p): non-nil if the command resumed while
 // keyboard input belonged to another turn or buffer.
 defsubr! { name = "romacs-turn-background-p", gnu = "romacs:turns", effect = Reads,
-#[expect(clippy::unnecessary_wraps, reason = "the primitive ABI requires Out even for an infallible predicate")]
-fn turn_background_p(cx) {
-    Ok(if cx.vm_mut().owner_turns.swapped.is_some_and(|s| s.background) { Value::TRUE } else { Value::NIL })
+fn turn_background_p(cx) -> Value {
+    if cx.vm_mut().owner_turns.swapped.is_some_and(|s| s.background) { Value::TRUE } else { Value::NIL }
 }}
 
 // (romacs-yield): let the host run other turns between chunks of a command.
 // Finish shared updates before yielding.  The command keeps its buffer
 // write claims.  Return t on resumption, or nil if unable to yield.
 defsubr! { name = "romacs-yield", gnu = "romacs:turns", effect = Global,
-fn yield_command(cx) -> Step {
+fn yield_command(cx) -> Next {
     let vm = cx.vm_mut();
     if !vm.may_park() || !vm.mutator.quit.busy() || vm.owner_turns.owner.is_none() || vm.turn_blocks_at().is_some()
         || vm.mutator.quit_unwinding || vm.aftermath_held() || vm.mutator.gc_holds != 0

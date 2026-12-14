@@ -1,4 +1,3 @@
-#![expect(clippy::unnecessary_wraps, reason = "a leaf primitive's body returns Out; infallible primitives wrap in Ok")]
 use super::{Integer, Value};
 
 // Start a terminal running SHELL in DIRECTORY, bound to the current buffer, COLUMNS
@@ -98,8 +97,8 @@ fn terminal_configure_passthrough(
     alternate_map: Value,
     send_command: Value,
     track_hook: Value
-) {
-    Ok(cx.terminal_configure_passthrough(mode_map, passthrough_map, alternate_map, send_command, track_hook))
+) -> Value {
+    cx.terminal_configure_passthrough(mode_map, passthrough_map, alternate_map, send_command, track_hook)
 }}
 
 // Drain pending metadata events across terminals: a list of `(BUFFER . PLIST)'
@@ -108,8 +107,8 @@ fn terminal_configure_passthrough(
 // `:finished' with `:exit', `:output' and `:notifications' ((TITLE . BODY) ...).
 // `:output' comes only while `romacs-term-output-hook' has functions.
 defsubr! { name = "romacs--term-drain-events", gnu = "romacs:terminal", effect = Global,
-fn terminal_drain_events(cx) {
-    Ok(cx.terminal_drain_events())
+fn terminal_drain_events(cx) -> Value {
+    cx.terminal_drain_events()
 }}
 
 // Terminal SESSION's state as a plist: `:buffer', `:running', `:alternate',

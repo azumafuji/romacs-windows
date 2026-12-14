@@ -10,13 +10,13 @@ fn current_local_map(cx) {
 }}
 
 defsubr! { name = "make-keymap", gnu = "keymap.c:93", effect = Global,
-fn make_keymap(cx; optional prompt: Value) {
-    Ok(cx.dense_keymap(prompt))
+fn make_keymap(cx; optional prompt: Value) -> Value {
+    cx.dense_keymap(prompt)
 }}
 
 defsubr! { name = "char-table-p", gnu = "data.c:435", effect = Pure,
-fn char_table_p(cx, object: Value) {
-    Ok(if cx.kind(object) == crate::prim::leaf::Kind::CharTable { Value::TRUE } else { Value::NIL })
+fn char_table_p(cx, object: Value) -> Value {
+    if cx.kind(object) == crate::prim::leaf::Kind::CharTable { Value::TRUE } else { Value::NIL }
 }}
 
 defsubr! { name = "char-table-subtype", gnu = "chartab.c:499", effect = Pure,
@@ -125,7 +125,7 @@ fn unbound(binding: Value) -> bool {
 // Fcommand_remapping: the binding of [remap COMMAND] in the active keymaps
 // at POSITION, or in KEYMAPS.
 defsubr! { name = "command-remapping", gnu = "keymap.c:1216", effect = Reads,
-fn command_remapping(cx, command: Value; optional position: Value, keymaps: Value) -> Step {
+fn command_remapping(cx, command: Value; optional position: Value, keymaps: Value) -> Next {
     if cx.kind(command) != Kind::Symbol { return Ok(Step::Done(Value::NIL)); }
     let maps = if keymaps == Value::NIL { cx.current_active_maps(true, position)? } else { keymaps };
     remapping(cx, maps, command, Value::NIL)
@@ -171,7 +171,7 @@ fn romacs_minor_mode_maps(cx) {
 // same active keymaps unless a menu filter ran Lisp since they were read.
 // SAVED is NO-REMAP and POSITION, then the walk's.
 defsubr! { name = "key-binding", gnu = "keymap.c:1788", effect = Global,
-fn key_binding(cx, key: Value; optional accept_default: Value, no_remap: Value, position: Value) -> Step {
+fn key_binding(cx, key: Value; optional accept_default: Value, no_remap: Value, position: Value) -> Next {
     let position = if position == Value::NIL && cx.kind(key) == Kind::Vector {
         let events = cx.vector_values(key)?;
         let event = match events.as_slice() {
@@ -215,7 +215,7 @@ fn key_bound(cx: &mut Leaf<'_>, walked: Found, no_remap: Value, position: Value,
 // of the map in hand and the prefixes found, newest first: a filter's
 // call saves it, then the walk's.
 defsubr! { name = "minor-mode-key-binding", gnu = "keymap.c:1857", effect = Global,
-fn minor_mode_key_binding(cx, key: Value; optional accept_default: Value) -> Step {
+fn minor_mode_key_binding(cx, key: Value; optional accept_default: Value) -> Next {
     let rest = cx.current_minor_mode_maps(true)?;
     minor_bindings(cx, [key, accept_default, rest, Value::NIL, Value::NIL])
 }}
@@ -279,7 +279,7 @@ fn keymap_prompt_in(cx: &mut Leaf<'_>, map: Value, depth: usize) -> Out {
 
 // Flookup_key.  A filter's call saves the walk.
 defsubr! { name = "lookup-key", gnu = "keymap.c:1290", effect = Global,
-fn lookup_key(cx, keymap: Value, key: Value; optional accept_default: Value) -> Step {
+fn lookup_key(cx, keymap: Value, key: Value; optional accept_default: Value) -> Next {
     Ok(looked_up(lookup(cx, &[], keymap, key, accept_default != Value::NIL, lookup_key_filtered)?))
 }}
 fn lookup_key_filtered(cx: &mut Leaf<'_>, result: Value, saved: &[Value]) -> Next {
@@ -292,8 +292,8 @@ fn looked_up(walked: Found) -> Step {
 // Frecent_keys over the events the command loop recorded; a batch session
 // reads no input, so it is [] as in GNU.
 defsubr! { name = "recent-keys", gnu = "keyboard.c:12213", effect = Reads,
-fn recent_keys(cx; optional include_cmds: Value) {
-    Ok(cx.recent_keys(include_cmds != Value::NIL))
+fn recent_keys(cx; optional include_cmds: Value) -> Value {
+    cx.recent_keys(include_cmds != Value::NIL)
 }}
 
 // Flossage_size: the number of recent keys kept, or with ARG a new number

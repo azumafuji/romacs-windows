@@ -3,7 +3,7 @@ use super::Value;
 use crate::prim::leaf::Kind;
 
 defsubr! { name = "number-or-marker-p", gnu = "data.c:609", effect = Pure,
-fn number_or_marker_p(cx, object: Value) {
+fn number_or_marker_p(cx, object: Value) -> Value {
     let answer = matches!(cx.kind(object), Kind::Integer | Kind::Bignum | Kind::Float | Kind::Marker);
-    Ok(if answer { Value::TRUE } else { Value::NIL })
+    if answer { Value::TRUE } else { Value::NIL }
 }}

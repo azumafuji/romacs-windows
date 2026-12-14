@@ -18,8 +18,8 @@ fn freeze(cx, object: Value) {
 // Whether OBJECT is frozen: in a region `freeze' made, or one a frozen value taken
 // from another isolate was placed in.
 defsubr! { name = "frozen-p", gnu = "romacs:frozen", effect = Pure,
-fn frozen_p(cx, object: Value) {
-    Ok(if cx.frozen_p(object) { Value::TRUE } else { Value::NIL })
+fn frozen_p(cx, object: Value) -> Value {
+    if cx.frozen_p(object) { Value::TRUE } else { Value::NIL }
 }}
 
 // A private, mutable copy of the frozen value graph OBJECT; a value that is not frozen
@@ -32,8 +32,8 @@ fn thaw(cx, object: Value) {
 // The attached regions, for tests and introspection: a list of
 // (ID CONSES OBJECTS BYTES) per live region, by id.
 defsubr! { name = "romacs--frozen-regions", gnu = "romacs:frozen", effect = Reads,
-fn frozen_regions(cx) {
-    Ok(cx.frozen_regions())
+fn frozen_regions(cx) -> Value {
+    cx.frozen_regions()
 }}
 
 // Build a seed (design O7m §2.6): the entries ROOTS name, each one of (variable SYM [FILE]),
@@ -51,6 +51,6 @@ fn seed_build(cx, roots: Value, table: Value, limit: Value) {
 // The request-owned functions alive, as (FUNCTIONS): what placed code (a seed's) adds while held
 // and gives back once a collection finds it dropped.  For tests and introspection.
 defsubr! { name = "romacs--request-code-counts", gnu = "romacs:frozen", effect = Reads,
-fn request_code_counts(cx) {
-    Ok(cx.request_code_counts())
+fn request_code_counts(cx) -> Value {
+    cx.request_code_counts()
 }}

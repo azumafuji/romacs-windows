@@ -99,7 +99,7 @@ fn property_entry(cx: &mut Leaf<'_>, prop: Value) -> Out {
 // whose decoder C knows gets its ASCII cache re-derived (the printed
 // table carries a separate copy of that block), as GNU does.
 defsubr! { name = "unicode-property-table-internal", gnu = "chartab.c:1303", effect = Global,
-fn unicode_property_table_internal(cx, prop: Value) -> Step {
+fn unicode_property_table_internal(cx, prop: Value) -> Next {
     let entry = property_entry(cx, prop)?;
     let file = cx.pair(entry).map_or(Value::NIL, |(_, table)| table);
     if !matches!(cx.kind(file), crate::prim::leaf::Kind::String | crate::prim::leaf::Kind::Bytes) {

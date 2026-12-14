@@ -3,13 +3,13 @@ use crate::Value;
 use crate::prim::leaf::Kind;
 
 defsubr! { name = "overlayp", gnu = "buffer.c:3640", effect = Reads,
-fn overlayp(cx, object: Value) {
-    Ok(if cx.kind(object) == Kind::Overlay { Value::TRUE } else { Value::NIL })
+fn overlayp(cx, object: Value) -> Value {
+    if cx.kind(object) == Kind::Overlay { Value::TRUE } else { Value::NIL }
 }}
 
 defsubr! { name = "buffer-live-p", gnu = "buffer.c:415", effect = Reads,
-fn buffer_live_p(cx, object: Value) {
-    Ok(if cx.buffer_state(object).is_some_and(|b| b.live) { Value::TRUE } else { Value::NIL })
+fn buffer_live_p(cx, object: Value) -> Value {
+    if cx.buffer_state(object).is_some_and(|b| b.live) { Value::TRUE } else { Value::NIL }
 }}
 
 

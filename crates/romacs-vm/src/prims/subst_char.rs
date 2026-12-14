@@ -9,7 +9,7 @@ use super::insdel::fixnum;
 // POS..STOP is the region modify_text prepared, as positions before its
 // hooks; the overlay hooks are those `romacs--before-change' returns.
 defsubr! { name = "subst-char-in-region", gnu = "editfns.c:2294", effect = Global,
-fn subst_char_in_region(cx, start: Value, end: Value, fromchar: Value, tochar: Value; optional noundo: Value) -> Step {
+fn subst_char_in_region(cx, start: Value, end: Value, fromchar: Value, tochar: Value; optional noundo: Value) -> Next {
     // Quittable before the change starts, as the rescan after the hooks is.
     let (hits, stop) = cx.quittable(|cx| cx.subst_char_hits(start, end, fromchar, tochar))?;
     let Some(&pos) = hits.first() else { return Ok(Step::Done(Value::NIL)) };

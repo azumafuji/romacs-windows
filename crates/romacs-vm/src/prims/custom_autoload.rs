@@ -38,7 +38,7 @@ fn last_setting(cx: &Leaf<'_>, settings: Value, prop: Value, symbol: Value) -> O
 }
 
 defsubr! { name = "romacs--theme-setting-delete", gnu = "custom.el:962", effect = MutatesArgs,
-fn theme_setting_delete(cx, theme: Value, settings: Value, prop: Value, symbol: Value) -> Step {
+fn theme_setting_delete(cx, theme: Value, settings: Value, prop: Value, symbol: Value) -> Next {
     // `custom-push-theme''s (delq SETTING SETTINGS), SETTING the last of
     // THEME's SETTINGS for PROP and SYMBOL: the settings left.
     let key = (prop.0, symbol.0);

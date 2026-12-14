@@ -3,7 +3,7 @@ use super::Value;
 use crate::prim::leaf::Kind;
 
 defsubr! { name = "floatp", gnu = "data.c:619", effect = Pure,
-fn floatp(cx, object: Value) {
+fn floatp(cx, object: Value) -> Value {
     let answer = matches!(cx.kind(object), Kind::Float);
-    Ok(if answer { Value::TRUE } else { Value::NIL })
+    if answer { Value::TRUE } else { Value::NIL }
 }}

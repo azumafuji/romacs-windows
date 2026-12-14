@@ -14,7 +14,7 @@ defsubr! { name = "unify-charset", gnu = "charset.c:1318", effect = Global,
 fn unify_charset(cx, charset: Value; optional unify_map: Value, deunify: Value) { cx.unify_charset(charset, unify_map, deunify) }}
 
 defsubr! { name = "charsetp", gnu = "charset.c:642", effect = Reads,
-fn charsetp(cx, object: Value) { Ok(if cx.is_charset(object) { Value::TRUE } else { Value::NIL }) }}
+fn charsetp(cx, object: Value) -> Value { if cx.is_charset(object) { Value::TRUE } else { Value::NIL } }}
 
 defsubr! { name = "set-charset-priority", gnu = "charset.c:2165", effect = Global,
 fn set_charset_priority(cx, first: Value; rest others) {
@@ -28,7 +28,7 @@ fn charset_id_internal(cx; optional charset: Value) { cx.charset_id_internal(cha
 
 // Fclear_charset_maps frees temacs's charset work area; there is none.
 defsubr! { name = "clear-charset-maps", gnu = "charset.c:2124", effect = Pure,
-fn clear_charset_maps(cx) { let _ = cx; Ok(Value::NIL) }}
+fn clear_charset_maps(cx) -> Value { let _ = cx; Value::NIL }}
 
 defsubr! { name = "sort-charsets", gnu = "charset.c:2246", effect = Global,
 fn sort_charsets(cx, charsets: Value) { cx.sort_charsets(charsets) }}
@@ -45,7 +45,7 @@ fn encode_char(cx, ch: Value, charset: Value) { cx.encode_char(ch, charset) }}
 // map_charset_chars's calls are computed first, then made one at a time
 // through T2. A walk reuses its cons, emptying its car after each call.
 defsubr! { name = "map-charset-chars", gnu = "charset.c:787", effect = Global,
-fn map_charset_chars(cx, function: Value, charset: Value; optional arg: Value, from_code: Value, to_code: Value) -> Step {
+fn map_charset_chars(cx, function: Value, charset: Value; optional arg: Value, from_code: Value, to_code: Value) -> Next {
     let calls = cx.charset_map_calls(charset, from_code, to_code)?;
     let mut flat = Vec::with_capacity(3 * calls.len());
     for run in calls {
@@ -92,7 +92,7 @@ fn find_charset_string(cx, string: Value; optional table: Value) {
 defsubr! { name = "charset-after", gnu = "charset.c:2063", effect = Reads,
 fn charset_after(cx; optional pos: Value) -> Step {
     let f = cx.intern("char-after");
-    Ok(Step::Call { f, args: vec![pos], then: charset_of_char, saved: vec![] })
+    Step::Call { f, args: vec![pos], then: charset_of_char, saved: vec![] }
 }}
 fn charset_of_char(cx: &mut Leaf<'_>, ch: Value, _: &[Value]) -> Next {
     if ch.integer_value().is_none() { return Ok(Step::Done(ch)); }

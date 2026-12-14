@@ -2,7 +2,7 @@
 use super::{Leaf, Next, Step, Value};
 
 defsubr! { name = "provide", gnu = "fns.c:3735", effect = Global,
-fn provide(cx, feature: Value; optional subfeatures: Value) -> Step {
+fn provide(cx, feature: Value; optional subfeatures: Value) -> Next {
     let given = feature;
     let feature = cx.sympos_bare(feature);
     cx.provide_feature(feature, subfeatures)?;

@@ -17,14 +17,14 @@ fn system_name(cx) {
 }}
 
 defsubr! { name = "emacs-pid", gnu = "editfns.c:1292", effect = Reads,
-fn emacs_pid(_cx) {
-    Ok(Value::integer(i64::from(crate::host::pid())).expect("pid is a fixnum"))
+fn emacs_pid(_cx) -> Value {
+    Value::integer(i64::from(crate::host::pid())).expect("pid is a fixnum")
 }}
 
 // Fsleep_for: GNU waits in wait_reading_process_output, which also runs
 // timers and reads subprocess output (prims/process_wait.rs).
 defsubr! { name = "sleep-for", gnu = "dispnew.c:6894", effect = Global,
-fn sleep_for(cx, seconds: Value; optional milliseconds: Value) -> Step {
+fn sleep_for(cx, seconds: Value; optional milliseconds: Value) -> Next {
     // extract_float: any integer or float.
     let mut duration = if let Some(n) = seconds.integer_value() { n as f64 }
         else if let Some(n) = cx.bigint_value(seconds) { if n.sign() == num_bigint::Sign::Minus { f64::NEG_INFINITY } else { f64::INFINITY } }
@@ -83,17 +83,16 @@ fn invocation_directory(cx) { copied_variable(cx, "invocation-directory") }}
 
 // (romacs-runtime-epoch): the generation of the runtime tree this executable was built for.
 defsubr! { name = "romacs-runtime-epoch", gnu = "romacs:runtime-epoch", effect = Reads,
-fn romacs_runtime_epoch(cx) {
-    Ok(cx.string(crate::host::RUNTIME_EPOCH))
+fn romacs_runtime_epoch(cx) -> Value {
+    cx.string(crate::host::RUNTIME_EPOCH)
 }}
 
 // (romacs-version): the Romacs release this executable was built as, the
 // workspace's version (build.rs); `emacs-version' stays GNU's, for packages.
 defsubr! { name = "romacs-version", gnu = "romacs:version", effect = Reads,
-#[expect(clippy::unnecessary_wraps, reason = "a leaf primitive's body returns Out; a constant cannot fail")]
-fn romacs_version(cx) {
-    Ok(cx.string(env!("ROMACS_VERSION")))
+fn romacs_version(cx) -> Value {
+    cx.string(env!("ROMACS_VERSION"))
 }}
 
 defsubr! { name = "byteorder", gnu = "data.c:3695", effect = Pure,
-fn byteorder(_cx) { Ok(Value::integer(if cfg!(target_endian = "little") { 108 } else { 66 }).unwrap()) }}
+fn byteorder(_cx) -> Value { Value::integer(if cfg!(target_endian = "little") { 108 } else { 66 }).unwrap() }}

@@ -18,7 +18,7 @@ pub(super) fn auto_saving(cx: &mut Leaf<'_>) -> std::result::Result<Option<u32>,
 }
 
 defsubr! { name = "do-auto-save", gnu = "fileio.c:6315", effect = Global,
-fn do_auto_save(cx; optional no_message: Value, current_only: Value) -> Step {
+fn do_auto_save(cx; optional no_message: Value, current_only: Value) -> Next {
     // The loop runs `auto-save-hook' as keyboard.c safe_run_hooks does,
     // which the command loop's Lisp half defines.
     let args = vec![no_message, current_only];
@@ -42,7 +42,7 @@ fn half_installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 // write runs with `auto_saving' set, which stays set until
 // `romacs--auto-save-done', as GNU's does until do_auto_save_unwind.
 defsubr! { name = "romacs--auto-save-1", gnu = "fileio.c:6249", effect = Global,
-fn auto_save_1(cx) -> Step {
+fn auto_save_1(cx) -> Next {
     let filename = cx.variable_or_nil("buffer-file-name")?;
     if !matches!(cx.kind(filename), crate::prim::leaf::Kind::String | crate::prim::leaf::Kind::Bytes) {
         return write_auto_save(cx, Value::integer(0o666).unwrap(), &[]);

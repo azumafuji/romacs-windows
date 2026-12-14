@@ -95,16 +95,16 @@ fn user_real_login_name(cx) {
 }}
 
 defsubr! { name = "user-uid", gnu = "editfns.c:1159", effect = Reads,
-fn user_uid(cx) { Ok(cx.bigint(user_db::effective_uid().into())) }}
+fn user_uid(cx) -> Value { cx.bigint(user_db::effective_uid().into()) }}
 
 defsubr! { name = "user-real-uid", gnu = "editfns.c:1167", effect = Reads,
-fn user_real_uid(cx) { Ok(cx.bigint(user_db::real_uid().into())) }}
+fn user_real_uid(cx) -> Value { cx.bigint(user_db::real_uid().into()) }}
 
 defsubr! { name = "group-gid", gnu = "editfns.c:1193", effect = Reads,
-fn group_gid(cx) { Ok(cx.bigint(user_db::effective_gid().into())) }}
+fn group_gid(cx) -> Value { cx.bigint(user_db::effective_gid().into()) }}
 
 defsubr! { name = "group-real-gid", gnu = "editfns.c:1201", effect = Reads,
-fn group_real_gid(cx) { Ok(cx.bigint(user_db::real_gid().into())) }}
+fn group_real_gid(cx) -> Value { cx.bigint(user_db::real_gid().into()) }}
 
 // CONS_TO_INTEGER into gid_t takes uid_argument's forms (GNU's
 // cons_to_unsigned); anything but a number or a cons is refused first.
@@ -158,4 +158,4 @@ fn system_users(cx) {
 }}
 
 defsubr! { name = "system-groups", gnu = "dired.c:1168", effect = Reads,
-fn system_groups(cx) { Ok(account_names(cx, true)) }}
+fn system_groups(cx) -> Value { account_names(cx, true) }}

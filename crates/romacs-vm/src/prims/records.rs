@@ -24,8 +24,8 @@ fn make_record(cx, tag: Value, slots: Value, init: Value) {
 }}
 
 defsubr! { name = "recordp", gnu = "data.c:405", effect = Pure,
-fn recordp(cx, object: Value) {
-    Ok(if cx.kind(object) == leaf::Kind::Record { Value::TRUE } else { Value::NIL })
+fn recordp(cx, object: Value) -> Value {
+    if cx.kind(object) == leaf::Kind::Record { Value::TRUE } else { Value::NIL }
 }}
 
 // The live records whose slot 0 is one of TAGS, a list: a struct's

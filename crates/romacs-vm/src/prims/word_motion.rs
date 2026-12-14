@@ -2,7 +2,7 @@
 use super::{Fault, Leaf, Next, Step, Value};
 
 defsubr! { name = "forward-word", gnu = "syntax.c:1581", effect = Global,
-fn forward_word(cx; optional count: Value) -> Step {
+fn forward_word(cx; optional count: Value) -> Next {
     // syntax.c scan_words calls the table's functions, so a table with any
     // takes lisp/vm/prelude.el's scan: `subword-mode', mostly.
     if cx.word_boundary_functions()? {

@@ -15,7 +15,7 @@ fn match_data_translate(cx, n: Value) {
 // start), then point after the new text. Registers between the steps:
 //   [SUB, NEWPOINT, CASE]
 defsubr! { name = "replace-match", gnu = "search.c:2344", effect = Global,
-fn replace_match(cx, newtext: Value; optional fixedcase: Value, literal: Value, string: Value, subexp: Value) -> Step {
+fn replace_match(cx, newtext: Value; optional fixedcase: Value, literal: Value, string: Value, subexp: Value) -> Next {
     if string != Value::NIL {
         return Ok(Step::Done(cx.replace_match(newtext, fixedcase, literal, string, subexp)?));
     }

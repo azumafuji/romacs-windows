@@ -157,7 +157,7 @@ fn finish(cx: &mut Leaf<'_>, doc: Value, raw: Value, strings_only: bool) -> Next
 fn done(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done(value)) }
 
 defsubr! { name = "documentation-property", gnu = "doc.c:402", effect = Global,
-fn documentation_property(cx, symbol: Value, prop: Value; optional raw: Value) -> Step {
+fn documentation_property(cx, symbol: Value, prop: Value; optional raw: Value) -> Next {
     let mut doc = cx.face_property(symbol, prop)?;
     if doc == Value::NIL && prop == cx.intern("variable-documentation") {
         // Findirect_variable: the end of SYMBOL's alias chain.
@@ -184,7 +184,7 @@ fn evaluated(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
 }
 
 defsubr! { name = "documentation", gnu = "doc.c:333", effect = Global,
-fn documentation(cx, function: Value; optional raw: Value) -> Step {
+fn documentation(cx, function: Value; optional raw: Value) -> Next {
     let property = cx.intern("function-documentation");
     if cx.kind(function) == Kind::Symbol && cx.face_property(function, property)? != Value::NIL {
         return Ok(Step::Call { f: cx.intern("documentation-property"), args: vec![function, property, raw], then: done, saved: vec![] });

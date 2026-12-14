@@ -41,7 +41,7 @@ fn recurse(cx: &mut Leaf<'_>, name: Value, default: Value, then: crate::prim::Th
 fn root(cx: &mut Leaf<'_>) -> Value { cx.make_string(b"/".to_vec(), false) }
 
 defsubr! { name = "expand-file-name", gnu = "fileio.c:994", effect = Global,
-fn expand_file_name(cx, name: Value; optional default_directory: Value) -> Step {
+fn expand_file_name(cx, name: Value; optional default_directory: Value) -> Next {
     check_name(cx, name)?;
     if let Some(call) = handled(cx, name, name, default_directory)? { return call; }
     let mut default = default_directory;

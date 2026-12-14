@@ -33,13 +33,13 @@ defsubr! { name = "read-from-minibuffer", gnu = "minibuf.c:1309", effect = Globa
 #[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
 fn read_from_minibuffer(cx, prompt: Value; optional initial_contents: Value, keymap: Value,
                         read: Value, hist: Value, default_value: Value,
-                        inherit_input_method: Value) -> Step {
+                        inherit_input_method: Value) -> Next {
     prepare(cx, [prompt, initial_contents, keymap, read, hist, default_value, inherit_input_method], true)
 }}
 
 defsubr! { name = "read-string", gnu = "minibuf.c:1420", effect = Global,
 fn read_string(cx, prompt: Value; optional initial_input: Value, history: Value,
-               default_value: Value, inherit_input_method: Value) -> Step {
+               default_value: Value, inherit_input_method: Value) -> Next {
     // Fread_string calls Fread_from_minibuffer (prompt, initial, nil, nil,
     // history, default, inherit) directly, not through the symbol.
     prepare(cx, [prompt, initial_input, Value::NIL, Value::NIL, history, default_value, inherit_input_method], false)
@@ -179,17 +179,17 @@ fn fixnum(v: Value) -> std::result::Result<i64, Fault> {
 use super::keyboard::enter;
 
 defsubr! { name = "innermost-minibuffer-p", gnu = "minibuf.c:424", effect = Global,
-fn innermost_minibuffer_p(cx; optional buffer: Value) -> Step {
+fn innermost_minibuffer_p(cx; optional buffer: Value) -> Next {
     enter(cx, "romacs--innermost-minibuffer-p", vec![buffer])
 }}
 
 defsubr! { name = "minibuffer-innermost-command-loop-p", gnu = "minibuf.c:438", effect = Global,
-fn minibuffer_innermost_command_loop_p(cx; optional buffer: Value) -> Step {
+fn minibuffer_innermost_command_loop_p(cx; optional buffer: Value) -> Next {
     enter(cx, "romacs--minibuffer-innermost-command-loop-p", vec![buffer])
 }}
 
 defsubr! { name = "minibuffer-prompt", gnu = "minibuf.c:2248", effect = Global,
-fn minibuffer_prompt(cx) -> Step { enter(cx, "romacs--minibuffer-prompt", vec![]) }}
+fn minibuffer_prompt(cx) -> Next { enter(cx, "romacs--minibuffer-prompt", vec![]) }}
 
 defsubr! { name = "minibuffer-prompt-end", gnu = "minibuf.c:505", effect = Reads,
 fn minibuffer_prompt_end(cx) {
@@ -219,40 +219,40 @@ fn contents(cx: &mut Leaf<'_>, f: &str) -> Next {
 fn done(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done(value)) }
 
 defsubr! { name = "minibuffer-contents", gnu = "minibuf.c:527", effect = Reads,
-fn minibuffer_contents(cx) -> Step { contents(cx, "buffer-substring") }}
+fn minibuffer_contents(cx) -> Next { contents(cx, "buffer-substring") }}
 
 defsubr! { name = "minibuffer-contents-no-properties", gnu = "minibuf.c:537", effect = Reads,
-fn minibuffer_contents_no_properties(cx) -> Step { contents(cx, "buffer-substring-no-properties") }}
+fn minibuffer_contents_no_properties(cx) -> Next { contents(cx, "buffer-substring-no-properties") }}
 
 // Fread_buffer binds `completion-ignore-case' around the reader, so it is Lisp.
 defsubr! { name = "read-buffer", gnu = "minibuf.c:1522", effect = Global,
-fn read_buffer(cx, prompt: Value; optional def: Value, require_match: Value, predicate: Value) -> Step {
+fn read_buffer(cx, prompt: Value; optional def: Value, require_match: Value, predicate: Value) -> Next {
     enter(cx, "romacs--read-buffer", vec![prompt, def, require_match, predicate])
 }}
 
 // Fread_coding_system binds `completion-ignore-case' around the reader.
 defsubr! { name = "read-coding-system", gnu = "coding.c:8625", effect = Global,
-fn read_coding_system(cx, prompt: Value; optional default_coding_system: Value) -> Step {
+fn read_coding_system(cx, prompt: Value; optional default_coding_system: Value) -> Next {
     enter(cx, "romacs--read-coding-system", vec![prompt, default_coding_system])
 }}
 
 defsubr! { name = "read-command", gnu = "minibuf.c:1462", effect = Global,
-fn read_command(cx, prompt: Value; optional default_value: Value) -> Step {
+fn read_command(cx, prompt: Value; optional default_value: Value) -> Next {
     enter(cx, "romacs--read-command", vec![prompt, default_value])
 }}
 
 defsubr! { name = "read-variable", gnu = "minibuf.c:1496", effect = Global,
-fn read_variable(cx, prompt: Value; optional default_value: Value) -> Step {
+fn read_variable(cx, prompt: Value; optional default_value: Value) -> Next {
     enter(cx, "romacs--read-variable", vec![prompt, default_value])
 }}
 
 defsubr! { name = "internal-complete-buffer", gnu = "minibuf.c:2156", effect = Global,
-fn internal_complete_buffer(cx, string: Value, predicate: Value, flag: Value) -> Step {
+fn internal_complete_buffer(cx, string: Value, predicate: Value, flag: Value) -> Next {
     enter(cx, "romacs--internal-complete-buffer", vec![string, predicate, flag])
 }}
 
 defsubr! { name = "yes-or-no-p", gnu = "fns.c:3612", effect = Global,
-fn yes_or_no_p(cx, prompt: Value) -> Step { enter(cx, "romacs--yes-or-no-p", vec![prompt]) }}
+fn yes_or_no_p(cx, prompt: Value) -> Next { enter(cx, "romacs--yes-or-no-p", vec![prompt]) }}
 
 #[cfg(test)]
 mod tests {

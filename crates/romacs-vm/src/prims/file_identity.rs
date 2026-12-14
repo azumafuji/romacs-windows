@@ -4,7 +4,7 @@ use super::{Fault, Leaf, Next, Step, Value};
 use super::fileio::find_file_name_handler;
 
 defsubr! { name = "get-file-buffer", gnu = "buffer.c:493", effect = Global,
-fn get_file_buffer(cx, filename: Value) -> Step {
+fn get_file_buffer(cx, filename: Value) -> Next {
     super::fileio::expanding(cx, filename, file_buffer_expanded, vec![])
 }}
 
@@ -33,7 +33,7 @@ fn selected(cx: &mut Leaf<'_>, name: Value, operation: &str) -> std::result::Res
 // files.el `find-buffer-visiting' natively where no file name handler
 // applies to the operations it would ask; GNU's own Lisp where one does.
 defsubr! { name = "romacs-find-buffer-visiting", gnu = "files.el:2354", effect = Global,
-fn find_buffer_visiting(cx, filename: Value) -> Step {
+fn find_buffer_visiting(cx, filename: Value) -> Next {
     let lisp = |cx: &mut Leaf<'_>| Ok(Step::Call { f: cx.intern("find-buffer-visiting"), args: vec![filename],
                                                   then: super::fileio::returned, saved: vec![] });
     let Some(expanded) = super::expand_file_name::expand(cx, filename, Value::NIL)? else { return lisp(cx) };

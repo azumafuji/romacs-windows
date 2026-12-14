@@ -227,14 +227,14 @@ fn current_truename(cx: &mut Leaf<'_>) -> Out {
 }
 
 defsubr! { name = "lock-buffer", gnu = "filelock.c:725", effect = Global,
-fn lock_buffer(cx; optional file: Value) -> Step {
+fn lock_buffer(cx; optional file: Value) -> Next {
     let file = if file == Value::NIL { current_truename(cx)? } else { cx.string_view(file)?; file };
     let state = cx.buffer_modification(Value::NIL)?;
     if file == Value::NIL || state.modiff <= state.save_modiff { return Ok(Step::Done(Value::NIL)); }
     dispatch(cx, file, 1, nil_done)
 }}
 defsubr! { name = "unlock-buffer", gnu = "filelock.c:744", effect = Global,
-fn unlock_buffer(cx) -> Step {
+fn unlock_buffer(cx) -> Next {
     let state = cx.buffer_modification(Value::NIL)?;
     if state.modiff <= state.save_modiff { return Ok(Step::Done(Value::NIL)); }
     let file = current_truename(cx)?;
@@ -242,17 +242,17 @@ fn unlock_buffer(cx) -> Step {
     dispatch(cx, file, 2, nil_done)
 }}
 defsubr! { name = "lock-file", gnu = "filelock.c:677", effect = Global,
-fn lock_file(cx, file: Value) -> Step {
+fn lock_file(cx, file: Value) -> Next {
     cx.string_view(file)?;
     dispatch(cx, file, 1, query_done)
 }}
 defsubr! { name = "unlock-file", gnu = "filelock.c:700", effect = Global,
-fn unlock_file(cx, file: Value) -> Step {
+fn unlock_file(cx, file: Value) -> Next {
     cx.string_view(file)?;
     dispatch(cx, file, 2, nil_done)
 }}
 defsubr! { name = "file-locked-p", gnu = "filelock.c:770", effect = Global,
-fn file_locked_p(cx, filename: Value) -> Step { dispatch(cx, filename, 0, query_done) }}
+fn file_locked_p(cx, filename: Value) -> Next { dispatch(cx, filename, 0, query_done) }}
 
 fn default_lock_path(path: &Path) -> std::io::Result<std::path::PathBuf> {
     let name = path.file_name().ok_or_else(|| errno(libc::EINVAL))?;
@@ -316,7 +316,7 @@ fn replace_file_expanded(cx: &mut Leaf<'_>, file: Value, saved: &[Value]) -> Nex
 defsubr! { name = "romacs-file-replace-if-unchanged", gnu = "romacs:filelock", effect = Global,
 fn romacs_file_replace_if_unchanged(
     cx, file: Value, temp: Value, expected_sha256: Value; optional lock: Value
-) -> Step {
+) -> Next {
     cx.string_bytes(expected_sha256)?;
     super::fileio::expanding(cx, file, replace_file_expanded, vec![temp, expected_sha256, lock])
 }}

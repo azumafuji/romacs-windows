@@ -9,7 +9,7 @@ fn fixnum(value: Value) -> std::result::Result<i64, Fault> {
 fn done(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next { Ok(Step::Done(saved[0])) }
 
 defsubr! { name = "insert-char", gnu = "editfns.c:1444", effect = Global,
-fn insert_char(cx, character: Value; optional count: Value, inherit: Value) -> Step {
+fn insert_char(cx, character: Value; optional count: Value, inherit: Value) -> Next {
     let c = character.integer_value().filter(|&c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&c))
         .ok_or_else(|| Fault::Wrong("characterp", character))? as u32;
     let mut unit = [0; 5];
@@ -70,7 +70,7 @@ fn indent_spaces(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 }
 
 defsubr! { name = "indent-to", gnu = "indent.c:947", effect = Global,
-fn indent_to(cx, column: Value; optional minimum: Value) -> Step {
+fn indent_to(cx, column: Value; optional minimum: Value) -> Next {
     let column = fixnum(column)?;
     let minimum = if minimum == Value::NIL { 0 } else { fixnum(minimum)? };
     indent_to_steps(cx, column, minimum)
@@ -80,7 +80,7 @@ fn indent_to(cx, column: Value; optional minimum: Value) -> Step {
 // up to GOAL followed by indentation to the tab's old end, and with FORCE t
 // a short line is indented out to GOAL.
 defsubr! { name = "move-to-column", gnu = "indent.c:1112", effect = Global,
-fn move_to_column(cx, column: Value; optional force: Value) -> Step {
+fn move_to_column(cx, column: Value; optional force: Value) -> Next {
     let goal = column.integer_value().filter(|&n| n >= 0).ok_or_else(|| Fault::Wrong("wholenump", column))?;
     let scan = cx.quittable(|cx| cx.scan_to_column(goal as usize))?;
     let (reached, (prev_pos, prev_column, prev_char)) = (scan.column as i64, scan.prev);
@@ -123,7 +123,7 @@ fn line_number_display_width(cx; optional pixelwise: Value) {
 // editfns.c:1521: BYTE as a character (its raw-byte character in a
 // multibyte buffer), inserted by insert-char.
 defsubr! { name = "insert-byte", gnu = "editfns.c:1521", effect = Global,
-fn insert_byte(cx, byte: Value, count: Value; optional inherit: Value) -> Step {
+fn insert_byte(cx, byte: Value, count: Value; optional inherit: Value) -> Next {
     let b = fixnum(byte)?;
     if !(0..=255).contains(&b) {
         let tail = cx.cons(Value::integer(255).unwrap(), Value::NIL);

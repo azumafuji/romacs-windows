@@ -33,9 +33,9 @@ fn agent_log_fill(cx, handle: Integer, direction: Value, lines: Integer, bytes: 
 // (romacs--harness-log-close HANDLE): close HANDLE's transcript, its files
 // with it. A handle closed already, or never given, is nothing to close.
 defsubr! { name = "romacs--harness-log-close", gnu = "romacs:agent-log", effect = Global,
-fn agent_log_close(cx, handle: Integer) {
+fn agent_log_close(cx, handle: Integer) -> Value {
     cx.agent_log_close(handle.0);
-    Ok(Value::NIL)
+    Value::NIL
 }}
 
 // (romacs--journal-turn-count PATH): count completed turns in `journal.jsonl'

@@ -293,19 +293,19 @@ fn encode_region(cx: &mut Leaf<'_>, beg: Value, end: Value, line_break: bool, pa
 }
 
 defsubr! { name = "base64-encode-region", gnu = "fns.c:4081", effect = Global,
-fn base64_encode_region(cx, beg: Value, end: Value; optional no_line_break: Value) -> Step {
+fn base64_encode_region(cx, beg: Value, end: Value; optional no_line_break: Value) -> Next {
     encode_region(cx, beg, end, no_line_break == Value::NIL, true, false)
 }}
 
 defsubr! { name = "base64url-encode-region", gnu = "fns.c:4099", effect = Global,
-fn base64url_encode_region(cx, beg: Value, end: Value; optional no_pad: Value) -> Step {
+fn base64url_encode_region(cx, beg: Value, end: Value; optional no_pad: Value) -> Next {
     encode_region(cx, beg, end, false, no_pad == Value::NIL, true)
 }}
 
 // The decoded octets go in as a unibyte string: a multibyte buffer takes
 // each octet above 127 as a raw-byte character, as GNU does.
 defsubr! { name = "base64-decode-region", gnu = "fns.c:4334", effect = Global,
-fn base64_decode_region(cx, beg: Value, end: Value; optional base64url: Value, ignore_invalid: Value) -> Step {
+fn base64_decode_region(cx, beg: Value, end: Value; optional base64url: Value, ignore_invalid: Value) -> Next {
     let (from, to) = cx.validate_region(beg, end)?;
     let text = cx.region_text(from, to)?;
     let bytes = cx.string_bytes(text)?;

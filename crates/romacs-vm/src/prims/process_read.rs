@@ -11,7 +11,7 @@ use crate::subprocess::Slot;
 type Faulty<T> = std::result::Result<T, Fault>;
 
 defsubr! { name = "romacs--read-process-output", gnu = "process.c:6259", effect = Global,
-fn read_process_output(cx, proc: Value; optional from_wait: Value) -> Step {
+fn read_process_output(cx, proc: Value; optional from_wait: Value) -> Next {
     // Read PROC's channel once and give the text to its filter; answer the
     // byte count, negative after a failed read. FROM-WAIT applies the wait
     // loop's end-of-file and error handling.

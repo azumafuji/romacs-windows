@@ -2,7 +2,7 @@
 use super::{Fault, Leaf, Next, Step, Value};
 
 defsubr! { name = "file-accessible-directory-p", gnu = "fileio.c:3255", effect = Global,
-fn file_accessible_directory_p(cx, filename: Value) -> Step {
+fn file_accessible_directory_p(cx, filename: Value) -> Next {
     if cx.string_text(filename)?.contains('\0') {
         return Err(Fault::Wrong("filenamep", filename));
     }

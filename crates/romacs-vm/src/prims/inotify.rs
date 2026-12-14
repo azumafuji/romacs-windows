@@ -25,7 +25,7 @@ fn inotify_read(cx) {
 
 // (romacs--inotify-close): close the instance, its last watch gone.
 defsubr! { name = "romacs--inotify-close", gnu = "inotify.c:272", effect = Global,
-fn inotify_close(cx) {
+fn inotify_close(cx) -> Value {
     cx.inotify_close();
-    Ok(Value::NIL)
+    Value::NIL
 }}

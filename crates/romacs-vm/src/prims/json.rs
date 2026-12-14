@@ -8,7 +8,7 @@ fn json_serialize(cx, object: Value; rest args) {
 }}
 
 defsubr! { name = "json-insert", gnu = "json.c:627", effect = Global,
-fn json_insert(cx, object: Value; rest args) -> Step {
+fn json_insert(cx, object: Value; rest args) -> Next {
     let bytes = cx.quittable(|cx| cx.json_serialize_bytes(object, args))?;
     // Characters into a multibyte buffer, UTF-8 bytes into a unibyte one.
     let multibyte = cx.buffer_multibyte()?;

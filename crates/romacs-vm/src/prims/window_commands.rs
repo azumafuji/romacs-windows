@@ -15,7 +15,7 @@ fn parameters_heard(cx: &mut Leaf<'_>) -> std::result::Result<bool, Fault> {
 // `window-no-other-p' refuses, unless the selected window's `other-window'
 // parameter is a function, which then does it.
 defsubr! { name = "other-window", gnu = "window.el:4023", effect = Global,
-fn other_window(cx, count: Value; optional all_frames: Value, interactive: Value) -> Step {
+fn other_window(cx, count: Value; optional all_frames: Value, interactive: Value) -> Next {
     let original = cx.windows().selected_window()?;
     let heard = parameters_heard(cx)?;
     if heard {
@@ -63,7 +63,7 @@ fn messaged(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 // returns; else the next window on the selected frame, then on the
 // visible frames.
 defsubr! { name = "other-window-for-scrolling", gnu = "window.c:7052", effect = Global,
-fn other_window_for_scrolling(cx) -> Step {
+fn other_window_for_scrolling(cx) -> Next {
     let selected = cx.windows().selected_window()?;
     let scroll_window = known_or_nil(cx, Known::MinibufferScrollWindow)?;
     if scroll_window != Value::NIL && cx.windows().window_minibuffer_p(selected)? != Value::NIL {

@@ -44,7 +44,7 @@ fn file_mode_string(mode: u32) -> Vec<u8> {
 }
 
 defsubr! { name = "file-attributes", gnu = "dired.c:953", effect = Global,
-fn file_attributes(cx, filename: Value; optional id_format: Value) -> Step {
+fn file_attributes(cx, filename: Value; optional id_format: Value) -> Next {
     // dired.c:974: internal_condition_case_2 (Fexpand_file_name, FILENAME,
     // Qnil, Qt, Fidentity): any condition, a handler's among them, is the
     // value, and a value that is not a string answers nil.
@@ -137,7 +137,7 @@ fn symlink_expanded(cx: &mut Leaf<'_>, filename: Value, _: &[Value]) -> Next {
 }
 
 defsubr! { name = "file-symlink-p", gnu = "fileio.c:3162", effect = Global,
-fn file_symlink_p(cx, filename: Value) -> Step {
+fn file_symlink_p(cx, filename: Value) -> Next {
     if cx.string_bytes(filename)?.contains(&0) {
         return Err(Fault::Wrong("filenamep", filename));
     }
@@ -145,7 +145,7 @@ fn file_symlink_p(cx, filename: Value) -> Step {
 }}
 
 defsubr! { name = "file-name-nondirectory", gnu = "fileio.c:534", effect = Global,
-fn file_name_nondirectory(cx, filename: Value) -> Step {
+fn file_name_nondirectory(cx, filename: Value) -> Next {
     cx.string_bytes(filename)?;
     let operation = cx.intern("file-name-nondirectory");
     let handler = super::fileio::find_file_name_handler(cx, filename, operation)?;
@@ -191,7 +191,7 @@ fn file_name_concat(cx, directory: Value; rest components) {
 }}
 
 defsubr! { name = "file-name-as-directory", gnu = "fileio.c:634", effect = Global,
-fn file_name_as_directory(cx, file: Value) -> Step {
+fn file_name_as_directory(cx, file: Value) -> Next {
     cx.string_bytes(file)?;
     let operation = cx.intern("file-name-as-directory");
     let handler = super::fileio::find_file_name_handler(cx, file, operation)?;
@@ -211,7 +211,7 @@ fn directory_file_returned(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next
 }
 
 defsubr! { name = "directory-file-name", gnu = "fileio.c:727", effect = Global,
-fn directory_file_name(cx, directory: Value) -> Step {
+fn directory_file_name(cx, directory: Value) -> Next {
     cx.string_bytes(directory)?;
     let operation = cx.intern("directory-file-name");
     let handler = super::fileio::find_file_name_handler(cx, directory, operation)?;
@@ -231,7 +231,7 @@ fn directory_returned(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
 }
 
 defsubr! { name = "file-name-directory", gnu = "fileio.c:509", effect = Global,
-fn file_name_directory(cx, filename: Value) -> Step {
+fn file_name_directory(cx, filename: Value) -> Next {
     cx.string_bytes(filename)?;
     let operation = cx.intern("file-name-directory");
     let handler = super::fileio::find_file_name_handler(cx, filename, operation)?;
@@ -261,7 +261,7 @@ fn decoded_name(cx: &mut Leaf<'_>, name: Value) -> std::result::Result<Value, Fa
 }
 
 defsubr! { name = "file-name-case-insensitive-p", gnu = "fileio.c:2688", effect = Global,
-fn file_name_case_insensitive_p(cx, filename: Value) -> Step {
+fn file_name_case_insensitive_p(cx, filename: Value) -> Next {
     cx.string_bytes(filename)?;
     let filename = decoded_name(cx, filename)?;
     super::fileio::expanding(cx, filename, case_expanded, vec![])

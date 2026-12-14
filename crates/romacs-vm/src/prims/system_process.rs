@@ -4,7 +4,7 @@
 use super::{Fault, Kind, Leaf, Out, Step, Value};
 
 defsubr! { name = "list-system-processes", gnu = "process.c:8524", effect = Global,
-fn list_system_processes(cx) -> Step {
+fn list_system_processes(cx) -> Next {
     let directory = cx.variable_or_nil("default-directory")?;
     if let Some(call) = super::fileio::handler(cx, directory, "list-system-processes", vec![])? { return call; }
     let entries = match crate::host::read_dir("/proc") {
@@ -32,7 +32,7 @@ fn leading_number(name: &str) -> i64 {
 }
 
 defsubr! { name = "process-attributes", gnu = "process.c:8542", effect = Global,
-fn process_attributes(cx, pid: Value) -> Step {
+fn process_attributes(cx, pid: Value) -> Next {
     let directory = cx.variable_or_nil("default-directory")?;
     if let Some(call) = super::fileio::handler(cx, directory, "process-attributes", vec![pid])? { return call; }
     let pid = process_id(cx, pid)?;

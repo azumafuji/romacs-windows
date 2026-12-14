@@ -55,8 +55,8 @@ fn slot_of(cx: &Leaf<'_>, field: Value) -> std::result::Result<Option<Slot>, Fau
 }
 
 defsubr! { name = "processp", gnu = "process.c:1051", effect = Pure,
-fn processp(cx, object: Value) {
-    Ok(if cx.processp(object) { Value::TRUE } else { Value::NIL })
+fn processp(cx, object: Value) -> Value {
+    if cx.processp(object) { Value::TRUE } else { Value::NIL }
 }}
 
 defsubr! { name = "get-process", gnu = "process.c:1058", effect = Reads,
@@ -67,7 +67,7 @@ fn get_process_prim(cx, name: Value) {
 }}
 
 defsubr! { name = "process-list", gnu = "process.c:1791", effect = Reads,
-fn process_list(cx) { Ok(cx.process_list()) }}
+fn process_list(cx) -> Value { cx.process_list() }}
 
 defsubr! { name = "get-buffer-process", gnu = "process.c:8422", effect = Reads,
 fn get_buffer_process(cx, buffer: Value) {
@@ -304,7 +304,7 @@ fn process_running_child_p(cx; optional process: Value) {
 // waiting_for_user_input_p is READ_KBD of the innermost wait; Romacs's waits
 // never read the keyboard (subprocess.el), so it is always 0.
 defsubr! { name = "waiting-for-user-input-p", gnu = "process.c:8484", effect = Reads,
-fn waiting_for_user_input_p(_cx) { Ok(Value::NIL) }}
+fn waiting_for_user_input_p(_cx) -> Value { Value::NIL }}
 
 defsubr! { name = "internal-default-signal-process", gnu = "process.c:7365", effect = Global,
 fn internal_default_signal_process(cx, process: Value, sigcode: Value; optional remote: Value) {
@@ -509,10 +509,10 @@ fn proc_read_done(cx, process: Value, nread: Integer, errno: Value) {
 }}
 
 defsubr! { name = "romacs--proc-ticks-pending", gnu = "process.c:5545", effect = Reads,
-fn proc_ticks_pending(cx) { Ok(if cx.process_ticks_pending() { Value::TRUE } else { Value::NIL }) }}
+fn proc_ticks_pending(cx) -> Value { if cx.process_ticks_pending() { Value::TRUE } else { Value::NIL } }}
 
 defsubr! { name = "romacs--proc-ticks-acknowledge", gnu = "process.c:7859", effect = Global,
-fn proc_ticks_acknowledge(cx) { cx.process_ticks_acknowledge(); Ok(Value::NIL) }}
+fn proc_ticks_acknowledge(cx) -> Value { cx.process_ticks_acknowledge(); Value::NIL }}
 
 defsubr! { name = "romacs--proc-changed", gnu = "process.c:7867", effect = Global,
 fn proc_changed(cx, process: Value; optional reader: Value) {
@@ -545,7 +545,7 @@ defsubr! { name = "romacs--proc-status-message", gnu = "process.c:813", effect =
 fn proc_status_message(cx, process: Value) { cx.update_status(process); cx.status_message(process) }}
 
 defsubr! { name = "romacs--proc-reap", gnu = "process.c:7701", effect = Global,
-fn proc_reap(cx) { cx.reap_children(); Ok(Value::NIL) }}
+fn proc_reap(cx) -> Value { cx.reap_children(); Value::NIL }}
 
 // Write BYTES (nil: only what PROCESS holds) to PROCESS: t when all is written. What is left
 // waits for the next send, or with NOWAIT for any wait, to write it (`Writer`).
@@ -605,11 +605,11 @@ fn decode_output(cx, bytes: Value, coding: Value) {
 }}
 
 defsubr! { name = "romacs--signal-description", gnu = "callproc.c:933", effect = Pure,
-fn signal_description(cx, signal: Integer) {
+fn signal_description(cx, signal: Integer) -> Value {
     let text = crate::subprocess::signal_description(signal.0 as i32).unwrap_or_else(|| "unknown".into());
     // code_convert_string_norecord (..., Vlocale_coding_system, 0): decoded,
     // so multibyte.
-    Ok(cx.make_string(text.into_bytes(), true))
+    cx.make_string(text.into_bytes(), true)
 }}
 
 fn call_output(cx: &Leaf<'_>, spec: Value) -> std::result::Result<CallOutput, Fault> {
@@ -626,7 +626,7 @@ fn call_output(cx: &Leaf<'_>, spec: Value) -> std::result::Result<CallOutput, Fa
 // parks (prim/leaf/call_process_wait.rs).
 defsubr! { name = "romacs--call-process-run", gnu = "callproc.c:351", effect = Global,
 #[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
-fn call_process_run(cx, argv: Value, env: Value, dir: Value, infile: Value, output: Value, error: Value, wait: Value, token: Value) -> Step {
+fn call_process_run(cx, argv: Value, env: Value, dir: Value, infile: Value, output: Value, error: Value, wait: Value, token: Value) -> Next {
     crate::prim::leaf::call_process(cx, &[argv, env, dir, infile, output, error, wait, token], call_process_spawn)
 }}
 
@@ -679,9 +679,9 @@ fn wait_status(_cx, status: Integer) {
 // process.c:8628: sig2str's name for each number up to SIGNUM_BOUND,
 // consed in ascending order, so the highest first.
 defsubr! { name = "signal-names", gnu = "process.c:8628", effect = Pure,
-fn signal_names(cx) {
-    Ok((0..=crate::subprocess::signal_bound()).filter_map(crate::subprocess::signal_name)
-        .fold(Value::NIL, |list, name| { let name = cx.string(&name); cx.cons(name, list) }))
+fn signal_names(cx) -> Value {
+    (0..=crate::subprocess::signal_bound()).filter_map(crate::subprocess::signal_name)
+        .fold(Value::NIL, |list, name| { let name = cx.string(&name); cx.cons(name, list) })
 }}
 
 /// An IP ADDRESS as `make-network-process` takes one: [A B C D PORT] for
@@ -701,7 +701,7 @@ fn address_vector(cx: &mut Leaf<'_>, address: std::net::IpAddr) -> Value {
 // or ipv6; HINT nil or numeric (no DNS).  A failed lookup says why in the
 // echo area, as GNU's does, and gives nil.
 defsubr! { name = "network-lookup-address-info", gnu = "process.c:4767", effect = Global,
-fn network_lookup_address_info(cx, name: Value; optional family: Value, hint: Value) -> Step {
+fn network_lookup_address_info(cx, name: Value; optional family: Value, hint: Value) -> Next {
     if !matches!(cx.kind(name), Kind::String | Kind::Bytes) {
         return Err(Fault::Wrong("stringp", name));
     }

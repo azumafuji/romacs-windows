@@ -2,13 +2,13 @@
 use super::{Fault, HashSet, Leaf, Next, Out, Step, Value, leaf}; use crate::frame::ChildGeometry;
 
 defsubr! { name = "framep", gnu = "frame.c:286", effect = Reads,
-fn framep(cx, object: Value) { Ok(cx.windows().frame_p(object)) }}
+fn framep(cx, object: Value) -> Value { cx.windows().frame_p(object) }}
 defsubr! { name = "frame-list", gnu = "frame.c:2161", effect = Reads,
 fn frame_list(cx) { cx.windows().frame_list() }}
 defsubr! { name = "frame-terminal", gnu = "terminal.c:424", effect = Reads,
 fn frame_terminal(cx; optional frame: Value) { cx.windows().frame_terminal(frame) }}
 defsubr! { name = "terminal-live-p", gnu = "terminal.c:443", effect = Reads,
-fn terminal_live_p(cx, object: Value) { Ok(cx.windows().terminal_live_p(object)) }}
+fn terminal_live_p(cx, object: Value) -> Value { cx.windows().terminal_live_p(object) }}
 // terminal.c:536-585: the parameter alist of a live terminal.
 fn assq(cx: &Leaf<'_>, key: Value, mut alist: Value) -> Value {
     while let Some((entry, rest)) = cx.pair(alist) {
@@ -538,7 +538,7 @@ fn romacs_minibuffer_host(cx; optional frame: Value) {
 // frame.c Fdelete_frame: delete_frame's checks, hooks and deletion.
 // Descendants are deleted without running theirs (VM2-CHILD-FRAME).
 defsubr! { name = "delete-frame", gnu = "frame.c:3150", effect = Global,
-fn delete_frame(cx; optional frame: Value, force: Value) -> Step {
+fn delete_frame(cx; optional frame: Value, force: Value) -> Next {
     let target = if frame == Value::NIL { cx.windows().decode_live_frame(Value::NIL)? } else { frame };
     if cx.windows().frame_p(target) == Value::NIL { return Err(Fault::Wrong("framep", target)); }
     if cx.windows().frame_live_p(target) == Value::NIL { return Ok(Step::Done(Value::NIL)); }
@@ -698,8 +698,8 @@ fn current_message(cx) { cx.current_message() }}
 
 // Return non-nil if the host can establish that echo sync has nothing to show.
 defsubr! { name = "romacs--echo-current-p", gnu = "romacs:echo", effect = Reads,
-fn romacs_echo_current_p(cx) {
-    Ok(if cx.echo_current() { Value::TRUE } else { Value::NIL })
+fn romacs_echo_current_p(cx) -> Value {
+    if cx.echo_current() { Value::TRUE } else { Value::NIL }
 }}
 defsubr! { name = "internal-handle-focus-in", gnu = "keyboard.c:7891", effect = Reads,
 fn internal_handle_focus_in(cx, event: Value) {
@@ -715,19 +715,19 @@ fn internal_handle_focus_in(cx, event: Value) {
 }}
 // keyboard.c read_char's `unread_switch_frame', taken (lisp/vm/keyboard.el).
 defsubr! { name = "romacs--take-unread-switch-frame", gnu = "keyboard.c:2683", effect = Global,
-fn romacs_take_unread_switch_frame(cx) {
-    Ok(cx.windows().take_unread_switch_frame())
+fn romacs_take_unread_switch_frame(cx) -> Value {
+    cx.windows().take_unread_switch_frame()
 }}
 // Whether read_char's `unread_switch_frame' holds an event.
 defsubr! { name = "romacs--unread-switch-frame-p", gnu = "keyboard.c:2683", effect = Reads,
-fn romacs_unread_switch_frame_p(cx) {
-    Ok(if cx.windows().unread_switch_frame_pending() { Value::TRUE } else { Value::NIL })
+fn romacs_unread_switch_frame_p(cx) -> Value {
+    if cx.windows().unread_switch_frame_pending() { Value::TRUE } else { Value::NIL }
 }}
 // read_key_sequence's `delayed_switch_frame', left for read_char.
 defsubr! { name = "romacs--set-unread-switch-frame", gnu = "keyboard.c:11874", effect = Global,
-fn romacs_set_unread_switch_frame(cx, event: Value) {
+fn romacs_set_unread_switch_frame(cx, event: Value) -> Value {
     cx.windows().set_unread_switch_frame(event);
-    Ok(event)
+    event
 }}
 defsubr! { name = "internal-show-cursor", gnu = "dispnew.c:7428", effect = Global,
 fn internal_show_cursor(cx, window: Value, show: Value) {

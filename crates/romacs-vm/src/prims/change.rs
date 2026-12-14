@@ -297,7 +297,7 @@ const OVERLAY: i64 = 2;
 const SIGNAL_DONE: i64 = 3;
 
 defsubr! { name = "romacs--signal-before-change", gnu = "insdel.c:2310", effect = Global,
-fn signal_before_change(cx, beg: Value, end: Value, preserve: Value, first: Value, bound: Value; rest walk) -> Step {
+fn signal_before_change(cx, beg: Value, end: Value, preserve: Value, first: Value, bound: Value; rest walk) -> Next {
     if walk.len() != hook_walk::WIDTH { return Err(Fault::Error("a hook walk of four registers".into())); }
     let mut args = vec![beg, end, preserve, first, bound];
     args.extend_from_slice(walk);
@@ -608,7 +608,7 @@ const T_DONE: i64 = 4;
 
 defsubr! { name = "romacs--signal-after-change", gnu = "insdel.c:2381", effect = Global,
 #[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
-fn signal_after_change(cx, beg: Value, end: Value, length: Value, behind: Value, in_front: Value, overlays: Value, bound: Value) -> Step {
+fn signal_after_change(cx, beg: Value, end: Value, length: Value, behind: Value, in_front: Value, overlays: Value, bound: Value) -> Next {
     if bound == Value::NIL && !bind_inhibition(cx)? {
         return bounce(cx, Known::SignalAfterChange, vec![beg, end, length, behind, in_front, overlays, bound]);
     }

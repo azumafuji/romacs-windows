@@ -3,7 +3,7 @@ use super::Value;
 use crate::prim::leaf::Kind;
 
 defsubr! { name = "markerp", gnu = "data.c:490", effect = Pure,
-fn markerp(cx, object: Value) {
+fn markerp(cx, object: Value) -> Value {
     let answer = matches!(cx.kind(object), Kind::Marker);
-    Ok(if answer { Value::TRUE } else { Value::NIL })
+    if answer { Value::TRUE } else { Value::NIL }
 }}

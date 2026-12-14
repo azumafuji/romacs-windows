@@ -5,7 +5,7 @@
 //! `leaf` groups operations by subject. `dispatch` runs the generated
 //! bodies, checks arity and turns faults into Lisp conditions.
 //!
-//! * A leaf receives `&mut Leaf` and returns `Out`. Allocation never collects.
+//! * A leaf receives `&mut Leaf` and returns a value or a fault. Allocation never collects.
 //!   The engine checks the collection count in debug builds.
 //! * A callback returns a `Step`. The engine traces the saved registers
 //!   across Lisp calls and gives them back to a plain function pointer.
@@ -309,15 +309,11 @@ impl Arg for Integer {
 
 /// Declare required arguments, then `; optional a: Ty, b: Ty`, then
 /// `; rest args` (MANY). Omitted optional arguments are checked as nil;
-/// rest is an uncoerced `&[Value]`. Both suffixes work with T1 and `-> Step` T2.
+/// rest is an uncoerced `&[Value]`. A leaf returns `Out` by default, or
+/// `Value` when only the argument checks can fail. A callback returns
+/// `Next` or an infallible `Step`. Only the adapter needs the uniform ABI.
 /// Arity and the adapter's left-to-right checks are derived from the signature.
 macro_rules! defsubr {
-    // Either tier's body may declare an expected lint, `#[expect(LINT,
-    // reason = "...")]`: one that cannot fail, say.
-    (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
-     $(#[$meta:meta])? fn $id:ident ($($params:tt)*) -> Step $body:block) => {
-        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Call, Next, [$($meta)?], $id, ($($params)*), $body);
-    };
     // A reading primitive: the header gives its arity, and its arguments
     // stay in the engine's registers (`ReadCall`), for its leaves to read.
     (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
@@ -338,17 +334,32 @@ macro_rules! defsubr {
     };
     (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
      $(#[$meta:meta])? fn $id:ident ($($params:tt)*) $body:block) => {
-        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Leaf, Out, [$($meta)?], $id, ($($params)*), $body);
+        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Leaf, Out => Out, [$($meta)?], $id, ($($params)*), $body);
     };
+    (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
+     $(#[$meta:meta])? fn $id:ident ($($params:tt)*) -> Value $body:block) => {
+        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Leaf, Value => Out, [$($meta)?], $id, ($($params)*), $body);
+    };
+    (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
+     $(#[$meta:meta])? fn $id:ident ($($params:tt)*) -> Next $body:block) => {
+        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Call, Next => Next, [$($meta)?], $id, ($($params)*), $body);
+    };
+    (name = $name:literal, gnu = $gnu:literal, effect = $eff:ident,
+     $(#[$meta:meta])? fn $id:ident ($($params:tt)*) -> Step $body:block) => {
+        $crate::prim::defsubr!(@emit $name, $gnu, $eff, Call, Step => Next, [$($meta)?], $id, ($($params)*), $body);
+    };
+    (@result Value, $call:expr) => { Ok($call) };
+    (@result Step, $call:expr) => { Ok($call) };
+    (@result $fallible:ident, $call:expr) => { $call };
     (@max $count:expr) => { Some($count) };
     (@max $count:expr, $rest:ident) => { None };
-    (@emit $name:literal, $gnu:literal, $eff:ident, $tier:ident, $out:ident, [$($meta:meta)?], $id:ident,
+    (@emit $name:literal, $gnu:literal, $eff:ident, $tier:ident, $ret:ident => $out:ident, [$($meta:meta)?], $id:ident,
      ($cx:ident $(, $arg:ident : $ty:ty)*
       $(; optional $($opt:ident : $oty:ty),+)? $(; rest $rest:ident)? $(,)?), $body:block) => {
         $(#[$meta])?
         #[allow(unused_variables, unused_mut)]
         pub(crate) fn $id($cx: &mut $crate::prim::Leaf<'_> $(, $arg: $ty)*
-            $($(, $opt: $oty)+)? $(, $rest: &[Value])?) -> $crate::prim::$out $body
+            $($(, $opt: $oty)+)? $(, $rest: &[Value])?) -> $crate::prim::$ret $body
         #[allow(non_snake_case)]
         pub(crate) mod $id {
             use super::*;
@@ -370,7 +381,7 @@ macro_rules! defsubr {
                 $($( let $opt = <$oty as $crate::prim::Arg>::check(
                     cx, args.get(i).copied().unwrap_or(Value::NIL))?; i += 1; )+)?
                 $(let $rest = args.get(i..).unwrap_or(&[]);)?
-                super::$id(cx $(, $arg)* $($(, $opt)+)? $(, $rest)?)
+                $crate::prim::defsubr!(@result $ret, super::$id(cx $(, $arg)* $($(, $opt)+)? $(, $rest)?))
             }
         }
     };

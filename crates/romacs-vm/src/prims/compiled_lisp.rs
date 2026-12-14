@@ -32,7 +32,7 @@ fn compiled_lisp_background(cx, on: Value, delay: Value) {
 // `:store' is the store and `:identity' the compile identity that keys
 // it, each nil while unknown.  Not in GNU.
 defsubr! { name = "romacs-compiled-lisp-stats", gnu = "romacs:compiled-lisp", effect = Reads,
-fn compiled_lisp_stats(cx) {
+fn compiled_lisp_stats(cx) -> Value {
     let (stats, store, identity) = crate::compiled_lisp::stats();
     let int = |n: u64| Value::integer(i64::try_from(n).unwrap_or(i64::MAX)).expect("a count");
     let path = |cx: &mut Leaf<'_>, path: &std::path::Path| cx.file_name_value(path.as_os_str().as_encoded_bytes());
@@ -56,7 +56,7 @@ fn compiled_lisp_stats(cx) {
         plist = cx.cons(value, plist);
         plist = cx.cons(key, plist);
     }
-    Ok(plist)
+    plist
 }}
 
 // (romacs--compiled-lisp-identity): the compile identity that keys this
@@ -65,6 +65,6 @@ fn compiled_lisp_stats(cx) {
 // again.  A zygote asks it before it forks, so each child inherits it
 // instead of making it at its first compiled load.  Not in GNU.
 defsubr! { name = "romacs--compiled-lisp-identity", gnu = "romacs:compiled-lisp", effect = Global,
-fn compiled_lisp_identity(cx) {
-    Ok(crate::compiled_lisp::identity().map_or(Value::NIL, |identity| cx.string(identity)))
+fn compiled_lisp_identity(cx) -> Value {
+    crate::compiled_lisp::identity().map_or(Value::NIL, |identity| cx.string(identity))
 }}

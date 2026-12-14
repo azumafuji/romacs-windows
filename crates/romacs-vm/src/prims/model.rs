@@ -25,7 +25,7 @@ use crate::prim::{Fault, Leaf};
 
 // Whether the open display has a live GPU renderer that can draw models.
 defsubr! { name = "romacs-model--available-p", gnu = "romacs:display", effect = Reads,
-fn romacs_model_available_p(cx) { Ok(cx.model_available()) }}
+fn romacs_model_available_p(cx) -> Value { cx.model_available() }}
 
 // Create a model of MESHES, each (FILE SHA256-OR-NIL), at VIEW (YAW PITCH
 // ZOOM) on BACKGROUND (R G B in 0..1), WIDTH x HEIGHT logical pixels: its

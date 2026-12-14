@@ -4,6 +4,6 @@ use super::{Leaf, Next, Step, Value};
 
 defsubr! { name = "funcall", gnu = "eval.c:3185", effect = Global,
 fn funcall(cx, function: Value; rest args) -> Step {
-    Ok(Step::Call { f: function, args: args.to_vec(), then: called, saved: vec![] })
+    Step::Call { f: function, args: args.to_vec(), then: called, saved: vec![] }
 }}
 fn called(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done(value)) }

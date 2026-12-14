@@ -2,7 +2,7 @@ use super::{Fault, Known, Leaf, Next, Step, Value};
 use super::hook_walk;
 
 defsubr! { name = "bufferp", gnu = "data.c:481", effect = Reads,
-fn bufferp(cx, object: Value) { Ok(if cx.lifecycle_buffer_p(object) { Value::TRUE } else { Value::NIL }) }}
+fn bufferp(cx, object: Value) -> Value { if cx.lifecycle_buffer_p(object) { Value::TRUE } else { Value::NIL } }}
 // A FRAME's own buffers come first and its buried ones last (frame_buffers.rs).
 defsubr! { name = "buffer-list", gnu = "buffer.c:424", effect = Reads,
 fn buffer_list(cx; optional frame: Value) {
@@ -11,7 +11,7 @@ fn buffer_list(cx; optional frame: Value) {
 }}
 
 defsubr! { name = "get-buffer-create", gnu = "buffer.c:568", effect = Global,
-fn get_buffer_create(cx, name: Value; optional inhibit: Value) -> Step {
+fn get_buffer_create(cx, name: Value; optional inhibit: Value) -> Next {
     let (buffer, created) = cx.lifecycle_buffer(name, true, inhibit != Value::NIL)?;
     if !created || inhibit != Value::NIL { return Ok(Step::Done(buffer)); }
     list_updated(cx, buffer)
@@ -57,7 +57,7 @@ mod tests {
 }
 
 defsubr! { name = "kill-buffer", gnu = "buffer.c:1902", effect = Global,
-fn kill_buffer(cx; optional arg: Value) -> Step {
+fn kill_buffer(cx; optional arg: Value) -> Next {
     let buffer = if arg == Value::NIL { cx.decode_buffer(arg)? }
         else { cx.lifecycle_buffer(arg, false, false)?.0 };
     if !cx.lifecycle_killable(buffer) { return Ok(Step::Done(Value::NIL)); }
@@ -352,7 +352,7 @@ fn kill_called(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
 // candidate is put to it in order and its windows are asked after it
 // answers, as GNU's loop does.
 defsubr! { name = "other-buffer", gnu = "buffer.c:1758", effect = Global,
-fn other_buffer(cx; optional buffer: Value, visible_ok: Value, frame: Value) -> Step {
+fn other_buffer(cx; optional buffer: Value, visible_ok: Value, frame: Value) -> Next {
     let frame = cx.windows().decode_live_frame(frame)?;
     let key = cx.known_symbol(Known::BufferPredicate);
     let pred = cx.windows().stored_frame_parameter(frame, key)?;
@@ -406,21 +406,21 @@ fn other_buffer_fallback(cx: &mut Leaf<'_>) -> Next {
 // The kill's question before `replace-buffer-in-windows` (buffer.c:2044):
 // t when it must call it for BUFFER (`windows_may_name').
 defsubr! { name = "romacs--windows-may-name-p", gnu = "buffer.c:2044", effect = Reads,
-fn windows_may_name_p(cx, buffer: Value) {
-    Ok(if cx.windows_may_name(buffer) { Value::TRUE } else { Value::NIL })
+fn windows_may_name_p(cx, buffer: Value) -> Value {
+    if cx.windows_may_name(buffer) { Value::TRUE } else { Value::NIL }
 }}
 // window.el, right after defining `replace-buffer-in-windows', which
 // window.c's replace_buffer_in_windows calls by name: DEFINITION, the one it
 // made, unwrapped from any advice a reload kept around it, is what a kill
 // may skip for a buffer no window names.
 defsubr! { name = "romacs--window-replacer-defined", gnu = "window.c:3722", effect = Global,
-fn window_replacer_defined(cx, definition: Value) {
+fn window_replacer_defined(cx, definition: Value) -> Value {
     cx.note_window_replacer(definition);
-    Ok(Value::NIL)
+    Value::NIL
 }}
 
 defsubr! { name = "make-indirect-buffer", gnu = "buffer.c:807", effect = Global,
-fn make_indirect_buffer(cx, base_buffer: Value, name: Value; optional clone: Value, inhibit_buffer_hooks: Value) -> Step {
+fn make_indirect_buffer(cx, base_buffer: Value, name: Value; optional clone: Value, inhibit_buffer_hooks: Value) -> Next {
     let inhibit = inhibit_buffer_hooks != Value::NIL;
     let (buffer, base) = cx.indirect_buffer(base_buffer, name, clone != Value::NIL, inhibit)?;
     if clone == Value::NIL { return made(cx, buffer, inhibit); }

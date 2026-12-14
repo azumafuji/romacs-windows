@@ -10,8 +10,8 @@ use super::Value;
 // exactly; `tests/lang_atom.rs` asserts that complement over GNU's own answers
 // so the two can never drift apart.
 defsubr! { name = "atom", gnu = "data.c:321", effect = Pure,
-fn atom(cx, object: Value) {
-    Ok(if cx.pair(object).is_some() { Value::NIL } else { Value::TRUE })
+fn atom(cx, object: Value) -> Value {
+    if cx.pair(object).is_some() { Value::NIL } else { Value::TRUE }
 }}
 
 // GNU data.c:541: t iff OBJECT is a closure whose code slot is a cons, i.e.
@@ -22,7 +22,7 @@ fn atom(cx, object: Value) {
 // answers t for eagerly macroexpanded closures too, so this does NOT report
 // whether a body is still unexpanded. loadup.el:181 branches on it.
 defsubr! { name = "interpreted-function-p", gnu = "data.c:541", effect = Pure,
-fn interpreted_function_p(cx, object: Value) {
+fn interpreted_function_p(cx, object: Value) -> Value {
     let interpreted = cx.kind(object) == crate::prim::leaf::Kind::Closure && !cx.artifact_closure(object);
-    Ok(if interpreted { Value::TRUE } else { Value::NIL })
+    if interpreted { Value::TRUE } else { Value::NIL }
 }}

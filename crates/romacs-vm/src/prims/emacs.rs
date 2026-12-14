@@ -9,7 +9,7 @@ use super::{Fault, Leaf, Next, Step, Value};
 // session host the VM is embedded in a process it does not own, so it
 // refuses; RESTART is refused too.
 defsubr! { name = "kill-emacs", gnu = "emacs.c:2953", effect = Global,
-fn kill_emacs(cx; optional arg: Value, restart: Value) -> Step {
+fn kill_emacs(cx; optional arg: Value, restart: Value) -> Next {
     if restart != Value::NIL { return Err(Fault::Error("VM2 kill-emacs RESTART is unsupported".into())); }
     if !cx.has_session_host() { return Err(Fault::Error("VM2 kill-emacs without a session host is unsupported".into())); }
     if super::keyboard::is_installed(cx)? { return run_hook(cx, &[arg]); }

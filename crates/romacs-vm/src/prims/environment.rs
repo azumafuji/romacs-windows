@@ -111,7 +111,7 @@ fn names(entry: &crate::lstring::StrView<'_>, name: &crate::lstring::StrView<'_>
 // systemd-run starts takes the user manager's environment too, so its
 // starter unsets these there.
 defsubr! { name = "romacs--launch-markers", gnu = "romacs:process", effect = Pure,
-fn launch_markers(cx) {
+fn launch_markers(cx) -> Value {
     let names: Vec<Value> = crate::host::LAUNCH_MARKERS.iter().map(|name| cx.string(name)).collect();
-    Ok(names.into_iter().rev().fold(Value::NIL, |tail, name| cx.cons(name, tail)))
+    names.into_iter().rev().fold(Value::NIL, |tail, name| cx.cons(name, tail))
 }}

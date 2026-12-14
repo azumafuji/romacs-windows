@@ -3,8 +3,8 @@ use super::Value;
 use crate::prim::leaf::Kind;
 
 defsubr! { name = "closurep", gnu = "data.c:521", effect = Reads,
-fn closurep(cx, object: Value) {
-    Ok(if cx.kind(object) == Kind::Closure { Value::TRUE } else { Value::NIL })
+fn closurep(cx, object: Value) -> Value {
+    if cx.kind(object) == Kind::Closure { Value::TRUE } else { Value::NIL }
 }}
 
 #[cfg(test)]

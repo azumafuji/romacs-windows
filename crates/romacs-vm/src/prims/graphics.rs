@@ -32,7 +32,7 @@ fn logged(cx: &mut Leaf<'_>, result: Value, error: Option<String>) -> Next {
 fn returned(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next { Ok(Step::Done(saved[0])) }
 
 defsubr! { name = "image-size", gnu = "image.c:1673", effect = Global,
-fn image_size(cx, spec: Value; optional pixels: Value, frame: Value) -> Step {
+fn image_size(cx, spec: Value; optional pixels: Value, frame: Value) -> Next {
     let parsed = cx.image_spec(spec)?.ok_or_else(invalid)?;
     let env = cx.image_env(frame)?;
     let (_, entry, error) = cx.image_lookup(&parsed, &env)?;
@@ -66,7 +66,7 @@ fn romacs_device_scale(cx; optional frame: Value) {
 }}
 
 defsubr! { name = "image-mask-p", gnu = "image.c:1710", effect = Global,
-fn image_mask_p(cx, spec: Value; optional frame: Value) -> Step {
+fn image_mask_p(cx, spec: Value; optional frame: Value) -> Next {
     let parsed = cx.image_spec(spec)?.ok_or_else(invalid)?;
     let env = cx.image_env(frame)?;
     let (_, entry, error) = cx.image_lookup(&parsed, &env)?;
@@ -74,7 +74,7 @@ fn image_mask_p(cx, spec: Value; optional frame: Value) -> Step {
 }}
 
 defsubr! { name = "image-metadata", gnu = "image.c:1733", effect = Global,
-fn image_metadata(cx, spec: Value; optional frame: Value) -> Step {
+fn image_metadata(cx, spec: Value; optional frame: Value) -> Next {
     let Some(parsed) = cx.image_spec(spec)? else { return Ok(Step::Done(Value::NIL)) };
     let env = cx.image_env(frame)?;
     let (_, entry, error) = cx.image_lookup(&parsed, &env)?;
@@ -135,21 +135,21 @@ fn clear_image_cache(cx; optional filter: Value, animation_cache: Value) {
 }}
 
 defsubr! { name = "image-cache-size", gnu = "image.c:13367", effect = Reads,
-fn image_cache_size(cx) {
-    Ok(Value::integer(cx.image_cache_bytes().cast_signed()).unwrap())
+fn image_cache_size(cx) -> Value {
+    Value::integer(cx.image_cache_bytes().cast_signed()).unwrap()
 }}
 
 defsubr! { name = "image-transforms-p", gnu = "image.c:13335", effect = Reads,
-fn image_transforms_p(cx; optional frame: Value) {
+fn image_transforms_p(cx; optional frame: Value) -> Value {
     let _ = frame;
-    if !cx.window_system_frame_p() { return Ok(Value::NIL) }
+    if !cx.window_system_frame_p() { return Value::NIL }
     let (scale, rotate) = (cx.intern("scale"), cx.intern("rotate90"));
     let tail = cx.cons(rotate, Value::NIL);
-    Ok(cx.cons(scale, tail))
+    cx.cons(scale, tail)
 }}
 
 defsubr! { name = "lookup-image", gnu = "image.c:13315", effect = Global,
-fn lookup_image(cx, spec: Value) -> Step {
+fn lookup_image(cx, spec: Value) -> Next {
     // GNU defines it only in GLYPH_DEBUG builds: the image's cache id.
     let parsed = cx.image_spec(spec)?.ok_or_else(invalid)?;
     let env = cx.image_env(Value::NIL)?;

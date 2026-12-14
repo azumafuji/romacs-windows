@@ -25,7 +25,7 @@ defsubr! { name = "matching-paren", gnu = "syntax.c:1141", effect = Reads,
 fn matching_paren(cx, character: Value) { cx.matching_paren(character) }}
 
 defsubr! { name = "forward-comment", gnu = "syntax.c:2436", effect = Global,
-fn forward_comment(cx, count: Value) -> Step {
+fn forward_comment(cx, count: Value) -> Next {
     let function = cx.forward_comment_function()?;
     if function != Value::NIL {
         return Ok(Step::Call { f: function, args: vec![count], then: returned, saved: vec![] });
@@ -34,21 +34,21 @@ fn forward_comment(cx, count: Value) -> Step {
 }}
 
 defsubr! { name = "scan-lists", gnu = "syntax.c:3049", effect = Global,
-fn scan_lists(cx, from: Value, count: Value, depth: Value) -> Step {
+fn scan_lists(cx, from: Value, count: Value, depth: Value) -> Next {
     start(cx, Op::ScanLists, &[from, count, depth])
 }}
 
 defsubr! { name = "scan-sexps", gnu = "syntax.c:3077", effect = Global,
-fn scan_sexps(cx, from: Value, count: Value) -> Step {
+fn scan_sexps(cx, from: Value, count: Value) -> Next {
     start(cx, Op::ScanSexps, &[from, count])
 }}
 
 defsubr! { name = "backward-prefix-chars", gnu = "syntax.c:3096", effect = Global,
-fn backward_prefix_chars(cx) -> Step { start(cx, Op::BackwardPrefixChars, &[]) }}
+fn backward_prefix_chars(cx) -> Next { start(cx, Op::BackwardPrefixChars, &[]) }}
 
 defsubr! { name = "parse-partial-sexp", gnu = "syntax.c:3567", effect = Global,
 fn parse_partial_sexp(cx, from: Value, to: Value; optional targetdepth: Value, stopbefore: Value,
-                      oldstate: Value, commentstop: Value) -> Step {
+                      oldstate: Value, commentstop: Value) -> Next {
     start(cx, Op::ParsePartialSexp, &[from, to, targetdepth, stopbefore, oldstate, commentstop])
 }}
 

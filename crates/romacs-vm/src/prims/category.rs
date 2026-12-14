@@ -56,13 +56,13 @@ fn get_unused_category(cx; optional table: Value) {
 }}
 
 defsubr! { name = "category-table-p", gnu = "category.c:160", effect = Pure,
-fn category_table_p(cx, arg: Value) { Ok(if cx.is_category_table(arg) { Value::TRUE } else { Value::NIL }) }}
+fn category_table_p(cx, arg: Value) -> Value { if cx.is_category_table(arg) { Value::TRUE } else { Value::NIL } }}
 
 defsubr! { name = "category-table", gnu = "category.c:184", effect = Reads,
 fn category_table(cx) { cx.current_category_table() }}
 
 defsubr! { name = "standard-category-table", gnu = "category.c:192", effect = Reads,
-fn standard_category_table(cx) { Ok(cx.standard_category_table()) }}
+fn standard_category_table(cx) -> Value { cx.standard_category_table() }}
 
 defsubr! { name = "copy-category-table", gnu = "category.c:232", effect = Global,
 fn copy_category_table(cx; optional table: Value) {
@@ -71,7 +71,7 @@ fn copy_category_table(cx; optional table: Value) {
 }}
 
 defsubr! { name = "make-category-table", gnu = "category.c:246", effect = Global,
-fn make_category_table(cx) { Ok(cx.make_category_table()) }}
+fn make_category_table(cx) -> Value { cx.make_category_table() }}
 
 defsubr! { name = "set-category-table", gnu = "category.c:262", effect = Global,
 fn set_category_table(cx, table: Value) {

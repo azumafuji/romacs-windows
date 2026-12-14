@@ -101,33 +101,33 @@ fn word_scanned(cx: &mut Leaf<'_>, farend: Value, saved: &[Value]) -> Next {
 }
 
 defsubr! { name = "upcase-region", gnu = "casefiddle.c:609", effect = Global,
-fn upcase_region(cx, beg: Value, end: Value; optional region_noncontiguous_p: Value) -> Step {
+fn upcase_region(cx, beg: Value, end: Value; optional region_noncontiguous_p: Value) -> Next {
     casify_region(cx, fixnum(0), beg, end, region_noncontiguous_p, Value::NIL)
 }}
 
 defsubr! { name = "downcase-region", gnu = "casefiddle.c:621", effect = Global,
-fn downcase_region(cx, beg: Value, end: Value; optional region_noncontiguous_p: Value) -> Step {
+fn downcase_region(cx, beg: Value, end: Value; optional region_noncontiguous_p: Value) -> Next {
     casify_region(cx, fixnum(1), beg, end, region_noncontiguous_p, Value::NIL)
 }}
 
 defsubr! { name = "capitalize-region", gnu = "casefiddle.c:632", effect = Global,
-fn capitalize_region(cx, beg: Value, end: Value; optional region_noncontiguous_p: Value) -> Step {
+fn capitalize_region(cx, beg: Value, end: Value; optional region_noncontiguous_p: Value) -> Next {
     casify_region(cx, fixnum(2), beg, end, region_noncontiguous_p, Value::NIL)
 }}
 
 defsubr! { name = "upcase-initials-region", gnu = "casefiddle.c:646", effect = Global,
-fn upcase_initials_region(cx, beg: Value, end: Value; optional region_noncontiguous_p: Value) -> Step {
+fn upcase_initials_region(cx, beg: Value, end: Value; optional region_noncontiguous_p: Value) -> Next {
     casify_region(cx, fixnum(3), beg, end, region_noncontiguous_p, Value::NIL)
 }}
 
 defsubr! { name = "upcase-word", gnu = "casefiddle.c:671", effect = Global,
-fn upcase_word(cx, arg: Value) -> Step { casify_word(cx, fixnum(0), arg) }}
+fn upcase_word(cx, arg: Value) -> Next { casify_word(cx, fixnum(0), arg) }}
 
 defsubr! { name = "downcase-word", gnu = "casefiddle.c:684", effect = Global,
-fn downcase_word(cx, arg: Value) -> Step { casify_word(cx, fixnum(1), arg) }}
+fn downcase_word(cx, arg: Value) -> Next { casify_word(cx, fixnum(1), arg) }}
 
 defsubr! { name = "capitalize-word", gnu = "casefiddle.c:696", effect = Global,
-fn capitalize_word(cx, arg: Value) -> Step { casify_word(cx, fixnum(2), arg) }}
+fn capitalize_word(cx, arg: Value) -> Next { casify_word(cx, fixnum(2), arg) }}
 
 #[cfg(test)]
 mod tests {

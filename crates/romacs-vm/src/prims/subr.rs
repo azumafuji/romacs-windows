@@ -26,7 +26,7 @@ fn marker_last_position(cx, marker: Value) { cx.marker_last_position(marker) }}
 
 // Fgap_size: a buffer's text is a rope, with no gap.
 defsubr! { name = "gap-size", gnu = "editfns.c:925", effect = Pure,
-fn gap_size(cx) { let _ = cx; Ok(Value::integer(0).unwrap()) }}
+fn gap_size(cx) -> Value { let _ = cx; Value::integer(0).unwrap() }}
 
 // Fsubr_type: a native-compiled subr's declared type; no subr here has one.
 defsubr! { name = "subr-type", gnu = "data.c:1089", effect = Pure,

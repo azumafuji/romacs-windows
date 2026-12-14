@@ -65,4 +65,4 @@ fn romacs_document_unselect(cx, id: Value) { cx.document_update(id, DocumentChan
 // caller's turn waits parked, so other turns run meanwhile; C-g gives the
 // question up.
 defsubr! { name = "romacs-document-query", gnu = "romacs:documents", effect = Global,
-fn romacs_document_query(cx, path: Value, password: Value, query: Value) -> Step { cx.document_query(path, password, query) }}
+fn romacs_document_query(cx, path: Value, password: Value, query: Value) -> Next { cx.document_query(path, password, query) }}

@@ -116,14 +116,14 @@ fn string_bytes(cx, string: Value) {
 }}
 
 defsubr! { name = "characterp", gnu = "character.c:characterp", effect = Pure,
-fn characterp(_cx, object: Value; optional ignored: Value) {
+fn characterp(_cx, object: Value; optional ignored: Value) -> Value {
     let _ = ignored;
-    Ok(if char_code(object).is_some() { Value::TRUE } else { Value::NIL })
+    if char_code(object).is_some() { Value::TRUE } else { Value::NIL }
 }}
 
 defsubr! { name = "max-char", gnu = "character.c:max-char", effect = Pure,
-fn max_char(_cx; optional unicode: Value) {
-    Ok(Value::integer(if unicode == Value::NIL { i64::from(MAX_CHAR) } else { 0x10_ff_ff }).unwrap())
+fn max_char(_cx; optional unicode: Value) -> Value {
+    Value::integer(if unicode == Value::NIL { i64::from(MAX_CHAR) } else { 0x10_ff_ff }).unwrap()
 }}
 
 defsubr! { name = "char-to-string", gnu = "editfns.c:char-to-string", effect = Pure,
@@ -487,7 +487,7 @@ fn args_out_of_range(cx: &mut Leaf<'_>, items: &[Value]) -> Fault {
 // current buffer, or at index POSITION (0) of STRING. Unibyte text gives
 // its byte; multibyte text an ASCII or raw-byte character's.
 defsubr! { name = "get-byte", gnu = "character.c:898", effect = Reads,
-fn get_byte(cx; optional position: Value, string: Value) -> Step {
+fn get_byte(cx; optional position: Value, string: Value) -> Next {
     if string != Value::NIL {
         let (len, multibyte) = cx.string_shape(string)?;
         let index = if position == Value::NIL { 0 } else {

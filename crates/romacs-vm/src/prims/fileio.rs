@@ -45,7 +45,7 @@ fn visited_file_modtime(cx) {
 }}
 
 defsubr! { name = "verify-visited-file-modtime", gnu = "fileio.c:6121", effect = Global,
-fn verify_visited_file_modtime(cx; optional buffer: Value) -> Step {
+fn verify_visited_file_modtime(cx; optional buffer: Value) -> Next {
     let (state, name) = cx.fileio_modtime(buffer)?;
     let Some(name) = name else { return Ok(Step::Done(Value::TRUE)) };
     if state == VisitedModtime::Unknown { return Ok(Step::Done(Value::TRUE)) }
@@ -105,7 +105,7 @@ fn explicit_modtime(cx: &Leaf<'_>, time: Value) -> std::result::Result<VisitedMo
 }
 
 defsubr! { name = "set-visited-file-modtime", gnu = "fileio.c:6177", effect = Global,
-fn set_visited_file_modtime(cx; optional time: Value) -> Step {
+fn set_visited_file_modtime(cx; optional time: Value) -> Next {
     if time != Value::NIL {
         let state = explicit_modtime(cx, time)?;
         cx.fileio_set_modtime(state)?;
@@ -202,7 +202,7 @@ pub(super) fn file_offset(cx: &Leaf<'_>, v: Value) -> std::result::Result<u64, F
 // REPLACE of a non-empty accessible region is insert_coding.rs's.
 defsubr! { name = "insert-file-contents", gnu = "fileio.c:4057", effect = Global,
 fn insert_file_contents(cx, filename: Value; optional visit: Value, beg: Value, end: Value,
-                        replace: Value) -> Step {
+                        replace: Value) -> Next {
     let buffer = cx.current_buffer()?;
     if visit != Value::NIL && cx.buffer_base(buffer) != Value::NIL { return Err(Fault::Error("Cannot do file visiting in an indirect buffer".into())); }
     super::buffer_state::barf_if_read_only(cx, Value::NIL)?;
@@ -403,7 +403,7 @@ fn position(cx: &Leaf<'_>, v: Value) -> std::result::Result<i64, Fault> {
 }
 defsubr! { name = "write-region", gnu = "fileio.c:5461", effect = Global,
 #[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
-fn write_region(cx, start: Value, end: Value, filename: Value; optional append: Value, visit: Value, lockname: Value, mustbenew: Value) -> Step {
+fn write_region(cx, start: Value, end: Value, filename: Value; optional append: Value, visit: Value, lockname: Value, mustbenew: Value) -> Next {
     // fileio.c:5539-5540 validate_region (editfns.c:2504): START and END
     // become ordered positions, once in range, before the name is expanded
     // or a handler sees them.
@@ -521,7 +521,7 @@ fn written(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done(
 // coding choice on. Its arguments are write-region's, resolved as above.
 defsubr! { name = "romacs--write-region-body", gnu = "fileio.c:5617", effect = Global,
 #[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
-fn write_region_body(cx, start: Value, end: Value, filename: Value, append: Value, visit: Value, lockname: Value, mustbenew: Value, visit_file: Value) -> Step {
+fn write_region_body(cx, start: Value, end: Value, filename: Value, append: Value, visit: Value, lockname: Value, mustbenew: Value, visit_file: Value) -> Next {
     use super::write_coding as w;
     if !cx.is_string(start) {
         for v in [start, end] { if v.integer_value().is_none() { return Err(Fault::Wrong("fixnump", v)); } }
@@ -695,7 +695,7 @@ fn sync_output(cx: &mut Leaf<'_>, file: &std::fs::File, name: Value) -> std::res
 // belongs in the native substrate: GNU's own Lisp must supply the wrapper once
 // files.el loads. A native `locate-file' is a stand-in for GNU Lisp.
 defsubr! { name = "locate-file-internal", gnu = "lread.c:1590", effect = Global,
-fn locate_file_internal(cx, filename: Value, path: Value; optional suffixes: Value, predicate: Value) -> Step {
+fn locate_file_internal(cx, filename: Value, path: Value; optional suffixes: Value, predicate: Value) -> Next {
     cx.string_view(filename)?;
     // openp: nil or t opens the file for reading; a natural number is an
     // access(2) mode tested with AT_EACCESS; anything else is a function
@@ -821,7 +821,7 @@ fn locate_verdict(cx: &mut Leaf<'_>, verdict: Value, saved: &[Value]) -> Next {
 // Romacs has no toolkit file dialog, so it answers as a GNU built without
 // one (no GTK, Motif, NS, NTGUI or Haiku) does.
 defsubr! { name = "next-read-file-uses-dialog-p", gnu = "fileio.c:6556", effect = Pure,
-fn next_read_file_uses_dialog_p(cx) {
+fn next_read_file_uses_dialog_p(cx) -> Value {
     let _ = cx;
-    Ok(Value::NIL)
+    Value::NIL
 }}

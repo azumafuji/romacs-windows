@@ -21,7 +21,7 @@ const ZV: usize = 5;
 const BEFORE: usize = 6;
 
 defsubr! { name = "internal-default-process-filter", gnu = "process.c:6417", effect = Global,
-fn internal_default_process_filter(cx, proc: Value, text: Value) -> Step {
+fn internal_default_process_filter(cx, proc: Value, text: Value) -> Next {
     if !cx.processp(proc) { return Err(Fault::Wrong("processp", proc)); }
     if !matches!(cx.kind(text), Kind::String | Kind::Bytes) { return Err(Fault::Wrong("stringp", text)); }
     let buffer = cx.process_slot(proc, Slot::Buffer)?;

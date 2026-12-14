@@ -67,26 +67,26 @@ fn nthcdr(cx, n: Value, list: Value) {
 }}
 
 defsubr! { name = "proper-list-p", gnu = "fns.c:244", effect = Pure,
-fn proper_list_p(cx, object: Value) {
+fn proper_list_p(cx, object: Value) -> Value {
     // A cycle, or a tail that is not nil, is no proper list; its length
     // is the conses walked.
     let (len, end) = walk_tails(cx, object);
-    Ok(match end {
+    match end {
         Some(end) if end == Value::NIL => Value::integer(len).unwrap(),
         _ => Value::NIL,
-    })
+    }
 }}
 
 defsubr! { name = "safe-length", gnu = "fns.c:162", effect = Pure,
-fn safe_length(cx, list: Value) {
+fn safe_length(cx, list: Value) -> Value {
     // A circular list counts the conses walked before the cycle showed.
     let (len, _end) = walk_tails(cx, list);
-    Ok(Value::integer(len).unwrap())
+    Value::integer(len).unwrap()
 }}
 
 defsubr! { name = "cdr-safe", gnu = "data.c:688", effect = Pure,
-fn cdr_safe(cx, object: Value) {
-    Ok(cx.pair(object).map_or(Value::NIL, |(_, cdr)| cdr))
+fn cdr_safe(cx, object: Value) -> Value {
+    cx.pair(object).map_or(Value::NIL, |(_, cdr)| cdr)
 }}
 
 defsubr! { name = "take", gnu = "fns.c:1671", effect = Pure,

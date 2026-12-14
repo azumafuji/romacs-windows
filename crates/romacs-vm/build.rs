@@ -446,7 +446,7 @@ fn declaration(path: &Path, ts: &[Token], pos: usize, module: &str, source: &str
         }
     }
     h.expect(")");
-    // A future Step return marker can change the body without changing header
+    // A body's return type can change without changing header
     // discovery. Rust still checks the actual macro/body grammar.
     if h.peek() == "-" {
         h.expect("-");

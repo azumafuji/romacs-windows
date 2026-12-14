@@ -59,7 +59,7 @@ fn name_of(cx: &mut Leaf<'_>, buffer: Value) -> Value {
 
 // Saved registers: the name rename-buffer was asked for, then UNIQUE.
 defsubr! { name = "rename-buffer", gnu = "buffer.c:1689", effect = Global,
-fn rename_buffer(cx, newname: Value; optional unique: Value) -> Step {
+fn rename_buffer(cx, newname: Value; optional unique: Value) -> Next {
     let buffer = cx.current_buffer()?;
     let old = name_of(cx, buffer);
     if !matches!(cx.kind(newname), Kind::String | Kind::Bytes) { return Err(Fault::Wrong("stringp", newname)); }
@@ -115,7 +115,7 @@ fn renamed(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
 }
 
 defsubr! { name = "bury-buffer-internal", gnu = "buffer.c:2251", effect = Global,
-fn bury_buffer_internal(cx, buffer: Value) -> Step {
+fn bury_buffer_internal(cx, buffer: Value) -> Next {
     if !matches!(cx.kind(buffer), Kind::Buffer | Kind::ByteBuffer) { return Err(Fault::Wrong("bufferp", buffer)); }
     cx.bury_buffer_model(buffer)?;
     if cx.buffer_state(buffer).is_some_and(|s| !s.inhibit_buffer_hooks) {
@@ -131,7 +131,7 @@ fn done_nil(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next { Ok(Step::Done(Val
 // image's restore (lisp/session/warm-restart.el) puts back a whole order, which
 // `bury-buffer-internal' would rebuild once per buffer.
 defsubr! { name = "romacs--lead-buffer-list", gnu = "romacs:session-image", effect = Global,
-fn lead_buffer_list(cx, buffers: Value) -> Step {
+fn lead_buffer_list(cx, buffers: Value) -> Next {
     let mut lead = Vec::new();
     let mut tail = buffers;
     while let Some((buffer, rest)) = cx.pair(tail) {

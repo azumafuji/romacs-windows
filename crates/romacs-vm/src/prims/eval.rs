@@ -9,14 +9,14 @@ use super::{Fault, Guard, Leaf, Next, Protect, Step, Value};
 use crate::eval_form::Evaluation;
 
 defsubr! { name = "eval", gnu = "eval.c:2398", effect = Global,
-fn eval(cx, form: Value; optional lexical: Value) -> Step {
+fn eval(cx, form: Value; optional lexical: Value) -> Next {
     evaluate(cx, form, lexical, None)
 }}
 
 // Evaluate FORM lexically. For an independent loop call DISPATCH with a
 // complete frozen worker job instead. Only private work can repeat.
 defsubr! { name = "romacs--eval-computation", gnu = "romacs:turns", effect = Global,
-fn eval_computation(cx, form: Value, dispatch: Value) -> Step {
+fn eval_computation(cx, form: Value, dispatch: Value) -> Next {
     evaluate(cx, form, Value::TRUE, Some(dispatch))
 }}
 

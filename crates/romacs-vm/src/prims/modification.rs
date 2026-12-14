@@ -15,11 +15,11 @@ fn buffer_chars_modified_tick(cx; optional buffer: Value) {
     Value::integer(cx.buffer_modification(buffer)?.chars_modiff.cast_signed()).map_err(Fault::Error)
 }}
 defsubr! { name = "set-buffer-modified-p", gnu = "buffer.c:1561", effect = Global,
-fn set_buffer_modified_p(cx, flag: Value) -> Step {
+fn set_buffer_modified_p(cx, flag: Value) -> Next {
     restore(cx, flag, true, Value::NIL)
 }}
 defsubr! { name = "restore-buffer-modified-p", gnu = "buffer.c:1588", effect = Global,
-fn restore_buffer_modified_p(cx, flag: Value) -> Step {
+fn restore_buffer_modified_p(cx, flag: Value) -> Next {
     restore(cx, flag, false, flag)
 }}
 

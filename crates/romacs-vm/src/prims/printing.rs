@@ -5,7 +5,7 @@ use std::io::Write;
 // Each print first answers its unreadable objects (`answered'), then prints
 // with SAVED = [OBJECT, ESCAPE, OVERRIDES, STREAM].
 defsubr! { name = "prin1", gnu = "print.c:738", effect = Global,
-fn prin1(cx, object: Value; optional stream: Value, overrides: Value) -> Step {
+fn prin1(cx, object: Value; optional stream: Value, overrides: Value) -> Next {
     let stream = destination(cx, stream)?;
     answered(cx, vec![object, Value::TRUE, overrides, stream], prin1_answered)
 }}
@@ -15,7 +15,7 @@ fn prin1_answered(cx: &mut Leaf<'_>, answers: Value, saved: &[Value]) -> Next {
 }
 
 defsubr! { name = "prin1-to-string", gnu = "print.c:795", effect = Global,
-fn prin1_to_string(cx, object: Value; optional noescape: Value, overrides: Value) -> Step {
+fn prin1_to_string(cx, object: Value; optional noescape: Value, overrides: Value) -> Next {
     let escape = if noescape == Value::NIL { Value::TRUE } else { Value::NIL };
     answered(cx, vec![object, escape, overrides, Value::NIL], to_string_answered)
 }}
@@ -24,7 +24,7 @@ fn to_string_answered(cx: &mut Leaf<'_>, answers: Value, saved: &[Value]) -> Nex
 }
 
 defsubr! { name = "princ", gnu = "print.c:844", effect = Global,
-fn princ(cx, object: Value; optional stream: Value) -> Step {
+fn princ(cx, object: Value; optional stream: Value) -> Next {
     let stream = destination(cx, stream)?;
     answered(cx, vec![object, Value::NIL, Value::NIL, stream], princ_answered)
 }}
@@ -34,14 +34,14 @@ fn princ_answered(cx: &mut Leaf<'_>, answers: Value, saved: &[Value]) -> Next {
 }
 
 defsubr! { name = "terpri", gnu = "print.c:627", effect = Global,
-fn terpri(cx; optional stream: Value, ensure: Value) -> Step {
+fn terpri(cx; optional stream: Value, ensure: Value) -> Next {
     if ensure != Value::NIL { return Err(Fault::Error("Unsupported function argument".into())); }
     let text = cx.string("\n");
     output(cx, Value::TRUE, text, stream)
 }}
 
 defsubr! { name = "print", gnu = "print.c:882", effect = Global,
-fn print(cx, object: Value; optional stream: Value) -> Step {
+fn print(cx, object: Value; optional stream: Value) -> Next {
     let stream = destination(cx, stream)?;
     answered(cx, vec![object, Value::TRUE, Value::NIL, stream], print_answered)
 }}
@@ -77,7 +77,7 @@ fn answered(cx: &mut Leaf<'_>, saved: Vec<Value>, then: Then) -> Next {
 }
 
 defsubr! { name = "write-char", gnu = "print.c:553", effect = Global,
-fn write_char(cx, character: Value; optional stream: Value) -> Step {
+fn write_char(cx, character: Value; optional stream: Value) -> Next {
     let number = character.integer_value().ok_or_else(|| Fault::Wrong("fixnump", character))?;
     let stream = destination(cx, stream)?;
     if stream != Value::TRUE && !matches!(cx.kind(stream), leaf::Kind::Buffer | leaf::Kind::ByteBuffer | leaf::Kind::Marker) {
@@ -206,7 +206,7 @@ fn overridden_function(cx: &mut Leaf<'_>, overrides: Value) -> std::result::Resu
 // encoded by `coding-system-for-write' or `locale-coding-system' (as
 // internal bytes when both are nil).
 defsubr! { name = "external-debugging-output", gnu = "print.c:927", effect = Global,
-fn external_debugging_output(cx, character: Value) -> Step {
+fn external_debugging_output(cx, character: Value) -> Next {
     let code = character.integer_value().ok_or_else(|| Fault::Wrong("fixnump", character))?;
     let code = u32::try_from(code).ok().filter(|&c| c <= crate::lstring::MAX_CHAR)
         .ok_or_else(|| Fault::Error("external-debugging-output outside the supported character range".into()))?;

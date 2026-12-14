@@ -117,7 +117,7 @@ impl Wait {
 }
 
 defsubr! { name = "romacs--wait-reading-process-output", gnu = "process.c:5358", effect = Global,
-fn wait_reading_process_output(cx, limit: Value, wait_proc: Value, just_wait_proc: Value; optional read_kbd: Value, send_proc: Value) -> Step {
+fn wait_reading_process_output(cx, limit: Value, wait_proc: Value, just_wait_proc: Value; optional read_kbd: Value, send_proc: Value) -> Next {
     // LIMIT is a positive number of seconds, `minimum' or `forever', or
     // `idle': one round, which reads what is ready once and returns.
     // JUST-WAIT-PROC is 0, 1 (read only WAIT-PROC) or -1 (and run no
@@ -143,7 +143,7 @@ fn wait_limit(cx: &Leaf<'_>, limit: Value) -> Faulty<(Limit, f64)> {
 }
 
 defsubr! { name = "accept-process-output", gnu = "process.c:4853", effect = Global,
-fn accept_process_output(cx; optional process: Value, seconds: Value, millisec: Value, just_this_one: Value) -> Step {
+fn accept_process_output(cx; optional process: Value, seconds: Value, millisec: Value, just_this_one: Value) -> Next {
     if process != Value::NIL && !cx.processp(process) { return Err(Fault::Wrong("processp", process)); }
     let just_this_one = if process == Value::NIL { Value::NIL } else { just_this_one };
     let seconds = accept_seconds(cx, seconds, millisec)?;
@@ -176,7 +176,7 @@ fn accept_seconds(cx: &Leaf<'_>, seconds: Value, millisec: Value) -> Faulty<Opti
 }
 
 defsubr! { name = "romacs--drain-process", gnu = "process.c:5581", effect = Global,
-fn drain_process(cx, proc: Value, got_some_output: Value) -> Step {
+fn drain_process(cx, proc: Value, got_some_output: Value) -> Next {
     // Read what the process PROC, no longer running, has left, until a
     // read finds nothing; answer GOT-SOME-OUTPUT raised to the largest read.
     if !cx.process_infd(proc) { return Ok(Step::Done(got_some_output)); }

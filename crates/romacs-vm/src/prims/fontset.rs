@@ -341,10 +341,10 @@ fn query_fontset(cx, pattern: Value; optional regexpp: Value) {
 }}
 
 defsubr! { name = "fontset-list", gnu = "fontset.c:2083", effect = Reads,
-fn fontset_list(cx) {
+fn fontset_list(cx) -> Value {
     let names: Vec<String> = cx.fontsets().iter().map(|(_, set)| set.name.clone()).collect();
     let values: Vec<Value> = names.iter().rev().map(|name| cx.string(name)).collect();
-    Ok(cx.list(&values))
+    cx.list(&values)
 }}
 
 // Ffontset_font: the first (FAMILY . REGISTRY) for CH, or with ALL each one,

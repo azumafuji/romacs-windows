@@ -56,19 +56,19 @@ fn resumed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 defsubr! { name = "coding-system-p", gnu = "coding.c:8594", effect = Global,
 fn coding_system_p(cx, object: Value) { cx.coding_p(object) }}
 defsubr! { name = "check-coding-system", gnu = "coding.c:8647", effect = Global,
-fn check_coding_system(cx, coding: Value) -> Step { operation(cx,4,&[coding]) }}
+fn check_coding_system(cx, coding: Value) -> Next { operation(cx,4,&[coding]) }}
 defsubr! { name = "coding-system-base", gnu = "coding.c:11614", effect = Global,
-fn coding_system_base(cx, coding: Value) -> Step { operation(cx,0,&[coding]) }}
+fn coding_system_base(cx, coding: Value) -> Next { operation(cx,0,&[coding]) }}
 defsubr! { name = "coding-system-plist", gnu = "coding.c:11629", effect = Global,
-fn coding_system_plist(cx, coding: Value) -> Step { operation(cx,1,&[coding]) }}
+fn coding_system_plist(cx, coding: Value) -> Next { operation(cx,1,&[coding]) }}
 defsubr! { name = "coding-system-aliases", gnu = "coding.c:11644", effect = Global,
-fn coding_system_aliases(cx, coding: Value) -> Step { operation(cx,2,&[coding]) }}
+fn coding_system_aliases(cx, coding: Value) -> Next { operation(cx,2,&[coding]) }}
 defsubr! { name = "coding-system-eol-type", gnu = "coding.c:11657", effect = Global,
 fn coding_system_eol_type(cx, coding: Value) { cx.coding_access(coding,3) }}
 defsubr! { name = "coding-system-put", gnu = "coding.c:11505", effect = Global,
-fn coding_system_put(cx, coding: Value, property: Value, value: Value) -> Step { operation(cx,6,&[coding,property,value]) }}
+fn coding_system_put(cx, coding: Value, property: Value, value: Value) -> Next { operation(cx,6,&[coding,property,value]) }}
 defsubr! { name = "define-coding-system-alias", gnu = "coding.c:11575", effect = Global,
-fn define_coding_system_alias(cx, alias: Value, coding: Value) -> Step {
+fn define_coding_system_alias(cx, alias: Value, coding: Value) -> Next {
     // GNU validates ALIAS before forcing the target.
     if cx.kind(alias)!=Kind::Symbol { return Err(Fault::Wrong("symbolp",alias)); }
     operation(cx,5,&[alias,coding])
@@ -78,7 +78,7 @@ defsubr! { name = "define-coding-system-internal", gnu = "coding.c:10981", effec
 fn define_coding_system_internal(cx, name: Value, mnemonic: Value, coding_type: Value,
     charset_list: Value, ascii_compatible: Value, decode_translation: Value,
     encode_translation: Value, post_read: Value, pre_write: Value, default_char: Value,
-    for_unibyte: Value, plist: Value, eol_type: Value; rest extra) -> Step {
+    for_unibyte: Value, plist: Value, eol_type: Value; rest extra) -> Next {
     let mut args = vec![name, mnemonic, coding_type, charset_list, ascii_compatible,
         decode_translation, encode_translation, post_read, pre_write, default_char,
         for_unibyte, plist, eol_type];
@@ -213,12 +213,12 @@ defsubr! { name = "detect-coding-string", gnu = "coding.c:9040", effect = Reads,
 fn detect_coding_string(cx, string: Value; optional highest: Value) { cx.coding_detect_string(string, highest) }}
 
 defsubr! { name = "encode-coding-string", gnu = "coding.c:10509", effect = Global,
-fn encode_coding_string(cx, string: Value, coding: Value; optional nocopy: Value, buffer: Value) -> Step {
+fn encode_coding_string(cx, string: Value, coding: Value; optional nocopy: Value, buffer: Value) -> Next {
     convert_string(cx, true, string, coding, nocopy, buffer)
 }}
 
 defsubr! { name = "decode-coding-string", gnu = "coding.c:10487", effect = Global,
-fn decode_coding_string(cx, string: Value, coding: Value; optional nocopy: Value, buffer: Value) -> Step {
+fn decode_coding_string(cx, string: Value, coding: Value; optional nocopy: Value, buffer: Value) -> Next {
     convert_string(cx, false, string, coding, nocopy, buffer)
 }}
 
@@ -284,12 +284,12 @@ fn replaced_region(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 }
 
 defsubr! { name = "decode-coding-region", gnu = "coding.c:9501", effect = Global,
-fn decode_coding_region(cx, start: Value, end: Value, coding: Value; optional destination: Value) -> Step {
+fn decode_coding_region(cx, start: Value, end: Value, coding: Value; optional destination: Value) -> Next {
     convert_region(cx, false, start, end, coding, destination)
 }}
 
 defsubr! { name = "encode-coding-region", gnu = "coding.c:9533", effect = Global,
-fn encode_coding_region(cx, start: Value, end: Value, coding: Value; optional destination: Value) -> Step {
+fn encode_coding_region(cx, start: Value, end: Value, coding: Value; optional destination: Value) -> Next {
     convert_region(cx, true, start, end, coding, destination)
 }}
 
@@ -354,7 +354,7 @@ fn find_coding_systems_region_internal(cx, start: Value, end: Value; optional ex
 // Ffind_operation_coding_system: the coding pair the alist for OPERATION
 // gives its target, calling a function entry with the whole argument list.
 defsubr! { name = "find-operation-coding-system", gnu = "coding.c:10763", effect = Global,
-fn find_operation_coding_system(cx, operation: Value; rest arguments) -> Step {
+fn find_operation_coding_system(cx, operation: Value; rest arguments) -> Next {
     let args: Vec<Value> = std::iter::once(operation).chain(arguments.iter().copied()).collect();
     match cx.find_operation_coding(&args)? {
         Ok(value) => Ok(Step::Done(value)),

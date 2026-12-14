@@ -1378,12 +1378,12 @@ fn font_get_glyphs(cx, font_object: Value, from: Value, to: Value; optional obje
 // Fclear_font_cache: the display forgets its fonts, and what was resolved
 // from them goes, as free_realized_fontsets.
 defsubr! { name = "clear-font-cache", gnu = "font.c:4576", effect = Global,
-fn clear_font_cache(cx) {
+fn clear_font_cache(cx) -> Value {
     cx.with_font_host(crate::display_host::DisplayHost::clear_font_cache);
     cx.forget_font_objects();
     cx.fontsets_mut().touch();
     cx.note_fontset_change();
-    Ok(Value::NIL)
+    Value::NIL
 }}
 
 defsubr! { name = "font-info", gnu = "font.c:5594", effect = Reads,
@@ -1429,7 +1429,7 @@ fn char_font(cx: &mut Leaf<'_>, ch: i64) -> Out {
 }
 
 defsubr! { name = "internal-char-font", gnu = "font.c:4762", effect = Reads,
-fn internal_char_font(cx, position: Value; optional ch: Value) -> Step {
+fn internal_char_font(cx, position: Value; optional ch: Value) -> Next {
     if position == Value::NIL {
         let Some(c) = ch.integer_value().filter(|c| (0..=0x3f_ff_ff).contains(c)) else { return Err(Fault::Wrong("characterp", ch)) };
         // Without a display, terminal_glyph_code: the initial terminal has none.
@@ -1459,7 +1459,7 @@ defsubr! { name = "font-at", gnu = "font.c:5503", effect = Reads,
 fn font_at(cx, position: Value; optional window: Value, string: Value) -> Step {
     // decode_live_window, then the window's buffer.
     let f = cx.intern("window-buffer");
-    Ok(Step::Call { f, args: vec![window], then: font_at_window, saved: vec![position, string] })
+    Step::Call { f, args: vec![window], then: font_at_window, saved: vec![position, string] }
 }}
 fn font_at_window(cx: &mut Leaf<'_>, buffer: Value, saved: &[Value]) -> Next {
     let (position, string) = (saved[0], saved[1]);

@@ -41,6 +41,6 @@ fn live_image_state(cx) {
 // The last live image's generation, or nil before the first: what a spawn
 // asks to choose its zygote, reading no file and making no list.
 defsubr! { name = "romacs--live-image-generation", gnu = "romacs:live-image", effect = Reads,
-fn live_image_generation(cx) {
-    Ok(cx.live_image_generation())
+fn live_image_generation(cx) -> Value {
+    cx.live_image_generation()
 }}
