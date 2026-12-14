@@ -29,7 +29,7 @@ pub(super) struct SymbolEntry {
 pub(super) const SYMBOL_ENTRIES: usize = 16;
 /// The slot of the symbol TARGET and its `SymbolEntry` when its resolution
 /// is remembered.
-#[inline(always)]
+#[inline]
 pub(super) fn remembered_slot(e: &Engine<'_>, target: Value) -> Option<(usize, SymbolEntry)> {
     let slot = target.index_if(7)?.checked_sub(1)?;
     let set = slot % (SYMBOL_ENTRIES / 2) * 2;
@@ -49,7 +49,7 @@ pub(super) fn t2_remember_leaf(e: &mut Engine<'_>, function: Value, target: Valu
 /// TARGET with its symbol function indirections followed: a remembered
 /// symbol's cell, else `t2_resolve`'s walk, remembered for the next call.
 /// `None` after recording the fault.
-#[inline(always)]
+#[inline]
 pub(super) fn resolve_function(e: &mut Engine<'_>, target: Value) -> Option<Value> {
     if !symbol_entry(target) && target != Value::TRUE {
         return Some(target);

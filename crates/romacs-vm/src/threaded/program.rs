@@ -113,37 +113,27 @@ impl InlineBody {
             InlineOperand::Argument(n) => args.get(n).copied(),
             InlineOperand::Immediate(value) => Some(value.get()),
         };
-        let x = read(self.left)?;
-        let Some(p) = self.primitive else {
-            return Some(x);
+        let left = read(self.left)?;
+        let Some(primitive) = self.primitive else {
+            return Some(left);
         };
-        let y = read(self.right)?;
-        if p == Primitive::Null {
-            return Some(if x == Value::NIL {
-                Value::TRUE
-            } else {
-                Value::NIL
-            });
+        let right = read(self.right)?;
+        if primitive == Primitive::Null {
+            return Some(Value::from_bool(left == Value::NIL));
         }
-        if p == Primitive::Eq {
-            return (x == y || !(positioned && crate::symbols::with_pos::may_be_positioned(x, y))).then_some(if x == y { Value::TRUE } else { Value::NIL });
+        if primitive == Primitive::Eq {
+            let equal = left == right;
+            return (equal || !(positioned && crate::symbols::with_pos::may_be_positioned(left, right)))
+                .then_some(Value::from_bool(equal));
         }
-        let a = x.integer_value()?;
-        let b = if matches!(p, Primitive::Inc | Primitive::Dec) {
-            1
-        } else {
-            y.integer_value()?
-        };
-        match p {
-            Primitive::Inc | Primitive::Add => {
-                a.checked_add(b).and_then(|n| Value::integer(n).ok())
-            }
-            Primitive::Dec | Primitive::Sub => {
-                a.checked_sub(b).and_then(|n| Value::integer(n).ok())
-            }
-            Primitive::Mul => a.checked_mul(b).and_then(|n| Value::integer(n).ok()),
-            Primitive::Less => Some(if a < b { Value::TRUE } else { Value::NIL }),
-            Primitive::Equal => Some(if a == b { Value::TRUE } else { Value::NIL }),
+        let a = left.integer_value()?;
+        let b = if matches!(primitive, Primitive::Inc | Primitive::Dec) { 1 } else { right.integer_value()? };
+        match primitive {
+            Primitive::Inc | Primitive::Add => Value::fixnum(a.checked_add(b)?),
+            Primitive::Dec | Primitive::Sub => Value::fixnum(a.checked_sub(b)?),
+            Primitive::Mul => Value::fixnum(a.checked_mul(b)?),
+            Primitive::Less => Some(Value::from_bool(a < b)),
+            Primitive::Equal => Some(Value::from_bool(a == b)),
             _ => unreachable!("inline recognizer primitive whitelist"),
         }
     }

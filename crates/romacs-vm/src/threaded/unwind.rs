@@ -1,7 +1,7 @@
 //! Escapes, handlers and unwinding across control regions and frames.
 use super::{
     DEBUGGER_HELPER, Eng, Engine, Form, Gc, Inst, K_CODE, K_FUNCTION, Nested, Op, Orch, Result,
-    SignalHandler, Value, Vm, data, handle, lend, prepare_signal, prim, release_control,
+    SignalHandler, Value, Vm, handle, lend, orchestrate, prepare_signal, prim, release_control,
     speculative,
 };
 use super::poll::drain_writes;
@@ -86,34 +86,39 @@ impl Control {
         }
     }
 }
-/// Unbind N bindings when no variable is trapped: no watcher runs, so no
-/// Lisp, and nothing can collect. The first restore that signals is consumed
-/// and its escape returned, like `unbind_to`'s pop. None, with nothing done,
-/// when a trapped variable makes the unbinding a lend (`unbind_lent`).
-pub(super) fn unbind_now(e: &mut Engine<'_>, n: usize) -> Option<Option<Escape>> {
+/// Unbind N bindings without watchers, recording the first signal as the
+/// pending escape. None when a watcher requires a lend.
+#[inline]
+pub(super) fn unbind_now(e: &mut Engine<'_>, n: usize) -> Option<bool> {
     if n > 0 && !e.vm.trapped.is_empty() {
         return None;
     }
     for _ in 0..n {
         // REENTRY(unbind_one, clean): only with no watchers at all: it runs no Lisp
         if e.vm.unbind_one().is_err() {
-            return Some(e.vm.mutator.propagated_escape.take());
+            let signal = e.vm.mutator.propagated_escape.take();
+            return Some(record_signal(e, signal));
         }
     }
-    Some(None)
+    Some(false)
+}
+
+fn record_signal(e: &mut Engine<'_>, signal: Option<Escape>) -> bool {
+    let Some(signal) = signal else { return false };
+    e.escape = Some(signal);
+    true
 }
 /// `unbind_now`'s lend: the unlet watchers may collect. True when a restore
 /// signalled; its escape is then the pending one.
 pub(super) fn unbind_lent<'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, n: usize) -> bool {
     // REENTRY(unbind, suspended): `lend::unbind', which takes the permission
-    lend::unbind(m, gc, n, (), |e, (), signal| signal.map(|signal| e.escape = Some(signal)).is_some())
+    lend::unbind(m, gc, n, (), |e, (), signal| record_signal(e, signal))
 }
 /// Unbind N from orchestration: in a leaf when nothing is trapped, else lent.
 /// True when a restore signalled; its escape is then the pending one.
 #[inline]
-fn unbind_from<'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, n: usize) -> bool {
-    let done = m.leaf(n, |e, n| unbind_now(e, n).map(|signal| signal.map(|signal| e.escape = Some(signal)).is_some()));
-    match done {
+pub(super) fn unbind_from<'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, n: usize) -> bool {
+    match m.leaf(n, unbind_now) {
         Some(signalled) => signalled,
         None => unbind_lent(m, gc, n),
     }
@@ -250,7 +255,7 @@ fn unrouted(e: &mut Engine<'_>, original: Option<&str>) -> Escape {
 /// record; a catch or condition case takes the payload into its register,
 /// and its handler's first tick polls (lisp-speed 13.4).
 #[inline]
-fn land(e: &mut Engine<'_>, original: &Option<String>) -> Option<usize> {
+fn land(e: &mut Engine<'_>, original: Option<&str>) -> Option<usize> {
     let control = e.controls.pop().unwrap();
     let matches = match (&control.kind, e.escape.as_ref().expect("a routed escape")) {
         (ControlKind::Protect { .. }, _) => true,
@@ -270,7 +275,7 @@ fn land(e: &mut Engine<'_>, original: &Option<String>) -> Option<usize> {
             // Its cleanup runs until `Op::ResumeExit' pops the record.
             let marks = e.vm.mutator.cleanup_begins();
             e.controls.push(Control {
-                kind: ControlKind::Resume { exit: escape, diagnostic: original.clone(), marks },
+                kind: ControlKind::Resume { exit: escape, diagnostic: original.map(str::to_owned), marks },
                 dest: control.dest, target: end, dynamic: control.dynamic, registry: None,
             });
         }
@@ -282,15 +287,7 @@ fn land(e: &mut Engine<'_>, original: &Option<String>) -> Option<usize> {
                 e.vm.retire_thrown_no_catch(*object);
             }
             if matches!(control.kind, ControlKind::Condition(_)) {
-                while e.controls.len() > e.controls_base
-                    && e.controls.last().is_some_and(|previous| {
-                        previous.dest == control.dest
-                            && matches!(previous.kind, ControlKind::Condition(_))
-                    })
-                {
-                    let sibling = e.controls.pop().unwrap();
-                    release_control(e, &sibling);
-                }
+                release_siblings(e, control.dest);
             }
             let payload = match escape {
                 Escape::Throw(_, value) => value,
@@ -311,9 +308,17 @@ fn land(e: &mut Engine<'_>, original: &Option<String>) -> Option<usize> {
     }
     Some(control.target)
 }
+/// A condition case can install several handlers for the same destination.
+fn release_siblings(e: &mut Engine<'_>, dest: usize) {
+    while e.controls.len() > e.controls_base
+        && let Some(sibling) = e.controls.pop_if(|c| c.dest == dest && matches!(c.kind, ControlKind::Condition(_)))
+    {
+        release_control(e, &sibling);
+    }
+}
 /// Leave this activation for its caller's (true), or end the engine with the
 /// escape as its error, or as the escape it propagates to an `eval` caller.
-fn leave_frame(e: &mut Engine<'_>, original: &Option<String>) -> bool {
+fn leave_frame(e: &mut Engine<'_>, original: Option<&str>) -> bool {
     if let Some(frame) = e.pop_frame() {
         leave_call(e, frame.mark as usize);
         e.regs = frame.regs as *mut Value;
@@ -323,7 +328,7 @@ fn leave_frame(e: &mut Engine<'_>, original: &Option<String>) -> bool {
         return true;
     }
     let escape = e.escape.take().expect("a routed escape");
-    let mut original = original.clone();
+    let mut original = original.map(str::to_owned);
     if let Escape::Error { condition, object, .. } = &escape {
         let (_, data) = e.vm.cons_pair(*object).unwrap();
         let name = e.vm.display(*condition).unwrap_or_default();
@@ -388,7 +393,7 @@ fn begin_unwind(e: &mut Engine<'_>, (): ()) {
 /// None as the engine ends. The escape stays the pending one,
 /// traced, across every restore and handler that runs Lisp on the way.
 #[inline(never)]
-pub(super) fn route_escape<'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (): ()) -> Option<usize> {
+fn route_escape<'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (): ()) -> Option<usize> {
     // What the native call that escaped queued came before its escape.
     drain_writes(&mut m, gc.by_ref());
     let (mut original, failed_depth, hooked) = m.leaf((), |e, ()| {
@@ -418,7 +423,7 @@ pub(super) fn route_escape<'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (): 
                 original = None;
                 continue;
             }
-            if let Some(landing) = m.leaf(&original, |e, original| land(e, original)) {
+            if let Some(landing) = m.leaf(original.as_deref(), land) {
                 return Some(landing);
             }
         }
@@ -440,20 +445,25 @@ pub(super) fn route_escape<'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (): 
             original = None;
             continue;
         }
-        if !m.leaf(&original, |e, original| leave_frame(e, original)) {
+        if !m.leaf(original.as_deref(), leave_frame) {
             return None;
         }
     }
 }
-/// The driver's continuation of `route_escape`: the registers and
-/// instruction to resume at.
-pub(super) fn routed(e: Eng<'_, '_>, landing: Option<usize>) -> Option<(*mut Value, *const Inst)> {
-    let target = landing?;
-    // A protected call's landing is its continuation activation's
-    // (`K_CAUGHT`), which runs no function's code.
-    let at = if e.function == K_FUNCTION { K_CODE.get(target).map(|inst| inst as *const Inst) } else { e.code[e.function].at(target) };
-    let at = at.expect("a landing inside its activation's code");
-    Some((e.regs, at))
+/// Route a pending escape and return the driver's resume registers and instruction.
+#[inline]
+pub(super) fn routed(e: Eng<'_, '_>) -> Option<(*mut Value, *const Inst)> {
+    orchestrate(e, (), route_escape, |e, landing| {
+        let target = landing?;
+        // A protected call lands in a continuation activation, with no function code.
+        let at = if e.function == K_FUNCTION {
+            K_CODE.get(target).map(std::ptr::from_ref)
+        } else {
+            e.code[e.function].at(target)
+        };
+        let at = at.expect("a landing inside its activation's code");
+        Some((e.regs, at))
+    })
 }
 
 #[cold]
@@ -464,7 +474,6 @@ pub(super) fn native_stack_failure(e: &mut Engine<'_>, message: &str) -> Value {
     raise(e, "error", &[value])
 }
 #[cold]
-#[inline(always)]
 /// The symbol a call of SLOT names: nil and t themselves for the interned
 /// slots of those names, else the slot's own symbol (an uninterned one too).
 fn called_symbol(e: &Engine<'_>, slot: usize) -> Value {
@@ -496,11 +505,6 @@ pub(super) fn raise(e: &mut Engine<'_>, condition: &str, values: &[Value]) -> Va
     e.escape = Some(Escape::Signal(Value::reference(slot + 1, 7), data));
     Value::UNBOUND
 }
-#[cold]
-#[inline(always)]
-pub(super) fn wrong_type(e: &mut Engine<'_>, predicate: &str, value: Value) -> Value {
-    data::type_error(e, predicate, value)
-}
 /// GNU bytecode.c:538-541: a compiled function called with the wrong count
 /// signals `(wrong-number-of-arguments (MANDATORY . NONREST) COUNT)`; NONREST
 /// counts required and optional parameters even when there is a &rest.
@@ -531,6 +535,7 @@ pub(super) fn fail(e: &mut Engine<'_>, message: &str) -> Value {
 }
 
 /// Push a `catch`, `condition-case`, or `unwind-protect` control region.
+#[inline]
 pub(super) fn cold_push_control(e: &mut Engine<'_>, op: Op) {
     match op {
         Op::Catch(dest, tag, target) => {
@@ -558,6 +563,7 @@ pub(super) fn cold_push_control(e: &mut Engine<'_>, op: Op) {
     }
 }
 /// Leave or pop a control region (`LeaveProtect`, `ResumeExit`, `PopHandlers`).
+#[inline]
 pub(super) fn cold_exit_control(e: &mut Engine<'_>, op: Op) -> Result<()> {
     match op {
         Op::LeaveProtect(reg) => {

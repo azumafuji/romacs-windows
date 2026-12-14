@@ -54,11 +54,11 @@ impl<'x> Pc<'x> {
     /// # Safety
     /// PC names an instruction of the running engine's code, and that code
     /// stays in place for 'x (lowered code is never moved while it runs).
-    #[inline(always)]
+    #[inline]
     pub(super) unsafe fn new(pc: *const Inst) -> Self {
         Pc(pc, PhantomData)
     }
-    #[inline(always)]
+    #[inline]
     pub(super) fn get(self) -> *const Inst {
         self.0
     }
@@ -74,13 +74,13 @@ impl<'x> Pc<'x> {
     }
     #[inline]
     pub(super) fn is_k(self, index: usize) -> bool { std::ptr::eq(self.0, std::ptr::from_ref(&K_CODE[index])) }
-    #[inline(always)]
+    #[inline]
     fn inst(self) -> &'x Inst {
         // SAFETY: `new`'s contract: a live instruction for 'x.
         unsafe { &*self.0 }
     }
     /// The instruction's operands (`inst::Inst`).
-    #[inline(always)]
+    #[inline]
     pub(super) fn a(self) -> usize { self.inst().a as usize }
     #[inline]
     pub(super) fn b(self) -> usize { self.inst().b as usize }
@@ -173,18 +173,18 @@ impl Engine<'_> {
         self.sync_used_limit();
     }
     /// The current frame's offset in the register stack.
-    #[inline(always)]
+    #[inline]
     pub(super) fn frame_base(&self) -> usize {
         (self.regs as usize - self.vm.mutator.stack.as_ptr() as usize) / std::mem::size_of::<Value>()
     }
     /// Register I of the current frame, bounds-checked: for orchestration's
     /// leaves, off the hot path.
-    #[inline(always)]
+    #[inline]
     pub(super) fn reg(&self, i: usize) -> Value {
         self.vm.mutator.stack[self.frame_base() + i]
     }
     /// Set register I of the current frame, bounds-checked.
-    #[inline(always)]
+    #[inline]
     pub(super) fn set_reg(&mut self, i: usize, value: Value) {
         let at = self.frame_base() + i;
         self.vm.mutator.stack[at] = value;
@@ -571,6 +571,7 @@ pub(super) fn refused_park(e: &mut Engine<'_>) -> Continue<'static> {
 }
 
 /// A variable write whose watchers may run Lisp, and so collect.
+#[derive(Clone, Copy)]
 pub(super) enum Write<'f> {
     /// SLOT's variable set to register REG of the current frame.
     Set(usize, usize),

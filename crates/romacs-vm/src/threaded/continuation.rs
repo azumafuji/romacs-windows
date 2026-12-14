@@ -1,6 +1,6 @@
 //! Primitive requests, continuation activations and their resumption.
 use super::{
-    CF_NATIVE, CF_SPREAD, Continue, Control, ControlKind, Eng, Engine, Escape, Frame, Inst,
+    CF_NATIVE, CF_SPREAD, Continue, Control, ControlKind, Eng, Engine, Escape, Inst,
     NO_MARK, Pc, Primitive, SignalHandler, Slow, Value, WINDOW, audited, continue_at, depth_room,
     fail, lend, orchestrate, prim, release_control, release_requests,
 };
@@ -191,7 +191,7 @@ impl Caller<'_> {
 
     /// Install handlers only after the body has its continuation frame.
     fn handle(self, e: &mut Engine<'_>, body: Value, handlers: Vec<(Value, Value)>) -> bool {
-        if !self.call(e, body, Vec::new(), handler_bind_return, Vec::new()) {
+        if !self.call(e, body, Vec::new(), prim::prims::RETURNED, Vec::new()) {
             return false;
         }
         let mark = e.vm.mutator.signal_handlers.len();
@@ -231,21 +231,10 @@ fn reserve_activation(e: &mut Engine<'_>, pc: Pc<'_>, bound: usize, width: usize
         return None;
     }
     if !resuming {
-        e.vm.mutator_rest.frames.push(Frame {
-            pc: pc.get().wrapping_add(1) as usize,
-            regs: e.regs as usize,
-            dest: pc.a() as u32,
-            function: e.function as u32,
-            dynamic: e.dynamic as u32,
-            entry_dynamic: (e.vm.mutator.dynamic.len() - bound) as u32,
-            controls_base: e.controls_base as u32,
-            mark: e.native_mark.take().unwrap_or(NO_MARK) as u32,
-        });
+        let mark = e.native_mark.take().unwrap_or(NO_MARK);
         e.call_flags &= !CF_NATIVE;
-        e.controls_base = e.controls.len();
-        e.regs = e.vm.mutator.stack.as_mut_ptr().wrapping_add(offset);
-        e.function = K_FUNCTION;
-        e.dynamic = e.vm.mutator.dynamic.len() - bound;
+        let regs = e.vm.mutator.stack.as_mut_ptr().wrapping_add(offset);
+        e.enter_frame(pc, regs, K_FUNCTION, e.vm.mutator.dynamic.len() - bound, mark);
     }
     Some(offset)
 }
@@ -308,9 +297,6 @@ pub(super) fn step_at<'x>(e: &Engine<'_>, pc: Pc<'x>) -> Continue<'x> {
 #[inline]
 fn step_after<'x>(e: &Engine<'_>, pc: Pc<'x>) -> Continue<'x> {
     if e.vm.mutator.deferred_writes.is_empty() { Continue::After(pc) } else { Continue::DrainAfter(pc) }
-}
-fn handler_bind_return(_: &mut prim::Leaf<'_>, value: Value, _: &[Value]) -> prim::Next {
-    Ok(prim::Step::Done(value))
 }
 
 fn landed(e: &mut Engine<'_>, landing: Landing, packed: usize) -> (prim::Then, Value) {

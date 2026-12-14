@@ -1,6 +1,6 @@
 //! Closure calls, arguments, captures and frame entry.
 use super::{
-    CF_APPLY_MARK, CF_NATIVE, CF_SPREAD, Code, Eng, Engine, Frame, Function, Hot, Inst, K_CODE,
+    CF_APPLY_MARK, CF_NATIVE, CF_SPREAD, Code, Eng, Engine, Function, Hot, K_CODE,
     K_F, K_FUNCTION, K_SAVED_N, NO_MARK, Pc, Value, Vm, WINDOW, depth_room, dispatch_hot,
     eval_depth, fail,
 };
@@ -14,7 +14,7 @@ use super::unwind::closure_arity_error;
 
 /// Whether a frame ending END slots past R fits in depth, `used_limit`, and
 /// `frames` capacity with no rare call flags armed.
-#[inline(always)]
+#[inline]
 fn is_plain_frame(en: &Engine<'_>, r: *mut Value, end: usize) -> bool {
     let frames_len = en.vm.mutator_rest.frames.len();
     (en.call_flags | en.vm.call_flags) == 0
@@ -28,7 +28,8 @@ fn is_plain_frame(en: &Engine<'_>, r: *mut Value, end: usize) -> bool {
 /// them alone when `SIMPLE_ARITY` is ARGC, else by the general path (arity
 /// check, captures, optionals, `&rest`).
 #[inline(always)]
-#[expect(clippy::too_many_arguments, reason = "inlined closure entry: every operand stays in a register")]
+#[expect(clippy::too_many_arguments, clippy::inline_always,
+    reason = "an out-of-line eight-operand jump passes stack arguments and loses sibling dispatch")]
 pub(super) fn enter_closure(
     mut e: Eng<'_, '_>,
     pc: Pc<'_>,
@@ -60,30 +61,17 @@ pub(super) fn enter_closure(
     }
     let new = stack.as_mut_ptr().wrapping_add(dst);
     en.vm.mutator.backtrace.bump_derived_token();
-    let mark = en.vm.mutator.backtrace.frames.len() as u32 | DERIVED;
-    en.vm.mutator_rest.frames.push(Frame {
-        pc: pc.get().wrapping_add(1) as usize,
-        regs: en.regs as usize,
-        dest: pc.a() as u32,
-        function: en.function as u32,
-        dynamic: en.dynamic as u32,
-        entry_dynamic: en.vm.mutator.dynamic.len() as u32,
-        controls_base: en.controls_base as u32,
-        mark,
-    });
-    finish_fast_frame(en, new, function);
+    let mark = en.vm.mutator.backtrace.frames.len() | DERIVED as usize;
+    enter_closure_frame(en, pc, new, function, mark);
     dispatch_hot(e, Hot::Enter)
 }
-/// Update engine state after a fast frame push and spend one budget tick.
 #[inline(always)]
-fn finish_fast_frame(en: &mut Engine<'_>, new: *mut Value, function: usize) {
+#[expect(clippy::inline_always, reason = "the gate otherwise saves and restores six registers around every closure frame push")]
+fn enter_closure_frame(en: &mut Engine<'_>, pc: Pc<'_>, new: *mut Value, function: usize, mark: usize) {
+    en.enter_frame(pc, new, function, en.vm.mutator.dynamic.len(), mark);
     debug_assert!(en.vm.mutator_rest.frames.last().is_some_and(|frame| !frame.floor().is_some_and(|(_, derived)| derived) || frame.call().is_some()
-        || frame.pc == &K_CODE[1] as *const Inst as usize),
+        || frame.pc == (&raw const K_CODE[1]) as usize),
         "a derived frame's call instruction decodes (`Frame::call`), or is an `eval' request's");
-    en.controls_base = en.controls.len();
-    en.regs = new;
-    en.function = function;
-    en.dynamic = en.vm.mutator.dynamic.len();
     en.budget -= 1;
 }
 /// The slow call path's mark when it does not need `trace_call`.
@@ -101,6 +89,8 @@ fn slow_derived_mark(en: &mut Engine<'_>) -> Option<usize> {
 /// Copy arguments, captures, optionals, and `&rest` into the callee frame
 /// starting WIDTH slots above `en.frame_base()`, returning the new frame pointer
 /// and end slot.
+#[inline(always)]
+#[expect(clippy::inline_always, reason = "outlining this seven-argument copy adds a stack argument and 31 instructions per rest call in the gate")]
 fn populate_closure_frame(
     en: &mut Engine<'_>,
     target: Value,
@@ -167,52 +157,22 @@ fn enter_closure_slow(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usiz
         enter_native::<false>(en, pc, target, start, argc);
         return closure_arity_error(en, function, argc);
     }
-    let mark = if plain {
+    let mut mark = if plain {
         en.vm.mutator.backtrace.bump_derived_token();
         en.vm.mutator.backtrace.frames.len() | DERIVED as usize
     } else {
         match slow_derived_mark(en) { Some(m) => m, None => trace_call::<true>(en, pc, target, start, argc) }
     };
     let (new, end_slot) = populate_closure_frame(en, target, function, simple, width, start, argc);
-    push_frame_slow(en, plain, en.regs as usize, pc.get().wrapping_add(1) as usize, pc.a() as u32, new, function, mark, if plain { 0 } else { end_slot });
-    dispatch_hot(e, Hot::Enter)
-}
-/// Finish a general or slow-path frame push: when `!plain`, raise
-/// `stack_used`/`used_limit` and clear pending spread/apply marks; then push
-/// `Frame`, update engine state, and spend one budget tick.
-#[expect(clippy::too_many_arguments, reason = "keeps `enter_closure_slow` short and safe")]
-fn push_frame_slow(
-    en: &mut Engine<'_>,
-    plain: bool,
-    regs: usize,
-    return_pc: usize,
-    dest: u32,
-    new: *mut Value,
-    function: usize,
-    mark: usize,
-    end_slot: usize,
-) {
-    let frame_mark = if plain {
-        mark as u32
-    } else {
+    if !plain {
         debug_assert!(end_slot + WINDOW <= en.vm.mutator.stack.len(), "a window entered without room (`frame_room`)");
         en.raise_stack_used(end_slot);
         en.spread_end = 0;
-        let frame_mark = en.apply_mark.take().unwrap_or(mark) as u32;
+        mark = en.apply_mark.take().unwrap_or(mark);
         en.call_flags &= !(CF_SPREAD | CF_APPLY_MARK);
-        frame_mark
-    };
-    en.vm.mutator_rest.frames.push(Frame {
-        pc: return_pc,
-        regs,
-        dest,
-        function: en.function as u32,
-        dynamic: en.dynamic as u32,
-        entry_dynamic: en.vm.mutator.dynamic.len() as u32,
-        controls_base: en.controls_base as u32,
-        mark: frame_mark,
-    });
-    finish_fast_frame(en, new, function);
+    }
+    enter_closure_frame(en, pc, new, function, mark);
+    dispatch_hot(e, Hot::Enter)
 }
 /// The arity at which a call of F only copies its arguments
 /// (`enter_closure`): F's, when it has no captures, optionals or `&rest`.
@@ -223,7 +183,7 @@ pub(super) fn simple_arity(f: &Function) -> usize {
 /// as a dispatching handler keeps no allocation inline. Allocation does not
 /// collect, so the caller's registers stand.
 #[inline(never)]
-fn rest_list_from_stack(vm: &mut Vm, from: usize, len: usize) -> Value {
+pub(super) fn rest_list_from_stack(vm: &mut Vm, from: usize, len: usize) -> Value {
     let mut tail = Value::NIL;
     for i in (from..from + len).rev() {
         let arg = vm.mutator.stack[i];

@@ -12,7 +12,7 @@ use super::symbols::{remember_leaf, remember_symbol, resolve_function, symbol_en
 use super::unwind::{macro_changed, raise_called, uncallable_condition};
 
 /// Whether SLOT's function-cell version still matches VERSION (`t_direct_kernel`).
-#[inline(always)]
+#[inline]
 pub(super) fn slot_version_matches(vm: &Vm, slot: usize, version: u64) -> bool {
     vm.slots.get(slot).is_some_and(|s| s.version == version)
 }
@@ -76,7 +76,7 @@ pub(super) fn direct(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
 /// still have the generic layout. Check at EVERY speculative body entry; no
 /// purity analysis discharges a check across arbitrary Lisp calls. Nothing
 /// may allocate, collect, or invoke Lisp between here and entry.
-#[inline(always)]
+#[inline]
 fn enter_speculated(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, function: usize) -> Value {
     #[cfg(test)]
     { e.vm.test_stats.speculative_hits += 1; }
@@ -132,6 +132,7 @@ pub(super) fn direct_generic(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
     invoke_out(e, pc, target, start, argc)
 }
 #[inline(always)]
+#[expect(clippy::inline_always, reason = "the gate otherwise adds a jump to each funcall and loses the handler's specialized argument loads")]
 pub(super) fn invoke(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, argc: usize) -> Value {
     let en: &mut Engine<'_> = &mut e;
     let entry = en.entries[pc.site()];
@@ -325,7 +326,7 @@ pub(super) fn invoke_full(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: 
 }
 
 /// Cache this closure's code and arity without retaining its environment.
-#[inline(always)]
+#[inline]
 fn resolve_closure(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, argc: usize) -> Value {
     let en: &mut Engine<'_> = &mut e;
     let site = pc.site();
