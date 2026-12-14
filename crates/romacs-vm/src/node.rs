@@ -6,8 +6,11 @@
 mod bindings;
 mod calls;
 mod control;
+mod definitions;
 
-use super::{Builder, Form, GeneratedName, Known, Name, Op, Result, Value, Vm, eval_depth, expand, let_forms, prim};
+use super::{Builder, Form, GeneratedName, Known, Name, Op, Result, Value, Vm, eval_depth, expand};
+use crate::prim::prims::special_forms::special_form_min;
+use crate::repr::nil;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Node<'a> {
@@ -255,7 +258,8 @@ impl Vm {
         // GNU eval_sub dispatches on the head's function: a symbol
         // whose function is, through aliases, a special form is
         // that form, as byte-run.el's `inline' is `progn'.
-        if prim::prims::special_forms::special_form_min(head).is_none()
+        let special = special_form_min(head).is_some();
+        if !special
             && let Some(form) = self.special_form_alias(head)
         {
             return self.call_alias(b, form, rest);
@@ -277,28 +281,20 @@ impl Vm {
             }
             ("lambda", [_, _, ..]) => self.lambda_node(b, whole, rest),
             ("quote" | "function", [form]) => Ok(Self::constant(b, self.node_literal(*form)?)),
-            ("interactive", _) => self.expr(b, &Form::Sym("nil".into())),
+            ("interactive", _) => self.expr(b, &nil()),
             ("setq", _) => self.expr_setq(b, whole, rest),
             ("romacs--map-list", [_, _, _, _, ..]) => self.map_list(b, rest),
             ("let" | "let*", [vars, body @ ..]) => self.expr_let(b, whole, head == "let*", *vars, body),
-            _ => match whole.tree_args() {
-                Some(tree) => self.expr_tree_call(b, whole, head, tree),
-                None if matches!(head, "defvar" | "defconst") => match self.defvar_node(b, head, rest)? {
-                    Some(r) => Ok(r),
-                    None => self.expr_converted(b, whole),
-                },
-                None if Self::tree_only(head) => self.expr_converted(b, whole),
-                None => self.expr_plain_call(b, whole, head, rest),
-            },
+            ("defvar" | "defconst", _) => self.defvar_node(b, whole, head, rest),
+            _ if special || matches!(head, "defvar-local" | "defcustom" | "defgroup" | "defvar-keymap"
+                | "define-obsolete-function-alias" | "defun" | "defmacro") =>
+            {
+                self.expr_tree_call(b, whole, head, rest)
+            }
+            _ => self.expr_plain_call(b, whole, head, rest),
         }
     }
-    /// Heads whose forms only the tree compiler handles: definitions, which
-    /// lower to built trees, and `condition-case`.
-    fn tree_only(head: &str) -> bool {
-        matches!(head, "defvar-local" | "defcustom" | "defgroup" | "defvar-keymap" | "defvar" | "defconst"
-            | "define-obsolete-function-alias" | "defun" | "defmacro" | "condition-case")
-            || prim::prims::special_forms::special_form_min(head).is_some()
-    }
+
     /// Whether NODE is a proper list headed by the symbol spelled NAME, as a
     /// tree's `Form::List` (not a dotted one) is.
     pub(crate) fn node_list_head_is(&self, node: Node<'_>, name: &str) -> bool {
@@ -311,166 +307,12 @@ impl Vm {
 }
 
 impl Vm {
-    /// The tree-only heads of a tree's call form (`expr_call`), and its
-    /// special-form arity errors, before it compiles as a plain call.
-    fn expr_tree_call(&mut self, b: &mut Builder, whole: Node<'_>, head: &str, rest: &[Form]) -> Result<usize> {
-        match head {
-            "condition-case" if rest.len() >= 2 => match let_forms::malformed_condition_case(&rest[0], &rest[2..]) {
-                Some(form) => self.expr(b, &form),
-                None => self.condition_case(b, rest),
-            },
-            "defvar-local" | "defcustom" | "defgroup" | "defvar-keymap" => self.variable_definition(b, head, rest),
-            "defvar" | "defconst" if !rest.is_empty() && rest.len() <= 3 => {
-                // eval_sub's minimum arity, then Fdefconst's CHECK_SYMBOL.
-                if head == "defconst" && rest.len() < 2 {
-                    return self.expr(b, &let_forms::signal("wrong-number-of-arguments", vec![Form::Sym("defconst".into()), Form::Int(1)]));
-                }
-                if let Some(form) = let_forms::malformed_definition(&rest[0]) {
-                    return self.expr(b, &form);
-                }
-                let name = rest[0].sym()?;
-                if matches!(name, "nil" | "t") {
-                    return Err("cannot declare a constant".into());
-                }
-                let slot = self.slot(name);
-                if rest.len() > 1 {
-                    self.mutator.pending_specials.insert(name.into());
-                    let quote = |form: &Form| Form::List(vec![Form::Sym("quote".into()), form.clone()]);
-                    let doc = quote(rest.get(2).unwrap_or(&Form::Sym("nil".into())));
-                    if head == "defconst" {
-                        // eval.c Fdefconst: the value first, then Fdefconst_1.
-                        let define = Form::List(vec![Form::Sym("defconst-1".into()), quote(&rest[0]), rest[1].clone(), doc]);
-                        self.expr(b, &define)?;
-                    } else {
-                        // eval.c defvar: declared before the value, for self-references.
-                        let declare = Form::List(vec![Form::Sym("internal--define-uninitialized-variable".into()), quote(&rest[0]), doc]);
-                        self.expr(b, &declare)?;
-                        let lowered = Form::List(vec![
-                            Form::Sym("if".into()),
-                            Form::List(vec![
-                                Form::Sym("#:vm2-defvar-boundp".into()),
-                                Form::List(vec![
-                                    Form::Sym("quote".into()),
-                                    rest[0].clone(),
-                                ]),
-                            ]),
-                            Form::Sym("nil".into()),
-                            Form::List(vec![
-                                Form::Sym("#:vm2-defvar-set-default".into()),
-                                Form::List(vec![Form::Sym("quote".into()), rest[0].clone()]),
-                                rest[1].clone(),
-                            ]),
-                        ]);
-                        self.expr(b, &lowered)?;
-                    }
-                } else {
-                    b.local_specials.insert(name.into());
-                    // GNU Fdefvar (eval.c:944) adds the name to the
-                    // interpreter environment it is evaluated in; a
-                    // loading file's own one is kept for its rest
-                    // (readevalloop binds it once): declared where
-                    // evaluation reaches it in a load form, outside
-                    // any lexical binding or function body.
-                    if b.file_level && b.env.is_empty() {
-                        let call = Form::List(vec![Form::Sym("#:vm2-defvar-file-local".into()),
-                                                   Form::List(vec![Form::Sym("quote".into()), rest[0].clone()])]);
-                        self.expr(b, &call)?;
-                    }
-                }
-                let r = b.reg();
-                b.emit(Op::Const(r, Value::reference(slot + 1, 7)));
-                Ok(r)
-            }
-            "define-obsolete-function-alias" if (3..=4).contains(&rest.len()) => {
-                let alias = Form::List(vec![Form::Sym("defalias".into()), rest[0].clone(), rest[1].clone(), rest.get(3).cloned().unwrap_or(Form::Sym("nil".into()))]);
-                let obsolete = Form::List(vec![Form::Sym("make-obsolete".into()), rest[0].clone(), rest[1].clone(), rest[2].clone()]);
-                self.progn(b, &[alias, obsolete])
-            }
-            "defun" | "defmacro" if rest.len() >= 3 => {
-                let name = rest[0].sym()?;
-                let slot = self.slot(name);
-                let closure = if head == "defmacro" {
-                    self.lambda(b, rest[1].list()?, &form_nodes(self.macro_body(&rest[2..])))?
-                } else {
-                    self.closure(b, &rest[1], &rest[2..], true, false)?
-                };
-                b.emit(if head == "defmacro" {
-                    Op::DefineMacro(slot, closure)
-                } else {
-                    Op::Define(slot, closure)
-                });
-                let r = b.reg();
-                b.emit(Op::Const(r, Value::reference(slot + 1, 7)));
-                Ok(r)
-            }
-            _ => {
-                // eval_sub: a special form given too few arguments
-                // (or, for quote and function, too many).
-                if prim::prims::special_forms::special_form_min(head).is_some() {
-                    // Fdefvar and Fdefconst refuse a fourth argument themselves.
-                    if matches!(head, "defvar" | "defconst") && rest.len() > 3 {
-                        let signal = let_forms::malformed_definition(&rest[0])
-                            .unwrap_or_else(|| let_forms::signal("error", vec![Form::String("Too many arguments".into())]));
-                        return self.expr(b, &signal);
-                    }
-                    let data = vec![Form::Sym(head.into()), Form::Int(rest.len() as i64)];
-                    return self.expr(b, &let_forms::signal("wrong-number-of-arguments", data));
-                }
-                if matches!(head, "lambda" | "defun") {
-                    return Err(format!("invalid or unsupported {head}"));
-                }
-                let nodes: Vec<Node<'_>> = rest.iter().map(Node::F).collect();
-                self.expr_plain_call(b, whole, head, &nodes)
-            }
-        }
-    }
     pub(super) fn constant(b: &mut Builder, value: Value) -> usize {
         let r = b.reg();
         b.emit(Op::Const(r, value));
         r
     }
-    /// A datum `defvar` or `defconst` of ARGS, as the tree compiler lowers
-    /// one (`expr_tree_call`), or None for a shape it signals for.
-    fn defvar_node(&mut self, b: &mut Builder, head: &str, args: &[Node<'_>]) -> Result<Option<usize>> {
-        if args.is_empty() || args.len() > 3 || (head == "defconst" && args.len() < 2) {
-            return Ok(None);
-        }
-        let Some(name) = self.node_sym(args[0]).filter(|name| !matches!(*name, "nil" | "t")).map(str::to_owned) else {
-            return Ok(None);
-        };
-        let slot = self.slot(&name);
-        let symbol = Value::reference(slot + 1, 7);
-        if args.len() > 1 {
-            self.mutator.pending_specials.insert(name.clone());
-            let quoted = Self::constant(b, symbol);
-            let doc = match args.get(2) {
-                Some(&doc) => self.node_literal(doc)?,
-                None => Value::NIL,
-            };
-            let doc = Self::constant(b, doc);
-            if head == "defconst" {
-                // eval.c Fdefconst: the value first, then Fdefconst_1.
-                let value = self.expr_node(b, args[1])?;
-                self.call_registers(b, "defconst-1", &[quoted, value, doc]);
-            } else {
-                // eval.c defvar: declared before the value, for self-references.
-                self.call_registers(b, "internal--define-uninitialized-variable", &[quoted, doc]);
-                let bound = self.call_registers(b, "#:vm2-defvar-boundp", &[quoted]);
-                let done = b.jump_if_true(bound);
-                let value = self.expr_node(b, args[1])?;
-                self.call_registers(b, "#:vm2-defvar-set-default", &[quoted, value]);
-                b.finish_jump(done);
-            }
-        } else {
-            b.local_specials.insert(name);
-            // GNU Fdefvar (eval.c:944): see `expr_tree_call'.
-            if b.file_level && b.env.is_empty() {
-                let quoted = Self::constant(b, symbol);
-                self.call_registers(b, "#:vm2-defvar-file-local", &[quoted]);
-            }
-        }
-        Ok(Some(Self::constant(b, symbol)))
-    }
+
     fn lambda_node(&mut self, b: &mut Builder, whole: Node<'_>, args: &[Node<'_>]) -> Result<usize> {
         match whole.tree_args() {
             Some(parts) => self.closure(b, &parts[0], &parts[1..], false, false),
