@@ -295,7 +295,7 @@ fn treesit_parser_remove_notifier(cx, parser: Value, function: Value) {
 defsubr! { name = "treesit-parse-string", gnu = "treesit.c:2900", effect = Global,
 fn treesit_parse_string(cx, string: Value, language: Value) -> Step {
     if cx.kind(language) != Kind::Symbol { return Err(Fault::Wrong("symbolp", language)); }
-    if !cx.ts_is_string(string) { return Err(Fault::Wrong("stringp", string)); }
+    if !cx.is_string(string) { return Err(Fault::Wrong("stringp", string)); }
     with_half(cx, "romacs--treesit-parse-string", parse_string, vec![string, language])
 }}
 fn parse_string(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
