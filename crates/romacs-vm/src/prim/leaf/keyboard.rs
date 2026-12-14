@@ -58,7 +58,7 @@ impl Leaf<'_> {
 
     pub(crate) fn idle_since(&self) -> Option<std::time::Instant> { self.vm.idle_since }
     pub(crate) fn redisplay_since_mark(&mut self, renew: bool) -> Option<u64> {
-        self.vm.redisplay_since_mark.read(renew)
+        self.vm.display_state.mark.read(renew)
     }
     pub(crate) fn set_idle_since(&mut self, since: Option<std::time::Instant>) {
         self.vm.idle_since = since;

@@ -62,6 +62,9 @@ type CellBits = (u64, u64, u64);
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(super) struct DisplayState {
     pub(super) faces: faces::Tables,
+    parses: redisplay::PendingParses,
+    /// The profiler's mark survives a reset of the display counters.
+    pub(super) mark: crate::display_stats::RedisplayMark,
     /// The top-level frame being frozen, by id (`Vm::painting_frame`):
     /// the frame whose faces display code without a window paints in.
     #[snapshot(fresh)]
@@ -246,6 +249,13 @@ impl DisplayState {
         self.previous.remove(&id);
         self.invalidate();
     }
+    /// Invalidate the windows held for a parse, if any.
+    fn repaint_windows(&mut self, windows: Vec<u64>) -> bool {
+        if windows.is_empty() { return false; }
+        for id in windows { self.repaint_window(id); }
+        true
+    }
+
     /// Forget a deleted window's last publication. Ids are monotonic and never
     /// reused, so without this the map grows for the life of the VM.
     pub(super) fn forget_window(&mut self, id: u64) {

@@ -91,7 +91,7 @@ impl Vm {
     pub(crate) fn prepare_redisplay(&mut self) -> Result<()> {
         if std::mem::take(&mut self.display_state.hooks_ran_as_turn) { return Ok(()); }
         if self.redisplay_inhibited()? { return Ok(()); }
-        if self.treesit_redisplay.deferred.is_none() {
+        if !self.display_state.parses.deferred() {
             self.run_pre_redisplay()?;
             self.display_state.hooked = None;
         }

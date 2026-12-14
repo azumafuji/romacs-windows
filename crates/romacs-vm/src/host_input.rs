@@ -20,31 +20,6 @@ pub const QUIT_CHAR: i64 = 7;
 mod paint;
 pub use paint::{HostFrame, PeerScene};
 
-/// The first display cycle after a profiling mark, in microseconds.
-#[derive(Clone, Copy, romacs_snapshot::Snapshot)]
-pub(crate) enum RedisplayMark {
-    Unmarked,
-    Pending,
-    Measured(u64),
-}
-
-impl RedisplayMark {
-    pub(crate) fn read(&mut self, renew: bool) -> Option<u64> {
-        let elapsed = match *self {
-            Self::Measured(micros) => Some(micros),
-            Self::Unmarked | Self::Pending => None,
-        };
-        if renew { *self = Self::Pending; }
-        elapsed
-    }
-
-    fn settle(&mut self, took: std::time::Duration) {
-        if matches!(self, Self::Pending) {
-            *self = Self::Measured(u64::try_from(took.as_micros()).unwrap_or(u64::MAX));
-        }
-    }
-}
-
 /// What the host answers a read with.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostEvent {
@@ -307,22 +282,6 @@ impl Vm {
         }
         out
     }
-    /// A redisplay took TOOK: the first after `romacs--redisplay-since-mark`'s
-    /// mark is what the command that marked it cost the display. Ends the
-    /// cycle `redisplay_begin` began (`romacs--display-stats`).
-    pub fn redisplay_done(&mut self, took: std::time::Duration) {
-        let conses = self.allocation.consed.conses;
-        self.display_state.stats.end(conses);
-        self.redisplay_since_mark.settle(took);
-    }
-    /// The redisplay trigger found the frame on screen current
-    /// (`Vm::display_stale`) in TOOK: a redisplay that had nothing to do,
-    /// as GNU's leaves early when nothing changed. It settles a
-    /// `romacs--redisplay-since-mark` mark as a cycle does.
-    pub fn redisplay_found_current(&mut self, took: std::time::Duration) {
-        self.redisplay_since_mark.settle(took);
-    }
-
     /// keyboard.c `timer_stop_idle`: the host read a key for a command.
     pub fn timer_stop_idle(&mut self) {
         self.idle_since = None;

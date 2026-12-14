@@ -34,7 +34,7 @@ mod vm_init;
 pub use repr::{Form, GeneratedName, Result};
 pub(crate) use repr::{
     CALL_OBSERVING, CALL_PROFILER, Imm, Let, LocalZone, Localness, NameMap, NameSet,
-    NameState, SpecialKind, TreesitRedisplay, Value, VariableRedirect,
+    NameState, SpecialKind, Value, VariableRedirect,
 };
 #[cfg(test)]
 pub(crate) use repr::TestStats;
@@ -397,12 +397,6 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     idle_since: Option<std::time::Instant>,
-    /// The first display cycle after `romacs--redisplay-since-mark`.
-    // GC_CLASS(Free)
-    redisplay_since_mark: host_input::RedisplayMark,
-    /// Tree-sitter deferred and plain redisplay window tracking (`display.rs`).
-    // GC_CLASS(Free)
-    treesit_redisplay: TreesitRedisplay,
     /// The escapes deferred to a reach so far (`defer_escape`): each one's
     /// id, never used again, so code compiled for a spent one takes no other.
     // GC_CLASS(Free)
