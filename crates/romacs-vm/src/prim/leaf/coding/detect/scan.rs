@@ -225,23 +225,21 @@ pub(super) fn detect_head_scan(
                 null_byte = true;
                 if eight_bit { break }
             } else if scan_eol {
-                if c == b'\r' {
-                    if bytes.get(at + 1) == Some(&b'\n') {
+                match c {
+                    b'\r' if bytes.get(at + 1) == Some(&b'\n') => {
                         eol_seen |= EOL_SEEN_CRLF;
                         at += 1;
-                        if !eight_bit { head_ascii += 1; }
-                    } else {
-                        eol_seen |= EOL_SEEN_CR;
                     }
-                } else if c == b'\n' {
-                    eol_seen |= EOL_SEEN_LF;
+                    b'\r' => eol_seen |= EOL_SEEN_CR,
+                    b'\n' => eol_seen |= EOL_SEEN_LF,
+                    _ => {}
                 }
             }
-            if !eight_bit { head_ascii += 1; }
-        } else if !eight_bit {
-            head_ascii += 1;
         }
         at += 1;
+        if !eight_bit {
+            head_ascii = at;
+        }
     }
     (head_ascii, null_byte, eight_bit, eol_seen)
 }

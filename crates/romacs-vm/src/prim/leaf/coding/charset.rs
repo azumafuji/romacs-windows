@@ -2,29 +2,31 @@
 use super::{CharsetRun, CodingToken, Decoded, Kind, Leaf, R, Value, coding_safe, num};
 use crate::prim::leaf::coding_mule::FULL_SUPPORT;
 
-/// `ADD_CHARSET_DATA` records each non-ASCII charset up to the start of
-/// the next one. ASCII and undecodable bytes do not end a run.
+/// `ADD_CHARSET_DATA` records a non-ASCII charset until the next one.
+/// Undecodable bytes stay in the run. Only Emacs Mule ends it on ASCII.
 #[derive(Default)]
-struct Runs {
+pub(in crate::prim::leaf) struct Runs {
     complete: Vec<CharsetRun>,
     current: Option<(usize, usize)>,
 }
 
 impl Runs {
-    fn record(&mut self, at: usize, id: usize) {
-        if let Some((start, previous)) = self.current {
-            if previous == id {
-                return;
-            }
-            self.complete.push((start, at, previous));
+    pub(in crate::prim::leaf) fn record(&mut self, at: usize, id: usize) {
+        if self.current.is_some_and(|(_, previous)| previous == id) {
+            return;
         }
+        self.end(at);
         self.current = Some((at, id));
     }
 
-    fn finish(mut self, end: usize) -> Vec<CharsetRun> {
-        if let Some((start, id)) = self.current {
+    pub(in crate::prim::leaf) fn end(&mut self, end: usize) {
+        if let Some((start, id)) = self.current.take() {
             self.complete.push((start, end, id));
         }
+    }
+
+    pub(in crate::prim::leaf) fn finish(mut self, end: usize) -> Vec<CharsetRun> {
+        self.end(end);
         self.complete
     }
 }
@@ -171,15 +173,11 @@ impl Leaf<'_> {
     ) -> R<Decoded> {
         let list = self.coding_charset_ids(attrs)?;
         let ascii = self.named_charset_id("ascii")?;
-        let byte = |at: usize| match tokens.get(at) {
-            Some(CodingToken::Byte(b)) => Some(*b),
-            _ => None,
-        };
         let mut runs = Runs::default();
         let mut out = Vec::with_capacity(tokens.len());
         let mut at = 0;
         while at < tokens.len() {
-            let Some(c) = byte(at) else {
+            let CodingToken::Byte(c) = tokens[at] else {
                 out.push(tokens[at]);
                 at += 1;
                 continue;
@@ -191,25 +189,17 @@ impl Leaf<'_> {
                 s.carryover = 1;
                 break;
             }
-            let decoded = double_code(c, byte(at + 1), sjis, &list);
-            let decoded = match decoded {
-                Some((id, code, width)) => {
-                    self.charset_decode(self.vm.charsets.ids[id], code)?.map(|ch| (id, ch, width))
+            if let Some((id, code, width)) = double_code(c, tokens.get(at + 1), sjis, &list)
+                && let Some(ch) = self.charset_decode(self.vm.charsets.ids[id], code)?
+            {
+                if id != ascii {
+                    runs.record(out.len(), id);
                 }
-                None => None,
-            };
-            match decoded {
-                Some((id, ch, width)) => {
-                    if id != ascii {
-                        runs.record(out.len(), id);
-                    }
-                    out.push(CodingToken::decoded(ch));
-                    at += width;
-                }
-                None => {
-                    out.push(CodingToken::Byte(c));
-                    at += 1;
-                }
+                out.push(CodingToken::decoded(ch));
+                at += width;
+            } else {
+                out.push(CodingToken::Byte(c));
+                at += 1;
             }
         }
         let runs = runs.finish(out.len());
@@ -255,14 +245,16 @@ impl Leaf<'_> {
 }
 
 /// A decoded charset id, character code and width, before the charset table lookup.
-fn double_code(c: u8, next: Option<u8>, sjis: bool, list: &[usize]) -> Option<(usize, u32, usize)> {
+fn double_code(c: u8, next: Option<&CodingToken>, sjis: bool, list: &[usize]) -> Option<(usize, u32, usize)> {
     if c < 0x80 {
         return Some((list[0], u32::from(c), 1));
     }
     if sjis && (0xA1..=0xDF).contains(&c) {
         return Some((list[1], u32::from(c & 0x7F), 1));
     }
-    let trail = next?;
+    let Some(&CodingToken::Byte(trail)) = next else {
+        return None;
+    };
     let code = u32::from(c) << 8 | u32::from(trail);
     if sjis {
         if trail < 0x40 || trail == 0x7F || trail > 0xFC {

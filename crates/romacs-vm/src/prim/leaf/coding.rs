@@ -16,6 +16,7 @@ mod utf8;
 
 use category::CATEGORY_UTF_16_AUTO;
 pub(super) use category::{CATEGORY_RAW_TEXT, CATEGORY_SYSTEMS, CATEGORY_UTF_8_AUTO, CATEGORY_UTF_8_NOSIG, PRIORITIES};
+pub(super) use charset::Runs;
 use raw::{coding_eol_bytes, decode_raw_bytes};
 use tokens::{coding_decode_eol, coding_decoded_bytes, coding_encode_eol, coding_eol, coding_source_tokens};
 use utf8::{coding_encode_unibyte, coding_utf8_tokens, decode_utf8_plain_fast};
