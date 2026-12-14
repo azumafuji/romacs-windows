@@ -44,6 +44,58 @@ of: not one being written already."
                                         (not (memq (romacs-agent-item-held item) '(sending written)))))
                     (copy-sequence (romacs-agent-queue target))))
 
+(defun romacs-agent-tools--same-sender-waiting-p (target caller)
+  "Whether TARGET has a non-held, non-explicit-queue agent message from CALLER."
+  (cl-some (lambda (item)
+             (and (not (romacs-agent-item-held item))
+                  (cl-some (lambda (message)
+                             (and (not (plist-get message :explicit-queue))
+                                  (not (plist-get (plist-get message :from) :by-user))))
+                           (romacs-agent-item-messages item))))
+           (romacs-agent-tools--waiting-from target caller)))
+
+(defconst romacs-agent-tools--send-modes '("auto" "queue" "replace" "interrupt")
+  "How romacs_task_send delivers, as its schema names them: auto (starts
+an idle task, steers a running steerable turn, else queues), queue (next
+turn), replace (in place of what the sender has waiting), or interrupt
+\(cutting the turn short).  `steer' is taken as a mode too, as it was one.")
+
+(defun romacs-agent-tools--send-mode (arguments)
+  "The mode ARGUMENTS ask to deliver by: `auto' by default, `steer' when
+steer is true (with mode omitted, auto, queue, or steer), `queue' when
+steer is false with mode omitted or auto, else their mode."
+  (let ((raw (gethash "mode" arguments))
+        (steer (gethash "steer" arguments :absent)))
+    (cond ((eq steer t)
+           (unless (member raw '(nil "auto" "queue" "steer"))
+             (user-error "steer goes with mode auto or mode queue, not %s" raw))
+           "steer")
+          ((memq steer '(:false nil))
+           (when (equal raw "steer")
+             (user-error "steer false conflicts with mode steer"))
+           (if (member raw '(nil "auto")) "queue" raw))
+          (t (or raw "auto")))))
+
+(defun romacs-agent-tools--message (kind sender &optional in-reply-to by-user)
+  "A new message (`romacs-agent-make-message'): from SENDER, a session (nil: one
+outside Romacs), what it is to the receiver KIND, answering message
+IN-REPLY-TO; BY-USER, its user wrote it in SENDER's chat."
+  (romacs-agent-make-message (concat "m-" (romacs-agent--uuid)) kind
+                             (and sender (list :session (romacs-agent-id sender)
+                                               :name (or (romacs-agent-title sender) (romacs-agent-id sender))
+                                               :by-user by-user))
+                             in-reply-to))
+
+(defun romacs-agent-tools--kind (sender target)
+  "What SENDER, a session or nil (outside Romacs), is to TARGET: parent,
+child, sibling, or external."
+  (let ((parent-of (lambda (session) (plist-get (romacs-agent-options session) :parent))))
+    (cond ((null sender) "external")
+          ((equal (funcall parent-of target) (romacs-agent-id sender)) "parent")
+          ((equal (funcall parent-of sender) (romacs-agent-id target)) "child")
+          ((and (funcall parent-of target) (equal (funcall parent-of target) (funcall parent-of sender))) "sibling")
+          (t "external"))))
+
 ;;; A parent's messages, numbered (romacs#169)
 
 ;; A task numbers the messages its parent sends it, 1, 2, 3, ...: its

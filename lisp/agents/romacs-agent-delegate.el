@@ -411,7 +411,8 @@ dispatch.  DELIVERY is the expected route, VALID and MESSAGES as in
 
 (defun romacs-agent-tools--tell (child text &optional mode valid messages replaced)
   "Send TEXT to CHILD and report what happened to its queue item.
-MODE `steer' asks to write into the running turn, `interrupt' cuts it
+MODE `auto' starts an idle task, steers a running steerable turn, else
+queues; `steer' asks to write into the running turn, `interrupt' cuts it
 short, `replace' supersedes REPLACED, otherwise send as the next turn.
 VALID, when given, is asked before a waiting message goes.  Nil drops
 it.  MESSAGES records its senders (`romacs-agent--input').
@@ -419,7 +420,7 @@ Return `sent' or `steered' for a write, `interrupting' or `queued' if
 waiting, `discarded' if dropped, and nil for empty text."
   (romacs-agent-tools--check-message-target child)
   (unless (string-empty-p (string-trim text))
-    (let* ((delivery (romacs-agent-tools--delivery child mode))
+    (let* ((delivery (romacs-agent-tools--delivery child mode messages))
            (item (pcase delivery
                    ('steered (romacs-agent-send child text nil valid nil messages))
                    ('interrupting (romacs-agent-send-later child text t nil valid messages))
@@ -431,19 +432,31 @@ waiting, `discarded' if dropped, and nil for empty text."
                (user-error 'queued)))
             (t 'queued)))))
 
-(defun romacs-agent-tools--delivery (child mode)
-  "Choose how to try MODE for CHILD.  Only dispatch decides what goes."
+(defun romacs-agent-tools--auto-steer-p (child &optional messages)
+  "Whether an automatic send with MESSAGES can steer CHILD's running turn now."
+  (let ((state (romacs-agent-driver-state child)))
+    (and (eq (romacs-agent-state child) 'running)
+         (not (romacs-agent--per-turn-p child))
+         (romacs-agent--open-p child nil)
+         (romacs-agent--steerable-p child)
+         (zerop (hash-table-count (romacs-agent-approvals child)))
+         (not (plist-get state :compaction))
+         (not (plist-get state :compact-turn))
+         (not (eql (plist-get state :stopping-turn) (romacs-agent-turns child)))
+         (not (romacs-agent--cwd-gone-p child))
+         (not (and (consp messages)
+                   (romacs-agent-tools--same-sender-waiting-p
+                    child (plist-get (plist-get (car messages) :from) :session)))))))
+
+(defun romacs-agent-tools--delivery (child mode &optional messages)
+  "Choose how to try MODE for CHILD with MESSAGES.
+Only dispatch decides what goes."
   (let ((busy (memq (romacs-agent-state child) '(running waiting-approval))))
-    (cond ((and busy (eq mode 'steer) (not (romacs-agent--per-turn-p child))) 'steered)
+    (cond ((and (eq mode 'auto) (romacs-agent-tools--auto-steer-p child messages)) 'steered)
+          ((and busy (eq mode 'steer) (not (romacs-agent--per-turn-p child))) 'steered)
           ((and busy (eq mode 'interrupt)) 'interrupting)
-          ;; Starting: it waits for the harness, as behind a turn.
           ((or busy (eq (romacs-agent-state child) 'starting)) 'queued)
           (t 'sent))))
-
-(defconst romacs-agent-tools--send-modes '("queue" "replace" "interrupt")
-  "How romacs_task_send delivers, as its schema names them: after the running
-turn (into it with steer), in place of what the sender has waiting, or
-cutting the turn short.  `steer' is taken as a mode too, as it was one.")
 
 (defun romacs-agent-tools--send-route (target caller sender)
   "Whether CALLER may send to the session the summary TARGET says, needs a
@@ -458,26 +471,6 @@ known."
            'send)
           (t 'owner))))
 
-(defun romacs-agent-tools--message (kind sender &optional in-reply-to by-user)
-  "A new message (`romacs-agent-make-message'): from SENDER, a session (nil: one
-outside Romacs), what it is to the receiver KIND, answering message
-IN-REPLY-TO; BY-USER, its user wrote it in SENDER's chat."
-  (romacs-agent-make-message (concat "m-" (romacs-agent--uuid)) kind
-                        (and sender (list :session (romacs-agent-id sender)
-                                          :name (or (romacs-agent-title sender) (romacs-agent-id sender))
-                                          :by-user by-user))
-                        in-reply-to))
-
-(defun romacs-agent-tools--kind (sender target)
-  "What SENDER, a session or nil (outside Romacs), is to TARGET: parent,
-child, sibling, or external."
-  (let ((parent-of (lambda (session) (plist-get (romacs-agent-options session) :parent))))
-    (cond ((null sender) "external")
-          ((equal (funcall parent-of target) (romacs-agent-id sender)) "parent")
-          ((equal (funcall parent-of sender) (romacs-agent-id target)) "child")
-          ((and (funcall parent-of target) (equal (funcall parent-of target) (funcall parent-of sender))) "sibling")
-          (t "external"))))
-
 (defun romacs-agent-tools--message-to (sender target text mode &optional in-reply-to by-user)
   "Send TEXT from SENDER (a session, or nil) to TARGET as a message by MODE
 \(`romacs-agent-tools--send-modes'), answering IN-REPLY-TO when given;
@@ -489,7 +482,8 @@ and the message's id and number."
     (user-error "mode must be one of %s" (string-join romacs-agent-tools--send-modes ", ")))
   (let* ((caller (and sender (romacs-agent-id sender)))
          (kind (romacs-agent-tools--kind sender target))
-         (message (romacs-agent-sent-numbered target (romacs-agent-tools--message kind sender in-reply-to by-user)))
+         (numbered (romacs-agent-sent-numbered target (romacs-agent-tools--message kind sender in-reply-to by-user)))
+         (message (if (equal mode "queue") (plist-put (copy-sequence numbered) :explicit-queue t) numbered))
          (replaced (and (equal mode "replace") (romacs-agent-tools--waiting-from target caller)))
          (delivery (romacs-agent-tools--tell target text (intern mode) nil (list message) replaced)))
     ;; Text no harness takes is never copied: it would ride every wake after.
@@ -563,14 +557,6 @@ Romacs (its own channel's reply line says how), or a sender gone."
                            (user-error "romacs_task_reply answers a message an agent session received: you are none"))
                        (or (gethash "messageId" arguments) (user-error "messageId is required"))
                        (gethash "text" arguments) (romacs-agent-tools--send-mode arguments)))
-
-(defun romacs-agent-tools--send-mode (arguments)
-  "The mode ARGUMENTS ask to deliver by: their mode (queue by default), or
-steer when their steer is true, which goes with mode queue alone."
-  (let ((mode (or (gethash "mode" arguments) "queue")))
-    (if (not (eq (gethash "steer" arguments) t)) mode
-      (unless (equal mode "queue") (user-error "steer goes with mode queue, not %s" mode))
-      "steer")))
 
 (defun romacs-agent-tools--same-directory-p (a b)
   (equal (file-name-as-directory (file-truename a)) (file-name-as-directory (file-truename b))))
