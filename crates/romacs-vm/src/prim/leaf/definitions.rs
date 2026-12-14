@@ -58,25 +58,15 @@ impl Leaf<'_> {
     }
     pub fn custom_load_metadata(&mut self, symbol: Value, load: Value, noset: Option<Value>) -> Out {
         self.symbol_slot(symbol)?;
-        let put_fault = |fault| match fault {
-            annotations::PlistFault::Symbol(v) => Fault::Wrong("symbolp", v),
-            annotations::PlistFault::Plistp(v) => Fault::Wrong("plistp", v),
-            annotations::PlistFault::Circular(v) => Fault::Circular(v),
-        };
         if let Some(noset) = noset {
             let autoload = self.intern("custom-autoload");
             let marker = if noset == Value::NIL { Value::TRUE } else { self.intern("noset") };
-            self.vm.put_symbol_property_checked(symbol, autoload, marker).map_err(put_fault)?;
+            self.vm.put_symbol_property_checked(symbol, autoload, marker).map_err(plist_fault)?;
         }
         self.custom_list_metadata(symbol, load, "custom-loads")
     }
     pub fn custom_list_metadata(&mut self, symbol: Value, load: Value, property: &str) -> Out {
         self.symbol_slot(symbol)?;
-        let put_fault = |fault| match fault {
-            annotations::PlistFault::Symbol(v) => Fault::Wrong("symbolp", v),
-            annotations::PlistFault::Plistp(v) => Fault::Wrong("plistp", v),
-            annotations::PlistFault::Circular(v) => Fault::Circular(v),
-        };
         let key = self.intern(property);
         let loads = self.vm.symbol_property(symbol, key).map_err(Fault::Error)?;
         let mut tail = loads;
@@ -93,17 +83,21 @@ impl Leaf<'_> {
             tail = next;
         }
         let loads = self.cons(load, loads);
-        self.vm.put_symbol_property_checked(symbol, key, loads).map_err(put_fault)?;
+        self.vm.put_symbol_property_checked(symbol, key, loads).map_err(plist_fault)?;
         Ok(loads)
     }
     /// `(put SYMBOL 'variable-documentation DOC)`, GNU eval.c:723.
     pub fn put_variable_documentation(&mut self, v: Value, doc: Value) -> std::result::Result<(), Fault> {
         let key = self.vm.intern("variable-documentation");
-        self.vm.put_symbol_property_checked(v, key, doc).map_err(|fault| match fault {
-            annotations::PlistFault::Symbol(v) => Fault::Wrong("symbolp", v),
-            annotations::PlistFault::Plistp(v) => Fault::Wrong("plistp", v),
-            annotations::PlistFault::Circular(v) => Fault::Circular(v),
-        })?;
+        self.vm.put_symbol_property_checked(v, key, doc).map_err(plist_fault)?;
         Ok(())
+    }
+}
+
+fn plist_fault(fault: annotations::PlistFault) -> Fault {
+    match fault {
+        annotations::PlistFault::Symbol(v) => Fault::Wrong("symbolp", v),
+        annotations::PlistFault::Plistp(v) => Fault::Wrong("plistp", v),
+        annotations::PlistFault::Circular(v) => Fault::Circular(v),
     }
 }

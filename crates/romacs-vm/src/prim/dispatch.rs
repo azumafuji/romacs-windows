@@ -43,9 +43,8 @@ pub(crate) fn clear_local_slot(vm: &mut Vm, slot: usize, buffer: Value) -> std::
 pub(crate) fn call_native_watcher(vm: &mut Vm, watcher: Value, args: &[Value]) -> crate::Result<()> {
     let Some(d) = native_watcher(vm, watcher) else { return Err("VM2 variable watcher is not a native subr".into()); };
     let Body::Leaf(f) = d.body else { unreachable!("native_watcher checks the body") };
-    let (condition, data) = if args.len() < d.min || d.max.is_some_and(|m| args.len() > m) {
-        let n = Value::integer(args.len() as i64).unwrap();
-        vm.condition("wrong-number-of-arguments", &[watcher, n])
+    let (condition, data) = if let Err(signal) = vm.arity_check(d, watcher, args.len()) {
+        signal
     } else {
         match vm.outside_quit_scope(|vm| no_collection(vm, |vm| f(&mut Leaf::new(vm), args))) {
             Ok(_) => return Ok(()),
@@ -206,12 +205,10 @@ impl Vm {
     }
     /// The arity error D, the generated primitive TARGET, raises for ARGC
     /// arguments, if it does.
-    fn arity_check(&mut self, d: &PrimDesc, target: Value, argc: usize) -> std::result::Result<(), Option<(Value, Value)>> {
-        if argc < d.min || d.max.is_some_and(|m| argc > m) {
-            let n = Value::integer(argc as i64).unwrap();
-            return Err(Some(self.condition("wrong-number-of-arguments", &[target, n])));
-        }
-        Ok(())
+    fn arity_check(&mut self, d: &PrimDesc, target: Value, argc: usize) -> std::result::Result<(), (Value, Value)> {
+        if d.accepts(argc) { return Ok(()); }
+        let count = Value::integer(argc as i64).unwrap();
+        Err(self.fault(Fault::WrongNumberOfArguments(target, count)))
     }
     /// The reading primitive TARGET's index, for `reader_body`, once ARGC
     /// arguments pass its arity.

@@ -283,8 +283,8 @@ fn mouse_prefix(cx: &Leaf<'_>, events: &[Value]) -> Faulty<bool> {
 /// from MAPS, in order, the key sequence of those SELECT gives a value,
 /// with that value.  NOMENUS skips the keymaps under a mouse or menu prefix.
 fn bound(cx: &mut Leaf<'_>, maps: &[Value], nomenus: bool, mut select: impl FnMut(&Leaf<'_>, Value) -> Faulty<Option<Value>>) -> Faulty<Vec<(Value, Value)>> {
-    let walks = cx.internal_value(WALKS).and_then(Value::integer_value).unwrap_or(0);
-    cx.set_internal_value(WALKS, integer(walks + 1)?);
+    let walks = cx.hidden_value_if_bound(WALKS).and_then(Value::integer_value).unwrap_or(0);
+    cx.set_hidden_value(WALKS, integer(walks + 1)?);
     let mut rows = Rows { nomenus, select: &mut select, found: Vec::new() };
     for &map in maps {
         let top = Reached { keys: Vec::new(), map: keymap_loaded(cx, map)? };
@@ -311,7 +311,7 @@ fn eql_key(cx: &Leaf<'_>, value: Value) -> Eql {
 /// changed since the last.
 fn cached(cx: &mut Leaf<'_>, maps: &[Value]) -> Faulty<Value> {
     let generation = integer(i64::try_from(cx.keymap_generation() & 0x0fff_ffff_ffff_ffff).unwrap_or(0))?;
-    if let Some(Ok(cache)) = cx.internal_value(CACHE).map(|cache| cx.vector_values(cache))
+    if let Some(Ok(cache)) = cx.hidden_value_if_bound(CACHE).map(|cache| cx.vector_values(cache))
         && let [of, at, table] = cache[..]
         && at == generation
         && cx.vector_values(of)? == maps
@@ -330,7 +330,7 @@ fn cached(cx: &mut Leaf<'_>, maps: &[Value]) -> Faulty<Value> {
     let table = cx.eql_table(&entries);
     let of = cx.vector(maps);
     let cache = cx.vector(&[of, generation, table]);
-    cx.set_internal_value(CACHE, cache);
+    cx.set_hidden_value(CACHE, cache);
     Ok(table)
 }
 
@@ -346,7 +346,7 @@ fn candidates(cx: &mut Leaf<'_>, maps: &[Value], definition: Value, noindirect: 
             None => cx.vector(&[]),
         });
     }
-    cx.set_internal_value(CACHE, Value::NIL);
+    cx.set_hidden_value(CACHE, Value::NIL);
     let (structural, wrappers) = (definition.tag() == 3, Wrappers::new(cx));
     let found = bound(cx, maps, nomenus, |cx, binding| {
         let binding = if noindirect { binding } else { keyelt(cx, wrappers, binding)? };

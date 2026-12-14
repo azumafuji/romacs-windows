@@ -260,6 +260,12 @@ pub(crate) struct PrimDesc {
     pub body: Body,
 }
 
+impl PrimDesc {
+    fn accepts(&self, argc: usize) -> bool {
+        argc >= self.min && self.max.is_none_or(|max| argc <= max)
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// The symbols this thread's primitives have found by name (`Leaf::intern`).
@@ -530,9 +536,7 @@ pub(crate) fn site_leaf(d: &PrimDesc, argc: usize) -> Option<LeafBody> {
     let Body::Leaf(f) = d.body else { return None };
     let audited =
         matches!(d.effect, Effect::Pure | Effect::Reads) || SITE_WRITERS.contains(&d.name);
-    (audited
-        && argc >= d.min && d.max.is_none_or(|max| argc <= max) && argc <= LEAF_ARGUMENTS)
-        .then_some(f)
+    (audited && d.accepts(argc) && argc <= LEAF_ARGUMENTS).then_some(f)
 }
 
 #[cfg(test)]

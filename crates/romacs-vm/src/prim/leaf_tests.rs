@@ -53,6 +53,20 @@ fn leaf_capability_surface_is_present() {
 }
 
 #[test]
+fn hidden_values_distinguish_unset_from_stored_nil() {
+    let mut vm = Vm::new();
+    let mut cx = Leaf::new(&mut vm);
+    let name = "#:hidden-cell-test";
+    assert_eq!(cx.hidden_value_if_bound(name), None);
+    assert_eq!(cx.hidden_value(name), Value::NIL);
+    for value in [Value::NIL, Value::TRUE] {
+        cx.set_hidden_value(name, value);
+        assert_eq!(cx.hidden_value_if_bound(name), Some(value));
+        assert_eq!(cx.hidden_value(name), value);
+    }
+}
+
+#[test]
 fn leaf_owned_readers_allow_allocation_and_mutation_after_read() {
     let mut vm = Vm::new();
     let before = vm.heap_stats().collections;

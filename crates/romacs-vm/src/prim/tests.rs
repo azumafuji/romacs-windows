@@ -156,6 +156,40 @@ fn arity_result(
 }
 
 #[test]
+fn generated_arity_covers_optional_and_rest_arguments() {
+    let optional = &optional_leaf::DESC;
+    assert!(!optional.accepts(0));
+    assert!(optional.accepts(1));
+    assert!(optional.accepts(3));
+    assert!(!optional.accepts(4));
+    let rest = &many_call::DESC;
+    assert!(!rest.accepts(0));
+    assert!(rest.accepts(1));
+    assert!(rest.accepts(usize::MAX));
+}
+
+#[test]
+fn watcher_and_ordinary_calls_report_the_target_and_argument_count() {
+    let mut vm = Vm::new();
+    let subr = subr_named("identity").unwrap();
+    let watcher = vm.intern("identity");
+    let wrong_arity = vm.intern("wrong-number-of-arguments");
+    let Err(Some(generated)) = vm.call_generated(subr, 0, 0) else {
+        panic!("identity requires one argument");
+    };
+    assert!(call_native_watcher(&mut vm, watcher, &[Value::NIL, Value::TRUE]).is_err());
+    let Some(crate::threaded::Escape::Signal(condition, data)) = vm.mutator.propagated_escape.take() else {
+        panic!("missing watcher signal");
+    };
+    for ((signal, data), target, count) in [(generated, subr, 0), ((condition, data), watcher, 2)] {
+        assert_eq!(signal, wrong_arity);
+        let (function, tail) = vm.cons_pair(data).unwrap();
+        assert_eq!(function, target);
+        assert_eq!(vm.cons_pair(tail), Some((Value::integer(count).unwrap(), Value::NIL)));
+    }
+}
+
+#[test]
 fn widened_arity_optional_defaults_and_checks_follow_parameter_order() {
     let mut vm = Vm::new();
     let one = Value::integer(1).unwrap();

@@ -23,20 +23,16 @@ impl Leaf<'_> {
             _ => Fault::Error(text),
         }
     }
-    /// A VM-owned Lisp value kept in the internal symbol NAME's value
-    /// cell ("#:vm2-..."), rooted like every symbol value; None unset.
-    pub(crate) fn internal_value(&mut self, name: &str) -> Option<Value> {
+    /// Hidden values are rooted in internal symbol cells. A stored nil
+    /// differs from an unset cell for callers that initialize on first use.
+    pub(crate) fn hidden_value_if_bound(&mut self, name: &str) -> Option<Value> {
         let slot = self.vm.slot(name);
-        Some(self.vm.var(slot)).filter(|&v| v != Value::UNBOUND)
-    }
-    pub(crate) fn set_internal_value(&mut self, name: &str, value: Value) {
-        let slot = self.vm.slot(name);
-        self.vm.set_var(slot, value);
+        let value = self.vm.var(slot);
+        (value != Value::UNBOUND).then_some(value)
     }
 
     pub fn hidden_value(&mut self, name: &str) -> Value {
-        let slot = self.vm.slot(name);
-        match self.vm.var(slot) { Value::UNBOUND => Value::NIL, value => value }
+        self.hidden_value_if_bound(name).unwrap_or(Value::NIL)
     }
     pub fn set_hidden_value(&mut self, name: &str, value: Value) {
         let slot = self.vm.slot(name);
@@ -105,10 +101,7 @@ impl Leaf<'_> {
     }
     /// Resolve the current buffer's binding, including dynamic/local redirects.
     pub fn effective_cell(&mut self, v: Value) -> std::result::Result<Value, Fault> {
-        if v == Value::NIL || v == Value::TRUE { return Ok(v); }
-        let slot = self.symbol_slot(v)?;
-        let value = self.vm.variable_value(slot).map_err(Fault::Error)?;
-        if value == Value::UNBOUND { Err(Fault::VoidVariable(v)) } else { Ok(value) }
+        self.variable_value(v)?.ok_or_else(|| Fault::VoidVariable(v))
     }
     /// Raw/default value cell, not buffer-local variable resolution.
     pub fn default_cell(&mut self, v: Value) -> std::result::Result<Value, Fault> {
