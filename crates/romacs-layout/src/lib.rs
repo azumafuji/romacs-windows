@@ -22,7 +22,7 @@ mod faces;
 mod pane_headers;
 mod fringe;
 mod frozen;
-mod px;
+use romacs_display_protocol::px;
 mod glyphless;
 mod ink;
 mod line;
