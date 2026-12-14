@@ -33,6 +33,15 @@ impl RootFrame {
         assert!(i < self.len, "root frame index");
         span.start + i
     }
+
+    /// Consume the handle so a caller cannot use this frame after release.
+    #[inline]
+    fn release(self, vm: &mut Vm) {
+        let span = self.span(vm);
+        let roots = &mut vm.mutator.external_roots;
+        assert_eq!(roots.len(), span.end, "root frames are released in reverse order");
+        roots.truncate(span.start);
+    }
 }
 
 /// What can stand at a `Vm::catching` outside any engine, for a panic to put
@@ -74,15 +83,14 @@ impl Vm {
     }
     /// Release FRAME, returning its forwarded values.
     pub(crate) fn release_frame<const N: usize>(&mut self, frame: RootFrame) -> [Value; N] {
-        assert_eq!(frame.len, N, "root frames are released whole");
-        let values = std::array::from_fn(|i| self.rooted(&frame, i));
-        self.drop_frame(frame);
+        let Ok(values) = self.rooted_values(&frame).try_into() else { panic!("root frames are released whole") };
+        frame.release(self);
         values
     }
+
+    /// The leaf callback for a frame whose values are no longer needed.
     pub(crate) fn drop_frame(&mut self, frame: RootFrame) {
-        let span = frame.span(self);
-        assert_eq!(self.mutator.external_roots.len(), span.end, "root frames are released in reverse order");
-        self.mutator.external_roots.truncate(span.start);
+        frame.release(self);
     }
     /// GNU's `garbage_collection_inhibited`, derived from its owners: a
     /// collection may run only when no frame keeps heap Values in untraced
