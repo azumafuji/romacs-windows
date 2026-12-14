@@ -1,6 +1,6 @@
 //! coding.c's safe-coding search: which coding systems can encode a text,
 //! as `select-safe-coding-system` asks before writing or hashing.
-use super::{Fault, HashSet, Kind, Leaf, Value, coding};
+use super::{Fault, HashSet, Kind, Leaf, Value, coding, substring_range};
 use super::charset::charset_character;
 use crate::coordinates::{ByteOffset, CharOffset};
 use crate::text_access::TextRef;
@@ -216,7 +216,7 @@ impl Leaf<'_> {
         &mut self, string: Value, start: Value, end: Value, count: Value, check: EncodeCheck<'_>,
     ) -> std::result::Result<Vec<Value>, Fault> {
         let (size, multibyte) = self.string_shape(string)?;
-        let range = string_range(string, start, end, size)?;
+        let range = substring_range(string, start, end, size)?;
         if !multibyte { return Ok(Vec::new()); }
         let codes: Vec<u32> = self.string_view_from(string, range.start)?.chars().take(range.len()).collect();
         if check.ascii_compatible && codes.iter().all(|&c| c < 0x80) { return Ok(Vec::new()); }
@@ -501,21 +501,6 @@ fn unencodable_count(count: Value) -> std::result::Result<Option<usize>, Fault> 
     }
 }
 
-/// `substring` resolves a negative index from the end. Check both argument
-/// types before reporting a bad range.
-fn string_range(string: Value, start: Value, end: Value, size: usize) -> Result<Range<usize>, Fault> {
-    let index = |v: Value, default| -> Result<Option<usize>, Fault> {
-        if v == Value::NIL { return Ok(Some(default)); }
-        let n = v.integer_value().ok_or_else(|| Fault::Wrong("integerp", v))?;
-        let magnitude = usize::try_from(n.unsigned_abs()).ok();
-        Ok(if n < 0 { magnitude.and_then(|m| size.checked_sub(m)) } else { magnitude })
-    };
-    match (index(start, 0)?, index(end, size)?) {
-        (Some(from), Some(to)) if from <= to && to <= size => Ok(from..to),
-        _ => Err(Fault::Range3(string, start, end)),
-    }
-}
-
 /// Visit a multibyte buffer's stored characters and return their width
 /// in GNU internal bytes. A high raw octet occupies two internal bytes.
 fn visit_slice(slice: romacs_store::Slice<'_>, skip_ascii: bool, mut emit: impl FnMut(u32)) -> usize {
@@ -560,7 +545,7 @@ mod stream_tests {
     #[test]
     fn substring_indices_count_from_the_end_and_check_both_types() {
         let fix = Value::expect_fixnum;
-        let range = |start, end| string_range(Value::NIL, start, end, 5);
+        let range = |start, end| substring_range(Value::NIL, start, end, 5);
         assert!(matches!(range(fix(-3), fix(-1)), Ok(r) if r == (2..4)));
         assert!(matches!(range(fix(-5), Value::NIL), Ok(r) if r == (0..5)));
         assert!(matches!(range(fix(-6), fix(2)), Err(Fault::Range3(..))));

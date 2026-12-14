@@ -232,23 +232,13 @@ fn char_equal(cx, first: Value, second: Value) {
 defsubr! { name = "substring-no-properties", gnu = "fns.c:1619", effect = Pure,
 fn substring_no_properties(cx, string: Value; optional from: Value, to: Value) {
     let (len, multibyte) = cx.string_shape(string)?;
-    let size = len as i64;
-    let index = |value: Value, default| -> Result<i64, Fault> {
-        if value == Value::NIL { return Ok(default); }
-        let n = value.integer_value().ok_or_else(|| Fault::Wrong("integerp", value))?;
-        Ok(if n < 0 { n + size } else { n })
-    };
-    let start = index(from, 0)?;
-    let end = index(to, size)?;
-    if !(0 <= start && start <= end && end <= size) {
-        return Err(Fault::Range3(string, from, to));
-    }
+    let range = crate::prim::leaf::substring_range(string, from, to, len)?;
     // GNU's zero-length string allocator canonicalizes empty strings.
     // Preserve that identity when the input is already empty.
     if len == 0 { return Ok(string); }
     // The characters START..END, found through the string's own cursor.
-    let tail = cx.string_view_from(string, end as usize)?.bytes.len();
-    let rest = cx.string_view_from(string, start as usize)?.bytes;
+    let tail = cx.string_view_from(string, range.end)?.bytes.len();
+    let rest = cx.string_view_from(string, range.start)?.bytes;
     let bytes = rest[..rest.len() - tail].to_vec();
     Ok(cx.make_string(bytes, multibyte))
 }}
