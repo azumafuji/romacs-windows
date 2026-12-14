@@ -36,7 +36,7 @@
 //! ids are taken (`pressure.rs`) the next engine poll collects (a generated
 //! primitive that attached a region ends the engine's budget, so the poll is
 //! near); with every id live, attachment signals `(error "Too many frozen regions" N)`.
-use super::{Closure, Form, Function, GeneratedName, HashMap, HashSet, LazyBody, Local, Name, NameSet, Op, Result, Value, Vm, char_table, data, expand, hash, prim, threaded};
+use super::{Closure, Form, Function, GeneratedName, HashMap, HashSet, LazyBody, Name, NameSet, Op, Result, Value, Vm, char_table, data, expand, hash, prim, threaded};
 use crate::data::Object;
 use std::sync::Arc;
 
@@ -1166,9 +1166,9 @@ impl Vm {
     /// # Errors
     ///
     /// When BYTES are no code graph, or name what this VM lacks.
-    pub fn place_seed(&mut self, bytes: &[u8]) -> Result<Local<'_>> {
+    pub fn place_seed(&mut self, bytes: &[u8]) -> Result<crate::Local<'_>> {
         let root = self.place_code(&Arc::new(bytes.to_vec()))?;
-        Ok(Local::new(self, root))
+        Ok(crate::Local::new(self, root))
     }
 }
 

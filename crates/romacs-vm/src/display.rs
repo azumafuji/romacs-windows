@@ -1,5 +1,5 @@
 //! G1a's single VM-owned frame/window. Only owned data leaves this module.
-use crate::{coordinates::ByteOffset, BrowserHost, Result, TerminalHost, Value, Vm};
+use crate::{coordinates::ByteOffset, Result, Value, Vm};
 #[cfg(test)]
 #[path = "display_tests.rs"]
 mod tests;
@@ -442,7 +442,6 @@ impl DisplayState {
 }
 
 /// The cursor's colour: the frame's `cursor-color`, which SNAPSHOT carries.
-#[must_use]
 pub fn cursor_colour(snapshot: &romacs_layout_input::FrameSnapshot) -> romacs_display_protocol::Color {
     let [r, g, b] = snapshot.chrome.cursor.unwrap_or_default();
     romacs_display_protocol::Color::from_pixel(u32::from_be_bytes([0, r, g, b]))
