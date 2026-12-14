@@ -26,8 +26,8 @@ impl Leaf<'_> {
     pub(crate) fn line_boundary_byte(&mut self, count: Value, end: bool) -> std::result::Result<usize, Fault> {
         // CHECK_INTEGER: a bignum counts past either end of the buffer.
         let count = if count == Value::NIL { 1 } else if let Some(n) = count.integer_value() { n } else {
-            match self.bigint_value(count) {
-                Some(n) if n.sign() == num_bigint::Sign::Minus => Value::MIN_FIXNUM,
+            match self.bignum_ref(count) {
+                Some(n) if n.is_negative() => Value::MIN_FIXNUM,
                 Some(_) => Value::MAX_FIXNUM,
                 None => return Err(Fault::Wrong("integerp", count)),
             }
@@ -99,25 +99,9 @@ impl Leaf<'_> {
         Value::integer(size).map_err(Fault::Error)
     }
 
-    /// POSITION's character position in the current buffer, a marker's
-    /// included; a bignum as far as any buffer could be.
-    fn integer_or_marker(&mut self, position: Value) -> std::result::Result<i64, Fault> {
-        if let Some(n) = position.integer_value() {
-            return Ok(n);
-        }
-        if let Some(n) = self.bigint_value(position) {
-            return Ok(if n.sign() == num_bigint::Sign::Minus { i64::MIN } else { i64::MAX });
-        }
-        if !matches!(self.vm.object_if(position), Some(data::Object::Marker(_))) {
-            return Err(Fault::Wrong("integer-or-marker-p", position));
-        }
-        let at = self.vm.marker_position_value(position).map_err(Fault::Error)?;
-        at.integer_value().ok_or_else(|| Fault::Error("Marker does not point anywhere".into()))
-    }
-
     /// `Fgoto_char`: point to POSITION, within the accessible region.
     pub fn goto_position(&mut self, position: Value) -> Out {
-        let target = self.integer_or_marker(position)?;
+        let target = self.fix_position(position)?;
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let at = {
             let text = self.vm.text_at(index).map_err(Fault::Error)?;
@@ -146,7 +130,7 @@ impl Leaf<'_> {
             None
         } else if let Some(n) = position.integer_value() {
             Some(n)
-        } else if self.bigint_value(position).is_some() {
+        } else if self.bignum_ref(position).is_some() {
             return Ok(Value::NIL);
         } else {
             return Err(Fault::Wrong("integer-or-marker-p", position));

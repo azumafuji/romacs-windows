@@ -192,15 +192,7 @@ fn skip_multibyte(
 impl Leaf<'_> {
     pub fn skip_characters(&mut self, string: Value, limit: Value, forward: bool) -> super::super::Out {
         let set = CharacterSet::parse(self.vm.str_view(string).ok_or_else(|| Fault::Wrong("stringp", string))?)?;
-        let limit = if limit == Value::NIL { None } else if let Some(n) = self.bigint_value(limit) {
-            Some(i64::try_from(&n).unwrap_or(if n.sign() == num_bigint::Sign::Minus { i64::MIN } else { i64::MAX }))
-        } else {
-            Some(match self.marker_position(limit) {
-                Some(Some(n)) => n,
-                Some(None) => return Err(Fault::Error("Marker does not point anywhere".into())),
-                None => return Err(Fault::Wrong("integer-or-marker-p", limit)),
-            })
-        };
+        let limit = if limit == Value::NIL { None } else { Some(self.fix_position(limit)?) };
         let source = if set.classes != 0 { Some(self.vm.word_motion_syntax()?) } else { None };
         let tables = if set.case.is_some() { Some([self.case_table(true)?, self.case_table(false)?]) } else { None };
         let index = self.vm.buffer_index().map_err(Fault::Error)?;

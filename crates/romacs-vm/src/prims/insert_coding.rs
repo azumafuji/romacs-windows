@@ -611,7 +611,7 @@ fn replace_deleted(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 /// `restore_point_unwind` for a REPLACE: point back from its marker.
 pub(super) fn restore_point(cx: &mut Leaf<'_>, r: &[Value]) -> std::result::Result<(), Fault> {
     if let Some((marker, _)) = cx.pair(r[POINT]) {
-        if let Some(Some(point)) = cx.marker_position(marker) { cx.goto_char_position(point)?; }
+        if let Some(point) = cx.marker_position(marker) { cx.goto_char_position(point)?; }
         cx.release_watch(marker)?;
     }
     Ok(())

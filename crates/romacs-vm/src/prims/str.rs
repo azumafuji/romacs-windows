@@ -534,16 +534,7 @@ fn get_byte(cx; optional position: Value, string: Value) -> Next {
         return byte.map(Step::Done);
     }
     let at = if position == Value::NIL { point } else {
-        let n = match (position.integer_value(), cx.marker_position(position)) {
-            (Some(n), _) | (None, Some(Some(n))) => n,
-            (None, Some(None)) => return Err(Fault::Error("Marker does not point anywhere".into())),
-            (None, None) => match cx.bigint_value(position) {
-                // fix_position clips a bignum to the fixnum range.
-                Some(n) if n.sign() == num_bigint::Sign::Minus => i64::MIN,
-                Some(_) => i64::MAX,
-                None => return Err(Fault::Wrong("integer-or-marker-p", position)),
-            },
-        };
+        let n = cx.fix_position(position)?;
         if !(begv <= n && n < zv) { return Err(args_out_of_range(cx, &[position, Value::integer(begv).unwrap(), Value::integer(zv).unwrap()])); }
         n
     };

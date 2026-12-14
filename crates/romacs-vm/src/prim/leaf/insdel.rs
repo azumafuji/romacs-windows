@@ -156,20 +156,7 @@ impl Leaf<'_> {
     /// `validate_region`: START and END as ordered positions of the
     /// accessible region (`fix_position`), else args-out-of-range.
     pub(crate) fn validate_region(&mut self, start: Value, end: Value) -> std::result::Result<(i64, i64), Fault> {
-        let fix = |cx: &Self, v: Value| -> std::result::Result<i64, Fault> {
-            if let Some(n) = v.integer_value() { return Ok(n); }
-            match cx.marker_position(v) {
-                Some(Some(n)) => return Ok(n),
-                Some(None) => return Err(Fault::Error("Marker does not point anywhere".into())),
-                None => {}
-            }
-            match cx.bigint_value(v) {
-                Some(n) if n.sign() == num_bigint::Sign::Minus => Ok(Value::MIN_FIXNUM),
-                Some(_) => Ok(Value::MAX_FIXNUM),
-                None => Err(Fault::Wrong("integer-or-marker-p", v)),
-            }
-        };
-        let (a, b) = (fix(self, start)?, fix(self, end)?);
+        let (a, b) = (self.fix_position(start)?, self.fix_position(end)?);
         let (a, b) = (a.min(b), a.max(b));
         let (_, begv, zv) = self.point_extent()?;
         if a < begv || b > zv {

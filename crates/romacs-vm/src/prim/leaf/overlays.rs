@@ -48,21 +48,7 @@ impl Leaf<'_> {
         &mut self,
         position: Value,
     ) -> std::result::Result<Value, Fault> {
-        let position = if let Some(n) = position.integer_value() {
-            n
-        } else if let Some(Object::Bignum(n)) = self.vm.object_if(position) {
-            if n.sign() == num_bigint::Sign::Minus {
-                i64::MIN
-            } else {
-                i64::MAX
-            }
-        } else {
-            match self.marker_position(position) {
-                Some(Some(n)) => n,
-                Some(None) => return Err(Fault::Error("Marker does not point anywhere".into())),
-                None => return Err(Fault::Wrong("integer-or-marker-p", position)),
-            }
-        };
+        let position = self.fix_position(position)?;
         let buffer = self.decode_buffer(Value::NIL)?;
         if self.vm.overlay_store(buffer).is_some() { self.vm.mirror_shown(buffer).map_err(Fault::Error)?; }
         let Some(b) = self.vm.overlay_store(buffer) else {

@@ -6,15 +6,6 @@ use super::point_position::buffer_offset;
 use crate::coordinates::ByteOffset;
 
 impl Leaf<'_> {
-    /// `CHECK_FIXNUM_COERCE_MARKER`.
-    pub(super) fn fixnum_or_marker(&self, value: Value) -> std::result::Result<i64, Fault> {
-        match self.marker_position(value) {
-            Some(Some(n)) => Ok(n),
-            Some(None) => Err(Fault::Error("Marker does not point anywhere".into())),
-            None => value.integer_value().ok_or_else(|| Fault::Wrong("integer-or-marker-p", value)),
-        }
-    }
-
     /// POSITION's PROPERTY as `Fget_char_property` sees it in the current buffer.
     pub(crate) fn char_property_here(&mut self, position: i64, property: Value) -> super::super::Out {
         self.vm.char_property_accessible(position, property)

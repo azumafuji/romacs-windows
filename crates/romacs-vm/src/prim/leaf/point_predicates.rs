@@ -87,9 +87,8 @@ impl Leaf<'_> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let text = self.vm.text_at(index).map_err(Fault::Error)?;
         let end = text.z().map_err(Fault::Error)?;
-        let mut pos = match self.marker_position(position) {
-            Some(Some(n)) => n,
-            Some(None) => return Err(Fault::Error("Marker does not point anywhere".into())),
+        let mut pos = match self.coerce_marker(position)? {
+            Some(n) => n,
             None if position == Value::NIL => text.pt().map_err(Fault::Error)?,
             None => {
                 let pos = position.integer_value().ok_or_else(|| Fault::Wrong("fixnump", position))?;

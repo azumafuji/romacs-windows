@@ -59,21 +59,14 @@ impl Leaf<'_> {
         let pos = ts::zero_based(pos).min(text.len_chars());
         Ok(text.byte_of_char(CharOffset(pos)).map_or(1, ts::byte_position))
     }
-    fn ts_position_arg(&self, pos: Value) -> R<i64> {
-        match self.kind(pos) {
-            Kind::Integer => Ok(pos.integer_value().unwrap_or(0)),
-            Kind::Marker => self.marker_position(pos).flatten().ok_or_else(|| Fault::Error("Marker does not point anywhere".into())),
-            _ => Err(Fault::Wrong("integer-or-marker-p", pos)),
-        }
-    }
     /// `ts_position` + `ts_byte` in one buffer lookup.
     pub(super) fn ts_position_byte(&mut self, pos: Value, buffer: Value) -> R<i64> {
         Ok(self.ts_position_bytes(pos, pos, buffer)?.0)
     }
     /// Validate BEG and END and convert both to 1-based bytes in one buffer lookup.
     pub(super) fn ts_position_bytes(&mut self, beg: Value, end: Value, buffer: Value) -> R<(i64, i64)> {
-        let b = self.ts_position_arg(beg)?;
-        let e = if beg == end { b } else { self.ts_position_arg(end)? };
+        let b = self.fixnum_or_marker(beg)?;
+        let e = if beg == end { b } else { self.fixnum_or_marker(end)? };
         let text = self.ts_text(buffer)?;
         let a = text.accessible();
         let begv = if a.start.0 == 0 { 1 } else { text.char_of_byte(a.start).map_or(1, CharOffset::position) };
@@ -87,7 +80,7 @@ impl Leaf<'_> {
     /// `treesit_check_position`: POS, an integer or marker, within BUFFER's
     /// accessible region.
     pub(super) fn ts_position(&mut self, pos: Value, buffer: Value) -> R<i64> {
-        let n = self.ts_position_arg(pos)?;
+        let n = self.fixnum_or_marker(pos)?;
         let region = self.ts_region(buffer)?;
         let (begv, zv) = (self.ts_char(buffer, region.begv_byte)?, self.ts_char(buffer, region.zv_byte)?);
         if n < begv || n > zv { return Err(Fault::Range1(pos)); }

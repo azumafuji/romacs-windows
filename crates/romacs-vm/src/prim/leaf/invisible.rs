@@ -204,15 +204,8 @@ impl Leaf<'_> {
     pub fn invisible_property(&mut self, pos: Value) -> super::super::Out {
         // GNU deliberately treats negative fixnums, floats and bignums as
         // property values, not positions (FIXNATP, rather than INTEGERP).
-        let marker = self.marker_position(pos);
-        if pos.integer_value().is_none_or(|n| n < 0) && marker.is_none() {
-            return Ok(pos);
-        }
-        let n = match marker {
-            Some(Some(n)) => n,
-            Some(None) => return Err(Fault::Error("Marker does not point anywhere".into())),
-            None => pos.integer_value().unwrap(),
-        };
+        let n = self.coerce_marker(pos)?.or_else(|| pos.integer_value().filter(|&n| n >= 0));
+        let Some(n) = n else { return Ok(pos) };
         let shape = self.buffer_shape()?;
         if n < shape.begv || n > shape.zv {
             return Err(Fault::Range1(Value::integer(n).map_err(Fault::Error)?));

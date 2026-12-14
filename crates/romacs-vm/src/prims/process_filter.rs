@@ -103,7 +103,7 @@ fn insert_here_quietly(cx: &mut Leaf<'_>, proc: Value, text: Value, multibyte: b
 fn placement(cx: &mut Leaf<'_>, proc: Value) -> Faulty<(Value, i64, i64, i64, i64)> {
     let mark = cx.process_slot(proc, Slot::Mark)?;
     let (point, begv, zv) = cx.point_extent()?;
-    let at = match cx.marker_position(mark) { Some(Some(at)) => at.clamp(begv, zv), _ => zv };
+    let at = cx.marker_position(mark).unwrap_or(zv).clamp(begv, zv);
     Ok((mark, point, begv, zv, at))
 }
 

@@ -1363,7 +1363,7 @@ fn internal_char_font(cx, position: Value; optional ch: Value) -> Next {
         return Ok(Step::Done(char_font(cx, c)?));
     }
     let shape = cx.buffer_shape()?;
-    let at = position.integer_value().or_else(|| cx.marker_position(position).flatten())
+    let at = position.integer_value().or_else(|| cx.marker_position(position))
         .ok_or_else(|| Fault::Wrong("integer-or-marker-p", position))?;
     if !(shape.begv <= at && at < shape.zv) {
         return Err(Fault::Range3(position, Value::integer(shape.begv).unwrap(), Value::integer(shape.zv).unwrap()));
@@ -1392,7 +1392,7 @@ fn font_at_window(cx: &mut Leaf<'_>, buffer: Value, saved: &[Value]) -> Next {
     if string == Value::NIL {
         if buffer != cx.current_buffer()? { return Err(error(cx, "Specified window is not displaying the current buffer".into())); }
         let shape = cx.buffer_shape()?;
-        let at = position.integer_value().or_else(|| cx.marker_position(position).flatten())
+        let at = position.integer_value().or_else(|| cx.marker_position(position))
             .ok_or_else(|| Fault::Wrong("integer-or-marker-p", position))?;
         if !(shape.begv <= at && at < shape.zv) {
             return Err(Fault::Range3(position, Value::integer(shape.begv).unwrap(), Value::integer(shape.zv).unwrap()));

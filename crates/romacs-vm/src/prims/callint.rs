@@ -321,10 +321,7 @@ fn run_command(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
     while let Some((head, rest)) = cx.pair(tail) {
         let (position, next) = cx.pair(positions).unwrap_or((Value::NIL, Value::NIL));
         let value = if position == Value::NIL { head } else {
-            match cx.marker_position(head) {
-                Some(Some(position)) => Value::expect_fixnum(position),
-                _ => head,
-            }
+            cx.marker_position(head).map_or(head, Value::expect_fixnum)
         };
         args.push(value);
         positions = next;

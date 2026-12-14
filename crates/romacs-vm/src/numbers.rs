@@ -192,20 +192,17 @@ impl Vm {
     pub(super) fn coerce_number(&self, v: Value, markers: bool) -> Result<Value> {
         if self.numeric_ref(v).is_some() {
             Ok(v)
-        } else if markers && matches!(self.object_if(v), Some(data::Object::Marker(_))) {
-            self.marker_number(v)
+        } else if markers && let Some(n) = self.coerce_marker(v)? {
+            Value::integer(n)
         } else {
             Err("number required".into())
         }
     }
 
-    fn marker_number(&self, v: Value) -> Result<Value> {
-        let position = self.marker_position_value(v)?;
-        if position == Value::NIL {
-            Err("Marker does not point anywhere".into())
-        } else {
-            Ok(position)
-        }
+    #[inline]
+    pub(crate) fn numeric_operand(&self, v: Value) -> Result<Option<NumRef<'_>>> {
+        if let Some(n) = self.numeric_ref(v) { return Ok(Some(n)); }
+        Ok(self.coerce_marker(v)?.map(NumRef::Fix))
     }
 
     fn require_number(&self, v: Value) -> Result<NumRef<'_>> {
@@ -214,13 +211,7 @@ impl Vm {
 
     #[inline]
     fn number_or_marker(&self, v: Value) -> Result<NumRef<'_>> {
-        match self.numeric_ref(v) {
-            Some(n) => Ok(n),
-            None if matches!(self.object_if(v), Some(data::Object::Marker(_))) => {
-                Ok(NumRef::Fix(self.marker_number(v)?.as_integer()?))
-            }
-            None => Err("number required".into()),
-        }
+        self.numeric_operand(v)?.ok_or_else(|| "number required".into())
     }
 
     pub(super) fn number(&self, v: Value) -> Result<f64> {
@@ -287,22 +278,9 @@ impl Vm {
         if holds { Value::TRUE } else { Value::NIL }
     }
 
-    /// V, a marker read as its position (GNU `coerce_marker`).
-    fn coerce_marker(&self, v: Value) -> Result<Value> {
-        if matches!(self.object_if(v), Some(data::Object::Marker(_))) {
-            self.marker_number(v)
-        } else {
-            Ok(v)
-        }
-    }
-
     pub(super) fn numeric_cmp(&self, x: Value, y: Value) -> Result<Option<Ordering>> {
-        if let (Some(a), Some(b)) = (self.numeric_ref(x), self.numeric_ref(y)) {
-            return Ok(a.compare(b));
-        }
-        // data.c arithcompare coerces both markers before it type-checks either.
-        let (x, y) = (self.coerce_marker(x)?, self.coerce_marker(y)?);
-        Ok(self.require_number(x)?.compare(self.require_number(y)?))
+        let (a, b) = (self.numeric_operand(x)?, self.numeric_operand(y)?);
+        Ok(a.ok_or("number required")?.compare(b.ok_or("number required")?))
     }
 
     pub(super) fn add_primitive(&mut self, p: Primitive, start: usize, n: usize) -> Result<Value> {

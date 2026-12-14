@@ -64,12 +64,23 @@ impl Vm {
         Ok(())
     }
 
+    pub(crate) fn attached_position(&self, marker: &Marker) -> Result<Option<i64>> {
+        self.marker_byte(marker)?.map(|at| self.text(marker.buffer)?.position(ByteOffset(at))).transpose()
+    }
+
     pub(crate) fn marker_position_value(&self, v: Value) -> Result<Value> {
-        let m = self.marker(v)?;
-        match self.marker_byte(m)? {
-            Some(pos) => Value::integer(self.text(m.buffer)?.position(ByteOffset(pos))?),
+        match self.attached_position(self.marker(v)?)? {
+            Some(pos) => Value::integer(pos),
             None => Ok(Value::NIL),
         }
+    }
+
+    /// GNU `coerce_marker`: reject a detached marker before checking the
+    /// types of the other operands. A non-marker leaves coercion to the caller.
+    pub(crate) fn coerce_marker(&self, v: Value) -> Result<Option<i64>> {
+        let Some(Object::Marker(m)) = self.object_if(v) else { return Ok(None) };
+        let pos = self.attached_position(m)?.ok_or("Marker does not point anywhere")?;
+        Ok(Some(pos))
     }
 
     pub(crate) fn scalar_position(&self, v: Value) -> Result<i64> {

@@ -215,6 +215,9 @@ impl Leaf<'_> {
     pub(crate) fn numeric_ref(&self, v: Value) -> Option<NumRef<'_>> {
         self.vm.numeric_ref(v)
     }
+    pub(crate) fn numeric_operand(&self, v: Value) -> Result<Option<NumRef<'_>>, Fault> {
+        self.vm.numeric_operand(v).map_err(Fault::Error)
+    }
     /// GNU `CHECK_NUMBER` accepts integers and floats, never markers.
     pub(crate) fn number(&self, v: Value) -> std::result::Result<NumRef<'_>, Fault> {
         self.numeric_ref(v).ok_or(Fault::Wrong("numberp", v))

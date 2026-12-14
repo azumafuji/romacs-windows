@@ -17,20 +17,9 @@ const LT: u8 = 1;
 const GT: u8 = 2;
 const EQ: u8 = 4;
 
-/// GNU `coerce_marker` followed by the type dispatch of `arithcompare`, which
-/// signals `(wrong-type-argument number-or-marker-p X)` via
-/// `not_number_or_marker` (data.c:2711).
 #[inline]
 fn number<'a>(cx: &'a Leaf<'_>, v: Value) -> std::result::Result<NumRef<'a>, Fault> {
-    if let Some(n) = cx.numeric_ref(v) {
-        return Ok(n);
-    }
-    if let Some(position) = cx.marker_position(v) {
-        return position
-            .map(NumRef::Fix)
-            .ok_or_else(|| Fault::Error("Marker does not point anywhere".into()));
-    }
-    Err(Fault::Wrong("number-or-marker-p", v))
+    cx.numeric_operand(v)?.ok_or(Fault::Wrong("number-or-marker-p", v))
 }
 
 fn order_bits(order: Option<Ordering>) -> u8 {
@@ -42,22 +31,12 @@ fn order_bits(order: Option<Ordering>) -> u8 {
     }
 }
 
-/// GNU `coerce_marker`'s failure; data.c arithcompare meets it for either
-/// operand before it type-checks the first.
-fn unset_marker(cx: &Leaf<'_>, v: Value) -> std::result::Result<(), Fault> {
-    match cx.marker_position(v) {
-        Some(None) => Err(Fault::Error("Marker does not point anywhere".into())),
-        _ => Ok(()),
-    }
-}
-
+/// GNU coerces both markers before it type-checks either operand.
 fn arithcompare(cx: &Leaf<'_>, a: Value, b: Value) -> std::result::Result<u8, Fault> {
-    if let (Some(x), Some(y)) = (cx.numeric_ref(a), cx.numeric_ref(b)) {
-        return Ok(order_bits(x.compare(y)));
-    }
-    unset_marker(cx, a)?;
-    unset_marker(cx, b)?;
-    Ok(order_bits(number(cx, a)?.compare(number(cx, b)?)))
+    let (x, y) = (cx.numeric_operand(a)?, cx.numeric_operand(b)?);
+    let x = x.ok_or(Fault::Wrong("number-or-marker-p", a))?;
+    let y = y.ok_or(Fault::Wrong("number-or-marker-p", b))?;
+    Ok(order_bits(x.compare(y)))
 }
 
 /// The numeric equality test in subr.el's `zerop`, including markers.
@@ -158,11 +137,7 @@ fn neq(cx, num1: Value, num2: Value) {
 
 /// `CHECK_INTEGER_COERCE_MARKER`.
 fn integer_or_marker<'a>(cx: &'a Leaf<'_>, v: Value) -> std::result::Result<IntRef<'a>, Fault> {
-    match number(cx, v) {
-        Ok(n) => n.integer().ok_or(Fault::Wrong("integer-or-marker-p", v)),
-        Err(Fault::Wrong(..)) => Err(Fault::Wrong("integer-or-marker-p", v)),
-        Err(fault) => Err(fault),
-    }
+    cx.numeric_operand(v)?.and_then(NumRef::integer).ok_or(Fault::Wrong("integer-or-marker-p", v))
 }
 
 defsubr! { name = "%", gnu = "data.c:3438", effect = Reads,

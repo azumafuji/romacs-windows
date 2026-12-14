@@ -220,20 +220,6 @@ impl Leaf<'_> {
     fn fixnum(v: Value) -> std::result::Result<i64, Fault> {
         v.integer_value().ok_or_else(|| Fault::Wrong("fixnump", v))
     }
-    /// buffer.c `fix_position`.
-    pub(super) fn fix_position(&self, v: Value) -> std::result::Result<i64, Fault> {
-        if let Some(n) = v.integer_value() { return Ok(n); }
-        match self.marker_position(v) {
-            Some(Some(n)) => return Ok(n),
-            Some(None) => return Err(Fault::Error("Marker does not point anywhere".into())),
-            None => {}
-        }
-        match self.bigint_value(v) {
-            Some(n) if n.sign() == num_bigint::Sign::Minus => Ok(Value::MIN_FIXNUM),
-            Some(_) => Ok(Value::MAX_FIXNUM),
-            None => Err(Fault::Wrong("integer-or-marker-p", v)),
-        }
-    }
     fn scan_error(&mut self, message: &str, a: i64, b: i64) -> Fault {
         let condition = self.intern("scan-error");
         let text = self.string(message);

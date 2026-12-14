@@ -340,17 +340,6 @@ fn file_name_handler_checks_mutated_regexp_again() {
     assert_eq!(result, "invalid-regexp");
 }
 
-/// GNU `fix_position` (editfns.c) for a region bound.
-fn position(cx: &Leaf<'_>, v: Value) -> std::result::Result<i64, Fault> {
-    if let Some(n) = v.integer_value() {
-        return Ok(n);
-    }
-    match cx.marker_position(v) {
-        Some(Some(n)) => Ok(n),
-        Some(None) => Err(Fault::Error("Marker does not point anywhere".into())),
-        None => Err(Fault::Wrong("integer-or-marker-p", v)),
-    }
-}
 defsubr! { name = "write-region", gnu = "fileio.c:5461", effect = Global,
 #[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
 fn write_region(cx, start: Value, end: Value, filename: Value; optional append: Value, visit: Value, lockname: Value, mustbenew: Value) -> Next {
@@ -359,7 +348,7 @@ fn write_region(cx, start: Value, end: Value, filename: Value; optional append: 
     // or a handler sees them.
     let shape = cx.buffer_shape()?;
     let (start, end) = if start != Value::NIL && !cx.is_string(start) {
-        let (b, e) = (position(cx, start)?, position(cx, end)?);
+        let (b, e) = (cx.fixnum_or_marker(start)?, cx.fixnum_or_marker(end)?);
         let (b, e) = (b.min(e), b.max(e));
         let bounds = (checked_fixnum(b)?, checked_fixnum(e)?);
         if !(shape.begv <= b && e <= shape.zv) {
@@ -409,7 +398,7 @@ fn write_visit_expanded(cx: &mut Leaf<'_>, visit_file: Value, saved: &[Value]) -
     // A nil START widens and means BEGV..ZV; else the validated region.
     let shape = cx.buffer_shape()?;
     let region = if start != Value::NIL && !cx.is_string(start) {
-        let (b, e) = (position(cx, start)?, position(cx, end)?);
+        let (b, e) = (cx.fixnum_or_marker(start)?, cx.fixnum_or_marker(end)?);
         Some((b.min(e), b.max(e)))
     } else { None };
     // build_annotations (fileio.c:5604) and the post-annotation call (5811);
