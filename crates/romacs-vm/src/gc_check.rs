@@ -205,7 +205,7 @@ impl Vm {
         if Self::image_value(v) {
             let id = crate::frozen::region_of(v.payload());
             if id != 0 && !std::mem::replace(&mut r.regions[id], true) {
-                values.extend_from_slice(self.region_symbols(id));
+                values.extend_from_slice(self.regions.symbols(id));
             }
             return;
         }

@@ -54,7 +54,7 @@ pub(crate) struct Regions {
     /// Ids of slots emptied by a collection, for reuse.
     free: Vec<usize>,
     /// The regions placed since the last collection, which a minor frees
-    /// when it does not reach them (`Vm::sweep_young_regions`).
+    /// when it does not reach them (`Regions::sweep_young`).
     young: Vec<usize>,
     /// The live regions at which an attachment asks for a full collection.
     collect_at: usize,
@@ -125,6 +125,41 @@ impl Regions {
             self.free.push(id);
             self.check();
         }
+    }
+
+    /// The executable image always lives. A minor also keeps every
+    /// region older than this collection interval.
+    pub(crate) fn initial_marks(&self, minor: bool) -> Vec<bool> {
+        let mut marks = vec![minor; self.slots.len()];
+        marks[0] = true;
+        if minor {
+            for &id in &self.young { marks[id] = false; }
+        }
+        marks
+    }
+
+    /// Drop every unmarked region, returning its id for reuse.
+    pub(crate) fn sweep(&mut self, live: &[bool]) {
+        for id in (1..self.slots.len()).filter(|&id| !live.get(id).copied().unwrap_or(false)) {
+            self.release(id);
+        }
+        self.age();
+        self.collect_at = pressure::collect_at(self.totals.regions);
+    }
+
+    /// A minor read every store that could name a young region. Only a
+    /// full collection can decide whether an older region is dead.
+    pub(crate) fn sweep_young(&mut self, live: &[bool]) {
+        for i in 0..self.young.len() {
+            let id = self.young[i];
+            if !live.get(id).copied().unwrap_or(false) { self.release(id); }
+        }
+        self.age();
+    }
+
+    /// The symbols a live region keeps alive are roots for the collector.
+    pub(crate) fn symbols(&self, id: usize) -> &[Value] {
+        self.slots.get(id).and_then(|r| r.as_deref()).map_or(&[], |r| &r.symbols)
     }
 
     /// The regions placed since the last collection.
@@ -437,32 +472,6 @@ impl Vm {
             });
         }
         Ok((conses, objects))
-    }
-
-    /// The region ids a collection found unmarked are dropped and reused.
-    pub(crate) fn sweep_regions(&mut self, live: &[bool]) {
-        for id in (1..self.regions.len()).filter(|&id| !live.get(id).copied().unwrap_or(false)) {
-            self.regions.release(id);
-        }
-        self.regions.age();
-        self.regions.collect_at = pressure::collect_at(self.region_count());
-        self.allocation.collect_full = false;
-    }
-
-    /// A minor's: the regions attached since the last collection that LIVE
-    /// leaves unmarked are dropped and their ids reused, each with its memfd.
-    /// No older value can name one: a value of it reached an older entry, a
-    /// symbol slot or text only by a store since then, which the minor read.
-    /// The older regions are a full's to judge.
-    pub(crate) fn sweep_young_regions(&mut self, live: &[bool]) {
-        for id in std::mem::take(&mut self.regions.young).into_iter().filter(|&id| !live.get(id).copied().unwrap_or(false)) {
-            self.regions.release(id);
-        }
-    }
-
-    /// The symbols a live region keeps alive: roots for the collector.
-    pub(crate) fn region_symbols(&self, id: usize) -> &[Value] {
-        self.regions.get(id).and_then(|r| r.as_deref()).map_or(&[], |r| &r.symbols)
     }
 
     /// The backing of a frozen value that is its region's root, or of a

@@ -594,7 +594,7 @@ impl Vm {
         self.cells.reserve(needed / 16);
         self.slots.reserve(needed / 16);
         // The baseline of its children's budgets.
-        self.measure_retained_payload();
+        self.gc.measure_retained_payload(&self.objects);
     }
 
     /// In a worker: descriptor FD is the socket to the spawner (peer 0).

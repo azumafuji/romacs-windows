@@ -15,21 +15,22 @@ use std::sync::atomic::AtomicBool;
 #[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]
 pub(crate) struct WorldImage {
     /// Symbols of obarrays of their own then, by slot, in order.
-    pub(crate) obarray_symbols: Vec<usize>,
+    obarray_symbols: Vec<usize>,
     /// Its entries per table: conses, closures, cells, objects.
     pub(crate) entries: [usize; 4],
     /// The epoch its storage was last written before (`crate::epoch`):
     /// char-table nodes stamped below it are as the image held them.
-    pub(crate) since: u64,
+    since: u64,
     /// Its objects that hold storage written past their entries
     /// (`shares_storage`), by index, in order: never moved.
-    pub(crate) holders: Vec<u32>,
+    holders: Vec<u32>,
 }
 
 impl WorldImage {
-    /// Whether object I is one of the image's holders of storage.
-    pub(crate) fn holds(&self, i: usize) -> bool {
-        u32::try_from(i).is_ok_and(|i| self.holders.binary_search(&i).is_ok())
+    /// A full mark scans only nodes written since restore for an image
+    /// holder. For every other object it reads the whole tree.
+    pub(crate) fn nodes_since(&self, i: usize) -> u64 {
+        if u32::try_from(i).is_ok_and(|i| self.holders.binary_search(&i).is_ok()) { self.since } else { 0 }
     }
 }
 
@@ -79,10 +80,9 @@ impl Vm {
         self.objects.make_permanent(remembered);
         let holders = self.objects.iter().enumerate().filter(|&(_, object)| shares_storage(object)).map(|(i, _)| u32::try_from(i).expect("an object's index fits a Value")).collect();
         self.functions.make_image(self.request_code.free_ids());
-        let obarray_symbols: Vec<usize> = (0..self.slots.len()).filter(|&slot| self.reclaimable(slot)).collect();
         self.world_image = WorldImage {
-            obarray_symbols,
-            entries: [self.conses.live(), self.closures.live(), self.cells.live(), self.objects.live()],
+            obarray_symbols: self.own_symbols(),
+            entries: self.live_counts(),
             since: self.allocation.since,
             holders,
         };
