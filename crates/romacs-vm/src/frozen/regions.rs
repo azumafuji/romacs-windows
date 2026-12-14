@@ -276,7 +276,7 @@ impl Vm {
     /// Freeze ROOT: the same value when it is a region's root already, else
     /// an immutable copy in a new region.
     pub(crate) fn freeze(&mut self, root: Value) -> std::result::Result<Value, FreezeError> {
-        if Self::frozen(root) && self.region(root).is_some_and(|r| r.root == root) { return Ok(root); }
+        if root.is_frozen() && self.region(root).is_some_and(|r| r.root == root) { return Ok(root); }
         if matches!(root.tag(), 1) || root == Value::NIL || root == Value::TRUE { return Ok(root); }
         let bytes = self.encode_frozen(root).map_err(FreezeError::Refused)?;
         let backing = Backing::new(bytes).map_err(|e| FreezeError::Failed(e.to_string()))?;
@@ -286,7 +286,7 @@ impl Vm {
     /// Thaw ROOT: a private, mutable copy of a frozen graph; a private value
     /// is returned as it is.
     pub(crate) fn thaw(&mut self, root: Value) -> std::result::Result<Value, FreezeError> {
-        if !Self::frozen(root) { return Ok(root); }
+        if !root.is_frozen() { return Ok(root); }
         let bytes = self.encode_frozen(root).map_err(FreezeError::Refused)?;
         let decoded = decode(&bytes).map_err(FreezeError::Failed)?;
         let symbols = self.resolve_symbols(&decoded);

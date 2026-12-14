@@ -18,8 +18,8 @@ fn freeze(cx, object: Value) {
 // Whether OBJECT is frozen: in a region `freeze' made, or one a frozen value taken
 // from another isolate was placed in.
 defsubr! { name = "frozen-p", gnu = "romacs:frozen", effect = Pure,
-fn frozen_p(cx, object: Value) -> Value {
-    if cx.frozen_p(object) { Value::TRUE } else { Value::NIL }
+fn frozen_p(_cx, object: Value) -> Value {
+    Value::from_bool(object.is_frozen())
 }}
 
 // A private, mutable copy of the frozen value graph OBJECT; a value that is not frozen

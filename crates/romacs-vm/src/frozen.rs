@@ -82,6 +82,14 @@ pub(crate) fn region_of(payload: usize) -> usize {
     (payload >> REGION_SHIFT) & (MAX_REGIONS - 1)
 }
 
+impl Value {
+    /// Frozen references name a nonzero region. The executable image uses
+    /// region zero, and immediates have no region regardless of their bits.
+    pub(crate) fn is_frozen(self) -> bool {
+        Vm::image_value(self) && region_of(self.payload()) != 0
+    }
+}
+
 // The encoding.
 
 use codec::{Reader, Writer};
@@ -667,12 +675,6 @@ impl Vm {
             });
         }
         self.list_value(&items)
-    }
-
-    /// Whether V is frozen: in a region this module made (never the
-    /// executable image, whose values are `Fixed`).
-    pub(crate) fn frozen(v: Value) -> bool {
-        Self::image_value(v) && region_of(v.payload()) != 0
     }
 
     /// ROOT's graph as bytes of the encoding, or the first refusal.
