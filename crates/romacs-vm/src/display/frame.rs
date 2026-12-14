@@ -1,179 +1,14 @@
-//! Frame and child-frame snapshots, text animations, pane chrome, cursor/style
+//! Frame and child-frame snapshots, pane chrome, cursor/style
 //! extraction, font selection/alternative/fontset state, and diagnostics.
 #[cfg(test)]
 use super::BUSY_COLOR_RESOLUTIONS;
-use crate::{Result, Value, Vm, coordinates, data::Object, prim};
-use romacs_layout_input::{Face, FaceHandle};
+use crate::{Result, Value, Vm, data::Object, prim};
+use romacs_display_protocol::px;
+use romacs_layout_input::{Face, FaceHandle, Style};
+
+mod animation;
 
 impl Vm {
-    /// The text animations the display draws over the frame being frozen
-    /// (`romacs_display_protocol::text_animation`): `romacs-animate--elements`,
-    /// which lisp/ui/romacs-animate.el keeps, a list of (KEY WINDOW BUFFER
-    /// START COLS ROWS FPS MOVING KIND), each while WINDOW is live and shows
-    /// BUFFER, keyed by KEY and WINDOW.  START is the buffer position (or
-    /// marker) where the block's first row begins.  MOVING is t, nil (held
-    /// where it is) or `still` (motion is off: its still frame).  KIND is
-    /// (logo CELL-ASPECT EPOCH [RIBBON-FACE]), (working WORK EPOCH FACE BEATS), or one a
-    /// GPU draws over the block from START's character on
-    /// (`text_overlay_kind`).
-    /// They travel with the frame, so each frame the display shows says
-    /// which animations it has: none once the buffer is no longer shown.
-    /// The block's row in WINDOW is counted here, from the window start
-    /// this frame's redisplay chose: a command that scrolls (M->, C-v,
-    /// recenter) moves the start after Lisp's hooks have run, so no Lisp
-    /// can know it.  A block out of the window's rows holds its motion.
-    pub fn text_animations(&mut self) -> Result<Vec<(u64, romacs_display_protocol::text_animation::TextAnimation)>> {
-        use romacs_display_protocol::text_animation::{TextAnimation, TextAnimationKind};
-        let slot = self.known_slot(crate::known::Known::AnimateElements);
-        let list = self.variable_value(slot).unwrap_or(Value::NIL);
-        if list == Value::NIL || list == Value::UNBOUND { return Ok(vec![]); }
-        let natural = |v: Value| v.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or("natural number required");
-        let still = self.intern("still");
-        let mut animations = vec![];
-        for entry in self.list_values(list)? {
-            let fields = self.list_values(entry)?;
-            let [key, window, buffer, start, cols, rows, fps, moving, kind] = fields[..] else { return Err("bad text animation entry".into()) };
-            let shown = match self.object_if(window) {
-                Some(Object::Window(w)) => w.buffer == buffer,
-                _ => false,
-            };
-            if !shown { continue; }
-            let rows = natural(rows)? as u32;
-            // A marker of the caller's, read as this frame freezes: one
-            // detached or in another buffer places nothing.
-            let start = match start.integer_value() {
-                Some(n) => n,
-                None => {
-                    if self.marker(start)?.buffer != buffer { continue; }
-                    match self.marker_position_value(start)?.integer_value() { Some(n) => n, None => continue }
-                }
-            };
-            let (top, in_view) = self.text_animation_row(window, start, rows)?;
-            let kind = self.text_animation_kind(kind)?;
-            // Keyed by animation and window: each window showing one has its
-            // own motion.
-            let window = self.window(window)?.id;
-            // A working thread, or a kind drawn over the text, is placed by
-            // the host where its layout lays START: a byte of the text it published.
-            let anchor = match kind {
-                TextAnimationKind::Working { .. } | TextAnimationKind::Mark { .. } | TextAnimationKind::RuleSweep { .. }
-                | TextAnimationKind::Flash { .. } | TextAnimationKind::Beacon { .. } => {
-                    let byte = self.shown_text(buffer).ok().and_then(|b| {
-                        let pos = (start.max(1) as usize - 1).min(b.len_chars());
-                        b.byte_of_char(coordinates::CharOffset(pos)).ok().map(|o| o.0)
-                    });
-                    match byte.and_then(|byte| self.display_state.published_byte(window, byte)) { Some(a) => Some(a), None => continue }
-                }
-                _ => None,
-            };
-            animations.push(((natural(key)? << 32) | (window & 0xffff_ffff), TextAnimation {
-                window, top, cols: natural(cols)? as u32, rows, anchor, rise: None, row_byte: None,
-                fps: natural(fps)? as u32, moving: (anchor.is_some() || in_view) && moving != Value::NIL && moving != still,
-                still: moving == still, kind,
-            }));
-        }
-        Ok(animations)
-    }
-    /// The kind of a text animation entry, KIND: (logo CELL-ASPECT EPOCH [RIBBON-FACE]) or
-    /// (working WORK EPOCH FACE BEATS), its faces read as this frame
-    /// freezes, so a theme switch recolours it.
-    fn text_animation_kind(&mut self, kind: Value) -> Result<romacs_display_protocol::text_animation::TextAnimationKind> {
-        use romacs_display_protocol::text_animation::TextAnimationKind;
-        let natural = |v: Value| v.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or("natural number required");
-        let logo = self.intern("logo");
-        let working = self.intern("working");
-        Ok(match self.list_values(kind)?[..] {
-            [head, cell_aspect, epoch, ref ribbon @ ..] if head == logo && ribbon.len() <= 1 => {
-                let cell_aspect = match (cell_aspect.integer_value(), self.object_if(cell_aspect)) {
-                    (Some(n), _) => n as f64,
-                    (None, Some(Object::Float(f))) => *f,
-                    _ => return Err("number required".into()),
-                };
-                // Its colours are faces, so the landing follows the theme.
-                let colours = romacs_display_protocol::text_animation::LogoColours {
-                    mark: self.display_face("romacs-landing-mark")?.foreground,
-                    word: self.display_face("romacs-landing-word")?.foreground,
-                    ribbon: ribbon.first().map(|face| {
-                        let name = self.symbol_name_of(*face).ok_or("face symbol required")?;
-                        self.display_face(&name).map(|f| f.foreground)
-                    }).transpose()?,
-                };
-                TextAnimationKind::Logo { cell_aspect, epoch: natural(epoch)?, colours }
-            }
-            // (working WORK EPOCH FACE BEATS): lisp/ui/romacs-working.el's
-            // thread, in FACE's foreground.
-            [head, work, epoch, face, beats] if head == working => {
-                use romacs_logo::working::Work;
-                let work = match self.symbol_name_of(work).as_deref() {
-                    Some("running") => Work::Running,
-                    Some("waiting") => Work::Waiting,
-                    Some("failed") => Work::Failed,
-                    _ => Work::Idle,
-                };
-                let face = self.symbol_name_of(face).ok_or("face symbol required")?;
-                TextAnimationKind::Working { work, beats: natural(beats)?, epoch: natural(epoch)?,
-                                             colour: self.display_face(&face)?.foreground,
-                                             bead: self.display_face("default")?.foreground }
-            }
-            ref items => self.text_overlay_kind(items)?.ok_or("bad text animation kind")?,
-        })
-    }
-    /// The kind ITEMS (a kind's head and arguments) name among those a GPU
-    /// draws over the block (`TextAnimationKind::overlaid'), their faces'
-    /// foregrounds read as this frame freezes: (mark STYLE EPOCH FACE
-    /// ACCENT-FACE), STYLE `glitch', `fade' or `spin'; (rule-sweep EPOCH
-    /// FACE ACCENT-FACE LOOPING); (flash EPOCH FACE DURATION-MS), 240 ms
-    /// when DURATION-MS is nil; (beacon EPOCH FACE).  None for another.
-    fn text_overlay_kind(&mut self, items: &[Value]) -> Result<Option<romacs_display_protocol::text_animation::TextAnimationKind>> {
-        use romacs_display_protocol::text_animation::{MarkStyle, TextAnimationKind};
-        let natural = |v: Value| v.integer_value().and_then(|n| u64::try_from(n).ok()).ok_or("natural number required");
-        let Some((&head, args)) = items.split_first() else { return Ok(None) };
-        let head = self.symbol_name_of(head).unwrap_or_default();
-        Ok(Some(match (head.as_str(), args) {
-            ("mark", &[style, epoch, face, accent]) => {
-                let style = match self.symbol_name_of(style).as_deref() {
-                    Some("fade") => MarkStyle::Fade,
-                    Some("spin") => MarkStyle::Spin,
-                    _ => MarkStyle::Glitch,
-                };
-                TextAnimationKind::Mark { style, epoch: natural(epoch)?, colour: self.face_colour(face)?, accent: self.face_colour(accent)? }
-            }
-            ("rule-sweep", &[epoch, face, accent, looping]) => TextAnimationKind::RuleSweep {
-                epoch: natural(epoch)?, colour: self.face_colour(face)?, accent: self.face_colour(accent)?, looping: looping != Value::NIL,
-            },
-            ("flash", &[epoch, face, duration]) => TextAnimationKind::Flash {
-                epoch: natural(epoch)?, colour: self.face_colour(face)?,
-                duration_ms: if duration == Value::NIL { 240 } else { u32::try_from(natural(duration)?).unwrap_or(u32::MAX) },
-            },
-            ("beacon", &[epoch, face]) => TextAnimationKind::Beacon { epoch: natural(epoch)?, colour: self.face_colour(face)? },
-            _ => return Ok(None),
-        }))
-    }
-    /// FACE's foreground as this frame freezes, FACE a face symbol.
-    fn face_colour(&mut self, face: Value) -> Result<[u8; 3]> {
-        let face = self.symbol_name_of(face).ok_or("face symbol required")?;
-        Ok(self.display_face(&face)?.foreground)
-    }
-    /// The visual row of WINDOW where a block of ROWS lines starting at
-    /// buffer position START begins, counted in lines from the window's
-    /// start (negative above it), and whether any of its rows is in the
-    /// window.  Counts at most the lines that decide that.
-    fn text_animation_row(&mut self, window: Value, start: i64, rows: u32) -> Result<(i32, bool)> {
-        let w = self.window(window)?;
-        let (buffer, marker) = (w.buffer, w.start);
-        let window_rows = w.height / self.window_state.line.max(1);
-        let window_start = self.marker_position_value(marker)?.integer_value().unwrap_or(1);
-        let Ok(b) = self.shown_text(buffer) else { return Err("buffer required".into()) };
-        let byte = |pos: i64| -> Result<usize> {
-            let pos = (pos.max(1) as usize - 1).min(b.len_chars());
-            Ok(b.byte_of_char(coordinates::CharOffset(pos))?.0)
-        };
-        let (from, to) = (byte(start.min(window_start))?, byte(start.max(window_start))?);
-        let limit = rows.max(window_rows) as usize;
-        let lines = crate::window::newlines(b, from, to, limit) as i32;
-        let top = if start <= window_start { -lines } else { lines };
-        Ok((top, -top < rows.cast_signed() && top < window_rows.cast_signed()))
-    }
     /// The selected top-level frame at the start of a host redisplay.
     pub(crate) fn freeze_host_frame(&mut self) -> (std::time::Instant, Result<romacs_layout_input::FrameSnapshot>) {
         // REENTRY(show_peers, clean): no Lisp values are held across peer callbacks
@@ -189,6 +24,9 @@ impl Vm {
     }
     /// Freeze every live leaf and the inactive minibuffer of the selected
     /// frame's top-level frame, WIDTH by HEIGHT; no heap handles escape.
+    ///
+    /// # Errors
+    /// Returns an error if redisplay or conversion of the selected frame fails.
     pub fn frame_snapshot(&mut self, width: u32, height: u32) -> Result<romacs_layout_input::FrameSnapshot> {
         self.ensure_windows()?;
         let mut frame = self.selected_root_id();
@@ -270,10 +108,8 @@ impl Vm {
     pub(crate) fn pane_chrome(&mut self, frame: Value) -> Result<romacs_layout_input::FrameChrome> {
         let radius = self.frame_parameter_of(frame, "romacs-pane-radius")?
             .and_then(Value::integer_value).and_then(|r| u32::try_from(r).ok()).unwrap_or(0);
-        let dim = match self.frame_parameter_of(frame, "romacs-pane-dim")? {
-            Some(v) => match self.object_if(v) { Some(Object::Float(f)) => *f as f32, _ => v.integer_value().unwrap_or(0) as f32 },
-            None => 0.0,
-        }.clamp(0.0, 1.0);
+        let dim = self.frame_parameter_of(frame, "romacs-pane-dim")?
+            .and_then(|v| self.style_number(v)).unwrap_or(0.0).clamp(0.0, 1.0);
         // The edge and hairline are faces, so they follow every theme and
         // face change; only a frame that asks for pane chrome draws them.
         let drawn = self.frame_parameter_of(frame, "romacs-pane-chrome")?.is_some_and(|v| v != Value::NIL);
@@ -357,33 +193,36 @@ impl Vm {
             Err(_) => CursorKind::specified(name(self, value), None),
         }
     }
+    fn style_number(&self, v: Value) -> Option<f32> {
+        match self.object_if(v) {
+            Some(Object::Float(f)) => Some(px::narrow(*f)),
+            _ => v.integer_value().map(px::signed),
+        }
+    }
+
     /// FRAME's material (`romacs-style`), a vector of its numbers
     /// (`romacs-style--wire`), else the `flat` style.
-    fn frame_style(&mut self, frame: Value) -> Result<romacs_layout_input::Style> {
+    fn frame_style(&mut self, frame: Value) -> Result<Style> {
         let value = self.frame_parameter_of(frame, "romacs-style")?;
-        let Some(Object::Vector(slots)) = value.and_then(|v| self.object_if(v)) else { return Ok(Default::default()) };
-        let &[layer, band, reach, drop, opacity, glow_reach, glow_opacity] = &slots[..] else { return Ok(Default::default()) };
-        let number = |v: Value| match self.object_if(v) {
-            Some(Object::Float(f)) => Some(*f as f32),
-            _ => v.integer_value().map(|n| n as f32),
-        };
-        let numbers = [layer, band, reach, drop, opacity, glow_reach, glow_opacity].map(number);
+        let Some(Object::Vector(slots)) = value.and_then(|v| self.object_if(v)) else { return Ok(Style::default()) };
+        let Ok(values) = <&[Value; 7]>::try_from(slots.as_slice()) else { return Ok(Style::default()) };
+        let numbers = values.map(|v| self.style_number(v));
         let [Some(layer_radius), Some(band_radius), Some(reach), Some(drop), Some(opacity), Some(glow_reach), Some(glow_opacity)] = numbers
-        else { return Ok(Default::default()) };
-        Ok(romacs_layout_input::Style { layer_radius, band_radius, shadow: [reach, drop, opacity], glow: [glow_reach, glow_opacity] })
+        else { return Ok(Style::default()) };
+        Ok(Style { layer_radius, band_radius, shadow: [reach, drop, opacity], glow: [glow_reach, glow_opacity] })
     }
     /// FRAME's parameter NAME when it names a colour.
     fn frame_colour_parameter(&mut self, frame: Value, name: &str) -> Result<Option<[u8; 3]>> {
         let value = self.frame_parameter_of(frame, name)?;
         let Some(text) = value.and_then(|v| self.source_string_if(v)) else { return Ok(None) };
-        Ok(romacs_display_protocol::x11_colors::x11_color_value(text).map(|(r, g, b)| [r, g, b]))
+        Ok(romacs_display_protocol::x11_color_value(text).map(Into::into))
     }
     /// FRAME's parameter NAME when it is a `#RRGGBB` colour.
     fn frame_hex_parameter(&mut self, frame: Value, name: &str) -> Result<Option<[u8; 3]>> {
         let value = self.frame_parameter_of(frame, name)?;
         let Some(text) = value.and_then(|v| self.source_string_if(v)) else { return Ok(None) };
-        let hex = text.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()));
-        Ok(hex.map(|h| std::array::from_fn(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap())))
+        if !text.starts_with('#') || text.len() != 7 { return Ok(None); }
+        Ok(romacs_display_protocol::x11_color_value(text).map(Into::into))
     }
     /// Every shown descendant of the top-level frame whose id is TOP,
     /// lowest first: a visible frame whose ancestors are visible, placed in
@@ -437,7 +276,7 @@ impl Vm {
         let border_color = if edge.background == default.background { default.foreground } else { edge.background };
         // A number is the layer's own; `t' is the style's, whichever is in force now.
         let radius = match self.frame_parameter_of(frame, "romacs-layer-radius")? {
-            Some(Value::TRUE) => style.layer_radius as u32,
+            Some(Value::TRUE) => px::extent(style.layer_radius),
             value => value.and_then(Value::integer_value).and_then(|r| u32::try_from(r).ok()).unwrap_or(0),
         };
         let (background, glow) = self.child_frame_layer_colors(frame, radius, default.background)?;
@@ -456,7 +295,7 @@ impl Vm {
         let mini = if hosts { Some(self.window(self.frame(self.top_frame(frame))?.minibuffer)?.id) } else { None };
         let mut windows = self.snapshot_leaves(self.leaf_ids(root)?, false)?;
         if let Some(mini) = mini {
-            *echo_plate = Some((background, radius as f32));
+            *echo_plate = Some((background, px::of(radius)));
             let local = |n: u32, origin: i32| u32::try_from(i64::from(n) - i64::from(origin)).unwrap_or(0);
             windows.extend(self.snapshot_leaves(vec![mini], false)?.into_iter().map(|placed|
                 romacs_layout_input::PlacedWindowSnapshot { x: local(placed.x, x), y: local(placed.y, y), ..placed }));
@@ -507,14 +346,20 @@ impl Vm {
         }
         let (tick, charsets) = (self.charsets.ordered_tick, &self.charsets);
         let (state, changed) = self.display_state.fontsets.state(tick, || {
-            let rank: std::collections::HashMap<u32, u32> = charsets.ordered.iter().take_while(|&&id| Some(id) != charsets.non_preferred_head)
-                .enumerate().map(|(rank, &id)| (id as u32, rank as u32)).collect();
-            let preferred = rank.len() as u32;
+            // The fontset protocol only names 32-bit charset ids.
+            let rank: std::collections::HashMap<_, _> = charsets.ordered.iter()
+                .take_while(|&&id| Some(id) != charsets.non_preferred_head)
+                .filter_map(|&id| u32::try_from(id).ok()).zip(0_u32..).collect();
+            let preferred = u32::try_from(rank.len()).unwrap_or(u32::MAX);
             (rank, preferred)
         });
         if changed { self.with_window_system_host(|host| host.set_fontsets(std::sync::Arc::clone(&state))); }
         state
     }
+    /// The current alternative font families, including in-place Lisp edits.
+    ///
+    /// # Errors
+    /// Rejects circular or improper lists and non-symbol family names.
     pub fn font_alternative_state(&mut self) -> Result<romacs_layout_input::FontAlternativeState> {
         fn spine(vm: &Vm, original: Value) -> Result<Vec<Value>> {
             let mut seen = std::collections::HashSet::new();
@@ -633,6 +478,10 @@ impl Vm {
     pub fn font_selection_state(&self) -> romacs_layout_input::FontSelectionState {
         self.display_state.font_selection_order
     }
+    /// The default face as realized for the painted frame.
+    ///
+    /// # Errors
+    /// Returns an error if the frame has no usable default face.
     pub fn display_default_face(&self) -> Result<Face> {
         self.snapshot_face("default")
     }

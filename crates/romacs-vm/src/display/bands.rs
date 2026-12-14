@@ -1,6 +1,8 @@
 //! Mode-line and header-line band formatting, `format-mode-line`, band slice
 //! conversion, stretch resolution, and band face selection.
 use super::{FaceTable, TableRef, mode_line};
+use std::fmt::Write;
+use std::collections::hash_map::Entry;
 use crate::{Form, Result, Value, Vm, coordinates::ByteOffset, data::{self, Object}, properties::Key};
 use romacs_layout_input::{BandStretches, FaceHandle, FaceRun, Stretch, StretchWidth, TextSlice};
 
@@ -58,7 +60,7 @@ pub(super) fn shown_band<T>(text: &str, runs: Ranged<T>, spaces: &[(std::ops::Ra
         }
         match c {
             '\u{0}'..='\u{1f}' | '\u{7f}' => { shown.push('^'); shown.push(char::from((c as u8) ^ 0x40)); }
-            c if c.is_control() => shown.push_str(&format!("\\{:o}", c as u32)),
+            c if c.is_control() => { let _ = write!(shown, "\\{:o}", u32::from(c)); }
             c => shown.push(c),
         }
     }
@@ -106,16 +108,19 @@ impl Vm {
     }
     // A format can call format-mode-line again from :eval. Each call roots
     // its window, buffer and saved selection in slots of its own depth.
-    #[inline(always)]
     fn format_mode_line_roots(&mut self, window: Value, buffer: Value, face: Value) -> Result<[usize; 5]> {
-        let depth = (0..).find(|d| { let slot = self.slot(&format!("#:vm2-format-mode-line-{d}")); self.var(slot) == Value::UNBOUND }).unwrap();
+        // Each occupied depth has a distinct slot. One more must be free.
+        let depth = (0..=self.slots.len()).find(|d| {
+            let slot = self.slot(&format!("#:vm2-format-mode-line-{d}"));
+            self.var(slot) == Value::UNBOUND
+        }).ok_or("no free mode line root")?;
         let slots = ["", "-buffer", "-face", "-selected", "-current"]
             .map(|suffix| self.slot(&format!("#:vm2-format-mode-line-{depth}{suffix}")));
         let [root, buffer_slot, face_slot, saved_window, saved_buffer] = slots;
+        let selected = self.selected_window_value()?;
         self.set_var(root, window);
         self.set_var(buffer_slot, buffer);
         self.set_var(face_slot, face);
-        let selected = self.selected_window_value()?;
         self.set_var(saved_window, selected);
         self.set_var(saved_buffer, self.buffer_cell());
         Ok(slots)
@@ -135,10 +140,10 @@ impl Vm {
             return Err(self.signal_error("wrong-type-argument", &[predicate, window], "Wrong type argument: windowp".into()));
         }
         // GNU's `w->contents': an internal window's first child.
-        let buffer = if buffer != Value::NIL { buffer } else {
+        let buffer = if buffer == Value::NIL {
             let w = self.window(window)?;
             w.children.first().copied().unwrap_or(w.buffer)
-        };
+        } else { buffer };
         if !matches!(self.object_if(buffer), Some(Object::Buffer(_) | Object::ByteBuffer(_))) {
             let predicate = self.intern("bufferp");
             return Err(self.signal_error("wrong-type-argument", &[predicate, buffer], "Wrong type argument: bufferp".into()));
@@ -177,7 +182,6 @@ impl Vm {
         let [root, buffer_slot, face_slot, saved_window, saved_buffer] =
             self.format_mode_line_roots(window, buffer, face)?;
         let format = self.mode_line_form(format);
-        self.display_state.formatting_band += 1;
         let outcome = (|| {
             let [_, below] = self.window_dividers(window)?;
             let height = self.window(window)?.height.saturating_sub(self.window_state.line + below);
@@ -187,7 +191,6 @@ impl Vm {
             let state = self.mode_line_state(root, buffer_slot, height)?;
             self.mode_line_expand(&format, &state, target)
         })();
-        self.display_state.formatting_band -= 1;
         // unwind_format_mode_line: the old selection, if it lives, then the old current buffer.
         let old = self.var(saved_window);
         if self.window(old).is_ok_and(super::super::window::Window::live) { self.select_window_value(old, false)?; }
@@ -299,9 +302,9 @@ impl Vm {
                 for (name, form) in projected.iter() {
                     let property = self.intern_property_key(name);
                     let key = (std::sync::Arc::as_ptr(form), *name);
-                    let value = match made.get(&key) {
-                        Some(&value) => value,
-                        None => { let value = self.ml_prop_value(form)?; made.insert(key, value); value }
+                    let value = match made.entry(key) {
+                        Entry::Occupied(entry) => *entry.get(),
+                        Entry::Vacant(entry) => *entry.insert(self.ml_prop_value(form)?),
                     };
                     self.put_mode_line_prop(self.var(slot), range.start..range.end, property, value)?;
                 }
@@ -342,13 +345,13 @@ impl Vm {
         self.mirror_shown(buffer)?;
         // `buffer-name', not a search of every symbol for its registry slot.
         let buffer_name = self.buffer_state(buffer)?.name.clone().unwrap_or_default();
-        let start = self.marker_position_value(self.window(window)?.start)?.integer_value().unwrap_or(1) as usize;
+        let start = self.marker_position_value(self.window(window)?.start)?.index_value().unwrap_or(1);
         // A buffer the window does not show (`format-mode-line' BUFFER)
         // stands at its own point.
         let point = if self.window(window)?.buffer == buffer {
-            self.window_point_value(window)?.as_integer()? as usize
+            self.window_point_value(window)?.index_value().ok_or("integer required")?
         } else {
-            self.buffer_point_position(buffer)? as usize
+            usize::try_from(self.buffer_point_position(buffer)?).map_err(|_| "position out of range")?
         };
         let rule = self.width_rule()?;
         let (_, displayed) = self.window_rows(text_height);
@@ -356,8 +359,7 @@ impl Vm {
         let frame_cols = (frame_width / self.window_state.column.max(1)).max(1) as usize;
         // keyboard.el's Frecursive_edit keeps it.
         let command_loop_level = self.names.get("romacs--command-loop-level")
-            .and_then(|&slot| self.var(slot).integer_value())
-            .map_or(0, |level| level.max(0) as usize);
+            .and_then(|&slot| self.var(slot).index_value()).unwrap_or(0);
         let Ok(b) = self.shown_text(buffer) else {
             return Err("Unicode display buffer required".into());
         };

@@ -124,16 +124,16 @@ impl Vm {
         })
     }
 
-    pub(super) fn sync_bar_icons(&mut self, state: &mut BarState) -> Result<()> {
+    pub(super) fn sync_bar_icons(&mut self, state: &mut BarState) {
         let key = self.known_var(Known::RomacsPaneHeaderIconEpoch).0;
-        if state.icon_epoch == key { return Ok(()); }
+        if state.icon_epoch == key { return; }
         state.icons = Default::default();
         let vec_v = self.known_var(Known::RomacsPaneHeaderIcons);
         if let Some(Object::Vector(v)) = self.object_if(vec_v) {
-            let elems: Vec<Value> = v.iter().take(7).copied().collect();
-            for (slot, val) in state.icons.iter_mut().zip(elems) { if let Some(s) = self.str_view(val) { *slot = String::from_utf8_lossy(s.bytes()).into_owned(); } }
+            for (icon, &value) in state.icons.iter_mut().zip(v) {
+                if let Some(s) = self.str_view(value) { *icon = String::from_utf8_lossy(s.bytes()).into_owned(); }
+            }
         }
         state.icon_epoch = key;
-        Ok(())
     }
 }

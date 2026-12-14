@@ -12,9 +12,31 @@
 //! `KIND` `filled`, `ring` or `match` (anything else draws no node), and
 //! each `FACE`'s foreground in the window gives its colour, the default
 //! face's when it names none.
-use super::{unsupported, Elem, Method, Origin, Shape, Source, R};
+use super::{unsupported, Method, Origin, Shape, Source, R};
+use crate::prim::Kind;
+use romacs_display_protocol::px;
 use crate::Value;
 use romacs_layout_input::{FaceHandle, TreeConnector, TreeNodeKind};
+
+/// A width never counts the line-number gutter. An alignment counts it
+/// once, before the first number or when anchored to the left or center.
+enum Alignment {
+    Width,
+    Left,
+    AfterGutter,
+    Anchored(i64),
+}
+
+impl Alignment {
+    fn take_gutter(&mut self, width: i64) -> f64 {
+        if matches!(self, Self::Left) {
+            *self = Self::AfterGutter;
+            px::signed64(width)
+        } else {
+            0.0
+        }
+    }
+}
 
 impl Source<'_, '_> {
     /// `spec`'s stretch in a header or mode line (`Leaf::band_stretches`): a
@@ -27,9 +49,9 @@ impl Source<'_, '_> {
         if self.leaf.pair(spec).is_none_or(|(car, _)| car != s.space) { return None; }
         let plist = self.leaf.pair(spec).map_or(Value::NIL, |(_, p)| p);
         let column = self.view.column;
-        if self.plist_get(plist, s.width) == Value::NIL
-            && let Some(factor) = self.leaf.number_value(self.plist_get(plist, s.relative_width)).filter(|&f| f > 0.0) {
-            return Some(StretchWidth::Width { width: (factor * column as f64) as i64, zero_ok: false });
+        if self.leaf.plist_value(plist, s.width) == Value::NIL
+            && let Some(factor) = self.leaf.number_value(self.leaf.plist_value(plist, s.relative_width)).filter(|&f| f > 0.0) {
+            return Some(StretchWidth::Width { width: px::truncate64(factor * px::signed64(column)), zero_ok: false });
         }
         let origin = Origin { charpos: self.view.begv, string: Value::NIL, strpos: None, from_display: true, text_area: true, whitespace_under: false };
         Some(match self.stretch_shape(spec, origin) {
@@ -49,14 +71,14 @@ impl Source<'_, '_> {
         let plist = self.leaf.pair(spec).map_or(Value::NIL, |(_, p)| p);
         for key in [":height", ":relative-height", ":ascent"] {
             let key = self.leaf.intern(key);
-            if self.plist_get(plist, key) != Value::NIL { return Err(unsupported("of a space with its own height in a displayed window")); }
+            if self.leaf.plist_value(plist, key) != Value::NIL { return Err(unsupported("of a space with its own height in a displayed window")); }
         }
         let rule = self.stretch_rule(plist);
-        let width = self.plist_get(plist, s.width);
-        if width != Value::NIL && let Some(tem) = self.pixels(width, None)? {
-            return Ok(Shape::Stretch { width: tem as i64, zero_ok: true, rule });
+        let width = self.leaf.plist_value(plist, s.width);
+        if width != Value::NIL && let Some(tem) = self.pixels(width, &mut Alignment::Width)? {
+            return Ok(Shape::Stretch { width: px::truncate64(tem), zero_ok: true, rule });
         }
-        let relative = self.plist_get(plist, s.relative_width);
+        let relative = self.leaf.plist_value(plist, s.relative_width);
         if let Some(factor) = self.leaf.number_value(relative).filter(|&f| f > 0.0) {
             let c = if origin.string == Value::NIL { self.char_at(self.leaf.buffer_byte(self.view.buffer, origin.charpos)?) }
                 else { self.leaf.vm.str_view_from(origin.string, origin.strpos.unwrap_or(0)).and_then(|v| v.chars().next()).unwrap_or(0x20) };
@@ -64,13 +86,15 @@ impl Source<'_, '_> {
             if c == 0x09 || c == 0x0a { return Err(unsupported("of a space of relative width in a displayed window")); }
             return Ok(Shape::RelativeStretch { factor, c });
         }
-        let align = self.plist_get(plist, s.align_to);
+        let align = self.leaf.plist_value(plist, s.align_to);
         if align != Value::NIL {
-            let mut anchor = -1;
-            self.lnum_added = false;
-            if let Some(tem) = self.pixels(align, Some(&mut anchor))? {
-                let base = if anchor < 0 { 0 } else { anchor - self.view.left_margin };
-                return Ok(Shape::Align { target: tem as i64 + base, rule });
+            let mut alignment = Alignment::Left;
+            if let Some(offset) = self.pixels(align, &mut alignment)? {
+                let base = match alignment {
+                    Alignment::Anchored(x) => x - self.view.left_margin,
+                    _ => 0,
+                };
+                return Ok(Shape::Align { target: px::truncate64(offset).saturating_add(base), rule });
             }
         }
         // FRAME_COLUMN_WIDTH: one column.
@@ -91,16 +115,15 @@ impl Source<'_, '_> {
         let plist = self.leaf.pair(spec).map_or(Value::NIL, |(_, p)| p);
         let width = self.tree_get(plist, ":width").integer_value().filter(|&w| w >= 0).unwrap_or(self.view.column);
         let tree = self.tree_connector(plist)?;
-        let at = u32::try_from(self.trees.len()).unwrap_or(u32::MAX);
+        let at = self.trees.len();
         self.trees.push(tree);
-        self.emit(Elem { shape: Shape::Tree { width, at }, method: Method::Stretch, charpos: origin.charpos, whitespace: origin.whitespace_under,
-            text_area, strpos: origin.strpos, from_display: origin.from_display, object: origin.string, ellipsis: None, face: None });
+        self.emit(Origin { text_area, ..origin }.element(Shape::Tree { width, at }, Method::Stretch));
         Ok(())
     }
 
     /// The tree a `Shape::Tree` draws.
-    pub(in crate::prim::leaf) fn tree(&self, at: u32) -> TreeConnector {
-        self.trees.get(at as usize).copied().unwrap_or_default()
+    pub(in crate::prim::leaf) fn tree(&self, at: usize) -> TreeConnector {
+        self.trees.get(at).copied().unwrap_or_default()
     }
 
     /// The connector `plist` describes.
@@ -132,7 +155,7 @@ impl Source<'_, '_> {
     /// KEY's value in PLIST.
     fn tree_get(&mut self, plist: Value, key: &str) -> Value {
         let key = self.leaf.intern(key);
-        self.plist_get(plist, key)
+        self.leaf.plist_value(plist, key)
     }
 
     /// KEY's lanes in PLIST as an integer bitmask.
@@ -149,5 +172,78 @@ impl Source<'_, '_> {
         let table = vm.display_state.table(&table);
         let default = table.face(FaceHandle(0)).foreground;
         Ok(names.map(|name| name.and_then(|name| vm.named(table, &name)).map_or(default, |face| table.face(face).foreground)))
+    }
+
+    /// A window element used as an alignment anchor, or its width once
+    /// anchored. The host has no scroll bars and counts no fringe width.
+    fn window_element(&self, prop: Value, alignment: &mut Alignment) -> Option<f64> {
+        let s = &self.syms;
+        let v = &self.view;
+        if prop == s.text { return Some(px::signed64(v.box_width - v.lnum)); }
+        if matches!(alignment, Alignment::Left | Alignment::AfterGutter) {
+            let once = if matches!(alignment, Alignment::Left) { v.lnum } else { 0 };
+            let right = v.left_margin + v.box_width;
+            let elements = [
+                (s.left, v.left_margin + once), (s.right, right),
+                (s.center, v.left_margin + i64::midpoint(once, v.box_width)),
+                (s.left_fringe, v.left_margin), (s.right_fringe, right),
+                (s.left_margin, 0), (s.right_margin, right),
+                (s.scroll_bar, right + v.right_margin),
+            ];
+            let &(_, x) = elements.iter().find(|(k, _)| *k == prop)?;
+            *alignment = Alignment::Anchored(x);
+            return Some(0.0);
+        }
+        let widths = [(s.left_fringe, 0), (s.right_fringe, 0), (s.left_margin, v.left_margin),
+                      (s.right_margin, v.right_margin), (s.scroll_bar, 0)];
+        widths.iter().find(|(k, _)| *k == prop).map(|&(_, w)| px::signed64(w))
+    }
+
+    /// `calc_pixel_width_or_height`: numbers count columns, `(N)` counts
+    /// pixels. An `:align-to` expression shares its anchor across terms.
+    fn pixels(&mut self, mut prop: Value, alignment: &mut Alignment) -> R<Option<f64>> {
+        let s = self.syms;
+        if prop == Value::NIL { return Ok(Some(0.0)); }
+        if self.leaf.kind(prop) == Kind::Symbol {
+            let name = self.leaf.symbol_name(prop)?;
+            if ["in", "mm", "cm"].contains(&name.as_str()) { return Err(unsupported("of a display width in physical units")); }
+            if prop == s.height || prop == s.width { return Err(unsupported("of a font-relative display width in a displayed window")); }
+            if let Some(width) = self.window_element(prop, alignment) { return Ok(Some(width)); }
+            self.leaf.vm.note_unknown();
+            prop = self.leaf.variable_value(prop)?.unwrap_or(Value::NIL);
+        }
+        if let Some(n) = self.leaf.number_value(prop) {
+            return Ok(Some(n * px::signed64(self.view.column) + alignment.take_gutter(self.view.lnum)));
+        }
+        let Some((mut car, cdr)) = self.leaf.pair(prop) else { return Ok(None) };
+        if car == s.image && self.leaf.vm.window_system_open() && let Some(spec) = self.leaf.image_spec(prop)? {
+            self.leaf.vm.note_unknown();
+            let env = self.leaf.image_env(Value::NIL)?;
+            let (_, entry, _) = self.leaf.image_lookup_display(&spec, &env)?;
+            return Ok(Some(f64::from(entry.facts.width)));
+        }
+        if self.leaf.kind(car) == Kind::Symbol {
+            if car == s.plus || car == s.minus {
+                return self.pixel_sum(cdr, car == s.minus, alignment);
+            }
+            self.leaf.vm.note_unknown();
+            car = self.leaf.variable_value(car)?.unwrap_or(Value::NIL);
+        }
+        let Some(units) = self.leaf.number_value(car) else { return Ok(None) };
+        // (NUM . UNIT): the line number counted before UNIT's measure.
+        let offset = alignment.take_gutter(self.view.lnum);
+        if cdr == Value::NIL { return Ok(Some(units + offset)); }
+        Ok(self.pixels(cdr, alignment)?.map(|factor| units * factor + offset))
+    }
+
+    fn pixel_sum(&mut self, terms: Value, subtract: bool, alignment: &mut Alignment) -> R<Option<f64>> {
+        let mut total = 0.0;
+        for (i, term) in self.leaf.vm.list_values(terms).unwrap_or_default().into_iter().enumerate() {
+            let Some(value) = self.pixels(term, alignment)? else { return Ok(None) };
+            if i == 0 { total = value; }
+            else if subtract { total -= value; }
+            else { total += value; }
+        }
+        Ok(Some(total))
     }
 }

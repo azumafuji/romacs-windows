@@ -1,5 +1,6 @@
 //! G1a's single VM-owned frame/window. Only owned data leaves this module.
 use crate::{coordinates::ByteOffset, Result, Value, Vm};
+use std::collections::{BTreeMap, HashMap};
 #[cfg(test)]
 #[path = "display_tests.rs"]
 mod tests;
@@ -8,7 +9,7 @@ mod mode_line;
 /// Each pane header's last expansion, by its window's id
 /// (`Vm::pane_headers_snapshot`).
 #[derive(Default)]
-pub(crate) struct HeaderParts(std::collections::HashMap<u64, pane_header::HeaderRecord>);
+pub(crate) struct HeaderParts(HashMap<u64, pane_header::HeaderRecord>);
 impl HeaderParts {
     pub(crate) fn forget(&mut self, id: u64) { self.0.remove(&id); }
     pub(crate) fn is_empty(&self) -> bool { self.0.is_empty() }
@@ -65,7 +66,7 @@ pub(super) struct DisplayState {
     base: Base,
     /// A face's function `:height` as its value over the default height when
     /// it was set (VM2-FACEFN1): realising a face runs no Lisp.
-    pub(super) face_heights: std::collections::BTreeMap<String, i64>,
+    pub(super) face_heights: BTreeMap<String, i64>,
     /// Every face table, by id, with the ref that counts its holders: the
     /// caches below and display code in progress hold the others.
     /// A few at a time (the plain one, eight remapped, each terminal's and
@@ -94,7 +95,7 @@ pub(super) struct DisplayState {
     remapped: Vec<(u64, BoundedDatum, Vec<Option<romacs_face::Datum>>, TableRef)>,
     /// Each terminal's own table, by session and top-level frame id: what
     /// its programs colour stays out of every other buffer's.
-    terminal_tables: std::collections::HashMap<(u64, u64), TableRef>,
+    terminal_tables: HashMap<(u64, u64), TableRef>,
     /// The last face table's id.
     table_ids: u64,
     pub(super) font_selection_order: romacs_layout_input::FontSelectionState,
@@ -114,28 +115,29 @@ pub(super) struct DisplayState {
     /// an unpruned map would grow for the life of the VM once windows start
     /// churning.
     #[snapshot(fresh)]
-    previous: std::collections::BTreeMap<u64, WindowSnapshot>,
+    previous: BTreeMap<u64, WindowSnapshot>,
     /// Per window id, what its last full snapshot read (`ShownKey`), for
     /// GNU's redisplay shortcuts (`Vm::reuse_shown`).
     #[snapshot(fresh)]
-    shown: std::collections::BTreeMap<u64, Shown>,
+    shown: BTreeMap<u64, Shown>,
     /// Per window id, the window laid out from its start under a key
     /// (`Vm::window_layout`): by its last paint, or since by redisplay or a
     /// motion, painted or not. A face change misses by the key's face
     /// revision; dropped when the window publishes again, as what its bands
     /// then paint may change the layout under the same key.
     #[snapshot(fresh)]
-    laid: std::collections::BTreeMap<u64, (ShownKey, Laid)>,
+    laid: BTreeMap<u64, (ShownKey, Laid)>,
     /// The window being redisplayed in full, and the rows its text was
     /// converted in so far, by id, under what the conversion read
     /// (`shown_rows`): its next question reads them again. Empty outside.
-    converting: Option<u64>,
     #[snapshot(fresh)]
-    walks: std::collections::BTreeMap<u64, shown_rows::Walk>,
+    conversion: Option<publish::Conversion>,
+    #[snapshot(fresh)]
+    walks: BTreeMap<u64, shown_rows::Walk>,
     /// `shown` when a frame last skipped the hooks (`Vm::defer_parse`), until
     /// the hooks run: they are told what changed since they last ran.
     #[snapshot(fresh)]
-    hooked: Option<std::collections::BTreeMap<u64, Shown>>,
+    hooked: Option<BTreeMap<u64, Shown>>,
     /// The last overlay revision given (`Vm::overlay_changed`): overlays
     /// are display state no buffer modification tick counts, and each
     /// buffer's windows read its own revision.
@@ -147,10 +149,10 @@ pub(super) struct DisplayState {
     /// Per window id, how its last publication's display text maps to
     /// buffer text, when overlay strings were spliced in.
     #[snapshot(fresh)]
-    segments: std::collections::BTreeMap<u64, Vec<mini_window::Segment>>,
+    segments: BTreeMap<u64, Vec<mini_window::Segment>>,
     /// Per window id, the buffer byte its last publication's text starts at.
     #[snapshot(fresh)]
-    bases: std::collections::BTreeMap<u64, usize>,
+    bases: BTreeMap<u64, usize>,
     /// Advances when what fonts faces realize may change.
     pub(crate) face_revision: u64,
     /// The row height measured for the pane headers' faces at a face
@@ -183,7 +185,6 @@ pub(super) struct DisplayState {
     pub(super) width: u32,
     pub(super) height: u32,
     building_band: bool,
-    pub(super) formatting_band: u32,
     /// Unsupported `%`-specifiers already logged once (`mode_line.rs`).
     pub(super) unsupported_mode_specs: Vec<u32>,
     // CELL(Plain)
@@ -193,23 +194,15 @@ pub(super) struct DisplayState {
     /// The in-place writes to strings' characters and properties: every
     /// `aset`, fill and clear of one, and every property change.
     pub(crate) string_writes: u64,
-    /// The mutable values the window's conversion read (`Vm::note_read`):
-    /// display specifications, glyph vectors and face lists, which nothing
-    /// in a window's key moves when Lisp changes one in place.
-    pub(crate) read: Vec<Value>,
-    /// It read what no copy compares: a form's or a variable's value.
-    pub(crate) read_unknown: bool,
     /// The redisplay trigger's lists, kept empty between checks so a
     /// check allocates nothing (`Vm::display_stale`).
     #[snapshot(fresh)]
     trigger: display_trigger::TriggerLists,
-    /// It read a string's characters and properties (`Vm::note_string`).
-    pub(crate) read_strings: bool,
     /// What redisplay did, counted (`romacs--display-stats`).
     pub(super) stats: crate::display_stats::DisplayStats,
     /// Per window id, the causes the reuse check has told of it
     /// (`Vm::check_reuse`), a bit each.
-    check_told: std::collections::BTreeMap<u64, u16>,
+    check_told: BTreeMap<u64, u16>,
 }
 
 /// `Send`, as a `Vm` moving to another thread needs its display state to be.
@@ -395,25 +388,25 @@ impl DisplayState {
             font_alternatives: romacs_layout_input::FontAlternativeState::default(),
             alternative_cells: None,
             base: Self::initial_base(),
-            face_heights: Default::default(),
-            fontsets: Default::default(),
-            tables: Default::default(),
+            face_heights: BTreeMap::new(),
+            fontsets: crate::fontsets::Registry::default(),
+            tables: vec![],
             retired: vec![],
             face_tables: vec![], painted: None,
             busy_badge_colors: vec![], terminal_ansi_colors: vec![],
             remapped: vec![],
-            terminal_tables: Default::default(),
+            terminal_tables: HashMap::new(),
             table_ids: 0,
-            previous: std::collections::BTreeMap::new(),
-            shown: std::collections::BTreeMap::new(),
-            laid: std::collections::BTreeMap::new(),
-            converting: None,
-            walks: std::collections::BTreeMap::new(),
+            previous: BTreeMap::new(),
+            shown: BTreeMap::new(),
+            laid: BTreeMap::new(),
+            conversion: None,
+            walks: BTreeMap::new(),
             hooked: None,
             overlays: 0,
             only_face: None,
-            segments: std::collections::BTreeMap::new(),
-            bases: std::collections::BTreeMap::new(),
+            segments: BTreeMap::new(),
+            bases: BTreeMap::new(),
             face_revision: 0,
             header_fit: None,
             float_fit: None,
@@ -426,17 +419,13 @@ impl DisplayState {
             width: 0,
             height: 0,
             building_band: false,
-            formatting_band: 0,
             unsupported_mode_specs: vec![],
-            diagnostics: Default::default(),
+            diagnostics: std::cell::RefCell::default(),
             mode_line_evals: 0,
             string_writes: 0,
-            read: vec![],
-            read_unknown: false,
-            trigger: Default::default(),
-            read_strings: false,
+            trigger: display_trigger::TriggerLists::default(),
             stats: crate::display_stats::DisplayStats::default(),
-            check_told: std::collections::BTreeMap::new(),
+            check_told: BTreeMap::new(),
         }
     }
 }

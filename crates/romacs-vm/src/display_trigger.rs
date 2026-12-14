@@ -62,6 +62,7 @@ pub enum Staleness {
 }
 
 impl Staleness {
+    #[must_use]
     pub fn is_stale(self) -> bool { self != Staleness::Current }
 }
 
@@ -73,6 +74,9 @@ fn first_stale(found: Option<&'static str>) -> Staleness {
 impl Vm {
     /// What the frame the host just accepted (painted, or found equal to
     /// the one painted) stood for, for `display_stale` to compare.
+    ///
+    /// # Errors
+    /// Fails if the selected frame or its font alternatives cannot be read.
     pub fn display_acceptance(&mut self) -> Result<DisplayAcceptance> {
         Ok(DisplayAcceptance { stamps: self.frame_stamps()? })
     }
@@ -109,6 +113,9 @@ impl Vm {
     /// host brackets its whole decision with `trigger_open` and
     /// `trigger_close`, which count it. The display hears whether the
     /// selected buffer wants key edges and the pointer, which no frame shows.
+    ///
+    /// # Errors
+    /// Fails if publishing input preferences or checking the current display fails.
     pub fn display_stale(&mut self, shown: &FrameSnapshot, accepted: &DisplayAcceptance) -> Result<Staleness> {
         self.publish_input_wishes()?;
         self.stale_input(shown, accepted).map(first_stale)

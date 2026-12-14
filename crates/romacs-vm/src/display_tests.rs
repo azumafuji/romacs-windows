@@ -88,12 +88,12 @@ fn snapshot_survives_source_string_and_property_compaction() {
 fn a_function_height_stays_in_the_lface_and_realizes_over_the_default_height() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    let eval = |vm: &mut Vm, s: &str| vm.eval_source(s).map(|v| v.display().unwrap()).unwrap_or_else(|e| format!("VM-ERROR {e}"));
+    let eval = |vm: &mut Vm, s: &str| vm.eval_source(s).map_or_else(|e| format!("VM-ERROR {e}"), |v| v.display().unwrap());
     eval(&mut vm, "(internal-set-lisp-face-attribute 'default :height 200 (selected-frame))");
     eval(&mut vm, "(internal-make-lisp-face 'fh-face)");
     eval(&mut vm, "(defun fh-half (h) (if (integerp h) (/ h 2) h))");
     assert_eq!(eval(&mut vm, "(progn (internal-set-lisp-face-attribute 'fh-face :height 'fh-half (selected-frame)) (internal-get-lisp-face-attribute 'fh-face :height (selected-frame)))"), "fh-half");
-    assert_eq!(vm.snapshot_face("fh-face").unwrap().pixel_size, 100.0 * 96.0 / 720.0);
+    assert_eq!(vm.snapshot_face("fh-face").unwrap().pixel_size.to_bits(), (100.0_f32 * 96.0 / 720.0).to_bits());
     for bad in ["(lambda (_) nil)", "(lambda (_) (error \"x\"))"] {
         assert_eq!(eval(&mut vm, &format!("(condition-case e (internal-set-lisp-face-attribute 'fh-face :height {bad} (selected-frame)) (error (car (cdr e))))")),
                    "\"Face height does not produce a positive integer\"", "{bad}");
@@ -142,9 +142,9 @@ fn a_row_shows_codes_unicode_lacks_as_octal_escapes_and_their_twins_as_themselve
     let start = text.utf8.find(row).unwrap_or_else(|| panic!("{:?}", text.utf8));
     let escaped = |at: usize| text.face_runs.iter().find(|run| run.bytes.contains(&(start + at)))
         .is_some_and(|run| snapshot.faces[run.face.0 as usize].foreground == [0x12, 0x34, 0x56]);
-    let escapes = 1..1 + "\\154000\\4373000".len();
-    assert!(escapes.clone().all(escaped), "{:?}", text.face_runs);
-    assert!(!escaped(0) && !(escapes.end..row.len()).any(escaped), "{:?}", text.face_runs);
+    let octal = 1..1 + "\\154000\\4373000".len();
+    assert!(octal.clone().all(escaped), "{:?}", text.face_runs);
+    assert!(!escaped(0) && !(octal.end..row.len()).any(escaped), "{:?}", text.face_runs);
 }
 
 #[test]

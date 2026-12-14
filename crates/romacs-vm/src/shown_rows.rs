@@ -28,7 +28,9 @@ use super::{
     ByteOffset, ElementFaces, FaceHandle, FaceRun, FaceTable, Result, ShownKey, ShownText, TableRef,
     TextSlice, Value, Vm, WindowFaces, decorated, line_numbers, mini_window,
 };
+use crate::coordinates::{CharOffset, text_count};
 use romacs_layout_input::{Extend, InlineImage, Stretch};
+use std::collections::HashMap;
 
 /// What converting a window's rows reads besides the rows: its key with
 /// what chooses the rows cleared (start, height, scroll), the region it
@@ -296,7 +298,7 @@ impl Vm {
     /// while that window is redisplayed.
     pub(super) fn keep_walk(&mut self, window: Value, walk: Walk) -> Result<()> {
         let id = self.window(window)?.id;
-        if walk.key.is_some() && self.display_state.converting == Some(id) { self.display_state.walks.insert(id, walk); }
+        if walk.key.is_some() && self.display_state.converting(id) { self.display_state.walks.insert(id, walk); }
         Ok(())
     }
 
@@ -308,7 +310,7 @@ impl Vm {
         let buffer = self.window(window)?.buffer;
         let elements = if elements {
             let Ok(b) = self.shown_text(buffer) else { return Err("Unicode display buffer required".into()) };
-            let pos = |byte: usize| b.char_of_byte(ByteOffset(byte)).map(|c| c.0 as i64 + 1);
+            let pos = |byte: usize| b.char_of_byte(ByteOffset(byte)).map(CharOffset::position);
             let (from, to) = (pos(shown.start)?, pos(shown.end)?);
             match crate::prim::Leaf::new(self).window_shown_elements(window, from, to) {
                 Ok(elements) => Some(elements),
@@ -354,7 +356,7 @@ impl Vm {
             ansi: if styles.is_empty() { crate::terminal::DEFAULT_ANSI } else { self.terminal_ansi() },
             region_background: self.named(ft, "region").map(|i| faces.get(ft, i).background),
             // A control character other than TAB and newline shows as an escape.
-            escape: self.named(ft, "escape-glyph"), terminal_faces: Default::default(), region_faces: Default::default(), faces };
+            escape: self.named(ft, "escape-glyph"), terminal_faces: HashMap::new(), region_faces: HashMap::new(), faces };
         let mut walk = match elements {
             None => rows.characters(shown, region.is_none() && styles.is_empty(), &mut sources)?,
             Some((elements, images, trees)) => rows.elements(shown, &elements, (&images, &trees), &mut sources)?,
@@ -370,7 +372,7 @@ impl Vm {
         let buffer = self.window(window)?.buffer;
         let table = walk.table.clone();
         let Ok(b) = self.shown_text(buffer) else { return Err("Unicode display buffer required".into()) };
-        let to = b.char_of_byte(ByteOffset(question.shown.end))?.0 as i64 + 1;
+        let to = b.char_of_byte(ByteOffset(question.shown.end))?.position();
         let (first, last, from, end) = walk.span_of(&question, to, question.shown.end >= b.accessible().end.0);
         let ft = self.face_table(&table);
         let faces = window_faces(self, ft, buffer);
@@ -444,8 +446,8 @@ impl Vm {
     /// Under `romacs-display-check`, compare SHOWN, WINDOW's text as its
     /// kept rows answered for HEIGHT and SPAN, with the text converted
     /// afresh: a difference is counted and told.
-    pub(super) fn check_rows(&mut self, window: Value, height: u32, span: Option<std::ops::Range<usize>>, shown: &ShownText) -> Result<()> {
-        let fresh = self.window_text_kept(window, height, span.clone(), false, None)?;
+    pub(super) fn check_rows(&mut self, window: Value, height: u32, span: Option<&std::ops::Range<usize>>, shown: &ShownText) -> Result<()> {
+        let fresh = self.window_text_kept(window, height, span.cloned(), false, None)?;
         let Some(field) = rows_differ(shown, &fresh) else { return Ok(()) };
         self.display_state.stats.mismatches += 1;
         let id = self.window(window)?.id;
@@ -471,8 +473,8 @@ struct Rows<'v> {
     ansi: [[u8; 3]; 16],
     region_background: Option<[u8; 3]>,
     escape: Option<FaceHandle>,
-    terminal_faces: std::collections::HashMap<crate::terminal::TerminalStyle, FaceHandle>,
-    region_faces: std::collections::HashMap<u32, FaceHandle>,
+    terminal_faces: HashMap<crate::terminal::TerminalStyle, FaceHandle>,
+    region_faces: HashMap<u32, FaceHandle>,
 }
 
 impl Rows<'_> {
@@ -482,7 +484,7 @@ impl Rows<'_> {
         let ft = self.ft;
         // Within the last run of one face, that face.
         let mut face = if (sources.run.0..sources.run.1).contains(&at) { sources.run.2 }
-            else { self.vm.element_face(ft, sources, crate::prim::FaceKey::Buffer(0), Some(at))? };
+            else { self.vm.element_face(ft, sources, crate::prim::FaceKey::Buffer, at)? };
         // Whether the faces merged at AT (`sources.run') alone make its face.
         let mut layered = true;
         if ((ch.is_control() && ch != '\n' && ch != '\t') || self.b.is_raw_at(at)) && let Some(escape) = self.escape { face = escape; layered = false; }
@@ -588,7 +590,7 @@ impl Rows<'_> {
                 self.run(&mut walk, e.charpos, byte..byte + len, sources, &mut pending)?;
                 continue;
             }
-            let at = self.b.byte_of_char(crate::coordinates::CharOffset((e.charpos - 1).max(0) as usize))?.0;
+            let at = self.b.byte_of_char(CharOffset::from_position(e.charpos.max(1)).ok_or("index out of range")?)?.0;
             if let Some(display) = pending.take() { walk.starts.push((display, at)); }
             let own = e.kind == crate::prim::ShownKind::Buffer;
             self.element(&mut walk, e, at, placed, sources)?;
@@ -624,7 +626,7 @@ impl Rows<'_> {
                 _ => walk.segments.push(mini_window::Segment { display, buffer: at, len: 1, string: false }),
             }
             let newline = ch == '\n';
-            walk.marks.push(Mark { display, charpos: charpos + offset as i64, flags: OWN | REPLACES | (u8::from(newline) * NEWLINE) });
+            walk.marks.push(Mark { display, charpos: charpos + text_count(offset), flags: OWN | REPLACES | (u8::from(newline) * NEWLINE) });
             if newline {
                 *pending = Some(display + 1);
                 walk.rows.push((display + 1, at + 1));
@@ -642,7 +644,7 @@ impl Rows<'_> {
             if let Some(face) = extend { walk.text.extends.push(Extend { byte: display, face }); }
             face
         } else {
-            let face = self.vm.element_face(self.ft, sources, e.face, None)?;
+            let face = self.vm.element_face(self.ft, sources, e.face, at)?;
             // A string's newline extends the string's face itself
             // (extend_face_to_end_of_line's `it->s').
             if e.c == '\n' && (face != FaceHandle(0) || decorated(&self.faces.default)) {
@@ -651,8 +653,8 @@ impl Rows<'_> {
             if e.c.is_control() && e.c != '\n' && e.c != '\t' && let Some(escape) = self.escape { escape } else { face }
         };
         if let crate::prim::ShownKind::Stretch(width) = e.kind { walk.stretches.push(Stretch { byte: display, width, tree: None, rule: None }); }
-        if let crate::prim::ShownKind::Tree(k) = e.kind { walk.stretches.push(Stretch { byte: display, ..trees[k as usize] }); }
-        if let crate::prim::ShownKind::Image(k) = e.kind { walk.images.push(InlineImage { byte: display, ..images[k as usize] }); }
+        if let crate::prim::ShownKind::Tree(k) = e.kind { walk.stretches.push(Stretch { byte: display, ..trees[k] }); }
+        if let crate::prim::ShownKind::Image(k) = e.kind { walk.images.push(InlineImage { byte: display, ..images[k] }); }
         // A relative space's width waits for the host's glyph of C.
         let shown = if let crate::prim::ShownKind::Relative { factor, c } = e.kind {
             walk.relative.push(Relative { display, face, c, factor });

@@ -3,7 +3,7 @@
 //! here and declare the Lisp entry points in `src/prims/`.
 use crate::{
     Form, HashSet, Known, Primitive, Result, Value, VariableRedirect, Vm, annotations, char_table,
-    coordinates, data, hash, obarray,
+    data, hash, obarray,
 };
 use super::{Fault, Out};
 

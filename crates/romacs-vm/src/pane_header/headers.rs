@@ -167,7 +167,7 @@ impl Vm {
     /// (`HeaderKey`), its spec brought up to date first.
     fn header_key(&mut self, window: Value, state: &mut BarState, columns: usize) -> Result<HeaderKey> {
         self.sync_bar_spec(state)?;
-        self.sync_bar_icons(state)?;
+        self.sync_bar_icons(state);
         let look = state.look.unwrap_or_default();
         let buf = self.window(window)?.buffer;
         let table = self.window_faces(window)?;
@@ -254,7 +254,8 @@ impl Vm {
         let measured = match &self.display_state.header_fit {
             Some((r, fit, height)) if *r == revision && *fit == faces => *height,
             _ => {
-                let height = self.face_row_height(faces.clone(), (0..faces.len()).collect())?;
+                let count = u32::try_from(faces.len()).map_err(|_| "too many pane header faces")?;
+                let height = self.face_row_height(faces.clone(), (0..count).map(FaceHandle).collect())?;
                 self.display_state.header_fit = Some((revision, faces, height));
                 height
             }

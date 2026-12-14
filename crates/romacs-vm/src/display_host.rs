@@ -86,6 +86,7 @@ pub struct FaceFont {
 
 impl FaceFont {
     /// The request as a hashable key.
+    #[must_use]
     pub fn key(&self) -> (String, u32, u16, bool, u16) {
         (self.family.clone(), self.pixel_size.to_bits(), self.weight, self.italic, self.width)
     }
@@ -146,8 +147,11 @@ pub trait DisplayHost {
     /// past the first frame, or with none, a host ignores it.
     fn startup_progress(&mut self, _stage: &str, _label: &str, _count: Option<(u64, u64)>, _failed: bool) -> bool { false }
     /// Decode QUERY's image as GNU's loaders do (`load_img`), keeping its
-    /// pixels under the facts' id until `release_image`.  An error is the
-    /// loader's message; the image then shows as a placeholder.
+    /// pixels under the facts' id until `release_image`.
+    ///
+    /// # Errors
+    /// Returns the loader's message if decoding fails or the display does
+    /// not support images. The image then shows as a placeholder.
     fn decode_image(&mut self, _query: crate::ImageQuery) -> Result<crate::ImageFacts, String> {
         Err("images are not supported on this display".into())
     }
@@ -156,12 +160,17 @@ pub trait DisplayHost {
     /// Start decoding QUERY for display: the image's facts at once, PENDING
     /// when the host sized it without decoding (its pixels and final facts
     /// follow through `finished_decodes`), else after a decode here.
+    ///
+    /// # Errors
+    /// Returns the loader's message if it cannot start or complete the decode.
     fn begin_decode(&mut self, query: crate::ImageQuery) -> Result<crate::ImageFacts, String> {
         self.decode_image(query)
     }
-    /// Wait for image ID's pending decode: its final facts, or the loader's
-    /// error.  QUIT says when to give up (`C-g`); then the error is
-    /// [`DECODE_QUIT`].
+    /// Wait for image ID's pending decode and return its final facts.
+    ///
+    /// # Errors
+    /// Returns [`DECODE_QUIT`] on quit, the loader's message on failure,
+    /// or an error when there is no pending decode.
     fn finish_decode(&mut self, _id: u64, _quit: &dyn Fn() -> bool) -> Result<crate::ImageFacts, String> {
         Err("no pending decode".into())
     }
