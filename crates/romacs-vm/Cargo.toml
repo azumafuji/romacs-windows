@@ -7,6 +7,7 @@ description = "Lexical Elisp reader, register compiler and runtime for romacs"
 
 # Deliberately isolated: no inherited evaluator or workspace build graph.
 [dependencies]
+data-encoding.workspace = true
 romacs-brand = { path = "../romacs-brand" }
 romacs-keeper = { path = "../romacs-keeper" }
 romacs-record = { path = "../romacs-record" }
@@ -92,6 +93,7 @@ errno = "0.3"
 signal-hook = { version = "0.4", default-features = false }
 
 [build-dependencies]
+data-encoding.workspace = true
 sha2 = "0.11"
 
 [features]

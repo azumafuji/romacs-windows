@@ -2,7 +2,6 @@
 //! a temporary file beside their name and renamed into place, so a reader
 //! never sees half a file and two identical writes keep one.
 use sha2::{Digest, Sha256};
-use std::fmt::Write as _;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -18,11 +17,7 @@ pub struct Stored {
 /// The lowercase hex SHA-256 of BYTES.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hex = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
-        let _ = write!(hex, "{byte:02x}");
-    }
-    hex
+    data_encoding::HEXLOWER.encode(&Sha256::digest(bytes))
 }
 
 /// DIR, made (mode 0700) when missing.

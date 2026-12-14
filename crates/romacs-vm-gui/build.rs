@@ -107,10 +107,6 @@ fn main() {
     let mut hash = runtime_epoch_build::build_hash(&workspace);
     hash_sources(&workspace, &mut hash);
     hash_configuration(&mut hash);
-    let id = hash.finalize().iter().fold(String::new(), |mut id, b| {
-        use std::fmt::Write;
-        let _ = write!(id, "{b:02x}");
-        id
-    });
+    let id = data_encoding::HEXLOWER.encode(&hash.finalize());
     println!("cargo:rustc-env=ROMACS_BUILD_ID={id}");
 }

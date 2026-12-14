@@ -162,7 +162,7 @@ pub(crate) fn digest_until(algorithm: &str, bytes: &[u8], stop: &dyn Fn() -> boo
 
 /// BYTES in lower-case hex, two digits a byte.
 pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    data_encoding::HEXLOWER.encode(bytes)
 }
 
 pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {

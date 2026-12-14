@@ -1,12 +1,12 @@
 use sha2::{Digest, Sha256};
-use std::{ffi::OsString, fmt::Write, io};
+use std::{ffi::OsString, io};
 
 pub const DIRECTORY: &str = "etc/romacs-runtime-epoch.d";
 
 /// Hash the sorted runtime fragment names, with a NUL after each name.
 ///
 /// # Errors
-/// Propagates entry and formatting errors and returns `InvalidData` for
+/// Propagates entry errors and returns `InvalidData` for
 /// an empty fragment directory.
 // HOST(pure): hashes runtime-epoch fragment names in memory: no host access
 pub fn digest(names: impl Iterator<Item = io::Result<OsString>>) -> io::Result<String> {
@@ -22,10 +22,5 @@ pub fn digest(names: impl Iterator<Item = io::Result<OsString>>) -> io::Result<S
         hash.update(name);
         hash.update([0]);
     }
-    let bytes = hash.finalize();
-    let mut digest = String::with_capacity(2 * bytes.len());
-    for byte in bytes {
-        write!(digest, "{byte:02x}").map_err(io::Error::other)?;
-    }
-    Ok(digest)
+    Ok(data_encoding::HEXLOWER.encode(&hash.finalize()))
 }

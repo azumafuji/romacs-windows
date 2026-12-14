@@ -16,6 +16,7 @@ path = "src/bin/romacs-browser/main.rs"
 test = false
 
 [dependencies]
+data-encoding.workspace = true
 adblock = { version = "=0.13.6", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 arc-swap = "1.9"
 cef = { version = "=151.0.0", default-features = false }

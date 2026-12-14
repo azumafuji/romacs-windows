@@ -701,11 +701,6 @@ fn main() {
         .unwrap();
     assert!(rustc.status.success());
     hash.update(rustc.stdout);
-    println!(
-        "cargo:rustc-env=VM2_COMPILER_ID={}",
-        hash.finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    );
+    let id = data_encoding::HEXLOWER.encode(&hash.finalize());
+    println!("cargo:rustc-env=VM2_COMPILER_ID={id}");
 }

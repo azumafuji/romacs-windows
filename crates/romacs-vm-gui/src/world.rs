@@ -331,10 +331,7 @@ pub fn restore_live(world: &[u8; 32], generation: u32) -> Result<Box<Vm>, String
 
 /// KEY in hexadecimal, as a manifest names it.
 pub(super) fn hex(key: &[u8; 32]) -> String {
-    use std::fmt::Write;
-    let mut text = String::with_capacity(key.len() * 2);
-    for byte in key { let _ = write!(text, "{byte:02x}"); }
-    text
+    data_encoding::HEXLOWER.encode(key)
 }
 
 /// This process is a builder: build WORLD and exit.

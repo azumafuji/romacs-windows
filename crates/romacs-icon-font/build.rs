@@ -54,11 +54,7 @@ fn build(icons: &Path) -> Result<(Vec<u8>, String), String> {
 /// Lowercase hex SHA-256 digest of BYTES.
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest;
-    let mut hex = String::with_capacity(64);
-    for byte in sha2::Sha256::digest(bytes) {
-        let _ = write!(hex, "{byte:02x}");
-    }
-    hex
+    data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(bytes))
 }
 
 /// FILE's bytes, once its SHA-256 is the one SOURCES records for it.

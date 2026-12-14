@@ -515,7 +515,13 @@ fn oid(body: &[u8]) -> String {
 
 /// `gnutls_hex_string`: lowercase pairs joined by colons after PREFIX.
 pub(crate) fn hex(bytes: &[u8], prefix: &str) -> String {
-    prefix.to_owned() + &bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":")
+    let mut out = String::with_capacity(prefix.len() + 3 * bytes.len());
+    out.push_str(prefix);
+    for (i, byte) in bytes.iter().enumerate() {
+        if i > 0 { out.push(':'); }
+        data_encoding::HEXLOWER.encode_append(std::slice::from_ref(byte), &mut out);
+    }
+    out
 }
 
 /// The LDAP name `GnuTLS` gives an attribute type.
@@ -540,7 +546,7 @@ fn attribute_value(value: Der<'_>) -> String {
         0x14 => value.body.iter().map(|&b| b as char).collect(),
         0x1e => char::decode_utf16(value.body.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])))
             .map(|c| c.unwrap_or('\u{fffd}')).collect(),
-        _ => return format!("#{}", value.raw.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+        _ => return format!("#{}", data_encoding::HEXLOWER.encode_display(value.raw)),
     };
     let last = text.chars().count().saturating_sub(1);
     text.chars().enumerate().fold(String::new(), |mut out, (i, c)| {
