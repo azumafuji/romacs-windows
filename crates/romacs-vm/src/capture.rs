@@ -1,7 +1,7 @@
 //! Binder-resolved capture mutability. Registers identify bindings after macro
 //! expansion; spelling is never used to connect a parent and a child environment.
-use crate::{functions::Functions, names::Names, slots::Slots};
-use super::{Arc, Binding, Builder, Form, HashMap, LazyBody, LocalSpecials, Name, NameMap, Node, Op, Result, Vm, optimize};
+use crate::functions::Functions;
+use super::{Arc, Binding, Builder, HashMap, Name, NameMap, Op, optimize};
 
 #[cfg(test)]
 thread_local! {
@@ -56,62 +56,6 @@ impl Bindings {
                 other => other,
             };
         }
-    }
-}
-
-impl Names {
-    /// Generated names already have identity. For ordinary names keep the
-    /// slot seen by the retained syntax, without interning unused binders.
-    pub(super) fn binder_slots(&self, args: &[Form], names: &[Name]) -> Box<[usize]> {
-        args.iter().map(|arg| arg.sym().ok()).chain(names.iter().map(Name::source))
-            .map(|name| name.and_then(|s| self.get(s)).copied().unwrap_or(usize::MAX))
-            .collect()
-    }
-}
-
-impl Vm {
-    /// Save a body with the exact capture order its closure will supply.
-    /// A later expansion may read or write any binding visible here.
-    pub(super) fn lambda_source(
-        &mut self, args: &[Form], body: &[Node<'_>], names: &[Name],
-        outer: &NameMap<Name, Binding>, specials: &LocalSpecials,
-    ) -> Result<LazyBody> {
-        Ok(LazyBody {
-            body: self.node_list_literal(body)?,
-            binders: self.names.binder_slots(args, names),
-            args: args.to_vec(),
-            names: names.to_vec(),
-            cells: names.iter().map(|n| outer[n].cell).collect(),
-            lates: names.iter().map(|n| outer[n].late).collect(),
-            shadows: names.iter().map(|n| outer[n].shadow).collect(),
-            local_specials: specials.clone(),
-            pending_specials: self.mutator.pending_specials.clone(),
-            dynamic_scope: self.mutator.dynamic_scope,
-            evaluated: self.mutator.evaluating,
-            interpreting: self.mutator.interpreting_source,
-            origin: crate::ir::LazyOrigin::Lambda,
-        })
-    }
-}
-
-impl LazyBody {
-    /// The datum reader recovers a generated name for an uninterned symbol.
-    /// Apply the same change to the binders outside that datum. Keep the
-    /// published capture order even when the new names sort differently.
-    pub(super) fn source_binders(self: &Arc<Self>, slots: &Slots) -> Arc<Self> {
-        let mut result = self.clone();
-        for (index, slot) in self.binders.iter().enumerate() {
-            if *slot == usize::MAX { continue; }
-            let Some(id) = slots.identity(*slot) else { continue };
-            let body = Arc::make_mut(&mut result);
-            if index < body.args.len() {
-                body.args[index] = Form::Generated(id);
-            } else {
-                body.names[index - body.args.len()] = Name::Generated(id);
-            }
-            body.binders[index] = usize::MAX;
-        }
-        result
     }
 }
 
@@ -211,7 +155,8 @@ impl Builder {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::INDEX_WORK;
+    use crate::Vm;
 
     #[test]
     fn capture_index_work_scales_linearly_in_lambda_depth() {
