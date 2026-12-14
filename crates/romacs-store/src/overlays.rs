@@ -13,9 +13,13 @@
 //! and, for a delete, the empty ones at its start the evaporation search
 //! meets (as GNU's).
 
-use crate::anchors::{AnchorId, Anchors, Bias};
+#[path = "overlay_ends.rs"]
+mod overlay_ends;
+
+use crate::anchors::AnchorId;
 use crate::itree::{Hit, Itree};
 use crate::props::{DisplayKey, FaceKey, InvisibleKey};
+use overlay_ends::EndTree;
 use std::ops::{Range, RangeInclusive};
 
 /// An overlay's identity: its maker and serial, as an anchor's.
@@ -40,20 +44,12 @@ pub struct Overlay {
     pub owner: u32,
 }
 
-/// One owner's overlays: start-ordered interval tree plus end-ordered anchors
-/// so `next_change` and `previous_change` are expected O(log o) (treap height).
+/// One owner's overlays: start-ordered interval tree plus end-ordered masked
+/// tree so `next_change` and `previous_change` (masked or not) are O(log o).
 #[derive(Clone, Default)]
 struct OwnerOverlays {
     by_begin: Itree,
-    ends: Anchors,
-}
-
-fn end_bias(rear_advance: bool) -> Bias {
-    if rear_advance {
-        Bias::Right
-    } else {
-        Bias::Left
-    }
+    ends: EndTree,
 }
 
 /// The overlays of one text.
@@ -131,6 +127,16 @@ impl Overlays {
         self.holding_mut(id).is_some_and(|t| t.set_display(id, key))
     }
 
+    /// Union of every overlay's 64-bit property mask for OWNER, in O(1).
+    #[must_use] #[inline]
+    pub fn prop_mask(&self, owner: u32) -> u64 { self.tree(owner).map_or(0, Itree::prop_mask) }
+
+    /// Sets ID's 64-bit property mask across both start and end indexes; false when absent.
+    pub fn set_prop_mask(&mut self, id: OverlayId, mask: u64) -> bool {
+        self.holding_owner_mut(id)
+            .is_some_and(|t| t.by_begin.set_prop_mask(id, mask) && t.ends.set_prop_mask(id, mask))
+    }
+
     /// Number of overlays belonging to OWNER.
     #[must_use]
     pub fn owner_len(&self, owner: u32) -> usize {
@@ -169,14 +175,12 @@ impl Overlays {
     }
 
     /// Make ID over RANGE (ends ordered by the caller) for OWNER.
-    pub fn make(
-        &mut self,
-        id: OverlayId,
-        range: Range<usize>,
-        front_advance: bool,
-        rear_advance: bool,
-        owner: u32,
-    ) {
+    pub fn make(&mut self, id: OverlayId, range: Range<usize>, front_advance: bool, rear_advance: bool, owner: u32) {
+        self.make_with_mask(id, range, front_advance, rear_advance, owner, u64::MAX);
+    }
+
+    /// Make ID over RANGE for OWNER with initial 64-bit property MASK.
+    pub fn make_with_mask(&mut self, id: OverlayId, range: Range<usize>, front_advance: bool, rear_advance: bool, owner: u32, mask: u64) {
         self.delete(id);
         self.inserted += 1;
         let overlay = Overlay {
@@ -195,8 +199,8 @@ impl Overlays {
             self.trees.len() - 1
         });
         let end = range.end.max(range.start);
-        self.trees[at].1.by_begin.set(id, range.start, end, overlay);
-        self.trees[at].1.ends.create(id, end, end_bias(rear_advance));
+        self.trees[at].1.by_begin.set_with_mask(id, range.start, end, overlay, mask);
+        self.trees[at].1.ends.create(id, end, rear_advance, mask);
     }
 
     /// Move ID to RANGE; false when it is unknown.
@@ -209,7 +213,7 @@ impl Overlays {
         };
         let end = range.end.max(range.start);
         tree.by_begin.set(id, range.start, end, overlay);
-        tree.ends.create(id, end, end_bias(overlay.rear_advance));
+        tree.ends.move_to(id, end, overlay.rear_advance);
         true
     }
 
@@ -342,72 +346,55 @@ impl Overlays {
     }
 
     /// Visit OWNER's overlays matching `(beg..end, point, include_end)` without sorting.
-    pub fn visit_in(
-        &self,
-        owner: u32,
-        beg: usize,
-        end: usize,
-        point: bool,
-        include_end: bool,
-        f: &mut impl FnMut(OverlayId, usize, usize),
-    ) {
-        let Some(tree) = self.tree(owner) else {
-            return;
-        };
+    pub fn visit_in(&self, owner: u32, beg: usize, end: usize, point: bool, include_end: bool, f: &mut impl FnMut(OverlayId, usize, usize)) {
+        self.visit_in_masked(owner, beg, end, point, include_end, u64::MAX, f);
+    }
+
+    /// Masked [`visit_in`]: skips subtrees whose `subtree_prop_mask & mask == 0` (`u64::MAX` = unmasked).
+    #[expect(clippy::too_many_arguments, reason = "extends visit_in with a 64-bit property-mask filter")]
+    pub fn visit_in_masked(&self, owner: u32, beg: usize, end: usize, point: bool, include_end: bool, mask: u64, f: &mut impl FnMut(OverlayId, usize, usize)) {
+        let Some(tree) = self.tree(owner) else { return; };
+        if mask != u64::MAX && (tree.prop_mask() & mask) == 0 { return; }
         if point {
-            tree.walk(beg + 1, 0..=beg, &mut |h| {
-                if h.begin <= beg && beg < h.end {
-                    f(h.id, h.begin, h.end);
-                }
-            });
+            tree.walk_masked(beg + 1, 0..=beg, mask, &mut |h| { if h.begin <= beg && beg < h.end { f(h.id, h.begin, h.end); } });
             return;
         }
         if let Some(last) = end.checked_sub(1) {
-            tree.walk(beg + 1, 0..=last, &mut |h| {
-                if h.begin < end && h.end > beg {
-                    f(h.id, h.begin, h.end);
-                }
-            });
+            tree.walk_masked(beg + 1, 0..=last, mask, &mut |h| { if h.begin < end && h.end > beg { f(h.id, h.begin, h.end); } });
         }
         let empty_at = |at: usize, f: &mut dyn FnMut(OverlayId, usize, usize)| {
-            tree.walk(at, at..=at, &mut |h| {
-                if h.begin == at && h.end == at {
-                    f(h.id, h.begin, h.end);
-                }
-            });
+            tree.walk_masked(at, at..=at, mask, &mut |h| { if h.begin == at && h.end == at { f(h.id, h.begin, h.end); } });
         };
         empty_at(beg, f);
-        if include_end && end != beg {
-            empty_at(end, f);
-        }
+        if include_end && end != beg { empty_at(end, f); }
     }
 
     /// The first start or end of OWNER's overlays after POS, else LIMIT: expected O(log o).
     #[must_use]
-    pub fn next_change(&self, owner: u32, pos: usize, limit: usize) -> usize {
+    pub fn next_change(&self, owner: u32, pos: usize, limit: usize) -> usize { self.next_change_masked(owner, pos, limit, u64::MAX) }
+
+    /// Masked [`next_change`]: O(1) when `(prop_mask & mask) == 0`, else expected O(log o).
+    #[must_use]
+    pub fn next_change_masked(&self, owner: u32, pos: usize, limit: usize, mask: u64) -> usize {
         let mut best = limit;
-        if let Some(tree) = self.owner_tree(owner) {
-            if let Some(begin) = tree.by_begin.first_begin_after(pos) {
-                best = best.min(begin);
-            }
-            if let Some(end) = tree.ends.next_after(pos) {
-                best = best.min(end);
-            }
+        if let Some(t) = self.owner_tree(owner) && (mask == u64::MAX || (t.by_begin.prop_mask() & mask) != 0) {
+            if let Some(b) = t.by_begin.first_begin_after_masked(pos, mask) { best = best.min(b); }
+            if let Some(e) = t.ends.next_after_masked(pos, mask) { best = best.min(e); }
         }
         best
     }
 
     /// The last start or end of OWNER's overlays before POS, else LIMIT: expected O(log o).
     #[must_use]
-    pub fn previous_change(&self, owner: u32, pos: usize, limit: usize) -> usize {
+    pub fn previous_change(&self, owner: u32, pos: usize, limit: usize) -> usize { self.previous_change_masked(owner, pos, limit, u64::MAX) }
+
+    /// Masked [`previous_change`]: O(1) when `(prop_mask & mask) == 0`, else expected O(log o).
+    #[must_use]
+    pub fn previous_change_masked(&self, owner: u32, pos: usize, limit: usize, mask: u64) -> usize {
         let mut best = limit;
-        if let Some(tree) = self.owner_tree(owner) {
-            if let Some(begin) = tree.by_begin.last_begin_before(pos) {
-                best = best.max(begin);
-            }
-            if let Some(end) = tree.ends.prev_before(pos) {
-                best = best.max(end);
-            }
+        if let Some(t) = self.owner_tree(owner) && (mask == u64::MAX || (t.by_begin.prop_mask() & mask) != 0) {
+            if let Some(b) = t.by_begin.last_begin_before_masked(pos, mask) { best = best.max(b); }
+            if let Some(e) = t.ends.prev_before_masked(pos, mask) { best = best.max(e); }
         }
         best
     }
@@ -748,7 +735,7 @@ mod tests {
                 staggered.make(id(i), b..n as usize + 1_002 + b, false, false, 0);
             }
             crate::itree::tests::VISITS.with(|v| v.set(0));
-            crate::anchors::tests::VISITS.with(|v| v.set(0));
+            super::overlay_ends::tests::VISITS.with(|v| v.set(0));
             let p = n as usize - 10;
             assert_eq!(common.next_change(0, p, usize::MAX), p + 1);
             assert_eq!(common.previous_change(0, p, 0), p - 1);
@@ -756,7 +743,7 @@ mod tests {
             assert_eq!(staggered.next_change(0, q, usize::MAX), n as usize + 1_002);
             assert_eq!(staggered.previous_change(0, q, 0), n as usize - 1);
             let itree_v = crate::itree::tests::VISITS.with(Cell::get);
-            let end_v = crate::anchors::tests::VISITS.with(Cell::get);
+            let end_v = super::overlay_ends::tests::VISITS.with(Cell::get);
             assert!(itree_v <= 24 * log, "{n}: itree visited {itree_v}");
             assert!(end_v <= 24 * log, "{n}: ends visited {end_v}");
         }
