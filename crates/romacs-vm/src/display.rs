@@ -138,6 +138,10 @@ pub(super) struct DisplayState {
     /// the hooks run: they are told what changed since they last ran.
     #[snapshot(fresh)]
     hooked: Option<BTreeMap<u64, Shown>>,
+    /// The host ran the hooks in `Vm::run_redisplay_turn`. The next frame
+    /// snapshot consumes this flag and skips a second run.
+    #[snapshot(fresh)]
+    pub(super) hooks_ran_as_turn: bool,
     /// The last overlay revision given (`Vm::overlay_changed`): overlays
     /// are display state no buffer modification tick counts, and each
     /// buffer's windows read its own revision.
@@ -403,6 +407,7 @@ impl DisplayState {
             conversion: None,
             walks: BTreeMap::new(),
             hooked: None,
+            hooks_ran_as_turn: false,
             overlays: 0,
             only_face: None,
             segments: BTreeMap::new(),

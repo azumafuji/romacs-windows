@@ -22,18 +22,11 @@ pub(super) struct Turns {
     /// Waiting command turns C-g was typed in the buffers of
     /// (`Vm::take_turn_quits`).
     pub(super) quits: Vec<romacs_core::TurnId>,
-    /// The host ran this redisplay's Lisp as a turn (`Vm::run_redisplay_turn`):
-    /// the frame's snapshot runs none.
-    pub(super) redisplay_hosted: bool,
     /// The terminal closed under the running turn, which stops at its wait.
     closed: bool,
     /// The user's selection the running resumed turn's replaced
     /// (`turn_selection.rs`).
     pub(super) swapped: Option<crate::turn_selection::Swapped>,
-    /// The running resumed turn's window went while it waited, and no
-    /// other shows its buffer: its next quit look signals instead
-    /// (`Vm::take_window_lost`).
-    pub(super) window_lost: bool,
     /// Waits a host turn blocked on in place, by site (`Vm::turn_blocks`).
     blocks: std::collections::BTreeMap<&'static str, u64>,
     /// The same, by the turn that blocked, until it takes them

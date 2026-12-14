@@ -98,7 +98,7 @@ impl Vm {
     pub fn run_redisplay_turn(&mut self, id: TurnId) -> Result<Option<Wait>> {
         if self.redisplay_inhibited()? { return Ok(None); }
         self.run_pre_redisplay()?;
-        self.owner_turns.redisplay_hosted = true;
+        self.display_state.hooks_ran_as_turn = true;
         if self.window_change_unchanged()? { return Ok(None); }
         self.begin_turn()?;
         let outer = self.mutator.quit.busy_state();
@@ -239,10 +239,7 @@ impl Vm {
         // back; that window is the one it may park in (`turn_blocks_at`).
         // With its window gone and none to stand in, it wakes as a C-g does,
         // each wait's own cleanup run, and its quit look signals the loss.
-        let woke = if self.swap_in_selection(own, background) { woke } else {
-            self.owner_turns.window_lost = true;
-            Woke::Quit
-        };
+        let woke = if self.swap_in_selection(own, background) { woke } else { Woke::Quit };
         if self.owner_turns.owner.is_some() { self.mutator.quit.resume_owner(id.0, self.selected_root_id()); }
         self.mutator.turn_window = self.selected_window_id_peek();
         if let Some(busy) = busy.filter(|&busy| busy != outer) { self.restore_busy_state(busy); }
@@ -330,7 +327,6 @@ impl Vm {
         }
         let busy = self.mutator.quit.busy_state();
         if busy != outer { self.restore_busy_state(outer); }
-        self.owner_turns.window_lost = false;
         let Some(parked) = &self.mutator_rest.parked_engine else {
             self.swap_out_selection();
             self.end_turn_blocks(id);

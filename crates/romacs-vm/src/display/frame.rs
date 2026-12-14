@@ -89,7 +89,7 @@ impl Vm {
     /// `redisplay_internal`'s order: `prepare_menu_bars`, then the window
     /// change functions. Each runs only when it has something to do.
     pub(crate) fn prepare_redisplay(&mut self) -> Result<()> {
-        if std::mem::take(&mut self.owner_turns.redisplay_hosted) { return Ok(()); }
+        if std::mem::take(&mut self.display_state.hooks_ran_as_turn) { return Ok(()); }
         if self.redisplay_inhibited()? { return Ok(()); }
         if self.treesit_redisplay.deferred.is_none() {
             self.run_pre_redisplay()?;
