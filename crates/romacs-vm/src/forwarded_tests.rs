@@ -10,9 +10,9 @@ fn clear_one_preserves_visit_metadata_and_traces_remaining_slots() {
     let index = vm.buffer_index().unwrap();
     let stamp = VisitedModtime::Known { seconds: 17, nanos: 23, size: Some(71) };
     let locals = vm.per_buffer_mut(index).unwrap();
-    locals.1 = stamp;
-    locals.2 = Some((29, 31));
-    locals.3 = Some("/visited/truename".into());
+    locals.modtime = stamp;
+    locals.file_identity = Some((29, 31));
+    locals.truename = Some("/visited/truename".into());
     vm.collect(&mut []);
     let baseline = vm.heap_stats();
     for _ in 0..32 {
@@ -20,7 +20,7 @@ fn clear_one_preserves_visit_metadata_and_traces_remaining_slots() {
         vm.collect(&mut []);
         let index = vm.buffer_index().unwrap();
         let locals = vm.per_buffer(index).unwrap();
-        assert_eq!((locals.1, locals.2, locals.3.as_deref()), (stamp, Some((29, 31)), Some(&b"/visited/truename"[..])), "clear-one must preserve every visit field");
+        assert_eq!((locals.modtime, locals.file_identity, locals.truename.as_deref()), (stamp, Some((29, 31)), Some(&b"/visited/truename"[..])), "clear-one must preserve every visit field");
         let read = vm.eval_source_raw("(and (equal buffer-file-name \"visit\") (equal buffer-file-format '(\"format\")) (= fill-column 70) (not (local-variable-p 'fill-column)))").unwrap();
         assert_eq!(read, Value::TRUE, "surviving per-buffer values must be rewritten by moving GC");
         vm.collect(&mut []);

@@ -431,11 +431,7 @@ impl Vm {
     /// buffer_visited_file_modtime: 0 when unknown, -1 when the visited
     /// file did not exist, else the time in the current-time-list form.
     fn visited_modtime_value(&mut self, buffer: usize) -> Result<Value> {
-        let state = match &self.objects[buffer] {
-            Object::Buffer(b) => b.per_buffer.1,
-            Object::ByteBuffer(b) => b.per_buffer.1,
-            _ => return Err("buffer required".into()),
-        };
+        let state = self.per_buffer(buffer).ok_or("buffer required")?.modtime;
         Ok(match state {
             forwarded::VisitedModtime::Unknown => Value::integer(0)?,
             forwarded::VisitedModtime::Missing => Value::integer(-1)?,

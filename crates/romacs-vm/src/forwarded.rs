@@ -1180,20 +1180,25 @@ impl Forwarded {
     }
 }
 
-/// A buffer's per-buffer variable values (GNU keeps them in `struct buffer`
-/// and a `local_flags` bit each). `None`, or an index past the end, is "not
-/// local here": the buffer sees the default. Beside them, the visited
-/// file's modification time, identity and truename bytes, the mark marker,
-/// the labeled restrictions (`prim/leaf/labeled_restrictions.rs`), the
-/// buffer's Lisp locals (`local_vars.rs`), and the string `buffer-name`
-/// gives (`Vm::buffer_name_of`).
+/// A buffer's own variables and visit state. A missing binding inherits
+/// the default, whether its slot is `None` or beyond the end of the vector.
 #[derive(Clone, Default, romacs_snapshot::Snapshot)]
-pub(crate) struct PerBuffer(Vec<Option<Value>>, pub(crate) VisitedModtime, Option<(u64, u64)>, Option<Vec<u8>>, Option<Value>, Option<Value>, LocalVars, Option<Value>);
+pub(crate) struct PerBuffer {
+    bindings: Vec<Option<Value>>,
+    pub(crate) modtime: VisitedModtime,
+    file_identity: Option<(u64, u64)>,
+    truename: Option<Vec<u8>>,
+    editor_mark: Option<Value>,
+    labeled_restrictions: Option<Value>,
+    locals: LocalVars,
+    name_string: Option<Value>,
+}
+
 impl PerBuffer {
     /// How many per-buffer variables it has a slot for, each at its
     /// forwarded place (`Fwd::Buffer`).
     pub(crate) fn slots(&self) -> usize {
-        self.0.len()
+        self.bindings.len()
     }
 }
 
@@ -1213,78 +1218,78 @@ pub(crate) fn file_identity(path: impl AsRef<std::path::Path>) -> Option<(u64, u
 }
 
 impl PerBuffer {
-    pub(crate) fn editor_mark(&self) -> Option<Value> { self.4 }
+    pub(crate) fn editor_mark(&self) -> Option<Value> { self.editor_mark }
     /// Its Lisp locals.
-    pub(crate) fn locals(&self) -> &LocalVars { &self.6 }
+    pub(crate) fn locals(&self) -> &LocalVars { &self.locals }
     /// The bytes its Lisp locals take (`LocalVars::storage_bytes`).
-    pub(crate) fn locals_storage_bytes(&self, capacity: bool) -> usize { self.6.storage_bytes(capacity) }
+    pub(crate) fn locals_storage_bytes(&self, capacity: bool) -> usize { self.locals.storage_bytes(capacity) }
     /// Its Lisp locals to change: only `Vm::store_local` does.
-    pub(super) fn locals_mut(&mut self) -> &mut LocalVars { &mut self.6 }
+    pub(super) fn locals_mut(&mut self) -> &mut LocalVars { &mut self.locals }
     /// Forget the visited file's identity and modification time, as a
     /// buffer that visits nothing has them.
     pub(crate) fn reset_visit(&mut self) {
-        self.1 = VisitedModtime::default();
-        self.2 = None;
-        self.3 = None;
+        self.modtime = VisitedModtime::default();
+        self.file_identity = None;
+        self.truename = None;
     }
-    pub(crate) fn set_editor_mark(&mut self, marker: Value) { self.4 = Some(marker); }
+    pub(crate) fn set_editor_mark(&mut self, marker: Value) { self.editor_mark = Some(marker); }
     /// Its labeled restrictions, nil when it has none.
-    pub(crate) fn labeled_restrictions(&self) -> Value { self.5.unwrap_or(Value::NIL) }
-    pub(crate) fn set_labeled_restrictions(&mut self, list: Value) { self.5 = (list != Value::NIL).then_some(list); }
-    pub(crate) fn name_string(&self) -> Option<Value> { self.7 }
-    pub(crate) fn set_name_string(&mut self, name: Value) { self.7 = Some(name); }
+    pub(crate) fn labeled_restrictions(&self) -> Value { self.labeled_restrictions.unwrap_or(Value::NIL) }
+    pub(crate) fn set_labeled_restrictions(&mut self, list: Value) { self.labeled_restrictions = (list != Value::NIL).then_some(list); }
+    pub(crate) fn name_string(&self) -> Option<Value> { self.name_string }
+    pub(crate) fn set_name_string(&mut self, name: Value) { self.name_string = Some(name); }
     /// buffer-swap-text: exchange the bindings at SLOTS and the mark
     /// marker with OTHER's, as GNU swaps them with the text.
     pub(crate) fn swap_text_slots(&mut self, other: &mut Self, slots: &[u16]) {
         for &i in slots {
             let i = i as usize;
-            let len = (i + 1).max(self.0.len()).max(other.0.len());
-            self.0.resize(len, None);
-            other.0.resize(len, None);
-            std::mem::swap(&mut self.0[i], &mut other.0[i]);
+            let len = (i + 1).max(self.bindings.len()).max(other.bindings.len());
+            self.bindings.resize(len, None);
+            other.bindings.resize(len, None);
+            std::mem::swap(&mut self.bindings[i], &mut other.bindings[i]);
         }
-        std::mem::swap(&mut self.4, &mut other.4);
+        std::mem::swap(&mut self.editor_mark, &mut other.editor_mark);
     }
     pub(crate) fn get(&self, i: u16) -> Option<Value> {
-        self.0.get(i as usize).copied().flatten()
+        self.bindings.get(i as usize).copied().flatten()
     }
     /// The forwarded indices it holds a value for. The scan covers every
     /// slot allocated so far, which reach the highest index ever stored in
     /// this buffer: at most the 58 per-buffer built-ins, whatever it holds now.
     pub(crate) fn set_indices(&self) -> impl Iterator<Item = usize> + '_ {
-        self.0.iter().enumerate().filter_map(|(i, value)| value.is_some().then_some(i))
+        self.bindings.iter().enumerate().filter_map(|(i, value)| value.is_some().then_some(i))
     }
     fn set(&mut self, i: u16, value: Value) {
         let i = i as usize;
-        if self.0.len() <= i {
-            self.0.resize((i + 1).max(*PER_BUFFER_COUNT), None);
+        if self.bindings.len() <= i {
+            self.bindings.resize((i + 1).max(*PER_BUFFER_COUNT), None);
         }
-        self.0[i] = Some(value);
+        self.bindings[i] = Some(value);
     }
     /// Forget every binding but those at KEPT, every Lisp local and the
     /// name's string, keeping the visit metadata.
     pub(crate) fn retain_locals(&mut self, kept: &[u16]) {
-        for (i, value) in self.0.iter_mut().enumerate() {
+        for (i, value) in self.bindings.iter_mut().enumerate() {
             if !kept.contains(&(i as u16)) { *value = None; }
         }
-        self.6.clear();
-        self.7 = None;
+        self.locals.clear();
+        self.name_string = None;
     }
     /// Forget one binding without disturbing the other values or visit metadata.
     /// Absence is the local flag: removing the value also removes that flag.
     pub(crate) fn clear_local(&mut self, i: u16) {
-        if let Some(value) = self.0.get_mut(i as usize) {
+        if let Some(value) = self.bindings.get_mut(i as usize) {
             *value = None;
         }
     }
     /// Every Value it holds, passing over slot SKIP.
     pub(crate) fn visit_values_but(&mut self, skip: Option<u16>, visit: &mut impl FnMut(&mut Value)) {
-        if let Some(marker) = &mut self.4 { visit(marker); }
-        if let Some(list) = &mut self.5 { visit(list); }
-        if let Some(name) = &mut self.7 { visit(name); }
-        self.6.visit_values(visit);
+        if let Some(marker) = &mut self.editor_mark { visit(marker); }
+        if let Some(list) = &mut self.labeled_restrictions { visit(list); }
+        if let Some(name) = &mut self.name_string { visit(name); }
+        self.locals.visit_values(visit);
         let skip = skip.map(usize::from);
-        for (_, v) in self.0.iter_mut().enumerate().filter(|&(i, _)| Some(i) != skip) {
+        for (_, v) in self.bindings.iter_mut().enumerate().filter(|&(i, _)| Some(i) != skip) {
             if let Some(v) = v { visit(v); }
         }
     }
@@ -1645,10 +1650,7 @@ impl Vm {
             let Some(Fwd::Buffer(i)) = Forwarded::lookup(name) else { unreachable!() };
             self.per_buffer_mut(buffer).expect("buffer").clear_local(i);
         }
-        let locals = self.per_buffer_mut(buffer).expect("buffer");
-        locals.1 = VisitedModtime::Unknown;
-        locals.2 = None;
-        locals.3 = None;
+        self.per_buffer_mut(buffer).expect("buffer").reset_visit();
     }
     /// BVAR (BUFFER, undo_list), and bset_undo_list.
     pub(crate) fn undo_list_of(&mut self, buffer: usize) -> Value {
@@ -1742,7 +1744,7 @@ impl Vm {
             let index = buffer.index(0).ok()?.checked_sub(1)?;
             let locals = self.per_buffer(index)?;
             let name = self.file_name_bytes(locals.get(i)?)?;
-            Some((buffer, name, locals.2, locals.3.clone()))
+            Some((buffer, name, locals.file_identity, locals.truename.clone()))
         }).collect()
     }
 
@@ -1760,7 +1762,7 @@ impl Vm {
         let Some(Fwd::Buffer(i)) = Forwarded::lookup("buffer-file-name") else { return None };
         let locals = self.per_buffer(buffer.index(0).ok()?.checked_sub(1)?)?;
         self.file_name_bytes(locals.get(i)?)?;
-        locals.3.clone()
+        locals.truename.clone()
     }
     /// The visit whose saved truename is TRUENAME, compared in place:
     /// filelock.c get_truename_buffer. The current buffer is tried first,
@@ -1772,7 +1774,7 @@ impl Vm {
         let Some(Fwd::Buffer(i)) = Forwarded::lookup("buffer-file-name") else { return None };
         let visits = |buffer: &Value| {
             let Some(locals) = buffer.index(0).ok().and_then(|n| n.checked_sub(1)).and_then(|n| self.per_buffer(n)) else { return false };
-            locals.3.as_deref().is_some_and(|saved| std::path::Path::new(std::ffi::OsStr::from_bytes(saved)) == truename)
+            locals.truename.as_deref().is_some_and(|saved| std::path::Path::new(std::ffi::OsStr::from_bytes(saved)) == truename)
                 && locals.get(i).and_then(|name| self.file_name_bytes(name)).is_some()
         };
         let current = self.buffer_cell();
@@ -1795,8 +1797,8 @@ impl Vm {
             let identity = path.as_ref().and_then(file_identity);
             let truename = path.map(|path| crate::host::canonicalize(&path).unwrap_or(path).into_os_string().as_bytes().to_vec());
             let locals = self.per_buffer_mut(buffer).expect("live buffer");
-            locals.2 = identity;
-            locals.3 = truename;
+            locals.file_identity = identity;
+            locals.truename = truename;
         }
         self.per_buffer_mut(buffer).expect("live buffer").set(i, value);
         Ok(())
