@@ -186,48 +186,53 @@ impl CharTableNode {
         Ok(())
     }
 
-    /// A copy of this node with FROM..=TO as VALUE: slots the range covers
-    /// whole take VALUE, a slot it covers in part a new child, made from the
-    /// old one or, for a Value, from a node of it. Nodes it does not reach
-    /// are shared. A single character's write makes every level down to
-    /// depth three, even when its value is the old one (GNU `char_table_set`).
-    fn set_range(&self, from: usize, to: usize, value: &CharTableSlot) -> CharTableNodeHandle {
-        let (depth, width) = (self.depth, Self::WIDTHS[self.depth]);
-        let mut slots = self.slots.clone();
-        let first = (from.max(self.min_char) - self.min_char) / width;
-        for (i, slot) in slots.iter_mut().enumerate().skip(first) {
-            let start = self.min_char + i * width;
-            if start > to { break; }
-            *slot = if from <= start && start + width - 1 <= to {
-                value.clone()
-            } else {
-                let child = match &*slot {
-                    CharTableSlot::Node(child) => Arc::clone(child),
-                    CharTableSlot::Value(old) => Self::filled(depth + 1, start, old.get()),
-                };
-                CharTableSlot::Node(child.set_range(from, to, value))
-            };
-        }
-        Self::made(depth, self.min_char, slots)
-    }
-
     /// HANDLE with FROM..=TO as VALUE: written in place down the path while
     /// no one else holds its nodes (each restamped, so a minor reads it),
     /// copied from the first node that is shared. Only the table's own
     /// `&mut`, through its entry, reaches here, so the write marks it.
     fn write_range(handle: &mut CharTableNodeHandle, from: usize, to: usize, value: &CharTableSlot) {
-        match Arc::get_mut(handle) {
-            Some(node) => node.set_range_in_place(from, to, value),
-            None => *handle = handle.set_range(from, to, value),
+        let (depth, min_char) = (handle.depth, handle.min_char);
+        if let Some(node) = Arc::get_mut(handle) {
+            node.stamp = born();
+            node.leaf &= Self::edit_range(&mut node.slots, depth, min_char, from, to, value);
+        } else {
+            let mut slots = handle.slots.clone();
+            Self::edit_range(&mut slots, depth, min_char, from, to, value);
+            *handle = Self::made(depth, min_char, slots);
         }
     }
+
+    /// Whole slots take VALUE. A partial write descends even when the value
+    /// stays the same (GNU `char_table_set`). Whether all edited slots are leaves.
+    fn edit_range(slots: &mut [CharTableSlot], depth: usize, min_char: usize, from: usize, to: usize, value: &CharTableSlot) -> bool {
+        let width = Self::WIDTHS[depth];
+        let first = from.saturating_sub(min_char) / width;
+        let mut leaf = true;
+        for (i, slot) in slots.iter_mut().enumerate().skip(first) {
+            let start = min_char + i * width;
+            if start > to { break; }
+            if from <= start && start + width - 1 <= to {
+                *slot = value.clone();
+            } else if let CharTableSlot::Node(child) = slot {
+                Self::write_range(child, from, to, value);
+            } else {
+                let old = slot.get().expect("a value slot");
+                let mut child = Self::filled(depth + 1, start, old);
+                Self::write_range(&mut child, from, to, value);
+                *slot = CharTableSlot::Node(child);
+            }
+            leaf &= matches!(slot, CharTableSlot::Value(_));
+        }
+        leaf
+    }
+
     /// `write_range` of the one character C: the path's geometry checked
     /// node by node as it goes down (GNU `char_table_set`), a shared node's
     /// before it is copied.
     fn write_char(handle: &mut CharTableNodeHandle, depth: usize, min_char: usize, c: usize, value: &CharTableSlot) -> Result<()> {
         let Some(node) = Arc::get_mut(handle) else {
             handle.validate_geometry(depth, min_char, c, c)?;
-            *handle = handle.set_range(c, c, value);
+            Self::write_range(handle, c, c, value);
             return Ok(());
         };
         let width = Self::WIDTHS[depth];
@@ -276,26 +281,6 @@ impl CharTableNode {
         };
         *ascii = CharTableSlot::Node(Arc::clone(handle));
         written
-    }
-    fn set_range_in_place(&mut self, from: usize, to: usize, value: &CharTableSlot) {
-        let (depth, width, min_char) = (self.depth, Self::WIDTHS[self.depth], self.min_char);
-        self.stamp = born();
-        let first = (from.max(min_char) - min_char) / width;
-        for (i, slot) in self.slots.iter_mut().enumerate().skip(first) {
-            let start = min_char + i * width;
-            if start > to { break; }
-            if from <= start && start + width - 1 <= to {
-                *slot = value.clone();
-            } else if let CharTableSlot::Node(child) = slot {
-                Self::write_range(child, from, to, value);
-            } else {
-                let old = slot.get().expect("a value slot");
-                let mut child = Self::filled(depth + 1, start, old);
-                Self::write_range(&mut child, from, to, value);
-                *slot = CharTableSlot::Node(child);
-            }
-            self.leaf &= matches!(slot, CharTableSlot::Value(_));
-        }
     }
 
     pub(super) fn storage_bytes(handle: &CharTableNodeHandle, capacity: bool, seen: &mut HashSet<usize>) -> usize {
