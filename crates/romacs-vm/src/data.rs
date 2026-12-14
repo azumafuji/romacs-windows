@@ -534,6 +534,8 @@ impl Vm {
     /// An image or frozen index (bit 60) is past the table, as is any stale one.
     #[inline]
     pub(crate) fn private_cons(&self, v: Value) -> Option<(Value, Value)> {
+        // A contiguous table cannot reach an image index, even at Vec's size limit.
+        const { assert!(isize::MAX.cast_unsigned() / size_of::<(Value, Value)>() < crate::frozen::IMAGE); }
         v.index_if(3).and_then(|index| self.conses.get(index)).copied()
     }
     #[inline]

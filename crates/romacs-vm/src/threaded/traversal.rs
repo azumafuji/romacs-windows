@@ -305,16 +305,9 @@ fn plist_get_eq(vm: &Vm, mut tail: Value, key: Value) -> Option<Value> {
 /// `setcar` (0) or `setcdr` (1) of a private cons, making no call.
 #[inline]
 pub(super) fn store_half(vm: &mut Vm, x: Value, field: usize, y: Value) -> bool {
-    let Some(index) = private_cons(vm, x) else {
+    if vm.private_cons(x).is_none() {
         return false;
-    };
-    vm.conses.set_half_unflagged(index, field, y);
+    }
+    vm.conses.set_half_unflagged(x.payload(), field, y);
     true
-}
-
-/// The private cons X names, in the table.
-#[inline]
-fn private_cons(vm: &Vm, x: Value) -> Option<usize> {
-    let i = x.index_if(3)?;
-    (i & crate::frozen::IMAGE == 0 && i < vm.conses.inline_len()).then_some(i)
 }

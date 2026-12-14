@@ -162,22 +162,14 @@ fn function_cell(vm: &Vm, x: Value) -> Option<Value> {
 /// limit: TAIL on its last cons, or UNBOUND for the general primitive.
 #[inline(never)]
 pub(super) fn nconc2_value(vm: &mut Vm, list: Value, tail: Value) -> Value {
-    let limit = vm.list_limit();
     let mut cursor = list;
-    let mut steps = 0;
-    loop {
-        if !cursor.tag_is(3) || Vm::image_value(cursor) || steps > limit {
-            return Value::UNBOUND;
-        }
-        let Some(&(_, next)) = vm.conses.inline_get(cursor.payload()) else {
-            return Value::UNBOUND;
-        };
+    for _ in 0..=vm.list_limit() {
+        let Some((_, next)) = vm.private_cons(cursor) else { return Value::UNBOUND };
         if !next.tag_is(3) {
-            break;
+            vm.conses.set_cdr(cursor.payload(), tail);
+            return list;
         }
         cursor = next;
-        steps += 1;
     }
-    vm.conses.set_cdr(cursor.payload(), tail);
-    list
+    Value::UNBOUND
 }
