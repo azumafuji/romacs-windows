@@ -1,5 +1,20 @@
 //! GNU Freverse at the held GNU pin.
-use super::{Fault, Value};
+use super::{Fault, Leaf, Out, Value};
+use crate::annotations::TailWalk;
+
+// Leaf allocation cannot collect or call Lisp. The copied values and GNU's
+// cycle witness stay valid until the engine publishes the result or fault.
+fn reverse_list(cx: &mut Leaf<'_>, mut tail: Value) -> Out {
+    let mut walk = TailWalk::new(tail);
+    let mut result = Value::NIL;
+    while let Some((car, cdr)) = cx.pair(tail) {
+        result = cx.cons(car, result);
+        tail = cdr;
+        if walk.cycle(tail) { return Err(Fault::Circular(tail)); }
+    }
+    if tail != Value::NIL { return Err(Fault::Wrong("listp", tail)); }
+    Ok(result)
+}
 
 defsubr! { name = "reverse", gnu = "fns.c:2322", effect = Pure,
 fn reverse(cx, seq: Value) {
@@ -7,37 +22,20 @@ fn reverse(cx, seq: Value) {
         return Ok(Value::NIL);
     }
     if cx.pair(seq).is_some() {
-        let (mut tail, mut tortoise, mut steps) = (seq, seq, 0u64);
-        let mut result = Value::NIL;
-        // FOR_EACH_TAIL's precise cycle witness (lisp.h), not a length cap.
-        // Leaf allocation cannot collect or call Lisp: all copied Values stay
-        // valid until the returned result/fault is published by the engine.
-        while let Some((car, cdr)) = cx.pair(tail) {
-            result = cx.cons(car, result);
-            tail = cdr;
-            if tail == tortoise {
-                return Err(Fault::Circular(tail));
-            }
-            steps += 1;
-            if steps & 4095 == 0 && steps.is_power_of_two() {
-                tortoise = tail;
-            }
-        }
-        return if tail == Value::NIL { Ok(result) }
-            else { Err(Fault::Wrong("listp", tail)) };
+        return reverse_list(cx, seq);
     }
-    if let Ok(bits) = cx.bool_vector(seq) {
+    if let Ok(bits) = cx.bool_vector_ref(seq) {
         let mut result = crate::data::BoolVector::new(bits.len, false).map_err(Fault::Error)?;
         for i in 0..bits.len {
             result.set(i, bits.get(bits.len - 1 - i).unwrap());
         }
         return Ok(cx.bool_vector_from(result));
     }
-    if let Ok(mut values) = cx.vector_values(seq) {
+    if let Some(slots) = cx.vector_slots(seq) {
         // GNU make_uninit_vector(0) returns its canonical empty vector.
-        if values.is_empty() { return Ok(seq); }
-        values.reverse();
-        return Ok(cx.vector(&values));
+        if slots.is_empty() { return Ok(seq); }
+        let values = slots.iter().rev().copied().collect();
+        return Ok(cx.vector_from(values));
     }
     if let Ok(text) = cx.string_view(seq) {
         // GNU uses byte count == character count, not the source's flag:
