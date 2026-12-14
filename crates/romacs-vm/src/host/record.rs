@@ -60,6 +60,7 @@ pub fn enter_record() {
 /// of a kind of its caller's, such as compiled Lisp's "loaded"), in
 /// first-occurrence order, without their sites.
 // HOST(pure): the world build's recorder: thread-local state, no host access
+#[must_use]
 pub fn leave_record() -> Vec<Json> {
     MODE.with(|m| m.set(Mode::Off));
     let Some(build) = BUILD.with(|b| b.borrow_mut().take()) else { return vec![] };
@@ -223,6 +224,7 @@ pub(crate) fn reseed_output() -> Option<&'static str> {
 const STARTUP: [&str; 2] = ["/lisp/session/romacs-loadup-bootstrap.el", "/lisp/session/romacs-gui-loadup.el"];
 
 // HOST(pure): the world build's recorder: thread-local state, no host access
+#[must_use]
 pub fn class(fact: Fact<'_>, site: Option<&Site>) -> FactClass {
     match fact {
         Fact::Env(name) => if P_ENV.iter().any(|p| p.as_bytes() == name) { FactClass::P } else { FactClass::K },
@@ -297,6 +299,7 @@ pub fn enter_build(pinned: Pinned) {
 /// Stop recording: `{"records": [...], "uncaptured": [...]}`, in first-occurrence
 /// order. `None` when no build was recording.
 // HOST(pure): the world build's recorder: thread-local state, no host access
+#[must_use]
 pub fn leave_build() -> Option<Json> {
     MODE.with(|m| m.set(Mode::Off));
     BUILD.with(|b| b.borrow_mut().take()).map(|b| json!({"records": b.records, "uncaptured": b.uncaptured}))
@@ -377,6 +380,7 @@ impl Drop for SiteGuard {
 /// of what follows until the guard drops: for an embedder that evaluates a
 /// file's forms itself.
 // HOST(pure): the world build's recorder: thread-local state, no host access
+#[must_use]
 pub fn form_site(file: &Path, line: usize, head: &str) -> SiteGuard {
     enter_site(|| Site { file: file.to_string_lossy().into_owned(), line, head: head.chars().take(80).collect() })
 }
@@ -486,6 +490,7 @@ pub(super) fn gate(what: impl FnOnce() -> String) -> io::Result<()> {
 /// DATA as a record holds it: a string when it is UTF-8, else
 /// `{"hex": ...}`, so that distinct host byte strings stay distinct.
 // HOST(pure): the world build's recorder: thread-local state, no host access
+#[must_use]
 pub fn encoded(data: &[u8]) -> Json {
     match std::str::from_utf8(data) {
         Ok(text) => json!(text),
@@ -564,6 +569,7 @@ pub(super) fn decoded(field: &Json) -> Option<Vec<u8>> {
 /// its file-read records, and its length, mode, owner and mtime) stays. A
 /// copy that drops mtimes changes it.
 // HOST(pure): the world build's recorder: thread-local state, no host access
+#[must_use]
 pub fn same_fact(recorded: &Json, now: &Json) -> bool {
     let placeless = |record: &Json| {
         let mut record = record.clone();
@@ -582,6 +588,7 @@ pub fn same_fact(recorded: &Json, now: &Json) -> bool {
 /// present answer to the same question, asked the same way (§6.4). None for
 /// a record that asks the host nothing.
 // HOST(escape): asks a keyed query again: reads by path, and reaches runtime_root, which may exit
+#[must_use]
 pub fn replay(record: &Json) -> Option<Json> {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
@@ -653,7 +660,7 @@ fn replay_env(record: &Json) -> Option<()> {
     let name = decoded(&record["name"])?;
     MODE.with(|m| m.set(Mode::Record));
     match record["form"].as_str()? {
-        "host" => { env::getenv(std::str::from_utf8(&name).ok()?); }
+        "host" => { let _ = env::getenv(std::str::from_utf8(&name).ok()?); }
         "process" => env::lisp_env(EnvList::Process, &name),
         "initial" => env::lisp_env(EnvList::Initial, &name),
         "explicit" => env::lisp_env(EnvList::Explicit, &name),
@@ -668,10 +675,10 @@ fn replay_host(fact: &str) -> Option<()> {
     match fact {
         "exe" => { let _ = process::current_exe(); }
         "runtime-root" => { let _ = super::env::runtime_root(); }
-        "uid" => { process::uid(); }
-        "euid" => { process::euid(); }
-        "gid" => { process::gid(); }
-        "egid" => { process::egid(); }
+        "uid" => { let _ = process::uid(); }
+        "euid" => { let _ = process::euid(); }
+        "gid" => { let _ = process::gid(); }
+        "egid" => { let _ = process::egid(); }
         "system-name" => { let _ = process::system_name(); }
         _ => return None,
     }
@@ -698,6 +705,7 @@ fn ask_user_db(key: &Json) -> Option<()> {
 /// Whether RECORD is a keyed query restore must ask again: the other kinds
 /// say what the build did, not what the host answered.
 // HOST(pure): the world build's recorder: thread-local state, no host access
+#[must_use]
 pub fn keyed(record: &Json) -> bool {
     matches!(record["kind"].as_str(), Some("file-read" | "probe" | "dir-list" | "canon" | "env" | "host" | "user-db"))
 }

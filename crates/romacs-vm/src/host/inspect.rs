@@ -194,6 +194,7 @@ pub fn inspect_enable(on: bool) {
 
 /// The JSON of the newest answer.
 #[cfg(test)]
+#[must_use]
 pub fn inspect_answer() -> Option<String> {
     inspect_lock(&INSPECT_SLOT).as_ref().map(|snapshot| snapshot.json.to_string())
 }
@@ -420,10 +421,12 @@ fn inspect_serve(mut stream: std::os::unix::net::UnixStream, stop: &AtomicBool) 
 /// A store directory is used only if it is a real directory of ours that
 /// no one else may read.
 fn inspect_store_ready(store: &Path) -> bool {
+    use rustix::fs::Mode;
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     if std::fs::DirBuilder::new().recursive(true).mode(0o700).create(store).is_err() { return false; }
     std::fs::symlink_metadata(store).is_ok_and(|meta| {
-        meta.is_dir() && meta.uid() == rustix::process::geteuid().as_raw() && meta.mode() & 0o077 == 0
+        meta.is_dir() && meta.uid() == rustix::process::geteuid().as_raw()
+            && !Mode::from_raw_mode(meta.mode()).intersects(Mode::RWXG | Mode::RWXO)
     })
 }
 
@@ -468,6 +471,11 @@ fn inspect_store_thread(directory: &Path, store: &InspectStore) {
 /// Listen for inspect requests at DIRECTORY/inspect.sock, and keep snapshots
 /// in STORE when given. DIRECTORY is private to this user (`romacs-mcp-start`
 /// checks it). A socket no one answers on is a dead session's and is replaced.
+///
+/// # Errors
+/// A world build returns `EPERM`. A live listener gives `AddrInUse`. Socket
+/// setup and thread creation errors propagate. Later store writes are best
+/// effort.
 // HOST(acquisition): a listening socket and its store
 pub fn inspect_listen(directory: &str, store: Option<&str>) -> io::Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};

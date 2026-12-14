@@ -4,7 +4,7 @@ use std::io::{self, Read};
 fn read_some(reader: &mut impl Read, bytes: &mut [u8]) -> io::Result<usize> {
     loop {
         match reader.read(bytes) {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             result => return result,
         }
     }

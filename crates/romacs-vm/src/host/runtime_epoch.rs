@@ -3,6 +3,11 @@ use std::{ffi::OsString, fmt::Write, io};
 
 pub const DIRECTORY: &str = "etc/romacs-runtime-epoch.d";
 
+/// Hash the sorted runtime fragment names, with a NUL after each name.
+///
+/// # Errors
+/// Propagates entry and formatting errors and returns `InvalidData` for
+/// an empty fragment directory.
 // HOST(pure): hashes runtime-epoch fragment names in memory: no host access
 pub fn digest(names: impl Iterator<Item = io::Result<OsString>>) -> io::Result<String> {
     let mut names = names
