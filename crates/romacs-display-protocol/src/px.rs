@@ -42,6 +42,30 @@ pub fn narrow(v: f64) -> f32 {
     v as f32
 }
 
+/// Truncate a pixel extent to whole pixels, saturating at `u32::MAX`.
+/// Negative extents and NaN give zero. Call `ceil` first to
+/// include a partial pixel.
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "pixel extents truncate and saturate to the unsigned range"
+)]
+pub fn extent(value: f32) -> u32 {
+    value as u32
+}
+
+/// As [`extent`], keeping double precision until the conversion to whole pixels.
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "pixel extents truncate and saturate to the unsigned range"
+)]
+pub fn extent64(value: f64) -> u32 {
+    value as u32
+}
+
 /// Round to the nearest pixel, breaking ties away from zero.
 /// Saturate at the bounds of `i32` and map NaN to zero.
 #[must_use]
@@ -67,7 +91,24 @@ pub fn cells(v: f32) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{cells, whole};
+    use super::{cells, extent, extent64, whole};
+
+    #[test]
+    fn extents_truncate_and_saturate_without_rounding() {
+        for (value, expected) in [
+            (1.75, 1),
+            (-1.75, 0),
+            (f32::NAN, 0),
+            (f32::NEG_INFINITY, 0),
+            (f32::INFINITY, u32::MAX),
+            (f32::MAX, u32::MAX),
+        ] {
+            assert_eq!(extent(value), expected);
+            assert_eq!(extent64(f64::from(value)), expected);
+        }
+        assert_eq!(extent64(16_777_217.75), 16_777_217);
+        assert_eq!(extent64(f64::from(u32::MAX) - 0.25), u32::MAX - 1);
+    }
 
     #[test]
     fn halfway_pixels_and_cell_counts() {

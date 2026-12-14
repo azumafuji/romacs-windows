@@ -159,10 +159,9 @@ impl Px {
 /// truncation is exact (Sterbenz: the two are within a factor of two, or
 /// the truncation is 0, or V is a whole number), so comparing that with
 /// one half rounds half away from zero as `round` does.
-#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss, reason = "the saturating truncation is the point: see above")]
 fn round_cells(v: f32) -> u32 {
-    let whole = v as u32;
-    if v - whole as f32 >= 0.5 { whole.saturating_add(1) } else { whole }
+    let whole = crate::px::extent(v);
+    if v - crate::px::of(whole) >= 0.5 { whole.saturating_add(1) } else { whole }
 }
 
 impl Add for Px {
