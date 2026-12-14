@@ -113,7 +113,8 @@ fn unique_names(rows: &[PrimitiveRow]) -> BTreeSet<String> {
 /// Read the same `legacy!` declaration the enum expands from. A row's
 /// ordinal indexes its line, just as it indexes the primitive table.
 fn legacy_sites(path: &Path, names: &mut BTreeSet<String>) -> Vec<usize> {
-    let ts = tokens(path, &fs::read_to_string(path).unwrap());
+    let source = fs::read_to_string(path).unwrap();
+    let ts = tokens(path, &source);
     let mut declarations = ts.windows(2).enumerate()
         .filter(|(_, w)| w[0].text == "legacy" && w[1].text == "!");
     let Some((start, _)) = declarations.next() else {

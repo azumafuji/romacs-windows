@@ -21,237 +21,16 @@ fn rust_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-// A small lexical scanner, not a line/substring matcher. Bodies remain Rust's
-// responsibility; the declaration grammar here intentionally mirrors defsubr!.
-#[derive(Debug)]
-struct Token {
-    text: String,
-    string: Option<String>,
-    line: usize,
-}
+#[path = "build/lex.rs"]
+mod lex;
+use lex::{Token, tokens};
 
 fn primitive_error(path: &Path, line: usize, message: &str) -> ! {
     panic!("{}:{line}: primitive registry: {message}", path.display())
 }
 
-fn decode_string(text: &str) -> Option<String> {
-    let mut out = String::new();
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        out.push(match chars.next()? {
-            'n' => '\n',
-            'r' => '\r',
-            't' => '\t',
-            '0' => '\0',
-            '\\' => '\\',
-            '\'' => '\'',
-            '"' => '"',
-            'x' => {
-                let a = chars.next()?.to_digit(16)?;
-                let b = chars.next()?.to_digit(16)?;
-                let value = a * 16 + b;
-                if value > 127 {
-                    return None;
-                }
-                char::from_u32(value)?
-            }
-            'u' => {
-                if chars.next()? != '{' {
-                    return None;
-                }
-                let mut digits = String::new();
-                loop {
-                    let c = chars.next()?;
-                    if c == '}' {
-                        break;
-                    }
-                    if c != '_' {
-                        digits.push(c);
-                    }
-                }
-                if digits.is_empty() || digits.len() > 6 {
-                    return None;
-                }
-                char::from_u32(u32::from_str_radix(&digits, 16).ok()?)?
-            }
-            '\n' => {
-                while chars.clone().next().is_some_and(char::is_whitespace) {
-                    chars.next();
-                }
-                continue;
-            }
-            '\r' if chars.next()? == '\n' => {
-                while chars.clone().next().is_some_and(char::is_whitespace) {
-                    chars.next();
-                }
-                continue;
-            }
-            _ => return None,
-        });
-    }
-    Some(out)
-}
-
-fn tokens(path: &Path, source: &str) -> Vec<Token> {
-    let bytes = source.as_bytes();
-    let mut result = Vec::new();
-    let (mut i, mut line) = (0, 1);
-    while i < bytes.len() {
-        let start = i;
-        let token_line = line;
-        if bytes[i].is_ascii_whitespace() {
-            if bytes[i] == b'\n' {
-                line += 1;
-            }
-            i += 1;
-            continue;
-        }
-        if source[i..].starts_with("//") {
-            i += 2;
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if source[i..].starts_with("/*") {
-            i += 2;
-            let mut depth = 1;
-            while i < bytes.len() && depth != 0 {
-                if source[i..].starts_with("/*") {
-                    depth += 1;
-                    i += 2;
-                } else if source[i..].starts_with("*/") {
-                    depth -= 1;
-                    i += 2;
-                } else {
-                    if bytes[i] == b'\n' {
-                        line += 1;
-                    }
-                    i += source[i..].chars().next().unwrap().len_utf8();
-                }
-            }
-            if depth != 0 {
-                primitive_error(path, token_line, "unterminated comment");
-            }
-            continue;
-        }
-        // Raw strings (including byte/C strings) must precede identifier lexing.
-        let prefix = if source[i..].starts_with("br") || source[i..].starts_with("cr") {
-            2
-        } else { usize::from(bytes[i] == b'r') };
-        let mut quote = i + prefix;
-        if prefix != 0 {
-            while bytes.get(quote) == Some(&b'#') {
-                quote += 1;
-            }
-        }
-        let mut string = None;
-        if prefix != 0 && bytes.get(quote) == Some(&b'"') {
-            let hashes = quote - i - prefix;
-            let end_marker = format!("\"{}", "#".repeat(hashes));
-            let content = quote + 1;
-            let end = source[content..]
-                .find(&end_marker)
-                .map(|n| content + n)
-                .unwrap_or_else(|| primitive_error(path, token_line, "unterminated raw string"));
-            if prefix == 1 {
-                string = Some(source[content..end].to_owned());
-            }
-            i = end + end_marker.len();
-        } else {
-            let quote = if (bytes[i] == b'b' || bytes[i] == b'c') && bytes.get(i + 1) == Some(&b'"')
-            {
-                i + 1
-            } else {
-                i
-            };
-            if bytes[quote] == b'"' {
-                i = quote + 1;
-                let content = i;
-                while i < bytes.len() && bytes[i] != b'"' {
-                    if bytes[i] == b'\\' {
-                        i += 1;
-                    }
-                    if i < bytes.len() {
-                        i += source[i..].chars().next().unwrap().len_utf8();
-                    }
-                }
-                if i == bytes.len() {
-                    primitive_error(path, token_line, "unterminated string");
-                }
-                if quote == start {
-                    string = Some(decode_string(&source[content..i]).unwrap_or_else(|| {
-                        primitive_error(path, token_line, "invalid string escape")
-                    }));
-                }
-                i += 1;
-            } else {
-                // Char literals are opaque; lifetimes ('static) are a distinct
-                // token so the static-keyword policy doesn't reject references.
-                let apostrophe = if bytes[i] == b'b' && bytes.get(i + 1) == Some(&b'\'') {
-                    i + 1
-                } else {
-                    i
-                };
-                if bytes[apostrophe] == b'\'' {
-                    let mut end = apostrophe + 1;
-                    if bytes.get(end) == Some(&b'\\') {
-                        end += 1;
-                        if bytes.get(end) == Some(&b'u') && bytes.get(end + 1) == Some(&b'{') {
-                            end += 2;
-                            while end < bytes.len() && bytes[end] != b'}' {
-                                end += 1;
-                            }
-                            end += usize::from(end < bytes.len());
-                        } else if bytes.get(end) == Some(&b'x') {
-                            end += 3;
-                        } else if end < bytes.len() {
-                            end += source[end..].chars().next().unwrap().len_utf8();
-                        }
-                    } else if end < bytes.len() {
-                        end += source[end..].chars().next().unwrap().len_utf8();
-                    }
-                    if bytes.get(end) == Some(&b'\'') {
-                        i = end + 1;
-                    } else {
-                        i = apostrophe + 1;
-                        while i < bytes.len()
-                            && (source[i..].chars().next().unwrap().is_alphanumeric()
-                                || bytes[i] == b'_')
-                        {
-                            i += source[i..].chars().next().unwrap().len_utf8();
-                        }
-                    }
-                } else {
-                    let c = source[i..].chars().next().unwrap();
-                    i += c.len_utf8();
-                    if c.is_alphabetic() || c == '_' {
-                        while i < bytes.len()
-                            && (source[i..].chars().next().unwrap().is_alphanumeric()
-                                || bytes[i] == b'_')
-                        {
-                            i += source[i..].chars().next().unwrap().len_utf8();
-                        }
-                    }
-                }
-            }
-        }
-        line += source[start..i].bytes().filter(|&b| b == b'\n').count();
-        result.push(Token {
-            text: source[start..i].to_owned(),
-            string,
-            line: token_line,
-        });
-    }
-    result
-}
-
 struct Header<'a> {
-    tokens: &'a [Token],
+    tokens: &'a [Token<'a>],
     pos: usize,
     path: &'a Path,
     line: usize,
@@ -261,7 +40,7 @@ impl Header<'_> {
         primitive_error(self.path, self.line, message)
     }
     fn peek(&self) -> &str {
-        self.tokens.get(self.pos).map_or("", |t| t.text.as_str())
+        self.tokens.get(self.pos).map_or("", |t| t.text)
     }
     /// `expect("fn")` past an attribute, `#[...]`, when one comes first: a
     /// primitive's body may declare an expected lint (defsubr!'s attribute arm).
@@ -530,8 +309,8 @@ use registry::generate_primitives;
 
 /// TOKENS without the items `#[cfg(test)]' or `#[test]' marks: test code
 /// declares variables production never does.
-fn production_tokens(tokens: &[Token]) -> Vec<&Token> {
-    let text = |i: usize| tokens.get(i).map_or("", |t| t.text.as_str());
+fn production_tokens<'a>(tokens: &'a [Token<'a>]) -> Vec<&'a Token<'a>> {
+    let text = |i: usize| tokens.get(i).map_or("", |t| t.text);
     let (mut kept, mut i) = (Vec::new(), 0);
     while i < tokens.len() {
         let test_attribute = text(i) == "#" && text(i + 1) == "["
@@ -577,7 +356,7 @@ fn generate_variable_sites(root: &Path, out: &Path, files: &[PathBuf]) {
         let relative = format!("crates/romacs-vm/{}", path.strip_prefix(root).unwrap().display());
         let all = tokens(path, &src);
         let toks = production_tokens(&all);
-        let text = |i: usize| toks.get(i).map_or("", |t| t.text.as_str());
+        let text = |i: usize| toks.get(i).map_or("", |t| t.text);
         let string = |i: usize| toks.get(i).and_then(|t| t.string.clone());
         let mut add = |name: String, line: usize| {
             if seen.insert(name.clone()) { rows.push_str(&format!("    ({name:?}, {relative:?}, {line}, {:?}),\n", format!("{name:?}"))); }
@@ -656,7 +435,11 @@ fn hash_inputs(root: &Path, files: &[PathBuf], hash: &mut Sha256) {
         hash.update(path.strip_prefix(root).unwrap().to_string_lossy().as_bytes());
         hash_file(path, hash);
     }
-    for path in ["Cargo.toml", "build.rs", "build/registry.rs", "../../Cargo.lock"] {
+    println!("cargo:rerun-if-changed=build");
+    for path in rust_files(&root.join("build")) {
+        hash_file(&path, hash);
+    }
+    for path in ["Cargo.toml", "build.rs", "runtime_epoch_build.rs", "../../Cargo.lock"] {
         hash_file(&root.join(path), hash);
     }
 }
