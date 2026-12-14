@@ -4,7 +4,7 @@ use super::{Fault, HashSet, Leaf, Next, Out, Step, Value, leaf}; use crate::fram
 defsubr! { name = "framep", gnu = "frame.c:286", effect = Reads,
 fn framep(cx, object: Value) -> Value { cx.windows().frame_p(object) }}
 defsubr! { name = "frame-list", gnu = "frame.c:2161", effect = Reads,
-fn frame_list(cx) { cx.windows().frame_list() }}
+fn frame_list(cx) -> Value { cx.windows().frame_list() }}
 defsubr! { name = "frame-terminal", gnu = "terminal.c:424", effect = Reads,
 fn frame_terminal(cx; optional frame: Value) { cx.windows().frame_terminal(frame) }}
 defsubr! { name = "terminal-live-p", gnu = "terminal.c:443", effect = Reads,
@@ -46,7 +46,7 @@ fn set_terminal_parameter(cx, terminal: Value, parameter: Value, value: Value) {
     }
     let entry = cx.cons(parameter, value);
     let params = cx.cons(entry, params);
-    cx.windows().set_terminal_params(terminal, params)?;
+    cx.windows().set_terminal_params(terminal, params);
     Ok(Value::NIL)
 }}
 // term.c:2284-2311: Romacs's terminals are never text terminals
@@ -747,7 +747,7 @@ const FRAME_BUFFER_STATE: &str = "#:vm2-frame-and-buffer-state";
 fn frame_buffer_entries(cx: &mut Leaf<'_>) -> std::result::Result<(Vec<Value>, usize), Fault> {
     let mut entries = Vec::new();
     let name_key = cx.intern("name");
-    let mut frames = cx.windows().frame_list()?;
+    let mut frames = cx.windows().frame_list();
     while let Some((frame, rest)) = cx.pair(frames) {
         let name = cx.windows().frame_parameter_entries(frame)?.into_iter().find(|(k, _)| *k == name_key).map_or(Value::NIL, |(_, v)| v);
         entries.extend([frame, name]);
@@ -788,7 +788,7 @@ fn frame_or_buffer_changed_p(cx; optional variable: Value) {
         && old.len() > entries.len() && old.iter().zip(&entries).all(|(a, b)| a == b) && old[entries.len()] == lambda {
         return Ok(Value::NIL);
     }
-    let frame_count = { let mut n = 0; let mut f = cx.windows().frame_list()?; while let Some((_, r)) = cx.pair(f) { n += 1; f = r; } n };
+    let frame_count = { let mut n = 0; let mut f = cx.windows().frame_list(); while let Some((_, r)) = cx.pair(f) { n += 1; f = r; } n };
     let needed = 1 + 2 * frame_count + 3 * buffers;
     let size = old.as_ref().map_or(0, Vec::len);
     if old.is_none() || needed > size || needed + 20 < size / 2 {
@@ -806,7 +806,7 @@ fn frame_or_buffer_changed_p(cx; optional variable: Value) {
 }}
 
 defsubr! { name = "frame-initial-p", gnu = "terminal.c:482", effect = Reads,
-fn frame_initial_p(cx; optional frame: Value) { cx.windows().frame_initial_p(frame) }}
+fn frame_initial_p(cx; optional frame: Value) -> Value { cx.windows().frame_initial_p(frame) }}
 
 // frame.c:3772 Fframe_after_make_frame: FRAME may run its window change
 // functions from now on; Romacs runs none for a frame (VM2-CHILD-FRAME).

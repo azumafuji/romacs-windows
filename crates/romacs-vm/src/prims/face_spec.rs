@@ -596,7 +596,7 @@ fn recalc_themed(cx: &mut Leaf<'_>, keys: &FaceKeys, face: Value) -> std::result
     let face = if alias == Value::NIL { face } else { alias };
     let resolved = resolve(cx, face, true)?;
     if cx.face_lookup(resolved, Value::NIL)? == Value::NIL { return Ok(()); }
-    let mut frames = cx.windows().frame_list()?;
+    let mut frames = cx.windows().frame_list();
     while let Some((frame, rest)) = cx.pair(frames) {
         recalc(cx, face, frame)?;
         cx.face_loop_quit()?;

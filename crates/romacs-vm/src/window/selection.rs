@@ -186,7 +186,7 @@ impl Windows<'_> {
         let keep = |vm: &mut Vm, list: Value, alist: bool| -> std::result::Result<Value, Fault> {
             let items = vm.list_values(list).map_err(internal)?;
             let kept: Vec<Value> = items.into_iter()
-                .filter(|&item| (if alist { vm.cons_pair(item).map(|(car, _)| car).unwrap_or(item) } else { item }) != buffer)
+                .filter(|&item| (if alist { vm.cons_pair(item).map_or(item, |(car, _)| car) } else { item }) != buffer)
                 .collect();
             Ok(vm.list_value(&kept))
         };
@@ -421,7 +421,7 @@ impl Windows<'_> {
         };
         let visible = self.vm.intern("visible");
         let all_frames = if all_frames == Value::NIL {
-            if minibuf != lambda { mini } else { Value::NIL }
+            if minibuf == lambda { Value::NIL } else { mini }
         } else if all_frames == Value::TRUE
             || all_frames == visible
             || all_frames.as_integer() == Ok(0)

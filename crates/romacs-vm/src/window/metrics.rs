@@ -71,9 +71,8 @@ impl Windows<'_> {
     }
 
     /// GNU dispnew.c:3252 `redraw-display`: clear and redisplay every frame.
-    pub(crate) fn redraw_display(&mut self) -> Out {
+    pub(crate) fn redraw_display(&mut self) {
         self.vm.display_state.free_realized_faces();
-        Ok(Value::NIL)
     }
 
     /// Decorations Romacs does not draw: scroll bars are 0 pixels.

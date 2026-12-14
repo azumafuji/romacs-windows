@@ -228,7 +228,7 @@ impl Vm {
         if redraw {
             let opt = self.buffer_known(buffer, Known::RecenterRedisplay).map_err(crate::prim::Fault::Error)?;
             if opt != Value::NIL && opt != self.known_symbol(Known::Tty) {
-                crate::window::Windows::new(self).redraw_display()?;
+                crate::window::Windows::new(self).redraw_display();
             }
         }
         self.recenter_window_in(window, buffer, target).map_err(crate::prim::Fault::Error)
