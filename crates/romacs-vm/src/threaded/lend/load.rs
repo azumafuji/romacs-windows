@@ -7,6 +7,23 @@ use super::{
 use romacs_core::ClaimKey;
 use crate::loader::forms::Admission;
 
+impl Engine<'_> {
+    /// Only an escape produced by this nested operation can reach its caller.
+    pub(in crate::threaded) fn enter_load(&mut self, caller: usize) -> usize {
+        self.vm.mutator.execution_fatal = false;
+        self.vm.mutator.propagated_escape = None;
+        self.vm.mutator.propagated_eval_depth = None;
+        self.vm.loader.active.propagate += 1;
+        std::mem::replace(&mut self.vm.mutator.eval_depth, caller)
+    }
+
+    pub(in crate::threaded) fn leave_load(&mut self, depth: usize) {
+        self.vm.loader.active.propagate -= 1;
+        self.vm.mutator.eval_depth = depth;
+        self.fatal_image_failure |= self.vm.mutator.execution_fatal;
+    }
+}
+
 /// Keep the request on the turn's engine. The read and expansion between
 /// requests are lends because a macro can itself load and collect.
 pub(in crate::threaded) fn start_load<'x, 'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, pc: Pc<'x>, p: Primitive, start: usize, argc: usize) -> Continue<'x> {
@@ -117,11 +134,7 @@ fn prepare(e: &mut Engine<'_>, gc: Gc<'_, '_>, pc: Pc<'_>, p: Primitive, frame: 
     // Expansion sees the caller's depth. A refusal on the first request
     // also unwinds, but hasn't yet installed a continuation.
     let caller = e.depth() - usize::from(pc.is_k(1));
-    let depth = std::mem::replace(&mut e.vm.mutator.eval_depth, caller);
-    e.vm.mutator.execution_fatal = false;
-    e.vm.mutator.propagated_escape = None;
-    e.vm.mutator.propagated_eval_depth = None;
-    e.vm.loader.propagate += 1;
+    let depth = e.enter_load(caller);
     // Only Plain data crosses the brand. Encode a busy path as its
     // report index so the caller can queue after the lend ends.
     let result = e.suspended(|vm| over_vm(vm, gc, (frame, out, p, resume), |mut m, gc, (frame, out, p, resume)| {
@@ -134,9 +147,7 @@ fn prepare(e: &mut Engine<'_>, gc: Gc<'_, '_>, pc: Pc<'_>, p: Primitive, frame: 
             })
         }
     }));
-    e.vm.loader.propagate -= 1;
-    e.vm.mutator.eval_depth = depth;
-    e.fatal_image_failure |= e.vm.mutator.execution_fatal;
+    e.leave_load(depth);
     result.map(|admission| match admission {
         Ok(request) => Admission::Ready(request),
         Err(file) => Admission::Busy(file),

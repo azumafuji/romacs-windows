@@ -67,9 +67,8 @@ pub(crate) struct Mutator {
     /// form's thunk made in one.
     // GC_CLASS(Free)
     pub(crate) file_level_request: bool,
-    /// Loading a file GNU would read as source (no compiled form,
-    /// `Vm::gnu_loads_compiled'): GNU's readevalloop interprets its forms,
-    /// so its `let's bind late (`Op::BindLate'), as `eval''s do.
+    /// When `Vm::gnu_interprets` selects source interpretation, GNU's
+    /// readevalloop binds `let` late, as `eval` does (`Op::BindLate`).
     // GC_CLASS(Free)
     pub(crate) interpreting_source: bool,
     /// Building a compiled Lisp unit, whose call sites have fixed expansions.

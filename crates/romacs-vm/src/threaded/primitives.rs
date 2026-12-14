@@ -297,25 +297,18 @@ pub(super) fn primitive(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: us
 #[inline(never)]
 fn loader_body<'x, 'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (pc, call): (Pc<'x>, Box<(Primitive, usize, usize)>)) -> Continue<'x> {
     let (p, start, argc) = *call;
-    if matches!(p, Primitive::EvalToplevel | Primitive::Load | Primitive::Require | Primitive::AutoloadDoLoad) && m.leaf((), |e, ()| e.vm.may_park()) {
+    if crate::loader::loads(p) && m.leaf((), |e, ()| e.vm.may_park()) {
         return lend::start_load(&mut m, gc, pc, p, start, argc);
     }
     let (frame, saved_depth) = m.leaf((start, argc), |e, (start, argc)| {
         let values = e.vm.mutator.stack[start..start + argc].to_vec();
         let frame = e.vm.root_frame(&values);
-        e.vm.mutator.execution_fatal = false;
-        // Only an escape produced by THIS operation may be re-raised below.
-        e.vm.mutator.propagated_escape = None;
-        e.vm.mutator.propagated_eval_depth = None;
-        e.vm.loader.propagate += 1;
-        (frame, e.swap_eval_depth())
+        (frame, e.enter_load(e.depth()))
     });
     let _native = crate::stall_sample::NativeGuard::enter(Value::reference(p as usize, 6).0);
     let ok = lend::nested(&mut m, gc.by_ref(), Nested::Loader(p, &frame), (pc.a(), p, (start, argc), saved_depth),
         |e, (dest, p, (start, argc), saved_depth), result| {
-        e.vm.loader.propagate -= 1;
-        e.vm.mutator.eval_depth = saved_depth;
-        e.fatal_image_failure |= e.vm.mutator.execution_fatal;
+        e.leave_load(saved_depth);
         match result {
             Ok(value) => {
                 leave_native(e);

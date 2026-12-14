@@ -17,7 +17,7 @@
 //! cannot tell (no such `load-path`, a library name under `~`) goes to a
 //! compile process, which tells.
 use super::{
-    Configured, Json, NO_PRUNE, Path, PathBuf, Record, compile_command, configured, host, inputs_hold,
+    Configured, Json, NO_PRUNE, Path, PathBuf, Record, compile_command, configured, host,
     json, lisp_files, run_compile, store,
 };
 use std::collections::{HashSet, VecDeque};
@@ -141,19 +141,11 @@ pub(super) fn pool<T: Send, R: Send>(items: VecDeque<T>, jobs: usize, work: impl
 /// decided without one. None when there is none, or a record needs the
 /// compile process to tell (a library name under `~`, its HOME's).
 pub(super) fn held(configured: &Configured, path: &Path, load_path: &[String]) -> Option<Outcome> {
-    let config = &configured.config;
-    let digest = store::source_digest(&config.store, path).ok()?;
-    let key = store::key(configured.identity()?, config.root.as_deref(), path, &digest);
-    let roots: Vec<PathBuf> = load_path.iter().map(PathBuf::from).collect();
-    let resolve = |name: &str, nosuffix: bool| {
+    let (artifact, data) = configured.stored(path, load_path, |name, nosuffix| {
         let name = Path::new(name);
         if name.starts_with("~") { return None; }
-        let roots = if name.is_absolute() { vec![PathBuf::new()] } else { roots.clone() };
-        Some(crate::loader::find_source(&roots, name, nosuffix).map(|(found, _)| found))
-    };
-    let (artifact, data) = store::lookup(&config.store, &key, |artifact| {
-        inputs_hold(&config.store, artifact, &load_path.join("\n"), &resolve)
-    })?;
+        Some(crate::loader::find_source(load_path, name, nosuffix))
+    }).ok()??;
     Some(Outcome::Published { artifact, held: true, status: data.status })
 }
 

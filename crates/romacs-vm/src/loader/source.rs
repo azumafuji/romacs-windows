@@ -2,25 +2,24 @@
 use crate::{Form, Result, Value, Vm, data, threaded};
 use std::path::{Path, PathBuf};
 
+fn source_text(object: &data::Object) -> std::result::Result<&str, &'static str> {
+    match object {
+        data::Object::String(s) => Ok(s.as_str()),
+        data::Object::Bytes(b) if b.is_ascii() => std::str::from_utf8(b).map_err(|_| "not-unicode-string"),
+        data::Object::RawString(_) | data::Object::Bytes(_) => Err("not-unicode-string"),
+        _ => Err("string required"),
+    }
+}
+
 impl Vm {
     pub(crate) fn source_string_if(&self, v: Value) -> Option<&str> {
-        if v.tag() != 0 {
-            return None;
-        }
-        match self.object_if(v) {
-            Some(data::Object::String(s)) => Some(s.as_str()),
-            Some(data::Object::Bytes(b)) if b.is_ascii() => std::str::from_utf8(b).ok(),
-            _ => None,
-        }
+        source_text(self.object_if(v)?).ok()
     }
+
     pub(crate) fn source_string(&self, v: Value) -> Result<&str> {
-        match self.object(v)? {
-            data::Object::String(s) => Ok(s.as_str()),
-            data::Object::Bytes(b) if b.is_ascii() => std::str::from_utf8(b).map_err(|_| "not-unicode-string".into()),
-            data::Object::RawString(_) | data::Object::Bytes(_) => Err("not-unicode-string".into()),
-            _ => Err("string required".into()),
-        }
+        source_text(self.object(v)?).map_err(String::from)
     }
+
     pub(crate) fn initialize_loader(&mut self) {
         self.declare_special_name("features");
         for name in [
@@ -68,7 +67,11 @@ impl Vm {
     /// `default-directory`, expanded; an absolute one as written. A compile
     /// gets these, so it searches what this session would, and an
     /// artifact's library resolutions are checked against the same names.
-    pub(crate) fn load_path_roots(&mut self) -> Result<Vec<String>> {
+    ///
+    /// # Errors
+    ///
+    /// A malformed path list, an invalid name or an unavailable default directory.
+    pub fn compile_load_path(&mut self) -> Result<Vec<String>> {
         let slot = self.names["load-path"];
         let entries = self.list_values(self.var(slot))?;
         let mut roots = Vec::with_capacity(entries.len());
@@ -104,11 +107,7 @@ impl Vm {
         let expanded = self.expand_home_name(name)?;
         let name = expanded.as_deref().unwrap_or(name);
         let path = Path::new(name);
-        let roots = if path.is_absolute() {
-            vec![PathBuf::new()]
-        } else {
-            self.load_path_roots()?.into_iter().map(PathBuf::from).collect()
-        };
+        let roots = if path.is_absolute() { Vec::new() } else { self.compile_load_path()? };
         Ok(find_source(&roots, path, nosuffix))
     }
     /// The name and resolved path of a load of PATH. GNU names the file as openp
@@ -122,16 +121,16 @@ impl Vm {
         let named = expanded_path(path)?;
         let path = crate::host::canonicalize(&named)
             .map_err(|e| format!("file missing: {}: {e}", path.display()))?;
-        if self.loader.active.len() >= 128 {
+        if self.loader.active.paths.len() >= 128 {
             return Err(format!("recursive source load: {}", path.display()));
         }
-        // lread.c Fload: a file may be in progress three times; the fourth
-        // signals (error "Recursive load" FILE . LOADS-IN-PROGRESS).
-        if self.loader.active.iter().filter(|active| **active == path).count() > 3 {
-            let text = |vm: &mut Self, s: String| vm.literal(&Form::String(s));
-            let mut data = vec![text(self, "Recursive load".into())?, text(self, path.to_string_lossy().into_owned())?];
-            for active in self.loader.active.clone().iter().rev() {
-                data.push(text(self, active.to_string_lossy().into_owned())?);
+        // The signal lists the canonical file and every active load, innermost first.
+        if self.loader.active.paths.iter().filter(|active| **active == path).nth(3).is_some() {
+            let mut data = vec![self.literal(&Form::String("Recursive load".into()))?,
+                                self.literal(&Form::String(path.to_string_lossy().into_owned()))?];
+            for i in (0..self.loader.active.paths.len()).rev() {
+                let name = self.loader.active.paths[i].to_string_lossy().into_owned();
+                data.push(self.literal(&Form::String(name))?);
             }
             let condition = self.intern("error");
             let data = self.list_value(&data);
@@ -141,31 +140,23 @@ impl Vm {
         let busy = self.loading_file(&path);
         Ok((named, path, busy))
     }
-    /// The compiled form of PATH to load, recorded in a compile process,
-    /// with the route the load takes (`compiled_lisp::Route`).
-    fn compiled_for_load(&mut self, path: &Path) -> Result<(crate::compiled_lisp::Route, Option<crate::compiled_lisp::Compiled>)> {
-        let (route, compiled) = self.compiled_load(path)?;
-        if let Some(compiled) = &compiled && crate::host::mode() == crate::host::Mode::Record {
-            note_loaded(path);
-            compiled.inherit_inputs();
-        }
-        Ok((route, compiled))
-    }
     /// What a load of PATH runs: its compiled form, when COMPILED lets it
     /// have one and there is one, else its source text. A load that could
     /// run compiled Lisp is counted by its route once its input is in hand
     /// (`compiled_lisp::note_load`): an artifact chosen, or its source read.
     pub(super) fn load_input(&mut self, (path, compiled): (&Path, bool)) -> Result<(Option<crate::compiled_lisp::Compiled>, Vec<u8>)> {
-        let (route, artifact) = if compiled {
-            let (route, artifact) = self.compiled_for_load(path)?;
-            (Some(route), artifact)
+        if !compiled { return Ok((None, self.source_for_load(path)?)); }
+        let (route, artifact) = self.compiled_load(path)?;
+        let source = if let Some(compiled) = &artifact {
+            if crate::host::mode() == crate::host::Mode::Record {
+                note_loaded(path);
+                compiled.inherit_inputs();
+            }
+            Vec::new()
         } else {
-            (None, None)
+            self.source_for_load(path)?
         };
-        let source = if artifact.is_some() { vec![] } else { self.source_for_load(path)? };
-        if let Some(route) = route {
-            crate::compiled_lisp::note_load(path, route);
-        }
+        crate::compiled_lisp::note_load(path, route);
         Ok((artifact, source))
     }
     /// PATH's text as GNU internal multibyte bytes.
@@ -195,22 +186,18 @@ fn note_loaded(path: &Path) {
 /// The library PATH (absolute, or relative to each of ROOTS in turn) as a
 /// load finds it (lread.c openp): `PATH.el`, then PATH unless NOSUFFIX,
 /// and whether the suffix was added.
-pub(crate) fn find_source(roots: &[PathBuf], path: &Path, nosuffix: bool) -> Option<(PathBuf, bool)> {
-    for root in roots {
-        let base = root.join(path);
-        let candidates = if nosuffix {
-            vec![base]
-        } else {
-            vec![PathBuf::from(format!("{}.el", base.display())), base]
-        };
-        for (i, p) in candidates.into_iter().enumerate() {
-            if crate::host::probe(crate::host::Probe::IsFile, &p) {
-                return Some((p, !nosuffix && i == 0));
-            }
+pub(crate) fn find_source(roots: &[String], path: &Path, nosuffix: bool) -> Option<(PathBuf, bool)> {
+    let probe = |base: PathBuf| {
+        if !nosuffix {
+            let suffixed = PathBuf::from(format!("{}.el", base.display()));
+            if crate::host::probe(crate::host::Probe::IsFile, &suffixed) { return Some((suffixed, true)); }
         }
-    }
-    None
+        crate::host::probe(crate::host::Probe::IsFile, &base).then_some((base, false))
+    };
+    if path.is_absolute() { return probe(path.to_owned()); }
+    roots.iter().find_map(|root| probe(Path::new(root).join(path)))
 }
+
 /// An absolute file name with `.' and `..' resolved lexically, as
 /// expand-file-name would leave openp's result.
 fn expanded_path(path: &Path) -> Result<String> {
@@ -333,5 +320,46 @@ mod tests {
         for byte in [0xed, 0xa0, 0x80, 0xc0, 0x80] { want.extend(raw(byte)); }
         want.extend(b"z");
         assert_eq!(utf_8_decode(b"a\xff\xc3\xa9\xed\xa0\x80\xc0\x80z"), (want, true));
+    }
+
+    #[test]
+    fn search_checks_both_names_in_each_directory_before_the_next() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let roots = [first.path(), second.path()].map(|path| path.display().to_string());
+        let name = std::path::Path::new("pkg");
+        let bare = first.path().join(name);
+        let suffixed = bare.with_extension("el");
+        let later = second.path().join("pkg.el");
+        std::fs::write(&later, "").unwrap();
+        assert_eq!(super::find_source(&roots, name, false), Some((later, true)));
+        assert_eq!(super::find_source(&roots, name, true), None);
+        std::fs::write(&bare, "").unwrap();
+        assert_eq!(super::find_source(&roots, name, false), Some((bare.clone(), false)));
+        std::fs::write(&suffixed, "").unwrap();
+        assert_eq!(super::find_source(&roots, name, false), Some((suffixed.clone(), true)));
+        assert_eq!(super::find_source(&[], &bare, false), Some((suffixed, true)));
+        assert_eq!(super::find_source(&roots, name, true), Some((bare, false)));
+    }
+
+    #[test]
+    fn recursion_counts_canonical_files_and_reports_the_innermost_first() {
+        let mut vm = crate::Vm::new();
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("pkg.el");
+        let alias = dir.path().join("alias.el");
+        std::fs::write(&source, "").unwrap();
+        std::os::unix::fs::symlink(&source, &alias).unwrap();
+        let path = source.canonicalize().unwrap();
+        vm.loader.active.paths = vec![path.clone(); 3];
+        assert_eq!(vm.admitted_load(&alias).unwrap().1, path);
+        vm.loader.active.paths.extend(["outer".into(), path.clone(), "inner".into()]);
+        let active = vm.loader.active.paths.clone();
+        let file = path.to_str().unwrap();
+        assert_eq!(vm.admitted_load(&alias).unwrap_err(), format!("Recursive load: {file}"));
+        let Some(crate::threaded::Escape::Signal(_, data)) = vm.mutator.propagated_escape else { panic!("no recursive load signal") };
+        let names = vm.list_values(data).unwrap().into_iter().map(|v| vm.source_string(v).unwrap()).collect::<Vec<_>>();
+        assert_eq!(names, ["Recursive load", file, "inner", file, "outer", file, file, file]);
+        assert_eq!(vm.loader.active.paths, active);
     }
 }
