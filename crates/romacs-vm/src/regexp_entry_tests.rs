@@ -46,6 +46,65 @@ fn negative_match_end_stays_signed_after_extracting_a_multibyte_slice() -> crate
     Ok(())
 }
 
+fn match_pins(vm: &mut Vm) -> crate::Result<usize> {
+    let text = vm.current_text()?;
+    Ok(text.markers().between(0, text.len_bytes()).iter()
+        .filter(|(id, _, _)| id.origin == crate::match_save::PIN_ORIGIN).count())
+}
+
+/// Like saving two `(match-data)` lists and restoring each with RESEAT.
+/// Adjacent and nested captures sharing endpoints follow the same edits.
+#[test]
+fn shared_match_pins_follow_edits_and_restore_out_of_order() -> crate::Result<()> {
+    let mut vm = Vm::new();
+    vm.eval_source_raw(r#"(insert "aβcd!") (goto-char 1)
+        (re-search-forward "\\(a\\)\\(β\\)\\(\\(cd\\)\\)")"#)?;
+    let outer = vm.match_data_save(vm.buffer_cell())?;
+    let pinned = match_pins(&mut vm)?;
+    assert!(pinned < 10, "duplicate endpoints should share pins");
+
+    vm.eval_source_raw("(set-match-data (list 2 2 2 2 (current-buffer)))")?;
+    let inner = vm.match_data_save(vm.buffer_cell())?;
+    assert_eq!(match_pins(&mut vm)?, pinned + 1);
+    vm.eval_source_raw(r#"(goto-char 2) (insert-before-markers "X") (goto-char 1) (insert "é")"#)?;
+
+    vm.match_data_restore(outer, vm.buffer_cell())?;
+    let restored = vm.eval_source_raw("(list (match-beginning 0) (match-end 0) (match-beginning 1) (match-end 1)
+        (match-beginning 2) (match-end 2) (match-beginning 3) (match-end 3) (match-beginning 4) (match-end 4))")?;
+    assert_eq!(vm.display(restored)?, "(1 7 1 4 4 5 5 7 5 7)");
+    assert_eq!(match_pins(&mut vm)?, 1);
+
+    vm.match_data_restore(inner, vm.buffer_cell())?;
+    let restored = vm.eval_source_raw("(list (match-beginning 0) (match-end 0) (match-beginning 1) (match-end 1))")?;
+    assert_eq!(vm.display(restored)?, "(4 4 4 4)");
+    assert_eq!(match_pins(&mut vm)?, 0);
+    Ok(())
+}
+
+/// A long chain of adjacent groups has one more endpoint than groups.
+/// `buffer-swap-text` moves the entire chain into the other buffer.
+#[test]
+fn shared_match_pins_follow_their_text_across_a_buffer_swap() -> crate::Result<()> {
+    let mut vm = Vm::new();
+    vm.eval_source_raw("(insert (make-string 4096 ?a))
+        (let ((i 4096) (spans (list (current-buffer))))
+          (while (> i 0) (setq spans (cons i (cons (1+ i) spans)) i (1- i)))
+          (set-match-data spans))")?;
+    let saved = vm.match_data_save(vm.buffer_cell())?;
+    assert_eq!(match_pins(&mut vm)?, 4097);
+    vm.eval_source_raw(r#"(let ((original (current-buffer)) (other (get-buffer-create "other")))
+        (buffer-swap-text other)
+        (set-buffer other) (goto-char 2049) (insert-before-markers "X")
+        (set-buffer original))"#)?;
+    vm.match_data_restore(saved, vm.buffer_cell())?;
+    let restored = vm.eval_source_raw(r#"(list (eq (nth 8192 (match-data t)) (get-buffer "other"))
+        (match-beginning 0) (match-end 2047) (match-beginning 2048) (match-end 4095))"#)?;
+    assert_eq!(vm.display(restored)?, "(t 1 2050 2050 4098)");
+    vm.eval_source_raw(r#"(set-buffer "other")"#)?;
+    assert_eq!(match_pins(&mut vm)?, 0);
+    Ok(())
+}
+
 #[test]
 fn looking_at_fastmap_rejection_builds_no_search_view() {
     let mut vm = Vm::new();
