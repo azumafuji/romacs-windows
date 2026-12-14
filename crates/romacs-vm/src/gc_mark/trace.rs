@@ -5,6 +5,15 @@ use super::{CHUNK, MarkView, Marking, RANGE, RawTable, Seen, Work, Worker,
 use crate::{Form, Name, Op, Value, Vm};
 use std::sync::atomic::Ordering;
 
+impl Worker {
+    #[inline]
+    pub(super) fn push_traced(&mut self, values: &[Value], in_obarray: &[bool]) {
+        for &value in values {
+            if traced(value, in_obarray) { self.stack.push(value); }
+        }
+    }
+}
+
 impl Marking {
     fn claim_code(view: &MarkView<'_>, id: usize) -> bool {
         // Some low-level arena tests construct capture-only closures.
@@ -79,7 +88,7 @@ impl Marking {
             }
             4 if self.claim(&self.closures, i, "closure") => {
                 let closure = marked(&self.closures, i);
-                w.stack.extend(closure.captures.iter().copied().filter(|v| traced(*v, view.in_obarray)));
+                w.push_traced(&closure.captures, view.in_obarray);
                 w.stack.extend_from_slice(&closure.metadata);
                 w.stack.push(closure.document);
                 w.code.push(closure.function);
@@ -98,14 +107,13 @@ impl Marking {
     #[inline]
     fn trace_object(&self, w: &mut Worker, v: Value, in_obarray: &[bool]) -> usize {
         let i = v.payload() - 1;
-        let keep = |v: &Value| traced(*v, in_obarray);
         let mut work = 0;
         match self.objects.seen(i) {
             Seen::Values(values, _) => {
                 w.payload += std::mem::size_of_val(values);
                 if values.len() <= RANGE {
                     work = values.len();
-                    w.stack.extend(values.iter().copied().filter(keep));
+                    w.push_traced(values, in_obarray);
                 } else {
                     for part in parts(values.len()) { self.publish(Work::VectorPart(i, part)); }
                 }
@@ -113,7 +121,7 @@ impl Marking {
             Seen::Table(keys, values) => {
                 if keys.len() <= RANGE {
                     work = keys.len();
-                    w.stack.extend(table_entries(keys, values).filter(keep));
+                    w.stack.extend(table_entries(keys, values).filter(|v| traced(*v, in_obarray)));
                 } else {
                     for part in parts(keys.len()) { self.publish(Work::TablePart(i, part)); }
                 }

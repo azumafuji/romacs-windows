@@ -566,13 +566,13 @@ impl Marking {
             }
             Work::Registers(stack, range) => {
                 let units = range.len();
-                w.stack.extend(view.stacks[stack][range].iter().copied().filter(keep));
+                w.push_traced(&view.stacks[stack][range], view.in_obarray);
                 units
             }
             Work::VectorPart(i, range) => {
                 let units = range.len();
                 if let Seen::Values(values, _) = self.objects.seen(i) {
-                    w.stack.extend(values[range].iter().copied().filter(keep));
+                    w.push_traced(&values[range], view.in_obarray);
                 }
                 units
             }
