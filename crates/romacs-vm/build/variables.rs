@@ -1,5 +1,5 @@
 //! Source locations of the variables declared in Rust, for Lisp navigation.
-use super::{Path, PathBuf, Token, fs, tokens, write_if_changed};
+use super::{Path, PathBuf, Token, fs, source_gate, source_path, tokens, write_if_changed};
 use std::fmt::Write as _;
 
 /// Keep the first site per name, including the literal for navigation when
@@ -8,10 +8,10 @@ pub(crate) fn generate_variable_sites(root: &Path, out: &Path, files: &[PathBuf]
     let mut seen = std::collections::HashSet::new();
     let mut rows = String::from("pub(crate) static VARIABLE_SITES: &[(&str, &str, u32, &str)] = &[\n");
     for path in files {
-        if path.file_name().unwrap().to_string_lossy().contains("test") { continue; }
+        let relative = format!("crates/romacs-vm/{}", source_path(root, path));
+        if source_gate(&relative).is_some() { continue; }
         let src = fs::read_to_string(path).unwrap();
         if !src.contains("CVariable") && !src.contains("declare_special_raw") { continue; }
-        let relative = format!("crates/romacs-vm/{}", path.strip_prefix(root).unwrap().display());
         let all = tokens(path, &src);
         visit_names(&production_tokens(&all), |name, line| {
             if seen.insert(name.to_owned()) {

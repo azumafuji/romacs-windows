@@ -67,7 +67,11 @@ fn json_string(value: &str) -> String {
     out
 }
 
-/// The cfg a primitive source is compiled under, or None for a shipped one:
+fn source_path(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/")
+}
+
+/// The cfg a source is compiled under, or None for a shipped one:
 /// test sources under the crate's own unit tests, `*_test_hooks.rs` under
 /// the `test-hooks` feature, which every test target of the crate enables
 /// (its worker binaries too). Neither enters the shipped manifest.
@@ -135,11 +139,7 @@ fn register_module<'a>(root: &Path, dir: &Path, path: &'a Path, mods: &mut Modul
             .collect::<Vec<_>>()
             .join("__")
     };
-    let source = path
-        .strip_prefix(root)
-        .unwrap()
-        .to_string_lossy()
-        .replace('\\', "/");
+    let source = source_path(root, path);
     if !module.is_empty() {
         assert!(
             identifier(&module),

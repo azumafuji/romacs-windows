@@ -133,8 +133,11 @@ fn actual_test_image_preserves_production_manifest_ordinals() {
 #[test]
 fn variable_sites_exclude_tests_and_follow_literal_and_named_lists() {
     let base = Fixture::new("variables");
-    let file = base.0.join("variables.rs");
-    fs::write(&file, r#"
+    let root = base.0.join("tests/checkout");
+    let src = root.join("src");
+    fs::create_dir_all(src.join("tests")).unwrap();
+    fs::write(src.join("tests/fixtures.rs"), r#"fn probe() { declare_special_raw("test-only"); }"#).unwrap();
+    fs::write(src.join("latest.rs"), r#"
         #[cfg(test)] mod tests { fn probe() { declare_special_raw("skipped"); } }
         const NAMES: &[&str] = &["one", "two"];
         fn install() {
@@ -143,7 +146,7 @@ fn variable_sites_exclude_tests_and_follow_literal_and_named_lists() {
             for (var, _) in [("three", 0), ("four", 1)] { declare_special_raw(var); }
         }
     "#).unwrap();
-    generate_variable_sites(&base.0, &base.0, &[file]);
+    generate_variable_sites(&root, &base.0, &rust_files(&src));
     let sites = fs::read_to_string(base.0.join("variable_sites.rs")).unwrap();
     let names: Vec<_> = sites.lines().filter_map(|line| line.trim().strip_prefix("(\""))
         .map(|entry| entry.split('"').next().unwrap()).collect();
