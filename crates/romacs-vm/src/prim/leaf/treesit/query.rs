@@ -145,7 +145,7 @@ impl Leaf<'_> {
             let predicate = self.intern("treesit-query-p");
             return Err(self.ts_wrong(predicate, query));
         }
-        self.ts_symbol(language)?;
+        self.check_symbol(language)?;
         let compiled = if matches!(self.ts(query), Some(ts::Object::Query(_))) {
             query
         } else {

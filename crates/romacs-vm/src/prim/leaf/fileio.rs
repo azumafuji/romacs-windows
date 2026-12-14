@@ -188,13 +188,6 @@ impl Leaf<'_> {
         crate::host::close_file(file)
     }
 
-    /// GNU `Fcurrent_buffer`, creating the lazy `*scratch*` like every
-    /// buffer primitive does.
-    pub fn current_buffer(&mut self) -> std::result::Result<Value, Fault> {
-        self.vm.buffer_index().map_err(Fault::Error)?;
-        Ok(self.vm.buffer_cell())
-    }
-
     pub fn buffer_shape(&mut self) -> std::result::Result<BufferShape, Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let shape = |text: crate::text_access::TextRef<'_>| -> crate::Result<BufferShape> {

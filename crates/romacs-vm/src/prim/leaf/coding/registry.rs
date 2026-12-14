@@ -32,10 +32,6 @@ impl Leaf<'_> {
         Ok(result)
     }
 
-    pub(in crate::prim::leaf) fn coding_symbol(&self, v: Value) -> R<()> {
-        if self.kind(v) == Kind::Symbol { Ok(()) } else { Err(Fault::Wrong("symbolp", v)) }
-    }
-
     pub(super) fn coding_plist_get(&self, mut plist: Value, prop: Value) -> Out {
         let mut seen = HashSet::default();
         while let Some((key, rest)) = self.pair(plist) {
@@ -324,7 +320,7 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn coding_alias(&mut self, alias: Value, name: Value) -> Out {
-        self.coding_symbol(alias)?;
+        self.check_symbol(alias)?;
         let spec = self.coding_required(name)?;
         let mut aliases = self.vector_get(spec, num(1))?;
         let mut seen = HashSet::default();
@@ -370,7 +366,7 @@ impl Leaf<'_> {
         if self.kind(value) == Kind::CharTable || self.pair(value).is_some() {
             Ok(())
         } else {
-            self.coding_symbol(value)
+            self.check_symbol(value)
         }
     }
 
@@ -393,7 +389,7 @@ impl Leaf<'_> {
                 Some(if key == ":decode-translation-table" { 6 } else { 7 })
             }
             ":post-read-conversion" | ":pre-write-conversion" => {
-                self.coding_symbol(value)?;
+                self.check_symbol(value)?;
                 Some(if key == ":post-read-conversion" { 9 } else { 10 })
             }
             ":ascii-compatible-p" => Some(5),

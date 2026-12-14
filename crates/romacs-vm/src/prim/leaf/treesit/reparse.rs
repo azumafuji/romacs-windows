@@ -53,7 +53,7 @@ impl Leaf<'_> {
             self.ts_registry_mut(base)?.early = None;
             return Ok(Value::NIL);
         }
-        self.ts_symbol(language)?;
+        self.check_symbol(language)?;
         self.ts_check_size(base)?;
         if self.vm.treesit_shared(buffer).map_err(Fault::Error)? {
             return Ok(Value::NIL);

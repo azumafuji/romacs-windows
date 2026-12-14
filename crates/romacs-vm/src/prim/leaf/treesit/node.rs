@@ -108,7 +108,7 @@ impl Leaf<'_> {
     pub(crate) fn ts_node_check(&mut self, node: Value, property: Value) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
         self.ts_node(node)?;
-        self.ts_symbol(property)?;
+        self.check_symbol(property)?;
         let name = self.symbol_name(property)?;
         if name == "outdated" { return Ok(Value::from_bool(!self.ts_node_uptodate(node))); }
         let (ts_node, parser) = self.ts_validate_node(node)?;

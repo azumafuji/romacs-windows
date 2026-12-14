@@ -291,10 +291,6 @@ impl Leaf<'_> {
         }
     }
 
-    pub(crate) fn face_put(&mut self, symbol: Value, key: Value, value: Value) -> std::result::Result<(), Fault> {
-        self.vm.put_symbol_property(symbol, key, value).map(|_| ()).map_err(Fault::Error)
-    }
-
     /// The stored frame parameter KEY of FRAME, without the computed ones
     /// `frame-parameter' adds: a read a face recalculation makes per spec.
     pub(crate) fn stored_frame_parameter(&self, frame: Value, key: Value) -> Value {

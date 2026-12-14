@@ -381,7 +381,7 @@ impl Leaf<'_> {
         state: crate::subprocess::StreamDecodeState,
         last: bool,
     ) -> std::result::Result<(Value, StreamPass), Fault> {
-        self.coding_symbol(coding)?;
+        self.check_symbol(coding)?;
         let system = self.string_coding(coding, Value::NIL)?;
         let sp = StreamPass { state, last, carryover: 0 };
         if self.coding_ascii_copy(system, bytes, false)? {

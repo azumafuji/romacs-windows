@@ -27,7 +27,7 @@ impl Leaf<'_> {
     /// treesit_traverse_get_predicate: THING's definition for LANGUAGE in
     /// `treesit-thing-settings', or nil.
     fn ts_thing_definition(&mut self, thing: Value, language: Value) -> R<Value> {
-        let settings = self.ts_value("treesit-thing-settings")?;
+        let settings = self.variable_or_nil("treesit-thing-settings")?;
         let Some(entry) = self.ts_assq(language, settings)? else { return Ok(Value::NIL) };
         let definitions = self.pair(entry).map_or(Value::NIL, |(_, d)| d);
         let Some(entry) = self.ts_assq(thing, definitions)? else { return Ok(Value::NIL) };
@@ -231,8 +231,8 @@ impl Leaf<'_> {
     }
     pub(crate) fn ts_search_subtree(&mut self, node: Value, predicate: Value, backward: Value, all: Value, depth: Value) -> R<Next> {
         self.ts_node(node)?;
-        self.ts_symbol(all)?;
-        self.ts_symbol(backward)?;
+        self.check_symbol(all)?;
+        self.check_symbol(backward)?;
         let limit = self.ts_depth(depth)?;
         if !self.ts_walk_validate(node, predicate, true)? {
             return Ok(Next::Done(Value::NIL));
@@ -244,8 +244,8 @@ impl Leaf<'_> {
     }
     pub(crate) fn ts_search_forward(&mut self, start: Value, predicate: Value, backward: Value, all: Value) -> R<Next> {
         self.ts_node(start)?;
-        self.ts_symbol(all)?;
-        self.ts_symbol(backward)?;
+        self.check_symbol(all)?;
+        self.check_symbol(backward)?;
         if !self.ts_walk_validate(start, predicate, true)? {
             return Ok(Next::Done(Value::NIL));
         }
