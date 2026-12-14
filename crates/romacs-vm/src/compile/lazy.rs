@@ -44,7 +44,7 @@ impl Vm {
         let Some(original) = self.functions.get(id).and_then(|f| f.lazy.clone()) else {
             return Ok(());
         };
-        let lazy = self.source_binders(&original);
+        let lazy = original.source_binders(&self.slots);
         let (compiled, names) = self.compile_lazy_body(&lazy)?;
         if names != lazy.names {
             return Err("lazy body changed its capture layout".into());

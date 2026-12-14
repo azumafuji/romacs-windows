@@ -586,26 +586,6 @@ pub(crate) fn optimize(mut code: Vec<Op>, sites: &[Vec<usize>], regs: usize) -> 
     }
 }
 
-/// Which of the first CAPTURES registers B's code and closure sites read:
-/// a body's free variables after expansion and shadowing; all when KEEP.
-pub(crate) fn used_captures(b: &mut Builder, captures: usize, keep: bool) -> Vec<bool> {
-    let mut used = vec![keep; captures];
-    for op in &mut b.code {
-        op.map_registers(&mut |r| {
-            if r < captures {
-                used[r] = true;
-            }
-            r
-        });
-    }
-    for &r in b.sites.iter().flatten() {
-        if r < captures {
-            used[r] = true;
-        }
-    }
-    used
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Form, LocalSpecials, NameMap, Vm, lambda_arity};

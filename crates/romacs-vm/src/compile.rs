@@ -1,6 +1,6 @@
 //! Register-VM Lisp compiler: forms and nodes to `Op` sequences, lazy bodies,
 //! deferred escapes, condition-case, and lexical/dynamic binding emission.
-use crate::ir::{optimize, used_captures};
+use crate::ir::optimize;
 use crate::{
     Binding, Builder, Form, Function, LocalSpecials, Name, NameMap, Node, Op,
     Result, Value, Vm, closure_key, eval_depth, expand, node, prim,
@@ -11,40 +11,6 @@ use std::sync::Arc;
 mod deferred;
 mod lazy;
 use deferred::take_deferred_escape_form;
-
-/// Remove unused capture registers from the frame prefix and remap operands.
-fn prune_unused_captures(b: &mut Builder, names: Vec<Name>, used: &[bool]) -> Vec<Name> {
-    let retained = used.iter().filter(|&&keep| keep).count();
-    let removed = names.len() - retained;
-    if removed == 0 {
-        return names;
-    }
-    let mut remap = vec![0; names.len()];
-    let mut next = 0;
-    for (i, &keep) in used.iter().enumerate() {
-        remap[i] = next;
-        next += usize::from(keep);
-    }
-    let mut map = |r: usize| {
-        if r < remap.len() {
-            remap[r]
-        } else {
-            r - removed
-        }
-    };
-    for op in &mut b.code {
-        op.map_registers(&mut map);
-    }
-    for r in b.sites.iter_mut().flatten() {
-        *r = map(*r);
-    }
-    b.next -= removed;
-    names
-        .into_iter()
-        .zip(used.iter().copied())
-        .filter_map(|(name, keep)| keep.then_some(name))
-        .collect()
-}
 
 struct FinishFn<'a> {
     args: &'a [Form],
@@ -160,16 +126,7 @@ impl Vm {
         } else {
             None
         };
-        let keep_captures = keep_captures || retained.is_some();
-        let mutations = self.classify_bindings(&mut b);
-        // Nested sites already include their transitive free variables.
-        let used = used_captures(&mut b, names.len(), keep_captures);
-        let capture_mutations = mutations[..names.len()]
-            .iter()
-            .zip(&used)
-            .filter_map(|(&mutated, &keep)| keep.then_some(mutated || keep_captures))
-            .collect();
-        let names = prune_unused_captures(&mut b, names, &used);
+        let (names, capture_mutations) = b.finish_captures(&mut self.functions, names, keep_captures || retained.is_some());
         let environment = self.capture_layout(&names, outer, local_specials, Some(&b.code));
         let kept = self.kept_specials(local_specials);
         let key = source.map(|source| {
@@ -203,13 +160,7 @@ impl Vm {
             loader_order: std::mem::take(&mut self.mutator.loader_order_request),
             file_level: std::mem::take(&mut self.mutator.file_level_request),
         };
-        // Stable order is essential: HashMap iteration order is not a closure ABI.
-        let mut names: Vec<_> = outer.keys().cloned().collect();
-        if keep_captures && self.mutator.lazy_regime { names.sort_by_key(|name| outer[name].reg); } else { names.sort(); }
-        for name in &names {
-            let reg = b.reg();
-            b.env.insert(name.clone(), Binding { reg, ..outer[name] });
-        }
+        let names = b.capture_env(outer, keep_captures && self.mutator.lazy_regime);
         let mut parameters = Vec::with_capacity(args.len());
         let (arity, required, rest) = crate::ir::lambda_parameters(args, |name| {
             parameters.push(name);

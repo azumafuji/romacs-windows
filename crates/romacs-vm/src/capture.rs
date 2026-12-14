@@ -1,5 +1,6 @@
 //! Binder-resolved capture mutability. Registers identify bindings after macro
 //! expansion; spelling is never used to connect a parent and a child environment.
+use crate::{functions::Functions, names::Names, slots::Slots};
 use super::{Arc, Binding, Builder, Form, HashMap, LazyBody, LocalSpecials, Name, NameMap, Node, Op, Result, Vm, optimize};
 
 #[cfg(test)]
@@ -58,34 +59,17 @@ impl Bindings {
     }
 }
 
-impl Vm {
+impl Names {
     /// Generated names already have identity. For ordinary names keep the
     /// slot seen by the retained syntax, without interning unused binders.
     pub(super) fn binder_slots(&self, args: &[Form], names: &[Name]) -> Box<[usize]> {
         args.iter().map(|arg| arg.sym().ok()).chain(names.iter().map(Name::source))
-            .map(|name| name.and_then(|s| self.names.get(s)).copied().unwrap_or(usize::MAX))
+            .map(|name| name.and_then(|s| self.get(s)).copied().unwrap_or(usize::MAX))
             .collect()
     }
+}
 
-    /// The datum reader recovers a generated name for an uninterned symbol.
-    /// Apply the same change to the binders outside that datum. Keep the
-    /// published capture order even when the new names sort differently.
-    pub(super) fn source_binders(&self, source: &Arc<LazyBody>) -> Arc<LazyBody> {
-        let mut result = source.clone();
-        for (index, slot) in source.binders.iter().enumerate() {
-            if *slot == usize::MAX { continue; }
-            let Some(id) = self.slots.identity(*slot) else { continue };
-            let body = Arc::make_mut(&mut result);
-            if index < body.args.len() {
-                body.args[index] = Form::Generated(id);
-            } else {
-                body.names[index - body.args.len()] = Name::Generated(id);
-            }
-            body.binders[index] = usize::MAX;
-        }
-        result
-    }
-
+impl Vm {
     /// Save a body with the exact capture order its closure will supply.
     /// A later expansion may read or write any binding visible here.
     pub(super) fn lambda_source(
@@ -94,7 +78,7 @@ impl Vm {
     ) -> Result<LazyBody> {
         Ok(LazyBody {
             body: self.node_list_literal(body)?,
-            binders: self.binder_slots(args, names),
+            binders: self.names.binder_slots(args, names),
             args: args.to_vec(),
             names: names.to_vec(),
             cells: names.iter().map(|n| outer[n].cell).collect(),
@@ -108,27 +92,54 @@ impl Vm {
             origin: crate::ir::LazyOrigin::Lambda,
         })
     }
+}
 
-    fn binding_summary(&self, mut index: Bindings) -> Bindings {
-        for (reg, children) in index.children.iter().enumerate() {
-            for &(id, capture) in children {
-                index.mutated[reg] |= self.functions[id].capture_mutations[capture];
+impl LazyBody {
+    /// The datum reader recovers a generated name for an uninterned symbol.
+    /// Apply the same change to the binders outside that datum. Keep the
+    /// published capture order even when the new names sort differently.
+    pub(super) fn source_binders(self: &Arc<Self>, slots: &Slots) -> Arc<Self> {
+        let mut result = self.clone();
+        for (index, slot) in self.binders.iter().enumerate() {
+            if *slot == usize::MAX { continue; }
+            let Some(id) = slots.identity(*slot) else { continue };
+            let body = Arc::make_mut(&mut result);
+            if index < body.args.len() {
+                body.args[index] = Form::Generated(id);
+            } else {
+                body.names[index - body.args.len()] = Name::Generated(id);
             }
+            body.binders[index] = usize::MAX;
         }
-        index
+        result
+    }
+}
+
+impl Builder {
+    /// Capture slots precede the parameters in stable ABI order. A forced
+    /// body may have renamed some binders since it published that order.
+    pub(super) fn capture_env(&mut self, outer: &NameMap<Name, Binding>, fixed: bool) -> Vec<Name> {
+        let mut names: Vec<_> = outer.keys().cloned().collect();
+        if fixed { names.sort_by_key(|name| outer[name].reg); } else { names.sort(); }
+        for name in &names {
+            let reg = self.reg();
+            self.env.insert(name.clone(), Binding { reg, ..outer[name] });
+        }
+        names
     }
 
-    pub(super) fn classify_bindings(&mut self, b: &mut Builder) -> Vec<bool> {
-        // Installed children retain their transitive mutation summaries. Consult
-        // only direct edges here; index descendants lazily only when unboxing
-        // reaches them, then optimize each changed function once.
-        // Shared mutable captures retain location semantics after macro expansion.
-        let mut functions = HashMap::default();
-        let mut root = self.binding_summary(Bindings::index(&b.code, &b.sites, b.next));
+    /// The installed children summarize transitive mutations. Descend only
+    /// where a shared immutable binding can be unboxed. A late binding's
+    /// forwarding state still needs a cell whenever a closure shares it.
+    fn classify_bindings(&mut self, functions: &mut Functions) -> Vec<bool> {
+        let mut root = Bindings::index(&self.code, &self.sites, self.next);
+        for (reg, children) in root.children.iter().enumerate() {
+            for &(id, capture) in children {
+                root.mutated[reg] |= functions[id].capture_mutations[capture];
+            }
+        }
         let mut pending = Vec::new();
-        for &op in &b.code {
-            // A late binding no closure shares is unboxed too: the late ops
-            // then work on its register.
+        for &op in &self.code {
             if let Op::Cell(reg) = op
                 && (root.children[reg].is_empty() || (!root.mutated[reg] && !root.late[reg]))
             {
@@ -136,9 +147,10 @@ impl Vm {
                 pending.extend(root.children[reg].iter().copied());
             }
         }
+        let mut changed = HashMap::default();
         while let Some((id, reg)) = pending.pop() {
-            let index = functions.entry(id).or_insert_with(|| {
-                let f = &self.functions[id];
+            let index = changed.entry(id).or_insert_with(|| {
+                let f = &functions[id];
                 Bindings::index(&f.code, &f.sites, f.regs)
             });
             if !index.unboxed[reg] {
@@ -146,17 +158,54 @@ impl Vm {
                 pending.extend(index.children[reg].iter().copied());
             }
         }
-        root.rewrite(&mut b.code);
-        for (id, index) in functions {
-            if index.unboxed.iter().any(|&unboxed| unboxed) {
-                let f = Arc::make_mut(self.functions.change(id));
-                index.rewrite(&mut f.code);
-                f.code = optimize(std::mem::take(&mut f.code), &f.sites, f.regs);
+        root.rewrite(&mut self.code);
+        for (id, index) in changed {
+            let f = Arc::make_mut(functions.change(id));
+            index.rewrite(&mut f.code);
+            f.code = optimize(std::mem::take(&mut f.code), &f.sites, f.regs);
+        }
+        root.mutated
+    }
+
+    /// A nested closure's site supplies its transitive free variables.
+    fn map_registers(&mut self, mut map: impl FnMut(usize) -> usize) {
+        for op in &mut self.code {
+            op.map_registers(&mut map);
+        }
+        for reg in self.sites.iter_mut().flatten() {
+            *reg = map(*reg);
+        }
+    }
+
+    /// Drop unused captures from the frame prefix, remapping operands and
+    /// the mutation summary together. A retained source may use every slot.
+    pub(super) fn finish_captures(
+        &mut self, functions: &mut Functions, names: Vec<Name>, keep: bool,
+    ) -> (Vec<Name>, Vec<bool>) {
+        let mutations = self.classify_bindings(functions);
+        let count = names.len();
+        if keep || count == 0 { return (names, vec![true; count]); }
+        let mut used = vec![false; count];
+        self.map_registers(|reg| {
+            if reg < count { used[reg] = true; }
+            reg
+        });
+        let retained = used.iter().filter(|&&live| live).count();
+        let removed = count - retained;
+        if removed == 0 { return (names, mutations[..count].to_vec()); }
+        let mut remap = Vec::with_capacity(count);
+        let mut captures = Vec::with_capacity(retained);
+        let mut writes = Vec::with_capacity(retained);
+        for ((name, live), mutated) in names.into_iter().zip(used).zip(mutations) {
+            remap.push(captures.len());
+            if live {
+                captures.push(name);
+                writes.push(mutated);
             }
         }
-        // Rewriting never changes mutation of a captured slot: it can only
-        // unbox a capture whose sole source binder was proved immutable.
-        root.mutated
+        self.map_registers(|reg| if reg < count { remap[reg] } else { reg - removed });
+        self.next -= removed;
+        (captures, writes)
     }
 }
 

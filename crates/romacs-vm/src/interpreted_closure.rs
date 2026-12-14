@@ -539,7 +539,7 @@ impl Vm {
         let mut names: Vec<_> = outer.keys().cloned().collect();
         names.sort();
         let lazy = LazyBody {
-            binders: self.binder_slots(&args, &names),
+            binders: self.names.binder_slots(&args, &names),
             body,
             args,
             names: names.clone(),
