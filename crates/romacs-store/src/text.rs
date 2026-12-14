@@ -323,19 +323,6 @@ impl Piece {
         }
     }
 
-    /// The bytes and encoding of a piece small enough to copy into a chunk
-    /// of its own, or onto the end of the one before it, rather than share:
-    /// a shared chunk is never unique, so nothing could append to it.
-    fn small(&self) -> Option<(&[u8], Encoding)> {
-        match &self.data {
-            PieceData::Inline { buf, len, enc } => Some((&buf[..usize::from(*len)], *enc)),
-            PieceData::Chunks(chunks) => match &**chunks {
-                [chunk] => chunk.small_bytes().map(|bytes| (bytes, chunk.enc)),
-                _ => None,
-            },
-        }
-    }
-
     pub(crate) fn needs_lower(&self, multibyte: bool) -> bool {
         self.multibyte != multibyte && self.summary.non_ascii
     }
@@ -408,17 +395,6 @@ impl Piece {
         }
     }
 
-    /// `to_tree`, but a small chunk is copied, at its size, into a chunk of
-    /// its own: unshared, so the next small insert can append to it.
-    pub(crate) fn to_own_tree(&self) -> Tree<Chunk> {
-        match self.small() {
-            Some((bytes, enc)) if matches!(self.data, PieceData::Chunks(_)) => {
-                Tree::from_items([Chunk::fresh(bytes, enc, self.summary, bytes.len())])
-            }
-            _ => self.to_tree(),
-        }
-    }
-
     /// Build a fresh-priority treap sharing this piece's bounded chunk backings.
     pub(crate) fn to_tree(&self) -> Tree<Chunk> {
         if self.is_empty() {
@@ -426,7 +402,8 @@ impl Piece {
         }
         match &self.data {
             PieceData::Inline { buf, len, enc } => {
-                let chunk = Chunk::from_inline(&buf[..usize::from(*len)], *enc, self.summary);
+                // Leave room for successive keystrokes in a new inline insertion.
+                let chunk = Chunk::fresh(&buf[..usize::from(*len)], *enc, self.summary, 256);
                 Tree::from_items([chunk])
             }
             PieceData::Chunks(chunks) => Tree::from_items(chunks.iter().cloned()),
@@ -574,6 +551,10 @@ impl Text {
         } else {
             Err(Error::Range(range.clone()))
         }
+    }
+
+    fn one_byte_chars(&self) -> bool {
+        self.tree.summary_ref().is_none_or(|s| s.chars == s.bytes)
     }
 
     /// The character holding byte B and the work performed.
@@ -838,23 +819,6 @@ impl Text {
     /// Flip the multibyte flag on an all-ASCII text (no positions change).
     pub(crate) fn set_multibyte(&mut self, on: bool) {
         self.multibyte = on;
-    }
-
-    /// Insert PIECE at byte AT (a character boundary) with fresh node priorities:
-    /// into the chunk ending at or holding AT when it fits there (`within`),
-    /// else as chunks of its own, split in between.
-    pub(crate) fn insert(&mut self, at: usize, piece: &Piece) {
-        if piece.is_empty() || (!piece.needs_lower(self.multibyte) && self.insert_within(at, piece)) {
-            return;
-        }
-        let mid = if piece.needs_lower(self.multibyte) {
-            piece.lower(self.multibyte).to_tree()
-        } else {
-            piece.to_own_tree()
-        };
-        let rest = self.tree.split_off(at);
-        self.tree.append(mid);
-        self.tree.append(rest);
     }
 
     #[cfg(test)]
