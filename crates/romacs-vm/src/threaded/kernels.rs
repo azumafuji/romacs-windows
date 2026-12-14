@@ -2,7 +2,7 @@
 use super::{Engine, Value, Vm, audited, coordinates, data, numbers, traversal, watched};
 
 /// Float arithmetic or comparison for `threaded/hot.rs`'s non-fixnum fallback.
-#[inline(always)]
+#[inline]
 pub(super) fn float_op(vm: &mut Vm, op: audited::FloatOp, x: Value, y: Value) -> Value {
     let code = match op {
         audited::FloatOp::Add => numbers::op::ADD,
@@ -58,7 +58,7 @@ pub(super) fn point_op(vm: &mut Vm, op: audited::PointOp, x: Value) -> Option<Va
 }
 /// Heap-object type predicate for `threaded/hot.rs` (out-of-line so no frame
 /// address leaks into the handler).
-#[inline(always)]
+#[inline]
 pub(super) fn type_pred(vm: &Vm, pred: audited::TypePred, x: Value) -> bool {
     match pred {
         audited::TypePred::Integer => is_bignum(vm, x),
@@ -118,19 +118,19 @@ pub(super) fn sequence_read_value(vm: &Vm, x: Value, y: Value, argc: usize) -> V
     };
     let result = if argc == 1 {
         match object {
-            data::Object::String(s) | data::Object::RawString(s) => Value::fixnum(s.len() as i64),
-            data::Object::Vector(s) | data::Object::Record(s) => Value::fixnum(s.len() as i64),
+            data::Object::String(s) | data::Object::RawString(s) => Value::fixnum(s.len()),
+            data::Object::Vector(s) | data::Object::Record(s) => Value::fixnum(s.len()),
             _ => None,
         }
     } else {
-        if !y.tag_is(1) {
-            return Value::UNBOUND;
-        }
-        let at = (y.0.cast_signed() >> 2) as usize;
+        // A negative index is beyond every sequence, so the lookup's
+        // bounds check also rejects it.
+        let Some(index) = y.integer_value() else { return Value::UNBOUND };
+        let Ok(at) = usize::try_from(index.cast_unsigned()) else { return Value::UNBOUND };
         match object {
             data::Object::String(s) | data::Object::RawString(s) => s
                 .char_code(coordinates::CharOffset(at))
-                .and_then(|c| Value::fixnum(i64::from(c))),
+                .and_then(Value::fixnum),
             data::Object::Vector(s) | data::Object::Record(s) => s.get(at).copied(),
             // A char table's own value when it is an immediate: nil
             // reads the parent, and a uniprop table's compressed block
@@ -149,7 +149,7 @@ fn char_table_immediate(t: &crate::char_table::CharTable, at: usize) -> Option<V
 }
 /// `quiet_insert`'s append of string A to buffer B, a buffer of no family:
 /// the characters appended, or None for the general path.
-#[inline(always)]
+#[inline]
 fn quiet_append(vm: &mut Vm, a: usize, b: usize) -> Option<usize> {
     let (target, source) = vm.objects.entry_mut_with(b, a);
     // An edit of shared text moves the other buffers' positions: the
@@ -204,21 +204,21 @@ fn function_cell(vm: &Vm, x: Value) -> Option<Value> {
 #[inline(never)]
 pub(super) fn nconc2_value(vm: &mut Vm, list: Value, tail: Value) -> Value {
     let limit = vm.list_limit();
-    let mut last = list;
+    let mut cursor = list;
     let mut steps = 0;
     loop {
-        if !last.tag_is(3) || Vm::image_value(last) || steps > limit {
+        if !cursor.tag_is(3) || Vm::image_value(cursor) || steps > limit {
             return Value::UNBOUND;
         }
-        let Some(&(_, next)) = vm.conses.inline_get(last.payload()) else {
+        let Some(&(_, next)) = vm.conses.inline_get(cursor.payload()) else {
             return Value::UNBOUND;
         };
         if !next.tag_is(3) {
             break;
         }
-        last = next;
+        cursor = next;
         steps += 1;
     }
-    vm.conses.set_cdr(last.payload(), tail);
+    vm.conses.set_cdr(cursor.payload(), tail);
     list
 }

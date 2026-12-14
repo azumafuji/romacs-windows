@@ -183,35 +183,34 @@ fn observes(function: &Function, op: &Op) -> bool {
 /// (`audited::Pc`) taken from COLD's checked operation, and COLD's kernel
 /// where the handler has one.
 fn install_typed(inst: &mut Inst, cold: &mut Cold) {
-    let n = narrow;
     match cold.op {
         Op::Const(a, value) => {
-            (inst.a, inst.b) = (n(a), n(a));
+            (inst.a, inst.b) = (narrow(a), narrow(a));
             inst.set_value(value);
             bytes(inst, audited::t_constant, audited::t_constant_wide);
         }
         Op::Move(a, b) => {
-            (inst.a, inst.b) = (n(a), n(b));
+            (inst.a, inst.b) = (narrow(a), narrow(b));
             bytes(inst, audited::t_mov, audited::t_mov_wide);
         }
         Op::Unless(a, _) => {
-            (inst.a, inst.b) = (n(a), n(a));
+            (inst.a, inst.b) = (narrow(a), narrow(a));
             bytes(inst, audited::t_unless, audited::t_unless_wide);
         }
         Op::Jump(_) => inst.handler = audited::t_jump,
         // The cursor's window, which `operands` held inside the frame; a
         // turn's call is `Op::Call`'s, of one argument at START.
         Op::MapCall(a, b, start, _) => {
-            (inst.a, inst.b) = (n(a), n(b));
-            inst.set_c(n(start));
+            (inst.a, inst.b) = (narrow(a), narrow(b));
+            inst.set_c(narrow(start));
             inst.handler = audited::t_map_call;
         }
         Op::MapNext(start, _) => {
-            inst.set_c(n(start));
+            inst.set_c(narrow(start));
             inst.handler = audited::t_map_next;
         }
         Op::Return(a) => {
-            (inst.a, inst.b) = (n(a), n(a));
+            (inst.a, inst.b) = (narrow(a), narrow(a));
             inst.handler = audited::t_return;
         }
         Op::Call(a, b, c, d) => {
@@ -219,8 +218,8 @@ fn install_typed(inst: &mut Inst, cold: &mut Cold) {
             inst.handler = audited::t_call;
         }
         Op::Closure(dest, function, site) => {
-            (inst.a, inst.b) = (n(dest), n(function));
-            inst.set_c(n(site));
+            (inst.a, inst.b) = (narrow(dest), narrow(function));
+            inst.set_c(narrow(site));
             inst.handler = audited::t_closure;
         }
         Op::Catch(..) | Op::Condition(..) | Op::Protect(..) | Op::LeaveProtect(..)
@@ -233,10 +232,10 @@ fn install_typed(inst: &mut Inst, cold: &mut Cold) {
 }
 /// A call's destination A, callee or symbol slot B, and window of D
 /// arguments from C.
-fn window(i: &mut Inst, (a, b, c, d): (usize, usize, usize, usize)) {
-    (i.a, i.b) = (narrow(a), narrow(b));
-    i.set_c(narrow(c));
-    i.set_d(narrow(d));
+fn window(inst: &mut Inst, (dest, callee, start, argc): (usize, usize, usize, usize)) {
+    (inst.a, inst.b) = (narrow(dest), narrow(callee));
+    inst.set_c(narrow(start));
+    inst.set_d(narrow(argc));
 }
 /// Install a `Vars` typed handler for binding, global-write, and cell ops.
 fn install_vars(inst: &mut Inst, op: Op) {

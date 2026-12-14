@@ -259,6 +259,7 @@ impl Value {
     pub(crate) fn expect_fixnum(n: impl TryInto<i64>) -> Self {
         Self::fixnum(n).expect("internal value fits a fixnum")
     }
+    #[inline]
     pub(crate) fn integer_value(self) -> Option<i64> {
         self.tag_is(1).then_some(self.0.cast_signed() >> 2)
     }
