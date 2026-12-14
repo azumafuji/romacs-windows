@@ -22,3 +22,14 @@ fn an_element_is_read_and_written_by_its_index() {
     s.push(5);
     assert_eq!(s.len(), 4);
 }
+
+#[test]
+fn ranges_share_the_entries_single_indices_reach() {
+    let mut s = Storage::from(vec![10, 20, 30, 40]);
+    s[1..3].copy_from_slice(&[21, 31]);
+    s[..=1].reverse();
+    s[2..].reverse();
+    assert_eq!(&s[..], &[21, 10, 40, 31]);
+    assert_eq!(&s[..2], &s[0..=1]);
+    assert_eq!(s[2], 40);
+}

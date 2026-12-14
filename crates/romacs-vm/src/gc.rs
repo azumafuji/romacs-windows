@@ -186,7 +186,7 @@ pub(crate) const MEMORY_FULL: &str = "Memory exhausted--use M-x save-some-buffer
 /// Whether the mark must visit V: a heap reference, or a symbol interned in
 /// an obarray of its own, the only symbols a collection reclaims. Anything
 /// else the mark would pop and discard.
-#[inline(always)]
+#[inline]
 pub(crate) fn traced(v: Value, in_obarray: &[bool]) -> bool {
     match v.tag() {
         0 => v != Value::NIL,

@@ -161,7 +161,7 @@ pub(crate) struct RawTable<T> {
 unsafe impl<T> Sync for RawTable<T> {}
 
 impl<T> RawTable<T> {
-    #[inline(always)]
+    #[inline]
     fn color(&self, i: usize) -> &AtomicU8 {
         assert!(i < self.len, "a Value past its table");
         // SAFETY: in bounds, and AtomicU8 has the layout of u8; nothing reads
@@ -169,7 +169,7 @@ impl<T> RawTable<T> {
         unsafe { &*self.colors.add(i) }
     }
     /// Mark entry I if it is in use: true for the one caller that does.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn claim(&self, i: usize) -> bool {
         let color = self.color(i);
         // Of the threads that saw it unreached, one finds the bit clear.
@@ -229,7 +229,7 @@ impl<T> RawTable<T> {
     }
     /// Entry I, which any thread may read. SAFETY: nothing writes it for as
     /// long as this lives.
-    #[inline(always)]
+    #[inline]
     pub(crate) unsafe fn get(&self, i: usize) -> &T
     where
         T: Sync,
@@ -239,7 +239,7 @@ impl<T> RawTable<T> {
     }
     /// Entry I, for a view that reads no part of it a `Cell' or a lock guards.
     /// SAFETY: as `get', and the caller reads only such parts.
-    #[inline(always)]
+    #[inline]
     pub(crate) unsafe fn get_unsync(&self, i: usize) -> &T {
         assert!(i < self.len, "a Value past its table");
         // SAFETY: in bounds, and nothing writes it while this lives (the contract).
@@ -248,7 +248,7 @@ impl<T> RawTable<T> {
     /// Entry I, the caller's alone. SAFETY: the caller claimed it, and nothing
     /// else reaches it for as long as this lives.
     #[allow(clippy::mut_from_ref)]
-    #[inline(always)]
+    #[inline]
     pub(crate) unsafe fn get_mut(&self, i: usize) -> &mut T {
         assert!(i < self.len, "a Value past its table");
         // SAFETY: in bounds, and only the caller reaches it while this lives (the contract).
@@ -276,7 +276,7 @@ fn names_entry(v: Value) -> bool {
 
 impl Barrier {
     /// NEW goes into a strong hash table coloured COLOR.
-    #[inline(always)]
+    #[inline]
     fn stored(&mut self, color: u8, new: Value) {
         if names_entry(new) && color & OLD != 0 {
             on_store(self, new);
@@ -448,7 +448,7 @@ impl<'a, T> IntoIterator for &'a Table<T> {
 impl Table<(Value, Value)> {
     /// As `set_car` or `set_cdr` (FIELD 0 or 1), inline: GC's card and
     /// `DIRTY` alone, and no call.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn set_half_unflagged(&mut self, i: usize, field: usize, new: Value) {
         let (entry, color, _, _) = self.store_parts(i);
         *color |= DIRTY;
@@ -569,7 +569,7 @@ impl<T: WholeEntry> Table<T> {
 impl<T> Table<T> {
     /// Entry I and its colour, borrowed apart: what a store needs, for one
     /// test of I.
-    #[inline(always)]
+    #[inline]
     fn store_at(&mut self, i: usize) -> (&mut T, &mut u8) {
         let (entry, color, _, _) = self.store_parts(i);
         (entry, color)
@@ -583,9 +583,7 @@ impl<T> Table<T> {
     /// Entry I as the collector writes it, past the barrier's hooks: its
     /// card and `DIRTY` alone.
     pub(crate) fn collector_entry_mut(&mut self, i: usize) -> &mut T {
-        let (entry, color, _, _) = self.store_parts(i);
-        *color |= DIRTY;
-        entry
+        self.unlogged_entry_mut(i)
     }
 }
 
@@ -593,12 +591,12 @@ impl<T> Table<T> {
     /// How many entries a handler's hot path may reach inline: a handler
     /// whose index is past it leaves for its general path by tail call,
     /// making no cold call that returns.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn inline_len(&self) -> usize {
         self.entries.len()
     }
     /// Entry I if a handler's hot path may reach it inline (`inline_len`).
-    #[inline(always)]
+    #[inline]
     pub(crate) fn inline_get(&self, i: usize) -> Option<&T> {
         self.entries.get(i)
     }
@@ -782,7 +780,7 @@ impl<T> Table<T> {
         self.image_reached && self.image.permanent(i)
     }
     /// Whether a mark in progress has reached entry I.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn marked(&self, i: usize) -> bool {
         let color = self.colors[i];
         color & IN_USE != 0 && (color & (MARK | self.sticky) != 0 || self.reached_as_image(i))

@@ -73,7 +73,7 @@ const STRING_OBJECT: u8 = 2;
 pub(crate) const READ_ONLY: &str = "Attempt to modify read-only object";
 
 /// The region id of a frozen payload (0 is unused).
-#[inline(always)]
+#[inline]
 pub(crate) fn region_of(payload: usize) -> usize {
     (payload >> REGION_SHIFT) & (MAX_REGIONS - 1)
 }
