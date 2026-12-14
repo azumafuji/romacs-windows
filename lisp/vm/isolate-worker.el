@@ -121,29 +121,32 @@ the spawner settles the job from the death that follows."
 (defun romacs--isolate-note-control-frames ()
   "Take every frame that arrived: interrupts, bye and messages now, jobs
 onto the queue."
-  (let (frame deferred forks inbox)
+  (let ((d-tail (last romacs--isolate-deferred))
+        (f-tail (last romacs--isolate-forks))
+        (i-tail (last romacs--isolate-inbox))
+        frame)
     (while (setq frame (romacs--isolate-take 0))
       (let ((kind (car frame)))
         (cond ((or (eq kind 'job)
                    (and (eq kind 'frame-error) (eq (car (nth 2 frame)) 'job)))
                ;; A job that could not be read is answered in its turn.
-               (push frame deferred))
+               (let ((cell (list frame)))
+                 (if d-tail (setcdr d-tail cell) (setq romacs--isolate-deferred cell))
+                 (setq d-tail cell)))
               ((eq kind 'fork)
-               (push (nth 1 frame) forks))
+               (let ((cell (list (nth 1 frame))))
+                 (if f-tail (setcdr f-tail cell) (setq romacs--isolate-forks cell))
+                 (setq f-tail cell)))
               ;; A message that could not be read arrives as its frame.
               ((memq kind '(message text frame-error))
-               (push (if (eq kind 'message) (nth 2 frame) frame) inbox))
+               (let ((cell (list (if (eq kind 'message) (nth 2 frame) frame))))
+                 (if i-tail (setcdr i-tail cell) (setq romacs--isolate-inbox cell))
+                 (setq i-tail cell)))
               ((eq kind 'interrupt)
                ;; For a job not yet run; one running took it at a safepoint.
                (push (nth 1 frame) romacs--isolate-cancelled))
               ((eq kind 'bye)
-               (setq romacs--isolate-serving nil)))))
-    (when deferred
-      (setq romacs--isolate-deferred (nconc romacs--isolate-deferred (nreverse deferred))))
-    (when forks
-      (setq romacs--isolate-forks (nconc romacs--isolate-forks (nreverse forks))))
-    (when inbox
-      (setq romacs--isolate-inbox (nconc romacs--isolate-inbox (nreverse inbox))))))
+               (setq romacs--isolate-serving nil)))))))
 
 (defun romacs--isolate-run-queued ()
   "Run the jobs queued now in order, reading what arrived before each: a

@@ -35,12 +35,17 @@ struct BwdThread {
     pc: usize,
     lit_off: usize,
     start: usize,
+    /// Smallest candidate start among all converged threads represented here,
+    /// so fail-stack overflow deferral is never masked by a larger start.
+    min_start: usize,
 }
 
 #[derive(Default)]
 struct BwdScratch {
     seen: Vec<u32>,
-    masks: FxHashMap<(u32, u64), u32>,
+    slot: Vec<u32>,
+    seen_min: Vec<usize>,
+    masks: FxHashMap<(u32, u64), (u32, usize)>,
     generation: u32,
     clist: Vec<BwdThread>,
     nlist: Vec<BwdThread>,
@@ -55,6 +60,8 @@ impl BwdScratch {
     fn next_generation(&mut self, len: usize) -> u32 {
         if self.seen.len() < len + 1 {
             self.seen.resize(len + 1, 0);
+            self.slot.resize(len + 1, 0);
+            self.seen_min.resize(len + 1, usize::MAX);
         }
         if self.generation == u32::MAX {
             self.seen.fill(0);
@@ -95,7 +102,7 @@ fn push_match(scratch: &mut BwdScratch, list: &mut Vec<BwdThread>, match_slot: u
     let generation = scratch.generation;
     if scratch.seen[match_slot] != generation {
         scratch.seen[match_slot] = generation;
-        list.push(BwdThread { pc: MATCH_PC, lit_off: 0, start });
+        list.push(BwdThread { pc: MATCH_PC, lit_off: 0, start, min_start: start });
     }
 }
 
@@ -104,8 +111,9 @@ fn add_thread_bwd(
     scratch: &mut BwdScratch,
     list: &mut Vec<BwdThread>,
     start_pc: usize,
-    start: usize,
+    (start, min_start): (usize, usize),
     d: usize,
+    track_overflow: bool,
 ) {
     let generation = scratch.generation;
     let path_sensitive = matches!(vm.linear, Linear::PathSensitive(_));
@@ -118,18 +126,37 @@ fn add_thread_bwd(
             push_match(scratch, list, match_slot, start);
             continue;
         }
-        let consuming = is_consuming(bytecode[pc]);
-        if consuming || !path_sensitive {
-            if scratch.seen[pc] == generation { continue; }
+        if is_consuming(bytecode[pc]) {
+            if scratch.seen[pc] == generation {
+                if track_overflow {
+                    let kept = &mut list[scratch.slot[pc] as usize];
+                    kept.min_start = kept.min_start.min(min_start);
+                }
+                continue;
+            }
             scratch.seen[pc] = generation;
+            #[expect(clippy::cast_possible_truncation, reason = "thread list length is bounded by bytecode length")]
+            { scratch.slot[pc] = list.len() as u32; }
+        } else if !path_sensitive {
+            if scratch.seen[pc] == generation {
+                if !track_overflow || min_start >= scratch.seen_min[pc] { continue; }
+                scratch.seen_min[pc] = min_start;
+            } else {
+                scratch.seen[pc] = generation;
+                scratch.seen_min[pc] = min_start;
+            }
         } else {
             #[expect(clippy::cast_possible_truncation, reason = "regex bytecode length fits in u32")]
-            let stamp = scratch.masks.entry((pc as u32, mask)).or_insert(0);
-            if *stamp == generation { continue; }
-            *stamp = generation;
+            let entry = scratch.masks.entry((pc as u32, mask)).or_insert((0, usize::MAX));
+            if entry.0 == generation {
+                if !track_overflow || min_start >= entry.1 { continue; }
+                entry.1 = min_start;
+            } else {
+                *entry = (generation, min_start);
+            }
         }
         let Some(op) = RegexOp::from_byte(bytecode[pc]) else { continue };
-        dispatch_bwd_op(vm, scratch, list, (pc, mask), (op, start, d));
+        dispatch_bwd_op(vm, scratch, list, (pc, mask), (op, start, min_start, d));
     }
 }
 
@@ -149,7 +176,7 @@ fn dispatch_bwd_op(
     scratch: &mut BwdScratch,
     list: &mut Vec<BwdThread>,
     (pc, mask): (usize, u64),
-    (op, start, d): (RegexOp, usize, usize),
+    (op, start, min_start, d): (RegexOp, usize, usize, usize),
 ) {
     let bytecode = vm.bytecode;
     match op {
@@ -172,7 +199,7 @@ fn dispatch_bwd_op(
         RegexOp::Exactn | RegexOp::AnyChar | RegexOp::Charset | RegexOp::CharsetNot
         | RegexOp::SyntaxSpec | RegexOp::NotSyntaxSpec | RegexOp::SyntaxSpecSet
         | RegexOp::CategorySpec | RegexOp::NotCategorySpec => {
-            list.push(BwdThread { pc, lit_off: 0, start });
+            list.push(BwdThread { pc, lit_off: 0, start, min_start });
         }
         RegexOp::Duplicate | RegexOp::SucceedN | RegexOp::JumpN
         | RegexOp::SetNumberAt | RegexOp::OnFailureJumpNastyloop => {
@@ -183,18 +210,19 @@ fn dispatch_bwd_op(
 
 /// Spawn candidate `d` ahead of existing `clist` threads (all with `start < d`),
 /// preserving descending `start` order and deduplicating consuming ops by the
-/// largest `start`.
+/// largest `start` while retaining the smallest `min_start` for overflow parity.
 fn spawn_and_merge(
     vm: &Vm<'_>,
     scratch: &mut BwdScratch,
     clist: &mut Vec<BwdThread>,
     merged: &mut Vec<BwdThread>,
     d: usize,
+    track_overflow: bool,
 ) {
     let match_slot = vm.bytecode.len();
     let generation = scratch.next_generation(match_slot);
     merged.clear();
-    add_thread_bwd(vm, scratch, merged, 0, d, d);
+    add_thread_bwd(vm, scratch, merged, 0, (d, d), d, track_overflow);
     let mut has_match = scratch.seen[match_slot] == generation;
     for &t in clist.iter() {
         if t.pc == MATCH_PC {
@@ -205,7 +233,12 @@ fn spawn_and_merge(
         } else if t.lit_off == 0 {
             if scratch.seen[t.pc] != generation {
                 scratch.seen[t.pc] = generation;
+                #[expect(clippy::cast_possible_truncation, reason = "thread list length is bounded by bytecode length")]
+                { scratch.slot[t.pc] = merged.len() as u32; }
                 merged.push(t);
+            } else if track_overflow {
+                let kept = &mut merged[scratch.slot[t.pc] as usize];
+                kept.min_start = kept.min_start.min(t.min_start);
             }
         } else {
             merged.push(t);
@@ -250,15 +283,23 @@ fn step_threads(
     clist: &[BwdThread],
     nlist: &mut Vec<BwdThread>,
     d: usize,
-    (overflow_span, horizon): (usize, bool),
+    (overflow_span, horizon, skip): (usize, bool, Option<&[bool; 256]>),
     best: &mut BwdBest,
 ) {
     let cutoff = best.cutoff();
-    if overflow_span != usize::MAX {
+    let track_overflow = overflow_span != usize::MAX;
+    if track_overflow {
         for &t in clist {
             if cutoff.is_some_and(|c| t.start < c) { break; }
-            if d - t.start >= overflow_span {
-                BwdBest::note(&mut best.defer, t.start);
+            if d.saturating_sub(t.min_start) >= overflow_span {
+                let mut cand = (d - overflow_span).min(t.start);
+                while cand > t.min_start
+                    && ((vm.pattern.target_multibyte && (vm.text[cand] & 0xC0) == 0x80)
+                        || skip.is_some_and(|map| !map[vm.text[cand] as usize]))
+                {
+                    cand -= 1;
+                }
+                BwdBest::note(&mut best.defer, cand);
                 break;
             }
         }
@@ -277,9 +318,9 @@ fn step_threads(
         if let Some((next_pc, lit_off, next_d)) = vm.step(thread.pc, thread.lit_off, d) {
             if horizon && next_d >= vm.stop { BwdBest::note(&mut best.horizon, thread.start); }
             if lit_off != 0 {
-                nlist.push(BwdThread { pc: next_pc, lit_off, start: thread.start });
+                nlist.push(BwdThread { pc: next_pc, lit_off, start: thread.start, min_start: thread.min_start });
             } else {
-                add_thread_bwd(vm, scratch, nlist, next_pc, thread.start, next_d);
+                add_thread_bwd(vm, scratch, nlist, next_pc, (thread.start, thread.min_start), next_d, track_overflow);
             }
         }
     }
@@ -326,7 +367,7 @@ pub(crate) fn run_search_backward(
                     if d > hi { break best.finish(); }
                 }
                 if d >= text_len || skip.is_none_or(|map| map[text[d] as usize]) {
-                    spawn_and_merge(&vm, scratch, &mut clist, &mut nlist, d);
+                    spawn_and_merge(&vm, scratch, &mut clist, &mut nlist, d, overflow_span != usize::MAX);
                 }
             } else if clist.is_empty() {
                 break best.finish();
@@ -336,7 +377,7 @@ pub(crate) fn run_search_backward(
             let cur_len = (d < stop.min(text_len))
                 .then(|| re_text_char(text, d, multibyte).map(|(_, l)| l))
                 .flatten();
-            step_threads(&vm, scratch, &clist, &mut nlist, d, (overflow_span, horizon), &mut best);
+            step_threads(&vm, scratch, &clist, &mut nlist, d, (overflow_span, horizon, skip), &mut best);
             std::mem::swap(&mut clist, &mut nlist);
             match cur_len {
                 Some(len) => d += len,

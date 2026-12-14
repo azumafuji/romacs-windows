@@ -55,9 +55,9 @@ fn face_is_boxed(faces: &FrameFaceMap, face_id: FaceId) -> bool {
 
 type BgKey = (i64, [u32; 4]);
 type CharBandKey = (i64, u32, [u32; 4]);
-type RowBandEntry = (u32, f32, f32, bool);
-/// Sorted stretch band `(top, bot, prefix_max_bot)` for O(log R) interval lookup.
-type StretchBand = (f32, f32, f32);
+type RowBandEntry = (u32, f32, f32, bool, u32);
+/// Sorted stretch band `(top, bot, prefix_max_bot, order)` for O(log R) interval lookup.
+type StretchBand = (f32, f32, f32, u32);
 
 /// Vertical background bands `(top, bottom)` for non-chrome, non-boxed rows
 /// whose glyphs share a background color across different font heights (e.g.
@@ -110,31 +110,46 @@ impl RowBgBands {
         let bottom = y + height;
         let Some(bands) = self.stretches.get(&(window_id.get(), Self::color_key(bg))) else { return (y, height) };
         let hi = bands.partition_point(|&(top, ..)| top <= y + 0.5);
-        let lo = bands[..hi].partition_point(|&(_, _, max_bot)| max_bot + 0.5 < bottom);
+        let lo = bands[..hi].partition_point(|&(_, _, max_bot, _)| max_bot + 0.5 < bottom);
         bands[lo..hi].iter()
-            .find(|&&(top, bot, _)| top <= y + 0.5 && bottom <= bot + 0.5 && bot - top > height)
-            .map_or((y, height), |&(top, bot, _)| (top, bot - top))
+            .filter(|&&(top, bot, _, _)| top <= y + 0.5 && bottom <= bot + 0.5 && bot - top > height)
+            .min_by_key(|&&(_, _, _, order)| order)
+            .map_or((y, height), |&(top, bot, _, _)| (top, bot - top))
     }
 }
 
-/// Apply one vertical span `[y, bottom]` to a row band `(top, bot, mixed)`.
+/// Apply one vertical span `[y, bottom]` to a row band `(top, bot, mixed, order)`.
 #[inline]
-fn extend_row_band((top, bot, mixed): &mut (f32, f32, bool), y: f32, bottom: f32) {
+fn extend_row_band((top, bot, mixed, _): &mut (f32, f32, bool, u32), y: f32, bottom: f32) {
     if (y - *top).abs() > 0.25 || (bottom - *bot).abs() > 0.25 { *mixed = true; }
     (*top, *bot) = (top.min(y), bot.max(bottom));
 }
 
-/// Sort BANDS by `top` and fill each entry's `prefix_max_bot`.
+/// Sort BANDS by `(top, order)` and fill each entry's `prefix_max_bot`.
 fn finish_stretch_bands(bands: &mut [StretchBand]) {
-    bands.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    bands.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.3.cmp(&b.3)));
     let mut max_bot = f32::NEG_INFINITY;
-    for (_, bot, prefix) in bands.iter_mut() {
+    for (_, bot, prefix, _) in bands.iter_mut() {
         max_bot = max_bot.max(*bot);
         *prefix = max_bot;
     }
 }
 
-/// Apply STRETCHES to ROWS (grouped by `BgKey`) via O(log R) augmented interval search.
+/// Re-restore `(top, order)` order and `max_bot` prefix after widening `rows[idx]`.
+fn repair_row_order(rows: &mut [RowBandEntry], max_bot: &mut [f32], mut idx: usize) {
+    while idx > 0 && rows[idx].1.total_cmp(&rows[idx - 1].1).then_with(|| rows[idx].4.cmp(&rows[idx - 1].4)).is_lt() {
+        rows.swap(idx - 1, idx);
+        idx -= 1;
+    }
+    let mut running = if idx == 0 { f32::NEG_INFINITY } else { max_bot[idx - 1] };
+    for (row, mb) in rows[idx..].iter().zip(&mut max_bot[idx..]) {
+        running = running.max(row.2);
+        *mb = running;
+    }
+}
+
+/// Apply STRETCHES to ROWS (grouped by `BgKey`) via O(log R) augmented interval search,
+/// preserving original glyph encounter order when bands overlap.
 fn apply_stretches(by_bg: &mut FxHashMap<BgKey, Vec<RowBandEntry>>, stretches: Vec<(BgKey, f32, f32)>) {
     let mut by_key: FxHashMap<BgKey, Vec<(f32, f32)>> = FxHashMap::default();
     for (key, y, bottom) in stretches {
@@ -142,7 +157,7 @@ fn apply_stretches(by_bg: &mut FxHashMap<BgKey, Vec<RowBandEntry>>, stretches: V
     }
     for (key, list) in by_key {
         let Some(rows) = by_bg.get_mut(&key) else { continue };
-        rows.sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        rows.sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.4.cmp(&b.4)));
         let mut max_bot: Vec<f32> = Vec::with_capacity(rows.len());
         let mut running = f32::NEG_INFINITY;
         for row in rows.iter() {
@@ -152,13 +167,19 @@ fn apply_stretches(by_bg: &mut FxHashMap<BgKey, Vec<RowBandEntry>>, stretches: V
         for (y, bottom) in list {
             let hi = rows.partition_point(|r| r.1 < bottom);
             let lo = max_bot[..hi].partition_point(|&mb| mb <= y);
-            if lo < hi && rows[lo].1 < bottom && y < rows[lo].2 {
-                let (_, top, bot, mixed) = &mut rows[lo];
-                if (y - *top).abs() > 0.25 || (bottom - *bot).abs() > 0.25 {
-                    *mixed = true;
-                    (*top, *bot) = (top.min(y), bot.max(bottom));
+            let Some(idx) = (lo..hi).filter(|&i| rows[i].1 < bottom && y < rows[i].2).min_by_key(|&i| rows[i].4) else {
+                continue;
+            };
+            let (_, top, bot, mixed, _) = &mut rows[idx];
+            if (y - *top).abs() > 0.25 || (bottom - *bot).abs() > 0.25 {
+                *mixed = true;
+                let shrank_top = y < *top;
+                (*top, *bot) = (top.min(y), bot.max(bottom));
+                if shrank_top {
+                    repair_row_order(rows, &mut max_bot, idx);
+                } else {
                     let new_bot = *bot;
-                    for mb in &mut max_bot[lo..] {
+                    for mb in &mut max_bot[idx..] {
                         if *mb >= new_bot { break; }
                         *mb = new_bot;
                     }
@@ -173,9 +194,11 @@ fn apply_stretches(by_bg: &mut FxHashMap<BgKey, Vec<RowBandEntry>>, stretches: V
 /// characters made, wait until every character is in.
 #[derive(Default)]
 pub(super) struct RowBgBandsBuilder {
-    by_char: FxHashMap<CharBandKey, (f32, f32, bool)>,
+    by_char: FxHashMap<CharBandKey, (f32, f32, bool, u32)>,
     /// 1-entry MRU cache so consecutive chars on the same baseline skip hashing.
-    last_row: Option<(CharBandKey, f32, f32, bool)>,
+    last_row: Option<(CharBandKey, f32, f32, bool, u32)>,
+    /// Encounter order counter so overlapping bands keep glyph-encounter tie-breaking.
+    next_order: u32,
     /// Each banded stretch's key, top and bottom, in glyph order.
     stretches: Vec<(BgKey, f32, f32)>,
     /// The last face looked up: its id and banded background color key, if any.
@@ -189,19 +212,23 @@ impl RowBgBandsBuilder {
             FrameGlyph::Char { window_id, y, height, baseline, face_id, row_role, .. } if !row_role.is_chrome() => {
                 let Some(bg) = self.banded_background(frame, faces, *face_id) else { return };
                 let (key, bottom) = ((window_id.get(), baseline.to_bits(), bg), *y + *height);
-                if let Some((last_key, top, bot, mixed)) = &mut self.last_row
+                if let Some((last_key, top, bot, mixed, _)) = &mut self.last_row
                     && *last_key == key
                 {
                     if (*y - *top).abs() > 0.25 || (bottom - *bot).abs() > 0.25 { *mixed = true; }
                     (*top, *bot) = (top.min(*y), bot.max(bottom));
                     return;
                 }
-                if let Some((prev_key, top, bot, mixed)) = self.last_row.take() {
-                    self.by_char.insert(prev_key, (top, bot, mixed));
+                if let Some((prev_key, top, bot, mixed, order)) = self.last_row.take() {
+                    self.by_char.insert(prev_key, (top, bot, mixed, order));
                 }
-                let mut entry = self.by_char.remove(&key).unwrap_or((*y, bottom, false));
+                let mut entry = self.by_char.remove(&key).unwrap_or_else(|| {
+                    let order = self.next_order;
+                    self.next_order += 1;
+                    (*y, bottom, false, order)
+                });
                 extend_row_band(&mut entry, *y, bottom);
-                self.last_row = Some((key, entry.0, entry.1, entry.2));
+                self.last_row = Some((key, entry.0, entry.1, entry.2, entry.3));
             }
             FrameGlyph::Stretch { window_id, y, height, face_id, row_role, .. } if !row_role.is_chrome() => {
                 if let Some(bg) = self.banded_background(frame, faces, *face_id) {
@@ -228,29 +255,29 @@ impl RowBgBandsBuilder {
 
     /// The bands: where a row's characters mix heights, its band spans them all.
     pub(super) fn finish(mut self) -> RowBgBands {
-        if let Some((key, top, bot, mixed)) = self.last_row.take() {
-            self.by_char.insert(key, (top, bot, mixed));
+        if let Some((key, top, bot, mixed, order)) = self.last_row.take() {
+            self.by_char.insert(key, (top, bot, mixed, order));
         }
         let mut chars = FxHashMap::default();
         let mut stretches: FxHashMap<BgKey, Vec<StretchBand>> = FxHashMap::default();
         if self.stretches.is_empty() {
-            for ((wid, base, bg), (top, bot, mixed)) in self.by_char {
+            for ((wid, base, bg), (top, bot, mixed, order)) in self.by_char {
                 if mixed {
                     chars.insert((wid, base, bg), (top, bot));
-                    stretches.entry((wid, bg)).or_default().push((top, bot, bot));
+                    stretches.entry((wid, bg)).or_default().push((top, bot, bot, order));
                 }
             }
         } else {
             let mut by_bg: FxHashMap<BgKey, Vec<RowBandEntry>> = FxHashMap::default();
-            for ((wid, base, bg), (top, bot, mixed)) in self.by_char {
-                by_bg.entry((wid, bg)).or_default().push((base, top, bot, mixed));
+            for ((wid, base, bg), (top, bot, mixed, order)) in self.by_char {
+                by_bg.entry((wid, bg)).or_default().push((base, top, bot, mixed, order));
             }
             apply_stretches(&mut by_bg, self.stretches);
             for ((wid, bg), rows) in by_bg {
-                for (base, top, bot, mixed) in rows {
+                for (base, top, bot, mixed, order) in rows {
                     if mixed {
                         chars.insert((wid, base, bg), (top, bot));
-                        stretches.entry((wid, bg)).or_default().push((top, bot, bot));
+                        stretches.entry((wid, bg)).or_default().push((top, bot, bot, order));
                     }
                 }
             }
@@ -578,5 +605,26 @@ mod row_bg_band_tests {
             assert_eq!(bands.char_span(wid, FaceId::new(1), &frame.faces, top + 21.0, hl, top + 3.0, 25.0), expected, "char row {row}");
             assert_eq!(bands.stretch_span(wid, FaceId::new(1), &frame.faces, hl, top + 3.0, 25.0), expected, "stretch row {row}");
         }
+    }
+
+    #[test]
+    fn mixed_size_equal_top_stretch_joins_first_encountered_band() {
+        // Render "A\tAB": both 'A's in a tall face (h=28, baseline=22), tab and 'B' in a shorter
+        // face (h=18, baseline=14), all sharing the same top (y=0) and highlight background.
+        // The tab must join the first-encountered taller band so no gap appears beneath it.
+        let mut frame = FrameGlyphBuffer::new();
+        let hl = Color::rgb(0.2, 0.15, 0.05);
+        frame.set_face_with_font(FaceId::new(1), Color::WHITE, Some(hl), "Iosevka", 400, false, 24.0, 0, None, 0, None, 0, None);
+        frame.set_face_with_font(FaceId::new(2), Color::WHITE, Some(hl), "Iosevka", 400, false, 14.0, 0, None, 0, None, 0, None);
+        let wid = DisplayWindowId::new(1);
+        let mut b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
+        b.set_draw_context(wid, GlyphRowRole::Text, None);
+        let edges = romacs_display_protocol::BoxVerticalEdges::Both;
+        b.add_char('A', (0.0, 0.0, 0), (14.0, 28.0, 22.0), FaceId::new(1), edges);
+        b.add_stretch((14.0, 0.0, 0), (24.0, 18.0), hl, FaceId::new(2), romacs_display_protocol::frame_glyphs::StretchLook::default());
+        b.add_char('A', (38.0, 0.0, 0), (14.0, 28.0, 22.0), FaceId::new(1), edges);
+        b.add_char('B', (52.0, 0.0, 0), (8.0, 18.0, 14.0), FaceId::new(2), edges);
+        let bands = RowBgBands::collect(&frame, &frame.faces);
+        assert_eq!(bands.stretch_span(wid, FaceId::new(2), &frame.faces, hl, 0.0, 18.0), (0.0, 28.0));
     }
 }

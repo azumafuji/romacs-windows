@@ -224,5 +224,20 @@
                            (overlay-start ov-out) (overlay-end ov-out))
                      '(3 6 9 11))))))
 
+(ert-deftest perf-buf-core-translate-region-partial-error-and-max-len ()
+  "Translation commits valid prefix before a later mapping error and rejects >MAX_LEN without OOM."
+  (with-temp-buffer
+    (insert "ab")
+    (let ((tt (make-char-table 'translation-table)))
+      (aset tt ?a ?x)
+      (aset tt ?b [bad])
+      (should-error (translate-region-internal 1 3 tt) :type 'wrong-type-argument)
+      (should (equal (buffer-string) "xb"))))
+  (with-temp-buffer
+    (insert (make-string 65536 ?a))
+    (let ((tt (make-char-table 'translation-table)))
+      (aset tt ?a (make-vector 65536 ?x))
+      (should-error (translate-region-internal (point-min) (point-max) tt)))))
+
 (provide 'perf-buf-core-tests)
 ;;; perf-buf-core-tests.el ends here

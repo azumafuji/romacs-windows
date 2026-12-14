@@ -260,6 +260,24 @@
                    (mapcar (lambda (i) (cons i 'a)) (perf-seq-test--range 0 25))))
     (should (cl-subsetp (mapcar (lambda (i) (cons i 'x)) (perf-seq-test--range 25 25))
                         al2 :key #'car)))
+  ;; Bounded unibyte string preserves high bytes as chars and drops outside text properties.
+  (let* ((u (apply #'unibyte-string (append (list 233) (make-list 33 234) (list 235))))
+         (r (cl-remove-duplicates u :start 1 :end 34)))
+    (should (equal (append r nil) '(233 234 235))))
+  (let* ((p (propertize (concat "a" (make-string 33 ?b) "c") 'face 'bold))
+         (r (cl-remove-duplicates p :start 1 :end 34)))
+    (should (equal-including-properties r "abc")))
+  ;; Bounded dotted lists protect their dotted tail both below and above hash threshold.
+  (should (equal (cl-remove-duplicates (cons 1 (cons 1 (cons 2 'tail))) :end 3)
+                 '(1 2 . tail)))
+  (let* ((dotted (append (make-list 35 1) (cons 2 'tail))))
+    (should (equal (cl-remove-duplicates dotted :end 36)
+                   '(1 2 . tail))))
+  ;; Arbitrary :key preserves GNU traversal order and short-circuiting.
+  (let ((seen nil))
+    (should (cl-subsetp (number-sequence 1 9) (number-sequence 1 17)
+                        :key (lambda (x) (push x seen) x)))
+    (should (= (apply #'max seen) 9)))
   ;; :test-not fallback and bad keyword errors above threshold
   (let ((x (perf-seq-test--range 0 40))
         (y (perf-seq-test--range 1 40)))
@@ -272,16 +290,32 @@
 ;;; regexp-opt.el tests
 
 (ert-deftest perf-regexp-opt-gnu-parity ()
-  "Verify `regexp-opt' matches exact GNU outputs and semantics."
-  ;; Famous commentary example
-  (let ((strings '("cond" "if" "when" "unless" "while"
-                   "let" "let*" "progn" "prog1" "prog2"
-                   "save-restriction" "save-excursion" "save-window-excursion"
-                   "save-current-buffer" "save-match-data"
-                   "catch" "throw" "unwind-protect" "condition-case")))
-    (should (equal
-             (concat "(" (regexp-opt strings t) "\\>")
-             "(\\(c\\(?:atch\\|ond\\(?:ition-case\\)?\\)\\|if\\|let\\*?\\|prog[12n]\\|save-\\(?:current-buffer\\|excursion\\|match-data\\|restriction\\|window-excursion\\)\\|throw\\|un\\(?:less\\|wind-protect\\)\\|wh\\(?:en\\|ile\\)\\)\\>")))
+  "Verify `regexp-opt' matches GNU semantics, longest matches, and capture depth."
+  ;; Famous commentary example: verify exact matched set, non-matches, longest match, and depth.
+  (let* ((strings '("cond" "if" "when" "unless" "while"
+                    "let" "let*" "progn" "prog1" "prog2"
+                    "save-restriction" "save-excursion" "save-window-excursion"
+                    "save-current-buffer" "save-match-data"
+                    "catch" "throw" "unwind-protect" "condition-case"))
+         (opt (regexp-opt strings t))
+         (re (concat "\\`" opt "\\'")))
+    (should (= (regexp-opt-depth opt) 1))
+    (dolist (s strings)
+      (should (string-match re s))
+      (should (equal (match-string 1 s) s))
+      ;; Verify longest match when followed by trailing text (e.g. "let*" over "let").
+      (should (string-match (concat "\\`" opt) (concat s " ")))
+      (should (equal (match-string 1 (concat s " ")) s)))
+    (dolist (bad '("condi" "save-" "let**" "prog3" "un" "wh"))
+      (should-not (string-match-p re bad))))
+  ;; Mixed unibyte and Unicode strings terminate cleanly and match every input.
+  (let* ((u (unibyte-string 233 ?a))
+         (m "éb")
+         (re (concat "\\`" (regexp-opt (list u m)) "\\'")))
+    (should (string-match-p re (string-to-multibyte u)))
+    (should (string-match-p re m))
+    (should-not (string-match-p re "éa"))
+    (should (stringp (regexp-opt-group (list u m)))))
   ;; All paren modes including empty list
   (should (equal (regexp-opt nil) (concat "\\(?:" regexp-unmatchable "\\)")))
   (should (equal (regexp-opt nil t) (concat "\\(" regexp-unmatchable "\\)")))

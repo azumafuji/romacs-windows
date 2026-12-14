@@ -301,3 +301,29 @@ fn short_backward_scan_in_large_raw_buffer_materializes_bounded_leaves() {
     assert!(leaves <= 24, "short backward scan materialized {leaves} leaves on a 200KB raw buffer");
     assert!(reads.get() <= 4 * LEAF, "short backward scan read {} chars on a 200KB raw buffer", reads.get());
 }
+
+#[test]
+fn backward_summary_invalidates_after_mutating_syntax_property_cons() {
+    let mut vm = crate::Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    for gc in ["nil", "(garbage-collect)"] {
+        let src = format!(
+            "(with-temp-buffer
+               (insert \"(\" (make-string 12000 ?\\s) \")\")
+               (set (make-local-variable 'parse-sexp-lookup-properties) t)
+               (set (make-local-variable 'syntax-propertize--done) most-positive-fixnum)
+               (let ((x (cons 0 nil)))
+                 (put-text-property 5000 5001 'syntax-table x)
+                 (let ((r1 (scan-lists (point-max) -1 0))
+                       (r2 (scan-lists (point-max) -1 0)))
+                   {gc}
+                   (setcar x 5)
+                   (list r1 r2
+                         (condition-case err
+                             (scan-lists (point-max) -1 0)
+                           (scan-error (car err)))))))"
+        );
+        let got = vm.eval_source_raw(&src).unwrap();
+        assert_eq!(vm.display(got).unwrap(), "(1 1 scan-error)", "gc={gc}");
+    }
+}

@@ -899,7 +899,7 @@ impl<T> Table<T> {
             i += 1;
             live
         });
-        self.dense();
+        self.watch.compact_keep(map, 1 << (crate::list_index::Kind::Syntax as usize)); self.dense();
     }
     /// N fillers in front of every entry, which move up past them.
     pub(crate) fn collector_prepend(&mut self, n: usize, filler: impl FnMut() -> T) {
@@ -910,7 +910,7 @@ impl<T> Table<T> {
         self.cards.resize((self.entries.len() + n).div_ceil(CARD), 0);
         self.colors.resize(self.entries.len() + n, FREE);
         self.entries.splice(0..0, std::iter::repeat_with(filler).take(n));
-        self.dense();
+        self.watch.prepend(n); self.dense();
     }
     /// Every entry in use, and old: what a compaction leaves are survivors.
     fn dense(&mut self) {

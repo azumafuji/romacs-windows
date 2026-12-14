@@ -3,7 +3,7 @@
 //! current exactly while its kind's count stands (and no collection ran).
 
 /// The kinds of index that may watch an entry, a bit each.
-pub(crate) const KINDS: usize = 6;
+pub(crate) const KINDS: usize = 7;
 
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Watch {
@@ -47,5 +47,24 @@ impl Watch {
     /// The stores into entries KIND watches so far.
     pub(crate) fn stores(&self, kind: usize) -> u64 {
         self.stores[kind]
+    }
+    /// Remap marks across table compaction, preserving only bits in `keep_mask`.
+    pub(crate) fn compact_keep(&mut self, map: &[usize], keep_mask: u8) {
+        if self.marks.is_empty() { return; }
+        let mut next = Vec::new();
+        for (old, &kinds) in self.marks.iter().enumerate() {
+            let kept = kinds & keep_mask;
+            if kept != 0 && let Some(&dst) = map.get(old) && dst != usize::MAX {
+                if next.len() <= dst { next.resize(dst + 1, 0); }
+                next[dst] |= kept;
+            }
+        }
+        self.marks = next;
+    }
+    /// Shift watch marks up by N slots when entries are prepended.
+    pub(crate) fn prepend(&mut self, n: usize) {
+        if n > 0 && !self.marks.is_empty() {
+            self.marks.splice(0..0, std::iter::repeat_n(0, n));
+        }
     }
 }

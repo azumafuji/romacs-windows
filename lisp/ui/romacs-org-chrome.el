@@ -682,10 +682,16 @@ lines does so only beside a chrome overlay, where it inserts a heading or
   "Queue newline commit transitions or coalesce chrome refresh after edits.
 A structural edit also drops the cached active level-1 section."
   (when romacs-org-chrome-mode
-    (let ((queued (romacs-org-motion-queue-newline beg end old-len)))
+    (let* ((queued (romacs-org-motion-queue-newline beg end old-len))
+           (single-commit
+            (and queued (zerop old-len)
+                 (save-excursion
+                   (goto-char beg)
+                   (and (search-forward "\n" end t)
+                        (not (re-search-forward "[^ \t]" end t)))))))
       (when (or queued (romacs-org-chrome--structural-change-p beg end old-len))
         (when romacs-org-chrome--active-l1-end (set-marker romacs-org-chrome--active-l1-end nil))
-        (unless queued (romacs-org-chrome--refresh-later))))))
+        (unless single-commit (romacs-org-chrome--refresh-later))))))
 
 (defvar romacs-spell-exclude-faces)
 

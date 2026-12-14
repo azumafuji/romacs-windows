@@ -324,12 +324,15 @@ pub(crate) struct SyntaxIndex {
     joining: Option<forward::Joining>,
     /// Whether any leaf has recorded a backward summary needing top-level parse state.
     has_bwd_top_level: bool,
+    /// `TextBody::syntax_prop_gen` last watched for mutable `syntax-table` cons properties.
+    #[snapshot(fresh)]
+    pub(crate) watched_prop_gen: u64,
     pub(crate) stats: Stats,
 }
 impl Default for SyntaxIndex {
     fn default() -> Self {
         Self { leaf: LEAF, root: None, contexts: Default::default(), tick: 0, current: None,
-               cut_whole: false, joining: None, has_bwd_top_level: false, stats: Stats::default() }
+               cut_whole: false, joining: None, has_bwd_top_level: false, watched_prop_gen: 0, stats: Stats::default() }
     }
 }
 #[cfg(test)]
@@ -337,7 +340,8 @@ impl SyntaxIndex {
     /// A copy with its summaries, which `Clone` does not keep.
     pub(crate) fn clone_for_test(&self) -> Self {
         Self { leaf: self.leaf, root: self.root.clone(), contexts: self.contexts.clone(), tick: self.tick, current: self.current,
-               cut_whole: self.cut_whole, joining: self.joining.clone(), has_bwd_top_level: self.has_bwd_top_level, stats: self.stats }
+               cut_whole: self.cut_whole, joining: self.joining.clone(), has_bwd_top_level: self.has_bwd_top_level,
+               watched_prop_gen: self.watched_prop_gen, stats: self.stats }
     }
 }
 impl Clone for SyntaxIndex {
