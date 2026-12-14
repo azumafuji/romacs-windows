@@ -5,7 +5,10 @@ use super::{Fault, Kind, Leaf, Value};
 use crate::prim::Out;
 use crate::subprocess::Slot;
 use crate::tls::{self, BootError, Session, stage};
+use std::ffi::OsStr;
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
 
 type Result<T> = std::result::Result<T, Fault>;
 
@@ -129,21 +132,22 @@ impl Leaf<'_> {
     }
     /// PROPLIST's files and priority, or None after `boot_error` refused one.
     fn boot_params(&mut self, proc: Value, hostname: String, proplist: Value) -> Result<Option<tls::Params>> {
-        let path = |leaf: &Self, v: Value| leaf.string_view(v).ok().map(|s| std::path::PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(s.bytes())));
+        let path = |leaf: &Self, v: Value| leaf.string_ref(v).map(|s| PathBuf::from(OsStr::from_bytes(s.bytes)));
         let key = self.keyword(":trustfiles");
         let mut trustfiles = Vec::new();
         let mut tail = self.plist_value(proplist, key);
         while let Some((file, rest)) = self.pair(tail) {
-            match path(self, file) {
-                Some(p) => trustfiles.push(p),
-                None => { self.boot_error(proc, "Invalid trustfile".into())?; return Ok(None) }
-            }
+            let Some(name) = path(self, file) else {
+                self.boot_error(proc, "Invalid trustfile".into())?;
+                return Ok(None);
+            };
+            trustfiles.push(name);
             tail = rest;
         }
         let key = self.keyword(":crlfiles");
         let mut tail = self.plist_value(proplist, key);
         while let Some((file, rest)) = self.pair(tail) {
-            if path(self, file).is_none() { self.boot_error(proc, "Invalid CRL file".into())?; return Ok(None) }
+            if !self.is_readable_string(file) { self.boot_error(proc, "Invalid CRL file".into())?; return Ok(None) }
             tail = rest;
         }
         let key = self.keyword(":keylist");
@@ -314,5 +318,28 @@ impl Leaf<'_> {
             }
         }
         Ok(self.list(&result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Leaf, OsStrExt, Value};
+
+    #[test]
+    fn boot_paths_keep_raw_bytes_and_input_order() -> crate::Result<()> {
+        let mut vm = crate::Vm::new();
+        let options = vm.eval_source_raw(r#"(list
+            :trustfiles (list "ca" (unibyte-string 128 255))
+            :crlfiles '("crl") :keylist '(("key" "cert")) :priority "NORMAL")"#)?;
+        let params = Leaf::new(&mut vm).boot_params(Value::NIL, "test".into(), options)
+            .map_err(|_| "unexpected boot error")?.ok_or("missing parameters")?;
+        assert_eq!(params.trustfiles.len(), 2);
+        assert_eq!(params.trustfiles[0].as_os_str(), "ca");
+        assert_eq!(params.trustfiles[1].as_os_str().as_bytes(), [128, 255]);
+        assert_eq!(params.keylist.len(), 1);
+        assert_eq!(params.keylist[0].0.as_os_str(), "key");
+        assert_eq!(params.keylist[0].1.as_os_str(), "cert");
+        assert_eq!(params.priority.as_deref(), Some("NORMAL"));
+        Ok(())
     }
 }

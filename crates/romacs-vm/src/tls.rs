@@ -410,7 +410,8 @@ struct Verifier {
 
 impl std::fmt::Debug for Peer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Peer").field("verification", &self.verification).finish()
+        // Keep certificate bodies out of the debug output.
+        f.debug_struct("Peer").field("verification", &self.verification).finish_non_exhaustive()
     }
 }
 
@@ -421,14 +422,14 @@ impl ServerCertVerifier for Verifier {
             certificates: std::iter::once(end_entity).chain(intermediates).map(|c| c.to_vec()).collect(),
             ..Peer::default()
         };
-        match webpki::EndEntityCert::try_from(end_entity) {
-            Ok(leaf) => {
-                let algorithms = self.provider.signature_verification_algorithms.all;
-                peer.verification = leaf.verify_for_usage(algorithms, &self.roots.roots, intermediates, now, webpki::KeyUsage::server_auth(), None, None)
-                    .map_or_else(|e| status_bits(&e), |_| 0);
-                peer.host_mismatch = leaf.verify_is_valid_for_subject_name(server_name).is_err();
-            }
-            Err(_) => (peer.verification, peer.host_mismatch) = (cert::INVALID, true),
+        if let Ok(leaf) = webpki::EndEntityCert::try_from(end_entity) {
+            let algorithms = self.provider.signature_verification_algorithms.all;
+            peer.verification = leaf.verify_for_usage(algorithms, &self.roots.roots, intermediates, now, webpki::KeyUsage::server_auth(), None, None)
+                .map_or_else(|e| status_bits(&e), |_| 0);
+            peer.host_mismatch = leaf.verify_is_valid_for_subject_name(server_name).is_err();
+        } else {
+            peer.verification = cert::INVALID;
+            peer.host_mismatch = true;
         }
         *self.peer.lock().expect("peer") = peer;
         Ok(ServerCertVerified::assertion())
@@ -596,7 +597,10 @@ fn public_key(spki: Der<'_>) -> Option<(&'static str, usize, bool)> {
         "1.2.840.113549.1.1.10" => ("RSA-PSS", significant_bits(elements(der(key)?.0.body).first()?.body), false),
         "1.2.840.10040.4.1" => ("DSA", 0, false),
         "1.2.840.10045.2.1" => ("EC/ECDSA", match oid(algorithm.get(1)?.body).as_str() {
-            "1.2.840.10045.3.1.7" => 256, "1.3.132.0.34" => 384, "1.3.132.0.35" => 521, "1.3.132.0.10" => 256, _ => 0,
+            "1.2.840.10045.3.1.7" | "1.3.132.0.10" => 256,
+            "1.3.132.0.34" => 384,
+            "1.3.132.0.35" => 521,
+            _ => 0,
         }, true),
         "1.3.101.112" => ("EdDSA (Ed25519)", 256, true),
         "1.3.101.113" => ("EdDSA (Ed448)", 456, true),
