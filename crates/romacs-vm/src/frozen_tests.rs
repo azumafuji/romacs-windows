@@ -3,6 +3,7 @@
 //! hashing across region ids and intern orders, world-capture refusal.
 use super::*;
 use super::pressure::COLLECT_AT;
+use super::regions::Totals;
 
 fn vm() -> Vm {
     let mut vm = Vm::new();
