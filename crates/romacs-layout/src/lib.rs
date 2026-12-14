@@ -845,7 +845,7 @@ fn settle_row(frame: &mut FrameGlyphBuffer, from: usize, (top, height): (f32, f3
 fn relief_strips(image: &romacs_layout_input::InlineImage, x: f32, y: f32, base: u32) -> Vec<(f32, f32, f32, f32, u32)> {
     let thick = px::signed(image.relief).abs();
     if thick == 0.0 { return vec![]; }
-    let (light, dark) = (lighter_color(base, 1.2, 0x8000), lighter_color(base, 0.6, 0x4000));
+    let (light, dark) = romacs_display_protocol::relief_pixels(base);
     let (top_left, bottom_right) = if image.relief > 0 { (light, dark) } else { (dark, light) };
     let (sx, sy, sw, sh) = image.source;
     let (left, top) = (x + px::signed(image.body_x) - thick, y + px::signed(image.body_y) - thick);
@@ -862,27 +862,6 @@ fn relief_strips(image: &romacs_layout_input::InlineImage, x: f32, y: f32, base:
     if left_p && thick > 1.0 { strips.push((left, top, 1.0, height, bottom_right)); }
     if top_p && thick > 1.0 { strips.push((left, top, width, 1.0, bottom_right)); }
     strips
-}
-
-/// `pgtk_compute_lighter_color`: PIXEL (0xRRGGBB) scaled by FACTOR, a dark
-/// one moved DELTA (of 0xffff) further, or DELTA added where that changes
-/// nothing.
-fn lighter_color(pixel: u32, factor: f64, delta: i64) -> u32 {
-    let channel = |shift: u32| i64::from((pixel >> shift) & 0xff) * 257;
-    let (r, g, b) = (channel(16), channel(8), channel(0));
-    let scale = |c: i64| ((factor * c as f64) as i64).min(0xffff);
-    let (mut nr, mut ng, mut nb) = (scale(r), scale(g), scale(b));
-    let bright = (2 * r + 3 * g + b) / 6;
-    if bright < 48000 {
-        let dimness = 1.0 - bright as f64 / 48000.0;
-        let min_delta = (delta as f64 * dimness * factor / 2.0) as i64;
-        let adjust = |c: i64| if factor < 1.0 { (c - min_delta).max(0) } else { (c + min_delta).min(0xffff) };
-        (nr, ng, nb) = (adjust(nr), adjust(ng), adjust(nb));
-    }
-    let pack = |r: i64, g: i64, b: i64| ((r >> 8) << 16 | (g >> 8) << 8 | (b >> 8)) as u32;
-    let new = pack(nr, ng, nb);
-    if new != pixel { return new; }
-    pack((delta + r).min(0xffff), (delta + g).min(0xffff), (delta + b).min(0xffff))
 }
 
 /// A box run glyph's edges: the LEFT and the RIGHT, either or neither.

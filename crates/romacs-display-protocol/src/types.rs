@@ -3,6 +3,9 @@
 use std::num::NonZeroU64;
 use std::ops::{Add, Sub};
 
+mod relief;
+pub use relief::relief_pixels;
+
 macro_rules! display_id_type {
     ($name:ident, $raw:ty) => {
         #[repr(transparent)]
