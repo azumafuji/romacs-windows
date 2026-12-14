@@ -1,11 +1,13 @@
 //! Fringes and the tab bar as the GUI host paints them (GNU fringe.c,
 //! xdisp.c `display_tab_bar`), on a 10-pixel cell.
+pub mod support;
+
 use romacs_display_protocol::{FrameGlyph, frame_glyphs::{FringeSide, GlyphRowRole}};
-use romacs_layout_input::{BitmapAlign, Face, FaceHandle, FaceRun, FrameSnapshot, FringeBitmap, Indicators, LineWrap,
-    PlacedWindowSnapshot, BandMarks, PaneHeaderSnapshot, PaneHeaders, Pill, Segment, TabBarSnapshot, TextSlice, WindowChrome, WindowSnapshot};
+use romacs_layout_input::{BandMarks, BitmapAlign, Face, FaceHandle, FaceRun, FrameSnapshot, FringeBitmap, Indicators, LineWrap,
+    PaneHeaderSnapshot, PaneHeaders, Pill, Segment, TabBarSnapshot, TextSlice, WindowChrome, WindowSnapshot};
 
 fn face(foreground: [u8; 3], background: [u8; 3]) -> Face {
-    Face { decor: Default::default(), foreground, background, family: "Liberation Mono".into(), pixel_size: 16.0, weight: 400, italic: false, width: 5 }
+    Face { foreground, background, ..support::face("Liberation Mono", 16.0) }
 }
 
 fn bitmap(number: u16) -> FringeBitmap {
@@ -20,22 +22,17 @@ fn window(text: &str, wrap: LineWrap) -> WindowSnapshot {
         continuation: [Some(bitmap(7)), Some(bitmap(8))],
         ..Indicators::default()
     };
-    WindowSnapshot { underline_rules: Default::default(), band_stretches: Default::default(), header_line_rule: None,
-        id: 1, width: 100, height: 200, start_byte: 0, point_byte: 0, buffer_version: 1,
-        text: TextSlice { extends: vec![], utf8: text.into(), face_runs: vec![], raw: vec![] },
-        mode_line: None, mode_line_face: FaceHandle(0), header_line: None, header_line_face: FaceHandle(0),
-        vscroll_px: 0, hscroll: Default::default(), tab_width: 8, wrap, cursor_off: false, cursor: Default::default(), stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers: None,
-        faces: vec![face([255; 3], [0; 3]), face([1, 2, 3], [200, 0, 0]), face([0, 255, 0], [0; 3])],
+    let faces = vec![face([255; 3], [0; 3]), face([1, 2, 3], [200, 0, 0]), face([0, 255, 0], [0; 3])];
+    WindowSnapshot {
+        wrap,
         chrome: WindowChrome { left_fringe: 8, right_fringe: 8, fringe_face: FaceHandle(1), indicators, ..WindowChrome::default() },
+        ..support::window(100, 200, support::slice(text), faces)
     }
 }
 
 fn frame(snapshot: WindowSnapshot, tab_bar: Option<TabBarSnapshot>) -> FrameSnapshot {
     let y = tab_bar.as_ref().map_or(0, |t| t.height);
-    FrameSnapshot { id: 1,
-        font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), no_font: Default::default(), width: 116, height: 200 + y,
-        windows: vec![PlacedWindowSnapshot { buffer_id: None, x: 8, y, snapshot }], background_alpha: 1.0, children: vec![], tab_bar, chrome: Default::default(), pane_headers: None,
-    }
+    FrameSnapshot { tab_bar, ..support::frame(116, 200 + y, vec![support::placed(8, y, snapshot)]) }
 }
 
 /// A marked band as a test writes one: a pane header's box, TEXT in
@@ -75,7 +72,7 @@ fn extents(painted: &romacs_display_protocol::FrameGlyphBuffer, band: &Band) -> 
 }
 
 fn lay_out(snapshot: FrameSnapshot) -> romacs_display_protocol::FrameGlyphBuffer {
-    romacs_layout::LayoutEngine::new().unwrap().layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap().0
+    romacs_layout::LayoutEngine::new().unwrap().layout_frame(&std::rc::Rc::new(snapshot), 1, None).unwrap().0
 }
 
 fn bitmaps(frame: &romacs_display_protocol::FrameGlyphBuffer) -> Vec<(u16, FringeSide, f32, f32)> {
@@ -167,7 +164,7 @@ fn a_window_with_a_left_neighbour_draws_the_vertical_border_in_its_fringe() {
 fn the_tab_bar_paints_its_row_above_the_windows() {
     let tab_bar = TabBarSnapshot {
         height: 20,
-        text: TextSlice { extends: vec![], utf8: " a  b ".into(), face_runs: vec![FaceRun { bytes: 0..3, face: FaceHandle(1) }], raw: vec![] },
+        text: TextSlice { face_runs: vec![FaceRun { bytes: 0..3, face: FaceHandle(1) }], ..support::slice(" a  b ") },
         face: FaceHandle(0),
         faces: vec![face([0; 3], [217; 3]), face([0; 3], [191; 3])],
     };
@@ -187,9 +184,9 @@ fn a_header_paints_its_band_and_clips_its_text() {
     let mut snapshot = frame(window("x", LineWrap::Window), None);
     let band = Band {
         x: 4, y: 150, width: 116 - 8, height: 20,
-        text: TextSlice { extends: vec![], utf8: "abcdefghijklmnop".into(), face_runs: vec![FaceRun { bytes: 0..2, face: FaceHandle(1) }], raw: vec![] },
+        text: TextSlice { face_runs: vec![FaceRun { bytes: 0..2, face: FaceHandle(1) }], ..support::slice("abcdefghijklmnop") },
         face: FaceHandle(0), faces: vec![face([0; 3], [30, 40, 50]), face([9; 3], [200, 0, 0])],
-        marks: Default::default(),
+        marks: BandMarks::default(),
     };
     set_header(&mut snapshot, band.clone());
     let painted = lay_out(snapshot);
@@ -208,7 +205,7 @@ fn a_header_paints_its_band_and_clips_its_text() {
         FrameGlyph::Char { row_role: GlyphRowRole::TabLine, face_id, .. } => Some(*face_id),
         _ => None,
     }).unwrap();
-    assert_eq!(painted.faces[&face].background, romacs_display_protocol::Color::from_pixel(0x1e_28_32));
+    assert_eq!(painted.faces[&face].background, romacs_display_protocol::Color::from_pixel(0x1e_28_32_u32));
 }
 
 /// A band's own overline is a rule across it, in the line's colour, not only
@@ -221,8 +218,8 @@ fn a_header_s_overline_runs_across_it() {
         let mut snapshot = frame(window("x", LineWrap::Window), None);
         set_header(&mut snapshot, Band {
             x: 4, y: 150, width: 108, height: 20,
-            text: TextSlice { extends: vec![], utf8: "ab".into(), face_runs: vec![], raw: vec![] },
-            face: FaceHandle(0), faces: vec![bar_face], marks: Default::default(),
+            text: support::slice("ab"),
+            face: FaceHandle(0), faces: vec![bar_face], marks: BandMarks::default(),
         });
         lay_out(snapshot).glyph_list().iter().filter_map(|g| match g {
             FrameGlyph::Background { bounds, color } if bounds.height == 1.0 => Some((bounds.x, bounds.y, bounds.width, *color)),
@@ -244,8 +241,10 @@ fn an_icon_keeps_its_colour_on_a_pill_where_it_reads() {
     let mut snapshot = frame(window("x", LineWrap::Window), None);
     set_header(&mut snapshot, Band {
         x: 4, y: 150, width: 108, height: 20,
-        text: TextSlice { extends: vec![], utf8: "\u{F0CFB}\u{F0818}\u{F033E}\u{F01E7}a".into(),
-                          face_runs: vec![run(0..4, 1), run(4..8, 2), run(8..12, 3), run(16..17, 1)], raw: vec![] },
+        text: TextSlice {
+            face_runs: vec![run(0..4, 1), run(4..8, 2), run(8..12, 3), run(16..17, 1)],
+            ..support::slice("\u{F0CFB}\u{F0818}\u{F033E}\u{F01E7}a")
+        },
         face: FaceHandle(0), faces: vec![face([9; 3], [30, 40, 50]), face(own, [30, 40, 50]), face(faint, [30, 40, 50]), face(under, [30, 40, 50])],
         marks: BandMarks { segments: vec![Segment { bytes: 0..17, name: "buffer".into(),
                                                     pill: Some(Pill { background: pill, radius: 6, foreground: Some(text), border: None }) }],
@@ -264,7 +263,7 @@ fn an_icon_keeps_its_colour_on_a_pill_where_it_reads() {
 fn marked_band(text: &str, marks: BandMarks) -> Band {
     Band {
         x: 0, y: 150, width: 116, height: 20,
-        text: TextSlice { extends: vec![], utf8: text.into(), face_runs: vec![], raw: vec![] },
+        text: support::slice(text),
         face: FaceHandle(0), faces: vec![face([200; 3], [30, 40, 50])], marks,
     }
 }
@@ -339,7 +338,7 @@ fn a_header_centres_its_middle_zone() {
     let mut snapshot = frame(window("x", LineWrap::Window), None);
     let band = Band {
         x: 0, y: 150, width: 116, height: 20,
-        text: TextSlice { extends: vec![], utf8: "a m z".into(), face_runs: vec![], raw: vec![] },
+        text: support::slice("a m z"),
         face: FaceHandle(0), faces: vec![face([200; 3], [30, 40, 50])],
         marks: BandMarks { segments: vec![marker(1, "centre-align"), marker(3, "right-align")], icons: vec![] },
     };
@@ -372,10 +371,8 @@ fn an_icon_in_text_paints_and_measures_one_column() {
     }).collect();
     assert_eq!(widths.iter().map(|w| w.0).collect::<String>(), text);
     assert_eq!(widths[1].1, widths[0].1, "an icon is one column: {widths:?}");
-    let measured = romacs_layout::LayoutEngine::new().unwrap().measure(&romacs_layout_input::MeasureInput {
-        font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), no_font: Default::default(),
-        faces: snapshot.faces.clone(), text: snapshot.text.clone(),
-    }, &romacs_layout_input::OneColumn).unwrap();
+    let input = support::measure_input(snapshot.text, snapshot.faces);
+    let measured = romacs_layout::LayoutEngine::new().unwrap().measure(&input, &romacs_layout_input::OneColumn).unwrap();
     let advances: Vec<u32> = measured.glyphs.iter().map(|g| g.0).collect();
     assert_eq!(advances, widths.iter().map(|w| w.1.round() as u32).collect::<Vec<_>>());
 }
@@ -391,11 +388,11 @@ fn every_window_but_the_mini_window_is_a_pane() {
     other.id = 2;
     let mut mini = window("", LineWrap::Window);
     mini.id = 3;
-    snapshot.windows.push(PlacedWindowSnapshot { buffer_id: None, x: 160, y: 0, snapshot: other });
-    snapshot.windows.push(PlacedWindowSnapshot { buffer_id: None, x: 8, y: 0, snapshot: mini });
+    snapshot.windows.push(support::placed(160, 0, other));
+    snapshot.windows.push(support::placed(8, 0, mini));
     assert!(lay_out(snapshot.clone()).panes.is_empty(), "GNU_LOOK_DRAWS_NO_PANES");
     snapshot.chrome = romacs_layout_input::FrameChrome { internal_border: 6, radius: 6, dim: 0.12, focus: Some([212, 138, 32]), busy_caption: None, busy_plate: None,
-                                                         border: Some([40, 40, 40]), cursor: None, selected: 1, minibuffer: 3, style: Default::default() };
+                                                         border: Some([40, 40, 40]), cursor: None, selected: 1, minibuffer: 3, style: romacs_layout_input::Style::default() };
     let panes = lay_out(snapshot).panes;
     let accent = romacs_display_protocol::Color::from_pixel(0xd4_8a_20);
     let line = romacs_display_protocol::Color::from_pixel(0x28_28_28);
@@ -411,7 +408,7 @@ fn the_tab_bar_s_boxed_text_is_one_box_run() {
     use romacs_layout_input::{BoxLine, Decor};
     let boxed = Face { decor: Decor { boxed: Some(BoxLine { vertical: 1, horizontal: 1, color: Some([200, 10, 10]), style: 1 }), ..Default::default() },
                        ..face([200; 3], [30, 40, 50]) };
-    let text = TextSlice { extends: vec![], utf8: "abc d".into(), raw: vec![], face_runs: vec![FaceRun { bytes: 0..3, face: FaceHandle(1) }] };
+    let text = TextSlice { face_runs: vec![FaceRun { bytes: 0..3, face: FaceHandle(1) }], ..support::slice("abc d") };
     let tabs = TabBarSnapshot { height: 20, text, face: FaceHandle(0), faces: vec![face([200; 3], [30, 40, 50]), boxed] };
     let painted = lay_out(frame(window("x", LineWrap::Window), Some(tabs)));
     let cells: Vec<BoxVerticalEdges> = painted.glyph_list().iter().filter_map(|glyph| match glyph {
@@ -434,7 +431,7 @@ fn a_bar_s_box_is_one_run_and_a_segment_s_its_own() {
     let boxed = |decor| Face { decor, ..face([200; 3], [30, 40, 50]) };
     let bar = |text: &str, runs, faces, marks| Band {
         x: 0, y: 150, width: 116, height: 22,
-        text: TextSlice { extends: vec![], utf8: text.into(), raw: vec![], face_runs: runs },
+        text: TextSlice { face_runs: runs, ..support::slice(text) },
         face: FaceHandle(0), faces, marks,
     };
     // What the bar paints, in x order: a character or `_' for a stretch,
@@ -502,7 +499,7 @@ fn header_text_change_keeps_face_table_unchanged() {
         let mut s = frame(w, None);
         set_header(&mut s, Band {
             x: 0, y: 150, width: 116, height: 20,
-            text: TextSlice { extends: vec![], utf8: text.into(), face_runs: vec![FaceRun { bytes: 1..5, face: FaceHandle(1) }], raw: vec![] },
+            text: TextSlice { face_runs: vec![FaceRun { bytes: 1..5, face: FaceHandle(1) }], ..support::slice(text) },
             face: FaceHandle(0), faces: vec![face([200; 3], [30, 40, 50]), face([180; 3], [10, 20, 30])],
             marks: BandMarks { segments: vec![Segment { bytes: 1..5, name: "pos".into(), pill: Some(pill) }], icons: vec![(6, '\u{F0CFB}')] },
         });
@@ -533,7 +530,7 @@ fn header_face_or_pill_change_rerealizes() {
         let pill = Pill { background: [90, 20, 20], radius: 6, foreground: Some(pill_fg), border: None };
         set_header(&mut s, Band {
             x: 0, y: 150, width: 116, height: 20,
-            text: TextSlice { extends: vec![], utf8: " ab ".into(), face_runs: vec![], raw: vec![] },
+            text: support::slice(" ab "),
             face: FaceHandle(0), faces: vec![face(fg, bg)],
             marks: BandMarks { segments: vec![Segment { bytes: 1..3, name: "buf".into(), pill: Some(pill) }], icons: vec![] },
         });

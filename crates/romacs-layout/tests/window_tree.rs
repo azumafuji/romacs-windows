@@ -1,3 +1,5 @@
+pub mod support;
+
 use romacs_display_protocol::FrameGlyph;
 use romacs_vm::Vm;
 
@@ -48,51 +50,32 @@ fn frame_layout_consumes_real_vm_window_tree() {
 /// failing.
 #[test]
 fn invalid_window_placement_is_rejected_not_drawn() {
-    fn snap(id: u64, w: u32, h: u32, face: &romacs_layout_input::Face) -> romacs_layout_input::WindowSnapshot {
-        romacs_layout_input::WindowSnapshot { underline_rules: Default::default(), band_stretches: Default::default(), header_line_rule: None,
-            id, width: w, height: h, start_byte: 0, point_byte: 0, buffer_version: 0,
-            text: romacs_layout_input::TextSlice { extends: vec![], utf8: String::new(), face_runs: vec![], raw: vec![] },
-            mode_line: None, mode_line_face: romacs_layout_input::FaceHandle(0), header_line: None, header_line_face: romacs_layout_input::FaceHandle(0),
-            vscroll_px: 0, hscroll: Default::default(), tab_width: 8, wrap: Default::default(), cursor_off: false, cursor: Default::default(), stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers: None, chrome: Default::default(), faces: vec![face.clone()],
-        }
-    }
+    use romacs_layout_input::WindowSnapshot;
     let vm = Vm::new();
     let face = vm.display_default_face().unwrap();
+    let placed = |id, y, height| {
+        let snapshot = WindowSnapshot {
+            id,
+            buffer_version: 0,
+            ..support::window(400, height, support::slice(""), vec![face.clone()])
+        };
+        support::placed(0, y, snapshot)
+    };
 
     // Two windows sharing one id: `ends` would carry two entries for the same
     // window and the later would silently win.
-    let duplicate = romacs_layout_input::FrameSnapshot { id: 1, font_selection: romacs_layout_input::FontSelectionState::default(),
-        font_alternatives: romacs_layout_input::FontAlternativeState::default(), fontsets: Default::default(), no_font: Default::default(),
-        width: 400, height: 300,
-        background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None, windows: vec![
-            romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot: snap(7, 400, 150, &face) },
-            romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 0, y: 150, snapshot: snap(7, 400, 150, &face) },
-        ],
-    };
+    let duplicate = support::frame(400, 300, vec![placed(7, 0, 150), placed(7, 150, 150)]);
     assert!(romacs_layout::layout_frame(&duplicate, 1).is_err(),
             "duplicate window id must be rejected");
 
     // A window taller than the frame: its glyphs would be placed outside the
     // presented surface.
-    let overflow = romacs_layout_input::FrameSnapshot { id: 1, font_selection: romacs_layout_input::FontSelectionState::default(),
-        font_alternatives: romacs_layout_input::FontAlternativeState::default(), fontsets: Default::default(), no_font: Default::default(),
-        width: 400, height: 300,
-        background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None, windows: vec![romacs_layout_input::PlacedWindowSnapshot {
-            buffer_id: None,
-            x: 0, y: 200, snapshot: snap(1, 400, 200, &face) }],
-    };
+    let overflow = support::frame(400, 300, vec![placed(1, 200, 200)]);
     assert!(romacs_layout::layout_frame(&overflow, 1).is_err(),
             "placement extending past the frame must be rejected");
 
     // The honest control: the same windows, placed legally, do lay out.
-    let valid = romacs_layout_input::FrameSnapshot { id: 1, font_selection: romacs_layout_input::FontSelectionState::default(),
-        font_alternatives: romacs_layout_input::FontAlternativeState::default(), fontsets: Default::default(), no_font: Default::default(),
-        width: 400, height: 300,
-        background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None, windows: vec![
-            romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot: snap(1, 400, 150, &face) },
-            romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 0, y: 150, snapshot: snap(2, 400, 150, &face) },
-        ],
-    };
+    let valid = support::frame(400, 300, vec![placed(1, 0, 150), placed(2, 150, 150)]);
     assert!(romacs_layout::layout_frame(&valid, 1).is_ok(),
             "legal placement must still lay out");
 }
@@ -226,9 +209,7 @@ fn an_empty_body_positioned_outside_the_frame_still_renders() {
 #[test]
 fn background_opacity_reaches_every_paint() {
     let mut vm = Vm::new();
-    let face = vm.display_default_face().unwrap();
-    let (line, column) = romacs_layout::frame_metrics(&face).unwrap();
-    vm.set_frame_geometry(400, 300, line, column).unwrap();
+    support::set_geometry(&mut vm, 400, 300);
     let mut engine = romacs_layout::LayoutEngine::new().unwrap();
     let mut snapshot = vm.frame_snapshot(400, 300).unwrap();
     assert_eq!(engine.layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap().0.background_alpha, 1.0);

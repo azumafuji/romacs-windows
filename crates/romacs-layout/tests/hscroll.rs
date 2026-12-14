@@ -2,12 +2,14 @@
 //! from the scrolled x, truncated on both sides with the `$` glyph or the
 //! fringes' arrows, and point's cursor stays inside the text area, on the
 //! truncation glyph past a row's last position (`set_cursor_from_row`).
+pub mod support;
+
 use romacs_display_protocol::{FrameGlyph, frame_glyphs::{FringeSide, GlyphRowRole}};
 use romacs_layout_input::{BitmapAlign, Face, FaceHandle, FrameSnapshot, FringeBitmap, Hscroll, Indicators, LineWrap,
-    PlacedWindowSnapshot, TextSlice, WindowChrome, WindowEnd, WindowSnapshot};
+    WindowChrome, WindowEnd, WindowSnapshot};
 
 fn face() -> Face {
-    Face { decor: Default::default(), foreground: [255; 3], background: [0; 3], family: "Liberation Mono".into(), pixel_size: 16.0, weight: 400, italic: false, width: 5 }
+    support::face("Liberation Mono", 16.0)
 }
 
 fn cell() -> f32 { romacs_layout::frame_metrics(&face()).unwrap().1 as f32 }
@@ -19,13 +21,12 @@ fn window(text: &str, point: usize, (hscroll, point_row): (u32, u32), fringes: b
     let bitmap = |number| FringeBitmap { number, bits: vec![0x1800; 8], width: 8, align: BitmapAlign::Center, period: 0, face: FaceHandle(0) };
     let indicators = Indicators { truncation: [Some(bitmap(3)), Some(bitmap(4))], ..Indicators::default() };
     let px = |cells: u32| cells * cell() as u32;
-    WindowSnapshot { underline_rules: Default::default(), band_stretches: Default::default(), header_line_rule: None,
-        id: 1, width: px(10), height: 200, start_byte: 0, point_byte: point, buffer_version: 1,
-        text: TextSlice { extends: vec![], utf8: text.into(), face_runs: vec![], raw: vec![] },
-        mode_line: None, mode_line_face: FaceHandle(0), header_line: None, header_line_face: FaceHandle(0),
-        vscroll_px: 0, hscroll: Hscroll { rows: px(hscroll), point_row: px(point_row) }, tab_width: 8, wrap: LineWrap::Truncate,
-        cursor_off: false, cursor: Default::default(), stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers: None, faces: vec![face()],
+    WindowSnapshot {
+        point_byte: point,
+        hscroll: Hscroll { rows: px(hscroll), point_row: px(point_row) },
+        wrap: LineWrap::Truncate,
         chrome: if fringes { WindowChrome { left_fringe: 8, right_fringe: 8, indicators, ..WindowChrome::default() } } else { WindowChrome::default() },
+        ..support::window(px(10), 200, support::slice(text), vec![face()])
     }
 }
 
@@ -39,15 +40,14 @@ type LaidOut = (Vec<String>, Option<(f32, f32)>, Vec<(u16, FringeSide)>, WindowE
 fn frame_of(snapshot: WindowSnapshot) -> FrameSnapshot {
     let width = snapshot.width + snapshot.chrome.left_fringe + snapshot.chrome.right_fringe;
     let x = snapshot.chrome.left_fringe;
-    FrameSnapshot { id: 1, font_selection: Default::default(), font_alternatives: Default::default(), fontsets: Default::default(), no_font: Default::default(), width, height: 200,
-        windows: vec![PlacedWindowSnapshot { buffer_id: None, x, y: 0, snapshot }], background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None }
+    support::frame(width, 200, vec![support::placed(x, 0, snapshot)])
 }
 
 fn lay_out(snapshot: WindowSnapshot) -> LaidOut {
     let x = snapshot.chrome.left_fringe;
     let frame = frame_of(snapshot);
     let color = romacs_display_protocol::Color::from_pixel(0xff_ff_ff);
-    let (painted, mut ends) = romacs_layout::LayoutEngine::new().unwrap().layout_frame(&std::rc::Rc::new(frame.clone()), 1, Some((1, color))).unwrap();
+    let (painted, mut ends) = romacs_layout::LayoutEngine::new().unwrap().layout_frame(&std::rc::Rc::new(frame), 1, Some((1, color))).unwrap();
     let mut rows: Vec<(i64, Vec<(i64, char)>)> = vec![];
     for g in &painted.glyph_list() {
         if let FrameGlyph::Char { char, x, y, row_role: GlyphRowRole::Text, .. } = g {
@@ -189,9 +189,7 @@ fn a_cursor_clamped_off_a_partly_scrolled_character_shows_on_it() {
 /// POINT.
 fn vm_window(insert: &str, fringe: u32, scroll: u32, point: usize) -> WindowSnapshot {
     let mut vm = romacs_vm::Vm::new();
-    let face = vm.display_default_face().unwrap();
-    let (line, col) = romacs_layout::frame_metrics(&face).unwrap();
-    vm.set_frame_geometry(800, 600, line, col).unwrap();
+    support::set_geometry(&mut vm, 800, 600);
     vm.eval_source(&format!("(set-buffer (get-buffer-create \"scrolled\")) (insert {insert}) (set-window-buffer nil (current-buffer))")).unwrap();
     let mut snapshot = vm.frame_snapshot(800, 600).unwrap().windows.remove(0).snapshot;
     (snapshot.hscroll, snapshot.wrap, snapshot.point_byte) = (Hscroll { rows: scroll, point_row: scroll }, LineWrap::Truncate, point);

@@ -1,67 +1,33 @@
+pub mod support;
+
 use romacs_display_protocol::{Color, FrameGlyph, GlyphRowRole};
 use romacs_layout_input::{Face, FaceHandle, FaceRun, TextSlice, WindowSnapshot};
 
 fn scene() -> WindowSnapshot {
-    WindowSnapshot { underline_rules: Default::default(), band_stretches: Default::default(), header_line_rule: None,
-        id: 1,
-        width: 100,
-        height: 60,
-        start_byte: 0,
-        point_byte: 0,
-        buffer_version: 1,
-        text: TextSlice { extends: vec![],
-            utf8: "body\nnext\nlast".into(),
-            face_runs: vec![],
-            raw: vec![],
-        },
-        mode_line: Some(TextSlice { extends: vec![],
-            raw: vec![],
-            utf8: "g1 Ω v=0".into(),
-            face_runs: vec![FaceRun {
-                bytes: 3..5,
-                face: FaceHandle(2),
-            }],
+    let faces = vec![
+        support::face("Liberation Mono", 20.0),
+        Face { background: [0, 0, 255], ..support::face("Liberation Mono", 20.0) },
+        Face { foreground: [255, 0, 0], background: [0, 255, 0], ..support::face("Liberation Mono", 30.0) },
+    ];
+    WindowSnapshot {
+        mode_line: Some(TextSlice {
+            face_runs: vec![FaceRun { bytes: 3..5, face: FaceHandle(2) }],
+            ..support::slice("g1 Ω v=0")
         }),
-        mode_line_face: FaceHandle(1), header_line: None, header_line_face: FaceHandle(0),
-        vscroll_px: 0, hscroll: Default::default(), tab_width: 8, wrap: Default::default(), cursor_off: false, cursor: Default::default(), stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers: None, chrome: Default::default(),
-        faces: vec![
-            Face { decor: Default::default(),
-                foreground: [255; 3],
-                background: [0; 3],
-                family: "Liberation Mono".into(),
-                pixel_size: 20.0, weight: 400, italic: false, width: 5,
-            },
-            Face { decor: Default::default(),
-                foreground: [255; 3],
-                background: [0, 0, 255],
-                family: "Liberation Mono".into(),
-                pixel_size: 20.0, weight: 400, italic: false, width: 5,
-            },
-            Face { decor: Default::default(),
-                foreground: [255, 0, 0],
-                background: [0, 255, 0],
-                family: "Liberation Mono".into(),
-                pixel_size: 30.0, weight: 400, italic: false, width: 5,
-            },
-        ],
+        mode_line_face: FaceHandle(1),
+        ..support::window(100, 60, support::slice("body\nnext\nlast"), faces)
     }
 }
 
 #[test]
 fn busy_logo_area_stops_at_the_per_window_mode_line() {
-    use romacs_layout_input::{FrameSnapshot, PlacedWindowSnapshot};
     let mut minibuffer = scene();
     minibuffer.id = 2;
     minibuffer.mode_line = None;
-    let mut snapshot = FrameSnapshot { id: 1,
-        font_selection: Default::default(), font_alternatives: Default::default(),
-        fontsets: Default::default(), no_font: Default::default(), width: 110, height: 130,
-        background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(),
-        pane_headers: None, windows: vec![
-            PlacedWindowSnapshot { buffer_id: None, x: 5, y: 5, snapshot: scene() },
-            PlacedWindowSnapshot { buffer_id: None, x: 5, y: 65, snapshot: minibuffer },
-        ],
-    };
+    let mut snapshot = support::frame(110, 130, vec![
+        support::placed(5, 5, scene()),
+        support::placed(5, 65, minibuffer),
+    ]);
     snapshot.chrome.minibuffer = 2;
     let (frame, ends) = romacs_layout::layout_frame(&snapshot, 1).unwrap();
     let area = frame.busy_logo_text_area.unwrap();
@@ -75,18 +41,12 @@ fn busy_logo_area_stops_at_the_per_window_mode_line() {
 
 #[test]
 fn busy_logo_areas_follow_all_windows_showing_the_owner() {
-    use romacs_layout_input::{FrameSnapshot, PlacedWindowSnapshot};
-    let windows = [31, 31, 47].into_iter().enumerate().map(|(index, id)| {
-        let mut snapshot = scene();
-        snapshot.id = index as u64 + 1;
-        PlacedWindowSnapshot { x: 100 * index as u32, y: 0, buffer_id: Some(id), snapshot }
+    use romacs_layout_input::PlacedWindowSnapshot;
+    let windows = (0_u32..).zip([31, 31, 47]).map(|(index, id)| {
+        let snapshot = WindowSnapshot { id: u64::from(index) + 1, ..scene() };
+        PlacedWindowSnapshot { x: 100 * index, y: 0, buffer_id: Some(id), snapshot }
     }).collect();
-    let mut snapshot = FrameSnapshot { id: 1,
-        font_selection: Default::default(), font_alternatives: Default::default(),
-        fontsets: Default::default(), no_font: Default::default(), width: 300, height: 65,
-        background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(),
-        pane_headers: None, windows,
-    };
+    let mut snapshot = support::frame(300, 65, windows);
     let mut layout = romacs_layout::LayoutEngine::new().unwrap();
     let (frame, _) = layout.layout_frame(&std::rc::Rc::new(snapshot.clone()), 1, None).unwrap();
     let x = |owners: &[u64]| frame.busy_logo_areas(owners).map(|area| area.x).collect::<Vec<_>>();
@@ -281,20 +241,15 @@ fn empty_band_still_reserves_height_and_none_preserves_body() {
 #[test]
 fn header_line_is_top_anchored_and_its_faces_stay_the_windows() {
     let mut header = scene();
-    header.header_line = Some(TextSlice { extends: vec![], utf8: "head".into(), face_runs: vec![], raw: vec![] });
+    header.header_line = Some(support::slice("head"));
     header.header_line_face = FaceHandle(1);
     header.mode_line = None;
     let mut below = scene();
     below.id = 2;
-    let frame_snapshot = romacs_layout_input::FrameSnapshot { id: 1,
-        font_selection: romacs_layout_input::FontSelectionState::default(),
-        font_alternatives: romacs_layout_input::FontAlternativeState::default(), fontsets: Default::default(), no_font: Default::default(),
-        width: 100, height: 120,
-        background_alpha: 1.0, children: vec![], tab_bar: None, chrome: Default::default(), pane_headers: None, windows: vec![
-            romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot: header },
-            romacs_layout_input::PlacedWindowSnapshot { buffer_id: None, x: 0, y: 60, snapshot: below },
-        ],
-    };
+    let frame_snapshot = support::frame(100, 120, vec![
+        support::placed(0, 0, header),
+        support::placed(0, 60, below),
+    ]);
     let (frame, _) = romacs_layout::layout_frame(&frame_snapshot, 1).unwrap();
     let chars: Vec<_> = frame.glyph_list().iter().filter_map(|g| match g {
         FrameGlyph::Char { char, row_role, y, window_id, face_id, .. } => Some((*char, *row_role, *y, window_id.get(), *face_id)),
@@ -321,7 +276,7 @@ fn a_band_stretch_aligns_from_the_text_area_and_keeps_its_lines() {
     let mut s = scene();
     s.width = 300;
     s.chrome.left_fringe = 8;
-    s.mode_line = Some(TextSlice { extends: vec![], utf8: "a b".into(), face_runs: vec![], raw: vec![] });
+    s.mode_line = Some(support::slice("a b"));
     s.band_stretches = BandStretches { header_line: vec![], mode_line: vec![Stretch { byte: 1, width: StretchWidth::AlignTo(100), tree: None, rule: None }] };
     s.faces[1].decor = Decor { underline: Some(Line { style: 1, color: None, position: None }), overline: None, strike: None, boxed: None };
     let frame = romacs_layout::layout(&s, 1).unwrap();

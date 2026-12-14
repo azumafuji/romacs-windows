@@ -1,6 +1,8 @@
 //! Child frames from a real VM: each lays out as a frame of its own,
 //! placed over the root frame with its border and background, and the root
 //! frame's glyphs are the same with or without them.
+pub mod support;
+
 use romacs_display_protocol::{DisplayFrameId, FrameGlyph};
 use romacs_vm::Vm;
 
@@ -15,9 +17,7 @@ fn chars(frame: &romacs_display_protocol::FrameGlyphBuffer) -> Vec<(char, f32, f
 fn a_child_frame_is_laid_out_apart_over_an_unchanged_root() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    let face = vm.display_default_face().unwrap();
-    let (line, column) = romacs_layout::frame_metrics(&face).unwrap();
-    vm.set_frame_geometry(400, 300, line, column).unwrap();
+    let (line, column) = support::set_geometry(&mut vm, 400, 300);
     vm.eval_source("(progn (insert \"ROOT TEXT UNDER THE LAYER\") (set-buffer (get-buffer-create \"popup\")) (insert \"POPUP\") (setq mode-line-format nil))").unwrap();
     let before = vm.frame_snapshot(400, 300).unwrap();
     assert!(before.children.is_empty());
@@ -57,9 +57,7 @@ fn a_child_frame_is_laid_out_apart_over_an_unchanged_root() {
 fn a_layer_publishes_its_selection_band() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    let face = vm.display_default_face().unwrap();
-    let (line, column) = romacs_layout::frame_metrics(&face).unwrap();
-    vm.set_frame_geometry(400, 300, line, column).unwrap();
+    let (line, _) = support::set_geometry(&mut vm, 400, 300);
     vm.eval_source("(progn (set-buffer (get-buffer-create \"popup\")) (insert \"one\\ntwo\\nthree\") (setq mode-line-format nil) \
                       (put-text-property 5 8 'face '(:background \"#ff0000\")))").unwrap();
     vm.eval_source("(setq c (romacs--create-frame `((parent-frame . ,(selected-frame)) (width . 10) (height . 3) (left . 0) (top . 5)))) \
