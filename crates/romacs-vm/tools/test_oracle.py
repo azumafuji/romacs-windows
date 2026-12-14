@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import bench
+import check_lang
 import check_source_corpus
 import reader_oracle
 
@@ -66,6 +67,16 @@ class OracleCommands(unittest.TestCase):
                     check_source_corpus.corpus(root)
                 (directory / 'example.el').write_text('(+ 1 2)')
             self.assertEqual(len(check_source_corpus.corpus(root)), 2)
+
+    def test_vm_must_signal_the_gnu_condition(self):
+        error = b'romacs-vm: (void-variable i)'
+        for status, output, message, passed in [
+                (1, b'', error, True), (0, b'', error, False), (1, b'value', error, False),
+                (1, b'', b'romacs-vm: (void-function i)', False),
+                (1, b'', b'other: (void-variable i)', False), (1, b'', error[:-1], False)]:
+            with self.subTest(status=status, output=output, message=message):
+                result = subprocess.CompletedProcess([], status, stdout=output, stderr=message)
+                self.assertEqual(check_lang.signalled(result, 'void-variable'), passed)
 
 
 if __name__ == '__main__':

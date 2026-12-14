@@ -73,8 +73,8 @@ def main():
             (error (vector "error" (symbol-name (car e)))))) 'utf-8)))'''
         output = subprocess.check_output([gnu(), '-Q', '--batch', '--eval', expression], text=True)
         kind, expected = json.loads(output)
-        process = subprocess.run([args.binary], input=json.dumps({'source': source}), text=True, capture_output=True)
-        actual = process.stdout.strip()
+        process = subprocess.run([args.binary], input=json.dumps({'source': source}).encode(), capture_output=True)
+        actual = process.stdout.decode().strip()
         # ledger/divergences/D001.md. Keep both answers visible and compare
         # against an exact, named expectation, never an ignored mismatch.
         divergence = None
@@ -86,9 +86,8 @@ def main():
         if kind == 'value':
             passed = process.returncode == 0 and actual == romacs_expected
         else:
-            condition = {'void-variable':'unbound variable', 'no-catch':'(no-catch '}[expected]
-            passed = process.returncode == 1 and process.stderr.strip().startswith('romacs-vm: ' + condition)
-        rows.append({'source': source, 'gnu_kind': kind, 'gnu': expected, 'romacs_expected': romacs_expected, 'divergence': divergence, 'vm2': actual, 'vm2_error': process.stderr.strip(), 'pass': passed})
+            passed = kind == 'error' and check_lang.signalled(process, expected)
+        rows.append({'source': source, 'gnu_kind': kind, 'gnu': expected, 'romacs_expected': romacs_expected, 'divergence': divergence, 'vm2': actual, 'vm2_error': process.stderr.decode().strip(), 'pass': passed})
     Path(args.output).write_text(json.dumps({'gnu':version,'rows':rows}, ensure_ascii=False, indent=2) + '\n')
     failures = [r for r in rows if not r['pass']]
     print(json.dumps({'cases':len(rows),'passed':sum(r['pass'] for r in rows),'failures':failures}, ensure_ascii=False, indent=2))

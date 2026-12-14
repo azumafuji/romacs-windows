@@ -53,6 +53,13 @@ CASES = {
 }
 
 
+def signalled(result, expected):
+    """The VM prints a Lisp condition, including its arguments."""
+    condition = result.stderr.strip()
+    return (result.returncode == 1 and not result.stdout
+            and condition.startswith(f"romacs-vm: ({expected} ".encode()) and condition.endswith(b")"))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", default=DEBUG_BINARY)
@@ -73,10 +80,7 @@ def main():
             if kind == "value":
                 passed = result.returncode == 0 and got == expected
             else:
-                # The VM prints a Lisp condition, including its arguments.
-                condition = result.stderr.strip()
-                passed = (kind == "error" and result.returncode == 1 and not result.stdout
-                          and condition.startswith(f"romacs-vm: ({expected} ".encode()) and condition.endswith(b")"))
+                passed = kind == "error" and signalled(result, expected)
             rows.append(dict(form=form, source=source, transport=json.loads(data), expected=expected, kind=kind,
                 actual=got, error=result.stderr.decode(), passed=passed,
                 ir_ok=ir.returncode == 0, ir=ir.stdout.decode()))
