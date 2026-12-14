@@ -14,7 +14,7 @@ fn value_of(cx: &mut Leaf<'_>, name: Known) -> Answer<Option<Value>> {
 }
 
 /// What the flush will do: decided, with nothing written.
-struct Planned { beg: i64, done: i64, cells: [(Value, Option<Flush>); 2] }
+struct Planned { beg: i64, done: i64, cells: [Flush; 2] }
 
 fn planned(cx: &mut Leaf<'_>, args: &[Value]) -> Answer<Option<Planned>> {
     let Some(beg) = args.first().and_then(|v| v.integer_value()) else { return Ok(None) };
@@ -24,7 +24,7 @@ fn planned(cx: &mut Leaf<'_>, args: &[Value]) -> Answer<Option<Planned>> {
     };
     if !cx.plain_variable(Known::SyntaxPropertizeDone) { return Ok(None); }
     let (Some(wide_plan), Some(narrow_plan)) = (plan(cx, wide, beg), plan(cx, narrow, beg)) else { return Ok(None) };
-    Ok(Some(Planned { beg, done, cells: [(wide, wide_plan), (narrow, narrow_plan)] }))
+    Ok(Some(Planned { beg, done, cells: [wide_plan, narrow_plan] }))
 }
 
 /// Whether the flush with ARGS runs here, decided with nothing written.
@@ -43,8 +43,8 @@ pub(super) fn flush(cx: &mut Leaf<'_>, args: &[Value]) -> Answer<bool> {
     if done != Value::MAX_FIXNUM && (beg < done || { let buffer = cx.current_buffer()?; !cx.has_buffer_local(symbol, buffer)? }) {
         cx.variable_set(symbol, Value::expect_fixnum(done.min(beg)))?;
     }
-    for (cell, plan) in cells {
-        let Some(Flush { last, cache, forget }) = plan else { continue };
+    for plan in cells {
+        let Flush::Write { cell, last, cache, forget } = plan else { continue };
         if forget { cx.setcar(last, Value::NIL)?; }
         cx.setcar(cell, last)?;
         cx.setcdr(cell, cache)?;
@@ -52,58 +52,79 @@ pub(super) fn flush(cx: &mut Leaf<'_>, args: &[Value]) -> Answer<bool> {
     Ok(true)
 }
 
-/// What the flush does to one cache cell, (LAST . CACHE).
-struct Flush {
-    /// The cell's new LAST.
-    last: Value,
-    /// The cell's new CACHE: the entries at or before BEG.
-    cache: Value,
-    /// LAST's position is forgotten (its car set to nil) and LAST kept.
-    forget: bool,
+/// The `pcase` arm skips a non-cons cell. Otherwise install (LAST . CACHE),
+/// clearing the position in LAST first if it survives without its position.
+enum Flush {
+    Skip,
+    Write { cell: Value, last: Value, cache: Value, forget: bool },
 }
 
-/// The flush of CELL as its `pcase` arm would make it: Some(None) for a
-/// cell that is not a cons, which the arm skips; None when the Lisp would
-/// signal or compare other than fixnums.
-fn plan(cx: &Leaf<'_>, cell: Value, beg: i64) -> Option<Option<Flush>> {
-    let Some((last, mut cache)) = cx.pair(cell) else { return Some(None) };
+/// None when the Lisp would signal or compare other than fixnums.
+fn plan(cx: &Leaf<'_>, cell: Value, beg: i64) -> Option<Flush> {
+    let Some((last, mut cache)) = cx.pair(cell) else { return Some(Flush::Skip) };
     let mut walked = 0;
-    while let Some((entry, rest)) = list_pair(cx, cache)? {
-        let (position, _) = list_pair(cx, entry)?.unwrap_or((Value::NIL, Value::NIL));
-        if position.integer_value()? <= beg { break; }
+    while cache != Value::NIL {
+        let (entry, rest) = cx.pair(cache)?;
+        if cx.pair(entry)?.0.integer_value()? <= beg { break; }
         cache = rest;
         walked += 1;
         if walked > 1 << 20 { return None; }
     }
-    let (head, ppss) = list_pair(cx, last)?.unwrap_or((Value::NIL, Value::NIL));
-    if beg >= or_zero(head)? { return Some(Some(Flush { last, cache, forget: false })); }
+    let (head, ppss) = nth_pair(cx, 0, last)?;
+    if beg >= or_zero(head)? { return Some(Flush::Write { cell, last, cache, forget: false }); }
     // `(syntax-ppss-toplevel-pos (cdr last))', then `(nth 3 last)'.
-    let outer = match nth(cx, 9, ppss)? { Some(v) => list_pair(cx, v)?.map_or(Value::NIL, |(car, _)| car), None => Value::NIL };
-    let toplevel = if outer != Value::NIL { outer } else { nth(cx, 8, ppss)?.unwrap_or(Value::NIL) };
-    let bound = if toplevel != Value::NIL { toplevel } else { nth(cx, 3, last)?.unwrap_or(Value::NIL) };
-    Some(Some(if beg <= or_zero(bound)? {
-        Flush { last: Value::NIL, cache, forget: false }
+    let (inner, rest) = nth_pair(cx, 8, ppss)?;
+    let (opens, _) = nth_pair(cx, 0, rest)?;
+    let (outer, _) = nth_pair(cx, 0, opens)?;
+    let mut bound = if outer == Value::NIL { inner } else { outer };
+    if bound == Value::NIL { bound = nth_pair(cx, 3, last)?.0; }
+    Some(if beg <= or_zero(bound)? {
+        Flush::Write { cell, last: Value::NIL, cache, forget: false }
     } else {
-        Flush { last, cache, forget: true }
-    }))
+        Flush::Write { cell, last, cache, forget: true }
+    })
 }
 
-/// `(car LIST)` and `(cdr LIST)` of a list: Some(None) for nil, None for
-/// what `car` signals on.
-fn list_pair(cx: &Leaf<'_>, list: Value) -> Option<Option<(Value, Value)>> {
-    if list == Value::NIL { return Some(None); }
-    cx.pair(list).map(Some)
-}
-
-/// `(nth N LIST)': None for what `nth' signals on.
-fn nth(cx: &Leaf<'_>, n: usize, mut list: Value) -> Option<Option<Value>> {
+/// The car and cdr after N tails. Both are nil past the end of a proper
+/// list. An atom other than nil would signal, so leave it to Lisp.
+fn nth_pair(cx: &Leaf<'_>, n: usize, mut list: Value) -> Option<(Value, Value)> {
     for _ in 0..n {
-        match list_pair(cx, list)? { Some((_, rest)) => list = rest, None => return Some(None) }
+        if list == Value::NIL { break; }
+        list = cx.pair(list)?.1;
     }
-    Some(list_pair(cx, list)?.map(|(item, _)| item))
+    if list == Value::NIL { Some((Value::NIL, Value::NIL)) } else { cx.pair(list) }
 }
 
 /// `(or V 0)` as a fixnum: None for anything else.
 fn or_zero(v: Value) -> Option<i64> {
     if v == Value::NIL { Some(0) } else { v.integer_value() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Leaf, Value, flush, ready};
+
+    #[test]
+    fn flush_checks_both_caches_before_editing_either() -> crate::Result<()> {
+        let mut vm = crate::Vm::new();
+        let args = [Value::expect_fixnum(5)];
+        for (wide, narrow, runs, expected) in [
+            ("((10 nil nil 4) (9) (5) (2))", "nil", true, "(5 ((nil nil nil 4) (5) (2)) nil)"),
+            ("((10 nil nil 5) (9) (5) (2))", "skipped", true, "(5 (nil (5) (2)) skipped)"),
+            ("((10 0 0 4 nil nil nil nil nil 5 (3)) (5))", "nil", true,
+                "(5 ((nil 0 0 4 nil nil nil nil nil 5 (3)) (5)) nil)"),
+            ("((10 0 0 4 nil nil nil nil nil 5 nil) (5))", "nil", true, "(5 (nil (5)) nil)"),
+            ("((5 . dotted) (9) (2))", "nil", true, "(5 ((5 . dotted) (2)) nil)"),
+            ("((10) (9))", "(nil . dotted)", false, "(12 ((10) (9)) (nil . dotted))"),
+            ("((10) (9))", "(nil nil)", false, "(12 ((10) (9)) (nil nil))"),
+        ] {
+            vm.eval_source_raw(&format!("(setq syntax-propertize--done 12 syntax-ppss-wide '{wide} syntax-ppss-narrow '{narrow})"))?;
+            let mut cx = Leaf::new(&mut vm);
+            assert!(matches!(ready(&mut cx, &args), Ok(can) if can == runs), "{wide}, {narrow}");
+            assert!(matches!(flush(&mut cx, &args), Ok(did) if did == runs), "{wide}, {narrow}");
+            let result = vm.eval_source_raw("(list syntax-propertize--done syntax-ppss-wide syntax-ppss-narrow)")?;
+            assert_eq!(vm.display(result)?, expected, "{wide}, {narrow}");
+        }
+        Ok(())
+    }
 }
