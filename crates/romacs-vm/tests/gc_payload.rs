@@ -51,18 +51,10 @@ fn assert_collected(setup: &str, body: &str, every: usize) {
 }
 
 fn assert_collected_in_child(name: &str, setup: &str, body: &str, every: usize) {
-    const CHILD: &str = "ROMACS_GC_PAYLOAD_TEST_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        // VmRSS includes allocations from every test running in the process.
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own_test::name(module_path!(), name), "--nocapture"])
-            .env(CHILD, "1")
-            .status()
-            .expect("start isolated GC payload test");
-        assert!(status.success(), "isolated GC payload test failed: {status}");
-        return;
+    // VmRSS includes allocations from every test running in the process.
+    if own_test::alone(module_path!(), name) {
+        assert_collected(setup, body, every);
     }
-    assert_collected(setup, body, every);
 }
 
 #[test]

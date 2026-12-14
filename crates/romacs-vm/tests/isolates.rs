@@ -908,16 +908,7 @@ fn every_condition_isolate_el_raises_is_an_isolate_error() {
 
 #[test]
 fn a_reported_job_of_a_refused_zygote_settles_with_the_refusal() {
-    const NAME: &str = "a_reported_job_of_a_refused_zygote_settles_with_the_refusal";
-    if std::env::var_os("ROMACS_ISOLATES_REFUSED_ZYGOTE_CHILD").is_none() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own_test::name(module_path!(), NAME), "--nocapture"])
-            .env("ROMACS_ISOLATES_REFUSED_ZYGOTE_CHILD", "1")
-            .status()
-            .unwrap();
-        assert!(status.success(), "{NAME} in its own process: {status}");
-        return;
-    }
+    if !own_test::alone(module_path!(), "a_reported_job_of_a_refused_zygote_settles_with_the_refusal") { return; }
     romacs_vm::isolate_set_build_id("isolates-another-master-build");
     let mut vm = vm();
     let out = eval(&mut vm, "(progn

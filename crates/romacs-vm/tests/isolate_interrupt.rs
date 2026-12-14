@@ -40,18 +40,8 @@ fn eval_with_signal(vm: &mut Vm, signal: Signal, delay_ms: u64, source: &str) ->
 
 #[test]
 fn sigusr1_quits_a_tight_loop_and_sigterm_quits_once() {
-    const CHILD: &str = "ROMACS_ISOLATE_INTERRUPT_TEST_CHILD";
-    const NAME: &str = "sigusr1_quits_a_tight_loop_and_sigterm_quits_once";
-    if std::env::var_os(CHILD).is_none() {
-        // Any VM polling in this process could take the signal first.
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own_test::name(module_path!(), NAME), "--nocapture"])
-            .env(CHILD, "1")
-            .status()
-            .expect("start isolated signal test");
-        assert!(status.success(), "isolated signal test failed: {status}");
-        return;
-    }
+    // Any VM polling in this process could take the signal first.
+    if !own_test::alone(module_path!(), "sigusr1_quits_a_tight_loop_and_sigterm_quits_once") { return; }
     romacs_vm::host::catch_isolate_signals().unwrap();
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();

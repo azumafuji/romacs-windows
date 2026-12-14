@@ -754,15 +754,7 @@ fn a_first_parse_on_a_thread_reads_the_accessible_text() {
 #[test]
 fn a_first_parse_waits_for_a_free_thread() {
     // The threads are the process's: hold them in a process of its own.
-    const CHILD: &str = "ROMACS_TREESIT_SLOTS_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let own = own_test::name(module_path!(), "a_first_parse_waits_for_a_free_thread");
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
-        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        return;
-    }
+    if !own_test::alone(module_path!(), "a_first_parse_waits_for_a_free_thread") { return; }
     let mut vm = first_parse_vm("ts-wait", 400, false);
     // Four early parses of large texts hold every thread.
     vm.eval_source("(let ((text (apply #'concat (make-list 64000 \"int g (int a) { return a - 1; }\\n\")))) \
@@ -801,15 +793,7 @@ fn a_first_parse_waits_for_a_free_thread() {
 /// process of its own, as other tests parse alongside.
 #[test]
 fn a_buffer_no_frame_shows_is_never_parsed() {
-    const CHILD: &str = "ROMACS_TREESIT_UNSHOWN_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let own = own_test::name(module_path!(), "a_buffer_no_frame_shows_is_never_parsed");
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
-        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        return;
-    }
+    if !own_test::alone(module_path!(), "a_buffer_no_frame_shows_is_never_parsed") { return; }
     let mut vm = first_parse_vm("ts-unseen", 400, false);
     let (before, evaluator) = (romacs_vm::treesit_parses_in_process(), romacs_vm::treesit_parses_on_this_thread());
     for _ in 0..5 {
@@ -896,15 +880,7 @@ fn edits_during_a_first_parse_reach_the_tree_a_query_gets() {
 /// counted in a process of its own.
 #[test]
 fn a_twin_of_the_early_parses_parser_copies_its_tree() {
-    const CHILD: &str = "ROMACS_TREESIT_EARLY_TWIN_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let own = own_test::name(module_path!(), "a_twin_of_the_early_parses_parser_copies_its_tree");
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
-        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        return;
-    }
+    if !own_test::alone(module_path!(), "a_twin_of_the_early_parses_parser_copies_its_tree") { return; }
     let mut vm = gnu_lisp(&[]);
     vm.set_gc_stress(0);
     vm.eval_source("(require 'treesit)").unwrap();
@@ -956,15 +932,7 @@ fn a_tree_of_part_of_the_text_leaves_a_whole_parsers_first_parse_on_a_thread() {
 /// The parses are counted in a process of its own.
 #[test]
 fn a_fresh_visit_with_a_part_parser_parses_the_whole_text_once() {
-    const CHILD: &str = "ROMACS_TREESIT_FRESH_PART_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let own = own_test::name(module_path!(), "a_fresh_visit_with_a_part_parser_parses_the_whole_text_once");
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
-        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        return;
-    }
+    if !own_test::alone(module_path!(), "a_fresh_visit_with_a_part_parser_parses_the_whole_text_once") { return; }
     let mut vm = gnu_lisp(&[]);
     vm.set_gc_stress(0);
     vm.eval_source("(require 'treesit)").unwrap();
@@ -1015,16 +983,7 @@ fn fresh_twins_vm(name: &str, lines: usize) -> Vm {
 /// asked, as before. The parses are counted in a process of its own.
 #[test]
 fn a_small_edit_starts_no_first_parse_for_a_twin_never_asked() {
-    const CHILD: &str = "ROMACS_TREESIT_EDIT_TWIN_CHILD";
-    const NAME: &str = "a_small_edit_starts_no_first_parse_for_a_twin_never_asked";
-    if std::env::var_os(CHILD).is_none() {
-        let own = own_test::name(module_path!(), NAME);
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
-        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        return;
-    }
+    if !own_test::alone(module_path!(), "a_small_edit_starts_no_first_parse_for_a_twin_never_asked") { return; }
     let before = romacs_vm::treesit_parses_in_process();
     let mut vm = fresh_twins_vm("ts-edit-twin", 4000);
     assert_eq!(romacs_vm::treesit_parses_in_process(), before + 1, "the early parse fed the asked parser");
@@ -1055,16 +1014,7 @@ fn a_small_edit_starts_no_first_parse_for_a_twin_never_asked() {
 
 #[test]
 fn twins_take_one_background_reparse_and_each_notify() {
-    const CHILD: &str = "ROMACS_TREESIT_REPARSE_TWINS_CHILD";
-    const NAME: &str = "twins_take_one_background_reparse_and_each_notify";
-    if std::env::var_os(CHILD).is_none() {
-        let own = own_test::name(module_path!(), NAME);
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
-        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        return;
-    }
+    if !own_test::alone(module_path!(), "twins_take_one_background_reparse_and_each_notify") { return; }
     let mut vm = fresh_twins_vm("ts-reparse-twins", 4000);
     vm.eval_source("(with-current-buffer \"ts-reparse-twins\" \
         (treesit-parser-root-node treesit-test-twin) \
@@ -1116,16 +1066,7 @@ fn twins_take_one_background_reparse_and_each_notify() {
 /// evaluator parses nothing for it.
 #[test]
 fn a_twin_keeps_the_shared_parse_its_starter_left() {
-    const CHILD: &str = "ROMACS_TREESIT_TWIN_LEFT_CHILD";
-    const NAME: &str = "a_twin_keeps_the_shared_parse_its_starter_left";
-    if std::env::var_os(CHILD).is_none() {
-        let own = own_test::name(module_path!(), NAME);
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
-        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        return;
-    }
+    if !own_test::alone(module_path!(), "a_twin_keeps_the_shared_parse_its_starter_left") { return; }
     let mut vm = fresh_twins_vm("ts-twin-left", 4000);
     vm.eval_source("(with-current-buffer \"ts-twin-left\" \
         (treesit-parser-root-node treesit-test-twin) (setq romacs-treesit-show-before-parse 8))").unwrap();
@@ -1211,16 +1152,7 @@ fn a_twin_narrowed_after_it_was_made_takes_its_first_parse_on_a_thread() {
 /// counted in a process of its own.
 #[test]
 fn a_frame_of_the_base_buffer_starts_no_first_parse_for_an_indirect_one() {
-    const CHILD: &str = "ROMACS_TREESIT_INDIRECT_CHILD";
-    const NAME: &str = "a_frame_of_the_base_buffer_starts_no_first_parse_for_an_indirect_one";
-    if std::env::var_os(CHILD).is_none() {
-        let own = own_test::name(module_path!(), NAME);
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
-        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        return;
-    }
+    if !own_test::alone(module_path!(), "a_frame_of_the_base_buffer_starts_no_first_parse_for_an_indirect_one") { return; }
     let mut vm = first_parse_vm("ts-base", 4000, true);
     deferred_frame(&mut vm);
     wait_landed(&mut vm, "ts-base");
@@ -1247,15 +1179,7 @@ fn a_frame_of_the_base_buffer_starts_no_first_parse_for_an_indirect_one() {
 /// longer parsing though every thread is still busy.
 #[test]
 fn a_twin_waiting_for_a_thread_stops_when_it_can_copy() {
-    const CHILD: &str = "ROMACS_TREESIT_TWIN_WAIT_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let own = own_test::name(module_path!(), "a_twin_waiting_for_a_thread_stops_when_it_can_copy");
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
-        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        return;
-    }
+    if !own_test::alone(module_path!(), "a_twin_waiting_for_a_thread_stops_when_it_can_copy") { return; }
     let mut vm = first_parse_vm("ts-twin-wait", 400, false);
     vm.eval_source("(with-current-buffer \"ts-twin-wait\" (setq treesit-test-twin (treesit-parser-create 'c nil t 'twin)))").unwrap();
     // Three early parses of large texts hold three of the four threads.
@@ -1317,16 +1241,7 @@ fn a_query_waiting_on_a_thread_parse_quits_on_c_g() {
 /// the kill.
 #[test]
 fn a_first_parse_of_a_killed_buffer_is_dropped() {
-    const CHILD: &str = "ROMACS_TREESIT_KILLED_CHILD";
-    const NAME: &str = "a_first_parse_of_a_killed_buffer_is_dropped";
-    if std::env::var_os(CHILD).is_none() {
-        let own = own_test::name(module_path!(), NAME);
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
-        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        return;
-    }
+    if !own_test::alone(module_path!(), "a_first_parse_of_a_killed_buffer_is_dropped") { return; }
     let mut vm = first_parse_vm("ts-killed", 4000, true);
     let parsing = |vm: &mut Vm| vm.eval_source("(with-current-buffer \"ts-killed\" (romacs--treesit-parsing-p))").unwrap().display().unwrap();
     let (process, evaluator) = (romacs_vm::treesit_parses_in_process(), romacs_vm::treesit_parses_on_this_thread());
@@ -1360,15 +1275,7 @@ fn a_first_parse_of_a_killed_buffer_is_dropped() {
 /// so the early parse starts.
 #[test]
 fn a_killed_indirect_buffer_takes_nothing_of_its_bases_early_parse() {
-    const CHILD: &str = "ROMACS_TREESIT_KILLED_INDIRECT_EARLY_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let own = own_test::name(module_path!(), "a_killed_indirect_buffer_takes_nothing_of_its_bases_early_parse");
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
-        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        return;
-    }
+    if !own_test::alone(module_path!(), "a_killed_indirect_buffer_takes_nothing_of_its_bases_early_parse") { return; }
     let mut vm = gnu_lisp(&[]);
     vm.set_gc_stress(0);
     vm.eval_source("(require 'treesit)").unwrap();
@@ -1451,16 +1358,7 @@ fn face_and_parsing(vm: &mut Vm, buffer: &str) -> String {
 /// the waiting case).
 #[test]
 fn a_shown_indirect_buffer_parses_when_asked_and_leaves_its_base_alone() {
-    const CHILD: &str = "ROMACS_TREESIT_A_SHOWN_INDIRECT_BUFFER_PARSES_WHEN_ASKE";
-    const NAME: &str = "a_shown_indirect_buffer_parses_when_asked_and_leaves_its_base_alone";
-    if std::env::var_os(CHILD).is_none() {
-        let own = own_test::name(module_path!(), NAME);
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
-        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        return;
-    }
+    if !own_test::alone(module_path!(), "a_shown_indirect_buffer_parses_when_asked_and_leaves_its_base_alone") { return; }
     let mut vm = relatives_vm("ts-rel-wait", 400, true);
     vm.eval_source("(set-window-buffer nil (get-buffer \"ts-rel-wait-ind\"))").unwrap();
     deferred_frame(&mut vm);
@@ -1478,16 +1376,7 @@ fn a_shown_indirect_buffer_parses_when_asked_and_leaves_its_base_alone() {
 /// the running case).
 #[test]
 fn a_first_parse_running_when_its_buffer_gains_a_relative_defers_nothing() {
-    const CHILD: &str = "ROMACS_TREESIT_A_FIRST_PARSE_RUNNING_WHEN_ITS_BUFFER_GA";
-    const NAME: &str = "a_first_parse_running_when_its_buffer_gains_a_relative_defers_nothing";
-    if std::env::var_os(CHILD).is_none() {
-        let own = own_test::name(module_path!(), NAME);
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
-        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        return;
-    }
+    if !own_test::alone(module_path!(), "a_first_parse_running_when_its_buffer_gains_a_relative_defers_nothing") { return; }
     let mut vm = first_parse_vm("ts-rel-run", 64000, true);
     vm.eval_source("(with-current-buffer \"ts-rel-run\" (setq-local ts-fontified 0) \
         (setq-local fontification-functions (list (lambda (pos) (setq ts-fontified (1+ ts-fontified)) \
@@ -1513,16 +1402,7 @@ fn a_first_parse_running_when_its_buffer_gains_a_relative_defers_nothing() {
 /// without a tree of the text (S33, and S36 with the base's tree).
 #[test]
 fn an_indirect_buffer_a_hook_shows_takes_its_faces_in_that_frame() {
-    const CHILD: &str = "ROMACS_TREESIT_AN_INDIRECT_BUFFER_A_HOOK_SHOWS_TAKES_IT";
-    const NAME: &str = "an_indirect_buffer_a_hook_shows_takes_its_faces_in_that_frame";
-    if std::env::var_os(CHILD).is_none() {
-        let own = own_test::name(module_path!(), NAME);
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
-        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        return;
-    }
+    if !own_test::alone(module_path!(), "an_indirect_buffer_a_hook_shows_takes_its_faces_in_that_frame") { return; }
     for treed in [false, true] {
         let name = if treed { "ts-rel-hook-treed" } else { "ts-rel-hook" };
         let mut vm = relatives_vm(name, 400, true);
@@ -1546,16 +1426,7 @@ fn an_indirect_buffer_a_hook_shows_takes_its_faces_in_that_frame() {
 /// nothing reading as parsing (S37).
 #[test]
 fn a_base_beside_its_indirect_keeps_its_faces_once_the_indirect_pane_goes() {
-    const CHILD: &str = "ROMACS_TREESIT_A_BASE_BESIDE_ITS_INDIRECT_KEEPS_ITS_FAC";
-    const NAME: &str = "a_base_beside_its_indirect_keeps_its_faces_once_the_indirect_pane_goes";
-    if std::env::var_os(CHILD).is_none() {
-        let own = own_test::name(module_path!(), NAME);
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
-        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        return;
-    }
+    if !own_test::alone(module_path!(), "a_base_beside_its_indirect_keeps_its_faces_once_the_indirect_pane_goes") { return; }
     let mut vm = relatives_vm("ts-rel-split", 400, true);
     vm.eval_source("(progn (delete-other-windows) (set-window-buffer nil (get-buffer \"ts-rel-split\")) \
         (set-window-buffer (split-window-right) (get-buffer \"ts-rel-split-ind\")))").unwrap();
@@ -1570,16 +1441,7 @@ fn a_base_beside_its_indirect_keeps_its_faces_once_the_indirect_pane_goes() {
 
 #[test]
 fn a_visit_starts_no_early_parse_for_shared_text() {
-    const CHILD: &str = "ROMACS_TREESIT_EARLY_SHARED_CHILD";
-    const NAME: &str = "a_visit_starts_no_early_parse_for_shared_text";
-    if std::env::var_os(CHILD).is_none() {
-        let own = own_test::name(module_path!(), NAME);
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
-        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        return;
-    }
+    if !own_test::alone(module_path!(), "a_visit_starts_no_early_parse_for_shared_text") { return; }
     let mut vm = gnu_lisp(&[]);
     vm.eval_source("(require 'treesit)").unwrap();
     vm.set_background_wake(std::sync::Arc::new(|| {}));
@@ -1903,15 +1765,7 @@ fn a_swap_with_a_unibyte_buffer_deletes_the_parsers_it_leaves_unibyte() {
 /// its first parse on a thread, never the evaluator's (romacs#390).
 #[test]
 fn a_hidden_buffer_waits_for_no_thread() {
-    const CHILD: &str = "ROMACS_TREESIT_HIDDEN_WAIT_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let own = own_test::name(module_path!(), "a_hidden_buffer_waits_for_no_thread");
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
-        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-            "child: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        return;
-    }
+    if !own_test::alone(module_path!(), "a_hidden_buffer_waits_for_no_thread") { return; }
     let mut vm = first_parse_vm("ts-hidden", 400, false);
     vm.eval_source("(let ((text (apply #'concat (make-list 64000 \"int g (int a) { return a - 1; }\\n\")))) \
         (dotimes (n 4) (with-current-buffer (get-buffer-create (format \"ts-hold-%d\" n)) (insert text))) \

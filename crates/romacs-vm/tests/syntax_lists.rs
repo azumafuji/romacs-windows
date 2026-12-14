@@ -160,7 +160,7 @@ fn romacs(source: &str) -> (Result<String, String>, String) {
 
 #[test]
 fn forward_list_scans_match_pinned_gnu_and_fold() {
-    if !own_process("forward_list_scans_match_pinned_gnu_and_fold") {
+    if !own_test::alone(module_path!(), "forward_list_scans_match_pinned_gnu_and_fold") {
         return;
     }
     let mut failures = Vec::new();
@@ -179,25 +179,9 @@ fn forward_list_scans_match_pinned_gnu_and_fold() {
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
-/// Whether this process is the one TEST's body runs in. Each test reads
-/// the counts of a buffer's index, which any char-table write in the
-/// process moves, so its body runs in a child that runs it alone: in the
-/// parent this runs the child, asserts that it passed, and answers false.
-fn own_process(test: &str) -> bool {
-    const CHILD: &str = "ROMACS_SYNTAX_LISTS_CHILD";
-    if std::env::var(CHILD).is_ok_and(|child| child == test) {
-        return true;
-    }
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &own_test::name(module_path!(), test), "--nocapture"])
-        .env(CHILD, test).status().unwrap();
-    assert!(status.success(), "{test} in its own process: {status}");
-    false
-}
-
 /// What EXPRESSION, run in a fresh Romacs, shows: a list whose last
 /// element is a buffer size and whose others are counter deltas, none of
-/// which may have a context lose its summaries (`own_process`).
+/// which may have a context lose its summaries (char-table writes in the process invalidate them).
 fn shown(expression: &str) -> String {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
@@ -240,7 +224,7 @@ fn size(shown: &str) -> i64 {
 /// it, nothing read again for a summary.
 #[test]
 fn a_warm_unbounded_scan_stays_served() {
-    if !own_process("a_warm_unbounded_scan_stays_served") {
+    if !own_test::alone(module_path!(), "a_warm_unbounded_scan_stays_served") {
         return;
     }
     let expression = COUNTERS.replace("EXPR", r#"(with-temp-buffer
@@ -260,7 +244,7 @@ fn a_warm_unbounded_scan_stays_served() {
 /// summaries kept.
 #[test]
 fn a_block_scan_under_two_tables_is_served_warm() {
-    if !own_process("a_block_scan_under_two_tables_is_served_warm") {
+    if !own_test::alone(module_path!(), "a_block_scan_under_two_tables_is_served_warm") {
         return;
     }
     let expression = COUNTERS.replace("EXPR", &format!(r#"(with-temp-buffer {C_BLOCK}
@@ -297,7 +281,7 @@ const C_BLOCK: &str = r#"(insert "int f() {\n") (dotimes (i 24000) (insert (form
 /// between two (keys-cts' no-match scans over xdisp.c).
 #[test]
 fn an_edit_at_the_top_rebuilds_only_its_path() {
-    if !own_process("an_edit_at_the_top_rebuilds_only_its_path") {
+    if !own_test::alone(module_path!(), "an_edit_at_the_top_rebuilds_only_its_path") {
         return;
     }
     let functions = r#"(dotimes (i 600) (insert (format "static int f%d (int a)\n{\n" i))

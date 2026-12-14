@@ -2,19 +2,6 @@ use romacs_vm::{Form, Vm};
 #[path = "support/own_test.rs"]
 mod own_test;
 
-fn isolated(name: &str) -> bool {
-    if std::env::var("VM2_GC_PROBE_CHILD").as_deref() == Ok(name) {
-        return true;
-    }
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &own_test::name(module_path!(), name), "--nocapture"])
-        .env("VM2_GC_PROBE_CHILD", name)
-        .status()
-        .unwrap();
-    assert!(status.success(), "GC probe {name} failed: {status}");
-    false
-}
-
 fn src(vm: &mut Vm, s: &str) -> String {
     match vm.eval_source(s) {
         Ok(v) => v.display().unwrap_or_else(|e| format!("DISPLAYERR:{e}")),
@@ -66,7 +53,7 @@ fn fresh() -> Vm {
 
 #[test]
 fn prepared_handles_survive_and_track_redefinition() {
-    if !isolated("prepared_handles_survive_and_track_redefinition") {
+    if !own_test::alone(module_path!(), "prepared_handles_survive_and_track_redefinition") {
         return;
     }
     let mut vm = fresh();
@@ -87,7 +74,7 @@ fn prepared_handles_survive_and_track_redefinition() {
 
 #[test]
 fn warm_funcall_site_vs_reused_function_ids() {
-    if !isolated("warm_funcall_site_vs_reused_function_ids") {
+    if !own_test::alone(module_path!(), "warm_funcall_site_vs_reused_function_ids") {
         return;
     }
     let mut vm = fresh();

@@ -6,8 +6,6 @@
 mod own_test;
 use romacs_vm::Vm;
 
-const CHILD: &str = "ROMACS_ISOLATE_SAMPLER_CHILD";
-
 fn samplers() -> usize {
     std::fs::read_dir("/proc/self/task").unwrap().flatten()
         .filter(|task| std::fs::read_to_string(task.path().join("comm")).is_ok_and(|name| name.trim() == "romacs-pool-mem"))
@@ -24,14 +22,7 @@ fn settles(mut check: impl FnMut() -> bool) -> bool {
 
 #[test]
 fn the_sampler_ends_with_its_vm() {
-    if std::env::var_os(CHILD).is_none() {
-        let own = own_test::name(module_path!(), "the_sampler_ends_with_its_vm");
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own, "--nocapture", "--test-threads", "1"]).env(CHILD, "1").output().unwrap();
-        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        assert!(out.status.success() && text.contains("1 passed"), "{text}");
-        return;
-    }
+    if !own_test::alone(module_path!(), "the_sampler_ends_with_its_vm") { return; }
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     vm.eval_source("(romacs--isolate-pool-memory)").unwrap();

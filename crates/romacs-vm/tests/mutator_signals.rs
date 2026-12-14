@@ -7,19 +7,11 @@ mod own_test;
 use romacs_vm::Vm;
 include!("support/eval_ok.rs");
 
-const CHILD: &str = "ROMACS_MUTATOR_SIGNALS_CHILD";
 const LOOP: &str = "(progn (dotimes (_ 100000)) 'ran)";
 
 #[test]
 fn a_second_mutator_leaves_the_process_signals_and_quits_by_its_own_word() {
-    let own = own_test::name(module_path!(), "a_second_mutator_leaves_the_process_signals_and_quits_by_its_own_word");
-    if std::env::var_os(CHILD).is_none() {
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own, "--nocapture"]).env(CHILD, "1").output().unwrap();
-        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        assert!(out.status.success() && text.contains("1 passed"), "{text}");
-        return;
-    }
+    if !own_test::alone(module_path!(), "a_second_mutator_leaves_the_process_signals_and_quits_by_its_own_word") { return; }
     romacs_vm::host::catch_user_signals().unwrap();
     let (mut first, mut second) = (Vm::new(), Vm::new());
     second.set_process_signals(false);
