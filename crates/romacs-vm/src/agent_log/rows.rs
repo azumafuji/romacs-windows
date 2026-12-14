@@ -966,8 +966,8 @@ mod tests {
         assert_eq!(read_one(tmp.path(), "s-reused").unwrap().unwrap().state, "ended");
 
         // Live PID with matching startTime -> running.
-        let self_stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-        let (_, self_start) = parse_proc_stat(&self_stat).unwrap();
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        let (_, started_at) = parse_proc_stat(&stat).unwrap();
         write_session(
             tmp.path(),
             "s-live",
@@ -977,7 +977,7 @@ mod tests {
             Some(json!({"harness": "claude", "hostRun": format!("{pid}-1"), "state": "running", "seq": 5, "doneSeq": 0})),
             1_700_000_100,
         );
-        std::fs::write(tmp.path().join("s-live/host.json"), json!({"pid": pid, "startTime": self_start, "hostRun": format!("{pid}-1")}).to_string()).unwrap();
+        std::fs::write(tmp.path().join("s-live/host.json"), json!({"pid": pid, "startTime": started_at, "hostRun": format!("{pid}-1")}).to_string()).unwrap();
         assert_eq!(read_one(tmp.path(), "s-live").unwrap().unwrap().state, "running");
     }
 
