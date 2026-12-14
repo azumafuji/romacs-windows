@@ -7,7 +7,7 @@
 //!
 //! These primitives stay on the legacy enum ONLY because the threaded engine
 //! keys its compiled fast paths on `Primitive::{Car, Cdr, Cons, Eq, Null, Memq,
-//! Nth, Length}` (threaded.rs `Op::Direct`) and the generated `defsubr!` path is
+//! Nth, Length}` (`Op::Direct` in threaded/code.rs) and the generated `defsubr!` path is
 //! uncached (PRIMITIVE-DOCTRINE U4, unmeasured). `nreverse` stays because the
 //! image contract needs GNU's read-only error behind a raw VM error and a
 //! generated `Fault` can only become a Lisp condition. `substring` has neither
@@ -303,10 +303,10 @@ mod tests {
     use super::*;
 
     /// Tag-6 payloads are BOTH an index into `PRIMITIVES` and, at many sites,
-    /// `Primitive::X as usize` (threaded.rs `Primitive::Apply as usize`, lib.rs
-    /// `Primitive::Null as usize`, ...). A row removed or reordered without its
-    /// variant silently re-targets every later primitive: removing the `car`
-    /// row alone made the next call site recurse until the native stack died.
+    /// `Primitive::X as usize` (see `primitive_path` in threaded/calls.rs).
+    /// Moving a row without its variant silently retargets later primitives.
+    /// Removing the `car` row alone once made the next call site recurse
+    /// until it exhausted the native stack.
     #[test]
     fn legacy_rows_are_aligned_with_their_enum_ordinals() {
         for (index, (name, p)) in PRIMITIVES.iter().enumerate() {

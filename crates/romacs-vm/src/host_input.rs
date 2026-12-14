@@ -4,9 +4,9 @@
 //! GNU prompts by recursion: `read_minibuf' runs a recursive edit whose
 //! `read_char' redisplays and blocks for a key while every outer C frame stays
 //! suspended on the native stack. VM2 has the same shape. The Lisp half of
-//! `read-from-minibuffer' (prims/minibuf.el) calls `romacs--read-host-event'
+//! `read-from-minibuffer' (lisp/vm/minibuf.el) calls `romacs--read-host-event'
 //! for each key; that primitive is lent from its engine as `load' is
-//! (threaded.rs `loader_body'): the waiting engines are suspended, their
+//! (`loader_body` in threaded/primitives.rs). The waiting engines are suspended, their
 //! registers and code traced, so a redisplay that runs Lisp (a mode-line
 //! `:eval') executes in its own engine and may collect. The wait is
 //! orchestration (`crate::brand`, `wait_for_event'): it holds no `Value', its

@@ -155,8 +155,8 @@ pub(crate) static C_SPECIALS: &[CVariable] = &[
     CVariable { name: "current-key-remap-sequence", gnu: "keyboard.c:14482", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "ctags-program-name", gnu: "callproc.c:2167", kind: Kind::Lisp(Init::Str("ctags")) },
     CVariable { name: "cursor-in-echo-area", gnu: "dispnew.c:7538", kind: Kind::Bool(false) },
-    // The signal path's debugger (threaded_signal.rs debugger_wanted, and
-    // prims/prelude.el `romacs--maybe-call-debugger'); loadup.el sets
+    // The signal path's debugger (`debugger_wanted` in threaded/signal_handlers.rs
+    // and `romacs--call-debugger-p` in lisp/vm/prelude.el). loadup.el sets
     // `debugger' to `debug' once the full debugger can load.
     CVariable { name: "deactivate-mark", gnu: "keyboard.c:14030", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "debug-ignored-errors", gnu: "eval.c:4497", kind: Kind::Lisp(Init::Nil) },
@@ -1111,7 +1111,7 @@ impl Forwarded {
             Fwd::Buffer(_) | Fwd::Stream(_) | Fwd::Tracked(_) => None,
         }
     }
-    /// The evaluator's direct read (`threaded::global`): an object or
+    /// The evaluator's direct read (`global_now` in threaded/cold.rs) takes an object or
     /// Boolean built-in's value, UNBOUND for every other kind and for an
     /// initial value not yet made, which the variable's own path reads.
     #[inline(always)]

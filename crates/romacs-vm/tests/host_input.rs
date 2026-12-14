@@ -206,7 +206,7 @@ fn layout_ends_from_the_wait_are_committed() {
 }
 
 /// Every call path reaches the same engine-control read: direct, `funcall'
-/// and `apply' (threaded.rs routes all three through `reentrant_load').
+/// and `apply' all reach `loader_body` in threaded/primitives.rs.
 /// A wrong arity signals instead of waiting.
 #[test]
 fn every_call_path_reads_through_the_reentrant_primitive() {
