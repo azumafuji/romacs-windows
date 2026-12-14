@@ -105,7 +105,7 @@ pub(super) fn copy_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> N
     if keep_time != Value::NIL {
         copy_times(cx, &output, &status, newname)?;
     }
-    cx.fileio_close_output(output).map_err(|e| errno(cx, "Write error", &[newname], &e))?;
+    Leaf::fileio_close_output(output).map_err(|e| errno(cx, "Write error", &[newname], &e))?;
     Ok(Step::Done(Value::NIL))
 }
 

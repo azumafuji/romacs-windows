@@ -261,7 +261,7 @@ fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path,
             probe.push(b'/');
             probe.extend_from_slice(&os_name);
             probe.push(b'/');
-            cx.filesave_access(std::ffi::OsStr::from_bytes(&probe), libc::F_OK).is_ok()
+            Leaf::filesave_access(std::ffi::OsStr::from_bytes(&probe), libc::F_OK).is_ok()
         });
         let matched = !regexps || {
             if matcher.is_none() {

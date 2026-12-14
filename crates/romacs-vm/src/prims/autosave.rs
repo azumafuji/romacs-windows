@@ -14,7 +14,7 @@ pub(super) const AUTO_SAVING: &str = "#:vm2-auto-saving";
 /// `do-auto-save' writes, else None.
 pub(super) fn auto_saving(cx: &mut Leaf<'_>) -> std::result::Result<Option<u32>, Fault> {
     let auto_saving = cx.vm_mut().own_symbol(AUTO_SAVING);
-    Ok(cx.variable_value(auto_saving)?.and_then(Value::integer_value).map(|bits| bits as u32))
+    Ok(cx.variable_value(auto_saving)?.and_then(Value::integer_value).map(|bits| crate::repr::low_word(bits.cast_unsigned())))
 }
 
 defsubr! { name = "do-auto-save", gnu = "fileio.c:6315", effect = Global,
@@ -27,14 +27,16 @@ fn do_auto_save(cx; optional no_message: Value, current_only: Value) -> Next {
 }}
 
 fn keyboard_installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    let helper = cx.intern("romacs--do-auto-save");
-    if cx.symbol_function(helper)? != Value::NIL { return half_installed(cx, Value::NIL, saved); }
+    const HELPER: &str = "romacs--do-auto-save";
+    let helper = cx.intern(HELPER);
+    if cx.symbol_function(helper)? != Value::NIL {
+        return Ok(Step::Call { f: helper, args: saved.to_vec(), then: super::RETURNED, saved: vec![] });
+    }
     let form = super::lisp_half(cx, "vm/auto-save.el")?;
-    Ok(Step::Call { f: cx.intern("eval"), args: vec![form, Value::TRUE], then: half_installed, saved: saved.to_vec() })
-}
-
-fn half_installed(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern("romacs--do-auto-save"), args: saved.to_vec(), then: super::RETURNED, saved: vec![] })
+    Ok(Step::Call {
+        f: cx.intern("eval"), args: vec![form, Value::TRUE], saved: saved.to_vec(),
+        then: |cx, _, args| Ok(Step::Call { f: cx.intern(HELPER), args: args.to_vec(), then: super::RETURNED, saved: vec![] }),
+    })
 }
 
 // Internal: fileio.c auto_save_1 for the current buffer. The auto-save file
@@ -45,12 +47,12 @@ defsubr! { name = "romacs--auto-save-1", gnu = "fileio.c:6249", effect = Global,
 fn auto_save_1(cx) -> Next {
     let filename = cx.variable_or_nil("buffer-file-name")?;
     if !matches!(cx.kind(filename), crate::prim::leaf::Kind::String | crate::prim::leaf::Kind::Bytes) {
-        return write_auto_save(cx, Value::integer(0o666).unwrap(), &[]);
+        return write_auto_save(cx, Value::expect_fixnum(0o666));
     }
     match crate::host::metadata(cx.string_text(filename)?) {
         Ok(meta) => {
             use std::os::unix::fs::MetadataExt;
-            write_auto_save(cx, Value::integer((meta.mode() | 0o600) & 0o777).unwrap(), &[])
+            write_auto_save(cx, Value::expect_fixnum((meta.mode() | 0o600) & 0o777))
         }
         // Remote files don't cooperate with fstatat: ask `file-modes'.
         Err(_) => Ok(Step::Call { f: cx.intern("file-modes"), args: vec![filename, Value::NIL], then: remote_modes, saved: vec![] }),
@@ -59,10 +61,10 @@ fn auto_save_1(cx) -> Next {
 
 fn remote_modes(cx: &mut Leaf<'_>, modes: Value, _: &[Value]) -> Next {
     let bits = modes.integer_value().map_or(0o666, |m| (m | 0o600) & 0o777);
-    write_auto_save(cx, Value::integer(bits).unwrap(), &[])
+    write_auto_save(cx, Value::expect_fixnum(bits))
 }
 
-fn write_auto_save(cx: &mut Leaf<'_>, bits: Value, _: &[Value]) -> Next {
+fn write_auto_save(cx: &mut Leaf<'_>, bits: Value) -> Next {
     let auto_saving = cx.vm_mut().own_symbol(AUTO_SAVING);
     cx.store_variable(auto_saving, bits)?;
     let name = cx.variable_or_nil("buffer-auto-save-file-name")?;
@@ -101,7 +103,7 @@ fn write_auto_save_list(cx, file: Value, text: Value) {
     if let Ok(mut out) = crate::host::open_output(&path, &options) {
         // HOST(escape): writes the auto-save file
         let _ = out.write_all(&bytes);
-        let _ = cx.fileio_close_output(out);
+        let _ = Leaf::fileio_close_output(out);
     }
     Ok(Value::NIL)
 }}

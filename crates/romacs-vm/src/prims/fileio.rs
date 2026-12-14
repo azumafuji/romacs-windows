@@ -674,7 +674,7 @@ fn write_file(cx: &mut Leaf<'_>, r: &[Value]) -> Out {
     let written_modtime = if visiting {
         Some(metadata_modtime(&crate::host::file_metadata(&file).map_err(|e| file_errno(cx, "Output file status", name, &e))?))
     } else { None };
-    cx.fileio_close_output(file).map_err(|e| file_errno(cx, "Write error", name, &e))?;
+    Leaf::fileio_close_output(file).map_err(|e| file_errno(cx, "Write error", name, &e))?;
     match written_modtime {
         Some(modtime) => insert_coding::modtime_value(cx, modtime),
         None => Ok(Value::NIL),
@@ -684,7 +684,7 @@ fn write_file(cx: &mut Leaf<'_>, r: &[Value]) -> Out {
 /// fileio.c:5699: retry EINTR, ignore EINVAL for devices and pipes.
 fn sync_output(cx: &mut Leaf<'_>, file: &std::fs::File, name: Value) -> std::result::Result<(), Fault> {
     loop {
-        match cx.fileio_sync_output(file) {
+        match Leaf::fileio_sync_output(file) {
             Ok(()) => return Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) if e.raw_os_error() == Some(libc::EINVAL) => return Ok(()),
@@ -794,7 +794,7 @@ fn locate_suffix(cx: &mut Leaf<'_>, saved: &[Value]) -> Next {
     }
     let found = match access_mode {
         None => crate::host::probe(crate::host::Probe::IsFile, &candidate) && open_for_reading(std::path::Path::new(&candidate)).is_ok(),
-        Some(mode) => i32::try_from(mode).is_ok_and(|mode| cx.filesave_access(std::ffi::OsStr::new(&candidate), mode).is_ok())
+        Some(mode) => i32::try_from(mode).is_ok_and(|mode| Leaf::filesave_access(std::ffi::OsStr::new(&candidate), mode).is_ok())
             && !crate::host::probe(crate::host::Probe::IsDir, &candidate),
     };
     if found { return Ok(Step::Done(candidate_value)); }
