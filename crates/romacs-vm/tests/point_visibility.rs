@@ -8,10 +8,10 @@
 //! (`point_visibility.gnu`, `child_frames_oracle.py --probe`). Romacs runs
 //! GNU's Lisp on a window-system frame 100 columns by 24 lines of its
 //! real font, laid out by romacs-layout as the GUI lays it out.
+use romacs_display_protocol::px;
 use romacs_vm::Vm;
 use std::{cell::RefCell, rc::Rc};
 include!("support/eval.rs");
-include!("support/pixels.rs");
 #[path = "support/gui_probe.rs"]
 #[expect(dead_code, reason = "uses the display host and printer on its own VM")]
 mod gui_probe;
@@ -64,8 +64,8 @@ impl Session {
             assert!(s.header_line.is_none(), "the probe shows no header lines");
             // The text area, placed at its origin, and the right fringe a
             // cursor after a full row shows in (`overflow-newline-into-fringe').
-            let (x0, y0) = (pixels(placed.x), pixels(placed.y));
-            let (x1, y1) = (x0 + pixels(s.width + s.chrome.right_fringe), y0 + end.body_height);
+            let (x0, y0) = (px::of(placed.x), px::of(placed.y));
+            let (x1, y1) = (x0 + px::of(s.width + s.chrome.right_fringe), y0 + end.body_height);
             let id = i64::try_from(s.id).unwrap();
             for c in frame.window_cursors.iter().filter(|c| c.window_id.get() == id) {
                 if c.x < x0 || c.y < y0 || c.x + c.width > x1 + 0.01 || c.y + c.height > y1 + 0.01 {

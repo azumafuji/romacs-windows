@@ -8,6 +8,7 @@
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
+include!("support/eval_printed.rs");
 
 const CASES: &[&str] = &[
     r#"(let* ((prev (get-buffer-create "kb-prev")) (b (get-buffer-create "kb-q"))) (set-buffer prev) (insert "abcdef") (goto-char 3) (let ((kill-buffer-query-functions (list (lambda () (with-current-buffer prev (goto-char 6)) t) (lambda () (error "q2"))))) (list (condition-case e (kill-buffer b) (error (cadr e))) (eq (current-buffer) prev) (point) (buffer-live-p b))))"#,
@@ -48,9 +49,8 @@ fn kill_and_clone_hooks_match_pinned_gnu() {
     std::thread::Builder::new().stack_size(256 << 20).spawn(|| {
         for pair in CASES.chunks(2) {
             let mut vm = gnu_lisp(&[]);
-            let got = vm.eval_source(&format!("(prin1-to-string (condition-case e {} (error (list 'ERR e))))", pair[0]))
-                .and_then(romacs_vm::Local::display)
-                .map_or_else(|e| format!("error: {e}"), |s| serde_json::from_str::<String>(&s).unwrap_or(s));
+            let got = eval_printed(&mut vm, &format!("(prin1-to-string (condition-case e {} (error (list 'ERR e))))", pair[0]))
+                .unwrap_or_else(|error| format!("error: {error}"));
             assert_eq!(got, pair[1], "{}", pair[0]);
         }
     }).unwrap().join().unwrap();

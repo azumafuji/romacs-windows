@@ -128,7 +128,7 @@ fn output_updates_only_owned_buffer_and_survives_moving_gc() {
     let (mut vm, state) = setup();
     vm.collect_garbage();
     assert!(vm.poll_terminal_output().unwrap(), "TERMINAL_PUBLICATION_APPLIED");
-    assert_eq!(vm.eval_source("(list (buffer-string) (point) (buffer-modified-p))").unwrap().display().unwrap(), "(\"one\\nλtwo\" 9 nil)");
+    assert_eq!(eval(&mut vm, "(list (buffer-string) (point) (buffer-modified-p))"), "(\"one\\nλtwo\" 9 nil)");
     vm.eval_source("(romacs--term-follow terminal-id nil) (goto-char 2) (setq terminal-mark (copy-marker 3)) (setq another (get-buffer-create \"another\")) (set-buffer another) (insert \"untouched\")").unwrap();
     {
         let mut s = state.borrow_mut();
@@ -157,7 +157,7 @@ fn output_updates_only_owned_buffer_and_survives_moving_gc() {
     }
     vm.collect_garbage();
     assert!(vm.poll_terminal_output().unwrap());
-    let got = vm.eval_source("(list (eq (current-buffer) another) (buffer-string) (with-current-buffer terminal-buffer (list (buffer-string) (point) (marker-position terminal-mark) buffer-read-only (buffer-modified-p))))").unwrap().display().unwrap();
+    let got = eval(&mut vm, "(list (eq (current-buffer) another) (buffer-string) (with-current-buffer terminal-buffer (list (buffer-string) (point) (marker-position terminal-mark) buffer-read-only (buffer-modified-p))))");
     assert_eq!(got, "(t \"untouched\" (\"one\\nλtwo\\nTAIL\" 2 3 t nil))", "DETACHED_OUTPUT_PRESERVES_POINT_MARK_CURRENT_BUFFER");
     assert!(state.borrow().sent.is_empty(), "OBSERVATION_NEVER_SENDS_PTY_BYTES");
 }
@@ -239,8 +239,7 @@ fn full_scrollback_keeps_positions_on_retained_lines() {
         let expected_start = position(dropped, RETAINED, 0);
         let expected_at = position(dropped, RETAINED, 8);
         assert_eq!(
-            vm.eval_source("(list (point) (window-point other-window) (window-start first-window) (window-start other-window) (marker-position (mark-marker)) (marker-position left-marker) (marker-position right-marker) (overlay-start term-overlay) (overlay-end term-overlay) (get-text-property (point) 'help-echo))")
-                .unwrap().display().unwrap(),
+            eval(&mut vm, "(list (point) (window-point other-window) (window-start first-window) (window-start other-window) (marker-position (mark-marker)) (marker-position left-marker) (marker-position right-marker) (overlay-start term-overlay) (overlay-end term-overlay) (get-text-property (point) 'help-echo))"),
             format!("({expected_at} {} {expected_start} {expected_start} {} {expected_at} {expected_at} {expected_at} {} \"terminal link\")",
                     expected_at + 1, expected_at + 2, expected_at + 3)
         );
@@ -297,9 +296,8 @@ fn alternate_round_trip_keeps_buffer_identity_and_primary_view() {
         }]));
     }
     assert!(vm.poll_terminal_output().unwrap());
-    let look = |vm: &mut Vm, form| vm.eval_source(form).unwrap().display().unwrap();
     assert_eq!(
-        look(&mut vm, r"(list (eq (window-buffer) terminal-buffer)
+        eval(&mut vm, r"(list (eq (window-buffer) terminal-buffer)
             (eq (current-buffer) unrelated)
             (with-current-buffer terminal-buffer (buffer-string))
             (with-current-buffer terminal-buffer local-sentinel))"),
@@ -313,7 +311,7 @@ fn alternate_round_trip_keeps_buffer_identity_and_primary_view() {
     }
     assert!(vm.poll_terminal_output().unwrap());
     assert_eq!(
-        look(&mut vm, r"(list (eq (window-buffer) terminal-buffer) (eq (current-buffer) unrelated)
+        eval(&mut vm, r"(list (eq (window-buffer) terminal-buffer) (eq (current-buffer) unrelated)
             (with-current-buffer terminal-buffer (buffer-string))
             (with-current-buffer terminal-buffer (point)) (window-start)
             (with-current-buffer terminal-buffer (marker-position (mark-marker)))
@@ -339,7 +337,7 @@ fn exit_preserves_navigation_and_sending_after_exit_is_typed() {
         s.screen.cursor_byte = s.screen.text.len();
     }
     vm.poll_terminal_output().unwrap();
-    let got = vm.eval_source("(list (point) (buffer-string) buffer-read-only (condition-case e (romacs--term-send terminal-id \"x\") (romacs-terminal-not-running (car e))))").unwrap().display().unwrap();
+    let got = eval(&mut vm, "(list (point) (buffer-string) buffer-read-only (condition-case e (romacs--term-send terminal-id \"x\") (romacs-terminal-not-running (car e))))");
     assert_eq!(got, "(2 \"one\\nλtwo\\nFINAL\" t romacs-terminal-not-running)", "EXIT_MUST_NOT_MOVE_POINT_OR_LOSE_FINAL_OUTPUT");
     assert!(state.borrow().sent.is_empty());
     vm.eval_source("(romacs--term-close terminal-id)").unwrap();
@@ -378,7 +376,7 @@ fn terminal_output_is_applied_while_a_real_minibuffer_waits() {
     vm.eval_source("(romacs--term-follow terminal-id nil) (set-window-buffer (selected-window) terminal-buffer) (condition-case nil (read-string \"\") (error nil))").unwrap();
     let seen = Rc::new(RefCell::new(vec![]));
     vm.set_host_input(Some(Box::new(Keyboard { state, reads: 0, seen: seen.clone() })));
-    assert_eq!(vm.eval_source("(read-string \"M-x \")").unwrap().display().unwrap(), "\"z\"");
+    assert_eq!(eval(&mut vm, "(read-string \"M-x \")"), "\"z\"");
     assert!(seen.borrow().iter().any(|s| s.contains("DURING_PROMPT")), "BACKGROUND_OUTPUT_MUST_PAINT_DURING_PROMPT");
 }
 
@@ -395,7 +393,7 @@ fn hidden_output_updates_its_buffer_without_requesting_frame_repaint() {
     let (mut vm, state) = setup();
     vm.eval_source("(setq ordinary (get-buffer-create \"ordinary\")) (set-window-buffer (selected-window) ordinary) (set-buffer ordinary) (insert \"ordinary text\") (goto-char 4)").unwrap();
     assert!(!vm.poll_terminal_output().unwrap(), "HIDDEN_TERMINAL_MUST_NOT_INVALIDATE_FRAME");
-    assert_eq!(vm.eval_source("(list (buffer-string) (point) (with-current-buffer terminal-buffer (buffer-string)))").unwrap().display().unwrap(), "(\"ordinary text\" 4 \"one\\nλtwo\")");
+    assert_eq!(eval(&mut vm, "(list (buffer-string) (point) (with-current-buffer terminal-buffer (buffer-string)))"), "(\"ordinary text\" 4 \"one\\nλtwo\")");
     {
         let mut s = state.borrow_mut();
         s.screen.text = "one\nλtwo\nHIDDEN".into();
@@ -466,7 +464,7 @@ fn terminal_sessions_keep_independent_buffers_and_close_ownership() {
     pending.borrow_mut().push(1);
     assert!(!vm.poll_terminal_output().unwrap());
     assert_eq!(*reads.borrow(), vec![1], "TERMINAL_WAKE_MUST_QUERY_ONLY_ITS_OWNER");
-    assert_eq!(vm.eval_source("(with-current-buffer b (buffer-string))").unwrap().display().unwrap(), "\"B\\n\"");
+    assert_eq!(eval(&mut vm, "(with-current-buffer b (buffer-string))"), "\"B\\n\"");
     vm.eval_source("(setq b-window (let* ((w (selected-window)) (h (window-pixel-height w))) (set-window-new-pixel w (- h 200)) (split-window-internal w 200 nil 0.5))) (set-window-buffer b-window b) (romacs--term-follow b-id nil b-window) (set-window-point b-window 1)").unwrap();
     {
         let mut out = values.borrow_mut();
@@ -479,12 +477,12 @@ fn terminal_sessions_keep_independent_buffers_and_close_ownership() {
     }
     pending.borrow_mut().extend([1, 2]);
     assert!(vm.poll_terminal_output().unwrap(), "B IS DISPLAYED");
-    let got = vm.eval_source("(list (eq (current-buffer) file) (buffer-string) (point) (buffer-modified-p) (with-current-buffer a (buffer-string)) (with-current-buffer b (buffer-string)) (window-point b-window))").unwrap().display().unwrap();
+    let got = eval(&mut vm, "(list (eq (current-buffer) file) (buffer-string) (point) (buffer-modified-p) (with-current-buffer a (buffer-string)) (with-current-buffer b (buffer-string)) (window-point b-window))");
     assert_eq!(got, "(t \"unsaved file\" 5 t \"A\\nfirst\" \"B\\nsecond\" 1)", "TWO_TERMINALS_MUST_NOT_CHANGE_ORDINARY_BUFFER_OR_EACH_OTHER");
     vm.eval_source("(kill-buffer a)").unwrap();
     assert!(!vm.poll_terminal_output().unwrap());
     assert_eq!(*closed.borrow(), vec![1], "KILLING_A_TERMINAL_CLOSES_ONLY_ITS_SESSION");
-    assert_eq!(vm.eval_source("(with-current-buffer b (buffer-string))").unwrap().display().unwrap(), "\"B\\nsecond\"");
+    assert_eq!(eval(&mut vm, "(with-current-buffer b (buffer-string))"), "\"B\\nsecond\"");
 }
 
 #[test]
@@ -581,8 +579,8 @@ fn terminal_styles_project_full_typography_and_reject_invalid_ranges() {
         drop(output);
         assert!(!vm.poll_terminal_output().unwrap(), "INVALID_NATIVE_STYLES_ARE_REJECTED_BEFORE_TEXT_EDITS");
         assert_eq!(state.borrow().published.last(), Some(&(rev, false)));
-        assert_eq!(vm.eval_source("(with-current-buffer terminal-buffer (buffer-string))").unwrap().display().unwrap(), "\"one\\nλtwo\"");
-        assert_eq!(vm.eval_source("(list (buffer-string) (point))").unwrap().display().unwrap(), "(\"ordinary\" 4)");
+        assert_eq!(eval(&mut vm, "(with-current-buffer terminal-buffer (buffer-string))"), "\"one\\nλtwo\"");
+        assert_eq!(eval(&mut vm, "(list (buffer-string) (point))"), "(\"ordinary\" 4)");
     }
 }
 
@@ -606,7 +604,7 @@ fn cursor_shape_and_metadata_events_flow_from_protocol_v3() {
     vm.eval_source("(romacs--term-follow terminal-id nil)").unwrap();
     let free = vm.frame_snapshot(800, 600).unwrap();
     assert_eq!(free.windows[0].snapshot.cursor.selected, CursorKind::Box);
-    let drained = vm.eval_source("(romacs--term-drain-events)").unwrap().display().unwrap();
+    let drained = eval(&mut vm, "(romacs--term-drain-events)");
     assert!(drained.contains(":title \"shell-title\"") && drained.contains(":cwd \"/tmp\"") && drained.contains(":bell t") && drained.contains(":clipboard \"osc52-text\""), "{drained}");
     assert!(!vm.has_terminal_events());
 }
@@ -656,7 +654,7 @@ fn invalid_cursor_boundary_is_rejected_before_mutating_text() {
         s.pending = true;
     }
     assert!(!vm.poll_terminal_output().unwrap(), "CURSOR_CANNOT_SPLIT_UTF8");
-    assert_eq!(vm.eval_source("(buffer-string)").unwrap().display().unwrap(), "\"one\\nλtwo\"");
+    assert_eq!(eval(&mut vm, "(buffer-string)"), "\"one\\nλtwo\"");
 }
 
 fn publish(vm: &mut Vm) { vm.frame_snapshot(800, 600).unwrap(); }
@@ -1190,7 +1188,7 @@ fn sideband_hyperlinks_marks_and_events_reach_lisp() {
     };
     let (mut vm, state) = setup();
     vm.poll_terminal_output().unwrap();
-    let first = vm.eval_source("(romacs--term-drain-events)").unwrap().display().unwrap();
+    let first = eval(&mut vm, "(romacs--term-drain-events)");
     assert!(first.contains(":resume nil"), "the first publication's resume replaces a restored one: {first}");
     let sideband = TerminalSideband {
         status: Some(TerminalProgramStatus {
@@ -1202,7 +1200,6 @@ fn sideband_hyperlinks_marks_and_events_reach_lisp() {
         commands: vec![TerminalCommand { prompt: Some(0), input: Some(2), output: Some(5), done: Some(10), exit: Some(0) }],
         ..TerminalSideband::default()
     };
-    let look = |vm: &mut Vm, form: &str| vm.eval_source(form).unwrap().display().unwrap();
     let faces = |vm: &mut Vm| vm.frame_snapshot(800, 600).unwrap().windows.remove(0).snapshot.faces;
     let style = TerminalStyle { foreground: TerminalColor::Rgb([12, 34, 56]), ..Default::default() };
     {
@@ -1216,11 +1213,11 @@ fn sideband_hyperlinks_marks_and_events_reach_lisp() {
         s.batch = Some(batch);
     }
     vm.poll_terminal_output().unwrap();
-    assert_eq!(look(&mut vm, "(with-current-buffer terminal-buffer (list (get-text-property 6 'romacs-term-hyperlink) (get-text-property 9 'help-echo) (get-text-property 6 'keymap) (get-text-property 10 'romacs-term-hyperlink)))"),
+    assert_eq!(eval(&mut vm, "(with-current-buffer terminal-buffer (list (get-text-property 6 'romacs-term-hyperlink) (get-text-property 9 'help-echo) (get-text-property 6 'keymap) (get-text-property 10 'romacs-term-hyperlink)))"),
                "(\"file:///tmp/file\" \"file:///tmp/file\" romacs-term-hyperlink-map nil)");
-    assert_eq!(look(&mut vm, "(romacs--term-marks terminal-id)"), "((1 3 6 11 0))");
+    assert_eq!(eval(&mut vm, "(romacs--term-marks terminal-id)"), "((1 3 6 11 0))");
     let linked = faces(&mut vm);
-    let drained = look(&mut vm, "(romacs--term-drain-events)");
+    let drained = eval(&mut vm, "(romacs--term-drain-events)");
     for part in [":status (:state working :message \"hi\" :progress 40 :app nil :id nil)", ":completions (0) :finished t :exit 0",
                  ":notifications ((\"t\" . \"b\"))", ":resume (:command nil :argv (\"vim\") :directory nil)"] {
         assert!(drained.contains(part), "{part} in {drained}");
@@ -1237,9 +1234,9 @@ fn sideband_hyperlinks_marks_and_events_reach_lisp() {
         s.batch = Some(batch);
     }
     vm.poll_terminal_output().unwrap();
-    assert_eq!(look(&mut vm, "(with-current-buffer terminal-buffer (get-text-property 6 'romacs-term-hyperlink))"), "nil");
+    assert_eq!(eval(&mut vm, "(with-current-buffer terminal-buffer (get-text-property 6 'romacs-term-hyperlink))"), "nil");
     assert_eq!(faces(&mut vm), linked, "A_LINK_LEAVES_THE_TERMINAL_FACES_ALONE");
-    let drained = look(&mut vm, "(romacs--term-drain-events)");
+    let drained = eval(&mut vm, "(romacs--term-drain-events)");
     assert!(drained.contains(":output t") && !drained.contains(":status"), "{drained}");
 }
 
@@ -1258,10 +1255,7 @@ fn hyperlinks_land_and_clear_outside_a_narrowing() {
         vm.poll_terminal_output().unwrap();
     };
     let link = |vm: &mut Vm| {
-        vm.eval_source("(with-current-buffer terminal-buffer (save-restriction (widen) (get-text-property 6 'romacs-term-hyperlink)))")
-            .unwrap()
-            .display()
-            .unwrap()
+        eval(vm, "(with-current-buffer terminal-buffer (save-restriction (widen) (get-text-property 6 'romacs-term-hyperlink)))")
     };
     vm.eval_source("(with-current-buffer terminal-buffer (narrow-to-region 1 2))").unwrap();
     publish(&mut vm, 2, "$ ls\nfile\n$ ", vec![TerminalLinkRun { bytes: 5..9, uri: "file:///f".into() }]);
@@ -1283,7 +1277,7 @@ fn silent_exit_and_hidden_ranges_are_exposed_to_lisp() {
         s.batch = Some(batch);
     }
     vm.poll_terminal_output().unwrap();
-    let hidden = vm.eval_source("(plist-get (romacs--term-state terminal-id) :hidden-ranges)").unwrap().display().unwrap();
+    let hidden = eval(&mut vm, "(plist-get (romacs--term-state terminal-id) :hidden-ranges)");
     assert_eq!(hidden, "((7 . 13))", "SGR_8_HIDDEN_SPANS_REACH_TERM_STATE");
     let _ = vm.eval_source("(romacs--term-drain-events)").unwrap();
     assert!(!vm.has_terminal_events());
@@ -1291,7 +1285,7 @@ fn silent_exit_and_hidden_ranges_are_exposed_to_lisp() {
     state.borrow_mut().screen.input.running = false;
     vm.poll_terminal_output().unwrap();
     assert!(vm.has_terminal_events(), "SILENT_EXIT_QUEUES_TERMINAL_EVENT");
-    let drained = vm.eval_source("(romacs--term-drain-events)").unwrap().display().unwrap();
+    let drained = eval(&mut vm, "(romacs--term-drain-events)");
     assert!(drained.contains(":exited t"), "{drained}");
     assert!(!vm.has_terminal_events());
     vm.poll_terminal_output().unwrap();

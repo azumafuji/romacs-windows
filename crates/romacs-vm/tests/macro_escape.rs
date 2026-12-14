@@ -8,6 +8,7 @@
 //! expansion that fails to its reach (ledger/divergences VM2-EVAL-EXPAND1).
 #[path = "support/gnu_ert_vm.rs"]
 mod gnu_ert_vm;
+include!("support/eval_printed.rs");
 
 const MACROS: &str = r#"(progn
   (defvar rt-log nil)
@@ -102,8 +103,7 @@ fn macro_expansion_escapes_reach_gnus_handlers() {
             .output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let expected = String::from_utf8(output.stdout).unwrap();
-        let printed = vm.eval_source(case).unwrap().display().unwrap();
-        let actual: String = serde_json::from_str(&printed).unwrap_or(printed);
+        let actual = eval_printed(&mut vm, case).unwrap();
         if actual != expected {
             failures.push(format!("{case}\n  GNU    {expected}\n  Romacs {actual}"));
         }
@@ -121,8 +121,7 @@ fn a_failing_expansion_runs_again_at_its_reach() {
     let mut vm = gnu_ert_vm::bootstrapped();
     vm.eval_source(MACROS).unwrap();
     let form = "(progn (setq rt-log nil) (eval '(list (condition-case e (progn (push 'body rt-log) (rt-u)) (error (push (list 'caught e) rt-log) 'handled)) (reverse rt-log)) t))";
-    let printed = vm.eval_source(&format!("(prin1-to-string {form})")).unwrap().display().unwrap();
-    let actual: String = serde_json::from_str(&printed).unwrap_or(printed);
+    let actual = eval_printed(&mut vm, &format!("(prin1-to-string {form})")).unwrap();
     assert_eq!(actual, r#"(handled (cleanup body cleanup (caught (error "uw"))))"#);
 }
 

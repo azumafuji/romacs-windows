@@ -8,6 +8,7 @@
 //! `cl--parse-loop-clause` to read it. Every expected value is GNU 32.0.50's.
 use romacs_vm::Vm;
 use std::path::PathBuf;
+include!("support/eval_ok.rs");
 
 fn scratch(name: &str) -> PathBuf {
     let p = PathBuf::from(std::env::var("HOME").unwrap()).join(format!(
@@ -108,11 +109,6 @@ fn cached_vm(dir: &std::path::Path) -> Vm {
     vm
 }
 
-fn eval_display(vm: &mut Vm, source: &str) -> String {
-    let value = vm.eval_source(source).unwrap();
-    value.display().unwrap()
-}
-
 /// The in-memory cache must not reuse FLP's file-local compilation of a form
 /// for the identical text in FLQ, where the symbol is globally special (or the
 /// reverse): its validity key has to tell the two kinds of declaration apart.
@@ -122,13 +118,13 @@ fn the_memory_cache_tells_a_file_local_special_from_a_global_one() {
     std::fs::write(dir.join("flp.el"), FLP).unwrap();
     std::fs::write(dir.join("flq.el"), FLQ).unwrap();
     let mut shared = cached_vm(&dir);
-    let first = eval_display(&mut shared, "(progn (load \"flp\") (list flp-1 flp-2))");
-    let after = eval_display(&mut shared, "(progn (load \"flq\") (list flp-1 flp-2))");
+    let first = eval(&mut shared, "(progn (load \"flp\") (list flp-1 flp-2))");
+    let after = eval(&mut shared, "(progn (load \"flq\") (list flp-1 flp-2))");
     // The same flq.el compiled with nothing cached from flp.el: flp-get comes
     // from a differently spelled definition, so no flq form text is shared.
     let mut fresh = cached_vm(&dir);
-    eval_display(&mut fresh, "(defun flp-get () (if (boundp (quote flp-x)) flp-x (quote unbound)))");
-    let alone = eval_display(&mut fresh, "(progn (load \"flq\") (list flp-1 flp-2))");
+    eval(&mut fresh, "(defun flp-get () (if (boundp (quote flp-x)) flp-x (quote unbound)))");
+    let alone = eval(&mut fresh, "(progn (load \"flq\") (list flp-1 flp-2))");
     assert_eq!(first, "(unbound 43)");
     assert_eq!(after, alone, "flq.el reused flp.el's file-local compilation");
 }
@@ -181,7 +177,7 @@ fn a_defvar_evaluated_at_a_files_level_is_special_for_the_rest_of_it() {
         if eager {
             vm.eval_source("(defalias 'internal-macroexpand-for-load (lambda (form _full) form))").unwrap();
         }
-        assert_eq!(eval_display(&mut vm, "(progn (load \"fnw\") (load \"fnx\") (list fnw-r fnx-r))"),
+        assert_eq!(eval(&mut vm, "(progn (load \"fnw\") (load \"fnx\") (list fnw-r fnx-r))"),
                    "(((1 2 unbound unbound 5 6) nil) (7 unbound))", "{name}");
     }
 }
@@ -208,14 +204,14 @@ fn a_file_level_declaration_and_an_evaluation_do_not_share_a_compilation() {
     // Evaluated first, outside any file.
     let mut vm = fresh();
     vm.eval_source("(ignore (defvar fnv-x))\n").unwrap();
-    assert_eq!(eval_display(&mut vm, "(progn (load \"fnv\") fnv-r)"), "9", "evaluated, then loaded");
+    assert_eq!(eval(&mut vm, "(progn (load \"fnv\") fnv-r)"), "9", "evaluated, then loaded");
     // Loaded first, in a VM that has evaluated nothing: the evaluation
     // declares nothing for a file.
     let mut vm = fresh();
-    assert_eq!(eval_display(&mut vm, "(progn (load \"fnv\") fnv-r)"), "9");
+    assert_eq!(eval(&mut vm, "(progn (load \"fnv\") fnv-r)"), "9");
     vm.eval_source("(setq macroexp--dynvars nil)").unwrap();
     vm.eval_source("(ignore (defvar fnv-x))\n").unwrap();
-    assert_eq!(eval_display(&mut vm, "macroexp--dynvars"), "nil", "loaded, then evaluated");
+    assert_eq!(eval(&mut vm, "macroexp--dynvars"), "nil", "loaded, then evaluated");
 }
 
 /// A load form whose macro fails to expand until the form is reached (the
@@ -235,5 +231,5 @@ fn a_deferred_load_form_declares_for_the_rest_of_its_file() {
 ").unwrap();
     let mut vm = Vm::new();
     vm.set_load_path(std::slice::from_ref(&dir)).unwrap();
-    assert_eq!(eval_display(&mut vm, "(progn (load \"fny\") fny-r)"), "9");
+    assert_eq!(eval(&mut vm, "(progn (load \"fny\") fny-r)"), "9");
 }

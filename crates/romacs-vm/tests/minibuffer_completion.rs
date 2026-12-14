@@ -213,11 +213,7 @@ fn minibuffer_completion_matches_gnu() {
     vm.eval_source(&format!("(progn {PRELUDE} (defvar DIR {dir:?}))")).unwrap();
     let mut failures = vec![];
     for (case, gnu) in CASES.iter().zip(&expected) {
-        let printed = match vm.eval_source(&format!("(kt-case (prin1-to-string {case}))")) {
-            Ok(value) => value.display().unwrap(),
-            Err(e) => format!("VM-ERROR {e}"),
-        };
-        let actual: String = serde_json::from_str(&printed).unwrap_or(printed);
+        let actual = keyboard_result(&mut vm, case);
         if &actual != gnu { failures.push(format!("{case}\n  GNU    {gnu}\n  Romacs {actual}")); }
     }
     std::fs::remove_dir_all(&scratch).ok();

@@ -381,11 +381,7 @@ fn keyboard_macros_match_gnu() {
     let mut vm = gnu_lisp(&[]);
     vm.eval_source(PRELUDE).unwrap();
     for (case, gnu) in CASES.iter().zip(&expected) {
-        let printed = match vm.eval_source(&format!("(kt-case (prin1-to-string {case}))")) {
-            Ok(value) => value.display().unwrap(),
-            Err(e) => format!("VM-ERROR {e}"),
-        };
-        let actual: String = serde_json::from_str(&printed).unwrap_or(printed);
+        let actual = keyboard_result(&mut vm, case);
         assert_eq!(&actual, gnu, "{case}");
     }
 }

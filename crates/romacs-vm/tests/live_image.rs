@@ -48,7 +48,8 @@ fn session(marks: &Path) -> Vm {
     vm.install_lisp_prelude().unwrap();
     let sentinel = marks.join("sentinel");
     let exit = marks.join("exit");
-    let (sentinel, exit) = (sentinel.as_os_str(), exit.as_os_str());
+    // Debug keeps the path literals quoted and escaped for Lisp.
+    let (sentinel, exit) = (sentinel.display(), exit.display());
     eval(&mut vm, &format!("(progn (setq exec-suffixes '(\"\") exec-path '(\"/usr/bin\" \"/bin\"))
                                    (setq live-sleeper (make-process :name \"live-sleeper\" :command '(\"sleep\" \"60\")
                                       :sentinel (lambda (_p _e) (write-region \"ran\" nil {sentinel:?}))))

@@ -4,12 +4,13 @@
 //! pinned GNU X11's answers (`child_frames.gnu`, `child_frames_oracle.py`).
 use romacs_vm::Vm;
 #[path = "support/frame_probe.rs"]
-mod frame_probe;
+mod gui_probe;
+#[path = "support/frame_cases.rs"]
+mod frame_cases;
+use gui_probe::forms;
 include!("support/eval_signal.rs");
 #[path = "support/cells.rs"]
 mod cells;
-
-use frame_probe::forms;
 
 #[test]
 fn child_frame_queries_match_pinned_gnu() {
@@ -19,18 +20,13 @@ fn child_frame_queries_match_pinned_gnu() {
     cells::attach(&mut vm);
     vm.install_lisp_prelude().unwrap();
     vm.eval_source("(set-buffer \"*scratch*\")").unwrap();
-    let mut failures = Vec::new();
-    let actual: Vec<String> = forms(probe).map(|form| {
-        if form.starts_with("(setq ") {
-            vm.eval_source(form).map_or_else(|error| format!("setup failed: {error}"), |_| "-".to_owned())
-        } else {
-            frame_probe::printed(&mut vm, form)
-        }
-    }).collect();
-    assert_eq!(actual.len(), expected.len(), "child_frames.gnu is stale: rerun child_frames_oracle.py");
-    for ((form, gnu), romacs) in forms(probe).zip(&expected).zip(&actual) {
-        if gnu != romacs { failures.push(format!("{form}\n  GNU    {gnu}\n  Romacs {romacs}")); }
-    }
+    let failures = frame_cases::differences(
+        &mut vm,
+        probe,
+        &expected,
+        None,
+        "child_frames.gnu is stale: rerun child_frames_oracle.py",
+    );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 

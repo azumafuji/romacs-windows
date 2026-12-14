@@ -149,7 +149,7 @@ fn per_buffer_default_survives_moving_collection() {
 #[test]
 fn values_is_bound_but_not_special() {
     let mut vm = Vm::new();
-    let printed = vm.eval_source("(list (special-variable-p 'values) (boundp 'values) values \
-        (funcall (let ((values 2)) (lambda () values))))").unwrap().display().unwrap();
+    let printed = shown(&mut vm, "(list (special-variable-p 'values) (boundp 'values) values \
+        (funcall (let ((values 2)) (lambda () values))))");
     assert_eq!(printed, "(nil t nil 2)");
 }
