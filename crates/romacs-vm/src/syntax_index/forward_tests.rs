@@ -111,7 +111,7 @@ fn run(mut index: Option<&mut SyntaxIndex>, text: &[u8], table: &[i32; 128], pro
         let args = (call.from, call.count, call.depth);
         let result = match index.as_deref_mut() {
             Some(index) => {
-                let context = Context { table: 1, writes: 0, escaped_ends: options.comment_end_can_be_escaped, properties: done.is_some() };
+                let context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: options.comment_end_can_be_escaped, properties: done.is_some() };
                 index.scan_lists(&mut scanner, text.len(), context, resume.take(), args, call.sexpflag)
             }
             None => match resume.take() {
@@ -297,7 +297,7 @@ fn a_quit_on_entry_publishes_nothing() {
     let live = Live { text, table: &table, properties: &properties, polls: Some(1), steps: Cell::new(0) };
     let mut scanner = Scanner { begv: live.pos(1), zv: live.pos(i64::MAX), text: &live, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
     let (scans, folds) = (index.stats.leaf_scans, index.stats.folds);
-    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: false, properties: false };
     let stopped = index.scan_lists(&mut scanner, text.len(), context, None, (1, 1, 0), true);
     assert!(matches!(stopped, Err(Stopped { halt: Halt::Poll, .. })), "a poll at entry stops the scan");
     assert_eq!((index.stats.leaf_scans, index.stats.folds), (scans, folds), "nothing read or folded");
@@ -314,7 +314,7 @@ fn indexed(index: &mut SyntaxIndex, text: &[u8], table: &[i32; 128], (polls, don
     let live = Live { text, table, properties: &properties, polls, steps: Cell::new(0) };
     let options = Options { propertize_done: done, ..Options::default() };
     let mut scanner = Scanner { begv: live.pos(1), zv: live.pos(i64::MAX), text: &live, options, ppss: &ppss, defun_start: None, modiff: 1 };
-    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: done.is_some() };
+    let context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: false, properties: done.is_some() };
     index.scan_lists(&mut scanner, text.len(), context, resume, (call.from, call.count, call.depth), call.sexpflag)
 }
 
@@ -399,7 +399,7 @@ fn a_fold_onto_the_frontier_does_not_ask_the_probe() {
     let live = Live { text, table: &table, properties: &properties, polls: Some(1000), steps: Cell::new(0) };
     let options = Options { propertize_done: Some(17), ..Options::default() };
     let mut scanner = Scanner { begv: live.pos(1), zv: live.pos(i64::MAX), text: &live, options, ppss: &ppss, defun_start: None, modiff: 1 };
-    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: true };
+    let context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: false, properties: true };
     let run = index.scan_lists(&mut scanner, text.len(), context, None, (1, 1, 0), true);
     assert!(matches!(run, Err(Stopped { halt: Halt::Propertize(18, 17), .. })), "the stop at the frontier: {:?}", run.map_err(|stopped| stopped.halt));
     assert_eq!(live.steps.get(), 1, "the probe is asked on entry only");
@@ -429,7 +429,7 @@ fn a_fifth_table_takes_the_least_recently_used_slot() {
         let live = Live { text, table: &tables[k], properties: &properties, polls: None, steps: Cell::new(0) };
         let mut scanner = Scanner { begv: live.pos(1), zv: live.pos(i64::MAX), text: &live, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
         let expected = scanner.scan_lists(call.from, call.count, call.depth, true).map_err(|stopped| stopped.halt);
-        let context = Context { table: u64::try_from(k).unwrap() + 1, writes, escaped_ends: false, properties: false };
+        let context = Context { table: u64::try_from(k).unwrap() + 1, writes, prop_writes: (0, 0), escaped_ends: false, properties: false };
         let scans = index.stats.leaf_scans;
         let actual = index.scan_lists(&mut scanner, text.len(), context, None, (call.from, call.count, call.depth), true).map_err(|stopped| stopped.halt);
         assert_eq!(actual, expected, "table {k}");
@@ -445,7 +445,7 @@ fn a_fifth_table_takes_the_least_recently_used_slot() {
         let properties = vec![None; text.len()];
         let live = Live { text: &text, table: &tables[4], properties: &properties, polls: Some(2), steps: Cell::new(0) };
         let mut scanner = Scanner { begv: live.pos(1), zv: live.pos(i64::MAX), text: &live, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
-        let context = Context { table: 5, writes: 0, escaped_ends: false, properties: false };
+        let context = Context { table: 5, writes: 0, prop_writes: (0, 0), escaped_ends: false, properties: false };
         let run = stopped.scan_lists(&mut scanner, text.len(), context, None, (call.from, call.count, call.depth), true);
         assert!(matches!(run, Err(Stopped { halt: Halt::Poll, .. })), "the fifth table's run stops for a poll");
     }

@@ -282,7 +282,7 @@ fn a_pending_quit_stops_an_indexed_scan_on_entry() {
     vm.flatten_table(table);
     let view = super::View::new(&vm, index, table, false, true);
     let super::Body::Multibyte(text, _) = &view.body else { panic!("a multibyte buffer") };
-    let context = crate::syntax_index::Context { table: vm.char_table_serial(table), writes: vm.char_table_versions(table),
+    let context = crate::syntax_index::Context { table: vm.char_table_serial(table), writes: vm.char_table_versions(table), prop_writes: (0, 0),
                                                  escaped_ends: false, properties: false };
     let (begv, zv) = (scan::Text::pos(&view, 1), scan::Text::pos(&view, i64::MAX));
     let mut scanner = Scanner { text: &view, begv, zv, options: scan::Options::default(), ppss: &super::UNANSWERED, defun_start: None, modiff: 0 };

@@ -244,12 +244,53 @@ struct Thread<C = Caps> {
     caps: C,
 }
 
+/// Forward threads save registers and accept only the first visit. Backward
+/// threads carry the oldest start whose fail stack may still overflow.
+trait Captures: Clone + Default {
+    type Stamp: Clone + Default;
+
+    fn record(&mut self, slot: usize, d: usize);
+    fn visit(
+        &self,
+        stamp: &mut Self::Stamp,
+        generation: u32,
+        ready: bool,
+        list: &mut [Thread<Self>],
+    ) -> bool;
+}
+
+impl Captures for Caps {
+    type Stamp = u32;
+
+    #[inline]
+    fn record(&mut self, slot: usize, d: usize) {
+        if let Some(value) = self.get_mut(slot) {
+            *value = register_position(d);
+        }
+    }
+
+    #[inline]
+    fn visit(
+        &self,
+        stamp: &mut u32,
+        generation: u32,
+        _ready: bool,
+        _list: &mut [Thread<Self>],
+    ) -> bool {
+        if *stamp == generation {
+            return false;
+        }
+        *stamp = generation;
+        true
+    }
+}
+
 /// Reused per-thread VM state.  Dedup stamps are generation-numbered, so
 /// nothing is cleared between steps or runs.
 #[derive(Default)]
-struct Scratch<C = Caps> {
-    seen: Vec<u32>,
-    masks: FxHashMap<(usize, u64), u32>,
+struct Scratch<C: Captures = Caps> {
+    seen: Vec<C::Stamp>,
+    masks: FxHashMap<(usize, u64), C::Stamp>,
     generation: u32,
     lists: Lists<C>,
     stack: Vec<(usize, u64, C)>,
@@ -259,33 +300,36 @@ thread_local! {
     static SCRATCH: RefCell<Scratch> = RefCell::new(Scratch::default());
 }
 
-impl<C> Scratch<C> {
+impl<C: Captures> Scratch<C> {
     fn next_generation(&mut self, len: usize) {
         if self.seen.len() < len + 1 {
-            self.seen.resize(len + 1, 0);
+            self.seen.resize(len + 1, C::Stamp::default());
         }
         if self.generation == u32::MAX {
-            self.seen.fill(0);
+            self.seen.fill(C::Stamp::default());
             self.masks.clear();
             self.generation = 0;
         }
         self.generation += 1;
     }
 
-    /// The first path to a node wins. A consuming thread forgets its
-    /// loop mask as soon as it steps, so it only needs a per-pc stamp.
+    /// Consuming threads forget their loop mask when they step. Only
+    /// path-sensitive epsilon nodes need a separate stamp for each mask.
     #[inline]
-    fn first_visit(&mut self, pc: usize, mask: u64, sensitive: bool) -> bool {
-        let stamp = if sensitive {
+    fn visit(
+        &mut self,
+        pc: usize,
+        mask: Option<u64>,
+        ready: bool,
+        caps: &C,
+        list: &mut [Thread<C>],
+    ) -> bool {
+        let stamp = if let Some(mask) = mask {
             self.masks.entry((pc, mask)).or_default()
         } else {
             &mut self.seen[pc]
         };
-        if *stamp == self.generation {
-            return false;
-        }
-        *stamp = self.generation;
-        true
+        caps.visit(stamp, self.generation, ready, list)
     }
 }
 
@@ -311,8 +355,7 @@ impl<'a> Vm<'a> {
 
     /// Append the ordered closure of `start_pc` at `d`. A saved thread
     /// either waits to consume one character or has already succeeded.
-    /// Backward search uses an empty array in place of capture slots.
-    fn add_thread<C: Clone + AsMut<[i64]>>(
+    fn add_thread<C: Captures>(
         &self,
         scratch: &mut Scratch<C>,
         list: &mut Vec<Thread<C>>,
@@ -335,7 +378,8 @@ impl<'a> Vm<'a> {
             let matched = matches!(op, RegexOp::Succeed | RegexOp::PosixEnd);
             let ready = op.consumes() || matched;
             let stamp = if matched { code.len() } else { pc };
-            if !scratch.first_visit(stamp, mask, sensitive && !ready) {
+            let key = (sensitive && !ready).then_some(mask);
+            if !scratch.visit(stamp, key, ready, &caps, list) {
                 continue;
             }
             if ready {
@@ -352,9 +396,7 @@ impl<'a> Vm<'a> {
                 RegexOp::StartMemory | RegexOp::StopMemory => {
                     let group = usize::from(code[pc + 1]);
                     let slot = 2 * group + usize::from(op == RegexOp::StopMemory);
-                    if let Some(value) = caps.as_mut().get_mut(slot) {
-                        *value = register_position(d);
-                    }
+                    caps.record(slot, d);
                     pc + 2
                 }
                 RegexOp::Jump => jump_target(code, pc),
@@ -370,7 +412,7 @@ impl<'a> Vm<'a> {
     }
 
     #[inline]
-    fn split<C: Clone>(&self, scratch: &mut Scratch<C>, pc: usize, mask: u64, caps: C) {
+    fn split<C: Captures>(&self, scratch: &mut Scratch<C>, pc: usize, mask: u64, caps: C) {
         let target = jump_target(self.bytecode, pc);
         match self.subject.pattern.linear.loop_bit(pc) {
             // CHECK_INFINITE_LOOP found this loop's failure point at
@@ -461,7 +503,7 @@ struct Lists<C = Caps> {
     next: Vec<Thread<C>>,
 }
 
-fn run<C: Default + 'static, R>(
+fn run<C: Captures + 'static, R>(
     cell: &'static LocalKey<RefCell<Scratch<C>>>,
     vm: &Vm<'_>,
     f: impl FnOnce(&mut Scratch<C>, &mut Lists<C>) -> R,

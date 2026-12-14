@@ -48,6 +48,7 @@ impl<T> Table<T> {
             i += 1;
             live
         });
+        self.watch.compact_keep(&map.indices, 1 << (crate::list_index::Kind::Syntax as usize));
         self.dense();
     }
     /// N fillers in front of every entry, which move up past them.
@@ -59,6 +60,7 @@ impl<T> Table<T> {
         self.cards.resize((self.entries.len() + n).div_ceil(CARD), 0);
         self.colors.resize(self.entries.len() + n, FREE);
         self.entries.splice(0..0, std::iter::repeat_with(filler).take(n));
+        self.watch.prepend(n);
         self.dense();
     }
     /// Every entry in use, and old: what a compaction leaves are survivors.

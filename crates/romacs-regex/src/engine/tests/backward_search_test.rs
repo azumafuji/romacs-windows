@@ -4,11 +4,13 @@
 
 use crate::engine::compile::regex_compile;
 use crate::engine::dfa::filter::{DfaMode, dfa_stats, reset_dfa_stats, with_dfa_mode};
+use crate::engine::linear::{SearchOutcome, run_search_backward};
 use crate::engine::matcher::re_match;
 use crate::engine::matcher::route::{
     RegexEngineOverride, matcher_entry_count, with_regex_engine_override,
 };
-use crate::engine::pattern::register_position;
+use crate::engine::matcher::step::Subject;
+use crate::engine::pattern::{CompiledPattern, register_position};
 use crate::engine::search::{
     build_search_optimizations, re_search, re_search_bounded, with_fastmap_disabled,
 };
@@ -268,4 +270,81 @@ fn backward_syntax_lead_honors_property_right_at_start() {
             "{src}"
         );
     }
+}
+
+#[test]
+fn backward_linear_preserves_gnu_fail_stack_overflow_over_converged_threads() {
+    use crate::engine::matcher::fail::{clear_matcher_overflow, take_matcher_overflow};
+    let mut text = String::from("z");
+    for _ in 0..9 {
+        text.push('x');
+        text.extend(std::iter::repeat_n('a', 5999));
+    }
+    text.extend(std::iter::repeat_n('x', 150));
+    text.extend(std::iter::repeat_n('a', 8300));
+    let bytes = text.as_bytes();
+    let pat = regex_compile("x\\(\\(\\(\\(\\([ax]\\)\\)\\)\\)\\)*b\\|z", false, false).unwrap();
+    clear_matcher_overflow();
+    let found = re_search_bounded(
+        &pat,
+        bytes,
+        bytes.len(),
+        -bytes.len().cast_signed(),
+        bytes.len(),
+        &DefaultSyntaxLookup,
+        bytes.len(),
+    );
+    assert!(
+        take_matcher_overflow(),
+        "converged earlier candidate must still trigger GNU overflow parity"
+    );
+    assert!(
+        found.is_none(),
+        "overflow must not return false match at z: {found:?}"
+    );
+}
+
+fn overflow_probe(pattern: &CompiledPattern, text: &[u8], span: usize) -> SearchOutcome {
+    let subject = Subject {
+        pattern,
+        text,
+        stop: text.len(),
+        syntax: &DefaultSyntaxLookup,
+        point: text.len(),
+    };
+    run_search_backward(subject, 0, text.len(), Some(&pattern.fastmap), span, false)
+}
+
+#[test]
+fn backward_overflow_defers_the_rightmost_eligible_start() {
+    // All x candidates consume the remaining text before failing at b.
+    // Small synthetic bounds let us check each gap and both loop kinds.
+    let text = b"zxaaxaaaaaxaa";
+    for source in ["x[ax]*b\\|z", "x\\([ax]*\\)*b\\|z"] {
+        let pattern = regex_compile(source, false, false).unwrap();
+        for span in 1..=text.len() {
+            let expected = text[..=text.len() - span]
+                .iter()
+                .rposition(|&b| b == b'x')
+                .unwrap_or(0);
+            let SearchOutcome::Defer(actual) = overflow_probe(&pattern, text, span) else {
+                panic!("expected an anchored recheck for {source:?} at span {span}");
+            };
+            assert_eq!(actual, expected, "{source:?} at span {span}");
+        }
+    }
+}
+
+#[test]
+fn backward_overflow_polls_for_quit_in_a_sparse_gap() {
+    use crate::host::{rearm_quit_poll, set_quit_probe};
+
+    let pattern = regex_compile("x[ax]*b", false, false).unwrap();
+    let text = format!("{}xxaa", "a".repeat(8192));
+    let previous = set_quit_probe(Some(|| true));
+    rearm_quit_poll();
+    let result = overflow_probe(&pattern, text.as_bytes(), 2);
+    let _ = set_quit_probe(previous);
+    rearm_quit_poll();
+    assert!(matches!(result, SearchOutcome::Quit));
 }

@@ -709,3 +709,41 @@ fn a_changed_table_is_not_held() {
     t.swept(swept, false, &t.whole());
     assert!(!raw.holds(&t), "swept with every entry kept");
 }
+
+#[test]
+fn padded_compaction_and_slot_reuse_keep_syntax_watches_exact() {
+    let syntax = crate::list_index::Kind::Syntax as usize;
+    let mut t = conses(6);
+    // Watch entry 4 for Syntax; keep entries 1 and 4 live with pads = 3.
+    t.watch.watch(4, syntax);
+    t.mark(1);
+    t.mark(4);
+    let map = t.compaction_map(3);
+    assert_eq!(map.padding, 3);
+    assert_eq!(map.destination(4), Some(4)); // dense index 1 + pads 3 = 4
+    t.collector_compact(&map, |_| {});
+    t.collector_prepend(map.padding, || (Value::NIL, Value::NIL));
+    assert_eq!(t.watch.stores(syntax), 0);
+    // Writing to another slot does not count; writing to padded destination 4 counts.
+    t.set_car(3, Value::TRUE);
+    assert_eq!(t.watch.stores(syntax), 0);
+    t.set_car(4, Value::TRUE);
+    assert_eq!(t.watch.stores(syntax), 1);
+
+    // Sweeping entry 2 and 5 clears dead syntax watches on slot reuse and tail cut.
+    let mut t2 = conses(6);
+    t2.watch.watch(2, syntax);
+    t2.watch.watch(5, syntax);
+    let raw = raw_of(&mut t2);
+    for i in [0, 1, 3, 4] { assert!(raw.claim(i)); }
+    let swept = sweep_whole(&raw, false, |_, entry| *entry = (Value::NIL, Value::NIL));
+    t2.swept(swept, false, &t2.whole());
+    let reused = t2.alloc((Value::NIL, Value::NIL));
+    assert_eq!(reused, 2);
+    t2.set_car(reused, Value::TRUE);
+    assert_eq!(t2.watch.stores(syntax), 0, "reused slot must not retain dead syntax watch");
+    let pushed = t2.push((Value::NIL, Value::NIL));
+    assert_eq!(pushed, 5);
+    t2.set_car(pushed, Value::TRUE);
+    assert_eq!(t2.watch.stores(syntax), 0, "truncated tail slot must not retain dead syntax watch");
+}

@@ -290,15 +290,19 @@ fn a_diagnostic_stop_uses_up_its_reads_id() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     let value = vm.eval_source_raw(r#"(let ((a (get-buffer-create "a")) (b (get-buffer-create "b"))
+          (st (make-char-table 'syntax-table))
           (descriptor (cons 1 nil)) (switched nil))
+      (set-char-table-parent st (standard-syntax-table))
+      (aset st ?x descriptor)
       (mapc (lambda (buffer)
         (with-current-buffer buffer
-          (insert (concat (make-string 2299 ? ) (if (eq buffer b) "(" " ") (make-string 2199 ? ) ")" (make-string 500 ? )))
+          (insert (concat (make-string 1499 ? ) (if (eq buffer a) "x" " ") (make-string 799 ? )
+                          (if (eq buffer b) "(" " ") (make-string 2199 ? ) ")" (make-string 500 ? )))
+          (set-syntax-table st)
           (set (make-local-variable 'parse-sexp-lookup-properties) t)
           (set (make-local-variable 'syntax-propertize--done) (point-max))))
         (list a b))
       (set-buffer a)
-      (put-text-property 1500 1501 'syntax-table descriptor)
       (narrow-to-region 1 2500)
       (condition-case nil (scan-lists 1 10000 1) (scan-error nil))
       (widen)

@@ -10,6 +10,20 @@ use romacs_store::{AnchorId, Bias};
 use std::ops::Range;
 
 const SCAN_CHUNK: usize = 4096;
+const STEPWISE_POLL_EDITS: usize = 256;
+const MAX_PLAN_BYTES: usize = 8 * 1024 * 1024;
+const MAX_PLAN_EDITS: usize = 65_536;
+
+fn check_projected(projected: usize, old_bytes: usize, rep_bytes: usize) -> Result<usize, Fault> {
+    let next = projected
+        .checked_sub(old_bytes)
+        .and_then(|n| n.checked_add(rep_bytes))
+        .ok_or_else(|| Fault::Error("buffer too large".into()))?;
+    if next > romacs_store::buffer::MAX_LEN {
+        return Err(Fault::Error("buffer too large".into()));
+    }
+    Ok(next)
+}
 
 #[inline]
 fn encode_char(c: u32, out: &mut Vec<u8>) -> usize {
@@ -51,6 +65,28 @@ enum Replacement<'a> {
     Vector(&'a [Value]),
 }
 
+impl Replacement<'_> {
+    fn size(self) -> Result<(usize, usize), Fault> {
+        match self {
+            Self::Scalar(c) | Self::SequenceChar(c) => Ok((1, char_byte_len(c))),
+            Self::Vector(items) => {
+                let mut bytes = 0usize;
+                for &v in items {
+                    let n = char_byte_len(character(v)?);
+                    bytes = bytes.checked_add(n).ok_or_else(|| Fault::Error("buffer too large".into()))?;
+                }
+                Ok((items.len(), bytes))
+            }
+        }
+    }
+}
+
+/// Index in the original input and corresponding byte in the buffer.
+struct Scan {
+    at: usize,
+    byte: usize,
+}
+
 struct Edit {
     old_start: usize,
     old_end: usize,
@@ -66,6 +102,7 @@ struct Plan {
     edits: Vec<Edit>,
     changed: usize,
     all_in_place: bool,
+    projected_buf: usize,
 }
 
 impl Edit {
@@ -75,12 +112,24 @@ impl Edit {
 }
 
 impl Plan {
-    /// Point inside a replacement follows its last byte. The gap after
-    /// the last edit before point keeps its original length.
-    fn map_point_byte(&self, point: usize) -> usize {
-        let before = self.edits.partition_point(|e| e.old_start < point);
-        let Some(edit) = self.edits[..before].last() else { return point };
-        self.span_start + edit.new_end() + point.saturating_sub(edit.old_end)
+    fn new(start: usize, buf_bytes: usize) -> Self {
+        Self {
+            span_start: start,
+            span_end: start,
+            out_bytes: Vec::new(),
+            edits: Vec::new(),
+            changed: 0,
+            all_in_place: true,
+            projected_buf: buf_bytes,
+        }
+    }
+
+    /// The last edit before point determines its new byte. If this batch
+    /// starts at or after point, keep the previous batch's result.
+    fn point_after(&self, batch: &[Edit], point: usize) -> Option<usize> {
+        let before = batch.partition_point(|e| e.old_start < point);
+        let edit = batch[..before].last()?;
+        Some(self.span_start + edit.new_end() + point.saturating_sub(edit.old_end))
     }
 
     /// The store gives us markers in byte order. Walk them and the
@@ -142,29 +191,32 @@ impl Plan {
         byte_pos: usize,
         rep: Replacement<'_>,
     ) -> Result<usize, Fault> {
+        let (rep_chars, new_len) = rep.size()?;
+        let old_bytes: usize = chars[at..at + len].iter().map(|&x| char_byte_len(x)).sum();
+        let projected = check_projected(self.projected_buf, old_bytes, new_len)?;
+        let gap_bytes = if self.edits.is_empty() { 0 } else { byte_pos - self.span_end };
+        let extra = gap_bytes.saturating_add(new_len);
+        if self.out_bytes.try_reserve(extra).is_err() || self.edits.try_reserve(1).is_err() {
+            return Err(Fault::Error("Memory exhausted".into()));
+        }
         if self.edits.is_empty() {
             self.span_start = byte_pos;
-            self.out_bytes.reserve(chars.len() - at);
         } else {
             for &u in &chars[gap_char..at] {
                 encode_char(u, &mut self.out_bytes);
             }
         }
-        let old_bytes: usize = chars[at..at + len].iter().map(|&x| char_byte_len(x)).sum();
         let new_start = self.out_bytes.len();
-        let rep_chars = match rep {
+        match rep {
             Replacement::Scalar(c) | Replacement::SequenceChar(c) => {
                 encode_char(c, &mut self.out_bytes);
-                1
             }
             Replacement::Vector(items) => {
                 for &v in items {
                     encode_char(character(v)?, &mut self.out_bytes);
                 }
-                items.len()
             }
-        };
-        let new_len = self.out_bytes.len() - new_start;
+        }
         let in_place = matches!(rep, Replacement::Scalar(_)) && old_bytes == new_len;
         self.all_in_place &= in_place;
         self.edits.push(Edit {
@@ -174,6 +226,7 @@ impl Plan {
             new_len,
             in_place,
         });
+        self.projected_buf = projected;
         self.changed += rep_chars;
         self.span_end = byte_pos + old_bytes;
         Ok(old_bytes)
@@ -194,6 +247,14 @@ impl Leaf<'_> {
             Ok(TranslationTable::CharTable(table))
         } else {
             Err(Fault::Error("Not a translation table".into()))
+        }
+    }
+
+    /// Hold a reader only between polls, like the vectors it resolves.
+    fn translation_source<'a>(&'a self, table: &'a TranslationTable) -> TableSource<'a> {
+        match table {
+            TranslationTable::String(s) => TableSource::String(s),
+            TranslationTable::CharTable(t) => TableSource::Table(self.vm.char_table_reader(*t)),
         }
     }
 
@@ -297,51 +358,109 @@ impl Leaf<'_> {
         Ok(chars)
     }
 
-    fn plan_translation(
+    /// Before committing the first bounded plan, reject an oversized
+    /// result. Leave mapping errors for the normal scan to report after
+    /// applying the valid prefix.
+    fn check_remaining_size(
+        &mut self,
+        table: &TranslationTable,
+        mut input: &[u32],
+        mut projected: usize,
+    ) -> Result<(), Fault> {
+        while !input.is_empty() {
+            let source = self.translation_source(table);
+            let mut last_vec: Option<(&[Value], usize)> = None;
+            let mut work = 0usize;
+            while !input.is_empty() && work < SCAN_CHUNK {
+                work += 1;
+                let Ok(found) = self.translate_char(&source, input) else { return Ok(()) };
+                let Some((len, rep)) = found else {
+                    input = &input[1..];
+                    continue;
+                };
+                let rep_bytes = match rep {
+                    Replacement::Scalar(c) | Replacement::SequenceChar(c) => char_byte_len(c),
+                    Replacement::Vector(items) => {
+                        // Resolve every sequence. Only reuse the width of
+                        // the identical vector within this borrow of the VM.
+                        if let Some((prev, bytes)) = last_vec && std::ptr::eq(prev, items) {
+                            bytes
+                        } else {
+                            work = work.saturating_add(items.len());
+                            let Ok((_, bytes)) = rep.size() else { return Ok(()) };
+                            last_vec = Some((items, bytes));
+                            bytes
+                        }
+                    }
+                };
+                let old_bytes = input[..len].iter().map(|&x| char_byte_len(x)).sum();
+                projected = check_projected(projected, old_bytes, rep_bytes)?;
+                input = &input[len..];
+            }
+            if !input.is_empty() { self.native_poll()?; }
+        }
+        Ok(())
+    }
+
+    fn plan_chunk(
         &mut self,
         table: &TranslationTable,
         chars: &[u32],
-        base_byte: usize,
-    ) -> Result<Plan, Fault> {
-        let mut plan = Plan {
-            span_start: base_byte,
-            span_end: base_byte,
-            out_bytes: Vec::new(),
-            edits: Vec::new(),
-            changed: 0,
-            all_in_place: true,
-        };
-        let (mut at, mut byte_pos, mut gap_char) = (0usize, base_byte, 0usize);
-        while at < chars.len() {
-            if at > 0 {
-                self.native_poll()?;
-            }
-            let limit = (at + SCAN_CHUNK).min(chars.len());
-            // The table reader and any borrowed replacement vectors
-            // live only until the next poll.
-            let source = match table {
-                TranslationTable::String(s) => TableSource::String(s),
-                TranslationTable::CharTable(t) => TableSource::Table(self.vm.char_table_reader(*t)),
-            };
-            while at < limit {
-                let Some((len, rep)) = self.translate_char(&source, &chars[at..])? else {
-                    byte_pos += char_byte_len(chars[at]);
-                    at += 1;
+        scan: &mut Scan,
+        plan: &mut Plan,
+    ) -> Result<(), Fault> {
+        let start = scan.at;
+        let mut gap_char = start;
+        while scan.at < chars.len() {
+            if scan.at > start { self.native_poll()?; }
+            let limit = (scan.at + SCAN_CHUNK).min(chars.len());
+            let source = self.translation_source(table);
+            while scan.at < limit {
+                let Some((len, rep)) = self.translate_char(&source, &chars[scan.at..])? else {
+                    scan.byte += char_byte_len(chars[scan.at]);
+                    scan.at += 1;
+                    if !plan.edits.is_empty() && scan.byte - plan.span_end >= MAX_PLAN_BYTES {
+                        return Ok(());
+                    }
                     continue;
                 };
-                byte_pos += plan.push_edit(chars, (gap_char, at, len), byte_pos, rep)?;
-                at += len;
-                gap_char = at;
+                scan.byte += plan.push_edit(chars, (gap_char, scan.at, len), scan.byte, rep)?;
+                scan.at += len;
+                gap_char = scan.at;
+                if plan.out_bytes.len() >= MAX_PLAN_BYTES || plan.edits.len() >= MAX_PLAN_EDITS {
+                    return Ok(());
+                }
             }
         }
-        Ok(plan)
+        Ok(())
+    }
+
+    fn apply_plan(&mut self, buffer: Value, index: usize, plan: &Plan) -> Result<(), Fault> {
+        if plan.edits.is_empty() {
+            return Ok(());
+        }
+        if plan.all_in_place {
+            let range = ByteOffset(plan.span_start)..ByteOffset(plan.span_end);
+            return self.vm.text_at_mut(index).and_then(|mut t| t.overwrite(range, &plan.out_bytes))
+                .map_err(Fault::Error);
+        }
+        let can_bulk = matches!(
+            &self.vm.objects[index],
+            data::Object::Buffer(b)
+                if b.store().overlays().is_empty() && b.base == Value::NIL && b.indirect.is_empty()
+        );
+        if can_bulk {
+            self.apply_plan_bulk(index, plan)
+        } else {
+            self.apply_plan_stepwise(buffer, index, plan)
+        }
     }
 
     fn apply_plan_bulk(&mut self, index: usize, plan: &Plan) -> Result<(), Fault> {
         let data::Object::Buffer(b) = &self.vm.objects[index] else { unreachable!() };
         let mut markers = b.store().markers().between(plan.span_start, plan.span_end);
         let props = build_spliced_props(b.store(), plan);
-        let new_pt = plan.map_point_byte(b.point.0);
+        let new_pt = plan.point_after(&plan.edits, b.point.0).unwrap_or(b.point.0);
         plan.remap_markers(&mut markers);
         let mut text = self.vm.text_at_mut(index).map_err(Fault::Error)?;
         text.replace_with_bias(
@@ -362,13 +481,18 @@ impl Leaf<'_> {
 
     fn apply_plan_stepwise(&mut self, buffer: Value, index: usize, plan: &Plan) -> Result<(), Fault> {
         let orig_pt = self.vm.text_at(index).map_err(Fault::Error)?.point().0;
-        let new_pt = plan.map_point_byte(orig_pt);
-        let marks = self.vm.family_record(index);
-        let edited = self.vm.text_at_mut(index).and_then(|mut text| plan.apply_edits(&mut text));
-        self.vm.family_fetch(marks);
-        let emptied = edited.map_err(Fault::Error)?;
-        self.vm.evaporate_overlays(buffer, &emptied).map_err(Fault::Error)?;
-        self.vm.text_at_mut(index).map_err(Fault::Error)?.set_point(ByteOffset(new_pt));
+        let mut point = orig_pt;
+        let mut batches = plan.edits.chunks(STEPWISE_POLL_EDITS).peekable();
+        while let Some(batch) = batches.next() {
+            let marks = self.vm.family_record(index);
+            let edited = self.vm.text_at_mut(index).and_then(|mut text| plan.apply_edits(&mut text, batch));
+            self.vm.family_fetch(marks);
+            let emptied = edited.map_err(Fault::Error)?;
+            self.vm.evaporate_overlays(buffer, &emptied).map_err(Fault::Error)?;
+            point = plan.point_after(batch, orig_pt).unwrap_or(point);
+            self.vm.text_at_mut(index).map_err(Fault::Error)?.set_point(ByteOffset(point));
+            if batches.peek().is_some() { self.native_poll()?; }
+        }
         Ok(())
     }
 
@@ -380,33 +504,25 @@ impl Leaf<'_> {
         let span = char_offsets(lo, hi)?;
         let range = self.prepare_translation(buffer, index, &span)?;
         let chars = self.read_region_chars(index, range.start.0, range.end.0, span.len())?;
-        let plan = self.plan_translation(&table, &chars, range.start.0)?;
-        if plan.edits.is_empty() {
-            return Value::integer(0).map_err(Fault::Error);
-        }
-        if plan.all_in_place {
-            self.vm
-                .text_at_mut(index)
-                .and_then(|mut t| {
-                    t.overwrite(
-                        ByteOffset(plan.span_start)..ByteOffset(plan.span_end),
-                        &plan.out_bytes,
-                    )
-                })
-                .map_err(Fault::Error)?;
-        } else {
-            let can_bulk = matches!(
-                &self.vm.objects[index],
-                data::Object::Buffer(b)
-                    if b.store().overlays().is_empty() && b.base == Value::NIL && b.indirect.is_empty()
-            );
-            if can_bulk {
-                self.apply_plan_bulk(index, &plan)?;
-            } else {
-                self.apply_plan_stepwise(buffer, index, &plan)?;
+        let mut scan = Scan { at: 0, byte: range.start.0 };
+        let mut buf_bytes = self.vm.text_at(index).map_err(Fault::Error)?.len_bytes();
+        let mut total_changed = 0usize;
+        while scan.at < chars.len() {
+            let first = scan.at == 0;
+            let mut plan = Plan::new(scan.byte, buf_bytes);
+            let planned = self.plan_chunk(&table, &chars, &mut scan, &mut plan);
+            if first && planned.is_ok() && scan.at < chars.len() {
+                self.check_remaining_size(&table, &chars[scan.at..], plan.projected_buf)?;
             }
+            self.apply_plan(buffer, index, &plan)?;
+            planned?;
+            // The unscanned suffix keeps its byte length across the edit.
+            scan.byte = plan.projected_buf - (buf_bytes - scan.byte);
+            buf_bytes = plan.projected_buf;
+            total_changed += plan.changed;
+            if scan.at < chars.len() { self.native_poll()?; }
         }
-        Value::integer(plan.changed).map_err(Fault::Error)
+        Value::integer(total_changed).map_err(Fault::Error)
     }
 }
 
@@ -414,9 +530,9 @@ impl Plan {
     /// Overlays and indirect buffers observe each length-changing edit.
     /// The preceding edits already occupy their final bytes, so each
     /// edit begins at its offset in the planned output.
-    fn apply_edits(&self, text: &mut TextMut<'_>) -> crate::Result<Vec<romacs_store::overlays::OverlayId>> {
+    fn apply_edits(&self, text: &mut TextMut<'_>, batch: &[Edit]) -> crate::Result<Vec<romacs_store::overlays::OverlayId>> {
         let mut emptied = Vec::new();
-        let mut edits = self.edits.iter().peekable();
+        let mut edits = batch.iter().peekable();
         while let Some(first) = edits.next() {
             let from = ByteOffset(self.span_start + first.new_start);
             if first.in_place {
@@ -439,6 +555,7 @@ impl Plan {
 
 #[cfg(test)]
 mod tests {
+    use super::{Edit, Leaf, Plan};
     use crate::Vm;
 
     #[test]
@@ -511,5 +628,67 @@ mod tests {
                        (circular-list t)))))"#)?;
         assert!(result.is_t());
         Ok(())
+    }
+
+    #[test]
+    fn bounded_plans_apply_the_valid_prefix_before_a_mapping_error() -> crate::Result<()> {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude()?;
+        // The first plan changes the byte width of every a. The second
+        // must find b at its new offset and commit it before reporting c.
+        let result = vm.eval_source(r#"
+            (insert "Ω" (make-string 65536 ?a) "qbc")
+            (let ((table (make-char-table 'translation-table nil)))
+              (set-char-table-range table ?a ?λ)
+              (set-char-table-range table ?b [120 121])
+              (set-char-table-range table ?c [bad])
+              (and (condition-case nil
+                       (progn (translate-region-internal 2 (point-max) table) nil)
+                     (wrong-type-argument t))
+                   (string= "λqxyc" (buffer-substring 65537 (point-max)))
+                   (= 65542 (point))))"#)?;
+        assert!(result.is_t());
+        Ok(())
+    }
+
+    #[test]
+    fn stepwise_overlay_translation_quits_mid_application_with_consistent_state() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        vm.eval_source_raw(
+            "(progn
+               (set-buffer (get-buffer-create \"tr-quit\"))
+               (insert (make-string 600 ?a))
+               (goto-char 601)
+               (make-overlay 1 10))",
+        )
+        .unwrap();
+        // Build a 600-edit plan (> STEPWISE_POLL_EDITS = 256) and interrupt directly before
+        // `apply_plan_stepwise` so we verify mid-application quitting (not pre-planning quit).
+        let mut out_bytes = Vec::with_capacity(1200);
+        let mut edits = Vec::with_capacity(600);
+        for i in 0..600 {
+            let new_start = out_bytes.len();
+            out_bytes.extend_from_slice(b"xy");
+            edits.push(Edit { old_start: i, old_end: i + 1, new_start, new_len: 2, in_place: false });
+        }
+        let plan = Plan {
+            span_start: 0, span_end: 600, out_bytes, edits, changed: 1200,
+            all_in_place: false, projected_buf: 1200,
+        };
+        let signal = std::sync::Arc::new(crate::QuitSignal::new());
+        vm.share_quit_signal(signal.clone());
+        vm.enter_busy();
+        assert!(signal.interrupt());
+        let index = vm.buffer_index().unwrap();
+        let buffer = vm.buffer_cell();
+        let res = {
+            let mut leaf = Leaf { vm: &mut vm };
+            leaf.quittable(|leaf| leaf.apply_plan_stepwise(buffer, index, &plan))
+        };
+        assert!(res.is_err(), "apply_plan_stepwise must honor quit after its first batch");
+        // Exactly 256 edits applied: 600 + 256 = 856 chars, point shifted to 857.
+        let after = vm.eval_source_raw("(list (point) (buffer-size))").unwrap();
+        assert_eq!(vm.display(after).unwrap(), "(857 856)");
     }
 }

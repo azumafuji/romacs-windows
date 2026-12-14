@@ -132,10 +132,12 @@ impl Entry {
 /// `comment-end-can-be-escaped', and whether `syntax-table' properties are
 /// honoured. All but the writes name it; the writes say whether what was
 /// kept under it still holds.
-#[derive(Clone, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct Context {
     pub table: u64,
     pub writes: u64,
+    /// Independent `(char_table_writes, syntax_cons_writes)` when `properties` is true.
+    pub prop_writes: (u64, u64),
     pub escaped_ends: bool,
     pub properties: bool,
 }
@@ -335,12 +337,15 @@ pub(crate) struct SyntaxIndex {
     joining: Option<forward::Joining>,
     /// Whether any leaf has recorded a backward summary needing top-level parse state.
     has_bwd_top_level: bool,
+    /// `TextBody::syntax_prop_gen` last watched for mutable `syntax-table` cons properties.
+    #[snapshot(fresh)]
+    pub(crate) watched_prop_gen: u64,
     pub(crate) stats: Stats,
 }
 impl Default for SyntaxIndex {
     fn default() -> Self {
         Self { leaf: LEAF, root: None, contexts: Default::default(), tick: 0, current: None,
-               cut_whole: false, joining: None, has_bwd_top_level: false, stats: Stats::default() }
+               cut_whole: false, joining: None, has_bwd_top_level: false, watched_prop_gen: 0, stats: Stats::default() }
     }
 }
 #[cfg(test)]
@@ -348,7 +353,8 @@ impl SyntaxIndex {
     /// A copy with its summaries, which `Clone` does not keep.
     pub(crate) fn clone_for_test(&self) -> Self {
         Self { leaf: self.leaf, root: self.root.clone(), contexts: self.contexts.clone(), tick: self.tick, current: self.current,
-               cut_whole: self.cut_whole, joining: self.joining.clone(), has_bwd_top_level: self.has_bwd_top_level, stats: self.stats }
+               cut_whole: self.cut_whole, joining: self.joining.clone(), has_bwd_top_level: self.has_bwd_top_level,
+               watched_prop_gen: self.watched_prop_gen, stats: self.stats }
     }
 }
 impl Clone for SyntaxIndex {
@@ -373,7 +379,7 @@ impl SyntaxIndex {
         let kept = |slot: u8| self.contexts[usize::from(slot)].as_ref();
         let found = SLOTS.into_iter().find(|&slot| kept(slot).is_some_and(|(kept, _)| same(kept)));
         let slot = match found {
-            Some(slot) if kept(slot).is_some_and(|(kept, _)| kept.writes == context.writes) => slot,
+            Some(slot) if kept(slot).is_some_and(|(kept, _)| (kept.writes, kept.prop_writes) == (context.writes, context.prop_writes)) => slot,
             Some(slot) => {
                 self.stats.context_invalidations += 1;
                 self.reset_context(slot);
