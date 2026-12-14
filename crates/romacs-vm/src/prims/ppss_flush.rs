@@ -3,7 +3,7 @@
 //! same way, decided before anything is written. It declines, for the Lisp,
 //! on any value that Lisp would signal on or compare as other than fixnums,
 //! and while `syntax-propertize--done` has a watcher.
-use super::{Fault, Leaf, Value, insdel};
+use super::{Fault, Leaf, Value};
 use crate::known::Known;
 
 type Answer<T> = std::result::Result<T, Fault>;
@@ -41,7 +41,7 @@ pub(super) fn flush(cx: &mut Leaf<'_>, args: &[Value]) -> Answer<bool> {
     // buffer's own binding has, which no watcher hears, changes nothing.
     let symbol = cx.known_symbol(Known::SyntaxPropertizeDone);
     if done != Value::MAX_FIXNUM && (beg < done || { let buffer = cx.current_buffer()?; !cx.has_buffer_local(symbol, buffer)? }) {
-        cx.variable_set(symbol, insdel::fixnum(done.min(beg)))?;
+        cx.variable_set(symbol, Value::expect_fixnum(done.min(beg)))?;
     }
     for (cell, plan) in cells {
         let Some(Flush { last, cache, forget }) = plan else { continue };
