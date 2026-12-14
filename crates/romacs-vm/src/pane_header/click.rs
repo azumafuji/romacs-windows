@@ -4,9 +4,9 @@
 //! the header's segments spliced into a mode line's band.
 use super::mode_line::{self, Band, Target};
 use super::headers::HeaderRecord;
-use super::render::{BarState, SlowCache, kept_pieces};
+use super::render::{BarState, HeaderBand, SlowCache, kept_pieces};
 use romacs_display_protocol::px;
-use romacs_layout_input::Segment;
+use romacs_layout_input::FaceHandle;
 use crate::{coordinates::text_count, data::Object, store_val::StoreVal};
 use std::ops::Range;
 use crate::{Form, Known, Result, Value, Vm};
@@ -16,7 +16,6 @@ use crate::{Form, Known, Result, Value, Vm};
 /// cached band (`SlowCache::bands`).
 #[derive(Clone, Copy)]
 pub(super) enum ClickPiece { Plain(usize), BufferName(usize), ModeName(usize), Var(usize, usize), Band(u8, usize) }
-pub(super) enum ClickRecord { None, Native(Vec<ClickPiece>) }
 
 impl ClickPiece {
     /// How many of the header's bytes it covers.
@@ -31,6 +30,18 @@ impl ClickPiece {
             Self::Plain(_) => Self::Plain(n), Self::BufferName(_) => Self::BufferName(n), Self::ModeName(_) => Self::ModeName(n),
             Self::Var(slot, _) => Self::Var(slot, n), Self::Band(idx, _) => Self::Band(idx, n),
         }
+    }
+}
+
+impl HeaderBand {
+    /// Alignment markers reserve space but are not click targets.
+    fn index_at(&self, width: u32, pad: f32, advances: &[f32], x: f64) -> Option<usize> {
+        let places = self.marks.places(&self.text, px::of(width), pad, advances);
+        let [_, centre, _, right, _] = self.marks.zones(&self.text);
+        places.iter().enumerate().position(|(i, place)| {
+            !centre.contains(&i) && !right.contains(&i)
+                && place.is_some_and(|(at, width)| f64::from(at) <= x && x < f64::from(at + width))
+        })
     }
 }
 
@@ -133,22 +144,20 @@ impl Vm {
     }
 
 
-    /// TEXT, a header of BUF made of PIECES and SEGMENTS, as the string a
+    /// BAND, a header of BUF, as the string a
     /// click reads: each piece's click properties, and each character's
     /// `romacs-pane-header-piece`, its segment's name or, in the `tab`
     /// segment, `buffer-name` or `mode-name`.
-    fn build_native_click(&mut self, buf: Value, text: &str, pieces: &[ClickPiece], segments: &[Segment], slow: &SlowCache) -> Result<Value> {
-        let (text, multibyte) = (text.to_owned(), !text.is_ascii());
+    fn build_native_click(&mut self, buf: Value, band: &HeaderBand, slow: &SlowCache) -> Result<Value> {
+        let text = &band.text.utf8;
         let (root, bslot) = (self.slot("#:vm2-click-str"), self.slot("#:vm2-click-buf"));
         self.set_var(bslot, buf);
-        let s = self.make_lisp_string(text.into_bytes(), multibyte);
+        let s = self.make_lisp_string(text.as_bytes().to_vec(), !text.is_ascii());
         self.set_var(root, s);
-        for segment in segments { self.put_piece(root, segment.bytes.clone(), &segment.name); }
+        for segment in &band.marks.segments { self.put_piece(root, segment.bytes.clone(), &segment.name); }
         let bands = slow.bands();
         let mut at = 0usize;
-        for &piece in pieces {
-            let live_buf = self.var(bslot);
-            let live = self.buffer_state(live_buf).is_ok_and(|b| b.live);
+        for &piece in &band.clicks {
             let n = match piece {
                 ClickPiece::Plain(n) => n,
                 ClickPiece::ModeName(n) => { self.put_piece(root, at..at + n, "mode-name"); n }
@@ -165,7 +174,13 @@ impl Vm {
                     }
                     n
                 }
-                ClickPiece::Var(variable, n) => { if live && let Ok(src) = self.bar_var(variable, live_buf) { self.copy_click_props(root, at, n, src); } n }
+                ClickPiece::Var(variable, n) => {
+                    let live_buf = self.var(bslot);
+                    if self.live_buffer_value(live_buf) && let Ok(src) = self.bar_var(variable, live_buf) {
+                        self.copy_click_props(root, at, n, src);
+                    }
+                    n
+                }
                 ClickPiece::Band(idx, n) => {
                     if let Some(b) = bands.get(idx as usize).copied().flatten() { self.apply_band_props(root, at, n, b, idx == super::embed::HEADER_LINE_BAND)?; }
                     n
@@ -201,16 +216,12 @@ impl Vm {
     }
 
     fn header_click(&mut self, window: Value, x: f64, record: &HeaderRecord) -> Result<Value> {
-        let (Some((band, _)), ClickRecord::Native(pieces)) = (&record.band, &record.state.click) else { return Ok(Value::NIL) };
-        let advances = self.band_advances(&band.faces, band.face, &band.text)?;
+        let Some((_, band)) = &record.painted else { return Ok(Value::NIL) };
+        let advances = self.band_advances(&band.faces, FaceHandle(0), &band.text)?;
         let pad = record.state.look.unwrap_or_default().shape.pad();
-        let places = band.marks.places(&band.text, px::of(record.width), pad, &advances);
-        let [_, centre, _, right, _] = band.marks.zones(&band.text);
-        let hit = places.iter().enumerate()
-            .position(|(i, place)| !centre.contains(&i) && !right.contains(&i) && place.is_some_and(|(at, width)| f64::from(at) <= x && x < f64::from(at + width)));
-        let Some(index) = hit else { return Ok(Value::NIL) };
+        let Some(index) = band.index_at(record.width, pad, &advances, x) else { return Ok(Value::NIL) };
         let buf = self.window(window)?.buffer;
-        let string = self.build_native_click(buf, &band.text.utf8, pieces, &band.marks.segments, &record.state.slow)?;
+        let string = self.build_native_click(buf, band, &record.state.slow)?;
         let index = Value::integer(index)?;
         Ok(self.alloc_cons(string, index))
     }

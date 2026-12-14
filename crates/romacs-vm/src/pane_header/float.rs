@@ -5,8 +5,8 @@
 //! its images and surfaces, where a click selects the pane
 //! (`float_pill_at`). Its row is measured apart from the ordinary headers'
 //! (`float_header_height`), so it never changes their height.
-use super::headers::{HeaderPlace, HeaderRecord};
-use super::render::{BarFaces, PieceOut, kept_pieces};
+use super::headers::HeaderPlace;
+use super::render::{BarFaces, HeaderBand, PieceOut, kept_pieces};
 use super::spec::HeaderLook;
 use crate::{Result, Value, Vm, window::HeaderPlacement};
 use romacs_display_protocol::{Point, Rect, px};
@@ -79,24 +79,24 @@ fn pill_span(marks: &BandMarks, text: &str, places: &[Option<(f32, f32)>]) -> Op
     }).fold(None, |span, (x, width)| Some(span.map_or((x, x + width), |(a, b): (f32, f32)| (a.min(x), b.max(x + width)))))
 }
 
-impl Vm {
-    /// Where window V, placed as PLACED, floats its
+impl HeaderPlace {
+    /// Where the inactive window PLACED floats its
     /// pill (`HeaderPlacement::FloatUnfocused`): inset alike from its
     /// body's left and top edges, past its fringe and margin, a floating
     /// pill's height (`float_header_height`), across the width its insets
     /// leave of its body. None for a window that wants none or is too
     /// small to hold one.
-    pub(super) fn float_place(&mut self, v: Value, placed: &PlacedWindowSnapshot) -> Result<Option<HeaderPlace>> {
-        if self.window_header_placement(v)? != HeaderPlacement::FloatUnfocused { return Ok(None); }
-        let height = self.float_header_height()?;
+    pub(super) fn floating(placed: &PlacedWindowSnapshot, height: u32, column: u32) -> Option<Self> {
         let width = placed.snapshot.width.saturating_sub(2 * FLOAT_INSET_X);
-        if width < FLOAT_MIN_WIDTH || placed.snapshot.height < height + 2 * FLOAT_INSET_Y { return Ok(None); }
-        let look = HeaderLook { active: false, focused: false, host: false, shape: HeaderShape::Float };
-        let columns = usize::try_from(width / self.window_state.column.max(1)).unwrap_or(0);
+        if width < FLOAT_MIN_WIDTH || placed.snapshot.height < height + 2 * FLOAT_INSET_Y { return None; }
+        let look = HeaderLook { shape: HeaderShape::Float, ..HeaderLook::default() };
+        let columns = usize::try_from(width / column.max(1)).unwrap_or(0);
         let rect = (placed.x + FLOAT_INSET_X, placed.y + FLOAT_INSET_Y, width, height);
-        Ok(Some(HeaderPlace { id: placed.snapshot.id, look, rect, columns }))
+        Some(Self { id: placed.snapshot.id, look, rect, columns })
     }
+}
 
+impl Vm {
     /// The height of a floating pill: the row of
     /// `romacs-pane-header-float` as the host measures it, again at each
     /// face revision, whether or not a pill shows now (a smaller face lets
@@ -104,7 +104,7 @@ impl Vm {
     /// host lays the frame out; and its room (`HeaderShape::room`). The
     /// ordinary headers' row takes no part, nor the face's box, which a
     /// pill never draws (its border outlines it).
-    pub(crate) fn float_header_height(&mut self) -> Result<u32> {
+    pub(super) fn float_header_height(&mut self) -> Result<u32> {
         let room = HeaderShape::Float.room();
         if !self.display_state.hosted || !self.has_layout_host() { return Ok(self.window_state.line + room); }
         let mut face = self.display_face(FLOAT_FACE)?;
@@ -132,7 +132,7 @@ impl Vm {
     }
 
     /// Where pixel X, Y of WINDOW, from its top left corner, falls in its
-    /// floating pill, from the pill box's top left (`float_place`: past
+    /// floating pill, from the pill box's top left (`HeaderPlace::floating`: past
     /// its left fringe and margin): only on the pill it painted, as it
     /// painted it, its rounded corners' cutouts outside
     /// (`Rect::contains_rounded`, as the display hits it), while its pane
@@ -141,7 +141,7 @@ impl Vm {
     pub(crate) fn float_pill_at(&mut self, window: Value, x: i64, y: i64) -> Result<Option<(i64, i64)>> {
         let id = self.window(window)?.id;
         let Some(record) = self.pane_headers.0.get(&id) else { return Ok(None) };
-        let body = self.window_fringe_widths(window)?[0] + self.window(window)?.left_margin * self.window_state.column;
+        let [body, _] = self.window_text_insets(window)?;
         let (dx, dy) = (x - i64::from(body + FLOAT_INSET_X), y - i64::from(FLOAT_INSET_Y));
         let inside = (0..i64::from(record.width)).contains(&dx) && (0..i64::from(record.height)).contains(&dy);
         if !inside || !record.state.look.is_some_and(HeaderLook::floating) { return Ok(None); }
@@ -149,21 +149,25 @@ impl Vm {
         let top = self.top_frame(self.window(window)?.frame);
         if self.active_pane_window(top)?.0 == window { return Ok(None); }
         let Some(record) = self.pane_headers.0.remove(&id) else { return Ok(None) };
-        let pill = self.painted_pill(&record);
+        let hit = if let Some((_, band)) = &record.painted
+            && let Some(pill) = band.marks.segments.iter().find_map(|s| s.pill)
+        {
+            let point = Point::new(px::signed(dx), px::signed(dy));
+            self.band_advances(&band.faces, FaceHandle(0), &band.text)
+                .map(|advances| band.hits_pill(record.width, record.height, pill.radius, &advances, point))
+        } else { Ok(false) };
         self.pane_headers.0.insert(id, record);
-        let point = Point::new(px::signed(dx), px::signed(dy));
-        Ok(pill?.filter(|(rect, radius)| rect.contains_rounded(point, *radius)).map(|_| (dx, dy)))
+        Ok(hit?.then_some((dx, dy)))
     }
+}
 
-    /// RECORD's pill as painted across its band: its box from the pill box's
-    /// top left, and its corners' radius.
-    fn painted_pill(&mut self, record: &HeaderRecord) -> Result<Option<(Rect, f32)>> {
-        let Some((band, _)) = &record.band else { return Ok(None) };
-        let Some(pill) = band.marks.segments.iter().find_map(|s| s.pill) else { return Ok(None) };
-        let advances = self.band_advances(&band.faces, band.face, &band.text)?;
-        let places = band.marks.places(&band.text, px::of(record.width), HeaderShape::Float.pad(), &advances);
-        let height = px::of(record.height);
-        Ok(pill_span(&band.marks, &band.text.utf8, &places).map(|(start, end)| (Rect::new(start, 0.0, end - start, height), px::of(pill.radius))))
+impl HeaderBand {
+    /// Test the rounded outline of the visible part of the pill.
+    fn hits_pill(&self, width: u32, height: u32, radius: u32, advances: &[f32], point: Point) -> bool {
+        let places = self.marks.places(&self.text, px::of(width), HeaderShape::Float.pad(), advances);
+        pill_span(&self.marks, &self.text.utf8, &places).is_some_and(|(start, end)| {
+            Rect::new(start, 0.0, end - start, px::of(height)).contains_rounded(point, px::of(radius))
+        })
     }
 }
 

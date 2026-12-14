@@ -28,17 +28,18 @@ const QUOTED: usize = 48;
 
 /// TEXT from byte AT, QUOTED bytes at most, cut at character boundaries.
 fn excerpt(text: &str, at: usize) -> &str {
-    let mut from = at.min(text.len());
-    while !text.is_char_boundary(from) { from -= 1; }
-    let mut to = (from + QUOTED).min(text.len());
-    while !text.is_char_boundary(to) { to -= 1; }
-    &text[from..to]
+    let from = text.floor_char_boundary(at);
+    &text[from..text.floor_char_boundary(from + QUOTED)]
 }
 
 /// The first place lists A and B differ, with each one's item there.
 fn first_difference<T: PartialEq + std::fmt::Debug>(a: &[T], b: &[T]) -> Option<String> {
     let at = a.iter().zip(b).position(|(a, b)| a != b).or((a.len() != b.len()).then_some(a.len().min(b.len())))?;
-    let item = |list: &[T]| list.get(at).map_or("nothing".into(), |item| { let mut text = format!("{item:?}"); text.truncate(4 * QUOTED); text });
+    let item = |list: &[T]| list.get(at).map_or_else(|| "nothing".into(), |item| {
+        let mut text = format!("{item:?}");
+        text.truncate(text.floor_char_boundary(4 * QUOTED));
+        text
+    });
     Some(format!("item {at} of {} and {}: reused {}, rebuilt {}", a.len(), b.len(), item(a), item(b)))
 }
 
@@ -76,6 +77,22 @@ fn differences(reused: &WindowSnapshot, rebuilt: &ShownText, faces: &[Face]) -> 
     out
 }
 
+impl super::DisplayState {
+    /// Count every mismatch, but only report each cause once per window.
+    fn new_mismatches(&mut self, id: u64, mut found: Vec<(usize, String)>) -> Vec<(usize, String)> {
+        if found.is_empty() { return found; }
+        self.stats.mismatches += 1;
+        let told = self.check_told.entry(id).or_default();
+        found.retain(|(cause, _)| {
+            let bit = 1 << cause;
+            let new = *told & bit == 0;
+            *told |= bit;
+            new
+        });
+        found
+    }
+}
+
 impl Vm {
     /// Whether `romacs-display-check` is on: its value outside any buffer.
     pub(super) fn display_check(&mut self) -> bool {
@@ -94,11 +111,7 @@ impl Vm {
             Ok(rebuilt) => differences(reused, &rebuilt, &rebuilt.faces.published(self.face_table(&rebuilt.table))),
             Err(error) => vec![(NO_BUILD, error)],
         };
-        if found.is_empty() { return; }
-        self.display_state.stats.mismatches += 1;
-        let told = self.display_state.check_told.entry(reused.id).or_default();
-        let news: Vec<_> = found.into_iter().filter(|(cause, _)| *told & (1 << cause) == 0).collect();
-        for (cause, _) in &news { *told |= 1 << cause; }
+        let news = self.display_state.new_mismatches(reused.id, found);
         if news.is_empty() { return; }
         let place = self.check_place(window);
         for (cause, detail) in news {
@@ -213,5 +226,8 @@ mod tests {
         assert_eq!(first_difference(&[1, 2], &[1, 3]).unwrap(), "item 1 of 2 and 2: reused 2, rebuilt 3");
         assert_eq!(first_difference(&[1], &[1, 3]).unwrap(), "item 1 of 1 and 2: reused nothing, rebuilt 3");
         assert_eq!(excerpt("aΩb", 2), "Ωb");
+        let long = format!("{}Ω", "x".repeat(4 * QUOTED - 2));
+        let detail = first_difference(&[long], &[]).unwrap();
+        assert!(detail.ends_with("x, rebuilt nothing"), "{detail}");
     }
 }

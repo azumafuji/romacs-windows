@@ -8,6 +8,21 @@ use romacs_layout_input::{Face, FaceHandle, Style};
 
 mod animation;
 
+impl crate::frame::Frame {
+    fn parameter(&self, key: Value) -> Option<Value> {
+        self.parameters.iter().find_map(|&(k, v)| (k == key).then_some(v))
+    }
+}
+
+/// A family name as interned, including the two immediate symbols.
+fn alternative_name(names: &[String], symbol: Value) -> Option<&str> {
+    match symbol {
+        Value::NIL => Some("nil"),
+        Value::TRUE => Some("t"),
+        _ => names.get(symbol.index_if(7)?.checked_sub(1)?).map(String::as_str),
+    }
+}
+
 impl Vm {
     /// The selected top-level frame at the start of a host redisplay.
     pub(crate) fn freeze_host_frame(&mut self) -> (std::time::Instant, Result<romacs_layout_input::FrameSnapshot>) {
@@ -103,7 +118,7 @@ impl Vm {
     /// `romacs-pane-border` faces' foregrounds: the window with the focus edge
     /// is the active pane's (`active_pane_window`), whether or not the frame
     /// shows pane headers (VM2-PANE-CHROME), while the frame's panes hold
-    /// the input focus (`panes_focused`); otherwise none has it (0, no
+    /// the input focus; otherwise none has it (0, no
     /// window's id), and the focus colour stays for the headers and the logo.
     pub(crate) fn pane_chrome(&mut self, frame: Value) -> Result<romacs_layout_input::FrameChrome> {
         let radius = self.frame_parameter_of(frame, "romacs-pane-radius")?
@@ -118,32 +133,20 @@ impl Vm {
         } else { (None, None) };
         let cursor = self.frame_colour_parameter(frame, "cursor-color")?;
         let style = self.frame_style(frame)?;
-        let selected = match self.panes_focused(frame)? {
-            Some(owner) => self.window(owner)?.id,
-            None => 0,
-        };
+        let (owner, focused) = self.active_pane_window(frame)?;
+        let selected = if focused { self.window(owner)?.id } else { 0 };
         let minibuffer = self.window(self.frame(frame)?.minibuffer)?.id;
         Ok(romacs_layout_input::FrameChrome { internal_border: self.host_border(frame), radius, dim, focus, border, cursor, selected, minibuffer, style, ..Default::default() })
-    }
-    /// The window of top-level frame FRAME holding the input focus, None when
-    /// the focus is elsewhere: in another frame, a child frame (an agent
-    /// composer) or the minibuffer a child frame hosts. A passive layer (a
-    /// toast) leaves it on the active pane's window.
-    pub(super) fn panes_focused(&mut self, frame: Value) -> Result<Option<Value>> {
-        let (owner, focused) = self.active_pane_window(frame)?;
-        let selected = self.selected_window_value()?;
-        let hosted = self.window(selected)?.mini && self.minibuffer_host(frame).is_some_and(|host| self.frame_shown(host));
-        Ok((focused && !hosted).then_some(owner))
     }
     /// FRAME's parameter NAME, if it has one.
     pub(crate) fn frame_parameter_of(&mut self, frame: Value, name: &str) -> Result<Option<Value>> {
         let key = self.intern(name);
-        Ok(self.frame(frame)?.parameters.iter().find(|(k, _)| *k == key).map(|&(_, v)| v))
+        Ok(self.frame(frame)?.parameter(key))
     }
     /// `frame_parameter_of` the parameter K.
     pub(crate) fn frame_parameter_known(&mut self, frame: Value, k: crate::known::Known) -> Result<Option<Value>> {
         let key = self.known_symbol(k);
-        Ok(self.frame(frame)?.parameters.iter().find(|(k, _)| *k == key).map(|&(_, v)| v))
+        Ok(self.frame(frame)?.parameter(key))
     }
     /// WINDOW's cursor in BUFFER, selected and not (xdisp.c
     /// `get_window_cursor_type`): the buffer's `cursor-type`, `t` meaning
@@ -182,16 +185,15 @@ impl Vm {
     /// The cursor kind VALUE, a `cursor-type` setting, names.
     fn specified_cursor(&mut self, value: Value) -> romacs_layout_input::CursorKind {
         use romacs_layout_input::CursorKind;
-        let name = |vm: &mut Self, v: Value| {
-            ["nil", "box", "hollow", "bar", "hbar"].into_iter().find(|name| vm.intern(name) == v)
+        let (symbol, size) = match self.cons_pair_if(value) {
+            Some((symbol, cdr)) => {
+                let Some(size) = cdr.integer_value().and_then(|n| u32::try_from(n).ok()) else { return CursorKind::Hollow };
+                (symbol, Some(size))
+            }
+            None => (value, None),
         };
-        match self.cons_pair(value) {
-            Ok((car, cdr)) => match cdr.as_integer().ok().and_then(|n| u32::try_from(n).ok()) {
-                Some(size) => CursorKind::specified(name(self, car), Some(size)),
-                None => CursorKind::Hollow,
-            },
-            Err(_) => CursorKind::specified(name(self, value), None),
-        }
+        let name = ["nil", "box", "hollow", "bar", "hbar"].into_iter().find(|name| self.intern(name) == symbol);
+        CursorKind::specified(name, size)
     }
     fn style_number(&self, v: Value) -> Option<f32> {
         match self.object_if(v) {
@@ -211,17 +213,12 @@ impl Vm {
         else { return Ok(Style::default()) };
         Ok(Style { layer_radius, band_radius, shadow: [reach, drop, opacity], glow: [glow_reach, glow_opacity] })
     }
-    /// FRAME's parameter NAME when it names a colour.
+    /// Cursor colours accept X11 names. The child background override
+    /// only applies to an explicit `#RRGGBB` colour.
     fn frame_colour_parameter(&mut self, frame: Value, name: &str) -> Result<Option<[u8; 3]>> {
         let value = self.frame_parameter_of(frame, name)?;
         let Some(text) = value.and_then(|v| self.source_string_if(v)) else { return Ok(None) };
-        Ok(romacs_display_protocol::x11_color_value(text).map(Into::into))
-    }
-    /// FRAME's parameter NAME when it is a `#RRGGBB` colour.
-    fn frame_hex_parameter(&mut self, frame: Value, name: &str) -> Result<Option<[u8; 3]>> {
-        let value = self.frame_parameter_of(frame, name)?;
-        let Some(text) = value.and_then(|v| self.source_string_if(v)) else { return Ok(None) };
-        if !text.starts_with('#') || text.len() != 7 { return Ok(None); }
+        if name == "background-color" && (!text.starts_with('#') || text.len() != 7) { return Ok(None); }
         Ok(romacs_display_protocol::x11_color_value(text).map(Into::into))
     }
     /// Every shown descendant of the top-level frame whose id is TOP,
@@ -245,16 +242,14 @@ impl Vm {
     /// child frame falls back to its `background-color` parameter or default.
     fn child_frame_layer_colors(&mut self, frame: Value, radius: u32, default_bg: [u8; 3]) -> Result<([u8; 3], Option<[u8; 3]>)> {
         if radius == 0 {
-            return Ok((self.frame_hex_parameter(frame, "background-color")?.unwrap_or(default_bg), None));
+            return Ok((self.frame_colour_parameter(frame, "background-color")?.unwrap_or(default_bg), None));
         }
-        let named = |vm: &mut Self, parameter: &str, default: &str| -> Result<String> {
-            Ok(match vm.frame_parameter_of(frame, parameter)? {
-                Some(v) => vm.symbol_name_of(v).filter(|name| name != "nil").unwrap_or_else(|| default.into()),
-                None => default.into(),
-            })
+        let mut named = |parameter: &str, default: &str| -> Result<String> {
+            Ok(self.frame_parameter_of(frame, parameter)?.and_then(|v| self.symbol_name_of(v))
+                .filter(|name| name != "nil").unwrap_or_else(|| default.into()))
         };
-        let face = named(self, "romacs-layer-face", "romacs-layer-glass")?;
-        let glow = named(self, "romacs-layer-glow-face", "romacs-layer-glow")?;
+        let face = named("romacs-layer-face", "romacs-layer-glass")?;
+        let glow = named("romacs-layer-glow-face", "romacs-layer-glow")?;
         Ok((self.display_face(&face)?.background, Some(self.display_face(&glow)?.foreground)))
     }
     /// Freeze one shown child frame by ID under its top-level STYLE.
@@ -264,7 +259,7 @@ impl Vm {
         style: &romacs_layout_input::Style,
         echo_plate: &mut Option<([u8; 3], f32)>,
     ) -> Result<Option<romacs_layout_input::ChildFrameSnapshot>> {
-        let Some(frame) = self.frames().into_iter().find(|&f| self.frame(f).is_ok_and(|f| f.id == id)) else { return Ok(None) };
+        let Ok(frame) = self.frame_of_id(id) else { return Ok(None) };
         if !self.frame_shown(frame) { return Ok(None); }
         let (x, y) = self.frame_origin(frame)?;
         let f = self.frame(frame)?;
@@ -324,8 +319,6 @@ impl Vm {
             .filter(|&value| value != Value::UNBOUND)
             .unwrap_or(Value::NIL)
     }
-    /// Freeze live Lisp state, not a stale copy from the setter. Malformed later
-    /// user mutation is an error rather than silently missing fallback rows.
     /// `char-script-table''s `symbol' ranges.
     fn symbol_script_ranges(&mut self) -> Vec<(u32, u32)> {
         let (table, symbol) = (self.slot("char-script-table"), self.slot("symbol"));
@@ -380,7 +373,7 @@ impl Vm {
         for row in spine(self, self.font_alternative_family_value())? {
             let mut names = Vec::new();
             for symbol in spine(self, row)? {
-                let name = self.alternative_name(symbol).ok_or("symbolp required in alternative font family state")?;
+                let name = alternative_name(&self.symbol_names, symbol).ok_or("symbolp required in alternative font family state")?;
                 names.push(name.to_owned());
             }
             rows.push(names);
@@ -392,85 +385,43 @@ impl Vm {
         }
         Ok(self.display_state.font_alternatives.clone())
     }
-    /// An alternative family's name: a symbol's, nil's or t's.
-    fn alternative_name(&self, symbol: Value) -> Option<&str> {
-        if symbol == Value::NIL { return Some("nil"); }
-        if symbol == Value::TRUE { return Some("t"); }
-        symbol.index_if(7).and_then(|index| index.checked_sub(1)).and_then(|slot| self.symbol_names.get(slot)).map(String::as_str)
-    }
-    /// Whether the alternative families' alist Lisp holds now names other
-    /// families than the state last observed (`font_alternative_state').
-    /// The live alist is walked from the variable's value: while each of
-    /// its conses is, by its bits, the one kept when its names last
-    /// matched, with the car and cdr it held then, it names the same
-    /// symbols; else its names are compared, and the conses kept again. No
-    /// kept bits are read through. An in-place `aset' of a family's name
-    /// string slips past: its symbol stays.
+    /// A snapshot remembers the conses whose names it already checked.
+    /// A collection can move those cells without changing any family.
+    /// Recheck names only when the saved bits differ. Never dereference
+    /// the saved bits, only the live list rooted in the variable.
     pub(crate) fn font_alternatives_moved(&mut self) -> bool {
         let root = self.font_alternative_family_value();
-        if self.alternative_cells_hold(root) { return false; }
-        let renamed = self.font_alternatives_renamed();
-        self.display_state.alternative_cells = (!renamed).then(|| (root.0, self.alternative_cells(root)));
-        renamed
-    }
-    /// Whether ROOT, the alist's value now, walked along the rows
-    /// `FONT_ALTERNATIVES` names, meets the conses `alternative_cells` kept, in
-    /// order, holding what they held, and ends where they ended.
-    fn alternative_cells_hold(&self, root: Value) -> bool {
-        let Some((seen, cells)) = &self.display_state.alternative_cells else { return false };
-        if *seen != root.0 { return false; }
-        let mut kept = cells.iter();
-        let mut rows = root;
-        for names in self.display_state.font_alternatives.family_alist() {
-            let Ok((row, rest)) = self.cons_pair(rows) else { return false };
-            if kept.next() != Some(&(rows.0, row.0, rest.0)) { return false; }
-            let mut tail = row;
-            for _ in names {
-                let Ok((symbol, next)) = self.cons_pair(tail) else { return false };
-                if kept.next() != Some(&(tail.0, symbol.0, next.0)) { return false; }
-                tail = next;
+        if let Some((seen, cells)) = &self.display_state.alternative_cells && *seen == root.0 {
+            let mut kept = cells.iter();
+            if self.family_cells_match(root, |bits, _| kept.next() == Some(&bits)) && kept.next().is_none() {
+                return false;
             }
-            if tail != Value::NIL { return false; }
-            rows = rest;
         }
-        rows == Value::NIL && kept.next().is_none()
+        let mut cells = Vec::new();
+        let same = self.family_cells_match(root, |bits, member| {
+            cells.push(bits);
+            member.is_none_or(|(symbol, name)| alternative_name(&self.symbol_names, symbol) == Some(name))
+        });
+        self.display_state.alternative_cells = same.then_some((root.0, cells));
+        !same
     }
-    /// The conses of ROWS, the alternative families' alist, as
-    /// `alternative_cells` keeps them, along the rows `FONT_ALTERNATIVES`
-    /// names.
-    fn alternative_cells(&self, mut rows: Value) -> Vec<super::CellBits> {
-        let mut cells = vec![];
+
+    /// The published rows bound the walk even for a newly circular
+    /// list. Visit each outer cons, then each symbol with its expected
+    /// name. A bad tail forces the full validation in `font_alternative_state`.
+    fn family_cells_match(&self, mut rows: Value, mut visit: impl FnMut(super::CellBits, Option<(Value, &str)>) -> bool) -> bool {
         for names in self.display_state.font_alternatives.family_alist() {
-            let Ok((row, rest)) = self.cons_pair(rows) else { break };
-            cells.push((rows.0, row.0, rest.0));
-            let mut tail = row;
-            for _ in names {
-                let Ok((symbol, next)) = self.cons_pair(tail) else { break };
-                cells.push((tail.0, symbol.0, next.0));
-                tail = next;
-            }
-            rows = rest;
-        }
-        cells
-    }
-    /// Whether the alternative families' alist names other families than
-    /// the state last observed, read without allocating. A malformed or
-    /// circular one reads as renamed, for `font_alternative_state` to
-    /// report.
-    fn font_alternatives_renamed(&self) -> bool {
-        let mut rows = self.font_alternative_family_value();
-        for names in self.display_state.font_alternatives.family_alist() {
-            let Ok((row, rest)) = self.cons_pair(rows) else { return true };
-            let mut tail = row;
+            let Some((mut row, rest)) = self.cons_pair_if(rows) else { return false };
+            if !visit((rows.0, row.0, rest.0), None) { return false; }
             for name in names {
-                let Ok((symbol, next)) = self.cons_pair(tail) else { return true };
-                if self.alternative_name(symbol) != Some(name.as_str()) { return true; }
-                tail = next;
+                let Some((symbol, next)) = self.cons_pair_if(row) else { return false };
+                if !visit((row.0, symbol.0, next.0), Some((symbol, name))) { return false; }
+                row = next;
             }
-            if tail != Value::NIL { return true; }
+            if row != Value::NIL { return false; }
             rows = rest;
         }
-        rows != Value::NIL
+        rows == Value::NIL
     }
     pub fn font_selection_order(&self) -> [romacs_layout_input::FontSelectionAttribute; 4] {
         self.display_state.font_selection_order.order()
@@ -565,5 +516,27 @@ impl Vm {
         else if method == self.known_symbol(crate::known::Known::ThinSpace) { NoFont::ThinSpace }
         else if let Some(text) = self.str_view(method).and_then(|view| view.as_str().map(str::to_owned)) { NoFont::Acronym(text) }
         else { NoFont::EmptyBox }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Vm;
+
+    #[test]
+    fn alternative_families_follow_name_changes_and_reject_new_cycles() {
+        let mut vm = Vm::new();
+        vm.eval_source(r#"(setq families (internal-set-alternative-font-family-alist '(("A" "B") nil)))"#).unwrap();
+        assert!(!vm.font_alternatives_moved());
+        vm.eval_source("(setcdr (car families) (list 'B))").unwrap();
+        vm.collect_garbage();
+        assert!(!vm.font_alternatives_moved());
+        vm.eval_source("(setcar (car families) 'Changed)").unwrap();
+        assert!(vm.font_alternatives_moved());
+        assert_eq!(vm.font_alternative_state().unwrap().family_alist()[0], ["Changed", "B"]);
+        assert!(!vm.font_alternatives_moved());
+        vm.eval_source("(progn (setcdr families families) nil)").unwrap();
+        assert!(vm.font_alternatives_moved());
+        assert!(vm.font_alternative_state().is_err());
     }
 }

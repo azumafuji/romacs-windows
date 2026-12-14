@@ -8,7 +8,7 @@
 //! every key is let go: `(romacs-key-edge reset nil nil nil)`. The keys'
 //! ordinary events go as they always do.
 use crate::{Result, Value, Vm};
-use romacs_display_protocol::key_edge::{KeyEdge, modifier_names};
+use romacs_display_protocol::key_edge::KeyEdge;
 
 /// The variable that asks for key edges, buffer-local (lisp/vm/surface-events.el).
 const KEY_EDGE_EVENTS: &str = "romacs-key-edge-events";
@@ -22,7 +22,7 @@ impl Vm {
     /// edges, when that changed: at each redisplay, whether it builds a
     /// frame (`frame_snapshot`) or finds the shown one current
     /// (`display_stale`).
-    pub(crate) fn publish_key_edges(&mut self) -> Result<()> {
+    pub(super) fn publish_key_edges(&mut self) -> Result<()> {
         // Until a buffer first asks, one global read and nothing more.
         let asked = self.slot(KEY_EDGES_ASKED);
         let wanted = self.variable_value(asked)? != Value::NIL && self.selected_buffer_wants_key_edges()?;
@@ -36,7 +36,10 @@ impl Vm {
     }
 
     fn selected_buffer_wants_key_edges(&mut self) -> Result<bool> {
-        Ok(self.selected_buffer_local_non_nil(KEY_EDGE_EVENTS)? || self.selected_buffer_local_non_nil(KEY_EDGE_FUNCTION)?)
+        let selected = self.selected_window_value()?;
+        let buffer = self.window(selected)?.buffer;
+        Ok(self.named_buffer_value_or_nil(buffer, KEY_EDGE_EVENTS)? != Value::NIL
+            || self.named_buffer_value_or_nil(buffer, KEY_EDGE_FUNCTION)? != Value::NIL)
     }
 
     /// EDGE as the special event Lisp reads.
@@ -46,8 +49,7 @@ impl Vm {
             Some(code) => self.make_lisp_string(code.as_bytes().to_vec(), false),
             None => self.intern("reset"),
         };
-        let names: Vec<Value> = modifier_names(edge.modifiers).into_iter().map(|name| self.intern(name)).collect();
-        let modifiers = self.list_value(&names);
+        let modifiers = self.event_modifiers(edge.modifiers);
         self.list_value(&[head, code, Value::from_bool(edge.pressed), Value::from_bool(edge.repeat), modifiers])
     }
 
@@ -63,8 +65,6 @@ impl Vm {
             return Ok(());
         }
         let value = self.key_edge_value(edge);
-        // REENTRY(call_prepared_source_raw, clean): the event list is only the call's argument; its value is discarded, and nothing heap from before it is used after
-        self.call_prepared_source_raw("(lambda (event) (romacs--run-special-event event))", &[value])?;
-        Ok(())
+        self.dispatch_display_event(value)
     }
 }

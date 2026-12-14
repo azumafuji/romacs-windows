@@ -29,6 +29,20 @@ mod cut;
 mod float;
 pub(crate) use headers::HeaderRecord;
 
+/// Both a complete header and its slow segments retain the last successful
+/// expansion. Lend that band to the caller and report whether it was built.
+fn refresh_band<K: PartialEq, B>(slot: &mut Option<(K, B)>, key: K, render: impl FnOnce() -> Result<B>) -> Result<(&mut B, bool)> {
+    let built = slot.as_ref().is_none_or(|(old, _)| *old != key);
+    let entry = match slot {
+        Some(entry) => {
+            if built { *entry = (key, render()?); }
+            entry
+        }
+        None => slot.insert((key, render()?)),
+    };
+    Ok((&mut entry.1, built))
+}
+
 pub(super) fn name_hash(name: Option<&str>) -> u64 {
     let Some(s) = name else { return 0 };
     s.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
@@ -54,10 +68,16 @@ impl Vm {
     /// whether it holds the input focus: the real selected window while it
     /// is one of ROOT's ordinary windows; else ROOT's own selected window,
     /// or, when that is its mini-window, its ordinary window used last.
-    pub(crate) fn active_pane_window(&mut self, root: Value) -> Result<(Value, bool)> {
+    pub(super) fn active_pane_window(&mut self, root: Value) -> Result<(Value, bool)> {
         let real = self.real_selected_window()?;
         let w = self.window(real)?;
-        if w.frame == root && !w.mini { return Ok((real, true)); }
+        if w.frame == root && !w.mini {
+            // A child frame hosting the minibuffer takes the focus edge.
+            // Passive layers, such as toasts, leave it in place.
+            let selected = self.selected_window_value()?;
+            let hosted = self.window(selected)?.mini && self.minibuffer_host(root).is_some_and(|host| self.frame_shown(host));
+            return Ok((real, !hosted));
+        }
         let selected = self.frame(root)?.selected;
         if self.window(selected).is_ok_and(|w| w.live() && !w.mini) { return Ok((selected, false)); }
         let mut leaves = vec![];
@@ -103,11 +123,7 @@ impl Vm {
         use std::hash::{Hash, Hasher};
         let window = self.selected_window_value()?;
         let buffer = self.window(window)?.buffer;
-        let state = match self.object(buffer)? {
-            Object::Buffer(b) => &b.state,
-            Object::ByteBuffer(b) => &b.state,
-            _ => return Err("buffer required".into()),
-        };
+        let state = self.buffer_state(buffer)?;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         state.name.hash(&mut hasher);
         // A background turn can have a different buffer current. Only
@@ -144,9 +160,8 @@ impl Vm {
     /// its status (`content_key`); zeros for none.
     pub(super) fn buffer_process_key(&mut self, buf: Value) -> (u64, u64, (u64, u64)) {
         let slot = self.known_slot(Known::ProcessAlist);
-        let mut tail = match self.var(slot) { Value::UNBOUND => Value::NIL, v => v };
-        while let Ok((pair, rest)) = self.cons_pair(tail) {
-            if let Ok((_, p)) = self.cons_pair(pair)
+        for pair in self.list_prefix(self.var(slot)) {
+            if let Some((_, p)) = self.cons_pair_if(pair)
                 && let Some(Object::Process(proc)) = self.object_if(p)
                 && proc.get(crate::subprocess::Slot::Buffer) == buf
             {
@@ -154,7 +169,6 @@ impl Vm {
                 let st = raw.map_or_else(|| self.content_key(status), |r| (1, i64::from(r).cast_unsigned()));
                 return (serial, tick, st);
             }
-            tail = rest;
         }
         (0, 0, (0, 0))
     }
