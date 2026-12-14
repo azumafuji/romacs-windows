@@ -520,65 +520,9 @@ pub(crate) fn widened_properties_polled(
     Ok(())
 }
 
-/// The objects that name a buffer, by index in `objects` (`Vm::referrers`).
-#[derive(Clone, Default, romacs_snapshot::Snapshot)]
-pub(crate) struct Referrers {
-    /// Every window.
-    pub(crate) windows: Vec<usize>,
-    /// Each buffer's markers and overlays, by the buffer's index: GNU's
-    /// BUF_MARKERS and overlay tree.
-    chains: HashMap<usize, Chain>,
-}
-/// One buffer's markers and overlays. A member may since have moved to
-/// another buffer or died, or be listed again after it came back.
-#[derive(Clone, Default, romacs_snapshot::Snapshot)]
-pub(crate) struct Chain {
-    members: Vec<usize>,
-    /// The length when members that left were last dropped.
-    pruned: usize,
-}
-impl Referrers {
-    /// Note OBJECT, at index I, if it names a buffer.
-    pub(crate) fn list(&mut self, i: usize, object: &Object) {
-        match object {
-            Object::Window(_) => self.windows.push(i),
-            Object::Marker(m) => { self.attach(m.buffer, i); }
-            Object::Overlay(o) => { self.attach(o.buffer, i); }
-            _ => {}
-        }
-    }
-    /// List the object at index I in BUFFER's chain, returned.
-    fn attach(&mut self, buffer: Value, i: usize) -> Option<&mut Chain> {
-        let chain = self.chains.entry(chain_key(buffer)?).or_default();
-        chain.members.push(i);
-        Some(chain)
-    }
-    /// After a collection that moved the heap: each entry at the index TO
-    /// gives it, or gone with what died (None).
-    pub(crate) fn forward(&mut self, to: impl Fn(usize) -> Option<usize>) {
-        self.windows = self.windows.iter().filter_map(|&i| to(i)).collect();
-        self.chains = std::mem::take(&mut self.chains).into_iter().filter_map(|(buffer, mut chain)| {
-            chain.members = chain.members.iter().filter_map(|&i| to(i)).collect();
-            chain.pruned = chain.pruned.min(chain.members.len());
-            Some((to(buffer)?, chain))
-        }).collect();
-    }
-    /// After a sweep in place, which frees DEAD in OBJECTS and moves
-    /// nothing: every list drops the dead windows, markers, overlays and
-    /// buffers, read before they are freed. A dead marker may be in chains
-    /// it left, or have left every buffer, so all of them are walked: the
-    /// index's size, not the heap's.
-    pub(crate) fn forget(&mut self, dead: &[u32], objects: &table::Table<Object>) {
-        let gone: HashSet<usize> = dead.iter().map(|&i| i as usize).filter(|&i| matches!(&objects[i],
-            Object::Window(_) | Object::Marker(_) | Object::Overlay(_) | Object::Buffer(_) | Object::ByteBuffer(_))).collect();
-        if !gone.is_empty() { self.forward(|i| (!gone.contains(&i)).then_some(i)); }
-    }
-}
-
-/// The key of BUFFER's chain: its index in `objects`, or None for nil.
-fn chain_key(buffer: Value) -> Option<usize> {
-    buffer.index_if(0)?.checked_sub(1)
-}
+#[path = "buffer_referrers.rs"]
+mod referrers;
+pub(crate) use referrers::Referrers;
 
 impl Vm {
     /// ENCODE_FILE under a UTF-8 `file-name-coding-system': the host bytes
@@ -817,10 +761,16 @@ impl Vm {
             referrers
         })
     }
-    /// The chain of the buffer at object INDEX as it stands, members that
-    /// left it and repeats included, once `referrers` has made the chains.
-    pub(crate) fn referrer_chain(&self, index: usize) -> &[usize] {
-        self.referrers.as_ref().and_then(|r| r.chains.get(&index)).map_or(&[], |c| &c.members)
+    /// Ensure the anchor-to-marker index is ready for FAMILY's buffers.
+    pub(crate) fn sync_family_markers(&mut self, family: &[usize]) {
+        self.referrers();
+        if let Some(referrers) = &mut self.referrers {
+            referrers.sync_markers(family, &self.objects);
+        }
+    }
+    /// O(1) lookup of the live marker object index owning ANCHOR in FAMILY.
+    pub(crate) fn lookup_family_marker(&self, family: &[usize], anchor: romacs_store::AnchorId) -> Option<usize> {
+        self.referrers.as_ref()?.marker_index(family, anchor, &self.objects)
     }
     /// The markers and overlays the buffer at object INDEX may hold, each
     /// once, in heap order.
@@ -834,17 +784,9 @@ impl Vm {
     /// as long as when it was last pruned drops the members that left it,
     /// so moving markers between buffers keeps it bounded.
     pub(crate) fn note_referrer(&mut self, buffer: Value, index: usize) {
-        let (Some(referrers), objects) = (&mut self.referrers, &self.objects) else { return };
-        let Some(chain) = referrers.attach(buffer, index) else { return };
-        if chain.members.len() < 2 * chain.pruned.max(32) { return; }
-        chain.members.retain(|&i| match objects.get(i) {
-            Some(Object::Marker(m)) => m.buffer == buffer,
-            Some(Object::Overlay(o)) => o.buffer == buffer,
-            _ => false,
-        });
-        chain.members.sort_unstable();
-        chain.members.dedup();
-        chain.pruned = chain.members.len();
+        if let Some(referrers) = &mut self.referrers {
+            referrers.note(buffer, index, &self.objects);
+        }
     }
     /// The slots of the variables the buffer at object INDEX has a Lisp
     /// local of, in slot order: its own store's. The tests' view of it;

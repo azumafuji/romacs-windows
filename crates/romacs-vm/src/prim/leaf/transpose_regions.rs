@@ -172,45 +172,66 @@ impl Leaf<'_> {
         Ok(())
     }
 
+    fn collect_transpose_overlays(
+        &self,
+        family: &[usize],
+        b1: usize,
+        f2: usize,
+        places: &mut Vec<Place>,
+    ) -> std::result::Result<(), Fault> {
+        for &owner in family {
+            let buf = Value::reference(owner + 1, 0);
+            let Some(store) = self.vm.overlay_store(buf) else { continue };
+            if store.overlay_values.is_empty() { continue; }
+            let mut found = Vec::new();
+            store.store().overlays().visit_in(store.overlay_owner, b1, f2, false, false, &mut |id, a, z| {
+                if ((a > b1 && a < f2) || (z > b1 && z < f2))
+                    && let Some(&ov) = store.overlay_values.get(&id)
+                {
+                    found.push((ov, a, z));
+                }
+            });
+            for (ov, a_b, z_b) in found {
+                let a = store.char_of_byte(ByteOffset(a_b)).map(|c| c.0 as i64 + 1).map_err(Fault::Error)?;
+                let z = store.char_of_byte(ByteOffset(z_b)).map(|c| c.0 as i64 + 1).map_err(Fault::Error)?;
+                places.push(Place::Overlay(buf, ov, a, z));
+            }
+        }
+        Ok(())
+    }
+
     /// The markers, overlay ends and sharing buffers' views inside the
     /// span, at their characters before the swap.
     fn transpose_places(&mut self, index: usize, [s1, _, _, e2]: [i64; 4]) -> std::result::Result<Vec<Place>, Fault> {
         let family = match self.vm.text_family(index) { f if f.is_empty() => vec![index], f => f };
-        let buffers: Vec<Value> = family.iter().map(|&i| Value::reference(i + 1, 0)).collect();
-        let mut members: Vec<usize> = family.iter().flat_map(|&i| self.vm.buffer_referrers(i)).collect();
-        members.sort_unstable();
-        members.dedup();
-        let char_at = |vm: &Vm, byte: u32| -> crate::Result<i64> {
+        let (b1, f2) = {
+            let text = self.vm.text_at(index).map_err(Fault::Error)?;
+            (
+                text.byte_of_char(CharOffset((s1 - 1) as usize)).map_err(Fault::Error)?.0,
+                text.byte_of_char(CharOffset((e2 - 1) as usize)).map_err(Fault::Error)?.0,
+            )
+        };
+        let char_at = |vm: &Vm, byte: usize| -> crate::Result<i64> {
             Ok(match &vm.objects[index] {
-                data::Object::Buffer(b) => b.char_of_byte(ByteOffset(byte as usize))?.0 as i64 + 1,
+                data::Object::Buffer(b) => b.char_of_byte(ByteOffset(byte))?.0 as i64 + 1,
                 _ => byte as i64 + 1,
             })
         };
-        let resolve = |vm: &Vm, anchor: AnchorId| match &vm.objects[index] {
-            data::Object::Buffer(b) => b.store().markers().resolve(anchor),
-            data::Object::ByteBuffer(b) => b.store().markers().resolve(anchor),
-            _ => None,
-        };
-        let inside = |c: i64| c > s1 && c < e2;
         let mut places = Vec::new();
-        for i in members {
-            match &self.vm.objects[i] {
-                data::Object::Marker(m) if buffers.contains(&m.buffer) => {
-                    let Some(anchor) = m.anchor else { continue };
-                    let Some(byte) = resolve(self.vm, anchor) else { continue };
-                    let at = char_at(self.vm, byte as u32).map_err(Fault::Error)?;
-                    if at >= s1 && at < e2 { places.push(Place::Marker(anchor, m.bias, at)); }
+        if b1 < f2 {
+            let markers = match &self.vm.objects[index] {
+                data::Object::Buffer(b) => Some(b.store().markers()),
+                data::Object::ByteBuffer(b) => Some(b.store().markers()),
+                _ => None,
+            };
+            if let Some(markers) = markers {
+                for (anchor, byte, bias) in markers.between(b1, f2 - 1) {
+                    if anchor.origin == 0 {
+                        places.push(Place::Marker(anchor, bias, char_at(self.vm, byte).map_err(Fault::Error)?));
+                    }
                 }
-                data::Object::Overlay(o) if buffers.contains(&o.buffer) => {
-                    let Some(id) = o.id else { continue };
-                    let Some(store) = self.vm.overlay_store(o.buffer) else { continue };
-                    let Some(r) = store.store().overlays().range(id) else { continue };
-                    let at = |byte: usize| store.char_of_byte(ByteOffset(byte)).map(|c| c.0 as i64 + 1).map_err(Fault::Error);
-                    let (a, z) = (at(r.start)?, at(r.end)?);
-                    if inside(a) || inside(z) { places.push(Place::Overlay(o.buffer, Value::reference(i + 1, 0), a, z)); }
-                }
-                _ => {}
             }
+            self.collect_transpose_overlays(&family, b1, f2, &mut places)?;
         }
         for &other in family.iter().filter(|&&i| i != index) {
             let data::Object::Buffer(b) = &self.vm.objects[other] else { continue };
@@ -225,24 +246,25 @@ impl Leaf<'_> {
     /// The pins of buffer INDEX's text (`match_save.rs`) at their
     /// characters before the swap: those in the span.
     fn transpose_pinned(&self, index: usize, [s1, _, _, e2]: [i64; 4]) -> crate::Result<Vec<(AnchorId, i64)>> {
-        let char_at = |byte: usize| -> crate::Result<i64> {
-            Ok(match &self.vm.objects[index] {
-                data::Object::Buffer(b) => b.char_of_byte(ByteOffset(byte))?.0 as i64 + 1,
-                _ => byte as i64 + 1,
-            })
-        };
-        let (markers, len) = match &self.vm.objects[index] {
-            data::Object::Buffer(b) => (b.store().markers(), b.len_bytes()),
-            data::Object::ByteBuffer(b) => (b.store().markers(), b.len_bytes()),
+        if s1 >= e2 { return Ok(Vec::new()); }
+        let (markers, b1, f2) = match &self.vm.objects[index] {
+            data::Object::Buffer(b) => (
+                b.store().markers(),
+                b.byte_of_char(CharOffset((s1 - 1) as usize))?.0,
+                b.byte_of_char(CharOffset((e2 - 1) as usize))?.0,
+            ),
+            data::Object::ByteBuffer(b) => (b.store().markers(), (s1 - 1) as usize, (e2 - 1) as usize),
             _ => return Ok(Vec::new()),
         };
+        if b1 >= f2 { return Ok(Vec::new()); }
         let mut out = Vec::new();
-        for (id, byte, _) in markers.between(0, len) {
+        for (id, byte, _) in markers.between(b1, f2 - 1) {
             if id.origin == crate::match_save::PIN_ORIGIN {
-                let at = char_at(byte)?;
-                if at >= s1 && at < e2 {
-                    out.push((id, at));
-                }
+                let at = match &self.vm.objects[index] {
+                    data::Object::Buffer(b) => b.char_of_byte(ByteOffset(byte))?.0 as i64 + 1,
+                    _ => byte as i64 + 1,
+                };
+                out.push((id, at));
             }
         }
         Ok(out)

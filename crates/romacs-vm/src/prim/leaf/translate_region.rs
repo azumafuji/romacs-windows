@@ -3,56 +3,465 @@
 //! (ledger/divergences VM2-EDIT-HOOKS1).
 use super::*;
 use crate::coordinates::{ByteOffset, CharOffset};
+use romacs_store::{AnchorId, Bias};
+
+const SCAN_CHUNK: usize = 4096;
 
 /// Fconcat's and Fmake_string's check on a replacement character.
 fn character(v: Value) -> std::result::Result<u32, Fault> {
-    v.integer_value().filter(|&n| (0..=crate::lstring::MAX_CHAR as i64).contains(&n))
-        .map(|n| n as u32).ok_or_else(|| Fault::Wrong("characterp", v))
+    v.integer_value()
+        .filter(|&n| (0..=crate::lstring::MAX_CHAR as i64).contains(&n))
+        .map(|n| n as u32)
+        .ok_or_else(|| Fault::Wrong("characterp", v))
 }
 
-/// What a table says to put in place of one character.
-enum Mapping {
+#[inline]
+fn encode_char(c: u32, out: &mut Vec<u8>) -> usize {
+    if c < 0x80 {
+        out.push(c as u8);
+        return 1;
+    }
+    let mut encoded = [0; 5];
+    let n = crate::lstring::char_string(c, &mut encoded);
+    out.extend_from_slice(&encoded[..n]);
+    n
+}
+
+#[inline]
+fn char_byte_len(c: u32) -> usize {
+    if c < 0x80 {
+        return 1;
+    }
+    let mut encoded = [0; 5];
+    crate::lstring::char_string(c, &mut encoded)
+}
+
+/// What a table says to put in place of one character (zero heap allocation).
+enum Mapping<'a> {
     Same,
-    /// One character for one.
     Char(u32),
-    /// A char-table vector value: these characters for one.
-    Many(Vec<u32>),
-    /// A char-table alist value: ((FROM-VECTOR . TO) ...).
+    Many(&'a [Value]),
     Sequences(Value),
 }
 
-impl Leaf<'_> {
-    fn translate_char(&mut self, table: Value, string: Option<&[u32]>, c: u32) -> std::result::Result<Mapping, Fault> {
-        if let Some(chars) = string {
-            return Ok(match chars.get(c as usize) { Some(&n) if n != c => Mapping::Char(n), _ => Mapping::Same });
-        }
-        let value = self.vm.char_table_get(table, c as usize).map_err(Fault::Error)?;
-        if let Some(n) = value.integer_value().filter(|&n| (0..=crate::lstring::MAX_CHAR as i64).contains(&n)) {
-            return Ok(if n as u32 == c { Mapping::Same } else { Mapping::Char(n as u32) });
-        }
-        if let Ok(items) = self.vector_values(value) {
-            return Ok(Mapping::Many(items.into_iter().map(character).collect::<std::result::Result<_, _>>()?));
-        }
-        Ok(if self.pair(value).is_some() { Mapping::Sequences(value) } else { Mapping::Same })
-    }
+enum Rep<'a> {
+    One(u32),
+    Values(&'a [Value]),
+}
 
-    /// check_translation: the first ((FROM ...) . TO) whose FROM characters
-    /// are the buffer's at AT (all before END); its length and TO.
-    fn translation_match(&mut self, alist: Value, chars: &[u32], at: usize, end: usize) -> std::result::Result<Option<(usize, Value)>, Fault> {
-        let mut tail = alist;
-        while let Some((entry, rest)) = self.pair(tail) {
-            tail = rest;
-            let Some((from, to)) = self.pair(entry) else { continue };
-            let Ok(from) = self.vector_values(from) else { continue };
-            if from.len() <= end - at
-                && from.iter().zip(&chars[at..]).all(|(f, &c)| f.integer_value() == Some(i64::from(c))) {
-                return Ok(Some((from.len(), to)));
+struct Edit {
+    old_start: usize,
+    old_end: usize,
+    new_start: usize,
+    new_len: usize,
+    in_place: bool,
+}
+
+struct Plan {
+    span_start: usize,
+    span_end: usize,
+    out_bytes: Vec<u8>,
+    edits: Vec<Edit>,
+    changed: usize,
+    all_in_place: bool,
+}
+
+fn map_point_byte(orig_pt: usize, edits: &[Edit]) -> usize {
+    let mut delta: isize = 0;
+    for e in edits {
+        if e.in_place {
+            continue;
+        }
+        if orig_pt <= e.old_start {
+            return (orig_pt as isize + delta) as usize;
+        }
+        let diff = e.new_len as isize - (e.old_end - e.old_start) as isize;
+        if orig_pt <= e.old_end {
+            return (e.old_start as isize + delta) as usize + e.new_len;
+        }
+        delta += diff;
+    }
+    (orig_pt as isize + delta) as usize
+}
+
+fn remap_markers(
+    saved: Vec<(AnchorId, usize, Bias)>,
+    edits: &[Edit],
+) -> Vec<(AnchorId, usize, Bias)> {
+    let mut out = Vec::with_capacity(saved.len());
+    let (mut ei, mut delta) = (0usize, 0isize);
+    for (id, orig, bias) in saved {
+        while ei < edits.len() {
+            let e = &edits[ei];
+            if e.in_place {
+                ei += 1;
+            } else if e.old_end < orig {
+                delta += e.new_len as isize - (e.old_end - e.old_start) as isize;
+                ei += 1;
+            } else {
+                break;
             }
         }
+        let new_pos = match edits.get(ei) {
+            Some(e) if orig > e.old_start && orig < e.old_end => {
+                (e.old_start as isize + delta) as usize
+            }
+            Some(e) if orig == e.old_end => (e.old_start as isize + delta) as usize + e.new_len,
+            _ => (orig as isize + delta) as usize,
+        };
+        out.push((id, new_pos, bias));
+    }
+    out
+}
+
+fn build_spliced_props(
+    store: &crate::text::StoreBuf,
+    plan: &Plan,
+) -> Option<romacs_store::Runs<romacs_store::PropSet<crate::store_val::StoreVal>>> {
+    if store.props_is_empty() {
+        return None;
+    }
+    let mut runs = Vec::new();
+    let mut cursor = plan.span_start;
+    for e in &plan.edits {
+        if e.in_place {
+            continue;
+        }
+        if cursor < e.old_start {
+            for (seg, set) in store.prop_runs(cursor..e.old_start) {
+                runs.push((seg.len(), set.clone()));
+            }
+        }
+        if e.new_len > 0 {
+            runs.push((e.new_len, romacs_store::PropSet::default()));
+        }
+        cursor = e.old_end;
+    }
+    if cursor < plan.span_end {
+        for (seg, set) in store.prop_runs(cursor..plan.span_end) {
+            runs.push((seg.len(), set.clone()));
+        }
+    }
+    Some(romacs_store::Runs::from_runs(runs))
+}
+
+enum TableSource<'a> {
+    String(&'a [u32]),
+    Table(crate::char_table::TableReader<'a>),
+}
+
+fn lookup_mapping<'a>(
+    vm: &'a Vm,
+    source: &TableSource<'_>,
+    c: u32,
+) -> std::result::Result<Mapping<'a>, Fault> {
+    let reader = match source {
+        TableSource::String(chars) => {
+            return Ok(match chars.get(c as usize) {
+                Some(&n) if n != c => Mapping::Char(n),
+                _ => Mapping::Same,
+            });
+        }
+        TableSource::Table(r) => r,
+    };
+    let value = reader.get(c).map_err(Fault::Error)?;
+    if let Some(n) = value
+        .integer_value()
+        .filter(|&n| (0..=crate::lstring::MAX_CHAR as i64).contains(&n))
+    {
+        return Ok(if n as u32 == c {
+            Mapping::Same
+        } else {
+            Mapping::Char(n as u32)
+        });
+    }
+    if let Some(data::Object::Vector(items)) = vm.object_if(value) {
+        return Ok(Mapping::Many(items));
+    }
+    Ok(if vm.cons_pair(value).is_ok() {
+        Mapping::Sequences(value)
+    } else {
+        Mapping::Same
+    })
+}
+
+fn match_sequence<'a>(
+    vm: &'a Vm,
+    alist: Value,
+    chars: &[u32],
+    at: usize,
+) -> std::result::Result<Option<(usize, Rep<'a>)>, Fault> {
+    let mut tail = alist;
+    while let Ok((entry, rest)) = vm.cons_pair(tail) {
+        tail = rest;
+        let Ok((from, to)) = vm.cons_pair(entry) else { continue };
+        let Some(data::Object::Vector(from)) = vm.object_if(from) else { continue };
+        if !from.is_empty()
+            && from.len() <= chars.len() - at
+            && from.iter().zip(&chars[at..]).all(|(f, &c)| f.integer_value() == Some(i64::from(c)))
+        {
+            let rep = match vm.object_if(to) {
+                Some(data::Object::Vector(items)) => Rep::Values(items),
+                _ => Rep::One(character(to)?),
+            };
+            return Ok(Some((from.len(), rep)));
+        }
+    }
+    Ok(None)
+}
+
+impl Plan {
+    fn push_edit(
+        &mut self,
+        chars: &[u32],
+        gap_char: usize,
+        at: usize,
+        byte_pos: usize,
+        len: usize,
+        rep: Rep<'_>,
+        scalar: bool,
+    ) -> std::result::Result<usize, Fault> {
+        if self.edits.is_empty() {
+            self.span_start = byte_pos;
+            self.out_bytes.reserve(chars.len() - at);
+        } else {
+            for &u in &chars[gap_char..at] {
+                encode_char(u, &mut self.out_bytes);
+            }
+        }
+        let old_bytes: usize = chars[at..at + len].iter().map(|&x| char_byte_len(x)).sum();
+        let new_start = self.out_bytes.len();
+        let rep_chars = match rep {
+            Rep::One(c) => {
+                encode_char(c, &mut self.out_bytes);
+                1
+            }
+            Rep::Values(items) => {
+                for &v in items {
+                    encode_char(character(v)?, &mut self.out_bytes);
+                }
+                items.len()
+            }
+        };
+        let new_len = self.out_bytes.len() - new_start;
+        let in_place = scalar && old_bytes == new_len;
+        self.all_in_place &= in_place;
+        self.edits.push(Edit {
+            old_start: byte_pos,
+            old_end: byte_pos + old_bytes,
+            new_start,
+            new_len,
+            in_place,
+        });
+        self.changed += rep_chars;
+        self.span_end = byte_pos + old_bytes;
+        Ok(old_bytes)
+    }
+}
+
+impl Leaf<'_> {
+    fn parse_table(&mut self, table: Value) -> std::result::Result<Option<Vec<u32>>, Fault> {
+        if let Ok(view) = self.string_view(table) {
+            let raw = !view.is_multibyte();
+            return Ok(Some(
+                view.chars()
+                    .map(|c| if raw && c >= 128 { crate::lstring::BYTE8_OFFSET + c } else { c })
+                    .collect(),
+            ));
+        }
+        let purpose = self.intern("translation-table");
+        let valid = matches!(
+            self.vm.object_if(table),
+            Some(data::Object::CharTable(t)) if t.purpose() == purpose
+        );
+        if !valid {
+            return Err(Fault::Error("Not a translation table".into()));
+        }
+        self.vm.flatten_table(table);
         Ok(None)
     }
 
-    pub fn translate_region_internal(&mut self, start: Value, end: Value, table: Value) -> super::super::Out {
+    fn read_region_chars(
+        &mut self,
+        index: usize,
+        from: usize,
+        to: usize,
+        count: usize,
+    ) -> std::result::Result<Vec<u32>, Fault> {
+        let mut chars = Vec::with_capacity(count);
+        let mut at = from;
+        while at < to {
+            if at != from {
+                self.native_poll()?;
+            }
+            let data::Object::Buffer(b) = &self.vm.objects[index] else { unreachable!() };
+            let mut cur = b.store().text().cursor();
+            let mut taken = 0;
+            while at < to && taken < SCAN_CHUNK {
+                if let Some((slice, off)) = cur.internal_bytes_at(at) {
+                    let avail = &slice[at - off..(to - off).min(slice.len())];
+                    let take = avail.len().min(SCAN_CHUNK - taken);
+                    if avail[..take].is_ascii() {
+                        chars.extend(avail[..take].iter().map(|&byte| u32::from(byte)));
+                        at += take;
+                        taken += take;
+                        continue;
+                    }
+                }
+                let Some((c, w)) = cur.char_at(at) else { break };
+                chars.push(c);
+                at += w;
+                taken += 1;
+            }
+        }
+        Ok(chars)
+    }
+
+    fn plan_translation(
+        &mut self,
+        table: Value,
+        string: Option<&[u32]>,
+        chars: &[u32],
+        base_byte: usize,
+    ) -> std::result::Result<Plan, Fault> {
+        let mut plan = Plan {
+            span_start: base_byte,
+            span_end: base_byte,
+            out_bytes: Vec::new(),
+            edits: Vec::new(),
+            changed: 0,
+            all_in_place: true,
+        };
+        let (mut at, mut byte_pos, mut gap_char) = (0usize, base_byte, 0usize);
+        while at < chars.len() {
+            if at > 0 {
+                self.native_poll()?;
+            }
+            let limit = (at + SCAN_CHUNK).min(chars.len());
+            let source = match string {
+                Some(s) => TableSource::String(s),
+                None => TableSource::Table(self.vm.char_table_reader(table)),
+            };
+            while at < limit {
+                let c = chars[at];
+                let (len, rep, scalar) = match lookup_mapping(self.vm, &source, c)? {
+                    Mapping::Same => {
+                        at += 1;
+                        byte_pos += char_byte_len(c);
+                        continue;
+                    }
+                    Mapping::Char(n) => (1, Rep::One(n), true),
+                    Mapping::Many(items) => (1, Rep::Values(items), false),
+                    Mapping::Sequences(alist) => match match_sequence(self.vm, alist, chars, at)? {
+                        None => {
+                            at += 1;
+                            byte_pos += char_byte_len(c);
+                            continue;
+                        }
+                        Some((l, r)) => (l, r, false),
+                    },
+                };
+                byte_pos += plan.push_edit(chars, gap_char, at, byte_pos, len, rep, scalar)?;
+                at += len;
+                gap_char = at;
+            }
+        }
+        Ok(plan)
+    }
+
+    fn apply_plan_bulk(&mut self, index: usize, plan: &Plan) -> std::result::Result<(), Fault> {
+        let (orig_pt, saved_markers, spliced_props) = {
+            let data::Object::Buffer(b) = &self.vm.objects[index] else { unreachable!() };
+            let saved = b.store().markers().between(plan.span_start, plan.span_end);
+            let props = build_spliced_props(b.store(), plan);
+            (b.point.0, saved, props)
+        };
+        let new_pt = map_point_byte(orig_pt, &plan.edits);
+        let remapped = remap_markers(saved_markers, &plan.edits);
+        self.vm
+            .text_at_mut(index)
+            .and_then(|mut t| {
+                t.replace_with_bias(
+                    ByteOffset(plan.span_start)..ByteOffset(plan.span_end),
+                    &plan.out_bytes,
+                    false,
+                )
+            })
+            .map_err(Fault::Error)?;
+        if let Some(runs) = spliced_props
+            && let data::Object::Buffer(b) = self.vm.objects.entry_mut(index)
+        {
+            let uninterned = b.has_uninterned_key;
+            b.prop_splice(plan.span_start..plan.span_start + plan.out_bytes.len(), runs, uninterned);
+        }
+        if !remapped.is_empty() {
+            let mut t = self.vm.text_at_mut(index).map_err(Fault::Error)?;
+            for (id, pos, bias) in remapped {
+                t.set_marker(id, pos, bias).map_err(Fault::Error)?;
+            }
+        }
+        self.vm.text_at_mut(index).map_err(Fault::Error)?.set_point(ByteOffset(new_pt));
+        Ok(())
+    }
+
+    fn apply_plan_stepwise(
+        &mut self,
+        buffer: Value,
+        index: usize,
+        plan: &Plan,
+    ) -> std::result::Result<(), Fault> {
+        let orig_pt = self.vm.text_at(index).map_err(Fault::Error)?.point().0;
+        let new_pt = map_point_byte(orig_pt, &plan.edits);
+        let marks = self.vm.family_record(index);
+        let mut delta: isize = 0;
+        let mut all_emptied = Vec::new();
+        let mut idx = 0;
+        let mut run = || -> crate::Result<()> {
+            while idx < plan.edits.len() {
+                if plan.edits[idx].in_place {
+                    let first = &plan.edits[idx];
+                    let mut last = first;
+                    while idx + 1 < plan.edits.len() && plan.edits[idx + 1].in_place {
+                        idx += 1;
+                        last = &plan.edits[idx];
+                    }
+                    let from = (first.old_start as isize + delta) as usize;
+                    let to = (last.old_end as isize + delta) as usize;
+                    let slice = &plan.out_bytes[first.new_start..last.new_start + last.new_len];
+                    self.vm.text_at_mut(index)?.overwrite(ByteOffset(from)..ByteOffset(to), slice)?;
+                    idx += 1;
+                    continue;
+                }
+                let e = &plan.edits[idx];
+                let from = ByteOffset((e.old_start as isize + delta) as usize);
+                let to = ByteOffset((e.old_end as isize + delta) as usize);
+                let bytes = &plan.out_bytes[e.new_start..e.new_start + e.new_len];
+                let emptied = self.vm.text_at_mut(index).and_then(|mut t| {
+                    t.replace_with_bias(to..to, bytes, true)?;
+                    t.replace_with_bias_emptied(from..to, &[], false)
+                })?;
+                all_emptied.extend(emptied);
+                delta += e.new_len as isize - (e.old_end - e.old_start) as isize;
+                idx += 1;
+            }
+            Ok(())
+        };
+        let res = run();
+        self.vm.family_fetch(marks);
+        res.map_err(Fault::Error)?;
+        if !all_emptied.is_empty() {
+            self.vm.evaporate_overlays(buffer, all_emptied).map_err(Fault::Error)?;
+        }
+        self.vm.text_at_mut(index).map_err(Fault::Error)?.set_point(ByteOffset(new_pt));
+        Ok(())
+    }
+
+    pub fn translate_region_internal(
+        &mut self,
+        start: Value,
+        end: Value,
+        table: Value,
+    ) -> super::super::Out {
         let position = |leaf: &Self, v: Value| -> std::result::Result<i64, Fault> {
             match leaf.marker_position(v) {
                 Some(Some(n)) => Ok(n),
@@ -61,129 +470,73 @@ impl Leaf<'_> {
             }
         };
         let (mut lo, mut hi) = (position(self, start)?, position(self, end)?);
-        if lo > hi { std::mem::swap(&mut lo, &mut hi); }
-        let string = if let Ok(view) = self.string_view(table) {
-            // A unibyte table's non-ASCII bytes are raw bytes (BYTE8_STRING).
-            let raw = !view.is_multibyte();
-            Some(view.chars().map(|c| if raw && c >= 128 { crate::lstring::BYTE8_OFFSET + c } else { c }).collect::<Vec<u32>>())
-        } else {
-            let purpose = self.intern("translation-table");
-            let valid = matches!(self.vm.object_if(table), Some(data::Object::CharTable(t)) if t.purpose() == purpose);
-            if !valid { return Err(Fault::Error("Not a translation table".into())); }
-            None
-        };
+        if lo > hi {
+            std::mem::swap(&mut lo, &mut hi);
+        }
+        let string = self.parse_table(table)?;
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let buffer = self.vm.buffer_cell();
         let data::Object::Buffer(b) = &self.vm.objects[index] else {
-            return Err(Fault::Error("VM2 translate-region-internal in a unibyte buffer is unsupported".into()));
+            return Err(Fault::Error(
+                "VM2 translate-region-internal in a unibyte buffer is unsupported".into(),
+            ));
         };
-        let accessible = (b.char_of_byte(b.accessible().start).map_err(Fault::Error)?.0 as i64 + 1,
-                          b.char_of_byte(b.accessible().end).map_err(Fault::Error)?.0 as i64 + 1);
-        // validate_region: args_out_of_range_3 (current_buffer, START, END).
+        let accessible = (
+            b.char_of_byte(b.accessible().start).map_err(Fault::Error)?.0 as i64 + 1,
+            b.char_of_byte(b.accessible().end).map_err(Fault::Error)?.0 as i64 + 1,
+        );
         if lo < accessible.0 || hi > accessible.1 {
             let data = self.cons(end, Value::NIL);
             let data = self.cons(start, data);
             let data = self.cons(buffer, data);
             return Err(Fault::Signal(self.intern("args-out-of-range"), data));
         }
-        // modify_text: prepare_to_modify_buffer's read-only checks, after
-        // the turn's claim of the text.
         self.vm.claim_write(index, "text")?;
         let range = {
             let data::Object::Buffer(b) = &self.vm.objects[index] else { unreachable!() };
-            b.byte_of_char(CharOffset((lo - 1) as usize)).map_err(Fault::Error)?..b.byte_of_char(CharOffset((hi - 1) as usize)).map_err(Fault::Error)?
+            b.byte_of_char(CharOffset((lo - 1) as usize)).map_err(Fault::Error)?
+                ..b.byte_of_char(CharOffset((hi - 1) as usize)).map_err(Fault::Error)?
         };
-        // barf_if_buffer_read_only, then verify_interval_modification: an
-        // empty region is checked as an insertion point.
-        let at = range.start;
-        let empty = range.is_empty();
-        self.vm.check_text_property_edit(buffer, range)?;
+        let (at, empty) = (range.start, range.is_empty());
+        self.vm.check_text_property_edit(buffer, range.clone())?;
         if empty {
             let inhibit = self.intern("inhibit-read-only");
             let inhibit = self.variable_value(inhibit)?.unwrap_or(Value::NIL);
             self.check_insertion_read_only(at, inhibit)?;
         }
-        // modify_text: the region counts as modified whatever changes.
         if let data::Object::Buffer(b) = self.vm.objects.entry_mut(index) {
             b.state.modification.changed((hi - lo) as usize, true);
         }
-        let mut chars: Vec<u32> = {
-            let data::Object::Buffer(b) = &self.vm.objects[index] else { unreachable!() };
-            ((lo - 1) as usize..(hi - 1) as usize)
-                .map(|at| b.character_of_char(CharOffset(at)).map(|c| c.unwrap_or(0)))
-                .collect::<crate::Result<_>>().map_err(Fault::Error)?
-        };
-        let (base, mut at, mut changed) = ((lo - 1) as usize, 0, 0);
-        while at < chars.len() {
-            let (len, replacement, scalar) = match self.translate_char(table, string.as_deref(), chars[at])? {
-                Mapping::Same => { at += 1; continue; }
-                Mapping::Char(c) => (1, vec![c], true),
-                Mapping::Many(cs) => (1, cs, false),
-                Mapping::Sequences(alist) => match self.translation_match(alist, &chars, at, chars.len())? {
-                    None => { at += 1; continue; }
-                    Some((len, to)) => {
-                        let to = match self.vector_values(to) {
-                            Ok(items) => items.into_iter().map(character).collect::<std::result::Result<_, _>>()?,
-                            Err(_) => vec![character(to)?],
-                        };
-                        (len, to, false)
-                    }
-                },
-            };
-            self.apply_translation_edit(buffer, index, base + at, len, &replacement, scalar)?;
-            chars.splice(at..at + len, replacement.iter().copied());
-            changed += if len == 1 && replacement.len() == 1 { 1 } else { replacement.len() };
-            at += replacement.len();
+        if empty {
+            return Value::integer(0).map_err(Fault::Error);
         }
-        Ok(Value::integer(changed as i64).unwrap())
-    }
-
-    fn apply_translation_edit(
-        &mut self,
-        buffer: Value,
-        index: usize,
-        start: usize,
-        len: usize,
-        replacement: &[u32],
-        scalar: bool,
-    ) -> std::result::Result<(), Fault> {
-        let mut bytes = Vec::new();
-        for &c in replacement {
-            let mut encoded = [0; 5];
-            let n = crate::lstring::char_string(c, &mut encoded);
-            bytes.extend_from_slice(&encoded[..n]);
+        let chars = self.read_region_chars(index, range.start.0, range.end.0, (hi - lo) as usize)?;
+        let plan = self.plan_translation(table, string.as_deref(), &chars, range.start.0)?;
+        if plan.edits.is_empty() {
+            return Value::integer(0).map_err(Fault::Error);
         }
-        let (from, to, pt) = {
-            let text = self.vm.text_at(index).map_err(Fault::Error)?;
-            let from = text.byte_of_char(CharOffset(start)).map_err(Fault::Error)?;
-            let to = text.byte_of_char(CharOffset(start + len)).map_err(Fault::Error)?;
-            let pt = text.char_of_byte(text.point()).map_err(Fault::Error)?.0;
-            (from, to, pt)
-        };
-        if scalar && to.0 - from.0 == bytes.len() {
-            // One character for one of the same bytes: rewritten in
-            // place, properties, point and markers kept.
-            return self.vm.text_at_mut(index)
-                .and_then(|mut t| t.overwrite(from..ByteOffset(from.0 + bytes.len()), &bytes))
-                .map_err(Fault::Error);
+        if plan.all_in_place {
+            self.vm
+                .text_at_mut(index)
+                .and_then(|mut t| {
+                    t.overwrite(
+                        ByteOffset(plan.span_start)..ByteOffset(plan.span_end),
+                        &plan.out_bytes,
+                    )
+                })
+                .map_err(Fault::Error)?;
+        } else {
+            let can_bulk = matches!(
+                &self.vm.objects[index],
+                data::Object::Buffer(b)
+                    if b.store().overlays().is_empty() && b.base == Value::NIL && b.indirect.is_empty()
+            );
+            if can_bulk {
+                self.apply_plan_bulk(index, &plan)?;
+            } else {
+                self.apply_plan_stepwise(buffer, index, &plan)?;
+            }
         }
-        // replace_range: markers at or after the old end follow the
-        // new text, markers inside collapse to its start, and point
-        // inside or at the old end ends up after it.
-        let old_end = start + len;
-        let marks = self.vm.family_record(index);
-        let edited = self.vm.text_at_mut(index).and_then(|mut t| {
-            t.replace_with_bias(to..to, &bytes, true)?;
-            t.replace_with_bias_emptied(from..to, &[], false)
-        });
-        self.vm.family_fetch(marks);
-        let emptied = edited.map_err(Fault::Error)?;
-        self.vm.evaporate_overlays(buffer, emptied).map_err(Fault::Error)?;
-        let new_end = start + replacement.len();
-        let new_pt = if pt >= old_end { pt + replacement.len() - len } else if pt > start { new_end } else { pt };
-        let mut target = self.vm.text_at_mut(index).map_err(Fault::Error)?;
-        let byte = target.read().byte_of_char(CharOffset(new_pt)).map_err(Fault::Error)?;
-        target.set_point(byte);
-        Ok(())
+        Value::integer(plan.changed as i64).map_err(Fault::Error)
     }
 }

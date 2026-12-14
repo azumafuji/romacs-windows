@@ -888,47 +888,37 @@ impl Vm {
     pub(crate) fn marker_adjustments(&mut self, index: usize, from: i64, to: i64) -> Result<Vec<(Value, i64)>> {
         let Object::Buffer(b) = &self.objects[index] else { return Ok(Vec::new()) };
         let (a, z) = (b.byte_of_char(CharOffset((from - 1) as usize))?.0, b.byte_of_char(CharOffset((to - 1) as usize))?.0);
-        let mut inside = b.store().markers().between(a, z);
+        let inside = b.store().markers().moving_on_delete(a, z);
         if inside.is_empty() { return Ok(Vec::new()); }
-        inside.sort_unstable_by_key(|&(anchor, ..)| anchor);
+        let (has_user, has_holds) = inside.iter().fold((false, false), |(u, h), &(id, ..)| {
+            (u || id.origin == 0, h || id.origin == crate::change_hold::HOLD_ORIGIN)
+        });
+        if !has_user && !has_holds { return Ok(Vec::new()); }
         let (one, shared) = ([index], self.text_family(index));
         let family: &[usize] = if shared.is_empty() { &one } else { &shared };
-        self.referrers();
-        let Object::Buffer(b) = &self.objects[index] else { unreachable!("buffer above") };
-        let markers = b.store().markers();
-        // (birth, marker, byte, advances). A marker that moved between the
-        // family's buffers is in each chain, so each chain gives only its
-        // own buffer's; a chain may still list one twice.
-        let mut moved = Vec::new();
-        for &owner in family {
-            let buffer = Value::reference(owner + 1, 0);
-            for &i in self.referrer_chain(owner) {
-                let Some(Object::Marker(m)) = self.objects.get(i) else { continue };
-                if m.buffer != buffer { continue; }
-                let Some((anchor, at)) = m.anchor.and_then(|anchor| inside.binary_search_by_key(&anchor, |&(id, ..)| id).ok().map(|k| (anchor, inside[k].1))) else { continue };
-                let advances = m.bias == romacs_store::Bias::Right;
-                if at == if advances { z } else { a } { continue; }
-                moved.push((markers.birth(anchor).unwrap_or(0), Value::reference(i + 1, 0), at, advances));
+        let mut moved = Vec::with_capacity(inside.len());
+        if has_user {
+            self.sync_family_markers(family);
+            for &(anchor, at, bias, birth) in &inside {
+                if anchor.origin == 0 && let Some(i) = self.lookup_family_marker(family, anchor) {
+                    moved.push((birth, Value::reference(i + 1, 0), at, bias == romacs_store::Bias::Right));
+                }
             }
         }
-        // An edit's holds are GNU's temporary markers (`change_hold'), in
-        // the chain while its hooks run and freed after: each the deletion
-        // moves is recorded as a marker in no buffer.
-        let mut held = Vec::new();
-        for anchor in self.held_anchors(family) {
-            if let Some(at) = markers.resolve(anchor) && at > a && at <= z {
-                held.push((markers.birth(anchor).unwrap_or(0), at));
+        if has_holds {
+            let Object::Buffer(b) = &self.objects[index] else { unreachable!("buffer above") };
+            let markers = b.store().markers();
+            let held: Vec<_> = self.held_anchors(family).into_iter().filter_map(|anchor| {
+                markers.resolve(anchor).filter(|&at| at > a && at <= z).map(|at| (markers.birth(anchor).unwrap_or(0), at))
+            }).collect();
+            for (birth, at) in held {
+                let marker = self.allocate_object(Object::Marker(Box::new(crate::annotations::Marker {
+                    buffer: Value::NIL, anchor: None, bias: romacs_store::Bias::Left, last_position: 0,
+                })));
+                moved.push((birth, marker, at, false));
             }
         }
-        for (birth, at) in held {
-            let marker = self.allocate_object(Object::Marker(Box::new(crate::annotations::Marker {
-                buffer: Value::NIL, anchor: None, bias: romacs_store::Bias::Left, last_position: 0,
-            })));
-            moved.push((birth, marker, at, false));
-        }
-        if moved.is_empty() {
-            return Ok(Vec::new());
-        }
+        if moved.is_empty() { return Ok(Vec::new()); }
         moved.sort_unstable_by_key(|&(birth, marker, ..)| (std::cmp::Reverse(birth), marker.0));
         moved.dedup_by_key(|&mut (_, marker, ..)| marker);
         let Object::Buffer(b) = &self.objects[index] else { unreachable!("buffer above") };
