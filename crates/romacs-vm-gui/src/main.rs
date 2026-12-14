@@ -258,127 +258,76 @@ fn run() -> Result<Option<exit::Exit>, String> {
         cli::Command::Session(options) => options,
     };
     let cli::Options { session, worlds, trace_latency, trace_scene } = options;
-    let live = session.live;
-    let geometry = session.geometry;
     use_collector_threads();
+    let phases = configure_trace(session.live, trace_latency, trace_scene);
+    let Some(store) = worlds.prepare(&session)? else { return Ok(None); };
+    open_session(session, store, phases).map(Some)
+}
+
+fn configure_trace(live: bool, trace_latency: bool, trace_scene: bool) -> Option<startup::Phases> {
+    let verbose = std::env::var_os("ROMACS_DIAGNOSTICS").is_some_and(|v| v == "1");
     TRACE_LATENCY.store(trace_latency, std::sync::atomic::Ordering::Relaxed);
     SCENE_DUMPS.store(!live || trace_scene, std::sync::atomic::Ordering::Relaxed);
-    DIAGNOSTICS.store(!live || trace_scene || trace_latency || std::env::var_os("ROMACS_DIAGNOSTICS").is_some_and(|v| v == "1"),
+    DIAGNOSTICS.store(!live || trace_scene || trace_latency || verbose,
                       std::sync::atomic::Ordering::Relaxed);
     // Batch and the isolates keep GNU's `noninteractive' messages on stderr.
     romacs_vm::host::set_messages_to_stderr(diagnostics());
     // A frame's cost in instructions, said per frame on the render thread.
-    if std::env::var_os("ROMACS_DIAGNOSTICS").is_some_and(|v| v == "1") {
+    if verbose {
         romacs_display_protocol::meter::install(romacs_vm::host::instruction_count);
     }
     if trace_latency { romacs_display_runtime::paint_host::enable_key_latency_trace(); }
     // Startup phases, on the clock of this process's exec, under the trace.
     let mut phases = trace_latency.then(startup::Phases::from_exec);
     if let Some(phases) = &mut phases { phases.mark("main"); }
-    let (width, height) = geometry.unwrap_or(if live { (1600, 1000) } else { (400, 300) });
-    let Some(cli::Store { path: world_store, try_installed: from_installed }) = worlds.prepare(&session)? else {
-        return Ok(None);
-    };
-    let cli::Session { launch, init, server, socket, g1, force_gc, floor, .. } = session;
-    let cli::Server { name: serve, frame: serve_frame, landing: serve_landing } = server;
-    let quick = init == cli::Init::Quick;
-    let load_user_init = init == cli::Init::User;
+    phases
+}
+
+type Opening = crossbeam_channel::Receiver<Result<(), String>>;
+
+struct Evaluator {
+    session: cli::Session,
+    display: DisplaySelection,
+    size: (u32, u32),
+    quit: Option<std::sync::Arc<romacs_vm::QuitSignal>>,
+    // The session or its failure screen takes the receiver to wait for
+    // this window. Dropping the last receiver destroys an opening window.
+    early_window: Option<Opening>,
+}
+
+fn open_session(session: cli::Session, store: cli::Store, mut phases: Option<startup::Phases>) -> Result<exit::Exit, String> {
+    let live = session.live;
+    let serving = session.server.name.is_some();
+    let (width, height) = session.geometry.unwrap_or(if live { (1600, 1000) } else { (400, 300) });
     // The session from here: its every end says why.
     exit::install();
-    let display = DisplaySelection::from_env(socket.as_deref().map(std::ffi::OsStr::new))?;
-    if serve.is_some() && !live { return Err("--serve needs a live session".into()); }
+    let display = DisplaySelection::from_env(session.socket.as_deref().map(std::ffi::OsStr::new))?;
+    if serving && !live { return Err("--serve needs a live session".into()); }
     // A server runs GNU's server.el and its own Lisp on GNU's (romacs-server.el).
-    if serve.is_some() && launch == startup::Launch::Workspace {
+    if serving && session.launch == startup::Launch::Workspace {
         return Err("--serve needs GNU's Lisp: --loadup or --gnu-lisp".into());
     }
     let title = if live { "romacs — VM" } else { "VM G1a" };
     let input_epoch = Instant::now();
-    let (mut host, sender) = PaintHost::new(&display, width, height, title.into(), serve.is_some())?;
+    let (mut host, sender) = PaintHost::new(&display, width, height, title.into(), serving)?;
     // X11 window managers place the default size as asked, larger than a
     // small screen: with no size given, it fills the screen instead.
-    if live && geometry.is_none() && display.wayland_socket().is_none() { host.maximize_primary(); }
+    if live && session.geometry.is_none() && display.wayland_socket().is_none() { host.maximize_primary(); }
     // A live session's C-g quits a busy evaluator out of band (quit.rs).
     let quit = live.then(|| std::sync::Arc::new(romacs_vm::QuitSignal::new()));
     if let Some(quit) = &quit { host.set_input_interrupt(std::sync::Arc::new(quit::QuitHook(quit.clone(), sender.input_cutoff().clone()))); }
     if let Some(phases) = &mut phases { phases.mark("window"); }
     let (result_tx, result_rx) = std::sync::mpsc::channel();
     let start = phases.as_ref().map(startup::Phases::start);
-    let serving = serve.is_some();
-    let mut early_window = match &serve {
-        Some(_) if serve_frame => Some(sender.realize(romacs_display_runtime::paint_host::INITIAL_FRAME, width, height, "romacs".into())?),
-        _ => None,
-    };
-    let worker = spawn_evaluator(move || {
-        if let Some(start) = start { startup::begin_phases(start); }
-        // The main VM's one-second rule, watched from its start (watchdog.rs).
-        if live && let Some(threshold) = romacs_vm_gui::watchdog::threshold() { romacs_vm_gui::watchdog::start(threshold, input_epoch); }
-        let sender = std::sync::Arc::new(sender);
-        // The launch screen, from the window's first moment until the
-        // session's first frame (loading.rs), in the font the session's
-        // default face will have; a server shows it in the window a client
-        // asked for at its start. Its painter says whether its first frame
-        // painted; the world opens meanwhile.
-        let loading = if live && (!serving || serve_frame) {
-            let started = loading::start(sender.clone(), width, height, world::LaunchFont::session().screen(), loading::profile_path());
-            if let Err(error) = &started {
-                romacs_vm::host::event_line("romacs-world", &serde_json::json!({"event": "loading-frame", "painted": false, "error": error}));
-            }
-            started.ok()
-        } else { None };
-        // The installation's world serves first, unless a store was named:
-        // its installer built it, and a launch only reads it (world::installed).
-        let (installed, installed_vm) = match world_store.as_ref().filter(|_| from_installed).and_then(|_| world::installed()) {
-            Some((world, vm, carry)) => (Some(world), Some((vm, carry))),
-            None => (None, None),
-        };
-        // A store that cannot be used boots from source, and says so once
-        // the session is up (`world::store_warning_form`).
-        let mut store_problem = None;
-        let world = world_store.filter(|_| installed.is_none()).and_then(|store| match world::open(store) {
-            Ok(world) => Some(world),
-            Err(reason) => {
-                romacs_vm::host::event_line("romacs-world", &serde_json::json!({"mode": "source", "reason": reason}));
-                store_problem = Some(reason);
-                None
-            }
-        });
-        startup::mark_phase("world-open");
-        let restored = installed_vm.or_else(|| world.as_ref().and_then(|world| world::launch(world, |reason| {
-            // Said on stderr too, so a launcher sees it whether or not a
-            // window can, with why the world was not usable.
-            romacs_vm::host::event_line("romacs-world", &serde_json::json!({"event": "preparing", "message": loading::FIRST_START, "reason": reason}));
-            loading::step("world-build", loading::FIRST_START);
-        })));
-        // The world this launch booted from, which its worker isolates adopt.
-        let isolate_world = installed.as_ref().or(world.as_ref())
-            .map(|w| (w.store.clone(), world::hex(&w.key)));
-        // Bounding the store waits for the first frame, on a thread of its own.
-        let prune = world.map(|current| move || { std::thread::spawn(move || {
-            if let Ok(deleted) = current.prune() && !deleted.is_empty() {
-                romacs_vm::host::event_line("romacs-world", &serde_json::json!({"event": "pruned", "worlds": deleted}));
-            }
-        }); });
-        startup::mark_phase(if restored.is_some() { "world-restored" } else { "world-none" });
-        // What both loops share (prompt.rs), the launch screen with it: a
-        // startup that fails keeps its screen (`hold_failed_startup`).
-        let host = std::rc::Rc::new(std::cell::RefCell::new(prompt::Shared { presentation: 1, loading, ..Default::default() }));
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            evaluate(&sender, &display, floor, force_gc, g1, live, launch, width, height, load_user_init, quick, restored,
-                     isolate_world, store_problem, &host, quit, prune, serve, serve_landing, &mut early_window)
-        }));
-        let (end, failed) = evaluator_end(result);
-        let error = failed.then(|| end.detail.clone());
-        // The end goes first: dropping the sender closes the window, and
-        // the window's end lets the main thread look for it.  A failed
-        // startup's screen waits for its window and holds after it, so a
-        // display that ends meanwhile still ends the session with it.
-        let screen = send_end_then(&result_tx, Ended { held: failed, end },
-                                   || error.and_then(|error| failed_screen(&host, &mut early_window, &error)));
-        if let Some(screen) = screen { hold_failed_startup(screen, &sender, &host); }
-        // A screen still up stops before the window goes: its painter holds it.
-        drop(host);
-        drop(sender);
-    })?;
+    let early_window = if serving && session.server.frame {
+        Some(sender.realize(romacs_display_runtime::paint_host::INITIAL_FRAME, width, height, "romacs".into())?)
+    } else { None };
+    let evaluator = Evaluator { session, display, size: (width, height), quit, early_window };
+    let worker = spawn_evaluator(move || evaluator.start(sender, store, &result_tx, start, input_epoch))?;
+    Ok(finish_session(host, worker, &result_rx))
+}
+
+fn finish_session(host: PaintHost, worker: std::thread::JoinHandle<()>, result_rx: &std::sync::mpsc::Receiver<Ended>) -> exit::Exit {
     let host = host.run();
     // An end the evaluator caused was sent before the loop could end; any
     // other leaves it running. Native startup failure must not join an
@@ -394,7 +343,47 @@ fn run() -> Result<Option<exit::Exit>, String> {
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => exit::Verdict::Panicked,
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => exit::Verdict::Running,
     };
-    Ok(Some(exit::session(host, verdict)))
+    exit::session(host, verdict)
+}
+
+impl Evaluator {
+    fn start(mut self, sender: PaintSender, store: cli::Store, result_tx: &std::sync::mpsc::Sender<Ended>,
+             start: Option<Instant>, input_epoch: Instant) {
+        if let Some(start) = start { startup::begin_phases(start); }
+        // The main VM's one-second rule, watched from its start (watchdog.rs).
+        if self.session.live && let Some(threshold) = romacs_vm_gui::watchdog::threshold() { romacs_vm_gui::watchdog::start(threshold, input_epoch); }
+        let sender = std::sync::Arc::new(sender);
+        let loading = self.launch_screen(&sender);
+        let boot = world::boot(store);
+        // What both loops share (prompt.rs), the launch screen with it: a
+        // startup that fails keeps its screen (`hold_failed_startup`).
+        let host = std::rc::Rc::new(std::cell::RefCell::new(prompt::Shared { presentation: 1, loading, ..Default::default() }));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            evaluate(&mut self, &sender, boot, &host)
+        }));
+        let (end, failed) = evaluator_end(result);
+        let error = failed.then(|| end.detail.clone());
+        // The end goes first: dropping the sender closes the window, and
+        // the window's end lets the main thread look for it.  A failed
+        // startup's screen waits for its window and holds after it, so a
+        // display that ends meanwhile still ends the session with it.
+        let screen = send_end_then(result_tx, Ended { held: failed, end },
+                                   || error.and_then(|error| failed_screen(&host, &mut self.early_window, &error)));
+        if let Some(screen) = screen { hold_failed_startup(screen, &sender, &host); }
+        // A screen still up stops before the window goes: its painter holds it.
+        drop(host);
+        drop(sender);
+    }
+
+    fn launch_screen(&self, sender: &std::sync::Arc<PaintSender>) -> Option<loading::Loading> {
+        if !self.session.live || (self.session.server.name.is_some() && !self.session.server.frame) { return None; }
+        let (width, height) = self.size;
+        let started = loading::start(sender.clone(), width, height, world::LaunchFont::session().screen(), loading::profile_path());
+        if let Err(error) = &started {
+            romacs_vm::host::event_line("romacs-world", &serde_json::json!({"event": "loading-frame", "painted": false, "error": error}));
+        }
+        started.ok()
+    }
 }
 
 /// The evaluator's end, as the main thread gets it.
@@ -428,7 +417,7 @@ const FAILED_SIGNAL_LOOK: std::time::Duration = std::time::Duration::from_millis
 /// for at its start (`early_window`, not yet taken while the screen is
 /// up) is waited for as the session waits for it: one never made shows
 /// nothing either.
-fn failed_screen(host: &std::cell::RefCell<prompt::Shared>, early_window: &mut Option<crossbeam_channel::Receiver<Result<(), String>>>,
+fn failed_screen(host: &std::cell::RefCell<prompt::Shared>, early_window: &mut Option<Opening>,
                  error: &str) -> Option<loading::Loading> {
     // No screen to show: no wait for a window to show it in.
     host.borrow().loading.as_ref().filter(|loading| loading.shown())?;
@@ -442,7 +431,7 @@ fn failed_screen(host: &std::cell::RefCell<prompt::Shared>, early_window: &mut O
 
 /// Whether the window READY answers for was made within the 30 s the
 /// session would wait; a termination signal ends the wait.
-fn made(ready: &crossbeam_channel::Receiver<Result<(), String>>) -> bool {
+fn made(ready: &Opening) -> bool {
     let deadline = Instant::now() + std::time::Duration::from_secs(30);
     while Instant::now() < deadline && romacs_vm::host::termination_signal(true).is_none() {
         match ready.recv_timeout(FAILED_SIGNAL_LOOK) {
@@ -607,60 +596,19 @@ fn install_display_host(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn evaluate(
+    evaluator: &mut Evaluator,
     sender: &std::sync::Arc<PaintSender>,
-    display: &DisplaySelection,
-    floor: Option<usize>,
-    force_gc: bool,
-    g1: bool,
-    live: bool,
-    launch: startup::Launch,
-    mut width: u32,
-    mut height: u32,
-    load_user_init: bool,
-    quick: bool,
-    restored: Option<(Box<Vm>, world::Carry)>,
-    isolate_world: Option<(std::path::PathBuf, String)>,
-    // Why the world store could not be used, when it could not: said once
-    // the session is up.
-    store_problem: Option<String>,
-    // What both loops share, the launch screen with it: the caller keeps
-    // a failed startup's screen (`hold_failed_startup`).
+    boot: world::Boot,
     shared: &std::rc::Rc<std::cell::RefCell<prompt::Shared>>,
-    quit: Option<std::sync::Arc<romacs_vm::QuitSignal>>,
-    after_first_frame: Option<impl FnOnce() + 'static>,
-    serve: Option<String>,
-    serve_landing: bool,
-    // A server's window asked for at its start, ready when this answers:
-    // the caller's, taken by whichever waits for it (a window made after
-    // its waiter is dropped is destroyed), so a failed startup's screen
-    // can wait for it too.
-    early_window: &mut Option<crossbeam_channel::Receiver<Result<(), String>>>,
 ) -> Result<exit::Exit, String> {
-    let (mut vm, carry) = match restored {
-        Some((vm, carry)) => {
-            let mut vm = *vm;
-            vm.world_reinit();
-            // Its build's first Lisp error, first, whatever fails after it.
-            if let Err(error) = startup::first_noted_from_world(&mut vm) { eprintln!("romacs: world Lisp errors: {error}"); }
-            (vm, Some(carry))
-        }
-        None => (Vm::new(), None),
-    };
-    if let Some(quit) = quit { vm.share_quit_signal(quit); }
-    startup::mark_phase("vm");
-    // How this VM booted, which its worker isolates repeat (lisp/vm/isolate.el).
-    match (&carry, isolate_world, launch) {
-        (Some(_), Some((store, key)), _) => {
-            let compiled = romacs_vm::compiled_lisp::store_dir()
-                .map_or("nil".to_owned(), |dir| startup::lisp_string(&dir.display().to_string()));
-            vm.eval_source(&format!("(setq isolate-boot 'world isolate-world (cons {} {:?}) isolate-compiled-store {compiled})",
-                                    startup::lisp_string(&store.display().to_string()), key))?;
-        }
-        (_, _, startup::Launch::Loadup | startup::Launch::GnuOnly) => { vm.eval_source("(setq isolate-boot 'source)")?; }
-        _ => { vm.eval_source("(setq isolate-boot 'bare)")?; }
-    }
+    let cli::Session { launch, init, live, g1, force_gc, floor, .. } = evaluator.session;
+    let quick = init == cli::Init::Quick;
+    let load_user_init = init == cli::Init::User;
+    let cli::Server { ref name, landing: serve_landing, .. } = evaluator.session.server;
+    let (mut width, mut height) = evaluator.size;
+    let world::Boot { restored, isolate_world, store_problem, writable } = boot;
+    let (mut vm, carry) = world::initialize_vm(restored, isolate_world, evaluator.quit.take(), launch)?;
     // After the world's first Lisp error is taken: an engine that fails to
     // start ends a session whose screen shows that error first.
     let engine = std::rc::Rc::new(std::cell::RefCell::new(bundled_fonts::layout_engine()?));
@@ -673,7 +621,7 @@ fn evaluate(
     if live { vm.set_session_host(Some(Box::new(|code| std::panic::resume_unwind(Box::new(SessionEnd(code)))))); }
     let images = residency::Shared::default();
     let (native_ready, waker) = { let w = host_wait::HostWake::default(); (w.ready(), w.waker()) };
-    install_display_host(&mut vm, display, sender, images.clone(), waker.clone())?;
+    install_display_host(&mut vm, &evaluator.display, sender, images.clone(), waker.clone())?;
     if live {
         sender.on_render(waker.clone()); vm.set_background_wake(waker.clone()); vm.set_echo_area_host(true);
         romacs_vm::host::catch_termination_signals(waker.clone()).map_err(|e| e.to_string())?;
@@ -821,7 +769,7 @@ fn evaluate(
     }
     // A server listens before its first window, which a client asks for
     // (lisp/session/romacs-server.el); one that cannot listen ends here.
-    if let Some(name) = &serve {
+    if let Some(name) = name {
         host.borrow_mut().server = Some(prompt::ServerWindow { shown: false, size: (width, height), title: "romacs".into() });
         vm.eval_source(&format!("(progn (require 'romacs-server) (romacs-server-start {}))", startup::lisp_string(name)))
             .map_err(|error| format!("server {name}: {error}"))?;
@@ -840,7 +788,7 @@ fn evaluate(
     host.borrow_mut().trace = tracing().then(latency::Trace::default);
     // A window asked for at the server's start is the session's first: it
     // gets the first paint, as a session's window does.
-    let early = early_window.take().map(|ready| ready.recv_timeout(std::time::Duration::from_secs(30)).map_err(|e| e.to_string()).and_then(|r| r));
+    let early = evaluator.early_window.take().map(|ready| ready.recv_timeout(std::time::Duration::from_secs(30)).map_err(|e| e.to_string()).and_then(|r| r));
     if let Some(Err(error)) = &early { eprintln!("romacs: server window: {error}"); }
     if let (Some(Ok(())), Some(server)) = (&early, host.borrow_mut().server.as_mut()) { server.shown = true; }
     // The session's first paint takes the window from the launch screen.
@@ -859,7 +807,7 @@ fn evaluate(
     if live && shown { live_presentation.submitted(previous.presentation, Instant::now()); }
     if live && host.borrow().roots.active() { live_presentation.changed(); }
     let first = previous.presentation;
-    host.borrow_mut().on_launch(first, after_first_frame);
+    host.borrow_mut().on_launch(first, writable.map(|current| move || world::prune(current)));
     if live_presentation.first_settled(first) { host.borrow_mut().report_ready()?; }
     let (input_tx, input_rx) = std::sync::mpsc::sync_channel(1);
     // A live command's wait parks its turn, which this loop resumes when
