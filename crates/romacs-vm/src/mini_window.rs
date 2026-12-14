@@ -147,25 +147,16 @@ fn row_starts(text: &str, width: usize, wrap: LineWrap, rule: &WidthRule) -> Vec
     starts
 }
 
-/// How a string character displays with `ctl-arrow' at COLUMN: a tab as
-/// spaces to the next stop of TAB columns, other controls as ^X, a raw
-/// byte as \OOO.
-fn displayed(c: u32, column: usize, tab: usize, out: &mut String) {
+/// Leave tabs for row measurement and layout, which know the widths
+/// of the preceding glyphs. Show other controls as ^X and raw bytes as \OOO.
+fn displayed(c: u32, out: &mut String) {
     match c {
         0x0a => out.push('\n'),
-        0x09 => out.extend(std::iter::repeat_n(' ', tab - column % tab)),
+        0x09 => out.push('\t'),
         0x00..=0x1f | 0x7f => { out.push('^'); out.push(char::from_u32(c ^ 0x40).unwrap()); }
         0x3fff80..=0x3fffff => out.push_str(&format!("\\{:o}", c - 0x3fff00)),
         _ => out.push(char::from_u32(c).unwrap_or('\u{fffd}')),
     }
-}
-
-/// Push C as it displays at COLUMN onto OUT, counted by RULE; the column
-/// after it.
-fn push_displayed(c: u32, column: usize, rule: &WidthRule, out: &mut String) -> usize {
-    let start = out.len();
-    displayed(c, column, rule.tab, out);
-    out[start..].chars().fold(column, |x, ch| if ch == '\n' { 0 } else { x + rule.columns(ch as u32, x) })
 }
 
 impl Vm {
@@ -174,7 +165,6 @@ impl Vm {
     pub(super) fn splice_overlay_strings(&mut self, window: Value, buffer: Value, text: &str) -> Result<Spliced> {
         let mut out = Spliced::default();
         let mut copied = 0;
-        let rule = self.buffer_width_rule(buffer)?;
         // TEXT ends at ZV: an overlay past it is outside the accessible region.
         for (at, strings) in self.overlay_strings(window, buffer)?.into_iter().filter(|(at, _)| *at <= text.len()) {
             if at > copied {
@@ -184,7 +174,7 @@ impl Vm {
             copied = at;
             for string in strings {
                 let start = out.text.len();
-                self.splice_string(string, at, &rule, &mut out)?;
+                self.splice_string(string, at, &mut out)?;
                 out.segments.push(Segment { display: start, buffer: at, len: out.text.len() - start, string: true });
             }
         }
@@ -195,16 +185,12 @@ impl Vm {
         Ok(out)
     }
 
-    fn splice_string(&mut self, string: Value, at: usize, rule: &WidthRule, out: &mut Spliced) -> Result<()> {
+    fn splice_string(&mut self, string: Value, at: usize, out: &mut Spliced) -> Result<()> {
         let (face, cursor) = (self.known_symbol(crate::known::Known::Face), self.known_symbol(crate::known::Known::Cursor));
         let chars: Vec<u32> = self.str_view(string).ok_or("overlay string required")?.chars().collect();
-        // Columns count from the line's start, continuation rows included,
-        // as row_starts and x_produce_glyphs count them.
-        let line = out.text.rfind('\n').map_or(0, |n| n + 1);
-        let mut column = rule.string_columns(&out.text[line..]);
         for (i, c) in chars.into_iter().enumerate() {
             let start = out.text.len();
-            column = push_displayed(c, column, rule, &mut out.text);
+            displayed(c, &mut out.text);
             let value = self.property_textget(string, i as i64, face).map_err(crate::forwarded::fault_text)?;
             match out.string_faces.last_mut() {
                 Some((run, last)) if run.end == start && *last == value => run.end = out.text.len(),
@@ -360,21 +346,5 @@ mod tests {
         assert_eq!(row_starts("aaaaaaaaa\tbbbb", 10, LineWrap::Window, &WidthRule::plain(8)), vec![0, 9]);
         assert_eq!(row_starts("ab\tc", 10, LineWrap::Window, &WidthRule::plain(4)), vec![0]);
         assert_eq!(row_starts("abcdefghi\tc", 10, LineWrap::Window, &WidthRule::plain(4)), vec![0, 9]);
-    }
-
-    /// A string's TAB pads to the rule's next tab stop, counted in
-    /// columns, not bytes.
-    #[test]
-    fn string_tabs_stop_at_columns_of_the_tab_width() {
-        let pad = |prefix: &str, rule: &WidthRule| {
-            let mut out = prefix.to_string();
-            let column = push_displayed('\t' as u32, rule.string_columns(prefix), rule, &mut out);
-            push_displayed('X' as u32, column, rule, &mut out);
-            out[prefix.len()..].to_string()
-        };
-        assert_eq!(pad("Größe:", &WidthRule::plain(8)), "  X");
-        assert_eq!(pad("Größe:", &WidthRule::plain(4)), "  X");
-        assert_eq!(pad("ab", &WidthRule::plain(4)), "  X");
-        assert_eq!(pad("abcd", &WidthRule::plain(4)), "    X");
     }
 }
