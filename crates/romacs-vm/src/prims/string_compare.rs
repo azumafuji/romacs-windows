@@ -8,9 +8,8 @@ defsubr! { name = "compare-strings", gnu = "fns.c:361", effect = Reads,
 fn compare_strings(cx, first: Value, from: Value, to: Value, second: Value,
                    other_from: Value, other_to: Value; optional fold: Value) {
     let (length, other_length) = (chars(cx, first)?, chars(cx, second)?);
-    let (start, end) = bounds(first, from, to, length)?;
-    let (other_start, other_end) = bounds(second, other_from, other_to, other_length)?;
-    let (a, b) = (Span { text: first, start, end }, Span { text: second, start: other_start, end: other_end });
+    let a = span(first, from, to, length)?;
+    let b = span(second, other_from, other_to, other_length)?;
     let (order, matched) = cx.compare_text(a, b, fold != Value::NIL)?;
     match order {
         Ordering::Equal => Ok(Value::TRUE),
@@ -24,33 +23,16 @@ pub(super) fn chars(cx: &Leaf<'_>, string: Value) -> std::result::Result<usize, 
     cx.string_chars(string).ok_or_else(|| Fault::Wrong("stringp", string))
 }
 
-fn bounds(
-    string: Value,
-    from: Value,
-    to: Value,
-    length: usize,
-) -> std::result::Result<(usize, usize), Fault> {
+/// GNU clips the end before checking the range and reports the clipped value on error.
+fn span(text: Value, from: Value, to: Value, length: usize) -> Result<Span, Fault> {
     let size = crate::coordinates::text_count(length);
-    let position = |value: Value, default| {
-        if value == Value::NIL {
-            return Ok(default);
-        }
-        let n = value
-            .integer_value()
-            .ok_or_else(|| Fault::Wrong("integerp", value))?;
-        Ok(if n < 0 { n + size } else { n })
-    };
-    let end = if to.integer_value().is_some_and(|n| n > size) {
+    let to = if to.integer_value().is_some_and(|n| n > size) {
         super::checked_fixnum(size)?
     } else {
         to
     };
-    let start = position(from, 0)?;
-    let finish = position(end, size)?;
-    match (usize::try_from(start), usize::try_from(finish)) {
-        (Ok(start), Ok(finish)) if start <= finish && finish <= length => Ok((start, finish)),
-        _ => Err(Fault::Range3(string, from, end)),
-    }
+    let range = crate::prim::leaf::substring_range(text, from, to, length)?;
+    Ok(Span { text, start: range.start, end: range.end })
 }
 
 /// The order of the first LENGTH characters of the strings A and B, and

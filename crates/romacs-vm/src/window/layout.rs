@@ -638,10 +638,7 @@ impl Vm {
         let index = values.len();
         values.push(v);
         let w = self.window(v)?;
-        let normal_lines = match self.object_if(w.normal_lines) {
-            Some(Object::Float(lines)) => Some(*lines),
-            _ => w.normal_lines.integer_value().map(|n| crate::numbers::bignum_ops::NumRef::Fix(n).to_f64()),
-        };
+        let normal_lines = self.number_value(w.normal_lines);
         let mut children = Vec::with_capacity(w.children.len());
         for &c in &w.children {
             children.push(self.build_plan_node(c, values)?);
