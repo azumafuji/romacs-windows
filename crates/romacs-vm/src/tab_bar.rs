@@ -6,7 +6,7 @@
 //! its characters use, all the frame's own. Its row is the frame's own
 //! too: the Lisp that makes it runs with the frame selected, as xdisp.c
 //! `update_tab_bar` selects it (`with_frame_selected`).
-use crate::{Result, Value, Vm, data::Object};
+use crate::{Result, Value, Vm, data::Object, display::FaceTable};
 use std::collections::{HashMap, hash_map::Entry};
 use romacs_layout_input::{FaceHandle, FaceRun, TabBarSnapshot, TextSlice};
 
@@ -38,26 +38,12 @@ impl Vm {
         };
         let named = self.tab_bar_names(row, face, &text)?;
         let ft = self.face_table(&table);
-        let base_name = if self.named(ft, "tab-bar").is_some() { "tab-bar" } else { "default" };
-        let base = self.named(ft, base_name).ok_or("tab-bar face required")?;
-        let mut faces = vec![ft.face(base)];
-        let mut handles = HashMap::new();
-        let mut face_runs = vec![];
-        for (i, (start, name)) in named.iter().enumerate() {
-            let end = named.get(i + 1).map_or(text.len(), |next| next.0);
-            let Some(handle) = name.as_deref().and_then(|name| self.band_face(ft, name, base_name)) else { continue };
-            let local = match handles.entry(handle.0) {
-                Entry::Occupied(entry) => *entry.get(),
-                Entry::Vacant(entry) => {
-                    let id = u32::try_from(faces.len()).map_err(|_| "too many tab bar faces")?;
-                    faces.push(ft.face(handle));
-                    *entry.insert(FaceHandle(id))
-                }
-            };
-            if *start < end { face_runs.push(FaceRun { bytes: *start..end, face: local }); }
-        }
-        Ok(Some(TabBarSnapshot { height: lines * self.window_state.line, text: TextSlice { extends: vec![], utf8: text, face_runs, raw: vec![] },
-                                 face: FaceHandle(0), faces }))
+        let (base_name, base) = ["tab-bar", "default"].into_iter()
+            .find_map(|name| self.named(ft, name).map(|h| (name, h))).ok_or("tab-bar face required")?;
+        let runs = named.into_iter().map(|(start, name)| {
+            (start, name.and_then(|name| self.band_face(ft, &name, base_name)))
+        });
+        tab_row(lines * self.window_state.line, text, ft, base, runs).map(Some)
     }
 
     /// Each run of a named face in byte order. Property starts advance in
@@ -77,6 +63,31 @@ impl Vm {
         }
         Ok(named)
     }
+}
+
+/// Keep the base first and copy each used face from the frame only once.
+/// A caption with no named face still ends the run that precedes it.
+fn tab_row(height: u32, utf8: String, table: &FaceTable, base: FaceHandle,
+           runs: impl Iterator<Item = (usize, Option<FaceHandle>)>) -> Result<TabBarSnapshot> {
+    let mut faces = vec![table.face(base)];
+    let mut handles = HashMap::new();
+    let mut face_runs = vec![];
+    let mut runs = runs.peekable();
+    while let Some((start, handle)) = runs.next() {
+        let Some(handle) = handle else { continue };
+        let end = runs.peek().map_or(utf8.len(), |next| next.0);
+        let face = match handles.entry(handle.0) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => {
+                let id = u32::try_from(faces.len()).map_err(|_| "too many tab bar faces")?;
+                faces.push(table.face(handle));
+                *entry.insert(FaceHandle(id))
+            }
+        };
+        if start < end { face_runs.push(FaceRun { bytes: start..end, face }); }
+    }
+    let text = TextSlice { extends: vec![], utf8, face_runs, raw: vec![] };
+    Ok(TabBarSnapshot { height, text, face: FaceHandle(0), faces })
 }
 
 #[cfg(test)]

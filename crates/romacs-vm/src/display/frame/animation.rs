@@ -1,5 +1,5 @@
 //! Freeze Lisp text animations against the same window positions as the frame.
-use crate::{Result, Value, Vm, coordinates::{CharOffset, text_count}, data::Object, prim::Leaf};
+use crate::{Result, Value, Vm, annotations::AnnotatedBuffer, coordinates::{CharOffset, text_count}, data::Object};
 use romacs_display_protocol::text_animation::{MarkStyle, TextAnimation, TextAnimationKind};
 
 fn natural(value: Value) -> Result<u64> {
@@ -39,24 +39,23 @@ impl Vm {
         for entry in self.list_values(list)? {
             let fields = self.list_values(entry)?;
             let [key, window, buffer, start, cols, rows, fps, moving, kind] = fields[..] else { return Err("bad text animation entry".into()) };
-            let shown = match self.object_if(window) {
-                Some(Object::Window(w)) => w.buffer == buffer,
-                _ => false,
-            };
-            if !shown { continue; }
+            let Some(Object::Window(w)) = self.object_if(window) else { continue };
+            if w.buffer != buffer { continue; }
             let rows = extent(rows)?;
             // A marker of the caller's, read as this frame freezes: one
             // detached or in another buffer places nothing.
             let start = if let Some(position) = start.integer_value() { position } else {
-                if self.marker(start)?.buffer != buffer { continue; }
-                let Some(position) = self.marker_position_value(start)?.integer_value() else { continue };
+                let marker = self.marker(start)?;
+                if marker.buffer != buffer { continue; }
+                let Some(position) = self.attached_position(marker)? else { continue };
                 position
             };
-            let (byte, top, in_view) = self.text_animation_row(window, start, rows)?;
+            let window = w.id;
+            let window_rows = w.height / self.window_state.line.max(1);
+            let window_start = self.marker_position_value(w.start)?.integer_value().unwrap_or(1);
+            let text = self.shown_text(buffer).map_err(|_| "buffer required")?;
+            let (byte, top, in_view) = animation_row(text, start, rows, window_start, window_rows)?;
             let kind = self.text_animation_kind(kind)?;
-            // Keyed by animation and window: each window showing one has its
-            // own motion.
-            let window = self.window(window)?.id;
             // A working thread, or a kind drawn over the text, is placed by
             // the host where its layout lays START: a byte of the text it published.
             let anchor = if matches!(kind, TextAnimationKind::Logo { .. }) { None } else {
@@ -79,15 +78,12 @@ impl Vm {
         let working = self.intern("working");
         Ok(match self.list_values(kind)?[..] {
             [head, cell_aspect, epoch, ref ribbon @ ..] if head == logo && ribbon.len() <= 1 => {
-                let cell_aspect = Leaf::new(self).number_value(cell_aspect).ok_or("number required")?;
+                let cell_aspect = self.number_value(cell_aspect).ok_or("number required")?;
                 // Its colours are faces, so the landing follows the theme.
                 let colours = romacs_display_protocol::text_animation::LogoColours {
                     mark: self.display_face("romacs-landing-mark")?.foreground,
                     word: self.display_face("romacs-landing-word")?.foreground,
-                    ribbon: ribbon.first().map(|face| {
-                        let name = self.symbol_name_of(*face).ok_or("face symbol required")?;
-                        self.display_face(&name).map(|f| f.foreground)
-                    }).transpose()?,
+                    ribbon: ribbon.first().map(|&face| self.face_colour(face)).transpose()?,
                 };
                 TextAnimationKind::Logo { cell_aspect, epoch: natural(epoch)?, colours }
             }
@@ -115,7 +111,7 @@ impl Vm {
     /// ACCENT-FACE), STYLE `glitch', `fade' or `spin'; (rule-sweep EPOCH
     /// FACE ACCENT-FACE LOOPING); (flash EPOCH FACE DURATION-MS), 240 ms
     /// when DURATION-MS is nil; (beacon EPOCH FACE).  None for another.
-    fn text_overlay_kind(&mut self, items: &[Value]) -> Result<Option<TextAnimationKind>> {
+    fn text_overlay_kind(&self, items: &[Value]) -> Result<Option<TextAnimationKind>> {
         let Some((&head, args)) = items.split_first() else { return Ok(None) };
         let head = self.symbol_name_of(head).unwrap_or_default();
         Ok(Some(match (head.as_str(), args) {
@@ -139,31 +135,26 @@ impl Vm {
         }))
     }
     /// FACE's foreground as this frame freezes, FACE a face symbol.
-    fn face_colour(&mut self, face: Value) -> Result<[u8; 3]> {
+    fn face_colour(&self, face: Value) -> Result<[u8; 3]> {
         let face = self.symbol_name_of(face).ok_or("face symbol required")?;
         Ok(self.display_face(&face)?.foreground)
     }
-    /// START's buffer byte and row relative to the window start, and
-    /// whether any of the block's ROWS is visible. Count just enough
-    /// newlines to decide visibility.
-    fn text_animation_row(&mut self, window: Value, start: i64, rows: u32) -> Result<(usize, i32, bool)> {
-        let w = self.window(window)?;
-        let (buffer, marker) = (w.buffer, w.start);
-        let window_rows = w.height / self.window_state.line.max(1);
-        let window_start = self.marker_position_value(marker)?.integer_value().unwrap_or(1);
-        let Ok(b) = self.shown_text(buffer) else { return Err("buffer required".into()) };
-        let byte = |pos: i64| {
-            let at = CharOffset::from_position(pos.max(1)).unwrap_or(CharOffset(b.len_chars()));
-            b.byte_of_char(CharOffset(at.0.min(b.len_chars()))).map(|b| b.0)
-        };
-        let at = byte(start)?;
-        let first = byte(window_start)?;
-        let limit = rows.max(window_rows) as usize;
-        let lines = text_count(crate::window::newlines(b, at.min(first), at.max(first), limit));
-        let top = if start <= window_start { -lines } else { lines };
-        let visible = -top < i64::from(rows) && top < i64::from(window_rows);
-        Ok((at, i32::try_from(top).map_err(|_| "text animation row out of range")?, visible))
-    }
+}
+
+/// START's byte and row relative to the window start, and whether any
+/// row is visible. Count just enough newlines to decide visibility.
+fn animation_row(b: &AnnotatedBuffer, start: i64, rows: u32, window_start: i64, window_rows: u32) -> Result<(usize, i32, bool)> {
+    let byte = |pos: i64| {
+        let at = CharOffset::from_position(pos.max(1)).unwrap_or(CharOffset(b.len_chars()));
+        b.byte_of_char(CharOffset(at.0.min(b.len_chars()))).map(|b| b.0)
+    };
+    let at = byte(start)?;
+    let first = byte(window_start)?;
+    let limit = rows.max(window_rows) as usize;
+    let lines = text_count(crate::window::newlines(b, at.min(first), at.max(first), limit));
+    let top = if start <= window_start { -lines } else { lines };
+    let visible = -top < i64::from(rows) && top < i64::from(window_rows);
+    Ok((at, i32::try_from(top).map_err(|_| "text animation row out of range")?, visible))
 }
 
 #[cfg(test)]

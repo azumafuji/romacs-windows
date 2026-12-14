@@ -41,8 +41,7 @@ pub struct HostFrame<'a> {
 pub(super) fn paint(vm: &mut Vm, started: std::time::Instant, frame: Result<romacs_layout_input::FrameSnapshot>) -> Result<()> {
     let frame = frame?;
     let snapshot = crate::host::monotonic().saturating_duration_since(started);
-    let selected = vm.selected_window_value()?;
-    let selected = vm.window(selected)?.id;
+    let selected = vm.selected_window_id()?;
     let minibuffer = vm.window(vm.mini_window())?.id;
     let text_animations = vm.text_animations()?;
     let typing = vm.typing_picture(&frame);
