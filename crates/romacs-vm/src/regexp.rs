@@ -1457,7 +1457,7 @@ impl Vm {
             probing: true,
         };
         if !ARMED.with(|cell| cell.replace(armed)).probing {
-            regex::host::set_quit_probe(Some(regexp_quit_probe));
+            let _ = regex::host::set_quit_probe(Some(regexp_quit_probe));
         }
         ArmedQuit(true)
     }
