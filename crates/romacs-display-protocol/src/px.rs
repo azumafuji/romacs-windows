@@ -77,6 +77,17 @@ pub fn extent64(value: f64) -> u32 {
     value as u32
 }
 
+/// Truncate a signed pixel measurement toward zero, saturating at the
+/// bounds of `i64`. NaN gives zero.
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "integer font metrics and offsets drop fractional pixels and saturate"
+)]
+pub fn truncate(value: f32) -> i64 {
+    value as i64
+}
+
 /// Round to the nearest pixel, breaking ties away from zero.
 /// Saturate at the bounds of `i32` and map NaN to zero.
 #[must_use]
@@ -102,7 +113,19 @@ pub fn cells(v: f32) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{cells, extent, extent64, whole};
+    use super::{cells, extent, extent64, truncate, whole};
+
+    #[test]
+    fn signed_measurements_truncate_toward_zero_and_saturate() {
+        assert_eq!(truncate(3.75), 3);
+        assert_eq!(truncate(-3.75), -3);
+        assert_eq!(truncate(-0.75), 0);
+        assert_eq!(truncate(f32::MAX), i64::MAX);
+        assert_eq!(truncate(f32::MIN), i64::MIN);
+        assert_eq!(truncate(f32::INFINITY), i64::MAX);
+        assert_eq!(truncate(f32::NEG_INFINITY), i64::MIN);
+        assert_eq!(truncate(f32::NAN), 0);
+    }
 
     #[test]
     fn extents_truncate_and_saturate_without_rounding() {
