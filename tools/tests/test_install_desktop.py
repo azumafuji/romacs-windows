@@ -48,10 +48,11 @@ class DesktopInstallTests(unittest.TestCase):
             root = Path(temporary)
             theme = root / 'icons/hicolor'
             (theme / 'scalable/apps').mkdir(parents=True)
+            os.utime(theme, (1, 1))
             for replace in (False, True):
-                os.utime(theme, (1, 1))
+                previous = int(theme.stat().st_mtime)
                 installer.install(root, root / 'applications', replace=replace)
-                self.assertGreater(theme.stat().st_mtime, 1)
+                self.assertGreater(int(theme.stat().st_mtime), previous)
 
     def test_packaged_runtime_tracks_switches_and_preserves_server_launcher(self):
         with tempfile.TemporaryDirectory() as temporary:

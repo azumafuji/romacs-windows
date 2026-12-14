@@ -268,11 +268,12 @@ class InstallTests(unittest.TestCase):
         data = self.root / 'desktop data'
         theme = data / 'icons/hicolor'
         (theme / 'scalable/apps').mkdir(parents=True)
+        os.utime(theme, (1, 1))
         for action in ('--no-cef', '--no-cef', '--uninstall'):
-            os.utime(theme, (1, 1))
+            previous = int(theme.stat().st_mtime)
             run = self.run_script(action, env_extra={'XDG_DATA_HOME': str(data)})
             self.assertEqual(run.returncode, 0, run.stderr)
-            self.assertGreater(theme.stat().st_mtime, 1, action)
+            self.assertGreater(int(theme.stat().st_mtime), previous, action)
 
     def test_upgrade_moves_legacy_desktop_files_to_xdg(self):
         xdg = self.root / 'desktop data'
@@ -282,9 +283,14 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.run_script('--no-cef').returncode, 0)
         expected = {p: (old / p).read_bytes() for p in files}
         stubs = self.root / 'interrupt'
-        stub(stubs, 'update-desktop-database', 'kill -INT $PPID\n')
+        stub(stubs, 'update-desktop-database',
+             'stat -c %Y "$HOME/.local/share/icons/hicolor" "$XDG_DATA_HOME/icons/hicolor" >before\n'
+             'kill -INT $PPID\n')
         run = self.run_script('--no-cef', path=f'{stubs}{os.pathsep}{self.base_path}', env_extra=env)
         self.assertEqual(run.returncode, 130, run.stderr)
+        before = (self.root / 'before').read_text().splitlines()
+        for data_home, stamp in zip((old, xdg), before, strict=True):
+            self.assertGreater(int((data_home / 'icons/hicolor').stat().st_mtime), int(stamp))
         for path, data in expected.items():
             self.assertEqual((old / path).read_bytes(), data)
             self.assertFalse((xdg / path).exists())
