@@ -1550,13 +1550,15 @@ impl Vm {
             romacs_store::Dir::Forward => (bytes.start.0, bytes.end.0),
             romacs_store::Dir::Backward => (bytes.end.0, bytes.start.0),
         };
-        let mut unset = None;
+        let (mut unset, mut steps) = (None, 0u32);
         'walk: loop {
             let active: Vec<_> = keys.iter().filter_map(|&k| {
                 let sk = crate::store_val::store_key(k);
                 runs.has_prop_key(sk).then_some((k, sk))
             }).collect();
             while match dir { romacs_store::Dir::Forward => cur < limit, romacs_store::Dir::Backward => cur > limit } {
+                steps = steps.wrapping_add(1);
+                if steps.is_multiple_of(1024) && self.native_stop_due() { return Ok(RunWalk::ByPosition); }
                 let (span, values) = self.step_key_run(runs, dir, cur, limit, &active);
                 if !looked_up && !values.iter().any(|(k, _)| *k == name) {
                     looked_up = true;
@@ -1806,8 +1808,11 @@ impl Vm {
         {
             return Value::integer(match found { Some(b) => self.property_query_scalar(object, b)?, None => bound }).map_err(Fault::Error);
         }
-        let mut at = bytes.start;
-        while at < bytes.end && self.object_prop_runs(object).is_some() {
+        if self.object_prop_runs(object).is_none() { return Value::integer(bound).map_err(Fault::Error); }
+        let (mut at, mut steps) = (bytes.start, 0u32);
+        while at < bytes.end {
+            if steps.is_multiple_of(1024) { self.native_poll()?; }
+            steps = steps.wrapping_add(1);
             let next = self.property_next_text_boundary(object, at, bytes.end);
             let scalar = self.property_query_scalar(object, next)?;
             if next >= bytes.end || scalar >= bound { break; }
