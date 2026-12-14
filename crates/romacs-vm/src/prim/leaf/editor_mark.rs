@@ -13,6 +13,27 @@ impl Vm {
 }
 
 impl Leaf<'_> {
+    /// GNU `marker_position`: `None` if V is not a marker, `Some(None)`
+    /// if it points nowhere, else its 1-based character position.
+    pub fn marker_position(&self, v: Value) -> Option<Option<i64>> {
+        if !matches!(self.vm.object_if(v), Some(data::Object::Marker(_))) {
+            return None;
+        }
+        Some(self.vm.marker_position_value(v).ok().and_then(|p| p.integer_value()))
+    }
+
+    /// The marker’s position, or its last position when detached.
+    pub fn marker_last_position(&mut self, marker: Value) -> Out {
+        let last = match self.vm.object_if(marker) {
+            Some(data::Object::Marker(m)) => m.last_position,
+            _ => return Err(Fault::Wrong("markerp", marker)),
+        };
+        match self.vm.marker_position_value(marker).map_err(Fault::Error)? {
+            Value::NIL => Value::integer(last).map_err(Fault::Error),
+            position => Ok(position),
+        }
+    }
+
     pub(crate) fn editor_mark_marker(&mut self) -> Out {
         let buffer = self.current_buffer()?;
         if let Some(marker) = self.vm.buffer_mark_value(buffer) { return Ok(marker); }
