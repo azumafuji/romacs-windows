@@ -117,8 +117,8 @@ impl Vm {
         for group in groups {
             let Some((start, end)) = *group else { continue };
             for position in [start, end] {
-                let clamped = (position as i64).clamp(1, z as i64 + 1) as usize - 1;
-                let byte = text.read().byte_of_char(CharOffset(clamped))?.0;
+                let clamped = CharOffset::clipped(crate::regexp::register_position(position), z);
+                let byte = text.read().byte_of_char(clamped)?.0;
                 let anchor = self.anchor_ids.allocate(PIN_ORIGIN);
                 text.set_marker(anchor, byte, Bias::Left)?;
                 pins.push(anchor);
@@ -162,9 +162,9 @@ impl Vm {
         if let Ok(mut text) = self.text_mut(buffer)
             && let Some(pos) = text.remove_marker(first)
         {
-            out.push(pos as u32);
+            out.push(u32::try_from(pos).ok()?);
             for &pin in rest {
-                out.push(text.remove_marker(pin)? as u32);
+                out.push(u32::try_from(text.remove_marker(pin)?).ok()?);
             }
             return self.live_buffer_value(buffer).then_some(buffer);
         }
@@ -174,7 +174,7 @@ impl Vm {
             .find(|&other| self.marker_anchors(other).is_ok_and(|a| a.resolve(first).is_some()))?;
         let mut text = self.text_mut(owner).ok()?;
         for &pin in pins {
-            out.push(text.remove_marker(pin)? as u32);
+            out.push(u32::try_from(text.remove_marker(pin)?).ok()?);
         }
         self.live_buffer_value(owner).then_some(owner)
     }
@@ -182,7 +182,7 @@ impl Vm {
     /// AT, offsets in BUFFER's text, as one-based positions.
     fn match_positions(&self, buffer: Value, at: &mut [u32]) -> Result<()> {
         let Object::Buffer(t) = self.object(buffer)? else {
-            at.iter_mut().for_each(|byte| *byte += 1);
+            for byte in at { *byte += 1; }
             return Ok(());
         };
         for byte in at {
@@ -198,12 +198,12 @@ impl Vm {
     fn set_saved_groups(&mut self, saved: Saved, buffer: Value, positions: &[u32]) {
         let slot = self.names["#:vm2-match-buffer"];
         self.set_var(slot, buffer);
-        let crate::mutator::Mutator { regexp, match_saves: saves, .. } = &mut self.mutator;
+        let crate::mutator::Mutator { regexp, match_saves, .. } = &mut self.mutator;
         let (groups, succeeded) = (&mut regexp.groups, &mut regexp.succeeded);
         *succeeded = true;
         if groups.len() < saved.len { groups.resize(saved.len, None); }
         let mut at = positions.chunks(2).map(|pair| (pair[0] as usize, pair[1] as usize));
-        for (register, &group) in groups.iter_mut().zip(&saves.groups[saved.start..]) {
+        for (register, &group) in groups.iter_mut().zip(&match_saves.groups[saved.start..]) {
             *register = match (saved.held, group) {
                 (_, None) => None,
                 (Held::Numbers, kept) => kept,
@@ -211,6 +211,6 @@ impl Vm {
             };
         }
         groups[saved.len..].fill(None);
-        saves.groups.truncate(saved.start);
+        match_saves.groups.truncate(saved.start);
     }
 }

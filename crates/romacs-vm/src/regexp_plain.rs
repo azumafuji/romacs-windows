@@ -46,7 +46,7 @@ thread_local! {
 const FILE_NAME_PATTERNS: usize = 64;
 
 impl Vm {
-    #[inline(always)]
+    #[inline]
     fn regexp_plain_slot(&self, pattern: Value, posix: bool, key: Translation) -> Option<usize> {
         let view = self.str_view(pattern).filter(|view| self.regexp_spaces_unset(view.bytes()))?;
         let multibyte = view.is_multibyte();
@@ -130,7 +130,7 @@ impl Vm {
     /// the constant `DefaultSyntaxLookup`; set for a search of MULTIBYTE
     /// text. None leaves the search to the full path, which compiles and
     /// caches as before.
-    #[inline(always)]
+    #[inline]
     pub(super) fn regexp_plain_hit(&mut self, pattern: Value, posix: bool, key: Translation, multibyte: bool)
         -> Option<PatternId> {
         let slot = self.regexp_plain_slot(pattern, posix, key)?;

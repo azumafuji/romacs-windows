@@ -70,8 +70,12 @@ pub(crate) fn ceil_boundary(text: &Text, cur: &mut Cursor<'_>, low: usize, high:
 }
 
 fn rebase_regs(mut regs: MatchRegisters, base: usize) -> MatchRegisters {
-    for s in &mut regs.start { if *s >= 0 { *s += base as i64; } }
-    for e in &mut regs.end { if *e >= 0 { *e += base as i64; } }
+    let base = crate::coordinates::text_count(base);
+    for offsets in [&mut regs.start, &mut regs.end] {
+        for offset in offsets {
+            if *offset >= 0 { *offset += base; }
+        }
+    }
     regs
 }
 
