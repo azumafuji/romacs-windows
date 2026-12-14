@@ -4,10 +4,10 @@
 //! builder is open, which holds collection (`Vm::function`), so it neither
 //! moves nor is freed under the compiler.
 mod bindings;
+mod calls;
 mod control;
 
-use super::{Builder, Form, GeneratedName, Known, Name, Op, Result, Value, Vm, eval_depth, expand, let_forms, prim, sealed};
-use crate::data::Object;
+use super::{Builder, Form, GeneratedName, Known, Name, Op, Result, Value, Vm, eval_depth, expand, let_forms, prim};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Node<'a> {
@@ -154,13 +154,6 @@ impl Vm {
 }
 
 impl Vm {
-    /// Whether NODE is a number constant.
-    fn node_is_number(&self, node: Node<'_>) -> bool {
-        match node {
-            Node::F(form) => matches!(form, Form::Int(_) | Form::Float(_)),
-            Node::V(value) => value.tag() == 1 || matches!(self.object_if(value), Some(Object::Float(_))),
-        }
-    }
     /// The tree form of the list WHOLE, for a shape only the tree compiler
     /// handles: compiled from its tree, converted once if it is a datum.
     fn expr_converted(&mut self, b: &mut Builder, whole: Node<'_>) -> Result<usize> {
@@ -265,11 +258,7 @@ impl Vm {
         if prim::prims::special_forms::special_form_min(head).is_none()
             && let Some(form) = self.special_form_alias(head)
         {
-            let mut aliased = vec![Form::Sym(form)];
-            for &item in rest {
-                aliased.push(self.node_form(item)?);
-            }
-            return self.expr(b, &Form::List(aliased));
+            return self.call_alias(b, form, rest);
         }
         match (head, rest) {
             ("save-excursion", _) => self.save_excursion(b, rest),
@@ -435,111 +424,6 @@ impl Vm {
             }
         }
     }
-    /// Source lambdas can encounter a definition mid-call. A plain load
-    /// form keeps its loader guard, and artifacts keep byte-code order.
-    fn defer_void_call(&self, b: &Builder) -> bool {
-        !self.mutator.compiling_unit && (!b.loader_order || self.mutator.defer_expansion_errors)
-    }
-
-    fn late_call(&mut self, b: &mut Builder, whole: Node<'_>, slot: usize) -> Result<usize> {
-        self.record_late(slot);
-        if self.mutator.reached_head.take_if(|head| *head == slot).is_none() {
-            return self.reach_thunk(b, whole);
-        }
-        // This thunk is itself retryable on a cell change. Signal now
-        // without even expanding an argument of the missing function.
-        let r = b.reg();
-        b.emit(Op::Direct(r, slot, b.next, 0));
-        Ok(r)
-    }
-
-    /// A call of the function named HEAD on REST's values.
-    fn expr_plain_call(&mut self, b: &mut Builder, whole: Node<'_>, head: &str, rest: &[Node<'_>]) -> Result<usize> {
-        if matches!(head, "lambda" | "defun") {
-            return Err(format!("invalid or unsupported {head}"));
-        }
-        let (target, args) = if head == "funcall" {
-            if rest.is_empty() {
-                return Err("funcall needs a function".into());
-            }
-            (Some(self.expr_node(b, rest[0])?), &rest[1..])
-        } else {
-            (None, rest)
-        };
-        // GNU compiles these calls to a byte code that never reads
-        // the function cell; so does Romacs (sealed.rs, VM2-SEALED1).
-        // byte-opt.el's `byte-optimize-plus' and its siblings:
-        // (OP x y z) of arguments it cannot fold is (OP (OP x y) z),
-        // two byte codes.
-        if target.is_none() && args.len() == 3 && matches!(head, "+" | "-" | "*" | "min" | "max")
-            && sealed::target(head, 2).is_some()
-            && !args.iter().any(|&a| self.node_is_number(a))
-        {
-            let inner = Form::List(vec![Form::Sym(head.into()), self.node_form(args[0])?, self.node_form(args[1])?]);
-            return self.expr(b, &Form::List(vec![Form::Sym(head.into()), inner, self.node_form(args[2])?]));
-        }
-        let sealed = target.is_none() && sealed::target(head, args.len()).is_some();
-        let loader_guard = if target.is_none() && !sealed {
-            let slot = self.slot(head);
-            if self.function_void(slot) && self.defer_void_call(b) {
-                return self.late_call(b, whole, slot);
-            }
-            (b.loader_order && self.function_void(slot)).then(|| self.void_cell_guard(b, slot))
-        } else {
-            None
-        };
-        // Reserve consecutive argument registers before compiling nested calls.
-        let start = b.next;
-        b.next += args.len();
-        let oclosure = head == "oclosure--fix-type" && args.len() == 2
-            && self.node_list_head_is(args[0], "ignore");
-        for (i, &f) in args.iter().enumerate() {
-            let r = if oclosure && i == 1 { self.oclosure_node(b, f)? } else { self.expr_node(b, f)? };
-            b.emit(Op::Move(start + i, r));
-        }
-        let r = b.reg();
-        if let Some(f) = target {
-            b.emit(Op::Call(r, f, start, args.len()));
-        } else if sealed {
-            b.emit(Op::Sealed(r, self.slot(head), start, args.len()));
-        } else {
-            // GNU's Bcall (bytecode.c): the arguments first, then the
-            // function cell.
-            let slot = self.slot(head);
-            b.emit(Op::Direct(r, slot, start, args.len()));
-        }
-        if let Some(after) = loader_guard {
-            b.code[after] = Op::Jump(b.code.len());
-        }
-        Ok(r)
-    }
-    /// The call of HEAD's function on the values in registers ARGS, as
-    /// `expr_plain_call` emits a call of a defined function.
-    fn call_registers(&mut self, b: &mut Builder, head: &str, args: &[usize]) -> usize {
-        let sealed = sealed::target(head, args.len()).is_some();
-        let loader_guard = if !sealed && b.loader_order && self.names.get(head).is_none_or(|&slot| self.function_void(slot)) {
-            let slot = self.slot(head);
-            Some(self.void_cell_guard(b, slot))
-        } else {
-            None
-        };
-        let start = b.next;
-        b.next += args.len();
-        for (i, &arg) in args.iter().enumerate() {
-            b.emit(Op::Move(start + i, arg));
-        }
-        let r = b.reg();
-        let slot = self.slot(head);
-        if sealed {
-            b.emit(Op::Sealed(r, slot, start, args.len()));
-        } else {
-            b.emit(Op::Direct(r, slot, start, args.len()));
-        }
-        if let Some(after) = loader_guard {
-            b.code[after] = Op::Jump(b.code.len());
-        }
-        r
-    }
     pub(super) fn constant(b: &mut Builder, value: Value) -> usize {
         let r = b.reg();
         b.emit(Op::Const(r, value));
@@ -572,12 +456,10 @@ impl Vm {
                 // eval.c defvar: declared before the value, for self-references.
                 self.call_registers(b, "internal--define-uninitialized-variable", &[quoted, doc]);
                 let bound = self.call_registers(b, "#:vm2-defvar-boundp", &[quoted]);
-                let unbound = b.emit(Op::Unless(bound, 0));
-                let done = b.emit(Op::Jump(0));
-                b.code[unbound] = Op::Unless(bound, b.code.len());
+                let done = b.jump_if_true(bound);
                 let value = self.expr_node(b, args[1])?;
                 self.call_registers(b, "#:vm2-defvar-set-default", &[quoted, value]);
-                b.code[done] = Op::Jump(b.code.len());
+                b.finish_jump(done);
             }
         } else {
             b.local_specials.insert(name);
@@ -621,49 +503,6 @@ impl Vm {
         let start = i + usize::from(iform.is_some());
         let executable = if body.len() == start { &nil[..] } else { &body[start..] };
         self.closure_tail(b, params, doc, iform.as_ref(), executable, false)
-    }
-    /// `oclosure_argument` for a node.
-    fn oclosure_node(&mut self, b: &mut Builder, node: Node<'_>) -> Result<usize> {
-        match node {
-            Node::F(form) => self.oclosure_argument(b, form),
-            Node::V(_) => {
-                let form = self.node_form(node)?;
-                self.oclosure_argument(b, &form)
-            }
-        }
-    }
-}
-
-impl Vm {
-    /// A call headed by a symbol no name reaches, uninterned or of another
-    /// obarray: the same call as a named head's, by its slot. GNU `eval_sub`
-    /// reads its function cell like any symbol's.
-    fn generated_call(&mut self, b: &mut Builder, whole: Node<'_>, id: GeneratedName, args: &[Node<'_>]) -> Result<usize> {
-        let slot = self.generated_symbol(id).index(7)? - 1;
-        if let Some(form) = self.special_form_alias_at(slot) {
-            let mut aliased = vec![Form::Sym(form)];
-            for &arg in args {
-                aliased.push(self.node_form(arg)?);
-            }
-            return self.expr(b, &Form::List(aliased));
-        }
-        let void = self.function_void(slot);
-        if void && self.defer_void_call(b) {
-            return self.late_call(b, whole, slot);
-        }
-        let guard = if b.loader_order && void { Some(self.void_cell_guard(b, slot)) } else { None };
-        let start = b.next;
-        b.next += args.len();
-        for (i, &f) in args.iter().enumerate() {
-            let r = self.expr_node(b, f)?;
-            b.emit(Op::Move(start + i, r));
-        }
-        let r = b.reg();
-        b.emit(Op::Direct(r, slot, start, args.len()));
-        if let Some(after) = guard {
-            b.code[after] = Op::Jump(b.code.len());
-        }
-        Ok(r)
     }
 }
 
