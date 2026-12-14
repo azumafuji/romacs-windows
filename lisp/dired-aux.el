@@ -758,12 +758,13 @@ with a prefix argument."
         (let (file buffer-read-only)
           (goto-char (point-min))
           (while (search-forward ".~" nil t)
-            (beginning-of-line)
-            (and (not (looking-at-p dired-re-dir))
-                 (not (eolp))
-                 (setq file (dired-get-filename nil t))
-                 (progn (end-of-line)
-                        (dired-trample-file-versions file)))
+            (save-excursion
+              (beginning-of-line)
+              (and (not (looking-at-p dired-re-dir))
+                   (not (eolp))
+                   (setq file (dired-get-filename nil t))
+                   (progn (end-of-line)
+                          (dired-trample-file-versions file))))
             (forward-line 1)))))
     (message "Cleaning numerical backups...done")))
 
@@ -2548,29 +2549,36 @@ unless OK-IF-ALREADY-EXISTS is non-nil."
 ;;; The basic function for half a dozen variations on cp/mv/ln/ln -s
 
 (defun dired--build-file-line-index ()
-  "Build a hash table mapping filenames to initial line numbers in buffer."
+  "Build (INDEX . HAS-HIDDEN) mapping visible filenames to initial line numbers."
   (let ((index (make-hash-table :test #'equal))
+        (has-hidden nil)
         (line 1))
     (save-excursion
       (goto-char (point-min))
       (while (not (eobp))
-        (let ((fn (dired-get-filename nil t)))
-          (when (and fn (not (gethash fn index)))
-            (puthash fn line index)))
+        (if (dired--hidden-p)
+            (setq has-hidden t)
+          (let ((fn (save-excursion (dired-get-filename nil t))))
+            (when (and fn (not (gethash fn index)))
+              (puthash fn line index))))
         (setq line (1+ line))
         (forward-line 1)))
-    index))
+    (cons index has-hidden)))
 
-(defun dired--create-files-goto (file line-index last-line)
+(defun dired--create-files-goto (file line-info last-line)
   "Move point to FILE in the current Dired buffer, avoiding full rescans."
   (unless (file-name-absolute-p file)
     (error "File name `%s' is not absolute" file))
-  (let ((norm (directory-file-name file)))
+  (let ((norm (directory-file-name file))
+        (line-index (car line-info))
+        (has-hidden (cdr line-info)))
     (cond
-     ((equal norm (dired-get-filename nil t))
+     ((and (not (dired--hidden-p))
+           (equal norm (save-excursion (dired-get-filename nil t))))
       (dired-move-to-filename))
      ((save-excursion
         (and (zerop (forward-line 1))
+             (not (dired--hidden-p))
              (equal norm (dired-get-filename nil t))))
       (forward-line 1)
       (dired-move-to-filename))
@@ -2579,13 +2587,16 @@ unless OK-IF-ALREADY-EXISTS is non-nil."
      (t
       (let ((target (gethash norm line-index)))
         (cond
-         ((null target) nil)
+         ((null target)
+          (when has-hidden
+            (dired-goto-file file)))
          ((and (integerp target)
                (or (null last-line) (> target last-line)))
           (let ((orig (point))
                 (found nil))
             (while (and (not found) (zerop (forward-line 1)) (not (eobp)))
-              (when (equal norm (dired-get-filename nil t))
+              (when (and (not (dired--hidden-p))
+                         (equal norm (save-excursion (dired-get-filename nil t))))
                 (setq found (dired-move-to-filename))))
             (or found
                 (progn (goto-char orig)
@@ -2619,16 +2630,16 @@ newly-created file's Dired entry with the character MARKER-CHAR,
 or with the current marker character if MARKER-CHAR is t."
   (let (dired-create-files-failures failures
 	skipped (success-count 0) (total (length fn-list))
-	(line-index (and (nthcdr 8 fn-list) (dired--build-file-line-index)))
+	(line-info (and (nthcdr 8 fn-list) (dired--build-file-line-index)))
 	(last-line nil))
     (let (to overwrite-query
 	     overwrite-backup-query)	; for dired-handle-overwrite
       (dolist (from fn-list)
         ;; Position point on the current file -- this is useful if
         ;; handling a number of files to show where we're working at.
-        (let ((found-from (dired--create-files-goto from line-index last-line)))
-          (when (and found-from line-index)
-            (let ((ln (gethash (directory-file-name from) line-index)))
+        (let ((found-from (dired--create-files-goto from line-info last-line)))
+          (when (and found-from line-info)
+            (let ((ln (gethash (directory-file-name from) (car line-info))))
               (when (integerp ln)
                 (setq last-line ln))))
           (setq to (funcall name-constructor from))
@@ -2703,10 +2714,10 @@ Type \\`SPC' or \\`y' to overwrite file `%s',
                   (setq success-count (1+ success-count))
                   (message "%s: %d of %d" operation success-count total)
                   (dired-add-file to actual-marker-char)
-                  (when line-index
+                  (when line-info
                     (let ((norm-to (directory-file-name to)))
-                      (unless (gethash norm-to line-index)
-                        (puthash norm-to t line-index)))))
+                      (unless (gethash norm-to (car line-info))
+                        (puthash norm-to t (car line-info))))))
               (file-error		; FILE-CREATOR aborted
                (progn
                  (push (dired-make-relative from)

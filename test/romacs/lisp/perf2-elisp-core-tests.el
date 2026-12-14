@@ -288,7 +288,33 @@
   (let ((pref (tabulated-list-groups-categorize
                '(e1 e2)
                (lambda (e) (if (eq e 'e1) '(("A")) '(("A" "B")))))))
-    (should (equal pref '(("A" ("B" . [e2])))))))
+    (should (equal pref '(("A" ("B" . [e2]))))))
+  (should (equal (tabulated-list-groups-categorize
+                  '(e1 e2)
+                  (lambda (e) (if (eq e 'e1) '(("A" "B")) '(("A")))))
+                 '(("A" . [e2]))))
+  (should (equal (tabulated-list-groups-categorize
+                  '(e1 e2 e3)
+                  (lambda (e) (cond ((eq e 'e1) '(("A" "B")))
+                                    ((eq e 'e2) '(("A")))
+                                    (t '(("A" "B"))))))
+                 '(("A" . [e2]))))
+  (should (equal (tabulated-list-groups-categorize
+                  '(e1 e2 e3)
+                  (lambda (e) (cond ((eq e 'e1) '(("A")))
+                                    ((eq e 'e2) '(nil))
+                                    (t '(("B"))))))
+                 '(("B" . [e3]))))
+  (should (null (tabulated-list-groups-categorize
+                 '(e1 e2)
+                 (lambda (e) (if (eq e 'e1) '(("A")) '(nil))))))
+  (should (equal (tabulated-list-groups-categorize
+                  '(e1 e2 e3 e4)
+                  (lambda (e) (cond ((eq e 'e1) '(("A")))
+                                    ((eq e 'e2) '(nil))
+                                    ((eq e 'e3) '(("B")))
+                                    (t '(nil)))))
+                 '(("B" . [e3])))))
 
 (ert-deftest perf2-dom-traversal-parity ()
   "Verify `dom-by-tag', `dom-search', `dom-strings', `dom-elements', `dom-texts'."
@@ -316,6 +342,129 @@
     (should (= (length (dom-by-class deep "hit")) 1))
     (with-suppressed-warnings ((obsolete dom-texts))
       (should (equal (dom-texts deep) "bottom")))))
+
+(ert-deftest perf2-dom-post-order-predicate-and-match-data ()
+  "Verify `dom-search' and `dom-elements' evaluate predicates in post-order."
+  (let* ((tree '(div ((class . "r0"))
+                     (p ((class . "c1")) (span ((class . "c2")) "x"))
+                     (p ((class . "c3")) "y")))
+         (calls nil)
+         (res (dom-search tree (lambda (n) (push (dom-tag n) calls) t))))
+    (should (equal (nreverse calls) '(span p p div)))
+    (should (equal (mapcar #'dom-tag res) '(div p span p)))
+    (let ((eres (dom-elements tree 'class "\\([rc][0-9]\\)")))
+      (should (equal (mapcar #'dom-tag eres) '(div p span p)))
+      (should (equal (match-string 1 (dom-attr (car eres) 'class)) "r0")))))
+
+(ert-deftest perf2-dired-hidden-subdir-clean-parity ()
+  "Verify `dired-clean-directory' with hidden-middle and hidden-last subdirs."
+  (let* ((dir (make-temp-file "perf2-hclean-" t))
+         (s1 (expand-file-name "s1" dir))
+         (s2 (expand-file-name "s2" dir))
+         buf)
+    (unwind-protect
+        (progn
+          (make-directory s1)
+          (make-directory s2)
+          (dotimes (i 5)
+            (perf2-test--touch s1 (format "a.~%d~" (1+ i)))
+            (perf2-test--touch s2 (format "b.~%d~" (1+ i))))
+          (setq buf (dired-noselect dir))
+          (with-current-buffer buf
+            (dired-insert-subdir s1)
+            (dired-insert-subdir s2)
+            (dired-goto-subdir s1)
+            (dired-hide-subdir 1)
+            (let ((dired-kept-versions 1) (kept-old-versions 1))
+              (dired-clean-directory nil))
+            (should-not (string-match-p "^D .*s2:" (buffer-string)))
+            (should (equal (perf2-test--marked-names buf)
+                           '("b.~2~" "b.~3~" "b.~4~")))
+            (dired-goto-subdir s1)
+            (dired-hide-subdir 1)
+            (dired-unmark-all-marks)
+            (dired-goto-subdir s2)
+            (dired-hide-subdir 1)
+            (let ((dired-kept-versions 1) (kept-old-versions 1))
+              (dired-clean-directory nil))
+            (should (equal (perf2-test--marked-names buf)
+                           '("a.~2~" "a.~3~" "a.~4~")))))
+      (when (buffer-live-p buf) (kill-buffer buf))
+      (delete-directory dir t))))
+
+(defun perf2-test--setup-hidden-fixture ()
+  "Create temp dir with 10 files and two subdirs s1, s2; return (DIR S1 S2 FILES)."
+  (let* ((dir (make-temp-file "perf2-hbulk-" t))
+         (s1 (expand-file-name "s1" dir))
+         (s2 (expand-file-name "s2" dir))
+         files)
+    (make-directory s1)
+    (make-directory s2)
+    (dotimes (i 10)
+      (push (perf2-test--touch dir (format "f%02d.txt" i) "x") files))
+    (perf2-test--touch s1 "h1.txt" "x")
+    (perf2-test--touch s2 "h2.txt" "x")
+    (list dir s1 s2 (nreverse files))))
+
+(ert-deftest perf2-dired-hidden-subdir-mark-and-copy ()
+  "Verify bulk `dired-mark-remembered' and `dired-create-files' with hidden subdirs."
+  (pcase-let* ((`(,dir ,s1 ,s2 ,files) (perf2-test--setup-hidden-fixture))
+               (dst1 (make-temp-file "perf2-hdst1-" t))
+               (dst2 (make-temp-file "perf2-hdst2-" t))
+               (buf (dired-noselect dir)))
+    (unwind-protect
+        (with-current-buffer buf
+          (dired-insert-subdir s1)
+          (dired-insert-subdir s2)
+          (dolist (pair (list (cons s2 dst1) (cons s1 dst2)))
+            (dired-unmark-all-marks)
+            (dired-goto-subdir (car pair))
+            (dired-hide-subdir 1)
+            (let ((inhibit-read-only t)
+                  (alist (append (mapcar (lambda (f) (cons f ?*)) files)
+                                 (list (cons (expand-file-name "missing" dir) ?*)))))
+              (dired-mark-remembered alist))
+            (should (= (length (perf2-test--marked-names buf ?*)) 10))
+            (dired-create-files
+             #'dired-copy-file "Copy" files
+             (lambda (f) (expand-file-name (file-name-nondirectory f) (cdr pair)))
+             t)
+            (should (= (length (directory-files (cdr pair) nil "^f")) 10))
+            (dired-goto-subdir (car pair))
+            (dired-hide-subdir 1)))
+      (when (buffer-live-p buf) (kill-buffer buf))
+      (delete-directory dir t)
+      (delete-directory dst1 t)
+      (delete-directory dst2 t))))
+
+(ert-deftest perf2-dired-hidden-subdir-two-buffer-delete ()
+  "Verify multi-buffer bulk delete flush with hidden-last and hidden-middle subdirs."
+  (dolist (which '(last middle))
+    (pcase-let* ((`(,dir ,s1 ,s2 ,files) (perf2-test--setup-hidden-fixture))
+                 (b1 (dired-noselect dir))
+                 (b2 (let ((dired-buffers nil)) (dired-noselect dir))))
+      (unwind-protect
+          (progn
+            (push (cons (with-current-buffer b2 default-directory) b2) dired-buffers)
+            (with-current-buffer b2
+              (dired-insert-subdir s1)
+              (dired-insert-subdir s2)
+              (dired-goto-subdir (if (eq which 'last) s2 s1))
+              (dired-hide-subdir 1))
+            (with-current-buffer b1
+              (let ((inhibit-read-only t))
+                (dired-mark-remembered (mapcar (lambda (f) (cons f ?*)) files)))
+              (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+                (dired-do-delete 'marked)))
+            (with-current-buffer b2
+              (should-not (dired-goto-file (nth 0 files)))
+              (should-not (dired-goto-file (nth 9 files)))
+              (should (dired-goto-file
+                       (expand-file-name (if (eq which 'last) "h1.txt" "h2.txt")
+                                         (if (eq which 'last) s1 s2))))))
+        (when (buffer-live-p b1) (kill-buffer b1))
+        (when (buffer-live-p b2) (kill-buffer b2))
+        (delete-directory dir t)))))
 
 (ert-deftest perf2-minibuffer-group-by-parity ()
   "Verify `minibuffer--group-by' on small, large, nil-key, and propertized inputs."

@@ -157,23 +157,27 @@ A name is a symbol like `td'."
 (defun dom-search (dom predicate)
   "Return elements in DOM where PREDICATE is non-nil.
 PREDICATE is called with the node as its only parameter."
-  (let* ((acc (and (funcall predicate dom) (list dom)))
-         (children (dom-children dom))
-         (stack (and children (list children))))
+  (let* ((head (cons nil nil))
+         (tail head)
+         (stack (list (cons dom (cons head (dom-children dom))))))
     (while stack
       (let* ((frame (car stack))
-             (child (car frame))
-             (next (cdr frame)))
-        (if next
-            (setcar stack next)
-          (setq stack (cdr stack)))
-        (unless (stringp child)
-          (when (funcall predicate child)
-            (push child acc))
-          (let ((sub (dom-children child)))
-            (when sub
-              (push sub stack))))))
-    (nreverse acc)))
+             (rest (cddr frame)))
+        (while (and rest (stringp (car rest)))
+          (setq rest (cdr rest)))
+        (if rest
+            (let ((child (car rest)))
+              (setcdr (cdr frame) (cdr rest))
+              (push (cons child (cons tail (dom-children child))) stack))
+          (setq stack (cdr stack))
+          (let ((node (car frame))
+                (slot (cadr frame)))
+            (when (funcall predicate node)
+              (let ((cell (cons node (cdr slot))))
+                (setcdr slot cell)
+                (when (eq tail slot)
+                  (setq tail cell))))))))
+    (cdr head)))
 
 (defun dom-strings (dom)
   "Return elements in DOM that are strings."
@@ -209,25 +213,28 @@ PREDICATE is called with the node as its only parameter."
 (defun dom-elements (dom attribute match)
   "Find elements matching MATCH (a regexp) in ATTRIBUTE.
 ATTRIBUTE would typically be `class', `id' or the like."
-  (let* ((attr (dom-attr dom attribute))
-         (acc (and attr (string-match match attr) (list dom)))
-         (children (dom-children dom))
-         (stack (and children (list children))))
+  (let* ((head (cons nil nil))
+         (tail head)
+         (stack (list (cons dom (cons head (dom-children dom))))))
     (while stack
       (let* ((frame (car stack))
-             (child (car frame))
-             (next (cdr frame)))
-        (if next
-            (setcar stack next)
-          (setq stack (cdr stack)))
-        (unless (stringp child)
-          (let ((cattr (dom-attr child attribute)))
-            (when (and cattr (string-match match cattr))
-              (push child acc)))
-          (let ((sub (dom-children child)))
-            (when sub
-              (push sub stack))))))
-    (nreverse acc)))
+             (rest (cddr frame)))
+        (while (and rest (stringp (car rest)))
+          (setq rest (cdr rest)))
+        (if rest
+            (let ((child (car rest)))
+              (setcdr (cdr frame) (cdr rest))
+              (push (cons child (cons tail (dom-children child))) stack))
+          (setq stack (cdr stack))
+          (let* ((node (car frame))
+                 (slot (cadr frame))
+                 (attr (dom-attr node attribute)))
+            (when (and attr (string-match match attr))
+              (let ((cell (cons node (cdr slot))))
+                (setcdr slot cell)
+                (when (eq tail slot)
+                  (setq tail cell))))))))
+    (cdr head)))
 
 (defun dom-remove-node (dom node)
   "Remove NODE from DOM."
