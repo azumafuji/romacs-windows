@@ -3,6 +3,7 @@
 use super::{Fault, Kind, Leaf, Next, Step, Value};
 use super::file_error::io_fault;
 use crate::prim::leaf::Span;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 /// File names decode as UTF-8 only; other file-name codings are refused.
 pub(super) fn utf8_file_names(cx: &mut Leaf<'_>, operation: &str) -> std::result::Result<(), Fault> {
@@ -77,7 +78,6 @@ fn list_directory(cx: &mut Leaf<'_>, directory: Value, file: Value, saved: &[Val
     // after the first additional matching entry.
     let mut matched: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     for name in names {
-        use std::os::unix::ffi::OsStrExt;
         let os_name = name.map_err(|e| io_fault(cx, "Reading directory", directory, &e))?;
         // DECODE_FILE: a name that is not UTF-8 keeps its bytes as raw-byte
         // characters.
@@ -87,24 +87,26 @@ fn list_directory(cx: &mut Leaf<'_>, directory: Value, file: Value, saved: &[Val
             if cx.string_match_case_sensitive_no_data(pattern, value)?.is_none() { continue; }
         }
         if matched.len() == count { break; }
-        let shown = if full != Value::NIL {
+        let shown = if full == Value::NIL { name } else {
             let mut full = path.clone();
             if full.last() != Some(&b'/') { full.push(b'/'); }
             full.extend_from_slice(&name);
             full
-        } else { name };
-        matched.push((shown, os_name.as_bytes().to_vec()));
+        };
+        matched.push((shown, os_name.into_vec()));
     }
     // Fsort with string-lessp: by character codes, raw bytes last.
-    let chars = |bytes: &[u8]| crate::lstring::StrView { bytes, chars: 0, multibyte: true }.chars().collect::<Vec<_>>();
-    if nosort == Value::NIL { matched.sort_by_key(|(shown, _)| chars(shown)); } else { matched.reverse(); }
+    if nosort == Value::NIL {
+        matched.sort_by(|(a, _), (b, _)| crate::lstring::chars_of(a, true).cmp(crate::lstring::chars_of(b, true)));
+    } else {
+        matched.reverse();
+    }
     let mut result = Value::NIL;
     for (shown, os_name) in matched.into_iter().rev() {
         let multibyte = !shown.is_ascii();
         let mut value = cx.make_string(shown, multibyte);
         if attrs != Value::NIL {
             // dired.c file_attributes: fstatat on the directory's entry.
-            use std::os::unix::ffi::{OsStrExt, OsStringExt};
             let mut entry = directory_file.as_os_str().as_bytes().to_vec();
             entry.push(b'/');
             entry.extend_from_slice(&os_name);
@@ -180,14 +182,13 @@ fn completion_expanded(cx: &mut Leaf<'_>, directory: Value, saved: &[Value]) -> 
         return Ok(Step::Call { f: helper, args, then: super::RETURNED, saved: vec![] });
     }
     let form = super::lisp_half(cx, "vm/dired.el")?;
-    Ok(Step::Call { f: cx.intern("eval"), args: vec![form, Value::TRUE], then: completion_loop, saved: args })
+    Ok(Step::Call {
+        f: cx.intern("eval"), args: vec![form, Value::TRUE], saved: args,
+        then: |cx, _, args| Ok(Step::Call { f: cx.intern(COMPLETION_LOOP), args: args.to_vec(), then: super::RETURNED, saved: vec![] }),
+    })
 }
 
 const COMPLETION_LOOP: &str = "romacs--file-name-completion";
-
-fn completion_loop(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern(COMPLETION_LOOP), args: saved.to_vec(), then: super::RETURNED, saved: vec![] })
-}
 
 /// `Fexpand_file_name` (DIRECTORY, Qnil) for THEN.
 fn completion_expanding(cx: &mut Leaf<'_>, directory: Value, then: crate::prim::Then, saved: Vec<Value>) -> Next {
@@ -232,7 +233,6 @@ fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path,
     // before decoding, as file_name_completion compares them.
     let prefix = cx.file_name_bytes(file)?;
     let prefix_chars = cx.string_view(file)?.chars;
-    use std::os::unix::ffi::OsStrExt;
     let host_bytes = path.as_os_str().as_bytes();
     let directory_file = if host_bytes == b"/" { host_bytes } else { host_bytes.strip_suffix(b"/").unwrap_or(host_bytes) };
     let entries = crate::host::read_dir(std::path::Path::new(std::ffi::OsStr::from_bytes(directory_file))).map_err(|e| io_fault(cx, "Opening directory", directory, &e))?;
@@ -245,7 +245,7 @@ fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path,
     let mut out = vec![];
     for entry in dots.into_iter().chain(entries) {
         let (name, directoryp) = entry.map_err(|e| io_fault(cx, "Reading directory", directory, &e))?;
-        let os_name = std::os::unix::ffi::OsStringExt::into_vec(name);
+        let os_name = name.into_vec();
         if os_name.len() < prefix.len() || (!fold && !os_name.starts_with(&prefix)) { continue; }
         // DECODE_FILE: a name that is not UTF-8 keeps its bytes as raw-byte
         // characters.
@@ -261,21 +261,22 @@ fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path,
             probe.push(b'/');
             probe.extend_from_slice(&os_name);
             probe.push(b'/');
-            cx.filesave_access(std::ffi::OsStr::from_bytes(&probe), libc::F_OK).is_ok()
+            Leaf::filesave_access(std::ffi::OsStr::from_bytes(&probe), libc::F_OK).is_ok()
         });
-        let matched = !regexps || {
-            if matcher.is_none() {
+        let accepted = !regexps || {
+            let compiled = if let Some(compiled) = &mut matcher {
+                compiled
+            } else {
                 let (mut tail, mut patterns) = (cx.variable_or_nil("completion-regexp-list")?, vec![]);
                 while let Some((pattern, rest)) = cx.pair(tail) { patterns.push(pattern); tail = rest; }
-                matcher = Some(cx.completion_matcher(&patterns, fold, true, None)?);
-            }
-            let compiled = matcher.as_mut().unwrap();
+                matcher.insert(cx.completion_matcher(&patterns, fold, true, None)?)
+            };
             match compiled {
                 Some(compiled) => cx.completion_matches(compiled, value)?,
                 None => regexps_match(cx, value, fold)?,
             }
         };
-        out.push(Candidate { name, value, directoryp, regexps: matched });
+        out.push(Candidate { name, value, directoryp, regexps: accepted });
     }
     Ok(out)
 }

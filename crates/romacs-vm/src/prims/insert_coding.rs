@@ -656,7 +656,7 @@ fn decode(cx: &mut Leaf<'_>, r: &[Value]) -> std::result::Result<Option<(Value, 
 }
 
 fn decode_bytes(cx: &mut Leaf<'_>, r: &[Value]) -> std::result::Result<Option<(Value, Value)>, Fault> {
-    let (bytes, coding) = (cx.file_chunks_into_string(r[BYTES])?, r[CODING]);
+    let (bytes, coding) = (cx.file_chunks_into_string(r[BYTES]), r[CODING]);
     let (spec, attrs) = super::fileio::input_coding(cx, coding)?;
     let octets = cx.string_view(bytes)?.bytes().to_vec();
     // detect_coding, then decode_coding_gap's ASCII optimization for a

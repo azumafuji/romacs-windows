@@ -33,9 +33,9 @@ fn handler_value(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
     else { Err(Fault::Error("Invalid handler in ‘file-name-handler-alist’".into())) }
 }
 
-fn recurse(cx: &mut Leaf<'_>, name: Value, default: Value, then: crate::prim::Then, saved: Vec<Value>) -> Next {
+fn recurse(cx: &mut Leaf<'_>, name: Value, default: Value, then: crate::prim::Then, saved: Vec<Value>) -> Step {
     let f = cx.intern("expand-file-name");
-    Ok(Step::Call { f, args: vec![name, default], then, saved })
+    Step::Call { f, args: vec![name, default], then, saved }
 }
 
 fn root(cx: &mut Leaf<'_>) -> Value { cx.make_string(b"/".to_vec(), false) }
@@ -59,7 +59,7 @@ fn expand_file_name(cx, name: Value; optional default_directory: Value) -> Next 
                 let absdir = if cx.is_string(invocation) && cx.string_bytes(invocation)?.first() == Some(&b'/') {
                     invocation
                 } else { root(cx) };
-                return recurse(cx, dir, absdir, with_default, vec![name]);
+                return Ok(recurse(cx, dir, absdir, with_default, vec![name]));
             }
         }
     }
@@ -90,7 +90,7 @@ fn with_default(cx: &mut Leaf<'_>, default: Value, saved: &[Value]) -> Next {
     // A relative DEFAULT-DIRECTORY is itself expanded first; the EQ test
     // avoids infinite recursion.
     if !cx.eq(default, name) && cx.string_bytes(default)?.first() != Some(&b'/') {
-        return recurse(cx, default, Value::NIL, reexpanded, vec![name]);
+        return Ok(recurse(cx, default, Value::NIL, reexpanded, vec![name]));
     }
     finish(cx, name, default, false)
 }
@@ -163,20 +163,18 @@ fn canonical_value(cx: &mut Leaf<'_>, name: Value, default: Value) -> std::resul
 /// `splice_dir_file` joins them.
 pub(crate) fn home_directory(cx: &mut Leaf<'_>) -> std::result::Result<Vec<u8>, Fault> {
     let c_string = |mut bytes: Vec<u8>| { if let Some(nul) = bytes.iter().position(|&b| b == 0) { bytes.truncate(nul) } bytes };
-    let home = match super::environment::egetenv(cx, "HOME")? {
-        Some(home) => c_string(home),
-        None => {
-            let mut account = None;
-            for variable in ["LOGNAME", "USER"] {
-                let Some(user) = super::environment::egetenv(cx, variable)? else { continue };
-                account = std::str::from_utf8(&c_string(user)).ok().and_then(|name| cx.account_by_name(name));
-                if account.is_some() { break; }
-            }
-            match account.or_else(|| cx.account_by_uid(crate::user_db::real_uid())).and_then(|account| account.home) {
-                Some(home) => home.into_bytes(),
-                None => return Ok(Vec::new()),
-            }
+    let home = if let Some(home) = super::environment::egetenv(cx, "HOME")? {
+        c_string(home)
+    } else {
+        let mut account = None;
+        for variable in ["LOGNAME", "USER"] {
+            let Some(user) = super::environment::egetenv(cx, variable)? else { continue };
+            account = std::str::from_utf8(&c_string(user)).ok().and_then(|name| cx.account_by_name(name));
+            if account.is_some() { break; }
         }
+        let account = account.or_else(|| cx.account_by_uid(crate::user_db::real_uid()));
+        let Some(home) = account.and_then(|account| account.home) else { return Ok(Vec::new()) };
+        home.into_bytes()
     };
     if home.first() == Some(&b'/') {
         return Ok(home);
@@ -236,6 +234,36 @@ fn user_home(cx: &mut Leaf<'_>, name: &[u8]) -> Option<Vec<u8>> {
     home.starts_with('/').then(|| home.into_bytes())
 }
 
+/// Splice the selected home or default directory into the unnormalized name.
+fn splice_name(mut nm: &[u8], dir: &[u8], home: Option<&[u8]>, user_home: &mut dyn FnMut(&[u8]) -> Option<Vec<u8>>) -> Vec<u8> {
+    if nm.starts_with(b"/") { return nm.to_vec(); }
+    let login_home;
+    let base = if let Some(rest) = nm.strip_prefix(b"~") {
+        if rest.is_empty() || rest.starts_with(b"/") {
+            nm = rest;
+            home.unwrap_or_default()
+        } else {
+            let end = rest.iter().position(|&c| c == b'/').unwrap_or(rest.len());
+            login_home = user_home(&rest[..end]);
+            if let Some(path) = login_home.as_deref() {
+                nm = &rest[end..];
+                path
+            } else { dir }
+        }
+    } else { dir };
+    // Trim trailing slashes except for the roots "/" and "//".
+    let mut length = base.len();
+    while length > 1 && base[length - 1] == b'/' && !(length == 2 && base[0] == b'/') { length -= 1; }
+    let mut target = Vec::with_capacity(nm.len() + length + 2);
+    target.extend_from_slice(&base[..length]);
+    if !nm.is_empty() && !nm.starts_with(b"/") {
+        if target.is_empty() { target.push(b'.'); }
+        if target.last() != Some(&b'/') { target.push(b'/'); }
+    }
+    target.extend_from_slice(nm);
+    target
+}
+
 /// `Fexpand_file_name`'s Unix text rules (fileio.c:1316-1745) for NM against
 /// the absolute or already expanded DIR, HOME being `get_homedir`'s value when
 /// NM starts with `~`. None means NM is returned unchanged.
@@ -249,36 +277,7 @@ pub(crate) fn canonical(nm: &[u8], dir: &[u8], home: Option<&[u8]>, user_home: &
             || (at(nm, i + 1) == Some(b'/') && (i != 0 || at(nm, i + 2) == Some(b'/')))));
         if !lose { return None; }
     }
-    let mut nm = nm;
-    let mut newdir: Option<Vec<u8>> = None;
-    if nm.first() == Some(&b'~') {
-        if end_or_slash(at(nm, 1)) {
-            newdir = Some(home.unwrap_or_default().to_vec());
-            nm = &nm[1..];
-        } else {
-            let end = nm.iter().position(|&c| c == b'/').unwrap_or(nm.len());
-            if let Some(home) = user_home(&nm[1..end]) {
-                newdir = Some(home);
-                nm = &nm[end..];
-            }
-        }
-    }
-    if nm.first() != Some(&b'/') && newdir.is_none() { newdir = Some(dir.to_vec()); }
-    let mut target = Vec::with_capacity(nm.len() + newdir.as_ref().map_or(0, Vec::len) + 2);
-    if let Some(newdir) = newdir {
-        // Ignore a slash ending NEWDIR, unless NEWDIR is "/" or "//".
-        let mut length = newdir.len();
-        while length > 1 && newdir[length - 1] == b'/' && !(length == 2 && newdir[0] == b'/') { length -= 1; }
-        if nm.first().is_none_or(|&c| c == b'/') {
-            target.extend_from_slice(&newdir[..length]);
-        } else if length == 0 {
-            target.extend_from_slice(b"./");
-        } else {
-            target.extend_from_slice(&newdir[..length]);
-            if newdir[length - 1] != b'/' { target.push(b'/'); }
-        }
-    }
-    target.extend_from_slice(nm);
+    let target = splice_name(nm, dir, home, user_home);
     // Remove `//', `/.' and `/foo/..'; a leading "//" stays.
     let mut out: Vec<u8> = Vec::with_capacity(target.len());
     let mut p = 0;
@@ -337,7 +336,7 @@ fn drive(cx: &mut Leaf<'_>, mut step: Next) -> std::result::Result<Option<Value>
 pub(super) fn expanding(cx: &mut Leaf<'_>, name: Value, default: Value, then: crate::prim::Then, saved: Vec<Value>) -> Next {
     match expand(cx, name, default)? {
         Some(value) => then(cx, value, &saved),
-        None => recurse(cx, name, default, then, saved),
+        None => Ok(recurse(cx, name, default, then, saved)),
     }
 }
 

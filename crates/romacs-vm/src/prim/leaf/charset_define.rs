@@ -149,12 +149,8 @@ impl Leaf<'_> {
             self.charset_cons_code(hi, tail)
         } else if let Some(n) = v.integer_value() {
             u32::try_from(n).ok()
-        } else if let Some(data::Object::Float(n)) = self.vm.object_if(v)
-            && (0.0..=f64::from(u32::MAX)).contains(n) && n.fract() == 0.0
-        {
-            #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "only integral floats in the full u32 range reach this conversion")]
-            let code = *n as u32;
-            Some(code)
+        } else if let Some(data::Object::Float(n)) = self.vm.object_if(v) {
+            crate::numbers::exact_unsigned(*n).and_then(|code| u32::try_from(code).ok())
         } else { None };
         value.ok_or_else(|| Fault::Error("Not an in-range integer, integral float, or cons of integers".into()))
     }

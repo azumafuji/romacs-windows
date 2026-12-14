@@ -7,8 +7,8 @@ use crate::host;
 use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
 use std::path::Path;
 
-fn call(cx: &mut Leaf<'_>, name: &str, args: Vec<Value>, then: crate::prim::Then, saved: Vec<Value>) -> Next {
-    Ok(Step::Call { f: cx.intern(name), args, then, saved })
+fn call(cx: &mut Leaf<'_>, name: &str, args: Vec<Value>, then: crate::prim::Then, saved: Vec<Value>) -> Step {
+    Step::Call { f: cx.intern(name), args, then, saved }
 }
 fn errno(n: i32) -> std::io::Error { std::io::Error::from_raw_os_error(n) }
 fn host(cx: &mut Leaf<'_>) -> std::result::Result<Vec<u8>, Fault> {
@@ -22,7 +22,7 @@ fn login(cx: &mut Leaf<'_>) -> std::result::Result<Vec<u8>, Fault> {
     if let Some(name) = host::getenv("LOGNAME").or_else(|| host::getenv("USER")) {
         return Ok(name.as_os_str().as_bytes().to_vec());
     }
-    Ok(cx.filelock_login_name())
+    Ok(Leaf::filelock_login_name())
 }
 fn identity(cx: &mut Leaf<'_>) -> std::result::Result<Vec<u8>, Fault> {
     let mut id = login(cx)?; id.push(b'@'); id.extend(host(cx)?);
@@ -46,7 +46,7 @@ fn read_lock(path: &Path) -> std::io::Result<Vec<u8>> {
                         file.close()?;
                         return read;
                     }
-                    Err(e) if e.raw_os_error() == Some(libc::ELOOP) => continue,
+                    Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {}
                     Err(e) => return Err(e),
                 }
             }
@@ -60,7 +60,7 @@ fn decimal(bytes: &[u8]) -> Option<(i64, usize)> {
     if end == start { return None; }
     Some((std::str::from_utf8(&bytes[..end]).ok()?.parse().unwrap_or(if start == 1 { i64::MIN } else { i64::MAX }), end))
 }
-fn owner(cx: &mut Leaf<'_>, path: &Path, local_host: &[u8]) -> std::io::Result<Owner> {
+fn owner(path: &Path, local_host: &[u8]) -> std::io::Result<Owner> {
     let bytes = match read_lock(path) {
         Ok(bytes) => bytes,
         Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) => return Ok(Owner::Free),
@@ -79,13 +79,9 @@ fn owner(cx: &mut Leaf<'_>, path: &Path, local_host: &[u8]) -> std::io::Result<O
         };
         let local = &bytes[at+1..dot] == local_host;
         if local && pid == i64::from(host::pid()) { return Ok(Owner::Ours); }
-        let alive = if local && pid > 0 && pid <= i64::from(i32::MAX) {
-            // kill(pid, 0) probes existence/permission only; sends no signal.
-            cx.filelock_process_exists(pid as i32)
-        } else { false };
         // Conservatively retain any live local process lock. Reboot/PID reuse
         // disambiguation is withheld until GNU-compatible boot identity exists.
-        if !local || alive {
+        if !local || Leaf::filelock_process_exists(pid) {
             let mut diagnostic = bytes[..dot].to_vec(); diagnostic.extend(b" (pid ");
             diagnostic.extend(&bytes[dot+1..dot+1+count]); diagnostic.push(b')');
             return Ok(Owner::Other { user: bytes[..at].to_vec(), diagnostic });
@@ -94,7 +90,7 @@ fn owner(cx: &mut Leaf<'_>, path: &Path, local_host: &[u8]) -> std::io::Result<O
     match host::remove_file(path) { Ok(()) => Ok(Owner::Free), Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok(Owner::Free), Err(e) => Err(e) }
 }
 /// Make PATH's lock naming IDENTITY, taking over another's with FORCE.
-fn create(cx: &mut Leaf<'_>, path: &Path, identity: &[u8], force: bool) -> std::io::Result<()> {
+fn create(path: &Path, identity: &[u8], force: bool) -> std::io::Result<()> {
     if identity.len() > 8192 { return Err(errno(libc::ENAMETOOLONG)); }
     let target = std::ffi::OsStr::from_bytes(identity);
     let mut result = host::symlink(target, path);
@@ -103,10 +99,10 @@ fn create(cx: &mut Leaf<'_>, path: &Path, identity: &[u8], force: bool) -> std::
         result = host::symlink(target, path);
     }
     if !result.as_ref().is_err_and(|e| matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EPERM | libc::ENAMETOOLONG))) { return result; }
-    let (nonce, mut file) = cx.filelock_create_nonce(path)?;
+    let (nonce, mut file) = Leaf::filelock_create_nonce(path)?;
     // HOST(escape): writes a lock file's owner and mode, which others read
     let result = file.write_all(identity).and_then(|()| file.set_permissions(std::fs::Permissions::from_mode(0o644)))
-        .and_then(|()| cx.fileio_close_output(file))
+        .and_then(|()| Leaf::fileio_close_output(file))
         .and_then(|()| if force {
             host::rename(&nonce, path)
         } else {
@@ -116,49 +112,49 @@ fn create(cx: &mut Leaf<'_>, path: &Path, identity: &[u8], force: bool) -> std::
     result
 }
 
-// MODE: query 0, lock 1, unlock 2; HANDLED returns from FILE's handler.
+// MODE selects query (0), lock (1) or unlock (2). THEN handles the result of FILE's handler.
 // All Lisp values crossing callbacks are saved.
-fn dispatch(cx: &mut Leaf<'_>, file: Value, mode: i64, handled: crate::prim::Then) -> Next {
+fn dispatch(cx: &mut Leaf<'_>, file: Value, mode: i64, then: crate::prim::Then) -> Next {
     let operation = cx.intern(match mode { 0 => "file-locked-p", 1 => "lock-file", _ => "unlock-file" });
     let handler = super::fileio::find_file_name_handler(cx, file, operation)?;
     if handler != Value::NIL {
-        return Ok(Step::Call { f: handler, args: vec![operation, file], then: handled, saved: vec![] });
+        return Ok(Step::Call { f: handler, args: vec![operation, file], then, saved: vec![] });
     }
     if mode == 1 && cx.variable_or_nil("create-lockfiles")? == Value::NIL {
         return supersession(cx, Value::NIL, &[file, Value::NIL]);
     }
     // make_lock_file_name: Fexpand_file_name, then the Lisp naming.
-    super::fileio::expanding(cx, file, lock_name_expanded, vec![file, Value::integer(mode).unwrap()])
+    super::fileio::expanding(cx, file, lock_name_expanded, vec![file, Value::expect_fixnum(mode)])
 }
 fn lock_name_expanded(cx: &mut Leaf<'_>, name: Value, saved: &[Value]) -> Next {
     // Bootstrap regime: before files.el defines the naming, a file has no
     // lock name, as when make-lock-file-name returns nil.
     let naming = cx.intern("make-lock-file-name");
     if !cx.fboundp(naming) { return got_lock_name(cx, Value::NIL, saved); }
-    call(cx, "make-lock-file-name", vec![name], got_lock_name, saved.to_vec())
+    Ok(call(cx, "make-lock-file-name", vec![name], got_lock_name, saved.to_vec()))
 }
 fn got_lock_name(cx: &mut Leaf<'_>, lock: Value, saved: &[Value]) -> Next {
-    let mode = saved[1].integer_value().unwrap();
+    let mode = saved[1].saved_index();
     if lock == Value::NIL { return Ok(Step::Done(Value::NIL)); }
     let path = cx.file_name_path(lock)?;
     if path.as_os_str().as_encoded_bytes().contains(&0) { return Err(Fault::Wrong("filenamep", lock)); }
     let local_host = host(cx)?;
     if mode == 0 {
-        return match owner(cx, &path, &local_host) {
+        return match owner(&path, &local_host) {
             Ok(Owner::Free) => Ok(Step::Done(Value::NIL)), Ok(Owner::Ours) => Ok(Step::Done(Value::TRUE)),
             Ok(Owner::Other { user, .. }) => Ok(Step::Done(cx.make_string(user, false))),
             Err(e) => Err(io_fault(cx, "Testing file lock", saved[0], &e)),
         };
     }
     if mode == 2 {
-        let result = match owner(cx, &path, &local_host) {
+        let result = match owner(&path, &local_host) {
             Ok(Owner::Ours) => host::remove_file(&path),
             other => other.map(drop),
         };
         if let Err(e) = result && e.raw_os_error() != Some(libc::ENOENT) {
             let Fault::Signal(condition, data) = io_fault(cx, "Unlocking file", saved[0], &e) else { unreachable!() };
             let error = cx.cons(condition, data);
-            return call(cx, "userlock--handle-unlock-error", vec![error], super::RETURN_NIL, vec![]);
+            return Ok(call(cx, "userlock--handle-unlock-error", vec![error], super::RETURN_NIL, vec![]));
         }
         return Ok(Step::Done(Value::NIL));
     }
@@ -181,10 +177,10 @@ fn supersession(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let ours = if saved[1] == Value::NIL { false } else {
         let path = cx.file_name_path(saved[1])?;
         let local_host = host(cx)?;
-        matches!(owner(cx, &path, &local_host), Ok(Owner::Ours))
+        matches!(owner(&path, &local_host), Ok(Owner::Ours))
     };
     if threatened && !ours {
-        return call(cx, "userlock--ask-user-about-supersession-threat", vec![saved[0]], acquire, saved.to_vec());
+        return Ok(call(cx, "userlock--ask-user-about-supersession-threat", vec![saved[0]], acquire, saved.to_vec()));
     }
     acquire(cx, Value::NIL, saved)
 }
@@ -192,25 +188,22 @@ fn acquire(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     if saved[1] == Value::NIL { return Ok(Step::Done(Value::NIL)); }
     let path = cx.file_name_path(saved[1])?;
     let identity = identity(cx)?; let local_host = host(cx)?;
-    loop {
-        match create(cx, &path, &identity, false) {
-            Ok(()) => return Ok(Step::Done(Value::NIL)),
-            Err(e) if e.raw_os_error() == Some(libc::EEXIST) => match owner(cx, &path, &local_host) {
-                Ok(Owner::Free) => continue, Ok(Owner::Ours) => return Ok(Step::Done(Value::NIL)),
-                Ok(Owner::Other { diagnostic, .. }) => {
-                    let who = cx.make_string(diagnostic, false);
-                    return call(cx, "ask-user-about-lock", vec![saved[0], who], attack, vec![saved[1]]);
-                }
-                Err(_) => return Ok(Step::Done(Value::NIL)),
-            },
-            Err(_) => return Ok(Step::Done(Value::NIL)),
+    while create(&path, &identity, false).is_err_and(|e| e.raw_os_error() == Some(libc::EEXIST)) {
+        match owner(&path, &local_host) {
+            Ok(Owner::Free) => {}
+            Ok(Owner::Other { diagnostic, .. }) => {
+                let who = cx.make_string(diagnostic, false);
+                return Ok(call(cx, "ask-user-about-lock", vec![saved[0], who], attack, vec![saved[1]]));
+            }
+            Ok(Owner::Ours) | Err(_) => break,
         }
     }
+    Ok(Step::Done(Value::NIL))
 }
 fn attack(cx: &mut Leaf<'_>, result: Value, saved: &[Value]) -> Next {
     if result != Value::NIL {
         let path = cx.file_name_path(saved[0])?; let identity = identity(cx)?;
-        let _ = create(cx, &path, &identity, true);
+        let _ = create(&path, &identity, true);
     }
     Ok(Step::Done(Value::NIL))
 }

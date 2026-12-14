@@ -81,7 +81,10 @@ fn write_char(cx, character: Value; optional stream: Value) -> Next {
     let number = character.integer_value().ok_or_else(|| Fault::Wrong("fixnump", character))?;
     let stream = destination(cx, stream)?;
     if stream != Value::TRUE && !matches!(cx.kind(stream), leaf::Kind::Buffer | leaf::Kind::ByteBuffer | leaf::Kind::Marker) {
-        return Ok(Step::Call { f: stream, args: vec![Value::integer(number as u32).unwrap()], then: super::RETURN_SAVED, saved: vec![character] });
+        // A callback receives the low word even for an out-of-range code.
+        // The primitive still returns the original Lisp argument.
+        let code = crate::repr::low_word(number.cast_unsigned());
+        return Ok(Step::Call { f: stream, args: vec![Value::expect_fixnum(code)], then: super::RETURN_SAVED, saved: vec![character] });
     }
     let code = u32::try_from(number).ok().filter(|&c| c <= crate::lstring::MAX_CHAR)
         .ok_or_else(|| Fault::Error("write-char outside the supported character range".into()))?;
@@ -91,6 +94,19 @@ fn write_char(cx, character: Value; optional stream: Value) -> Next {
     output(cx, character, text, stream)
 }}
 
+#[test]
+fn write_char_checks_buffer_codes_but_sends_the_low_word_to_functions() -> crate::Result<()> {
+    let mut vm = crate::Vm::new();
+    let form = "(let ((seen nil))
+                  (list (write-char -1 (lambda (c) (setq seen c))) seen
+                        (write-char 4294967361 (lambda (c) (setq seen c))) seen
+                        (condition-case err (write-char -1 (current-buffer))
+                          (error (car err)))
+                        (buffer-size)))";
+    assert_eq!(vm.eval_source(form)?.display()?, "(-1 4294967295 4294967361 65 error 0)");
+    Ok(())
+}
+
 defsubr! { name = "flush-standard-output", gnu = "print.c:917", effect = Global,
 fn flush_standard_output(cx) {
     // HOST(escape): printing to t: stdout and stderr are sends
@@ -99,11 +115,11 @@ fn flush_standard_output(cx) {
 }}
 
 /// Printing with change hooks to run: the insertion's bracket, in Lisp.
-fn print_hooked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+const PRINT_HOOKED: Then = |cx, _, saved| {
     let insert = crate::prim::subr_named("romacs--insert-printed").expect("print_finish subr");
     let args = vec![saved[2], saved[1], insert];
     Ok(Step::Call { f: cx.intern("romacs--print-insert"), args, then: super::RETURN_SAVED, saved: vec![saved[0]] })
-}
+};
 fn destination(cx: &mut Leaf<'_>, stream: Value) -> Out {
     if stream == Value::NIL {
         let symbol = cx.intern("standard-output");
@@ -133,10 +149,10 @@ fn output(cx: &mut Leaf<'_>, result: Value, text: Value, stream: Value) -> Next 
         let view = cx.string_view(text)?;
         let (bytes, multibyte) = (view.bytes().to_vec(), view.is_multibyte());
         let saved = vec![result, cx.make_string(bytes, multibyte), stream];
-        if super::insdel::half_missing(cx)? { return super::insdel::install_half(cx, print_hooked, saved); }
-        return print_hooked(cx, Value::NIL, &saved);
+        if super::insdel::half_missing(cx)? { return super::insdel::install_half(cx, PRINT_HOOKED, saved); }
+        return PRINT_HOOKED(cx, Value::NIL, &saved);
     }
-    next_char(cx, vec![result, text, stream, Value::integer(0).unwrap()])
+    next_char(cx, vec![result, text, stream, Value::expect_fixnum(0)])
 }
 /// print.c PRINTPREPARE. A stream of `t` selects the echo area when the
 /// host supplies it and `noninteractive` is nil.
@@ -159,16 +175,12 @@ fn echo_print(cx: &mut Leaf<'_>, result: Value, text: Value) -> Next {
 }
 fn next_char(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
     let at = saved[3].saved_index();
-    match cx.string_char_at(saved[1], at) {
-        None => Ok(Step::Done(saved[0])),
-        Some((code, width)) => {
-            saved[3] = Value::integer(at + width).unwrap();
-            Ok(Step::Call { f: saved[2], args: vec![Value::integer(code).unwrap()], then: emitted, saved })
-        }
-    }
-}
-fn emitted(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    next_char(cx, saved.to_vec())
+    let Some((code, width)) = cx.string_char_at(saved[1], at) else { return Ok(Step::Done(saved[0])) };
+    saved[3] = super::checked_fixnum(at + width)?;
+    Ok(Step::Call {
+        f: saved[2], args: vec![Value::expect_fixnum(code)], saved,
+        then: |cx, _, saved| next_char(cx, saved.to_vec()),
+    })
 }
 
 /// print.c `print_create_variable_mapping`'s override keys.
@@ -217,8 +229,8 @@ fn external_debugging_output(cx, character: Value) -> Next {
         if cx.kind(glyphs) == leaf::Kind::Vector {
             chars.clear();
             for i in 0..cx.vector_len(glyphs)? {
-                let glyph = cx.vector_get(glyphs, Value::integer(i).unwrap())?;
-                if let Some(c) = glyph.integer_value().filter(|&c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&c)) { chars.push(c as u32); }
+                let glyph = cx.vector_get(glyphs, super::checked_fixnum(i)?)?;
+                if let Some(c) = super::str::char_code(glyph) { chars.push(c); }
             }
         }
     }

@@ -1,7 +1,7 @@
 use super::{Leaf, Value};
 
 impl Leaf<'_> {
-    pub(crate) fn file_system_bytes(&self, path: &str) -> std::io::Result<[i128; 3]> {
+    pub(crate) fn file_system_bytes(path: &str) -> std::io::Result<[i128; 3]> {
         let path = std::ffi::CString::new(path).map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))?;
         let usage = crate::host::statvfs(&path)?;
         let block = i128::from(usage.fragment);
@@ -26,4 +26,10 @@ impl Leaf<'_> {
         }
         self.bigint(id.into())
     }
+}
+
+#[test]
+fn file_system_bytes_rejects_embedded_nuls_before_stat() {
+    let result = Leaf::file_system_bytes("/\0missing");
+    assert!(result.is_err_and(|e| e.raw_os_error() == Some(libc::EINVAL)));
 }

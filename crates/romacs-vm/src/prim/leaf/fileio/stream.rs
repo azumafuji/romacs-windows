@@ -1,6 +1,8 @@
 //! Zero-copy streaming file read/write and coding helpers for `prim::leaf::fileio`.
 use super::super::{Fault, Leaf, Value, data};
-use crate::coordinates::CharOffset;
+use crate::coordinates::{ByteOffset, CharOffset};
+use crate::text_access::TextRef;
+use std::ops::Range;
 use romacs_core::file_encoding::{EolMode, Utf8StreamScan, encode_eol_slice, encode_internal_slice, scan_ascii_special};
 
 /// Validated write-region payload prepared before opening or truncating the output file.
@@ -74,7 +76,7 @@ fn write_output_vectored(file: &mut std::fs::File, mut bufs: &mut [std::io::IoSl
                 std::io::IoSlice::advance_slices(&mut bufs, n);
                 stalled_since = None;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 poll_output_writable(file, &mut stalled_since, STALL_LIMIT)?;
             }
@@ -105,7 +107,7 @@ fn flush_scratch(file: &mut std::fs::File, scratch: &mut Vec<u8>) -> std::io::Re
 }
 
 fn write_buffer_batch(
-    text: crate::text_access::TextRef<'_>,
+    text: TextRef<'_>,
     at: usize,
     to: usize,
     plan: PlainWritePlan,
@@ -138,6 +140,36 @@ fn write_buffer_batch(
     flush_iov(file, &mut iov)?;
     flush_scratch(file, scratch)?;
     Ok(next_at)
+}
+
+/// Resolve one-based, ordered Lisp endpoints in the current text. Locking
+/// can run Lisp, so both write paths repeat the check before opening a file.
+fn write_bounds(text: TextRef<'_>, start: Value, end: Value) -> Result<(Range<ByteOffset>, usize), Fault> {
+    let position = |v: Value| v.integer_value().ok_or(Fault::Wrong("fixnump", v));
+    let (b, e) = (position(start)?, position(end)?);
+    let Some((b, e)) = CharOffset::from_position(b).zip(CharOffset::from_position(e)) else {
+        return Err(Fault::Range(start, end));
+    };
+    if b > e || e.0 > text.len_chars() { return Err(Fault::Range(start, end)); }
+    let from = text.byte_of_char(b).map_err(Fault::Error)?;
+    let to = text.byte_of_char(e).map_err(Fault::Error)?;
+    Ok((from..to, e.0 - b.0))
+}
+
+#[test]
+fn write_bounds_cover_multibyte_text_and_reject_invalid_endpoints() -> crate::Result<()> {
+    let mut vm = crate::Vm::new();
+    vm.eval_source(r#"(insert "aλ")"#)?;
+    let text = vm.current_text()?;
+    let (begin, end) = (Value::integer(2)?, Value::integer(3)?);
+    assert!(matches!(write_bounds(text, begin, end), Ok((bytes, 1)) if bytes == (ByteOffset(1)..ByteOffset(3))));
+    assert!(matches!(write_bounds(text, end, end), Ok((bytes, 0)) if bytes.is_empty()));
+    for (lo, hi) in [(0, 1), (-1, 2), (3, 2), (1, 4), (1, Value::MAX_FIXNUM)] {
+        let (lo, hi) = (Value::integer(lo)?, Value::integer(hi)?);
+        assert!(matches!(write_bounds(text, lo, hi), Err(Fault::Range(a, b)) if (a, b) == (lo, hi)));
+    }
+    assert!(matches!(write_bounds(text, Value::NIL, end), Err(Fault::Wrong("fixnump", Value::NIL))));
+    Ok(())
 }
 
 impl Leaf<'_> {
@@ -221,8 +253,11 @@ impl Leaf<'_> {
         let priorities = self.coding_category_state(PRIORITIES);
         let mut chosen = None;
         for i in 0..CATEGORY_RAW_TEXT {
-            let cat = self.vector_get(priorities, Value::integer(i).map_err(Fault::Error)?)?.integer_value().unwrap_or(0) as usize;
-            let sys = self.vector_get(systems, Value::integer(cat).map_err(Fault::Error)?)?;
+            let priority = self.vector_get(priorities, Value::expect_fixnum(i))?.integer_value().unwrap_or(0);
+            // A negative priority overflows the unsigned fixnum index.
+            let index = Value::integer(priority.cast_unsigned()).map_err(Fault::Error)?;
+            let sys = self.vector_get(systems, index)?;
+            let cat = index.saved_index();
             if sys == Value::NIL || cat >= CATEGORY_RAW_TEXT { continue; }
             if prefer_utf_8 && !(CATEGORY_UTF_8_AUTO..=CATEGORY_UTF_8_NOSIG).contains(&cat) { continue; }
             chosen = Some((cat, sys));
@@ -260,12 +295,10 @@ impl Leaf<'_> {
         let is_ascii = if let Some(view) = self.vm.str_view(start) {
             if view.multibyte { view.chars == view.bytes.len() } else { view.bytes.is_ascii() }
         } else {
-            let (b, e) = (start.integer_value().unwrap_or(1), end.integer_value().unwrap_or(1));
             let text = self.vm.current_text().map_err(Fault::Error)?;
             if text.multibyte() {
-                let from = text.byte_of_char(CharOffset((b - 1).max(0) as usize)).map_err(Fault::Error)?;
-                let to = text.byte_of_char(CharOffset((e - 1).max(0) as usize)).map_err(Fault::Error)?;
-                (to.0 - from.0) == (e - b).max(0) as usize
+                let (bytes, chars) = write_bounds(text, start, end)?;
+                bytes.end.0 - bytes.start.0 == chars
             } else {
                 !text.store_text().has_raw()
             }
@@ -295,15 +328,9 @@ impl Leaf<'_> {
                 }
                 return Ok(PreparedWrite::PlainString { string: start, eol: plan.eol, bom: plan.bom });
             }
-            let b = start.integer_value().ok_or_else(|| Fault::Wrong("fixnump", start))?;
-            let e = end.integer_value().ok_or_else(|| Fault::Wrong("fixnump", end))?;
             let text = self.vm.current_text().map_err(Fault::Error)?;
-            if !(1 <= b && b <= e && e <= text.z().map_err(Fault::Error)?) {
-                return Err(Fault::Range(start, end));
-            }
-            let from = text.byte_of_char(CharOffset((b - 1) as usize)).map_err(Fault::Error)?.0;
-            let to = text.byte_of_char(CharOffset((e - 1) as usize)).map_err(Fault::Error)?.0;
-            return Ok(PreparedWrite::PlainBuffer { from, to, eol: plan.eol, bom: plan.bom });
+            let (bytes, _) = write_bounds(text, start, end)?;
+            return Ok(PreparedWrite::PlainBuffer { from: bytes.start.0, to: bytes.end.0, eol: plan.eol, bom: plan.bom });
         }
         let bytes = self.encode_write_fallback(start, end, coding)?;
         self.store_variable(lcsu, coding)?;
@@ -424,16 +451,10 @@ impl Leaf<'_> {
         let (bytes, chars, multibyte) = if let Some(view) = self.vm.str_view(start) {
             (view.bytes.to_vec(), view.chars, view.multibyte)
         } else {
-            let b = start.integer_value().ok_or_else(|| Fault::Wrong("fixnump", start))?;
-            let e = end.integer_value().ok_or_else(|| Fault::Wrong("fixnump", end))?;
             let text = self.vm.current_text().map_err(Fault::Error)?;
-            if !(1 <= b && b <= e && e <= text.z().map_err(Fault::Error)?) {
-                return Err(Fault::Range(start, end));
-            }
-            let from = text.byte_of_char(CharOffset((b - 1) as usize)).map_err(Fault::Error)?;
-            let to = text.byte_of_char(CharOffset((e - 1) as usize)).map_err(Fault::Error)?;
-            let raw = text.internal_bytes(from..to).map_err(Fault::Error)?.into_owned();
-            (raw, (e - b) as usize, text.multibyte())
+            let (bytes, chars) = write_bounds(text, start, end)?;
+            let raw = text.internal_bytes(bytes).map_err(Fault::Error)?.into_owned();
+            (raw, chars, text.multibyte())
         };
         let system = self.string_coding(coding, Value::NIL)?;
         let ascii_compat = self.vector_get(system.attrs, Value::integer(5).map_err(Fault::Error)?)? != Value::NIL;

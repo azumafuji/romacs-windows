@@ -8,6 +8,37 @@ use std::cmp::Ordering;
 pub(crate) mod bignum_ops;
 use bignum_ops::{Bignum, IntRef, IntResult, NumRef};
 
+/// Convert a whole, nonnegative Lisp float without rounding or saturating.
+/// The exclusive bound is 2^64. Rounding `u64::MAX` to binary64 gives that same value.
+pub(crate) fn exact_unsigned(n: f64) -> Option<u64> {
+    if !(0.0..18_446_744_073_709_551_616.0).contains(&n) || n.fract() != 0.0 {
+        return None;
+    }
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "the range and fraction checks admit only whole numbers in 0..2^64")]
+    let integer = n as u64;
+    Some(integer)
+}
+
+#[test]
+fn exact_unsigned_rejects_fractional_and_out_of_range_neighbors() {
+    for n in [
+        f64::NEG_INFINITY, -1.0, 0.0_f64.next_down(), 0.0_f64.next_up(),
+        1.0_f64.next_down(), 1.0_f64.next_up(), f64::INFINITY, f64::NAN,
+    ] {
+        assert_eq!(exact_unsigned(n), None, "{n:?}");
+    }
+    assert_eq!(exact_unsigned(-0.0), Some(0));
+    assert_eq!(exact_unsigned(0.0), Some(0));
+    assert_eq!(exact_unsigned(1.0), Some(1));
+    assert_eq!(exact_unsigned(f64::from(u32::MAX)), Some(u64::from(u32::MAX)));
+    assert_eq!(exact_unsigned(f64::from(u32::MAX).next_up()), None);
+    assert_eq!(exact_unsigned(4_294_967_296.0), Some(1 << 32));
+    let end = 18_446_744_073_709_551_616.0_f64;
+    assert_eq!(exact_unsigned(end.next_down()), Some(u64::MAX - 2047));
+    assert_eq!(exact_unsigned(end), None);
+    assert_eq!(exact_unsigned(end.next_up()), None);
+}
+
 pub(super) fn print_float(n: f64) -> String {
     if n.is_nan() {
         return format!("{}0.0e+NaN", if n.is_sign_negative() { "-" } else { "" });
