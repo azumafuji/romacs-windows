@@ -32,9 +32,12 @@ date from it: the same record for its id each time."
          (sessions (romacs-agent-remote-sessions source))
          (session (or (gethash id sessions) (puthash id (romacs-agent--make :id id) sessions))))
     (cl-flet ((field (key) (romacs-agent--value (gethash key row))))
+      (let ((harness (when-let* ((name (field "harness"))) (intern name))))
+        (unless (eq harness (romacs-agent-harness session))
+          (setf (romacs-agent-harness session) harness
+                (romacs-agent-driver session) nil)))
       (setf (romacs-agent-title session) (field "title")
             (romacs-agent-cwd session) (field "cwd")
-            (romacs-agent-harness session) (when-let* ((harness (field "harness"))) (intern harness))
             (romacs-agent-provider session) (field "provider")
             (romacs-agent-model session) (field "model")
             (romacs-agent-options session) (append (when-let* ((parent (field "parent"))) (list :parent parent))
