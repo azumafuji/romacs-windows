@@ -116,8 +116,8 @@ impl<'a> PropertyText<'a> {
         Ok(Place::at(self.runs(), pool, byte))
     }
 
-    /// Adjacent runs with equal plists form a single interval. Undo and
-    /// yank both operate on these boundaries, even across a plist reorder.
+    /// Yank and property-run queries merge adjacent equal plists, even
+    /// across a reorder. Undo records each physical run separately.
     pub(crate) fn spans(self, bytes: Range<ByteOffset>) -> impl Iterator<Item = Range<ByteOffset>> + 'a {
         let runs = self.runs();
         let mut at = bytes.start;
