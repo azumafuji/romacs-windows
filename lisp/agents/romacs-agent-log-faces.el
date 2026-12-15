@@ -18,12 +18,10 @@
 
 ;;; Code:
 
-(require 'romacs-agent-log)
 (require 'romacs-agent-glyphs)
+(require 'romacs-agent-log-core)
+(require 'romacs-agent-log-tables)
 (require 'romacs-markdown)
-
-(declare-function romacs-agent-log-tables-draw "romacs-agent-log-tables" (start end &optional closed))
-(declare-function romacs-agent-log-tables-restore "romacs-agent-log-tables" (start end))
 
 (defvar-local romacs-agent-log-faces--current nil
   "Where the streaming reply's faces may next change, a marker: the start
@@ -173,6 +171,20 @@ have failed, a line under it that says why."
   (when romacs-agent-log-faces--end (set-marker romacs-agent-log-faces--end nil))
   (setq romacs-agent-log-faces--current nil romacs-agent-log-faces--end nil
         romacs-agent-log-faces--failed nil romacs-agent-log-faces--whole nil))
+
+(defun romacs-agent-log--close-stream (&optional discard)
+  "Close the current stream and release its markers.
+Finish rendering a reply's Markdown unless DISCARD is non-nil."
+  (when-let* ((stream romacs-agent-log--stream))
+    (setq romacs-agent-log--stream nil)
+    (when-let* ((start (romacs-agent-log-stream-start stream))
+                (at (romacs-agent-log-stream-at stream)))
+      (if discard (romacs-agent-log-faces-drop)
+        (when (eq (romacs-agent-log-stream-kind stream) 'text)
+          (romacs-agent-log-faces-end start at)
+          (romacs-agent-log-tables-draw start at)))
+      (set-marker start nil)
+      (set-marker at nil))))
 
 ;;; A command's output
 

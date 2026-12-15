@@ -3,8 +3,6 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Second layer of the `romacs-agent-log' DAG
-;; (core -> blocks -> render -> source -> draft -> log).
 ;; Owns streaming text and reasoning fold display, subagent block
 ;; flushing, and tool/task call block rendering.
 
@@ -14,6 +12,7 @@
 (require 'subr-x)
 (require 'romacs-agent-glyphs)
 (require 'romacs-agent-log-core)
+(require 'romacs-agent-log-faces)
 (require 'romacs-markdown-links)
 
 (declare-function romacs-agent--harness-get "romacs-agent-drivers" (session key))
@@ -27,8 +26,6 @@
 (declare-function romacs-agent-rows-name "romacs-agent-rows" (name))
 (declare-function romacs-agent-rows-texts "romacs-agent-rows" (name input output))
 (declare-function romacs-agent-rows-outcome "romacs-agent-rows" (output))
-(declare-function romacs-agent-log-faces-soon "romacs-agent-log-faces" ())
-(declare-function romacs-agent-log-faces-output "romacs-agent-log-faces" (text))
 (declare-function romacs-agent-ui-worker "romacs-agent-ui" (session id))
 (declare-function romacs-agent-ui--subagent-meta "romacs-agent-ui" (session event))
 

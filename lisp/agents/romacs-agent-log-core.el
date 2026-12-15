@@ -3,8 +3,6 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Base layer of the `romacs-agent-log' DAG
-;; (core -> blocks -> render -> source -> draft -> log).
 ;; Owns faces, core options, bare transcript/plan/ask/mode keymaps
 ;; (populated in place by `romacs-agent-log'), structs and buffer-local
 ;; state, the `romacs-agent-log-source-*' generic protocol, and sealed
@@ -13,16 +11,11 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'subr-x)
 (require 'seq)
 (require 'romacs-agent-glyphs)
 (require 'romacs-working)
 
 (declare-function romacs-agent-summary "romacs-agent-summary" (id &optional source window))
-(declare-function romacs-agent-log-faces-drop "romacs-agent-log-faces" ())
-(declare-function romacs-agent-log-faces-end "romacs-agent-log-faces" (start at))
-(declare-function romacs-agent-log-tables-draw "romacs-agent-log-tables" (start end &optional closed))
-(declare-function romacs-agent-log-tables-source "romacs-agent-log-tables" (text))
 
 (defcustom romacs-agent-log-output-lines 5
   "How many lines of a tool's output, or of its input, a chat shows
@@ -614,20 +607,6 @@ else (nil . 0), at the end."
   (let ((parent (romacs-agent-log--block (plist-get event :parent))))
     (if parent (cons parent (1+ (romacs-agent-log-call-depth parent))) (cons nil 0))))
 
-(defun romacs-agent-log--close-stream (&optional discard)
-  "End what streams: a message gets its Markdown faces, unless DISCARD,
-its text about to go."
-  (when-let* ((stream romacs-agent-log--stream))
-    (setq romacs-agent-log--stream nil)
-    (when-let* ((start (romacs-agent-log-stream-start stream))
-                (at (romacs-agent-log-stream-at stream)))
-      (if discard (romacs-agent-log-faces-drop)
-        (when (eq (romacs-agent-log-stream-kind stream) 'text)
-          (romacs-agent-log-faces-end start at)
-          (romacs-agent-log-tables-draw start at)))
-      (set-marker start nil)
-      (set-marker at nil))))
-
 (defun romacs-agent-log--blank-p ()
   "Whether the transcript ends in a blank line, or is empty: a blank line
 before what comes next is there already."
@@ -707,17 +686,6 @@ for each message cost a realization each redraw (romacs#377).")
                              text))
         (setq at next))))
   text)
-
-(defun romacs-agent-log--undecorated (text)
-  "TEXT without its decoration, the runs marked `romacs-agent-decor'."
-  (if (not (stringp text)) text
-    (let ((at 0) (parts nil) (text (romacs-agent-log-tables-source text)))
-      (while (< at (length text))
-        (let ((next (next-single-property-change at 'romacs-agent-decor text (length text))))
-          (unless (get-text-property at 'romacs-agent-decor text)
-            (push (substring text at next) parts))
-          (setq at next)))
-      (apply #'concat (nreverse parts)))))
 
 (provide 'romacs-agent-log-core)
 ;;; romacs-agent-log-core.el ends here

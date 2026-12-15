@@ -12,7 +12,8 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'romacs-agent-log)
+(require 'subr-x)
+(require 'romacs-agent-log-core)
 (require 'romacs-markdown)
 (require 'romacs-markdown-links)
 
@@ -265,6 +266,17 @@ A selection covering only part of a grid keeps the selected characters."
           (push (if (= (- end at) length) source (substring text at end)) pieces))
         (setq start end)))
     (if pieces (apply #'concat (nreverse (cons (substring text start) pieces))) text)))
+
+(defun romacs-agent-log--undecorated (text)
+  "Restore whole grids in TEXT to Markdown and strip `romacs-agent-decor' runs."
+  (if (not (stringp text)) text
+    (let ((at 0) (parts nil) (text (romacs-agent-log-tables-source text)))
+      (while (< at (length text))
+        (let ((next (next-single-property-change at 'romacs-agent-decor text (length text))))
+          (unless (get-text-property at 'romacs-agent-decor text)
+            (push (substring text at next) parts))
+          (setq at next)))
+      (apply #'concat (nreverse parts)))))
 
 (defun romacs-agent-log-tables-restore (start end)
   "Put back each whole grid drawn in START..END as the Markdown it was
