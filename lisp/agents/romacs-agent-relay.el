@@ -1,4 +1,4 @@
-;;; romacs-agent-relay.el --- Relay routes, sockets, host control and journal readers -*- lexical-binding: t; -*-
+;;; romacs-agent-relay.el --- Relay routes, sockets and host control -*- lexical-binding: t; -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
@@ -9,8 +9,7 @@
 ;;   socket sweeping.
 ;; - Host process stopping (`romacs-agent--stop-harness',
 ;;   `romacs-agent--stop-then').
-;; - Legacy/explicit harness segments and journal reading across SQLite
-;;   seams and `journal.jsonl'.
+;; - Harness segments reconstructed from session records.
 ;; - Pure missing-directory (`cwd') helpers and `cwd' event folding.
 
 ;;; Code:
@@ -19,14 +18,9 @@
 (require 'romacs-mcp)
 (require 'romacs-agent-core)
 (require 'romacs-agent-journal)
+(require 'romacs-agent-events)
 
 (declare-function warm-restart-pending-file "warm-restart-paths" (server))
-(declare-function romacs-agent--journal-notes "romacs-agent-kept" (session type &optional end))
-(declare-function romacs-agent-events-end "romacs-agent-events" (session))
-(declare-function romacs-agent-events-last "romacs-agent-events" (session needles predicate &optional end))
-(declare-function romacs-agent-events-p "romacs-agent-events" (session))
-(declare-function romacs-agent-events-read "romacs-agent-events" (session function &optional from end skip))
-(declare-function romacs-agent-events-seam "romacs-agent-events" (session))
 
 ;;; Relay routes and endpoints
 
@@ -378,59 +372,6 @@ which no host reads, so its journal or ring goes on from them."
   (let ((seq (max (romacs-agent-seq session)
                   (if (romacs-agent-events-p session) (1- (romacs-agent-events-end session)) 0))))
     (and (> seq 0) (list "--seq-floor" (number-to-string seq)))))
-
-;; The journal reader below (`romacs-agent--read-journal-file' and the
-;; `romacs-agent--journal-file-*' functions) reads a session's
-;; journal.jsonl, as its host writes it.
-
-(defun romacs-agent--journal-records (session)
-  "SESSION's journal records, oldest first."
-  (let ((records nil))
-    (romacs-agent--read-journal session (lambda (record) (push record records)))
-    (nreverse records)))
-
-(defun romacs-agent--journal-last (session needles predicate)
-  "The last record of SESSION's records that PREDICATE holds for, or nil.
-Only a record holding one of NEEDLES, strings, is parsed: from SQLite
-\(`romacs-agent-events-last') or a journal (`romacs-agent--journal-file-last')."
-  (if-let* ((seam (romacs-agent-events-seam session)))
-      (or (and (cdr seam) (romacs-agent--journal-file-last session needles predicate (cdr seam)))
-          (romacs-agent-events-last session needles predicate (car seam)))
-    (romacs-agent--journal-file-last session needles predicate)))
-
-(defun romacs-agent--read-journal (session function &optional from end skip)
-  "Call FUNCTION with each of SESSION's records, in order, from place FROM
-\(a record's) when given, to place END (after a record) when given:
-places as its records' readers give them (bytes of a journal, seqs of
-SQLite, `romacs-agent-events-p'), passed on without looking inside.
-SKIP, called in a buffer of the records read, one a line, returns a
-function of a line's start and end, or nil: the lines it says yes to are
-passed over, unparsed."
-  (if-let* ((seam (romacs-agent-events-seam session)))
-      ;; SQLite's records before its seam, then its journal's, places seqs still.
-      (let ((floor (max (or from 0) (car seam))))
-        (romacs-agent-events-read session function from (if end (min end (car seam)) (car seam)) skip)
-        (when (and (cdr seam) (or (null end) (< floor end)))
-          (romacs-agent--read-journal-file
-           session (lambda (record)
-                     (let ((seq (gethash "seq" record)))
-                       (when (and (integerp seq) (>= seq floor) (or (null end) (< seq end))) (funcall function record))))
-           (cdr seam) nil skip)))
-    (romacs-agent--read-journal-file session function from end skip)))
-
-(defun romacs-agent--harness-at (session seq)
-  "The harness SESSION's record SEQ ran under: the one its last run note
-up to SEQ names, else the one its records began in; for a session that
-never switched harness (`romacs-agent-switch-harness'), its own."
-  (if-let* ((start (romacs-agent--switched-from session)))
-      (or (when-let* ((record (romacs-agent--journal-last
-                               session '("\"type\":\"run\"")
-                               (lambda (record)
-                                 (and (<= (gethash "seq" record 0) seq) (romacs-agent--note-p record "run")
-                                      (stringp (gethash "harness" (gethash "note" record))))))))
-            (intern (gethash "harness" (gethash "note" record))))
-          (intern start))
-    (romacs-agent-harness session)))
 
 ;;; Missing-directory helpers
 

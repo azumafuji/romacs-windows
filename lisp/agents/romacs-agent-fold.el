@@ -14,6 +14,8 @@
 (require 'romacs-agent)
 (require 'romacs-agent-kept)
 (require 'romacs-agent-queue)
+(require 'romacs-agent-events)
+(require 'romacs-agent-store)
 
 (defvar romacs-agent--fold-drivers nil
   "The driver sources the editor gives a background worker.")
@@ -128,8 +130,6 @@ tasks' ends: recorded, and not cancelled."
            (not (romacs-agent-cancelled loaded))
          (let ((dir (expand-file-name parent (romacs-agent--state-root))))
            (and (file-directory-p dir) (not (file-exists-p (expand-file-name "cancelled" dir))))))))
-
-(declare-function romacs-agent-store--last-seq "romacs-agent-store" (journal &optional end))
 
 (defun romacs-agent--dir-activity (dir manifest)
   "The seq of the last activity of the session recorded in DIR, with
@@ -345,8 +345,6 @@ their records went then (`romacs-agent--journal-end').")
 (defvar romacs-agent--quiet-timer nil "The timer looking at the quiet sessions' records.")
 
 (defconst romacs-agent--quiet-every 2 "Seconds between looks at the quiet sessions' records.")
-
-(declare-function romacs-agent-events-ends "romacs-agent-events" (ids))
 
 (defun romacs-agent--quiet-session (dir)
   "A session record for DIR, to ask its records about: no state read."
@@ -613,6 +611,80 @@ listening, serve their relays, sweep what ended processes left, and say so."
   (romacs-agent--sweep)
   (setq romacs-agent--restored romacs-agent--sessions)
   (run-hooks 'romacs-agent-restored-hook))
+
+;;; Recover messages waiting when the editor stopped
+
+(defun romacs-agent--unsure-text (id title texts)
+  "Warning message for task ID (TITLE) whose kept TEXTS could not be checked."
+  (format "Messages queued for task %s (%s) may not have reached it, its records unread: %s.  They wait, unsent, for a later load that can tell whether they were; none is sent twice."
+          id title (mapconcat (lambda (text) (format "%S" (car (split-string (or text "") "\n")))) texts ", ")))
+
+(defun romacs-agent--delivery-status (session kept)
+  "What SESSION's records say of KEPT, messages kept for it, as
+`romacs-agent--sent-queued' says."
+  (let ((found (romacs-agent--sent-queued session (mapcar #'romacs-agent-item-id kept))))
+    (when-let* ((unsure (cl-remove-if-not (lambda (item) (member (romacs-agent-item-id item) (cdr found))) kept)))
+      (romacs-agent--raise session (list :type 'error :unsure t
+                                         :text (romacs-agent--unsure-text
+                                                (romacs-agent-id session) (romacs-agent-title session)
+                                                (mapcar #'romacs-agent-item-text unsure)))))
+    found))
+
+(defun romacs-agent--restore-queue (session _manifest)
+  "Restore queued messages for loaded SESSION, preserving order."
+  (catch 'romacs-agent-store--unread
+    (if (romacs-agent-cancelled session)
+        (romacs-agent--clear-queue session)
+      (let* ((waiting (romacs-agent-queue session))
+             (ids (delq nil (mapcar #'romacs-agent-item-id waiting)))
+             (kept (cl-remove-if (lambda (item) (member (romacs-agent-item-id item) ids))
+                                 (condition-case err (romacs-agent-store-queued (romacs-agent-id session))
+                                   (romacs-agent-store-unread
+                                    (message "Romacs: %s's queued messages could not be read: %s"
+                                             (romacs-agent-id session) (nth 2 err))
+                                    (throw 'romacs-agent-store--unread nil)))))
+             (found (and kept (romacs-agent--delivery-status session kept))))
+        (dolist (id (car found)) (romacs-agent-store-queued-delete (romacs-agent-id session) id))
+        (setq kept (cl-remove-if (lambda (item) (or (member (romacs-agent-item-id item) (car found))
+                                                    (member (romacs-agent-item-id item) (cdr found))))
+                                 kept))
+        (unless (or kept waiting (cdr found))
+          (romacs-agent-mark (romacs-agent-id session) 'queued nil))
+        (when kept
+          (let ((order (let ((cut (1+ (or (cl-position-if #'romacs-agent-item-front waiting :from-end t) -1))))
+                         (append (seq-take waiting cut) kept (seq-drop waiting cut)))))
+            (setf (romacs-agent-queue session) nil (romacs-agent-queue-tail session) nil
+                  (romacs-agent-queue-length session) 0)
+            (when waiting
+              (let ((place (- (apply #'min (mapcar #'romacs-agent-item-position order)) 1e-3)))
+                (dolist (item order)
+                  (setf (romacs-agent-item-position item) (setq place (+ place 1e-3))))
+                (romacs-agent-store-queued-reorder (romacs-agent-id session)
+                                                   (cl-remove-if-not #'romacs-agent-item-kept order))))
+            (let ((romacs-agent--queue-quiet t))
+              (dolist (item order) (romacs-agent--enqueue session item)))
+            (romacs-agent--changed session))
+          (romacs-agent--dispatch session)
+          (run-at-time 0 nil #'romacs-agent--resume-restored session)
+          (when (cl-find romacs-agent--limit-continue kept :key #'romacs-agent-item-own :test #'equal)
+            (romacs-agent--go-on session)))))))
+
+(defun romacs-agent--resume-restored (session)
+  "Resume SESSION, its kept messages restored, when it was stopped with
+them waiting (`romacs-agent--resume-promised'): a restart lost the resume
+its stop promised them.  One ended otherwise says they wait for a resume
+in its chat (romacs#313).  A resume refused is said on SESSION."
+  (when (eq (romacs-agent-loaded (romacs-agent-id session)) session)
+    (condition-case err (romacs-agent--resume-promised session)
+      (error (romacs-agent--raise session (list :type 'error :text (error-message-string err)))))))
+
+(add-hook 'romacs-agent-loaded-functions #'romacs-agent--restore-queue)
+;; A session with messages kept waiting is loaded as a restore runs.
+(add-to-list 'romacs-agent-mark-kinds
+             (cons 'queued (lambda (dir _manifest)
+                             (condition-case nil
+                                 (and (romacs-agent-store-queued (file-name-nondirectory (directory-file-name dir))) t)
+                               (romacs-agent-store-unread t)))))
 
 (provide 'romacs-agent-fold)
 ;;; romacs-agent-fold.el ends here

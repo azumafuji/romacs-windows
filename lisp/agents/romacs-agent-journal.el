@@ -1,11 +1,11 @@
-;;; romacs-agent-journal.el --- Journal file I/O, manifest persistence and record transitions -*- lexical-binding: t; -*-
+;;; romacs-agent-journal.el --- Manifest persistence and record transitions -*- lexical-binding: t; -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
 ;; Layer 4 of the `romacs-agent' DAG.  Owns pure record/event transition
-;; helpers, journal file slicing and scanning, host status and ring
+;; helpers, host status and ring
 ;; snapshot parsing, replay copy construction, manifest and segment
 ;; persistence, and supervisor stop-marker helpers.
 
@@ -18,10 +18,6 @@
 (require 'romacs-agent-core)
 (require 'romacs-agent-drivers)
 (require 'romacs-agent-transport)
-
-(declare-function romacs--harness-log-open "crates/romacs-vm/src/prims/agent_log.rs" (logs &optional harness))
-(declare-function romacs--harness-log-fill "crates/romacs-vm/src/prims/agent_log.rs" (handle direction lines bytes scan))
-(declare-function romacs--harness-log-close "crates/romacs-vm/src/prims/agent_log.rs" (handle))
 
 (defconst romacs-agent--increments '(delta thinking tool-output)
   "The events of a stream's increments, as they come: a reply's text, its
@@ -312,87 +308,6 @@ nothing that waits."
   "Clear SESSION's in-flight message slot before replaying records."
   (setf (romacs-agent-message session) nil))
 
-(defconst romacs-agent--journal-slice (* 1024 1024)
-  "The bytes of a journal read at a time by `romacs-agent--journal-lines'.")
-
-(defun romacs-agent--journal-lines (file offset &optional end)
-  "FILE's whole lines from byte OFFSET, about `romacs-agent--journal-slice'
-bytes of them (more when one line is longer), as (LINES . NEXT): LINES
-decoded, NEXT the byte after the last, or nil when none follows; nil when
-no whole line is left.  Bytes from END on, when given, are not read: what
-was written since a reading began.  Its bytes are read as they are and
-each line is decoded, so offsets are the file's own."
-  (let ((size (min (or end most-positive-fixnum) (or (file-attribute-size (file-attributes file)) 0)))
-        (slice romacs-agent--journal-slice) (found nil))
-    (when (< offset size)
-      (with-temp-buffer
-        (set-buffer-multibyte nil)
-        (while (not found)
-          (erase-buffer)
-          (insert-file-contents-literally file nil offset (min size (+ offset slice)))
-          (goto-char (point-max))
-          (cond ((search-backward "\n" nil t) (setq found (point)))
-                ;; The file's last line, unended: it waits for its end.
-                ((>= (+ offset slice) size) (setq found 'none))
-                (t (setq slice (* 2 slice)))))
-        (unless (eq found 'none)
-          (cons (mapcar (lambda (line) (decode-coding-string line 'utf-8))
-                        (split-string (buffer-substring-no-properties (point-min) found) "\n" t))
-                (and (< (+ offset found) size) (+ offset found))))))))
-
-(defun romacs-agent--parse-line (line)
-  "LINE, a journal's, as its record, or nil."
-  (ignore-errors (json-parse-string line :object-type 'hash-table :null-object :null :false-object :false)))
-
-(defun romacs-agent--journal-page (journal large)
-  "JOURNAL's last turns as the Rust journal pager reads them, all of it
-when not LARGE: its page (:items :hole), or nil when it cannot be read."
-  (when-let* ((handle (romacs--harness-log-open (list journal) 'journal)))
-    (unwind-protect
-        (if large
-            (romacs--harness-log-fill handle 'up 2 262144 1048576)
-          (romacs--harness-log-fill handle 'up 100000 524288 1048576))
-      (romacs--harness-log-close handle))))
-
-(defun romacs-agent--page-records (items)
-  "The journal records a page's ITEMS hold, in order."
-  (delq nil (mapcar (lambda (item)
-                      (when (eq (car-safe item) 'line)
-                        (let ((record (romacs-agent--parse-line (nth 3 item))))
-                          (and (hash-table-p record) record))))
-                    items)))
-
-(defun romacs-agent--journal-file-last (session needles predicate &optional from)
-  "The last record of SESSION's journal that PREDICATE holds for, or nil.
-Only a line holding one of NEEDLES, strings, is parsed: the journal is
-read back from its end in growing spans, so a long one is read only as
-far back as that record, nor before byte FROM, a record's start."
-  (let* ((journal (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
-         (end (file-attribute-size (file-attributes journal)))
-         (from (or from 0))
-         (pattern (regexp-opt needles)) (span 262144) (found nil))
-    (when (and end (file-readable-p journal))
-      (with-temp-buffer
-        (set-buffer-multibyte nil)
-        (while (and (not found) (> end from))
-          (let ((start (max from (- end span))))
-            (erase-buffer)
-            (insert-file-contents-literally journal nil start end)
-            ;; Begun inside a record: its part is read whole with the next span.
-            (let ((first (if (= start from) (point-min)
-                           (goto-char (point-min))
-                           (min (point-max) (1+ (line-end-position))))))
-              (goto-char (point-max))
-              (while (and (not found) (re-search-backward pattern first t))
-                (let ((record (ignore-errors
-                                (json-parse-string
-                                 (decode-coding-string (buffer-substring (line-beginning-position) (line-end-position)) 'utf-8)
-                                 :object-type 'hash-table :null-object :null :false-object :false))))
-                  (when (and (hash-table-p record) (funcall predicate record)) (setq found record))
-                  (goto-char (line-beginning-position))))
-              (setq end (if (= start from) from (+ start (1- first))) span (* 4 span)))))))
-    found))
-
 (defun romacs-agent--live-records (records)
   "RECORDS, a journal's, without the turns rolled back: each rollback note
 drops its prompt's record and every one after it, up to the note, which
@@ -406,31 +321,6 @@ begins there.  The journal itself keeps them all."
                                      :key #'romacs-agent--record-request :test #'equal)))
           (setq kept (cdr cell))))
       (push record kept))))
-
-(defun romacs-agent--read-lines (function skip)
-  "Call FUNCTION with each record of the current buffer's lines, in order,
-but for those SKIP passes over (`romacs-agent--read-journal')."
-  (goto-char (point-min))
-  (let ((skip (and skip (save-excursion (funcall skip)))))
-    ;; Each line's end by a newline's search: `line-end-position' over a
-    ;; journal's long lines costs many times more.
-    (while (not (eobp))
-      (let* ((start (point))
-             (end (if (search-forward "\n" nil t) (1- (point)) (point-max))))
-        (unless (and skip (funcall skip start end))
-          (let ((record (ignore-errors
-                          (json-parse-string (buffer-substring start end)
-                                             :object-type 'hash-table :null-object :null :false-object :false))))
-            (when (hash-table-p record) (funcall function record))))
-        (goto-char (min (1+ end) (point-max)))))))
-
-(defun romacs-agent--read-journal-file (session function from end skip)
-  "`romacs-agent--read-journal' of SESSION's journal file, FROM and END bytes."
-  (let ((journal (expand-file-name "journal.jsonl" (romacs-agent-dir session))))
-    (when (file-readable-p journal)
-      (with-temp-buffer
-        (let ((coding-system-for-read 'utf-8)) (insert-file-contents journal nil from end))
-        (romacs-agent--read-lines function skip)))))
 
 (defun romacs-agent--ring-host-p (session)
   "Whether SESSION's supervisor `host.json' declares memory-only ring mode."

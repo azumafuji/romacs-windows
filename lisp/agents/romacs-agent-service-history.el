@@ -23,9 +23,6 @@
 (require 'romacs-agent-kept)
 (require 'romacs-agent-store)
 
-(declare-function romacs-agent-events--past "romacs-agent-events" (journal end))
-(declare-function romacs-agent-events--line-at "romacs-agent-events" (journal size from))
-(declare-function romacs-agent-events--first-seq "romacs-agent-events" (journal))
 (declare-function romacs-agent--fetch-ring "romacs-agent-journal" (session))
 (declare-function romacs-agent--live-host-p "romacs-agent-relay" (session))
 (declare-function romacs-agent--ring-host-p "romacs-agent-journal" (session))

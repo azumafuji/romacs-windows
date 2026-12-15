@@ -412,7 +412,7 @@ and kept."
                                             :options (romacs-agent-options a))))
          (with-temp-file (expand-file-name "journal.jsonl" (romacs-agent-dir a))
            (insert (json-serialize (romacs-mcp--object "seq" 80 "t" 1.0 "in" journal)) "\n"))
-         (romacs-agent-store--requeue restarted nil)
+         (romacs-agent--restore-queue restarted nil)
          (should-not (romacs-agent-queue restarted))
          (should-not (romacs-agent-task-messages-tests--kept a))))
      t)))

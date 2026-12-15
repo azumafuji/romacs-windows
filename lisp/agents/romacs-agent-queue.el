@@ -15,6 +15,7 @@
 (require 'romacs-agent)
 (require 'romacs-mcp)
 (require 'romacs-agent-delivery)
+(require 'romacs-agent-store)
 
 (declare-function romacs-agent-mark "romacs-agent-fold" (id kind on))
 
@@ -830,12 +831,6 @@ loaded or not."
 ;; prompts and every other item that is all data.  One with a function
 ;; (a tool's delivery, a send's check) has its own keeping, or none
 ;; worth having after a restart.
-
-(declare-function romacs-agent-store-queued-put "romacs-agent-store" (id item &optional done))
-(declare-function romacs-agent-store-queued-update "romacs-agent-store" (id &rest items))
-(declare-function romacs-agent-store-queued "romacs-agent-store" (id))
-(declare-function romacs-agent-store-queued-delete "romacs-agent-store" (id item-id &optional done))
-(declare-function romacs-agent-store-queued-clear "romacs-agent-store" (id))
 
 (defun romacs-agent--keepable-p (item)
   "Whether ITEM is all data, so kept across a restart: not a hold's own

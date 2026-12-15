@@ -8,8 +8,12 @@ Agent sessions, chat and board, harness drivers and the MCP bridge.
   `romacs-agent-api.el`. Keep private `--` functions here.
 - Keep both load orders acyclic. A layer may use earlier layers only.
   - Sessions in `romacs-agent.el` load core → drivers → providers → transport →
-    journal → relay → state → attach → selection → launch.
+    journal → events → relay → state → attach → selection → launch.
   - Chat in `romacs-agent-log.el` loads core → blocks → render → source → draft.
+- For a restored message, `romacs-agent-store.el` reads the saved queue.
+  `romacs-agent-events.el` checks delivery using the old SQLite store
+  and `romacs-agent-journal-file.el`. `romacs-agent-fold.el` restores
+  the messages still waiting.
 - For a child result, `romacs-agent-wake.el` decides when to wake the parent.
   `romacs-agent-tools--flush` batches results. In `romacs-agent-queue.el`,
   `romacs-agent--admit` queues the item and `romacs-agent--next-item`

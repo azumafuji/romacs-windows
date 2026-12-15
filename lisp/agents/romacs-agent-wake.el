@@ -574,7 +574,7 @@ for that parent: the ends it held may go now."
 
 (defun romacs-agent-tools--say-unsure (session event)
   "Tell SESSION's parent, when it has one, EVENT's error saying messages
-kept for SESSION may not have reached it (`romacs-agent-store--sent-of'):
+kept for SESSION may not have reached it (`romacs-agent--delivery-status'):
 a turn of its own, nothing sent again."
   (when-let* (((eq (plist-get event :type) 'error)) ((plist-get event :unsure))
               (parent (romacs-agent-load-session (plist-get (romacs-agent-options session) :parent))))

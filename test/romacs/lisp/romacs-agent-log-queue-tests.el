@@ -111,7 +111,7 @@
           (should (equal (mapcar #'car (romacs-agent-store-queued id)) '("edited" "second")))
           (should-not sent))
         (let ((fresh (romacs-agent-test-attach (romacs-agent--make :id id :harness 'claude :state 'idle) t)))
-          (romacs-agent-store--requeue fresh nil)
+          (romacs-agent--restore-queue fresh nil)
           (should (equal sent '("edited"))))))))
 
 (ert-deftest romacs-agent-log-queue-acceptance ()

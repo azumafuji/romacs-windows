@@ -152,8 +152,6 @@ sees, asked of its owner (`romacs-agent-tools--ask-owner').  A
           (user-error "No task %s. Call romacs_task_list for task ids." id)))))
 
 (declare-function romacs--journal-turn-count "crates/romacs-vm/src/prims/agent_log.rs" (path))
-(declare-function romacs-agent-events-seam "romacs-agent-events" (session))
-(declare-function romacs-agent-events-turns "romacs-agent-events" (session &optional end))
 
 (defun romacs-agent-tools--count-turns (session)
   "Count SESSION's turns once when it loaded from its records' tail

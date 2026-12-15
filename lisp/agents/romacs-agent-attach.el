@@ -24,7 +24,6 @@
 
 (declare-function romacs-agent--dispatch "romacs-agent-queue" (session))
 (declare-function romacs-agent--message-ended "romacs-agent-queue" (session))
-(declare-function romacs-agent--recorded-p "romacs-agent-kept" (session))
 
 ;;; Upper-layer dispatch seam
 
