@@ -360,8 +360,7 @@ warm functions, booted from the live IMAGE of this session when given
 without room for a process of KIND (`romacs--isolate-admit-p').  The world
 it boots from is (live . GENERATION) for an image, whose refusal forgets
 that image, never the world (`romacs--isolate-forget-world')."
-  (unless (romacs--isolate-admit-p kind require)
-    (signal 'isolate-process-limit (list (length romacs--isolates) (isolate--process-limit))))
+  (romacs--isolate-check-process kind require)
   (let* ((arguments (append (list "--parent" (number-to-string (emacs-pid)))
                             (romacs--isolate-boot-arguments image)
                             isolate-worker-arguments))
@@ -407,31 +406,36 @@ other features; else `queued', to wait for one to end.  A worker the
 pool makes runs one job and ends (`romacs--isolate-submit'), so no
 pooled job sees what another left.  FRESH asks for a new worker outside
 the pool's bound."
+  (romacs--isolate-refuse-degraded
+   (romacs--isolate-degradation-for 'pool (and (eq isolate-boot 'world) isolate-world)
+                                    (romacs--isolate-zygote-key require) nil))
   (romacs--isolate-recycle)
-  (let* ((key (romacs--isolate-zygote-key require))
-         (live (romacs--isolate-pooled))
-         (forked (and (not fresh) (romacs--isolate-zygote-worker key t)))
-         (unspent nil) (idle nil))
-    (unless (or fresh forked)
-      (setq unspent (romacs--isolate-with-features (romacs--isolate-unspent) require)))
-    (cond (forked forked)
-          ;; A live zygote with no room: the job waits for it.
-          ((and (not fresh) (romacs--isolate-zygote-live-p key)) 'queued)
-          ;; Its zygote not made for want of room for its process: the job
-          ;; waits for that room (made by ending an idle worker if need be).
-          ((and (not fresh) (romacs--isolate-zygotes-p) (null (gethash key romacs--isolate-zygotes))
+  (let ((key (romacs--isolate-zygote-key require))
+        (live (romacs--isolate-pooled)))
+    (cond (fresh (romacs--isolate-pool-create require 'create))
+          ((romacs--isolate-zygote-worker key t))
+          ((romacs--isolate-zygote-live-p key) 'queued)
+          ((and (romacs--isolate-zygotes-p) (null (gethash key romacs--isolate-zygotes))
                 (not (romacs--isolate-admit-p 'start key)))
            'queued)
-          (fresh (romacs--isolate-pool-create require 'create))
-          ;; Prepared or preparing: the job runs after the preparation.
-          (unspent unspent)
-          ((< (length live) (isolate--pool-size))
-           (if (romacs--isolate-admit-p 'start require) (romacs--isolate-pool-create require 'start) 'queued))
-          ((setq idle (let (found) (dolist (i (romacs--isolate-unspent)) (when (null (aref i 5)) (setq found i))) found))
-           (isolate-kill idle)
-           (romacs--isolate-pool-create require 'start))
-          ;; Every pooled worker runs its job: one of them ends soon.
-          (t 'queued))))
+          (t (romacs--isolate-acquire-pooled require (length live))))))
+
+(defun romacs--isolate-acquire-pooled (require count)
+  "Find or start a worker with REQUIRE's features, given COUNT pooled workers.
+At capacity, replace the oldest idle worker or return `queued'."
+  (let ((unspent (romacs--isolate-unspent)))
+    (cond ((romacs--isolate-with-features unspent require))
+          ((< count (isolate--pool-size))
+           (if (romacs--isolate-admit-p 'start require)
+               (romacs--isolate-pool-create require 'start)
+             'queued))
+          (t
+           (let (idle)
+             (dolist (worker unspent)
+               (unless (aref worker 5) (setq idle worker)))
+             (if (null idle) 'queued
+               (isolate-kill idle)
+               (romacs--isolate-pool-create require 'start)))))))
 
 (defun isolate-pending (isolate)
   "How many jobs ISOLATE has queued or running."
@@ -465,10 +469,9 @@ pooled job may go to."
 the spare child of REQUIRE's zygote, else an idle pooled worker."
   (or (condition-case nil (romacs--isolate-zygote-worker (romacs--isolate-zygote-key require) nil) (isolate-process-limit nil))
       (let (found)
-        (dolist (isolate (romacs--isolate-unspent))
+        (dolist (isolate (romacs--isolate-unspent) found)
           (when (and (aref isolate 9) (null (aref isolate 5)) (equal (aref isolate 4) require))
-            (setq found isolate)))
-        found)))
+            (setq found isolate))))))
 
 (defun isolate-warm (require)
   "Prepare a worker with REQUIRE's features ahead of its first job: its
@@ -515,11 +518,9 @@ Unlike `isolate-spawn', never kill a worker of other features to make room."
 
 (defun romacs--isolate-with-features (isolates require)
   "The first of ISOLATES whose features are REQUIRE, or nil."
-  (let (found)
-    (dolist (isolate isolates)
-      (when (and (null found) (equal (aref isolate 4) require))
-        (setq found isolate)))
-    found))
+  (while (and isolates (not (equal (aref (car isolates) 4) require)))
+    (setq isolates (cdr isolates)))
+  (car isolates))
 
 (defun romacs--isolate-check-room (isolate)
   "Signal before freezing or sending a job ISOLATE cannot accept."
@@ -569,11 +570,7 @@ Unlike `isolate-spawn', never kill a worker of other features to make room."
   "Queue FUTURE again with its original requirements and frozen payload."
   (let* ((job (aref future 6))
          (require (and (consp job) (thaw (nth 3 job))))
-         (isolate (progn
-                    ;; Judged before a worker is found or started for it.
-                    (romacs--isolate-refuse-degraded
-                     (romacs--isolate-degradation-for 'pool (and (eq isolate-boot 'world) isolate-world) (romacs--isolate-zygote-key require) nil))
-                    (romacs--isolate-acquire require nil))))
+         (isolate (romacs--isolate-acquire require nil)))
     (if (eq isolate 'queued)
         (progn (aset future 1 nil)
                (setq romacs--isolate-waiting (cons future romacs--isolate-waiting)))
@@ -639,26 +636,19 @@ goes in as arguments or :bindings, as to an Erlang process.  A job whose
 as without an image."
   (let (keys plain)
     (while args
-      (if (and (keywordp (car args))
-               (memq (car args) '(:name :bindings :require :directory :isolate :fresh)))
-          (progn (push (car args) keys) (push (car (cdr args)) keys) (setq args (cdr (cdr args))))
-        (push (car args) plain)
-        (setq args (cdr args))))
-    (setq keys (nreverse keys) plain (nreverse plain))
+      (let ((arg (pop args)))
+        (if (memq arg '(:name :bindings :require :directory :isolate :fresh))
+            (progn (push arg keys) (push (pop args) keys))
+          (push arg plain))))
     (unless (or (symbolp function) (and (consp function) (eq (car function) 'lambda)))
       (signal 'error (list "Cannot send closure" function)))
-    (romacs--isolate-spawn-job function plain keys nil)))
+    (romacs--isolate-spawn-job function (nreverse plain) (nreverse keys) nil)))
 
 (defun romacs--isolate-spawn-job (function plain keys prepared)
   "Submit FUNCTION with PLAIN arguments and KEYS, or the prepared future PREPARED."
   (let* ((require (plist-get keys :require))
          (chosen (plist-get keys :isolate))
-         (isolate (progn
-                    ;; Refuse before acquiring a worker.
-                    (unless chosen
-                      (romacs--isolate-refuse-degraded
-                       (romacs--isolate-degradation-for 'pool (and (eq isolate-boot 'world) isolate-world) (romacs--isolate-zygote-key require) nil)))
-                    (or chosen (romacs--isolate-acquire require (plist-get keys :fresh))))))
+         (isolate (or chosen (romacs--isolate-acquire require (plist-get keys :fresh)))))
     (if (eq isolate 'queued)
         (romacs--isolate-enqueue function plain (plist-get keys :bindings) require (plist-get keys :directory) prepared)
       (let* ((degraded (romacs--isolate-refuse-degraded (romacs--isolate-degradation isolate chosen)))
@@ -804,7 +794,7 @@ and the idle pooled workers of its features retired; or refused
              (when (and (eq (aref isolate 10) 'pool) (equal (aref isolate 4) (aref zygote 2)) (null (aref isolate 5)))
                (romacs--isolate-end isolate)))
            (unless (aref zygote 4)
-             (condition-case nil (aset zygote 4 (romacs--isolate-zygote-fork zygote)) (error nil)))))))
+             (romacs--isolate-fork-spare zygote))))))
 
 (defun romacs--isolate-zygote-refuse (zygote future)
   "ZYGOTE's preparation failed as FUTURE says: ended with its spare, its
@@ -859,8 +849,7 @@ its death delivered or not (`romacs--isolate-transition')."
 (defun romacs--isolate-zygote-fork (zygote)
   "A new child of ZYGOTE, for one job; `isolate-process-limit' without
 room for its process."
-  (unless (romacs--isolate-admit-p 'fork (aref zygote 2))
-    (signal 'isolate-process-limit (list (length romacs--isolates) (isolate--process-limit))))
+  (romacs--isolate-check-process 'fork (aref zygote 2))
   (let* ((parent (aref zygote 1))
          (id (romacs--isolate-fork-request (romacs--isolate-id parent)))
          (child (romacs--isolate-make id (isolate-name parent) (aref zygote 2) (aref parent 8))))
@@ -871,6 +860,12 @@ room for its process."
     (push child romacs--isolates)
     child))
 
+(defun romacs--isolate-fork-spare (zygote)
+  "Fork and store ZYGOTE's spare child, returning nil if it cannot start."
+  (condition-case nil
+      (aset zygote 4 (romacs--isolate-zygote-fork zygote))
+    (error nil)))
+
 (defun romacs--isolate-reserved ()
   "The bytes reserved for the running forked jobs: the budget each was
 forked with."
@@ -878,6 +873,12 @@ forked with."
     (dolist (isolate romacs--isolates bytes)
       (when (and (eq (aref isolate 10) 'job) (aref isolate 5))
         (setq bytes (+ bytes (or (aref (aref isolate 11) 13) 0)))))))
+
+(defun romacs--isolate-memory-room-p (&optional headroom)
+  "Whether the pool fits its memory limit with HEADROOM more bytes reserved."
+  (or (null isolate-pool-memory-limit)
+      (<= (+ (* 1024 (romacs--isolate-pool-memory)) (romacs--isolate-reserved) (or headroom 0))
+          isolate-pool-memory-limit)))
 
 (defun romacs--isolate-room-p (&optional zygote)
   "Whether one more forked job fits, on ZYGOTE if given: fewer than the
@@ -887,9 +888,7 @@ ever let it in."
   (let ((busy (romacs--isolate-busy-children)))
     (or (= busy 0)
         (and (< busy (isolate--pool-size zygote))
-             (or (null isolate-pool-memory-limit)
-                 (<= (+ (* 1024 (romacs--isolate-pool-memory)) (romacs--isolate-reserved) (or isolate-job-memory-headroom 0))
-                     isolate-pool-memory-limit))))))
+             (romacs--isolate-memory-room-p isolate-job-memory-headroom)))))
 
 (defun romacs--isolate-zygote-live-p (key)
   "Whether KEY's zygote (`romacs--isolate-zygote-key') prepares or is
@@ -906,9 +905,10 @@ ready, so its jobs wait for it."
                  (or (null zygote) (eq (aref (aref isolate 11) 1) zygote)))
         (setq count (1+ count))))))
 
-(defun isolate--process-limit ()
-  "The bound on worker processes (`isolate-process-limit'), or nil."
-  isolate-process-limit)
+(defun romacs--isolate-check-process (kind require)
+  "Signal if a process of KIND with REQUIRE's features cannot start now."
+  (unless (romacs--isolate-admit-p kind require)
+    (signal 'isolate-process-limit (list (length romacs--isolates) isolate-process-limit))))
 
 (defun romacs--isolate-ending-p ()
   "Whether a worker process will end without being asked: one retired, or
@@ -933,12 +933,9 @@ out, an idle worker of features other than REQUIRE is ended to make it
 \(nil: the room comes at its end); with none to end,
 `isolate-process-limit'."
   (let* ((count (length romacs--isolates))
-         (limit (isolate--process-limit))
+         (limit isolate-process-limit)
          (ending (romacs--isolate-ending-p))
-         (room (and (eq kind 'start) ending
-                    (or (null isolate-pool-memory-limit)
-                        (<= (+ (* 1024 (romacs--isolate-pool-memory)) (romacs--isolate-reserved))
-                            isolate-pool-memory-limit))))
+         (room (and (eq kind 'start) ending (romacs--isolate-memory-room-p)))
          (decision (romacs--isolate-admission kind count limit ending room)))
     (cond ((eq decision 'admit) t)
           ((eq decision 'wait) nil)
@@ -999,24 +996,18 @@ A zygote whose inputs changed is retired.  MAKE starts a zygote for KEY
 when there is none."
   (when (romacs--isolate-zygotes-p)
     (let ((zygote (romacs--isolate-zygote-for key make)))
-      (cond ((null zygote) nil)
-            ;; A zygote still preparing forks the child once it is ready:
-            ;; the job waits for the rest of its preparation, not the session.
-            ((not (memq (aref zygote 3) '(preparing ready))) nil)
-            ((not (romacs--isolate-room-p zygote)) nil)
-            (t (aset zygote 10 (float-time))
-               (when (and (aref zygote 4) (romacs--isolate-gone-p (aref zygote 4)))
-                 (aset zygote 4 nil))
-               ;; A spare keeps the processors it was forked with.
-               (let ((affinity (romacs--isolate-zygote-affinity zygote)))
-                 (when (and (aref zygote 4) affinity (not (eql (cdr affinity) (aref zygote 12))))
-                   (romacs--isolate-end (aref zygote 4))
-                   (aset zygote 4 nil)))
-               (or (aref zygote 4)
-                   ;; nil while room is coming; with none to make the job is
-                   ;; told (`isolate-process-limit'), never queued for ever.
-                   (and (romacs--isolate-admit-p 'fork key)
-                        (condition-case nil (aset zygote 4 (romacs--isolate-zygote-fork zygote)) (error nil)))))))))
+      (when (and zygote (memq (aref zygote 3) '(preparing ready)) (romacs--isolate-room-p zygote))
+        (aset zygote 10 (float-time))
+        (when (and (aref zygote 4) (romacs--isolate-gone-p (aref zygote 4)))
+          (aset zygote 4 nil))
+        ;; A spare keeps the processors it was forked with.
+        (let ((affinity (romacs--isolate-zygote-affinity zygote)))
+          (when (and (aref zygote 4) affinity (not (eql (cdr affinity) (aref zygote 12))))
+            (romacs--isolate-end (aref zygote 4))
+            (aset zygote 4 nil)))
+        (or (aref zygote 4)
+            (and (romacs--isolate-admit-p 'fork key)
+                 (romacs--isolate-fork-spare zygote)))))))
 
 (defun romacs--isolate-gone-p (isolate)
   "Whether ISOLATE's process has ended, delivered or not: a wait point
@@ -1027,7 +1018,7 @@ delivers a death after it saw it, so an isolate may look live a while."
 (defun romacs--isolate-replenish (zygote)
   "Prepare the next spare if ZYGOTE still owns its pool."
   (when (eq (gethash (aref zygote 2) romacs--isolate-zygotes) zygote)
-    (condition-case nil (aset zygote 4 (romacs--isolate-zygote-fork zygote)) (error nil))))
+    (romacs--isolate-fork-spare zygote)))
 
 (defun romacs--isolate-forget-role (isolate)
   "ISOLATE has ended: a zygote is forgotten (a refused one stays, so its
