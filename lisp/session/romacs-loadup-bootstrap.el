@@ -259,6 +259,9 @@ and load nothing when none is."
 (load "romacs-menu.el" nil t t)
 ;; loadup.el:363, after the window system's file.
 (load "mwheel.el" nil t t)
+;; loadup.el's Windows section: of it Romacs keeps w32-fns.el's shells,
+;; which `shell-quote-argument' asks there; before elisp-mode, as GNU's.
+(if (eq system-type 'windows-nt) (load "w32-fns.el" nil t t))
 (load "progmodes/elisp-mode.el" nil t t)
 (load "emacs-lisp/float-sup.el" nil t t)
 (load "vc/vc-hooks.el" nil t t)
