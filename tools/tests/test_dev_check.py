@@ -381,13 +381,16 @@ class Functions(unittest.TestCase):
 
 class Report(unittest.TestCase):
     def test_failures_come_first_and_decide_the_exit(self):
-        lines, status = check.report([('forecast', 'ok', 'clean', []), ('structural', 'FAIL', '1 rule(s) broken', ['a: b'])])
-        self.assertEqual(lines, ['structural: FAIL 1 rule(s) broken', '  a: b', 'forecast: ok clean', 'dev-check: FAIL (structural)'])
+        lines, status = check.report([('forecast', 'ok', 'clean', []), ('lint', 'SKIP', 'no host', []),
+                                      ('structural', 'FAIL', '1 rule(s) broken', ['a: b'])])
+        self.assertEqual(lines, ['structural: FAIL 1 rule(s) broken', '  a: b', 'lint: SKIP no host',
+                                 'forecast: ok clean', 'dev-check: FAIL (structural)'])
         self.assertEqual(status, 1)
 
-    def test_a_stage_that_did_not_run_is_not_a_pass(self):
-        lines, status = check.report([('forecast', 'ok', 'clean', []), ('structural', 'SKIP', 'cargo is not on PATH', [])])
-        self.assertEqual((lines[-1], status), ('dev-check: INCOMPLETE (structural did not run)', 2))
+    def test_the_verdict_names_only_the_incomplete_stages(self):
+        lines, status = check.report([('forecast', 'ok', 'clean', []), ('lint', 'SKIP', 'one file unjudged', []),
+                                      ('tests', 'SKIP', 'cargo is not on PATH', [])])
+        self.assertEqual((lines[-1], status), ('dev-check: INCOMPLETE (lint, tests)', 2))
 
     def test_all_stages_passing_is_ok(self):
         self.assertEqual(check.report([('forecast', 'ok', 'clean', [])]), (['forecast: ok clean', 'dev-check: ok'], 0))
@@ -503,7 +506,7 @@ class Nonincremental(unittest.TestCase):
 
     def test_a_change_reaching_no_cost_tests_keeps_its_normal_runs(self):
         stage, calls = self.run_stage(answer(packages=['romacs-face']))
-        self.assertEqual(stage[0], 'ok')
+        self.assertEqual((stage[0], stage[2]), ('ok', []))
         self.assertTrue(calls)
         for cmd, env in calls:
             self.assertEqual(env['CARGO_TARGET_DIR'], '/lane/target')
@@ -562,48 +565,42 @@ class Nonincremental(unittest.TestCase):
             stage = check.run_tests(ROOT, [], 1)
         return stage, calls
 
-
-class Everything(unittest.TestCase):
-    """A change that reaches everything leaves the tests to the queue but still runs the structural
-    rules: Q's Cargo.lock change skipped every test here and bounced on four of them."""
-
-    def run_with(self, status):
-        seen = []
-        everything = {'everything': True, 'reasons': ['Cargo.lock'], 'packages': {}, 'files': {}, 'lisp': [],
-                      'filter': None, 'harnesses': {}, 'packages_to_build': [], 'leave': []}
-        saved = (check.impact.select, check.impact.metadata_of, check.execute)
-        check.impact.select = lambda names, root, meta: everything
-        check.impact.metadata_of = lambda root: {'target_directory': '/lane/target'}
-        def execute(root, runs, threads, separate, target):
-            seen.extend((runs, separate))
-            return status, Path('/dev/null'), '1 s, log x'
-        check.execute = execute
-        try:
-            return check.run_tests(ROOT, ['Cargo.lock'], 1), seen
-        finally:
-            check.impact.select, check.impact.metadata_of, check.execute = saved
-
-    def test_the_structural_rules_run_and_the_rest_is_left(self):
-        (status, summary, _), seen = self.run_with(0)
+    def test_a_change_reaching_everything_runs_structural_and_nonincremental_tests(self):
+        (status, summary, _), calls = self.run_stage(answer(everything=True))
         self.assertEqual(status, 'SKIP')
         self.assertIn('structural rules and non-incremental tests hold', summary)
-        normal, separate = seen
-        filters = ' '.join(rule for _, _, rule in normal)
+        runs = [(cmd, env['CARGO_INCREMENTAL']) for cmd, env in calls if cmd[1] == 'nextest']
+        filters = ' '.join(cmd[-1] for cmd, incremental in runs if incremental == '1')
         for rule in ('quit_polls', 'reentry_sites', 'no_remote_references'):
             self.assertIn(rule, filters)
         self.assertNotIn('package(', filters)
-        self.assertEqual({package for package, _, _ in separate}, {'romacs-vm', 'romacs-vm-gui'})
+        costs = {cmd[cmd.index('-p') + 1]: cmd[-1] for cmd, incremental in runs if incremental == '0'}
+        self.assertEqual(set(costs), {'romacs-vm', 'romacs-vm-gui'})
+        self.assertIn(self.EXACT, costs['romacs-vm'])
+        self.assertIn('scaling::batch_probes_scale_within_their_budgets', costs['romacs-vm-gui'])
 
     def test_the_rest_is_incomplete_and_names_the_command_that_runs_it(self):
         # romacs#385: never a pass, never "none needed"; exit 2 and the gate's command.
-        (status, summary, findings), _ = self.run_with(0)
-        self.assertEqual(findings, ['fix: run `python3 tools/gate full` for the whole suite here'])
-        self.assertNotIn('none needed', summary + ' '.join(findings))
-        self.assertEqual(check.report([('tests', status, summary, findings)])[1], 2)
+        stage, _ = self.run_stage(answer(everything=True), incremental='0')
+        lines, code = check.report([('tests', *stage)])
+        self.assertEqual(code, 2)
+        self.assertIn('tests: SKIP the change reaches everything (Cargo.lock)', lines[0])
+        self.assertNotIn('none needed', '\n'.join(lines))
+        self.assertEqual(lines[1:], ['  fix: run `python3 tools/gate full` for the whole suite here',
+                                     'dev-check: INCOMPLETE (tests)'])
 
-    def test_a_broken_structural_rule_fails_the_stage(self):
-        (status, _, _), _ = self.run_with(4)
-        self.assertEqual(status, 'FAIL')
+    def test_a_failure_in_either_run_prevents_delegation(self):
+        for failing in ('1', '0'):
+            def fail_one(cmd, env, stdout, failing=failing):
+                if env['CARGO_INCREMENTAL'] == failing:
+                    return self.fail_runs(cmd, env, stdout)
+                return self.pass_run(stdout)
+
+            with self.subTest(incremental=failing):
+                stage, _ = self.run_stage(answer(everything=True), fail_one)
+                lines, code = check.report([('tests', *stage)])
+                self.assertEqual((lines[-1], code), ('dev-check: FAIL (tests)', 1))
+                self.assertNotIn('tools/gate full', '\n'.join(lines))
 
 
 if __name__ == '__main__':

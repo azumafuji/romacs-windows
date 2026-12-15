@@ -42,7 +42,7 @@
               --no-tests leaves the stage out.
 
 One line a stage and one a finding, each with its fix. Exit 1 when a stage
-fails, 2 when one could not run.
+fails, 2 when a check is incomplete.
 
 cargo and cargo-nextest are looked for on PATH, then in the host's pins
 ROMACS_TOOLCHAIN_BIN and ROMACS_NEXTEST_BIN. If an agent shell lacks the pins,
@@ -570,10 +570,11 @@ def report(stages):
     for name, status, summary, findings in sorted(stages, key=lambda stage: order[stage[1]]):
         lines.append(f'{name}: {status} {summary}')
         lines.extend(f'  {finding}' for finding in findings)
-    failed = [name for name, status, _, _ in stages if status == 'FAIL']
-    skipped = [name for name, status, _, _ in stages if status == 'SKIP']
-    verdict = f'FAIL ({", ".join(failed)})' if failed else f'INCOMPLETE ({", ".join(skipped)} did not run)' if skipped else 'ok'
-    return lines + [f'dev-check: {verdict}'], 1 if failed else 2 if skipped else 0
+    for status, verdict, code in (('FAIL', 'FAIL', 1), ('SKIP', 'INCOMPLETE', 2)):
+        names = [name for name, result, _, _ in stages if result == status]
+        if names:
+            return lines + [f'dev-check: {verdict} ({", ".join(names)})'], code
+    return lines + ['dev-check: ok'], 0
 
 
 def main():
