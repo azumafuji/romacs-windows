@@ -704,8 +704,8 @@ not a model's own."
       ((or "thread/status/changed" "thread/readState/changed" "item/reasoning/summaryPartAdded"
            "mcpServer/startupStatus/updated" "remoteControl/status/changed" "skills/changed" "turn/diff/updated"
            "item/fileChange/outputDelta" "item/fileChange/patchUpdated" "item/reasoning/textDelta" "item/plan/delta"
-           "hook/started" "hook/completed" "turn/moderationMetadata")
-       nil)
+           "hook/started" "hook/completed" "turn/moderationMetadata") nil)
+      ((and "item/commandExecution/terminalInteraction" (guard (equal (gethash "stdin" params) ""))) nil)
       ((pred (string-prefix-p "account/")) nil)
       (_ (list (list :type 'unknown :raw params :method method))))))
 
