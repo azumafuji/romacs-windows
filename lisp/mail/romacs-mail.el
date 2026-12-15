@@ -16,8 +16,6 @@
 (require 'romacs-mail-look)
 
 (declare-function romacs-layer-notify "romacs-layer" (text &optional kind))
-(declare-function sqlite-open "sqlite.c")
-(declare-function sqlite-close "sqlite.c")
 
 (defgroup romacs-mail nil
   "Built-in mail client for Romacs."
@@ -318,12 +316,16 @@ thread's snippets by message id, read after its `tree' reply.")
         (and beside (file-executable-p beside) beside))
       (executable-find "romacs-mail")))
 
+(defun romacs-mail--socket-live-p (conn)
+  "Return non-nil while CONN has a live socket, even before `hello'."
+  (when-let* ((rpc (romacs-mail--conn-rpc conn)))
+    (romacs-agent-rpc-live-p rpc)))
+
 (defun romacs-mail-connected-p ()
   "Return non-nil when connected to the daemon and `hello' was received."
   (and romacs-mail--conn
        (romacs-mail--conn-ready romacs-mail--conn)
-       (romacs-mail--conn-rpc romacs-mail--conn)
-       (romacs-agent-rpc-live-p (romacs-mail--conn-rpc romacs-mail--conn))))
+       (romacs-mail--socket-live-p romacs-mail--conn)))
 
 (defun romacs-mail-syncing-p ()
   "Return non-nil when any account is syncing or indexing is active."
@@ -333,7 +335,7 @@ thread's snippets by message id, read after its `tree' reply.")
       (or (and (hash-table-p index) (hash-table-p (gethash "indexing" index)))
           (and (vectorp accounts)
                (cl-some (lambda (acc) (equal (gethash "state" acc) "syncing"))
-                        (append accounts nil)))))))
+                        accounts))))))
 
 (defun romacs-mail-index-db ()
   "Return the read-only SQLite handle for the daemon's index, or nil."
@@ -355,12 +357,17 @@ thread's snippets by message id, read after its `tree' reply.")
     (when (functionp cb)
       (ignore-errors (funcall cb nil err)))))
 
-(defun romacs-mail--open-search-buffers-p ()
-  "Return non-nil when any live `romacs-mail-search-mode' buffer exists."
+(defun romacs-mail--take-queued (conn)
+  "Remove and return CONN's requests in the order they were queued."
+  (prog1 (nreverse (romacs-mail--conn-queued conn))
+    (setf (romacs-mail--conn-queued conn) nil)))
+
+(defun romacs-mail--index-in-use-p ()
+  "Return non-nil if a buffer's mode keeps the index open for paging."
   (cl-some (lambda (buf)
-             (and (buffer-live-p buf)
-                  (with-current-buffer buf
-                    (derived-mode-p 'romacs-mail-search-mode))))
+             (when (buffer-live-p buf)
+               (cl-some (lambda (mode) (get mode 'romacs-mail-keep-index-open))
+                        (derived-mode-all-parents (buffer-local-value 'major-mode buf)))))
            (buffer-list)))
 
 (defun romacs-mail--teardown (conn close-db)
@@ -370,11 +377,10 @@ thread's snippets by message id, read after its `tree' reply.")
     (setf (romacs-mail--conn-retry-timer conn) nil))
   (when-let* ((db (romacs-mail--conn-db conn)))
     (setf (romacs-mail--conn-db conn) nil)
-    (when (and close-db (not (romacs-mail--open-search-buffers-p)))
+    (when (and close-db (not (romacs-mail--index-in-use-p)))
       (ignore-errors (sqlite-close db))))
-  (let ((queued (mapcar #'caddr (nreverse (romacs-mail--conn-queued conn))))
+  (let ((queued (mapcar #'caddr (romacs-mail--take-queued conn)))
         (pending (hash-table-values (romacs-mail--conn-pending conn))))
-    (setf (romacs-mail--conn-queued conn) nil)
     (clrhash (romacs-mail--conn-pending conn))
     (when-let* ((rpc (romacs-mail--conn-rpc conn)))
       (romacs-agent-rpc-close rpc))
@@ -447,8 +453,7 @@ thread's snippets by message id, read after its `tree' reply.")
       (setf (romacs-mail--conn-retry-timer conn)
             (run-at-time romacs-mail--retry-interval nil #'romacs-mail--retry-connect)))
      (t
-      (let ((queued (mapcar #'caddr (nreverse (romacs-mail--conn-queued conn)))))
-        (setf (romacs-mail--conn-queued conn) nil)
+      (let ((queued (mapcar #'caddr (romacs-mail--take-queued conn))))
         (setq romacs-mail--conn nil)
         (romacs-mail--notify "Mail daemon did not answer" 'error)
         (romacs-mail--fail-callbacks
@@ -459,8 +464,7 @@ thread's snippets by message id, read after its `tree' reply.")
 (defun romacs-mail-connect ()
   "Ensure a non-blocking connection to the `romacs-mail' daemon is active."
   (if (and romacs-mail--conn
-           (or (and (romacs-mail--conn-rpc romacs-mail--conn)
-                    (romacs-agent-rpc-live-p (romacs-mail--conn-rpc romacs-mail--conn)))
+           (or (romacs-mail--socket-live-p romacs-mail--conn)
                (romacs-mail--conn-retry-timer romacs-mail--conn)))
       romacs-mail--conn
     (let ((conn (romacs-mail--conn-make)))
@@ -503,10 +507,8 @@ Connects and queues the request if the handshake has not finished yet."
     (setq romacs-mail--was-connected t
           romacs-mail--reconnect-delay 0.25)
     (romacs-mail--dispatch-request conn "configure" (romacs-mail--configure-params) nil)
-    (let ((queued (nreverse (romacs-mail--conn-queued conn))))
-      (setf (romacs-mail--conn-queued conn) nil)
-      (dolist (req queued)
-        (romacs-mail--dispatch-request conn (nth 0 req) (nth 1 req) (nth 2 req))))
+    (dolist (req (romacs-mail--take-queued conn))
+      (apply #'romacs-mail--dispatch-request conn req))
     (when reconnected
       (run-hooks 'romacs-mail-reconnect-functions))))
 
