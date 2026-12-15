@@ -166,6 +166,43 @@ fn keymap_parent_tail_defaults_nil_and_removal() {
 }
 
 #[test]
+fn keymap_walk_distinguishes_a_circular_list_from_recursive_embedding() {
+    let mut vm = Vm::new();
+    check(&mut vm, r#"(let ((m (list 'keymap (cons 'f1 'one))))
+        (setcdr (cdr m) (cdr m))
+        (list (lookup-key m [f1])
+              (condition-case e (lookup-key m [f2]) (error e))
+              (condition-case e (lookup-key m "z") (error e))
+              (progn (setcdr m (list m)) (condition-case e (lookup-key m [f2]) (error e)))
+              (progn (setcdr m 'bad-parent) (condition-case e (lookup-key m [f2]) (error e)))))"#,
+        r#"(one (error "circular keymap") (error "circular keymap") (error "keymap nesting limit exceeded") (error "keymap parent required"))"#);
+}
+
+#[test]
+fn keymap_walk_reads_the_live_outer_tail_after_an_embedded_filter_signals() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude_raw().unwrap();
+    check(&mut vm, r#"
+      (let* ((inner (make-sparse-keymap))
+             (outer (list 'keymap inner (cons 'f5 'stale))))
+        (define-key inner [f5] (list 'menu-item "test" 'ignore :filter
+          (lambda (_) (setcdr (cdr outer) (list (cons 'f5 'fresh))) (error "failed"))))
+        (lookup-key outer [f5]))"#, "fresh");
+}
+
+#[test]
+fn native_key_lookups_stop_at_a_menu_filter() {
+    let mut vm = Vm::new();
+    check(&mut vm, r#"(setq m '(keymap (f1 menu-item "M" command :filter identity)) key [f1]) nil"#, "nil");
+    let (map, key, event) = (vm.var(vm.names["m"]), vm.var(vm.names["key"]), vm.intern("f1"));
+    let error = "keymap menu filter must be evaluated";
+    assert_eq!(vm.key_lookup_native(map, key, false), Err(error.into()));
+    assert_eq!(vm.lookup_one_event(map, event, false, false), Err(error.into()));
+    check(&mut vm, "(condition-case e (define-key m [f1 f2] 'new) (error e))",
+          r#"(error "keymap menu filter must be evaluated (VM2 define-key does not)")"#);
+}
+
+#[test]
 fn keymap_inherited_prefixes_and_static_menu_bindings() {
     let mut vm = Vm::new();
     check(&mut vm, "(setq p (make-sparse-keymap)) (setq m (make-sparse-keymap)) (define-key p \"ab\" 'inherited) (define-key m \"ac\" 'own) (setcdr (cdr m) p) (list (lookup-key m \"ab\") (lookup-key m \"ac\"))", "(inherited own)");
