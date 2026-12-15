@@ -7,8 +7,8 @@
 //! `completion-all-completions' and `completion-try-completion' with
 //! `completion-styles' set to (fzf), and the two must print the same:
 //! the matches (as a set: GNU has no fzf ranking), the base size, and
-//! the try-completion result.  The ranking itself is fzf's own tests'
-//! (src/fzf.rs); here Romacs's metadata sort is checked to give it.
+//! the try-completion result. See crates/romacs-core/src/fzf/tests.rs for
+//! fzf's own ranking tests. Here we check the metadata sort.
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;

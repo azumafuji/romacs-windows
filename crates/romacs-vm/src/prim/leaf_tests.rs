@@ -32,7 +32,7 @@ fn entry_barrier_initializing_case_mapping_dirties_the_buffer() {
     text.case_tables = [Value::NIL; 4];
 
     vm.check_buffer_entry_store(true, |vm, index| {
-        let expected = vm.standard_case_tables;
+        let expected = *vm.standard_cases.roots();
         assert_ne!(expected[0], Value::NIL);
         assert_eq!(ok(Leaf::new(vm).current_case_mapping(true)), expected[0]);
         let data::Object::Buffer(text) = &vm.objects[index] else {
@@ -99,6 +99,28 @@ fn leaf_owned_readers_allow_allocation_and_mutation_after_read() {
     assert!(matches!(cx.vector_get(vector, raw), Err(Fault::Wrong("integerp", v)) if v == raw));
     for _ in 0..100 { cx.string("allocation without collection"); }
     assert_eq!(vm.heap_stats().collections, before);
+}
+
+#[test]
+fn a_minor_keeps_young_values_written_to_old_vector_and_record_slots() {
+    let mut vm = Vm::new();
+    vm.set_gc_verify(true);
+    let mut cx = Leaf::new(&mut vm);
+    let tag = cx.intern("point");
+    let mut roots = [cx.vector(&[Value::NIL; 2]), ok(cx.record(vec![tag, Value::NIL]))];
+    vm.collect(&mut roots);
+
+    let [vector, record] = roots;
+    let mut cx = Leaf::new(&mut vm);
+    let first = cx.cons(int(1), Value::NIL);
+    let second = cx.cons(int(2), Value::NIL);
+    ok(cx.vector_slots_mut(vector)).fill(first);
+    ok(cx.record_set(record, 1, second));
+    assert!(matches!(cx.record_set(record, 2, first), Err(Fault::Range(v, i)) if v == record && i == int(2)));
+
+    assert!(vm.collect_minor(&roots));
+    assert_eq!(vm.display(vector), Ok("[(1) (1)]".into()));
+    assert_eq!(vm.display(record), Ok("#s(point (2))".into()));
 }
 
 #[test]

@@ -57,7 +57,7 @@ fn optimize_char_table(cx, table: Value; optional test: Value) {
     if cx.kind(table) != crate::prim::leaf::Kind::CharTable { return Err(Fault::Wrong("char-table-p", table)); }
     let eq = if test == Value::NIL || test == cx.intern("equal") { false }
         else if test == cx.intern("eq") { true }
-        else { return Err(Fault::Error("VM2 optimize-char-table supports only the equal and eq tests".into())); };
+        else { return Err(Fault::Error("Romacs VM optimize-char-table supports only the equal and eq tests".into())); };
     cx.optimize_char_table(table, eq)?;
     Ok(Value::NIL)
 }}

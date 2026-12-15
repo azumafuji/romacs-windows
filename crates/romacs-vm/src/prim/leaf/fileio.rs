@@ -150,7 +150,7 @@ impl Leaf<'_> {
     pub fn fileio_modtime(&mut self, buffer: Value) -> std::result::Result<(crate::forwarded::VisitedModtime, Option<Value>), Fault> {
         let current = self.current_buffer()?;
         let target = if buffer == Value::NIL { current } else { buffer };
-        let state = target.object_index_if().and_then(|i| self.vm.per_buffer(i))
+        let state = target.object_index_if().and_then(|i| self.vm.objects.per_buffer(i))
             .ok_or_else(|| Fault::Wrong("bufferp", target))?.modtime;
         // T1 leaf: no callbacks or collection. Restore even on variable errors.
         self.vm.set_buffer_cell(target);
@@ -162,7 +162,7 @@ impl Leaf<'_> {
 
     pub fn fileio_set_modtime(&mut self, state: crate::forwarded::VisitedModtime) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let Some(locals) = self.vm.per_buffer_mut(index) else { unreachable!() };
+        let Some(locals) = self.vm.objects.per_buffer_mut(index) else { unreachable!() };
         locals.modtime = state;
         Ok(())
     }
@@ -478,17 +478,18 @@ impl Leaf<'_> {
             }
             _ => return Ok(()),
         };
-        self.vm.treesit_toggle_held(index, self.vm.buffer_cell(), replacement);
+        let conses = self.vm.conses.with_regions(&self.vm.regions);
+        self.vm.objects.treesit_toggle_held(index, self.vm.buffer_cell(), replacement, conses);
         Ok(())
     }
 
     /// `fileio_set_multibyte_flag` to unibyte for good, as visiting by a
     /// for-unibyte coding leaves the buffer: the parsers its held multibyte
-    /// text kept are deleted (`Vm::treesit_retire_held`).
+    /// text kept are deleted (`treesit_retire_held`).
     pub fn fileio_commit_unibyte(&mut self) -> std::result::Result<(), Fault> {
         self.fileio_set_multibyte_flag(false)?;
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        self.vm.treesit_retire_held(index, self.vm.buffer_cell());
+        self.vm.objects.treesit_retire_held(index, self.vm.buffer_cell());
         Ok(())
     }
 

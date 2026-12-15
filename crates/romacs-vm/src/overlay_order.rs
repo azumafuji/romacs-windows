@@ -3,7 +3,7 @@
 //! properties, faces), and xdisp.c `load_overlay_strings`, the order of the
 //! overlay strings shown at one buffer position, shared by measurement
 //! (`prim/leaf/display_elements.rs`) and the mini-window's display
-//! (`mini_window.rs`).
+//! (`display/mini_window.rs`).
 use crate::Value;
 
 /// buffer.c struct sortvec: an overlay's range and its `priority`,

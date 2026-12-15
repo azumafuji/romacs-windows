@@ -203,6 +203,18 @@ mod tests {
     }
 
     #[test]
+    fn native_case_fallback_stays_with_each_startup_table() {
+        check(
+            "(let ((d (current-case-table)))
+               (aset d ?A ?x)
+               (set-standard-case-table (copy-sequence d))
+               (list (downcase ?A) (downcase ?É)
+                     (with-temp-buffer (list (downcase ?A) (downcase ?É) (upcase ?é)))))",
+            "(120 233 (120 201 201))",
+        );
+    }
+
+    #[test]
     fn native_case_property_conventions() {
         check(
             "(let ((s (propertize (string-to-multibyte \"ßa\") 'p (list 4)))) (list (upcase s) (text-properties-at 0 s) (text-properties-at 0 (upcase s))))",
@@ -243,10 +255,10 @@ mod tests {
         let mut vm = Vm::new();
         vm.set_gc_moving(true);
         vm.eval_source_raw("(setq waste (make-string 1000 97)) (setq waste nil) (setq saved-prop (list 8)) (setq saved-case-string (propertize (unibyte-string 97 233) 'p saved-prop)) (let ((u (char-table-extra-slot (current-case-table) 0))) (aset u 223 223)) (setq saved-case-result (upcase saved-case-string))").unwrap();
-        let before = vm.standard_case_tables;
+        let before = *vm.standard_cases.roots();
         vm.collect(&mut []);
         assert_ne!(
-            before, vm.standard_case_tables,
+            before, *vm.standard_cases.roots(),
             "the collection must actually move the case roots"
         );
         let got = vm.eval_source_raw("(list (upcase \"ßé\") (append (upcase saved-case-string) nil) (eq saved-prop (get-text-property 0 'p saved-case-result)) (eq saved-prop (get-text-property 1 'p (upcase saved-case-string))))").unwrap();

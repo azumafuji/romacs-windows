@@ -278,7 +278,7 @@ fn reviewed_readonly_and_ordering_boundaries() {
     let source = format!("(with-temp-buffer (insert \"ab\") (condition-case e (insert-file-contents {} t nil nil t) (error e)))", lisp(&f));
     assert_eq!(eval(&mut vm, &source), format!("({} 1)", lisp(&f)), "FILEIO5 visiting REPLACE (pinned GNU)");
     let source = format!("(condition-case e (write-region \"x\" nil {} nil nil nil t) (error e))", lisp(&link));
-    assert_eq!(eval(&mut vm, &source), "(error \"VM2 write-region MUSTBENEW confirmation is unsupported\")", "FILEIO5 symlink directory confirmation");
+    assert_eq!(eval(&mut vm, &source), "(error \"Romacs VM write-region MUSTBENEW confirmation is unsupported\")", "FILEIO5 symlink directory confirmation");
 }
 
 #[test]
@@ -509,7 +509,7 @@ fn unsupported_reads_refuse_and_leave_the_buffer_alone() {
         (format!("(write-region \"x\" nil {crlf} nil nil nil t)"), "write-region MUSTBENEW confirmation"),
     ] {
         let source = format!("(with-temp-buffer (insert \"keep\") (goto-char 3) (list (condition-case e {form} (error e)) (buffer-string) (point) last-coding-system-used))");
-        assert_eq!(eval(&mut vm, &source), format!("((error \"VM2 {message} is unsupported\") \"keep\" 3 nil)"), "{form}");
+        assert_eq!(eval(&mut vm, &source), format!("((error \"Romacs VM {message} is unsupported\") \"keep\" 3 nil)"), "{form}");
     }
     // REPLACE of the whole text, point spread over the new text (pinned GNU).
     let source = format!("(with-temp-buffer (insert \"keep\") (goto-char 3) (list (insert-file-contents {crlf} nil nil nil t) (buffer-string) (point) last-coding-system-used))");
@@ -597,7 +597,7 @@ fn fifo_writes_deliver_to_readers_and_fail_closed_without_one() {
     // ENXIO, in each C library's words.
     let enxio = if cfg!(target_os = "macos") { "Device not configured" } else { "No such device or address" };
     assert_eq!(eval(&mut vm, &no_reader), format!("(file-error \"Opening output file\" \"{enxio}\")"), "FILEIO8 no-reader fail-closed");
-    assert_eq!(read, "((error \"VM2 insert-file-contents of a non-regular file is unsupported\") \"keep\")");
+    assert_eq!(read, "((error \"Romacs VM insert-file-contents of a non-regular file is unsupported\") \"keep\")");
 }
 #[test]
 fn visited_modtime_records_metadata_not_contents() {

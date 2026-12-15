@@ -8,7 +8,7 @@
 //! up. With it nil, the common case, one is an ordinary object, and the hot
 //! paths pay nothing for it: `eq` still compares bits, and only a miss with
 //! an object on one side reads the flag (`may_be_positioned`).
-use crate::{Form, Primitive, Value, Vm, data::Object, known::Known, repr::VariableRedirect, variable_runtime::LocalEntry};
+use crate::{Form, Primitive, Value, Vm, data::Object, known::Known, repr::VariableRedirect};
 use crate::forwarded::{C_VARIABLES, Fwd, Kind};
 
 const NAME: &str = "symbols-with-pos-enabled";
@@ -74,8 +74,7 @@ impl Vm {
     #[inline(never)]
     fn local_flag(&self, slot: usize) -> Option<bool> {
         let buffer = self.buffer_cell().object_index_if()?;
-        let at = self.local_at(buffer, slot)?.ok()?;
-        Some(self.local_value(LocalEntry { buffer, at }) != Value::NIL)
+        Some(self.objects.local_here(buffer, slot)? != Value::NIL)
     }
     /// V's bare symbol and position when V is a symbol with position,
     /// whatever the flag.

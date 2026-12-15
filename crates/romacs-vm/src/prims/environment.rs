@@ -1,4 +1,5 @@
 use super::{Fault, Leaf, Value};
+use crate::tails::TailWalk;
 
 defsubr! { name = "getenv-internal", gnu = "callproc.c:1765", effect = Reads,
 fn getenv_internal(cx, variable: Value; optional env: Value) {
@@ -48,18 +49,15 @@ enum Entry<'a> {
 }
 
 fn lookup<'a>(cx: &'a Leaf<'_>, name: &[u8], mut tail: Value) -> std::result::Result<Option<Entry<'a>>, Fault> {
-    // FOR_EACH_TAIL_SAFE as fns_equal's `for_each_tail_step`, stepping
-    // with the rest already in hand, and each entry read in place, as
-    // GNU's SDATA: a copy of each cost ~80K a call over ~200 entries.
-    let (mut tortoise, mut steps) = (tail, 0u64);
+    // Read each entry in place as GNU's SDATA does. Copying them cost
+    // ~80K a call over ~200 entries. A dotted terminator ends the lookup.
+    let mut walk = TailWalk::new(tail);
     while let Some((entry, rest)) = cx.pair(tail) {
         if let Some(entry) = cx.string_ref(entry) && let Some(value) = entry_value(entry.bytes, name) {
             return Ok(Some(value));
         }
         tail = rest;
-        if tail == tortoise { return Err(Fault::Circular(tail)); }
-        steps += 1;
-        if steps >= 4096 && steps.is_power_of_two() { tortoise = tail; }
+        walk.checked_step(tail)?;
     }
     Ok(None)
 }
@@ -72,14 +70,13 @@ fn lookup<'a>(cx: &'a Leaf<'_>, name: &[u8], mut tail: Value) -> std::result::Re
 defsubr! { name = "romacs--env-find", gnu = "env.el:106", effect = Pure,
 fn env_find(cx, env: Value, variable: Value) {
     let name = cx.string_ref(variable).ok_or_else(|| Fault::Wrong("stringp", variable))?;
-    let (mut tail, mut prev, mut tortoise, mut steps) = (env, Value::NIL, env, 0u64);
+    let (mut tail, mut prev) = (env, Value::NIL);
+    let mut walk = TailWalk::new(env);
     while let Some((entry, rest)) = cx.pair(tail) {
         let Some(entry) = cx.string_ref(entry) else { break };
         if names(&entry, &name) { return Ok(cx.cons(prev, tail)); }
         (prev, tail) = (tail, rest);
-        if tail == tortoise { return Err(Fault::Circular(tail)); }
-        steps += 1;
-        if steps >= 4096 && steps.is_power_of_two() { tortoise = tail; }
+        walk.checked_step(tail)?;
     }
     // The Lisp loop's `(car scan)' on a dotted tail.
     if tail != Value::NIL && cx.pair(tail).is_none() { return Err(Fault::Wrong("listp", tail)); }

@@ -14,7 +14,7 @@ impl KillHints {
     /// an unnamed buffer is safe only while no other Rust path makes a
     /// window name a buffer.
     const WINDOW_NAMED: u8 = 1;
-    /// A frame's buffer list or buried list has held it (`frame_buffers.rs`):
+    /// A frame's buffer list or buried list has held it (`frame/buffers.rs`):
     /// a kill of a buffer never listed, a temp buffer's, walks no frame's lists.
     const FRAME_LISTED: u8 = 2;
     pub(crate) fn window_named(self) -> bool { self.0 & Self::WINDOW_NAMED != 0 }

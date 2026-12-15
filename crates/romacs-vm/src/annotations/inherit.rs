@@ -70,7 +70,7 @@ impl Vm {
     fn annotation_member(&self, key: Key, value: Value) -> Result<bool> {
         if value == Value::NIL { return Ok(false); }
         if !value.tag_is(3) { return Ok(true); }
-        self.annotation_list_length(value)?;
+        self.conses().checked_list_length(value)?;
         Ok(self.list_prefix(value).any(|s| s == key.symbol()))
     }
 
@@ -82,7 +82,7 @@ impl Vm {
                 .then_some(true));
         };
         let defaults = self.var(*slot);
-        self.annotation_list_length(defaults)?;
+        self.conses().checked_list_length(defaults)?;
         for entry in self.list_prefix(defaults) {
             let (symbol, flag) = self.cons_pair(entry)?;
             if symbol == key.symbol() { return Ok(Some(flag != Value::NIL)); }
@@ -126,7 +126,8 @@ impl Vm {
             out.pairs.insert(0, (Key::REAR_NONSTICKY, self.list_value(&out.rears)));
         }
         let category_front = if let Some(category) = out.pairs.property(Key::CATEGORY) {
-            self.annotation_plist(self.symbol_plist(category)?, Key::FRONT_STICKY.symbol())? == Some(Value::TRUE)
+            let plist = self.symbol_plist(category)?;
+            self.conses().find_plist_value(plist, |k| k == Key::FRONT_STICKY.symbol())? == Value::TRUE
         } else { false };
         if !out.fronts.is_empty() && !category_front {
             out.pairs.insert(0, (Key::FRONT_STICKY, self.list_value(&out.fronts)));

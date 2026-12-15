@@ -487,7 +487,7 @@ mod tests {
         vm.eval_source_raw(source).unwrap();
         let closure = vm.slots[vm.names[name]].function;
         let id = vm.closures[closure.payload()].function;
-        vm.materialize_pending_function(id).unwrap();
+        vm.functions.materialize_pending(id, vm.slots.len()).unwrap();
         let function = Function::clone(&vm.functions[id]);
         let body = function.code.iter().map(|&op| lower(vm, op)).collect();
         (function, body)
@@ -611,7 +611,7 @@ mod tests {
         vm.eval_source_raw("(defun st-cut (x) (setq x (car x)) x)").unwrap();
         let closure = vm.slots[vm.names["st-cut"]].function;
         let id = vm.closures[closure.payload()].function;
-        vm.materialize_pending_function(id).unwrap();
+        vm.functions.materialize_pending(id, vm.slots.len()).unwrap();
         assert!(matches!(std::sync::Arc::make_mut(vm.functions.change(id)).code.pop(), Some(Op::Return(_))));
         let error = vm.eval_source_raw("(st-cut '(1))").unwrap_err();
         assert!(error.contains("ran past the end of lowered code"), "{error}");

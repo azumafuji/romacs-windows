@@ -313,6 +313,15 @@ them inherits."
               (should-not romacs-agent-log-activity--threads)))
         (when (buffer-live-p other) (kill-buffer other))))))
 
+(ert-deftest romacs-agent-log-watched-job-names-the-transcript-binding ()
+  (let ((romacs-agent-log-transcript-map (make-sparse-keymap))
+        (row '(:id "worker" :title "Review" :key watching :unit "build.service")))
+    (keymap-set romacs-agent-log-transcript-map "C-c d" #'romacs-agent-log-copy-job-unit)
+    (let ((line (romacs-agent-log-activity-delegated-line row 80)))
+      (should (equal "build.service" (get-text-property 0 'romacs-agent-log-job-unit line)))
+      (should (equal "Review · build.service (C-c d copies unit)"
+                     (get-text-property 0 'help-echo line))))))
+
 (ert-deftest romacs-agent-log-opens-an-inline-delegated-thread ()
   (romacs-agent-log-tests--with
     (let* ((romacs-agent--sessions (make-hash-table :test #'equal))
@@ -2043,6 +2052,32 @@ none when dropped.")
     (goto-char (point-min))
     (search-forward "Go on")
     (should (equal (filter-buffer-substring (line-beginning-position) (line-end-position)) "Go on"))))
+
+(ert-deftest romacs-agent-log-quote-hints-follow-the-transcript-map ()
+  (let ((romacs-agent-log-transcript-map (make-sparse-keymap))
+        (romacs-agent-log-rounds-other-lines 1)
+        (incoming '(:text "a\nb")))
+    (define-key romacs-agent-log-transcript-map "z" 'romacs-agent-log-open)
+    (should (string-suffix-p "... 1 more line · z shows all"
+                             (romacs-agent-log-rounds--quote incoming 10)))
+    (let (romacs-agent-log--open-command)
+      (should (string-suffix-p "... 1 more line"
+                               (romacs-agent-log-rounds--quote incoming 10))))))
+
+(ert-deftest romacs-agent-log-preview-hints-require-the-open-command ()
+  (let ((romacs-agent-log-transcript-map (make-sparse-keymap))
+        (earlier (concat (romacs-agent-glyph 'earlier) " earlier turns")))
+    (define-key romacs-agent-log-transcript-map "z" 'romacs-agent-log-open)
+    (should (equal (romacs-agent-log--more 4 2 "abc") "... 2 more lines · z shows all"))
+    (should (equal (romacs-agent-log--earlier-line 17) (concat earlier " · z shows them\n")))
+    (let ((romacs-agent-log--open-command nil)
+          (size (romacs-agent-rows-size "abc")))
+      (should (equal (romacs-agent-log--more 3 2 "abc") "... 1 more line"))
+      (should (equal (romacs-agent-log--more nil 2 "abc") (format "... %s in all" size)))
+      (let ((line (romacs-agent-log--earlier-line 17)))
+        (should (equal line (concat earlier "\n")))
+        (should (eq (get-text-property 0 'face line) 'romacs-agent-log-note))
+        (should (= (get-text-property 0 'romacs-agent-log-earlier line) 17))))))
 
 ;;; A stream that starts with line breaks
 

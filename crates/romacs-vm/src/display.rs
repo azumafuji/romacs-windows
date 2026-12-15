@@ -2,9 +2,7 @@
 use crate::{coordinates::ByteOffset, Result, Value, Vm};
 use std::collections::{BTreeMap, HashMap};
 #[cfg(test)]
-#[path = "display_tests.rs"]
 mod tests;
-#[path = "mode_line.rs"]
 mod mode_line;
 /// Each pane header's last expansion, by its window's id
 /// (`Vm::pane_headers_snapshot`).
@@ -14,16 +12,11 @@ impl HeaderParts {
     pub(crate) fn forget(&mut self, id: u64) { self.0.remove(&id); }
     pub(crate) fn is_empty(&self) -> bool { self.0.is_empty() }
 }
-#[path = "pane_header/mod.rs"]
 mod pane_header;
-#[path = "mini_window.rs"]
 mod mini_window;
 pub(super) use mini_window::Segment;
-#[path = "display_check.rs"]
 mod display_check;
-#[path = "shown_rows.rs"]
 mod shown_rows;
-#[path = "display_trigger.rs"]
 mod display_trigger;
 mod bands;
 mod faces;
@@ -168,7 +161,7 @@ pub(super) struct DisplayState {
     pub(super) width: u32,
     pub(super) height: u32,
     building_band: bool,
-    /// Unsupported `%`-specifiers already logged once (`mode_line.rs`).
+    /// Unsupported `%`-specifiers already logged once (`display/mode_line.rs`).
     pub(super) unsupported_mode_specs: Vec<u32>,
     // CELL(Plain)
     diagnostics: std::cell::RefCell<Vec<String>>,

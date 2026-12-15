@@ -13,7 +13,7 @@
 (require 'romacs-agent-test-attached)
 (require 'romacs-agent-test-stored)
 
-(declare-function romacs-agent-submit "romacs-agent" (session-id intent callback))
+(declare-function romacs-agent-submit "romacs-agent-submit" (session-id intent callback))
 
 (defun romacs-agent-submit-tests--record (session object &optional journal)
   "Keep the input JOURNAL (or OBJECT) as the supervisor would for SESSION."

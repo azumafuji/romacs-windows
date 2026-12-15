@@ -8,10 +8,23 @@
 ;; Directory browsing for Romacs.
 
 ;;; Code:
-(defvar dired-directory nil)
-(defvar dired-mode-hook nil)
-(defvar romacs-dired-rows nil)
-(defvar romacs-dired-return-buffer nil)
+
+(require 'romacs-find-file)
+(require 'romacs-buffer-switch)
+
+(defvar dired-directory nil
+  "Absolute directory name of the current Dired listing.")
+(defvar dired-mode-hook nil
+  "Hook run after enabling Dired mode.")
+(defvar romacs-dired-rows nil
+  "Dired rows in display order, each (FILENAME-POSITION PATH LINE-START).")
+(defvar romacs-dired-return-buffer nil
+  "Buffer to return to when quitting this Dired buffer.")
+(defvar romacs--file-attribute-names nil
+  "When non-nil, (FILE USERS . GROUPS) for a local `file-attributes' call.
+Dired binds this for FILE itself, matched by `eq', when requesting names.
+USERS and GROUPS are separate `eq' tables mapping numeric IDs to names
+for the duration of one directory listing.")
 (defvar dired-mode-map
   (let ((map (make-sparse-keymap)))
     (define-key map [110] 'dired-next-line)
@@ -20,23 +33,25 @@
     (define-key map [94] 'dired-up-directory)
     (define-key map [103] 'dired-revert)
     (define-key map [113] 'dired-quit-window)
-    map))
+    map)
+  "Keymap for browsing directories in Dired mode.")
 
 (defun romacs-dired-label (name)
   "Escape a filename into one display line without changing its stored path."
-  (let ((i 0) (text ""))
-    (while (< i (length name))
-      (let ((character (aref name i)))
-        (setq text (concat text
-                          (cond ((= character 92) "\\\\")
-                                ((= character 10) "\\n")
-                                ((= character 9) "\\t")
-                                ((= character 13) "\\r")
-                                ((or (< character 32) (= character 127))
-                                 (format "\\x%02x" character))
-                                (t (substring name i (1+ i)))))))
-      (setq i (1+ i)))
-    text))
+  (let ((start 0) pieces)
+    (dotimes (i (length name))
+      (let* ((character (aref name i))
+             (escape (cond ((= character ?\\) "\\\\")
+                           ((= character ?\n) "\\n")
+                           ((= character ?\t) "\\t")
+                           ((= character ?\r) "\\r")
+                           ((or (< character 32) (= character 127)) (format "\\x%02x" character)))))
+        (when escape
+          (when (< start i) (push (substring name start i) pieces))
+          (push escape pieces)
+          (setq start (1+ i)))))
+    (when (< start (length name)) (push (substring name start) pieces))
+    (mapconcat #'identity (nreverse pieces))))
 
 (defun romacs-dired-directory (directory)
   "Return an expanded local directory name ending in a slash."
@@ -87,69 +102,96 @@
             (format "%d.%d %s" (/ tenths 10) (mod tenths 10) (car units)))
         (format "%d %s" (round available) (car units))))))
 
+(defun romacs-dired--header (directory)
+  (let* ((name (if (equal directory "/") "/" (substring directory 0 -1)))
+         (label (propertize (concat (romacs-dired-label name) ":") 'face 'dired-header))
+         (space (romacs-dired-free-space directory)))
+    (concat "  " label (when space (concat " (" space " available)")) "\n")))
+
+(defun romacs-dired--entry-path (name directory)
+  "Resolve a directory entry or link target NAME literally in DIRECTORY."
+  (expand-file-name (if (= (aref name 0) ?~) (concat "./" name) name) directory))
+
+(defun romacs-dired--records (directory entries)
+  "Return column widths and (NAME PATH ATTRIBUTES FIELDS) records for ENTRIES.
+The variable-width fields are link count, owner, group and size."
+  (let ((widths (make-vector 4 1))
+        (names (cons (make-hash-table :test 'eq) (make-hash-table :test 'eq)))
+        records)
+    (dolist (name entries)
+      (let* ((path (romacs-dired--entry-path name directory))
+             (attributes (let ((romacs--file-attribute-names (cons path names)))
+                           (file-attributes path 'string))))
+        (when attributes
+          (let ((fields (mapcar (lambda (i) (format "%s" (nth i attributes))) '(1 2 3 7)))
+                (column 0))
+            (dolist (field fields)
+              (aset widths column (max (aref widths column) (length field)))
+              (setq column (1+ column)))
+            (push (list name path attributes fields) records)))))
+    (cons widths (nreverse records))))
+
+(defun romacs-dired--prefix (attributes fields widths now)
+  (concat "  " (romacs-dired-permissions (nth 8 attributes)) " "
+          (romacs-dired-pad (nth 0 fields) (aref widths 0) t) " "
+          (romacs-dired-pad (nth 1 fields) (aref widths 1)) " "
+          (romacs-dired-pad (nth 2 fields) (aref widths 2)) " "
+          (romacs-dired-pad (nth 3 fields) (aref widths 3) t) " "
+          (romacs-dired-date (nth 5 attributes) now) " "))
+
+(defun romacs-dired--filename (name kind target)
+  (let ((label (propertize (romacs-dired-label name) 'dired-filename t 'mouse-face 'highlight))
+        (face (cond ((eq kind t) 'dired-directory)
+                    ((stringp kind) (if target 'dired-symlink 'dired-broken-symlink)))))
+    (when face (put-text-property 0 (length label) 'face face label))
+    label))
+
+(defun romacs-dired--link-target (kind target)
+  (when (stringp kind)
+    (concat (propertize " -> " 'face 'dired-symlink)
+            (propertize (romacs-dired-label kind) 'face
+                        (cond ((eq (car target) t) 'dired-directory)
+                              (target 'default)
+                              (t 'dired-broken-symlink))))))
+
 (defun romacs-dired-listing (directory)
-  "Prepare GNU-style long rows and exact filenames before modifying any buffer."
-  (let ((entries (directory-files directory nil nil nil 4097))
-        (text (concat "  " (propertize
-                            (concat (romacs-dired-label (if (equal directory "/") "/" (substring directory 0 -1))) ":")
-                            'face 'dired-header)
-                      (let ((space (romacs-dired-free-space directory)))
-                        (if space (concat " (" space " available)") "")) "\n"))
-        (records nil) (rows nil) (first-entry nil) (links-width 1) (owner-width 1)
-        (group-width 1) (size-width 1) (now (float-time)))
+  "Return (TEXT ROWS FIRST-ENTRY) for DIRECTORY without changing any buffer.
+TEXT is the long listing.  ROWS records the exact paths and positions for
+`romacs-dired-rows'.  FIRST-ENTRY is the position of the first filename
+other than `.' or `..', or nil if there is none."
+  (let* ((entries (directory-files directory nil nil nil 4097))
+         (header (romacs-dired--header directory))
+         (now (float-time))
+         (lines (list header))
+         (start (1+ (length header)))
+         rows first-entry)
     (when (> (length entries) 4096)
       (signal 'file-error (list "Directory listing exceeds 4096 entries" directory)))
-    (dolist (name entries)
-      (let* ((path (expand-file-name name directory))
-             (attributes (file-attributes path 'string)))
-        (when attributes
-          (let ((links (format "%s" (nth 1 attributes)))
-                (owner (format "%s" (nth 2 attributes)))
-                (group (format "%s" (nth 3 attributes)))
-                (size (format "%s" (nth 7 attributes))))
-            (setq links-width (max links-width (length links))
-                  owner-width (max owner-width (length owner))
-                  group-width (max group-width (length group))
-                  size-width (max size-width (length size)))
-            (push (list name path attributes links owner group size) records)))))
-    (dolist (record (nreverse records))
-      (let* ((name (nth 0 record)) (path (nth 1 record)) (attributes (nth 2 record))
-             (kind (car attributes))
-             (target (and (stringp kind)
-                          (condition-case nil (romacs-dired-entry-attributes path) (file-error nil))))
-             (face (cond ((eq kind t) 'dired-directory)
-                         ((stringp kind) (if target 'dired-symlink 'dired-broken-symlink))))
-             (label (propertize (romacs-dired-label name) 'dired-filename t 'mouse-face 'highlight))
-             (prefix (concat "  " (romacs-dired-permissions (nth 8 attributes)) " "
-                             (romacs-dired-pad (nth 3 record) links-width t) " "
-                             (romacs-dired-pad (nth 4 record) owner-width) " "
-                             (romacs-dired-pad (nth 5 record) group-width) " "
-                             (romacs-dired-pad (nth 6 record) size-width t) " "
-                             (romacs-dired-date (nth 5 attributes) now) " "))
-             (start (1+ (length text))))
-        (when face (put-text-property 0 (length label) 'face face label))
-        (push (list (+ start (length prefix)) path start) rows)
-        (when (and (not first-entry) (not (member name '("." ".."))))
-          (setq first-entry (+ start (length prefix))))
-        (setq text (concat text prefix label
-                           (if (stringp kind)
-                               (concat (propertize " -> " 'face 'dired-symlink)
-                                       (propertize (romacs-dired-label kind) 'face
-                                                   (cond ((eq (car target) t) 'dired-directory)
-                                                         (target 'default)
-                                                         (t 'dired-broken-symlink)))) "") "\n"))))
-    (list text (nreverse rows) first-entry)))
+    (let* ((table (romacs-dired--records directory entries))
+           (widths (car table)))
+      (dolist (record (cdr table))
+        (let* ((name (car record)) (path (nth 1 record)) (attributes (nth 2 record))
+               (kind (car attributes))
+               (target (and (stringp kind)
+                            (condition-case nil (romacs-dired-entry-attributes path) (file-error nil))))
+               (label (romacs-dired--filename name kind target))
+               (prefix (romacs-dired--prefix attributes (nth 3 record) widths now))
+               (position (+ start (length prefix)))
+               (line (concat prefix label (romacs-dired--link-target kind target) "\n")))
+          (push (list position path start) rows)
+          (unless (or first-entry (member name '("." ".."))) (setq first-entry position))
+          (push line lines)
+          (setq start (+ start (length line))))))
+    (list (mapconcat #'identity (nreverse lines)) (nreverse rows) first-entry)))
 
 (defun romacs-dired-current-row ()
   "Return the stored row containing point, never a path parsed from text."
-  (let ((rows romacs-dired-rows) (found nil))
-    (while rows
-      (when (and (>= (point) (nth 2 (car rows)))
-                 (if (cdr rows) (< (point) (nth 2 (car (cdr rows))))
-                   (< (point) (point-max))))
-        (setq found (car rows)))
+  (let ((position (point)) (rows romacs-dired-rows))
+    (while (and (cdr rows) (<= (nth 2 (nth 1 rows)) position))
       (setq rows (cdr rows)))
-    found))
+    (and rows (<= (nth 2 (car rows)) position)
+         (or (cdr rows) (< position (point-max)))
+         (car rows))))
 
 (defun dired-get-filename (&optional localp noerror)
   "Return the exact path at point, or its basename when LOCALP is non-nil."
@@ -158,14 +200,27 @@
         (if localp (file-name-nondirectory (car (cdr row))) (car (cdr row)))
       (unless noerror (signal 'user-error '("No directory entry at point"))))))
 
-(defun dired-goto-file (file)
-  "Move to the stored row for FILE and return non-nil if present."
-  (let ((path (expand-file-name file default-directory))
-        (rows romacs-dired-rows) (found nil))
-    (while (and rows (not found))
-      (when (equal path (car (cdr (car rows)))) (setq found (car rows)))
+(defun romacs-dired--row-for-path (path)
+  (let ((rows romacs-dired-rows))
+    (while (and rows (not (equal (nth 1 (car rows)) path)))
       (setq rows (cdr rows)))
-    (when found (goto-char (car found)) t)))
+    (car rows)))
+
+(defun dired-goto-file (file)
+  "Move to the stored row for FILE and return non-nil if present.
+For a bare tilde name, prefer the literal entry to a home directory."
+  (let ((row (or (and (string-match-p "\\`~[^/]*\\'" file)
+                      (romacs-dired--row-for-path
+                       (romacs-dired--entry-path file default-directory)))
+                 (romacs-dired--row-for-path (expand-file-name file default-directory)))))
+    (when row (goto-char (car row)) t)))
+
+(defun romacs-dired--insert-listing (listing &optional selected)
+  (insert (car listing))
+  (setq romacs-dired-rows (nth 1 listing))
+  (goto-char (or (nth 2 listing) (car (car romacs-dired-rows)) (point-min)))
+  (when selected (dired-goto-file selected))
+  (set-buffer-modified-p nil))
 
 (defun dired-revert (&optional ignore-auto noconfirm)
   "Refresh this directory, preserving the selected path if it still exists.
@@ -175,11 +230,7 @@ Enumeration failure leaves the old listing and path mapping unchanged."
          (listing (romacs-dired-listing dired-directory))
          (inhibit-read-only t))
     (erase-buffer)
-    (insert (car listing))
-    (setq romacs-dired-rows (car (cdr listing)))
-    (goto-char (or (nth 2 listing) (and romacs-dired-rows (car (car romacs-dired-rows))) (point-min)))
-    (when selected (dired-goto-file selected))
-    (set-buffer-modified-p nil)))
+    (romacs-dired--insert-listing listing selected)))
 
 (defun dired-mode ()
   "Enable Romacs's read-only local directory browser.
@@ -219,10 +270,7 @@ SWITCHES, remote names and non-UTF-8 filenames are unsupported."
                 (make-local-variable 'romacs-dired-return-buffer)
                 (setq default-directory directory dired-directory directory
                       romacs-dired-return-buffer entry buffer-file-name nil buffer-file-truename nil)
-                (insert (car listing))
-                (setq romacs-dired-rows (car (cdr listing)))
-                (goto-char (or (nth 2 listing) (and romacs-dired-rows (car (car romacs-dired-rows))) (point-min)))
-                (set-buffer-modified-p nil)
+                (romacs-dired--insert-listing listing)
                 (dired-mode))
               (setq completed t))
           (when (and (not completed) (buffer-live-p buffer))
@@ -237,14 +285,13 @@ SWITCHES, remote names and non-UTF-8 filenames are unsupported."
 (defun dired-next-line (&optional count)
   "Move COUNT rows forward, clamped to the available directory entries."
   (interactive "p" dired-mode)
-  (let* ((current (romacs-dired-current-row)) (rows romacs-dired-rows)
-         (index 0) (position 0))
-    (while rows
-      (when (eq current (car rows)) (setq index position))
-      (setq position (1+ position) rows (cdr rows)))
-    (when romacs-dired-rows
-      (setq index (max 0 (min (1- position) (+ index (or count 1)))))
-      (goto-char (car (nth index romacs-dired-rows))))))
+  (let* ((current (romacs-dired-current-row))
+         (rows romacs-dired-rows)
+         (size (length rows))
+         (index (- size (length (or (memq current rows) rows)))))
+    (when rows
+      (let ((target (max 0 (min (1- size) (+ index (or count 1))))))
+        (goto-char (car (nth target rows)))))))
 
 (defun dired-previous-line (&optional count)
   "Move COUNT rows backward within this directory."
@@ -256,7 +303,7 @@ SWITCHES, remote names and non-UTF-8 filenames are unsupported."
   (let ((attributes (file-attributes file 'integer)) (links 0))
     (while (and attributes (stringp (car attributes)))
       (when (>= links 40) (signal 'file-error (list "Too many symbolic links" file)))
-      (setq file (expand-file-name (car attributes) (file-name-directory file))
+      (setq file (romacs-dired--entry-path (car attributes) (file-name-directory file))
             attributes (file-attributes file 'integer) links (1+ links)))
     attributes))
 

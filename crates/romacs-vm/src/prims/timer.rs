@@ -129,18 +129,14 @@ fn timer_delete(cx, timer: Value, timers: Value, idle: Value) -> Next {
     Ok(Step::Done(head))
 }}
 
-/// Nanoseconds of DURATION, saturated.
-fn nanos_of(duration: std::time::Duration) -> i64 {
-    i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX)
+/// Timer distances saturate by magnitude, even before the epoch.
+fn timer_nanos(nanos: i128) -> i64 {
+    let magnitude = i64::try_from(nanos.unsigned_abs()).unwrap_or(i64::MAX);
+    if nanos < 0 { -magnitude } else { magnitude }
 }
 
-/// The nanoseconds since the epoch, as `current-time` reads them.
 fn now_nanos() -> i64 {
-    // The host's clock, which a world build pins.
-    match crate::host::clock().duration_since(std::time::UNIX_EPOCH) {
-        Ok(duration) => nanos_of(duration),
-        Err(error) => -nanos_of(error.duration()),
-    }
+    timer_nanos(super::time_value::now_nanos())
 }
 
 /// NANOS as float seconds, as Lisp times are.
@@ -200,7 +196,7 @@ fn choose(cx: &Leaf<'_>, ordinary: Option<(Value, i64)>, idle: Option<(Value, i6
     // each clock read only for a list with one.
     let head = |(timer, time): (Value, i64), clock: i64| (timer, time <= clock, clock.saturating_sub(time).saturating_abs());
     let ordinary = ordinary.map(|first| head(first, now_nanos()));
-    let idle = idle.map(|first| head(first, cx.idle_since().map_or(0, |since| nanos_of(since.elapsed()))));
+    let idle = idle.map(|first| head(first, cx.idle_since().map_or(0, |since| timer_nanos(since.elapsed().as_nanos().cast_signed()))));
     let chosen = match (ordinary, idle) {
         (None, None) => return Due::Never,
         (Some(timer), None) | (None, Some(timer)) => timer,
@@ -471,6 +467,16 @@ fn rearm_idle_timers(cx: &mut Leaf<'_>) -> Result<(), Fault> {
 #[cfg(test)]
 mod tests {
     use crate::Vm;
+
+    #[test]
+    fn timer_distances_fit_on_both_sides_of_the_epoch() {
+        let limit = i128::from(i64::MAX);
+        for distance in [0, 1, limit - 1, limit, limit + 1, i128::MAX] {
+            let ticks = i64::try_from(distance).unwrap_or(i64::MAX);
+            assert_eq!(super::timer_nanos(distance), ticks);
+            assert_eq!(super::timer_nanos(-distance), -ticks);
+        }
+    }
 
     fn printed(vm: &mut Vm, source: &str) -> String {
         let value = vm.eval_source_raw(source).unwrap();

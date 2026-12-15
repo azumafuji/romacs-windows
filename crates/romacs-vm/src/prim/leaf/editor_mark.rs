@@ -45,7 +45,7 @@ impl Leaf<'_> {
         if let Some(marker) = self.vm.buffer_mark_value(buffer) { return Ok(marker); }
         let marker = self.vm.allocate_object(detached_marker(Bias::Left));
         let index = buffer.object_index().map_err(Fault::Error)?;
-        let Some(fields) = self.vm.per_buffer_mut(index) else { unreachable!("current buffer") };
+        let Some(fields) = self.vm.objects.per_buffer_mut(index) else { unreachable!("current buffer") };
         fields.set_editor_mark(marker);
         Ok(marker)
     }

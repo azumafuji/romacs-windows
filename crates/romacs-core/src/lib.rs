@@ -9,7 +9,9 @@
 pub mod bidi;
 pub mod claims;
 pub mod file_encoding;
+pub mod fzf;
 pub mod markup;
+pub mod orderless;
 pub mod timsort;
 pub mod turn;
 pub mod window_geometry;

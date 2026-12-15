@@ -124,6 +124,25 @@ fn twin_parsers_of_a_swapped_buffer_report_their_whole_text() {
 }
 
 #[test]
+fn a_swapped_parser_reads_frozen_ranges_at_the_new_byte_offsets() {
+    let mut vm = gnu_lisp(&[]);
+    let answer = super::eval_display(&mut vm, &format!(r#"(progn {SYSTEM_SETUP}
+        (require 'treesit)
+        (let ((other (get-buffer-create "other")))
+          (with-current-buffer other (insert "/*é*/\nint b;\nint c;\n"))
+          (with-temp-buffer
+            (insert "/*a*/\nint a;\n")
+            (let ((p (treesit-parser-create 'c)))
+              (treesit-parser-set-included-ranges p (freeze '((7 . 13))))
+              (let ((old (treesit-parser-root-node p)))
+                (buffer-swap-text other)
+                (list (treesit-node-check old 'outdated)
+                      (frozen-p (treesit-parser-included-ranges p))
+                      (treesit-node-text (treesit-parser-root-node p))))))))"#));
+    assert_eq!(answer.as_deref(), Ok(r#"(t t "int b;")"#));
+}
+
+#[test]
 fn twin_notifier_edit_requires_another_comparison() {
     let mut vm = gnu_lisp(&[]);
     vm.eval_source(&format!("(progn {SYSTEM_SETUP} (require 'treesit) \

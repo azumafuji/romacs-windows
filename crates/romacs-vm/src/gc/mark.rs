@@ -132,10 +132,10 @@ impl Vm {
         let mut pending: Vec<Value> = roots.iter().copied().filter(keep).collect();
         pending.extend_from_slice(&self.mutator.external_roots);
         pending.extend(self.mutator.parked_bases.iter().flatten());
-        for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.all_mut().flat_map(|turn| &mut turn.rest.suspended)) {
+        for engine in self.owner_turns.suspended_mut(&mut self.mutator_rest) {
             engine.visit_state_values(&mut |v| if keep(v) { pending.push(*v) });
         }
-        self.visit_turn_roots(&mut |v| if keep(v) { pending.push(*v) });
+        self.owner_turns.visit_roots(&mut |v| if keep(v) { pending.push(*v) });
         pending.extend(self.aftermath.doomed());
         // The slots' names are read with the slots; nil's and t's have none.
         pending.extend(self.slots.constant_names.iter().copied().filter(|v| keep(v)));
@@ -152,7 +152,7 @@ impl Vm {
         self.mutator.backtrace.visit_values(&mut |v| if keep(v) { pending.push(*v) });
         self.profiler.visit_values(&mut |v| if keep(v) { pending.push(*v) });
         self.visit_runtime_tables(&mut |v| if keep(v) { pending.push(*v) });
-        pending.extend_from_slice(&self.standard_case_tables);
+        pending.extend_from_slice(self.standard_cases.roots());
         pending.push(self.mutator.command_point.1);
         self.charsets.trace(&mut pending);
         if minor {
@@ -213,8 +213,7 @@ impl Vm {
         state
     }
     pub(super) fn retained_lowered_code(&self) -> usize {
-        let engines = self.mutator_rest.suspended.iter()
-            .chain(self.owner_turns.all().flat_map(|turn| &turn.rest.suspended));
+        let engines = self.owner_turns.suspended(&self.mutator_rest);
         self.programs().map(threaded::Program::code_len).sum::<usize>()
             + engines.map(threaded::Suspended::code_len).sum::<usize>()
     }
@@ -223,7 +222,7 @@ impl Vm {
     /// minor (CHANGED given) reads lowered code as it reads functions, that
     /// of the changed alone (`Suspended::minor_values`).
     fn lowered_roots(&self, changed: Option<&[usize]>, value: &mut impl FnMut(Value)) {
-        for engine in self.mutator_rest.suspended.iter().chain(self.owner_turns.all().flat_map(|turn| &turn.rest.suspended)) {
+        for engine in self.owner_turns.suspended(&self.mutator_rest) {
             match changed {
                 None => engine.code_values(value),
                 Some(changed) => engine.minor_values(changed, value),

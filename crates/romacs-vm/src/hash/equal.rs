@@ -1,7 +1,7 @@
 //! GNU `internal_equal` on Lisp values. One walk carries cycle detection
 //! and polling through recursive comparisons and iterative list tails.
 use super::{HashFault, Hashed, Native, Test, keys::Shape, walk::{Mode, Walk, WALK_CHUNK}};
-use crate::{Closure, Result, Value, Vm, annotations::TailWalk, char_table::CharTable, data};
+use crate::{Closure, Result, Value, Vm, char_table::CharTable, data, tails::TailWalk};
 use std::ops::ControlFlow::{self, Break, Continue};
 
 /// Ordered slots, with the first mismatch or fault ending the walk.

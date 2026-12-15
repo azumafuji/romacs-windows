@@ -462,7 +462,7 @@ impl Vm {
             Some(forwarded::Fwd::Buffer(i)) if kind != Let::Default => self.live_buffer_value(owner)
                 && owner
                     .index_if(0)
-                    .is_some_and(|index| self.per_buffer_local_p(index - 1, i)),
+                    .is_some_and(|index| self.objects.per_buffer_local_p(index - 1, i)),
             _ => true,
         }
     }
@@ -506,7 +506,7 @@ impl Vm {
         }
         if self.backtrace_lisp_local(at) {
             let local = self.owner_local(slot, owner).ok_or("missing local binding")?;
-            return Ok(self.local_value(local));
+            return Ok(self.objects.local_value(local));
         }
         self.tracked_binding(slot, at, owner);
         self.untracked(slot, |vm| vm.backtrace_live_value(slot, owner, kind == Let::Default))

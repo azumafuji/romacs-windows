@@ -547,6 +547,48 @@
   "Do what TIMER does."
   (apply (timer--function timer) (timer--args timer)))
 
+(ert-deftest romacs-search-abort-releases-a-resumed-narrowing ()
+  (romacs-search-tests--live "猫 α\n猫 β\n猫 α\n"
+    (push-mark (point-max) t t)
+    (isearch-forward nil t)
+    (romacs-search-tests--busy
+     (isearch-yank-string "猫")
+     (romacs-search-narrow)
+     (romacs-search-narrow-char ?α)
+     (romacs-search-previous)
+     (let* ((session romacs-search--session)
+            (origin (romacs-search-session-origin session))
+            (markers (list (plist-get origin :point) (plist-get origin :start) (plist-get origin :mark)
+                           (romacs-search-session-here session) (romacs-search-session-base session))))
+       (with-isearch-suspended
+        (should (eq session romacs-search--suspended))
+        (should (cl-every #'marker-buffer markers)))
+       (should (eq session romacs-search--session))
+       (should (romacs-search--pending-p session))
+       (should (eq 'quit (condition-case nil (romacs-search-abort) (quit 'quit))))
+       (should-not (cl-some #'marker-buffer markers))
+       (should-not (romacs-search-session-timer session))
+       (isearch-forward nil t)
+       (isearch-yank-string "β")
+       (let ((position (point)))
+         (romacs-search--work session)
+         (should (= position (point)))
+         (should (equal "β" isearch-string)))))))
+
+(ert-deftest romacs-search-counts-from-a-lost-first-or-last-match ()
+  (pcase-dolist (`(,line ,move ,expected) '((1 1 2) (1 -1 3) (3 1 1) (3 -1 2) (1 4 3) (3 -4 1)))
+    (romacs-search-tests--live "猫 α\n猫 β\n猫 γ\n"
+      (forward-line (1- line))
+      (isearch-forward nil t)
+      (isearch-yank-string "猫")
+      (romacs-search-open)
+      (romacs-search-tests--slices romacs-search--session)
+      (save-excursion (delete-char -1) (insert "犬"))
+      (romacs-search-tests--busy (romacs-search-next move))
+      (romacs-search-tests--slices romacs-search--session)
+      (should (= expected (line-number-at-pos)))
+      (should (eq (char-before) ?猫)))))
+
 (ert-deftest romacs-search-a-letter-reads-no-property-run ()
   "A letter asks of no text but the match's whether it is hidden."
   (romacs-search-tests--live "foo one\nfoo two\n"
@@ -953,7 +995,9 @@ command after them sets out from there."
   (romacs-search-tests--with "foo\nfoo\n"
     (isearch-forward nil t)
     (isearch-yank-string "foo")
-    (with-isearch-suspended (romacs-search-mode -1))
+    (let ((here (romacs-search-session-here romacs-search--session)))
+      (with-isearch-suspended (romacs-search-mode -1))
+      (should-not (marker-buffer here)))
     (isearch-done)
     (should-not romacs-search--suspended)
     (romacs-search-mode 1)))
@@ -1217,6 +1261,22 @@ command after them sets out from there."
         (should (<= 2 at (- romacs-search-rows 3)))
         (should (= 15 (romacs-search-floater-row-number (nth at rows))))
         (should (equal "15/30" (romacs-search-floater--count session)))))))
+
+(ert-deftest romacs-search-rows-keep-only-faces-and-mark-repeated-lines ()
+  (romacs-search-tests--with "猫\t猫\n猫\n"
+    (add-text-properties 1 4 '(face bold help-echo "unrelated"))
+    (romacs-search-tests--session "猫"
+      (let* ((rows (romacs-search-floater-rows session 40))
+             (text (romacs-search-floater-row-text (car rows))))
+        (should (equal '(nil t nil) (mapcar #'romacs-search-floater-row-repeat rows)))
+        (should (equal "猫 猫" text))
+        (should (equal 'bold (get-text-property 1 'face text)))
+        (should-not (get-text-property 1 'help-echo text)))
+      (romacs-search-next)
+      (let ((row (cadr (romacs-search-floater-rows session 40))))
+        (should (romacs-search-floater-row-current row))
+        (should-not (romacs-search-floater-row-repeat row))
+        (should (= 2 (romacs-search-floater-row-from row)))))))
 
 (ert-deftest romacs-search-rows-cut-a-long-line-around-its-match ()
   (romacs-search-tests--with (concat (make-string 500 ?x) "needle" (make-string 500 ?y) "\n")

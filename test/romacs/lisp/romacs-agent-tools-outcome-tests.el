@@ -78,5 +78,57 @@ log LOG, its text, or none when nil: the outcome, and a reason if any."
                     1 3 4)
                    '(("done" nil) ("done" nil) ("unknown" "a line of the call log is damaged"))))))
 
+(ert-deftest romacs-agent-tools-outcome-needs-a-complete-result ()
+  ;; Valid JSON alone cannot prove a call finished. The last line for
+  ;; the id replaces its earlier record, even when the new one is damaged.
+  (dolist (bad '("\"state\":\"done\""
+                 "\"state\":\"done\",\"result\":null"
+                 "\"state\":\"done\",\"result\":\"ok\",\"failed\":\"false\""
+                 "\"state\":\"other\",\"result\":\"ok\""
+                 "\"result\":\"ok\""))
+    (let ((log (concat "{\"key\":\"r:1\",\"state\":\"done\",\"result\":\"old\"}\n"
+                       "{\"key\":\"r:1\"," bad "}\n"
+                       "{\"key\":\"r:2\",\"state\":\"done\",\"result\":\"\",\"failed\":true}\n")))
+      (should (equal (romacs-agent-tools-outcome-tests--ask log 1 2 3)
+                     '(("unknown" "a line of the call log is damaged")
+                       ("done" nil)
+                       ("unknown" "a line of the call log is damaged")))))))
+
+(ert-deftest romacs-agent-tools-outcome-compaction-keeps-uncertainty ()
+  (let ((romacs-agent-tools--kept 2)
+        (log (concat "{\"key\":\"r:1\",\"state\":\"running\"}\n"
+                     "{\"key\":\"r:2\",\"state\":\"done\"}\n"
+                     "{\"key\":\"r:3\",\"state\":\"running\"}\n"
+                     "{\"key\":\"r:3\",\"state\":\"done\",\"result\":\"ok\"}\n")))
+    ;; Each query reads the file again, including after compaction.
+    (should (equal (mapcar #'car (romacs-agent-tools-outcome-tests--ask log 2 2 3 1 4))
+                   '("unknown" "unknown" "done" "unknown" "unknown")))))
+
+(ert-deftest romacs-agent-tools-outcome-waits-for-the-final-poll ()
+  (romacs-agent-tools-outcome-tests--through
+   (lambda (id)
+     (let* ((peer (plist-get romacs-mcp--active :peer))
+            (arguments (romacs-mcp--object "id" id))
+            (polls 0)
+            (poll (lambda ()
+                    (when (= 2 (cl-incf polls))
+                      (if (= id 1) '("record me") (user-error "failed")))))
+            (reply (romacs-agent-tools--call peer id "test"
+                                             (lambda () (romacs-mcp-defer poll 3 #'ignore)))))
+       (should (equal '(3 ignore) (nthcdr 2 reply)))
+       (should-not (funcall (cadr reply)))
+       (should (equal "unknown" (gethash "outcome" (romacs-agent-tools--outcome arguments))))
+       (if (= id 1)
+           (should (equal '("record me") (funcall (cadr reply))))
+         (should-error (funcall (cadr reply)) :type 'user-error))
+       (clrhash romacs-agent-tools--calls)
+       (let ((record (romacs-agent-tools--outcome arguments)))
+         (should (equal "done" (gethash "outcome" record)))
+         (should (eq (if (= id 1) :false t) (gethash "failed" record)))
+         (should (equal (if (= id 1) "record me" "signalled an error")
+                        (gethash "result" record)))
+         record)))
+   "" 1 2))
+
 (provide 'romacs-agent-tools-outcome-tests)
 ;;; romacs-agent-tools-outcome-tests.el ends here

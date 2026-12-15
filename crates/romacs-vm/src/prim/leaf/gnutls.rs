@@ -91,7 +91,7 @@ impl Leaf<'_> {
         }
         if self.symbol_name(kind)? == "gnutls-anon" {
             // VM2-TLS1: rustls has no anonymous key exchange.
-            return self.boot_error(proc, "VM2 TLS has no anonymous (gnutls-anon) credentials".into());
+            return self.boot_error(proc, "Romacs VM TLS has no anonymous (gnutls-anon) credentials".into());
         }
         let key = self.keyword(":hostname");
         let hostname = self.plist_value(proplist, key);

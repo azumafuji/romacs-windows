@@ -10,7 +10,7 @@ fn clear_one_preserves_visit_metadata_and_traces_remaining_slots() {
     vm.eval_source_raw(setup).unwrap();
     let index = vm.buffer_index().unwrap();
     let stamp = VisitedModtime::Known { seconds: 17, nanos: 23, size: Some(71) };
-    let locals = vm.per_buffer_mut(index).unwrap();
+    let locals = vm.objects.per_buffer_mut(index).unwrap();
     locals.modtime = stamp;
     locals.file_identity = Some((29, 31));
     locals.truename = Some("/visited/truename".into());
@@ -20,7 +20,7 @@ fn clear_one_preserves_visit_metadata_and_traces_remaining_slots() {
         vm.eval_source_raw(setup).unwrap();
         vm.collect(&mut []);
         let index = vm.buffer_index().unwrap();
-        let locals = vm.per_buffer(index).unwrap();
+        let locals = vm.objects.per_buffer(index).unwrap();
         assert_eq!((locals.modtime, locals.file_identity, locals.truename.as_deref()), (stamp, Some((29, 31)), Some(&b"/visited/truename"[..])), "clear-one must preserve every visit field");
         let read = vm.eval_source_raw("(and (equal buffer-file-name \"visit\") (equal buffer-file-format '(\"format\")) (= fill-column 70) (not (local-variable-p 'fill-column)))").unwrap();
         assert_eq!(read, Value::TRUE, "surviving per-buffer values must be rewritten by moving GC");
@@ -147,12 +147,12 @@ fn per_buffer_default_and_buffer_value_indices_move() {
     // current buffer to prove the buffer traces it.
     let buffer = vm.buffer_index().unwrap();
     let local = vm.eval_source_raw("(list 'local (copy-sequence \"ll\"))").unwrap();
-    vm.per_buffer_mut(buffer).unwrap().set(i, local);
+    vm.objects.per_buffer_mut(buffer).unwrap().set(i, local);
     let default_before = vm.forwarded.object(f);
     vm.collect(&mut []);
     let buffer = vm.buffer_index().unwrap();
     let default_after = vm.forwarded.object(f);
-    let local_after = vm.per_buffer(buffer).unwrap().get(i).unwrap();
+    let local_after = vm.objects.per_buffer(buffer).unwrap().get(i).unwrap();
     eprintln!("default {default_before:?} -> {default_after:?}; local {local:?} -> {local_after:?}");
     assert_ne!(default_before, default_after);
     assert_ne!(local, local_after);

@@ -319,7 +319,7 @@ line's end; return it."
            (display-stages--counting-fontified))
   :body (let ((last-command-event ?a)) (self-insert-command 1)))
 
-;; The redisplay trigger (romacs-vm display_trigger.rs): Lisp between
+;; The redisplay trigger (romacs-vm display/display_trigger.rs): Lisp between
 ;; keys that leaves the frame as it was runs no redisplay; Lisp that changes
 ;; what it shows still paints.  `plain-idle' above is a timer that only
 ;; keeps its own books.

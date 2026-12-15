@@ -46,7 +46,7 @@ impl Leaf<'_> {
             _ => unreachable!(),
         };
         if !line.is_char_boundary(point - start) {
-            return Err(Fault::Error("VM2 columns cannot display non-UTF-8 bytes".into()));
+            return Err(Fault::Error("Romacs VM columns cannot display non-UTF-8 bytes".into()));
         }
         Ok((line, point - start, start, char::len_utf8))
     }

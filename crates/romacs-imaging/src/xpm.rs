@@ -24,18 +24,27 @@ use std::collections::HashMap;
 /// consulted, as in GNU. GNU's fallback is opaque, so no alpha travels.
 #[must_use]
 pub fn decode_xpm_data(data: &[u8], fallback: [u8; 3]) -> Option<(u32, u32, Vec<u8>)> {
-    let strings = extract_strings(data)?;
-    decode_from_strings(&strings, fallback)
+    let strings = extract_strings(data);
+    let header = parse_header(strings.first()?)?;
+    let ncolors = header.ncolors as usize;
+    let expected = 1_usize
+        .checked_add(ncolors)?
+        .checked_add(header.height as usize)?;
+    let Some(body) = strings.get(1..expected) else {
+        tracing::warn!("XPM: expected {} strings, got {}", expected, strings.len());
+        return None;
+    };
+    let (definitions, rows) = body.split_at(ncolors);
+    let colors = header.color_table(definitions)?;
+    let rgba = header.decode_rows(rows, &colors, fallback)?;
+    Some((header.width, header.height, rgba))
 }
 
 /// Query XPM dimensions without full decode (header only).
 #[must_use]
 pub fn query_xpm_dimensions(data: &[u8]) -> Option<(u32, u32)> {
-    let strings = extract_strings(data)?;
-    if strings.is_empty() {
-        return None;
-    }
-    let header = parse_header(strings[0])?;
+    let strings = extract_strings(data);
+    let header = parse_header(strings.first()?)?;
     Some((header.width, header.height))
 }
 
@@ -66,7 +75,7 @@ fn parse_header(s: &[u8]) -> Option<XpmHeader> {
 
 /// Extract quoted strings from XPM data.
 /// Handles both XPM3 (/* XPM */ with C string array) and XPM2 (! XPM2 with plain lines).
-fn extract_strings(data: &[u8]) -> Option<Vec<&[u8]>> {
+fn extract_strings(data: &[u8]) -> Vec<&[u8]> {
     // Check for XPM2 format: starts with "! XPM2"
     if data.starts_with(b"! XPM2") {
         return extract_xpm2_lines(data);
@@ -96,25 +105,15 @@ fn extract_strings(data: &[u8]) -> Option<Vec<&[u8]>> {
         }
     }
 
-    if strings.is_empty() {
-        None
-    } else {
-        Some(strings)
-    }
+    strings
 }
 
 /// Extract lines from XPM2 format (plain text, no C wrapper).
-fn extract_xpm2_lines(data: &[u8]) -> Option<Vec<&[u8]>> {
-    let mut lines: Vec<&[u8]> = Vec::new();
-    for line in data.split(|&b| b == b'\n') {
-        let trimmed = trim_bytes(line);
-        // Skip empty lines and the header line "! XPM2"
-        if trimmed.is_empty() || trimmed.starts_with(b"! XPM2") || trimmed.starts_with(b"!") {
-            continue;
-        }
-        lines.push(trimmed);
-    }
-    if lines.is_empty() { None } else { Some(lines) }
+fn extract_xpm2_lines(data: &[u8]) -> Vec<&[u8]> {
+    data.split(|&byte| byte == b'\n')
+        .map(trim_bytes)
+        .filter(|line| !line.is_empty() && !line.starts_with(b"!"))
+        .collect()
 }
 
 fn trim_bytes(b: &[u8]) -> &[u8] {
@@ -129,83 +128,63 @@ fn trim_bytes(b: &[u8]) -> &[u8] {
     &b[start..end]
 }
 
-fn decode_from_strings(strings: &[&[u8]], fallback: [u8; 3]) -> Option<(u32, u32, Vec<u8>)> {
-    if strings.is_empty() {
-        return None;
-    }
+type ColorTable<'a> = HashMap<&'a [u8], [u8; 4]>;
 
-    let header = parse_header(strings[0])?;
-    let cpp = header.chars_per_pixel as usize;
-    let expected_strings = 1 + header.ncolors as usize + header.height as usize;
-    if strings.len() < expected_strings {
-        tracing::warn!(
-            "XPM: expected {} strings, got {}",
-            expected_strings,
-            strings.len()
-        );
-        return None;
-    }
-
-    // Parse color table. GNU fails the whole image for a malformed line
-    // (`goto failure`, src/image.c:6440-6516) but keeps walking for a line
-    // whose color merely does not resolve: that key stays out of the table.
-    let mut colors: HashMap<Vec<u8>, XpmColorValue> =
-        HashMap::with_capacity(header.ncolors as usize);
-    for i in 0..header.ncolors as usize {
-        let line = strings[1 + i];
-        // `len <= chars_per_pixel` is GNU's failure test: a color line must
-        // carry definitions after its pixel key (src/image.c:6448).
-        if line.len() <= cpp {
-            tracing::warn!("XPM: color line {} has no definitions", i);
-            return None;
-        }
-        let key = line[..cpp].to_vec();
-        match parse_color_line(&line[cpp..])? {
-            ColorLine::Defined(color) => {
-                colors.insert(key, color);
+impl XpmHeader {
+    /// GNU rejects a malformed line but leaves an unresolved key out of the
+    /// table so its pixels use the frame foreground (src/image.c:6440-6516).
+    fn color_table<'a>(&self, lines: &[&'a [u8]]) -> Option<ColorTable<'a>> {
+        let cpp = self.chars_per_pixel as usize;
+        let mut colors = HashMap::with_capacity(lines.len());
+        for (i, line) in lines.iter().enumerate() {
+            if line.len() <= cpp {
+                tracing::warn!("XPM: color line {} has no definitions", i);
+                return None;
             }
-            ColorLine::Unresolved => tracing::debug!(
-                "XPM: color line {:?} defines no resolvable color; \
-                 pixels using it take the fallback",
-                String::from_utf8_lossy(&line[cpp..])
-            ),
+            let (key, definition) = line.split_at(cpp);
+            match parse_color_line(definition)? {
+                ColorLine::Defined(color) => {
+                    colors.insert(key, color.rgba8());
+                }
+                ColorLine::Unresolved => tracing::debug!(
+                    "XPM: color line {:?} defines no resolvable color; \
+                     pixels using it take the fallback",
+                    String::from_utf8_lossy(definition)
+                ),
+            }
         }
+        Some(colors)
     }
 
-    // Parse pixel data
-    let w = header.width as usize;
-    let h = header.height as usize;
-    let mut rgba = vec![0u8; w * h * 4];
-    let fallback = XpmColorValue::Rgb(fallback);
-
-    for y in 0..h {
-        let row = strings[1 + header.ncolors as usize + y];
-        for x in 0..w {
-            let start = x * cpp;
-            let end = start + cpp;
-            if end > row.len() {
+    fn decode_rows(
+        &self,
+        rows: &[&[u8]],
+        colors: &ColorTable<'_>,
+        fallback: [u8; 3],
+    ) -> Option<Vec<u8>> {
+        let width = self.width as usize;
+        let cpp = self.chars_per_pixel as usize;
+        let row_bytes = width.checked_mul(cpp)?;
+        // Validate the declared dimensions before allocating the decoded pixels.
+        for (y, row) in rows.iter().enumerate() {
+            if row.len() < row_bytes {
+                let need = (row.len() / cpp + 1) * cpp;
                 tracing::warn!(
-                    "XPM: row {} too short (need {} bytes, have {})",
-                    y,
-                    end,
+                    "XPM: row {y} too short (need {need} bytes, have {})",
                     row.len()
                 );
                 return None;
             }
-            let pixel_key = &row[start..end];
-            let color = colors.get(pixel_key).copied().unwrap_or(fallback).rgba8();
-            let idx = (y * w + x) * 4;
-            rgba[idx] = color[0];
-            rgba[idx + 1] = color[1];
-            rgba[idx + 2] = color[2];
-            rgba[idx + 3] = color[3];
         }
+        let mut rgba = Vec::with_capacity(width.checked_mul(rows.len())?.checked_mul(4)?);
+        let fallback = XpmColorValue::Rgb(fallback).rgba8();
+        for row in rows {
+            for key in row[..row_bytes].chunks_exact(cpp) {
+                rgba.extend_from_slice(colors.get(key).unwrap_or(&fallback));
+            }
+        }
+        Some(rgba)
     }
-
-    let width = header.width;
-    let height = header.height;
-
-    Some((width, height, rgba))
 }
 
 /// GNU's XPM color keys (src/image.c:6288-6296), in GNU's priority order: a

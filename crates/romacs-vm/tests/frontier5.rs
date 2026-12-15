@@ -199,8 +199,8 @@ fn propertize_result_retains_property_values_across_collection() {
 #[test]
 fn propertize_keys_that_are_no_symbols_are_refused() {
     check(&[
-        ("(propertize \"a\" 7 1)", "(sig (error \"VM2 string properties need a symbol key\" 7))"),
-        ("(propertize \"a\" \"str\" 1)", "(sig (error \"VM2 string properties need a symbol key\" \"str\"))"),
+        ("(propertize \"a\" 7 1)", "(sig (error \"Romacs VM string properties need a symbol key\" 7))"),
+        ("(propertize \"a\" \"str\" 1)", "(sig (error \"Romacs VM string properties need a symbol key\" \"str\"))"),
         // `car` is interned in every VM, so a merge would be observable here.
         ("(let* ((u (make-symbol \"car\")) (s (propertize \"a\" u 1 'car 2))) (list (get-text-property 0 u s) (get-text-property 0 'car s)))", "(ok (1 2))"),
         ("(text-properties-at 0 (propertize \"a\" nil 1 :kw 2))", "(ok (nil 1 :kw 2))"),

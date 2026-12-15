@@ -774,5 +774,4 @@ impl Vm {
 }
 
 #[cfg(test)]
-#[path = "frozen_tests.rs"]
 mod frozen_tests;

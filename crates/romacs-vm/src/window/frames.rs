@@ -196,7 +196,7 @@ impl Windows<'_> {
     }
 
     /// Live FRAME's `buffer-list` and `buried-buffer-list` entries, its own
-    /// lists (`frame_buffers.rs`).
+    /// lists (`frame/buffers.rs`).
     pub(crate) fn frame_buffer_parameters(&mut self, frame: Value) -> std::result::Result<[(Value, Value); 2], Fault> {
         let frame = self.decode_live_frame(frame)?;
         let [list, buried] = self.vm.frame_buffer_lists(frame).map_err(internal)?;

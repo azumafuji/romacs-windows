@@ -277,7 +277,7 @@ pub(super) fn vector_set_slot(
         return Err(Fault::Wrong("vectorp", vec));
     }
     let object = cx.writable_object(vec)?;
-    cx.vm
+    cx.vm.objects
         .update_element(object, slot, value)
         .map_err(|_| Fault::Range(vec, Value::fixnum(slot).unwrap_or(Value::NIL)))
 }

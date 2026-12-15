@@ -13,6 +13,61 @@
   (let ((run (lambda (f) (condition-case err (list :value (eval f t)) (error (list :error err))))))
     (cons (funcall run form) (funcall run (romacs-compile-passes-tests--pre form)))))
 
+;;; File forms
+
+(ert-deftest romacs-compile-effects-around-emission ()
+  "An exit from `require' precedes emission, one from `make-obsolete' follows it."
+  (let ((byte-compile-bound-variables nil)
+        (byte-compile-const-variables nil)
+        (byte-compile-warnings t)
+        (byte-compile--suppressed-warnings '((obsolete outer)))
+        (romacs-compile--emitted nil)
+        (obsolete '(make-obsolete
+                    (throw 'stop (list byte-compile-warnings byte-compile--suppressed-warnings))
+                    nil "1.0")))
+    (should (eq (catch 'stop (romacs-compile--file-form '(require (throw 'stop :missing))))
+                :missing))
+    (should-not romacs-compile--emitted)
+    (should (equal (catch 'stop
+                     (romacs-compile--file-form
+                      `(progn
+                         (defvar pass-first)
+                         (message "before")
+                         (defconst pass-second 2)
+                         (with-no-warnings
+                           (internal--with-suppressed-warnings '((obsolete inner))
+                             ,obsolete)))))
+                   '(nil ((obsolete inner) (obsolete outer)))))
+    (should byte-compile-warnings)
+    (should (equal byte-compile--suppressed-warnings '((obsolete outer))))
+    (should (equal byte-compile-const-variables '(pass-second)))
+    (should (equal romacs-compile--emitted
+                   `((,obsolete pass-second pass-first)
+                     ((defconst pass-second 2) pass-second pass-first)
+                     ((message "before") pass-first))))))
+
+(ert-deftest romacs-compile-inline-call-arguments ()
+  "Open and frozen calls both evaluate arguments once from left to right."
+  (let* ((name 'romacs-compile-passes-tests--pair)
+         (properties (copy-sequence (symbol-plist name)))
+         (romacs-compile--functions nil)
+         (romacs-compile--sources nil)
+         (romacs-compile--emitted nil)
+         (call `(,name (setq n (1+ n)) (setq n (* 10 n)))))
+    (unwind-protect
+        (progn
+          (romacs-compile--file-form
+           (romacs-compile-passes-tests--pre
+            `(defsubst ,name (pass-a pass-b) (list pass-a pass-b))))
+          (let* ((open (romacs-compile-passes-tests--pre call))
+                 (frozen (let ((byte-compile-bound-variables '(pass-a)))
+                           (romacs-compile-passes-tests--pre call))))
+            (should (eq (car open) 'let))
+            (should (eq (car frozen) 'funcall))
+            (dolist (form (list open frozen))
+              (should (equal (eval `(let ((n 0)) ,form) t) '(1 10))))))
+      (setplist name properties))))
+
 ;;; Constant folding
 
 (ert-deftest romacs-compile-folds-pure-calls-on-constants ()

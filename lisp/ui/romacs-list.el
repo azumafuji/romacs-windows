@@ -325,7 +325,8 @@ else the working thread."
 
 ;;; Drawing
 
-(defvar-local romacs-list--width nil "The width the list was last drawn at.")
+(defvar-local romacs-list-drawn-width nil
+  "Width in columns of the last list draw in this buffer, or nil before drawing.")
 (defvar-local romacs-list--ticker nil "The timer asking the list's live cells again.")
 (defvar-local romacs-list--selection-ov nil "Whole-row selection overlay for multi-line lists.")
 (defvar-local romacs-list--bar-ovs nil "Left-edge bar overlays for multi-line lists.")
@@ -377,7 +378,7 @@ row, in a level past its heading."
   (let ((id (plist-get (romacs-list-row) :id))
         (line (line-number-at-pos))
         (inhibit-read-only t))
-    (setq romacs-list--width width)
+    (setq romacs-list-drawn-width width)
     (erase-buffer)
     (when romacs-list-banner (insert (romacs-list--banner rows width) "\n"))
     (if rows
@@ -548,7 +549,7 @@ its start, or once drawn first, the row the draw put point on."
                             (list window (romacs-list--spot (window-point window))
                                   (romacs-list--spot (window-start window))))
                           windows))
-           (drawn romacs-list--width))
+           (drawn romacs-list-drawn-width))
       (romacs-list-draw rows (or width (romacs-list-columns buffer)))
       (pcase-dolist (`(,window ,at ,start) spots)
         (if (not drawn)
@@ -626,7 +627,7 @@ another buffer now runs the list's window hooks too."
 (defun romacs-list--resized (window)
   "Draw the list again when WINDOW, showing it, changed its width."
   (when-let* ((buffer (romacs-list--in window)))
-    (unless (eql (romacs-list-columns buffer) (buffer-local-value 'romacs-list--width buffer))
+    (unless (eql (romacs-list-columns buffer) (buffer-local-value 'romacs-list-drawn-width buffer))
       (with-current-buffer buffer (funcall romacs-list-redraw-function)))))
 
 ;;; Commands

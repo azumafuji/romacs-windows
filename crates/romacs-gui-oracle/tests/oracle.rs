@@ -457,6 +457,35 @@ fn declared_wrong_text_is_reported() {
 }
 
 #[test]
+fn cell_failures_keep_reading_order_and_check_underlines_on_blanks() {
+    let mut scene = spec("omega-hello.json");
+    let rows = &mut scene.expect.as_mut().unwrap().rows;
+    rows[0].text.push('X');
+    rows[0].runs.push(Run {
+        start: 11,
+        end: 13,
+        underline: true,
+        ..Run::default()
+    });
+    rows.push(RowSpec { text: "Y".into(), runs: vec![] });
+    for ed in EDITORS {
+        let mut cap = capture(ed, "omega-hello.png");
+        map_cell(&mut cap, 0, 11, |_| CURSOR);
+        let report = run(&scene, &cap);
+        let failures: Vec<_> = report.failures.iter()
+            .map(|f| (f.kind, f.row, f.col, f.detail.as_str()))
+            .collect();
+        assert_eq!(failures, [
+            (Kind::Text, Some(0), Some(11), "declared 'X', read ' ' (score 1.000)"),
+            (Kind::Cursor, Some(0), Some(11), "background #00a000, declared #ffffff"),
+            (Kind::Style, Some(0), Some(11), "underline false, declared true"),
+            (Kind::Style, Some(0), Some(12), "underline false, declared true"),
+            (Kind::Text, Some(1), Some(0), "declared 'Y', read ' ' (score 1.000)"),
+        ], "{ed}");
+    }
+}
+
+#[test]
 fn declared_extra_row_is_reported() {
     let s = with(spec("omega-hello.json"), |s| {
         let e = s.expect.as_mut().unwrap();

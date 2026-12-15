@@ -8,7 +8,7 @@
 ;; server, what turning framing off gives back, and the agent protocol's
 ;; connection (romacs-agent-rpc.el) on it.  The framer's byte cases
 ;; (partial frames, limits, UTF-8 and CRLF split across reads) are its
-;; Rust tests (crates/romacs-vm/src/framing_tests.rs).
+;; Rust tests (crates/romacs-vm/src/framing/tests.rs).
 
 ;;; Code:
 

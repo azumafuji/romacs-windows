@@ -114,7 +114,7 @@ fn propertize(cx, string: Value; rest properties) {
 /// invented for an argument GNU accepts.
 fn property_key(cx: &mut Leaf<'_>, key: Value) -> Result<crate::properties::Key, Fault> {
     crate::properties::Key::of(key).ok_or_else(|| {
-        let message = cx.string("VM2 string properties need a symbol key");
+        let message = cx.string("Romacs VM string properties need a symbol key");
         let data = cx.cons(key, Value::NIL);
         let data = cx.cons(message, data);
         let error = cx.intern("error");

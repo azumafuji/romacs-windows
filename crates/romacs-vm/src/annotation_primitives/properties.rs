@@ -124,7 +124,7 @@ impl Vm {
             if present || visit.is_err() { return false; }
         }
         let (aliases, defaults) = self.textget_variables();
-        if defaults != Value::NIL && !matches!(self.annotation_plist(defaults, property), Ok(None | Some(Value::NIL))) {
+        if defaults != Value::NIL && self.conses().find_plist_value(defaults, |k| k == property) != Ok(Value::NIL) {
             return false;
         }
         let range = bytes.start..bytes.end;

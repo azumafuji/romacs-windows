@@ -544,14 +544,12 @@ names one and the session is interactive."
       (let ((coding-system-for-write 'utf-8-unix) (file (expand-file-name "session.json" (car session))))
         (write-region (concat (json-serialize record :null-object :null :false-object :false) "\n") nil file nil 'silent)))))
 
+(declare-function romacs-build-record "romacs-build" (directory))
+
 (defun romacs-usage-log--build ()
-  "The build this process runs: its runtime's build.json commit and binary hash."
-  (let* ((root (or (getenv "ROMACS_RUNTIME_ROOT") invocation-directory))
-         (file (and root (expand-file-name "build.json" root)))
-         (build (and file (file-readable-p file)
-                     (ignore-errors (with-temp-buffer
-                                      (insert-file-contents file)
-                                      (json-parse-buffer :object-type 'plist :null-object nil))))))
+  "The running build's commit and binary digest for the session log."
+  (require 'romacs-build)
+  (let ((build (romacs-build-record (or (getenv "ROMACS_RUNTIME_ROOT") invocation-directory))))
     (list :commit (or (plist-get build :commit) :null) :binary_sha256 (or (plist-get build :binary_sha256) :null))))
 
 (defun romacs-usage-log--prune (root kept)
