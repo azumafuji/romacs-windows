@@ -5435,63 +5435,7 @@ stacked delimiters is N.  Escaping delimiters is not possible."
 
 (defun org-do-emphasis-faces (limit)
   "Run through the buffer and emphasize strings."
-  (let ((quick-re (format "\\([%s]\\|^\\)\\([~=*/_+]\\)"
-			  (car org-emphasis-regexp-components))))
-    (catch :exit
-      (while (re-search-forward quick-re limit t)
-	(let* ((marker (match-string 2))
-	       (verbatim? (member marker '("~" "="))))
-	  (when (save-excursion
-		  (goto-char (match-beginning 0))
-		  (and
-		   ;; Do not match table hlines.
-		   (not (and (equal marker "+")
-			     (org-match-line
-			      "[ \t]*\\(|[-+]+|?\\|\\+[-+]+\\+\\)[ \t]*$")))
-		   ;; Do not match headline stars.  Do not consider
-		   ;; stars of a headline as closing marker for bold
-		   ;; markup either.
-		   (not (and (equal marker "*")
-			     (save-excursion
-			       (forward-char)
-			       (skip-chars-backward "*")
-			       (looking-at-p org-outline-regexp-bol))))
-		   ;; Match full emphasis markup regexp.
-		   (looking-at (if verbatim? org-verbatim-re org-emph-re))
-		   ;; Do not span over paragraph boundaries.
-		   (not (string-match-p org-element-paragraph-separate
-					(match-string 2)))
-		   ;; Do not span over cells in table rows.
-		   (not (and (save-match-data (org-match-line "[ \t]*|"))
-			     (string-match-p "|" (match-string 4))))))
-	    (pcase-let ((`(,_ ,face ,_) (assoc marker org-emphasis-alist))
-			(m (if org-hide-emphasis-markers 4 2)))
-	      (font-lock-prepend-text-property
-	       (match-beginning m) (match-end m) 'face face)
-	      (when verbatim?
-		(org-remove-flyspell-overlays-in
-		 (match-beginning 0) (match-end 0))
-		(remove-text-properties (match-beginning 2) (match-end 2)
-					'(display t invisible t intangible t)))
-	      (add-text-properties (match-beginning 2) (match-end 2)
-				   '(font-lock-multiline t org-emphasis t))
-	      (when (and org-hide-emphasis-markers
-			 (not (org-at-comment-p)))
-		(add-text-properties (match-end 4) (match-beginning 5)
-				     '(invisible t))
-                ;; https://orgmode.org/list/8b691a7f-6b62-d573-e5a8-80fac3dc9bc6@vodafonemail.de
-                (org-rear-nonsticky-at (match-beginning 5))
-		(add-text-properties (match-beginning 3) (match-end 3)
-				     '(invisible t))
-                ;; FIXME: This would break current behavior with point
-                ;; being adjusted before hidden emphasis marker when
-                ;; using M-b.  A proper fix would require custom
-                ;; syntax function that will mark emphasis markers as
-                ;; word constituents where appropriate.
-                ;; https://orgmode.org/list/87edl41jf0.fsf@localhost
-                ;; (org-rear-nonsticky-at (match-end 3))
-                )
-	      (throw :exit t))))))))
+  (org-fold-fast--do-emphasis-faces limit))
 
 (defun org-emphasize (&optional char)
   "Insert or change an emphasis, i.e. a font like bold or italic.
@@ -5541,78 +5485,7 @@ prompted for."
 (defun org-activate-links (limit)
   "Add link properties to links.
 This includes angle, plain, and bracket links."
-  (catch :exit
-    (while (re-search-forward org-link-any-re limit t)
-      (let* ((start (match-beginning 0))
-	     (end (match-end 0))
-	     (visible-start (or (match-beginning 3) (match-beginning 2)))
-	     (visible-end (or (match-end 3) (match-end 2)))
-	     (style (cond ((eq ?< (char-after start)) 'angle)
-			  ((eq ?\[ (char-after (1+ start))) 'bracket)
-			  (t 'plain))))
-	(if (and (memq style org-highlight-links)
-		 ;; Do not span over paragraph boundaries.
-		 (not (string-match-p org-element-paragraph-separate
-				    (match-string 0)))
-		 ;; Do not confuse plain links with tags.
-		 (not (and (eq style 'plain)
-			 (let ((face (get-text-property
-				      (max (1- start) (point-min)) 'face)))
-			   (if (consp face) (memq 'org-tag face)
-			     (eq 'org-tag face))))))
-	    (let* ((link-object (save-excursion
-				  (goto-char start)
-				  (save-match-data (org-element-link-parser))))
-		   (link (org-element-property :raw-link link-object))
-		   (type (org-element-property :type link-object))
-		   (path (org-element-property :path link-object))
-                   (face-property (pcase (org-link-get-parameter type :face)
-				    ((and (pred functionp) face) (funcall face path))
-				    ((and (pred facep) face) face)
-				    ((and (pred consp) face) face) ;anonymous
-				    (_ 'org-link)))
-		   (properties		;for link's visible part
-		    (list 'mouse-face (or (org-link-get-parameter type :mouse-face)
-					  'highlight)
-			  'keymap (or (org-link-get-parameter type :keymap)
-				      org-mouse-map)
-			  'help-echo (pcase (org-link-get-parameter type :help-echo)
-				       ((and (pred stringp) echo) echo)
-				       ((and (pred functionp) echo) echo)
-				       (_ (concat "LINK: " link)))
-			  'htmlize-link (pcase (org-link-get-parameter type
-								       :htmlize-link)
-					  ((and (pred functionp) f) (funcall f))
-					  (_ `(:uri ,link)))
-			  'font-lock-multiline t)))
-	      (org-remove-flyspell-overlays-in start end)
-	      (org-rear-nonsticky-at end)
-	      (if (not (eq 'bracket style))
-		  (progn
-                    (add-face-text-property start end face-property)
-		    (add-text-properties start end properties))
-	        ;; Handle invisible parts in bracket links.
-	        (remove-text-properties start end '(invisible nil))
-	        (let ((hidden
-                       (if org-link-descriptive
-		           (append `(invisible
-			             ,(or (org-link-get-parameter type :display)
-				          'org-link))
-			           properties)
-                         properties)))
-		  (add-text-properties start visible-start hidden)
-                  (add-face-text-property start end face-property)
-		  (add-text-properties visible-start visible-end properties)
-		  (add-text-properties visible-end end hidden)
-		  (org-rear-nonsticky-at visible-start)
-		  (org-rear-nonsticky-at visible-end)))
-	      (let ((f (org-link-get-parameter type :activate-func)))
-	        (when (functionp f)
-		  (funcall f start end path (eq style 'bracket))))
-	      (throw :exit t))		;signal success
-          ;; Not a real link, move forward one char and repeat the search.
-          (goto-char (1+ (match-beginning 0))))))
-    nil))
+  (org-fold-fast--activate-links limit))
 
 (defun org-activate-code (limit)
   (when (re-search-forward "^[ \t]*\\(:\\(?: .*\\|$\\)\n?\\)" limit t)
@@ -5661,25 +5534,22 @@ by a #."
 	   limit t)
       (let ((beg (match-beginning 0))
 	    (end-of-beginline (match-end 0))
-	    (lang (match-string 7)) ; The language, if it is a source block.
+	    (lang (match-string-no-properties 7)) ; The language, if it is a source block.
 	    (bol-after-beginline (line-beginning-position 2))
-	    (dc1 (downcase (match-string 2)))
-	    (dc3 (downcase (match-string 3)))
+	    (dc1 (downcase (match-string-no-properties 2)))
+	    (dc3 (downcase (match-string-no-properties 3)))
 	    (whole-blockline org-fontify-whole-block-delimiter-line)
 	    beg-of-endline end-of-endline nl-before-endline quoting block-type)
 	(cond
 	 ((and (match-end 4) (equal dc3 "+begin"))
 	  ;; Truly a block
-	  (setq block-type (downcase (match-string 5))
+	  (setq block-type (downcase (match-string-no-properties 5))
 		;; Src, example, export, maybe more.
 		quoting (member block-type org-protecting-blocks))
 	  (when (re-search-forward
-		 (rx-to-string `(group bol (or (seq (one-or-more "*") space)
-					       (seq (zero-or-more (any " \t"))
-						    "#+end"
-						    ,(match-string 4)
-						    word-end
-						    (zero-or-more nonl)))))
+		 (concat "\\(^\\(?:\\*+[[:space:]]\\|[\t ]*#\\+end"
+			 (match-string-no-properties 4)
+			 "\\>.*\\)\\)")
 		 ;; We look further than LIMIT on purpose.
 		 nil t)
 	    ;; We do have a matching #+end line.
