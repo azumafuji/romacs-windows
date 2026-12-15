@@ -50,8 +50,10 @@
 //! just before it exited: its exit settles every request `written` would
 //! have, as an answer no longer waiting on the harness.  Nothing is
 //! journaled after the exit.
-#![forbid(unsafe_code)]
+#![cfg_attr(windows, deny(unsafe_code))]
+#![cfg_attr(not(windows), forbid(unsafe_code))]
 
+#[forbid(unsafe_code)]
 mod host_ring;
 #[cfg(unix)]
 #[path = "host_unix.rs"]
@@ -63,7 +65,7 @@ mod platform;
 use serde_json::{Value as Json, json};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
-use platform::{Listener, Stream, close_endpoint, create_private, exit_code, listen};
+use platform::{Listener, Stream, close_endpoint, create_private, exit_code, keep_editor_pipes, listen};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -787,7 +789,7 @@ fn wait_while_kept(child: &mut std::process::Child, dir: &Path) -> Result<std::p
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let code = parse(args).and_then(run).unwrap_or_else(|error| {
+    let code = keep_editor_pipes().and_then(|()| parse(args)).and_then(run).unwrap_or_else(|error| {
         eprintln!("romacs-agent-host: {error}");
         1
     });

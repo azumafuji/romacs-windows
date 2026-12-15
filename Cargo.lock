@@ -3733,6 +3733,7 @@ version = "0.1.2"
 dependencies = [
  "romacs-json",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

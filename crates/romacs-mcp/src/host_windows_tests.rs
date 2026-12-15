@@ -1,7 +1,9 @@
 //! The stdio transport's queue (`host_windows.rs`): what reaches stdout, in
 //! what order, and what waits on what. Its sink here is memory, or one held.
-use super::{Outgoing, QUEUED, Stream};
-use std::io::{self, Write};
+//! And the editor's pipes kept from the processes the host starts.
+use super::{Outgoing, QUEUED, Stream, inherit_flag, keep_editor_pipes};
+use std::io::{self, Read, Write};
+use std::os::windows::io::AsRawHandle;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -112,4 +114,31 @@ fn the_end_waits_for_the_editor_a_bounded_time() {
     sink.hold(false);
     outgoing.drain(Duration::from_secs(5));
     assert_eq!(sink.bytes(), b"{\"exit\":0}\n");
+}
+
+#[test]
+fn kept_pipes_are_inheritable_no_more_and_still_open() {
+    // This process's standard handles, as the host's: after keeping, none
+    // is inherited, and each still writes.
+    keep_editor_pipes().unwrap();
+    for handle in [io::stdin().as_raw_handle(), io::stdout().as_raw_handle(), io::stderr().as_raw_handle()] {
+        if handle.is_null() { continue; }
+        assert!(!inherit_flag(handle, false).unwrap(), "{handle:?} is still inherited");
+    }
+    io::stderr().write_all(b"kept\n").unwrap();
+    io::stdout().flush().unwrap();
+}
+
+#[test]
+fn clearing_the_flag_neither_closes_nor_makes_a_handle() {
+    // A pipe std made: never inherited; clearing again is no error, and
+    // the handle still carries its bytes.
+    let (mut reader, mut writer) = io::pipe().unwrap();
+    assert!(!inherit_flag(writer.as_raw_handle(), false).unwrap());
+    assert!(!inherit_flag(writer.as_raw_handle(), true).unwrap());
+    writer.write_all(b"still open").unwrap();
+    drop(writer);
+    let mut got = String::new();
+    reader.read_to_string(&mut got).unwrap();
+    assert_eq!(got, "still open");
 }

@@ -19,6 +19,8 @@
 //!   (`close_endpoint`), so the exit reaches the editor; a write still
 //!   blocked then ends with the process.
 //! - stdout carries the protocol alone: diagnostics go to stderr.
+//! - Those standard handles, the editor's pipes, are kept from the harness
+//!   (`keep_editor_pipes`): the one native call here, `inherit_flag`.
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -214,6 +216,50 @@ pub(crate) fn harness_ended() {
 /// is its last record.
 pub(crate) fn close_endpoint(_: Option<&Path>) {
     if let Some(outgoing) = OUTGOING.get() { outgoing.drain(super::ATTACHED_WRITE); }
+}
+
+/// Keep the editor's pipes, this host's standard handles, from every process
+/// it starts. They came to it inheritable, and std starts a child with every
+/// inheritable handle (`bInheritHandles`, no list): the harness, and whatever
+/// it leaves running, would hold them, and the editor would see no end of a
+/// host that has ended. The harness's own pipes and file std makes
+/// inheritable for it alone. Run before any thread or child; a handle whose
+/// flag cannot be cleared refuses the start.
+pub(crate) fn keep_editor_pipes() -> Result<(), String> {
+    use std::os::windows::io::AsRawHandle;
+    let handles = [("stdin", io::stdin().as_raw_handle()), ("stdout", io::stdout().as_raw_handle()),
+                   ("stderr", io::stderr().as_raw_handle())];
+    for (name, handle) in handles {
+        // No such handle was given: none to keep.
+        if handle.is_null() || handle == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE { continue; }
+        match inherit_flag(handle, true) {
+            Ok(false) => {}
+            Ok(true) => return Err(format!("{name}: its handle stays inheritable")),
+            Err(error) => return Err(format!("{name}: {error}")),
+        }
+    }
+    Ok(())
+}
+
+/// Whether HANDLE is inherited by the processes this one starts, its flag
+/// cleared first when CLEAR. Neither call closes, duplicates or owns HANDLE.
+/// An error is Windows's own (`GetLastError`). Private: only this module's
+/// own standard handles are given to it.
+#[expect(unsafe_code, reason = "no crate in Cargo.lock reads or clears a handle's inherit flag")]
+fn inherit_flag(handle: std::os::windows::io::RawHandle, clear: bool) -> io::Result<bool> {
+    use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT, SetHandleInformation};
+    // SAFETY: changes only the flags of HANDLE, taken by value; one not open fails (ERROR_INVALID_HANDLE).
+    // UNSAFE(std and windows-sys give no safe call that clears the inherit flag)
+    if clear && unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut flags = 0;
+    // SAFETY: writes one u32 to FLAGS, a live local; a HANDLE not open fails.
+    // UNSAFE(std and windows-sys give no safe call that reads the inherit flag)
+    if unsafe { GetHandleInformation(handle, &raw mut flags) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(flags & HANDLE_FLAG_INHERIT != 0)
 }
 
 #[cfg(test)]

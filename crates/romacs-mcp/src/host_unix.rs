@@ -1,5 +1,6 @@
 //! The supervisor's transport on Unix: the socket every server attaches
 //! over (`host.rs`). Its Windows counterpart is `host_windows.rs`.
+#![forbid(unsafe_code)]
 use std::path::Path;
 
 pub(crate) use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
@@ -14,6 +15,11 @@ pub(crate) fn listen(socket: Option<&Path>) -> Result<Listener, String> {
     if let Some(parent) = socket.parent() { create_private(parent)?; }
     Listener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))
 }
+
+/// Nothing to keep: std gives a child only the three descriptors it is
+/// given, the others being close-on-exec.
+#[expect(clippy::unnecessary_wraps, reason = "the call is one for both systems, and Windows's can fail")]
+pub(crate) fn keep_editor_pipes() -> Result<(), String> { Ok(()) }
 
 pub(crate) fn create_private(dir: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
