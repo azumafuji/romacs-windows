@@ -54,7 +54,7 @@ It changes when a key is rebound or a different set of maps is active."
 (defun romacs-key-hint--cached (key make)
   "The hint cached under KEY in this buffer, else MAKE's value, cached."
   (romacs-key-hint-generation)
-  (let ((table (cddr romacs-key-hint--kept)))
+  (let ((table (cdr (cdr romacs-key-hint--kept))))
     (or (gethash key table) (puthash key (funcall make) table))))
 
 (defun romacs-key-hint--typed-p (key)
