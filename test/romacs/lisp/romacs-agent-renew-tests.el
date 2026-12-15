@@ -888,11 +888,17 @@ there (`live') and ready; `outcome' the renewal's outcome cell."
         (run-hook-with-args 'romacs-agent-event-functions session '(:type done))
         (should (= (length relaunched) 1))))))
 
-(defun romacs-agent-renew-tests--automatic (session)
-  "Trigger a successful turn end above the renewal threshold for SESSION."
+(defun romacs-agent-renew-tests--automatic (session &optional compact)
+  "End SESSION's turn above the renewal threshold, queuing /compact if COMPACT."
+  (when compact
+    (setf (romacs-agent-state session) 'running)
+    (romacs-agent-test-attach session t)
+    (unwind-protect (romacs-agent-send session "/compact")
+      (delete-process (romacs-agent-connection session)))
+    (should (= (romacs-agent-queue-length session) 1))
+    (setf (romacs-agent-state session) 'idle))
   (let ((romacs-agent-renew-at 0.8) (romacs-agent-renew-summary 'selection))
-    (setf (romacs-agent-context-window session) 200000
-          (romacs-agent-context-used session) 170000)
+    (setf (romacs-agent-context-window session) 200000 (romacs-agent-context-used session) 170000)
     (romacs-agent-renew--at-end session '(:type done))))
 
 (ert-deftest romacs-agent-renew-codex-keeps-native-compaction ()
@@ -905,55 +911,49 @@ there (`live') and ready; `outcome' the renewal's outcome cell."
     (should (equal (romacs-agent-harness-session session) "original"))
     (should-not (romacs-agent-renew-tests--notes session))))
 
-(ert-deftest romacs-agent-renew-automatic-handoff-dispatches-without-user-input ()
-  (romacs-agent-renew-tests--with 'claude
-    (setf (romacs-agent-caught-up session) t)
-    (unwind-protect
-        (progn
-          (romacs-agent-renew-tests--automatic session)
-          (let ((end (+ (float-time) 5)))
-            (while (and (zerop relaunched) (< (float-time) end)) (accept-process-output nil 0.05)))
-          (should (= relaunched 1))
-          (let ((brief (romacs-agent-brief session)))
-            (should (string-search "build the parser" brief))
+(defun romacs-agent-renew-tests--handoff (queued)
+  "Check automatic renewal with QUEUED or a fallback, with and without /compact."
+  (dolist (compact '(nil t))
+    (romacs-agent-renew-tests--with 'claude
+      (setf (romacs-agent-caught-up session) t)
+      (unwind-protect
+          (let ((end (+ (float-time) 5)) errors)
+            (romacs-agent-renew-tests--automatic session compact)
+            (when queued (romacs-agent-send session queued))
+            (while (and (zerop relaunched) (< (float-time) end)) (accept-process-output nil 0.05))
+            (should (= relaunched 1))
             (romacs-agent-renew-tests--ran session)
             (romacs-agent-test-attach session t)
             (setf (romacs-agent-caught-up session) nil)
             (romacs-agent--dispatch session)
             (should-not written)
             (setf (romacs-agent-caught-up session) t)
-            (romacs-agent--dispatch session)
-            (should (= (length written) 1))
-            (let* ((line (caar written)) (record (cdar written))
-                   (wire (romacs-agent--text-of (gethash "content" (gethash "message" line))))
-                   (prompt (romacs-agent--text-of (gethash "content" (gethash "message" record)))))
-              (should (string-search "Continue" prompt))
-              (should (equal wire (concat brief prompt)))
-              (should (eq (gethash "romacsBrief" record) t))
-              (should (equal (gethash "romacsOwn" record) "renew-continue")))
-            (romacs-agent--dispatch session)
-            (should (= (length written) 1))))
-      (when-let* ((process (romacs-agent-connection session))) (delete-process process)))))
+            (let ((brief (romacs-agent-brief session))
+                  (romacs-agent-event-functions
+                   (list (lambda (_ event)
+                           (when (eq (plist-get event :type) 'error) (push (plist-get event :text) errors))))))
+              (should (string-search "build the parser" brief))
+              (romacs-agent--dispatch session)
+              (should (= (length written) 1))
+              (should-not (romacs-agent-queue session))
+              (should-not (romacs-agent-brief session))
+              (romacs-agent--dispatch session)
+              (should (= (length written) 1))
+              (should (equal errors (when compact '("A message was not sent: Send the pending handoff before compacting"))))
+              (let* ((line (caar written)) (record (cdar written))
+                     (wire (romacs-agent--text-of (gethash "content" (gethash "message" line))))
+                     (prompt (romacs-agent--text-of (gethash "content" (gethash "message" record)))))
+                (should (if queued (equal prompt queued) (string-search "Continue" prompt)))
+                (should (equal wire (concat brief prompt)))
+                (should (eq (gethash "romacsBrief" record) t))
+                (should (equal (gethash "romacsOwn" record) (unless queued "renew-continue"))))))
+        (when-let* ((process (romacs-agent-connection session))) (delete-process process))))))
+
+(ert-deftest romacs-agent-renew-automatic-handoff-dispatches-without-user-input ()
+  (romacs-agent-renew-tests--handoff nil))
 
 (ert-deftest romacs-agent-renew-automatic-handoff-prefers-a-queued-message ()
-  (romacs-agent-renew-tests--with 'claude
-    (setf (romacs-agent-caught-up session) t)
-    (unwind-protect
-        (progn
-          (romacs-agent-renew-tests--automatic session)
-          (romacs-agent-send session "my next request")
-          (let ((end (+ (float-time) 5)))
-            (while (and (zerop relaunched) (< (float-time) end)) (accept-process-output nil 0.05)))
-          (should (= relaunched 1))
-          (let ((brief (romacs-agent-brief session)))
-            (romacs-agent-renew-tests--ran session)
-            (romacs-agent-test-attach session t)
-            (romacs-agent--dispatch session)
-            (should (= (length written) 1))
-            (should (equal (romacs-agent--text-of (gethash "content" (gethash "message" (caar written))))
-                           (concat brief "my next request")))
-            (should-not (romacs-agent-brief session))))
-      (when-let* ((process (romacs-agent-connection session))) (delete-process process)))))
+  (romacs-agent-renew-tests--handoff "my next request"))
 
 (ert-deftest romacs-agent-renew-replay-consumes-a-brief-used-by-continuation ()
   (let ((session (romacs-agent--make :id "id" :harness 'claude :options '(:parent "parent"))))

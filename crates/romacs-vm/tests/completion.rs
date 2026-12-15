@@ -357,3 +357,20 @@ fn prefix_test_across_byte_domains_and_candidate_kinds() {
         .unwrap();
     assert_eq!(value.display().unwrap(), "t");
 }
+
+/// fzf compares decoded character codes. Orderless falls back to its
+/// regexp for raw bytes, whether in a component or in a candidate.
+#[test]
+fn native_styles_preserve_unibyte_matching() {
+    check(
+        r#"(let* ((unibyte (unibyte-string 255))
+                  (byte8 (string #x3fffff))
+                  (names (list unibyte "ÿ" byte8))
+                  (ids '(unibyte latin byte8)))
+             (list (romacs--fzf-filter ids unibyte nil nil names)
+                   (romacs--fzf-filter ids byte8 nil 1 names)
+                   (romacs--orderless-filter ids (list (cons 'literal (cons unibyte unibyte))) nil names)
+                   (romacs--orderless-filter ids '((literal "ÿ" . "ÿ")) nil names)))"#,
+        "((unibyte latin) (byte8) (unibyte byte8) (latin))",
+    );
+}

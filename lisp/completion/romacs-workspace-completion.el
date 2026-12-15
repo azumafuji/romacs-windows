@@ -20,6 +20,8 @@
 
 ;;; Code:
 
+(require 'romacs-find-file)
+
 (declare-function romacs-command-symbols "prims/completion.rs" ())
 
 (defvar extended-command-history nil)

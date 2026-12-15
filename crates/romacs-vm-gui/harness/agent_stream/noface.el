@@ -11,7 +11,7 @@
 
 (defvar agent-stream-faces)
 (setq agent-stream-faces nil)
-(defun romacs-markdown--fontify (beg _end _faces &optional _from) (list beg nil))
+(defun romacs-markdown--fontify (beg _end _faces &optional _from _hide-links) (list beg nil))
 (defun romacs-markdown--blocks (_beg _end) nil)
 
 ;;; noface.el ends here

@@ -3,16 +3,17 @@
 use super::{HashMap, HashSet, Result, Value, Vm, data};
 use std::sync::Arc;
 mod access;
+mod case;
 mod flat;
 mod literal;
 pub(crate) use access::{append_run, uniprop_block};
+pub(crate) use case::StandardCaseTables;
 pub(crate) use flat::{FlatTables, TableReader};
 #[cfg(test)]
 mod flat_tests;
 #[cfg(test)]
 mod literal_tests;
 #[cfg(test)]
-#[path = "char_table/table_tests.rs"]
 mod tests;
 
 /// Table versions share immutable nodes. A write replaces the nodes along

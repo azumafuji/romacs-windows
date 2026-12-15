@@ -2,6 +2,7 @@
 //! one top-level form at a time and finish the same load report entry.
 use super::{Primitive, OpenFile, Origin, toplevel::Cursor, Value, Gc, Mx, Out, Path, Result, RootFrame, Vm, source::decode_source, eval_toplevel, run_form};
 use crate::compiled_lisp::Compiled;
+use romacs_core::ClaimKey;
 use std::sync::Arc;
 
 /// A peer can own the resolved path even if it used another name.
@@ -187,7 +188,7 @@ impl Pending {
         let result = finish_queue(m, gc, self.queue, out, left);
         m.leaf(self.file.report, release_file);
         for slot in self.features {
-            m.leaf(slot, |vm, slot| vm.feature_loading(slot, false));
+            m.leaf(slot, |vm, slot| vm.turn_claims.release(ClaimKey::Feature(slot)));
         }
         result
     }
@@ -231,10 +232,10 @@ const MATCH: usize = 2;
 pub(super) fn note_provide(vm: &mut Vm, feature: Value) {
     if !vm.may_park() { return; }
     let Some(slot) = vm.feature_slot(feature) else { return };
-    if vm.feature_claimed(slot) { return; }
+    if vm.turn_claims.feature_claimed(slot) { return; }
     let Some(file) = vm.mutator_rest.walks.iter_mut().rev().find_map(|walk| walk.file.as_mut()) else { return };
     file.features.push(slot);
-    vm.feature_loading(slot, true);
+    vm.turn_claims.claim_load(ClaimKey::Feature(slot));
 }
 
 /// A recursive require in the same turn borrows its outer claim. A
@@ -248,13 +249,14 @@ fn start<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, args: &RootFrame, out: Out<
             if vm.mutator_rest.walks.iter().any(|walk| walk.file.as_ref().is_some_and(|f| f.features.contains(&slot))) {
                 return None;
             }
-            vm.feature_loading(slot, loading);
+            let key = ClaimKey::Feature(slot);
+            if loading { vm.turn_claims.claim_load(key); } else { vm.turn_claims.release(key); }
             Some(slot)
         });
         if let Ok(Admission::Ready(Some(pending))) = &mut result { pending.features.extend(feature); }
     }
     if let Ok(Admission::Ready(Some(pending))) = &result {
-        m.leaf(pending.file.report, |vm, file| vm.file_loading(file, true));
+        m.leaf(pending.file.report, |vm, file| vm.turn_claims.claim_load(ClaimKey::File(file)));
     }
     result
 }
@@ -363,6 +365,6 @@ pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &Roo
 /// another file, or needed no load at all, has no walk left to keep it.
 pub(crate) fn release_file(vm: &mut Vm, id: usize) {
     if !vm.mutator_rest.walks.iter().any(|w| w.file.as_ref().is_some_and(|p| p.file.report == id)) {
-        vm.file_loading(id, false);
+        vm.turn_claims.release(ClaimKey::File(id));
     }
 }

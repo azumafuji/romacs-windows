@@ -1,5 +1,5 @@
 //! Process output decoding and the Lisp side of channel I/O.
-use super::{Fault, Leaf, Out, Result, Slot, Value, Vm, Writer, sp};
+use super::{Fault, Leaf, Out, Result, Slot, Value, Writer, sp};
 use super::super::coding_safe;
 use std::os::fd::AsFd;
 
@@ -232,16 +232,13 @@ impl Leaf<'_> {
         }
         Ok(())
     }
-}
 
-impl Vm {
     /// buffer.c `Fset_buffer_multibyte`'s last step: `setup_process_coding_systems`
     /// for BUFFER's process, if it has one.
-    pub(crate) fn setup_buffer_process_decoder(&mut self, buffer: Value) -> std::result::Result<(), String> {
-        let mut cx = Leaf::new(self);
-        let process = cx.buffer_process(buffer);
+    pub(crate) fn setup_buffer_process_decoder(&mut self, buffer: Value) -> crate::Result<()> {
+        let process = self.buffer_process(buffer);
         if process == Value::NIL { return Ok(()); }
-        cx.setup_process_decoder(process).map_err(|fault| match fault {
+        self.setup_process_decoder(process).map_err(|fault| match fault {
             Fault::Error(text) => text,
             _ => "set-buffer-multibyte cannot set up its process's decoding".into(),
         })

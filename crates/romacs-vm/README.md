@@ -30,8 +30,8 @@ printf '%s\n' '(+ 20 22)' | "$vm" --source --dump-ir
 4. [Primitive dispatch](src/prim/dispatch.rs) connects Lisp names to native
    operations. Search for the name in [prims/](src/prims/). A primitive
    gets the [leaf operations](src/prim/leaf/) it can perform directly.
-   If it needs a Lisp callback it can return a call request with the values
-   to keep, or use a [Lisp loop](../../lisp/vm/prelude.el).
+   For a Lisp callback, return [`Step::Call`](src/prim.rs) with the live
+   values in `saved`, or use a [Lisp loop](../../lisp/vm/prelude.el).
 5. Results cross [the heap boundary](src/handle.rs) as a `Local` borrowing
    the VM. Root values that must survive another evaluation or collection.
    [The collector](src/gc.rs) traces and rewrites those references.
@@ -44,12 +44,14 @@ printf '%s\n' '(+ 20 22)' | "$vm" --source --dump-ir
 | Files, features, autoloads | [Loader](src/loader.rs), [autoload](src/autoload.rs), [compiled Lisp](src/compiled_lisp/) |
 | Startup or persisted sessions | [Worlds](src/world/), [editor loadup](../romacs-vm-gui/src/loadup.rs), [session restore](../../lisp/session/warm-restart.el) |
 | Keyboard input and waiting | [Key sequences](src/command_loop/keyseq.rs), [parked turns](src/park.rs), [write claims](../romacs-core/src/claims.rs) |
+| Child process output | [Channel](src/subprocess/channel.rs) holds pending bytes and decoder state. [Process reads](src/prim/leaf/process/io.rs) feed the [decoder](src/prim/leaf/coding_safe.rs) through EOF. See [process read tests](../../test/romacs/lisp/process-read-tests.el). |
 | Buffers and their contents | [Buffer identity](src/buffer.rs), [text operations](src/text.rs), [versioned store](../romacs-store/) |
 | New native behavior | [Declarations](src/prims/), [leaf interface](src/prim/leaf.rs), [primitive contract](src/prim.rs) |
 | How help finds Rust definitions | [Primitive registry](build/registry.rs), [declaration headers](build/header.rs), [variable sources](build/variables.rs) |
 | A primitive that predates `defsubr!` | [Names and argument counts](src/legacy_prim/registry.rs), [native operations](src/legacy_prim.rs) |
 | Numbers, timestamps and formatted text | [Arithmetic](src/numbers.rs), [time values](src/prims/time_value.rs), [format strings](src/format.rs) |
-| A value lost across a Lisp call | [Native root frames](src/gc/roots.rs), [registers](src/registers.rs), [rooting types](../romacs-brand/) |
+| A callback from a primitive | [`sort`](src/prims/leaf_sequences.rs) saves its values in [traced registers](src/threaded/continuation.rs). The [register tests](src/threaded/register_tests.rs) collect inside the comparator. |
+| A value held on the native stack | [Native root frames](src/gc/roots.rs), [registers](src/registers.rs), [rooting types](../romacs-brand/) |
 | When a collection runs | [Allocation thresholds](src/gc/accounting.rs), [finalizers and hooks](src/gc/aftermath.rs) |
 | What survives collection | [Marking](src/gc/mark.rs), [object traversal](src/gc_mark/trace.rs), [compaction](src/gc/compact.rs) |
 | A write missed by the collector | [Table stores](src/table.rs), [dirty cards](src/table/generations.rs), [hash writes](src/table/barrier.rs) |

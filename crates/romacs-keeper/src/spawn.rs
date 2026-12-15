@@ -202,12 +202,17 @@ fn pty(size: (u16, u16)) -> io::Result<(OwnedFd, OwnedFd)> {
     Ok((master, slave))
 }
 
-/// The child's ends by descriptor number, and the spawner's.
-type Ends = (Vec<(RawFd, OwnedFd)>, Vec<OwnedFd>);
+#[derive(Default)]
+struct Ends {
+    targets: Vec<(RawFd, OwnedFd)>,
+    kept: Vec<OwnedFd>,
+    controlling_pty: Option<RawFd>,
+}
 
 /// The child's and the spawner's ends for each slot of SPEC.
 fn ends(spec: &Spec) -> io::Result<Ends> {
-    let (mut theirs, mut ours, mut slave) = (Vec::new(), Vec::new(), None::<OwnedFd>);
+    let mut ends = Ends::default();
+    let mut slave = None::<OwnedFd>;
     for &(fd, end) in &spec.fds {
         let fd = RawFd::try_from(fd).map_err(|_| io::ErrorKind::InvalidInput)?;
         let (child, parent) = match end {
@@ -220,13 +225,17 @@ fn ends(spec: &Spec) -> io::Result<Ends> {
             } else {
                 let (master, s) = pty(spec.pty_size)?;
                 slave = Some(s.try_clone()?);
+                ends.controlling_pty = spec.setsid.then_some(fd);
                 (s, Some(master))
             },
         };
-        theirs.push((fd, child));
-        ours.extend(parent);
+        ends.targets.push((fd, child));
+        ends.kept.extend(parent);
     }
-    Ok((theirs, ours))
+    // Close the gaps in one pass after dup2. A stable sort preserves the
+    // last write to a repeated target. Our slots stay in spec order.
+    ends.targets.sort_by_key(|(target, _)| *target);
+    Ok(ends)
 }
 
 fn c_strings(items: &[Vec<u8>]) -> io::Result<Vec<CString>> {
@@ -247,34 +256,35 @@ pub fn spawn(spec: &Spec) -> io::Result<Child> {
     }
     let pointers = |items: &[CString]| items.iter().map(|s| s.as_ptr()).chain([std::ptr::null()]).collect::<Vec<_>>();
     let (argv, env) = (pointers(&argv), pointers(&env));
-    let (theirs, ours) = ends(spec)?;
+    let Ends { targets, kept, controlling_pty } = ends(spec)?;
     let (report, failure) = pipe()?;
-    // The child moves its descriptors above every number it must fill.
-    let floor = theirs.iter().map(|(fd, _)| *fd).max().unwrap_or(2).max(2) + 1;
-    let pty = spec.fds.iter().zip(&theirs).find(|((_, end), _)| *end == End::Pty).map(|(_, (_, fd))| fd.as_raw_fd());
-    let plan = Plan { spec, cwd: &cwd, argv: &argv, env: &env, theirs: &theirs, failure: failure.as_raw_fd(), floor, pty, table: crate::sys::descriptor_table_size() };
+    let floor = targets.last().map_or(2, |(fd, _)| *fd).max(2) + 1;
+    let plan = Plan {
+        spec, cwd: &cwd, argv: &argv, env: &env, targets, failure, floor, controlling_pty,
+        table: crate::sys::descriptor_table_size(),
+    };
     let raw = plan.fork()?;
-    drop((failure, theirs));
     let child = pid(raw)?;
     // PID is this process's unreaped child, so the number cannot have been reused.
     let pidfd = crate::sys::process_fd(child).map(|fd| Pidfd { fd, pid: raw });
-    // The pipe closes at the exec: end of file is success, four bytes are
-    // the child's errno, and anything else is a failure of the report.
-    let mut errno = [0u8; 4];
-    let reported = match restarting(|| rustix::io::read(&report, &mut errno)) {
-        Ok(0) => Ok(()),
-        Ok(4) => Err(io::Error::from_raw_os_error(i32::from_ne_bytes(errno))),
-        Ok(_) => Err(io::ErrorKind::UnexpectedEof.into()),
-        Err(error) => Err(error),
-    };
-    match (reported, pidfd) {
-        (Ok(()), Ok(pidfd)) => Ok(Child { pid: raw, pidfd, fds: ours }),
-        (reported, pidfd) => {
+    match (exec_report(&report), pidfd) {
+        (Ok(()), Ok(pidfd)) => Ok(Child { pid: raw, pidfd, fds: kept }),
+        (Err(error), _) | (_, Err(error)) => {
             // Kill and reap this process's own child.
             let _ = rustix::process::kill_process(child, Signal::KILL);
-            let _ = restarting(|| rustix::process::waitpid(Some(child), rustix::process::WaitOptions::empty()));
-            Err(reported.err().or(pidfd.err()).unwrap_or_else(|| io::ErrorKind::Other.into()))
+            let _ = restarting(|| rustix::process::waitpid(Some(child), WaitOptions::empty()));
+            Err(error)
         }
+    }
+}
+
+/// The pipe closes at exec. Before then the child writes only its errno.
+fn exec_report(report: &OwnedFd) -> io::Result<()> {
+    let mut errno = [0u8; 4];
+    match restarting(|| rustix::io::read(report, &mut errno))? {
+        0 => Ok(()),
+        4 => Err(io::Error::from_raw_os_error(i32::from_ne_bytes(errno))),
+        _ => Err(io::ErrorKind::UnexpectedEof.into()),
     }
 }
 
@@ -284,19 +294,19 @@ struct Plan<'a> {
     cwd: &'a CString,
     argv: &'a [*const libc::c_char],
     env: &'a [*const libc::c_char],
-    theirs: &'a [(RawFd, OwnedFd)],
-    failure: RawFd,
+    targets: Vec<(RawFd, OwnedFd)>,
+    failure: OwnedFd,
     floor: RawFd,
-    pty: Option<RawFd>,
+    controlling_pty: Option<RawFd>,
     /// The descriptor table's size, read before the fork.
     table: i32,
 }
 
 impl Plan<'_> {
     /// Fork: the child becomes the program ([`Self::child`]), and the
-    /// parent gets its pid.
+    /// parent drops the child's pipe and descriptors before reading the report.
     #[expect(unsafe_code, reason = "fork: see the SAFETY comment")]
-    fn fork(&self) -> io::Result<i32> {
+    fn fork(self) -> io::Result<i32> {
         // SAFETY: fork in a possibly threaded process: the child runs only
         // `Plan::child`, which makes system calls alone (no allocation, no
         // lock, no unwinding) on memory prepared before the fork, and ends
@@ -324,64 +334,62 @@ impl Plan<'_> {
     /// enum where the spec carries a number.
     #[expect(unsafe_code, reason = "the child's system calls: see the SAFETY comment")]
     fn child(&self) -> ! {
-        let mut report = self.failure;
-        macro_rules! fail { ($errno:expr) => {{
-            let errno: i32 = $errno;
-            libc::write(report, (&raw const errno).cast(), 4);
-            libc::_exit(127)
-        }}; }
-        macro_rules! check { ($call:expr) => { if $call < 0 { fail!(crate::sys::errno()) } }; }
-        macro_rules! safely { ($call:expr) => { if let Err(error) = $call { fail!(error.raw_os_error()) } }; }
-        // SAFETY: after fork, in the child: system calls only, on values
-        // prepared before the fork and descriptors this process owns. The
-        // pointers given to execve are NUL-terminated strings and
-        // null-terminated arrays that outlive the call.
+        // SAFETY: the child makes only system calls on data prepared
+        // before fork. Every source is duplicated before dup2 can replace
+        // one. After that only target numbers are read, and execve or
+        // _exit never drops the replaced owners. The NUL-terminated
+        // strings and null-terminated pointer arrays outlive execve.
         // UNSAFE(raw descriptor moves, signal dispositions and execve: rustix's are unsafe)
         unsafe {
+            let fail = |pipe, errno: i32| -> ! {
+                libc::write(pipe, (&raw const errno).cast(), 4);
+                libc::_exit(127)
+            };
+            let check = |pipe, result| {
+                if result < 0 { fail(pipe, crate::sys::errno()); }
+                result
+            };
             for signal in 1..=crate::sys::LAST_SIGNAL {
                 libc::signal(signal, libc::SIG_DFL);
             }
-            if self.spec.setsid { safely!(rustix::process::setsid()); }
-            // Above every target, so no dup2 below overwrites a source.
-            let failure = libc::fcntl(self.failure, libc::F_DUPFD_CLOEXEC, self.floor);
-            check!(failure);
-            report = failure;
+            let failure = self.failure.as_raw_fd();
+            if self.spec.setsid && let Err(error) = rustix::process::setsid() { fail(failure, error.raw_os_error()); }
+
+            // Move the report pipe first, then all sources above every
+            // target, before dup2 can overwrite any of them.
+            let duplicate = |fd| libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, self.floor);
+            let report = check(failure, duplicate(failure));
             let mut moved = [0; 64];
-            if self.theirs.len() > moved.len() { fail!(libc::E2BIG) }
-            for (index, (_, fd)) in self.theirs.iter().enumerate() {
-                moved[index] = libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, self.floor);
-                check!(moved[index]);
+            if self.targets.len() > moved.len() { fail(report, libc::E2BIG); }
+            for (slot, (_, fd)) in moved.iter_mut().zip(&self.targets) {
+                *slot = check(report, duplicate(fd.as_raw_fd()));
             }
-            let mut pty = -1;
-            for (index, (target, fd)) in self.theirs.iter().enumerate() {
-                check!(libc::dup2(moved[index], *target));
-                if Some(fd.as_raw_fd()) == self.pty && pty < 0 { pty = *target; }
+            for (source, (target, _)) in moved.iter().zip(&self.targets) {
+                check(report, libc::dup2(*source, *target));
             }
-            if self.spec.setsid && pty >= 0 { check!(libc::ioctl(pty, crate::sys::TIOCSCTTY, 0)); }
-            // Close all but the targets (dup2 cleared their close-on-exec)
-            // and the report pipe, which closes at the exec.
+            if let Some(pty) = self.controlling_pty { check(report, libc::ioctl(pty, crate::sys::TIOCSCTTY, 0)); }
+
+            // The report pipe comes last and closes at exec.
             let mut low = 0;
-            loop {
-                let mut next = failure;
-                for (target, _) in self.theirs { if *target >= low && *target < next { next = *target; } }
-                if next > low { crate::sys::close_between(low, (next - 1).cast_unsigned(), self.table); }
-                if next == failure { break; }
-                low = next + 1;
+            for keep in self.targets.iter().map(|(fd, _)| *fd).chain([report]) {
+                if low < keep { crate::sys::close_between(low, (keep - 1).cast_unsigned(), self.table); }
+                low = keep + 1;
             }
-            crate::sys::close_between(failure + 1, u32::MAX, self.table);
-            safely!(rustix::process::chdir(self.cwd.as_c_str()));
+            crate::sys::close_between(low, u32::MAX, self.table);
+
+            if let Err(error) = rustix::process::chdir(self.cwd.as_c_str()) { fail(report, error.raw_os_error()); }
             rustix::process::umask(crate::sys::mode(self.spec.umask));
             for &(resource, soft, hard) in &self.spec.limits {
-                check!(libc::setrlimit(resource as _, &libc::rlimit { rlim_cur: soft, rlim_max: hard }));
+                check(report, libc::setrlimit(resource as _, &libc::rlimit { rlim_cur: soft, rlim_max: hard }));
             }
             let mut mask: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&raw mut mask);
             for signal in 1..=crate::sys::LAST_SIGNAL {
                 if self.spec.sigmask >> (signal - 1) & 1 == 1 { libc::sigaddset(&raw mut mask, signal); }
             }
-            check!(libc::sigprocmask(libc::SIG_SETMASK, &raw const mask, std::ptr::null_mut()));
+            check(report, libc::sigprocmask(libc::SIG_SETMASK, &raw const mask, std::ptr::null_mut()));
             libc::execve(self.argv[0], self.argv.as_ptr(), self.env.as_ptr());
-            fail!(crate::sys::errno())
+            fail(report, crate::sys::errno())
         }
     }
 }

@@ -6,6 +6,7 @@ Each request is parsed, compiled/evaluated, executed, serialized, and flushed.
 No request is precompiled or constant-folded by this harness. GNU source input is
 also recorded, to expose the cost of the comparison's JSON-AST adapter.
 """
+import argparse
 import json
 import hashlib
 from pathlib import Path
@@ -40,7 +41,7 @@ def gnu_stream(source=False):
 
 def eval_case(args, name, body, measure):
     source = body.replace('N', str(args.iterations))
-    data = (json.dumps({'source': source}).encode() if args.vm2_source else read_form(source).strip()) + b'\n'
+    data = (json.dumps({'source': source}).encode() if args.romacs_source else read_form(source).strip()) + b'\n'
     oracle = subprocess.check_output(gnu_stream(source=True), input=source.encode() + b'\n')
     expected = json.loads(oracle)
     if set(expected) != {'value'}:
@@ -49,10 +50,12 @@ def eval_case(args, name, body, measure):
                transport=json.loads(data), expected=expected, medians={}, slopes={})
     for engine, command, payload in [
         ('vm2', [args.binary, '--eval-stream'], data),
-        ('gnu-json', gnu_stream(), read_form(source).strip() + b'\n' if args.vm2_source else data),
+        ('gnu-json', gnu_stream(), read_form(source).strip() + b'\n' if args.romacs_source else data),
         ('gnu-source', gnu_stream(source=True), source.encode() + b'\n'),
     ]:
-        engine_expected = ({**expected, 'result': {'type':'integer','value':int(expected['value'])}} if engine == 'vm2' and args.vm2_source else expected)
+        engine_expected = expected
+        if engine == 'vm2' and args.romacs_source:
+            engine_expected = {**expected, 'result': {'type': 'integer', 'value': int(expected['value'])}}
         medians = {str(r): measure(command, payload, engine_expected, f'{name}/{engine}', r) for r in (1, *args.requests)}
         row['medians'][engine] = medians
         slopes = []
@@ -70,7 +73,9 @@ def eval_case(args, name, body, measure):
 def options():
     parser = slope_parser()
     parser.add_argument('--binary', default=BINARY)
-    parser.add_argument('--vm2-source', action='store_true', help='Send native source requests to Romacs, not GNU-read Form JSON')
+    parser.add_argument('--romacs-source', action='store_true',
+                        help='Send source to Romacs. By default GNU reads the forms and encodes them as JSON.')
+    parser.add_argument('--vm2-source', dest='romacs_source', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--iterations', type=int, default=20)
     parser.add_argument('--requests', type=int, nargs=3, default=[256, 512, 1024])
     args = parser.parse_args()
@@ -82,7 +87,7 @@ def options():
 def initial_report(args) -> dict[str, Any]:
     return dict(warm_asymmetry='Romacs reuses source IR after first request; GNU-source reads/evals every request with no retained compiled state. Repeated submission is an agent-only pattern, not a cold-eval win.', method='median of three fresh processes; adjacent slopes per external request',
                   request_counts=[1, *args.requests], reps=3,
-                  wire=('Romacs source requests; GNU-json is a separate historical adapter comparison; GNU-source is native text' if args.vm2_source else 'NDJSON already-read forms; identical bytes for Romacs and GNU-json; GNU-source is native text'),
+                  wire=('Romacs source requests; GNU-json is a separate historical adapter comparison; GNU-source is native text' if args.romacs_source else 'NDJSON already-read forms; identical bytes for Romacs and GNU-json; GNU-source is native text'),
                   boundary='accept + parse + Rust compile/private lowering or GNU eval + execute + print + flush; process startup included in raw counts',
                   resolution_instructions=36, slope_floor_instructions=72, load_before=Path('/proc/loadavg').read_text(),
                   binary=str(Path(args.binary).resolve()), source=str(args.source),

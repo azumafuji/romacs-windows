@@ -2,11 +2,8 @@
 //! Values live only inside this synchronous call; returned graphs use the
 //! existing traced cons/object arenas and the caller's register roots.
 use super::{HashMap, Known, Result, Value, Vm, char_table, coordinates, data, hash, lstring, prim};
-#[path = "print_body.rs"]
 mod print_body;
-#[path = "print_options.rs"]
 mod print_options;
-#[path = "print_shorthand.rs"]
 mod print_shorthand;
 use print_options::{PrintFlag, PrintOption};
 use std::fmt::Write as _;
@@ -353,7 +350,7 @@ impl Vm {
     fn set_print_number_table(&mut self, slot: usize, value: Value) -> Result<()> {
         let base = self.indirect_variable(slot);
         match self.binding(base, true)? {
-            crate::variable_runtime::Binding::Local(local) => if self.local_value(local) != value { self.store_local(local.buffer, base, Ok(local.at), crate::variable_runtime::LocalStore::Set(value)) },
+            crate::variable_runtime::Binding::Local(local) => if self.objects.local_value(local) != value { self.objects.set_local(local, base, value) },
             crate::variable_runtime::Binding::Default => if self.var(base) != value { self.set_var(base, value) },
         }
         Ok(())

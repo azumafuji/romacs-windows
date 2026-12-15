@@ -7,9 +7,9 @@ use romacs_display_protocol::image_diagnostic::{ImageDiagnostic, ImageLoadIdenti
 use romacs_display_protocol::px;
 use romacs_display_protocol::{
     ImageColorContext, ImageEmbeddedMetadata, ImageFrameIndex, ImageHeuristicMask,
-    ImageLayoutExtent, ImageMaskKind, ImageMaskPolicy, ImageNativeExtent, ImageRasterExtent,
-    ImageRealization, ImageReportedExtent, ImageRotation, ImageSequenceId, ImageSequenceRetirement,
-    ImageSizeSpec, ResolvedImageGeometry,
+    ImageIntrinsicExtent, ImageLayoutExtent, ImageMaskKind, ImageMaskPolicy, ImageNativeExtent,
+    ImageRasterExtent, ImageRealization, ImageReportedExtent, ImageRotation, ImageSequenceId,
+    ImageSequenceRetirement, ImageSizeSpec, ResolvedImageGeometry,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -63,8 +63,35 @@ pub fn realized_geometry(
     size: ImageSizeSpec,
     realization: ImageRealization,
 ) -> ResolvedImageGeometry {
+    upright_geometry(extent.into(), size, realization)
+}
+
+/// Keep fractional SVG dimensions until GNU's sizing rules have run.
+pub(crate) fn upright_geometry(
+    extent: ImageIntrinsicExtent,
+    size: ImageSizeSpec,
+    realization: ImageRealization,
+) -> ResolvedImageGeometry {
     let geometry = realization.resolve_geometry(size, extent, ImageRotation::None);
     geometry.with_raster(constrain_raster_extent(geometry.raster()))
+}
+
+/// GNU sizes the upright image before turning it (src/image.c:3169-3201).
+/// Turn the finished raster and all three extents together.
+pub(crate) fn orient_raster(
+    geometry: ResolvedImageGeometry,
+    rgba: Vec<u8>,
+    rotation: ImageRotation,
+) -> Option<(ResolvedImageGeometry, Vec<u8>)> {
+    let turn: fn(&image::RgbaImage) -> image::RgbaImage = match rotation {
+        ImageRotation::None => return Some((geometry, rgba)),
+        ImageRotation::Quarter => image::imageops::rotate90,
+        ImageRotation::Half => image::imageops::rotate180,
+        ImageRotation::ThreeQuarter => image::imageops::rotate270,
+    };
+    let (width, height) = geometry.raster().dimensions();
+    let source = image::RgbaImage::from_raw(width, height, rgba)?;
+    Some((geometry.oriented(rotation), turn(&source).into_raw()))
 }
 
 /// Pixels directly emitted by a decoder before an image spec is realized.
@@ -146,24 +173,9 @@ impl NativePixels {
             )
             .into_raw()
         };
-        // GNU rotates AFTER sizing, so `:width` sizes the upright image and the
-        // turn then exchanges the axes (src/image.c:3169-3201). Quarter turns
-        // are lossless, which is exactly why GNU only offers multiples of 90.
-        let rgba = match rotation {
-            ImageRotation::None => rgba,
-            turn => {
-                let source = image::RgbaImage::from_raw(raster_width, raster_height, rgba)?;
-                let turned = match turn {
-                    ImageRotation::Quarter => image::imageops::rotate90(&source),
-                    ImageRotation::Half => image::imageops::rotate180(&source),
-                    ImageRotation::ThreeQuarter => image::imageops::rotate270(&source),
-                    ImageRotation::None => unreachable!("handled above"),
-                };
-                turned.into_raw()
-            }
-        };
+        let (geometry, rgba) = orient_raster(geometry, rgba, rotation)?;
         Some(DecodedPixels {
-            geometry: geometry.oriented(rotation),
+            geometry,
             rgba,
             mask,
             embedded: self.embedded,
@@ -212,17 +224,23 @@ pub fn classify_source_alpha(rgba: &[u8], intrinsic_alpha: bool) -> ImageMaskKin
 }
 
 #[must_use]
-pub fn most_frequent_corner_rgb(rgba: &[u8], (width, height): (u32, u32)) -> [u8; 3] {
-    let pixel = |x: u32, y: u32| {
-        let offset = ((y * width + x) * 4) as usize;
-        [rgba[offset], rgba[offset + 1], rgba[offset + 2]]
-    };
+pub fn most_frequent_corner_rgb(rgba: &[u8], dimensions: (u32, u32)) -> [u8; 3] {
+    most_frequent_corner(dimensions, |i| [rgba[i], rgba[i + 1], rgba[i + 2]])
+}
+
+/// Sample RGBA byte offsets clockwise from the top left. The first corner
+/// with the winning count breaks ties for both RGB and transparency.
+fn most_frequent_corner<T: Copy + Eq>(
+    (width, height): (u32, u32),
+    sample: impl Fn(usize) -> T,
+) -> T {
     let corners = [
-        pixel(0, 0),
-        pixel(width - 1, 0),
-        pixel(width - 1, height - 1),
-        pixel(0, height - 1),
-    ];
+        (0, 0),
+        (width - 1, 0),
+        (width - 1, height - 1),
+        (0, height - 1),
+    ]
+    .map(|(x, y)| sample(((y * width + x) * 4) as usize));
     let mut best = corners[0];
     let mut best_count = 0;
     for candidate in corners {
@@ -638,48 +656,13 @@ impl Decode {
         mask_kind: ImageMaskKind,
         embedded: ImageEmbeddedMetadata,
     ) -> ImageMetadata {
-        let (raster_width, raster_height) = geometry.raster().dimensions();
-        let pixel = |x: u32, y: u32| {
-            let offset = ((y * raster_width + x) * 4) as usize;
-            [
-                rgba[offset],
-                rgba[offset + 1],
-                rgba[offset + 2],
-                rgba[offset + 3],
-            ]
-        };
-        let corners = [
-            pixel(0, 0),
-            pixel(raster_width - 1, 0),
-            pixel(raster_width - 1, raster_height - 1),
-            pixel(0, raster_height - 1),
-        ];
-        let most_frequent = |values: [[u8; 4]; 4], key: fn([u8; 4]) -> u32| {
-            let mut best = values[0];
-            let mut best_count = 0;
-            for candidate in values {
-                let count = values
-                    .iter()
-                    .filter(|value| key(**value) == key(candidate))
-                    .count();
-                if count > best_count {
-                    best = candidate;
-                    best_count = count;
-                }
-            }
-            best
-        };
-        let background = most_frequent(corners, |pixel| {
-            (u32::from(pixel[0]) << 16) | (u32::from(pixel[1]) << 8) | u32::from(pixel[2])
-        });
-        let mask = most_frequent(corners, |pixel| u32::from(pixel[3] == 0));
+        let dimensions = geometry.raster().dimensions();
+        let [red, green, blue] = most_frequent_corner_rgb(rgba, dimensions);
         ImageMetadata {
             layout: geometry.layout(),
             reported: geometry.reported(),
-            background: (u32::from(background[0]) << 16)
-                | (u32::from(background[1]) << 8)
-                | u32::from(background[2]),
-            background_transparent: mask[3] == 0,
+            background: u32::from_be_bytes([0, red, green, blue]),
+            background_transparent: most_frequent_corner(dimensions, |i| rgba[i + 3] == 0),
             mask: mask_kind,
             embedded,
         }
@@ -724,25 +707,5 @@ impl Decode {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{MAX_TEXTURE_SIZE, constrain_dimensions, rgb16_to_rgb8};
-
-    #[test]
-    fn texture_limits_scale_each_axis_before_clamping_to_one() {
-        let limit = MAX_TEXTURE_SIZE;
-        assert_eq!(constrain_dimensions(u32::MAX, 1), (limit, 1));
-        assert_eq!(constrain_dimensions(1, u32::MAX), (1, limit));
-        assert_eq!(constrain_dimensions(u32::MAX, u32::MAX), (limit, limit));
-        assert_eq!(
-            constrain_dimensions(limit * 2, limit + 1),
-            (limit, limit / 2)
-        );
-        assert_eq!(constrain_dimensions(0, 0), (1, 1));
-    }
-
-    #[test]
-    fn sixteen_bit_channels_round_to_the_nearest_byte() {
-        assert_eq!(rgb16_to_rgb8([0, 128, 129]), [0, 0, 1]);
-        assert_eq!(rgb16_to_rgb8([65406, 65407, 65535]), [254, 255, 255]);
-    }
-}
+#[path = "decode/tests/decode_test.rs"]
+mod tests;

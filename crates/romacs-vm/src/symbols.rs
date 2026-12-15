@@ -42,7 +42,8 @@ impl Vm {
             .checked_add(1)
             .ok_or("function version overflow")?;
         let old = std::mem::replace(&mut self.slots[slot].function, value);
-        self.charge_definition(old, value);
+        let (old, new) = (self.cell_code(old), self.cell_code(value));
+        self.request_code.charge_definition(&self.functions, old, new);
         let previous = std::mem::replace(&mut self.slots[slot].version, version);
         self.slots[slot].macro_cell = macro_cell;
         self.world_version = world;
@@ -51,6 +52,20 @@ impl Vm {
             self.log_macro_write(slot, previous);
         }
         Ok(())
+    }
+
+    /// The function a function cell's VALUE runs: a private closure's,
+    /// also as a macro's `(macro . CLOSURE)`.
+    fn cell_code(&self, value: Value) -> Option<usize> {
+        let value = match self.cons_pair_if(value) {
+            Some((head, tail)) if head == Value::reference(self.names.get("macro").copied()? + 1, 7) => tail,
+            _ => value,
+        };
+        if Self::image_value(value) {
+            return None;
+        }
+        let closure = value.index_if(4)?;
+        Some(self.closures.get(closure)?.function)
     }
 
     /// SLOT lost its name in the initial obarray, but code still owns it.

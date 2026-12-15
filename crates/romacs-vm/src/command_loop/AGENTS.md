@@ -1,15 +1,13 @@
 # crates/romacs-vm/src/command_loop
-GNU keyboard.c's command loop: the key reader (`read_key_sequence`,
-`read_char`, `read_filtered_event`), the input stream it reads into (GNU's
-KBOARD), one pass of `command_loop_1` (`step.rs`) and the turn pair
-(`turn.rs`).
+The key reader (`read_key_sequence`, `read_char`, `read_filtered_event`),
+input streams, command step (`step.rs`) and turn (`turn.rs`).
 
 ## Boundary
-- Owns the reader, the step, the prologue, the turn pair and the input
-  streams: keys, single-command start, raw keys and context cells (set A,
-  Lisp-visible as `Fwd::Stream`; `forwarded.rs` owns their watcher classes).
-  Hooks, `command-execute`, input methods, filters, translations, the waits,
-  the echo and the error shells stay Lisp (`lisp/vm/keyboard.el`).
+- Owns the prologue and input streams (keys, single-command start, raw keys
+  and context cells). `forwarded.rs` classifies their `Fwd::Stream` watchers.
+  `keyremap.rs` orders translation scans. `keyseq.rs` owns replay and
+  `prefix_help`. Hooks, `command-execute`, input methods, filters, translation
+  functions, waits, echo and error handling stay Lisp (`lisp/vm/keyboard.el`).
 - Keymap lookups go through C1w's walk (`crates/romacs-vm/src/keymap/walk.rs`)
   and the active maps through `crates/romacs-vm/src/active_keymaps.rs`.
 
@@ -44,6 +42,8 @@ KBOARD), one pass of `command_loop_1` (`step.rs`) and the turn pair
 ## Tests
 - `cargo test --profile gate --locked --offline -p romacs-vm --lib command_loop::`
 - `tools/test-ert --file test/romacs/lisp/command-loop-tests.el`, and on GNU.
+- For `romacs-popup--card-help` in `lisp/ui/romacs-popup.el` see `crates/romacs-vm-gui/tests/menus.rs`. Run
+  `cargo test --profile gate --locked --offline -p romacs-vm-gui --test all -- menus::key_hint_cards --exact`.
 - The `gnu` target's `command_turn::`, `typing_receipts::`, `stream_cells::`
   and `set_a_variables::` rows, with nextest (a process a test).
 

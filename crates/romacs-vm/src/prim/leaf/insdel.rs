@@ -113,7 +113,7 @@ impl Leaf<'_> {
         let Some(&slot) = self.vm.names.get("buffer-undo-list") else { return false };
         if self.vm.variable_trapped(self.vm.indirect_variable(slot)) || !self.vm.live_buffer_value(buffer) { return false; }
         let Ok(index) = buffer.index(0) else { return false };
-        self.vm.set_undo_list_of(index - 1, value);
+        self.vm.objects.set_undo_list_of(index - 1, value);
         true
     }
     #[inline]

@@ -141,7 +141,7 @@ fn a_hash_table_test_of_equal_including_properties_works() {
           (list (gethash \"a\" h) (gethash (propertize \"a\" 'face 'bold) h) (hash-table-test h) (hash-table-count h))))"),
                "(nil 1 props 1)");
     assert_eq!(eval(&mut vm, "(progn (define-hash-table-test 'mine #'string= #'sxhash-equal) (condition-case e (make-hash-table :test 'mine) (error (car (cdr e)))))"),
-               "\"VM2 does not support user-defined hash table tests\"");
+               "\"Romacs VM does not support user-defined hash table tests\"");
 }
 
 /// A child frame's size parameters give its text area; its fringes widen

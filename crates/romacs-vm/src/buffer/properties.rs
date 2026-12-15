@@ -1,12 +1,11 @@
 //! Text property lookup, range validation, hooks, undo and installation.
-#[path = "face_prop.rs"]
 mod face_prop;
 
 use super::{plan::{Change, Region}, PropertyEdit, PropertyPlan};
 use face_prop::{FaceInstall, PreparedInstall};
 use crate::{
-    annotations::{self, Place, PropertyText, key_boundary}, coordinates::{ByteOffset, CharOffset}, data::{self, Object}, prim::{Fault, Out},
-    properties::{Key, Plist}, store_val::StorePool, HashSet, Known, Value, Vm,
+    annotations::{Place, PropertyText, key_boundary}, coordinates::{ByteOffset, CharOffset}, data::{self, Conses, Object}, prim::{Fault, Out},
+    properties::{Key, Plist}, store_val::StorePool, tails::TailWalk, HashSet, Known, Value, Vm,
 };
 use std::ops::Range;
 
@@ -73,6 +72,67 @@ impl Object {
     }
 }
 
+impl PropertyEdit {
+    /// Add and Set validate pairs before the range and keys. A lone atom
+    /// means (ATOM nil). A dotted tail after a complete pair is ignored.
+    fn plist_pairs(&self, conses: Conses<'_>) -> Result<Vec<(Value, Value)>, Fault> {
+        let plist = match *self {
+            Self::Add(list) | Self::Set(list) => list,
+            Self::Put(..) | Self::Remove(_) | Self::Face { .. } => return Ok(Vec::new()),
+        };
+        let mut pairs = Vec::new();
+        let mut seen = HashSet::default();
+        let mut tail = plist;
+        while let Some((key, rest)) = conses.pair_if(tail) {
+            if !seen.insert(tail.0) { return Err(Fault::Circular(plist)); }
+            let (value, next) = conses.pair_if(rest)
+                .ok_or_else(|| Fault::Error("Odd length text property list".into()))?;
+            pairs.push((key, value));
+            tail = next;
+        }
+        if pairs.is_empty() && plist != Value::NIL {
+            pairs.push((plist, Value::NIL));
+        }
+        Ok(pairs)
+    }
+}
+
+impl Conses<'_> {
+    /// Edit-time textget skips non-pair entries and stops at the first
+    /// matching entry. Its aliases allow a dotted end and report a cycle
+    /// at the detecting tail, unless a hit already ended the walk.
+    fn visit_text_aliases(
+        self, alist: Value, property: Key, mut visit: impl FnMut(Key) -> Option<Value>,
+    ) -> Result<Option<Value>, Fault> {
+        let entry = self.find_in_list(alist, |entry| {
+            self.pair_if(entry).is_some_and(|(key, _)| key == property.symbol())
+        })?;
+        let Some(entry) = entry else { return Ok(None) };
+        let (_, mut tail) = self.pair(entry).map_err(Fault::Error)?;
+        let mut walk = TailWalk::new(tail);
+        while let Some((alias, next)) = self.pair_if(tail) {
+            if let Some(hit) = Key::of(alias).and_then(&mut visit) { return Ok(Some(hit)); }
+            walk.checked_step(next)?;
+            tail = next;
+        }
+        Ok(None)
+    }
+
+    /// Keep every run boundary on malformed input so textget can report
+    /// the fault if it needs the aliases.
+    fn textget_keys(self, aliases: Value, properties: &[Key]) -> Option<Vec<Key>> {
+        let mut keys = vec![Key::CATEGORY];
+        for &property in properties {
+            keys.push(property);
+            self.visit_text_aliases(aliases, property, |alias| {
+                keys.push(alias);
+                None
+            }).ok()?;
+        }
+        Some(keys)
+    }
+}
+
 impl Vm {
     pub(super) fn runs_get_property(&self, object: Value, at: ByteOffset, key: Key) -> Option<Value> {
         Place::at(self.object_prop_runs(object), &self.store_pool, at).property(key)
@@ -94,7 +154,7 @@ impl Vm {
     ) -> Result<Option<PropertyPlan>, Fault> {
         let object = self.property_query_object(object)?;
         // validate_plist comes before the range.
-        let plist = self.text_property_pairs(edit)?;
+        let plist = edit.plist_pairs(self.conses())?;
         let nothing = match edit {
             PropertyEdit::Add(_) => plist.is_empty(),
             PropertyEdit::Remove(names) => names.is_empty(),
@@ -117,7 +177,7 @@ impl Vm {
         buffer: Value,
         bytes: Range<ByteOffset>,
     ) -> Result<Option<PropertyPlan>, Fault> {
-        let plist = self.text_property_pairs(edit)?;
+        let plist = edit.plist_pairs(self.conses())?;
         let Some(Object::Buffer(text)) = self.object_if(buffer) else { return Err(Fault::Wrong("bufferp", buffer)) };
         if bytes.is_empty() || bytes.end > ByteOffset(text.len_bytes()) {
             return Ok(None);
@@ -330,32 +390,6 @@ impl Vm {
         result.map(|()| hooks)
     }
 
-    fn text_property_pairs(&self, edit: &PropertyEdit) -> Result<Vec<(Value, Value)>, Fault> {
-        let (PropertyEdit::Add(plist) | PropertyEdit::Set(plist)) = *edit else {
-            return Ok(Vec::new());
-        };
-        if plist == Value::NIL {
-            return Ok(vec![]);
-        }
-        if self.cons_pair(plist).is_err() {
-            return Ok(vec![(plist, Value::NIL)]);
-        }
-        let mut pairs = Vec::new();
-        let mut tail = plist;
-        let mut seen = HashSet::default();
-        while let Ok((key, rest)) = self.cons_pair(tail) {
-            if !seen.insert(tail.0) {
-                return Err(Fault::Circular(plist));
-            }
-            let (value, next) = self
-                .cons_pair(rest)
-                .map_err(|_| Fault::Error("Odd length text property list".into()))?;
-            pairs.push((key, value));
-            tail = next;
-        }
-        Ok(pairs)
-    }
-
     /// The name of KEY's symbol when the initial obarray holds it: what a
     /// format that writes keys by name can read back as the same key.
     pub(crate) fn property_key_name(&self, key: Key) -> Option<&str> {
@@ -452,30 +486,6 @@ impl Vm {
         Ok(Some(region))
     }
 
-    pub(crate) fn text_property_find(
-        &self,
-        list: Value,
-        matches: impl Fn(Value) -> bool,
-    ) -> Result<Option<Value>, Fault> {
-        let mut tail = list;
-        let mut walk = annotations::TailWalk::new(list);
-        // A tail that is no cons ends the walk; testing the tag first spares
-        // the error `cons_pair' would format for it.
-        while tail.index_if(3).is_some() && let Ok((value, next)) = self.cons_pair(tail) {
-            if matches(value) {
-                return Ok(Some(value));
-            }
-            tail = next;
-            if walk.cycle(tail) {
-                return Err(Fault::Circular(list));
-            }
-        }
-        if tail != Value::NIL {
-            return Err(Fault::Wrong("listp", list));
-        }
-        Ok(None)
-    }
-
     /// textget over one character's properties PLIST (`char_properties`):
     /// the property itself, else its category's, an alias's, or the default.
     pub(crate) fn text_property_in(
@@ -496,23 +506,11 @@ impl Vm {
             }
         }
         let (aliases, defaults) = self.textget_variables();
-        if let Some(entry) = self.text_property_find(aliases, |entry| {
-            entry.index_if(3).is_some() && self.cons_pair(entry).is_ok_and(|(key, _)| key == symbol)
+        // GNU aliases consult the direct plist, never the category.
+        if let Some(value) = self.conses().visit_text_aliases(aliases, key, |alias| {
+            plist.property(alias).filter(|&v| v != Value::NIL)
         })? {
-            let (_, mut tail) = self.cons_pair(entry).map_err(Fault::Error)?;
-            let mut walk = annotations::TailWalk::new(tail);
-            while tail.index_if(3).is_some() && let Ok((alias, next)) = self.cons_pair(tail) {
-                // GNU aliases consult the direct plist, never the category.
-                if let Some(value) = Key::of(alias).and_then(|alias| plist.property(alias))
-                    && value != Value::NIL
-                {
-                    return Ok(value);
-                }
-                tail = next;
-                if walk.cycle(tail) {
-                    return Err(Fault::Circular(tail));
-                }
-            }
+            return Ok(value);
         }
         Ok(self.plist_lookup(defaults, symbol))
     }
@@ -532,7 +530,7 @@ impl Vm {
         range: Range<ByteOffset>,
         properties: &[Key],
     ) -> Vec<(ByteOffset, Vec<(Key, Value)>)> {
-        let keys = self.textget_keys(properties);
+        let keys = self.conses().textget_keys(self.textget_variables().0, properties);
         let Some(runs) = self.object_prop_runs(buffer) else { return Vec::new() };
         let pool = &self.store_pool;
         match &keys {
@@ -554,29 +552,6 @@ impl Vm {
         }
     }
 
-    /// The keys `text_property_in` reads for PROPERTIES: each, `category`,
-    /// and their `char-property-alias-alist` aliases.  None, meaning every
-    /// key, when that list is malformed, so its error surfaces as before.
-    fn textget_keys(&self, properties: &[Key]) -> Option<Vec<Key>> {
-        let aliases = self.textget_variables().0;
-        let mut keys = vec![Key::CATEGORY];
-        for &property in properties {
-            keys.push(property);
-            let entry = self.text_property_find(aliases, |entry| entry.index_if(3).is_some() && self.cons_pair(entry).is_ok_and(|(key, _)| key == property.symbol())).ok()?;
-            let Some(entry) = entry else { continue };
-            let (_, mut tail) = self.cons_pair(entry).ok()?;
-            let mut walk = annotations::TailWalk::new(tail);
-            while tail.index_if(3).is_some() && let Ok((alias, next)) = self.cons_pair(tail) {
-                keys.extend(Key::of(alias));
-                tail = next;
-                if walk.cycle(tail) {
-                    return None;
-                }
-            }
-        }
-        Some(keys)
-    }
-
     /// Whether textget reads nil for each of PROPERTIES at every character
     /// of BUFFER: the text has none of them, nor `category`, nor one of
     /// their aliases, and no default gives one.  One look at the text's
@@ -591,15 +566,9 @@ impl Vm {
         if aliases == Value::NIL && defaults == Value::NIL { return true; }
         properties.iter().all(|&property| {
             if self.plist_lookup(defaults, property.symbol()) != Value::NIL { return false; }
-            let Ok(entry) = self.text_property_find(aliases, |entry| entry.index_if(3).is_some() && self.cons_pair(entry).is_ok_and(|(key, _)| key == property.symbol())) else { return false };
-            let Some(Ok((_, mut tail))) = entry.map(|entry| self.cons_pair(entry)) else { return entry.is_none() };
-            let mut walk = annotations::TailWalk::new(tail);
-            while tail.index_if(3).is_some() && let Ok((alias, next)) = self.cons_pair(tail) {
-                if Key::of(alias).is_some_and(has_key) { return false; }
-                tail = next;
-                if walk.cycle(tail) { return false; }
-            }
-            true
+            matches!(self.conses().visit_text_aliases(aliases, property, |alias| {
+                has_key(alias).then_some(alias.symbol())
+            }), Ok(None))
         })
     }
 
@@ -661,9 +630,7 @@ impl Vm {
                 != Value::NIL
                 || (value != Value::NIL
                     && selective
-                    && self
-                        .text_property_find(inhibit, |item| item == value)?
-                        .is_some());
+                    && self.conses().find_in_list(inhibit, |item| item == value)?.is_some());
             if value != Value::NIL && !ignore && !express {
                 let data = if self.str_view(value).is_some() {
                     vec![value]

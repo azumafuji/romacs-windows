@@ -481,6 +481,20 @@ Record each chat shown in `shown' as (SESSION ACTION)."
           (should (equal (substring-no-properties archived-mark) (romacs-agent-glyph 'board-settled)))
           (should (eq (get-text-property 0 'face archived-mark) 'romacs-agent-dim)))))))
 
+(ert-deftest romacs-agent-board-footer-follows-a-replacement-map ()
+  (romacs-agent-board-tests--with
+    (mk "live" "Live" 'running 5)
+    (romacs-agent-board-tests--board
+      (let ((first (make-sparse-keymap))
+            (second (make-sparse-keymap)))
+        (keymap-set first "a" #'quit-window)
+        (keymap-set second "b" #'quit-window)
+        (use-local-map first)
+        (should (string-search "a close" (romacs-agent-board--footer)))
+        ;; Changing maps here edits neither map.
+        (use-local-map second)
+        (should (string-search "b close" (romacs-agent-board--footer)))))))
+
 (ert-deftest romacs-agent-board-footer-shows-settle-finished-count ()
   (romacs-agent-board-tests--with
     (mk "live" "Live" 'running 5)
@@ -489,6 +503,12 @@ Record each chat shown in `shown' as (SESSION ACTION)."
     (romacs-agent-board-tests--board
       (let ((footer (substring-no-properties (romacs-agent-board--footer))))
         (should (string-search "S settle 2" footer)))
+      (setq romacs-agent-board--words '("done 1"))
+      (romacs-agent-board--redraw)
+      (should (string-search "S settle 1" (romacs-agent-board--footer)))
+      (setq romacs-agent-board--words nil)
+      (romacs-agent-board--redraw)
+      (should (string-search "S settle 2" (romacs-agent-board--footer)))
       (dolist (id '("done1" "done2"))
         (let ((s (romacs-agent-get id)))
           (setf (romacs-agent-state s) 'running)
@@ -658,7 +678,7 @@ Record each chat shown in `shown' as (SESSION ACTION)."
               (romacs-agents)
               (should (eq (window-buffer) (get-buffer "*romacs-agents*")))
               (should (derived-mode-p 'romacs-agent-board-mode))
-              (should (= romacs-list--width (1- (window-body-width))))
+              (should (= romacs-list-drawn-width (1- (window-body-width))))
               (romacs-list-next 30)
               (set-window-start nil (save-excursion (romacs-list-previous 5) (point)))
               (let ((at (plist-get (romacs-list-row) :id))

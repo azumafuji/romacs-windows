@@ -31,13 +31,14 @@ mod world;
 #[global_allocator]
 static ALLOCATOR: romacs_vm::world::arena::Arena = romacs_vm::world::arena::Arena;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum HarnessKind {
+    #[default]
     Mini,
     Real,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Args {
     kind: HarnessKind,
     measurement_regime: bool,
@@ -81,79 +82,59 @@ fn usage() -> ! {
     std::process::exit(2)
 }
 
-fn parse() -> Args {
-    let mut it = std::env::args().skip(1);
-    let (mut load_path, mut preload, mut skip, mut probe) = (vec![], vec![], vec![], vec![]);
-    let (mut harness, mut plan, mut reporter, mut audit, mut invocation) = (None, None, None, None, None);
-    let (mut world_trace, mut world_child, mut world_store) = (None, None, None);
-    let mut kind = HarnessKind::Mini;
-    let mut measurement_regime = false;
-    let mut ert_bootstrap = false;
-    let mut ert_batch_adapter = false;
-    let mut selector = "t".to_owned();
-    while let Some(flag) = it.next() {
-        let Some(value) = it.next() else { usage() };
-        match flag.as_str() {
-            "--load-path" => load_path.push(PathBuf::from(value)),
-            "--preload" => preload.push(PathBuf::from(value)),
-            "--measurement-regime" if value == "retained-bindings-prefix" => measurement_regime = true,
-            "--bootstrap-regime" if value == "gnu-ert" => ert_bootstrap = true,
-            "--ert-adapter" if value == "romacs-batch" => ert_batch_adapter = true,
-            "--ert-adapter" if value == "none" => ert_batch_adapter = false,
-            "--selector" => selector = value,
-            "--harness" => harness = Some(PathBuf::from(value)),
-            "--plan" => plan = Some(PathBuf::from(value)),
-            "--reporter" => reporter = Some(PathBuf::from(value)),
-            "--audit" => audit = Some(PathBuf::from(value)),
-            "--invocation" => invocation = Some(PathBuf::from(value)),
-            "--harness-kind" => {
-                kind = match value.as_str() {
-                    "mini" => HarnessKind::Mini,
-                    "real" => HarnessKind::Real,
-                    _ => usage(),
-                }
+impl Args {
+    fn valid(&self) -> bool {
+        if (self.measurement_regime && self.ert_bootstrap)
+            || (self.world_child.is_some() && self.world_trace.is_none())
+            || (self.world_store.is_some() && self.world_trace.is_some())
+        {
+            return false;
+        }
+        match self.kind {
+            HarnessKind::Mini => {
+                self.selector == "t"
+                    && !self.measurement_regime
+                    && !self.ert_batch_adapter
+                    && self.reporter.is_none()
+                    && self.world_trace.is_none()
+                    && self.world_store.is_none()
             }
-            "--skip-test" => skip.push(value),
-            "--probe" => probe.push(value),
-            "--world-trace" => world_trace = Some(PathBuf::from(value)),
-            "--world-trace-child" => world_child = Some(PathBuf::from(value)),
-            "--world-store" => world_store = Some(PathBuf::from(value)),
-            _ => usage(),
+            HarnessKind::Real => self.skip.is_empty() && self.probe.is_empty() && self.audit.is_none(),
         }
     }
-    let (Some(harness), Some(plan)) = (harness, plan) else {
-        usage()
-    };
-    if ((measurement_regime || ert_batch_adapter || selector != "t") && kind != HarnessKind::Real)
-        || (measurement_regime && ert_bootstrap)
-        || (kind == HarnessKind::Real && (!skip.is_empty() || !probe.is_empty()))
-        || (kind == HarnessKind::Mini && reporter.is_some())
-        || (kind == HarnessKind::Real && audit.is_some())
-        || (world_trace.is_some() && kind != HarnessKind::Real)
-        || (world_child.is_some() && world_trace.is_none())
-        || (world_store.is_some() && (kind != HarnessKind::Real || world_trace.is_some()))
-    {
-        usage();
+}
+
+fn parse(mut it: impl Iterator<Item = String>) -> Option<Args> {
+    let mut args = Args { selector: "t".into(), ..Args::default() };
+    let (mut harness, mut plan) = (None, None);
+    while let Some(flag) = it.next() {
+        let value = it.next()?;
+        match flag.as_str() {
+            "--load-path" => args.load_path.push(value.into()),
+            "--preload" => args.preload.push(value.into()),
+            "--measurement-regime" if value == "retained-bindings-prefix" => args.measurement_regime = true,
+            "--bootstrap-regime" if value == "gnu-ert" => args.ert_bootstrap = true,
+            "--ert-adapter" if value == "romacs-batch" => args.ert_batch_adapter = true,
+            "--ert-adapter" if value == "none" => args.ert_batch_adapter = false,
+            "--selector" => args.selector = value,
+            "--harness" => harness = Some(value.into()),
+            "--plan" => plan = Some(value.into()),
+            "--reporter" => args.reporter = Some(value.into()),
+            "--audit" => args.audit = Some(value.into()),
+            "--invocation" => args.invocation = Some(value.into()),
+            "--harness-kind" if value == "mini" => args.kind = HarnessKind::Mini,
+            "--harness-kind" if value == "real" => args.kind = HarnessKind::Real,
+            "--skip-test" => args.skip.push(value),
+            "--probe" => args.probe.push(value),
+            "--world-trace" => args.world_trace = Some(value.into()),
+            "--world-trace-child" => args.world_child = Some(value.into()),
+            "--world-store" => args.world_store = Some(value.into()),
+            _ => return None,
+        }
     }
-    Args {
-        kind,
-        measurement_regime,
-        ert_bootstrap,
-        ert_batch_adapter,
-        selector,
-        reporter,
-        load_path,
-        preload,
-        harness,
-        plan,
-        skip,
-        probe,
-        audit,
-        invocation,
-        world_trace,
-        world_child,
-        world_store,
-    }
+    args.harness = harness?;
+    args.plan = plan?;
+    args.valid().then_some(args)
 }
 
 fn retained_bindings_failure(enabled: bool, file: &std::path::Path, error: &str) -> bool {
@@ -451,7 +432,7 @@ fn main() {
 }
 
 fn evaluate() {
-    let args = parse();
+    let Some(args) = parse(std::env::args().skip(1)) else { usage() };
     let world_out = args.world_trace.as_deref().zip(args.world_child.as_deref());
     if let Some(out) = &args.world_trace && args.world_child.is_none() {
         world::trace(out);

@@ -3,8 +3,8 @@
 ;;; Commentary:
 ;; Unit and parity tests covering algorithmic optimizations in:
 ;; - lisp/vc/ediff-mult.el (`ediff-intersect-directories')
-;; - lisp/agents/romacs-agent-log-blocks.el (`romacs-agent-log--live')
-;; - lisp/agents/romacs-agent-log-links.el (`--buf-to-clean', `--clean-to-buf', `--collect-span')
+;; - lisp/agents/chat/romacs-agent-log-blocks.el (`romacs-agent-log--live')
+;; - lisp/agents/chat/romacs-agent-log-links.el (`--buf-to-clean', `--clean-to-buf', `--collect-span')
 ;; - lisp/ui/romacs-org-table.el (`--prettify-arrows', `--display-width', `--column-stats',
 ;;   `--distribute-open', `--break-token', `romacs-org-table-render-row')
 ;; - lisp/packages/gnosis/gnosis-{study,review,dashboard-tags,anki}.el

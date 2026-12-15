@@ -19,17 +19,20 @@ TOOLS = Path(__file__).resolve().parent
 class OracleCommands(unittest.TestCase):
     def test_live_probes_require_the_project_oracle(self):
         run = ['--binary', 'vm', '--output', 'unused']
-        commands = {
-            'annotation_m1_oracle': [],
-            'check_source': run,
-            'check_source_corpus': run,
-            'prove_source_task': run,
-            'reader_oracle': ['--vm2', 'vm', '--gnu-root', '.', '--record', 'unused'],
-            'reader_load_probe/drive': ['vm', 'input.el'],
-        }
-        for script, args in commands.items():
+        record = ['vm', '--gnu-root', '.', '--record', 'unused']
+        commands = [
+            ('annotation_m1_oracle', []),
+            ('check_source', run),
+            ('check_source_corpus', run),
+            ('prove_source_task', run),
+            ('reader_oracle', ['--romacs', *record]),
+            ('reader_oracle', ['--vm2', *record]),
+            ('reader_load_probe/drive', ['vm', 'input.el']),
+        ]
+        for script, args in commands:
             path = TOOLS / f'{script}.py'
-            with (self.subTest(script=script), patch.dict(os.environ), patch.object(sys, 'path', sys.path.copy()),
+            with (self.subTest(script=script, args=args), patch.dict(os.environ),
+                  patch.object(sys, 'path', sys.path.copy()),
                   patch.object(sys, 'argv', [str(path), *args]),
                   patch.object(subprocess, 'Popen', side_effect=AssertionError('started a process'))):
                 os.environ.pop('ROMACS_GNU_ORACLE', None)

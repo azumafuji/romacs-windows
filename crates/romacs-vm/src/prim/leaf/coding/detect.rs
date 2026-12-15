@@ -224,7 +224,7 @@ impl Leaf<'_> {
                 }
                 CATEGORY_BIG5 => detect_big5(bytes, head_ascii, info),
                 CATEGORY_EMACS_MULE => detect_emacs_mule(bytes, head_ascii, &self.emacs_mule_bytes(), info),
-                _ => return Err(Fault::Error(format!("VM2 coding detection of the {} category is unsupported", CATEGORIES[category]))),
+                _ => return Err(Fault::Error(format!("Romacs VM coding detection of the {} category is unsupported", CATEGORIES[category]))),
             };
             if highest && complete && info.found & bit != 0 { return Ok(Some((category, system))) }
         }

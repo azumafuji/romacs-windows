@@ -1,7 +1,6 @@
 //! Lazy GNU pre-Lisp charset registry. Reading a MAP definition is separate
 //! from realizing the encoder and decoder on first use.
 use super::{Value, Vm, data};
-#[path = "charset_map.rs"]
 pub(super) mod map;
 
 /// Byte limits run from the least to the most significant dimension.

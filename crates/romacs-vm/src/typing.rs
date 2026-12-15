@@ -518,5 +518,4 @@ impl Vm {
 }
 
 #[cfg(test)]
-#[path = "typing_tests.rs"]
 mod tests;

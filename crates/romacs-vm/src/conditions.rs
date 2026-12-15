@@ -3,7 +3,6 @@
 //! the first time anything could see them, so a VM starts with no Lisp
 //! objects. `signal` reads the list once; a search holds it.
 use super::{HashSet, Known, Primitive, Result, Value, Vm, annotations, char_table::CharTable, data, prim, threaded, world};
-#[path = "conditions_builtin.rs"]
 mod builtins;
 mod primitive;
 

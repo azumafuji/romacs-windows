@@ -95,7 +95,7 @@ impl Leaf<'_> {
             }
             self.iso_invoke_designate(iso, id, out);
         }
-        Err(Fault::Error("VM2 ISO-2022 encoding could not invoke the character's charset".into()))
+        Err(Fault::Error("Romacs VM ISO-2022 encoding could not invoke the character's charset".into()))
     }
 
     /// `encode_invocation_designation`.

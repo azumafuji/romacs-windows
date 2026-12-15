@@ -81,9 +81,16 @@ impl DeviceLossDetector {
         }
     }
 
-    /// Clone of the shared flag for the wgpu device-lost callback.
-    pub(super) fn shared_flag(&self) -> Arc<AtomicBool> {
-        self.flag.clone()
+    /// Intentional teardown during shutdown or recovery isn't a new loss.
+    pub(super) fn lost_callback(&self) -> impl Fn(wgpu::DeviceLostReason, String) + Send + 'static {
+        let flag = self.flag.clone();
+        move |reason, message| {
+            if matches!(reason, wgpu::DeviceLostReason::Destroyed) {
+                return;
+            }
+            tracing::error!(?reason, message, "wgpu device lost");
+            flag.store(true, Ordering::SeqCst);
+        }
     }
 
     /// wgpu's uncaptured-error handler for this detector's device. It may

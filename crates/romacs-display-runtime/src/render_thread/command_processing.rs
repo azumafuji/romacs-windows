@@ -12,40 +12,24 @@ impl RenderApp {
                 .request_shutdown(super::state::RenderShutdownReason::EvaluatorShutdown);
             return true;
         }
+        let daemon = self.comms.keep_alive_without_frames;
         for _ in 0..64 {
-            let Ok(command) = self.comms.cmd_rx.try_recv_startup_for(
-                self.startup_commands.len() == 64,
-                self.comms.keep_alive_without_frames,
-            ) else {
+            let full = self.startup_commands.len() == 64;
+            let Ok(command) = self.comms.cmd_rx.try_recv_startup_for(full, daemon) else {
                 break;
             };
-            // Frame transactions and their cancellation are CPU lifecycle,
-            // including the legacy owner held behind pending GPU preparation.
-            if let RenderCommand::Window(command @ WindowCommand::RealizeFrame { .. }) = command {
-                self.handle_window(command);
-                continue;
-            }
-            if !self.comms.keep_alive_without_frames {
-                if matches!(
-                    command,
-                    RenderCommand::Lifecycle(LifecycleCommand::Shutdown)
-                ) {
-                    self.lifecycle_flags
-                        .request_shutdown(super::state::RenderShutdownReason::EvaluatorShutdown);
-                    return true;
-                }
-                self.startup_commands.push_back(command);
-                continue;
-            }
             match command {
                 RenderCommand::Lifecycle(LifecycleCommand::Shutdown) => {
                     self.lifecycle_flags
                         .request_shutdown(super::state::RenderShutdownReason::EvaluatorShutdown);
                     return true;
                 }
-                RenderCommand::Config(command) => self.handle_config(command),
-                RenderCommand::Window(command) => self.handle_window(command),
-                RenderCommand::Clipboard(command) => self.handle_clipboard(command),
+                // Both startup paths must establish frame identity before GPU readiness.
+                RenderCommand::Window(window) if daemon || matches!(window, WindowCommand::RealizeFrame { .. }) => {
+                    self.handle_window(window);
+                }
+                RenderCommand::Config(command) if daemon => self.handle_config(command),
+                RenderCommand::Clipboard(command) if daemon => self.handle_clipboard(command),
                 other => self.startup_commands.push_back(other),
             }
         }

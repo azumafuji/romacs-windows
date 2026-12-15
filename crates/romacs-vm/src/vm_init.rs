@@ -33,7 +33,6 @@ impl Vm {
     fn empty() -> Self {
         Self {
             charsets: charset::Registry::default(),
-            standard_case_tables: [Value::NIL; 4],
             json_empty_vector: Value::NIL,
             print_number_index: 0,
             display_state: display::DisplayState::default(),
@@ -52,7 +51,6 @@ impl Vm {
             string_pool: Vec::new(),
             store_pool: store_val::StorePool::default(),
             anchor_ids: crate::text_access::AnchorIds::default(),
-            payload_settled: 0,
             images: crate::graphics::ImageCache::default(),
             lambda_lists: std::collections::HashMap::new(),
             pane_headers: crate::display::HeaderParts::default(),
@@ -90,7 +88,6 @@ impl Vm {
             allocation: crate::gc::Allocation::default(),
             names: names::Names::default(),
             symbol_names: vec![],
-            native_case_serials: [0; 4],
             char_table_writes: 0,
             list_indexes: crate::list_index::ListIndexes::default(),
             slots: slots::Slots::default(),
@@ -108,6 +105,7 @@ impl Vm {
             recent_keys: crate::command::RecentKeys::default(),
             conses: crate::table::Table::default(),
             objects: crate::table::Table::default(),
+            standard_cases: char_table::StandardCaseTables::EMPTY,
             referrers: None,
             completion_walks: prim::CompletionWalks::default(),
             command_set: command_set::CommandSet::default(),
@@ -297,7 +295,7 @@ impl Vm {
     /// The collector's measure of the heap: private objects plus the
     /// weight of the frozen regions attached (`frozen.rs`).
     pub fn heap_objects(&self) -> usize {
-        self.private_objects() + self.region_weight()
+        self.private_objects() + self.regions.weight()
     }
 
     pub(crate) fn private_objects(&self) -> usize {
@@ -325,7 +323,7 @@ impl Vm {
     /// Keep embedder-held Values alive and rewrite them across automatic GC.
     /// Values omitted here must not be used after a collecting execution.
     pub(crate) fn execute_rooted(&mut self, function: usize, roots: &mut [Value]) -> Result<Value> {
-        self.require_live_function(function)?;
+        self.request_code.require_live(function)?;
         let f = &self.functions[function];
         if f.arity != 0 || f.captures != 0 {
             return Err("entry function needs arguments or captures".into());

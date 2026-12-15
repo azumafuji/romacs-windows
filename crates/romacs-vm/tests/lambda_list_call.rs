@@ -25,6 +25,12 @@ const EXPRESSIONS: &[&str] = &[
               (let* ((q (list 1 2)) (f (list 'lambda '() (list 'lambda-list-len (list 'quote q)))))
                 (list (funcall f) (progn (setcdr q nil) (funcall f)))))",
     r#"(let* ((s (copy-sequence "ab")) (f (list 'lambda '() (list 'aref s 0)))) (list (funcall f) (progn (aset s 0 ?z) (funcall f))))"#,
+    r"(progn (defmacro lambda-list-byte (s) (aref s 0))
+              (let* ((s (unibyte-string 200)) (f (list 'lambda nil (list 'lambda-list-byte s))))
+                (list (funcall f) (progn (aset s 0 220) (funcall f)) (multibyte-string-p s))))",
+    r"(progn (defmacro lambda-list-property (s) (get-text-property 0 'flag s))
+              (let* ((s (unibyte-string 200)) (f (list 'lambda nil (list 'lambda-list-property s))))
+                (list (funcall f) (progn (put-text-property 0 1 'flag 42 s) (funcall f)))))",
     r"(let* ((v (vector 1 2)) (f (list 'lambda '() (list 'aref v 0)))) (list (funcall f) (progn (aset v 0 9) (funcall f))))",
     r"(progn (defmacro lambda-list-m () 1)
               (let ((f '(lambda () (lambda-list-m)))) (list (funcall f) (progn (defmacro lambda-list-m () 2) (funcall f)))))",

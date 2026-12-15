@@ -18,7 +18,7 @@
 use serde::Serialize;
 
 use crate::capture::Capture;
-use crate::extract::{Grid, chars_alike, mode_of, read_area, styles_alike};
+use crate::extract::{CellRead, Grid, chars_alike, mode_of, read_area, styles_alike};
 use crate::glyphs::{FontModel, Style, alphabet};
 use crate::spec::{Expect, Rgb, Side, Spec};
 
@@ -88,6 +88,10 @@ impl Report {
             col,
             detail,
         });
+    }
+
+    fn fail_cell(&mut self, cell: &CellRead, kind: Kind, detail: String) {
+        self.fail(kind, Some(cell.row), Some(cell.col), detail);
     }
 }
 
@@ -203,101 +207,89 @@ fn check_cells(
     grid: &Grid,
     report: &mut Report,
 ) -> Result<(), String> {
-    for r in 0..grid.rows {
-        for c in 0..grid.cols {
-            let want = want(spec, exp, r, c)?;
-            let cell = grid.cell(r, c);
-            let (row, col) = (Some(r), Some(c));
-            // Text.
-            let text_ok = chars_alike(model, cell.ch, want.ch);
-            if !text_ok {
-                let runner = cell
-                    .runner_up
-                    .map(|(ch, s)| format!(", runner-up {ch:?} {s:.3}"))
-                    .unwrap_or_default();
-                report.fail(
-                    Kind::Text,
-                    row,
-                    col,
-                    format!(
-                        "declared {:?}, read {:?} (score {:.3}{runner})",
-                        want.ch, cell.ch, cell.score
-                    ),
-                );
-            } else if cell.ch != want.ch {
-                report.pixel_equivalent.push(format!(
-                    "row {r} col {c}: declared {:?}, drawn alike {:?}",
-                    want.ch, cell.ch
-                ));
-            }
-            // Cursor and background: a cursor missing from its cell, or a
-            // cursor-coloured cell anywhere else, is a cursor failure.
-            if cell.bg.dist(want.bg) > TOL_BG {
-                let kind = if want.cursor || cell.bg.dist(spec.cursor_color) <= TOL_BG {
-                    Kind::Cursor
-                } else {
-                    Kind::Colour
-                };
-                report.fail(
-                    kind,
-                    row,
-                    col,
-                    format!("background {}, declared {}", cell.bg, want.bg),
-                );
-            }
-            // Underline is asserted on every cell, blank or not.
-            if cell.underline != want.underline {
-                report.fail(
-                    Kind::Style,
-                    row,
-                    col,
-                    format!("underline {}, declared {}", cell.underline, want.underline),
-                );
-            }
-            if want.ch == ' ' || cell.ch == ' ' || !text_ok {
-                continue;
-            }
-            // Foreground.
-            if let Some(fg) = cell.fg
-                && fg.dist(want.fg) > TOL_FG
-            {
-                report.fail(
-                    Kind::Colour,
-                    row,
-                    col,
-                    format!("foreground {fg} on {:?}, declared {}", cell.ch, want.fg),
-                );
-            }
-            // Weight and slant.
-            if let Some(style) = cell.style
-                && style != want.style
-            {
-                if styles_alike(model, want.ch, style, want.style) {
-                    report.pixel_equivalent.push(format!(
-                        "row {r} col {c}: {:?} is drawn alike in {style:?} and {:?}",
-                        want.ch, want.style
-                    ));
-                } else {
-                    report.fail(
-                        Kind::Style,
-                        row,
-                        col,
-                        format!("{:?} read {style:?}, declared {:?}", cell.ch, want.style),
-                    );
-                }
-            }
-            // Geometry.
-            if cell.dx.abs() > MAX_GLYPH_OFFSET || cell.dy.abs() > MAX_GLYPH_OFFSET {
-                report.fail(
-                    Kind::Geometry,
-                    row,
-                    col,
-                    format!("{:?} drawn at offset ({}, {})", cell.ch, cell.dx, cell.dy),
-                );
-            }
+    for cell in &grid.cells {
+        let want = want(spec, exp, cell.row, cell.col)?;
+        let text_ok = check_text(model, cell, &want, report);
+        if cell.bg.dist(want.bg) > TOL_BG {
+            let kind = if want.cursor || cell.bg.dist(spec.cursor_color) <= TOL_BG {
+                Kind::Cursor
+            } else {
+                Kind::Colour
+            };
+            report.fail_cell(cell, kind, format!("background {}, declared {}", cell.bg, want.bg));
+        }
+        // Underline is asserted on every cell, blank or not.
+        if cell.underline != want.underline {
+            report.fail_cell(
+                cell,
+                Kind::Style,
+                format!("underline {}, declared {}", cell.underline, want.underline),
+            );
+        }
+        if text_ok && want.ch != ' ' && cell.ch != ' ' {
+            check_glyph(model, cell, &want, report);
         }
     }
     Ok(())
+}
+
+fn check_text(model: &FontModel, cell: &CellRead, want: &Want, report: &mut Report) -> bool {
+    let alike = chars_alike(model, cell.ch, want.ch);
+    if !alike {
+        let runner = cell
+            .runner_up
+            .map(|(ch, s)| format!(", runner-up {ch:?} {s:.3}"))
+            .unwrap_or_default();
+        report.fail_cell(
+            cell,
+            Kind::Text,
+            format!(
+                "declared {:?}, read {:?} (score {:.3}{runner})",
+                want.ch, cell.ch, cell.score
+            ),
+        );
+    } else if cell.ch != want.ch {
+        report.pixel_equivalent.push(format!(
+            "row {} col {}: declared {:?}, drawn alike {:?}",
+            cell.row, cell.col, want.ch, cell.ch
+        ));
+    }
+    alike
+}
+
+fn check_glyph(model: &FontModel, cell: &CellRead, want: &Want, report: &mut Report) {
+    if let Some(fg) = cell.fg
+        && fg.dist(want.fg) > TOL_FG
+    {
+        report.fail_cell(
+            cell,
+            Kind::Colour,
+            format!("foreground {fg} on {:?}, declared {}", cell.ch, want.fg),
+        );
+    }
+    if let Some(style) = cell.style
+        && style != want.style
+    {
+        if styles_alike(model, want.ch, style, want.style) {
+            report.pixel_equivalent.push(format!(
+                "row {} col {}: {:?} is drawn alike in {style:?} and {:?}",
+                cell.row, cell.col, want.ch, want.style
+            ));
+        } else {
+            report.fail_cell(
+                cell,
+                Kind::Style,
+                format!("{:?} read {style:?}, declared {:?}", cell.ch, want.style),
+            );
+        }
+    }
+    if cell.dx.abs() > MAX_GLYPH_OFFSET || cell.dy.abs() > MAX_GLYPH_OFFSET {
+        report.fail_cell(
+            cell,
+            Kind::Geometry,
+            format!("{:?} drawn at offset ({}, {})", cell.ch, cell.dx, cell.dy),
+        );
+    }
 }
 
 /// Pixels outside the text grid: the fringes, and any remainder of the

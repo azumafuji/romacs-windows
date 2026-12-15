@@ -14,7 +14,7 @@
 
 (require 'cl-lib)
 (require 'subr-x)
-(require 'romacs-icons)
+(require 'romacs-icons-roles)
 (require 'romacs-truncate)
 (require 'romacs-ui)
 (require 'vc-change)

@@ -1,7 +1,6 @@
 use super::{
     CONSECUTIVE_SURFACE_LOST_THRESHOLD, DeviceLossDetector, Fault, MAX_FAILED_RECOVERIES, fault,
 };
-use std::sync::atomic::Ordering;
 
 #[test]
 fn take_drains_the_latch_once() {
@@ -16,9 +15,10 @@ fn take_drains_the_latch_once() {
 #[test]
 fn shared_flag_feeds_take() {
     let mut detector = DeviceLossDetector::new();
-    let flag = detector.shared_flag();
-
-    flag.store(true, Ordering::SeqCst);
+    let lost = detector.lost_callback();
+    lost(wgpu::DeviceLostReason::Destroyed, "intentional teardown".into());
+    assert!(!detector.take());
+    lost(wgpu::DeviceLostReason::Unknown, "driver reset".into());
     assert!(detector.take());
     assert!(!detector.take());
 }

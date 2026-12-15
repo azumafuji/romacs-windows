@@ -1,6 +1,6 @@
 //! GNU fns.c:2062, reverse association using structural equality.
 use super::{Fault, Value};
-use crate::annotations::TailWalk;
+use crate::tails::TailWalk;
 
 defsubr! { name = "rassoc", gnu = "fns.c:2062", effect = Pure,
 fn rassoc(cx, key: Value, alist: Value) {

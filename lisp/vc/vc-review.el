@@ -41,7 +41,7 @@
 (require 'vc-log-graph)
 (require 'vc-ops)
 (declare-function vc-status "vc-status" (&optional directory))
-(declare-function romacs-icon "romacs-icons" (name &optional face))
+(declare-function romacs-icon "romacs-icons-roles" (name &optional face))
 (defvar romacs-icons-mode)
 (defvar romacs-icons-surfaces)
 

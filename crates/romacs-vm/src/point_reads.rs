@@ -18,11 +18,7 @@ pub(crate) type InPlace = fn(&mut Vm, Value) -> Option<Value>;
 /// The current buffer, when it is a multibyte one.
 #[inline]
 fn current(vm: &Vm) -> Option<&AnnotatedBuffer> {
-    let v = vm.buffer_cell();
-    if v == Value::NIL || !v.tag_is(0) {
-        return None;
-    }
-    match vm.objects.get(v.payload() - 1)? {
+    match vm.objects.private_slot(vm.buffer_cell())? {
         Object::Buffer(t) => Some(t),
         _ => None,
     }

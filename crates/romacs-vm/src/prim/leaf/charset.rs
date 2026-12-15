@@ -1,7 +1,6 @@
 use super::{Fault, HashSet, Kind, Leaf, Value};
 use crate::repr::low_word;
 
-#[path = "charset_define.rs"]
 mod definition;
 
 pub(super) fn charset_character(value: Value) -> Option<u32> {
@@ -121,7 +120,7 @@ impl Leaf<'_> {
             return Ok(Value::NIL);
         }
         if deunify != Value::NIL {
-            return Err(Fault::Error("VM2 unify-charset DEUNIFY of a unified charset is unsupported".into()));
+            return Err(Fault::Error("Romacs VM unify-charset DEUNIFY of a unified charset is unsupported".into()));
         }
         self.vm.charsets.records[i].unified = false;
         let record = &self.vm.charsets.records[i];
@@ -219,7 +218,7 @@ impl Leaf<'_> {
             return Ok(self.charset_id_name(id));
         }
         if self.pair(restriction).is_none() {
-            return Err(Fault::Error("VM2 char-charset with a coding-system RESTRICTION is not implemented".into()));
+            return Err(Fault::Error("Romacs VM char-charset with a coding-system RESTRICTION is not implemented".into()));
         }
         let mut tail = restriction;
         while let Some((name, rest)) = self.pair(tail) {

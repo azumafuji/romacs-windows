@@ -1,4 +1,4 @@
-;;; romacs-attach-tests.el --- Attachment helper preparation -*- lexical-binding: t; -*-
+;;; romacs-attach-tests.el --- Attachment preparation, editing and preview -*- lexical-binding: t; -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
@@ -61,5 +61,21 @@
       (romacs-attach--read-caption))
     (should-not romacs-attach--edit-exit)
     (should-not (memq romacs-attach-edit-map overriding-terminal-local-map))))
+
+(ert-deftest romacs-attach-view-reads-each-file-once-and-keeps-its-siblings ()
+  (with-temp-buffer
+    (let ((romacs-attach--view-buffer (buffer-name))
+          (romacs-attach--view (list :thing "a" :siblings '("a" "b" "c") :zoom 1.0))
+          reads)
+      (cl-letf (((symbol-function 'romacs-attach-item)
+                 (lambda (path)
+                   (push path reads)
+                   (list :name path :path path :mime "application/pdf" :bytes 12)))
+                ((symbol-function 'romacs-popup-show) #'ignore))
+        (romacs-attach-view-next 1)
+        (should (string-prefix-p "b  12 B" (buffer-string)))
+        (romacs-attach-view-next 1)
+        (should (string-prefix-p "c  12 B" (buffer-string)))
+        (should (equal reads '("c" "b")))))))
 
 ;;; romacs-attach-tests.el ends here

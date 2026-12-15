@@ -27,6 +27,7 @@
 ;;; Code:
 (require 'cl-lib)
 (require 'server)
+(require 'romacs-build)
 (require 'romacs-mcp)
 (require 'warm-restart-paths)
 (require 'romacs-service-socket)
@@ -376,19 +377,9 @@ last told of a newer one.")
   (when-let* ((true (and file (file-truename file))) (attributes (file-attributes true)))
     (list true (file-attribute-inode-number attributes) (file-attribute-modification-time attributes))))
 
-(defun romacs-server--build-label (true)
-  "The short commit of the build at TRUE (a build directory, or a binary
-beside its build.json), or nil."
-  (let ((record (expand-file-name "build.json" (if (file-directory-p true) true (file-name-directory true)))))
-    (when (file-readable-p record)
-      (with-temp-buffer
-        (insert-file-contents record)
-        (let ((commit (ignore-errors (gethash "commit" (json-parse-buffer)))))
-          (and (stringp commit) (substring commit 0 (min 8 (length commit)))))))))
-
 (defun romacs-server-build-notice (true)
   "What the server says when the build at TRUE was installed."
-  (let ((label (romacs-server--build-label true))
+  (let ((label (romacs-build-label true))
         (switch (if (fboundp 'romacs-restart)
                     (substitute-command-keys "\\[romacs-restart] to switch")
                   "quit and relaunch to switch")))

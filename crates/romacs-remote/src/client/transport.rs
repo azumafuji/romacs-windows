@@ -432,21 +432,20 @@ fn hex_decode_32(hex: &str) -> Option<[u8; 32]> {
     if hex.len() != 64 {
         return None;
     }
-    let bytes = hex.as_bytes();
     let mut out = [0u8; 32];
-    for i in 0..32 {
-        let hi = hex_nibble(bytes[i * 2])?;
-        let lo = hex_nibble(bytes[i * 2 + 1])?;
-        out[i] = (hi << 4) | lo;
+    for (byte, pair) in out.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
+        let hi = char::from(pair[0]).to_digit(16)?;
+        let lo = char::from(pair[1]).to_digit(16)?;
+        *byte = u8::try_from((hi << 4) | lo).ok()?;
     }
     Some(out)
 }
 
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
+#[test]
+fn endpoint_token_requires_exactly_64_hex_digits() {
+    let prefix = "aB".repeat(31);
+    assert_eq!(hex_decode_32(&format!("{prefix}Ab")), Some([0xab; 32]));
+    for suffix in ["f", "fff", "+1", "f+", "é"] {
+        assert_eq!(hex_decode_32(&format!("{prefix}{suffix}")), None);
     }
 }

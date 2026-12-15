@@ -151,7 +151,7 @@ fn take_queued(vm: &mut Vm, (at, own): (usize, &RootFrame)) -> Done<(u8, [bool; 
     } else if var(vm, Known::ExecutingKbdMacro) != Value::NIL && !at_end_of_macro(vm) {
         macro_event(vm, at)?
     } else {
-        vm.check_input_owner().map_err(|error| super::escape(vm, error))?;
+        vm.owner_turns.check_input_owner().map_err(|error| super::escape(vm, error))?;
         let event = vm.take_unread_switch_frame();
         if event == Value::NIL {
             let host = var(vm, Known::RomacsHostInput) != Value::NIL;

@@ -370,5 +370,4 @@ impl Vm {
 }
 
 #[cfg(test)]
-#[path = "profiler_tests.rs"]
 mod profiler_tests;

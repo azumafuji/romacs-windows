@@ -216,7 +216,7 @@ fn a_new_name_and_a_stale_name_are_both_refused() {
 const PAST_THE_BARRIER: &[(&str, MayCall)] = &[
     ("collector_entries_mut", collector),
     ("collector_compact", compactor), ("collector_prepend", compactor),
-    ("hash_mut", |file| ["table.rs", "table_tests.rs", "hash.rs"].contains(&file)),
+    ("hash_mut", |file| ["table.rs", "table/tests.rs", "hash.rs"].contains(&file)),
     ("collector_visit_node", char_table_collector), ("collector_visit_values", char_table_collector),
     // The collector's writes, each from where it is made.
     ("collector_entry_mut", |file| collector(file) || ["forwarded.rs", "undo.rs"].contains(&file)),
@@ -238,11 +238,11 @@ const PAST_THE_BARRIER: &[(&str, MayCall)] = &[
 type MayCall = fn(&str) -> bool;
 
 fn collector(file: &str) -> bool {
-    ["table.rs", "table_tests.rs", "table_image_tests.rs", "stamps_tests.rs", "gc.rs", "gc_mark.rs", "gc_check.rs"].contains(&file)
+    ["table.rs", "table/tests.rs", "table/image_tests.rs", "stamps_tests.rs", "gc.rs", "gc_mark.rs", "gc_check.rs"].contains(&file)
 }
 
 fn compactor(file: &str) -> bool {
-    ["table/compact.rs", "table_tests.rs", "table_image_tests.rs", "gc/compact.rs"].contains(&file)
+    ["table/compact.rs", "table/tests.rs", "table/image_tests.rs", "gc/compact.rs"].contains(&file)
 }
 
 /// The collector, and the char table and keymap cursor files that give it

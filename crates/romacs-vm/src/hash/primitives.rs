@@ -223,7 +223,7 @@ impl Vm {
                 return Ok(Test::User(test, Native::EqualIncludingProperties));
             }
         }
-        Err(HashFault::Error("VM2 does not support user-defined hash table tests", Some(test)))
+        Err(HashFault::Error("Romacs VM does not support user-defined hash table tests", Some(test)))
     }
     fn make_hash_table(&mut self, (test, weakness, size): (Value, Value, Value)) -> Hashed<Value> {
         let test = self.resolve_hash_test(test)?;

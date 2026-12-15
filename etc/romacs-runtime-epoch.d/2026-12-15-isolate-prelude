@@ -1,0 +1,1 @@
+The VM loads isolate-zygote.el and isolate-delivery.el after isolate.el to complete the isolate prelude.
