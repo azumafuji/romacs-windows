@@ -20,7 +20,7 @@
 (require 'gnosis-agent-review-data)
 
 (declare-function romacs-agent-ask "romacs-agent" (prompt resolve reject &rest options))
-(declare-function romacs-agent-start "romacs-agent" (cwd &optional prompt title provider options known))
+(declare-function romacs-agent-start "romacs-agent-session" (cwd &optional prompt title provider options known))
 (declare-function romacs-agent-instances "romacs-agent-providers" (&optional constraints))
 (declare-function romacs-agent--models "romacs-agent-providers" (instance))
 (declare-function romacs-agent--efforts-of "romacs-agent-providers" (instance model))

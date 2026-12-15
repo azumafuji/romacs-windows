@@ -13,7 +13,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'romacs-mcp)
-(require 'romacs-agent)
+(require 'romacs-agent-session)
 (require 'romacs-agent-pools)
 (require 'romacs-agent-index)
 (require 'romacs-agent-wake)

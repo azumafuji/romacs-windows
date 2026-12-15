@@ -27,7 +27,7 @@
 (declare-function romacs-agent-get "romacs-agent-state" (id &optional row-only))
 (declare-function romacs-agent-submit "romacs-agent-submit" (session-id intent callback))
 (declare-function romacs-agent-interrupt "romacs-agent-attach" (session))
-(declare-function romacs-agent-respond "romacs-agent" (session request-id allow &optional message by))
+(declare-function romacs-agent-respond "romacs-agent-actions" (session request-id allow &optional message by))
 (declare-function romacs-agent-mark-seen "romacs-agent-state" (session))
 (declare-function romacs-agent-replay-copy "romacs-agent-state" (session from &optional harness))
 (declare-function romacs-agent--clear-message "romacs-agent-journal" (session))
@@ -122,6 +122,12 @@ drew forgotten, its markers let go, its composer kept."
 
 (cl-defmethod romacs-agent-log-source-approvals ((_source romacs-agent-log-local-source) session)
   (romacs-agent-approvals session))
+
+(defun romacs-agent-menu--session ()
+  "The chat's session, loaded, for a command of this menu: a chat whose
+source takes this editor's commands only (`romacs-agent-log--commands-p')."
+  (unless (romacs-agent-log--commands-p) (user-error "This chat's session takes no commands from here"))
+  (romacs-agent-log--loaded romacs-agent-log--session))
 
 (cl-defmethod romacs-agent-log-source-submit ((_source romacs-agent-log-local-source) session intent callback)
   (romacs-agent-submit (romacs-agent-id (romacs-agent-log--loaded session)) intent callback))

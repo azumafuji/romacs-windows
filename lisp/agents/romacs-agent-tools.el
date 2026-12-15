@@ -7,11 +7,9 @@
 ;; MCP tools for agent sessions (romacs-agent.el), on the native endpoint
 ;; (romacs-mcp.el).  They do what they are asked: Romacs has no permission
 ;; layer of its own (the harness's is the user's).  What keeps the user's
-;; data safe is engineering: an edit is one undo group, the first change a
-;; session makes to a file keeps that file's earlier content (its pre-image,
-;; under the session's directory), and nothing is saved unless asked.
-;;
-;; A session's calls are logged, to cross a restart (`romacs-agent-tools--outcome').
+;; data safe is one undo group per edit and a copy of the original file in
+;; the session directory. Nothing is saved unless asked. The call log lets
+;; `romacs-agent-tools--outcome' answer after a restart.
 
 ;;; Code:
 (require 'cl-lib)
@@ -19,7 +17,8 @@
 (require 'romacs-mcp-editor)
 (require 'romacs-mcp-session)
 (require 'romacs-mcp-dev)
-(require 'romacs-agent)
+(require 'romacs-agent-session)
+(require 'romacs-agent-ui)
 (require 'romacs-agent-summary)
 (require 'romacs-agent-attachments)
 (require 'romacs-agent-limits)

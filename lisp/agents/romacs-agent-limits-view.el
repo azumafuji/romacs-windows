@@ -21,7 +21,7 @@
 
 (require 'cl-lib)
 (require 'subr-x)
-(require 'romacs-agent)
+(require 'romacs-agent-session)
 (require 'romacs-agent-usage)
 (require 'romacs-agent-limits)
 (require 'romacs-agent-glyphs)

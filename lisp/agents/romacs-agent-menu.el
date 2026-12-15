@@ -13,7 +13,8 @@
 
 (require 'cl-lib)
 (require 'subr-x)
-(require 'romacs-agent)
+(require 'romacs-agent-session)
+(require 'romacs-agent-selection)
 (require 'romacs-agent-glyphs)
 (require 'keymap-popup)
 (require 'romacs-working)
@@ -27,9 +28,7 @@
 
 (declare-function romacs-agents "romacs-agent-board" ())
 (declare-function romacs-agent-tools--cancel-resume "romacs-agent-reap" (session &optional why))
-(declare-function romacs-agent-ui--default-effort "romacs-agent-ui" (session selection))
 (declare-function romacs-agent-log--selection-label "romacs-agent-log-render" (selection))
-(declare-function romacs-agent-ui--instance "romacs-agent-ui" (provider harness model default))
 (declare-function romacs-agent-log-attach-paste "romacs-agent-log-attach" (type at &optional spaced))
 (declare-function romacs-agent-log-link "romacs-agent-log-links" (&optional copy))
 
@@ -111,12 +110,6 @@ all of them by its title and state."
     (romacs-agent-show (or (romacs-agent-get id) (user-error "Thread %s is gone" id)))))
 
 ;;; The session's commands, as the menu offers them
-
-(defun romacs-agent-menu--session ()
-  "The chat's session, loaded, for a command of this menu: a chat whose
-source takes this editor's commands only (`romacs-agent-log--commands-p')."
-  (unless (romacs-agent-log--commands-p) (user-error "This chat's session takes no commands from here"))
-  (romacs-agent-log--loaded romacs-agent-log--session))
 
 (defun romacs-agent-chat-settle ()
   "Settle this chat's thread until it is brought back from the board, and
@@ -586,6 +579,15 @@ the session, the view."
   "w" ("Copy the code block or entry at point" romacs-agent-log-copy))
 
 (put 'romacs-agent-menu-map-popup 'command-modes '(romacs-agent-log-mode))
+
+(romacs-agent-log--text-key romacs-agent-log-transcript-map "?" #'romacs-agent-menu-map-popup)
+(romacs-agent-log--text-key romacs-agent-log-transcript-map "u" #'romacs-agent-chat-rollback)
+(romacs-agent-log--text-key romacs-agent-log-transcript-map "D" #'romacs-agent-chat-diff)
+(keymap-set romacs-agent-log-mode-map "C-c C-a" #'romacs-agent-chat-attach)
+(keymap-set romacs-agent-log-mode-map "C-c C-n" #'romacs-agent-chat-new)
+(keymap-set romacs-agent-log-mode-map "C-c C-r" #'romacs-agent-chat-rename)
+(keymap-set romacs-agent-log-mode-map "C-c C-e" #'romacs-agent-chat-effort)
+(keymap-set romacs-agent-log-mode-map "C-c C-m" #'romacs-agent-chat-switch)
 
 (provide 'romacs-agent-menu)
 ;;; romacs-agent-menu.el ends here

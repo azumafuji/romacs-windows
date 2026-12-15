@@ -28,7 +28,7 @@
 (require 'button)
 (require 'romacs-editing-style)
 
-(declare-function romacs-agent-start "romacs-agent" (cwd &optional prompt title provider options known))
+(declare-function romacs-agent-start "romacs-agent-session" (cwd &optional prompt title provider options known))
 (declare-function evil-local-mode "evil-core" (&optional arg))
 (defvar evil-buffer-regexps)
 (defvar romacs-pane-header)

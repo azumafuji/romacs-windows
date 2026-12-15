@@ -6,9 +6,9 @@ Agent sessions, chat and board, harness drivers and the MCP bridge.
 
 - Outside this directory, read sessions through the stable, autoloaded
   `romacs-agent-api.el`. Keep private `--` functions here.
-- Keep both load orders acyclic. A layer may use earlier layers only.
-  - Sessions in `romacs-agent.el` load core → drivers → providers → transport →
-    journal → events → relay → state → attach → selection → launch.
+- Keep imports acyclic. `romacs-agent.el` wires up the package.
+  - `romacs-agent-session.el` starts and stops sessions. Plan and permission
+    changes live in `romacs-agent-actions.el`.
   - Chat in `romacs-agent-log.el` loads core → blocks → render → source → draft.
 - For a restored message, `romacs-agent-store.el` reads the saved queue.
   `romacs-agent-events.el` checks delivery using the old SQLite store
@@ -32,7 +32,7 @@ Agent sessions, chat and board, harness drivers and the MCP bridge.
 - Each driver (e.g. `romacs-agent-codex.el`) owns its options and calls
   `romacs-agent-define-harness`. Decode records purely with `:decode` and
   `:decode-context`. Add a glyph in
-  `romacs-agent-glyphs.el` and require the driver at the end of `romacs-agent.el`.
+  `romacs-agent-glyphs.el` and require the driver in `romacs-agent-session.el`.
   Workers discover it through `romacs-agent--driver-features`.
 - Run hooks through `romacs-agent--run-hook` so draft admission can defer observers.
 - Floating drafts live in `romacs-agent-composer.el`. Use the helpers in
