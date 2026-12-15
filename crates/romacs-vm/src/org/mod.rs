@@ -58,6 +58,14 @@ impl<'a> OrgPoll<'a> {
         }
         Ok(())
     }
+
+    #[inline]
+    pub(crate) fn check(&self) -> Result<(), OrgInterrupted> {
+        if self.stop.is_some_and(crate::quit::NativeStop::due) {
+            return Err(OrgInterrupted);
+        }
+        Ok(())
+    }
 }
 
 /// Fontification toggle bitflags read once from buffer-local Lisp variables.

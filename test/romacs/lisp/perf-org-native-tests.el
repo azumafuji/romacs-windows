@@ -791,7 +791,25 @@ Final paragraph with <<target>> and _under_ +strike+.
                      (insert ldoc)
                      (org-mode)
                      (perf-org-native--tree-sig (org-element-parse-buffer 'object)))))))
-      (should (equal (funcall run t) (funcall run nil))))))
+      (should (equal (funcall run t) (funcall run nil)))))
+  ;; ORG-05: emphasis inside link description restores standard object set (link allowed).
+  (let ((inhibit-message t)
+        (edoc "[[x][a *see <https://example.org> here* b]]\n"))
+    (let ((probe (lambda (on)
+                   (let ((org-romacs-native-engine on))
+                     (with-temp-buffer
+                       (insert edoc)
+                       (org-mode)
+                       (goto-char (point-min))
+                       (search-forward "https://example.org")
+                       (let ((ctx (org-element-context)))
+                         (list (org-element-type ctx)
+                               (org-element-property :raw-link ctx)
+                               (perf-org-native--tree-sig (org-element-parse-buffer 'object)))))))))
+      (let ((nat (funcall probe t))
+            (gnu (funcall probe nil)))
+        (should (eq (car nat) 'link))
+        (should (equal nat gnu))))))
 
 (ert-deftest perf-org-native-link-types-explicit-and-mutable-syntax ()
   "ORG-07: unregistered link types, `:type-explicit-p', and mutable parent syntax."

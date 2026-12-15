@@ -236,7 +236,7 @@ impl Leaf<'_> {
                 return Ok(syms.fallback);
             };
             if let Some(inner) = object_inner_range(&obj) && target >= inner.start && target <= inner.end {
-                in_link = in_link || matches!(obj.kind, ObjectKind::Link { .. });
+                in_link = matches!(obj.kind, ObjectKind::Link { .. });
                 depth += 1;
                 view = SliceView::new(view.sub(&inner), inner.start);
                 parent = node;
@@ -418,7 +418,7 @@ impl Leaf<'_> {
             };
             if let Some(inner) = object_inner_range(obj) {
                 let sub = SliceView::new(view.sub(&inner), inner.start);
-                let child_in_link = in_link || matches!(obj.kind, ObjectKind::Link { .. });
+                let child_in_link = matches!(obj.kind, ObjectKind::Link { .. });
                 let Some(kids) = self.org_parse_objects_list_in(buffer, text, sub, mapper, syms, cfg, node, child_in_link, depth + 1)? else {
                     return Ok(None);
                 };

@@ -210,16 +210,32 @@ impl<'a, 'p, 's> ObjState<'a, 'p, 's> {
         }
     }
 
-    fn find_subslice_cached(&mut self, from: usize, needle: &[u8], slot: usize) -> Option<usize> {
+    fn find_subslice_cached(
+        &mut self,
+        from: usize,
+        needle: &[u8],
+        slot: usize,
+    ) -> Result<Option<usize>, OrgInterrupted> {
+        const CHUNK: usize = 4096;
         if from >= self.fail_marks[slot] {
-            return None;
+            return Ok(None);
         }
-        if let Some(rel) = find_subslice(&self.bytes[from..], needle) {
-            Some(rel)
-        } else {
-            self.fail_marks[slot] = from;
-            None
+        let hay = &self.bytes[from..];
+        let overlap = needle.len().saturating_sub(1);
+        let mut off = 0usize;
+        while off < hay.len() {
+            self.poll.check()?;
+            let end = (off + CHUNK + overlap).min(hay.len());
+            if let Some(rel) = find_subslice(&hay[off..end], needle) {
+                return Ok(Some(off + rel));
+            }
+            if end == hay.len() {
+                break;
+            }
+            off += CHUNK;
         }
+        self.fail_marks[slot] = from;
+        Ok(None)
     }
 
     fn match_bracket(&mut self, open: usize) -> Result<Option<usize>, OrgInterrupted> {
@@ -250,7 +266,7 @@ impl<'a, 'p, 's> ObjState<'a, 'p, 's> {
             b'<' if !self.in_link => Ok(self.try_angle_object(i)),
             b'\\' => self.try_backslash_object(i),
             b'@' => self.try_export_snippet(i),
-            b'{' => Ok(self.try_macro(i)),
+            b'{' => self.try_macro(i),
             b'$' => self.try_dollar_latex(i),
             b's' if self.bytes[i..].starts_with(b"src_") => self.try_inline_src(i),
             b'c' if self.bytes[i..].starts_with(b"call_") => self.try_inline_babel(i),
@@ -360,7 +376,7 @@ impl<'a, 'p, 's> ObjState<'a, 'p, 's> {
         if self.bytes.get(p + 1) != Some(&b'[') || p + 3 >= self.bytes.len() {
             return Ok(None);
         }
-        let Some(rel) = self.find_subslice_cached(p + 3, b"]]", FAIL_DOUBLE_RBRACK) else {
+        let Some(rel) = self.find_subslice_cached(p + 3, b"]]", FAIL_DOUBLE_RBRACK)? else {
             return Ok(None);
         };
         let close = p + 3 + rel;
@@ -530,11 +546,11 @@ impl<'a, 'p, 's> ObjState<'a, 'p, 's> {
                 Ok((j == self.bytes.len() || matches!(self.bytes[j], b'\n' | b'\r'))
                     .then(|| (Object { kind: ObjectKind::LineBreak, begin: self.base + i, end: self.base + j }, j)))
             }
-            b'(' => Ok(self.find_subslice_cached(i + 2, b"\\)", FAIL_PAREN_LATEX).map(|rel| {
+            b'(' => Ok(self.find_subslice_cached(i + 2, b"\\)", FAIL_PAREN_LATEX)?.map(|rel| {
                 let end = i + 4 + rel;
                 (Object { kind: ObjectKind::LatexFragment, begin: self.base + i, end: self.base + end }, end)
             })),
-            b'[' => Ok(self.find_subslice_cached(i + 2, b"\\]", FAIL_BRACK_LATEX).map(|rel| {
+            b'[' => Ok(self.find_subslice_cached(i + 2, b"\\]", FAIL_BRACK_LATEX)?.map(|rel| {
                 let end = i + 4 + rel;
                 (Object { kind: ObjectKind::LatexFragment, begin: self.base + i, end: self.base + end }, end)
             })),
@@ -557,7 +573,7 @@ impl<'a, 'p, 's> ObjState<'a, 'p, 's> {
             return Ok(None);
         }
         let val_start = i + 3 + colon;
-        let Some(close) = self.find_subslice_cached(val_start, b"@@", FAIL_EXPORT) else {
+        let Some(close) = self.find_subslice_cached(val_start, b"@@", FAIL_EXPORT)? else {
             return Ok(None);
         };
         let end = val_start + close + 2;
@@ -568,30 +584,32 @@ impl<'a, 'p, 's> ObjState<'a, 'p, 's> {
         Ok(Some((Object { kind, begin: self.base + i, end: self.base + end }, end)))
     }
 
-    fn try_macro(&mut self, i: usize) -> Option<(Object, usize)> {
+    fn try_macro(&mut self, i: usize) -> Result<Option<(Object, usize)>, OrgInterrupted> {
         if !self.bytes[i..].starts_with(b"{{{") {
-            return None;
+            return Ok(None);
         }
-        let rel = self.find_subslice_cached(i + 3, b"}}}", FAIL_MACRO)?;
+        let Some(rel) = self.find_subslice_cached(i + 3, b"}}}", FAIL_MACRO)? else {
+            return Ok(None);
+        };
         let inner = &self.bytes[i + 3..i + 3 + rel];
         if inner.is_empty() || !inner[0].is_ascii_alphabetic() {
-            return None;
+            return Ok(None);
         }
         let (name, args) = if let Some(lp) = memchr::memchr(b'(', inner) {
             if inner.last() != Some(&b')') {
-                return None;
+                return Ok(None);
             }
             ((self.base + i + 3)..(self.base + i + 3 + lp), Some((self.base + i + 4 + lp)..(self.base + i + 2 + rel)))
         } else {
             ((self.base + i + 3)..(self.base + i + 3 + rel), None)
         };
         let end = i + 6 + rel;
-        Some((Object { kind: ObjectKind::Macro { name, args }, begin: self.base + i, end: self.base + end }, end))
+        Ok(Some((Object { kind: ObjectKind::Macro { name, args }, begin: self.base + i, end: self.base + end }, end)))
     }
 
     fn try_dollar_latex(&mut self, i: usize) -> Result<Option<(Object, usize)>, OrgInterrupted> {
         if self.bytes[i..].starts_with(b"$$") {
-            let Some(rel) = self.find_subslice_cached(i + 2, b"$$", FAIL_DOUBLE_DOLLAR) else {
+            let Some(rel) = self.find_subslice_cached(i + 2, b"$$", FAIL_DOUBLE_DOLLAR)? else {
                 return Ok(None);
             };
             return Ok((rel > 0).then(|| {
@@ -642,20 +660,28 @@ impl<'a, 'p, 's> ObjState<'a, 'p, 's> {
             self.src_no_delim_before = cur;
             return Ok(None);
         }
+        let delim = cur;
         if cur == lang_start {
             return Ok(None);
         }
         let language = (self.base + lang_start)..(self.base + cur);
         let mut parameters = None;
         if self.bytes.get(cur) == Some(&b'[') {
-            let Some(close) = self.match_bracket(cur)? else { return Ok(None); };
+            let Some(close) = self.match_bracket(cur)? else {
+                self.src_no_delim_before = delim;
+                return Ok(None);
+            };
             parameters = Some((self.base + cur + 1)..(self.base + close));
             cur = close + 1;
         }
         if self.bytes.get(cur) != Some(&b'{') {
+            self.src_no_delim_before = delim;
             return Ok(None);
         }
-        let Some(body_close) = self.match_brace(cur)? else { return Ok(None); };
+        let Some(body_close) = self.match_brace(cur)? else {
+            self.src_no_delim_before = delim;
+            return Ok(None);
+        };
         let kind = ObjectKind::InlineSrcBlock { language, parameters, body: (self.base + cur + 1)..(self.base + body_close) };
         Ok(Some((Object { kind, begin: self.base + i, end: self.base + body_close + 1 }, body_close + 1)))
     }
@@ -674,20 +700,28 @@ impl<'a, 'p, 's> ObjState<'a, 'p, 's> {
             self.call_no_delim_before = cur;
             return Ok(None);
         }
+        let delim = cur;
         if cur == name_start {
             return Ok(None);
         }
         let call = (self.base + name_start)..(self.base + cur);
         let mut inside_header = None;
         if self.bytes.get(cur) == Some(&b'[') {
-            let Some(close) = self.match_bracket(cur)? else { return Ok(None); };
+            let Some(close) = self.match_bracket(cur)? else {
+                self.call_no_delim_before = delim;
+                return Ok(None);
+            };
             inside_header = Some((self.base + cur + 1)..(self.base + close));
             cur = close + 1;
         }
         if self.bytes.get(cur) != Some(&b'(') {
+            self.call_no_delim_before = delim;
             return Ok(None);
         }
-        let Some(arg_close) = self.match_paren(cur)? else { return Ok(None); };
+        let Some(arg_close) = self.match_paren(cur)? else {
+            self.call_no_delim_before = delim;
+            return Ok(None);
+        };
         let arguments = Some((self.base + cur + 1)..(self.base + arg_close));
         cur = arg_close + 1;
         let mut end_header = None;

@@ -949,14 +949,29 @@ fn org_r2_inline_src_call_linear_next_heading_log_n_and_link_restrictions() {
     use std::fmt::Write as _;
     let cfg = Config::default();
 
-    // ORG-04a: "src_!" * 10000 and "call_!" * 10000 must parse in strictly O(N).
-    for pat in ["src_!", "call_!"] {
-        let spam = pat.repeat(10_000);
+    // ORG-04a: "src_!" / "call_!" with or without trailing unclosed delimiters stay O(N).
+    for (pat, tail) in [("src_!", ""), ("call_!", ""), ("src_!", "{"), ("call_!", "("), ("src_!", "["), ("src_!", "[x]{")] {
+        let mut spam = pat.repeat(10_000);
+        spam.push_str(tail);
         let t0 = Instant::now();
         let objs = parse_objects(spam.as_bytes(), 0, &cfg);
-        assert!(objs.is_empty(), "{pat} should not produce objects");
-        assert!(t0.elapsed().as_millis() < 200, "quadratic on {pat}: {:?}", t0.elapsed());
+        assert!(objs.is_empty(), "{pat}+{tail} should not produce objects");
+        assert!(t0.elapsed().as_millis() < 200, "quadratic on {pat}+{tail}: {:?}", t0.elapsed());
     }
+
+    // ORG-05: find_subslice_cached polls inside long bracket-link descriptions.
+    let mut long_link = String::from("[[x][");
+    for _ in 0..20_000 {
+        long_link.push_str("]a");
+    }
+    long_link.push_str("]]\n");
+    let stop = crate::quit::NativeStop::with_test_signal(std::sync::Arc::new(crate::QuitSignal::new()));
+    let (res, polls) = crate::quit::query_polls::count(Some(3), || {
+        let mut poll = super::OrgPoll::new(Some(&stop));
+        super::objects::parse_objects_in_polled(long_link.as_bytes(), 0, &cfg, false, &mut poll)
+    });
+    assert_eq!(res, Err(super::OrgInterrupted), "chunked find_subslice_cached must observe mid-scan quit");
+    assert_eq!(polls, 3);
 
     // ORG-04b: next_heading_after skips 10,000 intervening src blocks in O(log N).
     let mut doc = String::from("* First\n");
