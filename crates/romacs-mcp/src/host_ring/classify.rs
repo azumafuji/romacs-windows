@@ -2,27 +2,24 @@
 
 use serde_json::Value as Json;
 
-/// Which of an agy harness's settings TEXT, an output record, sets: its mode, its
-/// other options (its model); the latest of each is kept, wherever it came.
-pub(super) fn settings_of(text: &str) -> [bool; 2] {
-    if text.contains("\"sessionUpdate\":\"current_mode_update\"") {
-        return [true, false];
+/// Parse output at most once. Mid-turn settings are retained for reattach
+/// even when no lifecycle event needs to be interpreted.
+pub(super) fn output(text: &str, idle: bool) -> (Option<Json>, [bool; 2]) {
+    let mut mode = text.contains("\"sessionUpdate\":\"current_mode_update\"");
+    let options = !mode && (text.contains("\"sessionUpdate\":\"config_option_update\"")
+        || text.contains("\"id\":\"session/set_config_option:"));
+    let event = out_needs_parse(text, idle);
+    let payload = (options || event).then(|| parse_field(text, "out")).flatten();
+    let mut other = false;
+    if options && let Some(out) = &payload {
+        let config = out.pointer("/params/update/configOptions")
+            .or_else(|| out.pointer("/result/configOptions"))
+            .and_then(Json::as_array);
+        for id in config.into_iter().flatten().filter_map(|option| option.get("id")?.as_str()) {
+            if id == "mode" { mode = true } else { other = true }
+        }
     }
-    let options = (text.contains("\"sessionUpdate\":\"config_option_update\"")
-        || text.contains("\"id\":\"session/set_config_option:"))
-    .then(|| parse_field(text, "out"))
-    .flatten();
-    let ids: Vec<&str> = options
-        .iter()
-        .filter_map(|out| {
-            out.pointer("/params/update/configOptions")
-                .or_else(|| out.pointer("/result/configOptions"))
-        })
-        .filter_map(Json::as_array)
-        .flatten()
-        .filter_map(|option| option.get("id")?.as_str())
-        .collect();
-    [ids.contains(&"mode"), ids.iter().any(|id| *id != "mode")]
+    (if event { payload } else { None }, [mode, other])
 }
 
 pub(super) fn parse_field(text: &str, field: &str) -> Option<Json> {
@@ -30,7 +27,7 @@ pub(super) fn parse_field(text: &str, field: &str) -> Option<Json> {
     doc.as_object_mut()?.remove(field)
 }
 
-pub(super) fn out_needs_parse(text: &str, idle: bool) -> bool {
+fn out_needs_parse(text: &str, idle: bool) -> bool {
     if idle {
         return true;
     }
@@ -109,28 +106,33 @@ pub(super) fn is_turn_end(kind: Option<&str>, method: Option<&str>, payload: &Js
             && (rpc_id_prefix(payload, "turn/start:") || rpc_id_prefix(payload, "session/prompt:")))
 }
 
-pub(super) fn is_handshake_out(
+/// Claude repeats init on later turns. Only its first init belongs in
+/// the handshake. Replies from all harnesses count while idle.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Handshake {
+    FirstInit,
+    LaterInit,
+    Reply,
+    Other,
+}
+
+pub(super) fn handshake_out(
     kind: Option<&str>,
     method: Option<&str>,
     payload: &Json,
     idle: bool,
     saw_init: bool,
-) -> bool {
+) -> Handshake {
     if kind == Some("system") && payload.get("subtype").and_then(Json::as_str) == Some("init") {
-        return !saw_init;
+        return if saw_init { Handshake::LaterInit } else { Handshake::FirstInit };
     }
-    if matches!(kind, Some("control_response" | "thread.started")) && idle {
-        return true;
+    if !idle {
+        return Handshake::Other;
     }
-    if idle
-        && method.is_none()
-        && payload.get("result").is_some()
-        && let Some(id) = payload.get("id")
-        && !id.as_str().is_some_and(|s| s.starts_with("initialize:"))
-    {
-        return true;
-    }
-    false
+    let reply = matches!(kind, Some("control_response" | "thread.started"))
+        || (method.is_none() && payload.get("result").is_some()
+            && payload.get("id").is_some() && !rpc_id_prefix(payload, "initialize:"));
+    if reply { Handshake::Reply } else { Handshake::Other }
 }
 
 pub(super) fn is_handshake_error(payload: &Json) -> bool {
