@@ -1,6 +1,6 @@
 //! Lisp list construction, strict traversal and reads of optional settings.
 use super::Conses;
-use crate::{Result, Value, Vm, quit::KERNEL_CHUNK, registers::Registers};
+use crate::{Result, Value, Vm, prim::Fault, quit::KERNEL_CHUNK, registers::Registers, tails::TailWalk};
 
 impl Conses<'_> {
     /// LIST's elements, or None when it is improper or circular.
@@ -18,6 +18,35 @@ impl Conses<'_> {
             }
         }
         (tail == Value::NIL).then_some(items)
+    }
+
+    /// Count without allocating. The dotted-tail error takes precedence
+    /// at the heap limit, as in `Vm::list_values`.
+    pub(crate) fn checked_list_length(self, list: Value) -> Result<usize> {
+        let (mut tail, mut length, limit) = (list, 0, self.list_limit());
+        while tail != Value::NIL {
+            tail = self.pair(tail)?.1;
+            length += 1;
+            if length > limit {
+                return Err("circular list".into());
+            }
+        }
+        Ok(length)
+    }
+
+    /// A hit ends the search. On a miss both faults name the original list.
+    pub(crate) fn find_in_list(
+        self, list: Value, matches: impl Fn(Value) -> bool,
+    ) -> std::result::Result<Option<Value>, Fault> {
+        let mut tail = list;
+        let mut walk = TailWalk::new(list);
+        while let Some((item, next)) = self.pair_if(tail) {
+            if matches(item) { return Ok(Some(item)); }
+            if walk.cycle(next) { return Err(Fault::Circular(list)); }
+            tail = next;
+        }
+        if tail != Value::NIL { return Err(Fault::Wrong("listp", list)); }
+        Ok(None)
     }
 
     /// Up to MAX items as values or compiler nodes, and the unread tail.

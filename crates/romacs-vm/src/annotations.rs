@@ -125,9 +125,8 @@ impl Vm {
         if let Some(category) = raw.property(Key::CATEGORY) {
             let plist = self.symbol_plist(category)?;
             // GNU category nil, unlike directly stored nil, does not mask aliases/defaults.
-            return Ok(self
-                .annotation_plist(plist, key)?
-                .filter(|v| *v != Value::NIL));
+            let value = self.conses().find_plist_value(plist, |k| k == key)?;
+            return Ok((value != Value::NIL).then_some(value));
         }
         Ok(None)
     }
@@ -139,33 +138,19 @@ impl Vm {
             let (entry, rest) = self.cons_pair(alist)?;
             let (alias_key, aliases) = self.cons_pair(entry)?;
             if alias_key == key {
-                self.annotation_list_length(aliases)?;
+                self.conses().checked_list_length(aliases)?;
                 return Ok(self.list_prefix(aliases));
             }
             alist = rest;
         }
         Err("circular list".into())
     }
-    /// LIST's length, refused as `list_values` refuses a list that is
-    /// improper or circular.
-    pub(super) fn annotation_list_length(&self, list: Value) -> Result<usize> {
-        let (mut tail, mut length, limit) = (list, 0, self.list_limit());
-        while tail != Value::NIL {
-            tail = self.cons_pair(tail)?.1;
-            length += 1;
-            if length > limit {
-                return Err("circular list".into());
-            }
-        }
-        Ok(length)
-    }
     pub(super) fn annotation_resolve(&self, raw: &(impl Plist + ?Sized), key: Value) -> Result<Value> {
         if let Some(v) = self.annotation_base(raw, key)? {
             return Ok(v);
         }
         let (alist, defaults) = self.textget_variables();
-        // Most buffers have neither variable: skip their walks, each of
-        // which would first size the heap for its circularity bound.
+        // Most buffers have neither aliases nor defaults.
         if alist == Value::NIL && defaults == Value::NIL {
             return Ok(Value::NIL);
         }
@@ -174,7 +159,7 @@ impl Vm {
                 return Ok(v);
             }
         }
-        Ok(self.annotation_plist(defaults, key)?.unwrap_or(Value::NIL))
+        self.conses().find_plist_value(defaults, |k| k == key)
     }
     /// `char-property-alias-alist' and `default-text-properties' in the
     /// current buffer, read by their slots: no name is looked up.
