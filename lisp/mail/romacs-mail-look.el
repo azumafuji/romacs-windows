@@ -13,7 +13,7 @@
 
 (require 'cl-lib)
 (require 'subr-x)
-(require 'romacs-icons)
+(require 'romacs-icons-roles)
 (require 'romacs-theme)
 (require 'romacs-ui)
 ;; The selected row's face inherits `hl-line': its background must exist
