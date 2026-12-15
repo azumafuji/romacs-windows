@@ -83,7 +83,7 @@ fn offset_tree_monoid_stress_10k_headlines_and_random_edits() {
     verify_monoid_queries(&tree, &model, &mut q_seed);
 
     // Random edit_remove_and_shift + replace_range fuzzing with monoid invariant checks.
-    for step in 0..300 {
+    for step in 0..2000 {
         let max_pos = model.last().map_or(100, |(p, _)| *p + 100);
         match next(3) {
             0 => {
@@ -148,7 +148,7 @@ fn offset_tree_monoid_stress_10k_headlines_and_random_edits() {
 }
 
 #[test]
-fn index_chunk_split_invariance_and_verbatim_headline_suppression() {
+fn index_chunk_split_invariance_and_gnu_headline_ends_blocks() {
     let doc = concat!(
         "Preamble text.\n\n",
         "* H1\n",
@@ -156,12 +156,11 @@ fn index_chunk_split_invariance_and_verbatim_headline_suppression() {
         ":ID: abc\n",
         ":END:\n",
         "#+begin_src org\n",
-        "* NOT A HEADLINE INSIDE SRC\n",
-        "** ALSO NOT A HEADLINE\n",
+        ",* comma-escaped line inside src\n",
         "#+end_src\n",
         "** H2\n",
         "#+begin_example\n",
-        "* NOT A HEADLINE IN EXAMPLE\n",
+        ",* comma-escaped inside example\n",
         "#+end_example\n",
         "*** H3\n",
         "#+begin_quote\n",
@@ -196,13 +195,23 @@ fn index_chunk_split_invariance_and_verbatim_headline_suppression() {
         assert_eq!(chunked.anchors_vec(), full.anchors_vec(), "chunk_size={chunk_size}");
     }
 
+    // GNU Org rule: unescaped `^\*+ ` ALWAYS starts a headline and ends any unclosed block.
+    let unescaped = "* A\n#+begin_src org\n* B inside src\n#+end_src\n";
+    let mut idx_u = Index::default();
+    idx_u.sync_slice(unescaped.as_bytes());
+    assert_eq!(idx_u.heading_count(), 2);
+    let cfg = Config::default();
+    let elems_u = parse_elements(unescaped.as_bytes(), 0, &cfg);
+    assert_eq!(elems_u.iter().filter(|e| matches!(e.kind, ElementKind::Headline(_))).count(), 2);
+    assert_eq!(elems_u.iter().filter(|e| matches!(e.kind, ElementKind::SrcBlock { .. })).count(), 0);
+
     // Verify O(log N) parent / subtree_end / section_range_at / fontify_window / headings_in_range.
     let h1_pos = doc.find("* H1").unwrap();
     let h2_pos = doc.find("** H2").unwrap();
     let h3_pos = doc.find("*** H3").unwrap();
     let h4_pos = doc.find("* H4").unwrap();
     let src_open = doc.find("#+begin_src").unwrap();
-    let src_mid = doc.find("* NOT A HEADLINE INSIDE SRC").unwrap();
+    let src_mid = doc.find(",* comma-escaped line inside src").unwrap();
     let src_end = doc.find("** H2").unwrap();
 
     let h3 = full.heading_at_or_before(h3_pos + 2).unwrap();
@@ -283,7 +292,7 @@ fn index_incremental_edit_and_sync_fuzz_matches_full_rebuild() {
         usize::try_from(seed % (m.max(1) as u64)).unwrap_or(0)
     };
 
-    for step in 0..300 {
+    for step in 0..2000 {
         let len = text.len();
         let start = next(len + 1);
         let (end, insert) = if next(3) == 0 && start < len {
@@ -579,33 +588,163 @@ fn fontify_runs_covers_all_faces_flags_and_disjoint_invariant() {
 }
 
 #[test]
-fn real_org_news_and_100x_scaling_benchmark() {
-    let path = "/home/thanos/Projects/rust/gnu-emacs-ref/etc/ORG-NEWS";
-    let Ok(org_news) = std::fs::read(path) else {
-        return;
-    };
+fn trailing_whitespace_headlines_never_panic_and_gnu_parity_edge_cases() {
     let cfg = Config::default();
+    for sample in ["* ", "* \n", "* TODO ", "* DONE ", "* [#A] ", "* COMMENT ", "* \t", "**   :tag:"] {
+        let b = sample.as_bytes();
+        let elems = parse_elements(b, 0, &cfg);
+        assert_eq!(elems.len(), 1, "expected 1 headline for {sample:?}");
+        assert!(matches!(elems[0].kind, ElementKind::Headline(_)));
+        assert!(element_at(b, 0, 0, &cfg).is_some());
+        let res = fontify_runs(b, 0, 0..b.len(), &cfg);
+        assert_runs_valid(&res.runs, 0, b.len());
+    }
+
+    // GNU `$a $b$` parses as `$b$` only (no `$` inside body).
+    let dollar = "$a $b$";
+    let objs = parse_objects(dollar.as_bytes(), 0, &cfg);
+    assert_eq!(objs.len(), 1);
+    assert_eq!(&dollar[objs[0].begin..objs[0].end], "$b$");
+
+    // GNU emphasis post-char includes `\`.
+    let bs_emph = "*bold*\\";
+    let e_objs = parse_objects(bs_emph.as_bytes(), 0, &cfg);
+    assert_eq!(e_objs.len(), 1);
+    assert!(matches!(e_objs[0].kind, ObjectKind::Emphasis { kind: EmphasisKind::Bold, .. }));
+
+    // Strict `\end{env}` must be sole non-whitespace content on its closing line.
+    let bad_latex = "\\begin{eq}\nfoo \\end{eq}\n";
+    assert!(!parse_elements(bad_latex.as_bytes(), 0, &cfg).iter().any(|e| matches!(e.kind, ElementKind::LatexEnvironment { .. })));
+
+    // Unicode drawer names and footnote labels.
+    let uni = ":ΔΟΚΙΜΗ:\nbody\n:END:\n\n[fn:σημείωση] note\n\n\nSee [fn:σημείωση].\n";
+    let u_elems = parse_elements(uni.as_bytes(), 0, &cfg);
+    assert!(u_elems.iter().any(|e| matches!(e.kind, ElementKind::Drawer { .. })));
+    assert!(u_elems.iter().any(|e| matches!(e.kind, ElementKind::FootnoteDefinition { .. })));
+    let u_objs = parse_objects(uni.as_bytes(), 0, &cfg);
+    assert!(u_objs.iter().any(|o| matches!(o.kind, ObjectKind::FootnoteReference { label: Some(_), .. })));
+}
+
+#[test]
+fn unclosed_block_at_eof_keeps_edits_in_other_sections_strictly_local() {
+    use std::fmt::Write;
+    let mut doc = String::new();
+    for i in 0..200 {
+        let _ = writeln!(doc, "* Section {i}\nBody paragraph {i}.\n");
+    }
+    doc.push_str("#+begin_src rust\nfn unclosed() {}\n");
+
+    let mut idx = Index::default();
+    idx.sync_slice(doc.as_bytes());
+    assert_eq!(idx.heading_count(), 200);
+
+    // Editing section 0 must touch ONLY section 0 (<256 bytes), NEVER rebuild the whole doc.
+    let edit_at = doc.find("Body paragraph 0").unwrap();
+    doc.replace_range(edit_at..edit_at + 4, "BODY");
+    idx.edit(edit_at, edit_at + 4, 4);
+    let dmg = idx.sync_slice(doc.as_bytes()).unwrap();
+    assert!(dmg.end < 256, "expected strictly local damage despite unclosed EOF block, got {dmg:?}");
+
+    let mut fresh = Index::default();
+    fresh.sync_slice(doc.as_bytes());
+    assert_eq!(idx.anchors_vec(), fresh.anchors_vec());
+
+    // Closing the block at EOF updates only the last section and matches full rebuild.
+    let end = doc.len();
+    doc.push_str("#+end_src\n");
+    idx.edit(end, end, 10);
+    let dmg2 = idx.sync_slice(doc.as_bytes()).unwrap();
+    assert!(dmg2.start > doc.len() / 2, "expected tail-section damage, got {dmg2:?}");
+    let mut fresh2 = Index::default();
+    fresh2.sync_slice(doc.as_bytes());
+    assert_eq!(idx.anchors_vec(), fresh2.anchors_vec());
+}
+
+#[test]
+fn pathological_unclosed_openers_remain_strictly_linear() {
+    let cfg = Config::default();
+    let cases = [
+        ("80KB unclosed \\(", "\\(".repeat(40_000)),
+        ("80KB unclosed [cite:", "[cite:".repeat(13_500)),
+        ("80KB unclosed [[a][", "[[a][".repeat(16_000)),
+        ("80KB unclosed [fn:", "[fn:".repeat(20_000)),
+        ("80KB unclosed  *a", " *a".repeat(27_000)),
+        ("80KB unclosed  $a", " $a".repeat(27_000)),
+        ("80KB unclosed src_a{", "src_a{".repeat(13_500)),
+        ("80KB unclosed x_{", "x_{".repeat(27_000)),
+    ];
+    let mut report = String::from("\n=== PATHOLOGICAL O(N) REGRESSION TIMINGS ===\n");
+    for (label, input) in cases {
+        let start = Instant::now();
+        let objs = parse_objects(input.as_bytes(), 0, &cfg);
+        let dur = start.elapsed();
+        assert!(dur.as_millis() < 250, "{label} took {dur:?} (possible quadratic blowup)");
+        let _ = std::fmt::Write::write_fmt(&mut report, format_args!("  {label:<24}: {dur:?} ({} objs)\n", objs.len()));
+    }
+    let elem_cases = [
+        ("4000 unclosed #+begin_src", "#+begin_src rust\n".repeat(4000)),
+        ("4000 unclosed :DRAWER:", ":DRAWER:\n".repeat(4000)),
+        ("4000 unclosed \\begin{eq}", "\\begin{eq}\n".repeat(4000)),
+        ("4000 orphan #+NAME: x", "#+NAME: x\n".repeat(4000)),
+    ];
+    for (label, input) in elem_cases {
+        let start = Instant::now();
+        let elems = parse_elements(input.as_bytes(), 0, &cfg);
+        let dur = start.elapsed();
+        assert!(dur.as_millis() < 250, "{label} took {dur:?} (possible quadratic blowup)");
+        let _ = std::fmt::Write::write_fmt(&mut report, format_args!("  {label:<24}: {dur:?} ({} elems)\n", elems.len()));
+    }
+    eprint!("{report}");
+}
+
+fn build_synthetic_org_corpus(sections: usize) -> Vec<u8> {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(sections * 300);
+    out.push_str("#+TITLE: Synthetic Org Benchmark\n#+STARTUP: overview\n\n");
+    for i in 0..sections {
+        let stars = match i % 4 { 0 => "*", 1 => "**", 2 => "***", _ => "****" };
+        let _ = writeln!(out, "{stars} TODO [#A] Heading {i} with *bold* and [[https://orgmode.org][Org]] :tag{}:", i % 5);
+        out.push_str("Paragraph with ~code~, =verbatim=, {{{kbd(C-c)}}}, and [fn:1].\n\n");
+        if i % 8 == 0 {
+            out.push_str("#+begin_src rust\nfn demo() -> usize { 42 }\n#+end_src\n\n");
+        }
+        if i % 16 == 0 {
+            out.push_str("| col1 | col2 |\n|------+------|\n| ~a~  | {{{kbd(n)}}} |\n\n");
+        }
+    }
+    out.into_bytes()
+}
+
+#[test]
+fn real_org_news_and_100x_scaling_benchmark() {
+    let cfg = Config::default();
+    let gnu_news = std::env::var_os("ROMACS_GNU_SOURCE")
+        .map(|root| std::path::PathBuf::from(root).join("etc/ORG-NEWS"))
+        .and_then(|p| std::fs::read(p).ok());
+    let (label, corpus, expected_headlines) = match gnu_news {
+        Some(bytes) => ("ORG-NEWS", bytes, 1282u32),
+        None => ("synthetic-1282", build_synthetic_org_corpus(1282), 1282u32),
+    };
 
     let mut idx1 = Index::default();
     let start_1x = Instant::now();
-    idx1.sync_slice(&org_news);
+    idx1.sync_slice(&corpus);
     let dur_sync_1x = start_1x.elapsed();
     idx1.assert_invariants();
-    assert_eq!(idx1.heading_count(), 1282, "ORG-NEWS must have exactly 1,282 headlines");
+    assert_eq!(idx1.heading_count(), expected_headlines);
 
     let start_font_1x = Instant::now();
-    let font1 = fontify_runs(&org_news, 0, 0..org_news.len(), &cfg);
+    let font1 = fontify_runs(&corpus, 0, 0..corpus.len(), &cfg);
     let dur_font_1x = start_font_1x.elapsed();
-    assert_runs_valid(&font1.runs, 0, org_news.len());
-    assert!(!font1.src_blocks.is_empty(), "ORG-NEWS should contain src blocks");
+    assert_runs_valid(&font1.runs, 0, corpus.len());
+    assert!(!font1.src_blocks.is_empty());
     assert!(font1.runs.iter().any(|r| r.face == FaceKind::Link));
     assert!(font1.runs.iter().any(|r| r.face == FaceKind::Code || r.face == FaceKind::Verbatim));
     assert!(font1.runs.iter().any(|r| r.face == FaceKind::Table));
     assert!(font1.runs.iter().any(|r| r.face == FaceKind::Macro));
 
-    // Verify incremental edit parity on real ORG-NEWS.
-    let mut edited = org_news.clone();
-    let insert_at = 200;
+    let mut edited = corpus.clone();
+    let insert_at = 200.min(edited.len());
     let ins = b"\n* Inserted Heading\n#+begin_src rust\nfn f() {}\n#+end_src\n";
     edited.splice(insert_at..insert_at, ins.iter().copied());
     idx1.edit(insert_at, insert_at, ins.len());
@@ -613,16 +752,16 @@ fn real_org_news_and_100x_scaling_benchmark() {
     let mut fresh_edited = Index::default();
     fresh_edited.sync_slice(&edited);
     assert_eq!(idx1.anchors_vec(), fresh_edited.anchors_vec());
-    assert_eq!(idx1.heading_count(), 1283);
+    assert_eq!(idx1.heading_count(), expected_headlines + 1);
 
     eprintln!(
-        "\n=== ORG-NATIVE PURE-RUST BENCHMARK ===\n\
-         1x  ORG-NEWS ({} KB, 1282 headlines): sync={dur_sync_1x:?}, fontify={dur_font_1x:?} ({} runs, {} src blocks)",
-        org_news.len() / 1024,
+        "\n=== ORG-NATIVE PURE-RUST BENCHMARK ({label}) ===\n\
+         1x  ({} KB, {expected_headlines} headlines): sync={dur_sync_1x:?}, fontify={dur_font_1x:?} ({} runs, {} src blocks)",
+        corpus.len() / 1024,
         font1.runs.len(),
         font1.src_blocks.len(),
     );
-    bench_10x_and_100x_org_news(&org_news, &cfg);
+    bench_10x_and_100x_org_news(&corpus, &cfg);
 }
 
 fn bench_10x_and_100x_org_news(org_news: &[u8], cfg: &Config) {

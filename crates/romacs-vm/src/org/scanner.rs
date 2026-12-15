@@ -7,15 +7,18 @@
 
 use std::ops::Range;
 
+use rustc_hash::FxHashSet;
+
 use super::Config;
 use super::elements::{
     AffiliatedKeyword, CheckboxState, Element, ElementKind, GreaterBlockKind, IndexedBlockKind, ListItem,
-    ListKind, PlanningData, find_balanced, find_balanced_bracket, find_subslice, headline_level, is_blank_line,
-    is_block_close, is_clock_line, is_comment_line, is_diary_sexp_line, is_drawer_end, is_fixed_width_line,
-    is_horizontal_rule, is_latex_env_close, is_planning_line, is_table_line, is_table_rule, line_bounds,
-    parse_affiliated_keyword, parse_block_open, parse_drawer_open, parse_footnote_def_start, parse_headline,
-    parse_keyword_line, parse_latex_env_open, parse_list_item_start, skip_indent,
-    starts_with_ignore_ascii_case, trim_end_ws,
+    ListKind, PlanningData, SrcHeader, find_balanced, find_balanced_bracket, find_subslice, headline_level,
+    is_blank_line, is_block_close, is_clock_line, is_comment_line, is_diary_sexp_line, is_drawer_end,
+    is_fixed_width_line, is_horizontal_rule, is_latex_env_close, is_planning_line, is_table_line,
+    is_table_rule, line_bounds, parse_affiliated_keyword, parse_block_open, parse_drawer_open,
+    parse_footnote_def_start, parse_headline, parse_keyword_line, parse_latex_env_open,
+    parse_list_item_start, parse_src_header, skip_indent, split_first_word, starts_with_ignore_ascii_case,
+    trim_end_ws, trimmed_range,
 };
 
 struct LineCtx<'a> {
@@ -50,9 +53,61 @@ impl LineCtx<'_> {
     }
 }
 
+const NO_DRAWER_END: u8 = 1 << 0;
+const NO_DYNAMIC_END: u8 = 1 << 1;
+const NO_ANY_BLOCK_END: u8 = 1 << 2;
+const NO_ANY_LATEX_END: u8 = 1 << 3;
+
+#[derive(Default)]
+struct ScanCache {
+    flags: u8,
+    missing_blocks: FxHashSet<Vec<u8>>,
+    missing_latex: FxHashSet<Vec<u8>>,
+}
+
+impl ScanCache {
+    fn reset(&mut self) {
+        self.flags = 0;
+        self.missing_blocks.clear();
+        self.missing_latex.clear();
+    }
+
+    #[inline]
+    fn has(&self, flag: u8) -> bool {
+        (self.flags & flag) != 0
+    }
+
+    fn block_unclosed(&self, kind: IndexedBlockKind, name: &[u8]) -> bool {
+        if kind == IndexedBlockKind::Dynamic {
+            return self.has(NO_DYNAMIC_END);
+        }
+        self.has(NO_ANY_BLOCK_END)
+            || (!self.missing_blocks.is_empty() && self.missing_blocks.contains(&name.to_ascii_lowercase()))
+    }
+
+    fn mark_block_unclosed(&mut self, kind: IndexedBlockKind, name: &[u8], saw_any: bool) {
+        if kind == IndexedBlockKind::Dynamic {
+            self.flags |= NO_DYNAMIC_END;
+        } else if saw_any {
+            self.missing_blocks.insert(name.to_ascii_lowercase());
+        } else {
+            self.flags |= NO_ANY_BLOCK_END;
+        }
+    }
+
+    fn latex_unclosed(&self, env: &[u8]) -> bool {
+        self.has(NO_ANY_LATEX_END) || (!self.missing_latex.is_empty() && self.missing_latex.contains(env))
+    }
+
+    fn mark_latex_unclosed(&mut self, env: &[u8], saw_any: bool) {
+        if saw_any { self.missing_latex.insert(env.to_vec()); } else { self.flags |= NO_ANY_LATEX_END; }
+    }
+}
+
 /// Parse all top-level Org elements in `bytes` (whose byte 0 maps to buffer offset `base`).
 pub(crate) fn parse_elements(bytes: &[u8], base: usize, cfg: &Config) -> Vec<Element> {
     let mut out = Vec::new();
+    let mut cache = ScanCache::default();
     let mut pos = 0usize;
     let mut after_headline = false;
     while pos < bytes.len() {
@@ -62,10 +117,11 @@ pub(crate) fn parse_elements(bytes: &[u8], base: usize, cfg: &Config) -> Vec<Ele
             after_headline = false;
             continue;
         }
-        let elem = parse_one_element(bytes, pos, base, after_headline, cfg);
-        after_headline = matches!(elem.kind, ElementKind::Headline(_));
-        let next = elem.end.saturating_sub(base);
-        out.push(elem);
+        let next = parse_step(bytes, pos, base, after_headline, cfg, &mut cache, &mut out);
+        after_headline = out.last().is_some_and(|e| matches!(e.kind, ElementKind::Headline(_)));
+        if after_headline {
+            cache.reset();
+        }
         pos = next.max(next_pos);
     }
     out
@@ -148,7 +204,15 @@ fn descend_element(
     }
 }
 
-fn parse_one_element(bytes: &[u8], pos: usize, base: usize, after_headline: bool, cfg: &Config) -> Element {
+fn parse_step(
+    bytes: &[u8],
+    pos: usize,
+    base: usize,
+    after_headline: bool,
+    cfg: &Config,
+    cache: &mut ScanCache,
+    out: &mut Vec<Element>,
+) -> usize {
     let (line_end, next_pos) = line_bounds(bytes, pos);
     let line = &bytes[pos..line_end];
 
@@ -157,31 +221,44 @@ fn parse_one_element(bytes: &[u8], pos: usize, base: usize, after_headline: bool
     {
         let (end_rel, post_blank) = consume_blank_lines(bytes, next_pos);
         hl.pre_blank = post_blank;
-        return plain_elem(ElementKind::Headline(hl), base + pos, base + end_rel, post_blank);
+        out.push(plain_elem(ElementKind::Headline(hl), base + pos, base + end_rel, post_blank));
+        return end_rel;
     }
     if after_headline && is_planning_line(line) {
-        return parse_planning(bytes, pos, line_end, next_pos, base);
+        let elem = parse_planning(bytes, pos, line_end, next_pos, base);
+        let next = elem.end.saturating_sub(base);
+        out.push(elem);
+        return next;
     }
     let (aff_start, post_aff, affiliated) = collect_affiliated(bytes, pos, base);
     let (eff_end, eff_next) = line_bounds(bytes, post_aff);
     let eff_line = &bytes[post_aff..eff_end];
-    let ctx = LineCtx {
-        bytes,
-        base,
-        aff_start,
-        pos: post_aff,
-        line_end: eff_end,
-        next_pos: eff_next,
-        line: eff_line,
-        affiliated: &affiliated,
-    };
-    if let Some(elem) = try_parse_structured(&ctx) {
-        return elem;
-    }
     if post_aff > pos && (post_aff >= bytes.len() || is_blank_line(eff_line) || headline_level(eff_line).is_some()) {
-        return parse_keyword_or_paragraph(bytes, pos, line_end, next_pos, base);
+        return emit_orphan_affiliated(bytes, pos, post_aff, base, out);
     }
-    parse_paragraph(&ctx)
+    let ctx = LineCtx { bytes, base, aff_start, pos: post_aff, line_end: eff_end, next_pos: eff_next, line: eff_line, affiliated: &affiliated };
+    let elem = try_parse_structured(&ctx, cache).unwrap_or_else(|| parse_paragraph(&ctx));
+    let next = elem.end.saturating_sub(base);
+    out.push(elem);
+    next
+}
+
+fn emit_orphan_affiliated(bytes: &[u8], start: usize, end: usize, base: usize, out: &mut Vec<Element>) -> usize {
+    let mut cur = start;
+    while cur < end {
+        let (lend, lnext) = line_bounds(bytes, cur);
+        let (elem_end, post_blank) = if lnext >= end { consume_blank_lines(bytes, lnext) } else { (lnext, 0) };
+        let elem = if let Some((key, value)) = parse_keyword_line(&bytes[cur..lend], base + cur) {
+            plain_elem(ElementKind::Keyword { key, value }, base + cur, base + elem_end, post_blank)
+        } else {
+            let mut p = plain_elem(ElementKind::Paragraph, base + cur, base + elem_end, post_blank);
+            (p.contents_begin, p.contents_end) = (Some(base + cur), Some(base + lnext));
+            p
+        };
+        out.push(elem);
+        cur = elem_end;
+    }
+    cur
 }
 
 fn collect_affiliated(bytes: &[u8], start: usize, base: usize) -> (usize, usize, Vec<AffiliatedKeyword>) {
@@ -196,22 +273,22 @@ fn collect_affiliated(bytes: &[u8], start: usize, base: usize) -> (usize, usize,
     (start, pos, list)
 }
 
-fn try_parse_structured(ctx: &LineCtx<'_>) -> Option<Element> {
+fn try_parse_structured(ctx: &LineCtx<'_>, cache: &mut ScanCache) -> Option<Element> {
     if ctx.pos >= ctx.bytes.len() || is_blank_line(ctx.line) || headline_level(ctx.line).is_some() {
         return None;
     }
     if let Some((kind, name, rest)) = parse_block_open(ctx.line)
-        && let Some(elem) = parse_block(ctx, kind, name, rest)
+        && let Some(elem) = parse_block(ctx, kind, name, rest, cache)
     {
         return Some(elem);
     }
     if let Some((name, is_prop)) = parse_drawer_open(ctx.line)
-        && let Some(elem) = parse_drawer(ctx, name, is_prop)
+        && let Some(elem) = parse_drawer(ctx, name, is_prop, cache)
     {
         return Some(elem);
     }
     if let Some(env) = parse_latex_env_open(ctx.line)
-        && let Some(elem) = parse_latex_env(ctx, env)
+        && let Some(elem) = parse_latex_env(ctx, env, cache)
     {
         return Some(elem);
     }
@@ -262,16 +339,6 @@ fn try_parse_simple_element(ctx: &LineCtx<'_>) -> Option<Element> {
     None
 }
 
-fn parse_keyword_or_paragraph(bytes: &[u8], pos: usize, line_end: usize, next_pos: usize, base: usize) -> Element {
-    let line = &bytes[pos..line_end];
-    if let Some((key, value)) = parse_keyword_line(line, base + pos) {
-        let (end_rel, post_blank) = consume_blank_lines(bytes, next_pos);
-        return plain_elem(ElementKind::Keyword { key, value }, base + pos, base + end_rel, post_blank);
-    }
-    let ctx = LineCtx { bytes, base, aff_start: pos, pos, line_end, next_pos, line, affiliated: &[] };
-    parse_paragraph(&ctx)
-}
-
 fn parse_planning(bytes: &[u8], pos: usize, line_end: usize, next_pos: usize, base: usize) -> Element {
     let line = &bytes[pos..line_end];
     let mut data = PlanningData::default();
@@ -305,23 +372,38 @@ fn scan_planning_timestamp(line: &[u8], start: usize) -> Option<usize> {
     Some(end1)
 }
 
-fn parse_block(ctx: &LineCtx<'_>, kind: IndexedBlockKind, name: &[u8], rest: &[u8]) -> Option<Element> {
+fn parse_block(
+    ctx: &LineCtx<'_>,
+    kind: IndexedBlockKind,
+    name: &[u8],
+    rest: &[u8],
+    cache: &mut ScanCache,
+) -> Option<Element> {
+    if cache.block_unclosed(kind, name) {
+        return None;
+    }
     let mut cur = ctx.next_pos;
-    let (mut body_end, mut after_close) = (None, ctx.next_pos);
+    let (mut body_end, mut after_close, mut saw_any_end) = (None, ctx.next_pos, false);
     while cur < ctx.bytes.len() {
         let (lend, lnext) = line_bounds(ctx.bytes, cur);
         let line = &ctx.bytes[cur..lend];
+        if headline_level(line).is_some() {
+            break;
+        }
         if is_block_close(line, kind, name) {
             body_end = Some(cur);
             after_close = lnext;
             break;
         }
-        if !kind.is_verbatim() && headline_level(line).is_some() {
-            return None;
+        if !saw_any_end && starts_with_ignore_ascii_case(&line[skip_indent(line)..], b"#+end_") {
+            saw_any_end = true;
         }
         cur = lnext;
     }
-    let body_end = body_end?;
+    let Some(body_end) = body_end else {
+        cache.mark_block_unclosed(kind, name, saw_any_end);
+        return None;
+    };
     let (end_rel, post_blank) = consume_blank_lines(ctx.bytes, after_close);
     let (elem_kind, contents) = build_block_kind(ctx, kind, name, rest, body_end);
     Some(ctx.elem(elem_kind, end_rel, contents, post_blank))
@@ -369,78 +451,10 @@ fn build_block_kind(
     }
 }
 
-fn trimmed_range(s: &[u8], base: usize) -> Option<Range<usize>> {
-    let lead = skip_indent(s);
-    let trimmed = trim_end_ws(&s[lead..]);
-    (!trimmed.is_empty()).then(|| (base + lead)..(base + lead + trimmed.len()))
-}
-
-struct SrcHeader {
-    language: Option<Range<usize>>,
-    switches: Option<Range<usize>>,
-    parameters: Option<Range<usize>>,
-    preserve_indent: bool,
-}
-
-fn parse_src_header(rest: &[u8], rest_base: usize) -> SrcHeader {
-    let (language, after_lang) = split_first_word(rest, rest_base);
-    let Some(tail_range) = after_lang else {
-        return SrcHeader { language, switches: None, parameters: None, preserve_indent: false };
-    };
-    let tail = &rest[(tail_range.start - rest_base)..(tail_range.end - rest_base)];
-    let (mut cur, mut sw_end, mut preserve_indent) = (0usize, 0usize, false);
-    while cur < tail.len() {
-        let tok_start = cur + skip_indent(&tail[cur..]);
-        if tok_start >= tail.len() {
-            break;
-        }
-        let sub = &tail[tok_start..];
-        let tok_len = if sub.starts_with(b"-i") && is_token_boundary(sub, 2) {
-            preserve_indent = true;
-            2
-        } else if (sub.starts_with(b"-r") || sub.starts_with(b"-k") || sub.starts_with(b"-n") || sub.starts_with(b"+n"))
-            && is_token_boundary(sub, 2)
-        {
-            2
-        } else if sub.starts_with(b"-l") && sub.get(2) == Some(&b' ') {
-            if let Some(q1) = memchr::memchr(b'"', &sub[3..])
-                && let Some(q2) = memchr::memchr(b'"', &sub[3 + q1 + 1..])
-            {
-                3 + q1 + 1 + q2 + 1
-            } else {
-                break;
-            }
-        } else {
-            break;
-        };
-        cur = tok_start + tok_len;
-        sw_end = cur;
+fn parse_drawer(ctx: &LineCtx<'_>, name: &[u8], is_prop: bool, cache: &mut ScanCache) -> Option<Element> {
+    if cache.has(NO_DRAWER_END) {
+        return None;
     }
-    let switches = (sw_end > 0).then(|| tail_range.start..(tail_range.start + sw_end));
-    let param_start = sw_end + skip_indent(&tail[sw_end..]);
-    let parameters = (param_start < tail.len()).then(|| (tail_range.start + param_start)..tail_range.end);
-    SrcHeader { language, switches, parameters, preserve_indent }
-}
-
-#[inline]
-fn is_token_boundary(s: &[u8], idx: usize) -> bool {
-    idx == s.len() || matches!(s[idx], b' ' | b'\t')
-}
-
-fn split_first_word(s: &[u8], base: usize) -> (Option<Range<usize>>, Option<Range<usize>>) {
-    let lead = skip_indent(s);
-    let trimmed = trim_end_ws(&s[lead..]);
-    if trimmed.is_empty() {
-        return (None, None);
-    }
-    let word_end = trimmed.iter().position(|&b| matches!(b, b' ' | b'\t')).unwrap_or(trimmed.len());
-    let first = (base + lead)..(base + lead + word_end);
-    let rest_skip = word_end + skip_indent(&trimmed[word_end..]);
-    let rest = (rest_skip < trimmed.len()).then(|| (base + lead + rest_skip)..(base + lead + trimmed.len()));
-    (Some(first), rest)
-}
-
-fn parse_drawer(ctx: &LineCtx<'_>, name: &[u8], is_prop: bool) -> Option<Element> {
     let mut cur = ctx.next_pos;
     let (mut body_end, mut after_close) = (None, ctx.next_pos);
     let mut props = Vec::new();
@@ -453,14 +467,17 @@ fn parse_drawer(ctx: &LineCtx<'_>, name: &[u8], is_prop: bool) -> Option<Element
             break;
         }
         if headline_level(line).is_some() {
-            return None;
+            break;
         }
         if is_prop && let Some(prop) = parse_node_property(line, ctx.base + cur, ctx.base + lnext) {
             props.push(prop);
         }
         cur = lnext;
     }
-    let body_end = body_end?;
+    let Some(body_end) = body_end else {
+        cache.flags |= NO_DRAWER_END;
+        return None;
+    };
     let (end_rel, post_blank) = consume_blank_lines(ctx.bytes, after_close);
     let kind = if is_prop {
         ElementKind::PropertyDrawer { properties: props }
@@ -494,25 +511,32 @@ fn parse_node_property(line: &[u8], line_start: usize, line_next: usize) -> Opti
     ))
 }
 
-fn parse_latex_env(ctx: &LineCtx<'_>, env: &[u8]) -> Option<Element> {
-    let name_start = ctx.base + ctx.pos + skip_indent(ctx.line) + 7;
-    let mut after_close = is_latex_env_close(ctx.line, env).then_some(ctx.next_pos);
-    if after_close.is_none() {
-        let mut cur = ctx.next_pos;
-        while cur < ctx.bytes.len() {
-            let (lend, lnext) = line_bounds(ctx.bytes, cur);
-            let line = &ctx.bytes[cur..lend];
-            if is_latex_env_close(line, env) {
-                after_close = Some(lnext);
-                break;
-            }
-            if headline_level(line).is_some() {
-                return None;
-            }
-            cur = lnext;
-        }
+fn parse_latex_env(ctx: &LineCtx<'_>, env: &[u8], cache: &mut ScanCache) -> Option<Element> {
+    if cache.latex_unclosed(env) {
+        return None;
     }
-    let close_end = after_close?;
+    let name_start = ctx.base + ctx.pos + skip_indent(ctx.line) + 7;
+    let (mut after_close, mut saw_any_end) = (None, false);
+    let mut cur = ctx.next_pos;
+    while cur < ctx.bytes.len() {
+        let (lend, lnext) = line_bounds(ctx.bytes, cur);
+        let line = &ctx.bytes[cur..lend];
+        if is_latex_env_close(line, env) {
+            after_close = Some(lnext);
+            break;
+        }
+        if headline_level(line).is_some() {
+            break;
+        }
+        if !saw_any_end && line[skip_indent(line)..].starts_with(b"\\end{") {
+            saw_any_end = true;
+        }
+        cur = lnext;
+    }
+    let Some(close_end) = after_close else {
+        cache.mark_latex_unclosed(env, saw_any_end);
+        return None;
+    };
     let (end_rel, post_blank) = consume_blank_lines(ctx.bytes, close_end);
     let kind = ElementKind::LatexEnvironment {
         name: name_start..(name_start + env.len()),
@@ -662,38 +686,23 @@ fn parse_footnote_def(bytes: &[u8], pos: usize, base: usize) -> Element {
     let (first_end, first_next) = line_bounds(bytes, pos);
     let label_rel = parse_footnote_def_start(&bytes[pos..first_end]).unwrap_or(0..0);
     let label = (base + pos + label_rel.start)..(base + pos + label_rel.end);
-    let mut cur = first_next;
-    let mut blank_run = 0usize;
-    let mut content_end = first_next;
+    let (mut cur, mut blank_run, mut content_end) = (first_next, 0usize, first_next);
     while cur < bytes.len() {
         let (lend, lnext) = line_bounds(bytes, cur);
         let l = &bytes[cur..lend];
         if is_blank_line(l) {
             blank_run += 1;
-            if blank_run >= 2 {
-                break;
-            }
+            if blank_run >= 2 { break; }
             cur = lnext;
             continue;
         }
-        if headline_level(l).is_some() || parse_footnote_def_start(l).is_some() {
-            break;
-        }
-        blank_run = 0;
-        content_end = lnext;
-        cur = lnext;
+        if headline_level(l).is_some() || parse_footnote_def_start(l).is_some() { break; }
+        (blank_run, content_end, cur) = (0, lnext, lnext);
     }
     let (end_rel, post_blank) = consume_blank_lines(bytes, content_end);
-    Element {
-        kind: ElementKind::FootnoteDefinition { label },
-        begin: base + pos,
-        end: base + end_rel,
-        post_affiliated: base + pos,
-        contents_begin: Some(base + pos + label_rel.end + 1),
-        contents_end: Some(base + content_end),
-        post_blank,
-        affiliated: Vec::new(),
-    }
+    let mut elem = plain_elem(ElementKind::FootnoteDefinition { label }, base + pos, base + end_rel, post_blank);
+    (elem.contents_begin, elem.contents_end) = (Some(base + pos + label_rel.end + 1), Some(base + content_end));
+    elem
 }
 
 fn parse_clock(ctx: &LineCtx<'_>) -> Element {

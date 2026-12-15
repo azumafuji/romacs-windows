@@ -1,9 +1,10 @@
 //! Streaming chunk-aware Org-mode structural index backed by an augmented
 //! [`OffsetTree`].
 //!
-//! Tracks every Org headline (outside verbatim blocks) and every top-level
-//! multi-line block/drawer/footnote-def opening in byte offsets, without ever
-//! copying the full document into a contiguous `String`.
+//! Tracks every Org headline (`^\*+ `, which in GNU Org always begins a
+//! headline and terminates any unclosed block/drawer/LaTeX environment) and
+//! every top-level multi-line block/drawer/footnote-def opening in byte
+//! offsets, without ever copying the full document into a contiguous `String`.
 #![forbid(unsafe_code)]
 
 use std::ops::Range;
@@ -58,9 +59,10 @@ impl Summary<Anchor> for OrgSummary {
 /// Kind of structural anchor stored in [`Index`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) enum AnchorKind {
-    /// Org headline (`^\*+ `) outside verbatim blocks.
-    /// `line_end_rel` is the byte length of the headline line excluding `\n`.
-    Headline { level: u8, line_end_rel: u32 },
+    /// Org headline (`^\*+ `). `has_unclosed` records whether this headline's
+    /// section contains an unclosed block/drawer/LaTeX opener, keeping
+    /// incremental resyncs strictly bounded to one section.
+    Headline { level: u8, has_unclosed: bool, line_end_rel: u32 },
     /// Top-level multi-line block, drawer, LaTeX environment, or footnote definition.
     /// `end_rel` is the byte span from opening line start to closing line's next-line start.
     BlockOpen { kind: IndexedBlockKind, end_rel: u32 },
@@ -76,7 +78,7 @@ impl Anchor {
     #[inline]
     pub(crate) fn headline(level: u8, line_end_rel: usize) -> Self {
         let clamped = u32::try_from(line_end_rel).unwrap_or(u32::MAX);
-        Self { kind: AnchorKind::Headline { level, line_end_rel: clamped } }
+        Self { kind: AnchorKind::Headline { level, has_unclosed: false, line_end_rel: clamped } }
     }
 
     #[inline]
@@ -95,6 +97,21 @@ impl Anchor {
         match self.kind {
             AnchorKind::Headline { level, .. } => Some(level),
             AnchorKind::BlockOpen { .. } => None,
+        }
+    }
+
+    #[inline]
+    const fn headline_has_unclosed(self) -> bool {
+        matches!(self.kind, AnchorKind::Headline { has_unclosed: true, .. })
+    }
+
+    #[inline]
+    const fn with_unclosed(self, flag: bool) -> Self {
+        match self.kind {
+            AnchorKind::Headline { level, line_end_rel, .. } => {
+                Self { kind: AnchorKind::Headline { level, has_unclosed: flag, line_end_rel } }
+            }
+            AnchorKind::BlockOpen { .. } => self,
         }
     }
 
@@ -132,7 +149,7 @@ pub(crate) struct Index {
     dirty: Option<Range<usize>>,
     len: usize,
     built: bool,
-    has_unclosed: bool,
+    preamble_has_unclosed: bool,
 }
 
 impl Index {
@@ -177,10 +194,10 @@ impl Index {
         };
         let mut dmg_start = start;
         let mut dmg_end = new_end;
-        // Expand damage to cover any anchor whose span intersects `start..end`.
         self.expand_damage_for_anchor(start, &shift, &mut dmg_start, &mut dmg_end);
         if end > start {
             self.expand_damage_for_anchor(end, &shift, &mut dmg_start, &mut dmg_end);
+            self.expand_damage_for_merged_unclosed(start, end, &shift, &mut dmg_end);
         }
         self.anchors.edit_remove_and_shift(start, end, inserted);
         self.dirty = Some(match self.dirty.take() {
@@ -209,10 +226,29 @@ impl Index {
         }
     }
 
+    /// If `start..end` crosses into a later section that had an unclosed opener,
+    /// extend damage to that section's end so the merged section updates its flag.
+    fn expand_damage_for_merged_unclosed(
+        &self,
+        start: usize,
+        end: usize,
+        shift: &impl Fn(usize) -> usize,
+        dmg_end: &mut usize,
+    ) {
+        let h_start = self.heading_at_or_before(start).map(|h| h.idx);
+        let Some(h_end) = self.heading_at_or_before(end) else { return };
+        if Some(h_end.idx) != h_start
+            && self.anchors.get(h_end.idx).is_some_and(|(_, a)| a.headline_has_unclosed())
+        {
+            let sec_end = self.section_range_at(h_end.beg, self.len).end;
+            *dmg_end = (*dmg_end).max(shift(sec_end));
+        }
+    }
+
     /// Synchronize the index with a document of `len_bytes` read via streaming chunks.
     ///
-    /// Returns the byte range whose structural/visual context changed, or `None`
-    /// when already up to date.
+    /// Incremental syncs are strictly bounded by the enclosing headline section
+    /// (typically 1 line, or at most one section if it holds an unclosed block).
     pub(crate) fn sync(
         &mut self,
         len_bytes: usize,
@@ -224,12 +260,22 @@ impl Index {
         let dirty = self.dirty.take()?;
         let clamped_start = dirty.start.min(len_bytes);
         let clamped_end = dirty.end.min(len_bytes);
-        if self.has_unclosed {
-            return Some(self.rebuild(len_bytes, for_each_chunk));
+        let (scan_from, replace_lo, mut full_section) =
+            if let Some((s_from, s_lo)) = self.enclosing_unclosed_section(clamped_start) {
+                (s_from, s_lo, true)
+            } else {
+                let (s_from, s_lo) = self.pick_scan_start(clamped_start, for_each_chunk);
+                (s_from, s_lo, false)
+            };
+        if !full_section
+            && let Some(h_end) = self.heading_at_or_before(clamped_end)
+            && h_end.beg >= scan_from
+            && self.anchors.get(h_end.idx).is_some_and(|(_, a)| a.headline_has_unclosed())
+        {
+            full_section = true;
         }
-        let (scan_from, replace_lo) = self.pick_scan_start(clamped_start, for_each_chunk);
         let after_idx = self.anchors.partition_point_le(clamped_end);
-        Some(self.sync_local(len_bytes, scan_from, replace_lo, clamped_end, after_idx, for_each_chunk))
+        Some(self.sync_local(len_bytes, scan_from, replace_lo, clamped_end, after_idx, full_section, for_each_chunk))
     }
 
     /// Convenience wrapper over [`Self::sync`] for a contiguous byte slice.
@@ -237,6 +283,25 @@ impl Index {
         self.sync(bytes.len(), &mut |range, visit| {
             let _ = visit(&bytes[range]);
         })
+    }
+
+    fn enclosing_unclosed_section(&self, dirty_start: usize) -> Option<(usize, usize)> {
+        let Some(h) = self.heading_at_or_before(dirty_start) else {
+            return self.preamble_has_unclosed.then_some((0, 0));
+        };
+        if h.beg == dirty_start && h.beg > 0 {
+            if let Some(prev_h) = self.heading_at_or_before(h.beg - 1) {
+                if self.anchors.get(prev_h.idx).is_some_and(|(_, a)| a.headline_has_unclosed()) {
+                    return Some((prev_h.beg, prev_h.idx));
+                }
+            } else if self.preamble_has_unclosed {
+                return Some((0, 0));
+            }
+        }
+        if self.anchors.get(h.idx).is_some_and(|(_, a)| a.headline_has_unclosed()) {
+            return Some((h.beg, h.idx));
+        }
+        None
     }
 
     fn pick_scan_start(&self, dirty_start: usize, for_each_chunk: &mut ChunkReader<'_>) -> (usize, usize) {
@@ -259,6 +324,7 @@ impl Index {
         }
     }
 
+    #[expect(clippy::too_many_arguments, reason = "Internal sync_local passes explicit window coordinates")]
     fn sync_local(
         &mut self,
         len_bytes: usize,
@@ -266,6 +332,7 @@ impl Index {
         replace_lo: usize,
         dirty_end: usize,
         after_idx: usize,
+        full_section: bool,
         for_each_chunk: &mut ChunkReader<'_>,
     ) -> Range<usize> {
         let mut scanner = LineScanner::new();
@@ -275,7 +342,7 @@ impl Index {
         let mut min_stop = dirty_end;
 
         stream_lines(scan_from, len_bytes, for_each_chunk, |line_start, line, next_start| {
-            if line_start > dirty_end && scanner.is_normal() {
+            if line_start > dirty_end {
                 while let Some((p, a)) = self.anchors.get(next_old_idx) {
                     if p >= line_start {
                         break;
@@ -284,9 +351,19 @@ impl Index {
                     next_old_idx += 1;
                 }
                 if line_start >= min_stop {
-                    stop_at = Some(line_start);
-                    replace_hi = next_old_idx;
-                    return false;
+                    if headline_level(line).is_some() {
+                        if !scanner.is_normal() {
+                            scanner.mark_unclosed();
+                        }
+                        stop_at = Some(line_start);
+                        replace_hi = next_old_idx;
+                        return false;
+                    }
+                    if !full_section && scanner.is_normal() {
+                        stop_at = Some(line_start);
+                        replace_hi = next_old_idx;
+                        return false;
+                    }
                 }
             }
             scanner.feed_line(line_start, line, next_start);
@@ -297,13 +374,33 @@ impl Index {
             scanner.finish_eof();
             replace_hi = self.anchors.len();
         }
-        if scanner.saw_unclosed {
-            self.has_unclosed = true;
-        }
+        let initial_unclosed = scanner.initial_section_unclosed;
         let damage_end = stop_at.unwrap_or(len_bytes);
         let new_items = scanner.into_anchors();
         let _ = self.anchors.replace_range(replace_lo..replace_hi, new_items);
+        self.apply_initial_unclosed(scan_from, replace_lo, initial_unclosed);
         scan_from..damage_end
+    }
+
+    fn apply_initial_unclosed(&mut self, scan_from: usize, replace_lo: usize, initial_unclosed: bool) {
+        if scan_from == 0 {
+            self.preamble_has_unclosed = initial_unclosed;
+            return;
+        }
+        if !initial_unclosed {
+            return;
+        }
+        if let Some((idx, pos, &anchor)) = self.anchors.find_prev_where(
+            replace_lo,
+            |s| s.heading_count > 0,
+            |a| a.is_headline(),
+        ) {
+            if !anchor.headline_has_unclosed() {
+                let _ = self.anchors.replace_range(idx..(idx + 1), vec![(pos, anchor.with_unclosed(true))]);
+            }
+        } else {
+            self.preamble_has_unclosed = true;
+        }
     }
 
     fn rebuild(&mut self, len_bytes: usize, for_each_chunk: &mut ChunkReader<'_>) -> Range<usize> {
@@ -313,7 +410,7 @@ impl Index {
             true
         });
         scanner.finish_eof();
-        self.has_unclosed = scanner.saw_unclosed;
+        self.preamble_has_unclosed = scanner.initial_section_unclosed;
         self.anchors = OffsetTree::from_sorted(scanner.into_anchors());
         self.len = len_bytes;
         self.built = true;
@@ -393,7 +490,6 @@ impl Index {
                 })
                 .map_or(doc_len, |(_, pos, _)| pos),
         };
-        // Handle headline right at index 0 when search_after is None.
         let end = if search_after.is_none()
             && let Some((pos, a)) = self.anchors.get(0)
             && a.is_headline()
@@ -410,8 +506,7 @@ impl Index {
     pub(crate) fn fontify_window(&self, beg: usize, end: usize, doc_len: usize) -> Range<usize> {
         let beg = beg.min(doc_len);
         let end = end.clamp(beg, doc_len);
-        let mut win_start = beg;
-        let mut win_end = end;
+        let (mut win_start, mut win_end) = (beg, end);
 
         let lo = self.anchors.partition_point_le(beg);
         if let Some(prev_idx) = lo.checked_sub(1)
@@ -466,7 +561,7 @@ impl Index {
 #[inline]
 fn heading_info(idx: usize, beg: usize, anchor: Anchor) -> Option<HeadingInfo> {
     match anchor.kind {
-        AnchorKind::Headline { level, line_end_rel } => Some(HeadingInfo {
+        AnchorKind::Headline { level, line_end_rel, .. } => Some(HeadingInfo {
             idx,
             beg,
             level,
@@ -481,12 +576,10 @@ fn find_line_start(floor: usize, pos: usize, for_each_chunk: &mut ChunkReader<'_
     if pos <= floor {
         return floor;
     }
-    let mut step = 4096usize;
-    let mut hi = pos;
+    let (mut step, mut hi) = (4096usize, pos);
     while hi > floor {
         let lo = hi.saturating_sub(step).max(floor);
-        let mut last_nl: Option<usize> = None;
-        let mut cursor = lo;
+        let (mut last_nl, mut cursor) = (None, lo);
         for_each_chunk(lo..hi, &mut |chunk| {
             if let Some(rel) = memchr::memrchr(b'\n', chunk) {
                 last_nl = Some(cursor + rel);
@@ -514,9 +607,7 @@ fn stream_lines(
         return;
     }
     let mut carry: Vec<u8> = Vec::new();
-    let mut line_start = start;
-    let mut cursor = start;
-    let mut stopped = false;
+    let (mut line_start, mut cursor, mut stopped) = (start, start, false);
 
     for_each_chunk(start..len, &mut |chunk| {
         if stopped || chunk.is_empty() {
@@ -565,31 +656,26 @@ fn stream_lines(
 
 enum OpenState {
     Normal,
-    InBlock {
-        open_pos: usize,
-        kind: IndexedBlockKind,
-        name: Vec<u8>,
-        saved_headlines: Vec<(usize, Anchor)>,
-    },
-    InDrawer {
-        open_pos: usize,
-        is_property: bool,
-    },
-    InLatex {
-        open_pos: usize,
-        env: Vec<u8>,
-    },
+    InBlock { open_pos: usize, kind: IndexedBlockKind, name: Vec<u8> },
+    InDrawer { open_pos: usize, is_property: bool },
+    InLatex { open_pos: usize, env: Vec<u8> },
 }
 
 struct LineScanner {
     state: OpenState,
     anchors: Vec<(usize, Anchor)>,
-    saw_unclosed: bool,
+    cur_headline_idx: Option<usize>,
+    initial_section_unclosed: bool,
 }
 
 impl LineScanner {
     fn new() -> Self {
-        Self { state: OpenState::Normal, anchors: Vec::new(), saw_unclosed: false }
+        Self {
+            state: OpenState::Normal,
+            anchors: Vec::new(),
+            cur_headline_idx: None,
+            initial_section_unclosed: false,
+        }
     }
 
     #[inline]
@@ -597,23 +683,31 @@ impl LineScanner {
         matches!(self.state, OpenState::Normal)
     }
 
+    fn mark_unclosed(&mut self) {
+        if let Some(i) = self.cur_headline_idx {
+            self.anchors[i].1 = self.anchors[i].1.with_unclosed(true);
+        } else {
+            self.initial_section_unclosed = true;
+        }
+    }
+
     fn feed_line(&mut self, line_start: usize, line: &[u8], next_start: usize) {
-        match &mut self.state {
+        if let Some(level) = headline_level(line) {
+            if !self.is_normal() {
+                self.mark_unclosed();
+                self.state = OpenState::Normal;
+            }
+            self.cur_headline_idx = Some(self.anchors.len());
+            self.anchors.push((line_start, Anchor::headline(level, line.len())));
+            return;
+        }
+        match &self.state {
             OpenState::Normal => self.feed_normal(line_start, line, next_start),
-            OpenState::InBlock { open_pos, kind, name, saved_headlines } => {
+            OpenState::InBlock { open_pos, kind, name } => {
                 if is_block_close(line, *kind, name) {
-                    let pos = *open_pos;
-                    let k = *kind;
+                    let (pos, k) = (*open_pos, *kind);
                     self.anchors.push((pos, Anchor::block_open(k, next_start - pos)));
                     self.state = OpenState::Normal;
-                } else if kind.is_verbatim() {
-                    if let Some(level) = headline_level(line) {
-                        saved_headlines.push((line_start, Anchor::headline(level, line.len())));
-                    }
-                } else if let Some(level) = headline_level(line) {
-                    self.saw_unclosed = true;
-                    self.state = OpenState::Normal;
-                    self.anchors.push((line_start, Anchor::headline(level, line.len())));
                 }
             }
             OpenState::InDrawer { open_pos, is_property } => {
@@ -626,10 +720,6 @@ impl LineScanner {
                     };
                     self.anchors.push((pos, Anchor::block_open(k, next_start - pos)));
                     self.state = OpenState::Normal;
-                } else if let Some(level) = headline_level(line) {
-                    self.saw_unclosed = true;
-                    self.state = OpenState::Normal;
-                    self.anchors.push((line_start, Anchor::headline(level, line.len())));
                 }
             }
             OpenState::InLatex { open_pos, env } => {
@@ -638,10 +728,6 @@ impl LineScanner {
                     self.anchors
                         .push((pos, Anchor::block_open(IndexedBlockKind::LatexEnv, next_start - pos)));
                     self.state = OpenState::Normal;
-                } else if let Some(level) = headline_level(line) {
-                    self.saw_unclosed = true;
-                    self.state = OpenState::Normal;
-                    self.anchors.push((line_start, Anchor::headline(level, line.len())));
                 }
             }
         }
@@ -649,12 +735,6 @@ impl LineScanner {
 
     fn feed_normal(&mut self, line_start: usize, line: &[u8], next_start: usize) {
         let Some(&b0) = line.first() else { return };
-        if b0 == b'*' {
-            if let Some(level) = headline_level(line) {
-                self.anchors.push((line_start, Anchor::headline(level, line.len())));
-            }
-            return;
-        }
         if b0 == b'[' {
             if parse_footnote_def_start(line).is_some() {
                 self.anchors.push((
@@ -676,12 +756,7 @@ impl LineScanner {
         match first_non_ws {
             b'#' => {
                 if let Some((kind, name, _)) = parse_block_open(line) {
-                    self.state = OpenState::InBlock {
-                        open_pos: line_start,
-                        kind,
-                        name: name.to_vec(),
-                        saved_headlines: Vec::new(),
-                    };
+                    self.state = OpenState::InBlock { open_pos: line_start, kind, name: name.to_vec() };
                 }
             }
             b':' => {
@@ -706,16 +781,9 @@ impl LineScanner {
     }
 
     fn finish_eof(&mut self) {
-        let prev = std::mem::replace(&mut self.state, OpenState::Normal);
-        match prev {
-            OpenState::Normal => {}
-            OpenState::InBlock { saved_headlines, .. } => {
-                self.saw_unclosed = true;
-                self.anchors.extend(saved_headlines);
-            }
-            OpenState::InDrawer { .. } | OpenState::InLatex { .. } => {
-                self.saw_unclosed = true;
-            }
+        if !self.is_normal() {
+            self.mark_unclosed();
+            self.state = OpenState::Normal;
         }
     }
 

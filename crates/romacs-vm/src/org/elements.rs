@@ -24,14 +24,6 @@ pub(crate) enum IndexedBlockKind {
     LatexEnv,
 }
 
-impl IndexedBlockKind {
-    /// True for verbatim/comment blocks where `* ` lines are not Org headlines.
-    #[inline]
-    pub(crate) const fn is_verbatim(self) -> bool {
-        matches!(self, Self::Src | Self::Example | Self::Export | Self::Comment)
-    }
-}
-
 /// Greater block subtype (blocks whose contents are parsed as Org elements).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GreaterBlockKind {
@@ -303,6 +295,7 @@ pub(crate) fn parse_headline(line: &[u8], line_start: usize, cfg: &Config) -> Op
         }
     }
     let (title_end_rel, tags, tag_ranges) = parse_headline_tags(line, cur, line_start);
+    let title_end_rel = title_end_rel.max(cur);
     let trimmed_end = trim_end_ws(&line[cur..title_end_rel]).len() + cur;
     Some(HeadlineData {
         level,
@@ -360,7 +353,7 @@ fn parse_headline_tags(line: &[u8], title_start: usize, base: usize) -> (usize, 
     let trimmed = trim_end_ws(line);
     let end = trimmed.len();
     if end < title_start + 3 || trimmed[end - 1] != b':' {
-        return (end, None, Vec::new());
+        return (end.max(title_start), None, Vec::new());
     }
     let mut i = end - 1;
     let mut colon_positions = vec![i];
@@ -457,7 +450,20 @@ pub(crate) fn is_block_close(line: &[u8], kind: IndexedBlockKind, name: &[u8]) -
     trimmed[6..].eq_ignore_ascii_case(name)
 }
 
-/// Match `^[ \t]*:[A-Za-z0-9_-]+:[ \t]*$` (excluding `:END:`).
+/// True when `bytes` is a non-empty identifier of Unicode alphanumerics, `-`, or `_`.
+#[inline]
+pub(crate) fn is_word_ident(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    if bytes.is_ascii() {
+        return bytes.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    }
+    std::str::from_utf8(bytes)
+        .is_ok_and(|s| s.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_'))
+}
+
+/// Match `^[ \t]*:[[:alnum:]_-]+:[ \t]*$` (excluding `:END:`).
 /// Returns `(name_without_colons, is_property_drawer)`.
 pub(crate) fn parse_drawer_open(line: &[u8]) -> Option<(&[u8], bool)> {
     let trimmed = trim_end_ws(&line[skip_indent(line)..]);
@@ -465,9 +471,7 @@ pub(crate) fn parse_drawer_open(line: &[u8]) -> Option<(&[u8], bool)> {
         return None;
     }
     let name = &trimmed[1..trimmed.len() - 1];
-    if name.eq_ignore_ascii_case(b"end")
-        || !name.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
+    if name.eq_ignore_ascii_case(b"end") || !is_word_ident(name) {
         return None;
     }
     Some((name, name.eq_ignore_ascii_case(b"properties")))
@@ -491,28 +495,21 @@ pub(crate) fn parse_latex_env_open(line: &[u8]) -> Option<&[u8]> {
     Some(name)
 }
 
-/// True when `line` contains `\end{env}` with only trailing whitespace.
+/// True when `line` is solely `\end{env}` with optional surrounding horizontal whitespace.
 pub(crate) fn is_latex_env_close(line: &[u8], env: &[u8]) -> bool {
     let trimmed = trim_end_ws(&line[skip_indent(line)..]);
-    let Some(pos) = find_subslice(trimmed, b"\\end{") else { return false };
-    let after = &trimmed[pos + 5..];
+    let Some(after) = trimmed.strip_prefix(b"\\end{") else { return false };
     after.len() == env.len() + 1 && &after[..env.len()] == env && after[env.len()] == b'}'
 }
 
-/// Match footnote definition at column 0: `^\[fn:[-_A-Za-z0-9]+\]`.
+/// Match footnote definition at column 0: `^\[fn:[[:alnum:]_-]+\]`.
 pub(crate) fn parse_footnote_def_start(line: &[u8]) -> Option<Range<usize>> {
     if !line.starts_with(b"[fn:") {
         return None;
     }
     let close = memchr::memchr(b']', &line[4..])?;
-    if close == 0 {
-        return None;
-    }
     let label = &line[4..4 + close];
-    if !label.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
-        return None;
-    }
-    Some(4..4 + close)
+    is_word_ident(label).then_some(4..4 + close)
 }
 
 /// Match `^[ \t]*#+KEY: VALUE` or dual `^[ \t]*#+KEY[OPT]: VALUE`.
@@ -702,6 +699,77 @@ pub(crate) fn find_balanced(bytes: &[u8], open: usize, open_ch: u8, close_ch: u8
         }
     }
     None
+}
+
+/// Parsed header of a `#+begin_src` line.
+pub(crate) struct SrcHeader {
+    pub(crate) language: Option<Range<usize>>,
+    pub(crate) switches: Option<Range<usize>>,
+    pub(crate) parameters: Option<Range<usize>>,
+    pub(crate) preserve_indent: bool,
+}
+
+/// Trim leading/trailing horizontal whitespace and return non-empty absolute range.
+pub(crate) fn trimmed_range(s: &[u8], base: usize) -> Option<Range<usize>> {
+    let lead = skip_indent(s);
+    let trimmed = trim_end_ws(&s[lead..]);
+    (!trimmed.is_empty()).then(|| (base + lead)..(base + lead + trimmed.len()))
+}
+
+/// Split `s` into `(first_word_range, optional_trimmed_rest_range)`.
+pub(crate) fn split_first_word(s: &[u8], base: usize) -> (Option<Range<usize>>, Option<Range<usize>>) {
+    let lead = skip_indent(s);
+    let trimmed = trim_end_ws(&s[lead..]);
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+    let word_end = trimmed.iter().position(|&b| matches!(b, b' ' | b'\t')).unwrap_or(trimmed.len());
+    let first = (base + lead)..(base + lead + word_end);
+    let rest_skip = word_end + skip_indent(&trimmed[word_end..]);
+    let rest = (rest_skip < trimmed.len()).then(|| (base + lead + rest_skip)..(base + lead + trimmed.len()));
+    (Some(first), rest)
+}
+
+/// Parse language, switches (`-i`, `-n`, `+n`, `-r`, `-k`, `-l "..."`), and header arguments.
+pub(crate) fn parse_src_header(rest: &[u8], rest_base: usize) -> SrcHeader {
+    let (language, after_lang) = split_first_word(rest, rest_base);
+    let Some(tail_range) = after_lang else {
+        return SrcHeader { language, switches: None, parameters: None, preserve_indent: false };
+    };
+    let tail = &rest[(tail_range.start - rest_base)..(tail_range.end - rest_base)];
+    let (mut cur, mut sw_end, mut preserve_indent) = (0usize, 0usize, false);
+    while cur < tail.len() {
+        let tok_start = cur + skip_indent(&tail[cur..]);
+        if tok_start >= tail.len() {
+            break;
+        }
+        let sub = &tail[tok_start..];
+        let boundary = |idx: usize| idx == sub.len() || matches!(sub[idx], b' ' | b'\t');
+        let tok_len = if sub.starts_with(b"-i") && boundary(2) {
+            preserve_indent = true;
+            2
+        } else if (sub.starts_with(b"-r") || sub.starts_with(b"-k") || sub.starts_with(b"-n") || sub.starts_with(b"+n"))
+            && boundary(2)
+        {
+            2
+        } else if sub.starts_with(b"-l") && sub.get(2) == Some(&b' ') {
+            if let Some(q1) = memchr::memchr(b'"', &sub[3..])
+                && let Some(q2) = memchr::memchr(b'"', &sub[3 + q1 + 1..])
+            {
+                5 + q1 + q2
+            } else {
+                break;
+            }
+        } else {
+            break;
+        };
+        cur = tok_start + tok_len;
+        sw_end = cur;
+    }
+    let switches = (sw_end > 0).then(|| tail_range.start..(tail_range.start + sw_end));
+    let param_start = sw_end + skip_indent(&tail[sw_end..]);
+    let parameters = (param_start < tail.len()).then(|| (tail_range.start + param_start)..tail_range.end);
+    SrcHeader { language, switches, parameters, preserve_indent }
 }
 
 /// Find the matching `]` for `[` at `open` in `bytes`.
