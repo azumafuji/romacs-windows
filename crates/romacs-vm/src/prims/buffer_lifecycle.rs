@@ -3,7 +3,7 @@ use super::hook_walk;
 
 defsubr! { name = "bufferp", gnu = "data.c:481", effect = Reads,
 fn bufferp(cx, object: Value) -> Value { if cx.lifecycle_buffer_p(object) { Value::TRUE } else { Value::NIL } }}
-// A FRAME's own buffers come first and its buried ones last (frame_buffers.rs).
+// A FRAME's own buffers come first and its buried ones last (frame/buffers.rs).
 defsubr! { name = "buffer-list", gnu = "buffer.c:424", effect = Reads,
 fn buffer_list(cx; optional frame: Value) {
     if frame != Value::NIL { return cx.windows().frame_buffer_list(frame); }

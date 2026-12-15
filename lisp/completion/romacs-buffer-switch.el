@@ -170,4 +170,7 @@ display actions apply.  Interactively, respect
           (signal 'error (list "Cannot select a dead buffer" buffer)))
         (romacs-buffer--select #'romacs-buffer--workspace-display buffer
                                norecord force-same-window)))))
+
+(provide 'romacs-buffer-switch)
+
 ;;; romacs-buffer-switch.el ends here

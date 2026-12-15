@@ -1,7 +1,7 @@
 //! Plain leaf sequence operations, following GNU src/fns.c.
 use super::{Fault, Leaf, Out, Value};
-use super::fns_equal::{for_each_tail_step, tail_poll_due};
-use crate::annotations::TailWalk;
+use super::fns_equal::for_each_tail_step;
+use crate::tails::{TailWalk, tail_poll_due};
 
 defsubr! { name = "memql", gnu = "fns.c:1933", effect = Pure,
 fn memql(cx, elt: Value, list: Value) {

@@ -36,7 +36,7 @@ import find_file_live as ff
 import private_runtime
 import live_oracle as live
 
-SHADOWED = (('romacs-agent-diff', 'lisp/agents/romacs-agent-diff.el'), ('hexl', 'lisp/hexl.el'))
+SHADOWED = (('romacs-agent-diff', 'lisp/agents/chat/romacs-agent-diff.el'), ('hexl', 'lisp/hexl.el'))
 PRELOADED = (('thingatpt', 'lisp/thingatpt.el'), ('romacs-cursor', 'lisp/ui/romacs-cursor.el'))
 
 STATE = '''(add-hook 'emacs-startup-hook (lambda () (write-region

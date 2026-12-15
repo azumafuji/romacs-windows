@@ -56,60 +56,56 @@ fn bare(rest: &str) -> Vec<String> {
 /// prose names is no id: one a phrase owns (`<addr>'s`), or one after the
 /// word `from` since the last id (`Message from Name <addr> of ...`).
 fn bracketed(raw: &str) -> (Vec<String>, String) {
-    let chars: Vec<char> = raw.chars().collect();
+    enum Part {
+        Text,
+        Quoted,
+        Comment(usize),
+    }
+    let mut part = Part::Text;
+    let mut chars = raw.chars();
     let mut ids = Vec::new();
     let mut rest = String::new();
     let mut prose = String::new();
-    let mut depth = 0usize;
-    let mut quoted = false;
-    let mut escaped = false;
-    let mut id: Option<String> = None;
-    for (i, &c) in chars.iter().enumerate() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if (quoted || depth > 0) && c == '\\' {
-            escaped = true;
-            continue;
-        }
-        if quoted {
-            quoted = c != '"';
-            prose.push(c);
-            continue;
-        }
-        if depth > 0 {
-            match c {
-                '(' => depth += 1,
-                ')' => depth -= 1,
-                _ => {}
+    while let Some(c) = chars.next() {
+        match (&mut part, c) {
+            (Part::Quoted | Part::Comment(_), '\\') => {
+                chars.next();
             }
-            continue;
-        }
-        match (c, id.as_mut()) {
-            ('>', Some(_)) => {
-                let token = id.take().unwrap_or_default();
-                let owned = matches!(chars.get(i + 1), Some('\'' | '\u{2019}'))
-                    && matches!(chars.get(i + 2), Some('s' | 'S'));
-                let named = prose.split(|c: char| !c.is_alphanumeric()).any(|w| w.eq_ignore_ascii_case("from"));
-                if plausible(&token) && !owned && !named {
-                    ids.push(token);
+            (Part::Quoted, _) => {
+                prose.push(c);
+                if c == '"' {
+                    part = Part::Text;
                 }
+            }
+            (Part::Comment(depth), '(') => *depth += 1,
+            (Part::Comment(1), ')') => part = Part::Text,
+            (Part::Comment(depth), ')') => *depth -= 1,
+            (Part::Comment(_), _) | (Part::Text, ',') => {}
+            (Part::Text, '(') => part = Part::Comment(1),
+            (Part::Text, '"') => part = Part::Quoted,
+            (Part::Text, '<') => {
+                let Some((id, tail)) = chars.as_str().split_once('>') else {
+                    break;
+                };
+                ids.extend(parent_id(&prose, id, tail));
+                chars = tail.chars();
                 prose.clear();
             }
-            ('<', Some(buf)) => buf.clear(),
-            (c, Some(buf)) if !c.is_whitespace() => buf.push(c),
-            ('<', None) => id = Some(String::new()),
-            ('"', None) => quoted = true,
-            ('(', None) => depth = 1,
-            (_, Some(_)) | (',', None) => {}
-            (c, None) => {
+            (Part::Text, _) => {
                 rest.push(c);
                 prose.push(c);
             }
         }
     }
     (ids, rest)
+}
+
+fn parent_id(prose: &str, id: &str, tail: &str) -> Option<String> {
+    let owned = tail.strip_prefix(['\'', '’']).is_some_and(|s| s.starts_with(['s', 'S']));
+    let named = prose.split(|c: char| !c.is_alphanumeric()).any(|w| w.eq_ignore_ascii_case("from"));
+    let inner = id.rsplit_once('<').map_or(id, |(_, s)| s);
+    let token = inner.split_whitespace().collect::<String>();
+    (plausible(&token) && !owned && !named).then_some(token)
 }
 
 #[cfg(test)]

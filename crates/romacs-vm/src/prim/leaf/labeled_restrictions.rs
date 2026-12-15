@@ -16,12 +16,12 @@ use romacs_store::Bias;
 impl Vm {
     /// Buffer INDEX's labeled restrictions, nil when it has none.
     pub(crate) fn labeled_restrictions(&self, index: usize) -> Value {
-        self.per_buffer(index).map_or(Value::NIL, crate::forwarded::PerBuffer::labeled_restrictions)
+        self.objects.per_buffer(index).map_or(Value::NIL, crate::forwarded::PerBuffer::labeled_restrictions)
     }
 
     pub(crate) fn set_labeled_restrictions(&mut self, index: usize, list: Value) {
         if self.labeled_restrictions(index) != list
-            && let Some(p) = self.per_buffer_mut(index) {
+            && let Some(p) = self.objects.per_buffer_mut(index) {
             p.set_labeled_restrictions(list);
         }
     }

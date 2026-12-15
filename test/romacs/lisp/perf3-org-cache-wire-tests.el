@@ -170,6 +170,28 @@ Final paragraph line 2.
     (perf3-wire--assert-tree-valid org-element--cache org-element--cache-size)
     (perf3-wire--assert-all-lines-match-uncached)))
 
+(ert-deftest perf3-wire-phase2-rejects-org-data-parent-for-paragraph ()
+  "Warn and rebuild when a sync would attach a paragraph to the root."
+  (with-temp-buffer
+    (insert "First.\n\nSecond.\n")
+    (org-mode)
+    (goto-char (point-min))
+    (forward-line 2)
+    (let* ((paragraph (org-element-at-point))
+           (root (org-element-lineage paragraph '(org-data)))
+           (key (org-element--cache-key paragraph))
+           (org--warnings nil))
+      (org-element-put-property paragraph :parent nil)
+      (setq org-element--cache-sync-requests
+            (list (vector key (point-max) (point-max) 0 root 2)))
+      (org-element--cache-sync (current-buffer) (point-max))
+      (should (string-match-p "Added org-data parent to non-headline element"
+                              (car org--warnings)))
+      (should (zerop org-element--cache-size))
+      (should-not org-element--cache-sync-requests)
+      (should (org-element-type-p (org-element-parent (org-element-at-point))
+                                  'section)))))
+
 (ert-deftest perf3-wire-phase2-threshold-and-budget-resume ()
   "Threshold and budget interruptions resume without skipping or double-shifting."
   (with-temp-buffer

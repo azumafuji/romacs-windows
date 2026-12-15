@@ -136,6 +136,75 @@ impl TerminalBinding {
         self.events.any() || self.sideband.events.any()
     }
 
+    fn note_exit(&mut self) {
+        self.was_running = false;
+        self.events.exited = true;
+    }
+
+    fn note_attach_failure(&mut self, error: String) {
+        self.attach_notified = true;
+        self.events.attach_failed = Some(error);
+    }
+
+    /// Once the texts have traded places, their screen state follows them.
+    fn swap_screens(&mut self, indirects: Vec<SavedIndirect>, views: Vec<SavedView>) -> Result<Vec<SavedView>, String> {
+        let other = self.dormant.as_mut().ok_or("Missing terminal screen")?;
+        other.indirects = indirects;
+        std::mem::swap(&mut self.styles, &mut other.styles);
+        std::mem::swap(&mut self.away, &mut other.away);
+        std::mem::swap(&mut self.text_revision, &mut other.text_revision);
+        std::mem::swap(&mut self.cursor_byte, &mut other.cursor_byte);
+        std::mem::swap(&mut self.screen_start_byte, &mut other.screen_start_byte);
+        if self.alternate {
+            other.away.clear();
+        }
+        self.alternate = !self.alternate;
+        Ok(std::mem::replace(&mut other.views, views))
+    }
+
+    fn record_grid(&mut self, grid: TerminalDelta, revision: u64) -> Result<(), String> {
+        if grid.alternate_screen == self.alternate {
+            self.cursor_byte = grid.cursor_byte;
+            self.screen_start_byte = grid.screen_start_byte;
+            self.text_revision = Some(revision);
+            self.styles.replace(grid.keep_styles, grid.styles);
+        } else {
+            let other = self.dormant.as_mut().ok_or("Missing terminal screen")?;
+            other.styles.replace(grid.keep_styles, grid.styles);
+            other.cursor_byte = grid.cursor_byte;
+            other.screen_start_byte = grid.screen_start_byte;
+            other.text_revision = Some(revision);
+        }
+        Ok(())
+    }
+
+    fn apply_batch_metadata(&mut self, batch: TerminalBatch, updated_inactive: bool) {
+        if batch.base == 0 && !updated_inactive && let Some(screen) = &mut self.dormant {
+            screen.text_revision = None;
+        }
+        self.default_colors = batch.default_colors;
+        self.palette = batch.palette;
+        self.cursor_shape = batch.cursor_shape;
+        self.screen_gen = batch.screen_gen;
+        self.revision = Some(batch.revision);
+        if batch.title != self.title {
+            self.title = batch.title;
+            self.events.title_changed = true;
+        }
+        let host_changed = self.sideband.apply(batch.sideband);
+        if batch.cwd.is_some() && (host_changed || batch.cwd != self.cwd) {
+            self.cwd = batch.cwd;
+            self.events.cwd_changed = true;
+        }
+        if batch.bell > self.bell {
+            self.bell = batch.bell;
+            self.events.bell_rang = true;
+        }
+        if let Some(clip) = batch.clipboard {
+            self.events.clipboard = Some(clip);
+        }
+    }
+
     pub(crate) fn visit_values(&mut self) -> impl Iterator<Item = &mut Value> {
         std::iter::once(&mut self.buffer)
             .chain(&mut self.away)
@@ -369,22 +438,23 @@ impl Vm {
         let mut changed = false;
         let mut index = 0;
         while index < self.terminal_bindings.len() {
-            let (buffer, session, revision) = {
-                let b = &self.terminal_bindings.bindings[index];
-                (b.buffer, b.session, b.revision)
-            };
+            let binding = &self.terminal_bindings.bindings[index];
+            let (buffer, session) = (binding.buffer, binding.session);
             if !self.live_buffer_value(buffer) {
                 self.close_terminal_binding(session)?;
                 changed |= self.buffer_text_is_displayed(buffer)?;
                 continue;
             }
-            if revision.is_none() || ready.contains(&session) {
+            if binding.revision.is_none() || ready.contains(&session) {
                 let update = self.ui.with_terminal(|host| host.publication(session))??;
                 if self.apply_terminal_output(index, update)? {
                     changed |= self.buffer_text_is_displayed(buffer)?;
                 }
             }
-            if self.note_terminal_exit(index, session) {
+            if self.terminal_bindings.bindings[index].was_running
+                && !self.terminal_input_state(session).is_ok_and(|state| state.running)
+            {
+                self.terminal_bindings.bindings[index].note_exit();
                 changed |= self.buffer_text_is_displayed(buffer)?;
             }
             index += 1;
@@ -392,31 +462,16 @@ impl Vm {
         Ok(changed)
     }
 
-    fn note_terminal_exit(&mut self, index: usize, session: u64) -> bool {
-        if !self.terminal_bindings.bindings[index].was_running {
-            return false;
-        }
-        if self.terminal_input_state(session).is_ok_and(|state| state.running) {
-            return false;
-        }
-        let binding = &mut self.terminal_bindings.bindings[index];
-        binding.was_running = false;
-        binding.events.exited = true;
-        true
-    }
-
     pub(crate) fn close_terminal_binding(&mut self, session: u64) -> Result<(), String> {
         let Some(index) = self.terminal_bindings.index_of_session(session) else {
             return Ok(());
         };
         self.ui.with_terminal(|host| host.close(session))??;
-        let leave_alt = {
-            let b = &self.terminal_bindings.bindings[index];
-            b.alternate
-                && self.live_buffer_value(b.buffer)
-                && b.dormant.as_ref().is_some_and(|s| self.live_buffer_value(s.buffer))
-        };
-        if leave_alt {
+        let binding = &self.terminal_bindings.bindings[index];
+        if binding.alternate
+            && self.live_buffer_value(binding.buffer)
+            && binding.dormant.as_ref().is_some_and(|s| self.live_buffer_value(s.buffer))
+        {
             self.switch_terminal_screen(index)?;
         }
         let binding = self.terminal_bindings.remove_at(index);
@@ -433,16 +488,11 @@ impl Vm {
         match update {
             TerminalPublication::Pending => Ok(false),
             TerminalPublication::Disconnected => {
-                let (session, notified) = {
-                    let b = &self.terminal_bindings.bindings[index];
-                    (b.session, b.attach_notified)
-                };
-                if !notified
-                    && let Ok(Some(err)) = self.ui.with_terminal(|host| host.attach_error(session))
+                let binding = &mut self.terminal_bindings.bindings[index];
+                if !binding.attach_notified
+                    && let Ok(Some(err)) = self.ui.with_terminal(|host| host.attach_error(binding.session))
                 {
-                    let b = &mut self.terminal_bindings.bindings[index];
-                    b.attach_notified = true;
-                    b.events.attach_failed = Some(err);
+                    binding.note_attach_failure(err);
                 }
                 Ok(true)
             }
@@ -458,14 +508,14 @@ impl Vm {
     }
 
     fn apply_terminal_batch(&mut self, index: usize, mut batch: TerminalBatch) -> Result<bool, String> {
-        if batch.base != 0 && self.terminal_bindings.bindings[index].revision != Some(batch.base) {
+        let binding = &self.terminal_bindings.bindings[index];
+        if batch.base != 0 && binding.revision != Some(batch.base) {
             return Ok(false);
         }
-        let needs_dormant = self.terminal_bindings.bindings[index].dormant.is_none()
-            && (batch.alternate_screen || batch.grids.iter().any(|g| g.alternate_screen));
-        if needs_dormant {
+        if binding.dormant.is_none() && (batch.alternate_screen || batch.grids.iter().any(|g| g.alternate_screen)) {
             self.create_dormant_buffer(index)?;
         }
+        // Check every delta against the text it describes before swapping either screen.
         for grid in &mut batch.grids {
             if !self.validate_terminal_grid(index, batch.base, grid)? {
                 return Ok(false);
@@ -474,68 +524,32 @@ impl Vm {
         if batch.alternate_screen != self.terminal_bindings.bindings[index].alternate {
             self.switch_terminal_screen(index)?;
         }
-        let grids = std::mem::take(&mut batch.grids);
-        let updated_inactive = grids.iter().any(|g| g.alternate_screen != batch.alternate_screen);
+        let mut updated_inactive = false;
         let mut output = false;
-        for mut grid in grids {
-            let links = std::mem::take(&mut grid.links);
-            let from = grid.keep_styles.len();
-            let buffer = if grid.alternate_screen == batch.alternate_screen {
+        for grid in std::mem::take(&mut batch.grids) {
+            if grid.alternate_screen == batch.alternate_screen {
                 output |= grid.edits.iter().any(|edit| !edit.bytes.is_empty() || !edit.text.is_empty());
-                self.update_terminal_buffer(index, &grid.edits, grid.cursor_byte, grid.screen_start_byte)?;
-                self.terminal_bindings.bindings[index].styles.replace(grid.keep_styles, grid.styles);
-                self.terminal_bindings.bindings[index].buffer
             } else {
-                self.update_dormant_grid(index, grid)?
-            };
-            self.link_terminal_text(index, buffer, from, links)?;
+                updated_inactive = true;
+            }
+            self.apply_terminal_grid(index, grid)?;
         }
         self.note_terminal_output(index, output)?;
-        self.apply_batch_metadata(index, batch, updated_inactive);
+        self.terminal_bindings.bindings[index].apply_batch_metadata(batch, updated_inactive);
         Ok(true)
     }
 
     /// Queue `romacs-term-output-hook` for binding INDEX when its shown text
     /// changed and the hook has functions in its buffer.
     fn note_terminal_output(&mut self, index: usize, output: bool) -> Result<(), String> {
-        let buffer = self.terminal_bindings.bindings[index].buffer;
-        if output && !self.terminal_bindings.bindings[index].sideband.events.output {
+        let binding = &self.terminal_bindings.bindings[index];
+        if output && !binding.sideband.events.output {
+            let buffer = binding.buffer;
             let slot = self.slot("romacs-term-output-hook");
             let hook = self.value_in_buffer(slot, buffer)?;
             self.terminal_bindings.bindings[index].sideband.events.output = hook != Value::NIL && hook != Value::UNBOUND;
         }
         Ok(())
-    }
-
-    fn apply_batch_metadata(&mut self, index: usize, batch: TerminalBatch, updated_inactive: bool) {
-        let binding = &mut self.terminal_bindings.bindings[index];
-        if batch.base == 0
-            && !updated_inactive
-            && let Some(screen) = &mut binding.dormant
-        {
-            screen.text_revision = None;
-        }
-        binding.default_colors = batch.default_colors;
-        binding.palette = batch.palette;
-        binding.cursor_shape = batch.cursor_shape;
-        binding.screen_gen = batch.screen_gen;
-        binding.revision = Some(batch.revision);
-        if batch.title != binding.title {
-            binding.title = batch.title;
-            binding.events.title_changed = true;
-        }
-        let host_changed = binding.sideband.apply(batch.sideband);
-        if batch.cwd.is_some() && (host_changed || batch.cwd != binding.cwd) {
-            binding.cwd = batch.cwd;
-            binding.events.cwd_changed = true;
-        }
-        if batch.bell > binding.bell {
-            binding.bell = batch.bell;
-            binding.events.bell_rang = true;
-        }
-        if let Some(clip) = batch.clipboard {
-            binding.events.clipboard = Some(clip);
-        }
     }
 
     fn validate_terminal_grid(&self, index: usize, base: u64, delta: &mut TerminalDelta) -> Result<bool, String> {
@@ -562,25 +576,34 @@ impl Vm {
         Ok(delta.validate(text).is_ok())
     }
 
-    fn update_dormant_grid(&mut self, index: usize, delta: TerminalDelta) -> Result<Value, String> {
-        let buffer = self.terminal_bindings.bindings[index]
-            .dormant
-            .as_ref()
-            .ok_or("Missing terminal screen")?
-            .buffer;
-        let Object::Buffer(text) = self.object(buffer)? else { return Err("Missing terminal buffer".into()) };
-        let point = delta.edits.iter().rev().fold(text.point.0, edited_point);
-        self.apply_terminal_edits(buffer, &delta.edits)?;
-        let revision = self.finish_terminal_text(buffer, point)?;
-        let inactive = self.terminal_bindings.bindings[index]
-            .dormant
-            .as_mut()
-            .ok_or("Missing terminal screen")?;
-        inactive.styles.replace(delta.keep_styles, delta.styles);
-        inactive.cursor_byte = delta.cursor_byte;
-        inactive.screen_start_byte = delta.screen_start_byte;
-        inactive.text_revision = Some(revision);
-        Ok(buffer)
+    fn apply_terminal_grid(&mut self, index: usize, mut grid: TerminalDelta) -> Result<(), String> {
+        let binding = &self.terminal_bindings.bindings[index];
+        let active = grid.alternate_screen == binding.alternate;
+        let (buffer, follow, following) = if active {
+            let buffer = binding.buffer;
+            self.prune_away(index)?;
+            let selected = self.selected_window_value()?;
+            let follow = self.window(selected)?.buffer != buffer
+                || !self.terminal_bindings.bindings[index].away.contains(&selected);
+            (buffer, follow, self.following_windows(index)?)
+        } else {
+            let other = binding.dormant.as_ref().ok_or("Missing terminal screen")?;
+            (other.buffer, false, Vec::new())
+        };
+        let Object::Buffer(text) = self.object(buffer)? else {
+            return Err(if active { "Terminal requires a Unicode buffer" } else { "Missing terminal buffer" }.into());
+        };
+        let point = if follow { grid.cursor_byte } else { grid.edits.iter().rev().fold(text.point.0, edited_point) };
+        self.apply_terminal_edits(buffer, &grid.edits)?;
+        let Object::Buffer(text) = self.object_mut(buffer)? else { return Err("Terminal requires a Unicode buffer".into()) };
+        let revision = finish_terminal_text(text, point);
+        if active {
+            self.move_terminal_followers(buffer, grid.cursor_byte, grid.screen_start_byte, &following)?;
+        }
+        let links = std::mem::take(&mut grid.links);
+        let from = grid.keep_styles.len();
+        self.terminal_bindings.bindings[index].record_grid(grid, revision)?;
+        self.link_terminal_text(index, buffer, from, links)
     }
 
     fn create_dormant_buffer(&mut self, index: usize) -> Result<(), String> {
@@ -602,53 +625,23 @@ impl Vm {
     }
 
     fn switch_terminal_screen(&mut self, index: usize) -> Result<(), String> {
-        let primary = self.terminal_bindings.bindings[index].buffer;
-        let dormant_buffer = self.terminal_bindings.bindings[index]
-            .dormant
-            .as_ref()
-            .ok_or("Missing terminal screen")?
-            .buffer;
+        let binding = &self.terminal_bindings.bindings[index];
+        let primary = binding.buffer;
+        let dormant_buffer = binding.dormant.as_ref().ok_or("Missing terminal screen")?.buffer;
+        let leaving_alternate = binding.alternate;
         let selected = self.selected_window_value()?;
         let windows = self.terminal_family_windows(primary)?;
-        let leaving_alternate = self.terminal_bindings.bindings[index].alternate;
         let saved = if leaving_alternate {
             Vec::new()
         } else {
             self.save_terminal_views(&windows, selected)?
         };
-        let incoming_indirects = {
-            let screen = self.terminal_bindings.bindings[index]
-                .dormant
-                .as_mut()
-                .ok_or("Missing terminal screen")?;
-            std::mem::take(&mut screen.indirects)
-        };
-        let outgoing_indirects = self.swap_terminal_text(primary, dormant_buffer, incoming_indirects)?;
-        let binding = &mut self.terminal_bindings.bindings[index];
-        let other = binding.dormant.as_mut().ok_or("Missing terminal screen")?;
-        other.indirects = outgoing_indirects;
-        std::mem::swap(&mut binding.styles, &mut other.styles);
-        std::mem::swap(&mut binding.away, &mut other.away);
-        std::mem::swap(&mut binding.text_revision, &mut other.text_revision);
-        std::mem::swap(&mut binding.cursor_byte, &mut other.cursor_byte);
-        std::mem::swap(&mut binding.screen_start_byte, &mut other.screen_start_byte);
+        let screen = self.terminal_bindings.bindings[index].dormant.as_mut().ok_or("Missing terminal screen")?;
+        let incoming = std::mem::take(&mut screen.indirects);
+        let outgoing = self.swap_terminal_text(primary, dormant_buffer, incoming)?;
+        let restore = self.terminal_bindings.bindings[index].swap_screens(outgoing, saved)?;
         if leaving_alternate {
-            other.away.clear();
-        }
-        binding.alternate = !binding.alternate;
-        let restore = std::mem::replace(&mut other.views, saved);
-        self.apply_screen_window_views(leaving_alternate, &windows, &restore, selected)
-    }
-
-    fn apply_screen_window_views(
-        &mut self,
-        leaving_alternate: bool,
-        windows: &[Value],
-        restore: &[SavedView],
-        selected: Value,
-    ) -> Result<(), String> {
-        if leaving_alternate {
-            for view in restore {
+            for view in &restore {
                 if self.live_buffer_value(view.buffer)
                     && self.window(view.window).is_ok_and(|w| w.live() && w.buffer == view.buffer)
                 {
@@ -657,44 +650,11 @@ impl Vm {
                 self.detach_saved_view(view)?;
             }
         } else {
-            for &window in windows {
-                let w = self.window_mut(window)?;
-                w.viewport.reset_hscroll();
+            for window in windows {
+                self.window_mut(window)?.viewport.reset_hscroll();
             }
         }
         Ok(())
-    }
-
-    fn update_terminal_buffer(&mut self, index: usize, edits: &[TerminalEdit], cursor: usize, screen: usize) -> Result<(), String> {
-        let buffer = self.terminal_bindings.bindings[index].buffer;
-        self.prune_away(index)?;
-        let selected = self.selected_window_value()?;
-        let follow = self.window(selected)?.buffer != buffer
-            || !self.terminal_bindings.bindings[index].away.contains(&selected);
-        let following = self.following_windows(index)?;
-        let Object::Buffer(text) = self.object(buffer)? else { return Err("Terminal requires a Unicode buffer".into()) };
-        let point = if follow { cursor } else { edits.iter().rev().fold(text.point.0, edited_point) };
-        self.apply_terminal_edits(buffer, edits)?;
-        let revision = self.finish_terminal_text(buffer, point)?;
-        self.move_terminal_followers(buffer, cursor, screen, &following)?;
-        let binding = &mut self.terminal_bindings.bindings[index];
-        binding.cursor_byte = cursor;
-        binding.screen_start_byte = screen;
-        binding.text_revision = Some(revision);
-        Ok(())
-    }
-
-    fn finish_terminal_text(&mut self, buffer: Value, point: usize) -> Result<u64, String> {
-        let Object::Buffer(text) = self.object_mut(buffer)? else { return Err("Terminal requires a Unicode buffer".into()) };
-        let accessible = text.accessible();
-        let mut point = point.clamp(accessible.start.0, accessible.end.0);
-        while text.char_of_byte(ByteOffset(point)).is_err() {
-            point -= 1;
-        }
-        text.point = ByteOffset(point);
-        // HOST(pure): the buffer's modified flag, not a file's
-        text.state.set_modified(false);
-        Ok(text.edits_revision())
     }
 
     fn apply_terminal_edits(&mut self, buffer: Value, edits: &[TerminalEdit]) -> Result<(), String> {
@@ -717,6 +677,18 @@ impl Vm {
         self.evaporate_overlays(buffer, &emptied)?;
         Ok(())
     }
+}
+
+fn finish_terminal_text(text: &mut crate::annotations::AnnotatedBuffer, point: usize) -> u64 {
+    let accessible = text.accessible();
+    let mut point = point.clamp(accessible.start.0, accessible.end.0);
+    while text.char_of_byte(ByteOffset(point)).is_err() {
+        point -= 1;
+    }
+    text.point = ByteOffset(point);
+    // HOST(pure): the buffer's modified flag, not a file's
+    text.state.set_modified(false);
+    text.edits_revision()
 }
 
 fn narrow_full_replace(text: &crate::annotations::AnnotatedBuffer, edit: &mut TerminalEdit) -> bool {
@@ -790,4 +762,35 @@ fn common_suffix_len(text: &crate::annotations::AnnotatedBuffer, prefix: usize, 
         }
     }
     suffix
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_batch_only_invalidates_the_screen_it_omits() -> crate::Result<()> {
+        let mut vm = Vm::new();
+        let buffer = vm.create_named_buffer("terminal", false)?;
+        vm.terminal_bindings.push(TerminalBinding::new(buffer, 1, 80, 24));
+        let mut both = TerminalBatch::full(1, "main", 4, 0);
+        both.alternate_screen = true;
+        let mut alt = TerminalBatch::full(1, "alt", 3, 0).grids.remove(0);
+        alt.alternate_screen = true;
+        both.grids.push(alt);
+        assert!(vm.apply_terminal_batch(0, both)?);
+        assert_eq!(vm.buffer_point_position(buffer)?, 4);
+        let mut primary = TerminalBatch::full(2, "!", 5, 0);
+        primary.base = 1;
+        primary.grids[0].edits[0].bytes = 4..4;
+        assert!(vm.apply_terminal_batch(0, primary)?);
+        assert_eq!(vm.buffer_point_position(buffer)?, 6);
+        assert!(vm.apply_terminal_batch(0, TerminalBatch::full(3, "reset", 5, 0))?);
+        let mut stale = TerminalBatch::full(4, "!", 4, 0);
+        stale.base = 3;
+        stale.grids[0].alternate_screen = true;
+        stale.grids[0].edits[0].bytes = 3..3;
+        assert!(!vm.apply_terminal_batch(0, stale)?);
+        Ok(())
+    }
 }

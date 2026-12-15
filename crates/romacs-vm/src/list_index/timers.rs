@@ -95,7 +95,7 @@ impl Vm {
             if let Some(stale) = self.list_indexes.timers[slot].take() {
                 self.change_watches(kind, stale.watches(), Watch::unwatch);
             }
-            let timers = self.index_cells(list, Value::NIL).map(|pair| {
+            let timers = self.conses().index_cells(list, Value::NIL).map(|pair| {
                 let (cell, timer) = pair.ok()?;
                 if Self::image_value(cell) { return None; }
                 Some((cell, timer, self.timer_time(timer)?))

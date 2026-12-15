@@ -1,6 +1,6 @@
 //! GNU fns.c:1516, copying only the alist spine and its entry conses.
 use super::{Fault, Value};
-use crate::annotations::TailWalk;
+use crate::tails::TailWalk;
 
 defsubr! { name = "copy-alist", gnu = "fns.c:1516", effect = Pure,
 fn copy_alist(cx, alist: Value) {

@@ -24,10 +24,11 @@ pub(super) fn through_op(e: &Engine<'_>, op: audited::ThroughOp, x: Value, y: Va
     match op {
         DeepEqual => e.vm.equal_site_kernel(x, y),
         Member => e.vm.member_kernel(x, y),
+        Get | SymbolValue if watched(e) => Value::UNBOUND,
         Get => e.vm.get_kernel(x, y),
         Nthcdr => e.vm.nthcdr_kernel(x, y),
         SymbolFunction => function_cell(e.vm, x).unwrap_or(Value::UNBOUND),
-        SymbolValue => if watched(e) { Value::UNBOUND } else { e.vm.plain_symbol_value(x) },
+        SymbolValue => e.vm.plain_symbol_value(x),
         MatchBeginning => e.vm.mutator.regexp.limit_kernel(x, false),
         MatchEnd => e.vm.mutator.regexp.limit_kernel(x, true),
     }
@@ -91,36 +92,29 @@ pub(super) fn quiet_insert(vm: &mut Vm, s: Value) -> Option<bool> {
 /// and `t_sequence_read`; UNBOUND falls back to `sealed_call`.
 #[inline(never)]
 pub(super) fn sequence_read_value(vm: &Vm, x: Value, y: Value, argc: usize) -> Value {
-    if x == Value::NIL || !x.tag_is(0) {
-        return Value::UNBOUND;
-    }
-    let Some(object) = vm.objects.get(x.payload() - 1) else {
-        return Value::UNBOUND;
-    };
-    let result = if argc == 1 {
-        match object {
+    let Some(object) = vm.objects.private_slot(x) else { return Value::UNBOUND };
+    if argc == 1 {
+        return match object {
             data::Object::String(s) | data::Object::RawString(s) => Value::fixnum(s.len()),
             data::Object::Vector(s) | data::Object::Record(s) => Value::fixnum(s.len()),
             _ => None,
-        }
-    } else {
-        // A negative index is beyond every sequence, so the lookup's
-        // bounds check also rejects it.
-        let Some(index) = y.integer_value() else { return Value::UNBOUND };
-        let Ok(at) = usize::try_from(index.cast_unsigned()) else { return Value::UNBOUND };
-        match object {
-            data::Object::String(s) | data::Object::RawString(s) => s
-                .char_code(coordinates::CharOffset(at))
-                .and_then(Value::fixnum),
-            data::Object::Vector(s) | data::Object::Record(s) => s.get(at).copied(),
-            // A char table's own value when it is an immediate: nil
-            // reads the parent, and a uniprop table's compressed block
-            // is a string (`Vm::char_table_get` takes both).
-            data::Object::CharTable(t) => char_table_immediate(t, at),
-            _ => None,
-        }
-    };
-    result.unwrap_or(Value::UNBOUND)
+        }.unwrap_or(Value::UNBOUND);
+    }
+    // A negative index is beyond every sequence, so the lookup's
+    // bounds check also rejects it.
+    let Some(index) = y.integer_value() else { return Value::UNBOUND };
+    let Ok(at) = usize::try_from(index.cast_unsigned()) else { return Value::UNBOUND };
+    match object {
+        data::Object::String(s) | data::Object::RawString(s) => s
+            .char_code(coordinates::CharOffset(at))
+            .and_then(Value::fixnum),
+        data::Object::Vector(s) | data::Object::Record(s) => s.get(at).copied(),
+        // A char table's own value when it is an immediate: nil
+        // reads the parent, and a uniprop table's compressed block
+        // is a string (`Vm::char_table_get` takes both).
+        data::Object::CharTable(t) => char_table_immediate(t, at),
+        _ => None,
+    }.unwrap_or(Value::UNBOUND)
 }
 /// A char table's own value at AT when it is an immediate, for
 /// `sequence_read_value`.

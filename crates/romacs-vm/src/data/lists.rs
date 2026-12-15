@@ -1,5 +1,66 @@
 //! Lisp list construction, strict traversal and reads of optional settings.
-use crate::{Result, Value, Vm, quit::KERNEL_CHUNK, registers::Registers};
+use super::Conses;
+use crate::{Result, Value, Vm, prim::Fault, quit::KERNEL_CHUNK, registers::Registers, tails::TailWalk};
+
+impl Conses<'_> {
+    /// LIST's elements, or None when it is improper or circular.
+    pub(crate) fn proper_list(self, list: Value) -> Option<Vec<Value>> {
+        let mut items = vec![];
+        let (mut tail, mut tortoise) = (list, list);
+        while let Some((item, next)) = self.pair_if(tail) {
+            items.push(item);
+            tail = next;
+            if items.len() % 2 == 0 {
+                tortoise = self.pair_if(tortoise)?.1;
+                if tail == tortoise {
+                    return None;
+                }
+            }
+        }
+        (tail == Value::NIL).then_some(items)
+    }
+
+    /// Count without allocating. The dotted-tail error takes precedence
+    /// at the heap limit, as in `Vm::list_values`.
+    pub(crate) fn checked_list_length(self, list: Value) -> Result<usize> {
+        let (mut tail, mut length, limit) = (list, 0, self.list_limit());
+        while tail != Value::NIL {
+            tail = self.pair(tail)?.1;
+            length += 1;
+            if length > limit {
+                return Err("circular list".into());
+            }
+        }
+        Ok(length)
+    }
+
+    /// A hit ends the search. On a miss both faults name the original list.
+    pub(crate) fn find_in_list(
+        self, list: Value, matches: impl Fn(Value) -> bool,
+    ) -> std::result::Result<Option<Value>, Fault> {
+        let mut tail = list;
+        let mut walk = TailWalk::new(list);
+        while let Some((item, next)) = self.pair_if(tail) {
+            if matches(item) { return Ok(Some(item)); }
+            if walk.cycle(next) { return Err(Fault::Circular(list)); }
+            tail = next;
+        }
+        if tail != Value::NIL { return Err(Fault::Wrong("listp", list)); }
+        Ok(None)
+    }
+
+    /// Up to MAX items as values or compiler nodes, and the unread tail.
+    /// A malformed cell inside the limit keeps its own error.
+    pub(crate) fn take_list<T: From<Value>>(self, mut tail: Value, max: usize) -> Result<(Vec<T>, Value)> {
+        let mut items = Vec::new();
+        while tail != Value::NIL && items.len() < max {
+            let (item, next) = self.pair(tail)?;
+            items.push(T::from(item));
+            tail = next;
+        }
+        Ok((items, tail))
+    }
+}
 
 impl Vm {
     /// Walk only the cons prefix of a setting. A dotted tail ends the walk.
@@ -40,18 +101,15 @@ impl Vm {
         }
         tail
     }
-    pub(crate) fn list_values(&self, mut value: Value) -> Result<Vec<Value>> {
-        let mut values = Vec::new();
-        let limit = self.list_limit();
-        while value != Value::NIL {
-            let pair = self.cons_pair(value)?;
-            values.push(pair.0);
-            value = pair.1;
-            if values.len() > limit {
-                return Err("circular list".into());
-            }
+
+    pub(crate) fn list_values(&self, list: Value) -> Result<Vec<Value>> {
+        let (items, tail) = self.conses().take_list(list, self.list_limit())?;
+        if tail != Value::NIL {
+            // Even at the heap limit a dotted tail is a type error.
+            self.cons_pair(tail)?;
+            return Err("circular list".into());
         }
-        Ok(values)
+        Ok(items)
     }
 
     /// Extend the prefix of `append` or the values of `copy-sequence`.
@@ -88,6 +146,25 @@ impl Vm {
 #[cfg(test)]
 mod tests {
     use crate::{Value, Vm};
+
+    #[test]
+    fn proper_lists_agree_with_strict_reads_across_heaps() -> crate::Result<()> {
+        let mut vm = Vm::new();
+        let proper = vm.list_value(&[Value::NIL, Value::TRUE]);
+        let dotted = vm.alloc_cons(Value::NIL, Value::TRUE);
+        let cycle = vm.alloc_cons(Value::TRUE, Value::NIL);
+        vm.conses.set_cdr(cycle.index(3)?, cycle);
+        let absent = Value::expect_fixnum(7);
+        for tail in [Value::NIL, proper, dotted, cycle] {
+            let frozen = vm.freeze(tail).map_err(|_| "freeze failed")?;
+            for list in [tail, frozen, vm.alloc_cons(Value::TRUE, frozen)] {
+                let strict = vm.list_values(list);
+                assert_eq!(vm.conses().proper_list(list).as_ref(), strict.as_ref().ok());
+                assert_eq!(vm.features_member(list, absent), strict.map(|items| items.contains(&absent)));
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn settings_ignore_non_pairs_and_distinguish_missing_from_nil() {

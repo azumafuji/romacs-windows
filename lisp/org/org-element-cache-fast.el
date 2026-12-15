@@ -76,7 +76,7 @@
                   (element offset &optional props))
 (declare-function org-element--cache-sync "org-element"
                   (buffer &optional threshold future-change offset force))
-(declare-function org-element--cache-warn "org-element" (message &rest args))
+(declare-function org-element--cache-warn "org-element" (format-string &rest args))
 (declare-function org-element-cache-reset "org-element" (&optional all no-persistence))
 (declare-function org-element--parse-to "org-element"
                   (pos &optional syncp time-limit))
@@ -237,6 +237,15 @@
       (aset request 4 parent)
       (throw 'org-element--cache-interrupt nil)))))
 
+(defun org-element--cache-reject-root-parent (element)
+  "Report invalid attachment of ELEMENT to the root and abort the sync."
+  (org-element--cache-warn
+   "Added org-data parent to non-headline element: %S
+If this warning appears regularly, please report the warning text to Org mode mailing list (M-x org-submit-bug-report)."
+   element)
+  (org-element-cache-reset)
+  (throw 'org-element--cache-quit t))
+
 (defun org-element--cache-handle-phase-2-res (request time-limit res)
   "Handle return value RES of `romacs--org-tree-shift-range'.
 Return (NEXT-START . NEXT-PARENT) to continue, or throw quit/interrupt."
@@ -263,12 +272,7 @@ Return (NEXT-START . NEXT-PARENT) to continue, or throw quit/interrupt."
        (throw 'org-element--cache-interrupt nil))
      (cons key parent))
     (`(bad-org-data-parent ,elem ,_key ,_parent)
-     (org-element--cache-warn
-      "Added org-data parent to non-headline element: %S
-If this warning appears regularly, please report the warning text to Org mode mailing list (M-x org-submit-bug-report)."
-      elem)
-     (org-element-cache-reset)
-     (throw 'org-element--cache-quit t))))
+     (org-element--cache-reject-root-parent elem))))
 
 (defun org-element--cache-process-phase-2-native (request next-key threshold time-limit)
   "Execute Phase 2 of REQUEST using `romacs--org-tree-shift-range'."
@@ -312,12 +316,7 @@ If this warning appears regularly, please report the warning text to Org mode ma
                         (not (org-element-property :cached p))))))
     (when (and (org-element-type-p parent 'org-data)
                (not (org-element-type-p data 'headline)))
-      (org-element--cache-warn
-       "Added org-data parent to non-headline element: %S
-If this warning appears regularly, please report the warning text to Org mode mailing list (M-x org-submit-bug-report)."
-       data)
-      (org-element-cache-reset)
-      (throw 'org-element--cache-quit t))
+      (org-element--cache-reject-root-parent data))
     (org-element-put-property data :parent parent)
     (let ((s (org-element-property :structure parent)))
       (when (and s (org-element-property :structure data))

@@ -21,8 +21,8 @@
 //! `inhibit-quit` first, GNU's forced quit for a graphical frame.
 use crate::{Known, Value, Vm};
 mod poll;
-#[path = "quit_wake.rs"] mod wake;
-#[path = "quit_activity.rs"] mod activity;
+mod wake;
+mod activity;
 
 /// `quit-flag`, `inhibit-quit` and `throw-on-input`, the variables the
 /// evaluator's quit polls read, resolved as the VM starts.
@@ -92,7 +92,7 @@ pub(crate) struct WaitRecord {
     pub(crate) processes: Option<crate::owner_turn::ProcessPoll>,
     /// Keeps a shared wake in FDS alive until the last waiter resumes.
     pub(crate) wake: Option<std::sync::Arc<std::os::fd::OwnedFd>>,
-    /// The prompt reader or the blocking site counted by `Vm::turn_blocks`.
+    /// The prompt reader or the blocking site counted by `Turns::blocks`.
     pub(crate) site: crate::owner_turn::WaitSite,
 }
 
@@ -629,12 +629,12 @@ impl Vm {
     /// (`worker_quit`) or dispatch them; a press or debug event returns no
     /// events, for the caller's next look at the quit. It never signals.
     /// Under a host that parks turns a wait that can block is a fallback,
-    /// counted by its site (`Vm::turn_blocks`).
+    /// counted by its site (`Turns::blocks`).
     pub(crate) fn block(&mut self, wait: &WaitRecord) -> std::io::Result<Vec<i16>> {
         if self.session_stopping_at_wait() { return Ok(vec![0; wait.fds.len()]); }
         let left = wait.left();
         if let crate::owner_turn::WaitSite::Block(site) = wait.site
-            && left.is_none_or(|left| !left.is_zero()) { self.count_turn_block(site); }
+            && left.is_none_or(|left| !left.is_zero()) { self.owner_turns.count_block(self.turn_claims.running(), site); }
         let fds = &wait.fds;
         let debug = if wait.debug_events { self.debug_event_mask() } else { 0 };
         // A debug event ends it too, without a host (handle_user_signal
@@ -774,7 +774,6 @@ pub(crate) enum ReadQuit {
 }
 
 #[cfg(test)]
-#[path = "quit/signal_tests.rs"]
 mod tests;
 
 #[cfg(test)]

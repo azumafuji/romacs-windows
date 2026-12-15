@@ -262,7 +262,7 @@ impl Leaf<'_> {
         let alist = self.pair(object).is_some_and(|(car, _)| self.pair(car).is_some());
         let mut seen = SeenKeys::default();
         let mut first = true;
-        let mut walk = crate::annotations::TailWalk::new(object);
+        let mut walk = crate::tails::TailWalk::new(object);
         let mut tail = object;
         while let Some((car, cdr)) = self.pair(tail) {
             // A repeated key writes nothing, but its entry still counts.

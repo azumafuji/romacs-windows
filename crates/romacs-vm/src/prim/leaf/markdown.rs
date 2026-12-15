@@ -3,7 +3,6 @@
 //! written as `face` properties, blocks, links and code returned as Lisp
 //! values. Positions here are the buffer's; the module's are byte offsets
 //! into the region's text.
-#[path = "markdown_links.rs"]
 mod markdown_links;
 
 use markdown_links::{SliceMap, clipped_ranges, for_each_prop_run, min_opt};

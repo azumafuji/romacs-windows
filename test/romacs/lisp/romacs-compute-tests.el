@@ -103,6 +103,21 @@
           (should-error (isolate-await future 5) :type 'isolate-queue-full))
       (isolate-kill-all))))
 
+(ert-deftest romacs-compute-refuses-degraded-work-before-acquisition ()
+  (let* ((isolate-boot 'world)
+         (isolate-world nil)
+         (romacs--isolate-world-refusal '("unavailable" ("store" . "key")))
+         (isolate-refuse-degraded t)
+         (isolate-process-limit 0)
+         (form '(let ((i 0)) (while (< i 300000) (setq i (1+ i))) i))
+         (future (romacs--eval-computation
+                  form (lambda (job) (romacs--isolate-future nil 0 job))))
+         (refusal (should-error (romacs-compute-eval form) :type 'isolate-degraded)))
+    (should (equal (cdr refusal) (list (cons 'isolate-world-unavailable romacs--isolate-world-refusal))))
+    (romacs--isolate-resubmit-or-fail future)
+    (should (equal refusal (should-error (isolate-await future 0) :type 'isolate-degraded)))
+    (should-not (isolate-future-isolate future))))
+
 (ert-deftest romacs-compute-worker-loss ()
   (let ((isolate-zygotes nil) (isolate-pool-size 1))
     (isolate-kill-all)

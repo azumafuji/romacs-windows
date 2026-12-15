@@ -50,6 +50,8 @@ fn runtime_root_resolves_gnu_lisp_before_bundled_lisp() {
         assert_eq!(locate(&mut vm, name), lisp_string(&root.join("lisp/packages").join(file).to_string_lossy()), "{name}");
     }
     assert_eq!(locate(&mut vm, "romacs-mcp-companion"), lisp_string(&root.join("lisp/agents/romacs-mcp-companion.el").to_string_lossy()));
+    assert_eq!(locate(&mut vm, "romacs-agent-service-peer"),
+               lisp_string(&root.join("lisp/agents/service/romacs-agent-service-peer.el").to_string_lossy()));
     assert_eq!(locate(&mut vm, "romacs-win"), "nil");
 }
 
@@ -62,7 +64,9 @@ fn runtime_load_path_finds_bundled_lisp_beside_gnu_lisp() {
     assert_eq!(path[first..], bundled[..], "Romacs's directories follow GNU's, in order: {path:?}");
     assert!(path[..first].iter().all(|p| p == &dir || p.parent() == Some(dir.as_path())), "{path:?}");
     let packages = bundled.iter().position(|p| p.parent() == Some(dir.join("packages").as_path())).expect("packages");
-    assert!(bundled[..packages].iter().all(|p| p.parent() == Some(dir.as_path())), "subsystems before packages: {bundled:?}");
+    let layout = crate::lisp_layout::layout(&dir).unwrap();
+    let subsystems: Vec<_> = layout.directories.iter().map(|name| dir.join(name)).collect();
+    assert_eq!(bundled[..packages], subsystems, "all subsystems before packages");
     assert!(dir.join("agents/romacs-mcp-companion.el").is_file());
     for (directory, file) in [("agents", "romacs-agent.el"), ("packages/gnosis", "gnosis.el"), ("packages/org-modern", "org-modern.el")] {
         let entry = dir.join(directory);
@@ -73,13 +77,14 @@ fn runtime_load_path_finds_bundled_lisp_beside_gnu_lisp() {
     std::fs::create_dir_all(root.join("lisp/emacs-lisp")).unwrap();
     std::os::unix::fs::symlink(dir.join("bundled.json"), root.join("lisp/bundled.json")).unwrap();
     assert_eq!(runtime_load_path(&root.join("lisp")).unwrap(), vec![root.join("lisp"), root.join("lisp/emacs-lisp")]);
-    for directory in ["lisp/ui", "lisp/packages/websocket", "lisp/vm"] {
+    for directory in ["lisp/agents/service", "lisp/ui", "lisp/packages/websocket", "lisp/vm"] {
         std::fs::create_dir_all(root.join(directory)).unwrap();
     }
     let installed = runtime_load_path(&root.join("lisp")).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
-    assert_eq!(installed, vec![root.join("lisp"), root.join("lisp/emacs-lisp"), root.join("lisp/ui"),
-        root.join("lisp/packages/websocket")]);
+    assert_eq!(installed, vec![root.join("lisp"), root.join("lisp/emacs-lisp"),
+        root.join("lisp/agents"), root.join("lisp/agents/service"),
+        root.join("lisp/ui"), root.join("lisp/packages/websocket")]);
 }
 
 #[test]

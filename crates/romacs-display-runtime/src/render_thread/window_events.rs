@@ -1,4 +1,7 @@
 use super::RenderApp;
+use super::frame_sched::{FramePlan, FrameTick, NativeWindowId, PacingAction, SubmissionResult, frame_interval};
+use super::frame_stats;
+use super::state::SceneDraw;
 use crate::thread_comm::InputEvent;
 use crate::host_types::FrontendKey;
 use romacs_display_protocol::TransportModifierBit;
@@ -80,9 +83,9 @@ impl RenderApp {
         } else {
             self.note_models_window_shown(emacs_frame_id);
         }
-        let id = super::frame_sched::NativeWindowId(emacs_frame_id);
+        let id = NativeWindowId(emacs_frame_id);
         let action = self.frame_coordinator.set_occluded(id, occluded);
-        if action == super::frame_sched::PacingAction::RequestRedraw
+        if action == PacingAction::RequestRedraw
             && let Some(window_state) = self.frame_windows.get(emacs_frame_id)
         {
             window_state.request_redraw();
@@ -106,94 +109,72 @@ impl RenderApp {
         }
     }
 
-    /// PLAN, a tick of window `EMACS_FID` that nothing we scheduled explains,
-    /// replaced by what it draws; whether it draws. This is the one place
-    /// that knows why the tick came: from the window system (expose, resize,
-    /// first map) or from a recovery path that requests a redraw on the
-    /// window directly. Both need the surface repainted, so the frame is
-    /// granted under a reason of its own rather than rendered unattributed,
-    /// unless a scene drawn ahead of this tick already did its work.
-    fn grant_unexplained_tick(&mut self, emacs_fid: u64, plan: &mut super::frame_sched::FramePlan) -> bool {
-        let dirty = self
-            .frame_windows
-            .get(emacs_fid)
-            .is_some_and(super::frame_windows::GuiFrameWindowState::has_presentable_dirty_content);
-        let id = super::frame_sched::NativeWindowId(emacs_fid);
-        *plan = self.frame_coordinator.platform_redraw_plan(id, plan.tick, dirty);
-        if !plan.should_present {
-            super::frame_stats::count_plan(plan);
+    /// A tick without scheduled work can still be a platform invalidation
+    /// (expose, resize, first map) or a direct request from GPU recovery.
+    fn redraw_plan(&mut self, id: NativeWindowId, frame_time: EventTime) -> FramePlan {
+        let window = self.frame_windows.get(id.0);
+        let estimated_interval = window.map_or(std::time::Duration::from_millis(16), |window| {
+            frame_interval(Self::window_max_rate(window))
+        });
+        let tick = FrameTick { frame_time, estimated_interval };
+        let plan = self.frame_coordinator.begin_frame(id, tick);
+        if plan.should_present() || !self.frame_coordinator.is_eligible(id) {
+            return plan;
         }
-        plan.should_present
+        let dirty = window.is_some_and(super::frame_windows::GuiFrameWindowState::has_presentable_dirty_content);
+        self.frame_coordinator.platform_redraw_plan(id, tick, dirty)
     }
 
-    /// Draw `WINDOW_ID`'s next frame: what the platform's redraw asks for, and
-    /// what a scene that just arrived does without waiting for it
-    /// (`draw_fresh_scene`).
+    /// Draw on a platform redraw or as soon as a fresh scene arrives.
     pub(super) fn draw_window(&mut self, window_id: WindowId) {
         self.complete_pending_scale_change(window_id);
-        super::frame_stats::count(&super::frame_stats::REDRAW_EVENTS);
-        if let Some(emacs_fid) = self.frame_windows.event_frame_for_winit(window_id) {
-            use super::frame_sched::{FrameTick, NativeWindowId, PacingAction};
-            let sched_id = NativeWindowId(emacs_fid);
-            let now = romacs_display_protocol::frame_time::observe_platform_now();
-            let estimated_interval = self
-                .frame_windows
-                .get(emacs_fid)
-                .map_or(std::time::Duration::from_millis(16), |window_state| {
-                    std::time::Duration::from_secs_f64(
-                        1.0 / f64::from(Self::window_max_rate(window_state).get()),
-                    )
-                });
-            let tick = FrameTick { frame_time: now, estimated_interval };
-            let mut plan = self.frame_coordinator.begin_frame(sched_id, tick);
-            // Occluded/hidden windows present nothing. begin_frame
-            // already returns no work while ineligible; skipping the
-            // render here makes that concrete and avoids servicing an
-            // OS-delivered RedrawRequested for a surface the
-            // compositor is not showing.
-            if !self.frame_coordinator.is_eligible(sched_id) {
-                super::frame_stats::count_plan(&plan);
-                return;
-            }
-            if !plan.should_present && !self.grant_unexplained_tick(emacs_fid, &mut plan) {
-                return;
-            }
-            super::frame_stats::count_plan(&plan);
-            if plan.reasons.is_empty() {
-                super::frame_stats::count(
-                    &super::frame_stats::UNATTRIBUTED_SUBMISSION_ATTEMPTS,
-                );
-                debug_assert!(
-                    false,
-                    "every presented frame must name a demand reason (invariant 12)"
-                );
-            }
-            if let Some(renderer) = self.renderer.as_mut() {
-                renderer.set_frame_sample(plan.tick.sample());
-            }
-            if let Some(window_state) = self.frame_windows.get_mut(emacs_fid) {
-                window_state.render.set_dirty(false);
-            }
-            let result = self.render_frame_window_hinted(emacs_fid, &plan);
-            let finished = romacs_display_protocol::frame_time::observe_platform_now();
-            super::frame_stats::count_drawn(&plan, result);
-            if let Some(window) = self.frame_windows.get_mut(emacs_fid)
-                && window.scene != super::state::SceneDraw::Drawn
-            {
-                // A failed draw is the coordinator's to retry, at its pace.
-                window.scene = if result == super::frame_sched::SubmissionResult::Submitted {
-                    self.frame_coordinator.scene_drawn(sched_id, finished, estimated_interval);
-                    super::state::SceneDraw::Drawn
-                } else {
-                    super::state::SceneDraw::Waiting
-                };
-            }
-            let action = self.frame_coordinator.finish_frame(sched_id, &plan, result, finished);
-            if action == PacingAction::RequestRedraw
-                && let Some(window_state) = self.frame_windows.get(emacs_fid)
-            {
-                window_state.request_redraw();
-            }
+        frame_stats::count(&frame_stats::REDRAW_EVENTS);
+        let Some(frame) = self.frame_windows.event_frame_for_winit(window_id) else { return };
+        let id = NativeWindowId(frame);
+        let plan = self.redraw_plan(id, romacs_display_protocol::frame_time::observe_platform_now());
+        frame_stats::count_plan(&plan);
+        if !plan.should_present() {
+            return;
+        }
+        if plan.reasons.is_empty() {
+            frame_stats::count(&frame_stats::UNATTRIBUTED_SUBMISSION_ATTEMPTS);
+            debug_assert!(false, "every presented frame must name a demand reason (invariant 12)");
+        }
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_frame_sample(plan.tick.sample());
+        }
+        if let Some(window) = self.frame_windows.get_mut(frame) {
+            window.render.set_dirty(false);
+        }
+        let result = self.render_frame_window_hinted(frame, &plan);
+        let finished = romacs_display_protocol::frame_time::observe_platform_now();
+        self.finish_redraw(id, &plan, result, finished);
+    }
+
+    fn finish_redraw(
+        &mut self,
+        id: NativeWindowId,
+        plan: &FramePlan,
+        result: SubmissionResult,
+        finished: EventTime,
+    ) {
+        frame_stats::count_drawn(plan, result);
+        if let Some(window) = self.frame_windows.get_mut(id.0)
+            && window.scene != SceneDraw::Drawn
+        {
+            // A failed draw is the coordinator's to retry, at its pace.
+            window.scene = if result == SubmissionResult::Submitted {
+                self.frame_coordinator.scene_drawn(id, finished, plan.tick.estimated_interval);
+                SceneDraw::Drawn
+            } else {
+                SceneDraw::Waiting
+            };
+        }
+        let action = self.frame_coordinator.finish_frame(id, plan, result, finished);
+        if action == PacingAction::RequestRedraw
+            && let Some(window) = self.frame_windows.get(id.0)
+        {
+            window.request_redraw();
         }
     }
 
@@ -501,9 +482,54 @@ pub(super) fn transport_modifiers(state: ModifiersState) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::transport_modifiers;
+    use super::{NativeWindowId, SceneDraw, SubmissionResult, transport_modifiers};
+    use crate::render_thread::frame_sched::{
+        Cadence, DemandReason, FrameDemand, Invalidation, LoopWake, SceneArrival,
+    };
     use romacs_display_protocol::TransportModifierBit::{Ctrl, Meta, Shift, Super};
     use winit::keyboard::ModifiersState;
+
+    #[test]
+    fn a_platform_tick_repaints_unless_occluded_or_already_served() {
+        let mut app = crate::render_thread::tests::make_test_app();
+        let id = NativeWindowId(0);
+        let now = romacs_display_protocol::frame_time::observe_platform_now();
+        app.frame_coordinator.tick_served_ahead(id);
+        assert!(!app.redraw_plan(id, now).should_present());
+        assert!(app.redraw_plan(id, now).reasons.contains(DemandReason::PlatformRedraw));
+        app.frame_coordinator.set_occluded(id, true);
+        assert!(!app.redraw_plan(id, now).should_present());
+    }
+
+    #[test]
+    fn a_timed_out_scene_waits_for_the_coordinators_retry() {
+        let mut app = crate::render_thread::tests::make_test_app();
+        let id = NativeWindowId(0);
+        let now = romacs_display_protocol::frame_time::observe_platform_now();
+        app.frame_windows.get_mut(0).unwrap().scene = SceneDraw::Arrived { input: false };
+        let demand = FrameDemand {
+            invalidation: Invalidation::Repaint,
+            cadence: Cadence::NextPresentation,
+            reason: DemandReason::Redisplay,
+        };
+        app.frame_coordinator.submit_demand(id, demand, now);
+        let plan = app.redraw_plan(id, now);
+        assert!(plan.reasons.contains(DemandReason::Redisplay));
+        app.finish_redraw(id, &plan, SubmissionResult::Timeout, now);
+        assert_eq!(app.frame_windows.get(0).unwrap().scene, SceneDraw::Waiting);
+        let service = app.frame_coordinator.service_deadlines(now);
+        assert!(service.redraw.is_empty());
+        let LoopWake::At(retry) = service.wake else { panic!("no retry armed") };
+        let at = retry.event_time();
+        assert_eq!(app.frame_coordinator.service_deadlines(at).redraw, [id]);
+        let plan = app.redraw_plan(id, at);
+        assert_eq!(plan.reasons.iter().collect::<Vec<_>>(), [DemandReason::Expose]);
+        app.finish_redraw(id, &plan, SubmissionResult::Submitted, at);
+        assert_eq!(app.frame_windows.get(0).unwrap().scene, SceneDraw::Drawn);
+        let scene = SceneArrival { input: false, replaces_queued: false };
+        assert!(!app.frame_coordinator.scene_slot_open(id, at, scene));
+        assert!(app.frame_coordinator.scene_slot_open(id, at.plus(plan.tick.estimated_interval), scene));
+    }
 
     #[test]
     fn winit_modifiers_map_to_the_transport_bits() {

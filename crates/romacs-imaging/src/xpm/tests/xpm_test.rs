@@ -193,6 +193,32 @@ fn shipped_commit_xpm_keeps_its_named_gray_ladder() {
 }
 
 #[test]
+fn malformed_palette_or_short_pixel_rows_fail_the_decode() {
+    for data in [
+        "2 1 1 1\nX c red",
+        "2 1 1 1\nX\nXX",
+        "2 1 1 1\nX c\nXX",
+        "2 1 1 1\nX unknown red\nXX",
+        "2 2 1 2\nXX c red\nXXXX\nXXX",
+    ] {
+        let xpm = format!("! XPM2\n{data}\n");
+        assert!(query_xpm_dimensions(xpm.as_bytes()).is_some(), "{data}");
+        assert!(
+            decode_xpm_data(xpm.as_bytes(), FALLBACK).is_none(),
+            "{data}"
+        );
+    }
+}
+
+#[test]
+fn unresolved_keys_use_the_fallback_and_extra_pixels_and_rows_are_ignored() {
+    let data = b"! XPM2\n3 1 2 2\nxx c None\nyy s symbol\nxxyyzzxx\nyyyyyy\n";
+    let (width, height, rgba) = decode_xpm_data(data, [1, 2, 3]).expect("valid XPM2");
+    assert_eq!((width, height), (3, 1));
+    assert_eq!(rgba, [0, 0, 0, 0, 1, 2, 3, 255, 1, 2, 3, 255]);
+}
+
+#[test]
 fn test_multi_cpp() {
     // chars_per_pixel = 2
     let xpm = br###"/* XPM */

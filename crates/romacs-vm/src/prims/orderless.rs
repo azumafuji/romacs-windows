@@ -1,8 +1,8 @@
 //! Orderless matching (lisp/completion/romacs-orderless.el) and minibuffer.el's
 //! candidate sorts, each over a whole candidate list in one call.
 use super::{Fault, Leaf, Value};
-use crate::orderless::Style;
 use crate::prim::leaf::{NativeSpec, OrderlessPass, OrderlessSpec};
+use romacs_core::orderless::Style;
 use std::collections::HashMap;
 
 // The CANDIDATES that match every one of COMPONENTS, matched as the

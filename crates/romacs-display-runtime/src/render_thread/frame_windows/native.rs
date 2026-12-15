@@ -27,6 +27,25 @@ pub(crate) struct GuiFrameNativeWindowState {
 }
 
 impl GuiFrameNativeWindowState {
+    /// Start with the physical dimensions used to configure this surface.
+    pub(in crate::render_thread) fn configured(
+        window: Arc<dyn Window>,
+        surface: wgpu::Surface<'static>,
+        surface_config: wgpu::SurfaceConfiguration,
+        surface_backend: wgpu::Backend,
+        scale_factor: f64,
+    ) -> Self {
+        Self {
+            window,
+            surface: Some(surface),
+            surface_backend,
+            width: surface_config.width,
+            height: surface_config.height,
+            surface_config,
+            scale_factor,
+        }
+    }
+
     /// Whether the compositor blends this surface's alpha; on an opaque
     /// surface frame transparency would only darken the frame.
     pub(in crate::render_thread) fn composites_alpha(&self) -> bool {

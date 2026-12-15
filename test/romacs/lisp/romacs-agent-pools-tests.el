@@ -46,6 +46,38 @@ a time, `allow' marks it allowed."
                  (names (instances) (mapcar (lambda (i) (plist-get i :name)) instances)))
          (unwind-protect (progn ,@body) (delete-directory root t))))))
 
+(ert-deftest romacs-agent-pools-usage-before-launch ()
+  (romacs-agent-pools-tests--with
+    (let ((probe
+           '(let* ((romacs-agent-providers '(("agy" . "~/first") ("agy2" . "~/second")))
+                   (session (romacs-agent--make :id "cold" :provider "agy" :harness 'agy :caught-up t))
+                   (now (float-time))
+                   (error (romacs-mcp--object "code" 429 "message" "Individual quota reached. Resets in 15m."))
+                   (out (romacs-mcp--object "jsonrpc" "2.0" "id" "session/prompt:9" "error" error)))
+              (romacs-agent--record session (romacs-mcp--object "seq" 1 "t" now "out" out))
+              (should (= (plist-get (romacs-agent-limited session) :resets) (+ now 900)))
+              (should (equal (plist-get (romacs-agent-pool-pick 'agy) :name) "agy2"))
+              (should-not (featurep 'romacs-agent-launch))
+              (should-not (featurep 'romacs-agent-ui))
+              (should-not (featurep 'romacs-agent-pools))
+              (require 'romacs-agent-pools)
+              (let ((timer romacs-agent--room-timer))
+                (should (eq (timer--function timer) #'romacs-agent-check-room))
+                (should (= (timer--repeat-delay timer) romacs-agent-room-check-interval))
+                (load "romacs-agent-pools" nil t)
+                (should (eq timer romacs-agent--room-timer))
+                (should (memq timer timer-list))
+                (romacs-agent-note-room "agy" (list :type 'rate-limit :snapshot t :time (1+ now)))
+                (should-not (memq timer timer-list))
+                (should-not romacs-agent--room-timer))
+              (princ "checked"))))
+      (with-temp-buffer
+        (unless (zerop (call-process (expand-file-name invocation-name invocation-directory) nil t nil
+                                     "-Q" "--batch" "-l" "ert" "-l" "romacs-agent-agy"
+                                     "--eval" (prin1-to-string probe)))
+          (ert-fail (buffer-string)))
+        (should (string-search "checked" (buffer-string)))))))
+
 (ert-deftest romacs-agent-pools-order-and-pick ()
   (romacs-agent-pools-tests--with
     (should (equal (names (romacs-agent-pool 'claude)) '("claude" "claude2" "claude3")))
@@ -61,6 +93,11 @@ a time, `allow' marks it allowed."
     (spend "claude3" (+ (float-time) 7200))
     ;; None with room: the one back first.
     (should (equal (plist-get (romacs-agent-pool-pick 'claude) :name) "claude2"))
+    (let ((romacs-agent-pools '((claude "claude3" "claude" "claude2")))
+          (same (+ (float-time) 3600)))
+      (spend "claude" same 2.0)
+      (spend "claude3" same 2.0)
+      (should (equal (plist-get (romacs-agent-pool-pick 'claude "claude2") :name) "claude3")))
     ;; Its limit reset: new work draws on the first again.
     (spend "claude" (- (float-time) 1) 3.0)
     (should (equal (plist-get (romacs-agent-pool-pick 'claude) :name) "claude"))))

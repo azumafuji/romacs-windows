@@ -3,17 +3,16 @@
 //! indexed by characters rather than bytes. No global mutator or table.
 use super::{Closure, Form, Result, Value, Vm, annotations, bytes, char_table, coordinates, frame, hash, obarray, threaded, window};
 pub(crate) use crate::bool_vector::BoolVector;
+use crate::frozen::Regions;
 pub(crate) use crate::numbers::bignum_ops::Bignum;
+use crate::table::Table;
 #[cfg(test)]
-#[path = "string_cursor_tests.rs"]
 mod string_cursor_tests;
 mod arrays;
 pub(super) use arrays::ArraySource;
 mod lists;
 mod strings;
-#[path = "str_bytes.rs"]
 mod str_bytes;
-#[path = "string_cursor.rs"]
 mod string_cursor;
 pub(crate) use str_bytes::{INLINE_BYTES, StrBytes};
 
@@ -327,17 +326,6 @@ pub(super) fn type_error(e: &mut threaded::Engine<'_>, predicate: &str, value: V
 }
 
 impl Vm {
-    /// Store NEW in slot K of the vector or record at entry I: every slot
-    /// write's one seam. GC's card and `DIRTY` are `Table::update_element`'s.
-    #[inline]
-    pub(crate) fn update_element(&mut self, i: usize, k: usize, new: Value) -> std::result::Result<(), crate::table::SlotFault> {
-        self.objects.update_element(i, k, new)
-    }
-    /// The slots RANGE of the vector or record at entry I, to rewrite in
-    /// place (a reverse, a fill): `update_element`'s seam for many slots.
-    pub(crate) fn update_elements(&mut self, i: usize, range: std::ops::Range<usize>) -> std::result::Result<&mut [Value], crate::table::SlotFault> {
-        self.objects.elements_mut(i, range)
-    }
     pub(super) fn allocate_record(&mut self, values: Vec<Value>) -> Result<Value> {
         if values.len() > 4095 {
             return Err(format!("Attempt to allocate a record of {} slots; max is 4095", values.len()));
@@ -365,8 +353,8 @@ impl Vm {
     /// Whether string VALUE's flag says its bytes are UTF-8 (no scan);
     /// false when no flag is at hand.
     pub(crate) fn string_flagged_utf8(&self, value: Value) -> bool {
-        value.index_if(0).is_some_and(|index| matches!(self.objects.get(index.wrapping_sub(1)),
-            Some(Object::String(s) | Object::RawString(s)) if s.is_utf8()))
+        matches!(self.objects.private_slot(value),
+            Some(Object::String(s) | Object::RawString(s)) if s.is_utf8())
     }
     #[inline]
     pub(crate) fn str_view(&self, value: Value) -> Option<crate::lstring::StrView<'_>> {
@@ -408,24 +396,20 @@ impl Vm {
         let object = self.string_object(LispString::from_multibyte(bytes, chars, utf8));
         self.allocate_object(object)
     }
-    /// Charge BYTES of payload to the next collection (`collection_budget`).
-    pub(super) fn charge_payload(&mut self, bytes: usize) {
-        self.gc.payload_bytes = self.gc.payload_bytes.saturating_add(bytes);
-    }
     /// A new object: the lowest free entry of an open card of the table,
     /// else a new one (`table/open.rs`). Every object enters here.
     pub(super) fn allocate_object(&mut self, object: Object) -> Value {
         if let Object::String(s) | Object::RawString(s) = &object {
             let length = s.bytes.len();
             let profiled = size_of::<Object>() + s.storage_bytes(false);
-            self.charge_payload(length);
+            self.gc.charge_payload(length);
             self.allocation.allocated += profiled as u64;
             self.allocation.consed.strings += 1;
             self.allocation.consed.string_chars += length as u64;
             return Value::reference(self.objects.alloc_object(object) + 1, 0);
         }
         let (payload, profiled) = (payload_bytes(&object), profiled_bytes(&object));
-        self.charge_payload(payload);
+        self.gc.charge_payload(payload);
         self.allocation.allocated += profiled as u64;
         self.allocation.consed.count(&object);
         let index = self.objects.alloc_object(object);
@@ -496,7 +480,7 @@ impl Vm {
     #[cold]
     #[inline(never)]
     fn object_past_table(&self, index: usize) -> Option<&Object> {
-        if index & crate::frozen::IMAGE != 0 { self.frozen_object(index) } else { None }
+        if index & crate::frozen::IMAGE != 0 { self.regions.object(index) } else { None }
     }
     /// The private object V names, for writing: a frozen or image value
     /// refuses with GNU's read-only error, left pending (`refuse_read_only`).
@@ -528,19 +512,58 @@ impl Vm {
         }
         Ok(index)
     }
+    #[inline]
+    pub(crate) fn private_cons(&self, v: Value) -> Option<(Value, Value)> {
+        self.conses.private_cons(v)
+    }
+    #[inline]
+    pub(crate) fn conses(&self) -> Conses<'_> {
+        self.conses.with_regions(&self.regions)
+    }
+    #[inline]
+    pub(crate) fn cons_pair(&self, v: Value) -> Result<(Value, Value)> {
+        self.conses().pair(v)
+    }
+    #[inline]
+    pub(crate) fn cons_pair_if(&self, v: Value) -> Option<(Value, Value)> {
+        self.conses().pair_if(v)
+    }
+}
+
+/// Both sources of Lisp conses, readable while the object table is borrowed.
+#[derive(Clone, Copy)]
+pub(crate) struct Conses<'a> {
+    private: &'a Table<(Value, Value)>,
+    regions: &'a Regions,
+}
+
+impl Table<(Value, Value)> {
+    #[inline]
+    pub(crate) fn with_regions<'a>(&'a self, regions: &'a Regions) -> Conses<'a> {
+        Conses { private: self, regions }
+    }
+
     /// V's car and cdr when it is a cons of this VM's own table, read in
     /// place: the case a list walk meets, kept small enough to inline
     /// into it. None for anything else, which `cons_pair` reads.
     /// An image or frozen index (bit 60) is past the table, as is any stale one.
     #[inline]
-    pub(crate) fn private_cons(&self, v: Value) -> Option<(Value, Value)> {
+    fn private_cons(&self, v: Value) -> Option<(Value, Value)> {
         // A contiguous table cannot reach an image index, even at Vec's size limit.
         const { assert!(isize::MAX.cast_unsigned() / size_of::<(Value, Value)>() < crate::frozen::IMAGE); }
-        v.index_if(3).and_then(|index| self.conses.get(index)).copied()
+        v.index_if(3).and_then(|index| self.get(index)).copied()
     }
+}
+
+impl Conses<'_> {
     #[inline]
-    pub(crate) fn cons_pair(&self, v: Value) -> Result<(Value, Value)> {
-        match self.private_cons(v) {
+    pub(crate) fn list_limit(self) -> usize {
+        self.private.len() + self.regions.conses()
+    }
+
+    #[inline]
+    pub(crate) fn pair(self, v: Value) -> Result<(Value, Value)> {
+        match self.private.private_cons(v) {
             Some(pair) => Ok(pair),
             None => self.cons_pair_past_table(v),
         }
@@ -548,22 +571,25 @@ impl Vm {
     /// `cons_pair`, where anything but a cons is no error: a walk to a
     /// list's end builds no refusal (a `Result`'s error is a String).
     #[inline]
-    pub(crate) fn cons_pair_if(&self, v: Value) -> Option<(Value, Value)> {
+    pub(crate) fn pair_if(self, v: Value) -> Option<(Value, Value)> {
         if !v.tag_is(3) { return None; }
-        self.cons_pair(v).ok()
+        self.pair(v).ok()
     }
     /// `cons_pair` of anything but a private cons: a frozen cons,
     /// or the refusal.
     #[cold]
     #[inline(never)]
-    fn cons_pair_past_table(&self, v: Value) -> Result<(Value, Value)> {
+    fn cons_pair_past_table(self, v: Value) -> Result<(Value, Value)> {
         let index = v.index(3)?;
         if index & crate::frozen::IMAGE != 0 {
-            self.frozen_cons(index)
+            self.regions.cons_pair(index)
         } else {
             Err("invalid private cons".into())
         }
     }
+}
+
+impl Vm {
     /// V is not a private heap object: a reference into a frozen region
     /// (`frozen.rs`). Such a value is never traced, moved or written.
     #[inline]
@@ -572,7 +598,7 @@ impl Vm {
     }
     #[inline]
     pub(super) fn list_limit(&self) -> usize {
-        self.conses.len() + self.region_conses()
+        self.conses().list_limit()
     }
     pub(super) fn literal(&mut self, f: &Form) -> Result<Value> {
         match f {

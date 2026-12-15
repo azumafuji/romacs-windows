@@ -31,7 +31,7 @@
 
 (require 'cl-lib)
 (require 'romacs-ui-faces)
-(require 'romacs-icons)
+(require 'romacs-icons-roles)
 
 ;;;; Rules
 

@@ -96,104 +96,116 @@ default `romacs-lint--binders'."
      (and (eq (eq head 'or) (and negated t)) (proper-list-p conditions)
           (mapcan (lambda (each) (romacs-lint--guards each negated)) conditions)))))
 
+(defun romacs-lint--special-p (name special)
+  "Non-nil for a dynamic NAME, global or in the file's SPECIAL declarations."
+  (or (special-variable-p name) (gethash name special)))
+
+(defun romacs-lint--bind (name used env special emit)
+  "Extend ENV with NAME and its initial USED flag.
+For a SPECIAL binding, report state to EMIT and keep ENV unchanged."
+  (if (romacs-lint--special-p name special)
+      (progn (funcall emit '(state)) env)
+    (cons (list name used) env)))
+
+(defun romacs-lint--variable (name env known special emit)
+  "Mark a read or assignment of NAME in ENV, or report its use to EMIT.
+A global may be declared SPECIAL or KNOWN from a guard."
+  (if-let* ((cell (assq name env)))
+      (setcar (cdr cell) t)
+    (funcall emit '(state))
+    (unless (or (boundp name) (romacs-lint--special-p name special) (member (cons 'variable name) known))
+      (funcall emit (list 'free name)))))
+
+(defun romacs-lint--walk-lambda (arglist body env known special emit)
+  "Walk BODY with the parameters of ARGLIST bound in ENV."
+  (dolist (name (and (proper-list-p arglist) arglist))
+    (unless (memq name '(&optional &rest))
+      (setq env (romacs-lint--bind name t env special emit))))
+  (dolist (form body) (romacs-lint--walk form env known special emit)))
+
+(defun romacs-lint--walk-let (form env known special emit)
+  "Walk FORM's initializers and body, then report unused bindings above ENV."
+  (pcase-let* ((`(,head ,bindings . ,body) form)
+               (inner env))
+    (dolist (binding (and (proper-list-p bindings) bindings))
+      (let ((name (if (consp binding) (car binding) binding)))
+        (when (consp binding)
+          (romacs-lint--walk (cadr binding) (if (eq head 'let*) inner env) known special emit))
+        (setq inner (romacs-lint--bind name nil inner special emit))))
+    (dolist (term body) (romacs-lint--walk term inner known special emit))
+    (while (not (eq inner env))
+      (pcase-let ((`(,name ,used) (pop inner)))
+        (unless (or used (string-prefix-p "_" (symbol-name name)))
+          (funcall emit (list 'unused name)))))))
+
+(defun romacs-lint--walk-call (form env known special emit)
+  "Walk FORM's arguments, extending KNOWN where a test controls evaluation."
+  (cl-flet ((guards (test &optional negated)
+              (append (romacs-lint--guards test negated) known)))
+    (pcase form
+      (`(cond . ,clauses)
+       (dolist (clause clauses)
+         (when (proper-list-p clause)
+           (romacs-lint--walk (car clause) env known special emit)
+           (let ((known (guards (car clause))))
+             (dolist (term (cdr clause)) (romacs-lint--walk term env known special emit)))
+           (setq known (guards (car clause) t)))))
+      (`(if ,test ,then . ,else)
+       (romacs-lint--walk test env known special emit)
+       (romacs-lint--walk then env (guards test) special emit)
+       (let ((known (guards test t)))
+         (dolist (term else) (romacs-lint--walk term env known special emit))))
+      (`(while ,test . ,body)
+       (romacs-lint--walk test env known special emit)
+       (let ((known (guards test)))
+         (dolist (term body) (romacs-lint--walk term env known special emit))))
+      (`(,(and head (or 'and 'or)) . ,forms)
+       (dolist (term forms)
+         (romacs-lint--walk term env known special emit)
+         (setq known (guards term (eq head 'or)))))
+      (`(,head . ,arguments)
+       (cond ((not (special-form-p head)) (funcall emit (list 'call head (length arguments) known)))
+             ((memq head '(save-excursion save-restriction save-current-buffer)) (funcall emit '(state))))
+       (dolist (term arguments) (romacs-lint--walk term env known special emit))))))
+
 (defun romacs-lint--walk (form env known special emit)
   "Report what macroexpanded FORM names to EMIT.
-ENV is the lexical environment, each entry (NAME . CELL) with CELL's car
-non-nil once NAME is read.  KNOWN is what the guards around FORM
+ENV holds lexical bindings (NAME . CELL).  CELL's car is non-nil for
+parameters and names read or assigned.  KNOWN is what the guards around FORM
 establish (`romacs-lint--guards').  SPECIAL holds the variables the file
 declares.  EMIT takes (call F ARGC KNOWN), (function F KNOWN), (free V),
 (unused V), (state) where FORM reads, writes or binds a variable that is
 not lexical or saves the buffer's state, and (enter) and (leave) around
 the body of each function written out."
-  (cl-labels ((walk (form &optional env* known*) (romacs-lint--walk form (or env* env) (or known* known) special emit))
-              (specialp (name) (or (special-variable-p name) (gethash name special)))
-              ;; ENV with ARGLIST's parameters bound, each as used.  A special
-              ;; one is bound dynamically: state, and no entry.
-              (parameters (arglist)
-                (let ((env env))
-                  (dolist (name (and (proper-list-p arglist) arglist) env)
-                    (cond ((memq name '(&optional &rest)))
-                          ((specialp name) (funcall emit '(state)))
-                          (t (push (cons name (list t)) env))))))
-              (variable (name)
-                (let ((cell (assq name env)))
-                  (cond (cell (setcar (cdr cell) t))
-                        (t (funcall emit '(state))
-                           (unless (or (boundp name) (specialp name) (member (cons 'variable name) known))
-                             (funcall emit (list 'free name))))))))
-    (pcase form
-      ((pred keywordp) nil)
-      ((or 'nil 't) nil)
-      ((pred symbolp) (variable form))
-      ((pred atom) nil)
-      ((guard (not (proper-list-p form))) nil)
-      (`(quote . ,_) nil)
-      (`(romacs-lint--quiet . ,_) nil)
-      ;; A string is a specification; a list is code that reads the arguments.
-      (`(interactive . ,arguments) (when (consp (car arguments)) (walk (car arguments))))
-      (`(function (lambda ,arglist . ,body))
-       (funcall emit '(enter))
-       (let ((env (parameters arglist)))
-         (dolist (form body) (walk form env)))
-       (funcall emit '(leave)))
-      (`(function ,(and name (pred symbolp))) (funcall emit (list 'function name known)))
-      (`(function . ,_) nil)
-      (`(,(and head (or 'let 'let*)) ,bindings . ,body)
-       (let ((inner env) cells)
-         (dolist (binding (and (proper-list-p bindings) bindings))
-           (let ((name (if (consp binding) (car binding) binding)))
-             (when (consp binding) (walk (cadr binding) (if (eq head 'let*) inner env)))
-             (if (specialp name)
-                 (funcall emit '(state))
-               (let ((cell (cons name (list nil))))
-                 (push cell cells)
-                 (push cell inner)))))
-         (dolist (form body) (walk form inner))
-         (dolist (cell cells)
-           (unless (or (cadr cell) (string-prefix-p "_" (symbol-name (car cell))))
-             (funcall emit (list 'unused (car cell)))))))
-      ;; An assignment is a use: only a name nothing binds is free.
-      (`(setq . ,pairs)
-       (cl-loop for (name value) on pairs by #'cddr
-                do (walk value) (variable name)))
-      (`(cond . ,clauses)
-       (let ((known known))
-         (dolist (clause clauses)
-           (when (proper-list-p clause)
-             (walk (car clause) nil known)
-             (let ((known (append (romacs-lint--guards (car clause)) known)))
-               (dolist (form (cdr clause)) (walk form nil known)))
-             (setq known (append (romacs-lint--guards (car clause) t) known))))))
-      (`(if ,condition ,then . ,else)
-       (walk condition)
-       (walk then nil (append (romacs-lint--guards condition) known))
-       (let ((known (append (romacs-lint--guards condition t) known)))
-         (dolist (form else) (walk form nil known))))
-      (`(while ,condition . ,body)
-       (walk condition)
-       (let ((known (append (romacs-lint--guards condition) known)))
-         (dolist (form body) (walk form nil known))))
-      ;; Each form of an `and' runs with those before it true, of an `or' false.
-      (`(,(and head (or 'and 'or)) . ,forms)
-       (let ((known known))
-         (dolist (form forms)
-           (walk form nil known)
-           (setq known (append (romacs-lint--guards form (eq head 'or)) known)))))
-      (`(condition-case ,var ,body . ,handlers)
-       (walk body)
-       (let ((env (if var (cons (cons var (list t)) env) env)))
-         (dolist (handler handlers)
-           (dolist (form (cdr-safe handler)) (walk form env)))))
-      (`(,(or 'defvar 'defconst) ,_ . ,rest) (when rest (walk (car rest))))
-      (`((lambda ,arglist . ,body) . ,arguments)
-       (dolist (argument arguments) (walk argument))
-       (let ((env (parameters arglist)))
-         (dolist (form body) (walk form env))))
-      (`(,(and head (pred symbolp)) . ,arguments)
-       (cond ((not (special-form-p head)) (funcall emit (list 'call head (length arguments) known)))
-             ((memq head '(save-excursion save-restriction save-current-buffer)) (funcall emit '(state))))
-       (dolist (argument arguments) (walk argument)))
-      (_ nil))))
+  (pcase form
+    ((or (pred keywordp) 'nil 't) nil)
+    ((pred symbolp) (romacs-lint--variable form env known special emit))
+    ((or (pred atom) (guard (not (proper-list-p form)))) nil)
+    (`(,(or 'quote 'romacs-lint--quiet) . ,_) nil)
+    (`(interactive . ,arguments)
+     (when (consp (car arguments)) (romacs-lint--walk (car arguments) env known special emit)))
+    (`(function (lambda ,arglist . ,body))
+     (funcall emit '(enter))
+     (romacs-lint--walk-lambda arglist body env known special emit)
+     (funcall emit '(leave)))
+    (`(function ,(and name (pred symbolp))) (funcall emit (list 'function name known)))
+    (`(function . ,_) nil)
+    (`(,(or 'let 'let*) ,_ . ,_) (romacs-lint--walk-let form env known special emit))
+    (`(setq . ,pairs)
+     (cl-loop for (name value) on pairs by #'cddr
+              do (romacs-lint--walk value env known special emit)
+              (romacs-lint--variable name env known special emit)))
+    (`(condition-case ,var ,body . ,handlers)
+     (romacs-lint--walk body env known special emit)
+     (when var (push (list var t) env))
+     (dolist (handler handlers)
+       (dolist (term (cdr-safe handler)) (romacs-lint--walk term env known special emit))))
+    (`(,(or 'defvar 'defconst) ,_ . ,rest)
+     (when rest (romacs-lint--walk (car rest) env known special emit)))
+    (`((lambda ,arglist . ,body) . ,arguments)
+     (dolist (term arguments) (romacs-lint--walk term env known special emit))
+     (romacs-lint--walk-lambda arglist body env known special emit))
+    (`(,(pred symbolp) . ,_) (romacs-lint--walk-call form env known special emit))))
 
 (defun romacs-lint--declared-variables (form into)
   "Put each variable expanded FORM declares with `defvar' in table INTO."
@@ -613,6 +625,30 @@ declared variables, declared functions and own definitions."
                     (delete-dups (append (nreverse findings) (romacs-lint--judge-calls calls declared own))))
             (romacs-lint--inner-callees events)))))
 
+(defun romacs-lint--header-findings (unread load-error cookie)
+  "Report UNREAD in preference to LOAD-ERROR and check the binding COOKIE."
+  (delq nil
+        (list
+         (cond (unread (list 1 'error (format "does not read: %s; fix: balance the form" unread)))
+               (load-error (list 1 'error (format "does not load: %s; fix: load it in a batch machine and follow the error" load-error))))
+         (cond ((null cookie)
+                (list 1 'warning "no lexical-binding cookie: this machine loads the file lexically, GNU Emacs dynamically; fix: add -*- lexical-binding: t -*- to the first line"))
+               ((equal cookie "nil")
+                (list 1 'warning "lexical-binding: nil asks for dynamic binding, which nothing else here uses; fix: set it to t and `defvar' the variables callees read"))))))
+
+(defun romacs-lint--code-findings (forms special declared own)
+  "Collect findings from FORMS, then judge worker hints with all callees known.
+SPECIAL, DECLARED and OWN are as in `romacs-lint--form-findings'."
+  (let (findings definitions calls)
+    (pcase-dolist (`(,line . ,form) forms)
+      (pcase-let* ((`(,issues . ,callees) (romacs-lint--form-findings line form special declared own))
+                   (name (romacs-lint--name form)))
+        (dolist (issue issues) (push issue findings))
+        (when (memq (car-safe form) '(defun cl-defun)) (push (cons line name) definitions))
+        (when name (push (cons name callees) calls))))
+    (nconc (nreverse findings)
+           (romacs-lint--worker-hints (nreverse definitions) (nreverse calls)))))
+
 (defun romacs-lint-file (file &optional base-revision load-error)
   "The findings for FILE, each (LINE LEVEL TEXT), in line order.
 A Lisp FILE is taken as loaded: `romacs-lint-files' loads it first, and
@@ -626,41 +662,27 @@ revision its struct layouts are held to."
       (pcase-let* ((`(,forms . ,unread) (romacs-lint-modules-read text))
                    (cookie (romacs-lint--cookie text))
                    (special (make-hash-table :test #'eq))
-                   (declarations (mapcan (lambda (form) (romacs-lint--declarations (cdr form) (car form))) forms))
+                   (declarations (cl-loop for (line . form) in forms
+                                          nconc (romacs-lint--declarations form line)))
                    (declared (mapcar #'cadr declarations))
-                   (own (delq nil (mapcar (lambda (form) (romacs-lint--name (cdr form) romacs-lint--function-binders)) forms)))
+                   (own (cl-loop for (_ . form) in forms
+                                 for name = (romacs-lint--name form romacs-lint--function-binders)
+                                 when name collect name))
                    (base (romacs-lint--base-text file root base-revision)))
         (romacs-lint--require-all forms)
-        (dolist (form forms)
-          (romacs-lint--declared-variables (ignore-errors (romacs-lint--expand (cdr form))) special))
+        (pcase-dolist (`(,_ . ,form) forms)
+          (romacs-lint--declared-variables (ignore-errors (romacs-lint--expand form)) special))
         (sort
          (append
           pins
-          (cond (unread (list (list 1 'error (format "does not read: %s; fix: balance the form" unread))))
-                (load-error (list (list 1 'error (format "does not load: %s; fix: load it in a batch machine and follow the error" load-error)))))
-          (cond ((null cookie)
-                 (list (list 1 'warning "no lexical-binding cookie: this machine loads the file lexically, GNU Emacs dynamically; fix: add -*- lexical-binding: t -*- to the first line")))
-                ((equal cookie "nil")
-                 (list (list 1 'warning "lexical-binding: nil asks for dynamic binding, which nothing else here uses; fix: set it to t and `defvar' the variables callees read"))))
+          (romacs-lint--header-findings unread load-error cookie)
           (cl-loop for (line function library arglist) in declarations
                    for untrue = (romacs-lint--declaration function library arglist root)
                    when untrue collect (list line 'error untrue))
           (and base (romacs-lint--layout-changes (car (romacs-lint-modules-read base)) forms))
           (and (romacs-lint-modules-own-file-p file root)
                (append (romacs-lint--undocumented-findings forms text) (romacs-lint-modules-findings file forms root)))
-          (and (not (equal cookie "nil"))
-               (let ((reports (mapcar (lambda (form)
-                                        (cons form (romacs-lint--form-findings (car form) (cdr form) special declared own)))
-                                      forms)))
-                 (append
-                  (mapcan (lambda (report) (copy-sequence (cadr report))) reports)
-                  (romacs-lint--worker-hints
-                   (cl-loop for ((line . form) . _) in reports
-                            when (memq (car-safe form) '(defun cl-defun))
-                            collect (cons line (romacs-lint--name form)))
-                   (cl-loop for ((_line . form) _findings . callees) in reports
-                            when (romacs-lint--name form)
-                            collect (cons (romacs-lint--name form) callees)))))))
+          (unless (equal cookie "nil") (romacs-lint--code-findings forms special declared own)))
          (lambda (a b) (< (car a) (car b))))))))
 
 ;;;; Several files, and the command line

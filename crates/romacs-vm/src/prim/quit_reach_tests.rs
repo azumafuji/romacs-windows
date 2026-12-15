@@ -500,6 +500,14 @@ fn chunked_rows_quit_before_they_make_anything() {
     reaches("find-coding-systems-region-internal", "(setq s (make-string 50000 ?é))", "(list s nil)", "t");
 }
 
+#[test]
+fn coding_region_searches_quit_inside_an_ascii_prefix() {
+    let setup = r#"(setq s (concat (make-string 50000 ?x) "é"))"#;
+    let check = "(= (length s) 50001)";
+    reaches("check-coding-systems-region", setup, "(list s nil '(undecided))", check);
+    reaches("unencodable-char-position", setup, "(list 0 nil 'undecided nil s)", check);
+}
+
 /// Base64 encoding polls between 3-byte-aligned slices, before anything is
 /// made; its text matches an unpolled encode across the slice edges.
 #[test]

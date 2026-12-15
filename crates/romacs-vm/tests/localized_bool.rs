@@ -140,7 +140,7 @@ fn noncanonical_localized_defaults_are_refused_without_mutation() {
             &mut vm,
             "(make-local-variable 'inhibit-modification-hooks) (setq inhibit-modification-hooks t) (condition-case e (set-default 'inhibit-modification-hooks 13) (error (list e inhibit-modification-hooks (default-value 'inhibit-modification-hooks))))"
         ),
-        "((error \"VM2 localized Boolean default requires nil or t: inhibit-modification-hooks\") t nil)"
+        "((error \"Romacs VM localized Boolean default requires nil or t: inhibit-modification-hooks\") t nil)"
     );
     assert_eq!(
         shown(

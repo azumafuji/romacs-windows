@@ -31,61 +31,13 @@
 
 (eval-when-compile (require 'cl-lib))
 (require 'isearch)
-(require 'romacs-search-set)
-
-(defgroup romacs-search nil
-  "Isearch with all of its matches at hand."
-  :group 'isearch)
-
-(defcustom romacs-search-floater 'pause
-  "When a search shows its matches in a floater.
-`pause': `romacs-search-delay' after the last key, when a match lies
-outside the window.  `always': with every search of two matches or more.
-`key': only on \\`<down>', which shows it at once in any case."
-  :type '(choice (const :tag "After a pause" pause) (const :tag "Always" always)
-                 (const :tag "On a key" key)))
-
-(defcustom romacs-search-delay 0.4
-  "Seconds without a key until the floater shows."
-  :type 'number)
-
-(defcustom romacs-search-rows 11
-  "Most matches the floater shows at once."
-  :type 'natnum)
+(require 'romacs-search-session)
 
 (autoload 'romacs-search-floater-show "romacs-search-floater")
 (declare-function romacs-search-floater-hide "romacs-search-floater" ())
 (declare-function romacs-search-floater-fontify "romacs-search-floater" (session))
 
 ;;; The session
-
-(cl-defstruct (romacs-search-session (:copier nil))
-  "One search, from its start to its end, through `isearch-edit-string' too."
-  buffer window
-  ;; What \\`C-g' restores, a plist of `romacs-search--origin'.
-  origin
-  ;; The set of the pattern's matches; the terms that narrow it and theirs.
-  set terms narrowed
-  ;; Where narrowing began; what is pending: the marker from which the terms'
-  ;; match is yet to be found, and the moves to make from there, each a number
-  ;; of matches.
-  base seeking moves
-  ;; After `isearch-edit-string': `restart' until Isearch is empty again,
-  ;; `search' until it has searched.
-  resumed
-  ;; Isearch's states -> (FUNCTION . LAX), what `romacs-search-query' found them with.
-  (found (make-hash-table :test 'eq :weakness 'key))
-  ;; Whether the floater is wanted, and the index its first row shows.
-  active (top 0)
-  ;; A marker where the current match starts, and Isearch's state there.
-  here state
-  ;; When it was last drawn; the timers of finding matches, of the pause and
-  ;; of giving the rows their faces.
-  (drawn 0) timer pause faces
-  ;; Seconds of a slice while a match is pending in a text that changes.
-  slice)
-
-(defvar romacs-search--session nil "The search being made, or nil.")
 
 (defvar romacs-search--suspended nil
   "The session `isearch-edit-string' left, for the search it starts again.")
@@ -123,6 +75,8 @@ outside the window.  `always': with every search of two matches or more.
                           suspended)
                  (make-romacs-search-session :buffer (current-buffer) :window (selected-window)
                                              :origin (romacs-search--origin)))))
+    (when (and suspended (not (eq suspended romacs-search--session)))
+      (romacs-search--release-markers suspended))
     (when romacs-search--session
       (add-hook 'pre-redisplay-functions #'romacs-search--before-redisplay nil t)
       (add-hook 'pre-command-hook #'romacs-search--before-command -90)
@@ -144,31 +98,29 @@ A search given up goes back to where it began, whatever command gave it up."
       (romacs-search--restore romacs-search--session)
       ;; The text may have moved it: `isearch-done' pushes no mark for it.
       (setq isearch-opoint (point)))
-    (if (and isearch-suspended (null romacs-search--suspended))
-        (let ((session romacs-search--session))
-          (romacs-search--leave session)
-          (setq romacs-search--suspended session romacs-search--session nil))
-      (romacs-search--close))))
+    (romacs-search--close (and isearch-suspended (null romacs-search--suspended)))))
 
-(defun romacs-search--leave (session)
-  "Take SESSION's floater, timers and hooks away."
-  (romacs-search--cancel session)
-  (romacs-search--hide session)
-  (remove-hook 'pre-command-hook #'romacs-search--before-command)
-  (when (buffer-live-p (romacs-search-session-buffer session))
-    (with-current-buffer (romacs-search-session-buffer session)
-      (remove-hook 'pre-redisplay-functions #'romacs-search--before-redisplay t)
-      (remove-hook 'kill-buffer-hook #'romacs-search--close t))))
-
-(defun romacs-search--close ()
-  "End the session for good."
+(defun romacs-search--close (&optional suspend)
+  "Remove the active search's timers, floater and hooks.
+Keep its state for resumption when SUSPEND is non-nil."
   (when-let* ((session romacs-search--session))
-    (romacs-search--leave session)
-    (dolist (key '(:point :start :mark))
-      (when-let* ((marker (plist-get (romacs-search-session-origin session) key)))
-        (set-marker marker nil)))
-    (when (romacs-search-session-here session) (set-marker (romacs-search-session-here session) nil))
+    (romacs-search--cancel session)
+    (romacs-search--hide session)
+    (remove-hook 'pre-command-hook #'romacs-search--before-command)
+    (when (buffer-live-p (romacs-search-session-buffer session))
+      (with-current-buffer (romacs-search-session-buffer session)
+        (remove-hook 'pre-redisplay-functions #'romacs-search--before-redisplay t)
+        (remove-hook 'kill-buffer-hook #'romacs-search--close t)))
+    (if suspend (setq romacs-search--suspended session)
+      (romacs-search--release-markers session))
     (setq romacs-search--session nil)))
+
+(defun romacs-search--release-markers (session)
+  "Detach the markers owned by SESSION once it can no longer resume."
+  (let ((origin (romacs-search-session-origin session)))
+    (dolist (marker (list (plist-get origin :point) (plist-get origin :start) (plist-get origin :mark)
+                          (romacs-search-session-here session) (romacs-search-session-base session)))
+      (when marker (set-marker marker nil)))))
 
 (defun romacs-search--live-p (session)
   "Whether SESSION is the search being made and its buffer and window are there."
@@ -186,10 +138,6 @@ A search given up goes back to where it began, whatever command gave it up."
         (romacs-search-session-faces session) nil
         (romacs-search-session-pause session) nil))
 
-(defun romacs-search--shown (session)
-  "The set SESSION's floater shows."
-  (or (romacs-search-session-narrowed session) (romacs-search-session-set session)))
-
 (defun romacs-search--landed ()
   "Where the match Isearch has landed on starts, or nil."
   (and isearch-success (null isearch-error) isearch-other-end (not (equal isearch-string ""))
@@ -199,11 +147,6 @@ A search given up goes back to where it began, whatever command gave it up."
   "The match Isearch has landed on, (START . END), or nil."
   (and-let* ((start (romacs-search--landed))) (cons start (max (point) isearch-other-end))))
 
-(defun romacs-search--current ()
-  "Where the search's current match starts now, or nil."
-  (and romacs-search--session (romacs-search-session-here romacs-search--session)
-       (marker-position (romacs-search-session-here romacs-search--session))))
-
 (defun romacs-search--here (session start)
   "Keep START, where SESSION's current match starts or nil, as its text changes."
   (let ((here (or (romacs-search-session-here session)
@@ -212,24 +155,18 @@ A search given up goes back to where it began, whatever command gave it up."
     (set-marker here start (romacs-search-session-buffer session))
     (set-marker-insertion-type here t)))
 
-(defun romacs-search--index (session)
-  "The index of SESSION's current match in the set it shows, or nil."
-  (and-let* ((set (romacs-search--shown session)) (start (romacs-search--current)))
-    (romacs-search-set-index set start)))
-
 ;;; Following Isearch
 
 (defun romacs-search--update ()
   "Follow Isearch to its new state, on `isearch-update-post-hook'."
   (when-let* ((session romacs-search--session)
-              ((eq (current-buffer) (romacs-search-session-buffer session)))
+              ((romacs-search--session-p))
               ((not (romacs-search--restarting-p session))))
     (romacs-search--cancel session)
-    (let ((start (romacs-search--landed)))
+    (let ((start (romacs-search--landed)) (current (romacs-search--current session)))
       ;; An update that searched for nothing has the match's old positions.
-      (when (and start (romacs-search--current)
-                 (eq (car isearch-cmds) (romacs-search-session-state session)))
-        (setq start (romacs-search--current)))
+      (when (and start current (eq (car isearch-cmds) (romacs-search-session-state session)))
+        (setq start current))
       (romacs-search--here session start)
       (if (null start)
           (romacs-search--forget session)
@@ -268,19 +205,6 @@ Its state may be the one before, though the search of it is another."
         (romacs-search-session-seeking session) nil
         (romacs-search-session-moves session) nil))
 
-(defun romacs-search--retire (session)
-  "Leave SESSION with nothing but Isearch: its matches cannot be read."
-  (romacs-search--cancel session)
-  (romacs-search--forget session)
-  (setf (romacs-search-session-terms session) nil
-        (romacs-search-session-active session) nil)
-  (romacs-search--hide session))
-
-(defmacro romacs-search--reading (session &rest body)
-  "BODY, which reads SESSION's matches; an error in it retires them."
-  (declare (indent 1) (debug t))
-  `(condition-case nil (progn ,@body) (error (romacs-search--retire ,session) nil)))
-
 (defun romacs-search--follow (session start)
   "Give SESSION the set of Isearch's query, read from START when it is new
 or does not reach the match there."
@@ -290,30 +214,27 @@ or does not reach the match there."
     (unless (and set (equal query (romacs-search-set-query set))
                  (or (= start (romacs-search-set-anchor set)) (romacs-search-set-index set start)))
       (setf (romacs-search-session-moves session) nil)
+      (when (romacs-search-session-terms session)
+        (setf (romacs-search-session-seeking session) (romacs-search-session-base session)))
       (romacs-search--anew session query start))))
 
 (defun romacs-search--anew (session query start)
-  "Give SESSION the set of QUERY, read from START, and its terms that set."
-  (setf (romacs-search-session-set session) (romacs-search-set-make query start)
-        (romacs-search-session-top session) 0)
-  (when (romacs-search-session-terms session) (romacs-search--renarrow session)))
+  "Rebuild SESSION's matches from START for QUERY, keeping pending moves."
+  (let ((set (romacs-search-set-make query start)))
+    (setf (romacs-search-session-set session) set
+          (romacs-search-session-narrowed session) (romacs-search--subset set (romacs-search-session-terms session))
+          (romacs-search-session-top session) 0)))
 
 (defun romacs-search--renew (session)
-  "Start SESSION's set again if its text is not the one it was found in.
-Return whether it was started again.  What is pending still is; the
-current match stays if the terms, if any, still have it."
+  "Rebuild SESSION's set if its text changed and report whether it did.
+Keep a narrowed match if it still qualifies and no move is pending."
   (when-let* ((set (romacs-search-session-set session))
               ((not (romacs-search-set-current-p set))))
-    (if-let* ((start (romacs-search--current))
-              (seeking (list (or (romacs-search-session-seeking session)
-                                 (and (romacs-search-session-narrowed session)
-                                      (null (romacs-search-session-moves session))
-                                      (romacs-search-session-here session)))))
-              (moves (list (romacs-search-session-moves session))))
+    (if-let* ((start (romacs-search--current session)))
         (with-current-buffer (romacs-search-session-buffer session)
           (romacs-search--anew session (romacs-search-query (plist-get (romacs-search-set-query set) :lax)) start)
-          (setf (romacs-search-session-seeking session) (car seeking)
-                (romacs-search-session-moves session) (car moves))
+          (when (and (romacs-search-session-narrowed session) (not (romacs-search--pending-p session)))
+            (setf (romacs-search-session-seeking session) (romacs-search-session-here session)))
           (romacs-search--go-on session 0.1))
       (romacs-search--forget session))
     t))
@@ -363,15 +284,18 @@ current match stays if the terms, if any, still have it."
     (romacs-search--scan session 0.004 (lambda () (> (romacs-search-set-last set) below)))))
 
 (defun romacs-search--scan (session &optional seconds enough)
-  "Find more of the matches SESSION shows, as `romacs-search-set-scan' does."
+  "Read SESSION's matches for SECONDS or until ENOUGH says to stop.
+If the search or its filter fails, leave Isearch running on its own."
   (when-let* ((set (romacs-search--shown session)))
-    (romacs-search--reading session (romacs-search-set-scan set seconds enough))))
-
-(defun romacs-search--rows (session)
-  "How many matches SESSION's floater shows at once."
-  (let ((window (romacs-search-session-window session)))
-    (max 1 (min romacs-search-rows
-                (if (window-live-p window) (- (window-body-height window) 4) romacs-search-rows)))))
+    (condition-case nil
+        (romacs-search-set-scan set seconds enough)
+      (error
+       (romacs-search--cancel session)
+       (romacs-search--forget session)
+       (setf (romacs-search-session-terms session) nil
+             (romacs-search-session-active session) nil)
+       (romacs-search--hide session)
+       nil))))
 
 (defconst romacs-search--slice 0.004 "Seconds a slice of finding matches takes.")
 
@@ -490,8 +414,7 @@ While that is not known, ask again."
   "Go N matches on in the set the floater shows, round its ends.
 What is not found within a moment is pending."
   (let ((session romacs-search--session))
-    (when (and session (romacs-search-session-set session))
-      (romacs-search--renew session))
+    (when session (romacs-search--renew session))
     (unless (and session (romacs-search--shown session)) (user-error "No matches"))
     ;; From the row it was on, not the one a changed text would land on.
     (when (eq (romacs-search-session-seeking session) (romacs-search-session-here session))
@@ -507,46 +430,6 @@ What is not found within a moment is pending."
       (ding))))
 
 ;;; What is pending
-
-(defun romacs-search--pending-p (session)
-  "Whether SESSION has a match yet to land on."
-  (or (romacs-search-session-seeking session) (romacs-search-session-moves session)))
-
-(defun romacs-search--target (session)
-  "The match SESSION is to land on next, (START . END), or nil until it is found."
-  (when-let* ((set (romacs-search--shown session)))
-    (let* ((first (romacs-search-set-first set)) (last (romacs-search-set-last set))
-           (done (romacs-search-set-done-p set))
-           (seeking (romacs-search-session-seeking session))
-           (move (if seeking 0 (car (romacs-search-session-moves session))))
-           (to (and-let* ((from (romacs-search--from session move))) (+ from move))))
-      (cond ((or (null to) (> first last)) nil)
-            (done (romacs-search-set-ref set (+ first (mod (- to first) (1+ (- last first))))))
-            (t (romacs-search-set-ref set to))))))
-
-(defun romacs-search--from (session move)
-  "The index SESSION's next MOVE starts from, or nil if it is not found yet.
-Where the current match is gone, that is the one before its place, going on."
-  (cond ((romacs-search-session-seeking session) (romacs-search--landing session))
-        ((romacs-search--index session))
-        (t (let ((set (romacs-search--shown session)) (here (romacs-search--current)))
-             (and-let* ((next (or (and here (romacs-search-set-after-index set here))
-                                  (and (romacs-search-set-done-p set) (1+ (romacs-search-set-last set))))))
-               (if (> move 0) (1- next) next))))))
-
-(defun romacs-search--landing (session)
-  "The index SESSION's terms land on, or nil if that is not found yet.
-It is the first from where it is sought, round the buffer's end."
-  (let ((set (romacs-search--shown session)))
-    (or (romacs-search-set-after-index set (marker-position (romacs-search-session-seeking session)))
-        (and (romacs-search-set-done-p set) (romacs-search-set-first set)))))
-
-(defun romacs-search--reached-p (session)
-  "Whether all SESSION is to land on is found."
-  (let ((set (romacs-search--shown session)) (moves (romacs-search-session-moves session))
-        (at (romacs-search--from session (or (car (romacs-search-session-moves session)) 0))))
-    (and at (cl-loop for move in moves do (cl-incf at move)
-                     always (<= (romacs-search-set-first set) at (romacs-search-set-last set))))))
 
 (defun romacs-search--settle (session)
   "Go to what SESSION is to land on, as far as it is found."
@@ -639,34 +522,33 @@ A term after ! must not be there; one with a capital respects case."
     (romacs-search--renew session)
     (setf (romacs-search-session-active session) t
           (romacs-search-session-terms session) ""
-          (romacs-search-session-base session) (copy-marker (romacs-search--current) t))
-    (romacs-search--renarrow session)
+          (romacs-search-session-base session) (copy-marker (romacs-search--current session) t))
+    (romacs-search--renarrow session nil)
     (romacs-search--refresh session)))
 
-(defun romacs-search--renarrow (session)
-  "Read SESSION's set anew for its terms."
-  (setf (romacs-search-session-narrowed session)
-        (and (not (string-blank-p (or (romacs-search-session-terms session) "")))
-             (romacs-search-set-narrow (romacs-search-session-set session)
-                                       (romacs-search-session-terms session)))
+(defun romacs-search--subset (set terms)
+  "The subset of SET matching TERMS, or nil if no filter applies."
+  (when (and set terms (not (string-blank-p terms)))
+    (romacs-search-set-narrow set terms)))
+
+(defun romacs-search--renarrow (session narrowed)
+  "Start SESSION from its narrowing marker in NARROWED, nil for all rows."
+  (setf (romacs-search-session-narrowed session) narrowed
         (romacs-search-session-seeking session) (romacs-search-session-base session)
         (romacs-search-session-moves session) nil)
-  (when (romacs-search-session-narrowed session)
-    (setf (romacs-search-session-top session) 0)))
+  (when narrowed (setf (romacs-search-session-top session) 0)))
 
 (defun romacs-search--terms (session terms)
   "Make TERMS, nil for none, what SESSION's matches must have on their line."
   (romacs-search--renew session)
   (romacs-search--cancel session)
   (setf (romacs-search-session-terms session) terms)
-  ;; Blank terms that were blank change nothing, nor what is pending.
-  (when (and (romacs-search-session-set session)
-             (or (romacs-search-session-narrowed session) (not (string-blank-p (or terms "")))))
-    (romacs-search--renarrow session))
-  (when (romacs-search--shown session)
-    (if (romacs-search--sync-p) (romacs-search--scan session)
-      (romacs-search--scan session 0.004 (lambda () (or (not (romacs-search--pending-p session))
-                                                        (romacs-search--target session))))))
+  (let ((narrowed (romacs-search--subset (romacs-search-session-set session) terms)))
+    (when (or narrowed (romacs-search-session-narrowed session))
+      (romacs-search--renarrow session narrowed)))
+  (if (romacs-search--sync-p) (romacs-search--scan session)
+    (romacs-search--scan session 0.004 (lambda () (or (not (romacs-search--pending-p session))
+                                                      (romacs-search--target session)))))
   (romacs-search--settle session)
   (romacs-search--refresh session)
   (romacs-search--later session))
@@ -733,8 +615,7 @@ Around `isearch-abort', which a quit in `isearch-edit-string' calls itself."
 
 (defun romacs-search--shown-p ()
   "Whether the floater is wanted and has matches to move over."
-  (and (romacs-search--session-p) (romacs-search-session-active romacs-search--session)
-       (romacs-search-session-set romacs-search--session)))
+  (and (romacs-search--matched-p) (romacs-search-session-active romacs-search--session)))
 
 (defun romacs-search--matched-p ()
   "Whether the search has a match."
@@ -802,6 +683,7 @@ At any other time, KEY does what it did before.")
 (define-minor-mode romacs-search-mode
   "Toggle Isearch's matches in a floater, narrowing, and \\`C-g' back to the start.
 Off, Isearch is as it is without this library."
+  :group 'romacs-search
   :global t
   (if romacs-search-mode
       (progn
@@ -815,7 +697,9 @@ Off, Isearch is as it is without this library."
     (remove-hook 'isearch-mode-hook #'romacs-search--start)
     (remove-hook 'isearch-update-post-hook #'romacs-search--update)
     (remove-hook 'isearch-mode-end-hook #'romacs-search--end)
-    (setq romacs-search--suspended nil)
+    (when romacs-search--suspended
+      (romacs-search--release-markers romacs-search--suspended)
+      (setq romacs-search--suspended nil))
     (romacs-search--close)))
 
 (provide 'romacs-search)

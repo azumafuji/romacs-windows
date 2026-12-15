@@ -6,7 +6,7 @@
 //! between candidates.
 //!
 //! No Lisp and no collection can run inside a match: the matcher borrows
-//! the VM shared (`regexp_syntax.rs` `VmSyntax`), and running Lisp needs it
+//! the VM shared (`regexp/syntax.rs` `VmSyntax`), and running Lisp needs it
 //! mutable. What is left to prove is the space between matches, where the
 //! outer search's state is match data, point and the native matcher's own.
 use romacs_vm::Vm;

@@ -129,7 +129,7 @@ impl Vm {
 
     fn store_array_element(&mut self, array: Value, index: usize, value: Value) -> Result<Value> {
         let i = self.writable_object(array)?;
-        match self.update_element(i, index, value) {
+        match self.objects.update_element(i, index, value) {
             Ok(()) => return Ok(value),
             Err(crate::table::SlotFault::OutOfRange) => return Err("index out of range".into()),
             Err(crate::table::SlotFault::NotSlots) => {}

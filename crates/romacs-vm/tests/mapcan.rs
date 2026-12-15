@@ -5,6 +5,7 @@ fn collecting_vm() -> Vm {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     vm.set_collection_floor(1);
+    vm.set_gc_moving(true);
     vm
 }
 
@@ -14,10 +15,13 @@ fn show(vm: &mut Vm, source: &str) -> String {
 }
 
 fn churn(live: usize) -> String {
-    // At floor 1 the next collection costs one retained heap of allocations.
-    // Include room for the callback's result and the code of the walk itself.
-    let objects = live + 4096;
-    format!("(let ((i 0)) (while (< i {objects}) (setq i (1+ i)) (cons i i)))")
+    // At floor 1 one retained heap makes GC due. Allow another for the
+    // walk's own roots and poll interval, stopping as soon as GC runs.
+    let limit = 2 * live;
+    format!("(let ((k gcs-done) (i 0))
+                 (while (and (= k gcs-done) (< i {limit}))
+                   (setq i (1+ i)) (cons i i))
+                 (or (> gcs-done k) (signal 'error (list 'mapcan 'gcs-done k i))))")
 }
 
 const DROP: &str = "(setq mf-ballast (cdr mf-ballast))";
@@ -87,7 +91,7 @@ fn check(rows: &[(&str, &str)]) {
         .iter()
         .filter_map(|(source, expected)| {
             let actual = show(&mut collecting_vm(), source);
-            (actual != *expected).then(|| format!("{source}\n  GNU {expected}\n  VM2 {actual}"))
+            (actual != *expected).then(|| format!("{source}\n  GNU    {expected}\n  Romacs {actual}"))
         })
         .collect();
     assert!(bad.is_empty(), "{} of {} rows differ from GNU:\n{}", bad.len(), rows.len(), bad.join("\n"));

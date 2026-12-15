@@ -1,4 +1,4 @@
-//! GNU window.c window configurations (`window_config.rs`).
+//! GNU window.c window configurations (`window/config.rs`).
 use super::{Leaf, Next, Step, Value};
 
 defsubr! { name = "current-window-configuration", gnu = "window.c:8395", effect = Reads,
