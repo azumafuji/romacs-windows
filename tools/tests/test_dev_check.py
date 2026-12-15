@@ -3,7 +3,9 @@ import importlib.machinery
 import importlib.util
 import os
 from pathlib import Path
+import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -174,6 +176,32 @@ class Toolchain(unittest.TestCase):
             path.parent.mkdir(exist_ok=True)
             path.write_text('#!/bin/sh\n')
             path.chmod(0o755)
+        config = self.root / '.config/environment.d/40-romacs-pins.conf'
+        config.parent.mkdir(parents=True)
+        config.write_text(f'ROMACS_TOOLCHAIN_BIN={self.root}/rust\nROMACS_GNU_SOURCE={self.root}/source\n')
+
+    def test_quick_prepares_the_shell_before_asking_git_for_paths(self):
+        git = self.root / 'rust/git'
+        git.write_text('#!/bin/sh\n[ "$ROMACS_GNU_SOURCE" = "$HOME/chosen" ]\n')
+        git.chmod(0o755)
+        env = {'HOME': str(self.root), 'PATH': '/nowhere', 'ROMACS_GNU_SOURCE': str(self.root / 'chosen')}
+        result = subprocess.run([sys.executable, '-IB', check.__file__, '--quick', '--trunk', 'HEAD'],
+                                cwd=self.root, env=env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('quick: no focused checks selected', result.stdout)
+
+    def test_derived_checks_resolve_the_gnu_source_after_loading_pins(self):
+        tool = str(ROOT / 'tools/check-derived')
+        (self.root / '.git').mkdir()
+        with patch.dict(os.environ, HOME=str(self.root), PATH='/nowhere', clear=True), \
+             patch.dict(sys.modules), patch.object(sys, 'path', sys.path.copy()), \
+             patch.object(sys, 'argv', [tool, str(self.root)]), patch('builtins.print'), \
+             patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run:
+            sys.modules.pop('gnu_oracle', None)
+            self.assertEqual(runpy.run_path(tool)['main'](), 0)
+            self.assertEqual(os.environ.get('ROMACS_GNU_SOURCE'), str(self.root / 'source'))
+        pin, = [call.args[0] for call in run.call_args_list if 'verify-pin' in call.args[0]]
+        self.assertEqual(pin[-2:], ['--gnu', str(self.root / 'source')])
 
     def test_a_path_that_has_both_is_kept(self):
         both = str(self.root / 'both')

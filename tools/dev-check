@@ -50,8 +50,6 @@ tools/gate reads the host defaults in environment.d/40-romacs-pins.conf.
 """
 import argparse
 from collections import Counter
-import importlib.machinery
-import importlib.util
 import os
 from pathlib import Path
 import re
@@ -65,6 +63,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/lib'))
 import agents_md  # noqa: E402
 import gap_callers  # noqa: E402
+from gate_loader import load_gate
 import git_changes  # noqa: E402
 import lisp_layout  # noqa: E402
 import generated_files  # noqa: E402
@@ -77,14 +76,6 @@ LANDINGS = 150
 ADVICE = {'additive': 'both sides add at the same place; fix: merge the trunk in and keep both sides\' lines',
           'overlap': 'both sides rewrote the same lines; fix: merge the trunk in and resolve it',
           'whole': 'one side deleted or moved it; fix: merge the trunk in and carry the change to where it went'}
-
-
-def load_gate(root=ROOT):
-    """The gate owns the pinned tools, display packages and test environment."""
-    loader = importlib.machinery.SourceFileLoader('romacs_gate', str(root / 'tools/gate'))
-    gate = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(gate)
-    return gate
 
 
 # The forecast.
