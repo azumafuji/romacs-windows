@@ -42,6 +42,7 @@
 (require 'org-compat)
 (require 'org-keys)
 (require 'org-fold-core)
+(require 'org-table-fast)
 
 (declare-function calc-eval "calc" (str &optional separator &rest args))
 (declare-function org-delete-backward-char "org" (N))
@@ -3016,7 +3017,7 @@ existing formula for column %s"
 	      (remove-text-properties beg end '(:org-untouchable t))
 	      (let ((current-line (count-lines org-table-current-begin-pos
 					       (line-beginning-position)))
-		    seen-fields)
+		    (seen-fields (and eqlfield (make-hash-table :test 'equal))))
 	        (dolist (eq eqlfield)
 	          (let* ((name (car eq))
 		         (location (assoc name org-table-named-field-locations))
@@ -3033,36 +3034,40 @@ existing formula for column %s"
 				      (org-table-line-to-dline eq-line)
 				      (nth 2 location))
 			    name)))
-		    (when (member reference seen-fields)
+		    (when (gethash reference seen-fields)
 		      (user-error "Several field/range formulas try to set %s"
 			          reference))
-		    (push reference seen-fields)
+		    (puthash reference t seen-fields)
 		    (when (or all (eq eq-line current-line))
 		      (org-table-goto-field name)
 		      (org-table-put-field-property :org-untouchable t)))))
 	      ;; Evaluate the column formulas, but skip fields covered by
 	      ;; field formulas.
-	      (goto-char beg)
-	      (while (re-search-forward line-re end t)
-	        (unless (string-match "\\` *[_^!$/] *\\'" (org-table-get-field 1))
-	          ;; Unprotected line, recalculate.
-	          (cl-incf cnt)
-	          (when all
-		    (setq log-last-time
-		          (org-table-message-once-per-second
-		           log-last-time
-		           "Re-applying formulas to full table...(line %d)" cnt)))
-	          (if (markerp org-last-recalc-line)
-		      (move-marker org-last-recalc-line (line-beginning-position))
-		    (setq org-last-recalc-line
-		          (copy-marker (line-beginning-position))))
-	          (dolist (entry eqlcol)
-		    (goto-char org-last-recalc-line)
-		    (org-table-goto-column
-		     (string-to-number (substring (car entry) 1)) nil 'force)
-		    (unless (get-text-property (point) :org-untouchable)
-		      (org-table-eval-formula
-		       nil (cdr entry) 'noalign 'nocst 'nostore 'noanalysis)))))
+	      (let ((col-entries
+		     (mapcar (lambda (entry)
+			       (cons (string-to-number (substring (car entry) 1))
+				     (cdr entry)))
+			     eqlcol)))
+		(goto-char beg)
+		(while (re-search-forward line-re end t)
+		  (unless (string-match "\\` *[_^!$/] *\\'" (org-table-get-field 1))
+		    ;; Unprotected line, recalculate.
+		    (cl-incf cnt)
+		    (when all
+		      (setq log-last-time
+			    (org-table-message-once-per-second
+			     log-last-time
+			     "Re-applying formulas to full table...(line %d)" cnt)))
+		    (if (markerp org-last-recalc-line)
+			(move-marker org-last-recalc-line (line-beginning-position))
+		      (setq org-last-recalc-line
+			    (copy-marker (line-beginning-position))))
+		    (dolist (entry col-entries)
+		      (goto-char org-last-recalc-line)
+		      (org-table-goto-column (car entry) nil 'force)
+		      (unless (get-text-property (point) :org-untouchable)
+			(org-table-eval-formula
+			 nil (cdr entry) 'noalign 'nocst 'nostore 'noanalysis))))))
 	      ;; Evaluate the field formulas.
 	      (dolist (eq eqlfield)
 	        (let ((reference (car eq))
@@ -3983,7 +3988,7 @@ Return the overlay."
       (org-overlay-display o d 'org-table t))
     o))
 
-(defun org-table--shrink-field (width align start end contents)
+(defun org-table--shrink-field (width align start end contents &optional invisibility-spec)
   "Shrink a table field to a specified width.
 
 WIDTH is an integer representing the number of characters to
@@ -4024,7 +4029,7 @@ already hidden."
 	   start end (make-string (1+ width) ?-) "")))
    ((equal contents "")			;no contents to hide
     (list
-     (let ((w (org-string-width (buffer-substring start end) nil 'org-table))
+     (let ((w (org-string-width (buffer-substring start end) nil 'org-table invisibility-spec))
 	   ;; We really want WIDTH + 2 whitespace, to include blanks
 	   ;; around fields.
 	   (full (+ 2 width)))
@@ -4044,7 +4049,7 @@ already hidden."
 	   (trail (org-with-point-at end (abs (skip-chars-backward " "))))
 	   (contents-width (org-string-width
 			    (buffer-substring (+ start lead) (- end trail))
-                            nil 'org-table)))
+                            nil 'org-table invisibility-spec)))
       (cond
        ;; Contents are too large to fit in WIDTH character.  Limit, if
        ;; possible, blanks at the beginning of the field to a single
@@ -4056,24 +4061,8 @@ already hidden."
 		     start (+ start lead) "" contents t)))
 	      (post
 	       (org-table--make-shrinking-overlay
-		;; Find cut location so that WIDTH characters are
-		;; visible using dichotomy.
-		(let* ((begin (+ start lead))
-		       (lower begin)
-		       (upper (1- end))
-		       ;; Compensate the absence of leading space,
-		       ;; thus preserving alignment.
-		       (width (if (= lead 0) (1+ width) width)))
-		  (catch :exit
-		    (while (> (- upper lower) 1)
-		      (let ((mean (+ (ash lower -1)
-				     (ash upper -1)
-				     (logand lower upper 1))))
-			(pcase (org-string-width (buffer-substring begin mean) nil 'org-table)
-			  ((pred (= width)) (throw :exit mean))
-			  ((pred (< width)) (setq upper mean))
-			  (_ (setq lower mean)))))
-		    upper))
+		(org-table-fast-shrink-cut-point
+		 (+ start lead) end width lead invisibility-spec)
 		end "" contents)))
 	  (if pre (list pre post) (list post))))
        ;; Contents fit it WIDTH characters.  First compute number of
@@ -4151,48 +4140,8 @@ outside of the [1;MAX] range."
 COLUMNS is a sorted list of column numbers.  BEG and END are,
 respectively, the beginning position and the end position of the
 table."
-  (org-with-wide-buffer
-   (font-lock-ensure beg end)
-   (dolist (c columns)
-     (goto-char beg)
-     (let ((align nil)
-	   (width nil)
-	   (fields nil))
-       (while (< (point) end)
-	 (catch :continue
-	   (let* ((hline? (org-at-table-hline-p))
-		  (separator (if hline? "+" "|")))
-	     ;; Move to COLUMN.
-	     (search-forward "|")
-	     (or (= c 1)		;already there
-		 (search-forward separator (line-end-position) t (1- c))
-		 (throw :continue nil)) ;skip invalid columns
-	     ;; Extract boundaries and contents from current field.
-	     ;; Also set the column's width if we encounter a width
-	     ;; cookie for the first time.
-	     (let* ((start (point))
-		    (end (progn
-			   (skip-chars-forward (concat "^|" separator)
-					       (line-end-position))
-			   (point)))
-		    (contents (if hline? 'hline
-				(org-trim (buffer-substring start end)))))
-	       (push (list start end contents) fields)
-	       (when (and (not hline?)
-			  (string-match "\\`<\\([lrc]\\)?\\([0-9]+\\)>\\'"
-					contents))
-		 (unless align (setq align (match-string 1 contents)))
-		 (unless width
-		   (setq width (string-to-number (match-string 2 contents))))))))
-	 (forward-line))
-       ;; Link overlays for current field to the other overlays in the
-       ;; same column.
-       (let ((chain (list 'siblings)))
-	 (dolist (field fields)
-	   (dolist (new (apply #'org-table--shrink-field
-			       (or width 0) (or align "l") field))
-	     (push new (cdr chain))
-	     (overlay-put new 'org-table-column-overlays chain))))))))
+  (when columns
+    (org-table-fast-shrink-columns columns beg end)))
 
 ;;;###autoload
 (defun org-table-toggle-column-width (&optional arg)
@@ -4272,9 +4221,6 @@ beginning and end position of the current table."
        (goto-char (match-beginning 1))
        (cl-pushnew (org-table-current-column) columns))
      (org-table-expand begin end)
-     ;; Make sure invisible characters in the table are at the right
-     ;; place since column widths take them into account.
-     (font-lock-ensure begin end)
      (org-table--shrink-columns (sort columns #'<) begin end))))
 
 ;;;###autoload
@@ -4440,7 +4386,7 @@ GET-WIDTH is a function returning the display width of a cell string."
     (org-table-save-field
      ;; Make sure invisible characters in the table are at the right
      ;; place since column widths take them into account.
-     (font-lock-ensure beg end)
+     (org-table-fast-ensure-font-lock beg end)
      (move-marker org-table-aligned-begin-marker beg)
      (move-marker org-table-aligned-end-marker end)
      (goto-char beg)
@@ -4451,30 +4397,32 @@ GET-WIDTH is a function returning the display width of a cell string."
 	     (alignments nil)
 	     (columns-number 1)
              (invisibility-spec (org-string-width-invisibility-spec))
-             (cell-width-cache (make-hash-table :test 'equal))
-             (get-or-compute-cell-width
-              (lambda (cell)
-                (or (gethash cell cell-width-cache)
-                    (puthash
-                     cell
-                     (org-string-width cell nil 'org-table invisibility-spec)
-                     cell-width-cache)))))
+             widths-vec aligns-vec cell-width-cache fixed-ascii all-len-eq)
 	(if (null rows)
 	    ;; Table contains only horizontal rules.  Compute the
 	    ;; number of columns anyway, and choose an arbitrary width
 	    ;; and alignment.
-	    (let ((end (line-end-position)))
+	    (let ((eol (line-end-position)))
 	      (save-excursion
-		(while (search-forward "+" end t)
+		(while (search-forward "+" eol t)
 		  (cl-incf columns-number)))
-	      (setq widths (make-list columns-number 1))
-	      (setq alignments (make-list columns-number "l")))
+	      (setq widths (make-list columns-number 1)
+	            alignments (make-list columns-number "l")
+	            widths-vec (make-vector columns-number 1)
+	            aligns-vec (make-vector columns-number ?l)
+	            all-len-eq t))
 	  ;; Compute alignment and width for each column.
 	  (setq columns-number (apply #'max (mapcar #'length rows)))
-	  (let ((specs (org-table--compute-column-specs
-			rows columns-number get-or-compute-cell-width)))
-	    (setq widths (car specs)
-		  alignments (cdr specs))))
+	  (let ((specs (org-table-fast-compute-specs
+			rows columns-number invisibility-spec
+			org-table-number-regexp org-table-number-fraction)))
+	    (setq widths (nth 0 specs)
+		  alignments (nth 1 specs)
+		  widths-vec (nth 2 specs)
+		  aligns-vec (nth 3 specs)
+		  cell-width-cache (nth 4 specs)
+		  fixed-ascii (nth 5 specs)
+		  all-len-eq (nth 6 specs))))
 	;; Store alignment of this table, for later editing of single
 	;; fields.
 	(setq org-table-last-alignment alignments)
@@ -4483,38 +4431,11 @@ GET-WIDTH is a function returning the display width of a cell string."
 	;; changed.
         (org-fold-core-ignore-modifications
           (org-combine-change-calls beg end
-	    (let ((rule (and (memq 'hline table)
-			     (mapconcat (lambda (w) (make-string (+ 2 w) ?-))
-				        widths
-				        "+")))
-                  (indent (progn (looking-at "[ \t]*|") (match-string 0))))
-	      (dolist (row table)
-	        (let ((previous (buffer-substring (point) (line-end-position)))
-		      (new
-                       (concat indent
-		               (if (eq row 'hline) rule
-		                 (let* ((offset (- columns-number (length row)))
-			                (fields (if (= 0 offset) row
-                                                  ;; Add missing fields.
-				                  (append row
-						          (make-list offset "")))))
-			           (mapconcat #'identity
-				              (cl-mapcar
-                                               (lambda (field width alignment)
-                                                 (org-table--align-field
-                                                  field
-                                                  width
-                                                  alignment
-                                                  (funcall get-or-compute-cell-width field)))
-					       fields
-					       widths
-					       alignments)
-				              "|")))
-		               "|")))
-	          (if (equal new previous)
-		      (forward-line)
-		    (insert new "\n")
-		    (delete-region (point) (line-beginning-position 2))))))))
+	    (org-table-fast-rewrite-table
+	     table columns-number widths-vec aligns-vec cell-width-cache
+	     org-table--separator-space-pre org-table--separator-space-post
+	     fixed-ascii invisibility-spec all-len-eq)))
+	(org-table-fast-record-fl-cache beg (marker-position end))
 	(set-marker end nil)
 	(when org-table-overlay-coordinates (org-table-overlay-coordinates))
 	(setq org-table-may-need-update nil))))))
