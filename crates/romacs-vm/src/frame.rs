@@ -18,11 +18,18 @@ pub(crate) const DEFAULT_FRINGE: u32 = 8;
 pub(crate) const FRAME_LIST: &str = "#:vm2-frame-list";
 mod geometry;
 pub(super) use geometry::TopGeometry;
-pub(crate) use geometry::{PaneHeaderLineMode, PaneHeaderParams, PaneHeaderStyle};
+pub(crate) use geometry::{ChildGeometry, PaneHeaderLineMode, PaneHeaderParams, PaneHeaderStyle};
 mod buffers;
 mod roots; pub use roots::NativeRoot;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FrameVisibility { Visible, Hidden, Iconified }
+/// The MINIFRAME argument to `next-frame` and `previous-frame`.
+enum FrameFilter {
+    Any,
+    Visible,
+    VisibleOrIconified,
+    Window { window: Value, owner: Value },
+}
 #[expect(clippy::struct_excessive_bools, reason = "snapshots preserve separate live, visibility, iconification and minibuffer flags")]
 #[derive(Clone, romacs_snapshot::Snapshot)]
 // GC_PUBLIC: frame accessors
@@ -92,6 +99,20 @@ impl Frame {
             pane_header: PaneHeaderParams::default(), native: TopGeometry::default(), iconified: false,
         }
     }
+    fn parameter_non_nil(&self, key: Value) -> bool {
+        self.parameters.iter().any(|&(k, v)| k == key && v != Value::NIL)
+    }
+    /// GNU `candidate_frame` includes a window a frame shares, owns or
+    /// redirects focus to.
+    fn accepts(&self, frame: Value, filter: &FrameFilter) -> bool {
+        match *filter {
+            FrameFilter::Any => true,
+            FrameFilter::Visible => self.visible,
+            FrameFilter::VisibleOrIconified => self.visible || self.iconified,
+            FrameFilter::Window { window, owner } =>
+                self.minibuffer == window || owner == frame || (self.focus != Value::NIL && owner == self.focus),
+        }
+    }
     pub fn visit_values(&mut self, f: &mut impl FnMut(&mut Value)) {
         for v in [&mut self.root, &mut self.selected, &mut self.minibuffer, &mut self.terminal, &mut self.parent,
                   &mut self.focus, &mut self.buffers.list, &mut self.buffers.buried] { f(v); }
@@ -100,16 +121,6 @@ impl Frame {
     pub fn storage_bytes(&self) -> usize {
         size_of::<Self>() + self.parameters.capacity() * size_of::<(Value, Value)>()
     }
-}
-/// A child frame's placement and size request, in pixels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ChildGeometry {
-    pub left: i32,
-    pub top: i32,
-    /// The text area's size.
-    pub width: u32,
-    pub height: u32,
-    pub border: u32,
 }
 #[derive(Clone, romacs_snapshot::Snapshot)]
 // GC_PUBLIC: terminal accessors
@@ -183,12 +194,8 @@ impl Vm {
     }
     /// Live frames, newest first, read in place: no copy of the list.
     pub(super) fn frame_list(&self) -> impl Iterator<Item = Value> + '_ {
-        let mut tail = self.known_slot_peek(crate::known::Known::FrameList).map_or(Value::NIL, |i| self.var(i));
-        std::iter::from_fn(move || {
-            let (frame, rest) = self.cons_pair_if(tail)?;
-            tail = rest;
-            Some(frame)
-        })
+        let list = self.known_slot_peek(crate::known::Known::FrameList).map_or(Value::NIL, |i| self.var(i));
+        self.list_prefix(list)
     }
     fn set_frames(&mut self, frames: &[Value]) {
         let list = self.list_value(frames);
@@ -359,107 +366,66 @@ impl Vm {
         for other in self.live_top_frames() {
             if other == frame { continue; }
             let candidate = self.frame(other)?;
-            let before = candidate.parameters.iter().any(|&(k, v)| k == delete_before && v != Value::NIL);
-            if !before && (candidate.visible || candidate.iconified || force) { return Ok(true); }
+            if !candidate.parameter_non_nil(delete_before) && (candidate.visible || candidate.iconified || force) {
+                return Ok(true);
+            }
         }
         Ok(false)
     }
-    /// A live frame other than FRAME whose minibuffer window is on FRAME:
-    /// one that would lose it (frame.c's surrogate minibuffer frame).
-    pub(super) fn minibuffer_borrower(&self, frame: Value) -> Option<Value> {
-        self.frames().into_iter().find(|&f| {
-            f != frame && !self.frame_ancestors(f).contains(&frame)
-                && self.frame(f).ok().and_then(|x| self.window(x.minibuffer).ok()).is_some_and(|w| w.frame == frame)
-        })
-    }
-    /// Delete top-level FRAME and its descendants (frame.c `delete_frame`,
-    /// once its checks and hooks ran and another frame was selected): their
-    /// windows die, its own mini-window with them.
-    pub(super) fn delete_top_frame(&mut self, frame: Value) -> Result<()> {
-        if !self.frame(frame)?.live { return Ok(()); }
-        let children: Vec<Value> = self.frames().into_iter().filter(|&f| self.frame(f).is_ok_and(|f| f.parent == frame)).collect();
-        for child in children { self.delete_child_frame(child)?; }
-        let (root, minibuffer) = { let f = self.frame(frame)?; (f.root, f.minibuffer) };
+    /// After delete-frame's checks and hooks, retire descendants first.
+    /// A child hands selection to its parent and returns a hosted minibuffer.
+    /// A top-level frame already gave up selection and loses its own mini-window.
+    fn retire_frame(&mut self, frame: Value) -> Result<()> {
+        let target = self.frame(frame)?;
+        if !target.live { return Ok(()); }
+        let parent = target.parent;
+        let top_level = parent == Value::NIL;
+        if !top_level && target.hosts_minibuffer {
+            self.host_minibuffer(self.top_frame(frame), None)?;
+        }
+        let children: Vec<_> = self.frame_list().filter(|&f| self.frame(f).is_ok_and(|f| f.parent == frame)).collect();
+        for child in children { self.retire_frame(child)?; }
+        if !top_level && self.frame_value_peek() == frame {
+            self.select_frame_value(parent, false)?;
+        }
+        let target = self.frame(frame)?;
+        let (root, minibuffer) = (target.root, target.minibuffer);
         self.retire_window(root)?;
-        if self.window(minibuffer).is_ok_and(|w| w.frame == frame) { self.retire_window(minibuffer)?; }
+        if top_level && self.window(minibuffer).is_ok_and(|w| w.frame == frame) {
+            self.retire_window(minibuffer)?;
+        }
         let f = self.frame_mut(frame)?;
-        (f.live, f.visible, f.iconified) = (false, false, false);
+        (f.live, f.visible) = (false, false);
+        if top_level { f.iconified = false; }
         (f.root, f.selected, f.buffers) = (Value::NIL, Value::NIL, buffers::FrameBuffers::NONE);
-        let frames: Vec<Value> = self.frames().into_iter().filter(|&f| f != frame).collect();
+        let frames: Vec<_> = self.frame_list().filter(|&f| f != frame).collect();
         self.set_frames(&frames);
-        self.display_state.frame_deleted();
+        if top_level { self.display_state.frame_deleted(); } else { self.display_state.invalidate(); }
         Ok(())
     }
-    /// frame.c `candidate_frame`: whether `next-frame` with MINIBUF accepts
-    /// CANDIDATE. One terminal and keyboard hold every frame here.
-    fn candidate_frame(&mut self, candidate: Value, minibuf: Value) -> Result<bool> {
-        let no_other = self.intern("no-other-frame");
-        let visible = self.intern("visible");
-        let c = self.frame(candidate)?;
-        if c.parameters.iter().any(|&(k, v)| k == no_other && v != Value::NIL) { return Ok(false); }
-        Ok(if minibuf == Value::NIL {
-            true
-        } else if minibuf == visible {
-            c.visible
-        } else if let Ok(w) = self.window(minibuf) {
-            let focus = c.focus;
-            c.minibuffer == minibuf || w.frame == candidate || (focus != Value::NIL && w.frame == focus)
-        } else if minibuf.integer_value() == Some(0) {
-            c.visible || c.iconified
-        } else {
-            true
-        })
-    }
-    /// frame.c `next_frame` and `prev_frame`: the frame after (BACKWARD,
-    /// before) FRAME in the frame list that MINIBUF accepts, else FRAME.
-    pub(super) fn next_frame(&mut self, frame: Value, minibuf: Value, backward: bool) -> Result<Value> {
-        let mut frames = self.frames();
-        if backward { frames.reverse(); }
-        let (mut passed, mut first) = (false, None);
-        for f in frames {
-            if f == frame { passed = true; continue; }
-            if !self.candidate_frame(f, minibuf)? { continue; }
-            if passed { return Ok(f); }
-            first.get_or_insert(f);
-        }
-        Ok(first.unwrap_or(frame))
-    }
-    /// Place and size child FRAME, then lay its windows out in the text
-    /// area inside its border, which its fringes widen as they do in GNU
-    /// (`FRAME_TEXT_TO_PIXEL_WIDTH`). Its parent's windows do not change. A frame
-    /// hosting the minibuffer window gives it its lines at its edge, placed
-    /// in the top-level frame, whose window it stays; the root window takes the
-    /// rest, possibly nothing.
-    pub(super) fn set_child_geometry(&mut self, frame: Value, geometry: ChildGeometry) -> Result<()> {
-        let (line, column) = (self.window_state.line.max(1), self.window_state.column.max(1));
-        let ChildGeometry { left, top, width, height, border } = geometry;
-        let hosts = self.frame(frame)?.hosts_minibuffer;
-        let top_level = self.top_frame(frame);
-        let mini_height = if hosts { self.top_geometry(top_level)?.mini_lines.max(1) * line } else { 0 };
-        // A child frame keeps at least one line of two columns.
-        let [left_fringe, right_fringe] = self.frame_fringes(frame)?;
-        let (width, height) = (width.max(2 * column) + left_fringe + right_fringe, height.max(line).max(mini_height));
-        let root = {
-            let f = self.frame_mut(frame)?;
-            (f.left, f.top, f.border) = (left, top, border);
-            (f.width, f.height) = (width + 2 * border, height + 2 * border);
-            f.root
-        };
+    /// Lay out only this child's windows. A hosted minibuffer belongs
+    /// to the top-level frame, so its rectangle uses that frame's origin.
+    pub(super) fn set_child_geometry(&mut self, frame: Value, request: ChildGeometry) -> Result<()> {
+        let cell = CellSize { line: self.window_state.line.max(1), column: self.window_state.column.max(1) };
+        let host = if self.frame(frame)?.hosts_minibuffer {
+            let top = self.frame(self.top_frame(frame))?;
+            Some((top.minibuffer, top.native.mini_lines.max(1) * cell.line))
+        } else { None };
+        let fringes = self.frame_fringes(frame)?;
+        let child = self.frame_mut(frame)?;
+        let area = child.place_child(request, cell, fringes, host.map_or(0, |(_, height)| height));
+        let root = child.root;
         let mut geometry = vec![];
-        let (root_y, mini_y) = (border + mini_height, border);
-        let area = Rect::new(border, root_y, width, height - mini_height);
-        if area.height >= line || !hosts {
-            self.plan_window_geometry(root, area, (0, 0), CellSize { line, column }, &mut geometry)?;
+        if area.height >= cell.line {
+            self.plan_window_geometry(root, area, (0, 0), cell, &mut geometry)?;
         } else if self.window(root)?.live() {
             geometry.push((root, Rect { height: 0, ..area }));
         } else {
             return Err("a split child frame cannot give the minibuffer all its lines".into());
         }
-        if hosts {
-            let (x, y) = self.frame_origin(frame)?;
-            let to = |n: i32, by: u32| u32::try_from(i64::from(n) + i64::from(by)).unwrap_or(0);
-            let mini = Rect::new(to(x, border), to(y, mini_y), width, mini_height);
-            geometry.push((self.frame(top_level)?.minibuffer, mini));
+        if let Some((mini, height)) = host {
+            let rect = request.minibuffer_rect(self.frame_origin(frame)?, area.width, height);
+            geometry.push((mini, rect));
         }
         self.apply_window_geometry(geometry)?;
         self.display_state.invalidate();
@@ -472,45 +438,12 @@ impl Vm {
     }
     /// A child frame's geometry request as it stands.
     pub(super) fn child_geometry(&self, frame: Value) -> Result<ChildGeometry> {
-        let f = self.frame(frame)?;
-        let [left_fringe, right_fringe] = self.frame_fringes(frame)?;
-        Ok(ChildGeometry { left: f.left, top: f.top, width: f.width - 2 * f.border - left_fringe - right_fringe,
-                           height: f.height - 2 * f.border, border: f.border })
+        Ok(self.frame(frame)?.child_geometry(self.frame_fringes(frame)?))
     }
     /// FRAME's native size in pixels.
     pub(super) fn frame_native(&self, frame: Value) -> Result<(u32, u32)> {
         let f = self.frame(frame)?;
         Ok(if f.parent == Value::NIL { (f.native.width, f.native.height) } else { (f.width, f.height) })
-    }
-    /// Delete child FRAME and its descendants (frame.c `delete_frame`): their
-    /// windows die, and a deleted selected frame passes the selection to
-    /// its nearest live ancestor. The top-level frame is never deleted here; the
-    /// minibuffer window a deleted frame hosted returns to its line.
-    pub(super) fn delete_child_frame(&mut self, frame: Value) -> Result<()> {
-        if !self.frame(frame)?.live { return Ok(()); }
-        if self.frame(frame)?.hosts_minibuffer { self.host_minibuffer(self.top_frame(frame), None)?; }
-        if self.frame(frame)?.parent == Value::NIL {
-            return Err("Attempt to delete the sole visible or iconified frame".into());
-        }
-        let children: Vec<Value> = self.frames().into_iter().filter(|&f| self.frame(f).is_ok_and(|f| f.parent == frame)).collect();
-        for child in children {
-            self.delete_child_frame(child)?;
-        }
-        let selected = self.frame_value_peek();
-        if selected == frame {
-            let parent = self.frame(frame)?.parent;
-            self.select_frame_value(parent, false)?;
-        }
-        let root = self.frame(frame)?.root;
-        self.retire_window(root)?;
-        let f = self.frame_mut(frame)?;
-        f.live = false;
-        f.visible = false;
-        (f.root, f.selected, f.buffers) = (Value::NIL, Value::NIL, buffers::FrameBuffers::NONE);
-        let frames: Vec<Value> = self.frames().into_iter().filter(|&f| f != frame).collect();
-        self.set_frames(&frames);
-        self.display_state.invalidate();
-        Ok(())
     }
     /// Select FRAME and its selected window (frame.c `do_switch_frame`).
     pub(super) fn select_frame_value(&mut self, frame: Value, record: bool) -> Result<()> {
@@ -522,7 +455,7 @@ impl Vm {
         // (frame-root-window (make-frame)))') did not follow still reaches
         // the frame typed in; selecting an ancestor of the frame before
         // keeps it, as typing in a child frame is its root's.
-        if frame != previous && !self.frame_ancestors(previous).contains(&frame) {
+        if !self.frame_chain(previous).any(|f| f == frame) {
             self.forget_last_event_frame();
         }
         // do_switch_frame: no frame here is minibuffer-only.
@@ -595,14 +528,6 @@ impl Vm {
         geometry.height = u32::try_from(i64::from(geometry.height) + delta).unwrap_or(0);
         self.set_child_geometry(frame, geometry)
     }
-    /// Raise (or lower) child FRAME above (below) its siblings.
-    pub(super) fn restack_frame(&mut self, frame: Value, raise: bool) -> Result<()> {
-        self.window_state.next_frame += 1;
-        let z = self.window_state.next_frame.cast_signed();
-        self.frame_mut(frame)?.z = if raise { z } else { -z };
-        self.display_state.invalidate();
-        Ok(())
-    }
 }
 type Out = std::result::Result<Value, crate::prim::Fault>;
 use crate::prim::Fault;
@@ -615,7 +540,7 @@ impl crate::window::Windows<'_> {
     pub(crate) fn take_unread_switch_frame(&mut self) -> Value { self.vm.take_unread_switch_frame() }
     pub(crate) fn unread_switch_frame_pending(&mut self) -> bool {
         let slot = self.vm.slot(UNREAD_SWITCH_FRAME);
-        !matches!(self.vm.var(slot), Value::NIL | Value::UNBOUND)
+        self.vm.unread_switch_frame_waits_at(slot)
     }
     pub(crate) fn set_unread_switch_frame(&mut self, event: Value) { self.vm.set_unread_switch_frame(event) }
     /// Whether the host shows top-level frames beyond the first.
@@ -648,21 +573,22 @@ impl crate::window::Windows<'_> {
     pub(crate) fn default_minibuffer_window(&mut self) -> Out {
         let slot = self.vm.slot("default-minibuffer-frame");
         let named = self.vm.variable_value(slot).map_err(internal)?;
-        let own = |vm: &Vm, f: Value| vm.frame(f).ok().filter(|x| x.live).map(|x| x.minibuffer)
-            .filter(|&m| vm.window(m).is_ok_and(|w| w.frame == f));
-        if let Some(window) = own(self.vm, named) { return Ok(window); }
+        if let Ok(f) = self.vm.frame(named) && f.live && self.vm.owns_minibuffer(named) == Ok(true) {
+            return Ok(f.minibuffer);
+        }
         Ok(self.vm.frame(self.vm.frame_value_peek()).map_err(internal)?.minibuffer)
     }
-    /// A new top-level frame showing the current buffer (another while
-    /// that is a minibuffer), over MINI or a mini-window of its own, with
-    /// PARAMETERS stored, laid out at the selected frame's size until the
-    /// caller sizes it.
-    pub(crate) fn create_top_frame(&mut self, mini: Option<Value>, parameters: Vec<(Value, Value)>) -> Out {
+    /// GNU `make_frame` starts with the current buffer unless it is a minibuffer.
+    fn initial_frame_buffer(&self) -> Value {
         let current = self.vm.buffer_cell();
-        let buffer = if self.vm.minibuffer_window_buffer() == Some(current) {
+        if self.vm.minibuffer_window_buffer() == Some(current) {
             self.vm.named_buffer("*scratch*").unwrap_or(current)
-        } else { current };
-        let frame = self.vm.allocate_top_frame(buffer, mini, parameters).map_err(internal)?;
+        } else { current }
+    }
+    /// A top-level frame with MINI or its own mini-window, laid out at
+    /// the selected frame's size until the caller sizes it.
+    pub(crate) fn create_top_frame(&mut self, mini: Option<Value>, parameters: Vec<(Value, Value)>) -> Out {
+        let frame = self.vm.allocate_top_frame(self.initial_frame_buffer(), mini, parameters).map_err(internal)?;
         self.vm.relayout_top_frame(frame).map_err(internal)?;
         Ok(frame)
     }
@@ -700,11 +626,34 @@ impl crate::window::Windows<'_> {
     /// selected one, with MINIFRAME (frame.c:2415).
     pub(crate) fn next_frame(&mut self, frame: Value, miniframe: Value, backward: bool) -> Out {
         let frame = self.decode_live_frame(frame)?;
-        self.vm.next_frame(frame, miniframe, backward).map_err(internal)
+        let mut frames = self.vm.frames();
+        if frames.iter().all(|&f| f == frame) { return Ok(frame); }
+        if backward { frames.reverse(); }
+        let no_other = self.vm.intern("no-other-frame");
+        let filter = if miniframe == self.vm.intern("visible") {
+            FrameFilter::Visible
+        } else if miniframe.integer_value() == Some(0) {
+            FrameFilter::VisibleOrIconified
+        } else if let Some(Object::Window(w)) = self.vm.object_if(miniframe) {
+            FrameFilter::Window { window: miniframe, owner: w.frame }
+        } else { FrameFilter::Any };
+        let (mut passed, mut first) = (false, None);
+        for id in frames {
+            if id == frame { passed = true; continue; }
+            let candidate = self.vm.frame(id).map_err(internal)?;
+            if candidate.parameter_non_nil(no_other) || !candidate.accepts(id, &filter) { continue; }
+            if passed { return Ok(id); }
+            first.get_or_insert(id);
+        }
+        Ok(first.unwrap_or(frame))
     }
-    /// A live frame other than FRAME whose minibuffer window is FRAME's.
-    pub(crate) fn minibuffer_borrower(&mut self, frame: Value) -> Option<Value> {
-        self.vm.minibuffer_borrower(frame)
+    /// A surrogate minibuffer cannot be deleted while another frame
+    /// outside its subtree uses its minibuffer window.
+    pub(crate) fn minibuffer_borrower(&self, frame: Value) -> Option<Value> {
+        self.vm.frame_list().find(|&f| {
+            !self.vm.frame_chain(f).any(|ancestor| ancestor == frame)
+                && self.vm.frame(f).ok().and_then(|x| self.vm.window(x.minibuffer).ok()).is_some_and(|w| w.frame == frame)
+        })
     }
     /// The frame that takes the selection from top-level FRAME, about to
     /// go (frame.c `delete_frame`): with MRU the most recently used other
@@ -713,15 +662,17 @@ impl crate::window::Windows<'_> {
     pub(crate) fn successor_frame(&mut self, frame: Value, mru: bool) -> Out {
         let vm = &*self.vm;
         let usable = |f: Value| f != frame && vm.top_frame(f) != frame && vm.frame(f).is_ok_and(|x| x.live && x.visible);
-        let latest = mru.then(|| vm.frames().into_iter().filter(|&f| usable(f)).max_by_key(|&f| vm.frame_use_time(f))).flatten();
-        let others: Vec<Value> = vm.top_frames().into_iter().filter(|&f| f != frame).collect();
-        let visible = others.iter().copied().find(|&f| usable(f));
-        latest.or(visible).or(others.first().copied()).ok_or_else(|| Fault::Error("Attempt to delete the only frame".into()))
+        if mru && let Some(latest) = vm.frame_list().filter(|&f| usable(f)).max_by_key(|&f| vm.frame_use_time(f)) {
+            return Ok(latest);
+        }
+        let mut others = vm.live_top_frames().filter(|&f| f != frame).peekable();
+        let first = others.peek().copied();
+        others.find(|&f| usable(f)).or(first).ok_or_else(|| Fault::Error("Attempt to delete the only frame".into()))
     }
     /// Delete top-level FRAME, no longer selected, and its descendants;
     /// `last-nonminibuffer-frame` leaves it for the selected frame.
     pub(crate) fn delete_top_frame(&mut self, frame: Value) -> std::result::Result<(), Fault> {
-        self.vm.delete_top_frame(frame).map_err(internal)?;
+        self.vm.retire_frame(frame).map_err(internal)?;
         let slot = self.vm.slot("#:vm2-last-nonminibuffer-frame");
         if self.vm.frame(self.vm.var(slot)).map_or(true, |f| !f.live) {
             self.vm.set_var(slot, self.vm.frame_value_peek());
@@ -744,12 +695,7 @@ impl crate::window::Windows<'_> {
     }
     pub(crate) fn create_child_frame(&mut self, parent: Value, geometry: ChildGeometry, parameters: Vec<(Value, Value)>) -> Out {
         let parent = self.decode_live_frame(parent)?;
-        // make_frame: the current buffer, unless it is a minibuffer.
-        let current = self.vm.buffer_cell();
-        let buffer = if self.vm.minibuffer_window_buffer() == Some(current) {
-            self.vm.named_buffer("*scratch*").unwrap_or(current)
-        } else { current };
-        self.vm.allocate_child_frame(parent, buffer, geometry, parameters).map_err(internal)
+        self.vm.allocate_child_frame(parent, self.initial_frame_buffer(), geometry, parameters).map_err(internal)
     }
     pub(crate) fn frame_minibuffer_window(&mut self, frame: Value) -> Out {
         let frame = self.decode_live_frame(frame)?;
@@ -761,14 +707,11 @@ impl crate::window::Windows<'_> {
     }
     pub(crate) fn frame_ancestor_p(&mut self, ancestor: Value, descendant: Value) -> Out {
         let (a, d) = (self.decode_live_frame(ancestor)?, self.decode_live_frame(descendant)?);
-        Ok(if self.vm.frame_ancestors(d).contains(&a) { Value::TRUE } else { Value::NIL })
+        Ok(Value::from_bool(self.vm.frame_chain(d).skip(1).any(|f| f == a)))
     }
     /// A child frame's geometry, nil for the top-level frame.
     pub(crate) fn child_geometry(&mut self, frame: Value) -> std::result::Result<Option<ChildGeometry>, Fault> {
-        match self.child(frame)? {
-            Some(frame) => Ok(Some(self.vm.child_geometry(frame).map_err(internal)?)),
-            None => Ok(None),
-        }
+        self.child(frame)?.map(|f| self.vm.child_geometry(f)).transpose().map_err(internal)
     }
     /// Place or size child FRAME; the top-level frame's geometry is the host
     /// window's, which Lisp does not change.
@@ -799,24 +742,24 @@ impl crate::window::Windows<'_> {
         let frames: Vec<Value> = self.vm.frames().into_iter().rev().filter(|&f| self.vm.frame(f).is_ok_and(|f| f.visible)).collect();
         Ok(self.vm.list_value(&frames))
     }
+    /// Raise (or lower) child FRAME above (below) its siblings.
     pub(crate) fn restack(&mut self, frame: Value, raise: bool) -> std::result::Result<(), Fault> {
-        if let Some(frame) = self.child(frame)? {
-            self.vm.restack_frame(frame, raise).map_err(internal)?;
-        }
+        let Some(frame) = self.child(frame)? else { return Ok(()) };
+        self.vm.window_state.next_frame += 1;
+        let z = self.vm.window_state.next_frame.cast_signed();
+        self.vm.frame_mut(frame).map_err(internal)?.z = if raise { z } else { -z };
+        self.vm.display_state.invalidate();
         Ok(())
     }
     pub(crate) fn redirect_frame_focus(&mut self, frame: Value, focus: Value) -> Out {
         let frame = self.decode_live_frame(frame)?;
-        if focus != Value::NIL && !self.is_frame_value(focus) { return Err(Fault::Wrong("framep", focus)); }
+        if focus != Value::NIL && self.vm.frame(focus).is_err() { return Err(Fault::Wrong("framep", focus)); }
         self.vm.frame_mut(frame).map_err(internal)?.focus = focus;
         Ok(Value::NIL)
     }
     pub(crate) fn frame_focus(&mut self, frame: Value) -> Out {
         let frame = self.decode_live_frame(frame)?;
         Ok(self.vm.frame(frame).map_err(internal)?.focus)
-    }
-    fn is_frame_value(&self, v: Value) -> bool {
-        matches!(self.vm.object_if(v), Some(Object::Frame(_)))
     }
     /// `romacs--host-minibuffer`: child FRAME shows the minibuffer window
     /// on the top edge of its text area, or with FRAME nil the window
@@ -843,13 +786,13 @@ impl crate::window::Windows<'_> {
     /// the top-level frame is the sole frame GNU would refuse to delete.
     pub(crate) fn delete_frame(&mut self, frame: Value, force: Value) -> Out {
         let frame = if frame == Value::NIL { self.decode_live_frame(frame)? } else { frame };
-        if !self.is_frame_value(frame) { return Err(Fault::Wrong("framep", frame)); }
-        if !self.vm.frame(frame).map_err(internal)?.live { return Ok(Value::NIL); }
-        if self.vm.frame(frame).map_err(internal)?.parent == Value::NIL {
+        let target = self.vm.frame(frame).map_err(|_| Fault::Wrong("framep", frame))?;
+        if !target.live { return Ok(Value::NIL); }
+        if target.parent == Value::NIL {
             return Err(Fault::Error(if force == Value::NIL { "Attempt to delete the sole visible or iconified frame" }
                                     else { "Attempt to delete the only frame" }.into()));
         }
-        self.vm.delete_child_frame(frame).map_err(internal)?;
+        self.vm.retire_frame(frame).map_err(internal)?;
         Ok(Value::NIL)
     }
 }
