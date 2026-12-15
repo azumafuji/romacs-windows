@@ -178,14 +178,12 @@ other than `.' or `..', or nil if there is none."
 
 (defun romacs-dired-current-row ()
   "Return the stored row containing point, never a path parsed from text."
-  (let ((rows romacs-dired-rows) (found nil))
-    (while rows
-      (when (and (>= (point) (nth 2 (car rows)))
-                 (if (cdr rows) (< (point) (nth 2 (car (cdr rows))))
-                   (< (point) (point-max))))
-        (setq found (car rows)))
+  (let ((position (point)) (rows romacs-dired-rows))
+    (while (and (cdr rows) (<= (nth 2 (nth 1 rows)) position))
       (setq rows (cdr rows)))
-    found))
+    (and rows (<= (nth 2 (car rows)) position)
+         (or (cdr rows) (< position (point-max)))
+         (car rows))))
 
 (defun dired-get-filename (&optional localp noerror)
   "Return the exact path at point, or its basename when LOCALP is non-nil."
@@ -279,14 +277,13 @@ SWITCHES, remote names and non-UTF-8 filenames are unsupported."
 (defun dired-next-line (&optional count)
   "Move COUNT rows forward, clamped to the available directory entries."
   (interactive "p" dired-mode)
-  (let* ((current (romacs-dired-current-row)) (rows romacs-dired-rows)
-         (index 0) (position 0))
-    (while rows
-      (when (eq current (car rows)) (setq index position))
-      (setq position (1+ position) rows (cdr rows)))
-    (when romacs-dired-rows
-      (setq index (max 0 (min (1- position) (+ index (or count 1)))))
-      (goto-char (car (nth index romacs-dired-rows))))))
+  (let* ((current (romacs-dired-current-row))
+         (rows romacs-dired-rows)
+         (size (length rows))
+         (index (- size (length (or (memq current rows) rows)))))
+    (when rows
+      (let ((target (max 0 (min (1- size) (+ index (or count 1))))))
+        (goto-char (car (nth target rows)))))))
 
 (defun dired-previous-line (&optional count)
   "Move COUNT rows backward within this directory."
