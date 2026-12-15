@@ -21,10 +21,10 @@
 (require 'romacs-agent-room)
 (require 'romacs-agent-transport)
 (require 'romacs-agent-journal)
+(require 'romacs-agent-index)
 (require 'romacs-agent-relay)
 
-(declare-function romacs-agent-index-session "romacs-agent-index" (id))
-(declare-function romacs-agent-load-session "romacs-agent-fold" (id))
+(autoload 'romacs-agent-load-session "romacs-agent-fold")
 
 ;;; Upper-layer dispatch seams
 
@@ -113,14 +113,20 @@ at once."
 
 ;;; Session lookup, options and state queries
 
+(defun romacs-agent--recorded-dir (id)
+  "Return the existing session directory for ID, or nil."
+  (and (stringp id) (string-match-p "\\`[0-9a-f]\\{8\\}-[^/]*\\'" id)
+       (let ((dir (expand-file-name id (romacs-agent--state-root))))
+         (and (file-directory-p dir) dir))))
+
 (defun romacs-agent-get (id &optional row-only)
-  "The session ID names, loaded from its record the first time it is asked
-for when this process does not have it loaded yet (one a start left a row,
-or has not reached): every caller that names a session by its id gets it.
-With ROW-ONLY, read the store's row for an unloaded session without
-loading its records or attaching.  Nil when none is recorded."
-  (or (gethash id romacs-agent--sessions)
-      (if row-only (romacs-agent-index-session id) (romacs-agent-load-session id))))
+  "Return the session named by ID, or nil if none is recorded.
+For an unloaded session, restore its records and attach if possible.
+With ROW-ONLY, read just its index row instead."
+  (cond ((gethash id romacs-agent--sessions))
+        (row-only (romacs-agent-index-session id))
+        ((or (featurep 'romacs-agent-fold) (romacs-agent--recorded-dir id))
+         (romacs-agent-load-session id))))
 
 (defun romacs-agent--reparent (session parent wake)
   "Make session id PARENT SESSION's parent, its ends waking it by WAKE:

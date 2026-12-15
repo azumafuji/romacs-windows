@@ -546,15 +546,14 @@ known as a restore knows them once they have (`romacs-agent-restored-hook').")
                              (list :status status :done done :of romacs-agent--restore-count))))
 
 (defun romacs-agent-load-session (id)
-  "The session ID names, loaded from its record when this editor does not
-know it yet, without loading every other one; attached when its
-supervisor listens (one a start left a row, quiet: its first use)."
+  "Return session ID, restoring it if necessary.
+Attach a newly restored session if its supervisor listens."
   (or (gethash id romacs-agent--sessions)
-      (and (stringp id) (string-match-p "\\`[0-9a-f]\\{8\\}-[^/]*\\'" id)
-           (let ((dir (expand-file-name id (romacs-agent--state-root))))
-             (when-let* (((file-directory-p dir)) (session (romacs-agent--load dir)))
-               (romacs-agent--attach-listening session)
-               session)))))
+      (when-let* ((dir (romacs-agent--recorded-dir id))
+                  ((require 'romacs-agent-session))
+                  (session (romacs-agent--load dir)))
+        (romacs-agent--attach-listening session)
+        session)))
 
 (defun romacs-agent--attach-listening (session)
   "Attach SESSION when it is detached and its supervisor listens."

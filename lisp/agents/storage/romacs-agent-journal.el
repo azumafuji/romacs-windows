@@ -588,9 +588,15 @@ a restart must do."
     object))
 
 (defun romacs-agent--options-of (object)
-  (and (hash-table-p object)
-       (cl-loop for (key . name) in romacs-agent--option-keys
-                when (gethash name object) append (list key (gethash name object)))))
+  "Decode manifest options OBJECT, accepting the old request key only
+when clientRequestId is absent."
+  (when (hash-table-p object)
+    (cl-loop for (key . name) in romacs-agent--option-keys
+             for value = (if (eq key :request)
+                             (let ((id (gethash name object (gethash "request" object))))
+                               (and (stringp id) id))
+                           (gethash name object))
+             when value append (list key value))))
 
 (defun romacs-agent--host-pid (session)
   (let ((host (romacs-agent--read-json (expand-file-name "host.json" (romacs-agent-dir session)))))
