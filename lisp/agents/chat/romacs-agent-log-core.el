@@ -614,6 +614,14 @@ known to n and p."
   "COMMAND's key in MAP (the transcript's), as `substitute-command-keys' says it."
   (substitute-command-keys (format "\\<%s>\\[%s]" (or map 'romacs-agent-log-transcript-map) command)))
 
+(defvar romacs-agent-log--open-command nil
+  "Command installed by the transcript to open the item at point.")
+
+(defun romacs-agent-log--open-key ()
+  "Return the current open key, or nil in views without the command."
+  (when romacs-agent-log--open-command
+    (romacs-agent-log--key romacs-agent-log--open-command)))
+
 (defvar-local romacs-agent-log-navigation-predicate nil
   "Function returning non-nil when navigation owns printable chat keys.")
 

@@ -20,9 +20,6 @@
 (require 'romacs-markdown)
 (require 'romacs-markdown-links)
 
-(defvar romacs-agent-log-links--open-command nil
-  "Command symbol used to open items at point in chats, for key hints.")
-
 (defconst romacs-agent-log-links--text-entries '(text user thinking nil)
   "Transcript entry kinds whose raw text is parsed as Markdown for links.")
 
@@ -256,8 +253,8 @@ where each piece is (CLEAN-BEG CLEAN-END BUF-BEG BUF-END)."
     (concat (propertize "Link: " 'face 'shadow)
             (propertize dest 'face 'romacs-markdown-url)
             (propertize "  " 'face 'shadow)
-            (if romacs-agent-log-links--open-command
-                (concat (propertize (romacs-agent-log--key romacs-agent-log-links--open-command) 'face 'help-key-binding)
+            (if-let* ((key (romacs-agent-log--open-key)))
+                (concat (propertize key 'face 'help-key-binding)
                         (propertize " open · " 'face 'shadow))
               "")
             (propertize (romacs-agent-log--key 'romacs-markdown-toggle-link-display) 'face 'help-key-binding)

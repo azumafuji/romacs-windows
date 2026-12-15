@@ -587,7 +587,7 @@ When MODE is one of those symbols, set it directly."
       (romacs-agent-show session)
       t)))
 
-(setq romacs-agent-log-links--open-command 'romacs-agent-log-open)
+(setq romacs-agent-log--open-command 'romacs-agent-log-open)
 (add-hook 'romacs-markdown-follow-link-functions #'romacs-agent-log--follow-conversation)
 
 (defun romacs-agent-log--code-at (pos)

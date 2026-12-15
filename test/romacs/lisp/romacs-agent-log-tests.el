@@ -2053,6 +2053,17 @@ none when dropped.")
     (search-forward "Go on")
     (should (equal (filter-buffer-substring (line-beginning-position) (line-end-position)) "Go on"))))
 
+(ert-deftest romacs-agent-log-quote-hints-follow-the-transcript-map ()
+  (let ((romacs-agent-log-transcript-map (make-sparse-keymap))
+        (romacs-agent-log-rounds-other-lines 1)
+        (incoming '(:text "a\nb")))
+    (define-key romacs-agent-log-transcript-map "z" 'romacs-agent-log-open)
+    (should (string-suffix-p "... 1 more line · z shows all"
+                             (romacs-agent-log-rounds--quote incoming 10)))
+    (let (romacs-agent-log--open-command)
+      (should (string-suffix-p "... 1 more line"
+                               (romacs-agent-log-rounds--quote incoming 10))))))
+
 ;;; A stream that starts with line breaks
 
 (ert-deftest romacs-agent-log-stream-marks-its-first-text ()
