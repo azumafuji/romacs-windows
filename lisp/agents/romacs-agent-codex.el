@@ -37,9 +37,10 @@ the tier it was made on."
 
 ;;; Writing to it
 
-(defun romacs-agent--codex-request (method number params)
-  "The request METHOD with PARAMS, its id NUMBER under METHOD's name."
-  (romacs-agent-driver-rpc-request method number params))
+(defun romacs-agent--codex-compact (record)
+  "Compact the thread, keeping RECORD's turn/start id for replies and replay."
+  (romacs-mcp--object "id" (gethash "id" record) "method" "thread/compact/start"
+                      "params" (romacs-mcp--object "threadId" (gethash "threadId" (gethash "params" record)))))
 
 (defun romacs-agent--codex-mcp-words (session)
   "Codex's -c words for SESSION's MCP servers: Romacs's relay, then the
@@ -109,15 +110,15 @@ with, goes with every later one."
                                       (and (hash-table-p out) (not (gethash "method" out))
                                            (equal (gethash "id" out) (gethash "id" input)))))
                                   records)))
-         (turn (and answer (hash-table-p (gethash "result" (gethash "out" answer)))
-                    (gethash "id" (gethash "turn" (gethash "result" (gethash "out" answer)))))))
+         (result (and answer (gethash "result" (gethash "out" answer))))
+         (turn (and (hash-table-p result) (when-let* ((started (gethash "turn" result))) (gethash "id" started)))))
     (unless turn
       (user-error (if (equal (gethash "method" input) "turn/steer")
                       "That message steered a turn: roll back to the turn's own prompt"
                     "Codex never started a turn for that prompt")))
-    (romacs-agent--codex-request "thread/revert" (romacs-agent-request-id session)
-                                 (romacs-mcp--object "threadId" (romacs-agent-harness-session session)
-                                                     "beforeTurnId" turn))))
+    (romacs-agent-driver-rpc-request "thread/revert" (romacs-agent-request-id session)
+                                     (romacs-mcp--object "threadId" (romacs-agent-harness-session session)
+                                                         "beforeTurnId" turn))))
 
 (defun romacs-agent--codex-thread (session number)
   "The request starting SESSION's thread: going on with the one it has, a
@@ -131,8 +132,8 @@ fork of the one its options' :fork names, else a new one."
         (progn (puthash "threadId" (or thread fork) params)
                ;; Its turns are in the journal already (a fork's, in its source's).
                (puthash "excludeTurns" t params)
-               (romacs-agent--codex-request (if thread "thread/resume" "thread/fork") number params))
-      (romacs-agent--codex-request "thread/start" number params))))
+               (romacs-agent-driver-rpc-request (if thread "thread/resume" "thread/fork") number params))
+      (romacs-agent-driver-rpc-request "thread/start" number params))))
 
 (defun romacs-agent--codex-text (text)
   (romacs-mcp--object "type" "text" "text" text "text_elements" []))
@@ -190,23 +191,23 @@ summarized in detail."
                                                   (puthash "reasoning_effort" effort settings))
                                                 settings))
                params))
-    (romacs-agent--codex-request "turn/start" number params)))
+    (romacs-agent-driver-rpc-request "turn/start" number params)))
 
 (defun romacs-agent--codex-input (session text id)
   "The message of TEXT: steering the turn running, else a new turn."
   (let ((items (romacs-agent--codex-items text))
         (turn (plist-get (romacs-agent-driver-state session) :turn)))
     (if turn
-        (romacs-agent--codex-request "turn/steer" id
-                                     (romacs-mcp--object "threadId" (romacs-agent-harness-session session)
-                                                         "expectedTurnId" turn "input" items))
+        (romacs-agent-driver-rpc-request "turn/steer" id
+                                         (romacs-mcp--object "threadId" (romacs-agent-harness-session session)
+                                                             "expectedTurnId" turn "input" items))
       (romacs-agent--codex-turn session id items))))
 
 (defun romacs-agent--codex-interrupt (session)
   (when-let* ((turn (plist-get (romacs-agent-driver-state session) :turn)))
-    (romacs-agent--codex-request "turn/interrupt" (romacs-agent-request-id session)
-                                 (romacs-mcp--object "threadId" (romacs-agent-harness-session session)
-                                                     "turnId" turn))))
+    (romacs-agent-driver-rpc-request "turn/interrupt" (romacs-agent-request-id session)
+                                     (romacs-mcp--object "threadId" (romacs-agent-harness-session session)
+                                                         "turnId" turn))))
 
 (defun romacs-agent--codex-approval-id (run wire)
   "The approval id of request WIRE in RUN."
@@ -456,11 +457,10 @@ MODE, when non-nil, is the session's configured `:mode' override."
                  (when interrupted
                    (list (list :type 'done :error t :interrupted t :reason "Cut short when Codex stopped"))))))
       ("turn/start"
-       (cond (error (list (list :type 'done :error t :text error :reason error)))
-             ;; Acknowledged after its end: it stays over.
-             ((member (gethash "id" (gethash "turn" result)) (plist-get state :ended))
-              nil)
-             (t (list (list :type 'handshake :state (list :turn (gethash "id" (gethash "turn" result))))))))
+       (if error (list (list :type 'done :error t :text error :reason error))
+         (when-let* ((turn (gethash "turn" result)) (id (gethash "id" turn)))
+           (unless (member id (plist-get state :ended))
+             (list (list :type 'handshake :state (list :turn id)))))))
       ("thread/sample" (romacs-agent--codex-title-answer state id result error))
       ("thread/read" (and (hash-table-p result) (romacs-agent--codex-title-events result)))
       ("thread/name/set" nil)
@@ -870,7 +870,7 @@ thread: its rollout, wherever its day put it."
   :models-probe #'romacs-agent--codex-models-probe
   :argv #'romacs-agent--codex-argv
   :next #'romacs-agent--codex-next
-  :input #'romacs-agent--codex-input
+  :input #'romacs-agent--codex-input :compact-input #'romacs-agent--codex-compact
   ;; A message steers the turn once Codex has named it, else waits for its end.
   :steerable (lambda (session) (plist-get (romacs-agent-driver-state session) :turn))
   :interrupt #'romacs-agent--codex-interrupt

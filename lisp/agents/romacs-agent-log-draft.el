@@ -157,7 +157,7 @@ STEER, that it was sent into a turn under way."
         (if (eq (plist-get answer :status) 'accepted)
             (progn (romacs-agent-log--draw-sent answer slash-name steer)
                    (romacs-agent-log--sent)
-                   (when-let* ((cmd (or (plist-get answer :command) slash-name))
+                   (when-let* ((cmd (plist-get answer :command))
                                ((romacs-agent-composer-slash-spec cmd)))
                      (let ((said (plist-get answer :message)))
                        (romacs-agent-composer-slash-start
