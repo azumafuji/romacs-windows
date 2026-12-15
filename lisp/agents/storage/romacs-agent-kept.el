@@ -12,6 +12,7 @@
 (require 'json)
 (require 'seq)
 (require 'romacs-agent-launch)
+(require 'romacs-agent-selection)
 (require 'romacs-agent-ends)
 (require 'romacs-agent-index)
 (require 'romacs-agent-record)

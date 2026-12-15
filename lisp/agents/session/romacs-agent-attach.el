@@ -7,8 +7,7 @@
 ;; Host connection layer for `romacs-agent':
 ;; - Framing, draining, record delivery, sentinel handling, and backoff
 ;;   reattachment to `romacs-agent-host'.
-;; - Writing lines (`romacs-agent--line') and driving startup handshake
-;;   steps (`romacs-agent--step', `romacs-agent--mark-ready').
+;; - Writing messages and control lines (`romacs-agent--line').
 ;; - Held notes and notes-only host management so notes are never numbered
 ;;   or dropped across detach/reattach cycles.
 
@@ -23,14 +22,12 @@
 (require 'romacs-agent-state)
 (require 'romacs-agent-delivery)
 
-(declare-function romacs-agent--dispatch "romacs-agent-queue" (session))
-
 ;;; Upper-layer dispatch seam
 
 (defvar romacs-agent--resume-function nil
   "Function called with (SESSION) to resume a stopped or restarted session.")
 
-;;; Writing lines and startup stepping
+;;; Writing lines
 
 (defun romacs-agent--line (session object &optional journal)
   "Write OBJECT as one line to SESSION's harness; JOURNAL, when given, is
@@ -71,31 +68,32 @@ its thread."
                       (eql (romacs-agent-turns session) turn))
              (romacs-agent--apply-driver-state session (list :stopping-turn turn))))))))
 
-(defun romacs-agent--mark-ready (session)
-  "Mark SESSION's driver ready and dispatch what was waiting for startup."
-  (unless (plist-get (romacs-agent-driver-state session) :ready)
-    (romacs-agent--apply-driver-state session '(:ready t))
-    (let* ((before (romacs-agent-state session))
-           (after (romacs-agent--ready-state before (romacs-agent-input-seq session)
-                                             (romacs-agent-completed-seq session)))
-           (became-idle (and (eq after 'idle) (not (eq before after)))))
-      (when became-idle (setf (romacs-agent-state session) 'idle))
-      (unwind-protect (romacs-agent--dispatch session)
-        ;; The reply to startup and the first queued send share one view update.
-        (when (and became-idle (eq (romacs-agent-state session) 'idle))
-          (romacs-agent--changed session))))))
+(defun romacs-agent--harness-live-p (session)
+  "Whether SESSION's persistent harness runs and is attached here."
+  (and (not (romacs-agent--per-turn-p session)) (not (eq (romacs-agent-state session) 'ended))
+       (process-live-p (romacs-agent-connection session))))
 
-(defun romacs-agent--step (session)
-  "Advance SESSION's driver after catch-up and the last line's journal echo."
-  (when-let* (((romacs-agent--live-p session))
-              (next (romacs-agent--harness-get session :next))
-              ((not (romacs-agent-startup-pending session)))
-              ((process-live-p (romacs-agent-connection session)))
-              (step (funcall next session)))
-    (if (eq step :ready)
-        (romacs-agent--mark-ready session)
-      (setf (romacs-agent-startup-pending session) (romacs-agent--step-id step))
-      (romacs-agent--line session step))))
+(defun romacs-agent--harness-unseen-p (session)
+  "Whether SESSION's persistent harness may run with no attachment here:
+its supervisor still listens.  A selection only recorded would leave it
+on the old one, and only a new harness is sure to take it."
+  (and (not (romacs-agent--per-turn-p session)) (not (eq (romacs-agent-state session) 'ended))
+       (not (romacs-agent-stopped session))
+       (not (process-live-p (romacs-agent-connection session)))
+       (when-let* ((socket (romacs-agent-host-socket session))) (file-exists-p socket))))
+
+(defun romacs-agent--harness-free-p (session)
+  "Whether nothing stands between SESSION's harness and a new selection:
+no turn runs, a per-turn harness's run has retired, and a supervisor that
+may run has been heard from."
+  (let ((live (process-live-p (romacs-agent-connection session))))
+    (pcase (romacs-agent-state session)
+      ((or 'running 'waiting-approval) nil)
+      ;; Waiting for its first message, unless it is taking up a cut turn.
+      ('starting (and live (romacs-agent-caught-up session) (not (romacs-agent--per-turn-p session))
+                      (not (romacs-agent-interrupted session))))
+      ('detached (not (or live (file-exists-p (romacs-agent-host-socket session)))))
+      (_ (if live (and (romacs-agent-caught-up session) (not (romacs-agent--per-turn-p session))) t)))))
 
 ;;; Attachment framing, draining and sentinel
 
@@ -198,8 +196,8 @@ answer not handled leaves its session starting)."
   (romacs-agent--run-hook 'romacs-agent-caught-up-functions session)
   (romacs-agent--seen-caught-up session)
   (romacs-agent--allow-tool-calls session)
-  (romacs-agent--step session)
-  (romacs-agent--dispatch session)
+  (when romacs-agent--advance-function
+    (funcall romacs-agent--advance-function session 'attached))
   (when (and romacs-agent--settle-function (romacs-agent-pending-selection session))
     (funcall romacs-agent--settle-function session)))
 
@@ -731,8 +729,7 @@ attached, or to start once its session is moved."
              romacs-agent--held-notes)
     nil))
 
-(setq romacs-agent--record-before-function #'romacs-agent--held-echoed
-      romacs-agent--after-record-function #'romacs-agent--step)
+(setq romacs-agent--record-before-function #'romacs-agent--held-echoed)
 
 (provide 'romacs-agent-attach)
 ;;; romacs-agent-attach.el ends here

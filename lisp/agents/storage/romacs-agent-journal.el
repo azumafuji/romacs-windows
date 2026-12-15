@@ -4,10 +4,8 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Layer 4 of the `romacs-agent' DAG.  Owns pure record/event transition
-;; helpers, host status and ring
-;; snapshot parsing, replay copy construction, manifest and segment
-;; persistence, and supervisor stop-marker helpers.
+;; Decode host status and ring snapshots, construct replay copies, and
+;; persist manifests, conversation segments and supervisor stop markers.
 
 ;;; Code:
 (require 'cl-lib)
@@ -16,6 +14,7 @@
 (require 'romacs-mcp)
 (require 'romacs-agent-record)
 (require 'romacs-agent-core)
+(require 'romacs-agent-summary-cache)
 (require 'romacs-agent-drivers)
 (require 'romacs-agent-transport)
 
@@ -362,6 +361,19 @@ from seq 0: its `host.json' declares a ring, or a journal's hot tail
 (defvar romacs-agent--turns-partial (make-hash-table :test #'eq :weakness 'key)
   "Sessions loaded from a partial tail whose full turn count is uncounted.")
 
+(defun romacs-agent--turns-counted (session count)
+  "Say SESSION's turns are COUNT, more than it counted: its records' tail
+alone was read (a long journal's, a cold summary's, a ring's), and the
+turns before it are counted now (a full count, a host's status).  Each
+message it received meanwhile, stamped by the tail's count
+\(`romacs-agent--received'), is stamped by COUNT's instead."
+  (let ((by (- count (romacs-agent-turns session))))
+    (setf (romacs-agent-turns session) count
+          (romacs-agent-received session)
+          (mapcar (lambda (m) (if (plist-get m :turn) (plist-put (copy-sequence m) :turn (+ by (plist-get m :turn))) m))
+                  (romacs-agent-received session)))
+    (romacs-agent--summary-stale (romacs-agent-id session))))
+
 (defun romacs-agent--apply-status (session status &optional keep-seq)
   "Apply host STATUS fields to SESSION and return its mapped state symbol.
 When KEEP-SEQ is non-nil, leave `romacs-agent-seq' unchanged for cold attach.
@@ -553,6 +565,21 @@ Returns nil if any note names a harness switch or a null conversation id."
     (:wake . "wake") (:worktree . "worktree") (:branch . "branch") (:plan . "plan") (:plan-from . "planFrom")
     (:mode . "mode") (:fork . "forkedFrom") (:tracked . "tracked"))
   "A session's start options and their manifest names.")
+
+(defun romacs-agent--selection-object (selection)
+  "Encode SELECTION plist as a JSON object for manifests and notes."
+  (romacs-mcp--object "model" (or (plist-get selection :model) :null)
+                      "effort" (or (plist-get selection :effort) :null)
+                      "provider" (or (plist-get selection :provider) :null)))
+
+(defun romacs-agent--switch-object (session)
+  "SESSION's waiting selection for its manifest, or null.  One that took
+effect and only holds messages until the harness is back waits for nothing
+a restart must do."
+  (let ((switch (romacs-agent-pending-selection session)))
+    (if (and switch (not (eq (plist-get switch :state) 'resuming)))
+        (romacs-agent--selection-object switch)
+      :null)))
 
 (defun romacs-agent--options-object (options)
   (let ((object (romacs-mcp--object)))

@@ -8,7 +8,7 @@
 ;; - Prompt/message envelope formatting and sending to persistent or
 ;;   per-turn harnesses (`romacs-agent--input', `romacs-agent--turn').
 ;; - Manifest writing and `romacs-agent-host' launching (`romacs-agent--launch').
-;; - Launch attempt deadlines, relaunch orchestration, fork notes, and
+;; - Launch attempts, working directory recovery, fork notes and
 ;;   resuming sessions (`romacs-agent-resume', `romacs-agent--continue').
 
 ;;; Code:
@@ -23,7 +23,8 @@
 (require 'romacs-agent-relay)
 (require 'romacs-agent-state)
 (require 'romacs-agent-attach)
-(require 'romacs-agent-selection)
+
+(declare-function romacs-agent-history-conversation-log-p "romacs-agent-history-read" (session))
 
 (defvar romacs-agent--parent-reply-line)
 (declare-function romacs-agent-tools--wakes-p "romacs-agent-wake")
@@ -401,6 +402,57 @@ to it."
     ;; It numbers its records from now on: notes wait for it to attach.
     (puthash (romacs-agent-id session) (romacs-agent-seq session) romacs-agent--launched)
     (romacs-agent--manifest session argv)))
+
+;;; Recovering from a missing working directory
+
+(defun romacs-agent--conversation-p (session)
+  "Whether SESSION's harness has a conversation to resume: one imported or
+forked, one a message was sent to, or one with a non-empty segment log."
+  (or (romacs-agent-imported session) (plist-get (romacs-agent-options session) :fork)
+      (romacs-agent-input-seq session) (> (romacs-agent-turns session) 0)
+      (and (or (romacs-agent-segments session) (romacs-agent-harness-session session))
+           (progn (require 'romacs-agent-history-read)
+                  (romacs-agent-history-conversation-log-p session)))))
+
+(defun romacs-agent--rehome (session)
+  "When SESSION's directory is gone, make the nearest of its parents that
+exists its directory before its harness runs again: its conversation
+copied where the harness looks for it from there (its driver's
+:cwd-copies), or, when it cannot be, begun anew there under a new id
+\(its driver's :renew); its manifest names both, the move is journaled
+with the conversation it leaves, and its next message tells it
+\(`romacs-agent-brief').  A worktree task must stay in its recorded directory."
+  (when (romacs-agent--cwd-gone-p session)
+    (when-let* ((options (romacs-agent-options session))
+                (worktree (plist-get options :worktree)))
+      (user-error "Cannot resume from the missing directory %s. Restore worktree %s (branch %s) or relocate the session explicitly"
+                  (romacs-agent-cwd session) worktree (or (plist-get options :branch) "unrecorded")))
+    (let* ((from (expand-file-name (romacs-agent-cwd session)))
+           (nearest (romacs-agent--nearest-directory from #'file-directory-p))
+           (to (file-truename nearest))
+           ;; Where it ran, its links resolved as the harness saw them.
+           (physical (expand-file-name (file-relative-name from nearest) to))
+           (home (romacs-agent--home (romacs-agent-harness session) (romacs-agent-config-dir session)))
+           (copies (funcall (or (romacs-agent--harness-get session :cwd-copies) #'ignore)
+                            home session (delete-dups (list physical from)) to))
+           (lost (and (eq copies 'lost) (romacs-agent--conversation-p session)))
+           (conversation (romacs-agent--native-id session)))
+      (if (not lost) (romacs-agent--copy-once (and (listp copies) copies))
+        ;; Begun anew where it now runs, from its start, under a new id as a
+        ;; renewal's: two conversations never share one, and it is no fork.
+        (setf (romacs-agent-harness-session session)
+              (funcall (or (romacs-agent--harness-get session :renew) #'ignore) session)
+              (romacs-agent-options session) (romacs-agent--without (romacs-agent-options session) '(:fork)))
+        (romacs-agent--manifest-put session "options" (romacs-agent--options-object (romacs-agent-options session)))
+        (romacs-agent--apply-driver-state session (list :rolled-back t :resume-at nil)))
+      (setf (romacs-agent-cwd session) to
+            (romacs-agent-brief session) (romacs-agent--with-note (romacs-agent-brief session)
+                                                                  (romacs-agent--cwd-note from to lost)))
+      (romacs-agent--put-harness-session session (romacs-agent-harness-session session) "cwd" to)
+      (romacs-agent--note session (romacs-mcp--object "type" "cwd" "from" from "to" to "lost" (if lost t :false)
+                                                      "conversation" conversation
+                                                      "anew" (if lost (or (romacs-agent-harness-session session) :null) :null)))
+      (romacs-agent--changed session))))
 
 ;;; Relaunch, resume and continuation
 

@@ -22,7 +22,7 @@
 (require 'json)
 (require 'seq)
 (require 'subr-x)
-(require 'romacs-agent-selection)
+(require 'romacs-agent-state)
 (require 'romacs-agent-agy-brain)
 (require 'romacs-agent-agy-usage)
 (require 'romacs-agent-agy-tools)

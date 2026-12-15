@@ -39,8 +39,9 @@
 (require 'romacs-agent-relay)
 (require 'romacs-agent-state)
 (require 'romacs-agent-attach)
-(require 'romacs-agent-selection)
 (require 'romacs-agent-launch)
+(require 'romacs-agent-queue)
+(require 'romacs-agent-selection)
 
 ;; Reloading the entry point over an image with the old session layout
 ;; must also discard its field accessor, even when the journal is loaded.
@@ -146,7 +147,6 @@ Pending work, a new message or a failed turn keeps it open. Recoverable from the
            (run-at-time 0 nil (lambda () (when (memq peer romacs-mcp--peers) (romacs-mcp--close peer))))))))
    (romacs-mcp--object)))
 
-(require 'romacs-agent-queue)
 (require 'romacs-agent-submit)
 (add-hook 'romacs-agent-event-functions #'romacs-agent--ask-event)
 (require 'romacs-agent-pools)

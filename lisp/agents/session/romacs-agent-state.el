@@ -23,10 +23,8 @@
 (require 'romacs-agent-journal)
 (require 'romacs-agent-relay)
 
-(declare-function romacs-agent--dispatch-soon "romacs-agent-queue" (session))
 (declare-function romacs-agent-index-session "romacs-agent-index" (id))
 (declare-function romacs-agent-load-session "romacs-agent-fold" (id))
-(declare-function romacs-agent-summary--retime "romacs-agent-summary" (session))
 
 ;;; Upper-layer dispatch seams
 
@@ -34,8 +32,9 @@
   "Function called with (SESSION RECORD) before folding RECORD in
 `romacs-agent--record'.")
 
-(defvar romacs-agent--after-record-function nil
-  "Function called with (SESSION) after a caught-up journal record is folded.")
+(defvar romacs-agent--advance-function nil
+  "Drive a live SESSION after each record or with a second argument
+`attached' when replay finishes.  Nil for standalone replay.")
 
 (defvar romacs-agent--selection-ack-function nil
   "Function called with (SESSION REQUEST-ID OK) on a `selection-ack' record event.")
@@ -321,6 +320,17 @@ said, and owed still: written at its next catching up."
 (add-hook 'romacs-agent-caught-up-functions #'romacs-agent--manifest-caught-up)
 (add-hook 'romacs-agent-replay-aborted-functions #'romacs-agent--manifest-caught-up)
 
+(defun romacs-agent--selection (session)
+  "SESSION's model, effort and instance now, as a plist."
+  (let ((options (romacs-agent-options session)))
+    (list :model (plist-get options :model) :effort (plist-get options :effort)
+          :provider (romacs-agent-provider session))))
+
+(defun romacs-agent--cancel-select (session)
+  "Cancel any pending selection timeout timer for SESSION."
+  (when-let* ((timer (plist-get (romacs-agent-pending-selection session) :timer)))
+    (cancel-timer timer)))
+
 (defun romacs-agent--apply-selection-event (session event)
   "Apply the selection in EVENT to SESSION: another account leaves its limit."
   (let* ((before (plist-get event :from))
@@ -603,14 +613,6 @@ Return the public events in their original order."
   (cl-loop for (event . rest) on events
            do (romacs-agent--raise session (append event (list :seq seq :last (null rest) :time time)))))
 
-(defun romacs-agent--after-record (session _seq _ends)
-  "Advance a caught-up SESSION after a journal record."
-  (when (romacs-agent-caught-up session)
-    (when romacs-agent--after-record-function
-      (funcall romacs-agent--after-record-function session))
-    (when (eq (romacs-agent-loaded (romacs-agent-id session)) session)
-      (romacs-agent--dispatch-soon session))))
-
 (defun romacs-agent--record (session record)
   "Apply one journal RECORD of SESSION.
 The original session acknowledges held notes during catch-up."
@@ -629,13 +631,13 @@ The original session acknowledges held notes during catch-up."
           (romacs-agent--record-echo session input))
         (let* ((decoded (romacs-agent--record-events session record input))
                (events (romacs-agent--apply-record-events session decoded))
-               (time (gethash "t" record))
-               (ends (cl-some (lambda (event) (memq (plist-get event :type) '(done exit))) events)))
+               (time (gethash "t" record)))
           ;; Its bookkeeping (a request withdrawn) raises no event.
           (unless (romacs-agent--increments-only-p record cursor decoded)
             (romacs-agent--summary-stale (romacs-agent-id session)))
           (romacs-agent--deliver-record-events session events seq time)
-          (romacs-agent--after-record session seq ends))))))
+          (when (and romacs-agent--advance-function (romacs-agent-caught-up session))
+            (funcall romacs-agent--advance-function session)))))))
 
 (defun romacs-agent-replay-copy (session from &optional harness)
   "A copy of SESSION to replay its records from place FROM into

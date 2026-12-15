@@ -170,6 +170,15 @@ meanwhile; unwritten, it is let go again."
                    (romacs-agent--raise session (list :type 'error :text "A message was not sent: its text is not UTF-8")))))
       (when (eq (romacs-agent-item-held next) 'sending) (setf (romacs-agent-item-held next) nil)))))
 
+(defun romacs-agent--stranded-p (session)
+  "Whether SESSION's live harness would take its next message now in a
+directory removed since it started: it runs again first, elsewhere."
+  (and (or (romacs-agent-queue session) (romacs-agent--pending-renewal-input session))
+       (not (romacs-agent--per-turn-p session))
+       (romacs-agent--cwd-gone-p session)
+       (not (romacs-agent--turn-under-way-p session))
+       (romacs-agent--open-p session nil)))
+
 (defun romacs-agent--dispatch (session)
   "Drain SESSION's eligible messages, deferring reentrant dispatch requests.
 A harness whose directory is gone runs again first, from another
@@ -232,6 +241,43 @@ first).  One timer for however many records come meanwhile."
     (run-at-time 0 nil (lambda ()
                          (setq romacs-agent--dispatching (delq session romacs-agent--dispatching))
                          (romacs-agent--dispatch session)))))
+
+;;; Driver startup and queue progress
+
+(defun romacs-agent--mark-ready (session)
+  "Mark SESSION's driver ready and dispatch what was waiting for startup."
+  (unless (plist-get (romacs-agent-driver-state session) :ready)
+    (romacs-agent--apply-driver-state session '(:ready t))
+    (let* ((before (romacs-agent-state session))
+           (after (romacs-agent--ready-state before (romacs-agent-input-seq session)
+                                             (romacs-agent-completed-seq session)))
+           (became-idle (and (eq after 'idle) (not (eq before after)))))
+      (when became-idle (setf (romacs-agent-state session) 'idle))
+      (unwind-protect (romacs-agent--dispatch session)
+        ;; The reply to startup and the first queued send share one view update.
+        (when (and became-idle (eq (romacs-agent-state session) 'idle))
+          (romacs-agent--changed session))))))
+
+(defun romacs-agent--step (session)
+  "Advance SESSION's driver after catch-up and the last line's journal echo."
+  (when-let* (((romacs-agent--live-p session))
+              (next (romacs-agent--harness-get session :next))
+              ((not (romacs-agent-startup-pending session)))
+              ((process-live-p (romacs-agent-connection session)))
+              (step (funcall next session)))
+    (if (eq step :ready)
+        (romacs-agent--mark-ready session)
+      (setf (romacs-agent-startup-pending session) (romacs-agent--step-id step))
+      (romacs-agent--line session step))))
+
+(defun romacs-agent--advance (session &optional attached)
+  "Drive SESSION's startup and release its queue.
+On a new record, give observers a chance to take a hold before sending.
+On ATTACHED, replay has finished and messages can go immediately."
+  (romacs-agent--step session)
+  (cond (attached (romacs-agent--dispatch session))
+        ((eq (romacs-agent-loaded (romacs-agent-id session)) session)
+         (romacs-agent--dispatch-soon session))))
 
 (defun romacs-agent--write (session item &optional joined)
   "Write ITEM, joining those of ids JOINED, to SESSION's harness: a per-turn
@@ -335,6 +381,26 @@ USER: its user wrote it, theirs to change while it waits."
   (romacs-agent--admit session (romacs-agent-item text :images images :messages messages :valid valid :kind 'next
                                                   :user user)
                        first))
+
+(defun romacs-agent--enqueue-kept (session item)
+  "Put ITEM first in SESSION's queue; return a function of THEN, which
+calls THEN with the write's answer (`romacs-agent--keep-item') once ITEM
+is kept, at once when it is already."
+  (let ((answer nil) (waiting nil))
+    (romacs-agent--enqueue-first session item (lambda (written)
+                                                (setq answer written)
+                                                (mapc (lambda (then) (funcall then written)) (nreverse waiting))))
+    (lambda (then) (if answer (funcall then answer) (push then waiting)))))
+
+(defun romacs-agent--go-on (session)
+  "SESSION, moved on at its usage limit, goes on: what lets its
+continuation go is started (`romacs-agent--opened'), a harness the move
+stopped resumed, as when a restart applied the move as it loaded.  A
+selection's restart under way brings it back itself."
+  (when (and (eq (romacs-agent-loaded (romacs-agent-id session)) session)
+             (romacs-agent--goes-on-p session))
+    (condition-case err (romacs-agent--opened session)
+      (error (romacs-agent--raise session (list :type 'error :text (error-message-string err)))))))
 
 (defun romacs-agent--enqueue-first (session item &optional done)
   "Put ITEM ahead of what waits for SESSION's harness; DONE as
@@ -537,6 +603,8 @@ message remains on disk, including those of uncertain delivery."
                        (condition-case nil (romacs-agent-store-queued id)
                          (romacs-agent-store-unread t)))
              (romacs-agent-mark id 'queued nil))))))))
+
+(setq romacs-agent--advance-function #'romacs-agent--advance)
 
 (provide 'romacs-agent-queue)
 ;;; romacs-agent-queue.el ends here

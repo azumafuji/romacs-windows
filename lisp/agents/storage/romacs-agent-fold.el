@@ -293,7 +293,7 @@ when next asked for.  Return how many were unloaded."
     (let ((gone (seq-remove (lambda (session) (gethash (romacs-agent-dir session) load)) idle)))
       (dolist (session gone)
         (romacs-agent--unpublish session)
-        (remhash (romacs-agent-id session) romacs-agent--summaries))
+        (romacs-agent--summary-stale (romacs-agent-id session)))
       (when (called-interactively-p 'interactive)
         (message "Unloaded %d idle sessions, %d loaded" (length gone) (hash-table-count romacs-agent--sessions)))
       (length gone))))

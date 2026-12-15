@@ -1,17 +1,12 @@
-;;; romacs-agent-selection.el --- Model/effort/provider selection, moves and rehome -*- lexical-binding: t; -*-
+;;; romacs-agent-selection.el --- Model, effort and account changes -*- lexical-binding: t; -*-
 
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Selection, account moves, and missing-directory recovery for `romacs-agent':
-;; - Model/effort/provider picker helpers (`romacs-agent--picker-rows',
-;;   `romacs-agent--read-selection').
-;; - Live and restart-backed selection switching (`romacs-agent-select',
-;;   `romacs-agent--settle', `romacs-agent--commit-switch', `romacs-agent--restart').
-;; - Moving a conversation between instances of the same harness
-;;   (`romacs-agent--move-conversation') and rehoming when a directory is gone
-;;   (`romacs-agent--rehome').
+;; Choose a model, effort or provider.  Apply the choice through the
+;; live driver, or move its conversation to the new account and restart.
+;; A waiting choice holds the queue until the selected harness is ready.
 
 ;;; Code:
 (require 'cl-lib)
@@ -27,11 +22,7 @@
 (require 'romacs-agent-state)
 (require 'romacs-agent-attach)
 (require 'romacs-agent-delivery)
-
-(declare-function romacs-agent--dispatch "romacs-agent-queue" (session))
-(declare-function romacs-agent--enqueue-first "romacs-agent-queue" (session item &optional done))
-(declare-function romacs-agent--opened "romacs-agent-queue" (session &optional item))
-(declare-function romacs-agent-history-conversation-log-p "romacs-agent-history-read" (session))
+(require 'romacs-agent-queue)
 
 ;;; Choosing what a session runs on
 
@@ -72,18 +63,6 @@ Its effort is asked for with ASK-EFFORT; else it is the harness's own."
     (cons provider (append (and model (list :model model)) (and effort (list :effort effort))))))
 
 ;;; A new model or effort
-
-(defun romacs-agent--selection-object (selection)
-  "Encode SELECTION plist as a JSON object for manifests and notes."
-  (romacs-mcp--object "model" (or (plist-get selection :model) :null)
-                      "effort" (or (plist-get selection :effort) :null)
-                      "provider" (or (plist-get selection :provider) :null)))
-
-(defun romacs-agent--selection (session)
-  "SESSION's model, effort and instance now, as a plist."
-  (let ((options (romacs-agent-options session)))
-    (list :model (plist-get options :model) :effort (plist-get options :effort)
-          :provider (romacs-agent-provider session))))
 
 (defun romacs-agent-ui--default-effort (session selection)
   "The model default for SELECTION, using SESSION's running model when known."
@@ -131,15 +110,6 @@ HARNESS's prefix (claude-opus-5-5 is opus-5-5)."
                               (or (plist-get wanted :model)
                                   (and (equal wanted (romacs-agent--selection session)) (romacs-agent-model session))))))
 
-(defun romacs-agent--switch-object (session)
-  "SESSION's waiting selection for its manifest, or null.  One that took
-effect and only holds messages until the harness is back waits for nothing
-a restart must do."
-  (let ((switch (romacs-agent-pending-selection session)))
-    (if (and switch (not (eq (plist-get switch :state) 'resuming)))
-        (romacs-agent--selection-object switch)
-      :null)))
-
 (defun romacs-agent--keep-switch (session)
   "Write SESSION's waiting selection to its manifest: it survives a restart."
   (romacs-agent--manifest-put session "switch" (romacs-agent--switch-object session)))
@@ -179,33 +149,6 @@ holds SESSION: its harness is run anew by those."
       ;; new one is sure to be on this selection.
       (if (eq state 'applying) (romacs-agent--restart session) (romacs-agent--settle session))
       t)))
-
-(defun romacs-agent--harness-live-p (session)
-  "Whether SESSION's persistent harness runs and is attached here."
-  (and (not (romacs-agent--per-turn-p session)) (not (eq (romacs-agent-state session) 'ended))
-       (process-live-p (romacs-agent-connection session))))
-
-(defun romacs-agent--harness-unseen-p (session)
-  "Whether SESSION's persistent harness may run with no attachment here:
-its supervisor still listens.  A selection only recorded would leave it
-on the old one, and only a new harness is sure to take it."
-  (and (not (romacs-agent--per-turn-p session)) (not (eq (romacs-agent-state session) 'ended))
-       (not (romacs-agent-stopped session))
-       (not (process-live-p (romacs-agent-connection session)))
-       (when-let* ((socket (romacs-agent-host-socket session))) (file-exists-p socket))))
-
-(defun romacs-agent--harness-free-p (session)
-  "Whether nothing stands between SESSION's harness and a new selection:
-no turn runs, a per-turn harness's run has retired, and a supervisor that
-may run has been heard from."
-  (let ((live (process-live-p (romacs-agent-connection session))))
-    (pcase (romacs-agent-state session)
-      ((or 'running 'waiting-approval) nil)
-      ;; Waiting for its first message, unless it is taking up a cut turn.
-      ('starting (and live (romacs-agent-caught-up session) (not (romacs-agent--per-turn-p session))
-                      (not (romacs-agent-interrupted session))))
-      ('detached (not (or live (file-exists-p (romacs-agent-host-socket session)))))
-      (_ (if live (and (romacs-agent-caught-up session) (not (romacs-agent--per-turn-p session))) t)))))
 
 (defun romacs-agent--settle (session)
   "A point where SESSION's new selection may apply; with none waiting, its
@@ -275,11 +218,6 @@ return whether ID was one.  A refusal restarts SESSION on the selection."
           (romacs-agent--changed session)
           (unless waiting (romacs-agent--commit-switch session))))
       t)))
-
-(defun romacs-agent--cancel-select (session)
-  "Cancel any pending selection timeout timer for SESSION."
-  (when-let* ((timer (plist-get (romacs-agent-pending-selection session) :timer)))
-    (cancel-timer timer)))
 
 (defun romacs-agent--commit-move (session to)
   "Move SESSION's conversation to TO's provider when changed; return updated TO."
@@ -398,66 +336,6 @@ a stop before that copies it again."
           (romacs-agent-limited session) nil)
     (romacs-agent--changed session)))
 
-;;; Its directory gone and continuation helpers
-
-(defun romacs-agent--conversation-p (session)
-  "Whether SESSION's harness has a conversation to resume: one imported or
-forked, one a message was sent to, or one with a non-empty segment log."
-  (or (romacs-agent-imported session) (plist-get (romacs-agent-options session) :fork)
-      (romacs-agent-input-seq session) (> (romacs-agent-turns session) 0)
-      (and (or (romacs-agent-segments session) (romacs-agent-harness-session session))
-           (progn (require 'romacs-agent-history-read)
-                  (romacs-agent-history-conversation-log-p session)))))
-
-(defun romacs-agent--rehome (session)
-  "When SESSION's directory is gone, make the nearest of its parents that
-exists its directory before its harness runs again: its conversation
-copied where the harness looks for it from there (its driver's
-:cwd-copies), or, when it cannot be, begun anew there under a new id
-\(its driver's :renew); its manifest names both, the move is journaled
-with the conversation it leaves, and its next message tells it
-\(`romacs-agent-brief').  A worktree task must stay in its recorded directory."
-  (when (romacs-agent--cwd-gone-p session)
-    (when-let* ((options (romacs-agent-options session))
-                (worktree (plist-get options :worktree)))
-      (user-error "Cannot resume from the missing directory %s. Restore worktree %s (branch %s) or relocate the session explicitly"
-                  (romacs-agent-cwd session) worktree (or (plist-get options :branch) "unrecorded")))
-    (let* ((from (expand-file-name (romacs-agent-cwd session)))
-           (nearest (romacs-agent--nearest-directory from #'file-directory-p))
-           (to (file-truename nearest))
-           ;; Where it ran, its links resolved as the harness saw them.
-           (physical (expand-file-name (file-relative-name from nearest) to))
-           (home (romacs-agent--home (romacs-agent-harness session) (romacs-agent-config-dir session)))
-           (copies (funcall (or (romacs-agent--harness-get session :cwd-copies) #'ignore)
-                            home session (delete-dups (list physical from)) to))
-           (lost (and (eq copies 'lost) (romacs-agent--conversation-p session)))
-           (conversation (romacs-agent--native-id session)))
-      (if (not lost) (romacs-agent--copy-once (and (listp copies) copies))
-        ;; Begun anew where it now runs, from its start, under a new id as a
-        ;; renewal's: two conversations never share one, and it is no fork.
-        (setf (romacs-agent-harness-session session)
-              (funcall (or (romacs-agent--harness-get session :renew) #'ignore) session)
-              (romacs-agent-options session) (romacs-agent--without (romacs-agent-options session) '(:fork)))
-        (romacs-agent--manifest-put session "options" (romacs-agent--options-object (romacs-agent-options session)))
-        (romacs-agent--apply-driver-state session (list :rolled-back t :resume-at nil)))
-      (setf (romacs-agent-cwd session) to
-            (romacs-agent-brief session) (romacs-agent--with-note (romacs-agent-brief session)
-                                                                  (romacs-agent--cwd-note from to lost)))
-      (romacs-agent--put-harness-session session (romacs-agent-harness-session session) "cwd" to)
-      (romacs-agent--note session (romacs-mcp--object "type" "cwd" "from" from "to" to "lost" (if lost t :false)
-                                                      "conversation" conversation
-                                                      "anew" (if lost (or (romacs-agent-harness-session session) :null) :null)))
-      (romacs-agent--changed session))))
-
-(defun romacs-agent--stranded-p (session)
-  "Whether SESSION's live harness would take its next message now in a
-directory removed since it started: it runs again first, elsewhere."
-  (and (or (romacs-agent-queue session) (romacs-agent--pending-renewal-input session))
-       (not (romacs-agent--per-turn-p session))
-       (romacs-agent--cwd-gone-p session)
-       (not (romacs-agent--turn-under-way-p session))
-       (romacs-agent--open-p session nil)))
-
 ;;; Continuing after a move at a usage limit
 
 (defvar romacs-agent-moved-functions nil
@@ -498,26 +376,6 @@ continuation is kept (`romacs-agent--enqueue-kept'), nil when none is made."
                             :key #'romacs-agent-item-id :test #'equal))
          (prog1 (romacs-agent--enqueue-kept session item)
            (run-at-time 0 nil #'romacs-agent--go-on session)))))))
-
-(defun romacs-agent--enqueue-kept (session item)
-  "Put ITEM first in SESSION's queue; return a function of THEN, which
-calls THEN with the write's answer (`romacs-agent--keep-item') once ITEM
-is kept, at once when it is already."
-  (let ((answer nil) (waiting nil))
-    (romacs-agent--enqueue-first session item (lambda (written)
-                                                (setq answer written)
-                                                (mapc (lambda (then) (funcall then written)) (nreverse waiting))))
-    (lambda (then) (if answer (funcall then answer) (push then waiting)))))
-
-(defun romacs-agent--go-on (session)
-  "SESSION, moved on at its usage limit, goes on: what lets its
-continuation go is started (`romacs-agent--opened'), a harness the move
-stopped resumed, as when a restart applied the move as it loaded.  A
-selection's restart under way brings it back itself."
-  (when (and (eq (romacs-agent-loaded (romacs-agent-id session)) session)
-             (romacs-agent--goes-on-p session))
-    (condition-case err (romacs-agent--opened session)
-      (error (romacs-agent--raise session (list :type 'error :text (error-message-string err)))))))
 
 (setq romacs-agent--selection-ack-function #'romacs-agent--select-answered
       romacs-agent--settle-function #'romacs-agent--settle)

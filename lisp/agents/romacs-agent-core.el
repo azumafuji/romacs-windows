@@ -258,17 +258,6 @@ called from a timer, so none is lost."
         (while rest (romacs-agent--call-guarded "an observer" (pop rest)))
       (when rest (run-at-time 0 nil #'romacs-agent--run-held rest)))))
 
-(defvar romacs-agent--summaries (make-hash-table :test #'equal)
-  "Each session's summary as last made (`romacs-agent-summary'), by id:
-\(STAMP KNOWN . SUMMARY), STAMP what it was made from, KNOWN whether its
-parent was known.  Dropped when a fact of
-the session changes (`romacs-agent--summary-stale'), and made again when
-next read.")
-
-(defun romacs-agent--summary-stale (id)
-  "Session ID's summary no longer says it: made again when next read."
-  (remhash id romacs-agent--summaries))
-
 (defcustom romacs-agent-approval-policy 'allow
   "What Romacs answers when a harness asks to run a tool: `allow', every
 tool call, at once, the user never asked (full permissions, as T3 Code's
@@ -716,19 +705,6 @@ ended at a later seq had them."
     (setf (romacs-agent-received session)
           (append (reverse messages)
                   (cl-remove-if-not (lambda (m) (or (plist-get m :number) (>= (cl-decf room) 0))) earlier)))))
-
-(defun romacs-agent--turns-counted (session count)
-  "Say SESSION's turns are COUNT, more than it counted: its records' tail
-alone was read (a long journal's, a cold summary's, a ring's), and the
-turns before it are counted now (a full count, a host's status).  Each
-message it received meanwhile, stamped by the tail's count
-\(`romacs-agent--received'), is stamped by COUNT's instead."
-  (let ((by (- count (romacs-agent-turns session))))
-    (setf (romacs-agent-turns session) count
-          (romacs-agent-received session)
-          (mapcar (lambda (m) (if (plist-get m :turn) (plist-put (copy-sequence m) :turn (+ by (plist-get m :turn))) m))
-                  (romacs-agent-received session)))
-    (romacs-agent--summary-stale (romacs-agent-id session))))
 
 (defun romacs-agent-received-message (session id)
   "The message SESSION received under ID (`romacs-agent-make-message'), or nil."
