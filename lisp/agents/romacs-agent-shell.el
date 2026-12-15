@@ -85,10 +85,10 @@ With COMPACT, omit routine shell setup and the string's shell wrapper."
      (if (and compact (<= (length text) 65536)) (romacs-agent-shell--script text) text))))
 
 (defun romacs-agent-shell--target (path)
-  "Name PATH by its basename, retaining a hint of a variable prefix."
+  "Name PATH by its basename, describing a leading wildcard."
   (let ((name (file-name-nondirectory path)))
     (if (and (string-prefix-p "*" name) (> (length name) 1))
-        (concat "…" (substring name 1))
+        (concat "files ending in " (substring name 1))
       name)))
 
 (defun romacs-agent-shell--query (query)
@@ -116,7 +116,7 @@ With COMPACT, omit routine shell setup and the string's shell wrapper."
                         (or string-end (any " ;|&"))) command)
       (format "Search %s for %s" (romacs-agent-shell--target (match-string 2 command))
               (romacs-agent-shell--query (match-string 1 command))))
-     ((string-prefix-p "test \"$(git rev-parse HEAD)\"" command) "Verify Git revision")
+     ((string-prefix-p "test \"$(git rev-parse HEAD)\"" command) "Verify Git HEAD")
      ((string-prefix-p "pstree " command) "Inspect process tree")
      ((string-prefix-p "ps " command) "Check running processes")
      ((string-match (rx string-start "make " (group (any alnum "_") (* (any alnum "_-"))) (or string-end (any " ;|&"))) command)

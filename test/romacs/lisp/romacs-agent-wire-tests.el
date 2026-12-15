@@ -182,7 +182,7 @@ raised: each sent field as it held it, the last of them marked :last."
               (romacs-agent-shell-title (romacs-mcp--object "command" (concat "export PATH=/bin:${PATH}; " script)))))
     (should (equal (title "cd \"$WORKTREE\" && make check; git status") "Run make check"))
     (should (equal (title "export BUILD=$(mktemp -d); git status") "Check Git status"))
-    (should (equal (title "rg 'Summary|FAIL' /tmp/*test.log|tail") "Search …test.log for Summary or FAIL"))
+    (should (equal (title "rg 'Summary|FAIL' /tmp/*test.log|tail") "Search files ending in test.log for Summary or FAIL"))
     (dolist (command '("tail -f log" "head -c 100 log" "make -C build check" "make -j 6 check"))
       (should (equal (title command) command)))))
 
