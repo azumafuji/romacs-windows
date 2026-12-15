@@ -2,6 +2,8 @@ use romacs_vm::Vm;
 include!("support/eval.rs");
 #[path = "support/template.rs"]
 mod template;
+#[path = "support/own_test.rs"]
+mod own_test;
 
 #[test]
 fn locate_file_searches_paths_and_suffixes_without_loading() {
@@ -99,4 +101,46 @@ fn locate_file_access_mode_predicates_match_pinned_gnu() {
         assert_eq!(actual.as_deref(), Ok(expected.as_str()), "{source}");
     }
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn locate_file_reaches_the_last_candidate_after_long_miss_runs() {
+    if !own_test::alone(module_path!(), "locate_file_reaches_the_last_candidate_after_long_miss_runs") { return; }
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("lib.el");
+    std::fs::write(&target, "").unwrap();
+    let mut vm = Vm::new();
+    let source = format!(r#"(let ((root {:?}) (file-name-handler-alist nil))
+        (list (locate-file-internal "lib" (append (make-list 4096 (concat root "/empty")) (list root)) '(".el"))
+              (locate-file-internal "lib" (list root) (append (make-list 8192 ".miss") '(".el")))))"#, dir.path());
+    assert_eq!(eval_display(&mut vm, &source), Ok(format!("({target:?} {target:?})")));
+}
+
+#[test]
+fn locate_file_resumes_with_the_same_candidates_across_collection() {
+    let mut vm = Vm::new();
+    let source = r#"(let ((roots (list "/a" "/b")) (suffixes (list ".one" ".two")) seen)
+        (list (locate-file-internal "lib" roots suffixes
+                (lambda (path)
+                  (setcdr roots nil)
+                  (setcdr suffixes nil)
+                  (setq seen (cons path seen))
+                  (garbage-collect)
+                  (and (equal path "/b/lib.two") 'dir-ok)))
+              seen))"#;
+    assert_eq!(eval_display(&mut vm, source).as_deref(),
+        Ok(r#"("/b/lib.two" ("/b/lib.two" "/b/lib.one" "/a/lib.two" "/a/lib.one"))"#));
+}
+
+#[test]
+fn locate_file_stops_at_dotted_and_circular_ends() {
+    let mut vm = Vm::new();
+    let source = r#"(let ((roots (list "/a" "/b")) (suffixes (list ".x" ".y")) seen)
+        (setcdr (cdr roots) roots)
+        (setcdr (cdr suffixes) suffixes)
+        (locate-file-internal "lib" roots suffixes (lambda (f) (setq seen (cons f seen)) nil))
+        (locate-file-internal "lib" '("/c" . ignored) '(".z" . ignored) (lambda (f) (setq seen (cons f seen)) nil))
+        seen)"#;
+    assert_eq!(eval_display(&mut vm, source).as_deref(),
+        Ok(r#"("/c/lib.z" "/b/lib.y" "/b/lib.x" "/a/lib.y" "/a/lib.x")"#));
 }
