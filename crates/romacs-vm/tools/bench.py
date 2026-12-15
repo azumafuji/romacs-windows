@@ -252,7 +252,7 @@ def main():
             row = slope_case(name, n, body, vm_command, measure, report["resolution_instructions"])
             report["cases"].append(row)
             save()
-            print(f"{name:12} vm2={row['vm2_instructions_per_iteration']:10.3f} "
+            print(f"{name:12} romacs={row['vm2_instructions_per_iteration']:10.3f} "
                   f"gnu={row['gnu_instructions_per_iteration']:10.3f} ratio={row['ratio']:.3f}", flush=True)
         if len(report["cases"]) != len([c for c in cases if c[0] != "buf-insert"]):
             raise RuntimeError("case count mismatch")
