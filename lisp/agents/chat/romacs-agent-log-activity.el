@@ -16,7 +16,7 @@
 (require 'romacs-agent-log-core)
 (require 'romacs-agent-status)
 (require 'romacs-agent-glyphs)
-(require 'romacs-icons)
+(require 'romacs-icons-roles)
 (require 'romacs-working)
 
 (defface romacs-agent-log-subagent '((t :inherit font-lock-keyword-face :weight bold))

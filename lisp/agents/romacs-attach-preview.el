@@ -12,7 +12,7 @@
 (require 'seq)
 (require 'romacs-agent-glyphs)
 (require 'romacs-popup)
-(require 'romacs-icons)
+(require 'romacs-icons-roles)
 (require 'romacs-key-hint)
 (require 'romacs-attach-core)
 

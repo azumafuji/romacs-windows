@@ -18,7 +18,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'romacs-input)
-(require 'romacs-icons)
+(require 'romacs-icons-roles)
 (require 'romacs-agent-glyphs)
 (require 'romacs-agent-core)
 (require 'romacs-agent-drivers)
