@@ -29,10 +29,6 @@
 (require 'romacs-agent-record)
 (require 'romacs-mcp)
 
-(defcustom romacs-agent-agy-program "agy"
-  "The Antigravity CLI executable."
-  :type 'string :group 'romacs-agent)
-
 (defcustom romacs-agent-agy-arguments nil
   "Further arguments for `agy acp', passed through untouched, as
 `romacs-agent-claude-arguments' are for Claude Code."

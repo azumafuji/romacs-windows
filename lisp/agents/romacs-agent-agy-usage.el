@@ -10,16 +10,18 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'iso8601)
 (require 'json)
+(require 'parse-time)
 (require 'subr-x)
 (require 'romacs-agent-driver)
+(require 'romacs-agent-drivers)
 (require 'romacs-agent-usage)
 
-(defvar romacs-agent-agy-program)
-(declare-function romacs-agent--value "romacs-agent-record" (value))
-(declare-function romacs-agent--driver-of "romacs-agent-drivers" (harness))
 (declare-function romacs-agent--file-stamp "romacs-agent-pools" (file))
+
+(defcustom romacs-agent-agy-program "agy"
+  "The Antigravity CLI executable."
+  :type 'string :group 'romacs-agent)
 
 (defconst romacs-agent--agy-limit-regexp
   "\\(?:quota reached\\|quota exceeded\\|quota_exhausted\\|usage limit\\|rate limit\\|resource_exhausted\\|exhausted.*capacity\\|capacity.*exhausted\\)"
