@@ -91,7 +91,8 @@ the turn it was sent into.  The driver decides when it can steer."
       (and (or (romacs-agent--background-waiting-p session)
                (and (eq (romacs-agent-state session) 'running) (romacs-agent--results-p item))
                (eql (romacs-agent-item-turn item) (romacs-agent-turns session)))
-           (not (and (romacs-agent-item-user item) (romacs-agent--compact-command-p (romacs-agent-item-text item))))
+           (not (romacs-agent--compact-command-p (romacs-agent-item-text item)
+                                                  (romacs-agent-item-own item) (romacs-agent-item-messages item)))
            (romacs-agent--steerable-p session)
            (not (romacs-agent--cwd-gone-p session)))))
 
@@ -390,8 +391,8 @@ lets it go, and dispatch.  Refused (`user-error', ITEM not kept) when
 SESSION's harness ended: nothing sends it.  KEEP, for a message no sender
 keeps (a tool's delivery): kept for the resume instead, the refusal said
 on SESSION."
-  (when (romacs-agent-item-user item)
-    (romacs-agent--compact-input session (romacs-agent-item-text item) (romacs-agent-item-images item)))
+  (romacs-agent--compact-input session (romacs-agent-item-text item) (romacs-agent-item-images item)
+                               (romacs-agent-item-own item) (romacs-agent-item-messages item))
   ;; Sent into a turn under way: a steer of that turn alone.
   (when (and (eq (romacs-agent-item-kind item) 'now) (romacs-agent--turn-under-way-p session))
     (setf (romacs-agent-item-turn item) (romacs-agent-turns session)))

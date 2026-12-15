@@ -245,3 +245,27 @@
     (should-error (romacs-agent--admit s (romacs-agent-item "/compact focus" :user t)) :type 'user-error)
     (should-error (romacs-agent--admit s (romacs-agent-item "/compact" :images '("a") :user t)) :type 'user-error)
     (should-not (romacs-agent-queue s))))
+
+(ert-deftest romacs-agent-compact-lisp-send-waits-for-idle ()
+  (let ((s (romacs-agent--make :id "c" :harness 'codex :harness-session "thread"
+                               :state 'running :driver-state (list :turn "busy")))
+        wire)
+    (cl-letf (((symbol-function 'romacs-agent--open) #'ignore)
+              ((symbol-function 'romacs-agent--open-p) #'always)
+              ((symbol-function 'romacs-agent--changed) #'ignore)
+              ((symbol-function 'romacs-agent--line) (lambda (_ w _record) (setq wire w))))
+      (romacs-agent-send s "/compact")
+      (should-not wire)
+      (should-error (romacs-agent-send s "/compact focus") :type 'user-error)
+      (should (= (romacs-agent-queue-length s) 1))
+      (setf (romacs-agent-state s) 'idle (romacs-agent-driver-state s) nil)
+      (romacs-agent--dispatch s)
+      (should (equal (gethash "method" wire) "thread/compact/start")))))
+
+(ert-deftest romacs-agent-compact-deliveries-are-messages ()
+  (require 'romacs-agent-log)
+  (with-temp-buffer
+    (let ((s (romacs-agent--make :harness 'claude :state 'running)))
+      (romacs-agent-composer-observe-event
+       (current-buffer) s '(:type input :text "/compact" :messages ((:kind "parent"))))
+      (should-not (romacs-agent-composer-slash-doing (current-buffer))))))

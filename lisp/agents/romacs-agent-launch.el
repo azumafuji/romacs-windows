@@ -163,7 +163,7 @@ The harness reads the delivery envelopes and any renewal brief.  The
 journal keeps the original text, file paths, and metadata for replay.
 Both encodings use the same request id and turn uuid."
   (let* ((romacs-agent--message-uuid (romacs-agent--uuid))
-         (compact (unless (or own messages) (romacs-agent--compact-input session text images)))
+         (compact (romacs-agent--compact-input session text images own messages))
          (encode (romacs-agent--harness-get session :input))
          (text (if compact (string-trim text) text))
          (images (romacs-agent--sendable-images images))
