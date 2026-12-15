@@ -246,9 +246,8 @@ mod surface;
 mod tails;
 mod prim;
 mod point_reads;
-mod orderless;
-mod fzf;
-pub use fzf::advance_completion_generation;
+mod completion_generation;
+pub use completion_generation::advance_completion_generation;
 
 #[derive(Clone, romacs_snapshot::Snapshot)]
 struct Closure {

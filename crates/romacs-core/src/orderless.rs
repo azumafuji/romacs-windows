@@ -19,7 +19,7 @@
 const NEWLINE: u32 = '\n' as u32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Style {
+pub enum Style {
     Literal,
     LiteralPrefix,
     Flex,
@@ -30,32 +30,37 @@ pub(crate) enum Style {
 /// A component in one style, its pieces case-folded as the text is:
 /// literals have one piece, flex and initialism one per character.
 #[derive(Debug)]
-pub(crate) struct Component {
+pub struct Component {
     style: Style,
     pieces: Vec<Vec<u32>>,
 }
 
 impl Component {
-    /// STYLE over PIECES, or None where the regexp answers differently
-    /// from these rules: a newline in a piece, which a `.*` gap cannot
-    /// reach past, or no piece at all.
-    pub(crate) fn new(style: Style, pieces: Vec<Vec<u32>>) -> Option<Self> {
+    /// Defer to the regexp when there are no pieces, a flex character
+    /// is missing or a `.*` gap would have to cross a newline.
+    #[must_use]
+    pub fn new(style: Style, pieces: Vec<Vec<u32>>) -> Option<Self> {
         let gapped = matches!(style, Style::Initialism | Style::Prefixes);
-        if pieces.is_empty() || gapped && pieces.iter().flatten().any(|&c| c == NEWLINE) {
+        if pieces.is_empty()
+            || style == Style::Flex && pieces.iter().any(Vec::is_empty)
+            || gapped && pieces.iter().flatten().any(|&c| c == NEWLINE)
+        {
             return None;
         }
         Some(Component { style, pieces })
     }
 
     /// Whether word syntax decides this component's matches.
-    pub(crate) fn reads_words(&self) -> bool {
+    #[must_use]
+    pub fn reads_words(&self) -> bool {
         matches!(self.style, Style::Initialism | Style::Prefixes)
     }
 
     /// The spans of this component's groups in TEXT, or None when it does
     /// not match.  WORD tells whether TEXT's character at an index is a
     /// word constituent.
-    pub(crate) fn find(&self, text: &[u32], word: &dyn Fn(usize) -> bool) -> Option<Vec<(usize, usize)>> {
+    #[must_use]
+    pub fn find(&self, text: &[u32], word: &dyn Fn(usize) -> bool) -> Option<Vec<(usize, usize)>> {
         match self.style {
             Style::Literal => literal(&self.pieces[0], text),
             Style::LiteralPrefix => text.starts_with(&self.pieces[0]).then(|| vec![(0, self.pieces[0].len())]),
@@ -136,6 +141,7 @@ mod tests {
     fn flex_takes_each_first_occurrence() {
         assert_eq!(find(Style::Flex, chars("fl1"), "file-0101.txt"), Some(vec![(0, 1), (2, 3), (6, 7)]));
         assert_eq!(find(Style::Flex, chars("aa"), "bab"), None);
+        assert!(Component::new(Style::Flex, vec![vec![]]).is_none());
         assert_eq!(find(Style::Flex, chars("ab"), "a\nb"), Some(vec![(0, 1), (2, 3)]));
     }
 

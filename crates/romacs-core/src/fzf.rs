@@ -39,7 +39,6 @@
 //! equal to the general algorithm.
 
 use std::cmp::Reverse;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 const SCORE_MATCH: i16 = 16;
 const SCORE_GAP_START: i16 = -3;
@@ -55,7 +54,7 @@ const BONUS_BOUNDARY_DELIMITER: i16 = BONUS_BOUNDARY + 1;
 const SLAB_16: usize = 100 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Class {
+enum Class {
     White,
     NonWord,
     Delimiter,
@@ -68,7 +67,7 @@ pub(crate) enum Class {
 const INITIAL_CLASS: Class = Class::White;
 const DELIMITERS: &[u32] = &['/' as u32, ',' as u32, ':' as u32, ';' as u32, '|' as u32];
 
-pub(crate) fn class_of(code: u32) -> Class {
+fn class_of(code: u32) -> Class {
     if let Ok(c @ 0..=127) = u8::try_from(code) {
         return match c {
             b'a'..=b'z' => Class::Lower,
@@ -142,11 +141,11 @@ fn is_space(code: u32) -> bool {
 /// A term's match: its character range, score, and, when asked for, the
 /// positions of the fuzzy algorithms' matched characters.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Found {
-    pub start: usize,
-    pub end: usize,
-    pub score: i32,
-    pub positions: Option<Vec<usize>>,
+struct Found {
+    start: usize,
+    end: usize,
+    score: i32,
+    positions: Option<Vec<usize>>,
 }
 
 mod algorithm;
@@ -155,13 +154,13 @@ use algorithm::{Matrix, equal, exact, fuzzy_v2, leading_spaces, prefix, suffix, 
 
 /// Reuse both the decoded classes and scoring matrix across candidates.
 #[derive(Default)]
-pub(crate) struct Scratch {
+pub struct Scratch {
     matrix: Matrix,
     classes: Vec<Class>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
+enum Kind {
     Fuzzy,
     Exact,
     ExactBoundary,
@@ -173,20 +172,20 @@ pub(crate) enum Kind {
 /// One term of the extended syntax.  TEXT is folded by the caller when
 /// the term ignores case.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Term {
-    pub kind: Kind,
-    pub inverse: bool,
-    pub text: Vec<u32>,
-    pub sensitive: bool,
+struct Term {
+    kind: Kind,
+    inverse: bool,
+    text: Vec<u32>,
+    sensitive: bool,
 }
 
 /// A query: every set must match, a set when any of its terms does.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Query {
-    pub sets: Vec<Vec<Term>>,
+pub struct Query {
+    sets: Vec<Vec<Term>>,
     /// Whether matches rank by score: fzf keeps the input order when
     /// every term is inverse.
-    pub sortable: bool,
+    sortable: bool,
 }
 
 const SPACE: u32 = ' ' as u32;
@@ -218,31 +217,38 @@ fn tokens(query: &[u32]) -> Vec<Vec<u32>> {
     out
 }
 
-/// parseTerms in fzf's default fuzzy mode.  SENSITIVE tells, from a
-/// token's text, whether its term respects case.
-pub(crate) fn parse(query: &[u32], sensitive: &dyn Fn(&[u32]) -> bool) -> Query {
-    let is = |t: &[u32], s: &str| t.iter().copied().eq(s.chars().map(|c| c as u32));
+/// The meaning of an unquoted positive term. A leading quote reverses it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Fuzzy,
+    Exact,
+}
+
+/// Parse fzf's extended syntax. SENSITIVE decides case per token.
+#[must_use]
+pub fn parse(query: &[u32], mode: Mode, sensitive: &dyn Fn(&[u32]) -> bool) -> Query {
     let (mut sets, mut set): (Vec<Vec<Term>>, Vec<Term>) = (vec![], vec![]);
     let (mut switch_set, mut after_bar) = (false, false);
+    let default = if mode == Mode::Fuzzy { Kind::Fuzzy } else { Kind::Exact };
     for token in tokens(query) {
         let case = sensitive(&token);
-        if !set.is_empty() && !after_bar && is(&token, "|") {
+        if !set.is_empty() && !after_bar && token == ['|' as u32] {
             (switch_set, after_bar) = (false, true);
             continue;
         }
         after_bar = false;
-        let (mut kind, mut inverse, mut text) = (Kind::Fuzzy, false, &token[..]);
+        let (mut kind, mut inverse, mut text) = (default, false, &token[..]);
         if text.first() == Some(&('!' as u32)) {
             (inverse, kind, text) = (true, Kind::Exact, &text[1..]);
         }
-        if !is(text, "$") && text.last() == Some(&('$' as u32)) {
+        if text != ['$' as u32] && text.last() == Some(&('$' as u32)) {
             (kind, text) = (Kind::Suffix, &text[..text.len() - 1]);
         }
         let quote = '\'' as u32;
         if text.len() > 2 && text[0] == quote && text[text.len() - 1] == quote {
             (kind, text) = (Kind::ExactBoundary, &text[1..text.len() - 1]);
         } else if text.first() == Some(&quote) {
-            kind = if inverse { Kind::Fuzzy } else { Kind::Exact };
+            kind = if inverse || mode == Mode::Exact { Kind::Fuzzy } else { Kind::Exact };
             text = &text[1..];
         } else if text.first() == Some(&('^' as u32)) {
             kind = if kind == Kind::Suffix { Kind::Equal } else { Kind::Prefix };
@@ -263,11 +269,54 @@ pub(crate) fn parse(query: &[u32], sensitive: &dyn Fn(&[u32]) -> bool) -> Query 
     Query { sets, sortable }
 }
 
+impl Query {
+    /// The caller folds these characters with the candidate's case table.
+    pub fn folding_codes(&mut self) -> impl Iterator<Item = &mut u32> {
+        self.sets.iter_mut().flatten().filter(|term| !term.sensitive).flat_map(|term| &mut term.text)
+    }
+
+    /// Words that must each occur in an ASCII cell under ordinary case
+    /// folding. None if the query needs the complete row.
+    #[must_use]
+    pub fn ascii_words(&self) -> Option<Vec<Word>> {
+        self.sets.iter().map(|set| {
+            let [term] = &set[..] else { return None };
+            if term.kind != Kind::Exact || term.inverse || term.text.contains(&u32::from(b' ')) {
+                return None;
+            }
+            let bytes = term.text.iter().map(|&c| u8::try_from(c).ok().filter(u8::is_ascii)).collect::<Option<_>>()?;
+            Some(Word { bytes, sensitive: term.sensitive })
+        }).collect()
+    }
+}
+
+/// One literal word in an ASCII row query.
+pub struct Word {
+    bytes: Vec<u8>,
+    sensitive: bool,
+}
+
+impl Word {
+    /// Whether this word occurs in the ASCII cell TEXT.
+    #[must_use]
+    pub fn occurs_in(&self, text: &[u8]) -> bool {
+        let word = &self.bytes;
+        let Some(&first) = word.first() else { return true };
+        let here = |at: usize| text.get(at..at + word.len())
+            .is_some_and(|text| if self.sensitive { text == word } else { text.eq_ignore_ascii_case(word) });
+        if self.sensitive {
+            memchr::memchr_iter(first, text).any(here)
+        } else {
+            memchr::memchr2_iter(first.to_ascii_lowercase(), first.to_ascii_uppercase(), text).any(here)
+        }
+    }
+}
+
 /// A candidate's codes as each term matches them.
 #[derive(Clone, Copy)]
-pub(crate) struct Item<'a> {
-    pub original: &'a [u32],
-    pub folded: &'a [u32],
+pub struct Item<'a> {
+    original: &'a [u32],
+    folded: &'a [u32],
 }
 
 fn run(s: &mut Matrix, term: &Term, item: Item<'_>, classes: &[Class], with_pos: bool) -> Option<Found> {
@@ -285,7 +334,8 @@ fn run(s: &mut Matrix, term: &Term, item: Item<'_>, classes: &[Class], with_pos:
 
 /// extendedMatch: ITEM's total score under QUERY, and when `WITH_POS` the
 /// positions to highlight; None when a set does not match.
-pub(crate) fn match_item(s: &mut Scratch, query: &Query, item: Item<'_>, with_pos: bool) -> Option<(i32, Vec<usize>)> {
+#[must_use]
+pub fn match_item(s: &mut Scratch, query: &Query, item: Item<'_>, with_pos: bool) -> Option<(i32, Vec<usize>)> {
     s.classes.clear();
     s.classes.extend(item.original.iter().map(|&c| class_of(c)));
     let (mut total, mut positions) = (0, vec![]);
@@ -317,20 +367,34 @@ pub(crate) fn match_item(s: &mut Scratch, query: &Query, item: Item<'_>, with_po
 /// reaches, so scoring may run on other threads.  Character classes are
 /// computed there, per candidate.
 #[derive(Default)]
-pub(crate) struct Corpus {
+pub struct Corpus {
     pub original: Vec<u32>,
     /// Folded codes, parallel to ORIGINAL; empty when no term folds.
     pub folded: Vec<u32>,
-    pub bounds: Vec<(usize, usize)>,
+    bounds: Vec<(usize, usize)>,
 }
 
 impl Corpus {
-    /// Start a candidate; push its codes, then call `end`.
-    pub(crate) fn end(&mut self, start: usize) {
+    /// Finish the candidate just appended to the code buffers.
+    pub fn end(&mut self) {
+        let start = self.bounds.last().map_or(0, |&(_, end)| end);
         self.bounds.push((start, self.original.len()));
     }
 
-    pub(crate) fn item(&self, i: usize) -> Item<'_> {
+    /// Reuse the buffers for a new pass.
+    pub fn clear(&mut self) {
+        self.original.clear();
+        self.folded.clear();
+        self.bounds.clear();
+    }
+
+    /// Borrow a candidate by its input index.
+    ///
+    /// # Panics
+    /// If this index was never finished with [`Self::end`] or either code
+    /// buffer is too short for the recorded bounds.
+    #[must_use]
+    pub fn item(&self, i: usize) -> Item<'_> {
         let (a, b) = self.bounds[i];
         let folded = if self.folded.is_empty() { &self.original[a..b] } else { &self.folded[a..b] };
         Item { original: &self.original[a..b], folded }
@@ -370,7 +434,8 @@ fn score_range(query: &Query, corpus: &Corpus, range: std::ops::Range<usize>, st
 /// (input order when QUERY is not sortable).  At PARALLEL candidates or
 /// more the scoring is split across threads; the order is the same.
 /// None when STALE says a newer pass superseded this one.
-pub(crate) fn rank(query: &Query, corpus: &Corpus, parallel: Option<usize>, stale: &(dyn Fn() -> bool + Sync))
+#[must_use]
+pub fn rank(query: &Query, corpus: &Corpus, parallel: Option<usize>, stale: &(dyn Fn() -> bool + Sync))
     -> Option<Vec<usize>> {
     let n = corpus.bounds.len();
     let mut scored = if parallel.is_some_and(|at| n >= at.max(1)) {
@@ -390,33 +455,12 @@ pub(crate) fn rank(query: &Query, corpus: &Corpus, parallel: Option<usize>, stal
     Some(scored.into_iter().map(|(i, _)| i).collect())
 }
 
-static GENERATION: AtomicU64 = AtomicU64::new(0);
-
-/// Make every completion pass in progress stale, so that it stops early:
-/// for a host that has newer input than the pass was started for.
-pub fn advance_completion_generation() {
-    GENERATION.fetch_add(1, Ordering::Relaxed);
-}
-
-/// The completion generation a pass starts in.
-pub(crate) struct Generation(u64);
-
-impl Generation {
-    pub(crate) fn current() -> Self {
-        Generation(GENERATION.load(Ordering::Relaxed))
-    }
-
-    pub(crate) fn stale(&self) -> bool {
-        GENERATION.load(Ordering::Relaxed) != self.0
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use super::algorithm::fuzzy_v1;
-    use crate::coordinates::text_count;
     use std::cmp::max;
+    use std::sync::atomic::Ordering;
 
     fn codes(s: &str) -> Vec<u32> {
         s.chars().map(|c| c as u32).collect()
@@ -445,6 +489,7 @@ mod tests {
         let original = codes(input);
         let classes: Vec<Class> = original.iter().map(|&c| class_of(c)).collect();
         let text = if case_sensitive { original.clone() } else { codes(&input.to_lowercase()) };
+        let text_count = |i: usize| i64::try_from(i).expect("test index fits in a signed word");
         let got = algo(&text, &classes, &codes(&pattern)).map(|f| match f.positions {
             Some(mut p) if !p.is_empty() => {
                 p.sort_unstable();
@@ -589,8 +634,12 @@ mod tests {
         assert_eq!(fuzzy_v2(&mut s, &target, &classes(&target), &codes("co/"), true), fresh);
     }
 
+    fn smart_case(token: &[u32]) -> bool {
+        token.iter().any(|&c| char::from_u32(c).is_some_and(char::is_uppercase))
+    }
+
     fn query(q: &str) -> Query {
-        parse(&codes(q), &|t| t.iter().any(|&c| char::from_u32(c).is_some_and(char::is_uppercase)))
+        parse(&codes(q), Mode::Fuzzy, &smart_case)
     }
 
     fn term(kind: Kind, inverse: bool, text: &str) -> Term {
@@ -624,6 +673,17 @@ mod tests {
     }
 
     #[test]
+    fn exact_mode_selects_only_independent_ascii_words() {
+        let exact = |text: &str| parse(&codes(text), Mode::Exact, &smart_case);
+        let words = exact("foo Bar").ascii_words().unwrap();
+        assert!(words[0].occurs_in(b"FOOD"));
+        assert!(words[1].occurs_in(b"FooBar") && !words[1].occurs_in(b"bar"));
+        for text in ["'foo", "!foo", "^foo", "a | b", r"a\ b", "é"] {
+            assert!(exact(text).ascii_words().is_none(), "{text}");
+        }
+    }
+
+    #[test]
     fn exact_and_equal_terms() {
         // TestExact and TestEqual.
         let text = codes("aabbcc abc");
@@ -642,12 +702,11 @@ mod tests {
     fn corpus(items: &[&str], fold: bool) -> Corpus {
         let mut c = Corpus::default();
         for item in items {
-            let start = c.original.len();
             c.original.extend(codes(item));
             if fold {
                 c.folded.extend(codes(&item.to_lowercase()));
             }
-            c.end(start);
+            c.end();
         }
         c
     }
@@ -729,9 +788,9 @@ mod tests {
         assert!(checks.load(Ordering::Relaxed) <= 4, "stopped at the first stale check");
         checks.store(0, Ordering::Relaxed);
         assert_eq!(rank(&query("co"), &c, Some(1), &stale), None);
-        let generation = Generation::current();
-        assert!(!generation.stale());
-        advance_completion_generation();
-        assert!(generation.stale() && !Generation::current().stale());
+        checks.store(0, Ordering::Relaxed);
+        let fresh = || { checks.fetch_add(1, Ordering::Relaxed); false };
+        assert!(rank(&query("co"), &c, None, &fresh).is_some());
+        assert_eq!(checks.load(Ordering::Relaxed), items.len().div_ceil(256));
     }
 }

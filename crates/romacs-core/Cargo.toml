@@ -7,6 +7,8 @@ description = "The editor core: turn and claim types and pure editor modules"
 
 [dependencies]
 memchr.workspace = true
+# Parallel scoring of decoded completion candidates (src/fzf.rs).
+rayon.workspace = true
 # UAX#9 bidi classes for current-bidi-paragraph-direction.
 unicode-bidi = "0.3.18"
 
