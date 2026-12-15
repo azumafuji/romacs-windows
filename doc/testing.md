@@ -49,9 +49,13 @@ workspace, including `clippy::pedantic`. This applies to tests, examples and
 build scripts too. Run `python3 tools/lib/smells.py report` to see distinct
 diagnostics by crate and lint.
 
-To see each warning at its source, run
+Linux pull requests run Clippy twice. The first pass checks the programs
+as built for use. The second includes tests, which enable the VM's
+`test-hooks` feature and replace some of the first pass's code.
+To run both locally, use
 
 ```sh
+cargo clippy --locked --offline --workspace -- -W clippy::pedantic -D warnings
 cargo clippy --locked --offline --workspace --all-targets -- -W clippy::pedantic -D warnings
 ```
 
