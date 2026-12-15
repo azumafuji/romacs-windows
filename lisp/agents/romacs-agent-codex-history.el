@@ -10,8 +10,8 @@
 (require 'cl-lib)
 (require 'romacs-agent-transcript)
 (require 'romacs-agent-record)
-(declare-function romacs-agent--text-of "romacs-agent-transport" (content))
-(declare-function romacs-agent-incoming-of "romacs-agent-incoming" (text))
+(require 'romacs-agent-transport)
+(require 'romacs-agent-incoming)
 
 (defun romacs-agent-codex-history--field (object &rest keys)
   "OBJECT's value at KEYS, each a key of the object the last one gave."
@@ -42,9 +42,13 @@
        ((or "user_message" "task_complete" "token_count") t)
        ("item_completed" (equal (romacs-agent-codex-history--field object "payload" "item" "type") "UserMessage"))))))
 
+(defun romacs-agent-codex-history--rollouts (dir id)
+  "Return all rollout files for thread ID under DIR."
+  (file-expand-wildcards (expand-file-name (format "sessions/*/*/*/rollout-*-%s.jsonl" id) dir)))
+
 (defun romacs-agent-codex-history--find (dir id)
   "Codex's rollout of thread ID under DIR, whatever day it began, or nil."
-  (car (file-expand-wildcards (expand-file-name (format "sessions/*/*/*/rollout-*-%s.jsonl" id) dir))))
+  (car (romacs-agent-codex-history--rollouts dir id)))
 
 (defun romacs-agent-codex-history--prompt (payload)
   "The user's typed text in a Codex event PAYLOAD, or nil."

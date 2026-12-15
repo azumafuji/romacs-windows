@@ -16,10 +16,6 @@ This uses one extra model sample in the first turn.  If sampling is
 unavailable, the first prompt remains the title."
   :type 'boolean :group 'romacs-agent)
 
-(defun romacs-agent--codex-title-state (phase)
-  "Record naming PHASE in the driver, advanced by journal echoes."
-  (list (list :type 'handshake :state (list :naming phase))))
-
 (defun romacs-agent--codex-title-caught-up (session)
   "Recover SESSION's name if its notification fell outside the host ring."
   (when-let* (((eq (romacs-agent-harness session) 'codex))
@@ -55,26 +51,6 @@ unavailable, the first prompt remains the title."
          (romacs-agent-driver-rpc-request
           "thread/name/set" (romacs-agent-request-id session)
           (romacs-mcp--object "threadId" thread "name" name)))))))
-
-(defun romacs-agent--codex-title-answer (state id result error)
-  "Accept a single-line title for the pending sample ID in STATE.
-A failed RESULT or ERROR leaves the turn and its prompt title alone."
-  (pcase (plist-get state :naming)
-    (`(pending ,request ,turn)
-     (when (equal request id)
-       (let* ((text (and (not error) (hash-table-p result)
-                         (equal turn (gethash "sourceTurnId" result)) (gethash "text" result)))
-              (name (and (stringp text) (string-trim text))))
-         (romacs-agent--codex-title-state
-          (and name (not (string-empty-p name)) (<= (length name) 60)
-               (not (string-match-p "[[:cntrl:]]" name)) (list 'set name))))))))
-
-(defun romacs-agent--codex-title-events (params)
-  "Decode a thread start or name update from PARAMS."
-  (let* ((thread (romacs-agent--value (gethash "thread" params)))
-         (name (or (romacs-agent--value (gethash "threadName" params))
-                   (and (hash-table-p thread) (romacs-agent--value (gethash "name" thread))))))
-    (and (stringp name) (list (list :type 'title :title name)))))
 
 (provide 'romacs-agent-codex-title)
 ;;; romacs-agent-codex-title.el ends here
