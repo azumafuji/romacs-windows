@@ -45,6 +45,7 @@
 (defvar org-entities-user)
 (defvar org-match-substring-regexp)
 
+(declare-function romacs--char-table-writes "crates/romacs-vm/src/prims/org_tree.rs" ())
 (declare-function org-element--object-lex "org-element" (restriction))
 (declare-function org-element-restriction "org-element" (element))
 (declare-function org-element-bold-parser "org-element" ())
@@ -276,6 +277,10 @@
 (defvar-local org-element--context-span-cache nil
   "Buffer-local incremental object-span cache for `org-element-context'.")
 
+(defconst org-element--context-span-cache-p
+  (fboundp 'romacs--char-table-writes)
+  "Non-nil when `romacs--char-table-writes' supports safe span caching.")
+
 (defun org-element--context-make-sig ()
   "Capture current dynamic syntax state affecting object lexing."
   (vector org-element--object-regexp
@@ -288,7 +293,8 @@
           org-entities-user
           org-match-substring-regexp
           case-fold-search
-          (syntax-table)))
+          (syntax-table)
+          (romacs--char-table-writes)))
 
 (defun org-element--context-sig-match-p (sig)
   "Return non-nil when syntax signature SIG matches current dynamic state."
@@ -302,7 +308,8 @@
        (eq (aref sig 7) org-entities-user)
        (eq (aref sig 8) org-match-substring-regexp)
        (eq (aref sig 9) case-fold-search)
-       (eq (aref sig 10) (syntax-table))))
+       (eq (aref sig 10) (syntax-table))
+       (eql (aref sig 11) (romacs--char-table-writes))))
 
 (defun org-element--context-entry-match-p (entry beg end restriction)
   "Return non-nil when cache ENTRY matches BEG, END, and RESTRICTION."
@@ -430,14 +437,37 @@ Return (object . OBJ) to descend/return OBJ, or (exit . RESULT) to stop."
                 (cons 'exit (or obj parent))))
              (t (cons 'exit parent)))))))))
 
+(defun org-element--context-step-direct (pos reg-beg reg-end restriction parent)
+  "Direct uncached object scan at POS in narrowed [REG-BEG, REG-END]."
+  (goto-char reg-beg)
+  (let (last res)
+    (while (not res)
+      (let ((next (org-element--object-lex restriction)))
+        (if (or (not next) (> (org-element-property :begin next) pos))
+            (setq res (cons 'exit (or last parent)))
+          (let ((end (org-element-property :end next)))
+            (if (and (<= end pos) (/= reg-end end))
+                (progn
+                  (goto-char end)
+                  (when (and (= end pos)
+                             (not (memq (char-before) '(?\s ?\t))))
+                    (org-element-put-property next :parent parent)
+                    (setq last next)))
+              (org-element-put-property next :parent parent)
+              (setq res (cons 'object next)))))))
+    res))
+
 (defun org-element--context-search (pos element type)
   "Locate innermost object around POS inside narrowed container ELEMENT of TYPE."
   (let ((restriction (org-element-restriction type))
         (parent element))
     (catch 'exit
       (while t
-        (let* ((res (org-element--context-step
-                     pos (point-min) (point-max) restriction parent))
+        (let* ((res (if org-element--context-span-cache-p
+                        (org-element--context-step
+                         pos (point-min) (point-max) restriction parent)
+                      (org-element--context-step-direct
+                       pos (point-min) (point-max) restriction parent)))
                (next (cdr res)))
           (when (eq (car res) 'exit)
             (throw 'exit next))

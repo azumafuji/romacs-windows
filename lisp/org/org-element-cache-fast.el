@@ -259,6 +259,8 @@ Return (NEXT-START . NEXT-PARENT) to continue, or throw quit/interrupt."
      (org-element--cache-remove elem)
      (aset request 0 key)
      (aset request 4 parent)
+     (when (and time-limit (or (input-pending-p) (time-less-p time-limit nil)))
+       (throw 'org-element--cache-interrupt nil))
      (cons key parent))
     (`(bad-org-data-parent ,elem ,_key ,_parent)
      (org-element--cache-warn
@@ -563,10 +565,7 @@ Return (:done . RESULT) on completion, or
           (when (and (not narrow)
                      (not from-pos)
                      (>= to-val (point-max))
-                     (or (not orig-restrict)
-                         (equal orig-restrict
-                                (if (eq granularity 'headline) '(headline)
-                                  '(headline inlinetask)))))
+                     (not orig-restrict))
             (org-element--cache-mark-gapless granularity tic gen))))
       (when (or (org-element--cache-gapless-synced-p granularity)
                 (and headline-p (not limit-count) (car-safe next-element-re)))

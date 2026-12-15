@@ -122,6 +122,12 @@ fn romacs_org_tree_shift_range(
     })
 }}
 
+// Return the monotonic count of char-table writes (including `modify-syntax-entry').
+defsubr! { name = "romacs--char-table-writes", gnu = "romacs:org-tree", effect = Reads,
+fn romacs_char_table_writes(cx) -> Value {
+    cx.char_table_writes_value()
+}}
+
 // Collect cached elements from Org AVL TREE in ascending key order whose
 // `:begin' is in [FROM-POS, TO-POS) (either bound may be nil) and whose
 // type matches TYPES (nil for all, a symbol, or a list of symbols).

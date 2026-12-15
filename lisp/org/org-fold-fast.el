@@ -469,28 +469,43 @@ Leaves match-data set to the full emphasis match when valid."
                 (add-text-properties (match-beginning 3) (match-end 3) '(invisible t)))
               (throw :exit t))))))))
 
+(defun org-fold-fast--expand-pure-abbrev (raw)
+  "Expand bracket link RAW if its abbrev is pure; return `:fallback' otherwise."
+  (if (not (or org-link-abbrev-alist-local org-link-abbrev-alist))
+      raw
+    (let* ((colon (string-search ":" raw))
+           (key (if colon (substring raw 0 colon) raw))
+           (as (or (assoc key org-link-abbrev-alist-local)
+                   (assoc key org-link-abbrev-alist))))
+      (cond
+       ((not as) raw)
+       ((and (stringp (cdr as))
+             (not (string-match-p "%([^)]+)" (cdr as))))
+        (org-link-expand-abbrev raw))
+       (t :fallback)))))
+
 (defun org-fold-fast--parse-bracket-link (raw)
   "Classify single-line unescaped bracket link RAW as (RAW TYPE PATH), or nil."
   (when (and (not (string-search "\n" raw))
              (not (string-search "\\" raw)))
     (save-match-data
-      (when (or org-link-abbrev-alist-local org-link-abbrev-alist)
-        (setq raw (org-link-expand-abbrev raw)))
-      (cond
-       ((or (file-name-absolute-p raw)
-            (string-match-p "\\`\\.\\.?/" raw))
-        nil)
-       ((string-match org-link-types-re raw)
-        (let ((type (match-string 1 raw)))
-          (unless (string-prefix-p "file" type)
-            (list raw type (substring raw (match-end 0))))))
-       ((and (> (length raw) 1)
-             (eq (aref raw 0) ?\()
-             (eq (aref raw (1- (length raw))) ?\)))
-        (list raw "coderef" (substring raw 1 -1)))
-       ((eq (string-to-char raw) ?#)
-        (list raw "custom-id" (substring raw 1)))
-       (t (list raw "fuzzy" raw))))))
+      (setq raw (org-fold-fast--expand-pure-abbrev raw))
+      (unless (eq raw :fallback)
+        (cond
+         ((or (file-name-absolute-p raw)
+              (string-match-p "\\`\\.\\.?/" raw))
+          nil)
+         ((string-match org-link-types-re raw)
+          (let ((type (match-string 1 raw)))
+            (unless (string-prefix-p "file" type)
+              (list raw type (substring raw (match-end 0))))))
+         ((and (> (length raw) 1)
+               (eq (aref raw 0) ?\()
+               (eq (aref raw (1- (length raw))) ?\)))
+          (list raw "coderef" (substring raw 1 -1)))
+         ((eq (string-to-char raw) ?#)
+          (list raw "custom-id" (substring raw 1)))
+         (t (list raw "fuzzy" raw)))))))
 
 (defun org-fold-fast--parse-link (start style)
   "Return (RAW-LINK TYPE PATH) for `org-link-any-re' match at START of STYLE."

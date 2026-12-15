@@ -422,5 +422,18 @@
       (should (and sec-b pos-b pos-a pos-c))
       (should (< pos-b pos-a sec-b pos-c)))))
 
+(ert-deftest perf3-org-context-modify-syntax-entry-invalidation ()
+  "In-place `modify-syntax-entry' invalidates `org-element-context' span cache."
+  (with-temp-buffer
+    (insert "xhttps://example.org\n")
+    (org-mode)
+    (set-syntax-table (copy-syntax-table))
+    (goto-char 8)
+    (should (eq (org-element-type (org-element-context)) 'paragraph))
+    (modify-syntax-entry ?x ".")
+    (let ((ctx (org-element-context)))
+      (should (eq (org-element-type ctx) 'link))
+      (should (equal (org-element-property :type ctx) "https")))))
+
 (provide 'perf3-org-ast-context-tests)
 ;;; perf3-org-ast-context-tests.el ends here

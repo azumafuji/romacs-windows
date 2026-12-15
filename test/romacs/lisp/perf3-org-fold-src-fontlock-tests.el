@@ -415,5 +415,35 @@ Return the fontified buffer string (with text properties)."
         (goto-char (match-end 0)))
       (should (= (length ends) 2)))))
 
+(ert-deftest perf3-font-lock-file-link-abbrev-function-called-once ()
+  "Link abbrev expanding to `file:' via function or `%(fn)' runs exactly once."
+  (let ((calls 0))
+    (cl-letf (((symbol-function 'perf3-test--file-abbrev)
+               (lambda (tag)
+                 (cl-incf calls)
+                 (format "file:/tmp/%s.org" tag))))
+      (with-temp-buffer
+        (let ((org-link-abbrev-alist '(("doc" . perf3-test--file-abbrev))))
+          (insert "[[doc:x][X]]\n")
+          (let ((inhibit-message t))
+            (org-mode)
+            (font-lock-ensure))
+          (should (= calls 1))
+          (should (equal (get-text-property (point-min) 'help-echo)
+                         "LINK: file:/tmp/x.org"))))
+      (put 'perf3-test--file-abbrev 'org-link-abbrev-safe t)
+      (unwind-protect
+          (with-temp-buffer
+            (setq calls 0)
+            (let ((org-link-abbrev-alist '(("doc2" . "%(perf3-test--file-abbrev)"))))
+              (insert "[[doc2:y][Y]]\n")
+              (let ((inhibit-message t))
+                (org-mode)
+                (font-lock-ensure))
+              (should (= calls 1))
+              (should (equal (get-text-property (point-min) 'help-echo)
+                             "LINK: file:/tmp/y.org"))))
+        (put 'perf3-test--file-abbrev 'org-link-abbrev-safe nil)))))
+
 (provide 'perf3-org-fold-src-fontlock-tests)
 ;;; perf3-org-fold-src-fontlock-tests.el ends here

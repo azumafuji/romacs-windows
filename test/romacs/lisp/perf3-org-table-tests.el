@@ -469,6 +469,23 @@
       (when (buffer-live-p buf)
         (kill-buffer buf)))))
 
+(ert-deftest perf3-org-table-align-custom-font-lock-ensure-not-cached ()
+  "Custom `font-lock-ensure-function' is never suppressed by table font-lock cache."
+  (with-temp-buffer
+    (insert "| WIDE |\n")
+    (org-mode)
+    (let* ((wide nil)
+           (font-lock-ensure-function
+            (lambda (_beg _end)
+              (when wide
+                (put-text-property 3 7 'display "12345678")))))
+      (goto-char (point-min))
+      (org-table-align)
+      (should (equal org-table-last-column-widths '(4)))
+      (setq wide t)
+      (org-table-align)
+      (should (equal org-table-last-column-widths '(8))))))
+
 (provide 'perf3-org-table-tests)
 
 ;;; perf3-org-table-tests.el ends here
