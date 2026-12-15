@@ -1,6 +1,6 @@
 //! Native timestamps as Lisp values. File metadata, first-change undo
 //! records and clock reads must agree on both the format and the precision.
-use super::{Fault, Leaf, Out, Value, Vm};
+use super::{Fault, Leaf, Out, Value};
 use crate::{forwarded::VisitedModtime, numbers::bignum_ops::IntResult};
 
 /// Nanoseconds since the epoch on the host clock, negative before it: every
@@ -65,24 +65,17 @@ impl Leaf<'_> {
         })
     }
 
-    pub(in crate::prim) fn visited_time(&mut self, state: VisitedModtime) -> Out {
+    /// The timestamp for both current-time and buffer-display-time.
+    pub(crate) fn current_time_value(&mut self) -> Out {
+        self.lisp_time(now_nanos())
+    }
+
+    /// The same timestamp for visited-file-modtime and first-change undo.
+    pub(crate) fn visited_time(&mut self, state: VisitedModtime) -> Out {
         match state {
             VisitedModtime::Unknown => Ok(Value::expect_fixnum(0)),
             VisitedModtime::Missing => Ok(Value::expect_fixnum(-1)),
             VisitedModtime::Known { seconds, nanos: ns, .. } => self.lisp_time(nanos(seconds, ns)),
         }
-    }
-}
-
-impl Vm {
-    /// The timestamp for `buffer-display-time` in the current Lisp format.
-    pub(crate) fn lisp_time_now(&mut self) -> crate::Result<Value> {
-        Leaf::new(self).lisp_time(now_nanos()).map_err(crate::forwarded::fault_text)
-    }
-
-    /// The same timestamp `visited-file-modtime` would report, for undo.
-    pub(crate) fn visited_modtime_value(&mut self, buffer: usize) -> crate::Result<Value> {
-        let state = self.objects.per_buffer(buffer).ok_or("buffer required")?.modtime;
-        Leaf::new(self).visited_time(state).map_err(crate::forwarded::fault_text)
     }
 }

@@ -412,7 +412,8 @@ impl Vm {
     }
     fn record_first_change_in(&mut self, buffer: usize) -> Result<()> {
         if self.undo_list_of(buffer) == Value::TRUE { return Ok(()); }
-        let modtime = self.visited_modtime_value(buffer)?;
+        let state = self.objects.per_buffer(buffer).ok_or("buffer required")?.modtime;
+        let modtime = crate::prim::Leaf::new(self).visited_time(state).map_err(crate::forwarded::fault_text)?;
         let entry = self.alloc_cons(Value::TRUE, modtime);
         self.push_undo(buffer, entry);
         Ok(())
