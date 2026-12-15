@@ -1,27 +1,27 @@
 use super::RenderApp;
 use super::frame_windows::{FrameLifecycle, NativeTextInputPolicy};
-use super::state::{
-    RenderGpuContext,
-};
+use super::gpu_startup::PendingGpu;
+use super::state::RenderGpuContext;
 use romacs_display_protocol::frame_time::EventTime;
 use std::sync::Arc;
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
+use winit::window::Window;
 
-/// How the primary window is made: TITLE, SIZE in editor pixels as PIXELS
-/// counts them, MAXIMIZED or not, transparent, with the platform's identity.
-pub(super) fn primary_window_attributes(
+/// All top-level windows use the platform's identity and editor pixel policy.
+pub(super) fn create_native_window(
     pixels: super::PixelPolicy,
     event_loop: &dyn ActiveEventLoop,
     title: &str,
     (width, height): (u32, u32),
     maximized: bool,
-) -> winit::window::WindowAttributes {
+) -> Result<Arc<dyn Window>, String> {
     let attrs = winit::window::WindowAttributes::default()
         .with_title(title)
         .with_surface_size(pixels.window_size(width, height))
         .with_maximized(maximized)
         .with_transparent(true);
-    crate::window_identity::apply_platform_window_identity(attrs, event_loop)
+    let attrs = crate::window_identity::apply_platform_window_identity(attrs, event_loop);
+    event_loop.create_window(attrs).map(Arc::from).map_err(|error| error.to_string())
 }
 
 impl RenderApp {
@@ -44,106 +44,62 @@ impl RenderApp {
 
     pub(super) fn handle_resumed(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.note_first_resume();
-        // With the GPU up, a pending primary is made on it instead
-        // (`realize_pending`).
-        let needs_native = self
-            .frame_windows
-            .primary_window()
-            .is_some_and(|ws| !ws.lifecycle.is_active());
-        if needs_native && self.gpu_startup.is_none() && self.gpu.is_none() {
-            let (width, height, title) = {
-                let primary = self.frame_windows.primary_window().unwrap();
-                let (w, h) = primary.lifecycle.native_size();
-                (w, h, primary.lifecycle.pending_title().unwrap_or_default().to_owned())
-            };
-            let attrs = primary_window_attributes(
-                self.comms.pixel_policy,
-                event_loop,
-                &title,
-                (width, height),
-                self.comms.maximize_primary,
+        // Once the GPU is up, `realize_pending` creates any new primary on it.
+        if self.gpu.is_some() || self.gpu_startup.is_some() {
+            return;
+        }
+        let Some(primary) = self.frame_windows.primary_window_mut() else { return };
+        let FrameLifecycle::Pending { width, height, scale_factor, title } = &mut primary.lifecycle else { return };
+        tracing::info!("Render thread creating primary window: emacs_pixels={width}x{height} title={title:?}");
+        let window = match create_native_window(
+            self.comms.pixel_policy, event_loop, title, (*width, *height), self.comms.maximize_primary,
+        ) {
+            Ok(window) => window,
+            Err(error) => {
+                tracing::error!("Failed to create window: {error:?}");
+                self.startup_error = Some(error);
+                return;
+            }
+        };
+        NativeTextInputPolicy::for_gui_frame().apply_to_window(window.as_ref());
+        if self.clipboard.is_err() {
+            self.clipboard = crate::clipboard::ClipboardService::for_display(
+                event_loop.owned_display_handle(), self.comms.facts_tx.clone(),
             );
-
-            tracing::info!(
-                "Render thread creating primary window: emacs_pixels={}x{} title={:?}",
-                width,
-                height,
-                title
-            );
-            match event_loop.create_window(attrs).map_err(|error| error.to_string()) {
-                Ok(window) => {
-                    let window: Arc<dyn winit::window::Window> = Arc::from(window);
-                    NativeTextInputPolicy::for_gui_frame().apply_to_window(window.as_ref());
-
-                    if self.clipboard.is_err() {
-                        self.clipboard = crate::clipboard::ClipboardService::for_display(
-                            event_loop.owned_display_handle(),
-                            self.comms.facts_tx.clone(),
-                        );
-                        if let Err(err) = &self.clipboard {
-                            tracing::error!("Failed to initialize clipboard service: {err}");
-                        }
-                    }
-
-                    let raw_scale_factor = window.scale_factor();
-                    let effective_scale = self.comms.pixel_policy.effective_scale(raw_scale_factor);
-                    {
-                        let primary = self.frame_windows.primary_window_mut().unwrap();
-                        if let FrameLifecycle::Pending { scale_factor, .. } = &mut primary.lifecycle
-                        {
-                            *scale_factor = effective_scale;
-                        }
-                    }
-                    tracing::info!(
-                        "Display scale factor: raw={} effective={}",
-                        raw_scale_factor,
-                        effective_scale
-                    );
-
-                    let phys = window.surface_size();
-                    {
-                        let primary = self.frame_windows.primary_window_mut().unwrap();
-                        if let FrameLifecycle::Pending {
-                            width: pw,
-                            height: ph,
-                            ..
-                        } = &mut primary.lifecycle
-                        {
-                            *pw = phys.width;
-                            *ph = phys.height;
-                        }
-                    }
-                    tracing::info!(
-                        "Render thread: window created (physical {}x{})",
-                        phys.width,
-                        phys.height
-                    );
-
-                    let descriptor = crate::wgpu_instance_descriptor_with_display(
-                        event_loop.owned_display_handle(),
-                    );
-                    let proxy = event_loop.create_proxy();
-                    match super::gpu_startup::PendingGpu::start(window.clone(), descriptor, proxy, &mut self.gpu_workers) {
-                        Ok(pending) => {
-                            self.gpu_startup = Some(pending);
-                            self.observe_pending_content(phys);
-                        }
-                        Err(error) => self.startup_error = Some(error),
-                    }
-
-                    self.frame_windows
-                        .primary_window()
-                        .unwrap()
-                        .replay_pending_native_state(self.comms.pixel_policy, window.as_ref());
-                    self.window_icon.apply(window.as_ref(), &event_loop.owned_display_handle());
-                }
-                Err(e) => {
-                    tracing::error!("Failed to create window: {:?}", e);
-                    self.startup_error = Some(e);
-                }
+            if let Err(err) = &self.clipboard {
+                tracing::error!("Failed to initialize clipboard service: {err}");
             }
         }
 
+        let raw = window.scale_factor();
+        *scale_factor = self.comms.pixel_policy.effective_scale(raw);
+        tracing::info!("Display scale factor: raw={raw} effective={scale_factor}");
+        let phys = window.surface_size();
+        *width = phys.width;
+        *height = phys.height;
+        tracing::info!("Render thread: window created (physical {width}x{height})");
+        self.start_primary_gpu(event_loop, &window, phys);
+    }
+
+    fn start_primary_gpu(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        window: &Arc<dyn Window>,
+        phys: winit::dpi::PhysicalSize<u32>,
+    ) {
+        let descriptor = crate::wgpu_instance_descriptor_with_display(event_loop.owned_display_handle());
+        let proxy = event_loop.create_proxy();
+        match PendingGpu::start(Arc::clone(window), descriptor, proxy, &mut self.gpu_workers) {
+            Ok(pending) => {
+                self.gpu_startup = Some(pending);
+                self.observe_pending_content(phys);
+            }
+            Err(error) => self.startup_error = Some(error),
+        }
+        if let Some(primary) = self.frame_windows.primary_window() {
+            primary.replay_pending_native_state(self.comms.pixel_policy, window.as_ref());
+        }
+        self.window_icon.apply(window.as_ref(), &event_loop.owned_display_handle());
     }
 
     /// The loop wake's work for the surfaces other threads feed: models,
