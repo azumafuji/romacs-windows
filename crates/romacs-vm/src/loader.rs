@@ -323,7 +323,7 @@ impl Vm {
         }
         let requested = args[0];
         let filename = args.get(1).copied().filter(|v| *v != Value::NIL);
-        if self.feature_slot(requested).is_some_and(|slot| self.peer_loading(slot)) {
+        if self.feature_slot(requested).is_some_and(|slot| self.turn_claims.held_by_peer(romacs_core::ClaimKey::Feature(slot))) {
             return Err("Another turn is loading this feature".into());
         }
         let feature = self.sympos_bare(requested);
