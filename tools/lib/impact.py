@@ -156,7 +156,7 @@ HARNESSES = ('world', 'autoloads', 'completion', 'fontify', 'timers', 'popup', '
 HARNESS_RULES = (
     # The agent client end to end (sessions, selections and restarts, relays, tools),
     # its board a list (romacs-list.el), and its private compositor core (tools/lib/headless.py).
-    (re.compile(r'^(?:lisp/agents/romacs-(?:agent|mcp)[^/]*\.el|lisp/ui/romacs-list\.el|crates/romacs-mcp/'
+    (re.compile(r'^(?:lisp/agents/.*\.el$|lisp/ui/romacs-list\.el|crates/romacs-mcp/'
                 r'|crates/romacs-vm-gui/harness/(?:agent_live|fake_[a-z]+)\.py|tools/lib/headless\.py$)'), 'agent'),
     # A startup that fails holds its screen until the window is closed: the evaluator's end
     # (main.rs, exit.rs), the screen (loading.rs) and the Lisp errors it shows (startup.rs).

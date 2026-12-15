@@ -153,7 +153,7 @@
 
 (ert-deftest romacs-agent-relay-routing-has-only-id-entry-points ()
   (let* ((directory (file-name-directory (locate-library "romacs-agent")))
-         (files (directory-files directory t "\\.el\\'")))
+         (files (directory-files-recursively directory "\\.el\\'")))
     (should files)
     (should-not (apply #'append (mapcar #'romacs-agent-relay-tests--scan files))))
   (with-temp-buffer

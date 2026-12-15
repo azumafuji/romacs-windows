@@ -282,6 +282,7 @@ class Select(unittest.TestCase):
         self.assertNotIn('startup_failed', self.select('crates/romacs-vm-gui/src/fonts.rs')['harnesses'])
         self.assertIn('live_update', self.select('lisp/session/romacs-live.el')['harnesses'])
         self.assertIn('live_update', self.select('crates/romacs-vm-gui/harness/live_update_live.py')['harnesses'])
+        self.assertIn('agent', self.select('lisp/agents/service/romacs-agent-service-peer.el')['harnesses'])
         self.assertIn('agent', self.select('lisp/ui/romacs-list.el')['harnesses'])
         headless = self.select('tools/lib/headless.py')
         self.assertFalse(headless['everything'])

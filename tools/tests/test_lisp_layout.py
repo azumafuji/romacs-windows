@@ -79,6 +79,8 @@ class LispLayoutTests(unittest.TestCase):
         for path in self.romacs_files():
             if not lisp.own(layout, path.relative_to(ROOT)):
                 continue
+            # A subsystem owns all its subdirectories, as in romacs-lint-modules.
+            subsystem = path.parent.relative_to(ROOT).parts[:2]
             for form in lisp.definitions(lisp.read(lisp.read_file(path))):
                 if lisp.head(form) not in ('defun', 'cl-defun', 'defsubst') or '--' not in lisp.name_of(form):
                     continue
@@ -88,7 +90,7 @@ class LispLayoutTests(unittest.TestCase):
                     continue
                 if len(body) == 1 and not any(lisp.head(k) and not lisp.literal(k) for k in body[0].kids):
                     continue
-                key = path.parent, lisp.head(form), shape(form.kids[2]), tuple(map(shape, body))
+                key = subsystem, lisp.head(form), shape(form.kids[2]), tuple(map(shape, body))
                 here = f'{path.relative_to(ROOT)} {lisp.name_of(form)}'
                 first = owners.setdefault(key, here)
                 self.assertEqual(first, here, f'{here} copies {first}. Share one helper.')

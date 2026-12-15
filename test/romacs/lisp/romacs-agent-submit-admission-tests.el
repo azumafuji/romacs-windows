@@ -1399,7 +1399,7 @@ newest first."
   ;; while drafts are admitted, but those named as run directly.
   (let* ((dir (file-name-directory (locate-library "romacs-agent.el")))
          (stray nil))
-    (dolist (file (directory-files dir t "\\`romacs-\\(?:agent\\|mcp\\).*\\.el\\'"))
+    (dolist (file (directory-files-recursively dir "\\`romacs-\\(?:agent\\|mcp\\).*\\.el\\'"))
       (with-temp-buffer
         (insert-file-contents file)
         (goto-char (point-min))

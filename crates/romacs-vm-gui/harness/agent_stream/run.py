@@ -33,13 +33,10 @@ def gnu_tree(work, gnu):
     """WORK/lisp: lisp/agents and the romacs-* files and keymap-popup of
     lisp/, byte-compiled by GNU; made again when a source is newer."""
     lisp = work / 'lisp'
-    sources = list((TREE / 'lisp/agents').glob('*.el'))
-    for path in (TREE / 'lisp').rglob('*.el'):
-        if 'agents' in path.parts:
-            continue
-        head = path.read_text(errors='replace')
-        if path.name == 'keymap-popup.el' or re.search(r"^\(provide 'romacs-", head, re.M):
-            sources.append(path)
+    root = TREE / 'lisp'
+    sources = [path for path in root.rglob('*.el')
+               if path.is_relative_to(root / 'agents') or path.name == 'keymap-popup.el'
+               or re.search(r"^\(provide 'romacs-", path.read_text(errors='replace'), re.M)]
     stamp = max(p.stat().st_mtime for p in sources)
     if lisp.is_dir() and (lisp / '.built').exists() and (lisp / '.built').stat().st_mtime >= stamp:
         return lisp
