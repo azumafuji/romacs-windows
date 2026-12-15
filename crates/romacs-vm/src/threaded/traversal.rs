@@ -192,12 +192,12 @@ impl Vm {
         }
         if tail == Value::NIL { Value::NIL } else { Value::UNBOUND }
     }
-    /// `get', else UNBOUND: the tracking observes the read, a pending
-    /// built-in symbol's properties go on its plist first, and a bound
-    /// `overriding-plist-environment' is read (`get_property`).
+    /// An unwatched `get` can read the symbol's own plist once its built-in
+    /// properties are ready and the forwarded override is known to be nil.
     #[inline(never)]
     pub(super) fn get_kernel(&self, symbol: Value, property: Value) -> Value {
-        if self.tracking.is_some() || self.var(self.known_captured(crate::known::Known::OverridingPlistEnvironment)) != Value::NIL {
+        let slot = self.known_captured(crate::known::Known::OverridingPlistEnvironment);
+        if super::global_now(self, slot) != Value::NIL {
             return Value::UNBOUND;
         }
         match self.plist_owner(symbol) {
