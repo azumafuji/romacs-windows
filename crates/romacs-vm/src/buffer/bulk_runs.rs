@@ -1,5 +1,4 @@
 #![forbid(unsafe_code)]
-#![cfg_attr(not(any(test, feature = "test-hooks")), expect(dead_code, reason = "Bulk store primitives consumed by Wave 2 native org engine"))]
 //! Silent bulk multi-property run splicer, batched monotonic byte/char mapper,
 //! and zero-copy streaming text-chunk visitor for native fontifiers.
 
@@ -10,9 +9,10 @@ use crate::{
     prim::Fault,
     properties::Key,
     store_val::{StoreVal, store_key},
-    text::TextBody,
     HashMap, Value, Vm,
 };
+#[cfg(any(test, feature = "test-hooks"))]
+use crate::text::TextBody;
 use romacs_store::{
     props::{Prop, key_bit, keys_mask},
     runs::Masked,
@@ -37,6 +37,7 @@ pub(crate) struct PropRunBatch {
 }
 
 impl PropRunBatch {
+    #[cfg(any(test, feature = "test-hooks"))]
     #[must_use]
     pub(crate) fn new() -> Self { Self::default() }
 
@@ -45,11 +46,13 @@ impl PropRunBatch {
         Self { spans: Vec::with_capacity(spans), props: Vec::with_capacity(props) }
     }
 
+    #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn clear(&mut self) {
         self.spans.clear();
         self.props.clear();
     }
 
+    #[cfg(any(test, feature = "test-hooks"))]
     #[must_use]
     pub(crate) fn len(&self) -> usize { self.spans.len() }
 
@@ -73,6 +76,7 @@ impl PropRunBatch {
     }
 
     /// Append a multi-property run from any iterator without intermediate allocation.
+    #[cfg(any(test, feature = "test-hooks"))]
     pub(crate) fn push_run_iter(&mut self, range: Range<usize>, pairs: impl IntoIterator<Item = (Key, Value)>) {
         if range.start >= range.end { return; }
         let start = self.props.len();
@@ -573,6 +577,7 @@ fn visit_expanded_raw(raw: &[u8], mut pos: usize, scratch: &mut Vec<u8>, visit: 
     if scratch.is_empty() { ChunkControl::Continue } else { visit(pos, scratch) }
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
 impl TextBody {
     /// Zero-copy streaming visit over GNU-internal byte chunks of `range`.
     pub(crate) fn for_each_chunk(
@@ -582,6 +587,7 @@ impl TextBody {
     }
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
 impl Vm {
     /// Zero-copy streaming visit over GNU-internal byte chunks of `buffer` in
     /// `range`, polling `native_poll` between chunks.

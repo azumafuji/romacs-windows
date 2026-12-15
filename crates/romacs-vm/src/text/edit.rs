@@ -176,9 +176,10 @@ impl TextBody {
         let start = self.store.text().char_of_byte(bytes.start);
         let end = self.store.text().char_of_byte(bytes.end);
         let inserted = piece.len_chars();
+        let (byte_start, byte_end, ins_bytes) = (bytes.start, bytes.end, piece.len());
         let result = write(&mut self.store, bytes, piece)?;
         self.invalidate_positions();
-        self.edit_derived(start, end, inserted);
+        self.edit_derived(start..end, inserted, byte_start..byte_end, ins_bytes);
         Ok((end - start + inserted, result))
     }
 
@@ -186,10 +187,17 @@ impl TextBody {
     pub(crate) fn edits_revision(&self) -> u64 {
         self.edits.revision()
     }
-    pub(super) fn edit_derived(&mut self, start: usize, end: usize, inserted: usize) {
-        self.syntax.get_mut().edit(start, end, inserted);
-        self.markdown.get_mut().edit(start, end, inserted);
-        self.spell.get_mut().edit(start, end, inserted);
+    pub(super) fn edit_derived(
+        &mut self,
+        chars: Range<usize>,
+        ins_chars: usize,
+        bytes: Range<usize>,
+        ins_bytes: usize,
+    ) {
+        self.syntax.get_mut().edit(chars.start, chars.end, ins_chars);
+        self.markdown.get_mut().edit(chars.start, chars.end, ins_chars);
+        self.spell.get_mut().edit(chars.start, chars.end, ins_chars);
+        self.org.get_mut().edit(bytes.start, bytes.end, ins_bytes);
     }
     pub(super) fn append_body(&mut self, s: &str, chars: usize, before_markers: bool) -> Result<()> {
         self.sync_syntax_properties();
@@ -198,7 +206,7 @@ impl TextBody {
         let piece = Piece::plain(s);
         apply_store_replace(&mut self.store, end..end, piece, before_markers)?;
         self.invalidate_positions();
-        self.edit_derived(end_chars, end_chars, chars);
+        self.edit_derived(end_chars..end_chars, chars, end..end, s.len());
         Ok(())
     }
     pub(super) fn replace_body(

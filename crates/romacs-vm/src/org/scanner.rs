@@ -128,6 +128,7 @@ pub(crate) fn parse_elements(bytes: &[u8], base: usize, cfg: &Config) -> Vec<Ele
 }
 
 /// Parse a section slice into an [`ElementKind::Section`] wrapper plus its child elements.
+#[cfg(test)]
 pub(crate) fn parse_section(bytes: &[u8], base: usize, cfg: &Config) -> (Option<Element>, Vec<Element>) {
     let elements = parse_elements(bytes, base, cfg);
     let (Some(first), Some(last)) = (elements.first(), elements.last()) else {
@@ -147,6 +148,7 @@ pub(crate) fn parse_section(bytes: &[u8], base: usize, cfg: &Config) -> (Option<
 }
 
 /// Return the innermost element containing `target_byte` within `bytes` (starting at `base`).
+#[cfg(test)]
 pub(crate) fn element_at(bytes: &[u8], base: usize, target_byte: usize, cfg: &Config) -> Option<Element> {
     element_chain_at(bytes, base, target_byte, cfg).pop()
 }

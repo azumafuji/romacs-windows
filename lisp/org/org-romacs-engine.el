@@ -1,0 +1,473 @@
+;;; org-romacs-engine.el --- Native Rust Org-mode engine wiring -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 Free Software Foundation, Inc.
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; Bridges Org-mode to Romacs's native pure-Rust `TextBody.org' structural
+;; index, single-pass bulk fontifier, O(log N) heading navigation/queries,
+;; and local/region AST builders (`crates/romacs-vm/src/prims/org.rs').
+;;
+;; Preserves 100% GNU Emacs observable parity: whenever custom font-lock
+;; hooks, link abbreviations, inlinetasks, odd-levels-only, unibyte buffers,
+;; or exotic AST constructs are encountered, calls fall back cleanly to
+;; GNU Org's Elisp implementation.
+
+;;; Code:
+
+(defgroup org-romacs-engine nil
+  "Native Rust Org-mode engine integration."
+  :group 'org
+  :prefix "org-romacs-")
+
+;;;###autoload
+(defcustom org-romacs-native-engine t
+  "When non-nil, accelerate Org-mode with Romacs's native Rust engine.
+Controls native fontification, O(log N) heading navigation and queries,
+zero-hook typing when the Elisp element cache is empty, and fast local
+`org-element-at-point' / `org-element-context' / `org-element-parse-buffer'."
+  :type 'boolean
+  :group 'org-romacs-engine)
+
+(defvar org-odd-levels-only)
+(defvar org-mode-syntax-table)
+(defvar org-not-done-keywords)
+(defvar org-done-keywords)
+(defvar org-link-types)
+(defvar org-hide-leading-stars)
+(defvar org-hide-macro-markers)
+(defvar org-hide-emphasis-markers)
+(defvar org-link-descriptive)
+(defvar org-fontify-quote-and-verse-blocks)
+(defvar org-fontify-done-headline)
+(defvar org-fontify-todo-headline)
+(defvar org-fontify-whole-heading-line)
+(defvar org-mouse-map)
+(defvar org-archive-tag)
+(defvar org-footnote-section)
+(defvar org-font-lock-hook)
+(defvar org-font-lock-set-keywords-hook)
+(defvar org-font-lock-keywords)
+(defvar org-pretty-entities)
+(defvar org-link-abbrev-alist)
+(defvar org-link-abbrev-alist-local)
+(defvar org-link-translation-function)
+(defvar org-target-link-regexp)
+(defvar org-tag-groups-alist)
+(defvar org-todo-keyword-faces)
+(defvar org-priority-faces)
+(defvar org-tag-faces)
+(defvar org-emphasis-alist)
+(defvar org-highlight-links)
+(defvar org-src-fontify-natively)
+(defvar org-src-block-faces)
+(defvar org-src-lang-modes)
+(defvar org-element--cache-size)
+(defvar org-element--cache-sync-requests)
+(defvar org-element--cache-map-statistics)
+(defvar org-element--headline-deferred)
+(defvar org-element-cache-map-continue-from)
+(defvar font-lock-keywords)
+(defvar font-lock-keywords-alist)
+(defvar font-lock-keywords-case-fold-search)
+(defvar font-lock-fontify-region-function)
+
+(declare-function romacs-org--fontify-region "org.rs" (beg end config))
+(declare-function romacs-org--headlines "org.rs" (&optional beg end filter-str max-count mode config))
+(declare-function romacs-org--heading-nav "org.rs" (op pos))
+(declare-function romacs-org--element-at "org.rs" (pos &optional config))
+(declare-function romacs-org--context-at "org.rs" (pos &optional element config))
+(declare-function romacs-org--parse-region "org.rs" (beg end granularity &optional config))
+(declare-function romacs-treesit-code-language-p "romacs-treesit-code" (language))
+(declare-function romacs-treesit-fontify-code "romacs-treesit-code" (language block-beg block-end &optional start end replace))
+(declare-function org-activate-links "org" (limit))
+(declare-function org-src-font-lock-fontify-block "org-src" (lang start end))
+(declare-function org-back-to-heading-or-point-min "org" (&optional invisible-ok))
+(declare-function org-element-type "org-element-ast" (node &optional anonymous))
+(declare-function org-element-begin "org-element" (node))
+(declare-function org-element-end "org-element" (node))
+(declare-function org-element-properties-resolve "org-element-ast" (node &optional force-undefer))
+(declare-function org-element-property "org-element-ast" (property node &optional dflt force-undefer))
+
+(defvar-local org-romacs-engine--base-kw-len nil
+  "Number of default `org-font-lock-keywords' when font-lock was initialized.")
+
+(defconst org-romacs-engine--ts-lang-aliases
+  '(("rs" . rust) ("py" . python) ("python3" . python) ("sh" . bash)
+    ("shell" . bash) ("zsh" . bash) ("js" . javascript) ("jsx" . javascript)
+    ("ts" . typescript) ("c++" . cpp) ("cc" . cpp) ("yml" . yaml))
+  "Lower-case Org src language aliases mapped to tree-sitter language symbols.")
+
+;;;; Eligibility & Configuration
+
+;;;###autoload
+(defun org-romacs-engine--active-p ()
+  "Return non-nil when the native Rust Org engine is eligible in current buffer."
+  (and org-romacs-native-engine
+       (fboundp 'romacs-org--fontify-region)
+       (derived-mode-p 'org-mode)
+       enable-multibyte-characters
+       (not (bound-and-true-p org-odd-levels-only))
+       (not (featurep 'org-inlinetask))))
+
+(defun org-romacs-engine--link-abbrev-p ()
+  "Return non-nil when link abbreviation or translation rules are active."
+  (or (bound-and-true-p org-link-abbrev-alist)
+      (bound-and-true-p org-link-abbrev-alist-local)
+      (bound-and-true-p org-link-translation-function)))
+
+(defun org-romacs-engine--default-keywords-p ()
+  "Return non-nil when `font-lock-keywords' has not been extended externally."
+  (and org-romacs-engine--base-kw-len
+       (not (bound-and-true-p org-modern-mode))
+       (not (assq major-mode font-lock-keywords-alist))
+       (if (eq (car-safe font-lock-keywords) t)
+           (and (consp (cdr font-lock-keywords))
+                (= (length (cadr font-lock-keywords))
+                   org-romacs-engine--base-kw-len))
+         (= (length font-lock-keywords) org-romacs-engine--base-kw-len))))
+
+(defun org-romacs-engine--fontify-eligible-p ()
+  "Return non-nil when native Rust fontification preserves exact Org parity."
+  (and (org-romacs-engine--active-p)
+       (org-romacs-engine--default-keywords-p)
+       (null org-font-lock-hook)
+       (null org-font-lock-set-keywords-hook)
+       (null org-pretty-entities)
+       (null (bound-and-true-p org-hide-macro-markers))
+       (null (bound-and-true-p org-target-link-regexp))
+       (null (bound-and-true-p org-link-translation-function))
+       (null org-tag-groups-alist)
+       (null org-todo-keyword-faces)
+       (null org-priority-faces)
+       (null org-tag-faces)
+       (null font-lock-keywords-case-fold-search)
+       (equal org-emphasis-alist (default-value 'org-emphasis-alist))))
+
+(defun org-romacs-engine--fontify-flags ()
+  "Pack buffer-local Org fontification booleans into an integer bitmask."
+  (logior (if (bound-and-true-p org-hide-leading-stars) 1 0)
+          (if (bound-and-true-p org-hide-emphasis-markers) 2 0)
+          (if (bound-and-true-p org-link-descriptive) 4 0)
+          (if (bound-and-true-p org-fontify-quote-and-verse-blocks) 8 0)
+          (if (bound-and-true-p org-fontify-done-headline) 16 0)
+          (if (bound-and-true-p org-fontify-todo-headline) 32 0)
+          (if (bound-and-true-p org-fontify-whole-heading-line) 64 0)))
+
+(defun org-romacs-engine--config (&optional for-fontify)
+  "Build the 9-slot CONFIG vector for `romacs-org--*' primitives."
+  (vector (bound-and-true-p org-not-done-keywords)
+          (bound-and-true-p org-done-keywords)
+          (and (boundp 'org-link-types) org-link-types)
+          (if for-fontify (org-romacs-engine--fontify-flags) 0)
+          nil
+          (and for-fontify (boundp 'org-mouse-map) org-mouse-map)
+          (and (boundp 'org-archive-tag) org-archive-tag)
+          (and (boundp 'org-footnote-section) org-footnote-section)
+          (and (boundp 'org-element--headline-deferred)
+               org-element--headline-deferred)))
+
+;;;; Font-Lock Wiring
+
+;;;###autoload
+(defun org-romacs-engine--setup-font-lock ()
+  "Install native Org font-lock region function when eligible."
+  (setq-local org-romacs-engine--base-kw-len (length org-font-lock-keywords))
+  (when (and org-romacs-native-engine (fboundp 'romacs-org--fontify-region))
+    (setq-local font-lock-fontify-region-function
+                #'org-romacs-engine--fontify-region)))
+
+(defun org-romacs-engine--treesit-lang (lang)
+  "Return tree-sitter language symbol for Org src LANG, or nil if unavailable."
+  (when (and lang (not (string-empty-p lang))
+             (not org-src-block-faces)
+             (fboundp 'romacs-treesit-code-language-p))
+    (let* ((key (downcase lang))
+           (custom-mode (cdr (assoc lang org-src-lang-modes)))
+           (sym (or (cdr (assoc key org-romacs-engine--ts-lang-aliases))
+                    (intern key))))
+      (when (and (not (and custom-mode
+                           (not (memq custom-mode '(c c++ sh shell bash python rust js javascript typescript json css html yaml go java ruby)))))
+                 (romacs-treesit-code-language-p sym))
+        sym))))
+
+(defun org-romacs-engine--fontify-src-blocks (blocks)
+  "Fontify source BLOCKS returned by `romacs-org--fontify-region'."
+  (when (and org-src-fontify-natively blocks)
+    (require 'org-src)
+    (let ((has-ts (require 'romacs-treesit-code nil t)))
+      (pcase-dolist (`(,lang ,beg ,end ,_preserve) blocks)
+        (when (and lang (< beg end))
+          (let ((ts (and has-ts
+                         (not (save-excursion (goto-char beg) (search-forward "\t" end t)))
+                         (org-romacs-engine--treesit-lang lang))))
+            (if ts
+                (romacs-treesit-fontify-code ts beg end)
+              (org-src-font-lock-fontify-block lang beg end))))))))
+
+(defun org-romacs-engine--expand-abbrev-links (start stop)
+  "Re-activate any abbreviated links in START..STOP via `org-activate-links'."
+  (let ((alist (append (bound-and-true-p org-link-abbrev-alist-local)
+                       (bound-and-true-p org-link-abbrev-alist))))
+    (when alist
+      (let ((re (concat "\\[\\[" (regexp-opt (mapcar #'car alist)) ":")))
+        (save-excursion
+          (goto-char start)
+          (while (re-search-forward re stop t)
+            (goto-char (match-beginning 0))
+            (unless (org-activate-links (min stop (line-end-position)))
+              (goto-char (match-end 0)))))))))
+
+;;;###autoload
+(defun org-romacs-engine--fontify-region (beg end &optional loudly)
+  "Fontify Org region BEG..END via Rust, falling back to default font-lock."
+  (if (not (org-romacs-engine--fontify-eligible-p))
+      (font-lock-default-fontify-region beg end loudly)
+    (with-silent-modifications
+      (pcase-let ((`(,start ,stop . ,blocks)
+                   (romacs-org--fontify-region beg end (org-romacs-engine--config t))))
+        (org-romacs-engine--expand-abbrev-links start stop)
+        (org-romacs-engine--fontify-src-blocks blocks)
+        `(jit-lock-bounds ,start . ,stop)))))
+
+;;;; Zero-Hook Typing Guard
+
+;;;###autoload
+(defun org-romacs-engine--skip-cache-hooks-p ()
+  "Return non-nil when Elisp cache change hooks can be skipped in O(1)."
+  (and (org-romacs-engine--active-p)
+       (zerop org-element--cache-size)
+       (null org-element--cache-sync-requests)))
+
+;;;; O(log N) Element / Context / Parse-Buffer Wiring
+
+;;;###autoload
+(defun org-romacs-engine--at-point (epom cached-only)
+  "Native fast path for `org-element-at-point' at EPOM.
+Return `fallback' when CACHED-ONLY or ineligible."
+  (if (or cached-only
+          (not (org-romacs-engine--active-p))
+          (not (org-with-base-buffer nil
+                 (and (zerop org-element--cache-size)
+                      (null org-element--cache-sync-requests)))))
+      'fallback
+    (let ((pos (or epom (point))))
+      (if (or (< pos (point-min)) (> pos (point-max)))
+          'fallback
+        (romacs-org--element-at pos (org-romacs-engine--config))))))
+
+;;;###autoload
+(defun org-romacs-engine--context (element)
+  "Native fast path for `org-element-context'; return `fallback' if ineligible."
+  (if (or (not (org-romacs-engine--active-p))
+          (bound-and-true-p org-target-link-regexp)
+          parse-sexp-lookup-properties
+          (not (eq (syntax-table) org-mode-syntax-table))
+          (not (org-with-base-buffer nil
+                 (and (zerop org-element--cache-size)
+                      (null org-element--cache-sync-requests)))))
+      'fallback
+    (let ((res (romacs-org--context-at (point) element (org-romacs-engine--config))))
+      (if (and (not (eq res 'fallback))
+               (org-romacs-engine--link-abbrev-p)
+               (eq (org-element-type res) 'link))
+          'fallback
+        res))))
+
+(defun org-romacs-engine--resolve-deferred (node)
+  "Resolve any deferred headline properties in AST NODE tree in place."
+  (let ((stack (list node)))
+    (while stack
+      (let* ((cur (pop stack))
+             (type (car-safe cur)))
+        (when (eq type 'headline)
+          (when (org-element-property :deferred cur)
+            (org-element-properties-resolve cur t)))
+        (when (memq type '(org-data headline))
+          (dolist (child (cddr cur))
+            (when (memq (car-safe child) '(headline))
+              (push child stack))))))))
+
+;;;###autoload
+(defun org-romacs-engine--parse-buffer (granularity visible-only keep-deferred)
+  "Native fast path for `org-element-parse-buffer' at GRANULARITY.
+Return `fallback' when VISIBLE-ONLY or ineligible; KEEP-DEFERRED keeps thunks."
+  (if (or visible-only
+          (not (org-romacs-engine--active-p))
+          (and (memq granularity '(nil object))
+               (or (org-romacs-engine--link-abbrev-p)
+                   (bound-and-true-p org-target-link-regexp))))
+      'fallback
+    (let ((res (romacs-org--parse-region
+                (point-min) (point-max) granularity (org-romacs-engine--config))))
+      (if (eq res 'fallback)
+          'fallback
+        (unless keep-deferred
+          (org-romacs-engine--resolve-deferred res))
+        res))))
+
+;;;; O(log N) Heading Navigation Wiring
+
+;;;###autoload
+(defun org-romacs-engine--up-heading-safe ()
+  "Native O(log N) implementation of `org-up-heading-safe'."
+  (let* ((pmin (point-min))
+         (cur (romacs-org--heading-nav 'at-or-before (point)))
+         (par (and cur (romacs-org--heading-nav 'parent (car cur)))))
+    (cond
+     ((and par (<= pmin (car par)))
+      (goto-char (car par))
+      (nth 2 par))
+     ((and cur (<= pmin (car cur)))
+      (goto-char (car cur))
+      nil)
+     (t nil))))
+
+;;;###autoload
+(defun org-romacs-engine--end-of-subtree (&optional invisible-ok to-heading)
+  "Native O(log N) implementation of `org-end-of-subtree' (when ELEMENT is nil)."
+  (org-back-to-heading-or-point-min invisible-ok)
+  (let ((cur (romacs-org--heading-nav 'at-or-before (point))))
+    (if (and cur (= (car cur) (point)))
+        (goto-char (min (point-max) (nth 1 cur)))
+      (goto-char (point-max))))
+  (unless to-heading
+    (when (memq (preceding-char) '(?\n ?\^M))
+      (forward-char -1)
+      (skip-chars-backward "\n\r\t ")))
+  (point))
+
+;;;; O(log N) `org-element-cache-map' Headline Fast Path
+
+(defun org-romacs-engine--map-start-pos (from-pos orig-restrict)
+  "Compute starting buffer position for native headline cache-map."
+  (cond
+   ((null from-pos) (point-min))
+   (orig-restrict
+    (let ((h (romacs-org--heading-nav 'at-or-before from-pos)))
+      (if (and h (>= (car h) (point-min))) (car h) from-pos)))
+   (t
+    (let ((h (romacs-org--heading-nav 'at-or-before from-pos)))
+      (if (and h (<= (car h) from-pos) (<= from-pos (nth 3 h)))
+          (car h)
+        from-pos)))))
+
+(defun org-romacs-engine--map-re-loop (func next-re fail-re start to-pos limit-count cfg)
+  "Run native headline cache-map with NEXT-RE / FAIL-RE without building Elisp AVL."
+  (let ((cur start) (last-match t) (count 0) result done)
+    (while (and (not done) (< cur (min (point-max) (marker-position to-pos))))
+      (let* ((to-val (min (point-max) (marker-position to-pos)))
+             (re (if last-match next-re fail-re))
+             (h (org-romacs-engine--next-re-heading cur to-val re)))
+        (if (null h)
+            (setq done t)
+          (let* ((hbeg (car h))
+                 (node (car (romacs-org--headlines hbeg (1+ hbeg) nil 1 'nodes cfg)))
+                 (org-element-cache-map-continue-from nil)
+                 (res nil))
+            (goto-char hbeg)
+            (setq res (save-match-data (funcall func node)))
+            (setq last-match (not (null res)))
+            (when res
+              (push res result)
+              (setq count (1+ count))
+              (when (and limit-count (>= count limit-count)) (setq done t)))
+            (setq cur (org-romacs-engine--map-advance hbeg (nth 3 h)))))))
+    (cons :done (nreverse result))))
+
+(defun org-romacs-engine--next-re-heading (cur to-pos re)
+  "Find next heading at or after CUR before TO-POS matching optional RE."
+  (if (null re)
+      (let ((h (romacs-org--heading-nav 'at-or-before cur)))
+        (if (and h (= (car h) cur))
+            h
+          (let ((nxt (romacs-org--heading-nav 'next cur)))
+            (and nxt (< nxt to-pos) (romacs-org--heading-nav 'at-or-before nxt)))))
+    (goto-char cur)
+    (let (found)
+      (while (and (not found) (< (point) to-pos) (re-search-forward re to-pos t))
+        (let ((h (romacs-org--heading-nav 'at-or-before (match-beginning 0))))
+          (cond
+           ((and h (>= (car h) cur) (< (car h) to-pos))
+            (setq found h))
+           (h
+            (let ((nxt (romacs-org--heading-nav 'next (car h))))
+              (goto-char (if (and nxt (< nxt to-pos)) nxt to-pos)))))))
+      found)))
+
+(defun org-romacs-engine--map-advance (hbeg line-end)
+  "Compute next search position after mapping headline HBEG..LINE-END."
+  (let ((next-min (min (point-max) (1+ line-end))))
+    (cond
+     (org-element-cache-map-continue-from
+      (max (point-min) org-element-cache-map-continue-from))
+     ((> (point) next-min) (point))
+     (t (max next-min (1+ hbeg))))))
+
+(defun org-romacs-engine--map-batch-loop (func start to-pos filter-re limit-count cfg)
+  "Run batched Rust headline cache-map from START to TO-POS marker."
+  (let ((cur start) (count 0) result done)
+    (while (and (not done) (< cur (min (point-max) (marker-position to-pos))))
+      (let* ((to-val (min (point-max) (marker-position to-pos)))
+             (nodes (romacs-org--headlines cur to-val filter-re nil 'nodes cfg))
+             (skip-to nil)
+             (restarted nil))
+        (if (null nodes)
+            (setq done t)
+          (while (and nodes (not done) (not restarted))
+            (let* ((el (pop nodes))
+                   (hbeg (org-element-begin el)))
+              (unless (and skip-to (< hbeg skip-to))
+                (let ((tic (buffer-chars-modified-tick))
+                      (org-element-cache-map-continue-from nil)
+                      (next-min (save-excursion
+                                  (goto-char hbeg)
+                                  (min (point-max) (1+ (line-end-position)))))
+                      res)
+                  (goto-char hbeg)
+                  (setq res (save-match-data (funcall func el)))
+                  (when res
+                    (push res result)
+                    (setq count (1+ count))
+                    (when (and limit-count (>= count limit-count)) (setq done t)))
+                  (unless done
+                    (cond
+                     ((not (eq tic (buffer-chars-modified-tick)))
+                      (setq cur (org-romacs-engine--map-advance hbeg (1- next-min))
+                            restarted t))
+                     (org-element-cache-map-continue-from
+                      (setq skip-to org-element-cache-map-continue-from))
+                     ((> (point) next-min)
+                      (setq skip-to (point)))))))))
+          (unless restarted (setq done t)))))
+    (cons :done (nreverse result))))
+
+;;;###autoload
+(defun org-romacs-engine--cache-map
+    (func granularity restrict-elements next-re fail-re from-pos to-pos after-element limit-count narrow)
+  "Native Rust fast path for headline `org-element-cache-map'.
+Returns `(:done . RESULT)' when handled, or nil to fall back to Elisp."
+  (when (and (org-romacs-engine--active-p)
+             (not (bound-and-true-p org-element--cache-map-statistics))
+             (not after-element)
+             (memq granularity '(headline headline+inlinetask))
+             (or (null restrict-elements)
+                 (equal restrict-elements '(headline))
+                 (equal restrict-elements '(headline inlinetask))))
+    (save-excursion
+      (save-restriction
+        (unless narrow (widen))
+        (let* ((start (org-romacs-engine--map-start-pos from-pos restrict-elements))
+               (cfg (org-romacs-engine--config))
+               (hl-re-p (and (stringp next-re) (string-prefix-p "^\\*" next-re))))
+          (cond
+           ((and (null next-re) (null fail-re))
+            (org-romacs-engine--map-batch-loop func start to-pos nil limit-count cfg))
+           ((and hl-re-p (equal next-re fail-re))
+            (org-romacs-engine--map-batch-loop func start to-pos next-re limit-count cfg))
+           (t
+            (org-romacs-engine--map-re-loop func next-re fail-re start to-pos limit-count cfg))))))))
+
+(provide 'org-romacs-engine)
+;;; org-romacs-engine.el ends here

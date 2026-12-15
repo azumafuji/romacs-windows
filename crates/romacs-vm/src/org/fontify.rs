@@ -15,93 +15,62 @@ use super::scanner::parse_elements;
 /// Org font-lock face identifier mapped to GNU Emacs Org face symbols by Wave 2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum FaceKind {
-    Level(u8),
-    Hide,
-    Todo,
-    Done,
-    Priority,
-    Tag,
-    SpecialKeyword,
-    Bold,
-    Italic,
-    Underline,
-    Code,
-    Verbatim,
-    StrikeThrough,
-    Link,
-    BlockBeginLine,
-    BlockEndLine,
-    Block,
-    Quote,
-    Verse,
-    Comment,
-    Drawer,
-    PropertyValue,
-    MetaLine,
-    DocumentInfoKeyword,
-    DocumentTitle,
-    DocumentInfo,
-    Table,
-    Checkbox,
-    CheckboxStatisticsTodo,
-    CheckboxStatisticsDone,
-    Footnote,
-    Date,
-    Macro,
-    Target,
-    LatexAndRelated,
-    Cite,
-    ListDt,
+    Level(u8), Hide, Todo, Done, Priority, Tag, SpecialKeyword,
+    Bold, Italic, Underline, Code, Verbatim, StrikeThrough, Link,
+    BlockBeginLine, BlockEndLine, Block, Quote, Verse, Comment, Drawer,
+    PropertyValue, MetaLine, DocumentInfoKeyword, DocumentTitle, DocumentInfo,
+    Table, Checkbox, CheckboxStatisticsTodo, CheckboxStatisticsDone,
+    Footnote, Date, Macro, Target, LatexAndRelated, Cite, ListDt,
+    HeadlineDone, HeadlineTodo,
 }
+
+const FACE_NAMES: [&str; 46] = [
+    "org-level-1", "org-level-2", "org-level-3", "org-level-4",
+    "org-level-5", "org-level-6", "org-level-7", "org-level-8",
+    "org-hide", "org-todo", "org-done", "org-priority", "org-tag", "org-special-keyword",
+    "bold", "italic", "underline", "org-code", "org-verbatim", "org-strike-through", "org-link",
+    "org-block-begin-line", "org-block-end-line", "org-block", "org-quote", "org-verse",
+    "font-lock-comment-face", "org-drawer", "org-property-value", "org-meta-line",
+    "org-document-info-keyword", "org-document-title", "org-document-info", "org-table",
+    "org-checkbox", "org-checkbox-statistics-todo", "org-checkbox-statistics-done",
+    "org-footnote", "org-date", "org-macro", "org-target", "org-latex-and-related",
+    "org-cite", "org-list-dt", "org-headline-done", "org-headline-todo",
+];
 
 impl FaceKind {
     /// Every distinct [`FaceKind`], in canonical index order.
-    pub(crate) const ALL: [Self; 44] = [
-        Self::Level(1),
-        Self::Level(2),
-        Self::Level(3),
-        Self::Level(4),
-        Self::Level(5),
-        Self::Level(6),
-        Self::Level(7),
-        Self::Level(8),
-        Self::Hide,
-        Self::Todo,
-        Self::Done,
-        Self::Priority,
-        Self::Tag,
-        Self::SpecialKeyword,
-        Self::Bold,
-        Self::Italic,
-        Self::Underline,
-        Self::Code,
-        Self::Verbatim,
-        Self::StrikeThrough,
-        Self::Link,
-        Self::BlockBeginLine,
-        Self::BlockEndLine,
-        Self::Block,
-        Self::Quote,
-        Self::Verse,
-        Self::Comment,
-        Self::Drawer,
-        Self::PropertyValue,
-        Self::MetaLine,
-        Self::DocumentInfoKeyword,
-        Self::DocumentTitle,
-        Self::DocumentInfo,
-        Self::Table,
-        Self::Checkbox,
-        Self::CheckboxStatisticsTodo,
-        Self::CheckboxStatisticsDone,
-        Self::Footnote,
-        Self::Date,
-        Self::Macro,
-        Self::Target,
-        Self::LatexAndRelated,
-        Self::Cite,
-        Self::ListDt,
+    pub(crate) const ALL: [Self; 46] = [
+        Self::Level(1), Self::Level(2), Self::Level(3), Self::Level(4),
+        Self::Level(5), Self::Level(6), Self::Level(7), Self::Level(8),
+        Self::Hide, Self::Todo, Self::Done, Self::Priority, Self::Tag, Self::SpecialKeyword,
+        Self::Bold, Self::Italic, Self::Underline, Self::Code, Self::Verbatim, Self::StrikeThrough, Self::Link,
+        Self::BlockBeginLine, Self::BlockEndLine, Self::Block, Self::Quote, Self::Verse,
+        Self::Comment, Self::Drawer, Self::PropertyValue, Self::MetaLine,
+        Self::DocumentInfoKeyword, Self::DocumentTitle, Self::DocumentInfo, Self::Table,
+        Self::Checkbox, Self::CheckboxStatisticsTodo, Self::CheckboxStatisticsDone,
+        Self::Footnote, Self::Date, Self::Macro, Self::Target, Self::LatexAndRelated,
+        Self::Cite, Self::ListDt, Self::HeadlineDone, Self::HeadlineTodo,
     ];
+
+    /// Canonical table index matching [`Self::ALL`].
+    #[inline]
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::Level(1) => 0, Self::Level(2) => 1, Self::Level(3) => 2, Self::Level(4) => 3,
+            Self::Level(5) => 4, Self::Level(6) => 5, Self::Level(7) => 6, Self::Level(_) => 7,
+            Self::Hide => 8, Self::Todo => 9, Self::Done => 10, Self::Priority => 11,
+            Self::Tag => 12, Self::SpecialKeyword => 13, Self::Bold => 14, Self::Italic => 15,
+            Self::Underline => 16, Self::Code => 17, Self::Verbatim => 18, Self::StrikeThrough => 19,
+            Self::Link => 20, Self::BlockBeginLine => 21, Self::BlockEndLine => 22, Self::Block => 23,
+            Self::Quote => 24, Self::Verse => 25, Self::Comment => 26, Self::Drawer => 27,
+            Self::PropertyValue => 28, Self::MetaLine => 29, Self::DocumentInfoKeyword => 30,
+            Self::DocumentTitle => 31, Self::DocumentInfo => 32, Self::Table => 33,
+            Self::Checkbox => 34, Self::CheckboxStatisticsTodo => 35, Self::CheckboxStatisticsDone => 36,
+            Self::Footnote => 37, Self::Date => 38, Self::Macro => 39, Self::Target => 40,
+            Self::LatexAndRelated => 41, Self::Cite => 42, Self::ListDt => 43,
+            Self::HeadlineDone => 44, Self::HeadlineTodo => 45,
+        }
+    }
 
     /// Wrap headline star level to `org-level-1..8`.
     #[inline]
@@ -111,53 +80,9 @@ impl FaceKind {
     }
 
     /// GNU Emacs Org face symbol name for this kind.
+    #[inline]
     pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::Level(1) => "org-level-1",
-            Self::Level(2) => "org-level-2",
-            Self::Level(3) => "org-level-3",
-            Self::Level(4) => "org-level-4",
-            Self::Level(5) => "org-level-5",
-            Self::Level(6) => "org-level-6",
-            Self::Level(7) => "org-level-7",
-            Self::Level(_) => "org-level-8",
-            Self::Hide => "org-hide",
-            Self::Todo => "org-todo",
-            Self::Done => "org-done",
-            Self::Priority => "org-priority",
-            Self::Tag => "org-tag",
-            Self::SpecialKeyword => "org-special-keyword",
-            Self::Bold => "bold",
-            Self::Italic => "italic",
-            Self::Underline => "underline",
-            Self::Code => "org-code",
-            Self::Verbatim => "org-verbatim",
-            Self::StrikeThrough => "org-strike-through",
-            Self::Link => "org-link",
-            Self::BlockBeginLine => "org-block-begin-line",
-            Self::BlockEndLine => "org-block-end-line",
-            Self::Block => "org-block",
-            Self::Quote => "org-quote",
-            Self::Verse => "org-verse",
-            Self::Comment => "font-lock-comment-face",
-            Self::Drawer => "org-drawer",
-            Self::PropertyValue => "org-property-value",
-            Self::MetaLine => "org-meta-line",
-            Self::DocumentInfoKeyword => "org-document-info-keyword",
-            Self::DocumentTitle => "org-document-title",
-            Self::DocumentInfo => "org-document-info",
-            Self::Table => "org-table",
-            Self::Checkbox => "org-checkbox",
-            Self::CheckboxStatisticsTodo => "org-checkbox-statistics-todo",
-            Self::CheckboxStatisticsDone => "org-checkbox-statistics-done",
-            Self::Footnote => "org-footnote",
-            Self::Date => "org-date",
-            Self::Macro => "org-macro",
-            Self::Target => "org-target",
-            Self::LatexAndRelated => "org-latex-and-related",
-            Self::Cite => "org-cite",
-            Self::ListDt => "org-list-dt",
-        }
+        FACE_NAMES[self.index()]
     }
 }
 
@@ -170,6 +95,7 @@ impl RunFlags {
     pub(crate) const INVISIBLE_ORG_LINK: Self = Self(1 << 0);
     pub(crate) const ORG_EMPHASIS: Self = Self(1 << 1);
     pub(crate) const FONT_LOCK_MULTILINE: Self = Self(1 << 2);
+    pub(crate) const INVISIBLE_EMPHASIS: Self = Self(1 << 3);
 
     #[inline]
     pub(crate) const fn union(self, other: Self) -> Self {
@@ -188,7 +114,24 @@ pub(crate) struct OrgRun {
     pub(crate) start: usize,
     pub(crate) end: usize,
     pub(crate) face: FaceKind,
+    pub(crate) faces: [FaceKind; 4],
+    pub(crate) face_len: u8,
     pub(crate) flags: RunFlags,
+    pub(crate) link_idx: u32,
+}
+
+impl OrgRun {
+    #[inline]
+    pub(crate) fn face_slice(&self) -> &[FaceKind] {
+        &self.faces[..usize::from(self.face_len)]
+    }
+}
+
+/// Metadata for a fontified link span (indexed by [`OrgRun::link_idx`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LinkSpan {
+    pub(crate) raw: Range<usize>,
+    pub(crate) kind: LinkKind,
 }
 
 /// Source code block span emitted for `romacs-treesit-code` native fontification.
@@ -204,6 +147,7 @@ pub(crate) struct SrcBlockSpan {
 pub(crate) struct FontifyResult {
     pub(crate) runs: Vec<OrgRun>,
     pub(crate) src_blocks: Vec<SrcBlockSpan>,
+    pub(crate) links: Vec<LinkSpan>,
 }
 
 /// Fontify `bytes` (whose byte 0 is buffer offset `base`), clipping emitted
@@ -225,6 +169,7 @@ pub(crate) fn fontify_runs(
         cfg,
         spans: Vec::with_capacity(elements.len() * 3),
         src_blocks: Vec::new(),
+        links: Vec::new(),
         has_overlap: false,
         last_end: 0,
     };
@@ -234,6 +179,8 @@ pub(crate) fn fontify_runs(
     ctx.finish()
 }
 
+const NO_LINK: u32 = u32::MAX;
+
 #[derive(Clone, Copy)]
 struct RawSpan {
     start: usize,
@@ -241,6 +188,7 @@ struct RawSpan {
     depth: u16,
     face: FaceKind,
     flags: RunFlags,
+    link_idx: u32,
 }
 
 struct EmitCtx<'a> {
@@ -250,6 +198,7 @@ struct EmitCtx<'a> {
     cfg: &'a Config,
     spans: Vec<RawSpan>,
     src_blocks: Vec<SrcBlockSpan>,
+    links: Vec<LinkSpan>,
     has_overlap: bool,
     last_end: usize,
 }
@@ -257,6 +206,11 @@ struct EmitCtx<'a> {
 impl EmitCtx<'_> {
     #[inline]
     fn push(&mut self, range: Range<usize>, depth: u16, face: FaceKind, flags: RunFlags) {
+        self.push_linked(range, depth, face, flags, NO_LINK);
+    }
+
+    #[inline]
+    fn push_linked(&mut self, range: Range<usize>, depth: u16, face: FaceKind, flags: RunFlags, link_idx: u32) {
         let start = range.start.max(self.clip.start);
         let end = range.end.min(self.clip.end);
         if start >= end {
@@ -266,7 +220,7 @@ impl EmitCtx<'_> {
             self.has_overlap = true;
         }
         self.last_end = self.last_end.max(end);
-        self.spans.push(RawSpan { start, end, depth, face, flags });
+        self.spans.push(RawSpan { start, end, depth, face, flags, link_idx });
     }
 
     fn emit_element(&mut self, elem: &Element, depth: u16) {
@@ -329,22 +283,34 @@ impl EmitCtx<'_> {
         } else {
             self.push(hl.stars.clone(), depth, lvl_face, RunFlags::NONE);
         }
+        let body_end = if self.cfg.fontify_whole_heading_line() && hl.line_end < self.base + self.bytes.len() {
+            hl.line_end + 1
+        } else {
+            hl.line_end
+        };
+        if hl.stars.end < body_end {
+            self.push(hl.stars.end..body_end, depth, lvl_face, RunFlags::NONE);
+        }
         if let Some((ref r, is_done)) = hl.todo {
             let face = if is_done { FaceKind::Done } else { FaceKind::Todo };
-            self.push(r.clone(), depth + 1, face, RunFlags::NONE);
+            self.push(r.clone(), depth + 2, face, RunFlags::NONE);
+            if is_done && self.cfg.fontify_done_headline() && r.end < body_end {
+                self.push(r.end..body_end, depth + 1, FaceKind::HeadlineDone, RunFlags::NONE);
+            } else if !is_done && self.cfg.fontify_todo_headline() && r.end < body_end {
+                self.push(r.end..body_end, depth + 1, FaceKind::HeadlineTodo, RunFlags::NONE);
+            }
         }
         if let Some((ref r, _)) = hl.priority {
-            self.push(r.clone(), depth + 1, FaceKind::Priority, RunFlags::NONE);
+            self.push(r.clone(), depth + 2, FaceKind::Priority, RunFlags::NONE);
         }
         if let Some(ref r) = hl.commented {
-            self.push(r.clone(), depth + 1, FaceKind::SpecialKeyword, RunFlags::NONE);
+            self.push(r.clone(), depth + 2, FaceKind::SpecialKeyword, RunFlags::NONE);
         }
         if hl.title.start < hl.title.end {
-            self.push(hl.title.clone(), depth, lvl_face, RunFlags::NONE);
-            self.emit_inline_objects(hl.title.clone(), depth + 2);
+            self.emit_inline_objects(hl.title.clone(), depth + 3);
         }
         if let Some(ref r) = hl.tags {
-            self.push(r.clone(), depth + 1, FaceKind::Tag, RunFlags::NONE);
+            self.push(r.clone(), depth + 2, FaceKind::Tag, RunFlags::NONE);
         }
     }
 
@@ -462,11 +428,26 @@ impl EmitCtx<'_> {
             let line_end = self.line_end_abs(row.begin);
             self.push(row.begin..line_end, depth, FaceKind::Table, RunFlags::NONE);
             if matches!(row.kind, ElementKind::TableRow { is_rule: false }) {
-                self.emit_inline_objects(row.begin..line_end, depth + 1);
+                self.emit_table_row_cells(row.begin, line_end, depth + 1);
             }
         }
         for fm in tblfm {
             self.push(fm.clone(), depth, FaceKind::MetaLine, RunFlags::NONE);
+        }
+    }
+
+    fn emit_table_row_cells(&mut self, row_start: usize, row_end: usize, depth: u16) {
+        if row_start < self.base || row_end > self.base + self.bytes.len() {
+            return;
+        }
+        let mut cur = row_start;
+        while cur < row_end {
+            let rel_slice = &self.bytes[(cur - self.base)..(row_end - self.base)];
+            let next_pipe = memchr::memchr(b'|', rel_slice).map_or(row_end, |r| cur + r);
+            if next_pipe > cur {
+                self.emit_inline_objects(cur..next_pipe, depth);
+            }
+            cur = next_pipe.saturating_add(1);
         }
     }
 
@@ -566,7 +547,7 @@ impl EmitCtx<'_> {
             EmphasisKind::StrikeThrough => FaceKind::StrikeThrough,
         };
         if self.cfg.hide_emphasis_markers() {
-            let marker_flags = RunFlags::INVISIBLE_ORG_LINK.union(RunFlags::ORG_EMPHASIS);
+            let marker_flags = RunFlags::INVISIBLE_EMPHASIS.union(RunFlags::ORG_EMPHASIS);
             self.push(obj.begin..contents.start, depth, face, marker_flags);
             self.push(contents.clone(), depth, face, RunFlags::ORG_EMPHASIS);
             self.push(contents.end..obj.end, depth, face, marker_flags);
@@ -586,13 +567,19 @@ impl EmitCtx<'_> {
         description: Option<Range<usize>>,
         depth: u16,
     ) {
+        let link_idx = u32::try_from(self.links.len()).unwrap_or(NO_LINK);
+        if link_idx != NO_LINK {
+            self.links.push(LinkSpan { raw: path.clone(), kind });
+        }
+        let base_flags = RunFlags::FONT_LOCK_MULTILINE;
         if kind == LinkKind::Bracket && self.cfg.link_descriptive() {
             let visible = description.unwrap_or(path);
-            self.push(obj.begin..visible.start, depth, FaceKind::Link, RunFlags::INVISIBLE_ORG_LINK);
-            self.push(visible.clone(), depth, FaceKind::Link, RunFlags::NONE);
-            self.push(visible.end..obj.end, depth, FaceKind::Link, RunFlags::INVISIBLE_ORG_LINK);
+            let hidden_flags = base_flags.union(RunFlags::INVISIBLE_ORG_LINK);
+            self.push_linked(obj.begin..visible.start, depth, FaceKind::Link, hidden_flags, link_idx);
+            self.push_linked(visible.clone(), depth, FaceKind::Link, base_flags, link_idx);
+            self.push_linked(visible.end..obj.end, depth, FaceKind::Link, hidden_flags, link_idx);
         } else {
-            self.push(obj.begin..obj.end, depth, FaceKind::Link, RunFlags::NONE);
+            self.push_linked(obj.begin..obj.end, depth, FaceKind::Link, base_flags, link_idx);
         }
     }
 
@@ -611,7 +598,19 @@ impl EmitCtx<'_> {
         } else {
             coalesce_ordered(&self.spans)
         };
-        FontifyResult { runs, src_blocks: self.src_blocks }
+        FontifyResult { runs, src_blocks: self.src_blocks, links: self.links }
+    }
+}
+
+fn single_face_run(s: &RawSpan) -> OrgRun {
+    OrgRun {
+        start: s.start,
+        end: s.end,
+        face: s.face,
+        faces: [s.face; 4],
+        face_len: 1,
+        flags: s.flags,
+        link_idx: s.link_idx,
     }
 }
 
@@ -620,12 +619,14 @@ fn coalesce_ordered(spans: &[RawSpan]) -> Vec<OrgRun> {
     for s in spans {
         if let Some(last) = out.last_mut()
             && last.end == s.start
+            && last.face_len == 1
             && last.face == s.face
             && last.flags == s.flags
+            && last.link_idx == s.link_idx
         {
             last.end = s.end;
         } else {
-            out.push(OrgRun { start: s.start, end: s.end, face: s.face, flags: s.flags });
+            out.push(single_face_run(s));
         }
     }
     out
@@ -644,15 +645,17 @@ fn flatten_overlapping(spans: &[RawSpan]) -> Vec<OrgRun> {
     let mut at = 0usize;
     for &(pos, opens, idx) in &edges {
         if pos > at && !active.is_empty() {
-            let (face, flags) = resolve_active(spans, &active);
+            let run = resolve_active(spans, &active, at, pos);
             if let Some(last) = out.last_mut()
                 && last.end == at
-                && last.face == face
-                && last.flags == flags
+                && last.face_len == run.face_len
+                && last.faces[..usize::from(last.face_len)] == run.faces[..usize::from(run.face_len)]
+                && last.flags == run.flags
+                && last.link_idx == run.link_idx
             {
                 last.end = pos;
             } else {
-                out.push(OrgRun { start: at, end: pos, face, flags });
+                out.push(run);
             }
         }
         at = pos;
@@ -666,17 +669,37 @@ fn flatten_overlapping(spans: &[RawSpan]) -> Vec<OrgRun> {
 }
 
 #[inline]
-fn resolve_active(spans: &[RawSpan], active: &[usize]) -> (FaceKind, RunFlags) {
-    let mut best_idx = active[0];
-    let mut best_depth = spans[best_idx].depth;
-    let mut flags = spans[best_idx].flags;
-    for &i in &active[1..] {
+fn resolve_active(spans: &[RawSpan], active: &[usize], start: usize, end: usize) -> OrgRun {
+    let mut ordered = [(0u16, 0usize, FaceKind::Hide); 4];
+    let mut len = 0usize;
+    let mut flags = RunFlags::NONE;
+    let mut link_idx = NO_LINK;
+    for &i in active {
         let s = spans[i];
         flags = flags.union(s.flags);
-        if s.depth >= best_depth {
-            best_depth = s.depth;
-            best_idx = i;
+        if s.link_idx != NO_LINK {
+            link_idx = s.link_idx;
+        }
+        let key = (s.depth, i);
+        let mut pos = len.min(3);
+        if len < 4 {
+            len += 1;
+        } else if key < (ordered[3].0, ordered[3].1) {
+            continue;
+        }
+        while pos > 0 && key > (ordered[pos - 1].0, ordered[pos - 1].1) {
+            ordered[pos] = ordered[pos - 1];
+            pos -= 1;
+        }
+        ordered[pos] = (s.depth, i, s.face);
+    }
+    let mut faces = [ordered[0].2; 4];
+    let mut face_len = 0u8;
+    for &(_, _, f) in &ordered[..len] {
+        if !faces[..usize::from(face_len)].contains(&f) {
+            faces[usize::from(face_len)] = f;
+            face_len += 1;
         }
     }
-    (spans[best_idx].face, flags)
+    OrgRun { start, end, face: faces[0], faces, face_len, flags, link_idx }
 }

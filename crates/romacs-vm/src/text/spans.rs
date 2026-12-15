@@ -45,7 +45,7 @@ impl TextBody {
         self.invalidate_positions();
         let mut len = self.len_bytes() + bytes.iter().map(ExactSizeIterator::len).sum::<usize>();
         for span in spans {
-            self.edit_derived(span.chars.start, span.chars.end, 0);
+            self.edit_derived(span.chars.start..span.chars.end, 0, span.bytes.start..span.bytes.end, 0);
             len -= span.bytes.len();
             self.edits.record(span.bytes.start, 0, len);
             self.unshown.charge(span.bytes.len());

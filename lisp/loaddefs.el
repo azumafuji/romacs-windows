@@ -18341,6 +18341,52 @@ With a numeric prefix, show all headlines up to that level.
 (register-definition-prefixes "org-romacs" '("org-romacs-"))
 
 
+;;; Generated autoloads from org/org-romacs-engine.el
+
+(defvar org-romacs-native-engine t
+"When non-nil, accelerate Org-mode with Romacs's native Rust engine.
+Controls native fontification, O(log N) heading navigation and queries,
+zero-hook typing when the Elisp element cache is empty, and fast local
+`org-element-at-point' / `org-element-context' / `org-element-parse-buffer'.")
+(custom-autoload 'org-romacs-native-engine "org-romacs-engine" t)
+(autoload 'org-romacs-engine--active-p "org-romacs-engine"
+"Return non-nil when the native Rust Org engine is eligible in current buffer.")
+(autoload 'org-romacs-engine--setup-font-lock "org-romacs-engine"
+"Install native Org font-lock region function when eligible.")
+(autoload 'org-romacs-engine--fontify-region "org-romacs-engine"
+"Fontify Org region BEG..END via Rust, falling back to default font-lock.
+
+(fn BEG END &optional LOUDLY)")
+(autoload 'org-romacs-engine--skip-cache-hooks-p "org-romacs-engine"
+"Return non-nil when Elisp cache change hooks can be skipped in O(1).")
+(autoload 'org-romacs-engine--at-point "org-romacs-engine"
+"Native fast path for `org-element-at-point' at EPOM.
+Return `fallback' when CACHED-ONLY or ineligible.
+
+(fn EPOM CACHED-ONLY)")
+(autoload 'org-romacs-engine--context "org-romacs-engine"
+"Native fast path for `org-element-context'; return `fallback' if ineligible.
+
+(fn ELEMENT)")
+(autoload 'org-romacs-engine--parse-buffer "org-romacs-engine"
+"Native fast path for `org-element-parse-buffer' at GRANULARITY.
+Return `fallback' when VISIBLE-ONLY or ineligible; KEEP-DEFERRED keeps thunks.
+
+(fn GRANULARITY VISIBLE-ONLY KEEP-DEFERRED)")
+(autoload 'org-romacs-engine--up-heading-safe "org-romacs-engine"
+"Native O(log N) implementation of `org-up-heading-safe'.")
+(autoload 'org-romacs-engine--end-of-subtree "org-romacs-engine"
+"Native O(log N) implementation of `org-end-of-subtree' (when ELEMENT is nil).
+
+(fn &optional INVISIBLE-OK TO-HEADING)")
+(autoload 'org-romacs-engine--cache-map "org-romacs-engine"
+"Native Rust fast path for headline `org-element-cache-map'.
+Returns `(:done . RESULT)' when handled, or nil to fall back to Elisp.
+
+(fn FUNC GRANULARITY RESTRICT-ELEMENTS NEXT-RE FAIL-RE FROM-POS TO-POS AFTER-ELEMENT LIMIT-COUNT NARROW)")
+(register-definition-prefixes "org-romacs-engine" '("org-romacs-engine--"))
+
+
 ;;; Generated autoloads from org/org-src.el
 
 (register-definition-prefixes "org-src" '("org-"))

@@ -160,18 +160,21 @@ impl Index {
     }
 
     /// Document length in bytes as of the last edit/sync.
+    #[cfg(test)]
     #[inline]
     pub(crate) fn len_bytes(&self) -> usize {
         self.len
     }
 
     /// Total number of structural anchors (headlines + top-level blocks).
+    #[cfg(test)]
     #[inline]
     pub(crate) fn anchor_count(&self) -> usize {
         if self.anchors.is_empty() { 0 } else { self.anchors.len() }
     }
 
     /// Total number of Org headlines in O(1) via root monoid summary.
+    #[cfg(test)]
     #[inline]
     pub(crate) fn heading_count(&self) -> u32 {
         self.anchors.summary().heading_count
@@ -279,6 +282,7 @@ impl Index {
     }
 
     /// Convenience wrapper over [`Self::sync`] for a contiguous byte slice.
+    #[cfg(test)]
     pub(crate) fn sync_slice(&mut self, bytes: &[u8]) -> Option<Range<usize>> {
         self.sync(bytes.len(), &mut |range, visit| {
             let _ = visit(&bytes[range]);

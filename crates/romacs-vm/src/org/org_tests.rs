@@ -567,7 +567,7 @@ fn fontify_runs_covers_all_faces_flags_and_disjoint_invariant() {
     assert!(res.runs.iter().any(|r| r.face == FaceKind::Priority));
     assert!(res.runs.iter().any(|r| r.face == FaceKind::Tag));
     assert!(res.runs.iter().any(|r| r.face == FaceKind::CheckboxStatisticsDone));
-    assert!(res.runs.iter().any(|r| r.face == FaceKind::Bold && r.flags.contains(RunFlags::INVISIBLE_ORG_LINK)));
+    assert!(res.runs.iter().any(|r| r.face == FaceKind::Bold && r.flags.contains(RunFlags::INVISIBLE_EMPHASIS)));
     assert!(res.runs.iter().any(|r| r.face == FaceKind::Link && r.flags.contains(RunFlags::INVISIBLE_ORG_LINK)));
     assert!(res.runs.iter().any(|r| r.face == FaceKind::Drawer));
     assert!(res.runs.iter().any(|r| r.face == FaceKind::PropertyValue));

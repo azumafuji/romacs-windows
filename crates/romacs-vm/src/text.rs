@@ -131,6 +131,10 @@ pub struct TextBody {
     /// of it (`crate::markdown::Index`), which every change edits.
     // CELL(Plain)
     pub(crate) markdown: std::cell::RefCell<crate::markdown::Index>,
+    /// The Org-mode structural index of this text, empty until Org asks for
+    /// it (`crate::org::Index`), which every change edits in byte offsets.
+    // CELL(Plain)
+    pub(crate) org: std::cell::RefCell<crate::org::Index>,
     /// The spell checking of this text (`crate::spell`), off until a
     /// language is set, which every change edits. A copy keeps the
     /// languages and checks anew (`SpellText::copied`).
@@ -154,6 +158,7 @@ impl TextBody {
             unshown: Unshown::default(),
             syntax: std::cell::RefCell::default(),
             markdown: std::cell::RefCell::new(crate::markdown::Index::default()),
+            org: std::cell::RefCell::new(crate::org::Index::default()),
             spell: std::cell::RefCell::default(),
         }
     }
