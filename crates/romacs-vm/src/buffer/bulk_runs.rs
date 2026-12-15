@@ -680,7 +680,7 @@ impl Vm {
                 batch.push_run_iter(start..end, slice.iter().map(|&(ki, vi)| (keys[usize::from(ki)], vals[usize::from(vi)])));
             }
         }
-        let t0 = std::time::Instant::now();
+        let t0 = crate::host::monotonic();
         let changed = self.write_silent_prop_runs(buffer, region, &clear, &batch).map_err(|f| self.map_test_fault(f))?;
         let elapsed = t0.elapsed();
         let _ = batch.len();

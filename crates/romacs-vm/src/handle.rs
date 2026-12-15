@@ -697,11 +697,12 @@ mod tests {
         };
         vm.collect_garbage();
         assert_eq!(shape(take(&mut vm)), "(0 (explicit MS nil nil T OBJECTS BYTES LATE))");
-        vm.set_host_input(Some(Box::new(KeyAfter(usize::MAX))));
+        let seen = std::rc::Rc::new(std::cell::Cell::new(0));
+        vm.set_host_input(Some(Box::new(Looks(seen.clone()))));
         assert!(vm.collect_garbage_until_key());
         assert_eq!(shape(take(&mut vm)), "(0 (idle MS nil nil T OBJECTS BYTES LATE))");
         // The key arrives after the last point the collection gives way.
-        vm.set_host_input(Some(Box::new(KeyAfter(2))));
+        vm.set_host_input(Some(Box::new(KeyAfter(seen.get()))));
         assert!(vm.collect_garbage_until_key());
         assert_eq!(shape(take(&mut vm)), "(0 (idle MS key nil T OBJECTS BYTES LATE))");
         vm.set_host_input(None);
