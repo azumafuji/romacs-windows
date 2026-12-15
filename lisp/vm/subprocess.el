@@ -168,15 +168,81 @@ default filter of a unibyte buffer decodes as raw text."
 (defun make-process (&rest args)
   "Start a program in a subprocess.  Return the process object for it.
 GNU process.c Fmake_process."
-  (if (null args)
-      nil
+  (when args
     (romacs--check-keyword-args args)
-    (let* ((contact args)
-           (file-handler (and (plist-get contact :file-handler)
-                              (find-file-name-handler default-directory 'make-process))))
-      (if file-handler
-          (apply file-handler 'make-process contact)
-        (romacs--make-process contact)))))
+    (let ((handler (and (plist-get args :file-handler)
+                        (find-file-name-handler default-directory 'make-process))))
+      (if handler
+          (apply handler 'make-process args)
+        (romacs--make-process args)))))
+
+(defun romacs--child-stderr (stderr program name noquery)
+  "Check PROGRAM and return the pipe for STDERR, creating it for a buffer."
+  (when program
+    (or (stringp program) (signal 'wrong-type-argument (list 'stringp program))))
+  (cond ((processp stderr)
+         (unless (eq (process-type stderr) 'pipe) (error "Process is not a pipe process"))
+         stderr)
+        (stderr
+         (or (stringp program) (signal 'wrong-type-argument (list 'stringp program)))
+         (make-pipe-process :name (concat name " stderr")
+                            :buffer (get-buffer-create stderr) :noquery (and noquery t)))))
+
+(defun romacs--set-child-connection (proc contact stderr)
+  (let ((stop (plist-get contact :stop)))
+    (when stop (signal 'wrong-type-argument (list 'null stop))))
+  (let ((type (plist-get contact :connection-type)))
+    (if (consp type)
+        (progn
+          (romacs--proc-set proc 'pty-in (romacs--pty-from-symbol (car type)))
+          (romacs--proc-set proc 'pty-out (romacs--pty-from-symbol (cdr type))))
+      (let ((pty (romacs--pty-from-symbol type)))
+        (romacs--proc-set proc 'pty-in pty)
+        (romacs--proc-set proc 'pty-out pty))))
+  (when stderr (romacs--proc-set proc 'stderrproc stderr)))
+
+(defun romacs--set-child-coding (proc coding name buffer command program)
+  "Resolve missing halves of CODING from one start-process lookup."
+  (let ((systems t)
+        (decode (cond ((consp coding) (car coding)) (coding) (coding-system-for-read))))
+    (unless decode
+      (when program
+        (setq systems (apply #'find-operation-coding-system 'start-process name buffer command)))
+      (setq decode (if (consp systems) (car systems) (car-safe default-process-coding-system))))
+    (romacs--proc-set proc 'decode decode)
+    (let ((encode (cond ((consp coding) (cdr coding)) (coding) (coding-system-for-write))))
+      (unless encode
+        (when (and (eq systems t) program)
+          (setq systems (apply #'find-operation-coding-system 'start-process name buffer command)))
+        (setq encode (if (consp systems) (cdr systems) (cdr-safe default-process-coding-system))))
+      (romacs--proc-set proc 'encode encode)))
+  (romacs--proc-set proc 'inherit-coding (and buffer inherit-process-coding-system)))
+
+(defun romacs--start-child (proc program command current-dir stderr)
+  "Start PROGRAM with COMMAND's arguments, or open a pty alone."
+  (let (argv arg-encoding)
+    (when program
+      (let ((path (if (file-name-absolute-p program)
+                      (progn
+                        (when (file-directory-p program)
+                          (error "Specified program for new process is a directory"))
+                        program)
+                    (expand-file-name (romacs--find-program program) default-directory))))
+        (setq argv (list (romacs--encode-file (romacs--remove-slash-colon path)))))
+      (dolist (arg (cdr command))
+        (or (stringp arg) (signal 'wrong-type-argument (list 'stringp arg)))
+        (when (multibyte-string-p arg)
+          (unless arg-encoding
+            (setq arg-encoding (romacs--complement-process-encoding-system
+                                (romacs--proc-get proc 'encode))))
+          (let ((last-coding-system-used nil))
+            (setq arg (encode-coding-string arg arg-encoding t))))
+        (push arg argv)))
+    (romacs--setup-process-coding-systems proc)
+    (if program
+        (romacs--proc-spawn proc (nreverse argv) (romacs--environment-block current-dir)
+                            (romacs--encode-file current-dir) stderr)
+      (romacs--proc-pty proc))))
 
 (defun romacs--make-process (contact)
   (let* ((buffer (plist-get contact :buffer))
@@ -184,22 +250,10 @@ GNU process.c Fmake_process."
          (current-dir (romacs--current-directory))
          (name (romacs--required-string-keyword contact :name))
          (command (plist-get contact :command))
-         (program (if (consp command) (car command) nil))
-         (query-on-exit (null (plist-get contact :noquery)))
-         (xstderr (plist-get contact :stderr))
-         (stderrproc nil)
-         proc)
-    (if program (or (stringp program) (signal 'wrong-type-argument (list 'stringp program))))
-    (cond ((processp xstderr)
-           (if (not (eq (process-type xstderr) 'pipe))
-               (error "Process is not a pipe process"))
-           (setq stderrproc xstderr))
-          (xstderr
-           (or (stringp program) (signal 'wrong-type-argument (list 'stringp program)))
-           (setq stderrproc (make-pipe-process :name (concat name " stderr")
-                                               :buffer (get-buffer-create xstderr)
-                                               :noquery (if query-on-exit nil t)))))
-    (setq proc (romacs--proc-make name))
+         (program (car-safe command))
+         (noquery (plist-get contact :noquery))
+         (stderr (romacs--child-stderr (plist-get contact :stderr) program name noquery))
+         (proc (romacs--proc-make name)))
     (unwind-protect
         (progn
           (romacs--proc-set proc 'childp t)
@@ -208,273 +262,181 @@ GNU process.c Fmake_process."
           (romacs--proc-set proc 'sentinel (or (plist-get contact :sentinel) 'internal-default-process-sentinel))
           (romacs--proc-set proc 'filter (or (plist-get contact :filter) 'internal-default-process-filter))
           (romacs--proc-set proc 'command (copy-sequence command))
-          (if (not query-on-exit) (romacs--proc-set proc 'kill-without-query t))
-          (let ((stop (plist-get contact :stop)))
-            (if stop (signal 'wrong-type-argument (list 'null stop))))
-          (let ((type (plist-get contact :connection-type)))
-            (if (consp type)
-                (progn (romacs--proc-set proc 'pty-in (romacs--pty-from-symbol (car type)))
-                       (romacs--proc-set proc 'pty-out (romacs--pty-from-symbol (cdr type))))
-              (let ((pty (romacs--pty-from-symbol type)))
-                (romacs--proc-set proc 'pty-in pty)
-                (romacs--proc-set proc 'pty-out pty))))
-          (if stderrproc (romacs--proc-set proc 'stderrproc stderrproc))
+          (when noquery (romacs--proc-set proc 'kill-without-query t))
+          (romacs--set-child-connection proc contact stderr)
           (romacs--update-process-mark proc)
-          (let ((coding-systems t)
-                (tem (plist-get contact :coding))
-                (val nil))
-            (setq val (if tem (if (consp tem) (car tem) tem) coding-system-for-read))
-            (if (null val)
-                (progn
-                  (if program
-                      (setq coding-systems
-                            (apply #'find-operation-coding-system 'start-process name buffer command)))
-                  (cond ((consp coding-systems) (setq val (car coding-systems)))
-                        ((consp default-process-coding-system)
-                         (setq val (car default-process-coding-system))))))
-            (romacs--proc-set proc 'decode val)
-            (setq val (if tem (if (consp tem) (cdr tem) tem) coding-system-for-write))
-            (if (null val)
-                (progn
-                  (if (and (eq coding-systems t) program)
-                      (setq coding-systems
-                            (apply #'find-operation-coding-system 'start-process name buffer command)))
-                  (cond ((consp coding-systems) (setq val (cdr coding-systems)))
-                        ((consp default-process-coding-system)
-                         (setq val (cdr default-process-coding-system))))))
-            (romacs--proc-set proc 'encode val))
-          (romacs--proc-set proc 'inherit-coding (and buffer inherit-process-coding-system))
-          (if program
-              (let ((path nil) (argv nil) (arg-encoding nil))
-                (if (not (file-name-absolute-p program))
-                    (setq path (expand-file-name (romacs--find-program program) default-directory))
-                  (if (file-directory-p program)
-                      (error "Specified program for new process is a directory"))
-                  (setq path program))
-                (setq path (romacs--remove-slash-colon path))
-                (setq argv (list (romacs--encode-file path)))
-                (dolist (arg (cdr command))
-                  (or (stringp arg) (signal 'wrong-type-argument (list 'stringp arg)))
-                  (if (multibyte-string-p arg)
-                      (progn
-                        (if (null arg-encoding)
-                            (setq arg-encoding (romacs--complement-process-encoding-system
-                                                (romacs--proc-get proc 'encode))))
-                        (setq arg (let ((last-coding-system-used nil))
-                                    (encode-coding-string arg arg-encoding t)))))
-                  (setq argv (cons arg argv)))
-                (romacs--setup-process-coding-systems proc)
-                (romacs--proc-spawn proc (nreverse argv)
-                                    (romacs--environment-block current-dir)
-                                    (romacs--encode-file current-dir) stderrproc))
-            (romacs--setup-process-coding-systems proc)
-            (romacs--proc-pty proc)))
+          (romacs--set-child-coding proc (plist-get contact :coding) name buffer command program)
+          (romacs--start-child proc program command current-dir stderr))
       ;; start_process_unwind: a process that did not start is removed.
       (let ((pid (or (process-id proc) 0)))
-        (if (and (<= pid 0) (/= pid -2))
-            (romacs--proc-remove proc))))
+        (when (and (<= pid 0) (/= pid -2)) (romacs--proc-remove proc))))
     proc))
+
+(defun romacs--set-stream-contact (proc type contact)
+  (romacs--proc-set proc 'childp contact)
+  (romacs--proc-set proc 'plist (copy-sequence (plist-get contact :plist)))
+  (romacs--proc-set proc 'type type))
+
+(defun romacs--set-stream-flags (proc contact)
+  (when (plist-get contact :noquery) (romacs--proc-set proc 'kill-without-query t))
+  (when (plist-get contact :stop) (romacs--proc-set proc 'command t)))
+
+(defun romacs--set-stream-coding (proc contact buffer &optional name host service)
+  "Set coding for a pipe or socket.  An explicit pair keeps its nil halves.
+Only an Internet socket looks up the service's coding systems."
+  (let ((coding (plist-get contact :coding)) (systems t))
+    (romacs--proc-set
+     proc 'decode
+     (cond ((consp coding) (car coding))
+           (coding)
+           (coding-system-for-read)
+           ((if buffer (buffer-local-value 'enable-multibyte-characters buffer)
+              (default-value 'enable-multibyte-characters))
+            (setq systems (and host service
+                               (find-operation-coding-system 'open-network-stream name buffer host service)))
+            (if (consp systems) (car systems) (car-safe default-process-coding-system)))))
+    (romacs--proc-set
+     proc 'encode
+     (cond ((consp coding) (cdr coding))
+           (coding)
+           (coding-system-for-write)
+           (enable-multibyte-characters
+            (when (eq systems t)
+              (setq systems (and host service
+                                 (find-operation-coding-system 'open-network-stream name buffer host service))))
+            (if (consp systems) (cdr systems) (cdr-safe default-process-coding-system)))))))
 
 (defun make-pipe-process (&rest args)
   "Create and return a bidirectional pipe process.
 GNU process.c Fmake_pipe_process."
-  (if (null args)
-      nil
+  (when args
     (romacs--check-keyword-args args)
-    (let* ((contact args)
-           (name (romacs--required-string-keyword contact :name))
+    (let* ((name (romacs--required-string-keyword args :name))
            (proc (romacs--proc-make name))
-           (done nil))
+           done)
       (unwind-protect
-          (let ((buffer (let ((member (plist-member contact :buffer)))
-                          (if member (car (cdr member)) name))))
+          (let* ((member (plist-member args :buffer))
+                 (buffer (if member (car (cdr member)) name)))
             (romacs--proc-pipe proc)
-            (if buffer (setq buffer (get-buffer-create buffer)))
+            (when buffer (setq buffer (get-buffer-create buffer)))
             (romacs--proc-set proc 'buffer buffer)
-            (romacs--proc-set proc 'childp contact)
-            (romacs--proc-set proc 'plist (copy-sequence (plist-get contact :plist)))
-            (romacs--proc-set proc 'type 'pipe)
-            (romacs--proc-set proc 'sentinel (or (plist-get contact :sentinel) 'internal-default-process-sentinel))
-            (romacs--proc-set proc 'filter (or (plist-get contact :filter) 'internal-default-process-filter))
-            (if (plist-get contact :noquery) (romacs--proc-set proc 'kill-without-query t))
-            (if (plist-get contact :stop) (romacs--proc-set proc 'command t))
-            (if (and (not (eq (process-command proc) t))
-                     (not (eq (process-filter proc) t)))
-                (romacs--proc-set proc 'reading t))
+            (romacs--set-stream-contact proc 'pipe args)
+            (romacs--proc-set proc 'sentinel (or (plist-get args :sentinel) 'internal-default-process-sentinel))
+            (romacs--proc-set proc 'filter (or (plist-get args :filter) 'internal-default-process-filter))
+            (romacs--set-stream-flags proc args)
+            (unless (or (eq (process-command proc) t) (eq (process-filter proc) t))
+              (romacs--proc-set proc 'reading t))
             (romacs--update-process-mark proc)
-            (let ((tem (plist-get contact :coding)) (val nil))
-              (setq val (cond (tem (if (consp tem) (car tem) tem))
-                              (coding-system-for-read coding-system-for-read)
-                              ((if buffer
-                                   (not (buffer-local-value 'enable-multibyte-characters buffer))
-                                 (not (default-value 'enable-multibyte-characters)))
-                               nil)
-                              ((consp default-process-coding-system)
-                               (car default-process-coding-system))))
-              (romacs--proc-set proc 'decode val)
-              (setq val (cond (tem (if (consp tem) (cdr tem) tem))
-                              (coding-system-for-write coding-system-for-write)
-                              ((not enable-multibyte-characters) nil)
-                              ((consp default-process-coding-system)
-                               (cdr default-process-coding-system))))
-              (romacs--proc-set proc 'encode val))
+            (romacs--set-stream-coding proc args buffer)
             (romacs--setup-process-coding-systems proc)
             (setq done t))
-        (if (not done) (romacs--proc-remove proc)))
+        (unless done (romacs--proc-remove proc)))
       proc)))
 
 (defun romacs--network-service (service)
   "The TCP port SERVICE names: t for any, an integer, or a numeric string."
-  (cond ((eq service t) 0)
-        ((integerp service) service)
-        ((stringp service)
-         (if (and (> (length service) 0)
-                  (let ((digits t) (i 0))
-                    (while (and digits (< i (length service)))
-                      (if (not (and (>= (aref service i) ?0) (<= (aref service i) ?9))) (setq digits nil))
-                      (setq i (1+ i)))
-                    digits))
-             (string-to-number service)
-           ;; getservbyname: Romacs resolves numeric services only (VM2-PROC1).
-           (error "VM2 resolves only numeric network services: %s" service)))
-        (t (signal 'wrong-type-argument (list 'stringp service)))))
+  (let (port)
+    (cond ((eq service t) (setq port 0))
+          ((integerp service) (setq port service))
+          ((stringp service)
+           (let ((i 0))
+             (while (and (< i (length service)) (<= ?0 (aref service i) ?9))
+               (setq i (1+ i)))
+             (unless (and (> i 0) (= i (length service)))
+               (error "VM2 resolves only numeric network services: %s" service)))
+           (setq port (string-to-number service)))
+          (t (signal 'wrong-type-argument (list 'stringp service))))
+    (unless (and (<= 0 port) (< port 65536))
+      (signal 'error (list (format "Unknown service: %s" service))))
+    port))
+
+(defun romacs--network-family (contact address)
+  "An explicit ADDRESS names a local socket, regardless of CONTACT's family."
+  (cond ((stringp address) 'local)
+        (address (error "VM2 network processes take only a local socket's path as :local or :remote"))
+        (t (let ((family (plist-get contact :family)))
+             (cond ((memq family '(nil local ipv4 ipv6)) family)
+                   ((integerp family) (error "VM2 network processes do not support numeric address families"))
+                   (t (error "Unknown address family")))))))
+
+(defun romacs--network-host (host family)
+  (cond ((or (eq host 'local) (and (null host) (not (eq family 'local))))
+         (if (eq family 'ipv6) "::1" "127.0.0.1"))
+        ((or (null host) (stringp host)) host)
+        (t (signal 'wrong-type-argument (list 'stringp host)))))
+
+(defun romacs--configure-network-process (proc contact buffer sentinel filter)
+  (romacs--set-stream-contact proc 'network contact)
+  (romacs--proc-set proc 'buffer buffer)
+  (romacs--proc-set proc 'sentinel (or sentinel 'internal-default-process-sentinel))
+  (romacs--proc-set proc 'filter (or filter 'internal-default-process-filter))
+  (romacs--proc-set proc 'log (plist-get contact :log))
+  (romacs--set-stream-flags proc contact))
+
+(defun romacs--network-opened (proc contact server nowait port addresses)
+  "Record the socket's ADDRESSES and initial status, before the first wait.
+An immediate failure of a :nowait connection runs no sentinel."
+  (let ((failed (eq (car-safe addresses) 'failed))
+        (local (nth 0 addresses))
+        (remote (nth 1 addresses)))
+    (when (and addresses server (eql port 0))
+      (setq contact (plist-put contact :service (nth 2 addresses))))
+    (unless failed
+      (unless server (setq contact (plist-put contact :remote remote)))
+      (setq contact (plist-put contact :local local)))
+    (romacs--proc-set proc 'childp contact)
+    (when server (romacs--proc-set proc 'status 'listen))
+    (romacs--update-process-mark proc)
+    (cond (failed (romacs--proc-set proc 'status (list 'failed (cdr addresses))))
+          (nowait (romacs--proc-set proc 'status (list 'connect)))
+          (t (romacs--proc-set proc 'reading
+                               (or (and (not (eq (process-filter proc) t))
+                                        (not (eq (process-command proc) t)))
+                                   (and server (null (process-command proc)))))))
+    (romacs--setup-process-coding-systems proc)
+    (when (and (not failed) (not server) (plist-get contact :tls-parameters))
+      (romacs--boot-tls-parameters proc))))
 
 (defun make-network-process (&rest args)
   "Create and return a network server or client process.
 GNU process.c Fmake_network_process, for TCP and local stream sockets."
-  (if (null args)
-      nil
+  (when args
     (romacs--check-keyword-args args)
-    (let* ((contact args)
-           (type (plist-get contact :type)))
-      (if type (error "Unsupported connection type"))
-      (let* ((name (romacs--required-string-keyword contact :name))
-             (buffer (plist-get contact :buffer))
-             (filter (plist-get contact :filter))
-             (sentinel (plist-get contact :sentinel))
-             (server (plist-get contact :server))
-             (nowait (plist-get contact :nowait))
-             (address (plist-get contact (if server :local :remote)))
-             (family nil)
-             (service nil)
-             (host nil)
-             (port nil)
-             proc)
-        (if (and server nowait) (error "`:server' is incompatible with `:nowait'"))
-        (or (listp (plist-get contact :tls-parameters))
-            (signal 'wrong-type-argument (list 'listp (plist-get contact :tls-parameters))))
-        ;; :use-external-socket names the socket a daemon was started
-        ;; with; there is none, so it is nil, as in GNU without one.
-        (cond
-         ;; :local ADDRESS or :remote ADDRESS: a string is a local socket's
-         ;; path, and :host and :service are ignored.
-         ((stringp address) (setq family 'local))
-         (address (error "VM2 network processes take only a local socket's path as :local or :remote"))
-         (t
-          (setq family (let ((spec (plist-get contact :family)))
-                         (cond ((null spec) nil)
-                               ((eq spec 'local) 'local)
-                               ((eq spec 'ipv4) 'ipv4)
-                               ((eq spec 'ipv6) 'ipv6)
-                               ((integerp spec)
-                                (error "VM2 network processes do not support numeric address families"))
-                               (t (error "Unknown address family")))))
-          (setq service (plist-get contact :service)
-                host (plist-get contact :host))
-          (cond ((null host) (if (not (eq family 'local)) (setq host (if (eq family 'ipv6) "::1" "127.0.0.1"))))
-                ((eq host 'local) (setq host (if (eq family 'ipv6) "::1" "127.0.0.1")))
-                ((not (stringp host)) (signal 'wrong-type-argument (list 'stringp host))))
-          (if (eq family 'local)
-              (progn
-                (if host
-                    (progn (message ":family local ignores the :host property")
-                           (setq contact (plist-put contact :host nil) host nil)))
-                (or (stringp service) (signal 'wrong-type-argument (list 'stringp service)))
-                (if (and (not server) (<= 108 (string-bytes service))) (error "Service name too long"))
-                (setq address service))
-            (setq port (romacs--network-service service))
-            (if (not (and (<= 0 port) (< port 65536)))
-                (signal 'error (list (format "Unknown service: %s" service)))))))
-        (if buffer (setq buffer (get-buffer-create buffer)))
-        (setq proc (romacs--proc-make name))
-        (let ((done nil))
+    (when (plist-get args :type) (error "Unsupported connection type"))
+    (let* ((name (romacs--required-string-keyword args :name))
+           (buffer (plist-get args :buffer))
+           (filter (plist-get args :filter))
+           (sentinel (plist-get args :sentinel))
+           (server (plist-get args :server))
+           (nowait (plist-get args :nowait))
+           (address (plist-get args (if server :local :remote))))
+      (when (and server nowait) (error "`:server' is incompatible with `:nowait'"))
+      (or (listp (plist-get args :tls-parameters))
+          (signal 'wrong-type-argument (list 'listp (plist-get args :tls-parameters))))
+      (let* ((family (romacs--network-family args address))
+             (service (unless address (plist-get args :service)))
+             (host (unless address (romacs--network-host (plist-get args :host) family)))
+             (port (unless (eq family 'local) (romacs--network-service service))))
+        (when (and (eq family 'local) (not address))
+          (when host
+            (message ":family local ignores the :host property")
+            (setq args (plist-put args :host nil) host nil))
+          (or (stringp service) (signal 'wrong-type-argument (list 'stringp service)))
+          (when (and (not server) (<= 108 (string-bytes service))) (error "Service name too long"))
+          (setq address service))
+        (when buffer (setq buffer (get-buffer-create buffer)))
+        (let ((proc (romacs--proc-make name)) done)
           (unwind-protect
               (progn
-                (romacs--proc-set proc 'childp contact)
-                (romacs--proc-set proc 'plist (copy-sequence (plist-get contact :plist)))
-                (romacs--proc-set proc 'type 'network)
-                (romacs--proc-set proc 'buffer buffer)
-                (romacs--proc-set proc 'sentinel (or sentinel 'internal-default-process-sentinel))
-                (romacs--proc-set proc 'filter (or filter 'internal-default-process-filter))
-                (romacs--proc-set proc 'log (plist-get contact :log))
-                (if (plist-get contact :noquery) (romacs--proc-set proc 'kill-without-query t))
-                (if (plist-get contact :stop) (romacs--proc-set proc 'command t))
-                (romacs--set-network-socket-coding-system proc host service name)
-                ;; connect_network_socket.
-                (let* ((addresses (romacs--proc-network proc server nowait host (or address port) family contact))
-                       (failed (eq (car-safe addresses) 'failed))
-                       (local (nth 0 addresses))
-                       (remote (nth 1 addresses)))
-                  (if (and addresses server (eql port 0))
-                      (setq contact (plist-put contact :service (nth 2 addresses))))
-                  (if (not failed)
-                      (progn
-                        (setq contact (plist-put contact (if server :local :remote) (if server local remote)))
-                        (if (not server) (setq contact (plist-put contact :local local)))))
-                  (romacs--proc-set proc 'childp contact)
-                  (if server (romacs--proc-set proc 'status 'listen))
-                  (romacs--update-process-mark proc)
-                  ;; A :nowait connection is (connect) until the wait
-                  ;; sees its nonblocking connect finish; one that failed
-                  ;; at once is (failed ERROR), with no sentinel, as GNU's.
-                  (cond
-                   (failed (romacs--proc-set proc 'status (list 'failed (cdr addresses))))
-                   (nowait (romacs--proc-set proc 'status (list 'connect)))
-                   (t
-                    (romacs--proc-set proc 'reading
-                                      (or (and (not (eq (process-filter proc) t))
-                                               (not (eq (process-command proc) t)))
-                                          (and server (null (process-command proc)))))))
-                  (romacs--setup-process-coding-systems proc)
-                  (if (and (not failed) (not server) (plist-get contact :tls-parameters))
-                      (romacs--boot-tls-parameters proc)))
+                (romacs--configure-network-process proc args buffer sentinel filter)
+                (romacs--set-stream-coding proc (romacs--proc-get proc 'childp) (process-buffer proc)
+                                           name host service)
+                (romacs--network-opened
+                 proc args server nowait port
+                 (romacs--proc-network proc server nowait host (or address port) family args))
                 (setq done t))
-            (if (not done) (romacs--proc-remove proc))))
-        proc))))
-
-(defun romacs--set-network-socket-coding-system (proc host service name)
-  "set_network_socket_coding_system."
-  (let* ((contact (romacs--proc-get proc 'childp))
-         (buffer (process-buffer proc))
-         (tem (plist-get contact :coding))
-         (coding-systems t)
-         (val nil))
-    (setq val
-          (cond (tem (if (consp tem) (car tem) tem))
-                (coding-system-for-read coding-system-for-read)
-                ((if buffer
-                     (not (buffer-local-value 'enable-multibyte-characters buffer))
-                   (not (default-value 'enable-multibyte-characters)))
-                 nil)
-                (t
-                 (setq coding-systems
-                       (if (or (null host) (null service)) nil
-                         (find-operation-coding-system 'open-network-stream name buffer host service)))
-                 (cond ((consp coding-systems) (car coding-systems))
-                       ((consp default-process-coding-system) (car default-process-coding-system))))))
-    (romacs--proc-set proc 'decode val)
-    (setq val
-          (cond (tem (if (consp tem) (cdr tem) tem))
-                (coding-system-for-write coding-system-for-write)
-                ((not enable-multibyte-characters) nil)
-                (t
-                 (if (eq coding-systems t)
-                     (setq coding-systems
-                           (if (or (null host) (null service)) nil
-                             (find-operation-coding-system 'open-network-stream name buffer host service))))
-                 (cond ((consp coding-systems) (cdr coding-systems))
-                       ((consp default-process-coding-system) (cdr default-process-coding-system))))))
-    (romacs--proc-set proc 'encode val)))
+            (unless done (romacs--proc-remove proc)))
+          proc)))))
 
 (defun format-network-address (address &optional omit-port)
   "Convert network ADDRESS from internal format to a string.
@@ -511,54 +473,56 @@ systems and set them up (setup_process_coding_systems)."
                     (and buffer (romacs--proc-get server 'inherit-coding)))
   (romacs--setup-process-coding-systems proc))
 
+(defun romacs--client-contact (server host service remote local)
+  "Copy SERVER's contact and substitute its client's addresses."
+  (let ((contact (copy-sequence (romacs--proc-get server 'childp))))
+    (setq contact (plist-put contact :server nil))
+    (setq contact (plist-put contact :host host))
+    (when service (setq contact (plist-put contact :service service)))
+    (setq contact (plist-put contact :remote remote))
+    (if local (plist-put contact :local local) contact)))
+
+(defun romacs--open-server-client (server accepted)
+  "Attach ACCEPTED to a process, then tell SERVER's log and the new sentinel."
+  (let* ((connection (nth 0 accepted))
+         (host (nth 1 accepted))
+         (service (nth 2 accepted))
+         (remote (nth 3 accepted))
+         (local (nth 4 accepted))
+         (suffix (nth 5 accepted))
+         (filter (process-filter server))
+         (buffer (when (memq filter '(internal-default-process-filter t))
+                   (let ((base (if (process-buffer server)
+                                   (buffer-name (process-buffer server))
+                                 (process-name server))))
+                     (and base (get-buffer-create (concat base suffix))))))
+         (proc (romacs--proc-make (concat (process-name server) suffix))))
+    ;; An accepted client takes its server's lock (process.c:5116).
+    (set-process-thread proc (process-thread server))
+    (romacs--proc-set proc 'childp (romacs--client-contact server host service remote local))
+    (romacs--proc-set proc 'plist (copy-sequence (process-plist server)))
+    (romacs--proc-set proc 'type 'network)
+    (romacs--proc-set proc 'buffer buffer)
+    (romacs--proc-set proc 'sentinel (process-sentinel server))
+    (romacs--proc-set proc 'filter filter)
+    (romacs--frame-as server (romacs--proc-attach proc connection))
+    (romacs--proc-set proc 'status 'run)
+    (romacs--inherit-server-coding proc server buffer)
+    (let ((host-string (if (stringp host) host "-")))
+      (when (romacs--proc-get server 'log)
+        (funcall (romacs--proc-get server 'log) server proc (concat "accept from " host-string "\n")))
+      (romacs--exec-sentinel proc (concat "open from " host-string "\n")))))
+
 (defun romacs--server-accept-connection (server)
   "server_accept_connection: accept one client of SERVER."
   (let ((accepted (romacs--proc-accept server)))
     (cond
      ((null accepted) nil)
      ((eq (car accepted) 'error)
-      (if (romacs--proc-get server 'log)
-          (funcall (romacs--proc-get server 'log) server nil
-                   (concat "accept failed with code" (number-to-string (cdr accepted)) "\n"))))
-     (t
-      (let* ((connection (nth 0 accepted))
-             (host (nth 1 accepted))
-             (service (nth 2 accepted))
-             (remote (nth 3 accepted))
-             (local (nth 4 accepted))
-             (suffix (nth 5 accepted))
-             (filter (process-filter server))
-             (buffer nil)
-             (contact nil)
-             proc)
-        (if (or (eq filter 'internal-default-process-filter) (eq filter t))
-            (let ((base (if (process-buffer server)
-                            (buffer-name (process-buffer server))
-                          (process-name server))))
-              (if base (setq buffer (get-buffer-create (concat base suffix))))))
-        (setq proc (romacs--proc-make (concat (process-name server) suffix)))
-        ;; An accepted client takes its server's lock (process.c:5116).
-        (set-process-thread proc (process-thread server))
-        (setq contact (copy-sequence (romacs--proc-get server 'childp)))
-        (setq contact (plist-put contact :server nil))
-        (setq contact (plist-put contact :host host))
-        (if service (setq contact (plist-put contact :service service)))
-        (setq contact (plist-put contact :remote remote))
-        (if local (setq contact (plist-put contact :local local)))
-        (romacs--proc-set proc 'childp contact)
-        (romacs--proc-set proc 'plist (copy-sequence (process-plist server)))
-        (romacs--proc-set proc 'type 'network)
-        (romacs--proc-set proc 'buffer buffer)
-        (romacs--proc-set proc 'sentinel (process-sentinel server))
-        (romacs--proc-set proc 'filter filter)
-        (romacs--frame-as server (romacs--proc-attach proc connection))
-        (romacs--proc-set proc 'status 'run)
-        (romacs--inherit-server-coding proc server buffer)
-        (let ((host-string (if (stringp host) host "-")))
-          (if (romacs--proc-get server 'log)
-              (funcall (romacs--proc-get server 'log) server proc
-                       (concat "accept from " host-string "\n")))
-          (romacs--exec-sentinel proc (concat "open from " host-string "\n"))))))))
+      (when (romacs--proc-get server 'log)
+        (funcall (romacs--proc-get server 'log) server nil
+                 (concat "accept failed with code" (number-to-string (cdr accepted)) "\n"))))
+     (t (romacs--open-server-client server accepted)))))
 
 ;;;; Process state changes that run Lisp
 
@@ -775,7 +739,8 @@ wait, given PROC as SEND-PROC, ends once PROC can take more."
           (romacs--wait-reading-process-output 0.02 nil 0 nil proc)))))
 
 (defun process-send-string (process string)
-  "Send PROCESS the contents of STRING as input.  GNU process.c Fprocess_send_string.
+  "Send PROCESS the contents of STRING as input.
+GNU process.c Fprocess_send_string.
 As GNU's, it waits while PROCESS's channel is full (a command's turn parks
 there); `romacs-process-send-nowait' never waits."
   (or (stringp string) (signal 'wrong-type-argument (list 'stringp string)))
@@ -801,7 +766,8 @@ any send: call it on an accepted or connected one."
                       t)))
 
 (defun process-send-region (process start end)
-  "Send current contents of region as input to PROCESS.  GNU process.c Fprocess_send_region."
+  "Send current contents of region as input to PROCESS.
+GNU process.c Fprocess_send_region."
   (let ((proc (romacs--get-process process)))
     (if (eq (process-type proc) 'network) (romacs--wait-while-connecting proc))
     (romacs--send-process proc (buffer-substring-no-properties start end)))
@@ -1096,10 +1062,6 @@ time for keys, timers and redisplay between rounds."
 
 ;;;; Synchronous processes
 
-(defun romacs--signal-text (signal)
-  "callproc.c: strsignal (SIGNAL), decoded by `locale-coding-system'."
-  (romacs--signal-description signal))
-
 (defun call-process (program &optional infile destination display &rest args)
   "Call PROGRAM synchronously in separate process.
 GNU callproc.c Fcall_process."
@@ -1118,99 +1080,96 @@ GNU callproc.c Fcall_process."
     (romacs--call-process program (romacs--encode-file infile) destination display args
                           (cons program (cons infile (cons destination (cons display args)))))))
 
+(defun romacs--call-process-argument-coding (args all-args)
+  "Return (ENCODING . SYSTEMS) for ARGS, keeping the lookup for output.
+SYSTEMS is t until `find-operation-coding-system' sees ALL-ARGS."
+  (let ((systems t) must-encode coding)
+    (when args
+      (dolist (arg args) (or (stringp arg) (signal 'wrong-type-argument (list 'stringp arg))))
+      (dolist (arg args) (when (multibyte-string-p arg) (setq must-encode t)))
+      (setq coding (cond (coding-system-for-write)
+                         ((not must-encode) 'raw-text)
+                         (t (setq systems (apply #'find-operation-coding-system 'call-process all-args))
+                            (cdr-safe systems))))
+      (setq coding (romacs--complement-process-encoding-system coding))
+      (check-coding-system coding)
+      (unless (plist-get (coding-system-plist coding) :ascii-compatible-p)
+        (setq coding (coding-system-change-text-conversion coding 'raw-text))))
+    (cons coding systems)))
+
+(defun romacs--call-process-destination (destination)
+  "Resolve DESTINATION to (BUFFER ERROR-FILE OUTPUT-FILE).
+A nil ERROR-FILE discards standard error, t sends it with standard output."
+  (let ((buffer destination) (error-file t) output-file)
+    (when (and (consp buffer) (not (eq (car buffer) :file)))
+      (when (consp (cdr buffer))
+        (let ((file (car (cdr buffer))))
+          (setq error-file (if (or (null file) (eq file t)) file
+                             (expand-file-name file default-directory)))))
+      (setq buffer (car buffer)))
+    (cond ((and (consp buffer) (eq (car buffer) :file))
+           (let ((file (cdr buffer)))
+             (when (consp file) (setq file (car file)))
+             (or (stringp file) (signal 'wrong-type-argument (list 'stringp file)))
+             (setq output-file (expand-file-name file default-directory)
+                   buffer nil)))
+          ((not (or (null buffer) (eq buffer t) (integerp buffer)))
+           (setq buffer (or (get-buffer-create buffer)
+                            (signal 'wrong-type-argument (list 'bufferp buffer))))))
+    (list buffer error-file output-file)))
+
+(defun romacs--call-process-file (file)
+  "Encode a redirection FILE, leaving the flags nil and t alone."
+  (if (stringp file) (romacs--encode-file (romacs--remove-slash-colon file)) file))
+
+(defun romacs--call-process-argv (program args coding)
+  (let* ((path (romacs--find-program program))
+         (argv (list (romacs--encode-file (romacs--remove-slash-colon path)))))
+    (dolist (arg args)
+      (push (if (and coding (multibyte-string-p arg)) (encode-coding-string arg coding t) arg)
+            argv))
+    (nreverse argv)))
+
+(defun romacs--call-process-status (result token)
+  "Report RESULT after inserting any output, including that read before C-g.
+Raise a quit with this wait's TOKEN (VM2-CALLPROC-QUIT-OUTPUT)."
+  (when (eq (car-safe (car-safe result)) 'quit) (romacs--call-process-quit token))
+  (let ((status (romacs--wait-status (car result))))
+    (if (eq (car status) 'signal) (romacs--signal-description (cdr status)) (cdr status))))
+
 (defun romacs--call-process (program infile destination display args all-args)
   "callproc.c call_process: PROGRAM with ARGS reading INFILE.  ALL-ARGS is
 what `find-operation-coding-system' sees after the operation."
-  (let ((coding-systems t)
-        (error-file t)
-        (output-file nil)
-        (buffer destination)
-        (argument-coding nil)
-        current-dir path discard)
-    (or (stringp program) (signal 'wrong-type-argument (list 'stringp program)))
-    ;; Decide the coding system for giving arguments.
-    (if args
-        (let ((must-encode nil) (val nil))
-          (dolist (arg args) (or (stringp arg) (signal 'wrong-type-argument (list 'stringp arg))))
-          (dolist (arg args) (if (multibyte-string-p arg) (setq must-encode t)))
-          (setq val (cond (coding-system-for-write coding-system-for-write)
-                          ((not must-encode) 'raw-text)
-                          (t (setq coding-systems
-                                   (apply #'find-operation-coding-system 'call-process all-args))
-                             (if (consp coding-systems) (cdr coding-systems) nil))))
-          (setq val (romacs--complement-process-encoding-system val))
-          (check-coding-system val)
-          (if (not (plist-get (coding-system-plist val) :ascii-compatible-p))
-              (setq val (coding-system-change-text-conversion val 'raw-text)))
-          (setq argument-coding val)))
-    (if (and (consp buffer) (not (eq (car buffer) :file)))
-        (progn
-          (if (consp (cdr buffer))
-              (let ((stderr-file (car (cdr buffer))))
-                (setq error-file (if (or (null stderr-file) (eq stderr-file t))
-                                     stderr-file
-                                   ;; Fexpand_file_name (STDERR-FILE, Qnil).
-                                   (expand-file-name stderr-file default-directory)))))
-          (setq buffer (car buffer))))
-    (if (and (consp buffer) (eq (car buffer) :file))
-        (let ((ofile (cdr buffer)))
-          (if (consp ofile) (setq ofile (car ofile)))
-          (or (stringp ofile) (signal 'wrong-type-argument (list 'stringp ofile)))
-          (setq output-file (expand-file-name ofile default-directory))
-          (setq buffer nil)))
-    (if (not (or (null buffer) (eq buffer t) (integerp buffer)))
-        (let ((spec buffer))
-          (setq buffer (get-buffer-create buffer))
-          (if (null buffer) (signal 'wrong-type-argument (list 'bufferp spec)))))
-    (setq current-dir (romacs--current-directory))
-    (if (stringp error-file) (setq error-file (romacs--encode-file (romacs--remove-slash-colon error-file))))
-    (if (stringp output-file) (setq output-file (romacs--encode-file (romacs--remove-slash-colon output-file))))
-    (setq path (locate-file-internal program exec-path (default-value 'exec-suffixes) 1))
-    (if (null path)
-        (signal 'file-missing (list "Searching for program" "No such file or directory" program)))
-    (setq path (romacs--encode-file (romacs--remove-slash-colon path)))
-    (let ((argv (list path)))
-      (dolist (arg args)
-        (setq argv (cons (if (and argument-coding (multibyte-string-p arg))
-                             (encode-coding-string arg argument-coding t)
-                           arg)
-                         argv)))
-      (setq argv (nreverse argv))
-      (setq discard (or (integerp buffer) (and (null buffer) (null output-file))))
-      (let* ((output (cond (discard nil) ((stringp output-file) output-file) (t 'pipe)))
-             (stderr (cond ((stringp error-file) error-file)
-                           ((and (null error-file) (not discard)) nil)
-                           (t t)))
-             ;; This call's quit token, made before the wait can register it
-             ;; (((quit . TOKEN) . BYTES)) and retired however the call ends,
-             ;; a throw out of the run's own return included: none outlives it.
-             (token (cons nil nil))
-             (result nil))
-        (unwind-protect
-            (progn
-              (setq result (romacs--call-process-run argv (romacs--environment-block current-dir)
-                                                     (romacs--encode-file current-dir) infile
-                                                     output stderr (not (integerp buffer)) token))
-              (if (integerp buffer)
-                  nil
-                (save-current-buffer
-                  (if (bufferp buffer) (set-buffer buffer))
-                  (if (eq output 'pipe)
-                      (let ((val (romacs--call-process-read-coding coding-systems all-args)))
-                        (romacs--call-process-insert (cdr result) val)
-                        (if inherit-process-coding-system
-                            (funcall 'after-insert-file-set-buffer-file-coding-system
-                                     (string-bytes (cdr result)))))))
-                ;; A quit with output read before it: inserted above, all of it
-                ;; (GNU's call_process can drop a partly filled block:
-                ;; VM2-CALLPROC-QUIT-OUTPUT), then the quit, raised again as C-g's
-                ;; with the wait's own token: ((quit . TOKEN) . BYTES).
-                (if (eq (car-safe (car-safe result)) 'quit) (romacs--call-process-quit token))
-                (let ((status (romacs--wait-status (car result))))
-                  (if (eq (car status) 'signal)
-                      (romacs--signal-text (cdr status))
-                    (cdr status)))))
-          (romacs--call-process-retire token))))))
+  (or (stringp program) (signal 'wrong-type-argument (list 'stringp program)))
+  (let* ((coding (romacs--call-process-argument-coding args all-args))
+         (dest (romacs--call-process-destination destination))
+         (buffer (nth 0 dest))
+         (current-dir (romacs--current-directory))
+         (error-file (romacs--call-process-file (nth 1 dest)))
+         (output-file (romacs--call-process-file (nth 2 dest)))
+         (argv (romacs--call-process-argv program args (car coding)))
+         (discard (or (integerp buffer) (and (null buffer) (null output-file))))
+         (output (cond (discard nil) ((stringp output-file) output-file) (t 'pipe)))
+         (stderr (cond ((stringp error-file) error-file)
+                       ((and (null error-file) (not discard)) nil)
+                       (t t)))
+         ;; The wait can publish this token even if advice throws out of its return.
+         (token (cons nil nil)))
+    (unwind-protect
+        (let ((result (romacs--call-process-run argv (romacs--environment-block current-dir)
+                                                (romacs--encode-file current-dir) infile
+                                                output stderr (not (integerp buffer)) token)))
+          (unless (integerp buffer)
+            (save-current-buffer
+              (when (bufferp buffer) (set-buffer buffer))
+              (when (eq output 'pipe)
+                (let ((val (romacs--call-process-read-coding (cdr coding) all-args)))
+                  (romacs--call-process-insert (cdr result) val)
+                  (when inherit-process-coding-system
+                    (funcall 'after-insert-file-set-buffer-file-coding-system
+                             (string-bytes (cdr result)))))))
+            (romacs--call-process-status result token)))
+      (romacs--call-process-retire token))))
 
 (defun romacs--call-process-read-coding (coding-systems all-args)
   "Choose the coding system for call-process output in the current buffer.
