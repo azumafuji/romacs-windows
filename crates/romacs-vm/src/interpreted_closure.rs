@@ -555,7 +555,7 @@ impl Vm {
             interpreting: false,
         };
         let environment = self.capture_layout(&names, outer, specials, None);
-        let function = self.install_code(Function {
+        let function = self.request_code.install_compiled(&mut self.functions, Function {
             capture_mutations: vec![true; names.len()],
             code: vec![],
             regs: names.len() + arity + usize::from(rest),

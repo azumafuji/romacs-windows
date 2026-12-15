@@ -506,7 +506,7 @@ impl Vm {
         // stale for retry. A recursive expansion may already have published
         // a newer version, in which case its result wins.
         let replacement = f.unexpanded(source);
-        let next = self.install_slot(replacement, true);
+        let next = self.request_code.install_request(&mut self.functions, replacement);
         // A self-hosted expander may call this definition while rebuilding
         // it. Such a call uses the last published body on this turn.
         self.macro_record.refreshing.push(id);
@@ -514,15 +514,12 @@ impl Vm {
         let result = self.force_lazy(next);
         self.macro_record.refreshing.pop();
         result?;
-        if self.current_code(id) == version {
-            if id == version {
-                self.request_code.obsolete.push(id);
-            }
-            let anchor = std::sync::Arc::make_mut(self.functions.change(id));
-            anchor.current = Some(next);
-            anchor.source = None;
+        let current = self.current_code(id);
+        if current != version {
+            return Ok(current);
         }
-        Ok(self.current_code(id))
+        self.request_code.publish_replacement(&mut self.functions, id, next);
+        Ok(next)
     }
 
     /// The ids of the functions whose record names one of SLOTS, each at

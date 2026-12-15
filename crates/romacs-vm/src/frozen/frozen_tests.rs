@@ -227,7 +227,7 @@ fn region_rows_keep_their_ids_counts_and_encoded_lengths() {
     vm.set_gc_verify(true);
     let regions = "(romacs--frozen-regions)";
     assert_eq!(eval(&mut vm, regions), "nil");
-    let functions = vm.request_code_counts();
+    let functions = vm.request_code.live_requests();
     let counts = crate::prim::Leaf::new(&mut vm).request_code_counts();
     assert_eq!(vm.display(counts).unwrap(), format!("({functions})"));
     eval(&mut vm, "(setq a (freeze (list 1 2)) b (freeze (vector 3 4)) c (freeze (cons 5 6)))");

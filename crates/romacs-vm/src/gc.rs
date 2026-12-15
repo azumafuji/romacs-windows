@@ -399,7 +399,10 @@ impl Vm {
 
     fn retire_unmarked(&mut self, marked: &Marked, lap: &mut Lap) {
         let Marked { code_marks, state, .. } = marked;
-        self.retire_code(code_marks);
+        for program in self.programs_mut() {
+            program.retire_code(code_marks);
+        }
+        self.request_code.retire_unmarked(&mut self.functions, code_marks);
         lap.lap(&mut self.gc.times, Phase::Retire);
         // The code this collection traced, for the next one's pacing.
         self.gc.code = code_marks.iter().zip(&self.functions).filter(|&(&live, _)| live).map(|(_, f)| f.code.len()).sum::<usize>()
@@ -407,7 +410,7 @@ impl Vm {
         // Only a collection with no request running retires live request
         // code; one inside an engine must not postpone the next of those.
         if self.mutator.stack.at_rest() && self.owner_turns.none_parked() {
-            self.reset_code_count();
+            self.request_code.reset_count();
         }
         // Unmarked regions go now: no surviving value names one, and no weak
         // entry into one is left (swept above), so their ids can be reused.

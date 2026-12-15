@@ -139,7 +139,7 @@ impl Vm {
         let key = source.map(|source| {
             closure_key::of_source(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: &kept }, &source)
         });
-        let id = self.install_code(Function {
+        let id = self.request_code.install_compiled(&mut self.functions, Function {
             capture_mutations, environment: Some(environment),
             code: optimize(b.code, &b.sites, b.next), regs: b.next,
             captures: names.len(), arity, required, rest, sites: b.sites,
