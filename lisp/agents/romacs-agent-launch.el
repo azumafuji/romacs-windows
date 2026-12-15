@@ -115,18 +115,6 @@ prompt as SESSION's harness reads it."
                         messages)))
     (cons (if stamped (romacs-agent--messages-text stamped text session) text) stamped)))
 
-(defun romacs-agent--limit-continuation (from to seq)
-  "The message a session stopped at FROM's usage limit, its turn end SEQ,
-goes on with on TO: the same account, its limit reset, or another its
-conversation moved to.  All data, so kept across a restart; its own turn
-\=(`romacs-agent--limit-continue'), which answers what the stopped turn
-did; named by SEQ, so one made again for that limit is the same one."
-  (romacs-agent-item
-   (if (equal from to) "Your usage limit has reset; go on from where you were."
-     (format "Your last turn stopped at %s's usage limit; you now run on %s, the same conversation. Go on from where you were."
-             from to))
-   :kind 'next :own romacs-agent--limit-continue :id (format "limit-continue-%d" seq)))
-
 (defun romacs-agent--input-sent (session request answering)
   "Commit a written REQUEST to SESSION, with its ANSWERING message id."
   (when (plist-get request :brief)
