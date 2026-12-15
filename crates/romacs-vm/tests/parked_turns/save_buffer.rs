@@ -4,7 +4,7 @@
 //! collection runs and a key is typed in F. GNU runs none of them inside
 //! the save: F must keep UTF-8, and an edit made after F's bytes must stay
 //! unsaved.
-use super::super::{Keys, bootstrap, finish, polled, step_of, text};
+use super::super::{Keys, bootstrap, finish, host_wait, step_of, text};
 use romacs_core::{Step, TurnId, Wait, Woke};
 use romacs_vm::Vm;
 use std::path::{Path, PathBuf};
@@ -40,6 +40,16 @@ fn visiting_f() -> (Vm, tempfile::TempDir, PathBuf, PathBuf) {
     (vm, dir, f, g)
 }
 
+/// A save can park on metadata or temp creation before the tested
+/// callback. Drive those jobs, stopping at the callback's own sleep.
+fn at_callback(vm: &mut Vm, id: TurnId, mut step: Step) -> Step {
+    while matches!(step, Step::Waiting(Wait::Poll { deadline: None, .. })) {
+        step = vm.resume_turn(id, host_wait(&step)).unwrap();
+    }
+    assert!(matches!(step, Step::Waiting(Wait::Poll { deadline: Some(_), .. })), "{step:?}");
+    step
+}
+
 /// A peer turn writes G in Latin-1 beside the parked save. Afterwards
 /// the global coding is G's, so the save's next read of it is exposed.
 fn peer_writes_g(vm: &mut Vm, g: &Path) {
@@ -56,7 +66,7 @@ fn save_buffer_keeps_its_own_coding_when_a_peer_writes_during_its_unlock() {
     let (mut vm, _dir, f, g) = visiting_f();
     let id = TurnId(1);
     let step = vm.run_turn(id, "(with-current-buffer t-fb (save-buffer))").unwrap();
-    assert!(matches!(step, Step::Waiting(Wait::Poll { .. })), "the save parked in its unlock: {step:?}");
+    let step = at_callback(&mut vm, id, step);
     assert_eq!(text(&mut vm, "t-paused"), "t");
     assert_eq!(std::fs::read(&f).unwrap(), F_BYTES, "F was written before the unlock");
     peer_writes_g(&mut vm, &g);
@@ -80,12 +90,18 @@ fn a_key_typed_in_f_while_save_buffer_unlocks_leaves_f_modified() {
     text(&mut vm, "(progn (global-set-key [f12] 'save-buffer) (setq command-error-function #'ignore))");
     keys.press(CommandEvent::Named("f12".into()));
     let mut save = step_of(vm.run_command_turn(TurnId(1)).unwrap());
-    assert!(matches!(save, Ok(Wait::Poll { .. })), "the save parked in its unlock: {save:?}");
+    while let Ok(wait @ Wait::Poll { deadline: None, .. }) = save {
+        save = step_of(vm.resume_command_turn(TurnId(1), host_wait(&Step::Waiting(wait))).unwrap());
+    }
+    assert!(matches!(save, Ok(Wait::Poll { deadline: Some(_), .. })), "the save parked in its unlock: {save:?}");
+    assert_eq!(text(&mut vm, "t-paused"), "t");
     assert_eq!(std::fs::read(&f).unwrap(), F_BYTES);
     keys.press(CommandEvent::Character(i64::from(b'X')));
     let typed = step_of(vm.run_command_turn(TurnId(2)).unwrap());
     peer_writes_g(&mut vm, &g);
-    while matches!(save, Ok(Wait::Poll { .. })) { save = polled(&mut vm, 1); }
+    while let Ok(wait @ Wait::Poll { .. }) = save {
+        save = step_of(vm.resume_command_turn(TurnId(1), host_wait(&Step::Waiting(wait))).unwrap());
+    }
     assert_eq!(save, Err(None), "the save ended cleanly");
     match typed {
         Ok(Wait::Claim(key)) => {
@@ -140,7 +156,7 @@ fn parked_replacement(mode: &str, quitting: bool) {
     let step = vm.run_turn(id, "(setq t-result (condition-case err
                       (progn (with-current-buffer t-fb (save-buffer)) 'ok)
                     (quit 'quit) (error (car err))))").unwrap();
-    assert!(matches!(step, Step::Waiting(Wait::Poll { .. })), "{step:?}");
+    let step = at_callback(&mut vm, id, step);
     assert_eq!(std::fs::read(&f).unwrap(), b"");
     let temp = text(&mut vm, "t-temp");
     assert_eq!(std::fs::read(temp.trim_matches('"')).unwrap(), F_BYTES);

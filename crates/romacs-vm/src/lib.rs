@@ -453,6 +453,14 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     agent_logs: prim::AgentLogs,
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    // CELL(Plain)
+    directory_jobs: worker_jobs::JobTickets<prim::prims::directory::Answer>,
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    // CELL(Plain)
+    temp_file_jobs: worker_jobs::JobTickets<prim::prims::temp_file::Created>,
     // GC_CLASS(Free)
     scan_ids: syntax_index::ScanIds,
     // An alias names a symbol slot, a Value in all but type.

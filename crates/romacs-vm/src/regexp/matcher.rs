@@ -154,6 +154,12 @@ impl Vm {
             || self.mutator_rest.regexp_cache.find(view, false, Translation::None, None).is_some()
     }
 
+    /// PATTERN as `find-file-name-handler` would keep it, for a search on
+    /// another thread: it then matches alike under any table.
+    pub(crate) fn table_free_pattern(&self, pattern: Value) -> Option<Box<regex::CompiledPattern>> {
+        super::plain::table_free(&self.unexpanded_pattern(pattern)?)
+    }
+
     fn file_name_slot(&mut self, pattern: Value) -> Option<usize> {
         let view = self.unexpanded_pattern(pattern)?;
         if let Some(slot) = self.file_name_patterns.find(view) { return Some(slot); }

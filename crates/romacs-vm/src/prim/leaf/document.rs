@@ -126,7 +126,7 @@ impl Leaf<'_> {
             return self.document_query_in_place(&path, password.as_deref(), query).map(Step::Done);
         }
         let ticket = crate::document_host::start(path, password, query).map_err(|err| self.document_host_fault(err))?;
-        self.job_park(ticket)
+        self.job_park(ticket, &[])
     }
 
     /// The query asked on this thread, as an isolate worker asks it.
@@ -288,7 +288,7 @@ impl super::job_wait::Parked for crate::document_host::Answer {
     fn waits(vm: &mut crate::Vm) -> &mut crate::worker_jobs::JobTickets<Self> {
         &mut vm.owner_turns.documents
     }
-    fn finish(self, cx: &mut Leaf<'_>) -> Next {
+    fn finish(self, cx: &mut Leaf<'_>, _: &[Value]) -> Next {
         self.map(|answer| Step::Done(cx.doc_answer(answer))).map_err(|err| cx.document_host_fault(err))
     }
 }

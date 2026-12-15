@@ -43,7 +43,7 @@ impl super::job_wait::Parked for Scanned {
     fn waits(vm: &mut crate::Vm) -> &mut crate::worker_jobs::JobTickets<Self> {
         &mut vm.agent_logs.scans
     }
-    fn finish(self, cx: &mut Leaf<'_>) -> Next {
+    fn finish(self, cx: &mut Leaf<'_>, _: &[Value]) -> Next {
         let failed = |e: std::io::Error| Fault::Error(format!("Agent rows: {e}"));
         match self {
             Scanned::All(rows) => cx.agent_rows_list(&rows.map_err(failed)?),
@@ -282,12 +282,12 @@ impl Leaf<'_> {
     /// Never fall back to a blocking scan on the editor after a pool error.
     fn agent_rows_scan(&mut self, scan: impl FnOnce(crate::worker_jobs::Stop<'_>) -> Scanned + Send + 'static) -> Next {
         if self.vm.isolate_has_parent() {
-            return super::job_wait::Parked::finish(scan(&|| false), self);
+            return super::job_wait::Parked::finish(scan(&|| false), self, &[]);
         }
         let pool = scans().ok_or_else(|| Fault::Error("Agent rows: could not start the worker".into()))?;
         let ticket = pool.start(scan, || Scanned::Since(Err(std::io::Error::other("the scan failed"))))
             .map_err(|error| Fault::Error(format!("Agent rows: {error}")))?;
-        self.job_park(ticket)
+        self.job_park(ticket, &[])
     }
 
     /// Select filtered candidate IDs under ROOT (`offset`..`offset + limit`).

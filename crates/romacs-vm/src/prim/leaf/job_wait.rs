@@ -13,35 +13,33 @@ pub(crate) trait Parked: Sized + Send + 'static {
     /// The wait's site, and what a failed wait says.
     const SITE: &'static str;
     const WAITING: &'static str;
+    /// When starting WORK commits a side effect, a quit may stop a
+    /// queued job. Once it starts, hold the press until the call returns.
+    fn commits(_args: &[Value]) -> bool { false }
     fn waits(vm: &mut crate::Vm) -> &mut JobTickets<Self>;
-    fn finish(self, cx: &mut Leaf<'_>) -> Next;
+    fn finish(self, cx: &mut Leaf<'_>, args: &[Value]) -> Next;
 }
 
 impl Leaf<'_> {
-    /// Park on TICKET until its answer is in.
-    pub(crate) fn job_park<T: Parked>(&mut self, ticket: Ticket<T>) -> Next {
-        let id = T::waits(self.vm).keep(ticket);
-        self.job_round::<T>(id)
-    }
-
-    /// A round of the wait for job ID: a quit taken gives it up, an answer
-    /// in ends it, else a park on its ticket.
-    fn job_round<T: Parked>(&mut self, id: u64) -> Next {
-        let active = match self.job_look() {
-            Ok(active) => active,
-            Err(fault) => {
-                T::waits(self.vm).give_up(id);
-                return Err(fault);
-            }
+    /// Park on TICKET until its answer is in. Keep ARGS on the
+    /// turn's stack, for finish. The worker never sees them.
+    pub(crate) fn job_park<T: Parked>(&mut self, ticket: Ticket<T>, args: &[Value]) -> Next {
+        let active = if T::commits(args) {
+            self.vm.stop_at_wait()?;
+            ticket.while_queued(|| self.job_look())?
+        } else {
+            self.job_look()?
         };
-        if let Some(answer) = T::waits(self.vm).answer(id) {
-            return answer.finish(self);
+        if let Some(answer) = ticket.take() {
+            return answer.finish(self, args);
         }
+        let fd = ticket.fd();
+        let id = T::waits(self.vm).keep(ticket);
         let lost = || Fault::Error(format!("{}: lost its ticket", T::WAITING));
-        let fd = T::waits(self.vm).fd(id).ok_or_else(lost)?;
         let quit = if active { Quit::Due } else { Quit::Never };
         let id_value = i64::try_from(id).ok().and_then(|id| Value::integer(id).ok()).ok_or_else(lost)?;
-        let saved = self.step_vec(&[id_value]);
+        let mut saved = self.step_vec(&[id_value]);
+        saved.extend_from_slice(args);
         let wait = WaitRecord::child(vec![(fd, libc::POLLIN)], None, quit, active).at(T::SITE);
         Ok(Step::Park { wait: Box::new(wait), then: job_polled::<T>, saved })
     }
@@ -67,9 +65,9 @@ impl Leaf<'_> {
 fn job_polled<T: Parked>(cx: &mut Leaf<'_>, woke: Value, saved: &[Value]) -> Next {
     let lost = || Fault::Error(format!("{}: lost its ticket", T::WAITING));
     let id = saved[0].integer_value().and_then(|n| u64::try_from(n).ok()).ok_or_else(lost)?;
+    let ticket = T::waits(cx.vm).take(id).ok_or_else(lost)?;
     if let Err(errno) = crate::park::woke_events(cx, woke) {
-        T::waits(cx.vm).give_up(id);
         return Err(cx.file_errno(T::WAITING, &std::io::Error::from_raw_os_error(errno)));
     }
-    cx.job_round::<T>(id)
+    cx.job_park(ticket, &saved[1..])
 }

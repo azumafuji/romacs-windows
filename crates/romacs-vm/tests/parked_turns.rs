@@ -27,13 +27,21 @@ fn bootstrap(moving: bool, verify: bool, stress: u32) -> Vm {
     vm
 }
 
-/// The host's side of a parked turn's wait: these sleeps watch no
-/// descriptor that becomes ready, so it waits out the deadline.
+/// Wait out a sleep or poll for a worker's answer, as the host does.
 fn host_wait(step: &Step) -> Woke {
     let Step::Waiting(Wait::Poll { fds, deadline }) = step else { panic!("a turn waits on a poll: {step:?}") };
-    let end = deadline.expect("a sleep has a deadline");
-    std::thread::sleep(end.saturating_duration_since(Instant::now()));
-    Woke::Polled(vec![0; fds.len()])
+    if let Some(end) = deadline {
+        std::thread::sleep(end.saturating_duration_since(Instant::now()));
+        return Woke::Polled(vec![0; fds.len()]);
+    }
+    assert!(!fds.is_empty(), "a worker has a wake descriptor");
+    let limit = Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let ready = romacs_vm::poll_now(fds).unwrap();
+        if ready.iter().any(|&r| r != 0) { return Woke::Polled(ready); }
+        assert!(Instant::now() < limit, "worker did not answer: {step:?}");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 /// Resume ID until it ends, a collection before each resume.

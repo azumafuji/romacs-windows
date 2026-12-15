@@ -21,34 +21,39 @@ impl Leaf<'_> {
         (users != groups && valid(users) && valid(groups)).then_some((users, groups))
     }
 
-    pub(crate) fn file_attribute_identity(&mut self, id: u32, group: bool, names: Option<Value>) -> Out {
+    /// Copy the listing's name. A peer can run while the other ID is resolved.
+    pub(crate) fn cached_identity(&self, id: u32, table: Value) -> Option<Vec<u8>> {
+        let value = self.vm.eq_hash_get(table, Value::expect_fixnum(id))?;
+        let name = self.string_ref(value)?.as_str()?;
+        (!name.as_bytes().contains(&0)).then(|| name.as_bytes().to_vec())
+    }
+
+    /// Only a new host name goes into TABLE. Return a fresh string for
+    /// either source, or the numeric ID when the host supplied no name.
+    pub(crate) fn file_attribute_identity(&mut self, id: u32, row: Option<Vec<u8>>, table: Value) -> Out {
         let key = Value::expect_fixnum(id);
-        if let Some(table) = names
-            && let Some(value) = self.vm.eq_hash_get(table, key)
-            && let Some(name) = self.string_ref(value).and_then(|s| s.as_str())
-            && !name.as_bytes().contains(&0)
-        {
-            return Ok(self.make_string(name.as_bytes().to_vec(), !name.is_ascii()));
-        }
-        let Some(bytes) = identity_name(id, group) else { return Ok(key) };
+        let Some(bytes) = row else { return Ok(key) };
         let multibyte = !bytes.is_ascii();
-        if let Some(table) = names {
+        if table != Value::NIL {
             let saved = self.make_string(bytes.clone(), multibyte);
             self.vm.declaration_hash_put(table, key, saved).map_err(Fault::Error)?;
         }
         Ok(self.make_string(bytes, multibyte))
     }
-}
 
-fn identity_name(id: u32, group: bool) -> Option<Vec<u8>> {
-    let mut buffer = 1024;
-    loop {
-        let name = if group { crate::host::group_by_gid(id, buffer) }
-            else { crate::host::user_by_uid(id, buffer).and_then(|entry| entry.name.ok_or(0)) };
-        match name {
-            Err(libc::ERANGE) if buffer < 1_048_576 => buffer *= 2,
-            Ok(bytes) if std::str::from_utf8(&bytes).is_ok() => return Some(bytes),
-            _ => return None,
+    /// The account name of user or GROUP ID, when it is UTF-8. A host
+    /// lookup, which can block on NSS.
+    pub(crate) fn identity_name(id: u32, group: bool, stop: &dyn Fn() -> bool) -> Option<Vec<u8>> {
+        let mut buffer = 1024;
+        loop {
+            if stop() { return None; }
+            let name = if group { crate::host::group_by_gid(id, buffer) }
+                else { crate::host::user_by_uid(id, buffer).and_then(|entry| entry.name.ok_or(0)) };
+            match name {
+                Err(libc::ERANGE) if buffer < 1_048_576 => buffer *= 2,
+                Ok(bytes) if std::str::from_utf8(&bytes).is_ok() => return Some(bytes),
+                _ => return None,
+            }
         }
     }
 }

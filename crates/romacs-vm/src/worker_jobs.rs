@@ -34,21 +34,9 @@ impl<T> JobTickets<T> {
         self.next
     }
 
-    /// Job ID's descriptor, while it is kept.
-    pub(crate) fn fd(&self, id: u64) -> Option<RawFd> {
-        self.tickets.get(&id).map(Ticket::fd)
-    }
-
-    /// Job ID's answer once it is in, its ticket then retired.
-    pub(crate) fn answer(&mut self, id: u64) -> Option<T> {
-        let answer = self.tickets.get(&id)?.take()?;
-        self.tickets.remove(&id);
-        Some(answer)
-    }
-
-    /// Give job ID up: its ticket retired, its worker told.
-    pub(crate) fn give_up(&mut self, id: u64) {
-        self.tickets.remove(&id);
+    /// Hand a waking turn its ticket back. Another park stores it anew.
+    pub(crate) fn take(&mut self, id: u64) -> Option<Ticket<T>> {
+        self.tickets.remove(&id)
     }
 
     #[cfg(test)]
@@ -57,13 +45,19 @@ impl<T> JobTickets<T> {
     }
 }
 
+enum Progress<T> {
+    Queued,
+    Running,
+    Ready(T),
+}
+
 /// A job in flight, shared by its asker and its worker.
 struct WorkerJob<T> {
     /// Its asker gave it up: a worker skips it, or stops it at its next poll.
     cancelled: AtomicBool,
     /// The worker's answer, plain data: never a Lisp value.
     // CELL(Generic)
-    answer: Mutex<Option<T>>,
+    progress: Mutex<Progress<T>>,
     /// An eventfd, written once the answer is in.
     ready: std::fs::File,
 }
@@ -83,7 +77,23 @@ impl<T> Ticket<T> {
 
     /// The answer, once its worker has left it.
     pub(crate) fn take(&self) -> Option<T> {
-        self.job.answer.lock().unwrap_or_else(PoisonError::into_inner).take()
+        let mut progress = self.job.progress.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(*progress, Progress::Ready(_))
+            && let Progress::Ready(answer) = std::mem::replace(&mut *progress, Progress::Running) {
+            return Some(answer);
+        }
+        None
+    }
+
+    /// The quit check and the worker's decision to start must agree.
+    /// On a quit, cancel before releasing the lock. A worker never
+    /// keeps this lock across the actual work.
+    pub(crate) fn while_queued<E>(&self, check: impl FnOnce() -> Result<bool, E>) -> Result<bool, E> {
+        let progress = self.job.progress.lock().unwrap_or_else(PoisonError::into_inner);
+        if !matches!(*progress, Progress::Queued) { return Ok(false); }
+        let result = check();
+        if result.is_err() { self.job.cancelled.store(true, Ordering::Release); }
+        result
     }
 }
 
@@ -117,7 +127,7 @@ impl Pool {
                                            -> std::io::Result<Ticket<T>> {
         // HOST(via eventfd): the descriptor a parked turn waits on
         let ready = std::fs::File::from(crate::host::eventfd()?);
-        let job = Arc::new(WorkerJob { cancelled: AtomicBool::new(false), answer: Mutex::new(None), ready });
+        let job = Arc::new(WorkerJob { cancelled: AtomicBool::new(false), progress: Mutex::new(Progress::Queued), ready });
         let mine = Arc::clone(&job);
         self.threads.spawn_fifo(move || run(&mine, work, panicked));
         Ok(Ticket { job })
@@ -128,8 +138,12 @@ impl Pool {
 /// descriptor made readable.
 fn run<T: Send>(job: &WorkerJob<T>, work: impl FnOnce(Stop<'_>) -> T, panicked: fn() -> T) {
     let cancelled = || job.cancelled.load(Ordering::Acquire);
-    if cancelled() { return; }
+    {
+        let mut progress = job.progress.lock().unwrap_or_else(PoisonError::into_inner);
+        if cancelled() { return; }
+        *progress = Progress::Running;
+    }
     let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&cancelled))).unwrap_or_else(|_| panicked());
-    *job.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
+    *job.progress.lock().unwrap_or_else(PoisonError::into_inner) = Progress::Ready(answer);
     let _ = std::io::Write::write(&mut &job.ready, &1u64.to_ne_bytes());
 }
