@@ -30,7 +30,7 @@
 (declare-function romacs-agent--enqueue-first "romacs-agent-queue" (session item &optional done))
 (declare-function romacs-agent--moved "romacs-agent-pools" (session from to limited))
 (declare-function romacs-agent--opened "romacs-agent-queue" (session &optional item))
-(declare-function romacs-agent-history-conversation-log-p "romacs-agent-history" (session))
+(declare-function romacs-agent-history-conversation-log-p "romacs-agent-history-read" (session))
 (declare-function romacs-agent-pool-pick "romacs-agent-pools" (harness &optional except))
 
 ;;; Choosing what a session runs on
@@ -374,7 +374,7 @@ forked, one a message was sent to, or one with a non-empty segment log."
   (or (romacs-agent-imported session) (plist-get (romacs-agent-options session) :fork)
       (romacs-agent-input-seq session) (> (romacs-agent-turns session) 0)
       (and (or (romacs-agent-segments session) (romacs-agent-harness-session session))
-           (progn (require 'romacs-agent-history)
+           (progn (require 'romacs-agent-history-read)
                   (romacs-agent-history-conversation-log-p session)))))
 
 (defun romacs-agent--rehome (session)

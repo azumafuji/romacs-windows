@@ -150,13 +150,13 @@ streamed (an imported transcript has no turn ends, only messages)."
       (close-turn))
     (nreverse items)))
 
-(declare-function romacs-agent-history-events "romacs-agent-history")
+(declare-function romacs-agent-history-events "romacs-agent-history-read")
 
 (defun romacs-agent-handoff-thread (session journal-events)
   "SESSION's thread as events: the transcript it was imported from, then
 JOURNAL-EVENTS, what its journal holds (`romacs-agent-events')."
   (append (when-let* ((imported (romacs-agent-imported session)))
-            (require 'romacs-agent-history)
+            (require 'romacs-agent-history-read)
             (let ((read (romacs-agent-history-events (romacs-agent-harness session) imported)))
               ;; Read from its end: its first request, from its head, before.
               (append (and (cdr read)

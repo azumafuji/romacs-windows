@@ -11,7 +11,7 @@
 
 ;;; Code:
 (require 'cl-lib)
-(require 'romacs-agent)
+(require 'romacs-agent-fold)
 (require 'romacs-agent-summary)
 (require 'romacs-agent-incoming)
 (autoload 'romacs-agent-settle-delivered "romacs-agent-settle")

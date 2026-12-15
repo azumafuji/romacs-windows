@@ -33,8 +33,8 @@
 
 (require 'cl-lib)
 (require 'seq)
-(require 'romacs-agent)
-(require 'romacs-agent-tools)
+(require 'romacs-mcp-dev)
+(require 'romacs-agent-task)
 (require 'romacs-agent-watch-exit)
 (require 'romacs-agent-watch-state)
 

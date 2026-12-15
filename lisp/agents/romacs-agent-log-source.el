@@ -20,6 +20,7 @@
 (require 'romacs-agent-log-blocks)
 (require 'romacs-agent-log-turns)
 (require 'romacs-agent-events)
+(require 'romacs-agent-history-read)
 (require 'romacs-agent-log-render)
 
 (defvar romacs-agent-event-functions)
@@ -37,16 +38,6 @@
 (declare-function romacs-agent--live-host-p "romacs-agent-relay" (session))
 (declare-function romacs-agent--ring-host-p "romacs-agent-journal" (session))
 (declare-function romacs-agent-ask-open "romacs-agent-ask" (session id questions &optional place respond))
-(declare-function romacs-agent-history-events "romacs-agent-history" (harness imported))
-(declare-function romacs-agent-history-paged-p "romacs-agent-history" (harness))
-(declare-function romacs-agent-history-segment-plan "romacs-agent-history" (session &optional include-empty))
-(declare-function romacs-agent-history-unavailable-note "romacs-agent-history" (session))
-(declare-function romacs-agent-history-romacs-index "romacs-agent-history" (session))
-(declare-function romacs-agent-history-enrich-page "romacs-agent-history" (events index))
-(declare-function romacs-agent-history-open-page "romacs-agent-history" (harness imported &optional budget))
-(declare-function romacs-agent-history-page "romacs-agent-history" (harness handle &optional budget below))
-(declare-function romacs-agent-history-open-run "romacs-agent-history" (run &optional budget))
-(declare-function romacs-agent-history-close "romacs-agent-history" (handle))
 (declare-function romacs--harness-log-open "crates/romacs-vm/src/prims/agent_log.rs" (logs &optional harness))
 (declare-function romacs--harness-log-fill "crates/romacs-vm/src/prims/agent_log.rs" (handle direction lines bytes scan))
 (declare-function romacs-agent-log-activity-set "romacs-agent-log-activity" (text &optional at))
@@ -199,7 +190,6 @@ end, replayed into a copy so the session is not touched."
 asked; from a prompt on otherwise (`romacs-agent-history-events').
 Return (DRAW . KEPT): DRAW draws what was read into the current chat and
 returns its events, KEPT whether a rest was kept."
-  (require 'romacs-agent-history)
   (let* ((path (plist-get imported :path))
          (harness (or (plist-get imported :harness) (romacs-agent-harness session)))
          (paged (romacs-agent-history-paged-p harness))
@@ -540,10 +530,9 @@ attachment advanced past SNAP's seq during the fill, refreshes up to twice."
          (log-path (romacs-agent--value (gethash "logPath" meta)))
          (log-end (romacs-agent--value (gethash "logEnd" meta)))
          (running (member state '("running" "ask")))
-         (plan (progn (require 'romacs-agent-history)
-                      (romacs-agent-log--bound-plan
-                       (romacs-agent-history-segment-plan session t)
-                       log-path log-end (romacs-agent-harness-session session)))))
+         (plan (romacs-agent-log--bound-plan
+                (romacs-agent-history-segment-plan session t)
+                log-path log-end (romacs-agent-harness-session session))))
     (when plan
       (romacs-agent-log--draw-segment-plan session plan))
     (when records
@@ -625,9 +614,7 @@ ring host, from harness logs for a stored paged session, from `journal.jsonl'
 via the Rust tail pager, else from legacy records."
   (let* ((live (romacs-agent--live-host-p session))
          (snap (and live (romacs-agent--ring-host-p session) (romacs-agent--fetch-ring session)))
-         (plan (unless live
-                 (require 'romacs-agent-history)
-                 (romacs-agent-history-segment-plan session))))
+         (plan (unless live (romacs-agent-history-segment-plan session))))
     (cond
      (snap (romacs-agent-log--fill-ring session snap))
      ((and plan (romacs-agent-log--draw-segment-plan session plan))

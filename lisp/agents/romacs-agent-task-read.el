@@ -25,10 +25,10 @@
 (require 'seq)
 (require 'subr-x)
 (require 'romacs-mcp)
-(require 'romacs-agent)
+(require 'romacs-agent-state)
 (require 'romacs-agent-summary)
 (require 'romacs-agent-handoff)
-(require 'romacs-agent-history)
+(require 'romacs-agent-history-read)
 (require 'romacs-agent-events)
 
 ;;; Progress: what a task does now

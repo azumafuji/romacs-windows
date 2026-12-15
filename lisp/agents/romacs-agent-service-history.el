@@ -19,14 +19,13 @@
 (require 'romacs-agent-rpc)
 (require 'romacs-agent-service-peer)
 (require 'romacs-agent-events)
-(require 'romacs-agent-history)
+(require 'romacs-agent-history-read)
 (require 'romacs-agent-kept)
 (require 'romacs-agent-store)
 
 (declare-function romacs-agent--fetch-ring "romacs-agent-journal" (session))
 (declare-function romacs-agent--live-host-p "romacs-agent-relay" (session))
 (declare-function romacs-agent--ring-host-p "romacs-agent-journal" (session))
-(declare-function romacs-agent-history--get "romacs-agent-history" (harness key))
 (declare-function romacs--harness-log-open "crates/romacs-vm/src/prims/agent_log.rs" (logs &optional harness))
 (declare-function romacs--harness-log-fill "crates/romacs-vm/src/prims/agent_log.rs" (handle direction lines bytes scan))
 
