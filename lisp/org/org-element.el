@@ -738,6 +738,7 @@ DROP-LOCALS are passed as arguments to `org-element-copy-buffer'."
 ;; in the process.
 
 (require 'org-element-ast)
+(require 'org-element-context-cache)
 
 (defsubst org-element-restriction (element)
   "Return restriction associated to ELEMENT.
@@ -3380,43 +3381,28 @@ MARK is the delimiter string used.  TYPE is a symbol among
 
 Assume point is at first MARK."
   (save-excursion
-    (let ((origin (point)))
+    (let ((origin (point))
+          (regexps (org-element--emphasis-regexps mark)))
       (unless (bolp) (forward-char -1))
-      (let ((opening-re
-             (rx-to-string
-              `(seq (or line-start (any space ?- ?\( ?' ?\" ?\{))
-                    ,mark
-                    (not space)))))
-        (when (looking-at-p opening-re)
-          (goto-char (1+ origin))
-          (let ((closing-re
-                 (rx-to-string
-                  `(seq
-                    (not space)
-                    (group ,mark)
-                    (or (any space ?- ?. ?, ?\; ?: ?! ?? ?' ?\" ?\) ?\} ?\\ ?\[)
-                        line-end)))))
-            (when (re-search-forward closing-re nil t)
-              (let ((closing (match-end 1)))
-                (goto-char closing)
-                (let* ((post-blank (skip-chars-forward " \t"))
-                       (contents-begin (1+ origin))
-                       (contents-end (1- closing)))
-                  (org-element-create
-                   type
-                   (append
-                    (list :begin origin
-                          :end (point)
-                          :post-blank post-blank)
-                    (if (memq type '(code verbatim))
-                        (list :value
-                              (and (memq type '(code verbatim))
-                                   (org-element-deferred-create
-                                    t #'org-element--substring
-                                    (- contents-begin origin)
-                                    (- contents-end origin))))
-                      (list :contents-begin contents-begin
-                            :contents-end contents-end)))))))))))))
+      (when (looking-at-p (car regexps))
+        (goto-char (1+ origin))
+        (when (re-search-forward (cdr regexps) nil t)
+          (let ((closing (match-end 1)))
+            (goto-char closing)
+            (let* ((post-blank (skip-chars-forward " \t"))
+                   (contents-begin (1+ origin))
+                   (contents-end (1- closing)))
+              (org-element-create
+               type
+               (if (memq type '(code verbatim))
+                   (list :begin origin :end (point) :post-blank post-blank
+                         :value (org-element-deferred-create
+                                 t #'org-element--substring
+                                 (- contents-begin origin)
+                                 (- contents-end origin)))
+                 (list :begin origin :end (point) :post-blank post-blank
+                       :contents-begin contents-begin
+                       :contents-end contents-end))))))))))
 
 (defun org-element-bold-parser ()
   "Parse bold object at point, if any.
@@ -5349,127 +5335,47 @@ Elements are accumulated into ACC."
 RESTRICTION is a list of object types, as symbols, that should be
 looked after.  This function assumes that the buffer is narrowed
 to an appropriate container (e.g., a paragraph)."
-  (let (result)
-    (setq
-     result
-     (cond
-      ((memq 'table-cell restriction) (org-element-table-cell-parser))
-      ((memq 'citation-reference restriction)
-       (org-element-citation-reference-parser))
-      (t
-       (let* ((start (point))
-	      (limit
-	       ;; Object regexp sometimes needs to have a peek at
-	       ;; a character ahead.  Therefore, when there is a hard
-	       ;; limit, make it one more than the true beginning of the
-	       ;; radio target.
-	       (save-excursion
-	         (cond ((not org-target-link-regexp) nil)
-		       ((not (memq 'link restriction)) nil)
-		       ((progn
-		          (unless (bolp) (forward-char -1))
-		          (not
-                           (if org-target-link-regexps
-                               (org--re-list-search-forward org-target-link-regexps nil t)
-                             (re-search-forward org-target-link-regexp nil t))))
-		        nil)
-		       ;; Since we moved backward, we do not want to
-		       ;; match again an hypothetical 1-character long
-		       ;; radio link before us.  Realizing that this can
-		       ;; only happen if such a radio link starts at
-		       ;; beginning of line, we prevent this here.
-		       ((and (= start (1+ (line-beginning-position)))
-			     (= start (match-end 1)))
-		        (and
-                         (if org-target-link-regexps
-                             (org--re-list-search-forward org-target-link-regexps nil t)
-                           (re-search-forward org-target-link-regexp nil t))
-			 (1+ (match-beginning 1))))
-		       (t (1+ (match-beginning 1))))))
-	      found)
-         (save-excursion
-	   (while (and (not found)
-		       (re-search-forward org-element--object-regexp limit 'move))
-	     (goto-char (match-beginning 0))
-	     (let ((result (match-string 0)))
-	       (setq found
-		     (cond
-		      ((string-prefix-p "call_" result t)
-		       (and (memq 'inline-babel-call restriction)
-			    (org-element-inline-babel-call-parser)))
-		      ((string-prefix-p "src_" result t)
-		       (and (memq 'inline-src-block restriction)
-			    (org-element-inline-src-block-parser)))
-		      (t
-		       (pcase (char-after)
-		         (?^ (and (memq 'superscript restriction)
-			          (org-element-superscript-parser)))
-		         (?_ (or (and (memq 'underline restriction)
-				      (org-element-underline-parser))
-			         (and (memq 'subscript restriction)
-				      (org-element-subscript-parser))))
-		         (?* (and (memq 'bold restriction)
-			          (org-element-bold-parser)))
-		         (?/ (and (memq 'italic restriction)
-			          (org-element-italic-parser)))
-		         (?~ (and (memq 'code restriction)
-			          (org-element-code-parser)))
-		         (?= (and (memq 'verbatim restriction)
-			          (org-element-verbatim-parser)))
-		         (?+ (and (memq 'strike-through restriction)
-			          (org-element-strike-through-parser)))
-		         (?@ (and (memq 'export-snippet restriction)
-			          (org-element-export-snippet-parser)))
-		         (?{ (and (memq 'macro restriction)
-			          (org-element-macro-parser)))
-		         (?$ (and (memq 'latex-fragment restriction)
-			          (org-element-latex-fragment-parser)))
-		         (?<
-		          (if (eq (aref result 1) ?<)
-			      (or (and (memq 'radio-target restriction)
-				       (org-element-radio-target-parser))
-			          (and (memq 'target restriction)
-				       (org-element-target-parser)))
-			    (or (and (memq 'timestamp restriction)
-				     (org-element-timestamp-parser))
-			        (and (memq 'link restriction)
-				     (org-element-link-parser)))))
-		         (?\\
-		          (if (eq (aref result 1) ?\\)
-			      (and (memq 'line-break restriction)
-				   (org-element-line-break-parser))
-			    (or (and (memq 'entity restriction)
-				     (org-element-entity-parser))
-			        (and (memq 'latex-fragment restriction)
-				     (org-element-latex-fragment-parser)))))
-		         (?\[
-		          (pcase (aref result 1)
-			    ((and ?\[
-			          (guard (memq 'link restriction)))
-			     (org-element-link-parser))
-			    ((and ?f
-			          (guard (memq 'footnote-reference restriction)))
-			     (org-element-footnote-reference-parser))
-			    ((and ?c
-			          (guard (memq 'citation restriction)))
-			     (org-element-citation-parser))
-			    ((and (or ?% ?/)
-			          (guard (memq 'statistics-cookie restriction)))
-			     (org-element-statistics-cookie-parser))
-			    (_
-			     (or (and (memq 'timestamp restriction)
-				      (org-element-timestamp-parser))
-			         (and (memq 'statistics-cookie restriction)
-				      (org-element-statistics-cookie-parser))))))
-		         ;; This is probably a plain link.
-		         (_ (and (memq 'link restriction)
-			         (org-element-link-parser)))))))
-	       (or (eobp) (forward-char))))
-	   (cond (found)
-	         (limit (forward-char -1)
-		        (org-element-link-parser))	;radio link
-	         (t nil)))))))
-    (org-element-put-property result :buffer (current-buffer))))
+  (let* ((mask (org-element--restriction-mask restriction))
+         (result
+          (cond
+           ((= mask 0) nil)
+           ((/= 0 (logand mask org-element--obj-bit-table-cell))
+            (org-element-table-cell-parser))
+           ((/= 0 (logand mask org-element--obj-bit-citation-ref))
+            (org-element-citation-reference-parser))
+           (t
+            (let* ((start (point))
+                   (limit
+                    (save-excursion
+                      (cond
+                       ((not org-target-link-regexp) nil)
+                       ((= 0 (logand mask org-element--obj-bit-link)) nil)
+                       ((progn
+                          (unless (bolp) (forward-char -1))
+                          (not (if org-target-link-regexps
+                                   (org--re-list-search-forward org-target-link-regexps nil t)
+                                 (re-search-forward org-target-link-regexp nil t))))
+                        nil)
+                       ((and (= start (1+ (line-beginning-position)))
+                             (= start (match-end 1)))
+                        (and (if org-target-link-regexps
+                                 (org--re-list-search-forward org-target-link-regexps nil t)
+                               (re-search-forward org-target-link-regexp nil t))
+                             (1+ (match-beginning 1))))
+                       (t (1+ (match-beginning 1))))))
+                   found)
+              (save-excursion
+                (while (and (not found)
+                            (re-search-forward org-element--object-regexp limit 'move))
+                  (let ((mend (match-end 0)))
+                    (goto-char (match-beginning 0))
+                    (setq found (org-element--object-lex-dispatch mask mend))
+                    (or (eobp) (forward-char))))
+                (cond (found)
+                      (limit (forward-char -1) (org-element-link-parser))
+                      (t nil))))))))
+    (when result
+      (org-element-put-property result :buffer (current-buffer)))))
 
 (defun org-element--parse-objects (beg end acc restriction &optional parent)
   "Parse objects between BEG and END and return recursive structure.
@@ -6444,26 +6350,27 @@ Properties are modified by side-effect."
         (cl-incf (nth 6 item) offset))))
   ;; Clear :fragile cache when contents is changed.
   (when props (org-element-put-property element :fragile-cache nil))
-  ;; Do not use loop for inline expansion to work during compile time.
   (unless (zerop offset)
-    (when (or (not props) (memq :begin props))
-      (cl-incf (org-element-begin element) offset))
-    (when (or (not props) (memq :end props))
-      (cl-incf (org-element-end element) offset))
-    (when (or (not props) (memq :post-affiliated props))
-      (cl-incf (org-element-post-affiliated element) offset))
-    (when (and (or (not props) (memq :contents-begin props))
-               (org-element-contents-begin element))
-      (cl-incf (org-element-contents-begin element) offset))
-    (when (and (or (not props) (memq :contents-end props))
-               (org-element-contents-end element))
-      (cl-incf (org-element-contents-end element) offset))
-    (when (and (or (not props) (memq :robust-begin props))
-               (org-element-property :robust-begin element))
-      (cl-incf (org-element-property :robust-begin element) offset))
-    (when (and (or (not props) (memq :robust-end props))
-               (org-element-property :robust-end element))
-      (cl-incf (org-element-property :robust-end element) offset))))
+    (if-let* ((parray (org-element--parray element)))
+        (org-element--cache-shift-parray parray offset props)
+      (when (or (not props) (memq :begin props))
+        (cl-incf (org-element-begin element) offset))
+      (when (or (not props) (memq :end props))
+        (cl-incf (org-element-end element) offset))
+      (when (or (not props) (memq :post-affiliated props))
+        (cl-incf (org-element-post-affiliated element) offset))
+      (when (and (or (not props) (memq :contents-begin props))
+                 (org-element-contents-begin element))
+        (cl-incf (org-element-contents-begin element) offset))
+      (when (and (or (not props) (memq :contents-end props))
+                 (org-element-contents-end element))
+        (cl-incf (org-element-contents-end element) offset))
+      (when (and (or (not props) (memq :robust-begin props))
+                 (org-element-property :robust-begin element))
+        (cl-incf (org-element-property :robust-begin element) offset))
+      (when (and (or (not props) (memq :robust-end props))
+                 (org-element-property :robust-end element))
+        (cl-incf (org-element-property :robust-end element) offset)))))
 
 (defvar org-element--cache-interrupt-C-g t
   "When non-nil, allow the user to abort `org-element--cache-sync'.
@@ -8659,52 +8566,7 @@ This function may modify match data."
 	     (throw 'objects-forbidden element))))
 	(t (throw 'objects-forbidden element)))
        (goto-char (point-min))
-       (let ((restriction (org-element-restriction type))
-	     (parent element)
-	     last)
-	 (catch 'exit
-	   (while t
-	     (let ((next (org-element--object-lex restriction)))
-	       (when next (org-element-put-property next :parent parent))
-	       ;; Process NEXT, if any, in order to know if we need to
-	       ;; skip it, return it or move into it.
-	       (if (or (not next) (> (org-element-begin next) pos))
-		   (throw 'exit (or last parent))
-		 (let ((end (org-element-end next))
-		       (cbeg (org-element-contents-begin next))
-		       (cend (org-element-contents-end next)))
-		   (cond
-		    ;; Skip objects ending before point.  Also skip
-		    ;; objects ending at point unless it is also the
-		    ;; end of buffer, since we want to return the
-		    ;; innermost object.
-		    ((and (<= end pos) (/= (point-max) end))
-		     (goto-char end)
-		     ;; For convenience, when object ends at POS,
-		     ;; without any space, store it in LAST, as we
-		     ;; will return it if no object starts here.
-		     (when (and (= end pos)
-				(not (memq (char-before) '(?\s ?\t))))
-		       (setq last next)))
-		    ;; If POS is within a container object, move into
-		    ;; that object.
-		    ((and cbeg cend
-			  (>= pos cbeg)
-			  (or (< pos cend)
-			      ;; At contents' end, if there is no
-			      ;; space before point, also move into
-			      ;; object, for consistency with
-			      ;; convenience feature above.
-			      (and (= pos cend)
-				   (or (= (point-max) pos)
-				       (not (memq (char-before pos)
-					          '(?\s ?\t)))))))
-		     (goto-char cbeg)
-		     (narrow-to-region (point) cend)
-		     (setq parent next)
-		     (setq restriction (org-element-restriction next)))
-		    ;; Otherwise, return NEXT.
-		    (t (throw 'exit next)))))))))))))
+       (org-element--context-search pos element type)))))
 
 (defun org-element-nested-p (elem-A elem-B)
   "Non-nil when elements ELEM-A and ELEM-B are nested."
