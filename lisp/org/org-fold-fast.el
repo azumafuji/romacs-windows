@@ -12,6 +12,8 @@
 
 ;;; Code:
 
+(require 'org-macs)
+
 (defvar org-fold-core-style)
 (defvar org-fold-core--specs)
 (defvar org-fold-core--spec-list)
@@ -54,8 +56,6 @@
 (declare-function org-fold-core-region "org-fold-core" (from to flag &optional spec-or-alias))
 (declare-function org-fold-core--region-delayed "org-fold-core" (from to flag &optional spec-or-alias))
 (declare-function org-src-preserve-indentation-p "org-src" (&optional node))
-(declare-function org-current-text-indentation "org-macs" ())
-(declare-function org-match-line "org-macs" (regexp))
 (declare-function org-at-comment-p "org" ())
 (declare-function org-rear-nonsticky-at "org" (pos))
 (declare-function org-remove-flyspell-overlays-in "org-compat" (beg end))
