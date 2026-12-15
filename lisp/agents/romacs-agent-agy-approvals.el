@@ -9,6 +9,7 @@
 (require 'romacs-agent-agy-tools)
 (require 'romacs-agent-core)
 (require 'romacs-agent-driver)
+(require 'romacs-agent-rpc)
 
 ;;; Permission options and questions
 
@@ -35,23 +36,25 @@
     (and (stringp tid) (string-prefix-p "interaction_" tid)
          (vectorp opts) (> (length opts) 0))))
 
+(defun romacs-agent--agy-interaction-title (params)
+  "Question text used to display and match answers for interaction PARAMS."
+  (let ((tool (gethash "toolCall" params)))
+    (or (and (hash-table-p tool) (romacs-agent--agy-non-blank (gethash "title" tool)))
+        "Choose an option.")))
+
 (defun romacs-agent--agy-interaction-questions (params)
   "Build Romacs `:questions' list from an `interaction_*' permission PARAMS."
-  (let* ((tc (gethash "toolCall" params))
-         (q (or (and (hash-table-p tc) (romacs-agent--agy-non-blank (romacs-agent--value (gethash "title" tc))))
-                "Choose an option."))
-         (labels (cl-loop for opt across (gethash "options" params)
-                          when (hash-table-p opt)
-                          collect (or (romacs-agent--agy-non-blank (romacs-agent--value (gethash "name" opt)))
-                                      (romacs-agent--agy-non-blank (romacs-agent--value (gethash "optionId" opt)))
-                                      ""))))
-    (list (list q :header "Question" :options labels :multi nil :no-other t))))
+  (let ((labels (cl-loop for opt across (gethash "options" params)
+                         when (hash-table-p opt)
+                         collect (or (romacs-agent--agy-non-blank (gethash "name" opt))
+                                     (romacs-agent--agy-non-blank (gethash "optionId" opt))
+                                     ""))))
+    (list (list (romacs-agent--agy-interaction-title params)
+                :header "Question" :options labels :multi nil :no-other t))))
 
 (defun romacs-agent--agy-interaction-option-id (params answers)
   "Resolve chosen optionId for `interaction_*' PARAMS from ANSWERS alist."
-  (let* ((tc (gethash "toolCall" params))
-         (q (or (and (hash-table-p tc) (romacs-agent--agy-non-blank (romacs-agent--value (gethash "title" tc))))
-                "Choose an option."))
+  (let* ((q (romacs-agent--agy-interaction-title params))
          (ans (string-trim (or (cdr (assoc q answers)) (cdar answers) "")))
          (opts (append (gethash "options" params) nil)))
     (or (cl-loop for o in opts
@@ -59,7 +62,7 @@
                  return (gethash "optionId" o))
         (cl-loop for o in opts
                  when (and (hash-table-p o)
-                           (equal (romacs-agent--agy-non-blank (romacs-agent--value (gethash "name" o))) ans))
+                           (equal (romacs-agent--agy-non-blank (gethash "name" o)) ans))
                  return (gethash "optionId" o)))))
 
 ;;; Elicitation forms
@@ -80,7 +83,7 @@
       (cl-loop for item across alts
                when (hash-table-p item)
                for val = (romacs-agent--value (gethash "const" item))
-               for title = (or (romacs-agent--agy-non-blank (romacs-agent--value (gethash "title" item)))
+               for title = (or (romacs-agent--agy-non-blank (gethash "title" item))
                                (and (stringp val) val))
                when (and title val) collect (cons title val)))
      ((vectorp enums)
@@ -92,11 +95,11 @@
   (let* ((is-array (equal (romacs-agent--value (gethash "type" field)) "array"))
          (items (and is-array (romacs-agent--value (gethash "items" field))))
          (choices (romacs-agent--agy-schema-choices (if (hash-table-p items) items field)))
-         (desc (romacs-agent--agy-non-blank (romacs-agent--value (gethash "description" field))))
-         (title (romacs-agent--agy-non-blank (romacs-agent--value (gethash "title" field))))
+         (desc (romacs-agent--agy-non-blank (gethash "description" field)))
+         (title (romacs-agent--agy-non-blank (gethash "title" field)))
          (other-key (let ((ok (concat key "_other"))) (and (member ok folded) ok))))
     (list :id key :question (or desc title key)
-          :header (if desc (or title (format "Question %d" idx)) (format "Question %d" idx))
+          :header (or (and desc title) (format "Question %d" idx))
           :options (mapcar #'car choices) :values choices :multi is-array :other-key other-key)))
 
 (defun romacs-agent--agy-elicitation-fields (params)
@@ -166,7 +169,7 @@ VALUES is an alist of (LABEL . WIRE-VALUE)."
       (dolist (f (romacs-agent--agy-elicitation-fields params))
         (let* ((val (romacs-agent--value (gethash (plist-get f :id) content)))
                (other (and (plist-get f :other-key)
-                           (romacs-agent--agy-non-blank (romacs-agent--value (gethash (plist-get f :other-key) content)))))
+                           (romacs-agent--agy-non-blank (gethash (plist-get f :other-key) content))))
                (values (plist-get f :values))
                (labels (append (cond ((vectorp val)
                                       (cl-loop for v across val
@@ -213,27 +216,21 @@ VALUES is an alist of (LABEL . WIRE-VALUE)."
   (pcase-let* ((`(,wire ,method ,params) (gethash request-id (romacs-agent-approvals session)))
                (answers (and (consp allow) (plist-get allow :answers)))
                (always (and (consp allow) (plist-get allow :always))))
-    (cond
-     ((equal method "elicitation/create")
-      (let ((content (and allow (romacs-agent--agy-elicitation-content params answers))))
-        (romacs-mcp--object
-         "jsonrpc" "2.0" "id" wire
-         "result" (if (and content (> (hash-table-count content) 0))
-                      (romacs-mcp--object "action" "accept" "content" content)
-                    (romacs-mcp--object "action" "cancel")))))
-     ((and (equal method "session/request_permission") (romacs-agent--agy-interaction-p params))
-      (let ((opt (and allow (romacs-agent--agy-interaction-option-id params answers))))
-        (romacs-mcp--object
-         "jsonrpc" "2.0" "id" wire
-         "result" (romacs-mcp--object
-                   "outcome" (if opt (romacs-mcp--object "outcome" "selected" "optionId" opt)
-                               (romacs-mcp--object "outcome" "cancelled"))))))
-     (t
-      (let ((option-id (romacs-agent--agy-option-id (and (hash-table-p params) (gethash "options" params))
-                                                    allow always)))
-        (romacs-mcp--object
-         "jsonrpc" "2.0" "id" wire
-         "result" (romacs-mcp--object "outcome" (romacs-mcp--object "outcome" "selected" "optionId" option-id))))))))
+    (romacs-agent-rpc-result
+     wire
+     (if (equal method "elicitation/create")
+         (let ((content (and allow (romacs-agent--agy-elicitation-content params answers))))
+           (if (and content (> (hash-table-count content) 0))
+               (romacs-mcp--object "action" "accept" "content" content)
+             (romacs-mcp--object "action" "cancel")))
+       (let ((option (if (and (equal method "session/request_permission")
+                              (romacs-agent--agy-interaction-p params))
+                         (and allow (romacs-agent--agy-interaction-option-id params answers))
+                       (romacs-agent--agy-option-id
+                        (and (hash-table-p params) (gethash "options" params)) allow always))))
+         (romacs-mcp--object
+          "outcome" (if option (romacs-mcp--object "outcome" "selected" "optionId" option)
+                      (romacs-mcp--object "outcome" "cancelled"))))))))
 
 (defun romacs-agent--agy-decode-input-reply (object id state request)
   "Decode JSON-RPC reply OBJECT for ID written to `agy acp'."

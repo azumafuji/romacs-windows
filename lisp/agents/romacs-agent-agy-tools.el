@@ -18,8 +18,7 @@
 (defun romacs-agent--agy-first-line (text)
   "First non-blank trimmed line of TEXT, or nil."
   (when (and (stringp text) (string-match "\\`[ \t\n\r]*\\([^\n\r]+\\)" text))
-    (let ((line (string-trim (match-string 1 text))))
-      (unless (string-empty-p line) line))))
+    (romacs-agent--agy-non-blank (match-string 1 text))))
 
 (defun romacs-agent--agy-tool-name (raw-name)
   "Normalize Antigravity tool RAW-NAME."
@@ -31,6 +30,12 @@
      ((string-match "\\`default_api:\\(.+\\)\\'" raw) (match-string 1 raw))
      ((string-match "\\`[^:]+:\\(romacs_.+\\)\\'" raw) (match-string 1 raw))
      (t raw))))
+
+(defun romacs-agent--agy-update-tool-name (update)
+  "Normalize the tool name or title supplied by UPDATE, nil if omitted."
+  (when-let* ((name (or (romacs-agent--value (gethash "name" update))
+                       (romacs-agent--value (gethash "title" update)))))
+    (romacs-agent--agy-tool-name name)))
 
 (defun romacs-agent--agy-tool-read-input (args)
   "Convert `read_file' ARGS into a Read row's input object."
@@ -44,20 +49,22 @@
 
 (defun romacs-agent--agy-subagent-title (args)
   "Display title for an `invoke_subagent' call from ARGS."
-  (or (romacs-agent--agy-non-blank (romacs-agent--value (gethash "Role" args)))
-      (when-let* ((line (romacs-agent--agy-first-line (romacs-agent--value (gethash "Prompt" args)))))
+  (or (romacs-agent--agy-non-blank (gethash "Role" args))
+      (when-let* ((line (romacs-agent--agy-first-line (gethash "Prompt" args))))
         (truncate-string-to-width line 60 nil nil "…"))
-      (romacs-agent--agy-non-blank (romacs-agent--value (gethash "TypeName" args)))
+      (romacs-agent--agy-non-blank (gethash "TypeName" args))
       "subagent"))
+
+(defun romacs-agent--agy-subagent-override (args key)
+  "Return KEY in subagent ARGS when explicitly set instead of inherited."
+  (let ((value (romacs-agent--agy-non-blank (gethash key args))))
+    (unless (equal value "inherit") value)))
 
 (defun romacs-agent--agy-subagent-type (args)
   "Subtitle string (type, model, workspace) for `invoke_subagent' ARGS, or nil."
-  (let* ((type-name (romacs-agent--agy-non-blank (romacs-agent--value (gethash "TypeName" args))))
-         (model (romacs-agent--agy-non-blank (romacs-agent--value (gethash "Model" args))))
-         (workspace (romacs-agent--agy-non-blank (romacs-agent--value (gethash "Workspace" args))))
-         (parts (delq nil (list type-name
-                                (and model (not (equal model "inherit")) model)
-                                (and workspace (not (equal workspace "inherit")) workspace)))))
+  (let ((parts (delq nil (list (romacs-agent--agy-non-blank (gethash "TypeName" args))
+                               (romacs-agent--agy-subagent-override args "Model")
+                               (romacs-agent--agy-subagent-override args "Workspace")))))
     (when parts (string-join parts " · "))))
 
 (defun romacs-agent--agy-subagent-tool (name input)
@@ -70,13 +77,11 @@
   "Convert `invoke_subagent' ARGS into an Agent row's input object."
   (let ((input (romacs-mcp--object "description" (romacs-agent--agy-subagent-title args)))
         (sub-type (romacs-agent--agy-subagent-type args))
-        (prompt (romacs-agent--value (gethash "Prompt" args)))
-        (model (romacs-agent--agy-non-blank (romacs-agent--value (gethash "Model" args))))
-        (workspace (romacs-agent--agy-non-blank (romacs-agent--value (gethash "Workspace" args)))))
+        (prompt (gethash "Prompt" args)))
     (when sub-type (puthash "subagent_type" sub-type input))
     (when (and (stringp prompt) (not (string-empty-p prompt))) (puthash "prompt" prompt input))
-    (when (and model (not (equal model "inherit"))) (puthash "model" model input))
-    (when (and workspace (not (equal workspace "inherit"))) (puthash "workspace" workspace input))
+    (when-let* ((model (romacs-agent--agy-subagent-override args "Model"))) (puthash "model" model input))
+    (when-let* ((workspace (romacs-agent--agy-subagent-override args "Workspace"))) (puthash "workspace" workspace input))
     input))
 
 (defun romacs-agent--agy-subagent-conv-id (update)
@@ -120,12 +125,10 @@
   "Return (NAME INPUT) for ACP tool_call/tool_call_update UPDATE.
 SUBAGENTS and RETIRED are the driver state's active and completed subagent
 lists, when available.  RESOLVED-NAME overrides name/title extraction."
-  (let* ((name (or resolved-name
-                   (romacs-agent--agy-tool-name (or (romacs-agent--value (gethash "name" update))
-                                                    (romacs-agent--value (gethash "title" update))))))
-         (args (or (and (hash-table-p (gethash "args" update)) (gethash "args" update))
-                   (and (hash-table-p (gethash "rawInput" update)) (gethash "rawInput" update))
-                   (romacs-mcp--object))))
+  (let ((name (or resolved-name (romacs-agent--agy-update-tool-name update) "tool"))
+        (args (or (and (hash-table-p (gethash "args" update)) (gethash "args" update))
+                  (and (hash-table-p (gethash "rawInput" update)) (gethash "rawInput" update))
+                  (romacs-mcp--object))))
     (pcase name
       ("run_command"
        (list "Bash" (romacs-mcp--object "command" (or (romacs-agent--value (gethash "CommandLine" args))
@@ -222,7 +225,7 @@ lists, when available.  RESOLVED-NAME overrides name/title extraction."
   "What the row of tool RAW-NAME, run in the background with INPUT, says:
 its description, else its command's first line, else RAW-NAME."
   (let ((input (and (hash-table-p input) input)))
-    (or (romacs-agent--agy-non-blank (and input (romacs-agent--value (gethash "description" input))))
+    (or (romacs-agent--agy-non-blank (and input (gethash "description" input)))
         (and input (romacs-agent--agy-non-blank (romacs-agent-shell-command (gethash "command" input) t)))
         raw-name)))
 

@@ -63,6 +63,13 @@
           (t (let ((instance (romacs-agent--instance (romacs-agent-provider session) 'agy)))
                (and (member "--dangerously-skip-permissions" (plist-get instance :arguments)) t))))))
 
+(defun romacs-agent--agy-acp-command (instance config-dir arguments)
+  "Build INSTANCE's ACP command for CONFIG-DIR with extra ARGUMENTS."
+  (append (list "AGY_CLI_DISABLE_AUTO_UPDATE=true"
+                (plist-get instance :program) "acp" "--stdio")
+          (when config-dir (list "--gemini-dir" config-dir))
+          arguments))
+
 (defun romacs-agent--agy-argv (session _resume)
   "`agy acp''s command line for SESSION; its startup says if it resumes."
   (let* ((instance (romacs-agent--instance (romacs-agent-provider session) 'agy))
@@ -70,11 +77,8 @@
          (bypass (romacs-agent--agy-bypass-p session))
          (extra (cl-remove "--dangerously-skip-permissions" (plist-get instance :arguments) :test #'equal)))
     (append (romacs-agent--environment-words session)
-            (list "AGY_CLI_DISABLE_AUTO_UPDATE=true"
-                  (plist-get instance :program) "acp" "--stdio")
-            (when config-dir (list "--gemini-dir" config-dir))
-            (when bypass (list "--dangerously-skip-permissions"))
-            extra)))
+            (romacs-agent--agy-acp-command
+             instance config-dir (if bypass (cons "--dangerously-skip-permissions" extra) extra)))))
 
 (defun romacs-agent--agy-mcp-servers (session)
   "ACP mcpServers vector for SESSION: Romacs's relay, then
@@ -114,10 +118,7 @@
 (defun romacs-agent--agy-models-probe (instance)
   "How INSTANCE's Antigravity CLI is asked for its models with no session."
   (let ((config-dir (romacs-agent--config-dir instance)))
-    (list :argv (append (list "env" "AGY_CLI_DISABLE_AUTO_UPDATE=true"
-                              (plist-get instance :program) "acp" "--stdio")
-                        (when config-dir (list "--gemini-dir" config-dir))
-                        (plist-get instance :arguments))
+    (list :argv (cons "env" (romacs-agent--agy-acp-command instance config-dir (plist-get instance :arguments)))
           :input (mapconcat (lambda (object) (concat (json-serialize object) "\n"))
                             (list (romacs-agent--agy-initialize 1)
                                   (romacs-agent--agy-request
@@ -292,11 +293,9 @@ toggling `--dangerously-skip-permissions' is required."
          (tool-kind (member kind '("tool_call" "tool_call_update")))
          (tid (and tool-kind (gethash "toolCallId" update)))
          (shown (and (stringp tid) (gethash tid (romacs-agent-tools session))))
-         (raw-field (and tool-kind (or (romacs-agent--value (gethash "name" update))
-                                       (romacs-agent--value (gethash "title" update)))))
          (raw-name (and tool-kind
-                        (if raw-field (romacs-agent--agy-tool-name raw-field)
-                          (cadr (and (stringp tid) (assoc tid (plist-get state :pending-tools))))))))
+                        (or (romacs-agent--agy-update-tool-name update)
+                            (and (stringp tid) (cadr (assoc tid (plist-get state :pending-tools))))))))
     (append (list :state state :reply (romacs-agent-reply session))
             (when tool-kind (list :shown shown))
             (when (or (equal kind "plan") (equal raw-name "update_steps"))
