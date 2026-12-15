@@ -25,12 +25,11 @@
   (rx (or "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE"
           (seq "set " (or "-e" "-eo pipefail" "-euo pipefail"))
           (seq (+ (any alnum "_")) "=" (+ xdigit))
-          (seq "cd " (or (+ (any alnum "_./~+-")) (seq "\"" (+ (not (any "\"$\n\\"))) "\"")))
-          (seq "export " (+ (any alnum "_")) "="
+          (seq (or (seq "export " (+ (any alnum "_")) "=") "cd ")
                (or (seq "\"" (* (not (any "\"\n\\"))) "\"")
                    (seq "'" (* (not (any "'\n"))) "'")
-                   (seq (optional "$(cat " (+ (any alnum "_./~-")) ")")
-                        (* (any alnum "_./~:$+-"))))))
+                   (+ (or (any alnum "_./~:{}+-")
+                          (seq "$" (optional "(" (+ (any alnum " _./~-")) ")")))))))
       (* blank) (or ";" "\n" "&&") (* (any " \t\r\n")))
   "A routine setup statement before a shell action.")
 
@@ -85,26 +84,45 @@ With COMPACT, omit routine shell setup and the string's shell wrapper."
     (romacs-agent-shell--line
      (if (and compact (<= (length text) 65536)) (romacs-agent-shell--script text) text))))
 
+(defun romacs-agent-shell--target (path)
+  "Name PATH by its basename, retaining a hint of a variable prefix."
+  (let ((name (file-name-nondirectory path)))
+    (if (and (string-prefix-p "*" name) (> (length name) 1))
+        (concat "…" (substring name 1))
+      name)))
+
+(defun romacs-agent-shell--query (query)
+  "Spell out simple alternatives in a ripgrep QUERY."
+  (if (string-match-p (rx string-start (+ word) (+ "|" (+ word)) string-end) query)
+      (replace-regexp-in-string "|" " or " query t t)
+    query))
+
 (defun romacs-agent-shell--action (command)
   "Name the first recognizable action of a compound COMMAND."
   (let ((case-fold-search nil))
     (cond
      ((string-match (rx string-start (group (or "head" "tail")) (+ blank)
                         (optional "-" (optional "n" (* blank)) (group (+ digit)) (+ blank))
-                        (group (+ (any alnum "_./~*+-"))) (or string-end (any " ;|&"))) command)
-      (format "Read %s %s lines of %s"
-              (if (equal (match-string 1 command) "head") "first" "last")
-              (or (match-string 2 command) "10") (file-name-nondirectory (match-string 3 command))))
-     ((string-match (rx string-start (or "rg " "grep ") (optional "'\"") "'"
-                        (group (+ (not "'"))) "'" (+ blank) (group (+ (any alnum "_./~*+-")))) command)
-      (format "Search %s for %s" (file-name-nondirectory (match-string 2 command)) (match-string 1 command)))
-     ((string-prefix-p "test \"$(git rev-parse HEAD)\"" command) "Verify the current Git revision")
-     ((string-prefix-p "pstree " command) "Inspect the process tree")
+                        (group (any alnum "_./~*+") (* (any alnum "_./~*+-")))
+                        (or string-end (any " ;|&"))) command)
+      (let ((count (or (match-string 2 command) "10")))
+        (format "Read %s %s %s of %s"
+                (if (equal (match-string 1 command) "head") "first" "last")
+                count (if (equal count "1") "line" "lines")
+                (romacs-agent-shell--target (match-string 3 command)))))
+     ((string-match (rx string-start "rg " (optional "'\"") "'"
+                        (group (+ (not "'"))) "'" (+ blank)
+                        (group (any alnum "_./~*+") (* (any alnum "_./~*+-")))
+                        (or string-end (any " ;|&"))) command)
+      (format "Search %s for %s" (romacs-agent-shell--target (match-string 2 command))
+              (romacs-agent-shell--query (match-string 1 command))))
+     ((string-prefix-p "test \"$(git rev-parse HEAD)\"" command) "Verify Git revision")
+     ((string-prefix-p "pstree " command) "Inspect process tree")
      ((string-prefix-p "ps " command) "Check running processes")
-     ((string-match (rx string-start "make " (group (+ (any alnum "_-"))) (or string-end blank)) command)
+     ((string-match (rx string-start "make " (group (any alnum "_") (* (any alnum "_-"))) (or string-end (any " ;|&"))) command)
       (concat "Run make " (match-string 1 command)))
-     ((string-match (rx string-start "git status" (or string-end blank ";")) command) "Check Git status")
-     ((string-match (rx string-start "git diff --check" (or string-end blank ";")) command) "Check the diff for whitespace errors")
+     ((string-match-p (rx string-start "git status" (or string-end blank ";")) command) "Check Git status")
+     ((string-match-p (rx string-start "git diff --check" (or string-end blank ";")) command) "Check diff for whitespace errors")
      ((string-match (rx string-start "tools/worktree-prune --apply " (group (+ (any alnum "_./~-")))) command)
       (concat "Prune worktree " (file-name-nondirectory (match-string 1 command)))))))
 
@@ -127,8 +145,7 @@ or the command itself, passing just that command through STYLE if given."
            (romacs-agent-shell--line description))
           ((and (or (string-match-p "[;|&]" command)
                     (and (stringp raw) (< (length raw) 65536) (string-search "export " raw)))
-                (when-let* ((action (romacs-agent-shell--action command)))
-                  (concat action (and (string-match-p "[;|&]" command) " …")))))
+                (romacs-agent-shell--action command)))
           ((string-empty-p command) "Running a command")
           (style (funcall style command))
           (t command))))
