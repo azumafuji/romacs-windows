@@ -30,6 +30,8 @@ when executable; set an explicit path to pin a specific binary."
 
 (defcustom romacs-agent-codex-background-compaction t
   "Whether Codex may compact context while a turn keeps working.
+This is on by default because a single long turn can pause for minutes
+at each of several compactions before Romacs has a chance to renew it.
 This experimental Codex feature takes effect when Romacs next launches
 the session's app-server.  Set this to nil for foreground compaction.
 Explicit provider arguments take precedence."
