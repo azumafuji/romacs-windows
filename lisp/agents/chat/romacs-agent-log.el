@@ -36,7 +36,7 @@
 (require 'romacs-markdown-code)
 
 (declare-function romacs-chrome-root-frame "romacs-chrome" (&optional frame-or-window))
-(declare-function romacs-agents "romacs-agent-board" ())
+(declare-function romacs-agents "romacs-agent-board-mode" ())
 
 ;;; Events
 

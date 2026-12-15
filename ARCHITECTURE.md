@@ -85,7 +85,7 @@ Follow a row from left to right. Links to tests open the examples.
 | Change | Start here |
 | --- | --- |
 | Find an agent session | [Session API](lisp/agents/romacs-agent-api.el) · [API tests](test/romacs/lisp/romacs-agent-api-tests.el) · [directory map](lisp/agents/AGENTS.md) |
-| Agent board | [Commands](lisp/agents/board/romacs-agent-board.el) → [rows and filters](lisp/agents/board/romacs-agent-board-view.el) · [board tests](test/romacs/lisp/romacs-agent-board-tests.el) |
+| Agent board | [Startup](lisp/agents/board/romacs-agent-board.el) → [commands](lisp/agents/board/romacs-agent-board-mode.el) → [rows and filters](lisp/agents/board/romacs-agent-board-view.el) · [board tests](test/romacs/lisp/romacs-agent-board-tests.el) |
 | Send a prompt | [Draft](lisp/agents/chat/romacs-agent-log-draft.el) → [submit](lisp/agents/session/romacs-agent-submit.el) → [delivery](lisp/agents/session/romacs-agent-delivery.el) · [admission tests](test/romacs/lisp/romacs-agent-submit-admission-tests.el) |
 | Display a reply | [Driver](lisp/agents/drivers/romacs-agent-drivers.el) → [session state](lisp/agents/session/romacs-agent-state.el) → [chat rendering](lisp/agents/chat/romacs-agent-log-render.el) · [transcript tests](test/romacs/lisp/romacs-agent-log-golden-tests.el) |
 | Reconnect after a restart | [Supervisor](crates/romacs-mcp/src/host.rs) → [attach](lisp/agents/session/romacs-agent-attach.el) → [replay](lisp/agents/storage/romacs-agent-fold.el) · [transcript readers](crates/romacs-vm/src/agent_log/mod.rs) · [ring tests](test/romacs/lisp/romacs-agent-ring-tests.el) |

@@ -23,4 +23,14 @@
       (should-not romacs-agent-board--listing)
       (should-not (featurep 'romacs-agent-board)))))
 
+(ert-deftest romacs-agent-board-view-before-sessions-keeps-delivery-order ()
+  ;; Loading a read-only view brings in the summaries before the session
+  ;; package. Observers still see a sent item before settling its session.
+  (require 'romacs-agent)
+  (should (memq #'romacs-agent-settle--written
+                (memq #'romacs-agent-sent--dequeued romacs-agent-dequeued-functions)))
+  (should (memq #'romacs-agent--attempt-ended
+                (memq #'romacs-agent--ask-event
+                      (memq #'romacs-agent--refresh-stale-usage romacs-agent-event-functions)))))
+
 ;;; romacs-agent-board-view-tests.el ends here

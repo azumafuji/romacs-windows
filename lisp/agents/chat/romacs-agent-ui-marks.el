@@ -19,6 +19,9 @@
 
 ;;; A state's face
 
+(defface romacs-agent-rule '((t :inherit romacs-ui-rule))
+  "The rule closing a turn and above the composer: the kit's rule colour.")
+
 (defface romacs-agent-running '((t :inherit romacs-working-running))
   "What is running: a tool's mark, the live rule.  The working thread's
 colour, which no theme's syntax faces can make read as an error.")

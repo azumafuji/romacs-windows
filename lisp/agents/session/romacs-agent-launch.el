@@ -230,7 +230,7 @@ its deadline now waits for the run to come up."
     ('unstarted (romacs-agent--attempt-over session))
     ('run (when-let* ((attempt (gethash session romacs-agent--attempts))) (setf (nth 2 attempt) t)))))
 
-(add-hook 'romacs-agent-event-functions #'romacs-agent--attempt-ended)
+(add-hook 'romacs-agent-event-functions #'romacs-agent--attempt-ended 2)
 
 (defun romacs-agent--attempt-due (session token)
   "The deadline of SESSION's launch attempt TOKEN.  Still `starting', or

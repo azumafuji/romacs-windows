@@ -10,7 +10,7 @@ Agent sessions, chat, the board and the MCP bridge.
   `romacs-agent-submit.el`, `romacs-agent-queue.el` and `romacs-agent-delivery.el`.
   The queue chooses the next item. Delivery checks whether it can be written.
 - `lisp/agents/chat/` draws events and edits drafts. In `lisp/agents/board/`,
-  start with `romacs-agent-board.el` for actions, `romacs-agent-board-view.el`
+  see `romacs-agent-board-mode.el` for commands, `romacs-agent-board-view.el`
   for rows and `romacs-agent-history-read.el` for saved transcripts.
 - `lisp/agents/storage/` recovers queued messages. `romacs-agent-fold.el`
   checks delivery through `romacs-agent-events.el` and restores pending items.

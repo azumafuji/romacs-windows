@@ -25,9 +25,14 @@
 (require 'romacs-attach)
 (require 'romacs-markdown)
 
+(require 'romacs-agent-diff)
+(require 'romacs-agent-rollback)
+(require 'romacs-agent-renew)
+(require 'romacs-agent-handoff)
+
 (defvar romacs-complete-file-preview)
 
-(declare-function romacs-agents "romacs-agent-board" ())
+(declare-function romacs-agents "romacs-agent-board-mode" ())
 (declare-function romacs-agent-tools--cancel-resume "romacs-agent-reap" (session &optional why))
 (declare-function romacs-agent-log--selection-label "romacs-agent-log-render" (selection))
 (declare-function romacs-agent-log-attach-paste "romacs-agent-log-attach" (type at &optional spaced))

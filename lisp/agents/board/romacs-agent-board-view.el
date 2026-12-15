@@ -5,17 +5,16 @@
 
 ;;; Commentary:
 ;; Build the board from session summaries and history.  A filter reuses
-;; the listing.  Row commands live in romacs-agent-board.el.
+;; the listing.  Row commands live in romacs-agent-board-mode.el.
 
 ;;; Code:
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
-(require 'romacs-agent)
+(require 'romacs-agent-workers)
 (require 'romacs-agent-summary)
 (require 'romacs-agent-rows)
 (require 'romacs-agent-glyphs)
-(require 'romacs-agent-ui)
 (require 'romacs-agent-ui-marks)
 (require 'romacs-agent-log-core)
 (require 'romacs-key-hint)
@@ -25,6 +24,9 @@
 (require 'romacs-popup)
 
 ;;; Faces and options
+
+(defface romacs-agent-unread '((t :weight bold))
+  "A session whose last turn ended since its chat was shown.")
 
 (defface romacs-agent-board-row '((t :inherit romacs-layer-selection :extend t))
   "The agent board's selected item across both of its lines."
@@ -134,6 +136,15 @@ always takes precedence."
     (romacs-agent-history-items
      (unless (eq romacs-agent-summary--unloaded-rows :unbound)
        romacs-agent-summary--unloaded-rows))))
+
+(defun romacs-agent-board--age (time)
+  "How long ago TIME was, compactly."
+  (if (not (numberp time)) ""
+    (let ((seconds (max 0 (- (float-time) time))))
+      (cond ((< seconds 60) "now")
+            ((< seconds 3600) (format "%dm" (/ seconds 60)))
+            ((< seconds 86400) (format "%dh" (/ seconds 3600)))
+            (t (format "%dd" (/ seconds 86400)))))))
 
 ;;; Rows
 
@@ -397,7 +408,7 @@ Returns nil below `romacs-agent-board--context-threshold' percent."
   (let* ((summary (plist-get row :summary)) (start (romacs-agent-summary-turn-start summary)))
     (propertize (if (and (eq (plist-get row :key) 'working) (numberp start))
                     (romacs-agent-board--span (floor (- (float-time) start)))
-                  (romacs-agent-ui--ago (romacs-agent-summary-last-time summary)))
+                  (romacs-agent-board--age (romacs-agent-summary-last-time summary)))
                 'face 'romacs-popup-also)))
 
 (defun romacs-agent-board--right-cell (text width)
@@ -505,7 +516,7 @@ Returns nil below `romacs-agent-board--context-threshold' percent."
          (title (propertize (romacs-truncate raw-title (max 8 (- width title-col 6)))
                             'face 'romacs-agent-board-settled 'help-echo raw-title))
          (age (romacs-agent-board--right-cell
-               (propertize (romacs-agent-ui--ago (plist-get item :mtime)) 'face 'romacs-popup-also) 4))
+               (propertize (romacs-agent-board--age (plist-get item :mtime)) 'face 'romacs-popup-also) 4))
          (line1 (romacs-agent-board--align-right (concat head title) age width 1))
          (sub-lead (if romacs-agent-glyphs
                        (romacs-agent-board--align-pad "" title-col (+ gutter title-col))
@@ -644,21 +655,6 @@ Unfiltered opens read `romacs-agent-board--window-size' (default
     (when-let* ((buffer (or shown (get-buffer romacs-agent-board--name))))
       (with-current-buffer buffer (setq romacs-agent-board--listing nil))
       (when shown (romacs-agent-board--render buffer)))))
-
-(defun romacs-agent-board--local-refresh ()
-  "Refresh the board when its listing is this editor's own."
-  (when (romacs-agent-log-local-source-p romacs-agent-board-source)
-    (romacs-agent-board--refresh)))
-
-(defun romacs-agent-board--listing-event (_session event)
-  "Invalidate the local listing when EVENT can move its filter inputs."
-  (when-let* (((memq (plist-get event :type) '(changed selection cwd title)))
-              ((romacs-agent-log-local-source-p romacs-agent-board-source))
-              (buffer (get-buffer romacs-agent-board--name)))
-    (with-current-buffer buffer (setq romacs-agent-board--listing nil))))
-
-(add-hook 'romacs-agent-event-functions #'romacs-agent-board--listing-event)
-(add-hook 'romacs-agent-ui-changed-hook #'romacs-agent-board--local-refresh)
 
 (defun romacs-agent-board--redraw (&optional listing-changed)
   "Draw the board, re-reading the listing when LISTING-CHANGED is non-nil."

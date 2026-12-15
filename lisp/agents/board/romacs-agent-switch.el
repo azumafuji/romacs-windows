@@ -22,7 +22,7 @@
 (require 'romacs-agent-log)
 (require 'romacs-mode-buffers)
 
-(declare-function romacs-agents "romacs-agent-board" ())
+(declare-function romacs-agents "romacs-agent-board-mode" ())
 
 (defun romacs-agent-switch--started-p (buffer)
   "Whether chat BUFFER shows a session the user started, not one another

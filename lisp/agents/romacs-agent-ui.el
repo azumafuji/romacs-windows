@@ -44,7 +44,7 @@
 ;; goes under it, gud's keys first (LISP-GUD-PREFIX).
 ;;;###autoload (with-eval-after-load 'gud (unless (keymap-parent gud-global-map) (set-keymap-parent gud-global-map romacs-agents-map)))
 
-(declare-function romacs-agents "romacs-agent-board" ())
+(declare-function romacs-agents "romacs-agent-board-mode" ())
 (declare-function romacs-agent-switch "romacs-agent-switch" (&optional all))
 (declare-function romacs-agent-switch-all "romacs-agent-switch" ())
 
@@ -56,8 +56,6 @@ said stands apart from what agents and sessions said.")
 (defface romacs-agent-note '((t :inherit romacs-agent-dim :slant italic))
   "A note of what happened to the session (a compaction, a model switch, a
 fork), said by no one: the quietest row.")
-(defface romacs-agent-rule '((t :inherit romacs-ui-rule))
-  "The rule closing a turn and above the composer: the kit's rule colour.")
 ;; `romacs-agent-dim' (`romacs-agent-ui-marks') derived with the chat's
 ;; other dim faces, now they are defined.
 (romacs-agent-log--derive)
@@ -65,16 +63,9 @@ fork), said by no one: the quietest row.")
   "A project heading on the home page.")
 (defface romacs-agent-link '((t :inherit link))
   "Face of a link to a delegated task's thread.")
-(defface romacs-agent-unread '((t :weight bold))
-  "A session whose last turn ended since its chat was shown.")
-
 ;;; Session hooks
 
 (require 'keymap-popup)
-(require 'romacs-agent-diff)
-(require 'romacs-agent-rollback)
-(require 'romacs-agent-renew)
-(require 'romacs-agent-handoff)
 (require 'romacs-agent-idle)
 
 (add-hook 'romacs-agent-loaded-functions #'romacs-agent-ui--restore-workers)
@@ -98,17 +89,6 @@ fork), said by no one: the quietest row.")
 
 (add-hook 'after-setting-font-hook #'romacs-agent-ui--glyphs-changed)
 (add-hook 'romacs-agent-glyph-alist-changed-hook #'romacs-agent-ui--glyphs-changed)
-
-;;; Words rows share
-
-(defun romacs-agent-ui--ago (time)
-  "How long ago TIME was, compactly."
-  (if (not (numberp time)) ""
-    (let ((seconds (max 0 (- (float-time) time))))
-      (cond ((< seconds 60) "now")
-            ((< seconds 3600) (format "%dm" (/ seconds 60)))
-            ((< seconds 86400) (format "%dh" (/ seconds 3600)))
-            (t (format "%dd" (/ seconds 86400)))))))
 
 ;; Loaded into a running session, its open chats' headers are this file's:
 ;; an older version's form names functions this one has changed.

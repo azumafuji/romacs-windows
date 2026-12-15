@@ -114,7 +114,8 @@ neither callback runs after it."
 
 (autoload 'romacs-agent-settle--written "romacs-agent-settle")
 (autoload 'romacs-agent-tools--settle "romacs-agent-settle")
-(add-hook 'romacs-agent-dequeued-functions #'romacs-agent-settle--written)
+;; Record delivery before a written prompt changes the session's settle grant.
+(add-hook 'romacs-agent-dequeued-functions #'romacs-agent-settle--written 1)
 
 (romacs-mcp-register-tool
  "romacs_settle"
@@ -141,7 +142,8 @@ Pending work, a new message or a failed turn keeps it open. Recoverable from the
    (romacs-mcp--object)))
 
 (require 'romacs-agent-submit)
-(add-hook 'romacs-agent-event-functions #'romacs-agent--ask-event)
+;; Finish one-shot sessions after ordinary observers, before launch cleanup.
+(add-hook 'romacs-agent-event-functions #'romacs-agent--ask-event 1)
 (require 'romacs-agent-pools)
 (require 'romacs-agent-kept)
 (require 'romacs-agent-fold)
