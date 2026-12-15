@@ -33,7 +33,7 @@ fn handler_value(cx: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next {
     else { Err(Fault::Error("Invalid handler in ‘file-name-handler-alist’".into())) }
 }
 
-fn recurse(cx: &mut Leaf<'_>, name: Value, default: Value, then: crate::prim::Then, saved: Vec<Value>) -> Step {
+pub(super) fn recurse(cx: &mut Leaf<'_>, name: Value, default: Value, then: crate::prim::Then, saved: Vec<Value>) -> Step {
     let f = cx.intern("expand-file-name");
     Step::Call { f, args: vec![name, default], then, saved }
 }
