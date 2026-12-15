@@ -15,15 +15,10 @@
 (require 'cl-lib)
 (require 'iso8601)
 (require 'json)
-(require 'seq)
-(require 'romacs-agent-shell)
 (require 'subr-x)
+(require 'romacs-agent-drivers)
+(require 'romacs-agent-record)
 
-(declare-function romacs-agent--value "romacs-agent-record" (value))
-(declare-function romacs-agent--uuid-p "romacs-agent-core" (id))
-(declare-function romacs-agent--home "romacs-agent-drivers" (harness config-dir))
-(declare-function romacs-agent-harness-session "romacs-agent-core" (session))
-(declare-function romacs-agent-config-dir "romacs-agent-core" (session))
 (declare-function sqlite-open "crates/romacs-vm/src/prims/sqlite.rs" (&optional file readonly disable-uri))
 (declare-function sqlite-close "crates/romacs-vm/src/prims/sqlite.rs" (db))
 (declare-function sqlite-pragma "crates/romacs-vm/src/prims/sqlite.rs" (db pragma))
@@ -38,9 +33,6 @@
 (defconst romacs-agent--agy-max-error-payload-bytes 16384
   "Maximum prefix bytes read from an Antigravity `ERROR_MESSAGE' step payload.")
 
-(defconst romacs-agent--agy-bg-tool-names '("run_command" "schedule" "run_workflow")
-  "Antigravity tool names that may continue running in the background.")
-
 ;;; Pure helpers
 
 (defun romacs-agent--agy-non-blank (value)
@@ -49,64 +41,12 @@
     (let ((trimmed (string-trim value)))
       (unless (string-empty-p trimmed) trimmed))))
 
-(defun romacs-agent--agy-first-line (text)
-  "First non-blank trimmed line of TEXT, or nil."
-  (when (and (stringp text) (string-match "\\`[ \t\n\r]*\\([^\n\r]+\\)" text))
-    (let ((line (string-trim (match-string 1 text))))
-      (unless (string-empty-p line) line))))
-
-(defun romacs-agent--agy-bg-title (raw-name input)
-  "What the row of tool RAW-NAME, run in the background with INPUT, says:
-its description, else its command's first line, else RAW-NAME."
-  (let ((input (and (hash-table-p input) input)))
-    (or (romacs-agent--agy-non-blank (and input (romacs-agent--value (gethash "description" input))))
-        (and input (romacs-agent--agy-non-blank (romacs-agent-shell-command (gethash "command" input) t)))
-        raw-name)))
-
 (defun romacs-agent--agy-keep-seen (seen ids)
   "Return SEEN with non-nil string IDS added and deduped."
   (let ((next seen))
     (dolist (id ids next)
       (when (and (stringp id) (not (member id next)))
         (push id next)))))
-
-(defun romacs-agent--agy-promote-bg-tools (state)
-  "Promote `:bg-candidates' in STATE out of `:open-tools' into `:bg-tools'.
-Return a handshake state patch plist when any candidate moved, or nil."
-  (when-let* ((cands (plist-get state :bg-candidates)))
-    (let ((open (cl-remove-if (lambda (id) (assoc id cands)) (plist-get state :open-tools)))
-          (bg (romacs-agent--agy-keep-seen (plist-get state :bg-tools) (mapcar #'car cands))))
-      (list :open-tools open :bg-candidates nil :bg-tools bg))))
-
-(defun romacs-agent--agy-bg-started (state)
-  "The worker `task' events of the `:bg-candidates' in STATE that move to
-the background (`romacs-agent--agy-promote-bg-tools'): a command running
-there is a worker of its session, its row in the chat, until it ends."
-  (mapcar (lambda (cand)
-            (list :type 'task :id (car cand) :state 'started :background t :title (cdr cand)))
-          (reverse (plist-get state :bg-candidates))))
-
-(defun romacs-agent--agy-tool-bg-patch (state id raw-name ended &optional title)
-  "Build `:open-tools', `:bg-candidates', and `:bg-tools' patch for tool ID.
-RAW-NAME is the normalized tool name; ENDED is non-nil when the call ended.
-A candidate is (ID . TITLE), TITLE what its row says once in the background."
-  (let* ((open (plist-get state :open-tools))
-         (cands (plist-get state :bg-candidates))
-         (bg (plist-get state :bg-tools))
-         (in-bg (member id bg))
-         (next-open (cond (ended (remove id open))
-                          ((or in-bg (member id open)) open)
-                          (t (cons id open))))
-         (next-cands (cond (ended (cl-remove id cands :key #'car :test #'equal))
-                           ((and (not in-bg)
-                                 (member raw-name romacs-agent--agy-bg-tool-names)
-                                 (not (assoc id cands)))
-                            (cons (cons id (or title raw-name)) cands))
-                           (t cands)))
-         (next-bg (if ended (remove id bg) bg)))
-    (append (unless (equal next-open open) (list :open-tools next-open))
-            (unless (equal next-cands cands) (list :bg-candidates next-cands))
-            (unless (equal next-bg bg) (list :bg-tools next-bg)))))
 
 (defun romacs-agent--agy-subagent-entry (subagents id)
   "Find SUBAGENTS entry (TOOL-ID CONV-ID TITLE PROMPT-ID) matching ID."
@@ -414,6 +354,42 @@ a plist `(:settled ALIST :matched-ids ALIST :brain-stamp STAMP)'."
                                          (list (car entry) cid (nth 2 entry) (nth 3 entry)))))
            (next-stamp (and remaining (equal remaining subagents) stamp)))
       (list :settled settled :matched-ids matched-ids :brain-stamp next-stamp))))
+
+(defun romacs-agent--agy-settle-subagents (state scan)
+  "Return (EVENTS . NEXT-STATE) for brain SCAN against driver STATE."
+  (let ((subagents (plist-get state :subagents)))
+    (if (or (null scan) (null subagents))
+        (cons nil state)
+      (let* ((settled (plist-get scan :settled))
+             (matched-ids (plist-get scan :matched-ids))
+             (stamp (plist-get scan :brain-stamp))
+             (done nil) (remaining nil) (changed nil))
+        (dolist (entry subagents)
+          (let ((cid (or (nth 1 entry) (cdr (assoc (car entry) matched-ids)))))
+            (unless (equal cid (nth 1 entry)) (setq changed t))
+            (if (assoc (car entry) settled)
+                (push (list (car entry) cid (nth 2 entry) (nth 3 entry)) done)
+              (push (list (car entry) cid (nth 2 entry) (nth 3 entry)) remaining))))
+        (let* ((done (nreverse done))
+               (remaining (nreverse remaining))
+               (clear-bg (and (null remaining) (null (plist-get state :bg-tools)) (plist-get state :waiting-bg)))
+               (seen (romacs-agent--agy-keep-seen
+                      (plist-get state :seen-subagents) (delq nil (mapcar #'cadr done))))
+               (done-completed (cl-remove-if-not (lambda (e) (eq (cdr (assoc (car e) settled)) 'completed)) done))
+               (retired (if done-completed
+                            (romacs-agent--agy-keep-retired (plist-get state :retired-subagents) done-completed)
+                          (plist-get state :retired-subagents)))
+               (patch (append (when (or done changed) (list :subagents remaining))
+                              (when done (list :seen-subagents seen))
+                              (when done-completed (list :retired-subagents retired))
+                              (when clear-bg '(:waiting-bg nil))
+                              (list :brain-stamp (and remaining stamp))))
+               (next (copy-sequence state)))
+          (cl-loop for (k v) on patch by #'cddr do (setq next (plist-put next k v)))
+          (cons (cons (list :type 'handshake :state patch)
+                      (mapcar (lambda (entry) (list :type 'task :id (car entry) :state (cdr (assoc (car entry) settled)) :subagent t))
+                              done))
+                next))))))
 
 ;;; Native conversation SQLite turn-outcome reader
 
