@@ -176,7 +176,6 @@ impl Leaf<'_> {
         self.vm.subprocesses.remove(serial);
         self.process_mut(proc).serial = 0;
     }
-    #[cfg_attr(windows, expect(dead_code, reason = "nothing on Windows makes a channel yet"))]
     pub(super) fn attach_channel(&mut self, proc: Value, channel: Channel) {
         let serial = self.vm.subprocesses.insert(channel);
         self.process_mut(proc).serial = serial;

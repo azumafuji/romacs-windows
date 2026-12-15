@@ -3,17 +3,18 @@
 #[expect(clippy::wildcard_imports, reason = "a part of the module above, split by system")]
 use super::*;
 
-/// A sealed frame's file, beside a packet: there is no socket to send on.
+/// A sealed frame's file, beside a packet: there is no socket to send on,
+/// and sending refuses (`host::send_packet`), so the socket is all there is.
 pub(super) fn beside<'a>(socket: &'a Endpoint, _: &'a std::fs::File) -> EndpointRef<'a> {
-    socket.none()
+    socket
 }
 
-pub(super) fn signal(pidfd: EndpointRef<'_>, _: i32) -> std::io::Result<()> {
-    pidfd.none()
+pub(super) fn signal(_: EndpointRef<'_>, _: i32) -> std::io::Result<()> {
+    Err(crate::host::unavailable("Worker VMs are"))
 }
 
-pub(super) fn hang_up(pidfd: EndpointRef<'_>, _: bool) -> std::io::Result<()> {
-    pidfd.none()
+pub(super) fn hang_up(_: EndpointRef<'_>, _: bool) -> std::io::Result<()> {
+    Err(crate::host::unavailable("Worker VMs are"))
 }
 
 /// How a signal ranks among those held for a worker: there is no worker.

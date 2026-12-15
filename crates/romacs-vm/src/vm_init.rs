@@ -171,6 +171,15 @@ impl Vm {
         vm.declare_special_raw("internal--text-quoting-flag", Value::TRUE);
         vm.declare_text_property_specials();
         vm.declare_special_raw("font-lock-defaults", Value::NIL);
+        // callproc.c's exec-suffixes, which GNU's bindings.el sets on each
+        // system: the workspace loads no bindings.el, so Windows's list is
+        // given here for `romacs--find-program`; loadup's setq keeps it.
+        #[cfg(windows)]
+        {
+            let suffixes: Vec<Value> = [".exe", ".com", ".bat", ".cmd", ".btm", ""].iter().map(|s| vm.make_lisp_string(s.as_bytes().to_vec(), false)).collect();
+            let suffixes = vm.list_value(&suffixes);
+            vm.declare_special_raw("exec-suffixes", suffixes);
+        }
         // keyboard.c:13843: the command that entered the innermost
         // minibuffer, which read_minibuf binds (lisp/vm/minibuf.el).
         vm.declare_special_raw("current-minibuffer-command", Value::NIL);

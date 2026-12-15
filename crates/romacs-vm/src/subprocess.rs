@@ -106,7 +106,6 @@ impl Process {
 pub(crate) struct StreamDecodeState { pub utf16_surrogate: u32, pub utf16_bom_checked: bool }
 
 /// GNU's open_fd[] and infd/outfd for one process.
-#[cfg_attr(windows, expect(dead_code, reason = "nothing on Windows makes a child yet"))]
 #[derive(Default)]
 pub(crate) struct Channel {
     pub infd: Option<Endpoint>,
@@ -320,7 +319,7 @@ pub(crate) enum Address {
 }
 
 /// How a child's state changed, as its wait status says (`change`).
-#[cfg_attr(windows, expect(dead_code, reason = "nothing on Windows gives a wait status yet"))]
+#[cfg_attr(windows, expect(dead_code, reason = "Windows gives no stop"))]
 pub(crate) enum Change {
     Stopped(i32),
     Exited(i32),

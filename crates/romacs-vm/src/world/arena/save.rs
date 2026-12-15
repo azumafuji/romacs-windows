@@ -244,10 +244,11 @@ fn punch(fd: EndpointRef<'_>, at: u64, len: u64) -> bool {
     rustix::fs::fallocate(fd, punch, at, len).is_ok()
 }
 
-/// Drop a memory file's pages: there is no such file on Windows yet.
+/// Drop a memory file's pages: there is no such file on Windows yet, so
+/// none are dropped.
 #[cfg(windows)]
-fn punch(fd: EndpointRef<'_>, _: u64, _: u64) -> bool {
-    fd.none()
+fn punch(_: EndpointRef<'_>, _: u64, _: u64) -> bool {
+    false
 }
 
 /// Write the save arena to FILE as an image with FIELDS (its length is set

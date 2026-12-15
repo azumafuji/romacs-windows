@@ -347,7 +347,7 @@ fn internal_default_signal_process(cx, process: Value, sigcode: Value; optional 
     let signo = if let Some(n) = sigcode.integer_value() { n as i32 } else {
         if cx.kind(sigcode) != Kind::Symbol { return Err(Fault::Wrong("symbolp", sigcode)); }
         let name = cx.symbol_name(sigcode)?;
-        crate::subprocess::signal_number(&name).ok_or_else(|| Fault::Error(if cfg!(windows) { "Signals are not available on Windows yet".into() } else { format!("Undefined signal name {name}") }))?
+        crate::subprocess::signal_number(&name).ok_or_else(|| Fault::Error(if cfg!(windows) { format!("Signal {name} is not available on Windows") } else { format!("Undefined signal name {name}") }))?
     };
     let result = match crate::subprocess::signal(pid as i32, signo) {
         Ok(()) => 0,

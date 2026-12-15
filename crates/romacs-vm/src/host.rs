@@ -46,6 +46,9 @@ mod liveness;
 #[cfg(windows)]
 #[path = "host/zone_windows.rs"]
 mod zone;
+// Processes on Windows: the wait registry, pipes, jobs and `CreateProcessW`.
+#[cfg(windows)]
+pub(crate) mod proc_windows;
 
 pub use sys::Passwd;
 

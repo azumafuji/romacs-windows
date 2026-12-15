@@ -97,8 +97,8 @@ pub(super) fn copy_extents(from: EndpointRef<'_>, to: &std::fs::File, len: usize
 
 /// Copy a memory file's extents: there is no such file on Windows yet.
 #[cfg(windows)]
-pub(super) fn copy_extents(from: EndpointRef<'_>, _: &std::fs::File, _: usize) -> std::io::Result<()> {
-    from.none()
+pub(super) fn copy_extents(_: EndpointRef<'_>, _: &std::fs::File, _: usize) -> std::io::Result<()> {
+    Err(crate::host::unavailable("Memory files are"))
 }
 
 /// Bytes START..END of FROM to the same offsets of TO: by the kernel, or

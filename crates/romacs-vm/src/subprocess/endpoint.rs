@@ -2,11 +2,11 @@
 //! watcher holds open, and what a wait names of it. On Unix it is a
 //! descriptor, and the names here are aliases of std's and libc's.
 //!
-//! Windows has nothing to hold yet, so there an endpoint is a type without
-//! values: an `Option` of one is None, and what takes one cannot be called
-//! (`Endpoint::none`). The code around it is the same on both, and none of it
-//! can act on an endpoint that is not there. What an endpoint will be on Windows, where a
-//! pipe's end is a file handle and a connection's a socket, is not decided.
+//! On Windows it is one of two things. A source: a registration in the wait
+//! registry (`host::proc_windows`), which owns the pipe end or process handle
+//! behind it, named by its key, and closed when the endpoint drops. Or a
+//! plain handle, which no wait names: the ends a pipe process keeps for a
+//! later child, and its duplicates. The code around it is the same on both.
 pub use romacs_core::turn::WaitSource;
 
 #[cfg(unix)]
@@ -14,25 +14,42 @@ pub type Endpoint = std::os::fd::OwnedFd;
 #[cfg(unix)]
 pub type EndpointRef<'a> = std::os::fd::BorrowedFd<'a>;
 
-/// Nothing: there is no value of it. The field says so and is private, so
-/// the code that passes endpoints along is compiled as any other.
+/// A wait source of the registry's, or a plain handle no wait names.
 #[cfg(windows)]
 #[derive(Debug)]
-pub struct Endpoint(std::convert::Infallible);
+pub enum Endpoint {
+    Source(Registration),
+    Handle(std::os::windows::io::OwnedHandle),
+}
 #[cfg(windows)]
 pub type EndpointRef<'a> = &'a Endpoint;
 
+/// A source's registration, closed when it drops: the registry then cancels
+/// a read in flight and lets a write in flight finish, as `close(2)` keeps
+/// bytes written. The registry owns what is behind it.
+#[cfg(windows)]
+#[derive(Debug)]
+pub struct Registration(pub(crate) WaitSource);
+
+#[cfg(windows)]
+impl Drop for Registration {
+    fn drop(&mut self) {
+        crate::host::proc_windows::close(self.0);
+    }
+}
+
 // UNSAFE(Plain is romacs-brand's promise about a type, which only an unsafe impl makes)
-// SAFETY: it has no values, so none holds a heap Value.
+// SAFETY: it holds a registration key or an owned handle, neither a heap
+// Value, and its drop calls no Lisp.
 #[cfg(windows)]
 unsafe impl crate::brand::Plain for Endpoint {}
 
+/// The key no registration ever holds: what a plain handle answers as its
+/// source, should a wait ever name one (none does), so the wait wakes and
+/// asks the owners again.
 #[cfg(windows)]
-impl Endpoint {
-    /// The body of what takes an endpoint, where there is none to take.
-    pub(crate) fn none(&self) -> ! {
-        match self.0 {}
-    }
+fn no_source() -> WaitSource {
+    WaitSource::new((1 << WaitSource::SLOT_BITS) - 1, u32::MAX).unwrap_or_else(|| unreachable!("a key in range"))
 }
 
 /// The event a wait asks of a source it reads, and the one of a source it
@@ -43,7 +60,7 @@ pub(crate) const READABLE: i16 = libc::POLLIN;
 pub(crate) const WRITABLE: i16 = libc::POLLOUT;
 /// The events of a source whose other end failed or went.
 #[cfg(unix)]
-pub const BROKEN: i16 = libc::POLLERR | libc::POLLHUP;
+pub(crate) const BROKEN: i16 = libc::POLLERR | libc::POLLHUP;
 /// The event a wait asks of a source it reads, and the one of a source it
 /// writes: bits of Romacs's own, which no Windows call is given. (1, 2 and 4
 /// are also WSAPoll's `POLLERR`, `POLLHUP` and `POLLNVAL`: a waiter that
@@ -65,13 +82,18 @@ pub(crate) const INVALID: i16 = libc::POLLNVAL;
 /// (poll(2)'s `POLLNVAL`), a key no registration holds on Windows. A wait
 /// answering it wakes its turn, which asks the sources' owners again.
 #[cfg(windows)]
-#[expect(dead_code, reason = "the Windows waiter's registry answers it; it comes with the first source (Task 007-D1)")]
 pub(crate) const INVALID: i16 = 8;
 
+/// A plain handle's file. Only the file watcher and the workers turn an
+/// endpoint into a file, and Windows refuses both before they make one
+/// (`host::inotify_init`, `host::recv_packet`), so no source ever comes here.
 #[cfg(windows)]
 impl From<Endpoint> for std::fs::File {
     fn from(end: Endpoint) -> Self {
-        end.none()
+        match end {
+            Endpoint::Handle(handle) => std::fs::File::from(handle),
+            Endpoint::Source(_) => unreachable!("a wait source is the registry's, never a file"),
+        }
     }
 }
 
@@ -101,6 +123,9 @@ impl Held for Endpoint {
         self
     }
     fn source(&self) -> WaitSource {
-        self.none()
+        match self {
+            Endpoint::Source(registration) => registration.0,
+            Endpoint::Handle(_) => no_source(),
+        }
     }
 }

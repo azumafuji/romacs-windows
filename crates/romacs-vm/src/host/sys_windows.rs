@@ -450,9 +450,18 @@ pub(super) fn with_signals_blocked<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// No signal has a text.
-pub(super) fn signal_text(_: i32) -> Option<String> {
-    None
+/// The C library's text of the signals Windows Romacs sends (glibc's
+/// English, as Linux gives it): the four with a Windows counterpart
+/// (`subprocess/windows.rs`).
+pub(super) fn signal_text(signal: i32) -> Option<String> {
+    let text = match signal {
+        1 => "Hangup",
+        2 => "Interrupt",
+        9 => "Killed",
+        15 => "Terminated",
+        _ => return None,
+    };
+    Some(text.to_owned())
 }
 
 // The user database, which is by number on Unix. Windows numbers no

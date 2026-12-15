@@ -426,19 +426,19 @@ pub fn inotify_init() -> io::Result<Endpoint> {
     Err(unavailable("A file watcher is"))
 }
 
-// HOST(pure): cannot be called
-pub fn inotify_add_watch(watcher: &Endpoint, _: &CStr, _: u32) -> io::Result<i32> {
-    watcher.none()
+// HOST(pure): refuses: no watcher is made on Windows (`inotify_init`)
+pub fn inotify_add_watch(_: &Endpoint, _: &CStr, _: u32) -> io::Result<i32> {
+    Err(unavailable("A file watcher is"))
 }
 
-// HOST(pure): cannot be called
-pub fn inotify_rm_watch(watcher: &Endpoint, _: i32) -> io::Result<()> {
-    watcher.none()
+// HOST(pure): refuses: no watcher is made on Windows (`inotify_init`)
+pub fn inotify_rm_watch(_: &Endpoint, _: i32) -> io::Result<()> {
+    Err(unavailable("A file watcher is"))
 }
 
-// HOST(pure): cannot be called
-pub fn inotify_read(watcher: &Endpoint) -> io::Result<Vec<u8>> {
-    watcher.none()
+// HOST(pure): refuses: no watcher is made on Windows (`inotify_init`)
+pub fn inotify_read(_: &Endpoint) -> io::Result<Vec<u8>> {
+    Err(unavailable("A file watcher is"))
 }
 
 // Modes and identity of open files.

@@ -584,28 +584,28 @@ pub fn socketpair() -> io::Result<(Endpoint, Endpoint)> {
     Err(unavailable("Worker VMs are"))
 }
 
-// HOST(pure): cannot be called
+// HOST(pure): refuses: no worker socket is made on Windows
 #[cfg(windows)]
-pub fn set_nonblocking(fd: EndpointRef<'_>) -> io::Result<()> {
-    fd.none()
+pub fn set_nonblocking(_: EndpointRef<'_>) -> io::Result<()> {
+    Err(unavailable("Worker sockets are"))
 }
 
-// HOST(pure): cannot be called
+// HOST(pure): refuses: no worker socket is made on Windows
 #[cfg(windows)]
-pub fn send_packet(socket: EndpointRef<'_>, _: &[u8], _: Option<EndpointRef<'_>>) -> io::Result<()> {
-    socket.none()
+pub fn send_packet(_: EndpointRef<'_>, _: &[u8], _: Option<EndpointRef<'_>>) -> io::Result<()> {
+    Err(unavailable("Worker sockets are"))
 }
 
-// HOST(pure): cannot be called
+// HOST(pure): refuses: no worker socket is made on Windows
 #[cfg(windows)]
-pub fn recv_packet(socket: EndpointRef<'_>, _: usize) -> io::Result<Option<(Vec<u8>, Vec<Endpoint>)>> {
-    socket.none()
+pub fn recv_packet(_: EndpointRef<'_>, _: usize) -> io::Result<Option<(Vec<u8>, Vec<Endpoint>)>> {
+    Err(unavailable("Worker sockets are"))
 }
 
-// HOST(pure): cannot be called
+// HOST(pure): refuses: no worker starts on Windows
 #[cfg(windows)]
-pub fn spawn_isolate(_: &Path, _: &[OsString], socket: Endpoint) -> io::Result<i32> {
-    socket.none()
+pub fn spawn_isolate(_: &Path, _: &[OsString], _: Endpoint) -> io::Result<i32> {
+    Err(unavailable("Worker VMs are"))
 }
 
 /// What keeps this process from a fork: that Windows has none.
@@ -627,14 +627,15 @@ pub fn forked_child_reset(_: i32) -> io::Result<()> {
     Err(unavailable("Forked workers are"))
 }
 
-// HOST(pure): cannot be called
+/// A forked worker's gate: none is made on Windows, so none opens.
+// HOST(pure): refuses: no worker is forked on Windows
 #[cfg(windows)]
-pub fn await_gate(gate: Endpoint) -> bool {
-    gate.none()
+pub fn await_gate(_: Endpoint) -> bool {
+    false
 }
 
-// HOST(pure): cannot be called
+// HOST(pure): refuses: no worker is forked on Windows
 #[cfg(windows)]
-pub fn open_gate(gate: Endpoint) -> io::Result<()> {
-    gate.none()
+pub fn open_gate(_: Endpoint) -> io::Result<()> {
+    Err(unavailable("Forked workers are"))
 }
