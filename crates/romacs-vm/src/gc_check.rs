@@ -19,8 +19,7 @@
 //! `Op::visit_values`), whose own guard is moving stress, which rewrites
 //! through them; and a field that holds Values but is in no root list at all,
 //! this one, the marker's or a compaction's.
-use data::Object;
-use super::{Function, HashSet, Op, Value, VariableRedirect, Vm, char_table, data, hash};
+use super::{Function, HashSet, Op, Value, VariableRedirect, Vm, char_table, data::Object, hash, slots::Slots, store_val::StorePool};
 
 /// What the reference walk reached, by table, function, region and the
 /// symbols of obarrays of their own.
@@ -31,101 +30,94 @@ struct Reached {
     symbols: HashSet<usize>,
 }
 
-const TABLES: [&str; 4] = ["conses", "closures", "cells", "objects"];
+#[derive(Default)]
+struct Pending {
+    values: Vec<Value>,
+    code: Vec<usize>,
+    /// Character table nodes shared by cursors and heap entries.
+    native: HashSet<usize>,
+}
+
+const TABLES: [(&str, u64); 4] = [("conses", 3), ("closures", 4), ("cells", 5), ("objects", 0)];
+
+fn first(seen: &mut [bool], i: usize) -> bool {
+    seen.get_mut(i).is_some_and(|bit| !std::mem::replace(bit, true))
+}
+
+fn check_marks(kind: &str, reached: &[bool], marked: impl Iterator<Item = bool>) {
+    if let Some(id) = first_miss(reached, marked.map(|m| !m)) {
+        panic!("the reference marker reached {kind} {id}, which the mark did not");
+    }
+}
+
+fn first_miss(reached: &[bool], unmarked: impl Iterator<Item = bool>) -> Option<usize> {
+    reached.iter().zip(unmarked).position(|(&r, m)| r && m)
+}
 
 impl Vm {
-    /// Panic unless the mark reached everything the reference walk does from
-    /// ROOTS: every entry is marked, and every function, region and obarray
-    /// symbol is in CODE, REGIONS and SYMBOLS, the mark's own.
+    /// Each reachable entry must have survived the full mark.
     pub(super) fn check_reachable(&mut self, roots: &[Value], code: &[bool], regions: &[bool], symbols: &HashSet<usize>) {
-        self.check_order_live();
-        let reached = self.reference_walk(roots);
-        let marked = [self.conses.marks().collect::<Vec<_>>(), self.closures.marks().collect(), self.cells.marks().collect(), self.objects.marks().collect()];
-        for (t, (reached, marked)) in reached.tables.iter().zip(&marked).enumerate() {
-            if let Some(i) = reached.iter().zip(marked).position(|(&r, &m)| r && !m) {
-                panic!("the reference marker reached {} entry {i}, which the mark did not", TABLES[t]);
-            }
+        let mut values = self.initial_roots(roots);
+        for (node, buffer) in self.buffer_order.linked() {
+            assert!(self.buffer_state(buffer).is_ok_and(|s| s.live), "the buffer order holds {buffer:?}, which is not a live buffer");
+            assert_eq!(self.order_node(buffer), Some(node), "buffer {buffer:?} does not know its node in the order");
+            values.push(buffer);
         }
-        if let Some(id) = reached.functions.iter().enumerate().position(|(id, &r)| r && !code.get(id).copied().unwrap_or(true)) {
-            panic!("the reference marker reached function {id}, which the mark did not");
-        }
-        if let Some(id) = reached.regions.iter().enumerate().position(|(id, &r)| r && !regions.get(id).copied().unwrap_or(true)) {
-            panic!("the reference marker reached region {id}, which the mark did not");
-        }
+        let reached = self.reference_walk(values);
+        check_marks("conses entry", &reached.tables[0], self.conses.marks());
+        check_marks("closures entry", &reached.tables[1], self.closures.marks());
+        check_marks("cells entry", &reached.tables[2], self.cells.marks());
+        check_marks("objects entry", &reached.tables[3], self.objects.marks());
+        check_marks("function", &reached.functions, code.iter().copied());
+        check_marks("region", &reached.regions, regions.iter().copied());
         if let Some(slot) = reached.symbols.iter().find(|slot| !symbols.contains(slot)) {
             panic!("the reference marker reached obarray symbol {slot}, which the mark did not");
         }
     }
 
-    /// Each linked buffer is live and knows its node. A kill takes its
-    /// buffer out of the order before it dies.
-    fn check_order_live(&self) {
-        for (node, buffer) in self.buffer_order.linked() {
-            assert!(self.buffer_state(buffer).is_ok_and(|s| s.live), "the buffer order holds {buffer:?}, which is not a live buffer");
-            assert_eq!(self.order_node(buffer), Some(node), "buffer {buffer:?} does not know its node in the order");
-        }
-    }
-
-    /// The minor oracle. Panic unless a minor's mark holds every young entry
-    /// the reference walk reaches from ROOTS: each is marked, or old (a minor
-    /// that gave up promoted them all, and none is young). What it reaches
-    /// is what a full mark would keep, so a miss is a young entry the minor's
-    /// sweep would free under something that still names it. The panic names
-    /// the entry and one holder, an old one if there is one: the entry whose
-    /// store the minor did not learn of.
+    /// A minor may leave old entries unmarked. A reachable young entry
+    /// it missed would be freed while another value still names it.
     pub(super) fn check_minor(&mut self, roots: &[Value], regions: &[bool]) {
-        let reached = self.reference_walk(roots);
+        let mut values = self.initial_roots(roots);
+        values.extend(self.buffer_order.iter());
+        let reached = self.reference_walk(values);
         // A young region the minor did not reach is freed: none may be reachable.
         if let Some(&id) = self.regions.young().iter().find(|&&id| reached.regions[id] && !regions[id]) {
             panic!("the minor missed young region {id}, which the reference walk reached");
         }
-        let missed = [self.conses.young_unmarked().collect::<Vec<_>>(), self.closures.young_unmarked().collect(), self.cells.young_unmarked().collect(), self.objects.young_unmarked().collect()];
-        for (t, (reached_here, missed)) in reached.tables.iter().zip(&missed).enumerate() {
-            if let Some(i) = reached_here.iter().zip(missed).position(|(&r, &m)| r && m) {
-                let holder = self.holder(&reached, Self::entry_value(t, i));
-                panic!("the minor missed a young {} entry, {holder}: young entry {i}", TABLES[t]);
+        let missed = [
+            first_miss(&reached.tables[0], self.conses.young_unmarked()),
+            first_miss(&reached.tables[1], self.closures.young_unmarked()),
+            first_miss(&reached.tables[2], self.cells.young_unmarked()),
+            first_miss(&reached.tables[3], self.objects.young_unmarked()),
+        ];
+        for ((name, tag), entry) in TABLES.into_iter().zip(missed) {
+            if let Some(i) = entry {
+                let holder = self.holder(&reached, Value::reference(i + usize::from(tag == 0), tag));
+                panic!("the minor missed a young {name} entry, {holder}: young entry {i}");
             }
         }
     }
 
-
-    /// The value that names entry I of table T.
-    fn entry_value(t: usize, i: usize) -> Value {
-        match t {
-            0 => Value::reference(i, 3),
-            1 => Value::reference(i, 4),
-            2 => Value::reference(i, 5),
-            _ => Value::reference(i + 1, 0),
-        }
-    }
-
-    /// Whether entry I of table T is old, and stored into since it became so.
-    fn generation(&self, t: usize, i: usize) -> (bool, bool) {
-        match t {
-            0 => (self.conses.old(i), self.conses.stored_into(i)),
-            1 => (self.closures.old(i), self.closures.stored_into(i)),
-            2 => (self.cells.old(i), self.cells.stored_into(i)),
-            _ => (self.objects.old(i), self.objects.stored_into(i)),
-        }
-    }
-
-    /// One reached entry that holds MISSED, told for a panic: an old one
-    /// before a young one, with its generation, index and which of its values
-    /// it is. No entry holds what only a root, code or a symbol names.
+    /// Prefer the old holder whose store the minor may have missed.
     fn holder(&mut self, reached: &Reached, missed: Value) -> String {
-        let tables = [vec![false; self.conses.len()], vec![false; self.closures.len()], vec![false; self.cells.len()], vec![false; self.objects.len()]];
-        let mut scratch = Reached { tables, functions: Vec::new(), regions: vec![true; self.regions.len()], symbols: HashSet::default() };
+        let mut pending = Pending::default();
         let mut young = None;
         for (t, table) in reached.tables.iter().enumerate() {
             for i in (0..table.len()).filter(|&i| table[i]) {
-                // Its children, as the walk read them: the walk's own first
-                // visit, on a set that has seen nothing.
-                let (mut values, mut code) = (Vec::new(), Vec::new());
-                self.reference_value(Self::entry_value(t, i), &mut scratch, &mut values, &mut code, &mut HashSet::default());
-                scratch.tables[t][i] = false;
-                let Some(slot) = values.iter().position(|&v| v == missed) else { continue };
-                let (old, dirty) = self.generation(t, i);
-                let told = format!("held by {} {} entry (entry {i}, value {slot})", match (old, dirty) { (true, true) => "an old and dirty", (true, false) => "an old and clean", (false, _) => "a young" }, TABLES[t]);
+                pending.values.clear();
+                pending.code.clear();
+                pending.native.clear();
+                self.reference_entry(t, i, &mut pending);
+                let Some(slot) = pending.values.iter().position(|&v| v == missed) else { continue };
+                let (old, dirty) = match t {
+                    0 => (self.conses.old(i), self.conses.stored_into(i)),
+                    1 => (self.closures.old(i), self.closures.stored_into(i)),
+                    2 => (self.cells.old(i), self.cells.stored_into(i)),
+                    _ => (self.objects.old(i), self.objects.stored_into(i)),
+                };
+                let generation = match (old, dirty) { (true, true) => "an old and dirty", (true, false) => "an old and clean", (false, _) => "a young" };
+                let told = format!("held by {generation} {} entry (entry {i}, value {slot})", TABLES[t].0);
                 if old { return told; }
                 young.get_or_insert(told);
             }
@@ -133,165 +125,168 @@ impl Vm {
         young.unwrap_or_else(|| "held by no entry: a root, code or a symbol names it".to_string())
     }
 
-    /// The Values Rust state holds for the reference walk: the escape in
-    /// flight, signal handlers, the backtrace and the profiler, the
-    /// runtime tables, the case tables, the command point and the charsets.
-    fn reference_rust_roots(&mut self, values: &mut Vec<Value>) {
-        if let Some(escape) = &mut self.mutator.propagated_escape { escape.visit_values(&mut |v| values.push(*v)); }
-        for handler in &mut self.mutator.signal_handlers { handler.visit_values(&mut |v| values.push(*v)); }
-        self.mutator.backtrace.visit_values(&mut |v| values.push(*v));
-        self.profiler.visit_values(&mut |v| values.push(*v));
-        self.visit_runtime_tables(&mut |v| values.push(*v));
+    fn initial_roots(&self, roots: &[Value]) -> Vec<Value> {
+        let mut values = roots.to_vec();
+        values.extend(self.register_roots().into_iter().flatten().copied());
+        values.extend_from_slice(&self.mutator.external_roots);
+        values.extend(self.aftermath.doomed());
+        values.extend(self.slots.constant_names);
+        values.extend(self.terminal_bindings.values());
+        values
+    }
+
+    fn runtime_roots(&mut self, values: Vec<Value>) -> Pending {
+        let mut pending = Pending { values, ..Pending::default() };
+        let Pending { values, code, native } = &mut pending;
+        let mut push = |v: &mut Value| values.push(*v);
+        if let Some(escape) = &mut self.mutator.propagated_escape { escape.visit_values(&mut push); }
+        for handler in &mut self.mutator.signal_handlers { handler.visit_values(&mut push); }
+        self.mutator.backtrace.visit_values(&mut push);
+        self.profiler.visit_values(&mut push);
+        self.visit_runtime_tables(&mut push);
         values.extend_from_slice(&self.standard_case_tables);
         values.push(self.mutator.command_point.1);
         self.charsets.trace(values);
         self.mark_external_store_roots(values);
+        // HOST(dynamic:saved): verify's reference marker: the saved values are roots it reads again
+        for &(slot, old, buffer, _) in &self.mutator.dynamic {
+            values.extend([old, self.var(slot), buffer, Value::reference(slot + 1, 7)]);
+        }
+        self.map_cursors.collector_visit_values(native, 0, &mut |v| values.push(*v));
+        // Every symbol but those of an obarray of their own is a root; a
+        // buffer-local value is its buffer's (`PerBuffer`).
+        for (slot, s) in self.slots.iter().enumerate() {
+            if s.home.reclaimable() { continue; }
+            symbol_values(values, &self.slots, &self.variable_redirects, slot);
+        }
+        let active = !self.mutator.stack.at_rest() || !self.owner_turns.none_parked();
+        code.extend((0..self.request_code.live.len()).filter(|&id| self.request_code.live[id] && (active || self.request_code.permanent[id])));
+        self.source_code_roots(code);
+        for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.all_mut().flat_map(|turn| &mut turn.rest.suspended)) {
+            engine.visit_values(&mut |v| values.push(*v));
+        }
+        self.visit_turn_roots(&mut |v| values.push(*v));
+        pending
     }
-    /// The reference walk, from ROOTS and the VM's own roots.
-    fn reference_walk(&mut self, roots: &[Value]) -> Reached {
-        let mut r = Reached {
+
+    fn reference_walk(&mut self, roots: Vec<Value>) -> Reached {
+        let mut reached = Reached {
             tables: [vec![false; self.conses.len()], vec![false; self.closures.len()], vec![false; self.cells.len()], vec![false; self.objects.len()]],
             functions: vec![false; self.functions.len()],
             regions: vec![false; self.regions.len()],
             symbols: HashSet::default(),
         };
-        let (mut values, mut code) = (roots.to_vec(), Vec::new());
-        values.extend(self.register_roots().into_iter().flatten().copied());
-        values.extend_from_slice(&self.mutator.external_roots);
-        values.extend(self.aftermath.doomed());
-        values.extend(self.slots.constant_names);
-        self.reference_buffer_roots(&mut values);
-        self.reference_rust_roots(&mut values);
-        // HOST(dynamic:saved): verify's reference marker: the saved values are roots it reads again
-        for &(slot, old, buffer, _) in &self.mutator.dynamic {
-            values.extend([old, self.var(slot), buffer, Value::reference(slot + 1, 7)]);
-        }
-        self.map_cursors.collector_visit_values(&mut HashSet::default(), 0, &mut |v| values.push(*v));
-        // Every symbol but those of an obarray of their own is a root; a
-        // buffer-local value is its buffer's (`PerBuffer`).
-        for (slot, s) in self.slots.iter().enumerate() {
-            if s.home.reclaimable() { continue; }
-            values.extend([s.function, s.macro_cell, s.plist, s.raw_value(), self.slots.names()[slot]]);
-            if let Some(Some(VariableRedirect::Alias(target))) = self.variable_redirects.get(slot) {
-                values.push(Value::reference(target + 1, 7));
-            }
-        }
-        let active = !self.mutator.stack.at_rest() || !self.owner_turns.none_parked();
-        code.extend((0..self.request_code.live.len()).filter(|&id| self.request_code.live[id] && (active || self.request_code.permanent[id])));
-        self.source_code_roots(&mut code);
-        for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.all_mut().flat_map(|turn| &mut turn.rest.suspended)) {
-            engine.visit_values(&mut |v| values.push(*v));
-        }
-        self.visit_turn_roots(&mut |v| values.push(*v));
-        let mut native = HashSet::default();
+        let mut pending = self.runtime_roots(roots);
         loop {
-            if let Some(id) = code.pop() {
-                self.reference_function(id, &mut r, &mut values, &mut code);
-            } else if let Some(v) = values.pop() {
-                self.reference_value(v, &mut r, &mut values, &mut code, &mut native);
-            } else {
-                return r;
-            }
-        }
-    }
-
-    fn reference_buffer_roots(&self, values: &mut Vec<Value>) {
-        values.extend(self.terminal_bindings.values());
-        values.extend(self.buffer_order.iter());
-    }
-
-    /// V's children onto VALUES and CODE, the first time the walk meets it.
-    fn reference_value(&mut self, v: Value, r: &mut Reached, values: &mut Vec<Value>, code: &mut Vec<usize>, native: &mut HashSet<usize>) {
-        if Self::image_value(v) {
-            let id = crate::frozen::region_of(v.payload());
-            if id != 0 && !std::mem::replace(&mut r.regions[id], true) {
-                values.extend_from_slice(self.regions.symbols(id));
-            }
-            return;
-        }
-        let first = |seen: &mut Vec<bool>, i: usize| i < seen.len() && !std::mem::replace(&mut seen[i], true);
-        match v.tag() {
-            3 => {
-                let i = v.payload();
-                if first(&mut r.tables[0], i) { values.extend([self.conses[i].0, self.conses[i].1]); }
-            }
-            4 => {
-                let i = v.payload();
-                if first(&mut r.tables[1], i) {
-                    let closure = &self.closures[i];
-                    values.extend_from_slice(&closure.captures);
-                    values.extend_from_slice(&closure.metadata);
-                    values.push(closure.document);
-                    code.push(closure.function);
+            while let Some(id) = pending.code.pop() {
+                if !first(&mut reached.functions, id) { continue; }
+                pending.function(&self.functions[id]);
+                for program in self.programs() {
+                    program.lowered_values(id, &mut |v| pending.values.push(v), &mut |f| pending.code.push(f));
                 }
             }
-            5 => {
-                let i = v.payload();
-                if first(&mut r.tables[2], i) { values.push(self.cell_pairs.get(i).unwrap_or(self.cells[i])); }
-            }
-            7 if v.payload() >= 1 => {
+            let Some(v) = pending.values.pop() else { return reached };
+            if Self::image_value(v) {
+                let id = crate::frozen::region_of(v.payload());
+                if id != 0 && !std::mem::replace(&mut reached.regions[id], true) {
+                    pending.values.extend_from_slice(self.regions.symbols(id));
+                }
+            } else if v.tag() == 7 && v != Value::UNBOUND {
                 let slot = v.payload() - 1;
-                if self.reclaimable(slot) && r.symbols.insert(slot) {
-                    let s = &self.slots[slot];
-                    values.extend([self.slots.names()[slot], s.raw_value(), s.function, s.macro_cell, s.plist]);
-                    if let Some(Some(VariableRedirect::Alias(target))) = self.variable_redirects.get(slot) {
-                        values.push(Value::reference(target + 1, 7));
-                    }
+                if self.reclaimable(slot) && reached.symbols.insert(slot) {
+                    symbol_values(&mut pending.values, &self.slots, &self.variable_redirects, slot);
                 }
+            } else if let Some((t, i)) = reached.first_entry(v) {
+                self.reference_entry(t, i, &mut pending);
             }
-            0 if v != Value::NIL => {
-                let i = v.payload() - 1;
-                if !first(&mut r.tables[3], i) { return; }
-                let mut push = |v: &mut Value| values.push(*v);
-                match &mut self.objects.collector_entries_mut()[i] {
-                    Object::Vector(slots) | Object::Record(slots) => slots.iter_mut().for_each(&mut push),
-                    Object::Finalizer(function) | Object::SymbolWithPos(function, _) => push(function),
-                    Object::String(s) | Object::RawString(s) => self.store_pool.trace_runs_props(s.properties.runs(), s.properties.has_uninterned_key(), |v| values.push(v)),
-                    Object::HashTable(t) if t.weakness == hash::Weakness::None => t.visit_values(&mut push),
-                    Object::CharTable(t) => t.collector_visit_values(native, 0, &mut push),
-                    Object::SubCharTable(node) => char_table::collector_visit_node(node, native, 0, &mut push),
-                    Object::Window(w) => w.visit_values(&mut push),
-                    Object::Frame(f) => f.visit_values(&mut push),
-                    Object::Terminal(t) => t.visit_values(&mut push),
-                    Object::WindowConfiguration(c) => c.visit_values(&mut push),
-                    Object::Treesit(t) => t.visit_values(&mut push),
-                    Object::Process(p) => p.visit_values(&mut push),
-                    Object::Buffer(b) => { b.visit_values(&mut push); if b.base == Value::NIL { self.store_pool.trace_runs_props(b.store().props(), b.has_uninterned_key, |v| values.push(v)); } }
-                    Object::ByteBuffer(b) => { b.visit_values(&mut push); self.store_pool.trace_byte_buffer_props(b, |v| values.push(v)); }
-                    Object::Marker(m) => m.visit_values(&mut push),
-                    Object::Overlay(o) => o.visit_values(&mut push),
-                    Object::Obarray(t) => t.visit_values(&mut push),
-                    Object::HashTable(_) | Object::Float(_) | Object::Bignum(_) | Object::BoolVector(_) | Object::Bytes(..) | Object::FileChunks(_) | Object::SyntaxTable(_) | Object::Sqlite(_) | Object::Backing(_) | Object::Free => {}
-                }
-            }
-            _ => {}
         }
     }
 
-    /// Function ID's values and the functions it makes, the first time.
-    fn reference_function(&self, id: usize, r: &mut Reached, values: &mut Vec<Value>, code: &mut Vec<usize>) {
-        if id >= r.functions.len() || std::mem::replace(&mut r.functions[id], true) { return; }
-        reference_body(&self.functions[id], values, code);
-        for program in self.programs() {
-            program.lowered_values(id, &mut |v| values.push(v), &mut |f| code.push(f));
+    /// Read direct edges both on first visit and when identifying a missed store.
+    fn reference_entry(&mut self, t: usize, i: usize, pending: &mut Pending) {
+        match t {
+            0 => pending.values.extend([self.conses[i].0, self.conses[i].1]),
+            1 => {
+                let closure = &self.closures[i];
+                pending.values.extend_from_slice(&closure.captures);
+                pending.values.extend_from_slice(&closure.metadata);
+                pending.values.push(closure.document);
+                pending.code.push(closure.function);
+            }
+            2 => pending.values.push(self.cell_pairs.get(i).unwrap_or(self.cells[i])),
+            _ => pending.object(&mut self.objects.collector_entries_mut()[i], &self.store_pool),
         }
     }
 }
 
-/// FUNCTION's own values and the functions its code names, for the
-/// reference walk: a table function's (`reference_function`) and a heap
-/// part's image.
-fn reference_body(function: &Function, values: &mut Vec<Value>, code: &mut Vec<usize>) {
-    for op in &function.code {
-        let mut op = *op;
-        op.visit_values(&mut |v| values.push(*v));
-        if let Op::Closure(_, child, _) = op { code.push(child); }
+impl Reached {
+    fn first_entry(&mut self, v: Value) -> Option<(usize, usize)> {
+        if v == Value::NIL { return None; }
+        let tag = v.tag();
+        let t = TABLES.iter().position(|&(_, kind)| kind == tag)?;
+        let i = v.payload() - usize::from(tag == 0);
+        first(&mut self.tables[t], i).then_some((t, i))
     }
-    values.extend(function.lazy.iter().chain(&function.source).map(|lazy| lazy.body));
-    code.extend(function.current);
-    if let Some(body) = &function.pending {
-        values.extend_from_slice(&body.values);
-        code.extend_from_slice(&body.children);
+}
+
+fn symbol_values(values: &mut Vec<Value>, slots: &Slots, redirects: &[Option<VariableRedirect>], slot: usize) {
+    let s = &slots[slot];
+    let name = slots.names()[slot];
+    values.extend(if s.home.reclaimable() {
+        [name, s.raw_value(), s.function, s.macro_cell, s.plist]
+    } else {
+        [s.function, s.macro_cell, s.plist, s.raw_value(), name]
+    });
+    if let Some(Some(VariableRedirect::Alias(target))) = redirects.get(slot) {
+        values.push(Value::reference(target + 1, 7));
+    }
+}
+
+impl Pending {
+    fn object(&mut self, object: &mut Object, pool: &StorePool) {
+        let Self { values, native, .. } = self;
+        let mut push = |v: &mut Value| values.push(*v);
+        match object {
+            Object::Vector(slots) | Object::Record(slots) => values.extend_from_slice(slots),
+            Object::Finalizer(function) | Object::SymbolWithPos(function, _) => push(function),
+            Object::String(s) | Object::RawString(s) => pool.trace_runs_props(s.properties.runs(), s.properties.has_uninterned_key(), |v| values.push(v)),
+            Object::HashTable(t) if t.weakness == hash::Weakness::None => t.visit_values(&mut push),
+            Object::CharTable(t) => t.collector_visit_values(native, 0, &mut push),
+            Object::SubCharTable(node) => char_table::collector_visit_node(node, native, 0, &mut push),
+            Object::Window(w) => w.visit_values(&mut push),
+            Object::Frame(f) => f.visit_values(&mut push),
+            Object::Terminal(t) => t.visit_values(&mut push),
+            Object::WindowConfiguration(c) => c.visit_values(&mut push),
+            Object::Treesit(t) => t.visit_values(&mut push),
+            Object::Process(p) => p.visit_values(&mut push),
+            Object::Buffer(b) => {
+                b.visit_values(&mut push);
+                if b.base == Value::NIL { pool.trace_runs_props(b.store().props(), b.has_uninterned_key, |v| values.push(v)); }
+            }
+            Object::ByteBuffer(b) => {
+                b.visit_values(&mut push);
+                pool.trace_byte_buffer_props(b, |v| values.push(v));
+            }
+            Object::Marker(m) => m.visit_values(&mut push),
+            Object::Overlay(o) => o.visit_values(&mut push),
+            Object::Obarray(t) => t.visit_values(&mut push),
+            Object::HashTable(_) | Object::Float(_) | Object::Bignum(_) | Object::BoolVector(_) | Object::Bytes(..)
+            | Object::FileChunks(_) | Object::SyntaxTable(_) | Object::Sqlite(_) | Object::Backing(_) | Object::Free => {}
+        }
+    }
+
+    fn function(&mut self, function: &Function) {
+        let Self { values, code, .. } = self;
+        for mut op in function.code.iter().copied() {
+            op.visit_values(&mut |v| values.push(*v));
+            if let Op::Closure(_, child, _) = op { code.push(child); }
+        }
+        values.extend(function.lazy.iter().chain(&function.source).map(|lazy| lazy.body));
+        code.extend(function.current);
+        if let Some(body) = &function.pending {
+            values.extend_from_slice(&body.values);
+            code.extend_from_slice(&body.children);
+        }
     }
 }
 
@@ -332,6 +327,17 @@ mod tests {
     fn the_oracle_names_a_young_entry_the_mark_missed_and_its_old_holder() {
         let (mut vm, young) = stored();
         mark_all_but(&mut vm, Some(young));
+        vm.check_minor(&[], &vec![true; vm.regions.len()]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the minor missed a young conses entry, held by an old and dirty objects entry")]
+    fn the_oracle_prefers_an_old_vector_over_a_young_cons_holding_the_same_entry() {
+        let mut vm = Vm::new();
+        vm.eval_source_raw("(setq oracle-vector (vector nil nil))").unwrap();
+        vm.collect(&mut []);
+        let young = vm.eval_source_raw("(car (setq also-held (list (aset oracle-vector 1 (list 4)))))").unwrap();
+        mark_all_but(&mut vm, Some(young.payload()));
         vm.check_minor(&[], &vec![true; vm.regions.len()]);
     }
 
