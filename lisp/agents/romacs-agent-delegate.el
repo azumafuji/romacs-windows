@@ -33,11 +33,6 @@
 ;; end a `wait' answered with (`answered'), so a server restarted meanwhile
 ;; delivers what it missed, and a replay never repeats one.
 
-(defun romacs-agent-tools--caller ()
-  "The id of the session calling the current tool, or nil."
-  (let ((peer (plist-get romacs-mcp--active :peer)))
-    (and (processp peer) (process-get peer 'romacs-agent-session))))
-
 (defun romacs-agent-tools--running-next (summary)
   "What a caller is told to do about the task SUMMARY says, still running."
   (pcase (romacs-agent-summary-wake-rule summary)

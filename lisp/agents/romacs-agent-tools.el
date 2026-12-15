@@ -122,7 +122,7 @@ ID, so a resumed harness reusing ids never reads another's record."
   "Run the tool call NAME, RUN, for PEER, recorded when PEER is a session's
 relay (but romacs_call_outcome, which reads the record): `running' first,
 then `done' with its result.  A deferred call runs until it answers."
-  (let ((session (and (processp peer) (process-get peer 'romacs-agent-session))))
+  (let ((session (romacs-agent--peer-session peer)))
     (if (not (and session id (not (equal name "romacs_call_outcome"))))
         (funcall run)
       (let ((key (romacs-agent-tools--key peer id)) (start (float-time)) (done nil))

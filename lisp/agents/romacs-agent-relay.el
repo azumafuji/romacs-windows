@@ -22,6 +22,14 @@
 
 (declare-function warm-restart-pending-file "warm-restart-paths" (server))
 
+(defun romacs-agent--peer-session (peer)
+  "Return the id of the agent session whose relay is PEER, if any."
+  (and (processp peer) (process-get peer 'romacs-agent-session)))
+
+(defun romacs-agent-tools--caller ()
+  "The id of the session calling the current tool, or nil."
+  (romacs-agent--peer-session (plist-get romacs-mcp--active :peer)))
+
 ;;; Relay routes and endpoints
 
 ;; The endpoint harness relays reach.  A named server serves its own

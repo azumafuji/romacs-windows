@@ -14,10 +14,8 @@
 
 (require 'cl-lib)
 (require 'romacs-mcp)
-(require 'romacs-agent)
+(require 'romacs-agent-attach)
 (require 'romacs-attach)
-
-(declare-function romacs-agent-tools--caller "romacs-agent-delegate")
 
 (defconst romacs-agent-attachments--hash-limit (* 1024 1024 1024)
   "The largest file hashed: a larger one is attached with no sha256.")

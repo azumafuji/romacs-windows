@@ -19,7 +19,7 @@
 
 (require 'cl-lib)
 (require 'romacs-mcp)
-(require 'romacs-agent)
+(require 'romacs-agent-relay)
 (require 'romacs-agent-wake)
 
 (defcustom romacs-agent-issues-role-shapes
@@ -183,7 +183,7 @@ value; anything else only its type and size."
 the like) that failed: refused, or broken."
   (when (and (stringp name) (string-match-p "\\`romacs_\\(?:task\\|delegate\\|orchestrator\\)" name))
     (romacs-agent-issues-record (if refused 'tool-refused 'tool-error)
-                                (and (processp peer) (process-get peer 'romacs-agent-session))
+                                (romacs-agent--peer-session peer)
                                 :tool name :error message :arguments (romacs-agent-issues--arguments arguments))))
 
 (add-hook 'romacs-mcp-failure-functions #'romacs-agent-issues--on-failure)

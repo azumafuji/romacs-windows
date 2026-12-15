@@ -17,7 +17,7 @@
 
 ;;; Code:
 
-(require 'romacs-agent)
+(require 'romacs-agent-queue)
 (require 'romacs-agent-diff)
 
 (defun romacs-agent-rollback--git (root index &rest args)

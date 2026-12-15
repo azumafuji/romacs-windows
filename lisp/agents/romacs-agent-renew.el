@@ -29,7 +29,9 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'romacs-agent)
+(require 'romacs-agent-pools)
+(require 'romacs-agent-fold)
+(require 'romacs-agent-submit)
 (require 'romacs-agent-handoff)
 
 (defcustom romacs-agent-renew-summary 'note

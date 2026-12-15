@@ -11,7 +11,7 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'romacs-agent)
+(require 'romacs-agent-fold)
 (require 'romacs-agent-store)
 
 (declare-function romacs--agent-rows-candidates "crates/romacs-vm/src/prims/agent_log.rs"

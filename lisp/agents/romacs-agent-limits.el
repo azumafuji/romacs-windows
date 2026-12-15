@@ -17,7 +17,7 @@
 
 (require 'cl-lib)
 (require 'romacs-mcp)
-(require 'romacs-agent)
+(require 'romacs-agent-pools)
 (require 'romacs-agent-usage)
 
 (defun romacs-agent-limits--in (seconds)

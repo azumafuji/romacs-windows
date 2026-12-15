@@ -13,7 +13,8 @@
 
 ;;; Code:
 
-(require 'romacs-agent)
+(require 'cl-lib)
+(require 'romacs-agent-queue)
 
 (defcustom romacs-agent-idle-compaction nil
   "Whether a large idle thread is compacted just before its
