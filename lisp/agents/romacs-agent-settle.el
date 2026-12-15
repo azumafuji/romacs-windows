@@ -8,11 +8,11 @@
 ;;; Code:
 
 (require 'romacs-agent-core)
+(require 'romacs-agent-delivery)
 (require 'subr-x)
 
 (declare-function romacs-agent-tools--caller "romacs-agent-delegate" ())
 (declare-function romacs-agent-tools--wanted-p "romacs-agent-wake" (session seq &optional summary))
-(declare-function romacs-agent--held-p "romacs-agent-queue" (session))
 (declare-function romacs-agent-resume-time "romacs-agent-reap" (session))
 (declare-function romacs-agent-tools--moving-p "romacs-agent-reap" (session))
 (declare-function romacs-agent-watch-active-p "romacs-agent-watch" (session))

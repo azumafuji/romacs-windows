@@ -24,15 +24,12 @@
 (require 'romacs-agent-relay)
 (require 'romacs-agent-state)
 (require 'romacs-agent-attach)
+(require 'romacs-agent-delivery)
 
 (declare-function romacs-agent--dispatch "romacs-agent-queue" (session))
 (declare-function romacs-agent--enqueue-first "romacs-agent-queue" (session item &optional done))
-(declare-function romacs-agent--held-p "romacs-agent-queue" (session))
 (declare-function romacs-agent--moved "romacs-agent-pools" (session from to limited))
-(declare-function romacs-agent--open-p "romacs-agent-queue" (session token))
 (declare-function romacs-agent--opened "romacs-agent-queue" (session &optional item))
-(declare-function romacs-agent--pending-renewal-input "romacs-agent-queue" (session))
-(declare-function romacs-agent--turn-under-way-p "romacs-agent-queue" (session))
 (declare-function romacs-agent-history-conversation-log-p "romacs-agent-history" (session))
 (declare-function romacs-agent-pool-pick "romacs-agent-pools" (harness &optional except))
 

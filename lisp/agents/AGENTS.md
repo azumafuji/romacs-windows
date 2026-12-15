@@ -13,7 +13,8 @@ Agent sessions, chat and board, harness drivers and the MCP bridge.
 - For a child result, `romacs-agent-wake.el` decides when to wake the parent.
   `romacs-agent-tools--flush` batches results. In `romacs-agent-queue.el`,
   `romacs-agent--admit` queues the item and `romacs-agent--next-item`
-  decides when the harness can take it.
+  chooses the next message. `romacs-agent-delivery.el` checks whether
+  the harness can take it.
 - For a client request, find the method in `romacs-agent-service.el`.
   Its sibling files cover the peer and paging, list, subscriptions,
   history, catalog and commands. The wire format is in `doc/agent-protocol.org`.

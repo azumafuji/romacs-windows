@@ -33,7 +33,6 @@
 (declare-function romacs-agent--recorded-p "romacs-agent-kept" (session))
 (declare-function romacs-agent--sent "romacs-agent-queue" (write))
 (declare-function romacs-agent--time-text "romacs-agent-pools" (time))
-(declare-function romacs-agent--turn-under-way-p "romacs-agent-queue" (session))
 (declare-function romacs-agent--valid-stamp-p "romacs-agent-pools" (stamp))
 (declare-function romacs-agent-tools--wakes-p "romacs-agent-wake")
 

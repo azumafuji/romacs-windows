@@ -19,7 +19,9 @@
 
 ;;; Code:
 
-(require 'romacs-agent)
+(require 'romacs-agent-delivery)
+(require 'romacs-agent-launch)
+(require 'romacs-agent-pools)
 (require 'romacs-agent-driver)
 (require 'romacs-agent-codex-history)
 (require 'romacs-agent-codex-models)

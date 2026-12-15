@@ -10,7 +10,8 @@
 
 ;;; Code:
 
-(require 'romacs-agent)
+(require 'romacs-agent-pools)
+(require 'romacs-agent-incoming)
 (require 'romacs-agent-driver)
 (require 'romacs-agent-claude-history)
 (require 'romacs-agent-gate)

@@ -10,7 +10,7 @@
 
 (require 'cl-lib)
 (require 'seq)
-(require 'romacs-agent)
+(require 'romacs-agent-launch)
 (require 'romacs-agent-usage)
 (require 'romacs-mcp)
 
