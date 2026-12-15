@@ -8,7 +8,7 @@
 //! no Lisp at all.
 mod edit;
 
-use super::{Value, Vm, annotations, data};
+use super::{Value, Vm, data, tails::TailWalk};
 use crate::coordinates::{ByteOffset, CharOffset, text_count};
 use crate::known::Known;
 use crate::prim::Fault;
@@ -82,7 +82,7 @@ fn tmem(vm: &Vm, symbol: Value, set: Value) -> bool {
         return set != Value::NIL;
     }
     let mut tail = set;
-    let mut walk = annotations::TailWalk::new(set);
+    let mut walk = TailWalk::new(set);
     while let Ok((item, next)) = vm.cons_pair(tail) {
         if item == symbol {
             return true;

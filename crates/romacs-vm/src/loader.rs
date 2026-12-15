@@ -244,7 +244,7 @@ impl Vm {
         let Some(&slot) = self.names.get("subfeatures") else { return Ok(false); };
         let key = Value::reference(slot + 1, 7);
         let list = self.symbol_property(feature, key).map_err(|_| Fault::Wrong("symbolp", feature))?;
-        let mut walk = crate::annotations::TailWalk::new(list);
+        let mut walk = crate::tails::TailWalk::new(list);
         let mut tail = list;
         while let Some((item, rest)) = self.cons_pair_if(tail) {
             if self.equal(query, item).map_err(|e| match e {

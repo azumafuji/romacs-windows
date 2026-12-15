@@ -509,32 +509,6 @@ pub(super) enum PlistFault {
     Circular(Value),
 }
 
-/// GNU's `FOR_EACH_TAIL` cycle detector (lisp.h:5871-5904), step for step: the
-/// tortoise starts at the head and only jumps to TAIL at iteration counts that
-/// are powers of two and multiples of `FOR_EACH_TAIL_THRESHOLD`. Values are
-/// compared, never retained across an allocation.
-pub(super) struct TailWalk {
-    tortoise: Value,
-    l: usize,
-}
-impl TailWalk {
-    const THRESHOLD: usize = 4096;
-    pub(super) fn new(head: Value) -> Self {
-        Self { tortoise: head, l: 0 }
-    }
-    /// After TAIL has advanced one pair: true when it is back at the tortoise.
-    pub(super) fn cycle(&mut self, tail: Value) -> bool {
-        if tail == self.tortoise {
-            return true;
-        }
-        self.l += 1;
-        if self.l & (Self::THRESHOLD - 1) == 0 && self.l.is_power_of_two() {
-            self.tortoise = tail;
-        }
-        false
-    }
-}
-
 #[cfg(test)]
 thread_local! {
     /// The insertions inside a buffer that took the quiet path.

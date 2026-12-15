@@ -1,6 +1,7 @@
 //! `equal`-based alist and sequence primitives, following GNU src/fns.c
 //! `Fassoc` and `Fdelete`, and data.c `Fnlistp`.
 use super::{Fault, Leaf, Next, Out, Step, Value};
+pub(super) use crate::tails::next_tail;
 
 defsubr! { name = "assoc", gnu = "fns.c:2006", effect = Global,
 fn assoc(cx, key: Value, alist: Value; optional testfn: Value) -> Next {
@@ -69,25 +70,11 @@ fn assoc_tested(cx: &mut Leaf<'_>, matched: Value, saved: &[Value]) -> Next {
     assoc_scan(cx, key, alist, testfn, tail, tortoise, steps)
 }
 
-/// GNU's `FOR_EACH_TAIL_THRESHOLD` for walks that can quit.
-pub(super) fn tail_poll_due(steps: i64) -> bool {
-    steps.cast_unsigned().is_multiple_of(4096)
-}
-
 /// Read the cdr after the loop body, which may have changed it.
 pub(super) fn for_each_tail_step(cx: &Leaf<'_>, tail: Value, tortoise: Value, steps: i64)
     -> std::result::Result<(Value, Value, i64), Fault> {
     let tail = cx.pair(tail).expect("FOR_EACH_TAIL steps a cons").1;
     next_tail(tail, tortoise, steps).ok_or_else(|| Fault::Circular(tail))
-}
-
-/// GNU's `FOR_EACH_TAIL_STEP_CYCLEP` for walks saved in Lisp registers.
-/// A cycle ends a safe walk and signals the detecting tail in a strict one.
-pub(super) fn next_tail(tail: Value, tortoise: Value, steps: i64) -> Option<(Value, Value, i64)> {
-    if tail == tortoise { return None; }
-    let steps = steps + 1;
-    let teleport = tail_poll_due(steps) && steps.cast_unsigned().is_power_of_two();
-    Some((tail, if teleport { tail } else { tortoise }, steps))
 }
 
 pub(super) fn equal(cx: &Leaf<'_>, a: Value, b: Value) -> std::result::Result<bool, Fault> {
@@ -169,3 +156,27 @@ fn equal_including_properties(cx, o1: Value, o2: Value) {
     })?;
     Ok(Value::from_bool(same))
 }}
+
+#[test]
+fn assoc_counts_the_cdr_left_by_a_collecting_predicate() -> crate::Result<()> {
+    let mut vm = crate::Vm::new();
+    vm.set_gc_moving(true);
+    // The first predicate installs the ring at step 4096. Its three
+    // entries are visited once each before the walk detects the cycle.
+    let form = "(let* ((ring (list '(a) '(b) '(c)))
+                       (pivot (list '(start)))
+                       (head (nconc (make-list 4095 nil) pivot))
+                       (calls 0))
+                  (setcdr (cdr (cdr ring)) ring)
+                  (condition-case err
+                      (assoc 'missing head
+                        (lambda (key _)
+                          (setq calls (1+ calls))
+                          (if (eq key 'start) (setcdr pivot ring))
+                          (garbage-collect)
+                          (> calls 4)))
+                    (circular-list (list calls (eq (car (cdr err)) ring)))))";
+    assert_eq!(vm.eval_source(form)?.display()?, "(4 t)");
+    assert!(vm.heap_stats().collections > 0);
+    Ok(())
+}

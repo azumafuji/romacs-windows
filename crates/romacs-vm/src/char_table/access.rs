@@ -105,7 +105,7 @@ impl Vm {
 
     pub(crate) fn char_table_get(&self, table: Value, index: usize) -> Result<Value> {
         let mut current = CharTable::from_object(self.object(table)?)?;
-        let mut walk = crate::annotations::TailWalk::new(table);
+        let mut walk = crate::tails::TailWalk::new(table);
         loop {
             let value = self.own_entry(current, index)?;
             if value != Value::NIL { return Ok(value); }

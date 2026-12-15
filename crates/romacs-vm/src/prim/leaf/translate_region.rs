@@ -284,7 +284,7 @@ impl Leaf<'_> {
     /// `check_translation`: the first (FROM-VECTOR . TO) matching INPUT.
     fn translation_match(&self, alist: Value, input: &[u32]) -> Result<Option<(usize, Value)>, Fault> {
         let mut tail = alist;
-        let mut walk = crate::annotations::TailWalk::new(tail);
+        let mut walk = crate::tails::TailWalk::new(tail);
         while let Some((entry, rest)) = self.pair(tail) {
             if let Some((from, to)) = self.pair(entry)
                 && let Some(data::Object::Vector(from)) = self.vm.object_if(from)
