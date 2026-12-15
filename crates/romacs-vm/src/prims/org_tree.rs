@@ -128,6 +128,14 @@ fn romacs_char_table_writes(cx) -> Value {
     cx.char_table_writes_value()
 }}
 
+// Return the monotonic count of writes to watched syntax-descriptor conses.
+// When WATCH-PROPS is non-nil, watch `syntax-table' text-property conses in
+// the current buffer first.
+defsubr! { name = "romacs--syntax-cons-writes", gnu = "romacs:org-tree", effect = Reads,
+fn romacs_syntax_cons_writes(cx; optional watch_props: Value) {
+    cx.syntax_cons_writes_value(watch_props != Value::NIL)
+}}
+
 // Collect cached elements from Org AVL TREE in ascending key order whose
 // `:begin' is in [FROM-POS, TO-POS) (either bound may be nil) and whose
 // type matches TYPES (nil for all, a symbol, or a list of symbols).

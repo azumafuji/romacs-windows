@@ -27,8 +27,6 @@
 
 ;;; Code:
 
-(require 'font-lock)
-
 (declare-function org-buffer-text-pixel-width "org-compat" ())
 (declare-function org-string-width-invisibility-spec "org-macs" ())
 (declare-function org-at-table-hline-p "org-table" ())
@@ -46,6 +44,7 @@
 (defvar org-emphasis-alist)
 (defvar font-lock-keywords-alist)
 (defvar font-lock-ensure-function)
+(defvar font-lock--default-ensure-function)
 (defvar font-lock-fontify-region-function)
 (defvar jit-lock-functions)
 (defvar prettify-symbols-mode)
@@ -240,11 +239,6 @@ When ALLOW-INVIS is nil, any non-nil `invisible' property causes a fallback."
 
 ;;; Table Font-Lock Elision
 
-(defconst org-table-fast--default-fl-ensure
-  (and (boundp 'font-lock-ensure-function)
-       (default-value 'font-lock-ensure-function))
-  "Captured stock default closure of `font-lock-ensure-function'.")
-
 (defvar-local org-table-fast--fl-cache nil
   "Cached table font-lock state vector for `org-table-align'.")
 
@@ -306,8 +300,8 @@ When ALLOW-INVIS is nil, any non-nil `invisible' property causes a fallback."
        (org-table-fast--standard-jit-lock-p)
        (or (not (boundp 'font-lock-ensure-function))
            (eq font-lock-ensure-function #'jit-lock-fontify-now)
-           (and org-table-fast--default-fl-ensure
-                (eq font-lock-ensure-function org-table-fast--default-fl-ensure)))
+           (and (boundp 'font-lock--default-ensure-function)
+                (eq font-lock-ensure-function font-lock--default-ensure-function)))
        (or (not (boundp 'font-lock-fontify-region-function))
            (eq font-lock-fontify-region-function #'font-lock-default-fontify-region))
        (not (or (assq 'invisible char-property-alias-alist)

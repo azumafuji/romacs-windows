@@ -435,5 +435,34 @@
       (should (eq (org-element-type ctx) 'link))
       (should (equal (org-element-property :type ctx) "https")))))
 
+(ert-deftest perf3-org-context-syntax-descriptor-setcar-and-prop-invalidation ()
+  "In-place `setcar' on syntax descriptors and `parse-sexp-lookup-properties' invalidate cache."
+  ;; 1. Mutating syntax-table cons descriptor via `setcar'.
+  (with-temp-buffer
+    (insert "xhttps://example.org\n")
+    (org-mode)
+    (set-syntax-table (copy-syntax-table))
+    (let ((entry (list 2)))
+      (aset (syntax-table) ?x entry)
+      (goto-char 8)
+      (should (eq (org-element-type (org-element-context)) 'paragraph))
+      (setcar entry 1)
+      (should (eq (org-element-type (org-element-context)) 'link))))
+  ;; 2. `parse-sexp-lookup-properties' toggle + `syntax-table' text property + `setcar'.
+  (with-temp-buffer
+    (insert "xhttps://example.org\n")
+    (org-mode)
+    (let ((entry (list 1)))
+      (put-text-property 1 2 'syntax-table entry)
+      (goto-char 8)
+      (let ((parse-sexp-lookup-properties nil))
+        (should (eq (org-element-type (org-element-context)) 'paragraph)))
+      (let ((parse-sexp-lookup-properties t))
+        (should (eq (org-element-type (org-element-context)) 'link))
+        (setcar entry 2)
+        (should (eq (org-element-type (org-element-context)) 'paragraph))
+        (put-text-property 1 2 'syntax-table (list 1))
+        (should (eq (org-element-type (org-element-context)) 'link))))))
+
 (provide 'perf3-org-ast-context-tests)
 ;;; perf3-org-ast-context-tests.el ends here

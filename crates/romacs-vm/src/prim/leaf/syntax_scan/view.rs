@@ -69,7 +69,7 @@ pub(super) fn buffer_text(buffer: &data::Object) -> &crate::text::Text {
 /// A syntax property may be a cons Lisp can change without editing the text.
 /// Mark its table entry once per property generation. A later store into any
 /// marked cell invalidates summaries that used syntax properties.
-pub(super) fn watch_syntax_properties(
+pub(crate) fn watch_syntax_properties(
     text: &crate::text::TextBody,
     pool: &crate::store_val::StorePool,
     conses: &mut crate::table::Table<(Value, Value)>,

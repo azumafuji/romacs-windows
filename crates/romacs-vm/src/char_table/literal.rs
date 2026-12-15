@@ -14,6 +14,9 @@ impl Vm {
     /// Raw ASCII and child identities are retained, not inferred from contents.
     pub(crate) fn char_table_from_literal(&mut self, fields: &[Value]) -> Result<Value> {
         if fields.len() < 68 { return Err("Invalid size char-table".into()); }
+        self.watch_syntax_cons(fields[0]);
+        self.watch_syntax_cons(fields[3]);
+        for &v in &fields[4..68] { self.watch_syntax_cons(v); }
         let slots: Vec<CharTableSlot> = fields[4..68].iter().map(|&v| self.literal_table_slot(v)).collect();
         let root = CharTableNode::made(0, 0, slots);
         let table = CharTable {
@@ -35,6 +38,7 @@ impl Vm {
         }
         let min_char = fields[1].index_value().filter(|&n| n < CharTable::LEN)
             .ok_or("Invalid minimum character in sub-char-table")?;
+        for &v in &fields[2..] { self.watch_syntax_cons(v); }
         let slots: Vec<CharTableSlot> = fields[2..].iter().map(|&v| self.literal_table_slot(v)).collect();
         let node = CharTableNode::made(depth, min_char, slots);
         Ok(self.allocate_object(data::Object::SubCharTable(node)))

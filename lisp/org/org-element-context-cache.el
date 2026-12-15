@@ -46,6 +46,8 @@
 (defvar org-match-substring-regexp)
 
 (declare-function romacs--char-table-writes "crates/romacs-vm/src/prims/org_tree.rs" ())
+(declare-function romacs--syntax-cons-writes "crates/romacs-vm/src/prims/org_tree.rs"
+                  (&optional watch-props))
 (declare-function org-element--object-lex "org-element" (restriction))
 (declare-function org-element-restriction "org-element" (element))
 (declare-function org-element-bold-parser "org-element" ())
@@ -278,38 +280,47 @@
   "Buffer-local incremental object-span cache for `org-element-context'.")
 
 (defconst org-element--context-span-cache-p
-  (fboundp 'romacs--char-table-writes)
-  "Non-nil when `romacs--char-table-writes' supports safe span caching.")
+  (and (fboundp 'romacs--char-table-writes)
+       (fboundp 'romacs--syntax-cons-writes))
+  "Non-nil when Romacs syntax mutation counters support safe span caching.")
 
 (defun org-element--context-make-sig ()
   "Capture current dynamic syntax state affecting object lexing."
-  (vector org-element--object-regexp
-          org-target-link-regexp
-          org-target-link-regexps
-          org-link-plain-re
-          org-link-angle-re
-          org-link-bracket-re
-          org-link-types-re
-          org-entities-user
-          org-match-substring-regexp
-          case-fold-search
-          (syntax-table)
-          (romacs--char-table-writes)))
+  (let ((props-p (and parse-sexp-lookup-properties t)))
+    (vector org-element--object-regexp
+            org-target-link-regexp
+            org-target-link-regexps
+            org-link-plain-re
+            org-link-angle-re
+            org-link-bracket-re
+            org-link-types-re
+            org-entities-user
+            org-match-substring-regexp
+            case-fold-search
+            (syntax-table)
+            props-p
+            (when props-p (buffer-modified-tick))
+            (romacs--char-table-writes)
+            (romacs--syntax-cons-writes props-p))))
 
 (defun org-element--context-sig-match-p (sig)
   "Return non-nil when syntax signature SIG matches current dynamic state."
-  (and (eq (aref sig 0) org-element--object-regexp)
-       (eq (aref sig 1) org-target-link-regexp)
-       (eq (aref sig 2) org-target-link-regexps)
-       (eq (aref sig 3) org-link-plain-re)
-       (eq (aref sig 4) org-link-angle-re)
-       (eq (aref sig 5) org-link-bracket-re)
-       (eq (aref sig 6) org-link-types-re)
-       (eq (aref sig 7) org-entities-user)
-       (eq (aref sig 8) org-match-substring-regexp)
-       (eq (aref sig 9) case-fold-search)
-       (eq (aref sig 10) (syntax-table))
-       (eql (aref sig 11) (romacs--char-table-writes))))
+  (let ((props-p (and parse-sexp-lookup-properties t)))
+    (and (eq (aref sig 0) org-element--object-regexp)
+         (eq (aref sig 1) org-target-link-regexp)
+         (eq (aref sig 2) org-target-link-regexps)
+         (eq (aref sig 3) org-link-plain-re)
+         (eq (aref sig 4) org-link-angle-re)
+         (eq (aref sig 5) org-link-bracket-re)
+         (eq (aref sig 6) org-link-types-re)
+         (eq (aref sig 7) org-entities-user)
+         (eq (aref sig 8) org-match-substring-regexp)
+         (eq (aref sig 9) case-fold-search)
+         (eq (aref sig 10) (syntax-table))
+         (eq (aref sig 11) props-p)
+         (eq (aref sig 12) (when props-p (buffer-modified-tick)))
+         (eql (aref sig 13) (romacs--char-table-writes))
+         (eql (aref sig 14) (romacs--syntax-cons-writes props-p)))))
 
 (defun org-element--context-entry-match-p (entry beg end restriction)
   "Return non-nil when cache ENTRY matches BEG, END, and RESTRICTION."
