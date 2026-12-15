@@ -152,7 +152,7 @@ impl Vm {
         self.mutator.backtrace.visit_values(&mut |v| if keep(v) { pending.push(*v) });
         self.profiler.visit_values(&mut |v| if keep(v) { pending.push(*v) });
         self.visit_runtime_tables(&mut |v| if keep(v) { pending.push(*v) });
-        pending.extend_from_slice(&self.standard_case_tables);
+        pending.extend_from_slice(self.standard_cases.roots());
         pending.push(self.mutator.command_point.1);
         self.charsets.trace(&mut pending);
         if minor {

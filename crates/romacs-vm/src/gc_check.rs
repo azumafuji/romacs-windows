@@ -144,7 +144,7 @@ impl Vm {
         self.mutator.backtrace.visit_values(&mut push);
         self.profiler.visit_values(&mut push);
         self.visit_runtime_tables(&mut push);
-        values.extend_from_slice(&self.standard_case_tables);
+        values.extend_from_slice(self.standard_cases.roots());
         values.push(self.mutator.command_point.1);
         self.charsets.trace(values);
         self.mark_external_store_roots(values);
@@ -294,6 +294,32 @@ impl Pending {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standard_case_roots_survive_without_buffers_or_extra_slots() {
+        let mut vm = Vm::new();
+        vm.set_gc_verify(true);
+        let mut leaf = crate::prim::Leaf::new(&mut vm);
+        leaf.vector(&[]); // Leave a hole before all four tables for compaction.
+        let down = leaf.standard_case_table().ok().unwrap();
+        let before = *vm.standard_cases.roots();
+        vm.char_table_mut(down).unwrap().set_extras(&[Value::NIL; 3]);
+        vm.char_table_mut(before[2]).unwrap().set_extra(2, Value::NIL);
+        let serials = before.map(|root| vm.char_table_serial(root));
+        assert!(!serials.contains(&0));
+
+        let reference = vm.runtime_roots(Vec::new());
+        assert!(before.iter().all(|root| reference.values.contains(root)));
+        assert!(vm.collect_minor(&[]));
+        vm.collect_compacting();
+        let after = *vm.standard_cases.roots();
+        assert!(before.into_iter().zip(after).all(|(old, new)| old != new));
+        assert_eq!(after.map(|root| vm.char_table_serial(root)), serials);
+        let leaf = crate::prim::Leaf::new(&mut vm);
+        for (kind, root) in after.into_iter().enumerate() {
+            assert!(leaf.native_case_mapping(root, kind));
+        }
+    }
 
     /// A VM whose old list was given a young cons, and that cons's index: the
     /// store a minor has to learn of.

@@ -100,7 +100,7 @@ impl Vm {
             for v in [&mut s.function, &mut s.plist, &mut s.macro_cell] { rewrite(v); }
         }
         self.visit_runtime_tables(rewrite);
-        for v in &mut self.standard_case_tables { rewrite(v); }
+        self.standard_cases.rewrite(rewrite);
         rewrite(&mut self.mutator.command_point.1);
         self.aftermath.rewrite(rewrite);
         self.charsets.rewrite(rewrite);

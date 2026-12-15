@@ -33,7 +33,6 @@ impl Vm {
     fn empty() -> Self {
         Self {
             charsets: charset::Registry::default(),
-            standard_case_tables: [Value::NIL; 4],
             json_empty_vector: Value::NIL,
             print_number_index: 0,
             display_state: display::DisplayState::default(),
@@ -89,7 +88,6 @@ impl Vm {
             allocation: crate::gc::Allocation::default(),
             names: names::Names::default(),
             symbol_names: vec![],
-            native_case_serials: [0; 4],
             char_table_writes: 0,
             list_indexes: crate::list_index::ListIndexes::default(),
             slots: slots::Slots::default(),
@@ -107,6 +105,7 @@ impl Vm {
             recent_keys: crate::command::RecentKeys::default(),
             conses: crate::table::Table::default(),
             objects: crate::table::Table::default(),
+            standard_cases: char_table::StandardCaseTables::EMPTY,
             referrers: None,
             completion_walks: prim::CompletionWalks::default(),
             command_set: command_set::CommandSet::default(),
