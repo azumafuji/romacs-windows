@@ -80,12 +80,43 @@ fn object_intervals_match_pinned_gnu() {
 }
 
 #[test]
+fn find_coding_systems_region_matches_pinned_gnu() {
+    matches_pinned_gnu(r#"
+(let ((coding-system-list '(utf-8 ascii latin-1 us-ascii iso-latin-1))) (list (find-coding-systems-region-internal "éé" nil) (find-coding-systems-region-internal "éé" nil '(utf-8)) (find-coding-systems-region-internal "éλé" nil) (find-coding-systems-region-internal (unibyte-string 230 200) nil)))
+(with-temp-buffer (insert "xéλé") (narrow-to-region 1 2) (let ((coding-system-list '(utf-8 iso-latin-1))) (list (find-coding-systems-region-internal 1 2) (find-coding-systems-region-internal 1 5) (condition-case e (find-coding-systems-region-internal 1 6) (error e)))))
+"#);
+}
+
+#[test]
+fn check_coding_systems_region_matches_pinned_gnu() {
+    matches_pinned_gnu(r#"
+(subr-arity (symbol-function 'check-coding-systems-region))
+(check-coding-systems-region "aåbγc" nil '(utf-8 iso-latin-1 us-ascii))
+(check-coding-systems-region "あ" nil '(utf-7-imap))
+(check-coding-systems-region "abφc" 'ignored '(us-ascii))
+(check-coding-systems-region "áçж" nil '(ascii latin-1 ascii))
+(check-coding-systems-region "áçж" nil '(us-ascii us-ascii))
+(check-coding-systems-region "гö" nil '(no-conversion raw-text utf-8-dos))
+(mapcar (lambda (systems) (condition-case e (check-coding-systems-region "å" nil systems) (error e))) '((bad-coding-system) (nil) (3) nil us-ascii (us-ascii . latin-1)))
+(mapcar (lambda (s) (check-coding-systems-region s nil '(us-ascii bad-coding-system))) (list "abc" "" (unibyte-string 230 200)))
+(with-temp-buffer (insert "dfoåġこaÅ") (let ((systems '(utf-8 iso-latin-1 us-ascii))) (list (check-coding-systems-region 1 (point-max) systems) (check-coding-systems-region 4 7 systems) (check-coding-systems-region (copy-marker 4) (copy-marker 7) systems) (progn (narrow-to-region 5 7) (check-coding-systems-region 4 9 systems)) (check-coding-systems-region (point-min) (point-max) systems))))
+(with-temp-buffer (insert "dfoåġこaÅ") (mapcar (lambda (range) (condition-case e (check-coding-systems-region (car range) (cdr range) '(bad-coding-system)) (error e))) '((3 . 2) (0 . 2) (4 . 4) (2))))
+(with-temp-buffer (set-buffer-multibyte nil) (insert (unibyte-string 255 220 0)) (check-coding-systems-region 1 4 '(bad-coding-system)))
+(let ((standard-translation-table-for-encode (make-char-table nil)) (enable-character-translation t)) (aset standard-translation-table-for-encode ?λ ?x) (check-coding-systems-region "aλβλ" nil '(us-ascii latin-1)))
+(let* ((s (concat (make-string 16383 ?x) "λ" (string #x3fffff ?Å) (make-string 32768 ?z) "λ")) (systems '(utf-8 latin-1 ascii))) (list (check-coding-systems-region s nil systems) (with-temp-buffer (insert s) (check-coding-systems-region 1 (point-max) systems))))
+(progn (put 'rt-lazy-region 'coding-system-define-form '(define-coding-system-alias 'rt-lazy-region 'latin-1)) (list (condition-case e (check-coding-systems-region "λ" nil '(rt-lazy-region)) (error e)) (unencodable-char-position 0 nil 'rt-lazy-region nil "λ")))
+"#);
+}
+
+#[test]
 fn unencodable_char_position_matches_pinned_gnu() {
     matches_pinned_gnu(r#"
 (list (unencodable-char-position 1 1 'utf-8 nil "aé") (unencodable-char-position 0 nil 'latin-1 nil "aé€x€") (unencodable-char-position 0 nil 'latin-1 0 "aé€x€") (unencodable-char-position 0 nil 'latin-1 1 "aé€x€") (unencodable-char-position 0 nil 'raw-text nil "€") (unencodable-char-position 0 nil 'us-ascii nil "abc") (unencodable-char-position -2 nil 'us-ascii 5 "abéc"))
 (with-temp-buffer (insert "xé€") (list (unencodable-char-position 1 4 'latin-1) (unencodable-char-position 4 1 'iso-latin-1 2) (unencodable-char-position 1 4 'utf-8)))
 (list (unencodable-char-position 0 nil 'utf-8 nil (string-to-multibyte (unibyte-string 97 200))) (unencodable-char-position 0 nil 'latin-1 nil (unibyte-string 97 200)))
 (list (condition-case e (unencodable-char-position 0 9 'utf-8 nil "ab") (error e)) (condition-case e (unencodable-char-position 0 1 'no-such nil "ab") (error e)) (condition-case e (unencodable-char-position 0 1 'utf-8 -1 "aé") (error e)))
+(list (condition-case e (unencodable-char-position -1 nil 'utf-8 -1 "aé") (error e)) (unencodable-char-position 'bad nil 'raw-text -1 t) (unencodable-char-position -1 nil 'utf-8 -1 (unibyte-string 232)))
+(let ((s (concat "å" (make-string 20000 ?x) "λéλ"))) (list (unencodable-char-position 1 -1 'ascii 0 s) (unencodable-char-position -3 nil 'ascii 2 s) (with-temp-buffer (insert s) (unencodable-char-position (point-max) 2 'ascii 2))))
 "#);
 }
 
