@@ -210,6 +210,38 @@ session ID in /p/, delegated by PARENT, its turns done through DONE."
           (should (equal (gethash "title" (aref rows 0)) "New title"))
           (should (equal (gethash "removed" params) [])))))))
 
+(ert-deftest romacs-agent-service-whole-keeps-newer-rows-and-removals ()
+  ;; The worker has read the old rows.  A second client settles a session
+  ;; and refreshes the other changed ids before the scan returns.
+  (romacs-agent-service-tests--with
+    (let* ((romacs-agent-service--list (romacs-agent-service--list-make))
+           (romacs-agent-service--dirty nil)
+           (rows (romacs-agent-service--list-rows romacs-agent-service--list))
+           (stored (mapcar #'romacs-agent-service-tests--row '("saved" "gone")))
+           (settled (romacs-agent-service-tests--row "saved"))
+           (found (romacs-agent-service-tests--row "found")))
+      (setf (nth 14 settled) romacs-agent--inactive-settlement)
+      (cl-letf (((symbol-function 'romacs-agent-index-one) (lambda (id) (assoc id stored)))
+                ((symbol-function 'romacs-agent-index-unloaded) (lambda () stored)))
+        (romacs-agent-service--refresh t)
+        (should (gethash "gone" rows))
+        (cl-letf (((symbol-function 'romacs-agent-index-unloaded)
+                   (lambda ()
+                     (prog1 (cons found stored)
+                       (setq stored (list found settled (romacs-agent-service-tests--row "added"))
+                             romacs-agent-service--dirty '("gone" "added"))
+                       (romacs-agent-service--row-result "saved" t)))))
+          (romacs-agent-service--refresh t))
+        (should (equal (gethash "key" (gethash "saved" rows)) "settled"))
+        (should-not (gethash "gone" rows))
+        (should (gethash "added" rows))
+        (should (gethash "found" rows))
+        ;; The board uses the kept summary first, then reads by id.
+        (should (eq (romacs-agent-summary-state-key
+                     (or (romacs-agent-summary-kept "saved") (romacs-agent-summary "saved")))
+                    'settled))
+        (should-not (romacs-agent-summary-kept "gone"))))))
+
 (ert-deftest romacs-agent-service-whole-counts-children-of-kept-parents ()
   (romacs-agent-service-tests--with
     (romacs-agent-service-tests--make "old" 'idle 1)

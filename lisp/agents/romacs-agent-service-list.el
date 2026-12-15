@@ -209,7 +209,8 @@ CHANGED REMOVED), or nil when nothing changed."
 (defun romacs-agent-service--whole-updates (list)
   "Check every session for updates to LIST, as (ID . SUMMARY) pairs.
 A served id that is gone has a nil summary."
-  (let* ((summaries (romacs-agent-summary nil))
+  (let* ((revision (romacs-agent-service--list-revision list))
+         (summaries (romacs-agent-summary nil))
          (texts (romacs-agent-service--list-texts list))
          (seen (make-hash-table :test #'equal :size (length summaries)))
          (updates nil))
@@ -221,7 +222,18 @@ A served id that is gone has a nil summary."
             (push (cons id summary) updates)))))
     (maphash (lambda (id _) (unless (gethash id seen) (push (cons id nil) updates)))
              (romacs-agent-service--list-rows list))
-    updates))
+    ;; A second client can publish rows while the disk scan waits.  The
+    ;; older scan can also have cached an obsolete summary for the board.
+    (if (= revision (romacs-agent-service--list-revision list)) updates
+      (cl-delete-if
+       (lambda (update)
+         (let ((id (car update)))
+           (when (> (or (gethash id (romacs-agent-service--list-since list))
+                        (gethash id (romacs-agent-service--list-removed list)) 0)
+                    revision)
+             (when (cdr update) (romacs-agent--summary-stale id))
+             t)))
+       updates))))
 
 ;;; Refresh and notify
 
