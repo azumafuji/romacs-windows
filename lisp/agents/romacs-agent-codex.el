@@ -35,11 +35,6 @@ on another one moves to it at its next turn.  A thread otherwise keeps
 the tier it was made on."
   :type '(choice (const :tag "Codex's own" nil) (string :tag "Tier")) :group 'romacs-agent)
 
-(defcustom romacs-agent-codex-arguments nil
-  "Further arguments for `codex app-server', passed through untouched, as
-`romacs-agent-claude-arguments' are for Claude Code."
-  :type '(repeat string) :group 'romacs-agent)
-
 ;;; Writing to it
 
 (defun romacs-agent--codex-request (method number params)
@@ -74,6 +69,9 @@ a thread is its startup's to say."
             (list (romacs-agent--codex-program instance) "app-server")
             ;; Romacs's tools, through the reconnecting relay.
             (romacs-agent--codex-mcp-words session)
+            (list "-c" (if romacs-agent-codex-background-compaction
+                           "features.async_compaction=true"
+                         "features.async_compaction=false"))
             (plist-get instance :arguments))))
 
 (defun romacs-agent--codex-forking (session)
