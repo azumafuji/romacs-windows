@@ -173,6 +173,22 @@ chat buffer made, its state in DIR."
           (setq at next)))
       (nreverse runs))))
 
+(defun agent-stream--check-faces ()
+  "Reject a rendering failure even in a run without Markdown faces."
+  (with-current-buffer agent-stream-chat
+    (save-excursion
+      (goto-char (point-min))
+      ;; A reply may quote the warning that `romacs-agent-log-faces-end' draws.
+      (let ((warning (concat "\n" (romacs-agent-glyph 'warning) " shown without its faces: ")))
+        (while (search-forward warning nil t)
+          (when (eq (get-text-property (1- (point)) 'face) 'romacs-agent-log-denied)
+            (error "agent-stream: %s"
+                   (buffer-substring-no-properties (1+ (match-beginning 0)) (line-end-position))))))
+      (when agent-stream-faces
+        (goto-char (point-max))
+        (search-backward "import argparse")
+        (unless (get-text-property (point) 'face) (error "agent-stream: the last code block has no faces"))))))
+
 (defun agent-stream-check ()
   "Fail unless the whole stream was handled and drawn: every record, no
 handler failing, the replies' text, tool rows and code faces."
@@ -186,15 +202,9 @@ handler failing, the replies' text, tool rows and code faces."
     (unless (= agent-stream-filter-lines agent-stream-records)
       (error "agent-stream: received %d of %d lines" agent-stream-filter-lines agent-stream-records))
     (unless (zerop failed) (error "agent-stream: %d records failed" failed))
-    (when (string-match "shown without its faces: .*" text)
-      (error "agent-stream: %s" (match-string 0 text)))
     (unless (string-match-p "python -m pytest -q" text) (error "agent-stream: no Bash tool row"))
     (unless (string-match-p "import argparse" text) (error "agent-stream: no code block"))
-    (when agent-stream-faces
-      (with-current-buffer agent-stream-chat
-        (goto-char (point-max))
-        (search-backward "import argparse")
-        (unless (get-text-property (point) 'face) (error "agent-stream: the last code block has no faces"))))
+    (agent-stream--check-faces)
     (list :seq (romacs-agent-seq agent-stream-session) :chars (length text)
           :text-hash (secure-hash 'sha1 text)
           :faces-hash (secure-hash 'sha1 (prin1-to-string (agent-stream--face-runs)))
