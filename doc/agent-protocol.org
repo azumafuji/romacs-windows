@@ -35,11 +35,11 @@ work.  Status: slice 0 built.
 * The protocol as it is (v0)
 
 ** The supervisor: =romacs-agent-host=
-=crates/romacs-mcp/src/host.rs= (1,329 lines) runs one harness per
-session, owns its stdio, and keeps every line as a record: in
-=journal.jsonl=, or in a ring in memory (=--ring=).  Records an earlier
-build moved to =events= rows in =sessions.sqlite= are read there, and
-written to no more.
+=crates/romacs-mcp/src/host.rs= runs one harness per session and owns
+its stdio.  It writes records to =journal.jsonl= or keeps them in an
+in-memory ring (=--ring=, implemented in =crates/romacs-mcp/src/host_ring.rs=).
+The editor can still read older records in the =events= table of
+=sessions.sqlite=.  The database is read-only.
 
 - *Records:* ={"seq":N,"t":T,"out"|"in"|"note"|"exit":...}=.  A line that
   parses as JSON is kept as JSON.  Thinking-token counter lines and

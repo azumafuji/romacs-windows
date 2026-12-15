@@ -1,56 +1,51 @@
 # lisp/agents
 
-Agent sessions, chat and board, harness drivers and the MCP bridge.
+Agent sessions, chat, the board and the MCP bridge.
 
 ## Boundary
 
-- Outside this directory, read sessions through the stable, autoloaded
-  `romacs-agent-api.el`. Keep private `--` functions here.
-- Keep imports acyclic. `romacs-agent.el` wires up the package.
-  - `romacs-agent-session.el` starts and stops sessions. Plan and permission
-    changes live in `romacs-agent-actions.el`.
-  - Chat in `romacs-agent-log.el` loads core → blocks → render → source → draft.
-- For a restored message, `romacs-agent-store.el` reads the saved queue.
-  `romacs-agent-events.el` checks delivery using the old SQLite store
-  and `romacs-agent-journal-file.el`. `romacs-agent-fold.el` restores
-  the messages still waiting.
-- For a child result, `romacs-agent-wake.el` decides when to wake the parent.
-  `romacs-agent-tools--flush` batches results. In `romacs-agent-queue.el`,
-  `romacs-agent--admit` queues the item and `romacs-agent--next-item`
-  chooses the next message. `romacs-agent-delivery.el` checks whether
-  the harness can take it.
-- For a client request, find the method in `romacs-agent-service.el`.
-  `lisp/agents/service/` handles peers, paging, lists, subscriptions,
-  history, catalog and commands. The wire format is in `doc/agent-protocol.org`.
-- For a tool call, start at `romacs-mcp.el` for listening and admission,
-  `romacs-mcp-protocol.el` for dispatch or `romacs-mcp-peer.el` for replies.
-  `romacs-agent-calls.el` records outcomes for retries after a restart.
-- Keep domain bridges outside the session layers. Register context lazily
-  with `romacs-agent-register-context-provider` and text rows with `romacs-agent-rows-define`.
+- `romacs-agent.el` starts the package. Keep imports acyclic. Other packages
+  read sessions through `romacs-agent-api.el`. Keep private helpers here.
+- `lisp/agents/session/` starts and stops sessions. Follow a prompt through
+  `romacs-agent-submit.el`, `romacs-agent-queue.el` and `romacs-agent-delivery.el`.
+  The queue chooses the next item. Delivery checks whether it can be written.
+- `lisp/agents/chat/` draws events and edits drafts. In `lisp/agents/board/`,
+  start with `romacs-agent-board.el` for actions, `romacs-agent-board-view.el`
+  for rows and `romacs-agent-history-read.el` for saved transcripts.
+- `lisp/agents/storage/` recovers queued messages. `romacs-agent-fold.el`
+  checks delivery through `romacs-agent-events.el` and restores pending items.
+  If a ring lost evidence of a write, keep the item and warn before resending.
+- `lisp/agents/tasks/` handles delegation. `romacs-agent-wake.el` decides
+  when to wake the parent and `romacs-agent-tools--flush` batches results.
+- `lisp/agents/accounts/` selects providers and tracks usage. Each harness in
+  `lisp/agents/drivers/` owns its options and its transcript format.
+- `lisp/agents/service/` serves remote clients. Find the request method in
+  `romacs-agent-service.el` and the wire format in `doc/agent-protocol.org`.
+- For MCP, follow `romacs-mcp.el` → `romacs-mcp-protocol.el` → `romacs-mcp-peer.el`
+  for admission, dispatch and replies. `lisp/agents/tools/` implements editor
+  tools. `romacs-agent-calls.el` records outcomes for retries after a restart.
 
 ## Contracts
 
-- Each driver (e.g. `romacs-agent-codex.el`) owns its options and calls
-  `romacs-agent-define-harness`. Decode records purely with `:decode` and
-  `:decode-context`. Add a glyph in
-  `romacs-agent-glyphs.el` and require the driver in `romacs-agent-session.el`.
-  Workers discover it through `romacs-agent--driver-features`.
+- Register each driver with `romacs-agent-define-harness`. Keep `:decode` pure.
+  Read session state in `:decode-context`. Add its glyph in `romacs-agent-glyphs.el`
+  and require it in `romacs-agent-session.el`. Workers use `romacs-agent--driver-features`.
+- Register context lazily with `romacs-agent-register-context-provider`
+  and text rows with `romacs-agent-rows-define`. Keep bridges out of session code.
 - Run hooks through `romacs-agent--run-hook` so draft admission can defer observers.
-- Floating drafts live in `romacs-agent-composer.el`. Use the helpers in
-  `romacs-agent-log-draft.el` to read (`romacs-agent-log--draft-raw`) or
-  edit (`romacs-agent-log--edit-draft`) any draft.
+- `romacs-agent-composer.el` owns floating drafts. Use `romacs-agent-log--draft-raw`
+  and `romacs-agent-log--edit-draft` in `romacs-agent-log-draft.el` for either view.
 - Keep full reasoning text in the buffer. Fold it with `buffer-invisibility-spec`
-  in `romacs-agent-log-blocks.el` (summary, full or hide).
-- Read the harness log through its driver. Keep the old SQLite store read-only.
+  in `romacs-agent-log-blocks.el`.
+- Read harness logs through their drivers. Keep the old SQLite store read-only.
   Romacs owns the answers, messages, queue and titles.
 
 ## Tests
 
 - Run `make check-romacs-agent` or `tools/test-ert --module romacs-agent`.
-- `romacs-agent-delegate-tests.el` exercises wakes during a busy turn,
-  including delivery after the turn ends.
-- See `romacs-agent-submit-admission-tests.el` for hooks and
-  `romacs-agent-log-golden-tests.el` for transcript properties.
+- See `romacs-agent-submit-admission-tests.el` for hooks, `romacs-agent-ring-tests.el`
+  for reconnects and `romacs-agent-delegate-tests.el` for delivery during a busy turn.
+- `romacs-agent-log-golden-tests.el` checks transcript properties.
 
 ## Traps
 

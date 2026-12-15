@@ -4,24 +4,17 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; An agent session is a harness (Claude Code's stream-json CLI, or Codex's
-;; JSON-RPC `codex app-server') run by its own supervisor, `romacs-agent-host', which owns the harness's stdio and
-;; journals every line under $XDG_STATE_HOME/romacs/agents/ID/.  The
-;; supervisor is nobody's child (a transient user unit), so the harness
-;; and its turn survive a closed window, a server stop and a new build: the
-;; next server attaches to the supervisor's socket and replays the journal.
-;; The harness reaches Romacs's tools through `romacs-mcp --reconnect', which
-;; keeps the harness's MCP session across server restarts.
+;; Entry point for sessions, views and tools. Start a session in
+;; `romacs-agent-session' and follow its supervisor in `romacs-agent-launch'
+;; and `romacs-agent-attach'. Each supervisor owns its harness's stdio.
+;; After an editor restart, the new editor can reconnect to the supervisor.
+;; It reads records from a journal or from the supervisor's in-memory ring.
 ;;
-;; The harness runs with the user's own configuration and permission mode:
-;; Romacs passes none.  When the harness asks the user to approve a tool
-;; (Claude Code's `can_use_tool' request, Codex's approval requests), the session raises an `approval' event and
-;; writes back exactly what the user answered.
-;;
-;; Events are plists with a :type (session status delta thinking tool
-;; compacted approval done error input exit unknown), the session and the journal
-;; :seq; `romacs-agent-event-functions' receive them (romacs-agent-ui.el
-;; renders them).
+;; The harness driver decodes a record. `romacs-agent--raise' updates the
+;; session before running `romacs-agent-event-functions'. The chat renders
+;; these events and `romacs-agent-actions' handles approvals according to
+;; the user's policy. The MCP relay keeps tool calls across reconnects.
+;; See doc/agent-protocol.org for delivery and recovery.
 
 ;;; Code:
 (require 'cl-lib)

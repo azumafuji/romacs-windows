@@ -3,10 +3,9 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Owns faces, core options, bare transcript/plan/ask/mode keymaps
-;; (populated in place by `romacs-agent-log'), structs and buffer-local
-;; state, the chat's source, and sealed
-;; transcript writing with deferred composer undo shifts.
+;; Chat faces, options, records and buffer-local state. The chat installs
+;; bindings into the maps defined here. Transcript writes leave drafts
+;; editable and shift composer undo positions together.
 
 ;;; Code:
 

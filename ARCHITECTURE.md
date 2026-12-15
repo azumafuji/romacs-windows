@@ -84,7 +84,12 @@ Follow a row from left to right. Links to tests open the examples.
 
 | Change | Start here |
 | --- | --- |
-| Agent sessions and chat | [Session API](lisp/agents/romacs-agent-api.el), [module map](lisp/agents/AGENTS.md), [supervisor connection](lisp/agents/session/romacs-agent-attach.el) and [transcript readers](crates/romacs-vm/src/agent_log/mod.rs) |
+| Find an agent session | [Session API](lisp/agents/romacs-agent-api.el) · [API tests](test/romacs/lisp/romacs-agent-api-tests.el) · [directory map](lisp/agents/AGENTS.md) |
+| Agent board | [Commands](lisp/agents/board/romacs-agent-board.el) → [rows and filters](lisp/agents/board/romacs-agent-board-view.el) · [board tests](test/romacs/lisp/romacs-agent-board-tests.el) |
+| Send a prompt | [Draft](lisp/agents/chat/romacs-agent-log-draft.el) → [submit](lisp/agents/session/romacs-agent-submit.el) → [delivery](lisp/agents/session/romacs-agent-delivery.el) · [admission tests](test/romacs/lisp/romacs-agent-submit-admission-tests.el) |
+| Display a reply | [Driver](lisp/agents/drivers/romacs-agent-drivers.el) → [session state](lisp/agents/session/romacs-agent-state.el) → [chat rendering](lisp/agents/chat/romacs-agent-log-render.el) · [transcript tests](test/romacs/lisp/romacs-agent-log-golden-tests.el) |
+| Reconnect after a restart | [Supervisor](crates/romacs-mcp/src/host.rs) → [attach](lisp/agents/session/romacs-agent-attach.el) → [replay](lisp/agents/storage/romacs-agent-fold.el) · [transcript readers](crates/romacs-vm/src/agent_log/mod.rs) · [ring tests](test/romacs/lisp/romacs-agent-ring-tests.el) |
+| Retry a tool call | [Relay](crates/romacs-mcp/src/reconnect/outcome.rs) → [saved results](lisp/agents/tools/romacs-agent-calls.el) · [outcome tests](test/romacs/lisp/romacs-agent-tools-outcome-tests.el) |
 | Delegated work | [Task completion and wake rules](lisp/agents/tasks/romacs-agent-wake.el) → [queue and delivery](lisp/agents/session/romacs-agent-queue.el) · [delegation tests](test/romacs/lisp/romacs-agent-delegate-tests.el) |
 | Attachments | [Tray and preparation](lisp/agents/romacs-attach.el) → [outgoing copies in `romacs-attach`](crates/romacs-attach/src/lib.rs). [Files in replies](lisp/agents/chat/romacs-agent-attachments.el) travel the other way. |
 | [Agent protocol](doc/agent-protocol.org) | [`romacs-mcp`](crates/romacs-mcp/src/main.rs) and [`romacs-relay`](crates/romacs-relay/src/main.rs) over a tailnet |

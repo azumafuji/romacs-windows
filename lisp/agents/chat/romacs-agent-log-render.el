@@ -3,11 +3,9 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Third layer of the `romacs-agent-log' DAG
-;; (core -> blocks -> render -> source -> draft -> log).
-;; Owns approval/ask blocks, prompt/done/plan/exit event rendering,
-;; `romacs-agent-log-draw', separator, activity area, and the
-;; elapsed-time header ticker.
+;; `romacs-agent-log-draw' routes each event to the part of the chat it
+;; changes. Draw approvals, prompts, plans, endings and the separator.
+;; Keep the elapsed time in the header current.
 
 ;;; Code:
 

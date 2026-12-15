@@ -3,12 +3,9 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Fourth layer of the `romacs-agent-log' DAG
-;; (core -> blocks -> render -> source -> draft -> log).
-;; Owns the local source implementation (`romacs-agent-log-local-source'
-;; methods), session binding/reset helpers, journal/ring replay, imported
-;; transcripts, segment-plan and Rust tail paging, earlier-turn loading,
-;; and ask synchronization.
+;; Bind a chat to its session. Replay a journal, ring or imported
+;; transcript, load earlier turns on demand and reconcile pending asks.
+;; The source interface is in romacs-agent-source.el.
 
 ;;; Code:
 

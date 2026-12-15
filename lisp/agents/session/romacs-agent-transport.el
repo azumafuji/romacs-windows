@@ -4,10 +4,8 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Layer 3 of the `romacs-agent' DAG.  Owns harness system instructions,
-;; CLI option words, image attachment validation and text extraction,
-;; inter-session message encoding, turn-continuation predicates, and
-;; `romacs.jsonl' logging.
+;; Prepare instructions and options for a harness. Encode messages,
+;; check their images and extract text. Write editor events to romacs.jsonl.
 
 ;;; Code:
 (require 'cl-lib)

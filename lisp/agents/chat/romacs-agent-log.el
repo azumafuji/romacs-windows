@@ -3,18 +3,12 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Top layer of the `romacs-agent-log' DAG
-;; (core -> blocks -> render -> source -> draft -> log):
-;; - `romacs-agent-log-core': faces, options, bare keymaps, state/structs,
-;;   source generics, sealed writing, and deferred composer undo shifts.
-;; - `romacs-agent-log-blocks': streaming, reasoning fold, tool/task blocks.
-;; - `romacs-agent-log-render': approvals, event dispatch, separator and clock.
-;; - `romacs-agent-log-header': header and shared model chip.
-;; - `romacs-agent-log-source': local source methods, replay, paging.
-;; - `romacs-agent-log-draft': draft editing, submission, prompt recall.
-;; - `romacs-agent-log': live-event adapter, chat lifecycle, desktop restore,
-;;   commands, keys and `romacs-agent-log-mode'. The agent UI adds the
-;;   queue editor and the actions menu.
+;; This file owns chat buffers, commands, keymaps and desktop restore.
+;; Follow an incoming event from `romacs-agent-log--on-event' to
+;; `romacs-agent-log-draw' in romacs-agent-log-render.el.
+;; For replay and paging, start in romacs-agent-log-source.el.
+;; For typing and sending, start in romacs-agent-log-draft.el.
+;; The agent UI adds the queue editor and the actions menu.
 
 ;;; Code:
 

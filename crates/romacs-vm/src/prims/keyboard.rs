@@ -510,22 +510,16 @@ fn event_convert_list(cx, event_desc: Value) {
     cx.event_convert_list(event_desc)
 }}
 
-// A deadline on one call the host admits, an agent's evaluation
-// (lisp/agents/tools/romacs-agent-tools.el): MILLISECONDS after it is armed the call is
-// quit at its next safepoint, as by C-g, unless it ended first. GENERATION
-// names the call; nil disarms.
-// What a quit from C-g left pending when it interrupted a macro's
-// expansion, taken at the form's reach or at the end of the body that was
-// compiling (lib.rs `expansion_failed'): the escape deferred under ID is
-// raised here, once, if it still waits; otherwise nil. With ID nil every
-// one that waits is dropped, as at a worker's job's end.
+// Raise the escape that expansion_failed in compile/deferred.rs saved
+// under ID. It runs once, when evaluation reaches the form or the end of
+// the enclosing body. An unknown ID returns nil. Nil drops all pending escapes.
 defsubr! { name = "romacs--take-deferred-escape", gnu = "romacs:keyboard", effect = Global,
 fn take_deferred_escape(cx, id: Value) { cx.take_deferred_escape(id) }}
 
-// Arm the deadline of call GENERATION, a positive fixnum, to fall MILLISECONDS, a
-// non-negative fixnum, from now, and return t; or with GENERATION nil disarm the current one
-// and return nil.  A deadline that falls while its call still runs sets `quit-flag' at the
-// next safepoint, as C-g does: it quits when `inhibit-quit' lets it.
+// lisp/agents/tools/romacs-agent-budget.el arms one call's deadline.
+// A positive GENERATION starts the clock for MILLISECONDS (nonnegative).
+// Return t when armed. Nil disarms it. Expiry sets quit-flag at the
+// next safepoint, subject to inhibit-quit as for C-g.
 defsubr! { name = "romacs--call-deadline", gnu = "romacs:keyboard", effect = Global,
 fn call_deadline(cx, generation: Value; optional milliseconds: Value) { cx.call_deadline(generation, milliseconds) }}
 

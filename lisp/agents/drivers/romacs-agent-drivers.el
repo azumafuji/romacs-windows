@@ -4,10 +4,9 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Layer 1 of the `romacs-agent' DAG.  Owns harness driver registration
-;; (`romacs-agent-define-harness'), worker driver discovery, driver
-;; capability queries, native conversation identity, and harness
-;; environment scrubbing.
+;; Register harnesses with `romacs-agent-define-harness'. Workers use the
+;; same drivers for capability checks and native conversation IDs.
+;; This file also prepares the environment passed to each harness.
 
 ;;; Code:
 (require 'cl-lib)

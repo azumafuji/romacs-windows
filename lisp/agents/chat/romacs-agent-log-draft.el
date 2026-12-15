@@ -3,10 +3,9 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Fifth layer of the `romacs-agent-log' DAG
-;; (core -> blocks -> render -> source -> draft -> log).
-;; Owns composer draft editing and locking, draft submission and answer
-;; handling and prompt recall.  `romacs-agent-composer' owns edit hooks.
+;; Read and edit a draft whether it lives in the chat or in a floating
+;; composer. Recall previous prompts, send drafts and answer questions.
+;; The composer owns the edit hooks.
 
 ;;; Code:
 

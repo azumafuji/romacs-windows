@@ -4,9 +4,8 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Layer 2 of the `romacs-agent' DAG.  Owns provider instance resolution
-;; (including T3 Code settings), model caching and background probing,
-;; effort resolution, and instance/account picker rows.
+;; Resolve provider instances, including T3 Code settings. Cache and
+;; probe their models, select an effort and build account picker rows.
 
 ;;; Code:
 (require 'cl-lib)

@@ -4,11 +4,10 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Base layer (Layer 0) of the `romacs-agent' DAG:
-;;   core -> drivers -> providers -> transport -> journal -> romacs-agent.
-;; Owns the `romacs-agent' customization group and core options, the
-;; `romacs-agent' struct, session registry tables and pure predicates,
-;; observer-deferral primitives, and low-level path, UUID and JSON helpers.
+;; Session records, provider settings, the session registry and basic
+;; predicates. Hooks run through `romacs-agent--run-hook' so accepting
+;; a draft can postpone observers until the session is consistent.
+;; The package entry point is romacs-agent.el.
 
 ;;; Code:
 (require 'cl-lib)
