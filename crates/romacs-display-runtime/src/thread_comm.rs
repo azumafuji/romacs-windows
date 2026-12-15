@@ -15,7 +15,7 @@ pub(crate) use frame_opacity::FrameOpacityState;
 mod input_delivery;
 use input_delivery::pointer_delivery;
 pub(crate) use input_delivery::is_lossy_input_event;
-pub use input_delivery::{InputCutoff, input_generation, is_discardable_user_input};
+pub use input_delivery::{InputCutoff, input_generation, is_discardable_user_input, user_input_root};
 use romacs_display_protocol::{
     ImageId, ImageLoadToken,
 };

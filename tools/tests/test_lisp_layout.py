@@ -17,6 +17,11 @@ GUI_MODULES = (
 
 
 
+VERTICO_SOURCE = (
+    ((';; Portions Copyright (C) 2021-2026 Free Software Foundation, Inc.,', None),),
+    ('derived from vertico.el by', 'vertico commit c60d802'),
+)
+
 # Owned Lisp derived from FSF-copyrighted code, which keeps that notice as
 # the GPL requires: file -> ((notice, the tree file it comes from, if any),
 # ...) and the lines naming what it was adapted from. Every other owned
@@ -48,9 +53,9 @@ DERIVED_LISP = {
     'lisp/completion/romacs-orderless.el': (
         ((';; Portions Copyright (C) 2021-2026 Free Software Foundation, Inc.,', None),),
         ('derived from orderless.el by', 'orderless commit e271a8e')),
-    'lisp/completion/romacs-complete.el': (
-        ((';; Portions Copyright (C) 2021-2026 Free Software Foundation, Inc.,', None),),
-        ('derived from vertico.el by', 'vertico commit c60d802')),
+    'lisp/completion/romacs-complete.el': VERTICO_SOURCE,
+    'lisp/completion/romacs-complete-state.el': VERTICO_SOURCE,
+    'lisp/completion/romacs-complete-panel.el': VERTICO_SOURCE,
     'lisp/ui/romacs-theme.el': (
         ((';; Portions Copyright (C) 2010-2026 Free Software Foundation, Inc., from\n;; GNU Emacs lisp/color.el', None),),
         ()),
@@ -74,6 +79,8 @@ class LispLayoutTests(unittest.TestCase):
         for path in self.romacs_files():
             if not lisp.own(layout, path.relative_to(ROOT)):
                 continue
+            # A subsystem owns all its subdirectories, as in romacs-lint-modules.
+            subsystem = path.parent.relative_to(ROOT).parts[:2]
             for form in lisp.definitions(lisp.read(lisp.read_file(path))):
                 if lisp.head(form) not in ('defun', 'cl-defun', 'defsubst') or '--' not in lisp.name_of(form):
                     continue
@@ -83,7 +90,7 @@ class LispLayoutTests(unittest.TestCase):
                     continue
                 if len(body) == 1 and not any(lisp.head(k) and not lisp.literal(k) for k in body[0].kids):
                     continue
-                key = path.parent, lisp.head(form), shape(form.kids[2]), tuple(map(shape, body))
+                key = subsystem, lisp.head(form), shape(form.kids[2]), tuple(map(shape, body))
                 here = f'{path.relative_to(ROOT)} {lisp.name_of(form)}'
                 first = owners.setdefault(key, here)
                 self.assertEqual(first, here, f'{here} copies {first}. Share one helper.')
@@ -146,12 +153,14 @@ class LispLayoutTests(unittest.TestCase):
                 self.assertNotIn('This file is part of Romacs.', source)
 
     def test_ported_rust_keeps_its_notice(self):
-        # src/fzf.rs ports fzf's matcher (MIT), which requires its notice.
-        source = (ROOT / 'crates/romacs-vm/src/fzf.rs').read_text()
-        self.assertTrue(source.startswith('// SPDX-License-Identifier: MIT\n'))
-        self.assertIn('// Copyright (c) 2013-2026 Junegunn Choi', source)
-        self.assertIn('commit\n// 26ff936df038b6a62ec42cf18db27b2ea2bb8ec3', source)
-        self.assertIn('// The above copyright notice and this permission notice shall be included in', source)
+        core = ROOT / 'crates/romacs-core/src'
+        for name in ('fzf.rs', 'fzf/algorithm.rs', 'fzf/tests.rs'):
+            with self.subTest(name=name):
+                source = (core / name).read_text()
+                self.assertTrue(source.startswith('// SPDX-License-Identifier: MIT\n'))
+                self.assertIn('// Copyright (c) 2013-2026 Junegunn Choi', source)
+                self.assertIn('commit\n// 26ff936df038b6a62ec42cf18db27b2ea2bb8ec3', source)
+                self.assertIn('// The above copyright notice and this permission notice shall be included in', source)
 
 
 if __name__ == '__main__':

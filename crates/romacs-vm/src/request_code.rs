@@ -1,5 +1,5 @@
 //! Request-owned code uses stable slots. Explicit compile handles remain pinned.
-use super::{Arc, Binding, Form, Function, HashSet, LocalSpecials, Name, NameMap, Node, Op, Result, Value, Vm};
+use super::{Arc, Binding, Form, Function, LocalSpecials, Name, NameMap, Node, Result, Value, Vm, functions::Functions};
 
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(super) struct RequestCode {
@@ -7,12 +7,12 @@ pub(super) struct RequestCode {
     pub(super) live: Vec<bool>,
     free: Vec<usize>,
     /// Stable ids whose original instructions may still be on the stack.
-    pub(super) obsolete: Vec<usize>,
+    obsolete: Vec<usize>,
     compiling: bool,
     compiled: Vec<usize>,
     /// Request functions that may have become garbage since the last
     /// collection, which only a collection can retire (`counted`).
-    pub(super) since_collection: usize,
+    since_collection: usize,
     /// By function, whether it counts in `since_collection`. An install
     /// counts until its entry is released as its request returns
     /// (`release_request_entry`) or it becomes a definition (with the
@@ -31,130 +31,187 @@ impl RequestCode {
     pub(super) fn free_ids(&self) -> &[usize] {
         &self.free
     }
-}
 
-impl Vm {
-    pub(super) fn require_live_function(&self, function: usize) -> Result<()> {
-        if self.request_code.live.get(function) == Some(&true) {
+    /// Replaced bodies whose original instructions may still be on a stack.
+    pub(super) fn obsolete_ids(&self) -> &[usize] {
+        &self.obsolete
+    }
+
+    pub(super) fn require_live(&self, id: usize) -> Result<()> {
+        if self.live.get(id) == Some(&true) {
             Ok(())
         } else {
             Err("invalid function".into())
         }
     }
-    pub(crate) fn install_code(&mut self, function: Function) -> usize {
-        self.install_slot(function, self.request_code.compiling)
-    }
-    /// Install FUNCTION, request-owned when REQUEST.
-    pub(super) fn install_slot(&mut self, function: Function, request: bool) -> usize {
-        #[cfg(test)]
-        INSTALLS.set(INSTALLS.get() + 1);
-        let code = &mut self.request_code;
-        let id = if request
-            && let Some(id) = code.free.pop()
-        {
-            self.functions.set(id, Arc::new(function));
-            code.live[id] = true;
-            id
+
+    /// Explicit handles and reader trampolines are permanent. Only a
+    /// request may reuse a slot whose previous function has died.
+    pub(super) fn install_compiled(&mut self, functions: &mut Functions, function: Function) -> usize {
+        if self.compiling {
+            self.install_request(functions, function)
         } else {
-            let id = self.functions.len();
-            self.functions.push(Arc::new(function));
-            code.permanent.push(!request);
-            code.live.push(true);
-            code.counted.push(false);
-            id
-        };
-        if request {
-            // Only an enclosing compile_request collects what it compiled.
-            if code.compiling {
-                code.compiled.push(id);
-            }
-            self.count_code(id);
+            self.install_slot(functions, function, true)
         }
+    }
+
+    /// Artifacts and replacements are request-owned even outside a compile.
+    pub(super) fn install_request(&mut self, functions: &mut Functions, function: Function) -> usize {
+        let id = self.install_slot(functions, function, false);
+        if self.compiling {
+            self.compiled.push(id);
+        }
+        self.count(id);
         id
     }
-    /// Request function ID may be garbage at the next collection: it counts
-    /// toward the one `finish_request` makes for code.
-    fn count_code(&mut self, id: usize) {
-        let code = &mut self.request_code;
-        if code.live[id] && !code.permanent[id] && !std::mem::replace(&mut code.counted[id], true) {
-            code.since_collection += 1;
+
+    fn install_slot(&mut self, functions: &mut Functions, function: Function, permanent: bool) -> usize {
+        #[cfg(test)]
+        INSTALLS.set(INSTALLS.get() + 1);
+        let function = Arc::new(function);
+        if !permanent && let Some(id) = self.free.pop() {
+            functions.set(id, function);
+            self.live[id] = true;
+            return id;
+        }
+        let id = functions.push(function);
+        self.permanent.push(permanent);
+        self.live.push(true);
+        self.counted.push(false);
+        id
+    }
+
+    /// Keep a replaced anchor's original instructions until the stack is at
+    /// rest. Further replacements leave the same anchor pointing to new code.
+    pub(super) fn publish_replacement(&mut self, functions: &mut Functions, id: usize, next: usize) {
+        let anchor = Arc::make_mut(functions.change(id));
+        if anchor.current.replace(next).is_none() {
+            self.obsolete.push(id);
+        }
+        anchor.source = None;
+    }
+
+    /// Nested requests report their own ids and leave them for their caller.
+    /// Even a failed compile can have installed functions before it stopped.
+    fn finish_compilation(&mut self, start: usize, outer: bool, failed: bool) -> Vec<usize> {
+        if failed {
+            self.since_collection += 1;
+        }
+        self.compiling = outer;
+        let compiled = self.compiled[start..].to_vec();
+        if !outer {
+            self.compiled.clear();
+        }
+        compiled
+    }
+
+    /// A definition or a released entry no longer needs a collection.
+    fn uncount(&mut self, id: usize) {
+        if std::mem::replace(&mut self.counted[id], false) {
+            self.since_collection -= 1;
         }
     }
-    /// Request function ID is live by construction, or gone: it no longer
-    /// counts toward a collection.
-    fn uncount_code(&mut self, id: usize) {
-        let code = &mut self.request_code;
-        if std::mem::replace(&mut code.counted[id], false) {
-            code.since_collection -= 1;
+
+    /// A request function that could become garbage by the next collection.
+    fn count(&mut self, id: usize) {
+        if self.live[id] && !self.permanent[id] && !std::mem::replace(&mut self.counted[id], true) {
+            self.since_collection += 1;
         }
     }
-    /// A collection with no request running retired the code that was
-    /// garbage: what is left counts toward no collection.
-    pub(super) fn reset_code_count(&mut self) {
-        let code = &mut self.request_code;
-        code.counted.fill(false);
-        code.since_collection = 0;
+
+    /// A collection at rest retired the garbage. Nothing left counts.
+    pub(super) fn reset_count(&mut self) {
+        self.counted.fill(false);
+        self.since_collection = 0;
     }
-    /// FUNCTION and the functions its code makes closures of, transitively:
-    /// a definition's code, live while its closure is.
-    fn code_tree(&self, function: usize) -> Vec<usize> {
-        let mut tree = vec![function];
-        let mut seen = HashSet::default();
-        seen.insert(function);
-        let mut next = 0;
-        while let Some(&id) = tree.get(next) {
-            next += 1;
-            let f = &self.functions[id];
-            let children = f.code.iter().filter_map(|op| match *op {
-                Op::Closure(_, child, _) => Some(child),
-                _ => None,
-            });
-            let pending = f.pending.iter().flat_map(|body| body.children.iter().copied());
-            for child in children.chain(pending).collect::<Vec<_>>() {
-                if child < self.functions.len() && seen.insert(child) {
-                    tree.push(child);
-                }
-            }
-        }
-        tree
+
+    /// Retirable code and the threshold for a full collection. Let the
+    /// budget grow with installed code, as the heap budget does for objects.
+    pub(super) fn budget(&self) -> (usize, usize) {
+        let installed = self.live.len() - self.free.len();
+        (self.since_collection, (installed / 4).max(1024))
     }
-    /// A function cell went from OLD to NEW (`define_function'). NEW's
-    /// request code is a definition now, which the symbol keeps live, so it
-    /// counts toward no collection; OLD's, superseded, may be garbage and
-    /// counts again: redefining a function again and again (an
-    /// `eval-buffer' of an init, a test rerun) still brings a collection,
-    /// which object pacing, counting heap objects only, would not.
-    pub(super) fn charge_definition(&mut self, old: Value, new: Value) {
-        let (old, new) = (self.cell_code(old), self.cell_code(new));
+
+    pub(super) fn collection_due(&self) -> bool {
+        let (used, limit) = self.budget();
+        used >= limit
+    }
+
+    /// What placed code adds while held and gives back on collection.
+    pub(super) fn live_requests(&self) -> usize {
+        self.live.iter().zip(&self.permanent).filter(|&(&live, &permanent)| live && !permanent).count()
+    }
+
+    /// A symbol keeps its new definition and its nested closures alive.
+    /// The old definition may now be garbage. Repeated redefinition must
+    /// eventually collect even when it allocates few heap objects.
+    pub(super) fn charge_definition(&mut self, functions: &Functions, old: Option<usize>, new: Option<usize>) {
+        let request = |&id: &usize| self.permanent.get(id) == Some(&false);
+        let (old, new) = (old.filter(request), new.filter(request));
         if old == new {
             return;
         }
         if let Some(function) = new {
-            for id in self.code_tree(function) {
-                self.uncount_code(id);
+            for id in functions.code_tree(function) {
+                self.uncount(id);
             }
         }
         if let Some(function) = old {
-            for id in self.code_tree(function) {
-                self.count_code(id);
+            for id in functions.code_tree(function) {
+                self.count(id);
             }
         }
     }
-    /// The request function a function cell's VALUE runs: a private closure's,
-    /// also as a macro's `(macro . CLOSURE)`.
-    fn cell_code(&self, value: Value) -> Option<usize> {
-        let value = match self.cons_pair_if(value) {
-            Some((head, tail)) if head == Value::reference(self.names.get("macro").copied()? + 1, 7) => tail,
-            _ => value,
-        };
-        if Self::image_value(value) {
-            return None;
+
+    /// The caller moves a fresh body to its stable closure id. Keep its
+    /// child function ids and cache ordinals intact.
+    pub(super) fn take_compiled(&mut self, functions: &mut Functions, id: usize) -> Function {
+        let function = std::mem::take(Arc::get_mut(functions.change(id)).expect("fresh code is private"));
+        if self.live[id] && !self.permanent[id] {
+            self.uncount(id);
+            self.free_slot(id);
         }
-        let closure = value.index_if(4)?;
-        let function = self.closures.get(closure)?.function;
-        (!self.request_code.permanent.get(function).copied().unwrap_or(true)).then_some(function)
+        function
     }
 
+    fn free_slot(&mut self, id: usize) {
+        self.live[id] = false;
+        self.free.push(id);
+    }
+
+    pub(super) fn retire_unmarked(&mut self, functions: &mut Functions, marks: &[bool]) {
+        for (id, &marked) in marks.iter().enumerate() {
+            if !marked && self.live[id] {
+                self.retire(functions, id);
+            }
+        }
+    }
+
+    /// Free only what this function owns. Its nested closures may escape.
+    fn retire(&mut self, functions: &mut Functions, id: usize) {
+        self.uncount(id);
+        let f = functions.collector_change(id);
+        f.discard_instructions();
+        f.capture_mutations = Vec::new();
+        f.lazy = None;
+        f.source = None;
+        f.current = None;
+        f.pending = None;
+        self.free_slot(id);
+    }
+}
+
+impl Function {
+    /// An obsolete version keeps its header and link to the current body.
+    fn discard_instructions(&mut self) {
+        self.code = Vec::new();
+        self.sites = Vec::new();
+        self.macros = Box::default();
+        self.late = Box::default();
+    }
+}
+
+impl Vm {
     /// Run BUILD outside any request's compilation: what it installs is
     /// permanent, owned by no request.
     pub(super) fn compile_permanent<T>(&mut self, build: impl FnOnce(&mut Self) -> T) -> T {
@@ -166,30 +223,23 @@ impl Vm {
 
     pub(super) fn compile_request<'n>(&mut self, node: impl Into<Node<'n>>) -> Result<(usize, Vec<usize>)> {
         // REENTRY(compile_node, held): an open compiler builder holds collection
-        self.request_compilation(|vm| vm.compile_node(node.into()))
+        let (entry, compiled) = self.request_compilation(|vm| vm.compile_node(node.into()));
+        Ok((entry?, compiled))
     }
 
     pub(super) fn compile_eval_request(
         &mut self, form: &Form, outer: &NameMap<Name, Binding>, specials: LocalSpecials,
     ) -> Result<(usize, Vec<Name>)> {
-        self.request_compilation(|vm| vm.compile_entry(Node::F(form), outer, specials)).map(|(entry, _)| entry)
+        self.request_compilation(|vm| vm.compile_entry(Node::F(form), outer, specials)).0
     }
 
-    fn request_compilation<T>(&mut self, compile: impl FnOnce(&mut Self) -> Result<T>) -> Result<(T, Vec<usize>)> {
-        let previous = self.request_code.compiling;
+    fn request_compilation<T>(&mut self, compile: impl FnOnce(&mut Self) -> Result<T>) -> (Result<T>, Vec<usize>) {
+        let previous = std::mem::replace(&mut self.request_code.compiling, true);
         let start = self.request_code.compiled.len();
-        self.request_code.compiling = true;
         // REENTRY(compile, held): an open compiler builder holds collection
         let result = compile(self);
-        if result.is_err() {
-            self.request_code.since_collection += 1;
-        }
-        self.request_code.compiling = previous;
-        let compiled = self.request_code.compiled[start..].to_vec();
-        if !previous {
-            self.request_code.compiled.clear();
-        }
-        result.map(|id| (id, compiled))
+        let compiled = self.request_code.finish_compilation(start, previous, result.is_err());
+        (result, compiled)
     }
 
     /// Expander Lisp reads the source dialect, even if a different buffer
@@ -227,71 +277,19 @@ impl Vm {
         outer: &NameMap<Name, Binding>,
         local_specials: &LocalSpecials,
     ) -> Result<(usize, Vec<Name>)> {
-        let previous = self.request_code.compiling;
-        let start = self.request_code.compiled.len();
-        self.request_code.compiling = true;
         // Watchers on lexical-binding can run before the builder opens
         // and after it closes. Keep the borrowed lazy body fixed throughout.
         self.mutator.gc_holds += 1;
-        let result = self.with_source_dialect(|vm| vm.function(args, body, outer, local_specials));
+        let (result, compiled) = self.request_compilation(|vm| {
+            vm.with_source_dialect(|vm| vm.function(args, body, outer, local_specials))
+        });
         self.mutator.gc_holds -= 1;
-        if result.is_err() {
-            self.request_code.since_collection += 1;
-        }
-        // The body is live with the function that held it.
-        let compiled = self.request_code.compiled[start..].to_vec();
+        // The body is live with the function that held it, including any
+        // nested functions compiled before an error.
         for id in compiled {
-            self.uncount_code(id);
-        }
-        self.request_code.compiling = previous;
-        if !previous {
-            self.request_code.compiled.clear();
+            self.request_code.uncount(id);
         }
         result
-    }
-
-    /// Move a freshly installed function out of its slot and free the slot.
-    /// The moved code keeps its child function IDs and cache ordinals.
-    pub(super) fn take_compiled_function(&mut self, id: usize) -> Function {
-        let function = std::mem::replace(
-            Arc::get_mut(self.functions.change(id)).expect("fresh code is private"),
-            Function {
-                capture_mutations: Vec::new(),
-                code: Vec::new(),
-                regs: 0,
-                captures: 0,
-                arity: 0,
-                required: 0,
-                rest: false,
-                sites: Vec::new(),
-                source: None, late: Box::default(), current: None, lazy: None,
-                pending: None,
-                dynamic: None,
-                environment: None,
-                params: None,
-                key: None,
-                macros: Box::default(),
-                artifact: false,
-            },
-        );
-        if self.request_code.live[id] && !self.request_code.permanent[id] {
-            self.uncount_code(id);
-            self.request_code.live[id] = false;
-            self.request_code.free.push(id);
-        }
-        function
-    }
-
-    pub(super) fn reserve_request_artifact(
-        &mut self,
-        functions: impl IntoIterator<Item = Function>,
-    ) -> Vec<usize> {
-        // Request-owned placeholders holding no code: an unwinding failure
-        // leaves only unreachable placeholders, which a collection reclaims.
-        functions
-            .into_iter()
-            .map(|f| self.install_slot(f, true))
-            .collect()
     }
 
     /// Evaluate a single-use form. Unlike `compile`, this does not create a
@@ -337,8 +335,7 @@ impl Vm {
     pub(super) fn release_request_entry(&mut self, id: usize) {
         // A compiled-Lisp entry whose run failed before its first call still
         // holds its body pending.
-        self.uncount_code(id);
-        self.drop_request_function(id);
+        self.request_code.retire(&mut self.functions, id);
         for program in self.programs_mut() {
             program.release_entry(id);
         }
@@ -353,14 +350,8 @@ impl Vm {
         }
         // A request boundary: no engine's registers are live here, and any
         // suspended frame or caller below holds its Values in traced storage
-        // unless it holds collection (`Vm::may_collect`). Only an outermost
-        // request retires request code, so only one collects for its count.
-        let outermost = self.mutator.stack.depth() == 0;
-        if self.may_collect(0)
-            && self.mutator.stack.is_empty()
-            && (self.collection_due()
-                || (outermost && self.request_code.since_collection >= self.code_collection_threshold()))
-        {
+        // unless it holds collection (`Vm::may_collect`).
+        if self.may_collect(0) && self.mutator.stack.is_empty() && (self.collection_due() || self.code_collection_due()) {
             match &mut outcome {
                 Ok(value) => self.collect(std::slice::from_mut(value)),
                 // REENTRY(collect, collector): at a request boundary, when may_collect(0)
@@ -383,20 +374,9 @@ impl Vm {
         outcome
     }
 
-    /// How much request code a request boundary lets accumulate before it
-    /// collects: 1024 functions, or a quarter of the code installed, so that,
-    /// as with objects (`gc_threshold`), the collections a load pays grow
-    /// with what it adds rather than with what the heap already holds.
-    /// The request-owned functions alive: what placed code adds while it is
-    /// held and gives back once a collection finds it dropped.
-    pub(crate) fn request_code_counts(&self) -> usize {
-        let code = &self.request_code;
-        (0..self.functions.len())
-            .filter(|&id| code.live[id] && !code.permanent[id])
-            .count()
-    }
-    pub(super) fn code_collection_threshold(&self) -> usize {
-        ((self.functions.len() - self.request_code.free.len()) / 4).max(1024)
+    /// A peer can retire unused request code while other turns are parked.
+    pub(super) fn code_collection_due(&self) -> bool {
+        self.request_code.collection_due() && self.mutator.stack.at_rest()
     }
 
     /// Release obsolete code before full marking only at rest, when
@@ -406,44 +386,11 @@ impl Vm {
             return;
         }
         for id in std::mem::take(&mut self.request_code.obsolete) {
-            let f = Arc::make_mut(self.functions.change(id));
-            f.code = Vec::new();
-            f.sites = Vec::new();
-            f.macros = Box::default();
-            f.late = Box::default();
+            Arc::make_mut(self.functions.change(id)).discard_instructions();
             for program in self.programs_mut() {
                 program.release_entry(id);
             }
         }
-    }
-
-    pub(super) fn retire_code(&mut self, marks: &[bool]) {
-        for program in self.programs_mut() {
-            program.retire_code(marks);
-        }
-        // The work follows what died, not what lives.
-        for (id, &marked) in marks.iter().enumerate() {
-            if !marked && self.request_code.live[id] {
-                self.drop_request_function(id);
-            }
-        }
-    }
-    /// Free request function ID and what only it owns: its code and any lazy
-    /// or pending body.
-    fn drop_request_function(&mut self, id: usize) {
-        // Retirement is the collector's: the table's `Arc` stays its own.
-        let f = Arc::get_mut(self.functions.collector_change(id)).expect("request code is private at a wait point");
-        f.code = Vec::new();
-        f.sites = Vec::new();
-        f.capture_mutations = Vec::new();
-        f.lazy = None;
-        f.source = None;
-        f.current = None;
-        f.late = Box::default();
-        f.pending = None;
-        f.macros = Box::default();
-        self.request_code.live[id] = false;
-        self.request_code.free.push(id);
     }
 }
 
@@ -454,12 +401,107 @@ thread_local! {
 }
 
 #[cfg(test)]
+mod parked_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::threaded;
     fn form(text: &str) -> Form {
         Form::from_json(serde_json::from_str(text).unwrap()).unwrap()
     }
+
+    #[test]
+    fn permanent_code_skips_free_slots_and_reuse_records_the_write() {
+        let mut code = RequestCode::default();
+        let mut functions = Functions::default();
+        let slot = code.install_request(&mut functions, Function::default());
+        functions.settle();
+        code.retire_unmarked(&mut functions, &[false]);
+        code.reset_count();
+        assert_eq!(functions.changed().unwrap(), [slot]);
+        let pinned = code.install_compiled(&mut functions, Function::default());
+        assert_ne!(pinned, slot);
+        assert_eq!(code.live_requests(), 0);
+        functions.settle();
+        let replacement = code.install_request(&mut functions, Function::default());
+        assert_eq!(replacement, slot);
+        assert_eq!(functions.changed().unwrap(), [slot]);
+        assert_eq!(code.live_requests(), 1);
+        assert_eq!(code.budget(), (1, 1024));
+    }
+
+    #[test]
+    fn the_collection_budget_tracks_live_slots_and_counts_a_definition_once() {
+        let mut code = RequestCode::default();
+        let mut functions = Functions::default();
+        for _ in 0..4104 {
+            code.install_request(&mut functions, Function::default());
+        }
+        code.reset_count();
+        for id in 0..1024 {
+            code.charge_definition(&functions, Some(id), None);
+        }
+        code.charge_definition(&functions, Some(0), None);
+        assert_eq!(code.budget(), (1024, 1026));
+        assert!(!code.collection_due());
+        for id in 4096..4104 {
+            code.take_compiled(&mut functions, id);
+        }
+        assert_eq!(code.budget(), (1024, 1024));
+        assert!(code.collection_due());
+        code.charge_definition(&functions, None, Some(0));
+        assert!(!code.collection_due());
+    }
+
+    #[test]
+    fn a_reader_trampoline_first_compiled_during_a_failed_request_stays_permanent() {
+        let mut vm = Vm::new();
+        vm.set_gc_stress(0);
+        let add = vm.intern("+");
+        let args = [Value::expect_fixnum(20), Value::expect_fixnum(22)];
+        let (failed, ids) = vm.request_compilation(|vm| {
+            assert_eq!(vm.reader_call(add, &args)?.as_integer()?, 42);
+            vm.compile_node(Node::F(&Form::Int(1)))?;
+            Err::<(), _>("failed request".into())
+        });
+        assert_eq!(failed.unwrap_err(), "failed request");
+        assert_eq!(ids.len(), 1);
+        let trampoline = vm.reader_trampolines[2].unwrap();
+        assert_ne!(ids[0], trampoline);
+        assert_eq!(vm.request_code.since_collection, 2, "one install and one failed compile");
+        vm.collect(&mut []);
+        assert!(vm.request_code.require_live(ids[0]).is_err());
+        assert_eq!(vm.reader_call(add, &args).unwrap().as_integer().unwrap(), 42);
+        assert_eq!(vm.reader_trampolines[2], Some(trampoline));
+    }
+
+    #[test]
+    fn a_permanent_closure_can_replace_its_body_more_than_once() {
+        let mut vm = Vm::new();
+        vm.set_gc_stress(0);
+        vm.eval_source_raw("(defmacro version-probe () 1)").unwrap();
+        let entry = vm.compile_source("(setq pinned (lambda () (version-probe)))").unwrap();
+        let closure = vm.execute_raw(entry).unwrap();
+        let anchor = vm.closures[closure.index(4).unwrap()].function;
+        assert!(vm.request_code.permanent[anchor]);
+        let call = vm.compile_source("(funcall pinned)").unwrap();
+        assert_eq!(vm.execute_raw(call).unwrap().as_integer().unwrap(), 1);
+        let mut version = anchor;
+        for n in 2..=3 {
+            vm.eval_source_raw(&format!("(defmacro version-probe () {n})")).unwrap();
+            assert_eq!(vm.execute_raw(call).unwrap().as_integer().unwrap(), n);
+            let next = vm.current_code(anchor);
+            assert_ne!(next, version);
+            assert!(!vm.request_code.permanent[next]);
+            version = next;
+        }
+        assert_eq!(vm.request_code.obsolete, [anchor]);
+        vm.collect(&mut []);
+        assert!(vm.functions[anchor].code.is_empty());
+        assert_eq!(vm.current_code(anchor), version);
+        assert_eq!(vm.execute_raw(call).unwrap().as_integer().unwrap(), 3);
+    }
+
     #[test]
     fn retired_function_ids_are_rejected() {
         let name = "request_code::tests::retired_function_ids_are_rejected";

@@ -26,6 +26,8 @@ pub enum ClaimKey {
     Feature(usize),
     /// A canonical library path, by its index in the VM's load report.
     File(usize),
+    /// One open FIFO, even through different symlinks or hard links.
+    Output { device: u64, inode: u64 },
 }
 
 /// What a turn waits on when it gives the core back.

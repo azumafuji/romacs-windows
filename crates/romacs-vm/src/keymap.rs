@@ -319,8 +319,7 @@ impl Vm {
         if from <= last {
             let i = self.writable_object(vector)?;
             if !matches!(self.objects.get(i), Some(Object::Vector(_))) { return Err("vector required".into()); }
-            // Log the old slots before writing a large vector.
-            self.update_elements(i, from..last + 1).map_err(|_| "args out of range")?.fill(value);
+            self.objects.elements_mut(i, from..last + 1).map_err(|_| "args out of range")?.fill(value);
         }
         Ok(last == to)
     }

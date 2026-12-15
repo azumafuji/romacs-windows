@@ -18,6 +18,7 @@ use crate::forwarded::VisitedModtime;
 use crate::prim::leaf::{metadata_modtime, visited_modtime_matches};
 use super::file_error::file_errno;
 use super::insert_coding;
+use super::write_visit;
 use super::insert_file::insert_expanded;
 use super::autosave::auto_saving;
 
@@ -357,6 +358,7 @@ fn write_region(cx, start: Value, end: Value, filename: Value; optional append: 
         }
         bounds
     } else { (start, end) };
+    if !cx.is_string(start) || write_visit::visiting(cx, visit) { cx.claim_write_region()?; }
     expanding(cx, filename, write_expanded, vec![start, end, append, visit, lockname, mustbenew])
 }}
 
@@ -393,7 +395,7 @@ fn write_visit_expanded(cx: &mut Leaf<'_>, visit_file: Value, saved: &[Value]) -
     if f == Value::NIL && cx.is_string(visit) { f = find_file_name_handler(cx, visit, operation)?; }
     if f != Value::NIL {
         let args = vec![operation, start, end, name, append, visit, lock, mustbenew];
-        return Ok(Step::Call { f, args, then: write_handled, saved: vec![visit, visit_file] });
+        return write_visit::handler(cx, f, args, visit, visit_file);
     }
     // A nil START widens and means BEGV..ZV; else the validated region.
     let shape = cx.buffer_shape()?;
@@ -445,17 +447,6 @@ fn write_visit_expanded(cx: &mut Leaf<'_>, visit_file: Value, saved: &[Value]) -
     )
 }
 
-/// fileio.c:5567-5574: a handler wrote; a visit (SAVED: VISIT VISIT-FILE)
-/// is recorded, and the handler's value returned.
-fn write_handled(cx: &mut Leaf<'_>, val: Value, saved: &[Value]) -> Next {
-    let [visit, visit_file] = saved[..2] else { unreachable!() };
-    if visit == Value::TRUE || cx.is_string(visit) {
-        cx.set_buffer_modified(Value::NIL, true)?;
-        cx.bset("buffer-file-name", visit_file)?;
-    }
-    Ok(Step::Done(val))
-}
-
 // Internal: write-region's tail inside its restriction extent, from the
 // coding choice on. Its arguments are write-region's, resolved as above.
 defsubr! { name = "romacs--write-region-body", gnu = "fileio.c:5617", effect = Global,
@@ -468,6 +459,9 @@ fn write_region_body(cx, start: Value, end: Value, filename: Value, append: Valu
     let mut r = vec![Value::NIL; w::REGISTERS];
     r[..w::VAL].copy_from_slice(&[start, end, filename, append, visit, lockname, mustbenew, visit_file]);
     r[w::FLAGS] = Value::expect_fixnum(0);
+    if write_visit::visiting(cx, visit) {
+        r[w::BEFORE..].copy_from_slice(&write_visit::begin(cx, visit_file)?);
+    }
     w::choose(cx, r)
 }}
 
@@ -488,7 +482,7 @@ fn refuse_write_conversion(cx: &mut Leaf<'_>, coding: Value) -> std::result::Res
 }
 
 /// Numeric APPEND seeks to a byte offset. Other non-nil values append at EOF.
-fn numeric_append(cx: &Leaf<'_>, append: Value) -> bool {
+pub(super) fn numeric_append(cx: &Leaf<'_>, append: Value) -> bool {
     append.integer_value().is_some() || cx.kind(append) == Kind::Float
 }
 
@@ -511,9 +505,14 @@ pub(super) fn write_chosen(cx: &mut Leaf<'_>, r: &[Value]) -> Next {
     if numeric_append(cx, append) { file_offset(cx, append)?; }
     // fileio.c:5629: Flock_file (LOCKNAME) before the file is opened, but
     // for an auto-save.
+    if auto_saving(cx)?.is_some() { return write_locked(cx, Value::NIL, r); }
+    super::write_pipe::before_lock(cx, r)
+}
+
+pub(super) fn lock_output(cx: &mut Leaf<'_>, r: &[Value]) -> Step {
+    use super::write_coding as w;
     let saved = r.to_vec();
-    if auto_saving(cx)?.is_some() { return write_locked(cx, Value::NIL, &saved); }
-    Ok(Step::Call { f: cx.intern("lock-file"), args: vec![r[w::LOCKNAME]], then: write_locked, saved })
+    Step::Call { f: cx.intern("lock-file"), args: vec![r[w::LOCKNAME]], then: write_locked, saved }
 }
 
 /// The open, stream-encode, sync and close, then `Funlock_file` (LOCKNAME), which
@@ -522,8 +521,30 @@ pub(super) fn write_chosen(cx: &mut Leaf<'_>, r: &[Value]) -> Next {
 fn write_locked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     use super::write_coding as w;
     let r = &saved[..w::REGISTERS];
+    let (mut file, prepared) = match prepare_output(cx, r) {
+        Ok(pair) => pair,
+        Err(fault) => return write_complete(cx, r, Err(fault)),
+    };
+    let park = cx.can_park_file_io() && auto_saving(cx)?.is_none();
+    if (park || cx.vm_mut().has_outputs()) && let Some(key) = super::write_pipe::pipe_key(&file) {
+        if park { return super::write_pipe::start(cx, r, file, prepared, key); }
+        if let Err(fault) = cx.vm_mut().wait_for_output(key, false) {
+            drop(file);
+            return write_complete(cx, r, Err(fault));
+        }
+    }
+    let result = cx.fileio_emit_prepared(&mut file, prepared).and_then(|io| {
+        io.map(|()| file).map_err(|error| file_errno(cx, "Write error", r[w::FILENAME], &error))
+    });
+    write_complete(cx, r, result)
+}
+
+/// All output paths close before unlocking. Even on a quit the caller
+/// must get the same lock cleanup and no successful publication.
+pub(super) fn write_complete(cx: &mut Leaf<'_>, r: &[Value], result: Result<std::fs::File, Fault>) -> Next {
+    use super::write_coding as w;
     let mut saved = r.to_vec();
-    match write_file(cx, r) {
+    match result.and_then(|file| finish_output(cx, r, file)) {
         Ok(modtime) => saved.extend([Value::NIL, modtime]),
         Err(fault @ Fault::Claim(..)) => return Err(fault),
         Err(fault) => {
@@ -531,61 +552,20 @@ fn write_locked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
             saved.extend([condition, data]);
         }
     }
-    if auto_saving(cx)?.is_some() { return write_unlocked(cx, Value::NIL, &saved); }
-    Ok(Step::Call { f: cx.intern("unlock-file"), args: vec![r[w::LOCKNAME]], then: write_unlocked, saved })
+    if auto_saving(cx)?.is_some() { return write_visit::unlocked(cx, Value::NIL, &saved); }
+    Ok(Step::Call { f: cx.intern("unlock-file"), args: vec![r[w::LOCKNAME]], then: write_visit::unlocked, saved })
 }
 
-/// After the unlock: the write's error, else the visit's bookkeeping.
-/// SAVED: the registers, then the error's condition (nil when none) and
-/// its data, or the visited file's modtime.
-fn write_unlocked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    use super::write_coding as w;
-    let (condition, data) = (saved[w::REGISTERS], saved[w::REGISTERS + 1]);
-    if condition != Value::NIL { return Err(Fault::Signal(condition, data)); }
-    let (visit, visit_file) = (saved[w::VISIT], saved[w::VISIT_FILE]);
-    // fileio.c:5835-5857: an auto-save into the visited file unlocks it.
-    let into_visited = auto_saving(cx)?.is_some() && auto_saving_into_visited(cx)?;
-    if visit == Value::TRUE || cx.is_string(visit) {
-        let modtime = insert_coding::modtime_of(cx, data);
-        cx.fileio_set_modtime(modtime)?;
-        cx.set_buffer_modified(Value::NIL, true)?;
-        cx.bset("buffer-file-name", visit_file)?;
-    } else if visit != Value::NIL && into_visited {
-        cx.set_buffer_modified(Value::NIL, true)?;
-    }
-    if visit != Value::NIL && into_visited {
-        return Ok(Step::Call { f: cx.intern("unlock-file"), args: vec![saved[w::LOCKNAME]], then: super::RETURN_NIL, saved: vec![] });
-    }
-    report_written(cx, saved[w::APPEND], visit, visit_file)
-}
-
-/// fileio.c:5859: an interactive write that is neither quiet (a VISIT
-/// other than nil, t or a string) nor an auto-save names the file it
-/// wrote, as `message` does.
-fn report_written(cx: &mut Leaf<'_>, append: Value, visit: Value, visit_file: Value) -> Next {
-    let quietly = visit != Value::NIL && visit != Value::TRUE && !cx.is_string(visit);
-    if quietly || auto_saving(cx)?.is_some() || cx.variable_or_nil("noninteractive")? != Value::NIL {
-        return Ok(Step::Done(Value::NIL));
-    }
-    let format = if numeric_append(cx, append) { "Updated %s" }
-        else if append != Value::NIL { "Added to %s" } else { "Wrote %s" };
-    let format = cx.string(format);
-    Ok(Step::Call { f: cx.intern("message"), args: vec![format, visit_file], then: super::RETURN_NIL, saved: vec![] })
-}
-
-/// Stream-encode and write the registers' region/string to the registers' file:
-/// its modtime as register data when visiting, else nil.
-fn write_file(cx: &mut Leaf<'_>, r: &[Value]) -> Out {
+/// Validate bounds and coding after the lock, before opening or truncating.
+fn prepare_output(cx: &mut Leaf<'_>, r: &[Value]) -> Result<(std::fs::File, super::leaf::PreparedWrite), Fault> {
     use super::write_coding as w;
     use std::io::{Seek, SeekFrom};
     use std::os::unix::fs::OpenOptionsExt as _;
-    let (name, append, visit, mustbenew) = (r[w::FILENAME], r[w::APPEND], r[w::VISIT], r[w::MUSTBENEW]);
-    let visiting = visit == Value::TRUE || cx.is_string(visit);
+    let (name, append, mustbenew) = (r[w::FILENAME], r[w::APPEND], r[w::MUSTBENEW]);
     let path = cx.file_name_path(name)?;
     let excl = exclusive_create(cx, mustbenew);
     let offset = numeric_append(cx, append).then(|| file_offset(cx, append)).transpose()?;
     let auto_save_bits = auto_saving(cx)?;
-    // Validate post-lock bounds and prepare payload before opening/truncating.
     let prepared = cx.fileio_prepare_write(r[w::START], r[w::END], r[w::VAL])?;
     let mut options = crate::host::OpenOptions::new();
     options.write(true)
@@ -596,17 +576,26 @@ fn write_file(cx: &mut Leaf<'_>, r: &[Value]) -> Out {
         .custom_flags(libc::O_NONBLOCK);
     // fileio.c:5645: an auto-save file is created with its mode bits.
     if let Some(bits) = auto_save_bits { options.mode(bits); }
-    let mut file = crate::host::open_output(&path, &options)
+    let mut file = crate::host::blocking("open-output", "acquisition", || crate::host::open_output(&path, &options))
         .map_err(|e| file_errno(cx, "Opening output file", name, &e))?;
     if let Some(offset) = offset {
-        file.seek(SeekFrom::Start(offset)).map_err(|e| file_errno(cx, "Setting file position", name, &e))?;
+        crate::host::blocking("seek-output", "escape", || file.seek(SeekFrom::Start(offset)))
+            .map_err(|e| file_errno(cx, "Setting file position", name, &e))?;
     }
-    cx.fileio_emit_prepared(&mut file, prepared)?.map_err(|e| file_errno(cx, "Write error", name, &e))?;
-    if auto_save_bits.is_none() && cx.variable_or_nil("write-region-inhibit-fsync")? == Value::NIL {
+    Ok((file, prepared))
+}
+
+fn finish_output(cx: &mut Leaf<'_>, r: &[Value], file: std::fs::File) -> Out {
+    use super::write_coding as w;
+    let (name, visit) = (r[w::FILENAME], r[w::VISIT]);
+    let visiting = visit == Value::TRUE || cx.is_string(visit);
+    if auto_saving(cx)?.is_none() && cx.variable_or_nil("write-region-inhibit-fsync")? == Value::NIL {
         sync_output(cx, &file, name)?;
     }
     let written_modtime = if visiting {
-        Some(metadata_modtime(&crate::host::file_metadata(&file).map_err(|e| file_errno(cx, "Output file status", name, &e))?))
+        let metadata = crate::host::blocking("fstat-output", "pure", || crate::host::file_metadata(&file))
+            .map_err(|e| file_errno(cx, "Output file status", name, &e))?;
+        Some(metadata_modtime(&metadata))
     } else { None };
     Leaf::fileio_close_output(file).map_err(|e| file_errno(cx, "Write error", name, &e))?;
     match written_modtime {
@@ -633,3 +622,34 @@ defsubr! { name = "next-read-file-uses-dialog-p", gnu = "fileio.c:6556", effect 
 fn next_read_file_uses_dialog_p(_cx) -> Value {
     Value::NIL
 }}
+
+#[test]
+fn write_region_meters_each_output_phase_on_the_evaluator() {
+    use crate::host::{Since, as_evaluator, take_blocked_by};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file");
+    let file = serde_json::to_string(&path).unwrap();
+    let mut vm = crate::Vm::new();
+    for (visit, sync, seek) in [("t", "nil", "nil"), ("'silent", "t", "0")] {
+        let source = format!("(let ((create-lockfiles nil) (write-region-inhibit-fsync {sync}))
+                                 (write-region \"text\" nil {file} {seek} {visit}))");
+        let tallies = as_evaluator(None, || {
+            let _ = take_blocked_by(Since::Take);
+            // REENTRY(eval_source_raw, boundary): test fixture holds no Lisp values
+            vm.eval_source_raw(&source).unwrap();
+            take_blocked_by(Since::Take)
+        });
+        assert_eq!(crate::host::read_file(&path).unwrap(), b"text");
+        for (api, class, expected) in [
+            ("open-output", "acquisition", true),
+            ("seek-output", "escape", seek == "0"),
+            ("write-output", "escape", true),
+            ("sync-output", "escape", sync == "nil"),
+            ("fstat-output", "pure", visit == "t"),
+            ("close-output", "escape", true),
+        ] {
+            let count: u64 = tallies.iter().filter(|t| t.api == api && t.class == class).map(|t| t.calls).sum();
+            assert_eq!(count, u64::from(expected), "{api} in {tallies:?}");
+        }
+    }
+}

@@ -12,6 +12,7 @@
 //! is the encoding's own (`Spine`), never consed in this VM.
 use super::{Backing, HashMap, HashSet, Label, Object, Result, Value, Vm};
 use super::code::{CodeWalk, Mark, Spine, Stop};
+use crate::data::Conses;
 
 /// One entry: its kind (a symbol), its name, and the values it carries.
 struct Entry { kind: Value, name: Value, values: Vec<Value> }
@@ -117,6 +118,14 @@ fn seed_symbol_name(names: &[String], symbol: Value) -> &str {
     symbol.index_if(7).and_then(|i| names.get(i.checked_sub(1)?)).map_or("", String::as_str)
 }
 
+impl Conses<'_> {
+    fn seed_list(self, list: Value, max: usize) -> Result<Vec<Value>> {
+        let (items, tail) = self.take_list(list, max)?;
+        if tail != Value::NIL { return Err(format!("a seed list is circular or longer than its limit {max}")); }
+        Ok(items)
+    }
+}
+
 impl Vm {
     /// `romacs--seed-build`: ROOTS walked with what they mention under one
     /// budget of LIMIT nodes, TABLE the zygote's (its `:incarnation` is
@@ -162,8 +171,8 @@ impl Vm {
     fn seed_roots(&mut self, roots: Value, kinds: (Value, Value), limit: usize) -> Result<Vec<Vec<Entry>>> {
         let mut units = vec![];
         let mut definitions: HashMap<u64, usize> = HashMap::default();
-        for root in self.list_items(roots, limit)? {
-            let items = self.list_items(root, 3)?;
+        for root in self.conses().seed_list(roots, limit)? {
+            let items = self.conses().seed_list(root, 3)?;
             let (&kind, &name) = (items.first().ok_or("empty seed root")?, items.get(1).ok_or("seed root has no name")?);
             let file = items.get(2).copied().unwrap_or(Value::NIL);
             let kind_name = seed_symbol_name(&self.symbol_names, kind);
@@ -198,25 +207,10 @@ impl Vm {
         Ok(units)
     }
 
-    /// The items of LIST, no more than MAX of them: a longer or circular
-    /// list is refused.
-    fn list_items(&self, mut list: Value, max: usize) -> Result<Vec<Value>> {
-        let mut items = vec![];
-        while list != Value::NIL {
-            if items.len() == max {
-                return Err(format!("a seed list is circular or longer than its limit {max}"));
-            }
-            let (car, cdr) = self.cons_pair(list)?;
-            items.push(car);
-            list = cdr;
-        }
-        Ok(items)
-    }
-
     /// The value after KEY in the plist PLIST, or nil; no more than MAX
     /// items are read.
     fn plist_value(&self, plist: Value, key: &str, max: usize) -> Result<Value> {
-        let items = self.list_items(plist, max)?;
+        let items = self.conses().seed_list(plist, max)?;
         Ok(items.chunks(2).find(|pair| seed_symbol_name(&self.symbol_names, pair[0]) == key).and_then(|pair| pair.get(1).copied()).unwrap_or(Value::NIL))
     }
 
@@ -238,5 +232,33 @@ impl Vm {
         let mut items = vec![kind, refused.name, why];
         items.extend(detail);
         self.list_value(&items)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seed_list_limit_precedes_a_malformed_tail() -> Result<()> {
+        let mut vm = Vm::new();
+        let dotted = vm.alloc_cons(Value::NIL, Value::TRUE);
+        let cycle = vm.alloc_cons(Value::TRUE, Value::NIL);
+        vm.conses.set_cdr(cycle.index(3)?, cycle);
+        vm.seed_build(Value::NIL, Value::NIL, 0)?;
+        let plist = vm.intern("plist");
+        let entry = vm.list_value(&[plist, plist]);
+        let single = vm.list_value(&[entry]);
+        for roots in [single, vm.freeze(single).map_err(|_| "freeze failed")?] {
+            vm.seed_build(roots, Value::NIL, 1)?;
+        }
+        for list in [dotted, cycle] {
+            for roots in [list, vm.freeze(list).map_err(|_| "freeze failed")?] {
+                assert_eq!(vm.seed_build(roots, Value::NIL, 1).unwrap_err(),
+                           "a seed list is circular or longer than its limit 1");
+            }
+        }
+        assert_eq!(vm.seed_build(dotted, Value::NIL, 2).unwrap_err(), vm.cons_pair(Value::TRUE).unwrap_err());
+        Ok(())
     }
 }

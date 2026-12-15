@@ -17,10 +17,26 @@ pub struct TurnWaits {
 }
 
 impl TurnWaits {
+    /// Once the frame is gone there can be no suffix. Unwind the reader
+    /// at the next turn boundary, even if the frame vanished from Lisp.
+    pub fn closed_prefixes(vm: &romacs_vm::Vm) -> impl Iterator<Item = TurnId> + '_ {
+        vm.parked_prefixes().filter_map(move |(id, root)| vm.root_size(root).is_none().then_some(id))
+    }
+
+    /// The next key is already at the front of the host queue. Its
+    /// command resumes from an empty poll without waiting for a deadline.
+    pub fn take_prefix(&mut self, id: TurnId) -> Woke {
+        let wait = self.waits.remove(&id);
+        debug_assert!(matches!(wait, Some(Wait::Poll { fds, deadline: None }) if fds.is_empty()));
+        Woke::Polled(Vec::new())
+    }
+
     /// Finish the ready pass with the prompt. Its reader may block waiting
     /// for the next key, so all peers already due must have run first.
     pub fn take_turns(&mut self, vm: &mut romacs_vm::Vm, now: Instant) -> Vec<(TurnId, Woke)> {
-        let mut ready = self.take_ready(now, &vm.take_turn_quits(), &vm.take_handed_turns());
+        let mut quits = vm.take_turn_quits();
+        if !self.is_empty() { quits.extend(Self::closed_prefixes(vm)); }
+        let mut ready = self.take_ready(now, &quits, &vm.take_handed_turns());
         if let Some(reader) = vm.parked_prompt()
             && let Some(at) = ready.iter().position(|&(id, _)| id == reader) {
             ready[at..].rotate_left(1);
@@ -75,6 +91,14 @@ impl TurnWaits {
         fds.into_iter().map(|(fd, _)| fd).zip(events).collect()
     }
 
+    /// Has a wait become ready since the top of the pass? Leave its
+    /// events for `take_ready`. The VM owns quits and claim handoffs.
+    #[must_use]
+    pub fn poll_ready(&self) -> bool {
+        self.deadline().is_some_and(|at| at <= Instant::now())
+            || self.poll().values().any(|&events| events != 0)
+    }
+
     /// The earliest deadline among the waits.
     #[must_use]
     pub fn deadline(&self) -> Option<Instant> {
@@ -126,11 +150,13 @@ mod tests {
         let read = (fd, libc::POLLIN);
         let write = (fd, libc::POLLOUT);
         waits.park(a, Wait::Poll { fds: vec![read], deadline: None });
+        assert!(!waits.poll_ready());
         waits.park(b, Wait::Poll { fds: vec![write, read], deadline: None });
         assert_eq!(waits.fds(), vec![(fd, libc::POLLIN | libc::POLLOUT)]);
         assert_eq!(waits.take_ready(Instant::now(), &[], &[]), vec![(b, Woke::Polled(vec![libc::POLLOUT, 0]))]);
         waits.park(b, Wait::Poll { fds: vec![write, read], deadline: None });
         writer.write_all(b"x").unwrap();
+        assert!(waits.poll_ready());
         assert_eq!(waits.take_ready(Instant::now(), &[], &[]), vec![
             (a, Woke::Polled(vec![libc::POLLIN])),
             (b, Woke::Polled(vec![libc::POLLOUT, libc::POLLIN])),

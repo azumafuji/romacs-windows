@@ -152,6 +152,31 @@ fn child_frame_positions_count_from_either_edge() {
     assert_eq!(place(&mut vm, "0.5", "1.0"), "(349 . 558)");
 }
 
+#[test]
+fn stacking_siblings_keeps_a_nested_child_above_its_parent_at_its_own_size() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    vm.set_frame_geometry(800, 600, 20, 10).unwrap();
+    vm.eval_source(
+        "(setq root (selected-frame)
+               a (romacs--create-frame `((parent-frame . ,root) (left . 20) (width . 20) (height . 5)))
+               b (romacs--create-frame `((parent-frame . ,root) (left . 70) (width . 20) (height . 5)))
+               c (romacs--create-frame `((parent-frame . ,a) (left . 7) (width . 1) (height . 0)
+                                          (child-frame-border-width . 2))))",
+    ).unwrap();
+    let order = |vm: &mut Vm| {
+        let children = vm.frame_snapshot(800, 600).unwrap().children;
+        // The child's two columns and one line fit inside its border.
+        assert_eq!((children[2].width, children[2].height), (24, 24));
+        children.iter().map(|child| child.x).collect::<Vec<_>>()
+    };
+    assert_eq!(order(&mut vm), [20, 70, 27]);
+    vm.eval_source("(lower-frame b)").unwrap();
+    assert_eq!(order(&mut vm), [70, 20, 27]);
+    vm.eval_source("(raise-frame b)").unwrap();
+    assert_eq!(order(&mut vm), [20, 70, 27]);
+}
+
 /// A child frame's window redisplay runs Lisp that may collect and move
 /// frames: the frames after it still snapshot with their own parameters.
 #[test]

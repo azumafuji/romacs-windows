@@ -5,6 +5,10 @@
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct Modification {
+    /// Last visiting write of this text, shared by indirect buffers. The
+    /// stamp travels with the text if Lisp swaps it during a save.
+    #[snapshot(fresh)]
+    pub(crate) visit: i64,
     pub modiff: u64,
     pub chars_modiff: u64,
     pub save_modiff: u64,
@@ -20,6 +24,7 @@ pub(crate) struct Modification {
 impl Default for Modification {
     fn default() -> Self {
         Self {
+            visit: 0,
             modiff: 1,
             chars_modiff: 1,
             save_modiff: 1,
@@ -31,6 +36,15 @@ impl Default for Modification {
 }
 
 impl Modification {
+    /// A tick by itself does not identify a text. Two buffers can have
+    /// the same tick, and a newer save can finish inside an older unlock.
+    pub(crate) fn begin_visit(&mut self) -> (i64, u64) {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        static NEXT: AtomicI64 = AtomicI64::new(1);
+        self.visit = NEXT.fetch_add(1, Ordering::Relaxed);
+        (self.visit, self.modiff)
+    }
+
     /// GNU `modiff_incr` (lisp.h): one plus floor(log2(len)), or one
     /// for zero. Storage callers supply the removed plus inserted character count.
     /// A character edit sets `CHARS_MODIFF` to the resulting MODIFF, rather

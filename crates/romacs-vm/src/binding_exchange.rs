@@ -88,8 +88,8 @@ impl Vm {
         // HOST(dynamic:saved): a binding exchange swaps the saved value with the current one
         // (eval.c specpdl_unrewind); never while a world is built, so no tracking sees it
         let (slot, saved, owner, kind) = self.mutator.dynamic[at];
-        // An edit hold keeps its payload in the mutator that will release it.
-        if slot == self.known_captured(crate::known::Known::ChangeHold) { return Ok(()); }
+        // A hold keeps its payload in the mutator that will release it.
+        if matches!(kind, Let::Hold(_)) { return Ok(()); }
         // A plain special's value is its cell, whatever buffer is current
         // (its unbinding's `set_var`), and no watcher hears an exchange.
         if kind == Let::Plain && slot != self.known_captured(crate::known::Known::CurrentBuffer) && self.forwarding_ref(slot).is_none() {
@@ -106,7 +106,7 @@ impl Vm {
         let present = if lisp_local { self.owner_local(slot, owner).is_some() } else {
             match self.forwarding_ref(slot) {
                 Some(forwarded::Fwd::Buffer(i)) if !default => self.live_buffer_value(owner)
-                    && owner.index_if(0).is_some_and(|index| self.per_buffer_local_p(index - 1, i)),
+                    && owner.index_if(0).is_some_and(|index| self.objects.per_buffer_local_p(index - 1, i)),
                 Some(forwarded::Fwd::Stream(_)) => self.binding_stream(slot, owner).is_some(),
                 _ => true,
             }
@@ -116,7 +116,7 @@ impl Vm {
             return Ok(());
         }
         let current = match lisp_local.then(|| self.owner_local(slot, owner)).flatten() {
-            Some(local) => self.local_value(local),
+            Some(local) => self.objects.local_value(local),
             None => self.backtrace_live_value(slot, owner, default)?,
         };
         let frame = self.root_frame(&[current]);
@@ -145,5 +145,4 @@ impl Vm {
 }
 
 #[cfg(test)]
-#[path = "binding_exchange_tests.rs"]
 mod binding_exchange_tests;

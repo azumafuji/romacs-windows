@@ -160,6 +160,16 @@ pub(crate) fn shares_storage(object: &data::Object) -> bool {
 pub(crate) fn shares_nodes(object: &data::Object) -> bool {
     matches!(object, data::Object::CharTable(_) | data::Object::SubCharTable(_))
 }
+/// Charge an idle mark for the work it did between input checks.
+pub(super) fn poll_after(budget: usize, mut key: impl FnMut() -> bool) -> impl FnMut(usize) -> bool {
+    let mut left = budget;
+    move |work| {
+        left = left.saturating_sub(work);
+        if left > 0 { return false; }
+        left = budget;
+        key()
+    }
+}
 /// Pages of a table an idle collection reads between its looks for a key
 /// press before its sweep (`Vm::fault_in_sweep`).
 const FAULT_POLL: usize = 64;
@@ -227,8 +237,6 @@ impl Vm {
     /// the process that restores it the image is the old generation.
     pub(crate) fn settle_generations(&mut self) {
         self.store_pool.settle_minor();
-        // Everything charged since the last collection is old now.
-        self.payload_settled = self.gc.payload_bytes;
         self.conses.settle_old();
         self.closures.settle_old();
         self.cells.settle_old();
@@ -297,10 +305,6 @@ impl Vm {
             }
         }
         true
-    }
-    /// Whether the host has a key press queued (`HostInput::key_pending`).
-    pub(super) fn host_key_pending(&mut self) -> bool {
-        self.ui.with_input(super::host_input::HostInput::key_pending).unwrap_or(false)
     }
     /// Collect at a strand wait point. All externally retained Values must be in
     /// `roots`; compaction rewrites them. Never share private Values across VMs.
@@ -401,15 +405,18 @@ impl Vm {
 
     fn retire_unmarked(&mut self, marked: &Marked, lap: &mut Lap) {
         let Marked { code_marks, state, .. } = marked;
-        self.retire_code(code_marks);
+        for program in self.programs_mut() {
+            program.retire_code(code_marks);
+        }
+        self.request_code.retire_unmarked(&mut self.functions, code_marks);
         lap.lap(&mut self.gc.times, Phase::Retire);
         // The code this collection traced, for the next one's pacing.
         self.gc.code = code_marks.iter().zip(&self.functions).filter(|&(&live, _)| live).map(|(_, f)| f.code.len()).sum::<usize>()
             + self.retained_lowered_code();
-        // Only a collection with no request running retires live request
-        // code; one inside an engine must not postpone the next of those.
-        if self.mutator.stack.at_rest() && self.owner_turns.none_parked() {
-            self.reset_code_count();
+        // An active engine pins all code. Parked turns name only their own
+        // roots, so a full collection between requests pays the code debt.
+        if self.mutator.stack.at_rest() {
+            self.request_code.reset_count();
         }
         // Unmarked regions go now: no surviving value names one, and no weak
         // entry into one is left (swept above), so their ids can be reused.
@@ -634,11 +641,7 @@ impl Vm {
         lap.lap(&mut self.gc.times, Phase::Weak);
         self.gc.times.entries = [self.conses.len(), self.closures.len(), self.cells.len(), self.objects.len()];
         self.sweep_in_place(&marking, own, &runs);
-        // The next full is paced by what the old generation grew by: the
-        // payload the young that survived hold now, beside what earlier
-        // minors since the last full promoted. Neither what the dead were
-        // charged nor how they changed size since enters it.
-        self.gc.payload_bytes = self.payload_settled.saturating_add(marked_payload.saturating_sub(old_payload));
+        self.gc.retain_young_payload(marked_payload, old_payload);
         lap.lap(&mut self.gc.times, Phase::Sweep);
         self.gc.times.marked = self.live_counts();
         if self.gc.stress.verify { self.check_settled(); }
@@ -658,7 +661,7 @@ impl Vm {
         self.gc.stress.shift = false;
         // What a minor did not free, or a promote-all kept, is old now.
         self.regions.age();
-        self.payload_settled = self.gc.payload_bytes;
+        self.gc.promote_payload();
         self.store_pool.settle_minor();
         self.settle_writes();
         self.allocation.collected();
@@ -666,9 +669,7 @@ impl Vm {
     /// Settle a full collection that found BEFORE objects.
     fn settle_collection(&mut self, before: usize) {
         self.settle_writes();
-        self.gc.retained = self.heap_objects();
-        self.gc.payload_bytes = 0;
-        self.payload_settled = 0;
+        self.gc.settle_full(self.heap_objects());
         self.allocation.collected();
         if self.gc.job_budget.is_some() { self.gc.measure_retained_payload(&self.objects); }
         // The one place a job child's growth is measured, whatever asked for
@@ -708,8 +709,6 @@ impl Vm {
 }
 
 #[cfg(test)]
-#[path = "gc_tests.rs"]
 mod tests;
 #[cfg(test)]
-#[path = "catching_tests.rs"]
 mod catching_tests;

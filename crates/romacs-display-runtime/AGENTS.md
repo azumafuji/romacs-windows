@@ -9,3 +9,5 @@ The render thread receives immutable frame snapshots and owns presentation.
 ## Tests
 - `cargo test --profile gate --locked --offline -p romacs-display-runtime --lib time_discipline_test`
   checks raw clock reads and stale annotations.
+- For changes to `crates/romacs-display-runtime/src/thread_comm/input_delivery.rs`, see `lean/AGENTS.md` at
+  the repository root for the model and optional `input_oracle` comparison.

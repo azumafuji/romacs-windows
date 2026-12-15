@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Fresh-process GNU reader oracle. --replay never resolves or runs GNU.
 
-Record: --vm2 BIN --gnu-root "$ROMACS_GNU_SOURCE" --record FILE
-Replay: --vm2 BIN --replay FILE
+Record: --romacs BIN --gnu-root "$ROMACS_GNU_SOURCE" --record FILE
+Replay: --romacs BIN --replay FILE
 GNU source implementation: src/lread.c read_char_escape/read_string_literal;
 src/eval.c Ffunction. Fixtures store actual GNU results, not inferred values.
 """
@@ -64,7 +64,7 @@ def run_gnu(binary, source, env):
 def run_vm(binary, source, env):
     p = subprocess.run([binary, '--gc-floor', '1', '--eval-stream'], input=json.dumps({'source': source}) + '\n', env=env, text=True, capture_output=True, timeout=20)
     if p.returncode:
-        raise RuntimeError(f'VM2 exited {p.returncode} for {source}: {p.stderr}')
+        raise RuntimeError(f'Romacs exited {p.returncode} for {source}: {p.stderr}')
     response = json.loads(p.stdout)
     return response.get('result'), response.get('error')
 
@@ -85,8 +85,10 @@ def record(binary, root, env):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--vm2', required=True)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    binary = parser.add_mutually_exclusive_group(required=True)
+    binary.add_argument('--romacs', metavar='BIN', help='path to romacs-vm')
+    binary.add_argument('--vm2', dest='romacs', help=argparse.SUPPRESS)
     parser.add_argument('--gnu', help='absolute path to the pinned GNU binary for recording')
     parser.add_argument('--gnu-root', type=Path)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -107,7 +109,7 @@ def main():
             raise RuntimeError('unknown oracle protocol')
         failures = []
         for row in fixture['rows']:
-            value, error = run_vm(args.vm2, row['source'], env)
+            value, error = run_vm(args.romacs, row['source'], env)
             if error is not None or value != row['expected']:
                 failures.append(dict(row, actual=value, error=error))
         print(json.dumps({'cases': len(fixture['rows']), 'passed': len(fixture['rows']) - len(failures), 'failures': failures}, ensure_ascii=False, indent=2))

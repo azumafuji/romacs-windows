@@ -17,7 +17,7 @@
 #[cfg(test)] mod locals_ownership_tests;
 #[cfg(test)] mod plist_tests;
 #[cfg(test)] mod rest_tests;
-#[cfg(test)] #[path = "window_tests.rs"] mod window_tests;
+#[cfg(test)] mod window_tests;
 mod repr;
 mod ir;
 mod compile;
@@ -122,6 +122,7 @@ use std::sync::Arc;
 mod sqlite;
 mod foreign;
 mod document_host;
+mod worker_jobs;
 pub use document_host::{DocumentHost, DocumentHostError, set_document_host};
 mod treesit;
 pub use treesit::native::{comparisons_on_this_thread as treesit_comparisons_on_this_thread, parses_in_process as treesit_parses_in_process, parses_on_this_thread as treesit_parses_on_this_thread};
@@ -248,9 +249,8 @@ mod surface;
 mod tails;
 mod prim;
 mod point_reads;
-mod orderless;
-mod fzf;
-pub use fzf::advance_completion_generation;
+mod completion_generation;
+pub use completion_generation::advance_completion_generation;
 
 #[derive(Clone, romacs_snapshot::Snapshot)]
 struct Closure {
@@ -276,8 +276,6 @@ struct Closure {
 pub struct Vm {
     // GC_CLASS(Root)
     charsets: charset::Registry,
-    // GC_CLASS(Root)
-    standard_case_tables: [Value; 4],
     // GC_CLASS(Root)
     json_empty_vector: Value,
     /// print.c's `print_number_index`: the last print-circle label assigned.
@@ -317,7 +315,7 @@ pub struct Vm {
     // Compiled tree-sitter queries by grammar and text: no Value (`treesit::query_memo`).
     // GC_CLASS(Free)
     treesit_queries: treesit::query_memo::Memo,
-    /// The compiled `file-name-handler-alist` patterns (`regexp_plain.rs`).
+    /// The compiled `file-name-handler-alist` patterns (`regexp/plain.rs`).
     #[snapshot(at_rest)]
     // Compiled file-name patterns: no Value, so no collection drops them.
     // GC_CLASS(Free)
@@ -457,6 +455,14 @@ pub struct Vm {
     #[snapshot(at_rest)]
     // GC_CLASS(Free)
     agent_logs: prim::AgentLogs,
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    // CELL(Plain)
+    directory_jobs: worker_jobs::JobTickets<prim::prims::directory::Answer>,
+    #[snapshot(at_rest)]
+    // GC_CLASS(Free)
+    // CELL(Plain)
+    temp_file_jobs: worker_jobs::JobTickets<prim::prims::temp_file::Created>,
     // GC_CLASS(Free)
     scan_ids: syntax_index::ScanIds,
     // An alias names a symbol slot, a Value in all but type.
@@ -482,11 +488,6 @@ pub struct Vm {
     // every full (a minor reclaims no symbol); the rest of it holds no Value.
     // GC_CLASS(Root)
     world_image: gc_image::WorldImage,
-    /// `gc.payload_bytes` as the last collection left it: what the minors
-    /// since the last full promoted (`Vm::minor`).
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    payload_settled: usize,
     /// What the funnels have handed out (gc.rs).
     // GC_CLASS(Free)
     allocation: gc::Allocation,
@@ -541,11 +542,8 @@ pub struct Vm {
     conses: table::Table<(Value, Value)>,
     // GC_CLASS(Barrier)
     objects: table::Table<data::Object>,
-    /// The serials of the four case tables made at startup
-    /// (`char_table::CharTable::edits`): those tables, written or not, and no
-    /// copy of them, read as the native startup tables.
-    // GC_CLASS(Free)
-    native_case_serials: [u64; 4],
+    // GC_CLASS(Root)
+    standard_cases: char_table::StandardCaseTables,
     /// The writes to this VM's char tables so far (`Vm::char_table_at_mut`):
     /// while it stands, no table a flat view or syntax summary read changed.
     // GC_CLASS(Free)

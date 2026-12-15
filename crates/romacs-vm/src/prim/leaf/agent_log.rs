@@ -4,12 +4,11 @@
 //! past a fill's cap; a page's lines become Lisp strings only as it gives
 //! them.
 use super::{Fault, Leaf, Out, Value};
+use crate::prim::{Next, Step};
 use crate::agent_log::rows::{self, SessionRow, SincePlace};
 use crate::agent_log::transcripts::{self, ScannedTranscript, TranscriptHarness, TranscriptPlace};
 use crate::agent_log::{Budget, Direction, Error, Format, Item, Log, Page, SeamKind, Transcript};
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
 type Result<T> = std::result::Result<T, Fault>;
@@ -25,6 +24,39 @@ pub(crate) struct AgentLogs {
     open: HashMap<i64, Transcript>,
     /// Exclusive `owner.lock` handles held by this process, keyed by state root.
     owner_locks: HashMap<PathBuf, std::fs::File>,
+    /// The scans turns' waits park on, given up with the VM.
+    // CELL(Plain)
+    scans: crate::worker_jobs::JobTickets<Scanned>,
+}
+
+/// A rows scan's answer, as its worker leaves it.
+pub(crate) enum Scanned {
+    Since(std::io::Result<(Vec<String>, SincePlace)>),
+    Candidates(std::io::Result<rows::CandidatesResult>),
+    All(std::io::Result<Vec<SessionRow>>),
+}
+
+/// Read on the turn that asked (`job_wait.rs`).
+impl super::job_wait::Parked for Scanned {
+    const SITE: &'static str = "agent-rows";
+    const WAITING: &'static str = "Waiting for the agent rows scan";
+    fn waits(vm: &mut crate::Vm) -> &mut crate::worker_jobs::JobTickets<Self> {
+        &mut vm.agent_logs.scans
+    }
+    fn finish(self, cx: &mut Leaf<'_>, _: &[Value]) -> Next {
+        let failed = |e: std::io::Error| Fault::Error(format!("Agent rows: {e}"));
+        match self {
+            Scanned::All(rows) => cx.agent_rows_list(&rows.map_err(failed)?),
+            Scanned::Since(since) => cx.agent_rows_since_value(since.map_err(failed)?),
+            Scanned::Candidates(found) => cx.agent_rows_candidates_value(&found.map_err(failed)?),
+        }.map(Step::Done)
+    }
+}
+
+/// One worker for all row scans. The service coalesces its timer requests.
+fn scans() -> Option<&'static crate::worker_jobs::Pool> {
+    static POOL: std::sync::OnceLock<Option<crate::worker_jobs::Pool>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| crate::worker_jobs::Pool::new("agent-rows", 1)).as_ref()
 }
 
 /// The crate's ERROR as Lisp's `error`.
@@ -49,7 +81,7 @@ impl Leaf<'_> {
             let end = if end == Value::NIL { None } else {
                 Some(end.as_integer().ok().and_then(|end| u64::try_from(end).ok()).ok_or_else(|| Fault::Wrong("natnump", end))?)
             };
-            Ok(Log { path: PathBuf::from(OsString::from_vec(self.file_name_bytes(file)?)), end })
+            Ok(Log { path: self.file_name_path(file)?, end })
         }).collect()
     }
 
@@ -110,9 +142,29 @@ impl Leaf<'_> {
     /// The turns the `journal.jsonl` at PATH saw end.
     pub(crate) fn agent_journal_turns(&mut self, path: Value) -> Out {
         gated()?;
-        let path = PathBuf::from(OsString::from_vec(self.file_name_bytes(path)?));
+        let path = self.file_name_path(path)?;
         let count = crate::agent_log::journal::count_turns(&path).map_err(|e| Fault::Error(e.to_string()))?;
         number(count)
+    }
+
+    /// Which of IDS the journal at PATH names as inputs.
+    pub(crate) fn agent_journal_inputs(&mut self, path: Value, ids: Value) -> Out {
+        gated()?;
+        let path = self.file_name_path(path)?;
+        let mut steps = super::quit_poll::Steps::default();
+        let mut pending = HashSet::new();
+        for id in self.list_elements(ids)? {
+            if steps.tick() { self.native_poll()?; }
+            pending.insert(self.string_text(id)?);
+        }
+        let (complete, matched) = crate::agent_log::journal::inputs(&path, pending, || self.native_poll())?;
+        let mut result = Value::NIL;
+        for id in matched {
+            if steps.tick() { self.native_poll()?; }
+            let value = self.string(&id);
+            result = self.cons(value, result);
+        }
+        Ok(self.cons(Value::from_bool(complete), result))
     }
 
     /// PAGE as `romacs--harness-log-fill` gives it.
@@ -150,11 +202,6 @@ impl Leaf<'_> {
             plist.push(value);
         }
         Ok(self.vm.list_value(&plist))
-    }
-
-    /// Parse ROOT as a filesystem path.
-    fn agent_rows_root(&self, root: Value) -> Result<PathBuf> {
-        Ok(PathBuf::from(OsString::from_vec(self.file_name_bytes(root)?)))
     }
 
     /// Parse an optional Lisp string.
@@ -231,6 +278,18 @@ impl Leaf<'_> {
         Ok(self.vm.list_value(&out))
     }
 
+    /// Hand off the scan, except in an isolate where no thread is available.
+    /// Never fall back to a blocking scan on the editor after a pool error.
+    fn agent_rows_scan(&mut self, scan: impl FnOnce(crate::worker_jobs::Stop<'_>) -> Scanned + Send + 'static) -> Next {
+        if self.vm.isolate_has_parent() {
+            return super::job_wait::Parked::finish(scan(&|| false), self, &[]);
+        }
+        let pool = scans().ok_or_else(|| Fault::Error("Agent rows: could not start the worker".into()))?;
+        let ticket = pool.start(scan, || Scanned::Since(Err(std::io::Error::other("the scan failed"))))
+            .map_err(|error| Fault::Error(format!("Agent rows: {error}")))?;
+        self.job_park(ticket, &[])
+    }
+
     /// Select filtered candidate IDs under ROOT (`offset`..`offset + limit`).
     pub(crate) fn agent_rows_candidates(
         &mut self,
@@ -240,14 +299,18 @@ impl Leaf<'_> {
         limit: i64,
         include_children: bool,
         include_settled: bool,
-    ) -> Out {
+    ) -> Next {
         gated()?;
-        let root = self.agent_rows_root(root)?;
+        let root = self.file_name_path(root)?;
         let exclude = self.agent_rows_exclude(exclude)?;
         let offset = usize::try_from(offset.max(0)).unwrap_or(0);
         let limit = usize::try_from(limit.max(0)).unwrap_or(0);
-        let res = rows::read_candidates(&root, &exclude, offset, limit, include_children, include_settled)
-            .map_err(|e| Fault::Error(format!("Agent rows: {e}")))?;
+        self.agent_rows_scan(move |stop| {
+            Scanned::Candidates(rows::read_candidates(&root, &exclude, offset, limit, include_children, include_settled, stop))
+        })
+    }
+
+    fn agent_rows_candidates_value(&mut self, res: &rows::CandidatesResult) -> Out {
         let attn_vals: Vec<Value> = res.attention.iter().map(|s| self.string(s)).collect();
         let attn = self.vm.list_value(&attn_vals);
         let mut recent_vals = Vec::with_capacity(res.recent.len());
@@ -272,20 +335,20 @@ impl Leaf<'_> {
     }
 
     /// Read every non-excluded session row under ROOT (optionally matching PARENT).
-    pub(crate) fn agent_rows_all(&mut self, root: Value, parent: Value, exclude: Value) -> Out {
+    pub(crate) fn agent_rows_all(&mut self, root: Value, parent: Value, exclude: Value) -> Next {
         gated()?;
-        let root = self.agent_rows_root(root)?;
+        let root = self.file_name_path(root)?;
         let parent = self.agent_rows_opt_str(parent)?;
         let exclude = self.agent_rows_exclude(exclude)?;
-        let rows = rows::read_all(&root, parent.as_deref(), &exclude)
-            .map_err(|e| Fault::Error(format!("Agent rows: {e}")))?;
-        self.agent_rows_list(&rows)
+        self.agent_rows_scan(move |stop| {
+            Scanned::All(rows::read_all(&root, parent.as_deref(), &exclude, stop))
+        })
     }
 
     /// Read one session row by ID under ROOT.
     pub(crate) fn agent_rows_one(&mut self, root: Value, id: Value) -> Out {
         gated()?;
-        let root = self.agent_rows_root(root)?;
+        let root = self.file_name_path(root)?;
         let id = self.string_text(id)?;
         match rows::read_one(&root, &id).map_err(|e| Fault::Error(format!("Agent rows: {e}")))? {
             Some(row) => self.agent_row_value(&row),
@@ -296,7 +359,7 @@ impl Leaf<'_> {
     /// List session IDs under ROOT matching optional PREFIX.
     pub(crate) fn agent_rows_ids(&mut self, root: Value, prefix: Value) -> Out {
         gated()?;
-        let root = self.agent_rows_root(root)?;
+        let root = self.file_name_path(root)?;
         let prefix = self.agent_rows_opt_str(prefix)?;
         let ids = rows::list_ids(&root, prefix.as_deref())
             .map_err(|e| Fault::Error(format!("Agent rows: {e}")))?;
@@ -325,12 +388,14 @@ impl Leaf<'_> {
     }
 
     /// Return `(IDS . NEXT-PLACE)` for sessions changed since PLACE.
-    pub(crate) fn agent_rows_since(&mut self, root: Value, place: Value) -> Out {
+    pub(crate) fn agent_rows_since(&mut self, root: Value, place: Value) -> Next {
         gated()?;
-        let root = self.agent_rows_root(root)?;
+        let root = self.file_name_path(root)?;
         let since = self.decode_since_place(place)?;
-        let (ids, next) = rows::rows_since(&root, since.as_ref())
-            .map_err(|e| Fault::Error(format!("Agent rows: {e}")))?;
+        self.agent_rows_scan(move |stop| Scanned::Since(rows::rows_since(&root, since.as_ref(), stop)))
+    }
+
+    fn agent_rows_since_value(&mut self, (ids, next): (Vec<String>, SincePlace)) -> Out {
         let id_vals: Vec<Value> = ids.iter().map(|s| self.string(s)).collect();
         let ids_list = self.vm.list_value(&id_vals);
         let sec = Value::integer(next.stamp.0).map_err(Fault::Error)?;
@@ -349,7 +414,7 @@ impl Leaf<'_> {
     /// Return the newest session ID matching PARENT and REQUEST under ROOT.
     pub(crate) fn agent_rows_requested(&mut self, root: Value, parent: Value, request: Value, exclude: Value) -> Out {
         gated()?;
-        let root = self.agent_rows_root(root)?;
+        let root = self.file_name_path(root)?;
         let parent = self.agent_rows_opt_str(parent)?;
         let request = self.string_text(request)?;
         let exclude = self.agent_rows_exclude(exclude)?;
@@ -364,7 +429,7 @@ impl Leaf<'_> {
     /// Manage exclusive `owner.lock` ownership for an agents state root.
     pub(crate) fn agent_owner_lock(&mut self, root: Value, action: Value) -> Out {
         gated()?;
-        let root = self.agent_rows_root(root)?;
+        let root = self.file_name_path(root)?;
         // HOST(std::fs, pure): normalize agents state root path for owner-lock key
         let key = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
         match self.symbol_name_ref(action)? {
@@ -402,7 +467,7 @@ impl Leaf<'_> {
     /// Incrementally describe one Claude/Codex transcript file up to 1 MiB.
     pub(crate) fn agent_transcript_describe(&mut self, path: Value, size: i64, harness: Value) -> Out {
         gated()?;
-        let path = self.agent_rows_root(path)?;
+        let path = self.file_name_path(path)?;
         let size = u64::try_from(size.max(0)).unwrap_or(0);
         let head = transcripts::describe_file(&path, size, self.parse_transcript_harness(harness)?);
         let id = self.opt_str(head.id.as_deref());
@@ -420,7 +485,7 @@ impl Leaf<'_> {
                 return Err(Fault::Error("Transcript place must be (DIR HARNESS PROVIDER CONFIG-DIR)".into()));
             }
             out.push(TranscriptPlace {
-                dir: self.agent_rows_root(parts[0])?,
+                dir: self.file_name_path(parts[0])?,
                 harness: self.parse_transcript_harness(parts[1])?,
                 provider: self.string_text(parts[2])?,
                 config_dir: self.agent_rows_opt_str(parts[3])?,
@@ -475,4 +540,154 @@ impl Leaf<'_> {
 /// N as a fixnum.
 fn number(n: u64) -> Out {
     i64::try_from(n).map_err(|_| Fault::Error("Agent log offset past a fixnum".into())).and_then(|n| Value::integer(n).map_err(Fault::Error))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::agent_log::rows::{self, SincePlace};
+    use romacs_core::{Step, TurnId, Wait, Woke};
+    use std::path::Path;
+    use std::time::Duration;
+
+    fn vm() -> crate::Vm {
+        let mut vm = crate::Vm::new();
+        vm.share_quit_signal(std::sync::Arc::new(crate::QuitSignal::new()));
+        vm.enter_busy();
+        vm
+    }
+
+    fn text(vm: &mut crate::Vm, form: &str) -> String {
+        vm.eval_source(form).and_then(crate::Local::display).unwrap()
+    }
+
+    /// Three sessions, each with a manifest at its own mtime.
+    fn corpus(root: &Path) {
+        for (n, id) in ["aa000001", "bb000002", "cc000003"].iter().enumerate() {
+            std::fs::create_dir_all(root.join(id)).unwrap();
+            let manifest = root.join(id).join("manifest.json");
+            std::fs::write(&manifest, format!("{{\"id\":\"{id}\"}}")).unwrap();
+            touch(&manifest, 1_700_000_000 + i64::try_from(n).unwrap());
+        }
+    }
+
+    fn touch(path: &Path, secs: i64) {
+        let ts = rustix::fs::Timespec { tv_sec: secs, tv_nsec: 0 };
+        let times = rustix::fs::Timestamps { last_access: ts, last_modification: ts };
+        rustix::fs::utimensat(rustix::fs::CWD, path, &times, rustix::fs::AtFlags::empty()).unwrap();
+    }
+
+    /// `romacs--agent-rows-since`'s answer as Lisp prints it.
+    fn printed((ids, next): &(Vec<String>, SincePlace)) -> String {
+        let ids = if ids.is_empty() { "nil".to_owned() } else {
+            format!("({})", ids.iter().map(|id| format!("{id:?}")).collect::<Vec<_>>().join(" "))
+        };
+        let mut keys = String::new();
+        for key in &next.at_floor {
+            use std::fmt::Write;
+            write!(keys, " {key:?}").unwrap();
+        }
+        if keys.is_empty() { format!("({ids} {} . {})", next.stamp.0, next.stamp.1) } else { format!("({ids} {} {}{keys})", next.stamp.0, next.stamp.1) }
+    }
+
+    /// Resume ID until it ends, each wake its descriptor's readiness.
+    fn resumed(vm: &mut crate::Vm, id: TurnId, mut step: Step) {
+        while let Step::Waiting(Wait::Poll { fds, .. }) = &step {
+            let woke = crate::subprocess::poll(fds, Some(Duration::from_secs(10))).unwrap();
+            assert!(woke.iter().any(|&r| r != 0), "the scan answered");
+            text(vm, "(garbage-collect)");
+            step = vm.resume_turn(id, Woke::Polled(woke)).unwrap();
+        }
+        assert_eq!(step, Step::Done);
+    }
+
+    /// A held scan parks its turn while another runs; a quit gives it up
+    /// and stops it, freeing the one scan worker; a held scan released
+    /// answers its own turn once, as the scan in place would.
+    #[test]
+    fn a_rows_scan_parks_quits_and_answers_once() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (held, plain) = (tmp.path().join("held"), tmp.path().join("plain"));
+        corpus(&held);
+        corpus(&plain);
+        let mut vm = vm();
+        let since = |root: &Path, place: &str| format!("(romacs--agent-rows-since {:?} {place})", root.to_str().unwrap());
+
+        let quitted = TurnId(1);
+        let step = vm.run_turn(quitted, &format!("(setq r1 (condition-case nil {} (quit 'quit)))", since(&held, "nil"))).unwrap();
+        assert!(matches!(step, Step::Waiting(_)), "the held scan parked its turn: {step:?}");
+        assert_eq!(vm.run_turn(TurnId(2), "(setq other (+ 1 2))").unwrap(), Step::Done, "an unrelated turn ran");
+        assert_eq!(text(&mut vm, "(list other (boundp 'r1))"), "(3 nil)");
+        assert_eq!(vm.resume_turn(quitted, Woke::Quit).unwrap(), Step::Done);
+        assert_eq!(text(&mut vm, "r1"), "quit");
+        assert!(vm.agent_logs.scans.is_empty(), "a quit retires its ticket");
+
+        // The one worker is free only if the quitted scan stopped.
+        let first = TurnId(3);
+        let step = vm.run_turn(first, &format!("(setq r3 {})", since(&plain, "nil"))).unwrap();
+        resumed(&mut vm, first, step);
+        let direct = rows::rows_since(&plain, None, &|| false).unwrap();
+        assert_eq!(text(&mut vm, "r3"), printed(&direct));
+
+        touch(&plain.join("bb000002/manifest.json"), 1_700_000_100);
+        touch(&held.join("bb000002/manifest.json"), 1_700_000_100);
+        let released = TurnId(4);
+        let step = vm.run_turn(released, &format!("(setq r4 {})", since(&held, "(cdr r3)"))).unwrap();
+        assert!(matches!(step, Step::Waiting(_)), "{step:?}");
+        assert_eq!(text(&mut vm, "(boundp 'r4)"), "nil", "no answer before the scan's");
+        std::fs::write(tmp.path().join("release"), "").unwrap();
+        resumed(&mut vm, released, step);
+        let direct = rows::rows_since(&held, Some(&direct.1), &|| false).unwrap();
+        assert!(direct.0.iter().any(|id| id == "bb000002"), "{direct:?}");
+        assert_eq!(text(&mut vm, "r4"), printed(&direct));
+        assert!(vm.agent_logs.scans.is_empty(), "its answer retired its ticket");
+        assert!(vm.resume_turn(released, Woke::Quit).is_err(), "an ended turn is answered no more");
+    }
+
+    #[test]
+    fn a_backlog_never_sends_a_scan_back_to_the_editor() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let held = tmp.path().join("held-backlog");
+        let plain = tmp.path().join("plain");
+        corpus(&held);
+        corpus(&plain);
+        let mut vm = vm();
+        let ask = |root: &Path| format!("(romacs--agent-rows-since {root:?} nil)");
+        let mut pending = Vec::new();
+        // One blocked worker. All subsequent requests must queue, including
+        // the one beyond the old synchronous fallback threshold.
+        for n in 1..=17 {
+            let id = TurnId(n);
+            let root = if n == 1 { &held } else { &plain };
+            let step = vm.run_turn(id, &ask(root)).unwrap();
+            assert!(matches!(step, Step::Waiting(_)), "scan {n} ran on the editor: {step:?}");
+            pending.push((id, step));
+        }
+        let all = format!("(setq all-rows (romacs--agent-rows-all {plain:?} nil '(\"bb000002\")))");
+        let step = vm.run_turn(TurnId(18), &all).unwrap();
+        assert!(matches!(step, Step::Waiting(_)), "unwindowed rows ran on the editor: {step:?}");
+        pending.push((TurnId(18), step));
+        assert_eq!(vm.run_turn(TurnId(19), "(setq peer (+ 3 4))").unwrap(), Step::Done);
+        assert_eq!(text(&mut vm, "peer"), "7");
+        std::fs::write(tmp.path().join("release"), "").unwrap();
+        for (id, step) in pending { resumed(&mut vm, id, step); }
+        assert_eq!(text(&mut vm, "(length all-rows)"), "2");
+        assert!(vm.agent_logs.scans.is_empty());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn journal_inputs_reports_partial_results_and_signals_argument_errors() -> crate::Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journal.jsonl");
+    std::fs::write(&path, b"{\"in\":{\"romacsQueued\":\"sent\"}}\ntorn").unwrap();
+    let mut vm = crate::Vm::new();
+    let path = serde_json::to_string(&path).unwrap();
+    let query = format!(r#"(equal (romacs--journal-inputs {path} '("sent" "other" "sent")) '(nil "sent"))"#);
+    assert!(vm.eval_source(&query)?.is_t());
+    for args in ["nil nil", r#""" '("id" . 1)"#, r#""" '(42)"#] {
+        let query = format!("(condition-case nil (romacs--journal-inputs {args}) (wrong-type-argument t))");
+        assert!(vm.eval_source(&query)?.is_t(), "{args}");
+    }
+    Ok(())
 }

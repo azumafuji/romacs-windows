@@ -194,6 +194,11 @@ impl Vm {
     pub(crate) fn request_closure(&mut self, entry: usize, captures: Vec<Value>) -> Value {
         self.alloc_closure(Closure { function: entry, captures, metadata: vec![], document: Value::NIL })
     }
+    /// The entry run by the request closure. A continuation holds the
+    /// closure, so a mark keeps its entry and a compaction moves it.
+    pub(crate) fn request_entry(&self, request: Value) -> Option<usize> {
+        Some(self.closures.get(request.index_if(4)?)?.function)
+    }
 
     fn eval_capture_cells(&mut self, pairs: NameMap<Name, (Value, Value)>)
         -> (NameMap<Name, Binding>, NameMap<Name, Value>)

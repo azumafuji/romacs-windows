@@ -4,7 +4,6 @@
 //! protocol's here; answers come back as plain lists.
 use super::{Fault, Leaf, Value};
 use crate::prim::{Next, Out, Step};
-use crate::quit::{Quit, WaitRecord};
 use romacs_display_protocol::document::{DocumentAnswer, DocumentChange, DocumentFit, DocumentMark, DocumentQuery, LinkTarget, PageRect};
 
 type R<T> = std::result::Result<T, Fault>;
@@ -127,8 +126,7 @@ impl Leaf<'_> {
             return self.document_query_in_place(&path, password.as_deref(), query).map(Step::Done);
         }
         let ticket = crate::document_host::start(path, password, query).map_err(|err| self.document_host_fault(err))?;
-        let id = self.vm.owner_turns.documents.keep(ticket);
-        self.document_round(id)
+        self.job_park(ticket, &[])
     }
 
     /// The query asked on this thread, as an isolate worker asks it.
@@ -145,44 +143,6 @@ impl Leaf<'_> {
             }
         })?;
         Ok(self.doc_answer(answer))
-    }
-
-    /// A round of the wait for query ID: a quit taken gives it up, an
-    /// answer in ends it, else a park on its ticket.
-    fn document_round(&mut self, id: u64) -> Next {
-        let active = match self.document_look() {
-            Ok(active) => active,
-            Err(fault) => {
-                self.vm.owner_turns.documents.give_up(id);
-                return Err(fault);
-            }
-        };
-        if let Some(answer) = self.vm.owner_turns.documents.answer(id) {
-            return answer.map(|answer| Step::Done(self.doc_answer(answer))).map_err(|err| self.document_host_fault(err));
-        }
-        let Some(fd) = self.vm.owner_turns.documents.fd(id) else {
-            return Err(error("Document query lost its ticket"));
-        };
-        let quit = if active { Quit::Due } else { Quit::Never };
-        let id_value = Value::integer(i64::try_from(id).map_err(|_| error("Document query ids exhausted"))?).map_err(Fault::Error)?;
-        let saved = self.step_vec(&[id_value]);
-        let wait = WaitRecord::child(vec![(fd, libc::POLLIN)], None, quit, active).at("document");
-        Ok(Step::Park { wait: Box::new(wait), then: document_polled, saved })
-    }
-
-    /// The wait's look at its quit before it parks, as call-process's
-    /// (`native_poll_child`): a stopping session, a C-g, a forced quit or
-    /// a debug event, the call's budget spent. Ok(whether a press ends the
-    /// wait): wherever a quit can be taken, `inhibit-quit` or not, since a
-    /// press it holds is taken into `quit-flag` at the next look and wakes
-    /// no further wait, while a forced quit or debug event still must.
-    fn document_look(&mut self) -> R<bool> {
-        let vm = &mut *self.vm;
-        let outer = std::mem::replace(&mut vm.mutator.native_quit, true);
-        let (quit, _) = vm.native_poll_child();
-        let active = vm.native_quit_reached();
-        vm.mutator.native_quit = outer;
-        quit.map_or(Ok(active), Err)
     }
 
     fn document_host_fault(&mut self, err: crate::document_host::DocumentHostError) -> Fault {
@@ -321,15 +281,16 @@ impl Leaf<'_> {
     }
 }
 
-/// Query ID's park woke: its answer is in, a press woke it, or the wait
-/// failed.
-fn document_polled(cx: &mut Leaf<'_>, woke: Value, saved: &[Value]) -> Next {
-    let id = saved[0].integer_value().and_then(|n| u64::try_from(n).ok()).ok_or_else(|| error("Document query lost its ticket"))?;
-    if let Err(errno) = crate::park::woke_events(cx, woke) {
-        cx.vm.owner_turns.documents.give_up(id);
-        return Err(cx.file_errno("Waiting for the document engine", &std::io::Error::from_raw_os_error(errno)));
+/// A question's answer, read on the turn that asked it (`job_wait.rs`).
+impl super::job_wait::Parked for crate::document_host::Answer {
+    const SITE: &'static str = "document";
+    const WAITING: &'static str = "Waiting for the document engine";
+    fn waits(vm: &mut crate::Vm) -> &mut crate::worker_jobs::JobTickets<Self> {
+        &mut vm.owner_turns.documents
     }
-    cx.document_round(id)
+    fn finish(self, cx: &mut Leaf<'_>, _: &[Value]) -> Next {
+        self.map(|answer| Step::Done(cx.doc_answer(answer))).map_err(|err| cx.document_host_fault(err))
+    }
 }
 
 fn doc_natural(n: u32) -> Value {

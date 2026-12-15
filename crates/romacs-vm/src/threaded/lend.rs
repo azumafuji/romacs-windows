@@ -14,9 +14,9 @@
 //! orchestration over a `Vm` (`crate::loader`, `crate::command`,
 //! `crate::host_input`) may ask.
 use super::{
-    CF_NATIVE, CallKind, Code, Continue, Engine, Escape, Form, Imm, Inst, K_CODE, K_F, K_FUNCTION,
-    K_PRIM, K_RES, K_SAVED, K_SAVED_N, NO_MARK, Op, Primitive, Result, RootFrame, Suspended,
-    TRAMPOLINE_ARITY, UNLISTED, Value, Vm, depth_room, fail, native_stack_failure, prim,
+    CF_NATIVE, CallKind, Code, Continue, Engine, EntryCache, Escape, Form, Imm, Inst, K_CODE, K_F,
+    K_FUNCTION, K_PRIM, K_RES, K_SAVED, K_SAVED_N, NO_MARK, Op, Primitive, Program, Result, RootFrame,
+    Suspended, TRAMPOLINE_ARITY, UNLISTED, Value, Vm, depth_room, fail, native_stack_failure, prim,
     raise, release_requests, take_step,
 };
 use crate::brand::{Gc, Key, Mx, Plain};
@@ -137,7 +137,33 @@ impl Engine<'_> {
     }
 }
 
+impl crate::mutator::MutatorRest {
+    /// The functions this mutator's engines name by id alone, which no Value
+    /// marks: each running or saved activation's function, a load's running
+    /// request and an eval on trial.
+    pub(crate) fn code_ids(&self, ids: &mut Vec<usize>) {
+        ids.extend(self.frames.iter().map(|frame| frame.function as usize));
+        ids.extend(self.suspended.iter().map(|engine| engine.function));
+        ids.extend(self.computation.map(|(id, _)| id));
+        ids.extend(self.walks.iter().filter_map(|walk| match walk.request {
+            crate::loader::toplevel::SavedRequest::Run(entry) => Some(entry),
+            crate::loader::toplevel::SavedRequest::Expand { .. } => None,
+        }));
+    }
+}
+
 impl Engine<'_> {
+    /// Give up the lowering and all its associated site tables together.
+    pub(super) fn take_program(&mut self) -> Program {
+        Program {
+            code: std::mem::take(&mut self.code),
+            entries: std::mem::take(&mut self.entries),
+            inline_bodies: std::mem::take(&mut self.inline_bodies),
+            free_entries: std::mem::take(&mut self.free_entries),
+            ..Program::default()
+        }
+    }
+
     /// Hand this engine's state to the Vm across a nested call that may
     /// collect. Its registers stay where they are. The caller must reach the
     /// Vm through `self.vm` alone until `resume_code`.
@@ -218,18 +244,23 @@ impl Engine<'_> {
 /// Leave ENGINE parked at a `Step::Park` (`execute_args_inner`): its state
 /// and code go to the Vm, its registers stay where they are in its turn's
 /// file, and nothing it bound or caught is unwound.
-pub(super) fn park_engine(engine: &mut Engine<'_>) {
+pub(super) fn park_engine(engine: &mut Engine<'_>) -> Program {
+    debug_assert_eq!(engine.vm.mutator.entries, 1, "only the outermost engine can park");
+    let program = engine.take_program();
     engine.suspend_code();
+    program
 }
 /// Take a parked ENGINE's state back (`park_engine`), its running
 /// activation and first register read from the record.
-pub(super) fn restore_parked(engine: &mut Engine<'_>) {
+pub(super) fn restore_parked(engine: &mut Engine<'_>, code: Vec<Code>, entries: Vec<EntryCache>) {
     let record = engine.vm.mutator_rest.suspended.last().expect("a parked engine's suspended state");
     let (function, regs, file) = (record.function, record.regs, record.file);
     debug_assert_eq!(file, engine.vm.mutator.stack.depth(), "a parked engine's file is its turn's current one");
     engine.function = function;
     engine.regs = engine.vm.mutator.stack.as_mut_ptr().wrapping_add(regs);
     engine.resume_code();
+    engine.code = code;
+    engine.entries = entries;
     engine.code.resize_with(engine.vm.functions.len(), Code::none);
 }
 
@@ -264,12 +295,13 @@ pub(crate) fn compile_rooted<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, (frame,
         vm.compile_request(crate::node::Node::V(form)).map(|(function, _)| function)
     }, (), |_, (), compiled| compiled)
 }
-/// Replace the top-level form rooted at FRAME's slot I by its macro
-/// expansion, a macro's autoload loaded first: false when it has none
-/// (`Vm::expand_rooted`).
-pub(crate) fn expand_toplevel<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, (frame, i): (&RootFrame, usize), source: bool) -> Result<bool> {
-    // REENTRY(expand_rooted, rooted): the form and its expansion are FRAME's; the requester holds no Value
-    m.request(&EngineKey, gc, |vm| vm.expand_rooted(frame, i, source), (), |_, (), expanded| expanded)
+/// Return only plain data from the request. The frame, if any, roots the
+/// expander's call until the walker saves it in continuation registers.
+pub(crate) fn expand_toplevel<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, (frame, i): (&RootFrame, usize), source: bool, (steps, loaded): (bool, bool)) -> Result<crate::source_cache::Expanded> {
+    use crate::source_cache::Expanded;
+    // REENTRY(expand_rooted, rooted): the form and expansion are FRAME's, the call is rooted separately
+    m.request(&EngineKey, gc, |vm| vm.expand_rooted(frame, i, source, steps, loaded),
+              (), |_, (), result| result.map(Expanded::into_plain)).map(Expanded::from_plain)
 }
 /// The function rooted first in FRAME, called on the rest, THEN consuming its
 /// value at once.
@@ -543,7 +575,7 @@ pub(super) fn internal_call(e: &mut Engine<'_>, kind: crate::step_call::CallFram
         }
         CallFrame::Eval => {
             // Arm the trial after admission so refusal leaves no budget.
-            if let [id, _dispatch] = saved && let Some(id) = id.index_value() {
+            if let [request, _dispatch] = saved && let Some(id) = e.vm.request_entry(*request) {
                 e.vm.mutator_rest.computation = Some((id, 8));
             }
             // The ordinary entry derives its own unlisted frame. Only

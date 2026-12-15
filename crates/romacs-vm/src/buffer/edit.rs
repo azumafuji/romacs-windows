@@ -409,7 +409,7 @@ impl Vm {
                 return Err("cannot encode buffer with overlays".into());
             }
             let bytes = unibyte_storage(text, &mut [])?;
-            self.treesit_replace_buffer(index, self.buffer_cell(), Object::ByteBuffer(Box::new(bytes)));
+            self.objects.treesit_replace_buffer(index, self.buffer_cell(), Object::ByteBuffer(Box::new(bytes)));
         }
         let filename = self.byte_argument(self.mutator.stack[start])?;
         let path = String::from_utf8(self.string_bytes(filename)?).map_err(|_| "invalid filename")?;
@@ -437,9 +437,9 @@ impl Vm {
             _ => None,
         };
         if let Some(o) = replacement {
-            self.treesit_replace_buffer(index, buffer, o);
+            self.objects.treesit_replace_buffer(index, buffer, o);
             self.adopt_overlays(buffer, overlays)?;
-            self.setup_buffer_process_decoder(buffer)?;
+            crate::prim::Leaf::new(self).setup_buffer_process_decoder(buffer)?;
         }
         Ok(if text { Value::TRUE } else { Value::NIL })
     }

@@ -11,7 +11,11 @@
 use super::{Fault, Kind, Leaf, Value, data};
 use crate::coordinates::{ByteOffset, text_count};
 use crate::properties::Key;
+use crate::prim::prims::directory::Answer;
+use crate::prim::prims::temp_file::Created;
+use crate::worker_jobs::{JobTickets, Pool, Stop};
 mod stream;
+pub(in crate::prim) use stream::{PreparedWrite, STALL_LIMIT, WriteCursor};
 
 /// Keep the system message without the suffix Rust adds for an OS error.
 pub(in crate::prim) fn io_text(error: &std::io::Error) -> String {
@@ -150,7 +154,7 @@ impl Leaf<'_> {
     pub fn fileio_modtime(&mut self, buffer: Value) -> std::result::Result<(crate::forwarded::VisitedModtime, Option<Value>), Fault> {
         let current = self.current_buffer()?;
         let target = if buffer == Value::NIL { current } else { buffer };
-        let state = target.object_index_if().and_then(|i| self.vm.per_buffer(i))
+        let state = target.object_index_if().and_then(|i| self.vm.objects.per_buffer(i))
             .ok_or_else(|| Fault::Wrong("bufferp", target))?.modtime;
         // T1 leaf: no callbacks or collection. Restore even on variable errors.
         self.vm.set_buffer_cell(target);
@@ -162,7 +166,7 @@ impl Leaf<'_> {
 
     pub fn fileio_set_modtime(&mut self, state: crate::forwarded::VisitedModtime) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let Some(locals) = self.vm.per_buffer_mut(index) else { unreachable!() };
+        let Some(locals) = self.vm.objects.per_buffer_mut(index) else { unreachable!() };
         locals.modtime = state;
         Ok(())
     }
@@ -180,12 +184,12 @@ impl Leaf<'_> {
     /// FILE's writes forced to disk.
     pub fn fileio_sync_output(file: &std::fs::File) -> std::io::Result<()> {
         // HOST(escape): forces a file's writes to disk: no inverse
-        file.sync_all()
+        crate::host::blocking("sync-output", "escape", || file.sync_all())
     }
 
     /// FILE closed.
     pub fn fileio_close_output(file: std::fs::File) -> std::io::Result<()> {
-        crate::host::close_file(file)
+        crate::host::blocking("close-output", "escape", || crate::host::close_file(file))
     }
 
     pub fn buffer_shape(&mut self) -> std::result::Result<BufferShape, Fault> {
@@ -478,17 +482,18 @@ impl Leaf<'_> {
             }
             _ => return Ok(()),
         };
-        self.vm.treesit_toggle_held(index, self.vm.buffer_cell(), replacement);
+        let conses = self.vm.conses.with_regions(&self.vm.regions);
+        self.vm.objects.treesit_toggle_held(index, self.vm.buffer_cell(), replacement, conses);
         Ok(())
     }
 
     /// `fileio_set_multibyte_flag` to unibyte for good, as visiting by a
     /// for-unibyte coding leaves the buffer: the parsers its held multibyte
-    /// text kept are deleted (`Vm::treesit_retire_held`).
+    /// text kept are deleted (`treesit_retire_held`).
     pub fn fileio_commit_unibyte(&mut self) -> std::result::Result<(), Fault> {
         self.fileio_set_multibyte_flag(false)?;
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        self.vm.treesit_retire_held(index, self.vm.buffer_cell());
+        self.vm.objects.treesit_retire_held(index, self.vm.buffer_cell());
         Ok(())
     }
 
@@ -596,3 +601,59 @@ impl Leaf<'_> {
     }
 }
 
+impl super::job_wait::Parked for Answer {
+    const SITE: &'static str = "directory";
+    const WAITING: &'static str = "Reading directory";
+    fn waits(vm: &mut crate::Vm) -> &mut JobTickets<Self> {
+        &mut vm.directory_jobs
+    }
+    fn finish(self, cx: &mut Leaf<'_>, args: &[Value]) -> crate::prim::Next {
+        self.resume(cx, args)
+    }
+}
+
+impl super::job_wait::Parked for Created {
+    const SITE: &'static str = "make-temp-file";
+    const WAITING: &'static str = "Creating temporary file";
+    fn commits(args: &[Value]) -> bool { args[3].integer_value() != Some(0) }
+    fn waits(vm: &mut crate::Vm) -> &mut JobTickets<Self> {
+        &mut vm.temp_file_jobs
+    }
+    fn finish(self, cx: &mut Leaf<'_>, args: &[Value]) -> crate::prim::Next {
+        self.resume(cx, args)
+    }
+}
+
+impl Leaf<'_> {
+    pub(crate) fn can_park_file_io(&self) -> bool {
+        self.vm.may_park() && self.vm.turn_blocks_at().is_none()
+            && !self.vm.isolate_has_parent() && crate::host::mode() == crate::host::Mode::Off
+    }
+
+    /// Directory scans and temporary names use separate pools. Even a
+    /// blocked volume on every scan thread must leave a local create free.
+    pub(crate) fn directory_job(&mut self, work: impl FnOnce(Stop<'_>) -> Answer + Send + 'static,
+                                args: &[Value]) -> crate::prim::Next {
+        static POOL: std::sync::OnceLock<Option<Pool>> = std::sync::OnceLock::new();
+        self.file_job(POOL.get_or_init(|| Pool::new("directory", 2)).as_ref(), work, Answer::failed, args)
+    }
+
+    pub(crate) fn temp_file_job(&mut self, work: impl FnOnce(Stop<'_>) -> Created + Send + 'static,
+                                args: &[Value]) -> crate::prim::Next {
+        static POOL: std::sync::OnceLock<Option<Pool>> = std::sync::OnceLock::new();
+        self.file_job(POOL.get_or_init(|| Pool::new("temp-file", 1)).as_ref(), work, Created::failed, args)
+    }
+
+    fn file_job<T: super::job_wait::Parked>(&mut self, pool: Option<&Pool>,
+                                            work: impl FnOnce(Stop<'_>) -> T + Send + 'static,
+                                            failed: fn() -> T, args: &[Value]) -> crate::prim::Next {
+        let pool = pool.ok_or_else(|| Fault::Error(format!("{}: worker unavailable", T::WAITING)))?;
+        let ticket = pool.start(work, failed).map_err(|error| Fault::Error(format!("{}: {error}", T::WAITING)))?;
+        self.job_park(ticket, args)
+    }
+
+    /// PATTERN when a directory worker can match it (`table_free_pattern`).
+    pub(crate) fn directory_pattern(&self, pattern: Value) -> Option<Box<romacs_regex::CompiledPattern>> {
+        self.vm.table_free_pattern(pattern)
+    }
+}

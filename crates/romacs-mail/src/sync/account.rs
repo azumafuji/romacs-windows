@@ -3,18 +3,19 @@
 
 use super::folder::{FolderError, FolderJob, FolderReport, Run, sync_folder};
 use super::layout::{local_name, selectable};
-use super::{Statuses, StopSignal, SyncHost, Wake};
+use super::{Statuses, StopSignal, SyncHost, Wake, account_status};
 use crate::db::schema::open_reader;
 use crate::model::AccountStatus;
-use crate::now_unix;
 use crate::net::imap::ImapClient;
 use crate::net::imap_parse::IdleEvent;
 use crate::net::{AccountConfig, ImapConfig, NetError, NetTimeouts};
+use crate::now_unix;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Folders other than the IDLE one are polled this often.
@@ -51,9 +52,19 @@ impl AccountCtx {
     fn idle_folder(&self) -> Option<&str> {
         self.imap.idle.as_deref().filter(|f| !f.is_empty())
     }
+
+    fn start_idle(&self, tx: &Sender<Wake>, stop: &Arc<StopSignal>) -> Option<JoinHandle<()>> {
+        let folder = self.idle_folder()?.to_owned();
+        let imap = self.imap.clone();
+        let tx = tx.clone();
+        let stop = Arc::clone(stop);
+        Some(std::thread::spawn(move || {
+            run_idle(&imap, &folder, &tx, &stop);
+        }))
+    }
 }
 
-/// The account's folders to sync, its IDLE folder first.
+/// The account's folders in pass order, starting with INBOX.
 ///
 /// # Errors
 /// `LIST` failures.
@@ -63,11 +74,11 @@ pub fn list_jobs<S: std::io::Read + std::io::Write>(
 ) -> Result<Vec<FolderJob>, NetError> {
     let mut jobs: Vec<FolderJob> = client
         .list("", "*")?
-        .iter()
-        .filter(|info| selectable(info))
+        .into_iter()
+        .filter(selectable)
         .filter_map(|info| {
             let mode = ctx.imap.folder_mode(&info.name)?;
-            let name = local_name(info)?;
+            let name = local_name(&info)?;
             let local_rel = if ctx.maildir.is_empty() {
                 name
             } else {
@@ -76,7 +87,7 @@ pub fn list_jobs<S: std::io::Read + std::io::Write>(
             Some(FolderJob {
                 account: ctx.name.clone(),
                 announce: ctx.idle_folder() == Some(info.name.as_str()),
-                server: info.name.clone(),
+                server: info.name,
                 dir: ctx.root.join(&local_rel),
                 local_rel,
                 mode,
@@ -126,20 +137,32 @@ pub fn dry_run(ctx: &AccountCtx) -> AccountReport {
         let mut client =
             ImapClient::connect(&ctx.imap, NetTimeouts::default()).map_err(|e| e.to_string())?;
         for job in list_jobs(&mut client, ctx).map_err(|e| e.to_string())? {
-            match sync_folder(&mut client, &reader, &job, &Run::Dry) {
-                Ok(r) => report.folders.push(FolderResult::Ok(r)),
-                Err(FolderError::Folder(e)) => report.folders.push(FolderResult::Failed {
-                    folder: job.server.clone(),
-                    error: e,
-                }),
-                Err(FolderError::Net(e)) => return Err(format!("{}: {e}", job.server)),
-            }
+            report
+                .folders
+                .push(run_job(&mut client, &reader, job, &Run::Dry)?);
         }
         let _ = client.logout();
         Ok(())
     })();
     report.error = result.err();
     report
+}
+
+/// A folder failure is a result. A broken connection ends either kind of pass.
+fn run_job(
+    client: &mut ImapClient,
+    reader: &Connection,
+    job: FolderJob,
+    run: &Run<'_>,
+) -> Result<FolderResult, String> {
+    match sync_folder(client, reader, &job, run) {
+        Ok(report) => Ok(FolderResult::Ok(report)),
+        Err(FolderError::Folder(error)) => Ok(FolderResult::Failed {
+            folder: job.server,
+            error,
+        }),
+        Err(FolderError::Net(error)) => Err(format!("{}: {error}", job.server)),
+    }
 }
 
 /// Run the account until told to stop: a pass at start, then one per wake-up
@@ -152,8 +175,7 @@ pub fn run_account(
     host: &dyn SyncHost,
     statuses: &Statuses,
 ) {
-    let mut idle = None;
-    account_loop(ctx, rx, tx, stop, host, statuses, &mut idle);
+    let idle = account_loop(ctx, rx, tx, stop, host, statuses);
     stop.set();
     if let Some(idle) = idle {
         let _ = idle.join();
@@ -167,10 +189,10 @@ fn account_loop(
     stop: &Arc<StopSignal>,
     host: &dyn SyncHost,
     statuses: &Statuses,
-    idle: &mut Option<std::thread::JoinHandle<()>>,
-) {
-    let mut client: Option<ImapClient> = None;
-    let mut reader: Option<Connection> = None;
+) -> Option<JoinHandle<()>> {
+    let mut idle = None;
+    let mut client = None;
+    let mut reader = None;
     let mut failures = 0u32;
     let mut wake = Wake::All;
     let mut last = None;
@@ -183,52 +205,40 @@ fn account_loop(
         }
         host.status_changed();
     };
-    loop {
-        if stop.is_set() {
-            return;
-        }
-        set_status(status(&ctx.name, "syncing", None, last));
-        match pass(&mut client, &mut reader, ctx, &wake, host, stop) {
+    while wake != Wake::Stop && !stop.is_set() {
+        set_status(account_status(&ctx.name, "syncing", None, last));
+        let error = match pass(&mut client, &mut reader, ctx, &wake, host, stop) {
             Ok(errors) => {
                 failures = 0;
                 last = Some(now_unix());
-                let state = if errors.is_empty() { "idle" } else { "failed" };
-                let error = (!errors.is_empty()).then(|| errors.join("; "));
-                set_status(status(&ctx.name, state, error, last));
+                (!errors.is_empty()).then(|| errors.join("; "))
             }
             Err(e) => {
                 client = None;
                 failures += 1;
-                set_status(status(&ctx.name, "failed", Some(e), last));
+                Some(e)
             }
-        }
-        if idle.is_none()
-            && let Some(folder) = ctx.idle_folder()
-            && client.as_ref().is_some_and(|c| c.has_capability("IDLE"))
-        {
-            let (imap, folder, tx, stop) = (
-                ctx.imap.clone(),
-                folder.to_owned(),
-                tx.clone(),
-                Arc::clone(stop),
-            );
-            *idle = Some(std::thread::spawn(move || {
-                run_idle(&imap, &folder, &tx, &stop);
-            }));
-        }
-        let wait = if failures > 0 {
-            backoff(failures)
-        } else {
-            POLL
         };
-        wake = match rx.recv_timeout(wait) {
-            Ok(Wake::Stop) | Err(RecvTimeoutError::Disconnected) => return,
-            Ok(w) => rx.try_iter().fold(w, Wake::merge),
-            Err(RecvTimeoutError::Timeout) => Wake::All,
-        };
-        if matches!(wake, Wake::Stop) {
-            return;
+        let state = if error.is_some() { "failed" } else { "idle" };
+        set_status(account_status(&ctx.name, state, error, last));
+        if idle.is_none() && client.as_ref().is_some_and(|c| c.has_capability("IDLE")) {
+            idle = ctx.start_idle(tx, stop);
         }
+        wake = next_wake(rx, failures);
+    }
+    idle
+}
+
+fn next_wake(rx: &Receiver<Wake>, failures: u32) -> Wake {
+    let wait = if failures == 0 {
+        POLL
+    } else {
+        backoff(failures)
+    };
+    match rx.recv_timeout(wait) {
+        Ok(Wake::Stop) | Err(RecvTimeoutError::Disconnected) => Wake::Stop,
+        Ok(wake) => rx.try_iter().fold(wake, Wake::merge),
+        Err(RecvTimeoutError::Timeout) => Wake::All,
     }
 }
 
@@ -265,10 +275,8 @@ fn pass(
         {
             continue;
         }
-        match sync_folder(c, r, &job, &Run::Real(host)) {
-            Ok(_) => {}
-            Err(FolderError::Folder(e)) => errors.push(format!("{}: {e}", job.server)),
-            Err(FolderError::Net(e)) => return Err(format!("{}: {e}", job.server)),
+        if let FolderResult::Failed { folder, error } = run_job(c, r, job, &Run::Real(host))? {
+            errors.push(format!("{folder}: {error}"));
         }
     }
     Ok(errors)
@@ -323,18 +331,9 @@ fn backoff(failures: u32) -> Duration {
         .min(BACKOFF_MAX)
 }
 
-fn status(name: &str, state: &str, error: Option<String>, last: Option<i64>) -> AccountStatus {
-    AccountStatus {
-        name: name.to_owned(),
-        state: state.to_owned(),
-        error,
-        last,
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{FolderJob, backoff, pass_order};
+    use super::{FolderJob, Wake, backoff, next_wake, pass_order};
     use std::time::Duration;
 
     #[test]
@@ -359,6 +358,16 @@ mod tests {
             order,
             vec!["INBOX", "Archive", "[Gmail]/All Mail", "[Gmail]/Spam"]
         );
+    }
+
+    #[test]
+    fn queued_stop_and_disconnect_both_end_backoff() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        tx.send(Wake::Folder("Sent".into())).expect("folder");
+        tx.send(Wake::Stop).expect("stop");
+        assert_eq!(next_wake(&rx, 4), Wake::Stop);
+        drop(tx);
+        assert_eq!(next_wake(&rx, 4), Wake::Stop);
     }
 
     #[test]

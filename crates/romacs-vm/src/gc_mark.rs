@@ -175,24 +175,6 @@ impl Grave {
         use data::Object::{Bignum, BoolVector, Bytes, Float, Free, RawString, Record, String, Vector};
         matches!(object, Free | Float(_) | Bignum(_) | String(_) | RawString(_) | Vector(_) | Record(_) | Bytes(..) | BoolVector(_))
     }
-    /// What OBJECT, which `takes`, leaves to drop.
-    fn of(object: data::Object) -> Option<Self> {
-        use data::Object::{Bignum, BoolVector, Bytes, Float, Free, RawString, Record, String, Vector};
-        match object {
-            Free | Float(_) => None,
-            Bignum(n) => Some(Self::Bignum(n)),
-            String(s) | RawString(s) => Some(Self::String(s)),
-            Vector(v) | Record(v) => Some(Self::Values(v)),
-            Bytes(b) => Some(Self::Bytes(b)),
-            BoolVector(b) => Some(Self::Bits(b)),
-            other => {
-                // Not dropped here: off the collecting thread, it could free an
-                // `Rc' that thread holds.
-                std::mem::forget(other);
-                unreachable!("a kind `Grave::takes' refuses")
-            }
-        }
-    }
 }
 
 /// All a mark's threads read of the VM. Shared borrows of `Sync' fields, so
@@ -276,6 +258,36 @@ impl Worker {
     pub(super) fn keep_strings(&mut self, room: usize) {
         self.string_room = room;
     }
+
+    /// Take only storage a sweep worker can drop. Leave everything with
+    /// side effects in place for the collecting thread.
+    #[inline]
+    fn sweep_object(&mut self, i: usize, object: &mut data::Object, defer: bool, kept: &mut Dead) {
+        use data::Object::{Bignum, BoolVector, Bytes, Float, Free, RawString, Record, String, Vector};
+        if !Grave::takes(object) { return kept.push(i); }
+        let grave = match std::mem::replace(object, Free) {
+            Free | Float(_) => return,
+            Bignum(n) => Grave::Bignum(n),
+            String(mut s) | RawString(mut s) => {
+                if self.strings.len() < self.string_room && s.reusable() {
+                    return self.strings.push(s);
+                }
+                // Drop counted properties before sweep reuses the values
+                // they name. A grave's memory can outlive the next mark.
+                if !s.properties.is_absent() { s.properties = data::StringProperties::default(); }
+                Grave::String(s)
+            }
+            Vector(v) | Record(v) => Grave::Values(v),
+            Bytes(b) => Grave::Bytes(b),
+            BoolVector(b) => Grave::Bits(b),
+            other => {
+                *object = other;
+                unreachable!("a kind Grave::takes refuses")
+            }
+        };
+        if defer { self.graves.push(grave); }
+    }
+
     /// The boxes kept.
     pub(super) fn kept_strings(&mut self) -> data::KeptStrings {
         std::mem::take(&mut self.strings)
@@ -625,15 +637,21 @@ impl Marking {
     /// Trace all there is, the coordinator's part, running SERIAL on each
     /// entry handed to it, and asking KEY after each POLL units of its work.
     /// False when KEY said to stop, nothing being held but what W keeps.
-    pub(super) fn round(&self, view: &MarkView<'_>, w: &mut Worker, poll: usize, serial: &mut dyn FnMut(Handed<'_>, &mut Vec<Value>), key: &mut dyn FnMut() -> bool) -> bool {
+    pub(super) fn round(&self, view: &MarkView<'_>, w: &mut Worker, poll: usize,
+                        serial: &mut impl FnMut(Handed<'_>, &mut Vec<Value>, &mut dyn FnMut() -> bool) -> bool,
+                        key: &mut dyn FnMut() -> bool) -> bool {
         let slice = if self.n > 1 { CHUNK } else { poll };
-        let (mut done, mut waits) = (0, 0);
+        let mut waits = 0;
+        let mut due = crate::gc::poll_after(poll, key);
         loop {
             let batch = std::mem::take(&mut *self.serial.lock().unwrap());
             #[cfg(test)]
             if let Some(hook) = self.after_take.lock().unwrap().take() { hook(self); }
             let handed = !batch.is_empty();
-            for value in batch { serial(Handed { objects: &self.objects, value }, &mut w.stack); }
+            for value in batch {
+                let handed = Handed { objects: &self.objects, value };
+                if !serial(handed, &mut w.stack, &mut || due(1)) || due(1) { return false; }
+            }
             let worked = if !w.stack.is_empty() || !w.code.is_empty() {
                 let left = self.drain(view, w, slice);
                 self.hand_over(w);
@@ -647,18 +665,14 @@ impl Marking {
                 // what is in the queue now is all there will be.
                 if !handed && self.drained() && self.serial.lock().unwrap().is_empty() { return true; }
                 // A key press is looked for while the other threads work too.
-                if self.n > 1 && key() { return false; }
+                if self.n > 1 && due(poll) { return false; }
                 // What it waits for: a chunk, a hand-over, or the last chunk's end.
                 // HOST(pure): waits on a thread of this process, no outside peer (rule 5)
                 self.wait(&mut waits, || !self.queue.is_empty() || !self.serial.lock().unwrap().is_empty() || self.drained());
                 continue;
             };
             waits = 0;
-            done += worked;
-            if done >= poll {
-                done = 0;
-                if key() { return false; }
-            }
+            if due(worked) { return false; }
         }
     }
     /// Whether VM's tables are as this found them (`RawTable::holds`): the
@@ -715,17 +729,7 @@ impl Marking {
                 1 => self.closures.sweep_range(range, self.verify, |_, c| *c = Closure { function: usize::MAX, captures: vec![], metadata: vec![], document: dead }),
                 2 => self.cells.sweep_range(range, self.verify, |_, cell| *cell = dead),
                 _ => self.objects.sweep_range(range, self.verify, |i, object| {
-                    let keep = match &*object {
-                        data::Object::String(s) | data::Object::RawString(s) => w.strings.len() < w.string_room && s.reusable(),
-                        other if !Grave::takes(other) => return kept.push(i),
-                        _ => false,
-                    };
-                    if keep && let data::Object::String(s) | data::Object::RawString(s) = std::mem::replace(object, data::Object::Free) {
-                        return w.strings.push(s);
-                    }
-                    if let Some(grave) = Grave::of(std::mem::replace(object, data::Object::Free)) && defer {
-                        w.graves.push(grave);
-                    }
+                    w.sweep_object(i, object, defer, &mut kept);
                 }),
             }
         };
@@ -784,6 +788,36 @@ pub(crate) mod test {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_owned_payloads_wait_for_the_dropper() {
+        use data::{LispString, Object};
+        for defer in [true, false] {
+            let mut worker = Worker::default();
+            worker.keep_strings(1);
+            let mut kept = Dead::default();
+            let mut objects = [
+                Object::Float(1.0), Object::Free, Object::SyntaxTable(std::collections::BTreeMap::new()),
+                Object::RawString(Box::new(LispString::new("x"))),
+                Object::String(Box::new(LispString::new("y"))),
+                Object::Vector(vec![Value::NIL]),
+            ];
+            for (i, object) in objects.iter_mut().enumerate() {
+                worker.sweep_object(i, object, defer, &mut kept);
+            }
+            assert!(kept.iter().eq([2]));
+            assert!(matches!(objects[2], Object::SyntaxTable(_)));
+            for i in [0, 1, 3, 4, 5] { assert!(matches!(objects[i], Object::Free)); }
+            assert_eq!(worker.strings.len(), 1);
+            assert_eq!(worker.strings[0].as_str(), "x");
+            if defer {
+                assert!(matches!(worker.graves.as_slice(), [super::Grave::String(s), super::Grave::Values(v)]
+                    if s.as_str() == "y" && v.as_slice() == [Value::NIL]));
+            } else {
+                assert!(worker.graves.is_empty());
+            }
+        }
+    }
+
     /// A hand-over that lands while the coordinator is taking the last one
     /// must still reach it: a lost one leaves a claimed entry's children
     /// untraced, to be swept while reachable.
@@ -804,7 +838,7 @@ mod tests {
             marking.hand_over(&mut worker);
         }));
         let mut seen = Vec::new();
-        assert!(marking.round(&view, &mut own, usize::MAX, &mut |handed, _| seen.push(handed.value()), &mut || false));
+        assert!(marking.round(&view, &mut own, usize::MAX, &mut |handed, _, _| { seen.push(handed.value()); true }, &mut || false));
         assert_eq!(seen, [first, second], "every entry handed over reached the coordinator");
     }
 
@@ -853,7 +887,7 @@ mod tests {
                 outstanding.fetch_sub(1, Ordering::AcqRel);
             });
             let mut own = Worker::default();
-            let found = !marking.round(&view, &mut own, usize::MAX, &mut |_, _| {}, &mut || true);
+            let found = !marking.round(&view, &mut own, usize::MAX, &mut |_, _, _| true, &mut || true);
             let _ = ended.send(());
             found
         });
@@ -1043,6 +1077,51 @@ mod tests {
         vm.eval_source_raw("(garbage-collect)").unwrap();
         let whole = vm.eval_source_raw("(let ((n 0) (at pk-tenants) (tenant (make-string 64 ?t))) (while at (when (equal (car at) tenant) (setq n (1+ n))) (setq at (cdr at))) n)").unwrap();
         assert_eq!(whole.as_integer().unwrap(), N);
+    }
+
+    /// A delayed drop must never turn a dead string's property into an
+    /// external root. Its cons can already belong to a different object.
+    #[test]
+    fn a_held_grave_leaves_no_stale_property_root() {
+        struct Release;
+        impl Drop for Release {
+            fn drop(&mut self) { test::release_graves(); }
+        }
+        let _alone = test::alone();
+
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        vm.set_gc_threads(4);
+        vm.set_gc_verify(false);
+        vm.set_gc_stress(0);
+        vm.collect_garbage();
+        let initial = vm.store_pool.live_slots();
+        vm.eval_source_raw("(defvar gp-strs
+            (let ((i 0) all) (while (< i 20000)
+              (let ((s (make-string 1 ?s)))
+                (put-text-property 0 1 'gp (list i 'v) s)
+                (setq all (cons s all) i (1+ i)))) all))
+            (defvar gp-above (list 'above))").unwrap();
+        vm.collect_garbage();
+        assert_eq!(vm.store_pool.live_slots(), initial + 20_000);
+
+        let _release = Release;
+        test::HOLD_GRAVES.store(true, Ordering::Release);
+        vm.eval_source_raw("(setq gp-strs nil)").unwrap();
+        vm.collect_garbage();
+        let held: usize = test::GRAVES.lock().unwrap().iter().map(Vec::len).sum();
+        assert!(held > 0);
+        assert_eq!(vm.store_pool.live_slots(), initial);
+
+        vm.eval_source_raw("(defvar gp-w (make-hash-table :test 'eq :weakness 'key))
+            (let ((i 0)) (while (< i 80000) (puthash (cons i i) t gp-w) (setq i (1+ i))))").unwrap();
+        vm.collect_garbage();
+        let kept = vm.eval_source_raw("(hash-table-count gp-w)").unwrap().as_integer().unwrap();
+        assert_eq!(kept, 0);
+        vm.eval_source_raw("(setq gp-above nil)").unwrap();
+        vm.collect_compacting();
+        vm.collect_garbage();
+        assert_eq!(vm.store_pool.live_slots(), initial);
     }
 
     /// One thread and four tell the same story, under forced scheduling.

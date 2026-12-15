@@ -43,10 +43,12 @@
 (defun romacs-agent-api--matching (value of-session of-row)
   "The ids of the sessions, loaded or recorded, with VALUE: OF-SESSION
 of a loaded record, OF-ROW of a row on disk.  No summary is made."
-  (nconc (cl-loop for session being the hash-values of romacs-agent--sessions
-                  when (equal (funcall of-session session) value) collect (romacs-agent-id session))
-         (cl-loop for row in (romacs-agent-index-unloaded)
-                  when (equal (funcall of-row row) value) collect (car row))))
+  (let ((rows (romacs-agent-index-unloaded)))
+    ;; The loaded read after the rows, whose scan may wait.
+    (nconc (cl-loop for session being the hash-values of romacs-agent--sessions
+                    when (equal (funcall of-session session) value) collect (romacs-agent-id session))
+           (cl-loop for row in rows
+                    when (equal (funcall of-row row) value) collect (car row)))))
 
 (defun romacs-agent-api--one (name ids what)
   "The one of IDS that NAME, a WHAT, matched, nil for none; a `user-error'

@@ -4,13 +4,22 @@
 use super::{KeptSymbols, Lap, MarkFor, MarkState, Marked, MarkedSet, Phase, traced};
 #[cfg(test)]
 use super::{shares_nodes, shares_storage};
-use crate::{HashSet, Value, VariableRedirect, Vm, char_table, data, gc_mark, hash, source_cache, threaded};
+use crate::{Value, VariableRedirect, Vm, char_table, data, gc_mark, hash, source_cache, threaded};
 use std::sync::atomic::AtomicBool;
 
 /// Values an idle collection marks between its looks for a key press
 /// (`Vm::collect_marked`): well under a millisecond of marking in memory,
 /// and few enough page faults where the system swapped the heap out.
 const KEY_POLL: usize = 2_048;
+
+impl Marked {
+    fn new(marking: gc_mark::Marking, own: gc_mark::Worker, doomed: Vec<Value>,
+           code_marks: Vec<AtomicBool>, state: MarkState) -> Self {
+        let code_marks = code_marks.into_iter().map(AtomicBool::into_inner).collect();
+        let payload = marking.marked_payload(&own);
+        Self { marking, own, doomed, code_marks, payload, state }
+    }
+}
 
 impl Vm {
     /// A mark twin's mark (phoenix M2), in a process forked for it: the
@@ -62,11 +71,16 @@ impl Vm {
             let changed = this.functions.changed().filter(|_| minor);
             this.lowered_roots(changed, &mut |v| if traced(v, in_obarray) { pending.push(v) });
             let mut key_pending = || host.as_mut().is_some_and(|host| host.key_pending());
+            let mut properties = !minor;
             loop {
                 own.add(&mut pending);
                 let drained = marking.round(&view, &mut own, KEY_POLL,
-                    &mut |handed, pending| this.mark_serial(handed, in_obarray, pending, &mut state), &mut key_pending);
+                    &mut |handed, pending, stop| this.mark_serial(handed, in_obarray, pending, &mut state, stop), &mut key_pending);
                 if !drained { return false; }
+                if std::mem::take(&mut properties) {
+                    if !this.complete_store_roots(&state, &mut pending, &mut key_pending) { return false; }
+                    if !pending.is_empty() { continue; }
+                }
                 // As garbage_collect: undo lists, then finalizers, then weak
                 // tables. A buffer one of those reaches comes back here.
                 if !state.undo_owners.is_empty() {
@@ -86,14 +100,11 @@ impl Vm {
         if until_key { self.ui.with(|ui| ui.host_input = host); }
         self.lambda_lists = lists;
         let finished = finished.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-        if !finished { return None; }
-        let code_marks = code_marks.into_iter().map(AtomicBool::into_inner).collect();
-        let payload = marking.marked_payload(&own);
-        Some(Marked { marking, own, doomed, code_marks, payload, state })
+        finished.then(|| Marked::new(marking, own, doomed, code_marks, state))
     }
     /// A minor starts with all functions marked, except those written
-    /// since the last collection. A full mark starts from live requests
-    /// (only permanent ones at rest) and the source cache.
+    /// since the last collection. A full mark starts from what no Value
+    /// reaches (`code_pins`) and the source cache.
     fn code_roots(&mut self, minor: bool, values: &mut Vec<Value>) -> (Vec<usize>, Vec<AtomicBool>) {
         let mut marks: Vec<AtomicBool> = self.functions.iter().map(|_| minor.into()).collect();
         if minor {
@@ -103,10 +114,7 @@ impl Vm {
             }
             return (changed.to_vec(), marks);
         }
-        let active = !self.mutator.stack.at_rest() || !self.owner_turns.none_parked();
-        let mut pending: Vec<_> = self.request_code.live.iter().enumerate()
-            .filter_map(|(id, &live)| (live && (active || self.request_code.permanent[id])).then_some(id))
-            .collect();
+        let mut pending = self.code_pins();
         self.source_code_roots(&mut pending);
         // A minor already treats the whole image as old.
         self.image_roots(values, &mut pending, &mut marks);
@@ -132,10 +140,10 @@ impl Vm {
         let mut pending: Vec<Value> = roots.iter().copied().filter(keep).collect();
         pending.extend_from_slice(&self.mutator.external_roots);
         pending.extend(self.mutator.parked_bases.iter().flatten());
-        for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.all_mut().flat_map(|turn| &mut turn.rest.suspended)) {
+        for engine in self.owner_turns.suspended_mut(&mut self.mutator_rest) {
             engine.visit_state_values(&mut |v| if keep(v) { pending.push(*v) });
         }
-        self.visit_turn_roots(&mut |v| if keep(v) { pending.push(*v) });
+        self.owner_turns.visit_roots(&mut |v| if keep(v) { pending.push(*v) });
         pending.extend(self.aftermath.doomed());
         // The slots' names are read with the slots; nil's and t's have none.
         pending.extend(self.slots.constant_names.iter().copied().filter(|v| keep(v)));
@@ -152,46 +160,26 @@ impl Vm {
         self.mutator.backtrace.visit_values(&mut |v| if keep(v) { pending.push(*v) });
         self.profiler.visit_values(&mut |v| if keep(v) { pending.push(*v) });
         self.visit_runtime_tables(&mut |v| if keep(v) { pending.push(*v) });
-        pending.extend_from_slice(&self.standard_case_tables);
+        pending.extend_from_slice(self.standard_cases.roots());
         pending.push(self.mutator.command_point.1);
         self.charsets.trace(&mut pending);
         if minor {
             self.store_pool.mark_minor_roots(&mut pending);
-        } else {
-            self.mark_external_store_roots(&mut pending);
         }
         self.binding_roots(&mut pending);
         pending
     }
-    /// Push `StorePool` roots held outside `vm.objects` buffers (`counts > vm_owned`)
-    /// so external handles stay live while unreachable in-heap buffer cycles collect.
-    pub(crate) fn mark_external_store_roots(&self, pending: &mut Vec<Value>) {
-        if self.store_pool.allocated_slots() == 0 {
-            return;
-        }
-        let mut seen = HashSet::default();
-        let mut vm_owned = Vec::new();
-        for i in 0..self.objects.len() {
-            match self.objects.get(i) {
-                Some(data::Object::Buffer(b)) if b.base == Value::NIL => {
-                    self.store_pool.count_runs_handles(b.store().props(), &mut seen, &mut vm_owned);
-                }
-                Some(data::Object::ByteBuffer(b)) => {
-                    self.store_pool.count_runs_handles(b.store().props(), &mut seen, &mut vm_owned);
-                    if let Some(h) = &b.held {
-                        self.store_pool.count_runs_handles(h.store().props(), &mut seen, &mut vm_owned);
-                    }
-                    if let Some(m) = b.shown() {
-                        self.store_pool.count_runs_handles(m.store().props(), &mut seen, &mut vm_owned);
-                    }
-                }
-                Some(data::Object::String(s) | data::Object::RawString(s)) => {
-                    self.store_pool.count_runs_handles(s.properties.runs(), &mut seen, &mut vm_owned);
-                }
-                _ => {}
-            }
-        }
-        self.store_pool.mark_external_roots(&vm_owned, pending);
+    /// Once the crew drains, every live object's properties are traced.
+    /// Count owners only for values still missing, before undo and weak roots.
+    fn complete_store_roots(&self, state: &MarkState, pending: &mut Vec<Value>,
+                            key: impl FnMut() -> bool) -> bool {
+        let mut due = super::poll_after(KEY_POLL, key);
+        self.external_store_roots(pending,
+            |v| self.survives(&state.obarray_symbols_live, &state.region_marks, v),
+            // Verification must count even the handles of live objects.
+            // Treating an overlooked property as an external root would
+            // hide a missing trace from the independent marker.
+            |i| !self.gc.stress.verify && self.objects.marked(i), || due(1)).is_some()
     }
     /// Start with the executable image, the regions and symbols a minor
     /// keeps, and the char-table nodes held by traversal cursors.
@@ -213,8 +201,7 @@ impl Vm {
         state
     }
     pub(super) fn retained_lowered_code(&self) -> usize {
-        let engines = self.mutator_rest.suspended.iter()
-            .chain(self.owner_turns.all().flat_map(|turn| &turn.rest.suspended));
+        let engines = self.owner_turns.suspended(&self.mutator_rest);
         self.programs().map(threaded::Program::code_len).sum::<usize>()
             + engines.map(threaded::Suspended::code_len).sum::<usize>()
     }
@@ -223,7 +210,7 @@ impl Vm {
     /// minor (CHANGED given) reads lowered code as it reads functions, that
     /// of the changed alone (`Suspended::minor_values`).
     fn lowered_roots(&self, changed: Option<&[usize]>, value: &mut impl FnMut(Value)) {
-        for engine in self.mutator_rest.suspended.iter().chain(self.owner_turns.all().flat_map(|turn| &turn.rest.suspended)) {
+        for engine in self.owner_turns.suspended(&self.mutator_rest) {
             match changed {
                 None => engine.code_values(value),
                 Some(changed) => engine.minor_values(changed, value),
@@ -325,7 +312,8 @@ impl Vm {
     /// What the workers hand back, claimed: the kinds with `&mut` visitors,
     /// symbols of an obarray of their own, and frozen values. Only the entry
     /// is written, through HANDED, beside the workers' reads of others.
-    fn mark_serial(&self, handed: gc_mark::Handed<'_>, in_obarray: &[bool], pending: &mut Vec<Value>, state: &mut MarkState) {
+    fn mark_serial(&self, handed: gc_mark::Handed<'_>, in_obarray: &[bool], pending: &mut Vec<Value>, state: &mut MarkState,
+                   stop: &mut dyn FnMut() -> bool) -> bool {
         let v = handed.value();
         if v.tag() == 7 {
             let slot = v.payload() - 1;
@@ -336,7 +324,7 @@ impl Vm {
                     pending.push(Value::reference(target + 1, 7));
                 }
             }
-            return;
+            return true;
         }
         // A frozen value marks its region, whose symbols are then roots;
         // the region's own values are never traced (`frozen.rs`).
@@ -345,12 +333,12 @@ impl Vm {
             if id != 0 && !std::mem::replace(&mut state.region_marks[id], true) {
                 pending.extend_from_slice(self.regions.symbols(id));
             }
-            return;
+            return true;
         }
         let i = v.payload() - 1;
-        state.trace_object(i, handed.object(), &self.store_pool, &self.world_image, |value| {
+        state.trace_object(i, handed.object(), &self.store_pool, &self.world_image, stop, |value| {
             if traced(value, in_obarray) { pending.push(value); }
-        });
+        })
     }
 }
 
@@ -365,7 +353,7 @@ impl MarkState {
     /// The coordinator owns these entries. Only values that pass the
     /// caller's tracing predicate go back to the workers.
     fn trace_object(&mut self, i: usize, object: &mut data::Object, pool: &crate::store_val::StorePool,
-                    image: &crate::gc_image::WorldImage, mut push: impl FnMut(Value)) {
+                    image: &crate::gc_image::WorldImage, stop: &mut dyn FnMut() -> bool, mut push: impl FnMut(Value)) -> bool {
         #[cfg(test)]
         { self.holders_read[usize::from(shares_nodes(object))] += usize::from(shares_storage(object)); }
         let mut visit = |v: &mut Value| push(*v);
@@ -387,18 +375,18 @@ impl MarkState {
                 let weak = self.weak_undo(i, t.owns_undo_list());
                 t.visit_values_but(weak, &mut visit);
                 if self.whole && t.base == Value::NIL {
-                    pool.trace_runs_props(t.store().props(), t.has_uninterned_key, push);
+                    return pool.trace_runs_props(t.store().props(), t.has_uninterned_key, stop, push);
                 }
             }
             data::Object::ByteBuffer(t) => {
                 let weak = self.weak_undo(i, t.owns_undo_list());
                 t.visit_values_but(weak, &mut visit);
-                if self.whole { pool.trace_byte_buffer_props(t, push); }
+                if self.whole { return pool.trace_byte_buffer_props(t, stop, push); }
             }
             data::Object::Marker(m) => m.visit_values(&mut visit),
             data::Object::Overlay(o) => o.visit_values(&mut visit),
             data::Object::String(s) | data::Object::RawString(s) => {
-                if self.whole { pool.trace_runs_props(s.properties.runs(), s.properties.has_uninterned_key(), push); }
+                if self.whole { return pool.trace_runs_props(s.properties.runs(), s.properties.has_uninterned_key(), stop, push); }
             }
             // A strong table the workers trace (`gc_mark::Seen::Table`).
             data::Object::HashTable(t) => {
@@ -407,5 +395,6 @@ impl MarkState {
             }
             _ => unreachable!("a kind the workers trace"),
         }
+        true
     }
 }

@@ -385,6 +385,23 @@ raised: each sent field as it held it, the last of them marked :last."
             (should (equal (plist-get worker :title) "audit"))))
       (when romacs-agent-ui--children-timer (cancel-timer romacs-agent-ui--children-timer)))))
 
+(ert-deftest romacs-agent-wire-claude-tool-results-do-not-start-turns ()
+  (let* ((session (romacs-agent--make :id "w" :harness 'claude))
+         (notice "<task-notification><summary>done</summary></task-notification>")
+         (text (romacs-mcp--object "type" "text" "text" notice))
+         (result (romacs-mcp--object "type" "tool_result" "tool_use_id" "call" "is_error" t
+                                     "content" "<tool_use_error>failed</tool_use_error>"))
+         (message (romacs-mcp--object "content" (vector text result)))
+         (line (romacs-mcp--object "type" "user" "uuid" "turn" "message" message))
+         (tool '(:type tool :state failed :id "call" :output "failed" :parent nil)))
+    (should (equal (romacs-agent--decode-driver-record session 'out line)
+                   (list (list :type 'status :text notice :parent nil) tool)))
+    (should (equal (romacs-agent-claude-history--events (list line)) (list tool)))
+    (puthash "content" (vector text) message)
+    (let ((event (car (romacs-agent-claude-history--events (list line)))))
+      (should (eq (plist-get event :type) 'arrival))
+      (should (equal (plist-get event :uuid) "turn")))))
+
 (ert-deftest romacs-agent-wire-claude-speed-belongs-to-the-main-message ()
   (let* ((usage (romacs-mcp--object "speed" "fast" "service_tier" "standard"))
          (message (romacs-mcp--object "id" "m" "usage" usage "content" [])))

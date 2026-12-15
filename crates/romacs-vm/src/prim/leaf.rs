@@ -15,6 +15,14 @@ impl<'a> Leaf<'a> {
     pub(crate) fn new(vm: &'a mut Vm) -> Self {
         Leaf { vm }
     }
+    /// The engine refused the continuation. Dropping closes an open
+    /// pipe. A browser request also has to be withdrawn from its peer.
+    pub(crate) fn abandon_wait(&mut self) {
+        if let Some(super::PendingIo::Browser(wait)) = self.vm.mutator_rest.pending_io.take().as_deref() {
+            wait.retire(self.vm);
+        }
+    }
+
     /// A `Step::Call` Vec holding VALUES, an emptied one reused when the
     /// engine handed one back (`MutatorRest::step_vecs`): a call from a
     /// hot native path allocates nothing.
@@ -107,6 +115,7 @@ mod display_elements;
 mod display_hosted;
 mod display_stats;
 mod document;
+mod job_wait;
 mod editor_mark;
 mod effects;
 mod eieio_slots;
@@ -205,7 +214,7 @@ pub(crate) use completion::{CompletionWalks, NativeSpec, OrderlessPass, Orderles
 pub(crate) use display_hosted::{Elements, FaceKey, Shown, ShownKind};
 pub(crate) use eieio_slots::SlotLayout;
 pub(crate) use face::{FaceKeys, FaceProps};
-pub(super) use fileio::io_text;
+pub(super) use fileio::{PreparedWrite, STALL_LIMIT, WriteCursor, io_text};
 pub(crate) use fileio::{metadata_modtime, visited_modtime_matches};
 pub(crate) use insert_rows::PrintedRows;
 pub(crate) use kind::Kind;

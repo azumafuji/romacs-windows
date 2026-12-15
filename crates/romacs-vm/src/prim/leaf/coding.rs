@@ -112,7 +112,7 @@ impl Pass {
     }
 }
 
-const UNSUPPORTED_CODING: &str = "VM2 string conversion for the ";
+const UNSUPPORTED_CODING: &str = "Romacs VM string conversion for the ";
 
 impl Fault {
     /// File insertion reports the system it selected instead of the coding type.

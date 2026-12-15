@@ -35,7 +35,7 @@ fn read_step(cx: &mut Leaf<'_>, id: u64) -> Step {
 /// The read, an escape from which ends the step's typing.
 const READ: Protect = protected(read, |cx, _, saved| {
     let vm = cx.vm_mut();
-    vm.reads.take_handoff();
+    if vm.reads.take_handoff() { vm.reads.prefix = None; }
     vm.typing_end(step_id(saved[0]), false);
     Ok(Step::Done(Value::NIL))
 });
@@ -46,7 +46,11 @@ fn read(cx: &mut Leaf<'_>, keys: Value, saved: &[Value]) -> Next {
     let id = step_id(saved[0]);
     let vm = cx.vm_mut();
     if vm.reads.take_handoff() && keys == Value::NIL {
-        let wait = Box::new(crate::quit::WaitRecord::prompt());
+        let wait = Box::new(if vm.reads.prefix.is_some() {
+            crate::quit::WaitRecord::prefix(vm.selected_root_id())
+        } else {
+            crate::quit::WaitRecord::prompt()
+        });
         return Ok(Step::Park { wait, then: resume_prompt, saved: cx.step_vec(saved) });
     }
     let (command, buffer, tick) = match resolve(vm, keys) {
@@ -71,6 +75,9 @@ fn read(cx: &mut Leaf<'_>, keys: Value, saved: &[Value]) -> Next {
 fn resume_prompt(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let id = step_id(saved[0]);
     let vm = cx.vm_mut();
+    // A resumed prefix must leave through the reader's sequence-end hooks,
+    // even if its window vanished or the host woke it for quit.
+    if vm.reads.prefix.is_some() { return Ok(read_step(cx, id)); }
     if let Err(fault) = vm.stop_at_wait().and_then(|()| vm.quit_fault()) {
         Leaf::new(vm).set_idle_since(None);
         vm.typing_end(id, false);
@@ -89,8 +96,13 @@ fn resume_prompt(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 
 fn prompt_read(vm: &mut Vm, at: usize) {
     if at != 0 { return; }
-    vm.reads.prompt = if !vm.owner_turns.none_parked() && vm.owner_turns.owner.is_some()
-        && vm.host_parks() && vm.may_park() && vm.mutator.window_configs == 0
+    vm.reads.prompt = if vm.reads.prefix.is_some() {
+        super::stream::Prompt::Peer
+    } else if vm.owner_turns.none_parked() {
+        super::stream::Prompt::Ordinary
+    } else if vm.owner_turns.owner.is_none() && vm.blocked_prompt().is_some() && vm.may_park() {
+        super::stream::Prompt::Peer
+    } else if vm.owner_turns.owner.is_some() && vm.parked_prompt().is_none() && vm.host_parks() && vm.may_park() && vm.mutator.window_configs == 0
         && get(vm, Known::RomacsMinibufLevel).integer_value() == Some(1)
         && get(vm, Known::RomacsCommandLoopLevel).integer_value() == Some(0)
         && get(vm, Known::ExecutingKbdMacro) == Value::NIL {

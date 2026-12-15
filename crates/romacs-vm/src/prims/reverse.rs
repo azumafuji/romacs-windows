@@ -1,6 +1,6 @@
 //! GNU Freverse at the held GNU pin.
 use super::{Fault, Leaf, Out, Value};
-use crate::annotations::TailWalk;
+use crate::tails::TailWalk;
 
 // Leaf allocation cannot collect or call Lisp. The copied values and GNU's
 // cycle witness stay valid until the engine publishes the result or fault.

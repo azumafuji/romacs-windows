@@ -29,10 +29,17 @@
 
 (defun romacs-key-hint--maps ()
   "The current buffer's own keymaps, in precedence order."
-  (delq nil (append (current-minor-mode-maps) (list (current-local-map) (current-global-map)))))
+  (let ((local (current-local-map)) (global (current-global-map)))
+    (nconc (current-minor-mode-maps)
+           (if local (list local global) (list global)))))
 
-(defun romacs-key-hint--cached (key make)
-  "The hint cached under KEY in this buffer, else MAKE's value, cached."
+(defvar-local romacs-key-hint--generation 0
+  "Revision of this buffer's hint cache.")
+
+(defun romacs-key-hint-generation ()
+  "Return this buffer's key hint revision.
+A view that caches hints can compare this number between updates.
+It changes when a key is rebound or a different set of maps is active."
   (let ((generation (romacs--keymap-generation))
         (maps (romacs-key-hint--maps)))
     (unless (and (eql (car romacs-key-hint--kept) generation)
@@ -40,9 +47,15 @@
                    (while (and kept now (eq (car kept) (car now)))
                      (setq kept (cdr kept) now (cdr now)))
                    (not (or kept now))))
-      (setq romacs-key-hint--kept (cons generation (cons maps (make-hash-table :test 'equal)))))
-    (let ((table (cdr (cdr romacs-key-hint--kept))))
-      (or (gethash key table) (puthash key (funcall make) table)))))
+      (setq romacs-key-hint--kept (cons generation (cons maps (make-hash-table :test 'equal)))
+            romacs-key-hint--generation (1+ romacs-key-hint--generation)))
+    romacs-key-hint--generation))
+
+(defun romacs-key-hint--cached (key make)
+  "The hint cached under KEY in this buffer, else MAKE's value, cached."
+  (romacs-key-hint-generation)
+  (let ((table (cdr (cdr romacs-key-hint--kept))))
+    (or (gethash key table) (puthash key (funcall make) table))))
 
 (defun romacs-key-hint--typed-p (key)
   "Whether KEY is typed on a keyboard: no menu, bar, remap or mouse event."

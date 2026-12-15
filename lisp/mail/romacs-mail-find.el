@@ -388,6 +388,24 @@ or \"...\" while that is asked."
   "The first word of the first of AUTHORS (as the daemon joins them)."
   (or (car (split-string (car (split-string authors "," t)) "[ \t]" t)) ""))
 
+;;; Search and tree rows
+
+(defun romacs-mail-find-secondary-mark (tags &optional attachments)
+  "Return the highest priority state mark for TAGS and ATTACHMENTS count."
+  (cond ((member "spam" tags) (romacs-mail-icon 'mail-spam 'romacs-mail-spam-mark))
+        ((member "flagged" tags) (romacs-mail-icon 'mail-flag 'romacs-mail-flag-mark))
+        ((or (and (integerp attachments) (> attachments 0)) (member "attachment" tags))
+         (romacs-mail-icon 'mail-attach 'romacs-mail-attach-mark))
+        ((member "replied" tags) (romacs-mail-glyph 'replied 'romacs-mail-replied-mark))))
+
+(defun romacs-mail-find-subject (subject unread)
+  "Style SUBJECT for a thread or message according to UNREAD."
+  (propertize subject 'face (if unread 'romacs-mail-subject-unread 'romacs-mail-subject)))
+
+(defun romacs-mail-find-chips-pad (width &optional spaces)
+  "Align WIDTH columns of chips to the right, with SPACES fallback spaces."
+  (propertize (make-string (or spaces 1) ?\s) 'display `(space :align-to (- right ,(1+ width)))))
+
 ;;; Hit lines
 
 (defun romacs-mail-find-hit-text (hit face)

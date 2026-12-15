@@ -48,6 +48,8 @@ fn numeric_specs_answer_gnu_sixteen_bit_channels() {
     assert_eq!(x11_color_spec_16bit(b"#fff"), Some((65535, 65535, 65535)));
     assert_eq!(x11_color_spec_16bit(b"#f00"), Some((65535, 0, 0)));
     assert_eq!(x11_color_spec_16bit(b"#abc"), Some((43690, 48059, 52428)));
+    assert_eq!(x11_color_spec_16bit(b"#abcdef012"), Some((43978, 57085, 288)));
+    assert_eq!(x11_color_spec_16bit(b"#1234abCDffff"), Some((0x1234, 0xabcd, 0xffff)));
     assert_eq!(x11_color_spec_16bit(b"rgb:f/0/0"), Some((65535, 0, 0)));
     assert_eq!(
         x11_color_spec_16bit(b"rgb:abc/def/012"),
@@ -57,6 +59,9 @@ fn numeric_specs_answer_gnu_sixteen_bit_channels() {
     assert_eq!(x11_color_spec_16bit(b"rgbi:0.5/0/0"), Some((32768, 0, 0)));
     // Rejected forms, as GNU rejects them.
     assert_eq!(x11_color_spec_16bit(b"#abcd"), None);
+    assert_eq!(x11_color_spec_16bit(b"#123451234512345"), None);
+    assert_eq!(x11_color_spec_16bit(b"#00+100"), None);
+    assert_eq!(x11_color_spec_16bit(b"rgb:0/0/+f"), None);
     assert_eq!(x11_color_spec_16bit(b"rgb:ff/00"), None);
     // The UTF-8 bytes of a non-ASCII character, which GNU's byte walk rejects.
     assert_eq!(x11_color_spec_16bit(b"rgb:\xe3\x81\x82/0/0"), None);

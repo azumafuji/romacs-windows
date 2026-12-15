@@ -70,6 +70,23 @@ impl Drop for Guard {
     }
 }
 
+/// A file that holds every image decode while it exists
+/// (`ROMACS_TEST_IMAGE_HOLD`), removed when dropped, on every path.
+struct Hold(PathBuf);
+
+impl Hold {
+    fn new(path: PathBuf) -> Self {
+        std::fs::write(&path, "").expect("image hold");
+        Self(path)
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 struct X11Keys {
     conn: RustConnection,
     screen: usize,
@@ -287,6 +304,9 @@ impl Session {
             .env("ROMACS_RESP_MODE", mode)
             .stdout(file.try_clone().expect("clone log"))
             .stderr(file);
+        if mode.starts_with("journey-image") {
+            cmd.env("ROMACS_TEST_IMAGE_HOLD", root.join("image-hold"));
+        }
         if let Some(bin) = probe_bin {
             let path = std::env::var("PATH").unwrap_or_default();
             cmd.env("PATH", format!("{}:{path}", bin.display()));
@@ -656,6 +676,7 @@ struct Journey {
     session: Session,
     seq: u64,
     eval: bool,
+    hold: Option<Hold>,
 }
 
 impl Journey {
@@ -701,7 +722,7 @@ impl Journey {
         let saved = self.step(&[Key::SaveBuffer], "journey-saved", &pane);
         check("save", &saved, &[("command", "save-buffer"), ("modified", "nil"), ("disk", "edited-orig-line|")]);
         assert_eq!(std::fs::read_to_string(target).expect("saved file"), "edited-orig-line\n");
-        self.step(&[], "journey-timer", &[("in_file", "t")]);
+        self.step(&[], "journey-timer", &[("in_file", "t"), ("parked", "t")]);
         self.step(&[Key::SwitchBuffer], "journey-switch-minibuf", &[]);
         self.step(&[Key::Text("resp")], "journey-switch-prefix", &[]);
         let returned = self.step(&[Key::Tab, Key::Return], "journey-returned", &pane);
@@ -719,8 +740,15 @@ impl Journey {
         }
         let a = s.wait_kv("a-result", Duration::from_secs(30));
         assert!(self.seq < kv_u64(&a, "a_seq"), "A finished before return #{}: {a:?}", self.seq);
-        check("A", &a, &[("outcome", if cancel { "quit" } else { "finished" }), ("b_selected_seen", "t"),
-                          ("selected_buf_in_a", "*resp-A*"), ("dyn_intact", "t"), ("buf_a_ok", "t")]);
+        if cancel && !self.eval {
+            // Quit unwinds A before it records what its body saw.
+            check("A", &a, &[("outcome", "quit"), ("error", "none"), ("cleanup_ran", "t"),
+                              ("dyn_in_cleanup", "in-a"), ("buf_in_cleanup", "*resp-A*")]);
+            s.send(Key::LetterZ);
+        } else {
+            check("A", &a, &[("outcome", if cancel { "quit" } else { "finished" }), ("b_selected_seen", "t"),
+                              ("selected_buf_in_a", "*resp-A*"), ("dyn_intact", "t"), ("buf_a_ok", "t")]);
+        }
         let result = if cancel { "nil" } else { "(1200000000)" };
         if self.eval {
             check("A", &a, &[("eval_cmd", "eval-expression"), ("values_after", result)]);
@@ -732,12 +760,17 @@ impl Journey {
             if cancel {
                 check("worker", &worker, &[("condition", "quit")]);
             }
-        } else {
+        } else if !cancel {
             check("A", &a, &[("error", "none")]);
         }
         s.send(Key::F8);
         let sync = s.wait_kv("sync-done", Duration::from_secs(10));
-        let text = if cancel { "A-init|z" } else if self.eval { "A-init|" } else { "A-init|A-begin|A-end|" };
+        let text = match (cancel, self.eval) {
+            (true, true) => "A-init|z",
+            (true, false) => "A-init|A-begin|z",
+            (false, true) => "A-init|",
+            (false, false) => "A-init|A-begin|A-end|",
+        };
         check("sync", &sync, &[("selected_buf", "*resp-A*"), ("same_win", "t"), ("one_win", "t"),
                               ("dyn_after", "outer"), ("quit_flag", "nil"), ("a_text", text),
                               ("quit_error_count", if cancel { "1" } else { "0" }),
@@ -745,6 +778,7 @@ impl Journey {
         if self.eval {
             check("sync", &sync, &[("values_after", result)]);
         }
+        self.hold = None;
         s.shutdown();
     }
 }
@@ -753,11 +787,32 @@ fn run_journey_case(mode: &str, start: fn(&Path) -> Option<(DisplaySession, Keys
     let Some(session) = Session::launch(mode, start) else { return };
     let target = session.root.join("journey/journey-target.txt");
     assert_eq!(std::fs::read_to_string(&target).expect("initial file"), "orig-line\n");
-    let mut journey = Journey { session, seq: 0, eval: mode.starts_with("journey-eval") };
+    let image = mode.starts_with("journey-image");
+    let hold = image.then(|| Hold::new(session.root.join("image-hold")));
+    let mut journey = Journey { session, seq: 0, eval: mode.starts_with("journey-eval"), hold };
+    let cancel = mode.ends_with("-quit");
     journey.start();
     journey.visit(&target);
-    journey.finish(mode == "journey-eval-quit");
+    let sized = journey.session.root.join("image-size");
+    if image {
+        assert!(journey.hold.as_ref().is_some_and(|hold| hold.0.exists()), "{mode}: hold gone before release");
+        assert!(!sized.exists() && !journey.session.root.join("a-result").exists(), "{mode}: image query answered while held");
+        if !cancel {
+            journey.hold = None;
+        }
+    }
+    journey.finish(cancel);
     assert_eq!(std::fs::read_to_string(target).expect("final file"), "edited-orig-line\n");
+    if image {
+        let size = std::fs::read_to_string(&sized).ok().map(|raw| parse_kv(&raw));
+        if cancel {
+            assert!(size.is_none(), "{mode}: quit image query answered: {size:?}");
+        } else {
+            let size = size.expect("image size");
+            check("image-size", &size, &[("size", "(40 . 24)")]);
+            assert!(journey.seq < kv_u64(&size, "seq"), "{mode}: answered before return #{}: {size:?}", journey.seq);
+        }
+    }
 }
 
 #[test]
@@ -888,4 +943,24 @@ fn x11_journey_eval_find_edit_save_return_while_a_busy() {
 #[test]
 fn x11_journey_eval_quit_after_return() {
     run_journey_case("journey-eval-quit", start_x11);
+}
+
+#[test]
+fn wayland_journey_image_size_held_then_released() {
+    run_journey_case("journey-image", start_wayland);
+}
+
+#[test]
+fn wayland_journey_image_size_quit_while_held() {
+    run_journey_case("journey-image-quit", start_wayland);
+}
+
+#[test]
+fn x11_journey_image_size_held_then_released() {
+    run_journey_case("journey-image", start_x11);
+}
+
+#[test]
+fn x11_journey_image_size_quit_while_held() {
+    run_journey_case("journey-image-quit", start_x11);
 }

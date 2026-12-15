@@ -330,7 +330,7 @@ fn cpu_attributes(cx: &mut Leaf<'_>, stat: &Stat, attrs: &mut Vec<(&'static str,
 #[cfg(target_os = "linux")]
 fn attribute_integer(n: impl TryInto<i64>) -> Out {
     Value::fixnum(n)
-        .ok_or_else(|| Fault::Error("VM2 process attribute requiring a bignum is unsupported".into()))
+        .ok_or_else(|| Fault::Error("Romacs VM process attribute requiring a bignum is unsupported".into()))
 }
 
 /// sysdep.c's Darwin branch of `system_process_attributes`, over the

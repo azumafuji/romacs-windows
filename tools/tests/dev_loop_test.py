@@ -7,6 +7,7 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -128,6 +129,28 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("PASS (selection only)", text)
         result, calls, text, _ = self.invoke(["--test", "absent"])
         self.assertEqual((result, calls), (1, []))
+
+    def test_stripped_shell_uses_literal_pins_but_keeps_an_explicit_override(self):
+        home = Path(self.cache.name)
+        config = home / ".config/environment.d/40-romacs-pins.conf"
+        config.parent.mkdir(parents=True)
+        config.write_text(f"ROMACS_TOOLCHAIN_BIN={home}/rust\nROMACS_NEXTEST_BIN={home}/nextest\n")
+        cargo = home / "rust/cargo"
+        cargo.parent.mkdir()
+        metadata = json.dumps({"packages": [package()], "workspace_members": ["small"]})
+        cargo.write_text('#!/bin/sh\n[ "$1" = metadata ] || exit 1\n'
+                         '[ "$PATH" = "$HOME/bin:$HOME/rust:$HOME/nextest" ] || exit 1\n'
+                         f"echo '{metadata}'\n")
+        cargo.chmod(0o755)
+        command = [sys.executable, "-IB", loop.__file__, "small", "--test", "regression", "--list"]
+        env = {"HOME": str(home), "PATH": str(home / "bin")}
+        listed = subprocess.run(command, cwd=home, env=env, text=True, capture_output=True)
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertIn("--test regression", listed.stdout)
+        missing = subprocess.run(command, cwd=home, env={**env, "ROMACS_TOOLCHAIN_BIN": str(home / "absent")},
+                                 text=True, capture_output=True)
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("No such file or directory: 'cargo'", missing.stderr)
 
     def test_ambient_rustflags_are_preserved(self):
         result, calls, _, _ = self.invoke(extra_env={"RUSTFLAGS": "-C opt-level=3"})

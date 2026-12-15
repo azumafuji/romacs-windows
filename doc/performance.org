@@ -220,6 +220,65 @@ that edits a buffer gets no automatic wait.  Ordinary =eval= keeps its
 usual behavior.  For larger jobs over actual buffer contents, use
 =isolate-spawn= with an immutable snapshot.
 
+* Writing a package that waits for work
+
+Keep the live buffer on the main VM.  For a large scan, take one
+snapshot, send it to a worker and check the result against the buffer
+you started with.  Here is a complete example for a package that caches
+the number of TODOs in the accessible part of a buffer.  The scan
+illustrates the handoff.  In practice, measure whether the work saved
+outweighs freezing the text and dispatching the job.  A package that
+also runs on GNU Emacs can test =(fboundp 'isolate-spawn)= and run the
+scan locally when workers are unavailable.
+
+#+begin_src emacs-lisp
+(defvar-local my-todo-count nil
+  "Number of literal TODO matches at the last successful scan.")
+
+(defun my-count-todos ()
+  "Scan the accessible text and return its TODO count, or nil if stale."
+  (let* ((source (current-buffer))
+         (snapshot (buffer-snapshot))
+         (job (isolate-spawn
+               '(lambda (text)
+                  (let ((case-fold-search nil) (start 0) (n 0))
+                    (while (string-match "TODO" text start)
+                      (setq start (match-end 0) n (1+ n)))
+                    n))
+               (snapshot-string snapshot))))
+    (unwind-protect
+        (let ((count (isolate-await job)))
+          (when (buffer-snapshot-current-p snapshot source)
+            (with-current-buffer source
+              (when (and (= (point-min) (snapshot-begin snapshot))
+                         (= (- (point-max) (point-min))
+                            (length (snapshot-string snapshot))))
+                (setq my-todo-count count)))))
+      (unless (isolate-future-done-p job)
+        (isolate-future-cancel job)))))
+#+end_src
+
+The quoted lambda gets all its input as an argument.  A worker can
+also run a named function from a library supplied with =:require=.
+A pooled worker started from a live image sees the definitions saved
+in that image.  Send any settings changed since then explicitly.
+Results arrive frozen.  Use an integer count directly.  Use =thaw=
+before mutating a returned list.
+
+The check rejects a dead buffer, changed text, a different major mode,
+an invalidated generation or a change to any recorded buffer-local
+setting (variables requested with =:locals=).  Narrowing can change
+without an edit, so the example checks the bounds too.  A scan that
+depends on text properties should capture them with =:properties t=
+and also compare =snapshot-tick= with
+=buffer-modified-tick=.  For a change outside those checks, call
+=buffer-snapshot-invalidate= when the package changes its settings.
+
+The cleanup cancels only this job if the wait exits early.  Worker
+errors propagate.  To impose a deadline, pass a timeout in seconds to
+=isolate-await= and handle =isolate-timeout= in the caller.  To see
+which turns are currently waiting, evaluate =(romacs-turn-waits)=.
+
 * Handing results to the main VM
 
 - *Usable first, complete later.* Fetch what the user sees first (the
@@ -273,10 +332,16 @@ command can edit an unrelated buffer.  When the process exits, the first
 command resumes inside the form with its own dynamic bindings.  Earlier
 forms do not run again.
 
-A nested evaluator, such as one running a macro expander, cannot park.
-A blocking call there can still stall the editor.  If a file or feature
-belongs to another turn, a caller that cannot park signals an error
-instead of waiting.
+A parkable turn can wait both while loading a top-level macro's
+definition by autoload and while running its expander.  For example,
+a top-level =(eval-when-compile (require 'foo))= can wait for another
+command to finish loading =foo=.  The expander continues after the
+wait with its own bindings and error handlers.
+
+A nested evaluator cannot park.  This still affects expansion inside
+a function being compiled and expanders represented by literal
+=lambda= lists.  A blocking call there can stall the editor.  If a file or feature
+belongs to another turn, a caller that cannot park signals an error.
 
 - *Use =require= to depend on a library.* A parkable turn requiring
   a feature held by another turn waits for the load to finish, even if

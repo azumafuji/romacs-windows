@@ -2,6 +2,7 @@
 use super::{Fault, Leaf, Value, Vm, data, hash};
 use crate::numbers::bignum_ops::{IntResult, NumRef};
 use crate::prim::Out;
+use crate::tails::{TailWalk, tail_poll_due};
 
 /// A nonnegative fixnum for a host argument checked with `natnump`.
 pub(crate) fn natural_number(value: Value) -> std::result::Result<u64, Fault> {
@@ -50,18 +51,15 @@ impl Leaf<'_> {
     /// GNU `FOR_EACH_TAIL` (lisp.h:5839) then `CHECK_LIST_END (tail, tail)`: the
     /// elements of LIST appended to VALUES, `(wrong-type-argument listp
     /// TERMINATOR)` for a dotted list, and `(circular-list TAIL)` naming the tail
-    /// at which Brent's check fired (the tortoise teleports at power-of-two
-    /// multiples of 4096 steps). Quit is polled every 4096 steps; nothing is
-    /// made from the elements yet.
+    /// at which Brent's check fired. Nothing is made from the elements yet.
     pub(crate) fn list_elements_into(&mut self, list: Value, mut values: Vec<Value>) -> std::result::Result<Vec<Value>, Fault> {
-        let (mut tail, mut tortoise, mut steps) = (list, list, 0u64);
+        let mut tail = list;
+        let mut walk = TailWalk::new(list);
         while let Some((car, rest)) = self.pair(tail) {
             values.push(car);
             tail = rest;
-            if tail == tortoise { return Err(Fault::Circular(tail)); }
-            steps += 1;
-            if steps.is_multiple_of(4096) {
-                if steps.is_power_of_two() { tortoise = tail; }
+            let steps = walk.checked_step(tail)?;
+            if tail_poll_due(steps) {
                 self.quittable(Leaf::native_poll)?;
             }
         }
@@ -140,11 +138,11 @@ impl Leaf<'_> {
         }
     }
     /// The vector's slots, to rewrite in place through the write barrier
-    /// (`Vm::update_elements`): a frozen or image vector is refused.
+    /// (`Table::elements_mut`). Frozen and image vectors are read-only.
     pub(crate) fn vector_slots_mut(&mut self, vector: Value) -> std::result::Result<&mut [Value], Fault> {
         let len = self.vector_len(vector)?;
         let i = self.writable_object(vector)?;
-        self.vm.update_elements(i, 0..len).map_err(|_| Fault::Wrong("vectorp", vector))
+        self.vm.objects.elements_mut(i, 0..len).map_err(|_| Fault::Wrong("vectorp", vector))
     }
 
     pub fn vector_values(&self, v: Value) -> std::result::Result<Vec<Value>, Fault> {
@@ -175,7 +173,7 @@ impl Leaf<'_> {
         }
         let object = self.writable_object(v)?;
         let slot = usize::try_from(n).map_err(|_| Fault::Range(v, index))?;
-        self.vm.update_element(object, slot, value).map_err(|_| Fault::Range(v, index))?;
+        self.vm.objects.update_element(object, slot, value).map_err(|_| Fault::Range(v, index))?;
         Ok(value)
     }
 

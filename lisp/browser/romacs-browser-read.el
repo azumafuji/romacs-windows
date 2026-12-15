@@ -5,7 +5,7 @@
 ;;; Commentary:
 
 ;; What reads a page and acts on it for a program rather than the user's
-;; keys (the agents' browser tools, lisp/agents/romacs-agent-browser.el),
+;; keys (the agents' browser tools, lisp/agents/tools/romacs-agent-browser.el),
 ;; in an isolated world of its own: the page's scripts and CSP cannot see
 ;; or stop it, and the user's hints (romacs-browser-hint.el) keep theirs.
 ;;

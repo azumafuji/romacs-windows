@@ -145,7 +145,7 @@ impl Windows<'_> {
     /// The refusal for a question about what a host has laid out, when no
     /// host layout is attached to answer it (VM2-POSVIS1).
     pub(crate) fn displayed_window(caller: &str) -> Fault {
-        internal(format!("VM2 {caller} in a displayed window is unsupported"))
+        internal(format!("Romacs VM {caller} in a displayed window is unsupported"))
     }
 
     /// `Fpos_visible_in_window_p`'s checks before `pos_visible_p`.
@@ -273,7 +273,7 @@ impl Windows<'_> {
             let slot = self.vm.slot("face-remapping-alist");
             let alist = self.vm.variable_value(slot).map_err(internal)?;
             if alist != Value::NIL && alist != Value::UNBOUND {
-                return Err(Fault::Error("VM2 window body sizes in remapped face characters are unsupported".into()));
+                return Err(Fault::Error("Romacs VM window body sizes in remapped face characters are unsupported".into()));
             }
         }
         let px = self.text_area_pixels(w, width, true)?;

@@ -3,9 +3,9 @@
 //! no traffic at all. Signal the current waiters once and retire the
 //! descriptor. No reader drains another's wake. The last wait to resume
 //! drops it, and later waits start with a fresh, unsignalled descriptor.
-use super::{Exit, HashMap, Isolates, Kind, Report, Result, Worker, report_frame};
+use super::peer::Report;
+use super::{Exit, HashMap, Isolates, Result, Worker};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
-use std::sync::Arc;
 
 /// Read what worker ID's socket holds: its subprocess reports into its
 /// children, and a zygote's fork reports into FORKED and REAPED. Whether
@@ -35,24 +35,12 @@ fn unforkable(workers: &HashMap<u64, Worker>, zygote: u64, worker: &Worker) -> b
 impl Isolates {
     /// Only the main VM parks. A worker polls its wake pipe in place.
     pub(crate) fn parked_wait(&mut self, timeout: Option<std::time::Duration>) -> Result<crate::quit::WaitRecord> {
-        let wake = if let Some(wake) = self.awaiting.upgrade() {
-            wake
-        } else {
-            let wake = Arc::new(crate::host::eventfd().map_err(|e| e.to_string())?);
-            self.awaiting = Arc::downgrade(&wake);
-            wake
-        };
-        let mut fds = self.fds(None);
-        fds.push((wake.as_raw_fd(), libc::POLLIN));
-        let mut wait = crate::quit::WaitRecord::input(fds, timeout).at("isolate");
-        wait.wake = Some(wake);
-        Ok(wait)
+        let wait = crate::quit::WaitRecord::input(self.fds(None), timeout).at("isolate");
+        self.awaiting.listen(wait)
     }
 
     pub(crate) fn wake_waits(&mut self) {
-        let Some(wake) = std::mem::take(&mut self.awaiting).upgrade() else { return };
-        // HOST(escape, internal): one write to a fresh nonblocking eventfd
-        while rustix::io::write(&*wake, &1u64.to_ne_bytes()) == Err(rustix::io::Errno::INTR) {}
+        self.awaiting.signal();
     }
 
     /// The descriptors a wait on the isolates needs: every peer's socket
@@ -114,7 +102,7 @@ impl Isolates {
             self.forked.remove(&pid);
             reaped = true;
             if let Some(parent) = &self.parent {
-                let _ = parent.send_bytes(&report_frame(Kind::Reaped, 0, &[pid, status]), None, true);
+                let _ = parent.report_exit(pid, status);
             }
         }
         reaped

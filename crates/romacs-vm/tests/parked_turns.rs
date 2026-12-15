@@ -1,6 +1,14 @@
 //! Turns parked at a wait off the native stack (`park.rs`): resumed in any
 //! order, a collection between each step, quit and error at a resume, and a
 //! wait in a nested engine still made in place.
+#[path = "parked_turns/saving.rs"]
+mod saving;
+// mknodat: macOS's rustix has none.
+#[cfg(target_os = "linux")]
+#[path = "parked_turns/fifo_write.rs"]
+mod fifo_write;
+#[path = "parked_turns/prompt_waits.rs"]
+mod prompt_waits;
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 #[path = "support/own_test.rs"]
@@ -12,6 +20,9 @@ use std::time::Instant;
 include!("support/eval_ok.rs");
 use self::eval as text;
 
+/// PATH as a Lisp string literal.
+fn quoted(path: &std::path::Path) -> String { serde_json::to_string(path.to_str().unwrap()).unwrap() }
+
 fn bootstrap(moving: bool, verify: bool, stress: u32) -> Vm {
     let mut vm = gnu_lisp::gnu_lisp(&[]);
     vm.set_gc_threads(1);
@@ -22,13 +33,21 @@ fn bootstrap(moving: bool, verify: bool, stress: u32) -> Vm {
     vm
 }
 
-/// The host's side of a parked turn's wait: these sleeps watch no
-/// descriptor that becomes ready, so it waits out the deadline.
+/// Wait out a sleep or poll for a worker's answer, as the host does.
 fn host_wait(step: &Step) -> Woke {
     let Step::Waiting(Wait::Poll { fds, deadline }) = step else { panic!("a turn waits on a poll: {step:?}") };
-    let end = deadline.expect("a sleep has a deadline");
-    std::thread::sleep(end.saturating_duration_since(Instant::now()));
-    Woke::Polled(vec![0; fds.len()])
+    if let Some(end) = deadline {
+        std::thread::sleep(end.saturating_duration_since(Instant::now()));
+        return Woke::Polled(vec![0; fds.len()]);
+    }
+    assert!(!fds.is_empty(), "a worker has a wake descriptor");
+    let limit = Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let ready = romacs_vm::poll_now(fds).unwrap();
+        if ready.iter().any(|&r| r != 0) { return Woke::Polled(ready); }
+        assert!(Instant::now() < limit, "worker did not answer: {step:?}");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 /// Resume ID until it ends, a collection before each resume.
@@ -198,7 +217,7 @@ impl Keys {
 impl romacs_vm::HostInput for Keys {
     fn top_level_frames(&mut self) -> bool { true }
 
-    fn discard_input(&mut self) { self.0.lock().unwrap().clear(); }
+    fn discard_input(&mut self, _: &[u64]) { self.0.lock().unwrap().clear(); }
 
     fn input_pending(&mut self) -> bool { !self.0.lock().unwrap().is_empty() }
 
@@ -524,23 +543,6 @@ fn prompts_beside_a_parked_shell_command_run_and_leave_the_window_selected() {
     assert_eq!(text(&mut vm, "(list t-other (buffer-name) (minibuffer-depth) (selected-window))"),
         format!("(evaluated \"t-B\" 0 {window})"));
     assert_eq!(text(&mut vm, "(assq 'minibuffer (romacs-turn-blocks))"), "nil", "nothing waited in a minibuffer");
-}
-
-/// A wait inside an active minibuffer does not park its turn: it blocks in
-/// place, counted at `minibuffer`, and the prompt still reads its answer.
-#[test]
-fn a_wait_inside_an_active_minibuffer_blocks_in_place() {
-    use romacs_vm::CommandEvent;
-    let (mut vm, keys, _) = waiting_in_a("(sleep-for 0.01)");
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    assert!(matches!(vm.resume_command_turn(TurnId(1), Woke::Polled(Vec::new())).unwrap(), romacs_vm::CommandStep::Ended(_)));
-    let window = text(&mut vm, "(selected-window)");
-    text(&mut vm, "(add-hook 'minibuffer-setup-hook (lambda () (sleep-for 0.05)))");
-    let mut m_colon = vec![CommandEvent::Character((1 << 27) | i64::from(b':'))];
-    m_colon.extend(typed("(setq t-other 'read)\r"));
-    assert!(events_turn(&mut vm, &keys, 2, m_colon), "the prompt's turn ends without parking");
-    assert_eq!(text(&mut vm, "(list t-other (selected-window) (assq 'minibuffer (romacs-turn-blocks)))"),
-        format!("(read {window} (minibuffer . 1))"));
 }
 
 /// A wait under `save-window-excursion' does not park its turn (Sol's
@@ -2578,4 +2580,405 @@ fn requiring_a_library_that_is_reading_from_the_minibuffer() {
     assert_eq!(text(&mut vm, LAST_COMMANDS), last);
     assert_eq!(text(&mut vm, "(list t-runs t-seen (romacs--loads-in-progress))"),
                r#"(1 ("qz" t 0) nil)"#);
+}
+
+/// A top-level `eval-when-compile` runs its `require` in the expander. A
+/// peer whose file provided the feature early and still loads makes the
+/// expansion park its turn for the rest of that file, which loads once,
+/// and the require stays out of the expanding file's load history.
+#[test]
+fn an_eval_when_compile_require_waits_for_a_peer_past_its_early_provide() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = dir.path().join("t-ewc.el");
+    std::fs::write(&lib, "(setq t-runs (1+ t-runs)) (provide 't-ewc) (sleep-for 0.02) (setq t-final 42)").unwrap();
+    let user = dir.path().join("t-ewc-user.el");
+    std::fs::write(&user, ";;; -*- lexical-binding: t -*-
+(eval-when-compile (require 't-ewc))
+(setq t-observed (list t-final t-runs))
+").unwrap();
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, "(setq t-runs 0 t-final nil t-observed nil)");
+    let a = vm.run_turn(TurnId(120), &format!("(load {:?} nil t)", lib.to_str().unwrap())).unwrap();
+    assert!(matches!(a, Step::Waiting(Wait::Poll { .. })), "{a:?}");
+    let b = vm.run_turn(TurnId(121), &format!("(load {:?} nil t)", user.to_str().unwrap())).unwrap();
+    assert!(matches!(b, Step::Waiting(Wait::Claim(ClaimKey::Feature(_)))), "the expansion parks its turn: {b:?}");
+    assert_eq!(text(&mut vm, "(list t-runs t-final t-observed)"), "(1 nil nil)");
+    text(&mut vm, "(garbage-collect)");
+    finish(&mut vm, TurnId(120), a);
+    let [(TurnId(121), key)] = vm.take_handed_turns()[..] else { panic!("no feature handoff") };
+    assert_eq!(vm.resume_turn(TurnId(121), Woke::Claimed(key)).unwrap(), Step::Done);
+    assert_eq!(text(&mut vm, "(list t-observed (romacs--loads-in-progress))"), "((42 1) nil)");
+    assert_eq!(text(&mut vm, r#"(let (found) (dolist (entry load-history)
+                                  (when (and (stringp (car entry)) (string-suffix-p "/t-ewc-user.el" (car entry)))
+                                    (push (assq 'require (cdr entry)) found)))
+                                found)"#), "(nil)", "one history entry, without the expansion's require");
+}
+
+/// A top-level macro whose expander waits parks its turn. A peer turn runs
+/// and a moving collection, then the walk resumes with the expansion in
+/// the turn's own bindings, the expander run once.
+#[test]
+fn a_top_level_macro_that_sleeps_parks_its_turn() {
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, "(progn (setq t-expanded 0 t-steps nil)
+      (defmacro t-sleepy (x)
+        (setq t-expanded (1+ t-expanded))
+        (let ((cell (list x)))
+          (sleep-for 0.02)
+          (garbage-collect)
+          (list 'progn (list 'push (list 'quote (car cell)) 't-steps) '(push s1-special t-steps)))))");
+    let run = "(let ((s1-special 'a))
+      (romacs--eval-toplevel '(progn (push 'first t-steps) (t-sleepy second) (push 'last t-steps)) t t))";
+    let a = vm.run_turn(TurnId(122), run).unwrap();
+    assert!(matches!(a, Step::Waiting(Wait::Poll { .. })), "{a:?}");
+    assert_eq!(text(&mut vm, "(list t-expanded t-steps s1-special)"), "(1 (first) outer)");
+    assert_eq!(vm.run_turn(TurnId(123), "(push 'peer t-steps)").unwrap(), Step::Done);
+    text(&mut vm, "(garbage-collect)");
+    finish(&mut vm, TurnId(122), a);
+    assert_eq!(text(&mut vm, "(list t-expanded t-steps s1-special)"), "(1 (last a second peer first) outer)");
+}
+
+/// An expander's error reaches the caller as the native walk's eager
+/// failure, with or without a wait before it; a quit at its wait passes
+/// unwrapped. The next walk in a turn runs as usual.
+#[test]
+fn a_stepped_expansion_fails_as_a_native_one() {
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, "(progn (defvar t-wait nil)
+      (defmacro t-broken () (when t-wait (sleep-for 0.01)) (signal 'arith-error '(56))))");
+    let walk = "(romacs--eval-toplevel '(progn (setq t-ran 1) (t-broken) (setq t-ran 2)) t t)";
+    let run = format!("(setq t-result (condition-case e {walk} (error (list (car e) (cdr e) t-ran))))");
+    text(&mut vm, "(setq t-ran 0)");
+    let expected = text(&mut vm, &run);
+    assert!(expected.contains("Eager macro-expansion failure: (arith-error 56)"), "{expected}");
+    let next = "(setq t-next (romacs--eval-toplevel '(+ 1 2) t t))";
+    for wait in ["nil", "t"] {
+        text(&mut vm, &format!("(setq t-wait {wait} t-ran 0 t-result nil)"));
+        let step = vm.run_turn(TurnId(124), &run).unwrap();
+        if wait == "t" {
+            assert!(matches!(step, Step::Waiting(Wait::Poll { .. })), "{step:?}");
+            finish(&mut vm, TurnId(124), step);
+        } else {
+            assert_eq!(step, Step::Done);
+        }
+        assert_eq!(text(&mut vm, "t-result"), expected, "wait {wait}");
+        assert_eq!(vm.run_turn(TurnId(125), next).unwrap(), Step::Done);
+        assert_eq!(text(&mut vm, "(car t-next)"), "3");
+    }
+    text(&mut vm, "(setq t-wait t t-ran 0 t-result nil)");
+    let quit = format!("(setq t-result (condition-case e {walk} (quit (list 'quit t-ran)) (error (list 'error e))))");
+    let step = vm.run_turn(TurnId(126), &quit).unwrap();
+    assert!(matches!(step, Step::Waiting(_)), "{step:?}");
+    assert_eq!(vm.resume_turn(TurnId(126), Woke::Quit).unwrap(), Step::Done);
+    assert_eq!(text(&mut vm, "(list t-result quit-flag)"), "((quit 1) nil)");
+    assert_eq!(vm.run_turn(TurnId(127), next).unwrap(), Step::Done);
+    assert_eq!(text(&mut vm, "(car t-next)"), "3");
+}
+
+/// A throw crosses the expander's error handler and unwinds the load.
+#[test]
+fn a_stepped_expander_throws_to_the_loading_command() {
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, "(defmacro t-exit () (sleep-for 0.01) (throw 'leave 'caught))");
+    let run = "(setq t-result (catch 'leave
+        (romacs--eval-toplevel '(progn (t-exit) (setq t-ran t)) t t)))";
+    let step = vm.run_turn(TurnId(128), run).unwrap();
+    assert!(matches!(step, Step::Waiting(Wait::Poll { .. })), "{step:?}");
+    finish(&mut vm, TurnId(128), step);
+    assert_eq!(text(&mut vm, "(list t-result (boundp 't-ran) (romacs--loads-in-progress))"), "(caught nil nil)");
+    assert_eq!(text(&mut vm, "(car (romacs--eval-toplevel '(+ 1 2) t t))"), "3");
+}
+
+/// A stepped expander runs at the depth a native one does, both as the
+/// walk's first step and after a request, before and after a wait.
+#[test]
+fn a_stepped_expander_keeps_the_native_depth_across_a_wait() {
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, "(progn
+      (defvar t-wait nil)
+      (defun t-deep (n) (setq t-n n) (t-deep (1+ n)))
+      (defun t-sample ()
+        (let ((max-lisp-eval-depth 200))
+          (condition-case nil (t-deep 0) (excessive-lisp-nesting (push t-n t-depths)))))
+      (defmacro t-reach () (t-sample) (when t-wait (sleep-for 0.01)) (t-sample) nil))");
+    let run = "(progn (setq t-depths nil) (romacs--eval-toplevel '(progn (t-reach) (t-reach)) t t) t-depths)";
+    let native = text(&mut vm, run);
+    assert_eq!(text(&mut vm, "(and (= 4 (length t-depths)) (apply '= t-depths))"), "t", "{native}");
+    for wait in ["nil", "t"] {
+        text(&mut vm, &format!("(setq t-wait {wait})"));
+        let step = vm.run_turn(TurnId(128), run).unwrap();
+        if wait == "t" {
+            assert!(matches!(step, Step::Waiting(Wait::Poll { .. })), "{step:?}");
+            finish(&mut vm, TurnId(128), step);
+        } else {
+            assert_eq!(step, Step::Done);
+        }
+        assert_eq!(text(&mut vm, "t-depths"), native, "wait {wait}");
+    }
+}
+
+/// `t-auto-mac`'s definition: its expansion records the runs its file made
+/// and how often it expanded.
+const AUTO_MACRO: &str = "(defmacro t-auto-mac ()
+  (setq t-expanded (1+ t-expanded))
+  (list 'setq 't-r (list 'quote (list 'expanded t-runs t-expanded))))";
+/// A top-level form headed by the macro, walked as a load walks it.
+const AUTO_RUN: &str = "(romacs--eval-toplevel '(t-auto-mac) t t)";
+const AUTO_SEEN: &str = "(list t-runs t-expanded t-r (romacs--loads-in-progress))";
+
+/// Write DIR/t-mac.el, which counts its run and then evaluates BODY, and
+/// return its path less `.el`, quoted.
+fn macro_library(dir: &std::path::Path, body: &str) -> String {
+    std::fs::write(dir.join("t-mac.el"), format!(";;; -*- lexical-binding: t -*-
+(setq t-runs (1+ t-runs))
+{body}
+")).unwrap();
+    format!("{:?}", dir.join("t-mac").display().to_string())
+}
+
+/// `t-auto-mac` a macro autoload from LIB again, nothing run or expanded.
+fn reset_macro_autoload(vm: &mut Vm, lib: &str) {
+    text(vm, &format!("(progn (setq t-runs 0 t-expanded 0 t-r nil t-result nil)
+      (fmakunbound 't-auto-mac) (autoload 't-auto-mac {lib} nil nil 'macro)
+      (setq t-original (symbol-function 't-auto-mac)))"));
+}
+
+/// The macro at the head of a top-level form is a macro autoload whose
+/// file waits before its `defmacro`: the turn parks in that load, a peer
+/// turn and a moving collection run, and the walk then expands the loaded
+/// macro once, as the native walk does where no turn can park.
+#[test]
+fn a_top_level_macro_autoload_parks_its_turn_in_the_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = macro_library(dir.path(), &format!("(sleep-for 0.02)\n{AUTO_MACRO}"));
+    let mut vm = bootstrap(true, true, 0);
+    reset_macro_autoload(&mut vm, &lib);
+    text(&mut vm, AUTO_RUN);
+    let native = text(&mut vm, AUTO_SEEN);
+    assert_eq!(text(&mut vm, "(list t-runs t-expanded)"), "(1 1)", "{native}");
+
+    reset_macro_autoload(&mut vm, &lib);
+    let a = vm.run_turn(TurnId(131), AUTO_RUN).unwrap();
+    assert!(matches!(a, Step::Waiting(Wait::Poll { .. })), "the walk parked in the load: {a:?}");
+    assert_eq!(text(&mut vm, "(list t-runs t-expanded t-r)"), "(1 0 nil)");
+    assert_eq!(vm.run_turn(TurnId(132), "(progn (garbage-collect) (setq t-peer t))").unwrap(), Step::Done);
+    finish(&mut vm, TurnId(131), a);
+    assert_eq!(text(&mut vm, AUTO_SEEN), native);
+}
+
+/// The autoload belongs to the last symbol in the chain. Retrying
+/// the original form must still expand through both aliases.
+#[test]
+fn a_top_level_macro_autoload_follows_the_alias_chain() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = macro_library(dir.path(), &format!("(sleep-for 0.02)\n{AUTO_MACRO}"));
+    let mut vm = bootstrap(true, true, 0);
+    reset_macro_autoload(&mut vm, &lib);
+    text(&mut vm, "(progn (defalias 't-head 't-middle) (defalias 't-middle 't-auto-mac))");
+    let form = "(romacs--eval-toplevel '(t-head) t t)";
+    text(&mut vm, form);
+    let native = text(&mut vm, AUTO_SEEN);
+    assert_eq!(native, "(1 1 (expanded 1 1) nil)");
+    reset_macro_autoload(&mut vm, &lib);
+    let a = vm.run_turn(TurnId(131), form).unwrap();
+    assert!(matches!(a, Step::Waiting(Wait::Poll { .. })), "{a:?}");
+    finish(&mut vm, TurnId(131), a);
+    assert_eq!(text(&mut vm, AUTO_SEEN), native);
+}
+
+/// A quit at the wait in the macro's load unwinds the walk, the autoload
+/// put back; the next walk loads the file again and expands.
+#[test]
+fn a_quit_in_a_top_level_macro_autoload_restores_the_autoload() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = macro_library(dir.path(), &format!("(sleep-for 0.02)\n{AUTO_MACRO}"));
+    let mut vm = bootstrap(true, true, 0);
+    reset_macro_autoload(&mut vm, &lib);
+    let run = format!("(setq t-result (condition-case nil {AUTO_RUN} (quit 'stopped)))");
+    let a = vm.run_turn(TurnId(133), &run).unwrap();
+    assert!(matches!(a, Step::Waiting(Wait::Poll { .. })), "{a:?}");
+    assert_eq!(vm.resume_turn(TurnId(133), Woke::Quit).unwrap(), Step::Done);
+    assert_eq!(text(&mut vm, "(list t-result t-expanded (eq t-original (symbol-function 't-auto-mac)) (romacs--loads-in-progress) quit-flag)"),
+               "(stopped 0 t nil nil)");
+    let b = vm.run_turn(TurnId(134), AUTO_RUN).unwrap();
+    assert!(matches!(b, Step::Waiting(Wait::Poll { .. })), "{b:?}");
+    finish(&mut vm, TurnId(134), b);
+    assert_eq!(text(&mut vm, AUTO_SEEN), "(2 1 (expanded 2 1) nil)");
+}
+
+/// A peer turn loads the macro's file and parks before its `defmacro`.
+/// The walk waits on the file, then expands the peer's macro without a
+/// second load; a quit at that wait leaves the queue and the peer's load.
+#[test]
+fn a_top_level_macro_autoload_waits_for_a_peer_loading_the_same_file() {
+    for quit in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = macro_library(dir.path(), &format!("(sleep-for 0.02)\n{AUTO_MACRO}"));
+        let mut vm = bootstrap(true, true, 0);
+        reset_macro_autoload(&mut vm, &lib);
+        let a = vm.run_turn(TurnId(135), &format!("(load {lib} nil t)")).unwrap();
+        assert!(matches!(a, Step::Waiting(Wait::Poll { .. })), "{a:?}");
+        let run = format!("(setq t-result (condition-case nil {AUTO_RUN} (quit 'stopped)))");
+        let b = vm.run_turn(TurnId(136), &run).unwrap();
+        assert!(matches!(b, Step::Waiting(Wait::Claim(ClaimKey::File(_)))), "quit {quit}: {b:?}");
+        assert_eq!(text(&mut vm, "(list t-runs t-expanded)"), "(1 0)", "quit {quit}");
+        text(&mut vm, "(garbage-collect)");
+        if quit {
+            assert_eq!(vm.resume_turn(TurnId(136), Woke::Quit).unwrap(), Step::Done);
+            assert_eq!(text(&mut vm, "(list t-result t-expanded)"), "(stopped 0)");
+            finish(&mut vm, TurnId(135), a);
+            assert!(vm.take_handed_turns().is_empty(), "the quit waiter left the queue");
+            text(&mut vm, AUTO_RUN);
+        } else {
+            finish(&mut vm, TurnId(135), a);
+            let [(TurnId(136), key)] = vm.take_handed_turns()[..] else { panic!("file handed to the walk") };
+            assert_eq!(vm.resume_turn(TurnId(136), Woke::Claimed(key)).unwrap(), Step::Done);
+        }
+        assert_eq!(text(&mut vm, AUTO_SEEN), "(1 1 (expanded 1 1) nil)", "quit {quit}");
+        assert_eq!(text(&mut vm, r#"(let ((n 0)) (dolist (entry load-history n)
+                                      (when (and (stringp (car entry)) (string-suffix-p "/t-mac.el" (car entry))) (setq n (1+ n)))))"#),
+                   "1", "one library load, quit {quit}");
+    }
+}
+
+/// A file whose top-level form is headed by the macro parks in the macro's
+/// load, then evaluates the expansion of that same form.
+#[test]
+fn a_loaded_file_s_top_level_macro_autoload_parks_its_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = macro_library(dir.path(), &format!("(sleep-for 0.02)\n{AUTO_MACRO}"));
+    let user = dir.path().join("t-mac-user.el");
+    std::fs::write(&user, "(setq t-before t)\n(t-auto-mac)\n(setq t-after t-r)\n").unwrap();
+    let mut vm = bootstrap(true, true, 0);
+    reset_macro_autoload(&mut vm, &lib);
+    let a = vm.run_turn(TurnId(137), &format!("(load {:?} nil t)", user.to_str().unwrap())).unwrap();
+    assert!(matches!(a, Step::Waiting(Wait::Poll { .. })), "{a:?}");
+    assert_eq!(text(&mut vm, "(list t-runs t-expanded (boundp 't-after))"), "(1 0 nil)");
+    finish(&mut vm, TurnId(137), a);
+    assert_eq!(text(&mut vm, "(list t-runs t-expanded t-r t-after (romacs--loads-in-progress))"),
+               "(1 1 (expanded 1 1) (expanded 1 1) nil)");
+}
+
+/// A require around the macro's autoload must keep both the outer
+/// unexpanded form and the caller's match data while the peer waits.
+#[test]
+fn a_macro_autoload_in_a_shared_require_keeps_the_callers_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = macro_library(dir.path(), &format!("(string-match \"a\" \"a\")\n(sleep-for 0.02)\n{AUTO_MACRO}"));
+    let user = dir.path().join("t-mac-user.el");
+    std::fs::write(&user, "(string-match \"b\" \"ab\")\n(t-auto-mac)\n(provide 't-mac-user)\n").unwrap();
+    let mut vm = bootstrap(true, true, 0);
+    reset_macro_autoload(&mut vm, &lib);
+    let load = format!("(require 't-mac-user {:?})", user.to_str().unwrap());
+    let a = vm.run_turn(TurnId(147), &format!("(progn (string-match \"cd\" \"abcd\") {load}
+        (setq t-outer (list (match-beginning 0) (match-end 0) t-r)))")).unwrap();
+    assert!(matches!(a, Step::Waiting(Wait::Poll { .. })), "{a:?}");
+    let b = vm.run_turn(TurnId(148), &format!("(setq t-peer (list {load} t-r))")).unwrap();
+    assert!(matches!(b, Step::Waiting(Wait::Claim(ClaimKey::Feature(_)))), "{b:?}");
+    text(&mut vm, "(garbage-collect)");
+    finish(&mut vm, TurnId(147), a);
+    let [(TurnId(148), key)] = vm.take_handed_turns()[..] else { panic!("require handed to waiter") };
+    assert_eq!(vm.resume_turn(TurnId(148), Woke::Claimed(key)).unwrap(), Step::Done);
+    assert_eq!(text(&mut vm, "(list t-outer t-peer t-runs t-expanded (romacs--loads-in-progress))"),
+               "((2 4 (expanded 1 1)) (t-mac-user (expanded 1 1)) 1 1 nil)");
+}
+
+/// The macro's load fails, by a signal or by not defining it: the stepped
+/// walk reports what the native one does, and nothing expanded.
+#[test]
+fn a_failed_top_level_macro_autoload_fails_as_a_native_one() {
+    for body in ["(sleep-for 0.02) (signal 'arith-error '(57))", r#"(sleep-for 0.02) (error "bad macro")"#, "(sleep-for 0.02)"] {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = macro_library(dir.path(), body);
+        let mut vm = bootstrap(true, true, 0);
+        let run = format!("(setq t-result (condition-case e {AUTO_RUN} (error (list (car e) (cdr e) t-runs t-expanded))))");
+        reset_macro_autoload(&mut vm, &lib);
+        let native = text(&mut vm, &run);
+        reset_macro_autoload(&mut vm, &lib);
+        let a = vm.run_turn(TurnId(138), &run).unwrap();
+        assert!(matches!(a, Step::Waiting(Wait::Poll { .. })), "{body}: {a:?}");
+        finish(&mut vm, TurnId(138), a);
+        assert_eq!(text(&mut vm, "t-result"), native, "{body}");
+        assert_eq!(text(&mut vm, "(list (eq t-original (symbol-function 't-auto-mac)) (romacs--loads-in-progress))"), "(t nil)", "{body}");
+        assert_eq!(text(&mut vm, "(car (romacs--eval-toplevel '(+ 1 2) t t))"), "3");
+    }
+}
+
+/// The macro's file and its expander run at the depths they reach in the
+/// native walk.
+#[test]
+fn a_top_level_macro_autoload_keeps_the_native_depth_across_its_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = macro_library(dir.path(), "(t-sample)
+(sleep-for 0.02)
+(t-sample)
+(defmacro t-auto-mac () (t-sample) (setq t-expanded (1+ t-expanded)) nil)");
+    let mut vm = bootstrap(true, true, 0);
+    text(&mut vm, "(progn
+      (defvar t-n 0) (defvar t-depths nil)
+      (defun t-deep (n) (setq t-n n) (t-deep (1+ n)))
+      (defun t-sample ()
+        (let ((max-lisp-eval-depth 200))
+          (condition-case nil (t-deep 0) (excessive-lisp-nesting (push t-n t-depths))))))");
+    reset_macro_autoload(&mut vm, &lib);
+    text(&mut vm, &format!("(progn (setq t-depths nil) {AUTO_RUN})"));
+    let native = text(&mut vm, "t-depths");
+    assert_eq!(text(&mut vm, "(length t-depths)"), "3", "{native}");
+    reset_macro_autoload(&mut vm, &lib);
+    let a = vm.run_turn(TurnId(139), &format!("(progn (setq t-depths nil) {AUTO_RUN})")).unwrap();
+    assert!(matches!(a, Step::Waiting(Wait::Poll { .. })), "{a:?}");
+    finish(&mut vm, TurnId(139), a);
+    assert_eq!(text(&mut vm, "t-depths"), native);
+}
+
+#[test]
+fn a_top_level_macro_autoload_in_a_progn_resumes_at_the_right_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = macro_library(dir.path(), &format!("(sleep-for 0.02)\n{AUTO_MACRO}"));
+    let mut vm = bootstrap(true, true, 0);
+    reset_macro_autoload(&mut vm, &lib);
+    let step = vm.run_turn(TurnId(141), "(progn (setq t-children 0)
+        (romacs--eval-toplevel '(progn (setq t-children (1+ t-children))
+            (t-auto-mac) (setq t-children (+ t-children 2))) t t))").unwrap();
+    assert!(matches!(step, Step::Waiting(Wait::Poll { .. })), "{step:?}");
+    assert_eq!(text(&mut vm, "t-children"), "1");
+    finish(&mut vm, TurnId(141), step);
+    assert_eq!(text(&mut vm, "t-children"), "3");
+    assert_eq!(text(&mut vm, AUTO_SEEN), "(1 1 (expanded 1 1) nil)");
+}
+
+#[test]
+fn a_top_level_macro_autoload_throws_to_the_loading_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = macro_library(dir.path(), "(sleep-for 0.02) (throw 'outside 'escaped)");
+    let mut vm = bootstrap(true, true, 0);
+    reset_macro_autoload(&mut vm, &lib);
+    let step = vm.run_turn(TurnId(142), &format!("(setq t-result (catch 'outside {AUTO_RUN} 'missed))")).unwrap();
+    assert!(matches!(step, Step::Waiting(Wait::Poll { .. })), "{step:?}");
+    finish(&mut vm, TurnId(142), step);
+    assert_eq!(text(&mut vm, "(list t-result (eq t-original (symbol-function 't-auto-mac)) (romacs--loads-in-progress))"), "(escaped t nil)");
+}
+
+#[test]
+fn nested_top_level_macro_autoload_failures_keep_the_source_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let outer = macro_library(dir.path(), "(t-inner-mac)");
+    let inner = dir.path().join("t-inner.el");
+    std::fs::write(&inner, "(sleep-for 0.02)\n(signal 'arith-error '(57))\n").unwrap();
+    let mut vm = bootstrap(true, true, 0);
+    let load = format!("(setq t-result (condition-case e {AUTO_RUN} (error e)))");
+    let reset = |vm: &mut Vm| {
+        reset_macro_autoload(vm, &outer);
+        text(vm, &format!("(progn (fmakunbound 't-inner-mac) (autoload 't-inner-mac {:?} nil nil 'macro))",
+                         inner.to_str().unwrap()));
+    };
+    reset(&mut vm);
+    let native = text(&mut vm, &load);
+    assert!(native.contains("t-inner.el") && native.contains("t-mac.el"), "{native}");
+    reset(&mut vm);
+    let step = vm.run_turn(TurnId(143), &load).unwrap();
+    assert!(matches!(step, Step::Waiting(Wait::Poll { .. })), "{step:?}");
+    finish(&mut vm, TurnId(143), step);
+    assert_eq!(text(&mut vm, "t-result"), native);
+    assert_eq!(text(&mut vm, "(romacs--loads-in-progress)"), "nil");
 }

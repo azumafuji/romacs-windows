@@ -1,6 +1,6 @@
 //! Buffer referrer index: windows, per-buffer marker/overlay chains, and
 //! a weak `AnchorId -> marker object index` map for O(1) marker lookup.
-use crate::{HashMap, HashSet, Value, data::Object, table};
+use crate::{HashMap, Value, data::Object, table};
 use romacs_store::AnchorId;
 
 /// The objects that name a buffer, by index in `objects` (`Vm::referrers`).
@@ -161,25 +161,24 @@ impl Referrers {
             .collect();
     }
 
-    /// After a sweep in place, which frees DEAD in OBJECTS and moves
-    /// nothing: every list drops the dead windows, markers, overlays and
-    /// buffers, read before they are freed.
-    pub(crate) fn forget(&mut self, dead: impl Iterator<Item = usize>, objects: &table::Table<Object>) {
-        let gone: HashSet<usize> = dead
-            .filter(|&i| {
-                matches!(
-                    &objects[i],
-                    Object::Window(_)
-                        | Object::Marker(_)
-                        | Object::Overlay(_)
-                        | Object::Buffer(_)
-                        | Object::ByteBuffer(_)
-                )
-            })
-            .collect();
-        if !gone.is_empty() {
-            self.forward(|i| (!gone.contains(&i)).then_some(i));
+    /// The sweep has already set each dead slot's colour, but its
+    /// object still identifies the kind and the table is not yet cut.
+    pub(crate) fn forget(&mut self, mut dead: impl Iterator<Item = usize>, objects: &table::Table<Object>) {
+        use Object::{Buffer, ByteBuffer, Marker, Overlay, Window};
+        if !dead.any(|i| matches!(objects[i],
+            Window(_) | Marker(_) | Overlay(_) | Buffer(_) | ByteBuffer(_))) {
+            return;
         }
+        let live = |&i: &usize| !objects.is_free(i);
+        self.windows.retain(live);
+        self.chains.retain(|buffer, chain| {
+            if !live(buffer) { return false; }
+            chain.members.retain(live);
+            chain.pruned = chain.pruned.min(chain.members.len());
+            chain.markers.retain(|_, i| live(i));
+            chain.unindexed.retain(live);
+            true
+        });
     }
 }
 

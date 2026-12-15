@@ -85,6 +85,31 @@
   (goto-char romacs-agent-log--end)
   (dotimes (_ n) (romacs-agent-log-queue-tests--key romacs-agent-log-queue-map "n")))
 
+(ert-deftest romacs-agent-log-queue-motion-respects-narrowing ()
+  (romacs-agent-test-with-store
+    (let ((session (romacs-agent-test-attach
+                    (romacs-agent--make :id "abcdabcd-0000-4000-8000-000000000000"
+                                        :harness 'claude :state 'running) t))
+          sent)
+      (romacs-agent-log-queue-tests--writing sent
+        (romacs-agent-log-queue-tests--chat session
+          (dolist (text '("first" "second" "third"))
+            (romacs-agent-log-queue-tests--queue text))
+          (romacs-agent-log-queue-tests--row 2)
+          (let ((here (point)))
+            (save-restriction
+              (narrow-to-region here (point-max))
+              (should-error (romacs-agent-log-queue-previous) :type 'user-error)
+              (should (= (point) here (point-min)))
+              (romacs-agent-log-queue-next)
+              (should (> (point) here))
+              (romacs-agent-log-queue-previous)
+              (should (= (point) here))
+              (romacs-agent-log--separator t)
+              (should (buffer-narrowed-p))))
+          (should (equal (romacs-agent-log-queue-tests--rows) '("first" "second" "third")))
+          (should-not sent))))))
+
 (ert-deftest romacs-agent-log-queue-failed-changes-stay-pending ()
   (romacs-agent-test-with-store
     (make-directory (file-name-directory (romacs-agent-store--file)) t)
@@ -111,7 +136,7 @@
           (should (equal (mapcar #'car (romacs-agent-store-queued id)) '("edited" "second")))
           (should-not sent))
         (let ((fresh (romacs-agent-test-attach (romacs-agent--make :id id :harness 'claude :state 'idle) t)))
-          (romacs-agent-store--requeue fresh nil)
+          (romacs-agent--restore-queue fresh nil)
           (should (equal sent '("edited"))))))))
 
 (ert-deftest romacs-agent-log-queue-acceptance ()

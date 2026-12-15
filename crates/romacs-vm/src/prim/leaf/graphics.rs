@@ -5,6 +5,7 @@
 mod xbm;
 
 use super::{Fault, Kind, Leaf, Value};
+mod wait;
 use crate::graphics::{Dependency, ImageEntry, ImageFacts, ImageKey, ImageQuery, ImageSource, KeyValue};
 use romacs_display_protocol::{
     AxisSize, ImageColorContext, ImageEmbeddedMetadata, ImageFrameIndex, ImageHeuristicMask, ImageMaskPolicy,

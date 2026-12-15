@@ -878,28 +878,24 @@ of `org-element--cache-self-verify-frequency'.
 When set to symbol `backtrace', record and display backtrace log if
 any inconsistency is detected.")
 
-(defmacro org-element--cache-warn (format-string &rest args)
+(defun org-element--cache-warn (format-string &rest args)
   "Raise warning for org-element-cache.
 FORMAT-STRING and ARGS are the same arguments as in `format'."
-  `(let* ((format-string (funcall #'format ,format-string ,@args))
-          (format-string
-           (if (or (not org-element--cache-diagnostics-ring)
-                   (not (eq 'backtrace org-element--cache-self-verify)))
-               format-string
-             (prog1
-                 (concat (format "Warning(%s): "
-                                 (buffer-name (current-buffer)))
-                         format-string
-                         "\nBacktrace:\n  "
-                         (mapconcat #'identity
-                                    (ring-elements org-element--cache-diagnostics-ring)
-                                    "\n  "))
-               (setq org-element--cache-diagnostics-ring nil)))))
-     (if (and (boundp 'org-batch-test) org-batch-test)
-         (error "%s" (concat "org-element--cache: " format-string))
-       (push (concat "org-element--cache: " format-string) org--warnings)
-       (display-warning '(org-element org-element-cache)
-                        (concat "org-element--cache: " format-string)))))
+  (let* ((text (apply #'format format-string args))
+         (ring (and (eq 'backtrace org-element--cache-self-verify)
+                    org-element--cache-diagnostics-ring))
+         (warning
+          (concat "org-element--cache: "
+                  (if ring
+                      (concat (format "Warning(%s): " (buffer-name)) text
+                              "\nBacktrace:\n  "
+                              (mapconcat #'identity (ring-elements ring) "\n  "))
+                    text))))
+    (when ring (setq org-element--cache-diagnostics-ring nil))
+    (if (bound-and-true-p org-batch-test)
+        (error "%s" warning)
+      (push warning org--warnings)
+      (display-warning '(org-element org-element-cache) warning))))
 
 
 ;;; Greater elements

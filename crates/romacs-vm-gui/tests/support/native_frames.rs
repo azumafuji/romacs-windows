@@ -35,6 +35,7 @@ const LABWC_CONFIG: &str = concat!(
 #[derive(Clone, Copy)]
 pub enum Key {
     Letter(char),
+    CtrlX,
     Quit,
     Return,
     MakeFrame,
@@ -211,6 +212,7 @@ impl X11Driver {
 
     fn send(&self, key: Key) {
         match key {
+            Key::CtrlX => self.ctrl(u32::from(b'x')),
             Key::Quit => self.ctrl(u32::from(b'g')),
             Key::Letter(ch) => self.tap(u32::from(ch)),
             Key::MakeFrame => { self.ctrl(u32::from(b'x')); self.tap(u32::from(b'5')); self.tap(u32::from(b'2')); }
@@ -253,6 +255,7 @@ impl Backend {
                 let mut letter = [0u8; 4];
                 let letter_ref: &str;
                 let args: &[&str] = match key {
+                    Key::CtrlX => &["-M", "ctrl", "x", "-m", "ctrl"],
                     Key::Quit => &["-M", "ctrl", "g", "-m", "ctrl"],
                     Key::Letter(ch) => {
                         letter_ref = ch.encode_utf8(&mut letter);
@@ -532,16 +535,21 @@ impl Session {
     }
 
     pub fn wait_rendered(&mut self, frame_id: u64, required_text: Option<&str>, timeout: Duration) {
+        assert!(self.try_wait_rendered(frame_id, required_text, timeout),
+            "{}: timed out after {timeout:?} waiting for rendered frame {frame_id} ({required_text:?})\n{}", self.label, self.diagnostics());
+    }
+
+    pub fn try_wait_rendered(&mut self, frame_id: u64, required_text: Option<&str>, timeout: Duration) -> bool {
         let label = format!("rendered frame {frame_id} ({required_text:?})");
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             if RenderEvidence::collect(&self.log, &self.present_trace).frame_rendered(frame_id, required_text) {
-                return;
+                return true;
             }
             self.check_alive_and_no_error(&label);
             thread::sleep(Duration::from_millis(20));
         }
-        panic!("{}: timed out after {timeout:?} waiting for {label}\n{}", self.label, self.diagnostics());
+        false
     }
 
     pub fn assert_single_result(&self, frame: u64, text: &str) {

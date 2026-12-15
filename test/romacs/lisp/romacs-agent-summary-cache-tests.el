@@ -381,7 +381,7 @@ anywhere within it."
   ;; beside its record is written by one function, which drops it.
   (let ((dir (file-name-directory (locate-library "romacs-agent")))
         (writes nil))
-    (dolist (file (directory-files dir t "\\`romacs-.*\\.el\\'"))
+    (dolist (file (directory-files-recursively dir "\\`romacs-.*\\.el\\'"))
       (with-temp-buffer
         (insert-file-contents file)
         (goto-char (point-min))

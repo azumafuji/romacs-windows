@@ -57,7 +57,7 @@ impl Vm {
     pub(crate) fn unbind_one(&mut self) -> Result<()> {
         // HOST(dynamic:saved): unbind: restores the saved value as the binding ends
         let (slot, value, owner, kind) = self.mutator.dynamic.pop().expect("compiler balances bindings");
-        if slot == self.known_captured(known::Known::ChangeHold) { return self.release_hold(value, owner); }
+        if let Let::Hold(hold) = kind { return self.release_hold(hold, value, owner); }
         let symbol = self.mutator.backtrace.bindings.last().filter(|(at, _)| *at == self.mutator.dynamic.len()).map(|(_, symbol)| *symbol);
         // REENTRY(unbind, clean): backtrace bookkeeping, runs no Lisp
         self.mutator.backtrace.unbind(self.mutator.dynamic.len());
@@ -110,7 +110,7 @@ impl Vm {
                 _ => value,
             };
             match target {
-                Some(local) => self.store_local(local.buffer, base, Ok(local.at), crate::variable_runtime::LocalStore::Set(value)),
+                Some(local) => self.objects.set_local(local, base, value),
                 None => self.set_var(base, value),
             }
             return Ok(());
@@ -146,6 +146,6 @@ impl Vm {
             return None;
         }
         let buffer = owner.index_if(0)? - 1;
-        Some(crate::variable_runtime::LocalEntry { buffer, at: self.local_at(buffer, base)?.ok()? })
+        self.objects.local_entry(buffer, base)
     }
 }

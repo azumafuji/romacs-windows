@@ -59,7 +59,7 @@ impl Vm {
         }
         let name = name.to_owned();
         let made = self.buffer_name_value(&name);
-        if let Some(store) = self.per_buffer_mut(index) { store.set_name_string(made); }
+        if let Some(store) = self.objects.per_buffer_mut(index) { store.set_name_string(made); }
         Ok(made)
     }
     /// The model's name for the Lisp string VALUE, or None for another
@@ -82,7 +82,7 @@ impl Vm {
         self.buffer_state_if(value).is_some_and(|s| s.live)
     }
     pub(crate) fn buffer_mark_value(&self, buffer: Value) -> Option<Value> {
-        self.per_buffer(buffer.object_index_if()?)?.editor_mark()
+        self.objects.per_buffer(buffer.object_index_if()?)?.editor_mark()
     }
     pub(crate) fn buffer_state_mut(&mut self, value: Value) -> Result<&mut bytes::BufferState> {
         let index = value.index(0)?.checked_sub(1).ok_or("buffer required")?;
@@ -200,7 +200,7 @@ impl Vm {
         // space. An indirect buffer shares its base's (Bug#18180).
         if !indirect {
             let undo = if space { Value::TRUE } else { Value::NIL };
-            self.set_undo_list_of(index, undo);
+            self.objects.set_undo_list_of(index, undo);
         }
         self.buffer_state_mut(value)?.order_node = Some(node);
         Ok(value)
@@ -228,7 +228,7 @@ impl Vm {
         let state = self.buffer_state_mut(buffer)?;
         state.name = Some(name.to_owned());
         state.name_slot = Some(slot);
-        if string != Value::NIL && let Some(store) = self.per_buffer_mut(buffer.object_index()?) {
+        if string != Value::NIL && let Some(store) = self.objects.per_buffer_mut(buffer.object_index()?) {
             store.set_name_string(string);
         }
         self.display_state.version += 1;
@@ -303,7 +303,7 @@ impl Vm {
     /// `Vm::held_local_slots` reads the store directly.
     #[cfg(test)]
     pub(crate) fn local_slots(&self, index: usize) -> Vec<usize> {
-        self.per_buffer(index).map_or_else(Vec::new, |b| b.locals().iter().filter_map(|(symbol, _)| symbol.index_if(7).map(|i| i - 1)).collect())
+        self.objects.per_buffer(index).map_or_else(Vec::new, |b| b.locals().iter().filter_map(|(symbol, _)| symbol.index_if(7).map(|i| i - 1)).collect())
     }
     /// The slots of the variables the buffer at object INDEX holds a local
     /// value of, in slot order: the always local
@@ -314,7 +314,7 @@ impl Vm {
     pub(crate) fn held_local_slots(&self, index: usize) -> Vec<usize> {
         let mut slots = Vec::with_capacity(8);
         slots.push(self.known_captured(Known::EnableMultibyteCharacters));
-        if let Some(b) = self.per_buffer(index) {
+        if let Some(b) = self.objects.per_buffer(index) {
             slots.extend(b.locals().iter().filter_map(|(symbol, _)| symbol.index_if(7).map(|i| i - 1)));
             slots.extend(b.set_indices()
                 .filter(|&i| !crate::forwarded::PerBuffer::always_local(i))
@@ -408,7 +408,7 @@ impl Vm {
         // GNU kill-buffer resets ordinary locals but retains the visited filename.
         // Reuse the native per-buffer storage without retaining other locals:
         // the buffer's own Lisp locals go with it, and no other's are touched.
-        let Some(fields) = self.per_buffer(index) else { unreachable!("live buffer") };
+        let Some(fields) = self.objects.per_buffer(index) else { unreachable!("live buffer") };
         let kept = &crate::forwarded::LIFECYCLE_PLACES[1..];
         let has_filename = kept.iter().any(|&i| fields.get(i).is_some_and(|v| v != Value::NIL));
         let mut retained = if has_filename { fields.clone() } else { crate::forwarded::PerBuffer::default() };

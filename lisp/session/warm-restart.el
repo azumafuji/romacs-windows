@@ -64,7 +64,7 @@
 (declare-function romacs-agent-load-session "romacs-agent-fold" (id))
 (declare-function romacs-agent-tools--deliver "romacs-agent-wake" (session text delivered &optional valid messages kind))
 (declare-function romacs-agent-tools--restart-wake-file "romacs-agent-tools" (session))
-(declare-function romacs-agent-mark "romacs-agent-fold" (id kind on))
+(declare-function romacs-agent-mark "romacs-agent-core" (id kind on))
 (declare-function romacs-agent-id "romacs-agent-core" (session))
 
 (defvar savehist-minibuffer-history-variables)

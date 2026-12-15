@@ -22,7 +22,11 @@ pub(crate) use lines::{line_beginning, line_end_after, line_motion};
 pub(crate) use leaf::graphics::{IMAGE_ERROR_LOG, ImageEnv};
 pub(crate) use leaf::inotify::{Record as InotifyRecord, records as inotify_records};
 pub(crate) use leaf::agent_log::AgentLogs;
-pub(crate) use leaf::browser_wait::BrowserWait;
+/// Only the innermost step can be waiting on an open descriptor.
+pub(crate) enum PendingIo {
+    Browser(leaf::browser_wait::BrowserWait),
+    Pipe(prims::write_pipe::Output),
+}
 pub(crate) use leaf::{
     CallOutput, CallSpec, CompletionWalks, Elements, FaceKey, FaceKeys, FaceProps, Kind, Leaf, LineLabels, NearParen,
     Shown, ShownKind, SyntaxOp, SyntaxOutcome, Target, TextSizeArgs,
@@ -93,7 +97,7 @@ pub(crate) enum Fault {
 impl Fault {
     /// Preserve the Lisp error text shared by unsupported primitive operations.
     fn unsupported(what: impl std::fmt::Display) -> Self {
-        Self::Error(format!("VM2 {what} is unsupported"))
+        Self::Error(format!("Romacs VM {what} is unsupported"))
     }
 }
 
@@ -218,11 +222,10 @@ pub(crate) enum Catches {
     Everything,
     /// `error` and its children.
     Errors,
-    /// `(debug t)`: every signal, the debugger considered first
-    /// (keyboard.c's C handler `error` of `command_loop`).
+    /// `(debug t)`: every signal, the debugger first (keyboard.c `command_loop`).
     DebugAll,
-    /// `(debug quit)`.
-    DebugQuit,
+    /// `(debug quit)`, and `(debug error)` (internal-macroexpand-for-load).
+    DebugQuit, DebugErrors,
 }
 pub(crate) type Next = std::result::Result<Step, Fault>;
 

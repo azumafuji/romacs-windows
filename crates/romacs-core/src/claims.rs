@@ -57,6 +57,13 @@ impl Claims {
         })
     }
 
+    /// Output keys sort last. No path lookup is needed on ordinary saves
+    /// until a writer actually parks on a pipe.
+    #[must_use]
+    pub fn has_outputs(&self) -> bool {
+        matches!(self.held.last_key_value(), Some((ClaimKey::Output { .. }, _)))
+    }
+
     /// Whether no key is claimed.
     #[must_use]
     pub fn is_empty(&self) -> bool {

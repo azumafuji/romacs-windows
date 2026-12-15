@@ -80,10 +80,6 @@ fn idle_collection(setup: &str, threads: usize) -> (Duration, Duration, usize) {
     (mark.iter().copied().max().unwrap_or_default(), *tail, gaps.len())
 }
 
-/// The shapes whose mark a look comes between: many small objects, a big
-/// object in parts, or a weak table's rounds.
-const BROKEN_UP: [&str; 4] = ["list", "vector", "hash", "weak"];
-
 /// A frame at 120 Hz.
 const FRAME: Duration = Duration::from_millis(8);
 
@@ -103,7 +99,7 @@ fn an_idle_collection_looks_for_a_key_within_a_frame() {
         for (name, setup) in SHAPES {
             let (longest, tail, looks) = idle_collection(setup, threads);
             eprintln!("{name:6} threads {threads}: longest gap {longest:?}, tail {tail:?}, looks {looks}");
-            if BROKEN_UP.contains(&name) && longest > FRAME {
+            if longest > FRAME {
                 over.push(format!("{name} on {threads}: {longest:?}"));
             }
         }
@@ -128,4 +124,37 @@ fn a_key_during_an_idle_collection_ends_it_at_once() {
             }
         }
     }
+}
+
+/// The first key check cannot wait for the full property scan. After
+/// two cancellations the next mark must keep live owners and free the rest.
+#[test]
+fn the_property_root_scan_yields_and_the_next_collection_is_complete() {
+    let mut vm = Vm::new();
+    vm.set_gc_threads(4);
+    vm.eval_source("(progn
+      (defvar kept nil)
+      (let ((i 0))
+        (while (< i 120000)
+          (setq kept (cons (propertize \"x\" 'face (cons i 'live)) kept)
+                i (1+ i)))))").unwrap();
+    vm.collect_garbage();
+    vm.eval_source("(let ((i 0)) (while (< i 30000)
+                     (propertize \"x\" 'face (cons i 'dead)) (setq i (1+ i))))").unwrap();
+    let before = vm.heap_stats();
+    let came = Rc::new(RefCell::new(None));
+    vm.set_host_input(Some(Box::new(KeyAt { looks: 0, at: 1, came: came.clone() })));
+    let start = romacs_vm::host::thread_cpu_time();
+    assert!(!vm.collect_garbage_until_key());
+    let first = came.borrow().expect("it checked the host").checked_sub(start).expect("thread CPU time is monotonic");
+    assert!(!vm.collect_garbage_until_key(), "the same key is still waiting");
+    assert_eq!(vm.heap_stats().collections, before.collections);
+    assert_eq!(vm.heap_stats().reclaimed, before.reclaimed);
+    vm.set_host_input(None);
+    vm.collect_garbage();
+    assert!(vm.heap_stats().reclaimed.saturating_sub(before.reclaimed) >= 30_000);
+    let value = vm.eval_source("(list (get-text-property 0 'face (car kept))
+                                     (get-text-property 0 'face (nth 119999 kept)))").unwrap();
+    assert_eq!(value.display().unwrap(), "((119999 . live) (0 . live))");
+    assert!(first <= FRAME, "time before the first input check was {first:?}");
 }

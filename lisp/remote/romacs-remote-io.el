@@ -94,10 +94,10 @@
     (let* ((bytes (romacs-remote--encode-region start end expanded))
            (res (romacs--remote-write-file expanded bytes offset append-flag (and (not append) (null offset))))
            (attr (cdr res)))
-      (when (or (eq visit t) (stringp visit))
-        (setq buffer-file-name (if (stringp visit) visit expanded))
-        (when attr (set-visited-file-modtime (file-attribute-modification-time attr)))
-        (set-buffer-modified-p nil))
+      ;; The caller publishes the visited name and clean flag.  This
+      ;; write may only have produced a temporary file for a rename.
+      (when (and attr (or (eq visit t) (stringp visit)))
+        (set-visited-file-modtime (file-attribute-modification-time attr)))
       (unless (or (eq visit 'silent) (and (not (eq visit t)) (not (null visit))))
         (message "Wrote %s" expanded))
       nil)))

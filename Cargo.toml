@@ -98,6 +98,7 @@ tracing-test = "0.2.6"
 # Concurrency & threading
 crossbeam-channel = "0.5"
 crossbeam-deque = "0.8"
+rayon = "1.12"
 
 # Documents: MuPDF (AGPL-3.0), built from its bundled C sources. Only the
 # base 14 fonts: PDF needs them, and system fonts would pull in font-kit.

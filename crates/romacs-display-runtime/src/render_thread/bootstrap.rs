@@ -1,4 +1,6 @@
 use romacs_display_protocol::px;
+use super::gpu_startup::{PreparedGpu, request_device};
+use super::render_quality::RenderBackendProfile;
 use super::startup::{self, InitialWindowSize, RenderLoopError};
 use super::RenderApp;
 use crate::render_thread::frame_windows::{FrameLifecycle, GuiFrameNativeWindowState};
@@ -12,7 +14,7 @@ use winit::platform::wayland::EventLoopBuilderExtWayland;
 use winit::window::Window;
 
 impl RenderApp {
-    pub(super) fn init_wgpu(&mut self, event_loop: &dyn ActiveEventLoop, window: Arc<dyn Window>) {
+    fn init_wgpu(&mut self, event_loop: &dyn ActiveEventLoop, window: Arc<dyn Window>) {
         tracing::info!("Initializing wgpu for render thread");
 
         let instance_descriptor =
@@ -37,17 +39,15 @@ impl RenderApp {
             return;
         };
 
-        let (device, queue) = match pollster::block_on(
-            romacs_renderer_wgpu::request_renderer_device(&adapter, "Romacs Render Thread Device"),
-        ) {
-            Ok((d, q)) => (d, q),
+        let (device, queue) = match request_device(&adapter) {
+            Ok(pair) => pair,
             Err(e) => {
                 tracing::error!("Failed to create wgpu device: {e}");
                 return;
             }
         };
 
-        self.install_wgpu(super::gpu_startup::PreparedGpu {
+        self.install_wgpu(PreparedGpu {
             window,
             instance,
             surface,
@@ -72,113 +72,43 @@ impl RenderApp {
         self.note_external_frames_device_lost();
     }
 
-    pub(super) fn install_wgpu(&mut self, prepared: super::gpu_startup::PreparedGpu) {
-        let super::gpu_startup::PreparedGpu {
-            window,
-            instance,
-            surface,
-            adapter,
-            device,
-            queue,
-        } = prepared;
-        let adapter_info = adapter.get_info();
-        report_adapter(&adapter_info);
-        let off = romacs_renderer_wgpu::gpu_policy::disabled_features(
-            &device.limits(),
-            adapter.get_downlevel_capabilities().flags,
-        );
-        if !off.is_empty() {
-            eprintln!("romacs: gpu lacks what some features need; off: {}", off.join("; "));
-        }
-        if adapter_info.device_type == wgpu::DeviceType::Cpu {
-            eprintln!(
-                "romacs: WARNING: software GPU adapter; rendering uses the CPU, not native GPU acceleration (intentional for headless oracles)"
-            );
-        }
-        let backend_profile =
-            super::render_quality::RenderBackendProfile::from_device_type(adapter_info.device_type);
-        self.comms.tell(crate::thread_comm::Fact::AdapterChosen { software: adapter_info.device_type == wgpu::DeviceType::Cpu });
+    pub(super) fn install_wgpu(&mut self, prepared: PreparedGpu) {
+        let PreparedGpu { window, instance, surface, adapter, device, queue } = prepared;
+        let (backend, profile) = report_adapter(&adapter, &device);
+        self.comms.tell(crate::thread_comm::Fact::AdapterChosen { software: profile.software });
+
         let device = Arc::new(device);
         let queue = Arc::new(queue);
-
-        // Device-loss detection (docs/display-engine/SHADER_SURFACES.md): a
-        // user shader with an infinite loop can hang the GPU; the driver
-        // resets (TDR) and this device is lost. Latch the loss and let
-        // handle_about_to_wait rebuild the GPU state. The callback may fire
-        // on any thread from inside wgpu's maintain paths. `Destroyed` is an
-        // intentional teardown (shutdown or a recovery rebuild), never a
-        // loss.
-        let lost_flag = self.device_lost.shared_flag();
-        device.set_device_lost_callback(move |reason, message| {
-            if matches!(reason, wgpu::DeviceLostReason::Destroyed) {
-                return;
-            }
-            tracing::error!(?reason, message, "wgpu device lost");
-            lost_flag.store(true, std::sync::atomic::Ordering::SeqCst);
-        });
-        // Never wgpu's default, which panics on any validation error.
+        device.set_device_lost_callback(self.device_lost.lost_callback());
         device.on_uncaptured_error(Arc::new(self.device_lost.uncaptured_errors()));
 
+        // The window may have changed size or scale during acquisition.
         crate::paint_host::trace_gpu("installing");
-        let phys = window.surface_size();
-        let raw_scale_factor = window.scale_factor();
-        let effective_scale = self.comms.pixel_policy.effective_scale(raw_scale_factor);
-
-        // The surface as the window has it now, not as it was asked for.
-        let (pending_width, pending_height, pending_scale_factor) =
-            (phys.width, phys.height, effective_scale);
-        let config = configure_surface(&surface, &adapter, &device, phys);
+        let size = window.surface_size();
+        let scale = self.comms.pixel_policy.effective_scale(window.scale_factor());
+        let config = configure_surface(&surface, &adapter, &device, size);
         let format = config.format;
-
-        let renderer = WgpuRenderer::with_device(
-            device.clone(),
-            queue.clone(),
-            pending_width,
-            pending_height,
-            format,
-            px::narrow(pending_scale_factor),
+        let mut renderer = WgpuRenderer::with_device(
+            device.clone(), queue.clone(), size.width, size.height, format, px::narrow(scale),
         );
+        tracing::info!("wgpu initialized: {}x{}, format: {:?}", size.width, size.height, format);
 
-        tracing::info!(
-            "wgpu initialized: {}x{}, format: {:?}",
-            pending_width,
-            pending_height,
-            format
-        );
-
-        self.gpu = Some(RenderGpuContext {
-            instance,
-            adapter,
-            device: device.clone(),
-            queue: queue.clone(),
-        });
-        let mut renderer = renderer;
+        self.gpu = Some(RenderGpuContext { instance, adapter, device, queue });
         if let Some(max_bytes) = super::state::media_budget_env_limit() {
             renderer.set_media_budget_limit(max_bytes);
         }
         self.renderer = Some(renderer);
         self.note_renderer_ready();
 
-        self.activate_window(
-            self.frame_windows.primary_event_frame_id(),
-            GuiFrameNativeWindowState {
-                window,
-                surface: Some(surface),
-                surface_backend: adapter_info.backend,
-                surface_config: config,
-                width: pending_width,
-                height: pending_height,
-                scale_factor: pending_scale_factor,
-            },
-            &device,
-        );
-        self.install_backend_profile(backend_profile);
-
+        let native = GuiFrameNativeWindowState::configured(window, surface, config, backend, scale);
+        self.activate_window(self.frame_windows.primary_event_frame_id(), native);
+        self.install_backend_profile(profile);
     }
 
     /// Install FRAME's native window, tell the evaluator its size, and
-    /// give it a glyph atlas on DEVICE.
-    fn activate_window(&mut self, frame: u64, native: GuiFrameNativeWindowState, device: &wgpu::Device) {
+    /// give it a glyph atlas on the running device.
+    fn activate_window(&mut self, frame: u64, native: GuiFrameNativeWindowState) {
+        let Some(gpu) = self.gpu.as_ref() else { return };
         let scale_factor = native.scale_factor;
         // Hints may have changed while the GPU was starting, after the
         // window was created; apply the next request regardless.
@@ -197,7 +127,7 @@ impl RenderApp {
                 emacs_frame_id: state.render.emacs_frame_id,
             });
         }
-        state.render.populate_glyph_atlas(device, scale_factor);
+        state.render.populate_glyph_atlas(&gpu.device, scale_factor);
     }
 
     /// The bootstrap surface is already attached to the new device.
@@ -208,9 +138,8 @@ impl RenderApp {
             .filter_map(|ws| Some((ws.render.emacs_frame_id, ws.window()?.clone()))).collect();
         for (frame, window) in windows {
             let gpu = self.gpu.as_ref().ok_or("missing GPU")?;
-            let device = Arc::clone(&gpu.device);
             match native_window_on(gpu, self.comms.pixel_policy, window) {
-                Ok(native) => self.activate_window(frame, native, &device),
+                Ok(native) => self.activate_window(frame, native),
                 Err(error) => {
                     tracing::error!("Failed to rebuild surface for frame {frame}: {error}");
                     self.send_window_close(frame);
@@ -237,23 +166,19 @@ impl RenderApp {
         else {
             return;
         };
-        let attrs = super::lifecycle::primary_window_attributes(
+        let made = super::lifecycle::create_native_window(
             self.comms.pixel_policy,
             event_loop,
             title,
             (*width, *height),
             false,
-        );
-        let device = Arc::clone(&gpu.device);
-        let made = event_loop
-            .create_window(attrs)
-            .map_err(|error| error.to_string())
-            .and_then(|window| native_window_on(gpu, self.comms.pixel_policy, Arc::from(window)));
+        )
+        .and_then(|window| native_window_on(gpu, self.comms.pixel_policy, window));
         match made {
             Ok(native) => {
                 self.window_icon.apply(native.window.as_ref(), &event_loop.owned_display_handle());
                 tracing::info!("Created window for frame 0x{frame:x} on the running GPU");
-                self.activate_window(frame, native, &device);
+                self.activate_window(frame, native);
             }
             Err(error) => {
                 self.failed_window(frame, &error);
@@ -358,18 +283,9 @@ fn native_window_on(
 ) -> Result<GuiFrameNativeWindowState, String> {
     super::frame_windows::NativeTextInputPolicy::for_gui_frame().apply_to_window(window.as_ref());
     let surface = gpu.instance.create_surface(window.clone()).map_err(|error| error.to_string())?;
-    let phys = window.surface_size();
-    let config =
-        configure_surface(&surface, &gpu.adapter, &gpu.device, phys);
-    Ok(GuiFrameNativeWindowState {
-        scale_factor: pixels.effective_scale(window.scale_factor()),
-        window,
-        surface: Some(surface),
-        surface_backend: gpu.adapter.get_info().backend,
-        surface_config: config,
-        width: phys.width,
-        height: phys.height,
-    })
+    let config = configure_surface(&surface, &gpu.adapter, &gpu.device, window.surface_size());
+    let scale = pixels.effective_scale(window.scale_factor());
+    Ok(GuiFrameNativeWindowState::configured(window, surface, config, gpu.adapter.get_info().backend, scale))
 }
 
 /// SURFACE configured on DEVICE for USAGE at the window's physical SIZE:
@@ -472,21 +388,28 @@ pub(crate) fn run_render_loop_current_thread(
     result
 }
 
-fn report_adapter(adapter_info: &wgpu::AdapterInfo) {
+fn report_adapter(adapter: &wgpu::Adapter, device: &wgpu::Device) -> (wgpu::Backend, RenderBackendProfile) {
+    let info = adapter.get_info();
     eprintln!(
-            "romacs: gpu {} backend={:?} type={:?} driver={} driver_info={}",
-            adapter_info.name,
-            adapter_info.backend,
-            adapter_info.device_type,
-            adapter_info.driver,
-            adapter_info.driver_info
-        );
+        "romacs: gpu {} backend={:?} type={:?} driver={} driver_info={}",
+        info.name, info.backend, info.device_type, info.driver, info.driver_info
+    );
     tracing::info!(
-            "wgpu adapter: {} (vendor={:04x}, device={:04x}, type={:?}, backend={:?})",
-            adapter_info.name,
-            adapter_info.vendor,
-            adapter_info.device,
-            adapter_info.device_type,
-            adapter_info.backend
+        "wgpu adapter: {} (vendor={:04x}, device={:04x}, type={:?}, backend={:?})",
+        info.name, info.vendor, info.device, info.device_type, info.backend
+    );
+    let off = romacs_renderer_wgpu::gpu_policy::disabled_features(
+        &device.limits(),
+        adapter.get_downlevel_capabilities().flags,
+    );
+    if !off.is_empty() {
+        eprintln!("romacs: gpu lacks what some features need; off: {}", off.join("; "));
+    }
+    let profile = RenderBackendProfile::from_device_type(info.device_type);
+    if profile.software {
+        eprintln!(
+            "romacs: WARNING: software GPU adapter; rendering uses the CPU, not native GPU acceleration (intentional for headless oracles)"
         );
+    }
+    (info.backend, profile)
 }

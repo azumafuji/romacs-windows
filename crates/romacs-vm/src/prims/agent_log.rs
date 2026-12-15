@@ -45,13 +45,22 @@ fn agent_journal_turns(cx, path: Value) {
     cx.agent_journal_turns(path)
 }}
 
+// (romacs--journal-inputs PATH IDS): find queued or joined input IDs in
+// PATH's journal. Return (COMPLETE . MATCHED-IDS), each matching string
+// in IDS once. If COMPLETE is nil, the remaining IDs are uncertain.
+defsubr! { name = "romacs--journal-inputs", gnu = "romacs:agent-log", effect = Global,
+fn agent_journal_inputs(cx, path: Value, ids: Value) {
+    cx.quittable(|cx| cx.agent_journal_inputs(path, ids))
+}}
+
 // (romacs--agent-rows-candidates ROOT EXCLUDE OFFSET LIMIT INCLUDE-CHILDREN
 // INCLUDE-SETTLED): select filtered candidate IDs under ROOT in one scan.
 // Return (:attention IDS :recent PAIRS :more N :total TOTAL), PAIRS a page
-// [OFFSET, OFFSET + LIMIT) of (ID . DISPLAY-TIME) newest first.
+// [OFFSET, OFFSET + LIMIT) of (ID . DISPLAY-TIME) newest first.  The scan
+// runs on a worker while the caller's turn waits parked; C-g gives it up.
 defsubr! { name = "romacs--agent-rows-candidates", gnu = "romacs:agent-log", effect = Global,
 fn agent_rows_candidates(cx, root: Value, exclude: Value, offset: Integer, limit: Integer,
-                         include_children: Value, include_settled: Value) {
+                         include_children: Value, include_settled: Value) -> Next {
     cx.agent_rows_candidates(
         root,
         exclude,
@@ -64,8 +73,9 @@ fn agent_rows_candidates(cx, root: Value, exclude: Value, offset: Integer, limit
 
 // (romacs--agent-rows-all ROOT PARENT EXCLUDE): read every non-excluded row
 // under ROOT (optionally filtered to PARENT's direct children), newest first.
+// As for a page of candidates, the caller waits for a worker and can quit.
 defsubr! { name = "romacs--agent-rows-all", gnu = "romacs:agent-log", effect = Global,
-fn agent_rows_all(cx, root: Value, parent: Value, exclude: Value) {
+fn agent_rows_all(cx, root: Value, parent: Value, exclude: Value) -> Next {
     cx.agent_rows_all(root, parent, exclude)
 }}
 
@@ -86,9 +96,10 @@ fn agent_rows_ids(cx, root: Value, prefix: Value) {
 // (romacs--agent-rows-since ROOT PLACE): return (IDS . NEXT-PLACE) for
 // sessions under ROOT whose status.json, host.json, journal.jsonl,
 // manifest.json, stopped, or cancelled mtime advanced past PLACE, a (SEC . NSEC)
-// cons or nil; zero file reads.
+// cons or nil; zero file reads.  The scan runs on a worker while the
+// caller's turn waits parked; C-g gives it up.
 defsubr! { name = "romacs--agent-rows-since", gnu = "romacs:agent-log", effect = Global,
-fn agent_rows_since(cx, root: Value, place: Value) {
+fn agent_rows_since(cx, root: Value, place: Value) -> Next {
     cx.agent_rows_since(root, place)
 }}
 

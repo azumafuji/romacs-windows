@@ -5,6 +5,13 @@ use crate::text_access::TextRef;
 use std::ops::Range;
 use romacs_core::file_encoding::{EolMode, Utf8StreamScan, encode_eol_slice, encode_internal_slice, scan_ascii_special};
 
+mod cursor;
+pub(crate) use cursor::WriteCursor;
+
+const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
+pub(in crate::prim) const STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+const OUTPUT_BATCH: usize = 64 * 1024;
+
 /// Validated write-region payload prepared before opening or truncating the output file.
 pub(crate) enum PreparedWrite {
     PlainString { string: Value, eol: EolMode, bom: bool },
@@ -56,27 +63,37 @@ fn poll_output_writable(
     let mut fds = [rustix::event::PollFd::new(file, rustix::event::PollFlags::OUT)];
     let timeout = rustix::event::Timespec { tv_sec: 0, tv_nsec: i64::from(timeout_ms) * 1_000_000 };
     // HOST(block): waits on a descriptor
-    match rustix::event::poll(&mut fds, Some(&timeout)) {
+    match crate::host::blocking("poll-output", "block", || rustix::event::poll(&mut fds, Some(&timeout))) {
         Ok(_) | Err(rustix::io::Errno::INTR) => Ok(()),
         Err(error) => Err(error.into()),
     }
 }
 
+/// One successful write or an error. The caller decides how to wait on EAGAIN.
+fn write_some(file: &mut std::fs::File, bufs: &[std::io::IoSlice<'_>]) -> std::io::Result<usize> {
+    use std::io::Write as _;
+    loop {
+        let written = crate::host::blocking("write-output", "escape", || {
+            if bufs.len() == 1 { file.write(&bufs[0]) } else { file.write_vectored(bufs) }
+        });
+        match written {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            other => return other,
+        }
+    }
+}
+
 /// Write vectored slices BUFS to FILE with 1 s stall timeout on nonblocking descriptors.
 fn write_output_vectored(file: &mut std::fs::File, mut bufs: &mut [std::io::IoSlice<'_>]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    const STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
     let mut stalled_since: Option<std::time::Instant> = None;
     std::io::IoSlice::advance_slices(&mut bufs, 0);
     while !bufs.is_empty() {
-        let written = if bufs.len() == 1 { file.write(&bufs[0]) } else { file.write_vectored(bufs) };
-        match written {
-            Ok(0) => return Err(std::io::Error::from(std::io::ErrorKind::WriteZero)),
+        match write_some(file, bufs) {
             Ok(n) => {
                 std::io::IoSlice::advance_slices(&mut bufs, n);
                 stalled_since = None;
             }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 poll_output_writable(file, &mut stalled_since, STALL_LIMIT)?;
             }
@@ -106,6 +123,28 @@ fn flush_scratch(file: &mut std::fs::File, scratch: &mut Vec<u8>) -> std::io::Re
     Ok(())
 }
 
+fn encode_buffer_slice(slice: romacs_store::Slice<'_>, eol: EolMode, out: &mut Vec<u8>) {
+    match slice {
+        romacs_store::Slice::Verbatim(v) => encode_internal_slice(v, eol, out),
+        romacs_store::Slice::Utf8(s) => encode_eol_slice(s.as_bytes(), eol, out),
+        romacs_store::Slice::Raw(r) => encode_eol_slice(r, eol, out),
+    }
+}
+
+/// Consume one batch, keeping an internal raw-byte pair together.
+fn encode_string_batch(rest: &[u8], multibyte: bool, eol: EolMode, out: &mut Vec<u8>) -> usize {
+    let mut cut = rest.len().min(OUTPUT_BATCH);
+    if multibyte && cut < rest.len() && matches!(rest[cut - 1], 0xC0 | 0xC1) {
+        cut += 1;
+    }
+    if multibyte {
+        encode_internal_slice(&rest[..cut], eol, out);
+    } else {
+        encode_eol_slice(&rest[..cut], eol, out);
+    }
+    cut
+}
+
 fn write_buffer_batch(
     text: TextRef<'_>,
     at: usize,
@@ -119,22 +158,17 @@ fn write_buffer_batch(
     let mut iov = Vec::with_capacity(BATCH);
     let mut next_at = to;
     for (slice, pos) in chunks {
+        next_at = pos + slice_gnu_len(slice, text.multibyte());
         let passthrough = plan.eol == EolMode::Unix && !matches!(slice, romacs_store::Slice::Verbatim(_));
         if passthrough {
             flush_scratch(file, scratch)?;
             iov.push(std::io::IoSlice::new(slice.as_bytes()));
-            next_at = pos + slice_gnu_len(slice, text.multibyte());
             if iov.len() == BATCH { break; }
         } else {
             flush_iov(file, &mut iov)?;
-            if scratch.capacity() < 64 * 1024 { scratch.reserve(64 * 1024); }
-            match slice {
-                romacs_store::Slice::Verbatim(v) => encode_internal_slice(v, plan.eol, scratch),
-                romacs_store::Slice::Utf8(s) => encode_eol_slice(s.as_bytes(), plan.eol, scratch),
-                romacs_store::Slice::Raw(r) => encode_eol_slice(r, plan.eol, scratch),
-            }
-            next_at = pos + slice_gnu_len(slice, text.multibyte());
-            if scratch.len() >= 64 * 1024 { break; }
+            if scratch.capacity() < OUTPUT_BATCH { scratch.reserve(OUTPUT_BATCH); }
+            encode_buffer_slice(slice, plan.eol, scratch);
+            if scratch.len() >= OUTPUT_BATCH { break; }
         }
     }
     flush_iov(file, &mut iov)?;
@@ -357,11 +391,11 @@ impl Leaf<'_> {
     ) -> std::result::Result<(), WriteRegionError> {
         match prepared {
             PreparedWrite::PlainString { string, eol, bom } => {
-                if bom { write_output_bytes(file, &[239, 187, 191])?; }
+                if bom { write_output_bytes(file, UTF8_BOM)?; }
                 self.stream_write_string(file, string, PlainWritePlan { eol, bom })
             }
             PreparedWrite::PlainBuffer { from, to, eol, bom } => {
-                if bom { write_output_bytes(file, &[239, 187, 191])?; }
+                if bom { write_output_bytes(file, UTF8_BOM)?; }
                 self.stream_write_buffer(file, from, to, PlainWritePlan { eol, bom })
             }
             PreparedWrite::Encoded(bytes) => {
@@ -407,18 +441,10 @@ impl Leaf<'_> {
             write_output_bytes(file, view.bytes)?;
             return Ok(());
         }
-        let mut scratch = Vec::with_capacity(64 * 1024);
+        let mut scratch = Vec::with_capacity(OUTPUT_BATCH);
         let mut rest = view.bytes;
         while !rest.is_empty() {
-            let mut cut = rest.len().min(64 * 1024);
-            if view.multibyte && cut < rest.len() && matches!(rest[cut - 1], 0xC0 | 0xC1) {
-                cut += 1;
-            }
-            if view.multibyte {
-                encode_internal_slice(&rest[..cut], plan.eol, &mut scratch);
-            } else {
-                encode_eol_slice(&rest[..cut], plan.eol, &mut scratch);
-            }
+            let cut = encode_string_batch(rest, view.multibyte, plan.eol, &mut scratch);
             flush_scratch(file, &mut scratch)?;
             rest = &rest[cut..];
         }

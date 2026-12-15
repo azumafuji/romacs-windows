@@ -5,7 +5,7 @@ use super::{
     loader_error, over_vm, prim, release_requests, take_step,
 };
 use romacs_core::ClaimKey;
-use crate::loader::forms::Admission;
+use crate::loader::{forms::Admission, toplevel::SavedRequest};
 
 impl Engine<'_> {
     /// Only an escape produced by this nested operation can reach its caller.
@@ -101,15 +101,14 @@ fn load_step<'x>(e: &mut Engine<'_>, mut gc: Gc<'_, '_>, pc: Pc<'x>, p: Primitiv
             };
             take_step(e, pc, target, step)
         }
-        Ok(Admission::Ready(Some((entry, saved)))) => {
+        Ok(Admission::Ready(Some(saved))) => {
             if !pc.is_k(1) { e.vm.mutator.step_bound = e.vm.mutator.dynamic.len() - outer; }
-            let step = prim::Step::Protected {
-                f: e.vm.request_closure(entry, Vec::new()), args: Vec::new(), protect: &LOAD,
-                saved: e.vm.rooted_values(&saved).to_vec(),
-            };
+            let step = walk_step(e.vm, &saved);
             let next = take_step(e, pc, target, Ok(step));
             if matches!(next, Continue::Stop) {
-                e.vm.request_code.released.push(entry);
+                if let Some(SavedRequest::Run(entry)) = e.vm.mutator_rest.walks.last().map(|walk| walk.request) {
+                    e.vm.request_code.released.push(entry);
+                }
                 let _ = prepare(e, gc, pc, p, &saved, &out, Some(true));
                 release_requests(e);
             }
@@ -130,7 +129,23 @@ fn load_step<'x>(e: &mut Engine<'_>, mut gc: Gc<'_, '_>, pc: Pc<'x>, p: Primitiv
     next
 }
 
-fn prepare(e: &mut Engine<'_>, gc: Gc<'_, '_>, pc: Pc<'_>, p: Primitive, frame: &RootFrame, out: &RootFrame, resume: Option<bool>) -> Result<Admission<Option<(usize, RootFrame)>>> {
+/// The expander and its arguments follow the saved walk registers.
+fn walk_step(vm: &mut Vm, saved: &RootFrame) -> prim::Step {
+    match vm.mutator_rest.walks.last().map(|walk| walk.request) {
+        Some(SavedRequest::Run(entry)) => {
+            let f = vm.request_closure(entry, Vec::new());
+            prim::Step::Protected { f, args: Vec::new(), protect: &LOAD, saved: vm.rooted_values(saved).to_vec() }
+        }
+        Some(SavedRequest::Expand { at, load, .. }) => {
+            let values = vm.rooted_values(saved);
+            let protect = if load.is_some() { &MACRO_LOAD } else { &EXPAND };
+            prim::Step::Protected { f: values[at], args: values[at + 1..].to_vec(), protect, saved: values[..at].to_vec() }
+        }
+        None => unreachable!("a saved walk always has a request"),
+    }
+}
+
+fn prepare(e: &mut Engine<'_>, gc: Gc<'_, '_>, pc: Pc<'_>, p: Primitive, frame: &RootFrame, out: &RootFrame, resume: Option<bool>) -> Result<Admission<Option<RootFrame>>> {
     // Expansion sees the caller's depth. A refusal on the first request
     // also unwinds, but hasn't yet installed a continuation.
     let caller = e.depth() - usize::from(pc.is_k(1));
@@ -159,6 +174,28 @@ const LOAD: prim::Protect = prim::Protect {
     unwound: Some(load_unwound), frame: crate::step_call::CallFrame::Internal,
 };
 
+/// A top-level expander's call, under the handler a native expansion runs
+/// in (`Vm::enter_load_expansion`), at the depth its nested call had: an
+/// ordinary call from the walk's activation, as the trampoline's funcall.
+const EXPAND: prim::Protect = prim::Protect {
+    guard: prim::Guard { catches: prim::Catches::DebugErrors, tag: None, bind: None },
+    then: loaded, caught: expander_signalled, thrown: loaded,
+    unwound: Some(load_unwound), frame: crate::step_call::CallFrame::Ordinary,
+};
+
+/// A top-level form's macro autoload, under the same handler, at the
+/// depth of the native load, which no call frame wraps (`AUTOLOAD`).
+const MACRO_LOAD: prim::Protect = prim::Protect { frame: crate::step_call::CallFrame::Internal, ..EXPAND };
+
+/// The guard has already left: resume normally, the walk failing there
+/// with the caught `(CONDITION . DATA)`, still in `K_RES`.
+fn expander_signalled(cx: &mut prim::Leaf<'_>, _: Value, _: &[Value]) -> prim::Next {
+    let walk = cx.vm_mut().mutator_rest.walks.last_mut().ok_or_else(|| prim::Fault::Error("missing top-level walk".into()))?;
+    let SavedRequest::Expand { failed, .. } = &mut walk.request else { unreachable!("only expanders and macro loads catch errors") };
+    *failed = true;
+    Ok(prim::Step::ResumeLoad { unwinding: false })
+}
+
 fn loaded(cx: &mut prim::Leaf<'_>, _: Value, _: &[Value]) -> prim::Next {
     continue_load(cx.vm_mut(), false)
 }
@@ -169,7 +206,7 @@ fn load_unwound(cx: &mut prim::Leaf<'_>, _: Value, _: &[Value]) -> prim::Next {
 
 fn continue_load(vm: &mut Vm, unwinding: bool) -> prim::Next {
     let walk = vm.mutator_rest.walks.last().ok_or_else(|| prim::Fault::Error("missing top-level walk".into()))?;
-    vm.request_code.released.push(walk.entry);
+    if let SavedRequest::Run(entry) = walk.request { vm.request_code.released.push(entry); }
     Ok(prim::Step::ResumeLoad { unwinding })
 }
 

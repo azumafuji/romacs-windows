@@ -167,9 +167,9 @@ pub trait HostInput {
     fn take_key_repeats(&mut self) -> Option<romacs_display_protocol::key_repeat_log::KeyRepeatCounts> {
         None
     }
-    /// Drop queued user input (keyboard.c `Fdiscard_input`), keeping window,
-    /// focus, resize and renderer notifications intact.
-    fn discard_input(&mut self) {}
+    /// Keep window, focus, resize and renderer notifications, and the
+    /// suffixes of sequences parked on the frames in READERS.
+    fn discard_input(&mut self, _readers: &[u64]) {}
 }
 
 /// What `romacs--native-window` asks of the host.
@@ -206,16 +206,23 @@ impl crate::ui::Ui {
     }
 
     /// Drop input, leaving window and renderer notifications queued.
-    pub(crate) fn discard_input(&mut self) {
-        self.deferred_key = None;
+    pub(crate) fn discard_input(&mut self, readers: &[u64]) {
+        if self.deferred_key.as_ref().is_some_and(|(_, root)| !readers.contains(root)) {
+            self.deferred_key = None;
+        }
         self.with(|ui| {
-            if let Some(host) = &mut ui.host_input { host.discard_input(); }
-            else if let Some(wait) = &mut ui.host_wait { wait.host.discard_input(); }
+            if let Some(host) = &mut ui.host_input { host.discard_input(readers); }
+            else if let Some(wait) = &mut ui.host_wait { wait.host.discard_input(readers); }
         });
     }
 }
 
 impl Vm {
+    /// Whether the host has a key press queued (`HostInput::key_pending`).
+    pub fn host_key_pending(&mut self) -> bool {
+        self.ui.with_input(HostInput::key_pending).unwrap_or(false)
+    }
+
     /// Attach (Some) or detach (None) the host keyboard. While attached,
     /// `read-from-minibuffer` outside a keyboard macro reads its keys here.
     pub fn set_host_input(&mut self, host: Option<Box<dyn HostInput>>) {
@@ -607,7 +614,7 @@ fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<crate::threaded::Resize>, b
     let mut fds = vm.input_wait_fds(vm.process_turn());
     let own = fds.len();
     // Watch parked peers too. Only an untouched prompt can lend them the VM.
-    let (buried, buried_deadline) = vm.watch_buried();
+    let (buried, buried_deadline) = vm.owner_turns.watch_buried(vm.reads.first_prompt_key());
     let watching = !buried.is_empty() || buried_deadline.is_some();
     fds.extend(buried);
     if let Some(end) = buried_deadline {
@@ -653,7 +660,7 @@ fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<crate::threaded::Resize>, b
 }
 
 fn only_buried_ready(vm: &mut Vm, own: &[(std::os::fd::RawFd, i16)], deadline: Option<std::time::Instant>, event: &HostEvent) -> bool {
-    vm.see_buried_ready();
+    vm.owner_turns.see_buried_ready();
     if vm.reads.first_prompt_key() { return false; }
     match event {
         HostEvent::Process => !crate::subprocess::poll_now(own).is_ok_and(|events| events.iter().any(|&event| event != 0)),
@@ -739,5 +746,4 @@ fn finish(vm: &mut Vm, (waited, out): (Result<()>, Out<'_>)) -> Result<()> {
 }
 
 #[cfg(test)]
-#[path = "host_input_tests.rs"]
 mod tests;

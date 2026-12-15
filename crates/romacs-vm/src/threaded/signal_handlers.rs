@@ -34,7 +34,7 @@ impl SignalHandler {
 }
 
 pub(crate) fn member(vm: &Vm, wanted: Value, mut values: Value) -> bool {
-    let mut walk = crate::annotations::TailWalk::new(values);
+    let mut walk = crate::tails::TailWalk::new(values);
     while let Ok((value, tail)) = vm.cons_pair(values) {
         if value == wanted { return true; }
         values = tail;
@@ -45,7 +45,7 @@ pub(crate) fn member(vm: &Vm, wanted: Value, mut values: Value) -> bool {
 
 fn matches(vm: &Vm, conditions: Value, mut choices: Value) -> bool {
     if choices.tag() != 3 { return choices == Value::TRUE || member(vm, choices, conditions); }
-    let mut walk = crate::annotations::TailWalk::new(choices);
+    let mut walk = crate::tails::TailWalk::new(choices);
     while let Ok((choice, tail)) = vm.cons_pair(choices) {
         if choice == Value::TRUE || member(vm, choice, conditions) { return true; }
         choices = tail;
@@ -82,6 +82,7 @@ impl Vm {
             Catches::Errors => Some((self.known_symbol(crate::known::Known::Error), false)),
             Catches::DebugAll => Some((Value::TRUE, true)),
             Catches::DebugQuit => Some((self.known_symbol(crate::known::Known::Quit), true)),
+            Catches::DebugErrors => Some((self.known_symbol(crate::known::Known::Error), true)),
         };
         let condition = clause.map(|(choices, debug)| {
             let at = self.mutator.signal_handlers.len();

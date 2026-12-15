@@ -119,7 +119,7 @@ impl Op {
     }
 }
 
-#[derive(Clone, Debug, romacs_snapshot::Snapshot)]
+#[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Function {
     // Compiler-only derived metadata for newly compiled closure trees.
     pub(crate) capture_mutations: Vec<bool>,
@@ -188,7 +188,7 @@ impl Function {
 }
 
 /// A function body a compiled load left in its artifact's bytes
-/// (`Vm::decode_pending`), with what the body names: a collection keeps
+/// (`Functions::decode_pending`), with what the body names: a collection keeps
 /// its VALUES (moving them with the heap) and CHILDREN alive, as it would
 /// through decoded code.
 #[derive(Clone, Debug, romacs_snapshot::Snapshot)]
@@ -403,7 +403,7 @@ impl Vm {
     /// cannot be decoded, or a Lisp operand cannot be displayed.
     pub fn dump_ir(&self, entry: usize) -> Result<String> {
         use std::fmt::Write;
-        self.require_live_function(entry)?;
+        self.request_code.require_live(entry)?;
         let mut out = format!("entry f{entry}\n");
         let mut symbols: Vec<usize> = self.names.slots().chain(self.names.private_slots()).collect();
         symbols.sort_unstable();
@@ -413,7 +413,7 @@ impl Vm {
         for (id, f) in self.functions.iter().enumerate() {
             let decoded;
             let f = if f.pending.is_some() {
-                decoded = self.decode_pending(id)?;
+                decoded = self.functions.decode_pending(f, self.slots.len())?;
                 &decoded
             } else {
                 f

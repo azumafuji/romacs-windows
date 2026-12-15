@@ -4,7 +4,7 @@
 //! constrained to point's field as syntax.c `Fforward_word` constrains them.
 //! GNU words-include-escapes and script/category transitions are not
 //! implemented here. A find-word-boundary-function-table with entries takes
-//! `forward-word` and the case commands to lisp/vm/prelude.el's scan.
+//! `forward-word` and the case commands to lisp/vm/word-motion.el's scan.
 //! The regex default boundary lookup is also a no-op, not a script provider.
 use super::{Fault, Leaf, Value, data};
 use crate::coordinates::{ByteOffset, CharOffset};
@@ -166,6 +166,35 @@ mod tests {
             (list (skip-syntax-forward "w") (point)
                   (forward-word -1) (point)))"#)?;
         assert_eq!(vm.display(result)?, "(3 4 t 1)");
+        Ok(())
+    }
+
+    #[test]
+    fn word_motion_rechecks_cached_gaps_after_syntax_property_edits() -> crate::Result<()> {
+        let mut vm = crate::Vm::new();
+        // The property outside the narrowing keeps the syntax reader active
+        // while the first scans cache the absence of a property on '·'.
+        let result = vm.eval_source_raw(r#"(with-temp-buffer
+            (insert "éa·bé")
+            (let ((parse-sexp-lookup-properties t)
+                  (word (string-to-syntax "w"))
+                  (scan (lambda ()
+                          (list (forward-word) (point)
+                                (forward-word) (point)
+                                (forward-word -1) (point)
+                                (forward-word -1) (point)))))
+              (put-text-property 1 2 'syntax-table word)
+              (narrow-to-region 2 5)
+              (goto-char (point-min))
+              (list (funcall scan)
+                    (progn (put-text-property 3 4 'syntax-table word)
+                           (funcall scan))
+                    (let ((parse-sexp-lookup-properties nil)) (funcall scan))
+                    (progn (remove-text-properties 3 4 '(syntax-table nil))
+                           (funcall scan)))))"#)?;
+        let split = "(t 3 t 5 t 4 t 2)";
+        let joined = "(t 5 nil 5 t 2 nil 2)";
+        assert_eq!(vm.display(result)?, format!("({split} {joined} {split} {split})"));
         Ok(())
     }
 

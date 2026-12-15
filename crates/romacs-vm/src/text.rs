@@ -613,9 +613,8 @@ impl Text {
 }
 
 #[cfg(test)]
-#[path = "text_contract_tests.rs"]
+#[path = "text/contract_tests.rs"]
 mod contract;
 
 #[cfg(test)]
-#[path = "text/storage_tests.rs"]
 mod tests;

@@ -227,7 +227,7 @@ fn bound(vm: &mut Vm, rooted: &[Value], twin: &[Vec<bool>; 4]) -> Result<u64, St
         }
         for i in buffers {
             promoted.insert(i);
-            roots.push(vm.own_undo_list(i));
+            roots.push(vm.objects.own_undo_list(i));
         }
     };
     for t in 0..4 {

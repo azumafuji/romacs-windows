@@ -6,7 +6,6 @@ mod text;
 pub(crate) use text::{Place, PropertyRuns, PropertyText, key_boundary};
 mod yank;
 #[cfg(test)]
-#[path = "annotations/property_tests.rs"]
 mod tests;
 
 use defaults::{YANK_EXCLUDED, annotation_definition};
@@ -86,8 +85,7 @@ impl Vm {
     fn annotation_slot_value(&self, slot: usize) -> Value {
         // Nil current is the `*scratch*' not yet made, which has no locals.
         let local = self.buffer_cell().object_index_if()
-            .and_then(|index| self.per_buffer(index))
-            .and_then(|b| b.locals().get(Value::reference(slot + 1, 7)));
+            .and_then(|index| self.objects.local_here(index, slot));
         let value = local.unwrap_or(self.var(slot));
         if value == Value::UNBOUND { Value::NIL } else { value }
     }
@@ -127,9 +125,8 @@ impl Vm {
         if let Some(category) = raw.property(Key::CATEGORY) {
             let plist = self.symbol_plist(category)?;
             // GNU category nil, unlike directly stored nil, does not mask aliases/defaults.
-            return Ok(self
-                .annotation_plist(plist, key)?
-                .filter(|v| *v != Value::NIL));
+            let value = self.conses().find_plist_value(plist, |k| k == key)?;
+            return Ok((value != Value::NIL).then_some(value));
         }
         Ok(None)
     }
@@ -141,33 +138,19 @@ impl Vm {
             let (entry, rest) = self.cons_pair(alist)?;
             let (alias_key, aliases) = self.cons_pair(entry)?;
             if alias_key == key {
-                self.annotation_list_length(aliases)?;
+                self.conses().checked_list_length(aliases)?;
                 return Ok(self.list_prefix(aliases));
             }
             alist = rest;
         }
         Err("circular list".into())
     }
-    /// LIST's length, refused as `list_values` refuses a list that is
-    /// improper or circular.
-    pub(super) fn annotation_list_length(&self, list: Value) -> Result<usize> {
-        let (mut tail, mut length, limit) = (list, 0, self.list_limit());
-        while tail != Value::NIL {
-            tail = self.cons_pair(tail)?.1;
-            length += 1;
-            if length > limit {
-                return Err("circular list".into());
-            }
-        }
-        Ok(length)
-    }
     pub(super) fn annotation_resolve(&self, raw: &(impl Plist + ?Sized), key: Value) -> Result<Value> {
         if let Some(v) = self.annotation_base(raw, key)? {
             return Ok(v);
         }
         let (alist, defaults) = self.textget_variables();
-        // Most buffers have neither variable: skip their walks, each of
-        // which would first size the heap for its circularity bound.
+        // Most buffers have neither aliases nor defaults.
         if alist == Value::NIL && defaults == Value::NIL {
             return Ok(Value::NIL);
         }
@@ -176,7 +159,7 @@ impl Vm {
                 return Ok(v);
             }
         }
-        Ok(self.annotation_plist(defaults, key)?.unwrap_or(Value::NIL))
+        self.conses().find_plist_value(defaults, |k| k == key)
     }
     /// `char-property-alias-alist' and `default-text-properties' in the
     /// current buffer, read by their slots: no name is looked up.
@@ -509,32 +492,6 @@ pub(super) enum PlistFault {
     Plistp(Value),
     /// `(circular-list TAIL)`, `FOR_EACH_TAIL`.
     Circular(Value),
-}
-
-/// GNU's `FOR_EACH_TAIL` cycle detector (lisp.h:5871-5904), step for step: the
-/// tortoise starts at the head and only jumps to TAIL at iteration counts that
-/// are powers of two and multiples of `FOR_EACH_TAIL_THRESHOLD`. Values are
-/// compared, never retained across an allocation.
-pub(super) struct TailWalk {
-    tortoise: Value,
-    l: usize,
-}
-impl TailWalk {
-    const THRESHOLD: usize = 4096;
-    pub(super) fn new(head: Value) -> Self {
-        Self { tortoise: head, l: 0 }
-    }
-    /// After TAIL has advanced one pair: true when it is back at the tortoise.
-    pub(super) fn cycle(&mut self, tail: Value) -> bool {
-        if tail == self.tortoise {
-            return true;
-        }
-        self.l += 1;
-        if self.l & (Self::THRESHOLD - 1) == 0 && self.l.is_power_of_two() {
-            self.tortoise = tail;
-        }
-        false
-    }
 }
 
 #[cfg(test)]

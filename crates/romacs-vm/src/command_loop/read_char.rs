@@ -151,7 +151,11 @@ fn take_queued(vm: &mut Vm, (at, own): (usize, &RootFrame)) -> Done<(u8, [bool; 
     } else if var(vm, Known::ExecutingKbdMacro) != Value::NIL && !at_end_of_macro(vm) {
         macro_event(vm, at)?
     } else {
-        vm.check_input_owner().map_err(|error| super::escape(vm, error))?;
+        // The host queues the prompt's keys separately. Only the peer's
+        // outer command read gets its own keys, including prefix arguments.
+        if vm.parked_prompt().is_some() && !(at == 0 && matches!(vm.reads.prompt, super::stream::Prompt::Peer | super::stream::Prompt::Prefix)) {
+            vm.owner_turns.check_input_owner().map_err(|error| super::escape(vm, error))?;
+        }
         let event = vm.take_unread_switch_frame();
         if event == Value::NIL {
             let host = var(vm, Known::RomacsHostInput) != Value::NIL;

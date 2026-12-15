@@ -101,7 +101,7 @@ impl<'a> Encoder<'a> {
         // compiled or decoded first, as its first call would.
         // REENTRY(force_lazy, held): an open compiler builder holds collection
         self.vm.force_lazy(id)?;
-        self.vm.materialize_pending_function(id)?;
+        self.vm.functions.materialize_pending(id, self.vm.slots.len())?;
         if self.vm.functions[id].lazy.is_some() {
             return Err("a lazily held function body".into());
         }

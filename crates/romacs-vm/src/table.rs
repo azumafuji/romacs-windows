@@ -102,7 +102,6 @@ fn unreached(color: u8, sticky: u8) -> bool {
 }
 
 #[cfg(test)]
-#[path = "table_storage_tests.rs"]
 mod storage_tests;
 
 /// What a sweep of entries did (`RawTable::sweep_range`): how many it freed,
@@ -386,6 +385,15 @@ impl Table<Value> {
 }
 
 impl Table<Object> {
+    /// Read a private object slot without consulting frozen regions.
+    /// Payloads are one-based. Nil wraps past the table, as do image
+    /// references, so the bounds check also rejects both. A caller must
+    /// match the expected variant, since an unused slot holds `Object::Free`.
+    #[inline]
+    pub(crate) fn private_slot(&self, value: Value) -> Option<&Object> {
+        self.get(value.index_if(0)?.wrapping_sub(1))
+    }
+
     /// Store NEW in slot K of the vector or record at entry I.
     #[inline]
     pub(crate) fn update_element(&mut self, i: usize, k: usize, new: Value) -> Result<(), SlotFault> {
@@ -398,9 +406,8 @@ impl Table<Object> {
         *slot = new;
         Ok(())
     }
-    /// The slots RANGE of the vector or record at entry I, to rewrite in
-    /// place: `update_element` for many slots at once, through the same
-    /// barrier (`Vm::update_elements`).
+    /// Rewrite RANGE of the vector or record at entry I in place through
+    /// the same write barrier as `Table::update_element`.
     pub(crate) fn elements_mut(&mut self, i: usize, range: std::ops::Range<usize>) -> Result<&mut [Value], SlotFault> {
         let (entry, color) = self.store_at(i);
         let (Object::Vector(items) | Object::Record(items)) = entry else {
@@ -764,9 +771,7 @@ impl<T> Table<T> {
 }
 
 #[cfg(test)]
-#[path = "table_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "table_image_tests.rs"]
 mod image_tests;

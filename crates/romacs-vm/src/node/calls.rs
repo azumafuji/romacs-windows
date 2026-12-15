@@ -155,8 +155,9 @@ impl Vm {
     }
 
     fn late_call(&mut self, b: &mut Builder, whole: Node<'_>, slot: usize) -> Result<usize> {
-        self.record_late(slot);
-        if self.mutator.reached_head.take_if(|head| *head == slot).is_none() {
+        let reached = self.mutator.reached_head.take_if(|head| *head == slot).map(|_| self.slots[slot].version);
+        self.macro_record.record_late(slot, reached);
+        if reached.is_none() {
             return self.reach_thunk(b, whole);
         }
         // This thunk is itself retryable on a cell change. Signal now

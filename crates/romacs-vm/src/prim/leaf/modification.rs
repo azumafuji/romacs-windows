@@ -1,5 +1,13 @@
 use super::{Fault, Leaf, Value, data};
 impl Leaf<'_> {
+    /// Serialize saves with edits before expanding the name or calling
+    /// the file handler. A Lisp writer may pass VISIT nil and acknowledge
+    /// the text itself when the call returns.
+    pub(crate) fn claim_write_region(&mut self) -> std::result::Result<(), Fault> {
+        let index = self.vm.buffer_index().map_err(Fault::Error)?;
+        self.vm.claim_write(index, "save")
+    }
+
     pub fn buffer_modification(&mut self, buffer: Value) -> std::result::Result<crate::modification::Modification, Fault> {
         let index = if buffer == Value::NIL {
             self.vm.buffer_index().map_err(Fault::Error)?

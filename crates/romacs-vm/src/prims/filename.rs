@@ -1,9 +1,11 @@
 //! GNU dired.c:379 and fileio.c:2046, C-owned filename operations.
 //! Lisp file-name handlers and substitute-env-in-file-name stay Lisp-owned.
 use super::{Fault, Kind, Leaf, Next, Step, Value};
+use super::directory::{Completion, POLL, complete_directory, completion_entries, list_directory};
 use super::file_error::io_fault;
 use crate::prim::leaf::Span;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
 
 /// File names decode as UTF-8 only; other file-name codings are refused.
 pub(super) fn utf8_file_names(cx: &mut Leaf<'_>, operation: &str) -> std::result::Result<(), Fault> {
@@ -55,95 +57,14 @@ fn files_dir_named(cx: &mut Leaf<'_>, file: Value, saved: &[Value]) -> Next {
     list_directory(cx, saved[6], file, &saved[..6])
 }
 
-fn list_directory(cx: &mut Leaf<'_>, directory: Value, file: Value, saved: &[Value]) -> Next {
-    let [full, pattern, nosort, count, attrs, id_format] = saved[..6] else { unreachable!() };
-    // DIRECTORY's internal multibyte bytes, for the full names (a unibyte
-    // expansion decoded, DECODE_FILE); FILE as the host path.
-    let path = cx.string_view(directory)?;
-    let path = if path.is_multibyte() { path.bytes().to_vec() } else { crate::text::octets_as_multibyte(path.bytes()).0 };
-    let directory_file = cx.file_name_path(file)?;
-    let count = if count == Value::NIL { usize::MAX } else {
-        let n = count.integer_value().filter(|n| *n >= 0).ok_or_else(|| Fault::Wrong("wholenump", count))?;
-        usize::try_from(n).unwrap_or(usize::MAX)
-    };
-    if pattern != Value::NIL { cx.string_bytes(pattern)?; }
-    utf8_file_names(cx, if attrs == Value::NIL { "directory-files" } else { "directory-files-and-attributes" })?;
-    // Open even when COUNT is zero: GNU validates the directory first.
-    let entries = crate::host::read_dir(&directory_file).map_err(|e| io_fault(cx, "Opening directory", file, &e))?;
-    // Rust omits dot entries. Their enumeration order is not specified by GNU;
-    // count is applied before sorting, and NOSORT returns reverse enumeration.
-    let names = [std::ffi::OsString::from("."), std::ffi::OsString::from("..")]
-        .into_iter().map(Ok).chain(entries.map(|entry| entry.map(|e| e.file_name())));
-    // Materializing the iterator would read entries beyond COUNT; GNU stops
-    // after the first additional matching entry.
-    let mut matched: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-    for name in names {
-        let os_name = name.map_err(|e| io_fault(cx, "Reading directory", directory, &e))?;
-        // DECODE_FILE: a name that is not UTF-8 keeps its bytes as raw-byte
-        // characters.
-        let name = crate::text::octets_as_multibyte(os_name.as_bytes()).0;
-        if pattern != Value::NIL {
-            let value = cx.make_string(name.clone(), !name.is_ascii());
-            if cx.string_match_case_sensitive_no_data(pattern, value)?.is_none() { continue; }
-        }
-        if matched.len() == count { break; }
-        let shown = if full == Value::NIL { name } else {
-            let mut full = path.clone();
-            if full.last() != Some(&b'/') { full.push(b'/'); }
-            full.extend_from_slice(&name);
-            full
-        };
-        matched.push((shown, os_name.into_vec()));
-    }
-    // Fsort with string-lessp: by character codes, raw bytes last.
-    if nosort == Value::NIL {
-        matched.sort_by(|(a, _), (b, _)| crate::lstring::chars_of(a, true).cmp(crate::lstring::chars_of(b, true)));
-    } else {
-        matched.reverse();
-    }
-    let mut result = Value::NIL;
-    for (shown, os_name) in matched.into_iter().rev() {
-        let multibyte = !shown.is_ascii();
-        let mut value = cx.make_string(shown, multibyte);
-        if attrs != Value::NIL {
-            // dired.c file_attributes: fstatat on the directory's entry.
-            let mut entry = directory_file.as_os_str().as_bytes().to_vec();
-            entry.push(b'/');
-            entry.extend_from_slice(&os_name);
-            let attributes = super::savejourney::native_attributes(cx, &std::path::PathBuf::from(std::ffi::OsString::from_vec(entry)), id_format)?;
-            value = cx.cons(value, attributes);
-        }
-        result = cx.cons(value, result);
-    }
-    Ok(Step::Done(result))
-}
-
 // Ffile_name_all_completions: the entries of DIRECTORY that begin with FILE
 // (ignoring case under `completion-ignore-case') and match every
 // `completion-regexp-list' regexp, a directory's name ending in a slash, in
 // reverse enumeration order. "./" and "../" are entries too.
 defsubr! { name = "file-name-all-completions", gnu = "dired.c:486", effect = Global,
 fn file_name_all_completions(cx, file: Value, directory: Value) -> Next {
-    completion_expanding(cx, directory, all_completions_expanded, vec![file])
+    completion_expanding(cx, directory, vec![file])
 }}
-
-fn all_completions_expanded(cx: &mut Leaf<'_>, directory: Value, saved: &[Value]) -> Next {
-    let file = saved[0];
-    let (path, _) = match completion_directory(cx, "file-name-all-completions", file, directory, None)? {
-        Ok(found) => found,
-        Err(handled) => return Ok(handled),
-    };
-    let mut result = Value::NIL;
-    for candidate in completion_candidates(cx, file, &path, directory)? {
-        if !candidate.regexps { continue; }
-        let mut name = candidate.name;
-        if candidate.directoryp { name.push(b'/'); }
-        let multibyte = !name.is_ascii();
-        let value = cx.make_string(name, multibyte);
-        result = cx.cons(value, result);
-    }
-    Ok(Step::Done(result))
-}
 
 // Ffile_name_completion: the longest common prefix of the completions of FILE
 // in DIRECTORY, t for a sole exact match, nil for none. The scan is here;
@@ -151,31 +72,24 @@ fn all_completions_expanded(cx: &mut Leaf<'_>, directory: Value, saved: &[Value]
 // `default-directory' bound to DIRECTORY, is Lisp (lisp/vm/dired.el).
 defsubr! { name = "file-name-completion", gnu = "dired.c:451", effect = Global,
 fn file_name_completion(cx, file: Value, directory: Value; optional predicate: Value) -> Next {
-    completion_expanding(cx, directory, completion_expanded, vec![file, predicate])
+    completion_expanding(cx, directory, vec![file, predicate])
 }}
 
-fn completion_expanded(cx: &mut Leaf<'_>, directory: Value, saved: &[Value]) -> Next {
-    let [file, predicate] = saved[..2] else { unreachable!() };
-    let (path, directory) = match completion_directory(cx, "file-name-completion", file, directory, Some(predicate))? {
-        Ok(found) => found,
-        Err(handled) => return Ok(handled),
-    };
-    let fold = cx.variable_or_nil("completion-ignore-case")? != Value::NIL;
-    let mut ignored = vec![];
-    let mut tail = cx.variable_or_nil("completion-ignored-extensions")?;
-    while let Some((element, rest)) = cx.pair(tail) {
-        if cx.is_readable_string(element) { ignored.push(element); }
-        tail = rest;
-    }
+fn finish_try_completion(cx: &mut Leaf<'_>, args: &[Value], candidates: Vec<Candidate>) -> Next {
+    let [directory, file, fold, predicate] = args[..4] else { unreachable!() };
     let file_bytes = cx.string_bytes(file)?.len();
     let mut entries = vec![];
-    for candidate in completion_candidates(cx, file, &path, directory)? {
-        let excludable = excludable(cx, &candidate, file_bytes, &ignored, fold)?;
+    for (i, candidate) in candidates.into_iter().enumerate() {
+        if i.is_multiple_of(POLL) { cx.native_poll()?; }
+        let excludable = excludable(cx, &candidate, file_bytes, &args[4..], fold != Value::NIL)?;
         let name = candidate.value;
         entries.push(cx.vector(&[name, Value::from_bool(excludable), Value::from_bool(candidate.regexps), Value::from_bool(candidate.directoryp)]));
     }
     let mut list = Value::NIL;
-    for entry in entries.into_iter().rev() { list = cx.cons(entry, list); }
+    for (i, entry) in entries.into_iter().rev().enumerate() {
+        if i.is_multiple_of(POLL) { cx.native_poll()?; }
+        list = cx.cons(entry, list);
+    }
     let args = vec![file, directory, list, predicate];
     let helper = cx.intern(COMPLETION_LOOP);
     if cx.symbol_function(helper)? != Value::NIL {
@@ -190,28 +104,49 @@ fn completion_expanded(cx: &mut Leaf<'_>, directory: Value, saved: &[Value]) -> 
 
 const COMPLETION_LOOP: &str = "romacs--file-name-completion";
 
-/// `Fexpand_file_name` (DIRECTORY, Qnil) for THEN.
-fn completion_expanding(cx: &mut Leaf<'_>, directory: Value, then: crate::prim::Then, saved: Vec<Value>) -> Next {
+/// SAVED holds FILE and, only for `file-name-completion`, PREDICATE.
+fn completion_expanding(cx: &mut Leaf<'_>, directory: Value, saved: Vec<Value>) -> Next {
     if cx.string_bytes(directory)?.contains(&0) { return Err(Fault::Wrong("filenamep", directory)); }
-    super::fileio::expanding(cx, directory, then, saved)
+    super::fileio::expanding(cx, directory, completion_expanded, saved)
 }
 
-/// The expanded DIRECTORY as its path and itself, after FILE's and its
-/// checks; or, as Err, the call to a file-name handler for OPERATION.
-fn completion_directory(cx: &mut Leaf<'_>, operation: &str, file: Value, directory: Value, predicate: Option<Value>)
-    -> std::result::Result<std::result::Result<(std::path::PathBuf, Value), Step>, Fault> {
-    let path = cx.file_name_path(directory)?;
+/// The expanded directory's handler precedes the file's. Only the local
+/// scan can park, with its Lisp arguments kept on the waiting turn.
+fn completion_expanded(cx: &mut Leaf<'_>, directory: Value, saved: &[Value]) -> Next {
+    let file = saved[0];
+    let predicate = saved.get(1).copied();
+    let operation = if predicate.is_some() { "file-name-completion" } else { "file-name-all-completions" };
+    let mut path = cx.file_name_bytes(directory)?;
     let symbol = cx.intern(operation);
     for name in [directory, file] {
         cx.string_view(name)?;
         let handler = super::fileio::find_file_name_handler(cx, name, symbol)?;
         if handler != Value::NIL {
             let args = [symbol, file, directory].into_iter().chain(predicate).collect();
-            return Ok(Err(Step::Call { f: handler, args, then: super::RETURNED, saved: vec![] }));
+            return Ok(Step::Call { f: handler, args, then: super::RETURNED, saved: vec![] });
         }
     }
     utf8_file_names(cx, operation)?;
-    Ok(Ok((path, directory)))
+    let fold = cx.variable_or_nil("completion-ignore-case")?;
+    let mut args = vec![directory, file, fold];
+    if let Some(predicate) = predicate {
+        args.push(predicate);
+        let mut tail = cx.variable_or_nil("completion-ignored-extensions")?;
+        while let Some((element, rest)) = cx.pair(tail) {
+            if cx.is_readable_string(element) { args.push(element); }
+            tail = rest;
+        }
+    }
+    if path.len() > 1 && path.last() == Some(&b'/') { path.pop(); }
+    let path = PathBuf::from(std::ffi::OsString::from_vec(path));
+    let prefix = cx.file_name_bytes(file)?;
+    // A nonempty folded prefix needs the buffer's case table before
+    // probing a possible symlink. An empty prefix always matches.
+    if (prefix.is_empty() || fold == Value::NIL) && cx.can_park_file_io() {
+        return complete_directory(cx, path, prefix, &args);
+    }
+    let entries = completion_entries(&path).map_err(|e| io_fault(cx, "Opening directory", directory, &e))?;
+    cx.quittable(|cx| complete_names(cx, &args, &path, &prefix, entries))
 }
 
 /// A directory entry that begins with the file being completed.
@@ -224,67 +159,57 @@ struct Candidate {
     regexps: bool,
 }
 
-/// dired.c `file_name_completion`'s scan of PATH: the entries that begin
-/// with FILE (ignoring case under `completion-ignore-case`), in
-/// enumeration order, "." and ".." first.
-fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path, directory: Value) -> std::result::Result<Vec<Candidate>, Fault> {
-    let fold = cx.variable_or_nil("completion-ignore-case")? != Value::NIL;
-    // FILE as host bytes (ENCODE_FILE), compared with each entry's bytes
-    // before decoding, as file_name_completion compares them.
-    let prefix = cx.file_name_bytes(file)?;
-    let prefix_chars = cx.string_view(file)?.chars;
-    let host_bytes = path.as_os_str().as_bytes();
-    let directory_file = if host_bytes == b"/" { host_bytes } else { host_bytes.strip_suffix(b"/").unwrap_or(host_bytes) };
-    let entries = crate::host::read_dir(std::path::Path::new(std::ffi::OsStr::from_bytes(directory_file))).map_err(|e| io_fault(cx, "Opening directory", directory, &e))?;
-    // Rust omits the dot entries, which GNU sees first on Linux file systems.
-    let dots = [".", ".."].map(|name| Ok((std::ffi::OsString::from(name), Some(true))));
-    let entries = entries.map(|entry| entry.map(|e| (e.file_name(), e.file_type().ok().filter(|t| !std::fs::FileType::is_symlink(t)).as_ref().map(std::fs::FileType::is_dir))));
-    let regexps = cx.variable_or_nil("completion-regexp-list")? != Value::NIL;
+/// ARGS: directory, file, fold, then for try-completion its predicate and
+/// ignored extensions. The worker has already applied the byte prefix and
+/// resolved links. In place, do both as each name arrives.
+pub(super) fn complete_names(cx: &mut Leaf<'_>, args: &[Value], path: &Path, prefix: &[u8],
+                             entries: impl IntoIterator<Item = std::io::Result<Completion>>) -> Next {
+    let [directory, file, fold] = args[..3] else { unreachable!() };
+    let fold = fold != Value::NIL;
+    let prefix_chars = cx.string_shape(file)?.0;
+    let regexps = cx.variable_or_nil("completion-regexp-list")?;
     // Compiled at the first entry that reaches them, as GNU checks them.
     let mut matcher = None;
-    let mut out = vec![];
-    for entry in dots.into_iter().chain(entries) {
-        let (name, directoryp) = entry.map_err(|e| io_fault(cx, "Reading directory", directory, &e))?;
-        let os_name = name.into_vec();
-        if os_name.len() < prefix.len() || (!fold && !os_name.starts_with(&prefix)) { continue; }
-        // DECODE_FILE: a name that is not UTF-8 keeps its bytes as raw-byte
-        // characters.
-        let name = crate::text::octets_as_multibyte(&os_name).0;
-        let value = cx.make_string(name.clone(), !name.is_ascii());
-        if fold && super::string_compare::prefix(cx, value, file, prefix_chars, true)?.0 != std::cmp::Ordering::Equal {
+    let mut candidates = vec![];
+    let mut all = Value::NIL;
+    for (i, entry) in entries.into_iter().enumerate() {
+        if i.is_multiple_of(POLL) { cx.native_poll()?; }
+        let mut entry = entry.map_err(|e| io_fault(cx, "Reading directory", directory, &e))?;
+        if entry.raw.len() < prefix.len() || (!fold && !entry.raw.starts_with(prefix)) { continue; }
+        let value = cx.file_name_value(entry.raw.as_slice());
+        if fold && !prefix.is_empty() && super::string_compare::prefix(cx, value, file, prefix_chars, true)?.0 != std::cmp::Ordering::Equal {
             continue;
         }
-        // A symbolic link, or an entry of unknown type, is a directory when
-        // NAME/ resolves.
-        let directoryp = directoryp.unwrap_or_else(|| {
-            let mut probe = directory_file.to_vec();
-            probe.push(b'/');
-            probe.extend_from_slice(&os_name);
-            probe.push(b'/');
-            Leaf::filesave_access(std::ffi::OsStr::from_bytes(&probe), libc::F_OK).is_ok()
-        });
-        let accepted = !regexps || {
+        let directoryp = entry.is_directory(path);
+        let accepted = regexps == Value::NIL || {
             let compiled = if let Some(compiled) = &mut matcher {
                 compiled
             } else {
-                let (mut tail, mut patterns) = (cx.variable_or_nil("completion-regexp-list")?, vec![]);
+                let (mut tail, mut patterns) = (regexps, vec![]);
                 while let Some((pattern, rest)) = cx.pair(tail) { patterns.push(pattern); tail = rest; }
                 matcher.insert(cx.completion_matcher(&patterns, fold, true, None)?)
             };
             match compiled {
                 Some(compiled) => cx.completion_matches(compiled, value)?,
-                None => regexps_match(cx, value, fold)?,
+                None => regexps_match(cx, value, fold, regexps)?,
             }
         };
-        out.push(Candidate { name, value, directoryp, regexps: accepted });
+        if args.len() > 3 {
+            candidates.push(Candidate { name: cx.string_bytes(value)?, value, directoryp, regexps: accepted });
+        } else if accepted {
+            let shown = if directoryp {
+                entry.raw.push(b'/');
+                cx.file_name_value(entry.raw)
+            } else { value };
+            all = cx.cons(shown, all);
+        }
     }
-    Ok(out)
+    if args.len() > 3 { finish_try_completion(cx, args, candidates) } else { Ok(Step::Done(all)) }
 }
 
 /// Whether VALUE matches every `completion-regexp-list` regexp, each
 /// compiled for it alone.
-fn regexps_match(cx: &mut Leaf<'_>, value: Value, fold: bool) -> std::result::Result<bool, Fault> {
-    let mut regexps = cx.variable_or_nil("completion-regexp-list")?;
+fn regexps_match(cx: &mut Leaf<'_>, value: Value, fold: bool, mut regexps: Value) -> std::result::Result<bool, Fault> {
     while let Some((regexp, rest)) = cx.pair(regexps) {
         if !cx.file_completion_regexp_match(regexp, value, fold)? { return Ok(false); }
         regexps = rest;

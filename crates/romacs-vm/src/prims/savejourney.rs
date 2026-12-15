@@ -35,10 +35,10 @@ fn file_attributes(cx, filename: Value; optional id_format: Value) -> Next {
     // Qnil, Qt, Fidentity): any condition, a handler's among them, is the
     // value, and a value that is not a string answers nil.
     match super::expand_file_name::expand(cx, filename, Value::NIL) {
-        Ok(Some(expanded)) => attributes_expanded(cx, expanded, &[id_format]),
+        Ok(Some(expanded)) => attributes_expanded(cx, expanded, &[id_format, filename]),
         Ok(None) => {
             let form = catching_expansion(cx, filename);
-            Ok(Step::Call { f: cx.intern("eval"), args: vec![form, Value::TRUE], then: attributes_expanded, saved: vec![id_format] })
+            Ok(Step::Call { f: cx.intern("eval"), args: vec![form, Value::TRUE], then: attributes_expanded, saved: vec![id_format, filename] })
         }
         Err(_) => Ok(Step::Done(Value::NIL)),
     }
@@ -72,7 +72,14 @@ fn attributes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> N
         if id_format != Value::NIL { args.push(id_format); }
         return Ok(Step::Call { f: handler, args, then: super::RETURNED, saved: vec![] });
     }
-    Ok(Step::Done(native_attributes(cx, &path, id_format)?))
+    let named = id_format != Value::NIL && id_format != cx.intern("integer");
+    // A Dired listing's account tables answer only its exact 'string call.
+    let tables = if cx.symbol_key(id_format) == Some("string") { cx.file_attribute_name_tables(saved[1]) } else { None };
+    let resolve_now = named && tables.is_none();
+    if cx.can_park_file_io() {
+        return super::directory::file_attributes(cx, path, resolve_now, tables);
+    }
+    attributes_read(cx, read_attributes(&path, resolve_now, &|| false), tables)
 }
 
 /// Decode a link target like any other file name, including raw bytes.
@@ -82,24 +89,71 @@ fn symlink_target(cx: &mut Leaf<'_>, path: &std::path::Path) -> Option<Value> {
     Some(cx.file_name_value(target.as_os_str().as_bytes()))
 }
 
-/// The attributes of the file PATH names, not following a symlink, in
-/// ID-FORMAT; nil when it cannot be examined.
-pub(super) fn native_attributes(cx: &mut Leaf<'_>, path: &std::path::Path, id_format: Value) -> Out {
+/// The host half of one entry. A named lookup can itself block on NSS.
+pub(super) struct Attributes {
+    metadata: std::fs::Metadata,
+    link: Option<std::path::PathBuf>,
+    user: Option<Vec<u8>>,
+    group: Option<Vec<u8>>,
+}
+
+/// PATH's row, not following a symlink; NAMES looks up both account names.
+pub(super) fn read_attributes(path: &std::path::Path, names: bool, stop: &dyn Fn() -> bool) -> Option<Attributes> {
+    let metadata = crate::host::symlink_metadata(path).ok()?;
+    let link = if metadata.file_type().is_symlink() { Some(crate::host::read_link(path).ok()?) } else { None };
+    let mut row = Attributes { metadata, link, user: None, group: None };
+    if names { row.lookup_names(stop); }
+    Some(row)
+}
+
+impl Attributes {
+    /// Keep a listing's hits and resolve only the IDs it lacks.
+    pub(super) fn lookup_names(&mut self, stop: &dyn Fn() -> bool) {
+        use std::os::unix::fs::MetadataExt;
+        if self.user.is_none() { self.user = Leaf::identity_name(self.metadata.uid(), false, stop); }
+        if self.group.is_none() { self.group = Leaf::identity_name(self.metadata.gid(), true, stop); }
+    }
+}
+
+/// Only the turn can consult Dired's tables. One job covers both misses,
+/// carrying the original stat and any hit, with the tables on the turn.
+pub(super) fn attributes_read(cx: &mut Leaf<'_>, entry: Option<Attributes>, tables: Option<(Value, Value)>) -> Next {
     use std::os::unix::fs::MetadataExt;
-    let integer = cx.intern("integer");
-    let named = id_format != Value::NIL && id_format != integer;
-    let Ok(metadata) = crate::host::symlink_metadata(path) else { return Ok(Value::NIL) };
+    let Some(mut row) = entry else { return Ok(Step::Done(Value::NIL)) };
+    let mut save = None;
+    if let Some((users, groups)) = tables {
+        row.user = cx.cached_identity(row.metadata.uid(), users);
+        row.group = cx.cached_identity(row.metadata.gid(), groups);
+        if row.user.is_none() || row.group.is_none() {
+            let users = if row.user.is_none() { users } else { Value::NIL };
+            let groups = if row.group.is_none() { groups } else { Value::NIL };
+            if cx.can_park_file_io() {
+                return super::directory::lookup_names(cx, row, [users, groups]);
+            }
+            row.lookup_names(&|| false);
+            save = Some((users, groups));
+        }
+    }
+    Ok(Step::Done(attribute_list(cx, Some(row), save)?))
+}
+
+/// ENTRY as `file-attributes` answers it, nil for no row. Only a table
+/// that missed receives a name. An unresolved ID stays numeric.
+pub(super) fn attribute_list(cx: &mut Leaf<'_>, entry: Option<Attributes>, tables: Option<(Value, Value)>) -> Out {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    let Some(Attributes { metadata, link, user, group }) = entry else { return Ok(Value::NIL) };
     let file_type = if metadata.file_type().is_dir() {
         Value::TRUE
-    } else if metadata.file_type().is_symlink() {
-        let Some(target) = symlink_target(cx, path) else { return Ok(Value::NIL) };
-        target
+    } else if let Some(target) = link {
+        cx.file_name_value(target.as_os_str().as_bytes())
     } else {
         Value::NIL
     };
     let links = cx.bigint(metadata.nlink().into());
-    let uid = cx.file_attribute_identity(metadata.uid(), false, named);
-    let gid = cx.file_attribute_identity(metadata.gid(), true, named);
+    let (users, groups) = tables.unwrap_or((Value::NIL, Value::NIL));
+    let uid = cx.file_attribute_identity(metadata.uid(), user, users)?;
+    let gid = cx.file_attribute_identity(metadata.gid(), group, groups)?;
     let atime = cx.lisp_time(super::time_value::nanos(metadata.atime(), metadata.atime_nsec()))?;
     let mtime = cx.lisp_time(super::time_value::nanos(metadata.mtime(), metadata.mtime_nsec()))?;
     let ctime = cx.lisp_time(super::time_value::nanos(metadata.ctime(), metadata.ctime_nsec()))?;

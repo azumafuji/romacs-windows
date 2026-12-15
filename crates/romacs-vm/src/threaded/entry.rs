@@ -1,6 +1,6 @@
 //! Native entry, register file ownership, parking and return to the caller.
 use super::{
-    Code, Eng, Engine, Escape, Form, Gc, InlineBody, Inst, K_FUNCTION, K_RES, NameMap, Orch,
+    Code, Eng, Engine, Escape, Form, Gc, Inst, K_FUNCTION, K_RES, NameMap, Orch,
     Program, Result, SYMBOL_ENTRIES, SymbolEntry, Value, Vm, WINDOW, backtrace, call_window,
     eval_depth, execute_args_inner, file_limit, lend, orchestrate,
 };
@@ -152,19 +152,21 @@ impl Vm {
             self.mutator_rest.spare_programs.push(program);
         }
     }
-    /// Every retained program: the current one and the nested spares.
+    /// Every retained program, including the code of parked engines.
     pub(crate) fn programs(&self) -> impl Iterator<Item = &Program> {
         std::iter::once(&self.mutator_rest)
             .chain(self.owner_turns.all().map(|turn| &turn.rest))
             .chain(&self.owner_turns.spare)
-            .flat_map(|rest| std::iter::once(&rest.execution).chain(&rest.spare_programs))
+            .flat_map(|rest| std::iter::once(&rest.execution).chain(&rest.spare_programs)
+                .chain(rest.parked_engine.iter().map(|engine| &engine.program)))
     }
 
     pub(crate) fn programs_mut(&mut self) -> impl Iterator<Item = &mut Program> {
         std::iter::once(&mut self.mutator_rest)
             .chain(self.owner_turns.waiting.values_mut().map(|turn| &mut turn.rest))
             .chain(&mut self.owner_turns.spare)
-            .flat_map(|rest| std::iter::once(&mut rest.execution).chain(&mut rest.spare_programs))
+            .flat_map(|rest| std::iter::once(&mut rest.execution).chain(&mut rest.spare_programs)
+                .chain(rest.parked_engine.iter_mut().map(|engine| &mut engine.program)))
     }
 
     pub(crate) fn pending_eval_escape(&self) -> Option<(Value, Value)> {
@@ -284,16 +286,14 @@ pub(super) struct Marks {
     once: bool,
     rooted_write: bool,
 }
-/// An engine that left its driver at a `Step::Park` without unwinding
-/// (`lend::park_engine`): its code and its registers' place are the
-/// suspended record on top of `MutatorRest::suspended`, and its frames,
-/// bindings and registers stay in its turn's mutator pair, which moves as a
-/// whole (`Vm::take_turn`). The rest is here, all plain.
+/// An engine that left its driver at a `Step::Park` without unwinding.
+/// Its frames, bindings and registers stay in the turn (`Vm::take_turn`).
+/// The suspended record locates the registers. Its code belongs to a
+/// program so the collector can retire unused lowerings between wakes.
 pub(crate) struct ParkedEngine {
     marks: Marks,
     pub(crate) wait: crate::quit::WaitRecord,
-    inline_bodies: Vec<Option<InlineBody>>,
-    free_entries: Vec<usize>,
+    program: Program,
     native_mark: Option<usize>,
     apply_mark: Option<usize>,
     depth_base: usize,
@@ -356,12 +356,13 @@ impl<'a> Engine<'a> {
 }
 
 /// Lower the callee and enter its register file before the first poll.
+#[inline]
 pub(super) fn start(engine: &mut Engine<'_>, function: usize, args: &[Value], once: bool) -> Result<Marks> {
     let vm = &mut *engine.vm;
-    vm.require_live_function(function)?;
+    vm.request_code.require_live(function)?;
     let function = lend::entry_code(vm, function)?;
     vm.record_expander_entry(function);
-    if let Err(error) = vm.materialize_pending_function(function) {
+    if let Err(error) = vm.functions.materialize_pending(function, vm.slots.len()) {
         vm.mutator.execution_fatal = true;
         return Err(error);
     }
@@ -402,6 +403,7 @@ pub(super) fn start(engine: &mut Engine<'_>, function: usize, args: &[Value], on
     Ok(marks)
 }
 
+#[inline]
 pub(super) fn poll(engine: &mut Engine<'_>, mut gc: Gc<'_, '_>) -> Option<Value> {
     if engine.vm.gc.stress.due() && engine.vm.may_collect(1) {
         orchestrate(Eng::lend(engine, gc.by_ref()), (), entry_collect, done);
@@ -440,9 +442,9 @@ pub(super) fn resume(engine: &mut Engine<'_>, parked: ParkedEngine, woke: std::r
     engine.propagate = parked.propagate;
     engine.controls_base = parked.controls_base;
     engine.budget = parked.budget;
-    engine.inline_bodies = parked.inline_bodies;
-    engine.free_entries = parked.free_entries;
-    lend::restore_parked(engine);
+    engine.inline_bodies = parked.program.inline_bodies;
+    engine.free_entries = parked.program.free_entries;
+    lend::restore_parked(engine, parked.program.code, parked.program.entries);
     let rooted_write = std::mem::take(&mut engine.vm.mutator.rooted_write);
     engine.vm.mutator.running_engines += 1;
     // Its continuation runs on what woke it, as after a wait in place
@@ -457,8 +459,7 @@ pub(super) fn park(engine: &mut Engine<'_>, marks: Marks, wait: crate::quit::Wai
     let parked = ParkedEngine {
         marks,
         wait,
-        inline_bodies: std::mem::take(&mut engine.inline_bodies),
-        free_entries: std::mem::take(&mut engine.free_entries),
+        program: lend::park_engine(engine),
         native_mark: engine.native_mark,
         apply_mark: engine.apply_mark,
         depth_base: engine.depth_base,
@@ -468,12 +469,12 @@ pub(super) fn park(engine: &mut Engine<'_>, marks: Marks, wait: crate::quit::Wai
         budget: engine.budget,
         propagate: engine.propagate,
     };
-    lend::park_engine(engine);
     engine.vm.mutator.rooted_write = marks.rooted_write;
     engine.vm.mutator.running_engines -= 1;
     engine.vm.mutator_rest.parked_engine = Some(Box::new(parked));
 }
 
+#[inline]
 pub(super) fn finish(engine: &mut Engine<'_>, marks: Marks, mut value: Value, mut gc: Gc<'_, '_>) -> Result<Value> {
     // A normal return has already unbound through return_unbind. With a
     // variable trapped, the restores' watchers may collect: VALUE is rooted.
@@ -513,14 +514,7 @@ fn put_back_program(engine: &mut Engine<'_>, give_back: bool) {
     // Every write raises `stack_used` (frames, continuation layouts, apply's
     // spreads): the file goes back with that extent (`Registers::leave`).
     let (registers, dirty) = engine.vm.mutator.stack.leave(engine.stack_used);
-    let program = Program {
-        code: std::mem::take(&mut engine.code),
-        entries: std::mem::take(&mut engine.entries),
-        inline_bodies: std::mem::take(&mut engine.inline_bodies),
-        free_entries: std::mem::take(&mut engine.free_entries),
-        registers,
-        dirty,
-    };
+    let program = Program { registers, dirty, ..engine.take_program() };
     if give_back {
         engine.vm.mutator_rest.spare_programs.push(program);
     } else {

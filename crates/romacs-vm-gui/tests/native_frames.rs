@@ -29,6 +29,11 @@
 //! buffer. The second frame prompts (F6) and takes `q`. Opening the gate,
 //! with no further input, must finish the parked command while the prompt
 //! is still open; the prompt then takes `z` and RET, each where typed.
+//!
+//! The prompt prefix scenarios hold C-x in the first frame while the second
+//! frame's prompt waits on such a child; the suffix `b` comes after the
+//! answer, or between the painted `qz` and RET. After the answer, frame 1's
+//! C-x 4 waits for a key while frame 2 types `k`; only frame 1's `b` ends it.
 
 #![cfg(target_os = "linux")]
 
@@ -586,3 +591,277 @@ fn run_prompt_progress(label: &'static str, start: fn(&Path) -> Option<(DisplayS
 fn wayland_parked_command_finishes_under_peer_prompt() { run_prompt_progress("wayland", start_wayland); }
 #[test]
 fn x11_parked_command_finishes_under_peer_prompt() { run_prompt_progress("x11", start_x11); }
+
+fn prompt_gate_timeout(s: &mut Session, waiting_for: &str) -> ! {
+    let stuck = s.diagnostics();
+    s.open_gate("gate");
+    let child = s.try_wait_kv("child-done", Duration::from_secs(2));
+    s.shutdown();
+    panic!("{}: timed out waiting for {waiting_for} with the prompt gate closed\nchild after release={child:?}\n{stuck}", s.label);
+}
+
+fn block_prompt(s: &mut Session, timeout: Duration) -> TwoFrames {
+    let t = open_two_frames(s, Key::MakeFrame, "*nf-two*", "TWO_");
+    s.send(Key::F6);
+    s.wait_rendered(t.frame2_id, Some("nf-answer:"), timeout);
+    s.send(Key::Letter('q'));
+    if s.try_wait_kv("child-started", timeout).is_none() { prompt_gate_timeout(s, "prompt child"); }
+    t
+}
+
+fn edit_beside_prompt(s: &mut Session, t: &TwoFrames, timeout: Duration) {
+    focus_first(s, t);
+    s.send(Key::Letter('b'));
+    if !s.try_wait_rendered(t.frame1_id, Some("ONE_ab"), timeout) { prompt_gate_timeout(s, "frame 1 to paint ONE_ab"); }
+}
+
+/// Frame 2's prompt, resumed on `q`, takes the `z` typed after it and paints `qz`.
+fn prompt_takes_z(s: &mut Session, t: &TwoFrames, timeout: Duration, resumed: &Kv, status: &str) {
+    let label = s.label;
+    let id2 = t.frame2_id.to_string();
+    let edited = s.wait_kv("shared-edited", timeout);
+    assert_eq!(kv_u64(&edited, "selected_frame_id"), t.frame1_id, "{label}: {edited:?}");
+    assert_native_char(label, "frame 1 edit", &edited, 'b');
+    assert_state(label, "prompt resumed", resumed, &[
+        ("status", status), ("selected_frame_id", id2.as_str()), ("minibuffer_depth", "1"),
+        ("minibuffer_selected", "t"), ("prompt_contents", "q"),
+    ]);
+    let typed = s.wait_kv("prompt-typed-2", timeout);
+    assert_native_char(label, "prompt key", &typed, 'z');
+    assert_state(label, "prompt kept its key", &typed, &[("contents", "qz"), ("selected_frame_id", id2.as_str())]);
+    s.wait_rendered(t.frame2_id, Some("nf-answer:qz"), timeout);
+}
+
+/// RET in frame 2 answers `qz`; frame 1's text at that moment is returned.
+fn answer_prompt(s: &mut Session, t: &TwoFrames, timeout: Duration) -> String {
+    let label = s.label;
+    let id2 = t.frame2_id.to_string();
+    s.send(Key::Return);
+    let answer = s.wait_kv("prompt-answered", timeout);
+    assert_state(label, "prompt answer", &answer, &[
+        ("answer", "qz"), ("selected_frame_id", id2.as_str()), ("buf2_text", "TWO_qz"),
+    ]);
+    assert!(matches!(kv_str(&answer, "last_event"), "return" | "13"), "{label}: {answer:?}");
+    s.wait_rendered(t.frame2_id, Some("TWO_qz"), timeout);
+    kv_str(&answer, "buf1_text").to_owned()
+}
+
+fn complete_prompt(s: &mut Session, t: &TwoFrames, timeout: Duration, resumed: &Kv, status: &str) {
+    prompt_takes_z(s, t, timeout, resumed, status);
+    let buf1 = answer_prompt(s, t, timeout);
+    assert_eq!(buf1, "ONE_ab", "{}: frame 1's text when the prompt answered", s.label);
+}
+
+/// Frame 2 queues z behind its prompt's blocked post-command hook. Frame 1
+/// must accept and paint a fresh native edit before the child can return.
+fn run_prompt_wait(label: &'static str, start: fn(&Path) -> Option<(DisplaySession, Backend)>) {
+    let Some(mut s) = Session::launch(label, "prompt-wait", start) else { return };
+    let timeout = Duration::from_secs(10);
+    let t = block_prompt(&mut s, timeout);
+    s.send(Key::Letter('z'));
+    edit_beside_prompt(&mut s, &t, timeout);
+    focus_second(&s, &t);
+    s.open_gate("gate");
+    let resumed = s.wait_kv("prompt-resumed", timeout);
+    complete_prompt(&mut s, &t, timeout, &resumed, "0");
+    s.shutdown();
+}
+
+#[test]
+fn wayland_peer_edits_during_prompt_wait() { run_prompt_wait("wayland", start_wayland); }
+#[test]
+fn x11_peer_edits_during_prompt_wait() { run_prompt_wait("x11", start_x11); }
+
+#[derive(Clone, Copy)]
+enum PromptWake { Child, Quit }
+
+fn wake_under_prefix(s: &mut Session, timeout: Duration, wake: PromptWake) -> (Kv, &'static str) {
+    match wake {
+        PromptWake::Child => {
+            s.open_gate("gate");
+            s.wait_kv("child-done", timeout);
+            (s.wait_kv("prompt-resumed", timeout), "0")
+        }
+        PromptWake::Quit => {
+            s.send(Key::Quit);
+            if let Some(resumed) = s.try_wait_kv("prompt-resumed", timeout) { return (resumed, "quit"); }
+            // F9 would itself wait behind the prefix. Release the child and
+            // let the session guard reap the editor on unwind.
+            let stuck = s.diagnostics();
+            s.open_gate("gate");
+            let child = s.try_wait_kv("child-done", Duration::from_secs(2));
+            panic!("{}: C-g did not wake the prompt under C-x\nchild after release={child:?}\n{stuck}", s.label);
+        }
+    }
+}
+
+/// Frame 2's prompt blocks on its child; frame 1 takes `b`, reads C-x and
+/// waits for its suffix, while the prompt stays behind its closed gate.
+fn hold_prefix(s: &mut Session, timeout: Duration) -> TwoFrames {
+    let label = s.label;
+    let t = block_prompt(s, timeout);
+    edit_beside_prompt(s, &t, timeout);
+    s.send(Key::CtrlX);
+    let Some(prefix) = s.try_wait_kv("prefix-read", timeout) else { prompt_gate_timeout(s, "frame 1 to read C-x") };
+    let id1 = t.frame1_id.to_string();
+    assert_state(label, "incomplete prefix", &prefix, &[
+        ("frame", &id1), ("buffer", "*nf-one*"), ("keys", "[24]"), ("reads", "1"), ("last_event", "24"), ("kbd_macro", "nil"),
+    ]);
+    assert!(s.try_wait_kv("prompt-resumed", Duration::ZERO).is_none(), "{label}: prompt left the closed gate");
+    t
+}
+
+/// Frame 1's one C-x b, its prefix read once, then the final one-suffix state.
+fn finish_one_suffix(s: &mut Session, t: &TwoFrames, timeout: Duration, done: &Kv) {
+    let label = s.label;
+    let id1 = t.frame1_id.to_string();
+    assert_state(label, "continued C-x b", done, &[
+        ("frame", &id1), ("buffer", "*nf-one*"), ("keys", "[24 98]"), ("reads", "1"),
+        ("command", "nf-cmd-suffix"), ("last_event", "98"), ("kbd_macro", "nil"),
+    ]);
+    s.wait_rendered(t.frame1_id, Some("ONE_ab!"), timeout);
+    s.send(Key::F8);
+    let sync = s.wait_kv("sync-done", timeout);
+    s.shutdown();
+    assert_state(label, "one suffix", &sync, &[("buf1_text", "ONE_ab!"), ("buf2_text", "TWO_qz"), ("error_count", "0")]);
+}
+
+/// Keep frame 1 in the middle of C-x b until frame 2's answer is painted.
+fn run_prompt_prefix(label: &'static str, start: fn(&Path) -> Option<(DisplaySession, Backend)>, wake: PromptWake) {
+    let Some(mut s) = Session::launch(label, "prompt-prefix", start) else { return };
+    let timeout = Duration::from_secs(10);
+    let t = hold_prefix(&mut s, timeout);
+    focus_second(&s, &t);
+    let (resumed, status) = wake_under_prefix(&mut s, timeout, wake);
+    s.send(Key::Letter('z'));
+    complete_prompt(&mut s, &t, timeout, &resumed, status);
+    assert!(s.try_wait_kv("prefix-done", Duration::ZERO).is_none(), "{label}: prefix ended before its suffix");
+    focus_first(&s, &t);
+    s.send(Key::Letter('b'));
+    let done = s.wait_kv("prefix-done", timeout);
+    finish_one_suffix(&mut s, &t, timeout, &done);
+}
+
+/// Frame 1 types its suffix while frame 2's resumed prompt still reads, and
+/// RET follows in frame 2. C-x b may run under the prompt or right after
+/// it, but never in the minibuffer, never twice and never on a later key.
+fn run_suffix_under_prompt(label: &'static str, start: fn(&Path) -> Option<(DisplaySession, Backend)>) {
+    let Some(mut s) = Session::launch(label, "prompt-prefix", start) else { return };
+    let timeout = Duration::from_secs(10);
+    let t = hold_prefix(&mut s, timeout);
+    focus_second(&s, &t);
+    let (resumed, status) = wake_under_prefix(&mut s, timeout, PromptWake::Child);
+    s.send(Key::Letter('z'));
+    prompt_takes_z(&mut s, &t, timeout, &resumed, status);
+    assert!(s.try_wait_kv("prefix-done", Duration::ZERO).is_none(), "{label}: prefix ended before its suffix");
+    // No marker may wait between b and RET: the suffix may rightly finish
+    // only after the prompt. Key order alone puts b first.
+    focus_first(&s, &t);
+    s.send(Key::Letter('b'));
+    focus_second(&s, &t);
+    let buf1 = answer_prompt(&mut s, &t, timeout);
+    let done = s.wait_kv("prefix-done", timeout);
+    let want = if kv_str(&done, "prompt_answered") == "nil" { "ONE_ab!" } else { "ONE_ab" };
+    assert_eq!(buf1, want, "{label}: frame 1's text when the prompt answered disagrees with C-x b's order\n{done:?}");
+    finish_one_suffix(&mut s, &t, timeout, &done);
+}
+
+#[test]
+fn wayland_suffix_before_peer_prompt_answer() { run_suffix_under_prompt("wayland", start_wayland); }
+#[test]
+fn x11_suffix_before_peer_prompt_answer() { run_suffix_under_prompt("x11", start_x11); }
+
+#[test]
+fn wayland_prompt_resumes_during_peer_prefix() { run_prompt_prefix("wayland", start_wayland, PromptWake::Child); }
+#[test]
+fn x11_prompt_resumes_during_peer_prefix() { run_prompt_prefix("x11", start_x11, PromptWake::Child); }
+#[test]
+fn wayland_prompt_quit_during_peer_prefix() { run_prompt_prefix("wayland", start_wayland, PromptWake::Quit); }
+#[test]
+fn x11_prompt_quit_during_peer_prefix() { run_prompt_prefix("x11", start_x11, PromptWake::Quit); }
+
+/// The prompt has returned. A peer calling discard-input while the
+/// suffix is queued must leave the unfinished sequence its next key.
+fn run_discard_under_prefix(label: &'static str, start: fn(&Path) -> Option<(DisplaySession, Backend)>) {
+    let Some(mut s) = Session::launch(label, "prompt-prefix", start) else { return };
+    let timeout = Duration::from_secs(10);
+    let t = hold_prefix(&mut s, timeout);
+    focus_second(&s, &t);
+    let (resumed, status) = wake_under_prefix(&mut s, timeout, PromptWake::Child);
+    s.send(Key::Letter('z'));
+    complete_prompt(&mut s, &t, timeout, &resumed, status);
+    s.send(Key::F7);
+    s.wait_kv("queue/child-started", timeout);
+    s.open_gate("queue/discard");
+    focus_first(&s, &t);
+    s.send(Key::Letter('b'));
+    s.open_gate("queue/gate");
+    let discarded = s.wait_kv("discarded", timeout);
+    assert_state(label, "key queued before discard", &discarded, &[("pending", "t")]);
+    let done = s.wait_kv("prefix-done", timeout);
+    finish_one_suffix(&mut s, &t, timeout, &done);
+}
+
+#[test]
+fn wayland_peer_discard_preserves_parked_suffix() { run_discard_under_prefix("wayland", start_wayland); }
+#[test]
+fn x11_peer_discard_preserves_parked_suffix() { run_discard_under_prefix("x11", start_x11); }
+
+/// The ordering, after `complete_prompt` (frame 1 parked at C-x, focus in
+/// frame 2), as the editor's display connection delivers the keys:
+/// 1. F7 holds the VM in place on `queue/gate` (no turn runs, no key is
+///    taken). Frame 1 types `4`, frame 2 types `k`, then the gate opens and
+///    F7 waits until a key is queued (`4`). C-x resumes with `4` first.
+/// 2. Frame 1's key-read hook on `[24 52]` waits until a key is queued
+///    again; `4` is taken, so it is `k` (`pending`), and frame 2's buffer
+///    is still `TWO_qz`. It then holds in place on `suffix/gate`, while
+///    frame 1 types `b` after `k`.
+/// 3. The gate opens and the reader asks for its suffix: `k` (frame 2's)
+///    is queued at the front and `b` behind it. `k` must self-insert in
+///    frame 2, never end C-x 4 (`C-x 4 k` records an error), and `b` must
+///    end C-x 4 b in frame 1.
+fn run_peer_key_behind_suffix(label: &'static str, start: fn(&Path) -> Option<(DisplaySession, Backend)>) {
+    let Some(mut s) = Session::launch(label, "prompt-prefix", start) else { return };
+    let timeout = Duration::from_secs(10);
+    let t = hold_prefix(&mut s, timeout);
+    let (id1, id2) = (t.frame1_id.to_string(), t.frame2_id.to_string());
+    focus_second(&s, &t);
+    let (resumed, status) = wake_under_prefix(&mut s, timeout, PromptWake::Child);
+    s.send(Key::Letter('z'));
+    complete_prompt(&mut s, &t, timeout, &resumed, status);
+    s.send(Key::F7);
+    s.wait_kv("queue/child-started", timeout);
+    focus_first(&s, &t);
+    s.send(Key::Letter('4'));
+    focus_second(&s, &t);
+    s.send(Key::Letter('k'));
+    s.open_gate("queue/gate");
+    s.wait_kv("suffix/child-started", timeout);
+    focus_first(&s, &t);
+    s.send(Key::Letter('b'));
+    s.open_gate("suffix/gate");
+    let held = s.wait_kv("suffix-held", timeout);
+    assert_state(label, "C-x 4 held", &held, &[
+        ("frame", &id1), ("buffer", "*nf-one*"), ("keys", "[24 52]"), ("reads", "1"), ("last_event", "52"),
+        ("prompt_answered", "t"), ("pending", "t"), ("buf2_text", "TWO_qz"),
+    ]);
+    let peer = s.wait_kv("peer-key", timeout);
+    assert_native_char(label, "frame 2's key", &peer, 'k');
+    assert_state(label, "frame 2's key", &peer, &[("selected_frame_id", &id2), ("selected_buf", "*nf-two*")]);
+    let done = s.wait_kv("prefix-done", timeout);
+    assert_state(label, "C-x 4 b", &done, &[
+        ("frame", &id1), ("buffer", "*nf-one*"), ("keys", "[24 52 98]"), ("reads", "1"),
+        ("command", "nf-cmd-suffix"), ("last_event", "98"), ("kbd_macro", "nil"),
+    ]);
+    s.wait_rendered(t.frame2_id, Some("TWO_qzk"), timeout);
+    s.wait_rendered(t.frame1_id, Some("ONE_ab!"), timeout);
+    s.send(Key::F8);
+    let sync = s.wait_kv("sync-done", timeout);
+    s.shutdown();
+    assert_state(label, "peer key", &sync, &[("buf1_text", "ONE_ab!"), ("buf2_text", "TWO_qzk"), ("error_count", "0")]);
+}
+
+#[test]
+fn wayland_peer_key_waits_behind_resumed_suffix() { run_peer_key_behind_suffix("wayland", start_wayland); }
+#[test]
+fn x11_peer_key_waits_behind_resumed_suffix() { run_peer_key_behind_suffix("x11", start_x11); }
