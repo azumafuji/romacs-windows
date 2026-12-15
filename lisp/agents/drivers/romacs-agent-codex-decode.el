@@ -304,6 +304,7 @@ A failed RESULT or ERROR leaves the turn and its prompt title alone."
        (when-let* ((patch (romacs-agent--codex-speed-patch (gethash "threadSettings" params))))
          (list (list :type 'handshake :state patch))))
       ("thread/compacted" (romacs-agent--compaction-events nil))
+      ((and "item/commandExecution/terminalInteraction" (guard (equal (gethash "stdin" params) ""))) nil)
       ((guard (or (string-prefix-p "account/" method) (member method romacs-agent--codex-ignored-notifications))) nil)
       (_ (list (list :type 'unknown :raw params :method method))))))
 

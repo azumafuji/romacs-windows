@@ -18,9 +18,9 @@
   (concat (romacs-agent--instructions session)
           "\n\nFor nontrivial work, give brief public progress updates at decision points. "
           "Say what you learned and why the next step matters. Avoid narrating every command. "
-          "Romacs shows the first line of shell scripts. For opaque multi-step scripts, "
-          "use a short leading shell comment like \"# Count public stargazers\" on its own line "
-          "when safe. Leave simple commands and exact user-supplied commands alone."))
+          "For compound shell commands, put a short action title in a leading shell comment "
+          "on its own line before any setup, including exports and cd. Romacs shows this title "
+          "in chat. Leave simple commands and exact user-supplied commands alone."))
 
 (defun romacs-agent--codex-reads (actions)
   "Describe ACTIONS together when every action reads a named file."
