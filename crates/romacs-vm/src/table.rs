@@ -385,6 +385,15 @@ impl Table<Value> {
 }
 
 impl Table<Object> {
+    /// Read a private object slot without consulting frozen regions.
+    /// Payloads are one-based. Nil wraps past the table, as do image
+    /// references, so the bounds check also rejects both. A caller must
+    /// match the expected variant, since an unused slot holds `Object::Free`.
+    #[inline]
+    pub(crate) fn private_slot(&self, value: Value) -> Option<&Object> {
+        self.get(value.index_if(0)?.wrapping_sub(1))
+    }
+
     /// Store NEW in slot K of the vector or record at entry I.
     #[inline]
     pub(crate) fn update_element(&mut self, i: usize, k: usize, new: Value) -> Result<(), SlotFault> {

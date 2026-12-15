@@ -353,8 +353,8 @@ impl Vm {
     /// Whether string VALUE's flag says its bytes are UTF-8 (no scan);
     /// false when no flag is at hand.
     pub(crate) fn string_flagged_utf8(&self, value: Value) -> bool {
-        value.index_if(0).is_some_and(|index| matches!(self.objects.get(index.wrapping_sub(1)),
-            Some(Object::String(s) | Object::RawString(s)) if s.is_utf8()))
+        matches!(self.objects.private_slot(value),
+            Some(Object::String(s) | Object::RawString(s)) if s.is_utf8())
     }
     #[inline]
     pub(crate) fn str_view(&self, value: Value) -> Option<crate::lstring::StrView<'_>> {

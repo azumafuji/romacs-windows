@@ -217,18 +217,6 @@ impl Vm {
         Ok(self.require_number(v)?.to_f64())
     }
 
-    #[expect(
-        clippy::inline_always,
-        reason = "inlined directly into float_kernel's hot private-float fast path"
-    )]
-    #[inline(always)]
-    fn private_float(&self, v: Value) -> Option<f64> {
-        match self.objects.get(v.object_index_if()?) {
-            Some(data::Object::Float(f)) => Some(*f),
-            _ => None,
-        }
-    }
-
     /// The two representations handled directly by the byte-op kernels.
     #[inline]
     fn quick_number(&self, v: Value) -> Option<NumRef<'_>> {
@@ -245,10 +233,10 @@ impl Vm {
     #[inline(never)]
     pub(super) fn float_kernel(&mut self, kernel: u8, x: Value, y: Value) -> Value {
         if kernel < op::LESS
-            && let Some(a) = self.private_float(x)
-            && let Some(b) = self.private_float(y)
+            && let Some(data::Object::Float(a)) = self.objects.private_slot(x)
+            && let Some(data::Object::Float(b)) = self.objects.private_slot(y)
         {
-            return self.allocate_float(float_arithmetic(kernel, a, b));
+            return self.allocate_float(float_arithmetic(kernel, *a, *b));
         }
         self.float_kernel_slow(kernel, x, y)
     }

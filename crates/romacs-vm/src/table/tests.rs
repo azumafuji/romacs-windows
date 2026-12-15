@@ -509,6 +509,22 @@ fn settling_after_a_stopped_collection_recounts_and_unmarks() {
     assert_eq!(t.live(), 8);
 }
 
+#[test]
+fn a_private_read_never_aliases_nil_another_tag_or_an_image() {
+    let mut objects = Table::default();
+    objects.push(Object::Float(1.0));
+    objects.push(Object::Vector(Vec::new()));
+    age(&mut objects);
+    assert!(matches!(objects.private_slot(Value::reference(1, 0)), Some(Object::Float(_))));
+    assert!(matches!(objects.private_slot(Value::reference(2, 0)), Some(Object::Vector(_))));
+    for v in [Value::NIL, Value::TRUE, Value::UNBOUND, Value::expect_fixnum(2),
+              Value::reference(1, 3), Value::reference(1, 7), Value::reference(3, 0),
+              Value::reference(crate::frozen::IMAGE | 1, 0)] {
+        assert!(objects.private_slot(v).is_none());
+    }
+    assert!(dirty(&objects).is_empty());
+}
+
 /// A cell and a vector slot are dirtied as a cons is, and a store that
 /// fails writes nothing.
 #[test]
