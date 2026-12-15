@@ -1,5 +1,5 @@
 //! Source-addressed IR. Function IDs are stable; their constants remain GC roots.
-use super::{Form, Known, NameMap, NameSet, Op, Primitive, Result, SpecialKind, Value, Vm, data, expand, threaded};
+use super::{Form, HashMap, Known, NameMap, NameSet, Op, Primitive, Result, SpecialKind, Value, Vm, data, expand, threaded};
 use sha2::{Digest, Sha256};
 mod prepared;
 #[cfg(test)]
@@ -59,37 +59,54 @@ enum LambdaNode {
     // Installing properties promotes a byte string to text in place.
     Bytes(Value, Vec<u8>),
 }
-/// Conses, strings and vectors a lambda list's snapshot holds at most; a
-/// larger (or circular) list is compiled at each call.
+/// Bound both distinct mutable nodes and the total slots of their vectors.
+/// A larger or circular list is compiled at each call.
 const LAMBDA_WALK_LIMIT: usize = 4096;
 
 impl LambdaList {
+    /// An edge to an ancestor closes a cycle. Every other repeated edge
+    /// shares an already recorded node, including its payload.
     fn snapshot<'a>(
         list: Value, conses: data::Conses<'_>, object: impl Fn(Value) -> Option<&'a data::Object>,
     ) -> Option<Vec<LambdaNode>> {
+        enum Step { Visit(Value), Finish(Value) }
+        enum Mark { Active, Done }
+        let mut marks = HashMap::default();
         let mut nodes = Vec::new();
-        let mut pending = vec![list];
-        while let Some(value) = pending.pop() {
-            if nodes.len() == LAMBDA_WALK_LIMIT {
-                return None;
+        let mut slots = LAMBDA_WALK_LIMIT;
+        let mut pending = vec![Step::Visit(list)];
+        while let Some(step) = pending.pop() {
+            let value = match step {
+                Step::Finish(v) => { marks.insert(v.0, Mark::Done); continue; }
+                Step::Visit(v) => v,
+            };
+            if !value.tag_is(3) && (value == Value::NIL || !value.tag_is(0)) { continue; }
+            match marks.get(&value.0) {
+                Some(Mark::Active) => return None,
+                Some(Mark::Done) => continue,
+                None => {}
             }
+            if nodes.len() == LAMBDA_WALK_LIMIT { return None; }
+            marks.insert(value.0, Mark::Active);
+            pending.push(Step::Finish(value));
             if value.tag_is(3) {
                 let (car, cdr) = conses.pair_if(value)?;
                 nodes.push(LambdaNode::Cons(value, car, cdr));
-                pending.push(cdr);
-                pending.push(car);
-            } else if value != Value::NIL && value.tag_is(0) {
-                match object(value) {
-                    Some(data::Object::String(text) | data::Object::RawString(text)) => {
-                        nodes.push(LambdaNode::Text(value, text.bytes().to_vec(), text.is_multibyte()));
-                    }
-                    Some(data::Object::Bytes(bytes)) => nodes.push(LambdaNode::Bytes(value, bytes.clone())),
-                    Some(data::Object::Vector(items)) => {
-                        nodes.push(LambdaNode::Vector(value, items.clone()));
-                        pending.extend(items.iter().rev().copied());
-                    }
-                    _ => {}
+                pending.push(Step::Visit(cdr));
+                pending.push(Step::Visit(car));
+                continue;
+            }
+            match object(value) {
+                Some(data::Object::String(text) | data::Object::RawString(text)) => {
+                    nodes.push(LambdaNode::Text(value, text.bytes().to_vec(), text.is_multibyte()));
                 }
+                Some(data::Object::Bytes(bytes)) => nodes.push(LambdaNode::Bytes(value, bytes.clone())),
+                Some(data::Object::Vector(items)) => {
+                    slots = slots.checked_sub(items.len())?;
+                    nodes.push(LambdaNode::Vector(value, items.clone()));
+                    pending.extend(items.iter().rev().copied().map(Step::Visit));
+                }
+                _ => {}
             }
         }
         Some(nodes)

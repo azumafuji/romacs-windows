@@ -28,17 +28,60 @@ fn variable(vm: &mut Vm, name: &str) -> Value {
 }
 
 #[test]
+fn a_lambda_snapshot_copies_shared_bytes_once() {
+    let mut vm = Vm::new();
+    vm.eval_source(
+        "(progn (defvar cache-list nil)
+                (let ((s (make-string 64 120)))
+                  (clear-string s)
+                  (setq cache-list (list 'lambda nil (list 'quote (make-vector 32 s)))))
+                (funcall cache-list))",
+    ).unwrap();
+    let list = variable(&mut vm, "cache-list");
+    let bytes: usize = vm.lambda_lists[&list.0].snapshot.iter().filter_map(|node| match node {
+        LambdaNode::Bytes(_, bytes) => Some(bytes.len()),
+        _ => None,
+    }).sum();
+    assert_eq!(bytes, 64);
+}
+
+#[test]
+fn shared_lambda_nodes_preserve_identity() -> Result<()> {
+    let mut vm = Vm::new();
+    let root = vm.eval_source_raw(
+        r#"(let* ((s (copy-sequence "text")) (b (unibyte-string 200))
+                  (c (cons s b)) (v (vector c c)))
+             (vector v v c c s s b b))"#,
+    )?;
+    let snapshot = LambdaList::snapshot(root, vm.conses(), |v| vm.object_if(v)).unwrap();
+    assert_eq!(snapshot.len(), 5);
+    let entry = LambdaList { snapshot, closure: Value::NIL, world: 0 };
+    assert!(entry.unchanged(vm.conses(), |v| vm.object_if(v)));
+    let copy = vm.byte_string(&[200]);
+    vm.objects.update_element(root.object_index()?, 7, copy).unwrap();
+    assert!(!entry.unchanged(vm.conses(), |v| vm.object_if(v)));
+    Ok(())
+}
+
+#[test]
 fn lambda_snapshots_stop_at_the_limit_and_on_cycles() -> Result<()> {
     let mut vm = Vm::new();
     let cycle = vm.alloc_cons(Value::NIL, Value::NIL);
     vm.conses.set_cdr(cycle.index(3)?, cycle);
-    let byte = vm.byte_string(&[200]);
-    let full = vm.allocate_object(data::Object::Vector(vec![byte; LAMBDA_WALK_LIMIT - 1]));
+    let vector = vm.allocate_object(data::Object::Vector(vec![Value::NIL]));
+    vm.objects.update_element(vector.object_index()?, 0, vector).unwrap();
+    let distinct = (1..LAMBDA_WALK_LIMIT).map(|_| vm.byte_string(&[200])).collect();
+    let full = vm.allocate_object(data::Object::Vector(distinct));
     let larger = vm.alloc_cons(Value::NIL, full);
+    let wide = vm.allocate_object(data::Object::Vector(vec![Value::NIL; LAMBDA_WALK_LIMIT]));
+    let nested = vm.allocate_object(data::Object::Vector(vec![wide]));
     let snapshot = |value| LambdaList::snapshot(value, vm.conses(), |v| vm.object_if(v));
     assert_eq!(snapshot(full).unwrap().len(), LAMBDA_WALK_LIMIT);
     assert!(snapshot(larger).is_none());
+    assert!(snapshot(wide).is_some());
+    assert!(snapshot(nested).is_none());
     assert!(snapshot(cycle).is_none());
+    assert!(snapshot(vector).is_none());
     Ok(())
 }
 
@@ -72,7 +115,7 @@ fn a_moved_lambda_list_keeps_its_closure() {
                 (defvar cache-byte nil)
                 (let ((garbage (make-list 2000 (copy-sequence \"g\"))))
                   (setq cache-byte (unibyte-string 200)
-                        cache-list (list 'lambda '(x) (list '+ 'x (list 'cache-counted (vector cache-byte)) (length garbage))))))",
+                        cache-list (list 'lambda '(x) (list '+ 'x (list 'cache-counted (vector cache-byte cache-byte)) (length garbage))))))",
     )
     .unwrap();
     let call = |vm: &mut Vm| vm.eval_source("(list (funcall cache-list 1) cache-expansions)").unwrap().display().unwrap();
