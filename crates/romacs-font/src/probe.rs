@@ -23,6 +23,7 @@
 //! The GSUB/GPOS `otf_capability` reader uses ttf-parser.
 
 use romacs_display_protocol::font::FontVariationCoord;
+use std::os::unix::fs::FileExt;
 
 /// Metrics of one font file probed at an exact pixel size, shaped like the
 /// `font-info` elements GNU fills in `ftcrfont_open` + `font_open_entity`.
@@ -432,72 +433,94 @@ pub fn otf_capability(file: &str, face_index: u32) -> Option<OtfCapability> {
 /// megabytes, and a larger one (a sparse file's, say) is not allocated.
 const LAYOUT_TABLE_LIMIT: u64 = 64 << 20;
 
+struct FontFile {
+    file: std::fs::File,
+    len: u64,
+}
+
+impl FontFile {
+    /// Require the entire range to fit even where only its prefix is parsed.
+    fn read(&self, offset: u64, length: u64, need: u64) -> std::io::Result<Option<Vec<u8>>> {
+        if offset.checked_add(length).is_none_or(|end| end > self.len) {
+            return Ok(None);
+        }
+        let mut data = vec![0; usize::try_from(length.min(need)).map_err(std::io::Error::other)?];
+        self.file.read_exact_at(&mut data, offset)?;
+        Ok(Some(data))
+    }
+
+    /// A collection face follows the complete offset array. Its directory
+    /// records still name offsets from the beginning of the file.
+    fn directory(&self, index: u32) -> std::io::Result<Option<Vec<u8>>> {
+        let Some(mut header) = self.read(0, 12, 12)? else { return Ok(None) };
+        let start = if let Some(faces) = ttf_parser::fonts_in_collection(&header) {
+            let first = 12 + 4 * u64::from(faces);
+            if index >= faces || first > self.len {
+                return Ok(None);
+            }
+            let mut offset = [0; 4];
+            self.file.read_exact_at(&mut offset, 12 + 4 * u64::from(index))?;
+            let start = u64::from(u32::from_be_bytes(offset));
+            if start < first || start + 12 > self.len {
+                return Ok(None);
+            }
+            self.file.read_exact_at(&mut header, start)?;
+            if &header[..4] == b"ttcf" {
+                return Ok(None);
+            }
+            start
+        } else if index == 0 {
+            0
+        } else {
+            return Ok(None);
+        };
+        let records = u16::from_be_bytes([header[4], header[5]]);
+        let length = 12 + 16 * u64::from(records);
+        self.read(start, length, length)
+    }
+
+    fn table(&self, record: Option<ttf_parser::TableRecord>, prefix: Option<u64>) -> std::io::Result<Option<Vec<u8>>> {
+        let Some(record) = record else { return Ok(None) };
+        let length = u64::from(record.length);
+        let need = match prefix {
+            Some(size) => size,
+            None if length <= LAYOUT_TABLE_LIMIT => length,
+            None => return Ok(None),
+        };
+        self.read(u64::from(record.offset), length, need)
+    }
+}
+
 /// The capability of `file`'s face `face_index`, read table by table rather than
 /// whole: a font collection runs to tens of megabytes, of which the table
 /// directory and the tables a face needs are a small part. Ok(None) for a
 /// face ttf-parser refuses, as `otf_capability_from_bytes` would.
 fn read_capability(file: &str, face_index: u32) -> std::io::Result<Option<OtfCapability>> {
-    use std::os::unix::fs::FileExt;
     let file = std::fs::File::open(file)?;
-    let len = file.metadata()?.len();
-    // The first NEED of FILE's LENGTH bytes at OFFSET; None where the
-    // LENGTH bytes run past its end.
-    let read = |offset: u64, length: u64, need: u64| -> std::io::Result<Option<Vec<u8>>> {
-        if offset.checked_add(length).is_none_or(|end| end > len) {
-            return Ok(None);
-        }
-        let mut data = vec![0; usize::try_from(length.min(need)).map_err(std::io::Error::other)?];
-        file.read_exact_at(&mut data, offset)?;
-        Ok(Some(data))
-    };
-    let be32 = |bytes: &[u8], at: usize| u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
-    // Where the face's directory starts, as `RawFace::parse` finds it: a
-    // collection's face at its offset, which follows the whole offset array.
-    let Some(header) = read(0, 12, 12)? else { return Ok(None) };
-    let start = if &header[..4] == b"ttcf" {
-        let faces = be32(&header, 8);
-        let first = 12 + 4 * u64::from(faces);
-        if face_index >= faces || first > len {
-            return Ok(None);
-        }
-        let Some(offset) = read(12 + 4 * u64::from(face_index), 4, 4)? else { return Ok(None) };
-        let offset = u64::from(be32(&offset, 0));
-        if offset < first {
-            return Ok(None);
-        }
-        offset
-    } else if face_index == 0 {
-        0
-    } else {
-        return Ok(None);
-    };
-    // The face's directory alone; its records hold offsets in the file.
-    let Some(face_header) = read(start, 12, 12)? else { return Ok(None) };
-    if &face_header[..4] == b"ttcf" {
-        return Ok(None);
-    }
-    let records = u64::from(u16::from_be_bytes([face_header[4], face_header[5]]));
-    let directory_length = 12 + 16 * records;
-    let Some(directory) = read(start, directory_length, directory_length)? else { return Ok(None) };
+    let font = FontFile { len: file.metadata()?.len(), file };
+    let Some(directory) = font.directory(face_index)? else { return Ok(None) };
     let Ok(raw) = ttf_parser::RawFace::parse(&directory, 0) else { return Ok(None) };
-    // The first NEED bytes of each table as `Face::parse` collects it from
-    // the whole file: the directory's last record of the tag, absent when it
-    // runs past the end. head, hhea and maxp are parsed from their first 54,
-    // 36 and 6 bytes; a layout table is read whole, and one larger than any
-    // font's (a sparse file's, say) is absent rather than allocated.
-    let record = |tag: &[u8; 4]| {
-        let record = raw.table_records.into_iter().filter(|record| &record.tag.to_bytes() == tag).last()?;
-        Some((u64::from(record.offset), u64::from(record.length)))
-    };
-    let prefix = |tag, need| record(tag).map_or(Ok(None), |(offset, length)| read(offset, length, need));
-    let whole = |tag| match record(tag) {
-        Some((offset, length)) if length <= LAYOUT_TABLE_LIMIT => read(offset, length, length),
-        _ => Ok(None),
-    };
-    let (Some(head), Some(hhea), Some(maxp)) = (prefix(b"head", 54)?, prefix(b"hhea", 36)?, prefix(b"maxp", 6)?) else {
+
+    // As in Face::parse, the last record for each tag wins, even if truncated.
+    let (mut head, mut hhea, mut maxp, mut gsub, mut gpos) = (None, None, None, None, None);
+    for record in raw.table_records {
+        match &record.tag.to_bytes() {
+            b"head" => head = Some(record),
+            b"hhea" => hhea = Some(record),
+            b"maxp" => maxp = Some(record),
+            b"GSUB" => gsub = Some(record),
+            b"GPOS" => gpos = Some(record),
+            _ => {}
+        }
+    }
+    let (Some(head), Some(hhea), Some(maxp)) = (
+        font.table(head, Some(54))?,
+        font.table(hhea, Some(36))?,
+        font.table(maxp, Some(6))?,
+    ) else {
         return Ok(None);
     };
-    let (gsub, gpos) = (whole(b"GSUB")?, whole(b"GPOS")?);
+    let (gsub, gpos) = (font.table(gsub, None)?, font.table(gpos, None)?);
     let tables = ttf_parser::RawFaceTables {
         head: &head,
         hhea: &hhea,
