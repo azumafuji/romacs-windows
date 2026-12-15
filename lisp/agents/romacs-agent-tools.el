@@ -13,6 +13,7 @@
 
 ;;; Code:
 (require 'cl-lib)
+(require 'romacs-build)
 (require 'romacs-mcp)
 (require 'romacs-mcp-editor)
 (require 'romacs-mcp-session)
@@ -212,7 +213,6 @@ known: a harness not asked yet in this run is asked in the background."
 (defvar warm-restart-last-result)
 (declare-function warm-restart-request "warm-restart")
 (declare-function romacs-session-reset-target "romacs-live" ())
-(declare-function romacs-server--build-label "romacs-server" (true))
 
 (defun romacs-agent-tools--restart-wake-file (session)
   (expand-file-name "restart-wake" (romacs-agent-dir session)))
@@ -267,12 +267,10 @@ editor is between commands; tell the calling session its verdict."
 
 (defun romacs-agent-tools--build-text ()
   "Which build this process runs, for the restarted sessions' message."
-  (let ((root (getenv "ROMACS_RUNTIME_ROOT")))
-    (format "Romacs restarted into %s"
-            (or (and root (fboundp 'romacs-server--build-label)
-                     (when-let* ((label (romacs-server--build-label root))) (format "%s (%s)" label root)))
-                (and root (format "the build at %s" root))
-                (format "the build at %s" invocation-directory)))))
+  (let* ((root (getenv "ROMACS_RUNTIME_ROOT"))
+         (label (and root (romacs-build-label root))))
+    (if label (format "Romacs restarted into %s (%s)" label root)
+      (format "Romacs restarted into the build at %s" (or root invocation-directory)))))
 
 (defun romacs-agent-tools--restart-wakes ()
   "After a restart: tell each session that asked for it, once.  One whose

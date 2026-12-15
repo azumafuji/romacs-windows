@@ -11,6 +11,7 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'romacs-build)
 (require 'romacs-live-forms)
 
 (declare-function romacs-runtime-epoch "crates/romacs-vm/src/prims/sysname.rs" ())
@@ -42,10 +43,7 @@ Local to this session.  No entry here is staged or replayed.")
   "This session's build as a plist with `:commit', `:tree', `:root' and `:epoch'.
 The commit is nil when the runtime root has no build.json."
   (let* ((root (romacs-live--runtime-root))
-         (file (and root (expand-file-name "build.json" root)))
-         (record (and file (file-readable-p file)
-                      (ignore-errors (with-temp-buffer (insert-file-contents file)
-                                                       (json-parse-buffer :object-type 'plist :null-object nil))))))
+         (record (romacs-build-record root)))
     (list :commit (plist-get record :commit) :tree (plist-get record :tree) :root root
           :epoch (and (fboundp 'romacs-runtime-epoch) (romacs-runtime-epoch)))))
 
