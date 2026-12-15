@@ -34,6 +34,8 @@ pub(crate) const PRELUDES: &[&str] = &[
     "vm/inotify.el",
     // T3 tier: isolates' spawning, futures and delivery over prims/isolate.rs.
     "vm/isolate.el",
+    "vm/isolate-zygote.el",
+    "vm/isolate-delivery.el",
     // An isolate's lifecycle: one pure transition, its effects at one edge.
     "vm/isolate-lifecycle.el",
     // T3 tier: a worker isolate's loop, and a zygote's forking.
