@@ -64,8 +64,8 @@ With COMPACT, omit routine shell setup and the string's shell wrapper."
 
 (defun romacs-agent-shell-title (input &optional style)
   "Describe shell INPUT for a tool row or worker activity.
-Use a known action, a description for a long command, or the command
-itself, optionally passing just that command through STYLE."
+Use a known action, a script heading, a description for a long command,
+or the command itself, passing just that command through STYLE if given."
   (let* ((command (romacs-agent-shell-command (gethash "command" input) t))
          (description (gethash "description" input))
          (path (gethash "path" input)))
@@ -73,6 +73,9 @@ itself, optionally passing just that command through STYLE."
           ((gethash "pattern" input) (concat "Search " (gethash "pattern" input) (and path (concat " in " path))))
           ((gethash "directory" input) (if (equal (gethash "directory" input) ".") "List files"
                                          (concat "List " (gethash "directory" input))))
+          ((gethash "read_paths" input) (concat "Read " (string-join (gethash "read_paths" input) ", ")))
+          ((and (string-prefix-p "# " command) (not (string-blank-p (substring command 2))))
+           (string-trim-left (substring command 2)))
           ((and (stringp description) (> (string-width command) 60) (not (string-blank-p description)))
            (romacs-agent-shell--line description))
           ((string-empty-p command) "Running a command")

@@ -104,7 +104,7 @@ fork of the one its options' :fork names, else a new one."
   (let ((thread (romacs-agent-harness-session session))
         (fork (plist-get (romacs-agent-options session) :fork))
         (params (romacs-mcp--object "cwd" (romacs-agent-cwd session)
-                                    "developerInstructions" (romacs-agent--instructions session))))
+                                    "developerInstructions" (romacs-agent--codex-instructions session))))
     (when-let* ((model (plist-get (romacs-agent-options session) :model))) (puthash "model" model params))
     (when (or thread fork)
       (puthash "threadId" (or thread fork) params)

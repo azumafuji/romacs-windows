@@ -172,6 +172,33 @@ have failed, a line under it that says why."
   (setq romacs-agent-log-faces--current nil romacs-agent-log-faces--end nil
         romacs-agent-log-faces--failed nil romacs-agent-log-faces--whole nil))
 
+(defun romacs-agent-log--heading-line (text mark)
+  "Join short bold headings in TEXT separated by paragraph MARK."
+  (let* ((parts (split-string text (regexp-quote (concat "\n\n" mark))))
+         (titles (cl-loop for part in parts
+                          unless (string-match (rx string-start "**" (group (+ (not (any "*\n")))) "**" string-end)
+                                               part)
+                          return nil
+                          collect (match-string 1 part))))
+    (when titles
+      (let ((line (string-join titles " → ")))
+        (when (<= (+ (string-width mark) (string-width line)) romacs-agent-log-thinking-width)
+          line)))))
+
+(defun romacs-agent-log--compact-headings (start at)
+  "Fit a short run of reasoning headings from START to AT on one line."
+  (when-let* ((mark (concat (romacs-agent-glyph 'thinking) " "))
+              (body (+ start (length mark)))
+              ((and (< body at) (eq (char-after body) ?*)
+                    (< (- at start) (* 3 romacs-agent-log-thinking-width))))
+              (line (romacs-agent-log--heading-line (buffer-substring-no-properties body at) mark)))
+    (set-text-properties 0 (length line) (text-properties-at (1- body)) line)
+    (romacs-agent-log--writing
+      (save-excursion
+        (goto-char body)
+        (delete-region body at)
+        (insert line)))))
+
 (defun romacs-agent-log--close-stream (&optional discard)
   "Close the current stream and release its markers.
 Finish rendering a reply's Markdown unless DISCARD is non-nil."
@@ -180,6 +207,8 @@ Finish rendering a reply's Markdown unless DISCARD is non-nil."
     (when-let* ((start (romacs-agent-log-stream-start stream))
                 (at (romacs-agent-log-stream-at stream)))
       (if discard (romacs-agent-log-faces-drop)
+        (when (eq (romacs-agent-log-stream-kind stream) 'thinking)
+          (romacs-agent-log--compact-headings start at))
         (when (eq (romacs-agent-log-stream-kind stream) 'text)
           (romacs-agent-log-faces-end start at)
           (romacs-agent-log-tables-draw start at)))
