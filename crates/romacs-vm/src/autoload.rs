@@ -352,15 +352,6 @@ mod tests {
         Ok(())
     }
 
-    fn dir(name: &str) -> std::path::PathBuf {
-        let p = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(format!(
-            ".hermes/cache/scratch/romacs/vm2/autoload-unit-{name}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&p);
-        std::fs::create_dir_all(&p).unwrap();
-        p
-    }
     const GARBAGE: &str = "(let ((i 0)) (while (< i 200000) (cons i i) (setq i (1+ i))))";
 
     /// FUNDEF is compared with the new definition AFTER the load. Garbage
@@ -369,11 +360,12 @@ mod tests {
     /// root still names them, so "failed to define" is reported correctly.
     #[test]
     fn fundef_survives_moving_collections_inside_the_load() {
-        let d = dir("fundef");
-        std::fs::write(d.join("al-gc-nodef.el"), format!("{GARBAGE}\n(defun al-gc-other () 1)\n")).unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path();
+        std::fs::write(dir.join("al-gc-nodef.el"), format!("{GARBAGE}\n(defun al-gc-other () 1)\n")).unwrap();
         let mut vm = Vm::new();
         vm.set_gc_moving(true);
-        vm.set_load_path(std::slice::from_ref(&d)).unwrap();
+        vm.set_load_path(&[dir.to_owned()]).unwrap();
         // No collection while the garbage and then FUNDEF are allocated, so
         // all 200000 dead conses precede FUNDEF in the arena and the first
         // collection inside the load must move it.
@@ -398,9 +390,10 @@ mod tests {
     /// whose registers must be set aside first.
     #[test]
     fn eval_from_lisp_loads_an_autoloaded_macro_in_its_form() {
-        let d = dir("eval-macro");
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path();
         let mut vm = Vm::new();
-        vm.set_load_path(std::slice::from_ref(&d)).unwrap();
+        vm.set_load_path(&[dir.to_owned()]).unwrap();
         // Each way running Lisp can compile a form, its own macro and file.
         for (name, call) in [
             ("eval", "(eval '(al-m-eval 7))"),
@@ -409,7 +402,7 @@ mod tests {
             ("funcall", "(funcall '(lambda () (al-m-funcall 7)))"),
             ("closure", "(funcall (eval '(lambda () (al-m-closure 7)) t))"),
         ] {
-            std::fs::write(d.join(format!("al-m-{name}.el")), format!("(defmacro al-m-{name} (x) `(list ,x ,x))\n")).unwrap();
+            std::fs::write(dir.join(format!("al-m-{name}.el")), format!("(defmacro al-m-{name} (x) `(list ,x ,x))\n")).unwrap();
             vm.eval_source_raw(&format!("(autoload 'al-m-{name} \"al-m-{name}\" nil nil 'macro) \
                 (defun al-m-caller-{name} (n) (let ((kept (list n))) (cons kept {call})))")).unwrap();
             let shown = vm.eval_source_raw(&format!("(al-m-caller-{name} 1)")).unwrap();
@@ -417,8 +410,8 @@ mod tests {
         }
         // A loaded file's function, still lazy, first called from running
         // Lisp, expands its body then.
-        std::fs::write(d.join("al-m-lazy.el"), "(defmacro al-m-lazy (x) `(list ,x ,x))\n").unwrap();
-        std::fs::write(d.join("al-m-lazy-user.el"), "(defun al-m-inner-lazy () (al-m-lazy 7))\n").unwrap();
+        std::fs::write(dir.join("al-m-lazy.el"), "(defmacro al-m-lazy (x) `(list ,x ,x))\n").unwrap();
+        std::fs::write(dir.join("al-m-lazy-user.el"), "(defun al-m-inner-lazy () (al-m-lazy 7))\n").unwrap();
         vm.eval_source_raw("(autoload 'al-m-lazy \"al-m-lazy\" nil nil 'macro) (load \"al-m-lazy-user\") \
             (defun al-m-caller-lazy (n) (let ((kept (list n))) (cons kept (al-m-inner-lazy))))").unwrap();
         let closure = vm.slots[vm.names["al-m-inner-lazy"]].function;
@@ -432,12 +425,13 @@ mod tests {
     /// it, and nothing loads the file again behind it.
     #[test]
     fn a_quit_in_a_macro_autoload_reaches_the_caller_of_eval() {
-        let d = dir("eval-quit");
-        std::fs::write(d.join("al-q-macro.el"), "(setq al-q-loads (1+ al-q-loads))\n\
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path();
+        std::fs::write(dir.join("al-q-macro.el"), "(setq al-q-loads (1+ al-q-loads))\n\
             (when al-q-once (setq al-q-once nil) (setq quit-flag t))\n\
             (defmacro al-q-twice (x) `(list ,x ,x))\n").unwrap();
         let mut vm = Vm::new();
-        vm.set_load_path(std::slice::from_ref(&d)).unwrap();
+        vm.set_load_path(&[dir.to_owned()]).unwrap();
         vm.eval_source_raw("(defvar al-q-once t) (defvar al-q-loads 0) \
             (autoload 'al-q-twice \"al-q-macro\" nil nil 'macro) \
             (defun al-q-caller () (condition-case nil (eval '(al-q-twice 7)) (quit 'quit-caught)))").unwrap();
@@ -445,7 +439,7 @@ mod tests {
         assert_eq!(vm.display(shown).unwrap(), "(quit-caught 1)");
         // The same quit, taken at a safepoint inside the form that asked for
         // it rather than between forms.
-        std::fs::write(d.join("al-q-inner.el"), "(setq al-q-loads (1+ al-q-loads))\n\
+        std::fs::write(dir.join("al-q-inner.el"), "(setq al-q-loads (1+ al-q-loads))\n\
             (when al-q-inner-once (setq al-q-inner-once nil) (setq quit-flag t) (dotimes (_ 20000) (ignore)))\n\
             (defmacro al-q-inner (x) `(list ,x ,x))\n").unwrap();
         vm.eval_source_raw("(defvar al-q-inner-once t) (setq al-q-loads 0) \
@@ -455,12 +449,12 @@ mod tests {
         assert_eq!(vm.display(shown).unwrap(), "(quit-caught 1)", "a quit inside a loaded form");
         // A load's other error is the expansion's failure, as before: at the
         // reach the macro is loaded again and signals there.
-        std::fs::write(d.join("al-q-error.el"), "(error \"al-q-error fails\")\n").unwrap();
+        std::fs::write(dir.join("al-q-error.el"), "(error \"al-q-error fails\")\n").unwrap();
         vm.eval_source_raw("(autoload 'al-q-error \"al-q-error\" nil nil 'macro) \
             (defun al-q-error-caller () (condition-case e (eval '(al-q-error 7)) (error (car (cdr e)))))").unwrap();
         let shown = vm.eval_source_raw("(list (al-q-error-caller) (al-q-error-caller))").unwrap();
         let shown = vm.display(shown).unwrap();
-        let wanted = format!("{}/al-q-error.el: line 1 form 1: (error \\\"al-q-error fails\\\"): al-q-error fails", d.display());
+        let wanted = format!("{}/al-q-error.el: line 1 form 1: (error \\\"al-q-error fails\\\"): al-q-error fails", dir.canonicalize().unwrap().display());
         assert_eq!(shown, format!("(\"{wanted}\" \"{wanted}\")"), "a load's error stays its text");
         assert!(vm.mutator.propagated_escape.is_none(), "no escape is left behind");
     }
@@ -485,18 +479,19 @@ mod tests {
     /// the load, and every binding it made unwinds.
     #[test]
     fn a_watcher_on_a_load_binding_collects_and_can_end_the_load() {
-        let d = dir("watched");
-        std::fs::write(d.join("al-watched.el"), "(setq al-name load-file-name)\n(setq al-history (nth (- (length current-load-list) 1) current-load-list))\n").unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path();
+        std::fs::write(dir.join("al-watched.el"), "(setq al-name load-file-name)\n(setq al-history (nth (- (length current-load-list) 1) current-load-list))\n").unwrap();
         let mut vm = Vm::new();
         vm.set_gc_moving(true);
-        vm.set_load_path(std::slice::from_ref(&d)).unwrap();
+        vm.set_load_path(&[dir.to_owned()]).unwrap();
         vm.set_collection_floor(usize::MAX / 4);
         vm.eval_source_raw(&format!("{GARBAGE} (defvar al-name nil) (defvar al-history nil) (defvar al-fail nil) \
             (add-variable-watcher 'load-file-name (lambda (_symbol _new _operation _where) (garbage-collect) (when al-fail (error \"al-watcher\"))))")).unwrap();
         let before = vm.heap_stats().collections;
         vm.eval_source_raw("(load \"al-watched\")").unwrap();
         assert!(vm.heap_stats().collections > before, "the watcher must collect for this proof to mean anything");
-        let expected = d.join("al-watched.el").to_string_lossy().into_owned();
+        let expected = dir.join("al-watched.el").to_string_lossy().into_owned();
         let shown = vm.eval_source_raw("(list al-name al-history (car (car load-history)) load-file-name)").unwrap();
         assert_eq!(vm.display(shown).unwrap(), format!("({expected:?} {expected:?} {expected:?} nil)"));
         let shown = vm.eval_source_raw("(setq al-fail t) (setq al-name nil) (list (condition-case err (load \"al-watched\") (error (car (cdr err)))) al-name load-in-progress load-file-name)").unwrap();
@@ -507,14 +502,15 @@ mod tests {
     /// failing load move the old definition; the undo must reinstall it.
     #[test]
     fn undo_records_survive_moving_collections_inside_the_load() {
-        let d = dir("undo");
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path();
         std::fs::write(
-            d.join("al-gc-bad.el"),
+            dir.join("al-gc-bad.el"),
             format!("(defun al-gc-existing () 'redefined)\n{GARBAGE}\n(provide 'al-gc-bad)\n(error \"al-gc-bad fails\")\n"),
         )
         .unwrap();
         let mut vm = Vm::new();
-        vm.set_load_path(std::slice::from_ref(&d)).unwrap();
+        vm.set_load_path(&[dir.to_owned()]).unwrap();
         vm.set_collection_floor(usize::MAX / 4);
         vm.eval_source_raw(&format!("{GARBAGE} (defun al-gc-existing () (list 'original 1)) (autoload 'al-gc-bad \"al-gc-bad\")")).unwrap();
         vm.set_collection_floor(1);
