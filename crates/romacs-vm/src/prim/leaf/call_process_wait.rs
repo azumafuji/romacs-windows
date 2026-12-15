@@ -106,7 +106,7 @@ fn polled(cx: &mut Leaf<'_>, woke: Value, saved: &[Value]) -> Next {
         Ok(revents) => revents,
         Err(errno) => {
             drop(cx.vm.subprocesses.take_wait(id));
-            return Err(cx.file_errno("Waiting for process", &std::io::Error::from_raw_os_error(errno)));
+            return Err(cx.file_errno("Waiting for process", &crate::host::c_error(errno)));
         }
     };
     if revents.first().is_none_or(|&r| r == 0) { return round(cx, id, token); }

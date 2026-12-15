@@ -487,7 +487,7 @@ pub(super) fn select_wait(fds: Vec<(crate::subprocess::endpoint::WaitSource, i16
 
 /// The select's WAIT made in place, no lend, and its answer for ARGS.
 pub(super) fn select_in_place(cx: &mut Leaf<'_>, (wait_proc, just_this, read_kbd, send_proc): (Value, bool, bool, Value), wait: WaitRecord) -> Out {
-    let ready = cx.block(&wait).map_err(|e| e.raw_os_error().unwrap_or(libc::EIO));
+    let ready = cx.block(&wait).map_err(|e| crate::host::c_number(&e).unwrap_or(libc::EIO));
     cx.process_select_finish(wait_proc, just_this, read_kbd, send_proc, &wait.fds, ready)
 }
 

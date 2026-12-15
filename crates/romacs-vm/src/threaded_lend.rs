@@ -342,7 +342,7 @@ fn rooted_writer<T>(vm: &mut Vm, run: impl FnOnce(&mut Vm) -> T) -> T {
 /// Its caller has rooted every Value it holds and its engine is suspended.
 /// The poll's events, one per descriptor, or its errno.
 pub(crate) fn block<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, wait: &crate::quit::WaitRecord) -> std::result::Result<Vec<i16>, i32> {
-    m.request(&EngineKey, gc, |vm| vm.block(wait), (), |_, (), ready| ready.map_err(|e| e.raw_os_error().unwrap_or(libc::EIO)))
+    m.request(&EngineKey, gc, |vm| vm.block(wait), (), |_, (), ready| ready.map_err(|e| crate::host::c_number(&e).unwrap_or(libc::EIO)))
 }
 
 /// Bind SLOT's variable to the value rooted in FRAME at I, as `let` does.
@@ -478,7 +478,7 @@ pub(super) fn collect<'b>(m: &mut Orch<'_, 'b, '_>, _gc: Gc<'_, 'b>, until_key: 
 pub(super) fn block_engine<'b>(m: &mut Orch<'_, 'b, '_>, _gc: Gc<'_, 'b>) -> std::result::Result<Vec<i16>, i32> {
     let e = m.raw(&EngineKey);
     let wait = e.park.take().expect("a parked step's wait");
-    e.code_suspended(|vm| vm.block(&wait)).map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))
+    e.code_suspended(|vm| vm.block(&wait)).map_err(|e| crate::host::c_number(&e).unwrap_or(libc::EIO))
 }
 
 /// A variable write whose watchers may run Lisp, and so collect.

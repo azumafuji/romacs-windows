@@ -484,7 +484,7 @@ impl Leaf<'_> {
     /// still holds, so one closed or reused meanwhile is no news.
     pub(crate) fn process_select_finish(&mut self, wait_proc: Value, just_this: bool, read_kbd: bool, send_proc: Value,
                                         waited: &[(WaitSource, i16)], ready: std::result::Result<Vec<i16>, i32>) -> Out {
-        let revents = ready.map_err(|errno| self.file_errno("Failed select", &std::io::Error::from_raw_os_error(errno)))?;
+        let revents = ready.map_err(|errno| self.file_errno("Failed select", &crate::host::c_error(errno)))?;
         if let Some(quit) = self.vm.worker_quit() {
             return Err(quit);
         }
@@ -696,7 +696,7 @@ impl Leaf<'_> {
         let nbytes = match read {
             Ok(n) => n,
             Err(error) => {
-                let errno = error.raw_os_error().unwrap_or(libc::EIO);
+                let errno = crate::host::c_number(&error).unwrap_or(libc::EIO);
                 return Ok(self.cons(fixnum(-1), fixnum(errno.into())));
             }
         };
@@ -917,7 +917,7 @@ impl Leaf<'_> {
             match sp::write(fd, channel.pending.as_slices().0) {
                 Ok(0) => break,
                 Ok(n) => { channel.pending.drain(..n); }
-                Err(error) if error.raw_os_error() == Some(libc::EPIPE) => {
+                Err(error) if crate::host::c_number(&error) == Some(libc::EPIPE) => {
                     channel.outfd = None;
                     channel.pending.clear();
                     let name = self.string_text(self.process(proc)?.get(Slot::Name))?;
@@ -965,7 +965,7 @@ impl Leaf<'_> {
     }
     /// report_file_errno with DATA, a list spliced after the error text.
     pub(crate) fn file_errno_data(&mut self, string: &str, error: &std::io::Error, data: Value) -> Fault {
-        let errno = error.raw_os_error().unwrap_or(0);
+        let errno = crate::host::c_number(error).unwrap_or(0);
         let condition = match errno {
             libc::ENOENT => "file-missing",
             libc::EEXIST => "file-already-exists",
@@ -975,13 +975,13 @@ impl Leaf<'_> {
         let text = strerror(errno);
         // An error of no number: a refusal, which says why in its own words.
         #[cfg(windows)]
-        let (condition, text) = if error.raw_os_error().is_some() { (condition, text) } else {
+        let (condition, text) = if crate::host::c_number(error).is_some() { (condition, text) } else {
             (match error.kind() {
                 std::io::ErrorKind::NotFound => "file-missing",
                 std::io::ErrorKind::AlreadyExists => "file-already-exists",
                 std::io::ErrorKind::PermissionDenied => "permission-denied",
                 _ => "file-error",
-            }, error.to_string())
+            }, crate::host::words(error))
         };
         let message = self.string(string);
         let text = self.make_string(text.clone().into_bytes(), !text.is_ascii());
