@@ -325,7 +325,7 @@ impl Vm {
     /// executable.
     pub(crate) fn install_lisp_prelude_raw(&mut self) -> Result<Value> {
         let mut value = Value::NIL;
-        for path in prims::PRELUDES {
+        for &path in prims::PRELUDES {
             let file = crate::host::runtime_lisp(path)?;
             let source = crate::host::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
             // REENTRY(eval_source_raw, boundary): VM setup: no caller Values

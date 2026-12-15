@@ -4,7 +4,7 @@
 //! constrained to point's field as syntax.c `Fforward_word` constrains them.
 //! GNU words-include-escapes and script/category transitions are not
 //! implemented here. A find-word-boundary-function-table with entries takes
-//! `forward-word` and the case commands to lisp/vm/prelude.el's scan.
+//! `forward-word` and the case commands to lisp/vm/word-motion.el's scan.
 //! The regex default boundary lookup is also a no-op, not a script provider.
 use super::{Fault, Leaf, Value, data};
 use crate::coordinates::{ByteOffset, CharOffset};
