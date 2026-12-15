@@ -1,4 +1,4 @@
-;;; romacs-agent-codex-models.el --- Codex binary resolution and model probe -*- lexical-binding: t -*-
+;;; romacs-agent-codex-models.el --- Codex launch options and model probe -*- lexical-binding: t -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
@@ -22,6 +22,20 @@ When left at the bare \"codex\" name, Romacs prefers Codex's auto-updated
 managed binary under `<codex-home>/packages/app-server-daemon/current/bin/codex'
 when executable; set an explicit path to pin a specific binary."
   :type 'string :group 'romacs-agent)
+
+(defcustom romacs-agent-codex-arguments nil
+  "Further arguments for `codex app-server', passed through untouched, as
+`romacs-agent-claude-arguments' are for Claude Code."
+  :type '(repeat string) :group 'romacs-agent)
+
+(defcustom romacs-agent-codex-background-compaction t
+  "Whether Codex may compact context while a turn keeps working.
+This is on by default because a single long turn can pause for minutes
+at each of several compactions before Romacs has a chance to renew it.
+This experimental Codex feature takes effect when Romacs next launches
+the session's app-server.  Set this to nil for foreground compaction.
+Explicit provider arguments take precedence."
+  :type 'boolean :group 'romacs-agent)
 
 (defun romacs-agent--codex-managed-program (home)
   "Managed Codex app-server executable under HOME, or nil if absent."
