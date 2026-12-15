@@ -75,4 +75,30 @@
                'missing)))
       (delete-directory dir t))))
 
+(ert-deftest romacs-dired-owner-and-group-strings-belong-to-each-entry ()
+  (let ((dir (make-temp-file "romacs-dired-" t)))
+    (unwind-protect
+        (progn
+          (dolist (name '("a" "b" "c"))
+            (write-region "x" nil (file-name-concat dir name) nil 'silent))
+          (should
+           (equal (romacs-dired-tests--workspace
+                   `(let ((lookup (symbol-function 'file-attributes)) seen)
+                      (unwind-protect
+                          (progn
+                            (fset 'file-attributes
+                                  (lambda (path format)
+                                    (let ((attrs (funcall lookup path format))
+                                          (fresh (funcall lookup (copy-sequence path) format)))
+                                      (push (equal attrs fresh) seen)
+                                      (dolist (name (list (nth 2 attrs) (nth 3 attrs)))
+                                        (when (stringp name)
+                                          (aset name 0 (if (= (aref name 0) ?X) ?Y ?X))))
+                                      attrs)))
+                            (romacs-dired--records ,dir '("a" "b" "c"))
+                            seen)
+                        (fset 'file-attributes lookup))))
+                  '(t t t))))
+      (delete-directory dir t))))
+
 ;;; romacs-dired-tests.el ends here
