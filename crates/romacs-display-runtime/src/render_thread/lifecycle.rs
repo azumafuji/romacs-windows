@@ -302,47 +302,28 @@ impl RenderApp {
         wake: super::frame_sched::LoopWake,
         now: EventTime,
     ) -> Option<std::time::Instant> {
-        let mut deadline = match wake {
+        let frame = match wake {
             super::frame_sched::LoopWake::At(at) => Some(at.instant()),
             super::frame_sched::LoopWake::Idle => None,
         };
-        // Foreign Wayland feedback can be queued without another winit
-        // application event. Drain it on a bounded diagnostics-only wake;
-        // do not manufacture a redraw to obtain a presentation receipt.
-        if let Some(receipt_poll) = self.presentation_observer.dispatch_deadline(now) {
-            let receipt_poll = receipt_poll.into_instant();
-            deadline = Some(deadline.map_or(receipt_poll, |d| d.min(receipt_poll)));
-        }
-        // Model loads, picks and wheel quiet deadlines complete with no
-        // further input (design §4.2, §5).
-        if let Some(model_wake) = self.model_deadline(now.into_instant()) {
-            deadline = Some(deadline.map_or(model_wake, |d| d.min(model_wake)));
-        }
-        // Document pages and answers arrive from the engine's threads.
-        if self.documents_busy() {
-            let poll = now.plus(super::documents::ENGINE_POLL).into_instant();
-            deadline = Some(deadline.map_or(poll, |d| d.min(poll)));
-        }
-        if let Some(animation) = self.service_text_animations(now.into_instant()) {
-            deadline = Some(deadline.map_or(animation, |d| d.min(animation)));
-        }
-        if let Some(face) = self.service_face_transitions(now.into_instant()) {
-            deadline = Some(deadline.map_or(face, |d| d.min(face)));
-        }
-        if let Some(pointer) = self.surface_pointers.deadline() {
-            let pointer = pointer.into_instant();
-            deadline = Some(deadline.map_or(pointer, |d| d.min(pointer)));
-        }
-        if let Some(busy) = self.busy_toast_deadline() {
-            let busy = busy.into_instant();
-            deadline = Some(deadline.map_or(busy, |d| d.min(busy)));
-        }
-        // Last, so the line counts this pass's requests.
-        if let Some(stats) = self.stats_lines.service(now) {
-            let stats = stats.into_instant();
-            deadline = Some(deadline.map_or(stats, |d| d.min(stats)));
-        }
-        deadline
+        let instant = now.into_instant();
+        [
+            frame,
+            // Foreign Wayland feedback can arrive without a winit event.
+            // Poll for receipts without manufacturing a redraw.
+            self.presentation_observer.dispatch_deadline(now).map(EventTime::into_instant),
+            self.model_deadline(instant),
+            self.documents_busy().then(|| now.plus(super::documents::ENGINE_POLL).into_instant()),
+            self.service_text_animations(instant),
+            self.service_face_transitions(instant),
+            self.surface_pointers.deadline().map(EventTime::into_instant),
+            self.busy_toast_deadline().map(EventTime::into_instant),
+            // Last, so the line counts this pass's requests.
+            self.stats_lines.service(now).map(EventTime::into_instant),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Advance each transition in its own window, waking at the earliest deadline.
@@ -598,5 +579,34 @@ impl RenderApp {
         }
 
         tracing::info!("GPU resources cleaned up");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::render_thread::frame_sched::{
+        Cadence, DemandReason, FrameDemand, Invalidation, LoopWake, NativeWindowId,
+    };
+    use std::time::Duration;
+
+    #[test]
+    fn the_loop_wakes_for_the_earlier_of_a_frame_and_a_busy_check() {
+        let mut app = crate::render_thread::tests::make_test_app();
+        let now = romacs_display_protocol::frame_time::observe_platform_now();
+        assert_eq!(app.next_wake_deadline(LoopWake::Idle, now), None);
+        app.busy_toast.arm(now);
+        let busy = app.busy_toast_deadline().unwrap();
+        let early = now.plus(Duration::from_millis(1));
+        let late = busy.plus(Duration::from_millis(1));
+        for (frame, expected) in [(early, early), (late, busy)] {
+            let demand = FrameDemand {
+                invalidation: Invalidation::Repaint,
+                cadence: Cadence::At(frame),
+                reason: DemandReason::Expose,
+            };
+            app.frame_coordinator.submit_demand(NativeWindowId(0), demand, now);
+            let wake = app.frame_coordinator.service_deadlines(now).wake;
+            assert_eq!(app.next_wake_deadline(wake, now), Some(expected.into_instant()));
+        }
     }
 }

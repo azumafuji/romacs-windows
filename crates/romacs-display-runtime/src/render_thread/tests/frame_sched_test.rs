@@ -43,7 +43,7 @@ fn no_demand_means_sleep_and_no_deadline() {
     // A platform-initiated tick with no demand plans no work.
     let plan = c.begin_frame(win(1), tick_at(t0()));
     assert_eq!(plan.work, Invalidation::None);
-    assert!(!plan.should_present);
+    assert!(!plan.should_present());
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn editor_commit_dominates_compositor_only_demand() {
     c.submit_demand(win(1), editor_commit(), now);
     let plan = c.begin_frame(win(1), tick_at(now.plus(ms(1))));
     assert_eq!(plan.work, Invalidation::Repaint);
-    assert!(plan.should_present);
+    assert!(plan.should_present());
 }
 
 #[test]
@@ -197,7 +197,7 @@ fn occluded_window_retains_demand_and_does_not_present() {
         PacingAction::Sleep
     );
     let plan = c.begin_frame(win(1), tick_at(now.plus(ms(1))));
-    assert!(!plan.should_present);
+    assert!(!plan.should_present());
     assert_eq!(plan.work, Invalidation::None);
     // Demand survives occlusion.
     assert_eq!(
@@ -262,6 +262,22 @@ fn max_rate_phase_survives_interleaved_commits() {
         ambient(&mut c, now.plus(ms(102))),
         PacingAction::WakeAt(now.plus(ms(200)))
     );
+}
+
+#[test]
+fn an_immediate_frame_preserves_the_same_reasons_one_shot_deadline() {
+    let now = t0();
+    let at = now.plus(ms(10));
+    let later = FrameDemand { cadence: Cadence::At(at), ..composite_overlay() };
+    for cadence in [Cadence::NextPresentation, Cadence::MaxRate(NonZeroU16::new(24).unwrap())] {
+        let mut c = FrameCoordinator::new();
+        assert_eq!(c.submit_demand(win(1), later, now), PacingAction::WakeAt(at));
+        let immediate = FrameDemand { cadence, ..composite_overlay() };
+        assert_eq!(c.submit_demand(win(1), immediate, now), PacingAction::RequestRedraw);
+        assert!(c.begin_frame(win(1), tick_at(now)).should_present());
+        assert_eq!(c.service_deadlines(at).redraw, [win(1)]);
+        assert!(c.begin_frame(win(1), tick_at(at)).reasons.contains(later.reason));
+    }
 }
 
 #[test]
@@ -577,11 +593,11 @@ fn a_platform_redraw_presents_with_an_explicit_reason() {
     let mut c = FrameCoordinator::new();
     let now = t0();
     let planned = c.begin_frame(win(1), tick_at(now));
-    assert!(!planned.should_present, "no demand explains this tick");
+    assert!(!planned.should_present(), "no demand explains this tick");
     assert!(planned.reasons.is_empty());
 
     let plan = c.platform_redraw_plan(win(1), tick_at(now), false);
-    assert!(plan.should_present);
+    assert!(plan.should_present());
     assert_eq!(
         plan.work,
         Invalidation::Repaint,
@@ -601,7 +617,7 @@ fn a_platform_redraw_presents_nothing_while_ineligible() {
     let now = t0();
     c.set_occluded(win(1), true);
     let plan = c.platform_redraw_plan(win(1), tick_at(now), false);
-    assert!(!plan.should_present);
+    assert!(!plan.should_present());
     assert_eq!(plan.work, Invalidation::None);
     assert!(plan.reasons.is_empty());
 }
@@ -615,7 +631,7 @@ fn a_planned_frame_with_real_demand_never_reaches_the_platform_redraw_path() {
     let now = t0();
     c.submit_demand(win(1), composite_overlay(), now);
     let plan = c.begin_frame(win(1), tick_at(now.plus(ms(1))));
-    assert!(plan.should_present);
+    assert!(plan.should_present());
     assert_eq!(
         plan.work,
         Invalidation::CompositeOnly
@@ -984,14 +1000,14 @@ fn a_tick_whose_work_a_scene_drew_ahead_draws_nothing() {
     assert_eq!(c.submit_demand(w, composite_overlay(), now), PacingAction::RequestRedraw);
     assert!(c.request_pending(w), "the cursor's redraw is asked for");
     c.submit_demand(w, editor_commit(), now);
-    assert!(c.begin_frame(w, tick_at(now)).should_present, "the scene draws, the cursor with it");
+    assert!(c.begin_frame(w, tick_at(now)).should_present(), "the scene draws, the cursor with it");
     c.tick_served_ahead(w);
     let later = now.plus(ms(4));
-    assert!(!c.begin_frame(w, tick_at(later)).should_present);
-    assert!(!c.platform_redraw_plan(w, tick_at(later), false).should_present, "the tick asked for was served");
+    assert!(!c.begin_frame(w, tick_at(later)).should_present());
+    assert!(!c.platform_redraw_plan(w, tick_at(later), false).should_present(), "the tick asked for was served");
     let unexplained = now.plus(ms(30));
-    assert!(!c.begin_frame(w, tick_at(unexplained)).should_present);
-    assert!(c.platform_redraw_plan(w, tick_at(unexplained), false).should_present, "the next is the platform's own");
+    assert!(!c.begin_frame(w, tick_at(unexplained)).should_present());
+    assert!(c.platform_redraw_plan(w, tick_at(unexplained), false).should_present(), "the next is the platform's own");
 }
 
 /// A window made dirty meanwhile (a text animation, a pane, a resize: each
@@ -1005,8 +1021,8 @@ fn a_dirty_window_still_draws_the_tick_a_scene_drew_ahead_of() {
     c.begin_frame(w, tick_at(now));
     c.tick_served_ahead(w);
     let later = now.plus(ms(4));
-    assert!(!c.begin_frame(w, tick_at(later)).should_present);
-    assert!(c.platform_redraw_plan(w, tick_at(later), true).should_present);
+    assert!(!c.begin_frame(w, tick_at(later)).should_present());
+    assert!(c.platform_redraw_plan(w, tick_at(later), true).should_present());
 }
 
 /// A tick that has work of its own spends what a scene drew ahead of it.
@@ -1017,10 +1033,10 @@ fn a_tick_with_work_spends_the_served_redraw() {
     let now = t0();
     c.tick_served_ahead(w);
     c.submit_demand(w, composite_overlay(), now);
-    assert!(c.begin_frame(w, tick_at(now)).should_present);
+    assert!(c.begin_frame(w, tick_at(now)).should_present());
     let later = now.plus(ms(9));
-    assert!(!c.begin_frame(w, tick_at(later)).should_present);
-    assert!(c.platform_redraw_plan(w, tick_at(later), false).should_present);
+    assert!(!c.begin_frame(w, tick_at(later)).should_present());
+    assert!(c.platform_redraw_plan(w, tick_at(later), false).should_present());
 }
 
 #[test]
@@ -1036,6 +1052,6 @@ fn an_external_surface_write_draws_the_tick_a_scene_drew_ahead_of() {
     };
     assert_eq!(c.submit_demand(win(1), written, now), PacingAction::Sleep, "the redraw already asked serves it");
     let plan = c.begin_frame(win(1), tick_at(now.plus(ms(1))));
-    assert!(plan.should_present);
+    assert!(plan.should_present());
     assert!(plan.reasons.contains(DemandReason::ExternalSurface));
 }
