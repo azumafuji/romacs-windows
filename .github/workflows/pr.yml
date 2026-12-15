@@ -46,7 +46,7 @@ jobs:
             xvfb xauth x11-utils
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --locked --workspace --all-targets
+      - run: cargo clippy --locked --workspace --all-targets -- -W clippy::pedantic -D warnings
       - run: cargo test --locked -p romacs-record -p romacs-infra -p romacs-browser-proto -p romacs-mail
         env:
           ROMACS_DISPLAY_TOOLS: /usr/bin
