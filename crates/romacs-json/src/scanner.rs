@@ -246,28 +246,19 @@ impl Scanner {
         input: &[u8],
         stop: &mut impl FnMut() -> bool,
     ) -> Result<ScanStep, Error> {
-        let (saved_at, saved_phase, saved_stack_len) = (self.at, self.phase, self.stack.len);
+        let (phase, depth) = (self.phase, self.stack.len);
         let mut cursor = Cursor { input, at: self.at };
-        match self.event(&mut cursor, stop) {
-            Ok(Some(event)) => {
-                self.at = cursor.at;
-                Ok(ScanStep::Event(event))
-            }
-            Ok(None) => {
-                self.at = cursor.at;
-                Ok(ScanStep::Done)
-            }
+        let step = match self.event(&mut cursor, stop) {
+            Ok(event) => Ok(event.map_or(ScanStep::Done, ScanStep::Event)),
+            Err(StepFault::Kind(kind)) => Err(kind),
             Err(StepFault::Stopped) => {
-                self.at = saved_at;
-                self.phase = saved_phase;
-                self.stack.truncate(saved_stack_len);
-                Ok(ScanStep::Stopped)
+                self.phase = phase;
+                self.stack.truncate(depth);
+                return Ok(ScanStep::Stopped);
             }
-            Err(StepFault::Kind(kind)) => {
-                self.at = cursor.at;
-                Err(self.fail(kind))
-            }
-        }
+        };
+        self.at = cursor.at;
+        step.map_err(|kind| self.fail(kind))
     }
 
     /// Skip at most LIMIT bytes of the whitespace, and of the `:` or `,`
@@ -309,12 +300,9 @@ impl Scanner {
         while self.next(input)?.is_some() {}
         let mut cursor = Cursor { input, at: self.at };
         cursor.skip_space();
-        if cursor.byte().is_some() {
-            self.at = cursor.at;
-            return Err(self.fail(ErrorKind::Trailing));
-        }
+        let trailing = cursor.byte().is_some();
         self.at = cursor.at;
-        Ok(())
+        if trailing { Err(self.fail(ErrorKind::Trailing)) } else { Ok(()) }
     }
 
     fn fail(&mut self, kind: ErrorKind) -> Error {
