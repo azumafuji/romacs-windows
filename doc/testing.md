@@ -32,8 +32,19 @@ cargo test --profile gate --locked --offline -p romacs-vm --test heap_boundary
 python3 tools/dev-loop romacs-vm --test all -E 'test(heap_boundary)' --list
 ```
 
-Append `-- TEST_NAME --exact` to Cargo for a single test. Omit `--test` on
-dev-loop to select library tests. It uses `dev-fast` by default, keeps
+Cargo matches part of a name by default. From the [architecture map](../ARCHITECTURE.md),
+take the crate and the test name. For example, to find the completion test
+and then run it by its full name, use
+
+```sh
+cargo test --profile gate --locked --offline -p romacs-core --lib -- a_stale_pass_stops --list
+cargo test --profile gate --locked --offline -p romacs-core --lib -- fzf::tests::a_stale_pass_stops --exact
+```
+
+Check the result says one test passed. A filter that matched nothing can
+also exit successfully.
+
+Omit `--test` on dev-loop to select library tests. It uses `dev-fast` by default, keeps
 `CARGO_TARGET_DIR` and accepts `--jobs` and `--threads`. Use `--profile gate`
 for compute-heavy loading and oracle tests.
 

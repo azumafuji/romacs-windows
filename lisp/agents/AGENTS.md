@@ -35,8 +35,8 @@ Agent sessions, chat, the board and the MCP bridge.
 - Run hooks through `romacs-agent--run-hook` so draft admission can defer observers.
 - `romacs-agent-composer.el` owns floating drafts. Use `romacs-agent-log--draft-raw`
   and `romacs-agent-log--edit-draft` in `romacs-agent-log-draft.el` for either view.
-- Keep full reasoning text in the buffer. Fold it with `buffer-invisibility-spec`
-  in `romacs-agent-log-blocks.el`.
+- Preserve reasoning bodies. `romacs-agent-log-faces.el` fits short bold headings
+  on one line. `romacs-agent-log-blocks.el` folds text with `buffer-invisibility-spec`.
 - Read harness logs through their drivers. Keep the old SQLite store read-only.
   Romacs owns the answers, messages, queue and titles.
 

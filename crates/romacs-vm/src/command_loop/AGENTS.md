@@ -42,8 +42,8 @@ input streams, command step (`step.rs`) and turn (`turn.rs`).
 ## Tests
 - `cargo test --profile gate --locked --offline -p romacs-vm --lib command_loop::`
 - `tools/test-ert --file test/romacs/lisp/command-loop-tests.el`, and on GNU.
-- `key_hint_cards` in `crates/romacs-vm-gui/tests/menus.rs` exercises
-  `romacs-popup--card-help` in `lisp/ui/romacs-popup.el`.
+- For `romacs-popup--card-help` in `lisp/ui/romacs-popup.el` see `crates/romacs-vm-gui/tests/menus.rs`. Run
+  `cargo test --profile gate --locked --offline -p romacs-vm-gui --test all -- menus::key_hint_cards --exact`.
 - The `gnu` target's `command_turn::`, `typing_receipts::`, `stream_cells::`
   and `set_a_variables::` rows, with nextest (a process a test).
 
