@@ -682,7 +682,7 @@ past the bound COUNT is nil."
 
 (defun romacs-agent-rows--shell (input)
   "Draw shell INPUT with syntax highlighting on literal commands."
-  (cond ((gethash "file_path" input) (romacs-agent-rows--read input))
+  (cond ((or (gethash "file_path" input) (gethash "read_paths" input)) (romacs-agent-rows--read input))
         ((gethash "pattern" input) (romacs-agent-rows--searched input))
         ((gethash "directory" input) (concat (romacs-agent-glyph-styled 'listing) " " (romacs-agent-rows--path (gethash "directory" input))))
         (t (concat (romacs-agent-glyph-styled 'shell) " "
@@ -758,12 +758,12 @@ of three, (COMMAND OUTPUT FORMAT), says FORMAT alone, its mark in it."
           (concat (romacs-agent-rows--skill-call input) (romacs-agent-rows--dim " · loaded"))))
 
 (defun romacs-agent-rows--read (input)
-  "A Read call's row: a skill row for `SKILL.md', else a file-read row."
-  (let ((path (romacs-agent-rows--field input "file_path"))
-        (span (romacs-agent-rows--read-span input)))
-    (if-let* ((skill (romacs-agent-rows--skill-name path)))
-        (romacs-agent-rows--skill skill span)
-      (concat (romacs-agent-glyph-styled 'read) " " (romacs-agent-rows--path path span)))))
+  "Draw file reads from INPUT, recognizing individual skills."
+  (let ((path (romacs-agent-rows--field input "file_path")) (span (romacs-agent-rows--read-span input)))
+    (if-let* ((skill (romacs-agent-rows--skill-name path))) (romacs-agent-rows--skill skill span)
+      (concat (romacs-agent-glyph-styled 'read) " "
+              (if-let* ((paths (gethash "read_paths" input))) (mapconcat #'romacs-agent-rows--path paths ", ")
+                (romacs-agent-rows--path path span))))))
 
 (romacs-agent-rows-define
  "Read"
