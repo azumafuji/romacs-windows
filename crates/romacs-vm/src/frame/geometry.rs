@@ -1,4 +1,6 @@
-//! A top-level frame's native geometry and its pane headers' parameters.
+//! Frame geometry and pane header parameters.
+use super::Frame;
+use romacs_core::window_geometry::{CellSize, Rect};
 
 /// A top-level frame's native geometry, as its window and its last
 /// layout left it. Unused on a child frame, whose size is its own.
@@ -22,6 +24,56 @@ pub(crate) struct TopGeometry {
 impl Default for TopGeometry {
     fn default() -> Self {
         Self { device_scale: 1.0, width: 640, height: 480, mini_lines: 1, mini_reserved: 0, text_area: [640, 480], header_height: 0 }
+    }
+}
+
+/// A child frame's placement and size request, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ChildGeometry {
+    pub left: i32,
+    pub top: i32,
+    /// The text area's size.
+    pub width: u32,
+    pub height: u32,
+    pub border: u32,
+}
+
+impl Frame {
+    /// Apply a child's text size, keeping at least one line and two columns.
+    /// Fringes widen the text area (GNU `FRAME_TEXT_TO_PIXEL_WIDTH`). Its
+    /// root window takes what the minibuffer leaves inside the border.
+    pub(super) fn place_child(
+        &mut self,
+        request: ChildGeometry,
+        cell: CellSize,
+        [left, right]: [u32; 2],
+        mini_height: u32,
+    ) -> Rect {
+        let width = request.width.max(2 * cell.column) + left + right;
+        let height = request.height.max(cell.line).max(mini_height);
+        let border = request.border;
+        (self.left, self.top, self.border) = (request.left, request.top, border);
+        (self.width, self.height) = (width + 2 * border, height + 2 * border);
+        Rect::new(border, border + mini_height, width, height - mini_height)
+    }
+
+    /// Recover the text size before changing a fringe or moving the child.
+    pub(super) fn child_geometry(&self, [left, right]: [u32; 2]) -> ChildGeometry {
+        ChildGeometry {
+            left: self.left,
+            top: self.top,
+            width: self.width - 2 * self.border - left - right,
+            height: self.height - 2 * self.border,
+            border: self.border,
+        }
+    }
+}
+
+impl ChildGeometry {
+    /// The hosted minibuffer starts just inside the child's top border.
+    pub(super) fn minibuffer_rect(self, (x, y): (i32, i32), width: u32, height: u32) -> Rect {
+        let inset = |n: i32| u32::try_from(i64::from(n) + i64::from(self.border)).unwrap_or(0);
+        Rect::new(inset(x), inset(y), width, height)
     }
 }
 
