@@ -2,13 +2,17 @@
 //!
 //! Uses a 256-byte trigger table, failed-closer watermarks, and lazy O(N)
 //! bracket-match tables so even adversarial unclosed markup parses in strictly
-//! linear O(N) time with zero regex overhead.
+//! linear O(N) time with zero regex overhead and responsive `C-g` polling.
 #![forbid(unsafe_code)]
 
 use std::ops::Range;
 
-use super::Config;
-use super::elements::{find_balanced, find_subslice, is_word_ident};
+use super::elements::{find_subslice, is_word_ident};
+use super::objects_scan::{
+    emphasis_slot, is_emphasis_border, is_emphasis_post, is_emphasis_pre, match_pair_cached,
+    try_entity, try_plain_link, try_statistics_cookie,
+};
+use super::{Config, OrgInterrupted, OrgPoll};
 
 /// Emphasis delimiter kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,16 +91,29 @@ const fn build_trigger_table() -> [bool; 256] {
 static IS_TRIGGER: [bool; 256] = build_trigger_table();
 
 /// Parse all top-level Org inline objects in `bytes` (whose byte 0 is buffer offset `base`).
+#[cfg(test)]
 pub(crate) fn parse_objects(bytes: &[u8], base: usize, cfg: &Config) -> Vec<Object> {
-    let mut st = ObjState::new(bytes, base, cfg);
+    let mut poll = OrgPoll::new(None);
+    parse_objects_polled(bytes, base, cfg, &mut poll).expect("unstopped poll cannot interrupt")
+}
+
+/// Parse all top-level Org inline objects in `bytes` with periodic `C-g` polling.
+pub(crate) fn parse_objects_polled(
+    bytes: &[u8],
+    base: usize,
+    cfg: &Config,
+    poll: &mut OrgPoll<'_>,
+) -> Result<Vec<Object>, OrgInterrupted> {
+    let mut st = ObjState::new(bytes, base, cfg, poll);
     let mut out = Vec::new();
     let mut i = 0usize;
     while i < bytes.len() {
+        st.poll.tick()?;
         if !IS_TRIGGER[usize::from(bytes[i])] {
             i += 1;
             continue;
         }
-        if let Some((obj, next_i)) = st.try_parse_at(i)
+        if let Some((obj, next_i)) = st.try_parse_at(i)?
             && out.last().is_none_or(|prev: &Object| obj.begin >= prev.end)
         {
             out.push(obj);
@@ -105,7 +122,7 @@ pub(crate) fn parse_objects(bytes: &[u8], base: usize, cfg: &Config) -> Vec<Obje
             i += 1;
         }
     }
-    out
+    Ok(out)
 }
 
 /// Return the innermost object containing `target_byte` in `bytes` (starting at `base`).
@@ -141,10 +158,11 @@ const FAIL_MACRO: usize = 3;
 const FAIL_DOUBLE_DOLLAR: usize = 4;
 const FAIL_RBRACK: usize = 5;
 
-struct ObjState<'a> {
+struct ObjState<'a, 'p, 's> {
     bytes: &'a [u8],
     base: usize,
     cfg: &'a Config,
+    poll: &'p mut OrgPoll<'s>,
     /// Per-closer failed search watermarks: once searching from `p` fails, any `>= p` fails in O(1).
     fail_marks: [usize; 6],
     /// Per emphasis kind: `(dead_from, first_nl_in_dead, dead_to)` with no valid closer.
@@ -156,12 +174,13 @@ struct ObjState<'a> {
     parens: Option<Vec<u32>>,
 }
 
-impl<'a> ObjState<'a> {
-    fn new(bytes: &'a [u8], base: usize, cfg: &'a Config) -> Self {
+impl<'a, 'p, 's> ObjState<'a, 'p, 's> {
+    fn new(bytes: &'a [u8], base: usize, cfg: &'a Config, poll: &'p mut OrgPoll<'s>) -> Self {
         Self {
             bytes,
             base,
             cfg,
+            poll,
             fail_marks: [usize::MAX; 6],
             emph_dead: [(usize::MAX, usize::MAX, 0); 6],
             ts_dead: [0; 2],
@@ -183,57 +202,68 @@ impl<'a> ObjState<'a> {
         }
     }
 
-    fn match_bracket(&mut self, open: usize) -> Option<usize> {
-        match_pair_cached(self.bytes, &mut self.brackets, open, b'[', b']')
+    fn match_bracket(&mut self, open: usize) -> Result<Option<usize>, OrgInterrupted> {
+        match_pair_cached(self.bytes, &mut self.brackets, open, b'[', b']', self.poll)
     }
 
-    fn match_brace(&mut self, open: usize) -> Option<usize> {
-        match_pair_cached(self.bytes, &mut self.braces, open, b'{', b'}')
+    fn match_brace(&mut self, open: usize) -> Result<Option<usize>, OrgInterrupted> {
+        match_pair_cached(self.bytes, &mut self.braces, open, b'{', b'}', self.poll)
     }
 
-    fn match_paren(&mut self, open: usize) -> Option<usize> {
-        match_pair_cached(self.bytes, &mut self.parens, open, b'(', b')')
+    fn match_paren(&mut self, open: usize) -> Result<Option<usize>, OrgInterrupted> {
+        match_pair_cached(self.bytes, &mut self.parens, open, b'(', b')', self.poll)
     }
 
-    fn try_parse_at(&mut self, i: usize) -> Option<(Object, usize)> {
+    fn try_parse_at(&mut self, i: usize) -> Result<Option<(Object, usize)>, OrgInterrupted> {
         match self.bytes[i] {
-            b'*' | b'/' | b'_' | b'~' | b'=' | b'+' => self
-                .try_emphasis(i)
-                .or_else(|| (self.bytes[i] == b'_').then(|| self.try_sub_or_superscript(i, false)).flatten()),
+            b'*' | b'/' | b'_' | b'~' | b'=' | b'+' => {
+                if let Some(hit) = self.try_emphasis(i)? {
+                    return Ok(Some(hit));
+                }
+                if self.bytes[i] == b'_' {
+                    return self.try_sub_or_superscript(i, false);
+                }
+                Ok(None)
+            }
             b'^' => self.try_sub_or_superscript(i, true),
             b'[' => self.try_bracket_object(i),
-            b'<' => self.try_angle_object(i),
+            b'<' => Ok(self.try_angle_object(i)),
             b'\\' => self.try_backslash_object(i),
             b'@' => self.try_export_snippet(i),
-            b'{' => self.try_macro(i),
+            b'{' => Ok(self.try_macro(i)),
             b'$' => self.try_dollar_latex(i),
             b's' if self.bytes[i..].starts_with(b"src_") => self.try_inline_src(i),
             b'c' if self.bytes[i..].starts_with(b"call_") => self.try_inline_babel(i),
-            b':' => try_plain_link(self.bytes, i, self.base, self.cfg),
-            _ => None,
+            b':' => try_plain_link(self.bytes, i, self.base, self.cfg, self.poll),
+            _ => Ok(None),
         }
     }
 
-    fn try_emphasis(&mut self, i: usize) -> Option<(Object, usize)> {
+    fn try_emphasis(&mut self, i: usize) -> Result<Option<(Object, usize)>, OrgInterrupted> {
         let marker = self.bytes[i];
         if i > 0 && !is_emphasis_pre(self.bytes[i - 1]) {
-            return None;
+            return Ok(None);
         }
-        let first = *self.bytes.get(i + 1)?;
+        let Some(&first) = self.bytes.get(i + 1) else {
+            return Ok(None);
+        };
         if !is_emphasis_border(first) || first == marker {
-            return None;
+            return Ok(None);
         }
-        let (slot, kind) = emphasis_slot(marker)?;
+        let Some((slot, kind)) = emphasis_slot(marker) else {
+            return Ok(None);
+        };
         let (dead_from, dead_nl, dead_to) = self.emph_dead[slot];
         let (mut j, mut newlines, mut first_nl) = if i >= dead_from && i < dead_to {
             if dead_to == self.bytes.len() || i < dead_nl {
-                return None;
+                return Ok(None);
             }
             (dead_to, 0u8, usize::MAX)
         } else {
             (i + 1, 0u8, usize::MAX)
         };
         while j < self.bytes.len() {
+            self.poll.tick()?;
             let b = self.bytes[j];
             if b == b'\n' {
                 newlines += 1;
@@ -242,7 +272,7 @@ impl<'a> ObjState<'a> {
                 }
                 if newlines > 1 || self.bytes.get(j + 1) == Some(&b'\n') {
                     self.emph_dead[slot] = (i, first_nl, j);
-                    return None;
+                    return Ok(None);
                 }
             } else if b == marker
                 && j > i + 1
@@ -250,15 +280,15 @@ impl<'a> ObjState<'a> {
                 && (j + 1 == self.bytes.len() || is_emphasis_post(self.bytes[j + 1]))
             {
                 let k = ObjectKind::Emphasis { kind, contents: (self.base + i + 1)..(self.base + j) };
-                return Some((Object { kind: k, begin: self.base + i, end: self.base + j + 1 }, j + 1));
+                return Ok(Some((Object { kind: k, begin: self.base + i, end: self.base + j + 1 }, j + 1)));
             }
             j += 1;
         }
         self.emph_dead[slot] = (i, first_nl, self.bytes.len());
-        None
+        Ok(None)
     }
 
-    fn try_bracket_object(&mut self, i: usize) -> Option<(Object, usize)> {
+    fn try_bracket_object(&mut self, i: usize) -> Result<Option<(Object, usize)>, OrgInterrupted> {
         let rest = &self.bytes[i..];
         if rest.starts_with(b"[[") {
             return self.try_bracket_link(i);
@@ -269,18 +299,19 @@ impl<'a> ObjState<'a> {
         if rest.starts_with(b"[cite:") || rest.starts_with(b"[cite/") {
             return self.try_citation(i);
         }
-        self.try_timestamp(i, false).or_else(|| try_statistics_cookie(self.bytes, i, self.base))
+        Ok(self.try_timestamp(i, false).or_else(|| try_statistics_cookie(self.bytes, i, self.base)))
     }
 
-    fn try_bracket_link(&mut self, i: usize) -> Option<(Object, usize)> {
+    fn try_bracket_link(&mut self, i: usize) -> Result<Option<(Object, usize)>, OrgInterrupted> {
         if i + 2 >= self.fail_marks[FAIL_RBRACK] {
-            return None;
+            return Ok(None);
         }
         let (mut p, mut escaped) = (i + 2, false);
         while p < self.bytes.len() {
+            self.poll.tick()?;
             let b = self.bytes[p];
             if b == b'\n' || (!escaped && b == b'[') {
-                return None;
+                return Ok(None);
             }
             if escaped {
                 escaped = false;
@@ -293,58 +324,80 @@ impl<'a> ObjState<'a> {
         }
         if p >= self.bytes.len() {
             self.fail_marks[FAIL_RBRACK] = i + 2;
-            return None;
+            return Ok(None);
         }
         if p == i + 2 {
-            return None;
+            return Ok(None);
         }
         let path = (self.base + i + 2)..(self.base + p);
         if self.bytes.get(p + 1) == Some(&b']') {
             let kind = ObjectKind::Link { kind: LinkKind::Bracket, path, description: None };
-            return Some((Object { kind, begin: self.base + i, end: self.base + p + 2 }, p + 2));
+            return Ok(Some((Object { kind, begin: self.base + i, end: self.base + p + 2 }, p + 2)));
         }
         if self.bytes.get(p + 1) != Some(&b'[') {
-            return None;
+            return Ok(None);
         }
-        let close = self.match_bracket(p + 1)?;
+        let Some(close) = self.match_bracket(p + 1)? else {
+            return Ok(None);
+        };
         if self.bytes.get(close + 1) != Some(&b']') {
-            return None;
+            return Ok(None);
         }
-        let kind = ObjectKind::Link { kind: LinkKind::Bracket, path, description: Some((self.base + p + 2)..(self.base + close)) };
-        Some((Object { kind, begin: self.base + i, end: self.base + close + 2 }, close + 2))
+        let kind = ObjectKind::Link {
+            kind: LinkKind::Bracket,
+            path,
+            description: Some((self.base + p + 2)..(self.base + close)),
+        };
+        Ok(Some((Object { kind, begin: self.base + i, end: self.base + close + 2 }, close + 2)))
     }
 
-    fn try_footnote_ref(&mut self, i: usize) -> Option<(Object, usize)> {
-        let close = self.match_bracket(i)?;
+    fn try_footnote_ref(&mut self, i: usize) -> Result<Option<(Object, usize)>, OrgInterrupted> {
+        let Some(close) = self.match_bracket(i)? else {
+            return Ok(None);
+        };
         let inner = &self.bytes[i + 4..close];
         let (label, definition) = if let Some(colon) = memchr::memchr(b':', inner) {
             let lbl = (colon > 0).then(|| (self.base + i + 4)..(self.base + i + 4 + colon));
             (lbl, Some((self.base + i + 4 + colon + 1)..(self.base + close)))
         } else {
             if !is_word_ident(inner) {
-                return None;
+                return Ok(None);
             }
             (Some((self.base + i + 4)..(self.base + close)), None)
         };
-        Some((Object { kind: ObjectKind::FootnoteReference { label, definition }, begin: self.base + i, end: self.base + close + 1 }, close + 1))
+        Ok(Some((
+            Object {
+                kind: ObjectKind::FootnoteReference { label, definition },
+                begin: self.base + i,
+                end: self.base + close + 1,
+            },
+            close + 1,
+        )))
     }
 
-    fn try_citation(&mut self, i: usize) -> Option<(Object, usize)> {
-        let close = self.match_bracket(i)?;
+    fn try_citation(&mut self, i: usize) -> Result<Option<(Object, usize)>, OrgInterrupted> {
+        let Some(close) = self.match_bracket(i)? else {
+            return Ok(None);
+        };
         let inner = &self.bytes[i + 5..close];
-        let colon = memchr::memchr(b':', inner)?;
+        let Some(colon) = memchr::memchr(b':', inner) else {
+            return Ok(None);
+        };
         let style = if colon > 1 && inner[0] == b'/' {
             Some((self.base + i + 6)..(self.base + i + 5 + colon))
         } else if colon == 0 {
             None
         } else {
-            return None;
+            return Ok(None);
         };
         let body = (self.base + i + 5 + colon + 1)..(self.base + close);
         if !self.bytes[(body.start - self.base)..(body.end - self.base)].contains(&b'@') {
-            return None;
+            return Ok(None);
         }
-        Some((Object { kind: ObjectKind::Citation { style, body }, begin: self.base + i, end: self.base + close + 1 }, close + 1))
+        Ok(Some((
+            Object { kind: ObjectKind::Citation { style, body }, begin: self.base + i, end: self.base + close + 1 },
+            close + 1,
+        )))
     }
 
     fn try_angle_object(&mut self, i: usize) -> Option<(Object, usize)> {
@@ -434,50 +487,64 @@ impl<'a> ObjState<'a> {
             return None;
         }
         let end = i + close + 2;
-        let kind = ObjectKind::Link { kind: LinkKind::Angle, path: (self.base + i + 1)..(self.base + i + 1 + close), description: None };
+        let kind = ObjectKind::Link {
+            kind: LinkKind::Angle,
+            path: (self.base + i + 1)..(self.base + i + 1 + close),
+            description: None,
+        };
         Some((Object { kind, begin: self.base + i, end: self.base + end }, end))
     }
 
-    fn try_backslash_object(&mut self, i: usize) -> Option<(Object, usize)> {
-        match *self.bytes.get(i + 1)? {
+    fn try_backslash_object(&mut self, i: usize) -> Result<Option<(Object, usize)>, OrgInterrupted> {
+        let Some(&next) = self.bytes.get(i + 1) else {
+            return Ok(None);
+        };
+        match next {
             b'\\' => {
                 let mut j = i + 2;
                 while j < self.bytes.len() && matches!(self.bytes[j], b' ' | b'\t') {
+                    self.poll.tick()?;
                     j += 1;
                 }
-                (j == self.bytes.len() || matches!(self.bytes[j], b'\n' | b'\r'))
-                    .then(|| (Object { kind: ObjectKind::LineBreak, begin: self.base + i, end: self.base + j }, j))
+                Ok((j == self.bytes.len() || matches!(self.bytes[j], b'\n' | b'\r'))
+                    .then(|| (Object { kind: ObjectKind::LineBreak, begin: self.base + i, end: self.base + j }, j)))
             }
-            b'(' => self.find_subslice_cached(i + 2, b"\\)", FAIL_PAREN_LATEX).map(|rel| {
+            b'(' => Ok(self.find_subslice_cached(i + 2, b"\\)", FAIL_PAREN_LATEX).map(|rel| {
                 let end = i + 4 + rel;
                 (Object { kind: ObjectKind::LatexFragment, begin: self.base + i, end: self.base + end }, end)
-            }),
-            b'[' => self.find_subslice_cached(i + 2, b"\\]", FAIL_BRACK_LATEX).map(|rel| {
+            })),
+            b'[' => Ok(self.find_subslice_cached(i + 2, b"\\]", FAIL_BRACK_LATEX).map(|rel| {
                 let end = i + 4 + rel;
                 (Object { kind: ObjectKind::LatexFragment, begin: self.base + i, end: self.base + end }, end)
-            }),
-            b'_' | b'a'..=b'z' | b'A'..=b'Z' => try_entity(self.bytes, i, self.base),
-            _ => None,
+            })),
+            b'_' | b'a'..=b'z' | b'A'..=b'Z' => try_entity(self.bytes, i, self.base, self.poll),
+            _ => Ok(None),
         }
     }
 
-    fn try_export_snippet(&mut self, i: usize) -> Option<(Object, usize)> {
+    fn try_export_snippet(&mut self, i: usize) -> Result<Option<(Object, usize)>, OrgInterrupted> {
         if !self.bytes[i..].starts_with(b"@@") {
-            return None;
+            return Ok(None);
         }
         let after = &self.bytes[i + 2..];
-        let colon = memchr::memchr(b':', after)?;
-        if colon == 0 || !after[..colon].iter().all(|&b| b.is_ascii_alphanumeric() || b == b'-') {
-            return None;
+        let mut colon = 0usize;
+        while colon < after.len() && (after[colon].is_ascii_alphanumeric() || after[colon] == b'-') {
+            self.poll.tick()?;
+            colon += 1;
+        }
+        if colon == 0 || after.get(colon) != Some(&b':') {
+            return Ok(None);
         }
         let val_start = i + 3 + colon;
-        let close = self.find_subslice_cached(val_start, b"@@", FAIL_EXPORT)?;
+        let Some(close) = self.find_subslice_cached(val_start, b"@@", FAIL_EXPORT) else {
+            return Ok(None);
+        };
         let end = val_start + close + 2;
         let kind = ObjectKind::ExportSnippet {
             backend: (self.base + i + 2)..(self.base + i + 2 + colon),
             value: (self.base + val_start)..(self.base + val_start + close),
         };
-        Some((Object { kind, begin: self.base + i, end: self.base + end }, end))
+        Ok(Some((Object { kind, begin: self.base + i, end: self.base + end }, end)))
     }
 
     fn try_macro(&mut self, i: usize) -> Option<(Object, usize)> {
@@ -501,117 +568,126 @@ impl<'a> ObjState<'a> {
         Some((Object { kind: ObjectKind::Macro { name, args }, begin: self.base + i, end: self.base + end }, end))
     }
 
-    fn try_dollar_latex(&mut self, i: usize) -> Option<(Object, usize)> {
+    fn try_dollar_latex(&mut self, i: usize) -> Result<Option<(Object, usize)>, OrgInterrupted> {
         if self.bytes[i..].starts_with(b"$$") {
-            let rel = self.find_subslice_cached(i + 2, b"$$", FAIL_DOUBLE_DOLLAR)?;
-            return (rel > 0).then(|| {
+            let Some(rel) = self.find_subslice_cached(i + 2, b"$$", FAIL_DOUBLE_DOLLAR) else {
+                return Ok(None);
+            };
+            return Ok((rel > 0).then(|| {
                 let end = i + 4 + rel;
                 (Object { kind: ObjectKind::LatexFragment, begin: self.base + i, end: self.base + end }, end)
-            });
+            }));
         }
         if i > 0 && !is_emphasis_pre(self.bytes[i - 1]) {
-            return None;
+            return Ok(None);
         }
-        let first = *self.bytes.get(i + 1)?;
+        let Some(&first) = self.bytes.get(i + 1) else {
+            return Ok(None);
+        };
         if first == b'$' || first.is_ascii_whitespace() || matches!(first, b'.' | b',' | b';') {
-            return None;
+            return Ok(None);
         }
         let mut j = i + 1;
         while j < self.bytes.len() {
+            self.poll.tick()?;
             if self.bytes[j] == b'\n' && self.bytes.get(j + 1) == Some(&b'\n') {
-                return None;
+                return Ok(None);
             }
             if self.bytes[j] == b'$' {
                 if j > i + 1
                     && !self.bytes[j - 1].is_ascii_whitespace()
                     && (j + 1 == self.bytes.len() || is_emphasis_post(self.bytes[j + 1]))
                 {
-                    return Some((Object { kind: ObjectKind::LatexFragment, begin: self.base + i, end: self.base + j + 1 }, j + 1));
+                    return Ok(Some((Object { kind: ObjectKind::LatexFragment, begin: self.base + i, end: self.base + j + 1 }, j + 1)));
                 }
-                // GNU Org `$...$` body cannot contain `$`; stop immediately.
-                return None;
+                return Ok(None);
             }
             j += 1;
         }
-        None
+        Ok(None)
     }
 
-    fn try_inline_src(&mut self, i: usize) -> Option<(Object, usize)> {
+    fn try_inline_src(&mut self, i: usize) -> Result<Option<(Object, usize)>, OrgInterrupted> {
         if i > 0 && self.bytes[i - 1].is_ascii_alphanumeric() {
-            return None;
+            return Ok(None);
         }
         let mut cur = i + 4;
         let lang_start = cur;
         while cur < self.bytes.len() && !matches!(self.bytes[cur], b'[' | b'{' | b' ' | b'\t' | b'\n') {
+            self.poll.tick()?;
             cur += 1;
         }
         if cur == lang_start {
-            return None;
+            return Ok(None);
         }
         let language = (self.base + lang_start)..(self.base + cur);
         let mut parameters = None;
         if self.bytes.get(cur) == Some(&b'[') {
-            let close = self.match_bracket(cur)?;
+            let Some(close) = self.match_bracket(cur)? else { return Ok(None); };
             parameters = Some((self.base + cur + 1)..(self.base + close));
             cur = close + 1;
         }
         if self.bytes.get(cur) != Some(&b'{') {
-            return None;
+            return Ok(None);
         }
-        let body_close = self.match_brace(cur)?;
+        let Some(body_close) = self.match_brace(cur)? else { return Ok(None); };
         let kind = ObjectKind::InlineSrcBlock { language, parameters, body: (self.base + cur + 1)..(self.base + body_close) };
-        Some((Object { kind, begin: self.base + i, end: self.base + body_close + 1 }, body_close + 1))
+        Ok(Some((Object { kind, begin: self.base + i, end: self.base + body_close + 1 }, body_close + 1)))
     }
 
-    fn try_inline_babel(&mut self, i: usize) -> Option<(Object, usize)> {
+    fn try_inline_babel(&mut self, i: usize) -> Result<Option<(Object, usize)>, OrgInterrupted> {
         if i > 0 && self.bytes[i - 1].is_ascii_alphanumeric() {
-            return None;
+            return Ok(None);
         }
         let mut cur = i + 5;
         let name_start = cur;
         while cur < self.bytes.len() && !matches!(self.bytes[cur], b'[' | b'(' | b' ' | b'\t' | b'\n') {
+            self.poll.tick()?;
             cur += 1;
         }
         if cur == name_start {
-            return None;
+            return Ok(None);
         }
         let call = (self.base + name_start)..(self.base + cur);
         let mut inside_header = None;
         if self.bytes.get(cur) == Some(&b'[') {
-            let close = self.match_bracket(cur)?;
+            let Some(close) = self.match_bracket(cur)? else { return Ok(None); };
             inside_header = Some((self.base + cur + 1)..(self.base + close));
             cur = close + 1;
         }
         if self.bytes.get(cur) != Some(&b'(') {
-            return None;
+            return Ok(None);
         }
-        let arg_close = self.match_paren(cur)?;
+        let Some(arg_close) = self.match_paren(cur)? else { return Ok(None); };
         let arguments = Some((self.base + cur + 1)..(self.base + arg_close));
         cur = arg_close + 1;
         let mut end_header = None;
         if self.bytes.get(cur) == Some(&b'[')
-            && let Some(close) = self.match_bracket(cur)
+            && let Some(close) = self.match_bracket(cur)?
         {
             end_header = Some((self.base + cur + 1)..(self.base + close));
             cur = close + 1;
         }
         let kind = ObjectKind::InlineBabelCall { call, inside_header, arguments, end_header };
-        Some((Object { kind, begin: self.base + i, end: self.base + cur }, cur))
+        Ok(Some((Object { kind, begin: self.base + i, end: self.base + cur }, cur)))
     }
 
-    fn try_sub_or_superscript(&mut self, i: usize, is_super: bool) -> Option<(Object, usize)> {
+    fn try_sub_or_superscript(&mut self, i: usize, is_super: bool) -> Result<Option<(Object, usize)>, OrgInterrupted> {
         if i == 0 || self.bytes[i - 1].is_ascii_whitespace() {
-            return None;
+            return Ok(None);
         }
-        let next = *self.bytes.get(i + 1)?;
+        let Some(&next) = self.bytes.get(i + 1) else {
+            return Ok(None);
+        };
         let (braced, contents, end) = if next == b'{' {
-            let close = self.match_brace(i + 1)?;
+            let Some(close) = self.match_brace(i + 1)? else { return Ok(None); };
             (true, (self.base + i + 2)..(self.base + close), close + 1)
         } else if next == b'*' {
             (false, (self.base + i + 1)..(self.base + i + 2), i + 2)
         } else if next.is_ascii_alphanumeric() || matches!(next, b'+' | b'-') {
             let mut j = i + 2;
             while j < self.bytes.len() && (self.bytes[j].is_ascii_alphanumeric() || matches!(self.bytes[j], b',' | b'.' | b'\\')) {
+                self.poll.tick()?;
                 j += 1;
             }
             while j > i + 2 && matches!(self.bytes[j - 1], b',' | b'.') {
@@ -619,168 +695,13 @@ impl<'a> ObjState<'a> {
             }
             (false, (self.base + i + 1)..(self.base + j), j)
         } else {
-            return None;
+            return Ok(None);
         };
         let kind = if is_super {
             ObjectKind::Superscript { braced, contents }
         } else {
             ObjectKind::Subscript { braced, contents }
         };
-        Some((Object { kind, begin: self.base + i, end: self.base + end }, end))
+        Ok(Some((Object { kind, begin: self.base + i, end: self.base + end }, end)))
     }
-}
-
-// ---------------------------------------------------------------------------
-// Pure helpers
-// ---------------------------------------------------------------------------
-
-fn match_pair_cached(
-    bytes: &[u8],
-    cache: &mut Option<Vec<u32>>,
-    open: usize,
-    open_ch: u8,
-    close_ch: u8,
-) -> Option<usize> {
-    if bytes.len() >= u32::MAX as usize {
-        return find_balanced(bytes, open, open_ch, close_ch);
-    }
-    let table = cache.get_or_insert_with(|| build_pair_table(bytes, open_ch, close_ch));
-    let hit = *table.get(open)?;
-    (hit != u32::MAX).then_some(hit as usize)
-}
-
-fn build_pair_table(bytes: &[u8], open_ch: u8, close_ch: u8) -> Vec<u32> {
-    let mut table = vec![u32::MAX; bytes.len()];
-    let mut stack: Vec<usize> = Vec::new();
-    for (idx, &b) in bytes.iter().enumerate() {
-        if b == open_ch {
-            stack.push(idx);
-        } else if b == close_ch
-            && let Some(open_idx) = stack.pop()
-        {
-            table[open_idx] = u32::try_from(idx).unwrap_or(u32::MAX);
-        }
-    }
-    table
-}
-
-#[inline]
-fn emphasis_slot(marker: u8) -> Option<(usize, EmphasisKind)> {
-    match marker {
-        b'*' => Some((0, EmphasisKind::Bold)),
-        b'/' => Some((1, EmphasisKind::Italic)),
-        b'_' => Some((2, EmphasisKind::Underline)),
-        b'~' => Some((3, EmphasisKind::Code)),
-        b'=' => Some((4, EmphasisKind::Verbatim)),
-        b'+' => Some((5, EmphasisKind::StrikeThrough)),
-        _ => None,
-    }
-}
-
-#[inline]
-fn is_emphasis_pre(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'-' | b'(' | b'{' | b'\'' | b'"')
-}
-
-#[inline]
-fn is_emphasis_post(b: u8) -> bool {
-    matches!(
-        b,
-        b' ' | b'\t' | b'\n' | b'\r' | b'-' | b'.' | b',' | b';' | b':' | b'!' | b'?' | b'\'' | b')' | b'}' | b'[' | b'"' | b'\\'
-    )
-}
-
-#[inline]
-fn is_emphasis_border(b: u8) -> bool {
-    !matches!(b, b' ' | b'\t' | b'\n' | b'\r')
-}
-
-fn try_statistics_cookie(bytes: &[u8], i: usize, base: usize) -> Option<(Object, usize)> {
-    let limit = (i + 15).min(bytes.len());
-    let close = memchr::memchr(b']', &bytes[i + 1..limit])?;
-    let inner = &bytes[i + 1..i + 1 + close];
-    if inner.is_empty() || inner.len() > 12 {
-        return None;
-    }
-    let end = i + close + 2;
-    if let Some(pct) = inner.strip_suffix(b"%") {
-        if !pct.iter().all(u8::is_ascii_digit) {
-            return None;
-        }
-        return Some((Object { kind: ObjectKind::StatisticsCookie { is_percent: true, done: pct == b"100" }, begin: base + i, end: base + end }, end));
-    }
-    let slash = memchr::memchr(b'/', inner)?;
-    let (lhs, rhs) = (&inner[..slash], &inner[slash + 1..]);
-    if !lhs.iter().all(u8::is_ascii_digit) || !rhs.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    let done = !lhs.is_empty() && lhs == rhs && rhs != b"0";
-    Some((Object { kind: ObjectKind::StatisticsCookie { is_percent: false, done }, begin: base + i, end: base + end }, end))
-}
-
-fn try_plain_link(bytes: &[u8], colon: usize, base: usize, cfg: &Config) -> Option<(Object, usize)> {
-    if colon == 0 || colon + 1 >= bytes.len() {
-        return None;
-    }
-    let mut start = colon;
-    while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || matches!(bytes[start - 1], b'+' | b'.' | b'-')) {
-        start -= 1;
-    }
-    if start == colon
-        || !bytes[start].is_ascii_alphabetic()
-        || (start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || matches!(bytes[start - 1], b'_' | b'/' | b'[' | b'<')))
-        || !cfg.has_link_type(&bytes[start..colon])
-    {
-        return None;
-    }
-    let path_start = colon + 1;
-    if bytes[path_start].is_ascii_whitespace() || matches!(bytes[path_start], b'(' | b')' | b'<' | b'>' | b'[' | b']') {
-        return None;
-    }
-    let (mut end, mut paren_depth) = (path_start, 0usize);
-    while end < bytes.len() {
-        let b = bytes[end];
-        if b.is_ascii_whitespace() || matches!(b, b'<' | b'>' | b'[' | b']' | b'"' | b'\'') {
-            break;
-        }
-        if b == b'(' {
-            paren_depth += 1;
-        } else if b == b')' {
-            if paren_depth == 0 {
-                break;
-            }
-            paren_depth -= 1;
-        }
-        end += 1;
-    }
-    while end > path_start && matches!(bytes[end - 1], b'.' | b',' | b';' | b':' | b'!' | b'?') {
-        end -= 1;
-    }
-    (end > path_start).then(|| {
-        let kind = ObjectKind::Link { kind: LinkKind::Plain, path: (base + start)..(base + end), description: None };
-        (Object { kind, begin: base + start, end: base + end }, end)
-    })
-}
-
-fn try_entity(bytes: &[u8], i: usize, base: usize) -> Option<(Object, usize)> {
-    if bytes[i + 1] == b'_' {
-        let mut j = i + 2;
-        while j < bytes.len() && bytes[j] == b' ' {
-            j += 1;
-        }
-        return (j > i + 2).then(|| {
-            (Object { kind: ObjectKind::Entity { name: (base + i + 1)..(base + j) }, begin: base + i, end: base + j }, j)
-        });
-    }
-    let mut j = i + 2;
-    while j < bytes.len() && bytes[j].is_ascii_alphanumeric() {
-        j += 1;
-    }
-    let name_end = j;
-    if bytes.get(j..j + 2) == Some(b"{}") {
-        j += 2;
-    } else if j < bytes.len() && bytes[j].is_ascii_alphabetic() {
-        return None;
-    }
-    Some((Object { kind: ObjectKind::Entity { name: (base + i + 1)..(base + name_end) }, begin: base + i, end: base + j }, j))
 }

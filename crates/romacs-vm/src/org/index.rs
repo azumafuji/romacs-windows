@@ -11,10 +11,8 @@ use std::ops::Range;
 
 use crate::offset_tree::{OffsetTree, Summary};
 
-use super::elements::{
-    IndexedBlockKind, headline_level, is_block_close, is_drawer_end, is_latex_env_close,
-    parse_block_open, parse_drawer_open, parse_footnote_def_start, parse_latex_env_open,
-};
+use super::elements::{IndexedBlockKind, headline_level};
+use super::index_scan::{LineScanner, find_line_start, stream_lines};
 
 /// Chunk reader callback compatible with `romacs_store::Text::chunks_in`.
 ///
@@ -114,7 +112,7 @@ impl Anchor {
     }
 
     #[inline]
-    const fn with_unclosed(self, flag: bool) -> Self {
+    pub(super) const fn with_unclosed(self, flag: bool) -> Self {
         match self.kind {
             AnchorKind::Headline { level, line_end_rel, .. } => {
                 Self { kind: AnchorKind::Headline { level, has_unclosed: flag, line_end_rel } }
@@ -155,6 +153,8 @@ pub(crate) struct SectionRange {
 pub(crate) struct Index {
     anchors: OffsetTree<Anchor, OrgSummary>,
     dirty: Option<Range<usize>>,
+    /// Damaged byte range whose `'fontified` marks have not yet been cleared or rewritten.
+    pending_unfontify: Option<Range<usize>>,
     len: usize,
     built: bool,
     preamble_has_unclosed: bool,
@@ -182,11 +182,77 @@ impl Index {
     #[inline]
     pub(crate) fn heading_count(&self) -> u32 { self.anchors.summary().heading_count }
 
-    /// Record a buffer edit replacing `start..end` with `inserted` bytes in O(log N).
-    pub(crate) fn edit(&mut self, start: usize, end: usize, inserted: usize) {
-        if !self.built {
+    /// Record a damaged byte range that still requires unfontification or rewrite.
+    pub(crate) fn note_pending_unfontify(&mut self, range: Range<usize>) {
+        if range.start >= range.end {
             return;
         }
+        self.pending_unfontify = Some(match self.pending_unfontify.take() {
+            Some(prev) => prev.start.min(range.start)..prev.end.max(range.end),
+            None => range,
+        });
+    }
+
+    /// Drain all pending unfontify damage (used by non-fontify queries).
+    pub(crate) fn take_pending_unfontify(&mut self) -> Option<Range<usize>> {
+        self.pending_unfontify.take()
+    }
+
+    /// Split pending unfontify damage around `keep`: retain the portion inside
+    /// `keep` until chunks commit, returning `(left_outside, right_outside)` to
+    /// unfontify immediately.
+    pub(crate) fn split_pending_unfontify_outside(
+        &mut self,
+        keep: Range<usize>,
+    ) -> (Option<Range<usize>>, Option<Range<usize>>) {
+        let Some(d) = self.pending_unfontify.take() else {
+            return (None, None);
+        };
+        let left_end = d.end.min(keep.start);
+        let right_start = d.start.max(keep.end);
+        let in_start = d.start.max(keep.start);
+        let in_end = d.end.min(keep.end);
+        self.pending_unfontify = (in_start < in_end).then_some(in_start..in_end);
+        let left = (d.start < left_end).then_some(d.start..left_end);
+        let right = (right_start < d.end).then_some(right_start..d.end);
+        (left, right)
+    }
+
+    /// Clear `done` from `pending_unfontify` after a fontify chunk actually wrote it.
+    pub(crate) fn clear_pending_unfontify_range(&mut self, done: Range<usize>) {
+        let Some(d) = self.pending_unfontify.take() else {
+            return;
+        };
+        if done.end <= d.start || done.start >= d.end {
+            self.pending_unfontify = Some(d);
+        } else if done.start <= d.start && done.end >= d.end {
+            self.pending_unfontify = None;
+        } else if done.start <= d.start {
+            self.pending_unfontify = (done.end < d.end).then_some(done.end..d.end);
+        } else if done.end >= d.end {
+            self.pending_unfontify = (d.start < done.start).then_some(d.start..done.start);
+        } else {
+            self.pending_unfontify = Some(d);
+        }
+    }
+
+    /// Mark an interrupted sync: drop partial anchor state while preserving any
+    /// prior or newly invalidated fontification damage across the next rebuild.
+    pub(crate) fn mark_sync_interrupted(&mut self, was_built: bool, len_bytes: usize) {
+        let prev_pending = self.pending_unfontify.take();
+        self.anchors = OffsetTree::default();
+        self.dirty = None;
+        self.len = 0;
+        self.built = false;
+        self.preamble_has_unclosed = false;
+        self.pending_unfontify = prev_pending;
+        if was_built && len_bytes > 0 {
+            self.note_pending_unfontify(0..len_bytes);
+        }
+    }
+
+    /// Record a buffer edit replacing `start..end` with `inserted` bytes in O(log N).
+    pub(crate) fn edit(&mut self, start: usize, end: usize, inserted: usize) {
         let new_end = start + inserted;
         let shift = |p: usize| {
             if p >= end {
@@ -197,6 +263,13 @@ impl Index {
                 p
             }
         };
+        if let Some(pu) = self.pending_unfontify.take() {
+            let (ps, pe) = (shift(pu.start), shift(pu.end));
+            self.pending_unfontify = (ps < pe).then_some(ps..pe);
+        }
+        if !self.built {
+            return;
+        }
         let mut dmg_start = start;
         let mut dmg_end = new_end;
         self.expand_damage_for_anchor(start, &shift, &mut dmg_start, &mut dmg_end);
@@ -572,226 +645,5 @@ fn heading_info(idx: usize, beg: usize, anchor: Anchor) -> Option<HeadingInfo> {
             Some(HeadingInfo { idx, beg, level, line_end: beg.saturating_add(line_end_rel as usize) })
         }
         AnchorKind::BlockOpen { .. } => None,
-    }
-}
-
-/// Find the byte offset of the line start at or before `pos`, bounded below by `floor`.
-fn find_line_start(floor: usize, pos: usize, for_each_chunk: &mut ChunkReader<'_>) -> usize {
-    if pos <= floor {
-        return floor;
-    }
-    let (mut step, mut hi) = (4096usize, pos);
-    while hi > floor {
-        let lo = hi.saturating_sub(step).max(floor);
-        let (mut last_nl, mut cursor) = (None, lo);
-        for_each_chunk(lo..hi, &mut |chunk| {
-            if let Some(rel) = memchr::memrchr(b'\n', chunk) {
-                last_nl = Some(cursor + rel);
-            }
-            cursor += chunk.len();
-            true
-        });
-        if let Some(nl) = last_nl {
-            return nl + 1;
-        }
-        hi = lo;
-        step = step.saturating_mul(2);
-    }
-    floor
-}
-
-/// Stream lines from `start..len` via `for_each_chunk` without copying full text.
-fn stream_lines(
-    start: usize,
-    len: usize,
-    for_each_chunk: &mut ChunkReader<'_>,
-    mut on_line: impl FnMut(usize, &[u8], usize) -> bool,
-) {
-    if start >= len {
-        return;
-    }
-    let mut carry: Vec<u8> = Vec::new();
-    let (mut line_start, mut cursor, mut stopped) = (start, start, false);
-
-    for_each_chunk(start..len, &mut |chunk| {
-        if stopped || chunk.is_empty() {
-            return !stopped;
-        }
-        let mut off = 0usize;
-        while off < chunk.len() {
-            if let Some(rel) = memchr::memchr(b'\n', &chunk[off..]) {
-                let nl = off + rel;
-                let next_start = cursor + nl + 1;
-                let keep = if carry.is_empty() {
-                    let raw = &chunk[off..nl];
-                    let line = raw.strip_suffix(b"\r").unwrap_or(raw);
-                    on_line(line_start, line, next_start)
-                } else {
-                    carry.extend_from_slice(&chunk[off..nl]);
-                    let line = carry.strip_suffix(b"\r").unwrap_or(&carry);
-                    let cont = on_line(line_start, line, next_start);
-                    carry.clear();
-                    cont
-                };
-                line_start = next_start;
-                off = nl + 1;
-                if !keep {
-                    stopped = true;
-                    return false;
-                }
-            } else {
-                carry.extend_from_slice(&chunk[off..]);
-                break;
-            }
-        }
-        cursor += chunk.len();
-        true
-    });
-
-    if !stopped && !carry.is_empty() {
-        let line = carry.strip_suffix(b"\r").unwrap_or(&carry);
-        let _ = on_line(line_start, line, len);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Deterministic single-pass line state machine for Org structural anchors
-// ---------------------------------------------------------------------------
-
-enum OpenState {
-    Normal,
-    InBlock { open_pos: usize, kind: IndexedBlockKind, name: Vec<u8> },
-    InDrawer { open_pos: usize, is_property: bool },
-    InLatex { open_pos: usize, env: Vec<u8> },
-}
-
-struct LineScanner {
-    state: OpenState,
-    anchors: Vec<(usize, Anchor)>,
-    cur_headline_idx: Option<usize>,
-    initial_section_unclosed: bool,
-}
-
-impl LineScanner {
-    fn new() -> Self {
-        Self {
-            state: OpenState::Normal,
-            anchors: Vec::new(),
-            cur_headline_idx: None,
-            initial_section_unclosed: false,
-        }
-    }
-
-    #[inline]
-    fn is_normal(&self) -> bool {
-        matches!(self.state, OpenState::Normal)
-    }
-
-    fn mark_unclosed(&mut self) {
-        if let Some(i) = self.cur_headline_idx {
-            self.anchors[i].1 = self.anchors[i].1.with_unclosed(true);
-        } else {
-            self.initial_section_unclosed = true;
-        }
-    }
-
-    fn feed_line(&mut self, line_start: usize, line: &[u8], next_start: usize) {
-        if let Some(level) = headline_level(line) {
-            if !self.is_normal() {
-                self.mark_unclosed();
-                self.state = OpenState::Normal;
-            }
-            self.cur_headline_idx = Some(self.anchors.len());
-            self.anchors.push((line_start, Anchor::headline(level, line.len())));
-            return;
-        }
-        match &self.state {
-            OpenState::Normal => self.feed_normal(line_start, line, next_start),
-            OpenState::InBlock { open_pos, kind, name } => {
-                if is_block_close(line, *kind, name) {
-                    let (pos, k) = (*open_pos, *kind);
-                    self.anchors.push((pos, Anchor::block_open(k, next_start - pos)));
-                    self.state = OpenState::Normal;
-                }
-            }
-            OpenState::InDrawer { open_pos, is_property } => {
-                if is_drawer_end(line) {
-                    let pos = *open_pos;
-                    let k = if *is_property {
-                        IndexedBlockKind::PropertyDrawer
-                    } else {
-                        IndexedBlockKind::Drawer
-                    };
-                    self.anchors.push((pos, Anchor::block_open(k, next_start - pos)));
-                    self.state = OpenState::Normal;
-                }
-            }
-            OpenState::InLatex { open_pos, env } => {
-                if is_latex_env_close(line, env) {
-                    let pos = *open_pos;
-                    self.anchors
-                        .push((pos, Anchor::block_open(IndexedBlockKind::LatexEnv, next_start - pos)));
-                    self.state = OpenState::Normal;
-                }
-            }
-        }
-    }
-
-    fn feed_normal(&mut self, line_start: usize, line: &[u8], next_start: usize) {
-        let Some(&b0) = line.first() else { return };
-        if b0 == b'[' {
-            if parse_footnote_def_start(line).is_some() {
-                self.anchors.push((
-                    line_start,
-                    Anchor::block_open(IndexedBlockKind::FootnoteDef, next_start - line_start),
-                ));
-            }
-            return;
-        }
-        if matches!(b0, b' ' | b'\t' | b'#' | b':' | b'\\') {
-            self.feed_indented_opener(line_start, line, next_start);
-        }
-    }
-
-    fn feed_indented_opener(&mut self, line_start: usize, line: &[u8], next_start: usize) {
-        let Some(&first_non_ws) = line.iter().find(|&&b| !matches!(b, b' ' | b'\t')) else {
-            return;
-        };
-        match first_non_ws {
-            b'#' => {
-                if let Some((kind, name, _)) = parse_block_open(line) {
-                    self.state = OpenState::InBlock { open_pos: line_start, kind, name: name.to_vec() };
-                }
-            }
-            b':' => {
-                if let Some((_, is_property)) = parse_drawer_open(line) {
-                    self.state = OpenState::InDrawer { open_pos: line_start, is_property };
-                }
-            }
-            b'\\' => {
-                if let Some(env) = parse_latex_env_open(line) {
-                    if is_latex_env_close(line, env) {
-                        self.anchors.push((
-                            line_start,
-                            Anchor::block_open(IndexedBlockKind::LatexEnv, next_start - line_start),
-                        ));
-                    } else {
-                        self.state = OpenState::InLatex { open_pos: line_start, env: env.to_vec() };
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn finish_eof(&mut self) {
-        if !self.is_normal() {
-            self.mark_unclosed();
-            self.state = OpenState::Normal;
-        }
-    }
-
-    fn into_anchors(self) -> Vec<(usize, Anchor)> {
-        self.anchors
     }
 }

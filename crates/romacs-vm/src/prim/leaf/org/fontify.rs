@@ -5,11 +5,11 @@
 use std::ops::Range;
 
 use super::window::{FontifyChunk, plan_fontify_chunks, widen_to_lines};
-use super::{OrgPrimConfig, POLL_STRIDE, R, read_byte_slice};
+use super::{OrgPrimConfig, POLL_STRIDE, R, align_byte_ceil, align_byte_floor, read_byte_slice};
 use crate::buffer::bulk_runs::{ByteCharMapper, PropRunBatch};
 use crate::coordinates::CharOffset;
 use crate::org::objects::LinkKind;
-use crate::org::{FaceKind, LinkSpan, OrgRun, RunFlags, fontify_runs_in};
+use crate::org::{FaceKind, LinkSpan, OrgPoll, OrgRun, RunFlags, SrcBlockSpan, fontify_runs_in_polled};
 use crate::prim::{Fault, Leaf};
 use crate::properties::Key;
 use crate::{HashMap, Value, data};
@@ -114,19 +114,20 @@ impl Leaf<'_> {
         acc: Range<crate::coordinates::ByteOffset>,
     ) -> R<(Vec<FontifyChunk>, Range<usize>)> {
         let stop = self.vm.native_stop();
-        let res = self.org_synced(buffer, |index, body| {
+        let res = self.org_synced_for_fontify(buffer, |index, body| {
             let doc_len = body.len_bytes();
+            let text = body.store_text();
             let beg_b = body.byte_of_char(CharOffset(usize::try_from(beg_char - 1).unwrap_or(0))).map_err(Fault::Error)?.0;
             let end_b = body.byte_of_char(CharOffset(usize::try_from(end_char - 1).unwrap_or(0))).map_err(Fault::Error)?.0;
-            let line_r = widen_to_lines(body.store_text(), beg_b, end_b, acc.start.0, acc.end.0, Some(&stop))?;
+            let line_r = widen_to_lines(text, beg_b, end_b, acc.start.0, acc.end.0, Some(&stop))?;
             let win = index.fontify_window(line_r.start, line_r.end, doc_len);
-            let w_start = win.start.max(acc.start.0).min(acc.end.0);
-            let w_end = win.end.max(w_start).min(acc.end.0);
+            let w_start = align_byte_floor(text, win.start.max(acc.start.0).min(acc.end.0));
+            let w_end = align_byte_ceil(text, win.end.max(w_start).min(acc.end.0));
             let write_range = w_start..w_end;
             let chunks = if write_range.is_empty() {
                 Vec::new()
             } else {
-                plan_fontify_chunks(index, body.store_text(), write_range.clone(), doc_len, Some(&stop))?
+                plan_fontify_chunks(index, text, write_range.clone(), doc_len, Some(&stop))?
             };
             Ok(((chunks, write_range.clone()), write_range))
         });
@@ -159,19 +160,26 @@ impl Leaf<'_> {
                     return Err(e);
                 }
             };
-            let result = fontify_runs_in(
+            let mut poll = OrgPoll::new(Some(&stop));
+            let Ok(result) = fontify_runs_in_polled(
                 &slice,
                 chunk.parse_win.start,
                 chunk.write_chunk.clone(),
                 chunk.after_headline,
                 &cfg.org,
-            );
+                &mut poll,
+            ) else {
+                return Err(self.org_handle_interrupted());
+            };
             self.vm.native_poll()?;
             let lp = self.org_build_link_props(
                 &slice, chunk.parse_win.start, &result.links, &cfg.link_abbrevs, &keys, &mut link_cache,
             )?;
             let batch = self.org_build_prop_batch(&result.runs, cfg, &keys, &lp, &mut face_cache)?;
             self.vm.write_silent_prop_runs(buffer, chunk.write_chunk.clone(), &clear, &batch)?;
+            if let Some(data::Object::Buffer(body)) = self.vm.object_if(buffer) {
+                body.org.borrow_mut().clear_pending_unfontify_range(chunk.write_chunk.clone());
+            }
             collect_src_blocks(&slice, chunk.parse_win.start, &chunk.write_chunk, &result.src_blocks, &mut mapper, &mut blocks);
         }
         Ok(blocks)
@@ -344,7 +352,7 @@ fn collect_src_blocks(
     slice: &[u8],
     base: usize,
     write_chunk: &Range<usize>,
-    src_blocks: &[crate::org::fontify::SrcBlockSpan],
+    src_blocks: &[SrcBlockSpan],
     mapper: &mut ByteCharMapper<'_>,
     out: &mut Vec<MappedSrcBlock>,
 ) {

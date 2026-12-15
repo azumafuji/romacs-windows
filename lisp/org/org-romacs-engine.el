@@ -33,7 +33,11 @@ zero-hook typing when the Elisp element cache is empty, and fast local
 (defvar org-odd-levels-only)
 (defvar org-not-done-keywords)
 (defvar org-done-keywords)
-(defvar org-link-types)
+(defvar org-link-parameters)
+(defvar org-highlight-latex-and-related)
+(defvar org-romacs-engine--read-only-cache-map nil
+  "Non-nil inside read-only callers like `org-scan-tags' where native
+headline mapping is safe without exposing cached element identity.")
 (defvar org-hide-leading-stars)
 (defvar org-hide-macro-markers)
 (defvar org-hide-emphasis-markers)
@@ -83,6 +87,8 @@ zero-hook typing when the Elisp element cache is empty, and fast local
 (declare-function romacs-treesit-code-language-p "romacs-treesit-code" (language))
 (declare-function romacs-treesit-fontify-code "romacs-treesit-code" (language block-beg block-end &optional start end replace))
 (declare-function org-activate-links "org" (limit))
+(declare-function org-link-types "ol" ())
+(declare-function org-element-cache-map "org-element" (func &rest args))
 (declare-function org-src-font-lock-fontify-block "org-src" (lang start end))
 (declare-function org-back-to-heading-or-point-min "org" (&optional invisible-ok))
 (declare-function org-element-type "org-element-ast" (node &optional anonymous))
@@ -144,22 +150,41 @@ zero-hook typing when the Elisp element cache is empty, and fast local
         (setq ok nil)))
     ok))
 
+(defun org-romacs-engine--standard-link-params-p ()
+  "Return non-nil when no `org-link-parameters' entry overrides link display."
+  (let ((params (bound-and-true-p org-link-parameters))
+        (ok t))
+    (while (and ok params)
+      (let ((plist (cdr (pop params))))
+        (when (or (plist-member plist :face)
+                  (plist-member plist :help-echo)
+                  (plist-member plist :keymap)
+                  (plist-member plist :mouse-face)
+                  (plist-member plist :htmlize-link)
+                  (plist-member plist :display)
+                  (plist-member plist :activate-func))
+          (setq ok nil))))
+    ok))
+
 (defun org-romacs-engine--fontify-eligible-p ()
   "Return non-nil when native Rust fontification preserves exact Org parity."
   (and (org-romacs-engine--active-p)
        (org-romacs-engine--default-keywords-p)
        (org-romacs-engine--standard-extenders-p)
+       (org-romacs-engine--standard-link-params-p)
        (null org-font-lock-hook)
        (null org-font-lock-set-keywords-hook)
        (null org-pretty-entities)
        (null (bound-and-true-p org-hide-macro-markers))
        (null (bound-and-true-p org-target-link-regexp))
        (null (bound-and-true-p org-link-translation-function))
+       (null (bound-and-true-p org-highlight-latex-and-related))
        (null org-tag-groups-alist)
        (null org-todo-keyword-faces)
        (null org-priority-faces)
        (null org-tag-faces)
        (null font-lock-keywords-case-fold-search)
+       (equal org-highlight-links (default-value 'org-highlight-links))
        (equal org-emphasis-alist (default-value 'org-emphasis-alist))))
 
 (defun org-romacs-engine--fontify-flags ()
@@ -194,7 +219,7 @@ zero-hook typing when the Elisp element cache is empty, and fast local
   "Build the 10-slot CONFIG vector for `romacs-org--*' primitives."
   (vector (bound-and-true-p org-not-done-keywords)
           (bound-and-true-p org-done-keywords)
-          (and (boundp 'org-link-types) org-link-types)
+          (and (fboundp 'org-link-types) (org-link-types))
           (if for-fontify (org-romacs-engine--fontify-flags) 0)
           nil
           (and for-fontify (boundp 'org-mouse-map) org-mouse-map)
@@ -306,6 +331,18 @@ zero-hook typing when the Elisp element cache is empty, and fast local
   (and (org-romacs-engine--active-p)
        (zerop org-element--cache-size)
        (null org-element--cache-sync-requests)))
+
+;;;###autoload
+(defun org-romacs-engine--resolve-cache-element (epom)
+  "Resolve EPOM to the canonical cached element in the Elisp element cache."
+  (let ((org-romacs-native-engine nil)
+        (type (org-element-type epom t)))
+    (if (and type (org-element-begin epom))
+        (let ((cur (org-element-at-point (org-element-begin epom))))
+          (while (and cur (not (eq (org-element-type cur) type)))
+            (setq cur (org-element-property :parent cur)))
+          (or cur epom))
+      (org-element-at-point epom))))
 
 ;;;; O(log N) Element / Context / Parse-Buffer Wiring
 
@@ -420,26 +457,43 @@ Return `fallback' when VISIBLE-ONLY or ineligible; KEEP-DEFERRED keeps thunks."
 
 (defun org-romacs-engine--map-re-loop (func next-re fail-re start to-pos limit-count cfg)
   "Run native headline cache-map with NEXT-RE / FAIL-RE without building Elisp AVL."
-  (let ((cur start) (last-match t) (count 0) result done)
-    (while (and (not done) (< cur (min (point-max) (marker-position to-pos))))
-      (let* ((to-val (min (point-max) (marker-position to-pos)))
-             (re (if last-match next-re fail-re))
-             (h (org-romacs-engine--next-re-heading cur to-val re)))
-        (if (null h)
-            (setq done t)
-          (let* ((hbeg (car h))
-                 (node (car (romacs-org--headlines hbeg (1+ hbeg) nil 1 'nodes cfg)))
-                 (org-element-cache-map-continue-from nil)
-                 (res nil))
-            (goto-char hbeg)
-            (setq res (save-match-data (funcall func node)))
-            (setq last-match (not (null res)))
-            (when res
-              (push res result)
-              (setq count (1+ count))
-              (when (and limit-count (>= count limit-count)) (setq done t)))
-            (setq cur (org-romacs-engine--map-advance hbeg (nth 3 h)))))))
-    (cons :done (nreverse result))))
+  (let ((cur start) (last-match t) (count 0) (next-mk (make-marker)) result done fallback ran)
+    (unwind-protect
+        (while (and (not done) (< cur (min (point-max) (marker-position to-pos))))
+          (let* ((to-val (min (point-max) (marker-position to-pos)))
+                 (h (org-romacs-engine--next-re-heading cur to-val (if last-match next-re fail-re))))
+            (if (null h)
+                (setq done t)
+              (let* ((hbeg (car h))
+                     (nodes (romacs-org--headlines hbeg (1+ hbeg) nil 1 'nodes cfg)))
+                (if (eq nodes 'fallback)
+                    (setq fallback t done t)
+                  (let ((org-element-cache-map-continue-from nil) res)
+                    (goto-char hbeg)
+                    (set-marker next-mk (min (point-max) (1+ (line-end-position))))
+                    (setq ran t res (save-match-data (funcall func (car nodes))))
+                    (setq last-match (not (null res)))
+                    (when res
+                      (push res result)
+                      (setq count (1+ count))
+                      (when (and limit-count (>= count limit-count)) (setq done t)))
+                    (setq cur (org-romacs-engine--map-advance hbeg (marker-position next-mk)))))))))
+      (set-marker next-mk nil))
+    (org-romacs-engine--map-finish fallback ran result func cur to-pos next-re fail-re limit-count count)))
+
+(defun org-romacs-engine--map-finish (fallback ran result func cur to-pos next-re fail-re limit-count count)
+  "Finalize native cache-map result, delegating to Elisp on FALLBACK."
+  (cond
+   ((not fallback) (cons :done (nreverse result)))
+   ((not ran) nil)
+   (t
+    (let ((org-romacs-engine--read-only-cache-map nil)
+          (rem (and limit-count (- limit-count count))))
+      (cons :done (nconc (nreverse result)
+                         (org-element-cache-map func :granularity 'headline
+                                                :next-re next-re :fail-re fail-re
+                                                :from-pos cur :to-pos to-pos
+                                                :limit-count rem :narrow t)))))))
 
 (defun org-romacs-engine--next-re-heading (cur to-pos re)
   "Find next heading at or after CUR before TO-POS matching optional RE."
@@ -461,59 +515,62 @@ Return `fallback' when VISIBLE-ONLY or ineligible; KEEP-DEFERRED keeps thunks."
               (goto-char (if (and nxt (< nxt to-pos)) nxt to-pos)))))))
       found)))
 
-(defun org-romacs-engine--map-advance (hbeg line-end)
-  "Compute next search position after mapping headline HBEG..LINE-END."
-  (let ((next-min (min (point-max) (1+ line-end))))
-    (cond
-     (org-element-cache-map-continue-from
-      (max (point-min) org-element-cache-map-continue-from))
-     ((> (point) next-min) (point))
-     (t (max next-min (1+ hbeg))))))
+(defun org-romacs-engine--map-advance (hbeg next-pos)
+  "Compute next search position after mapping headline at HBEG with NEXT-POS."
+  (cond
+   (org-element-cache-map-continue-from
+    (max (point-min) org-element-cache-map-continue-from))
+   ((> (point) next-pos) (point))
+   (t (max next-pos (1+ hbeg)))))
 
 (defun org-romacs-engine--map-batch-loop (func start to-pos filter-re limit-count cfg)
   "Run batched Rust headline cache-map from START to TO-POS marker."
-  (let ((cur start) (count 0) result done)
-    (while (and (not done) (< cur (min (point-max) (marker-position to-pos))))
-      (let* ((to-val (min (point-max) (marker-position to-pos)))
-             (nodes (romacs-org--headlines cur to-val filter-re nil 'nodes cfg))
-             (skip-to nil)
-             (restarted nil))
-        (if (null nodes)
-            (setq done t)
-          (while (and nodes (not done) (not restarted))
-            (let* ((el (pop nodes))
-                   (hbeg (org-element-begin el)))
-              (unless (and skip-to (< hbeg skip-to))
-                (let ((tic (buffer-chars-modified-tick))
-                      (org-element-cache-map-continue-from nil)
-                      (next-min (save-excursion
-                                  (goto-char hbeg)
-                                  (min (point-max) (1+ (line-end-position)))))
-                      res)
-                  (goto-char hbeg)
-                  (setq res (save-match-data (funcall func el)))
-                  (when res
-                    (push res result)
-                    (setq count (1+ count))
-                    (when (and limit-count (>= count limit-count)) (setq done t)))
-                  (unless done
-                    (cond
-                     ((not (eq tic (buffer-chars-modified-tick)))
-                      (setq cur (org-romacs-engine--map-advance hbeg (1- next-min))
-                            restarted t))
-                     (org-element-cache-map-continue-from
-                      (setq skip-to org-element-cache-map-continue-from))
-                     ((> (point) next-min)
-                      (setq skip-to (point)))))))))
-          (unless restarted (setq done t)))))
-    (cons :done (nreverse result))))
+  (let ((cur start) (count 0) (next-mk (make-marker)) result done fallback ran)
+    (unwind-protect
+        (while (and (not done) (< cur (min (point-max) (marker-position to-pos))))
+          (let* ((to-val (min (point-max) (marker-position to-pos)))
+                 (nodes (romacs-org--headlines cur to-val filter-re nil 'nodes cfg))
+                 (skip-to nil)
+                 (restarted nil))
+            (cond
+             ((eq nodes 'fallback) (setq fallback t done t))
+             ((null nodes) (setq done t))
+             (t
+              (while (and nodes (not done) (not restarted))
+                (let* ((el (pop nodes))
+                       (hbeg (org-element-begin el)))
+                  (unless (and skip-to (< hbeg skip-to))
+                    (let ((tic (buffer-chars-modified-tick))
+                          (org-element-cache-map-continue-from nil)
+                          res next-pos)
+                      (goto-char hbeg)
+                      (set-marker next-mk (min (point-max) (1+ (line-end-position))))
+                      (setq ran t res (save-match-data (funcall func el))
+                            next-pos (marker-position next-mk))
+                      (when res
+                        (push res result)
+                        (setq count (1+ count))
+                        (when (and limit-count (>= count limit-count)) (setq done t)))
+                      (unless done
+                        (cond
+                         ((not (eq tic (buffer-chars-modified-tick)))
+                          (setq cur (org-romacs-engine--map-advance hbeg next-pos)
+                                restarted t))
+                         (org-element-cache-map-continue-from
+                          (setq skip-to org-element-cache-map-continue-from))
+                         ((> (point) next-pos)
+                          (setq skip-to (point)))))))))
+              (unless restarted (setq done t))))))
+      (set-marker next-mk nil))
+    (org-romacs-engine--map-finish fallback ran result func cur to-pos filter-re filter-re limit-count count)))
 
 ;;;###autoload
 (defun org-romacs-engine--cache-map
     (func granularity restrict-elements next-re fail-re from-pos to-pos after-element limit-count narrow)
   "Native Rust fast path for headline `org-element-cache-map'.
 Returns `(:done . RESULT)' when handled, or nil to fall back to Elisp."
-  (when (and (org-romacs-engine--active-p)
+  (when (and org-romacs-engine--read-only-cache-map
+             (org-romacs-engine--active-p)
              (not (bound-and-true-p org-element--cache-map-statistics))
              (not after-element)
              (memq granularity '(headline headline+inlinetask))

@@ -248,3 +248,109 @@ fn org_primitives_respond_to_c_g_quit() {
     );
     assert_eq!(after, "1200");
 }
+
+#[test]
+fn org_nested_special_blocks_and_export_snippet_linear() {
+    use std::fmt::Write as _;
+    let mut vm = Vm::new();
+    let mut nested = String::new();
+    for i in 0..100 {
+        let _ = writeln!(nested, "#+begin_b{i}");
+    }
+    nested.push_str("*bold*\n");
+    for i in (0..100).rev() {
+        let _ = writeln!(nested, "#+end_b{i}");
+    }
+    let code = format!(
+        r#"(progn
+             (set-buffer (get-buffer-create " *org-nested-test*"))
+             (erase-buffer)
+             (insert {nested:?})
+             (let ((inhibit-modification-hooks t)
+                   (buffer-undo-list t))
+               (romacs-org--fontify-region (point-min) (point-max) nil))
+             (goto-char (point-min))
+             (search-forward "*bold*")
+             (let* ((el (romacs-org--element-at (match-beginning 0) nil))
+                    (tree (romacs-org--parse-region (point-min) (point-max) 'object nil))
+                    (face (get-text-property (match-beginning 0) 'face)))
+               (set-buffer (get-buffer-create " *org-at-spam*"))
+               (erase-buffer)
+               (insert (make-string 10000 ?@) "\n")
+               (let ((inhibit-modification-hooks t)
+                     (buffer-undo-list t))
+                 (romacs-org--fontify-region (point-min) (point-max) nil))
+               (let ((ctx (romacs-org--context-at 5000 nil nil)))
+                 (list (car el) (car tree) face (car ctx)))))"#
+    );
+    assert_eq!(eval(&mut vm, &code), "(paragraph org-data (bold) paragraph)");
+}
+
+#[test]
+fn org_multibyte_boundaries_and_long_headline_context() {
+    let mut vm = Vm::new();
+    let code = r#"(progn
+                    ;; ORG-01 Astra repro: 255 ASCII + 2-byte UTF-8 straddling 256-byte peek.
+                    (set-buffer (get-buffer-create " *org-mb-256*"))
+                    (erase-buffer)
+                    (insert "* H\n" (make-string 255 ?a) "é\n")
+                    (let ((tree (romacs-org--parse-region (point-min) (point-max) 'headline nil)))
+                      ;; Headline > 5000 bytes with *bold* at the end.
+                      (set-buffer (get-buffer-create " *org-long-hl*"))
+                      (erase-buffer)
+                      (insert "* " (make-string 5000 ?x) " *bold*\n")
+                      (goto-char (point-min))
+                      (search-forward "bold")
+                      (let ((ctx (romacs-org--context-at (match-beginning 0) nil nil)))
+                        ;; Non-ASCII straddling 4096 and ending without trailing newline.
+                        (set-buffer (get-buffer-create " *org-mb-4096*"))
+                        (erase-buffer)
+                        (insert (make-string 4095 ?a) "é")
+                        (let ((inhibit-modification-hooks t) (buffer-undo-list t))
+                          (romacs-org--fontify-region (point-min) (point-max) nil))
+                        (let ((el (romacs-org--element-at (point-max) nil)))
+                          (list (car tree) (car ctx) (car el))))))"#;
+    assert_eq!(eval(&mut vm, code), "(org-data bold paragraph)");
+}
+
+#[test]
+fn org_mid_scan_quit_from_background_thread() {
+    let mut vm = Vm::new();
+    let setup = r#"(progn
+                     (set-buffer (get-buffer-create " *org-thread-quit*"))
+                     (erase-buffer)
+                     (let ((i 0))
+                       (while (< i 4000)
+                         (insert "* Heading\nParagraph *bold* and [[https://example.org][L]].\n")
+                         (setq i (1+ i))))
+                     (romacs-org--headlines)
+                     t)"#;
+    assert_eq!(eval(&mut vm, setup), "t");
+    let signal = Arc::new(QuitSignal::new());
+    vm.share_quit_signal(signal.clone());
+    vm.enter_busy();
+    let sig_bg = signal.clone();
+    let handle = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let _ = sig_bg.interrupt();
+    });
+    let res = eval_printed(
+        &mut vm,
+        r#"(progn
+             (set-buffer " *org-thread-quit*")
+             (let ((inhibit-modification-hooks t) (buffer-undo-list t))
+               (romacs-org--fontify-region (point-min) (point-max) nil)))"#,
+    );
+    handle.join().unwrap();
+    vm.leave_busy();
+    // Either quit fired mid-scan or fontify completed before 2ms on a fast host;
+    // if it did quit, recovery must succeed cleanly.
+    if let Err(ref e) = res {
+        assert!(e.contains("quit"), "unexpected error: {e}");
+    }
+    let recover = eval(
+        &mut vm,
+        r#"(progn (set-buffer " *org-thread-quit*") (length (romacs-org--headlines)))"#,
+    );
+    assert_eq!(recover, "4000");
+}

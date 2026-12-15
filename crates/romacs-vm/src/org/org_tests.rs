@@ -857,3 +857,89 @@ fn bench_10x_and_100x_org_news(org_news: &[u8], cfg: &Config) {
         full_res.src_blocks.len(),
     );
 }
+
+#[test]
+fn org_export_snippet_linear_and_polled_mid_scan_quit() {
+    let cfg = Config::default();
+    let at_spam = "@".repeat(10_000);
+    let t0 = Instant::now();
+    let objs = parse_objects(at_spam.as_bytes(), 0, &cfg);
+    assert!(objs.is_empty());
+    assert!(t0.elapsed().as_millis() < 200, "expected O(N) on 10k '@', took {:?}", t0.elapsed());
+
+    let big_doc = "* H\nParagraph *bold* and [[https://example.org][link]].\n".repeat(400);
+    let big_bytes = big_doc.as_bytes();
+    let stop = crate::quit::NativeStop::with_test_signal(std::sync::Arc::new(crate::QuitSignal::new()));
+
+    let (res_elem, polls_elem) = crate::quit::query_polls::count(Some(2), || {
+        let mut cache = super::scanner_cache::ScanCache::default();
+        let mut poll = super::OrgPoll::new(Some(&stop));
+        super::scanner::parse_elements_in_range(big_bytes, 0, 0..big_bytes.len(), false, &cfg, &mut cache, &mut poll)
+    });
+    assert_eq!(res_elem, Err(super::OrgInterrupted));
+    assert_eq!(polls_elem, 2);
+
+    let (res_chain, polls_chain) = crate::quit::query_polls::count(Some(2), || {
+        let mut poll = super::OrgPoll::new(Some(&stop));
+        super::scanner::element_chain_at_in_polled(big_bytes, 0, big_bytes.len() - 5, false, &cfg, &mut poll)
+    });
+    assert_eq!(res_chain, Err(super::OrgInterrupted));
+    assert_eq!(polls_chain, 2);
+
+    let (res_obj, polls_obj) = crate::quit::query_polls::count(Some(2), || {
+        let mut poll = super::OrgPoll::new(Some(&stop));
+        super::objects::parse_objects_polled(big_bytes, 0, &cfg, &mut poll)
+    });
+    assert_eq!(res_obj, Err(super::OrgInterrupted));
+    assert_eq!(polls_obj, 2);
+
+    let (res_font, polls_font) = crate::quit::query_polls::count(Some(2), || {
+        let mut poll = super::OrgPoll::new(Some(&stop));
+        super::fontify::fontify_runs_in_polled(big_bytes, 0, 0..big_bytes.len(), false, &cfg, &mut poll)
+    });
+    assert_eq!(res_font, Err(super::OrgInterrupted));
+    assert_eq!(polls_font, 2);
+}
+
+#[test]
+fn org_deeply_nested_special_blocks_iterative_and_fast() {
+    use std::fmt::Write as _;
+    let cfg = Config::default();
+    let depth = 200usize;
+    let mut doc = String::new();
+    for i in 0..depth {
+        let _ = writeln!(doc, "#+begin_b{i}");
+    }
+    let body_pos = doc.len();
+    doc.push_str("*bold*\n");
+    for i in (0..depth).rev() {
+        let _ = writeln!(doc, "#+end_b{i}");
+    }
+    let bytes = doc.as_bytes();
+    let t0 = Instant::now();
+    let chain = element_chain_at(bytes, 0, body_pos + 1, &cfg);
+    assert_eq!(chain.len(), depth + 1);
+    assert!(matches!(chain.last().expect("paragraph").kind, ElementKind::Paragraph));
+    let fres = fontify_runs(bytes, 0, 0..bytes.len(), &cfg);
+    assert!(fres.runs.iter().any(|r| r.face == FaceKind::Bold));
+    assert!(t0.elapsed().as_millis() < 500, "nested blocks too slow: {:?}", t0.elapsed());
+}
+
+#[test]
+fn org_index_pending_unfontify_survives_interrupted_sync_and_edits() {
+    let mut idx = Index::default();
+    let doc = b"* H\n*bold*\n";
+    let _ = idx.sync_slice(doc);
+    assert!(idx.built());
+    idx.mark_sync_interrupted(true, doc.len());
+    assert!(!idx.built());
+    // Inserting 17 bytes at byte 0 shifts old stale bytes 0..11 to 17..28.
+    idx.edit(0, 0, 17);
+    let (l, r) = idx.split_pending_unfontify_outside(19..24);
+    assert_eq!(l, Some(17..19));
+    assert_eq!(r, Some(24..(doc.len() + 17)));
+    // Partial chunk commit clears 19..21, leaves 21..24 pending.
+    idx.clear_pending_unfontify_range(19..21);
+    assert_eq!(idx.take_pending_unfontify(), Some(21..24));
+    assert_eq!(idx.take_pending_unfontify(), None);
+}

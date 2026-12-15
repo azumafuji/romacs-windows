@@ -4,170 +4,25 @@
 
 use std::ops::Range;
 
+use super::syms::{
+    OrgSyms, SLOT_BEGIN, SLOT_BUFFER, SLOT_CONTENTS_BEGIN, SLOT_CONTENTS_END, SLOT_DEFERRED,
+    SLOT_END, SLOT_PARENT, SLOT_POST_AFFILIATED, SLOT_POST_BLANK, SLOT_ROBUST_BEGIN,
+    SLOT_ROBUST_END, SLOT_SECONDARY, SLOT_TRUE_LEVEL, STD_LEN, SliceView, first_non_blank_in,
+    sub_slice, zeroth_section_has_property_drawer,
+};
 use super::window::{
     bounded_section_window, has_comma_escape, read_section_window_and_first_nb, strip_line_prefix,
 };
-use super::{OrgPrimConfig, R, read_byte_slice};
+use super::{OrgPrimConfig, R, align_byte_ceil, read_byte_slice};
 use crate::buffer::bulk_runs::ByteCharMapper;
-use crate::org::HeadingInfo;
 use crate::org::elements::{
-    Element, ElementKind, GreaterBlockKind, HeadlineData, is_blank_line, is_planning_line,
-    line_bounds, parse_drawer_open, parse_headline,
+    Element, ElementKind, GreaterBlockKind, HeadlineData, is_planning_line, line_bounds,
+    parse_drawer_open, parse_headline,
 };
-use crate::org::scanner::element_chain_at_in;
+use crate::org::scanner::element_chain_at_in_polled;
+use crate::org::{HeadingInfo, OrgPoll};
 use crate::prim::{Fault, Leaf};
-use crate::{Known, Value, data};
-
-pub(super) const STD_LEN: usize = 18;
-pub(super) const SLOT_BEGIN: usize = 0;
-pub(super) const SLOT_POST_AFFILIATED: usize = 1;
-pub(super) const SLOT_CONTENTS_BEGIN: usize = 2;
-pub(super) const SLOT_CONTENTS_END: usize = 3;
-pub(super) const SLOT_END: usize = 4;
-pub(super) const SLOT_POST_BLANK: usize = 5;
-pub(super) const SLOT_SECONDARY: usize = 6;
-pub(super) const SLOT_ROBUST_BEGIN: usize = 11;
-pub(super) const SLOT_ROBUST_END: usize = 12;
-pub(super) const SLOT_TRUE_LEVEL: usize = 13;
-pub(super) const SLOT_BUFFER: usize = 14;
-pub(super) const SLOT_DEFERRED: usize = 15;
-pub(super) const SLOT_PARENT: usize = 17;
-
-/// Borrowed byte slice anchored at buffer byte offset `base`.
-#[derive(Clone, Copy)]
-pub(super) struct SliceView<'a> {
-    pub(super) bytes: &'a [u8],
-    pub(super) base: usize,
-}
-
-impl<'a> SliceView<'a> {
-    #[inline]
-    pub(super) const fn new(bytes: &'a [u8], base: usize) -> Self {
-        Self { bytes, base }
-    }
-
-    #[inline]
-    pub(super) fn sub(self, range: &Range<usize>) -> &'a [u8] {
-        sub_slice(self.bytes, self.base, range)
-    }
-}
-
-/// Interned Org AST symbol table resolved once per primitive call.
-#[derive(Clone, Copy)]
-pub(super) struct OrgSyms {
-    pub(super) standard_properties: Value,
-    pub(super) ast_nil: Value,
-    pub(super) org_data: Value,
-    pub(super) headline: Value,
-    pub(super) section: Value,
-    pub(super) paragraph: Value,
-    pub(super) property_drawer: Value,
-    pub(super) node_property: Value,
-    pub(super) drawer: Value,
-    pub(super) src_block: Value,
-    pub(super) example_block: Value,
-    pub(super) export_block: Value,
-    pub(super) comment_block: Value,
-    pub(super) quote_block: Value,
-    pub(super) center_block: Value,
-    pub(super) verse_block: Value,
-    pub(super) special_block: Value,
-    pub(super) dynamic_block: Value,
-    pub(super) keyword: Value,
-    pub(super) comment: Value,
-    pub(super) fixed_width: Value,
-    pub(super) horizontal_rule: Value,
-    pub(super) table: Value,
-    pub(super) table_row: Value,
-    pub(super) table_cell: Value,
-    pub(super) bold: Value,
-    pub(super) italic: Value,
-    pub(super) underline: Value,
-    pub(super) code: Value,
-    pub(super) verbatim: Value,
-    pub(super) strike_through: Value,
-    pub(super) link: Value,
-    pub(super) target: Value,
-    pub(super) radio_target: Value,
-    pub(super) statistics_cookie: Value,
-    pub(super) line_break: Value,
-    pub(super) k_raw_value: Value,
-    pub(super) k_title: Value,
-    pub(super) k_level: Value,
-    pub(super) k_priority: Value,
-    pub(super) k_tags: Value,
-    pub(super) k_todo_keyword: Value,
-    pub(super) k_todo_type: Value,
-    pub(super) k_pre_blank: Value,
-    pub(super) k_footnote_section_p: Value,
-    pub(super) k_archivedp: Value,
-    pub(super) k_commentedp: Value,
-    pub(super) k_path: Value,
-    pub(super) k_key: Value,
-    pub(super) k_value: Value,
-    pub(super) k_language: Value,
-    pub(super) k_parameters: Value,
-    pub(super) k_switches: Value,
-    pub(super) k_preserve_indent: Value,
-    pub(super) k_drawer_name: Value,
-    pub(super) k_block_name: Value,
-    pub(super) k_arguments: Value,
-    pub(super) k_type: Value,
-    pub(super) k_raw_link: Value,
-    pub(super) k_format: Value,
-    pub(super) k_parent: Value,
-    pub(super) sym_todo: Value,
-    pub(super) sym_done: Value,
-    pub(super) sym_org: Value,
-    pub(super) sym_standard: Value,
-    pub(super) sym_rule: Value,
-    pub(super) sym_bracket: Value,
-    pub(super) sym_angle: Value,
-    pub(super) sym_plain: Value,
-    pub(super) fallback: Value,
-}
-
-impl OrgSyms {
-    pub(super) fn resolve(cx: &mut Leaf<'_>) -> Self {
-        Self {
-            standard_properties: cx.known_symbol(Known::StandardProperties), ast_nil: cx.known_symbol(Known::OrgElementAstNil),
-            org_data: cx.known_symbol(Known::OrgData), headline: cx.intern("headline"),
-            section: cx.known_symbol(Known::OrgSection), paragraph: cx.intern("paragraph"),
-            property_drawer: cx.intern("property-drawer"), node_property: cx.intern("node-property"),
-            drawer: cx.intern("drawer"), src_block: cx.intern("src-block"),
-            example_block: cx.intern("example-block"), export_block: cx.intern("export-block"),
-            comment_block: cx.intern("comment-block"), quote_block: cx.intern("quote-block"),
-            center_block: cx.intern("center-block"), verse_block: cx.intern("verse-block"),
-            special_block: cx.intern("special-block"), dynamic_block: cx.intern("dynamic-block"),
-            keyword: cx.intern("keyword"), comment: cx.intern("comment"),
-            fixed_width: cx.intern("fixed-width"), horizontal_rule: cx.intern("horizontal-rule"),
-            table: cx.intern("table"), table_row: cx.known_symbol(Known::OrgTableRow),
-            table_cell: cx.intern("table-cell"), bold: cx.intern("bold"),
-            italic: cx.intern("italic"), underline: cx.intern("underline"),
-            code: cx.intern("code"), verbatim: cx.intern("verbatim"),
-            strike_through: cx.intern("strike-through"), link: cx.intern("link"),
-            target: cx.intern("target"), radio_target: cx.intern("radio-target"),
-            statistics_cookie: cx.intern("statistics-cookie"), line_break: cx.intern("line-break"),
-            k_raw_value: cx.intern(":raw-value"), k_title: cx.intern(":title"),
-            k_level: cx.intern(":level"), k_priority: cx.intern(":priority"),
-            k_tags: cx.intern(":tags"), k_todo_keyword: cx.intern(":todo-keyword"),
-            k_todo_type: cx.intern(":todo-type"), k_pre_blank: cx.intern(":pre-blank"),
-            k_footnote_section_p: cx.intern(":footnote-section-p"), k_archivedp: cx.intern(":archivedp"),
-            k_commentedp: cx.intern(":commentedp"), k_path: cx.intern(":path"),
-            k_key: cx.intern(":key"), k_value: cx.intern(":value"),
-            k_language: cx.intern(":language"), k_parameters: cx.intern(":parameters"),
-            k_switches: cx.intern(":switches"), k_preserve_indent: cx.intern(":preserve-indent"),
-            k_drawer_name: cx.intern(":drawer-name"), k_block_name: cx.intern(":block-name"),
-            k_arguments: cx.intern(":arguments"), k_type: cx.intern(":type"),
-            k_raw_link: cx.intern(":raw-link"), k_format: cx.intern(":format"),
-            k_parent: cx.intern(":parent"), sym_todo: cx.intern("todo"),
-            sym_done: cx.intern("done"), sym_org: cx.intern("org"),
-            sym_standard: cx.intern("standard"), sym_rule: cx.intern("rule"),
-            sym_bracket: cx.intern("bracket"), sym_angle: cx.intern("angle"),
-            sym_plain: cx.intern("plain"), fallback: cx.intern("fallback"),
-        }
-    }
-}
+use crate::{Value, data};
 
 /// Inputs required to materialize a GNU Org `headline` AST node.
 pub(super) struct HeadlineSpec<'a> {
@@ -181,10 +36,11 @@ pub(super) struct HeadlineSpec<'a> {
     pub(super) parse_title_objects: bool,
 }
 
-struct AncestorHeading {
-    info: HeadingInfo,
-    sub_end: usize,
-    next_h: usize,
+/// Indexed metadata for one enclosing ancestor headline.
+pub(super) struct AncestorHeading {
+    pub(super) info: HeadingInfo,
+    pub(super) sub_end: usize,
+    pub(super) next_h: usize,
 }
 
 impl Leaf<'_> {
@@ -214,7 +70,9 @@ impl Leaf<'_> {
         [syms.ast_nil; STD_LEN]
     }
 
-    /// Materialize the buffer's `org-data` root node over `range`.
+    /// Materialize the buffer's `org-data` root node over `range`, returning
+    /// `Ok(None)` when the zeroth section starts with a `:PROPERTIES:` drawer
+    /// (requiring GNU's global property resolver).
     pub(super) fn org_build_org_data_node(
         &mut self,
         buffer: Value,
@@ -223,9 +81,13 @@ impl Leaf<'_> {
         syms: &OrgSyms,
         range: Range<usize>,
         children: Value,
-    ) -> R<Value> {
-        let peek_end = range.start.saturating_add(4096).min(range.end);
-        let peek = read_byte_slice(text, range.start..peek_end, None)?;
+    ) -> R<Option<Value>> {
+        let stop = self.vm.native_stop();
+        if zeroth_section_has_property_drawer(text, Some(&stop))? {
+            return Ok(None);
+        }
+        let peek_end = align_byte_ceil(text, range.start.saturating_add(4096).min(range.end));
+        let peek = read_byte_slice(text, range.start..peek_end, Some(&stop))?;
         let (cb_byte, pre_blank) = first_non_blank_in(&peek, range.start, range.end);
         let beg_c = Value::integer(mapper.char_of_byte(range.start)).map_err(Fault::Error)?;
         let end_c = Value::integer(mapper.char_of_byte(range.end)).map_err(Fault::Error)?;
@@ -242,7 +104,9 @@ impl Leaf<'_> {
         let pre_v = Value::integer(i64::try_from(pre_blank).unwrap_or(0)).map_err(Fault::Error)?;
         let file_sym = self.intern("buffer-file-name");
         let path_val = self.variable_value(file_sym)?.unwrap_or(Value::NIL);
-        Ok(self.org_make_node(syms, syms.org_data, p, &[(syms.k_pre_blank, pre_v), (syms.k_path, path_val)], children))
+        Ok(Some(self.org_make_node(
+            syms, syms.org_data, p, &[(syms.k_pre_blank, pre_v), (syms.k_path, path_val)], children,
+        )))
     }
 
     /// Materialize a GNU Org `headline` node matching `org-element-headline-parser`.
@@ -261,7 +125,7 @@ impl Leaf<'_> {
         let title_bytes = sub_slice(spec.line, spec.hl.stars.start, &spec.hl.title);
         if spec.parse_title_objects && !title_bytes.is_empty() {
             let view = SliceView::new(title_bytes, spec.hl.title.start);
-            let Some(title_objs) = self.org_parse_objects_list(view, mapper, syms, cfg, node)? else {
+            let Some(title_objs) = self.org_parse_objects_list(buffer, text, view, mapper, syms, cfg, node)? else {
                 return Ok(syms.fallback);
             };
             self.org_set_plist_prop(node, syms.k_title, title_objs)?;
@@ -574,15 +438,7 @@ impl Leaf<'_> {
         let res = self.org_synced(buffer, |index, body| {
             let len = body.len_bytes();
             let sec = index.section_range_at(byte_pos, len);
-            let mut chain = Vec::new();
-            let mut cur = sec.heading;
-            while let Some(info) = cur {
-                let sub_end = index.subtree_end(info.idx, len);
-                let next_h = index.section_range_at(info.beg, len).end;
-                chain.push(AncestorHeading { info, sub_end, next_h });
-                cur = index.parent_heading(info.idx);
-            }
-            chain.reverse();
+            let chain = collect_ancestors(index, sec.heading, len);
             let win = if sec.heading.is_some_and(|h| byte_pos <= h.line_end.min(len)) {
                 0..0
             } else {
@@ -597,8 +453,10 @@ impl Leaf<'_> {
         res
     }
 
+    /// Materialize `org-data` and a chain of ancestor headlines, returning
+    /// `(innermost_parent, own_headline)` or `Ok(None)` if fallback is needed.
     #[expect(clippy::too_many_arguments, reason = "Internal ancestor builder threads buffer, mapper, symbols, and config")]
-    fn org_build_ancestor_chain(
+    pub(super) fn org_build_ancestor_chain(
         &mut self,
         buffer: Value,
         text: &romacs_store::Text,
@@ -608,26 +466,49 @@ impl Leaf<'_> {
         cfg: &OrgPrimConfig,
         ancestors: &[AncestorHeading],
     ) -> R<Option<(Value, Value)>> {
-        let mut parent = self.org_build_org_data_node(buffer, text, mapper, syms, 0..doc_len, Value::NIL)?;
+        let Some(mut parent) = self.org_build_org_data_node(buffer, text, mapper, syms, 0..doc_len, Value::NIL)? else {
+            return Ok(None);
+        };
         let mut own_hl = Value::NIL;
         for (idx, a) in ancestors.iter().enumerate() {
-            let h = a.info;
-            let line = read_byte_slice(text, h.beg..h.line_end.min(doc_len), None)?;
-            let Some(hl) = parse_headline(&line, h.beg, &cfg.org) else {
+            let Some(node) = self.org_materialize_ancestor(buffer, text, doc_len, mapper, syms, cfg, a, parent)? else {
                 return Ok(None);
             };
-            let after = (h.line_end + 1).min(doc_len);
-            let peek = read_byte_slice(text, after..after.saturating_add(256).min(a.sub_end).min(doc_len), None)?;
-            let hl_spec = HeadlineSpec {
-                hl: &hl, line: &line, peek: &peek, after_line: after,
-                subtree_end: a.sub_end, next_heading_beg: a.next_h, parent, parse_title_objects: false,
-            };
-            parent = self.org_build_headline_node(buffer, text, mapper, syms, cfg, &hl_spec)?;
+            parent = node;
             if idx + 1 == ancestors.len() {
                 own_hl = parent;
             }
         }
         Ok(Some((parent, own_hl)))
+    }
+
+    /// Materialize a single [`AncestorHeading`] with explicit `parent`.
+    #[expect(clippy::too_many_arguments, reason = "Internal headline builder threads buffer, mapper, symbols, config, and parent")]
+    pub(super) fn org_materialize_ancestor(
+        &mut self,
+        buffer: Value,
+        text: &romacs_store::Text,
+        doc_len: usize,
+        mapper: &mut ByteCharMapper<'_>,
+        syms: &OrgSyms,
+        cfg: &OrgPrimConfig,
+        a: &AncestorHeading,
+        parent: Value,
+    ) -> R<Option<Value>> {
+        let h = a.info;
+        let line = read_byte_slice(text, h.beg..h.line_end.min(doc_len), None)?;
+        let Some(hl) = parse_headline(&line, h.beg, &cfg.org) else {
+            return Ok(None);
+        };
+        let after = (h.line_end + 1).min(doc_len);
+        let peek_end = align_byte_ceil(text, after.saturating_add(256).min(a.sub_end).min(doc_len));
+        let peek = read_byte_slice(text, after..peek_end, None)?;
+        let hl_spec = HeadlineSpec {
+            hl: &hl, line: &line, peek: &peek, after_line: after,
+            subtree_end: a.sub_end, next_heading_beg: a.next_h, parent, parse_title_objects: false,
+        };
+        let node = self.org_build_headline_node(buffer, text, mapper, syms, cfg, &hl_spec)?;
+        Ok((node != syms.fallback).then_some(node))
     }
 
     #[expect(clippy::too_many_arguments, reason = "Internal section descent threads view, mapper, symbols, config, and parent")]
@@ -655,7 +536,11 @@ impl Leaf<'_> {
         let Some(sec_node) = self.org_build_element_node(view, mapper, syms, &sec_elem, parent, Value::NIL)? else {
             return Ok(syms.fallback);
         };
-        let mut chain = element_chain_at_in(view.bytes, view.base, byte_pos, after_headline, &cfg.org);
+        let stop = self.vm.native_stop();
+        let mut poll = OrgPoll::new(Some(&stop));
+        let Ok(mut chain) = element_chain_at_in_polled(view.bytes, view.base, byte_pos, after_headline, &cfg.org, &mut poll) else {
+            return Err(self.org_handle_interrupted());
+        };
         if chain.is_empty() {
             return Ok(syms.fallback);
         }
@@ -707,6 +592,23 @@ impl Leaf<'_> {
     }
 }
 
+/// Collect enclosing ancestor headlines from outermost to `start`.
+pub(super) fn collect_ancestors(
+    index: &crate::org::Index,
+    mut cur: Option<HeadingInfo>,
+    doc_len: usize,
+) -> Vec<AncestorHeading> {
+    let mut chain = Vec::new();
+    while let Some(info) = cur {
+        let sub_end = index.subtree_end(info.idx, doc_len);
+        let next_h = index.section_range_at(info.beg, doc_len).end;
+        chain.push(AncestorHeading { info, sub_end, next_h });
+        cur = index.parent_heading(info.idx);
+    }
+    chain.reverse();
+    chain
+}
+
 fn elem_parray(mapper: &mut ByteCharMapper<'_>, syms: &OrgSyms, elem: &Element, parent: Value) -> R<[Value; STD_LEN]> {
     let mut p = [syms.ast_nil; STD_LEN];
     p[SLOT_BEGIN] = Value::integer(mapper.char_of_byte(elem.begin)).map_err(Fault::Error)?;
@@ -732,28 +634,6 @@ fn headline_first_content(text: &romacs_store::Text, spec: &HeadlineSpec<'_>) ->
         return Ok(first_non_blank_in(&full, spec.after_line, spec.subtree_end));
     }
     Ok((cb, blanks))
-}
-
-pub(super) fn sub_slice<'a>(slice: &'a [u8], base: usize, range: &Range<usize>) -> &'a [u8] {
-    if range.start < base || range.end < range.start || range.end > base + slice.len() {
-        return &[];
-    }
-    &slice[(range.start - base)..(range.end - base)]
-}
-
-pub(super) fn first_non_blank_in(bytes: &[u8], base: usize, limit: usize) -> (Option<usize>, usize) {
-    let (mut cur, mut blanks) = (0usize, 0usize);
-    let max_rel = limit.saturating_sub(base).min(bytes.len());
-    while cur < max_rel {
-        let (lend, lnext) = line_bounds(&bytes[..max_rel], cur);
-        if is_blank_line(&bytes[cur..lend]) {
-            blanks += 1;
-            cur = lnext;
-        } else {
-            return (Some(base + cur), blanks);
-        }
-    }
-    (None, blanks)
 }
 
 fn peek_has_meta(peek: &[u8]) -> bool {

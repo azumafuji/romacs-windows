@@ -7560,13 +7560,16 @@ If optional argument ROBUST is non-nil, the key will be retained even
 when the contents (children) of current element are modified.  Only
 non-robust element modifications (affecting the element properties
 other then begin/end boundaries) will invalidate the key then."
-  (let ((element (let ((org-romacs-native-engine nil)) (org-element-at-point epom)))
-        (property (if robust :robust-cache :fragile-cache)))
-    (let ((key-store (org-element-property property element)))
-      (unless (hash-table-p key-store)
-        (setq key-store (make-hash-table :test #'equal))
-        (org-element-put-property element property key-store))
-      (puthash key value key-store))))
+  (let* ((element (if (fboundp 'org-romacs-engine--resolve-cache-element)
+                      (org-romacs-engine--resolve-cache-element epom)
+                    (let ((org-romacs-native-engine nil)) (org-element-at-point epom))))
+         (property (if robust :robust-cache :fragile-cache))
+         (key-store (org-element-property property element)))
+    (unless (hash-table-p key-store)
+      (setq key-store (make-hash-table :test #'equal))
+      (org-element-put-property element property key-store))
+    (when (and (not (eq epom element)) (org-element-type epom t)) (org-element-put-property epom property key-store))
+    (puthash key value key-store)))
 
 ;;;###autoload
 (defun org-element-cache-get-key (epom key &optional default)

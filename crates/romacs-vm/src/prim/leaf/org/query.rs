@@ -4,14 +4,15 @@
 
 use std::ops::Range;
 
-use super::ast::{HeadlineSpec, OrgSyms};
-use super::{OrgPrimConfig, POLL_STRIDE, R, read_byte_slice};
+use super::ast::{AncestorHeading, HeadlineSpec, collect_ancestors};
+use super::syms::OrgSyms;
+use super::{OrgPrimConfig, POLL_STRIDE, R, align_byte_ceil, read_byte_slice};
 use crate::buffer::bulk_runs::{ByteCharMapper, ChunkControl, for_each_text_chunk};
 use crate::org::HeadingInfo;
 use crate::org::elements::parse_headline;
 use crate::prim::{Fault, Leaf};
 use crate::regexp::{StringMatcher, Translation};
-use crate::{Value, data};
+use crate::{HashMap, Value, data};
 
 struct RawHeading {
     idx: usize,
@@ -21,17 +22,27 @@ struct RawHeading {
 }
 
 struct ResolvedHeading {
+    idx: usize,
     beg: usize,
     end: usize,
     level: u8,
     line_end: usize,
     next_heading_beg: usize,
+    parent_idx: Option<usize>,
+}
+
+struct ResolvedBatch {
+    items: Vec<ResolvedHeading>,
+    seed_ancestors: Vec<AncestorHeading>,
+    extra_ancestors: HashMap<usize, (AncestorHeading, Option<usize>)>,
 }
 
 impl Leaf<'_> {
     /// Query headlines in `[beg, end)` via `TextBody.org`, optionally filtering
     /// headline lines in Rust with `filter_str` and returning either positions
-    /// `((BEG END LEVEL LINE-END) ...)` or Org `headline` AST nodes.
+    /// `((BEG END LEVEL LINE-END) ...)` or Org `headline` AST nodes (with real
+    /// `:parent` ancestry up to `org-data`, or `'fallback` when zeroth section
+    /// has a `:PROPERTIES:` drawer).
     pub(crate) fn org_headlines(
         &mut self,
         beg: Value,
@@ -47,13 +58,14 @@ impl Leaf<'_> {
         let cfg = if nodes_mode { Some(self.org_decode_config(config, false)?) } else { None };
         let (beg_b, end_b, store_text, doc_len) = self.org_query_bounds(buffer, beg, end)?;
         let mut matcher = self.org_build_headline_matcher(filter_str)?;
+        let filtered = matcher.is_some();
         let raw = self.org_collect_headings(buffer, beg_b..end_b, doc_len)?;
         let kept_idx = self.org_filter_headings(&store_text, &raw, matcher.as_mut(), limit)?;
-        let resolved = self.org_resolve_kept_headings(buffer, &raw, &kept_idx, doc_len)?;
+        let resolved = self.org_resolve_kept_headings(buffer, &raw, &kept_idx, doc_len, nodes_mode, filtered)?;
         if let Some(cfg_ref) = cfg.as_ref() {
-            self.org_materialize_nodes_from(buffer, &store_text, doc_len, &resolved, cfg_ref)
+            self.org_materialize_nodes_from(buffer, &store_text, doc_len, &resolved, filtered, cfg_ref)
         } else {
-            self.org_materialize_positions_from(&store_text, &resolved)
+            self.org_materialize_positions_from(&store_text, &resolved.items)
         }
     }
 
@@ -229,14 +241,22 @@ impl Leaf<'_> {
         raw: &[RawHeading],
         kept: &[usize],
         doc_len: usize,
-    ) -> R<Vec<ResolvedHeading>> {
+        need_ancestors: bool,
+        filtered: bool,
+    ) -> R<ResolvedBatch> {
         if kept.is_empty() {
-            return Ok(Vec::new());
+            return Ok(ResolvedBatch { items: Vec::new(), seed_ancestors: Vec::new(), extra_ancestors: HashMap::default() });
         }
         let stop = self.vm.native_stop();
         let mut quit_hit = false;
-        let resolved = self.org_synced(buffer, |index, _| {
-            let mut out = Vec::with_capacity(kept.len());
+        let batch = self.org_synced(buffer, |index, _| {
+            let mut items = Vec::with_capacity(kept.len());
+            let mut extra_ancestors: HashMap<usize, (AncestorHeading, Option<usize>)> = HashMap::default();
+            let seed_ancestors = if need_ancestors && !filtered {
+                collect_ancestors(index, index.parent_heading(raw[kept[0]].idx), doc_len)
+            } else {
+                Vec::new()
+            };
             for (i, &ri) in kept.iter().enumerate() {
                 if i != 0 && i.is_multiple_of(POLL_STRIDE) && stop.due() {
                     quit_hit = true;
@@ -248,14 +268,21 @@ impl Leaf<'_> {
                     || index.section_range_at(h.beg, doc_len).end,
                     |n| n.beg,
                 );
-                out.push(ResolvedHeading { beg: h.beg, end, level: h.level, line_end: h.line_end, next_heading_beg });
+                let parent_idx = if need_ancestors && filtered {
+                    record_filtered_ancestors(index, h.idx, doc_len, &mut extra_ancestors)
+                } else {
+                    None
+                };
+                items.push(ResolvedHeading {
+                    idx: h.idx, beg: h.beg, end, level: h.level, line_end: h.line_end, next_heading_beg, parent_idx,
+                });
             }
-            Ok((out, 0..0))
+            Ok((ResolvedBatch { items, seed_ancestors, extra_ancestors }, 0..0))
         })?;
         if quit_hit {
             self.vm.native_poll()?;
         }
-        Ok(resolved)
+        Ok(batch)
     }
 
     fn org_materialize_positions_from(
@@ -283,37 +310,166 @@ impl Leaf<'_> {
         buffer: Value,
         text: &romacs_store::Text,
         doc_len: usize,
-        resolved: &[ResolvedHeading],
+        batch: &ResolvedBatch,
+        filtered: bool,
         cfg: &OrgPrimConfig,
     ) -> R<Value> {
         let syms = OrgSyms::resolve(self);
         let mut mapper = ByteCharMapper::new(text);
-        let mut nodes = Vec::with_capacity(resolved.len());
-        for (i, h) in resolved.iter().enumerate() {
+        let Some(org_data) = self.org_build_org_data_node(buffer, text, &mut mapper, &syms, 0..doc_len, Value::NIL)? else {
+            return Ok(syms.fallback);
+        };
+        if batch.items.is_empty() {
+            return Ok(Value::NIL);
+        }
+        if filtered {
+            self.org_materialize_filtered_nodes(buffer, text, doc_len, batch, org_data, &mut mapper, &syms, cfg)
+        } else {
+            self.org_materialize_stacked_nodes(buffer, text, doc_len, batch, org_data, &mut mapper, &syms, cfg)
+        }
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "Internal stacked-ancestry materializer threads buffer, text, doc_len, batch, root, mapper, syms, cfg")]
+    fn org_materialize_stacked_nodes(
+        &mut self,
+        buffer: Value,
+        text: &romacs_store::Text,
+        doc_len: usize,
+        batch: &ResolvedBatch,
+        org_data: Value,
+        mapper: &mut ByteCharMapper<'_>,
+        syms: &OrgSyms,
+        cfg: &OrgPrimConfig,
+    ) -> R<Value> {
+        let mut stack: Vec<(u8, Value)> = Vec::with_capacity(batch.seed_ancestors.len() + 8);
+        let mut cur_parent = org_data;
+        for a in &batch.seed_ancestors {
+            let Some(node) = self.org_materialize_ancestor(buffer, text, doc_len, mapper, syms, cfg, a, cur_parent)? else {
+                return Ok(syms.fallback);
+            };
+            stack.push((a.info.level, node));
+            cur_parent = node;
+        }
+        let mut nodes = Vec::with_capacity(batch.items.len());
+        for (i, h) in batch.items.iter().enumerate() {
             if i != 0 && i.is_multiple_of(POLL_STRIDE) {
                 self.vm.native_poll()?;
             }
-            let line = read_byte_slice(text, h.beg..h.line_end, None)?;
-            let Some(hl) = parse_headline(&line, h.beg, &cfg.org) else {
+            while stack.last().is_some_and(|&(lvl, _)| lvl >= h.level) {
+                stack.pop();
+            }
+            let parent = stack.last().map_or(org_data, |&(_, p)| p);
+            let Some(node) = self.org_build_resolved_headline(buffer, text, doc_len, mapper, syms, cfg, h, parent)? else {
                 continue;
             };
-            let after_line = (h.line_end + 1).min(doc_len);
-            let look_end = after_line.saturating_add(256).min(h.end).min(doc_len);
-            let peek = read_byte_slice(text, after_line..look_end, None)?;
-            let spec = HeadlineSpec {
-                hl: &hl,
-                line: &line,
-                peek: &peek,
-                after_line,
-                subtree_end: h.end,
-                next_heading_beg: h.next_heading_beg,
-                parent: Value::NIL,
-                parse_title_objects: false,
-            };
-            let node = self.org_build_headline_node(buffer, text, &mut mapper, &syms, cfg, &spec)?;
+            stack.push((h.level, node));
             nodes.push(node);
         }
         Ok(nodes.into_iter().rev().fold(Value::NIL, |acc, v| self.cons(v, acc)))
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "Internal filtered-ancestry materializer threads buffer, text, doc_len, batch, root, mapper, syms, cfg")]
+    fn org_materialize_filtered_nodes(
+        &mut self,
+        buffer: Value,
+        text: &romacs_store::Text,
+        doc_len: usize,
+        batch: &ResolvedBatch,
+        org_data: Value,
+        mapper: &mut ByteCharMapper<'_>,
+        syms: &OrgSyms,
+        cfg: &OrgPrimConfig,
+    ) -> R<Value> {
+        let mut built: HashMap<usize, Value> = HashMap::default();
+        let mut nodes = Vec::with_capacity(batch.items.len());
+        for (i, h) in batch.items.iter().enumerate() {
+            if i != 0 && i.is_multiple_of(POLL_STRIDE) {
+                self.vm.native_poll()?;
+            }
+            let parent = match h.parent_idx {
+                None => org_data,
+                Some(pidx) => {
+                    let Some(p) = self.org_resolve_cached_ancestor(
+                        buffer, text, doc_len, pidx, &batch.extra_ancestors, org_data, mapper, syms, cfg, &mut built,
+                    )? else {
+                        return Ok(syms.fallback);
+                    };
+                    p
+                }
+            };
+            let Some(node) = self.org_build_resolved_headline(buffer, text, doc_len, mapper, syms, cfg, h, parent)? else {
+                continue;
+            };
+            built.insert(h.idx, node);
+            nodes.push(node);
+        }
+        Ok(nodes.into_iter().rev().fold(Value::NIL, |acc, v| self.cons(v, acc)))
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "Iterative memoized ancestor resolver threads buffer, text, map, root, mapper, syms, cfg, cache")]
+    fn org_resolve_cached_ancestor(
+        &mut self,
+        buffer: Value,
+        text: &romacs_store::Text,
+        doc_len: usize,
+        target_idx: usize,
+        extra: &HashMap<usize, (AncestorHeading, Option<usize>)>,
+        org_data: Value,
+        mapper: &mut ByteCharMapper<'_>,
+        syms: &OrgSyms,
+        cfg: &OrgPrimConfig,
+        built: &mut HashMap<usize, Value>,
+    ) -> R<Option<Value>> {
+        if let Some(&v) = built.get(&target_idx) {
+            return Ok(Some(v));
+        }
+        let mut chain = Vec::new();
+        let mut cur = Some(target_idx);
+        let mut base_parent = org_data;
+        while let Some(id) = cur {
+            if let Some(&v) = built.get(&id) {
+                base_parent = v;
+                break;
+            }
+            let Some((_, pidx)) = extra.get(&id) else { break };
+            chain.push(id);
+            cur = *pidx;
+        }
+        for id in chain.into_iter().rev() {
+            let (anc, _) = &extra[&id];
+            let Some(node) = self.org_materialize_ancestor(buffer, text, doc_len, mapper, syms, cfg, anc, base_parent)? else {
+                return Ok(None);
+            };
+            built.insert(id, node);
+            base_parent = node;
+        }
+        Ok(Some(base_parent))
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "Internal headline node helper threads buffer, text, doc_len, mapper, syms, cfg, h, parent")]
+    fn org_build_resolved_headline(
+        &mut self,
+        buffer: Value,
+        text: &romacs_store::Text,
+        doc_len: usize,
+        mapper: &mut ByteCharMapper<'_>,
+        syms: &OrgSyms,
+        cfg: &OrgPrimConfig,
+        h: &ResolvedHeading,
+        parent: Value,
+    ) -> R<Option<Value>> {
+        let line = read_byte_slice(text, h.beg..h.line_end, None)?;
+        let Some(hl) = parse_headline(&line, h.beg, &cfg.org) else {
+            return Ok(None);
+        };
+        let after_line = (h.line_end + 1).min(doc_len);
+        let look_end = align_byte_ceil(text, after_line.saturating_add(256).min(h.end).min(doc_len));
+        let peek = read_byte_slice(text, after_line..look_end, None)?;
+        let spec = HeadlineSpec {
+            hl: &hl, line: &line, peek: &peek, after_line,
+            subtree_end: h.end, next_heading_beg: h.next_heading_beg, parent, parse_title_objects: false,
+        };
+        Ok(Some(self.org_build_headline_node(buffer, text, mapper, syms, cfg, &spec)?))
     }
 
     fn heading_tuple_opt(&mut self, mapper: &mut ByteCharMapper<'_>, item: Option<(HeadingInfo, usize)>) -> R<Value> {
@@ -326,6 +482,28 @@ impl Leaf<'_> {
         let le = Value::integer(mapper.char_of_byte(h.line_end)).map_err(Fault::Error)?;
         Ok(self.list(&[b, e, lvl, le]))
     }
+}
+
+fn record_filtered_ancestors(
+    index: &crate::org::Index,
+    heading_idx: usize,
+    doc_len: usize,
+    extra: &mut HashMap<usize, (AncestorHeading, Option<usize>)>,
+) -> Option<usize> {
+    let first_parent = index.parent_heading(heading_idx)?;
+    let first_idx = first_parent.idx;
+    let mut cur = Some(first_parent);
+    while let Some(info) = cur {
+        if extra.contains_key(&info.idx) {
+            break;
+        }
+        let parent = index.parent_heading(info.idx);
+        let sub_end = index.subtree_end(info.idx, doc_len);
+        let next_h = index.section_range_at(info.beg, doc_len).end;
+        extra.insert(info.idx, (AncestorHeading { info, sub_end, next_h }, parent.map(|p| p.idx)));
+        cur = parent;
+    }
+    Some(first_idx)
 }
 
 fn decode_max_count(max_count: Value) -> R<Option<usize>> {

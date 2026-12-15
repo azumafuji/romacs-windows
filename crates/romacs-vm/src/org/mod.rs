@@ -7,25 +7,58 @@
 
 pub(crate) mod elements;
 pub(crate) mod fontify;
+pub(crate) mod fontify_runs;
 pub(crate) mod index;
+mod index_scan;
 pub(crate) mod objects;
+mod objects_scan;
 pub(crate) mod scanner;
+pub(crate) mod scanner_cache;
+mod scanner_lists;
 
 #[cfg(test)]
 mod org_tests;
 
-pub(crate) use fontify::{FaceKind, LinkSpan, OrgRun, RunFlags, fontify_runs_in};
+pub(crate) use fontify::fontify_runs_in_polled;
+pub(crate) use fontify_runs::{FaceKind, LinkSpan, OrgRun, RunFlags, SrcBlockSpan};
 pub(crate) use index::{HeadingInfo, Index};
 #[cfg(test)]
-pub(crate) use fontify::fontify_runs;
-#[cfg(test)]
 pub(crate) use elements::{CheckboxState, ElementKind, GreaterBlockKind, IndexedBlockKind, ListKind};
+#[cfg(test)]
+pub(crate) use fontify::fontify_runs;
 #[cfg(test)]
 pub(crate) use index::{Anchor, OrgSummary};
 #[cfg(test)]
 pub(crate) use objects::{EmphasisKind, LinkKind, ObjectKind, TimestampKind, object_at, parse_objects};
 #[cfg(test)]
 pub(crate) use scanner::{element_at, element_chain_at, parse_elements, parse_section};
+
+/// Returned by pure Org scanners when a pending quit (`C-g`) interrupts a scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OrgInterrupted;
+
+/// Periodic `NativeStop` checker for pure Org scanner loops (stride 256).
+#[derive(Clone, Copy)]
+pub(crate) struct OrgPoll<'a> {
+    stop: Option<&'a crate::quit::NativeStop>,
+    steps: u32,
+}
+
+impl<'a> OrgPoll<'a> {
+    #[inline]
+    pub(crate) const fn new(stop: Option<&'a crate::quit::NativeStop>) -> Self {
+        Self { stop, steps: 0 }
+    }
+
+    #[inline]
+    pub(crate) fn tick(&mut self) -> Result<(), OrgInterrupted> {
+        self.steps = self.steps.wrapping_add(1);
+        if self.steps.is_multiple_of(256) && self.stop.is_some_and(crate::quit::NativeStop::due) {
+            return Err(OrgInterrupted);
+        }
+        Ok(())
+    }
+}
 
 /// Fontification toggle bitflags read once from buffer-local Lisp variables.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

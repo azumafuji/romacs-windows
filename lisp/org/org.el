@@ -100,6 +100,7 @@
 (require 'org-table)
 (require 'org-fold)
 (require 'org-romacs-engine nil t)
+(defvar org-romacs-engine--read-only-cache-map)
 (require 'org-cycle)
 (defalias 'org-global-cycle #'org-cycle-global)
 (defalias 'org-overview #'org-cycle-overview)
@@ -11497,6 +11498,7 @@ headlines matching this string."
 			       (or (buffer-file-name (buffer-base-buffer))
 				   (buffer-name (buffer-base-buffer)))))))
 	 (org-map-continue-from nil)
+         (org-romacs-engine--read-only-cache-map t)
          tags-list rtn rtn1 level category txt
 	 todo marker priority
 	 ts-date ts-date-type ts-date-pair)

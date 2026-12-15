@@ -8,7 +8,11 @@ mod fontify;
 mod objects;
 mod parse;
 mod query;
+mod syms;
 mod window;
+
+#[cfg(test)]
+mod org_prim_tests;
 
 use std::ops::Range;
 
@@ -21,6 +25,7 @@ use crate::org::{self, FaceKind, FontifyOptions};
 use crate::store_val::store_key;
 
 pub(super) type R<T> = std::result::Result<T, Fault>;
+type SyncSplit<T> = (T, Option<Range<usize>>, Option<Range<usize>>);
 
 /// Stride between `native_poll()` checks in node/run allocation loops.
 pub(super) const POLL_STRIDE: usize = 256;
@@ -36,17 +41,77 @@ pub(super) struct OrgPrimConfig {
     pub(super) link_abbrevs: Vec<(String, String)>,
 }
 
+/// Floor `pos` down to the nearest character boundary in `text` (O(1) for ASCII).
+#[inline]
+pub(super) fn align_byte_floor(text: &romacs_store::Text, pos: usize) -> usize {
+    let mut p = pos.min(text.len_bytes());
+    if text.is_ascii() {
+        return p;
+    }
+    while p > 0 && !text.is_boundary(p) {
+        p -= 1;
+    }
+    p
+}
+
+/// Ceil `pos` up to the nearest character boundary in `text` (O(1) for ASCII).
+#[inline]
+pub(super) fn align_byte_ceil(text: &romacs_store::Text, pos: usize) -> usize {
+    let len = text.len_bytes();
+    let mut p = pos.min(len);
+    if text.is_ascii() {
+        return p;
+    }
+    while p < len && !text.is_boundary(p) {
+        p += 1;
+    }
+    p
+}
+
 impl Leaf<'_> {
     /// Sync `TextBody.org` on multibyte `buffer` using zero-copy chunk streaming,
-    /// invoke `f(&index, body)` to produce `(result, written_byte_range)`, and
-    /// drop `'fontified` on any out-of-window damaged ranges.
+    /// run `f(&index, body)`, and drain all pending unfontify damage.
     pub(super) fn org_synced<T>(
         &mut self,
         buffer: Value,
         f: impl FnOnce(&org::Index, &crate::text::TextBody) -> R<(T, Range<usize>)>,
     ) -> R<T> {
+        let (res, left, right) = self.org_sync_inner(buffer, false, f)?;
+        if let Some(r) = left {
+            self.org_unfontify(buffer, r)?;
+        }
+        if let Some(r) = right {
+            self.org_unfontify(buffer, r)?;
+        }
+        Ok(res)
+    }
+
+    /// Sync `TextBody.org` for fontification planning: unfontify damage outside
+    /// the planned write range immediately, and keep damage inside `write_range`
+    /// pending on `Index` until each chunk's `write_silent_prop_runs` commits.
+    pub(super) fn org_synced_for_fontify<T>(
+        &mut self,
+        buffer: Value,
+        f: impl FnOnce(&org::Index, &crate::text::TextBody) -> R<(T, Range<usize>)>,
+    ) -> R<T> {
+        let (res, left, right) = self.org_sync_inner(buffer, true, f)?;
+        if let Some(r) = left {
+            self.org_unfontify(buffer, r)?;
+        }
+        if let Some(r) = right {
+            self.org_unfontify(buffer, r)?;
+        }
+        Ok(res)
+    }
+
+    fn org_sync_inner<T>(
+        &mut self,
+        buffer: Value,
+        retain_written: bool,
+        f: impl FnOnce(&org::Index, &crate::text::TextBody) -> R<(T, Range<usize>)>,
+    ) -> R<SyncSplit<T>> {
         let stop = self.vm.native_stop();
-        let (result, changed, written) = {
+        let (result, left, right) = {
             let Some(data::Object::Buffer(body)) = self.vm.object_if(buffer) else {
                 return Err(Fault::Error("romacs-org: multibyte buffer required".into()));
             };
@@ -56,31 +121,41 @@ impl Leaf<'_> {
             let text = body.store_text();
             let mut quit_hit = false;
             let changed = index.sync(len_bytes, &mut |range, visit| {
-                if quit_hit {
+                if quit_hit || range.start >= range.end {
                     return;
                 }
-                let res = for_each_text_chunk(text, range, Some(&stop), |_, bytes| {
-                    if visit(bytes) { ChunkControl::Continue } else { ChunkControl::Stop }
+                let aligned = align_byte_floor(text, range.start)..align_byte_ceil(text, range.end);
+                let res = for_each_text_chunk(text, aligned, Some(&stop), |chunk_start, bytes| {
+                    let s = range.start.saturating_sub(chunk_start).min(bytes.len());
+                    let e = range.end.saturating_sub(chunk_start).min(bytes.len());
+                    if s < e && !visit(&bytes[s..e]) {
+                        ChunkControl::Stop
+                    } else {
+                        ChunkControl::Continue
+                    }
                 });
                 if res == Err(ChunkVisitError::Quit) {
                     quit_hit = true;
                 }
             });
             if quit_hit {
-                *index = org::Index::default();
+                index.mark_sync_interrupted(was_built, len_bytes);
                 drop(index);
                 self.vm.native_poll()?;
                 return Err(Fault::Error("romacs-org: interrupted during index sync".into()));
             }
-            let damage = changed.filter(|_| was_built);
+            if was_built && let Some(d) = changed {
+                index.note_pending_unfontify(d);
+            }
             let (res, written) = f(&index, body)?;
-            (res, damage, written)
+            let (l, r) = if retain_written {
+                index.split_pending_unfontify_outside(written)
+            } else {
+                (index.take_pending_unfontify(), None)
+            };
+            (res, l, r)
         };
-        if let Some(d) = changed {
-            self.org_unfontify(buffer, d.start..d.end.min(written.start))?;
-            self.org_unfontify(buffer, d.start.max(written.end)..d.end)?;
-        }
-        Ok(result)
+        Ok((result, left, right))
     }
 
     /// Drop JIT Lock's `'fontified` mark over a byte range outside the window
@@ -147,6 +222,14 @@ impl Leaf<'_> {
         };
         let off = usize::try_from((char_pos - 1).max(0)).unwrap_or(0).min(body.len_chars());
         body.byte_of_char(CharOffset(off)).map(|b| b.0).map_err(Fault::Error)
+    }
+
+    /// Poll `native_poll()` when a pure scanner reports [`org::OrgInterrupted`].
+    pub(super) fn org_handle_interrupted(&mut self) -> Fault {
+        if let Err(f) = self.vm.native_poll() {
+            return f;
+        }
+        Fault::Error("romacs-org: interrupted".into())
     }
 
     /// Decode `CONFIG` vector or `nil` into [`OrgPrimConfig`].

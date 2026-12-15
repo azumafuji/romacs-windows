@@ -1,157 +1,22 @@
-//! Single-pass Org-mode fontifier emitting ascending, disjoint [`OrgRun`]s
-//! and [`SrcBlockSpan`]s by reusing [`super::scanner`] and [`super::objects`].
+//! Single-pass iterative Org-mode fontifier emitting ascending, disjoint
+//! [`OrgRun`]s and [`SrcBlockSpan`]s with O(1) Rust stack depth and `C-g`
+//! responsiveness by reusing [`super::scanner`] and [`super::objects`].
 #![forbid(unsafe_code)]
 
 use std::ops::Range;
 
-use super::Config;
 use super::elements::{
     AffiliatedKeyword, Element, ElementKind, GreaterBlockKind, HeadlineData, ListItem, PlanningData,
     is_blank_line, line_bounds, skip_indent,
 };
-use super::objects::{EmphasisKind, LinkKind, Object, ObjectKind, parse_objects};
-use super::scanner::{parse_elements, parse_elements_in, starts_new_element};
-
-/// Org font-lock face identifier mapped to GNU Emacs Org face symbols by Wave 2.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum FaceKind {
-    Level(u8), Hide, Todo, Done, Priority, Tag, SpecialKeyword,
-    Bold, Italic, Underline, Code, Verbatim, StrikeThrough, Link,
-    BlockBeginLine, BlockEndLine, Block, Quote, Verse, Comment, Drawer,
-    PropertyValue, MetaLine, DocumentInfoKeyword, DocumentTitle, DocumentInfo,
-    Table, Checkbox, CheckboxStatisticsTodo, CheckboxStatisticsDone,
-    Footnote, Date, Macro, Target, LatexAndRelated, Cite, ListDt,
-    HeadlineDone, HeadlineTodo,
-}
-
-const FACE_NAMES: [&str; 46] = [
-    "org-level-1", "org-level-2", "org-level-3", "org-level-4",
-    "org-level-5", "org-level-6", "org-level-7", "org-level-8",
-    "org-hide", "org-todo", "org-done", "org-priority", "org-tag", "org-special-keyword",
-    "bold", "italic", "underline", "org-code", "org-verbatim", "org-strike-through", "org-link",
-    "org-block-begin-line", "org-block-end-line", "org-block", "org-quote", "org-verse",
-    "font-lock-comment-face", "org-drawer", "org-property-value", "org-meta-line",
-    "org-document-info-keyword", "org-document-title", "org-document-info", "org-table",
-    "org-checkbox", "org-checkbox-statistics-todo", "org-checkbox-statistics-done",
-    "org-footnote", "org-date", "org-macro", "org-target", "org-latex-and-related",
-    "org-cite", "org-list-dt", "org-headline-done", "org-headline-todo",
-];
-
-impl FaceKind {
-    /// Every distinct [`FaceKind`], in canonical index order.
-    pub(crate) const ALL: [Self; 46] = [
-        Self::Level(1), Self::Level(2), Self::Level(3), Self::Level(4),
-        Self::Level(5), Self::Level(6), Self::Level(7), Self::Level(8),
-        Self::Hide, Self::Todo, Self::Done, Self::Priority, Self::Tag, Self::SpecialKeyword,
-        Self::Bold, Self::Italic, Self::Underline, Self::Code, Self::Verbatim, Self::StrikeThrough, Self::Link,
-        Self::BlockBeginLine, Self::BlockEndLine, Self::Block, Self::Quote, Self::Verse,
-        Self::Comment, Self::Drawer, Self::PropertyValue, Self::MetaLine,
-        Self::DocumentInfoKeyword, Self::DocumentTitle, Self::DocumentInfo, Self::Table,
-        Self::Checkbox, Self::CheckboxStatisticsTodo, Self::CheckboxStatisticsDone,
-        Self::Footnote, Self::Date, Self::Macro, Self::Target, Self::LatexAndRelated,
-        Self::Cite, Self::ListDt, Self::HeadlineDone, Self::HeadlineTodo,
-    ];
-
-    /// Canonical table index matching [`Self::ALL`].
-    #[inline]
-    pub(crate) const fn index(self) -> usize {
-        match self {
-            Self::Level(1) => 0, Self::Level(2) => 1, Self::Level(3) => 2, Self::Level(4) => 3,
-            Self::Level(5) => 4, Self::Level(6) => 5, Self::Level(7) => 6, Self::Level(_) => 7,
-            Self::Hide => 8, Self::Todo => 9, Self::Done => 10, Self::Priority => 11,
-            Self::Tag => 12, Self::SpecialKeyword => 13, Self::Bold => 14, Self::Italic => 15,
-            Self::Underline => 16, Self::Code => 17, Self::Verbatim => 18, Self::StrikeThrough => 19,
-            Self::Link => 20, Self::BlockBeginLine => 21, Self::BlockEndLine => 22, Self::Block => 23,
-            Self::Quote => 24, Self::Verse => 25, Self::Comment => 26, Self::Drawer => 27,
-            Self::PropertyValue => 28, Self::MetaLine => 29, Self::DocumentInfoKeyword => 30,
-            Self::DocumentTitle => 31, Self::DocumentInfo => 32, Self::Table => 33,
-            Self::Checkbox => 34, Self::CheckboxStatisticsTodo => 35, Self::CheckboxStatisticsDone => 36,
-            Self::Footnote => 37, Self::Date => 38, Self::Macro => 39, Self::Target => 40,
-            Self::LatexAndRelated => 41, Self::Cite => 42, Self::ListDt => 43,
-            Self::HeadlineDone => 44, Self::HeadlineTodo => 45,
-        }
-    }
-
-    /// Wrap headline star level to `org-level-1..8`.
-    #[inline]
-    pub(crate) const fn heading_level(level: u8) -> Self {
-        let wrapped = if level == 0 { 1 } else { ((level - 1) % 8) + 1 };
-        Self::Level(wrapped)
-    }
-
-    /// GNU Emacs Org face symbol name for this kind.
-    #[inline]
-    pub(crate) const fn name(self) -> &'static str {
-        FACE_NAMES[self.index()]
-    }
-}
-
-/// Text-property flags attached to an [`OrgRun`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct RunFlags(u8);
-
-impl RunFlags {
-    pub(crate) const NONE: Self = Self(0);
-    pub(crate) const INVISIBLE_ORG_LINK: Self = Self(1 << 0);
-    pub(crate) const ORG_EMPHASIS: Self = Self(1 << 1);
-    pub(crate) const FONT_LOCK_MULTILINE: Self = Self(1 << 2);
-    pub(crate) const INVISIBLE_EMPHASIS: Self = Self(1 << 3);
-    pub(crate) const MOUSE_CLICKABLE: Self = Self(1 << 4);
-    pub(crate) const FOOTNOTE_REF: Self = Self(1 << 5);
-    pub(crate) const FOOTNOTE_DEF: Self = Self(1 << 6);
-
-    #[inline]
-    pub(crate) const fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    #[inline]
-    pub(crate) const fn contains(self, flag: Self) -> bool {
-        (self.0 & flag.0) == flag.0
-    }
-}
-
-/// A single disjoint fontified byte range in an Org buffer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct OrgRun {
-    pub(crate) start: usize,
-    pub(crate) end: usize,
-    pub(crate) face: FaceKind,
-    pub(crate) faces: [FaceKind; 4],
-    pub(crate) face_len: u8,
-    pub(crate) flags: RunFlags,
-    pub(crate) link_idx: u32,
-}
-
-impl OrgRun {
-    #[inline]
-    pub(crate) fn face_slice(&self) -> &[FaceKind] {
-        &self.faces[..usize::from(self.face_len)]
-    }
-}
-
-/// Metadata for a fontified link span (indexed by [`OrgRun::link_idx`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct LinkSpan {
-    pub(crate) raw: Range<usize>,
-    pub(crate) kind: LinkKind,
-}
-
-/// Source code block span emitted for `romacs-treesit-code` native fontification.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SrcBlockSpan {
-    pub(crate) lang: Range<usize>,
-    pub(crate) body: Range<usize>,
-    pub(crate) preserve_indent: bool,
-}
-
-/// Complete fontification result for a window of Org text.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct FontifyResult {
-    pub(crate) runs: Vec<OrgRun>,
-    pub(crate) src_blocks: Vec<SrcBlockSpan>,
-    pub(crate) links: Vec<LinkSpan>,
-}
+use super::fontify_runs::{
+    FaceKind, FontifyResult, LinkSpan, NO_LINK, RawSpan, RunFlags, SrcBlockSpan, coalesce_ordered,
+    flatten_overlapping,
+};
+use super::objects::{EmphasisKind, LinkKind, Object, ObjectKind, parse_objects_polled};
+use super::scanner::{parse_elements_in_range, starts_new_element};
+use super::scanner_cache::ScanCache;
+use super::{Config, OrgInterrupted, OrgPoll};
 
 /// Fontify `bytes` (whose byte 0 is buffer offset `base`), clipping emitted
 /// runs to `clip` (`clip.start..clip.end` in buffer byte coordinates).
@@ -162,56 +27,59 @@ pub(crate) fn fontify_runs(
     clip: Range<usize>,
     cfg: &Config,
 ) -> FontifyResult {
-    fontify_runs_in(bytes, base, clip, false, cfg)
+    let mut poll = OrgPoll::new(None);
+    fontify_runs_in_polled(bytes, base, clip, false, cfg, &mut poll)
+        .expect("unstopped poll cannot interrupt")
 }
 
-/// Fontify `bytes` starting with explicit `after_headline` state (so chunks
-/// beginning on a planning line right after a headline fontify identically).
-pub(crate) fn fontify_runs_in(
+/// Fontify `bytes` starting with explicit `after_headline` state and polling
+/// `poll` for `C-g` across elements, objects, and run flattening.
+pub(crate) fn fontify_runs_in_polled(
     bytes: &[u8],
     base: usize,
     clip: Range<usize>,
     after_headline: bool,
     cfg: &Config,
-) -> FontifyResult {
+    poll: &mut OrgPoll<'_>,
+) -> Result<FontifyResult, OrgInterrupted> {
     if clip.start >= clip.end || bytes.is_empty() {
-        return FontifyResult::default();
+        return Ok(FontifyResult::default());
     }
-    let elements = parse_elements_in(bytes, base, after_headline, cfg);
     let mut ctx = EmitCtx {
         bytes,
         base,
         clip,
         cfg,
-        spans: Vec::with_capacity(elements.len() * 3),
+        cache: ScanCache::default(),
+        poll,
+        work: Vec::with_capacity(64),
+        spans: Vec::with_capacity(64),
         src_blocks: Vec::new(),
         links: Vec::new(),
         has_overlap: false,
         last_end: 0,
     };
-    for elem in &elements {
-        ctx.emit_element(elem, 0);
-    }
+    ctx.work.push(FontifyWork::Range { range: base..(base + bytes.len()), depth: 0, after_headline });
+    ctx.run_worklist()?;
     ctx.finish()
 }
 
-const NO_LINK: u32 = u32::MAX;
-
-#[derive(Clone, Copy)]
-struct RawSpan {
-    start: usize,
-    end: usize,
-    depth: u16,
-    face: FaceKind,
-    flags: RunFlags,
-    link_idx: u32,
+enum FontifyWork {
+    Range { range: Range<usize>, depth: u16, after_headline: bool },
+    Elem { elem: Element, depth: u16 },
+    ListItem { item: ListItem, depth: u16 },
+    ItemBody { range: Range<usize>, depth: u16 },
+    Span { range: Range<usize>, depth: u16, face: FaceKind, flags: RunFlags },
 }
 
-struct EmitCtx<'a> {
+struct EmitCtx<'a, 'p, 's> {
     bytes: &'a [u8],
     base: usize,
     clip: Range<usize>,
     cfg: &'a Config,
+    cache: ScanCache,
+    poll: &'p mut OrgPoll<'s>,
+    work: Vec<FontifyWork>,
     spans: Vec<RawSpan>,
     src_blocks: Vec<SrcBlockSpan>,
     links: Vec<LinkSpan>,
@@ -219,7 +87,43 @@ struct EmitCtx<'a> {
     last_end: usize,
 }
 
-impl EmitCtx<'_> {
+impl EmitCtx<'_, '_, '_> {
+    fn run_worklist(&mut self) -> Result<(), OrgInterrupted> {
+        while let Some(item) = self.work.pop() {
+            self.poll.tick()?;
+            match item {
+                FontifyWork::Range { range, depth, after_headline } => {
+                    self.expand_range(range, depth, after_headline)?;
+                }
+                FontifyWork::Elem { elem, depth } => self.emit_element(elem, depth)?,
+                FontifyWork::ListItem { item, depth } => self.emit_list_item(item, depth),
+                FontifyWork::ItemBody { range, depth } => self.emit_item_body(range, depth)?,
+                FontifyWork::Span { range, depth, face, flags } => self.push(range, depth, face, flags),
+            }
+        }
+        Ok(())
+    }
+
+    fn expand_range(&mut self, range: Range<usize>, depth: u16, after_headline: bool) -> Result<(), OrgInterrupted> {
+        if range.start >= range.end
+            || range.start < self.base
+            || range.end > self.base + self.bytes.len()
+            || range.end <= self.clip.start
+            || range.start >= self.clip.end
+        {
+            return Ok(());
+        }
+        let rel = (range.start - self.base)..(range.end - self.base);
+        let elems = parse_elements_in_range(
+            self.bytes, self.base, rel, after_headline, self.cfg, &mut self.cache, self.poll,
+        )?;
+        self.work.reserve(elems.len());
+        for elem in elems.into_iter().rev() {
+            self.work.push(FontifyWork::Elem { elem, depth });
+        }
+        Ok(())
+    }
+
     #[inline]
     fn push(&mut self, range: Range<usize>, depth: u16, face: FaceKind, flags: RunFlags) {
         self.push_linked(range, depth, face, flags, NO_LINK);
@@ -239,53 +143,50 @@ impl EmitCtx<'_> {
         self.spans.push(RawSpan { start, end, depth, face, flags, link_idx });
     }
 
-    fn emit_element(&mut self, elem: &Element, depth: u16) {
+    fn emit_element(&mut self, elem: Element, depth: u16) -> Result<(), OrgInterrupted> {
         if elem.end <= self.clip.start || elem.begin >= self.clip.end {
-            return;
+            return Ok(());
         }
         for aff in &elem.affiliated {
             self.emit_affiliated(aff, depth);
         }
-        match &elem.kind {
-            ElementKind::Headline(hl) => self.emit_headline(hl, depth),
-            ElementKind::Planning(pl) => self.emit_planning(pl, depth),
-            ElementKind::PropertyDrawer { properties } => self.emit_property_drawer(elem, properties, depth),
-            ElementKind::Drawer { .. } => self.emit_drawer(elem, depth),
+        let post_aff = elem.post_affiliated;
+        let end = elem.end;
+        let contents = elem.contents_begin.zip(elem.contents_end);
+        match elem.kind {
+            ElementKind::Headline(hl) => self.emit_headline(&hl, depth)?,
+            ElementKind::Planning(pl) => self.emit_planning(&pl, depth),
+            ElementKind::PropertyDrawer { properties } => self.emit_property_drawer(post_aff, contents, &properties, depth)?,
+            ElementKind::Drawer { .. } => self.emit_drawer(post_aff, contents, depth),
             ElementKind::SrcBlock { language, preserve_indent, value, .. } => {
-                self.emit_src_block(elem, language.clone(), *preserve_indent, value.clone(), depth);
+                self.emit_src_block(post_aff, language, preserve_indent, value, depth);
             }
             ElementKind::ExampleBlock { value, .. } | ElementKind::ExportBlock { value, .. } => {
-                self.emit_verbatim_block(elem, value.clone(), FaceKind::Block, depth);
+                self.emit_verbatim_block(post_aff, value, FaceKind::Block, depth);
             }
-            ElementKind::CommentBlock { value } => {
-                self.emit_verbatim_block(elem, value.clone(), FaceKind::Comment, depth);
-            }
-            ElementKind::GreaterBlock { kind, .. } => self.emit_greater_block(elem, *kind, depth),
-            ElementKind::DynamicBlock { .. } => self.emit_dynamic_block(elem, depth),
-            ElementKind::Keyword { key, value } => self.emit_keyword(elem, key.clone(), value.clone(), depth),
-            ElementKind::BabelCall { .. } => {
-                let line_end = self.line_end_abs(elem.post_affiliated);
-                self.push(elem.post_affiliated..line_end, depth, FaceKind::MetaLine, RunFlags::NONE);
-            }
-            ElementKind::Comment { value } => self.push(value.clone(), depth, FaceKind::Comment, RunFlags::NONE),
-            ElementKind::FixedWidth { value } => self.push(value.clone(), depth, FaceKind::Code, RunFlags::NONE),
-            ElementKind::Table { rows, tblfm } => self.emit_table(rows, tblfm, depth),
-            ElementKind::PlainList { items, .. } => self.emit_plain_list(items, depth),
-            ElementKind::FootnoteDefinition { label } => self.emit_footnote_def(elem, label.clone(), depth),
-            ElementKind::LatexEnvironment { value, .. } => {
-                self.push(value.clone(), depth, FaceKind::LatexAndRelated, RunFlags::FONT_LOCK_MULTILINE);
-            }
-            ElementKind::Clock { timestamp, .. } => self.emit_clock(elem, timestamp.clone(), depth),
-            ElementKind::DiarySexp { value } => self.push(value.clone(), depth, FaceKind::Date, RunFlags::NONE),
-            ElementKind::Paragraph => {
-                if let Some((cb, ce)) = elem.contents_begin.zip(elem.contents_end) {
-                    self.emit_inline_objects(cb..ce, depth + 1);
-                }
-            }
-            ElementKind::HorizontalRule
-            | ElementKind::Section
-            | ElementKind::NodeProperty { .. }
-            | ElementKind::TableRow { .. } => {}
+            ElementKind::CommentBlock { value } => self.emit_verbatim_block(post_aff, value, FaceKind::Comment, depth),
+            ElementKind::GreaterBlock { kind, .. } => self.emit_greater_block(post_aff, contents, kind, depth),
+            ElementKind::DynamicBlock { .. } => self.emit_dynamic_block(post_aff, contents, depth),
+            ElementKind::Keyword { key, value } => self.emit_keyword(post_aff, end, key, value, depth),
+            ElementKind::BabelCall { .. } => self.push(post_aff..self.line_end_abs(post_aff), depth, FaceKind::MetaLine, RunFlags::NONE),
+            ElementKind::Comment { value } => self.push(value, depth, FaceKind::Comment, RunFlags::NONE),
+            ElementKind::FixedWidth { value } => self.push(value, depth, FaceKind::Code, RunFlags::NONE),
+            ElementKind::Table { rows, tblfm } => self.emit_table(&rows, &tblfm, depth)?,
+            ElementKind::PlainList { items, .. } => self.enqueue_list_items(items, depth),
+            ElementKind::FootnoteDefinition { label } => self.emit_footnote_def(post_aff, end, contents, label, depth),
+            ElementKind::LatexEnvironment { value, .. } => self.emit_latex_env(value, depth)?,
+            ElementKind::Clock { timestamp, .. } => self.emit_clock(post_aff, end, timestamp, depth),
+            ElementKind::DiarySexp { value } => self.push(value, depth, FaceKind::Date, RunFlags::NONE),
+            ElementKind::Paragraph => if let Some((cb, ce)) = contents { self.emit_inline_objects(cb..ce, depth.saturating_add(1))?; },
+            ElementKind::HorizontalRule | ElementKind::Section | ElementKind::NodeProperty { .. } | ElementKind::TableRow { .. } => {}
+        }
+        Ok(())
+    }
+
+    fn enqueue_list_items(&mut self, items: Vec<ListItem>, depth: u16) {
+        self.work.reserve(items.len());
+        for item in items.into_iter().rev() {
+            self.work.push(FontifyWork::ListItem { item, depth });
         }
     }
 
@@ -302,7 +203,7 @@ impl EmitCtx<'_> {
         self.push(aff.line.clone(), depth, FaceKind::MetaLine, RunFlags::NONE);
     }
 
-    fn emit_headline(&mut self, hl: &HeadlineData, depth: u16) {
+    fn emit_headline(&mut self, hl: &HeadlineData, depth: u16) -> Result<(), OrgInterrupted> {
         let lvl_face = FaceKind::heading_level(hl.level);
         if self.cfg.hide_leading_stars() && hl.level > 1 {
             let hide_end = hl.stars.start + usize::from(hl.level - 1);
@@ -321,25 +222,26 @@ impl EmitCtx<'_> {
         }
         if let Some((ref r, is_done)) = hl.todo {
             let face = if is_done { FaceKind::Done } else { FaceKind::Todo };
-            self.push(r.clone(), depth + 2, face, RunFlags::NONE);
+            self.push(r.clone(), depth.saturating_add(2), face, RunFlags::NONE);
             if is_done && self.cfg.fontify_done_headline() && r.end < body_end {
-                self.push(r.end..body_end, depth + 1, FaceKind::HeadlineDone, RunFlags::NONE);
+                self.push(r.end..body_end, depth.saturating_add(1), FaceKind::HeadlineDone, RunFlags::NONE);
             } else if !is_done && self.cfg.fontify_todo_headline() && r.end < body_end {
-                self.push(r.end..body_end, depth + 1, FaceKind::HeadlineTodo, RunFlags::NONE);
+                self.push(r.end..body_end, depth.saturating_add(1), FaceKind::HeadlineTodo, RunFlags::NONE);
             }
         }
         if let Some((ref r, _)) = hl.priority {
-            self.push(r.clone(), depth + 2, FaceKind::Priority, RunFlags::NONE);
+            self.push(r.clone(), depth.saturating_add(2), FaceKind::Priority, RunFlags::NONE);
         }
         if let Some(ref r) = hl.commented {
-            self.push(r.clone(), depth + 2, FaceKind::SpecialKeyword, RunFlags::NONE);
+            self.push(r.clone(), depth.saturating_add(2), FaceKind::SpecialKeyword, RunFlags::NONE);
         }
         if hl.title.start < hl.title.end {
-            self.emit_inline_objects(hl.title.clone(), depth + 3);
+            self.emit_inline_objects(hl.title.clone(), depth.saturating_add(3))?;
         }
         if let Some(ref r) = hl.tags {
-            self.push(r.clone(), depth + 2, FaceKind::Tag, RunFlags::MOUSE_CLICKABLE);
+            self.push(r.clone(), depth.saturating_add(2), FaceKind::Tag, RunFlags::MOUSE_CLICKABLE);
         }
+        Ok(())
     }
 
     fn emit_planning(&mut self, pl: &PlanningData, depth: u16) {
@@ -349,66 +251,80 @@ impl EmitCtx<'_> {
         }
     }
 
-    fn emit_property_drawer(&mut self, elem: &Element, properties: &[Element], depth: u16) {
-        let open_end = self.line_end_abs(elem.post_affiliated);
-        self.push(elem.post_affiliated..open_end, depth, FaceKind::Drawer, RunFlags::NONE);
+    fn emit_property_drawer(
+        &mut self,
+        post_aff: usize,
+        contents: Option<(usize, usize)>,
+        properties: &[Element],
+        depth: u16,
+    ) -> Result<(), OrgInterrupted> {
+        let open_end = self.line_end_abs(post_aff);
+        self.push(post_aff..open_end, depth, FaceKind::Drawer, RunFlags::NONE);
         for prop in properties {
+            self.poll.tick()?;
             if let ElementKind::NodeProperty { key, value } = &prop.kind {
                 let key_full = key.start.saturating_sub(1)..(key.end + 1).min(prop.end);
-                self.push(key_full, depth + 1, FaceKind::SpecialKeyword, RunFlags::NONE);
-                self.push(value.clone(), depth + 1, FaceKind::PropertyValue, RunFlags::NONE);
+                self.push(key_full, depth.saturating_add(1), FaceKind::SpecialKeyword, RunFlags::NONE);
+                self.push(value.clone(), depth.saturating_add(1), FaceKind::PropertyValue, RunFlags::NONE);
             }
         }
-        if let Some(ce) = elem.contents_end {
+        if let Some((_, ce)) = contents {
             let close_end = self.line_end_abs(ce);
             self.push(ce..close_end, depth, FaceKind::Drawer, RunFlags::NONE);
         }
+        Ok(())
     }
 
-    fn emit_drawer(&mut self, elem: &Element, depth: u16) {
-        let open_end = self.line_end_abs(elem.post_affiliated);
-        self.push(elem.post_affiliated..open_end, depth, FaceKind::Drawer, RunFlags::NONE);
-        if let Some((cb, ce)) = elem.contents_begin.zip(elem.contents_end) {
-            self.emit_nested_elements(cb..ce, depth + 1);
+    fn emit_drawer(&mut self, post_aff: usize, contents: Option<(usize, usize)>, depth: u16) {
+        let open_end = self.line_end_abs(post_aff);
+        self.push(post_aff..open_end, depth, FaceKind::Drawer, RunFlags::NONE);
+        if let Some((cb, ce)) = contents {
             let close_end = self.line_end_abs(ce);
-            self.push(ce..close_end, depth, FaceKind::Drawer, RunFlags::NONE);
+            self.work.push(FontifyWork::Span { range: ce..close_end, depth, face: FaceKind::Drawer, flags: RunFlags::NONE });
+            self.work.push(FontifyWork::Range { range: cb..ce, depth: depth.saturating_add(1), after_headline: false });
         }
     }
 
     fn emit_src_block(
         &mut self,
-        elem: &Element,
+        post_aff: usize,
         language: Option<Range<usize>>,
         preserve_indent: bool,
         value: Range<usize>,
         depth: u16,
     ) {
-        let open_end = self.block_delim_end_abs(elem.post_affiliated);
-        self.push(elem.post_affiliated..open_end, depth, FaceKind::BlockBeginLine, RunFlags::FONT_LOCK_MULTILINE);
+        let open_end = self.block_delim_end_abs(post_aff);
+        self.push(post_aff..open_end, depth, FaceKind::BlockBeginLine, RunFlags::FONT_LOCK_MULTILINE);
         self.push(value.clone(), depth, FaceKind::Block, RunFlags::FONT_LOCK_MULTILINE);
         let close_end = self.block_delim_end_abs(value.end);
         self.push(value.end..close_end, depth, FaceKind::BlockEndLine, RunFlags::FONT_LOCK_MULTILINE);
         if value.end > self.clip.start && value.start < self.clip.end {
             self.src_blocks.push(SrcBlockSpan {
-                lang: language.unwrap_or(elem.post_affiliated..elem.post_affiliated),
+                lang: language.unwrap_or(post_aff..post_aff),
                 body: value,
                 preserve_indent,
             });
         }
     }
 
-    fn emit_verbatim_block(&mut self, elem: &Element, value: Range<usize>, body_face: FaceKind, depth: u16) {
-        let open_end = self.block_delim_end_abs(elem.post_affiliated);
-        self.push(elem.post_affiliated..open_end, depth, FaceKind::BlockBeginLine, RunFlags::FONT_LOCK_MULTILINE);
+    fn emit_verbatim_block(&mut self, post_aff: usize, value: Range<usize>, body_face: FaceKind, depth: u16) {
+        let open_end = self.block_delim_end_abs(post_aff);
+        self.push(post_aff..open_end, depth, FaceKind::BlockBeginLine, RunFlags::FONT_LOCK_MULTILINE);
         self.push(value.clone(), depth, body_face, RunFlags::FONT_LOCK_MULTILINE);
         let close_end = self.block_delim_end_abs(value.end);
         self.push(value.end..close_end, depth, FaceKind::BlockEndLine, RunFlags::FONT_LOCK_MULTILINE);
     }
 
-    fn emit_greater_block(&mut self, elem: &Element, kind: GreaterBlockKind, depth: u16) {
-        let open_end = self.block_delim_end_abs(elem.post_affiliated);
-        self.push(elem.post_affiliated..open_end, depth, FaceKind::BlockBeginLine, RunFlags::FONT_LOCK_MULTILINE);
-        if let Some((cb, ce)) = elem.contents_begin.zip(elem.contents_end) {
+    fn emit_greater_block(
+        &mut self,
+        post_aff: usize,
+        contents: Option<(usize, usize)>,
+        kind: GreaterBlockKind,
+        depth: u16,
+    ) {
+        let open_end = self.block_delim_end_abs(post_aff);
+        self.push(post_aff..open_end, depth, FaceKind::BlockBeginLine, RunFlags::FONT_LOCK_MULTILINE);
+        if let Some((cb, ce)) = contents {
             if self.cfg.fontify_quote_and_verse_blocks() {
                 match kind {
                     GreaterBlockKind::Quote => self.push(cb..ce, depth, FaceKind::Quote, RunFlags::FONT_LOCK_MULTILINE),
@@ -416,25 +332,52 @@ impl EmitCtx<'_> {
                     GreaterBlockKind::Center | GreaterBlockKind::Special => {}
                 }
             }
-            self.emit_nested_elements(cb..ce, depth + 1);
             let close_end = self.block_delim_end_abs(ce);
-            self.push(ce..close_end, depth, FaceKind::BlockEndLine, RunFlags::FONT_LOCK_MULTILINE);
+            self.work.push(FontifyWork::Span {
+                range: ce..close_end, depth, face: FaceKind::BlockEndLine, flags: RunFlags::FONT_LOCK_MULTILINE,
+            });
+            self.work.push(FontifyWork::Range { range: cb..ce, depth: depth.saturating_add(1), after_headline: false });
         }
     }
 
-    fn emit_dynamic_block(&mut self, elem: &Element, depth: u16) {
-        let open_end = self.line_end_abs(elem.post_affiliated);
-        self.push(elem.post_affiliated..open_end, depth, FaceKind::MetaLine, RunFlags::NONE);
-        if let Some((cb, ce)) = elem.contents_begin.zip(elem.contents_end) {
-            self.emit_nested_elements(cb..ce, depth + 1);
+    fn emit_dynamic_block(&mut self, post_aff: usize, contents: Option<(usize, usize)>, depth: u16) {
+        let open_end = self.line_end_abs(post_aff);
+        self.push(post_aff..open_end, depth, FaceKind::MetaLine, RunFlags::NONE);
+        if let Some((cb, ce)) = contents {
             let close_end = self.line_end_abs(ce);
-            self.push(ce..close_end, depth, FaceKind::MetaLine, RunFlags::NONE);
+            self.work.push(FontifyWork::Span { range: ce..close_end, depth, face: FaceKind::MetaLine, flags: RunFlags::NONE });
+            self.work.push(FontifyWork::Range { range: cb..ce, depth: depth.saturating_add(1), after_headline: false });
         }
     }
 
-    fn emit_keyword(&mut self, elem: &Element, key: Range<usize>, value: Range<usize>, depth: u16) {
+    fn emit_latex_env(&mut self, value: Range<usize>, depth: u16) -> Result<(), OrgInterrupted> {
+        // Native fontify only runs when `org-highlight-latex-and-related' is nil;
+        // GNU leaves `\begin{...}` / `\end{...}` unstyled and fontifies inner text normally.
+        if value.start < self.base || value.end > self.base + self.bytes.len() || value.start >= value.end {
+            return Ok(());
+        }
+        let rel_start = value.start - self.base;
+        let rel_end = value.end - self.base;
+        let (_, first_next) = line_bounds(&self.bytes[..rel_end], rel_start);
+        if first_next >= rel_end {
+            return self.emit_inline_objects(value, depth);
+        }
+        let trim_end = if self.bytes[rel_end - 1] == b'\n' { rel_end - 1 } else { rel_end };
+        let close_line_start = memchr::memrchr(b'\n', &self.bytes[first_next..trim_end])
+            .map_or(first_next, |rel| first_next + rel + 1);
+        if first_next < close_line_start {
+            self.work.push(FontifyWork::Range {
+                range: (self.base + first_next)..(self.base + close_line_start),
+                depth,
+                after_headline: false,
+            });
+        }
+        Ok(())
+    }
+
+    fn emit_keyword(&mut self, post_aff: usize, elem_end: usize, key: Range<usize>, value: Range<usize>, depth: u16) {
         let key_bytes = &self.bytes[(key.start - self.base)..(key.end - self.base)];
-        let kw_prefix = elem.post_affiliated..(key.end + 1).min(elem.end);
+        let kw_prefix = post_aff..(key.end + 1).min(elem_end);
         let val_end = if value.end >= self.base && self.bytes.get(value.end - self.base) == Some(&b'\n') {
             value.end + 1
         } else {
@@ -451,141 +394,151 @@ impl EmitCtx<'_> {
             self.push(kw_prefix, depth, FaceKind::DocumentInfoKeyword, RunFlags::NONE);
             self.push(value.start..val_end, depth, FaceKind::DocumentInfo, RunFlags::NONE);
         } else {
-            let line_end = self.line_end_abs(elem.post_affiliated);
-            self.push(elem.post_affiliated..line_end, depth, FaceKind::MetaLine, RunFlags::NONE);
+            let line_end = self.line_end_abs(post_aff);
+            self.push(post_aff..line_end, depth, FaceKind::MetaLine, RunFlags::NONE);
         }
     }
 
-    fn emit_table(&mut self, rows: &[Element], tblfm: &[Range<usize>], depth: u16) {
+    fn emit_table(&mut self, rows: &[Element], tblfm: &[Range<usize>], depth: u16) -> Result<(), OrgInterrupted> {
         for row in rows {
+            self.poll.tick()?;
             let line_end = self.line_end_abs(row.begin);
             let row_end = self.line_end_with_nl_abs(row.begin);
             self.push(row.begin..row_end, depth, FaceKind::Table, RunFlags::NONE);
             if matches!(row.kind, ElementKind::TableRow { is_rule: false }) {
-                self.emit_table_row_cells(row.begin, line_end, depth + 1);
+                self.emit_table_row_cells(row.begin, line_end, depth.saturating_add(1))?;
             }
         }
         for fm in tblfm {
             self.push(fm.clone(), depth, FaceKind::MetaLine, RunFlags::NONE);
         }
+        Ok(())
     }
 
-    fn emit_table_row_cells(&mut self, row_start: usize, row_end: usize, depth: u16) {
+    fn emit_table_row_cells(&mut self, row_start: usize, row_end: usize, depth: u16) -> Result<(), OrgInterrupted> {
         if row_start < self.base || row_end > self.base + self.bytes.len() {
-            return;
+            return Ok(());
         }
         let mut cur = row_start;
         while cur < row_end {
+            self.poll.tick()?;
             let rel_slice = &self.bytes[(cur - self.base)..(row_end - self.base)];
             let next_pipe = memchr::memchr(b'|', rel_slice).map_or(row_end, |r| cur + r);
             if next_pipe > cur {
-                self.emit_inline_objects(cur..next_pipe, depth);
+                self.emit_inline_objects(cur..next_pipe, depth)?;
             }
             cur = next_pipe.saturating_add(1);
         }
+        Ok(())
     }
 
-    fn emit_plain_list(&mut self, items: &[ListItem], depth: u16) {
-        for item in items {
-            if let Some((ref cb_range, _)) = item.checkbox {
-                self.push(cb_range.clone(), depth + 1, FaceKind::Checkbox, RunFlags::NONE);
-            }
-            if let Some(ref tag) = item.tag {
-                let mut tag_end = tag.end;
-                if tag_end >= self.base && tag_end <= self.base + self.bytes.len() {
-                    let after = &self.bytes[(tag_end - self.base)..];
-                    let sp = skip_indent(after);
-                    if after.get(sp..sp + 2) == Some(b"::") {
-                        tag_end += sp + 2;
-                    }
+    fn emit_list_item(&mut self, item: ListItem, depth: u16) {
+        if let Some((cb_range, _)) = item.checkbox {
+            self.push(cb_range, depth.saturating_add(1), FaceKind::Checkbox, RunFlags::NONE);
+        }
+        if let Some(tag) = item.tag {
+            let mut tag_end = tag.end;
+            if tag_end >= self.base && tag_end <= self.base + self.bytes.len() {
+                let after = &self.bytes[(tag_end - self.base)..];
+                let sp = skip_indent(after);
+                if after.get(sp..sp + 2) == Some(b"::") {
+                    tag_end += sp + 2;
                 }
-                self.push(tag.start..tag_end, depth + 1, FaceKind::ListDt, RunFlags::NONE);
             }
-            if let Some((cb, ce)) = item.contents_begin.zip(item.contents_end) {
-                self.emit_item_body(cb..ce, depth + 2);
-            }
+            self.push(tag.start..tag_end, depth.saturating_add(1), FaceKind::ListDt, RunFlags::NONE);
+        }
+        if let Some((cb, ce)) = item.contents_begin.zip(item.contents_end) {
+            self.work.push(FontifyWork::ItemBody { range: cb..ce, depth: depth.saturating_add(2) });
         }
     }
 
-    fn emit_footnote_def(&mut self, elem: &Element, label: Range<usize>, depth: u16) {
-        let marker = elem.post_affiliated..(label.end + 1).min(elem.end);
+    fn emit_footnote_def(
+        &mut self,
+        post_aff: usize,
+        elem_end: usize,
+        contents: Option<(usize, usize)>,
+        label: Range<usize>,
+        depth: u16,
+    ) {
+        let marker = post_aff..(label.end + 1).min(elem_end);
         let flags = RunFlags::MOUSE_CLICKABLE.union(RunFlags::FONT_LOCK_MULTILINE).union(RunFlags::FOOTNOTE_DEF);
-        self.push(marker, depth + 1, FaceKind::Footnote, flags);
-        if let Some((cb, ce)) = elem.contents_begin.zip(elem.contents_end) {
-            self.emit_item_body(cb..ce, depth + 2);
+        self.push(marker, depth.saturating_add(1), FaceKind::Footnote, flags);
+        if let Some((cb, ce)) = contents {
+            self.work.push(FontifyWork::ItemBody { range: cb..ce, depth: depth.saturating_add(2) });
         }
     }
 
-    fn emit_item_body(&mut self, range: Range<usize>, depth: u16) {
+    fn emit_item_body(&mut self, range: Range<usize>, depth: u16) -> Result<(), OrgInterrupted> {
         if range.start >= range.end
             || range.start < self.base
             || range.end > self.base + self.bytes.len()
             || range.end <= self.clip.start
             || range.start >= self.clip.end
         {
-            return;
-        }
-        if depth >= 32 {
-            self.emit_inline_objects(range, depth);
-            return;
+            return Ok(());
         }
         let rel_start = range.start - self.base;
         let rel_end = range.end - self.base;
         if rel_start == 0 || self.bytes[rel_start - 1] == b'\n' {
-            self.emit_nested_elements(range, depth);
-            return;
+            self.work.push(FontifyWork::Range { range, depth, after_headline: false });
+            return Ok(());
         }
         let (_, first_next) = line_bounds(&self.bytes[..rel_end], rel_start);
         if first_next >= rel_end {
-            self.emit_inline_objects(range, depth);
-            return;
+            return self.emit_inline_objects(range, depth);
         }
         let mut cur = first_next;
         while cur < rel_end {
+            self.poll.tick()?;
             let (lend, lnext) = line_bounds(&self.bytes[..rel_end], cur);
             let line = &self.bytes[cur..lend];
             if is_blank_line(line) || starts_new_element(line) { break; }
             cur = lnext;
         }
         let first_para_end = self.base + cur;
-        self.emit_inline_objects(range.start..first_para_end, depth);
+        self.emit_inline_objects(range.start..first_para_end, depth)?;
         if first_para_end < range.end {
-            self.emit_nested_elements(first_para_end..range.end, depth);
+            self.work.push(FontifyWork::Range { range: first_para_end..range.end, depth, after_headline: false });
         }
+        Ok(())
     }
 
-    fn emit_clock(&mut self, elem: &Element, timestamp: Option<Range<usize>>, depth: u16) {
-        let kw_start = elem.post_affiliated + skip_indent(&self.bytes[elem.post_affiliated - self.base..]);
-        self.push(kw_start..(kw_start + 6).min(elem.end), depth, FaceKind::SpecialKeyword, RunFlags::NONE);
+    fn emit_clock(&mut self, post_aff: usize, elem_end: usize, timestamp: Option<Range<usize>>, depth: u16) {
+        let kw_start = post_aff + skip_indent(&self.bytes[post_aff - self.base..]);
+        self.push(kw_start..(kw_start + 6).min(elem_end), depth, FaceKind::SpecialKeyword, RunFlags::NONE);
         if let Some(ts) = timestamp { self.push(ts, depth, FaceKind::Date, RunFlags::MOUSE_CLICKABLE); }
     }
 
-    fn emit_nested_elements(&mut self, range: Range<usize>, depth: u16) {
-        if range.start >= range.end || range.start < self.base || range.end > self.base + self.bytes.len() {
-            return;
-        }
-        let sub = &self.bytes[(range.start - self.base)..(range.end - self.base)];
-        for elem in &parse_elements(sub, range.start, self.cfg) {
-            self.emit_element(elem, depth);
-        }
-    }
-
-    fn emit_inline_objects(&mut self, range: Range<usize>, depth: u16) {
-        if range.start >= range.end || range.end <= self.clip.start || range.start >= self.clip.end
-            || range.start < self.base || range.end > self.base + self.bytes.len()
+    fn emit_inline_objects(&mut self, range: Range<usize>, depth: u16) -> Result<(), OrgInterrupted> {
+        if range.start >= range.end
+            || range.end <= self.clip.start
+            || range.start >= self.clip.end
+            || range.start < self.base
+            || range.end > self.base + self.bytes.len()
         {
-            return;
+            return Ok(());
         }
-        let sub = &self.bytes[(range.start - self.base)..(range.end - self.base)];
-        for obj in &parse_objects(sub, range.start, self.cfg) {
-            self.emit_object(obj, depth);
+        let mut stack: Vec<(Range<usize>, u16)> = vec![(range, depth)];
+        while let Some((r, d)) = stack.pop() {
+            self.poll.tick()?;
+            let sub = &self.bytes[(r.start - self.base)..(r.end - self.base)];
+            let objs = parse_objects_polled(sub, r.start, self.cfg, self.poll)?;
+            for obj in objs {
+                self.poll.tick()?;
+                if let Some(inner) = self.emit_object(&obj, d) {
+                    stack.push((inner, d.saturating_add(1)));
+                }
+            }
         }
+        Ok(())
     }
 
-    fn emit_object(&mut self, obj: &Object, depth: u16) {
-        if obj.end <= self.clip.start || obj.begin >= self.clip.end { return; }
+    fn emit_object(&mut self, obj: &Object, depth: u16) -> Option<Range<usize>> {
+        if obj.end <= self.clip.start || obj.begin >= self.clip.end {
+            return None;
+        }
         match &obj.kind {
-            ObjectKind::Emphasis { kind, contents } => self.emit_emphasis(obj, *kind, contents.clone(), depth),
+            ObjectKind::Emphasis { kind, contents } => return self.emit_emphasis(obj, *kind, contents.clone(), depth),
             ObjectKind::Link { kind, path, description } => {
                 self.emit_link(obj, *kind, path.clone(), description.clone(), depth);
             }
@@ -603,23 +556,28 @@ impl EmitCtx<'_> {
                 let face = if *done { FaceKind::CheckboxStatisticsDone } else { FaceKind::CheckboxStatisticsTodo };
                 self.push(obj.begin..obj.end, depth, face, RunFlags::NONE);
             }
-            ObjectKind::LatexFragment => self.push(obj.begin..obj.end, depth, FaceKind::LatexAndRelated, RunFlags::NONE),
             ObjectKind::InlineSrcBlock { .. } | ObjectKind::InlineBabelCall { .. } => {
                 self.push(obj.begin..obj.end, depth, FaceKind::Code, RunFlags::NONE);
             }
             ObjectKind::ExportSnippet { .. } => self.push(obj.begin..obj.end, depth, FaceKind::MetaLine, RunFlags::NONE),
-            ObjectKind::Entity { .. } | ObjectKind::Subscript { .. } | ObjectKind::Superscript { .. } | ObjectKind::LineBreak => {}
+            ObjectKind::LatexFragment
+            | ObjectKind::Entity { .. }
+            | ObjectKind::Subscript { .. }
+            | ObjectKind::Superscript { .. }
+            | ObjectKind::LineBreak => {}
         }
+        None
     }
 
-    fn emit_emphasis(&mut self, obj: &Object, kind: EmphasisKind, contents: Range<usize>, depth: u16) {
+    fn emit_emphasis(&mut self, obj: &Object, kind: EmphasisKind, contents: Range<usize>, depth: u16) -> Option<Range<usize>> {
         let face = match kind {
             EmphasisKind::Bold => FaceKind::Bold, EmphasisKind::Italic => FaceKind::Italic,
             EmphasisKind::Underline => FaceKind::Underline, EmphasisKind::Code => FaceKind::Code,
             EmphasisKind::Verbatim => FaceKind::Verbatim, EmphasisKind::StrikeThrough => FaceKind::StrikeThrough,
         };
         let mut base_flags = RunFlags::ORG_EMPHASIS;
-        if obj.begin >= self.base && obj.end <= self.base + self.bytes.len()
+        if obj.begin >= self.base
+            && obj.end <= self.base + self.bytes.len()
             && memchr::memchr(b'\n', &self.bytes[(obj.begin - self.base)..(obj.end - self.base)]).is_some()
         {
             base_flags = base_flags.union(RunFlags::FONT_LOCK_MULTILINE);
@@ -632,9 +590,7 @@ impl EmitCtx<'_> {
         } else {
             self.push(obj.begin..obj.end, depth, face, base_flags);
         }
-        if !matches!(kind, EmphasisKind::Code | EmphasisKind::Verbatim) {
-            self.emit_inline_objects(contents, depth + 1);
-        }
+        (!matches!(kind, EmphasisKind::Code | EmphasisKind::Verbatim) && contents.start < contents.end).then_some(contents)
     }
 
     fn emit_link(&mut self, obj: &Object, kind: LinkKind, path: Range<usize>, description: Option<Range<usize>>, depth: u16) {
@@ -679,114 +635,12 @@ impl EmitCtx<'_> {
         }
     }
 
-    fn finish(self) -> FontifyResult {
+    fn finish(self) -> Result<FontifyResult, OrgInterrupted> {
         let runs = if self.has_overlap {
-            flatten_overlapping(&self.spans)
+            flatten_overlapping(&self.spans, self.poll)?
         } else {
-            coalesce_ordered(&self.spans)
+            coalesce_ordered(&self.spans, self.poll)?
         };
-        FontifyResult { runs, src_blocks: self.src_blocks, links: self.links }
+        Ok(FontifyResult { runs, src_blocks: self.src_blocks, links: self.links })
     }
-}
-
-fn single_face_run(s: &RawSpan) -> OrgRun {
-    OrgRun {
-        start: s.start,
-        end: s.end,
-        face: s.face,
-        faces: [s.face; 4],
-        face_len: 1,
-        flags: s.flags,
-        link_idx: s.link_idx,
-    }
-}
-
-fn coalesce_ordered(spans: &[RawSpan]) -> Vec<OrgRun> {
-    let mut out: Vec<OrgRun> = Vec::with_capacity(spans.len());
-    for s in spans {
-        if let Some(last) = out.last_mut()
-            && last.end == s.start
-            && last.face_len == 1
-            && last.face == s.face
-            && last.flags == s.flags
-            && last.link_idx == s.link_idx
-        {
-            last.end = s.end;
-        } else {
-            out.push(single_face_run(s));
-        }
-    }
-    out
-}
-
-fn flatten_overlapping(spans: &[RawSpan]) -> Vec<OrgRun> {
-    let mut edges: Vec<(usize, bool, usize)> = Vec::with_capacity(spans.len() * 2);
-    for (i, s) in spans.iter().enumerate() {
-        edges.push((s.start, true, i));
-        edges.push((s.end, false, i));
-    }
-    // Closes (false) before opens (true) at the same byte offset.
-    edges.sort_unstable_by_key(|&(pos, opens, i)| (pos, opens, i));
-    let mut active: Vec<usize> = Vec::new();
-    let mut out: Vec<OrgRun> = Vec::with_capacity(spans.len());
-    let mut at = 0usize;
-    for &(pos, opens, idx) in &edges {
-        if pos > at && !active.is_empty() {
-            let run = resolve_active(spans, &active, at, pos);
-            if let Some(last) = out.last_mut()
-                && last.end == at
-                && last.face_len == run.face_len
-                && last.faces[..usize::from(last.face_len)] == run.faces[..usize::from(run.face_len)]
-                && last.flags == run.flags
-                && last.link_idx == run.link_idx
-            {
-                last.end = pos;
-            } else {
-                out.push(run);
-            }
-        }
-        at = pos;
-        if opens {
-            active.push(idx);
-        } else if let Some(k) = active.iter().position(|&a| a == idx) {
-            active.swap_remove(k);
-        }
-    }
-    out
-}
-
-#[inline]
-fn resolve_active(spans: &[RawSpan], active: &[usize], start: usize, end: usize) -> OrgRun {
-    let mut ordered = [(0u16, 0usize, FaceKind::Hide); 4];
-    let mut len = 0usize;
-    let mut flags = RunFlags::NONE;
-    let mut link_idx = NO_LINK;
-    for &i in active {
-        let s = spans[i];
-        flags = flags.union(s.flags);
-        if s.link_idx != NO_LINK {
-            link_idx = s.link_idx;
-        }
-        let key = (s.depth, i);
-        let mut pos = len.min(3);
-        if len < 4 {
-            len += 1;
-        } else if key < (ordered[3].0, ordered[3].1) {
-            continue;
-        }
-        while pos > 0 && key > (ordered[pos - 1].0, ordered[pos - 1].1) {
-            ordered[pos] = ordered[pos - 1];
-            pos -= 1;
-        }
-        ordered[pos] = (s.depth, i, s.face);
-    }
-    let mut faces = [ordered[0].2; 4];
-    let mut face_len = 0u8;
-    for &(_, _, f) in &ordered[..len] {
-        if !faces[..usize::from(face_len)].contains(&f) {
-            faces[usize::from(face_len)] = f;
-            face_len += 1;
-        }
-    }
-    OrgRun { start, end, face: faces[0], faces, face_len, flags, link_idx }
 }

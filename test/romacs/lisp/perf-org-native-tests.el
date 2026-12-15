@@ -300,8 +300,8 @@ Final paragraph with <<target>> and _under_ +strike+.
           (with-current-buffer base
             (insert perf-org-native--doc)
             (org-mode)
-            ;; Warm via native engine; Elisp AVL cache stays empty (zero typing hook work!).
-            (should (= 4 (length (org-element-cache-map #'identity :granularity 'headline))))
+            ;; Warm via native read-only `org-map-entries'; Elisp AVL cache stays empty!
+            (should (= 4 (length (org-map-entries (lambda () (org-get-heading t t t t))))))
             (when (fboundp 'romacs-org--headlines)
               (should (zerop org-element--cache-size)))
             ;; Edit at top and query at bottom.
@@ -622,6 +622,257 @@ Final paragraph with <<target>> and _under_ +strike+.
               (should (equal nat gnu))
               (should (equal (nth 1 nat) "LINK: https://h.example/?q=a%20b"))))
         (put 'perf-org-native--dyn-fn 'org-link-abbrev-safe nil)))))
+
+(ert-deftest perf-org-native-multibyte-and-long-headline ()
+  "ORG-01: multibyte chars straddling 256/4096/65536 and >5000-byte headline."
+  (let ((inhibit-message t))
+    ;; Astra exact repro: 255 ASCII + UTF-8 'é' straddling 256-byte peek.
+    (let ((doc256 (concat "* H\n" (make-string 255 ?a) "é\n")))
+      (should (equal
+               (let ((org-romacs-native-engine t))
+                 (with-temp-buffer (insert doc256) (org-mode)
+                   (perf-org-native--tree-sig (org-element-parse-buffer 'headline))))
+               (let ((org-romacs-native-engine nil))
+                 (with-temp-buffer (insert doc256) (org-mode)
+                   (perf-org-native--tree-sig (org-element-parse-buffer 'headline)))))))
+    ;; Multibyte char straddling 4096 and 65536 + long headline (>5000 bytes) with *bold*.
+    (let ((org-romacs-native-engine t))
+      (with-temp-buffer
+        (insert (make-string 4095 ?a) "é\n\n"
+                (make-string 61436 ?b) "é\n\n"
+                "* " (make-string 5000 ?x) " *bold*\n")
+        (org-mode)
+        (font-lock-ensure)
+        (goto-char (point-min))
+        (search-forward "bold")
+        (should (eq (org-element-type (org-element-context)) 'bold))
+        (should (eq (org-element-type (org-element-at-point)) 'headline))))))
+
+(ert-deftest perf-org-native-cache-map-ancestry-store-key-and-mutation ()
+  "ORG-02: tag inheritance, cache-store-key with element, and cached mutation."
+  (let ((inhibit-message t))
+    ;; Tag inheritance in both `org-element-cache-map' and `org-map-entries'.
+    (dolist (on '(t nil))
+      (let ((org-romacs-native-engine on))
+        (with-temp-buffer
+          (insert "* P :work:\n** C\n")
+          (org-mode)
+          (should (equal (org-element-cache-map (lambda (el) (org-get-tags el))
+                                                :granularity 'headline)
+                         '(("work") ("work"))))
+          (should (equal (org-map-entries (lambda () (org-get-tags)))
+                         '(("work") ("work")))))))
+    ;; `org-element-cache-store-key' with element `h' from `org-element-at-point'.
+    (let ((org-romacs-native-engine t))
+      (with-temp-buffer
+        (insert "* H\n")
+        (org-mode)
+        (let ((h (org-element-at-point 1)))
+          (org-element-cache-store-key h 'k 42)
+          (should (eql (org-element-cache-get-key 1 'k) 42))
+          (should (eql (org-element-cache-get-key h 'k) 42)))))
+    ;; `org-element-cache-map' callback mutating element property is visible later.
+    (let ((org-romacs-native-engine t))
+      (with-temp-buffer
+        (insert "* H1\n* H2\n")
+        (org-mode)
+        (org-element-cache-map
+         (lambda (el) (org-element-put-property el :custom-mark 'seen))
+         :granularity 'headline)
+        (should (eq (org-element-property :custom-mark (org-element-at-point 1)) 'seen))))))
+
+(ert-deftest perf-org-native-cache-map-shortening-edit ()
+  "ORG-03: shortening heading line inside callback never skips next heading."
+  (let ((inhibit-message t)
+        (doc "* AAAAAA\n* B\n* C\n"))
+    ;; Direct `org-element-cache-map' (native on vs off).
+    (dolist (on '(t nil))
+      (let ((org-romacs-native-engine on))
+        (with-temp-buffer
+          (insert doc)
+          (org-mode)
+          (should (equal
+                   (org-element-cache-map
+                    (lambda (el)
+                      (let ((title (org-element-property :raw-value el)))
+                        (when (equal title "AAAAAA")
+                          (delete-region (+ (point) 3) (line-end-position)))
+                        title))
+                    :granularity 'headline)
+                   '("AAAAAA" "B" "C"))))))
+    ;; `org-map-entries' (uses native read-only batch loop!).
+    (let ((org-romacs-native-engine t))
+      (with-temp-buffer
+        (insert doc)
+        (org-mode)
+        (should (equal
+                 (org-map-entries
+                  (lambda ()
+                    (let ((title (org-get-heading t t t t)))
+                      (when (equal title "AAAAAA")
+                        (delete-region (+ (point) 3) (line-end-position)))
+                      title)))
+                 '("AAAAAA" "B" "C")))))
+    ;; Native `:next-re` loop when `org-romacs-engine--read-only-cache-map' is bound.
+    (when (boundp 'org-romacs-engine--read-only-cache-map)
+      (let ((org-romacs-native-engine t)
+            (org-romacs-engine--read-only-cache-map t))
+        (with-temp-buffer
+          (insert doc)
+          (org-mode)
+          (should (equal
+                   (org-element-cache-map
+                    (lambda (el)
+                      (let ((title (org-element-property :raw-value el)))
+                        (when (equal title "AAAAAA")
+                          (delete-region (+ (point) 3) (line-end-position)))
+                        title))
+                    :granularity 'headline :next-re "^\\*" :fail-re "B")
+                   '("AAAAAA" "B" "C"))))))))
+
+(ert-deftest perf-org-native-nested-special-blocks-100 ()
+  "ORG-05: 100 nested special blocks parse and fontify without stack overflow."
+  (let ((org-romacs-native-engine t)
+        (inhibit-message t)
+        (doc (concat (mapconcat (lambda (i) (format "#+begin_b%d\n" i)) (number-sequence 0 99) "")
+                     "*bold*\n"
+                     (mapconcat (lambda (i) (format "#+end_b%d\n" i)) (nreverse (number-sequence 0 99)) ""))))
+    (with-temp-buffer
+      (insert doc)
+      (org-mode)
+      (font-lock-ensure)
+      (goto-char (point-min))
+      (search-forward "*bold*")
+      (let ((f (get-text-property (match-beginning 0) 'face)))
+        (should (memq 'bold (if (listp f) f (list f)))))
+      (should (eq (org-element-type (org-element-at-point (match-beginning 0))) 'paragraph))
+      (let ((tree (org-element-parse-buffer 'object)))
+        (should (eq (org-element-type tree) 'org-data))))))
+
+(ert-deftest perf-org-native-link-types-explicit-and-mutable-syntax ()
+  "ORG-07: unregistered link types, `:type-explicit-p', and mutable parent syntax."
+  (let ((inhibit-message t)
+        (doc "[[https://a.com][A]] [[zzunknown:topic]] [[#cid]] [[(ref)]] [[fuzzy]] <https://a.com> https://a.com\n"))
+    (let ((collect
+           (lambda (on)
+             (let ((org-romacs-native-engine on))
+               (with-temp-buffer
+                 (insert doc)
+                 (org-mode)
+                 (org-element-map (org-element-parse-buffer) 'link
+                   (lambda (l)
+                     (list (org-element-property :raw-link l)
+                           (org-element-property :type l)
+                           (org-element-property :path l)
+                           (org-element-property :format l)
+                           (org-element-property :type-explicit-p l)))))))))
+      (let ((nat (funcall collect t))
+            (gnu (funcall collect nil)))
+        (should (equal nat gnu))
+        (should (equal (nth 1 nat) '("zzunknown:topic" "fuzzy" "zzunknown:topic" bracket nil)))
+        (should (eq (nth 4 (nth 0 nat)) t))
+        (should (eq (nth 4 (nth 6 nat)) t))))
+    ;; Astra exact mutable parent syntax-table descriptor repro.
+    (let ((org-romacs-native-engine t))
+      (with-temp-buffer
+        (insert "xhttps://example.org\n")
+        (org-mode)
+        (let* ((parent (copy-syntax-table org-mode-syntax-table))
+               (entry (list 2))
+               (child (make-syntax-table parent)))
+          (aset parent ?x entry)
+          (set-syntax-table child)
+          (goto-char 8)
+          (should (eq (org-element-type (org-element-context)) 'paragraph))
+          (setcar entry 1)
+          (should (eq (org-element-type (org-element-context)) 'link))
+          (setcar entry 2)
+          (should (eq (org-element-type (org-element-context)) 'paragraph)))))))
+
+(ert-deftest perf-org-native-highlight-links-and-custom-link-params ()
+  "ORG-08: `org-highlight-links' nil and custom `org-link-parameters' fall back."
+  (let ((inhibit-message t))
+    ;; Astra exact repro: `(setq-local org-highlight-links nil)`.
+    (let ((org-romacs-native-engine t))
+      (with-temp-buffer
+        (insert "[[https://example.org][Link]]\n")
+        (org-mode)
+        (setq-local org-highlight-links nil)
+        (font-lock-ensure)
+        (should-not (get-text-property 5 'help-echo))))
+    ;; Custom `:face' and `:activate-func' in `org-link-parameters'.
+    (let* ((activated nil)
+           (org-romacs-native-engine t)
+           (org-link-parameters
+            (cons (list "https" :face 'font-lock-warning-face
+                        :activate-func (lambda (&rest _) (setq activated t)))
+                  org-link-parameters)))
+      (with-temp-buffer
+        (insert "[[https://example.org][Bar]]\n")
+        (org-mode)
+        (font-lock-ensure)
+        (goto-char (point-min))
+        (search-forward "Bar")
+        (should (eq (get-text-property (match-beginning 0) 'face) 'font-lock-warning-face))
+        (should activated)))))
+
+(ert-deftest perf-org-native-highlight-latex-and-related ()
+  "ORG-09: default nil does not style LaTeX; non-nil falls back to GNU."
+  (let ((inhibit-message t)
+        (doc "Text $x$ and \\(b\\) \\alpha\n\\begin{equation}\n*bold*\n\\end{equation}\n"))
+    (let ((faces-of
+           (lambda (on hl)
+             (let ((org-romacs-native-engine on)
+                   (org-highlight-latex-and-related hl))
+               (with-temp-buffer
+                 (insert doc)
+                 (org-mode)
+                 (font-lock-ensure)
+                 (let (out)
+                   (goto-char (point-min))
+                   (while (< (point) (point-max))
+                     (push (get-text-property (point) 'face) out)
+                     (forward-char 1))
+                   (nreverse out)))))))
+      (should (equal (funcall faces-of t nil) (funcall faces-of nil nil)))
+      (should (equal (funcall faces-of t '(latex)) (funcall faces-of nil '(latex)))))))
+
+(ert-deftest perf-org-native-global-properties-and-verse-block ()
+  "ORG-10: zeroth-section `:PROPERTIES:' and `verse-block' object children."
+  (let ((inhibit-message t))
+    ;; Global :PROPERTIES: drawer in zeroth section (with optional leading comment).
+    (dolist (doc '(":PROPERTIES:\n:CATEGORY: Work\n:END:\n* H\n"
+                   "# comment\n:PROPERTIES:\n:CATEGORY: Work\n:END:\n* H\n"))
+      (let ((org-romacs-native-engine t))
+        (with-temp-buffer
+          (insert doc)
+          (org-mode)
+          (should (equal (org-element-property :CATEGORY (org-element-parse-buffer 'headline)) "Work"))
+          (goto-char (point-min))
+          (search-forward "* H")
+          (should (equal (org-entry-get-with-inheritance "CATEGORY") "Work"))
+          (should (equal (org-map-entries (lambda () (org-entry-get-with-inheritance "CATEGORY")))
+                         '("Work"))))))
+    ;; Verse block children across granularities + at-point/context.
+    (let ((vdoc "#+begin_verse\n*bold*\n#+end_verse\n"))
+      (dolist (gran '(greater-element element object))
+        (let ((nat (let ((org-romacs-native-engine t))
+                     (with-temp-buffer (insert vdoc) (org-mode)
+                       (perf-org-native--tree-sig (org-element-parse-buffer gran)))))
+              (gnu (let ((org-romacs-native-engine nil))
+                     (with-temp-buffer (insert vdoc) (org-mode)
+                       (perf-org-native--tree-sig (org-element-parse-buffer gran))))))
+          (should (equal nat gnu))))
+      (let ((org-romacs-native-engine t))
+        (with-temp-buffer
+          (insert vdoc)
+          (org-mode)
+          (goto-char (point-min))
+          (search-forward "bold")
+          (should (eq (org-element-type (org-element-at-point)) 'verse-block))
+          (let ((ctx (org-element-context)))
+            (should (eq (org-element-type ctx) 'bold))
+            (should (eq (org-element-type (org-element-property :parent ctx)) 'verse-block))))))))
 
 (provide 'perf-org-native-tests)
 ;;; perf-org-native-tests.el ends here
