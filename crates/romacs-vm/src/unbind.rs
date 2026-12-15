@@ -110,7 +110,7 @@ impl Vm {
                 _ => value,
             };
             match target {
-                Some(local) => self.store_local(local.buffer, base, Ok(local.at), crate::variable_runtime::LocalStore::Set(value)),
+                Some(local) => self.objects.set_local(local, base, value),
                 None => self.set_var(base, value),
             }
             return Ok(());
@@ -146,6 +146,6 @@ impl Vm {
             return None;
         }
         let buffer = owner.index_if(0)? - 1;
-        Some(crate::variable_runtime::LocalEntry { buffer, at: self.local_at(buffer, base)?.ok()? })
+        self.objects.local_entry(buffer, base)
     }
 }

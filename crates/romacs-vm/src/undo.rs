@@ -221,7 +221,7 @@ impl Vm {
     /// for this buffer, when KEY ended its scan.
     fn undo_decide(&self, buffer: usize, view: &UndoView, decided: &mut UndoDecided, key: &mut dyn FnMut() -> bool) -> std::result::Result<Option<(usize, Value)>, KeyPressed> {
         let UndoDecided { cuts, edits } = decided;
-        let list = self.own_undo_list(buffer);
+        let list = self.objects.own_undo_list(buffer);
         let Ok(state) = self.buffer_state(Value::reference(buffer + 1, 0)) else { return Ok(None) };
         let changed = state.compact != state.modiff;
         if list == Value::TRUE {
@@ -281,7 +281,7 @@ impl Vm {
             match edit {
                 // The collector's writes.
                 UndoEdit::Cdr(i, next) => self.conses.collector_set_cdr(i, next),
-                UndoEdit::List(buffer, list) => self.collector_set_undo_list_of(buffer, list),
+                UndoEdit::List(buffer, list) => self.objects.collector_set_undo_list_of(buffer, list),
                 UndoEdit::Compacted(buffer) => self.collector_note_undo_compacted(buffer),
                 UndoEdit::Offer => self.aftermath.undo_offers_due = true,
             }
@@ -325,7 +325,7 @@ impl Vm {
     /// else every buffer's.
     fn undo_limits_of(&self, view: &UndoView, index: usize) -> UndoLimits {
         let mut limits = view.default;
-        let Some(per_buffer) = self.per_buffer(index) else { return limits };
+        let Some(per_buffer) = self.objects.per_buffer(index) else { return limits };
         for (name, &symbol) in UNDO_LIMITS.iter().zip(&view.symbols) {
             if let Some(value) = per_buffer.locals().get(symbol) {
                 self.set_undo_limit(&mut limits, name, value);
@@ -399,7 +399,7 @@ impl Vm {
         let index = buffer.index(0)? - 1;
         let state = self.buffer_state(buffer)?;
         let indirect = matches!(&self.objects[index], Object::Buffer(b) if !b.owns_undo_list());
-        let list = self.own_undo_list(index);
+        let list = self.objects.own_undo_list(index);
         if state.compact == state.modiff || indirect || list == Value::TRUE { return Ok(None); }
         let limits = self.undo_limits_in(buffer)?;
         let size = UndoScan::new(self, list, None).first_record().size;
@@ -416,7 +416,7 @@ impl Vm {
             let limits = UndoLimits { offers: false, ..self.undo_limits_in(buffer)? };
             match self.undo_cut(list, limits, None) {
                 Some(UndoCut::After(i)) => self.conses.set_cdr(i, Value::NIL),
-                Some(UndoCut::Clear) => self.set_undo_list_of(index, Value::NIL),
+                Some(UndoCut::Clear) => self.objects.set_undo_list_of(index, Value::NIL),
                 Some(UndoCut::Keep | UndoCut::Offer) | None => {}
             }
         }
@@ -431,7 +431,7 @@ impl Vm {
     fn push_undo(&mut self, buffer: usize, entry: Value) {
         let list = self.undo_list_of(buffer);
         let cons = self.alloc_cons(entry, list);
-        self.set_undo_list_of(buffer, cons);
+        self.objects.set_undo_list_of(buffer, cons);
     }
 
     /// `record_first_change`: (t . VISITED-MODTIME), unless undo is off.

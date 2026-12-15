@@ -44,7 +44,7 @@ impl Leaf<'_> {
         };
         let index = buffer.index(0).map_err(Fault::Error)? - 1;
         if self.vm.undo_list_of(index) == Value::TRUE {
-            self.vm.set_undo_list_of(index, Value::NIL);
+            self.vm.objects.set_undo_list_of(index, Value::NIL);
         }
         Ok(Value::NIL)
     }
