@@ -57,7 +57,7 @@ fn reduce_to_8_bits((red, green, blue): (u16, u16, u16)) -> (u8, u8, u8) {
 /// `#`-prefixed hex payload split into three equal-length components:
 /// GNU's `(len - 1) % 3 == 0` arm of `parse_color_spec` (src/xfaces.c:984).
 fn parse_hex_color_payload(payload: &[u8]) -> Option<(u16, u16, u16)> {
-    if payload.is_empty() || !payload.len().is_multiple_of(3) {
+    if !matches!(payload.len(), 3 | 6 | 9 | 12) {
         return None;
     }
     let component_len = payload.len() / 3;
@@ -80,13 +80,7 @@ fn parse_hex_color_comp(component: &[u8]) -> Option<u16> {
     }
     let mut value: u32 = 0;
     for &byte in component {
-        let digit = match byte {
-            b'0'..=b'9' => byte - b'0',
-            b'A'..=b'F' => byte - b'A' + 10,
-            b'a'..=b'f' => byte - b'a' + 10,
-            _ => return None,
-        };
-        value = (value << 4) | u32::from(digit);
+        value = (value << 4) | char::from(byte).to_digit(16)?;
     }
     let max_value = (1u32 << (digits * 4)) - 1;
     u16::try_from(value * u32::from(u16::MAX) / max_value).ok()
