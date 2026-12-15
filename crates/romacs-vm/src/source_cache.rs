@@ -21,8 +21,24 @@ struct Entry {
     specials: Vec<(String, SpecialKind)>,
     calls: Vec<(usize, bool)>,
 }
+
+impl Entry {
+    /// Only constant macros have a stamp. Neither a lazy body (R215)
+    /// nor a mutable literal may be shared by two source reads.
+    fn reusable<'a>(
+        &self, mut code: impl Iterator<Item = &'a crate::Function>, is_float: impl Fn(Value) -> bool,
+    ) -> bool {
+        self.macros.iter().all(|(_, _, stamp)| !stamp.is_empty()) && code.all(|f| {
+            f.lazy.is_none() && f.code.iter().all(|op| match *op {
+                Op::Const(_, value) => matches!(value.tag(), 1 | 2 | 7) || value == Value::NIL || is_float(value),
+                _ => true,
+            })
+        })
+    }
+}
+
 /// A `(lambda ...)` list's compiled closure (`Vm::lambda_list_closure`):
-/// the list as it was compiled (`lambda_snapshot`), and the world epoch it
+/// the list as it was compiled (`LambdaWalk`), and the world epoch it
 /// was compiled in.
 #[derive(romacs_snapshot::Snapshot)]
 pub(super) struct LambdaList {
@@ -45,7 +61,7 @@ impl LambdaList {
     /// Each Value the entry holds, to VISIT: its closure and every object
     /// and child its snapshot names. The collector traces them while the
     /// list lives, so none is freed and reused under the bits
-    /// `lambda_unchanged` compares, and rewrites them when they move.
+    /// `LambdaWalk` compares, and rewrites them when they move.
     pub(super) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
         visit(&mut self.closure);
         for node in &mut self.snapshot {
@@ -60,6 +76,71 @@ impl LambdaList {
 /// Conses, strings and vectors a lambda list's snapshot holds at most; a
 /// larger (or circular) list is compiled at each call.
 const LAMBDA_WALK_LIMIT: usize = 4096;
+
+/// Record the mutable nodes or check them in exactly the same order.
+/// Only recording copies the strings and vectors.
+enum LambdaWalk<'a> {
+    Record(&'a mut Vec<LambdaNode>),
+    Check(std::slice::Iter<'a, LambdaNode>),
+}
+
+impl LambdaWalk<'_> {
+    fn run<'a>(
+        mut self, list: Value, conses: data::Conses<'_>, object: impl Fn(Value) -> Option<&'a data::Object>,
+    ) -> bool {
+        let mut pending = vec![list];
+        while let Some(value) = pending.pop() {
+            if matches!(&self, Self::Record(nodes) if nodes.len() == LAMBDA_WALK_LIMIT) {
+                return false;
+            }
+            if value == Value::NIL || value == Value::TRUE {
+                continue;
+            }
+            if value.tag_is(3) {
+                let Some((car, cdr)) = conses.pair_if(value) else { return false };
+                match &mut self {
+                    Self::Record(nodes) => nodes.push(LambdaNode::Cons(value, car, cdr)),
+                    Self::Check(nodes) => {
+                        let Some(LambdaNode::Cons(node, head, tail)) = nodes.next() else { return false };
+                        if (*node, *head, *tail) != (value, car, cdr) { return false; }
+                    }
+                }
+                pending.extend([cdr, car]);
+            } else if value.tag_is(0) && !self.visit_object(value, object(value), &mut pending) {
+                return false;
+            }
+        }
+        match self {
+            Self::Record(_) => true,
+            Self::Check(mut nodes) => nodes.next().is_none(),
+        }
+    }
+
+    fn visit_object(&mut self, value: Value, object: Option<&data::Object>, pending: &mut Vec<Value>) -> bool {
+        match object {
+            Some(data::Object::String(text) | data::Object::RawString(text)) => match self {
+                Self::Record(nodes) => nodes.push(LambdaNode::Text(value, text.bytes().to_vec(), text.is_multibyte())),
+                Self::Check(nodes) => {
+                    let Some(LambdaNode::Text(node, bytes, multibyte)) = nodes.next() else { return false };
+                    return *node == value && bytes.as_slice() == text.bytes() && *multibyte == text.is_multibyte();
+                }
+            },
+            Some(data::Object::Vector(items)) => {
+                match self {
+                    Self::Record(nodes) => nodes.push(LambdaNode::Vector(value, items.clone())),
+                    Self::Check(nodes) => {
+                        let Some(LambdaNode::Vector(node, was)) = nodes.next() else { return false };
+                        if *node != value || was != items { return false; }
+                    }
+                }
+                pending.extend(items.iter().rev().copied());
+            }
+            _ => {}
+        }
+        true
+    }
+}
+
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(super) struct SourceCache {
     entries: NameMap<String, Entry>,
@@ -69,6 +150,11 @@ pub(super) struct SourceCache {
 }
 
 impl SourceCache {
+    fn counters(&self) -> [u64; 5] {
+        let s = self.stats;
+        [s.hits, s.compilations, s.invalidations, s.disk_hits, self.entries.len() as u64]
+    }
+
     /// Bound the code retained by distinct request texts. Prepared handles
     /// stay pinned even when the lookup table fills.
     fn insert(&mut self, source: &str, entry: Entry) {
@@ -112,37 +198,22 @@ impl Vm {
         if n != 0 {
             return Err("wrong primitive arity".into());
         }
-        match p {
+        let values = match p {
             Primitive::CacheClear => {
                 self.clear_source_cache();
-                Ok(Value::NIL)
+                return Ok(Value::NIL);
             }
-            Primitive::CacheStats => {
-                let s = self.source_cache.stats;
-                let values = [
-                    s.hits,
-                    s.compilations,
-                    s.invalidations,
-                    s.disk_hits,
-                    self.source_cache.entries.len() as u64,
-                ];
-                let values = values
-                    .into_iter()
-                    .map(|v| Value::integer(v.cast_signed()))
-                    .collect::<Result<Vec<_>>>()?;
-                Ok(self.allocate_object(data::Object::Vector(values)))
-            }
+            Primitive::CacheStats => self.source_cache.counters().into_iter()
+                .map(|n| Value::integer(n.cast_signed()))
+                .collect::<Result<_>>()?,
             Primitive::CacheEntries => {
                 let mut keys: Vec<_> = self.source_cache.entries.keys().cloned().collect();
                 keys.sort();
-                let values = keys
-                    .into_iter()
-                    .map(|s| self.literal(&Form::String(s)))
-                    .collect::<Result<Vec<_>>>()?;
-                Ok(self.allocate_object(data::Object::Vector(values)))
+                keys.into_iter().map(|s| self.literal(&Form::String(s))).collect::<Result<_>>()?
             }
             _ => unreachable!(),
-        }
+        };
+        Ok(self.allocate_object(data::Object::Vector(values)))
     }
     pub fn source_cache_stats(&self) -> SourceCacheStats {
         self.source_cache.stats
@@ -152,19 +223,17 @@ impl Vm {
         self.source_cache.last_guard = None;
     }
     pub(super) fn source_code_roots(&self, roots: &mut Vec<usize>) {
-        roots.extend(self.source_cache.entries.values().map(|e| e.function));
-        roots.extend(self.source_cache.prepared.iter().map(|p| p.function));
+        let entries = self.source_cache.entries.values().map(|e| e.function);
+        let prepared = self.source_cache.prepared.iter().map(|p| p.function);
+        roots.extend(entries.chain(prepared));
     }
     fn cache_valid(&self, e: &Entry) -> bool {
-        e.macros.iter().all(|(s, v, stamp)| {
-            self.is_macro(*s)
-                && self.slots[*s].version == *v
-                && self.macro_stamp(*s).as_ref() == Some(stamp)
-        }) && e
-            .specials
-            .iter()
-            .all(|(s, v)| self.special_kind(s) == *v)
-            && e.calls.iter().all(|(s, v)| self.call_is_macro(*s) == *v)
+        e.macros.iter().all(|(slot, version, stamp)| {
+            self.is_macro(*slot)
+                && self.slots[*slot].version == *version
+                && self.macro_stamp(*slot).as_ref() == Some(stamp)
+        }) && e.specials.iter().all(|(name, kind)| self.special_kind(name) == *kind)
+            && e.calls.iter().all(|&(slot, was_macro)| self.call_is_macro(slot) == was_macro)
     }
     pub(super) fn cached_submission(&mut self, source: &str) -> Option<usize> {
         if self.source_cache.entries.is_empty() {
@@ -214,14 +283,18 @@ impl Vm {
         calls.extend(direct.into_iter().map(|s| (s, self.call_is_macro(s))));
         calls.sort_unstable();
         calls.dedup();
-        let record = std::mem::take(&mut self.macro_record.request);
-        let macros = self.macro_guard(record);
+        // Only this request's own expansions. Alias links, compiler-macro
+        // handlers and nonconstant expanders have no stamp and always fail
+        // the guard, even when their function cell version still matches.
+        let macros = std::mem::take(&mut self.macro_record.request).into_iter()
+            .map(|(slot, version)| (slot, version, self.macro_stamp(slot).unwrap_or_default()))
+            .collect();
         Ok((Entry { function, macros, specials, calls }, compiled))
     }
     /// eval.c `funcall_lambda`'s reading of a `(lambda ARGS . BODY)` list
     /// called as a function: the closure evaluating LIST makes in GNU's
     /// dynamic dialect (`eval_primitive`). It is reused while LIST is still
-    /// the text it was compiled from (`lambda_unchanged`) and no function cell
+    /// the text it was compiled from (`LambdaWalk`) and no function cell
     /// has changed since (`world_version`, which every `defun`, `defmacro`,
     /// `defalias` and `fset` advances): its macros, its inner lambdas' too,
     /// expand once per definition, as GNU expands a closure's, not on every
@@ -231,7 +304,7 @@ impl Vm {
     pub(super) fn lambda_list_closure(&mut self, list: Value) -> Result<Value> {
         if let Some(entry) = self.lambda_lists.get(&list.0)
             && entry.world == self.world_version
-            && self.lambda_unchanged(list, &entry.snapshot)
+            && LambdaWalk::Check(entry.snapshot.iter()).run(list, self.conses(), |v| self.object_if(v))
         {
             return Ok(entry.closure);
         }
@@ -248,85 +321,11 @@ impl Vm {
         let world = self.world_version;
         // The entry lives while LIST does (`Vm::weak_round`), and a moving
         // collection rewrites it.
-        if let Some(snapshot) = self.lambda_snapshot(list) {
+        let mut snapshot = Vec::new();
+        if LambdaWalk::Record(&mut snapshot).run(list, self.conses(), |v| self.object_if(v)) {
             self.lambda_lists.insert(list.0, LambdaList { snapshot, closure, world });
         }
         Ok(closure)
-    }
-    /// Whether LIST is still as SNAPSHOT (`lambda_snapshot`) recorded it:
-    /// the same walk, compared object by object as it goes.
-    fn lambda_unchanged(&self, list: Value, snapshot: &[LambdaNode]) -> bool {
-        let mut recorded = snapshot.iter();
-        let mut pending = vec![list];
-        while let Some(value) = pending.pop() {
-            if value == Value::NIL || value == Value::TRUE {
-                continue;
-            }
-            let same = match value.tag() {
-                3 => match (self.cons_pair(value), recorded.next()) {
-                    (Ok((car, cdr)), Some(LambdaNode::Cons(node, head, tail)))
-                        if (*node, *head, *tail) == (value, car, cdr) => {
-                        pending.push(cdr);
-                        pending.push(car);
-                        true
-                    }
-                    _ => false,
-                },
-                0 => match self.object_if(value) {
-                    Some(data::Object::String(text) | data::Object::RawString(text)) => matches!(recorded.next(),
-                        Some(LambdaNode::Text(node, bytes, multibyte))
-                            if *node == value && bytes.as_slice() == text.bytes() && *multibyte == text.is_multibyte()),
-                    Some(data::Object::Vector(items)) => match recorded.next() {
-                        Some(LambdaNode::Vector(node, was)) if *node == value && was == items => {
-                            pending.extend(items.iter().rev().copied());
-                            true
-                        }
-                        _ => false,
-                    },
-                    _ => true,
-                },
-                _ => true,
-            };
-            if !same {
-                return false;
-            }
-        }
-        recorded.next().is_none()
-    }
-    /// LIST's mutable objects as they are now, depth first: what a later
-    /// call compares to decide the list is unchanged. None past
-    /// `LAMBDA_WALK_LIMIT` objects, which a circular list reaches.
-    fn lambda_snapshot(&self, list: Value) -> Option<Vec<LambdaNode>> {
-        let mut nodes = Vec::new();
-        let mut pending = vec![list];
-        while let Some(value) = pending.pop() {
-            if nodes.len() == LAMBDA_WALK_LIMIT {
-                return None;
-            }
-            if value == Value::NIL || value == Value::TRUE {
-                continue;
-            }
-            match value.tag() {
-                3 => {
-                    let (car, cdr) = self.cons_pair(value).ok()?;
-                    nodes.push(LambdaNode::Cons(value, car, cdr));
-                    pending.push(cdr);
-                    pending.push(car);
-                }
-                0 => match self.object_if(value) {
-                    Some(data::Object::String(text) | data::Object::RawString(text)) => {
-                        nodes.push(LambdaNode::Text(value, text.bytes().to_vec(), text.is_multibyte()));
-                    }
-                    Some(data::Object::Vector(items)) => {
-                        nodes.push(LambdaNode::Vector(value, items.clone()));
-                        pending.extend(items.iter().rev().copied());
-                    }
-                    _ => {}
-                },
-                _ => {}
-            }
-        }
-        Some(nodes)
     }
     /// Code for FORM, a datum evaluated again and again (a mode-line
     /// `:eval` form): compiled once and cached by its structure while its
@@ -368,34 +367,12 @@ impl Vm {
         // REENTRY(compile_guarded, held): an open compiler builder holds collection
         let (entry, compiled) = self.compile_guarded(form)?;
         let function = entry.function;
-        // Never reuse a lazy body (R215), mutable literal or expansion that
-        // might have read mutable state.
-        let immutable = compiled.iter().all(|&id| {
-            let f = &self.functions[id];
-            f.lazy.is_none() && f.code.iter().all(|op| {
-                let Op::Const(_, v) = *op else { return true };
-                matches!(v.tag(), 1 | 2 | 7)
-                    || v == Value::NIL
-                    || matches!(self.object_if(v), Some(data::Object::Float(_)))
-            })
-        });
-        // Only a constant macro gets a stamp, and no Lisp ran since compilation.
-        if immutable && entry.macros.iter().all(|(_, _, stamp)| !stamp.is_empty()) {
+        let code = compiled.iter().map(|&id| self.functions[id].as_ref());
+        if entry.reusable(code, |v| matches!(self.object_if(v), Some(data::Object::Float(_)))) {
             self.source_cache.insert(source, entry.clone());
         }
         self.source_cache.last_guard = Some(entry);
         Ok(function)
-    }
-    /// The cache's guard over a request's record (`MacroRecord::request`):
-    /// the cells its root function and the eager lambdas in it expanded
-    /// through, a nested request's apart, each with its version and the
-    /// stamp of the constant macro it held. `cache_valid` holds every cell to
-    /// both, so a cell with no stamp (an alias link, a compiler-macro
-    /// handler, a macro whose expander computes) leaves the entry never
-    /// valid: such a request compiles again each time, as one through an
-    /// alias always has.
-    fn macro_guard(&self, record: Vec<crate::macro_record::MacroUse>) -> Vec<(usize, u64, String)> {
-        record.into_iter().map(|(s, v)| (s, v, self.macro_stamp(s).unwrap_or_default())).collect()
     }
     /// Stamp the literals of a constant expander. Check the entire body
     /// before walking any potentially large literal.
