@@ -180,7 +180,7 @@ fn output(bytes: &str, coding: &str, unibyte: bool, filter: &str) -> String {
 
 const FILTERS: [&str; 2] = ["nil", "#'romacs-test-insert"];
 
-/// Romacs's emacs-mule decoder signals "VM2 emacs-mule composition
+/// Romacs's emacs-mule decoder signals "Romacs VM emacs-mule composition
 /// sequences are not implemented" on random bytes, in decode-coding-string
 /// itself, before any buffer: a follow-up of its own.
 const MULE: &str = "emacs-mule";

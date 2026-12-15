@@ -121,7 +121,7 @@ fn check_swap(text: TextRef<'_>) -> std::result::Result<(), Fault> {
         TextRef::Multibyte(b) if b.base != Value::NIL => "Cannot swap indirect buffers’s text",
         TextRef::Multibyte(b) if !b.indirect.is_empty() => "One of the buffers to swap has indirect buffers",
         // VM2-IFC-HELD1: insert-file-contents holds its text buffer.
-        TextRef::Unibyte(b) if b.held.is_some() => "VM2 cannot swap text while insert-file-contents decides its coding",
+        TextRef::Unibyte(b) if b.held.is_some() => "Romacs VM cannot swap text while insert-file-contents decides its coding",
         _ => return Ok(()),
     };
     Err(Fault::Error(reason.into()))

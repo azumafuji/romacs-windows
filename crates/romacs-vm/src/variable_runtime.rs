@@ -554,7 +554,7 @@ impl Vm {
             // HOST(dynamic:saved): reads saved values of a localized Boolean, which the tracking never
             // holds
             && self.mutator.dynamic.iter().any(|(bound, old, _, _)| *bound == slot && *old != Value::NIL && *old != Value::TRUE) {
-            return Err(format!("VM2 localized Boolean default requires nil or t: {}", self.symbol_names[slot]));
+            return Err(format!("Romacs VM localized Boolean default requires nil or t: {}", self.symbol_names[slot]));
         }
         if !self.localized(slot) {
             self.declare_local(slot, if explicit { Localness::Explicit } else { Localness::Automatic });

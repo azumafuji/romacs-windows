@@ -137,7 +137,7 @@ impl Vm {
                 if self.str_view(answer).is_some() { return self.print_body(answer, false, options, depth).map(Some); }
                 if answer != Value::NIL { return Ok(Some(String::new())); }
             }
-            Unreadable::Refused => return Err("VM2 print-unreadable-function from this printer is unsupported".into()),
+            Unreadable::Refused => return Err("Romacs VM print-unreadable-function from this printer is unsupported".into()),
         }
         Ok(None)
     }

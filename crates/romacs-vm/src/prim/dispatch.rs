@@ -44,7 +44,7 @@ pub(crate) fn clear_local_slot(vm: &mut Vm, slot: usize, buffer: Value) -> std::
     Leaf::new(vm).clear_local_slot(slot, buffer)
 }
 pub(crate) fn call_native_watcher(vm: &mut Vm, watcher: Value, args: &[Value]) -> crate::Result<()> {
-    let Some(d) = native_watcher(vm, watcher) else { return Err("VM2 variable watcher is not a native subr".into()); };
+    let Some(d) = native_watcher(vm, watcher) else { return Err("Romacs VM variable watcher is not a native subr".into()); };
     let Body::Leaf(f) = d.body else { unreachable!("native_watcher checks the body") };
     let (condition, data) = if let Err(signal) = vm.arity_check(d, watcher, args.len()) {
         signal
@@ -103,7 +103,7 @@ impl Vm {
         let expanded = no_collection(self, |vm| prims::expand_file_name::expand(&mut Leaf::new(vm), name, default));
         match expanded {
             Ok(Some(value)) => Ok(value),
-            Ok(None) => Err("VM2 expand-file-name matching file name handler is unsupported".into()),
+            Ok(None) => Err("Romacs VM expand-file-name matching file name handler is unsupported".into()),
             Err(fault) => {
                 let (condition, data) = self.fault(fault);
                 self.mutator.propagated_escape = Some(crate::threaded::Escape::Signal(condition, data));
@@ -261,7 +261,7 @@ impl Vm {
                 (condition, self.cons_pair(object).expect("normalized signal object").1)
             }
             _ => {
-                let text = self.make_lisp_string(b"VM2 variable watcher escape was lost".to_vec(), false);
+                let text = self.make_lisp_string(b"Romacs VM variable watcher escape was lost".to_vec(), false);
                 self.condition("error", &[text])
             }
         }

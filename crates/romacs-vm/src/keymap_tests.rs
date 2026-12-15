@@ -199,7 +199,7 @@ fn native_key_lookups_stop_at_a_menu_filter() {
     assert_eq!(vm.key_lookup_native(map, key, false), Err(error.into()));
     assert_eq!(vm.lookup_one_event(map, event, false, false), Err(error.into()));
     check(&mut vm, "(condition-case e (define-key m [f1 f2] 'new) (error e))",
-          r#"(error "keymap menu filter must be evaluated (VM2 define-key does not)")"#);
+          r#"(error "keymap menu filter must be evaluated (Romacs VM define-key does not)")"#);
 }
 
 #[test]

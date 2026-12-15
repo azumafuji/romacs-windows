@@ -35,7 +35,7 @@ impl Leaf<'_> {
         let Some(data::Object::CharTable(original)) = self.vm.object_if(table) else { unreachable!() };
         // map_char_table visits effective bindings, which a parent supplies too.
         if original.parent() != Value::NIL {
-            return Err(Fault::Error("VM2 copy-keymap of a char-table with a parent is unsupported".into()));
+            return Err(Fault::Error("Romacs VM copy-keymap of a char-table with a parent is unsupported".into()));
         }
         let mut copy = (**original).clone();
         // Each entry is copied on its own: equal prefixes stay independent.

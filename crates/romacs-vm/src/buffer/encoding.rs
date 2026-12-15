@@ -71,7 +71,7 @@ pub(super) fn unibyte_storage(
 ) -> Result<bytes::ByteBuffer> {
     // ledger/divergences VM2-INDIRECT1.
     if t.base != Value::NIL || !t.indirect.is_empty() {
-        return Err("VM2 cannot make a buffer sharing its text unibyte".into());
+        return Err("Romacs VM cannot make a buffer sharing its text unibyte".into());
     }
     let (mut b, raw_bytes) = t.binary();
     b.per_buffer = t.per_buffer.clone();
