@@ -266,6 +266,35 @@ fn refused_requests_neither_leak_descriptors_nor_break_the_link() {
     assert_eq!(client.list().unwrap(), [stored]);
 }
 
+#[test]
+fn the_child_reports_setup_failures_before_exec() {
+    let keeper = Fixture::start(60_000);
+    let mut client = keeper.client();
+    let missing = Spec { cwd: keeper.dir.join("missing").as_os_str().as_encoded_bytes().to_vec(), ..shell("exit 0") };
+    let oversized = Spec { fds: vec![(0, End::Null); 65], ..shell("exit 0") };
+    for (spec, errno) in [(missing, libc::ENOENT), (oversized, libc::E2BIG)] {
+        let refusal = client.spawn("test", 1, b"", false, &spec).unwrap_err();
+        assert_eq!(refusal, format!("spawn /bin/sh: {}", std::io::Error::from_raw_os_error(errno)));
+    }
+    assert!(client.list().unwrap().is_empty());
+}
+
+#[test]
+fn sparse_targets_keep_slot_order_and_share_one_controlling_terminal() {
+    let keeper = Fixture::start(60_000);
+    let mut client = keeper.client();
+    let spec = Spec {
+        fds: vec![(7, End::Null), (7, End::Writes), (2, End::Pty), (0, End::Pty), (1, End::Writes)],
+        setsid: true,
+        ..shell("test -t 0 && test -t 2 && : </dev/tty && printf seven >&7 && printf one")
+    };
+    let (row, fds) = client.spawn("test", 1, b"", false, &spec).unwrap();
+    assert_eq!(status_event(&mut client, row.handle, Status::ended), Status::Exited(0));
+    assert_eq!((row.open, fds.len()), (0b111, 3));
+    assert_eq!(read_all(&fds[0]), "seven");
+    assert_eq!(read_all(&fds[2]), "one");
+}
+
 /// The session dies with -9 while its child writes: the child blocks,
 /// alive, and a second session reads the rest, in order, then the status.
 #[test]
