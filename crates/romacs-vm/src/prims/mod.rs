@@ -18,7 +18,7 @@ fn checked_fixnum(n: impl TryInto<i64>) -> Out {
 
 /// The VM's own Lisp, which `Vm::install_lisp_prelude` evaluates from the
 /// runtime tree's lisp/, in this order:
-pub(crate) const PRELUDES: [&str; 19] = [
+pub(crate) const PRELUDES: [&str; 21] = [
     // `safe_run_hooks`, for the prelude and the keyboard half alike.
     "vm/hooks.el",
     // T3 tier: Lisp loops that call Lisp per element, over leaf cursors.
@@ -31,6 +31,8 @@ pub(crate) const PRELUDES: [&str; 19] = [
     "vm/inotify.el",
     // T3 tier: isolates' spawning, futures and delivery over prims/isolate.rs.
     "vm/isolate.el",
+    "vm/isolate-zygote.el",
+    "vm/isolate-delivery.el",
     // An isolate's lifecycle: one pure transition, its effects at one edge.
     "vm/isolate-lifecycle.el",
     // T3 tier: a worker isolate's loop, and a zygote's forking.
