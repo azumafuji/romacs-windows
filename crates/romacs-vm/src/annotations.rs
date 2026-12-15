@@ -85,8 +85,7 @@ impl Vm {
     fn annotation_slot_value(&self, slot: usize) -> Value {
         // Nil current is the `*scratch*' not yet made, which has no locals.
         let local = self.buffer_cell().object_index_if()
-            .and_then(|index| self.per_buffer(index))
-            .and_then(|b| b.locals().get(Value::reference(slot + 1, 7)));
+            .and_then(|index| self.objects.local_here(index, slot));
         let value = local.unwrap_or(self.var(slot));
         if value == Value::UNBOUND { Value::NIL } else { value }
     }

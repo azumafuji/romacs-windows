@@ -150,7 +150,7 @@ impl Leaf<'_> {
     pub fn fileio_modtime(&mut self, buffer: Value) -> std::result::Result<(crate::forwarded::VisitedModtime, Option<Value>), Fault> {
         let current = self.current_buffer()?;
         let target = if buffer == Value::NIL { current } else { buffer };
-        let state = target.object_index_if().and_then(|i| self.vm.per_buffer(i))
+        let state = target.object_index_if().and_then(|i| self.vm.objects.per_buffer(i))
             .ok_or_else(|| Fault::Wrong("bufferp", target))?.modtime;
         // T1 leaf: no callbacks or collection. Restore even on variable errors.
         self.vm.set_buffer_cell(target);
@@ -162,7 +162,7 @@ impl Leaf<'_> {
 
     pub fn fileio_set_modtime(&mut self, state: crate::forwarded::VisitedModtime) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let Some(locals) = self.vm.per_buffer_mut(index) else { unreachable!() };
+        let Some(locals) = self.vm.objects.per_buffer_mut(index) else { unreachable!() };
         locals.modtime = state;
         Ok(())
     }

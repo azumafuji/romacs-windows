@@ -63,22 +63,19 @@ impl Vm {
             return None;
         }
         let buffer = self.buffer_cell().object_index_if()?;
-        Some(crate::variable_runtime::LocalEntry { buffer, at: self.local_at(buffer, symbol)?.ok()? })
+        self.objects.local_entry(buffer, symbol)
     }
     /// `max-lisp-eval-depth` as evaluation reads it: the current buffer's
     /// binding (its local one, else the C storage).
     pub(super) fn eval_limit(&mut self) -> i64 {
         match self.eval_limit_local() {
-            Some(local) => self.local_value(local).integer_value().unwrap_or(0),
+            Some(local) => self.objects.local_value(local).integer_value().unwrap_or(0),
             None => self.forwarded.eval_limit(),
         }
     }
     fn set_eval_limit(&mut self, limit: i64) {
         match self.eval_limit_local() {
-            Some(local) => {
-                let set = crate::variable_runtime::LocalStore::Set(Value::expect_fixnum(limit));
-                self.store_local(local.buffer, self.forwarded.eval_limit_symbol, Ok(local.at), set);
-            }
+            Some(local) => self.objects.set_local(local, self.forwarded.eval_limit_symbol, Value::expect_fixnum(limit)),
             None => self.forwarded.set_integer(MAX_DEPTH, limit),
         }
     }

@@ -346,7 +346,7 @@ impl Vm {
             if self.slots[pending].localness == crate::Localness::Never { return Ok(false); }
             let base = match self.object_if(buffer) { Some(Object::Buffer(b)) if b.base != Value::NIL => b.base, _ => buffer };
             let index = base.index(0).map_err(Fault::Error)? - 1;
-            if !matches!(self.local_at(index, pending), Some(Ok(_))) { return Ok(false); }
+            if !matches!(self.objects.local_at(index, pending), Some(Ok(_))) { return Ok(false); }
         }
         self.change_locks_file(buffer)
     }
@@ -639,7 +639,7 @@ impl Vm {
         // t is not its own, so the write still makes the binding.
         let base = self.indirect_variable(deactivate);
         if let crate::variable_runtime::Binding::Local(local) = self.binding(base, false).map_err(Fault::Error)?
-            && self.local_value(local) == Value::TRUE {
+            && self.objects.local_value(local) == Value::TRUE {
             return Ok(());
         }
         self.assign_variable(deactivate, Value::TRUE).map_err(Fault::Error)

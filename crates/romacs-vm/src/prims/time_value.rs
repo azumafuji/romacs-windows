@@ -82,7 +82,7 @@ impl Vm {
 
     /// The same timestamp `visited-file-modtime` would report, for undo.
     pub(crate) fn visited_modtime_value(&mut self, buffer: usize) -> crate::Result<Value> {
-        let state = self.per_buffer(buffer).ok_or("buffer required")?.modtime;
+        let state = self.objects.per_buffer(buffer).ok_or("buffer required")?.modtime;
         Leaf::new(self).visited_time(state).map_err(crate::forwarded::fault_text)
     }
 }
