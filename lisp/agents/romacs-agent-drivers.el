@@ -506,5 +506,28 @@ shows on a command line other users can read."
            when (string-match "\\`\\([A-Za-z_][A-Za-z0-9_]*\\)=" entry)
            collect (concat "--setenv=" (match-string 1 entry))))
 
+;;; Harness workers
+
+(defun romacs-agent-ui--subagent-tool-p (session name input)
+  "Return subagent metadata (:title :type) when tool NAME with INPUT on
+SESSION spawns an internal subagent, via SESSION's driver `:subagent-tool'."
+  (when-let* ((session)
+              (classifier (romacs-agent--harness-get session :subagent-tool)))
+    (funcall classifier name input)))
+
+(defun romacs-agent-ui--subagent-meta (session event)
+  "Return subagent metadata (:title :type) for tool EVENT on SESSION, or nil.
+Uses driver-normalized `:subagent' metadata first, falling back to
+SESSION's driver `:subagent-tool' hook."
+  (let ((meta (plist-get event :subagent)))
+    (cond ((consp meta) meta)
+          (meta (list :title (plist-get event :title)))
+          (t (romacs-agent-ui--subagent-tool-p session (plist-get event :name) (plist-get event :input))))))
+
+(defun romacs-agent-ui-worker (session id)
+  "SESSION's harness worker with ID, if known."
+  (when-let* ((id) (workers (romacs-agent-subagents session)))
+    (gethash id workers)))
+
 (provide 'romacs-agent-drivers)
 ;;; romacs-agent-drivers.el ends here

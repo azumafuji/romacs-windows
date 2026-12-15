@@ -28,17 +28,13 @@
 
 (require 'cl-lib)
 (require 'romacs-mcp)
-(require 'romacs-agent)
+(require 'romacs-agent-status)
+(require 'romacs-agent-source)
 (require 'romacs-agent-store)
 (require 'romacs-agent-pools)
 (require 'romacs-agent-index)
 (require 'romacs-agent-sent)
 (require 'romacs-agent-ends)
-
-(declare-function romacs-agent-ui--shown-key "romacs-agent-ui" (key parent done failed))
-(declare-function romacs-agent-ui--state-key "romacs-agent-ui" (session))
-(declare-function romacs-agent-watch-unit "romacs-agent-watch" (session))
-(declare-function romacs-agent-watch-waits "romacs-agent-watch" (session))
 
 (cl-defstruct (romacs-agent-summary (:type list) :named
                                     (:constructor romacs-agent-summary--make)

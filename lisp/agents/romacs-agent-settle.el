@@ -11,12 +11,11 @@
 (require 'romacs-agent-delivery)
 (require 'romacs-agent-relay)
 (require 'romacs-agent-pools)
+(require 'romacs-agent-status)
 (require 'subr-x)
 
 (declare-function romacs-agent-tools--wanted-p "romacs-agent-summary" (session seq &optional summary))
 (declare-function romacs-agent-tools--moving-p "romacs-agent-reap" (session))
-(declare-function romacs-agent-watch-active-p "romacs-agent-watch" (session))
-(declare-function romacs-agent-ui--workers-live-p "romacs-agent-ui" (session))
 (declare-function romacs-agent-settle "romacs-agent-queue" (session &optional undo))
 (declare-function romacs-agent-log-settle-recorded "romacs-agent-log" (id &optional undo))
 

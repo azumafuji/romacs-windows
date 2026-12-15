@@ -19,6 +19,7 @@
 (require 'romacs-working)
 (require 'romacs-agent-log)
 (require 'romacs-agent-summary)
+(require 'romacs-agent-status)
 (require 'romacs-attach)
 (require 'romacs-markdown)
 
@@ -116,8 +117,6 @@ all of them by its title and state."
 source takes this editor's commands only (`romacs-agent-log--commands-p')."
   (unless (romacs-agent-log--commands-p) (user-error "This chat's session takes no commands from here"))
   (romacs-agent-log--loaded romacs-agent-log--session))
-
-(defvar romacs-agent-ui--live-keys)
 
 (defun romacs-agent-chat-settle ()
   "Settle this chat's thread until it is brought back from the board, and

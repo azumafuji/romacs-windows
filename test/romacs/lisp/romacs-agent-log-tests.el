@@ -313,6 +313,15 @@ them inherits."
               (should-not romacs-agent-log-activity--threads)))
         (when (buffer-live-p other) (kill-buffer other))))))
 
+(ert-deftest romacs-agent-log-watched-job-names-the-transcript-binding ()
+  (let ((romacs-agent-log-transcript-map (make-sparse-keymap))
+        (row '(:id "worker" :title "Review" :key watching :unit "build.service")))
+    (keymap-set romacs-agent-log-transcript-map "C-c d" #'romacs-agent-log-copy-job-unit)
+    (let ((line (romacs-agent-log-activity-delegated-line row 80)))
+      (should (equal "build.service" (get-text-property 0 'romacs-agent-log-job-unit line)))
+      (should (equal "Review · build.service (C-c d copies unit)"
+                     (get-text-property 0 'help-echo line))))))
+
 (ert-deftest romacs-agent-log-opens-an-inline-delegated-thread ()
   (romacs-agent-log-tests--with
     (let* ((romacs-agent--sessions (make-hash-table :test #'equal))

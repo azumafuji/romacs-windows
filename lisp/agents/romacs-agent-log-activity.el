@@ -13,7 +13,8 @@
 (require 'subr-x)
 (require 'seq)
 (require 'ewoc)
-(require 'romacs-agent)
+(require 'romacs-agent-log-core)
+(require 'romacs-agent-status)
 (require 'romacs-agent-glyphs)
 (require 'romacs-icons)
 (require 'romacs-working)
@@ -47,11 +48,8 @@
     (idle task-idle "Idle") (completed completed nil) (failed failure "Failed"))
   "The glyph roles and labels for delegated threads.")
 
-(defvar romacs-agent-ui--live-keys)
 (defvar romacs-agent-log-activity--ordered (make-hash-table :test #'eq :weakness 'key)
   "Delegated thread groups by the worker row snapshot that produced them.")
-(declare-function romacs-agent-log--key "romacs-agent-log-core" (command &optional map))
-(declare-function romacs-agent-watch-label "romacs-agent-watch" (unit))
 
 (defun romacs-agent-log-activity--thread (row)
   "The id of the delegated session worker ROW is, or nil for a harness's
@@ -166,7 +164,9 @@ With ACTIVITY-FACE, make room for the inactive state word before the title."
       (add-text-properties
        0 (length line)
        (list 'romacs-agent-log-job-unit unit 'help-echo
-             (format "%s · %s (%s copies unit)" name unit (romacs-agent-log--key 'romacs-agent-log-copy-job-unit)))
+             (format "%s · %s (%s)" name unit
+                     (substitute-command-keys
+                      "\\<romacs-agent-log-transcript-map>\\[romacs-agent-log-copy-job-unit] copies unit")))
        line))
     (propertize line 'romacs-agent-log-delegated-thread id)))
 

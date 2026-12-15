@@ -17,9 +17,6 @@
 (require 'romacs-agent-log-faces)
 (require 'romacs-markdown-links)
 
-(declare-function romacs-agent-ui-worker "romacs-agent-ui" (session id))
-(declare-function romacs-agent-ui--subagent-meta "romacs-agent-ui" (session event))
-
 ;;; Streaming and reasoning
 
 (defun romacs-agent-log--stream-split (text)
