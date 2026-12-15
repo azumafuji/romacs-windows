@@ -294,7 +294,7 @@ fn find_composition_refuses_compositions_it_cannot_build() {
         ("(with-temp-buffer (insert \"abc\") (put-text-property 1 2 'composition '(1 . ?X)) (narrow-to-region 2 4) (find-composition-internal 3 1 nil nil))", "on a static composition"),
     ] {
         let actual = vm.eval_source(&format!("(condition-case e {form} (error (cadr e)))")).unwrap().display().unwrap();
-        assert_eq!(actual, format!("\"VM2 find-composition-internal {kind} is unsupported\""), "{form}");
+        assert_eq!(actual, format!("\"Romacs VM find-composition-internal {kind} is unsupported\""), "{form}");
     }
 }
 

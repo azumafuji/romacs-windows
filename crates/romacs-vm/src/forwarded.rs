@@ -242,7 +242,7 @@ impl Vm {
     }
     pub(super) fn check_boolean_default(&self, slot: usize, value: Value) -> Result<()> {
         if matches!(self.localized_forwarded(slot), Some(Fwd::Bool(_))) && value != Value::NIL && value != Value::TRUE {
-            return Err(format!("VM2 localized Boolean default requires nil or t: {}", self.symbol_names[slot]));
+            return Err(format!("Romacs VM localized Boolean default requires nil or t: {}", self.symbol_names[slot]));
         }
         Ok(())
     }
@@ -372,7 +372,7 @@ impl Vm {
     /// directly (fileio.c:5157 `bset_filename`).
     pub(crate) fn bset_current(&mut self, name: &str, value: Value) -> std::result::Result<(), Fault> {
         let Some(Fwd::Buffer(i)) = Forwarded::lookup(name) else {
-            return Err(Fault::Error(format!("{name} is not a VM2 per-buffer variable")));
+            return Err(Fault::Error(format!("{name} is not a Romacs VM per-buffer variable")));
         };
         let buffer = self.current_buffer_object()?;
         if name == "buffer-file-name" {

@@ -303,7 +303,7 @@ impl Leaf<'_> {
     /// `modify_text` and the input to translate, after the write claim.
     fn prepare_translation(&mut self, buffer: Value, index: usize, span: &Range<usize>) -> Result<Range<ByteOffset>, Fault> {
         if !self.vm.text_at(index).map_err(Fault::Error)?.multibyte() {
-            return Err(Fault::Error("VM2 translate-region-internal in a unibyte buffer is unsupported".into()));
+            return Err(Fault::Error("Romacs VM translate-region-internal in a unibyte buffer is unsupported".into()));
         }
         self.vm.claim_write(index, "text")?;
         let text = self.vm.text_at(index).map_err(Fault::Error)?;

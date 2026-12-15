@@ -40,7 +40,7 @@ fn displayed_window_refuses_after_a_host_layout() {
     let (_, ends) = romacs_layout::layout_frame(&snapshot, 1).unwrap();
     vm.display_apply_layout(&ends).unwrap();
     let refused = vm.eval_source("(condition-case e (pos-visible-in-window-p 1) (error (car (cdr e))))").unwrap().display().unwrap();
-    assert_eq!(refused, "\"VM2 pos-visible-in-window-p in a displayed window is unsupported\"");
+    assert_eq!(refused, "\"Romacs VM pos-visible-in-window-p in a displayed window is unsupported\"");
     // GNU's range checks still answer nil first, and argument errors still signal.
     assert_eq!(vm.eval_source("(list (pos-visible-in-window-p 0) (pos-visible-in-window-p 1000))").unwrap().display().unwrap(), "(nil nil)");
     assert_eq!(vm.eval_source("(condition-case e (pos-visible-in-window-p \"x\") (error e))").unwrap().display().unwrap(), "(wrong-type-argument integer-or-marker-p \"x\")");

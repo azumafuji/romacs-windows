@@ -335,7 +335,7 @@ GNU process.c Fmake_pipe_process."
              (while (and (< i (length service)) (<= ?0 (aref service i) ?9))
                (setq i (1+ i)))
              (unless (and (> i 0) (= i (length service)))
-               (error "VM2 resolves only numeric network services: %s" service)))
+               (error "Romacs VM resolves only numeric network services: %s" service)))
            (setq port (string-to-number service)))
           (t (signal 'wrong-type-argument (list 'stringp service))))
     (unless (and (<= 0 port) (< port 65536))
@@ -345,10 +345,10 @@ GNU process.c Fmake_pipe_process."
 (defun romacs--network-family (contact address)
   "An explicit ADDRESS names a local socket, regardless of CONTACT's family."
   (cond ((stringp address) 'local)
-        (address (error "VM2 network processes take only a local socket's path as :local or :remote"))
+        (address (error "Romacs VM network processes take only a local socket's path as :local or :remote"))
         (t (let ((family (plist-get contact :family)))
              (cond ((memq family '(nil local ipv4 ipv6)) family)
-                   ((integerp family) (error "VM2 network processes do not support numeric address families"))
+                   ((integerp family) (error "Romacs VM network processes do not support numeric address families"))
                    (t (error "Unknown address family")))))))
 
 (defun romacs--network-host (host family)

@@ -680,7 +680,7 @@ fn g3a_geometry_and_layout_end_journal() {
     // UPDATE answers a current end as recorded; a stale one lays the window
     // out again, which needs the host's layout attached.
     yes(&mut vm, "(= (window-end nil t) 4)");
-    let refused = r#"(equal (condition-case e (window-end nil t) (error (car (cdr e)))) "VM2 window-end in a displayed window is unsupported")"#;
+    let refused = r#"(equal (condition-case e (window-end nil t) (error (car (cdr e)))) "Romacs VM window-end in a displayed window is unsupported")"#;
     run(&mut vm, "(insert \"z\")");
     yes(&mut vm, refused);
     yes(&mut vm, "(= (window-end nil) 5)");

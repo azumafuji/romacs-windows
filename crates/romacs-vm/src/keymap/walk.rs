@@ -259,7 +259,7 @@ impl Vm {
         let mut walk = KeyWalk::new(self, Keys::Inline([Value::NIL; 2]), 0, defaults);
         walk.event = event;
         walk.push(self.cons_pair(map)?.1, inherit, defaults, Return::Event)?;
-        walk.run(self)?.native("keymap menu filter must be evaluated (VM2 define-key does not)")
+        walk.run(self)?.native("keymap menu filter must be evaluated (Romacs VM define-key does not)")
     }
     /// KEY's binding in MAP for a caller that must not run Lisp: an error
     /// when a menu item's filter would have to run.

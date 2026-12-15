@@ -338,7 +338,7 @@ using `string-make-multibyte' or `string-make-unibyte', which see."
            (signal 'args-out-of-range (list start end)))
          ;; update_buffer_properties runs these before the text is read.
          (when (and (boundp 'buffer-access-fontify-functions) buffer-access-fontify-functions)
-           (error "VM2 insert-buffer-substring with buffer-access-fontify-functions is unsupported"))
+           (error "Romacs VM insert-buffer-substring with buffer-access-fontify-functions is unsupported"))
          (buffer-substring b e))))
     nil))
 

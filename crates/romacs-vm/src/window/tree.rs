@@ -254,7 +254,7 @@ impl Vm {
         refer: Value,
     ) -> Result<Value> {
         if refer != Value::NIL {
-            return Err("VM2 split REFER resurrection is unsupported".into());
+            return Err("Romacs VM split REFER resurrection is unsupported".into());
         }
         let side_name = self.display(side)?;
         let horizontal = side == Value::TRUE || side_name == "left" || side_name == "right";

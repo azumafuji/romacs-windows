@@ -17,7 +17,7 @@ fn kill_emacs_runs_its_hook_then_ends_the_session_with_args_code() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     let refused = vm.eval_source("(condition-case e (kill-emacs 3) (error (car (cdr e))))").unwrap().display().unwrap();
-    assert_eq!(refused, "\"VM2 kill-emacs without a session host is unsupported\"");
+    assert_eq!(refused, "\"Romacs VM kill-emacs without a session host is unsupported\"");
     vm.set_session_host(Some(Box::new(|code| std::panic::panic_any(code))));
     vm.eval_source("(setq t-ran nil kill-emacs-hook (list (lambda () (error \"hook failed\")) (lambda () (push 'second t-ran))))").unwrap();
     let previous = std::panic::take_hook();
@@ -29,7 +29,7 @@ fn kill_emacs_runs_its_hook_then_ends_the_session_with_args_code() {
     // safe_run_hooks reports the failing function, drops it and runs the next.
     assert_eq!(vm.eval_source("(list (length kill-emacs-hook) t-ran)").unwrap().display().unwrap(), "(1 (second second second second))");
     let restart = vm.eval_source("(condition-case e (kill-emacs nil t) (error (car (cdr e))))").unwrap().display().unwrap();
-    assert_eq!(restart, "\"VM2 kill-emacs RESTART is unsupported\"");
+    assert_eq!(restart, "\"Romacs VM kill-emacs RESTART is unsupported\"");
 }
 
 /// `shut_down_emacs`'s order: `kill-emacs-hook`, then `Fdo_auto_save`, then
