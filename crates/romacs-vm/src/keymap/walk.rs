@@ -6,7 +6,7 @@
 //! reaches them.  Between a filter's call and its result the walk is only
 //! its `values`, which its driver keeps rooted (a T2 continuation's saved
 //! registers), so the collector may move what it holds.
-use super::Decoded;
+use super::{Decoded, Element};
 use crate::{Result, Value, Vm};
 use crate::known::Known;
 
@@ -28,6 +28,18 @@ pub(crate) enum Walked {
     Filter { filter: Value, object: Value },
 }
 
+const FILTER_ERROR: &str = "keymap menu filter must be evaluated";
+
+impl Walked {
+    #[inline]
+    fn native(self, filter_error: &str) -> Result<Value> {
+        match self {
+            Self::Done(binding) => Ok(binding),
+            Self::Filter { .. } => Err(filter_error.into()),
+        }
+    }
+}
+
 /// How a frame's answer reaches the frame below it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Return {
@@ -40,12 +52,12 @@ enum Return {
 }
 const RETURNS: [Return; 3] = [Return::Event, Return::Embedded, Return::Parent];
 
-/// Where a frame's scan stopped short of a binding: at its parent's list
-/// (the cons after it), or at an embedded keymap.
-#[derive(Clone, Copy)]
-enum Nested {
-    Parent(Value),
-    Embedded(Value),
+/// What the frame needs the walk to do before it can read another entry.
+enum Scan {
+    End,
+    Binding(Value),
+    /// The new frame starts just past the nested map's `keymap` symbol.
+    Enter { tail: Value, returns: Return },
 }
 
 /// What a definition being unwrapped (`get_keyelt`) is for.
@@ -82,6 +94,69 @@ const FRAME_VALUES: usize = 10;
 const HEADER_VALUES: usize = 9;
 /// How deep embedded keymaps and parents nest.
 const DEPTH: usize = 64;
+
+impl Frame {
+    /// Keep the cursor local until a binding or nested map stops the scan.
+    /// Save its cons so a filter can replace the cdr before we advance.
+    fn scan(&mut self, vm: &Vm, event: Value, keymap: Value, limit: usize) -> Result<Scan> {
+        let (mut tail, mut steps) = (self.tail, self.steps);
+        let symbol = event.tag_is(7);
+        let stop = loop {
+            // Skip private pairs that cannot bind a symbol. Leave defaults,
+            // nested maps and conses outside the private table to the full scan.
+            if symbol {
+                while steps <= limit {
+                    let Some((entry, next)) = vm.private_cons(tail) else { break };
+                    let Some((key, _)) = vm.private_cons(entry) else { break };
+                    if key == event || key == keymap || key == Value::TRUE { break; }
+                    tail = next;
+                    steps += 1;
+                }
+            }
+            if steps > limit { return Err("circular keymap".into()); }
+            if tail == Value::NIL { break Scan::End; }
+            steps += 1;
+            if !tail.tag_is(3) {
+                tail = vm.resolve_keymap_as(tail, keymap).ok_or("keymap parent required")?;
+            }
+            let (entry, next) = vm.cons_pair(tail)?;
+            if let Some(stop) = self.visit(vm, event, keymap, entry, next)? { break stop; }
+            tail = next;
+        };
+        self.tail = tail;
+        self.steps = steps;
+        Ok(stop)
+    }
+
+    /// What stops the scan at this entry, or None to continue at NEXT.
+    #[inline]
+    fn visit(&mut self, vm: &Vm, event: Value, keymap: Value, entry: Value, next: Value) -> Result<Option<Scan>> {
+        let element = if entry == keymap {
+            // With no binding, continue into the parent in this frame.
+            // Only prefixes need a separate frame to compose with it.
+            if !self.inherit || self.found == Some(Value::NIL) { return Ok(Some(Scan::End)); }
+            if self.found.is_some() { return Ok(Some(Scan::Enter { tail: next, returns: Return::Parent })); }
+            None
+        } else if entry.tag_is(3) {
+            let (key, value) = vm.cons_pair(entry)?;
+            if key == keymap { return Ok(Some(Scan::Enter { tail: value, returns: Return::Embedded })); }
+            vm.keymap_pair_binding(key, value, event, self.found.is_none())
+        } else if let Some(map) = vm.resolve_keymap_as(entry, keymap) {
+            return Ok(Some(Scan::Enter { tail: vm.cons_pair(map)?.1, returns: Return::Embedded }));
+        } else {
+            vm.keymap_object_binding(entry, event)?
+        };
+        match element {
+            Some(Element::Binding(value)) => return Ok(Some(Scan::Binding(value))),
+            Some(Element::Default(value)) if self.t_ok => {
+                self.fallback = Some(value);
+                self.t_ok = false;
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+}
 
 /// The key sequence a walk reads: a Lisp string or vector, or for a native
 /// caller up to two events held here, off the Lisp heap.
@@ -132,6 +207,11 @@ fn counted(value: Value) -> usize {
     value.index_value().unwrap_or(0)
 }
 
+/// A direct binding or an embedded map's answer of t means explicit nil.
+fn explicit_binding(value: Value) -> Value {
+    if value == Value::TRUE { Value::NIL } else { value }
+}
+
 impl Vm {
     /// The walk of KEY in MAP with default bindings when DEFAULTS, run to its
     /// answer or to the first filter it must call.
@@ -178,28 +258,17 @@ impl Vm {
     pub(super) fn keymap_access(&mut self, map: Value, event: Value, inherit: bool, defaults: bool) -> Result<Value> {
         let mut walk = KeyWalk::new(self, Keys::Inline([Value::NIL; 2]), 0, defaults);
         walk.event = event;
-        walk.push(self, map, inherit, defaults, Return::Event)?;
-        match walk.run(self)? {
-            Walked::Done(binding) => Ok(binding),
-            Walked::Filter { .. } => Err("keymap menu filter must be evaluated (VM2 define-key does not)".into()),
-        }
+        walk.push(self.cons_pair(map)?.1, inherit, defaults, Return::Event)?;
+        walk.run(self)?.native("keymap menu filter must be evaluated (VM2 define-key does not)")
     }
     /// KEY's binding in MAP for a caller that must not run Lisp: an error
     /// when a menu item's filter would have to run.
     pub(crate) fn key_lookup_native(&mut self, map: Value, key: Value, defaults: bool) -> Result<Value> {
-        let length = self.key_length(key)?;
-        self.walk_native(map, Keys::Lisp(key), length, defaults)
+        self.key_walk(map, key, defaults)?.1.native(FILTER_ERROR)
     }
     /// `key_lookup_native` of the EVENTS (one or two), held off the heap.
     pub(super) fn key_lookup_events(&mut self, map: Value, events: &[Value], defaults: bool) -> Result<Value> {
-        let held = [events.first().copied().unwrap_or(Value::NIL), events.get(1).copied().unwrap_or(Value::NIL)];
-        self.walk_native(map, Keys::Inline(held), events.len().min(2), defaults)
-    }
-    fn walk_native(&mut self, map: Value, keys: Keys, length: usize, defaults: bool) -> Result<Value> {
-        match self.walk_keys(map, keys, length, defaults)?.1 {
-            Walked::Done(binding) => Ok(binding),
-            Walked::Filter { .. } => Err("keymap menu filter must be evaluated".into()),
-        }
+        self.key_walk_events(map, events, defaults)?.1.native(FILTER_ERROR)
     }
 }
 
@@ -248,7 +317,18 @@ impl KeyWalk {
 
     fn run(&mut self, vm: &mut Vm) -> Result<Walked> {
         loop {
-            if let Some(walked) = self.step(vm)? { return Ok(walked); }
+            let (event, keymap, limit) = (self.event, self.keymap, self.limit);
+            let frame = self.top();
+            let stopped = match frame.scan(vm, event, keymap, limit)? {
+                Scan::End => self.finish(vm)?,
+                Scan::Binding(value) => self.unwrap(vm, explicit_binding(value), Pending::Binding)?,
+                Scan::Enter { tail, returns } => {
+                    let (inherit, t_ok) = (frame.inherit, frame.t_ok);
+                    self.push(tail, inherit, t_ok, returns)?;
+                    continue;
+                }
+            };
+            if let Some(walked) = stopped { return Ok(walked); }
         }
     }
     /// Read the key's next event and look it up in MAP.
@@ -266,107 +346,18 @@ impl KeyWalk {
             }
             Decoded::Range(range) => vm.event_head(range),
         };
-        self.push(vm, map, true, self.defaults, Return::Event)
+        self.push(vm.cons_pair(map)?.1, true, self.defaults, Return::Event)
     }
-    /// A frame over MAP, a keymap.
-    fn push(&mut self, vm: &mut Vm, map: Value, inherit: bool, t_ok: bool, returns: Return) -> Result<()> {
+    fn push(&mut self, tail: Value, inherit: bool, t_ok: bool, returns: Return) -> Result<()> {
         if self.frames.len() > DEPTH { return Err("keymap nesting limit exceeded".into()); }
-        let (_, tail) = vm.cons_pair(map)?;
         self.frames.push(Frame { tail, found: None, prefixes: Vec::new(), fallback: None, t_ok, inherit, returns, steps: 0 });
         Ok(())
     }
     fn top(&mut self) -> &mut Frame {
         self.frames.last_mut().expect("a walk in progress has a frame")
     }
-    /// The top frame's entries, scanned to the next that binds the event,
-    /// nests a keymap or ends the frame.  Nothing calls Lisp in the scan, so
-    /// it reads each entry's cdr with the entry.
-    fn step(&mut self, vm: &mut Vm) -> Step {
-        let (keymap, limit, event) = (self.keymap, self.limit, self.event);
-        let frame = self.top();
-        let mut steps = frame.steps;
-        let symbol_event = event.tag_is(7);
-        let nested = loop {
-            // A symbol event (a function key, `remap') is bound only by an
-            // entry whose car is that symbol, or found as a default: an entry
-            // whose car is anything else, nor `keymap' nor t, is passed over
-            // here, its cdr never read. The rest is the general scan's below,
-            // one entry at a time, as are an image's or a frozen region's
-            // conses, which are past the private table read here.
-            if symbol_event {
-                let conses = vm.conses.iter().as_slice();
-                let pair = |v: Value| v.index_if(3).and_then(|i| conses.get(i)).copied();
-                let mut tail = frame.tail;
-                while steps <= limit {
-                    let Some((entry, next)) = pair(tail) else { break };
-                    let Some((key, _)) = pair(entry) else { break };
-                    if key == event || key == keymap || key == Value::TRUE { break; }
-                    tail = next;
-                    steps += 1;
-                }
-                frame.tail = tail;
-            }
-            steps += 1;
-            if steps > limit + 1 { return Err("circular keymap".into()); }
-            if frame.tail == Value::NIL { return self.finish(vm); }
-            if !frame.tail.tag_is(3) {
-                frame.tail = vm.resolve_keymap_as(frame.tail, keymap).ok_or("keymap parent required")?;
-            }
-            let (entry, next) = vm.cons_pair(frame.tail)?;
-            // An entry's pair is read once: whether it is a keymap, and what it binds.
-            let element = if entry == keymap {
-                break Nested::Parent(next);
-            } else if entry.tag_is(3) {
-                let (key, value) = vm.cons_pair(entry)?;
-                if key == keymap { break Nested::Embedded(entry); }
-                vm.keymap_pair_binding(key, value, event, frame.found.is_none())
-            } else if let Some(submap) = vm.resolve_keymap_as(entry, keymap) {
-                break Nested::Embedded(submap);
-            } else {
-                vm.keymap_object_binding(entry, event)?
-            };
-            match element {
-                Some(super::Element::Binding(value)) => {
-                    frame.steps = steps;
-                    let value = if value == Value::TRUE { Value::NIL } else { value };
-                    return self.unwrap(vm, value, Pending::Binding);
-                }
-                Some(super::Element::Default(value)) if frame.t_ok => {
-                    frame.fallback = Some(value);
-                    frame.t_ok = false;
-                }
-                _ => {}
-            }
-            frame.tail = next;
-        };
-        frame.steps = steps;
-        self.nest(vm, nested)
-    }
-    /// The top frame's scan reached NESTED: its parent's list, which it goes
-    /// on into unless a binding already decides (a prefix found composes
-    /// with the parent's), or an embedded keymap, which is scanned with what
-    /// the frame left of its defaults.
-    fn nest(&mut self, vm: &mut Vm, nested: Nested) -> Step {
-        let frame = self.top();
-        match nested {
-            Nested::Parent(next) => {
-                if !frame.inherit || frame.found == Some(Value::NIL) { return self.finish(vm); }
-                if frame.found.is_none() {
-                    frame.tail = next;
-                    return Ok(None);
-                }
-                let (parent, t_ok) = (frame.tail, frame.t_ok);
-                self.push(vm, parent, true, t_ok, Return::Parent)?;
-            }
-            Nested::Embedded(submap) => {
-                let (inherit, t_ok) = (frame.inherit, frame.t_ok);
-                self.push(vm, submap, inherit, t_ok, Return::Embedded)?;
-            }
-        }
-        Ok(None)
-    }
     /// Go on to the top frame's next entry, read from the live list.
-    fn advance(&mut self, vm: &mut Vm) -> Step {
+    fn advance(&mut self, vm: &Vm) -> Step {
         let frame = self.top();
         frame.tail = vm.cons_pair(frame.tail)?.1;
         Ok(None)
@@ -385,32 +376,24 @@ impl KeyWalk {
     }
     /// The top frame found DEFINITION for the event.
     fn bound(&mut self, vm: &mut Vm, definition: Value) -> Step {
-        let prefix = vm.resolve_keymap(definition).is_some();
         let frame = self.top();
-        if prefix {
-            if frame.prefixes.is_empty() { frame.found = Some(definition); }
+        if frame.found.is_none_or(|found| found == Value::NIL) { frame.found = Some(definition); }
+        if vm.resolve_keymap(definition).is_some() {
             frame.prefixes.push(definition);
-        } else {
-            if frame.found.is_none_or(|found| found == Value::NIL) { frame.found = Some(definition); }
-            // A binding that is no prefix shadows everything after it.
-            if definition != Value::NIL { return self.finish_with(vm); }
+        } else if definition != Value::NIL {
+            // A non-prefix shadows everything after it.
+            return self.finish(vm);
         }
         self.advance(vm)
     }
-    /// The top frame's list ended: its answer, or its default's.
+    /// The top frame answers with its binding, composed prefixes or default.
     fn finish(&mut self, vm: &mut Vm) -> Step {
         let frame = self.top();
-        if frame.found.is_some() { return self.finish_with(vm); }
-        match frame.fallback {
-            Some(fallback) => self.unwrap(vm, fallback, Pending::Fallback),
-            None => self.returned(vm, None),
-        }
-    }
-    /// The top frame answers what it found: its prefixes composed.
-    fn finish_with(&mut self, vm: &mut Vm) -> Step {
-        let frame = self.top();
-        let (found, prefixes) = (frame.found, std::mem::take(&mut frame.prefixes));
-        let answer = vm.keymap_prefixes(found, &prefixes);
+        let answer = match (frame.found, frame.fallback) {
+            (None, Some(fallback)) => return self.unwrap(vm, fallback, Pending::Fallback),
+            (None, None) => None,
+            (found, _) => vm.keymap_prefixes(found, &frame.prefixes),
+        };
         self.returned(vm, answer)
     }
     /// The top frame answered ANSWER: give it to the frame below.
@@ -418,23 +401,18 @@ impl KeyWalk {
         let frame = self.frames.pop().expect("a frame answered");
         match frame.returns {
             Return::Event => self.event_bound(vm, answer.unwrap_or(Value::NIL)),
-            // access_keymap_1: an embedded map's t is an explicit nil, as any entry's.
             Return::Embedded => match answer {
-                Some(definition) => self.bound(vm, if definition == Value::TRUE { Value::NIL } else { definition }),
+                Some(definition) => self.bound(vm, explicit_binding(definition)),
                 None => self.advance(vm),
             },
             Return::Parent => {
-                let keymap = self.keymap;
-                let below = self.top();
-                let (found, prefixes) = (below.found, std::mem::take(&mut below.prefixes));
-                let Some(parent) = answer.and_then(|value| vm.resolve_keymap_as(value, keymap)) else {
-                    let answer = vm.keymap_prefixes(found, &prefixes);
-                    return self.returned(vm, answer);
+                let Some(parent) = answer.and_then(|value| vm.resolve_keymap_as(value, self.keymap)) else {
+                    return self.finish(vm);
                 };
                 // The prefixes found, then the parent's as their tail.
-                let prefixes = if prefixes.is_empty() { found.into_iter().collect() } else { prefixes };
+                let prefixes = &self.top().prefixes;
                 let composed = prefixes.iter().rev().fold(parent, |tail, &prefix| vm.keymap_cons(prefix, tail));
-                let composed = vm.keymap_cons(keymap, composed);
+                let composed = vm.keymap_cons(self.keymap, composed);
                 self.returned(vm, Some(composed))
             }
         }
@@ -469,7 +447,7 @@ impl KeyWalk {
             None => return Ok(Some(Value::NIL)),
         };
         self.event = event;
-        self.push(vm, map, true, self.defaults, Return::Event)?;
+        self.push(vm.cons_pair(map)?.1, true, self.defaults, Return::Event)?;
         Ok(None)
     }
 }
