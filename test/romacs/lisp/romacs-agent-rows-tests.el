@@ -166,6 +166,18 @@
      (should (equal (romacs-agent-rows-tests--draw "romacs_task_watch" :row (romacs-agent-rows-tests--table "interval" "o"))
                     "◈ ◷ watch interval:o")))))
 
+(ert-deftest romacs-agent-rows-task-list-obeys-the-output-bound ()
+  (romacs-agent-rows-tests--plain
+   (let* ((tool "romacs_task_list")
+          (output "{\"tasks\":[null,{\"taskId\":\"x\",\"status\":\"running\",\"waitingOn\":{\"user\":\"approve\"}},1]}")
+          (romacs-agent-rows-read-limit (length output)))
+     (should (equal (romacs-agent-rows-ended tool nil "tasks" output) "◈ ◷ 1 task · 1 running"))
+     (should (equal (romacs-agent-rows-details tool nil output) "◆ x"))
+     (let ((romacs-agent-rows-read-limit (1- (length output))))
+       (should-not (plist-get (romacs-agent-rows-texts tool nil output) :ended))
+       (should (equal (romacs-agent-rows-ended tool nil "tasks" output)
+                      (format "tasks · %d characters" (length output))))))))
+
 (ert-deftest romacs-agent-rows-eval-shows-its-form-coloured ()
   (romacs-agent-rows-tests--plain
    (let* ((input (romacs-agent-rows-tests--table "code" "(defun f ()\n  \"doc\")"))
