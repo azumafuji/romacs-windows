@@ -39,6 +39,7 @@
 //! opens and locks a world's lock or use file or maps an image, and
 //! exclusive by `prune` and `reset` while they unlink.
 use super::{arena, image};
+use crate::digest::{hex, sha256};
 use crate::{Vm, host};
 use serde_json::{Value as Json, json};
 use std::ffi::OsString;
@@ -108,15 +109,6 @@ fn arena_reason(failed: arena::Restore) -> Json {
         }
         _ => json!({"image": format!("{failed:?}")}),
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn sha256(data: &[u8]) -> [u8; 32] {
-    use sha2::Digest;
-    sha2::Sha256::digest(data).into()
 }
 
 /// Ok when MANIFEST's build captured everything it read, else what it did not.

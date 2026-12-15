@@ -176,6 +176,32 @@ fn batch_writers_leave_the_init_alone() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A live edit to the macro alone refreshes both source callers, including
+/// the one whose definition came before the macro (VM2-RESIDUAL-MACRO).
+#[test]
+fn a_batch_file_sees_a_late_macro_and_its_redefinition() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let file = home.join("late.el");
+    std::fs::write(&file, r#";;; -*- lexical-binding: t -*-
+(defun before-macro () (late-mac undefined-var))
+(defmacro late-mac (x) `(quote ,x))
+(defun after-macro () (late-mac undefined-var))
+(prin1 (list (before-macro) (after-macro)))
+(eval '(defmacro late-mac (x) (list 'quote (list 'updated x))) t)
+(prin1 (list (before-macro) (after-macro)))
+"#).unwrap();
+    let output = Command::new(installed::romacs()).args(["--batch", "-l"]).arg(file)
+        .current_dir(home).env("HOME", home).env("XDG_CACHE_HOME", home.join("cache"))
+        .env("XDG_CONFIG_HOME", home.join("config")).env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_STATE_HOME", home.join("state")).env_remove("WAYLAND_DISPLAY").env_remove("DISPLAY")
+        .env("ROMACS_DIAGNOSTICS", "1").env_remove("ROMACS_WORLD").output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success() && stderr.contains(r#""installed":true"#), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout),
+        "(undefined-var undefined-var)((updated undefined-var) (updated undefined-var))");
+}
+
 #[test]
 fn batch_command_line_matches_pinned_gnu() {
     let gnu = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");

@@ -24,7 +24,6 @@ use crate::table::{Attachment, Child, Entry, Table, TABLE_VERSION};
 
 /// How long a closed handle's child has after its signal, and a superseded
 /// session after its kill, in milliseconds.
-const GRACE: i32 = 2000;
 const GRACE_MS: u64 = 2000;
 pub const DEFAULT_IDLE_MS: u64 = 60_000;
 
@@ -445,7 +444,7 @@ impl Keeper {
                 return Err(format!("handle {handle} is owned by session {pid}, which is alive"));
             }
             let _ = spawn::signal(pidfd, None, libc::SIGKILL);
-            if !readable(pidfd.as_fd(), GRACE) {
+            if !readable(pidfd.as_fd(), i32::try_from(GRACE_MS).unwrap_or(i32::MAX)) {
                 return Err(format!("session {pid}, which owns handle {handle}, did not die"));
             }
             killed = Some(owner);

@@ -160,12 +160,27 @@ pub(crate) fn digest_until(algorithm: &str, bytes: &[u8], stop: &dyn Fn() -> boo
     })
 }
 
+/// BYTES in lower-case hex, two digits a byte.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes).into()
+}
+
+/// BYTES' SHA-256 in lower-case hex.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&sha256(bytes))
+}
+
 #[cfg(test)]
 mod pbkdf2_tests {
     fn pbkdf2_hmac(algorithm: &str, password: &[u8], salt: &[u8], iterations: u64) -> Option<Vec<u8>> {
         super::pbkdf2_hmac_until(algorithm, password, salt, iterations, &|| false).and_then(Result::ok)
     }
-    fn hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() }
+    use super::hex;
 
     // RFC 6070's PBKDF2-HMAC-SHA1 vectors (dkLen 20).
     #[test]

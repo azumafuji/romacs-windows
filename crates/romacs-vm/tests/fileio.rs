@@ -440,6 +440,11 @@ fn file_errors_carry_gnu_conditions_and_data() {
         (format!("(condition-case e (insert-file-contents {e} nil -1) (error e))"), "(wrong-type-argument file-offset -1)"),
         (format!("(with-temp-buffer (condition-case e (insert-file-contents {e} t 1) (error e)))"), "(error \"Attempt to visit less than an entire file\")"),
         (format!("(with-temp-buffer (insert \"q\") (condition-case e (insert-file-contents {e} t) (error e)))"), "(error \"Cannot do file visiting in a non-empty buffer\")"),
+        // fileio.c:4143: refused in an indirect buffer, ahead of read-only.
+        (format!("(with-current-buffer (make-indirect-buffer (get-buffer-create \"fio-base\") \"fio-ind\") (condition-case e (insert-file-contents {e} t) (error e)))"),
+         "(error \"Cannot do file visiting in an indirect buffer\")"),
+        (format!("(with-current-buffer (make-indirect-buffer (get-buffer-create \"fio-base2\") \"fio-ind2\") (setq buffer-read-only t) (condition-case e (insert-file-contents {e} t) (error e)))"),
+         "(error \"Cannot do file visiting in an indirect buffer\")"),
         (format!("(condition-case e (write-region \"x\" nil {e} nil nil 'foo) (error e))"), "(wrong-type-argument stringp foo)"),
     ] {
         assert_eq!(eval(&mut vm, &source), gnu, "{source}");

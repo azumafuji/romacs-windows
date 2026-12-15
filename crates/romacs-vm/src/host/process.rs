@@ -14,7 +14,7 @@ use super::env::LAUNCH_MARKERS;
 #[cfg(target_os = "linux")]
 use super::fs::read_to_string;
 use super::record::{
-    Fact, building, capturing, encoded, errno, gate, host_fact, is_baked_system_name, p_read, path_json, pinned_pid, record, sha256,
+    Fact, building, capturing, encoded, errno, gate, host_fact, is_baked_system_name, p_read, path_json, pinned_pid, record,
 };
 use super::sys::{self, Passwd};
 use super::{bytes, os};
@@ -165,7 +165,7 @@ pub fn user_by_name(name: &CStr, buffer: usize) -> Result<Passwd, i32> {
 fn user_db(key: Json, result: &Result<Passwd, i32>) {
     if building() {
         let result = match result {
-            Ok(p) => json!(sha256(&[Some(p.uid.to_string().as_bytes()), p.name.as_deref(), Some(&p.gecos), p.dir.as_deref()].map(|f| f.map(<[u8]>::to_vec)).iter()
+            Ok(p) => json!(crate::digest::sha256_hex(&[Some(p.uid.to_string().as_bytes()), p.name.as_deref(), Some(&p.gecos), p.dir.as_deref()].map(|f| f.map(<[u8]>::to_vec)).iter()
                 .flat_map(|f| f.as_ref().map_or(vec![0xff], |f| [f.as_slice(), &[0]].concat())).collect::<Vec<u8>>())),
             Err(status) => json!({"status": status}),
         };
@@ -206,7 +206,7 @@ pub fn account_names(groups: bool) -> Vec<Vec<u8>> {
     let _walk = WALK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let names = blocking("account-names", "block", || sys::account_names(groups));
     if building() {
-        record("user-db", json!({"key": if groups { "groups" } else { "users" }, "result": sha256(&names.join(&0))}));
+        record("user-db", json!({"key": if groups { "groups" } else { "users" }, "result": crate::digest::sha256_hex(&names.join(&0))}));
     }
     names
 }

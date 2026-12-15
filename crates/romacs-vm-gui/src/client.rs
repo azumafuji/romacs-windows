@@ -145,7 +145,8 @@ fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
     romacs_keeper::peer_uid(std::os::fd::AsFd::as_fd(stream))
 }
 
-fn unit(name: &str) -> String { format!("romacs-server-{name}") }
+/// The systemd user unit that runs server NAME.
+pub(crate) fn unit(name: &str) -> String { format!("romacs-server-{name}") }
 
 /// The `systemd-run' command that starts server NAME's transient unit:
 /// EXE serving NAME with LAUNCH, in HOME, without the variables UNSET.

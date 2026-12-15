@@ -37,6 +37,14 @@ fn settles(mut check: impl FnMut() -> bool) -> bool {
     false
 }
 
+/// A timeout past any deadline (infinity, or seconds an Instant cannot
+/// add) waits as long as it takes; with nothing to wait on, not at all.
+#[test]
+fn an_endless_timeout_waits_without_a_deadline() {
+    let mut vm = Vm::new();
+    assert_eq!(eval(&mut vm, "(list (romacs--isolate-wait 1.0e+INF) (romacs--isolate-wait 1.0e19))"), "(nil nil)");
+}
+
 #[test]
 fn a_job_runs_in_a_worker_and_answers_frozen() {
     let mut vm = vm();
