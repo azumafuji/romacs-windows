@@ -445,6 +445,30 @@
       (org-table-align)
       (should (equal org-table-last-column-widths '(3))))))
 
+(ert-deftest perf3-org-table-align-jit-lock-registered-fontifier ()
+  "Verify extra `jit-lock-register' fontifiers run in interactive Org buffers."
+  (let ((buf (generate-new-buffer "p3-jit.org")))
+    (unwind-protect
+        (with-current-buffer buf
+          (let ((noninteractive nil))
+            (org-mode)
+            (font-lock-mode 1)
+            (jit-lock-register
+             (lambda (beg end)
+               (save-excursion
+                 (goto-char beg)
+                 (while (search-forward "WIDE" end t)
+                   (put-text-property (match-beginning 0) (match-end 0)
+                                      'display "12345678")))))
+            (insert "| Col |\n| WIDE |\n")
+            (goto-char (point-min))
+            (org-table-align)
+            (should (equal org-table-last-column-widths '(8)))
+            (should (equal (buffer-substring-no-properties (point-min) (point-max))
+                           "| Col      |\n| WIDE |\n"))))
+      (when (buffer-live-p buf)
+        (kill-buffer buf)))))
+
 (provide 'perf3-org-table-tests)
 
 ;;; perf3-org-table-tests.el ends here

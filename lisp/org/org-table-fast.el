@@ -43,6 +43,9 @@
 (defvar org-font-lock-keywords)
 (defvar org-emphasis-alist)
 (defvar font-lock-keywords-alist)
+(defvar font-lock-ensure-function)
+(defvar font-lock-fontify-region-function)
+(defvar jit-lock-functions)
 (defvar prettify-symbols-mode)
 (defvar org-modern-mode)
 
@@ -254,7 +257,13 @@ When ALLOW-INVIS is nil, any non-nil `invisible' property causes a fallback."
          (eq org-display-custom-times (aref c 9))
          (eq org-font-lock-hook (aref c 10))
          (eq font-lock-keywords (aref c 11))
-         (equal (cdr (assq major-mode font-lock-keywords-alist)) (aref c 12)))))
+         (equal (cdr (assq major-mode font-lock-keywords-alist)) (aref c 12))
+         (equal (and (boundp 'jit-lock-functions) jit-lock-functions) (aref c 13))
+         (eq (and (boundp 'font-lock-ensure-function) font-lock-ensure-function)
+             (aref c 14))
+         (eq (and (boundp 'font-lock-fontify-region-function)
+                  font-lock-fontify-region-function)
+             (aref c 15)))))
 
 (defun org-table-fast-record-fl-cache (beg end)
   "Record that table [BEG, END] has up-to-date width-affecting properties."
@@ -265,7 +274,22 @@ When ALLOW-INVIS is nil, any non-nil `invisible' property causes a fallback."
                 org-link-descriptive org-hide-macro-markers
                 org-display-custom-times org-font-lock-hook
                 font-lock-keywords
-                (copy-sequence (cdr (assq major-mode font-lock-keywords-alist))))))
+                (copy-sequence (cdr (assq major-mode font-lock-keywords-alist)))
+                (and (boundp 'jit-lock-functions) (copy-sequence jit-lock-functions))
+                (and (boundp 'font-lock-ensure-function) font-lock-ensure-function)
+                (and (boundp 'font-lock-fontify-region-function)
+                     font-lock-fontify-region-function))))
+
+(defun org-table-fast--standard-jit-lock-p ()
+  "Return non-nil when `jit-lock-functions' has no extra fontifiers."
+  (or (not (boundp 'jit-lock-functions))
+      (let ((ok t)
+            (fns jit-lock-functions))
+        (while (and fns ok)
+          (unless (memq (car fns) '(font-lock-fontify-region t))
+            (setq ok nil))
+          (setq fns (cdr fns)))
+        ok)))
 
 (defun org-table-fast--standard-emphasis-p ()
   "Return non-nil when `org-emphasis-alist' uses only standard marker chars."
@@ -284,6 +308,14 @@ When ALLOW-INVIS is nil, any non-nil `invisible' property causes a fallback."
        (null org-font-lock-set-keywords-hook)
        (null (assq major-mode font-lock-keywords-alist))
        (eq (car-safe font-lock-defaults) 'org-font-lock-keywords)
+       (org-table-fast--standard-jit-lock-p)
+       (or (not (boundp 'font-lock-ensure-function))
+           (eq font-lock-ensure-function #'jit-lock-fontify-now)
+           (and (eq font-lock-ensure-function
+                    (default-value 'font-lock-ensure-function))
+                (not (symbolp font-lock-ensure-function))))
+       (or (not (boundp 'font-lock-fontify-region-function))
+           (eq font-lock-fontify-region-function #'font-lock-default-fontify-region))
        (not (or (assq 'invisible char-property-alias-alist)
                 (assq 'display char-property-alias-alist)
                 (assq 'composition char-property-alias-alist)))
