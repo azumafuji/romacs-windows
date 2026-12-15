@@ -10,6 +10,10 @@ Agent sessions, chat and board, harness drivers and the MCP bridge.
   - Sessions in `romacs-agent.el` load core → drivers → providers → transport →
     journal → relay → state → attach → selection → launch.
   - Chat in `romacs-agent-log.el` loads core → blocks → render → source → draft.
+- For a child result, `romacs-agent-wake.el` decides when to wake the parent.
+  `romacs-agent-tools--flush` batches results. In `romacs-agent-queue.el`,
+  `romacs-agent--admit` queues the item and `romacs-agent--next-item`
+  decides when the harness can take it.
 - For a client request, find the method in `romacs-agent-service.el`.
   Its sibling files cover the peer and paging, list, subscriptions,
   history, catalog and commands. The wire format is in `doc/agent-protocol.org`.
@@ -37,6 +41,8 @@ Agent sessions, chat and board, harness drivers and the MCP bridge.
 ## Tests
 
 - Run `make check-romacs-agent` or `tools/test-ert --module romacs-agent`.
+- `romacs-agent-delegate-tests.el` exercises wakes during a busy turn,
+  including delivery after the turn ends.
 - See `romacs-agent-submit-admission-tests.el` for hooks and
   `romacs-agent-log-golden-tests.el` for transcript properties.
 

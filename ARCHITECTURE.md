@@ -1,102 +1,115 @@
 # Architecture
 
-Romacs is a Lisp machine emulator in Rust whose runtime is Emacs Lisp. Rust
-provides object memory and collection, the evaluator and compiler, loading,
-processes, and the display and input host; Lisp, GNU's and Romacs's own,
-runs on it and carries commands and policy. It is a GPU GUI program plus
-`--batch`; there is no TTY frontend.
+Romacs runs Emacs Lisp. Start with [Lisp](lisp/) for commands, modes and
+user options. Rust implements the machine they run on. To follow an
+expression from source to a result, [walk through the VM](crates/romacs-vm/README.md).
+
+[Input and display](#input-and-display) · [Lisp machine](#lisp-machine) · [Editing](#editing) · [Sessions and processes](#sessions-and-processes) · [Agents and services](#agents-and-services) · [Tests and tools](#tests-and-tools)
 
 ## Bird's eye view
 
-A key event reaches the binary (`crates/romacs-vm-gui`), which runs it in the
-main VM as a host-parked turn (`crates/romacs-vm/src/park.rs`). Commands, ripe
-timers and window-change hooks edit buffers in `romacs-store` under per-buffer
-write claims (`crates/romacs-core/src/claims.rs`) and park off the native stack
-at I/O waits so unrelated buffers stay responsive. At the end of a turn the VM
-publishes an immutable frame snapshot; the binary lays it out with
-`romacs-layout` and hands the scene to `romacs-display-runtime`, whose render
-thread draws it with `romacs-renderer-wgpu`.
+A key starts a [turn](crates/romacs-vm/src/park.rs) on the main VM. A
+command, timer or window hook claims the buffers it writes. When it waits
+for I/O, its turn parks off the native stack. Other turns can still edit
+unrelated buffers. [Write claims](crates/romacs-core/src/claims.rs) keep
+writers to the same buffer in order.
 
-CPU-bound pure-Elisp batch work runs in pooled worker VMs (`isolate-spawn`)
-over frozen snapshots. Always-present local engines (mail, documents, spell)
-run in Rust. Stateful protocols, crash-prone runtimes and foreign ecosystems
-(CEF browser, terminal helper, agent host, keeper, BEAM services) run out
-of process over `AF_UNIX` sockets (`CONTRACT.md`).
+At the end of a turn the VM publishes an immutable frame. The host lays it
+out and hands the scene to the render thread. The editor runs in a GPU
+window on Wayland or X11. Use `--batch` for noninteractive work.
 
-## Where to start
-
-- **Change a command.** Find its definition under [lisp/](lisp/). For a
-  primitive, search its Lisp name under [prims/](crates/romacs-vm/src/prims/).
-  The [VM guide](crates/romacs-vm/README.md) traces a form through evaluation.
-- **Change what a key does.** Start at [native input](crates/romacs-vm-gui/src/native.rs),
-  then the [command loop](crates/romacs-vm/src/command_loop/) and
-  [Lisp keyboard handling](lisp/vm/keyboard.el).
-- **Change what appears on screen.** Follow the [layout input](crates/romacs-layout-input/)
-  into [layout](crates/romacs-layout/), the [render thread](crates/romacs-display-runtime/src/render_thread/)
-  and [GPU rendering](crates/romacs-renderer-wgpu/).
-- **Work on agents.** Start with the [session API](lisp/agents/romacs-agent-api.el)
-  and [module map](lisp/agents/AGENTS.md). For messages crossing the process
-  boundary see the [agent protocol](doc/agent-protocol.org).
+[Worker VMs](crates/romacs-vm/src/isolate.rs) run pure Lisp over frozen
+snapshots. Local engines such as spelling and document rendering run in
+Rust. Stateful services and foreign runtimes run in their own processes
+over private Unix sockets. See [the service contract](CONTRACT.md).
 
 ## Where things are
 
-| Looking for | Look in |
-|---|---|
-| The binary: GUI, `--batch`, the paint loop | `crates/romacs-vm-gui/src/main.rs` |
-| The process that holds a session's descriptors and parents its children | `crates/romacs-keeper` |
-| Records between Romacs's processes | `crates/romacs-record` |
-| The allocator (jemalloc) | `crates/romacs-allocator` |
-| Startup, loadup and the world image | `crates/romacs-vm-gui/src/startup.rs`, `loadup.rs`, `world.rs` |
-| What a world image may hold | `crates/romacs-snapshot`, its derive in `crates/romacs-snapshot-derive` |
-| One Lisp machine (`romacs_vm::Vm`) | `crates/romacs-vm/src/lib.rs` |
-| The reader | `crates/romacs-vm/src/reader/` |
-| The interpreter and its dispatch | [Driver](crates/romacs-vm/src/threaded.rs), [instructions, calls, continuations and unwinding](crates/romacs-vm/src/threaded/) |
-| Garbage collection | [Collection phases](crates/romacs-vm/src/gc.rs), [tracing workers](crates/romacs-vm/src/gc_mark.rs), [heap tables](crates/romacs-vm/src/table/) |
-| Keeping Lisp values alive across collection | [Rooting types in `crates/romacs-brand`](crates/romacs-brand/src/lib.rs), [root frames](crates/romacs-vm/src/gc/roots.rs), [rooting checks](crates/romacs-vm/tests/rooting_brand_rules.rs) |
-| Primitives (`defsubr!`) | [Declarations by subject](crates/romacs-vm/src/prims/), [legacy names and arities](crates/romacs-vm/src/legacy_prim/registry.rs) |
-| Buffers, text and insertion | `crates/romacs-vm/src/buffer.rs`, `text.rs`, `insdel.rs` |
-| The buffer store: versioned text, markers, properties, overlays, undo, transactions; owns each VM buffer's text, properties and marker positions | `crates/romacs-store` (no evaluator) |
-| The editor core: turn, wait and buffer-claim types and pure editor modules | `crates/romacs-core` (no evaluator) |
-| Windows, frames, the mode line | `crates/romacs-vm/src/window.rs`, `frame.rs`, `mode_line.rs` |
-| Keymaps and the command loop | `crates/romacs-vm/src/keymap.rs`, `command.rs` |
-| Regular expressions | `crates/romacs-regex` (GNU's regex-emacs.c, no evaluator) |
-| Sorting with a Lisp predicate | [Comparison order and merging](crates/romacs-core/src/timsort.rs), [Lisp callbacks](crates/romacs-vm/src/prims/leaf_sequences.rs) |
-| HTML and XML | [Readers and trees](crates/romacs-core/src/markup/), [Lisp conversion](crates/romacs-vm/src/prims/xml.rs) |
-| JSON scanning and sorted compact copy | `crates/romacs-json` (no evaluator) |
-| Spell checking: dictionaries, words, marks, the checking thread | `crates/romacs-vm/src/spell/` |
-| Syntax tables and scanning | `crates/romacs-vm/src/syntax_scan.rs`, `syntax_index.rs` |
-| Processes and timers | `crates/romacs-vm/src/subprocess.rs`, `crates/romacs-vm-gui/src/timers.rs` |
-| Worker VMs (isolates) | `crates/romacs-vm/src/isolate.rs`, `crates/romacs-vm-gui/src/isolate_worker.rs` |
-| Tree-sitter | `crates/romacs-vm/src/treesit/`, grammars in `crates/romacs-grammars` |
-| What the VM and display exchange | `crates/romacs-display-protocol` |
-| Layout | `crates/romacs-layout-input` (owned input), `crates/romacs-layout` (the pass) |
-| Faces, themes, fonts | `crates/romacs-face`, `crates/romacs-font` |
-| Drawing | `crates/romacs-display-runtime` (the render thread), `romacs-renderer-wgpu`, `romacs-scene` |
-| Images | `crates/romacs-imaging` |
-| 3D models: OBJ parsing, scene budgets, camera fitting, scene manifests | `crates/romacs-model` (pure, no I/O); the GPU side in `crates/romacs-renderer-wgpu/src/model/` |
-| Documents (PDF engine) | `crates/romacs-documents` |
-| The browser helper, the one process that loads libcef | `crates/romacs-browser`; its records and runtime staging in `crates/romacs-browser-proto` |
-| Other processes' pictures (the browser's frames, `surface-frames` peers): DMA-BUF import into the renderer's device, shared-memory uploads, and the thread per stream that copies each paint | `crates/romacs-dmabuf`; `crates/romacs-display-runtime/src/external_frames.rs`; the wire class `crates/romacs-record/src/surface.rs`, described in `doc/external-surfaces.org` |
-| The mode line's icon font, the logo | `crates/romacs-icon-font`, `crates/romacs-logo` |
-| Agents (MCP relay, sessions) | `crates/romacs-mcp`, `lisp/agents/`; over a tailnet `crates/romacs-relay`; attachments' outgoing copies `crates/romacs-attach`; harness logs read as transcript pages `crates/romacs-vm/src/agent_log/` |
-| Built-in mail: the index, search, sync and send daemon, and its UI | `crates/romacs-mail`, `lisp/mail/` |
-| Remote machines: multiplexed binary RPC agent, Tailscale direct transport, push-invalidated cache, and UI | `crates/romacs-remote-proto`, `crates/romacs-remote`, `lisp/remote/` |
-| External services: shared `CONTRACT.md` registry, private `AF_UNIX` NDJSON/JSON-RPC client, and `M-x romacs-services` UI | `lisp/session/romacs-service-core.el`, `lisp/session/romacs-service.el`, `lisp/session/romacs-service-socket.el`, `lisp/session/romacs-service-keeper.el`, `lisp/session/romacs-services-ui.el` |
-| The Lisp | `lisp/` by subsystem, ours (GNU's files at GNU's paths; GNU's later changes: `tools/lisp-upstream`); Romacs's own directories and `lisp/packages/` in `lisp/bundled.json` |
-| Session restore and checkpoints | [Warm restart](lisp/session/warm-restart.el), [checkpoint writer](lisp/session/romacs-checkpoint-write.el) |
-| What a session loads, in order | `lisp/session/romacs-loadup-bootstrap.el` |
-| Runtime data Lisp reads (`data-directory`) | `etc/` |
-| Fonts, icons, desktop entry, branding | `assets/` |
-| GNU's test suite, pinned | `test/gnu/` (pin and exclusions in `ledger/`); its runner crate `crates/romacs-gnu-tests` |
-| Romacs's own test suites | `test/romacs/`: `lisp/` (ERT, `make check-MODULE`), `src/` (ERT on primitives), `romacs-test/` (`romacs-deftest`, `tools/test-elisp`) |
-| Bundled packages' test suites | `test/packages/<name>/` (`make check`) |
-| Benchmark inputs | `test/bench/` |
-| Scripts and tools, with their tests | `tools/` (commands), `tools/lib/` (modules), `tools/tests/` |
-| Test harness crates | `crates/romacs-infra` (isolated display sessions), `crates/romacs-gui-oracle` (scene checks over captures), `crates/romacs-test-fonts` (pinned font fixtures), `crates/romacs-vm-test-build` and `crates/romacs-vm-gui-test-build` (test module lists made at build) |
-| Decisions checks enforce | `ledger/`: pins, censuses, `divergences/` |
-| Where Romacs differs from GNU, and why | `ledger/divergences/<ID>.md` |
-| Packaging | `nix/`, `flake.nix`, `tools/package-release` |
-| Documentation | `doc/` |
+Follow a row from left to right. Links to tests open the examples.
+[Run one test](doc/testing.md) from the repository root.
+
+### Input and display
+
+| Change | Start here |
+| --- | --- |
+| Window events | [`romacs-vm-gui`](crates/romacs-vm-gui/src/main.rs) → [native events](crates/romacs-vm-gui/src/native.rs) → [keymaps](crates/romacs-vm/src/keymap.rs) and [commands](crates/romacs-vm/src/command.rs) |
+| Key sequences | [Translation order](crates/romacs-vm/src/command_loop/keyremap.rs) → [replay and prefix help](crates/romacs-vm/src/command_loop/keyseq.rs) → [keyboard hooks](lisp/vm/keyboard.el) and [popup cards](lisp/ui/romacs-popup.el) · [menu tests](crates/romacs-vm-gui/tests/menus.rs) |
+| Windows and bars | [Window tree](crates/romacs-vm/src/window.rs), [frames](crates/romacs-vm/src/frame.rs), [mode line](crates/romacs-vm/src/mode_line.rs) |
+| One frame | [`romacs-display-protocol`](crates/romacs-display-protocol/src/lib.rs) → [`romacs-layout-input`](crates/romacs-layout-input/src/lib.rs) → [`romacs-layout`](crates/romacs-layout/src/lib.rs) |
+| Redraw | [Frame reuse](crates/romacs-layout/src/frame.rs) and [bar layout](crates/romacs-layout/src/bars.rs) · [incremental vs fresh layout tests](crates/romacs-layout/src/differential_tests.rs) |
+| Drawing | [`romacs-scene`](crates/romacs-scene/src/lib.rs) → [render thread](crates/romacs-display-runtime/src/render_thread/) in [`romacs-display-runtime`](crates/romacs-display-runtime/src/lib.rs) → [`romacs-renderer-wgpu`](crates/romacs-renderer-wgpu/src/lib.rs) |
+| Faces, themes and fonts | [`romacs-face`](crates/romacs-face/src/lib.rs), [`romacs-font`](crates/romacs-font/src/lib.rs), [`romacs-icon-font`](crates/romacs-icon-font/src/lib.rs) |
+| Images and the logo | [`romacs-imaging`](crates/romacs-imaging/src/lib.rs), [`romacs-logo`](crates/romacs-logo/src/lib.rs), [assets](assets/) |
+| 3D models | [`romacs-model`](crates/romacs-model/src/lib.rs) parses OBJ and fits the camera. [GPU rendering](crates/romacs-renderer-wgpu/src/model/) draws it. |
+| [Surfaces from other processes](doc/external-surfaces.org) | [Frame records](crates/romacs-record/src/surface.rs) → [stream uploads](crates/romacs-display-runtime/src/external_frames.rs) and [`romacs-dmabuf`](crates/romacs-dmabuf/src/lib.rs) |
+
+### Lisp machine
+
+| Change | Start here |
+| --- | --- |
+| Machine state | [`romacs-vm`](crates/romacs-vm/src/lib.rs) owns the heap and editor state. [Construction](crates/romacs-vm/src/vm_init.rs) sets the defaults. |
+| Evaluation | [Reader](crates/romacs-vm/src/reader/mod.rs) → [compiler](crates/romacs-vm/src/compile.rs) → [dispatch loop](crates/romacs-vm/src/threaded.rs) and [instructions](crates/romacs-vm/src/threaded/) |
+| Lisp primitives | Search the Lisp name in [declarations by subject](crates/romacs-vm/src/prims/) or the [legacy registry](crates/romacs-vm/src/legacy_prim/registry.rs). |
+| Calling Lisp from a primitive | [`Step::Call`](crates/romacs-vm/src/prim.rs) saves live values in [continuation registers](crates/romacs-vm/src/threaded/continuation.rs). See [sorting with a predicate](crates/romacs-vm/src/prims/leaf_sequences.rs) and [moving GC tests](crates/romacs-vm/src/threaded/register_tests.rs). |
+| Native roots | [`romacs-brand`](crates/romacs-brand/src/lib.rs), [root frames](crates/romacs-vm/src/gc/roots.rs) and [rooting checks](crates/romacs-vm/tests/rooting_brand_rules.rs) |
+| Memory | [`romacs-allocator`](crates/romacs-allocator/src/lib.rs), [heap tables](crates/romacs-vm/src/table.rs), [collector](crates/romacs-vm/src/gc.rs) and [tracing workers](crates/romacs-vm/src/gc_mark.rs) |
+| Worker VMs | [`isolate-spawn`](lisp/vm/isolate.el), [snapshot handoff](crates/romacs-vm/src/isolate.rs), [worker](crates/romacs-vm-gui/src/isolate_worker.rs) |
+
+### Editing
+
+| Change | Start here |
+| --- | --- |
+| Buffer edits | [Buffer identity](crates/romacs-vm/src/buffer.rs), [text operations](crates/romacs-vm/src/text.rs), [insertion and deletion](crates/romacs-vm/src/insdel.rs) |
+| Versioned text, markers, properties, overlays and undo | [`romacs-store`](crates/romacs-store/src/lib.rs) owns each buffer's contents. |
+| Editor algorithms without Lisp | [`romacs-core`](crates/romacs-core/src/lib.rs) owns turn and wait types, claims and pure algorithms such as [sorting](crates/romacs-core/src/timsort.rs). |
+| Syntax and motion | [Scanning](crates/romacs-vm/src/syntax_scan.rs), [index](crates/romacs-vm/src/syntax_index.rs) and [edit tests](crates/romacs-vm/src/syntax_index/list_tests.rs) |
+| Regular expressions and spelling | [`romacs-regex`](crates/romacs-regex/src/lib.rs), [dictionaries and the spell worker](crates/romacs-vm/src/spell/mod.rs) |
+| Tree-sitter | [VM interface](crates/romacs-vm/src/treesit/mod.rs) and [`romacs-grammars`](crates/romacs-grammars/src/lib.rs) |
+| HTML, XML and JSON | [Markup parsers](crates/romacs-core/src/markup/) → [Lisp conversion](crates/romacs-vm/src/prims/xml.rs), [`romacs-json`](crates/romacs-json/src/lib.rs) |
+| PDF | [`romacs-documents`](crates/romacs-documents/src/lib.rs) |
+
+### Sessions and processes
+
+| Change | Start here |
+| --- | --- |
+| Startup | [Host](crates/romacs-vm-gui/src/startup.rs) → [loadup](crates/romacs-vm-gui/src/loadup.rs) → [Lisp load order](lisp/session/romacs-loadup-bootstrap.el) |
+| World images | [Building a world](crates/romacs-vm-gui/src/world.rs), [`romacs-snapshot`](crates/romacs-snapshot/src/lib.rs) and [`romacs-snapshot-derive`](crates/romacs-snapshot-derive/src/lib.rs) |
+| Restarting with open files | [Warm restart](lisp/session/warm-restart.el) → [choosing text to carry](lisp/session/warm-restart-capture.el) → [visiting and restoring files](lisp/session/warm-restart-buffer.el) · [restart tests](test/romacs/lisp/warm-restart-tests.el) |
+| Crash recovery | [Writing checkpoints](lisp/session/romacs-checkpoint-write.el) and [recovering one](lisp/session/romacs-checkpoint.el) |
+| Child processes and timers | [Process state](crates/romacs-vm/src/subprocess.rs), [timers](crates/romacs-vm-gui/src/timers.rs), [`romacs-keeper`](crates/romacs-keeper/src/lib.rs) for children and descriptors that survive restart |
+| Process output | [Channel state](crates/romacs-vm/src/subprocess/channel.rs) → [reads and EOF](crates/romacs-vm/src/prim/leaf/process/io.rs) → [stream decoding and tests](crates/romacs-vm/src/prim/leaf/coding_safe.rs) → [filters and sentinels](lisp/vm/subprocess.el) · [process tests](test/romacs/lisp/process-read-tests.el) |
+| Process boundaries | [`romacs-record`](crates/romacs-record/src/lib.rs) for binary records. External services use the [registry](lisp/session/romacs-service-core.el), [client](lisp/session/romacs-service.el), [socket](lisp/session/romacs-service-socket.el), [keeper adapter](lisp/session/romacs-service-keeper.el) and [service UI](lisp/session/romacs-services-ui.el). |
+
+### Agents and services
+
+| Change | Start here |
+| --- | --- |
+| Agent sessions and chat | [Session API](lisp/agents/romacs-agent-api.el), [module map](lisp/agents/AGENTS.md), [supervisor connection](lisp/agents/romacs-agent-attach.el) and [transcript readers](crates/romacs-vm/src/agent_log/mod.rs) |
+| Delegated work | [Task completion and wake rules](lisp/agents/romacs-agent-wake.el) → [queue and delivery](lisp/agents/romacs-agent-queue.el) · [delegation tests](test/romacs/lisp/romacs-agent-delegate-tests.el) |
+| Attachments | [Tray and preparation](lisp/agents/romacs-attach.el) → [outgoing copies in `romacs-attach`](crates/romacs-attach/src/lib.rs). [Files in replies](lisp/agents/romacs-agent-attachments.el) travel the other way. |
+| [Agent protocol](doc/agent-protocol.org) | [`romacs-mcp`](crates/romacs-mcp/src/main.rs) and [`romacs-relay`](crates/romacs-relay/src/main.rs) over a tailnet |
+| Mail | [`romacs-mail`](crates/romacs-mail/src/lib.rs) indexes, searches, syncs and sends. [Lisp](lisp/mail/) owns the UI. |
+| Remote files | [`romacs-remote-proto`](crates/romacs-remote-proto/src/lib.rs) for names and framing, [`romacs-remote`](crates/romacs-remote/src/lib.rs) for transport and caching, [Lisp](lisp/remote/) for commands |
+| Browser | [`romacs-browser`](crates/romacs-browser/src/bin/romacs-browser/main.rs) alone loads libcef. [`romacs-browser-proto`](crates/romacs-browser-proto/src/lib.rs) owns records and runtime staging. |
+
+### Tests and tools
+
+- [Test commands](doc/testing.md) cover [Romacs ERT](test/romacs/lisp/),
+  [primitive tests](test/romacs/src/), [Romacs tests](test/romacs/romacs-test/)
+  and [bundled packages](test/packages/). The [GNU suite](test/gnu/) uses
+  [`romacs-gnu-tests`](crates/romacs-gnu-tests/src/main.rs).
+- [`romacs-infra`](crates/romacs-infra/src/lib.rs) isolates display tests.
+  [`romacs-gui-oracle`](crates/romacs-gui-oracle/src/lib.rs) checks captures
+  with [`romacs-test-fonts`](crates/romacs-test-fonts/src/lib.rs) fixtures.
+  [`romacs-vm-test-build`](crates/romacs-vm-test-build/src/lib.rs) and
+  [`romacs-vm-gui-test-build`](crates/romacs-vm-gui-test-build/src/lib.rs)
+  collect integration tests at build time.
+- [Bundled Lisp](lisp/bundled.json) lists runtime and package directories.
+  [Upstream changes](tools/lisp-upstream), [pins](ledger/) and
+  [deliberate differences](ledger/divergences/) track GNU compatibility.
+- [Commands](tools/), [shared checks](tools/lib/) and [their tests](tools/tests/)
+  live together. See [benchmark inputs](test/bench/), [runtime data](etc/),
+  [packaging](nix/), [release tooling](tools/package-release) and [docs](doc/).
 
 ## Top level
 

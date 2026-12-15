@@ -21,10 +21,13 @@ evidence.
 
 ## Rust
 
-For example, to check the heap boundary alone or list a smaller selection
-before compiling it, run
+Use `--lib` for library tests, `--bin NAME` for a binary's unit tests and
+`--test FILE` for `crates/PACKAGE/tests/FILE.rs`. These examples run one
+layout test, check the heap boundary and list matching cases.
 
 ```sh
+cargo test --profile gate --locked --offline -p romacs-layout --lib -- \
+  differential_tests::a_rejected_header_cannot_erase_the_last_valid_header --exact
 cargo test --profile gate --locked --offline -p romacs-vm --test heap_boundary
 python3 tools/dev-loop romacs-vm --test all -E 'test(heap_boundary)' --list
 ```
@@ -62,7 +65,9 @@ Point `ROMACS_TEST_BINARY` at a prebuilt host or use the gate build in
 - For `romacs-deftest` files in [the Romacs suite](../test/romacs/romacs-test/)
   use `python3 tools/test-elisp` with file arguments, `--test` or `--match`.
   Use `--core` for the bare VM.
-- For ERT run `make check-list` to find modules. Run one with
+- For a single ERT case, pass the file and test name to the runner, for example
+  `python3 tools/test-ert --file test/romacs/lisp/process-read-tests.el --selector '(member process-read-carries-an-unfinished-character)'`.
+- For a suite run `make check-list` to find modules. Run one with
   `make check-MODULE`. The selectors are `SELECTOR=` and `TEST_FILES=`.
   Set `JOBS=` and `EMACS_TEST_TIMEOUT=` (seconds per file) to bound work.
   Each file starts a fresh process with a private HOME. Pass `--logs DIR`
