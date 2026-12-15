@@ -17,15 +17,15 @@ Mail UI for the `romacs-mail` daemon (NDJSON, `doc/mail-protocol.org`); thread l
 - `lisp/mail/romacs-mail-home.el`: the `romacs-mail` dashboard (saved searches, async
   `count`, daemon Tags, `romacs-working` per account); a saved search's `:key`
   works under `j` (a popup of the searches), never as a top-level key.
-- `lisp/mail/romacs-mail-search.el`: the `romacs-list-rows-mode` thread list; `s`
-  previews as typed, `/` and `l` filter in place over the base query (`L` clears),
-  with `romacs-mail-find.el`'s reader (`addresses`, `tag:`, `date:`; `hits`).
-- `lisp/mail/romacs-mail-show.el`: viewer (flat, or one message from a tree), quote folding,
-  `part`, `mm-decode`/EPG crypto; single messages open flat, else `romacs-mail-thread-view`.
+- `lisp/mail/romacs-mail-search.el` pages threads in `romacs-list-rows-mode`. `s` previews
+  as typed, `/` and `l` filter, `L` clears. `lisp/mail/romacs-mail-find.el` reads queries
+  (`addresses`, `tag:`, `date:`) and shares marks, chips and hits with the tree.
+- `lisp/mail/romacs-mail-show.el` opens single messages flat, others per `romacs-mail-thread-view`, and fetches `part`.
+  `lisp/mail/romacs-mail-message.el` owns tags, headings, cached `mm-decode`/EPG bodies and folds.
 - `lisp/mail/romacs-mail-html.el`: HTML email rendering in `romacs-browser` (`html` RPC, local PGP hardening, `romacs-mail-html-view-mode`).
-- `lisp/mail/romacs-mail-tree.el`: `tree` rows in a `romacs-rows-sequence` list, reply
-  graph (`lisp/mail/romacs-mail-tree-format.el`); a filter (the daemon's `filter`, or a
-  search's `matches`) dims unmatched snippets; `RET` opens the message and marks read.
+- `lisp/mail/romacs-mail-tree.el` handles `tree` and `filter`. `RET` opens a message and marks it read.
+  `lisp/mail/romacs-mail-tree-rows.el` folds, filters and pages rows, dimming context.
+  `lisp/mail/romacs-mail-tree-format.el` draws the reply graph, snippets and tags.
 - `lisp/mail/romacs-mail-send.el`: `romacs-mail-user-agent`, compose, reply/forward
   account matching, non-blocking outbox spool sending; `lisp/mail/romacs-mail-bridge.el` exposes public mail context/helpers.
 
