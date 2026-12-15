@@ -685,11 +685,12 @@ impl Leaf<'_> {
                 Ok(())
             })?;
         }
-        let n = self.vm.conses.watch.stores(crate::list_index::Kind::Syntax as usize);
+        let n = i128::from(self.vm.conses.watch.stores(crate::list_index::Kind::Syntax as usize))
+            + i128::from(self.vm.conses.watch.stores(crate::list_index::Kind::SyntaxTable as usize));
         Ok(i64::try_from(n)
             .ok()
             .and_then(Value::fixnum)
-            .unwrap_or_else(|| self.int_result(IntResult::from_i128(i128::from(n)))))
+            .unwrap_or_else(|| self.int_result(IntResult::from_i128(n))))
     }
 
     /// Shift position properties of ELEMENT by OFFSET, matching `org-element--cache-shift-positions`.

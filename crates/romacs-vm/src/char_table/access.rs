@@ -21,11 +21,11 @@ impl Vm {
         self.char_table_writes
     }
     /// Watch VALUE when it is a cons cell so in-place `setcar`/`setcdr` on a
-    /// syntax-table descriptor increments `Kind::Syntax` watch stores.
+    /// syntax-table descriptor increments `Kind::SyntaxTable` watch stores.
     #[inline]
     pub(crate) fn watch_syntax_cons(&mut self, value: Value) {
         if let Some(i) = value.index_if(3).filter(|&i| i < self.conses.len()) {
-            self.conses.watch.watch(i, crate::list_index::Kind::Syntax as usize);
+            self.conses.watch.watch(i, crate::list_index::Kind::SyntaxTable as usize);
         }
     }
     pub(crate) fn initialize_case_table_slot(&mut self, name: &str, slot: usize) {
