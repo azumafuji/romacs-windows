@@ -718,18 +718,17 @@ Separate command from `romacs-agent-composer-dismiss' so key hints show
            (active (and fx (eq (plist-get fx :phase) 'active)))
            (name (and active (plist-get fx :name))))
       (when (and (not active) (eq type 'input)
-                 (equal (car (romacs-agent-composer-slash-match (plist-get event :text))) "compact"))
-        (romacs-agent-composer-slash-start
-         chat "compact" :before-pct (romacs-agent-context-percent session))
-        (setq fx (buffer-local-value 'romacs-agent-composer--fx chat)
-              active t name "compact"))
+                 (eq (romacs-agent--harness-get session :compact-input) 'prompt)
+                 (romacs-agent--compact-command-p (plist-get event :text) (plist-get event :own)
+                                                  (plist-get event :messages)))
+        (romacs-agent-composer-slash-start chat "compact" :before-pct (romacs-agent-context-percent session)))
       (when active
         (cond
          ((equal name "compact")
           (pcase type
             ('error (romacs-agent-composer-slash-finish chat 'failed))
             ('done (romacs-agent-composer-slash-finish
-                    chat 'done (romacs-agent-context-percent session)))
+                    chat (if (plist-get event :error) 'failed 'done) (romacs-agent-context-percent session)))
             ('compacted
              (when (eq (romacs-agent-state session) 'idle)
                (romacs-agent-composer-slash-finish

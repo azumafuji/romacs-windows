@@ -1430,7 +1430,7 @@ message with words, as Codex's: `:reply-msg', else an open message (live load)."
   :conversation-files #'romacs-agent--agy-conversation-files
   :argv #'romacs-agent--agy-argv
   :next #'romacs-agent--agy-next
-  :input #'romacs-agent--agy-input
+  :input #'romacs-agent--agy-input :compact-input 'prompt
   :steerable #'romacs-agent--agy-steerable-p
   :steer-deferred t
   :background-waiting #'romacs-agent--agy-background-waiting-p

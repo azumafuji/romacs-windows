@@ -81,6 +81,8 @@ instances) is derived again when it changes.")
       relaunch on it, or nil when the next turn carries it
       (`romacs-agent-set-mode'); must have no side effects before the
       caller validates and commits the switch;
+  :compact-input   `prompt' for a native /compact prompt, or a function of
+      the journaled input returning a dedicated wire request.
   :idle-compact-prompt TEXT   optional: a prompt that compacts the
       harness's conversation while its prompt cache is warm;
   :scrub NAMES   variables it sets for the commands it runs (its own
@@ -307,6 +309,24 @@ DRIVER, when given, is the driver whose records a probe of SESSION reads."
   "Report whether compaction is ACTIVE, followed by any transcript NOTICE."
   (cons (list :type 'handshake :state (list :compaction active))
         (when notice (list (list :type 'status :text notice)))))
+
+(defun romacs-agent--compact-command-p (text own messages)
+  "Whether TEXT asks for compaction, excluding OWN prompts and delivered MESSAGES."
+  (let ((case-fold-search nil))
+    (and (not own) (not messages) text (string-match-p "\\`[ \t\n\r]*/compact\\(?:[ \t\n\r]\\|\\'\\)" text))))
+
+(defun romacs-agent--compact-input (session text images &optional own messages)
+  "Validate a /compact draft and return its :compact-input for SESSION.
+Return nil for ordinary TEXT, OWN prompts and delivered MESSAGES.
+A command cannot carry IMAGES."
+  (when (romacs-agent--compact-command-p text own messages)
+    (let ((encoder (romacs-agent--harness-get session :compact-input)))
+      (cond (images (user-error "/compact takes no attachments"))
+            ((romacs-agent-brief session) (user-error "Send the pending handoff before compacting"))
+            ((not encoder) (user-error "This harness does not support /compact"))
+            ((eq encoder 'prompt) 'prompt)
+            ((not (equal (string-trim text) "/compact")) (user-error "This harness takes no arguments to /compact"))
+            (t encoder)))))
 
 (defun romacs-agent--idle-compact-prompt (session)
   "SESSION's harness prompt for idle compaction, if it has one."
