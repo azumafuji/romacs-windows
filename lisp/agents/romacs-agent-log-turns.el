@@ -12,8 +12,11 @@
 
 ;;; Code:
 
-(require 'romacs-agent-log)
+(require 'seq)
 (require 'romacs-agent-glyphs)
+(require 'romacs-agent-log-core)
+(require 'romacs-agent-log-tables)
+(require 'romacs-agent-log-blocks)
 
 (defvar-local romacs-agent-log-turns--rollbacks nil
   "Rollbacks whose prompt is among the turns not drawn: (TO . NOTE), TO
@@ -59,6 +62,11 @@ not there."
       (when (equal (get-text-property pos 'romacs-agent-log-turn) to) (setq found pos)))
     found))
 
+(defun romacs-agent-log-turns--earlier-end (limit)
+  "Return the end of the earlier-turns entry up to LIMIT, or nil if absent."
+  (when (eq (get-text-property (point-min) 'romacs-agent-log-entry) 'earlier)
+    (next-single-property-change (point-min) 'romacs-agent-log-entry nil limit)))
+
 (defun romacs-agent-log-turns--dim-rollback (to note)
   "Dim the turns the rollback to before TO's prompt took back, up to its
 NOTE: from that prompt, searched back from the note; when it is among
@@ -68,8 +76,7 @@ readable, as the records keep them."
   (romacs-agent-log--writing
     (if-let* ((start (romacs-agent-log-turns--prompt-before to note)))
         (romacs-agent-log-turns--dim start note)
-      (when-let* (((get-text-property (point-min) 'romacs-agent-log-earlier))
-                  (row-end (next-single-property-change (point-min) 'romacs-agent-log-earlier nil note)))
+      (when-let* ((row-end (romacs-agent-log-turns--earlier-end note)))
         (romacs-agent-log-turns--dim row-end note))
       (push (cons to (copy-marker note)) romacs-agent-log-turns--rollbacks))))
 
@@ -79,8 +86,7 @@ prompt among them are dimmed from it; those still waiting, and those the
 new turns draw whose prompt is not drawn, are dimmed from the new earlier
 turns' row, and wait."
   (romacs-agent-log--writing
-    (let ((row-end (and (get-text-property (point-min) 'romacs-agent-log-earlier)
-                        (next-single-property-change (point-min) 'romacs-agent-log-earlier nil end))))
+    (let ((row-end (romacs-agent-log-turns--earlier-end end)))
       (setq romacs-agent-log-turns--rollbacks
             (seq-remove (lambda (pending)
                           (let ((found (romacs-agent-log-turns--prompt-before (car pending) end)))

@@ -3,8 +3,6 @@
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Second layer of the `romacs-agent-log' DAG
-;; (core -> blocks -> render -> source -> draft -> log).
 ;; Owns streaming text and reasoning fold display, subagent block
 ;; flushing, and tool/task call block rendering.
 
@@ -14,6 +12,7 @@
 (require 'subr-x)
 (require 'romacs-agent-glyphs)
 (require 'romacs-agent-log-core)
+(require 'romacs-agent-log-faces)
 (require 'romacs-markdown-links)
 
 (declare-function romacs-agent--harness-get "romacs-agent-drivers" (session key))
@@ -27,8 +26,6 @@
 (declare-function romacs-agent-rows-name "romacs-agent-rows" (name))
 (declare-function romacs-agent-rows-texts "romacs-agent-rows" (name input output))
 (declare-function romacs-agent-rows-outcome "romacs-agent-rows-output" (output))
-(declare-function romacs-agent-log-faces-soon "romacs-agent-log-faces" ())
-(declare-function romacs-agent-log-faces-output "romacs-agent-log-faces" (text))
 (declare-function romacs-agent-ui-worker "romacs-agent-ui" (session id))
 (declare-function romacs-agent-ui--subagent-meta "romacs-agent-ui" (session event))
 
@@ -123,6 +120,15 @@ or nil when TEXT fits within MAX-LINES lines and MAX-WIDTH columns."
          (t (setq pos (if nl (1+ nl) len))))))
     cutoff))
 
+(defun romacs-agent-log--thinking-tail-start (start end)
+  "Return the buffer position past the reasoning summary in START..END.
+Return nil if all of the reasoning fits."
+  (when-let* (((< start end))
+              (cutoff (romacs-agent-log--thinking-cutoff
+                       (buffer-substring-no-properties start end)
+                       romacs-agent-log-thinking-lines romacs-agent-log-thinking-width)))
+    (+ start cutoff)))
+
 (defun romacs-agent-log--apply-thinking-display ()
   "Apply `romacs-agent-log--thinking-display' to `buffer-invisibility-spec'."
   (setq romacs-agent-log--thinking-applied t)
@@ -165,11 +171,9 @@ work that the agent's words follow."
   "Fold STREAM's thinking text past its summary cutoff in the buffer."
   (let* ((start (marker-position (romacs-agent-log-stream-start stream)))
          (at (marker-position (romacs-agent-log-stream-at stream)))
-         (cutoff (romacs-agent-log--thinking-cutoff
-                  (buffer-substring-no-properties start at)
-                  romacs-agent-log-thinking-lines romacs-agent-log-thinking-width)))
-    (when cutoff
-      (add-text-properties (+ start cutoff) at
+         (tail (romacs-agent-log--thinking-tail-start start at)))
+    (when tail
+      (add-text-properties tail at
                            (list 'invisible romacs-agent-log--thinking-tail-invis
                                  'romacs-agent-log-thinking-tail t))
       (setf (romacs-agent-log-stream-thinking-folded stream) t))))
@@ -314,37 +318,27 @@ parent call."
   (let* ((under (romacs-agent-log-call-under block))
          (before (marker-position under))
          (len (length rendered))
-         (body-end (if (and (> len 0) (= (aref rendered (1- len)) ?\n)) (1- len) len)))
-    (if (romacs-agent-log-call-thinking-folded block)
-        (progn
-          (add-text-properties 0 len (list 'romacs-agent-log-thinking t
-                                           'invisible romacs-agent-log--thinking-preview-invis)
-                               rendered)
-          (add-text-properties 0 body-end (list 'romacs-agent-log-thinking-tail t
-                                                'invisible romacs-agent-log--thinking-tail-invis)
-                               rendered)
+         (folded (romacs-agent-log-call-thinking-folded block))
+         (tail-props (list 'romacs-agent-log-thinking-tail t 'invisible romacs-agent-log--thinking-tail-invis)))
+    (add-text-properties 0 len (list 'romacs-agent-log-thinking t
+                                     'invisible romacs-agent-log--thinking-preview-invis)
+                         rendered)
+    (if folded
+        (let ((body-end (if (string-suffix-p "\n" rendered) (1- len) len)))
+          (add-text-properties 0 body-end tail-props rendered)
           (when (and (> before (point-min)) (get-text-property (1- before) 'romacs-agent-log-thinking))
             (romacs-agent-log--writing
-              (add-text-properties (1- before) before (list 'romacs-agent-log-thinking-tail t
-                                                            'invisible romacs-agent-log--thinking-tail-invis))))
-          (romacs-agent-log--put rendered block))
+              (add-text-properties (1- before) before tail-props))))
       (unless (romacs-agent-log-call-thinking-start block)
-        (setf (romacs-agent-log-call-thinking-start block) (copy-marker before)))
-      (add-text-properties 0 len (list 'romacs-agent-log-thinking t
-                                       'invisible romacs-agent-log--thinking-preview-invis)
-                           rendered)
-      (romacs-agent-log--put rendered block)
+        (setf (romacs-agent-log-call-thinking-start block) (copy-marker before))))
+    (romacs-agent-log--put rendered block)
+    (unless folded
       (let* ((start (marker-position (romacs-agent-log-call-thinking-start block)))
              (after-body (1- (marker-position under)))
-             (cutoff (and (< start after-body)
-                          (romacs-agent-log--thinking-cutoff
-                           (buffer-substring-no-properties start after-body)
-                           romacs-agent-log-thinking-lines romacs-agent-log-thinking-width))))
-        (when cutoff
+             (tail (romacs-agent-log--thinking-tail-start start after-body)))
+        (when tail
           (romacs-agent-log--writing
-            (add-text-properties (+ start cutoff) after-body
-                                 (list 'romacs-agent-log-thinking-tail t
-                                       'invisible romacs-agent-log--thinking-tail-invis)))
+            (add-text-properties tail after-body tail-props))
           (setf (romacs-agent-log-call-thinking-folded block) t))))))
 
 (defun romacs-agent-log--under (block kind text depth &optional state raw-base)
@@ -791,7 +785,7 @@ its turn ends."
       (let* ((id (plist-get event :id))
              (held (concat (alist-get id romacs-agent-log--early nil nil #'equal) text)))
         (setf (alist-get id romacs-agent-log--early nil nil #'equal)
-              (substring held (max 0 (- (length held) 65536))))))))
+              (romacs-agent-log--live-clip held))))))
 
 (provide 'romacs-agent-log-blocks)
 ;;; romacs-agent-log-blocks.el ends here

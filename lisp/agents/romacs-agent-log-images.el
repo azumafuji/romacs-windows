@@ -19,10 +19,12 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'subr-x)
 (require 'seq)
 (require 'romacs-attach)
 (require 'romacs-agent-glyphs)
+
+(declare-function romacs-markdown--fontify "crates/romacs-vm/src/prims/markdown.rs"
+                  (beg end faces &optional from hide-links))
 
 (defcustom romacs-agent-log-image-lines 8
   "How many lines tall a sent message's image is shown at most in an
@@ -66,8 +68,6 @@ angle brackets, or else in group 2.  Its label is as
     (format "[%s](%s)"
             (if (string-match-p "\\.\\(?:png\\|jpe?g\\|webp\\|gif\\)\\'" (downcase file)) "image" "file")
             (if (string-match-p "[ \t()<>]" file) (concat "<" file ">") file))))
-
-(declare-function romacs-markdown--fontify "markdown.rs" (beg end faces &optional from))
 
 (defun romacs-agent-log-images--code (text)
   "Where TEXT holds code, as Romacs's Markdown parses it (CommonMark):
