@@ -523,7 +523,10 @@ past the brackets."
      org-element--cache-diagnostics-ring
      org-element--cache-diagnostics-ring-size
      org-element--cache-gapless
-     org-element--cache-change-warning)
+     org-element--cache-generation
+     org-element--cache-sync-timer-delay
+     org-element--cache-change-warning
+     org-element--context-span-cache)
   "List of variable symbols holding cache state.")
 
 (defconst org-element-ignored-local-variables
@@ -738,6 +741,8 @@ DROP-LOCALS are passed as arguments to `org-element-copy-buffer'."
 ;; in the process.
 
 (require 'org-element-ast)
+(require 'org-element-context-cache)
+(require 'org-element-cache-fast)
 
 (defsubst org-element-restriction (element)
   "Return restriction associated to ELEMENT.
@@ -3380,43 +3385,28 @@ MARK is the delimiter string used.  TYPE is a symbol among
 
 Assume point is at first MARK."
   (save-excursion
-    (let ((origin (point)))
+    (let ((origin (point))
+          (regexps (org-element--emphasis-regexps mark)))
       (unless (bolp) (forward-char -1))
-      (let ((opening-re
-             (rx-to-string
-              `(seq (or line-start (any space ?- ?\( ?' ?\" ?\{))
-                    ,mark
-                    (not space)))))
-        (when (looking-at-p opening-re)
-          (goto-char (1+ origin))
-          (let ((closing-re
-                 (rx-to-string
-                  `(seq
-                    (not space)
-                    (group ,mark)
-                    (or (any space ?- ?. ?, ?\; ?: ?! ?? ?' ?\" ?\) ?\} ?\\ ?\[)
-                        line-end)))))
-            (when (re-search-forward closing-re nil t)
-              (let ((closing (match-end 1)))
-                (goto-char closing)
-                (let* ((post-blank (skip-chars-forward " \t"))
-                       (contents-begin (1+ origin))
-                       (contents-end (1- closing)))
-                  (org-element-create
-                   type
-                   (append
-                    (list :begin origin
-                          :end (point)
-                          :post-blank post-blank)
-                    (if (memq type '(code verbatim))
-                        (list :value
-                              (and (memq type '(code verbatim))
-                                   (org-element-deferred-create
-                                    t #'org-element--substring
-                                    (- contents-begin origin)
-                                    (- contents-end origin))))
-                      (list :contents-begin contents-begin
-                            :contents-end contents-end)))))))))))))
+      (when (looking-at-p (car regexps))
+        (goto-char (1+ origin))
+        (when (re-search-forward (cdr regexps) nil t)
+          (let ((closing (match-end 1)))
+            (goto-char closing)
+            (let* ((post-blank (skip-chars-forward " \t"))
+                   (contents-begin (1+ origin))
+                   (contents-end (1- closing)))
+              (org-element-create
+               type
+               (if (memq type '(code verbatim))
+                   (list :begin origin :end (point) :post-blank post-blank
+                         :value (org-element-deferred-create
+                                 t #'org-element--substring
+                                 (- contents-begin origin)
+                                 (- contents-end origin)))
+                 (list :begin origin :end (point) :post-blank post-blank
+                       :contents-begin contents-begin
+                       :contents-end contents-end))))))))))
 
 (defun org-element-bold-parser ()
   "Parse bold object at point, if any.
@@ -5349,127 +5339,47 @@ Elements are accumulated into ACC."
 RESTRICTION is a list of object types, as symbols, that should be
 looked after.  This function assumes that the buffer is narrowed
 to an appropriate container (e.g., a paragraph)."
-  (let (result)
-    (setq
-     result
-     (cond
-      ((memq 'table-cell restriction) (org-element-table-cell-parser))
-      ((memq 'citation-reference restriction)
-       (org-element-citation-reference-parser))
-      (t
-       (let* ((start (point))
-	      (limit
-	       ;; Object regexp sometimes needs to have a peek at
-	       ;; a character ahead.  Therefore, when there is a hard
-	       ;; limit, make it one more than the true beginning of the
-	       ;; radio target.
-	       (save-excursion
-	         (cond ((not org-target-link-regexp) nil)
-		       ((not (memq 'link restriction)) nil)
-		       ((progn
-		          (unless (bolp) (forward-char -1))
-		          (not
-                           (if org-target-link-regexps
-                               (org--re-list-search-forward org-target-link-regexps nil t)
-                             (re-search-forward org-target-link-regexp nil t))))
-		        nil)
-		       ;; Since we moved backward, we do not want to
-		       ;; match again an hypothetical 1-character long
-		       ;; radio link before us.  Realizing that this can
-		       ;; only happen if such a radio link starts at
-		       ;; beginning of line, we prevent this here.
-		       ((and (= start (1+ (line-beginning-position)))
-			     (= start (match-end 1)))
-		        (and
-                         (if org-target-link-regexps
-                             (org--re-list-search-forward org-target-link-regexps nil t)
-                           (re-search-forward org-target-link-regexp nil t))
-			 (1+ (match-beginning 1))))
-		       (t (1+ (match-beginning 1))))))
-	      found)
-         (save-excursion
-	   (while (and (not found)
-		       (re-search-forward org-element--object-regexp limit 'move))
-	     (goto-char (match-beginning 0))
-	     (let ((result (match-string 0)))
-	       (setq found
-		     (cond
-		      ((string-prefix-p "call_" result t)
-		       (and (memq 'inline-babel-call restriction)
-			    (org-element-inline-babel-call-parser)))
-		      ((string-prefix-p "src_" result t)
-		       (and (memq 'inline-src-block restriction)
-			    (org-element-inline-src-block-parser)))
-		      (t
-		       (pcase (char-after)
-		         (?^ (and (memq 'superscript restriction)
-			          (org-element-superscript-parser)))
-		         (?_ (or (and (memq 'underline restriction)
-				      (org-element-underline-parser))
-			         (and (memq 'subscript restriction)
-				      (org-element-subscript-parser))))
-		         (?* (and (memq 'bold restriction)
-			          (org-element-bold-parser)))
-		         (?/ (and (memq 'italic restriction)
-			          (org-element-italic-parser)))
-		         (?~ (and (memq 'code restriction)
-			          (org-element-code-parser)))
-		         (?= (and (memq 'verbatim restriction)
-			          (org-element-verbatim-parser)))
-		         (?+ (and (memq 'strike-through restriction)
-			          (org-element-strike-through-parser)))
-		         (?@ (and (memq 'export-snippet restriction)
-			          (org-element-export-snippet-parser)))
-		         (?{ (and (memq 'macro restriction)
-			          (org-element-macro-parser)))
-		         (?$ (and (memq 'latex-fragment restriction)
-			          (org-element-latex-fragment-parser)))
-		         (?<
-		          (if (eq (aref result 1) ?<)
-			      (or (and (memq 'radio-target restriction)
-				       (org-element-radio-target-parser))
-			          (and (memq 'target restriction)
-				       (org-element-target-parser)))
-			    (or (and (memq 'timestamp restriction)
-				     (org-element-timestamp-parser))
-			        (and (memq 'link restriction)
-				     (org-element-link-parser)))))
-		         (?\\
-		          (if (eq (aref result 1) ?\\)
-			      (and (memq 'line-break restriction)
-				   (org-element-line-break-parser))
-			    (or (and (memq 'entity restriction)
-				     (org-element-entity-parser))
-			        (and (memq 'latex-fragment restriction)
-				     (org-element-latex-fragment-parser)))))
-		         (?\[
-		          (pcase (aref result 1)
-			    ((and ?\[
-			          (guard (memq 'link restriction)))
-			     (org-element-link-parser))
-			    ((and ?f
-			          (guard (memq 'footnote-reference restriction)))
-			     (org-element-footnote-reference-parser))
-			    ((and ?c
-			          (guard (memq 'citation restriction)))
-			     (org-element-citation-parser))
-			    ((and (or ?% ?/)
-			          (guard (memq 'statistics-cookie restriction)))
-			     (org-element-statistics-cookie-parser))
-			    (_
-			     (or (and (memq 'timestamp restriction)
-				      (org-element-timestamp-parser))
-			         (and (memq 'statistics-cookie restriction)
-				      (org-element-statistics-cookie-parser))))))
-		         ;; This is probably a plain link.
-		         (_ (and (memq 'link restriction)
-			         (org-element-link-parser)))))))
-	       (or (eobp) (forward-char))))
-	   (cond (found)
-	         (limit (forward-char -1)
-		        (org-element-link-parser))	;radio link
-	         (t nil)))))))
-    (org-element-put-property result :buffer (current-buffer))))
+  (let* ((mask (org-element--restriction-mask restriction))
+         (result
+          (cond
+           ((= mask 0) nil)
+           ((/= 0 (logand mask org-element--obj-bit-table-cell))
+            (org-element-table-cell-parser))
+           ((/= 0 (logand mask org-element--obj-bit-citation-ref))
+            (org-element-citation-reference-parser))
+           (t
+            (let* ((start (point))
+                   (limit
+                    (save-excursion
+                      (cond
+                       ((not org-target-link-regexp) nil)
+                       ((= 0 (logand mask org-element--obj-bit-link)) nil)
+                       ((progn
+                          (unless (bolp) (forward-char -1))
+                          (not (if org-target-link-regexps
+                                   (org--re-list-search-forward org-target-link-regexps nil t)
+                                 (re-search-forward org-target-link-regexp nil t))))
+                        nil)
+                       ((and (= start (1+ (line-beginning-position)))
+                             (= start (match-end 1)))
+                        (and (if org-target-link-regexps
+                                 (org--re-list-search-forward org-target-link-regexps nil t)
+                               (re-search-forward org-target-link-regexp nil t))
+                             (1+ (match-beginning 1))))
+                       (t (1+ (match-beginning 1))))))
+                   found)
+              (save-excursion
+                (while (and (not found)
+                            (re-search-forward org-element--object-regexp limit 'move))
+                  (let ((mend (match-end 0)))
+                    (goto-char (match-beginning 0))
+                    (setq found (org-element--object-lex-dispatch mask mend))
+                    (or (eobp) (forward-char))))
+                (cond (found)
+                      (limit (forward-char -1) (org-element-link-parser))
+                      (t nil))))))))
+    (when result
+      (org-element-put-property result :buffer (current-buffer)))))
 
 (defun org-element--parse-objects (beg end acc restriction &optional parent)
   "Parse objects between BEG and END and return recursive structure.
@@ -6224,11 +6134,15 @@ consistency with buffer modifications."
               ;; `combine-change-calls' because the buffer is potentially
               ;; changed without notice (the change will be registered
               ;; after exiting the `combine-change-calls' body though).
-              (catch :inhibited
-                (org-fold-core-cycle-over-indirect-buffers
-                  (unless (memq #'org-element--cache-after-change after-change-functions)
-                    (throw :inhibited nil)))
-                t))))))
+              (if (or (null org-fold-core--indirect-buffers)
+                      (and (null (cdr org-fold-core--indirect-buffers))
+                           (eq (car org-fold-core--indirect-buffers) (current-buffer))))
+                  (memq #'org-element--cache-after-change after-change-functions)
+                (catch :inhibited
+                  (org-fold-core-cycle-over-indirect-buffers
+                    (unless (memq #'org-element--cache-after-change after-change-functions)
+                      (throw :inhibited nil)))
+                  t)))))))
 
 (defun org-element--cache-find (pos &optional side)
   "Find element in cache starting at POS or before.
@@ -6244,85 +6158,36 @@ after POS.
 The function can only find elements in the synchronized part of
 the cache."
   (org-with-base-buffer nil
+    ;; `org-element--cache-key-less-p' does not accept markers.
+    (when (markerp pos) (setq pos (marker-position pos)))
     (let* ((limit (and org-element--cache-sync-requests
                        (org-element--request-key (car org-element--cache-sync-requests))))
-	   (node (org-element--cache-root))
            (hash-pos (unless (eq side 'both)
                        (mod (org-knuth-hash pos)
                             org-element--cache-hash-size)))
            (hashed (if (not side)
                        (aref org-element--cache-hash-left hash-pos)
                      (unless (eq side 'both)
-                       (aref org-element--cache-hash-right hash-pos))))
-	   lower upper)
-      ;; `org-element--cache-key-less-p' does not accept markers.
-      (when (markerp pos) (setq pos (marker-position pos)))
+                       (aref org-element--cache-hash-right hash-pos)))))
       (if (and hashed (not (eq side 'both))
-               ;; Ensure that HASHED is not within synchronized part
-               ;; of the cache.
                (org-element-property :cached hashed)
                (or (not limit)
-                   ;; Limit can be a list key.
                    (org-element--cache-key-less-p
                     (org-element--cache-key hashed)
                     limit))
-               ;; It is only safe to assume that element at POS is
-               ;; exact.  Extra elements starting before/after could
-               ;; have been added to cache and HASHED may no longer be
-               ;; valid.
                (= pos (org-element-begin hashed))
-               ;; We cannot rely on element :begin for elements with
-               ;; children starting at the same pos.
                (not (org-element-type-p hashed '(section org-data table))))
           hashed
-        ;; No appropriate HASHED.  Search the cache.
-        (while node
-          (let* ((element (avl-tree--node-data node))
-	         (begin (org-element-begin element)))
-	    (cond
-	     ((and limit
-	           (not (org-element--cache-key-less-p
-	               (org-element--cache-key element) limit)))
-	      (setq node (avl-tree--node-left node)))
-	     ((> begin pos)
-	      (setq upper element
-		    node (avl-tree--node-left node)))
-	     ((or (< begin pos)
-                  ;; If the element is section or org-data, we also need
-                  ;; to check the following element.
-                  (org-element-type-p element '(section org-data)))
-	      (setq lower element
-		    node (avl-tree--node-right node)))
-	     ;; We found an element in cache starting at POS.  If `side'
-	     ;; is `both' we also want the next one in order to generate
-	     ;; a key in-between.
-	     ;;
-	     ;; If the element is the first row or item in a table or
-	     ;; a plain list, we always return the table or the plain
-	     ;; list.
-	     ;;
-	     ;; In any other case, we return the element found.
-	     ((eq side 'both)
-	      (setq lower element)
-	      (setq node (avl-tree--node-right node)))
-	     ((and (org-element-type-p element '(item table-row))
-                   ;; Cached elements cannot have deferred `:parent'.
-	           (let ((parent (org-element-property-raw :parent element)))
-		     (and (= (org-element-begin element)
-			     (org-element-contents-begin parent))
-		          (setq node nil
-			        lower parent
-			        upper parent)))))
-	     (t
-	      (setq node nil
-		    lower element
-		    upper element)))))
-        (pcase side
-          (`both (cons lower upper))
-          (`nil
-           (aset org-element--cache-hash-left hash-pos lower))
-          (_
-           (aset org-element--cache-hash-right hash-pos upper)))))))
+        (let ((res (if org-element--native-tree-p
+                       (romacs--org-tree-find
+                        org-element--cache pos side limit
+                        org-element--cache-sync-keys-value
+                        (and org-element--cache-sync-requests t))
+                     (org-element--cache-find-elisp pos side limit))))
+          (pcase side
+            (`both res)
+            (`nil (aset org-element--cache-hash-left hash-pos res))
+            (_ (aset org-element--cache-hash-right hash-pos res))))))))
 
 (defun org-element--cache-put (element)
   "Store ELEMENT in current buffer's cache, if allowed."
@@ -6349,17 +6214,24 @@ the cache."
          (org-element-property :org-element--cache-sync-key element)
          (org-element--format-element element)))
       (org-element-put-property element :cached t)
-      (when (org-element-type-p element '(headline inlinetask))
-        (cl-incf org-element--headline-cache-size)
-        (avl-tree-enter org-element--headline-cache element))
-      (cl-incf org-element--cache-size)
-      (avl-tree-enter org-element--cache element))))
+      (let ((keys-val org-element--cache-sync-keys-value)
+            (has-reqs (and org-element--cache-sync-requests t)))
+        (when (org-element-type-p element '(headline inlinetask))
+          (cl-incf org-element--headline-cache-size)
+          (if org-element--native-tree-p
+              (romacs--org-tree-enter org-element--headline-cache element keys-val has-reqs)
+            (avl-tree-enter org-element--headline-cache element)))
+        (cl-incf org-element--cache-size)
+        (if org-element--native-tree-p
+            (romacs--org-tree-enter org-element--cache element keys-val has-reqs)
+          (avl-tree-enter org-element--cache element))))))
 
 (defsubst org-element--cache-remove (element)
   "Remove ELEMENT from cache.
 Assume ELEMENT belongs to cache and that a cache is active."
   (org-with-base-buffer nil
     (org-element-put-property element :cached nil)
+    (org-element--cache-invalidate-gapless)
     (cl-decf org-element--cache-size)
     ;; Invalidate contents of parent.
     (when (org-element-contents
@@ -6367,50 +6239,39 @@ Assume ELEMENT belongs to cache and that a cache is active."
            (org-element-property-raw :parent element))
       (org-element-set-contents
        (org-element-property-raw :parent element) nil))
-    (when (org-element-type-p element '(headline inlinetask))
-      (cl-decf org-element--headline-cache-size)
-      (avl-tree-delete org-element--headline-cache element))
-    (org-element--cache-log-message
-     "Decreasing cache size to %S"
-     org-element--cache-size)
-    (when (< org-element--cache-size 0)
-      (org-element--cache-warn
-       "Cache grew to negative size in %S when deleting %S at %S.  Cache key: %S.
+    (let ((keys-val org-element--cache-sync-keys-value)
+          (has-reqs (and org-element--cache-sync-requests t)))
+      (when (org-element-type-p element '(headline inlinetask))
+        (cl-decf org-element--headline-cache-size)
+        (if org-element--native-tree-p
+            (romacs--org-tree-delete org-element--headline-cache element keys-val has-reqs)
+          (avl-tree-delete org-element--headline-cache element)))
+      (org-element--cache-log-message "Decreasing cache size to %S" org-element--cache-size)
+      (when (< org-element--cache-size 0)
+        (org-element--cache-warn
+         "Cache grew to negative size in %S when deleting %S at %S.  Cache key: %S.
 If this warning appears regularly, please report the warning text to Org mode mailing list (M-x org-submit-bug-report)."
-       (org-element-type element)
-       (current-buffer)
-       (org-element-begin element)
-       (org-element-property :org-element--cache-sync-key element))
-      (org-element-cache-reset)
-      (throw 'org-element--cache-quit nil))
-    (or (avl-tree-delete org-element--cache element)
-        (progn
-          ;; This should not happen, but if it is, would be better to know
-          ;; where it happens.
-          (org-element--cache-warn
-           "Failed to delete %S element in %S at %S. The element cache key was %S.
+         (org-element-type element) (current-buffer) (org-element-begin element)
+         (org-element-property :org-element--cache-sync-key element))
+        (org-element-cache-reset)
+        (throw 'org-element--cache-quit nil))
+      (or (if org-element--native-tree-p
+              (romacs--org-tree-delete org-element--cache element keys-val has-reqs)
+            (avl-tree-delete org-element--cache element))
+          (progn
+            (org-element--cache-warn
+             "Failed to delete %S element in %S at %S. The element cache key was %S.
 If this warning appears regularly, please report the warning text to Org mode mailing list (M-x org-submit-bug-report)."
-           (org-element-type element)
-           (current-buffer)
-           (org-element-begin element)
-           (org-element-property :org-element--cache-sync-key element))
-          (org-element-cache-reset)
-          (throw 'org-element--cache-quit nil)))))
+             (org-element-type element) (current-buffer) (org-element-begin element)
+             (org-element-property :org-element--cache-sync-key element))
+            (org-element-cache-reset)
+            (throw 'org-element--cache-quit nil))))))
 
 ;;;; Synchronization
 
 (defsubst org-element--cache-set-timer (buffer)
   "Set idle timer for cache synchronization in BUFFER."
-  (when org-element--cache-sync-timer
-    (cancel-timer org-element--cache-sync-timer))
-  (setq org-element--cache-sync-timer
-	(run-with-idle-timer
-	 (let ((idle (current-idle-time)))
-	   (if idle (time-add idle org-element-cache-sync-break)
-	     org-element-cache-sync-idle-time))
-	 nil
-	 #'org-element--cache-sync
-	 buffer)))
+  (org-element--cache-set-timer-fast buffer))
 
 (defsubst org-element--cache-interrupt-p (time-limit)
   "Non-nil when synchronization process should be interrupted.
@@ -6428,42 +6289,10 @@ optional argument PROPS is a list of keywords, only shift
 properties provided in that list.
 
 Properties are modified by side-effect."
-  ;; Shift `:structure' property for the first plain list only: it
-  ;; is the only one that really matters and it prevents from
-  ;; shifting it more than once.
-  (when (and (not (zerop offset))
-             (or (not props) (memq :structure props))
-             (org-element-type-p element 'plain-list)
-             (not (org-element-type-p
-                 ;; Cached elements cannot have deferred `:parent'.
-                 (org-element-property-raw :parent element)
-                 'item)))
-    (let ((structure (org-element-property :structure element)))
-      (dolist (item structure)
-        (cl-incf (car item) offset)
-        (cl-incf (nth 6 item) offset))))
-  ;; Clear :fragile cache when contents is changed.
-  (when props (org-element-put-property element :fragile-cache nil))
-  ;; Do not use loop for inline expansion to work during compile time.
-  (unless (zerop offset)
-    (when (or (not props) (memq :begin props))
-      (cl-incf (org-element-begin element) offset))
-    (when (or (not props) (memq :end props))
-      (cl-incf (org-element-end element) offset))
-    (when (or (not props) (memq :post-affiliated props))
-      (cl-incf (org-element-post-affiliated element) offset))
-    (when (and (or (not props) (memq :contents-begin props))
-               (org-element-contents-begin element))
-      (cl-incf (org-element-contents-begin element) offset))
-    (when (and (or (not props) (memq :contents-end props))
-               (org-element-contents-end element))
-      (cl-incf (org-element-contents-end element) offset))
-    (when (and (or (not props) (memq :robust-begin props))
-               (org-element-property :robust-begin element))
-      (cl-incf (org-element-property :robust-begin element) offset))
-    (when (and (or (not props) (memq :robust-end props))
-               (org-element-property :robust-end element))
-      (cl-incf (org-element-property :robust-end element) offset))))
+  (if org-element--native-tree-p
+      (romacs--org-tree-shift-element
+       element offset (and props (org-element--cache-props-mask props)))
+    (org-element--cache-shift-positions-elisp element offset props)))
 
 (defvar org-element--cache-interrupt-C-g t
   "When non-nil, allow the user to abort `org-element--cache-sync'.
@@ -6620,25 +6449,16 @@ completing the request."
 	      (when (org-element--cache-interrupt-p time-limit)
                 (org-element--cache-log-message "Interrupt: time limit")
 	        (throw 'org-element--cache-interrupt nil))
-	      (let ((request-key (org-element--request-key request))
-		    (end (org-element--request-end request))
-		    (node (org-element--cache-root))
-		    data data-key)
-	        ;; Find first element in cache with key REQUEST-KEY or
-	        ;; after it.
-	        (while node
-	          (let* ((element (avl-tree--node-data node))
-		         (key (org-element--cache-key element)))
-		    (cond
-		     ((org-element--cache-key-less-p key request-key)
-		      (setq node (avl-tree--node-right node)))
-		     ((org-element--cache-key-less-p request-key key)
-		      (setq data element
-			    data-key key
-			    node (avl-tree--node-left node)))
-		     (t (setq data element
-			      data-key key
-			      node nil)))))
+	      (let* ((request-key (org-element--request-key request))
+		     (end (org-element--request-end request))
+		     (hit (if org-element--native-tree-p
+                              (romacs--org-tree-lower-bound
+                               org-element--cache request-key
+                               org-element--cache-sync-keys-value
+                               (and org-element--cache-sync-requests t))
+                            (org-element--cache-lower-bound-elisp request-key)))
+		     (data (car hit))
+		     (data-key (cdr hit)))
 	        (if data
                     ;; We found first element in cache starting at or
                     ;; after REQUEST-KEY.
@@ -6801,152 +6621,7 @@ completing the request."
       ;; pending, exit.  Before leaving, the current synchronization
       ;; request is updated.
       (org-element--cache-log-message "Phase 2")
-      (let ((start (org-element--request-key request))
-	    (offset (org-element--request-offset request))
-	    (parent (org-element--request-parent request))
-	    (node (org-element--cache-root))
-	    (stack (list nil))
-	    (leftp t)
-	    exit-flag continue-flag)
-        ;; No re-parenting nor shifting planned: request is over.
-        (when (and (not parent) (zerop offset))
-          (org-element--cache-log-message "Empty offset. Request completed.")
-          (throw 'org-element--cache-quit t))
-        (while node
-	  (let* ((data (avl-tree--node-data node))
-	         (key (org-element--cache-key data)))
-            ;; Traverse the cache tree.  Ignore all the elements before
-            ;; START.  Note that `avl-tree-stack' would not bypass the
-            ;; elements before START and thus would have been less
-            ;; efficient.
-	    (if (and leftp (avl-tree--node-left node)
-		     (not (org-element--cache-key-less-p key start)))
-	        (progn (push node stack)
-		       (setq node (avl-tree--node-left node)))
-              ;; Shift and re-parent when current node starts at or
-              ;; after START, but before NEXT.
-	      (unless (org-element--cache-key-less-p key start)
-	        ;; We reached NEXT.  Request is complete.
-	        (when (and next-request-key
-                           (not (org-element--cache-key-less-p key next-request-key)))
-                  (org-element--cache-log-message "Reached next request.")
-                  (let ((next-request (nth 1 org-element--cache-sync-requests)))
-                    (unless (and (org-element-property :cached (org-element--request-parent next-request))
-                                 (org-element-begin (org-element--request-parent next-request))
-                                 parent
-                                 (> (org-element-begin (org-element--request-parent next-request))
-                                    (org-element-begin parent)))
-                      (setf (org-element--request-parent next-request) parent)))
-                  (throw 'org-element--cache-quit t))
-	        ;; Handle interruption request.  Update current request.
-	        (when (or exit-flag (org-element--cache-interrupt-p time-limit))
-                  (org-element--cache-log-message "Interrupt: %s" (if exit-flag "threshold" "time limit"))
-                  (setf (org-element--request-key request) key)
-                  (setf (org-element--request-parent request) parent)
-                  (throw 'org-element--cache-interrupt nil))
-	        ;; Shift element.
-                (when (>= org-element--cache-diagnostics-level 3)
-                  (org-element--cache-log-message "Shifting positions (𝝙%S) in %S::%S"
-                                                  offset
-                                                  (org-element-property :org-element--cache-sync-key data)
-                                                  (org-element--format-element data)))
-		(org-element--cache-shift-positions data offset)
-	        (let ((begin (org-element-begin data)))
-		  ;; Update PARENT and re-parent DATA, only when
-		  ;; necessary.  Propagate new structures for lists.
-		  (while (and parent (<= (org-element-end parent) begin))
-		    (setq parent
-                          ;; Cached elements cannot have deferred `:parent'.
-                          (org-element-property-raw :parent parent)))
-		  (cond ((and (not parent) (zerop offset)) (throw 'org-element--cache-quit nil))
-                        ;; Consider scenario when DATA lays within
-                        ;; sensitive lines of PARENT that was found
-                        ;; during phase 2.  For example:
-                        ;;
-                        ;; #+ begin_quote
-                        ;; Paragraph
-                        ;; #+end_quote
-                        ;;
-                        ;; In the above source block, remove space in
-                        ;; the first line will trigger re-parenting of
-                        ;; the paragraph and "#+end_quote" that is also
-                        ;; considered paragraph before the modification.
-                        ;; However, the paragraph element stored in
-                        ;; cache must be deleted instead.
-                        ((and parent
-                              (or (not (org-element-type-p parent org-element-greater-elements))
-                                  (and (org-element-contents-begin parent)
-                                       (< (org-element-begin data) (org-element-contents-begin parent)))
-                                  (and (org-element-contents-end parent)
-                                       (>= (org-element-begin data) (org-element-contents-end parent)))
-                                  (> (org-element-end data) (org-element-end parent))
-                                  (and (org-element-contents-end data)
-                                       (> (org-element-contents-end data) (org-element-contents-end parent)))))
-                         (org-element--cache-log-message "org-element-cache: Removing obsolete element with key %S::%S"
-                                                         (org-element-property :org-element--cache-sync-key data)
-                                                         (org-element--format-element data))
-                         (org-element--cache-remove data)
-                         ;; We altered the tree structure.  The tree
-                         ;; traversal needs to be restarted.
-                         (setf (org-element--request-key request) key)
-                         ;; Make sure that we restart tree traversal
-                         ;; past already shifted elements (before the
-                         ;; removed DATA).
-                         (setq start key)
-                         (setf (org-element--request-parent request) parent)
-                         ;; Restart tree traversal.
-                         (setq node (org-element--cache-root)
-	                       stack (list nil)
-	                       leftp t
-                               begin -1
-                               continue-flag t))
-		        ((and parent
-                              (not (eq parent data))
-                              ;; Cached elements cannot have deferred `:parent'.
-			      (let ((p (org-element-property-raw :parent data)))
-			        (or (not p)
-				    (< (org-element-begin p)
-				       (org-element-begin parent))
-                                    (unless (eq p parent)
-                                      (not (org-element-property :cached p))
-                                      ;; (not (avl-tree-member-p org-element--cache p))
-                                      ))))
-                         (org-element--cache-log-message
-                          "Updating parent in %S\n Old parent: %S\n New parent: %S"
-                          (org-element--format-element data)
-                          (org-element--format-element
-                           (org-element-property-raw :parent data))
-                          (org-element--format-element parent))
-                         (when (and (org-element-type-p parent 'org-data)
-                                    (not (org-element-type-p data 'headline)))
-                           ;; FIXME: This check is here to see whether
-                           ;; such error happens within
-                           ;; `org-element--cache-process-request' or somewhere
-                           ;; else.
-                           (org-element--cache-warn
-                            "Added org-data parent to non-headline element: %S
-If this warning appears regularly, please report the warning text to Org mode mailing list (M-x org-submit-bug-report)."
-                            data)
-                           (org-element-cache-reset)
-                           (throw 'org-element--cache-quit t))
-		         (org-element-put-property data :parent parent)
-		         (let ((s (org-element-property :structure parent)))
-			   (when (and s (org-element-property :structure data))
-			     (org-element-put-property data :structure s)))))
-		  ;; Cache is up-to-date past THRESHOLD.  Request
-		  ;; interruption.
-		  (when (and threshold (> begin threshold))
-                    (org-element--cache-log-message "Reached threshold %S: %S"
-                                                    threshold
-                                                    (org-element--format-element data))
-                    (setq exit-flag t))))
-              (if continue-flag
-                  (setq continue-flag nil)
-	        (setq node (if (setq leftp (avl-tree--node-right node))
-			       (avl-tree--node-right node)
-			     (pop stack)))))))
-        ;; We reached end of tree: synchronization complete.
-        t))
+      (org-element--cache-process-phase-2 request next-request-key threshold time-limit))
     (org-element--cache-log-message
      "org-element-cache: Finished process. The cache size is %S. The remaining sync requests: %S"
      org-element--cache-size
@@ -7215,19 +6890,9 @@ The function returns the new value of `org-element--cache-change-warning'."
        (setq org-element--cache-last-buffer-size (buffer-size))
        (goto-char beg)
        (forward-line 0)
-       (let ((bottom (save-excursion (goto-char end) (line-end-position))))
+       (let ((bottom (if (= beg end) (line-end-position)
+                       (save-excursion (goto-char end) (line-end-position)))))
          (prog1
-             ;; Use the worst change warning to not miss important edits.
-             ;; This function is called before edit and after edit by
-             ;; `org-element--cache-after-change'.  Before the edit, we still
-             ;; want to use the old value if it comes from previous
-             ;; not yet processed edit (they may be merged by
-             ;; `org-element--cache-submit-request').  After the edit, we want to
-             ;; look if there was a sensitive removed during edit.
-             ;; FIXME: This is not the most efficient way and we now
-             ;; have to delete more elements than needed in some
-             ;; cases.  A better approach may be storing the warning
-             ;; in the modification request itself.
              (let ((org-element--cache-change-warning-before org-element--cache-change-warning)
                    (org-element--cache-change-warning-after))
                (setq org-element--cache-change-warning-after
@@ -7239,15 +6904,11 @@ The function returns the new value of `org-element--cache-change-warning'."
                            (goto-char beg)
                            (forward-line 0)
                            (let (min-level)
-                             (cl-loop while (re-search-forward
-                                             (rx-to-string
-                                              (if (and min-level
-                                                       (> min-level 1))
-                                                  `(and bol (repeat 1 ,(1- min-level) "*") " ")
-                                                `(and bol (+ "*") " ")))
-                                             bottom t)
-                                      do (setq min-level (1- (length (match-string 0))))
-                                      until (= min-level 1))
+                             (while (and (not (eq min-level 1))
+                                         (re-search-forward "^\\*+ " bottom t))
+                               (let ((lvl (- (match-end 0) (match-beginning 0) 1)))
+                                 (when (or (not min-level) (< lvl min-level))
+                                   (setq min-level lvl))))
                              (goto-char beg)
                              (forward-line 0)
                              (or (and min-level (org-reduced-level min-level))
@@ -7410,10 +7071,7 @@ known element in cache (it may start after END)."
                                            ;; then.
                                            (org-with-wide-buffer
                                             (goto-char (point-min))
-                                            (while (and (org-at-comment-p) (bolp)) (forward-line))
-                                            ;; Should not see property
-                                            ;; drawer within changed
-                                            ;; region.
+                                            (while (looking-at-p "[ \t]*#\\(?: \\|$\\)") (forward-line))
                                             (or (not (looking-at org-property-drawer-re))
                                                 (> beg (match-end 0))))))
                            (_ 'robust)))))
@@ -7866,7 +7524,7 @@ the cache persistence in the buffer."
              :inherit `((elisp org-element--cache) (version ,org-element-cache-version)))))
         (setq-local org-element--cache-change-tic (buffer-chars-modified-tick))
         (setq-local org-element--cache-last-buffer-size (buffer-size))
-        (setq-local org-element--cache-gapless nil)
+        (org-element--cache-invalidate-gapless)
 	(setq-local org-element--cache
 		    (avl-tree-create #'org-element--cache-compare))
         (setq-local org-element--headline-cache
@@ -7941,6 +7599,7 @@ contents is not modified."
 (defun org-element-cache-refresh (pos)
   "Refresh cache at position POS."
   (when (org-element--cache-active-p)
+    (org-element--cache-invalidate-gapless)
     (org-element--cache-sync (current-buffer) pos)
     (org-element--cache-submit-request pos pos 0)
     (org-element--cache-set-timer (current-buffer))))
@@ -8040,10 +7699,6 @@ the cache."
         (set-marker mk to-pos)
         (setq to-pos mk)))
     (let ((gc-cons-threshold #x40000000)
-          ;; Bind variables used inside loop to avoid memory
-          ;; re-allocation on every iteration.
-          ;; See https://emacsconf.org/2021/talks/faster/
-          tmpnext-start tmpparent tmpelement
           func-match-data)
       (save-excursion
         (save-restriction
@@ -8075,39 +7730,7 @@ the cache."
                           () `(setq continue-flag t
                                     node nil))
                         (element-match-at-point
-                          ;; Returning the first element to match around point.
-                          ;; For example, if point is inside headline and
-                          ;; granularity is restricted to headlines only, skip
-                          ;; over all the child elements inside the headline
-                          ;; and return the first parent headline.
-                          ;; When we are inside a cache gap, calling
-                          ;; `org-element-at-point' also fills the cache gap down to
-                          ;; point.
-                          () `(progn
-                                ;; Parsing is one of the performance
-                                ;; bottlenecks.  Make sure to optimize it as
-                                ;; much as possible.
-                                ;;
-                                ;; Avoid extra staff like timer cancels et al
-                                ;; and only call `org-element--cache-sync-requests' when
-                                ;; there are pending requests.
-                                (org-with-base-buffer nil
-                                  (when org-element--cache-sync-requests
-                                    (org-element--cache-sync (current-buffer))))
-                                ;; Call `org-element--parse-to' directly avoiding any
-                                ;; kind of `org-element-at-point' overheads.
-                                (if restrict-elements
-                                    ;; Search directly instead of calling
-                                    ;; `org-element-lineage' to avoid funcall overheads
-                                    ;; and making sure that we do not go all
-                                    ;; the way to `org-data' as `org-element-lineage'
-                                    ;; does.
-                                    (progn
-                                      (setq tmpelement (org-element--parse-to (point)))
-                                      (while (and tmpelement (not (org-element-type-p tmpelement restrict-elements)))
-                                        (setq tmpelement (org-element-parent tmpelement)))
-                                      tmpelement)
-                                  (org-element--parse-to (point)))))
+                          () `(org-element--cache-map-match-at-point restrict-elements))
                         ;; Starting from (point), search RE and move START to
                         ;; the next valid element to be matched according to
                         ;; restriction.  Abort cache walk if no next element
@@ -8138,30 +7761,8 @@ the cache."
                                       (when (>= start to-pos) (cache-walk-abort))
                                       (when (eq start -1) (setq start nil)))
                                   (cache-walk-abort)))
-                        ;; Find expected begin position of an element after
-                        ;; DATA.
                         (next-element-start
-                          () `(progn
-                                (setq tmpnext-start nil)
-                                (if (memq granularity '(headline headline+inlinetask))
-                                    (setq tmpnext-start (or (when (org-element-type-p data '(headline org-data))
-                                                              (org-element-contents-begin data))
-                                                            (org-element-end data)))
-		                  (setq tmpnext-start (or (when (org-element-type-p data org-element-greater-elements)
-                                                            (org-element-contents-begin data))
-                                                          (org-element-end data))))
-                                ;; DATA end may be the last element inside
-                                ;; i.e. source block.  Skip up to the end
-                                ;; of parent in such case.
-                                (setq tmpparent data)
-		                (catch :exit
-                                  (when (eq tmpnext-start (org-element-contents-end tmpparent))
-			            (setq tmpnext-start (org-element-end tmpparent)))
-			          (while (setq tmpparent (org-element-parent tmpparent))
-			            (if (eq tmpnext-start (org-element-contents-end tmpparent))
-			                (setq tmpnext-start (org-element-end tmpparent))
-                                      (throw :exit t))))
-                                tmpnext-start))
+                          () `(org-element--cache-map-next-start data granularity))
                         ;; Check if cache does not have gaps.
                         (cache-gapless-p
                           () `(org-with-base-buffer nil
@@ -8234,6 +7835,7 @@ the cache."
                                                   (or (car-safe next-element-re)
                                                       next-element-re)))
                               fail-re))
+                   (orig-restrict restrict-elements)
                    (restrict-elements (or restrict-elements
                                           (pcase granularity
                                             (`headline
@@ -8243,6 +7845,19 @@ the cache."
                                             (`greater-element
                                              org-element-greater-elements)
                                             (_ nil))))
+                   (initial-tic (org-with-base-buffer nil org-element--cache-change-tic))
+                   (initial-gen (org-with-base-buffer nil org-element--cache-generation))
+                   (can-mark-gapless
+                    (and (not narrow) (not from-pos) (not after-element)
+                         (not limit-count) (not next-re) (not fail-re)
+                         (>= (marker-position to-pos) (point-max))
+                         (not orig-restrict)))
+                   (native-res
+                    (when (and (not next-re) (not fail-re)
+                               (not org-element--cache-map-statistics))
+                      (org-element--cache-map-try-native
+                       func granularity restrict-elements orig-restrict
+                       next-element-re from-pos to-pos after-element limit-count narrow)))
                    ;; Statistics
                    (time (float-time))
                    (predicate-time 0)
@@ -8250,14 +7865,41 @@ the cache."
                    (re-search-time 0)
                    (count-predicate-calls-match 0)
                    (count-predicate-calls-fail 0)
-                   ;; Bind variables used inside loop to avoid memory
-                   ;; re-allocation on every iteration.
-                   ;; See https://emacsconf.org/2021/talks/faster/
                    cache-size before-time modified-tic)
-              ;; Skip to first element within region.
-              (goto-char (or start (point-min)))
-              (move-start-to-next-match next-element-re)
-              (unless (and start (>= start to-pos))
+              (if (eq (car-safe native-res) :done)
+                  (cdr native-res)
+                (if (eq (car-safe native-res) :bailout)
+                    (progn
+                      (setq result (nth 1 native-res)
+                            count-predicate-calls-match (nth 2 native-res)
+                            data (nth 3 native-res)
+                            start (nth 4 native-res)
+                            can-mark-gapless nil
+                            node t)
+                      (when (> (point) start)
+                        (move-start-to-next-match nil)
+                        (when (> (point) start)
+                          (setq data (element-match-at-point))
+                          (if (not data)
+                              (cache-walk-abort)
+                            (goto-char (next-element-start))
+                            (move-start-to-next-match next-element-re))))
+                      (when node
+                        (setq start nil)
+                        (let ((data nil)) (move-start-to-next-match nil))
+                        (when (and start data (<= start (org-element-begin data))
+                                   (not org-element-cache-map-continue-from))
+                          (goto-char start)
+                          (setq data (element-match-at-point))
+                          (when data
+                            (goto-char (next-element-start))
+                            (move-start-to-next-match next-element-re)))
+                        (org-element-at-point to-pos)
+                        (setq prev (when (and data (org-element-property :cached data)) data)
+                              node (cache-root) stack (list nil) leftp t continue-flag nil)))
+                  (goto-char (or start (point-min)))
+                  (move-start-to-next-match next-element-re))
+                (unless (and start (>= start to-pos))
                 (while node
                   (setq data (avl-tree--node-data node))
                   (if (and leftp (avl-tree--node-left node) ; Left branch.
@@ -8349,8 +7991,10 @@ the cache."
                                 ;; If FUNC moved point forward, update
                                 ;; START.
                                 (when org-element-cache-map-continue-from
+                                  (setq can-mark-gapless nil)
                                   (goto-char org-element-cache-map-continue-from))
                                 (when (> (point) start)
+                                  (setq can-mark-gapless nil)
                                   (move-start-to-next-match nil)
                                   ;; (point) inside matching element.
                                   ;; Go further.
@@ -8456,8 +8100,10 @@ the cache."
                          predicate-time
                          re-search-time
                          granularity restrict-elements next-re fail-re from-pos to-pos limit-count after-element))
+              (when can-mark-gapless
+                (org-element--cache-mark-gapless granularity initial-tic initial-gen))
               ;; Return result.
-              (nreverse result))))))))
+              (nreverse result)))))))))
 
 
 
@@ -8659,52 +8305,7 @@ This function may modify match data."
 	     (throw 'objects-forbidden element))))
 	(t (throw 'objects-forbidden element)))
        (goto-char (point-min))
-       (let ((restriction (org-element-restriction type))
-	     (parent element)
-	     last)
-	 (catch 'exit
-	   (while t
-	     (let ((next (org-element--object-lex restriction)))
-	       (when next (org-element-put-property next :parent parent))
-	       ;; Process NEXT, if any, in order to know if we need to
-	       ;; skip it, return it or move into it.
-	       (if (or (not next) (> (org-element-begin next) pos))
-		   (throw 'exit (or last parent))
-		 (let ((end (org-element-end next))
-		       (cbeg (org-element-contents-begin next))
-		       (cend (org-element-contents-end next)))
-		   (cond
-		    ;; Skip objects ending before point.  Also skip
-		    ;; objects ending at point unless it is also the
-		    ;; end of buffer, since we want to return the
-		    ;; innermost object.
-		    ((and (<= end pos) (/= (point-max) end))
-		     (goto-char end)
-		     ;; For convenience, when object ends at POS,
-		     ;; without any space, store it in LAST, as we
-		     ;; will return it if no object starts here.
-		     (when (and (= end pos)
-				(not (memq (char-before) '(?\s ?\t))))
-		       (setq last next)))
-		    ;; If POS is within a container object, move into
-		    ;; that object.
-		    ((and cbeg cend
-			  (>= pos cbeg)
-			  (or (< pos cend)
-			      ;; At contents' end, if there is no
-			      ;; space before point, also move into
-			      ;; object, for consistency with
-			      ;; convenience feature above.
-			      (and (= pos cend)
-				   (or (= (point-max) pos)
-				       (not (memq (char-before pos)
-					          '(?\s ?\t)))))))
-		     (goto-char cbeg)
-		     (narrow-to-region (point) cend)
-		     (setq parent next)
-		     (setq restriction (org-element-restriction next)))
-		    ;; Otherwise, return NEXT.
-		    (t (throw 'exit next)))))))))))))
+       (org-element--context-search pos element type)))))
 
 (defun org-element-nested-p (elem-A elem-B)
   "Non-nil when elements ELEM-A and ELEM-B are nested."

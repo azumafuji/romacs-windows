@@ -427,10 +427,13 @@ impl Vm {
             if let Object::Vector(values) = &self.objects[index]
                 && values[class] != Value::NIL { return values[class]; }
             let entry = self.list_value(&[Value::expect_fixnum(code)]);
+            self.watch_syntax_cons(entry);
             if let Object::Vector(values) = self.objects.entry_mut(index) { values[class] = entry; }
             return entry;
         }
-        self.alloc_cons(Value::expect_fixnum(code), matching)
+        let entry = self.alloc_cons(Value::expect_fixnum(code), matching);
+        self.watch_syntax_cons(entry);
+        entry
     }
     /// TABLE when it is a syntax table; builds no error.
     fn syntax_table_of(&self, table: Value) -> Option<&CharTable> {

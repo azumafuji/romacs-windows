@@ -94,6 +94,7 @@ impl Vm {
     }
     #[inline(never)]
     fn aset_char_table(&mut self, i: usize, at: usize, value: Value) -> Result<()> {
+        self.watch_syntax_cons(value);
         let slot = self.literal_table_slot(value);
         self.char_table_at_mut(i).ok_or("char-table required")?.set_range_slot(at, at, slot)
     }

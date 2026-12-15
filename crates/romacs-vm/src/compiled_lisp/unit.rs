@@ -570,6 +570,8 @@ fn fill_char_table(vm: &mut Vm, v: Value, [purpose, default, parent]: &[Ref; 3],
     if parent != Value::NIL && !matches!(vm.object(parent), Ok(Object::CharTable(_))) {
         return Err("compiled Lisp artifact: bad char-table parent".into());
     }
+    vm.watch_syntax_cons(default);
+    for &(_, _, value) in &runs { vm.watch_syntax_cons(value); }
     let table = vm.char_table_mut(v)?;
     let plain = table.storage_bytes(false);
     table.set_purpose(purpose);

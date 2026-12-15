@@ -25,6 +25,7 @@ pub(crate) enum Kind {
     Groups,
     Themes,
     Syntax,
+    SyntaxTable,
 }
 
 /// When an index of a kind was made current: the collections, and the

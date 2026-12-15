@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 mod memory;
 mod state;
-mod view;
+pub(crate) mod view;
 use view::{Body, View, buffer_text, cons_code, entry_code};
 #[cfg(test)]
 use view::{PASSED, READS};

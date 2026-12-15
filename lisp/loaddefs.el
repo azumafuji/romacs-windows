@@ -18201,6 +18201,16 @@ With a numeric prefix, show all headlines up to that level.
 (register-definition-prefixes "org-element-ast" '("org-element-"))
 
 
+;;; Generated autoloads from org/org-element-cache-fast.el
+
+(register-definition-prefixes "org-element-cache-fast" '("org-element--"))
+
+
+;;; Generated autoloads from org/org-element-context-cache.el
+
+(register-definition-prefixes "org-element-context-cache" '("org-element--"))
+
+
 ;;; Generated autoloads from org/org-entities.el
 
 (register-definition-prefixes "org-entities" '("org-entit"))
@@ -18224,6 +18234,11 @@ With a numeric prefix, show all headlines up to that level.
 ;;; Generated autoloads from org/org-fold-core.el
 
 (register-definition-prefixes "org-fold-core" '("org-fold-core-"))
+
+
+;;; Generated autoloads from org/org-fold-fast.el
+
+(register-definition-prefixes "org-fold-fast" '("org-fold-fast--"))
 
 
 ;;; Generated autoloads from org/org-footnote.el
@@ -18334,6 +18349,11 @@ With a numeric prefix, show all headlines up to that level.
 ;;; Generated autoloads from org/org-table.el
 
 (register-definition-prefixes "org-table" '("org"))
+
+
+;;; Generated autoloads from org/org-table-fast.el
+
+(register-definition-prefixes "org-table-fast" '("org-table-fast-"))
 
 
 ;;; Generated autoloads from org/org-tempo.el

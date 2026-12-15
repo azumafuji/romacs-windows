@@ -38,6 +38,7 @@ impl Leaf<'_> {
 
     pub fn make_char_table(&mut self, purpose: Value, init: Value) -> Out {
         let n = self.char_table_extra_count(purpose)?;
+        self.vm.watch_syntax_cons(init);
         let mut table = char_table::CharTable::new(purpose);
         table.initialize(n, init).map_err(Fault::Error)?;
         let slot = self.vm.literal_table_slot(init);
@@ -91,6 +92,7 @@ impl Leaf<'_> {
         else if let Some((from, to)) = self.pair(range) {
             Some((character(from)? as usize, character(to)? as usize))
         } else { return Err(Fault::Error("Invalid RANGE argument to ‘set-char-table-range’".into())); };
+        self.vm.watch_syntax_cons(value);
         let slot = self.vm.literal_table_slot(value);
         let t = self.char_table_mut(table)?;
         if let Some((from, to)) = bounds { t.set_range_slot(from, to, slot).map_err(Fault::Error)?; }

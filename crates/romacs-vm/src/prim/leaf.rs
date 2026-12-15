@@ -146,6 +146,7 @@ mod markdown;
 mod match_rows;
 mod model;
 mod modification;
+pub(crate) mod org_tree;
 mod overlays;
 mod point_motion;
 mod point_position;
