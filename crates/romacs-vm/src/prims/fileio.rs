@@ -552,17 +552,20 @@ fn write_file(cx: &mut Leaf<'_>, r: &[Value]) -> Out {
         .custom_flags(libc::O_NONBLOCK);
     // fileio.c:5645: an auto-save file is created with its mode bits.
     if let Some(bits) = auto_save_bits { options.mode(bits); }
-    let mut file = crate::host::open_output(&path, &options)
+    let mut file = crate::host::blocking("open-output", "acquisition", || crate::host::open_output(&path, &options))
         .map_err(|e| file_errno(cx, "Opening output file", name, &e))?;
     if let Some(offset) = offset {
-        file.seek(SeekFrom::Start(offset)).map_err(|e| file_errno(cx, "Setting file position", name, &e))?;
+        crate::host::blocking("seek-output", "escape", || file.seek(SeekFrom::Start(offset)))
+            .map_err(|e| file_errno(cx, "Setting file position", name, &e))?;
     }
     cx.fileio_emit_prepared(&mut file, prepared)?.map_err(|e| file_errno(cx, "Write error", name, &e))?;
     if auto_save_bits.is_none() && cx.variable_or_nil("write-region-inhibit-fsync")? == Value::NIL {
         sync_output(cx, &file, name)?;
     }
     let written_modtime = if visiting {
-        Some(metadata_modtime(&crate::host::file_metadata(&file).map_err(|e| file_errno(cx, "Output file status", name, &e))?))
+        let metadata = crate::host::blocking("fstat-output", "pure", || crate::host::file_metadata(&file))
+            .map_err(|e| file_errno(cx, "Output file status", name, &e))?;
+        Some(metadata_modtime(&metadata))
     } else { None };
     Leaf::fileio_close_output(file).map_err(|e| file_errno(cx, "Write error", name, &e))?;
     match written_modtime {
@@ -589,3 +592,33 @@ defsubr! { name = "next-read-file-uses-dialog-p", gnu = "fileio.c:6556", effect 
 fn next_read_file_uses_dialog_p(_cx) -> Value {
     Value::NIL
 }}
+
+#[test]
+fn write_region_meters_each_output_phase_on_the_evaluator() {
+    use crate::host::{Since, as_evaluator, take_blocked_by};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file");
+    let file = serde_json::to_string(&path).unwrap();
+    let mut vm = crate::Vm::new();
+    for (visit, sync, seek) in [("t", "nil", "nil"), ("'silent", "t", "0")] {
+        let source = format!("(let ((create-lockfiles nil) (write-region-inhibit-fsync {sync}))
+                                 (write-region \"text\" nil {file} {seek} {visit}))");
+        let tallies = as_evaluator(None, || {
+            let _ = take_blocked_by(Since::Take);
+            vm.eval_source_raw(&source).unwrap();
+            take_blocked_by(Since::Take)
+        });
+        assert_eq!(crate::host::read_file(&path).unwrap(), b"text");
+        for (api, class, expected) in [
+            ("open-output", "acquisition", true),
+            ("seek-output", "escape", seek == "0"),
+            ("write-output", "escape", true),
+            ("sync-output", "escape", sync == "nil"),
+            ("fstat-output", "pure", visit == "t"),
+            ("close-output", "escape", true),
+        ] {
+            let count: u64 = tallies.iter().filter(|t| t.api == api && t.class == class).map(|t| t.calls).sum();
+            assert_eq!(count, u64::from(expected), "{api} in {tallies:?}");
+        }
+    }
+}

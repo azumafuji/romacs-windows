@@ -56,7 +56,7 @@ fn poll_output_writable(
     let mut fds = [rustix::event::PollFd::new(file, rustix::event::PollFlags::OUT)];
     let timeout = rustix::event::Timespec { tv_sec: 0, tv_nsec: i64::from(timeout_ms) * 1_000_000 };
     // HOST(block): waits on a descriptor
-    match rustix::event::poll(&mut fds, Some(&timeout)) {
+    match crate::host::blocking("poll-output", "block", || rustix::event::poll(&mut fds, Some(&timeout))) {
         Ok(_) | Err(rustix::io::Errno::INTR) => Ok(()),
         Err(error) => Err(error.into()),
     }
@@ -69,7 +69,9 @@ fn write_output_vectored(file: &mut std::fs::File, mut bufs: &mut [std::io::IoSl
     let mut stalled_since: Option<std::time::Instant> = None;
     std::io::IoSlice::advance_slices(&mut bufs, 0);
     while !bufs.is_empty() {
-        let written = if bufs.len() == 1 { file.write(&bufs[0]) } else { file.write_vectored(bufs) };
+        let written = crate::host::blocking("write-output", "escape", || {
+            if bufs.len() == 1 { file.write(&bufs[0]) } else { file.write_vectored(bufs) }
+        });
         match written {
             Ok(0) => return Err(std::io::Error::from(std::io::ErrorKind::WriteZero)),
             Ok(n) => {

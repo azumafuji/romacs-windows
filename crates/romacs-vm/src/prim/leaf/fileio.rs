@@ -183,12 +183,12 @@ impl Leaf<'_> {
     /// FILE's writes forced to disk.
     pub fn fileio_sync_output(file: &std::fs::File) -> std::io::Result<()> {
         // HOST(escape): forces a file's writes to disk: no inverse
-        file.sync_all()
+        crate::host::blocking("sync-output", "escape", || file.sync_all())
     }
 
     /// FILE closed.
     pub fn fileio_close_output(file: std::fs::File) -> std::io::Result<()> {
-        crate::host::close_file(file)
+        crate::host::blocking("close-output", "escape", || crate::host::close_file(file))
     }
 
     pub fn buffer_shape(&mut self) -> std::result::Result<BufferShape, Fault> {
