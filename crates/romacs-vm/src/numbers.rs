@@ -134,7 +134,7 @@ impl Vm {
     #[inline]
     pub(super) fn allocate_bignum(&mut self, n: Bignum) -> Value {
         let payload = usize::try_from(n.bits().div_ceil(8)).unwrap_or(usize::MAX);
-        self.charge_payload(payload);
+        self.gc.charge_payload(payload);
         self.allocation.allocated += size_of::<data::Object>() as u64;
         self.allocation.consed.vector_cells += (size_of::<data::Object>() / size_of::<Value>()) as u64;
         Value::reference(self.objects.alloc_object(data::Object::Bignum(n)) + 1, 0)

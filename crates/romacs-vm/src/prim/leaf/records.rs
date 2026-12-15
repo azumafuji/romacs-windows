@@ -104,7 +104,7 @@ impl Leaf<'_> {
             let entry = self.vm.objects.entry_mut(i);
             let grown = slots.len().saturating_sub(match entry { data::Object::Record(old) => old.len(), _ => 0 });
             *entry = data::Object::Record(slots);
-            self.vm.charge_payload(grown * std::mem::size_of::<Value>());
+            self.vm.gc.charge_payload(grown * std::mem::size_of::<Value>());
         }
         Ok(reshaped)
     }

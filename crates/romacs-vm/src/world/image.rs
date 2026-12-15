@@ -43,6 +43,9 @@ impl Vm {
         // Also leaves the minors' books at rest (the holders unknown, no
         // cache or name logged), which `world_quiescent` need not ask.
         self.settle_generations();
+        // Keep the current charge until the first collection after restore.
+        // Its first minor counts only promotions made in the new process.
+        self.gc.reset_promotions();
         if world {
             self.slots.clear_written_since_restore();
         }
@@ -471,6 +474,26 @@ mod tests {
             assert!(!vm.generations_settled());
             vm = vm.at_rest_for_image(true).expect("a VM at rest").0;
             assert!(vm.generations_settled());
+        }
+    }
+
+    #[test]
+    fn the_first_minor_after_restore_charges_only_new_payload() {
+        use super::Schema;
+        for world in [true, false] {
+            let mut vm = Vm::new();
+            vm.collect(&mut []);
+            let old = vm.make_lisp_string(vec![b'x'; 64], false);
+            assert!(vm.collect_minor(&[old]));
+            vm.make_lisp_string(vec![b'y'; 32], false);
+            let mut vm = vm.at_rest_for_image(world).unwrap().0;
+            if world { super::settle(&mut vm, &mut ()).unwrap(); }
+            vm.renew();
+            vm.make_image_permanent();
+            assert_eq!(vm.collection_budget().0.to_bits(), 8.0_f64.to_bits(), "two entries and six conses of payload");
+            let young = vm.make_lisp_string(vec![b'z'; 16], false);
+            assert!(vm.collect_minor(&[young]));
+            assert_eq!(vm.collection_budget().0.to_bits(), 4.0_f64.to_bits(), "three entries and one cons of payload");
         }
     }
 

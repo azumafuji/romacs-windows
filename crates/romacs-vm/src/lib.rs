@@ -479,11 +479,6 @@ pub struct Vm {
     // every full (a minor reclaims no symbol); the rest of it holds no Value.
     // GC_CLASS(Root)
     world_image: gc_image::WorldImage,
-    /// `gc.payload_bytes` as the last collection left it: what the minors
-    /// since the last full promoted (`Vm::minor`).
-    #[snapshot(at_rest)]
-    // GC_CLASS(Free)
-    payload_settled: usize,
     /// What the funnels have handed out (gc.rs).
     // GC_CLASS(Free)
     allocation: gc::Allocation,
