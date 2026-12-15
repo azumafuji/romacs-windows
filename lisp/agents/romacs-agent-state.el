@@ -18,17 +18,14 @@
 (require 'romacs-agent-core)
 (require 'romacs-agent-drivers)
 (require 'romacs-agent-providers)
+(require 'romacs-agent-room)
 (require 'romacs-agent-transport)
 (require 'romacs-agent-journal)
 (require 'romacs-agent-relay)
 
 (declare-function romacs-agent--dispatch-soon "romacs-agent-queue" (session))
-(declare-function romacs-agent--note-room "romacs-agent-pools" (session event))
 (declare-function romacs-agent-index-session "romacs-agent-index" (id))
 (declare-function romacs-agent-load-session "romacs-agent-fold" (id))
-(declare-function romacs-agent-room-of "romacs-agent-pools" (provider))
-(declare-function romacs-agent-sign-in-holds "romacs-agent-pools" (instance stamp))
-(declare-function romacs-agent-sign-in-refuse "romacs-agent-pools" (instance stamp reason))
 (declare-function romacs-agent-summary--retime "romacs-agent-summary" (session))
 
 ;;; Upper-layer dispatch seams

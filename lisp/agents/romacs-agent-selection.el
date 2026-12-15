@@ -20,6 +20,8 @@
 (require 'romacs-agent-core)
 (require 'romacs-agent-drivers)
 (require 'romacs-agent-providers)
+(require 'romacs-agent-room)
+(require 'romacs-agent-transport)
 (require 'romacs-agent-journal)
 (require 'romacs-agent-relay)
 (require 'romacs-agent-state)
@@ -28,10 +30,8 @@
 
 (declare-function romacs-agent--dispatch "romacs-agent-queue" (session))
 (declare-function romacs-agent--enqueue-first "romacs-agent-queue" (session item &optional done))
-(declare-function romacs-agent--moved "romacs-agent-pools" (session from to limited))
 (declare-function romacs-agent--opened "romacs-agent-queue" (session &optional item))
 (declare-function romacs-agent-history-conversation-log-p "romacs-agent-history-read" (session))
-(declare-function romacs-agent-pool-pick "romacs-agent-pools" (harness &optional except))
 
 ;;; Choosing what a session runs on
 
@@ -457,6 +457,47 @@ directory removed since it started: it runs again first, elsewhere."
        (romacs-agent--cwd-gone-p session)
        (not (romacs-agent--turn-under-way-p session))
        (romacs-agent--open-p session nil)))
+
+;;; Continuing after a move at a usage limit
+
+(defvar romacs-agent-moved-functions nil
+  "Functions called with a session at its usage limit, the account a
+selection moved it from, the one it runs on, the limit it was at
+\=(`romacs-agent-limited') and KEPT, once the selection is in effect: the
+two accounts are the same when the move did not take effect.  KEPT, nil
+when no continuation was made, is a function of THEN, which it calls
+with the answer of the continuation's write (`romacs-agent--keep-item')
+once that is kept.")
+
+(defun romacs-agent--limit-continuation (from to seq)
+  "The message a session stopped at FROM's usage limit, its turn end SEQ,
+goes on with on TO: the same account, its limit reset, or another its
+conversation moved to.  All data, so kept across a restart; its own turn
+\=(`romacs-agent--limit-continue'), which answers what the stopped turn
+did; named by SEQ, so one made again for that limit is the same one."
+  (romacs-agent-item
+   (if (equal from to) "Your usage limit has reset; go on from where you were."
+     (format "Your last turn stopped at %s's usage limit; you now run on %s, the same conversation. Go on from where you were."
+             from to))
+   :kind 'next :own romacs-agent--limit-continue :id (format "limit-continue-%d" seq)))
+
+(defun romacs-agent--moved (session from to limited)
+  "SESSION's selection of another account is in effect: it left FROM for
+TO, or stayed (TO is FROM).  LIMITED, the limit its last turn stopped at
+\=(nil: none), is told to `romacs-agent-moved-functions'; moved, the turn
+goes on there first, before anything waiting, as its harness comes back
+\=(`romacs-agent--go-on').  Those are told at once, with when that
+continuation is kept (`romacs-agent--enqueue-kept'), nil when none is made."
+  (when limited
+    (let ((item (romacs-agent--limit-continuation from to (romacs-agent-done-seq session))))
+      (romacs-agent--run-hook
+       'romacs-agent-moved-functions session from to limited
+       (unless (or (equal to from) (not (romacs-agent--goes-on-p session))
+                   ;; Made already, a move a stop cut done again: the same one.
+                   (cl-find (romacs-agent-item-id item) (romacs-agent-queue session)
+                            :key #'romacs-agent-item-id :test #'equal))
+         (prog1 (romacs-agent--enqueue-kept session item)
+           (run-at-time 0 nil #'romacs-agent--go-on session)))))))
 
 (defun romacs-agent--enqueue-kept (session item)
   "Put ITEM first in SESSION's queue; return a function of THEN, which
