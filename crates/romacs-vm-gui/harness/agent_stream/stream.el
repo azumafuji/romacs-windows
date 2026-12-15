@@ -183,7 +183,11 @@ handler failing, the replies' text, tool rows and code faces."
         (text (with-current-buffer agent-stream-chat (buffer-substring-no-properties (point-min) (point-max)))))
     (unless (= (romacs-agent-seq agent-stream-session) agent-stream-records)
       (error "agent-stream: seq %d of %d" (romacs-agent-seq agent-stream-session) agent-stream-records))
+    (unless (= agent-stream-filter-lines agent-stream-records)
+      (error "agent-stream: received %d of %d lines" agent-stream-filter-lines agent-stream-records))
     (unless (zerop failed) (error "agent-stream: %d records failed" failed))
+    (when (string-match "shown without its faces: .*" text)
+      (error "agent-stream: %s" (match-string 0 text)))
     (unless (string-match-p "python -m pytest -q" text) (error "agent-stream: no Bash tool row"))
     (unless (string-match-p "import argparse" text) (error "agent-stream: no code block"))
     (when agent-stream-faces

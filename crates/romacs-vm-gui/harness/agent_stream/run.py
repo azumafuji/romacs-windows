@@ -10,8 +10,8 @@ instructions:u, N records minus 0; Romacs its evaluating thread
 (`romacs-instructions') over the run, as its whole-process count moves by
 millions a record between runs.  Median of R.
 
-GNU runs the agents module from a copy of lisp/agents and the romacs-*
-files of lisp/, byte-compiled there (--work), with gnu-shims.el.  Its
+GNU byte-compiles the agents module and the libraries stream.el loads
+in a fresh copy under --work, with gnu-shims.el.  Its
 Markdown reader is Romacs's Rust, so a GNU row needs --noface, which
 stubs it on both engines: compare GNU with Romacs --noface.
 """
@@ -30,49 +30,48 @@ TREE = HERE.parents[3]
 
 
 def gnu_tree(work, gnu):
-    """WORK/lisp: lisp/agents and the romacs-* files and keymap-popup of
-    lisp/, byte-compiled by GNU; made again when a source is newer."""
+    """Stage Romacs libraries without shadowing GNU's own Lisp."""
     lisp = work / 'lisp'
+    lisp.mkdir()
     root = TREE / 'lisp'
-    sources = [path for path in root.rglob('*.el')
-               if path.is_relative_to(root / 'agents') or path.name == 'keymap-popup.el'
-               or re.search(r"^\(provide 'romacs-", path.read_text(errors='replace'), re.M)]
-    stamp = max(p.stat().st_mtime for p in sources)
-    if lisp.is_dir() and (lisp / '.built').exists() and (lisp / '.built').stat().st_mtime >= stamp:
-        return lisp
-    lisp.mkdir(parents=True, exist_ok=True)
-    for path in sources:
-        shutil.copy(path, lisp / path.name)
-    compile_all = ('(progn (require \'bytecomp) (setq byte-compile-warnings nil)'
-                   ' (dolist (f (directory-files "." nil "\\\\.el\\\\\'"))'
-                   ' (condition-case e (byte-compile-file f) (error (message "FAIL %s %S" f e)))))')
-    r = subprocess.run([gnu, '-Q', '--batch', '-L', '.', '-l', str(HERE / 'gnu-shims.el'), '--eval', compile_all],
-                       cwd=lisp, env=env_gnu(work), capture_output=True, text=True, timeout=1800)
-    compiled = len(list(lisp.glob('*.elc')))
-    if compiled < len(sources) * 9 // 10:
-        raise SystemExit(f'GNU compiled {compiled} of {len(sources)} files:\n{r.stderr[-2000:]}')
-    (lisp / '.built').touch()
+    agents = []
+    for path in root.rglob('*.el'):
+        if path.is_relative_to(root / 'agents'):
+            agents.append(path.name)
+        elif not (path.name.startswith('romacs-') or path.name == 'keymap-popup.el'):
+            continue
+        if (lisp / path.name).exists():
+            raise SystemExit(f'Duplicate GNU stream library: {path.name}')
+        shutil.copy(path, lisp)
+    argv = [gnu, '-Q', '--batch', '-L', '.', '-l', HERE / 'gnu-shims.el',
+            '-l', HERE / 'stream.el', '-f', 'agent-stream--compile', *sorted(agents)]
+    r = subprocess.run(argv, cwd=lisp, env=environment(work, 'gnu'), capture_output=True, text=True, timeout=1800)
+    if r.returncode:
+        raise SystemExit(f'GNU byte compilation failed:\n{r.stderr}')
     return lisp
 
 
-def env_gnu(work):
-    home = work / 'home-gnu'
-    home.mkdir(parents=True, exist_ok=True)
-    return {'PATH': '/usr/bin:/bin', 'HOME': str(home), 'XDG_STATE_HOME': str(home / 'state'),
-            'LANG': 'C.UTF-8', 'TMPDIR': tempfile.gettempdir()}
+def environment(work, engine):
+    root = TREE if engine == 'gnu' else Path(os.environ.get('ROMACS_RUNTIME_ROOT', TREE))
+    home = work / ('home-gnu' if engine == 'gnu' else 'home-romacs')
+    env = {'PATH': '/usr/bin:/bin', 'HOME': str(home), 'LANG': 'C.UTF-8', 'TMPDIR': str(work),
+           'ROMACS_RUNTIME_ROOT': str(root), 'ROMACS_LISP_DIR': str(root / 'lisp'), 'ROMACS_GC_WORKERS': '1'}
+    if 'ROMACS_GNU_SOURCE' in os.environ:
+        env['ROMACS_GNU_SOURCE'] = os.environ['ROMACS_GNU_SOURCE']
+    for name in ('CONFIG_HOME', 'DATA_HOME', 'CACHE_HOME', 'STATE_HOME', 'RUNTIME_DIR'):
+        directory = home / name.lower()
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        env['XDG_' + name] = str(directory)
+    return env
 
 
 def command(args, limit):
+    env = environment(args.work, args.engine)
     loads = f'(load "{HERE}/stream.el")' + (f' (load "{HERE}/noface.el")' if args.noface else '')
     form = f'(progn {loads} (agent-stream-batch "{args.journal}" "{args.pace}" {limit}))'
     if args.engine == 'gnu':
         return [args.gnu, '-Q', '--batch', '-L', str(args.lisp), '-L', str(HERE), '-l', str(HERE / 'gnu-shims.el'),
-                '--eval', form], env_gnu(args.work)
-    home = args.work / 'home-romacs'
-    env = {'PATH': '/usr/bin:/bin', 'HOME': str(home), 'XDG_CONFIG_HOME': f'{home}/config',
-           'XDG_CACHE_HOME': f'{home}/cache', 'XDG_DATA_HOME': f'{home}/data', 'XDG_STATE_HOME': f'{home}/state',
-           'TMPDIR': tempfile.gettempdir(), 'LANG': 'C.UTF-8', 'ROMACS_GC_WORKERS': '1',
-           'ROMACS_RUNTIME_ROOT': os.environ.get('ROMACS_RUNTIME_ROOT', str(TREE))}
+                '--eval', form], env
     return [args.engine, '-Q', '--batch', '--eval', form], env
 
 
@@ -104,6 +103,14 @@ def main():
             p.error('gnu needs ROMACS_GNU_ORACLE or --gnu')
         if not args.noface:
             p.error('GNU has no Markdown reader: run it with --noface')
+    args.work.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=args.work.resolve()) as work:
+        args.work = Path(work)
+        run(args)
+
+
+def run(args):
+    if args.engine == 'gnu':
         args.lisp = gnu_tree(args.work, args.gnu)
     records = sum(1 for _ in args.journal.open())
     per, last = [], None
