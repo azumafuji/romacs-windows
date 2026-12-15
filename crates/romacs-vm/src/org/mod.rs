@@ -4,7 +4,6 @@
 //! Every position is a byte offset into the buffer text. Zero `unsafe`, zero
 //! Lisp `Value` references, and zero full-buffer string copies during indexing.
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), expect(dead_code, unused_imports, reason = "Wave 2 wires org:: into TextBody and VM primitives"))]
 
 pub(crate) mod elements;
 pub(crate) mod fontify;
@@ -15,12 +14,17 @@ pub(crate) mod scanner;
 #[cfg(test)]
 mod org_tests;
 
-pub(crate) use elements::{
-    CheckboxState, ElementKind, GreaterBlockKind, IndexedBlockKind, ListKind,
-};
-pub(crate) use fontify::{FaceKind, OrgRun, RunFlags, fontify_runs};
-pub(crate) use index::{Anchor, Index, OrgSummary};
+pub(crate) use fontify::{FaceKind, LinkSpan, OrgRun, RunFlags, fontify_runs_in};
+pub(crate) use index::{HeadingInfo, Index};
+#[cfg(test)]
+pub(crate) use fontify::fontify_runs;
+#[cfg(test)]
+pub(crate) use elements::{CheckboxState, ElementKind, GreaterBlockKind, IndexedBlockKind, ListKind};
+#[cfg(test)]
+pub(crate) use index::{Anchor, OrgSummary};
+#[cfg(test)]
 pub(crate) use objects::{EmphasisKind, LinkKind, ObjectKind, TimestampKind, object_at, parse_objects};
+#[cfg(test)]
 pub(crate) use scanner::{element_at, element_chain_at, parse_elements, parse_section};
 
 /// Fontification toggle bitflags read once from buffer-local Lisp variables.
@@ -33,6 +37,10 @@ impl FontifyOptions {
     pub(crate) const HIDE_EMPHASIS_MARKERS: Self = Self(1 << 1);
     pub(crate) const LINK_DESCRIPTIVE: Self = Self(1 << 2);
     pub(crate) const FONTIFY_QUOTE_AND_VERSE: Self = Self(1 << 3);
+    pub(crate) const FONTIFY_DONE_HEADLINE: Self = Self(1 << 4);
+    pub(crate) const FONTIFY_TODO_HEADLINE: Self = Self(1 << 5);
+    pub(crate) const FONTIFY_WHOLE_HEADING_LINE: Self = Self(1 << 6);
+    pub(crate) const FONTIFY_WHOLE_BLOCK_DELIMITER: Self = Self(1 << 7);
 
     #[inline]
     pub(crate) const fn union(self, other: Self) -> Self {
@@ -47,7 +55,7 @@ impl FontifyOptions {
 
 impl Default for FontifyOptions {
     fn default() -> Self {
-        Self::LINK_DESCRIPTIVE
+        Self::LINK_DESCRIPTIVE.union(Self::FONTIFY_WHOLE_BLOCK_DELIMITER)
     }
 }
 
@@ -102,5 +110,25 @@ impl Config {
     #[inline]
     pub(crate) const fn fontify_quote_and_verse_blocks(&self) -> bool {
         self.options.contains(FontifyOptions::FONTIFY_QUOTE_AND_VERSE)
+    }
+
+    #[inline]
+    pub(crate) const fn fontify_done_headline(&self) -> bool {
+        self.options.contains(FontifyOptions::FONTIFY_DONE_HEADLINE)
+    }
+
+    #[inline]
+    pub(crate) const fn fontify_todo_headline(&self) -> bool {
+        self.options.contains(FontifyOptions::FONTIFY_TODO_HEADLINE)
+    }
+
+    #[inline]
+    pub(crate) const fn fontify_whole_heading_line(&self) -> bool {
+        self.options.contains(FontifyOptions::FONTIFY_WHOLE_HEADING_LINE)
+    }
+
+    #[inline]
+    pub(crate) const fn fontify_whole_block_delimiter(&self) -> bool {
+        self.options.contains(FontifyOptions::FONTIFY_WHOLE_BLOCK_DELIMITER)
     }
 }

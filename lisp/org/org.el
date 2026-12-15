@@ -99,7 +99,7 @@
 (require 'oc)
 (require 'org-table)
 (require 'org-fold)
-
+(require 'org-romacs-engine nil t)
 (require 'org-cycle)
 (defalias 'org-global-cycle #'org-cycle-global)
 (defalias 'org-overview #'org-cycle-overview)
@@ -6073,10 +6073,9 @@ needs to be inserted at a specific position in the font-lock sequence.")
     (run-hooks 'org-font-lock-set-keywords-hook)
     ;; Now set the full font-lock-keywords
     (setq-local org-font-lock-keywords org-font-lock-extra-keywords)
-    (setq-local font-lock-defaults
-		'(org-font-lock-keywords t nil nil backward-paragraph))
-    (setq-local font-lock-extend-after-change-region-function
-		#'org-fontify-extend-region)
+    (setq-local font-lock-defaults '(org-font-lock-keywords t nil nil backward-paragraph))
+    (setq-local font-lock-extend-after-change-region-function #'org-fontify-extend-region)
+    (when (fboundp 'org-romacs-engine--setup-font-lock) (org-romacs-engine--setup-font-lock))
     nil))
 
 (defun org-toggle-pretty-entities ()
@@ -21359,20 +21358,15 @@ heading, if there is any in the accessible portion of the buffer.
 
 When narrowing is in effect, ignore headings starting before the
 available portion of the buffer."
-  (let* ((current-heading (org-element-lineage
-                           (org-element-at-point)
-                           '(headline inlinetask)
-                           'with-self))
-         (parent (org-element-lineage current-heading 'headline)))
-    (if (and parent
-             (<= (point-min) (org-element-begin parent)))
-        (progn
-          (goto-char (org-element-begin parent))
-          (org-element-property :true-level parent))
-      (when (and current-heading
-                 (<= (point-min) (org-element-begin current-heading)))
-        (goto-char (org-element-begin current-heading))
-        nil))))
+  (if (and (fboundp 'org-romacs-engine--active-p) (org-romacs-engine--active-p))
+      (org-romacs-engine--up-heading-safe)
+    (let* ((current-heading (org-element-lineage (org-element-at-point) '(headline inlinetask) 'with-self))
+           (parent (org-element-lineage current-heading 'headline)))
+      (if (and parent (<= (point-min) (org-element-begin parent)))
+          (progn (goto-char (org-element-begin parent)) (org-element-property :true-level parent))
+        (when (and current-heading (<= (point-min) (org-element-begin current-heading)))
+          (goto-char (org-element-begin current-heading))
+          nil)))))
 
 (defun org-up-heading-or-point-min ()
   "Move to the heading line of which the present is a subheading, or point-min.
@@ -21478,29 +21472,20 @@ When INVISIBLE-OK is non-nil, ignore visibility.
 
 When before first heading, goto `point-max' minus blank lines.
 When TO-HEADING is non-nil, go to the next heading or `point-max'."
-  (when element
-    (setq element (org-element-lineage
-                   element
-                   '(headline)
-                   'include-self))
-    (goto-char (org-element-begin element)))
-  (unless (and invisible-ok element)
-    (org-back-to-heading-or-point-min invisible-ok)
-    (setq element
-          (org-element-lineage
-           (org-element-at-point)
-           '(headline)
-           'include-self)))
-  (if (org-element-type-p element 'headline)
-      (goto-char (org-element-end element))
-    (goto-char (point-max)))
-  (unless to-heading
-    (when (memq (preceding-char) '(?\n ?\^M))
-      ;; Go to end of line before heading
-      (forward-char -1)
-      ;; Skip blank lines
-      (skip-chars-backward "\n\r\t ")))
-  (point))
+  (if (and (not element) (fboundp 'org-romacs-engine--active-p) (org-romacs-engine--active-p))
+      (org-romacs-engine--end-of-subtree invisible-ok to-heading)
+    (when element
+      (setq element (org-element-lineage element '(headline) 'include-self))
+      (goto-char (org-element-begin element)))
+    (unless (and invisible-ok element)
+      (org-back-to-heading-or-point-min invisible-ok)
+      (setq element (org-element-lineage (org-element-at-point) '(headline) 'include-self)))
+    (if (org-element-type-p element 'headline) (goto-char (org-element-end element)) (goto-char (point-max)))
+    (unless to-heading
+      (when (memq (preceding-char) '(?\n ?\^M))
+        (forward-char -1)
+        (skip-chars-backward "\n\r\t ")))
+    (point)))
 
 (defun org-end-of-meta-data (&optional full)
   "Skip planning line and properties drawer in current entry.

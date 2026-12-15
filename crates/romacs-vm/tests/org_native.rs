@@ -1,0 +1,250 @@
+//! Integration tests for Wave 2 native Org VM primitives (`romacs-org--*`),
+//! `TextBody.org` edit sync, indirect buffers, narrowing, GC compaction, and `C-g`.
+use romacs_vm::{QuitSignal, Vm};
+use std::sync::Arc;
+
+include!("support/eval_printed.rs");
+
+fn eval(vm: &mut Vm, source: &str) -> String {
+    eval_printed(vm, source).unwrap_or_else(|err| panic!("{source}\n=> {err}"))
+}
+
+const SAMPLE_ORG: &str = "\
+#+TITLE: Native Org Demo
+# Leading comment
+
+* TODO [#A] Alpha :work:dev:
+Paragraph with *bold /italic/* and ~code~ and [[https://example.com][ExLink]].
+
+** DONE Sub Alpha
+:PROPERTIES:
+:ID: sub-1
+:END:
+| *c1 | c2* |
+|-----+-----|
+| a   | b   |
+
+#+begin_src rust -i
+fn main() {}
+#+end_src
+
+* Beta
+Body of beta with =verb= and <https://orgmode.org>.
+";
+
+#[test]
+fn org_fontify_region_faces_links_src_and_guards() {
+    let mut vm = Vm::new();
+    let code = format!(
+        r#"(progn
+             (set-buffer (get-buffer-create " *org-fontify-test*"))
+             (erase-buffer)
+             (insert {SAMPLE_ORG:?})
+             (let ((outside-err
+                    (condition-case e
+                        (progn (romacs-org--fontify-region (point-min) (point-max) nil) nil)
+                      (error (car e)))))
+               (let ((inhibit-modification-hooks t)
+                     (buffer-undo-list t))
+                 (let* ((cfg (vector '("TODO") '("DONE") nil (+ 4 16) nil nil "ARCHIVE" "Footnotes" nil))
+                        (res (romacs-org--fontify-region (point-min) (point-max) cfg))
+                        (blocks (cdr (cdr res))))
+                   (goto-char (point-min))
+                   (search-forward "Alpha")
+                   (let ((hl-face (get-text-property (match-beginning 0) 'face)))
+                     (search-forward "italic")
+                     (let ((it-face (get-text-property (match-beginning 0) 'face)))
+                       (search-forward "ExLink")
+                       (let ((lk-echo (get-text-property (match-beginning 0) 'help-echo))
+                             (lk-inv (get-text-property (- (match-beginning 0) 2) 'invisible)))
+                         (search-forward "c1")
+                         (let ((cell-face (get-text-property (match-beginning 0) 'face)))
+                           (list outside-err
+                                 (car res) (car (cdr res))
+                                 (length blocks) (car (car blocks)) (nth 3 (car blocks))
+                                 hl-face it-face lk-echo lk-inv cell-face)))))))))"#
+    );
+    let out = eval(&mut vm, &code);
+    assert!(out.starts_with("(error 1 "), "unexpected: {out}");
+    assert!(out.contains("1 \"rust\" t"), "src block missing: {out}");
+    assert!(out.contains("org-level-1"), "headline face missing: {out}");
+    assert!(out.contains("(italic bold)"), "nested emphasis face missing: {out}");
+    assert!(out.contains("\"LINK: https://example.com\""), "link help-echo missing: {out}");
+    assert!(out.contains("org-link"), "bracket link invisible missing: {out}");
+    assert!(!out.contains("(bold org-table)"), "bold leaked across table pipe: {out}");
+}
+
+#[test]
+fn org_fontify_hide_emphasis_and_out_of_window_invalidation() {
+    let mut vm = Vm::new();
+    let code = r##"(progn
+                    (set-buffer (get-buffer-create " *org-hide-test*"))
+                    (erase-buffer)
+                    (insert "#+begin_src rust\nlet x = 1;\n#+end_src\n\n* Tail\nHello *world*!\n")
+                    (let ((inhibit-modification-hooks t)
+                          (buffer-undo-list t)
+                          (cfg (vector '("TODO") '("DONE") nil (+ 2 4) nil nil "ARCHIVE" "Footnotes" nil)))
+                      (romacs-org--fontify-region (point-min) (point-max) cfg)
+                      (put-text-property (point-min) (point-max) 'fontified t)
+                      (goto-char (point-min))
+                      (search-forward "*world*")
+                      (let ((star-inv (get-text-property (match-beginning 0) 'invisible))
+                            (body-inv (get-text-property (1+ (match-beginning 0)) 'invisible)))
+                        ;; Break opening block line at top, then fontify only tail -> top loses 'fontified.
+                        (goto-char 1)
+                        (delete-region 1 2)
+                        (goto-char (point-max))
+                        (romacs-org--fontify-region (- (point-max) 10) (point-max) cfg)
+                        (list star-inv body-inv (get-text-property 20 'fontified)))))"##;
+    assert_eq!(eval(&mut vm, code), "(t nil nil)");
+}
+
+#[test]
+fn org_headlines_nav_and_incremental_edit_sync() {
+    let mut vm = Vm::new();
+    let code = format!(
+        r#"(progn
+             (set-buffer (get-buffer-create " *org-nav-test*"))
+             (erase-buffer)
+             (insert {SAMPLE_ORG:?})
+             (let* ((all-pos (romacs-org--headlines nil nil nil nil 'positions nil))
+                    (sub-only (let ((case-fold-search nil))
+                                (romacs-org--headlines nil nil "Sub Alpha" nil 'positions nil)))
+                    (ci-sub (let ((case-fold-search t))
+                              (romacs-org--headlines nil nil "sub alpha" nil 'positions nil)))
+                    (capped (romacs-org--headlines nil nil nil 2 'positions nil))
+                    (h1-beg (car (car all-pos)))
+                    (h2-beg (car (car (cdr all-pos))))
+                    (parent-of-h2 (romacs-org--heading-nav 'parent h2-beg))
+                    (next-of-h1 (romacs-org--heading-nav 'next h1-beg))
+                    (prev-of-h2 (romacs-org--heading-nav 'prev h2-beg)))
+               (goto-char (point-min))
+               (insert "* Zero\n")
+               (let ((after-edit (romacs-org--headlines nil nil nil nil 'positions nil)))
+                 (list (length all-pos) (length sub-only) (length ci-sub) (length capped)
+                       (= (car parent-of-h2) h1-beg)
+                       (= next-of-h1 h2-beg)
+                       (= prev-of-h2 h1-beg)
+                       (length after-edit) (car (car after-edit))))))"#
+    );
+    assert_eq!(eval(&mut vm, &code), "(3 1 1 2 t t t 4 1)");
+}
+
+#[test]
+fn org_element_at_context_at_and_parse_region() {
+    let mut vm = Vm::new();
+    let code = format!(
+        r#"(progn
+             (set-buffer (get-buffer-create " *org-ast-test*"))
+             (erase-buffer)
+             (insert {SAMPLE_ORG:?})
+             (goto-char (point-min))
+             (search-forward "italic")
+             (let* ((it-pos (match-beginning 0))
+                    (para (romacs-org--element-at it-pos nil))
+                    (ctx (romacs-org--context-at it-pos para nil))
+                    (ctx-par (aref (car (cdr (car (cdr ctx)))) 17)))
+               (goto-char (point-min))
+               (search-forward "| *c1")
+               (let ((tbl (romacs-org--element-at (line-beginning-position) nil))
+                     (tree-hl (romacs-org--parse-region (point-min) (point-max) 'headline nil))
+                     (tree-fb (romacs-org--parse-region (point-min) (point-max) 'object nil)))
+                 (set-buffer (get-buffer-create " *org-ast-clean*"))
+                 (erase-buffer)
+                 (insert "* H1\nPara *bold*.\n#+begin_src rust\nfn f(){{}}\n#+end_src\n")
+                 (let ((tree-obj (romacs-org--parse-region (point-min) (point-max) 'object nil)))
+                   (list (car para) (car ctx) (car ctx-par) (car tbl)
+                         (car tree-hl) (length (cdr (cdr tree-hl)))
+                         tree-fb (car tree-obj))))))"#
+    );
+    assert_eq!(eval(&mut vm, &code), "(paragraph italic bold table org-data 2 fallback org-data)");
+}
+
+#[test]
+fn org_indirect_buffer_narrowing_and_unibyte_guard() {
+    let mut vm = Vm::new();
+    let code = r#"(let* ((base (get-buffer-create " *org-native-base*"))
+                         (ind nil))
+                    (set-buffer base)
+                    (erase-buffer)
+                    (insert "* One\nBody one.\n* Two\nBody two.\n")
+                    (setq ind (make-indirect-buffer base " *org-native-ind*"))
+                    (set-buffer ind)
+                    (goto-char (point-min))
+                    (search-forward "* Two")
+                    (narrow-to-region (line-beginning-position) (point-max))
+                    (let ((c1 (length (romacs-org--headlines))))
+                      (set-buffer base)
+                      (goto-char (point-max))
+                      (insert "* Three\n")
+                      (set-buffer ind)
+                      (widen)
+                      (let ((c2 (length (romacs-org--headlines)))
+                            (uni (get-buffer-create " *org-native-uni*")))
+                        (set-buffer uni)
+                        (erase-buffer)
+                        (set-buffer-multibyte nil)
+                        (insert "* Raw\n")
+                        (let ((uni-err (condition-case e
+                                           (progn (romacs-org--headlines) nil)
+                                         (error (car e)))))
+                          (kill-buffer ind)
+                          (kill-buffer base)
+                          (kill-buffer uni)
+                          (list c1 c2 uni-err)))))"#;
+    assert_eq!(eval(&mut vm, code), "(1 3 error)");
+}
+
+#[test]
+fn org_primitives_survive_gc_compaction() {
+    let mut vm = Vm::new();
+    vm.set_collection_floor(1);
+    let code = r#"(progn
+                    (set-buffer (get-buffer-create " *org-gc-test*"))
+                    (erase-buffer)
+                    (let ((i 0))
+                      (while (< i 20)
+                        (insert (format "* Heading %d\nParagraph *bold* ~code~.\n" i))
+                        (setq i (1+ i))))
+                    (let ((inhibit-modification-hooks t)
+                          (buffer-undo-list t))
+                      (romacs-org--fontify-region (point-min) (point-max) nil))
+                    (let ((hl (romacs-org--headlines nil nil nil nil 'nodes nil))
+                          (tree (romacs-org--parse-region (point-min) (point-max) 'object nil))
+                          (el (romacs-org--element-at (point-max) nil)))
+                      (list (length hl) (car tree) (length (cdr (cdr tree))) (car el))))"#;
+    assert_eq!(eval(&mut vm, code), "(20 org-data 20 paragraph)");
+}
+
+#[test]
+fn org_primitives_respond_to_c_g_quit() {
+    let mut vm = Vm::new();
+    let setup = r#"(let ((b (get-buffer-create " *org-quit-test*"))
+                         (i 0))
+                     (set-buffer b)
+                     (erase-buffer)
+                     (while (< i 1200)
+                       (insert "* H\nParagraph *bold* text.\n")
+                       (setq i (1+ i)))
+                     t)"#;
+    assert_eq!(eval(&mut vm, setup), "t");
+    let signal = Arc::new(QuitSignal::new());
+    vm.share_quit_signal(signal.clone());
+    vm.enter_busy();
+    assert!(signal.interrupt());
+    let res = eval_printed(
+        &mut vm,
+        r#"(progn
+             (set-buffer " *org-quit-test*")
+             (romacs-org--headlines nil nil nil nil 'nodes nil))"#,
+    );
+    assert!(matches!(res, Err(ref e) if e.contains("quit")), "expected quit, got {res:?}");
+    vm.leave_busy();
+    let after = eval(
+        &mut vm,
+        r#"(progn
+             (set-buffer " *org-quit-test*")
+             (length (romacs-org--headlines nil nil nil nil 'positions nil)))"#,
+    );
+    assert_eq!(after, "1200");
+}

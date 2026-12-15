@@ -83,6 +83,7 @@
 (declare-function org-unescape-code-in-string "org-src" (s))
 (declare-function org-inlinetask-outline-regexp "org-inlinetask" ())
 (declare-function outline-next-heading "outline" ())
+(require 'org-romacs-engine nil t)
 
 (defvar org-complex-heading-regexp)
 (defvar org-done-keywords)
@@ -5058,23 +5059,21 @@ pattern (TYPE PROPERTIES CONTENTS), where :
 The Org buffer has `org-data' as type and nil as properties.
 `org-element-map' function can be used to find specific elements
 or objects within the parse tree."
-  (save-excursion
-    (goto-char (point-min))
-    (let ((org-data (org-element-org-data-parser))
-          (gc-cons-threshold #x40000000))
-      (org-skip-whitespace)
-      (setq org-data
-            (org-element--parse-elements
-             (line-beginning-position) (point-max)
-             ;; Start in `first-section' mode so text before the first
-             ;; headline belongs to a section.
-             'first-section nil granularity visible-only org-data))
-      (unless keep-deferred
-        (org-element-map ; undefer
-            org-data t
-          (lambda (el) (org-element-properties-resolve el t))
-          nil nil nil t))
-      org-data)))
+  (let ((native (if (fboundp 'org-romacs-engine--parse-buffer)
+                    (org-romacs-engine--parse-buffer granularity visible-only keep-deferred)
+                  'fallback)))
+    (if (not (eq native 'fallback)) native
+      (save-excursion
+        (goto-char (point-min))
+        (let ((org-data (org-element-org-data-parser))
+              (gc-cons-threshold #x40000000))
+          (org-skip-whitespace)
+          (setq org-data
+                (org-element--parse-elements
+                 (line-beginning-position) (point-max) 'first-section nil granularity visible-only org-data))
+          (unless keep-deferred
+            (org-element-map org-data t (lambda (el) (org-element-properties-resolve el t)) nil nil nil t))
+          org-data)))))
 
 (defun org-element-parse-secondary-string (string restriction &optional parent)
   "Recursively parse objects in STRING and return structure.
@@ -6884,12 +6883,13 @@ text.  See `before-change-functions' for more information.
 
 The function returns the new value of `org-element--cache-change-warning'."
   (org-with-base-buffer nil
-    (when (org-element--cache-active-p t)
+    (when (and (org-element--cache-active-p t)
+               (not (and (fboundp 'org-romacs-engine--skip-cache-hooks-p)
+                         (org-romacs-engine--skip-cache-hooks-p))))
       (org-with-wide-buffer
-       (setq org-element--cache-change-tic (buffer-chars-modified-tick))
-       (setq org-element--cache-last-buffer-size (buffer-size))
-       (goto-char beg)
-       (forward-line 0)
+       (setq org-element--cache-change-tic (buffer-chars-modified-tick)
+             org-element--cache-last-buffer-size (buffer-size))
+       (goto-char beg) (forward-line 0)
        (let ((bottom (if (= beg end) (line-end-position)
                        (save-excursion (goto-char end) (line-end-position)))))
          (prog1
@@ -6938,17 +6938,12 @@ BEG, END, and PRE are the beginning and end of the range of changed
 text, and the length in bytes of the pre-change text replaced by
 that range.  See `after-change-functions' for more information."
   (org-with-base-buffer nil
-    (when (org-element--cache-active-p t)
+    (when (and (org-element--cache-active-p t)
+               (not (and (fboundp 'org-romacs-engine--skip-cache-hooks-p)
+                         (org-romacs-engine--skip-cache-hooks-p))))
       (when (not (eq org-element--cache-change-tic (buffer-chars-modified-tick)))
-        (org-element--cache-log-message "After change")
-        (org-element--cache-before-change beg end)
-        ;; If beg is right after spaces in front of an element, we
-        ;; risk affecting previous element, so move beg to bol, making
-        ;; sure that we capture preceding element.
-        (setq beg (save-excursion
-                    (goto-char beg)
-                    (cl-incf pre (- beg (line-beginning-position)))
-                    (line-beginning-position)))
+        (org-element--cache-log-message "After change") (org-element--cache-before-change beg end)
+        (setq beg (save-excursion (goto-char beg) (cl-incf pre (- beg (line-beginning-position))) (line-beginning-position)))
         ;; Store synchronization request.
         (let ((offset (- end beg pre)))
           ;; We must preserve match data when called as `after-change-functions'.
@@ -7565,7 +7560,7 @@ If optional argument ROBUST is non-nil, the key will be retained even
 when the contents (children) of current element are modified.  Only
 non-robust element modifications (affecting the element properties
 other then begin/end boundaries) will invalidate the key then."
-  (let ((element (org-element-at-point epom))
+  (let ((element (let ((org-romacs-native-engine nil)) (org-element-at-point epom)))
         (property (if robust :robust-cache :fragile-cache)))
     (let ((key-store (org-element-property property element)))
       (unless (hash-table-p key-store)
@@ -7692,14 +7687,11 @@ the cache."
     (unless (memq granularity '( headline headline+inlinetask
                                  greater-element element))
       (error "Unsupported granularity: %S" granularity))
-    ;; Make TO-POS marker.  Otherwise, buffer edits may garble the
-    ;; process.
-    (unless (markerp to-pos)
-      (let ((mk (make-marker)))
-        (set-marker mk to-pos)
-        (setq to-pos mk)))
-    (let ((gc-cons-threshold #x40000000)
-          func-match-data)
+    (unless (markerp to-pos) (let ((mk (make-marker))) (set-marker mk to-pos) (setq to-pos mk)))
+    (let ((nat (and (fboundp 'org-romacs-engine--cache-map)
+                    (org-romacs-engine--cache-map func granularity restrict-elements next-re fail-re from-pos to-pos after-element limit-count narrow))))
+      (if (eq (car-safe nat) :done) (cdr nat)
+        (let ((gc-cons-threshold #x40000000) (org-romacs-native-engine nil) func-match-data)
       (save-excursion
         (save-restriction
           (unless narrow (widen))
@@ -8103,7 +8095,7 @@ the cache."
               (when can-mark-gapless
                 (org-element--cache-mark-gapless granularity initial-tic initial-gen))
               ;; Return result.
-              (nreverse result)))))))))
+              (nreverse result)))))))))))
 
 
 
@@ -8163,10 +8155,15 @@ This function may modify the match data."
           "`org-element-at-point' cannot be used in non-Org buffer %S (%s)"
           (current-buffer) major-mode)))
       ;; Allow re-parsing when the command can benefit from it.
-      (when (and cached-only
-                 (memq this-command org-element--cache-non-modifying-commands))
+      (when (and cached-only (memq this-command org-element--cache-non-modifying-commands))
         (setq cached-only nil))
-      (let (element)
+      (let ((nat (if (fboundp 'org-romacs-engine--at-point) (org-romacs-engine--at-point epom cached-only) 'fallback)) element)
+        (if (not (eq nat 'fallback)) nat
+          (let ((org-element-use-cache
+                 (and org-element-use-cache
+                      (or cached-only
+                          (not (and (fboundp 'org-romacs-engine--skip-cache-hooks-p)
+                                    (org-romacs-engine--skip-cache-hooks-p)))))))
         (when (org-element--cache-active-p)
           (if (not (org-with-base-buffer nil org-element--cache)) (org-element-cache-reset)
             (unless cached-only (org-element--cache-sync (current-buffer) epom))))
@@ -8209,7 +8206,7 @@ This function may modify the match data."
                                         (< epom (org-element-end element)))))))
             (if (not (org-element-type-p element 'section))
                 element
-              (org-element-at-point (1+ epom) cached-only))))))))
+              (org-element-at-point (1+ epom) cached-only))))))))))
 
 ;;;###autoload
 (defun org-element-at-point-no-context (&optional pom)
@@ -8242,12 +8239,12 @@ containing point, as returned by `org-element-at-point'.
 Providing it allows for quicker computation.
 
 This function may modify match data."
-  (catch 'objects-forbidden
-    (org-with-wide-buffer
-     (let* ((pos (point))
-	    (element (or element (org-element-at-point)))
-	    (type (org-element-type element))
-	    (post (org-element-post-affiliated element)))
+  (let ((nat (if (fboundp 'org-romacs-engine--context) (org-romacs-engine--context element) 'fallback)))
+    (if (not (eq nat 'fallback)) nat
+      (catch 'objects-forbidden
+        (org-with-wide-buffer
+         (let* ((pos (point)) (element (or element (org-element-at-point)))
+                (type (org-element-type element)) (post (org-element-post-affiliated element)))
        ;; If point is inside an element containing objects or
        ;; a secondary string, narrow buffer to the container and
        ;; proceed with parsing.  Otherwise, return ELEMENT.
@@ -8305,7 +8302,7 @@ This function may modify match data."
 	     (throw 'objects-forbidden element))))
 	(t (throw 'objects-forbidden element)))
        (goto-char (point-min))
-       (org-element--context-search pos element type)))))
+       (org-element--context-search pos element type)))))))
 
 (defun org-element-nested-p (elem-A elem-B)
   "Non-nil when elements ELEM-A and ELEM-B are nested."

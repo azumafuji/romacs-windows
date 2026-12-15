@@ -109,6 +109,7 @@ pub(crate) fn parse_objects(bytes: &[u8], base: usize, cfg: &Config) -> Vec<Obje
 }
 
 /// Return the innermost object containing `target_byte` in `bytes` (starting at `base`).
+#[cfg(test)]
 pub(crate) fn object_at(bytes: &[u8], base: usize, target_byte: usize, cfg: &Config) -> Option<Object> {
     for obj in parse_objects(bytes, base, cfg) {
         if target_byte < obj.begin || target_byte >= obj.end {
@@ -138,19 +139,18 @@ const FAIL_BRACK_LATEX: usize = 1;
 const FAIL_EXPORT: usize = 2;
 const FAIL_MACRO: usize = 3;
 const FAIL_DOUBLE_DOLLAR: usize = 4;
-const FAIL_RADIO: usize = 5;
-const FAIL_TARGET: usize = 6;
-const FAIL_RANGLE: usize = 7;
-const FAIL_RBRACK: usize = 8;
+const FAIL_RBRACK: usize = 5;
 
 struct ObjState<'a> {
     bytes: &'a [u8],
     base: usize,
     cfg: &'a Config,
     /// Per-closer failed search watermarks: once searching from `p` fails, any `>= p` fails in O(1).
-    fail_marks: [usize; 9],
+    fail_marks: [usize; 6],
     /// Per emphasis kind: `(dead_from, first_nl_in_dead, dead_to)` with no valid closer.
     emph_dead: [(usize, usize, usize); 6],
+    /// Per timestamp delimiter (`0` inactive `]`, `1` active `>`): end of line known to lack closer.
+    ts_dead: [usize; 2],
     brackets: Option<Vec<u32>>,
     braces: Option<Vec<u32>>,
     parens: Option<Vec<u32>>,
@@ -162,8 +162,9 @@ impl<'a> ObjState<'a> {
             bytes,
             base,
             cfg,
-            fail_marks: [usize::MAX; 9],
+            fail_marks: [usize::MAX; 6],
             emph_dead: [(usize::MAX, usize::MAX, 0); 6],
+            ts_dead: [0; 2],
             brackets: None,
             braces: None,
             parens: None,
@@ -175,18 +176,6 @@ impl<'a> ObjState<'a> {
             return None;
         }
         if let Some(rel) = find_subslice(&self.bytes[from..], needle) {
-            Some(rel)
-        } else {
-            self.fail_marks[slot] = from;
-            None
-        }
-    }
-
-    fn find_byte_cached(&mut self, from: usize, byte: u8, slot: usize) -> Option<usize> {
-        if from >= self.fail_marks[slot] {
-            return None;
-        }
-        if let Some(rel) = memchr::memchr(byte, &self.bytes[from..]) {
             Some(rel)
         } else {
             self.fail_marks[slot] = from;
@@ -374,24 +363,18 @@ impl<'a> ObjState<'a> {
     }
 
     fn try_target(&mut self, i: usize, radio: bool) -> Option<(Object, usize)> {
-        let (delim_len, close_pat, slot): (usize, &[u8], usize) = if radio {
-            (3, b">>>", FAIL_RADIO)
-        } else {
-            (2, b">>", FAIL_TARGET)
-        };
+        let (delim_len, close_pat): (usize, &[u8]) = if radio { (3, b">>>") } else { (2, b">>") };
         let start = i + delim_len;
         let first = *self.bytes.get(start)?;
         if first.is_ascii_whitespace() || matches!(first, b'<' | b'>') {
             return None;
         }
-        let rel = self.find_subslice_cached(start, close_pat, slot)?;
+        let rel = memchr::memchr3(b'>', b'<', b'\n', &self.bytes[start..])?;
+        if self.bytes[start + rel] != b'>' || !self.bytes[start + rel..].starts_with(close_pat) {
+            return None;
+        }
         let content = &self.bytes[start..start + rel];
-        if rel == 0
-            || content.contains(&b'\n')
-            || content.contains(&b'<')
-            || content.contains(&b'>')
-            || content.last().is_some_and(u8::is_ascii_whitespace)
-        {
+        if rel == 0 || content.last().is_some_and(u8::is_ascii_whitespace) {
             return None;
         }
         let val = (self.base + start)..(self.base + start + rel);
@@ -401,7 +384,8 @@ impl<'a> ObjState<'a> {
     }
 
     fn try_timestamp(&mut self, i: usize, active: bool) -> Option<(Object, usize)> {
-        let (open, close, slot) = if active { (b'<', b'>', FAIL_RANGLE) } else { (b'[', b']', FAIL_RBRACK) };
+        let (open, close) = if active { (b'<', b'>') } else { (b'[', b']') };
+        let slot = usize::from(active);
         let end1 = self.scan_single_timestamp(i, open, close, slot)?;
         if self.bytes.get(end1..end1 + 2) == Some(b"--")
             && let Some(end2) = self.scan_single_timestamp(end1 + 2, open, close, slot)
@@ -415,7 +399,7 @@ impl<'a> ObjState<'a> {
 
     fn scan_single_timestamp(&mut self, i: usize, open: u8, close: u8, slot: usize) -> Option<usize> {
         let rest = self.bytes.get(i..)?;
-        if rest.len() < 12 || rest[0] != open {
+        if rest.len() < 12 || rest[0] != open || i < self.ts_dead[slot] {
             return None;
         }
         let valid_date = rest[1..5].iter().all(u8::is_ascii_digit)
@@ -426,17 +410,25 @@ impl<'a> ObjState<'a> {
         if !valid_date {
             return None;
         }
-        let rel = self.find_byte_cached(i + 11, close, slot)?;
-        let body = &self.bytes[i + 11..i + 11 + rel];
-        (!body.contains(&b'\n') && !body.contains(&open)).then_some(i + 12 + rel)
+        match memchr::memchr2(close, b'\n', &self.bytes[i + 11..]) {
+            Some(rel) if self.bytes[i + 11 + rel] == close => Some(i + 12 + rel),
+            Some(rel) => {
+                self.ts_dead[slot] = i + 11 + rel;
+                None
+            }
+            None => {
+                self.ts_dead[slot] = self.bytes.len();
+                None
+            }
+        }
     }
 
-    fn try_angle_link(&mut self, i: usize) -> Option<(Object, usize)> {
-        let close = self.find_byte_cached(i + 1, b'>', FAIL_RANGLE)?;
-        let inner = &self.bytes[i + 1..i + 1 + close];
-        if inner.contains(&b'\n') || inner.contains(&b'<') {
+    fn try_angle_link(&self, i: usize) -> Option<(Object, usize)> {
+        let close = memchr::memchr3(b'>', b'<', b'\n', &self.bytes[i + 1..])?;
+        if self.bytes[i + 1 + close] != b'>' {
             return None;
         }
+        let inner = &self.bytes[i + 1..i + 1 + close];
         let colon = memchr::memchr(b':', inner)?;
         if !self.cfg.has_link_type(&inner[..colon]) {
             return None;

@@ -1,0 +1,411 @@
+//! Bounded, quittable byte-windowing helpers for native Org fontification
+//! and `org-element-at-point` over arbitrarily large headline-less sections.
+#![forbid(unsafe_code)]
+
+use std::ops::Range;
+
+use super::{R, read_byte_slice};
+use crate::buffer::bulk_runs::{ChunkControl, ChunkVisitError, for_each_text_chunk};
+use crate::org::Index;
+use crate::org::elements::{is_blank_line, line_bounds, parse_list_item_start, skip_indent};
+use crate::prim::Fault;
+use crate::quit::NativeStop;
+
+/// Threshold above which `org-element-at-point` narrows a giant section to a
+/// local window bounded by two consecutive blank lines (or enclosing anchors).
+pub(super) const LARGE_SECTION_BYTES: usize = 65_536;
+
+/// Target chunk size for streaming `romacs-org--fontify-region` over multi-MB buffers.
+pub(super) const FONTIFY_CHUNK_BYTES: usize = 512 * 1024;
+
+/// Streaming chunk step for backward/forward blank-line and newline scans.
+const SCAN_STEP: usize = 4096;
+
+/// Widen `[beg, end)` to whole lines within `[floor, ceil]`.
+pub(super) fn widen_to_lines(
+    text: &romacs_store::Text,
+    beg: usize,
+    end: usize,
+    floor: usize,
+    ceil: usize,
+    stop: Option<&NativeStop>,
+) -> R<Range<usize>> {
+    let beg = beg.clamp(floor, ceil);
+    let end = end.clamp(beg, ceil);
+    let line_beg = find_line_start(text, floor, beg, stop)?;
+    let needs_end_widen = end < ceil && (end == beg || !ends_with_newline(text, floor, end, stop)?);
+    let line_end = if needs_end_widen {
+        find_line_end_after_nl(text, end, ceil, stop)?
+    } else {
+        end
+    };
+    Ok(line_beg..line_end)
+}
+
+/// Find the byte offset of the first non-blank line in `[start, end)`.
+pub(super) fn find_first_non_blank(
+    text: &romacs_store::Text,
+    start: usize,
+    end: usize,
+    stop: Option<&NativeStop>,
+) -> R<Option<usize>> {
+    let mut cur = start;
+    while cur < end {
+        if stop.is_some_and(NativeStop::due) {
+            return Err(Fault::Error("romacs-org: interrupted".into()));
+        }
+        let hi = cur.saturating_add(SCAN_STEP).min(end);
+        let chunk_end = find_line_end_after_nl(text, hi, end, stop)?;
+        let slice = read_byte_slice(text, cur..chunk_end, stop)?;
+        let mut off = 0usize;
+        while off < slice.len() {
+            let (lend, lnext) = line_bounds(&slice, off);
+            if !is_blank_line(&slice[off..lend]) {
+                return Ok(Some(cur + off));
+            }
+            off = lnext;
+        }
+        cur = chunk_end;
+    }
+    Ok(None)
+}
+
+/// Narrow a giant section `[body_start, sec_end)` around `byte_pos` to a local
+/// window bounded by two consecutive blank lines and any enclosing index anchors.
+pub(super) fn bounded_section_window(
+    index: &Index,
+    text: &romacs_store::Text,
+    body_start: usize,
+    sec_end: usize,
+    byte_pos: usize,
+    doc_len: usize,
+    stop: Option<&NativeStop>,
+) -> R<Range<usize>> {
+    if sec_end.saturating_sub(body_start) <= LARGE_SECTION_BYTES {
+        return Ok(body_start..sec_end);
+    }
+    let probe_end = byte_pos.saturating_add(1).min(sec_end);
+    let anchor = index.fontify_window(byte_pos, probe_end, doc_len);
+    let mut seed_start = anchor.start.clamp(body_start, byte_pos);
+    let mut seed_end = anchor.end.clamp(probe_end, sec_end);
+    let stop_col0 = !index.has_footnote_def_in(body_start, probe_end);
+    for _ in 0..4 {
+        let cand_start = scan_back_double_blank(text, body_start, seed_start, stop_col0, stop)?;
+        let cand_end = scan_fwd_double_blank(text, seed_end, sec_end, stop_col0, stop)?;
+        let expanded = index.fontify_window(cand_start, cand_end, doc_len);
+        let next_start = expanded.start.clamp(body_start, cand_start);
+        let next_end = expanded.end.clamp(cand_end, sec_end);
+        seed_start = next_start;
+        seed_end = next_end;
+        if next_start >= cand_start && next_end <= cand_end {
+            break;
+        }
+    }
+    Ok(seed_start..seed_end)
+}
+
+/// One chunk of a fontification pass: parse window, clipped write range, and
+/// whether `parse_win.start` sits immediately after a headline line.
+pub(super) struct FontifyChunk {
+    pub(super) parse_win: Range<usize>,
+    pub(super) write_chunk: Range<usize>,
+    pub(super) after_headline: bool,
+}
+
+/// Split `write_range` into [`FontifyChunk`]s of ~512 KiB each, snapping chunk
+/// boundaries to headlines or safe block/blank-line boundaries.
+pub(super) fn plan_fontify_chunks(
+    index: &Index,
+    text: &romacs_store::Text,
+    write_range: Range<usize>,
+    doc_len: usize,
+    stop: Option<&NativeStop>,
+) -> R<Vec<FontifyChunk>> {
+    if write_range.len() <= FONTIFY_CHUNK_BYTES {
+        let parse_win = index.fontify_window(write_range.start, write_range.end, doc_len);
+        let after_headline = is_immediately_after_headline(index, text, parse_win.start, stop);
+        return Ok(vec![FontifyChunk { parse_win, write_chunk: write_range, after_headline }]);
+    }
+    let mut out = Vec::with_capacity(write_range.len() / FONTIFY_CHUNK_BYTES + 2);
+    let mut cur = write_range.start;
+    while cur < write_range.end {
+        if stop.is_some_and(NativeStop::due) {
+            return Err(Fault::Error("romacs-org: interrupted".into()));
+        }
+        let target = cur.saturating_add(FONTIFY_CHUNK_BYTES).min(write_range.end);
+        let chunk_end = if target >= write_range.end {
+            write_range.end
+        } else {
+            snap_chunk_end(index, text, cur, target, write_range.end, doc_len, stop)?
+        };
+        let parse_win = index.fontify_window(cur, chunk_end, doc_len);
+        let after_headline = is_immediately_after_headline(index, text, parse_win.start, stop);
+        out.push(FontifyChunk { parse_win, write_chunk: cur..chunk_end, after_headline });
+        cur = chunk_end;
+    }
+    Ok(out)
+}
+
+fn is_immediately_after_headline(
+    index: &Index,
+    text: &romacs_store::Text,
+    win_start: usize,
+    stop: Option<&NativeStop>,
+) -> bool {
+    let Some(h) = index.heading_at_or_before(win_start) else {
+        return false;
+    };
+    if win_start <= h.beg {
+        return false;
+    }
+    if h.line_end.saturating_add(1) == win_start {
+        return true;
+    }
+    h.line_end.saturating_add(2) == win_start
+        && read_byte_slice(text, h.line_end..(h.line_end + 1), stop).ok().as_deref() == Some(b"\r")
+}
+
+fn snap_chunk_end(
+    index: &Index,
+    text: &romacs_store::Text,
+    cur: usize,
+    target: usize,
+    limit: usize,
+    doc_len: usize,
+    stop: Option<&NativeStop>,
+) -> R<usize> {
+    let probe_hi = target.saturating_add(FONTIFY_CHUNK_BYTES).min(limit);
+    let mut snapped = None;
+    index.headings_in_range(target, probe_hi, |h| {
+        if h.beg > cur {
+            snapped = Some(h.beg);
+            return false;
+        }
+        true
+    });
+    if let Some(h_beg) = snapped {
+        return Ok(h_beg.min(limit));
+    }
+    let stop_col0 = !index.has_footnote_def_in(cur, limit);
+    let mut split = target;
+    for _ in 0..4 {
+        let cand = scan_fwd_double_blank(text, split, limit, stop_col0, stop)?;
+        let expanded = index.fontify_window(cur, cand, doc_len);
+        let next = expanded.end.max(cand).min(limit);
+        split = next;
+        if next <= cand || next >= limit {
+            break;
+        }
+    }
+    Ok(split)
+}
+
+fn ends_with_newline(
+    text: &romacs_store::Text,
+    floor: usize,
+    end: usize,
+    stop: Option<&NativeStop>,
+) -> R<bool> {
+    if end <= floor {
+        return Ok(true);
+    }
+    let byte = read_byte_slice(text, (end - 1)..end, stop)?;
+    Ok(byte.first() == Some(&b'\n'))
+}
+
+fn find_line_start(
+    text: &romacs_store::Text,
+    floor: usize,
+    pos: usize,
+    stop: Option<&NativeStop>,
+) -> R<usize> {
+    let (mut span, mut hi) = (SCAN_STEP, pos);
+    while hi > floor {
+        let lo = hi.saturating_sub(span).max(floor);
+        let (mut last_nl, mut cursor) = (None, lo);
+        match for_each_text_chunk(text, lo..hi, stop, |_, bytes| {
+            if let Some(rel) = memchr::memrchr(b'\n', bytes) {
+                last_nl = Some(cursor + rel);
+            }
+            cursor += bytes.len();
+            ChunkControl::Continue
+        }) {
+            Ok(_) => {}
+            Err(ChunkVisitError::Quit) => return Err(Fault::Error("romacs-org: interrupted".into())),
+            Err(ChunkVisitError::Range) => return Err(Fault::Error("romacs-org: invalid byte range".into())),
+        }
+        if let Some(nl) = last_nl {
+            return Ok(nl + 1);
+        }
+        hi = lo;
+        span = span.saturating_mul(2);
+    }
+    Ok(floor)
+}
+
+fn find_line_end_after_nl(
+    text: &romacs_store::Text,
+    pos: usize,
+    ceil: usize,
+    stop: Option<&NativeStop>,
+) -> R<usize> {
+    let mut found = None;
+    let mut cursor = pos;
+    match for_each_text_chunk(text, pos..ceil, stop, |_, bytes| {
+        if let Some(rel) = memchr::memchr(b'\n', bytes) {
+            found = Some(cursor + rel + 1);
+            return ChunkControl::Stop;
+        }
+        cursor += bytes.len();
+        ChunkControl::Continue
+    }) {
+        Ok(_) => Ok(found.unwrap_or(ceil)),
+        Err(ChunkVisitError::Quit) => Err(Fault::Error("romacs-org: interrupted".into())),
+        Err(ChunkVisitError::Range) => Err(Fault::Error("romacs-org: invalid byte range".into())),
+    }
+}
+
+fn is_col0_non_list(line: &[u8]) -> bool {
+    !line.is_empty() && !matches!(line[0], b' ' | b'\t') && parse_list_item_start(line).is_none()
+}
+
+fn scan_back_double_blank(
+    text: &romacs_store::Text,
+    floor: usize,
+    from: usize,
+    stop_on_col0: bool,
+    stop: Option<&NativeStop>,
+) -> R<usize> {
+    let mut hi = find_line_start(text, floor, from, stop)?;
+    let mut blanks = 0usize;
+    let mut next_is_col0 = false;
+    let mut span = SCAN_STEP;
+    while hi > floor {
+        let lo = find_line_start(text, floor, hi.saturating_sub(span).max(floor), stop)?;
+        let slice = read_byte_slice(text, lo..hi, stop)?;
+        let mut lines = Vec::new();
+        let mut off = 0usize;
+        while off < slice.len() {
+            let (lend, lnext) = line_bounds(&slice, off);
+            lines.push((off, lend, lnext));
+            off = lnext;
+        }
+        for &(lstart, lend, lnext) in lines.iter().rev() {
+            let line = &slice[lstart..lend];
+            if is_blank_line(line) {
+                blanks += 1;
+                if blanks >= 2 || (stop_on_col0 && next_is_col0) {
+                    return Ok(lo + lnext);
+                }
+            } else {
+                blanks = 0;
+                next_is_col0 = stop_on_col0 && is_col0_non_list(line);
+            }
+        }
+        hi = lo;
+        span = span.saturating_mul(2);
+    }
+    Ok(floor)
+}
+
+fn scan_fwd_double_blank(
+    text: &romacs_store::Text,
+    from: usize,
+    ceil: usize,
+    stop_on_col0: bool,
+    stop: Option<&NativeStop>,
+) -> R<usize> {
+    scan_fwd_blanks(text, from, ceil, 2, stop_on_col0, stop)
+}
+
+fn scan_fwd_blanks(
+    text: &romacs_store::Text,
+    from: usize,
+    ceil: usize,
+    needed: usize,
+    stop_on_col0: bool,
+    stop: Option<&NativeStop>,
+) -> R<usize> {
+    let mut cur = find_line_end_after_nl(text, from, ceil, stop)?;
+    let mut blanks = 0usize;
+    let mut span = SCAN_STEP;
+    while cur < ceil {
+        let hi = find_line_end_after_nl(text, cur.saturating_add(span).min(ceil), ceil, stop)?;
+        let slice = read_byte_slice(text, cur..hi, stop)?;
+        let mut off = 0usize;
+        while off < slice.len() {
+            let (lend, lnext) = line_bounds(&slice, off);
+            let line = &slice[off..lend];
+            if is_blank_line(line) {
+                blanks += 1;
+                if blanks >= needed {
+                    return Ok(cur + lnext);
+                }
+            } else {
+                if stop_on_col0 && blanks >= 1 && is_col0_non_list(line) {
+                    return Ok(cur + off);
+                }
+                blanks = 0;
+            }
+            off = lnext;
+        }
+        cur = hi;
+        span = span.saturating_mul(2);
+    }
+    Ok(ceil)
+}
+
+/// Read `win` bytes and determine the section's first non-blank byte offset.
+pub(super) fn read_section_window_and_first_nb(
+    text: &romacs_store::Text,
+    body_start: usize,
+    win: &Range<usize>,
+    stop: Option<&NativeStop>,
+) -> R<(Vec<u8>, Option<usize>)> {
+    let slice = read_byte_slice(text, win.clone(), stop)?;
+    let first_nb = if win.start == body_start {
+        super::ast::first_non_blank_in(&slice, body_start, win.end).0
+    } else if let Some(pos) = find_first_non_blank(text, body_start, win.start, stop)? {
+        Some(pos)
+    } else {
+        super::ast::first_non_blank_in(&slice, win.start, win.end).0
+    };
+    Ok((slice, first_nb))
+}
+
+/// Strip leading `# ` or `: ` markers from comment / fixed-width lines.
+pub(super) fn strip_line_prefix(bytes: &[u8], marker: u8) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let (mut cur, mut first) = (0usize, true);
+    while cur < bytes.len() {
+        let (lend, lnext) = line_bounds(bytes, cur);
+        let line = &bytes[cur..lend];
+        let rest = line.get(skip_indent(line)..).unwrap_or(&[]);
+        let body = if rest.first() == Some(&marker) {
+            if rest.get(1) == Some(&b' ') { &rest[2..] } else { &rest[1..] }
+        } else {
+            rest
+        };
+        if !first {
+            out.push(b'\n');
+        }
+        first = false;
+        out.extend_from_slice(body);
+        cur = lnext;
+    }
+    out
+}
+
+/// True when any line inside a verbatim block starts with an Org comma-escape.
+pub(super) fn has_comma_escape(bytes: &[u8]) -> bool {
+    let mut cur = 0usize;
+    while cur < bytes.len() {
+        let (lend, lnext) = line_bounds(bytes, cur);
+        let rest = &bytes[cur + skip_indent(&bytes[cur..lend])..lend];
+        if rest.starts_with(b",*") || rest.starts_with(b",#*") || rest.starts_with(b",#+") || rest.starts_with(b",,") {
+            return true;
+        }
+        cur = lnext;
+    }
+    false
+}
