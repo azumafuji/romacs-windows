@@ -8,10 +8,11 @@
 //! A body is encoded apart from the header, after the values and child
 //! functions it names, each once (`BodyRefs`), so an install leaves it
 //! pending (`PendingBody`) and decodes it when it is first called
-//! (`Vm::decode_pending`). Interned symbols are indices into the encoding's
+//! (`Functions::decode_pending`). Interned symbols are indices into the encoding's
 //! name table; an uninterned symbol is one of the encoding's own, made
 //! afresh at each install.
 use crate::compiled_lisp::codec::{Reader, Writer};
+use crate::functions::Functions;
 use crate::{Arc, CaptureBinding, CaptureLayout, CaptureSlot, Form, Function, HashMap, Name, Op, PendingBody, Result, Value, Vm, handle, prim};
 
 /// A reference to a value inside an encoding. What a `Node` indexes is the
@@ -437,6 +438,14 @@ fn read_key(r: &mut Reader) -> Result<Option<u128>> {
 }
 
 impl Symbols<'_> {
+    pub(crate) fn source(self, index: usize, names: &[String]) -> Option<String> {
+        self.names.get(index).map(|&slot| names[slot].clone())
+    }
+
+    pub(crate) fn generated(self, index: usize, slots: &crate::slots::Slots) -> Option<crate::GeneratedName> {
+        self.uninterned.get(index).and_then(|&slot| slots.identity(slot))
+    }
+
     fn read_environment(self, r: &mut Reader, captures: usize, names: &[String], slots: &crate::slots::Slots) -> Result<Option<CaptureLayout>> {
         match r.byte()? {
             0 => return Ok(None),
@@ -472,19 +481,11 @@ impl Symbols<'_> {
     }
 
     fn read_name(self, r: &mut Reader, tag: u8, names: &[String], slots: &crate::slots::Slots) -> Result<Name> {
-        let bad = || "compiled Lisp artifact: bad symbol";
         match tag {
-            2 => {
-                let slot = *self.names.get(r.n()?).ok_or_else(bad)?;
-                Ok(Name::Source(names[slot].clone()))
-            }
-            3 => {
-                let slot = *self.uninterned.get(r.n()?).ok_or_else(bad)?;
-                let id = slots.identity(slot).ok_or_else(bad)?;
-                Ok(Name::Generated(id))
-            }
-            _ => Err(bad().into()),
-        }
+            2 => self.source(r.n()?, names).map(Name::Source),
+            3 => self.generated(r.n()?, slots).map(Name::Generated),
+            _ => None,
+        }.ok_or_else(|| "compiled Lisp artifact: bad symbol".into())
     }
 }
 
@@ -590,11 +591,11 @@ pub(crate) fn install<F: Fn(Ref) -> Result<Value>>(
     Ok((ids, resolve))
 }
 
-impl Function {
-    /// Decode the held code against its own header. The caller checks
-    /// operands that depend on the receiving VM's function and slot tables.
-    fn read_pending(&self) -> Result<Self> {
-        let pending = self.pending.as_deref().ok_or("function is not pending")?;
+impl Functions {
+    /// Decode F's pending body without installing it. Check its
+    /// operands against this function table and the receiver's slot count.
+    pub(crate) fn decode_pending(&self, f: &Function, slots: usize) -> Result<Function> {
+        let pending = f.pending.as_deref().ok_or("function is not pending")?;
         let mut reader = Reader::new(&pending.bytes[pending.body.clone()]);
         let count = reader.count()?;
         let mut sites = Vec::with_capacity(count);
@@ -611,27 +612,21 @@ impl Function {
         if !reader.done() {
             return Err(bad("body"));
         }
-        Ok(Self { capture_mutations, code, regs: self.regs, captures: self.captures, arity: self.arity,
-                  required: self.required, rest: self.rest, sites, source: None, late: Box::default(), current: None, lazy: None, dynamic: self.dynamic,
-                  environment: self.environment.clone(), params: self.params.clone(), pending: None, key: self.key, macros: self.macros.clone(),
-                  artifact: self.artifact })
-    }
-}
-
-impl Vm {
-    /// Function ID's decoded and validated code, without installing it.
-    pub(crate) fn decode_pending(&self, id: usize) -> Result<Function> {
-        let decoded = self.functions.get(id).ok_or("invalid function")?.read_pending()?;
-        validate_body(&decoded, |child| self.functions.get(child).map(|f| f.captures), self.slots.len())?;
+        let decoded = Function {
+            capture_mutations, code, sites, regs: f.regs, captures: f.captures, arity: f.arity,
+            required: f.required, rest: f.rest, dynamic: f.dynamic, environment: f.environment.clone(),
+            params: f.params.clone(), key: f.key, macros: f.macros.clone(), artifact: f.artifact,
+            source: None, late: Box::default(), current: None, lazy: None, pending: None,
+        };
+        validate_body(&decoded, |child| self.get(child).map(|f| f.captures), slots)?;
         Ok(decoded)
     }
-    /// Decode function ID's body if it is still pending in a compiled-Lisp
-    /// artifact (`decode_pending`).
-    pub(super) fn materialize_pending_function(&mut self, id: usize) -> Result<()> {
-        let f = self.functions.get(id).ok_or("invalid function")?;
+    /// Install function ID's body only after it has decoded and validated.
+    pub(super) fn materialize_pending(&mut self, id: usize, slots: usize) -> Result<()> {
+        let f = self.get(id).ok_or("invalid function")?;
         if f.pending.is_some() {
-            let decoded = Arc::new(self.decode_pending(id)?);
-            self.functions.set(id, decoded);
+            let decoded = self.decode_pending(f, slots)?;
+            self.set(id, Arc::new(decoded));
         }
         Ok(())
     }

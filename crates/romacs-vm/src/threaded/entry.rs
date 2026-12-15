@@ -361,7 +361,7 @@ pub(super) fn start(engine: &mut Engine<'_>, function: usize, args: &[Value], on
     vm.request_code.require_live(function)?;
     let function = lend::entry_code(vm, function)?;
     vm.record_expander_entry(function);
-    if let Err(error) = vm.materialize_pending_function(function) {
+    if let Err(error) = vm.functions.materialize_pending(function, vm.slots.len()) {
         vm.mutator.execution_fatal = true;
         return Err(error);
     }

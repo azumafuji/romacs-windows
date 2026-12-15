@@ -188,7 +188,7 @@ impl Function {
 }
 
 /// A function body a compiled load left in its artifact's bytes
-/// (`Vm::decode_pending`), with what the body names: a collection keeps
+/// (`Functions::decode_pending`), with what the body names: a collection keeps
 /// its VALUES (moving them with the heap) and CHILDREN alive, as it would
 /// through decoded code.
 #[derive(Clone, Debug, romacs_snapshot::Snapshot)]
@@ -413,7 +413,7 @@ impl Vm {
         for (id, f) in self.functions.iter().enumerate() {
             let decoded;
             let f = if f.pending.is_some() {
-                decoded = self.decode_pending(id)?;
+                decoded = self.functions.decode_pending(f, self.slots.len())?;
                 &decoded
             } else {
                 f
