@@ -634,7 +634,7 @@ else (nil . 0), at the end."
               ((and (< body at) (eq (char-after body) ?*)
                     (< (- at start) (* 3 romacs-agent-log-thinking-width))))
               (line (romacs-agent-log--heading-line (buffer-substring-no-properties body at) mark)))
-    (set-text-properties 0 (length line) (text-properties-at start) line)
+    (set-text-properties 0 (length line) (text-properties-at (1- body)) line)
     (romacs-agent-log--writing
       (save-excursion
         (goto-char body)
