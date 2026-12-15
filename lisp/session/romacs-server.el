@@ -87,11 +87,11 @@ any more is unlinked at once.")
 
 (defun romacs-server--runtime-directory ()
   "The directory the native sockets live under: `$XDG_RUNTIME_DIR', else
-romacsUID under `$TMPDIR', else under /tmp, as GNU's `server-socket-dir'
-falls back, its links resolved."
+/tmp/romacsUID, as the client, the keeper and romacs-mcp name it.  Not
+under `$TMPDIR': macOS's is long, and a socket's name must fit in 104
+bytes."
   (or (getenv "XDG_RUNTIME_DIR")
-      (expand-file-name (format "romacs%d" (user-uid))
-                        (file-truename (or (getenv "TMPDIR") "/tmp")))))
+      (format "/tmp/romacs%d" (user-uid))))
 
 (defun romacs-server-directory (name)
   "The private directory of server NAME's native socket."
@@ -100,16 +100,19 @@ falls back, its links resolved."
 (defun romacs-server--make-directory (name)
   "Make server NAME's directory and return it.  Under `$XDG_RUNTIME_DIR',
 the system's private directory, it is made with its parents and given
-mode 700.  Elsewhere each directory from the runtime directory down is
-made, or checked, as this user's own with mode 700
+mode 700.  Elsewhere each directory from /tmp/romacsUID down is made, or
+checked, as this user's own with mode 700
 \(`romacs-service-ensure-private-dir'), as another user may have made
-one first in a shared temporary directory."
+one first in /tmp.  They are checked where /tmp's own links lead (on
+macOS /tmp is /private/tmp), the same directories the sockets' names
+reach."
   (let ((directory (romacs-server-directory name)))
     (if (getenv "XDG_RUNTIME_DIR")
         (progn (make-directory directory t)
                (set-file-modes directory #o700))
-      (let ((base (romacs-server--runtime-directory)))
-        (dolist (dir (list base (expand-file-name "romacs" base) directory))
+      (let* ((base (expand-file-name (format "romacs%d" (user-uid)) (file-truename "/tmp")))
+             (servers (expand-file-name "romacs" base)))
+        (dolist (dir (list base servers (expand-file-name name servers)))
           (romacs-service-ensure-private-dir dir))))
     directory))
 

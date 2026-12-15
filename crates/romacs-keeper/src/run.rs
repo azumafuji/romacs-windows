@@ -20,12 +20,11 @@ use crate::server::{fresh, Build, Keeper};
 use crate::table::Table;
 
 /// The directory a session's sockets live under, as romacs-server.el
-/// names it: RUNTIME (`$XDG_RUNTIME_DIR`), else `romacsUID` under
-/// TEMPORARY (`$TMPDIR`), else under /tmp, as GNU's server.el falls back:
-/// on macOS a directory of the user's own.
+/// names it: RUNTIME (`$XDG_RUNTIME_DIR`), else /tmp/romacsUID. Not under
+/// `$TMPDIR`: macOS's is long, and a socket's name must fit in 104 bytes.
 #[must_use]
-pub fn runtime_base(runtime: Option<PathBuf>, temporary: Option<PathBuf>, uid: u32) -> PathBuf {
-    runtime.unwrap_or_else(|| temporary.unwrap_or_else(|| PathBuf::from("/tmp")).join(format!("romacs{uid}")))
+pub fn runtime_base(runtime: Option<PathBuf>, uid: u32) -> PathBuf {
+    runtime.unwrap_or_else(|| PathBuf::from(format!("/tmp/romacs{uid}")))
 }
 
 /// Where the keeper of session NAME listens, under the runtime directory.
@@ -132,13 +131,10 @@ pub fn main(build: Build) -> ExitCode {
 mod tests {
     use std::path::PathBuf;
 
-    /// The runtime directory, else romacsUID under the temporary one, else
-    /// under /tmp, as GNU's server.el falls back.
+    /// The runtime directory, else /tmp/romacsUID.
     #[test]
-    fn a_runtime_base_falls_back_as_gnus_server_does() {
-        let base = |runtime: Option<&str>, temporary: Option<&str>| super::runtime_base(runtime.map(PathBuf::from), temporary.map(PathBuf::from), 501);
-        assert_eq!(base(Some("/run/user/501"), Some("/var/t")), PathBuf::from("/run/user/501"));
-        assert_eq!(base(None, Some("/var/t/")), PathBuf::from("/var/t/romacs501"));
-        assert_eq!(base(None, None), PathBuf::from("/tmp/romacs501"));
+    fn a_runtime_base_falls_back_to_tmp() {
+        assert_eq!(super::runtime_base(Some(PathBuf::from("/run/user/501")), 501), PathBuf::from("/run/user/501"));
+        assert_eq!(super::runtime_base(None, 501), PathBuf::from("/tmp/romacs501"));
     }
 }
