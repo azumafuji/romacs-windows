@@ -3,17 +3,52 @@
 //! values remain valid until it returns, including across native quit polls.
 use super::{ArrayType, Config, Fault, Leaf, ObjectType, Parsed};
 use crate::{Value, Vm, data};
-use romacs_json::scanner::{Error, ErrorKind, Event, EventKind, NumberKind, Scanner};
+use romacs_json::scanner::{Error, ErrorKind, Event, EventKind, NumberKind, ScanStep, Scanner};
+use romacs_json::strings::DecodeStop;
 use std::hash::BuildHasher;
 use std::ops::Range;
 
-/// A string or the accessible suffix of a buffer.
-pub(super) enum Input {
+/// A string, a borrowed stack slice, a zero-copy single-chunk buffer slice,
+/// or a copied multi-chunk buffer window.
+pub(super) enum Input<'b> {
     String(Value),
+    Slice(&'b [u8]),
+    BufferChunk { index: usize, start: usize, end: usize },
     Buffer(Vec<u8>),
 }
 
-impl Input {
+/// Stack prefix size for `json-parse-buffer`: avoids both heap allocation and
+/// per-token piece-tree lookups for typical NDJSON/LSP values.
+pub(super) const INLINE_BUF: usize = 512;
+
+/// Borrow the contiguous GNU-internal bytes starting at `start` up to `end`
+/// from the single piece holding `start`.
+pub(super) fn contiguous_slice(
+    text: crate::text_access::TextRef<'_>,
+    start: usize,
+    end: usize,
+) -> &[u8] {
+    if start >= end {
+        return &[];
+    }
+    let mut cur = text.store_text().cursor();
+    if let Some((bytes, off)) = cur.internal_bytes_at(start) {
+        let lo = start - off;
+        let hi = (end - off).min(bytes.len());
+        return bytes.get(lo..hi).unwrap_or(&[]);
+    }
+    let Some((slice, _)) = cur.chunks_in(start..end).next() else {
+        return &[];
+    };
+    match slice {
+        romacs_store::Slice::Utf8(s) => s.as_bytes(),
+        romacs_store::Slice::Verbatim(b) => b,
+        romacs_store::Slice::Raw(b) if !text.multibyte() => b,
+        romacs_store::Slice::Raw(b) => &b[..b.iter().take_while(|&&c| c < 0x80).count()],
+    }
+}
+
+impl Input<'_> {
     fn bytes<'a>(&'a self, vm: &'a Vm) -> Option<&'a [u8]> {
         match self {
             Self::String(value) => match vm.object_if(*value) {
@@ -23,6 +58,11 @@ impl Input {
                 Some(data::Object::Bytes(bytes)) => Some(bytes),
                 _ => None,
             },
+            Self::Slice(bytes) => Some(bytes),
+            Self::BufferChunk { index, start, end } => {
+                let text = vm.text_at(*index).ok()?;
+                Some(contiguous_slice(text, *start, *end))
+            }
             Self::Buffer(bytes) => Some(bytes),
         }
     }
@@ -32,10 +72,34 @@ impl Input {
     }
 }
 
+pub(super) enum ParseResult {
+    Done(Value, usize),
+    Incomplete,
+}
+
 type Scanned<T> = std::result::Result<T, Error>;
+
+enum StepErr {
+    Scan(Error),
+    Fault(Fault),
+}
+
+impl From<Error> for StepErr {
+    fn from(error: Error) -> Self { Self::Scan(error) }
+}
+
+impl From<Fault> for StepErr {
+    fn from(fault: Fault) -> Self { Self::Fault(fault) }
+}
+
+type Stepped<T> = std::result::Result<T, StepErr>;
 
 /// Whitespace one step skips: a longer run takes several, polled as any.
 const SPACE_RUN: usize = 1 << 12;
+/// Byte chunk between quit polls when copying plain long strings or counting error lines.
+const TOKEN_POLL_BYTES: usize = 16 * 1024;
+/// Digits threshold above which `BigInt` parsing runs chunked + polled.
+const BIGINT_POLL_DIGITS: usize = 4096;
 
 fn syntax(position: usize) -> Error {
     Error {
@@ -62,9 +126,9 @@ struct Keys {
     name: Vec<u8>,
 }
 
-struct Parser<'l, 'a> {
+struct Parser<'l, 'a, 'b> {
     cx: &'l mut Leaf<'a>,
-    input: Input,
+    input: Input<'b>,
     multibyte: bool,
     conf: Config,
     scanner: Scanner,
@@ -73,7 +137,7 @@ struct Parser<'l, 'a> {
     keys: Keys,
 }
 
-impl Parser<'_, '_> {
+impl Parser<'_, '_, '_> {
     /// `json_signal_error`: (ERROR LINE nil POSITION) at the cursor the
     /// scanner reached. A multibyte caller's position counts characters.
     fn fail(&mut self, Error { kind, position }: Error) -> Fault {
@@ -87,64 +151,117 @@ impl Parser<'_, '_> {
             ErrorKind::Depth => "json-object-too-deep",
             ErrorKind::NumberRange => "json-number-out-of-range-error",
         };
-        let before = self
-            .input
-            .bytes(self.cx.vm)
-            .map_or(&[][..], |bytes| &bytes[..position.min(bytes.len())]);
-        let line = memchr::memchr_iter(b'\n', before).count() + 1;
-        let position = if self.multibyte {
-            before.iter().filter(|&&c| c & 0xc0 != 0x80).count()
-        } else {
-            before.len()
-        };
+        let total = self.input.bytes(self.cx.vm).map_or(0, |b| position.min(b.len()));
+        let (mut line, mut chars, mut at) = (1usize, 0usize, 0usize);
+        while at < total {
+            if at > 0 && let Err(fault) = self.cx.native_poll() {
+                return fault;
+            }
+            let end = (at + TOKEN_POLL_BYTES).min(total);
+            if let Some(slice) = self.input.slice(self.cx.vm, at..end) {
+                line += memchr::memchr_iter(b'\n', slice).count();
+                chars += if self.multibyte {
+                    slice.iter().filter(|&&c| c & 0xc0 != 0x80).count()
+                } else {
+                    slice.len()
+                };
+            }
+            at = end;
+        }
         let condition = self.cx.intern(name);
         let line = count_value(self.cx, line);
-        let position = count_value(self.cx, position);
+        let position = count_value(self.cx, chars);
         let data = self.cx.cons(position, Value::NIL);
         let data = self.cx.cons(Value::NIL, data);
         Fault::Signal(condition, self.cx.cons(line, data))
     }
 
-    fn string(&mut self, event: Event, escaped: bool) -> Scanned<Value> {
+    fn string(&mut self, event: Event, escaped: bool) -> Stepped<Value> {
         let span = quoted_span(event);
-        let start = span.start;
-        let inside = self
-            .input
-            .slice(self.cx.vm, span)
-            .ok_or_else(|| syntax(event.end))?;
-        let mut bytes = Vec::with_capacity(inside.len());
-        copy_string(inside, escaped, start, &mut bytes)?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve(span.len())
+            .map_err(|_| Fault::Error("Memory exhausted".into()))?;
+        if !escaped && span.len() > TOKEN_POLL_BYTES {
+            let mut at = span.start;
+            while at < span.end {
+                if at > span.start { self.cx.native_poll()?; }
+                let end = (at + TOKEN_POLL_BYTES).min(span.end);
+                let chunk = self.input.slice(self.cx.vm, at..end).ok_or_else(|| syntax(event.end))?;
+                bytes.extend_from_slice(chunk);
+                at = end;
+            }
+        } else {
+            loop {
+                let stop = self.cx.native_stop();
+                let outcome = {
+                    let inside = self.input.slice(self.cx.vm, span.clone()).ok_or_else(|| syntax(event.end))?;
+                    copy_string_until(inside, escaped, span.start, &mut bytes, &mut || stop.due())?
+                };
+                if outcome == DecodeStop::Ok { break; }
+                self.cx.native_poll()?;
+            }
+        }
         Ok(self.cx.make_string(bytes, true))
     }
 
-    fn key(&mut self, event: Event, escaped: bool) -> Scanned<Value> {
+    fn key(&mut self, event: Event, escaped: bool) -> Stepped<Value> {
         if self.conf.object == ObjectType::HashTable {
             return self.string(event, escaped);
         }
         let span = quoted_span(event);
-        let input = self
-            .input
-            .bytes(self.cx.vm)
-            .ok_or_else(|| syntax(event.end))?;
-        let raw = input.get(span.clone()).ok_or_else(|| syntax(event.end))?;
-        let hash = self.keys.seed.hash_one(raw);
-        if let Some((old, symbol)) = self.keys.symbols.get(&hash)
-            && input.get(old.clone()) == Some(raw)
-        {
-            return Ok(*symbol);
+        let (hash, hit, raw_len) = {
+            let input = self.input.bytes(self.cx.vm).ok_or_else(|| syntax(event.end))?;
+            let raw = input.get(span.clone()).ok_or_else(|| syntax(event.end))?;
+            let hash = self.keys.seed.hash_one(raw);
+            let hit = self
+                .keys
+                .symbols
+                .get(&hash)
+                .filter(|(old, _)| input.get(old.clone()) == Some(raw))
+                .map(|&(_, symbol)| symbol);
+            (hash, hit, raw.len())
+        };
+        if let Some(symbol) = hit {
+            return Ok(symbol);
         }
         self.keys.name.clear();
+        self.keys
+            .name
+            .try_reserve(raw_len.saturating_add(1))
+            .map_err(|_| Fault::Error("Memory exhausted".into()))?;
         if self.conf.object == ObjectType::Plist {
             self.keys.name.push(b':');
         }
-        copy_string(raw, escaped, span.start, &mut self.keys.name)?;
+        loop {
+            let stop = self.cx.native_stop();
+            let outcome = {
+                let raw = self.input.slice(self.cx.vm, span.clone()).ok_or_else(|| syntax(event.end))?;
+                copy_string_until(raw, escaped, span.start, &mut self.keys.name, &mut || stop.due())?
+            };
+            if outcome == DecodeStop::Ok { break; }
+            self.cx.native_poll()?;
+        }
         let name = std::str::from_utf8(&self.keys.name).map_err(|_| syntax(event.end))?;
         let symbol = self.cx.intern(name);
         self.keys.symbols.insert(hash, (span, symbol));
         Ok(symbol)
     }
 
-    fn number(&mut self, event: Event, kind: NumberKind) -> Scanned<Value> {
+    fn number(&mut self, event: Event, kind: NumberKind) -> Stepped<Value> {
+        let len = event.end.saturating_sub(event.start);
+        if kind == NumberKind::Integer && len > BIGINT_POLL_DIGITS {
+            let mut copy = Vec::new();
+            copy.try_reserve(len)
+                .map_err(|_| Fault::Error("Memory exhausted".into()))?;
+            let slice = self
+                .input
+                .slice(self.cx.vm, event.start..event.end)
+                .ok_or_else(|| syntax(event.end))?;
+            copy.extend_from_slice(slice);
+            let integer = parse_bigint_polled(self.cx, &copy, event.end)?;
+            return Ok(self.cx.bigint(integer));
+        }
         let bytes = self
             .input
             .slice(self.cx.vm, event.start..event.end)
@@ -160,10 +277,10 @@ impl Parser<'_, '_> {
         let text = std::str::from_utf8(bytes).map_err(|_| syntax(event.end))?;
         let value: f64 = text.parse().map_err(|_| syntax(event.end))?;
         if !value.is_finite() {
-            return Err(Error {
+            return Err(StepErr::Scan(Error {
                 kind: ErrorKind::NumberRange,
                 position: event.end,
-            });
+            }));
         }
         Ok(self.cx.float(value))
     }
@@ -212,7 +329,7 @@ impl Parser<'_, '_> {
         })
     }
 
-    fn add(&mut self, event: Event) -> Scanned<()> {
+    fn add(&mut self, event: Event) -> Stepped<()> {
         let value = match event.kind {
             EventKind::ArrayStart | EventKind::ObjectStart => {
                 self.containers.push(self.values.len());
@@ -243,25 +360,32 @@ impl Parser<'_, '_> {
         Ok(())
     }
 
-    fn advance(&mut self) -> Scanned<bool> {
-        let input = self
-            .input
-            .bytes(self.cx.vm)
-            .ok_or_else(|| syntax(self.scanner.position()))?;
-        // Only a long run, maybe past a `:` or `,`, takes the bounded skip:
-        // a short one is `next`'s.
-        let at = self.scanner.position();
-        let at = at + usize::from(matches!(input.get(at), Some(b':' | b',')));
-        if matches!(input.get(at), Some(b' ' | b'\n' | b'\t' | b'\r'))
-            && input.get(at..at + SPACE_RUN).is_some_and(|run| run.iter().all(u8::is_ascii_whitespace))
-            && self.scanner.skip_space_within(input, SPACE_RUN) {
-            return Ok(true);
+    fn advance(&mut self) -> Stepped<bool> {
+        loop {
+            let stop = self.cx.native_stop();
+            let scan = {
+                let at = self.scanner.position();
+                let input = self.input.bytes(self.cx.vm).ok_or_else(|| syntax(at))?;
+                // Only a long run, maybe past a `:` or `,`, takes the bounded skip:
+                // a short one is `next_until`'s.
+                let p = at + usize::from(matches!(input.get(at), Some(b':' | b',')));
+                if matches!(input.get(p), Some(b' ' | b'\n' | b'\t' | b'\r'))
+                    && input.get(p..p + SPACE_RUN).is_some_and(|run| run.iter().all(u8::is_ascii_whitespace))
+                    && self.scanner.skip_space_within(input, SPACE_RUN)
+                {
+                    return Ok(true);
+                }
+                self.scanner.next_until(input, &mut || stop.due())?
+            };
+            match scan {
+                ScanStep::Event(event) => {
+                    self.add(event)?;
+                    return Ok(true);
+                }
+                ScanStep::Done => return Ok(false),
+                ScanStep::Stopped => self.cx.native_poll()?,
+            }
         }
-        let Some(event) = self.scanner.next(input)? else {
-            return Ok(false);
-        };
-        self.add(event)?;
-        Ok(true)
     }
 
     fn finish(&mut self, whole: bool) -> Scanned<(Value, usize)> {
@@ -291,28 +415,138 @@ impl Parser<'_, '_> {
         }
     }
 
-    fn parse(&mut self, whole: bool) -> Parsed<(Value, usize)> {
+    fn parse(&mut self, whole: bool, truncated: bool) -> Parsed<ParseResult> {
         let mut steps = super::super::quit_poll::Steps::default();
         loop {
             if steps.tick() {
                 self.cx.native_poll()?;
             }
-            if !self.advance().map_err(|error| self.fail(error))? {
-                if whole { self.skip_suffix(&mut steps)?; }
-                return self.finish(whole).map_err(|error| self.fail(error));
+            match self.advance() {
+                Ok(true) => {}
+                Ok(false) => {
+                    if whole { self.skip_suffix(&mut steps)?; }
+                    return match self.finish(whole) {
+                        Ok((value, used)) => {
+                            if truncated && !is_prefix_settled(self.input.bytes(self.cx.vm).unwrap_or(&[]), used) {
+                                Ok(ParseResult::Incomplete)
+                            } else {
+                                Ok(ParseResult::Done(value, used))
+                            }
+                        }
+                        Err(error) => self.handle_error(error, truncated),
+                    };
+                }
+                Err(StepErr::Scan(error)) => return self.handle_error(error, truncated),
+                Err(StepErr::Fault(fault)) => return Err(fault),
             }
+        }
+    }
+
+    fn handle_error(&mut self, error: Error, truncated: bool) -> Parsed<ParseResult> {
+        if truncated {
+            let len = self.input.bytes(self.cx.vm).map_or(0, <[u8]>::len);
+            if error.kind == ErrorKind::Eof || error.position >= len {
+                return Ok(ParseResult::Incomplete);
+            }
+        }
+        Err(self.fail(error))
+    }
+}
+
+/// True when a prefix parse ending at `used` cannot be changed by bytes past
+/// `bytes.len()`: either at least one delimiter byte followed `used`, or the
+/// value ended with a self-delimiting `}`, `]` or `"`.
+fn is_prefix_settled(bytes: &[u8], used: usize) -> bool {
+    used < bytes.len() || matches!(bytes.get(used.saturating_sub(1)), Some(b'}' | b']' | b'"'))
+}
+
+/// Pure scanner pre-pass over a partial window: true when `buf` already holds
+/// one settled JSON value or a definite error strictly before `buf.len()`.
+pub(super) fn scan_prefix_complete(cx: &mut Leaf<'_>, buf: &[u8]) -> Parsed<bool> {
+    let mut scanner = Scanner::new(10_000);
+    let mut steps = super::super::quit_poll::Steps::default();
+    loop {
+        if steps.tick() {
+            cx.native_poll()?;
+        }
+        let at = scanner.position();
+        let at = at + usize::from(matches!(buf.get(at), Some(b':' | b',')));
+        if matches!(buf.get(at), Some(b' ' | b'\n' | b'\t' | b'\r'))
+            && buf.get(at..at + SPACE_RUN).is_some_and(|run| run.iter().all(u8::is_ascii_whitespace))
+            && scanner.skip_space_within(buf, SPACE_RUN)
+        {
+            continue;
+        }
+        let stop = cx.native_stop();
+        match scanner.next_until(buf, &mut || stop.due()) {
+            Ok(ScanStep::Event(_)) => {}
+            Ok(ScanStep::Done) => return Ok(is_prefix_settled(buf, scanner.position())),
+            Ok(ScanStep::Stopped) => cx.native_poll()?,
+            Err(error) => return Ok(error.kind != ErrorKind::Eof && error.position < buf.len()),
         }
     }
 }
 
-fn copy_string(inside: &[u8], escaped: bool, start: usize, output: &mut Vec<u8>) -> Scanned<()> {
+fn copy_string_until(
+    inside: &[u8],
+    escaped: bool,
+    start: usize,
+    output: &mut Vec<u8>,
+    stop: &mut impl FnMut() -> bool,
+) -> Scanned<DecodeStop> {
     if escaped {
-        romacs_json::strings::decode_string(inside, output)
-            .map_err(|error| syntax(start.saturating_add(error.position)))?;
+        romacs_json::strings::decode_string_until(inside, output, stop)
+            .map_err(|error| syntax(start.saturating_add(error.position)))
     } else {
         output.extend_from_slice(inside);
+        Ok(DecodeStop::Ok)
     }
-    Ok(())
+}
+
+fn pow10_polled(cx: &mut Leaf<'_>, mut exp: usize) -> Parsed<num_bigint::BigInt> {
+    let mut result = num_bigint::BigInt::from(1u8);
+    let mut base = num_bigint::BigInt::from(10u8);
+    while exp > 0 {
+        cx.native_poll()?;
+        if exp & 1 == 1 {
+            result *= &base;
+        }
+        exp >>= 1;
+        if exp > 0 {
+            base = &base * &base;
+        }
+    }
+    Ok(result)
+}
+
+fn parse_unsigned_bigint_polled(
+    cx: &mut Leaf<'_>,
+    digits: &[u8],
+    err_pos: usize,
+) -> Stepped<num_bigint::BigInt> {
+    if digits.len() <= 2048 {
+        cx.native_poll()?;
+        return num_bigint::BigInt::parse_bytes(digits, 10)
+            .ok_or_else(|| StepErr::Scan(syntax(err_pos)));
+    }
+    let mid = digits.len() / 2;
+    let hi = parse_unsigned_bigint_polled(cx, &digits[..mid], err_pos)?;
+    let lo = parse_unsigned_bigint_polled(cx, &digits[mid..], err_pos)?;
+    let scale = pow10_polled(cx, digits.len() - mid)?;
+    cx.native_poll()?;
+    Ok(hi * scale + lo)
+}
+
+fn parse_bigint_polled(
+    cx: &mut Leaf<'_>,
+    bytes: &[u8],
+    err_pos: usize,
+) -> Stepped<num_bigint::BigInt> {
+    let (neg, digits) = bytes
+        .strip_prefix(b"-")
+        .map_or((false, bytes), |rest| (true, rest));
+    let n = parse_unsigned_bigint_polled(cx, digits, err_pos)?;
+    Ok(if neg { -n } else { n })
 }
 
 fn fixnum(bytes: &[u8]) -> Option<Value> {
@@ -335,11 +569,34 @@ fn fixnum(bytes: &[u8]) -> Option<Value> {
 
 pub(super) fn parse(
     cx: &mut Leaf<'_>,
-    input: Input,
+    input: Input<'_>,
     multibyte: bool,
     conf: Config,
     whole: bool,
 ) -> Parsed<(Value, usize)> {
+    match run_parser(cx, input, multibyte, conf, whole, false)? {
+        ParseResult::Done(value, used) => Ok((value, used)),
+        ParseResult::Incomplete => unreachable!("untruncated parse never returns Incomplete"),
+    }
+}
+
+pub(super) fn parse_truncated(
+    cx: &mut Leaf<'_>,
+    input: Input<'_>,
+    multibyte: bool,
+    conf: Config,
+) -> Parsed<ParseResult> {
+    run_parser(cx, input, multibyte, conf, false, true)
+}
+
+fn run_parser(
+    cx: &mut Leaf<'_>,
+    input: Input<'_>,
+    multibyte: bool,
+    conf: Config,
+    whole: bool,
+    truncated: bool,
+) -> Parsed<ParseResult> {
     Parser {
         cx,
         input,
@@ -350,5 +607,29 @@ pub(super) fn parse(
         containers: Vec::new(),
         keys: Keys::default(),
     }
-    .parse(whole)
+    .parse(whole, truncated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_bigint_polled_quits_when_interrupted() {
+        let mut vm = crate::Vm::new();
+        let signal = std::sync::Arc::new(crate::QuitSignal::new());
+        vm.share_quit_signal(signal.clone());
+        vm.enter_busy();
+        let quit = vm.intern("quit");
+        let digits = vec![b'9'; 20_000];
+        assert!(signal.interrupt());
+        let mut leaf = Leaf { vm: &mut vm };
+        let res = leaf.quittable(|cx| {
+            parse_bigint_polled(cx, &digits, 0).map_err(|e| match e {
+                StepErr::Fault(f) => f,
+                StepErr::Scan(err) => Fault::Error(err.to_string()),
+            })
+        });
+        assert!(matches!(res, Err(Fault::Signal(sym, _)) if sym == quit));
+    }
 }

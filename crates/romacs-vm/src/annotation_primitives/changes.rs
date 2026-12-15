@@ -3,7 +3,7 @@ use super::runs::Search;
 use crate::{
     Result, Value, Vm,
     annotations::{PropertyText, key_boundary}, coordinates::{ByteOffset, CharOffset}, data::Object,
-    prim::{Fault, Out}, properties::Key, text_access::TextRef,
+    prim::{Fault, Out}, text_access::TextRef,
 };
 use romacs_store::Dir::{self, Backward, Forward};
 
@@ -145,19 +145,20 @@ impl Vm {
         window: Option<Value>, mut poll: impl FnMut(&mut Self) -> std::result::Result<(), E>, err: impl Fn(String) -> E,
     ) -> std::result::Result<Option<ByteOffset>, E> {
         let keys = self.deciding_keys(property).ok();
+        let mask = self.overlay_query_mask_for(object, property);
         let mut steps = 0u32;
         while at < stop {
             if steps.is_multiple_of(1024) { poll(self)?; }
             steps = steps.wrapping_add(1);
-            let text = self.text(object).map_err(&err)?;
-            at = text.char_boundary(Forward, at, stop, keys.as_deref()).map_err(&err)?;
+            at = self.char_boundary(object, Forward, (at, stop), keys.as_deref(), mask).map_err(&err)?;
             if at >= stop { break; }
+            let text = self.text(object).map_err(&err)?;
             let display = match text {
                 TextRef::Multibyte(_) => Some(at),
                 TextRef::Unibyte(b) => b.shown().map(|s| s.byte_of_char(CharOffset(at.0))).transpose().map_err(&err)?,
             };
             let value = if let Some(byte) = display {
-                self.char_property_at_byte(object, byte.0, property, window).map_err(&err)?.0
+                self.char_property_at_byte_masked(object, byte.0, property, window, Some(mask)).map_err(&err)?.0
             } else {
                 let place = PropertyText::Buffer(text).place_at_byte(&self.store_pool, at).map_err(&err)?;
                 self.annotation_resolve(&place, property).map_err(&err)?
@@ -172,35 +173,19 @@ impl Vm {
     /// whose overlays live in a multibyte mirror.
     fn previous_char_change(&mut self, position: Value, property: Value, object: Value, limit: Value) -> Out {
         let position = self.text_property_position(position)?;
-        let text = self.text(object).map_err(Fault::Error)?;
-        let begv = text.position(text.accessible().start).map_err(Fault::Error)?;
+        let (begv, zv) = self.text(object).map_err(Fault::Error)?.bounds().map_err(Fault::Error)?;
         let limit = self.property_limit(limit)?.unwrap_or(begv);
         if position <= limit { return integer(limit.max(begv)); }
         let initial = self.char_property_accessible(position - i64::from(position >= 0), property)?;
-        let text = self.text(object).map_err(Fault::Error)?;
-        let clipped = |n| text.byte_of_char(CharOffset::clipped(n, text.len_chars())).map_err(Fault::Error);
-        let floor = clipped(limit.max(begv))?;
-        let mut at = clipped(position)?;
-        let keys = if text.multibyte() {
-            at = at.min(text.accessible().end);
-            // On malformed aliases the next actual value lookup decides the fault.
-            self.deciding_keys(property).ok()
-        } else { None };
-        let mut steps = 0u32;
-        while at > floor {
-            if steps.is_multiple_of(1024) { self.native_poll()?; }
-            steps = steps.wrapping_add(1);
-            let text = self.text(object).map_err(Fault::Error)?;
-            at = text.char_boundary(Backward, at, floor, keys.as_deref()).map_err(Fault::Error)?;
-            if at == floor { break; }
-            if let TextRef::Multibyte(b) = text {
-                let before = b.body().char_start_before(at.0);
-                if self.char_property_at_byte(object, before, property, None).map_err(Fault::Error)?.0 != initial {
-                    return integer(text.position(at).map_err(Fault::Error)?);
-                }
-            } else if self.char_property_accessible(CharOffset(at.0).position() - 1, property)? != initial {
-                return integer(CharOffset(at.0).position());
-            }
+        if position > zv {
+            let at = integer(position)?;
+            return Err(Fault::Range(at, at));
+        }
+        let bounds = self.previous_change_bounds(object, position, limit.max(begv)).map_err(Fault::Error)?;
+        if let Some(found) = self.previous_value_change_with(
+            (object, property, initial), bounds, None, Self::native_poll, Fault::Error,
+        )? {
+            return integer(self.property_text(object)?.position(found).map_err(Fault::Error)?);
         }
         if begv > limit && self.char_property_accessible(begv - 1, property)? != initial {
             return integer(begv);
@@ -237,16 +222,6 @@ impl Vm {
         self.annotation_resolve(&place, prop).map_err(Fault::Error)
     }
 
-    pub(crate) fn next_keys_change(&self, buffer: Value, span: (i64, i64), keys: &[Key]) -> Result<i64> {
-        let text = self.text(buffer)?;
-        if text.overlay_text().is_none() { return Err("unibyte buffer not mirrored".into()); }
-        text.keys_change(Forward, span, keys)
-    }
-
-    pub(crate) fn previous_keys_change(&self, buffer: Value, span: (i64, i64), keys: &[Key]) -> Result<i64> {
-        self.text(buffer)?.keys_change(Backward, span, keys)
-    }
-
     /// The first possible change of text or overlays in display coordinates.
     pub(crate) fn next_property_boundary(&self, object: Value, at: ByteOffset, end: ByteOffset) -> Result<ByteOffset> {
         let Some(text) = self.object_if(object).and_then(PropertyText::of) else { return Ok(end) };
@@ -259,7 +234,7 @@ impl Vm {
             }
             PropertyText::Buffer(b) => {
                 if let TextRef::Multibyte(t) = b { t.char_of_byte(at)?; }
-                b.char_boundary(Forward, at, end.min(ByteOffset(b.len_bytes())), None)
+                self.char_boundary(object, Forward, (at, end.min(ByteOffset(b.len_bytes()))), None, u64::MAX)
             }
             _ => Ok(text.runs().map_or(end, |r| ByteOffset(r.next_change(at.0, end.0)))),
         }

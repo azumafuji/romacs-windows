@@ -1,7 +1,7 @@
 //! Indexed searches for a value or a single-property change.
 use crate::{
     Result, Value, Vm,
-    annotations::{Place, PropertyRuns, key_boundary}, coordinates::ByteOffset,
+    annotations::{Place, PropertyRuns, PropertyText, key_boundary}, coordinates::ByteOffset,
     prim::{Fault, Out}, properties::{Key, Plist}, store_val::{StorePool, StoreVal, store_key},
 };
 use romacs_store::{Dir::{self, Backward, Forward}, props::Prop};
@@ -43,6 +43,14 @@ impl Search {
 }
 
 impl Vm {
+    pub(crate) fn object_prop_runs(&self, object: Value) -> Option<&PropertyRuns> {
+        self.object_if(object).and_then(PropertyText::of)?.runs()
+    }
+
+    pub(super) fn property_previous_text_boundary(&self, object: Value, at: ByteOffset, floor: ByteOffset) -> ByteOffset {
+        self.object_prop_runs(object).map_or(floor, |runs| key_boundary(runs, Backward, at, floor, None))
+    }
+
     pub(crate) fn text_property_not_all_values(
         &mut self, start: Value, end: Value, property: Value, value: Value, object: Value,
     ) -> Out {

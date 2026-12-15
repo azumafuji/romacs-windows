@@ -12971,15 +12971,18 @@ a *different* entry, you cannot use these techniques."
 	     ((eq scope 'file-with-archives)
 	      (setq scope (org-add-archive-files (list (buffer-file-name))))))
 	    (org-agenda-prepare-buffers scope)
-	    (dolist (file scope)
-	      (with-current-buffer (org-find-base-buffer-visiting file)
-		(org-with-wide-buffer
-		 (goto-char (point-min))
-		 (setq res
-		       (append
-			res
-			(org-scan-tags
-			 func matcher org--matcher-tags-todo-only)))))))))
+	    (let ((tail nil))
+	      (dolist (file scope)
+		(with-current-buffer (org-find-base-buffer-visiting file)
+		  (org-with-wide-buffer
+		   (goto-char (point-min))
+		   (let ((chunk (org-scan-tags
+				 func matcher org--matcher-tags-todo-only)))
+		     (when chunk
+		       (if tail
+			   (setcdr tail chunk)
+			 (setq res chunk))
+		       (setq tail (last chunk)))))))))))
       res)))
 
 ;;; Properties API

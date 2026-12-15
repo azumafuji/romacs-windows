@@ -70,25 +70,36 @@ where each piece is (CLEAN-BEG CLEAN-END BUF-BEG BUF-END)."
           (push chunk parts)
           (push (list clean-pos (+ clean-pos len) at next) pieces)
           (setq clean-pos (+ clean-pos len) at next)))))
-    (cons (apply #'concat (nreverse parts)) (nreverse pieces))))
+    (cons (apply #'concat (nreverse parts)) (vconcat (nreverse pieces)))))
 
 (defun romacs-agent-log-links--buf-to-clean (pos pieces)
   "Map buffer position POS to its clean offset via PIECES, or nil."
-  (when-let* ((piece (seq-find (pcase-lambda (`(,_ ,_ ,bbeg ,bend))
-                                 (and (<= bbeg pos) (< pos bend)))
-                               pieces)))
-    (+ (nth 0 piece) (- pos (nth 2 piece)))))
+  (let* ((vec (if (vectorp pieces) pieces (vconcat pieces)))
+         (lo 0) (hi (1- (length vec))) (ans nil))
+    (while (<= lo hi)
+      (let* ((mid (/ (+ lo hi) 2))
+             (piece (aref vec mid)))
+        (if (<= (nth 2 piece) pos)
+            (setq ans piece lo (1+ mid))
+          (setq hi (1- mid)))))
+    (when (and ans (< pos (nth 3 ans)))
+      (+ (nth 0 ans) (- pos (nth 2 ans))))))
 
 (defun romacs-agent-log-links--clean-to-buf (offset pieces &optional end-p)
   "Map clean OFFSET back to a buffer position via PIECES."
-  (if-let* ((piece (seq-find (pcase-lambda (`(,cbeg ,cend . ,_))
-                               (if end-p (and (< cbeg offset) (<= offset cend))
-                                 (and (<= cbeg offset) (< offset cend))))
-                             pieces)))
-      (if (= (- (nth 3 piece) (nth 2 piece)) (- (nth 1 piece) (nth 0 piece)))
-          (+ (nth 2 piece) (- offset (nth 0 piece)))
-        (if end-p (nth 3 piece) (nth 2 piece)))
-    (when pieces (nth 3 (car (last pieces))))))
+  (let* ((vec (if (vectorp pieces) pieces (vconcat pieces)))
+         (n (length vec)) (lo 0) (hi (1- n)) (ans nil))
+    (while (<= lo hi)
+      (let* ((mid (/ (+ lo hi) 2))
+             (piece (aref vec mid)))
+        (if end-p
+            (if (<= offset (nth 1 piece)) (setq ans piece hi (1- mid)) (setq lo (1+ mid)))
+          (if (<= (nth 0 piece) offset) (setq ans piece lo (1+ mid)) (setq hi (1- mid))))))
+    (if (and ans (if end-p (< (nth 0 ans) offset) (< offset (nth 1 ans))))
+        (if (= (- (nth 3 ans) (nth 2 ans)) (- (nth 1 ans) (nth 0 ans)))
+            (+ (nth 2 ans) (- offset (nth 0 ans)))
+          (if end-p (nth 3 ans) (nth 2 ans)))
+      (when (> n 0) (nth 3 (aref vec (1- n)))))))
 
 (defun romacs-agent-log-links--span-link-at (pos beg end)
   "Find the Markdown link at POS within buffer span BEG..END."
@@ -181,10 +192,9 @@ where each piece is (CLEAN-BEG CLEAN-END BUF-BEG BUF-END)."
          (mapcar (pcase-lambda (`(,_ ,label ,dest)) (list 0 0 label dest)) items)
          seen acc)))))
 
-(defun romacs-agent-log-links--collect-entry (start end seen vis-beg vis-end)
-  "Collect deduplicated links in entry START..END within VIS-BEG..VIS-END."
-  (let ((kind (get-text-property start 'romacs-agent-log-entry))
-        (acc nil))
+(defun romacs-agent-log-links--collect-entry (start end seen acc vis-beg vis-end)
+  "Collect deduplicated links in entry START..END onto ACC within VIS-BEG..VIS-END."
+  (let ((kind (get-text-property start 'romacs-agent-log-entry)))
     (if (memq kind romacs-agent-log-links--text-entries)
         (setq acc (romacs-agent-log-links--collect-text-entry start end seen acc vis-beg vis-end))
       ;; Non-text entries: incoming preview quotes and subagent replies.
@@ -205,7 +215,7 @@ where each piece is (CLEAN-BEG CLEAN-END BUF-BEG BUF-END)."
                 (when (< s e)
                   (setq acc (romacs-agent-log-links--collect-targets s e seen acc))))
               (setq at next))))))
-    (nreverse acc)))
+    acc))
 
 (defun romacs-agent-log-links--collect-span (start end &optional vis-beg vis-end)
   "Collect deduplicated (LABEL . DEST) links in START..END within VIS-BEG..VIS-END."
@@ -219,9 +229,9 @@ where each piece is (CLEAN-BEG CLEAN-END BUF-BEG BUF-END)."
       (while (< at end)
         (let ((next (or (text-property-not-all (min (1+ at) end) end 'romacs-agent-log-entry nil) end)))
           (when (or (not vis-beg) (and (< at vis-end) (> next vis-beg)))
-            (setq out (nconc out (romacs-agent-log-links--collect-entry at next seen vis-beg vis-end))))
+            (setq out (romacs-agent-log-links--collect-entry at next seen out vis-beg vis-end)))
           (setq at next)))
-      out)))
+      (nreverse out))))
 
 (defun romacs-agent-log-links--base-dir ()
   "Return the chat session's local working directory, or `default-directory'."

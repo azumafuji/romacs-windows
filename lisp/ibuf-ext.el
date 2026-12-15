@@ -733,35 +733,102 @@ specification, with the same structure as an element of the list
            (error "Undefined filter %s" (car filter)))
          (funcall func buf (cdr filter))))))))
 
+(defvar ibuffer--default-mode-filter-fn nil)
+(defvar ibuffer--default-used-mode-filter-fn nil)
+
+(defun ibuffer--extract-mode-filters (filterset)
+  "Return list of major modes if FILTERSET matches purely by exact major mode."
+  (when (and (consp filterset) (null (cdr filterset)))
+    (let ((f (car filterset)))
+      (cond
+       ((and (consp f) (memq (car f) '(mode used-mode)))
+        (list (cdr f)))
+       ((and (consp f) (eq (car f) 'or) (consp (cdr f)))
+        (let ((ok t) modes)
+          (dolist (sub (cdr f))
+            (if (and (consp sub) (memq (car sub) '(mode used-mode)))
+                (push (cdr sub) modes)
+              (setq ok nil)))
+          (when ok (nreverse modes))))))))
+
+(defun ibuffer--standard-mode-filters-p ()
+  "Return non-nil when `mode' and `used-mode' filters are unmodified."
+  (and ibuffer--default-mode-filter-fn
+       (eq (nth 2 (assq 'mode ibuffer-filtering-alist))
+           ibuffer--default-mode-filter-fn)
+       (eq (nth 2 (assq 'used-mode ibuffer-filtering-alist))
+           ibuffer--default-used-mode-filter-fn)))
+
+(defun ibuffer--partition-mode-batch (bmarklist vec start-idx count groups)
+  "Partition BMARKLIST across COUNT consecutive pure-mode GROUPS into VEC."
+  (let ((mode-to-idx (make-hash-table :test #'eq :size count))
+        (g groups)
+        (k start-idx)
+        (end-idx (+ start-idx count))
+        lamers)
+    (while (< k end-idx)
+      (dolist (m (ibuffer--extract-mode-filters (cdar g)))
+        (unless (gethash m mode-to-idx)
+          (puthash m k mode-to-idx)))
+      (setq g (cdr g)
+            k (1+ k)))
+    (dolist (bufmark bmarklist)
+      (let ((idx (gethash (buffer-local-value 'major-mode (car bufmark))
+                          mode-to-idx)))
+        (if idx
+            (push bufmark (aref vec idx))
+          (push bufmark lamers))))
+    (setq k start-idx)
+    (while (< k end-idx)
+      (when (aref vec k)
+        (aset vec k (nreverse (aref vec k))))
+      (setq k (1+ k)))
+    (nreverse lamers)))
+
 (defun ibuffer-generate-filter-groups (bmarklist &optional noempty nodefault)
-  (let ((filter-group-alist (if nodefault
-				ibuffer-filter-groups
-			      (append ibuffer-filter-groups
-				      (list (cons "Default" nil))))))
-    ;; (dolist (hidden ibuffer-hidden-filter-groups)
-    ;;   (setq filter-group-alist (ibuffer-remove-alist
-    ;;     			   hidden filter-group-alist)))
-    (let ((vec (make-vector (length filter-group-alist) nil))
-	  (i 0))
-      (dolist (filtergroup filter-group-alist)
-	(let ((filterset (cdr filtergroup)))
-          (let* ((res (seq-group-by (lambda (bufmark)
-                                      (ibuffer-included-in-filters-p (car bufmark)
-                                                                     filterset))
-                                    bmarklist))
-                 (hip-crowd (cdr (assq t res)))
-                 (lamers (cdr (assq nil res))))
-	    (aset vec i hip-crowd)
-            (incf i)
-	    (setq bmarklist lamers))))
-      (let (ret)
-	(dotimes (j i)
-	  (let ((bufs (aref vec j)))
-	    (unless (and noempty (null bufs))
-	      (push (cons (car (nth j filter-group-alist))
-			  bufs)
-		    ret))))
-        ret))))
+  (let* ((filter-group-alist (if nodefault
+                                 ibuffer-filter-groups
+                               (append ibuffer-filter-groups
+                                       (list (cons "Default" nil)))))
+         (vec (make-vector (length filter-group-alist) nil))
+         (std-modes (ibuffer--standard-mode-filters-p))
+         (rest filter-group-alist)
+         (i 0))
+    (while (and rest bmarklist)
+      (let ((run 0)
+            (scan rest))
+        (when std-modes
+          (while (and scan (ibuffer--extract-mode-filters (cdar scan)))
+            (setq run (1+ run)
+                  scan (cdr scan))))
+        (if (>= run 3)
+            (progn
+              (setq bmarklist
+                    (ibuffer--partition-mode-batch bmarklist vec i run rest))
+              (setq i (+ i run)
+                    rest scan))
+          (let ((filterset (cdar rest)))
+            (if (null filterset)
+                (progn
+                  (aset vec i bmarklist)
+                  (setq bmarklist nil))
+              (let (hip lamers)
+                (dolist (bufmark bmarklist)
+                  (if (ibuffer-included-in-filters-p (car bufmark) filterset)
+                      (push bufmark hip)
+                    (push bufmark lamers)))
+                (aset vec i (nreverse hip))
+                (setq bmarklist (nreverse lamers)))))
+          (setq i (1+ i)
+                rest (cdr rest)))))
+    (let ((j 0)
+          ret)
+      (dolist (fg filter-group-alist)
+        (let ((bufs (aref vec j)))
+          (unless (and noempty (null bufs))
+            (push (cons (car fg) bufs) ret)))
+        (setq j (1+ j)))
+      ret)))
 
 ;;;###autoload
 (defun ibuffer-filters-to-filter-group (name)
@@ -777,16 +844,16 @@ specification, with the same structure as an element of the list
   "Set the current filter groups to filter by mode."
   (interactive)
   (setq ibuffer-filter-groups
-        (mapcar (lambda (mode)
-                  (cons (format "%s" mode) `((mode . ,mode))))
-                (let ((modes
-                       (seq-uniq
-                        (mapcar (lambda (buf)
-				  (buffer-local-value 'major-mode buf))
-                                (buffer-list)))))
-                  (if ibuffer-view-ibuffer
-		      modes
-		    (delq 'ibuffer-mode modes)))))
+        (let ((seen (make-hash-table :test #'eq))
+              groups)
+          (dolist (buf (buffer-list))
+            (let ((mode (buffer-local-value 'major-mode buf)))
+              (unless (or (gethash mode seen)
+                          (and (not ibuffer-view-ibuffer)
+                               (eq mode 'ibuffer-mode)))
+                (puthash mode t seen)
+                (push (cons (format "%s" mode) `((mode . ,mode))) groups))))
+          (nreverse groups)))
   (ibuffer-update nil t))
 
 ;;;###autoload
@@ -1249,6 +1316,11 @@ currently used by buffers."
               (ibuffer-list-buffer-modes) nil t nil nil default)))
    :accept-list t)
   (eq qualifier (buffer-local-value 'major-mode buf)))
+
+(setq ibuffer--default-used-mode-filter-fn
+      (nth 2 (assq 'used-mode ibuffer-filtering-alist))
+      ibuffer--default-mode-filter-fn
+      (nth 2 (assq 'mode ibuffer-filtering-alist)))
 
 ;;;###autoload (autoload 'ibuffer-filter-by-derived-mode "ibuf-ext")
 (define-ibuffer-filter derived-mode

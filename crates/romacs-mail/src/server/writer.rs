@@ -4,7 +4,7 @@ use super::{Reply, SearchCmd, SharedState, TagCmd, WriteCmd, rescan};
 use crate::db::index::index_sent_file;
 use crate::db::schema::save_config;
 use crate::db::search::{drop_search_result, execute_search};
-use crate::db::tag::apply_tags_shown;
+use crate::db::tag::{TagEdit, apply_tags_with_index};
 use crate::model::{MailConfig, MailError};
 use crate::sync::store::{CommitOutcome, SyncCommit, apply_commit_with_partial};
 use crossbeam_channel::{Receiver, RecvTimeoutError};
@@ -121,16 +121,18 @@ impl Writer {
     }
 
     fn tag(&mut self, cmd: &TagCmd) {
-        let readonly = self.shared.config.lock().is_ok_and(|c| c.readonly);
-        let result = apply_tags_shown(
+        let edit = TagEdit {
+            query: &cmd.query,
+            shown: cmd.shown,
+            add: &cmd.add,
+            remove: &cmd.remove,
+            clock: cmd.clock,
+            readonly: self.shared.config.lock().is_ok_and(|c| c.readonly),
+        };
+        let result = apply_tags_with_index(
             &mut self.conn,
-            &cmd.query,
-            cmd.shown,
-            &cmd.add,
-            &cmd.remove,
-            cmd.clock.now,
-            cmd.clock.utc_offset,
-            readonly,
+            self.shared.fast_index.read().ok().as_deref(),
+            &edit,
         );
         match result {
             Ok(tags) => {

@@ -437,7 +437,7 @@ impl Vm {
         };
         let (begv, mut start) = line_start(self, at)?;
         while start > begv && self.hides_newline(window, buffer, start - 1)? {
-            let run = self.hidden_run_start(buffer, start - 1)?;
+            let run = self.hidden_run_start(window, buffer, start - 1, begv)?;
             start = line_start(self, run)?.1;
             self.native_poll_text()?;
         }
@@ -451,16 +451,37 @@ impl Vm {
         Ok(crate::prim::Leaf::new(self).invisible_kind(property).map_err(crate::watchers::fault_text)? != 0)
     }
 
-    fn hidden_run_start(&mut self, buffer: Value, at: usize) -> Result<usize> {
-        let (after, begv) = {
-            let b = self.shown_text(buffer)?;
-            let pos = |byte: usize| Value::integer(i64::try_from(b.char_of_byte(ByteOffset(byte))?.0).unwrap_or(i64::MAX).saturating_add(1));
-            (pos(at + 1)?, pos(b.accessible().start.0)?)
-        };
+    fn hidden_run_start(&mut self, window: Value, buffer: Value, at: usize, begv: usize) -> Result<usize> {
+        let saved = self.replace_buffer_cell(buffer);
+        let out = self.hidden_run_start_in(window, buffer, at, begv);
+        self.set_buffer_cell(saved);
+        out
+    }
+
+    fn hidden_run_start_in(&mut self, window: Value, buffer: Value, at: usize, begv: usize) -> Result<usize> {
         let invisible = self.known_symbol(Known::Invisible);
-        let found = self.previous_single_char_property_change_values(after, invisible, buffer, begv).map_err(crate::watchers::fault_text)?;
-        let found = usize::try_from(found.integer_value().unwrap_or(1).saturating_sub(1)).unwrap_or(0);
-        Ok(self.shown_text(buffer)?.byte_of_char(CharOffset(found))?.0)
+        let initial = self.char_property_at_byte(buffer, at, invisible, Some(window))?.0;
+        let (start, floor) = match self.object_if(buffer) {
+            Some(crate::data::Object::Buffer(_)) => (ByteOffset(at + 1), ByteOffset(begv)),
+            Some(crate::data::Object::ByteBuffer(_)) => {
+                let shown = self.shown_text(buffer)?;
+                (ByteOffset(shown.char_of_byte(ByteOffset(at + 1))?.0), ByteOffset(shown.char_of_byte(ByteOffset(begv))?.0))
+            }
+            _ => return Err("buffer required".into()),
+        };
+        let found = self.previous_value_change_with(
+            (buffer, invisible, initial),
+            (start, floor),
+            Some(window),
+            Self::native_poll_text,
+            std::convert::identity,
+        )?;
+        let Some(byte) = found else { return Ok(begv) };
+        match self.object_if(buffer) {
+            Some(crate::data::Object::Buffer(_)) => Ok(byte.0),
+            Some(crate::data::Object::ByteBuffer(_)) => Ok(self.shown_text(buffer)?.byte_of_char(CharOffset(byte.0))?.0),
+            _ => Err("buffer required".into()),
+        }
     }
 
     fn hidden_run_end(&mut self, window: Value, buffer: Value, at: usize, zv: usize) -> Result<usize> {
@@ -614,5 +635,34 @@ mod tests {
         // Ends right after the first visible line in part2 (part2\n), NOT at zv.
         let expected = "line-0\n".len() + 20 * "part1\n".len() + "part2\n".len();
         assert_eq!(end, expected);
+    }
+
+    #[test]
+    fn visible_line_start_respects_window_scoped_invisible_overlays() {
+        let mut vm = Vm::new();
+        vm.eval_source(r#"(let ((buf (get-buffer-create " *motion-win-ov-start*"))
+                                (other (minibuffer-window)))
+            (set-window-buffer (selected-window) buf)
+            (set-buffer buf)
+            (insert "line-0\n")
+            (let ((p1 (1- (point))))
+              (dotimes (_ 10) (insert "part1\n"))
+              (let ((mid (1- (point))))
+                (dotimes (_ 10) (insert "part2\n"))
+                (let ((end (point))
+                      (ov-other (make-overlay p1 (point)))
+                      (ov-mine (make-overlay mid (point))))
+                  (overlay-put ov-other 'invisible t)
+                  (overlay-put ov-other 'window other)
+                  (overlay-put ov-mine 'invisible t)
+                  (overlay-put ov-mine 'window (selected-window))
+                  (insert "tail\n")))))"#).unwrap();
+        let (win, buf) = (vm.selected_window_value().unwrap(), vm.buffer_cell());
+        let tail_start = "line-0\n".len() + 10 * "part1\n".len() + 10 * "part2\n".len();
+        let start = vm.visible_line_start(win, buf, tail_start).unwrap();
+        // Only part2's newlines (starting at the last part1 newline) are hidden in `win`,
+        // so visible_line_start stops at the start of the last line of part1, NOT at 0.
+        let expected = "line-0\n".len() + 9 * "part1\n".len();
+        assert_eq!(start, expected);
     }
 }

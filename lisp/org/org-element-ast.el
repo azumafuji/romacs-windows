@@ -891,6 +891,7 @@ Nil values returned from FUN do not appear in the results."
 	   (no-recursion (if (listp no-recursion) no-recursion
 			   (list no-recursion)))
            (fun (if (functionp fun) fun `(lambda (node) ,fun)))
+           (ignore-ht (and (hash-table-p ignore) ignore))
 	   --acc)
       (letrec ((--walk-tree
 	        (lambda (--data)
@@ -902,7 +903,10 @@ Nil values returned from FUN do not appear in the results."
 		     ((not --data))
                      ((not --type))
 		     ;; Ignored node in an export context.
-		     ((and ignore (memq --data ignore)))
+		     ((and ignore
+                           (if ignore-ht
+                               (gethash --data ignore-ht)
+                             (memq --data ignore))))
 		     ;; List of elements or objects.
 		     ((eq --type 'anonymous)
                       (mapc --walk-tree (org-element-contents --data)))

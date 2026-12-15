@@ -68,9 +68,17 @@ impl Vm {
     /// the text, together with that overlay or nil. A multibyte buffer is
     /// read at BYTE, with no position converted.
     pub(crate) fn char_property_at_byte(&self, buffer: Value, byte: usize, property: Value, window: Option<Value>) -> Result<(Value, Value)> {
+        self.char_property_at_byte_masked(buffer, byte, property, window, None)
+    }
+
+    /// Reuse a walk's overlay mask across its property lookups.
+    pub(super) fn char_property_at_byte_masked(
+        &self, buffer: Value, byte: usize, property: Value, window: Option<Value>, mask: Option<u64>,
+    ) -> Result<(Value, Value)> {
+        let mask = mask.unwrap_or_else(|| self.overlay_query_mask_for(buffer, property));
         let buffer = self.text(buffer)?;
         let text = buffer.overlay_text().ok_or("unibyte buffer not mirrored")?;
-        let hit = self.overlay_hit(text, Query::At(byte), |overlay, _| {
+        let hit = self.overlay_hit(text, Query::At(byte), mask, |overlay, _| {
             if window.is_some_and(|w| !self.overlay_applies_to(overlay, w)) { return Ok(Value::NIL); }
             self.overlay_get(overlay, property)
         })?;
@@ -83,11 +91,12 @@ impl Vm {
     /// The highest non-nil value and the overlay that supplied it. Reuse
     /// the bounds from the tree for both character and insertion queries.
     fn overlay_hit(
-        &self, text: &AnnotatedBuffer, query: Query,
+        &self, text: &AnnotatedBuffer, query: Query, mask: u64,
         mut read: impl FnMut(Value, &Range<usize>) -> Result<Value>,
     ) -> Result<Option<(Value, Value)>> {
+        if mask == 0 { return Ok(None); }
         let mut having = Vec::new();
-        text.visit_owned(query, |overlay, span| {
+        text.visit_owned_masked(query, mask, |overlay, span| {
             let value = read(overlay, &span)?;
             if value != Value::NIL {
                 having.push((self.overlay_item_in(overlay, span.start, span.end)?, value));
@@ -105,9 +114,10 @@ impl Vm {
     /// then signals as it would have).
     pub(crate) fn char_property_absent(&self, buffer: Value, property: Value, bytes: std::ops::Range<usize>) -> bool {
         let Ok(Object::Buffer(b)) = self.object(buffer) else { return false };
-        if !b.overlay_values.is_empty() {
+        let mask = self.overlay_query_mask_for(buffer, property);
+        if mask != 0 {
             let mut present = false;
-            let visit = b.visit_owned(Query::IncludingEnd(bytes.clone()), |overlay, _| {
+            let visit = b.visit_owned_masked(Query::IncludingEnd(bytes.clone()), mask, |overlay, _| {
                 if !present { present = self.overlay_get(overlay, property)? != Value::NIL; }
                 Ok(())
             });
@@ -168,7 +178,7 @@ impl Vm {
         let byte = |n| text.byte_of_char(CharOffset::clipped(n, text.len_chars())).map(|b| b.0).map_err(Fault::Error);
         let at = byte(pos)?;
         let range = byte(pos - 1)?..byte(pos + 1)?;
-        let hit = self.overlay_hit(text, Query::In(range), |overlay, span| {
+        let hit = self.overlay_hit(text, Query::In(range), u64::MAX, |overlay, span| {
             let o = self.overlay(overlay)?;
             Ok(if o.covers_insertion(span, at) { o.own(property) } else { Value::NIL })
         }).map_err(Fault::Error)?;

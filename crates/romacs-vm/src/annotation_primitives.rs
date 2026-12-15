@@ -3,6 +3,8 @@
 mod changes;
 mod keys;
 mod markers;
+#[path = "overlay_mask.rs"]
+mod overlay_mask;
 mod overlays;
 mod properties;
 mod runs;
@@ -169,6 +171,7 @@ impl Vm {
             unreachable!()
         };
         o.put(args[1], args[2]);
+        self.sync_overlay_prop_mask(x)?;
         if changed { self.overlay_changed(x)?; }
         if self.overlay(x)?.buffer != Value::NIL
             && args[2] != Value::NIL

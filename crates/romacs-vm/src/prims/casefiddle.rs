@@ -58,14 +58,31 @@ fn casify_edit(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
     let overlays = super::insdel::found_overlays(cx, before);
     let (start, end) = (saved[0].integer_value().expect("start"), saved[1].integer_value().expect("end"));
     let word = saved[4];
-    let Some((first, last, added)) = cx.casify_region_edit(start, end, region_case(saved[2]), saved[3] != Value::NIL)? else {
-        return word_done(cx, word, end);
+    let (change, deferred) = cx.casify_region_edit(start, end, region_case(saved[2]), saved[3] != Value::NIL)?;
+    let Some((first, last, added)) = change else {
+        return match deferred {
+            Some(fault) => Err(fault),
+            None => word_done(cx, word, end),
+        };
     };
     let new_end = end + added;
-    if !cx.after_change_runs(overlays != Value::NIL, false)? { return word_done(cx, word, new_end); }
+    if !cx.after_change_runs(overlays != Value::NIL, false)? {
+        return match deferred {
+            Some(fault) => Err(fault),
+            None => word_done(cx, word, new_end),
+        };
+    }
     let buffer = cx.current_buffer()?;
     let args = vec![buffer, Value::expect_fixnum(first), Value::expect_fixnum(last), Value::expect_fixnum(last - first - added), Value::NIL, Value::NIL, overlays];
+    if let Some(fault) = deferred {
+        let saved = cx.save_deferred_fault(fault);
+        return Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: casified_interrupted, saved });
+    }
     Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: casified, saved: vec![word, Value::expect_fixnum(new_end)] })
+}
+
+fn casified_interrupted(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    Err(cx.restore_deferred_fault(saved))
 }
 
 fn casified(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
@@ -130,6 +147,7 @@ fn capitalize_word(cx, arg: Value) -> Next { casify_word(cx, Value::expect_fixnu
 
 #[cfg(test)]
 mod tests {
+    use super::{Fault, Leaf, Next, Step, Value};
     use crate::Vm;
 
     fn check(source: &str, expected: &str) {
@@ -261,5 +279,162 @@ mod tests {
             "(let ((u (char-table-extra-slot (current-case-table) 0))) (aset u 97 4194304) (condition-case e (upcase \"a\") (wrong-type-argument e)))",
             "(wrong-type-argument characterp 4194304)",
         );
+    }
+
+    const REGION_EDITS: &str =
+            "(list
+               ;; Multibyte expansion: props, markers, point, undo records
+               (with-temp-buffer
+                 (setq buffer-undo-list nil)
+                 (insert (propertize \"a\" 'p 1) (propertize \"ß\" 'p 2) (propertize \"İ\" 'p 3) (propertize \"ı\" 'p 4) (propertize \"ﬁ\" 'p 5))
+                 (let ((m1 (copy-marker 2 nil))
+                       (m2 (copy-marker 3 nil))
+                       (m3 (copy-marker 5 t)))
+                   (goto-char 3)
+                   (setq buffer-undo-list nil)
+                   (upcase-region 1 6)
+                   (list (buffer-string) (point)
+                         (marker-position m1) (marker-position m2) (marker-position m3)
+                         (get-text-property 1 'p) (get-text-property 2 'p)
+                         (get-text-property 3 'p) (get-text-property 5 'p)
+                         (get-text-property 6 'p) (get-text-property 7 'p)
+                         (car buffer-undo-list) (car (cdr buffer-undo-list)))))
+               ;; Overlays spanning expanding chars
+               (with-temp-buffer
+                 (insert \"aßb\")
+                 (let ((ov (make-overlay 2 3)))
+                   (upcase-region 1 4)
+                   (list (buffer-string) (overlay-start ov) (overlay-end ov))))
+               ;; Narrowed buffer
+               (with-temp-buffer
+                 (insert \"xxaßbyy\")
+                 (narrow-to-region 3 6)
+                 (upcase-region (point-min) (point-max))
+                 (let ((narrowed (list (point-min) (point-max) (buffer-string))))
+                   (widen)
+                   (list narrowed (buffer-string))))
+               ;; Unibyte buffer batched overwrite + undo record
+               (with-temp-buffer
+                 (set-buffer-multibyte nil)
+                 (insert \"abc 123 def\")
+                 (setq buffer-undo-list nil)
+                 (upcase-region 1 12)
+                 (let ((up (buffer-string))
+                       (u1 (car buffer-undo-list))
+                       (u2 (car (cdr buffer-undo-list))))
+                   (capitalize-region 1 12)
+                   (list up (buffer-string) u1 u2))))";
+
+    #[test]
+    fn batched_casing_markers_props_overlays_indirect_narrow_unibyte_and_undo() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        let got = vm.eval_source_raw(REGION_EDITS).unwrap();
+        assert_eq!(
+            vm.display(got).unwrap(),
+            "((\"ASSİIFI\" 4 2 4 6 1 2 2 4 5 5 (1 . 8) (\"aßİıﬁ\" . 1)) (\"ASSB\" 2 4) ((3 7 \"ASSB\") \"xxASSByy\") (\"ABC 123 DEF\" \"Abc 123 Def\" (1 . 12) (\"abc 123 def\" . -1)))"
+        );
+    }
+
+    fn check_indirect_casing(vm: &mut Vm) {
+        let got = vm.eval_source_raw(
+            "(let* ((b1 (get-buffer-create \"case-base\"))
+                    (b2 (make-indirect-buffer b1 \"case-ind\")))
+               (with-current-buffer b1
+                 (erase-buffer)
+                 (insert \"aßbİc\")
+                 (goto-char 4))
+               (with-current-buffer b2
+                 (goto-char 4)
+                 (upcase-region 1 6)
+                 (list (buffer-string) (point)
+                       (with-current-buffer b1 (list (buffer-string) (point))))))",
+        ).unwrap();
+        assert_eq!(vm.display(got).unwrap(), "(\"ASSBİC\" 5 (\"ASSBİC\" 5))");
+    }
+
+    fn prepare_case_quit(vm: &mut Vm) {
+        vm.eval_source_raw(
+            "(let* ((b1 (get-buffer-create \"case-quit\"))
+                    (b2 (make-indirect-buffer b1 \"case-quit-ind\")))
+               (set-buffer b1)
+               (erase-buffer)
+               (insert \"a\")
+               (setq after-change-functions (list (lambda (_ _ _) nil)))
+               (upcase-region 1 2)
+               (erase-buffer)
+               (insert (make-string 600 ?ß))
+               (make-overlay 1 10)
+               (setq case-quit-log nil)
+               (setq after-change-functions
+                     (list (lambda (b e l) (setq case-quit-log (cons (list b e l) case-quit-log)))))
+               (setq buffer-undo-list nil))",
+        ).unwrap();
+    }
+
+    fn prepare_case_throw(vm: &mut Vm) {
+        vm.eval_source_raw(
+            "(progn
+               (set-buffer \"case-quit\")
+               (erase-buffer)
+               (insert (make-string 600 ?ß))
+               (make-overlay 1 10)
+               (setq case-quit-log nil)
+               (setq after-change-functions
+                     (list (lambda (b e l) (setq case-quit-log (cons (list b e l) case-quit-log)))))
+               (setq throw-on-input t))",
+        ).unwrap();
+    }
+
+    // Resume the production primitive through the real after-change hook.
+    fn interrupt_case(
+        vm: &mut Vm,
+        signal: &crate::QuitSignal,
+        entry: fn(&mut Leaf<'_>, &[Value]) -> Next,
+    ) -> Next {
+        let args = [Value::expect_fixnum(1), Value::expect_fixnum(601)];
+        assert!(signal.interrupt());
+        let Ok(Step::Call { f, args: hook_args, then, saved }) = entry(&mut Leaf::new(vm), &args) else {
+            panic!("expected romacs--after-change Step::Call on interrupted casing");
+        };
+        assert!(vm.mutator.propagated_escape.is_none());
+        let list = hook_args.iter().rev().fold(Value::NIL, |tail, &v| Leaf::new(vm).cons(v, tail));
+        let function = vm.slot("case-quit--f");
+        let arguments = vm.slot("case-quit--a");
+        vm.assign_variable(function, f).unwrap();
+        vm.assign_variable(arguments, list).unwrap();
+        let hook_res = vm.eval_source_raw("(apply case-quit--f case-quit--a)").unwrap();
+        then(&mut Leaf::new(vm), hook_res, &saved)
+    }
+
+    #[test]
+    fn batched_casing_indirect_buffer_and_quit_safety() {
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        check_indirect_casing(&mut vm);
+        prepare_case_quit(&mut vm);
+        let signal = std::sync::Arc::new(crate::QuitSignal::new());
+        vm.share_quit_signal(signal.clone());
+        vm.enter_busy();
+        let subr = vm.eval_source_raw("(symbol-function 'upcase-region)").unwrap();
+        let desc = crate::prim::generated(subr).expect("upcase-region primitive");
+        let crate::prim::Body::Call(entry) = desc.body else { panic!("expected Call body") };
+        let resumed = interrupt_case(&mut vm, &signal, entry);
+        assert!(matches!(resumed, Err(Fault::Signal(sym, _)) if sym == vm.intern("quit")));
+        let after = vm.eval_source_raw(
+            "(list (buffer-size) (car buffer-undo-list) case-quit-log
+                   (with-current-buffer \"case-quit-ind\" (buffer-size)))",
+        ).unwrap();
+        assert_eq!(vm.display(after).unwrap(), "(856 (1 . 857) ((1 513 256)) 856)");
+
+        prepare_case_throw(&mut vm);
+        let resumed = interrupt_case(&mut vm, &signal, entry);
+        assert!(matches!(resumed, Err(Fault::Escape)));
+        assert!(matches!(
+            vm.mutator.propagated_escape.take(),
+            Some(crate::threaded::Escape::Throw(tag, val)) if tag == Value::TRUE && val == Value::TRUE
+        ));
+        let log = vm.eval_source_raw("(prog1 case-quit-log (setq throw-on-input nil))").unwrap();
+        assert_eq!(vm.display(log).unwrap(), "((1 513 256))");
     }
 }

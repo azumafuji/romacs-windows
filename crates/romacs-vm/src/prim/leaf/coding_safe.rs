@@ -19,17 +19,62 @@ impl BufferRange<'_> {
     }
 }
 
-/// Text a primitive scans: internal bytes, their character count, and
-/// whether they are multibyte.
-pub(crate) struct TextSpan { pub bytes: Vec<u8>, pub chars: usize, pub multibyte: bool }
+/// Deduplicated binary DAG of translation char-tables (avoids exponential
+/// expansion on shared sublists like 26-deep `(list xs xs)`).
+pub(crate) enum DagNode {
+    Table(Value),
+    Pair(usize, usize),
+}
 
-impl TextSpan {
-    /// Only ASCII: what needs no encoding and has only the ascii charset.
-    pub(crate) fn ascii(&self) -> bool { if self.multibyte { self.chars == self.bytes.len() } else { self.bytes.is_ascii() } }
-    pub(crate) fn view(&self) -> crate::lstring::StrView<'_> {
-        crate::lstring::StrView { bytes: &self.bytes, chars: self.chars, multibyte: self.multibyte }
+pub(crate) struct TranslationDag {
+    pub(crate) nodes: Vec<DagNode>,
+    pub(crate) shared: Vec<bool>,
+    pub(crate) root: Option<usize>,
+}
+
+impl TranslationDag {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.root.is_none()
     }
 }
+
+fn push_dag_table(
+    nodes: &mut Vec<DagNode>,
+    refs: &mut Vec<u8>,
+    val: Value,
+) -> std::result::Result<usize, Fault> {
+    nodes.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+    refs.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+    let id = nodes.len();
+    nodes.push(DagNode::Table(val));
+    refs.push(0);
+    Ok(id)
+}
+
+fn combine_dag_children(
+    nodes: &mut Vec<DagNode>,
+    refs: &mut Vec<u8>,
+    head: Option<usize>,
+    tail: Option<usize>,
+) -> std::result::Result<Option<usize>, Fault> {
+    match (head, tail) {
+        (Some(a), Some(b)) => {
+            nodes.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+            refs.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+            refs[a] = refs[a].saturating_add(1);
+            refs[b] = refs[b].saturating_add(1);
+            let id = nodes.len();
+            nodes.push(DagNode::Pair(a, b));
+            refs.push(0);
+            Ok(Some(id))
+        }
+        (Some(a), None) | (None, Some(a)) => Ok(Some(a)),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Text a primitive scans: internal bytes and whether they are multibyte.
+pub(crate) struct TextSpan { pub bytes: Vec<u8>, pub multibyte: bool }
 
 impl Leaf<'_> {
     /// `get_translation_table` (ATTRS, true) as `translate_char` applies it: its
@@ -59,33 +104,153 @@ impl Leaf<'_> {
             if self.kind(standard) == Kind::CharTable { tables.push(standard); }
         }
         let mut out = Vec::new();
-        let mut seen = HashSet::default();
-        for table in tables { self.translation_char_tables(table, &mut seen, &mut out)?; }
+        for table in tables { self.translation_char_tables(table, &mut out)?; }
         Ok(out)
     }
-    /// `translate_char`'s walk: a char-table, or the tables of each element
-    /// of a list; anything else translates nothing.
-    pub(crate) fn translation_char_tables(&self, table: Value, seen: &mut HashSet<u64>, out: &mut Vec<Value>) -> std::result::Result<(), Fault> {
-        if self.kind(table) == Kind::CharTable { out.push(table); return Ok(()); }
-        let mut tail = table;
-        while let Some((car, cdr)) = self.pair(tail) {
-            if !seen.insert(tail.0) { return Err(Fault::Circular(table)); }
-            self.translation_char_tables(car, seen, out)?;
-            tail = cdr;
+    /// Build a deduplicated DAG of translation char-tables from TABLE.
+    /// O(unique cons cells) memory & time, iterative with active-path cycle
+    /// detection so shared DAGs never explode exponentially while true cycles
+    /// still signal `circular-list`.
+    pub(crate) fn translation_dag(&mut self, table: Value) -> std::result::Result<TranslationDag, Fault> {
+        enum Frame { Enter(Value), Exit(u64, bool) }
+        if self.kind(table) == Kind::CharTable {
+            return Ok(TranslationDag { nodes: vec![DagNode::Table(table)], shared: vec![false], root: Some(0) });
         }
-        Ok(())
+        if self.pair(table).is_none() {
+            return Ok(TranslationDag { nodes: Vec::new(), shared: Vec::new(), root: None });
+        }
+        let (mut nodes, mut refs) = (Vec::new(), Vec::new());
+        let mut stack = vec![Frame::Enter(table)];
+        let mut results: Vec<Option<usize>> = Vec::new();
+        let mut active: HashSet<u64> = HashSet::default();
+        let mut built: crate::HashMap<u64, Option<usize>> = crate::HashMap::default();
+        let mut steps = super::quit_poll::Steps::default();
+        while let Some(frame) = stack.pop() {
+            if steps.tick() { self.native_poll()?; }
+            match frame {
+                Frame::Enter(val) => {
+                    if self.kind(val) == Kind::CharTable {
+                        results.push(Some(push_dag_table(&mut nodes, &mut refs, val)?));
+                    } else if let Some((car, cdr)) = self.pair(val) {
+                        if let Some(&cached) = built.get(&val.0) {
+                            results.push(cached);
+                        } else if !active.insert(val.0) {
+                            return Err(Fault::Circular(table));
+                        } else {
+                            let has_cdr = self.pair(cdr).is_some();
+                            stack.try_reserve(3).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+                            stack.push(Frame::Exit(val.0, has_cdr));
+                            if has_cdr { stack.push(Frame::Enter(cdr)); }
+                            stack.push(Frame::Enter(car));
+                        }
+                    } else {
+                        results.push(None);
+                    }
+                }
+                Frame::Exit(cell, has_cdr) => {
+                    active.remove(&cell);
+                    let tail = if has_cdr { results.pop().flatten() } else { None };
+                    let head = results.pop().flatten();
+                    let combined = combine_dag_children(&mut nodes, &mut refs, head, tail)?;
+                    built.insert(cell, combined);
+                    results.push(combined);
+                }
+            }
+        }
+        let shared = refs.into_iter().map(|r| r > 1).collect();
+        Ok(TranslationDag { nodes, shared, root: results.pop().flatten() })
     }
-    pub(super) fn coding_translated_char(&self, tables: &[Value], mut c: u32) -> Result<u32, Fault> {
-        for &table in tables {
-            let to = self.vm.char_table_get(table, c as usize).map_err(Fault::Error)?;
-            if let Some(to) = charset_character(to) { c = to; }
+
+    /// Apply a deduplicated [`TranslationDag`] to character `c` iteratively
+    /// with per-character shared-node memoization (`O(shared nodes)`) and quit polling.
+    pub(crate) fn apply_translation_dag(
+        &mut self,
+        dag: &TranslationDag,
+        memo: &mut crate::HashMap<(usize, u32), u32>,
+        mut c: u32,
+    ) -> std::result::Result<u32, Fault> {
+        enum Eval { Enter(usize), Leave(usize, u32) }
+        let Some(root) = dag.root else { return Ok(c) };
+        if let DagNode::Table(tbl) = dag.nodes[root] {
+            return self.translate_one_table(tbl, c);
+        }
+        memo.clear();
+        let mut stack = vec![Eval::Enter(root)];
+        let mut steps = super::quit_poll::Steps::default();
+        while let Some(frame) = stack.pop() {
+            if steps.tick() { self.native_poll()?; }
+            match frame {
+                Eval::Leave(node, orig) => {
+                    memo.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+                    memo.insert((node, orig), c);
+                }
+                Eval::Enter(node) => {
+                    let is_shared = dag.shared[node];
+                    if is_shared && let Some(&mapped) = memo.get(&(node, c)) {
+                        c = mapped;
+                        continue;
+                    }
+                    match dag.nodes[node] {
+                        DagNode::Table(tbl) => {
+                            let next = self.translate_one_table(tbl, c)?;
+                            if is_shared {
+                                memo.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+                                memo.insert((node, c), next);
+                            }
+                            c = next;
+                        }
+                        DagNode::Pair(a, b) => {
+                            stack.try_reserve(3).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+                            if is_shared { stack.push(Eval::Leave(node, c)); }
+                            stack.push(Eval::Enter(b));
+                            stack.push(Eval::Enter(a));
+                        }
+                    }
+                }
+            }
         }
         Ok(c)
     }
 
+    fn translate_one_table(&self, table: Value, c: u32) -> std::result::Result<u32, Fault> {
+        let to = self.vm.char_table_get(table, c as usize).map_err(Fault::Error)?;
+        Ok(charset_character(to).unwrap_or(c))
+    }
+
+    /// `translate_char`'s walk: a char-table, or the tables of each element
+    /// of a list; anything else translates nothing. Iterative with active-path
+    /// cycle detection so shared DAG sublists like `(list xs xs)` apply `xs`
+    /// twice (matching GNU) while true cycles signal `circular-list`.
+    pub(crate) fn translation_char_tables(&mut self, table: Value, out: &mut Vec<Value>) -> std::result::Result<(), Fault> {
+        enum Frame { Visit(Value), Leave(u64) }
+        let mut stack = vec![Frame::Visit(table)];
+        let mut active = HashSet::default();
+        let mut steps = super::quit_poll::Steps::default();
+        while let Some(frame) = stack.pop() {
+            if steps.tick() { self.native_poll()?; }
+            match frame {
+                Frame::Leave(cell) => { active.remove(&cell); }
+                Frame::Visit(val) => {
+                    if self.kind(val) == Kind::CharTable {
+                        out.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+                        out.push(val);
+                        continue;
+                    }
+                    let Some((car, cdr)) = self.pair(val) else { continue };
+                    if !active.insert(val.0) { return Err(Fault::Circular(table)); }
+                    stack.try_reserve(3).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+                    stack.push(Frame::Leave(val.0));
+                    if self.pair(cdr).is_some() { stack.push(Frame::Visit(cdr)); }
+                    stack.push(Frame::Visit(car));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// `char_encodable_p`: some charset of the coding system encodes C after translation.
     fn coding_encodable(&mut self, charsets: &[usize], tables: &[Value], c: u32) -> Result<bool, Fault> {
-        let c = self.coding_translated_char(tables, c)?;
+        let c = tables.iter().try_fold(c, |c, &table| self.translate_one_table(table, c))?;
         Ok(self.charset_code_in_list(charsets, c)?.is_some())
     }
 
@@ -94,12 +259,11 @@ impl Leaf<'_> {
     /// (`validate_region`'s order).
     pub(crate) fn text_span(&mut self, start: Value, end: Value, swap: bool) -> std::result::Result<TextSpan, Fault> {
         if let Some(view) = self.vm.str_view(start) {
-            return Ok(TextSpan { bytes: view.bytes().to_vec(), chars: view.chars, multibyte: view.multibyte });
+            return Ok(TextSpan { bytes: view.bytes().to_vec(), multibyte: view.multibyte });
         }
         let span = self.buffer_byte_range(start, end, swap)?;
         Ok(TextSpan {
             bytes: span.text.internal_bytes(span.bytes).map_err(Fault::Error)?.into_owned(),
-            chars: span.chars.len(),
             multibyte: span.text.multibyte(),
         })
     }

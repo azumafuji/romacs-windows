@@ -8,6 +8,7 @@ use crate::db::bitset::Bitset;
 use crate::model::MailError;
 use rusqlite::Connection;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::OnceLock;
 
 /// Interned named bitsets with a reverse per-message membership index so
 /// clearing one message touches only its own sets, not every name in the DB.
@@ -67,6 +68,8 @@ pub struct FastIndex {
     msg_excl: Vec<u8>,
     msg_date: Vec<i64>,
     live: Bitset,
+    excl_sets: [Bitset; 3],
+    by_date: OnceLock<Vec<(i64, u32)>>,
     thread_msgs: Vec<Vec<u32>>,
     tags: NamedSets,
     folders: NamedSets,
@@ -118,13 +121,18 @@ impl FastIndex {
             self.msg_date.resize(i + 1, 0);
         }
         let new_t = u32::try_from(thread).unwrap_or(0);
+        let new_excl = u8::try_from(excl).unwrap_or(0);
         let was_live = self.live.contains(i);
         let old_t = self.msg_thread[i];
+        let old_excl = if was_live { self.msg_excl[i] } else { 0 };
         if was_live && old_t != new_t {
             self.detach_from_thread(old_t as usize, msg_u32);
         }
         self.msg_thread[i] = new_t;
-        self.msg_excl[i] = u8::try_from(excl).unwrap_or(0);
+        self.msg_excl[i] = new_excl;
+        if old_excl != new_excl {
+            self.update_excl_bits(i, old_excl, new_excl);
+        }
         self.msg_date[i] = date;
         self.live.insert(i);
         if !was_live || old_t != new_t {
@@ -133,6 +141,20 @@ impl FastIndex {
                 self.thread_msgs.resize_with(t_idx + 1, Vec::new);
             }
             self.thread_msgs[t_idx].push(msg_u32);
+        }
+    }
+
+    fn update_excl_bits(&mut self, i: usize, old: u8, new: u8) {
+        let diff = old ^ new;
+        for bit in 0..3 {
+            let flag = 1u8 << bit;
+            if diff & flag != 0 {
+                if new & flag != 0 {
+                    self.excl_sets[bit].insert(i);
+                } else {
+                    self.excl_sets[bit].remove(i);
+                }
+            }
         }
     }
 
@@ -151,11 +173,54 @@ impl FastIndex {
             for msg_u32 in stale {
                 let i = msg_u32 as usize;
                 self.live.remove(i);
+                let old_excl = self.msg_excl[i];
+                if old_excl != 0 {
+                    self.update_excl_bits(i, old_excl, 0);
+                    self.msg_excl[i] = 0;
+                }
                 self.msg_thread[i] = 0;
                 self.tags.clear_message(i);
                 self.folders.clear_message(i);
             }
         }
+    }
+
+    fn collect_thread_dates(&self, unique: &[i64]) -> FxHashMap<u32, i64> {
+        let mut map = FxHashMap::default();
+        for &tid in unique {
+            if let Ok(t) = usize::try_from(tid)
+                && let Some(slot) = self.thread_msgs.get(t)
+            {
+                for &m in slot {
+                    map.insert(m, self.msg_date[m as usize]);
+                }
+            }
+        }
+        map
+    }
+
+    fn note_date_change(
+        &self,
+        removed: &mut FxHashMap<u32, i64>,
+        id: i64,
+        date: i64,
+    ) -> bool {
+        let Ok(msg_u32) = u32::try_from(id) else { return false };
+        let i = msg_u32 as usize;
+        match removed.remove(&msg_u32) {
+            Some(old_date) => old_date != date,
+            None => !self.live.contains(i) || self.msg_date.get(i).copied() != Some(date),
+        }
+    }
+
+    fn build_by_date(&self) -> Vec<(i64, u32)> {
+        let mut pairs: Vec<(i64, u32)> = self
+            .live
+            .iter()
+            .filter_map(|i| u32::try_from(i).ok().map(|id| (self.msg_date[i], id)))
+            .collect();
+        pairs.sort_unstable();
+        pairs
     }
 
     fn set_newest(&mut self, thread: i64, newest: i64) {
@@ -174,6 +239,9 @@ impl FastIndex {
     /// Returns `MailError::Db` on `SQLite` failure.
     pub fn refresh_threads(&mut self, conn: &Connection, thread_ids: &[i64]) -> Result<(), MailError> {
         let unique = unique_threads(thread_ids);
+        let cached_dates = self.by_date.take();
+        let mut removed_dates = cached_dates.as_ref().map(|_| self.collect_thread_dates(&unique));
+        let mut dates_dirty = false;
         self.clear_stale_threads(&unique);
         let mut msgs = conn.prepare_cached(
             "SELECT id, thread_id, excluded_mask, date FROM messages WHERE thread_id = ?1",
@@ -188,14 +256,17 @@ impl FastIndex {
         for &tid in &unique {
             let mut rows = msgs.query([tid])?;
             while let Some(row) = rows.next()? {
-                let id: i64 = row.get(0)?;
+                let (id, date): (i64, i64) = (row.get(0)?, row.get(3)?);
+                if let Some(removed) = removed_dates.as_mut() {
+                    dates_dirty |= self.note_date_change(removed, id, date);
+                }
                 if let Ok(i) = usize::try_from(id)
                     && self.live.contains(i)
                 {
                     self.tags.clear_message(i);
                     self.folders.clear_message(i);
                 }
-                self.set_message(id, row.get(1)?, row.get(2)?, row.get(3)?);
+                self.set_message(id, row.get(1)?, row.get(2)?, date);
             }
             let mut rows = tags.query([tid])?;
             while let Some(row) = rows.next()? {
@@ -208,6 +279,12 @@ impl FastIndex {
             let n = newest.query_row([tid], |r| r.get::<_, i64>(0)).unwrap_or(i64::MIN);
             self.set_newest(tid, n);
         }
+        if !dates_dirty
+            && removed_dates.is_none_or(|m| m.is_empty())
+            && let Some(cached) = cached_dates
+        {
+            let _ = self.by_date.set(cached);
+        }
         Ok(())
     }
 
@@ -217,10 +294,22 @@ impl FastIndex {
         self.live.clone()
     }
 
+    /// Whether message `id` is live in the index.
+    #[must_use]
+    pub fn is_live(&self, id: usize) -> bool {
+        self.live.contains(id)
+    }
+
     /// The messages tagged `tag`.
     #[must_use]
     pub fn tagged(&self, tag: &str) -> Bitset {
         self.tags.cloned_or_default(tag)
+    }
+
+    /// Borrowed bitset of messages tagged `tag`, if any exist.
+    #[must_use]
+    pub fn tag_set(&self, tag: &str) -> Option<&Bitset> {
+        self.tags.get(tag)
     }
 
     /// Whether message `id` is tagged `tag`.
@@ -235,16 +324,44 @@ impl FastIndex {
         self.folders.cloned_or_default(folder)
     }
 
+    /// Borrowed bitset of messages with a file in `folder`, if any exist.
+    #[must_use]
+    pub fn folder_set(&self, folder: &str) -> Option<&Bitset> {
+        self.folders.get(folder)
+    }
+
     /// Whether message `id` has a file in `folder`.
     #[must_use]
     pub fn has_folder(&self, id: usize, folder: &str) -> bool {
         self.folders.contains(id, folder)
     }
 
+    /// Sorted `(date, msg_id)` slice of live messages within `start..=end`.
+    #[must_use]
+    pub fn dated_slice(&self, start: Option<i64>, end: Option<i64>) -> &[(i64, u32)] {
+        if let (Some(s), Some(e)) = (start, end)
+            && s > e
+        {
+            return &[];
+        }
+        let sorted = self.by_date.get_or_init(|| self.build_by_date());
+        let lo = start.map_or(0, |s| sorted.partition_point(|&(d, _)| d < s));
+        let hi = end.map_or(sorted.len(), |e| sorted.partition_point(|&(d, _)| d <= e));
+        if lo >= hi { &[] } else { &sorted[lo..hi] }
+    }
+
     /// The messages dated within `start..=end`, either end open.
     #[must_use]
     pub fn dated(&self, start: Option<i64>, end: Option<i64>) -> Bitset {
-        self.live.iter().filter(|&i| self.date_within(i, start, end)).collect()
+        if start.is_none() && end.is_none() {
+            return self.live.clone();
+        }
+        let slice = self.dated_slice(start, end);
+        let mut out = Bitset::default();
+        for &(_, id) in slice.iter().rev() {
+            out.insert(id as usize);
+        }
+        out
     }
 
     /// Whether message `id`'s date lies within `start..=end`.
@@ -252,6 +369,15 @@ impl FastIndex {
     pub fn date_within(&self, id: usize, start: Option<i64>, end: Option<i64>) -> bool {
         let date = self.msg_date.get(id).copied().unwrap_or(i64::MIN);
         start.is_none_or(|s| date >= s) && end.is_none_or(|e| date <= e)
+    }
+
+    /// Number of messages in `thread`.
+    #[must_use]
+    pub fn thread_len(&self, thread: i64) -> usize {
+        usize::try_from(thread)
+            .ok()
+            .and_then(|t| self.thread_msgs.get(t))
+            .map_or(0, Vec::len)
     }
 
     /// The messages of thread `thread`.
@@ -271,7 +397,39 @@ impl FastIndex {
     /// The messages that carry one of the excluded tags in `mask`.
     #[must_use]
     pub fn excluded(&self, mask: u8) -> Bitset {
-        self.live.iter().filter(|&i| self.msg_excl[i] & mask != 0).collect()
+        if mask == 0 {
+            return Bitset::default();
+        }
+        let mut out = Bitset::default();
+        for bit in 0..3 {
+            if mask & (1 << bit) != 0 {
+                out.or(&self.excl_sets[bit]);
+            }
+        }
+        let extra = mask & !0x7;
+        if extra != 0 {
+            for i in self.live.iter().filter(|&i| self.msg_excl[i] & extra != 0) {
+                out.insert(i);
+            }
+        }
+        out
+    }
+
+    /// Remove from `set` every message carrying one of the excluded tags in `mask`.
+    pub fn remove_excluded(&self, set: &mut Bitset, mask: u8) {
+        if mask == 0 {
+            return;
+        }
+        for bit in 0..3 {
+            if mask & (1 << bit) != 0 {
+                set.and_not(&self.excl_sets[bit]);
+            }
+        }
+        let extra = mask & !0x7;
+        if extra != 0 {
+            let rest = self.excluded(extra);
+            set.and_not(&rest);
+        }
     }
 
     /// Whether message `id` carries one of the excluded tags in `mask`.
@@ -367,5 +525,59 @@ mod tests {
         assert!(!fi.has_tag(11, "inbox") && !fi.has_folder(11, "INBOX"));
         assert!(fi.has_tag(20, "moved") && !fi.has_tag(20, "work"));
         assert_eq!(fi.all().iter().collect::<Vec<_>>(), [10, 20]);
+    }
+
+    #[test]
+    fn excluded_and_dated_match_linear_scan_across_mutations() {
+        let conn = test_conn();
+        conn.execute_batch(
+            "INSERT INTO threads VALUES (1, 300), (2, 200), (3, 150);
+             INSERT INTO messages VALUES
+               (1, 1, 0, 100), (2, 1, 1, 200), (3, 2, 2, 200),
+               (4, 2, 4, 300), (5, 3, 5, 150), (6, 3, 3, 50);",
+        )
+        .expect("seed");
+        let mut fi = FastIndex::load(&conn).expect("load");
+        let check_all = |fi: &FastIndex| {
+            for mask in 0u8..=7 {
+                let expected: Bitset = fi.live.iter().filter(|&i| fi.msg_excl[i] & mask != 0).collect();
+                assert_eq!(fi.excluded(mask), expected, "excluded({mask})");
+                let mut filtered = fi.all();
+                fi.remove_excluded(&mut filtered, mask);
+                let mut ref_filtered = fi.all();
+                ref_filtered.and_not(&expected);
+                assert_eq!(filtered, ref_filtered, "remove_excluded({mask})");
+            }
+            for &(s, e) in &[
+                (None, None),
+                (Some(100), None),
+                (None, Some(200)),
+                (Some(100), Some(200)),
+                (Some(200), Some(200)),
+                (Some(250), Some(150)),
+                (Some(i64::MIN), Some(i64::MAX)),
+            ] {
+                let expected: Bitset = fi.live.iter().filter(|&i| fi.date_within(i, s, e)).collect();
+                assert_eq!(fi.dated(s, e), expected, "dated({s:?}, {e:?})");
+            }
+        };
+        check_all(&fi);
+        // Tag-only refresh (dates unchanged) keeps by_date warm.
+        assert!(fi.by_date.get().is_some());
+        conn.execute_batch("UPDATE messages SET excluded_mask = 2 WHERE id = 1;").expect("retag");
+        fi.refresh_threads(&conn, &[1]).expect("refresh tag");
+        assert!(fi.by_date.get().is_some(), "tag-only refresh must preserve by_date cache");
+        check_all(&fi);
+
+        // Date change + delete + insert invalidates by_date and stays exact.
+        conn.execute_batch(
+            "DELETE FROM messages WHERE id = 6;
+             UPDATE messages SET date = 400 WHERE id = 5;
+             INSERT INTO messages VALUES (7, 3, 4, 125);",
+        )
+        .expect("mutate dates");
+        fi.refresh_threads(&conn, &[3]).expect("refresh dates");
+        assert!(fi.by_date.get().is_none(), "date/live change must invalidate by_date");
+        check_all(&fi);
     }
 }
