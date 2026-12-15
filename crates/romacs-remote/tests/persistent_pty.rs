@@ -467,6 +467,7 @@ fn pty_bridge_binary_reattaches_and_closes() {
     let bridge = |extra: &[&str]| {
         let mut cmd = Command::new(exe);
         cmd.env("XDG_RUNTIME_DIR", &runtime).env("ROMACS_REMOTE_EXE", exe);
+        cmd.env("HOME", &runtime).env("HISTFILE", "/dev/null").env_remove("ENV");
         cmd.args(["pty-bridge", &remote, "--name", "e2e", "--shell", "/bin/sh"]).args(extra);
         cmd
     };
@@ -487,7 +488,10 @@ fn pty_bridge_binary_reattaches_and_closes() {
 
     let mut second = Running::spawn(&mut bridge(&[]));
     second.expect("first-2");
-    second.send("echo second-$((2+1))\n");
+    // Keep the reattached pid, but give it the default hangup action
+    // before it announces readiness. An interactive login shell catches
+    // HUP itself and can survive long enough for the KILL fallback.
+    second.send("trap - HUP; exec /bin/sh -c 'echo second-$((2+1)); read line'\n");
     second.expect("second-3");
 
     let closed = Command::new(exe).env("XDG_RUNTIME_DIR", &runtime).args(["pty-close", &remote, "e2e"]).status().expect("pty-close");
