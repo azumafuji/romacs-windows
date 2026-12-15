@@ -658,7 +658,7 @@ Record each chat shown in `shown' as (SESSION ACTION)."
               (romacs-agents)
               (should (eq (window-buffer) (get-buffer "*romacs-agents*")))
               (should (derived-mode-p 'romacs-agent-board-mode))
-              (should (= romacs-list--width (1- (window-body-width))))
+              (should (= romacs-list-drawn-width (1- (window-body-width))))
               (romacs-list-next 30)
               (set-window-start nil (save-excursion (romacs-list-previous 5) (point)))
               (let ((at (plist-get (romacs-list-row) :id))

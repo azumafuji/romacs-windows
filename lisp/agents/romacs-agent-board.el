@@ -345,7 +345,7 @@ A parent:ID term matches threads directly delegated by session ID."
 (defun romacs-agent-board--footer ()
   "Cached pinned bottom footer for the board's `mode-line-format'."
   (let* ((row (romacs-list-row))
-         (width (or romacs-list--width 55))
+         (width (or romacs-list-drawn-width 55))
          (finished (if romacs-agent-board--settled 0
                      (length (romacs-agent-board--finished romacs-agent-board--last-rows))))
          (undo (and romacs-agent-board--settled-undo t))
