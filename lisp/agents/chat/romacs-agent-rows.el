@@ -34,7 +34,7 @@
 (require 'romacs-agent-rows-output)
 (require 'romacs-agent-glyphs)
 (require 'romacs-agent-shell)
-(require 'romacs-icons)
+(require 'romacs-icons-roles)
 (require 'romacs-lexical)
 
 (defvar romacs-agent-rows (make-hash-table :test #'equal)
