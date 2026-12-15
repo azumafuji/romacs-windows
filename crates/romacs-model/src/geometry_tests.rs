@@ -53,6 +53,27 @@ fn obj_strict_numbers_and_fan_triangulation() {
 }
 
 #[test]
+fn obj_indices_and_global_faces_respect_mesh_bounds() {
+    let vertices = "v 0 0 0\nv 1 0 0\nv 0 1 0\n";
+    for index in ["0", "-0", "4", "-4", "4294967297", "1000000000000000000"] {
+        let text = format!("{vertices}f {index} 2 3\n");
+        assert_eq!(
+            parse_obj(text.as_bytes(), remaining_limits(&[])),
+            Err(ObjError::IndexOutOfRange { line: 4 }),
+            "{index}"
+        );
+    }
+    let first = mesh(&format!("{vertices}f -3 2 -1\nf 1 2 3\n"));
+    let second = mesh(&format!("{vertices}f 1 -2 3\n"));
+    let scene = ModelScene::new(vec![first, second]).unwrap();
+    assert_eq!(scene.triangle_counts(), [2, 1]);
+    assert_eq!(scene.locate(1), Some((0, 1)));
+    assert_eq!(scene.locate(2), Some((1, 0)));
+    assert_eq!(scene.locate(3), None);
+    assert_eq!(scene.locate(u32::MAX), None);
+}
+
+#[test]
 fn compensated_triangle_frame_and_barycentric_match_gnosis_numeric() {
     let e = ldexp(1.0, -27);
     let oblique = [

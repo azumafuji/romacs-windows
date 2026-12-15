@@ -178,7 +178,7 @@ impl Track {
             Curve::Motion { spec, repeat } => match repeat {
                 Repeat::Once => finished(spec, elapsed),
                 Repeat::Times { count, alternate } => {
-                    tween_secs(spec).is_none_or(|d| elapsed >= d * legs(count, alternate) as f32)
+                    tween_secs(spec).is_none_or(|d| elapsed >= d * legs(count, alternate))
                 }
                 Repeat::Forever { .. } => false,
             },
@@ -201,7 +201,7 @@ fn cycle(spec: MotionSpec, repeat: Repeat, elapsed: f32) -> (f32, bool) {
     let Some(duration) = tween_secs(spec) else {
         return (progress(spec, elapsed), false);
     };
-    let total = cycles.map(|n| n as f32 * duration);
+    let total = cycles.map(|n| n * duration);
     let at = total.map_or(elapsed, |t| elapsed.min(t));
     let index = (at / duration).floor();
     // The end of the last cycle is that cycle's end, not the next one's start.
@@ -209,19 +209,29 @@ fn cycle(spec: MotionSpec, repeat: Repeat, elapsed: f32) -> (f32, bool) {
         Some(t) if at >= t => (index - 1.0, duration),
         _ => (index, at - index * duration),
     };
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the nonnegative floored leg index saturates at u64::MAX before testing parity"
+    )]
     let backward = alternate && (index as u64) % 2 == 1;
     (progress(spec, within), backward)
 }
 
 /// Legs of a finite repeat: `count` toward the target, and between them the
 /// legs back when alternating.
-fn legs(count: u32, alternate: bool) -> u32 {
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "scale the repeat count at the same precision as document time and tween duration"
+)]
+fn legs(count: u32, alternate: bool) -> f32 {
     let count = count.max(1);
-    if alternate {
+    let total = if alternate {
         count.saturating_mul(2) - 1
     } else {
         count
-    }
+    };
+    total as f32
 }
 
 fn tween_secs(spec: MotionSpec) -> Option<f32> {
@@ -232,8 +242,8 @@ fn tween_secs(spec: MotionSpec) -> Option<f32> {
 }
 
 fn reduced_fade() -> MotionSpec {
-    use romacs_display_protocol::motion_spec::{MotionDuration, TweenSpec};
     use romacs_display_protocol::motion_spec::TransitionEasing;
+    use romacs_display_protocol::motion_spec::{MotionDuration, TweenSpec};
     MotionDuration::new(REDUCED_FADE).map_or(MotionSpec::Instant, |duration| {
         MotionSpec::Tween(TweenSpec {
             duration,

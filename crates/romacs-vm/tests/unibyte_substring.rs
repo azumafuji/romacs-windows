@@ -1,13 +1,14 @@
 //! Text taken out of a unibyte buffer is a unibyte string, its positions
-//! bytes, carrying the text's properties (editfns.c make_buffer_string_both,
-//! copy_intervals_to_string), and such a string inserts back with them
-//! (insdel.c insert_from_string_1, graft_intervals_into_buffer), a byte
+//! bytes, carrying the text's properties (editfns.c `make_buffer_string_both`,
+//! `copy_intervals_to_string`), and such a string inserts back with them
+//! (insdel.c `insert_from_string_1`, `graft_intervals_into_buffer`), a byte
 //! above 127 becoming its raw-byte character in a multibyte buffer.
 //! Against pinned GNU in batch.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (with-temp-buffer (set-buffer-multibyte nil) (insert "ab\377cd") (put-text-property 2 4 'face 'bold) (let ((s (buffer-substring 1 6))) (list s (multibyte-string-p s) (text-properties-at 1 s) (text-properties-at 3 s))))
 (with-temp-buffer (set-buffer-multibyte nil) (insert "ab\377cd") (put-text-property 2 4 'face 'bold) (let ((s (buffer-substring 3 6))) (list s (multibyte-string-p s) (length s) (text-properties-at 0 s) (text-properties-at 1 s))))
 (with-temp-buffer (set-buffer-multibyte nil) (insert "ab\377cd") (put-text-property 2 4 'face 'bold) (list (buffer-substring 6 3) (buffer-substring 5 6) (buffer-substring 2 2)))
@@ -20,7 +21,7 @@ const CASES: &str = r###"
 (let ((src (get-buffer-create " romacs-unibyte-src"))) (with-current-buffer src (set-buffer-multibyte nil) (insert "ab\377cd") (put-text-property 2 4 'p 1)) (prog1 (with-temp-buffer (insert-buffer-substring src 2 5) (list (buffer-string) (char-after 2) (get-text-property 1 'p) (get-text-property 3 'p))) (kill-buffer src)))
 (let ((s (with-temp-buffer (set-buffer-multibyte nil) (insert "x\377y") (put-text-property 1 3 'p 1) (buffer-substring 1 4)))) (with-temp-buffer (set-buffer-multibyte nil) (insert s s) (list (buffer-string) (get-text-property 4 'p) (get-text-property 6 'p))))
 (with-temp-buffer (set-buffer-multibyte nil) (insert "ab\377cd") (put-text-property 2 4 'p 1) (let ((s (delete-and-extract-region 2 5))) (list s (multibyte-string-p s) (buffer-string))))
-"###;
+"#;
 
 #[test]
 fn unibyte_buffer_text_keeps_its_properties_as_pinned_gnu() {
@@ -33,7 +34,7 @@ fn unibyte_buffer_text_keeps_its_properties_as_pinned_gnu() {
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             failures.push(format!("{expression}\n  GNU    {expected}\n  Romacs {actual:?}"));
         }

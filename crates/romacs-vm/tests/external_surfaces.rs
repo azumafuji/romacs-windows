@@ -6,6 +6,7 @@ use romacs_vm::Vm;
 use std::cell::RefCell;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::rc::Rc;
+include!("support/eval_signal.rs");
 
 #[derive(Default)]
 struct Log {
@@ -56,10 +57,7 @@ fn session() -> (Vm, Rc<RefCell<Log>>) {
 }
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(e) => format!("ERROR {e}"),
-    }
+    eval_signal(vm, source, "ERROR")
 }
 
 /// A listening socket in a fresh directory: its path.
@@ -117,6 +115,8 @@ fn without_a_display_there_is_no_stream_and_no_surface() {
 
 /// A peer that never accepts, its listen queue full: connecting fails at
 /// once instead of freezing the evaluator.
+// Linux's: macOS's unix sockets took all 64 connects to a listen(0) socket, so no queue fills.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_full_listen_queue_refuses_at_once() {
     use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, bind, listen, socket};

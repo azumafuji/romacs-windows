@@ -9,13 +9,14 @@
 use romacs_vm::{QuitSignal, Vm};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+include!("support/eval.rs");
 
 /// FORM's printed value in a fresh VM whose buffer holds TEXT, with
-/// `case-fold-search' as GNU's default.
+/// `case-fold-search` as GNU's default.
 fn run(text: &str, form: &str) -> String {
     let mut vm = Vm::new();
     let source = format!("(progn (setq case-fold-search t) (insert {text:?}) {form})");
-    vm.eval_source(&source).and_then(|v| v.display()).unwrap_or_else(|e| format!("error: {e}"))
+    eval_display(&mut vm, &source).unwrap_or_else(|e| format!("error: {e}"))
 }
 
 fn flush(text: &str, pattern: &str) -> String {
@@ -125,6 +126,7 @@ fn a_line_longer_than_a_budget_ends() {
 }
 
 /// Instructions FORM retires over TEXT.
+#[cfg(target_os = "linux")]
 fn cost(text: &str, form: &str) -> f64 {
     let out = run(text, &format!("(let ((a (romacs-instructions))) {form} (and a (- (romacs-instructions) a)))"));
     out.parse().unwrap_or_else(|_| panic!("no instruction counter (romacs-instructions gave {out})"))
@@ -132,6 +134,8 @@ fn cost(text: &str, form: &str) -> f64 {
 
 /// Keep and flush over a line of N matching characters, first, in the
 /// middle and last, cost about N: no match scans the line again.
+// Linux's: it counts instructions, which macOS gives no thread (`romacs-instructions` is nil there).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_line_full_of_matches_costs_its_length() {
     for (name, before, after) in [("only", "", ""), ("only, ended", "", "\n"), ("first", "", "\nb\nb\n"),
@@ -147,6 +151,8 @@ fn a_line_full_of_matches_costs_its_length() {
 /// Short matching lines before a long one: the window that reaches into
 /// the long line is found once, not for each of them, so the long line
 /// adds about its own length.
+// Linux's: it counts instructions, which macOS gives no thread (`romacs-instructions` is nil there).
+#[cfg(target_os = "linux")]
 #[test]
 fn short_lines_before_a_long_one_do_not_scan_it() {
     for form in ["(romacs--line-events \"a\" 'keep 1 1 (point-max))", "(romacs--line-events \"a\" 'flush 1 nil (point-max))"] {
@@ -282,9 +288,8 @@ fn a_quit_stops_between_runs_after_batching_starts() {
             assert!(signal.interrupt(), "busy evaluator must accept interrupt");
             Instant::now()
         });
-        let out = vm.eval_source("(condition-case nil (progn (romacs--line-events-delete test-spans 1) 'done) \
+        let out = eval_display(&mut vm, "(condition-case nil (progn (romacs--line-events-delete test-spans 1) 'done) \
                                   (quit (list 'quit (buffer-size))))")
-            .and_then(romacs_vm::Local::display)
             .unwrap();
         let ended = Instant::now();
         let sent_at = worker.join().unwrap();

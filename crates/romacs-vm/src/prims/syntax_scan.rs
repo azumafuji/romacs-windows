@@ -5,7 +5,7 @@
 //! wait with the call's answer in the continuation's registers, and the
 //! scan goes on where it stopped, from the state it stopped in (the scan's
 //! memory), reading nothing twice, as GNU's single scan does.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value};
 use crate::prim::{SyntaxOp as Op, SyntaxOutcome as Outcome};
 
 defsubr! { name = "char-syntax", gnu = "syntax.c:1098", effect = Reads,
@@ -16,8 +16,8 @@ fn syntax_class_to_char(cx, syntax: Value) {
     let class = syntax.integer_value().ok_or_else(|| Fault::Wrong("fixnump", syntax))?;
     let spec = crate::syntax_scan::SYNTAX_CODE_SPEC;
     match usize::try_from(class).ok().and_then(|class| spec.get(class)) {
-        Some(&c) => Ok(Value::integer(i64::from(c)).expect("character")),
-        None => Err(Fault::Range(Value::integer(spec.len() as i64 - 1).expect("fixnum"), syntax)),
+        Some(&c) => Ok(Value::expect_fixnum(c)),
+        None => Err(Fault::Range(Value::expect_fixnum(spec.len() - 1), syntax)),
     }
 }}
 
@@ -25,30 +25,30 @@ defsubr! { name = "matching-paren", gnu = "syntax.c:1141", effect = Reads,
 fn matching_paren(cx, character: Value) { cx.matching_paren(character) }}
 
 defsubr! { name = "forward-comment", gnu = "syntax.c:2436", effect = Global,
-fn forward_comment(cx, count: Value) -> Step {
+fn forward_comment(cx, count: Value) -> Next {
     let function = cx.forward_comment_function()?;
     if function != Value::NIL {
-        return Ok(Step::Call { f: function, args: vec![count], then: returned, saved: vec![] });
+        return Ok(Step::Call { f: function, args: vec![count], then: super::RETURNED, saved: vec![] });
     }
     start(cx, Op::ForwardComment, &[count])
 }}
 
 defsubr! { name = "scan-lists", gnu = "syntax.c:3049", effect = Global,
-fn scan_lists(cx, from: Value, count: Value, depth: Value) -> Step {
+fn scan_lists(cx, from: Value, count: Value, depth: Value) -> Next {
     start(cx, Op::ScanLists, &[from, count, depth])
 }}
 
 defsubr! { name = "scan-sexps", gnu = "syntax.c:3077", effect = Global,
-fn scan_sexps(cx, from: Value, count: Value) -> Step {
+fn scan_sexps(cx, from: Value, count: Value) -> Next {
     start(cx, Op::ScanSexps, &[from, count])
 }}
 
 defsubr! { name = "backward-prefix-chars", gnu = "syntax.c:3096", effect = Global,
-fn backward_prefix_chars(cx) -> Step { start(cx, Op::BackwardPrefixChars, &[]) }}
+fn backward_prefix_chars(cx) -> Next { start(cx, Op::BackwardPrefixChars, &[]) }}
 
 defsubr! { name = "parse-partial-sexp", gnu = "syntax.c:3567", effect = Global,
 fn parse_partial_sexp(cx, from: Value, to: Value; optional targetdepth: Value, stopbefore: Value,
-                      oldstate: Value, commentstop: Value) -> Step {
+                      oldstate: Value, commentstop: Value) -> Next {
     start(cx, Op::ParsePartialSexp, &[from, to, targetdepth, stopbefore, oldstate, commentstop])
 }}
 
@@ -73,13 +73,9 @@ fn romacs_syntax_summaries_stats(cx) { cx.syntax_summaries_stats() }}
 /// answer, the scan's memory.
 const ARGS: usize = 9;
 
-fn returned(_cx: &mut Leaf<'_>, value: Value, _saved: &[Value]) -> Next {
-    Ok(Step::Done(value))
-}
-
 fn start(cx: &mut Leaf<'_>, op: Op, args: &[Value]) -> Next {
     let mut saved = [Value::NIL; ARGS];
-    saved[0] = Value::integer(op.code()).expect("operation");
+    saved[0] = Value::expect_fixnum(op.code());
     saved[1..=args.len()].copy_from_slice(args);
     run(cx, &saved)
 }

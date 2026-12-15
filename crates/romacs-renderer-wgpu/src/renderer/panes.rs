@@ -6,6 +6,7 @@
 //! Owns: the device-pixel geometry of that chrome and its one draw. Must
 //! not: move or animate a pane; the layout's rectangles are drawn as given.
 
+use super::geometry::add_rect;
 use super::WgpuRenderer;
 use crate::vertex::{RectVertex, RoundedRectVertex};
 use romacs_display_protocol::{Color, FrameGlyphBuffer, Pane, Rect};
@@ -114,10 +115,10 @@ impl WgpuRenderer {
         let geometry = pane_geometry(&frame.panes, frame.background, self.scale_factor);
         let mut out = PaneVertices { dims: Vec::new(), edges: Vec::new(), rounded: Vec::new() };
         for (rect, color) in &geometry.dims {
-            self.add_rect(&mut out.dims, rect.x, rect.y, rect.width, rect.height, color);
+            add_rect(&mut out.dims, rect.x, rect.y, rect.width, rect.height, color);
         }
         for (rect, color) in &geometry.edges {
-            self.add_rect(&mut out.edges, rect.x, rect.y, rect.width, rect.height, color);
+            add_rect(&mut out.edges, rect.x, rect.y, rect.width, rect.height, color);
         }
         for corner in &geometry.corners {
             corner_quad(&mut out.rounded, corner, frame.background, OUTSIDE, 0.0);
@@ -126,7 +127,7 @@ impl WgpuRenderer {
         out
     }
 
-    /// Draw VERTICES into RENDER_PASS with DRAW's uniforms: the dims, then
+    /// Draw VERTICES into `RENDER_PASS` with DRAW's uniforms: the dims, then
     /// the corners over them, then the edges. The number of quads.
     fn draw_pane_vertices(&mut self, render_pass: &mut wgpu::RenderPass<'_>, vertices: &PaneVertices,
                           draw: &super::draw::DrawParameters) -> usize {
@@ -136,13 +137,13 @@ impl WgpuRenderer {
         if let Some(upload) = self.arenas.rounded.upload(&self.device, &self.queue, &vertices.rounded) {
             render_pass.set_pipeline(&self.pipelines.rounded_rect);
             render_pass.set_vertex_buffer(0, upload.buffer_slice());
-            render_pass.draw(0..vertices.rounded.len() as u32, 0..1);
+            render_pass.draw(0..crate::vertex::draw_count(&vertices.rounded), 0..1);
         }
         self.draw_rect_vertex_layer(render_pass, &pipelines.rect, &vertices.edges);
         (vertices.dims.len() + vertices.edges.len() + vertices.rounded.len()) / 6
     }
 
-    /// Draw FRAME's panes into RENDER_PASS, the root glyph pass, after its
+    /// Draw FRAME's panes into `RENDER_PASS`, the root glyph pass, after its
     /// content, with DRAW the pass's uniforms: so the root picture, its
     /// retained copy and its GPU time include them. The number of quads.
     pub(super) fn draw_panes(&mut self, render_pass: &mut wgpu::RenderPass<'_>, frame: &FrameGlyphBuffer,

@@ -23,7 +23,7 @@ fn twin_parsers_parse_an_edit_once() {
             (prog1 (twin-string p) (treesit-parser-delete p))))) \
         (twin-string twin-a) (twin-string twin-b) (setq seen-a nil seen-b nil))");
     vm.eval_source(&setup).unwrap();
-    let check = |vm: &mut Vm, form: &str| vm.eval_source(form).and_then(|v| v.display()).unwrap();
+    let check = |vm: &mut Vm, form: &str| super::eval_display(vm, form).unwrap();
     let compared = romacs_vm::treesit_comparisons_on_this_thread;
     // One edit, the parsers asked in turn: both trees are the text's parse,
     // and each parser is told the same change once.

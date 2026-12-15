@@ -1,5 +1,9 @@
-//! romacs-term over GNU's Lisp (`--loadup'): the keys a terminal routes
+//! romacs-term over GNU's Lisp (`--loadup`): the keys a terminal routes
 //! through the command loop, with GNU's minibuffer, keymaps and commands.
+#[path = "support/evaluator.rs"]
+mod evaluator;
+use evaluator::on_evaluator;
+use romacs_display_runtime::backend::wgpu::{ROMACS_CTRL_MASK as C, ROMACS_META_MASK as M};
 use romacs_vm_gui::startup;
 use romacs_vm::{CommandEvent, TerminalBatch, TerminalCursorShape, TerminalDelta, TerminalEdit, TerminalHost, TerminalInputState, TerminalPublication, TerminalSideband, Vm};
 use std::{cell::RefCell, rc::Rc, time::{Duration, Instant}};
@@ -53,7 +57,7 @@ fn type_keys(vm: &mut Vm, keys: Vec<CommandEvent>, commands: usize) -> Vec<Optio
 
 #[test]
 fn a_terminal_over_gnu_lisp_routes_keys_and_keeps_the_minibuffer_s() {
-    std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+    on_evaluator(|| {
         let state = Rc::new(RefCell::new(State::default()));
         let mut vm = Vm::new();
         vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
@@ -97,7 +101,6 @@ fn a_terminal_over_gnu_lisp_routes_keys_and_keeps_the_minibuffer_s() {
         // them, as the Tab key does; through the command loop too.
         let key = |c: char, modifiers: u32| romacs_vm_gui::native::translate(romacs_display_runtime::thread_comm::InputEvent::Key {
             key: romacs_display_runtime::host_types::FrontendKey::Character(c), modifiers, pressed: true, emacs_frame_id: 0 }).unwrap();
-        use romacs_display_runtime::backend::wgpu::{ROMACS_CTRL_MASK as C, ROMACS_META_MASK as M};
         let keys = vec![key('m', C), key('i', C), key('[', C), key('m', C | M), key(' ', C), key('?', C),
                         CommandEvent::Named("tab".into())];
         let bytes = [&b"\r"[..], b"\t", b"\x1b", b"\x1b\r", b"\0", b"\x7f", b"\t"].map(<[u8]>::to_vec);
@@ -124,14 +127,14 @@ fn a_terminal_over_gnu_lisp_routes_keys_and_keeps_the_minibuffer_s() {
         vm.eval_source("(setq romacs--minibuf-level 0)").unwrap();
         // M-x reads its command in the minibuffer, whose keys are Emacs's.
         vm.eval_source("(setq ran nil) (defun tl-run () (interactive) (setq ran (list (buffer-name) romacs-term--latches)))").unwrap();
-        let mut keys = vec![CommandEvent::Character(0x8000000 | 'x' as i64)];
+        let mut keys = vec![CommandEvent::Character(0x0800_0000 | 'x' as i64)];
         keys.extend(chars("tl-run"));
         keys.push(CommandEvent::Named("return".into()));
         let signals = type_keys(&mut vm, keys, 1);
         assert!(signals[0].is_none(), "{signals:?}");
         assert_eq!(printed(&mut vm, "ran"), "(\"*romacs-term*\" nil)", "M_X_RUNS_ITS_COMMAND");
         assert!(state.borrow().sent.is_empty(), "THE_MINIBUFFER_S_KEYS_ARE_NOT_SENT");
-    }).unwrap().join().unwrap();
+    });
 }
 
 
@@ -211,13 +214,13 @@ fn terminal_input_rechecks_the_window_after_reading_or_transforming() {
     vm.eval_source(r#"(setq other (romacs-term "/bin/sh" 2))
                       (defvar yank-transform-functions nil)
                       (switch-to-buffer terminal)"#).unwrap();
-    assert_eq!(printed(&mut vm, r#"
+    assert_eq!(printed(&mut vm, r"
         (let ((original (symbol-function 'read-event)))
           (unwind-protect
               (progn
                 (fset 'read-event (lambda (&rest _) (switch-to-buffer other) ?g))
                 (condition-case nil (romacs-term-send-next-key) (user-error 'cancelled)))
-            (fset 'read-event original)))"#), "cancelled");
+            (fset 'read-event original)))"), "cancelled");
     vm.eval_source("(switch-to-buffer terminal)").unwrap();
     assert_eq!(printed(&mut vm, r#"
         (let ((yank-transform-functions (list (lambda (text) (switch-to-buffer other) text))))
@@ -227,12 +230,12 @@ fn terminal_input_rechecks_the_window_after_reading_or_transforming() {
 #[test]
 fn terminal_publication_respects_scrollback_in_another_frame() {
     let mut vm = real_terminal();
-    vm.set_host_input(Some(Box::new(Keyboard(Default::default()))));
+    vm.set_host_input(Some(Box::new(Keyboard(std::collections::VecDeque::new()))));
     vm.eval_source("(setq first (selected-frame) second (romacs--create-frame nil))
                     (setq pane (frame-first-window second))
                     (set-window-buffer pane terminal) (select-frame first)").unwrap();
-    send(&mut vm, br#"stty -echo; seq -f 'FRAME_%04g' 250; read first; printf 'FRAME_%s\n' NEXT; read last
-"#);
+    send(&mut vm, br"stty -echo; seq -f 'FRAME_%04g' 250; read first; printf 'FRAME_%s\n' NEXT; read last
+");
     wait_for_terminal(&mut vm, "terminal", "FRAME_0250");
     // Like mwheel: move the other frame's pane, restore the selection, then
     // let the terminal's post-command tracker run in the selected frame.
@@ -255,8 +258,8 @@ fn terminal_publication_respects_scrollback_in_another_frame() {
 #[test]
 fn alternate_refresh_keeps_the_dormant_primary_places() {
     let mut vm = real_terminal();
-    send(&mut vm, br#"stty -echo; seq -f 'ROW_%04g' 500; read first; printf '\033[?1049h\033[HALT_%s\n' SHOW; read second; printf 'ALT_%s\n' REFRESH; read third; printf '\033[?1049l'; read last
-"#);
+    send(&mut vm, br"stty -echo; seq -f 'ROW_%04g' 500; read first; printf '\033[?1049h\033[HALT_%s\n' SHOW; read second; printf 'ALT_%s\n' REFRESH; read third; printf '\033[?1049l'; read last
+");
     wait_for_terminal(&mut vm, "terminal", "ROW_0500");
     vm.eval_source(r#"
         (romacs--term-follow 1 nil)
@@ -275,19 +278,19 @@ fn alternate_refresh_keeps_the_dormant_primary_places() {
     wait_for_terminal(&mut vm, active, "ALT_REFRESH");
     send(&mut vm, b"go\n");
     wait_for_terminal(&mut vm, "terminal", "ROW_0250");
-    assert_eq!(printed(&mut vm, r#"
+    assert_eq!(printed(&mut vm, r"
         (list (= (window-start) (marker-position retained))
               (get-text-property (marker-position retained) 'help-echo)
               (buffer-substring-no-properties (marker-position retained)
-                                              (+ (marker-position retained) 8)))"#),
+                                              (+ (marker-position retained) 8)))"),
         "(t \"kept\" \"ROW_0250\")");
 }
 
 #[test]
 fn terminal_refresh_publishes_complete_history() {
     let mut vm = real_terminal();
-    send(&mut vm, br#"stty -echo; seq -f 'ROW_%04g' 500; read first; printf 'REFRESH_%s\n' DONE; read last
-"#);
+    send(&mut vm, br"stty -echo; seq -f 'ROW_%04g' 500; read first; printf 'REFRESH_%s\n' DONE; read last
+");
     wait_for_terminal(&mut vm, "terminal", "ROW_0500");
     vm.eval_source("(let ((inhibit-read-only t)) (goto-char (point-min)) (insert \"x\"))").unwrap();
     send(&mut vm, b"go\n");
@@ -304,10 +307,10 @@ fn terminal_refresh_publishes_complete_history() {
 #[test]
 fn terminal_publication_repaints_a_visible_clone_once_and_leaves_hidden_text_alone() {
     let mut vm = real_terminal();
-    send(&mut vm, br#"stty -echo; printf 'CLONE_%s\n' READY; read first; printf 'CLONE_%s\n' NEXT; read second; printf 'CLONE_%s\n' HIDDEN; read last
-"#);
+    send(&mut vm, br"stty -echo; printf 'CLONE_%s\n' READY; read first; printf 'CLONE_%s\n' NEXT; read second; printf 'CLONE_%s\n' HIDDEN; read last
+");
     wait_for_terminal(&mut vm, "terminal", "CLONE_READY");
-    vm.set_host_input(Some(Box::new(Keyboard(Default::default()))));
+    vm.set_host_input(Some(Box::new(Keyboard(std::collections::VecDeque::new()))));
     vm.eval_source(r#"
         (setq first (selected-frame) other (romacs--create-frame nil)
               clone (make-indirect-buffer terminal "clone" t))
@@ -327,8 +330,8 @@ fn terminal_publication_repaints_a_visible_clone_once_and_leaves_hidden_text_alo
 #[test]
 fn returning_from_alternate_screen_restores_horizontal_scroll() {
     let mut vm = real_terminal();
-    send(&mut vm, br#"stty -echo; printf 'SCROLL_%s\n' READY; read first; printf '\033[?1049h\033[HALT_%s\n' SHOW; read second; printf '\033[?1049lBACK_%s\n' HERE; read last
-"#);
+    send(&mut vm, br"stty -echo; printf 'SCROLL_%s\n' READY; read first; printf '\033[?1049h\033[HALT_%s\n' SHOW; read second; printf '\033[?1049lBACK_%s\n' HERE; read last
+");
     wait_for_terminal(&mut vm, "terminal", "SCROLL_READY");
     vm.eval_source("(setq pane (selected-window)) (romacs--term-follow 1 nil) (set-window-hscroll pane 17)").unwrap();
     send(&mut vm, b"go\n");
@@ -343,8 +346,8 @@ fn returning_from_alternate_screen_restores_horizontal_scroll() {
 fn alternate_screen_keeps_buffer_locals_intact() {
     let mut vm = real_terminal();
     vm.eval_source("(set (make-local-variable 'pre-redisplay-functions) '(ignore))").unwrap();
-    send(&mut vm, br#"stty -echo; printf '\033[?1049h\033[HALT_%s\n' READY; read first
-"#);
+    send(&mut vm, br"stty -echo; printf '\033[?1049h\033[HALT_%s\n' READY; read first
+");
     wait_for_terminal(&mut vm, "(window-buffer (selected-window))", "ALT_READY");
     assert_eq!(printed(&mut vm, "(eq (window-buffer (selected-window)) terminal)"), "t");
     assert_eq!(printed(&mut vm, "(buffer-local-value 'pre-redisplay-functions terminal)"), "(ignore)");

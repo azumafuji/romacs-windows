@@ -16,6 +16,7 @@ name = "romacs-mail"
 path = "src/main.rs"
 
 [dependencies]
+data-encoding.workspace = true
 base64.workspace = true
 crossbeam-channel.workspace = true
 mail-parser = "0.11"

@@ -1,5 +1,5 @@
 //! GNU editfns.c point predicates. Accessible bounds do not rebase point.
-use super::*;
+use super::Value;
 
 defsubr! { name = "following-char", gnu = "editfns.c:967", effect = Reads,
 fn following_char(cx) {

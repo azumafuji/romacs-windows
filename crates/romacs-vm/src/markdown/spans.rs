@@ -250,7 +250,7 @@ fn inline_frame(tag: &Tag<'_>) -> (Kind, Frame) {
 }
 
 /// A code block's span: a fenced one's through its closing fence's line
-/// break, so a band that extends to the window's edge (`:extend') reaches
+/// break, so a band that extends to the window's edge (`:extend`) reaches
 /// it on that line too.
 fn code_block(text: &str, kind: &CodeBlockKind<'_>, range: &Range<usize>, depth: u32) -> Span {
     let rest = &text[range.end..];

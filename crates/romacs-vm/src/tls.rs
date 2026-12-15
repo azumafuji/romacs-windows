@@ -13,7 +13,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::sync::{Arc, Mutex};
 
-/// GNUTLS_STAGE_*: how far `gnutls-boot' got (gnutls.h's gnutls_initstage_t).
+/// `GNUTLS_STAGE_*`: how far `gnutls-boot` got (gnutls.h's `gnutls_initstage_t`).
 pub(crate) mod stage {
     pub const EMPTY: u8 = 0;
     pub const CRED_SET: u8 = 6;
@@ -21,7 +21,7 @@ pub(crate) mod stage {
     pub const READY: u8 = 9;
 }
 
-/// The gnutls_certificate_status_t bits a chain verification sets.
+/// The `gnutls_certificate_status_t` bits a chain verification sets.
 pub(crate) mod cert {
     pub const INVALID: u32 = 1 << 1;
     pub const REVOKED: u32 = 1 << 5;
@@ -35,7 +35,7 @@ pub(crate) mod cert {
     pub const PURPOSE_MISMATCH: u32 = 1 << 18;
 }
 
-/// The GnuTLS error codes a session reports (gnutls.h GNUTLS_E_*).
+/// The `GnuTLS` error codes a session reports (gnutls.h `GNUTLS_E_*`).
 pub(crate) mod code {
     pub const UNSUPPORTED_VERSION_PACKET: i32 = -8;
     pub const UNEXPECTED_PACKET_LENGTH: i32 = -9;
@@ -56,7 +56,7 @@ pub(crate) mod code {
     pub const NO_PRIORITIES_WERE_SET: i32 = -326;
 }
 
-/// gnutls_strerror for the codes above; None for one GnuTLS does not know.
+/// `gnutls_strerror` for the codes above; None for one `GnuTLS` does not know.
 pub(crate) fn error_string(code: i32) -> Option<&'static str> {
     Some(match code {
         0 => "Success.",
@@ -83,19 +83,19 @@ pub(crate) fn error_string(code: i32) -> Option<&'static str> {
     })
 }
 
-/// gnutls_error_is_fatal: every negative code but the retryable ones.
+/// `gnutls_error_is_fatal`: every negative code but the retryable ones.
 pub(crate) fn error_fatal(code: i32) -> bool {
     code < 0 && !matches!(code, code::AGAIN | code::INTERRUPTED)
 }
 
-/// A boot that could not start: a GnuTLS error code, or the message
-/// gnutls.c's boot_error reports.
+/// A boot that could not start: a `GnuTLS` error code, or the message
+/// gnutls.c's `boot_error` reports.
 pub(crate) enum BootError {
     Code(i32),
     Message(String),
 }
 
-/// What `gnutls-boot' reads of its PROPLIST.
+/// What `gnutls-boot` reads of its PROPLIST.
 pub(crate) struct Params {
     pub hostname: String,
     pub trustfiles: Vec<std::path::PathBuf>,
@@ -104,7 +104,7 @@ pub(crate) struct Params {
     pub priority: Option<String>,
 }
 
-/// What the handshake learned of the peer, for gnutls_verify_boot.
+/// What the handshake learned of the peer, for `gnutls_verify_boot`.
 #[derive(Default)]
 struct Peer {
     verification: u32,
@@ -119,16 +119,16 @@ pub(crate) struct Session {
     peer: Arc<Mutex<Peer>>,
     pub stage: u8,
     /// p->gnutls_p: records go through the session. A blocking client's
-    /// becomes active once gnutls_verify_boot accepts the peer; until then
+    /// becomes active once `gnutls_verify_boot` accepts the peer; until then
     /// (and after a refusal) the process reads and writes plain bytes.
     pub active: bool,
-    /// gnutls_verify_boot's results, kept once the handshake is done.
+    /// `gnutls_verify_boot`'s results, kept once the handshake is done.
     pub verification: u32,
     pub host_mismatch: bool,
     pub certificates: Vec<Vec<u8>>,
 }
 
-/// The system trust gnutls_certificate_set_x509_system_trust adds to every
+/// The system trust `gnutls_certificate_set_x509_system_trust` adds to every
 /// session: the distribution's bundle, read once.
 fn system_trust() -> &'static [CertificateDer<'static>] {
     static TRUST: std::sync::OnceLock<Vec<CertificateDer<'static>>> = std::sync::OnceLock::new();
@@ -136,15 +136,15 @@ fn system_trust() -> &'static [CertificateDer<'static>] {
         ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem", "/etc/ssl/cert.pem"]
             .iter()
             .find_map(|path| {
-                let certs: Vec<_> = CertificateDer::pem_file_iter(path).ok()?.filter_map(|c| c.ok()).collect();
+                let certs: Vec<_> = CertificateDer::pem_file_iter(path).ok()?.filter_map(Result::ok).collect();
                 (!certs.is_empty()).then_some(certs)
             })
             .unwrap_or_default()
     })
 }
 
-/// gnutls_priority_set_direct's protocol versions: TLS 1.2 and 1.3 (what
-/// rustls speaks) less any `-VERS-' the string removes; the rest of the
+/// `gnutls_priority_set_direct`'s protocol versions: TLS 1.2 and 1.3 (what
+/// rustls speaks) less any `-VERS-` the string removes; the rest of the
 /// priority string selects nothing rustls offers otherwise.
 fn versions(priority: Option<&str>) -> Result<Vec<&'static rustls::SupportedProtocolVersion>, BootError> {
     let (mut tls12, mut tls13) = (true, true);
@@ -177,14 +177,14 @@ fn trust_store(params: &Params) -> Result<rustls::RootCertStore, BootError> {
 
 fn client_identity(params: &Params) -> Result<Option<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)>, BootError> {
     let Some((key, cert)) = params.keylist.first() else { return Ok(None) };
-    let certs = CertificateDer::pem_file_iter(cert).and_then(|i| i.collect::<Result<Vec<_>, _>>())
+    let certs = CertificateDer::pem_file_iter(cert).and_then(Iterator::collect::<Result<Vec<_>, _>>)
         .map_err(|_| BootError::Code(code::FILE_ERROR))?;
     let key = PrivateKeyDer::from_pem_file(key).map_err(|_| BootError::Code(code::FILE_ERROR))?;
     Ok(Some((certs, key)))
 }
 
 /// The server name a session offers and checks: an IP address names no
-/// SNI host, as gnutls_server_name_set is skipped for one.
+/// SNI host, as `gnutls_server_name_set` is skipped for one.
 fn server_name(hostname: &str) -> Result<ServerName<'static>, BootError> {
     if let Ok(ip) = hostname.parse::<std::net::IpAddr>() {
         return Ok(ServerName::IpAddress(ip.into()));
@@ -193,7 +193,7 @@ fn server_name(hostname: &str) -> Result<ServerName<'static>, BootError> {
 }
 
 impl Session {
-    /// gnutls-boot up to GNUTLS_STAGE_CRED_SET: credentials, trust,
+    /// gnutls-boot up to `GNUTLS_STAGE_CRED_SET`: credentials, trust,
     /// priorities and the server name; no I/O yet.
     pub(crate) fn new(params: &Params) -> Result<Session, BootError> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -230,7 +230,7 @@ impl Session {
         Ok(())
     }
 
-    /// One non-blocking round of gnutls_handshake: Ok(true) once done.
+    /// One non-blocking round of `gnutls_handshake`: Ok(true) once done.
     pub(crate) fn handshake_step(&mut self, fd: BorrowedFd<'_>) -> Result<bool, i32> {
         self.flush(fd).map_err(|_| code::PUSH_ERROR)?;
         if self.conn.is_handshaking() && self.conn.wants_read() {
@@ -253,9 +253,9 @@ impl Session {
         Ok(done)
     }
 
-    /// gnutls_try_handshake for a blocking client: rounds until done,
+    /// `gnutls_try_handshake` for a blocking client: rounds until done,
     /// waiting on FD between them; an interrupt ends it with
-    /// GNUTLS_E_INTERRUPTED for the engine's safepoint to signal, when
+    /// `GNUTLS_E_INTERRUPTED` for the engine's safepoint to signal, when
     /// INTERRUPTS (the caller is its process's own mutator).
     pub(crate) fn handshake(&mut self, fd: BorrowedFd<'_>, interrupts: bool) -> Result<(), i32> {
         loop {
@@ -280,7 +280,7 @@ impl Session {
         self.stage == stage::READY && self.conn.process_new_packets().is_ok_and(|s| s.plaintext_bytes_to_read() > 0)
     }
 
-    /// emacs_gnutls_read: plaintext into BUF; Ok(0) at the peer's close
+    /// `emacs_gnutls_read`: plaintext into BUF; Ok(0) at the peer's close
     /// (orderly or not), EAGAIN when no record is complete.
     pub(crate) fn read(&mut self, fd: BorrowedFd<'_>, buf: &mut [u8]) -> io::Result<usize> {
         let again = || io::Error::from_raw_os_error(libc::EAGAIN);
@@ -313,7 +313,7 @@ impl Session {
         }
     }
 
-    /// emacs_gnutls_write: BYTES into records, sent as far as FD takes
+    /// `emacs_gnutls_write`: BYTES into records, sent as far as FD takes
     /// them now: how many bytes the session took. It holds at most its
     /// buffer limit of records FD has not taken; the caller keeps the rest
     /// of BYTES until FD is writable again.
@@ -333,14 +333,14 @@ impl Session {
         Ok(taken)
     }
 
-    /// gnutls_bye: the close_notify alert.
+    /// `gnutls_bye`: the `close_notify` alert.
     pub(crate) fn bye(&mut self, fd: BorrowedFd<'_>) -> io::Result<()> {
         self.conn.send_close_notify();
         self.flush(fd)
     }
 
-    /// The negotiated parameters `gnutls-peer-status' reports:
-    /// (KEY-EXCHANGE PROTOCOL CIPHER), with GnuTLS's names.
+    /// The negotiated parameters `gnutls-peer-status` reports:
+    /// (KEY-EXCHANGE PROTOCOL CIPHER), with `GnuTLS`'s names.
     pub(crate) fn negotiated(&self) -> Option<(&'static str, &'static str, &'static str)> {
         use rustls::CipherSuite as S;
         let suite = self.conn.negotiated_cipher_suite()?.suite();
@@ -362,7 +362,7 @@ impl Session {
     }
 }
 
-/// The GnuTLS error a rustls failure reads as.
+/// The `GnuTLS` error a rustls failure reads as.
 fn error_code(error: &rustls::Error) -> i32 {
     use rustls::Error as E;
     match error {
@@ -380,7 +380,7 @@ fn error_code(error: &rustls::Error) -> i32 {
     }
 }
 
-/// gnutls_certificate_verify_peers2's status for a chain webpki refused.
+/// `gnutls_certificate_verify_peers2`'s status for a chain webpki refused.
 fn status_bits(error: &webpki::Error) -> u32 {
     use webpki::Error as E;
     cert::INVALID | match error {
@@ -410,7 +410,8 @@ struct Verifier {
 
 impl std::fmt::Debug for Peer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Peer").field("verification", &self.verification).finish()
+        // Keep certificate bodies out of the debug output.
+        f.debug_struct("Peer").field("verification", &self.verification).finish_non_exhaustive()
     }
 }
 
@@ -421,14 +422,14 @@ impl ServerCertVerifier for Verifier {
             certificates: std::iter::once(end_entity).chain(intermediates).map(|c| c.to_vec()).collect(),
             ..Peer::default()
         };
-        match webpki::EndEntityCert::try_from(end_entity) {
-            Ok(leaf) => {
-                let algorithms = self.provider.signature_verification_algorithms.all;
-                peer.verification = leaf.verify_for_usage(algorithms, &self.roots.roots, intermediates, now, webpki::KeyUsage::server_auth(), None, None)
-                    .map_or_else(|e| status_bits(&e), |_| 0);
-                peer.host_mismatch = leaf.verify_is_valid_for_subject_name(server_name).is_err();
-            }
-            Err(_) => (peer.verification, peer.host_mismatch) = (cert::INVALID, true),
+        if let Ok(leaf) = webpki::EndEntityCert::try_from(end_entity) {
+            let algorithms = self.provider.signature_verification_algorithms.all;
+            peer.verification = leaf.verify_for_usage(algorithms, &self.roots.roots, intermediates, now, webpki::KeyUsage::server_auth(), None, None)
+                .map_or_else(|e| status_bits(&e), |_| 0);
+            peer.host_mismatch = leaf.verify_is_valid_for_subject_name(server_name).is_err();
+        } else {
+            peer.verification = cert::INVALID;
+            peer.host_mismatch = true;
         }
         *self.peer.lock().expect("peer") = peer;
         Ok(ServerCertVerified::assertion())
@@ -513,12 +514,18 @@ fn oid(body: &[u8]) -> String {
     arcs.iter().map(u64::to_string).collect::<Vec<_>>().join(".")
 }
 
-/// gnutls_hex_string: lowercase pairs joined by colons after PREFIX.
+/// `gnutls_hex_string`: lowercase pairs joined by colons after PREFIX.
 pub(crate) fn hex(bytes: &[u8], prefix: &str) -> String {
-    prefix.to_owned() + &bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":")
+    let mut out = String::with_capacity(prefix.len() + 3 * bytes.len());
+    out.push_str(prefix);
+    for (i, byte) in bytes.iter().enumerate() {
+        if i > 0 { out.push(':'); }
+        data_encoding::HEXLOWER.encode_append(std::slice::from_ref(byte), &mut out);
+    }
+    out
 }
 
-/// The LDAP name GnuTLS gives an attribute type.
+/// The LDAP name `GnuTLS` gives an attribute type.
 fn attribute_name(oid: &str) -> String {
     match oid {
         "2.5.4.3" => "CN", "2.5.4.6" => "C", "2.5.4.7" => "L", "2.5.4.8" => "ST", "2.5.4.10" => "O", "2.5.4.11" => "OU",
@@ -540,7 +547,7 @@ fn attribute_value(value: Der<'_>) -> String {
         0x14 => value.body.iter().map(|&b| b as char).collect(),
         0x1e => char::decode_utf16(value.body.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])))
             .map(|c| c.unwrap_or('\u{fffd}')).collect(),
-        _ => return format!("#{}", value.raw.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+        _ => return format!("#{}", data_encoding::HEXLOWER.encode_display(value.raw)),
     };
     let last = text.chars().count().saturating_sub(1);
     text.chars().enumerate().fold(String::new(), |mut out, (i, c)| {
@@ -552,7 +559,7 @@ fn attribute_value(value: Der<'_>) -> String {
     })
 }
 
-/// gnutls_x509_crt_get_dn: a Name's RDNs in their DER order (its
+/// `gnutls_x509_crt_get_dn`: a Name's RDNs in their DER order (its
 /// compatible form, not RFC 4514's reversed one), each as RFC 4514 writes it.
 fn distinguished_name(name: Der<'_>) -> String {
     elements(name.body).iter().map(|rdn| {
@@ -563,7 +570,7 @@ fn distinguished_name(name: Der<'_>) -> String {
     }).collect::<Vec<_>>().join(",")
 }
 
-/// A UTCTime or GeneralizedTime as %Y-%m-%d.
+/// A `UTCTime` or `GeneralizedTime` as %Y-%m-%d.
 fn date(time: Der<'_>) -> Option<String> {
     let text = std::str::from_utf8(time.body).ok()?;
     let (year, rest) = if time.tag == 0x17 {
@@ -580,7 +587,7 @@ fn significant_bits(integer: &[u8]) -> usize {
     bytes.first().map_or(0, |&&b| (bytes.len() - 1) * 8 + (8 - b.leading_zeros() as usize))
 }
 
-/// gnutls_x509_crt_get_pk_algorithm's name and bits.
+/// `gnutls_x509_crt_get_pk_algorithm`'s name and bits.
 fn public_key(spki: Der<'_>) -> Option<(&'static str, usize, bool)> {
     let parts = elements(spki.body);
     let algorithm = elements(parts.first()?.body);
@@ -590,7 +597,10 @@ fn public_key(spki: Der<'_>) -> Option<(&'static str, usize, bool)> {
         "1.2.840.113549.1.1.10" => ("RSA-PSS", significant_bits(elements(der(key)?.0.body).first()?.body), false),
         "1.2.840.10040.4.1" => ("DSA", 0, false),
         "1.2.840.10045.2.1" => ("EC/ECDSA", match oid(algorithm.get(1)?.body).as_str() {
-            "1.2.840.10045.3.1.7" => 256, "1.3.132.0.34" => 384, "1.3.132.0.35" => 521, "1.3.132.0.10" => 256, _ => 0,
+            "1.2.840.10045.3.1.7" | "1.3.132.0.10" => 256,
+            "1.3.132.0.34" => 384,
+            "1.3.132.0.35" => 521,
+            _ => 0,
         }, true),
         "1.3.101.112" => ("EdDSA (Ed25519)", 256, true),
         "1.3.101.113" => ("EdDSA (Ed448)", 456, true),
@@ -598,7 +608,7 @@ fn public_key(spki: Der<'_>) -> Option<(&'static str, usize, bool)> {
     })
 }
 
-/// gnutls_sec_param_get_name (gnutls_pk_bits_to_sec_param): GnuTLS's
+/// `gnutls_sec_param_get_name` (`gnutls_pk_bits_to_sec_param`): `GnuTLS`'s
 /// security parameter table, by modulus or curve bits.
 fn security_level(bits: usize, elliptic: bool) -> &'static str {
     const LEVELS: [(&str, usize, usize); 10] = [
@@ -625,9 +635,9 @@ pub(crate) enum Detail {
     Str(String),
 }
 
-/// emacs_gnutls_certificate_details: (KEY VALUE) pairs in GNU's order, for
+/// `emacs_gnutls_certificate_details`: (KEY VALUE) pairs in GNU's order, for
 /// the fields DER parses; a field it cannot read is left out, as GNU leaves
-/// out one GnuTLS cannot.
+/// out one `GnuTLS` cannot.
 pub(crate) fn certificate_details(der_cert: &[u8]) -> Vec<(&'static str, Detail)> {
     use sha1::Digest;
     let mut out = Vec::new();
@@ -663,7 +673,7 @@ pub(crate) fn certificate_details(der_cert: &[u8]) -> Vec<(&'static str, Detail)
     out
 }
 
-/// The certificate's issuer and subject are one name (check_issuer of a
+/// The certificate's issuer and subject are one name (`check_issuer` of a
 /// certificate with itself): GNU's :self-signed warning.
 pub(crate) fn self_signed(der_cert: &[u8]) -> bool {
     let Some((certificate, _)) = der(der_cert) else { return false };

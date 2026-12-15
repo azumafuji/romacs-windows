@@ -4,6 +4,7 @@
 //! pattern cache is keyed by it. Every expected value is pinned GNU's
 //! (45b0f769), from `$ROMACS_GNU_ORACLE --batch`.
 use romacs_vm::Vm;
+include!("support/eval_or_error.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 
@@ -11,10 +12,6 @@ fn vm() -> Vm {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     vm
-}
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("ERROR {e}"))
 }
 
 /// `string-match' of PATTERN in SUBJECT with `search-spaces-regexp' bound

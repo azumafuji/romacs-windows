@@ -68,7 +68,7 @@ impl ImageResidencyLifecycle {
 
 /// GPU texture cache for decoded images.
 pub struct ImageCache {
-    /// Cached textures: id -> CachedImage
+    /// Cached textures: id -> `CachedImage`
     textures: HashMap<ImageId, CachedImage>,
     residency: ImageResidencyLifecycle,
     /// Assets pinned by accepted or queued render presentations.
@@ -137,6 +137,7 @@ fn write_raster(queue: &wgpu::Queue, texture: &wgpu::Texture, raster: ImageRaste
 
 impl ImageCache {
     /// Create a new image cache
+    #[must_use]
     pub fn new(device: &wgpu::Device) -> Self {
         Self {
             textures: HashMap::new(),

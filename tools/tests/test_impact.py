@@ -52,6 +52,7 @@ def workspace(root):
         'crates/romacs-vm-gui/tests/compiled_lisp_install.rs': '',
         'crates/romacs-vm-gui/src/batch.rs': '',
         'crates/romacs-vm/src/world/store.rs': '',
+        'crates/romacs-vm/src/world/store/keyed.rs': '',
         'crates/romacs-vm/src/compiled_lisp/tree.rs': '',
         'crates/romacs-vm/src/request_code.rs': '',
         'crates/romacs-vm/src/closure_key.rs': '',
@@ -256,6 +257,7 @@ class Select(unittest.TestCase):
                 self.assertNotIn(gated, self.select(path)['leave'])
         # An installer's tree compile runs for the store, the world store, batch.rs and main.rs.
         for path in ('crates/romacs-vm/src/compiled_lisp/tree.rs', 'crates/romacs-vm/src/world/store.rs',
+                     'crates/romacs-vm/src/world/store/keyed.rs',
                      'crates/romacs-vm-gui/src/batch.rs', 'crates/romacs-vm-gui/src/main.rs',
                      'crates/romacs-vm-gui/tests/compiled_lisp_install.rs'):
             with self.subTest(path):

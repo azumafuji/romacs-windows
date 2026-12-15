@@ -62,6 +62,28 @@ pub enum ErrorKind {
     NumberRange,
 }
 
+/// Outcome of [`Scanner::next_until`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanStep {
+    Event(Event),
+    Done,
+    Stopped,
+}
+
+enum StepFault {
+    Kind(ErrorKind),
+    Stopped,
+}
+
+impl From<ErrorKind> for StepFault {
+    fn from(kind: ErrorKind) -> Self {
+        Self::Kind(kind)
+    }
+}
+
+const STRING_POLL_BYTES: usize = 16 * 1024;
+const DIGIT_POLL_BYTES: usize = 4096;
+
 /// Error and byte cursor after the bytes consumed, as in GNU json.c.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Error {
@@ -138,6 +160,11 @@ impl Stack {
         }
         self.len -= 1;
     }
+
+    fn truncate(&mut self, len: usize) {
+        self.len = len;
+        self.overflow.truncate(len.saturating_sub(INLINE_DEPTH));
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -168,6 +195,7 @@ pub struct Scanner {
 
 impl Scanner {
     /// Start at byte zero with strict surrogate handling.
+    #[must_use]
     pub fn new(depth: usize) -> Self {
         Self::with_surrogates(depth, Surrogates::Strict)
     }
@@ -188,16 +216,49 @@ impl Scanner {
     }
 
     /// The consumed byte count. After the last event this is the prefix end.
+    #[must_use]
     pub fn position(&self) -> usize {
         self.at
     }
 
     /// Read one token, or finish the prefix without consuming its suffix.
+    ///
+    /// # Errors
+    /// Reports malformed or incomplete JSON and nesting beyond the limit.
+    /// Later reads return the same error.
     pub fn next(&mut self, input: &[u8]) -> Result<Option<Event>, Error> {
+        match self.next_until(input, &mut || false)? {
+            ScanStep::Event(event) => Ok(Some(event)),
+            ScanStep::Done => Ok(None),
+            ScanStep::Stopped => unreachable!("non-stopping scan never stops"),
+        }
+    }
+
+    /// Like [`Self::next`], polling `stop` every 16 KiB inside long strings
+    /// and every 4 KiB inside long numbers. On stop, leaves cursor & phase
+    /// untouched and returns `Ok(ScanStep::Stopped)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] on malformed JSON or exceeding the container depth limit.
+    pub fn next_until(
+        &mut self,
+        input: &[u8],
+        stop: &mut impl FnMut() -> bool,
+    ) -> Result<ScanStep, Error> {
+        let (phase, depth) = (self.phase, self.stack.len);
         let mut cursor = Cursor { input, at: self.at };
-        let event = self.event(&mut cursor);
+        let outcome = match self.event(&mut cursor, stop) {
+            Ok(event) => Ok(event.map_or(ScanStep::Done, ScanStep::Event)),
+            Err(StepFault::Kind(kind)) => Err(kind),
+            Err(StepFault::Stopped) => {
+                self.phase = phase;
+                self.stack.truncate(depth);
+                return Ok(ScanStep::Stopped);
+            }
+        };
         self.at = cursor.at;
-        event.map_err(|kind| self.fail(kind))
+        outcome.map_err(|kind| self.fail(kind))
     }
 
     /// Skip at most LIMIT bytes of the whitespace, and of the `:` or `,`
@@ -232,16 +293,16 @@ impl Scanner {
     }
 
     /// Require exactly one value followed by JSON whitespace.
+    ///
+    /// # Errors
+    /// Propagates [`Self::next`] errors and rejects any non-whitespace suffix.
     pub fn finish(&mut self, input: &[u8]) -> Result<(), Error> {
         while self.next(input)?.is_some() {}
         let mut cursor = Cursor { input, at: self.at };
         cursor.skip_space();
-        if cursor.byte().is_some() {
-            self.at = cursor.at;
-            return Err(self.fail(ErrorKind::Trailing));
-        }
+        let trailing = cursor.byte().is_some();
         self.at = cursor.at;
-        Ok(())
+        if trailing { Err(self.fail(ErrorKind::Trailing)) } else { Ok(()) }
     }
 
     fn fail(&mut self, kind: ErrorKind) -> Error {
@@ -252,13 +313,17 @@ impl Scanner {
         }
     }
 
-    fn event(&mut self, cursor: &mut Cursor<'_>) -> Result<Option<Event>, ErrorKind> {
+    fn event(
+        &mut self,
+        cursor: &mut Cursor<'_>,
+        stop: &mut impl FnMut() -> bool,
+    ) -> Result<Option<Event>, StepFault> {
         loop {
             match self.phase {
                 Phase::Done => return Ok(None),
-                Phase::Failed(kind) => return Err(kind),
-                Phase::Value => return self.value(cursor).map(Some),
-                Phase::Key => return self.key(cursor).map(Some),
+                Phase::Failed(kind) => return Err(StepFault::Kind(kind)),
+                Phase::Value => return self.value(cursor, stop).map(Some),
+                Phase::Key => return self.key(cursor, stop).map(Some),
                 Phase::Colon => {
                     cursor.skip_space();
                     cursor.require(b':')?;
@@ -284,18 +349,22 @@ impl Scanner {
         }
     }
 
-    fn value(&mut self, cursor: &mut Cursor<'_>) -> Result<Event, ErrorKind> {
+    fn value(
+        &mut self,
+        cursor: &mut Cursor<'_>,
+        stop: &mut impl FnMut() -> bool,
+    ) -> Result<Event, StepFault> {
         cursor.skip_space();
         let start = cursor.at;
         let kind = match cursor.take()? {
             b'{' => return Ok(self.open(start, Container::Object, EventKind::ObjectStart)),
             b'[' => return Ok(self.open(start, Container::Array, EventKind::ArrayStart)),
-            b'"' => EventKind::String(cursor.string(self.surrogates)?),
+            b'"' => EventKind::String(cursor.string(self.surrogates, stop)?),
             b'n' => cursor.literal(b"ull", EventKind::Null)?,
             b't' => cursor.literal(b"rue", EventKind::True)?,
             b'f' => cursor.literal(b"alse", EventKind::False)?,
-            digit @ (b'-' | b'0'..=b'9') => EventKind::Number(cursor.number(digit)?),
-            _ => return Err(ErrorKind::Syntax),
+            digit @ (b'-' | b'0'..=b'9') => EventKind::Number(cursor.number(digit, stop)?),
+            _ => return Err(StepFault::Kind(ErrorKind::Syntax)),
         };
         self.value_done();
         Ok(Event {
@@ -333,11 +402,15 @@ impl Scanner {
         Ok(())
     }
 
-    fn key(&mut self, cursor: &mut Cursor<'_>) -> Result<Event, ErrorKind> {
+    fn key(
+        &mut self,
+        cursor: &mut Cursor<'_>,
+        stop: &mut impl FnMut() -> bool,
+    ) -> Result<Event, StepFault> {
         cursor.skip_space();
         let start = cursor.at;
         cursor.require(b'"')?;
-        let flags = cursor.string(self.surrogates)?;
+        let flags = cursor.string(self.surrogates, stop)?;
         self.phase = Phase::Colon;
         Ok(Event {
             kind: EventKind::Key(flags),
@@ -429,10 +502,18 @@ impl Cursor<'_> {
         Ok(kind)
     }
 
-    fn digits(&mut self) {
+    fn digits(&mut self, stop: &mut impl FnMut() -> bool) -> Result<(), StepFault> {
+        let mut next_poll = self.at.saturating_add(DIGIT_POLL_BYTES);
         while matches!(self.peek(), Some(b'0'..=b'9')) {
             self.at += 1;
+            if self.at >= next_poll {
+                if stop() {
+                    return Err(StepFault::Stopped);
+                }
+                next_poll = self.at.saturating_add(DIGIT_POLL_BYTES);
+            }
         }
+        Ok(())
     }
 
     fn digit(&mut self) -> Result<u8, ErrorKind> {
@@ -444,16 +525,20 @@ impl Cursor<'_> {
         }
     }
 
-    fn number(&mut self, first: u8) -> Result<NumberKind, ErrorKind> {
+    fn number(
+        &mut self,
+        first: u8,
+        stop: &mut impl FnMut() -> bool,
+    ) -> Result<NumberKind, StepFault> {
         let digit = if first == b'-' { self.digit()? } else { first };
         if digit != b'0' {
-            self.digits();
+            self.digits(stop)?;
         }
         let fraction = self.peek() == Some(b'.');
         if fraction {
             self.at += 1;
             self.digit()?;
-            self.digits();
+            self.digits(stop)?;
         }
         let exponent = matches!(self.peek(), Some(b'e' | b'E'));
         if exponent {
@@ -462,7 +547,7 @@ impl Cursor<'_> {
                 self.at += 1;
             }
             self.digit()?;
-            self.digits();
+            self.digits(stop)?;
         }
         Ok(if fraction || exponent {
             NumberKind::Float
@@ -471,10 +556,25 @@ impl Cursor<'_> {
         })
     }
 
-    fn string(&mut self, policy: Surrogates) -> Result<StringFlags, ErrorKind> {
+    fn string(
+        &mut self,
+        policy: Surrogates,
+        stop: &mut impl FnMut() -> bool,
+    ) -> Result<StringFlags, StepFault> {
         let mut flags = StringFlags::default();
+        let mut next_poll = self.at.saturating_add(STRING_POLL_BYTES);
         loop {
-            self.at += plain_len(&self.input[self.at..]);
+            if self.at >= next_poll {
+                if stop() {
+                    return Err(StepFault::Stopped);
+                }
+                next_poll = self.at.saturating_add(STRING_POLL_BYTES);
+            }
+            let limit = self.input.len().min(next_poll);
+            self.at += plain_len(&self.input[self.at..limit]);
+            if self.at == limit && limit < self.input.len() {
+                continue;
+            }
             match self.take()? {
                 b'"' => return Ok(flags),
                 b'\\' => {
@@ -483,7 +583,7 @@ impl Cursor<'_> {
                     flags.repair |= repair;
                 }
                 c @ 0x80..=0xff => self.utf8(c)?,
-                _ => return Err(ErrorKind::Syntax),
+                _ => return Err(StepFault::Kind(ErrorKind::Syntax)),
             }
         }
     }
@@ -667,5 +767,32 @@ mod tests {
         while whole.skip_space_within(b"[ 1 ]   ", 1) || whole.next(b"[ 1 ]   ").unwrap().is_some() {}
         while whole.skip_suffix_within(b"[ 1 ]   ", 1) {}
         assert_eq!((whole.position(), whole.finish(b"[ 1 ]   ")), (8, Ok(())));
+    }
+
+    #[test]
+    fn next_until_restores_stack_depth_on_stop_for_first_element_and_key() {
+        let big = "x".repeat(20_000);
+        for raw in [format!("[\"{big}\"]"), format!("{{\"{big}\":1}}")] {
+            let input = raw.as_bytes();
+            let mut plain = Scanner::new(1);
+            let mut expected = Vec::new();
+            while let Some(ev) = plain.next(input).unwrap() {
+                expected.push(ev);
+            }
+            let mut resumed = Scanner::new(1);
+            let mut got = Vec::new();
+            let mut stopped_once = false;
+            loop {
+                match resumed.next_until(input, &mut || {
+                    if stopped_once { false } else { stopped_once = true; true }
+                }).unwrap() {
+                    ScanStep::Event(ev) => got.push(ev),
+                    ScanStep::Done => break,
+                    ScanStep::Stopped => {}
+                }
+            }
+            assert!(stopped_once);
+            assert_eq!(got, expected);
+        }
     }
 }

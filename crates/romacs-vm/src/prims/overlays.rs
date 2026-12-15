@@ -1,5 +1,5 @@
 //! GNU buffer.c overlay ownership and backwards boundary queries.
-use super::*;
+use super::Value;
 
 defsubr! { name = "delete-all-overlays", gnu = "buffer.c:3847", effect = Global,
 fn delete_all_overlays(cx; optional buffer: Value) {

@@ -1,5 +1,5 @@
-//! Filesystem queries, reads (`Input`), directory listings (`ReadDir`),
-//! file write effects, and Linux inotify watches.
+//! Filesystem queries, reads (`Input`) and directory listings (`ReadDir`).
+//! File writes live in `output` and file notifications in `host::notify`.
 use serde_json::{Value as Json, json};
 use std::ffi::{CStr, OsStr, OsString};
 use std::fs::{File, FileType, Metadata, OpenOptions};
@@ -10,14 +10,20 @@ use std::path::{Path, PathBuf};
 
 use super::blocking::blocking;
 use super::record::{
-    Fact, building, capturing, encoded, errno, file_read, gate, keyed_path, p_read, path_json, probed, record, reseed_reads, stat_json, wrote,
+    Fact, building, capturing, encoded, errno, file_read, gate, keyed_path, p_read, path_json, probed, record, reseed_reads, stat_json,
 };
 use super::{bytes, os, sys};
 
 mod chunks;
+pub(super) mod output;
 
 // Reads and probes.
 
+/// Read the entire file at PATH as bytes.
+///
+/// # Errors
+/// Propagates open and read errors. A world build refuses credential files with
+/// `EPERM`.
 // HOST(block): reads by path: a FIFO, socket or device can block
 pub fn read_file(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     read_path(path.as_ref())
@@ -33,6 +39,11 @@ pub(super) fn read_path(path: &Path) -> io::Result<Vec<u8>> {
     result
 }
 
+/// Read the entire file at PATH as UTF-8.
+///
+/// # Errors
+/// Propagates open and read errors, including invalid UTF-8. A world build
+/// refuses credential files with `EPERM`.
 // HOST(block): reads by path: a FIFO, socket or device can block
 pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     credential_in_build(path.as_ref())?;
@@ -65,6 +76,10 @@ pub fn probe(kind: Probe, path: impl AsRef<Path>) -> bool {
     observed
 }
 
+/// Read metadata for PATH, following symlinks.
+///
+/// # Errors
+/// Propagates `stat` errors, including a missing symlink target.
 // HOST(pure): a stat
 pub fn metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
     let result = crate::host_calls::counted("stat", || std::fs::metadata(&path));
@@ -75,12 +90,13 @@ pub fn metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
 }
 
 /// Whether DIR names the directory this process runs in (`.`), by device
-/// and inode, as GNU's emacs_wd asks it of PWD. The working directory is a
+/// and inode, as GNU's `emacs_wd` asks it of PWD. The working directory is a
 /// per-process fact, pinned in a world build ([`super::current_dir`]), and so is
 /// this answer: every process asks it again (`startup_directory`), and
 /// nothing of either stat is recorded, as a copy or restore of the store
 /// gives the builder's pinned directory another device and inode.
 // HOST(pure): stats DIR and the working directory
+#[must_use]
 pub fn names_working_directory(dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let stat = |path: &Path| {
@@ -89,6 +105,10 @@ pub fn names_working_directory(dir: &Path) -> bool {
     matches!((stat(dir), stat(Path::new("."))), (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino())
 }
 
+/// Read metadata for the entry at PATH, including a symlink itself.
+///
+/// # Errors
+/// Propagates `lstat` errors if the directory entry cannot be reached.
 // HOST(pure): a stat
 pub fn symlink_metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
     let result = crate::host_calls::counted("lstat", || std::fs::symlink_metadata(&path));
@@ -99,6 +119,9 @@ pub fn symlink_metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
 }
 
 /// fstat on an output file this module opened.
+///
+/// # Errors
+/// Propagates `fstat` errors on FILE.
 // HOST(pure): an fstat
 pub fn file_metadata(file: &File) -> io::Result<Metadata> {
     crate::host_calls::counted("fstat", || file.metadata())
@@ -129,6 +152,11 @@ impl Captured {
 }
 
 /// open(2) of PATH for reading, with FLAGS (`O_NONBLOCK`, `O_NOFOLLOW` …).
+///
+/// # Errors
+/// A world build refuses credential files with `EPERM`. Open errors are
+/// returned here. A failed read during capture is saved for the later read
+/// calls.
 // HOST(block): opens by path, nonblocking only when FLAGS asks: a FIFO's open can block; a regular
 // file is pure
 pub fn open_input(path: impl AsRef<Path>, flags: i32) -> io::Result<Input> {
@@ -166,7 +194,7 @@ pub fn open_input(path: impl AsRef<Path>, flags: i32) -> io::Result<Input> {
 
 /// Whether PATH names a credential store, read only for its secrets: an
 /// authinfo or netrc file (auth-source's defaults and their variants, a
-/// `.gpg' one too), a file in a password-store tree, or in a GnuPG home.
+/// `.gpg` one too), a file in a password-store tree, or in a `GnuPG` home.
 fn credential_path(path: &Path) -> bool {
     let name = path.file_name().map_or(&b""[..], OsStr::as_bytes);
     let bare = name.strip_prefix(b".").or_else(|| name.strip_prefix(b"_")).unwrap_or(name);
@@ -190,16 +218,22 @@ fn credential_in_build(path: &Path) -> io::Result<()> {
 }
 
 /// The kernel's random source, `/dev/urandom`.
+///
+/// # Errors
+/// Returns the error from opening `/dev/urandom`.
 // HOST(pure): opens /dev/urandom, which never blocks
 pub fn random_source() -> io::Result<Input> {
     if building() {
-        p_read(Fact::Seed, "random source".into());
+        p_read(Fact::Seed, "random source");
     }
     File::open("/dev/urandom").map(|file| Input(file, None, None))
 }
 
 impl Input {
     /// fstat.
+    ///
+    /// # Errors
+    /// Propagates `fstat` errors on the open input.
     // HOST(pure): an fstat
     pub fn stat(&self) -> io::Result<Metadata> {
         let result = crate::host_calls::counted("fstat", || self.0.metadata());
@@ -210,7 +244,10 @@ impl Input {
     }
 
     /// At most LIMIT bytes from OFFSET: a seek, then reads until LIMIT or the
-    /// end. An error from either discards what was read.
+    /// end.
+    ///
+    /// # Errors
+    /// Returns the seek or read error, discarding any partial data.
     // HOST(block): reads what open_input opened: blocks on a FIFO, socket or device, pure on a regular file
     pub fn read_range(&mut self, offset: u64, limit: u64) -> io::Result<Vec<u8>> {
         let read = blocking("read-range", "block", || self.live_read_range(offset, limit));
@@ -235,6 +272,9 @@ impl Input {
 
     /// At most LIMIT bytes from OFFSET, read directly into CHUNK_BYTES-sized
     /// buffers so the buffer store can take them without copying.
+    ///
+    /// # Errors
+    /// Returns the seek or read error, discarding all chunks read so far.
     // HOST(block): reads what open_input opened: blocks on a FIFO, socket or device, pure on a regular file
     pub fn read_range_chunks(&mut self, offset: u64, limit: u64, chunk_bytes: usize) -> io::Result<Vec<Vec<u8>>> {
         let read = blocking("read-range", "block", || self.live_read_range_chunks(offset, limit, chunk_bytes));
@@ -255,6 +295,9 @@ impl Input {
     }
 
     /// One read into BUFFER: the count, 0 at the end.
+    ///
+    /// # Errors
+    /// Returns the underlying read error or the error saved at capture.
     // HOST(block): reads what open_input opened: blocks on a FIFO, socket or device, pure on a regular file
     pub fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let read = blocking("read", "block", || self.live_read(buffer));
@@ -269,6 +312,10 @@ impl Input {
         Ok(bytes.len())
     }
 
+    /// Fill BUFFER from the current input position.
+    ///
+    /// # Errors
+    /// Returns `UnexpectedEof` for a short input or propagates the read error.
     // HOST(block): reads what open_input opened: blocks on a FIFO, socket or device, pure on a regular file
     pub fn read_exact(&mut self, buffer: &mut [u8]) -> io::Result<()> {
         let read = blocking("read-exact", "block", || self.live_read_exact(buffer));
@@ -286,8 +333,9 @@ impl Input {
         Ok(())
     }
 
-    /// Whether the file carries an extended (POSIX or NFSv4) ACL.
+    /// Whether the file carries an extended (POSIX or `NFSv4`) ACL.
     // HOST(pure): a stat, a listing or a path query
+    #[must_use]
     pub fn has_acl(&self) -> bool {
         crate::host_calls::counted("has-acl", || [c"system.posix_acl_access", c"system.nfs4_acl"].iter().any(|attribute| {
             rustix::fs::fgetxattr_query(&self.0, *attribute).is_ok()
@@ -295,6 +343,10 @@ impl Input {
     }
 
     /// close(2), with its error.
+    ///
+    /// # Errors
+    /// Returns any error from `close`. The descriptor is consumed even on
+    /// error.
     // HOST(escape): closes a descriptor, with no inverse (the closing rule); a regular file's read
     // end refines to pure
     pub fn close(self) -> io::Result<()> {
@@ -304,12 +356,19 @@ impl Input {
 
 /// A file a child process reads as its standard input: this process reads
 /// none of it.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates the open error.
 // HOST(acquisition): opens a file a child reads as its standard input: a descriptor made
 pub fn open_child_input(path: impl AsRef<Path>) -> io::Result<OwnedFd> {
     gate(|| format!("child input {}", bytes(path.as_ref())))?;
     File::open(path).map(OwnedFd::from)
 }
 
+/// Read the target stored in a symlink without resolving it.
+///
+/// # Errors
+/// Returns the `readlink` error, including `EINVAL` for a non-symlink.
 // HOST(pure): a stat, a listing or a path query
 pub fn read_link(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     let result = crate::host_calls::counted("readlink", || std::fs::read_link(&path));
@@ -321,7 +380,11 @@ pub fn read_link(path: impl AsRef<Path>) -> io::Result<PathBuf> {
 }
 
 /// The entries of PATH, as the host yields them. In build mode the listing
-/// records the names in enumeration order and how it ended (§6.3 DirList).
+/// records the names in enumeration order and how it ended (§6.3 `DirList`).
+///
+/// # Errors
+/// Returns the directory open error. Later enumeration errors appear as items
+/// of the iterator.
 // HOST(pure): a stat, a listing or a path query
 pub fn read_dir(path: impl AsRef<Path>) -> io::Result<ReadDir> {
     let result = crate::host_calls::counted("opendir", || std::fs::read_dir(&path));
@@ -382,16 +445,22 @@ pub struct DirEntry(std::fs::DirEntry, bool);
 
 impl DirEntry {
     // HOST(pure): a stat, a listing or a path query
+    #[must_use]
     pub fn file_name(&self) -> OsString {
         self.0.file_name()
     }
 
     // HOST(pure): a stat, a listing or a path query
+    #[must_use]
     pub fn path(&self) -> PathBuf {
         self.0.path()
     }
 
     /// The type the listing gave, else an lstat's.
+    ///
+    /// # Errors
+    /// Returns the metadata error if the directory entry lacks type information
+    /// and the lookup fails.
     // HOST(pure): a stat, a listing or a path query
     pub fn file_type(&self) -> io::Result<FileType> {
         let result = crate::host_calls::counted("entry-type", || self.0.file_type());
@@ -405,6 +474,9 @@ impl DirEntry {
 /// The type of the entry PATH names, not following a symlink: an lstat
 /// whose record is only the type, so the entry's times and size are not
 /// keyed facts.
+///
+/// # Errors
+/// Returns the `lstat` error if the entry cannot be reached.
 // HOST(pure): a stat, a listing or a path query
 pub fn entry_type(path: &Path) -> io::Result<FileType> {
     let result = crate::host_calls::counted("entry-type", || std::fs::symlink_metadata(path).map(|m| m.file_type()));
@@ -421,6 +493,11 @@ fn entry_type_json(result: &io::Result<FileType>) -> Json {
     }
 }
 
+/// Resolve PATH to an absolute path, following symlinks.
+///
+/// # Errors
+/// Returns the resolution error, including missing components and symlink
+/// loops.
 // HOST(pure): a stat, a listing or a path query
 pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     let result = crate::host_calls::counted("canonicalize", || std::fs::canonicalize(&path));
@@ -435,10 +512,14 @@ pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
 
 /// PATH made absolute against the working directory, lexically. A relative
 /// PATH reads the working directory, a P fact.
+///
+/// # Errors
+/// Rejects an empty path and propagates errors obtaining the working directory
+/// for a relative path.
 // HOST(pure): a stat, a listing or a path query
 pub fn absolute(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     if building() && path.as_ref().is_relative() {
-        p_read(Fact::CurrentDir, format!("working directory, for {}", bytes(path.as_ref())));
+        p_read(Fact::CurrentDir, &format!("working directory, for {}", bytes(path.as_ref())));
     }
     crate::host_calls::counted("absolute", || std::path::absolute(&path))
 }
@@ -451,10 +532,18 @@ pub enum Ids {
 }
 
 /// faccessat: whether IDS may access PATH in MODE.
+///
+/// # Errors
+/// Returns the `faccessat` error for denied access, invalid flags or an
+/// inaccessible path.
 // HOST(pure): a stat, a listing or a path query
 pub fn access(path: &CStr, mode: i32, ids: Ids) -> io::Result<()> {
     let flags = match ids { Ids::Effective => rustix::fs::AtFlags::EACCESS, Ids::Real => rustix::fs::AtFlags::empty() };
-    let access = || rustix::fs::accessat(rustix::fs::CWD, path, rustix::fs::Access::from_bits_retain(mode as u32), flags).map_err(os);
+    #[cfg(target_os = "linux")]
+    let bits = mode.cast_unsigned();
+    #[cfg(target_os = "macos")]
+    let bits = mode;
+    let access = || rustix::fs::accessat(rustix::fs::CWD, path, rustix::fs::Access::from_bits_retain(bits), flags).map_err(os);
     let result = crate::host_calls::counted("access", access);
     if building() {
         let observed = match &result { Ok(()) => json!("ok"), Err(e) => errno(e) };
@@ -475,6 +564,10 @@ pub struct FsUsage {
     pub available: u64,
 }
 
+/// Read space usage for the filesystem containing PATH.
+///
+/// # Errors
+/// Returns the `statvfs` error if the filesystem cannot be queried.
 // HOST(pure): a stat, a listing or a path query
 pub fn statvfs(path: &CStr) -> io::Result<FsUsage> {
     let result = crate::host_calls::counted("statvfs", || {
@@ -493,19 +586,46 @@ pub fn statvfs(path: &CStr) -> io::Result<FsUsage> {
 
 /// The type of the filesystem holding PATH: statfs's `f_type`, a magic
 /// number of linux/magic.h. A keyed probe.
+///
+/// # Errors
+/// Returns `EINVAL` for an embedded NUL or propagates the `statfs` error.
 // HOST(pure): a stat, a listing or a path query
+#[cfg(target_os = "linux")]
 pub fn filesystem_type(path: &Path) -> io::Result<u32> {
-    // f_type is a signed word; the magic numbers are 32 bits.
-    let result = crate::host_calls::counted("fs-type", || path_c_string(path).and_then(|name| rustix::fs::statfs(&*name).map_err(os).map(|s| s.f_type as u32)));
+    let result = crate::host_calls::counted("fs-type", || {
+        let name = path_c_string(path)?;
+        let stat = rustix::fs::statfs(&*name).map_err(os)?;
+        Ok(crate::repr::low_word(stat.f_type.cast_unsigned()))
+    });
     if building() {
         probed("fs-type", path, result.as_ref().map_or_else(errno, |t| json!(t)));
     }
     result
 }
 
-/// The inode flags of DIRECTORY, opened without following a symlink
-/// (FS_IOC_GETFLAGS, linux/fs.h). A keyed probe.
+/// Whether the filesystem holding DIRECTORY tells names apart by case
+/// (macOS's pathconf `_PC_CASE_SENSITIVE`, as GNU asks there).
+///
+/// # Errors
+/// Returns `EINVAL` for an embedded NUL or propagates the `pathconf` error.
 // HOST(pure): a stat, a listing or a path query
+#[cfg(target_os = "macos")]
+pub fn case_sensitive(directory: &Path) -> io::Result<bool> {
+    let result = crate::host_calls::counted("case-sensitive", || path_c_string(directory).and_then(|name| sys::case_sensitive(&name)));
+    if building() {
+        probed("case-sensitive", directory, result.as_ref().map_or_else(errno, |f| json!(f)));
+    }
+    result
+}
+
+/// The inode flags of DIRECTORY, opened without following a symlink
+/// (`FS_IOC_GETFLAGS`, linux/fs.h). A keyed probe.
+///
+/// # Errors
+/// Rejects embedded NULs and returns errors opening the directory or querying
+/// its inode flags.
+// HOST(pure): a stat, a listing or a path query
+#[cfg(target_os = "linux")]
 pub fn directory_flags(directory: &Path) -> io::Result<u32> {
     let result = crate::host_calls::counted("dir-flags", || read_directory_flags(directory));
     if building() {
@@ -515,8 +635,12 @@ pub fn directory_flags(directory: &Path) -> io::Result<u32> {
 }
 
 /// The POSIX access ACL of the file PATH names, following a symlink: its
-/// `system.posix_acl_access' attribute, or None when it has none (its
+/// `system.posix_acl_access` attribute, or None when it has none (its
 /// mode bits are then its ACL). A keyed probe.
+///
+/// # Errors
+/// Returns path conversion or extended attribute errors. An absent attribute at
+/// the size query yields `Ok(None)`.
 // HOST(pure): a stat, a listing or a path query
 pub fn posix_acl(path: &Path) -> io::Result<Option<Vec<u8>>> {
     const NAME: &CStr = c"system.posix_acl_access";
@@ -544,6 +668,7 @@ pub fn posix_acl(path: &Path) -> io::Result<Option<Vec<u8>>> {
     crate::host_calls::counted("acl", || result)
 }
 
+#[cfg(target_os = "linux")]
 fn read_directory_flags(directory: &Path) -> io::Result<u32> {
     use rustix::fs::OFlags;
     let name = path_c_string(directory)?;
@@ -553,218 +678,6 @@ fn read_directory_flags(directory: &Path) -> io::Result<u32> {
 
 fn path_c_string(path: &Path) -> io::Result<std::ffi::CString> {
     std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
-}
-
-/// Set the POSIX access ACL of the file PATH names to VALUE, in its
-/// `system.posix_acl_access' form.
-// HOST(escape): changes a file's metadata others see
-pub fn set_posix_acl(path: &Path, value: &[u8]) -> io::Result<()> {
-    gate(|| format!("set ACL of {}", bytes(path)))?;
-    let name = path_c_string(path)?;
-    crate::host_calls::counted("set-acl", || rustix::fs::setxattr(&*name, c"system.posix_acl_access", value, rustix::fs::XattrFlags::empty()).map_err(os))
-}
-
-/// sync(2): every pending disk update, the whole system's.
-// HOST(escape): forces disk writes (sync, fsync): a host write with no inverse
-pub fn sync_all() -> io::Result<()> {
-    gate(|| "sync".into())?;
-    rustix::fs::sync();
-    Ok(())
-}
-
-// File write effects.
-
-/// PATH opened with OPTIONS for writing only: reads go through `Input`.
-// HOST(acquisition): opens PATH for writing, which may create it
-pub fn open_output(path: impl AsRef<Path>, options: &OpenOptions) -> io::Result<File> {
-    wrote(path.as_ref());
-    gate(|| format!("write {}", bytes(path.as_ref())))?;
-    crate::host_calls::counted("open-output", || options.clone().read(false).write(true).open(&path))
-}
-
-/// GNU copy-file's fast paths: share SOURCE's extents with DEST, else
-/// copy_file_range until it stops. False leaves the rest to read+write.
-// HOST(escape): changes an output file's content
-pub fn clone_file(dest: &File, source: &Input) -> bool {
-    if rustix::fs::ioctl_ficlone(dest, &source.0).is_ok() {
-        return true;
-    }
-    const COPY_MAX: usize = (isize::MAX as usize) >> 30 << 30;
-    while rustix::fs::copy_file_range(&source.0, None, dest, None, COPY_MAX).is_ok_and(|n| n > 0) {}
-    false
-}
-
-// HOST(acquisition): writes a whole file, creating it when absent (`write-region` to a new file)
-pub fn write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> io::Result<()> {
-    wrote(path.as_ref());
-    gate(|| format!("write {}", bytes(path.as_ref())))?;
-    crate::host_calls::counted("write", || std::fs::write(&path, &data))
-}
-
-// HOST(escape): a rename or delete others see
-pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-    wrote(from.as_ref());
-    wrote(to.as_ref());
-    gate(|| format!("rename {} {}", bytes(from.as_ref()), bytes(to.as_ref())))?;
-    crate::host_calls::counted("rename", || std::fs::rename(&from, &to))
-}
-
-/// fsync the directory DIR, so a rename into it survives a host crash.
-// HOST(escape): forces disk writes (sync, fsync): a host write with no inverse
-pub fn sync_dir(dir: impl AsRef<Path>) -> io::Result<()> {
-    gate(|| format!("sync directory {}", bytes(dir.as_ref())))?;
-    File::open(dir)?.sync_all()
-}
-
-// HOST(escape): a rename or delete others see
-pub fn remove_file(path: impl AsRef<Path>) -> io::Result<()> {
-    wrote(path.as_ref());
-    gate(|| format!("delete {}", bytes(path.as_ref())))?;
-    crate::host_calls::counted("remove-file", || std::fs::remove_file(&path))
-}
-
-// HOST(escape): a rename or delete others see
-pub fn remove_dir(path: impl AsRef<Path>) -> io::Result<()> {
-    wrote(path.as_ref());
-    gate(|| format!("delete directory {}", bytes(path.as_ref())))?;
-    crate::host_calls::counted("remove-dir", || std::fs::remove_dir(&path))
-}
-
-/// mkdir with MODE before the umask.
-// HOST(acquisition): makes a file or directory name
-pub fn create_dir(path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
-    wrote(path.as_ref());
-    gate(|| format!("make directory {}", bytes(path.as_ref())))?;
-    use std::os::unix::fs::DirBuilderExt;
-    crate::host_calls::counted("mkdir", || std::fs::DirBuilder::new().mode(mode).create(&path))
-}
-
-// HOST(acquisition): makes a file or directory name
-pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
-    wrote(path.as_ref());
-    gate(|| format!("make directory {}", bytes(path.as_ref())))?;
-    crate::host_calls::counted("mkdir-all", || std::fs::create_dir_all(&path))
-}
-
-// HOST(acquisition): makes a file or directory name
-pub fn hard_link(original: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
-    wrote(link.as_ref());
-    gate(|| format!("link {}", bytes(link.as_ref())))?;
-    crate::host_calls::counted("link", || std::fs::hard_link(&original, &link))
-}
-
-// HOST(acquisition): makes a file or directory name
-pub fn symlink(target: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
-    wrote(link.as_ref());
-    gate(|| format!("symlink {}", bytes(link.as_ref())))?;
-    crate::host_calls::counted("symlink", || std::os::unix::fs::symlink(&target, &link))
-}
-
-/// ftruncate FILE to empty: `copy-file`'s replacement of an existing
-/// output, through the descriptor its caller checked (not the path).
-// HOST(escape): changes an output file's content
-pub fn truncate(file: &File) -> io::Result<()> {
-    crate::host_calls::counted("ftruncate", || file.set_len(0))
-}
-
-// HOST(escape): changes a file's metadata others see
-pub fn fchown(file: &File, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
-    crate::host_calls::counted("fchown", || std::os::unix::fs::fchown(file, uid, gid))
-}
-
-/// fchmodat: PATH's mode bits, a symlink's own under NOFOLLOW.
-// HOST(escape): changes a file's metadata others see
-pub fn chmod(path: &CStr, mode: u32, nofollow: bool) -> io::Result<()> {
-    wrote(Path::new(OsStr::from_bytes(path.to_bytes())));
-    gate(|| format!("chmod {}", String::from_utf8_lossy(path.to_bytes())))?;
-    crate::host_calls::counted("chmod", || sys::chmod(path, mode, nofollow))
-}
-
-/// renameat2 with RENAME_NOREPLACE: EEXIST rather than replace TO.
-// HOST(escape): a rename or delete others see
-pub fn rename_noreplace(from: &CStr, to: &CStr) -> io::Result<()> {
-    wrote(Path::new(OsStr::from_bytes(to.to_bytes())));
-    gate(|| format!("rename {}", String::from_utf8_lossy(to.to_bytes())))?;
-    crate::host_calls::counted("rename", || rustix::fs::renameat_with(rustix::fs::CWD, from, rustix::fs::CWD, to, rustix::fs::RenameFlags::NOREPLACE).map_err(os))
-}
-
-/// utimensat: both of PATH's times set to STAMP, a symlink's own under
-/// NOFOLLOW.
-fn utimensat(path: &CStr, stamp: rustix::fs::Timespec, nofollow: bool) -> io::Result<()> {
-    let flags = if nofollow { rustix::fs::AtFlags::SYMLINK_NOFOLLOW } else { rustix::fs::AtFlags::empty() };
-    let times = rustix::fs::Timestamps { last_access: stamp, last_modification: stamp };
-    rustix::fs::utimensat(rustix::fs::CWD, path, &times, flags).map_err(os)
-}
-
-/// utimensat: both of PATH's times set to TIME (seconds, nanoseconds), or
-/// now; a symlink's own under NOFOLLOW.
-// HOST(escape): changes a file's metadata others see
-pub fn set_times(path: &CStr, time: Option<(i64, i64)>, nofollow: bool) -> io::Result<()> {
-    wrote(Path::new(OsStr::from_bytes(path.to_bytes())));
-    gate(|| format!("set times {}", String::from_utf8_lossy(path.to_bytes())))?;
-    let stamp = match time {
-        Some((seconds, nanos)) => rustix::fs::Timespec { tv_sec: seconds, tv_nsec: nanos },
-        None => rustix::fs::Timespec { tv_sec: 0, tv_nsec: rustix::fs::UTIME_NOW },
-    };
-    crate::host_calls::counted("set-times", || utimensat(path, stamp, nofollow))
-}
-
-/// mkostemp: a new close-on-exec file named TEMPLATE with its trailing
-/// XXXXXX replaced, and that name.
-// HOST(acquisition): makes a file or directory name
-pub fn temp_file(template: &Path) -> io::Result<(PathBuf, File)> {
-    gate(|| format!("temporary file {}", bytes(template)))?;
-    use std::os::unix::ffi::OsStringExt;
-    let (name, file) = sys::temp_file(template.as_os_str().as_bytes())?;
-    Ok((PathBuf::from(OsString::from_vec(name)), file))
-}
-
-/// close(2) of FILE, with its error, which dropping it discards.
-///
-/// # Errors
-/// What close(2) reports.
-// HOST(escape): closes a descriptor, with no inverse (the closing rule)
-pub fn close_file(file: File) -> io::Result<()> {
-    sys::close_owned(file.into())
-}
-
-// File notification (`prim/leaf/inotify.rs`): GNU inotify.c's one
-// instance per Emacs, whose descriptor the keyboard waits poll.
-
-/// inotify_init1(2), close-on-exec and nonblocking.
-// HOST(acquisition): a file-notify descriptor or watch
-pub fn inotify_init() -> io::Result<OwnedFd> {
-    use rustix::fs::inotify::CreateFlags;
-    gate(|| "inotify".into())?;
-    rustix::fs::inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).map_err(os)
-}
-
-/// inotify_add_watch(2): PATH's watch descriptor on FD with MASK.
-// HOST(acquisition): a file-notify descriptor or watch
-pub fn inotify_add_watch(fd: std::os::fd::BorrowedFd<'_>, path: &CStr, mask: u32) -> io::Result<i32> {
-    gate(|| format!("inotify watch {}", path.to_string_lossy()))?;
-    rustix::fs::inotify::add_watch(fd, path, rustix::fs::inotify::WatchFlags::from_bits_retain(mask)).map_err(os)
-}
-
-/// inotify_rm_watch(2).
-// HOST(escape): drops a watch: no inverse
-pub fn inotify_rm_watch(fd: std::os::fd::BorrowedFd<'_>, wd: i32) -> io::Result<()> {
-    rustix::fs::inotify::remove_watch(fd, wd).map_err(os)
-}
-
-/// The `struct inotify_event' records queued on FD, as their bytes; none
-/// when nothing is queued (FD is nonblocking).
-// HOST(take): the queued file-notify events, nonblocking, consumed
-pub fn inotify_read(fd: std::os::fd::BorrowedFd<'_>) -> io::Result<Vec<u8>> {
-    let queued = rustix::io::ioctl_fionread(fd).map_err(os)?;
-    // One record at least, whatever FIONREAD said, so a read never fails
-    // with EINVAL for a buffer too small for the next record.
-    let mut buffer = vec![0u8; (queued as usize).max(std::mem::size_of::<libc::inotify_event>() + 256)];
-    match rustix::io::read(fd, &mut buffer[..]) {
-        Ok(n) => { buffer.truncate(n); Ok(buffer) }
-        Err(rustix::io::Errno::AGAIN) => Ok(Vec::new()),
-        Err(e) => Err(os(e)),
-    }
 }
 
 #[cfg(test)]

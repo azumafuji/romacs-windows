@@ -80,14 +80,14 @@ fn frame_snapshots_run_window_change_functions_on_changes() {
     // The first snapshot lays the frame out at its size, a size change.
     vm.frame_snapshot(800, 600).unwrap();
     vm.frame_snapshot(800, 600).unwrap();
-    vm.eval_source(r#"(progn
+    vm.eval_source(r"(progn
   (add-hook 'window-size-change-functions (lambda (_) (push 'size wc-log)))
-  (add-hook 'window-buffer-change-functions (lambda (_) (push 'buffer wc-log))))"#).unwrap();
+  (add-hook 'window-buffer-change-functions (lambda (_) (push 'buffer wc-log))))").unwrap();
     vm.frame_snapshot(800, 600).unwrap();
-    vm.eval_source(r#"(push 'unchanged wc-log)"#).unwrap();
+    vm.eval_source(r"(push 'unchanged wc-log)").unwrap();
     vm.eval_source(r#"(with-current-buffer "wc-a" (setq-local mode-line-format nil))"#).unwrap();
     vm.frame_snapshot(800, 600).unwrap();
-    vm.eval_source(r#"(push 'mode-line wc-log)"#).unwrap();
+    vm.eval_source(r"(push 'mode-line wc-log)").unwrap();
     vm.eval_source(r#"(progn (switch-to-buffer (get-buffer-create "wc-b")) (kill-buffer "wc-a") (garbage-collect) (switch-to-buffer (get-buffer-create "wc-c")) (kill-buffer "wc-b"))"#).unwrap();
     vm.frame_snapshot(800, 600).unwrap();
     assert_eq!(vm.eval_source("(prog1 (reverse wc-log) (setq window-size-change-functions nil window-buffer-change-functions nil))").unwrap().display().unwrap(),

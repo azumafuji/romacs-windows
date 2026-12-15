@@ -38,8 +38,8 @@ fn cases(lib: &Path) -> Vec<Case> {
     use Compare::*;
     let (order, bad) = (lib.join("t-order.el").display().to_string(), lib.join("t-bad.el").display().to_string());
     let lib = lib.display().to_string();
-    let case = |args: &[&str], stderr| Case { args: args.iter().map(|a| a.to_string()).collect(), compare: if stderr { LastStderr } else { Stdout } };
-    let both = |args: &[&str]| Case { args: args.iter().map(|a| a.to_string()).collect(), compare: Both };
+    let case = |args: &[&str], stderr| Case { args: args.iter().map(ToString::to_string).collect(), compare: if stderr { LastStderr } else { Stdout } };
+    let both = |args: &[&str]| Case { args: args.iter().map(ToString::to_string).collect(), compare: Both };
     vec![
         case(&["-Q", "--batch", "--eval",
                "(progn (add-hook 'kill-emacs-hook (lambda () (princ \"hook\\n\"))) (princ (format \"%S %S\\n\" noninteractive command-line-args-left)))",
@@ -154,7 +154,7 @@ fn a_batch_workspace_fails_on_a_lisp_file_that_signals() {
 }
 
 /// A batch program writes no settings, as a session writes none (lisp/cus-edit.el,
-/// lisp/novice.el): `disable-command' creates no ~/.emacs, and with an init named,
+/// lisp/novice.el): `disable-command` creates no ~/.emacs, and with an init named,
 /// neither GNU writer touches it or makes a custom.el.
 #[test]
 fn batch_writers_leave_the_init_alone() {
@@ -183,14 +183,14 @@ fn a_batch_file_sees_a_late_macro_and_its_redefinition() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     let file = home.join("late.el");
-    std::fs::write(&file, r#";;; -*- lexical-binding: t -*-
+    std::fs::write(&file, r";;; -*- lexical-binding: t -*-
 (defun before-macro () (late-mac undefined-var))
 (defmacro late-mac (x) `(quote ,x))
 (defun after-macro () (late-mac undefined-var))
 (prin1 (list (before-macro) (after-macro)))
 (eval '(defmacro late-mac (x) (list 'quote (list 'updated x))) t)
 (prin1 (list (before-macro) (after-macro)))
-"#).unwrap();
+").unwrap();
     let output = Command::new(installed::romacs()).args(["--batch", "-l"]).arg(file)
         .current_dir(home).env("HOME", home).env("XDG_CACHE_HOME", home.join("cache"))
         .env("XDG_CONFIG_HOME", home.join("config")).env("XDG_DATA_HOME", home.join("data"))
@@ -286,7 +286,7 @@ fn batch_startup_beside_a_huge_directory_matches_pinned_gnu() {
     assert_eq!((actual.0, actual.1.as_str()), (expected.0, expected.1.as_str()), "Romacs stderr {}", actual.2);
 }
 
-/// With ROMACS_WORLD=off, and in a fresh HOME, a batch session boots the
+/// With `ROMACS_WORLD=off`, and in a fresh HOME, a batch session boots the
 /// chain from source, as one does whenever its world cannot be had, and
 /// makes no store: nothing is built for a HOME no Romacs ran in.
 #[test]
@@ -330,7 +330,7 @@ fn batch_prepares_one_world_for_every_locale_in_an_existing_store() {
     };
     // A builder publishes the image, then its manifest.
     let built = |count: usize| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_mins(10);
         while stored(&dir, "rwi").iter().filter(|image| image.with_extension("json").is_file()).count() < count {
             assert!(std::time::Instant::now() < deadline, "no world {count} after 600 s");
             std::thread::sleep(std::time::Duration::from_millis(200));
@@ -356,12 +356,14 @@ fn batch_prepares_one_world_for_every_locale_in_an_existing_store() {
 }
 
 /// The processors this process may run on, from /proc/self/status.
+#[cfg(target_os = "linux")]
 fn allowed_cpus() -> Vec<u32> {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     cpu_list(status.lines().find_map(|line| line.strip_prefix("Cpus_allowed_list:")).unwrap())
 }
 
 /// The processors a list such as `0-7,16-23` names.
+#[cfg(target_os = "linux")]
 fn cpu_list(list: &str) -> Vec<u32> {
     list.trim().split(',').flat_map(|range| {
         let (low, high) = range.split_once('-').unwrap_or((range, range));
@@ -369,7 +371,7 @@ fn cpu_list(list: &str) -> Vec<u32> {
     }).collect()
 }
 
-/// The processor count is a per-process fact, as GNU's `num-processors'
+/// The processor count is a per-process fact, as GNU's `num-processors`
 /// asks it at each call: a batch world built under one CPU affinity is
 /// restored under another, in either direction and under an OpenMP
 /// limit, and the restored session answers with its own count, as do
@@ -378,6 +380,8 @@ fn cpu_list(list: &str) -> Vec<u32> {
 /// outside may have set over the test's own (a CPU split that re-pins a
 /// build slice): then the build's and the restore's may be one affinity,
 /// and the test says so.
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_batch_world_restores_under_another_processor_affinity() {
     let romacs = env!("CARGO_BIN_EXE_romacs-vm-gui");
@@ -425,7 +429,7 @@ fn a_batch_world_restores_under_another_processor_affinity() {
     };
     // A builder publishes the image, then its manifest.
     let built = |dir: &Path| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_mins(10);
         while stored(dir, "rwi").iter().filter(|image| image.with_extension("json").is_file()).count() < 1 {
             assert!(std::time::Instant::now() < deadline, "no world after 600 s");
             std::thread::sleep(std::time::Duration::from_millis(200));

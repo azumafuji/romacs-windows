@@ -137,7 +137,9 @@ usually more efficient than that of a simplified version:
     (let* ((max-lisp-eval-depth 10000)
 	   (open (cond ((stringp paren) paren) (paren "\\(")))
 	   (re (if strings
-                   (let* ((vec (sort (vconcat strings) #'string<))
+                   (let* ((vec (vconcat strings))
+                          (_ (regexp-opt--normalize-vector vec))
+                          (vec (sort vec #'string<))
                           (len (regexp-opt--dedup-vector vec)))
                      (regexp-opt--group-range vec 0 len 0 0
                                               (or open t) (not open)))
@@ -171,6 +173,29 @@ This means the number of non-shy regexp grouping constructs
       count)))
 
 ;;; Workhorse functions.
+
+(defun regexp-opt--normalize-vector (vec)
+  "Normalize VEC in place when it mixes unibyte and multibyte strings.
+When both representations appear, convert unibyte strings with
+`string-to-multibyte' so `string<', `compare-strings', and `aref' agree.
+Return non-nil if any element was converted."
+  (let ((len (length vec))
+        (has-multi nil)
+        (has-uni nil)
+        (i 0))
+    (while (and (< i len) (not (and has-multi has-uni)))
+      (if (multibyte-string-p (aref vec i))
+          (setq has-multi t)
+        (setq has-uni t))
+      (setq i (1+ i)))
+    (when (and has-multi has-uni)
+      (setq i 0)
+      (while (< i len)
+        (let ((s (aref vec i)))
+          (unless (multibyte-string-p s)
+            (aset vec i (string-to-multibyte s))))
+        (setq i (1+ i)))
+      t)))
 
 (defun regexp-opt--dedup-vector (vec)
   "Compact adjacent duplicate strings in sorted vector VEC in place.
@@ -308,6 +333,9 @@ Return the count of unique strings."
             (while (and (< b-hi hi)
                         (= (aref (aref vec b-hi) off) ch))
               (setq b-hi (1+ b-hi)))
+            (when (and (= b-lo lo) (= b-hi hi))
+              ;; Guarantee progress even if a direct caller passed unsorted/mixed strings.
+              (setq b-hi (1+ b-lo)))
             (if first-bucket
                 (setq first-bucket nil)
               (push "\\|" parts))
@@ -372,6 +400,8 @@ Merges keywords to avoid backtracking in Emacs's regexp matcher."
         (concat open-group (regexp-quote s) close-group))))
    (t
     (let ((vec (vconcat strings)))
+      (when (regexp-opt--normalize-vector vec)
+        (setq vec (sort vec #'string<)))
       (regexp-opt--group-range vec 0 (length vec) 0 0 paren lax)))))
 
 (defun regexp-opt--push-range (start end chars)

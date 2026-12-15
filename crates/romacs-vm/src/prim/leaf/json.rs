@@ -1,7 +1,7 @@
 //! json.c: JSON serialization to UTF-8 and strict parsing from GNU's internal
 //! encoding. The parser keeps nesting on an explicit stack, so its 10000-level
 //! limit cannot exhaust the native one.
-use super::*;
+use super::{Fault, Kind, Known, Leaf, Value, data};
 mod parser;
 use parser::Input;
 
@@ -11,11 +11,11 @@ enum ObjectType { HashTable, Alist, Plist }
 #[derive(Clone, Copy, PartialEq)]
 enum ArrayType { Array, List }
 
-/// struct json_configuration.
+/// struct `json_configuration`.
 #[derive(Clone, Copy)]
 struct Config { object: ObjectType, array: ArrayType, null: Value, false_: Value }
 
-/// json.c json_plain_char: printable ASCII and DEL, except `"` and `\`.
+/// json.c `json_plain_char`: printable ASCII and DEL, except `"` and `\`.
 fn plain(c: u8) -> bool {
     (0x20..=0x7f).contains(&c) && c != b'"' && c != b'\\'
 }
@@ -24,7 +24,7 @@ fn plain_len(bytes: &[u8]) -> usize {
     bytes.iter().position(|&c| !plain(c)).unwrap_or(bytes.len())
 }
 
-/// json_out_string: STRING's internal BYTES from SKIP, quoted and escaped;
+/// `json_out_string`: STRING's internal BYTES from SKIP, quoted and escaped;
 /// None when they are not Unicode text.
 fn out_string(out: &mut Vec<u8>, bytes: &[u8], multibyte: bool, skip: usize) -> Option<()> {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
@@ -48,7 +48,7 @@ fn out_string(out: &mut Vec<u8>, bytes: &[u8], multibyte: bool, skip: usize) -> 
                 0xf0..=0xf7 => {
                     let v = (u32::from(c & 0x07) << 18) | (u32::from(bytes[p + 1] & 0x3f) << 12)
                         | (u32::from(bytes[p + 2] & 0x3f) << 6) | u32::from(bytes[p + 3] & 0x3f);
-                    if v > 0x10ffff { return None; }
+                    if v > 0x10_ff_ff { return None; }
                     4
                 }
                 _ => return None,
@@ -134,7 +134,7 @@ impl Leaf<'_> {
         self.vm.json_empty_vector
     }
 
-    /// json_parse_args: keyword/value pairs, the first occurrence winning.
+    /// `json_parse_args`: keyword/value pairs, the first occurrence winning.
     fn json_config(&mut self, args: &[Value], object_types: bool) -> std::result::Result<Config, Fault> {
         let (null, false_) = (self.vm.known_symbol(Known::KeyNull), self.vm.known_symbol(Known::KeyFalse));
         let mut conf = Config { object: ObjectType::HashTable, array: ArrayType::Array, null, false_ };
@@ -172,7 +172,7 @@ impl Leaf<'_> {
         Ok(conf)
     }
 
-    /// json_out_nest: at most 50 open containers.
+    /// `json_out_nest`: at most 50 open containers.
     fn json_nest(Nest { depth, .. }: &mut Nest) -> std::result::Result<(), Fault> {
         *depth -= 1;
         if *depth < 0 { return Err(Fault::Error("Maximum JSON serialization depth exceeded".into())); }
@@ -184,7 +184,7 @@ impl Leaf<'_> {
         out_string(out, view.bytes(), view.is_multibyte(), skip).ok_or_else(|| Fault::Wrong("json-value-p", string))
     }
 
-    /// json_out_something.
+    /// `json_out_something`.
     fn json_out(&mut self, out: &mut Vec<u8>, depth: &mut Nest, conf: &Config, v: Value) -> std::result::Result<(), Fault> {
         // A quit drops the bytes written so far: nothing else holds them.
         if depth.steps.tick() { self.native_poll()?; }
@@ -254,7 +254,7 @@ impl Leaf<'_> {
         Ok(())
     }
 
-    /// json_out_object_cons: an alist or plist with symbol keys; for a
+    /// `json_out_object_cons`: an alist or plist with symbol keys; for a
     /// repeated key the first value counts.
     fn json_out_cons(&mut self, out: &mut Vec<u8>, depth: &mut Nest, conf: &Config, object: Value) -> std::result::Result<(), Fault> {
         Self::json_nest(depth)?;
@@ -300,7 +300,7 @@ impl Leaf<'_> {
         Ok(())
     }
 
-    /// json_serialize: OBJECT as UTF-8 bytes.
+    /// `json_serialize`: OBJECT as UTF-8 bytes.
     pub fn json_serialize_bytes(&mut self, object: Value, args: &[Value]) -> std::result::Result<Vec<u8>, Fault> {
         let conf = self.json_config(args, false)?;
         let mut out = Vec::new();
@@ -309,7 +309,7 @@ impl Leaf<'_> {
     }
 
     /// Parse INPUT, GNU internal bytes; the value and the bytes it used.
-    fn json_parse(&mut self, input: Input, multibyte: bool, args: &[Value], whole: bool) -> std::result::Result<(Value, usize), Fault> {
+    fn json_parse(&mut self, input: Input<'_>, multibyte: bool, args: &[Value], whole: bool) -> std::result::Result<(Value, usize), Fault> {
         let conf = self.json_config(args, true)?;
         parser::parse(self, input, multibyte, conf, whole)
     }
@@ -319,15 +319,209 @@ impl Leaf<'_> {
         Ok(self.json_parse(Input::String(string), view.is_multibyte(), args, true)?.0)
     }
 
-    /// Fjson_parse_buffer: from point to the end of the accessible region;
+    /// `Fjson_parse_buffer`: from point to the end of the accessible region;
     /// point moves past the value only on success.
     pub fn json_parse_buffer(&mut self, args: &[Value]) -> super::super::Out {
+        let conf = self.json_config(args, true)?;
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let text = self.vm.text_at(index).map_err(Fault::Error)?;
-        let (point, end, multibyte) = (text.point(), text.accessible().end, text.multibyte());
-        let bytes = text.internal_bytes(point..end).map_err(Fault::Error)?.into_owned();
-        let (value, used) = self.json_parse(Input::Buffer(bytes), multibyte, args, false)?;
-        self.set_point_byte(point.0 + used)?;
-        Ok(value)
+        let mut inline_buf = [0u8; parser::INLINE_BUF];
+        let (point, end, multibyte, chunk_len, inline_len) = {
+            let text = self.vm.text_at(index).map_err(Fault::Error)?;
+            let (p, e, m) = (text.point(), text.accessible().end, text.multibyte());
+            let slice = parser::contiguous_slice(text, p.0, e.0);
+            let take = slice.len().min(parser::INLINE_BUF);
+            inline_buf[..take].copy_from_slice(&slice[..take]);
+            (p, e, m, slice.len(), take)
+        };
+        let total = end.0.saturating_sub(point.0);
+        if inline_len == total {
+            let (value, used) = parser::parse(self, Input::Slice(&inline_buf[..inline_len]), multibyte, conf, false)?;
+            self.set_point_byte(point.0 + used)?;
+            return Ok(value);
+        }
+        if inline_len > 0
+            && let parser::ParseResult::Done(value, used) =
+                parser::parse_truncated(self, Input::Slice(&inline_buf[..inline_len]), multibyte, conf)?
+        {
+            self.set_point_byte(point.0 + used)?;
+            return Ok(value);
+        }
+        if chunk_len > inline_len {
+            let input = Input::BufferChunk { index, start: point.0, end: point.0 + chunk_len };
+            if chunk_len == total {
+                let (value, used) = parser::parse(self, input, multibyte, conf, false)?;
+                self.set_point_byte(point.0 + used)?;
+                return Ok(value);
+            }
+            if let parser::ParseResult::Done(value, used) = parser::parse_truncated(self, input, multibyte, conf)? {
+                self.set_point_byte(point.0 + used)?;
+                return Ok(value);
+            }
+        }
+        self.json_parse_buffer_windowed(index, point, end, multibyte, conf, chunk_len)
+    }
+
+    /// Fallback when a JSON value spans multiple store chunks (or starts on an
+    /// expanded raw chunk): grow a scratch window exponentially until the value
+    /// (or its first error) is complete, then parse once.
+    fn json_parse_buffer_windowed(
+        &mut self,
+        index: usize,
+        point: crate::coordinates::ByteOffset,
+        end: crate::coordinates::ByteOffset,
+        multibyte: bool,
+        conf: Config,
+        chunk_len: usize,
+    ) -> super::super::Out {
+        const INITIAL_WINDOW: usize = 4 * 1024;
+        let total = end.0 - point.0;
+        let mut target = chunk_len.saturating_add(INITIAL_WINDOW).max(INITIAL_WINDOW).min(total);
+        let mut buf = Vec::new();
+        let mut cursor = point.0;
+        loop {
+            self.append_json_window(index, &mut cursor, end.0, multibyte, target, &mut buf)?;
+            if cursor >= end.0 || parser::scan_prefix_complete(self, &buf)? {
+                let (value, used) = parser::parse(self, Input::Buffer(buf), multibyte, conf, false)?;
+                self.set_point_byte(point.0 + used)?;
+                return Ok(value);
+            }
+            target = buf.len().saturating_mul(4).max(target.saturating_mul(4)).min(total);
+        }
+    }
+
+    fn append_json_window(
+        &mut self,
+        index: usize,
+        cursor: &mut usize,
+        end: usize,
+        multibyte: bool,
+        target: usize,
+        buf: &mut Vec<u8>,
+    ) -> std::result::Result<(), Fault> {
+        const POLL_BYTES: usize = 64 * 1024;
+        while *cursor < end && buf.len() < target {
+            let mut copied = 0usize;
+            let text = self.vm.text_at(index).map_err(Fault::Error)?;
+            text.for_each_chunk(*cursor..end, |slice, _| -> std::result::Result<bool, Fault> {
+                let need = target.saturating_sub(buf.len());
+                let mut take = slice.len().min(need);
+                if multibyte {
+                    while take < slice.len() && (slice[take] & 0xc0 == 0x80) {
+                        take += 1;
+                    }
+                }
+                buf.try_reserve(take).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+                buf.extend_from_slice(&slice[..take]);
+                *cursor += take;
+                copied += take;
+                Ok(buf.len() < target && copied < POLL_BYTES)
+            })?;
+            if *cursor < end && buf.len() < target {
+                self.native_poll()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Vm;
+
+    #[test]
+    fn json_parse_buffer_multichunk_boundaries_and_errors() {
+        let mut vm = Vm::new();
+        // Force multiple store chunks via many inserts and large strings, testing
+        // NDJSON loop, chunk-spanning values, top-level primitives, narrowing,
+        // unibyte buffers, and exact error line/char positions.
+        let got = vm.eval_source_raw(
+            "(with-temp-buffer
+               (let ((i 0))
+                 (while (< i 400)
+                   (insert (format \"{\\\"i\\\":%d,\\\"s\\\":\\\"%s\\\"}\\n\" i (make-string 120 ?a)))
+                   (setq i (1+ i))))
+               (goto-char (point-min))
+               (let ((sum 0) (count 0))
+                 (while (< (point) (point-max))
+                   (let ((obj (json-parse-buffer :object-type 'alist)))
+                     (setq sum (+ sum (cdr (assq 'i obj))))
+                     (setq count (1+ count)))
+                   (skip-chars-forward \"\\n\"))
+                 (list count sum (= (point) (point-max)))))",
+        ).unwrap();
+        assert_eq!(vm.display(got).unwrap(), "(400 79800 t)");
+
+        // Large single JSON value spanning > 64 KiB across many chunks + syntax error across chunks.
+        let got2 = vm.eval_source_raw(
+            "(list
+               (with-temp-buffer
+                 (insert \"[\\\"\")
+                 (let ((i 0))
+                   (while (< i 200)
+                     (insert (make-string 400 ?x))
+                     (setq i (1+ i))))
+                 (insert \"\\\", 12345]tail\")
+                 (goto-char (point-min))
+                 (let ((v (json-parse-buffer)))
+                   (list (length (aref v 0)) (aref v 1) (buffer-substring (point) (point-max)))))
+               (with-temp-buffer
+                 (insert \"{\\\"k\\\": \\\"éé\\\"\\n,\")
+                 (let ((i 0))
+                   (while (< i 100)
+                     (insert (make-string 100 ? ))
+                     (setq i (1+ i))))
+                 (insert \"bad}\")
+                 (goto-char (point-min))
+                 (condition-case e
+                     (json-parse-buffer)
+                   (json-parse-error (list (car e) (nth 1 e) (nth 3 e)))))
+               (with-temp-buffer
+                 (insert \"123456\")
+                 (narrow-to-region 1 4)
+                 (goto-char (point-min))
+                 (list (json-parse-buffer) (point)))
+               (with-temp-buffer
+                 (set-buffer-multibyte nil)
+                 (insert \"{\\\"a\\\": true}rest\")
+                 (goto-char (point-min))
+                 (list (gethash \"a\" (json-parse-buffer)) (buffer-substring (point) (point-max)))))",
+        ).unwrap();
+        assert_eq!(
+            vm.display(got2).unwrap(),
+            "((80000 12345 \"tail\") (json-parse-error 2 10013) (123 4) (t \"rest\"))"
+        );
+    }
+
+    #[test]
+    fn json_parse_quits_mid_giant_string_and_giant_integer() {
+        for setup in [
+            "(setq big-json (concat \"\\\"\" (make-string 100000 ?a) \"\\\"\"))",
+            "(setq big-json (concat \"\\\"\" (apply #'concat (make-list 30000 \"\\\\n\")) \"\\\"\"))",
+            "(setq big-json (make-string 20000 ?9))",
+        ] {
+            let mut vm = Vm::new();
+            vm.install_lisp_prelude().unwrap();
+            vm.eval_source_raw(setup).unwrap();
+            let signal = std::sync::Arc::new(crate::QuitSignal::new());
+            vm.share_quit_signal(signal.clone());
+            vm.enter_busy();
+            let val = vm.eval_source_raw("big-json").unwrap();
+            assert!(signal.interrupt());
+            let quit = vm.intern("quit");
+            let mut leaf = super::Leaf { vm: &mut vm };
+            let res = leaf.quittable(|cx| cx.json_parse_string(val, &[]));
+            assert!(
+                matches!(res, Err(crate::prim::Fault::Signal(sym, _)) if sym == quit),
+                "expected quit on {setup}"
+            );
+        }
+        // Also verify exact giant BigInt value (> 4096 digits) when not interrupted!
+        let mut vm = Vm::new();
+        let got = vm.eval_source_raw(
+            "(let* ((s (concat \"-\" (make-string 5000 ?9)))
+                    (n (json-parse-string s)))
+               (list (< n 0) (string= (number-to-string n) s)))",
+        ).unwrap();
+        assert_eq!(vm.display(got).unwrap(), "(t t)");
     }
 }

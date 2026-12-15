@@ -1,5 +1,5 @@
 //! buffer.c's per-buffer variables and buffer-local built-ins on the full
-//! GNU Lisp chain, against pinned GNU. Every DEFVAR_PER_BUFFER exists with
+//! GNU Lisp chain, against pinned GNU. Every `DEFVAR_PER_BUFFER` exists with
 //! GNU's default, local-if-set or always-local flag, permanence and
 //! predicate; and the callers the daily journey found refused or void run
 //! as GNU's do: eshell's `(setq-local max-lisp-eval-depth ...)`,

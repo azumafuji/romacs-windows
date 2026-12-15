@@ -1,175 +1,35 @@
 //! faces.el's recalculation of a face from its specs, in Rust. The same
-//! writes in the same order as `face-spec-recalc', on the live lface
+//! writes in the same order as `face-spec-recalc`, on the live lface
 //! vector, so intermediate states, frame parameters, re-entry and errors
 //! land where GNU's do; what goes is the Lisp around each write
 //! (ledger/divergences VM2-FACE-ENGINE).
-use super::*;
-use super::face::{carries_effects, display_supports, graphic_record, make_lisp_face, note_height, resolve, signal, slot, slot_effects, validate};
+use super::{Fault, Leaf, Out, Value};
+use super::face::{FrameColors, make_lisp_face, note_height, resolve, signal, slot, uncons};
+use super::face_display::{Class, graphic_record};
+use super::face_validate::{is_special, validate};
 use crate::prim::{FaceKeys, FaceProps, Kind};
 use romacs_face::registry::LFACE_VECTOR_SIZE;
 
-/// `face--attributes-unspecified': every attribute of
-/// `face-attribute-name-alist'. `:font', `:fontset' and
-/// `:distant-foreground' are not among them, so a reset leaves them.
+/// `face--attributes-unspecified`: every attribute of
+/// `face-attribute-name-alist`. `:font`, `:fontset` and
+/// `:distant-foreground` are not among them, so a reset leaves them.
 const RESET_SLOTS: [usize; 16] = [slot::FAMILY, slot::FOUNDRY, slot::WIDTH, slot::HEIGHT, slot::WEIGHT, slot::SLANT, slot::UNDERLINE,
     slot::OVERLINE, slot::EXTEND, slot::STRIKE, slot::BOX, slot::INVERSE, slot::FOREGROUND, slot::BACKGROUND, slot::STIPPLE, slot::INHERIT];
 
-fn slot_value(index: usize) -> Value { Value::integer(index as i64).unwrap() }
-
-/// `car' and `cdr' at once: nil of nil, GNU's error on anything but a list.
-fn uncons(cx: &Leaf<'_>, value: Value) -> std::result::Result<(Value, Value), Fault> {
-    if value == Value::NIL { return Ok((Value::NIL, Value::NIL)); }
-    cx.pair(value).ok_or_else(|| Fault::Wrong("listp", value))
-}
-
-fn memq(cx: &Leaf<'_>, item: Value, mut list: Value) -> bool {
-    while let Some((car, rest)) = cx.pair(list) {
-        if car == item { return true; }
-        list = rest;
-    }
-    false
-}
-
-fn featurep(cx: &mut Leaf<'_>, name: &str) -> std::result::Result<bool, Fault> {
-    let (feature, features) = (cx.intern(name), cx.intern("features"));
-    let list = cx.variable_value(features)?.unwrap_or(Value::NIL);
-    Ok(memq(cx, feature, list))
-}
-
-/// `display-color-cells': the `:color-cells' of the display record.
-fn color_cells(cx: &mut Leaf<'_>) -> std::result::Result<Value, Fault> {
-    let (record, key) = (cx.intern("romacs-display"), cx.intern(":color-cells"));
-    let mut tail = cx.variable_value(record)?.unwrap_or(Value::NIL);
-    while let Some((name, rest)) = cx.pair(tail) {
-        let Some((value, next)) = cx.pair(rest) else { break };
-        if name == key { return Ok(value); }
-        tail = next;
-    }
-    Ok(Value::NIL)
-}
-
-fn number(cx: &Leaf<'_>, value: Value) -> std::result::Result<f64, Fault> {
-    if let Some(n) = value.integer_value() { return Ok(n as f64); }
-    if cx.kind(value) == Kind::Float { return cx.float_value(value); }
-    Err(Fault::Wrong("number-or-marker-p", value))
-}
-
-fn window_system_matches(cx: &mut Leaf<'_>, keys: &FaceKeys, options: Value, system: Value) -> std::result::Result<bool, Fault> {
-    if memq(cx, system, options) { return Ok(true); }
-    let listed = ["x", "w32", "ns", "pgtk"].iter().any(|name| cx.intern(name) == system);
-    if memq(cx, keys.graphic, options) && listed { return Ok(true); }
-    if system == Value::NIL { let tty = cx.intern("tty"); return Ok(memq(cx, tty, options)); }
-    let asks = |cx: &mut Leaf<'_>, name: &str| { let option = cx.intern(name); memq(cx, option, options) };
-    Ok((asks(cx, "motif") && featurep(cx, "motif")?)
-        || (asks(cx, "gtk") && featurep(cx, "gtk")?)
-        || (asks(cx, "lucid") && featurep(cx, "x-toolkit")? && !featurep(cx, "motif")? && !featurep(cx, "gtk")?)
-        || (asks(cx, "x-toolkit") && featurep(cx, "x-toolkit")?))
-}
-
-/// What `face-spec-set-match-display' reads of a frame, once for a pass:
-/// only a write to an effect-carrying face can change it during one.
-#[derive(Clone, Copy)]
-pub(super) struct Class {
-    bare: bool,
-    system: Value,
-    cells: Value,
-    display_type: Value,
-    background: Value,
-}
-
-fn frame_class(cx: &mut Leaf<'_>, keys: &FaceKeys, frame: Value) -> std::result::Result<Class, Fault> {
-    // Without romacs-frame.el's display record there is one display to
-    // answer for: the graphical truecolour one GNU's specs call pgtk, dark.
-    if cx.display_record_missing() {
-        let (system, display_type, background) = (cx.intern("pgtk"), cx.intern("color"), cx.intern("dark"));
-        return Ok(Class { bare: true, system, cells: Value::integer(1 << 24).unwrap(), display_type, background });
-    }
-    Ok(Class {
-        bare: false,
-        system: cx.windows().window_system(frame)?,
-        cells: color_cells(cx)?,
-        display_type: cx.stored_frame_parameter(frame, keys.display_type),
-        background: cx.stored_frame_parameter(frame, keys.background_mode),
-    })
-}
-
-/// `face-spec-set-match-display'.
-fn display_matches(cx: &mut Leaf<'_>, keys: &FaceKeys, class: &Class, display: Value, frame: Value) -> std::result::Result<bool, Fault> {
-    let mut conjuncts = if display == Value::TRUE { Value::NIL } else { display };
-    let mut matched = true;
-    while conjuncts != Value::NIL && matched {
-        let (conjunct, rest) = uncons(cx, conjuncts)?;
-        conjuncts = rest;
-        let (req, options) = uncons(cx, conjunct)?;
-        matched = if req == keys.type_condition {
-            let gtk = cx.intern("gtk");
-            (class.bare && memq(cx, gtk, options)) || window_system_matches(cx, keys, options, class.system)?
-        } else if req == keys.min_colors {
-            let (cells, least) = (number(cx, class.cells)?, uncons(cx, options)?.0);
-            cells >= number(cx, least)?
-        } else if req == keys.class {
-            memq(cx, class.display_type, options)
-        } else if req == keys.background {
-            memq(cx, class.background, options)
-        } else if req == keys.supports {
-            class.bare || display_supports(cx, options, frame)? != Value::NIL
-        } else {
-            let template = cx.string("Unknown req `%S' with options `%S'");
-            let text = cx.format_message(template, &[req, options])?;
-            let (error, data) = (cx.intern("error"), cx.cons(text, Value::NIL));
-            return Err(Fault::Signal(error, data));
-        };
-    }
-    Ok(matched)
-}
-
-/// `(append DEFAULTS RESULT)'.
-fn append(cx: &mut Leaf<'_>, defaults: Value, result: Value) -> Out {
-    let mut items = vec![];
-    let mut tail = defaults;
-    while tail != Value::NIL {
-        let (item, rest) = uncons(cx, tail)?;
-        items.push(item);
-        tail = rest;
-    }
-    Ok(items.into_iter().rev().fold(result, |list, item| cx.cons(item, list)))
-}
-
-/// `face-spec-choose': the attributes SPEC gives FRAME, None for no match.
-pub(super) fn choose(cx: &mut Leaf<'_>, keys: &FaceKeys, class: &Class, spec: Value, frame: Value) -> std::result::Result<Option<Value>, Fault> {
-    let (mut tail, mut defaults, mut chosen) = (spec, Value::NIL, None);
-    while tail != Value::NIL {
-        let (entry, rest) = uncons(cx, tail)?;
-        tail = rest;
-        let (display, attrs) = uncons(cx, entry)?;
-        // An old-style entry: the attribute list is the first element.
-        let (first, more) = uncons(cx, attrs)?;
-        let value = if more == Value::NIL { first } else { attrs };
-        if display == keys.default {
-            defaults = value;
-        } else if display_matches(cx, keys, class, display, frame)? {
-            chosen = Some(value);
-            break;
-        }
-    }
-    if defaults != Value::NIL { return append(cx, defaults, chosen.unwrap_or(Value::NIL)).map(Some); }
-    Ok(chosen)
-}
-
 /// `(face-attribute FACE ATTR FRAME)' for a slot: None when FACE has no
 /// lface there, which GNU signals as `Invalid face'.
-fn own_attribute(cx: &mut Leaf<'_>, keys: &FaceKeys, face: Value, index: usize, frame: Value) -> std::result::Result<Option<Value>, Fault> {
+fn own_attribute(cx: &mut Leaf<'_>, keys: &FaceKeys, face: Value, index: usize, frame: Value) -> Result<Option<Value>, Fault> {
     let resolved = resolve(cx, face, true)?;
     let lface = cx.face_lookup(resolved, frame)?;
     if lface == Value::NIL { return Ok(None); }
-    let value = cx.vector_get(lface, slot_value(index))?;
+    let value = cx.vector_get(lface, Value::expect_fixnum(index))?;
     Ok(Some(if value == keys.ignore_defface { keys.unspecified } else { value }))
 }
 
 /// `(face-attribute FACE :extend FRAME t)' and `face-attribute-merged-with'
 /// for an attribute with no relative values but `unspecified': the first
 /// specified along the inheritance, None for an `Invalid face' on the way.
-fn extend_through(cx: &mut Leaf<'_>, keys: &FaceKeys, face: Value, frame: Value, depth: usize) -> std::result::Result<Option<Value>, Fault> {
+fn extend_through(cx: &mut Leaf<'_>, keys: &FaceKeys, face: Value, frame: Value, depth: usize) -> Result<Option<Value>, Fault> {
     let Some(value) = own_attribute(cx, keys, face, slot::EXTEND, frame)? else { return Ok(None) };
     if value != keys.unspecified || depth > 256 { return Ok(Some(value)); }
     let Some(parents) = own_attribute(cx, keys, face, slot::INHERIT, frame)? else { return Ok(None) };
@@ -200,8 +60,7 @@ fn plist_member(cx: &Leaf<'_>, plist: Value, key: Value) -> Option<Value> {
 /// `FOUNDRY-FAMILY' as `set-face-attribute' splits it: the family and
 /// foundry to write. A family of digits alone names no family.
 fn split_family(cx: &mut Leaf<'_>, family: Value, foundry: Value) -> (Value, Value) {
-    if !matches!(cx.kind(family), Kind::String | Kind::Bytes) { return (family, foundry); }
-    let Ok(view) = cx.string_view(family) else { return (family, foundry) };
+    let Some(view) = cx.string_ref(family) else { return (family, foundry) };
     let text = String::from_utf8_lossy(view.bytes()).into_owned();
     let Some((first, rest)) = text.split_once('-') else { return (family, foundry) };
     let second = rest.split('-').next().unwrap_or("");
@@ -211,27 +70,33 @@ fn split_family(cx: &mut Leaf<'_>, family: Value, foundry: Value) -> (Value, Val
 }
 
 /// The face and frame one replay writes.
-struct Replay {
-    keys: FaceKeys,
-    class: Class,
+struct Replay<'a> {
+    keys: &'a FaceKeys,
+    /// Absent after a callback until the frame's class is read again.
+    class: Option<Class>,
     face: Value,
     frame: Value,
     lface: Value,
-    effects: bool,
+    colors: Option<FrameColors>,
     /// Whether the display shows this face on this frame.
     shown: bool,
     /// Whether what the display realized is gone since Lisp last ran: a
     /// callback may realize faces from the vector as it stands.
     invalidated: bool,
-    /// Whether Lisp ran since CLASS was read.
-    reentered: bool,
     /// The slots this replay wrote, by bit.
     written: u32,
-    /// How many times a plist wrote `:inherit'.
+    /// How many times a plist wrote `:inherit`.
     inherits: u32,
 }
 
-impl Replay {
+impl<'a> Replay<'a> {
+    fn new(keys: &'a FaceKeys, class: Class, face: Value, lface: Value, shown: bool) -> Self {
+        Self {
+            keys, class: Some(class), face, frame: class.frame, lface,
+            colors: FrameColors::of(keys, face), shown, invalidated: false, written: 0, inherits: 0,
+        }
+    }
+
     /// Before a slot changes: every exit after a write has invalidated.
     fn invalidate(&mut self, cx: &mut Leaf<'_>) {
         if self.shown && !self.invalidated {
@@ -242,16 +107,15 @@ impl Replay {
 
     /// The frame's class now: each spec is chosen on the frame as it is
     /// then, and a write may have flipped its background mode.
-    fn class_now(&mut self, cx: &mut Leaf<'_>) -> std::result::Result<Class, Fault> {
-        if self.reentered {
-            self.class = frame_class(cx, &self.keys, self.frame)?;
-            self.reentered = false;
-        }
-        Ok(self.class)
+    fn class_now(&mut self, cx: &mut Leaf<'_>) -> Result<Class, Fault> {
+        if let Some(class) = self.class { return Ok(class); }
+        let class = Class::read(cx, self.keys, self.frame)?;
+        self.class = Some(class);
+        Ok(class)
     }
 
-    fn store(&mut self, cx: &mut Leaf<'_>, index: usize, value: Value) -> std::result::Result<(), Fault> {
-        let at = slot_value(index);
+    fn store(&mut self, cx: &mut Leaf<'_>, index: usize, value: Value) -> Result<(), Fault> {
+        let at = Value::expect_fixnum(index);
         let old = cx.vector_get(self.lface, at)?;
         if old != value { self.invalidate(cx); }
         cx.vector_set(self.lface, at, value)?;
@@ -261,22 +125,23 @@ impl Replay {
             note_height(cx, self.face, value, self.frame)?;
             self.invalidated = false;
         }
-        if !self.effects || value == self.keys.unspecified || value == self.keys.ignore_defface || value == self.keys.reset { return Ok(()); }
+        let Some(colors) = self.colors else { return Ok(()) };
+        if is_special(self.keys, value) { return Ok(()); }
         if cx.equal(old, value).map_err(|_| Fault::Circular(value))? { return Ok(()); }
-        let done = slot_effects(cx, &self.keys, self.face, index, value, self.frame, false);
-        self.reentered = true;
+        let done = colors.store(cx, index, value, self.frame);
+        self.class = None;
         self.invalidated = false;
         done
     }
 
-    /// `internal-set-lisp-face-attribute' on the frame.
-    fn write(&mut self, cx: &mut Leaf<'_>, attr: Value, value: Value) -> std::result::Result<(), Fault> {
+    /// `internal-set-lisp-face-attribute` on the frame.
+    fn write(&mut self, cx: &mut Leaf<'_>, attr: Value, value: Value) -> Result<(), Fault> {
         let keys = self.keys;
-        let checked = validate(cx, &keys, self.face, attr, value, self.frame, false);
+        let checked = validate(cx, keys, self.face, attr, value, self.frame);
         // A function's :height runs Lisp in validation.
         if attr == keys.keywords[slot::HEIGHT - 1] {
             self.invalidated = false;
-            self.reentered |= !is_number(cx, value);
+            if !is_number(cx, value) { self.class = None; }
         }
         match checked? {
             Some((index, value)) => self.store(cx, index, value),
@@ -284,120 +149,122 @@ impl Replay {
         }
     }
 
-    /// `face-spec-reset-face'.
-    fn reset(&mut self, cx: &mut Leaf<'_>) -> std::result::Result<(), Fault> {
+    /// `face-spec-reset-face`.
+    fn reset(&mut self, cx: &mut Leaf<'_>) -> Result<(), Fault> {
         let keys = self.keys;
         if self.face != keys.default {
             for index in RESET_SLOTS {
                 self.written |= 1 << index;
                 if cx.vector_slots(self.lface).is_some_and(|slots| slots[index] != keys.unspecified) {
                     self.invalidate(cx);
-                    cx.vector_set(self.lface, slot_value(index), keys.unspecified)?;
+                    cx.vector_set(self.lface, Value::expect_fixnum(index), keys.unspecified)?;
                 }
             }
             return Ok(());
         }
         let keyword = |index: usize| keys.keywords[index - 1];
         // Before romacs-frame.el there is no terminal to take colours from.
-        if !cx.display_record_missing() && !graphic_record(cx)? {
+        let terminal_reverse = if !cx.display_record_missing() && !graphic_record(cx)? {
             let selected = cx.face_frame(Value::NIL, true)?;
             let reverse = cx.stored_frame_parameter(selected, keys.reverse) != Value::NIL;
             let name = cx.string("default");
             self.write(cx, keyword(slot::FAMILY), name)?;
             self.write(cx, keyword(slot::FOUNDRY), name)?;
-            for index in [slot::UNDERLINE, slot::OVERLINE, slot::STRIKE, slot::BOX, slot::INVERSE, slot::STIPPLE, slot::INHERIT, slot::EXTEND] {
-                self.write(cx, keyword(index), Value::NIL)?;
-            }
+            Some(reverse)
+        } else { None };
+        for index in [slot::UNDERLINE, slot::OVERLINE, slot::STRIKE, slot::BOX, slot::INVERSE, slot::STIPPLE, slot::INHERIT, slot::EXTEND] {
+            self.write(cx, keyword(index), Value::NIL)?;
+        }
+        if let Some(reverse) = terminal_reverse {
             self.write(cx, keyword(slot::WIDTH), keys.normal)?;
-            self.write(cx, keyword(slot::HEIGHT), Value::integer(1).unwrap())?;
+            self.write(cx, keyword(slot::HEIGHT), Value::expect_fixnum(1))?;
             self.write(cx, keyword(slot::WEIGHT), keys.normal)?;
             self.write(cx, keyword(slot::SLANT), keys.normal)?;
             let (fg, bg) = (cx.string("unspecified-fg"), cx.string("unspecified-bg"));
             self.write(cx, keyword(slot::FOREGROUND), if reverse { bg } else { fg })?;
-            return self.write(cx, keyword(slot::BACKGROUND), if reverse { fg } else { bg });
-        }
-        for index in [slot::UNDERLINE, slot::OVERLINE, slot::STRIKE, slot::BOX, slot::INVERSE, slot::STIPPLE, slot::INHERIT, slot::EXTEND] {
-            self.write(cx, keyword(index), Value::NIL)?;
+            self.write(cx, keyword(slot::BACKGROUND), if reverse { fg } else { bg })?;
         }
         Ok(())
     }
 
-    /// `face-spec-set-2': the plist's attributes `face-x-resources' knows,
-    /// through `set-face-attribute': family and foundry first.
-    fn apply(&mut self, cx: &mut Leaf<'_>, plist: Value) -> std::result::Result<(), Fault> {
+    /// `face-spec-set-2`: the plist's attributes `face-x-resources` knows,
+    /// through `set-face-attribute`: family and foundry first.
+    fn apply(&mut self, cx: &mut Leaf<'_>, plist: Value) -> Result<(), Fault> {
         let keys = self.keys;
         // Without faces.el there is no list to filter by: every key is known.
         let known = cx.variable_value(keys.face_x_resources)?;
-        let mut pairs = Vec::with_capacity(8);
+        let (family_key, foundry_key) = (keys.keywords[slot::FAMILY - 1], keys.keywords[slot::FOUNDRY - 1]);
+        let (mut family, mut foundry) = (Value::NIL, Value::NIL);
+        let mut pairs = Vec::new();
         let mut tail = plist;
         while tail != Value::NIL {
             let (attr, rest) = uncons(cx, tail)?;
             let (value, next) = uncons(cx, rest)?;
             tail = next;
-            let Some(mut entries) = known else { pairs.push((attr, value)); continue };
-            while let Some((entry, more)) = cx.pair(entries) {
-                if cx.pair(entry).is_some_and(|(name, _)| name == attr) { pairs.push((attr, value)); break; }
-                entries = more;
+            if let Some(mut entries) = known {
+                while let Some((entry, more)) = cx.pair(entries) {
+                    if cx.pair(entry).is_some_and(|(name, _)| name == attr) { break; }
+                    entries = more;
+                }
+                if cx.pair(entries).is_none() { continue; }
             }
+            if attr == family_key { family = value; }
+            else if attr == foundry_key { foundry = value; }
+            else { pairs.push((attr, value)); }
         }
-        let (family_key, foundry_key) = (keys.keywords[slot::FAMILY - 1], keys.keywords[slot::FOUNDRY - 1]);
-        let last = |key: Value| pairs.iter().rev().find(|(attr, _)| *attr == key).map_or(Value::NIL, |&(_, value)| value);
-        let (family, foundry) = (last(family_key), last(foundry_key));
         if family != Value::NIL || foundry != Value::NIL {
             let (family, foundry) = split_family(cx, family, foundry);
             let writes = |cx: &Leaf<'_>, value: Value| matches!(cx.kind(value), Kind::String | Kind::Bytes) || value == keys.unspecified;
             if writes(cx, family) { self.write(cx, family_key, family)?; }
             if writes(cx, foundry) { self.write(cx, foundry_key, foundry)?; }
         }
-        for (attr, value) in pairs {
-            if attr != family_key && attr != foundry_key { self.write(cx, attr, value)?; }
-        }
+        for (attr, value) in pairs { self.write(cx, attr, value)?; }
         Ok(())
     }
 
-    /// `face-spec-recalc' from the reset on.
-    fn run(&mut self, cx: &mut Leaf<'_>, props: &FaceProps) -> std::result::Result<(), Fault> {
+    /// `face-spec-recalc` from the reset on.
+    fn run(&mut self, cx: &mut Leaf<'_>, props: &FaceProps) -> Result<(), Fault> {
         let (keys, face, frame) = (self.keys, self.face, self.frame);
         self.reset(cx)?;
-        let mut stack = vec![];
-        let mut tail = props.theme_face;
-        while let Some((entry, rest)) = cx.pair(tail) { stack.push(entry); tail = rest; }
-        let mut themed = false;
-        for entry in stack.into_iter().rev() {
-            let spec = uncons(cx, uncons(cx, entry)?.1)?.0;
-            let class = self.class_now(cx)?;
-            if let Some(attrs) = choose(cx, &keys, &class, spec, frame)? {
-                self.apply(cx, attrs)?;
-                themed = true;
-            }
-        }
+        let themed = self.apply_themes(cx, props.theme_face)?;
         // Chosen whatever a theme did: a bad spec signals either way.
-        let class = self.class_now(cx)?;
-        let defaults = choose(cx, &keys, &class, props.defface, frame)?.unwrap_or(Value::NIL);
+        let defaults = self.class_now(cx)?.choose(cx, keys, props.defface)?.unwrap_or(Value::NIL);
         if !themed {
             self.apply(cx, defaults)?;
-        } else if extend_through(cx, &keys, face, frame, 0)?.unwrap_or(keys.unspecified) == keys.unspecified {
+        } else if extend_through(cx, keys, face, frame, 0)?.unwrap_or(keys.unspecified) == keys.unspecified {
             let extend = keys.keywords[slot::EXTEND - 1];
             if let Some(tail) = plist_member(cx, defaults, extend) {
                 let value = uncons(cx, uncons(cx, tail)?.1)?.0;
-                let tail = cx.cons(value, Value::NIL);
-                let pair = cx.cons(extend, tail);
+                let pair = cx.list(&[extend, value]);
                 self.apply(cx, pair)?;
             }
         }
-        let class = self.class_now(cx)?;
-        let attrs = choose(cx, &keys, &class, props.over, frame)?.unwrap_or(Value::NIL);
+        let attrs = self.class_now(cx)?.choose(cx, keys, props.over)?.unwrap_or(Value::NIL);
         self.apply(cx, attrs)?;
         if face == keys.scroll_bar {
             // `(face-foreground face)' and `-background' read the selected frame.
             let selected = cx.face_frame(Value::NIL, true)?;
             for (index, parameter) in [(slot::FOREGROUND, "scroll-bar-foreground"), (slot::BACKGROUND, "scroll-bar-background")] {
-                let value = own_attribute(cx, &keys, face, index, selected)?.filter(|&v| v != keys.unspecified).unwrap_or(Value::NIL);
+                let value = own_attribute(cx, keys, face, index, selected)?.filter(|&v| v != keys.unspecified).unwrap_or(Value::NIL);
                 let key = cx.intern(parameter);
                 cx.windows().store_frame_parameter(frame, key, value)?;
             }
         }
         Ok(())
+    }
+
+    fn apply_themes(&mut self, cx: &mut Leaf<'_>, mut tail: Value) -> Result<bool, Fault> {
+        let mut stack = vec![];
+        while let Some((entry, rest)) = cx.pair(tail) { stack.push(entry); tail = rest; }
+        let mut themed = false;
+        for entry in stack.into_iter().rev() {
+            let spec = uncons(cx, uncons(cx, entry)?.1)?.0;
+            if let Some(attrs) = self.class_now(cx)?.choose(cx, self.keys, spec)? {
+                self.apply(cx, attrs)?;
+                themed = true;
+            }
+        }
+        Ok(themed)
     }
 }
 
@@ -422,8 +289,8 @@ fn is_number(cx: &Leaf<'_>, value: Value) -> bool {
 }
 
 /// A replay of SPEC is a function of the spec and the frame class only: in
-/// no alternative does it ask `supports', whose answers read `default', or
-/// carry a function `:height', which runs Lisp.
+/// no alternative does it ask `supports`, whose answers read `default`, or
+/// carry a function `:height`, which runs Lisp.
 fn memoisable(cx: &Leaf<'_>, keys: &FaceKeys, spec: Value) -> bool {
     let mut alternatives = spec;
     while let Some((entry, rest)) = cx.pair(alternatives) {
@@ -448,10 +315,9 @@ fn memoisable(cx: &Leaf<'_>, keys: &FaceKeys, spec: Value) -> bool {
 
 /// A memo's result for CLASS: its offset in the memo.
 fn memo_result(memo: &[Value], class: &Class) -> Option<usize> {
-    (0..2).map(|r| MEMO_RESULTS + r * RESULT_SIZE).find(|&at| {
-        memo[at + RESULT_CLASS] == class.system && memo[at + RESULT_CLASS + 1] == class.cells
-            && memo[at + RESULT_CLASS + 2] == class.display_type && memo[at + RESULT_CLASS + 3] == class.background
-    })
+    let key = class.key();
+    (0..2).map(|r| MEMO_RESULTS + r * RESULT_SIZE)
+        .find(|&at| memo[at + RESULT_CLASS..at + RESULT_MATCH] == key)
 }
 
 fn memo_current(memo: &[Value], props: &FaceProps, resources: Value) -> bool {
@@ -473,8 +339,8 @@ enum Memoed { Done, Replay { record: bool } }
 /// its inputs and frame class are ones a replay has already answered: the same
 /// vector, or the recorded slots stored, which is what the replay writes. The
 /// live vector is the check, so nothing has to report writing to it.
-fn from_memo(cx: &mut Leaf<'_>, replay: &Replay, props: &FaceProps, resources: Value) -> std::result::Result<Memoed, Fault> {
-    let (keys, class, face, frame, lface) = (&replay.keys, &replay.class, replay.face, replay.frame, replay.lface);
+fn from_memo(cx: &mut Leaf<'_>, replay: &Replay<'_>, class: &Class, props: &FaceProps, resources: Value) -> Result<Memoed, Fault> {
+    let (keys, face, frame, lface) = (replay.keys, replay.face, replay.frame, replay.lface);
     let memos = cx.face_memos(frame, false)?;
     if memos == Value::NIL { return Ok(Memoed::Replay { record: true }); }
     let memo = cx.face_memo(memos, face);
@@ -491,49 +357,49 @@ fn from_memo(cx: &mut Leaf<'_>, replay: &Replay, props: &FaceProps, resources: V
     writes.copy_from_slice(&held[at + RESULT_SLOTS..at + RESULT_SLOTS + LFACE_VECTOR_SIZE]);
     if replay.shown { cx.clear_face_cache(); }
     for (index, &value) in writes.iter().enumerate().skip(1) {
-        if value != keys.unwritten { cx.vector_set(lface, slot_value(index), value)?; }
+        if value != keys.unwritten { cx.vector_set(lface, Value::expect_fixnum(index), value)?; }
     }
     Ok(Memoed::Done)
 }
 
 /// Keep what REPLAY wrote for its class.
-fn record_memo(cx: &mut Leaf<'_>, replay: &Replay, props: &FaceProps, resources: Value) -> std::result::Result<(), Fault> {
+fn record_memo(cx: &mut Leaf<'_>, replay: &Replay<'_>, class: &Class, props: &FaceProps, resources: Value) -> Result<(), Fault> {
     let keys = replay.keys;
     let memos = cx.face_memos(replay.frame, true)?;
     let mut memo = cx.face_memo(memos, replay.face);
     if !cx.vector_slots(memo).is_some_and(|held| memo_current(held, props, resources)) {
         let mut fresh = vec![keys.unwritten; MEMO_SIZE];
         (fresh[MEMO_DEFFACE], fresh[MEMO_CUSTOMIZED], fresh[MEMO_SAVED], fresh[MEMO_RESOURCES]) = (props.defface, props.customized, props.saved, resources);
-        fresh[MEMO_STABLE] = if memoisable(cx, &keys, props.defface) { Value::TRUE } else { Value::NIL };
-        fresh[MEMO_LATEST] = Value::integer(0).unwrap();
+        fresh[MEMO_STABLE] = Value::from_bool(memoisable(cx, keys, props.defface));
+        fresh[MEMO_LATEST] = Value::expect_fixnum(0);
         memo = cx.vector_from(fresh);
         cx.face_memo_put(memos, replay.face, memo)?;
     }
     let (at, stable, latest) = {
         let held = cx.vector_slots(memo).expect("a memo is a vector");
-        let latest = held[MEMO_LATEST].integer_value().unwrap_or(0) as usize;
-        let at = memo_result(held, &replay.class).unwrap_or(MEMO_RESULTS + (1 - latest) * RESULT_SIZE);
+        let latest = held[MEMO_LATEST].index_value().unwrap_or(0);
+        let at = memo_result(held, class).unwrap_or(MEMO_RESULTS + (1 - latest) * RESULT_SIZE);
         (at, held[MEMO_STABLE] != Value::NIL, (at - MEMO_RESULTS) / RESULT_SIZE)
     };
     if !stable { return Ok(()); }
-    let index = |n: usize| Value::integer(n as i64).unwrap();
-    if replay.inherits > 1 { cx.vector_set(memo, index(MEMO_STABLE), Value::NIL)?; return Ok(()); }
-    let class = [replay.class.system, replay.class.cells, replay.class.display_type, replay.class.background];
-    for (n, &value) in class.iter().enumerate() { cx.vector_set(memo, index(at + RESULT_CLASS + n), value)?; }
-    cx.vector_set(memo, index(at + RESULT_MATCH), keys.unwritten)?;
-    cx.vector_set(memo, index(at + RESULT_VALIDATE), if replay.inherits > 0 { Value::TRUE } else { Value::NIL })?;
-    cx.vector_set(memo, index(MEMO_LATEST), index(latest))?;
+    if replay.inherits > 1 { cx.vector_set(memo, Value::expect_fixnum(MEMO_STABLE), Value::NIL)?; return Ok(()); }
+    let class = class.key();
+    for (n, &value) in class.iter().enumerate() { cx.vector_set(memo, Value::expect_fixnum(at + RESULT_CLASS + n), value)?; }
+    cx.vector_set(memo, Value::expect_fixnum(at + RESULT_MATCH), keys.unwritten)?;
+    cx.vector_set(memo, Value::expect_fixnum(at + RESULT_VALIDATE), Value::from_bool(replay.inherits > 0))?;
+    cx.vector_set(memo, Value::expect_fixnum(MEMO_LATEST), Value::expect_fixnum(latest))?;
     for slot_index in 1..LFACE_VECTOR_SIZE {
-        let value = if replay.written & (1 << slot_index) != 0 { cx.vector_get(replay.lface, slot_value(slot_index))? } else { keys.unwritten };
-        cx.vector_set(memo, index(at + RESULT_SLOTS + slot_index), value)?;
+        let value = if replay.written & (1 << slot_index) != 0 { cx.vector_get(replay.lface, Value::expect_fixnum(slot_index))? } else { keys.unwritten };
+        cx.vector_set(memo, Value::expect_fixnum(at + RESULT_SLOTS + slot_index), value)?;
     }
     Ok(())
 }
 
-/// `face-spec-recalc' under CLASS, left as the frame is after it. A frame
+/// `face-spec-recalc` under CLASS, left as the frame is after it. A frame
 /// showing another's faces has nothing to recompute: they are recomputed
 /// where they live (VM2-CHILD-FRAME).
-fn recalc_in(cx: &mut Leaf<'_>, keys: &FaceKeys, class: &mut Class, face: Value, frame: Value) -> Out {
+fn recalc_in(cx: &mut Leaf<'_>, keys: &FaceKeys, class: &mut Class, face: Value) -> Out {
+    let frame = class.frame;
     let mut face = if cx.kind(face) == Kind::Symbol { face } else { resolve(cx, face, true)? };
     let mut props = cx.face_props(face)?;
     if props.alias != Value::NIL {
@@ -542,29 +408,28 @@ fn recalc_in(cx: &mut Leaf<'_>, keys: &FaceKeys, class: &mut Class, face: Value,
     }
     let Some(lface) = cx.owned_lface(face, frame)? else { return Ok(Value::NIL) };
     let lface = if lface == Value::NIL { make_lisp_face(cx, face, frame)? } else { lface };
-    let effects = carries_effects(keys, face);
     let shown = super::face::displayed_faces(cx, frame)? && props.no_inherit == Value::NIL;
     let resources = cx.variable_value(keys.face_x_resources)?.unwrap_or(Value::NIL);
     let mut record = false;
-    let mut replay = Replay { keys: *keys, class: *class, face, frame, lface, effects, shown, invalidated: false, reentered: false, written: 0, inherits: 0 };
-    if !effects && props.theme_face == Value::NIL && props.over == Value::NIL {
-        match from_memo(cx, &replay, &props, resources)? {
+    let mut replay = Replay::new(keys, *class, face, lface, shown);
+    if replay.colors.is_none() && props.theme_face == Value::NIL && props.over == Value::NIL {
+        match from_memo(cx, &replay, class, &props, resources)? {
             Memoed::Done => return Ok(Value::NIL),
             Memoed::Replay { record: wanted } => record = wanted,
         }
     }
     replay.run(cx, &props)?;
     *class = replay.class_now(cx)?;
-    if record { record_memo(cx, &replay, &props, resources)?; }
+    if record { record_memo(cx, &replay, class, &props, resources)?; }
     Ok(Value::NIL)
 }
 
-/// `face-spec-recalc'.
+/// `face-spec-recalc`.
 pub(super) fn recalc(cx: &mut Leaf<'_>, face: Value, frame: Value) -> Out {
     let keys = cx.face_keys();
     let frame = cx.face_frame(frame, true)?;
-    let mut class = frame_class(cx, &keys, frame)?;
-    recalc_in(cx, &keys, &mut class, face, frame)
+    let mut class = Class::read(cx, &keys, frame)?;
+    recalc_in(cx, &keys, &mut class, face)
 }
 
 /// `defface' without faces.el (`#:vm2-defface'): the spec recorded and
@@ -572,7 +437,7 @@ pub(super) fn recalc(cx: &mut Leaf<'_>, face: Value, frame: Value) -> Out {
 /// new frames: those are `set-face-attribute''s, and every recomputation of
 /// all faces (`face-set-after-frame-default', which `disable-theme' runs)
 /// puts them over the themes' and the user's specs.
-pub(crate) fn declare(cx: &mut Leaf<'_>, face: Value, spec: Value) -> std::result::Result<(), Fault> {
+pub(crate) fn declare(cx: &mut Leaf<'_>, face: Value, spec: Value) -> Result<(), Fault> {
     let keys = cx.face_keys();
     let frame = cx.face_frame(Value::NIL, true)?;
     cx.put_symbol_property(face, keys.defface_spec, spec)?;
@@ -591,12 +456,12 @@ fn romacs_face_spec_recalc(cx, face: Value, frame: Value) { recalc(cx, face, fra
 
 /// `custom-theme-recalc-face': one step of an alias, as custom.el, and
 /// `face-spec-recalc' follows the rest.
-fn recalc_themed(cx: &mut Leaf<'_>, keys: &FaceKeys, face: Value) -> std::result::Result<(), Fault> {
+fn recalc_themed(cx: &mut Leaf<'_>, keys: &FaceKeys, face: Value) -> Result<(), Fault> {
     let alias = cx.face_property(face, keys.face_alias)?;
     let face = if alias == Value::NIL { face } else { alias };
     let resolved = resolve(cx, face, true)?;
     if cx.face_lookup(resolved, Value::NIL)? == Value::NIL { return Ok(()); }
-    let mut frames = cx.windows().frame_list()?;
+    let mut frames = cx.windows().frame_list();
     while let Some((frame, rest)) = cx.pair(frames) {
         recalc(cx, face, frame)?;
         cx.face_loop_quit()?;
@@ -615,7 +480,7 @@ fn romacs_custom_theme_recalc_face(cx, face: Value) {
     Ok(Value::NIL)
 }}
 
-/// `(assq-delete-all KEY ALIST)'.
+/// `(assq-delete-all KEY ALIST)`.
 fn assq_delete_all(cx: &mut Leaf<'_>, key: Value, mut alist: Value) -> Out {
     let matches = |cx: &Leaf<'_>, entry: Value| cx.pair(entry).is_some_and(|(car, _)| car == key);
     while let Some((entry, rest)) = cx.pair(alist) {
@@ -700,21 +565,17 @@ fn romacs_face_restore(cx, face: Value, frame: Value, saved: Value) {
     let lface = if frame == Value::NIL { cx.face_lookup(face, Value::NIL)? }
         else { cx.owned_lface(face, frame)?.unwrap_or(Value::NIL) };
     if lface == Value::NIL { return Ok(Value::NIL); }
-    let class = if frame == Value::NIL { None } else { Some(frame_class(cx, &keys, frame)?) };
-    let mut replay = match class {
-        Some(class) => {
-            let shown = super::face::displayed_faces(cx, frame)?;
-            Some(Replay { keys, class, face, frame, lface, effects: carries_effects(&keys, face), shown,
-                          invalidated: false, reentered: false, written: 0, inherits: 0 })
-        }
-        None => None,
+    let mut replay = if frame == Value::NIL { None } else {
+        let class = Class::read(cx, &keys, frame)?;
+        let shown = super::face::displayed_faces(cx, frame)?;
+        Some(Replay::new(&keys, class, face, lface, shown))
     };
     for (index, &value) in held.iter().enumerate().take(LFACE_VECTOR_SIZE).skip(1) {
-        let current = cx.vector_get(lface, slot_value(index))?;
+        let current = cx.vector_get(lface, Value::expect_fixnum(index))?;
         if cx.equal(current, value).map_err(|_| Fault::Circular(current))? { continue; }
         match &mut replay {
             Some(replay) => replay.store(cx, index, value)?,
-            None => { cx.vector_set(lface, slot_value(index), value)?; }
+            None => { cx.vector_set(lface, Value::expect_fixnum(index), value)?; }
         }
     }
     Ok(Value::NIL)
@@ -732,34 +593,34 @@ fn romacs_recalc_all_faces(cx, frame: Value) {
     let frame = cx.face_frame(frame, true)?;
     if cx.frame_shares_faces(frame)? { return Ok(Value::NIL); }
     let keys = cx.face_keys();
-    let mut class = frame_class(cx, &keys, frame)?;
+    let mut class = Class::read(cx, &keys, frame)?;
     let mut faces = cx.face_ids()?;
     faces.sort_unstable_by_key(|&(id, _)| id);
     for (_, face) in faces {
-        let done = recalc_in(cx, &keys, &mut class, face, frame).and_then(|_| super::face::merge_in_global(cx, face, frame));
+        let done = recalc_in(cx, &keys, &mut class, face).and_then(|_| super::face::merge_in_global(cx, face, frame));
         if let Err(fault) = done {
             cx.swallow_face_error(fault)?;
-            class = frame_class(cx, &keys, frame)?;
+            class = Class::read(cx, &keys, frame)?;
         }
         cx.face_loop_quit()?;
     }
     Ok(Value::NIL)
 }}
 
-/// `romacs--faces-modified-on''s scan of FRAME: the selected frame's faces
+/// `romacs--faces-modified-on`'s scan of FRAME: the selected frame's faces
 /// (SHOWN), FRAME's own (OWN) and its memos, the same for every face.
-struct ModifiedScan { keys: FaceKeys, class: Class, frame: Value, shown: Value, own: Value, memos: Value }
+struct ModifiedScan { keys: FaceKeys, class: Class, shown: Value, own: Value, memos: Value }
 
 /// Whether FACE on SCAN's frame is left alone when the background mode changes.
-fn locally_modified(cx: &mut Leaf<'_>, scan: &ModifiedScan, face: Value) -> std::result::Result<bool, Fault> {
-    let (keys, class, frame) = (&scan.keys, &scan.class, scan.frame);
+fn locally_modified(cx: &mut Leaf<'_>, scan: &ModifiedScan, face: Value) -> Result<bool, Fault> {
+    let (keys, class, frame) = (&scan.keys, &scan.class, scan.class.frame);
     let props = cx.face_props(face)?;
     if props.over != Value::NIL { return Ok(false); }
     let lface = cx.face_memo(scan.shown, face);
     if lface == Value::NIL { return Ok(true); }
     let spec = [props.customized, props.saved, props.defface].into_iter().find(|&spec| spec != Value::NIL).unwrap_or(Value::NIL);
-    let matched = |cx: &mut Leaf<'_>| -> std::result::Result<bool, Fault> {
-        let attrs = choose(cx, keys, class, spec, frame)?.unwrap_or(Value::NIL);
+    let matched = |cx: &mut Leaf<'_>| -> Result<bool, Fault> {
+        let attrs = class.choose(cx, keys, spec)?.unwrap_or(Value::NIL);
         attrs_match(cx, keys, face, attrs, frame)
     };
     // The memo keeps GNU's answer for the vector a replay left.
@@ -775,7 +636,7 @@ fn locally_modified(cx: &mut Leaf<'_>, scan: &ModifiedScan, face: Value) -> std:
     if !result_held(keys, held, at, vector) { return Ok(!matched(cx)?); }
     if answer != keys.unwritten { return Ok(answer == Value::NIL); }
     let result = matched(cx)?;
-    cx.vector_set(memo, Value::integer((at + RESULT_MATCH) as i64).unwrap(), if result { Value::TRUE } else { Value::NIL })?;
+    cx.vector_set(memo, Value::expect_fixnum(at + RESULT_MATCH), Value::from_bool(result))?;
     Ok(!result)
 }
 
@@ -792,7 +653,7 @@ fn romacs_faces_modified_on(cx, frame: Value) {
     let selected = cx.face_frame(Value::NIL, true)?;
     let owner = cx.face_owner(selected)?;
     let (shown, own, memos) = (cx.face_table(owner, true)?, cx.face_table(frame, false)?, cx.face_memos(frame, false)?);
-    let scan = ModifiedScan { class: frame_class(cx, &keys, frame)?, keys, frame, shown, own, memos };
+    let scan = ModifiedScan { class: Class::read(cx, &keys, frame)?, keys, shown, own, memos };
     let mut faces = cx.face_ids()?;
     faces.sort_unstable_by_key(|&(id, _)| std::cmp::Reverse(id));
     let mut modified = Value::NIL;
@@ -815,12 +676,12 @@ fn romacs_recalc_faces_except(cx, frame: Value, modified: Value) {
     let mut tail = modified;
     while let Some((face, rest)) = cx.pair(tail) { kept.insert(face.0); tail = rest; }
     let keys = cx.face_keys();
-    let mut class = frame_class(cx, &keys, frame)?;
+    let mut class = Class::read(cx, &keys, frame)?;
     let mut faces = cx.face_ids()?;
     faces.sort_unstable_by_key(|&(id, _)| std::cmp::Reverse(id));
     for (_, face) in faces {
         if !kept.contains(&face.0) {
-            recalc_in(cx, &keys, &mut class, face, frame)?;
+            recalc_in(cx, &keys, &mut class, face)?;
         }
         cx.face_loop_quit()?;
     }
@@ -836,8 +697,8 @@ defsubr! { name = "romacs--face-spec-choose", gnu = "romacs:faces", effect = Rea
 fn romacs_face_spec_choose(cx, spec: Value; optional frame: Value, no_match_retval: Value) {
     let keys = cx.face_keys();
     let frame = cx.face_frame(frame, true)?;
-    let class = frame_class(cx, &keys, frame)?;
-    Ok(choose(cx, &keys, &class, spec, frame)?.unwrap_or(no_match_retval))
+    let class = Class::read(cx, &keys, frame)?;
+    Ok(class.choose(cx, &keys, spec)?.unwrap_or(no_match_retval))
 }}
 
 // The work of `face-spec-set-match-display': t when the display requirement DISPLAY
@@ -847,12 +708,12 @@ defsubr! { name = "romacs--face-spec-set-match-display", gnu = "romacs:faces", e
 fn romacs_face_spec_set_match_display(cx, display: Value, frame: Value) {
     let keys = cx.face_keys();
     let frame = cx.face_frame(frame, true)?;
-    let class = frame_class(cx, &keys, frame)?;
-    Ok(if display_matches(cx, &keys, &class, display, frame)? { Value::TRUE } else { Value::NIL })
+    let class = Class::read(cx, &keys, frame)?;
+    Ok(Value::from_bool(class.matches(cx, &keys, display)?))
 }}
 
-/// `face-attr-match-p'.
-fn attrs_match(cx: &mut Leaf<'_>, keys: &FaceKeys, face: Value, attrs: Value, frame: Value) -> std::result::Result<bool, Fault> {
+/// `face-attr-match-p`.
+fn attrs_match(cx: &mut Leaf<'_>, keys: &FaceKeys, face: Value, attrs: Value, frame: Value) -> Result<bool, Fault> {
     let weight = keys.keywords[slot::WEIGHT - 1];
     let slant = keys.keywords[slot::SLANT - 1];
     // Emacs 20's :bold and :italic stand for the value whatever theirs is.
@@ -866,7 +727,7 @@ fn attrs_match(cx: &mut Leaf<'_>, keys: &FaceKeys, face: Value, attrs: Value, fr
         let specified = if bold && attr == weight { keys.bold }
             else if italic && attr == slant { keys.italic }
             else { match plist_member(cx, attrs, attr) { Some(tail) => uncons(cx, uncons(cx, tail)?.1)?.0, None => keys.unspecified } };
-        let now = cx.vector_get(lface, slot_value(index))?;
+        let now = cx.vector_get(lface, Value::expect_fixnum(index))?;
         let now = if now == keys.ignore_defface { keys.unspecified } else { now };
         if specified != now && !cx.equal(specified, now).map_err(|_| Fault::Circular(now))? { return Ok(false); }
     }
@@ -882,7 +743,7 @@ defsubr! { name = "romacs--face-attr-match-p", gnu = "romacs:faces", effect = Re
 fn romacs_face_attr_match_p(cx, face: Value, attrs: Value; optional frame: Value) {
     let keys = cx.face_keys();
     let frame = cx.face_frame(frame, true)?;
-    Ok(if attrs_match(cx, &keys, face, attrs, frame)? { Value::TRUE } else { Value::NIL })
+    Ok(Value::from_bool(attrs_match(cx, &keys, face, attrs, frame)?))
 }}
 
 // Every face defined for new frames, the most recently defined first: the work of

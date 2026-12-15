@@ -1,9 +1,9 @@
-//! Symbol shorthands (lread.c oblookup_considering_shorthand): the reader
+//! Symbol shorthands (lread.c `oblookup_considering_shorthand`): the reader
 //! renames a symbol whose name starts with a SHORTHAND of
-//! `read-symbol-shorthands' to its LONGHAND, the first matching pair
-//! winning; `#_' and names made only of `^*+-/<=>_|' are exempt. `load'
+//! `read-symbol-shorthands` to its LONGHAND, the first matching pair
+//! winning; `#_` and names made only of `^*+-/<=>_|` are exempt. `load`
 //! binds the variable for each source file to what
-//! `hack-read-symbol-shorthands-function' finds in it (mule.el
+//! `hack-read-symbol-shorthands-function` finds in it (mule.el
 //! load-with-code-conversion), so a file's shorthands end with the file.
 use romacs_vm::Vm;
 
@@ -56,7 +56,7 @@ fn load_binds_each_files_shorthands() {
     assert_eq!(mine, format!("{gnu:?}"));
 }
 
-/// Before mule.el defines `hack-read-symbol-shorthands-function' (early
+/// Before mule.el defines `hack-read-symbol-shorthands-function` (early
 /// loadup), a file that names the variable loads with no shorthands.
 #[test]
 fn load_without_the_hook_function_reads_names_as_written() {

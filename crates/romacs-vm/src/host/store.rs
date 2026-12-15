@@ -12,10 +12,40 @@ use super::record::gate;
 
 /// A file of a world store, opened for reading: the store's own, never a
 /// fact of a build.
+///
+/// # Errors
+/// Propagates the error opening PATH for reading.
 // HOST(block): a bare open by path, with no O_NONBLOCK: a FIFO there blocks; a regular file is pure
 pub fn open_world_file(path: impl AsRef<Path>) -> io::Result<File> {
     blocking("open", "block", || File::open(path))
 }
+
+/// This process's executable, opened for reading, for a world's key.
+///
+/// # Errors
+///
+/// The open's error, as `open_world_file` gives it.
+// HOST(block): a bare open by path, with no O_NONBLOCK: a FIFO there blocks; a regular file is pure
+#[cfg(target_os = "linux")]
+pub fn open_own_executable() -> io::Result<File> { open_world_file("/proc/self/exe") }
+
+/// A world's key names this process's executable by /proc, which macOS
+/// lacks: world images are not available there, and a world says so.
+///
+/// # Errors
+///
+/// Always `Unsupported`.
+// HOST(pure): refuses, touching nothing
+#[cfg(target_os = "macos")]
+pub fn open_own_executable() -> io::Result<File> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "world images are not available on this system"))
+}
+
+/// Whether this system can key a world, and so build or restore one: where
+/// `open_own_executable` opens this process's executable.
+// HOST(pure): which system calls this build makes
+#[must_use]
+pub fn world_images_possible() -> bool { cfg!(target_os = "linux") }
 
 /// How `open_store_file` opens a world store's file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,9 +55,9 @@ pub enum StoreOpen {
     /// To write it: made if missing (CREATE, readable and writable by its
     /// owner only), emptied with TRUNCATE.
     Write { create: bool, truncate: bool },
-    /// To make it where none is (O_CREAT|O_EXCL), and write it.
+    /// To make it where none is (`O_CREAT|O_EXCL`), and write it.
     New,
-    /// To append to it (O_APPEND), made if missing: concurrent writers'
+    /// To append to it (`O_APPEND`), made if missing: concurrent writers'
     /// lines never overwrite each other.
     Append,
 }
@@ -74,7 +104,7 @@ pub fn close_on_exec(fd: impl AsFd) -> io::Result<()> {
     rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC).map_err(io::Error::from)
 }
 
-/// FD's O_NONBLOCK cleared (BLOCKING) or set, its other status flags kept.
+/// FD's `O_NONBLOCK` cleared (BLOCKING) or set, its other status flags kept.
 pub(super) fn set_blocking(fd: BorrowedFd<'_>, blocking: bool) -> io::Result<()> {
     use rustix::fs::OFlags;
     let flags = rustix::fs::fcntl_getfl(fd).map_err(os)?;
@@ -86,6 +116,10 @@ pub(super) fn set_blocking(fd: BorrowedFd<'_>, blocking: bool) -> io::Result<()>
 /// never blocking on what is no file (a FIFO opens at once, and is then
 /// refused), and only when it is a regular file; truncated only then. The
 /// store's own, never a fact of a build.
+///
+/// # Errors
+/// Rejects a final symlink or nonregular file. Propagates errors opening or
+/// inspecting the file, clearing nonblocking mode or truncating it.
 // HOST(acquisition): opens a world store file as HOW, which may create it
 pub fn open_store_file(path: impl AsRef<Path>, how: StoreOpen) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -104,6 +138,9 @@ pub fn open_store_file(path: impl AsRef<Path>, how: StoreOpen) -> io::Result<Fil
 /// Make the world store directory DIR private to its user again (0700),
 /// when it is the user's and others may read it: store maintenance, as
 /// opening it is, no effect of a build's recipe.
+///
+/// # Errors
+/// Propagates errors changing the directory mode with `fchmod`.
 // HOST(escape): changes a file's metadata others see
 pub fn make_store_private(dir: &OwnedFd) -> io::Result<()> {
     rustix::fs::fchmod(dir, rustix::fs::Mode::from_raw_mode(0o700)).map_err(os)
@@ -112,11 +149,16 @@ pub fn make_store_private(dir: &OwnedFd) -> io::Result<()> {
 /// A world store's directory at PATH, or live images', opened, and with
 /// CREATE made with every missing directory on the way, each 0700
 /// whatever the umask. The walk starts at `/` and opens one component at a
-/// time relative to the last (openat, O_DIRECTORY|O_NOFOLLOW), making a
+/// time relative to the last (openat, `O_DIRECTORY|O_NOFOLLOW`), making a
 /// missing one there (mkdirat, then fchmod): nothing is resolved again by
 /// path, and no symlink is followed, not even as HOME. Each directory from `/` down
 /// must be owned by this user or root, and writable by no one else unless
 /// sticky, or another user could swap what lies below it.
+///
+/// # Errors
+/// Rejects relative paths, parent components, symlinks and untrusted
+/// directories. Propagates errors opening or inspecting components or setting
+/// their permissions. A world build refuses creation with `EPERM`.
 // HOST(acquisition): makes a file or directory name
 pub fn open_store_dir(path: &Path, create: bool) -> io::Result<OwnedFd> {
     use rustix::fs::{Mode, OFlags};
@@ -166,7 +208,12 @@ pub fn open_store_dir(path: &Path, create: bool) -> io::Result<OwnedFd> {
 }
 
 /// Whether the directory DIR holds nothing.
+///
+/// # Errors
+/// Returns an error if duplicating DIR fails. An error during iteration ends
+/// the scan like end of directory.
 // HOST(pure): reads a world store's regular file or directory, never blocking on what is no file
+#[cfg(target_os = "linux")]
 pub fn store_dir_is_empty(dir: BorrowedFd<'_>) -> io::Result<bool> {
     // A copy shares DIR's offset, as the stream fdopendir made of one did.
     let copy = rustix::io::fcntl_dupfd_cloexec(dir, 0).map_err(os)?;
@@ -181,8 +228,27 @@ pub fn store_dir_is_empty(dir: BorrowedFd<'_>) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Whether the directory DIR holds nothing. macOS has no getdents: this
+/// reads a stream of DIR reopened, from its first entry.
+// HOST(pure): reads a world store's regular file or directory, never blocking on what is no file
+#[cfg(target_os = "macos")]
+pub fn store_dir_is_empty(dir: BorrowedFd<'_>) -> io::Result<bool> {
+    for entry in rustix::fs::Dir::read_from(dir).map_err(os)? {
+        let entry = entry.map_err(os)?;
+        let name = entry.file_name().to_bytes();
+        if name != b"." && name != b".." {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// `open_store_file` for NAME in the directory DIR: opened relative to it
 /// (openat), so nothing above is resolved again.
+///
+/// # Errors
+/// Rejects embedded NULs and returns the same open, validation and setup errors
+/// as `open_store_file`.
 // HOST(acquisition): opens a world store file as HOW, which may create it
 pub fn open_store_file_at(dir: BorrowedFd<'_>, name: &str, how: StoreOpen) -> io::Result<File> {
     use rustix::fs::OFlags;
@@ -198,7 +264,7 @@ pub fn open_store_file_at(dir: BorrowedFd<'_>, name: &str, how: StoreOpen) -> io
     regular_and_blocking(file, name, how)
 }
 
-/// FILE, once it is a regular file, with O_NONBLOCK cleared and, for a
+/// FILE, once it is a regular file, with `O_NONBLOCK` cleared and, for a
 /// truncating write, emptied.
 fn regular_and_blocking(file: File, name: impl std::fmt::Display, how: StoreOpen) -> io::Result<File> {
     if !file.metadata()?.file_type().is_file() {
@@ -212,6 +278,9 @@ fn regular_and_blocking(file: File, name: impl std::fmt::Display, how: StoreOpen
 }
 
 /// A world store's regular file at PATH, read whole (`open_store_file`).
+///
+/// # Errors
+/// Returns `open_store_file` errors or a read error, including invalid UTF-8.
 // HOST(pure): reads a world store's regular file or directory, never blocking on what is no file
 pub fn read_store_file(path: impl AsRef<Path>) -> io::Result<String> {
     use std::io::Read;
@@ -222,6 +291,10 @@ pub fn read_store_file(path: impl AsRef<Path>) -> io::Result<String> {
 
 /// Write BYTES as the world store's regular file at PATH, made or
 /// emptied first (`open_store_file`).
+///
+/// # Errors
+/// Returns `open_store_file` errors or a write error. The file may already be
+/// truncated or partially written.
 // HOST(acquisition): writes a whole file, creating it when absent (`write-region` to a new file)
 pub fn write_store_file(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
     use std::io::Write;
@@ -232,7 +305,12 @@ pub fn write_store_file(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::
 /// once written: the backing of a large frozen region (`frozen.rs`), which
 /// another process may map or read knowing the bytes cannot change.
 /// Private until sent; a build refuses it.
+///
+/// # Errors
+/// A world build returns `EPERM`. Otherwise propagates errors creating, writing
+/// or sealing the descriptor.
 // HOST(acquisition, internal): a private memfd, which leaves the process only through a frame's send
+#[cfg(target_os = "linux")]
 pub fn sealed_memfd(bytes: &[u8]) -> io::Result<File> {
     use rustix::fs::MemfdFlags;
     use std::io::Write;
@@ -243,15 +321,34 @@ pub fn sealed_memfd(bytes: &[u8]) -> io::Result<File> {
     Ok(file)
 }
 
+/// macOS has no memfd or file seals: ENOSYS, and a frozen region keeps its
+/// bytes inline there.
+// HOST(acquisition, internal): a private memfd, which leaves the process only through a frame's send
+#[cfg(target_os = "macos")]
+pub fn sealed_memfd(_: &[u8]) -> io::Result<File> {
+    gate(|| "memfd".into())?;
+    Err(io::Error::from_raw_os_error(libc::ENOSYS))
+}
+
+#[cfg(target_os = "linux")]
 const SEALS: rustix::fs::SealFlags = rustix::fs::SealFlags::WRITE.union(rustix::fs::SealFlags::SHRINK).union(rustix::fs::SealFlags::GROW);
 
 /// FILE's bytes, when `sealed_memfd`'s seals are on it; a descriptor another
 /// process sent is refused otherwise, since its bytes could change under
 /// the reader.
+///
+/// # Errors
+/// Returns `PermissionDenied` if the seals cannot be verified. Propagates
+/// metadata and read errors and rejects lengths that exceed `usize`.
 // HOST(pure): reads a world store's regular file or directory, never blocking on what is no file
 pub fn read_sealed(file: &File) -> io::Result<Vec<u8>> {
     use std::os::unix::fs::FileExt;
-    if !rustix::fs::fcntl_get_seals(file).is_ok_and(|seals| seals.contains(SEALS)) {
+    // macOS has no file seals, so no descriptor there is sealed.
+    #[cfg(target_os = "linux")]
+    let sealed = rustix::fs::fcntl_get_seals(file).is_ok_and(|seals| seals.contains(SEALS));
+    #[cfg(target_os = "macos")]
+    let sealed = false;
+    if !sealed {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "frozen region descriptor is not sealed"));
     }
     let len = usize::try_from(file.metadata()?.len()).map_err(|_| io::Error::other("frozen region too large"))?;
@@ -270,4 +367,16 @@ pub fn read_sealed(file: &File) -> io::Result<Vec<u8>> {
 // HOST(acquisition): stands for the crate's opens of harness logs: descriptors made
 pub fn agent_log_gate() -> io::Result<()> {
     gate(|| "agent log".into())
+}
+
+#[cfg(test)]
+mod tests {
+    /// A world's key reads the executable by /proc: macOS refuses it,
+    /// saying world images are not available, rather than a missing file.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_world_key_is_refused_without_proc() {
+        let error = super::open_own_executable().unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+    }
 }

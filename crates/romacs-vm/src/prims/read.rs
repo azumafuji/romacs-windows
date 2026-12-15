@@ -1,5 +1,5 @@
 //! GNU reader entry point; delegates to the VM reader, not an evaluator shim.
-use super::*;
+use super::Value;
 
 defsubr! { name = "read-from-string", gnu = "lread.c:2511", effect = Global,
 fn read_from_string(call, string: Value; optional start: Value, end: Value) -> Reader {
@@ -18,7 +18,7 @@ fn read_positioning_symbols(call; optional stream: Value) -> Reader {
 
 use crate::prim::{Leaf, ReadCall, land};
 
-/// `read-from-string': STRING's characters START to END read under the
+/// `read-from-string`: STRING's characters START to END read under the
 /// engine's permission, as (OBJECT . POSITION).
 fn from_string(call: ReadCall<'_, '_, '_, '_>) -> bool {
     let ReadCall { m, gc, start, argc, out, .. } = call;

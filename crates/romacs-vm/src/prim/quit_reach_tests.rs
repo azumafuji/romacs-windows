@@ -235,6 +235,14 @@ fn a_property_walk_lisp_calls_quits() {
     let runs = "(progn (insert (make-string 8000 ?x)) \
       (let ((i 1)) (while (< i 8000) (put-text-property i (1+ i) 'face (if (= 0 (% i 2)) 'bold 'italic)) (setq i (1+ i)))))";
     reaches("next-single-char-property-change", runs, "(list 1 'display)", "t");
+    reaches("previous-single-char-property-change", runs, "(list 8000 'display)", "t");
+    let unibyte = "(progn (set-buffer-multibyte nil) (insert (make-string 8000 ?x)) \
+      (let ((i 1)) (while (< i 8000) (put-text-property i (1+ i) 'face (if (= 0 (% i 2)) 'bold 'italic)) (setq i (1+ i)))))";
+    reaches("previous-single-char-property-change", unibyte, "(list 8000 'display)", "t");
+    let other = format!(r#"(progn (setq target (get-buffer-create "other"))
+        (with-current-buffer target (set-buffer-multibyte nil) {runs}))"#);
+    reaches("previous-single-char-property-change", &other, "(list 8001 'display target)",
+            "(not (eq (current-buffer) target))");
 }
 
 #[test]
@@ -430,10 +438,12 @@ fn a_kernel_s_or_the_loader_s_quit_reaches_lisp_as_quit() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("long.el");
     std::fs::write(&file, format!("(setq long '({}))\n", (0..400_000).map(|i| i.to_string()).collect::<Vec<_>>().join(" "))).unwrap();
-    for form in ["(progn (setq big (make-list 2000000 1)) (condition-case nil (while t (append big nil)) (quit 'q)))".to_string(),
-                 "(progn (setq big (make-list 3000000 1)) (condition-case nil (while t (apply #'max big)) (quit 'q)))".to_string(),
-                 format!("(condition-case nil (while t (load {:?} nil t t)) (quit 'q))", file.display().to_string())] {
+    // Each list is made before the press can come, outside the handler.
+    for (setup, form) in [("(setq big (make-list 2000000 1))", "(condition-case nil (while t (append big nil)) (quit 'q))".to_string()),
+                          ("(setq big (make-list 3000000 1))", "(condition-case nil (while t (apply #'max big)) (quit 'q))".to_string()),
+                          ("nil", format!("(condition-case nil (while t (load {:?} nil t t)) (quit 'q))", file.display().to_string()))] {
         let (mut vm, signal) = busy_vm();
+        vm.eval_source_raw(setup).unwrap();
         let presser = { let signal = signal.clone(); std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(300)); signal.interrupt() }) };
         let outcome = vm.eval_source_raw(&form).map(|v| vm.display(v).unwrap());
         assert!(presser.join().unwrap(), "a busy evaluator takes the press");
@@ -521,7 +531,7 @@ const ROWS: &str = r#"(progn
           (mapcar (lambda (o) (list (overlay-start o) (overlay-end o))) over)
           (mapcar (lambda (e) (if (markerp (car-safe e)) (cons 'marker (cdr e)) e)) buffer-undo-list)))))"#;
 
-/// A press at any of `romacs-insert-rows' polls, one each 64 rows and one
+/// A press at any of `romacs-insert-rows` polls, one each 64 rows and one
 /// before the insertion, quits with the buffer as it was, and the same call
 /// then inserts its rows; a stop that is no press prints them again.
 #[test]

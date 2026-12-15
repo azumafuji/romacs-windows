@@ -13,7 +13,12 @@
 //! The requests over a VM below are the same thing without an engine: what
 //! orchestration over a `Vm` (`crate::loader`, `crate::command`,
 //! `crate::host_input`) may ask.
-use super::*;
+use super::{
+    CF_NATIVE, CallKind, Code, Continue, Engine, EntryCache, Escape, Form, Imm, Inst, K_CODE, K_F,
+    K_FUNCTION, K_PRIM, K_RES, K_SAVED, K_SAVED_N, NO_MARK, Op, Primitive, Program, Result, RootFrame,
+    Suspended, TRAMPOLINE_ARITY, UNLISTED, Value, Vm, depth_room, fail, native_stack_failure, prim,
+    raise, release_requests, take_step,
+};
 use crate::brand::{Gc, Key, Mx, Plain};
 use std::marker::PhantomData;
 
@@ -49,11 +54,11 @@ impl<'x> Pc<'x> {
     /// # Safety
     /// PC names an instruction of the running engine's code, and that code
     /// stays in place for 'x (lowered code is never moved while it runs).
-    #[inline(always)]
+    #[inline]
     pub(super) unsafe fn new(pc: *const Inst) -> Self {
         Pc(pc, PhantomData)
     }
-    #[inline(always)]
+    #[inline]
     pub(super) fn get(self) -> *const Inst {
         self.0
     }
@@ -69,13 +74,13 @@ impl<'x> Pc<'x> {
     }
     #[inline]
     pub(super) fn is_k(self, index: usize) -> bool { std::ptr::eq(self.0, std::ptr::from_ref(&K_CODE[index])) }
-    #[inline(always)]
+    #[inline]
     fn inst(self) -> &'x Inst {
         // SAFETY: `new`'s contract: a live instruction for 'x.
         unsafe { &*self.0 }
     }
     /// The instruction's operands (`inst::Inst`).
-    #[inline(always)]
+    #[inline]
     pub(super) fn a(self) -> usize { self.inst().a as usize }
     #[inline]
     pub(super) fn b(self) -> usize { self.inst().b as usize }
@@ -112,15 +117,15 @@ impl<'x> Pc<'x> {
     #[inline]
     pub(super) fn call_window(self) -> Option<(usize, usize)> { self.inst().call_window() }
     // A `Vars` op's operands, as `code::install_vars` wrote them.
-    /// A late binding's slot and cell (Op::BindLate).
+    /// A late binding's slot and cell (`Op::BindLate`).
     pub(super) fn late_bind(self) -> (usize, usize) { (self.c(), self.a()) }
-    /// A late write's slot and value register (Op::WriteLate).
+    /// A late write's slot and value register (`Op::WriteLate`).
     pub(super) fn late_write(self) -> (usize, usize) { (self.c(), self.b()) }
-    /// A global write's slot and value register (Op::SetGlobal).
+    /// A global write's slot and value register (`Op::SetGlobal`).
     pub(super) fn set_global(self) -> (usize, usize) { (self.c(), self.a()) }
-    /// A dynamic binding's slot and value register (Op::Bind).
+    /// A dynamic binding's slot and value register (`Op::Bind`).
     pub(super) fn bind(self) -> (usize, usize) { (self.c(), self.a()) }
-    /// A dynamic unbinding's count (Op::Unbind).
+    /// A dynamic unbinding's count (`Op::Unbind`).
     pub(super) fn unbind_count(self) -> usize { self.c() }
 }
 
@@ -194,18 +199,18 @@ impl Engine<'_> {
         self.sync_used_limit();
     }
     /// The current frame's offset in the register stack.
-    #[inline(always)]
+    #[inline]
     pub(super) fn frame_base(&self) -> usize {
         (self.regs as usize - self.vm.mutator.stack.as_ptr() as usize) / std::mem::size_of::<Value>()
     }
     /// Register I of the current frame, bounds-checked: for orchestration's
     /// leaves, off the hot path.
-    #[inline(always)]
+    #[inline]
     pub(super) fn reg(&self, i: usize) -> Value {
         self.vm.mutator.stack[self.frame_base() + i]
     }
     /// Set register I of the current frame, bounds-checked.
-    #[inline(always)]
+    #[inline]
     pub(super) fn set_reg(&mut self, i: usize, value: Value) {
         let at = self.frame_base() + i;
         self.vm.mutator.stack[at] = value;
@@ -229,11 +234,7 @@ impl Engine<'_> {
     /// set aside (traced, its allocation unmoved). The run has a file of its
     /// own, so this one comes back as it was.
     fn suspended<T>(&mut self, run: impl FnOnce(&mut Vm) -> T) -> T {
-        self.suspend_code();
-        self.vm.suspend_stack();
-        let out = run(self.vm);
-        self.vm.resume_stack();
-        self.resume_code();
+        let out = self.code_suspended(|vm| vm.with_suspended_stack(run));
         self.vm.end_nested_execution();
         self.code.resize_with(self.vm.functions.len(), Code::none);
         out
@@ -428,12 +429,12 @@ pub(super) enum Nested<'f> {
     /// Compile FORM as request code and run it as an `eval` (the signal
     /// hook, the debugger).
     Form(&'f Form),
-    /// `autoload-do-load' of FUNDEF and FUNCTION, rooted in the frame
+    /// `autoload-do-load` of FUNDEF and FUNCTION, rooted in the frame
     /// (FUNCTION first: the call is retried from it).
     Autoload(&'f RootFrame),
-    /// The closure of a `(lambda ...)' list, rooted in the frame.
+    /// The closure of a `(lambda ...)` list, rooted in the frame.
     LambdaList(&'f RootFrame),
-    /// A collection's aftermath: its runner (`romacs--run-finalizers').
+    /// A collection's aftermath: its runner (`romacs--run-finalizers`).
     Aftermath(Imm),
     /// The loader primitive P on the arguments rooted in the frame.
     Loader(Primitive, &'f RootFrame),
@@ -598,6 +599,7 @@ pub(super) fn refused_park(e: &mut Engine<'_>) -> Continue<'static> {
 }
 
 /// A variable write whose watchers may run Lisp, and so collect.
+#[derive(Clone, Copy)]
 pub(super) enum Write<'f> {
     /// SLOT's variable set to register REG of the current frame.
     Set(usize, usize),
@@ -637,7 +639,7 @@ pub(super) fn deferred_write<'a, 'b, B: Plain, R: Plain>(m: &mut Orch<'_, 'b, 'a
 }
 /// Unbind N bindings, their unlet watchers free to collect; the first
 /// restore that signals is consumed and its escape handed to THEN, like
-/// unbind_to's pop.
+/// `unbind_to`'s pop.
 pub(super) fn unbind<'a, 'b, B: Plain, R: Plain>(m: &mut Orch<'_, 'b, 'a>, _gc: Gc<'_, 'b>, n: usize, b: B,
     then: impl FnOnce(&mut Engine<'a>, B, Option<Escape>) -> R + Copy + 'static) -> R {
     let e = m.raw(&EngineKey);
@@ -695,7 +697,7 @@ pub(super) fn read<'a, 'b, B: Plain, R: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<
     then(e, b, step)
 }
 
-/// A `handler-bind' handler: FUNCTION on OBJECT (both rooted in the frame)
+/// A `handler-bind` handler: FUNCTION on OBJECT (both rooted in the frame)
 /// through the reader trampoline, which sets the registers aside itself.
 pub(super) fn callback<'a, 'b, B: Plain, R: Plain>(m: &mut Orch<'_, 'b, 'a>, _gc: Gc<'_, 'b>, frame: &RootFrame, b: B,
     then: impl FnOnce(&mut Engine<'a>, B, Result<Value>) -> R + Copy + 'static) -> R {

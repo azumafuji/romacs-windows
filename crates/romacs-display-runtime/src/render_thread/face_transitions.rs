@@ -294,6 +294,7 @@ impl FaceTransitions {
             self.rows = new_rows;
             return;
         }
+        promote_active(&self.rows, &new_rows, &mut prev_matched, &mut new_matched, &self.active);
         promote_overlapping(&self.rows, &new_rows, &mut prev_matched, &mut new_matched);
         let changes = self.diff_placed(&new_rows, &prev_matched, &new_matched, now, duration);
         for (j, new_row) in new_rows.iter().enumerate() {
@@ -332,7 +333,6 @@ impl FaceTransitions {
         });
         let stable: FxHashSet<i64> = counts.iter().filter(|c| c.stable()).map(|c| c.window).collect();
         let mut changes = Changes { started: Vec::new(), kept: Vec::new(), bulk: false };
-        keep_matched_active(&self.active, new_rows, new_matched, &stable, [&prev_diff, &new_diff], &mut changes.kept);
         self.collect_diff(&prev_diff, &new_diff, &stable, now, duration, &mut changes);
         changes.bulk = changes.started.len() + changes.kept.len() > MAX_BULK_CELLS;
         changes
@@ -512,10 +512,22 @@ fn extents_overlap((t1, b1): (f32, f32), (t2, b2): (f32, f32)) -> bool {
     if t1 < b1 && t2 < b2 { t1 < b2 && t2 < b1 } else { t1 <= b2 && t2 <= b1 }
 }
 
-/// Whether glyph Y lies within a row's extent `[top, bot)` (or `== top` when degenerate).
-#[expect(clippy::float_cmp, reason = "degenerate zero-height row extent matches exact glyph Y")]
-fn y_in_extent(y: f32, (top, bot): (f32, f32)) -> bool {
-    if top < bot { y >= top && y < bot } else { y == top }
+/// Unmatch any matched row whose Y extent can contain an active transition, so
+/// duplicate cell keys (e.g. hex escapes) preserve exact multiplicity in `collect_diff`.
+fn promote_active(
+    prev: &[KeptRow], new: &[KeptRow], prev_matched: &mut [bool], new_matched: &mut [bool],
+    active: &FxHashMap<CellKey, Transition>,
+) {
+    if active.is_empty() { return; }
+    let active_ys = index_active_ys(active);
+    let hits = |row: &KeptRow| {
+        let Some(ys) = active_ys.get(&row.window) else { return false };
+        let (top, bot) = row.y_range();
+        let at = ys.partition_point(|&y| y < top);
+        ys.get(at).is_some_and(|&y| y <= bot)
+    };
+    for (row, m) in prev.iter().zip(prev_matched.iter_mut()) { if *m && hits(row) { *m = false; } }
+    for (row, m) in new.iter().zip(new_matched.iter_mut()) { if *m && hits(row) { *m = false; } }
 }
 
 /// Unmatch any matched row whose Y extent overlaps an unmatched row in the same
@@ -537,31 +549,6 @@ fn promote_overlapping(prev: &[KeptRow], new: &[KeptRow], prev_matched: &mut [bo
     }
     for (row, m) in new.iter().zip(new_matched.iter_mut()) {
         if *m && dirty.get(&row.window).is_some_and(|rs| overlaps(row, rs)) { *m = false; }
-    }
-}
-
-/// Retain active transitions belonging to unchanged matched rows in stable
-/// windows, excluding any key already handled by DIFFS (`[prev_diff, new_diff]`).
-fn keep_matched_active(
-    active: &FxHashMap<CellKey, Transition>, new_rows: &[KeptRow], new_matched: &[bool],
-    stable: &FxHashSet<i64>, diffs: [&[(CellKey, Cell)]; 2],
-    kept: &mut Vec<(CellKey, Transition)>,
-) {
-    if active.is_empty() { return; }
-    let mut ranges: FxHashMap<i64, Vec<(f32, f32)>> = FxHashMap::default();
-    for (row, &m) in new_rows.iter().zip(new_matched) {
-        if m && stable.contains(&row.window) {
-            ranges.entry(row.window).or_default().push(row.y_range());
-        }
-    }
-    for (&key, &t) in active {
-        if diffs.iter().any(|diff| diff.binary_search_by_key(&key, |(k, _)| *k).is_ok()) {
-            continue;
-        }
-        let y = f32::from_bits(key.1);
-        if ranges.get(&key.0).is_some_and(|rs| rs.iter().any(|&range| y_in_extent(y, range))) {
-            kept.push((key, t));
-        }
     }
 }
 
@@ -734,7 +721,7 @@ mod placed_row_tests {
     use romacs_display_protocol::face::{BoxVerticalEdges, Face};
     use romacs_display_protocol::types::DisplayWindowId;
 
-    fn make_row(text: &str) -> Arc<DisplayRow> {
+    pub(super) fn make_row(text: &str) -> Arc<DisplayRow> {
         let glyphs: Vec<RowGlyph> = (0u16..).zip(text.chars()).map(|(c, ch)| RowGlyph {
             x: f32::from(c) * 8.0, y: 0.0, dy: 0.0, width: 8.0, height: 16.0, ascent: 12.0,
             ch: ch as u32, byte: u32::from(c), slot: 0, kind: RowKind::Char,
@@ -743,7 +730,7 @@ mod placed_row_tests {
         Arc::new(DisplayRow::new(glyphs, vec![]).lasting())
     }
 
-    fn make_frame(window: i64, rows: &[(Arc<DisplayRow>, u32)], fg1: Color, fg2: Color) -> Arc<FrameGlyphBuffer> {
+    pub(super) fn make_frame(window: i64, rows: &[(Arc<DisplayRow>, u32)], fg1: Color, fg2: Color) -> Arc<FrameGlyphBuffer> {
         let mut frame = FrameGlyphBuffer::new();
         frame.char_width = 8.0;
         frame.layout_identity = 11;
@@ -764,7 +751,7 @@ mod placed_row_tests {
         Arc::new(frame)
     }
 
-    fn to_loose(frame: &FrameGlyphBuffer) -> Arc<FrameGlyphBuffer> {
+    pub(super) fn to_loose(frame: &FrameGlyphBuffer) -> Arc<FrameGlyphBuffer> {
         let mut out = frame.clone();
         out.rows = romacs_display_protocol::display_rows::FrameRows::from(frame.glyphs().collect::<Vec<_>>());
         Arc::new(out)

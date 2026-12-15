@@ -1,22 +1,23 @@
-//! data.c notify_variable_watchers with Lisp watch functions against pinned
+//! data.c `notify_variable_watchers` with Lisp watch functions against pinned
 //! GNU: OPERATION set, let, unlet, makunbound and defvaralias, the WHERE
 //! buffer, watchers running before the write, a signalling or throwing
 //! watcher, watchers that run arbitrary Lisp, and aliases. Then specbind's
 //! order (the binding is recorded before its watchers run), an unlet
 //! watcher's signal aborting the restore, eval.c's dispatch of plain,
-//! localized and forwarded bindings (`set' for a default binding, two
+//! localized and forwarded bindings (`set` for a default binding, two
 //! notifications for a global forwarded one), one handler-bind call per
 //! watcher signal on every write path, a watcher removed by the one before
 //! it, and defvar, defconst and the toplevel-value setters. Last, the
-//! variables `load' binds, and an unlet watcher's signal after a load.
+//! variables `load` binds, and an unlet watcher's signal after a load.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
 
 /// One expression per line. LOG is a watcher recording its arguments, with
 /// WHERE as a buffer name, and the value the variable had when it ran.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (let ((log nil) (w (lambda (&rest a) (setq log (cons (car a) log))))) (add-variable-watcher 'current-load-list w) (let ((current-load-list nil)) (setq log nil) (defvar wv-load 1) (defvaralias 'wv-load-alias 'wv-load) (defalias 'wv-load-f #'car) (provide 'wv-load-feature) (setq current-load-list nil)) (remove-variable-watcher 'current-load-list w) log)
 (mapcar (lambda (s) (list s (condition-case e (add-variable-watcher s #'ignore) (error e)) (condition-case e (remove-variable-watcher s #'ignore) (error e)) (get-variable-watchers s))) '(nil t :kw most-positive-fixnum))
 (progn (defvar wv-a 1) (setq log nil) (add-variable-watcher 'wv-a LOG) (setq wv-a 2) (let ((wv-a 3)) (setq wv-a 4)) (set 'wv-a 5) (makunbound 'wv-a) (list (nreverse log) (boundp 'wv-a) (length (get-variable-watchers 'wv-a))))
@@ -76,7 +77,7 @@ const CASES: &str = r###"
 (progn (put 'wv-fc 'defalias-fset-function (lambda (_s _d) (throw 'out 'thrown))) (list (catch 'out (defalias 'wv-fc 'car "Doc fc.")) (get 'wv-fc 'function-documentation)))
 (progn (defvar wv-gc nil) (setq log nil) (add-variable-watcher 'wv-gc (lambda (s n o w) (garbage-collect) (setq log (cons (list s n o) log)))) (list (set 'wv-gc (list 1 2 3)) (makunbound 'wv-gc) (nreverse log) (boundp 'wv-gc)))
 (progn (add-variable-watcher 'gc-cons-threshold (lambda (&rest _) nil)) (list (condition-case e (set 'gc-cons-threshold "x") (error e)) (integerp gc-cons-threshold)))
-"###;
+"#;
 
 /// Writes GNU's C makes by assignment (`Vname = value`), which no watcher
 /// hears, reached through the real coding systems and commands.
@@ -94,12 +95,12 @@ const LOG: &str = "(lambda (s n o w) (setq log (cons (list s n o (if (bufferp w)
 
 /// Cases that load FILE, whose source is the first element. GNU's load
 /// binds (lread.c Fload, mule.el load-with-code-conversion, readevalloop)
-/// and restores each variable as a `let' does, keeps load-in-progress bound
+/// and restores each variable as a `let` does, keeps load-in-progress bound
 /// over the after-load forms, and propagates an unlet watcher's signal from
 /// a load that otherwise succeeded, leaving that binding installed; through
-/// `require', the failed load's feature is undone. A `(defvar NAME)' records NAME
-/// in `macroexp--dynvars' with a `set' its watchers hear. That variable is forwarded
-/// in GNU, so restoring its binding reports `set' as well as `unlet', which Romacs's
+/// `require`, the failed load's feature is undone. A `(defvar NAME)` records NAME
+/// in `macroexp--dynvars` with a `set` its watchers hear. That variable is forwarded
+/// in GNU, so restoring its binding reports `set` as well as `unlet`, which Romacs's
 /// does not; the case reports only the declaration's write.
 const LOAD_CASES: &[(&str, &str)] = &[
     (";;; -*- lexical-binding: t -*-\n(setq wv-in (list load-file-name load-true-file-name load-in-progress current-load-list))\n",
@@ -130,7 +131,7 @@ fn compare(binary: &str, expression: &str, mut vm: Vm) -> Option<String> {
     // was inhibited is followed by collections that would expose an
     // unforwarded register.
     vm.set_collection_floor(1);
-    let actual = vm.eval_source(&source).and_then(|v| v.display());
+    let actual = eval_display(&mut vm, &source);
     (actual.as_deref() != Ok(expected.as_str())).then(|| {
         let text = |codes: &str| codes.trim_matches(|c| c == '(' || c == ')').split_whitespace()
             .filter_map(|n| n.parse::<u32>().ok().and_then(char::from_u32)).collect::<String>();
@@ -191,7 +192,7 @@ fn a_queued_write_runs_after_the_rest_of_its_primitive() {
          r#"("No" wv-d1 "Doc")"#),
     ];
     for (source, expected) in cases {
-        assert_eq!(vm.eval_source(source).and_then(romacs_vm::Local::display).as_deref(), Ok(expected), "{source}");
+        assert_eq!(eval_display(&mut vm, source).as_deref(), Ok(expected), "{source}");
     }
 }
 

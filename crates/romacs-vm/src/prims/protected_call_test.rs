@@ -1,4 +1,4 @@
-//! `Step::Protected` example, test-only (cfg(test), as call_test.rs): a
+//! `Step::Protected` example, test-only (cfg(test), as `call_test.rs`): a
 //! namespaced primitive that walks a list of functions as a safe hook walk
 //! does, each member called under a condition case. It adds a
 //! romacs-namespaced function and changes no GNU function.
@@ -16,31 +16,36 @@ fn romacs_t2_protected(cx, conditions: Value, functions: Value) -> Step {
 }}
 
 /// Call the first of TAIL, or return RESULTS, newest first, in order.
-fn call_next(cx: &mut Leaf<'_>, conditions: Value, tail: Value, results: Value) -> Next {
-    let Some((f, rest)) = cx.pair(tail) else { return Ok(Step::Done(reversed(cx, results))) };
+fn call_next(cx: &mut Leaf<'_>, conditions: Value, tail: Value, results: Value) -> Step {
+    let Some((f, rest)) = cx.pair(tail) else { return Step::Done(reversed(cx, results)) };
     let saved = cx.step_vec(&[conditions, rest, results]);
     let protect = if conditions == Value::TRUE { &EVERYTHING } else { &ERRORS };
-    Ok(Step::Protected { f, args: Vec::new(), protect, saved })
+    Step::Protected { f, args: Vec::new(), protect, saved }
 }
-const EVERYTHING: Protect = Protect { guard: guard(Catches::Everything), then: returned, caught, thrown: returned, unwound: None, frame: crate::step_call::CallFrame::Ordinary };
-const ERRORS: Protect = Protect { guard: guard(Catches::Errors), then: returned, caught, thrown: returned, unwound: None, frame: crate::step_call::CallFrame::Ordinary };
-const fn guard(catches: Catches) -> Guard {
-    Guard { catches, tag: None, bind: None }
+const EVERYTHING: Protect = protection(Catches::Everything);
+const ERRORS: Protect = protection(Catches::Errors);
+const fn protection(catches: Catches) -> Protect {
+    Protect {
+        guard: Guard { catches, tag: None, bind: None },
+        then: returned,
+        caught: |cx, object, saved| {
+            let &[conditions, rest, results] = saved else { unreachable!("three saved registers") };
+            let tag = cx.intern("caught");
+            let entry = cx.cons(tag, object);
+            let results = cx.cons(entry, results);
+            Ok(call_next(cx, conditions, rest, results))
+        },
+        thrown: returned,
+        unwound: None,
+        frame: crate::step_call::CallFrame::Ordinary,
+    }
 }
 
 fn returned(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     let &[conditions, rest, results] = saved else { unreachable!("three saved registers") };
     if value == cx.intern("signal-in-then") { return Err(Fault::Error("in then".into())); }
     let results = cx.cons(value, results);
-    call_next(cx, conditions, rest, results)
-}
-
-fn caught(cx: &mut Leaf<'_>, object: Value, saved: &[Value]) -> Next {
-    let &[conditions, rest, results] = saved else { unreachable!("three saved registers") };
-    let tag = cx.intern("caught");
-    let entry = cx.cons(tag, object);
-    let results = cx.cons(entry, results);
-    call_next(cx, conditions, rest, results)
+    Ok(call_next(cx, conditions, rest, results))
 }
 
 fn reversed(cx: &mut Leaf<'_>, mut list: Value) -> Value {

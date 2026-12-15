@@ -12,7 +12,7 @@ use super::symbols::{remember_leaf, remember_symbol, resolve_function, symbol_en
 use super::unwind::{macro_changed, raise_called, uncallable_condition};
 
 /// Whether SLOT's function-cell version still matches VERSION (`t_direct_kernel`).
-#[inline(always)]
+#[inline]
 pub(super) fn slot_version_matches(vm: &Vm, slot: usize, version: u64) -> bool {
     vm.slots.get(slot).is_some_and(|s| s.version == version)
 }
@@ -76,7 +76,7 @@ pub(super) fn direct(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
 /// still have the generic layout. Check at EVERY speculative body entry; no
 /// purity analysis discharges a check across arbitrary Lisp calls. Nothing
 /// may allocate, collect, or invoke Lisp between here and entry.
-#[inline(always)]
+#[inline]
 fn enter_speculated(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, function: usize) -> Value {
     #[cfg(test)]
     { e.vm.test_stats.speculative_hits += 1; }
@@ -132,6 +132,7 @@ pub(super) fn direct_generic(mut e: Eng<'_, '_>, pc: Pc<'_>) -> Value {
     invoke_out(e, pc, target, start, argc)
 }
 #[inline(always)]
+#[expect(clippy::inline_always, reason = "the gate otherwise adds a jump to each funcall and loses the handler's specialized argument loads")]
 pub(super) fn invoke(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, argc: usize) -> Value {
     let en: &mut Engine<'_> = &mut e;
     let entry = en.entries[pc.site()];
@@ -144,11 +145,11 @@ pub(super) fn invoke(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize
                             break 'enter (Value::UNBOUND, function, argc);
                         }
                         EntryTarget::Leaf(leaf) if entry.simple_arity == SYMBOL_LEAF_ENTRY + argc => {
-                            crate::stall_sample::set_leaf(en.vm.slots[target.payload() as usize - 1].function.0);
+                            crate::stall_sample::set_leaf(en.vm.slots[target.payload() - 1].function.0);
                             return leaf_call(e, pc, leaf, start, argc);
                         }
                         EntryTarget::Lowered(function) => {
-                            let callee = en.vm.slots[target.payload() as usize - 1].function;
+                            let callee = en.vm.slots[target.payload() - 1].function;
                             break 'enter (callee, function, entry.simple_arity);
                         }
                         _ => {}
@@ -170,7 +171,7 @@ pub(super) fn invoke(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize
             }
             return resolve_entry(e, pc, target, start, argc);
         }
-        let Some(closure) = en.vm.closures.get(target.payload() as usize) else {
+        let Some(closure) = en.vm.closures.get(target.payload()) else {
             return fail(en, "invalid closure reference");
         };
         let function = en.vm.current_code(closure.function);
@@ -325,11 +326,11 @@ pub(super) fn invoke_full(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: 
 }
 
 /// Cache this closure's code and arity without retaining its environment.
-#[inline(always)]
+#[inline]
 fn resolve_closure(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, argc: usize) -> Value {
     let en: &mut Engine<'_> = &mut e;
     let site = pc.site();
-    let Some(closure) = en.vm.closures.get(target.payload() as usize) else {
+    let Some(closure) = en.vm.closures.get(target.payload()) else {
         return fail(en, "invalid closure reference");
     };
     let Some(function) = live_code(en, closure.function) else {
@@ -373,32 +374,32 @@ fn resolve_closure(mut e: Eng<'_, '_>, pc: Pc<'_>, target: Value, start: usize, 
     enter_resolved(e, pc, target, start, argc)
 }
 
-/// `EntryCache::simple_arity' of a leaf site, plus its argument count; the
-/// leaf's body is in `function' (`prim::site_leaf').
+/// `EntryCache::simple_arity` of a leaf site, plus its argument count; the
+/// leaf's body is in `function` (`prim::site_leaf`).
 pub(super) const LEAF_ENTRY: usize = usize::MAX / 2;
-/// `EntryCache::simple_arity' of a generic site that remembered its symbol's
-/// leaf (`remember_leaf'), plus its argument count.
+/// `EntryCache::simple_arity` of a generic site that remembered its symbol's
+/// leaf (`remember_leaf`), plus its argument count.
 pub(super) const SYMBOL_LEAF_ENTRY: usize = usize::MAX / 4;
-/// `EntryCache::simple_arity' of a legacy primitive's site.
+/// `EntryCache::simple_arity` of a legacy primitive's site.
 const PRIMITIVE_ENTRY: usize = usize::MAX - 1;
-/// `EntryCache::simple_arity' of a generated primitive's site with no site
-/// leaf (a T2 one, as `run-hook-with-args'): entered by `enter_generated'.
+/// `EntryCache::simple_arity` of a generated primitive's site with no site
+/// leaf (a T2 one, as `run-hook-with-args`): entered by `enter_generated`.
 const GENERATED_ENTRY: usize = usize::MAX - 2;
-/// `EntryCache::simple_arity' of a closure with captures, optionals or
-/// `&rest': at a direct site whose entry is current, `direct' enters the
-/// closure its symbol's cell holds by `enter_closure''s general path.
+/// `EntryCache::simple_arity` of a closure with captures, optionals or
+/// `&rest`: at a direct site whose entry is current, `direct` enters the
+/// closure its symbol's cell holds by `enter_closure`'s general path.
 pub(super) const GENERAL_ENTRY: usize = usize::MAX;
 /// The world version a primitive site's entry is good for: the current one
-/// where `direct' may trust it (a direct call of a symbol whose own cell holds
-/// TARGET, no macro, no `debug-on-next-call'), else 0, when every call
+/// where `direct` may trust it (a direct call of a symbol whose own cell holds
+/// TARGET, no macro, no `debug-on-next-call`), else 0, when every call
 /// resolves the symbol again. Any later function-cell write advances the
-/// version (`Vm::define_function'), aliases' and advice's included.
-/// DIRECT is whether the site is an `Op::Direct' of SLOT's symbol.
+/// version (`Vm::define_function`), aliases' and advice's included.
+/// DIRECT is whether the site is an `Op::Direct` of SLOT's symbol.
 // Kept out of line on `resolve_entry`'s cold fill path.
 #[inline(never)]
 fn direct_site_version(vm: &Vm, direct: bool, slot: usize, target: Value) -> u64 {
     // SLOT, the instruction's `b`, names a slot only at an `Op::Direct`.
-    let current = direct && { let cell = &vm.slots[slot]; cell.function == target && !cell.is_macro };
+    let current = direct && { let cell = &vm.slots[slot]; cell.function == target && !cell.is_macro() };
     if current && !vm.profiler.next_call {
         vm.world_version
     } else {

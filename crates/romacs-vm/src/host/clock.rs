@@ -1,23 +1,23 @@
 //! Clocks, performance counters, thread meters, machine metrics, entropy,
 //! timezone file reads, and the CPU profiler's sampling thread.
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::fs::File;
 use std::io;
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
-use super::os;
 use super::record::{Fact, building, capturing, gate, p_read, pinned_clock, pinned_seed};
 use super::sys;
 
 // Performance counters.
 
 /// User-space instructions the calling thread has retired since its first
-/// call: a pinned Linux hardware counter (perf_event_open), opened once per
+/// call: a pinned Linux hardware counter (`perf_event_open`), opened once per
 /// thread. Unlike time it is load-insensitive and repeatable, so scaling
 /// probes compare work at two sizes by it. None where the kernel refuses
-/// counters (perf_event_paranoid above 2, no PMU) or cannot keep this one
+/// counters (`perf_event_paranoid` above 2, no PMU) or cannot keep this one
 /// counting all the time: a number is always a whole count.
 // HOST(pure): reads through instruction_count, whose first call gates the counter's open
 pub(crate) fn thread_instructions() -> Option<u64> {
@@ -33,20 +33,19 @@ pub(crate) fn thread_instructions() -> Option<u64> {
 // no other process sees the counter
 #[must_use]
 pub fn instruction_count() -> Option<u64> {
-    INSTRUCTION_COUNTER.with(|counter| {
-        let mut counter = counter.borrow_mut();
-        counter.get_or_insert_with(sys::open_instruction_counter).as_ref().and_then(read_counter)
+    INSTRUCTION_COUNTER.with_borrow(|counter| {
+        counter.get_or_init(sys::open_instruction_counter).as_ref().and_then(read_counter)
     })
 }
 
 thread_local! {
-    /// The calling thread's counter, once opened (None inside: refused).
-    static INSTRUCTION_COUNTER: RefCell<Option<Option<OwnedFd>>> = const { RefCell::new(None) };
+    /// Remember even a refused open until a fork resets the cell.
+    static INSTRUCTION_COUNTER: RefCell<OnceCell<Option<OwnedFd>>> = const { RefCell::new(OnceCell::new()) };
 }
 
 /// Drop any inherited perf counter after a fork, so the child opens its own.
 pub(super) fn reset_instruction_counter() {
-    INSTRUCTION_COUNTER.with(|counter| counter.replace(None));
+    INSTRUCTION_COUNTER.take();
 }
 
 /// The counter's value; none once a pinned counter lost its PMU slot,
@@ -61,6 +60,7 @@ fn read_counter(fd: &OwnedFd) -> Option<u64> {
 /// The kernel's clock ticks per second (`_SC_CLK_TCK`), the unit of
 /// /proc's process times.
 // HOST(pure): a clock, a meter or entropy: a query
+#[must_use]
 pub fn clock_ticks_per_second() -> u64 {
     Some(rustix::param::clock_ticks_per_second()).filter(|&n| n > 0).unwrap_or(100)
 }
@@ -84,13 +84,7 @@ pub fn thread_cpu_time() -> Duration {
 // HOST(pure): a clock, a meter or entropy: a query
 #[must_use]
 pub fn thread_run_delay() -> Option<Duration> {
-    RUN_DELAY_FILE.with(|file| {
-        let mut file = file.borrow_mut();
-        let opened = file.get_or_insert_with(|| File::open("/proc/thread-self/schedstat").ok()).as_ref()?;
-        let mut text = [0u8; 96];
-        let length = std::os::unix::fs::FileExt::read_at(opened, &mut text, 0).ok()?;
-        run_delay(std::str::from_utf8(&text[..length]).ok()?)
-    })
+    RUN_DELAY_FILE.with(|file| run_delay(thread_stat(file.as_ref()?, &mut [0; 96])?))
 }
 
 /// The run delay in a `schedstat` file's TEXT: its second figure, in
@@ -103,11 +97,14 @@ fn run_delay(text: &str) -> Option<Duration> {
 }
 
 thread_local! {
-    /// The calling thread's own `schedstat`, once opened (None inside:
-    /// none).  Its name is resolved at its opening.
-    static RUN_DELAY_FILE: RefCell<Option<Option<File>>> = const { RefCell::new(None) };
-    /// The calling thread's own `stat`, as `RUN_DELAY_FILE`.
-    static STAT_FILE: RefCell<Option<Option<File>>> = const { RefCell::new(None) };
+    // Resolve each thread's own file just once, including a failed open.
+    static RUN_DELAY_FILE: Option<File> = File::open("/proc/thread-self/schedstat").ok();
+    static STAT_FILE: Option<File> = File::open("/proc/thread-self/stat").ok();
+}
+
+fn thread_stat<'a>(file: &File, text: &'a mut [u8]) -> Option<&'a str> {
+    let n = file.read_at(text, 0).ok()?;
+    std::str::from_utf8(&text[..n]).ok()
 }
 
 /// The calling thread's major page faults, ever: the pages it waited for
@@ -117,13 +114,7 @@ thread_local! {
 // HOST(pure): a clock, a meter or entropy: a query
 #[must_use]
 pub fn thread_major_faults() -> Option<u64> {
-    STAT_FILE.with(|file| {
-        let mut file = file.borrow_mut();
-        let opened = file.get_or_insert_with(|| File::open("/proc/thread-self/stat").ok()).as_ref()?;
-        let mut text = [0u8; 512];
-        let length = std::os::unix::fs::FileExt::read_at(opened, &mut text, 0).ok()?;
-        major_faults(std::str::from_utf8(&text[..length]).ok()?)
-    })
+    STAT_FILE.with(|file| major_faults(thread_stat(file.as_ref()?, &mut [0; 512])?))
 }
 
 /// `majflt` in a `stat` file's TEXT: the tenth figure after the command's
@@ -155,44 +146,73 @@ pub fn collection_time() -> Duration {
 }
 
 /// The time since boot, suspended time included (`CLOCK_BOOTTIME`), as
-/// GNU's get_host_uptime reads it; None where the clock is missing.
+/// GNU's `get_host_uptime` reads it; None where the clock is missing. macOS's
+/// `CLOCK_MONOTONIC` is that clock: it counts from boot, through sleep.
 // HOST(pure): a clock, a meter or entropy: a query
+#[must_use]
 pub fn boot_clock() -> Option<Duration> {
+    #[cfg(target_os = "linux")]
+    const BOOT: rustix::time::DynamicClockId<'static> = rustix::time::DynamicClockId::Boottime;
+    #[cfg(target_os = "macos")]
+    const BOOT: rustix::time::DynamicClockId<'static> = rustix::time::DynamicClockId::Known(rustix::time::ClockId::Monotonic);
     crate::host_calls::counted("boot-clock", || {
-        let t = rustix::time::clock_gettime_dynamic(rustix::time::DynamicClockId::Boottime).ok()?;
-        Some(Duration::new(t.tv_sec as u64, t.tv_nsec as u32))
+        let t = rustix::time::clock_gettime_dynamic(BOOT).ok()?;
+        Duration::try_from(t).ok()
     })
 }
 
-/// sysinfo(2)'s RAM and swap totals and free amounts, in bytes:
-/// (total RAM, free RAM, total swap, free swap).
+/// RAM and swap totals and free amounts in bytes, from Linux's `sysinfo`
+/// or macOS's `sysctl` queries. The order is total RAM, free RAM, total
+/// swap and free swap.
 // HOST(pure): a clock, a meter or entropy: a query
+#[must_use]
 pub fn memory_info() -> Option<[u64; 4]> {
-    p_read(Fact::Machine, "memory-info".into());
-    crate::host_calls::counted("memory-info", || {
+    p_read(Fact::Machine, "memory-info");
+    #[cfg(target_os = "linux")]
+    let read = || {
         let si = rustix::system::sysinfo();
         let unit = u64::from(si.mem_unit);
         Some([si.totalram as u64 * unit, si.freeram as u64 * unit, si.totalswap as u64 * unit, si.freeswap as u64 * unit])
-    })
+    };
+    #[cfg(target_os = "macos")]
+    let read = || {
+        let total = sys::sysctl::<u64>(c"hw.memsize")?;
+        let free = u64::from(sys::sysctl::<u32>(c"vm.page_free_count")?) * rustix::param::page_size() as u64;
+        let swap = sys::sysctl::<libc::xsw_usage>(c"vm.swapusage")?;
+        Some([total, free, swap.xsu_total, swap.xsu_avail])
+    };
+    crate::host_calls::counted("memory-info", read)
 }
 
 /// getloadavg(3): the 1, 5 and 15 minute averages, as glibc derives them
-/// from sysinfo(2)'s fixed-point loads (SI_LOAD_SHIFT, 16 bits).
+/// from sysinfo(2)'s fixed-point loads (`SI_LOAD_SHIFT`, 16 bits).
 // HOST(pure): a clock, a meter or entropy: a query
+#[must_use]
 pub fn load_average() -> Option<Vec<f64>> {
-    p_read(Fact::Machine, "load-average".into());
-    crate::host_calls::counted("load-average", || {
-        Some(rustix::system::sysinfo().loads.iter().map(|&load| load as f64 / 65536.0).collect())
-    })
+    p_read(Fact::Machine, "load-average");
+    #[cfg(target_os = "linux")]
+    let read = || {
+        #[expect(clippy::cast_precision_loss, reason = "getloadavg rounds the kernel's fixed-point word to double before scaling")]
+        let loads = rustix::system::sysinfo().loads.map(|load| load as f64 / 65_536.0);
+        Some(loads.to_vec())
+    };
+    #[cfg(target_os = "macos")]
+    let read = sys::load_average;
+    crate::host_calls::counted("load-average", read)
 }
 
 /// The memory page size in bytes (`getpagesize`).
 // HOST(pure): a clock, a meter or entropy: a query
+#[must_use]
 pub fn page_size() -> u64 {
     Some(rustix::param::page_size() as u64).filter(|&n| n > 0).unwrap_or(4096)
 }
 
 /// A time-zone file's bytes: `/etc/localtime`, a TZ file or a zoneinfo entry.
+///
+/// # Errors
+/// Propagates file open and read errors. A world build refuses a path to a
+/// credential file with `EPERM`.
 // HOST(block): reads a time-zone file by path, which TZ may name: a FIFO there blocks
 pub fn zone_file(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     super::fs::read_path(path.as_ref())
@@ -202,7 +222,7 @@ pub fn zone_file(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
 // HOST(pure): a clock, a meter or entropy: a query
 pub fn clock() -> SystemTime {
     if capturing() {
-        p_read(Fact::Clock, "clock".into());
+        p_read(Fact::Clock, "clock");
         return pinned_clock();
     }
     crate::host_calls::counted("clock", SystemTime::now)
@@ -210,11 +230,14 @@ pub fn clock() -> SystemTime {
 
 /// The processor time this process has used, user and system, as
 /// `getrusage (RUSAGE_SELF)` sums them (GNU sysdep.c
-/// `get-internal-run-time'); in build mode none, a per-process fact.
+/// `get-internal-run-time`); a world build returns zero.
+///
+/// # Errors
+/// Returns the `getrusage` error when querying the live process.
 // HOST(pure): a clock, a meter or entropy: a query
 pub fn run_time() -> io::Result<Duration> {
     if capturing() {
-        p_read(Fact::Monotonic, "run time".into());
+        p_read(Fact::Monotonic, "run time");
         return Ok(Duration::ZERO);
     }
     crate::host_calls::counted("run-time", live_run_time)
@@ -230,15 +253,16 @@ pub(crate) fn live_run_time() -> io::Result<Duration> {
 
 /// The monotonic clock, for deadlines and measurement.
 // HOST(pure): a clock, a meter or entropy: a query
+#[must_use]
 pub fn monotonic() -> Instant {
     if building() {
-        p_read(Fact::Monotonic, "monotonic clock".into());
+        p_read(Fact::Monotonic, "monotonic clock");
     }
     romacs_display_protocol::call_count::count_monotonic();
     Instant::now()
 }
 
-/// When a collection started, for `gc-elapsed'; none in build mode, nor in
+/// When a collection started, for `gc-elapsed`; none in build mode, nor in
 /// a builder whose recording has ended (its capture collects), so a world's
 /// heap never depends on how long its collections took.
 // HOST(pure): a clock, a meter or entropy: a query
@@ -256,10 +280,13 @@ pub fn stat_clock() -> Option<Instant> {
 }
 
 /// Four bytes of kernel entropy; in build mode the pinned seed.
+///
+/// # Errors
+/// Returns an open or read error if `/dev/urandom` cannot supply four bytes.
 // HOST(pure): a clock, a meter or entropy: a query
 pub fn random_seed() -> io::Result<[u8; 4]> {
     if capturing() {
-        p_read(Fact::Seed, "random seed".into());
+        p_read(Fact::Seed, "random seed");
         return Ok(pinned_seed());
     }
     let mut bytes = [0u8; 4];
@@ -273,38 +300,34 @@ pub fn random_seed() -> io::Result<[u8; 4]> {
 /// thread's state over the intervals it missed is unknown. The evaluator
 /// takes them at its next call boundary, a moment later, under the stack
 /// that was running. A sample is never counted for a thread that waits,
-/// so like GNU's CLOCK_THREAD_CPUTIME_ID timer the samples measure the
+/// so like GNU's `CLOCK_THREAD_CPUTIME_ID` timer the samples measure the
 /// thread's CPU time, and no wait is charged with work done before it.
-/// Running means on a CPU: the thread's CPU clock advances between two
-/// reads. Its scheduler state would not do, since `R' also holds while a
+/// On Linux, running means the thread's CPU clock advances between two
+/// reads. Its scheduler state would not do, since `R` also holds while a
 /// woken thread waits for a CPU, and on a loaded host that wait follows
 /// every sleep. (A thread CPU-time timer itself
-/// is not used: under a zero RLIMIT_RTTIME hard limit Linux kills a
-/// thread whose CPU timer fires.) Dropping the sender ends the thread.
+/// is not used: under a zero `RLIMIT_RTTIME` hard limit Linux kills a
+/// thread whose CPU timer fires.) On macOS we use the Mach run state.
+/// Dropping the sender ends the thread.
+///
+/// # Errors
+/// A world build returns `EPERM`. Setup can fail when acquiring the CPU clock,
+/// reading affinity or thread status, testing the clock, or starting the
+/// sampling thread.
 // HOST(acquisition): a sampler thread with its clock and /proc descriptors, in place of a signal timer
 pub fn cpu_sampler(interval: u64, ticks: std::sync::Arc<std::sync::atomic::AtomicU64>) -> io::Result<std::sync::mpsc::Sender<()>> {
     gate(|| "cpu profiler sampler".into())?;
     let clock = sys::ThreadCpuClock::of_this_thread()?;
-    let cpu_time = move || clock.now();
-    // A thread allowed only one CPU shares it with the sampler, which
-    // never sees it there: for it, runnable has to stand for running.
-    // Read once: an affinity changed later takes a profiler restart.
-    let alone = rustix::thread::sched_getaffinity(None).map_err(os)?.count() == 1;
-    let stat = File::open("/proc/thread-self/stat")?;
-    // stat's third field, after the parenthesized command name.
-    let runnable = move || {
-        use std::os::unix::fs::FileExt;
-        let mut text = [0u8; 512];
-        let n = stat.read_at(&mut text, 0).ok()?;
-        let close = text[..n].iter().rposition(|&b| b == b')')?;
-        Some(text.get(close + 2) == Some(&b'R'))
-    };
-    // A clock read is a system call, so a thread on a CPU has run between
-    // two of them; a waiting one has not.
-    let running = move || Some(cpu_time()? < cpu_time()? || alone && runnable()?);
+    #[cfg(target_os = "linux")]
+    let running = running_check(clock)?;
+    // Mach counts threads waiting for a CPU as running. Its microsecond
+    // CPU clock is too coarse to tell two reads apart.
+    #[cfg(target_os = "macos")]
+    let running = move || clock.running();
     running().ok_or_else(|| io::Error::other("unreadable thread CPU clock"))?;
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
-    let period = Duration::from_nanos(interval.max(100_000));
+    let period_ns = interval.max(100_000);
+    let period = Duration::from_nanos(period_ns);
     std::thread::Builder::new().name("romacs-profiler".into()).stack_size(64 * 1024).spawn(move || {
         let mut due = Instant::now() + period;
         while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(due.saturating_duration_since(Instant::now())) {
@@ -312,18 +335,40 @@ pub fn cpu_sampler(interval: u64, ticks: std::sync::Arc<std::sync::atomic::Atomi
             // The profiled thread is gone: its clock no longer reads.
             let Some(running) = running() else { break };
             if running {
-                ticks.fetch_add((period.as_nanos() as u64 / interval).max(1), std::sync::atomic::Ordering::Relaxed);
+                ticks.fetch_add((period_ns / interval).max(1), std::sync::atomic::Ordering::Relaxed);
             }
         }
     })?;
     Ok(stop)
 }
 
+/// Whether the thread CLOCK reads is on a CPU, as `cpu_sampler` asks.
+#[cfg(target_os = "linux")]
+fn running_check(clock: sys::ThreadCpuClock) -> io::Result<impl Fn() -> Option<bool> + Send + 'static> {
+    let cpu_time = move || clock.now();
+    // A thread allowed only one CPU shares it with the sampler, which
+    // never sees it there: for it, runnable has to stand for running.
+    // Read once: an affinity changed later takes a profiler restart.
+    let alone = rustix::thread::sched_getaffinity(None).map_err(super::os)?.count() == 1;
+    let stat = File::open("/proc/thread-self/stat")?;
+    // stat's third field, after the parenthesized command name.
+    let runnable = move || {
+        let mut text = [0u8; 512];
+        let n = stat.read_at(&mut text, 0).ok()?;
+        let close = text[..n].iter().rposition(|&b| b == b')')?;
+        Some(text.get(close + 2) == Some(&b'R'))
+    };
+    // A clock read is a system call, so a thread on a CPU has run between
+    // two of them; a waiting one has not.
+    Ok(move || Some(cpu_time()? < cpu_time()? || alone && runnable()?))
+}
+
 /// The first sampling deadline after NOW, on DUE's period: a late wake
 /// skips the deadlines it missed.
 fn next_sample(due: Instant, now: Instant, period: Duration) -> Instant {
-    let into = now.saturating_duration_since(due).as_nanos() % period.as_nanos();
-    now.max(due) + period - Duration::from_nanos(into as u64)
+    let period = period.as_nanos();
+    let elapsed = now.saturating_duration_since(due).as_nanos();
+    now.max(due) + Duration::from_nanos_u128(period - elapsed % period)
 }
 
 #[cfg(test)]
@@ -360,6 +405,8 @@ mod tests {
         let ms = Duration::from_millis(1);
         let due = Instant::now();
         assert_eq!(next_sample(due, due, ms), due + ms);
+        assert_eq!(next_sample(due + ms, due, ms), due + ms * 2);
+        assert_eq!(next_sample(due, due + ms * 2, ms), due + ms * 3);
         assert_eq!(next_sample(due, due + ms * 150 + ms / 2, ms), due + ms * 151);
     }
 }

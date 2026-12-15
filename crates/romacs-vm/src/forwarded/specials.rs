@@ -3,7 +3,7 @@
 use super::builtins::{CVariable, CharTableInit, Init, Kind};
 use crate::HashMap;
 
-/// EMACS_CONFIGURATION: this host's triple in config.guess's spelling.
+/// `EMACS_CONFIGURATION`: this host's triple in config.guess's spelling.
 const HOST_CONFIGURATION: &str = if cfg!(target_arch = "x86_64") {
     "x86_64-pc-linux-gnu"
 } else if cfg!(target_arch = "aarch64") {
@@ -113,7 +113,7 @@ pub(crate) static C_SPECIALS: &[CVariable] = &[
     CVariable { name: "display-raw-bytes-as-hex", gnu: "xdisp.c:39451", kind: Kind::Bool(false) },
     CVariable { name: "double-click-fuzz", gnu: "keyboard.c:13909", kind: Kind::Int(3) },
     CVariable { name: "double-click-time", gnu: "keyboard.c:13899", kind: Kind::Lisp(Init::Fixnum(500)) },
-    CVariable { name: "dynamic-library-suffixes", gnu: "lread.c:5603", kind: Kind::Lisp(Init::List(&[Init::Str(".so"), Init::Str("")])) },
+    CVariable { name: "dynamic-library-suffixes", gnu: "lread.c:5603", kind: Kind::Lisp(Init::List(if cfg!(target_os = "macos") { &[Init::Str(".dylib"), Init::Str(".so")] } else { &[Init::Str(".so"), Init::Str("")] })) },
     CVariable { name: "echo-keystrokes", gnu: "keyboard.c:13880", kind: Kind::Lisp(Init::Fixnum(1)) },
     CVariable { name: "echo-keystrokes-help", gnu: "keyboard.c:13886", kind: Kind::Bool(true) },
     CVariable { name: "ebrowse-program-name", gnu: "callproc.c:2218", kind: Kind::Lisp(Init::Str("ebrowse")) },
@@ -246,7 +246,7 @@ pub(crate) static C_SPECIALS: &[CVariable] = &[
     CVariable { name: "post-command-hook", gnu: "keyboard.c:14061", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "post-select-region-hook", gnu: "keyboard.c:14469", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "pre-command-hook", gnu: "keyboard.c:14045", kind: Kind::Lisp(Init::Nil) },
-    CVariable { name: "printable-chars", gnu: "character.c:1131", kind: Kind::Lisp(Init::CharTable(&CharTableInit { purpose: None, extras: &[], init: Init::Nil, ranges: &[(32, 126, Init::True), (160, 0x3fff7f, Init::True)] })) },
+    CVariable { name: "printable-chars", gnu: "character.c:1131", kind: Kind::Lisp(Init::CharTable(&CharTableInit { purpose: None, extras: &[], init: Init::Nil, ranges: &[(32, 126, Init::True), (160, 0x3f_ff_7f, Init::True)] })) },
     CVariable { name: "process-adaptive-read-buffering", gnu: "process.c:8948", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "process-coding-system-alist", gnu: "coding.c:12051", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "process-connection-type", gnu: "process.c:8940", kind: Kind::Lisp(Init::True) },
@@ -391,9 +391,9 @@ pub(super) const AUTOMATICALLY_LOCAL: &[&str] = &["syntax-propertize--done", "ca
     "display-line-numbers-widen", "display-line-numbers-width", "expose-hidden-buffer", "fontification-functions",
     "line-prefix", "make-window-start-visible", "treesit-language-remap-alist", "wrap-prefix"];
 
-/// C_SPECIALS that GNU leaves bound but not special: lread.c:5559 clears
-/// `declared_special' on `values', so a `let' of it is lexical, and
-/// keyboard.c:14099 only sets `echo-area-clear-hook'.
+/// `C_SPECIALS` that GNU leaves bound but not special: lread.c:5559 clears
+/// `declared_special` on `values`, so a `let` of it is lexical, and
+/// keyboard.c:14099 only sets `echo-area-clear-hook`.
 pub(crate) const NOT_SPECIAL: &[&str] = &["values", "echo-area-clear-hook"];
 
 /// Look up the initial value to install when interning NAME.

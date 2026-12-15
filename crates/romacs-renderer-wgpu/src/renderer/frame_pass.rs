@@ -173,7 +173,7 @@ impl BoxSpanAccumulator {
         let Some(face) = faces.get(&face_id) else { return };
         // A box shows when either axis has edges (`:line-width (3 . 0)').
         let visible = face.box_line_width.is_visible()
-            || face.box_vertical_line_width.is_some_and(|width| width.is_visible());
+            || face.box_vertical_line_width.is_some_and(romacs_display_protocol::BoxLineWidth::is_visible);
         if matches!(face.box_type, BoxType::None) || !visible {
             return;
         }
@@ -198,7 +198,7 @@ impl BoxSpanAccumulator {
 /// draws after text.
 pub(super) struct ChromeLayerVertices {
     pub(super) cursor_bg: Vec<RectInstance>,
-    /// The light around cursors (`romacs-cursor-look-glow-*'), behind text.
+    /// The light around cursors (`romacs-cursor-look-glow-*`), behind text.
     pub(super) cursor_glow: Vec<crate::vertex::RoundedRectVertex>,
     pub(super) cursors: Vec<RectInstance>,
 }

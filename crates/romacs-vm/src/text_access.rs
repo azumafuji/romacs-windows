@@ -116,6 +116,21 @@ impl<'a> TextRef<'a> {
             Self::Unibyte(_) => Ok(ByteOffset(at.0)),
         }
     }
+    /// The byte offset of a one-based character position.
+    pub(crate) fn byte_of_position(self, position: i64) -> Result<ByteOffset> {
+        self.byte_of_char(CharOffset::from_position(position).ok_or("position out of range")?)
+    }
+    /// A substring or match may give its endpoints in either order.
+    /// Both positions must lie in the accessible part of the buffer.
+    pub(crate) fn accessible_span(self, a: i64, b: i64) -> Result<Range<ByteOffset>> {
+        let byte = |at| self.byte_of_position(at).map_err(|_| "index out of range");
+        let span = byte(a.min(b))?..byte(a.max(b))?;
+        let visible = self.accessible();
+        if span.start < visible.start || span.end > visible.end {
+            return Err("index out of range".into());
+        }
+        Ok(span)
+    }
     /// The Lisp position (a character position from 1) of byte offset AT.
     pub(crate) fn position(self, at: ByteOffset) -> Result<i64> {
         i64::try_from(self.char_of_byte(at)?.0)
@@ -208,7 +223,7 @@ impl<'a> TextRef<'a> {
         }
         romacs_store::Piece::internal(bytes).map_err(|unheld| {
             let pos = self.char_of_byte(self.point()).map_or(0, |c| c.0) + 1;
-            crate::text::unheld_message(unheld, pos)
+            crate::text::unheld_message(&unheld, pos)
         })
     }
 
@@ -272,8 +287,6 @@ impl<'a> TextRef<'a> {
         Ok(true)
     }
 
-    /// Character codes of checked byte range R, promoting unibyte bytes >= 128
-    /// to raw-byte characters (`make_char_multibyte`).
     /// Borrow a single chunk starting at byte AT (up to the chunk's end); empty at EOF.
     pub(crate) fn chunk_from(self, at: usize) -> &'a [u8] {
         crate::text::store_chunk_from(self.store_text(), at)
@@ -389,7 +402,7 @@ impl<'a> TextMut<'a> {
             Self::Unibyte(b) => b.replace_piece(r, piece, false),
         }
     }
-    /// Replace R with INSERTED; with BEFORE_MARKERS an insertion leaves
+    /// Replace R with INSERTED; with `BEFORE_MARKERS` an insertion leaves
     /// every marker at it after the new bytes.
     pub(crate) fn replace_with_bias(
         &mut self,
@@ -444,13 +457,6 @@ impl<'a> TextMut<'a> {
     pub(crate) fn insert_utf8_at_point(&mut self, s: &str, before_markers: bool) -> bool {
         match self {
             Self::Multibyte(b) => b.insert_utf8_at_point(s, before_markers),
-            Self::Unibyte(_) => false,
-        }
-    }
-    /// Fast quiet UTF-8 append for `threaded::quiet_append`; returns false to fall back.
-    pub(crate) fn quiet_insert_utf8(&mut self, s: &str, before_markers: bool) -> bool {
-        match self {
-            Self::Multibyte(b) => b.quiet_insert_utf8(s, before_markers),
             Self::Unibyte(_) => false,
         }
     }
@@ -554,8 +560,18 @@ impl Vm {
         let index = self.buffer_index()?;
         self.text_at_mut(index)
     }
+    /// Copy an ordered range of Lisp positions, including text outside
+    /// the restriction when recording undo or editing a shared buffer.
+    pub(crate) fn buffer_substring_at(
+        &mut self, index: usize, span: Range<i64>, with_properties: bool,
+    ) -> Result<Value> {
+        let text = self.text_at(index)?;
+        let bytes = text.byte_of_position(span.start)?..text.byte_of_position(span.end)?;
+        let object = self.text_substring_object(index, bytes, with_properties)?;
+        Ok(self.allocate_object(object))
+    }
     /// Byte range R of buffer INDEX as a Lisp string object, keeping text
-    /// properties when WITH_PROPERTIES is true.
+    /// properties when `WITH_PROPERTIES` is true.
     pub(crate) fn text_substring_object(
         &mut self,
         index: usize,

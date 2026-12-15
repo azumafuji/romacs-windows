@@ -28,7 +28,7 @@ fn call_process_s_wait_quits_and_interrupts_the_child() {
 
 /// A ready fd distinguishes an actual kernel poll from an immediate, empty
 /// wake for a quit or debugger event that the wait cannot take: a child's
-/// wait, its debug events asked when DEBUG_EVENTS (not while stopping it).
+/// wait, its debug events asked when `DEBUG_EVENTS` (not while stopping it).
 fn assert_wait_reads_ready_fd(vm: &mut Vm, debug_events: bool) {
     use std::io::Write;
     use std::os::fd::AsRawFd;
@@ -90,6 +90,8 @@ fn call_process_counts_a_second_press_already_in_the_wait() {
 /// Pending signals and the deadline generation belong to the process.
 #[test]
 fn call_process_deadlines_and_debug_events_wake_their_own_waits() {
+    use crate::host::call_deadline;
+    use std::time::Duration;
     const CHILD: &str = "ROMACS_TEST_CALL_PROCESS_EVENTS";
     if std::env::var_os(CHILD).is_none() {
         let result = std::process::Command::new(std::env::current_exe().unwrap())
@@ -98,8 +100,6 @@ fn call_process_deadlines_and_debug_events_wake_their_own_waits() {
         assert!(result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed;"), "{result:?}");
         return;
     }
-    use crate::host::call_deadline;
-    use std::time::Duration;
     crate::host::catch_user_signals().unwrap();
     let (mut vm, signal) = busy_vm();
     eval(&mut vm, "(setq debug-on-event nil)");
@@ -186,6 +186,7 @@ fn a_quit_in_call_process_leaves_no_child_running() {
 
 /// The process group of /proc's PID: the third field after its name's
 /// closing parenthesis.
+#[cfg(target_os = "linux")]
 fn process_group(pid: &str) -> i32 {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
     let after = &stat[stat.rfind(')').expect("a stat names its process") + 1..];
@@ -195,6 +196,8 @@ fn process_group(pid: &str) -> i32 {
 /// call-process's child leads a session, so a group of its own: the quit's
 /// SIGINT goes to that group alone. A process in this one's group, as a
 /// sibling Romacs started, lives on through the quit.
+// Linux's: it reads the processes' groups from /proc.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_quit_in_call_process_signals_only_the_child_s_group() {
     let dir = std::env::temp_dir().join(format!("quit-call-process-group-{}", std::process::id()));
@@ -262,6 +265,8 @@ fn call_process_s_stop_without_a_pidfd_hears_the_second_press() {
 /// the deadline to the reaper of deleted children, with no status made up
 /// for it (`ChildEnd::HandedOff` carries none). The reaper then owns it
 /// alone, and reports its death by no longer owning it once it is reaped.
+// Linux's: it reads whether the child exists from /proc.
+#[cfg(target_os = "linux")]
 #[test]
 fn call_process_s_reap_hands_a_live_child_on_at_its_deadline() {
     use std::os::unix::process::CommandExt;

@@ -4,9 +4,10 @@
 #[path = "support/gnu_batch.rs"]
 mod gnu_batch;
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (json-serialize '((a . 1) (b . "x") (c . [1 2.5 t :null :false]) (d . nil)))
 (json-serialize '(:a 1 :b (:c "d") : 3 e 4))
 (json-serialize '((a . 1) (a . 2) (b . 3)))
@@ -127,7 +128,7 @@ const CASES: &str = r###"
 (json-serialize (vector (base64-encode-string "hi") (symbol-name 'a)))
 (let ((h (make-hash-table :test 'equal))) (puthash (symbol-name 'k) (symbol-name 'v) h) (json-serialize h))
 (json-parse-string (symbol-name 'true))
-"###;
+"#;
 
 #[test]
 fn json_matches_pinned_gnu() {
@@ -174,7 +175,7 @@ fn compare_with_pinned_gnu(expressions: &[&str]) {
     let answers = gnu_batch::outputs(&expressions.iter().map(|e| format!("(prin1 {})", source(e))).collect::<Vec<_>>());
     for (expression, expected) in expressions.iter().zip(answers) {
         let source = source(expression);
-        let actual = Vm::new().eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut Vm::new(), &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             let text = |codes: &str| codes.trim_matches(|c| c == '(' || c == ')').split_whitespace()
                 .filter_map(|n| n.parse::<u32>().ok().and_then(char::from_u32)).collect::<String>();

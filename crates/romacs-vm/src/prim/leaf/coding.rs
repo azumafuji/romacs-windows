@@ -4,6 +4,7 @@
 use super::{Fault, Kind, Leaf, Value, coding_safe};
 use crate::lstring::StrView;
 use crate::prim::Out;
+use crate::HashMap;
 
 mod category;
 mod charset;
@@ -23,10 +24,6 @@ use utf8::{coding_encode_unibyte, coding_utf8_tokens, decode_utf8_plain_fast};
 
 type R<T> = std::result::Result<T, Fault>;
 
-pub(super) fn num(n: i64) -> Value {
-    Value::integer(n).unwrap()
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Codec { Utf8, Raw, Utf16, Charset, Iso2022, Mule, ShiftJis, Big5 }
 
@@ -42,12 +39,18 @@ pub(super) struct StringCoding {
 pub(super) enum Conversion {
     Detected(Value),
     Stopped,
-    Complete { coding: Value, bytes: Vec<u8>, multibyte: bool, runs: Vec<CharsetRun> },
+    Complete {
+        coding: Value,
+        bytes: Vec<u8>,
+        multibyte: bool,
+        runs: Vec<CharsetRun>,
+        measured: Option<(usize, bool)>,
+    },
 }
 
 impl Conversion {
     fn plain(coding: Value, bytes: Vec<u8>, multibyte: bool) -> Self {
-        Self::Complete { coding, bytes, multibyte, runs: Vec::new() }
+        Self::Complete { coding, bytes, multibyte, runs: Vec::new(), measured: None }
     }
 }
 
@@ -59,11 +62,30 @@ pub(super) enum CodingToken { Byte(u8), Character(u32) }
 impl CodingToken {
     /// ASCII stays a byte so the EOL pass can recognize it.
     pub(super) fn decoded(code: u32) -> Self {
-        if code < 128 { Self::Byte(code as u8) } else { Self::Character(code) }
+        if let Ok(byte @ 0..=127) = u8::try_from(code) { Self::Byte(byte) } else { Self::Character(code) }
+    }
+
+    /// GNU's internal raw-byte characters carry the original byte in the
+    /// low octet, while regular multibyte characters stay intact.
+    fn source(code: u32, multibyte: bool) -> Self {
+        if multibyte && code <= crate::lstring::MAX_5_BYTE_CHAR {
+            Self::decoded(code)
+        } else {
+            Self::Byte(code.to_le_bytes()[0])
+        }
+    }
+
+    pub(super) fn character(self) -> u32 {
+        match self {
+            Self::Character(code) => code,
+            Self::Byte(byte) if byte < 128 => u32::from(byte),
+            Self::Byte(byte) => crate::lstring::BYTE8_OFFSET + u32::from(byte),
+        }
     }
 }
 
-/// A non-ASCII charset's start and end in output characters, and its id.
+/// A non-ASCII charset's start, end and id. Token decoders count characters.
+/// Conversion results and direct decoders count bytes.
 type CharsetRun = (usize, usize, usize);
 pub(super) type Decoded = (Vec<CodingToken>, Vec<CharsetRun>);
 
@@ -110,8 +132,8 @@ impl Leaf<'_> {
         }
         let system = self.string_coding(coding, Value::NIL)?;
         if system.eol != self.intern("unix")
-            || self.vector_get(system.attrs, num(3))? != self.intern("utf-8")
-            || self.vector_get(system.attrs, num(24))? != Value::NIL
+            || self.vector_get(system.attrs, Value::expect_fixnum(3))? != self.intern("utf-8")
+            || self.vector_get(system.attrs, Value::expect_fixnum(24))? != Value::NIL
             || self.coding_has_hooks(system.attrs)? {
             return Ok(Value::NIL);
         }
@@ -134,13 +156,13 @@ impl Leaf<'_> {
             name = self.intern("no-conversion");
             self.store_variable(last, name)?;
             if buffer == Value::NIL {
-                return if nocopy != Value::NIL { Ok(string) } else { self.propertized_copy(string, &[]) };
+                return if nocopy == Value::NIL { self.propertized_copy(string, &[]) } else { Ok(string) };
             }
         }
         let system = self.string_coding(name, buffer)?;
         if self.coding_ascii_copy(system, source.bytes(), encode)? && (buffer == Value::NIL || buffer == Value::TRUE) {
             self.store_variable(last, name)?;
-            return if nocopy != Value::NIL { Ok(string) } else { Ok(self.make_string(source.bytes, !encode)) };
+            return Ok(if nocopy == Value::NIL { self.make_string(source.bytes, !encode) } else { string });
         }
         self.coding_converted(system, source.view(), buffer, encode)
     }
@@ -173,9 +195,10 @@ impl Leaf<'_> {
             match self.coding_convert(system, source, encode, &mut pass)? {
                 Conversion::Detected(found) => { system = self.string_coding(found, buffer)?; pass.stream = stream; }
                 Conversion::Stopped => { self.native_poll()?; pass = Pass { stop: crate::quit::NativeStop::never(), stopped: false, stream }; }
-                Conversion::Complete { coding, bytes, multibyte, runs } => {
+                Conversion::Complete { coding, bytes, multibyte, runs, measured } => {
+                    let result = self.coding_result_string(bytes, multibyte, runs, measured)?;
                     self.store_variable(last, coding)?;
-                    return Ok((self.coding_result_string(bytes, multibyte, runs)?, pass.stream));
+                    return Ok((result, pass.stream));
                 }
             }
         }
@@ -187,15 +210,15 @@ impl Leaf<'_> {
             if !matches!(self.kind(buffer), Kind::Buffer | Kind::ByteBuffer) { return Err(Fault::Wrong("bufferp", buffer)); }
             if self.buffer_state(buffer).is_none_or(|state| !state.live) { return Err(Fault::Error("Selecting deleted buffer".into())); }
         }
-        let attrs = self.vector_get(spec, num(0))?;
-        let eol = self.vector_get(spec, num(2))?;
+        let attrs = self.vector_get(spec, Value::expect_fixnum(0))?;
+        let eol = self.vector_get(spec, Value::expect_fixnum(2))?;
         let inhibit = self.intern("inhibit-eol-conversion");
         let inhibit_eol = self.variable_value(inhibit)?.unwrap_or(Value::NIL) != Value::NIL;
         Ok(StringCoding { name, spec, attrs, eol, inhibit_eol })
     }
 
     pub(super) fn coding_ascii_copy(&mut self, system: StringCoding, bytes: &[u8], encode: bool) -> R<bool> {
-        Ok(bytes.is_ascii() && self.vector_get(system.attrs, num(5))? != Value::NIL
+        Ok(bytes.is_ascii() && self.vector_get(system.attrs, Value::expect_fixnum(5))? != Value::NIL
             && (system.inhibit_eol || system.eol == self.intern("unix") || !bytes.contains(&if encode { b'\n' } else { b'\r' })))
     }
 
@@ -211,7 +234,7 @@ impl Leaf<'_> {
 
     fn coding_has_hooks(&self, attrs: Value) -> R<bool> {
         for index in [6, 7, 9, 10] {
-            if self.vector_get(attrs, num(index))? != Value::NIL { return Ok(true); }
+            if self.vector_get(attrs, Value::expect_fixnum(index))? != Value::NIL { return Ok(true); }
         }
         Ok(false)
     }
@@ -231,7 +254,7 @@ impl Leaf<'_> {
     pub(super) fn coding_convert(&mut self, system: StringCoding,
         source: StrView<'_>, encode: bool, pass: &mut Pass,
     ) -> ConversionResult {
-        let kind = self.vector_get(system.attrs, num(3))?;
+        let kind = self.vector_get(system.attrs, Value::expect_fixnum(3))?;
         let utf8 = kind == self.intern("utf-8");
         // Valid UTF-8 without CR already has the buffer's representation.
         if !encode && !source.is_multibyte() && utf8
@@ -242,12 +265,12 @@ impl Leaf<'_> {
         if encode && source.is_multibyte() && (utf8 || kind == self.intern("raw-text") || kind == self.intern("undecided")) {
             self.coding_plain_required(system.attrs)?;
             let mut bytes = Vec::with_capacity(source.bytes.len() + 3);
-            if utf8 && self.vector_get(system.attrs, num(24))? != Value::NIL { bytes.extend_from_slice(&[239, 187, 191]); }
+            if utf8 && self.vector_get(system.attrs, Value::expect_fixnum(24))? != Value::NIL { bytes.extend_from_slice(&[239, 187, 191]); }
             encode_internal_plain(source.bytes, self.coding_eol_mode(system), &mut bytes, pass);
             return Ok(if pass.stopped { Conversion::Stopped } else { Conversion::plain(system.name, bytes, false) });
         }
-        let bom = self.vector_get(system.attrs, num(24))?;
-        let category = self.vector_get(system.attrs, num(14))?.integer_value().unwrap_or(0) as usize;
+        let bom = self.vector_get(system.attrs, Value::expect_fixnum(24))?;
+        let category = self.category_index(system.attrs, 14)?;
         let wants_detect = !encode && (kind == self.intern("undecided")
             || (self.pair(bom).is_some() && matches!(category, CATEGORY_UTF_8_AUTO | CATEGORY_UTF_16_AUTO)));
         if wants_detect && !source.is_multibyte() {
@@ -258,6 +281,9 @@ impl Leaf<'_> {
         if !encode && !source.is_multibyte() && (kind == self.intern("raw-text") || kind == self.intern("undecided")) {
             self.coding_plain_required(system.attrs)?;
             return self.decode_raw_fast(system, source.bytes, pass);
+        }
+        if let Some(result) = self.coding_try_direct_fast(system, kind, source, encode, pass)? {
+            return Ok(result);
         }
         let tokens = if encode && utf8 && !source.is_multibyte() {
             coding_encode_unibyte(source.bytes)
@@ -275,14 +301,14 @@ impl Leaf<'_> {
     }
 
     fn decode_utf8_fast(&mut self, system: StringCoding, bytes: &[u8], pass: &mut Pass) -> R<Option<Conversion>> {
-        if self.vector_get(system.attrs, num(24))? != Value::NIL || self.coding_has_hooks(system.attrs)? {
+        if self.vector_get(system.attrs, Value::expect_fixnum(24))? != Value::NIL || self.coding_has_hooks(system.attrs)? {
             return Ok(None);
         }
         let check_lf = !system.inhibit_eol && self.kind(system.eol) == Kind::Vector;
         let Some((bytes, has_lf)) = decode_utf8_plain_fast(bytes, check_lf, pass) else {
             return Ok(pass.stopped.then_some(Conversion::Stopped));
         };
-        let precise = if has_lf { self.vector_get(system.eol, num(0))? } else { system.name };
+        let precise = if has_lf { self.vector_get(system.eol, Value::expect_fixnum(0))? } else { system.name };
         Ok(Some(Conversion::plain(precise, bytes, true)))
     }
 
@@ -294,11 +320,76 @@ impl Leaf<'_> {
         };
         if pass.stopped { return Ok(Conversion::Stopped); }
         let mode = detected.unwrap_or_else(|| self.coding_eol_mode(system));
-        let precise = if let Some(m) = detected { self.vector_get(system.eol, num(m as i64))? } else { system.name };
-        let for_unibyte = self.vector_get(system.attrs, num(12))? != Value::NIL;
+        let precise = if let Some(m) = detected { self.vector_get(system.eol, Value::expect_fixnum(m))? } else { system.name };
+        let for_unibyte = self.vector_get(system.attrs, Value::expect_fixnum(12))? != Value::NIL;
         let bytes = decode_raw_bytes(source, mode, for_unibyte, pass);
         if pass.stopped { return Ok(Conversion::Stopped); }
         Ok(Conversion::plain(precise, bytes, !for_unibyte))
+    }
+
+    fn coding_try_direct_fast(
+        &mut self,
+        system: StringCoding,
+        kind: Value,
+        source: StrView<'_>,
+        encode: bool,
+        pass: &mut Pass,
+    ) -> R<Option<Conversion>> {
+        if !encode && !source.is_multibyte()
+            && let Some(codec) = self.coding_direct_decode_codec(kind)
+        {
+            self.coding_plain_required(system.attrs)?;
+            return self.decode_direct_fast(system, codec, source.bytes, pass);
+        }
+        if encode && source.is_multibyte() && kind == self.intern("charset") {
+            self.coding_plain_required(system.attrs)?;
+            let mode = self.coding_eol_mode(system);
+            let mut bytes = Vec::new();
+            self.encode_charset_multibyte_fast(system.attrs, source.bytes, mode, &mut bytes, pass)?;
+            return Ok(Some(if pass.stopped { Conversion::Stopped } else { Conversion::plain(system.name, bytes, false) }));
+        }
+        Ok(None)
+    }
+
+    fn coding_direct_decode_codec(&mut self, kind: Value) -> Option<Codec> {
+        if kind == self.intern("charset") { Some(Codec::Charset) }
+        else if kind == self.intern("shift-jis") { Some(Codec::ShiftJis) }
+        else if kind == self.intern("big5") { Some(Codec::Big5) }
+        else { None }
+    }
+
+    fn decode_direct_fast(
+        &mut self,
+        system: StringCoding,
+        codec: Codec,
+        source: &[u8],
+        pass: &mut Pass,
+    ) -> R<Option<Conversion>> {
+        if self.vector_get(system.attrs, Value::expect_fixnum(12))? != Value::NIL {
+            return Ok(None);
+        }
+        let detected = if !system.inhibit_eol && self.kind(system.eol) == Kind::Vector {
+            coding_eol_bytes(source, pass)
+        } else {
+            None
+        };
+        if pass.stopped { return Ok(Some(Conversion::Stopped)); }
+        let mode = detected.unwrap_or_else(|| self.coding_eol_mode(system));
+        if mode != 0 && memchr::memchr(b'\r', source).is_some() {
+            return Ok(None);
+        }
+        let precise = if let Some(m) = detected {
+            self.vector_get(system.eol, Value::expect_fixnum(m))?
+        } else {
+            system.name
+        };
+        let (bytes, runs, chars, utf8) = match codec {
+            Codec::Charset => self.decode_charset_bytes_fast(system.attrs, source, pass)?,
+            Codec::ShiftJis | Codec::Big5 => self.decode_double_bytes_fast(system.attrs, source, codec == Codec::ShiftJis, pass)?,
+            _ => return Ok(None),
+        };
+        if pass.stopped { return Ok(Some(Conversion::Stopped)); }
+        Ok(Some(Conversion::Complete { coding: precise, bytes, multibyte: true, runs, measured: Some((chars, utf8)) }))
     }
 
     fn coding_encode_tokens(&mut self, system: StringCoding,
@@ -312,7 +403,7 @@ impl Leaf<'_> {
         let mut bytes = Vec::new();
         match codec {
             Codec::Utf16 => self.coding_encode_utf16(attrs, bom, &tokens, mode, &mut bytes, pass)?,
-            Codec::Charset => self.coding_encode_charset(attrs, &tokens, &mut bytes)?,
+            Codec::Charset => self.coding_encode_charset(attrs, &tokens, &mut bytes, pass)?,
             Codec::Iso2022 => bytes = self.coding_encode_iso_2022(attrs, &tokens, mode == 2)?,
             Codec::Mule => bytes = self.coding_encode_emacs_mule(attrs, &tokens)?,
             Codec::ShiftJis | Codec::Big5 => bytes = self.coding_encode_double(attrs, &tokens, codec == Codec::ShiftJis)?,
@@ -338,35 +429,109 @@ impl Leaf<'_> {
         } else { None };
         if pass.stopped { return Ok(Conversion::Stopped); }
         let mode = detected.unwrap_or_else(|| self.coding_eol_mode(system));
-        let precise = if let Some(mode) = detected { self.vector_get(system.eol, num(mode as i64))? } else { system.name };
+        let precise = if let Some(mode) = detected { self.vector_get(system.eol, Value::expect_fixnum(mode))? } else { system.name };
         let tokens = if codec == Codec::Utf8 {
             coding_utf8_tokens(&tokens, bom != Value::NIL, !system.inhibit_eol && system.eol == self.intern("dos"), pass)
         } else { tokens };
-        let tokens = coding_decode_eol(tokens, mode, pass);
+        let tokens = if mode == 0 { tokens } else { coding_decode_eol(tokens, mode, pass) };
         if pass.stopped { return Ok(Conversion::Stopped); }
         let (tokens, runs) = match codec {
-            Codec::Charset => self.coding_decode_charset(attrs, &tokens)?,
+            Codec::Charset => self.coding_decode_charset(attrs, &tokens, pass)?,
             Codec::Iso2022 => self.coding_decode_iso_2022(attrs, &tokens)?,
             Codec::Mule => self.coding_decode_emacs_mule(&tokens)?,
-            Codec::ShiftJis | Codec::Big5 => self.coding_decode_double(attrs, &tokens, codec == Codec::ShiftJis, &mut pass.stream)?,
+            Codec::ShiftJis | Codec::Big5 => self.coding_decode_double(attrs, &tokens, codec == Codec::ShiftJis, pass)?,
             _ => (tokens, Vec::new()),
         };
-        let for_unibyte = codec != Codec::Utf8 && self.vector_get(attrs, num(12))? != Value::NIL;
-        let bytes = coding_decoded_bytes(&tokens, for_unibyte, pass);
         if pass.stopped { return Ok(Conversion::Stopped); }
-        Ok(Conversion::Complete { coding: precise, bytes, multibyte: !for_unibyte, runs })
+        let for_unibyte = codec != Codec::Utf8 && self.vector_get(attrs, Value::expect_fixnum(12))? != Value::NIL;
+        let (bytes, runs) = if runs.is_empty() {
+            (coding_decoded_bytes(&tokens, for_unibyte, pass), runs)
+        } else {
+            coding_decoded_bytes_with_runs(&tokens, for_unibyte, &runs, pass)?
+        };
+        if pass.stopped { return Ok(Conversion::Stopped); }
+        Ok(Conversion::Complete { coding: precise, bytes, multibyte: !for_unibyte, runs, measured: None })
     }
 
-    fn coding_result_string(&mut self, bytes: Vec<u8>, multibyte: bool, runs: Vec<CharsetRun>) -> Out {
-        let result = self.make_string(bytes, multibyte);
-        // produce_charset: each run of characters a non-ASCII charset decoded.
-        let key = self.intern("charset");
-        for (from, to, id) in runs {
-            let name = self.vm.charsets.records[self.vm.charsets.ids[id]].attrs[1];
-            let properties = self.list(&[key, name]);
-            self.add_text_properties(num(from as i64), num(to as i64), properties, result)?;
+    fn coding_result_string(
+        &mut self,
+        bytes: Vec<u8>,
+        multibyte: bool,
+        runs: Vec<CharsetRun>,
+        measured: Option<(usize, bool)>,
+    ) -> Out {
+        let make = |leaf: &mut Self, bytes: Vec<u8>| match measured {
+            Some((chars, utf8)) if multibyte => leaf.make_multibyte_string(bytes, chars, utf8),
+            _ => leaf.make_string(bytes, multibyte),
+        };
+        if !runs.iter().any(|&(from, to, _)| from < to) {
+            return Ok(make(self, bytes));
         }
-        Ok(result)
+        // produce_charset: bulk-build the `charset` property runs in one O(R) pass.
+        let key_sym = self.intern("charset");
+        let Some(prop_key) = crate::properties::Key::of(key_sym) else {
+            return Ok(make(self, bytes));
+        };
+        let key = crate::store_val::store_key(prop_key);
+        let total = bytes.len();
+        let built = self.build_charset_prop_runs(key, total, runs)?;
+        let mut string = match measured {
+            Some((chars, utf8)) if multibyte => crate::data::LispString::from_multibyte(bytes, chars, utf8),
+            _ => crate::data::LispString::from_bytes(bytes, multibyte),
+        };
+        string.properties = crate::data::StringProperties::from_runs(built, false);
+        let object = self.vm.string_object(string);
+        Ok(self.vm.allocate_object(object))
+    }
+
+    fn build_charset_prop_runs(
+        &mut self,
+        key: romacs_store::Key,
+        total: usize,
+        runs: Vec<CharsetRun>,
+    ) -> R<romacs_store::Runs<romacs_store::PropSet<crate::store_val::StoreVal>>> {
+        let mut sets: HashMap<usize, romacs_store::PropSet<crate::store_val::StoreVal>> = HashMap::default();
+        let mut prop_runs: Vec<(usize, romacs_store::PropSet<crate::store_val::StoreVal>)> = Vec::new();
+        prop_runs.try_reserve(runs.len().saturating_mul(2).saturating_add(1))
+            .map_err(|_| Fault::Error("memory exhausted".into()))?;
+        let mut cursor = 0usize;
+        for (idx, (from, to, id)) in runs.into_iter().enumerate() {
+            if idx != 0 && idx.is_multiple_of(4096) {
+                self.native_poll()?;
+            }
+            if from >= to { continue; }
+            if from > cursor {
+                prop_runs.push((from - cursor, romacs_store::PropSet::default()));
+            }
+            let set = if let Some(cached) = sets.get(&id) {
+                cached.clone()
+            } else {
+                let name = self.charset_id_name(id);
+                let sv = self.vm.intern_store_val(name);
+                let built = romacs_store::PropSet::from_pairs(&[(key, sv, romacs_store::Typed::None)]);
+                sets.insert(id, built.clone());
+                built
+            };
+            prop_runs.push((to - from, set));
+            cursor = to;
+        }
+        if cursor < total {
+            prop_runs.push((total - cursor, romacs_store::PropSet::default()));
+        }
+        if prop_runs.len() <= 4096 {
+            return Ok(romacs_store::Runs::from_runs(prop_runs));
+        }
+        let mut iter = prop_runs.into_iter();
+        let mut acc = romacs_store::Runs::from_runs(iter.by_ref().take(4096));
+        loop {
+            self.native_poll()?;
+            let chunk = romacs_store::Runs::from_runs(iter.by_ref().take(4096));
+            if chunk.is_empty() {
+                break;
+            }
+            acc.join(chunk);
+        }
+        Ok(acc)
     }
 
     /// coding.c `decode_coding_utf_16`: 16-bit units in the coding system's
@@ -375,7 +540,7 @@ impl Leaf<'_> {
     /// non-surrogate after it leaves the high half pending); an odd final
     /// byte stays a raw byte and a final pending high surrogate is dropped.
     fn coding_decode_utf16(&mut self, attrs: Value, bom: Value, tokens: &[CodingToken], pass: &mut Pass) -> R<Vec<CodingToken>> {
-        let big = self.vector_get(attrs, num(25))? == self.intern("big");
+        let big = self.vector_get(attrs, Value::expect_fixnum(25))? == self.intern("big");
         Ok(coding_safe::decode_utf16_tokens(tokens, big, bom == Value::TRUE, pass))
     }
 
@@ -384,8 +549,8 @@ impl Leaf<'_> {
     /// other non-Unicode characters become the default character. Line ends
     /// convert as characters.
     fn coding_encode_utf16(&mut self, attrs: Value, bom: Value, tokens: &[CodingToken], mode: usize, bytes: &mut Vec<u8>, pass: &mut Pass) -> R<()> {
-        let big = self.vector_get(attrs, num(25))? == self.intern("big");
-        let default = self.vector_get(attrs, num(11))?.integer_value().unwrap_or(32) as u32;
+        let big = self.vector_get(attrs, Value::expect_fixnum(25))? == self.intern("big");
+        let default = self.coding_replacement(attrs)?;
         coding_safe::encode_utf16_tokens(tokens, (big, default, bom != Value::NIL), mode, bytes, pass);
         Ok(())
     }
@@ -436,6 +601,53 @@ fn coding_emit(code: u32, bytes: &mut Vec<u8>) {
     let mut encoded = [0; 5];
     let width = crate::lstring::char_string(code, &mut encoded);
     bytes.extend_from_slice(&encoded[..width]);
+}
+
+/// Emit decoded TOKENS into internal bytes while translating char-indexed
+/// charset RUNS into byte-indexed runs in one O(N) pass.
+fn coding_decoded_bytes_with_runs(
+    tokens: &[CodingToken],
+    for_unibyte: bool,
+    runs: &[CharsetRun],
+    pass: &mut Pass,
+) -> R<(Vec<u8>, Vec<CharsetRun>)> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve(tokens.len()).map_err(|_| Fault::Error("memory exhausted".into()))?;
+    let mut byte_runs = Vec::new();
+    byte_runs.try_reserve(runs.len()).map_err(|_| Fault::Error("memory exhausted".into()))?;
+    let mut run_idx = 0usize;
+    while run_idx < runs.len() && runs[run_idx].0 >= runs[run_idx].1 {
+        run_idx += 1;
+    }
+    let mut active: Option<(usize, usize, usize)> = None;
+    for (chunk_idx, chunk) in tokens.chunks(CHUNK).enumerate() {
+        let base = chunk_idx * CHUNK;
+        for (offset, &token) in chunk.iter().enumerate() {
+            let char_idx = base + offset;
+            if active.is_none() && run_idx < runs.len() && char_idx == runs[run_idx].0 {
+                let (_, end, id) = runs[run_idx];
+                active = Some((bytes.len(), end, id));
+            }
+            if for_unibyte {
+                bytes.push(match token {
+                    CodingToken::Byte(byte) => byte,
+                    CodingToken::Character(code) => code.to_le_bytes()[0].wrapping_neg(),
+                });
+            } else {
+                coding_emit(token.character(), &mut bytes);
+            }
+            if let Some((byte_start, char_end, id)) = active && char_idx + 1 == char_end {
+                byte_runs.push((byte_start, bytes.len(), id));
+                active = None;
+                run_idx += 1;
+                while run_idx < runs.len() && runs[run_idx].0 >= runs[run_idx].1 {
+                    run_idx += 1;
+                }
+            }
+        }
+        if !pass.check() { return Ok((bytes, byte_runs)); }
+    }
+    Ok((bytes, byte_runs))
 }
 
 fn emit_tokens(tokens: &[CodingToken], bytes: &mut Vec<u8>) {

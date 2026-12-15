@@ -1,22 +1,13 @@
 //! Walk one top-level form in evaluation order. Expand only the head,
 //! then visit a progn one child at a time. A child may define the macro
 //! used by the next one, or change the list itself.
-use super::{Gc, Known, Mx, Out, Result, RootFrame, Value, Vm, eval_depth, finished_form};
+use super::{Gc, Known, Mx, Out, Result, RootFrame, Value, Vm, eval_depth, run_form};
 use crate::source_cache::Expanded;
 
 /// A top-level form, the Lisp value rooted at a frame's slot; its expansion
 /// replaces it there. Converted to the compiler's `Form` once, when it is
 /// neither a macro call nor a `progn` (`compile_form`).
 type TopForm<'f> = (&'f RootFrame, usize);
-/// What a top-level form with no expansion is, by its head's identity (an
-/// uninterned `progn` is no `progn`), as `Vm::top_shape` answers:
-/// `(progn ...)`, each child a top-level form;
-const TOP_PROGN: u8 = 1;
-/// `(prog2 A B ...)` before subr.el defines `prog2`: A, then `(prog1 B ...)`;
-const TOP_PROG2: u8 = 2;
-/// `(defvar NAME)`, NAME special in the rest of the file; else a plain form.
-const TOP_DECLARATION: u8 = 3;
-const TOP_OTHER: u8 = 0;
 
 /// A progn still being evaluated. Slots are the current tail, its
 /// expanded child, and the tortoise for circular-list detection.
@@ -63,8 +54,7 @@ pub(super) fn eval_toplevel<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, form
     let mut cursor = Cursor::default();
     let mut next = cursor.descend(m, gc.by_ref(), form, source, out);
     while let Ok(Some(Request::Run(entry))) = next {
-        m.leaf((), |vm, ()| vm.mutator.propagate_next |= vm.loader.propagate != 0);
-        next = crate::threaded::run_function(m, gc.by_ref(), entry, (entry, out), finished_form)
+        next = run_form(m, gc.by_ref(), entry, out)
             .and_then(|()| cursor.advance(m, gc.by_ref(), form, out));
     }
     assert!(!matches!(next, Ok(Some(Request::Expand { .. }))), "a native walk runs its expanders");
@@ -100,13 +90,11 @@ impl Cursor {
                 Expanded::Call(call) => return Ok(Some(Request::Expand { call, depth, load: None })),
                 Expanded::Load(call) => return Ok(Some(Request::Expand { call, depth, load: Some(source) })),
             }
-            let (shape, declared) = m.leaf(form, Vm::top_shape)?;
-            if !matches!(shape, TOP_PROGN | TOP_PROG2) {
+            let (children, declared) = m.leaf((form, out), Vm::top_children)?;
+            let Some(frame) = children else {
                 self.declaration = declared;
                 return compile_form(m, gc.by_ref(), form).map(|entry| Some(Request::Run(entry)));
-            }
-            m.leaf(out, |vm, out| vm.set_rooted(out.0, out.1, Value::NIL));
-            let frame = m.leaf((form, shape), Vm::top_children)?;
+            };
             let scope = self.scope.take().unwrap_or(scope);
             self.parents.push(Children { frame, steps: 0, source, depth, scope });
             let Some(parent) = self.next_child(m)? else { return Ok(None) };
@@ -184,17 +172,36 @@ impl Cursor {
 }
 
 impl Vm {
-    fn top_children(&mut self, ((frame, i), shape): (TopForm<'_>, u8)) -> Result<RootFrame> {
-        let (_, args) = self.cons_pair(self.rooted(frame, i))?;
-        let tail = if shape == TOP_PROG2 {
+    /// Split a progn into rooted children, or report a file-local defvar
+    /// declaration for the compiler. Compare the head by symbol identity.
+    fn top_children(&mut self, ((frame, i), out): (TopForm<'_>, Out<'_>)) -> Result<(Option<RootFrame>, Option<String>)> {
+        let Ok((head, args)) = self.cons_pair(self.rooted(frame, i)) else { return Ok((None, None)) };
+        let tail = if head == self.known_symbol(Known::Progn) {
+            args
+        } else if head == self.known_symbol(Known::Prog2) {
             // Bootstrap prog2 expands to (progn A (prog1 B ...)).
+            // A dotted call compiles as written.
+            let Some(items) = self.proper_list(args) else { return Ok((None, None)) };
+            if items.len() < 2 { return Err("prog2 has too few arguments".into()); }
             let (first, rest) = self.cons_pair(args)?;
             let prog1 = self.known_symbol(Known::Prog1);
             let rest = self.alloc_cons(prog1, rest);
             let tail = self.alloc_cons(rest, Value::NIL);
             self.alloc_cons(first, tail)
-        } else { args };
-        Ok(self.root_frame(&[tail, Value::NIL, tail]))
+        } else {
+            if head == self.known_symbol(Known::Defvar)
+                && let Ok((name, Value::NIL)) = self.cons_pair(args)
+                && name != Value::NIL
+                && name != Value::TRUE
+                && let Some(slot) = name.index_if(7).and_then(|slot| slot.checked_sub(1))
+                && self.slots.identity(slot).is_none()
+            {
+                return Ok((None, Some(self.symbol_names[slot].clone())));
+            }
+            return Ok((None, None));
+        };
+        self.set_rooted(out.0, out.1, Value::NIL);
+        Ok((Some(self.root_frame(&[tail, Value::NIL, tail])), None))
     }
 
     fn top_child(&mut self, (frame, steps): (&RootFrame, usize)) -> Result<bool> {
@@ -261,37 +268,6 @@ impl Vm {
         }
         if let Ok((head, _)) = self.cons_pair(self.rooted(frame, i)) { self.refresh_macro_captures(head); }
         Ok(())
-    }
-}
-
-impl Vm {
-    /// FORM's shape at the top level (`TOP_PROGN` ...), with the name a
-    /// declaration declares.
-    fn top_shape(&mut self, (frame, i): TopForm<'_>) -> Result<(u8, Option<String>)> {
-        let form = self.rooted(frame, i);
-        let Ok((head, args)) = self.cons_pair(form) else { return Ok((TOP_OTHER, None)) };
-        if head == self.known_symbol(Known::Progn) {
-            return Ok((TOP_PROGN, None));
-        }
-        if head == self.known_symbol(Known::Prog2) {
-            // Only a proper call with two forms or more splits; fewer is the
-            // special form's own error, a dotted one compiles as written.
-            return match self.proper_list(args).map(|items| items.len()) {
-                Some(n) if n >= 2 => Ok((TOP_PROG2, None)),
-                Some(_) => Err("prog2 has too few arguments".into()),
-                None => Ok((TOP_OTHER, None)),
-            };
-        }
-        if head == self.known_symbol(Known::Defvar)
-            && let Ok((name, Value::NIL)) = self.cons_pair(args)
-            && name != Value::NIL
-            && name != Value::TRUE
-            && let Some(slot) = name.index_if(7).and_then(|slot| slot.checked_sub(1))
-            && self.slots.identity(slot).is_none()
-        {
-            return Ok((TOP_DECLARATION, Some(self.symbol_names[slot].clone())));
-        }
-        Ok((TOP_OTHER, None))
     }
 }
 

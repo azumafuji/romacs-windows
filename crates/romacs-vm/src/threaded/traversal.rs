@@ -1,6 +1,6 @@
 //! Coarse list kernels shared by sealed handlers and indirect primitive calls.
 #![forbid(unsafe_code)]
-use super::*;
+use super::{Primitive, Result, Value, Vm, prim};
 
 impl Vm {
     /// GNU `Fget` (fns.c): KEY of SYMBOL's entry in
@@ -49,14 +49,10 @@ impl Vm {
     }
     #[inline(always)]
     pub(crate) fn traversal(&mut self, p: Primitive, x: Value, y: Value) -> Result<Value> {
-        use Primitive::*;
+        use Primitive::{Assq, Car, Cdr, Eq, Memq, Nth, Null, Setcar, Setcdr};
         match p {
-            Null => Ok(if x == Value::NIL {
-                Value::TRUE
-            } else {
-                Value::NIL
-            }),
-            Eq => Ok(if self.lisp_eq(x, y) { Value::TRUE } else { Value::NIL }),
+            Null => Ok(Value::from_bool(x == Value::NIL)),
+            Eq => Ok(Value::from_bool(self.lisp_eq(x, y))),
             Car | Cdr => {
                 if x == Value::NIL {
                     return Ok(x);
@@ -83,16 +79,16 @@ impl Vm {
 
 fn nth(vm: &Vm, index: Value, list: Value) -> Result<Value> {
     let count = match vm.bigint_value(index).filter(|_| index.integer_value().is_none()) {
-        Some(big) => prim::prims::fns::big_nth_count(&big, list, |t| vm.cons_pair(t).ok().map(|p| p.1)) as usize,
-        None => index.as_integer()?.max(0) as usize,
+        Some(big) => prim::prims::fns::big_nth_count(&big, list, |t| vm.cons_pair(t).ok().map(|p| p.1)),
+        None => index.as_integer()?.max(0).cast_unsigned(),
     };
     let mut tail = list;
     // Brent's cycle detector is needed only for counts larger than
     // the heap's possible proper-list length. Reduce the remaining
     // count modulo the cycle, rather than rejecting a valid nth.
     let mut anchor = tail;
-    let mut power = 1usize;
-    let mut period = 0usize;
+    let mut power = 1u64;
+    let mut period = 0u64;
     let mut remaining = count;
     while remaining != 0 {
         if tail == Value::NIL {
@@ -100,7 +96,7 @@ fn nth(vm: &Vm, index: Value, list: Value) -> Result<Value> {
         }
         tail = vm.cons_pair(tail)?.1;
         remaining -= 1;
-        if count > vm.list_limit() {
+        if count > vm.list_limit() as u64 {
             period += 1;
             if tail == anchor {
                 remaining %= period;
@@ -121,7 +117,7 @@ fn nth(vm: &Vm, index: Value, list: Value) -> Result<Value> {
 /// memq returns the matching tail, assq its first pair. The fast path
 /// declines malformed lists and positioned symbols, leaving diagnosis
 /// and symbol comparison to the primitive.
-#[inline(always)]
+#[inline]
 fn search_list<E>(
     p: Primitive,
     mut tail: Value,
@@ -158,9 +154,9 @@ impl Vm {
                 return Value::UNBOUND;
             }
         }
-        if tail == Value::NIL { Value::integer(length as i64).unwrap_or(Value::UNBOUND) } else { Value::UNBOUND }
+        if tail == Value::NIL { Value::integer(length).unwrap_or(Value::UNBOUND) } else { Value::UNBOUND }
     }
-    /// `nthcdr' of a count below GNU's SMALL_LIST_LEN_MAX on a plain walk,
+    /// `nthcdr` of a count below GNU's `SMALL_LIST_LEN_MAX` on a plain walk,
     /// else UNBOUND.
     #[inline(never)]
     pub(super) fn nthcdr_kernel(&self, count: Value, list: Value) -> Value {
@@ -175,7 +171,7 @@ impl Vm {
         }
         tail
     }
-    /// `member' over a proper list, else UNBOUND.
+    /// `member` over a proper list, else UNBOUND.
     #[inline(never)]
     pub(super) fn member_kernel(&self, element: Value, list: Value) -> Value {
         let (mut tail, mut steps, limit) = (list, 0usize, self.list_limit());
@@ -194,7 +190,7 @@ impl Vm {
         if tail == Value::NIL { Value::NIL } else { Value::UNBOUND }
     }
     /// `get', else UNBOUND: the tracking observes the read, a pending
-    /// built-in condition's properties go on its plist first, and a bound
+    /// built-in symbol's properties go on its plist first, and a bound
     /// `overriding-plist-environment' is read (`get_property`).
     #[inline(never)]
     pub(super) fn get_kernel(&self, symbol: Value, property: Value) -> Value {
@@ -202,7 +198,7 @@ impl Vm {
             return Value::UNBOUND;
         }
         match self.plist_owner(symbol) {
-            Ok(Some(slot)) if self.slots[slot].condition_pending => Value::UNBOUND,
+            Ok(Some(slot)) if self.slots[slot].builtin_plist_pending => Value::UNBOUND,
             Ok(owner) => self.plist_lookup(owner.map_or(Value::NIL, |slot| self.slots[slot].plist), property),
             Err(_) => Value::UNBOUND,
         }
@@ -218,7 +214,7 @@ impl Vm {
 fn mapped_pair(vm: &Vm, value: Value) -> (Value, Value) {
     vm.cons_pair(value).unwrap_or((Value::UNBOUND, Value::UNBOUND))
 }
-#[inline(always)]
+#[inline]
 pub(super) fn pair(vm: &Vm, value: Value) -> Option<(Value, Value)> {
     // A cons's index is its payload, so the image test is the index's bit.
     let index = value.index_if(3)?;
@@ -230,7 +226,7 @@ pub(super) fn pair(vm: &Vm, value: Value) -> Option<(Value, Value)> {
 }
 #[inline(always)]
 fn kernel<const P: usize>(vm: &Vm, x: Value, y: Value) -> Option<Value> {
-    use Primitive::*;
+    use Primitive::{Assq, Car, Cdr, Memq, Nth};
     let p = prim::descriptor(P)?.legacy()?;
     match p {
         Car | Cdr => {
@@ -241,7 +237,7 @@ fn kernel<const P: usize>(vm: &Vm, x: Value, y: Value) -> Option<Value> {
             Some(if p == Car { car } else { cdr })
         }
         Nth => {
-            let count = x.integer_value()?.max(0) as usize;
+            let count = usize::try_from(x.integer_value()?.max(0)).ok()?;
             if count > vm.list_limit() {
                 return None;
             }
@@ -281,7 +277,7 @@ pub(super) fn op(vm: &Vm, op: super::audited::TraversalOp, x: Value, y: Value) -
     .unwrap_or(Value::UNBOUND)
 }
 
-#[inline(always)]
+#[inline]
 fn plist_get_eq(vm: &Vm, mut tail: Value, key: Value) -> Option<Value> {
     if vm.symbols_with_pos_enabled() {
         return None;
@@ -307,18 +303,11 @@ fn plist_get_eq(vm: &Vm, mut tail: Value, key: Value) -> Option<Value> {
 }
 
 /// `setcar` (0) or `setcdr` (1) of a private cons, making no call.
-#[inline(always)]
+#[inline]
 pub(super) fn store_half(vm: &mut Vm, x: Value, field: usize, y: Value) -> bool {
-    let Some(index) = private_cons(vm, x) else {
+    if vm.private_cons(x).is_none() {
         return false;
-    };
-    vm.conses.set_half_unflagged(index, field, y);
+    }
+    vm.conses.set_half_unflagged(x.payload(), field, y);
     true
-}
-
-/// The private cons X names, in the table.
-#[inline(always)]
-fn private_cons(vm: &Vm, x: Value) -> Option<usize> {
-    let i = x.index_if(3)?;
-    (i & crate::frozen::IMAGE == 0 && i < vm.conses.inline_len()).then_some(i)
 }

@@ -1,6 +1,6 @@
 //! `current-load-list`, the definitions of the file being read: what a
 //! definition, `provide` and `require` attach to it (lisp.h `LOADHIST_ATTACH`).
-use crate::{Result, Value, Vm};
+use crate::{Result, Value, Vm, forwarded};
 
 impl Vm {
     /// `LOADHIST_ATTACH` (lisp.h): cons ENTRY onto `current-load-list`, a C
@@ -21,14 +21,36 @@ impl Vm {
         let list = self.variable_value(history)?;
         if self.variable_value(progress)? == Value::NIL && !self.load_list_ends_in_file(list) { return Ok(()); }
         let require = self.intern("require");
-        let mut tail = list;
-        for _ in 0..self.list_limit() {
-            let Ok((entry, rest)) = self.cons_pair(tail) else { break };
-            if matches!(self.cons_pair(entry), Ok(pair) if pair == (require, feature)) { return Ok(()); }
-            tail = rest;
+        if self.list_prefix(list).any(|entry| self.cons_pair_if(entry) == Some((require, feature))) {
+            return Ok(());
         }
         let entry = self.alloc_cons(require, feature);
         self.attach_load_history(entry)
+    }
+
+    /// lread.c `build_load_history` for an entire file: the file's entry,
+    /// `current-load-list` in definition order, replaces any older entry
+    /// for the same name at the front of `load-history`.
+    pub(super) fn complete_load(&mut self, history_slot: usize) -> Result<()> {
+        self.loader.completed_files += 1;
+        let current = self.variable_value(history_slot)?;
+        let mut entry = self.list_values(current)?;
+        entry.reverse();
+        let Some(&file) = entry.first() else { return Ok(()) };
+        let slot = self.slot("load-history");
+        let history = self.variable_value(slot)?;
+        let mut kept = self.list_values(history)?;
+        if let Some(name) = self.source_string_if(file) {
+            kept.retain(|&old| self.cons_pair_if(old).and_then(|(head, _)| self.source_string_if(head)) != Some(name));
+        }
+        let entry = self.list_value(&entry);
+        let rest = self.list_value(&kept);
+        let history = self.alloc_cons(entry, rest);
+        self.assign_variable(slot, history)?;
+        // lread.c:2112 stores t without notifying; the load's unbinding
+        // restores the outer list.
+        let fwd = self.native_forwarding(history_slot).expect("current-load-list is forwarded");
+        self.set_forwarded(history_slot, fwd, Value::TRUE, forwarded::SetFlag::Set).map_err(forwarded::fault_text)
     }
 }
 

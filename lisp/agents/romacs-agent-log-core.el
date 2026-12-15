@@ -180,7 +180,7 @@ Each entry holds an undo list cell, the old composer start and the delta.")
   (kind nil :documentation "The kind of a subagent's text it holds.")
   (held "" :documentation "That text's line under way.")
   (live nil :documentation "A marker where its output streaming as it runs begins.")
-  (streamed nil :documentation "That output, its last 64K.")
+  (streamed nil :documentation "Rolling-tail state [RING WRITE FILL PARTIAL ENDS-NL OFFS] for live output (capped at 64K).")
   (count 0 :documentation "The line breaks of that output.")
   (task nil :documentation "The id of the work its harness runs under it.")
   (activity nil :documentation "What that work said it does, last.")
@@ -614,6 +614,33 @@ else (nil . 0), at the end."
   (let ((parent (romacs-agent-log--block (plist-get event :parent))))
     (if parent (cons parent (1+ (romacs-agent-log-call-depth parent))) (cons nil 0))))
 
+(defun romacs-agent-log--heading-line (text mark)
+  "Join short bold headings in TEXT separated by paragraph MARK."
+  (let* ((parts (split-string text (regexp-quote (concat "\n\n" mark))))
+         (titles (cl-loop for part in parts
+                          unless (string-match (rx string-start "**" (group (+ (not (any "*\n")))) "**" string-end)
+                                               part)
+                          return nil
+                          collect (match-string 1 part))))
+    (when titles
+      (let ((line (string-join titles " → ")))
+        (when (<= (+ (string-width mark) (string-width line)) romacs-agent-log-thinking-width)
+          line)))))
+
+(defun romacs-agent-log--compact-headings (start at)
+  "Fit a short run of reasoning headings from START to AT on one line."
+  (when-let* ((mark (concat (romacs-agent-glyph 'thinking) " "))
+              (body (+ start (length mark)))
+              ((and (< body at) (eq (char-after body) ?*)
+                    (< (- at start) (* 3 romacs-agent-log-thinking-width))))
+              (line (romacs-agent-log--heading-line (buffer-substring-no-properties body at) mark)))
+    (set-text-properties 0 (length line) (text-properties-at (1- body)) line)
+    (romacs-agent-log--writing
+      (save-excursion
+        (goto-char body)
+        (delete-region body at)
+        (insert line)))))
+
 (defun romacs-agent-log--close-stream (&optional discard)
   "End what streams: a message gets its Markdown faces, unless DISCARD,
 its text about to go."
@@ -622,6 +649,8 @@ its text about to go."
     (when-let* ((start (romacs-agent-log-stream-start stream))
                 (at (romacs-agent-log-stream-at stream)))
       (if discard (romacs-agent-log-faces-drop)
+        (when (eq (romacs-agent-log-stream-kind stream) 'thinking)
+          (romacs-agent-log--compact-headings start at))
         (when (eq (romacs-agent-log-stream-kind stream) 'text)
           (romacs-agent-log-faces-end start at)
           (romacs-agent-log-tables-draw start at)))

@@ -2,11 +2,11 @@
 //! order `read_key_sequence` runs them in: `input-decode-map` over every
 //! sequence, the function key map over an undefined one, and
 //! `key-translation-map` over any, each scanning only what the map before it
-//! has finished with. The scans are a read's (`KeyseqFrame::scans`); a
-//! lookup that meets a filter and a translation function are Lisp calls.
-use super::keyseq::{self, frame, keymapp};
-use super::{Done, M, call_bound, signal, step};
+//! has finished with. Filters and translation functions can reenter Lisp.
+use super::{Done, Known, M, call_bound, escape, signal};
 use crate::brand::Gc;
+use crate::gc::RootFrame;
+use crate::keymap::{KeyWalk, Walked};
 use crate::prim::{Kind, Leaf};
 use crate::{Value, Vm};
 
@@ -18,7 +18,7 @@ pub(super) const KEYTRAN: usize = 2;
 /// MAP, the submap the events from START to END lead to.
 #[derive(Clone, Copy)]
 pub(super) struct Scan {
-    pub(super) parent: Value,
+    parent: Value,
     pub(super) map: Value,
     pub(super) start: usize,
     pub(super) end: usize,
@@ -45,132 +45,222 @@ impl Scan {
     }
 }
 
-/// The translations tried once N events are read (`read_key_sequence`'s
-/// three loops). True when one was made: the keys replaced, and the scans
-/// of the maps before it moved by its change of length.
+/// `read_key_sequence` runs each scan up to the preceding scan's start.
+/// A replacement ends the pass immediately, replaying the changed keys.
 pub(super) fn translate<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<bool> {
-    while m.leaf(depth, |vm, depth| { let f = frame(vm, depth); f.scans[INDEC].end < f.n }) {
-        if remap_step(m, gc.by_ref(), depth, INDEC, true)?.is_some() { return Ok(true); }
-    }
-    // A complete binding with no decoding pending holds no function key.
-    let complete = !m.leaf(depth, |vm, depth| { let binding = frame(vm, depth).binding; keymapp(vm, binding) })
-        && !keyseq::undefined(m, gc.by_ref(), depth)?
-        && m.leaf(depth, |vm, depth| { let f = frame(vm, depth); f.scans[INDEC].start >= f.n });
-    if complete {
-        m.leaf(depth, |vm, depth| {
-            let f = frame(vm, depth);
-            if f.scans[FKEY].start < f.n { let n = f.n; f.scans[FKEY].reset(n); }
-        });
-    } else {
-        while m.leaf(depth, |vm, depth| { let f = frame(vm, depth); f.scans[FKEY].end < f.scans[INDEC].start }) {
-            let last = m.leaf(depth, |vm, depth| { let f = frame(vm, depth); f.scans[FKEY].end + 1 == f.n });
-            let doit = last && keyseq::undefined(m, gc.by_ref(), depth)?;
-            if let Some(diff) = remap_step(m, gc.by_ref(), depth, FKEY, doit)? {
-                m.leaf((depth, diff), |vm, (depth, diff)| frame(vm, depth).scans[INDEC].shift(diff));
-                return Ok(true);
-            }
-        }
-    }
-    while m.leaf(depth, |vm, depth| { let f = frame(vm, depth); f.scans[KEYTRAN].end < f.scans[FKEY].start }) {
-        if let Some(diff) = remap_step(m, gc.by_ref(), depth, KEYTRAN, true)? {
-            m.leaf((depth, diff), |vm, (depth, diff)| {
-                let f = frame(vm, depth);
-                f.scans[INDEC].shift(diff);
-                f.scans[FKEY].shift(diff);
-            });
-            return Ok(true);
-        }
+    if scan(m, gc.by_ref(), depth, INDEC)? { return Ok(true); }
+    let prefix = m.leaf(depth, |vm, depth| {
+        let binding = vm.reads.sequence(depth).cursor.binding;
+        Leaf::new(vm).keymapp(binding)
+    });
+    let bound = !prefix && !undefined(m, gc.by_ref(), depth)?;
+    let skip = bound && m.leaf(depth, |vm, depth| vm.reads.sequence(depth).cursor.skip_function_keys());
+    if !skip && scan(m, gc.by_ref(), depth, FKEY)? { return Ok(true); }
+    scan(m, gc, depth, KEYTRAN)
+}
+
+fn scan<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, which: usize) -> Done<bool> {
+    while m.leaf(depth, move |vm, depth| vm.reads.sequence(depth).cursor.pending(which)) {
+        let replace = which != FKEY || m.leaf(depth, |vm, depth| {
+            let c = &vm.reads.sequence(depth).cursor;
+            c.scans[FKEY].end + 1 == c.n
+        }) && undefined(m, gc.by_ref(), depth)?;
+        if remap_step(m, gc.by_ref(), depth, which, replace)? { return Ok(true); }
     }
     Ok(false)
 }
 
-/// `keyremap_step`: scan WHICH extended by the event at its end. With DOIT,
-/// when the events from its start through that one are bound to an array
-/// (or to a function returning one), they are replaced by it and the scan
-/// starts again after the replacement: the change of the keys' length.
-/// Otherwise None: a prefix of a longer translation keeps the start, and
-/// anything else moves it on by one event.
-fn remap_step<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, which: usize, doit: bool) -> Done<Option<isize>> {
-    keyseq::walk(m, gc.by_ref(), depth, (depth, which), |vm, (depth, which)| {
-        let scan = frame(vm, depth).scans[which];
-        if !keymapp(vm, scan.parent) {
-            // No map to scan: the walk of nothing.
-            return Ok((Value::NIL, [Value::NIL; 2], 0, true));
-        }
-        Ok((keyseq::followable(vm, scan.map), [keyseq::lookup_event_at(vm, depth, scan.end), Value::NIL], 1, true))
-    })?;
-    let function = step(m, gc.by_ref(), depth, (depth, which, doit), |vm, (depth, which, doit)| {
-        let mut next = vm.reads.act(depth).result;
-        let f = frame(vm, depth);
-        f.scans[which].end += 1;
-        // `access_keymap_keyremap`: a symbol whose function is an array or keymap.
-        let cx = Leaf::new(vm);
-        if next != Value::NIL && cx.kind(next) == Kind::Symbol {
-            let function = cx.symbol_function(next).unwrap_or(Value::NIL);
-            if matches!(cx.kind(function), Kind::Vector | Kind::String | Kind::Bytes) || keymapp(vm, function) { next = function; }
-        }
+/// Extend a scan by one event, then replace, descend or advance.
+fn remap_step<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, which: usize, replace: bool) -> Done<bool> {
+    walk(m, gc.by_ref(), depth, Lookup::Translation(which))?;
+    let function = m.leaf(depth, move |vm, depth| {
+        vm.reads.sequence(depth).cursor.scans[which].end += 1;
+        let next = vm.reads.act(depth).result;
+        let next = translation(&Leaf::new(vm), next);
         vm.reads.act(depth).result = next;
-        let mut cx = Leaf::new(vm);
-        Ok(doit && crate::prim::prims::vars::function_p(&mut cx, next).unwrap_or(false))
-    })?;
-    if function {
-        // Called with `current-key-remap-sequence` the events it translates.
-        let names: &'static [&'static str] = &["current-key-remap-sequence"];
-        let bind = |vm: &mut Vm, (depth, which): (usize, usize)| {
-            let f = frame(vm, depth);
-            let scan = f.scans[which];
-            let events = f.keybuf.get(scan.start..scan.end).map(<[Value]>::to_vec).unwrap_or_default();
-            Ok(vec![Leaf::new(vm).vector(&events)])
+        replace && crate::prim::prims::vars::function_p(&mut Leaf::new(vm), next).unwrap_or(false)
+    });
+    if function { call_translation(m, gc, depth, which)?; }
+    m.leaf(depth, move |vm, depth| {
+        let next = vm.reads.act(depth).result;
+        let cx = Leaf::new(vm);
+        let events = match cx.kind(next) {
+            Kind::Vector if replace => Some(cx.vector_values(next).map_err(|fault| signal(vm, fault))?),
+            Kind::String | Kind::Bytes if replace => Some(string_events(&cx, next)),
+            _ => None,
         };
-        let args = |vm: &mut Vm, (depth, _): (usize, usize)| Ok(vec![vm.reads.act(depth).result, Value::NIL]);
-        // The function is rooted in the call's frame, its value in `result`.
-        super::non_command_scope(m, gc.by_ref(), |m, gc| {
-            call_bound(m, gc, depth, names, (depth, which), bind, args)
-        })?;
-        let valid = m.leaf(depth, |vm, depth| {
-            let next = vm.reads.act(depth).result;
-            next == Value::NIL || matches!(Leaf::new(vm).kind(next), Kind::Vector | Kind::String | Kind::Bytes)
-        });
-        if !valid {
-            super::call(m, gc.by_ref(), depth, depth, |vm, depth| {
-                let next = vm.reads.act(depth).result;
-                let mut cx = Leaf::new(vm);
-                Ok(vec![cx.intern("error"), cx.string("Function %s returns invalid key sequence"), next])
-            })?;
-            return Err(());
+        if let Some(events) = events {
+            vm.reads.sequence(depth).replace(which, events);
+            return Ok(true);
         }
-    }
-    m.leaf((depth, which, doit), |vm, (depth, which, doit)| apply(vm, depth, which, doit))
+        let prefix = Leaf::new(vm).keymapp(next);
+        let scan = &mut vm.reads.sequence(depth).cursor.scans[which];
+        if prefix { scan.map = next; } else { scan.reset(scan.start + 1); }
+        Ok(false)
+    })
 }
 
-/// The scan's outcome once its lookup's answer is in the activation's result.
-fn apply(vm: &mut Vm, depth: usize, which: usize, doit: bool) -> Done<Option<isize>> {
-    let next = vm.reads.act(depth).result;
+/// `access_keymap_keyremap`: use a symbol's function if it is an array or keymap.
+fn translation(cx: &Leaf<'_>, value: Value) -> Value {
+    if value == Value::NIL || cx.kind(value) != Kind::Symbol { return value; }
+    let function = cx.symbol_function(value).unwrap_or(Value::NIL);
+    if matches!(cx.kind(function), Kind::Vector | Kind::String | Kind::Bytes) || cx.keymapp(function) {
+        function
+    } else {
+        value
+    }
+}
+
+/// Bind the part being translated across the call, including any nested read.
+fn call_translation<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, which: usize) -> Done<()> {
+    super::non_command_scope(m, gc.by_ref(), |m, gc| {
+        call_bound(m, gc, depth, &["current-key-remap-sequence"], depth, move |vm, depth| {
+            let f = vm.reads.sequence(depth);
+            let scan = f.cursor.scans[which];
+            let events = f.keybuf.get(scan.start..scan.end).unwrap_or_default().to_vec();
+            Ok(vec![Leaf::new(vm).vector_from(events)])
+        }, |vm, depth| Ok(vec![vm.reads.act(depth).result, Value::NIL]))
+    })?;
+    if m.leaf(depth, |vm, depth| {
+        let next = vm.reads.act(depth).result;
+        next == Value::NIL || matches!(Leaf::new(vm).kind(next), Kind::Vector | Kind::String | Kind::Bytes)
+    }) { return Ok(()); }
+    super::call(m, gc, depth, depth, |vm, depth| {
+        let next = vm.reads.act(depth).result;
+        let mut cx = Leaf::new(vm);
+        Ok(vec![cx.intern("error"), cx.string("Function %s returns invalid key sequence"), next])
+    })?;
+    Err(())
+}
+
+/// keyboard.c `test_undefined`: nil, `undefined`, or a command remapped to it.
+fn undefined<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, depth: usize) -> Done<bool> {
+    let known = m.leaf(depth, |vm, depth| {
+        let binding = vm.reads.sequence(depth).cursor.binding;
+        if binding == Value::NIL || binding == vm.known_symbol(Known::Undefined) { return Some(true); }
+        (Leaf::new(vm).kind(binding) != Kind::Symbol).then_some(false)
+    });
+    if let Some(known) = known { return Ok(known); }
+    remap(m, gc, depth)?;
+    Ok(m.leaf(depth, |vm, depth| {
+        let undefined = vm.known_symbol(Known::Undefined);
+        vm.reads.act(depth).result == undefined
+    }))
+}
+
+/// The command stays rooted in the cursor across a filter. Only reuse the
+/// point maps and their last answer while no Lisp has run since the lookup.
+pub(super) fn remap<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, depth: usize) -> Done<()> {
+    let miss = m.leaf(depth, |vm, depth| {
+        let callouts = vm.reads.callouts;
+        let f = vm.reads.sequence(depth);
+        if let Some((command, value, at)) = f.remapped
+            && command == f.cursor.binding && at == callouts && f.cursor.maps_at(at).is_some() {
+            vm.reads.act(depth).result = value;
+            return None;
+        }
+        Some(callouts)
+    });
+    let Some(callouts) = miss else { return Ok(()); };
+    walk(m, gc, depth, Lookup::Remap)?;
+    m.leaf((depth, callouts), |vm, (depth, callouts)| {
+        let act = vm.reads.act(depth);
+        if act.result.integer_value().is_some() { act.result = Value::NIL; }
+        let remapping = act.result;
+        if vm.reads.callouts == callouts {
+            let f = vm.reads.sequence(depth);
+            f.remapped = Some((f.cursor.binding, remapping, callouts));
+        }
+    });
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Lookup {
+    Event,
+    Translation(usize),
+    Remap,
+}
+
+/// Run a map lookup to its answer, resuming each filter at its exact place.
+/// The walk and its answer belong to the reading activation.
+pub(super) fn walk<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, lookup: Lookup) -> Done<()> {
+    let mut stop = m.leaf(depth, move |vm, depth| lookup.start(vm, depth))?;
+    while let Some(filter) = stop {
+        super::called(m, gc.by_ref(), depth, filter)?;
+        stop = m.leaf(depth, |vm, depth| {
+            let values = std::mem::take(&mut vm.reads.act(depth).walk);
+            let walked = KeyWalk::from_values(vm, &values).and_then(|mut walk| {
+                let result = vm.reads.act(depth).result;
+                vm.key_walk_resume(&mut walk, result).map(|walked| (walk, walked))
+            });
+            walked_to(vm, depth, walked)
+        })?;
+    }
+    Ok(())
+}
+
+impl Lookup {
+    fn start(self, vm: &mut Vm, depth: usize) -> Done<Option<RootFrame>> {
+        let walked = match self {
+            Self::Event => {
+                let f = vm.reads.sequence(depth);
+                let (map, key) = (f.cursor.binding, f.key);
+                event_walk(vm, map, key)
+            }
+            Self::Translation(which) => {
+                let f = vm.reads.sequence(depth);
+                let scan = f.cursor.scans[which];
+                let key = f.keybuf.get(scan.end).copied().unwrap_or(Value::NIL);
+                if Leaf::new(vm).keymapp(scan.parent) { event_walk(vm, scan.map, key) }
+                else { vm.key_walk_events(Value::NIL, &[], true) }
+            }
+            Self::Remap => {
+                let at = vm.reads.callouts;
+                let c = &vm.reads.sequence(depth).cursor;
+                let (command, maps) = (c.binding, c.maps_at(at));
+                let maps = if let Some(maps) = maps { maps } else {
+                    let maps = vm.current_active_maps(true, Value::NIL).map_err(|fault| signal(vm, fault))?;
+                    vm.reads.sequence(depth).cursor.maps = Some((maps, at));
+                    maps
+                };
+                let remap = vm.known_symbol(Known::Remap);
+                vm.key_walk_events(maps, &[remap, command], false)
+            }
+        };
+        walked_to(vm, depth, walked)
+    }
+}
+
+/// Look up a parameterized event by its head unless it carries a position.
+/// An unloaded autoload map binds nothing yet (VM2-AUTOLOAD1).
+fn event_walk(vm: &mut Vm, map: Value, event: Value) -> crate::Result<(KeyWalk, Walked)> {
     let cx = Leaf::new(vm);
-    let replacement = match cx.kind(next) {
-        Kind::Vector if doit => Some(cx.vector_values(next).map_err(|fault| signal(vm, fault))?),
-        Kind::String | Kind::Bytes if doit => Some(string_events(&cx, next)),
-        _ => None,
+    let map = if map.tag_is(3) || cx.keymap(map).is_some() { map } else { Value::NIL };
+    let key = match cx.pair(event) {
+        Some((head, rest)) if cx.pair(rest).is_none_or(|(arg, _)| cx.pair(arg).is_none()) => head,
+        _ => event,
     };
-    let is_map = replacement.is_none() && keymapp(vm, next);
-    let f = frame(vm, depth);
-    let scan = f.scans[which];
-    match replacement {
-        Some(events) => {
-            let before = f.keybuf.len();
-            let tail = f.keybuf.split_off(scan.end.min(before));
-            f.keybuf.truncate(scan.start);
-            f.keybuf.extend(events.iter().copied().chain(tail));
-            f.scans[which].reset(scan.start + events.len());
-            Ok(Some(isize::try_from(f.keybuf.len()).unwrap_or(0) - isize::try_from(before).unwrap_or(0)))
+    vm.key_walk_events(map, &[key], true)
+}
+
+/// Where a walk stopped: done, its binding in the activation AT's result,
+/// or at a filter, the walk kept in AT and the filter's call returned.
+fn walked_to(vm: &mut Vm, at: usize, walked: crate::Result<(KeyWalk, Walked)>) -> Done<Option<RootFrame>> {
+    match walked {
+        Err(error) => {
+            escape(vm, error);
+            Err(())
         }
-        None if is_map => {
-            f.scans[which].map = next;
+        Ok((_, Walked::Done(binding))) => {
+            vm.reads.act(at).result = binding;
             Ok(None)
         }
-        None => {
-            f.scans[which].reset(scan.start + 1);
-            Ok(None)
+        Ok((walk, Walked::Filter { filter, object })) => {
+            let values = walk.values(vm);
+            vm.reads.act(at).walk = values;
+            let call = vm.known_symbol(Known::RomacsMenuFilter);
+            Ok(Some(vm.root_frame(&[call, filter, object])))
         }
     }
 }

@@ -9,7 +9,8 @@
 
 use std::collections::HashMap;
 
-use bytemuck::{Pod, Zeroable};
+use crate::vertex::GlyphVertex;
+use romacs_display_protocol::px;
 use romacs_display_protocol::types::Color;
 
 use super::WgpuRenderer;
@@ -41,46 +42,21 @@ struct DocumentPipelines {
     tint: wgpu::RenderPipeline,
 }
 
-#[repr(C)]
-#[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
-struct DocumentVertex {
-    position: [f32; 2],
-    uv: [f32; 2],
-    color: [f32; 4],
-}
-
-const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
-    wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4];
-
 /// The vertices of one draw: the uploaded pages' quads (each with its page's
 /// bind group), then the tints' quads.
 struct Batch<'a> {
-    vertices: Vec<DocumentVertex>,
+    vertices: Vec<GlyphVertex>,
     pages: Vec<&'a wgpu::BindGroup>,
     tints: u32,
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "texture edges are far below 2^24, exact in f32"
-)]
-fn edge(px: u32) -> f32 {
-    px.max(1) as f32
-}
-
 /// Two triangles covering `rect` (device pixels x0 y0 x1 y1 in a target of
 /// `size_px`) in clip space, with page UVs and `color`.
-fn quad(rect: [f32; 4], size_px: (u32, u32), color: [f32; 4]) -> [DocumentVertex; 6] {
-    let (width, height) = (edge(size_px.0), edge(size_px.1));
+fn quad(rect: [f32; 4], size_px: (u32, u32), color: [f32; 4]) -> [GlyphVertex; 6] {
     let [x0, y0, x1, y1] = rect;
-    let corner = |px: f32, py: f32, uv_x: f32, uv_y: f32| DocumentVertex {
-        position: [px / width * 2.0 - 1.0, 1.0 - py / height * 2.0],
-        uv: [uv_x, uv_y],
-        color,
-    };
-    let (tl, tr) = (corner(x0, y0, 0.0, 0.0), corner(x1, y0, 1.0, 0.0));
-    let (br, bl) = (corner(x1, y1, 1.0, 1.0), corner(x0, y1, 0.0, 1.0));
-    [tl, tr, br, tl, br, bl]
+    let x = |v| v / px::of(size_px.0.max(1)) * 2.0 - 1.0;
+    let y = |v| 1.0 - v / px::of(size_px.1.max(1)) * 2.0;
+    GlyphVertex::quad([x(x0), y(y0), x(x1), y(y1)], [0.0, 0.0, 1.0, 1.0], color)
 }
 
 /// A straight-alpha sRGB tint as the linear colour the sRGB target blends.
@@ -127,11 +103,7 @@ fn document_pipeline(
             module: shader,
             entry_point: Some("vs_main"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<DocumentVertex>() as wgpu::BufferAddress,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &VERTEX_ATTRIBUTES,
-            })],
+            buffers: &[Some(GlyphVertex::desc())],
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
@@ -263,7 +235,7 @@ fn encode_draw(
 fn vertex_buffer(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    vertices: &[DocumentVertex],
+    vertices: &[GlyphVertex],
 ) -> wgpu::Buffer {
     let bytes: &[u8] = bytemuck::cast_slice(vertices);
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {

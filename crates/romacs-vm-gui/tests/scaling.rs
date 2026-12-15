@@ -1,5 +1,5 @@
 //! The batch scaling probes (harness/scaling/probes.el, run by
-//! harness/scaling_live.py) against this build: every subsystem probe's
+//! `harness/scaling_live.py`) against this build: every subsystem probe's
 //! empirical exponent, its work at K*N against its work at N in fresh
 //! sessions, within its budget, or reported as known, ticketed debt. A
 //! per-item derivation over a growing collection fails here, with the
@@ -8,6 +8,8 @@
 use std::path::Path;
 use std::process::Command;
 
+// Linux's: the harness bounds each session under prlimit(1), util-linux's, which macOS lacks.
+#[cfg(target_os = "linux")]
 #[test]
 fn scaling_harness_verdicts() {
     let output = Command::new("python3")
@@ -20,6 +22,8 @@ fn scaling_harness_verdicts() {
     assert!(output.status.success() && !stderr.contains("skipped"), "SCALING_VERDICTS: {stderr}");
 }
 
+// Linux's: the harness bounds each session under prlimit(1), util-linux's, which macOS lacks.
+#[cfg(target_os = "linux")]
 #[test]
 fn batch_probes_scale_within_their_budgets() {
     let out = std::env::temp_dir().join(format!("romacs-scaling-{}", std::process::id()));

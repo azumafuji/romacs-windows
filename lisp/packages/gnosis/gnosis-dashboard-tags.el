@@ -143,13 +143,15 @@ Keep marks on cancellation or mutation failure."
            db "DELETE FROM thema_tag WHERE tag IN (%s)" tags)))
       (setq gnosis-dashboard--selected-ids nil)
       (remove-overlays nil nil 'gnosis-mark t)
-      (setq gnosis-dashboard-tags-current
-            (seq-difference gnosis-dashboard-tags-current tags #'equal))
-      (setq tabulated-list-entries
-            (cl-remove-if (lambda (entry) (member (car entry) tags))
-                          tabulated-list-entries))
-      (dolist (tag tags)
-        (gnosis-dashboard-table-delete tag)))))
+      (let ((tag-set (make-hash-table :test #'equal :size (length tags))))
+        (dolist (t1 tags) (puthash t1 t tag-set))
+        (setq gnosis-dashboard-tags-current
+              (cl-remove-if (lambda (entry) (gethash entry tag-set))
+                            gnosis-dashboard-tags-current)
+              tabulated-list-entries
+              (cl-remove-if (lambda (entry) (gethash (car entry) tag-set))
+                            tabulated-list-entries))
+        (gnosis-dashboard-table-delete-many tag-set)))))
 
 (defun gnosis-dashboard-suspend-tag (&optional tag)
   "Suspend themata of TAG or marked tags.

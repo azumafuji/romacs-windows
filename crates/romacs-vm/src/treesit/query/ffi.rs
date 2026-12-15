@@ -81,12 +81,8 @@ impl<'a> CGrammar<'a> {
 }
 
 impl Grammar for CGrammar<'_> {
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "the binding widens a u32 ABI version"
-    )]
     fn abi(&self) -> u32 {
-        self.language.abi_version() as u32
+        crate::treesit::native::runtime_field(self.language.abi_version())
     }
 
     fn symbol(&self, name: &[u8], named: bool) -> Option<Symbol> {

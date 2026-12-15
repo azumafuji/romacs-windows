@@ -5,6 +5,8 @@
 //! store and no identity. A compile process's record has a file of its own
 //! (`compiled_lisp::write_record`), which nothing the compiled file prints
 //! reaches, and which none of its compile-time code can read.
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#![cfg(target_os = "linux")]
 use std::path::Path;
 use std::process::Command;
 
@@ -22,7 +24,7 @@ const LIBRARY: &str = ";;; -*- lexical-binding: t -*-
 ";
 
 /// What the session writes of its stats, after requiring the library, to
-/// the file `stats' in its HOME (a source load of the library prints to
+/// the file `stats` in its HOME (a source load of the library prints to
 /// standard output): (TAKEN COMPILED SOURCE-ON-MISS SOURCE-OFF
 /// IDENTITY-KNOWN RECORD-SEEN STORE).
 const FORM: &str = "(progn (require 't-stats-u)
@@ -50,7 +52,7 @@ struct Stats {
 #[derive(Clone, Copy, PartialEq)]
 enum Tmp {
     Absolute,
-    /// `tmp', relative to the session's directory, its HOME.
+    /// `tmp`, relative to the session's directory, its HOME.
     Relative,
 }
 
@@ -83,7 +85,7 @@ fn session(root: &Path, name: &str, on: bool, tmp: Tmp) -> Stats {
             identity: *identity == "t", record_seen: *record_seen == "t", store: store.trim_matches('"').to_owned() }
 }
 
-/// A fresh ROOT with the library, beside an `.elc': GNU would load
+/// A fresh ROOT with the library, beside an `.elc`: GNU would load
 /// compiled code, so Romacs does.
 fn library_root(name: &str) -> std::path::PathBuf {
     let root = std::env::temp_dir().join(format!("romacs-compiled-stats-{name}-{}", std::process::id()));

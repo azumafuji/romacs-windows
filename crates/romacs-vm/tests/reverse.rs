@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 #[test]
 fn reverse_matches_pinned_gnu() {
@@ -18,9 +19,7 @@ fn reverse_matches_pinned_gnu() {
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
         vm.set_collection_floor(1);
-        let actual = vm
-            .eval_source(row["source"].as_str().unwrap())
-            .and_then(|v| v.display());
+        let actual = eval_display(&mut vm, row["source"].as_str().unwrap());
         if actual.as_deref() != Ok(row["expected"].as_str().unwrap()) {
             failures.push(format!(
                 "REVERSE_ORACLE_{}: expected {}; actual {actual:?}",

@@ -1,6 +1,6 @@
 //! GNU xfaces.c alternative family and registry setters. Only list spines are copied;
 //! interning is deliberately ordered after each complete spine validation.
-use super::*;
+use super::{Fault, HashSet, Leaf, Value};
 
 fn proper_spine(cx: &Leaf<'_>, original: Value) -> std::result::Result<Vec<Value>, Fault> {
     let mut values = Vec::new();

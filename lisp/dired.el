@@ -2379,17 +2379,48 @@ change; the point does."
 (defun dired-mark-remembered (alist)
   "Mark all files remembered in ALIST.
 Each element of ALIST looks like (FILE . MARKERCHAR)."
-  (let (elt fil chr)
-    (save-excursion
-      (while alist
-	(setq elt (car alist)
-	      alist (cdr alist)
-	      fil (car elt)
-	      chr (cdr elt))
-	(when (dired-goto-file fil)
-	  (beginning-of-line)
-	  (delete-char 1)
-	  (insert chr))))))
+  (save-excursion
+    (if (nthcdr 8 alist)
+        (let ((marks (make-hash-table :test #'equal :size (length alist)))
+              (not-found (cons nil nil)))
+          (dolist (elt alist)
+            (let ((fil (car elt)))
+              (unless (file-name-absolute-p fil)
+                (error "File name `%s' is not absolute" fil))
+              (puthash (directory-file-name fil) (cdr elt) marks)))
+          (goto-char (point-min))
+          (while (and (not (eobp)) (> (hash-table-count marks) 0))
+            (unless (dired--hidden-p)
+              (let* ((fn (save-excursion (dired-get-filename nil t)))
+                     (chr (and fn (gethash fn marks not-found))))
+                (when (and fn (not (eq chr not-found)))
+                  (beginning-of-line)
+                  (delete-char 1)
+                  (insert chr)
+                  (remhash fn marks))))
+            (forward-line 1))
+          (when (and (> (hash-table-count marks) 0)
+                     (dired--find-hidden-pos (point-min) (point-max)))
+            (dolist (elt alist)
+              (let* ((fil (car elt))
+                     (norm (directory-file-name fil))
+                     (chr (gethash norm marks not-found)))
+                (unless (eq chr not-found)
+                  (remhash norm marks)
+                  (when (dired-goto-file fil)
+                    (beginning-of-line)
+                    (delete-char 1)
+                    (insert chr)))))))
+      (let (elt fil chr)
+        (while alist
+          (setq elt (car alist)
+                alist (cdr alist)
+                fil (car elt)
+                chr (cdr elt))
+          (when (dired-goto-file fil)
+            (beginning-of-line)
+            (delete-char 1)
+            (insert chr)))))))
 
 (defun dired-remember-hidden ()
   "Return a list of names of subdirs currently hidden."
@@ -3288,10 +3319,9 @@ it occurs in the buffer, and a value of t means construct name relative to
 Optional arg NO-ERROR-IF-NOT-FILEP means treat `.' and `..' as
 regular filenames and return nil if no filename on this line.
 Otherwise, an error occurs in these cases."
-  (let ((hidden (and dired-subdir-alist
-                     (dired-subdir-hidden-p
-                      (dired-current-directory))))
-	case-fold-search file p1 p2 already-absolute)
+  (let* ((cur-dir (and dired-subdir-alist (dired-current-directory)))
+         (hidden (and cur-dir (dired-subdir-hidden-p cur-dir)))
+         case-fold-search file p1 p2 already-absolute)
     (when hidden
       (dired-unhide-subdir))
     (save-excursion
@@ -3300,16 +3330,12 @@ Otherwise, an error occurs in these cases."
     (when hidden
       (dired-hide-subdir 1))
     ;; nil if no file on this line, but no-error-if-not-filep is t:
-    (if (setq file (and p1 p2 (buffer-substring p1 p2)))
-	(progn
-	  ;; Get rid of the mouse-face property that file names have.
-	  (set-text-properties 0 (length file) nil file)
+    (if (setq file (and p1 p2 (buffer-substring-no-properties p1 p2)))
+	(if (and (= (length file) (string-bytes file))
+                 (not (string-search "\\" file))
+                 (not (string-search "\"" file)))
+            (setq file (string-to-unibyte file))
 	  ;; Unquote names quoted by ls or by dired-insert-directory.
-	  ;; This code was written using `read' to unquote, because
-          ;; it's faster than substituting \007 (4 chars) -> ^G (1
-          ;; char) etc. in a lisp loop.  Unfortunately, this decision
-          ;; has necessitated hacks such as dealing with filenames
-          ;; with quotation marks in their names.
 	  (while (string-match "\\(?:[^\\]\\|\\`\\)\\(\"\\)" file)
 	    (setq file (replace-match "\\\"" nil t file 1)))
           ;; Unescape any spaces escaped by ls -b (bug#10469).
@@ -3330,7 +3356,6 @@ Otherwise, an error occurs in these cases."
 		(while (string-match "\\\\" file start)
 		  (aset file (match-beginning 0) ?/)
 		  (setq start (match-end 0))))))
-
           ;; Hence we don't need to worry about converting `\\' back to `\'.
           (setq file (read (concat "\"" file "\"")))))
     (and file (files--name-absolute-system-p file)
@@ -3355,8 +3380,13 @@ Otherwise, an error occurs in these cases."
 	  file)))
      ((eq localp 'no-dir)
       file)
-     ((equal (dired-current-directory) "/")
-      (setq file (concat (dired-current-directory localp) file))
+     ((equal (if hidden (dired-current-directory)
+               (or cur-dir (dired-current-directory)))
+             "/")
+      (setq file (concat (if (or localp hidden)
+                             (dired-current-directory localp)
+                           "/")
+                         file))
       (let ((handler (find-file-name-handler file nil)))
 	;; check for safe-magic property so that we won't
 	;; put /: for names that don't really need them.
@@ -3365,7 +3395,10 @@ Otherwise, an error occurs in these cases."
 	    (concat "/:" file)
 	  file)))
      (t
-      (concat (dired-current-directory localp) file)))))
+      (concat (if (or localp hidden)
+                  (dired-current-directory localp)
+                (or cur-dir (dired-current-directory)))
+              file)))))
 
 (defun dired-string-replace-match (regexp string newtext
                                           &optional literal global)
@@ -4304,6 +4337,54 @@ only the marked files, or none if no files are marked."
 
 (defvar dired-deletion-confirmer 'yes-or-no-p) ; or y-or-n-p?
 
+(defun dired--flush-deleted-entries (buf fns)
+  "Remove entries for FNS from Dired buffer BUF in a single pass."
+  (when (buffer-live-p buf)
+    (with-current-buffer buf
+      (let ((fn-set (make-hash-table :test #'equal :size (length fns)))
+            (inhibit-read-only t))
+        (dolist (fn fns)
+          (puthash (directory-file-name fn) fn fn-set))
+        (save-excursion
+          (goto-char (point-min))
+          (while (and (not (eobp)) (> (hash-table-count fn-set) 0))
+            (let ((entry (and (not (dired--hidden-p))
+                              (save-excursion (dired-get-filename nil t)))))
+              (if (and entry (gethash entry fn-set))
+                  (progn
+                    (remhash entry fn-set)
+                    (delete-region (line-beginning-position)
+                                   (line-beginning-position 2)))
+                (forward-line 1)))))
+        (when (and (> (hash-table-count fn-set) 0)
+                   (dired--find-hidden-pos (point-min) (point-max)))
+          (maphash (lambda (_norm fn)
+                     (condition-case err
+                         (dired-remove-entry fn)
+                       (error
+                        (dired-log "%s: %s\n"
+                                   (car err) (error-message-string err)))))
+                   fn-set))
+        (dolist (fn (nreverse fns))
+          (condition-case err
+              (dired-clean-up-after-deletion fn)
+            (error
+             (dired-log "%s: %s\n"
+                        (car err) (error-message-string err)))))))))
+
+(defun dired--record-other-buffer-deletions (cur-buf fn count pending)
+  "Propagate deletion of FN to other Dired buffers besides CUR-BUF."
+  (unless (and dired-buffers
+               (null (cdr dired-buffers))
+               (eq (cdar dired-buffers) cur-buf))
+    (dolist (buf (delq cur-buf
+                       (dired-buffers-for-dir (file-name-directory fn)
+                                              (file-name-nondirectory fn))))
+      (if (> count 8)
+          (push fn (gethash buf pending))
+        (with-current-buffer buf
+          (dired-delete-entry fn))))))
+
 (defun dired-internal-do-deletions (l arg &optional trash)
   ;; L is an alist of files to delete, with their buffer positions.
   ;; ARG is the prefix arg.
@@ -4323,44 +4404,52 @@ only the marked files, or none if no files are marked."
 		 (if trashing "Trash" "Delete")
 		 (dired-mark-prompt arg files)))
 	(save-excursion
-          (catch '--delete-cancel
-	  (let ((progress-reporter
-		 (make-progress-reporter
-		  (if trashing "Trashing..." "Deleting...")
-		  succ count))
-		failures)
-	    (while l
-	      (goto-char (marker-position (cdr (car l))))
-              (dired-move-to-filename)
-              ;; Temporarily prevent auto-revert while deleting entry in
-              ;; the dired buffer (bug#71264).
-              (inhibit-auto-revert
-	        (let ((inhibit-read-only t))
-		  (condition-case err
-		      (let ((fn (car (car l))))
-		        (dired-delete-file fn dired-recursive-deletes trash)
-		        ;; if we get here, removing worked
-		        (setq succ (1+ succ))
-		        (progress-reporter-update progress-reporter succ)
-		        (dired-fun-in-all-buffers
-		         (file-name-directory fn) (file-name-nondirectory fn)
-		         #'dired-delete-entry fn)
-                        ;; For when FN's directory name is different
-                        ;; from the current buffer's dired-directory.
-                        (dired-delete-entry fn))
-                    (quit (throw '--delete-cancel (message "OK, canceled")))
-		    (error ;; catch errors from failed deletions
-		     (dired-log "%s: %s\n" (car err) (error-message-string err))
-		     (setq failures (cons (car (car l)) failures))))))
-	      (setq l (cdr l)))
-	    (if (not failures)
-		(progress-reporter-done progress-reporter)
-	      (dired-log-summary
-	       (format (ngettext "%d of %d deletion failed"
-			         "%d of %d deletions failed"
-			         count)
-		       (length failures) count)
-	       failures)))))
+          (let ((cur-buf (current-buffer))
+                (pending (and (> count 8) (make-hash-table :test #'eq))))
+            (unwind-protect
+                (catch '--delete-cancel
+                  (let ((progress-reporter
+                         (make-progress-reporter
+                          (if trashing "Trashing..." "Deleting...")
+                          succ count))
+                        failures)
+                    (while l
+                      (goto-char (marker-position (cdr (car l))))
+                      (dired-move-to-filename)
+                      ;; Temporarily prevent auto-revert while deleting entry in
+                      ;; the dired buffer (bug#71264).
+                      (inhibit-auto-revert
+                        (let ((inhibit-read-only t))
+                          (condition-case err
+                              (let ((fn (car (car l))))
+                                (dired-delete-file fn dired-recursive-deletes trash)
+                                ;; if we get here, removing worked
+                                (setq succ (1+ succ))
+                                (progress-reporter-update progress-reporter succ)
+                                (dired-delete-entry fn)
+                                (dired--record-other-buffer-deletions
+                                 cur-buf fn count pending))
+                            (quit (throw '--delete-cancel (message "OK, canceled")))
+                            (error ;; catch errors from failed deletions
+                             (dired-log "%s: %s\n" (car err) (error-message-string err))
+                             (setq failures (cons (car (car l)) failures))))))
+                      (setq l (cdr l)))
+                    (if (not failures)
+                        (progress-reporter-done progress-reporter)
+                      (dired-log-summary
+                       (format (ngettext "%d of %d deletion failed"
+                                         "%d of %d deletions failed"
+                                         count)
+                               (length failures) count)
+                       failures))))
+              (when (and pending (> (hash-table-count pending) 0))
+                (maphash (lambda (buf fns)
+                           (condition-case err
+                               (dired--flush-deleted-entries buf fns)
+                             (error
+                              (dired-log "%s: %s\n"
+                                         (car err) (error-message-string err)))))
+                         pending)))))
       (message "(No deletions performed)")))
   (dired-move-to-filename))
 
@@ -4384,7 +4473,11 @@ Return list of buffers where FUN succeeded (i.e., returned non-nil)."
 Note this doesn't delete FILE in the file system.
 See `dired-delete-file' in case you wish that."
   (save-excursion
-    (and (dired-goto-file file)
+    (and (or (and (not (dired--hidden-p))
+                  (file-name-absolute-p file)
+                  (equal (directory-file-name file)
+                         (save-excursion (dired-get-filename nil t))))
+             (dired-goto-file file))
 	 (let ((inhibit-read-only t))
 	   (delete-region (progn (beginning-of-line) (point))
 			  (line-beginning-position 2))))))

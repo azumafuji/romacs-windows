@@ -1,8 +1,9 @@
 //! load-with-code-conversion for a source file without a coding cookie
 //! that is not UTF-8: the coding priority's detection decides, as for
-//! `insert-file-contents' (Latin-1, raw-text as for leim/quail/Punct.el,
+//! `insert-file-contents` (Latin-1, raw-text as for leim/quail/Punct.el,
 //! Shift-JIS), and strings read from it are what pinned GNU reads.
 use std::path::PathBuf;
+include!("support/eval.rs");
 #[path = "support/gnu_ert_vm.rs"]
 mod gnu_ert_vm;
 
@@ -28,7 +29,7 @@ fn cookieless_non_utf8_sources_decode_as_gnu_detects() {
             .env("LANG", "C.UTF-8").output().unwrap();
         let gnu = String::from_utf8(output.stdout).unwrap();
         let loaded = vm.load_file(&dir.join(name)).map(|_| ());
-        let ours = match loaded.and_then(|()| vm.eval_source(&format!("(prin1-to-string {PROBE})"))).and_then(|v| v.display()) {
+        let ours = match loaded.and_then(|()| eval_display(&mut vm, &format!("(prin1-to-string {PROBE})"))) {
             Ok(text) => text,
             Err(error) => format!("VM error: {error}"),
         };

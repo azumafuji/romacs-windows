@@ -10,7 +10,7 @@ use crate::glyphless::{self, Glyphless};
 use crate::{Metrics, color, font_request, is_icon, px, underline_placement, warn_once};
 use romacs_display_protocol::font::{ResolvedCharGlyph, ResolvedFont, ResolvedFontId, ResolvedGlyphId};
 use romacs_display_protocol::{Color, FaceId, FrameGlyphBuffer};
-use romacs_font::{CharResolution, FontRequest, FontResolver};
+use romacs_font::{CharResolution, FontRequest, FontResolveError, FontResolver};
 use romacs_layout_input::cluster::is_composition_joiner;
 use romacs_layout_input::{Columns, Face, NoFont, UnderlineRules};
 use rustc_hash::FxHashMap;
@@ -146,7 +146,7 @@ fn key_hash(face: &Face, fallback: Option<(&str, u32)>) -> u64 {
 }
 
 /// The family and size a face falls back to: DEFAULT's, when it names both.
-fn fallback_of(default: Option<&Face>) -> Option<(&str, u32)> {
+pub(crate) fn fallback_of(default: Option<&Face>) -> Option<(&str, u32)> {
     default.filter(|d| !d.family.is_empty() && d.pixel_size.is_finite() && d.pixel_size > 0.0).map(|d| (d.family.as_str(), d.pixel_size.to_bits()))
 }
 
@@ -200,39 +200,42 @@ impl Faces {
     }
 }
 
+/// Try FACE's family, the default face's family, then monospace, once
+/// each. The line cache resolves just the primary font. A whole window
+/// publishes its text with the requested font before trying the next.
+pub(crate) fn resolve_family<T>(face: &Face, fallback: Option<(&str, u32)>,
+                                mut resolve: impl FnMut(&FontRequest) -> Result<T, FontResolveError>) -> Result<(FontRequest, T), String> {
+    let mut request = font_request(face);
+    if !request.pixel_size.is_finite() || request.pixel_size <= 0.0 {
+        request.pixel_size = fallback.map_or(16.0, |(_, size)| f32::from_bits(size));
+    }
+    let families = [face.family.as_str(), fallback.map_or("", |(name, _)| name), "monospace"];
+    let mut failure = None;
+    for (index, &family) in families.iter().enumerate() {
+        if family.is_empty() || families[..index].contains(&family) { continue; }
+        if index != 0 { family.clone_into(&mut request.family); }
+        match resolve(&request) {
+            Ok(font) => {
+                if let Some(error) = failure { warn_once(format!("face family {:?} shows in {family:?}: {error}", face.family)); }
+                return Ok((request, font));
+            }
+            Err(error) => { failure.get_or_insert(error); }
+        }
+    }
+    Err(format!("no font for face {:?}: {}", face.family, failure.map_or_else(String::new, |e| e.to_string())))
+}
+
 /// FACE realised: its font after FALLBACK's family and `monospace`, and
 /// its ascent, height, nominal advance and space width.
 fn realize(face: &Face, fallback: Option<(&str, u32)>, resolver: &mut FontResolver) -> Result<Realized, String> {
-    let pixel_size = if face.pixel_size.is_finite() && face.pixel_size > 0.0 { face.pixel_size }
-        else { fallback.map_or(16.0, |(_, size)| f32::from_bits(size)) };
-    let asked = FontRequest { pixel_size, ..font_request(face) };
-    // The families tried after the face's own, built only when it fails.
-    let fallbacks = [fallback.map(|(family, _)| family), Some("monospace")];
-    let mut failure = None;
-    let (request, primary) = 'found: {
-        let mut tried: Vec<&str> = vec![];
-        for family in std::iter::once(None).chain(fallbacks.into_iter().flatten().map(Some)) {
-            let request = match family {
-                None => asked.clone(),
-                Some(family) if family == asked.family || tried.contains(&family) => continue,
-                Some(family) => { tried.push(family); FontRequest { family: family.to_owned(), ..asked.clone() } }
-            };
-            if request.family.is_empty() { continue; }
-            match resolver.resolve_primary(&request) {
-                Ok(primary) => break 'found (request, primary),
-                Err(error) => { failure.get_or_insert(error); }
-            }
-        }
-        return Err(format!("no font for face {:?}: {}", face.family, failure.map_or_else(String::new, |e| e.to_string())));
-    };
-    if let Some(error) = failure { warn_once(format!("face family {:?} shows in {:?}: {error}", face.family, request.family)); }
+    let (request, primary) = resolve_family(face, fallback, |request| resolver.resolve_primary(request))?;
     let height = (primary.ascent_px + primary.descent_px).ceil();
     let space = primary.space_advance_px;
     let per_glyph = primary.glyph_advance.cell_advance_px().is_none();
     let mut cell = primary.glyph_advance.cell_advance_px().unwrap_or(space);
     if !cell.is_finite() || cell <= 0.0 {
         warn_once(format!("font {:?} has no positive nominal advance", primary.family));
-        cell = if space.is_finite() && space > 0.0 { space } else { (pixel_size / 2.0).round().max(1.0) };
+        cell = if space.is_finite() && space > 0.0 { space } else { (request.pixel_size / 2.0).round().max(1.0) };
     }
     // A box's edges outside the text grow the face's row by their width
     // above and below (produce_glyphs: `it->ascent += thick`).
@@ -492,6 +495,14 @@ impl<'a> Table<'a> {
     }
 }
 
+/// The window's base faces and the first unused id above them. Copies
+/// for the bands and glyphless characters use higher ids.
+pub(crate) struct Published {
+    pub(crate) metrics: Vec<Metrics>,
+    pub(crate) glyphless: Glyphless,
+    pub(crate) next: u32,
+}
+
 /// Publish TABLE's faces from `FACE_BASE` on in FRAME, as a window that
 /// shows SHOWN in each needs them: each face some character uses, the
 /// default and those KEEP accepts, with the characters of SHOWN bound, and
@@ -499,9 +510,9 @@ impl<'a> Table<'a> {
 /// faces published above every copy of the table a window's bands make.
 /// Each face's ascent, height, nominal advance and space width; a face
 /// not published answers zeros.
-#[allow(clippy::too_many_arguments, reason = "one window's publication: its table, what it shows, and where it goes")]
-pub(crate) fn publish(table: &mut Table, shown: &[Shows], keep: impl Fn(usize) -> bool, frame: &mut FrameGlyphBuffer, face_base: u32,
-                      rules: UnderlineRules, faces: &mut Faces, resolver: &mut Fonts<'_>) -> Result<(Vec<Metrics>, Glyphless), String> {
+pub(crate) fn publish(table: &mut Table, shown: &[Shows], keep: &[bool], (frame, face_base): (&mut FrameGlyphBuffer, u32),
+                      rules: UnderlineRules, faces: &mut Faces, resolver: &mut Fonts<'_>) -> Result<Published, String> {
+    let mut next = face_base;
     let count = table.len();
     let mut metrics = Vec::with_capacity(count);
     let mut glyphless = Glyphless::default();
@@ -512,13 +523,14 @@ pub(crate) fn publish(table: &mut Table, shown: &[Shows], keep: impl Fn(usize) -
     glyphless.end = len.checked_mul(4).and_then(|n| n.checked_add(derived)).ok_or("too many faces")?;
     let id_at = |base: u32, index: usize| u32::try_from(index).ok().and_then(|i| base.checked_add(i)).map(FaceId::new).ok_or("too many faces");
     for (index, shows) in shown.iter().enumerate().take(count) {
-        if index != 0 && !keep(index) && !shows.used {
+        if index != 0 && !keep[index] && !shows.used {
             metrics.push((0.0, 0.0, 0.0, 0.0));
             continue;
         }
         let id = id_at(face_base, index)?;
         let real = table.get(index, faces, resolver)?;
         real.publish(frame, id, rules);
+        next = id.get() + 1;
         metrics.push(real.metrics);
         let mut wide = shows.wide.clone();
         if shows.selector { wide.push('\u{1F600}'); }
@@ -529,7 +541,7 @@ pub(crate) fn publish(table: &mut Table, shown: &[Shows], keep: impl Fn(usize) -
         if unresolved.is_empty() { continue; }
         bind_glyphless(&real, (index, id), (derived, count), &unresolved, (frame, &mut glyphless), faces, resolver)?;
     }
-    Ok((metrics, glyphless))
+    Ok(Published { metrics, glyphless, next })
 }
 
 /// Publish the glyphless digit and box-line faces for REAL at `(INDEX, ID)`
@@ -563,5 +575,25 @@ pub(crate) fn bind_glyphless(real: &Realized, (index, id): (usize, FaceId), (der
 fn bind_ascii(real: &Realized, frame: &mut FrameGlyphBuffer, id: FaceId, ascii: u128, faces: &mut Faces, resolver: &mut Fonts<'_>) {
     for code in (0x20u8..0x7f).filter(|&code| ascii >> code & 1 == 1) {
         real.bind(frame, id, char::from(code), faces, resolver);
+    }
+}
+
+#[test]
+fn fallback_tries_each_family_once_at_the_default_size() {
+    let face = crate::test_fonts::face("requested", f32::NAN);
+    for (name, expected) in [
+        ("other", vec!["requested", "other", "monospace"]),
+        ("requested", vec!["requested", "monospace"]),
+        ("monospace", vec!["requested", "monospace"]),
+    ] {
+        let default = crate::test_fonts::face(name, 19.0);
+        let mut tried = vec![];
+        let result = resolve_family(&face, fallback_of(Some(&default)), |request| {
+            assert_eq!(romacs_display_protocol::Px(request.pixel_size), romacs_display_protocol::Px(19.0));
+            tried.push(request.family.clone());
+            Err::<(), _>(FontResolveError::FamilyNotFound { family: request.family.clone() })
+        });
+        assert_eq!(tried, expected);
+        assert!(result.is_err_and(|e| e.ends_with("\"requested\"")), "the first failure should be reported");
     }
 }

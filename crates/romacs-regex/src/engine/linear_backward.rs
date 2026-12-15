@@ -1,350 +1,280 @@
-//! Linear-time backward search over the Pike VM (`engine/linear.rs`).
-//!
-//! Finds the rightmost candidate start `s` in `lo..=hi` that matches ending by
-//! `stop`, in a single left-to-right pass over `lo..=stop`.  Maintaining live
-//! threads in descending `start` order ensures that when two threads converge
-//! on the same consuming op at position `d`, the larger `start` dominates and
-//! wins deduplication.  The caller then runs one anchored match at the winning
-//! start to populate exact GNU registers.
+//! Find the rightmost matching start in one left-to-right pass over the text.
+//! New starts outrank all existing threads. The first thread reaching a
+//! consuming instruction therefore still wins deduplication, just as in
+//! forward search. An anchored match at the winning start supplies registers.
 
-use crate::engine::linear::{self, Linear, MATCH_PC, QUIT_POLL_STEPS, Vm, is_consuming};
-use crate::engine::matcher::step::{SyntaxAssertion, evaluate_syntax_assertion, re_text_char};
-use crate::engine::opcode::{RegexOp, extract_number};
-use crate::engine::pattern::CompiledPattern;
-use crate::engine::syntax::SyntaxLookup;
-use rustc_hash::FxHashMap;
+use super::{
+    Captures, Lists, MATCH_PC, QUIT_POLL_STEPS, RefCell, Scratch, SearchOutcome, Subject, Thread,
+    Vm, run,
+};
 
-/// Outcome of a single linear backward pass over `lo..=hi`.
-pub(crate) enum BackwardOutcome {
-    /// Rightmost candidate start in `lo..=hi` that can match ending by `stop`.
-    Found(usize),
-    /// No candidate in `lo..=hi` matches.
-    NotFound,
-    /// Rightmost candidate that reached GNU's fail-stack bound and outranks
-    /// every match and horizon hit; the backtracker must decide it.
-    Defer(usize),
-    /// A quit is pending.
-    Quit,
-    /// Under a tentative right horizon, this rightmost candidate depends on
-    /// bytes at or past `stop`.
-    Horizon(usize),
-}
+/// The newest candidate wins the match, but it can hide an older one
+/// reaching the fail-stack bound. Keep that oldest start across merges.
+#[derive(Clone, Copy, Default)]
+struct Earliest(usize);
 
-#[derive(Clone, Copy)]
-struct BwdThread {
-    pc: usize,
-    lit_off: usize,
-    start: usize,
-}
-
-#[derive(Default)]
-struct BwdScratch {
-    seen: Vec<u32>,
-    masks: FxHashMap<(u32, u64), u32>,
+#[derive(Clone, Default)]
+struct Stamp {
     generation: u32,
-    clist: Vec<BwdThread>,
-    nlist: Vec<BwdThread>,
-    stack: Vec<(usize, u64)>,
+    /// Output slot for a ready thread, earliest start for an epsilon node.
+    value: usize,
+}
+
+impl Captures for Earliest {
+    type Stamp = Stamp;
+
+    fn record(&mut self, _slot: usize, _d: usize) {}
+
+    #[inline]
+    fn visit(
+        &self,
+        stamp: &mut Stamp,
+        generation: u32,
+        ready: bool,
+        list: &mut [Thread<Self>],
+    ) -> bool {
+        if stamp.generation != generation {
+            stamp.generation = generation;
+            stamp.value = if ready { list.len() } else { self.0 };
+            return true;
+        }
+        if self.0 == usize::MAX {
+            return false;
+        }
+        if ready {
+            let kept = &mut list[stamp.value];
+            kept.caps.0 = kept.caps.0.min(self.0);
+            return false;
+        }
+        // Revisit epsilon successors only when their minimum can decrease.
+        if self.0 >= stamp.value {
+            return false;
+        }
+        stamp.value = self.0;
+        true
+    }
 }
 
 thread_local! {
-    static BWD_SCRATCH: std::cell::RefCell<BwdScratch> = std::cell::RefCell::new(BwdScratch::default());
+    static SCRATCH: RefCell<Scratch<Earliest>> = RefCell::new(Scratch::default());
 }
 
-impl BwdScratch {
-    fn next_generation(&mut self, len: usize) -> u32 {
-        if self.seen.len() < len + 1 {
-            self.seen.resize(len + 1, 0);
-        }
-        if self.generation == u32::MAX {
-            self.seen.fill(0);
-            self.masks.clear();
-            self.generation = 0;
-        }
-        self.generation += 1;
-        self.generation
-    }
-}
-
-fn with_bwd_scratch<R>(f: impl FnOnce(&mut BwdScratch) -> R) -> R {
-    BWD_SCRATCH.with(|cell| match cell.try_borrow_mut() {
-        Ok(mut scratch) => f(&mut scratch),
-        Err(_) => f(&mut BwdScratch::default()),
-    })
-}
-
-fn eval_zero_width(vm: &Vm<'_>, op: RegexOp, d: usize) -> bool {
-    match op {
-        RegexOp::BegLine => d == 0 || vm.text[d - 1] == b'\n',
-        RegexOp::EndLine => d >= vm.text.len() || vm.text[d] == b'\n',
-        RegexOp::BegBuf => d == 0,
-        RegexOp::EndBuf => d == vm.text.len(),
-        RegexOp::AtDot => d == vm.point,
-        _ => evaluate_syntax_assertion(
-            SyntaxAssertion::from_regex_op(op),
-            vm.text,
-            d,
-            vm.stop,
-            vm.pattern.target_multibyte,
-            vm.syntax,
-        ),
-    }
-}
-
-fn push_match(scratch: &mut BwdScratch, list: &mut Vec<BwdThread>, match_slot: usize, start: usize) {
-    let generation = scratch.generation;
-    if scratch.seen[match_slot] != generation {
-        scratch.seen[match_slot] = generation;
-        list.push(BwdThread { pc: MATCH_PC, lit_off: 0, start });
-    }
-}
-
-fn add_thread_bwd(
-    vm: &Vm<'_>,
-    scratch: &mut BwdScratch,
-    list: &mut Vec<BwdThread>,
-    start_pc: usize,
-    start: usize,
-    d: usize,
-) {
-    let generation = scratch.generation;
-    let path_sensitive = matches!(vm.linear, Linear::PathSensitive(_));
-    let bytecode = vm.bytecode;
-    let match_slot = bytecode.len();
-    scratch.stack.clear();
-    scratch.stack.push((start_pc, 0));
-    while let Some((pc, mask)) = scratch.stack.pop() {
-        if pc >= match_slot {
-            push_match(scratch, list, match_slot, start);
-            continue;
-        }
-        let consuming = is_consuming(bytecode[pc]);
-        if consuming || !path_sensitive {
-            if scratch.seen[pc] == generation { continue; }
-            scratch.seen[pc] = generation;
-        } else {
-            #[expect(clippy::cast_possible_truncation, reason = "regex bytecode length fits in u32")]
-            let stamp = scratch.masks.entry((pc as u32, mask)).or_insert(0);
-            if *stamp == generation { continue; }
-            *stamp = generation;
-        }
-        let Some(op) = RegexOp::from_byte(bytecode[pc]) else { continue };
-        dispatch_bwd_op(vm, scratch, list, (pc, mask), (op, start, d));
-    }
-}
-
-fn push_failure_branch(vm: &Vm<'_>, scratch: &mut BwdScratch, pc: usize, mask: u64) {
-    let target = (pc + 3).wrapping_add_signed(isize::from(extract_number(vm.bytecode, pc + 1)));
-    match vm.linear.loop_bit(pc) {
-        Some(bit) if mask & bit != 0 => scratch.stack.push((target, mask)),
-        bit => {
-            scratch.stack.push((target, mask));
-            scratch.stack.push((pc + 3, mask | bit.unwrap_or(0)));
-        }
-    }
-}
-
-fn dispatch_bwd_op(
-    vm: &Vm<'_>,
-    scratch: &mut BwdScratch,
-    list: &mut Vec<BwdThread>,
-    (pc, mask): (usize, u64),
-    (op, start, d): (RegexOp, usize, usize),
-) {
-    let bytecode = vm.bytecode;
-    match op {
-        RegexOp::NoOp => scratch.stack.push((pc + 1, mask)),
-        RegexOp::Succeed | RegexOp::PosixEnd => push_match(scratch, list, bytecode.len(), start),
-        RegexOp::StartMemory | RegexOp::StopMemory => scratch.stack.push((pc + 2, mask)),
-        RegexOp::BegLine | RegexOp::EndLine | RegexOp::BegBuf | RegexOp::EndBuf | RegexOp::AtDot
-        | RegexOp::WordBound | RegexOp::NotWordBound | RegexOp::WordBeg | RegexOp::WordEnd
-        | RegexOp::SymBeg | RegexOp::SymEnd => {
-            if eval_zero_width(vm, op, d) { scratch.stack.push((pc + 1, mask)); }
-        }
-        RegexOp::Jump => {
-            let target = (pc + 3).wrapping_add_signed(isize::from(extract_number(bytecode, pc + 1)));
-            scratch.stack.push((target, mask));
-        }
-        RegexOp::OnFailureJump | RegexOp::OnFailureKeepStringJump
-        | RegexOp::OnFailureJumpLoop | RegexOp::OnFailureJumpSmart => {
-            push_failure_branch(vm, scratch, pc, mask);
-        }
-        RegexOp::Exactn | RegexOp::AnyChar | RegexOp::Charset | RegexOp::CharsetNot
-        | RegexOp::SyntaxSpec | RegexOp::NotSyntaxSpec | RegexOp::SyntaxSpecSet
-        | RegexOp::CategorySpec | RegexOp::NotCategorySpec => {
-            list.push(BwdThread { pc, lit_off: 0, start });
-        }
-        RegexOp::Duplicate | RegexOp::SucceedN | RegexOp::JumpN
-        | RegexOp::SetNumberAt | RegexOp::OnFailureJumpNastyloop => {
-            debug_assert!(false, "linear backward VM reached an ineligible op {op:?}");
-        }
-    }
-}
-
-/// Spawn candidate `d` ahead of existing `clist` threads (all with `start < d`),
-/// preserving descending `start` order and deduplicating consuming ops by the
-/// largest `start`.
+/// Start a new closure before merging older threads in descending start order.
+/// A partially consumed literal is at a different offset than a new thread.
 fn spawn_and_merge(
     vm: &Vm<'_>,
-    scratch: &mut BwdScratch,
-    clist: &mut Vec<BwdThread>,
-    merged: &mut Vec<BwdThread>,
+    scratch: &mut Scratch<Earliest>,
+    lists: &mut Lists<Earliest>,
     d: usize,
+    track_overflow: bool,
 ) {
-    let match_slot = vm.bytecode.len();
-    let generation = scratch.next_generation(match_slot);
-    merged.clear();
-    add_thread_bwd(vm, scratch, merged, 0, d, d);
-    let mut has_match = scratch.seen[match_slot] == generation;
-    for &t in clist.iter() {
-        if t.pc == MATCH_PC {
-            if !has_match {
-                has_match = true;
-                merged.push(t);
-            }
-        } else if t.lit_off == 0 {
-            if scratch.seen[t.pc] != generation {
-                scratch.seen[t.pc] = generation;
-                merged.push(t);
-            }
-        } else {
-            merged.push(t);
+    let len = vm.bytecode.len();
+    scratch.next_generation(len);
+    lists.next.clear();
+    let earliest = Earliest(if track_overflow { d } else { usize::MAX });
+    vm.add_thread(scratch, &mut lists.next, 0, d, earliest, d);
+    for thread in &lists.current {
+        if thread.lit_off != 0
+            || scratch.visit(
+                thread.pc.min(len),
+                None,
+                true,
+                &thread.caps,
+                &mut lists.next,
+            )
+        {
+            lists.next.push(*thread);
         }
     }
-    std::mem::swap(clist, merged);
+    std::mem::swap(&mut lists.current, &mut lists.next);
 }
 
 #[derive(Default)]
-struct BwdBest {
+struct Best {
     matched: Option<usize>,
     horizon: Option<usize>,
     defer: Option<usize>,
 }
 
-impl BwdBest {
+impl Best {
     fn note(slot: &mut Option<usize>, pos: usize) {
         *slot = Some(slot.map_or(pos, |cur| cur.max(pos)));
     }
 
-    fn cutoff(&self) -> Option<usize> {
-        self.matched.max(self.horizon)
+    fn finish(self) -> SearchOutcome {
+        let candidate = self.matched.max(self.defer);
+        if let Some(h) = self.horizon
+            && Some(h) >= candidate
+        {
+            return SearchOutcome::Horizon(h);
+        }
+        candidate.map_or(SearchOutcome::NotFound, SearchOutcome::Defer)
+    }
+}
+
+/// Largest eligible start at or before a monotonically increasing bound.
+/// Sparse fastmap gaps are traversed at most once per backward pass.
+struct EligibleCursor<'a> {
+    next: usize,
+    hi: usize,
+    last: Option<usize>,
+    skip: Option<&'a [bool; 256]>,
+}
+
+impl EligibleCursor<'_> {
+    fn at_most(&mut self, bound: usize, subject: Subject<'_>) -> Result<Option<usize>, ()> {
+        let target = bound.min(self.hi);
+        let multibyte = subject.pattern.target_multibyte();
+        let mut scanned = 0usize;
+        while self.next <= target {
+            scanned += 1;
+            if scanned.is_multiple_of(QUIT_POLL_STEPS) && crate::host::quit_pending() {
+                return Err(());
+            }
+            if subject.text.get(self.next).is_none_or(|&byte| {
+                (!multibyte || byte & 0xC0 != 0x80)
+                    && self.skip.is_none_or(|map| map[usize::from(byte)])
+            }) {
+                self.last = Some(self.next);
+            }
+            self.next += 1;
+        }
+        Ok(self.last)
     }
 
-    fn finish(self) -> BackwardOutcome {
-        if let Some(h) = self.horizon
-            && self.matched.is_none_or(|m| h >= m)
-            && self.defer.is_none_or(|def| h >= def)
-        {
-            return BackwardOutcome::Horizon(h);
+    /// Align an overflow bound between two converged starts to a real
+    /// candidate. The anchored matcher decides whether it actually overflows.
+    fn check_overflow(
+        &mut self,
+        subject: Subject<'_>,
+        threads: &[Thread<Earliest>],
+        d: usize,
+        span: usize,
+        best: &mut Best,
+    ) -> Result<(), ()> {
+        let Some(bound) = d.checked_sub(span) else {
+            return Ok(());
+        };
+        let cutoff = best.matched.max(best.horizon);
+        for thread in threads {
+            if Some(thread.start) < cutoff {
+                break;
+            }
+            let earliest = thread.caps.0;
+            if earliest <= bound {
+                let candidate = if thread.start <= bound {
+                    thread.start
+                } else {
+                    self.at_most(bound, subject)?
+                        .map_or(earliest, |p| p.max(earliest))
+                };
+                Best::note(&mut best.defer, candidate);
+                break;
+            }
         }
-        if let Some(def) = self.defer && self.matched.is_none_or(|m| def >= m) {
-            return BackwardOutcome::Defer(def);
-        }
-        self.matched.map_or(BackwardOutcome::NotFound, BackwardOutcome::Found)
+        Ok(())
     }
 }
 
 fn step_threads(
     vm: &Vm<'_>,
-    scratch: &mut BwdScratch,
-    clist: &[BwdThread],
-    nlist: &mut Vec<BwdThread>,
+    scratch: &mut Scratch<Earliest>,
+    lists: &mut Lists<Earliest>,
     d: usize,
-    (overflow_span, horizon): (usize, bool),
-    best: &mut BwdBest,
+    horizon: bool,
+    best: &mut Best,
 ) {
-    let cutoff = best.cutoff();
-    if overflow_span != usize::MAX {
-        for &t in clist {
-            if cutoff.is_some_and(|c| t.start < c) { break; }
-            if d - t.start >= overflow_span {
-                BwdBest::note(&mut best.defer, t.start);
-                break;
-            }
-        }
-    }
-    if horizon && d >= vm.stop && let Some(first) = clist.first() {
-        BwdBest::note(&mut best.horizon, first.start);
+    let cutoff = best.matched.max(best.horizon);
+    let stop = vm.subject.stop;
+    if horizon
+        && d >= stop
+        && let Some(first) = lists.current.first()
+    {
+        Best::note(&mut best.horizon, first.start);
     }
     scratch.next_generation(vm.bytecode.len());
-    nlist.clear();
-    for &thread in clist {
-        if cutoff.is_some_and(|c| thread.start < c) { break; }
+    lists.next.clear();
+    for thread in &lists.current {
+        let start = thread.start;
+        if Some(start) < cutoff {
+            break;
+        }
         if thread.pc == MATCH_PC {
-            if d <= vm.stop { BwdBest::note(&mut best.matched, thread.start); }
+            if d <= stop {
+                Best::note(&mut best.matched, start);
+            }
             continue;
         }
-        if let Some((next_pc, lit_off, next_d)) = vm.step(thread.pc, thread.lit_off, d) {
-            if horizon && next_d >= vm.stop { BwdBest::note(&mut best.horizon, thread.start); }
-            if lit_off != 0 {
-                nlist.push(BwdThread { pc: next_pc, lit_off, start: thread.start });
-            } else {
-                add_thread_bwd(vm, scratch, nlist, next_pc, thread.start, next_d);
-            }
+        let Some((pc, lit_off, next_d)) = vm.step(thread, d) else {
+            continue;
+        };
+        if horizon && next_d >= stop {
+            Best::note(&mut best.horizon, start);
+        }
+        if lit_off != 0 {
+            lists.next.push(Thread {
+                pc,
+                lit_off,
+                start,
+                caps: thread.caps,
+            });
+        } else {
+            vm.add_thread(scratch, &mut lists.next, pc, start, thread.caps, next_d);
         }
     }
+    std::mem::swap(&mut lists.current, &mut lists.next);
 }
 
-/// Find the rightmost candidate start in `lo..=hi` that matches `pattern`
-/// ending by `stop`, in one linear pass over `lo..=stop`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run_search_backward(
-    pattern: &CompiledPattern,
-    text: &[u8],
+/// Test candidate starts in `lo..=hi`, allowing a match to extend to `subject.stop`.
+pub(in crate::engine) fn run_search_backward(
+    subject: Subject<'_>,
     lo: usize,
     hi: usize,
-    stop: usize,
-    syntax: &dyn SyntaxLookup,
-    point: usize,
     skip: Option<&[bool; 256]>,
     overflow_span: usize,
     horizon: bool,
-) -> BackwardOutcome {
-    debug_assert!(pattern.linear.eligible());
-    let text_len = text.len();
-    let hi = hi.min(text_len);
-    if lo > hi { return BackwardOutcome::NotFound; }
-    let vm = linear::vm(pattern, text, stop, syntax, point);
-    let multibyte = pattern.target_multibyte;
-    with_bwd_scratch(|scratch| {
-        let mut clist = std::mem::take(&mut scratch.clist);
-        let mut nlist = std::mem::take(&mut scratch.nlist);
-        clist.clear();
-        let mut best = BwdBest::default();
+) -> SearchOutcome {
+    let vm = Vm::new(subject);
+    let hi = hi.min(subject.text.len());
+    run(&SCRATCH, &vm, |scratch, lists| {
+        let mut best = Best::default();
+        let mut eligible = EligibleCursor {
+            next: lo,
+            hi,
+            last: None,
+            skip,
+        };
         let mut d = lo;
-        while multibyte && d < text_len && d <= hi && (text[d] & 0xC0) == 0x80 { d += 1; }
         let mut steps = 0usize;
-        let outcome = loop {
-            if d <= hi {
-                if clist.is_empty() {
-                    while d < text_len && d <= hi
-                        && ((multibyte && (text[d] & 0xC0) == 0x80)
-                            || skip.is_some_and(|map| !map[text[d] as usize]))
-                    {
-                        d += 1;
-                    }
-                    if d > hi { break best.finish(); }
+        loop {
+            if lists.current.is_empty() {
+                d = vm.next_start(d, hi, skip);
+                if d > hi {
+                    break;
                 }
-                if d >= text_len || skip.is_none_or(|map| map[text[d] as usize]) {
-                    spawn_and_merge(&vm, scratch, &mut clist, &mut nlist, d);
-                }
-            } else if clist.is_empty() {
-                break best.finish();
+            }
+            if d <= hi
+                && (d == subject.text.len()
+                    || skip.is_none_or(|map| map[usize::from(subject.text[d])]))
+            {
+                spawn_and_merge(&vm, scratch, lists, d, overflow_span != usize::MAX);
             }
             steps += 1;
-            if steps.is_multiple_of(QUIT_POLL_STEPS) && crate::host::quit_pending() { break BackwardOutcome::Quit; }
-            let cur_len = (d < stop.min(text_len))
-                .then(|| re_text_char(text, d, multibyte).map(|(_, l)| l))
-                .flatten();
-            step_threads(&vm, scratch, &clist, &mut nlist, d, (overflow_span, horizon), &mut best);
-            std::mem::swap(&mut clist, &mut nlist);
-            match cur_len {
-                Some(len) => d += len,
-                None => break best.finish(),
+            if steps.is_multiple_of(QUIT_POLL_STEPS) && crate::host::quit_pending() {
+                return SearchOutcome::Quit;
             }
-        };
-        scratch.clist = clist;
-        scratch.nlist = nlist;
-        outcome
+            if eligible
+                .check_overflow(subject, &lists.current, d, overflow_span, &mut best)
+                .is_err()
+            {
+                return SearchOutcome::Quit;
+            }
+            step_threads(&vm, scratch, lists, d, horizon, &mut best);
+            let Some(next) = vm.next_position(d) else {
+                break;
+            };
+            d = next;
+        }
+        best.finish()
     })
 }

@@ -1,11 +1,11 @@
 //! The launch markers stay out of every child without the environment
 //! changing (`romacs_vm::host::LAUNCH_MARKERS`). The host module, the one
-//! place outside tests that could change it (tests/host_boundary_lint.rs
+//! place outside tests that could change it (`tests/host_boundary_lint.rs`
 //! keeps the rest of the VM from `std::env::set_var` and `remove_var`),
 //! calls neither: a change while another thread reads the environment is
 //! undefined behaviour in the C library, and the VM's threads read it.
 //! What a child inherits is held at run time by romacs-vm-gui's
-//! tests/launch_markers.rs.
+//! `tests/launch_markers.rs`.
 #[path = "support/source_files.rs"]
 mod source_files;
 #[path = "support/own_test.rs"]

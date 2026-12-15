@@ -31,6 +31,7 @@ pub enum GlyphRowRole {
 
 impl GlyphRowRole {
     /// True for UI chrome rows that should render above regular text rows.
+    #[must_use]
     pub fn is_chrome(self) -> bool {
         matches!(
             self,
@@ -71,6 +72,7 @@ impl DisplaySlotId {
     /// Matrix-backed layout should populate slot ids from explicit row/column
     /// indices. This helper exists for manual glyph construction in tests and
     /// direct frame-space emission paths that have not been matrix-ified yet.
+    #[must_use]
     pub fn from_pixels(
         window_id: DisplayWindowId,
         x: Px,
@@ -79,7 +81,7 @@ impl DisplaySlotId {
         char_height: Px,
     ) -> Self {
         let row = y.cells_rounded(char_height).get();
-        let col = x.cells_rounded(char_width).get().min(u16::MAX as u32) as u16;
+        let col = u16::try_from(x.cells_rounded(char_width).get()).unwrap_or(u16::MAX);
         Self {
             window_id,
             row,
@@ -193,7 +195,7 @@ pub enum FrameGlyph {
         face_id: FaceId,
         /// Vertical sides of this glyph's box run that GNU layout owns.
         box_vertical_edges: BoxVerticalEdges,
-        /// The reply tree connector a `(tree ...)' display draws in it.
+        /// The reply tree connector a `(tree ...)` display draws in it.
         #[serde(default)]
         tree: Option<Box<super::TreeConnector>>,
         /// The rule a `(space ... :rule STYLE)` draws along its middle.
@@ -293,6 +295,7 @@ const _: () = assert!(std::mem::size_of::<FrameGlyph>() <= 128);
 
 impl FrameGlyph {
     /// Slot identity for displayed content that occupies a character cell.
+    #[must_use]
     pub fn slot_id(&self) -> Option<DisplaySlotId> {
         match self {
             FrameGlyph::Char { slot_id, .. } | FrameGlyph::Stretch { slot_id, .. } => {
@@ -305,6 +308,7 @@ impl FrameGlyph {
     }
 
     /// Vertical box-edge ownership for face-bearing character cells.
+    #[must_use]
     pub fn box_vertical_edges(&self) -> Option<BoxVerticalEdges> {
         match self {
             FrameGlyph::Char {
@@ -326,6 +330,7 @@ impl FrameGlyph {
     /// Pixel rect `(x, y, width, height)` of the cell this glyph occupies.
     /// Returns `None` for glyph kinds that occupy no cell (backgrounds,
     /// borders, scroll bars).
+    #[must_use]
     pub fn cell_rect(&self) -> Option<(f32, f32, f32, f32)> {
         match self {
             FrameGlyph::Char {
@@ -357,6 +362,7 @@ impl FrameGlyph {
     }
 
     /// Frame-absolute rectangle used for GNU face box painting.
+    #[must_use]
     pub fn box_rect(&self) -> Option<Rect> {
         match self {
             FrameGlyph::Image { box_rect, .. } => Some(*box_rect),
@@ -369,12 +375,14 @@ impl FrameGlyph {
     /// Whether box rendering also owns this glyph's face-background fill.
     /// Character and stretch backgrounds have dedicated passes; an image
     /// texture covers only its margin-inset content rectangle.
+    #[must_use]
     pub fn box_requires_background_fill(&self) -> bool {
         matches!(self, FrameGlyph::Image { .. })
     }
 
     /// Owning window id for any window-attached glyph. `None` for the
     /// frame-level background and detached terminal glyphs.
+    #[must_use]
     pub fn window_id(&self) -> Option<DisplayWindowId> {
         match self {
             FrameGlyph::Char { window_id, .. }
@@ -388,6 +396,7 @@ impl FrameGlyph {
     }
 
     /// Layout row role used for z-ordering. `None` for the frame background.
+    #[must_use]
     pub fn row_role(&self) -> Option<GlyphRowRole> {
         match self {
             FrameGlyph::Char { row_role, .. }
@@ -401,6 +410,7 @@ impl FrameGlyph {
     }
 
     /// Authoritative clip rect in frame coordinates, if the glyph carries one.
+    #[must_use]
     pub fn clip_rect(&self) -> Option<Rect> {
         match self {
             FrameGlyph::Char { clip_rect, .. }
@@ -427,6 +437,7 @@ impl FrameGlyph {
     /// (which is only the cursor-cell kinds) this covers every drawn kind,
     /// including borders, scroll bars, and the frame background (whose `bounds`
     /// are its rect). Exhaustive on purpose: a new variant must declare its rect.
+    #[must_use]
     pub fn geometry(&self) -> Option<Rect> {
         match self {
             FrameGlyph::Char { x, y, width, height, .. }
@@ -442,6 +453,7 @@ impl FrameGlyph {
     }
 
     /// Face id for every inline face-bearing glyph.
+    #[must_use]
     pub fn face_id(&self) -> Option<FaceId> {
         match self {
             FrameGlyph::Char { face_id, .. }

@@ -214,7 +214,8 @@ fn a_new_name_and_a_stale_name_are_both_refused() {
 /// rule covers names only: a wrapper in an allowed file that hands a method out
 /// is that file's to answer for.
 const PAST_THE_BARRIER: &[(&str, MayCall)] = &[
-    ("collector_entries_mut", collector), ("collector_compact", collector), ("collector_prepend", collector),
+    ("collector_entries_mut", collector),
+    ("collector_compact", compactor), ("collector_prepend", compactor),
     ("hash_mut", |file| ["table.rs", "table_tests.rs", "hash.rs"].contains(&file)),
     ("collector_visit_node", char_table_collector), ("collector_visit_values", char_table_collector),
     // The collector's writes, each from where it is made.
@@ -229,8 +230,8 @@ const PAST_THE_BARRIER: &[(&str, MayCall)] = &[
     ("unlogged_entry_mut", |file| ["table.rs", "prim/leaf/strings.rs"].contains(&file)),
     // Past the value-cell funnel (`slots.rs`: `Vm::var`, `Vm::set_var`): the
     // collector's reads and rewrites.
-    ("raw_value", |file| collector(file) || file == "slots.rs"),
-    ("raw_value_mut", |file| collector(file) || file == "slots.rs"),
+    ("raw_value", |file| matches!(file, "slots.rs" | "gc/mark.rs" | "gc_mark.rs" | "gc_check.rs")),
+    ("raw_value_mut", |file| file == "gc/compact.rs" || file == "slots.rs"),
 ];
 
 /// Whether a file under `src` may call a method.
@@ -240,13 +241,17 @@ fn collector(file: &str) -> bool {
     ["table.rs", "table_tests.rs", "table_image_tests.rs", "stamps_tests.rs", "gc.rs", "gc_mark.rs", "gc_check.rs"].contains(&file)
 }
 
-/// The collector, and the char table and keymap cursor files that give it
-/// their visits: those write node contents past char_table.rs's funnel.
-fn char_table_collector(file: &str) -> bool {
-    collector(file) || file == "char_table.rs" || file == "map_keymap.rs"
+fn compactor(file: &str) -> bool {
+    ["table/compact.rs", "table_tests.rs", "table_image_tests.rs", "gc/compact.rs"].contains(&file)
 }
 
-/// Each file under `src` that names a method of PAST_THE_BARRIER it may not,
+/// The collector, and the char table and keymap cursor files that give it
+/// their visits: those write node contents past `char_table.rs`'s funnel.
+fn char_table_collector(file: &str) -> bool {
+    matches!(file, "gc/mark.rs" | "gc/compact.rs" | "gc_check.rs" | "char_table.rs" | "map_keymap.rs")
+}
+
+/// Each file under `src` that names a method of `PAST_THE_BARRIER` it may not,
 /// as `FILE: METHOD`: a call, a path to it, a reference to it or a macro's
 /// argument, any use of the identifier. A comment or a string never counts.
 fn names_past_the_barrier(sources: &[(String, String)]) -> Vec<String> {
@@ -277,6 +282,8 @@ fn a_name_past_the_barrier_is_refused() {
         file("window.rs", "fn f(vm: &mut Vm) { vm.objects.hash_mut(1); vm.conses.collector_compact(|_| {}); }"),
         file("prim/gc_leaf.rs", "fn f(vm: &mut Vm) { vm.cells.collector_entries_mut(); Table::collector_prepend(&mut vm.cells, 1, || NIL); }"),
         file("gc.rs", "fn f(vm: &mut Vm) { vm.cells.collector_entries_mut(); let g = Table::hash_mut; g(&mut vm.objects, 2); }"),
+        file("gc.rs", "fn f() { let _ = Table::collector_compact; let _ = Slot::raw_value_mut; }"),
+        file("gc/compact.rs", "fn f() { let _ = Table::collector_compact; let _ = Table::collector_entries_mut; }"),
         file("frame.rs", "fn f(vm: &mut Vm) { through!(vm.objects, hash_mut, 3); }"),
         file("hash.rs", "fn f(vm: &mut Vm) { vm.objects.hash_mut(1); } // collector_compact in a comment"),
         file("handle.rs", "fn f(vm: &mut Vm) { let collector_compact_count = 0; vm.hash_mut_ish(); let s = \"collector_prepend\"; }"),
@@ -289,6 +296,8 @@ fn a_name_past_the_barrier_is_refused() {
         "window.rs: collector_compact", "window.rs: hash_mut",
         "prim/gc_leaf.rs: collector_entries_mut", "prim/gc_leaf.rs: collector_prepend",
         "gc.rs: hash_mut",
+        "gc.rs: collector_compact", "gc.rs: raw_value_mut",
+        "gc/compact.rs: collector_entries_mut",
         "frame.rs: hash_mut",
         "gcov.rs: collector_entries_mut",
         "prim/leaf/casetab.rs: collector_visit_node", "prim/leaf/casetab.rs: collector_visit_values",

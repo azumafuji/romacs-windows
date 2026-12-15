@@ -82,6 +82,23 @@ impl View {
     }
 }
 
+/// TEXT with each run of spaces made one: BSD's od pads its columns wider
+/// than GNU's.
+fn single_spaced(text: &str) -> String {
+    text.split(' ').filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// Whether the shell's directory CWD is DIR.
+#[cfg(target_os = "linux")]
+fn same_directory(cwd: Option<&str>, dir: &str) -> bool { cwd == Some(dir) }
+
+/// Whether the shell's directory CWD is DIR, as the kernel names it:
+/// macOS's /tmp is a link to /private/tmp.
+#[cfg(target_os = "macos")]
+fn same_directory(cwd: Option<&str>, dir: &str) -> bool {
+    cwd.and_then(|cwd| std::fs::canonicalize(cwd).ok()).is_some_and(|cwd| std::fs::canonicalize(dir).is_ok_and(|dir| dir == cwd))
+}
+
 fn wait(service: &mut Service, id: u64, view: &mut View, predicate: impl Fn(&View) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -266,14 +283,14 @@ fn protocol_reports_cursor_shape_title_cwd_bell_and_osc52() {
             if batch.title.is_some() {
                 saw_title = batch.title.clone();
             }
-            if batch.cwd.as_deref() == Some("/tmp") {
+            if same_directory(batch.cwd.as_deref(), "/tmp") {
                 saw_cwd = batch.cwd.clone();
             }
         }
         if view.text.contains("V3_DONE")
             && view.state.cursor_shape == TerminalCursorShape::Beam
             && saw_title.as_deref() == Some("romacs-v3")
-            && saw_cwd.as_deref() == Some("/tmp")
+            && same_directory(saw_cwd.as_deref(), "/tmp")
             && saw_clip.as_deref() == Some("hello")
             && saw_bell >= 1
         {
@@ -301,7 +318,7 @@ fn real_raw_input_and_bounded_close() {
     wait(&mut service, id, &mut view, |v| v.text.contains("RAW_READY\n"));
     service.send(id, &[0, 3, 255]).unwrap();
     wait(&mut service, id, &mut view, |v| !v.state.running);
-    assert!(view.text.contains("00 03 ff"), "{}", view.text);
+    assert!(single_spaced(&view.text).contains("00 03 ff"), "{}", view.text);
     service.close(id).unwrap();
 
     let id = service.create("/bin/sh", "/", 32, 5).unwrap();
@@ -318,13 +335,12 @@ fn real_raw_input_and_bounded_close() {
     let start = Instant::now();
     service.close(id).unwrap();
     assert!(start.elapsed() < Duration::from_millis(500));
-    #[cfg(target_os = "linux")]
-    {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while std::path::Path::new(&format!("/proc/{pid}")).exists() {
-            assert!(Instant::now() < deadline, "closed shell {pid} was not reaped");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+    // A null signal reaches a process until it is reaped, a zombie too.
+    let shell = rustix::process::Pid::from_raw(pid.try_into().unwrap()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while rustix::process::test_kill_process(shell).is_ok() {
+        assert!(Instant::now() < deadline, "closed shell {pid} was not reaped");
+        std::thread::sleep(Duration::from_millis(10));
     }
     assert!(service.close(id).is_err());
 }
@@ -347,9 +363,9 @@ fn real_queries_reply_without_term_callback_deadlock() {
     let mut view = View::new();
     service.send(id, b"stty raw -echo; printf 'QUERY_READY\\r\\n'; printf '\\033[18t'; dd bs=1 count=9 2>/dev/null | od -An -tx1; printf '\\033]4;1;rgb:12/34/56\\007\\033]4;1;?\\007'; dd bs=1 count=25 2>/dev/null | od -An -tx1; stty sane; exit\n").unwrap();
     wait(&mut service, id, &mut view, |v| !v.state.running);
-    assert!(view.text.contains("1b 5b 38 3b 38 3b 34 30 74"), "{}", view.text);
-    assert!(view.text.contains("1b 5d 34 3b 31 3b 72 67 62 3a 31 32 31 32 2f 33"), "{}", view.text);
-    assert!(view.text.contains("34 33 34 2f 35 36 35 36 07"), "{}", view.text);
+    assert!(single_spaced(&view.text).contains("1b 5b 38 3b 38 3b 34 30 74"), "{}", view.text);
+    assert!(single_spaced(&view.text).contains("1b 5d 34 3b 31 3b 72 67 62 3a 31 32 31 32 2f 33"), "{}", view.text);
+    assert!(single_spaced(&view.text).contains("34 33 34 2f 35 36 35 36 07"), "{}", view.text);
     service.close(id).unwrap();
 }
 
@@ -446,12 +462,12 @@ fn terminal_tab_cells_and_soft_wrap_project_cleanly() {
     let id = service.create("/bin/sh", "/", 8, 4).unwrap();
     let mut view = View::new();
     service
-        .send(id, "stty -echo; printf '\\033[2J\\033[Habc界éXYZ\\r\\nHARD\\033[4;7H'; sleep 30\n".as_bytes())
+        .send(id, "stty -echo; printf '\\033[2J\\033[Habc界e\u{301}XYZ\\r\\nHARD\\033[4;7H'; sleep 30\n".as_bytes())
         .unwrap();
     wait(&mut service, id, &mut view, |v| {
-        v.text.get(v.screen_start_byte..).is_some_and(|s| s.starts_with("abc界éXYZ\nHARD\n")) && v.cursor_byte >= 10
+        v.text.get(v.screen_start_byte..).is_some_and(|s| s.starts_with("abc界e\u{301}XYZ\nHARD\n")) && v.cursor_byte >= 10
     });
-    assert!(!view.text.contains("abc界é\nXYZ"));
+    assert!(!view.text.contains("abc界e\u{301}\nXYZ"));
     assert_eq!(view.text[view.cursor_byte..].chars().next(), None);
     assert!(view.text.ends_with("\n      "));
     service.close(id).unwrap();
@@ -478,10 +494,8 @@ fn a_helper_runs_its_shell_on_the_pty_its_spawner_made() {
     let mut view = View::new();
     service.send(id, b"tty; echo TTY-DONE\n").unwrap();
     wait(&mut service, id, &mut view, |v| v.text.lines().any(|l| l == "TTY-DONE"));
-    let mut number: libc::c_uint = 0;
-    // SAFETY: TIOCGPTN writes the pty number into the int it is given.
-    assert_eq!(unsafe { libc::ioctl(std::os::fd::AsRawFd::as_raw_fd(&kept), libc::TIOCGPTN, &raw mut number) }, 0);
-    assert!(view.text.lines().any(|l| l == format!("/dev/pts/{number}")), "shell on wrong pty:\n{}", view.text);
+    let name = rustix::pty::ptsname(&kept, Vec::new()).unwrap();
+    assert!(view.text.lines().any(|l| l.as_bytes() == name.to_bytes()), "shell on wrong pty:\n{}", view.text);
     service.close(id).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     while !spawn::wait(&child.pidfd).is_some_and(spawn::Status::ended) {
@@ -653,155 +667,40 @@ fn stale_screen_generation_input_is_dropped_by_helper() {
     service.close(session).unwrap();
 }
 
+#[path = "terminal_service/helper.rs"]
+mod helper;
+
 #[test]
 fn direct_helper_pty_writer_drops_stale_input_gen_bypassing_service() {
-    use romacs_keeper::spawn::{self, End, Spec};
-    use romacs_record::{Decoder, Hello, channel, record};
-    use romacs_vm_gui::terminal::proto;
-    use std::io::Write;
-    use std::os::fd::AsFd;
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::net::UnixStream;
+    use romacs_vm_gui::terminal::proto::kind;
 
-    let binary = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("romacs-vm-gui");
-    let spec = Spec {
-        argv: vec![
-            binary.as_os_str().as_bytes().to_vec(),
-            b"--terminal-helper".to_vec(),
-            b"/bin/sh".to_vec(),
-        ],
-        env: vec![b"PATH=/usr/bin:/bin".to_vec()],
-        cwd: b"/tmp".to_vec(),
-        umask: 0o022,
-        setsid: true,
-        fds: vec![(0, End::Null), (1, End::Null), (2, End::Null), (3, End::Socket)],
-        ..Spec::default()
-    };
-    let mut child = spawn::spawn(&spec).unwrap();
-    let our_ctrl = UnixStream::from(child.fds.remove(0));
-
-    let (mut talk, helper_end) = UnixStream::pair().unwrap();
-    channel::send_all(&our_ctrl, b"c", &[helper_end.as_fd()]).unwrap();
-    drop(helper_end);
-
-    let send_rec = |stream: &mut UnixStream, kind: u16, payload: &[u8]| {
-        let mut buf = Vec::new();
-        record::encode(0, proto::CLASS, kind, payload, &mut buf);
-        stream.write_all(&buf).unwrap();
-    };
-    let mut wire = Vec::new();
-    Hello { epoch: 0, pid: std::process::id(), classes: vec![proto::session_class()] }
-        .record()
-        .encode_into(&mut wire);
-    talk.write_all(&wire).unwrap();
-    talk.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-
-    let mut decoder = Decoder::default();
-    let mut buf = [0u8; 8192];
-    let mut read_next = |stream: &UnixStream, decoder: &mut Decoder| -> record::Record {
-        loop {
-            if let Some(rec) = decoder.pop().unwrap() {
-                return rec;
-            }
-            let n = channel::receive(stream, &mut buf, &mut Vec::new()).unwrap();
-            assert!(n > 0, "helper closed unexpectedly");
-            decoder.push(&buf[..n]);
-        }
-    };
-    let hello = read_next(&talk, &mut decoder);
-    assert!(Hello::read(&hello).is_ok());
-
-    // OPEN 80x24.
-    let mut open = Vec::new();
-    open.extend_from_slice(&80u16.to_le_bytes());
-    open.extend_from_slice(&24u16.to_le_bytes());
-    send_rec(&mut talk, proto::kind::OPEN, &open);
-
-    // Switch into alternate screen and wait for helper DAMAGE with screen_gen >= 1.
-    send_rec(&mut talk, proto::kind::INPUT, b"printf '\\033[?1049h'\n");
-    let mut current_gen = 0u64;
-    let mut parts = Vec::new();
+    let mut helper = helper::Helper::open(80, 24);
+    helper.send(kind::INPUT, b"printf '\\033[?1049h'\n");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        let rec = read_next(&talk, &mut decoder);
-        if rec.kind == proto::kind::PART {
-            parts.extend_from_slice(&rec.payload);
-        } else if rec.kind == proto::kind::DAMAGE {
-            parts.extend_from_slice(&rec.payload);
-            let mut incoming = proto::Incoming::start(&std::mem::take(&mut parts)).unwrap();
-            loop {
-                let next = read_next(&talk, &mut decoder);
-                if next.kind == proto::kind::ROWS {
-                    incoming.push(&next.payload).unwrap();
-                } else if next.kind == proto::kind::COMMIT {
-                    break;
-                }
-            }
-            let damage = incoming.finish().unwrap();
-            send_rec(&mut talk, proto::kind::ACK, &damage.state.revision.to_le_bytes());
-            if damage.state.screen_gen >= 1 {
-                current_gen = damage.state.screen_gen;
-                break;
-            }
-        }
+    let mut current_gen = 0;
+    while let Some(damage) = helper.damage(deadline) {
+        current_gen = damage.state.screen_gen;
+        if current_gen >= 1 { break; }
     }
     assert!(current_gen >= 1, "expected alternate screen_gen >= 1");
 
-    // Send raw INPUT_GEN with stale gen 0 directly to helper (bypassing Service),
-    // followed by fresh gen `current_gen`.
-    let mut stale = Vec::new();
-    stale.extend_from_slice(&0u64.to_le_bytes());
-    stale.extend_from_slice(b"printf 'STALE-%s\\n' LEAKED\n");
-    send_rec(&mut talk, proto::kind::INPUT_GEN, &stale);
-
-    let mut fresh = Vec::new();
-    fresh.extend_from_slice(&current_gen.to_le_bytes());
-    fresh.extend_from_slice(b"printf 'FRESH-%s\\n' ARRIVED\n");
-    send_rec(&mut talk, proto::kind::INPUT_GEN, &fresh);
+    helper.input(0, b"printf 'STALE-%s\\n' LEAKED\n");
+    helper.input(current_gen, b"printf 'FRESH-%s\\n' ARRIVED\n");
 
     let mut seen = String::new();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        let rec = read_next(&talk, &mut decoder);
-        if rec.kind == proto::kind::PART {
-            parts.extend_from_slice(&rec.payload);
-        } else if rec.kind == proto::kind::DAMAGE {
-            parts.extend_from_slice(&rec.payload);
-            let mut incoming = proto::Incoming::start(&std::mem::take(&mut parts)).unwrap();
-            loop {
-                let next = read_next(&talk, &mut decoder);
-                if next.kind == proto::kind::ROWS {
-                    incoming.push(&next.payload).unwrap();
-                } else if next.kind == proto::kind::COMMIT {
-                    break;
-                }
-            }
-            let damage = incoming.finish().unwrap();
-            for grid in &damage.grids {
-                for (_, row) in &grid.rows {
-                    for cell in row {
-                        seen.push(cell.c);
-                    }
-                    seen.push('\n');
-                }
-            }
-            send_rec(&mut talk, proto::kind::ACK, &damage.state.revision.to_le_bytes());
-            if seen.contains("FRESH-ARRIVED") {
-                break;
+    while let Some(damage) = helper.damage(deadline) {
+        for grid in &damage.grids {
+            for (_, row) in &grid.rows {
+                seen.extend(row.iter().map(|cell| cell.c));
+                seen.push('\n');
             }
         }
+        if seen.contains("FRESH-ARRIVED") { break; }
     }
     assert!(seen.contains("FRESH-ARRIVED"), "fresh INPUT_GEN did not reach PTY: {seen:?}");
     assert!(!seen.contains("STALE-LEAKED"), "stale INPUT_GEN leaked through helper PTY writer: {seen:?}");
-
-    send_rec(&mut talk, proto::kind::CLOSE, &[]);
-    let _ = spawn::signal(&child.pidfd, Some(child.pid), libc::SIGTERM);
+    helper.send(kind::CLOSE, &[]);
 }
 
 #[test]

@@ -1,11 +1,10 @@
 use romacs_vm::Vm;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+include!("support/eval_signal.rs");
 
-fn eval(vm: &mut Vm, text: &str) -> String {
-    vm.eval_source(text)
-        .map(|v| v.display().unwrap())
-        .unwrap_or_else(|e| format!("ERROR {e}"))
+fn eval(vm: &mut Vm, source: &str) -> String {
+    eval_signal(vm, source, "ERROR")
 }
 fn q(p: &Path) -> String {
     serde_json::to_string(p.to_str().unwrap()).unwrap()
@@ -71,9 +70,11 @@ fn filesave_writable_and_modes() {
     );
     assert_eq!(eval(&mut vm, &format!("(file-modes {})", q(&file))), "416");
     assert_eq!(eval(&mut vm, &format!("(file-modes {})", q(&link))), "416");
+    // The link's own mode: 0777 on Linux; macOS gives a link the umask's.
+    let link_mode = std::os::unix::fs::PermissionsExt::mode(&std::fs::symlink_metadata(&link).unwrap().permissions()) & 0o7777;
     assert_eq!(
         eval(&mut vm, &format!("(file-modes {} 'anything)", q(&link))),
-        "511",
+        link_mode.to_string(),
         "NOFOLLOW_ANY_NON_NIL"
     );
     assert_eq!(
@@ -97,7 +98,8 @@ fn filesave_writable_and_modes() {
                 q(&link)
             )
         ),
-        "file-error",
+        // Linux refuses to change a link's own mode; macOS changes it.
+        if cfg!(target_os = "macos") { "nil" } else { "file-error" },
         "NOFOLLOW_SYMLINK_CHMOD_REFUSES"
     );
     assert_eq!(std::fs::metadata(&file).unwrap().mode() & 0o7777, 0o600);

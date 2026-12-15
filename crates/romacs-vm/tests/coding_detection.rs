@@ -1,18 +1,19 @@
-//! coding.c detect_coding for `insert-file-contents' without a coding
+//! coding.c `detect_coding` for `insert-file-contents` without a coding
 //! system: the ISO-2022, UTF-8, UTF-16, charset, Shift-JIS, Big5 and
 //! emacs-mule detectors and the priority walk, compared with pinned GNU
 //! live. A full case compares the decision, the decoded characters and the
-//! `charset' property; a decision case, for a coding type Romacs has no
+//! `charset` property; a decision case, for a coding type Romacs has no
 //! decoder for (ISO-2022, emacs-mule), compares only the base coding system
 //! the walk chose, which Romacs's refusal names (GNU settles its EOL variant
 //! while decoding).
 use romacs_vm::Vm;
 use std::path::PathBuf;
+include!("support/eval.rs");
 #[path = "support/gnu_ert_vm.rs"]
 mod gnu_ert_vm;
 
-const FULL: &str = r##"(with-temp-buffer (PRIORITY (insert-file-contents FILE)) (list last-coding-system-used (append (buffer-string) nil) (get-text-property 1 'charset)))"##;
-const DECISION: &str = r##"(with-temp-buffer (condition-case e (PRIORITY (insert-file-contents FILE) (coding-system-base last-coding-system-used)) (error (if (string-match "decoding with \\([^ ]+\\) is unsupported" (cadr e)) (coding-system-base (intern (match-string 1 (cadr e)))) e))))"##;
+const FULL: &str = r"(with-temp-buffer (PRIORITY (insert-file-contents FILE)) (list last-coding-system-used (append (buffer-string) nil) (get-text-property 1 'charset)))";
+const DECISION: &str = r#"(with-temp-buffer (condition-case e (PRIORITY (insert-file-contents FILE) (coding-system-base last-coding-system-used)) (error (if (string-match "decoding with \\([^ ]+\\) is unsupported" (cadr e)) (coding-system-base (intern (match-string 1 (cadr e)))) e))))"#;
 
 // An undecided system whose attribute inhibits ISO escape detection, and
 // a read through it with iso-2022-8bit-ss2 first in the priority.
@@ -29,7 +30,7 @@ fn oracle(expression: &str) -> String {
 }
 
 fn romacs(vm: &mut Vm, expression: &str) -> String {
-    match vm.eval_source(&format!("(prin1-to-string {expression})")).and_then(|v| v.display()) {
+    match eval_display(vm, &format!("(prin1-to-string {expression})")) {
         Ok(text) => text,
         Err(error) => format!("VM error: {error}"),
     }

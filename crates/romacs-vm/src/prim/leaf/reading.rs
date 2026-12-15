@@ -4,19 +4,20 @@ use super::{Fault, Form, Leaf, Value, data};
 impl Leaf<'_> {
     /// `read-from-string`'s START and END over STRING, as character indexes.
     pub(crate) fn read_range(&mut self, string: Value, start: Value, end: Value) -> std::result::Result<(usize, usize), Fault> {
-        let len = self.vm.str_view(string).ok_or_else(|| Fault::Wrong("stringp", string))?.len() as i64;
+        let (chars, _) = self.string_shape(string)?;
+        let len = crate::coordinates::text_count(chars);
         let index = |v: Value, default| {
             if v == Value::NIL { Ok(default) }
-            else { v.as_integer().map_err(|_| Fault::Wrong("integerp", v)) }
+            else { v.integer_value().ok_or_else(|| Fault::Wrong("integerp", v)) }
         };
+        // Both argument types are checked before either range.
         let a = index(start, 0)?;
         let b = index(end, len)?;
-        let a = if a < 0 { len + a } else { a };
-        let b = if b < 0 { len + b } else { b };
-        if a < 0 || b < a || b > len {
-            return Err(Fault::Range3(string, start, end));
+        let offset = |n: i64| usize::try_from(if n < 0 { len + n } else { n });
+        match (offset(a), offset(b)) {
+            (Ok(a), Ok(b)) if a <= b && b <= chars => Ok((a, b)),
+            _ => Err(Fault::Range3(string, start, end)),
         }
-        Ok((a as usize, b as usize))
     }
     /// What `read-from-string` returns for READ, begun at character
     /// START: (OBJECT . POSITION).
@@ -26,7 +27,7 @@ impl Leaf<'_> {
             else if message.starts_with("end-of-file") { Fault::EndOfFile }
             else { Fault::ReadSyntax(message) }
         })?.map(|(value, _, end)| (value, end)).ok_or_else(|| Fault::EndOfFile)?;
-        let position = Value::integer((start + end) as i64).map_err(Fault::Error)?;
+        let position = Value::integer(start + end).map_err(Fault::Error)?;
         Ok(self.cons(value, position))
     }
     /// `read-from-string' with no permission, so calling no Lisp: no

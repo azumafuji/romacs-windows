@@ -1,6 +1,7 @@
 //! A table's colours, allocation, sweeps, generations and cards, tested
 //! apart from the table (`super`).
 use super::*;
+use super::barrier::LOG_GIVES_UP;
 
 /// The table for a full's mark, as these tests use it.
 pub(super) fn raw_of<T>(t: &mut Table<T>) -> RawTable<T> {
@@ -26,7 +27,7 @@ fn sweep_in<T>(raw: &RawTable<T>, range: std::ops::Range<usize>, quarantine: boo
 }
 /// A compaction after the mark standing, of a table with no image entry.
 fn compact<T>(t: &mut Table<T>, keep: impl FnMut(&mut T)) {
-    let (map, _) = t.compaction_map(0);
+    let map = t.compaction_map(0);
     t.collector_compact(&map, keep);
 }
 fn table(n: u64) -> Table<u64> {
@@ -159,12 +160,17 @@ fn compaction_keeps_the_marked_in_order_and_leaves_the_table_dense() {
     for i in [2, 5, 7] {
         t.mark(i);
     }
-    compact(&mut t, |entry| *entry += 100);
+    let moves = t.compaction_map(2);
+    assert_eq!(moves.padding, 2);
+    assert_eq!(moves.destination(1), None);
+    assert_eq!([2, 5, 7].map(|i| moves.destination(i)), [Some(2), Some(3), Some(4)]);
+    t.collector_compact(&moves, |entry| *entry += 100);
     assert_eq!(t.entries, [102, 105, 107]);
     assert_eq!((t.unused(), t.live()), (0, 3));
-    t.collector_prepend(2, || 0);
+    t.collector_prepend(moves.padding, || 0);
     assert_eq!(t.entries, [0, 0, 102, 105, 107]);
     assert_eq!(t.alloc(1), 5, "dense: the end");
+    assert_eq!(t.compaction_map(2).padding, 0, "no padding without survivors");
 }
 
 fn conses(n: usize) -> Table<(Value, Value)> {
@@ -639,7 +645,7 @@ fn compaction_leaves_every_entry_old() {
 }
 
 /// Growth past the threshold keeps its storage: nothing copies, however
-/// long the table gets, and `capacity' says what was touched.
+/// long the table gets, and `capacity` says what was touched.
 #[test]
 fn a_large_table_does_not_move_to_grow() {
     let mut t: Table<u64> = Table::default();
@@ -702,4 +708,61 @@ fn a_changed_table_is_not_held() {
     let swept = sweep_whole(&raw, false, |_, _| {});
     t.swept(swept, false, &t.whole());
     assert!(!raw.holds(&t), "swept with every entry kept");
+}
+
+#[test]
+fn compaction_moves_syntax_watches_but_drops_collection_scoped_indexes() {
+    let syntax = crate::list_index::Kind::Syntax as usize;
+    let features = crate::list_index::Kind::Features as usize;
+    let mut t = conses(10);
+    for old in [1, 3, 5, 6, 9] { t.mark(old); }
+    for old in [0, 1, 3, 4, 6, 8] { t.watch.watch(old, syntax); }
+    for old in [1, 5, 9] { t.watch.watch(old, features); }
+    let map = t.compaction_map(2);
+    t.collector_compact(&map, |_| {});
+    t.collector_prepend(map.padding, || (Value::NIL, Value::NIL));
+    assert_eq!(t.len(), 7);
+    for (i, stores) in [0, 0, 1, 2, 2, 3, 3].into_iter().enumerate() {
+        t.set_car(i, Value::TRUE);
+        assert_eq!(t.watch.stores(syntax), stores, "slot {i}");
+        assert_eq!(t.watch.stores(features), 0, "slot {i}");
+    }
+}
+
+#[test]
+fn padded_compaction_and_slot_reuse_keep_syntax_watches_exact() {
+    let syntax = crate::list_index::Kind::Syntax as usize;
+    let mut t = conses(6);
+    // Watch entry 4 for Syntax; keep entries 1 and 4 live with pads = 3.
+    t.watch.watch(4, syntax);
+    t.mark(1);
+    t.mark(4);
+    let map = t.compaction_map(3);
+    assert_eq!(map.padding, 3);
+    assert_eq!(map.destination(4), Some(4)); // dense index 1 + pads 3 = 4
+    t.collector_compact(&map, |_| {});
+    t.collector_prepend(map.padding, || (Value::NIL, Value::NIL));
+    assert_eq!(t.watch.stores(syntax), 0);
+    // Writing to another slot does not count; writing to padded destination 4 counts.
+    t.set_car(3, Value::TRUE);
+    assert_eq!(t.watch.stores(syntax), 0);
+    t.set_car(4, Value::TRUE);
+    assert_eq!(t.watch.stores(syntax), 1);
+
+    // Sweeping entry 2 and 5 clears dead syntax watches on slot reuse and tail cut.
+    let mut t2 = conses(6);
+    t2.watch.watch(2, syntax);
+    t2.watch.watch(5, syntax);
+    let raw = raw_of(&mut t2);
+    for i in [0, 1, 3, 4] { assert!(raw.claim(i)); }
+    let swept = sweep_whole(&raw, false, |_, entry| *entry = (Value::NIL, Value::NIL));
+    t2.swept(swept, false, &t2.whole());
+    let reused = t2.alloc((Value::NIL, Value::NIL));
+    assert_eq!(reused, 2);
+    t2.set_car(reused, Value::TRUE);
+    assert_eq!(t2.watch.stores(syntax), 0, "reused slot must not retain dead syntax watch");
+    let pushed = t2.push((Value::NIL, Value::NIL));
+    assert_eq!(pushed, 5);
+    t2.set_car(pushed, Value::TRUE);
+    assert_eq!(t2.watch.stores(syntax), 0, "truncated tail slot must not retain dead syntax watch");
 }

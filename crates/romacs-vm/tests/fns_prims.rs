@@ -1,10 +1,8 @@
 use romacs_vm::Vm;
+include!("support/eval_signal.rs");
 
 fn shown(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(v) => v.display().unwrap(),
-        Err(e) => format!("ERROR: {e}"),
-    }
+    eval_signal(vm, source, "ERROR:")
 }
 
 #[test]

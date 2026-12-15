@@ -6,9 +6,10 @@
 //! Known difference: a failed zlib-decompress-region leaves no undo entry
 //! where GNU's unwind records a zero-length insertion and deletion at END.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (let ((m (memory-info))) (list (length m) (mapcar #'natnump m) (>= (nth 0 m) (nth 1 m))))
 (let ((file-name-handler-alist (list (cons "\\`/fake:" (lambda (op &rest args) (list op args 'handled))))) (default-directory "/fake:host:/")) (memory-info))
 (list (length (load-average)) (mapcar #'integerp (load-average)) (mapcar #'floatp (load-average t)))
@@ -61,7 +62,7 @@ const CASES: &str = r###"
 (with-temp-buffer (set-buffer-multibyte nil) (insert "ABgarbageCD") (goto-char 4) (set (make-local-variable 'before-change-functions) (list (lambda (&rest _) (goto-char 6) (error "early")))) (list (condition-case e (zlib-decompress-region 3 10) (error e)) (point)))
 (list (with-temp-buffer (insert "x") (condition-case e (zlib-decompress-region 1 2) (error e))) (with-temp-buffer (set-buffer-multibyte nil) (insert "x") (condition-case e (zlib-decompress-region 1 5) (error e))))
 (let ((p (make-pipe-process :name "t4"))) (unwind-protect (list (condition-case e (set-process-thread p 3) (error e)) (condition-case e (set-process-thread p 'a) (error e)) (condition-case e (set-process-thread 3 nil) (error e)) (condition-case e (process-thread 3) (error e)) (condition-case e (process-thread "t4") (error e)) (condition-case e (set-process-thread "t4" nil) (error e))) (delete-process p)))
-"###;
+"#;
 
 #[test]
 fn missing_builtins_match_pinned_gnu() {
@@ -75,7 +76,7 @@ fn missing_builtins_match_pinned_gnu() {
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             let text = |codes: &str| codes.trim_matches(|c| c == '(' || c == ')').split_whitespace()
                 .filter_map(|n| n.parse::<u32>().ok().and_then(char::from_u32)).collect::<String>();
@@ -86,7 +87,7 @@ fn missing_builtins_match_pinned_gnu() {
 }
 
 /// A build without threads: every process's thread is nil, the only one
-/// `set-process-thread' takes, where GNU's is the main thread.
+/// `set-process-thread` takes, where GNU's is the main thread.
 #[test]
 fn a_process_has_no_thread() {
     let mut vm = Vm::new();

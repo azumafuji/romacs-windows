@@ -88,6 +88,39 @@ fn shared_acyclic_structure_is_not_a_cycle() {
 }
 
 #[test]
+fn nested_dotted_lists_obey_the_same_graph_and_reader_limit() {
+    let mut heap = Heap::default();
+    let tail = heap.atom(Datum::symbol("tail"));
+    let mut node = heap.atom(Datum::symbol("head"));
+    let mut text = "head".to_owned();
+    for _ in 0..romacs_face::datum::MAX_DEPTH {
+        node = heap.cons(node, tail);
+        text = format!("({text} . tail)");
+    }
+    let graph = Datum::from_graph(&heap, node).unwrap();
+    assert_eq!(graph, Datum::parse(&text).unwrap());
+    assert_eq!(graph.to_lisp(), text);
+    let too_deep = heap.list(&[node]);
+    assert_eq!(Datum::from_graph(&heap, too_deep), Err(DatumError::TooDeep));
+    assert_eq!(Datum::parse(&format!("'{text}")), Err(DatumError::TooDeep));
+}
+
+#[test]
+fn printed_dots_require_one_tail_and_splice_lists() {
+    assert_eq!(d("(a . (b . c))"), d("(a b . c)"));
+    assert_eq!(d("(a . (b . nil))"), d("(a b)"));
+    assert_eq!(d("(a . 'b)"), d("(a quote b)"));
+    for (text, offset, message) in [
+        ("(. a)", 2, "misplaced dot"),
+        ("(a . .)", 6, "misplaced dot"),
+        ("(a .)", 5, "dot without tail"),
+        ("(a . b c)", 8, "element after tail"),
+    ] {
+        assert_eq!(Datum::parse(text), Err(DatumError::Syntax(offset, message)));
+    }
+}
+
+#[test]
 fn deep_and_long_structure_is_bounded_without_recursion() {
     let result = on_small_stack(|| {
         let mut h = Heap::default();

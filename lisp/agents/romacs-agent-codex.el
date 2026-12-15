@@ -23,15 +23,9 @@
 (require 'romacs-agent-driver)
 (require 'romacs-agent-codex-history)
 (require 'romacs-agent-codex-models)
+(require 'romacs-agent-codex-title)
 (require 'romacs-agent-codex-tools)
 (require 'romacs-agent-glyphs)
-
-(defcustom romacs-agent-codex-program "codex"
-  "The Codex CLI executable.
-When left at the bare \"codex\" name, Romacs prefers Codex's auto-updated
-managed binary under `<codex-home>/packages/app-server-daemon/current/bin/codex'
-when executable; set an explicit path to pin a specific binary."
-  :type 'string :group 'romacs-agent)
 
 (defcustom romacs-agent-codex-service-tier nil
   "The service tier Codex's turns run on, or nil to leave it to Codex.
@@ -133,7 +127,7 @@ fork of the one its options' :fork names, else a new one."
   (let ((thread (romacs-agent-harness-session session))
         (fork (plist-get (romacs-agent-options session) :fork))
         (params (romacs-mcp--object "cwd" (romacs-agent-cwd session)
-                                    "developerInstructions" (romacs-agent--instructions session))))
+                                    "developerInstructions" (romacs-agent--codex-instructions session))))
     (when-let* ((model (plist-get (romacs-agent-options session) :model))) (puthash "model" model params))
     (if (or thread fork)
         (progn (puthash "threadId" (or thread fork) params)
@@ -335,7 +329,7 @@ steers): each (TEXT IMAGES), oldest first."
     (or (when-let* ((owed (romacs-agent--codex-owed-now session)))
           (romacs-agent--codex-owed-line session owed))
         (pcase (romacs-agent--codex-startup-action state)
-          (:ready :ready)
+          (:ready (or (romacs-agent--codex-title-next session state) :ready))
           (:initialize (romacs-agent--codex-initialize (romacs-agent-request-id session)))
           (:initialized (romacs-mcp--object "method" "initialized"))
           (:thread (romacs-agent--codex-thread session (romacs-agent-request-id session)))))))
@@ -384,9 +378,13 @@ message again: its text and record (another session's) the steer's."
         (state (plist-get context :state)))
     (cond
      ((member method '("turn/start" "turn/steer")) (romacs-agent--codex-message state object))
+     ((equal method "thread/sample")
+      (romacs-agent--codex-title-state (list 'pending id (gethash "expectedTurnId" (gethash "params" object)))))
+     ((equal method "thread/name/set") (romacs-agent--codex-title-state nil))
      ((member method '("initialize" "initialized" "thread/start" "thread/resume" "thread/fork"))
       (list (list :type 'handshake
                   :state (append (list :sent (if (string-prefix-p "thread/" method) "thread" method))
+                                 (and (equal method "thread/start") (plist-get state :experimental) '(:naming new))
                                  (and (equal method "initialize")
                                       (eq (gethash "experimentalApi" (gethash "capabilities" (gethash "params" object))) t)
                                       (list :experimental t))))))
@@ -465,6 +463,9 @@ MODE, when non-nil, is the session's configured `:mode' override."
              ((member (gethash "id" (gethash "turn" result)) (plist-get state :ended))
               nil)
              (t (list (list :type 'handshake :state (list :turn (gethash "id" (gethash "turn" result))))))))
+      ("thread/sample" (romacs-agent--codex-title-answer state id result error))
+      ("thread/read" (and (hash-table-p result) (romacs-agent--codex-title-events result)))
+      ("thread/name/set" nil)
       ("turn/steer" (romacs-agent--codex-steered state id error))
       ;; An interrupt that found the turn over has nothing to say.
       ("turn/interrupt" nil)
@@ -669,6 +670,9 @@ not a model's own."
     (pcase method
       ("turn/started" (romacs-agent--codex-turn-started-events state params))
       ("turn/completed" (romacs-agent--codex-turn-completed-events state (plist-get context :reply) params))
+      ((and "item/completed" (guard (and (eq (plist-get state :naming) 'new)
+                                         (equal (gethash "type" (gethash "item" params)) "userMessage"))))
+       (romacs-agent--codex-title-state (list 'sample (gethash "turnId" params))))
       ((or "item/started" "item/completed")
        (romacs-agent--codex-item-events context (gethash "item" params) (equal method "item/completed")))
       ("item/agentMessage/delta"
@@ -683,11 +687,7 @@ not a model's own."
       ("turn/plan/updated" (list (list :type 'status :text (romacs-agent--codex-plan params (plist-get context :marks)))))
       ("account/rateLimits/updated" (romacs-agent--codex-rate-limits-events params))
       ("thread/tokenUsage/updated" (romacs-agent--codex-token-usage-events state params))
-      ((or "thread/name/updated" "thread/started")
-       (let* ((thread (romacs-agent--value (gethash "thread" params)))
-              (name (or (romacs-agent--value (gethash "threadName" params))
-                        (and (hash-table-p thread) (romacs-agent--value (gethash "name" thread))))))
-         (and (stringp name) (list (list :type 'title :title name)))))
+      ((or "thread/name/updated" "thread/started") (romacs-agent--codex-title-events params))
       ("error"
        (let ((text (romacs-agent--codex-error params)))
          (if (eq (gethash "willRetry" params) t) (list (list :type 'status :text (format "Retrying: %s" text)))
@@ -704,8 +704,8 @@ not a model's own."
       ((or "thread/status/changed" "thread/readState/changed" "item/reasoning/summaryPartAdded"
            "mcpServer/startupStatus/updated" "remoteControl/status/changed" "skills/changed" "turn/diff/updated"
            "item/fileChange/outputDelta" "item/fileChange/patchUpdated" "item/reasoning/textDelta" "item/plan/delta"
-           "hook/started" "hook/completed" "turn/moderationMetadata")
-       nil)
+           "hook/started" "hook/completed" "turn/moderationMetadata") nil)
+      ((and "item/commandExecution/terminalInteraction" (guard (equal (gethash "stdin" params) ""))) nil)
       ((pred (string-prefix-p "account/")) nil)
       (_ (list (list :type 'unknown :raw params :method method))))))
 

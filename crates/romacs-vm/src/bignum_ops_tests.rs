@@ -4,17 +4,17 @@ use super::*;
 fn exact_small_quotient_matches_full_division() {
     for shift in [64u32, 65, 100, 127, 128, 129, 250, 1000] {
         let d_big = (BigInt::from(1) << shift) + BigInt::from(0x1234_5678_9abc_def1u64);
-        let d = Bignum::from_bigint(d_big.clone());
+        let d = Bignum::from_bigint(&d_big);
         for q in [0u64, 1, 2, 3, 9, 10, 42, 1000, (1u64 << 58) + 7] {
             let base = &d_big * q;
             for delta in [0u64, 1, 2, 7] {
-                let u = Bignum::from_bigint(&base + delta);
+                let u = Bignum::from_bigint(&(&base + delta));
                 if let Some((got, non_zero)) = try_exact_small_quotient(&u, &d) {
                     assert_eq!(got, q, "shift={shift} q={q} delta={delta}");
                     assert_eq!(non_zero, delta != 0);
                 }
                 if q > 0 && delta > 0 {
-                    let u_below = Bignum::from_bigint(&base - delta);
+                    let u_below = Bignum::from_bigint(&(&base - delta));
                     if let Some((got, non_zero)) = try_exact_small_quotient(&u_below, &d) {
                         assert_eq!(got, q - 1, "below shift={shift} q={q} delta={delta}");
                         assert!(non_zero);
@@ -49,7 +49,7 @@ fn bignum_to_f64_matches_decimal_roundtrip() {
     ];
     for n in cases {
         let expected: f64 = n.to_string().parse().unwrap();
-        let bn = Bignum::from_bigint(n.clone());
+        let bn = Bignum::from_bigint(&n);
         let got = bignum_to_f64(&bn);
         assert_eq!(got.to_bits(), expected.to_bits(), "mismatch for {n}");
     }
@@ -76,7 +76,7 @@ fn int_float_cmp_matches_reference() {
         BigInt::from(1) << 1024u32, -(BigInt::from(1) << 1024u32),
     ];
     for i in &ints {
-        let bn = Bignum::from_bigint(i.clone());
+        let bn = Bignum::from_bigint(i);
         for &f in &floats {
             let expected = if f.is_nan() {
                 None
@@ -103,9 +103,9 @@ fn limb_add_sub_mul_match_bigint() {
         -((BigInt::from(1) << 192u32) + BigInt::from(17u64)),
     ];
     for a in &vals {
-        let ba = Bignum::from_bigint(a.clone());
+        let ba = Bignum::from_bigint(a);
         for b in &vals {
-            let bb = Bignum::from_bigint(b.clone());
+            let bb = Bignum::from_bigint(b);
             for (op, expected) in [
                 (crate::numbers::op::ADD, a + b),
                 (crate::numbers::op::SUB, a - b),

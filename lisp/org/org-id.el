@@ -668,13 +668,26 @@ If SILENT is non-nil, messages are suppressed."
 (defun org-id-hash-to-alist (hash)
   "Turn an org-id HASH into an alist.
 This is to be able to write it to a file."
-  (let (res x)
-    (maphash
-     (lambda (k v)
-       (if (setq x (assoc v res))
-	   (setcdr x (cons k (cdr x)))
-	 (push (list v k) res)))
-     hash)
+  (let ((count (hash-table-count hash))
+        res)
+    (if (<= count 8)
+        (let (x)
+          (maphash
+           (lambda (k v)
+             (if (setq x (assoc v res))
+                 (setcdr x (cons k (cdr x)))
+               (push (list v k) res)))
+           hash))
+      (let ((by-file (make-hash-table :test #'equal :size count)))
+        (maphash
+         (lambda (k v)
+           (let ((cell (gethash v by-file)))
+             (if cell
+                 (setcdr cell (cons k (cdr cell)))
+               (setq cell (list v k))
+               (puthash v cell by-file)
+               (push cell res))))
+         hash)))
     res))
 
 (defun org-id-alist-to-hash (list)

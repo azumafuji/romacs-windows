@@ -3,22 +3,6 @@ use super::super::super::composition_targets::prepare_frame_targets;
 use super::*;
 use romacs_renderer_wgpu::renderer::{NativeContentPlacement, RenderTarget};
 
-pub(super) fn pane_frame() -> FrameGlyphBuffer {
-    let mut root = picture(42, 0, W as f32);
-    root.height = H as f32;
-    crate::render_thread::place_frame(
-        &mut root,
-        DisplayFrameId::new(42),
-        DisplayFrameId::new(0),
-        0.0,
-        0.0,
-        0,
-        0.0,
-        Color::BLACK,
-        1.0,
-    );
-    root
-}
 #[test]
 fn wrong_size_required_native_owner_retires_before_child_under_same_pressure() {
     if !in_gpu_budget_child(
@@ -78,26 +62,9 @@ fn wrong_size_required_native_owner_retires_before_child_under_same_pressure() {
     assert_eq!(render.compositor.current_frame, current);
     render.child_opacity_src = targets.picture;
     let native = targets.native.unwrap();
-    draw_root(&mut renderer, &mut render, native.view(), &root);
-    let style = ChildFrameStyle {
-        corner_radius: 0.0,
-        shadow_enabled: false,
-        shadow_layers: 0,
-        shadow_offset: 0.0,
-        shadow_opacity: 0.0,
-    };
-    render_frame_content_overlays(
-        &mut renderer,
-        (W, H),
-        &mut render,
-        native.view(),
-        &root,
-        false,
-        &style,
-    )
-    .unwrap();
+    draw_root_with_children(&mut renderer, &mut render, native.view(), &root);
     let out = target(&renderer);
-    let view = out.create_view(&Default::default());
+    let view = out.create_view(&wgpu::TextureViewDescriptor::default());
     renderer.place_native_content(
         NativeContentPlacement::new(RenderTarget::new(&view, surface), &native).unwrap(),
         root.background,

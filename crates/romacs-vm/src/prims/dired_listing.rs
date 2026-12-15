@@ -1,5 +1,5 @@
 //! Decode the byte-offset footer of a captured GNU ls listing.
-use super::*;
+use super::{Fault, Leaf, Value};
 use std::ops::Range;
 
 const FILES: &[u8] = b"//DIRED// ";

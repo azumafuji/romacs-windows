@@ -57,10 +57,10 @@ fn the_block_s_row_follows_the_start_redisplay_chooses() {
 
     // A block below the window's start shows below its top row.
     vm.eval_source(
-        r#"(progn (goto-char (point-min)) (forward-line 2)
+        r"(progn (goto-char (point-min)) (forward-line 2)
                  (setq romacs-animate--elements
                        (list (list 1 (selected-window) (current-buffer) (point) 20 10 25 t '(logo 0.5 0))))
-                 (goto-char (point-min)) (set-window-start nil (point-min)))"#,
+                 (goto-char (point-min)) (set-window-start nil (point-min)))",
     )
     .unwrap();
     assert_eq!(row(&mut vm, width, height), (2, true), "two rows down");

@@ -5,10 +5,12 @@
 //! artifact of FILE the explicit compile then finds held, its diagnostic
 //! left in the store's compile log. Run as an install's compile stage runs it:
 //! a private HOME, an empty store, no `--world-store`.
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#![cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// A preloaded file: the bootstrap loads it after `simple'.
+/// A preloaded file: the bootstrap loads it after `simple`.
 const PRELOADED: &str = "lisp/completion/romacs-commands.el";
 
 /// `--compile-lisp TREE/FILE` in the fresh HOME ROOT/NAME, over an empty

@@ -11,11 +11,12 @@ use crate::syntax_scan::tests::{random_table, Rng, ALPHABET};
 use crate::syntax_scan::{Halt, Options, Pos, Scan, Stopped, SCLOSE, SMATH, SOPEN, SWHITESPACE, SWORD};
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 /// What a scan asks at each stop: (FROM, TO, the properties it may change).
 type Callback<'a> = dyn FnMut(i64, i64, &mut Vec<Option<i32>>) -> Answer + 'a;
 
-/// ASCII text whose `syntax-table' properties a callback may change
+/// ASCII text whose `syntax-table` properties a callback may change
 /// between runs, whose scans are asked to poll every POLLS steps.
 struct Live<'a> {
     text: &'a [u8],
@@ -34,7 +35,7 @@ thread_local! {
     static SEEN: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Whether DUE_FROM makes the probe due now, counted.
+/// Whether `DUE_FROM` makes the probe due now, counted.
 fn due_now() -> bool {
     let due = DUE_FROM.with(Cell::get).is_some_and(|from| SEEN.with(Cell::get) >= from);
     if due {
@@ -70,7 +71,7 @@ impl Text for Live<'_> {
 }
 
 /// What a callback did: the frontier it left, and the ranges whose
-/// `syntax-table' property it wrote.
+/// `syntax-table` property it wrote.
 struct Answer {
     done: i64,
     touched: Vec<(usize, usize)>,
@@ -102,15 +103,15 @@ fn run(mut index: Option<&mut SyntaxIndex>, text: &[u8], table: &[i32; 128], pro
        callback: &mut Callback<'_>) -> Ran {
     let (mut resume, mut stops) = (None::<Scan>, Vec::new());
     let ppss = BTreeMap::new();
-    let steps = Cell::new(0);
+    let mut poll_count = 0;
     for _ in 0..100_000 {
-        let live = Live { text, table, properties, polls, steps: Cell::new(steps.get()) };
+        let live = Live { text, table, properties, polls, steps: Cell::new(poll_count) };
         let options = Options { propertize_done: done, ..options };
         let mut scanner = Scanner { begv: live.pos(1), zv: live.pos(i64::MAX), text: &live, options, ppss: &ppss, defun_start: None, modiff: 1 };
         let args = (call.from, call.count, call.depth);
         let result = match index.as_deref_mut() {
             Some(index) => {
-                let context = Context { table: 1, writes: 0, escaped_ends: options.comment_end_can_be_escaped, properties: done.is_some() };
+                let context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: options.comment_end_can_be_escaped, properties: done.is_some() };
                 index.scan_lists(&mut scanner, text.len(), context, resume.take(), args, call.sexpflag)
             }
             None => match resume.take() {
@@ -118,7 +119,7 @@ fn run(mut index: Option<&mut SyntaxIndex>, text: &[u8], table: &[i32; 128], pro
                 None => scanner.scan_lists(call.from, call.count, call.depth, call.sexpflag),
             },
         };
-        steps.set(live.steps.get());
+        poll_count = live.steps.get();
         match result {
             Ok(value) => return Ran { result: Ok(value), stops },
             Err(Stopped { halt: Halt::Poll, suspended }) => resume = suspended.map(|scan| *scan),
@@ -157,17 +158,17 @@ fn no_callback(arg: i64, _charpos: i64, _: &mut Vec<Option<i32>>) -> Answer {
 /// CALL over TEXT, plain and then twice through a fresh index of LEAF
 /// characters, the second time warm: all three are EXPECTED, and the warm
 /// one folded at least FOLDS spans of each kind.
-fn fixed(text: &[u8], leaf: usize, call: Call, expected: R<Option<i64>>, folds: [u64; 2]) {
+fn fixed(text: &[u8], leaf: usize, call: Call, expected: &R<Option<i64>>, folds: [u64; 2]) {
     let table = lists_table();
     let mut properties = vec![None; text.len()];
     let inputs = (Options::default(), None, None);
     let plain = run(None, text, &table, &mut properties, inputs, call, &mut no_callback);
-    assert_eq!(plain.result, expected, "{call:?} plain over {:?}", String::from_utf8_lossy(text));
+    assert_eq!(&plain.result, expected, "{call:?} plain over {:?}", String::from_utf8_lossy(text));
     let mut index = SyntaxIndex { leaf, ..SyntaxIndex::default() };
     for round in 0..2 {
         let before = index.stats.folds;
         let served = run(Some(&mut index), text, &table, &mut properties, inputs, call, &mut no_callback);
-        assert_eq!(served.result, expected, "{call:?} round {round} over {:?}", String::from_utf8_lossy(text));
+        assert_eq!(&served.result, expected, "{call:?} round {round} over {:?}", String::from_utf8_lossy(text));
         if round == 1 {
             let folded = [index.stats.folds[0] - before[0], index.stats.folds[1] - before[1]];
             assert!(folded[0] >= folds[0] && folded[1] >= folds[1], "{call:?}: folded {folded:?}, wanted {folds:?}");
@@ -183,10 +184,10 @@ fn fixed(text: &[u8], leaf: usize, call: Call, expected: R<Option<i64>>, folds: 
 fn a_list_entered_at_depth_minus_one_and_left_at_depth_one() {
     let pad = "x".repeat(32);
     let text = format!("{pad}(a)");
-    fixed(text.as_bytes(), 8, Call { from: 1, count: 1, depth: -1, sexpflag: false }, Ok(Some(34)), [0, 3]);
+    fixed(text.as_bytes(), 8, Call { from: 1, count: 1, depth: -1, sexpflag: false }, &Ok(Some(34)), [0, 3]);
     // The closer, at offset 33, starts the last leaf of 11.
     let text = format!("({pad})");
-    fixed(text.as_bytes(), 11, Call { from: 2, count: 1, depth: 1, sexpflag: false }, Ok(Some(35)), [2, 0]);
+    fixed(text.as_bytes(), 11, Call { from: 2, count: 1, depth: 1, sexpflag: false }, &Ok(Some(35)), [2, 0]);
 }
 
 /// `((`: `(scan-lists 1 1 -2)` is 3, the second opener rising to depth 0
@@ -194,7 +195,7 @@ fn a_list_entered_at_depth_minus_one_and_left_at_depth_one() {
 #[test]
 fn two_openers_rise_to_depth_zero_across_a_cut() {
     let text = format!("{}((", "x".repeat(31));
-    fixed(text.as_bytes(), 8, Call { from: 1, count: 1, depth: -2, sexpflag: false }, Ok(Some(34)), [0, 3]);
+    fixed(text.as_bytes(), 8, Call { from: 1, count: 1, depth: -2, sexpflag: false }, &Ok(Some(34)), [0, 3]);
 }
 
 /// `($x)` with `$` as math, a cut between the opener and the math: as a
@@ -205,26 +206,43 @@ fn two_openers_rise_to_depth_zero_across_a_cut() {
 fn math_carried_across_a_cut() {
     let text = format!("{}($x{}x)", " ".repeat(15), "x".repeat(40));
     let end = i64::try_from(text.len()).unwrap() + 1;
-    fixed(text.as_bytes(), 16, Call { from: 1, count: 1, depth: 0, sexpflag: false }, Ok(Some(end)), [1, 0]);
+    fixed(text.as_bytes(), 16, Call { from: 1, count: 1, depth: 0, sexpflag: false }, &Ok(Some(end)), [1, 0]);
     fixed(text.as_bytes(), 16, Call { from: 1, count: 1, depth: 0, sexpflag: true },
-          Err(Halt::ScanError("Unbalanced parentheses", 16, end)), [1, 0]);
+          &Err(Halt::ScanError("Unbalanced parentheses", 16, end)), [1, 0]);
 }
 
 /// Forward counts over many top-level lists, and a match many leaves on:
 /// before and after edits, every one folds.
 #[test]
 fn counts_over_many_lists_and_a_far_match() {
-    let lists: String = (0..60).map(|i| format!("(f{i} (a) \"s(\" b)\n")).collect();
+    let mut lists = String::new();
+    for i in 0..60 {
+        writeln!(lists, "(f{i} (a) \"s(\" b)").unwrap();
+    }
     let text = lists.as_bytes();
     for count in [5, 30, 59] {
         let plain = run(None, text, &lists_table(), &mut vec![None; text.len()], (Options::default(), None, None),
                         Call { from: 1, count, depth: 0, sexpflag: true }, &mut no_callback);
-        fixed(text, 16, Call { from: 1, count, depth: 0, sexpflag: true }, plain.result, [0, 1]);
+        fixed(text, 16, Call { from: 1, count, depth: 0, sexpflag: true }, &plain.result, [0, 1]);
     }
-    let far = format!("({})", lists);
+    let far = format!("({lists})");
     let end = i64::try_from(far.len()).unwrap() + 1;
-    fixed(far.as_bytes(), 16, Call { from: 1, count: 1, depth: 0, sexpflag: true }, Ok(Some(end)), [1, 0]);
-    fixed(far.as_bytes(), 16, Call { from: 1, count: 1, depth: 0, sexpflag: false }, Ok(Some(end)), [1, 0]);
+    fixed(far.as_bytes(), 16, Call { from: 1, count: 1, depth: 0, sexpflag: true }, &Ok(Some(end)), [1, 0]);
+    fixed(far.as_bytes(), 16, Call { from: 1, count: 1, depth: 0, sexpflag: false }, &Ok(Some(end)), [1, 0]);
+}
+
+/// Frontiers 70 characters on. The second call makes the opener at
+/// offset 3, which the scan entered first, punctuation.
+fn rewrite_opener(calls: &Cell<u32>) -> impl FnMut(i64, i64, &mut Vec<Option<i32>>) -> Answer + '_ {
+    move |arg, _charpos, properties| {
+        calls.set(calls.get() + 1);
+        let mut touched = Vec::new();
+        if calls.get() == 2 {
+            properties[3] = Some(scan::SPUNCT);
+            touched.push((3, 4));
+        }
+        Answer { done: (arg + 70).min(position(properties.len())), touched }
+    }
 }
 
 /// A scan stopped for Lisp at every few leaves, whose callback, on its
@@ -234,23 +252,13 @@ fn counts_over_many_lists_and_a_far_match() {
 /// index folded below each frontier. A second scan reads the opener anew.
 #[test]
 fn a_callback_that_rewrites_an_opener_already_read() {
-    let body: String = (0..40).map(|i| format!("(g{i} \"s\" 'x) ")).collect();
+    let mut body = String::new();
+    for i in 0..40 {
+        write!(body, "(g{i} \"s\" 'x) ").unwrap();
+    }
     let text = format!("(a ({body}) ({body}) b) tail");
     let text = text.as_bytes();
     let table = lists_table();
-    /// Frontiers 70 characters on; the second call makes the opener at
-    /// offset 3, which the scan entered first, punctuation.
-    fn callback(calls: &Cell<u32>) -> impl FnMut(i64, i64, &mut Vec<Option<i32>>) -> Answer + '_ {
-        move |arg, _charpos, properties| {
-            calls.set(calls.get() + 1);
-            let mut touched = Vec::new();
-            if calls.get() == 2 {
-                properties[3] = Some(scan::SPUNCT);
-                touched.push((3, 4));
-            }
-            Answer { done: (arg + 70).min(position(properties.len())), touched }
-        }
-    }
     let call = Call { from: 1, count: 1, depth: 0, sexpflag: true };
     let mut index = SyntaxIndex { leaf: 16, ..SyntaxIndex::default() };
     // Warm, with nothing left to propertize.
@@ -258,10 +266,10 @@ fn a_callback_that_rewrites_an_opener_already_read() {
     run(Some(&mut index), text, &table, &mut warm, (Options::default(), Some(i64::MAX), None), call, &mut no_callback);
     let (plain_calls, served_calls) = (Cell::new(0), Cell::new(0));
     let mut plain_properties = vec![None; text.len()];
-    let plain = run(None, text, &table, &mut plain_properties, (Options::default(), Some(1), Some(7)), call, &mut callback(&plain_calls));
+    let plain = run(None, text, &table, &mut plain_properties, (Options::default(), Some(1), Some(7)), call, &mut rewrite_opener(&plain_calls));
     let mut properties = vec![None; text.len()];
     let before = index.stats.folds;
-    let served = run(Some(&mut index), text, &table, &mut properties, (Options::default(), Some(1), Some(7)), call, &mut callback(&served_calls));
+    let served = run(Some(&mut index), text, &table, &mut properties, (Options::default(), Some(1), Some(7)), call, &mut rewrite_opener(&served_calls));
     assert_eq!(served, plain);
     assert!(index.stats.folds[0] > before[0], "{:?}: no excursion folded below a frontier", index.stats);
     let again = |index: Option<&mut SyntaxIndex>, properties: &mut Vec<Option<i32>>| {
@@ -274,7 +282,10 @@ fn a_callback_that_rewrites_an_opener_already_read() {
 /// anything, warm summaries or not; the next scan is exact.
 #[test]
 fn a_quit_on_entry_publishes_nothing() {
-    let body: String = (0..80).map(|i| format!("(h{i} x) ")).collect();
+    let mut body = String::new();
+    for i in 0..80 {
+        write!(body, "(h{i} x) ").unwrap();
+    }
     let text = format!("({body})");
     let text = text.as_bytes();
     let table = lists_table();
@@ -286,7 +297,7 @@ fn a_quit_on_entry_publishes_nothing() {
     let live = Live { text, table: &table, properties: &properties, polls: Some(1), steps: Cell::new(0) };
     let mut scanner = Scanner { begv: live.pos(1), zv: live.pos(i64::MAX), text: &live, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
     let (scans, folds) = (index.stats.leaf_scans, index.stats.folds);
-    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: false };
+    let context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: false, properties: false };
     let stopped = index.scan_lists(&mut scanner, text.len(), context, None, (1, 1, 0), true);
     assert!(matches!(stopped, Err(Stopped { halt: Halt::Poll, .. })), "a poll at entry stops the scan");
     assert_eq!((index.stats.leaf_scans, index.stats.folds), (scans, folds), "nothing read or folded");
@@ -303,7 +314,7 @@ fn indexed(index: &mut SyntaxIndex, text: &[u8], table: &[i32; 128], (polls, don
     let live = Live { text, table, properties: &properties, polls, steps: Cell::new(0) };
     let options = Options { propertize_done: done, ..Options::default() };
     let mut scanner = Scanner { begv: live.pos(1), zv: live.pos(i64::MAX), text: &live, options, ppss: &ppss, defun_start: None, modiff: 1 };
-    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: done.is_some() };
+    let context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: false, properties: done.is_some() };
     index.scan_lists(&mut scanner, text.len(), context, resume, (call.from, call.count, call.depth), call.sexpflag)
 }
 
@@ -338,7 +349,7 @@ fn going_on(scan: &Scan) -> (crate::syntax_scan::ScanAt, i64, i64, i64, i64, boo
 
 /// A warm scan whose frontier is its first cut, with a quit poll that does
 /// not quit coming due at the fold that reaches it: the stop for
-/// `internal--syntax-propertize' comes first, with the scanner's arguments
+/// `internal--syntax-propertize` comes first, with the scanner's arguments
 /// and continuation, and the poll after the callback.
 #[test]
 fn a_frontier_on_a_cut_comes_before_a_poll_due_there() {
@@ -374,7 +385,7 @@ fn a_frontier_on_a_cut_comes_before_a_poll_due_there() {
 }
 
 /// A warm fold that reaches the frontier ends the folding there without
-/// asking the quit probe: the stop for `internal--syntax-propertize'
+/// asking the quit probe: the stop for `internal--syntax-propertize`
 /// comes first (the scanner's own update order), and the probe is asked
 /// once, on entry.
 #[test]
@@ -388,7 +399,7 @@ fn a_fold_onto_the_frontier_does_not_ask_the_probe() {
     let live = Live { text, table: &table, properties: &properties, polls: Some(1000), steps: Cell::new(0) };
     let options = Options { propertize_done: Some(17), ..Options::default() };
     let mut scanner = Scanner { begv: live.pos(1), zv: live.pos(i64::MAX), text: &live, options, ppss: &ppss, defun_start: None, modiff: 1 };
-    let context = Context { table: 1, writes: 0, escaped_ends: false, properties: true };
+    let context = Context { table: 1, writes: 0, prop_writes: (0, 0), escaped_ends: false, properties: true };
     let run = index.scan_lists(&mut scanner, text.len(), context, None, (1, 1, 0), true);
     assert!(matches!(run, Err(Stopped { halt: Halt::Propertize(18, 17), .. })), "the stop at the frontier: {:?}", run.map_err(|stopped| stopped.halt));
     assert_eq!(live.steps.get(), 1, "the probe is asked on entry only");
@@ -418,7 +429,7 @@ fn a_fifth_table_takes_the_least_recently_used_slot() {
         let live = Live { text, table: &tables[k], properties: &properties, polls: None, steps: Cell::new(0) };
         let mut scanner = Scanner { begv: live.pos(1), zv: live.pos(i64::MAX), text: &live, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
         let expected = scanner.scan_lists(call.from, call.count, call.depth, true).map_err(|stopped| stopped.halt);
-        let context = Context { table: u64::try_from(k).unwrap() + 1, writes, escaped_ends: false, properties: false };
+        let context = Context { table: u64::try_from(k).unwrap() + 1, writes, prop_writes: (0, 0), escaped_ends: false, properties: false };
         let scans = index.stats.leaf_scans;
         let actual = index.scan_lists(&mut scanner, text.len(), context, None, (call.from, call.count, call.depth), true).map_err(|stopped| stopped.halt);
         assert_eq!(actual, expected, "table {k}");
@@ -434,7 +445,7 @@ fn a_fifth_table_takes_the_least_recently_used_slot() {
         let properties = vec![None; text.len()];
         let live = Live { text: &text, table: &tables[4], properties: &properties, polls: Some(2), steps: Cell::new(0) };
         let mut scanner = Scanner { begv: live.pos(1), zv: live.pos(i64::MAX), text: &live, options: Options::default(), ppss: &ppss, defun_start: None, modiff: 1 };
-        let context = Context { table: 5, writes: 0, escaped_ends: false, properties: false };
+        let context = Context { table: 5, writes: 0, prop_writes: (0, 0), escaped_ends: false, properties: false };
         let run = stopped.scan_lists(&mut scanner, text.len(), context, None, (call.from, call.count, call.depth), true);
         assert!(matches!(run, Err(Stopped { halt: Halt::Poll, .. })), "the fifth table's run stops for a poll");
     }
@@ -589,7 +600,7 @@ fn randomized_forward(seed: u64, cases: u64) {
             "folds {folds:?} and {skipped} characters skipped over {calls} calls");
 }
 
-/// TEXT's scan of CALL through INDEX with the probe due from DUE_FROM and
+/// TEXT's scan of CALL through INDEX with the probe due from `DUE_FROM` and
 /// the frontier DONE: what it gave, and how many probes answered due.
 fn due_run(index: &mut SyntaxIndex, text: &[u8], table: &[i32; 128], (due_from, done): (Option<usize>, Option<i64>),
            resume: Option<Scan>, call: Call) -> (Result<Option<i64>, Stopped<Box<Scan>>>, u64) {

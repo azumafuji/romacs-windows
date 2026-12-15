@@ -92,7 +92,7 @@ fn create(nodes: Vec<NodeSpec>) -> Diff {
             .enumerate()
             .map(|(i, node)| Op::Insert {
                 parent: NodeId::ROOT,
-                index: i as u32,
+                index: u32::try_from(i).expect("test indices fit u32"),
                 node,
             })
             .collect(),
@@ -196,8 +196,8 @@ fn draw_list(s: &Scene) -> DrawList {
 
 /// `draw.rs`'s contract, checked the way the renderer will refuse a list.
 fn check_contract(list: &DrawList) {
-    let last = list.targets.last().expect("a placement target");
-    assert_eq!(last.id, TargetId(0), "the placement root is last");
+    let root = list.targets.last().expect("a placement target");
+    assert_eq!(root.id, TargetId(0), "the placement root is last");
     let mut seen = BTreeSet::new();
     for t in &list.targets {
         for item in &t.items {
@@ -329,7 +329,7 @@ fn an_anchored_node_follows_its_anchor_and_hides_without_one() {
     let mark =
         NodeSpec::new(1, Kind::Rect(RectNode::default())).with(|c| c.anchor = Some(AnchorId(3)));
     let s = scene(&Diff {
-        base: Default::default(),
+        base: Rev::default(),
         ops: vec![Op::Insert {
             parent: NodeId::ROOT,
             index: 0,
@@ -553,7 +553,7 @@ fn target(id: u32, channels: Vec<Channel>) -> NodeSpec {
 #[test]
 fn a_shader_sampling_its_own_target_is_a_cycle() {
     let diff = Diff {
-        base: Default::default(),
+        base: Rev::default(),
         ops: vec![Op::Insert {
             parent: NodeId::ROOT,
             index: 0,
@@ -621,8 +621,8 @@ fn a_size_motion_moves_the_drawn_box_not_the_layout() {
         .tick(STEP * 3, true);
     let solved = layout::solve(&s, PLACEMENT, &BTreeMap::new(), &mut Natural);
     assert_eq!(
-        solved.boxes[&NodeId(2)].width(),
-        260.0,
+        solved.boxes[&NodeId(2)].width().to_bits(),
+        260.0_f64.to_bits(),
         "layout reads the target"
     );
     let list = lower::lower(&s, &solved, &mut Resources);

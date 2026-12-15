@@ -97,7 +97,7 @@ pub enum InputEvent {
         key: crate::host_types::FrontendKey,
         modifiers: u32,
         pressed: bool,
-        /// Emacs frame_id of the window that produced the key event
+        /// Emacs `frame_id` of the window that produced the key event
         emacs_frame_id: u64,
     },
     PositionedPointer(PositionedPointerInput),
@@ -106,18 +106,18 @@ pub enum InputEvent {
         height: u32,
         /// Physical device pixels per logical Emacs pixel.
         scale_factor: f64,
-        /// Emacs frame_id of the window that resized
+        /// Emacs `frame_id` of the window that resized
         emacs_frame_id: u64,
     },
     /// Creating the native window failed. This never requests shutdown.
     WindowFailed { emacs_frame_id: u64 },
     WindowClose {
-        /// Emacs frame_id of the window being closed
+        /// Emacs `frame_id` of the window being closed
         emacs_frame_id: u64,
     },
     WindowFocus {
         focused: bool,
-        /// Emacs frame_id of the window that gained/lost focus
+        /// Emacs `frame_id` of the window that gained/lost focus
         emacs_frame_id: u64,
     },
     /// Something the render thread reports about document view `id`.
@@ -173,14 +173,14 @@ pub enum Fact {
     /// Whether a GPU renderer is live, so a native model can be drawn.
     ModelRenderer { live: bool },
     /// Where the pointer is over FRAME's window, in logical pixels: what a
-    /// display answers GNU's `mouse_position_hook' with.  Nothing once the
+    /// display answers GNU's `mouse_position_hook` with.  Nothing once the
     /// pointer left that window.
     PointerOver { frame: u64, at: Option<(i32, i32)> },
     /// FRAME's window is now WIDTH by HEIGHT logical pixels: its resize,
     /// told as a fact too, for a painter that draws before the evaluator
     /// reads input (the launch screen).
     WindowSize { frame: u64, width: u32, height: u32 },
-    /// How a held key repeated, for the usage log's `repeat' record.
+    /// How a held key repeated, for the usage log's `repeat` record.
     KeyRepeatTiming(crate::input_bridge::RepeatTiming),
     /// The answer to the evaluator's request REQUEST (a window made, a
     /// clipboard read or write).  The input bridge hands it to the waiter.
@@ -245,7 +245,7 @@ pub(crate) enum LifecycleCommand {
 pub(crate) enum WindowCommand {
     ReportMonitors,
     /// GNU's whole-frame active/inactive ALPHA for FRAME, with the lower
-    /// LIMIT (`frame-alpha-lower-limit'): the display applies it now and
+    /// LIMIT (`frame-alpha-lower-limit`): the display applies it now and
     /// on every focus change.
     SetFrameAlpha { frame: u64, alpha: [f32; 2], limit: f32 },
     /// Set a top-level frame's window title
@@ -498,7 +498,7 @@ pub(crate) struct EmacsComms {
 
 /// The evaluator's out-of-band quit, as the render thread sees it. GNU
 /// keyboard.c never queues the quit character typed while Lisp runs: it
-/// sets `quit-flag' at once (handle_interrupt). The embedder decides which
+/// sets `quit-flag` at once (`handle_interrupt`). The embedder decides which
 /// key event is that character and counts it for a busy evaluator.
 pub trait InputInterrupt: Send + Sync {
     /// Whether the key EVENT was taken as an interrupt instead of being
@@ -560,7 +560,7 @@ impl RenderComms {
             romacs_display_protocol::present_trace::input_received(
                 frame,
                 libc::CLOCK_MONOTONIC as u32,
-                time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64,
+                time.tv_sec.cast_unsigned() * 1_000_000_000 + time.tv_nsec.cast_unsigned(),
             );
         }
     }
@@ -661,7 +661,7 @@ impl RenderComms {
         }
         let delivery = matches!(&event, InputEvent::Key { pressed: true, .. })
             .then(|| romacs_display_protocol::input_progress::InputDelivery::with_ingress(ingress));
-        let receipt = delivery.as_ref().map(|delivery| delivery.receipt());
+        let receipt = delivery.as_ref().map(romacs_display_protocol::input_progress::InputDelivery::receipt);
         Some((self.stamped(event, delivery), receipt))
     }
 

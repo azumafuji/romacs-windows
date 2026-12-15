@@ -227,13 +227,13 @@ mod tests {
 
     /// The C grammar as the loader finds it (`tests/treesit.rs` needs it
     /// too): GNU's names for a bare `libtree-sitter-c`, searched as dlopen
-    /// searches (LD_LIBRARY_PATH, the loader's cache, its default
+    /// searches (`LD_LIBRARY_PATH`, the loader's cache, its default
     /// directories); with COPY, a copy of the file it found, loaded from
     /// there.
     fn c_grammar(copy: Option<&std::path::Path>) -> native::Language {
         let found = |library| native::language_symbol(library, b"tree_sitter_c").expect("tree_sitter_c");
         let mut errors = Vec::new();
-        let (library, _) = native::open_first(&[b"libtree-sitter-c".to_vec()], &[b".so".to_vec()], &mut errors)
+        let (library, _) = native::open_first(&[b"libtree-sitter-c".to_vec()], &[if cfg!(target_os = "macos") { b".dylib".to_vec() } else { b".so".to_vec() }], &mut errors)
             .unwrap_or_else(|| panic!("the C grammar, as the loader finds it: {errors:?}"));
         let (language, file) = found(library);
         eprintln!("the C grammar: {file:?}");

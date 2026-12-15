@@ -1170,37 +1170,81 @@ SORT-FUNCTION is a function to sort groups in the tree
       (setq tree (tabulated-list-groups-sort tree sort-function)))
     (tabulated-list-groups-flatten tree)))
 
+(defun tabulated-list--trie-child (node key)
+  "Return or create live child of trie NODE for KEY."
+  (let* ((table (aref node 0))
+         (child (if table
+                    (gethash key table)
+                  (cdr (assoc key (aref node 1))))))
+    (unless child
+      (setq child (vector nil nil nil))
+      (let ((order (cons (cons key child) (aref node 1))))
+        (aset node 1 order)
+        (cond
+         (table
+          (puthash key child table))
+         ((nthcdr 4 order)
+          (setq table (make-hash-table :test #'equal))
+          (dolist (pair order)
+            (puthash (car pair) (cdr pair) table))
+          (aset node 0 table)))))
+    child))
+
+(defun tabulated-list--bucket-add (bucket entry)
+  "Add ENTRY to BUCKET if not already present (under `eql')."
+  (let ((set (aref bucket 1)))
+    (if (hash-table-p set)
+        (unless (gethash entry set)
+          (puthash entry t set)
+          (aset bucket 0 (cons entry (aref bucket 0))))
+      (let ((entries (aref bucket 0)))
+        (unless (memql entry entries)
+          (setq entries (cons entry entries))
+          (aset bucket 0 entries)
+          (setq set (1+ set))
+          (if (> set 4)
+              (let ((ht (make-hash-table :test #'eql)))
+                (dolist (e entries)
+                  (puthash e t ht))
+                (aset bucket 1 ht))
+            (aset bucket 1 set)))))))
+
+(defun tabulated-list--trie-materialize (node)
+  "Convert trie NODE into the categorized alist/vector tree."
+  (mapcar (lambda (pair)
+            (let ((child (cdr pair)))
+              (cons (car pair)
+                    (if (aref child 1)
+                        (tabulated-list--trie-materialize child)
+                      (vconcat (nreverse (aref (aref child 2) 0)))))))
+          (nreverse (aref node 1))))
+
 (defun tabulated-list-groups-categorize (entries path-function)
   "Make a tree of groups from list of ENTRIES.
 On each entry from ENTRIES apply PATH-FUNCTION that should return a list of
 paths that the entry has on the group tree that means that every entry
 can belong to multiple categories.  Every path is a list of strings
 where every string is an outline heading at increasing level of deepness."
-  (let ((tree nil)
-        (hash (make-hash-table :test #'equal)))
-    (cl-labels
-        ((trie-add (list tree)
-           (when list
-             (setf (alist-get (car list) tree nil nil #'equal)
-                   (trie-add (cdr list)
-                             (alist-get (car list) tree nil nil #'equal)))
-             tree))
-         (trie-get (tree path)
-           (mapcar (lambda (elt)
-                     (cons (car elt)
-                           (if (cdr elt)
-                               (trie-get (cdr elt) (cons (car elt) path))
-                             (apply #'vector (nreverse
-                                              (gethash (reverse
-                                                        (cons (car elt) path))
-                                                       hash))))))
-                   (reverse tree))))
-      (dolist (entry entries)
-        (dolist (path (funcall path-function entry))
-          (unless (gethash path hash)
-            (setq tree (trie-add path tree)))
-          (cl-pushnew entry (gethash path hash))))
-      (trie-get tree nil))))
+  (let ((root (vector nil nil nil))
+        (path-hash (make-hash-table :test #'equal)))
+    (dolist (entry entries)
+      (dolist (path (funcall path-function entry))
+        (let ((bucket (gethash path path-hash)))
+          (if bucket
+              (tabulated-list--bucket-add bucket entry)
+            (setq bucket (vector (list entry) 1))
+            (puthash path bucket path-hash)
+            (if (null path)
+                (progn
+                  (aset root 0 nil)
+                  (aset root 1 nil))
+              (let ((node root))
+                (dolist (seg path)
+                  (setq node (tabulated-list--trie-child node seg)))
+                (aset node 0 nil)
+                (aset node 1 nil)
+                (aset node 2 bucket)))))))
+    (tabulated-list--trie-materialize root)))
 
 (defun tabulated-list-groups-sort (tree sort-function &optional level)
   "Sort TREE using the sort function SORT-FUN."

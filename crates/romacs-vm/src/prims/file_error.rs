@@ -1,5 +1,5 @@
 //! Lisp conditions for filesystem errors. Directory and lock operations
-//! always name their operation. GNU report_file_errno omits it for EEXIST.
+//! always name their operation. GNU `report_file_errno` omits it for EEXIST.
 use super::{Fault, Leaf, Value};
 use crate::prim::leaf::io_text;
 use std::io;
@@ -25,8 +25,16 @@ fn signal(cx: &mut Leaf<'_>, operation: Option<&str>, paths: &[Value], error: &i
         Some(libc::EACCES) => "permission-denied",
         _ => "file-error",
     };
+    file_condition(cx, condition, operation, paths, &io_text(error))
+}
+
+/// Assemble the common (OPERATION MESSAGE PATH ...) data after the caller
+/// chose the condition, including for errors with no system errno.
+pub(super) fn file_condition(
+    cx: &mut Leaf<'_>, condition: &str, operation: Option<&str>, paths: &[Value], message: &str,
+) -> Fault {
     let mut data = cx.list(paths);
-    let message = cx.string(&io_text(error));
+    let message = cx.string(message);
     data = cx.cons(message, data);
     if let Some(operation) = operation {
         let name = cx.string(operation);

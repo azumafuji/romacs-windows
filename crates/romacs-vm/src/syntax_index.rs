@@ -116,7 +116,7 @@ impl Entry {
             | Self::BwdExact(context, ..) => *context,
         }
     }
-    /// Its kind, as `Stats::evictions' counts them.
+    /// Its kind, as `Stats::evictions` counts them.
     fn kind(&self) -> usize {
         match self {
             Self::Parse(..) => 0,
@@ -132,10 +132,12 @@ impl Entry {
 /// `comment-end-can-be-escaped', and whether `syntax-table' properties are
 /// honoured. All but the writes name it; the writes say whether what was
 /// kept under it still holds.
-#[derive(Clone, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct Context {
     pub table: u64,
     pub writes: u64,
+    /// Independent `(char_table_writes, syntax_cons_writes)` when `properties` is true.
+    pub prop_writes: (u64, u64),
     pub escaped_ends: bool,
     pub properties: bool,
 }
@@ -195,6 +197,17 @@ impl Node {
         self.spans.retain(|entry| !matches!(entry, Entry::BwdExcursion(..) | Entry::BwdExact(..)));
     }
 
+    fn reset_context(&mut self, slot: u8) {
+        self.drop_entries(slot);
+        if self.is_leaf() {
+            self.unchecked |= 1 << slot;
+            if !self.raw { self.unsafe_ends &= !(1 << slot); }
+        } else {
+            for child in &mut self.children { child.reset_context(slot); }
+            self.sum();
+        }
+    }
+
     fn is_leaf(&self) -> bool {
         self.children.is_empty()
     }
@@ -217,7 +230,7 @@ impl Node {
     }
 }
 
-/// Counts of what the index did, for `romacs-syntax-summaries-stats'.
+/// Counts of what the index did, for `romacs-syntax-summaries-stats`.
 #[derive(Clone, Copy, Debug, Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Stats {
     /// Parses served, and parses the plain scanner took, by reason.
@@ -254,18 +267,18 @@ pub(crate) struct Stats {
 /// Why a scan took the plain scanner.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Decline {
-    /// `romacs-inhibit-syntax-summaries'.
+    /// `romacs-inhibit-syntax-summaries`.
     Inhibited,
     /// TARGETDEPTH, STOPBEFORE or COMMENTSTOP.
     Arguments,
     /// Too few leaves between FROM and TO to pay.
     Short,
-    /// `syntax-table' properties honoured but not yet propertized past TO;
+    /// `syntax-table` properties honoured but not yet propertized past TO;
     /// for a list scan, a leaf it reached that the frontier lies inside.
     Properties,
     /// A state no key resumes as the scan that made it would continue: an
     /// OLDSTATE both in a string and in a comment, or a nested comment an
-    /// escaped end used up (forw_comment then never ends it).
+    /// escaped end used up (`forw_comment` then never ends it).
     Unresumable,
     /// A quit poll stopped the list scan.
     Quit,
@@ -289,7 +302,7 @@ impl Decline {
 
 /// Whether a state at a leaf's end is one a key resumes: the scan that
 /// made it reads on as one in its key's control state would. Not a
-/// `spent' comment, nor a Lisp state both in a comment and in a string,
+/// `spent` comment, nor a Lisp state both in a comment and in a string,
 /// whose stale string GNU's resume keeps.
 fn resumable(state: &ParseState) -> bool {
     let spent = state.continuation.is_some_and(|c| c.spent);
@@ -298,11 +311,11 @@ fn resumable(state: &ParseState) -> bool {
 
 /// The character position of character offset AT.
 fn position(at: usize) -> i64 {
-    i64::try_from(at).expect("a text's length fits a position") + 1
+    crate::coordinates::CharOffset(at).position()
 }
 /// The character offset of position AT (at least 1).
 fn offset(at: i64) -> usize {
-    usize::try_from(at - 1).expect("a position in the text")
+    crate::coordinates::CharOffset::from_position(at).expect("a position in the text").0
 }
 
 /// A text's summaries: a B-tree over its leaves, absent until a parse
@@ -324,12 +337,15 @@ pub(crate) struct SyntaxIndex {
     joining: Option<forward::Joining>,
     /// Whether any leaf has recorded a backward summary needing top-level parse state.
     has_bwd_top_level: bool,
+    /// `TextBody::syntax_prop_gen` last watched for mutable `syntax-table` cons properties.
+    #[snapshot(fresh)]
+    pub(crate) watched_prop_gen: u64,
     pub(crate) stats: Stats,
 }
 impl Default for SyntaxIndex {
     fn default() -> Self {
         Self { leaf: LEAF, root: None, contexts: Default::default(), tick: 0, current: None,
-               cut_whole: false, joining: None, has_bwd_top_level: false, stats: Stats::default() }
+               cut_whole: false, joining: None, has_bwd_top_level: false, watched_prop_gen: 0, stats: Stats::default() }
     }
 }
 #[cfg(test)]
@@ -337,7 +353,8 @@ impl SyntaxIndex {
     /// A copy with its summaries, which `Clone` does not keep.
     pub(crate) fn clone_for_test(&self) -> Self {
         Self { leaf: self.leaf, root: self.root.clone(), contexts: self.contexts.clone(), tick: self.tick, current: self.current,
-               cut_whole: self.cut_whole, joining: self.joining.clone(), has_bwd_top_level: self.has_bwd_top_level, stats: self.stats }
+               cut_whole: self.cut_whole, joining: self.joining.clone(), has_bwd_top_level: self.has_bwd_top_level,
+               watched_prop_gen: self.watched_prop_gen, stats: self.stats }
     }
 }
 impl Clone for SyntaxIndex {
@@ -362,7 +379,7 @@ impl SyntaxIndex {
         let kept = |slot: u8| self.contexts[usize::from(slot)].as_ref();
         let found = SLOTS.into_iter().find(|&slot| kept(slot).is_some_and(|(kept, _)| same(kept)));
         let slot = match found {
-            Some(slot) if kept(slot).is_some_and(|(kept, _)| kept.writes == context.writes) => slot,
+            Some(slot) if kept(slot).is_some_and(|(kept, _)| (kept.writes, kept.prop_writes) == (context.writes, context.prop_writes)) => slot,
             Some(slot) => {
                 self.stats.context_invalidations += 1;
                 self.reset_context(slot);
@@ -395,20 +412,8 @@ impl SyntaxIndex {
     /// is unchecked for it.
     fn reset_context(&mut self, slot: u8) {
         self.joining = None;
-        fn reset(node: &mut Node, slot: u8) {
-            node.drop_entries(slot);
-            if node.is_leaf() {
-                node.unchecked |= 1 << slot;
-                if !node.raw {
-                    node.unsafe_ends &= !(1 << slot);
-                }
-            } else {
-                node.children.iter_mut().for_each(|child| reset(child, slot));
-                node.sum();
-            }
-        }
         if let Some(root) = &mut self.root {
-            reset(root, slot);
+            root.reset_context(slot);
         }
     }
 
@@ -454,7 +459,7 @@ impl SyntaxIndex {
         self.invalidate_after(start + inserted);
     }
 
-    /// The `syntax-table' property of the characters START..END changed:
+    /// The `syntax-table` property of the characters START..END changed:
     /// the leaves holding them lose their summaries.
     pub(crate) fn touch(&mut self, start: usize, end: usize) {
         if self.joining.as_ref().is_some_and(|joining| joining.touched_by((start, end))) {
@@ -586,7 +591,7 @@ impl SyntaxIndex {
 }
 
 /// An edit of a text: START..END became INSERTED characters, inserted in
-/// the leaf holding START, or the last leaf when AT_END.
+/// the leaf holding START, or the last leaf when `AT_END`.
 #[derive(Clone, Copy)]
 struct Edit {
     start: usize,
@@ -690,7 +695,7 @@ fn update(node: &mut Node, at: usize, clear: bool, f: &mut impl FnMut(&mut Node)
     node.sum();
 }
 
-/// The leaves holding the characters START..END under NODE (at NODE_START)
+/// The leaves holding the characters START..END under NODE (at `NODE_START`)
 /// lose their summaries and their checked ends, and so do their ancestors.
 fn touch_node(node: &mut Node, node_start: usize, start: usize, end: usize) {
     node.spans.clear();

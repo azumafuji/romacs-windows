@@ -3,6 +3,9 @@
 //! uniquify names two notes.org by their directories and each file joins
 //! `file-name-history', as pinned GNU does for `emacs a/notes.org
 //! b/notes.org'.
+#[path = "support/evaluator.rs"]
+mod evaluator;
+use evaluator::on_evaluator;
 use romacs_vm_gui::startup;
 use romacs_vm::Vm;
 #[path = "support/home.rs"]
@@ -29,7 +32,7 @@ fn loadup_file_arguments_visit_through_gnus_find_file() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let gnu = String::from_utf8(output.stdout).unwrap();
     assert_eq!(gnu, r#"("notes.org<a>" "notes.org<b>" t)"#);
-    let mine = std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+    let mine = on_evaluator(move || {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
         home::private_home(&mut vm, "file-args");
@@ -37,6 +40,6 @@ fn loadup_file_arguments_visit_through_gnus_find_file() {
         started.files = files;
         startup::finish_loadup(&mut vm, &started).unwrap();
         vm.eval_source(&report).unwrap().display().unwrap()
-    }).unwrap().join().unwrap();
+    });
     assert_eq!(mine, gnu);
 }

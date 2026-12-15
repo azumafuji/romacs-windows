@@ -57,7 +57,7 @@ impl Leaf<'_> {
     /// runtime among DIRS, or nil.
     pub(crate) fn browser_cef_runtime(&mut self, dirs: Value) -> Out {
         let dirs = self.browser_dirs(dirs)?;
-        let found = self.vm.with_browser_host(|host| host.cef_runtime(&dirs)).map_err(Fault::Error)?;
+        let found = self.vm.ui.with_browser(|host| host.cef_runtime(&dirs)).map_err(Fault::Error)?;
         Ok(found.map_or(Value::NIL, |dir| self.browser_text(&dir.to_string_lossy())))
     }
 
@@ -75,13 +75,13 @@ impl Leaf<'_> {
         let (cef_path, profile, helper) = self.browser_open_plist(plist)?;
         let open = BrowserOpen { url: self.string_text(url)?, width: dimension(size.0)?, height: dimension(size.1)?,
                                  scale: self.browser_scale(scale)?, hidden: hidden != Value::NIL, cef_path, profile, helper };
-        let id = self.vm.with_browser_host(|host| host.open(&open)).map_err(Fault::Error)?.map_err(Fault::Error)?;
+        let id = self.vm.ui.with_browser(|host| host.open(&open)).map_err(Fault::Error)?.map_err(Fault::Error)?;
         Value::integer(i64::try_from(id).map_err(|e| Fault::Error(e.to_string()))?).map_err(Fault::Error)
     }
 
     /// F on the browser host, its error signalled; nil.
     pub(crate) fn browser_do(&mut self, f: impl FnOnce(&mut dyn crate::BrowserHost) -> Result<(), String>) -> Out {
-        self.vm.with_browser_host(|host| f(host)).map_err(Fault::Error)?.map_err(Fault::Error)?;
+        self.vm.ui.with_browser(|host| f(host)).map_err(Fault::Error)?.map_err(Fault::Error)?;
         Ok(Value::NIL)
     }
 
@@ -165,14 +165,14 @@ impl Leaf<'_> {
     /// display that page ID's paints draw as, or nil with no display.
     pub(crate) fn browser_bind_surface(&mut self, id: Value) -> Out {
         let page = natural_number(id)?;
-        let surface = self.vm.with_display(|display| -> R<Option<u32>> {
+        let surface = self.vm.ui.with_display(|display| -> R<Option<u32>> {
             if !display.open { return Ok(None) }
             let surface = display.surfaces.allocate();
             display.host.bind_browser_surface(page, surface).map_err(Fault::Error)?;
             display.surfaces.insert(surface, 0);
             Ok(Some(surface))
         }).transpose()?.flatten();
-        surface.map_or(Ok(Value::NIL), |surface| Value::integer(i64::from(surface)).map_err(Fault::Error))
+        surface.map_or(Ok(Value::NIL), |surface| Value::integer(surface).map_err(Fault::Error))
     }
 
     /// `romacs-browser--unbind-surface` ID SURFACE: SURFACE, which page
@@ -181,7 +181,7 @@ impl Leaf<'_> {
     pub(crate) fn browser_unbind_surface(&mut self, id: Value, surface: Value) -> Out {
         natural_number(id)?;
         let surface = surface.integer_value().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", surface))?;
-        self.vm.with_display(|display| {
+        self.vm.ui.with_display(|display| {
             if display.surfaces.remove(surface) {
                 display.host.free_surface(surface);
             }
@@ -203,7 +203,7 @@ impl Leaf<'_> {
     /// `romacs-browser-page-state` ID: the mirror's plist, never waiting.
     pub(crate) fn browser_page_state(&mut self, id: Value) -> Out {
         let page = natural_number(id)?;
-        let state = self.vm.with_browser_host(|host| host.page_state(page)).map_err(Fault::Error)?.map_err(Fault::Error)?;
+        let state = self.vm.ui.with_browser(|host| host.page_state(page)).map_err(Fault::Error)?.map_err(Fault::Error)?;
         Ok(self.browser_state_plist(&state))
     }
 
@@ -262,7 +262,7 @@ impl Leaf<'_> {
 
     /// `romacs-browser--take-events`: each queued event (ID TYPE . PLIST), drained.
     pub(crate) fn browser_take_events(&mut self) -> Value {
-        let events = self.vm.with_browser_host(crate::BrowserHost::take_events).unwrap_or_default();
+        let events = self.vm.ui.with_browser(crate::BrowserHost::take_events).unwrap_or_default();
         let values: Vec<Value> = events.iter().map(|event| self.browser_event_value(event)).collect();
         self.vm.list_value(&values)
     }
@@ -289,7 +289,7 @@ impl Leaf<'_> {
 
     /// `romacs-browser-status`: the helper as the session knows it.
     pub(crate) fn browser_status(&mut self) -> Out {
-        let status = self.vm.with_browser_host(crate::BrowserHost::status)
+        let status = self.vm.ui.with_browser(crate::BrowserHost::status)
             .unwrap_or_else(|error| BrowserStatus { error: Some(error), ..BrowserStatus::default() });
         let mut text = |value: &Option<String>| value.as_deref().map_or(Value::NIL, |text| self.browser_text(text));
         let (dir, version, note, error) = (text(&status.cef_dir), text(&status.cef_version), text(&status.note), text(&status.error));

@@ -1,5 +1,5 @@
 //! Predicate over native minibuffer windows.
-use super::*;
+use super::Value;
 
 defsubr! { name = "minibufferp", gnu = "minibuf.c:403", effect = Reads,
 fn minibufferp(cx; optional buffer: Value, live: Value) {

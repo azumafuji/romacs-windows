@@ -68,23 +68,6 @@ impl<T> Default for PVec<T> {
     }
 }
 
-/// Chunk C's entries under NODE, SHIFT the bits its levels take.
-#[inline(always)]
-fn chunk<T>(mut node: &VNode<T>, c: usize, mut shift: u32) -> &[T] {
-    loop {
-        match node {
-            VNode::Leaf(items) => return items,
-            VNode::Inner(kids) => {
-                shift -= BITS;
-                match kids.get((c >> shift) & MASK) {
-                    Some(kid) => node = kid,
-                    None => return &[],
-                }
-            }
-        }
-    }
-}
-
 /// A node at SHIFT bits above the chunks, empty.
 fn fresh<T>(shift: u32) -> Arc<VNode<T>> {
     Arc::new(if shift == 0 {
@@ -95,6 +78,7 @@ fn fresh<T>(shift: u32) -> Arc<VNode<T>> {
 }
 
 /// Chunk C's entries under NODE, unshared, made when it is the next one.
+#[expect(clippy::inline_always, reason = "Keep the single-leaf path inline when adding markers and overlays")]
 #[inline(always)]
 fn chunk_mut<T: Clone>(mut node: &mut Arc<VNode<T>>, c: usize, mut shift: u32) -> &mut Vec<T> {
     loop {
@@ -117,6 +101,7 @@ impl<T: Clone> PVec<T> {
         self.len
     }
 
+    #[expect(clippy::inline_always, reason = "Read the leaf directly on the anchor traversal hot path")]
     #[inline(always)]
     pub(crate) fn get(&self, i: usize) -> &T {
         let (c, off) = (i / CHUNK, i % CHUNK);
@@ -131,11 +116,22 @@ impl<T: Clone> PVec<T> {
 
     #[cold]
     fn get_deep(&self, c: usize, off: usize) -> &T {
-        let shift = BITS * self.height;
-        &chunk(&self.top[c >> shift], c, shift)[off]
+        let mut shift = BITS * self.height;
+        let mut node = &self.top[c >> shift];
+        let items: &[T] = loop {
+            match &**node {
+                VNode::Leaf(items) => break items,
+                VNode::Inner(kids) => {
+                    shift -= BITS;
+                    let Some(kid) = kids.get((c >> shift) & MASK) else { break &[] };
+                    node = kid;
+                }
+            }
+        };
+        &items[off]
     }
 
-    #[inline(always)]
+    #[inline]
     pub(crate) fn get_mut(&mut self, i: usize) -> &mut T {
         let (c, off) = (i / CHUNK, i % CHUNK);
         if self.height == 0 {

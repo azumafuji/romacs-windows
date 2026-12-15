@@ -2,10 +2,27 @@
 use super::{
     Continue, Engine, EngineKey, Gc, K_F, K_PRIM, K_RES, K_SAVED, K_SAVED_N,
     Mx, Orch, Pc, Primitive, Result, RootFrame, Value, Vm, depth_room, fail,
-    k_count, loader_error, over_vm, prim, release_requests, take_step,
+    loader_error, over_vm, prim, release_requests, take_step,
 };
 use romacs_core::ClaimKey;
 use crate::loader::{forms::Admission, toplevel::SavedRequest};
+
+impl Engine<'_> {
+    /// Only an escape produced by this nested operation can reach its caller.
+    pub(in crate::threaded) fn enter_load(&mut self, caller: usize) -> usize {
+        self.vm.mutator.execution_fatal = false;
+        self.vm.mutator.propagated_escape = None;
+        self.vm.mutator.propagated_eval_depth = None;
+        self.vm.loader.active.propagate += 1;
+        std::mem::replace(&mut self.vm.mutator.eval_depth, caller)
+    }
+
+    pub(in crate::threaded) fn leave_load(&mut self, depth: usize) {
+        self.vm.loader.active.propagate -= 1;
+        self.vm.mutator.eval_depth = depth;
+        self.fatal_image_failure |= self.vm.mutator.execution_fatal;
+    }
+}
 
 /// Keep the request on the turn's engine. The read and expansion between
 /// requests are lends because a macro can itself load and collect.
@@ -36,7 +53,7 @@ pub(in crate::threaded) fn resume_load<'b>(mut m: Orch<'_, 'b, '_>, gc: Gc<'_, '
     let pc = Pc::k_resume(e);
     e.set_reg(K_F, Value::NIL);
     let start = e.frame_base() + K_SAVED;
-    let argc = k_count(e.reg(K_SAVED_N));
+    let argc = e.reg(K_SAVED_N).saved_index();
     let Some(p) = prim::legacy(e.reg(K_PRIM)) else {
         fail(e, "invalid loader continuation");
         return Continue::Stop;
@@ -47,7 +64,7 @@ pub(in crate::threaded) fn resume_load<'b>(mut m: Orch<'_, 'b, '_>, gc: Gc<'_, '
     let argc = argc - 1;
     let marker = e.reg(K_SAVED + argc);
     if marker == Value::NIL { return start_load(&mut m, gc, pc, p, start, argc); }
-    let file = k_count(marker);
+    let file = marker.saved_index();
     if p == Primitive::AutoloadDoLoad && argc >= 2 {
         let name = e.vm.mutator.stack[start + 1];
         if name.tag_is(7) {
@@ -132,11 +149,7 @@ fn prepare(e: &mut Engine<'_>, gc: Gc<'_, '_>, pc: Pc<'_>, p: Primitive, frame: 
     // Expansion sees the caller's depth. A refusal on the first request
     // also unwinds, but hasn't yet installed a continuation.
     let caller = e.depth() - usize::from(pc.is_k(1));
-    let depth = std::mem::replace(&mut e.vm.mutator.eval_depth, caller);
-    e.vm.mutator.execution_fatal = false;
-    e.vm.mutator.propagated_escape = None;
-    e.vm.mutator.propagated_eval_depth = None;
-    e.vm.loader.propagate += 1;
+    let depth = e.enter_load(caller);
     // Only Plain data crosses the brand. Encode a busy path as its
     // report index so the caller can queue after the lend ends.
     let result = e.suspended(|vm| over_vm(vm, gc, (frame, out, p, resume), |mut m, gc, (frame, out, p, resume)| {
@@ -149,9 +162,7 @@ fn prepare(e: &mut Engine<'_>, gc: Gc<'_, '_>, pc: Pc<'_>, p: Primitive, frame: 
             })
         }
     }));
-    e.vm.loader.propagate -= 1;
-    e.vm.mutator.eval_depth = depth;
-    e.fatal_image_failure |= e.vm.mutator.execution_fatal;
+    e.leave_load(depth);
     result.map(|admission| match admission {
         Ok(request) => Admission::Ready(request),
         Err(file) => Admission::Busy(file),
@@ -231,7 +242,7 @@ pub(in crate::threaded) fn autoload_step<'x>(e: &mut Engine<'_>, retry: Box<(Pc<
     take_step(e, pc, loader, Ok(step))
 }
 
-const RETURN: prim::Then = prim::prims::returned;
+use prim::prims::RETURNED as RETURN;
 const RETRY: prim::Protect = prim::Protect {
     guard: prim::Guard::NONE, then: RETURN, caught: RETURN, thrown: RETURN,
     unwound: Some(RETURN), frame: crate::step_call::CallFrame::Retry,

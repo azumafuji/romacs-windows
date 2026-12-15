@@ -57,8 +57,13 @@ b.txt), git configured only there; buffers made are killed after."
 (defun vc-status-tests--settle (&optional buffer)
   "Wait until the status BUFFER (default this one) has its answers."
   (let ((buffer (or buffer (current-buffer))) (deadline (+ (float-time) 20)))
-    (while (and (vc-change-busy-p buffer) (< (float-time) deadline))
+    (while (and (or (vc-change-busy-p buffer)
+                    (vc-status-worktrees-busy-p buffer)
+                    (buffer-local-value 'vc-status-worktrees--timer buffer))
+                (< (float-time) deadline))
       (accept-process-output nil 0.05))
+    (should-not (vc-status-worktrees-busy-p buffer))
+    (should-not (buffer-local-value 'vc-status-worktrees--timer buffer))
     (should-not (vc-change-busy-p buffer))))
 
 (defun vc-status-tests--open (root)
@@ -864,16 +869,6 @@ that holds the git whose command line has the word `hold' names, until
 
 ;;;; Refactored UI: no hints, diffstat, tag, worktrees and project-vc-dir
 
-(defun vc-status-tests--settle-worktrees (&optional buffer)
-  "Wait until BUFFER's worktree queries and dirty probes finish."
-  (let ((buffer (or buffer (current-buffer))) (deadline (+ (float-time) 20)))
-    (while (and (or (vc-change-busy-p buffer)
-                    (vc-status-worktrees-busy-p buffer)
-                    (buffer-local-value 'vc-status-worktrees--timer buffer))
-                (< (float-time) deadline))
-      (accept-process-output nil 0.05))
-    (should-not (vc-status-worktrees-busy-p buffer))))
-
 (ert-deftest vc-status-has-no-hints-and-shows-rich-header-line ()
   (vc-status-tests--with-repo
     (vc-status-tests--git root "tag" "v0.1.0")
@@ -922,7 +917,6 @@ that holds the git whose command line has the word `hold' names, until
       (vc-status-tests--git root "worktree" "add" "-q" "-b" "feat/dirty" wt-dirty)
       (vc-status-tests--write wt-dirty "b.txt" "dirty change\n")
       (let ((status (vc-status-tests--open root)))
-        (vc-status-tests--settle-worktrees status)
         (let* ((section (vc-status-tests--section 'worktrees))
                (rows (and section (romacs-section-children section)))
                (text (buffer-substring-no-properties (point-min) (point-max))))

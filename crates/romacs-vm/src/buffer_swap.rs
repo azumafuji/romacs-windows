@@ -1,4 +1,4 @@
-//! buffer.c Fbuffer_swap_text: two buffers exchange their text.
+//! buffer.c `Fbuffer_swap_text`: two buffers exchange their text.
 //!
 //! A buffer object is its text (with point, narrowing, markers, overlays,
 //! properties and modification counts) and its identity (name, liveness,
@@ -6,7 +6,7 @@
 //! kind, so it travels with the text, as GNU swaps
 //! `enable_multibyte_characters`: the two objects trade places in the
 //! arena and their identities go back.
-use super::*;
+use super::{Result, Value, Vm, bytes, prim};
 use crate::coordinates::ByteOffset;
 use crate::data::Object;
 
@@ -104,7 +104,7 @@ const TEXT_VARIABLES: &[&str] = &[
 ];
 
 impl Vm {
-    /// Swap the current buffer's text with OTHER's (Fbuffer_swap_text).
+    /// Swap the current buffer's text with OTHER's (`Fbuffer_swap_text`).
     pub(crate) fn buffer_swap_text(&mut self, other: Value) -> std::result::Result<(), prim::Fault> {
         use prim::Fault;
         // The current buffer resolved as everywhere else: nil makes
@@ -157,7 +157,7 @@ impl Vm {
         // A window's markers stay in its own buffer: point at BEGV and the
         // start at 1, as set-window-buffer starts (VM2-WB1).
         let windows: Vec<Value> = self.referrers().windows.clone().into_iter().filter_map(|i| match &self.objects[i] {
-            Object::Window(w) if !w.dead && (w.buffer == current || w.buffer == other) => Some(Value::reference(i + 1, 0)),
+            Object::Window(w) if !w.dead() && (w.buffer == current || w.buffer == other) => Some(Value::reference(i + 1, 0)),
             _ => None,
         }).collect();
         for window in windows {
@@ -307,7 +307,7 @@ impl Vm {
         if buf != dormant {
             return Ok(());
         }
-        let last_pos = self.marker_position_value(marker).ok().and_then(|v| v.integer_value());
+        let last_pos = self.marker_position_value(marker).ok().and_then(Value::integer_value);
         if let Some(a) = anchor
             && self.live_buffer_value(dormant)
         {
@@ -454,7 +454,7 @@ impl Vm {
             .clone()
             .into_iter()
             .filter_map(|i| match &self.objects[i] {
-                Object::Window(w) if !w.dead && (w.buffer == primary || indirect.contains(&w.buffer)) => {
+                Object::Window(w) if !w.dead() && (w.buffer == primary || indirect.contains(&w.buffer)) => {
                     Some((Value::reference(i + 1, 0), w.buffer))
                 }
                 _ => None,
@@ -526,8 +526,8 @@ fn clamp_char_boundary(text: &crate::text::Text, mut byte: usize) -> usize {
 mod tests {
     use crate::Vm;
 
-    /// The first form of a fresh VM finds its `*scratch*' not yet made, the
-    /// current buffer nil: `buffer-swap-text' swaps with the `*scratch*' nil
+    /// The first form of a fresh VM finds its `*scratch*` not yet made, the
+    /// current buffer nil: `buffer-swap-text` swaps with the `*scratch*` nil
     /// resolves to, and takes no index from nil.
     #[test]
     fn swapping_text_as_the_first_form_swaps_with_scratch() {

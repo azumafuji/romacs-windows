@@ -53,6 +53,7 @@ pub struct EmacsStr<'a> {
 
 impl<'a> EmacsStr<'a> {
     /// `bytes` as multibyte text.
+    #[must_use]
     pub fn multibyte(bytes: &'a [u8]) -> Self {
         Self {
             bytes,
@@ -61,6 +62,7 @@ impl<'a> EmacsStr<'a> {
     }
 
     /// `bytes` as unibyte text.
+    #[must_use]
     pub fn unibyte(bytes: &'a [u8]) -> Self {
         Self {
             bytes,
@@ -69,6 +71,7 @@ impl<'a> EmacsStr<'a> {
     }
 
     /// `bytes` with the given multibyteness.
+    #[must_use]
     pub fn new(bytes: &'a [u8], multibyte: bool) -> Self {
         Self { bytes, multibyte }
     }
@@ -87,18 +90,21 @@ impl EmacsText for EmacsStr<'_> {
 /// The built-in downcase the matcher's standard canon uses: Unicode
 /// lowercase (first char of the mapping), except for the listed codes, which
 /// stay themselves.
+#[must_use]
 pub fn emacs_downcase_compat(code: i64) -> i64 {
+    u32::try_from(code).map_or(code, |c| i64::from(downcase_code(c)))
+}
+
+pub(crate) fn downcase_code(code: u32) -> u32 {
     if preserve_emacs_downcase_payload(code) {
         return code;
     }
-    if let Some(c) = u32::try_from(code).ok().and_then(char::from_u32) {
-        c.to_lowercase().next().unwrap_or(c) as i64
-    } else {
-        code
-    }
+    char::from_u32(code)
+        .and_then(|c| c.to_lowercase().next())
+        .map_or(code, u32::from)
 }
 
-fn preserve_emacs_downcase_payload(code: i64) -> bool {
+fn preserve_emacs_downcase_payload(code: u32) -> bool {
     matches!(
         code,
         304 | 7305

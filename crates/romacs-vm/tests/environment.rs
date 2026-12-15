@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 #[path = "support/own_test.rs"]
 mod own_test;
 
@@ -15,7 +16,7 @@ fn cases() -> Vec<&'static str> {
         r#"(getenv-internal "" '("=empty-name"))"#,
         r#"(getenv-internal "ROMACS=ENV" '("ROMACS=ENV=value"))"#,
         r#"(getenv-internal "ROMACS\0ENV" '("ROMACS\0ENV=value\0tail"))"#,
-        r#"(getenv-internal (unibyte-string 255) (list (unibyte-string 255 61 254 0 253)))"#,
+        r"(getenv-internal (unibyte-string 255) (list (unibyte-string 255 61 254 0 253)))",
         r#"(getenv-internal "λ" '("λ=Ж"))"#,
         r#"(getenv-internal "X" (list (concat "X=" (unibyte-string 195 169))))"#,
         r#"(getenv-internal "X" (list (concat "X=" (unibyte-string 195 169 255))))"#,
@@ -43,11 +44,11 @@ fn getenv_internal_matches_pinned_gnu_bytes_and_precedence() {
         assert!(result.status.success(), "synthetic environment probe failed");
         let expected = String::from_utf8(result.stdout).unwrap();
         let mut vm = Vm::new();
-        assert_eq!(vm.eval_source(&source).and_then(|v| v.display()).as_deref(), Ok(expected.as_str()), "{expression}");
+        assert_eq!(eval_display(&mut vm, &source).as_deref(), Ok(expected.as_str()), "{expression}");
     }
 }
 
-/// env.el's `setenv-internal' against pinned GNU's: the value it
+/// env.el's `setenv-internal` against pinned GNU's: the value it
 /// returns and the list it leaves, for a replacement, a deletion at the
 /// head and further on, KEEP-EMPTY, an addition, a near name, a scan
 /// that stops at a non-string, a dotted tail and raw bytes.
@@ -83,7 +84,7 @@ fn setenv_internal_matches_pinned_gnu() {
         let expected = String::from_utf8(result.stdout).unwrap();
         let mut vm = Vm::new();
         vm.load_file(&env_el).expect("load env.el");
-        assert_eq!(vm.eval_source(&source).and_then(|v| v.display()).as_deref(), Ok(expected.as_str()), "{case}");
+        assert_eq!(eval_display(&mut vm, &source).as_deref(), Ok(expected.as_str()), "{case}");
     }
 }
 
@@ -109,6 +110,7 @@ fn dynamic_environment_binding_and_gc_preserve_exact_values() {
 
 #[test]
 fn environment_snapshot_is_local_to_each_vm() {
+    use std::os::unix::ffi::OsStringExt;
     if std::env::var_os("ROMACS_ENVIRONMENT_CHILD").is_some() {
         let mut first = Vm::new();
         let mut second = Vm::new();
@@ -123,7 +125,6 @@ fn environment_snapshot_is_local_to_each_vm() {
         assert_eq!(first.eval_source(r#"(equal (getenv-internal "ROMACS_ENV_TEST" initial-environment) "launch")"#).unwrap().display().unwrap(), "t");
         return;
     }
-    use std::os::unix::ffi::OsStringExt;
     let result = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", &own_test::name(module_path!(), "environment_snapshot_is_local_to_each_vm")])
         .env_clear().env("ROMACS_ENVIRONMENT_CHILD", "1")
@@ -173,8 +174,9 @@ fn exec_path_decodes_the_launch_path_like_gnu() {
 
 /// A primitive that resolves an environment variable reads the session's
 /// `process-environment`, as `getenv` does, never the process's own: the
-/// keeper's socket lies in the `XDG_RUNTIME_DIR` the session names, and a
-/// session that unsets it has no place for one.
+/// keeper's socket lies in the `XDG_RUNTIME_DIR` the session names, and in
+/// a session that unsets it under romacsUID in its `TMPDIR`, as GNU's
+/// server.el falls back.
 #[test]
 fn the_keepers_socket_lies_in_the_sessions_runtime_directory() {
     let mut vm = Vm::new();
@@ -182,7 +184,7 @@ fn the_keepers_socket_lies_in_the_sessions_runtime_directory() {
     let named = shown(r#"(let ((process-environment (cons "XDG_RUNTIME_DIR=/romacs-env-test/run" process-environment)))
                            (romacs--keeper-call 'socket "s"))"#);
     assert!(named.starts_with("\"/romacs-env-test/run/"), "{named}");
-    let unset = shown(r#"(let ((process-environment (cons "XDG_RUNTIME_DIR" process-environment)))
-                           (condition-case e (romacs--keeper-call 'socket "s") (error (list 'failed (car (cdr e))))))"#);
-    assert!(unset.starts_with("(failed \"XDG_RUNTIME_DIR is not set"), "{unset}");
+    let unset = shown(r#"(let ((process-environment (append '("XDG_RUNTIME_DIR" "TMPDIR=/romacs-env-test/tmp") process-environment)))
+                           (equal (romacs--keeper-call 'socket "s") (format "/romacs-env-test/tmp/romacs%d/romacs/s/keeper.sock" (user-uid))))"#);
+    assert_eq!(unset, "t");
 }

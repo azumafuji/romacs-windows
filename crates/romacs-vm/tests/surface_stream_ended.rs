@@ -4,12 +4,10 @@
 //! `romacs-surface-stream-ended-functions`.
 use romacs_display_protocol::SurfaceStreamEnd;
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
+include!("support/eval_signal.rs");
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(e) => format!("ERROR {e}"),
-    }
+    eval_signal(vm, source, "ERROR")
 }
 
 #[test]

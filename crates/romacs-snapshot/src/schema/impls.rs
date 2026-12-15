@@ -202,13 +202,8 @@ fn store_chunks_buffer<V: romacs_store::Value + Schema>(
     if !overlays.is_empty() {
         let mut place = romacs_store::Place::whole(len);
         for (id, range, ov) in overlays.all_entries() {
-            let make = romacs_store::OverlayEdit::Make {
-                range,
-                front_advance: ov.front_advance,
-                rear_advance: ov.rear_advance,
-                owner: ov.owner,
-            };
-            let _ = buf.apply(romacs_store::Op::Overlay { id, edit: make }, &mut place);
+            let mask = overlays.overlay_prop_mask(id).unwrap_or(u64::MAX);
+            let _ = buf.make_overlay_masked(id, range, ov.front_advance, ov.rear_advance, ov.owner, mask);
             if ov.evaporate {
                 let _ = buf.apply(romacs_store::Op::Overlay { id, edit: romacs_store::OverlayEdit::Evaporate(true) }, &mut place);
             }
@@ -1040,7 +1035,7 @@ mod store_tests {
     #[test]
     fn store_buffer_copy_and_copy_step_preserve_both_kinds() {
         let mut raw = vec![0x80u8, b'a', 0xFF];
-        raw.extend_from_slice(&romacs_store::internal::encode(0x110000).unwrap());
+        raw.extend_from_slice(&romacs_store::internal::encode(0x11_00_00).unwrap());
         let mb: romacs_store::Buffer<()> = romacs_store::Buffer::new(&romacs_store::Piece::from_bytes(raw.clone(), true), true);
         let ub: romacs_store::Buffer<()> = romacs_store::Buffer::new(&romacs_store::Piece::octets(&raw), false);
         let mut copier = Copier::new();
@@ -1060,41 +1055,45 @@ mod store_tests {
             ).unwrap();
             buf.apply(romacs_store::Op::Overlay { id: ov_id, edit: romacs_store::OverlayEdit::Face(Some(romacs_store::props::FaceKey(9))) }, &mut place).unwrap();
             buf.apply(romacs_store::Op::Overlay { id: ov_id, edit: romacs_store::OverlayEdit::Display(Some(romacs_store::props::DisplayKey(11))) }, &mut place).unwrap();
-            let copied = buf.copy(&mut copier);
-            assert_eq!(copied.text().is_multibyte(), buf.text().is_multibyte());
-            assert_eq!(copied.text().internal(0..copied.text().len_bytes()), buf.text().internal(0..buf.text().len_bytes()));
-            assert_eq!(copied.markers().resolve(a), Some(0));
-            assert_eq!(copied.markers().bias(a), Some(romacs_store::Bias::Left));
-            assert_eq!(copied.markers().resolve(b), Some(buf.text().len_bytes()));
-            assert_eq!(copied.markers().bias(b), Some(romacs_store::Bias::Right));
-            assert_eq!(copied.markers().in_range(0, buf.text().len_bytes()), vec![a, b]);
-            assert_eq!(copied.overlays().range(ov_id), Some(0..buf.text().len_bytes()));
-            let cov = copied.overlays().get(ov_id).unwrap();
+            let mask = 1u64 << 2;
+            assert!(buf.set_overlay_prop_mask(ov_id, mask));
+            let snapshot = buf.copy(&mut copier);
+            assert_eq!(snapshot.text().is_multibyte(), buf.text().is_multibyte());
+            assert_eq!(snapshot.text().internal(0..snapshot.text().len_bytes()), buf.text().internal(0..buf.text().len_bytes()));
+            assert_eq!(snapshot.markers().resolve(a), Some(0));
+            assert_eq!(snapshot.markers().bias(a), Some(romacs_store::Bias::Left));
+            assert_eq!(snapshot.markers().resolve(b), Some(buf.text().len_bytes()));
+            assert_eq!(snapshot.markers().bias(b), Some(romacs_store::Bias::Right));
+            assert_eq!(snapshot.markers().in_range(0, buf.text().len_bytes()), vec![a, b]);
+            assert_eq!(snapshot.overlays().range(ov_id), Some(0..buf.text().len_bytes()));
+            let cov = snapshot.overlays().get(ov_id).unwrap();
             assert_eq!((cov.front_advance, cov.rear_advance, cov.owner, cov.face, cov.display), (true, false, 7, Some(romacs_store::props::FaceKey(9)), Some(romacs_store::props::DisplayKey(11))));
+            assert_eq!((snapshot.overlays().prop_mask(7), snapshot.overlays().overlay_prop_mask(ov_id)), (mask, Some(mask)));
             let mut partial = Partial::default();
             let stepped = buf.copy_step(&mut partial, &mut copier).unwrap();
             assert_eq!(stepped.text().internal(0..stepped.text().len_bytes()), buf.text().internal(0..buf.text().len_bytes()));
             assert_eq!(stepped.markers().in_range(0, buf.text().len_bytes()), vec![a, b]);
             assert_eq!(stepped.overlays().range(ov_id), Some(0..buf.text().len_bytes()));
+            assert_eq!((stepped.overlays().prop_mask(7), stepped.overlays().overlay_prop_mask(ov_id)), (mask, Some(mask)));
         }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct TestVal(u64);
+    impl romacs_store::Value for TestVal {
+        fn is_nil(&self) -> bool { self.0 == 0 }
+        fn key_list(_: &[romacs_store::Key]) -> Self { Self(0) }
+        fn fixnum(n: u64) -> Self { Self(n) }
+    }
+    impl Schema for TestVal {
+        fn walk(&self, _: &mut Walk<'_>) {}
+        fn any(&self) -> Option<&dyn Any> { Some(self) }
+        fn settle(&mut self, _: &mut Settle) {}
+        fn copy(&self, _: &mut Copier) -> Self { Self(self.0) }
     }
 
     #[test]
     fn store_buffer_copy_preserves_properties() {
-        #[derive(Clone, Debug, PartialEq, Eq)]
-        struct TestVal(u64);
-        impl romacs_store::Value for TestVal {
-            fn is_nil(&self) -> bool { self.0 == 0 }
-            fn key_list(_: &[romacs_store::Key]) -> Self { Self(0) }
-            fn fixnum(n: u64) -> Self { Self(n) }
-        }
-        impl Schema for TestVal {
-            fn walk(&self, _: &mut Walk<'_>) {}
-            fn any(&self) -> Option<&dyn Any> { Some(self) }
-            fn settle(&mut self, _: &mut Settle) {}
-            fn copy(&self, _: &mut Copier) -> Self { Self(self.0) }
-        }
-
         let mut buf: romacs_store::Buffer<TestVal> =
             romacs_store::Buffer::new(&romacs_store::Piece::plain("abcdef"), true);
         let k1 = romacs_store::Key(2);
@@ -1102,12 +1101,12 @@ mod store_tests {
         assert!(buf.put_props(0..3, &[(k1, TestVal(11), romacs_store::Typed::None)]));
         assert!(buf.put_props(2..6, &[(k2, TestVal(22), romacs_store::Typed::None)]));
         let mut copier = Copier::new();
-        let copied = buf.copy(&mut copier);
-        assert_eq!(copied.props_at(0).get(k1).map(|p| &p.value), Some(&TestVal(11)));
-        assert_eq!(copied.props_at(2).get(k1).map(|p| &p.value), Some(&TestVal(11)));
-        assert_eq!(copied.props_at(2).get(k2).map(|p| &p.value), Some(&TestVal(22)));
-        assert!(copied.props_at(5).get(k1).is_none());
-        assert_eq!(copied.props_at(5).get(k2).map(|p| &p.value), Some(&TestVal(22)));
+        let snapshot = buf.copy(&mut copier);
+        assert_eq!(snapshot.props_at(0).get(k1).map(|p| &p.value), Some(&TestVal(11)));
+        assert_eq!(snapshot.props_at(2).get(k1).map(|p| &p.value), Some(&TestVal(11)));
+        assert_eq!(snapshot.props_at(2).get(k2).map(|p| &p.value), Some(&TestVal(22)));
+        assert!(snapshot.props_at(5).get(k1).is_none());
+        assert_eq!(snapshot.props_at(5).get(k2).map(|p| &p.value), Some(&TestVal(22)));
 
         let runs_copy = buf.props().copy(&mut copier);
         assert_eq!(runs_copy.len(), 6);

@@ -1,5 +1,5 @@
 //! Which characters display as one composed glyph: the emoji and
-//! variation sequences GNU's `composition-function-table' composes on a
+//! variation sequences GNU's `composition-function-table` composes on a
 //! graphical frame (composite.el's VS-16 and variation-selector rules,
 //! emoji-zwj.el's ZWJ sequences, flags and tag sequences).
 //!
@@ -11,6 +11,7 @@
 /// showing on its own: ZWNJ and ZWJ, variation selectors (and their
 /// supplement), and tag characters. Bidi controls, spaces and separators
 /// are not joiners: they stay glyphless.
+#[must_use]
 pub fn is_composition_joiner(ch: char) -> bool {
     matches!(ch as u32, 0x200C | 0x200D | 0xFE00..=0xFE0F | 0xE0001 | 0xE0020..=0xE007F | 0xE0100..=0xE01EF)
 }
@@ -33,6 +34,7 @@ fn is_emoji(ch: char) -> bool {
 }
 
 /// Whether CH continues a composed sequence whose last character is PREV.
+#[must_use]
 pub fn joins(prev: char, ch: char) -> bool {
     let base = |c: char| !c.is_ascii() && !is_composition_joiner(c) && !c.is_control();
     match ch as u32 {
@@ -51,8 +53,9 @@ pub fn joins(prev: char, ch: char) -> bool {
 
 /// Where the composed sequence starting at BYTE of TEXT ends, or None
 /// when the character there composes with nothing after it: each next
-/// character that `joins' the one before, or a second regional
+/// character that `joins` the one before, or a second regional
 /// indicator after a first (a flag).
+#[must_use]
 pub fn cluster_end(text: &str, byte: usize) -> Option<usize> {
     let mut chars = text.get(byte..)?.char_indices();
     let (_, first) = chars.next()?;

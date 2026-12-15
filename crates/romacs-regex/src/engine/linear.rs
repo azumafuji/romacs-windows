@@ -4,11 +4,11 @@
 //! stepped one character at a time with every live thread in the order the
 //! backtracker would try it, so the first thread to reach `succeed` is the
 //! match GNU's backtracker returns -- registers included -- while the work is
-//! bounded by `text * pattern`, never exponential.  It runs two ways:
+//! bounded by `text * pattern`, never exponential. It runs in three modes:
 //!
 //! * **anchored** ([`run_anchored`]): one candidate start, the budgeted
 //!   backtracker's fallback when a candidate turns catastrophic;
-//! * **unanchored** ([`run_search`]): a whole forward search in ONE pass.  A
+//! * **forward** ([`run_search`]): a whole forward search in ONE pass.  A
 //!   new thread is started at every candidate position with the lowest
 //!   priority, so an earlier start always outranks a later one, and a match
 //!   cuts every thread of lower priority -- GNU's "first candidate that
@@ -16,6 +16,8 @@
 //!   removes the quadratic search loop: `re_search` tries each candidate with
 //!   an anchored attempt, which costs up to the rest of the text per
 //!   candidate even when every attempt is linear.
+//! * **backward** ([`run_search_backward`]): an unanchored pass that gives
+//!   new starts the highest priority and recovers captures at the winner.
 //!
 //! # GNU's empty-loop rule
 //!
@@ -46,16 +48,17 @@
 //! candidate back ([`SearchOutcome::Defer`]) so the backtracker decides it
 //! with GNU's "Stack overflow in regexp matcher".
 
-use crate::engine::matcher::step::{
-    SyntaxAssertion, evaluate_syntax_assertion, match_anychar_at, match_categoryspec_at,
-    match_charset_at, match_exactn_char_at, match_syntaxspec_at, match_syntaxspecset_at,
-    re_text_char,
-};
-use crate::engine::opcode::{RegexOp, extract_number, extract_number_u16, opcode_len};
-use crate::engine::pattern::{CompiledPattern, MatchRegisters};
-use crate::engine::syntax::SyntaxLookup;
+#[path = "linear_backward.rs"]
+mod backward;
+pub(super) use backward::run_search_backward;
+
+use crate::engine::matcher::step::{Subject, re_text_char};
+use crate::engine::opcode::{RegexOp, jump_target, opcode_len};
+use crate::engine::pattern::{CompiledPattern, MatchMode, MatchRegisters, register_position};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
+use std::cell::RefCell;
+use std::thread::LocalKey;
 
 /// How the linear matcher may run a compiled pattern.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -67,7 +70,7 @@ pub enum Linear {
     Plain,
     /// These `on_failure_jump_loop` pcs lie on epsilon cycles; bit `i` of a
     /// closure's mask is `loops[i]`.
-    PathSensitive(Box<[u32]>),
+    PathSensitive(Box<[usize]>),
 }
 
 impl Linear {
@@ -76,12 +79,11 @@ impl Linear {
         !matches!(self, Linear::Ineligible)
     }
 
-    pub(super) fn loop_bit(&self, pc: usize) -> Option<u64> {
+    fn loop_bit(&self, pc: usize) -> Option<u64> {
         match self {
-            Linear::PathSensitive(loops) => loops
-                .binary_search(&(pc as u32))
-                .ok()
-                .map(|index| 1u64 << index),
+            Linear::PathSensitive(loops) => {
+                loops.binary_search(&pc).ok().map(|index| 1u64 << index)
+            }
             _ => None,
         }
     }
@@ -92,10 +94,10 @@ const MAX_CYCLIC_LOOPS: usize = 64;
 
 /// Classify `rewind` (the rewind view of `pattern`'s bytecode).
 pub fn classify(pattern: &CompiledPattern, rewind: &[u8]) -> Linear {
-    if pattern.posix || pattern.has_nongreedy_optional {
+    if pattern.mode != MatchMode::First {
         return Linear::Ineligible;
     }
-    let mut loops: Vec<u32> = Vec::new();
+    let mut loops: Vec<usize> = Vec::new();
     let mut pc = 0usize;
     while pc < rewind.len() {
         let Some(op) = RegexOp::from_byte(rewind[pc]) else {
@@ -108,7 +110,7 @@ pub fn classify(pattern: &CompiledPattern, rewind: &[u8]) -> Linear {
             | RegexOp::SetNumberAt
             | RegexOp::OnFailureJumpNastyloop => return Linear::Ineligible,
             RegexOp::OnFailureJumpLoop if on_epsilon_cycle(rewind, pc, None) => {
-                loops.push(pc as u32);
+                loops.push(pc);
             }
             _ => {}
         }
@@ -141,29 +143,13 @@ fn epsilon_successors(bytecode: &[u8], pc: usize) -> SmallVec<[usize; 2]> {
     let Some(op) = RegexOp::from_byte(bytecode[pc]) else {
         return out;
     };
-    let target = |pc: usize| (pc as i64 + 3 + extract_number(bytecode, pc + 1) as i64) as usize;
     match op {
-        RegexOp::NoOp
-        | RegexOp::BegLine
-        | RegexOp::EndLine
-        | RegexOp::BegBuf
-        | RegexOp::EndBuf
-        | RegexOp::AtDot
-        | RegexOp::WordBound
-        | RegexOp::NotWordBound
-        | RegexOp::WordBeg
-        | RegexOp::WordEnd
-        | RegexOp::SymBeg
-        | RegexOp::SymEnd => out.push(pc + 1),
+        op if op.is_assertion() || op == RegexOp::NoOp => out.push(pc + 1),
         RegexOp::StartMemory | RegexOp::StopMemory => out.push(pc + 2),
-        RegexOp::Jump => out.push(target(pc)),
-        RegexOp::OnFailureJump
-        | RegexOp::OnFailureKeepStringJump
-        | RegexOp::OnFailureJumpLoop
-        | RegexOp::OnFailureJumpNastyloop
-        | RegexOp::OnFailureJumpSmart => {
+        RegexOp::Jump => out.push(jump_target(bytecode, pc)),
+        op if op.is_split() => {
             out.push(pc + 3);
-            out.push(target(pc));
+            out.push(jump_target(bytecode, pc));
         }
         _ => {}
     }
@@ -172,7 +158,7 @@ fn epsilon_successors(bytecode: &[u8], pc: usize) -> SmallVec<[usize; 2]> {
 
 /// Whether `start` reaches itself over epsilon edges, never entering a node
 /// in `avoid`.
-pub(crate) fn on_epsilon_cycle(bytecode: &[u8], start: usize, avoid: Option<&[u32]>) -> bool {
+pub(crate) fn on_epsilon_cycle(bytecode: &[u8], start: usize, avoid: Option<&[usize]>) -> bool {
     let mut stack: Vec<usize> = epsilon_successors(bytecode, start).to_vec();
     let mut visited = vec![false; bytecode.len() + 1];
     while let Some(n) = stack.pop() {
@@ -182,7 +168,7 @@ pub(crate) fn on_epsilon_cycle(bytecode: &[u8], start: usize, avoid: Option<&[u3
         if n >= bytecode.len() || visited[n] {
             continue;
         }
-        if avoid.is_some_and(|avoid| avoid.binary_search(&(n as u32)).is_ok()) {
+        if avoid.is_some_and(|avoid| avoid.binary_search(&n).is_ok()) {
             continue;
         }
         visited[n] = true;
@@ -195,10 +181,14 @@ pub(crate) fn on_epsilon_cycle(bytecode: &[u8], start: usize, avoid: Option<&[u3
 /// depth-first walk of the epsilon graph without those ops, a cycle being an
 /// edge back to an op still open on the walk.  An undecodable op answers
 /// true, failing closed.
-pub(crate) fn any_epsilon_cycle(bytecode: &[u8], avoid: &[u32]) -> bool {
+pub(crate) fn any_epsilon_cycle(bytecode: &[u8], avoid: &[usize]) -> bool {
     #[derive(Clone, Copy, PartialEq)]
-    enum Mark { New, Open, Done }
-    let kept = |pc: usize| pc < bytecode.len() && avoid.binary_search(&(pc as u32)).is_err();
+    enum Mark {
+        New,
+        Open,
+        Done,
+    }
+    let kept = |pc: usize| pc < bytecode.len() && avoid.binary_search(&pc).is_err();
     let mut marks = vec![Mark::New; bytecode.len()];
     let mut walk: Vec<(usize, SmallVec<[usize; 2]>)> = Vec::new();
     let mut pc = 0usize;
@@ -238,320 +228,241 @@ pub(crate) fn any_epsilon_cycle(bytecode: &[u8], avoid: &[u32]) -> bool {
 
 /// A thread's capture slots: `start(g)` at `2*g`, `end(g)` at `2*g+1`.
 /// Group 0 is filled in from the thread's start and the match end.
-type Caps = SmallVec<[Option<u32>; 8]>;
+type Caps = SmallVec<[i64; 8]>;
 
 /// `pc` of a thread that has reached the end of the program.
-pub(super) const MATCH_PC: usize = usize::MAX;
+const MATCH_PC: usize = usize::MAX;
 
-#[derive(Clone)]
-struct Thread {
+#[derive(Clone, Copy)]
+struct Thread<C = Caps> {
     /// The consuming op the thread waits on, or [`MATCH_PC`].
     pc: usize,
     /// Bytes of an `exactn` literal already consumed.
     lit_off: usize,
     /// The candidate position this thread's match would start at.
     start: usize,
-    caps: Caps,
+    caps: C,
+}
+
+/// Forward threads save registers and accept only the first visit. Backward
+/// threads carry the oldest start whose fail stack may still overflow.
+trait Captures: Clone + Default {
+    type Stamp: Clone + Default;
+
+    fn record(&mut self, slot: usize, d: usize);
+    fn visit(
+        &self,
+        stamp: &mut Self::Stamp,
+        generation: u32,
+        ready: bool,
+        list: &mut [Thread<Self>],
+    ) -> bool;
+}
+
+impl Captures for Caps {
+    type Stamp = u32;
+
+    #[inline]
+    fn record(&mut self, slot: usize, d: usize) {
+        if let Some(value) = self.get_mut(slot) {
+            *value = register_position(d);
+        }
+    }
+
+    #[inline]
+    fn visit(
+        &self,
+        stamp: &mut u32,
+        generation: u32,
+        _ready: bool,
+        _list: &mut [Thread<Self>],
+    ) -> bool {
+        if *stamp == generation {
+            return false;
+        }
+        *stamp = generation;
+        true
+    }
 }
 
 /// Reused per-thread VM state.  Dedup stamps are generation-numbered, so
 /// nothing is cleared between steps or runs.
 #[derive(Default)]
-struct Scratch {
-    seen: Vec<u32>,
-    masks: FxHashMap<(u32, u64), u32>,
+struct Scratch<C: Captures = Caps> {
+    seen: Vec<C::Stamp>,
+    masks: FxHashMap<(usize, u64), C::Stamp>,
     generation: u32,
-    clist: Vec<Thread>,
-    nlist: Vec<Thread>,
-    stack: Vec<(usize, u64, Caps)>,
+    lists: Lists<C>,
+    stack: Vec<(usize, u64, C)>,
 }
 
 thread_local! {
-    static SCRATCH: std::cell::RefCell<Scratch> = std::cell::RefCell::new(Scratch::default());
+    static SCRATCH: RefCell<Scratch> = RefCell::new(Scratch::default());
 }
 
-impl Scratch {
-    fn next_generation(&mut self, len: usize) -> u32 {
+impl<C: Captures> Scratch<C> {
+    fn next_generation(&mut self, len: usize) {
         if self.seen.len() < len + 1 {
-            self.seen.resize(len + 1, 0);
+            self.seen.resize(len + 1, C::Stamp::default());
         }
         if self.generation == u32::MAX {
-            self.seen.iter_mut().for_each(|x| *x = 0);
+            self.seen.fill(C::Stamp::default());
             self.masks.clear();
             self.generation = 0;
         }
         self.generation += 1;
-        self.generation
+    }
+
+    /// Consuming threads forget their loop mask when they step. Only
+    /// path-sensitive epsilon nodes need a separate stamp for each mask.
+    #[inline]
+    fn visit(
+        &mut self,
+        pc: usize,
+        mask: Option<u64>,
+        ready: bool,
+        caps: &C,
+        list: &mut [Thread<C>],
+    ) -> bool {
+        let stamp = if let Some(mask) = mask {
+            self.masks.entry((pc, mask)).or_default()
+        } else {
+            &mut self.seen[pc]
+        };
+        caps.visit(stamp, self.generation, ready, list)
     }
 }
 
 /// Everything the closure and the step read, fixed for one run.
-pub(super) struct Vm<'a> {
-    pub(super) pattern: &'a CompiledPattern,
-    pub(super) bytecode: &'a [u8],
-    pub(super) linear: &'a Linear,
-    pub(super) text: &'a [u8],
-    pub(super) stop: usize,
-    pub(super) point: usize,
-    pub(super) syntax: &'a dyn SyntaxLookup,
-    pub(super) num_regs: usize,
+struct Vm<'a> {
+    subject: Subject<'a>,
+    bytecode: &'a [u8],
+    num_regs: usize,
 }
 
-impl Vm<'_> {
-    /// Append the closure of `start_pc` at position `d` to `list`: every
-    /// consuming op (and `succeed`) reachable without consuming, in the
-    /// backtracker's try order (fall-through before jump target).
-    fn add_thread(
+impl<'a> Vm<'a> {
+    fn new(subject: Subject<'a>) -> Self {
+        debug_assert!(subject.pattern.linear.eligible());
+        Self {
+            subject,
+            bytecode: subject
+                .pattern
+                .rewind_bytecode()
+                .expect("a linear-eligible pattern has a rewind view"),
+            num_regs: subject.pattern.re_nsub + 1,
+        }
+    }
+
+    /// Append the ordered closure of `start_pc` at `d`. A saved thread
+    /// either waits to consume one character or has already succeeded.
+    fn add_thread<C: Captures>(
         &self,
-        scratch: &mut Scratch,
-        list: &mut Vec<Thread>,
+        scratch: &mut Scratch<C>,
+        list: &mut Vec<Thread<C>>,
         start_pc: usize,
         start: usize,
-        caps: Caps,
+        caps: C,
         d: usize,
     ) {
-        let generation = scratch.generation;
-        let path_sensitive = matches!(self.linear, Linear::PathSensitive(_));
-        let bytecode = self.bytecode;
+        let sensitive = matches!(self.subject.pattern.linear, Linear::PathSensitive(_));
+        let code = self.bytecode;
         scratch.stack.clear();
         scratch.stack.push((start_pc, 0, caps));
-        while let Some((pc, mask, caps)) = scratch.stack.pop() {
-            let consuming = pc >= bytecode.len() || is_consuming(bytecode[pc]);
-            if consuming || !path_sensitive {
-                let slot = pc.min(bytecode.len());
-                if scratch.seen[slot] == generation {
-                    continue;
-                }
-                scratch.seen[slot] = generation;
-            } else {
-                let stamp = scratch.masks.entry((pc as u32, mask)).or_insert(0);
-                if *stamp == generation {
-                    continue;
-                }
-                *stamp = generation;
+        while let Some((pc, mask, mut caps)) = scratch.stack.pop() {
+            let Some(op) = code
+                .get(pc)
+                .map_or(Some(RegexOp::Succeed), |&b| RegexOp::from_byte(b))
+            else {
+                continue;
+            };
+            let matched = matches!(op, RegexOp::Succeed | RegexOp::PosixEnd);
+            let ready = op.consumes() || matched;
+            let stamp = if matched { code.len() } else { pc };
+            let key = (sensitive && !ready).then_some(mask);
+            if !scratch.visit(stamp, key, ready, &caps, list) {
+                continue;
             }
-            if pc >= bytecode.len() {
+            if ready {
                 list.push(Thread {
-                    pc: MATCH_PC,
+                    pc: if matched { MATCH_PC } else { pc },
                     lit_off: 0,
                     start,
                     caps,
                 });
                 continue;
             }
-            let Some(op) = RegexOp::from_byte(bytecode[pc]) else {
-                continue;
-            };
-            let holds = |cond: bool, stack: &mut Vec<(usize, u64, Caps)>, caps: Caps| {
-                if cond {
-                    stack.push((pc + 1, mask, caps));
-                }
-            };
-            match op {
-                RegexOp::NoOp => scratch.stack.push((pc + 1, mask, caps)),
-                RegexOp::Succeed | RegexOp::PosixEnd => list.push(Thread {
-                    pc: MATCH_PC,
-                    lit_off: 0,
-                    start,
-                    caps,
-                }),
+            let next = match op {
+                RegexOp::NoOp => pc + 1,
                 RegexOp::StartMemory | RegexOp::StopMemory => {
-                    let group = bytecode[pc + 1] as usize;
-                    let mut caps = caps;
-                    if group < self.num_regs {
-                        let slot = 2 * group + usize::from(op == RegexOp::StopMemory);
-                        caps[slot] = Some(d as u32);
-                    }
-                    scratch.stack.push((pc + 2, mask, caps));
+                    let group = usize::from(code[pc + 1]);
+                    let slot = 2 * group + usize::from(op == RegexOp::StopMemory);
+                    caps.record(slot, d);
+                    pc + 2
                 }
-                RegexOp::BegLine => holds(
-                    d == 0 || self.text[d - 1] == b'\n',
-                    &mut scratch.stack,
-                    caps,
-                ),
-                RegexOp::EndLine => holds(
-                    d >= self.text.len() || self.text[d] == b'\n',
-                    &mut scratch.stack,
-                    caps,
-                ),
-                RegexOp::BegBuf => holds(d == 0, &mut scratch.stack, caps),
-                RegexOp::EndBuf => holds(d == self.text.len(), &mut scratch.stack, caps),
-                RegexOp::AtDot => holds(d == self.point, &mut scratch.stack, caps),
-                RegexOp::WordBound
-                | RegexOp::NotWordBound
-                | RegexOp::WordBeg
-                | RegexOp::WordEnd
-                | RegexOp::SymBeg
-                | RegexOp::SymEnd => holds(
-                    evaluate_syntax_assertion(
-                        SyntaxAssertion::from_regex_op(op),
-                        self.text,
-                        d,
-                        self.stop,
-                        self.pattern.target_multibyte,
-                        self.syntax,
-                    ),
-                    &mut scratch.stack,
-                    caps,
-                ),
-                RegexOp::Jump => {
-                    let target = (pc as i64 + 3 + extract_number(bytecode, pc + 1) as i64) as usize;
-                    scratch.stack.push((target, mask, caps));
+                RegexOp::Jump => jump_target(code, pc),
+                _ if op.branches() => {
+                    self.split(scratch, pc, mask, caps);
+                    continue;
                 }
-                RegexOp::OnFailureJump
-                | RegexOp::OnFailureKeepStringJump
-                | RegexOp::OnFailureJumpLoop
-                | RegexOp::OnFailureJumpSmart => {
-                    let target = (pc as i64 + 3 + extract_number(bytecode, pc + 1) as i64) as usize;
-                    match self.linear.loop_bit(pc) {
-                        // CHECK_INFINITE_LOOP found this loop's failure point
-                        // at this position: leave by the jump target only.
-                        Some(bit) if mask & bit != 0 => scratch.stack.push((target, mask, caps)),
-                        // Push the lower-priority target first so the
-                        // fall-through is explored first.
-                        bit => {
-                            scratch.stack.push((target, mask, caps.clone()));
-                            scratch.stack.push((pc + 3, mask | bit.unwrap_or(0), caps));
-                        }
-                    }
-                }
-                RegexOp::Exactn
-                | RegexOp::AnyChar
-                | RegexOp::Charset
-                | RegexOp::CharsetNot
-                | RegexOp::SyntaxSpec
-                | RegexOp::NotSyntaxSpec
-                | RegexOp::SyntaxSpecSet
-                | RegexOp::CategorySpec
-                | RegexOp::NotCategorySpec => list.push(Thread {
-                    pc,
-                    lit_off: 0,
-                    start,
-                    caps,
-                }),
-                // `classify` keeps these patterns off the VM.
-                RegexOp::Duplicate
-                | RegexOp::SucceedN
-                | RegexOp::JumpN
-                | RegexOp::SetNumberAt
-                | RegexOp::OnFailureJumpNastyloop => {
-                    debug_assert!(false, "linear VM reached an ineligible op {op:?}");
-                }
+                _ if self.subject.assertion(op, d) => pc + 1,
+                _ => continue,
+            };
+            scratch.stack.push((next, mask, caps));
+        }
+    }
+
+    #[inline]
+    fn split<C: Captures>(&self, scratch: &mut Scratch<C>, pc: usize, mask: u64, caps: C) {
+        let target = jump_target(self.bytecode, pc);
+        match self.subject.pattern.linear.loop_bit(pc) {
+            // CHECK_INFINITE_LOOP found this loop's failure point at
+            // this position. Leave by the jump target only.
+            Some(bit) if mask & bit != 0 => scratch.stack.push((target, mask, caps)),
+            bit => {
+                // The lower-priority target goes on first, leaving
+                // the fall-through on top of the stack.
+                scratch.stack.push((target, mask, caps.clone()));
+                scratch.stack.push((pc + 3, mask | bit.unwrap_or(0), caps));
             }
         }
     }
 
-    /// Run consuming op `(pc, lit_off_in)` at `d`: where it resumes (`pc`,
-    /// literal offset) and the position after the character, or `None`.
-    pub(super) fn step(&self, pc: usize, lit_off_in: usize, d: usize) -> Option<(usize, usize, usize)> {
-        let bytecode = self.bytecode;
-        let tm = self.pattern.target_multibyte;
-        let translate = &self.pattern.translate;
-        let (next_pc, len) = match RegexOp::from_byte(bytecode[pc])? {
+    /// Resume instruction, literal offset and position after one character.
+    fn step<C>(&self, thread: &Thread<C>, d: usize) -> Option<(usize, usize, usize)> {
+        let code = self.bytecode;
+        let pc = thread.pc;
+        let (next_pc, len) = match RegexOp::from_byte(code[pc])? {
             RegexOp::Exactn => {
-                let count = bytecode[pc + 1] as usize;
-                let lit = &bytecode[pc + 2..pc + 2 + count];
-                let (pat_advance, text_advance) = match_exactn_char_at(
-                    lit,
-                    lit_off_in,
-                    self.pattern.multibyte,
-                    tm,
-                    translate,
-                    self.text,
-                    d,
-                    self.stop,
-                )?;
-                let lit_off = lit_off_in + pat_advance;
+                let count = usize::from(code[pc + 1]);
+                let lit = &code[pc + 2..pc + 2 + count];
+                let (pattern_len, input_len) = self.subject.literal_char(lit, thread.lit_off, d)?;
+                let lit_off = thread.lit_off + pattern_len;
                 if lit_off < count {
-                    return Some((pc, lit_off, d + text_advance));
+                    return Some((pc, lit_off, d + input_len));
                 }
-                (pc + 2 + count, text_advance)
+                (pc + 2 + count, input_len)
             }
-            RegexOp::AnyChar => (
-                pc + 1,
-                match_anychar_at(self.text, d, self.stop, tm, translate)?,
-            ),
+            RegexOp::AnyChar => (pc + 1, self.subject.any_char(d)?),
             RegexOp::Charset | RegexOp::CharsetNot => (
-                pc + 2 + (bytecode[pc + 1] as usize & 0x7F),
-                match_charset_at(
-                    self.pattern,
-                    pc,
-                    self.text,
-                    d,
-                    self.stop,
-                    tm,
-                    translate,
-                    self.syntax,
-                )?,
+                pc + 2 + usize::from(code[pc + 1] & 0x7f),
+                self.subject.charset(pc, d)?,
             ),
-            op @ (RegexOp::SyntaxSpec | RegexOp::NotSyntaxSpec) => (
-                pc + 2,
-                match_syntaxspec_at(
-                    bytecode[pc + 1],
-                    op == RegexOp::NotSyntaxSpec,
-                    self.text,
-                    d,
-                    self.stop,
-                    tm,
-                    self.syntax,
-                )?,
-            ),
-            RegexOp::SyntaxSpecSet => (
-                pc + 3,
-                match_syntaxspecset_at(
-                    extract_number_u16(bytecode, pc + 1),
-                    self.text,
-                    d,
-                    self.stop,
-                    tm,
-                    self.syntax,
-                )?,
-            ),
-            op @ (RegexOp::CategorySpec | RegexOp::NotCategorySpec) => (
-                pc + 2,
-                match_categoryspec_at(
-                    bytecode[pc + 1],
-                    op == RegexOp::NotCategorySpec,
-                    self.text,
-                    d,
-                    self.stop,
-                    tm,
-                    self.syntax,
-                )?,
-            ),
-            _ => return None,
+            op => {
+                let next = pc + if op == RegexOp::SyntaxSpecSet { 3 } else { 2 };
+                (next, self.subject.spec(op, code, pc, d)?)
+            }
         };
         Some((next_pc, 0, d + len))
     }
 }
 
-#[inline]
-pub(super) fn is_consuming(byte: u8) -> bool {
-    matches!(
-        RegexOp::from_byte(byte),
-        Some(
-            RegexOp::Exactn
-                | RegexOp::AnyChar
-                | RegexOp::Charset
-                | RegexOp::CharsetNot
-                | RegexOp::SyntaxSpec
-                | RegexOp::NotSyntaxSpec
-                | RegexOp::SyntaxSpecSet
-                | RegexOp::CategorySpec
-                | RegexOp::NotCategorySpec
-                | RegexOp::Succeed
-                | RegexOp::PosixEnd
-        )
-    )
-}
-
 /// The registers of a match from `start` to `end` with `caps`.
 fn registers(num_regs: usize, start: usize, end: usize, caps: &Caps) -> MatchRegisters {
     let mut regs = MatchRegisters::new(num_regs);
-    regs.start[0] = start as i64;
-    regs.end[0] = end as i64;
+    regs.start[0] = register_position(start);
+    regs.end[0] = register_position(end);
     for g in 1..num_regs {
-        let slot = |i: usize| caps.get(i).copied().flatten().map_or(-1, i64::from);
+        let slot = |i: usize| caps.get(i).copied().unwrap_or(-1);
         regs.start[g] = slot(2 * g);
         regs.end[g] = slot(2 * g + 1);
     }
@@ -565,221 +476,226 @@ pub struct AnchoredOutcome {
     pub reach: usize,
 }
 
-/// The result of an unanchored forward search.
+/// The result of an unanchored search.
 pub enum SearchOutcome {
     /// The match GNU's candidate loop returns: its start and registers.
     Found(usize, MatchRegisters),
     /// No candidate in the range matches.
     NotFound,
-    /// Every candidate before this one fails; this one's paths have run far
-    /// enough that GNU's fail stack might overflow there, so the backtracker
-    /// must decide it.
+    /// The anchored matcher must decide this candidate, either to check
+    /// GNU's fail-stack bound or to recover a backward match's registers.
     Defer(usize),
     /// A quit is pending: abandon the search as the backtracker does.
     Quit,
-    /// Under a tentative right horizon, this earliest candidate's fate depends
+    /// Under a tentative right horizon, a candidate's fate depends
     /// on bytes at or past `stop`.
     Horizon(usize),
 }
 
 /// Steps between quit polls.
-pub(super) const QUIT_POLL_STEPS: usize = 4096;
+const QUIT_POLL_STEPS: usize = 4096;
 
-fn with_scratch<R>(f: impl FnOnce(&mut Scratch) -> R) -> R {
-    SCRATCH.with(|cell| match cell.try_borrow_mut() {
-        Ok(mut scratch) => f(&mut scratch),
+/// Keep both ordered thread lists across runs, even on early return
+/// for a pending quit, exhausted budget or tentative horizon.
+#[derive(Default)]
+struct Lists<C = Caps> {
+    current: Vec<Thread<C>>,
+    next: Vec<Thread<C>>,
+}
+
+fn run<C: Captures + 'static, R>(
+    cell: &'static LocalKey<RefCell<Scratch<C>>>,
+    vm: &Vm<'_>,
+    f: impl FnOnce(&mut Scratch<C>, &mut Lists<C>) -> R,
+) -> R {
+    let execute = |scratch: &mut Scratch<C>| {
+        let mut lists = std::mem::take(&mut scratch.lists);
+        lists.current.clear();
+        scratch.next_generation(vm.bytecode.len());
+        let outcome = f(scratch, &mut lists);
+        scratch.lists = lists;
+        outcome
+    };
+    cell.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut scratch) => execute(&mut scratch),
         // A syntax callback re-entering the matcher gets fresh state.
-        Err(_) => f(&mut Scratch::default()),
+        Err(_) => execute(&mut Scratch::default()),
     })
 }
 
-pub(super) fn vm<'a>(
-    pattern: &'a CompiledPattern,
-    text: &'a [u8],
-    stop: usize,
-    syntax: &'a dyn SyntaxLookup,
-    point: usize,
-) -> Vm<'a> {
-    Vm {
-        pattern,
-        bytecode: pattern
-            .rewind_bytecode()
-            .expect("a linear-eligible pattern has a rewind view"),
-        linear: &pattern.linear,
-        text,
-        stop,
-        point,
-        syntax,
-        num_regs: pattern.re_nsub + 1,
+#[derive(Default)]
+struct Progress {
+    matched: Option<(usize, usize, Caps)>,
+    reach: usize,
+    horizon_cand: Option<usize>,
+}
+
+impl Progress {
+    fn touch(&mut self, start: usize) {
+        self.horizon_cand = Some(self.horizon_cand.map_or(start, |hc| hc.min(start)));
+    }
+
+    fn finish(self, num_regs: usize) -> SearchOutcome {
+        if let Some((start, end, caps)) = self.matched
+            && self.horizon_cand.is_none_or(|hc| start < hc)
+        {
+            return SearchOutcome::Found(start, registers(num_regs, start, end, &caps));
+        }
+        self.horizon_cand
+            .map_or(SearchOutcome::NotFound, SearchOutcome::Horizon)
+    }
+}
+
+impl Vm<'_> {
+    /// Consume one character in priority order. A successful thread
+    /// removes lower-priority alternatives, never earlier ones.
+    fn advance(
+        &self,
+        scratch: &mut Scratch,
+        lists: &mut Lists,
+        progress: &mut Progress,
+        d: usize,
+        horizon: bool,
+    ) -> Option<usize> {
+        let subject = self.subject;
+        if horizon
+            && d >= subject.stop
+            && let Some(first) = lists.current.first()
+        {
+            progress.touch(first.start);
+        }
+        let next = self.next_position(d);
+        scratch.next_generation(self.bytecode.len());
+        lists.next.clear();
+        for thread in &lists.current {
+            if thread.pc == MATCH_PC {
+                if d <= subject.stop {
+                    progress.matched = Some((thread.start, d, thread.caps.clone()));
+                    break;
+                }
+                continue;
+            }
+            let Some((pc, lit_off, next_d)) = self.step(thread, d) else {
+                continue;
+            };
+            let caps = thread.caps.clone();
+            if lit_off != 0 {
+                lists.next.push(Thread {
+                    pc,
+                    lit_off,
+                    start: thread.start,
+                    caps,
+                });
+            } else {
+                self.add_thread(scratch, &mut lists.next, pc, thread.start, caps, next_d);
+            }
+            progress.reach = progress.reach.max(next_d);
+            if horizon && next_d >= subject.stop {
+                progress.touch(thread.start);
+            }
+        }
+        std::mem::swap(&mut lists.current, &mut lists.next);
+        next
+    }
+
+    fn next_position(&self, d: usize) -> Option<usize> {
+        if d >= self.subject.stop {
+            return None;
+        }
+        re_text_char(
+            self.subject.text,
+            d,
+            self.subject.pattern.target_multibyte(),
+        )
+        .map(|(_, len)| d + len)
+    }
+
+    /// No earlier threads are active, so whole non-starters may be skipped.
+    fn next_start(&self, mut d: usize, last: usize, skip: Option<&[bool; 256]>) -> usize {
+        let text = self.subject.text;
+        let multibyte = self.subject.pattern.target_multibyte();
+        while d < text.len()
+            && d <= last
+            && ((multibyte && (text[d] & 0xC0) == 0x80)
+                || skip.is_some_and(|map| !map[usize::from(text[d])]))
+        {
+            d += 1;
+        }
+        d
     }
 }
 
 /// Match `pattern` anchored at `pos`, ending by `stop`.
-pub fn run_anchored(
-    pattern: &CompiledPattern,
-    text: &[u8],
-    pos: usize,
-    stop: usize,
-    syntax: &dyn SyntaxLookup,
-    point: usize,
-) -> AnchoredOutcome {
-    debug_assert!(pattern.linear.eligible());
-    let vm = vm(pattern, text, stop, syntax, point);
-    with_scratch(|scratch| {
-        let mut clist = std::mem::take(&mut scratch.clist);
-        let mut nlist = std::mem::take(&mut scratch.nlist);
-        clist.clear();
-        let mut matched: Option<(usize, Caps)> = None;
+pub(crate) fn run_anchored(subject: Subject<'_>, pos: usize) -> AnchoredOutcome {
+    let vm = Vm::new(subject);
+    run(&SCRATCH, &vm, |scratch, lists| {
+        let mut progress = Progress {
+            reach: pos,
+            ..Progress::default()
+        };
         let mut d = pos;
-        let mut max_d = pos;
-        scratch.next_generation(vm.bytecode.len());
-        let caps: Caps = smallvec::smallvec![None; 2 * vm.num_regs];
-        vm.add_thread(scratch, &mut clist, 0, pos, caps, d);
-        while !clist.is_empty() {
-            max_d = max_d.max(d);
-            let cur_len = if d < stop {
-                re_text_char(text, d, pattern.target_multibyte).map(|(_, l)| l)
-            } else {
-                None
+        let caps: Caps = smallvec::smallvec![-1; 2 * vm.num_regs];
+        vm.add_thread(scratch, &mut lists.current, 0, pos, caps, pos);
+        while !lists.current.is_empty() {
+            progress.reach = progress.reach.max(d);
+            let Some(next) = vm.advance(scratch, lists, &mut progress, d, false) else {
+                break;
             };
-            scratch.next_generation(vm.bytecode.len());
-            nlist.clear();
-            for thread in &clist {
-                if thread.pc == MATCH_PC {
-                    if d <= stop {
-                        matched = Some((d, thread.caps.clone()));
-                        break;
-                    }
-                    continue;
-                }
-                if let Some(next_d) = advance(&vm, scratch, &mut nlist, thread, d) {
-                    max_d = max_d.max(next_d);
-                }
-            }
-            std::mem::swap(&mut clist, &mut nlist);
-            match cur_len {
-                Some(len) if !clist.is_empty() => d += len,
-                _ => break,
-            }
+            d = next;
         }
-        scratch.clist = clist;
-        scratch.nlist = nlist;
         AnchoredOutcome {
-            found: matched.map(|(end, caps)| (end, registers(vm.num_regs, pos, end, &caps))),
-            reach: max_d,
+            found: progress
+                .matched
+                .map(|(_, end, caps)| (end, registers(vm.num_regs, pos, end, &caps))),
+            reach: progress.reach,
         }
     })
 }
 
-/// Step `thread` over the character at `d`, appending its successors; returns
-/// the position `next_d` reached if the step consumed.
-#[inline]
-fn advance(vm: &Vm<'_>, scratch: &mut Scratch, nlist: &mut Vec<Thread>, thread: &Thread, d: usize) -> Option<usize> {
-    let (next_pc, lit_off, next_d) = vm.step(thread.pc, thread.lit_off, d)?;
-    if lit_off != 0 {
-        nlist.push(Thread { pc: next_pc, lit_off, start: thread.start, caps: thread.caps.clone() });
-    } else {
-        vm.add_thread(scratch, nlist, next_pc, thread.start, thread.caps.clone(), next_d);
-    }
-    Some(next_d)
-}
-
-fn finish_search(
-    num_regs: usize,
-    matched: Option<(usize, usize, Caps)>,
-    horizon_cand: Option<usize>,
-) -> SearchOutcome {
-    if let Some((start, end, caps)) = matched
-        && horizon_cand.is_none_or(|hc| start < hc)
-    {
-        return SearchOutcome::Found(start, registers(num_regs, start, end, &caps));
-    }
-    horizon_cand.map_or(SearchOutcome::NotFound, SearchOutcome::Horizon)
-}
-
 /// The forward search `re_search` would run over candidates `from..=last`
-/// (each stopping by `stop`), in one pass, with optional tentative right horizon.
-#[allow(clippy::too_many_arguments)]
-pub fn run_search(
-    pattern: &CompiledPattern,
-    text: &[u8],
+/// in one pass, with an optional tentative right horizon.
+pub(crate) fn run_search(
+    subject: Subject<'_>,
     from: usize,
     last: usize,
-    stop: usize,
-    syntax: &dyn SyntaxLookup,
-    point: usize,
     skip: Option<&[bool; 256]>,
     overflow_span: usize,
     horizon: bool,
 ) -> SearchOutcome {
-    debug_assert!(pattern.linear.eligible());
-    let vm = vm(pattern, text, stop, syntax, point);
-    let multibyte = pattern.target_multibyte;
-    let text_len = text.len();
-    let last = last.min(text_len);
-    with_scratch(|scratch| {
-        let mut clist = std::mem::take(&mut scratch.clist);
-        let mut nlist = std::mem::take(&mut scratch.nlist);
-        clist.clear();
-        let mut matched: Option<(usize, usize, Caps)> = None;
-        let mut horizon_cand: Option<usize> = None;
+    let vm = Vm::new(subject);
+    let last = last.min(subject.text.len());
+    run(&SCRATCH, &vm, |scratch, lists| {
+        let mut progress = Progress::default();
         let mut d = from;
         let mut steps = 0usize;
-        let empty_caps: Caps = smallvec::smallvec![None; 2 * vm.num_regs];
-        scratch.next_generation(vm.bytecode.len());
-        let outcome = loop {
-            if matched.is_none() && d <= last {
-                if clist.is_empty() {
-                    while d < text_len && d <= last
-                        && ((multibyte && (text[d] & 0xC0) == 0x80)
-                            || skip.is_some_and(|map| !map[text[d] as usize]))
-                    {
-                        d += 1;
-                    }
-                    if d > last { break finish_search(vm.num_regs, matched.take(), horizon_cand); }
-                    scratch.next_generation(vm.bytecode.len());
-                }
-                vm.add_thread(scratch, &mut clist, 0, d, empty_caps.clone(), d);
-            }
-            if clist.is_empty() {
-                if matched.is_some() || d >= last.min(stop) {
-                    break finish_search(vm.num_regs, matched.take(), horizon_cand);
-                }
-            } else if d - clist[0].start >= overflow_span {
-                break SearchOutcome::Defer(clist[0].start);
-            }
-            steps += 1;
-            if steps.is_multiple_of(QUIT_POLL_STEPS) && crate::host::quit_pending() { break SearchOutcome::Quit; }
-            if horizon && d >= stop && let Some(first) = clist.first() {
-                horizon_cand = Some(horizon_cand.map_or(first.start, |hc| hc.min(first.start)));
-            }
-            let cur_len = (d < stop.min(text_len))
-                .then(|| re_text_char(text, d, multibyte).map(|(_, l)| l))
-                .flatten();
-            scratch.next_generation(vm.bytecode.len());
-            nlist.clear();
-            for thread in &clist {
-                if thread.pc == MATCH_PC {
-                    if d <= stop {
-                        matched = Some((thread.start, d, thread.caps.clone()));
+        let empty_caps: Caps = smallvec::smallvec![-1; 2 * vm.num_regs];
+        loop {
+            if progress.matched.is_none() && d <= last {
+                if lists.current.is_empty() {
+                    d = vm.next_start(d, last, skip);
+                    if d > last {
                         break;
                     }
-                    continue;
+                    scratch.next_generation(vm.bytecode.len());
                 }
-                if let Some(next_d) = advance(&vm, scratch, &mut nlist, thread, d)
-                    && horizon && next_d >= stop
-                {
-                    horizon_cand = Some(horizon_cand.map_or(thread.start, |hc| hc.min(thread.start)));
+                vm.add_thread(scratch, &mut lists.current, 0, d, empty_caps.clone(), d);
+            }
+            if let Some(first) = lists.current.first() {
+                if d - first.start >= overflow_span {
+                    return SearchOutcome::Defer(first.start);
                 }
+            } else if progress.matched.is_some() || d >= last.min(subject.stop) {
+                break;
             }
-            std::mem::swap(&mut clist, &mut nlist);
-            match cur_len {
-                Some(len) => d += len,
-                None => break finish_search(vm.num_regs, matched.take(), horizon_cand),
+            steps += 1;
+            if steps.is_multiple_of(QUIT_POLL_STEPS) && crate::host::quit_pending() {
+                return SearchOutcome::Quit;
             }
-        };
-        scratch.clist = clist;
-        scratch.nlist = nlist;
-        outcome
+            let Some(next) = vm.advance(scratch, lists, &mut progress, d, horizon) else {
+                break;
+            };
+            d = next;
+        }
+        progress.finish(vm.num_regs)
     })
 }

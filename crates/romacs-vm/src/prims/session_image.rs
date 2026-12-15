@@ -12,7 +12,7 @@
 //! synced, so a reader sees a whole image or none; a reader refuses an
 //! image any part of which differs from its digest, before any of it is
 //! used.
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::prim::leaf::io_text;
 use crate::host;
 use std::io::Write;
@@ -22,19 +22,21 @@ const MAGIC: &[u8] = b"ROMACS-SESSION 1\n";
 
 /// One part's bytes and whether they are multibyte internal text.
 #[derive(Debug)]
-struct Part { bytes: Vec<u8>, multibyte: bool }
+struct Part<'a> { bytes: &'a [u8], multibyte: bool }
 
-fn file_fault(cx: &mut Leaf<'_>, operation: &str, file: Value, message: String) -> Fault {
-    let tail = cx.cons(file, Value::NIL);
-    let message = cx.string(&message);
-    let tail = cx.cons(message, tail);
-    let operation = cx.string(operation);
-    let data = cx.cons(operation, tail);
-    Fault::Signal(cx.intern("file-error"), data)
+impl Part<'_> {
+    fn string(&self, cx: &mut Leaf<'_>) -> Value {
+        cx.make_string(crate::data::StrBytes::from_slice(self.bytes), self.multibyte)
+    }
+}
+
+fn file_fault(cx: &mut Leaf<'_>, operation: &str, file: Value, message: &str) -> Fault {
+    super::file_error::file_condition(cx, "file-error", Some(operation), &[file], message)
 }
 
 fn sha1(bytes: &[u8]) -> String {
-    crate::digest::hex(&crate::digest::digest("sha1", bytes).expect("sha1 is an algorithm"))
+    use sha1::Digest;
+    crate::digest::hex(&sha1::Sha1::digest(bytes))
 }
 
 fn header(parts: &[(&str, usize, bool, String)]) -> Vec<u8> {
@@ -48,7 +50,7 @@ fn header(parts: &[(&str, usize, bool, String)]) -> Vec<u8> {
 
 /// Write HEAD, the form's bytes and each buffer's text to a temporary file
 /// beside PATH, sync it, and rename it over PATH.
-fn publish(cx: &mut Leaf<'_>, path: &Path, head: &[u8], form: &[u8], buffers: &[Value]) -> std::io::Result<u64> {
+fn publish(cx: &Leaf<'_>, path: &Path, head: &[u8], form: &[u8], buffers: &[Value]) -> std::io::Result<()> {
     let parent = path.parent().unwrap_or(Path::new("."));
     let (temporary, mut file) = host::temp_file(&parent.join(".session-XXXXXX"))?;
     let written = (|| {
@@ -64,8 +66,7 @@ fn publish(cx: &mut Leaf<'_>, path: &Path, head: &[u8], form: &[u8], buffers: &[
         // HOST(escape): writes and syncs the session image file
         file.sync_all()?;
         host::rename(&temporary, path)?;
-        host::sync_dir(parent)?;
-        Ok(head.len() as u64)
+        host::sync_dir(parent)
     })();
     if written.is_err() { let _ = host::remove_file(&temporary); }
     written
@@ -77,14 +78,14 @@ fn publish(cx: &mut Leaf<'_>, path: &Path, head: &[u8], form: &[u8], buffers: &[
 defsubr! { name = "romacs--session-image-write", gnu = "romacs:session-image", effect = Global,
 fn session_image_write(cx, file: Value, form: Value, buffers: Value) {
     let path = cx.file_name_path(file)?;
-    let form_view = cx.string_view(form)?;
-    let mut list = Vec::new();
-    let mut tail = buffers;
-    while let Some((buffer, rest)) = cx.pair(tail) {
-        list.push(buffer);
-        tail = rest;
-    }
-    if tail != Value::NIL { return Err(Fault::Wrong("listp", buffers)); }
+    // Validate FORM first. Borrow its bytes only after the list walk,
+    // which can poll quit and needs exclusive access to the leaf.
+    if !cx.is_readable_string(form) { return Err(Fault::Wrong("stringp", form)); }
+    let list = cx.list_elements(buffers).map_err(|fault| match fault {
+        Fault::Wrong("listp", _) => Fault::Wrong("listp", buffers),
+        other => other,
+    })?;
+    let form_view = cx.string_ref(form).ok_or_else(|| Fault::Wrong("stringp", form))?;
     let mut parts = vec![("FORM", form_view.bytes().len(), form_view.multibyte, sha1(form_view.bytes()))];
     for &buffer in &list {
         if !cx.lifecycle_live_p(buffer) { return Err(Fault::Wrong("buffer-live-p", buffer)); }
@@ -92,15 +93,14 @@ fn session_image_write(cx, file: Value, form: Value, buffers: Value) {
         parts.push(("BLOB", len, multibyte, digest));
     }
     let head = header(&parts);
-    let body: u64 = parts.iter().map(|(_, len, _, _)| *len as u64).sum();
-    match publish(cx, &path, &head, form_view.bytes(), &list) {
-        Ok(head) => Value::integer((head + body) as i64).map_err(Fault::Error),
-        Err(e) => Err(file_fault(cx, "Writing session image", file, io_text(&e))),
-    }
+    publish(cx, &path, &head, form_view.bytes(), &list)
+        .map_err(|e| file_fault(cx, "Writing session image", file, &io_text(&e)))?;
+    let size = parts.iter().try_fold(head.len(), |sum, (_, len, _, _)| sum.checked_add(*len));
+    size.and_then(Value::fixnum).ok_or_else(|| Fault::Error("session image size exceeds fixnum range".into()))
 }}
 
 /// The parts of image BYTES, or why it is not one.
-fn parts(bytes: &[u8]) -> std::result::Result<Vec<Part>, String> {
+fn parts(bytes: &[u8]) -> std::result::Result<Vec<Part<'_>>, String> {
     let rest = bytes.strip_prefix(MAGIC).ok_or("not a session image")?;
     let end = rest.windows(2).position(|w| w == b"\n\n").ok_or("truncated header")?;
     let mut lengths = Vec::new();
@@ -122,11 +122,10 @@ fn parts(bytes: &[u8]) -> std::result::Result<Vec<Part>, String> {
         let (part, tail) = data.split_at(len);
         if sha1(part) != digest { return Err(format!("part {} differs from its digest", out.len())); }
         if multibyte && !internal(part) { return Err(format!("part {} is not internal text", out.len())); }
-        out.push(Part { bytes: part.to_vec(), multibyte });
+        out.push(Part { bytes: part, multibyte });
         data = tail;
     }
     if !data.is_empty() { return Err("trailing bytes after the last part".into()); }
-    if out.is_empty() { return Err("no form".into()); }
     Ok(out)
 }
 
@@ -149,12 +148,12 @@ fn internal(bytes: &[u8]) -> bool {
 defsubr! { name = "romacs--session-image-read", gnu = "romacs:session-image", effect = Reads,
 fn session_image_read(cx, file: Value) {
     let path = cx.file_name_path(file)?;
-    let bytes = host::read_file(&path).map_err(|e| file_fault(cx, "Reading session image", file, io_text(&e)))?;
-    let mut parts = parts(&bytes).map_err(|reason| file_fault(cx, "Reading session image", file, reason))?.into_iter();
-    drop(bytes);
-    let form = parts.next().expect("parts has a form");
-    let form = cx.make_string(form.bytes, form.multibyte);
-    let blobs: Vec<Value> = parts.map(|p| cx.make_string(p.bytes, p.multibyte)).collect();
+    let fail = |cx: &mut Leaf<'_>, message: &str| file_fault(cx, "Reading session image", file, message);
+    let bytes = host::read_file(&path).map_err(|e| fail(cx, &io_text(&e)))?;
+    let parts = parts(&bytes).map_err(|reason| fail(cx, &reason))?;
+    let (form, blobs) = parts.split_first().ok_or_else(|| fail(cx, "no form"))?;
+    let form = form.string(cx);
+    let blobs = blobs.iter().map(|part| part.string(cx)).collect();
     let blobs = cx.vector_from(blobs);
     Ok(cx.cons(form, blobs))
 }}
@@ -176,6 +175,7 @@ mod tests {
                             ("BLOB", &[0xff, 0x00], false), ("BLOB", &raw, true)]);
         let read = parts(&whole).unwrap();
         assert_eq!(read.len(), 4);
+        assert_eq!(read[0].bytes, b"(:schema 1)");
         assert_eq!(read[1].bytes, "λ\n".as_bytes());
         assert!(!read[2].multibyte && read[2].bytes == [0xff, 0x00]);
         assert_eq!(read[3].bytes, raw);

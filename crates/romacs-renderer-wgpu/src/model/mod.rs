@@ -24,3 +24,11 @@ pub use gpu::{ModelDraw, ModelView, PickPoll, PickRequest};
 pub(crate) use obj::read_obj_file;
 pub use scene::ModelScene;
 pub use store::{GlyphHit, ModelGpuHost, ModelStatus, ModelStore};
+
+/// OBJ coordinates, normalised vertices and picks must retain exact XYZ
+/// components, including IEEE equality of signed zeros.
+#[cfg(test)]
+#[track_caller]
+fn assert_xyz<T: Copy + PartialEq + std::fmt::Debug>(actual: [T; 3], expected: [T; 3]) {
+    assert_eq!(actual, expected);
+}

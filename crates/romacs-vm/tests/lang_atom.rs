@@ -8,6 +8,7 @@
 //! GNU declares this `attributes: const`: it is total, takes exactly one
 //! argument, and signals nothing. There is no error case to match.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// Every answer here was printed by `emacs -Q --batch` at 32.0.50, not inferred.
 const GNU_ANSWERS: &[(&str, &str)] = &[
@@ -46,13 +47,9 @@ fn atom_is_the_exact_complement_of_consp() {
             .and_then(|s| s.strip_suffix(')'))
             .expect("recorded sources are all (atom X)");
         let mut vm = Vm::new();
-        let a = vm
-            .eval_source(&format!("(atom {inner})"))
-            .and_then(|v| v.display())
+        let a = eval_display(&mut vm, &format!("(atom {inner})"))
             .unwrap_or_else(|e| panic!("atom {inner}: {e}"));
-        let c = vm
-            .eval_source(&format!("(consp {inner})"))
-            .and_then(|v| v.display())
+        let c = eval_display(&mut vm, &format!("(consp {inner})"))
             .unwrap_or_else(|e| panic!("consp {inner}: {e}"));
         assert_ne!(a, c, "atom and consp must disagree for {inner}");
     }

@@ -11,7 +11,7 @@
 //! by `code::validate` (`threaded/code.rs`), in files `Registers` owns.
 use super::{
     Arc, Closure, Form, Function, Imm, NameMap, Op, Primitive, Result, Value, VariableRedirect, Vm,
-    backtrace, coordinates, data, eval_depth, handle, hash, mutator, numbers, prim, regexp, sealed,
+    backtrace, coordinates, data, eval_depth, handle, mutator, numbers, prim, sealed,
 };
 use crate::brand::{Gc, Plain, orchestrate};
 use crate::gc::RootFrame;
@@ -52,7 +52,7 @@ use lend::{Nested, Orch, Pc, Write};
 use signal_handlers::{prepare_signal, release_control, speculative, DEBUGGER_HELPER};
 use calls::{direct, direct_generic, invoke, slot_version_matches};
 use cold::{bind_step, cold_dispatch_step, cold_lent, global_now, make_closure_at, set_global_now, unbind_step};
-use continuation::{K_CODE, K_F, K_FUNCTION, K_PRIM, K_RES, K_SAVED, K_SAVED_N, k_count, take_step};
+use continuation::{K_CODE, K_F, K_FUNCTION, K_PRIM, K_RES, K_SAVED, K_SAVED_N, take_step};
 use entry::{Entry, TRAMPOLINE_ARITY};
 use frames::{NO_MARK, UNLISTED, call_window, depth_room, file_limit, visit_code};
 use kernels::{float_op, nconc2_value, point_op, quiet_insert, safe_half, sequence_read_value, through_op, type_pred};
@@ -62,11 +62,10 @@ use program::{EntryCache, InlineBody, release_requests};
 use slow_call::{Slow, retry_call};
 use symbols::{SYMBOL_ENTRIES, SymbolEntry};
 use trace::{pop_fast_frame, pop_slow_frame, ret_needs_slow, ret_slow};
-use unwind::{Control, ControlKind, call_debugger, fail, native_stack_failure, raise, route_escape, routed, signal_hook};
+use unwind::{Control, ControlKind, call_debugger, fail, native_stack_failure, raise, routed, signal_hook};
 
 pub(crate) use entry::{ParkedEngine, execute, execute_args, resume_parked};
 pub(crate) use frames::{Frame, Suspended, WINDOW, register_tops};
-pub(crate) use primitives::primitive_target;
 pub(crate) use program::Program;
 pub(crate) use unwind::Escape;
 
@@ -109,7 +108,7 @@ pub(super) struct Engine<'a> {
     apply_mark: Option<usize>,
     depth_base: usize,
     /// Frames of this engine GNU counts no eval level for: one per live
-    /// `eval' request (`discount_level`).
+    /// `eval` request (`discount_level`).
     free_levels: usize,
     /// `depth_base - free_levels - frames_base + 1` modulo `usize`: adding
     /// `frames.len()` gives the next call's attempted eval depth in one
@@ -123,7 +122,7 @@ pub(super) struct Engine<'a> {
     pub(super) escape: Option<Escape>,
     escape_hooked: bool,
     failed_eval_depth: Option<usize>,
-    /// A site leaf's fault, on its way to `leaf_failed'.
+    /// A site leaf's fault, on its way to `leaf_failed`.
     leaf_fault: Option<prim::Fault>,
     /// Lowest native stack address at which an activation may start (R193).
     native_floor: usize,
@@ -152,13 +151,15 @@ const CF_APPLY_MARK: u8 = 1 << 2;
 const CF_SPREAD: u8 = 1 << 3;
 
 impl Engine<'_> {
-    /// Recompute `call_flags` from the four engine-local rare call fields.
-    #[inline(always)]
-    fn sync_call_flags(&mut self) {
-        self.call_flags = (u8::from(self.native_mark.is_some()) * CF_NATIVE)
+    #[inline]
+    fn pending_call_flags(&self) -> u8 {
+        (u8::from(self.native_mark.is_some()) * CF_NATIVE)
             | (u8::from(self.apply_function.is_some()) * CF_APPLY_FN)
             | (u8::from(self.apply_mark.is_some()) * CF_APPLY_MARK)
-            | (u8::from(self.spread_end != 0) * CF_SPREAD);
+            | (u8::from(self.spread_end != 0) * CF_SPREAD)
+    }
+    fn sync_call_flags(&mut self) {
+        self.call_flags = self.pending_call_flags();
     }
     /// Recompute `used_limit` after `stack_used` or the register file changes.
     #[inline]
@@ -176,22 +177,10 @@ impl Engine<'_> {
             self.sync_used_limit();
         }
     }
-    #[inline(always)]
+    #[inline]
     fn debug_check_call_state(&self) {
-        debug_assert_eq!(
-            self.call_flags,
-            (u8::from(self.native_mark.is_some()) * CF_NATIVE)
-                | (u8::from(self.apply_function.is_some()) * CF_APPLY_FN)
-                | (u8::from(self.apply_mark.is_some()) * CF_APPLY_MARK)
-                | (u8::from(self.spread_end != 0) * CF_SPREAD),
-            "Engine::call_flags out of sync"
-        );
-        debug_assert_eq!(
-            self.vm.call_flags,
-            (u8::from(self.vm.profiler.active) * crate::CALL_PROFILER)
-                | (u8::from(self.vm.mutator.backtrace.observing()) * crate::CALL_OBSERVING),
-            "Vm::call_flags out of sync"
-        );
+        debug_assert_eq!(self.call_flags, self.pending_call_flags(), "Engine::call_flags out of sync");
+        debug_assert_eq!(self.vm.call_flags, self.vm.computed_call_flags(), "Vm::call_flags out of sync");
     }
     /// Set GNU's eval depth to this engine's, giving the old one back.
     fn swap_eval_depth(&mut self) -> usize {
@@ -203,17 +192,17 @@ impl Engine<'_> {
         self.depth_base + self.frame_count() - self.free_levels
     }
     /// How many frames this engine owns (`frames_base`).
-    #[inline(always)]
+    #[inline]
     fn frame_count(&self) -> usize {
         self.vm.mutator_rest.frames.len() - self.frames_base
     }
     /// This engine's innermost frame, if it has one.
-    #[inline(always)]
+    #[inline]
     fn top_frame(&self) -> Option<&Frame> {
         if self.frame_count() == 0 { None } else { self.vm.mutator_rest.frames.last() }
     }
     /// Pop this engine's innermost frame, never an outer engine's.
-    #[inline(always)]
+    #[inline]
     fn pop_frame(&mut self) -> Option<Frame> {
         if self.frame_count() == 0 { None } else { self.vm.mutator_rest.frames.pop() }
     }
@@ -283,12 +272,11 @@ fn execute_args_inner(vm: &mut Vm, entry: Entry<'_>, native_floor: usize, once: 
         if engine.fatal_image_failure || (engine.error.is_none() && engine.escape.is_none()) { break; }
         // Routing holds aftermath once it starts unwinding (`route_escape'
         // takes the hold, this gives it back).
-        let routed = orchestrate(Eng::lend(&mut engine, gc.by_ref()), (), route_escape, routed);
+        next_frame = routed(Eng::lend(&mut engine, gc.by_ref()));
         engine.vm.mutator.unwinding -= 1;
-        let Some(landing) = routed else { break };
         // A landing resumes as any instruction does: a handler's first tick
         // polls (`land` zeroed the budget), and a cleanup runs as it is.
-        next_frame = Some(landing);
+        if next_frame.is_none() { break; }
     }
     if let Some(wait) = engine.park.take() {
         entry::park(&mut engine, marks, wait);
@@ -297,7 +285,7 @@ fn execute_args_inner(vm: &mut Vm, entry: Entry<'_>, native_floor: usize, once: 
     entry::finish(&mut engine, marks, value, gc)
 }
 
-#[inline(always)]
+#[inline]
 /// # Safety
 /// R is the running engine's current frame (`Engine::regs`) and PC an
 /// instruction of the function running in it: the registers and constants
@@ -365,18 +353,23 @@ enum Continue<'x> {
 // SAFETY: instruction addresses (`Pc`), immediates, a root frame and indices.
 unsafe impl Plain for Continue<'_> {}
 /// Dispatch TO in the current frame.
-#[inline(always)]
+#[inline]
 fn continue_at(e: Eng<'_, '_>, to: Continue<'_>) -> Value {
     // The plain dispatches first, as a copy: `to` (whose boxed variants have
     // drop glue) is gone before the call, which then can be a sibling call.
-    let hot = match to.hot() {
-        Ok(hot) => hot,
-        Err(to) => return continue_lent(e, to),
+    let hot = match to {
+        Continue::At(pc) => Hot::At(pc),
+        Continue::Poll(pc) => Hot::Poll(pc),
+        Continue::PollAfter(pc) => Hot::PollAfter(pc),
+        Continue::After(pc) => Hot::After(pc),
+        Continue::Return(pc) => Hot::Return(pc),
+        Continue::Stop => return Value::UNBOUND,
+        other => return continue_lent(e, other),
     };
     dispatch_hot(e, hot)
 }
 /// Dispatch a plain continuation target in the current frame.
-#[inline(always)]
+#[inline]
 fn dispatch_hot(mut e: Eng<'_, '_>, hot: Hot<'_>) -> Value {
     let r = e.regs;
     // UNSAFE(dispatching a validated Pc or lowered entry in the current frame, the threaded calling convention)
@@ -396,7 +389,6 @@ fn dispatch_hot(mut e: Eng<'_, '_>, hot: Hot<'_>) -> Value {
                 let pc = code.entry();
                 if e.budget < 0 { poll_resume(e, Pc::new(pc)) } else { next(e, r, pc) }
             }
-            Hot::Stop => Value::UNBOUND,
         }
     }
 }
@@ -409,22 +401,6 @@ enum Hot<'x> {
     After(Pc<'x>),
     Return(Pc<'x>),
     Enter,
-    Stop,
-}
-impl<'x> Continue<'x> {
-    /// The dispatch made in place, or the lend this is.
-    #[inline(always)]
-    fn hot(self) -> std::result::Result<Hot<'x>, Self> {
-        Ok(match self {
-            Continue::At(pc) => Hot::At(pc),
-            Continue::Poll(pc) => Hot::Poll(pc),
-            Continue::PollAfter(pc) => Hot::PollAfter(pc),
-            Continue::After(pc) => Hot::After(pc),
-            Continue::Return(pc) => Hot::Return(pc),
-            Continue::Stop => Hot::Stop,
-            to => return Err(to),
-        })
-    }
 }
 /// The continuations that are lends: collections, a reader body, and a call
 /// retried after a load or a lambda list's compile.

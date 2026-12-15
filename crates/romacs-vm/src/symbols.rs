@@ -1,6 +1,6 @@
 //! Symbol slot allocation, initial obarray membership, function cell
 //! definition, and special-variable declaration.
-use crate::{GeneratedName, Result, Slot, SpecialKind, Value, Vm, data, known, names, obarray, prim, slots};
+use crate::{GeneratedName, Name, Result, Slot, SpecialKind, Value, Vm, data, known, names, obarray, prim, slots};
 pub(crate) mod with_pos;
 
 /// Whether a function cell's definition is a macro, and its `(macro .
@@ -44,7 +44,6 @@ impl Vm {
         let old = std::mem::replace(&mut self.slots[slot].function, value);
         self.charge_definition(old, value);
         let previous = std::mem::replace(&mut self.slots[slot].version, version);
-        self.slots[slot].is_macro = macro_cell != Value::NIL;
         self.slots[slot].macro_cell = macro_cell;
         self.world_version = world;
         self.command_set.changed(slot);
@@ -72,7 +71,7 @@ impl Vm {
 
     /// Whether SLOT's symbol is one the collector reclaims once unreached:
     /// of an obarray of its own, or uninterned.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn reclaimable(&self, slot: usize) -> bool {
         self.slots.get(slot).is_some_and(|s| s.home.reclaimable())
     }
@@ -154,17 +153,28 @@ impl Vm {
         i
     }
 
+    pub(crate) fn name_slot(&mut self, name: &Name) -> usize {
+        match name {
+            Name::Source(source) => self.slot(source),
+            Name::Generated(id) => self.intern_generated(*id),
+        }
+    }
+
+    /// Retain the identity of an uninterned symbol, even when its spelling
+    /// matches an interned one. Compiler temporaries acquire a slot on demand.
+    pub(crate) fn intern_generated(&mut self, id: GeneratedName) -> usize {
+        if let Some(slot) = self.slots.generated_slot(id) {
+            return slot;
+        }
+        let slot = self.slots.len();
+        self.symbol_names.push(format!("#:vm2-temp-{id}"));
+        self.slots.push(Slot::new());
+        self.slots.assign_identity(slot, id);
+        slot
+    }
+
     pub(crate) fn generated_symbol(&mut self, id: GeneratedName) -> Value {
-        let slot = if let Some(slot) = self.slots.generated_slot(id) {
-            slot
-        } else {
-            let slot = self.slots.len();
-            self.symbol_names.push(format!("#:vm2-temp-{id}"));
-            self.slots.push(Slot::new());
-            self.slots.assign_identity(slot, id);
-            slot
-        };
-        Value::reference(slot + 1, 7)
+        Value::reference(self.intern_generated(id) + 1, 7)
     }
 
     /// How the compiler treats NAME, for cache validity: the two kinds of

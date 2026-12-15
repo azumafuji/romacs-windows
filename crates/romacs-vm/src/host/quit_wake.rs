@@ -10,7 +10,6 @@
 //! another's. A forked worker inherits them and never polls them (its waits
 //! poll its own isolate wake pipe).
 use rustix::io::Errno;
-use rustix::pipe::PipeFlags;
 use std::collections::BTreeMap;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -63,6 +62,7 @@ fn pipes() -> MutexGuard<'static, BTreeMap<usize, Arc<QuitWake>>> {
 /// cannot be made, or in a world build, which makes no descriptor: a wait
 /// then looks at the quit word in slices.
 // HOST(acquisition, internal): a nonblocking pipe that never leaves the process
+#[must_use]
 pub fn quit_wake(key: usize) -> Option<Arc<QuitWake>> {
     let mut pipes = pipes();
     if let Some(wake) = pipes.get(&key) {
@@ -71,7 +71,7 @@ pub fn quit_wake(key: usize) -> Option<Arc<QuitWake>> {
     if super::record::capturing() {
         return None;
     }
-    let (read, write) = rustix::pipe::pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).ok()?;
+    let (read, write) = super::platform::pipe(true).ok()?;
     Some(pipes.entry(key).or_insert_with(|| Arc::new(QuitWake { read, write })).clone())
 }
 

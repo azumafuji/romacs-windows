@@ -1,4 +1,4 @@
-//! keyboard.c adjust_point_for_property, invisible text. Only a completed
+//! keyboard.c `adjust_point_for_property`, invisible text. Only a completed
 //! command adjusts point. A Lisp motion within that command sees the text.
 use super::{Known, get, step};
 use crate::Value;

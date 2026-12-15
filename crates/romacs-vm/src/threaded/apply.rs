@@ -58,7 +58,7 @@ fn remembered_leaf(e: &Engine<'_>, site: usize, target: Value, list: Value, fixe
         let (function, unsure) = match slot {
             Some(slot) => {
                 let cell = e.vm.slots.get(slot)?;
-                (cell.function, cell.is_macro || cell.home.reclaimable())
+                (cell.function, cell.is_macro() || cell.home.reclaimable())
             }
             None => (target, false),
         };
@@ -137,7 +137,7 @@ fn apply_leaf(mut e: Eng<'_, '_>, pc: Pc<'_>, start: usize, argc: usize, leaf: p
         apply_leaf_fault(en, pc, apply_start, apply_argc, target);
         return leaf_failed(e, pc, target, offset - base, count);
     }
-    if en.vm.poll_requested() && en.vm.may_collect(1) {
+    if en.vm.engine_poll_requested() {
         en.budget = 0;
     }
     en.set_reg(pc.a(), value);

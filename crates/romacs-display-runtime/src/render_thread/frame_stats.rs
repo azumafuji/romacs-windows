@@ -29,7 +29,7 @@ use romacs_display_protocol::frame_time::EventTime;
 
 use super::frame_sched::{FramePlan, Invalidation, SubmissionResult};
 
-/// One event-loop iteration (about_to_wait or user-event wake).
+/// One event-loop iteration (`about_to_wait` or user-event wake).
 pub(super) static EVENT_LOOP_WAKEUPS: AtomicU64 = AtomicU64::new(0);
 /// Redraw requests issued to winit windows.
 pub(super) static REDRAW_REQUESTS: AtomicU64 = AtomicU64::new(0);
@@ -40,14 +40,14 @@ pub(super) static REDRAW_REQUESTS: AtomicU64 = AtomicU64::new(0);
 /// only through this path, and before it existed their elapsed deadline was
 /// re-armed as a zero-length wait on every pass -- a busy spin.
 pub(super) static DEADLINE_SERVICED_REDRAWS: AtomicU64 = AtomicU64::new(0);
-/// RedrawRequested events received from winit.
+/// `RedrawRequested` events received from winit.
 pub(super) static REDRAW_EVENTS: AtomicU64 = AtomicU64::new(0);
 /// Editor scene commits ingested from the evaluator channel.
 pub(super) static SCENE_COMMITS: AtomicU64 = AtomicU64::new(0);
 /// Root glyph build/render passes (the expensive static-scene path).
 pub(super) static ROOT_GLYPH_PASSES: AtomicU64 = AtomicU64::new(0);
 /// Quads the root frame's pane chrome drew (VM2-PANE-CHROME): its dims,
-/// corners and edges. Zero in GNU's look (`romacs-classic-chrome').
+/// corners and edges. Zero in GNU's look (`romacs-classic-chrome`).
 pub(super) static CHROME_DIVIDER_QUADS: AtomicU64 = AtomicU64::new(0);
 /// Surface submissions on top-level frame windows.
 pub(super) static SURFACE_SUBMISSIONS: AtomicU64 = AtomicU64::new(0);
@@ -123,9 +123,12 @@ static PENDING_COMMIT_TICK_US: AtomicU64 = AtomicU64::new(0);
 
 fn tick_us(now: EventTime) -> u64 {
     let epoch = *EPOCH.get_or_init(|| now);
-    // Saturates at 0 for the first caller; monotonic afterwards. +1 keeps a
-    // real tick from colliding with the 0 = "none pending" sentinel.
-    now.saturating_since(epoch).as_micros() as u64 + 1
+    elapsed_tick(now.saturating_since(epoch))
+}
+
+/// Keep zero reserved for "none pending", even beyond the counter's range.
+fn elapsed_tick(elapsed: Duration) -> u64 {
+    u64::try_from(elapsed.as_micros() + 1).unwrap_or(u64::MAX)
 }
 
 pub(super) fn count(counter: &AtomicU64) {

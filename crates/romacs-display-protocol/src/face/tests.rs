@@ -6,12 +6,12 @@ fn box_line_width_preserves_gnu_inside_and_outside_semantics() {
     let inside = BoxLineWidth::from_gnu(-2);
     assert!(inside.is_visible());
     let inside_geometry = inside.logical_geometry(scale);
-    assert_eq!(inside_geometry.paint_thickness().get(), 1.0);
+    assert_eq!(inside_geometry.paint_thickness(), LogicalPixels::new(1.0).unwrap());
 
     let outside = BoxLineWidth::from_gnu(2);
     assert!(outside.is_visible());
     let outside_geometry = outside.logical_geometry(scale);
-    assert_eq!(outside_geometry.paint_thickness().get(), 1.0);
+    assert_eq!(outside_geometry.paint_thickness(), LogicalPixels::new(1.0).unwrap());
 }
 
 #[test]
@@ -71,7 +71,7 @@ fn test_default_face_values() {
     assert_eq!(face.foreground, Color::WHITE);
     assert_eq!(face.background, Color::BLACK);
     assert_eq!(face.font_family, "monospace");
-    assert_eq!(face.font_size, 10.0);
+    assert_eq!(crate::Px(face.font_size), crate::Px(10.0));
     assert_eq!(face.font_weight, 400);
     assert_eq!(face.attributes, FaceAttributes::empty());
     assert_eq!(face.underline_style, UnderlineStyle::None);

@@ -1,4 +1,4 @@
-//! Malformed special forms (eval.c Flet, FletX, Fsetq, Fcondition_case,
+//! Malformed special forms (eval.c Flet, `FletX`, Fsetq, `Fcondition_case`,
 //! Fdefvar, Fdefconst). GNU checks a special form's shape as it evaluates
 //! it, so a bad one signals only when it runs, after whatever GNU
 //! evaluates first. Romacs compiles ahead of time; a malformed form compiles
@@ -9,7 +9,7 @@
 use crate::Form;
 use crate::repr::{is_nil, nil, progn, quote};
 
-/// `(signal 'CONDITION (list 'DATUM...))'.
+/// `(signal 'CONDITION (list 'DATUM...))`.
 pub(crate) fn signal(condition: &str, data: Vec<Form>) -> Form {
     let data = [vec![Form::Sym("list".into())], data.into_iter().map(quote).collect()].concat();
     Form::List(vec![Form::Sym("signal".into()), quote(Form::Sym(condition.into())), Form::List(data)])
@@ -39,7 +39,7 @@ fn cdr(form: &Form) -> Result<Form, Form> {
 fn symbol(form: &Form) -> bool { matches!(form, Form::Sym(_) | Form::Generated(_)) }
 
 /// An element's value form, or the signal its shape raises first:
-/// `(Fcar|Fcdr) ELT' on a non-list, then signal_error for more than one
+/// `(Fcar|Fcdr) ELT` on a non-list, then `signal_error` for more than one
 /// value form (data: the message consed onto ELT when it is a proper list).
 fn value_form(elt: &Form) -> Result<Form, Form> {
     if symbol(elt) { return Ok(nil()) }
@@ -55,7 +55,7 @@ fn value_form(elt: &Form) -> Result<Form, Form> {
 /// ELT's variable: ELT itself or its car.
 fn variable(elt: &Form) -> Option<Form> { if symbol(elt) { Some(elt.clone()) } else { car(elt).ok() } }
 
-/// The signal binding ELT's variable raises: CHECK_TYPE (symbolp), then
+/// The signal binding ELT's variable raises: `CHECK_TYPE` (symbolp), then
 /// specbind of a constant (nil, t, a keyword).
 fn binding_error(elt: &Form) -> Option<Form> {
     let var = variable(elt)?;
@@ -77,8 +77,8 @@ fn elements(varlist: &Form) -> (Vec<Form>, Option<Form>) {
 }
 
 /// Whether VARLIST is a proper list of bindings none of whose checks can
-/// signal: each a variable, or `(VARIABLE)' or `(VARIABLE VALUE)', the
-/// variable a symbol that may be bound. What every well-formed `let' is,
+/// signal: each a variable, or `(VARIABLE)` or `(VARIABLE VALUE)`, the
+/// variable a symbol that may be bound. What every well-formed `let` is,
 /// decided without copying it; anything else goes through the checks.
 fn well_formed_varlist(varlist: &Form) -> bool {
     let bindable = |form: &Form| match form {
@@ -138,7 +138,7 @@ pub(crate) fn malformed_let(star: bool, varlist: &Form) -> Option<Form> {
 /// Fsetq: pair by pair, a variable with no value form is
 /// wrong-number-of-arguments, else its value form runs and Fset checks the
 /// variable: not a symbol (symbolp), nil or t, or a keyword
-/// (set_internal lets a keyword be set only to itself) signals, the
+/// (`set_internal` lets a keyword be set only to itself) signals, the
 /// earlier pairs set.
 pub(crate) fn malformed_setq(args: &[Form]) -> Option<Form> {
     let keyword = |form: &Form| matches!(form, Form::Sym(s) if s.starts_with(':'));
@@ -149,7 +149,7 @@ pub(crate) fn malformed_setq(args: &[Form]) -> Option<Form> {
     let mut forms = Vec::new();
     if k > 0 { forms.push(setq(&args[..2 * k])) }
     let Some((value, rest)) = rest.split_first() else {
-        forms.push(signal("wrong-number-of-arguments", vec![Form::Sym("setq".into()), Form::Int(args.len() as i64)]));
+        forms.push(signal("wrong-number-of-arguments", vec![Form::Sym("setq".into()), Form::Int(i64::try_from(args.len()).ok()?)]));
         return Some(progn(forms));
     };
     if !symbol(var) {
@@ -164,9 +164,9 @@ pub(crate) fn malformed_setq(args: &[Form]) -> Option<Form> {
     Some(progn(forms))
 }
 
-/// internal_lisp_condition_case's checks before the body runs: VAR a
+/// `internal_lisp_condition_case`'s checks before the body runs: VAR a
 /// symbol, then each handler nil or a list whose car is a symbol or a list
-/// (`error' "Invalid condition handler: HANDLER", printed as princ does).
+/// (`error` "Invalid condition handler: HANDLER", printed as princ does).
 pub(crate) fn malformed_condition_case(var: &Form, handlers: &[Form]) -> Option<Form> {
     if !symbol(var) { return Some(signal("wrong-type-argument", vec![Form::Sym("symbolp".into()), var.clone()])) }
     let valid = |handler: &Form| is_nil(handler) || match handler {
@@ -178,7 +178,7 @@ pub(crate) fn malformed_condition_case(var: &Form, handlers: &[Form]) -> Option<
     Some(Form::List(vec![Form::Sym("signal".into()), quote(Form::Sym("error".into())), Form::List(vec![Form::Sym("list".into()), message])]))
 }
 
-/// Fdefvar and Fdefconst: CHECK_SYMBOL on the name before anything runs.
+/// Fdefvar and Fdefconst: `CHECK_SYMBOL` on the name before anything runs.
 pub(crate) fn malformed_definition(name: &Form) -> Option<Form> {
     (!symbol(name)).then(|| signal("wrong-type-argument", vec![Form::Sym("symbolp".into()), name.clone()]))
 }

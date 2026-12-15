@@ -113,6 +113,11 @@ impl std::ops::Deref for EncodedBytes {
     }
 }
 
+/// Quantize finite image coordinates and margins to the protocol's 16-bit range.
+fn image_coordinate(value: f32) -> u16 {
+    u16::try_from(crate::px::extent(value.round())).unwrap_or(u16::MAX)
+}
+
 /// A normalized, non-empty rectangle sampled from an image texture.
 ///
 /// Layout resolves GNU's pixel/fraction `(slice …)` operands once it knows the
@@ -150,7 +155,7 @@ impl ImageSourceRect {
         {
             return None;
         }
-        let encode = |value: f32| (value.clamp(0.0, 1.0) * Self::NORMALIZED_MAX).round() as u16;
+        let encode = |value: f32| image_coordinate(value.clamp(0.0, 1.0) * Self::NORMALIZED_MAX);
         let x_start = encode(x);
         let y_start = encode(y);
         let x_end = encode((x + width).min(1.0));
@@ -210,7 +215,7 @@ impl ImageMargins {
     pub fn new(horizontal: f32, vertical: f32) -> Self {
         let encode = |value: f32| {
             if value.is_finite() {
-                value.round().clamp(0.0, f32::from(u16::MAX)) as u16
+                image_coordinate(value)
             } else {
                 0
             }
@@ -402,10 +407,12 @@ impl ImageColorContext {
         self
     }
 
+    #[must_use]
     pub const fn background_policy(self) -> ImageBackgroundPolicy {
         self.background_policy
     }
 
+    #[must_use]
     pub const fn background_rgba8(self) -> [u8; 4] {
         match self.background_policy {
             ImageBackgroundPolicy::FaceColor => self.background.rgba8(),

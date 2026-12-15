@@ -8,12 +8,13 @@ use serde_json::Value as Json;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::UNIX_EPOCH;
+include!("support/eval.rs");
 
 const PINNED: Pinned = Pinned { clock: UNIX_EPOCH, pid: 4242, seed: [1, 2, 3, 4] };
 
 /// A fake loadup whose startup sets two delayed variables from its inputs:
 /// a variable, a property, a plist and a function. A built-in variable is
-/// delayed too, and one is read through `buffer-local-value'.
+/// delayed too, and one is read through `buffer-local-value`.
 const BOOTSTRAP: &str = "\
 (defvar custom-delayed-init-variables '(tracking-a tracking-b transient-mark-mode))
 (defvar tracking-a nil)
@@ -86,7 +87,7 @@ fn lines(trace: &Json) -> Vec<u64> {
 /// Each line is noted with ROOT, ACCESS and SYMBOL; the trace has no other
 /// note.
 fn assert_uncaptured(cases: &[(&str, u64, &str, &str)]) {
-    let preload: String = cases.iter().map(|(form, ..)| format!("{form}\n")).collect();
+    let preload: String = cases.iter().flat_map(|(form, ..)| [*form, "\n"]).collect();
     let (_, trace) = run("uncaptured", &preload, true);
     let trace = trace.unwrap();
     let found = tracks(&trace);
@@ -199,7 +200,7 @@ fn a_session_startup_supersedes_the_chain_startup() {
     assert!(!found.iter().any(|(line, ..)| *line == 1), "the session's run was noted: {found:?}");
     let switches: Vec<_> = trace["uncaptured"].as_array().unwrap().iter().filter(|r| r["kind"] == "startup").collect();
     assert_eq!(switches.len(), 1, "{trace}");
-    assert_eq!(vm.eval_source("(equal tracking-a \"/session/s\")").and_then(|v| v.display()).unwrap(), "t");
+    assert_eq!(eval_display(&mut vm, "(equal tracking-a \"/session/s\")").unwrap(), "t");
 }
 
 #[test]
@@ -218,7 +219,7 @@ fn lets_buffers_and_startup_pass() {
     let trace = trace.unwrap();
     assert!(trace["uncaptured"].as_array().unwrap().is_empty(), "{trace}");
     // A tracked root's value is the process's; that it is bound is not.
-    let shown = vm.eval_source("(list p1 p2 p3 p4 p5 (stringp p6) (length startup-saw) p7 p8)").and_then(|v| v.display()).unwrap();
+    let shown = eval_display(&mut vm, "(list p1 p2 p3 p4 p5 (stringp p6) (length startup-saw) p7 p8)").unwrap();
     assert_eq!(shown, "((\"/l/\" \"/l/\") 2 \"/x\" \"/y\" \"tracking-new\" t 4 (\"/b\" t \"/c\") (t t t))");
 }
 
@@ -289,8 +290,8 @@ fn tracked_variables_behave_as_without_the_tracking() {
     assert!(none.is_none());
     let (mut on, trace) = run("same-on", probes, true);
     assert!(!trace.unwrap()["uncaptured"].as_array().unwrap().is_empty());
-    let off = off.eval_source(show).and_then(|v| v.display()).unwrap();
-    let on = on.eval_source(show).and_then(|v| v.display()).unwrap();
+    let off = eval_display(&mut off, show).unwrap();
+    let on = eval_display(&mut on, show).unwrap();
     assert_eq!(on, off);
 }
 
@@ -333,7 +334,7 @@ fn the_content_check_sees_char_tables_and_text_properties() {
 
 /// Each in-place write changes what `aref`, `char-table-range`, the parent
 /// or an extra slot reads; one table per field. A literal's ASCII slot is
-/// a node detached from the root, so `aset' below 128 writes only it.
+/// a node detached from the root, so `aset` below 128 writes only it.
 #[test]
 fn the_content_check_sees_every_char_table_field() {
     let ascii = format!("#^[nil nil test #^^[3 0{}]{}]", " a".repeat(128), " b".repeat(64));
@@ -362,7 +363,7 @@ fn the_content_check_sees_every_char_table_field() {
     let (mut vm, trace) = run_with("char-table-fields", &bootstrap, preload, true);
     assert_eq!(listed(&trace.unwrap()), []);
     let probes = "(list (aref tracking-ascii 65) (aref tracking-ascii 128) (char-table-range tracking-default nil) (aref tracking-child 65))";
-    assert_eq!(vm.eval_source(probes).and_then(|v| v.display()).unwrap(), "(z b w q)");
+    assert_eq!(eval_display(&mut vm, probes).unwrap(), "(z b w q)");
     host::enter_build(PINNED);
     vm.world_check_inputs();
     let trace = host::leave_build().unwrap();
@@ -457,7 +458,7 @@ fn the_content_check_sees_every_hash_table_field() {
   (puthash 'a 1 before) (puthash 'b 2 before) (remhash 'a before) (remhash 'b before)
   (list (hash-table-test (aref tracking-test 0)) (hash-table-weakness (aref tracking-weak 0)) (hash-table-size (aref tracking-size 0))
         (funcall later tracking-order) (funcall later before)))";
-    assert_eq!(vm.eval_source(probes).and_then(|v| v.display()).unwrap(), "(equal key 10 (d c) (c d))");
+    assert_eq!(eval_display(&mut vm, probes).unwrap(), "(equal key 10 (d c) (c d))");
     host::enter_build(PINNED);
     vm.world_check_inputs();
     let trace = host::leave_build().unwrap();
@@ -487,7 +488,7 @@ fn the_content_check_sees_a_mutated_keys_stored_hash() {
     let (mut vm, trace) = run_with("stored-hash", bootstrap, preload, true);
     assert_eq!(listed(&trace.unwrap()), []);
     let probes = "(mapcar (lambda (box) (gethash (copy-sequence \"b\") (aref box 0) 'missing)) (list tracking-lookup tracking-kept))";
-    assert_eq!(vm.eval_source(probes).and_then(|v| v.display()).unwrap(), "(1 missing)");
+    assert_eq!(eval_display(&mut vm, probes).unwrap(), "(1 missing)");
     host::enter_build(PINNED);
     vm.world_check_inputs();
     let trace = host::leave_build().unwrap();
@@ -546,9 +547,9 @@ fn a_binding_across_startups_end_stays_tracked_in_backtraces() {
     ], "{trace}");
     let (mut off, _) = run_with("backtrace-off", bootstrap, preload, false);
     let shown = "(format \"%S\" tracking-seen)";
-    let seen = vm.eval_source(shown).and_then(|v| v.display()).unwrap();
+    let seen = eval_display(&mut vm, shown).unwrap();
     assert_eq!(seen, "\"(((tracking-a . new)) ((transient-mark-mode . outer) (tracking-a . \\\"/outer/\\\") (tracking-a . inner)))\"");
-    assert_eq!(seen, off.eval_source(shown).and_then(|v| v.display()).unwrap());
+    assert_eq!(seen, eval_display(&mut off, shown).unwrap());
 }
 
 /// A tracked variable that is buffer-local reads and writes as without
@@ -577,13 +578,13 @@ fn a_tracked_buffer_local_reads_alike_in_two_buffers() {
     let (mut off, none) = run_with("local-off", bootstrap, probes, false);
     assert!(none.is_none());
     let (mut on, _) = run_with("local-on", bootstrap, probes, true);
-    let off = off.eval_source(show).and_then(romacs_vm::Local::display).unwrap();
-    let on = on.eval_source(show).and_then(romacs_vm::Local::display).unwrap();
+    let off = eval_display(&mut off, show).unwrap();
+    let on = eval_display(&mut on, show).unwrap();
     assert_eq!(off, "((in-a t) (\"std\" nil in-a) ((let-a \"std\") in-a) ((let-b let-b in-a) \"std\") \"std\")");
     assert_eq!(on, off);
 }
 
-/// `truncate-lines' is declared automatically local at its first lookup. A
+/// `truncate-lines` is declared automatically local at its first lookup. A
 /// build's startup tracks it when its redirect was resolved before startup;
 /// its first set in a buffer, inside startup, still makes that buffer's
 /// local, and leaves other buffers the default, with the tracking on as
@@ -604,8 +605,8 @@ fn a_tracked_built_in_automatic_local_is_made_local_at_its_first_set() {
     let (mut off, none) = run_with("tl-off", bootstrap, "", false);
     assert!(none.is_none());
     let (mut on, _) = run_with("tl-on", bootstrap, "", true);
-    let off = off.eval_source(show).and_then(romacs_vm::Local::display).unwrap();
-    let on = on.eval_source(show).and_then(romacs_vm::Local::display).unwrap();
+    let off = eval_display(&mut off, show).unwrap();
+    let on = eval_display(&mut on, show).unwrap();
     assert_eq!(off, "(t nil t nil)");
     assert_eq!(on, off);
 }
@@ -626,7 +627,7 @@ fn a_build_opens_and_switches_no_input_streams() {
     let refused = "\"Cannot open or switch input streams while a world is built\"";
     let (mut on, _) = run_with("streams-on", bootstrap, "(defvar sc-after (sc-try))\n", true);
     let (mut off, _) = run_with("streams-off", bootstrap, "(defvar sc-after (sc-try))\n", false);
-    let show = |vm: &mut Vm| vm.eval_source("(list sc-startup sc-after)").and_then(romacs_vm::Local::display).unwrap();
+    let show = |vm: &mut Vm| eval_display(vm, "(list sc-startup sc-after)").unwrap();
     assert_eq!(show(&mut on), format!("(({refused} {refused}) ({refused} {refused}))"));
     assert_eq!(show(&mut off), "((1 0) (2 0))");
 }

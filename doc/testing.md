@@ -41,6 +41,17 @@ or in the VM's `gnu` target if it boots GNU Lisp. Each package's
 test uses [own_test.rs](../crates/romacs-vm/tests/support/own_test.rs).
 Run `python3 tools/lib/test_modules.py targets PACKAGE` for the Cargo flags.
 
+`python3 tools/check-derived` rejects any rustc or Clippy warning across the
+workspace, including `clippy::pedantic`. This applies to tests, examples and
+build scripts too. Run `python3 tools/lib/smells.py report` to see distinct
+diagnostics by crate and lint.
+
+To see each warning at its source, run
+
+```sh
+cargo clippy --locked --offline --workspace --all-targets -- -W clippy::pedantic -D warnings
+```
+
 ## Lisp
 
 Point `ROMACS_TEST_BINARY` at a prebuilt host or use the gate build in

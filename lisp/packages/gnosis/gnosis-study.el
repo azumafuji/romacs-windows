@@ -159,14 +159,12 @@ the daily new limit."
   "Return counts for unique IDS as a plist.
 Due and new counts include only active items; new can also be due."
   (let* ((ids (delete-dups (copy-sequence ids)))
+         (today (gnosis--today-int))
          (rows (when ids (gnosis-select '[reps due-day suspended thema-id]
                                          'scheduler-state
                                          `(in thema-id ,(vconcat ids)))))
          (active (seq-filter (lambda (row) (zerop (nth 2 row))) rows))
-         (due (seq-count
-               (lambda (row)
-                 (<= (cadr row) (gnosis--today-int)))
-               active)))
+         (due (seq-count (lambda (row) (<= (cadr row) today)) active)))
     (list :total (length rows) :eligible (length active)
           :suspended (- (length rows) (length active))
           :new (seq-count (lambda (row) (zerop (car row))) active)
@@ -532,6 +530,38 @@ An explicit OWNER may be checked after source navigation or a prompt."
       (user-error "Study view is stale; refresh or reopen the collection"))
     owner))
 
+(defun gnosis-study--refresh-entries (database ids evidence)
+  "Build `tabulated-list-entries' for IDS from DATABASE and EVIDENCE in batch."
+  (let ((ev-map (make-hash-table :test #'eql :size (length evidence)))
+        (keim-map (make-hash-table :test #'eql :size (length ids)))
+        (tag-map (make-hash-table :test #'eql :size (length ids)))
+        (state-map (make-hash-table :test #'eql :size (length ids)))
+        (today (gnosis--today-int)))
+    (dolist (row evidence) (puthash (car row) row ev-map))
+    (dolist (row (gnosis-sqlite-select-batch database "SELECT id, keimenon FROM themata WHERE id IN (%s)" ids))
+      (puthash (car row) (cadr row) keim-map))
+    (dolist (row (gnosis-sqlite-select-batch database "SELECT thema_id, tag FROM thema_tag WHERE thema_id IN (%s)" ids))
+      (push (cadr row) (gethash (car row) tag-map)))
+    (dolist (row (gnosis-sqlite-select-batch database "SELECT thema_id, reps, due_day, suspended FROM scheduler_state WHERE thema_id IN (%s)" ids))
+      (puthash (car row) (cdr row) state-map))
+    (mapcar
+     (lambda (id)
+       (let* ((ev (gethash id ev-map))
+              (keim (gethash id keim-map :missing))
+              (tags (gethash id tag-map))
+              (st (gethash id state-map))
+              (flag (seq-find (lambda (e) (member (plist-get (cdr e) :tag) tags)) gnosis-study-flag-alist))
+              (parts (delq nil (list (when (member "needs_work" tags) (propertize "needs_work" 'face 'warning))
+                                     (when flag (propertize (plist-get (cdr flag) :label) 'face (plist-get (cdr flag) :face)))))))
+         (list id (vector (unless (eq keim :missing) keim)
+                          (string-join parts " ")
+                          (cond ((or (eq keim :missing) (not (equal 0 (nth 2 st)))) "Suspended")
+                                ((zerop (nth 0 st)) "New")
+                                ((<= (nth 1 st) today) "Due")
+                                (t "Not due"))
+                          (format "%d / %d" (or (cadr ev) 0) (or (nth 2 ev) 0))))))
+     ids)))
+
 (defun gnosis-study-refresh ()
   "Refresh the collection from the current database, preserving row identity.
 This explicitly adopts the current database for subsequent row commands."
@@ -549,26 +579,7 @@ This explicitly adopts the current database for subsequent row commands."
                            (mapcar #'car (seq-filter (lambda (row) (> (cadr row) 1)) evidence))))
                 (gnosis-study--topic-linked-ids (list gnosis-study--topic))))
          (counts (gnosis-study-composition ids)))
-    (setq tabulated-list-entries
-          (mapcar
-           (lambda (id)
-             (let ((row (assoc id evidence)))
-               (list id (vector
-                         (gnosis-get 'keimenon 'themata `(= id ,id))
-                         (let* ((tags (gnosis-get-tags-for-ids (list id)))
-                                (parts (delq nil
-                                             (list (when (member "needs_work" tags)
-                                                     (propertize "needs_work" 'face 'warning))
-                                                   (let ((badge (gnosis-study-flag-badge id)))
-                                                     (unless (string-empty-p badge) badge))))))
-                           (string-join parts " "))
-                         (cond ((not (gnosis-study-eligible-p id)) "Suspended")
-                               ((zerop (gnosis-get 'reps 'scheduler-state `(= thema-id ,id))) "New")
-                               ((<= (gnosis-get 'due-day 'scheduler-state `(= thema-id ,id))
-                                    (gnosis--today-int)) "Due")
-                               (t "Not due"))
-                         (format "%d / %d" (or (cadr row) 0) (or (nth 2 row) 0))))))
-           ids)
+    (setq tabulated-list-entries (gnosis-study--refresh-entries database ids evidence)
           header-line-format
           (format "%s | %d linked, %d due, %d new, %d suspended | ? help%s"
                   (if gnosis-study--repair-p "Repair: flags or repeated delayed failures"

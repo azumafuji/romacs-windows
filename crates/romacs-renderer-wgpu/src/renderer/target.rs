@@ -12,6 +12,10 @@ impl<'a> RenderTarget<'a> {
     /// Requires a full-size, default-format, single-sample view. These checks
     /// inspect the backing texture, not the view descriptor. Mip/subresource
     /// targets require their own extent-aware interface.
+    ///
+    /// # Panics
+    /// Panics if the texture is multisampled or differs from the surface's device extent.
+    #[must_use]
     pub fn new(view: &'a wgpu::TextureView, surface: DrawableSurface) -> Self {
         assert_eq!(
             view.texture().sample_count(),
@@ -50,6 +54,8 @@ pub enum NativePlacementError {
 }
 
 impl<'a> NativeContentPlacement<'a> {
+    /// # Errors
+    /// The source and target must have matching device extents and texture formats.
     pub fn new(
         target: RenderTarget<'a>,
         source: &'a crate::SnapshotLease,

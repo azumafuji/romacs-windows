@@ -1,11 +1,11 @@
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::prim::Out;
 
 impl Leaf<'_> {
     pub(crate) fn process_start(&mut self, argv: Value, input: Value, directory: Value, seconds: i64) -> Out {
         let values = self.vm.list_values(argv).map_err(Fault::Error)?;
         let argv = values.into_iter().map(|v| self.string_text(v)).collect::<std::result::Result<Vec<_>, _>>()?;
-        let input = self.string_view(input)?.bytes.to_vec();
+        let input = self.string_view(input)?.bytes;
         let directory = std::path::PathBuf::from(self.string_text(directory)?);
         let seconds = u64::try_from(seconds).map_err(|_| Fault::Error("Invalid process timeout".into()))?;
         let request = crate::process_jobs::Request { argv, input, directory, timeout: std::time::Duration::from_secs(seconds) };
@@ -16,26 +16,23 @@ impl Leaf<'_> {
     pub(crate) fn process_result(&mut self, id: i64) -> Out {
         let id = u64::try_from(id).map_err(|_| Fault::Error("Invalid process identity".into()))?;
         let Some(output) = self.vm.process_jobs.result(id).map_err(Fault::Error)? else { return Ok(Value::NIL); };
-        let status = output.status.map(|n| Value::integer(n as i64).unwrap()).unwrap_or(Value::NIL);
+        let status = output.status.map_or(Value::NIL, Value::expect_fixnum);
         let stdout = self.string(&String::from_utf8_lossy(&output.stdout));
         let stderr = self.string(&String::from_utf8_lossy(&output.stderr));
-        let error = output.error.as_deref().map(|s| self.string(s)).unwrap_or(Value::NIL);
-        let tail = self.cons(error, Value::NIL);
-        let tail = self.cons(stderr, tail);
-        let tail = self.cons(stdout, tail);
-        Ok(self.cons(status, tail))
+        let error = output.error.as_deref().map_or(Value::NIL, |s| self.string(s));
+        Ok(self.list(&[status, stdout, stderr, error]))
     }
 
     /// Whether a background command has completed, without taking it.
-    pub(crate) fn process_pending_p(&mut self) -> Out {
-        Ok(if self.vm.background_processes_ready() { Value::TRUE } else { Value::NIL })
+    pub(crate) fn process_pending_p(&self) -> Value {
+        Value::from_bool(self.vm.background_processes_ready())
     }
 
     pub(crate) fn process_ready(&mut self) -> Out {
         let ids = self.vm.process_jobs.ready();
         let mut list = Value::NIL;
         for id in ids.into_iter().rev() {
-            let id = Value::integer(id as i64).map_err(Fault::Error)?;
+            let id = Value::integer(id).map_err(Fault::Error)?;
             list = self.cons(id, list);
         }
         Ok(list)

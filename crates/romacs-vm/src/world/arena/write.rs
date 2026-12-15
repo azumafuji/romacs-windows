@@ -1,7 +1,10 @@
 //! Writing an arena as an image: its used prefix copied by the kernel
 //! from the memory file behind it, with its free blocks zeroed first
 //! (`write_image`, a builder's; `save::write_save`, a session's).
-use super::*;
+use super::{
+    AsFd, BACKING, BINS, BorrowedFd, CLASSES, FIRST_ARENA, Heap, IMAGE_ARENA, ImageFields, Locked,
+    PAGE, RUN_HEAD, Run, active, class_size, map,
+};
 
 /// Write the arena to FILE as an image with FIELDS (its length is set
 /// here), with holes where the arena never touched a page. The caller
@@ -13,10 +16,14 @@ use super::*;
 /// here loads heap memory as Rust values: the heap holds padding and
 /// unused capacity no Rust value initialized, and reading those bytes,
 /// even to test them for zero, would be undefined behaviour. The file's
-/// extents (SEEK_DATA) say which pages hold data, and copy_file_range,
+/// extents (`SEEK_DATA`) say which pages hold data, and `copy_file_range`,
 /// or pread into a buffer this function owns, moves it. The allocator's
 /// own loads here are of words it stored: the free-list links and run
 /// heads `scrub` follows.
+///
+/// # Errors
+/// The heap must be a builder's arena with room for the padded image.
+/// Copying or sizing the output file can also fail.
 ///
 /// # Safety
 /// FIELDS.root must be the address of a live allocation the image's reader
@@ -79,7 +86,6 @@ pub(super) fn scrub(heap: &mut Heap<'_>, backing: BorrowedFd<'_>) {
             heap.zero(heap.cursor[class], heap.end[class] - heap.cursor[class]);
         }
     }
-    let punch = rustix::fs::FallocateFlags::PUNCH_HOLE | rustix::fs::FallocateFlags::KEEP_SIZE;
     for b in 0..BINS {
         let mut at = heap.runs[b];
         while at != 0 {
@@ -93,8 +99,7 @@ pub(super) fn scrub(heap: &mut Heap<'_>, backing: BorrowedFd<'_>) {
                         heap.zero(tail_at, rel_at - tail_at);
                     }
                     let offset = (rel_at - heap.base) as u64;
-                    // HOST(pure): in-process memory: punches holes in the arena's unlinked backing file, which no other process sees
-                    let punched = rustix::fs::fallocate(backing, punch, offset, rel_len as u64).is_ok();
+                    let punched = super::sys::punch(backing, offset, rel_len as u64).is_ok();
                     if !punched {
                         heap.zero(rel_at, rel_len);
                     }
@@ -147,9 +152,7 @@ fn copy_range(from: BorrowedFd<'_>, to: BorrowedFd<'_>, start: u64, end: u64) ->
     while at < end {
         let (mut input, mut output) = (at, at);
         let want = usize::try_from(end - at).unwrap_or(usize::MAX);
-        // HOST(rustix::file, thread, escape): copies the builder arena's backing file into the image file the builder
-        // opened through host
-        match rustix::fs::copy_file_range(from, Some(&mut input), to, Some(&mut output), want) {
+        match super::sys::copy_file_range(from, &mut input, to, &mut output, want) {
             Ok(0) => return Err(ended()),
             Ok(n) => {
                 at += n as u64;

@@ -1,4 +1,4 @@
-//! `rename-file` across filesystems (fileio.c Frename_file on EXDEV): the
+//! `rename-file` across filesystems (fileio.c `Frename_file` on EXDEV): the
 //! file is copied as what it is and then deleted, as pinned GNU does, and
 //! `backup-buffer`'s rename backup crosses filesystems with it. Each case
 //! runs in pinned GNU and here on the same fixtures, between a tmpfs
@@ -7,10 +7,14 @@
 //! both directories afterwards: types, modes, contents, link targets, times.
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+#[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
+include!("support/eval.rs");
 
 /// A tmpfs directory and a /home one, on different filesystems.
+#[cfg(target_os = "linux")] // Linux's: macOS has no tmpfs beside the temporary directory.
 fn roots(name: &str) -> (PathBuf, PathBuf) {
     let home = std::env::temp_dir().join(format!("romacs-rename-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
@@ -26,6 +30,7 @@ fn roots(name: &str) -> (PathBuf, PathBuf) {
     (tmpfs, home)
 }
 
+#[cfg(target_os = "linux")]
 fn clear(dir: &Path) {
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
@@ -41,6 +46,7 @@ fn clear(dir: &Path) {
 /// then a FIFO, and a file in a directory that denies unlinking; in B
 /// (/home) a file, an empty directory and a symlink back to A's file.
 /// Times are fixed so a kept time shows.
+#[cfg(target_os = "linux")]
 fn fixture(a: &Path, b: &Path) {
     clear(a);
     clear(b);
@@ -71,6 +77,7 @@ fn fixture(a: &Path, b: &Path) {
 
 /// DIR's entries, sorted, each with its type, mode, content or link target
 /// and, for a file, its modification time when it is a fixture's.
+#[cfg(target_os = "linux")]
 fn snapshot(base: &Path, at: &Path, out: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(at) else { return };
     let mut entries: Vec<_> = entries.map(|e| e.unwrap().path()).collect();
@@ -95,6 +102,7 @@ fn snapshot(base: &Path, at: &Path, out: &mut Vec<String>) {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn state(a: &Path, b: &Path) -> Vec<String> {
     let mut out = vec!["A:".into()];
     snapshot(a, a, &mut out);
@@ -116,6 +124,7 @@ fn text(codes: &str) -> String {
 
 /// Run each of CASES (with A and B in them) in pinned GNU and here, each on
 /// a fresh fixture, and say how they differ.
+#[cfg(target_os = "linux")]
 fn compare(name: &str, cases: &[&str]) -> Vec<String> {
     let mut vm = gnu_lisp::gnu_lisp(&[]);
     let (a, b) = roots(name);
@@ -129,8 +138,8 @@ fn compare(name: &str, cases: &[&str]) -> Vec<String> {
             .stdin(std::process::Stdio::null()).output().unwrap();
         let gnu = (text(&String::from_utf8_lossy(&output.stdout)), state(&a, &b));
         fixture(&a, &b);
-        let romacs = (vm.eval_source(&wrapped(&expression)).and_then(romacs_vm::Local::display).map(|v| text(&v)).unwrap_or_else(|e| e), state(&a, &b));
-        if gnu != romacs { failures.push(format!("{case}\n  GNU    {:?}\n  Romacs {:?}", gnu, romacs)); }
+        let romacs = (eval_display(&mut vm, &wrapped(&expression)).map_or_else(|error| error, |codes| text(&codes)), state(&a, &b));
+        if gnu != romacs { failures.push(format!("{case}\n  GNU    {gnu:?}\n  Romacs {romacs:?}")); }
     }
     clear(&a);
     clear(&b);
@@ -139,6 +148,7 @@ fn compare(name: &str, cases: &[&str]) -> Vec<String> {
     failures
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn rename_file_across_filesystems_matches_gnu() {
     let failures = compare("cases", &[
@@ -176,12 +186,14 @@ fn rename_file_across_filesystems_matches_gnu() {
 }
 
 /// The backup setup: rename backups, never copies, into B/backups/.
+#[cfg(target_os = "linux")]
 const RENAME_BACKUPS: &str = "(backup-directory-alist (list (cons \".\" \"B/backups/\"))) (make-backup-files t)
     (backup-by-copying nil) (backup-by-copying-when-linked nil) (backup-by-copying-when-mismatch nil)
     (backup-by-copying-when-privileged-mismatch nil) (file-precious-flag nil) (version-control nil)";
 
 /// A save of a file on tmpfs with backups under /home makes its backup by
 /// renaming the old file across filesystems, as GNU's does, and saves.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_backup_crosses_filesystems() {
     let session = format!("(let* ({RENAME_BACKUPS} (b (find-file-noselect \"A/f\")))
@@ -199,7 +211,7 @@ fn a_backup_crosses_filesystems() {
     fixture(&a, &b);
     let mut vm = gnu_lisp::gnu_lisp(&[]);
     let fill = |case: &str| case.replace("A/", &format!("{}/", a.display())).replace("B/", &format!("{}/", b.display()));
-    let value = vm.eval_source(&fill(&session)).and_then(romacs_vm::Local::display).unwrap();
+    let value = eval_display(&mut vm, &fill(&session)).unwrap();
     assert!(value.ends_with("(\"file\\n\"))"), "the backup holds the original bytes: {value}");
     assert_eq!(std::fs::read_to_string(a.join("f")).unwrap(), "file\none\n");
     clear(&a);
@@ -213,6 +225,7 @@ fn a_backup_crosses_filesystems() {
 /// (B/back is a symlink on /home to A/f on tmpfs) and through plain
 /// `copy-file` with OK-IF-ALREADY-EXISTS. GNU truncates the source first
 /// and loses its bytes (ledger/divergences/VM2-COPY-FILE-SAME-FILE.md).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_destination_aliasing_the_source_keeps_its_bytes() {
     let mut vm = gnu_lisp::gnu_lisp(&[]);
@@ -221,7 +234,7 @@ fn a_destination_aliasing_the_source_keeps_its_bytes() {
                  "(copy-file \"B/back\" \"A/f\" t)"] {
         fixture(&a, &b);
         let expression = case.replace("A/", &format!("{}/", a.display())).replace("B/", &format!("{}/", b.display()));
-        let value = vm.eval_source(&wrapped(&expression)).and_then(romacs_vm::Local::display).map(|v| text(&v)).unwrap();
+        let value = eval_display(&mut vm, &wrapped(&expression)).map(|v| text(&v)).unwrap();
         assert!(value.contains("Input and output files are the same"), "{case}: {value}");
         assert_eq!(std::fs::read_to_string(a.join("f")).unwrap(), "file\n", "{case}: the source's bytes");
         assert!(std::fs::symlink_metadata(b.join("back")).unwrap().file_type().is_symlink(), "{case}: the link stays");
@@ -235,6 +248,7 @@ fn a_destination_aliasing_the_source_keeps_its_bytes() {
 /// Advice on `copy-file` and `make-symbolic-link` that returns without
 /// copying cannot make a cross-device rename delete its source with no
 /// destination (S2): the rename calls the primitives, as GNU's C does.
+#[cfg(target_os = "linux")]
 #[test]
 fn advice_cannot_skip_the_copy_before_the_delete() {
     let mut vm = gnu_lisp::gnu_lisp(&[]);
@@ -308,7 +322,7 @@ fn copy_file_onto_a_fifo_writes_through_it() {
         assert!(output.status.success(), "GNU: {}", String::from_utf8_lossy(&output.stderr));
         text(&String::from_utf8_lossy(&output.stdout))
     });
-    let romacs = run(&mut |expression| vm.eval_source(&wrapped(expression)).and_then(romacs_vm::Local::display).map(|v| text(&v)).unwrap_or_else(|e| e));
+    let romacs = run(&mut |expression| eval_display(&mut vm, &wrapped(expression)).map_or_else(|error| error, |codes| text(&codes)));
     assert_eq!(romacs, gnu);
     assert_eq!(romacs.1, "data\n");
     assert!(romacs.2, "the destination is still a FIFO");

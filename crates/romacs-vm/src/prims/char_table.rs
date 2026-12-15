@@ -1,5 +1,6 @@
 //! GNU char-table construction and extra slots.
-use super::*;
+use super::{Fault, Leaf, Next, Out, Step, Value};
+use super::str::{char_code, character};
 
 defsubr! { name = "make-char-table", gnu = "chartab.c:104", effect = Reads,
 fn make_char_table(cx, purpose: Value; optional init: Value) {
@@ -36,19 +37,16 @@ fn set_char_table_range(cx, table: Value, range: Value, value: Value) {
 defsubr! { name = "char-table-range", gnu = "chartab.c:578", effect = Reads,
 fn char_table_range(cx, table: Value, range: Value) {
     if cx.kind(table) != crate::prim::leaf::Kind::CharTable { return Err(Fault::Wrong("char-table-p", table)); }
-    let character = |v: Value| v.integer_value().filter(|&n| (0..=crate::lstring::MAX_CHAR as i64).contains(&n))
-        .map(|n| n as usize).ok_or_else(|| Fault::Wrong("characterp", v));
     if range == Value::NIL { return Ok(cx.map_table_default(table)); }
-    if range.integer_value().is_some() {
-        let c = character(range).map_err(|_| Fault::Error("Invalid RANGE argument to \u{2018}char-table-range\u{2019}".into()))?;
-        return cx.char_table_element(table, c);
+    if let Some(c) = char_code(range) {
+        return cx.char_table_element(table, c as usize);
     }
     let Some((from, to)) = cx.pair(range) else {
         return Err(Fault::Error("Invalid RANGE argument to \u{2018}char-table-range\u{2019}".into()));
     };
     let from = character(from)?;
     character(to)?;
-    cx.char_table_own_element(table, from)
+    cx.char_table_own_element(table, from as usize)
 }}
 
 
@@ -68,14 +66,13 @@ fn optimize_char_table(cx, table: Value; optional test: Value) {
 
 fn uniprop_args(cx: &Leaf<'_>, table: Value, ch: Value) -> std::result::Result<usize, Fault> {
     if cx.kind(table) != crate::prim::leaf::Kind::CharTable { return Err(Fault::Wrong("char-table-p", table)); }
-    let c = ch.integer_value().filter(|&c| (0..=crate::lstring::MAX_CHAR as i64).contains(&c))
-        .ok_or_else(|| Fault::Wrong("characterp", ch))? as usize;
+    let c = character(ch)? as usize;
     if !cx.is_uniprop(table) { return Err(Fault::Error("Invalid Unicode property table".into())); }
     Ok(c)
 }
 
 fn extra(cx: &mut Leaf<'_>, table: Value, n: i64) -> Out {
-    cx.char_table_extra(table, Value::integer(n).unwrap(), None)
+    cx.char_table_extra(table, Value::expect_fixnum(n), None)
 }
 
 // GNU Fassq over `char-code-property-alist'.
@@ -99,7 +96,7 @@ fn property_entry(cx: &mut Leaf<'_>, prop: Value) -> Out {
 // whose decoder C knows gets its ASCII cache re-derived (the printed
 // table carries a separate copy of that block), as GNU does.
 defsubr! { name = "unicode-property-table-internal", gnu = "chartab.c:1303", effect = Global,
-fn unicode_property_table_internal(cx, prop: Value) -> Step {
+fn unicode_property_table_internal(cx, prop: Value) -> Next {
     let entry = property_entry(cx, prop)?;
     let file = cx.pair(entry).map_or(Value::NIL, |(_, table)| table);
     if !matches!(cx.kind(file), crate::prim::leaf::Kind::String | crate::prim::leaf::Kind::Bytes) {
@@ -136,7 +133,7 @@ fn put_unicode_property_internal(cx, table: Value, ch: Value, value: Value) {
     let encoded = match extra(cx, table, 2)?.integer_value() {
         // uniprop_encode_value_character
         Some(0) => {
-            if value != Value::NIL && !value.integer_value().is_some_and(|v| (0..=crate::lstring::MAX_CHAR as i64).contains(&v)) {
+            if value != Value::NIL && char_code(value).is_none() {
                 return Err(Fault::Wrong("integerp", value));
             }
             value
@@ -148,7 +145,7 @@ fn put_unicode_property_internal(cx, table: Value, ch: Value, value: Value) {
             let values = extra(cx, table, 4)?;
             let mut known = cx.vector_values(values)?;
             let index = known.iter().position(|&v| v == value).unwrap_or(known.len());
-            let encoded = Value::integer(index as i64).unwrap();
+            let encoded = Value::integer(index).map_err(Fault::Error)?;
             if index == known.len() {
                 if kind == 1 {
                     let text = cx.string("Unicode property value");
@@ -159,13 +156,13 @@ fn put_unicode_property_internal(cx, table: Value, ch: Value, value: Value) {
                 // GNU appends the index it returns, not VALUE (chartab.c:1231).
                 known.push(encoded);
                 let grown = cx.vector_from(known);
-                cx.char_table_extra(table, Value::integer(4).unwrap(), Some(grown))?;
+                cx.char_table_extra(table, Value::expect_fixnum(4), Some(grown))?;
             }
             encoded
         }
         _ => value,
     };
     cx.uniprop_expand(table, c)?;
-    cx.set_char_table_range(table, Value::integer(c as i64).unwrap(), encoded)?;
+    cx.set_char_table_range(table, Value::expect_fixnum(c), encoded)?;
     Ok(Value::NIL)
 }}

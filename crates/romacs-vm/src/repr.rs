@@ -2,6 +2,13 @@
 //! redirects, and cohesive non-root VM state clusters.
 use crate::{Vm, brand, forwarded, handle};
 
+/// A machine word as a 32-bit field, including sign-extended values.
+/// Use only for formats that discard the upper bits.
+#[expect(clippy::cast_possible_truncation, reason = "the field stores exactly the low word")]
+pub(crate) fn low_word(word: u64) -> u32 {
+    word as u32
+}
+
 pub(crate) type NameMap<K, V> = std::collections::HashMap<K, V, NameState>;
 pub(crate) type NameSet<K> = std::collections::HashSet<K, NameState>;
 
@@ -91,6 +98,14 @@ pub enum Form {
 // SAFETY: a form's objects are rooted handles (`FormObject`), never raw Values.
 unsafe impl crate::brand::Plain for Form {}
 impl Form {
+    /// Decode an already-read Lisp form. JSON strings name symbols and arrays
+    /// represent lists. String and vector literals use one-key objects such
+    /// as `{"string":"text"}` and `{"vector":[1,2]}`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a number fits neither `i64` nor `f64`, or if any
+    /// value, including a list or vector member, has an unsupported shape.
     pub fn from_json(v: serde_json::Value) -> Result<Self> {
         match v {
             serde_json::Value::Number(n) => n
@@ -187,7 +202,7 @@ impl Imm {
     pub(crate) fn new(vm: &Vm, value: Value) -> Option<Self> {
         let fixed = match value.tag() {
             1 | 6 => true,
-            7 => value.payload() == 0 || !vm.reclaimable(value.payload() as usize - 1),
+            7 => value.payload() == 0 || !vm.reclaimable(value.payload() - 1),
             _ => value == Value::NIL || value == Value::TRUE,
         };
         fixed.then_some(Imm(value))
@@ -210,7 +225,7 @@ impl Value {
     pub const MIN_FIXNUM: i64 = -(1i64 << 61);
     // Logical tags retain their arena numbers. Physical 101 belongs to fixnums;
     // cells use 010 with a one-based payload, leaving bare 010 for t.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn tag(self) -> u64 {
         if self.0 & 3 == 1 {
             1
@@ -220,23 +235,42 @@ impl Value {
             self.0 & 7
         }
     }
-    #[inline(always)]
-    pub(crate) fn payload(self) -> u64 {
-        (self.0 >> 3) - u64::from(self.0 & 7 == 2 && self != Self::TRUE)
+    /// The table index encoded by a reference. Cell indices are stored one-based.
+    #[inline]
+    pub(crate) fn payload(self) -> usize {
+        let index = (self.0 >> 3) - u64::from(self.tag_is(5));
+        usize::try_from(index).expect("a reference was encoded from a native index")
     }
-    pub fn integer(n: i64) -> Result<Self> {
-        Self::fixnum(n).ok_or_else(|| "fixnum overflow (bignums not implemented)".into())
+    /// Encode a signed number or native count without wrapping into a negative fixnum.
+    pub fn integer(n: impl TryInto<i64>) -> Result<Self> {
+        Self::fixnum(n).ok_or_else(|| "fixnum overflow".into())
     }
     /// The fixnum N, allocation-free for threaded handlers: a Result's error
     /// String, or an out-of-line call returning through a stack slot, stops
     /// LLVM from tail-dispatching to the next handler, so loops would grow
     /// the native stack.
-    #[inline(always)]
-    pub fn fixnum(n: i64) -> Option<Self> {
-        (Self::MIN_FIXNUM..=Self::MAX_FIXNUM).contains(&n).then_some(Self(((n as u64) << 2) | 1))
+    #[inline]
+    pub fn fixnum(n: impl TryInto<i64>) -> Option<Self> {
+        let n = n.try_into().ok()?;
+        (Self::MIN_FIXNUM..=Self::MAX_FIXNUM).contains(&n).then_some(Self((n.cast_unsigned() << 2) | 1))
     }
+    /// Encode a VM-owned count, code or register already known to fit.
+    /// Use `integer` or `fixnum` when the caller can supply a larger number.
+    #[inline]
+    pub(crate) fn expect_fixnum(n: impl TryInto<i64>) -> Self {
+        Self::fixnum(n).expect("internal value fits a fixnum")
+    }
+    #[inline]
     pub(crate) fn integer_value(self) -> Option<i64> {
-        (self.tag() == 1).then_some((self.0 as i64) >> 2)
+        self.tag_is(1).then_some(self.0.cast_signed() >> 2)
+    }
+    #[inline]
+    pub(crate) fn index_value(self) -> Option<usize> {
+        self.integer_value()?.try_into().ok()
+    }
+    /// Recover a nonnegative index saved in a continuation register.
+    pub(crate) fn saved_index(self) -> usize {
+        self.index_value().expect("saved index is a nonnegative fixnum")
     }
     pub fn as_integer(self) -> Result<i64> {
         self.integer_value()
@@ -249,17 +283,13 @@ impl Value {
             Self(((index as u64) << 3) | tag)
         }
     }
-    /// The payload of a reference of logical tag TAG. Every caller passes a
-    /// constant: a tag that is its own three bits (0, 3, 4, 6, 7) is then one
-    /// mask and compare, and only fixnums and cells take `tag`'s decode.
-    #[inline(always)]
+    /// The index of a reference with logical tag TAG. Check the tag before
+    /// decoding so a fixnum or a symbol is never used as an unrelated index.
+    #[inline]
     pub(crate) fn index_if(self, tag: u64) -> Option<usize> {
-        match tag {
-            0 | 3 | 4 | 6 | 7 => (self.0 & 7 == tag).then_some((self.0 >> 3) as usize),
-            _ => (self.tag() == tag).then_some(self.payload() as usize),
-        }
+        self.tag_is(tag).then(|| self.payload())
     }
-    #[inline(always)]
+    #[inline]
     pub(crate) fn index(self, tag: u64) -> Result<usize> {
         self.index_if(tag).ok_or_else(|| wrong_tag(tag))
     }
@@ -267,7 +297,7 @@ impl Value {
     /// constant. A tag that is its own three bits is one mask and compare,
     /// as in `index_if`. `tag() == TAG` also pays the fixnum test, which
     /// LLVM does not fold away: a cons test is 8 instructions against 3.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn tag_is(self, tag: u64) -> bool {
         match tag {
             0 | 3 | 4 | 6 | 7 => self.0 & 7 == tag,
@@ -287,6 +317,7 @@ impl Value {
     }
     /// As `object_index`, None for nil and every other non-object, where
     /// the caller means "no object" by them.
+    #[inline]
     pub(crate) fn object_index_if(self) -> Option<usize> {
         self.index_if(0)?.checked_sub(1)
     }
@@ -304,7 +335,7 @@ fn wrong_tag(tag: u64) -> String {
         "wrong value type (expected tag 4)", "wrong value type (expected tag 5)",
         "wrong value type (expected tag 6)", "wrong value type (expected tag 7)",
     ];
-    TEXT.get(tag as usize).map_or_else(|| format!("wrong value type (expected tag {tag})"), |&text| text.into())
+    usize::try_from(tag).ok().and_then(|i| TEXT.get(i)).map_or_else(|| format!("wrong value type (expected tag {tag})"), |&text| text.into())
 }
 
 /// A variable's declaration as one with buffer-local values: written at
@@ -360,29 +391,10 @@ pub(crate) enum SpecialKind {
     Global = 2,
 }
 
-/// timefns.c's local time zone after set-time-zone-rule: the process's
-/// TZ (the start), the system wall clock (nil or `wall'), GNU's utc_tz
-/// (t or 0), or a rule string.
-#[derive(Clone, romacs_snapshot::Snapshot)]
-pub(crate) enum LocalZone { Process, Wall, Utc, Rule(String) }
-
 /// `Vm::call_flags` bit: profiler, debug-on-next-call, or debug-on-exit is active.
 pub(crate) const CALL_PROFILER: u8 = 1 << 0;
 /// `Vm::call_flags` bit: startup call observation is active (`Backtrace::observe`).
 pub(crate) const CALL_OBSERVING: u8 = 1 << 1;
-
-/// Tree-sitter deferred/plain redisplay tracking (`display.rs`).
-#[derive(Default, romacs_snapshot::Snapshot)]
-pub(crate) struct TreesitRedisplay {
-    /// The windows redisplay left plain for a first parse (`land_treesit').
-    pub(crate) plain: Vec<u64>,
-    /// The frame being built shows a small edit before its parse
-    /// (`defer_parse'): the windows it leaves as they are.
-    pub(crate) deferred: Option<Vec<u64>>,
-    /// A parse that frame defers runs on a thread, whose landing wakes the
-    /// next (`land_treesit').
-    pub(crate) running: bool,
-}
 
 /// Test-only hit counters and toggles folded into one `Vm` field.
 #[cfg(test)]
@@ -430,5 +442,58 @@ mod object_index_tests {
     #[test]
     fn a_release_build_signals_for_nils_entry() {
         assert!(Value::NIL.object_index().is_err());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Value;
+
+    #[test]
+    fn low_word_retains_sign_extended_and_wrapped_fields() {
+        assert_eq!(super::low_word(u64::MAX), u32::MAX);
+        assert_eq!(super::low_word(0x0000_0001_0000_0000), 0);
+        assert_eq!(super::low_word(0xffff_ffff_e0e0_4123), 0xe0e0_4123);
+    }
+
+    #[test]
+    fn integer_accepts_counts_and_rejects_overflow_before_sign_conversion() {
+        for n in [Value::MIN_FIXNUM, -1, 0, Value::MAX_FIXNUM] {
+            assert_eq!(Value::integer(n).unwrap().integer_value(), Some(n));
+        }
+        assert_eq!(Value::integer(123_usize), Value::integer(123_i64));
+        for n in [Value::MIN_FIXNUM - 1, Value::MAX_FIXNUM + 1] {
+            assert!(Value::integer(n).is_err());
+        }
+        assert!(Value::integer(u64::MAX).is_err());
+        #[cfg(target_pointer_width = "64")]
+        assert!(Value::integer(usize::MAX).is_err());
+    }
+
+    #[test]
+    fn reference_indices_respect_logical_tags_and_one_based_cells() {
+        for tag in [0, 3, 4, 5, 6, 7] {
+            for index in [0, 1, 23, 65_535] {
+                let v = Value::reference(index, tag);
+                assert_eq!(v.payload(), index);
+                for expected in 0..=7 {
+                    assert_eq!(v.index_if(expected), (tag == expected).then_some(index));
+                }
+            }
+        }
+        assert_eq!(Value::TRUE.index_if(5), None);
+        assert_eq!(Value::expect_fixnum(-1).index_if(5), None);
+    }
+
+    #[test]
+    fn only_nonnegative_fixnums_are_indices() {
+        for value in [Value::NIL, Value::TRUE, Value::expect_fixnum(-1)] {
+            assert_eq!(value.index_value(), None);
+        }
+        for index in [0_usize, 1, 123, 65_535] {
+            let value = Value::expect_fixnum(index);
+            assert_eq!(value.index_value(), Some(index));
+            assert_eq!(value.saved_index(), index);
+        }
     }
 }

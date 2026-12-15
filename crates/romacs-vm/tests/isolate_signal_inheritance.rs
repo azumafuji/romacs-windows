@@ -1,12 +1,13 @@
+// Linux's: worker VMs need `SOCK_SEQPACKET` and pidfds, and refuse to start elsewhere (src/host/isolate.rs).
+#![cfg(target_os = "linux")]
+
 #[path = "support/own_test.rs"]
 mod own_test;
 
 use romacs_vm::host;
 use rustix::process::{Pid, Signal, WaitOptions, getpid, kill_process, waitpid};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
-const REEXEC: &str = "ROMACS_FORK_USER_SIGNAL_TEST";
 const LIMIT: Duration = Duration::from_secs(5);
 const ARRIVAL: i32 = 1;
 const SIGUSR2_EVENT: i32 = 2;
@@ -15,24 +16,7 @@ const RESET_FAILED: i32 = 8;
 
 #[test]
 fn forked_worker_starts_without_its_zygotes_user_signal() {
-    if std::env::var_os(REEXEC).is_some() {
-        fork_with_pending_user_signal();
-        return;
-    }
-
-    let test = own_test::name(
-        module_path!(),
-        "forked_worker_starts_without_its_zygotes_user_signal",
-    );
-    let status = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &test, "--nocapture"])
-        .env(REEXEC, "1")
-        .status()
-        .unwrap();
-    assert!(status.success(), "{test} in its own process: {status}");
-}
-
-fn fork_with_pending_user_signal() {
+    if !own_test::alone(module_path!(), "forked_worker_starts_without_its_zygotes_user_signal") { return; }
     host::catch_user_signals().unwrap();
     assert!(!host::safepoint_pending());
     assert!(!host::user_signal_waiting(1));
@@ -107,22 +91,7 @@ const SEND_TERM_FAILED: i32 = 64;
 
 #[test]
 fn sigterm_sent_before_forked_child_reset_still_ends_child() {
-    const TEST: &str = "sigterm_sent_before_forked_child_reset_still_ends_child";
-    if std::env::var_os(REEXEC).is_some() {
-        fork_with_child_termination();
-        return;
-    }
-
-    let test = own_test::name(module_path!(), TEST);
-    let status = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &test, "--nocapture"])
-        .env(REEXEC, "1")
-        .status()
-        .unwrap();
-    assert!(status.success(), "{test} in its own process: {status}");
-}
-
-fn fork_with_child_termination() {
+    if !own_test::alone(module_path!(), "sigterm_sent_before_forked_child_reset_still_ends_child") { return; }
     host::catch_isolate_signals().unwrap();
     assert!(!host::terminate_pending());
     let zygote = getpid().as_raw_nonzero().get();

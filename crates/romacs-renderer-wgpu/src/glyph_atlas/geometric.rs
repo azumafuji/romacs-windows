@@ -4,6 +4,8 @@
 //! Braille Patterns (`U+2800..=U+28FF`), and Powerline Separators (`U+E0B0..=U+E0B3`)
 //! into pixel-exact 8-bit grayscale coverage bitmaps aligned to exact cell edges.
 
+use romacs_display_protocol::{Color, px};
+
 mod blocks;
 mod box_drawing;
 mod braille;
@@ -51,13 +53,13 @@ impl GeometricCellBox {
         let inner_width = logical_width - left_inset - right_inset;
         let inner_height = logical_height - 2.0 * vert_inset;
         let inner_ascent = logical_ascent - vert_inset;
-        let width = f32_to_u32_clamped((inner_width * scale_factor).round());
-        let height = f32_to_u32_clamped((inner_height * scale_factor).round());
+        let width = cell_size((inner_width * scale_factor).round());
+        let height = cell_size((inner_height * scale_factor).round());
         if width == 0 || height == 0 {
             return None;
         }
-        let bearing_x = f32_to_i32_clamped((left_inset * scale_factor).round());
-        let ascent = f32_to_i32_clamped((inner_ascent * scale_factor).round());
+        let bearing_x = cell_offset(left_inset * scale_factor);
+        let ascent = cell_offset(inner_ascent * scale_factor);
         Some(Self {
             width,
             height,
@@ -153,12 +155,12 @@ impl Canvas {
         let dy = y1 - y0;
         let len_sq = dx * dx + dy * dy;
         for y in 0..self.height {
-            let py = u32_to_f32(y) + 0.5;
+            let py = px::of(y) + 0.5;
             for x in 0..self.width {
-                let px = u32_to_f32(x) + 0.5;
+                let px = px::of(x) + 0.5;
                 let dist = point_segment_distance(px, py, x0, y0, dx, dy, len_sq);
                 let cov = (half_w + 0.5 - dist).clamp(0.0, 1.0);
-                let alpha = coverage_to_u8(cov);
+                let alpha = Color::channel(cov);
                 if alpha > 0 {
                     self.blend_max(x, y, alpha);
                 }
@@ -185,7 +187,7 @@ impl Span {
     }
 
     pub(super) fn center_f32(self) -> f32 {
-        (u32_to_f32(self.start) + u32_to_f32(self.end)) * 0.5
+        (px::of(self.start) + px::of(self.end)) * 0.5
     }
 }
 
@@ -248,7 +250,7 @@ pub(super) struct StrokeMetrics {
 impl StrokeMetrics {
     pub(super) fn for_cell(width: u32, height: u32) -> Self {
         let min_dim = width.min(height).max(1);
-        let light = f32_to_u32_clamped((u32_to_f32(width) / 8.0).round())
+        let light = cell_size((px::of(width) / 8.0).round())
             .max(1)
             .min(min_dim);
         let heavy = (light.saturating_mul(2)).min(min_dim);
@@ -306,59 +308,19 @@ pub(super) fn point_segment_distance(
     (px - proj_x).hypot(py - proj_y)
 }
 
-/// Converts a normalized `[0.0, 1.0]` coverage value to an 8-bit alpha byte.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "clamped to [0.0, 1.0] before scaling to 0..=255"
-)]
-pub(super) fn coverage_to_u8(cov: f32) -> u8 {
-    (cov.clamp(0.0, 1.0) * 255.0).round() as u8
-}
-
-/// Converts a small pixel coordinate (`<= MAX_CELL_DIMENSION`) to `f32`.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "cell pixel coordinates are bounded by MAX_CELL_DIMENSION (4096)"
-)]
-pub(super) const fn u32_to_f32(value: u32) -> f32 {
-    value as f32
-}
-
-/// Converts a non-negative `f32` pixel count into a clamped `u32`.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "guarded to finite values in (0.0, MAX_CELL_DIMENSION)"
-)]
-pub(super) fn f32_to_u32_clamped(value: f32) -> u32 {
-    if !value.is_finite() || value <= 0.0 {
-        0
-    } else if value >= u32_to_f32(MAX_CELL_DIMENSION) {
-        MAX_CELL_DIMENSION
+/// Keep procedural sprites inside their per-cell allocation limit.
+pub(super) fn cell_size(value: f32) -> u32 {
+    if value.is_finite() {
+        px::extent(value).min(MAX_CELL_DIMENSION)
     } else {
-        value as u32
+        0
     }
 }
 
-/// Converts a finite pixel offset into a bounded `i32`.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "clamped to [-MAX_CELL_DIMENSION, MAX_CELL_DIMENSION]"
-)]
-pub(super) fn f32_to_i32_clamped(value: f32) -> i32 {
+pub(super) fn cell_offset(value: f32) -> i32 {
     if !value.is_finite() {
         return 0;
     }
-    let limit = u32_to_f32(MAX_CELL_DIMENSION);
-    value.clamp(-limit, limit) as i32
-}
-
-/// Converts a bounded `i32` ascent offset into `f32`.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "cell pixel offsets are bounded by MAX_CELL_DIMENSION (4096)"
-)]
-pub(super) const fn i32_to_f32(value: i32) -> f32 {
-    value as f32
+    let limit = px::of(MAX_CELL_DIMENSION);
+    px::whole(value.clamp(-limit, limit))
 }

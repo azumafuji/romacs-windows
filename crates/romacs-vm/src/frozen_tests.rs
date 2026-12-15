@@ -3,6 +3,7 @@
 //! hashing across region ids and intern orders, world-capture refusal.
 use super::*;
 use super::pressure::COLLECT_AT;
+use super::regions::Totals;
 
 fn vm() -> Vm {
     let mut vm = Vm::new();
@@ -25,7 +26,11 @@ fn immediates_freeze_to_themselves() {
     let mut vm = Vm::new();
     assert_eq!(vm.freeze(Value::NIL).ok(), Some(Value::NIL));
     assert_eq!(vm.freeze(Value::integer(7).unwrap()).ok(), Some(Value::integer(7).unwrap()));
-    assert!(!Vm::frozen(Value::TRUE));
+    assert!(!Value::TRUE.is_frozen());
+    assert!(!Value::expect_fixnum(-1).is_frozen());
+    // A reference into the executable image (region zero) is not frozen.
+    assert!(!Value::reference(IMAGE, 3).is_frozen());
+    assert!(!Value::reference(IMAGE | 1, 0).is_frozen());
 }
 
 #[test]
@@ -49,6 +54,24 @@ fn thaw_gives_a_private_mutable_copy() {
     assert_eq!(eval(&mut vm, "(let ((l (list 1))) (eq (thaw l) l))"), "t");
     // copy-sequence of a frozen value is private.
     assert_eq!(eval(&mut vm, "(let ((f (freeze (vector 1 2)))) (list (frozen-p (copy-sequence f)) (frozen-p (copy-sequence (freeze (list 1))))))"), "(nil nil)");
+}
+
+#[test]
+fn placed_sequences_keep_only_their_value_slots() -> Result<()> {
+    let mut vm = vm();
+    let frozen = vm.eval_source_raw("(freeze (list (vector 1 2) (record 'point 3 4)))")?;
+    let region = vm.regions[region_of(frozen.payload())].as_ref().ok_or("missing region")?;
+    assert_eq!(region.conses.capacity(), region.conses.len());
+    let private = vm.thaw(frozen).map_err(|_| "thaw failed")?;
+    for list in [frozen, private] {
+        let (vector, tail) = vm.cons_pair(list)?;
+        let (record, _) = vm.cons_pair(tail)?;
+        let Some(Object::Vector(items)) = vm.object_if(vector) else { return Err("expected vector".into()) };
+        assert_eq!(items.capacity(), items.len());
+        let Some(Object::Record(items)) = vm.object_if(record) else { return Err("expected record".into()) };
+        assert_eq!(items.capacity(), items.len());
+    }
+    Ok(())
 }
 
 #[test]
@@ -172,7 +195,28 @@ fn inline_and_sealed_transports_behave_the_same() {
         assert_eq!(eval(&mut vm, &src), format!("(t t {size} \"Attempt to modify read-only object\" t t)"));
     }
     let regions = vm.regions.iter().flatten().map(|r| matches!(r.backing, Backing::Sealed(_))).collect::<Vec<_>>();
-    assert_eq!(regions, [false, true]);
+    // macOS has no sealed memfd, and keeps every backing inline.
+    assert_eq!(regions, [false, cfg!(target_os = "linux")]);
+}
+
+#[test]
+fn region_rows_keep_their_ids_counts_and_encoded_lengths() {
+    let mut vm = vm();
+    vm.set_gc_verify(true);
+    let regions = "(romacs--frozen-regions)";
+    assert_eq!(eval(&mut vm, regions), "nil");
+    let functions = vm.request_code_counts();
+    let counts = crate::prim::Leaf::new(&mut vm).request_code_counts();
+    assert_eq!(vm.display(counts).unwrap(), format!("({functions})"));
+    eval(&mut vm, "(setq a (freeze (list 1 2)) b (freeze (vector 3 4)) c (freeze (cons 5 6)))");
+    // A data graph has a 56-byte header. Each cons and each object-table
+    // entry takes 16 bytes. The two-element vector's blob takes 25.
+    assert_eq!(eval(&mut vm, regions), "((1 2 0 88) (2 0 1 97) (3 1 0 72))");
+    eval(&mut vm, "(setq b nil)");
+    vm.collect_garbage();
+    assert_eq!(eval(&mut vm, regions), "((1 2 0 88) (3 1 0 72))");
+    eval(&mut vm, "(setq d (freeze (list 7)))");
+    assert_eq!(eval(&mut vm, regions), "((1 2 0 88) (2 1 0 72) (3 1 0 72))");
 }
 
 #[test]
@@ -343,7 +387,7 @@ fn no_world_is_captured_while_a_region_is_attached() {
     let mut vm = Vm::new();
     assert_eq!(vm.world_quiescent(), Ok(()));
     let frozen = vm.eval_source_raw("(freeze (list 1))").unwrap();
-    assert!(Vm::frozen(frozen));
+    assert!(frozen.is_frozen());
     assert_eq!(vm.world_quiescent(), Err("no world captured: regions is not at rest".into()));
 }
 
@@ -357,7 +401,7 @@ fn frozen_tables_hash_portably_across_region_ids_and_intern_orders() {
         for i in 0..intern_first { b.intern(&format!("padding-symbol-{i}")); }
         for _ in 0..pad { b.eval_source_raw("(freeze (list 'pad))").unwrap(); }
         let root = b.attach(Backing::Inline(std::sync::Arc::new(bytes.clone()))).unwrap();
-        assert_eq!(region_of(root.payload() as usize), pad + 1);
+        assert_eq!(region_of(root.payload()), pad + 1);
         b.declare_special_raw("tables", root);
         assert_eq!(eval(&mut b, "(list (gethash \"str\" (car tables)) (gethash (list 1 \"x\") (car tables)) (gethash 'sym (car tables)) (gethash 1.5 (car tables)) (gethash 7 (car tables)) (gethash 'missing (car tables)))"), "(by-string by-list by-symbol by-float by-fixnum nil)");
         assert_eq!(eval(&mut b, "(list (gethash 'a (cadr tables)) (gethash 2 (cadr tables)) (gethash :kw (cadr tables)) (gethash 'b (cadr tables)))"), "(1 two k nil)");
@@ -402,7 +446,7 @@ fn gc_stress_moves_nothing_frozen() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "manual timing comparison over a project file listing"]
 fn checkpoint_frozen_versus_private_reads() {
     // M1's checkpoint measurement: a project's file listing (ROMACS_CHECKPOINT_DIR,
     // else lisp/) frozen and private, under length, a filter and string-match.

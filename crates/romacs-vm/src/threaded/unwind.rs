@@ -1,7 +1,7 @@
 //! Escapes, handlers and unwinding across control regions and frames.
 use super::{
     DEBUGGER_HELPER, Eng, Engine, Form, Gc, Inst, K_CODE, K_FUNCTION, Nested, Op, Orch, Result,
-    SignalHandler, Value, Vm, data, handle, lend, prepare_signal, prim, release_control,
+    SignalHandler, Value, Vm, handle, lend, orchestrate, prepare_signal, prim, release_control,
     speculative,
 };
 use super::poll::drain_writes;
@@ -86,44 +86,49 @@ impl Control {
         }
     }
 }
-/// Unbind N bindings when no variable is trapped: no watcher runs, so no
-/// Lisp, and nothing can collect. The first restore that signals is consumed
-/// and its escape returned, like unbind_to's pop. None, with nothing done,
-/// when a trapped variable makes the unbinding a lend (`unbind_lent`).
-pub(super) fn unbind_now(e: &mut Engine<'_>, n: usize) -> Option<Option<Escape>> {
+/// Unbind N bindings without watchers, recording the first signal as the
+/// pending escape. None when a watcher requires a lend.
+#[inline]
+pub(super) fn unbind_now(e: &mut Engine<'_>, n: usize) -> Option<bool> {
     if n > 0 && !e.vm.trapped.is_empty() {
         return None;
     }
     for _ in 0..n {
         // REENTRY(unbind_one, clean): only with no watchers at all: it runs no Lisp
         if e.vm.unbind_one().is_err() {
-            return Some(e.vm.mutator.propagated_escape.take());
+            let signal = e.vm.mutator.propagated_escape.take();
+            return Some(record_signal(e, signal));
         }
     }
-    Some(None)
+    Some(false)
+}
+
+fn record_signal(e: &mut Engine<'_>, signal: Option<Escape>) -> bool {
+    let Some(signal) = signal else { return false };
+    e.escape = Some(signal);
+    true
 }
 /// `unbind_now`'s lend: the unlet watchers may collect. True when a restore
 /// signalled; its escape is then the pending one.
-pub(super) fn unbind_lent<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, n: usize) -> bool {
+pub(super) fn unbind_lent<'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, n: usize) -> bool {
     // REENTRY(unbind, suspended): `lend::unbind', which takes the permission
-    lend::unbind(m, gc, n, (), |e, (), signal| signal.map(|signal| e.escape = Some(signal)).is_some())
+    lend::unbind(m, gc, n, (), |e, (), signal| record_signal(e, signal))
 }
 /// Unbind N from orchestration: in a leaf when nothing is trapped, else lent.
 /// True when a restore signalled; its escape is then the pending one.
 #[inline]
-fn unbind_from<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, n: usize) -> bool {
-    let done = m.leaf(n, |e, n| unbind_now(e, n).map(|signal| signal.map(|signal| e.escape = Some(signal)).is_some()));
-    match done {
+pub(super) fn unbind_from<'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, n: usize) -> bool {
+    match m.leaf(n, unbind_now) {
         Some(signalled) => signalled,
         None => unbind_lent(m, gc, n),
     }
 }
-/// GNU signal_or_quit: call the edebug hook before unwinding, borrowing at
+/// GNU `signal_or_quit`: call the edebug hook before unwinding, borrowing at
 /// most twenty levels from the reserve, on the pending signal's CONDITION
 /// and DATA. Whether its escape replaced the pending one.
 #[cold]
 #[inline(never)]
-pub(super) fn signal_hook<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, failed_depth: Option<usize>) -> bool {
+pub(super) fn signal_hook<'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, failed_depth: Option<usize>) -> bool {
     let form = m.leaf((), |e, ()| {
         let Some(&Escape::Signal(condition, data)) = e.escape.as_ref() else { return None };
         let slot = e.vm.slot("signal-hook-function");
@@ -134,15 +139,15 @@ pub(super) fn signal_hook<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, fail
     form.is_some_and(|form| run_in_signal(m, gc, &form, 20, failed_depth).is_err())
 }
 
-/// GNU maybe_call_debugger and call_debugger past the tests
-/// `debugger_wanted' makes, on the pending error's CONDITIONS and OBJECT:
-/// the Lisp half tests them, then `debugger' runs under call_debugger's
+/// GNU `maybe_call_debugger` and `call_debugger` past the tests
+/// `debugger_wanted` makes, on the pending error's CONDITIONS and OBJECT:
+/// the Lisp half tests them, then `debugger` runs under `call_debugger`'s
 /// bindings, borrowing two hundred levels. The form is the signal path's
 /// own, so the debugger's frame sits on the signalling one, as GNU's C
 /// leaves it. Whether its escape replaced the pending one.
 #[cold]
 #[inline(never)]
-pub(super) fn call_debugger<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, failed_depth: Option<usize>) -> bool {
+pub(super) fn call_debugger<'b>(m: &mut Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, failed_depth: Option<usize>) -> bool {
     let (test, call) = m.leaf((), |e, ()| {
         let Some(&Escape::Error { conditions, object, .. }) = e.escape.as_ref() else { unreachable!("a pending error") };
         let sym = |name: &str| Form::Sym(name.into());
@@ -175,7 +180,7 @@ pub(super) fn quoted(vm: &Vm, value: Value) -> Form {
 /// escape it leaves replaces the pending one (Err). Its objects are rooted
 /// handles, and the pending escape is engine state the suspension traces.
 /// Ok(whether its value is non-nil), read at once.
-fn run_in_signal<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, form: &Form, room: i64, failed_depth: Option<usize>) -> std::result::Result<bool, ()> {
+fn run_in_signal<'b>(m: &mut Orch<'_, 'b, '_>, gc: Gc<'_, 'b>, form: &Form, room: i64, failed_depth: Option<usize>) -> std::result::Result<bool, ()> {
     let around = m.leaf((room, failed_depth), |e, (room, failed_depth)| {
         let saved_depth = e.vm.mutator.eval_depth;
         // A refused activation has already incremented GNU's depth, even though
@@ -207,7 +212,7 @@ fn run_in_signal<'a, 'b>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<'_, 'b>, form: &Form, 
     })
 }
 /// The escape an engine error leaves, when no escape is pending: its
-/// message's condition, with the message as data for a plain `error'.
+/// message's condition, with the message as data for a plain `error`.
 fn unrouted(e: &mut Engine<'_>, original: Option<&str>) -> Escape {
         let text = original.unwrap_or("error");
         let condition = if text.contains("unbound variable") {
@@ -250,7 +255,7 @@ fn unrouted(e: &mut Engine<'_>, original: Option<&str>) -> Escape {
 /// record; a catch or condition case takes the payload into its register,
 /// and its handler's first tick polls (lisp-speed 13.4).
 #[inline]
-fn land(e: &mut Engine<'_>, original: &Option<String>) -> Option<usize> {
+fn land(e: &mut Engine<'_>, original: Option<&str>) -> Option<usize> {
     let control = e.controls.pop().unwrap();
     let matches = match (&control.kind, e.escape.as_ref().expect("a routed escape")) {
         (ControlKind::Protect { .. }, _) => true,
@@ -270,7 +275,7 @@ fn land(e: &mut Engine<'_>, original: &Option<String>) -> Option<usize> {
             // Its cleanup runs until `Op::ResumeExit' pops the record.
             let marks = e.vm.mutator.cleanup_begins();
             e.controls.push(Control {
-                kind: ControlKind::Resume { exit: escape, diagnostic: original.clone(), marks },
+                kind: ControlKind::Resume { exit: escape, diagnostic: original.map(str::to_owned), marks },
                 dest: control.dest, target: end, dynamic: control.dynamic, registry: None,
             });
         }
@@ -282,15 +287,7 @@ fn land(e: &mut Engine<'_>, original: &Option<String>) -> Option<usize> {
                 e.vm.retire_thrown_no_catch(*object);
             }
             if matches!(control.kind, ControlKind::Condition(_)) {
-                while e.controls.len() > e.controls_base
-                    && e.controls.last().is_some_and(|previous| {
-                        previous.dest == control.dest
-                            && matches!(previous.kind, ControlKind::Condition(_))
-                    })
-                {
-                    let sibling = e.controls.pop().unwrap();
-                    release_control(e, &sibling);
-                }
+                release_siblings(e, control.dest);
             }
             let payload = match escape {
                 Escape::Throw(_, value) => value,
@@ -311,9 +308,17 @@ fn land(e: &mut Engine<'_>, original: &Option<String>) -> Option<usize> {
     }
     Some(control.target)
 }
+/// A condition case can install several handlers for the same destination.
+fn release_siblings(e: &mut Engine<'_>, dest: usize) {
+    while e.controls.len() > e.controls_base
+        && let Some(sibling) = e.controls.pop_if(|c| c.dest == dest && matches!(c.kind, ControlKind::Condition(_)))
+    {
+        release_control(e, &sibling);
+    }
+}
 /// Leave this activation for its caller's (true), or end the engine with the
-/// escape as its error, or as the escape it propagates to an `eval' caller.
-fn leave_frame(e: &mut Engine<'_>, original: &Option<String>) -> bool {
+/// escape as its error, or as the escape it propagates to an `eval` caller.
+fn leave_frame(e: &mut Engine<'_>, original: Option<&str>) -> bool {
     if let Some(frame) = e.pop_frame() {
         leave_call(e, frame.mark as usize);
         e.regs = frame.regs as *mut Value;
@@ -323,7 +328,7 @@ fn leave_frame(e: &mut Engine<'_>, original: &Option<String>) -> bool {
         return true;
     }
     let escape = e.escape.take().expect("a routed escape");
-    let mut original = original.clone();
+    let mut original = original.map(str::to_owned);
     if let Escape::Error { condition, object, .. } = &escape {
         let (_, data) = e.vm.cons_pair(*object).unwrap();
         let name = e.vm.display(*condition).unwrap_or_default();
@@ -353,7 +358,7 @@ fn leave_frame(e: &mut Engine<'_>, original: &Option<String>) -> bool {
     }));
     false
 }
-/// A throw no catch takes becomes GNU's `no-catch' signal (true). A
+/// A throw no catch takes becomes GNU's `no-catch` signal (true). A
 /// top-level request's engine hands it to its Rust caller as a throw
 /// instead, unless a condition case or `handler-bind` in reach could see
 /// the signal: a primitive's chain (`prim::Step`) running Lisp in that
@@ -388,7 +393,7 @@ fn begin_unwind(e: &mut Engine<'_>, (): ()) {
 /// None as the engine ends. The escape stays the pending one,
 /// traced, across every restore and handler that runs Lisp on the way.
 #[inline(never)]
-pub(super) fn route_escape<'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (): ()) -> Option<usize> {
+fn route_escape<'b>(mut m: Orch<'_, 'b, '_>, mut gc: Gc<'_, 'b>, (): ()) -> Option<usize> {
     // What the native call that escaped queued came before its escape.
     drain_writes(&mut m, gc.by_ref());
     let (mut original, failed_depth, hooked) = m.leaf((), |e, ()| {
@@ -418,7 +423,7 @@ pub(super) fn route_escape<'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, 
                 original = None;
                 continue;
             }
-            if let Some(landing) = m.leaf(&original, |e, original| land(e, original)) {
+            if let Some(landing) = m.leaf(original.as_deref(), land) {
                 return Some(landing);
             }
         }
@@ -440,20 +445,25 @@ pub(super) fn route_escape<'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, 
             original = None;
             continue;
         }
-        if !m.leaf(&original, |e, original| leave_frame(e, original)) {
+        if !m.leaf(original.as_deref(), leave_frame) {
             return None;
         }
     }
 }
-/// The driver's continuation of `route_escape`: the registers and
-/// instruction to resume at.
-pub(super) fn routed(e: Eng<'_, '_>, landing: Option<usize>) -> Option<(*mut Value, *const Inst)> {
-    let target = landing?;
-    // A protected call's landing is its continuation activation's
-    // (`K_CAUGHT`), which runs no function's code.
-    let at = if e.function == K_FUNCTION { K_CODE.get(target).map(|inst| inst as *const Inst) } else { e.code[e.function].at(target) };
-    let at = at.expect("a landing inside its activation's code");
-    Some((e.regs, at))
+/// Route a pending escape and return the driver's resume registers and instruction.
+#[inline]
+pub(super) fn routed(e: Eng<'_, '_>) -> Option<(*mut Value, *const Inst)> {
+    orchestrate(e, (), route_escape, |e, landing| {
+        let target = landing?;
+        // A protected call lands in a continuation activation, with no function code.
+        let at = if e.function == K_FUNCTION {
+            K_CODE.get(target).map(std::ptr::from_ref)
+        } else {
+            e.code[e.function].at(target)
+        };
+        let at = at.expect("a landing inside its activation's code");
+        Some((e.regs, at))
+    })
 }
 
 #[cold]
@@ -464,7 +474,6 @@ pub(super) fn native_stack_failure(e: &mut Engine<'_>, message: &str) -> Value {
     raise(e, "error", &[value])
 }
 #[cold]
-#[inline(always)]
 /// The symbol a call of SLOT names: nil and t themselves for the interned
 /// slots of those names, else the slot's own symbol (an uninterned one too).
 fn called_symbol(e: &Engine<'_>, slot: usize) -> Value {
@@ -496,11 +505,6 @@ pub(super) fn raise(e: &mut Engine<'_>, condition: &str, values: &[Value]) -> Va
     e.escape = Some(Escape::Signal(Value::reference(slot + 1, 7), data));
     Value::UNBOUND
 }
-#[cold]
-#[inline(always)]
-pub(super) fn wrong_type(e: &mut Engine<'_>, predicate: &str, value: Value) -> Value {
-    data::type_error(e, predicate, value)
-}
 /// GNU bytecode.c:538-541: a compiled function called with the wrong count
 /// signals `(wrong-number-of-arguments (MANDATORY . NONREST) COUNT)`; NONREST
 /// counts required and optional parameters even when there is a &rest.
@@ -509,14 +513,14 @@ pub(super) fn wrong_type(e: &mut Engine<'_>, predicate: &str, value: Value) -> V
 #[inline(never)]
 pub(super) fn closure_arity_error(e: &mut Engine<'_>, function: usize, argc: usize) -> Value {
     let f = &e.vm.functions[function];
-    let min = Value::integer(f.required as i64).unwrap();
-    let max = Value::integer(f.arity as i64).unwrap();
+    let min = Value::integer(f.required).unwrap();
+    let max = Value::integer(f.arity).unwrap();
     let arity = e.vm.alloc_cons(min, max);
-    raise(e, "wrong-number-of-arguments", &[arity, Value::integer(argc as i64).unwrap()])
+    raise(e, "wrong-number-of-arguments", &[arity, Value::integer(argc).unwrap()])
 }
-/// GNU eval.c funcall_general: a function cell that resolves to nothing is
-/// `void-function'; any other non-function object (a string, a number, a
-/// vector, a cons that is not a lambda list) is `invalid-function'.
+/// GNU eval.c `funcall_general`: a function cell that resolves to nothing is
+/// `void-function`; any other non-function object (a string, a number, a
+/// vector, a cons that is not a lambda list) is `invalid-function`.
 #[cold]
 pub(super) fn uncallable_condition(_e: &mut Engine<'_>, target: Value) -> &'static str {
     if target == Value::UNBOUND || target == Value::NIL || target == Value::TRUE {
@@ -531,6 +535,7 @@ pub(super) fn fail(e: &mut Engine<'_>, message: &str) -> Value {
 }
 
 /// Push a `catch`, `condition-case`, or `unwind-protect` control region.
+#[inline]
 pub(super) fn cold_push_control(e: &mut Engine<'_>, op: Op) {
     match op {
         Op::Catch(dest, tag, target) => {
@@ -558,6 +563,7 @@ pub(super) fn cold_push_control(e: &mut Engine<'_>, op: Op) {
     }
 }
 /// Leave or pop a control region (`LeaveProtect`, `ResumeExit`, `PopHandlers`).
+#[inline]
 pub(super) fn cold_exit_control(e: &mut Engine<'_>, op: Op) -> Result<()> {
     match op {
         Op::LeaveProtect(reg) => {

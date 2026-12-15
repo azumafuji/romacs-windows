@@ -18,7 +18,7 @@ fn file_asset(path: &str, face_index: u32) -> FontOutlineAsset {
 fn exact_face_boundary_distinguishes_bitmap_capability_from_io_failure() {
     let mut cache = ExactFaceCache::new();
     assert_eq!(
-        cache.load(&file_asset(&bitmap_fixture(), 0)).map(|face| face.index()),
+        cache.load(&file_asset(&bitmap_fixture(), 0)).map(romacs_renderer_wgpu::font_materializer::ExactFace::index),
         Err(FontSourceError::Unsupported {
             format: LegacyBitmapFormat::Bdf,
         })
@@ -116,7 +116,7 @@ fn exact_face_detects_bitmap_only_sfnt_without_an_otb_suffix() {
 
     let mut cache = ExactFaceCache::new();
     assert_eq!(
-        cache.load(&file_asset(&extensionless.to_string_lossy(), 0)).map(|face| face.index()),
+        cache.load(&file_asset(&extensionless.to_string_lossy(), 0)).map(romacs_renderer_wgpu::font_materializer::ExactFace::index),
         Err(FontSourceError::Unsupported {
             format: LegacyBitmapFormat::OpenTypeMonochromeBitmap,
         })

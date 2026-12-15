@@ -9,10 +9,8 @@ mod own_test;
 use romacs_core::{ClaimKey, Step, TurnId, Wait, Woke};
 use romacs_vm::Vm;
 use std::time::Instant;
-
-fn text(vm: &mut Vm, form: &str) -> String {
-    vm.eval_source(form).and_then(romacs_vm::Local::display).unwrap()
-}
+include!("support/eval_ok.rs");
+use self::eval as text;
 
 fn bootstrap(moving: bool, verify: bool, stress: u32) -> Vm {
     let mut vm = gnu_lisp::gnu_lisp(&[]);
@@ -46,11 +44,11 @@ fn turns_park_at_their_waits_and_resume_in_any_order() {
     for (moving, verify, stress) in [(false, false, 0), (true, true, 0), (true, true, 3), (true, true, 1)] {
         let mut vm = bootstrap(moving, verify, stress);
         let (a, b) = (TurnId(1), TurnId(2));
-        let parked_a = vm.run_turn(a, r#"(setq t-a (let ((s1-special 'a) (cell (list 'kept)))
+        let parked_a = vm.run_turn(a, r"(setq t-a (let ((s1-special 'a) (cell (list 'kept)))
                                                     (sleep-for 0.02)
                                                     (garbage-collect)
                                                     (sleep-for 0.02)
-                                                    (list s1-special cell)))"#).unwrap();
+                                                    (list s1-special cell)))").unwrap();
         assert!(matches!(parked_a, Step::Waiting(_)), "{parked_a:?}");
         assert_eq!(text(&mut vm, "(progn (garbage-collect) s1-special)"), "outer", "A's binding left with it");
         let parked_b = vm.run_turn(b, "(setq t-b (let ((s1-special 'b)) (sleep-for 0.01) s1-special))").unwrap();
@@ -62,7 +60,7 @@ fn turns_park_at_their_waits_and_resume_in_any_order() {
         finish(&mut vm, a, parked_a);
         assert_eq!(text(&mut vm, "(list t-a t-b s1-special)"), "((a (kept)) b outer)", "{moving} {verify} {stress}");
         let ended = vm.resume_turn(a, Woke::Polled(Vec::new())).unwrap_err();
-        assert!(ended.to_string().contains("no turn waits"), "{ended}");
+        assert!(ended.contains("no turn waits"), "{ended}");
     }
 }
 
@@ -88,11 +86,11 @@ fn a_turn_parks_through_the_calls_commands_wait_under() {
     let mut vm = bootstrap(true, true, 3);
     text(&mut vm, "(progn (defvar t-hook nil) (add-hook 't-hook (lambda () (sleep-for 0.01))))");
     let id = TurnId(6);
-    let step = vm.run_turn(id, r#"(setq t-w (with-timeout (5 'timed-out)
+    let step = vm.run_turn(id, r"(setq t-w (with-timeout (5 'timed-out)
                                   (run-hooks 't-hook)
                                   (mapc (lambda (s) (apply #'sleep-for (list s))) '(0.01 0.01))
                                   (funcall (lambda () (accept-process-output nil 0.01)))
-                                  'done))"#).unwrap();
+                                  'done))").unwrap();
     assert!(matches!(step, Step::Waiting(_)), "{step:?}");
     finish(&mut vm, id, step);
     assert_eq!(text(&mut vm, "t-w"), "done");
@@ -102,9 +100,9 @@ fn a_turn_parks_through_the_calls_commands_wait_under() {
 fn a_quit_at_a_parked_wait_unwinds_the_turn() {
     let mut vm = bootstrap(true, true, 0);
     let id = TurnId(7);
-    let parked = vm.run_turn(id, r#"(setq t-q (condition-case nil
+    let parked = vm.run_turn(id, r"(setq t-q (condition-case nil
                                                (unwind-protect (sleep-for 30) (setq t-unwound t))
-                                             (quit 'quit)))"#).unwrap();
+                                             (quit 'quit)))").unwrap();
     assert!(matches!(parked, Step::Waiting(_)), "{parked:?}");
     assert_eq!(vm.resume_turn(id, Woke::Quit).unwrap(), Step::Done);
     assert_eq!(text(&mut vm, "(list t-q t-unwound quit-flag)"), "(quit t nil)");
@@ -122,7 +120,7 @@ fn an_error_after_a_resume_ends_the_turn_with_it() {
             Err(error) => break error,
         }
     };
-    assert!(error.to_string().contains("After the wait"), "{error}");
+    assert!(error.contains("After the wait"), "{error}");
     assert!(vm.resume_turn(id, Woke::Claimed(ClaimKey::Buffer(romacs_core::BufferId(1)))).is_err(), "no claims yet");
     assert_eq!(text(&mut vm, "s1-special"), "outer");
     assert!(matches!(vm.run_turn(id, "(sleep-for 0.01)").unwrap(), Step::Waiting(_)), "its id is free again");
@@ -138,7 +136,7 @@ fn a_wait_in_a_nested_engine_is_made_in_place() {
     assert_eq!(text(&mut vm, "t-n"), "((quote expanded) waited)");
 }
 
-/// `eval' runs its form as a call of the turn's engine, so a wait in
+/// `eval` runs its form as a call of the turn's engine, so a wait in
 /// evaluated code parks the turn, its lexical environment and dynamic
 /// bindings kept across.
 #[test]
@@ -152,7 +150,7 @@ fn a_wait_under_eval_parks_the_turn() {
     assert_eq!(text(&mut vm, "t-v"), "(7 evaluated)");
 }
 
-/// A turn parked under nested `eval's resumes with their levels as they
+/// A turn parked under nested `eval`'s resumes with their levels as they
 /// were: the depth a recursion reaches after the wait is the one it reaches
 /// with no wait before it.
 #[test]
@@ -484,7 +482,7 @@ fn a_yield_without_a_parkable_turn_returns_nil() {
     assert_eq!(text(&mut vm, "(list t-result t-at-end)"), "((nil nil) nil)");
 }
 
-/// In A (left as `waiting_in_a' leaves it, its wait over): M-! RET of a
+/// In A (left as `waiting_in_a` leaves it, its wait over): M-! RET of a
 /// child's wait parks after its read exited, the caller's window selected
 /// again and the minibuffer no longer its claim.
 fn shell_command_parked_in_a() -> (Vm, Keys, String) {
@@ -529,7 +527,7 @@ fn prompts_beside_a_parked_shell_command_run_and_leave_the_window_selected() {
 }
 
 /// A wait inside an active minibuffer does not park its turn: it blocks in
-/// place, counted at `minibuffer', and the prompt still reads its answer.
+/// place, counted at `minibuffer`, and the prompt still reads its answer.
 #[test]
 fn a_wait_inside_an_active_minibuffer_blocks_in_place() {
     use romacs_vm::CommandEvent;
@@ -553,7 +551,7 @@ fn a_wait_under_save_window_excursion_blocks_in_place() {
     excursion_blocks_in_place("(save-window-excursion (split-window) (sleep-for 0.05))");
 }
 
-/// The same for bundled Lisp that waits under one: `format-encode-run-method'
+/// The same for bundled Lisp that waits under one: `format-encode-run-method`
 /// running a shell filter (Sol's format probe).
 #[test]
 fn a_formatter_s_shell_filter_under_its_excursion_blocks_in_place() {
@@ -603,7 +601,7 @@ fn a_turn_resumed_under_another_turn_s_selection_parks_again() {
 }
 
 /// A work buffer a parked turn handed back to the pool is the next user's:
-/// another turn's `with-work-buffer' runs at once.
+/// another turn's `with-work-buffer` runs at once.
 #[test]
 fn a_work_buffer_a_parked_turn_released_is_free() {
     use romacs_vm::CommandEvent;
@@ -615,7 +613,7 @@ fn a_work_buffer_a_parked_turn_released_is_free() {
 
 /// A shell child printing a line once a turn waits for it, then staying
 /// alive, writing into BUFFER by FILTER (none: the default insertion), as
-/// `t-proc'.
+/// `t-proc`.
 fn echo_process(vm: &mut Vm, buffer: &str, filter: &str) {
     text(vm, &format!("(progn (setq t-proc (start-process \"s\" (get-buffer-create {buffer:?}) \"sh\" \"-c\" \"sleep 0.3; echo x; exec sleep 30\")) {filter})"));
 }
@@ -773,7 +771,7 @@ fn handed(vm: &mut Vm, id: u64) -> Result<Wait, Option<String>> {
 
 /// Keys F1..F3 bound to commands, each writing its first buffer, waiting
 /// 0.1 s if it naps, then writing its second, and noting its end in
-/// `t-ends'.
+/// `t-ends`.
 fn crossing_writers(vm: &mut Vm, writers: &[(&str, &str, &str, bool)]) {
     text(vm, "(progn (setq t-ends nil) (dolist (b '(\"t-P\" \"t-Q\" \"t-R\")) (get-buffer-create b)))");
     for (key, first, second, naps) in writers {
@@ -787,7 +785,7 @@ fn crossing_writers(vm: &mut Vm, writers: &[(&str, &str, &str, bool)]) {
 }
 
 /// Two commands each writing the buffer the other holds (Sol's probe): the
-/// younger signals `buffer-lock-cycle', its claims go as it unwinds, and
+/// younger signals `buffer-lock-cycle`, its claims go as it unwinds, and
 /// the older finishes.
 #[test]
 fn turns_waiting_on_each_other_s_buffers_end_the_younger_with_a_cycle() {
@@ -833,7 +831,7 @@ fn two_windows(wait: &str) -> (Vm, Keys) {
 }
 
 /// A command resumed after the user went to another window runs in its
-/// own (Sol's probe): its `delete-window' deletes A's pane, not B's.
+/// own (Sol's probe): its `delete-window` deletes A's pane, not B's.
 #[test]
 fn a_resumed_command_runs_in_its_own_window() {
     let (mut vm, _keys) = two_windows("(sleep-for 0.05) (setq t-sel (list (buffer-name) (eq (selected-window) t-a-window))) (delete-window (selected-window))");
@@ -843,7 +841,7 @@ fn a_resumed_command_runs_in_its_own_window() {
 }
 
 /// A resumed command that ends without selecting another window leaves the
-/// user's window selected, and `buffer-list' as it was.
+/// user's window selected, and `buffer-list` as it was.
 #[test]
 fn the_user_s_window_stays_selected_after_a_resumed_command() {
     let (mut vm, _keys) = two_windows("(sleep-for 0.05)");
@@ -853,7 +851,7 @@ fn the_user_s_window_stays_selected_after_a_resumed_command() {
     assert_eq!(text(&mut vm, "(mapcar #'buffer-name (buffer-list))"), buffers);
 }
 
-/// A resumed command that selects a window itself (`pop-to-buffer') leaves
+/// A resumed command that selects a window itself (`pop-to-buffer`) leaves
 /// it selected: its result wins, as GNU's command's does.
 #[test]
 fn a_resumed_command_s_own_selection_stands() {
@@ -867,14 +865,14 @@ fn a_resumed_command_s_own_selection_stands() {
 
 /// A command whose window was deleted while it waited, none other showing
 /// its buffer (Sol's R2-01 probe), signals before it runs on: its
-/// `delete-window' never reaches the user's pane, and it unwinds.
+/// `delete-window` never reaches the user's pane, and it unwinds.
 #[test]
 fn a_resumed_command_whose_window_went_signals_and_spares_the_user_s() {
     window_went_signals("(sleep-for 0.05)");
 }
 
 /// The same for each kind of wait: process output, a child, and a wait
-/// under `inhibit-quit'.
+/// under `inhibit-quit`.
 #[test]
 fn a_command_whose_window_went_signals_from_any_wait() {
     window_went_signals("(accept-process-output (start-process \"t-p\" nil \"sh\" \"-c\" \"sleep 0.3\") 0.05)");
@@ -912,7 +910,7 @@ fn the_user_s_window_never_stands_in_for_a_command_s() {
 }
 
 /// A command whose frame was deleted while it waited (Sol's frame probe)
-/// signals: its `delete-other-windows' never reaches the user's frame.
+/// signals: its `delete-other-windows` never reaches the user's frame.
 #[test]
 fn a_resumed_command_whose_frame_went_signals() {
     use romacs_vm::{CommandEvent, CommandStep};
@@ -927,7 +925,7 @@ fn a_resumed_command_whose_frame_went_signals() {
     assert_eq!(text(&mut vm, "(list (window-live-p t-b-window) (window-live-p t-c-window) (eq (selected-window) t-b-window))"), "(t t t)");
 }
 
-/// A write queued on a buffer whose `kill-buffer' waits in its query
+/// A write queued on a buffer whose `kill-buffer` waits in its query
 /// function (Sol's R2-03 probe): the kill, its hooks done, sees the writer
 /// waiting there and declines, and the write lands in that buffer, never
 /// the one current after it.
@@ -969,7 +967,7 @@ fn a_kill_waiting_in_an_indirect_query_spares_a_base_a_writer_waits_in() {
 }
 
 /// C-g in the buffer quits the command holding it, not the keys queued
-/// behind it, which then run (GNU's `cmd_error' keeps type-ahead); a
+/// behind it, which then run (GNU's `cmd_error` keeps type-ahead); a
 /// queued key quit leaves the queue.
 #[test]
 fn a_quit_ends_the_holder_and_a_quit_queued_key_leaves_the_queue() {
@@ -1096,7 +1094,7 @@ impl romacs_vm::HostInput for Patient {
 }
 
 /// A read inside a command turn cannot park: it blocks in place, counted by
-/// site (a timed read, as `sit-for' makes), and a waiting turn whose wait ends under
+/// site (a timed read, as `sit-for` makes), and a waiting turn whose wait ends under
 /// it stays buried until the host resumes it, the time counted; a turn the
 /// host resumes as its wait ends was buried for none of it.
 #[test]

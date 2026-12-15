@@ -19,7 +19,7 @@ fn database_names_answer_the_gnu_rgb_txt_values() {
     }
 }
 
-/// XParseColor and the W32 map both match names case-insensitively
+/// `XParseColor` and the W32 map both match names case-insensitively
 /// (`lstrcmpi`, `src/w32fns.c:867`).
 #[test]
 fn database_names_match_case_insensitively() {
@@ -98,6 +98,7 @@ fn compiled_table_matches_every_rgb_txt_entry() {
         if name.is_empty() {
             continue;
         }
+        assert_eq!(X11_COLOR_NAMES[entries], name);
         entries += 1;
         assert_eq!(
             x11_color_lookup(&name),
@@ -112,6 +113,7 @@ fn compiled_table_matches_every_rgb_txt_entry() {
             "collapsed spelling of {name}"
         );
     }
+    assert_eq!(X11_COLOR_NAMES.len(), entries);
     assert!(
         entries > 700,
         "parsed only {entries} entries from {}",

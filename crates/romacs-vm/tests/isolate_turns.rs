@@ -4,20 +4,22 @@
 //! end it at the wait; a zero wait, or one not at an await's pump, never
 //! parks. Each job waits for a gate file the test makes, so the worker is
 //! still computing while it looks.
+//!
+//! Linux's: worker VMs need `SOCK_SEQPACKET` and pidfds, and refuse to start
+//! elsewhere (src/host/isolate.rs).
+#![cfg(target_os = "linux")]
 use romacs_core::{Step, TurnId, Wait, Woke};
 use romacs_vm::Vm;
 use tempfile::TempDir;
 use std::time::{Duration, Instant};
+include!("support/eval_ok.rs");
+use self::eval as text;
 
 fn vm() -> Vm {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     text(&mut vm, &format!("(setq isolate-worker-program {:?} isolate-pool-size 2)", env!("CARGO_BIN_EXE_romacs-vm-isolate")));
     vm
-}
-
-fn text(vm: &mut Vm, form: &str) -> String {
-    vm.eval_source(form).and_then(romacs_vm::Local::display).unwrap()
 }
 
 /// A file the worker job `gated` waits for, absent until `release`.

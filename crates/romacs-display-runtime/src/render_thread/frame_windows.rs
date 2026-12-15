@@ -6,6 +6,7 @@
 //! id and the Emacs frame it shows, which a server makes, closes and makes
 //! again as its frames come and go.
 
+use romacs_display_protocol::px;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -28,7 +29,7 @@ pub(super) use render_state::newly_active_presentation;
 
 /// Give WINDOW a one-unit minimum size and resize increment.
 ///
-/// GNU gtkutil.c:xg_wm_set_size_hint sets the minimum together with the
+/// GNU `gtkutil.c:xg_wm_set_size_hint` sets the minimum together with the
 /// resize increments. On Wayland winit snaps floating windows relative to
 /// their minimum surface size, so leaving its default minimum in place
 /// shrinks even an already aligned text grid. Units follow PIXELS: Wayland
@@ -168,7 +169,7 @@ impl GuiFrameWindowState {
     /// Record every native observation, including suspension, independently
     /// of whether a GPU surface can be configured for it.
     fn observe_surface_size(&mut self, width: u32, height: u32) -> SurfaceState {
-        let scale = DeviceScale::new(self.lifecycle.scale_factor() as f32)
+        let scale = DeviceScale::new(px::narrow(self.lifecycle.scale_factor()))
             .expect("effective window scale is finite and positive");
         let surface_state = SurfaceState::from_device_size(width, height, scale)
             .expect("wgpu surface dimensions have finite logical extents");
@@ -225,7 +226,7 @@ impl GuiFrameWindowState {
             FrameLifecycle::Active { native } => {
                 native.scale_factor = effective_scale;
                 if let Some(atlas) = self.render.compositor.glyph_atlas.as_mut() {
-                    atlas.set_scale_factor(effective_scale as f32);
+                    atlas.set_scale_factor(px::narrow(effective_scale));
                 }
                 self.render.compositor.dirty = true;
             }
@@ -236,7 +237,7 @@ impl GuiFrameWindowState {
             }
         }
         let (width, height) = self.lifecycle.native_size();
-        let scale = DeviceScale::new(effective_scale as f32)
+        let scale = DeviceScale::new(px::narrow(effective_scale))
             .expect("effective window scale is finite and positive");
         let surface_state = SurfaceState::from_device_size(width, height, scale)
             .expect("native surface dimensions have finite logical extents");
@@ -307,8 +308,8 @@ impl GuiFrameWindowState {
             }
             request_ime_cursor_area(
                 window.as_ref(),
-                PhysicalPosition::new(area.x as f64, area.y as f64).into(),
-                PhysicalSize::new(area.width as f64, area.height as f64).into(),
+                PhysicalPosition::new(f64::from(area.x), f64::from(area.y)).into(),
+                PhysicalSize::new(f64::from(area.width), f64::from(area.height)).into(),
             );
         }
         self.last_ime_cursor_area = Some(area);
@@ -371,7 +372,7 @@ impl GuiFrameWindowState {
     }
 }
 
-/// Key for frame-window lookup in the manager's `windows` HashMap.
+/// Key for frame-window lookup in the manager's `windows` `HashMap`.
 ///
 /// Matches GNU Emacs convention: 0 is never a valid frame ID
 /// (`frame_next_id = 1` in GNU Emacs `frame.c:343`).  The primary
@@ -405,9 +406,9 @@ impl FrameKey {
 /// A root keeps its own surface, scene and child frames throughout its life.
 pub(crate) struct GuiFrameWindowManager {
     pub windows: HashMap<FrameKey, GuiFrameWindowState>,
-    /// Winit WindowId → Emacs frame_id (reverse mapping for event dispatch)
+    /// Winit `WindowId` → Emacs `frame_id` (reverse mapping for event dispatch)
     pub winit_to_emacs: HashMap<WindowId, u64>,
-    /// Emacs frame_id adopted by the primary process window.
+    /// Emacs `frame_id` adopted by the primary process window.
     pub primary_emacs_frame_id: Option<u64>,
     /// winit id of the primary process window.
     pub primary_winit_id: Option<WindowId>,
@@ -593,7 +594,7 @@ impl GuiFrameWindowManager {
         self.windows.clear();
     }
 
-    /// Look up the Emacs frame_id for a winit WindowId.
+    /// Look up the Emacs `frame_id` for a winit `WindowId`.
     pub(crate) fn emacs_frame_for_winit(&self, winit_id: WindowId) -> Option<u64> {
         self.winit_to_emacs.get(&winit_id).copied()
     }
@@ -606,7 +607,7 @@ impl GuiFrameWindowManager {
         }
     }
 
-    /// Get a window state by Emacs frame_id.
+    /// Get a window state by Emacs `frame_id`.
     pub fn get(&self, emacs_frame_id: u64) -> Option<&GuiFrameWindowState> {
         if self.is_primary_frame_id(emacs_frame_id) {
             self.primary_window()
@@ -615,7 +616,7 @@ impl GuiFrameWindowManager {
         }
     }
 
-    /// Get a mutable window state by Emacs frame_id.
+    /// Get a mutable window state by Emacs `frame_id`.
     pub fn get_mut(&mut self, emacs_frame_id: u64) -> Option<&mut GuiFrameWindowState> {
         if self.is_primary_frame_id(emacs_frame_id) {
             self.primary_window_mut()
@@ -624,7 +625,7 @@ impl GuiFrameWindowManager {
         }
     }
 
-    /// Get a window state by winit WindowId.
+    /// Get a window state by winit `WindowId`.
     pub(crate) fn get_by_winit(&self, winit_id: WindowId) -> Option<&GuiFrameWindowState> {
         if self.primary_winit_id == Some(winit_id) {
             return self.primary_window();
@@ -634,7 +635,7 @@ impl GuiFrameWindowManager {
             .and_then(|id| self.windows.get(&FrameKey::Adopted(*id)))
     }
 
-    /// Get a mutable window state by winit WindowId.
+    /// Get a mutable window state by winit `WindowId`.
     pub(crate) fn get_by_winit_mut(&mut self, winit_id: WindowId) -> Option<&mut GuiFrameWindowState> {
         if self.primary_winit_id == Some(winit_id) {
             return self.primary_window_mut();

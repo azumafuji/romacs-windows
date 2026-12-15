@@ -1,8 +1,8 @@
 //! Verify mode's reference marker (design note gc-smooth.md 4.7): a second,
 //! plain account of what a collection must keep, sharing no tracing code with
-//! the marker (gc.rs, gc_mark.rs). Its roots are read again from the VM's
+//! the marker (gc.rs, `gc_mark.rs`). Its roots are read again from the VM's
 //! fields, and its walk is one worklist over strong edges: an object's children
-//! come from its own `visit_values', the visitor a moving collection rewrites
+//! come from its own `visit_values`, the visitor a moving collection rewrites
 //! through, which moving stress proves apart from either marker.
 //!
 //! It does not follow a weak table's entries or those of `lambda_lists`
@@ -10,16 +10,17 @@
 //! own obarray holds unless reached, nor the symbols code names: what it
 //! reaches is a floor of what must live, and the mark must have reached all
 //! of it. A miss is a reachable entry the sweep would free.
-//! An undo list it walks as the collection has left it (`Vm::undo_round'),
+//! An undo list it walks as the collection has left it (`Vm::undo_round`),
 //! whole: all that is still on the list is what the mark had to keep.
 //!
 //! What it cannot see: an omission in what it shares with the marker, each
-//! kind's `visit_values' and the accessors of root sources
-//! (`source_code_roots', `Charsets::trace', `Forwarded::visit_values',
-//! `Op::visit_values'), whose own guard is moving stress, which rewrites
+//! kind's `visit_values` and the accessors of root sources
+//! (`source_code_roots`, `Charsets::trace`, `Forwarded::visit_values`,
+//! `Op::visit_values`), whose own guard is moving stress, which rewrites
 //! through them; and a field that holds Values but is in no root list at all,
 //! this one, the marker's or a compaction's.
-use super::*;
+use data::Object;
+use super::{Function, HashSet, Op, Value, VariableRedirect, Vm, char_table, data, hash};
 
 /// What the reference walk reached, by table, function, region and the
 /// symbols of obarrays of their own.
@@ -165,7 +166,7 @@ impl Vm {
         for &(slot, old, buffer, _) in &self.mutator.dynamic {
             values.extend([old, self.var(slot), buffer, Value::reference(slot + 1, 7)]);
         }
-        self.map_cursors.collector_visit_values(&mut Default::default(), 0, &mut |v| values.push(*v));
+        self.map_cursors.collector_visit_values(&mut HashSet::default(), 0, &mut |v| values.push(*v));
         // Every symbol but those of an obarray of their own is a root; a
         // buffer-local value is its buffer's (`PerBuffer`).
         for (slot, s) in self.slots.iter().enumerate() {
@@ -201,20 +202,20 @@ impl Vm {
     /// V's children onto VALUES and CODE, the first time the walk meets it.
     fn reference_value(&mut self, v: Value, r: &mut Reached, values: &mut Vec<Value>, code: &mut Vec<usize>, native: &mut HashSet<usize>) {
         if Self::image_value(v) {
-            let id = crate::frozen::region_of(v.payload() as usize);
+            let id = crate::frozen::region_of(v.payload());
             if id != 0 && !std::mem::replace(&mut r.regions[id], true) {
-                values.extend_from_slice(self.region_symbols(id));
+                values.extend_from_slice(self.regions.symbols(id));
             }
             return;
         }
         let first = |seen: &mut Vec<bool>, i: usize| i < seen.len() && !std::mem::replace(&mut seen[i], true);
         match v.tag() {
             3 => {
-                let i = v.payload() as usize;
+                let i = v.payload();
                 if first(&mut r.tables[0], i) { values.extend([self.conses[i].0, self.conses[i].1]); }
             }
             4 => {
-                let i = v.payload() as usize;
+                let i = v.payload();
                 if first(&mut r.tables[1], i) {
                     let closure = &self.closures[i];
                     values.extend_from_slice(&closure.captures);
@@ -224,11 +225,11 @@ impl Vm {
                 }
             }
             5 => {
-                let i = v.payload() as usize;
+                let i = v.payload();
                 if first(&mut r.tables[2], i) { values.push(self.cell_pairs.get(i).unwrap_or(self.cells[i])); }
             }
             7 if v.payload() >= 1 => {
-                let slot = v.payload() as usize - 1;
+                let slot = v.payload() - 1;
                 if self.reclaimable(slot) && r.symbols.insert(slot) {
                     let s = &self.slots[slot];
                     values.extend([self.slots.names()[slot], s.raw_value(), s.function, s.macro_cell, s.plist]);
@@ -238,30 +239,28 @@ impl Vm {
                 }
             }
             0 if v != Value::NIL => {
-                let i = v.payload() as usize - 1;
+                let i = v.payload() - 1;
                 if !first(&mut r.tables[3], i) { return; }
                 let mut push = |v: &mut Value| values.push(*v);
-                use data::Object::*;
                 match &mut self.objects.collector_entries_mut()[i] {
-                    Vector(slots) | Record(slots) => slots.iter_mut().for_each(&mut push),
-                    Finalizer(function) | SymbolWithPos(function, _) => push(function),
-                    String(s) | RawString(s) => self.store_pool.trace_runs_props(s.properties.runs(), s.properties.has_uninterned_key(), |v| values.push(v)),
-                    HashTable(t) if t.weakness == hash::Weakness::None => t.visit_values(&mut push),
-                    HashTable(_) => {}
-                    CharTable(t) => t.collector_visit_values(native, 0, &mut push),
-                    SubCharTable(node) => char_table::collector_visit_node(node, native, 0, &mut push),
-                    Window(w) => w.visit_values(&mut push),
-                    Frame(f) => f.visit_values(&mut push),
-                    Terminal(t) => t.visit_values(&mut push),
-                    WindowConfiguration(c) => c.visit_values(&mut push),
-                    Treesit(t) => t.visit_values(&mut push),
-                    Process(p) => p.visit_values(&mut push),
-                    Buffer(b) => { b.visit_values(&mut push); if b.base == Value::NIL { self.store_pool.trace_runs_props(b.store().props(), b.has_uninterned_key, |v| values.push(v)); } }
-                    ByteBuffer(b) => { b.visit_values(&mut push); self.store_pool.trace_byte_buffer_props(b, |v| values.push(v)); }
-                    Marker(m) => m.visit_values(&mut push),
-                    Overlay(o) => o.visit_values(&mut push),
-                    Obarray(t) => t.visit_values(&mut push),
-                    Float(_) | Bignum(_) | BoolVector(_) | Bytes(..) | FileChunks(_) | SyntaxTable(_) | Sqlite(_) | Backing(_) | Free => {}
+                    Object::Vector(slots) | Object::Record(slots) => slots.iter_mut().for_each(&mut push),
+                    Object::Finalizer(function) | Object::SymbolWithPos(function, _) => push(function),
+                    Object::String(s) | Object::RawString(s) => self.store_pool.trace_runs_props(s.properties.runs(), s.properties.has_uninterned_key(), |v| values.push(v)),
+                    Object::HashTable(t) if t.weakness == hash::Weakness::None => t.visit_values(&mut push),
+                    Object::CharTable(t) => t.collector_visit_values(native, 0, &mut push),
+                    Object::SubCharTable(node) => char_table::collector_visit_node(node, native, 0, &mut push),
+                    Object::Window(w) => w.visit_values(&mut push),
+                    Object::Frame(f) => f.visit_values(&mut push),
+                    Object::Terminal(t) => t.visit_values(&mut push),
+                    Object::WindowConfiguration(c) => c.visit_values(&mut push),
+                    Object::Treesit(t) => t.visit_values(&mut push),
+                    Object::Process(p) => p.visit_values(&mut push),
+                    Object::Buffer(b) => { b.visit_values(&mut push); if b.base == Value::NIL { self.store_pool.trace_runs_props(b.store().props(), b.has_uninterned_key, |v| values.push(v)); } }
+                    Object::ByteBuffer(b) => { b.visit_values(&mut push); self.store_pool.trace_byte_buffer_props(b, |v| values.push(v)); }
+                    Object::Marker(m) => m.visit_values(&mut push),
+                    Object::Overlay(o) => o.visit_values(&mut push),
+                    Object::Obarray(t) => t.visit_values(&mut push),
+                    Object::HashTable(_) | Object::Float(_) | Object::Bignum(_) | Object::BoolVector(_) | Object::Bytes(..) | Object::FileChunks(_) | Object::SyntaxTable(_) | Object::Sqlite(_) | Object::Backing(_) | Object::Free => {}
                 }
             }
             _ => {}
@@ -306,7 +305,7 @@ mod tests {
         vm.eval_source_raw("(setq oracle-list (list 1 2 3))").unwrap();
         vm.collect(&mut []);
         let young = vm.eval_source_raw("(setcar oracle-list (list 4))").unwrap();
-        (vm, usize::try_from(young.payload()).expect("an index"))
+        (vm, young.payload())
     }
 
     /// A stand-in for a minor's mark: every entry in use but conses entry

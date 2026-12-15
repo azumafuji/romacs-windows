@@ -10,8 +10,8 @@ use super::local::{
 };
 use super::mbsync::parse_mbsync_state;
 use super::plan::{
-    Adoption, FolderState, Pair, Plan, PlanCounts, RemoteMsg, adopt_fresh, adopt_from_mbsync,
-    adopted_mark, check_uidvalidity, match_by_message_id, plan_folder,
+    Adoption, FlagSync, FolderState, Pair, Plan, PlanCounts, RemoteMsg, adopt_fresh,
+    adopt_from_mbsync, adopted_mark, check_uidvalidity, match_by_message_id, plan_folder,
 };
 use super::store::{FlagPull, SyncCommit, load_folder};
 use crate::maildir::stage_delivery;
@@ -19,6 +19,7 @@ use crate::net::imap::{FlagOp, ImapClient};
 use crate::net::{ErrorKind, NetError, SyncMode};
 use rusqlite::Connection;
 use serde::Serialize;
+use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
@@ -27,6 +28,7 @@ use std::path::PathBuf;
 pub const TEST_SUBJECT_PREFIX_ENV: &str = "ROMACS_MAIL_TEST_STORE_ONLY_SUBJECT_PREFIX";
 
 const UIDS_PER_FETCH: usize = 500;
+const MAX_STORE_UID_SET_BYTES: usize = 7_500;
 
 /// One server folder to sync.
 #[derive(Debug, Clone)]
@@ -121,15 +123,12 @@ pub fn sync_folder<S: Read + Write>(
         .ok_or_else(|| folder_err("server sent no UIDVALIDITY"))?;
     let local = list_folder(&job.dir);
     let stored = load_folder(reader, &job.account, &job.server).map_err(folder_err)?;
-    let (mut state, adoption) = match stored {
-        Some(st) => {
-            check_uidvalidity(&st, uidvalidity).map_err(FolderError::Folder)?;
-            (st, None)
-        }
-        None => {
-            let a = adopt(job, uidvalidity, &local)?;
-            (a.state.clone(), Some(a))
-        }
+    let (mut state, adoption) = if let Some(st) = stored {
+        check_uidvalidity(&st, uidvalidity).map_err(FolderError::Folder)?;
+        (st, None)
+    } else {
+        let a = adopt(job, uidvalidity, &local)?;
+        (a.state.clone(), Some(a))
     };
 
     let lo = fetch_floor(job.mode, &state);
@@ -274,11 +273,10 @@ fn uid_set(uids: &[u32]) -> String {
         if !out.is_empty() {
             out.push(',');
         }
-        out.push_str(&if start == end {
-            start.to_string()
-        } else {
-            format!("{start}:{end}")
-        });
+        let _ = write!(out, "{start}");
+        if start != end {
+            let _ = write!(out, ":{end}");
+        }
         i += 1;
     }
     out
@@ -344,19 +342,16 @@ fn stage_new_messages<S: Read + Write>(
     commit: &mut SyncCommit,
 ) -> Result<(), FolderError> {
     for n in &plan.new {
-        let (base, flags) = match &n.present {
-            Some(f) => {
-                commit.new_files.push(f.path.clone());
-                (f.base.clone(), f.flags)
-            }
-            None => {
-                let body = client.uid_fetch_body(n.uid)?;
-                let base = download_base(commit.uidvalidity, n.uid);
-                let staged = stage_delivery(&job.dir, &base, &n.flags.letters(), &crlf_to_lf(&body))
-                    .map_err(folder_err)?;
-                commit.staged_files.push(staged);
-                (base, n.flags)
-            }
+        let (base, flags) = if let Some(f) = &n.present {
+            commit.new_files.push(f.path.clone());
+            (f.base.clone(), f.flags)
+        } else {
+            let body = client.uid_fetch_body(n.uid)?;
+            let base = download_base(commit.uidvalidity, n.uid);
+            let staged = stage_delivery(&job.dir, &base, &n.flags.letters(), &crlf_to_lf(&body))
+                .map_err(folder_err)?;
+            commit.staged_files.push(staged);
+            (base, n.flags)
         };
         commit.rows.push(Pair {
             uid: n.uid,
@@ -364,6 +359,145 @@ fn stage_new_messages<S: Read + Write>(
             flags,
         });
         commit.highest = commit.highest.max(n.uid);
+    }
+    Ok(())
+}
+
+struct StoreBatch {
+    op: FlagOp,
+    flags: Flags,
+    entries: Vec<(u32, usize)>,
+}
+
+fn record_flag_sync(fs: &FlagSync, commit: &mut SyncCommit) {
+    if let Some(local) = fs.local {
+        commit.flag_pulls.push(FlagPull {
+            base: fs.base.clone(),
+            path: fs.path.clone(),
+            flags: local,
+        });
+    }
+    commit.rows.push(Pair {
+        uid: fs.uid,
+        base: fs.base.clone(),
+        flags: fs.merged,
+    });
+}
+
+fn append_uid_token(buf: &mut String, start: u32, end: u32) {
+    if !buf.is_empty() {
+        buf.push(',');
+    }
+    if start == end {
+        let _ = write!(buf, "{start}");
+    } else {
+        let _ = write!(buf, "{start}:{end}");
+    }
+}
+
+fn uid_token_len(start: u32, end: u32) -> usize {
+    let digits = |mut n: u32| -> usize {
+        let mut d = 1;
+        while n >= 10 {
+            n /= 10;
+            d += 1;
+        }
+        d
+    };
+    if start == end {
+        digits(start)
+    } else {
+        digits(start) + 1 + digits(end)
+    }
+}
+
+fn chunk_uid_runs(entries: &[(u32, usize)], max_bytes: usize) -> Vec<(String, Vec<usize>)> {
+    let mut chunks = Vec::new();
+    let mut seq = String::new();
+    let mut idxs = Vec::new();
+    let mut i = 0;
+    while i < entries.len() {
+        let start = entries[i].0;
+        let mut end = start;
+        let run_start = i;
+        i += 1;
+        while i < entries.len() && entries[i].0 <= end.saturating_add(1) {
+            end = entries[i].0;
+            i += 1;
+        }
+        let need = uid_token_len(start, end) + usize::from(!seq.is_empty());
+        if !seq.is_empty() && seq.len() + need > max_bytes {
+            chunks.push((std::mem::take(&mut seq), std::mem::take(&mut idxs)));
+        }
+        append_uid_token(&mut seq, start, end);
+        idxs.extend(entries[run_start..i].iter().map(|&(_, idx)| idx));
+    }
+    if !seq.is_empty() {
+        chunks.push((seq, idxs));
+    }
+    chunks
+}
+
+fn collect_flag_batches(
+    flags: &[FlagSync],
+    guard: &WriteGuard,
+    commit: &mut SyncCommit,
+) -> (Vec<u8>, Vec<StoreBatch>) {
+    let mut remaining = vec![0u8; flags.len()];
+    let mut batches: Vec<StoreBatch> = Vec::new();
+    let mut push_entry = |op: FlagOp, set: Flags, uid: u32, idx: usize| {
+        if let Some(b) = batches.iter_mut().find(|b| b.op == op && b.flags == set) {
+            b.entries.push((uid, idx));
+        } else {
+            batches.push(StoreBatch {
+                op,
+                flags: set,
+                entries: vec![(uid, idx)],
+            });
+        }
+    };
+    for (idx, fs) in flags.iter().enumerate() {
+        if !fs.pushes() {
+            record_flag_sync(fs, commit);
+            continue;
+        }
+        if !guard.may_store(&fs.path) {
+            continue;
+        }
+        if !fs.push_add.is_empty() {
+            remaining[idx] += 1;
+            push_entry(FlagOp::Add, fs.push_add, fs.uid, idx);
+        }
+        if !fs.push_remove.is_empty() {
+            remaining[idx] += 1;
+            push_entry(FlagOp::Remove, fs.push_remove, fs.uid, idx);
+        }
+    }
+    for batch in &mut batches {
+        batch.entries.sort_unstable_by_key(|&(uid, idx)| (uid, idx));
+    }
+    (remaining, batches)
+}
+
+fn push_flag_batches<S: Read + Write>(
+    client: &mut ImapClient<S>,
+    flags: &[FlagSync],
+    guard: &WriteGuard,
+    commit: &mut SyncCommit,
+    max_uid_set_bytes: usize,
+) -> Result<(), FolderError> {
+    let (mut remaining, batches) = collect_flag_batches(flags, guard, commit);
+    for batch in batches {
+        let names = batch.flags.imap_names();
+        for (seq_set, idxs) in chunk_uid_runs(&batch.entries, max_uid_set_bytes) {
+            client.uid_store_flags(&seq_set, batch.op, &names)?;
+            for idx in idxs {
+                remaining[idx] -= 1;
+                if remaining[idx] == 0 {
+                    record_flag_sync(&flags[idx], commit);
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -378,33 +512,7 @@ fn carry_out_incoming<S: Read + Write>(
     commit: &mut SyncCommit,
 ) -> Result<(), FolderError> {
     stage_new_messages(client, job, plan, commit)?;
-    for fs in &plan.flags {
-        if fs.pushes() {
-            if !guard.may_store(&fs.path) {
-                continue;
-            }
-            let uid = fs.uid.to_string();
-            if !fs.push_add.is_empty() {
-                client.uid_store_flags(&uid, FlagOp::Add, &fs.push_add.imap_names())?;
-            }
-            if !fs.push_remove.is_empty() {
-                client.uid_store_flags(&uid, FlagOp::Remove, &fs.push_remove.imap_names())?;
-            }
-        }
-        if let Some(local) = fs.local {
-            commit.flag_pulls.push(FlagPull {
-                base: fs.base.clone(),
-                path: fs.path.clone(),
-                flags: local,
-            });
-        }
-        commit.rows.push(Pair {
-            uid: fs.uid,
-            base: fs.base.clone(),
-            flags: fs.merged,
-        });
-    }
-    Ok(())
+    push_flag_batches(client, &plan.flags, guard, commit, MAX_STORE_UID_SET_BYTES)
 }
 
 /// Carry out `APPEND` uploads after incoming publication succeeded, and persist
@@ -503,11 +611,124 @@ fn find_by_message_id<S: Read + Write>(
 
 #[cfg(test)]
 mod tests {
-    use super::uid_set;
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    fn mk_flag(uid: u32, add: &str, rem: &str, local: Option<&str>, path: PathBuf) -> FlagSync {
+        FlagSync {
+            uid,
+            base: format!("b{uid}"),
+            path,
+            push_add: Flags::from_letters(add),
+            push_remove: Flags::from_letters(rem),
+            local: local.map(Flags::from_letters),
+            merged: Flags::from_letters("S"),
+        }
+    }
+
+    fn spawn_mock_store(fail_on_cmd: Option<usize>) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream.write_all(b"* OK Ready\r\n").expect("greet");
+            stream.flush().expect("flush");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut cmds = Vec::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                let trimmed = line.trim_end_matches(['\r', '\n']).to_owned();
+                let tag = trimmed.split_whitespace().next().unwrap_or("A").to_owned();
+                let idx = cmds.len();
+                cmds.push(trimmed);
+                let resp = if fail_on_cmd == Some(idx) {
+                    format!("{tag} NO store failed\r\n")
+                } else {
+                    format!("{tag} OK done\r\n")
+                };
+                if stream.write_all(resp.as_bytes()).is_err() || stream.flush().is_err() {
+                    break;
+                }
+            }
+            cmds
+        });
+        (port, handle)
+    }
 
     #[test]
-    fn uid_sets_compress_runs() {
+    fn uid_sets_compress_runs_and_chunks() {
         assert_eq!(uid_set(&[9, 1, 2, 3, 7, 10, 2]), "1:3,7,9:10");
         assert_eq!(uid_set(&[4]), "4");
+        let entries = vec![(1, 0), (2, 1), (3, 2), (5, 3), (7, 4), (8, 5), (10, 6)];
+        let chunks = chunk_uid_runs(&entries, 8);
+        assert_eq!(
+            chunks,
+            vec![
+                ("1:3,5".to_owned(), vec![0, 1, 2, 3]),
+                ("7:8,10".to_owned(), vec![4, 5, 6]),
+            ]
+        );
+    }
+
+    #[test]
+    fn push_flag_batches_groups_guards_chunks_and_preserves_partial_progress() {
+        let tmp = tempfile::TempDir::new().expect("tmp");
+        let ok_file = tmp.path().join("ok");
+        let skip_file = tmp.path().join("skip");
+        std::fs::write(&ok_file, "Subject: ALLOW: hi\r\n\r\nbody").expect("write ok");
+        std::fs::write(&skip_file, "Subject: OTHER: no\r\n\r\nbody").expect("write skip");
+        let guard = WriteGuard {
+            mode: SyncMode::TwoWay,
+            subject_prefix: Some("ALLOW:".into()),
+        };
+        let flags = vec![
+            // Pull-only (no push, unaffected by guard)
+            mk_flag(10, "", "", Some("S"), skip_file.clone()),
+            // Guard-rejected push
+            mk_flag(11, "S", "", None, skip_file),
+            // Contiguous Add \Seen (UIDs 1,2,3) + gap (UID 5) + UID 6 with BOTH Add \Seen & Remove \Flagged
+            mk_flag(3, "S", "", None, ok_file.clone()),
+            mk_flag(1, "S", "", None, ok_file.clone()),
+            mk_flag(2, "S", "", None, ok_file.clone()),
+            mk_flag(5, "S", "", None, ok_file.clone()),
+            mk_flag(6, "S", "F", Some("S"), ok_file),
+        ];
+
+        // Full success: 2 batched UID STORE commands total (1 Add, 1 Remove)
+        let (port, srv) = spawn_mock_store(None);
+        let stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        let (mut client, _) = ImapClient::from_connected_stream(stream, Duration::from_secs(5)).expect("hi");
+        let mut commit = SyncCommit::default();
+        push_flag_batches(&mut client, &flags, &guard, &mut commit, MAX_STORE_UID_SET_BYTES).expect("ok");
+        drop(client);
+        let cmds = srv.join().expect("srv");
+        assert_eq!(cmds.len(), 2);
+        assert!(cmds[0].ends_with("UID STORE 1:3,5:6 +FLAGS.SILENT (\\Seen)"));
+        assert!(cmds[1].ends_with("UID STORE 6 -FLAGS.SILENT (\\Flagged)"));
+        let mut committed_uids: Vec<u32> = commit.rows.iter().map(|r| r.uid).collect();
+        committed_uids.sort_unstable();
+        assert_eq!(committed_uids, vec![1, 2, 3, 5, 6, 10]);
+        assert_eq!(commit.flag_pulls.len(), 2);
+
+        // Mid-batch failure on command #1 (Remove \Flagged):
+        // Add \Seen succeeded for 1,2,3,5,6 -> 1,2,3,5 are complete and committed;
+        // UID 6 still needed Remove \Flagged, so UID 6 must NOT be committed!
+        let (port2, srv2) = spawn_mock_store(Some(1));
+        let stream2 = TcpStream::connect(("127.0.0.1", port2)).expect("connect2");
+        let (mut client2, _) = ImapClient::from_connected_stream(stream2, Duration::from_secs(5)).expect("hi2");
+        let mut partial = SyncCommit::default();
+        assert!(push_flag_batches(&mut client2, &flags, &guard, &mut partial, MAX_STORE_UID_SET_BYTES).is_err());
+        drop(client2);
+        let cmds2 = srv2.join().expect("srv2");
+        assert_eq!(cmds2.len(), 2);
+        let mut partial_uids: Vec<u32> = partial.rows.iter().map(|r| r.uid).collect();
+        partial_uids.sort_unstable();
+        assert_eq!(partial_uids, vec![1, 2, 3, 5, 10]);
+        assert_eq!(partial.flag_pulls.len(), 1);
     }
 }

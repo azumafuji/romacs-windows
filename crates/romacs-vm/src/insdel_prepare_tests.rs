@@ -13,6 +13,14 @@ fn prepares_of(setup: &str, edit: &str) -> usize {
 }
 
 #[test]
+fn a_frozen_string_prepares_its_insertion_once() {
+    let setup = r#"(setq buffer-undo-list t frozen-text (freeze "aλ"))"#;
+    for edit in ["(insert frozen-text)", "(insert-before-markers frozen-text)"] {
+        assert_eq!(prepares_of(setup, edit), 1, "{edit}");
+    }
+}
+
+#[test]
 fn an_interior_insertion_prepares_once() {
     let setup = r#"(setq buffer-undo-list t) (insert "abcdef") (goto-char 3)"#;
     assert_eq!(prepares_of(setup, r#"(insert "x")"#), 1);
@@ -36,8 +44,8 @@ fn quiet_interiors() -> usize {
 /// overlay away from point is in the buffer, all to the same state.
 #[test]
 fn a_quiet_interior_insertion_equals_the_general_call() {
-    let state = r#"(list (buffer-string) (point) (marker-position m-before) (marker-position m-at)
-                         (marker-position m-at-t) (marker-position m-after) (buffer-modified-p))"#;
+    let state = r"(list (buffer-string) (point) (marker-position m-before) (marker-position m-at)
+                         (marker-position m-at-t) (marker-position m-after) (buffer-modified-p))";
     let setup = r#"(setq buffer-undo-list t) (insert "aé€bcd") (set-buffer-modified-p nil) (goto-char 4)
                    (setq m-before (copy-marker 2) m-at (copy-marker 4) m-at-t (copy-marker 4 t) m-after (copy-marker 6))"#;
     let run = |edit: &str| {
@@ -63,8 +71,8 @@ fn a_quiet_interior_insertion_equals_the_general_call() {
 /// buffer: in the interior and appended at the end, to the same state.
 #[test]
 fn a_plain_insertion_before_markers_equals_the_general_call() {
-    let state = r#"(list (buffer-string) (point) (marker-position m-before) (marker-position m-at)
-                         (marker-position m-at-t) (marker-position m-after) (buffer-modified-p) buffer-undo-list)"#;
+    let state = r"(list (buffer-string) (point) (marker-position m-before) (marker-position m-at)
+                         (marker-position m-at-t) (marker-position m-after) (buffer-modified-p) buffer-undo-list)";
     for at in [4, 7] {
         let setup = format!(r#"(insert "aé€bcd") (setq buffer-undo-list nil) (set-buffer-modified-p nil) (goto-char {at})
                                (setq m-before (copy-marker 2) m-at (copy-marker {at}) m-at-t (copy-marker {at} t) m-after (copy-marker 6))"#);
@@ -84,13 +92,13 @@ fn a_plain_insertion_before_markers_equals_the_general_call() {
     }
 }
 
-/// A hooked insertion goes through the `insert' call, which stores through
+/// A hooked insertion goes through the `insert` call, which stores through
 /// the quiet kernel only where the general kernel has nothing more to do:
 /// no overlays and text of its own buffer alone; before markers or not
 /// where the text has no properties, and in text with properties only an
-/// `insert' that inherits nothing and moves no marker past it (its
+/// `insert` that inherits nothing and moves no marker past it (its
 /// read-only checks made before, as the general call's are). A read-only
-/// buffer under `inhibit-read-only' stores quietly; its hooks run in each
+/// buffer under `inhibit-read-only` stores quietly; its hooks run in each
 /// case.
 #[test]
 fn a_hooked_insertion_stores_quietly_only_in_plain_text() {
@@ -127,11 +135,11 @@ fn a_read_only_buffer_refuses_an_interior_insertion() {
     assert_eq!(refused.display().unwrap(), "refused");
 }
 
-/// An `insert' into text with properties stores through the quiet kernel
+/// An `insert` into text with properties stores through the quiet kernel
 /// and leaves what the general kernel leaves once an overlay is in the
-/// buffer: the text and its properties (the new text has none, as `insert'
+/// buffer: the text and its properties (the new text has none, as `insert`
 /// inherits nothing), point and markers; inside a run, at its edges, and
-/// after a character whose `read-only' is rear-nonsticky.
+/// after a character whose `read-only` is rear-nonsticky.
 #[test]
 fn a_plain_insertion_into_text_with_properties_equals_the_general_call() {
     let state = r#"(list (format "%S" (buffer-string)) (point) (marker-position m-at) (marker-position m-at-t) (buffer-modified-p))"#;
@@ -170,5 +178,39 @@ fn read_only_text_refuses_a_plain_insertion() {
         vm.eval_source(&format!(r#"(progn (set-buffer (get-buffer-create "r")) (setq buffer-undo-list t) (insert "abcdef") {setup} (goto-char 3))"#)).unwrap();
         let refused = vm.eval_source(r#"(condition-case nil (progn (insert "x") (buffer-string)) (text-read-only 'refused))"#).unwrap();
         assert_eq!(refused.display().unwrap(), "refused", "{setup}");
+    }
+}
+
+/// A pending undo notification runs before other hooks, even when those
+/// hooks are inhibited. A signal there or in the before hook stops the edit.
+#[test]
+fn inserting_orders_undo_and_change_hooks() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    vm.eval_source(r#"(progn
+        (set-buffer (get-buffer-create "notices"))
+        (defun note-change (phase)
+          (setq changes (cons phase changes))
+          (if (eq phase fail-at) (error "stop")))
+        (defun undo-auto--undoable-change () (note-change 'undo))
+        (set (make-local-variable 'before-change-functions)
+             (list (lambda (_b _e) (note-change 'before))))
+        (set (make-local-variable 'after-change-functions)
+             (list (lambda (_b _e _l) (note-change 'after)))))"#).unwrap();
+    for (undo_list, inhibit, failure, expected) in [
+        ("nil", "nil", "nil", "(1 (undo before after))"),
+        ("nil", "t", "nil", "(1 (undo))"),
+        ("t", "nil", "nil", "(1 (before after))"),
+        ("t", "t", "nil", "(1 nil)"),
+        ("nil", "nil", "undo", "(0 (undo))"),
+        ("nil", "nil", "before", "(0 (undo before))"),
+    ] {
+        let form = format!(r#"(progn
+            (setq changes nil fail-at '{failure} buffer-undo-list {undo_list})
+            (let ((size (buffer-size)) (inhibit-modification-hooks {inhibit}))
+              (condition-case nil (insert "x") (error nil))
+              (list (- (buffer-size) size) (nreverse changes))))"#);
+        let actual = vm.eval_source(&form).unwrap().display().unwrap();
+        assert_eq!(actual, expected, "{form}");
     }
 }

@@ -32,7 +32,7 @@ impl Upload {
 
 /// ITEMS uploaded to ARENA through QUEUE; none when there are none.
 pub(in crate::renderer) fn upload<T: bytemuck::Pod>(device: &wgpu::Device, queue: &wgpu::Queue, arena: &mut FrameVertexArena<T>, items: &[T]) -> Option<Upload> {
-    let count = u32::try_from(items.len()).unwrap_or(u32::MAX);
+    let count = crate::vertex::draw_count(items);
     arena.upload(device, queue, items).map(|upload| Upload { upload, count })
 }
 

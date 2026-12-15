@@ -4,6 +4,9 @@ use crate::{Form, Result};
 use crate::repr::{call, is_nil, nil, progn, quote, sym as s};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod flow;
+mod places;
+
 // A process-wide identity never reuses an ID, including across VMs.
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
@@ -23,7 +26,6 @@ fn l(items: Vec<Form>) -> Form {
 fn binding(name: Form, value: Form, body: Form) -> Form {
     call("let", vec![l(vec![l(vec![name, value])]), body])
 }
-struct Fresh;
 pub(super) fn generated_id() -> crate::GeneratedName {
     crate::GeneratedName(
         NEXT_TEMP
@@ -31,80 +33,9 @@ pub(super) fn generated_id() -> crate::GeneratedName {
             .expect("generated symbol identity exhausted"),
     )
 }
-impl Fresh {
-    fn symbol(&mut self) -> Form {
-        Form::Generated(generated_id())
-    }
-}
 
-struct Place {
-    bindings: Vec<Form>,
-    read: Form,
-    store: Form,
-    value: Form,
-}
-/// F as a place of the bootstrap's own: a variable, or a `car', `cdr',
-/// `aref' or `gethash' form. None for any other place, which is GNU's gv's
-/// through subr.el's macro: the form is left unexpanded, so before subr.el
-/// it compiles as a call and fails only if it is reached, as any form of a
-/// macro not yet defined does, rather than failing the load around it.
-fn place(f: &Form, fresh: &mut Fresh) -> Result<Option<Place>> {
-    let value = fresh.symbol();
-    if matches!(f, Form::Sym(_) | Form::Generated(_)) {
-        return Ok(Some(Place {
-            bindings: vec![],
-            read: f.clone(),
-            store: call("setq", vec![f.clone(), value.clone()]),
-            value,
-        }));
-    }
-    let a = f.list()?;
-    let head = a.first().ok_or("empty place")?.sym()?;
-    if head == "gethash" && (3..=4).contains(&a.len()) {
-        // GNU's gv setter: (puthash KEY VALUE TABLE); DEFAULT only reads.
-        let mut bindings = vec![];
-        let mut temps = vec![];
-        for arg in &a[1..] {
-            let temp = fresh.symbol();
-            bindings.push(l(vec![temp.clone(), arg.clone()]));
-            temps.push(temp);
-        }
-        return Ok(Some(Place {
-            bindings,
-            read: call(head, temps.clone()),
-            store: call(
-                "puthash",
-                vec![temps[0].clone(), value.clone(), temps[1].clone()],
-            ),
-            value,
-        }));
-    }
-    let setter = match (head, a.len()) {
-        ("car", 2) => "setcar",
-        ("cdr", 2) => "setcdr",
-        ("aref", 3) => "aset",
-        _ => return Ok(None),
-    };
-    let mut bindings = vec![];
-    let mut temps = vec![];
-    for arg in &a[1..] {
-        let temp = fresh.symbol();
-        bindings.push(l(vec![temp.clone(), arg.clone()]));
-        temps.push(temp);
-    }
-    let read = call(head, temps.clone());
-    temps.push(value.clone());
-    Ok(Some(Place {
-        bindings,
-        read,
-        store: call(setter, temps),
-        value,
-    }))
-}
-fn store(p: Place, value: Form) -> Form {
-    let mut bindings = p.bindings;
-    bindings.push(l(vec![p.value, value]));
-    call("let*", vec![l(bindings), p.store])
+fn temporary() -> Form {
+    Form::Generated(generated_id())
 }
 
 /// What a part of a template expands to (backquote.el's tags 0, 1 and 2).
@@ -120,7 +51,7 @@ pub(crate) struct Part {
     pub(crate) form: Form,
 }
 
-/// A template `backquote' refuses.
+/// A template `backquote` refuses.
 pub(crate) enum BadTemplate {
     /// A comma of this spelling given more than one operand.
     Operands(&'static str, Form),
@@ -130,7 +61,7 @@ pub(crate) enum BadTemplate {
     Quote(usize),
 }
 
-/// `car-safe'.
+/// `car-safe`.
 fn head(form: &Form) -> Option<&Form> {
     match form {
         Form::List(items) | Form::Dotted(items, _) => items.first(),
@@ -138,7 +69,7 @@ fn head(form: &Form) -> Option<&Form> {
     }
 }
 
-/// `eq' on symbols.
+/// `eq` on symbols.
 fn same(form: &Form, symbol: &Form) -> bool {
     match (form, symbol) {
         (Form::Sym(a), Form::Sym(b)) => a == b,
@@ -228,7 +159,7 @@ pub(crate) struct Walk {
     pub(crate) unquote: Form,
     pub(crate) splice: Form,
     pub(crate) backquote: Form,
-    /// Before backquote.el defines `backquote-list*': the conses it is.
+    /// Before backquote.el defines `backquote-list*`: the conses it is.
     pub(crate) bare: bool,
 }
 
@@ -271,7 +202,7 @@ impl Walk {
         Ok(s.items.get(1).cloned().unwrap_or_else(nil))
     }
 
-    /// `backquote-delay-process': a comma or backquote kept for a later level.
+    /// `backquote-delay-process`: a comma or backquote kept for a later level.
     fn delayed(&self, s: Rest, level: i64) -> Processed {
         let first = Part::constant(quote(s.items[0].clone()));
         let rest = self.process(s.next(), level)?;
@@ -306,7 +237,7 @@ impl Walk {
     }
 
     /// One list level: what is not spliced gathers into lists, and the
-    /// lists join under `append'.
+    /// lists join under `append`.
     fn list(&self, s: Rest, level: i64) -> Processed {
         let (mut rest, mut first, mut pending, mut lists) = (s, vec![], vec![], vec![]);
         // A comma or backquote in a cdr heads the rest of the list: `(a . ,b)'.
@@ -365,326 +296,92 @@ pub(crate) fn rewrites(head: &str) -> bool {
         | "dolist" | "dotimes" | "funcall" | "maphash" | "or" | "pop" | "prog1" | "prog2" | "push"
         | "save-current-buffer" | "setf" | "unless" | "when" | "with-current-buffer" | "with-temp-buffer")
 }
-pub(crate) fn expand(f: &Form) -> Result<Option<Form>> {
-    let Form::List(a) = f else { return Ok(None) };
-    let Some(Form::Sym(head)) = a.first() else {
-        return Ok(None);
-    };
-    if !rewrites(head) {
-        return Ok(None);
-    }
-    let args = &a[1..];
-    let mut fresh = Fresh;
-    let expanded = match head.as_str() {
-        // cus-face.el:37 custom-declare-face records SPEC as the face's
-        // `face-defface-spec' and DOC as its `face-documentation'; GNU's
-        // own `defface' then leaves a face so declared alone.
-        "defface" if args.len() >= 3 => {
-            let spec = fresh.symbol();
-            binding(spec.clone(), args[1].clone(), progn(vec![
-                call("put", vec![quote(args[0].clone()), quote(s("face-defface-spec")), spec.clone()]),
-                call("put", vec![quote(args[0].clone()), quote(s("face-documentation")), args[2].clone()]),
-                call("#:vm2-defface", vec![quote(args[0].clone()), spec]),
-            ]))
+
+pub(crate) fn expand(form: &Form) -> Result<Option<Form>> {
+    let Form::List(items) = form else { return Ok(None) };
+    let Some((Form::Sym(head), args)) = items.split_first() else { return Ok(None) };
+    if !rewrites(head) { return Ok(None); }
+    let head = head.as_str();
+    let expanded = match (head, args) {
+        ("defface", [name, spec, doc, ..]) => defface(name, spec, doc),
+        ("with-current-buffer", [buffer, body @ ..]) => {
+            let mut forms = vec![call("set-buffer", vec![buffer.clone()])];
+            forms.extend_from_slice(body);
+            save_current_buffer(forms)
         }
-        "with-current-buffer" if !args.is_empty() => binding(
-            s("#:vm2-current-buffer"),
-            call("current-buffer", vec![]),
-            call("progn", {
-                let mut body = vec![call("set-buffer", vec![args[0].clone()])];
-                body.extend_from_slice(&args[1..]);
-                body
-            }),
-        ),
-        // GNU editfns.c:843 `save-current-buffer' (a special form): run
-        // BODY, then make the buffer that was current, current again. Romacs's
-        // current buffer is the special slot `with-current-buffer' binds
-        // above, so this is the same binding without the `set-buffer'.
-        // Reached by GNU window.el (`with-current-buffer' in split-window-below).
-        "save-current-buffer" => binding(
-            s("#:vm2-current-buffer"),
-            call("current-buffer", vec![]),
-            progn(args.to_vec()),
-        ),
-        // subr.el's `declare-function' tells the byte compiler a function
-        // exists and expands to nil; files of Romacs's own Lisp that a
-        // world without GNU's Lisp loads declare primitives with it.
-        "declare" | "declare-function" => s("nil"),
-        "`" if args.len() == 1 => Walk { bare: true, ..Walk::standard() }.template(&args[0], 0)
+        ("save-current-buffer", body) => save_current_buffer(body.to_vec()),
+        ("with-temp-buffer", body) => with_temp_buffer(body),
+        // subr.el's declare-function tells the byte compiler a function exists.
+        ("declare" | "declare-function", _) => nil(),
+        ("`", [template]) => Walk { bare: true, ..Walk::standard() }.template(template, 0)
             .map_err(|_| "malformed backquote template".to_string())?.form,
-        "with-temp-buffer" => {
-            let temp = fresh.symbol();
-            binding(temp.clone(), call("#:vm2-temp-buffer", vec![]),
-                call("unwind-protect", vec![
-                    binding(s("#:vm2-current-buffer"), temp.clone(),
-                        binding(s("font-lock-defaults"), s("nil"), progn(args.to_vec()))),
-                    call("#:vm2-temp-buffer", vec![temp]),
-                ]))
+        ("when" | "unless", _) => flow::guard(head, args)?,
+        ("and" | "or", _) => flow::and_or(head, args),
+        ("cond", _) => flow::cond(args),
+        ("prog1" | "prog2", _) => flow::prog(head, args)?,
+        ("dotimes" | "dolist", _) => flow::iteration(head, args)?,
+        // GNU's byte compiler turns (funcall #'maphash F TABLE) into a direct call.
+        ("funcall", [function, rest @ ..]) if rest.len() == 2 && flow::quoted_maphash(function) => {
+            call("maphash", rest.to_vec())
         }
-        "when" | "unless" => {
-            if args.is_empty() {
-                return Err(format!("{head} needs a condition"));
-            }
-            let body = progn(args[1..].to_vec());
-            if head == "when" {
-                call("if", vec![args[0].clone(), body])
-            } else {
-                call("if", vec![args[0].clone(), s("nil"), body])
-            }
-        }
-        "and" | "or" => {
-            if args.is_empty() {
-                s(if head == "and" { "t" } else { "nil" })
-            } else if args.len() == 1 {
-                args[0].clone()
-            } else {
-                let tail = call(head, args[1..].to_vec());
-                if head == "and" {
-                    call("if", vec![args[0].clone(), tail])
-                } else {
-                    let tmp = fresh.symbol();
-                    binding(
-                        tmp.clone(),
-                        args[0].clone(),
-                        call("if", vec![tmp.clone(), tmp, tail]),
-                    )
-                }
-            }
-        }
-        "cond" => {
-            // eval.c Fcond: Fcar of a clause that is not a list signals
-            // listp when it is reached; a dotted clause's body is Fprogn of
-            // its list part (a bare (TEST . X) gives nil).
-            let mut tail = s("nil");
-            for clause in args.iter().rev() {
-                let dotted;
-                let items = match clause {
-                    Form::Dotted(items, _) if items.len() == 1 => { dotted = vec![items[0].clone(), s("nil")]; &dotted[..] }
-                    Form::Dotted(items, _) => &items[..],
-                    _ => match clause.list() {
-                        Ok(items) => items,
-                        Err(_) => {
-                            tail = crate::let_forms::signal("wrong-type-argument", vec![s("listp"), clause.clone()]);
-                            continue;
-                        }
-                    },
-                };
-                if items.is_empty() {
-                    continue;
-                }
-                tail = if items.len() == 1 {
-                    let tmp = fresh.symbol();
-                    binding(
-                        tmp.clone(),
-                        items[0].clone(),
-                        call("if", vec![tmp.clone(), tmp, tail]),
-                    )
-                } else {
-                    call("if", vec![items[0].clone(), progn(items[1..].to_vec()), tail])
-                };
-            }
-            tail
-        }
-        "prog1" | "prog2" => {
-            let index = usize::from(head == "prog2");
-            if args.len() <= index && head == "prog1" {
-                // eval_sub: the special form's own arity error.
-                let data = Form::List(vec![Form::Sym("prog1".into()), Form::Int(0)]);
-                return Ok(Some(call("signal", vec![quote(Form::Sym("wrong-number-of-arguments".into())), quote(data)])));
-            }
-            if args.len() <= index {
-                return Err(format!("{head} has too few arguments"));
-            }
-            let tmp = fresh.symbol();
-            let mut body = args[index + 1..].to_vec();
-            body.push(tmp.clone());
-            let saved = binding(tmp, args[index].clone(), progn(body));
-            if index == 0 {
-                saved
-            } else {
-                call("progn", vec![args[0].clone(), saved])
-            }
-        }
-        "dotimes" | "dolist" => {
-            if args.is_empty() {
-                return Err(format!("{head} needs a binding"));
-            }
-            let spec = args[0].list()?;
-            if !(2..=3).contains(&spec.len()) {
-                return Err(format!("bad {head} binding"));
-            }
-            spec[0].name()?;
-            let var = spec[0].clone();
-            let tmp = fresh.symbol();
-            let mut body = args[1..].to_vec();
-            let result = spec.get(2).cloned().unwrap_or_else(|| s("nil"));
-            if head == "dotimes" {
-                let counter = fresh.symbol();
-                let iteration = binding(var.clone(), counter.clone(), progn(body));
-                let advance = call(
-                    "setq",
-                    vec![counter.clone(), call("1+", vec![counter.clone()])],
-                );
-                let loop_form = call(
-                    "while",
-                    vec![
-                        call("<", vec![counter.clone(), tmp.clone()]),
-                        iteration,
-                        advance,
-                    ],
-                );
-                let finish = binding(var, counter.clone(), result);
-                binding(
-                    tmp,
-                    spec[1].clone(),
-                    binding(
-                        counter,
-                        Form::Int(0),
-                        call("progn", vec![loop_form, finish]),
-                    ),
-                )
-            } else {
-                body.push(call(
-                    "setq",
-                    vec![tmp.clone(), call("cdr", vec![tmp.clone()])],
-                ));
-                let iteration = binding(var, call("car", vec![tmp.clone()]), progn(body));
-                let loop_form = call("while", vec![tmp.clone(), iteration]);
-                // GNU 32.0.50's dolist result is outside the iteration binding.
-                binding(tmp, spec[1].clone(), call("progn", vec![loop_form, result]))
-            }
-        }
-        "funcall"
-            if args.len() == 3
-                && matches!(&args[0], Form::List(q) if q.len() == 2
-                    && matches!(&q[0], Form::Sym(h) if h == "function" || h == "quote")
-                    && matches!(&q[1], Form::Sym(n) if n == "maphash")) =>
-        {
-            // GNU's byte compiler turns (funcall #'maphash F TABLE) into a
-            // direct call; lower it to the same slot walk.
-            call("maphash", args[1..].to_vec())
-        }
-        "maphash" if args.len() == 2 => {
-            // A primitive cannot call Lisp, so the slot walk of GNU's
-            // DOHASH_SAFE is compiled inline. Slot indices are integers and
-            // survive collection inside FUNCTION; primitive calls never
-            // collect, so each key/value pair is read atomically.
-            let (function, table, at, slot) = (
-                fresh.symbol(),
-                fresh.symbol(),
-                fresh.symbol(),
-                fresh.symbol(),
-            );
-            let step = call(
-                "while",
-                vec![
-                    call(
-                        "setq",
-                        vec![
-                            slot.clone(),
-                            call("#:vm2-hash-next", vec![table.clone(), at.clone()]),
-                        ],
-                    ),
-                    call("setq", vec![at.clone(), call("1+", vec![slot.clone()])]),
-                    call(
-                        "funcall",
-                        vec![
-                            function.clone(),
-                            call("#:vm2-hash-key", vec![table.clone(), slot.clone()]),
-                            call("#:vm2-hash-value", vec![table.clone(), slot.clone()]),
-                        ],
-                    ),
-                ],
-            );
-            binding(
-                function,
-                args[0].clone(),
-                binding(
-                    table,
-                    args[1].clone(),
-                    binding(
-                        at,
-                        Form::Int(0),
-                        binding(slot, s("nil"), call("progn", vec![step, s("nil")])),
-                    ),
-                ),
-            )
-        }
-        "push" => {
-            if args.len() != 2 {
-                return Err("push needs value and place".into());
-            }
-            if !matches!(args[1], Form::Sym(_) | Form::Generated(_)) {
-                let value = fresh.symbol();
-                let Some(p) = place(&args[1], &mut fresh)? else { return Ok(None) };
-                let update = call("cons", vec![value.clone(), p.read.clone()]);
-                return Ok(Some(binding(value, args[0].clone(), store(p, update))));
-            }
-            call(
-                "setq",
-                vec![
-                    args[1].clone(),
-                    call("cons", vec![args[0].clone(), args[1].clone()]),
-                ],
-            )
-        }
-        "pop" => {
-            if args.len() != 1 {
-                return Err("pop needs a place".into());
-            }
-            if !matches!(args[0], Form::Sym(_) | Form::Generated(_)) {
-                let saved = fresh.symbol();
-                let Some(p) = place(&args[0], &mut fresh)? else { return Ok(None) };
-                let mut bindings = p.bindings;
-                bindings.push(l(vec![saved.clone(), p.read]));
-                bindings.push(l(vec![p.value, call("cdr", vec![saved.clone()])]));
-                return Ok(Some(call(
-                    "let*",
-                    vec![l(bindings), p.store, call("car", vec![saved])],
-                )));
-            }
-            call(
-                "prog1",
-                vec![
-                    call("car", vec![args[0].clone()]),
-                    call(
-                        "setq",
-                        vec![args[0].clone(), call("cdr", vec![args[0].clone()])],
-                    ),
-                ],
-            )
-        }
-        "setf" => {
-            if !args.len().is_multiple_of(2) {
-                return Err("setf needs place/value pairs".into());
-            }
-            let mut forms = vec![];
-            for pair in args.chunks_exact(2) {
-                let Some(p) = place(&pair[0], &mut fresh)? else { return Ok(None) };
-                forms.push(store(p, pair[1].clone()));
-            }
-            progn(forms)
-        }
-        "cl-incf" | "cl-decf" => {
-            if !(1..=2).contains(&args.len()) {
-                return Err(format!("bad {head} arguments"));
-            }
-            let Some(p) = place(&args[0], &mut fresh)? else { return Ok(None) };
-            let delta = args.get(1).cloned().unwrap_or(Form::Int(1));
-            let value = call(
-                if head == "cl-incf" { "+" } else { "-" },
-                vec![p.read.clone(), delta],
-            );
-            store(p, value)
-        }
+        ("maphash", [function, table]) => flow::maphash(function, table),
+        ("push", _) => return places::push(args),
+        ("pop", _) => return places::pop(args),
+        ("setf", _) => return places::setf(args),
+        ("cl-incf" | "cl-decf", _) => return places::increment(head, args),
         _ => return Ok(None),
     };
     Ok(Some(expanded))
 }
 
+/// cus-face.el:37 records SPEC and DOC so GNU defface leaves this face alone.
+fn defface(name: &Form, spec: &Form, doc: &Form) -> Form {
+    let saved = temporary();
+    binding(saved.clone(), spec.clone(), progn(vec![
+        call("put", vec![quote(name.clone()), quote(s("face-defface-spec")), saved.clone()]),
+        call("put", vec![quote(name.clone()), quote(s("face-documentation")), doc.clone()]),
+        call("#:vm2-defface", vec![quote(name.clone()), saved]),
+    ]))
+}
+
+/// Both buffer forms restore the special current-buffer slot on exit.
+fn save_current_buffer(body: Vec<Form>) -> Form {
+    binding(s("#:vm2-current-buffer"), call("current-buffer", vec![]), progn(body))
+}
+
+fn with_temp_buffer(body: &[Form]) -> Form {
+    let temp = temporary();
+    let run = binding(s("font-lock-defaults"), nil(), progn(body.to_vec()));
+    let cleanup = call("#:vm2-temp-buffer", vec![temp.clone()]);
+    let protected = call("unwind-protect", vec![binding(s("#:vm2-current-buffer"), temp.clone(), run), cleanup]);
+    binding(temp, call("#:vm2-temp-buffer", vec![]), protected)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hash_place_reads_the_default_once_and_stores_only_key_value_table() {
+        let mut vm = crate::Vm::new();
+        let value = vm.eval_source(
+            "(let ((table (make-hash-table)) order)
+               (cl-incf (gethash (progn (push 1 order) 'key)
+                                 (progn (push 2 order) table)
+                                 (progn (push 3 order) 40))
+                        (progn (push 4 order) 2))
+               (list (gethash 'key table) order))",
+        ).unwrap();
+        assert_eq!(value.display().unwrap(), "(42 (4 3 2 1))");
+    }
+
+    #[test]
+    fn a_bad_cond_clause_signals_only_if_reached() {
+        let mut vm = crate::Vm::new();
+        let value = vm.eval_source("(list (cond (2) bad) (cond (t . ignored) (t 3)))").unwrap();
+        assert_eq!(value.display().unwrap(), "(2 nil)");
+        assert!(vm.eval_source("(cond (nil) bad)").is_err());
+    }
 
     #[test]
     fn generated_names_are_unique_across_expansions() {
@@ -718,7 +415,7 @@ mod tests {
         assert_eq!(value.display().unwrap(), "(9 0 2)");
     }
 
-    /// Before backquote.el, `backquote-list*' is not there to call.
+    /// Before backquote.el, `backquote-list*` is not there to call.
     #[test]
     fn a_bare_vm_builds_a_dotted_template_from_conses() {
         let mut vm = crate::Vm::new();
@@ -729,7 +426,7 @@ mod tests {
     #[test]
     fn generated_namespace_is_disjoint_from_all_source_strings() {
         use crate::{Name, Vm};
-        let Form::Generated(id) = Fresh.symbol() else {
+        let Form::Generated(id) = temporary() else {
             panic!("typed identity required")
         };
         for text in [
@@ -741,7 +438,7 @@ mod tests {
             let source = Form::from_json(serde_json::json!(text)).unwrap();
             assert_ne!(source.name().unwrap(), Name::Generated(id));
             // Escaping makes every character (including # and NUL) reader-producible.
-            let escaped = text.chars().map(|c| format!("\\{c}")).collect::<String>();
+            let escaped = text.chars().flat_map(|ch| ['\\', ch]).collect::<String>();
             let mut vm = Vm::new();
             let (value, _) = vm.read_source_raw(&escaped).unwrap().unwrap();
             let source = vm.source_form(value, 0).unwrap();

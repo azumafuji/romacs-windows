@@ -18,11 +18,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Folders other than the IDLE one are polled this often.
-const POLL: Duration = Duration::from_secs(5 * 60);
+const POLL: Duration = Duration::from_mins(5);
 /// One IDLE command lasts at most this long (servers drop IDLE near 30 min).
-const IDLE_SLICE: Duration = Duration::from_secs(10 * 60);
+const IDLE_SLICE: Duration = Duration::from_mins(10);
 const BACKOFF_FIRST: Duration = Duration::from_secs(30);
-const BACKOFF_MAX: Duration = Duration::from_secs(15 * 60);
+const BACKOFF_MAX: Duration = Duration::from_mins(15);
 
 /// What an account thread needs.
 #[derive(Debug, Clone)]
@@ -145,15 +145,15 @@ pub fn dry_run(ctx: &AccountCtx) -> AccountReport {
 /// Run the account until told to stop: a pass at start, then one per wake-up
 /// or poll, with backoff after failures.
 pub fn run_account(
-    ctx: AccountCtx,
-    rx: Receiver<Wake>,
-    tx: Sender<Wake>,
-    stop: Arc<StopSignal>,
-    host: Arc<dyn SyncHost>,
-    statuses: Statuses,
+    ctx: &AccountCtx,
+    rx: &Receiver<Wake>,
+    tx: &Sender<Wake>,
+    stop: &Arc<StopSignal>,
+    host: &dyn SyncHost,
+    statuses: &Statuses,
 ) {
     let mut idle = None;
-    account_loop(&ctx, &rx, &tx, &stop, host.as_ref(), &statuses, &mut idle);
+    account_loop(ctx, rx, tx, stop, host, statuses, &mut idle);
     stop.set();
     if let Some(idle) = idle {
         let _ = idle.join();
@@ -364,7 +364,7 @@ mod tests {
     #[test]
     fn backoff_grows_and_caps() {
         assert_eq!(backoff(1), Duration::from_secs(30));
-        assert_eq!(backoff(2), Duration::from_secs(60));
-        assert_eq!(backoff(40), Duration::from_secs(15 * 60));
+        assert_eq!(backoff(2), Duration::from_mins(1));
+        assert_eq!(backoff(40), Duration::from_mins(15));
     }
 }

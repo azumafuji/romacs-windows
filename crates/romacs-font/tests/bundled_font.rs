@@ -11,6 +11,7 @@ mod own_test;
 #[path = "support/fontconfig_child.rs"]
 mod fontconfig_child;
 
+use romacs_display_protocol::Px;
 use romacs_display_protocol::font::FontSlantKind::Italic;
 use romacs_font::{FontRequest, FontResolver};
 
@@ -55,6 +56,6 @@ fn the_bundled_iosevka_resolves_to_itself_as_gnu_does() {
                 greek += found.glyph.advance_px;
             }
         }
-        assert_eq!(greek, 64.0, "{request:?}: Greek pixel width");
+        assert_eq!(Px(greek), Px(64.0), "{request:?}: Greek pixel width");
     }
 }

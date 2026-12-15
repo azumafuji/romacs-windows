@@ -2,6 +2,10 @@
 //! The proxy forwards the worker's hello as it is (it names the build,
 //! which the launcher's worker shares), then replaces the frozen payload in
 //! a selected local test frame.
+
+// Linux's: worker VMs need `SOCK_SEQPACKET` and pidfds, and refuse to start elsewhere (src/host/isolate.rs).
+#![cfg(target_os = "linux")]
+
 #[path = "support/own_test.rs"]
 mod own_test;
 
@@ -12,6 +16,7 @@ use std::{
     path::Path,
     process::Command,
 };
+include!("support/eval_ok.rs");
 
 const WORKER: &str = env!("CARGO_BIN_EXE_romacs-vm-isolate");
 const PROXY: &str = r#"import array
@@ -90,12 +95,6 @@ fn worker_vm(program: &Path) -> Vm {
     vm
 }
 
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source)
-        .and_then(romacs_vm::Local::display)
-        .unwrap()
-}
-
 fn in_proxy(test: &str, mode: &str, run: impl FnOnce(&mut Vm, &Path)) {
     const MARKER: &str = "ROMACS_O7M_PROXY_CHILD";
     if let Some(dir) = std::env::var_os(MARKER) {
@@ -141,7 +140,7 @@ fn in_proxy(test: &str, mode: &str, run: impl FnOnce(&mut Vm, &Path)) {
 }
 
 fn check_bad_frame(vm: &mut Vm, log: &Path, kind: u8) {
-    let actual = vm.eval_source(r"
+    let actual = eval_display(vm, r"
         (let ((iso (isolate-create)))
           (unwind-protect
               (let* ((bad (isolate-spawn '(lambda () (setq o7m-ran-bad t)) :isolate iso))
@@ -150,7 +149,7 @@ fn check_bad_frame(vm: &mut Vm, log: &Path, kind: u8) {
                                    (error (car err)))))
                 (list (aref bad 2) error-kind (isolate-future-done-p bad)
                       (isolate-await good 5) (isolate-live-p iso)))
-            (isolate-kill iso)))").and_then(romacs_vm::Local::display);
+            (isolate-kill iso)))");
     let injected = fs::read_to_string(log)
         .unwrap_or_else(|error| panic!("proxy did not inject: {error}; VM result: {actual:?}"));
     assert_eq!(injected, format!("{kind} 2\n"));

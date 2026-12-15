@@ -1,5 +1,5 @@
-//! fns.c Flocale_info over crate::locale_info.
-use super::*;
+//! fns.c `Flocale_info` over `crate::locale_info`.
+use super::{Fault, Leaf, Value};
 use crate::locale_info::{query, Info, Item};
 
 defsubr! { name = "locale-info", gnu = "fns.c:3896", effect = Reads,

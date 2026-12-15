@@ -11,6 +11,7 @@
 //! data. Switching themes is replacing one `Theme` (an `Arc`) with another.
 
 use std::collections::VecDeque;
+use std::collections::hash_map::Entry;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,6 +24,7 @@ use crate::spec::{Background, Collapsed, FaceDef, FaceError};
 
 /// Identity of one immutable face table. Minted only when a [`Theme`] (or a
 /// [`crate::Remap`]) is constructed; never reused, never bumped by hand.
+#[must_use]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, romacs_snapshot::Snapshot)]
 pub struct Generation(NonZeroU64);
 
@@ -34,6 +36,7 @@ impl Generation {
         Generation(NonZeroU64::new(n).expect("generation counter wrapped"))
     }
 
+    #[must_use]
     pub fn get(self) -> u64 {
         self.0.get()
     }
@@ -49,6 +52,9 @@ pub struct Deffaces {
 
 impl Deffaces {
     /// Register a face-alias at the boundary, before the immutable theme is built.
+    ///
+    /// # Errors
+    /// Returns [`FaceError::InheritanceCycle`] if the target leads back to the alias.
     pub fn alias(&mut self, alias: &str, target: &str) -> Result<(), FaceError> {
         let mut path = vec![alias.to_owned()];
         let mut next = target;
@@ -70,6 +76,9 @@ impl Deffaces {
 
     /// `defface` / `face-spec-set` with `face-defface-spec`: collapse SPEC and
     /// register it. Redefining keeps the face's position.
+    ///
+    /// # Errors
+    /// Propagates [`Collapsed::collapse`] errors without changing the registry.
     pub fn defface(&mut self, name: &str, spec: &BoundedDatum) -> Result<(), FaceError> {
         let name = self.canonical_name(name);
         let collapsed = Collapsed::collapse(name, spec)?;
@@ -80,10 +89,12 @@ impl Deffaces {
         Ok(())
     }
 
+    #[must_use]
     pub fn len(&self) -> usize {
         self.order.len()
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.order.is_empty()
     }
@@ -95,6 +106,7 @@ impl Deffaces {
         name
     }
 
+    #[must_use]
     pub fn get(&self, name: &str) -> Option<&Collapsed> {
         self.specs.get(self.canonical_name(name))
     }
@@ -108,6 +120,7 @@ pub struct ThemeSpec {
 }
 
 impl ThemeSpec {
+    #[must_use]
     pub fn new(name: &str) -> ThemeSpec {
         ThemeSpec {
             name: name.into(),
@@ -115,12 +128,17 @@ impl ThemeSpec {
         }
     }
 
+    /// Replace the theme's display spec for `face`.
+    ///
+    /// # Errors
+    /// Propagates [`Collapsed::collapse`] errors without replacing the old spec.
     pub fn set_face(&mut self, face: &str, spec: &BoundedDatum) -> Result<(), FaceError> {
         self.faces
             .insert(face.into(), Collapsed::collapse(face, spec)?);
         Ok(())
     }
 
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -134,6 +152,10 @@ pub struct UserOverrides {
 
 impl UserOverrides {
     /// Read explicit `((FACE . PLIST) ...)` preferences; no Custom forms.
+    ///
+    /// # Errors
+    /// Rejects malformed lists, duplicate names, invalid attribute values
+    /// and malformed `:inherit` lists.
     pub fn from_alist(alist: &BoundedDatum) -> Result<Self, FaceError> {
         let malformed = || FaceError::Spec {
             face: String::new(),
@@ -151,14 +173,17 @@ impl UserOverrides {
             if user.faces.contains_key(name) {
                 return Err(malformed());
             }
-            // Subtrees and list suffixes of a bounded value remain bounded.
-            let plist = BoundedDatum::new(&Datum::list(items[1..].to_vec()))
-                .expect("bounded preference suffix");
-            user.set_face(name, &plist)?;
+            let def = FaceDef::from_plist_raw(name, &items[1..])?;
+            user.faces.insert(name.into(), def);
         }
         Ok(user)
     }
 
+    /// Replace the user's attributes for `face`.
+    ///
+    /// # Errors
+    /// Rejects a non-list, invalid attribute values or malformed inheritance
+    /// without changing the user's preferences.
     pub fn set_face(&mut self, face: &str, plist: &crate::BoundedDatum) -> Result<(), FaceError> {
         let items = plist.as_list().ok_or_else(|| FaceError::Spec {
             face: face.into(),
@@ -183,6 +208,11 @@ impl Base {
         &self.0
     }
 
+    /// Check the attributes supplied by the frame.
+    ///
+    /// # Errors
+    /// Except for `:distant-foreground`, no slot may be unspecified, reset
+    /// or set to a relative height.
     pub fn new(attrs: Attrs) -> Result<Base, FaceError> {
         for a in Attribute::ALL {
             if a == Attribute::DistantForeground {
@@ -245,23 +275,18 @@ struct ThemeInner {
 pub struct Theme(Arc<ThemeInner>);
 
 impl Theme {
-    /// Build a theme. Fails, before anything is published, if any spec is
-    /// invalid or the inheritance graph has a cycle.
+    /// Build a theme with no user overrides.
+    ///
+    /// # Errors
+    /// Rejects duplicate theme entries after alias resolution or a cycle
+    /// in the selected inheritance graph.
     pub fn build(
         deffaces: Arc<Deffaces>,
         spec: Option<Arc<ThemeSpec>>,
         background: Background,
         base: Base,
     ) -> Result<Theme, FaceError> {
-        Theme::from_inputs(Inputs {
-            deffaces,
-            spec,
-            overrides: Arc::default(),
-            override_order: Arc::default(),
-            user: Arc::default(),
-            background,
-            base: Arc::new(base),
-        })
+        Self::build_with_overrides(deffaces, spec, Arc::default(), background, base)
     }
 
     fn from_inputs(mut inputs: Inputs) -> Result<Theme, FaceError> {
@@ -274,32 +299,7 @@ impl Theme {
         inputs.user = Arc::new(UserOverrides {
             faces: canonical_faces(&inputs.deffaces, &inputs.user.faces)?,
         });
-        let mut order: Vec<Arc<str>> = inputs.deffaces.order.clone();
-        let mut extra: Vec<Arc<str>> = inputs.user.faces.keys().cloned().collect();
-        extra.sort();
-        extra.extend(inputs.override_order.iter().cloned());
-        for name in extra {
-            if !order.contains(&name) {
-                order.push(name);
-            }
-        }
-        let mut defs: FxHashMap<Arc<str>, Arc<FaceDef>> = FxHashMap::default();
-        for name in &order {
-            let def = select(&inputs, name)?;
-            defs.insert(name.clone(), def);
-        }
-        let (topo, _) = topological(&order, &defs)?;
-        let mut faces: FxHashMap<Arc<str>, Face> = FxHashMap::default();
-        for name in &topo {
-            let def = defs[name].clone();
-            let mut inherited = def.attrs.clone();
-            for parent in def.parents() {
-                if let Some(p) = faces.get(parent) {
-                    inherited = inherited.merge(&p.inherited);
-                }
-            }
-            faces.insert(name.clone(), Face { def, inherited });
-        }
+        let faces = resolve_faces(&inputs)?;
         let default_realized = match faces.get("default") {
             Some(d) => d.inherited.merge(&inputs.base.0),
             None => inputs.base.0.clone(),
@@ -323,6 +323,11 @@ impl Theme {
         Ok(theme)
     }
 
+    /// Compose the theme and explicit user preferences over the frame base.
+    ///
+    /// # Errors
+    /// Rejects duplicate names within either layer after alias resolution
+    /// or a cycle in the resulting inheritance graph.
     pub fn build_with_overrides(
         deffaces: Arc<Deffaces>,
         spec: Option<Arc<ThemeSpec>>,
@@ -345,28 +350,34 @@ impl Theme {
         self.0.generation
     }
 
+    #[must_use]
     pub fn background(&self) -> Background {
         self.0.inputs.background
     }
 
     /// Resolve aliases once at the named-face boundary. Alias registration is acyclic.
+    #[must_use]
     pub fn canonical_name<'a>(&'a self, face: &'a str) -> &'a str {
         self.0.inputs.deffaces.canonical_name(face)
     }
 
+    #[must_use]
     pub fn contains(&self, face: &str) -> bool {
         self.0.faces.contains_key(self.canonical_name(face))
     }
 
+    #[must_use]
     pub fn len(&self) -> usize {
         self.0.faces.len()
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.faces.is_empty()
     }
 
     /// The face's own definition after spec selection and overrides.
+    #[must_use]
     pub fn definition(&self, face: &str) -> Option<&FaceDef> {
         self.0.faces.get(self.canonical_name(face)).map(|f| &*f.def)
     }
@@ -381,6 +392,7 @@ impl Theme {
 
     /// `face-attribute` without remapping (GNU's Lisp `face-attribute` does
     /// not consult `face-remapping-alist` either). `None` if FACE is unknown.
+    #[must_use]
     pub fn face_attribute(&self, face: &str, attr: Attribute, inherit: Inherit) -> Option<Slot> {
         let f = self.0.faces.get(self.canonical_name(face))?;
         Some(match inherit {
@@ -393,6 +405,7 @@ impl Theme {
     }
 
     /// The face's attributes made absolute over the default face and base.
+    #[must_use]
     pub fn realize(&self, face: &str) -> Option<Attrs> {
         let face = self.canonical_name(face);
         self.0.faces.get(face)?;
@@ -408,7 +421,10 @@ impl Theme {
     }
 
     /// `set-face-attribute FACE nil ATTR VALUE`: a new theme with the change.
-    /// Rejects an `:inherit` that would close a cycle, with GNU's message.
+    ///
+    /// # Errors
+    /// Rejects an invalid attribute value or an `:inherit` that is malformed
+    /// or would close a cycle.
     pub fn with_face_attribute(
         &self,
         face: &str,
@@ -420,47 +436,55 @@ impl Theme {
 
     /// [`Theme::with_face_attribute`] for each of EDITS in order, built once:
     /// the theme the edits make one at a time when every one succeeds.
+    ///
+    /// # Errors
+    /// Rejects invalid values and inheritance cycles in the final set of
+    /// edits. Superseded values of the same keyword are discarded first.
     pub fn with_face_attributes<'e>(
         &self,
         edits: impl IntoIterator<Item = (&'e str, &'e str, &'e BoundedDatum)>,
     ) -> Result<Theme, FaceError> {
         let mut inputs = self.0.inputs.clone();
-        let mut overrides = (*inputs.overrides).clone();
-        let mut order = (*inputs.override_order).clone();
+        let overrides = Arc::make_mut(&mut inputs.overrides);
+        let order = Arc::make_mut(&mut inputs.override_order);
         for (face, keyword, value) in edits {
             let key: Arc<str> = self.canonical_name(face).into();
-            let entry = overrides.entry(key.clone()).or_default();
+            let entry = overrides.entry(key).or_insert_with_key(|name| {
+                order.push(name.clone());
+                Vec::new()
+            });
             // A keyword's later value wins over its earlier one whatever lies
             // between (`:bold' and `:weight' set one slot in order), so the
             // earlier pair goes: a face's edits stay one pair per keyword
             // however many times a theme sets them.
-            let mut kept = Vec::with_capacity(entry.len() + 2);
-            for pair in entry.chunks(2).filter(|pair| pair[0].as_symbol() != Some(keyword)) {
-                kept.extend_from_slice(pair);
+            if let Some(i) = entry
+                .chunks_exact(2)
+                .position(|pair| pair[0].as_symbol() == Some(keyword))
+            {
+                entry.drain(2 * i..2 * i + 2);
             }
-            kept.push(Datum::symbol(keyword));
-            kept.push((**value).clone());
-            *entry = kept;
-            if !order.contains(&key) {
-                order.push(key);
-            }
+            entry.push(Datum::symbol(keyword));
+            entry.push((**value).clone());
         }
-        inputs.overrides = Arc::new(overrides);
-        inputs.override_order = Arc::new(order);
         Theme::from_inputs(inputs)
     }
 
     /// `defface` after the theme was built (a package loaded): a new theme.
+    ///
+    /// # Errors
+    /// Reports invalid specs and cycles introduced by the new definition.
     pub fn with_defface(&self, face: &str, spec: &BoundedDatum) -> Result<Theme, FaceError> {
         let mut inputs = self.0.inputs.clone();
-        let mut deffaces = (*inputs.deffaces).clone();
-        deffaces.defface(face, spec)?;
-        inputs.deffaces = Arc::new(deffaces);
+        Arc::make_mut(&mut inputs.deffaces).defface(face, spec)?;
         Theme::from_inputs(inputs)
     }
 
     /// Compose another theme spec with the same explicit user preferences.
     /// Transient runtime attribute edits are discarded; the user value stays.
+    ///
+    /// # Errors
+    /// Rejects alias collisions in the new spec or cycles in the selected
+    /// definitions for `background`.
     pub fn with_theme_spec(
         &self,
         spec: Option<Arc<ThemeSpec>>,
@@ -480,7 +504,7 @@ pub(crate) fn realize_over(inherited: &Attrs, default_realized: &Attrs) -> Attrs
     resolve_reset(&inherited.merge(default_realized), default_realized)
 }
 
-/// `reset` means "the default face's value" (xfaces.c merge_named_face).
+/// `reset` means "the default face's value" (xfaces.c `merge_named_face`).
 pub(crate) fn resolve_reset(attrs: &Attrs, default_realized: &Attrs) -> Attrs {
     let mut out = attrs.clone();
     for a in Attribute::ALL {
@@ -489,6 +513,39 @@ pub(crate) fn resolve_reset(attrs: &Attrs, default_realized: &Attrs) -> Attrs {
         }
     }
     out
+}
+
+type Definitions = FxHashMap<Arc<str>, Arc<FaceDef>>;
+
+fn resolve_faces(inputs: &Inputs) -> Result<FxHashMap<Arc<str>, Face>, FaceError> {
+    let mut users: Vec<_> = inputs.user.faces.keys().collect();
+    users.sort_unstable();
+    let mut order = Vec::new();
+    let mut defs = Definitions::default();
+    let names = inputs
+        .deffaces
+        .order
+        .iter()
+        .chain(users)
+        .chain(inputs.override_order.iter());
+    for name in names {
+        if let Entry::Vacant(slot) = defs.entry(name.clone()) {
+            slot.insert(select(inputs, name)?);
+            order.push(name.clone());
+        }
+    }
+    let mut faces: FxHashMap<Arc<str>, Face> = FxHashMap::default();
+    for name in topological(&order, &defs)? {
+        let def = defs[name].clone();
+        let mut inherited = def.attrs.clone();
+        for parent in def.parents() {
+            if let Some(p) = faces.get(parent) {
+                inherited = inherited.merge(&p.inherited);
+            }
+        }
+        faces.insert(name.clone(), Face { def, inherited });
+    }
+    Ok(faces)
 }
 
 /// `face-spec-recalc` for one face: the theme spec if it matches this
@@ -502,64 +559,36 @@ fn select(inputs: &Inputs, name: &Arc<str>) -> Result<Arc<FaceDef>, FaceError> {
         .as_ref()
         .and_then(|s| s.faces.get(name))
         .and_then(|c| c.get(mode));
-    let mut def: Arc<FaceDef> = match (themed, defface) {
-        (Some(t), Some(d))
-            if matches!(t.attrs.get(Attribute::Extend), Slot::Unspecified)
-                && d.extend_mentioned =>
-        {
-            let mut merged = (**t).clone();
-            merged.attrs = merged
-                .attrs
-                .with(Attribute::Extend, d.attrs.get(Attribute::Extend).clone());
-            Arc::new(merged)
-        }
-        (Some(t), _) => t.clone(),
-        (None, Some(d)) => d.clone(),
-        (None, None) => Arc::new(FaceDef::default()),
-    };
+    let mut def = themed
+        .or(defface)
+        .map_or_else(FaceDef::default, |d| (**d).clone());
+    if let (Some(_), Some(d)) = (themed, defface)
+        && matches!(def.attrs.get(Attribute::Extend), Slot::Unspecified)
+        && d.extend_mentioned
+    {
+        def.attrs
+            .set(Attribute::Extend, d.attrs.get(Attribute::Extend).clone());
+    }
     if name.as_ref() == "default" {
-        // face-spec-reset-face on a graphical frame: these start at nil.
-        let mut reset = (*def).clone();
-        if reset.inherit.is_none() {
-            reset.inherit = Some(Vec::new());
-        }
-        for a in [
-            Attribute::Underline,
-            Attribute::Overline,
-            Attribute::StrikeThrough,
-            Attribute::Box,
-            Attribute::InverseVideo,
-            Attribute::Stipple,
-            Attribute::Extend,
-        ] {
-            if matches!(reset.attrs.get(a), Slot::Unspecified) {
-                reset.attrs = reset.attrs.with(a, Slot::Set(Value::Bool(false)));
-            }
-        }
-        def = Arc::new(reset);
+        def.reset_default();
     }
     if let Some(user) = inputs.user.faces.get(name) {
-        let mut composed = (*def).clone();
-        composed.attrs = user.attrs.merge(&composed.attrs);
+        def.attrs = user.attrs.merge(&def.attrs);
         if user.inherit.is_some() {
-            composed.inherit = user.inherit.clone();
+            def.inherit.clone_from(&user.inherit);
         }
-        def = Arc::new(composed);
     }
     if let Some(plist) = inputs.overrides.get(name) {
-        let mut over = (*def).clone();
-        over.apply_plist(name, plist)?;
-        def = Arc::new(over);
+        def.apply_plist(name, plist)?;
     }
-    let mut canonical = (*def).clone();
-    if let Some(parents) = &mut canonical.inherit {
+    if let Some(parents) = &mut def.inherit {
         for parent in parents {
             while let Some(target) = inputs.deffaces.aliases.get(parent) {
-                *parent = target.clone();
+                parent.clone_from(target);
             }
         }
     }
-    Ok(Arc::new(canonical))
+    Ok(Arc::new(def))
 }
 
 fn canonical_faces<T: Clone>(
@@ -582,72 +611,72 @@ fn canonical_faces<T: Clone>(
     Ok(canonical)
 }
 
-type Topology = (Vec<Arc<str>>, FxHashMap<Arc<str>, Vec<Arc<str>>>);
-
-/// Kahn's algorithm over the `:inherit` graph. Iterative; a face whose
-/// parents never all resolve is on, or downstream of, a cycle, which is
-/// then extracted and reported. Edges to undefined faces are ignored, as
-/// GNU's C merge ignores them.
-fn topological(
-    order: &[Arc<str>],
-    defs: &FxHashMap<Arc<str>, Arc<FaceDef>>,
-) -> Result<Topology, FaceError> {
-    let mut pending: FxHashMap<Arc<str>, usize> = FxHashMap::default();
-    let mut children: FxHashMap<Arc<str>, Vec<Arc<str>>> = FxHashMap::default();
-    let mut queue: VecDeque<Arc<str>> = VecDeque::new();
+/// Kahn's algorithm over the `:inherit` graph. Undefined parents do not
+/// block a face and repeated edges to one parent count only once.
+fn topological<'a>(
+    order: &'a [Arc<str>],
+    defs: &'a Definitions,
+) -> Result<Vec<&'a Arc<str>>, FaceError> {
+    let mut pending = FxHashMap::default();
+    let mut children: FxHashMap<&Arc<str>, Vec<&Arc<str>>> = FxHashMap::default();
+    let mut queue = VecDeque::new();
     for name in order {
-        let mut seen: FxHashSet<&str> = FxHashSet::default();
-        let parents: Vec<&Arc<str>> = defs[name]
-            .parents()
-            .iter()
-            .filter(|p| defs.contains_key(*p) && seen.insert(p))
-            .collect();
-        for p in &parents {
-            children.entry((*p).clone()).or_default().push(name.clone());
+        let mut seen = FxHashSet::default();
+        for parent in defs[name].parents() {
+            if defs.contains_key(parent) && seen.insert(parent) {
+                children.entry(parent).or_default().push(name);
+            }
         }
-        pending.insert(name.clone(), parents.len());
-        if parents.is_empty() {
-            queue.push_back(name.clone());
+        pending.insert(name, seen.len());
+        if seen.is_empty() {
+            queue.push_back(name);
         }
     }
     let mut topo = Vec::with_capacity(order.len());
     while let Some(name) = queue.pop_front() {
-        for child in children.get(&name).map(Vec::as_slice).unwrap_or(&[]) {
-            let n = pending.get_mut(child).expect("every face has a count");
-            *n -= 1;
-            if *n == 0 {
-                queue.push_back(child.clone());
+        for child in children.remove(name).unwrap_or_default() {
+            let count = pending.get_mut(child).expect("every face has a count");
+            *count -= 1;
+            if *count == 0 {
+                queue.push_back(child);
             }
         }
         topo.push(name);
     }
     if topo.len() == order.len() {
-        return Ok((topo, children));
+        Ok(topo)
+    } else {
+        Err(inheritance_cycle(order, defs, &pending))
     }
-    // Some face is stuck: walk unresolved parents until a face repeats.
-    let stuck: FxHashSet<&Arc<str>> = pending
-        .iter()
-        .filter(|(_, n)| **n > 0)
-        .map(|(k, _)| k)
-        .collect();
-    let start = order
-        .iter()
-        .find(|n| stuck.contains(n))
-        .expect("a stuck face exists");
-    let mut path: Vec<&Arc<str>> = vec![start];
+}
+
+/// Follow unresolved parents from the first blocked face until one repeats.
+fn inheritance_cycle(
+    order: &[Arc<str>],
+    defs: &Definitions,
+    pending: &FxHashMap<&Arc<str>, usize>,
+) -> FaceError {
+    let blocked = |name: &&Arc<str>| pending.get(*name).is_some_and(|&count| count > 0);
+    let mut here = order.iter().find(blocked).expect("a blocked face exists");
+    let mut path = Vec::new();
+    let mut positions = FxHashMap::default();
     loop {
-        let here = *path.last().expect("non-empty");
-        let next = defs[here]
+        if let Some(i) = positions.insert(here, path.len()) {
+            let cycle = path[i..]
+                .iter()
+                .copied()
+                .chain([here])
+                .map(ToString::to_string);
+            return FaceError::InheritanceCycle {
+                cycle: cycle.collect(),
+            };
+        }
+        path.push(here);
+        here = defs[here]
             .parents()
             .iter()
-            .find(|p| stuck.contains(p))
-            .expect("a stuck face has a stuck parent");
-        if let Some(i) = path.iter().position(|n| *n == next) {
-            let mut cycle: Vec<String> = path[i..].iter().map(|n| n.to_string()).collect();
-            cycle.push(next.to_string());
-            return Err(FaceError::InheritanceCycle { cycle });
-        }
-        path.push(next);
+            .find(blocked)
+            .expect("a blocked face has a blocked parent");
     }
 }
 
@@ -658,10 +687,12 @@ pub struct ActiveTheme {
 }
 
 impl ActiveTheme {
+    #[must_use]
     pub fn new(theme: Theme) -> ActiveTheme {
         ActiveTheme { current: theme }
     }
 
+    #[must_use]
     pub fn get(&self) -> &Theme {
         &self.current
     }

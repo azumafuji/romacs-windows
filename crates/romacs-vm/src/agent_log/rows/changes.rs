@@ -7,12 +7,9 @@ use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 
-/// Read `(mtime, ino, size)` of `rel` under `root_fd` in one `statx` call.
+/// Read `(mtime, ino, size)` of `rel` under `root_fd` in one call.
 fn statx_meta(root_fd: &OwnedFd, rel: &str) -> Option<(Stamp, u64, u64)> {
-    let mask = rustix::fs::StatxFlags::MTIME | rustix::fs::StatxFlags::INO | rustix::fs::StatxFlags::SIZE;
-    // HOST(rustix::file, pure): read session metadata mtime, inode and size without opening the file
-    let st = rustix::fs::statx(root_fd, rel, rustix::fs::AtFlags::empty(), mask).ok()?;
-    Some(((st.stx_mtime.tv_sec, i64::from(st.stx_mtime.tv_nsec)), st.stx_ino, st.stx_size))
+    super::super::stat::at(root_fd, rel, super::super::stat::Want::Meta).map(|st| (st.mtime, st.ino, st.size))
 }
 
 const WATCHED_SUFFIXES: [&str; 6] = [

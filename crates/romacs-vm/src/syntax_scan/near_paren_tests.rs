@@ -1,7 +1,7 @@
 //! paren-tests.el's cases over the pure locate, plus escapes and the
 //! periphery's prefix characters.
 use super::*;
-use crate::syntax_scan::tests::Plain;
+use crate::syntax_scan::tests::{Plain, position};
 use crate::syntax_scan::{SCLOSE, SESCAPE, SOPEN, SPUNCT, SQUOTE, SWHITESPACE, SWORD};
 
 fn table(c: u8) -> i32 {
@@ -18,8 +18,8 @@ fn with<T>(text: &str, f: impl FnOnce(&Plain<fn(u8) -> i32>, Bounds) -> T) -> T 
 }
 
 /// The whole text as one line.
-fn line(text: &str) -> Option<Line> {
-    Some(Line { bol: 1, eol: text.len() as i64 + 1 })
+fn line(text: &str) -> Line {
+    Line { bol: 1, eol: position(text.len()) }
 }
 
 #[test]
@@ -58,7 +58,7 @@ fn locate_outside_then_inside() {
 fn locate_in_periphery() {
     let text = " (insert) ";
     with(text, |t, b| {
-        let l = line(text);
+        let l = Some(line(text));
         assert_eq!(locate(t, b, 11, false, l), Some((-1, 10)));
         assert_eq!(locate(t, b, 9, false, l), None);
         assert_eq!(locate(t, b, 1, false, l), Some((1, 2)));
@@ -67,5 +67,5 @@ fn locate_in_periphery() {
     });
     // Indentation stops at the quote, no paren: the closer at the code's end shows.
     let text = "  '(a)";
-    with(text, |t, b| assert_eq!(locate(t, b, 1, false, line(text)), Some((-1, 7))));
+    with(text, |t, b| assert_eq!(locate(t, b, 1, false, Some(line(text))), Some((-1, 7))));
 }

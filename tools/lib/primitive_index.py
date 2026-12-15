@@ -24,7 +24,10 @@ def legacy_rows(src: pathlib.Path) -> Iterator[tuple[pathlib.Path, int, str, str
     if source.is_file():
         text = source.read_text()
         table = re.search(r'^legacy!\s*\{(.*?)^\}', text, re.M | re.S)
-        row = re.compile(r'^[ \t]*(?P<variant>\w+)\s*=\s*"(?P<name>[^"]+)"\s*,', re.M)
+        # Older merge bases kept the arities in a second table.
+        row = re.compile(
+            r'^[ \t]*(?P<variant>\w+)\s*=\s*"(?P<name>[^"]+)"\s*,'
+            r'(?:\s*\(\s*\d+\s*,\s*(?:None|Some\(\d+\))\s*\)\s*;)?', re.M)
     else:
         # The ratchet reads pre-move merge bases with the same checker.
         source = src / 'lib.rs'

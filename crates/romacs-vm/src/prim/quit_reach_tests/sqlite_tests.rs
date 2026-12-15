@@ -55,7 +55,7 @@ fn sqlite_extension_cancel_reverts_the_loading_flag() {
 }
 
 /// sqlite-select polls between rows only a statement that writes nothing:
-/// SQLite says which, once the statement is prepared.
+/// `SQLite` says which, once the statement is prepared.
 #[test]
 fn sqlite_select_tells_a_read_from_a_write() {
     let db = crate::sqlite::Connection::open(b":memory:", false, false, true).expect("an in-memory database");
@@ -72,7 +72,7 @@ fn sqlite_select_tells_a_read_from_a_write() {
 /// at the statement's last instruction (`sqlite::PROGRESS_PERIOD`), its
 /// check after the halt, through sqlite-select, sqlite-execute and a batch.
 /// One instruction earlier, before the halt, the press still stops the
-/// statement, which SQLite rolls back: a quit, and no row kept.
+/// statement, which `SQLite` rolls back: a quit, and no row kept.
 #[test]
 fn sqlite_never_quits_with_its_write_kept() {
     use crate::quit::NativeStop;
@@ -231,7 +231,7 @@ fn a_sqlite_batch_skips_the_blanks_sqlite3_exec_skips() {
 }
 
 /// A stop in a nested query recovered by the first step cannot turn a
-/// later step's own SQLITE_INTERRUPT into a quit. The batch reports failure;
+/// later step's own `SQLITE_INTERRUPT` into a quit. The batch reports failure;
 /// callers materializing a SELECT retain the row already delivered.
 #[test]
 fn a_sqlite_batch_s_stop_is_each_step_s_own() {

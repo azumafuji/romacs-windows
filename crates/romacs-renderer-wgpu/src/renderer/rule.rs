@@ -8,6 +8,7 @@
 //! stretch's left edge, the cell's full height with each edge rounded on
 //! its own, so rails on rows one under another meet as one.
 
+use super::geometry::add_rect;
 use super::super::vertex::RectVertex;
 use super::WgpuRenderer;
 use super::clip::clip_geometry;
@@ -112,7 +113,7 @@ impl WgpuRenderer {
             let cell = Rect::new(x + dx, y + dy, *width, *height);
             let clip = clip_rect.map(|c| Rect::new(c.x + dx, c.y + dy, c.width, c.height));
             for r in rule_rects(*style, cell, clip, self.scale_factor) {
-                self.add_rect(rects, r.x, r.y, r.width, r.height, &color);
+                add_rect(rects, r.x, r.y, r.width, r.height, &color);
             }
         }
     }

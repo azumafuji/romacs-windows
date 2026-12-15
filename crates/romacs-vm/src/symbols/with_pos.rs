@@ -120,9 +120,9 @@ impl Vm {
         x == y || (may_be_positioned(x, y) && self.sympos_eq(x, y))
     }
     /// VALUE as code when it is a symbol with position the reader's
-    /// conversion kept an object, the flag being off then: eval.c eval_sub
+    /// conversion kept an object, the flag being off then: eval.c `eval_sub`
     /// asks SYMBOLP as it runs, so `(if symbols-with-pos-enabled SYMBOL 'VALUE)`,
-    /// for a `let' of the flag inside the form.
+    /// for a `let` of the flag inside the form.
     pub(crate) fn positioned_form(&self, value: Value) -> crate::Result<Option<Form>> {
         let Some((symbol, _)) = self.symbol_with_pos(value) else { return Ok(None) };
         let parts = [Form::Sym("if".into()), Form::Sym(NAME.into()), self.expansion_form(symbol, 0)?, self.eval_quoted_form(value)];

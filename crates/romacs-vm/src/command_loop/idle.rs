@@ -125,7 +125,7 @@ fn input_waits(vm: &mut Vm) -> bool {
 
 /// The current idle time in seconds, while the command loop idles.
 fn idle_seconds(vm: &Vm) -> Option<f64> {
-    vm.idle_since.map(|since| since.elapsed().as_secs_f64())
+    vm.ui.idle_since.map(|since| since.elapsed().as_secs_f64())
 }
 
 /// VALUE, a number, as float seconds; None for anything else.
@@ -265,7 +265,7 @@ fn start_idle<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame) -> Done<()
 /// aftermath (finalizers, `post-gc-hook`), a quit or an interrupt, or an
 /// inspection.
 fn safepoint_due(vm: &Vm) -> bool {
-    vm.collection_due() || vm.aftermath_flagged() || vm.process_safepoint_pending() || vm.quit_poll_due()
+    vm.collection_due() || vm.aftermath.flagged() || vm.process_safepoint_pending() || vm.quit_poll_due()
         || crate::host::inspect_pending()
 }
 
@@ -454,7 +454,7 @@ fn timers_pass<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame) -> Done<(
 
 /// Yield only between keys, never partway through decoding an event.
 fn hand_off_prompt(vm: &mut Vm) -> bool {
-    if !vm.reads.first_prompt_key() || !vm.prompt_peer_ready() || vm.deferred_event.is_some() || input_waits(vm) {
+    if !vm.reads.first_prompt_key() || !vm.prompt_peer_ready() || input_waits(vm) {
         return false;
     }
     vm.reads.prompt = super::stream::Prompt::HandOff;

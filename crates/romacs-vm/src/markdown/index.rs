@@ -8,7 +8,7 @@ mod offset_tree;
 use super::spans::{spans, spans_with};
 use super::FrontMatter;
 use offset_tree::OffsetTree;
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 use std::ops::Range;
 
 /// The text of a range of characters.
@@ -163,14 +163,41 @@ impl Index {
         if lo == hi && new_defs.is_empty() {
             return DefChange::Unchanged;
         }
-        let mut added: Vec<String> = new_defs.iter().map(|(_, label)| label.clone()).collect();
-        let removed = self.defs.replace_range(lo..hi, new_defs);
-        apply_label_diff(&mut self.labels, &removed, &mut added)
+        // Count replacements first. A label that stays in the same span
+        // never disappears, even when the last old definition goes away.
+        let before = self.labels.len();
+        self.add_labels(&new_defs);
+        let union = self.labels.len();
+        for label in self.defs.replace_range(lo..hi, new_defs) {
+            let Entry::Occupied(mut count) = self.labels.entry(label) else { continue };
+            if *count.get() > 1 {
+                *count.get_mut() -= 1;
+            } else {
+                count.remove();
+            }
+        }
+        if self.labels.len() < union {
+            DefChange::Lost
+        } else if before < union {
+            DefChange::Gained
+        } else {
+            DefChange::Unchanged
+        }
+    }
+
+    fn add_labels(&mut self, defs: &[(usize, String)]) {
+        for (_, label) in defs {
+            if let Some(count) = self.labels.get_mut(label) {
+                *count += 1;
+            } else {
+                self.labels.insert(label.clone(), 1);
+            }
+        }
     }
 
     /// The start of the block after the change, when that block was read
     /// only to find its end again: the first look (K one past AFTER) found
-    /// both its start and its end (CUT_AT) where they were, and no start
+    /// both its start and its end (`CUT_AT`) where they were, and no start
     /// between them, so its text and extent are as before and it needs no
     /// new faces.
     fn next_block_intact(&self, after: usize, k: usize, found: &[usize], cut_at: usize) -> Option<usize> {
@@ -185,7 +212,8 @@ impl Index {
         self.body_start = parsed.body_start.map(|end| text[..end].chars().count());
         self.starts = OffsetTree::from_sorted(char_starts(&text, &parsed.tops, 0).into_iter().map(|s| (s, ())));
         let new_defs = defs(&text, parsed.labels, 0);
-        self.labels = counts(&new_defs);
+        self.labels = HashMap::new();
+        self.add_labels(&new_defs);
         self.defs = OffsetTree::from_sorted(new_defs);
         (self.len, self.built, self.dirty) = (len, true, None);
         0..len
@@ -223,58 +251,11 @@ struct SyncWindow {
     len: usize,
 }
 
-/// Apply removed and added definition labels to LABELS and report whether the
-/// set of defined labels lost any key, gained any key, or stayed identical.
-fn apply_label_diff(
-    labels: &mut HashMap<String, usize>,
-    removed: &[String],
-    added: &mut Vec<String>,
-) -> DefChange {
-    for label in removed {
-        if let Some(count) = labels.get_mut(label) {
-            *count = count.saturating_sub(1);
-        }
-    }
-    let mut gained = false;
-    for label in added.drain(..) {
-        match labels.get_mut(&label) {
-            Some(count) => *count += 1,
-            None => {
-                labels.insert(label, 1);
-                gained = true;
-            }
-        }
-    }
-    let mut lost = false;
-    for label in removed {
-        if labels.get(label) == Some(&0) {
-            labels.remove(label);
-            lost = true;
-        }
-    }
-    if lost {
-        DefChange::Lost
-    } else if gained {
-        DefChange::Gained
-    } else {
-        DefChange::Unchanged
-    }
-}
-
 /// LABELS, (byte offset into TEXT, label) ascending, with their offsets as
 /// characters from BASE.
 fn defs(text: &str, labels: Vec<(usize, String)>, base: usize) -> Vec<(usize, String)> {
     let offsets: Vec<usize> = labels.iter().map(|(at, _)| *at).collect();
     char_starts(text, &offsets, base).into_iter().zip(labels).map(|(at, (_, label))| (at, label)).collect()
-}
-
-/// How many of DEFS define each label.
-fn counts(defs: &[(usize, String)]) -> HashMap<String, usize> {
-    let mut counts = HashMap::new();
-    for (_, label) in defs {
-        *counts.entry(label.clone()).or_insert(0) += 1;
-    }
-    counts
 }
 
 /// TOPS, byte offsets into TEXT, as character offsets from BASE.
@@ -298,6 +279,16 @@ mod tests {
 
     fn sync_str(index: &mut Index, text: &str) -> Option<Range<usize>> {
         index.sync(text.chars().count(), &mut |r| text.chars().skip(r.start).take(r.end - r.start).collect())
+    }
+
+    #[test]
+    fn changing_a_label_loses_the_old_one_even_when_the_count_stays_the_same() {
+        let mut index = Index::default();
+        index.update_defs(0, None, vec![(0, "old".into())]);
+        let change = index.update_defs(0, None, vec![(0, "new".into())]);
+        assert!(matches!(change, DefChange::Lost));
+        assert!(index.defines("new"));
+        assert!(!index.defines("old"));
     }
 
     #[test]

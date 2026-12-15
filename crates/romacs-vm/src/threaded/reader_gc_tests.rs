@@ -137,7 +137,7 @@ fn collecting_read_callback_propagates_throw_and_signal() {
     }
 }
 
-/// A native call into Lisp calls as `funcall' does: optional and rest
+/// A native call into Lisp calls as `funcall` does: optional and rest
 /// parameters, a captured closure, primitives, more arguments than the
 /// trampolines pass in registers, an arity error and an autoload, with a
 /// moving collection at every Lisp entry.
@@ -198,14 +198,14 @@ fn a_held_collection_keeps_its_request_without_polling_at_every_return() {
     vm.mutator.gc_holds += 1;
     POLLS.with(|polls| polls.set(0));
     vm.eval_source("(progn (setq held-big (make-string 4000000 ?x)) (dotimes (_ 5000) (make-string 4 ?y)))").unwrap();
-    let polls = POLLS.with(|polls| polls.get());
-    assert!(vm.poll_requested(), "the request waits for the hold");
+    let polls = POLLS.with(std::cell::Cell::get);
+    assert!(vm.allocation.poll_requested(), "the request waits for the hold");
     assert!(polls < 50, "{polls} polls over 5000 native returns under a hold");
     vm.mutator.gc_holds -= 1;
     let before = vm.heap_stats().collections;
     vm.eval_source("(dotimes (_ 3) (make-string 4 ?y))").unwrap();
     assert!(vm.heap_stats().collections > before, "collected once the hold ended");
-    assert!(!vm.poll_requested());
+    assert!(!vm.allocation.poll_requested());
 }
 
 #[test]
@@ -282,7 +282,7 @@ fn a_world_refuses_a_site_leaf_in_flight() {
     vm.mutator_rest.site_leaf = (0, 0);
 }
 
-/// A panic out of a host wait, with engines suspended by `eval' and the
+/// A panic out of a host wait, with engines suspended by `eval` and the
 /// prompt, leaves no suspension state behind once caught: a collection
 /// then traces only live engines, and Lisp runs and collects again.
 #[test]
@@ -299,7 +299,7 @@ fn a_panic_inside_suspended_calls_unwinds_the_suspension_state() {
     assert!(vm.mutator.external_roots.is_empty());
     assert_eq!((vm.mutator.running_engines, vm.mutator.gc_holds, vm.mutator.rooted_write), (0, 0, false));
     assert!(vm.mutator.signal_handlers.is_empty());
-    assert!(!vm.has_host_input() && vm.ui_key.is_none(), "the panicked wait held the last host: the UI goes with it");
+    assert!(!vm.ui.has_keyboard() && vm.ui.detached(), "the panicked wait held the last host: the UI goes with it");
     vm.set_host_input(None);
     vm.collect(&mut []);
     vm.set_gc_stress(1);
@@ -337,10 +337,10 @@ fn a_panic_inside_a_cleanup_or_a_run_leaves_aftermath_idle() {
 }
 
 /// After a caught panic the gate is open and what it relies on is back: no
-/// binding made since the mark outlives the panic (`romacs--post-gc-owned',
-/// which a run binds to own the hook, and `inhibit-quit'), a finalizer a
+/// binding made since the mark outlives the panic (`romacs--post-gc-owned`,
+/// which a run binds to own the hook, and `inhibit-quit`), a finalizer a
 /// collection with no engine dooms runs at the next request's end, and that
-/// collection's `post-gc-hook' runs exactly once.
+/// collection's `post-gc-hook` runs exactly once.
 fn assert_finalizers_run(vm: &mut Vm, name: &str) {
     let shown = |vm: &mut Vm, source: &str| { let value = vm.eval_source_raw(source).unwrap(); vm.display(value).unwrap() };
     assert_eq!(shown(vm, "(list inhibit-quit romacs--post-gc-owned)"), "(nil nil)", "{name}: no binding outlives the panic");
@@ -353,7 +353,7 @@ fn assert_finalizers_run(vm: &mut Vm, name: &str) {
 }
 
 /// A panic in a run with no engine below it, a request's end or public
-/// `Vm::execute''s, gives back that run's hold and the result's root frame,
+/// `Vm::execute`'s, gives back that run's hold and the result's root frame,
 /// which no engine's mark covers there: a later finalizer runs.
 #[test]
 fn a_panic_in_a_run_at_a_request_end_leaves_aftermath_idle() {

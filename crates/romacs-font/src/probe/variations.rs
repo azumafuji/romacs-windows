@@ -69,11 +69,12 @@ pub(super) fn of(library: &Library, face: &mut freetype::Face) -> Option<Variati
 
 /// Set FACE's design coordinates, one per axis.
 pub(super) fn set_design_coordinates(face: &mut freetype::Face, coords: &[ft::FT_Fixed]) {
+    let Ok(count) = ft::FT_UInt::try_from(coords.len()) else { return };
     // SAFETY: the face is live and mutably borrowed; `coords` holds the
     // count passed, and FreeType reads it only during the call, copying
     // what it keeps.
     // UNSAFE(freetype-rs 0.38 has no FT_Set_Var_Design_Coordinates)
     unsafe {
-        ft::FT_Set_Var_Design_Coordinates(face.raw_mut(), coords.len() as ft::FT_UInt, coords.as_ptr());
+        ft::FT_Set_Var_Design_Coordinates(face.raw_mut(), count, coords.as_ptr());
     }
 }

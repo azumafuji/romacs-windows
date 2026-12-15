@@ -6,9 +6,10 @@
 //! run the editing buffer's change hooks. Killing a base kills its
 //! indirect buffers.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (let* ((base (get-buffer-create "b")) (ind (progn (with-current-buffer base (insert "hello world") (goto-char 3) (narrow-to-region 2 9)) (make-indirect-buffer base "i")))) (list (buffer-name (buffer-base-buffer ind)) (buffer-base-buffer base) (with-current-buffer ind (list (point) (point-min) (point-max) (buffer-string) (buffer-size))) (progn (with-current-buffer base (widen)) (with-current-buffer ind (list (point-min) (point-max))))))
 (let* ((base (get-buffer-create "b")) (ind (progn (with-current-buffer base (insert "hello world") (goto-char 9)) (make-indirect-buffer base "i")))) (with-current-buffer ind (goto-char 1) (insert "XY")) (list (with-current-buffer base (list (buffer-string) (point))) (with-current-buffer ind (point)) (progn (with-current-buffer base (goto-char 1) (insert "Z")) (with-current-buffer ind (list (buffer-string) (point)))) (progn (with-current-buffer ind (delete-region 1 5)) (with-current-buffer base (list (buffer-string) (point)))) (with-current-buffer base (goto-char (point-max)) (insert "!") (point)) (with-current-buffer ind (point))))
 (let* ((base (get-buffer-create "b")) (ind (progn (with-current-buffer base (insert "0123456789")) (make-indirect-buffer base "i")))) (with-current-buffer ind (narrow-to-region 3 6) (goto-char 4)) (with-current-buffer base (goto-char 8)) (list (with-current-buffer base (list (point) (point-min) (point-max))) (with-current-buffer ind (list (point) (point-min) (point-max) (buffer-string))) (progn (with-current-buffer base (goto-char 1) (insert "AB") (goto-char (point-max)) (insert "CD")) (with-current-buffer ind (list (point) (point-min) (point-max) (buffer-string)))) (progn (with-current-buffer base (delete-region 4 7)) (with-current-buffer ind (list (point) (point-min) (point-max) (buffer-string)))) (progn (with-current-buffer base (goto-char 4) (insert "ww")) (with-current-buffer ind (list (point) (point-min) (point-max) (buffer-string))))))
@@ -31,7 +32,7 @@ const CASES: &str = r###"
 (let* ((base (get-buffer-create "b")) (ind (progn (with-current-buffer base (insert "abcdef") (goto-char 6)) (make-indirect-buffer base "i"))) (m (with-current-buffer ind (copy-marker 4)))) (with-current-buffer ind (narrow-to-region 3 5) (goto-char 4)) (let ((inhibit-modification-hooks t)) (with-current-buffer base (goto-char 2)) (princ "XY" base) (prin1 'z m)) (list (with-current-buffer base (list (buffer-string) (point))) (with-current-buffer ind (list (point) (point-min) (point-max) (buffer-string))) (marker-position m)))
 (let ((base (get-buffer-create "b"))) (with-current-buffer base (set (make-local-variable 'buffer-backed-up) t) (set (make-local-variable 'buffer-display-count) 5) (set (make-local-variable 'buffer-file-name) "/tmp/x")) (let ((c (make-indirect-buffer base "c" t))) (with-current-buffer c (list buffer-backed-up buffer-display-count buffer-file-name (local-variable-p 'buffer-backed-up) (local-variable-p 'buffer-display-count)))))
 (let ((base (get-buffer-create "b"))) (with-current-buffer base (set (make-local-variable 'probe) (list 1)) (set (make-local-variable 'tab-width) 3)) (let ((c (make-indirect-buffer base "c" t))) (with-current-buffer c (setq probe 2 tab-width 5)) (list (buffer-local-value 'probe base) (buffer-local-value 'tab-width base) (buffer-local-value 'probe c) (buffer-local-value 'tab-width c) (progn (with-current-buffer base (kill-local-variable 'probe)) (local-variable-p 'probe c)))))
-"###;
+"#;
 
 #[test]
 fn indirect_buffers_match_pinned_gnu() {
@@ -45,7 +46,7 @@ fn indirect_buffers_match_pinned_gnu() {
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             let text = |codes: &str| codes.trim_matches(|c| c == '(' || c == ')').split_whitespace()
                 .filter_map(|n| n.parse::<u32>().ok().and_then(char::from_u32)).collect::<String>();

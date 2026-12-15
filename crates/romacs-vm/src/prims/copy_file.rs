@@ -1,4 +1,4 @@
-//! `copy-file' and the destination expansion and overwrite rules shared
+//! `copy-file` and the destination expansion and overwrite rules shared
 //! with renames, hard links and symbolic links.
 use super::{Fault, Leaf, Next, Step, Value};
 use super::file_error::errno;
@@ -9,11 +9,11 @@ use crate::host;
 use std::fs::{File, Metadata, Permissions};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
-/// fileio.c expand_cp_target (FILE, NEWNAME) for a primitive whose N
+/// fileio.c `expand_cp_target` (FILE, NEWNAME) for a primitive whose N
 /// arguments lead SAVED, FILE first and NEWNAME second, VALUE being the
 /// last step's result: FILE expanded, the name whose last component is
-/// taken (FILE's directory file name under DIRECTORY_FILE, as
-/// `rename-file' takes it, else FILE), that component when NEWNAME is a
+/// taken (FILE's directory file name under `DIRECTORY_FILE`, as
+/// `rename-file` takes it, else FILE), that component when NEWNAME is a
 /// directory name, else nil, and the target expanded. ME continues each
 /// step that calls Lisp; the expanded FILE and target, once both are known.
 pub(super) fn expand_target(cx: &mut Leaf<'_>, value: Value, saved: &[Value], n: usize, directory_file: bool, me: crate::prim::Then)
@@ -46,7 +46,7 @@ pub(super) fn expand_target(cx: &mut Leaf<'_>, value: Value, saved: &[Value], n:
     }
 }
 
-/// barf_or_query_if_file_exists for a NAME known to exist: nil signals,
+/// `barf_or_query_if_file_exists` for a NAME known to exist: nil signals,
 /// an integer asks, which a leaf cannot do; any other value replaces.
 pub(super) fn may_replace(cx: &mut Leaf<'_>, ok: Value, name: Value, operation: &str) -> std::result::Result<(), Fault> {
     if ok == Value::NIL {
@@ -58,7 +58,7 @@ pub(super) fn may_replace(cx: &mut Leaf<'_>, ok: Value, name: Value, operation: 
     Ok(())
 }
 
-/// fileio.c barf_or_query_if_file_exists refusing an existing NAME.
+/// fileio.c `barf_or_query_if_file_exists` refusing an existing NAME.
 pub(super) fn already_exists(cx: &mut Leaf<'_>, name: Value) -> Fault {
     let message = cx.string("File already exists");
     let data = cx.list(&[message, name]);
@@ -105,7 +105,7 @@ pub(super) fn copy_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> N
     if keep_time != Value::NIL {
         copy_times(cx, &output, &status, newname)?;
     }
-    cx.fileio_close_output(output).map_err(|e| errno(cx, "Write error", &[newname], &e))?;
+    Leaf::fileio_close_output(output).map_err(|e| errno(cx, "Write error", &[newname], &e))?;
     Ok(Step::Done(Value::NIL))
 }
 
@@ -196,8 +196,12 @@ mod copy_write_tests {
     /// byte, and on a pipe that took a prefix and then filled.
     #[test]
     fn a_copys_write_errs_as_write_all_does() {
-        let mut full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
-        assert_eq!(super::write_contents(&mut full, b"bytes").unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+        // macOS has no /dev/full.
+        #[cfg(target_os = "linux")]
+        {
+            let mut full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+            assert_eq!(super::write_contents(&mut full, b"bytes").unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+        }
         let (reader, writer) = rustix::pipe::pipe().unwrap();
         rustix::fs::fcntl_setfl(&writer, rustix::fs::OFlags::NONBLOCK).unwrap();
         let mut pipe = std::fs::File::from(writer);

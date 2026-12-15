@@ -1,6 +1,7 @@
 //! A top-level form's macro lookup and expansion, in place or as a
 //! request on the loading turn. Function bodies still compile in place.
-use super::{Form, Known, Primitive, Result, Value, Vm, expand};
+use crate::Known;
+use super::{Form, Primitive, Result, Value, Vm, expand};
 
 /// A top-level form's head, after looking up its macro and handling
 /// autoloads. A deferred call roots the expander before its arguments; a

@@ -93,7 +93,7 @@ fn source_scene_snapshot_and_external_mutation() {
     let mut vm = Vm::new();
     let empty = vm.display_snapshot(640, 480).expect("snapshot API");
     assert_eq!(empty.faces[0].family, "Liberation Mono");
-    assert_eq!(empty.faces[0].pixel_size, 20.0);
+    assert_eq!(empty.faces[0].pixel_size.to_bits(), 20.0_f32.to_bits());
     vm.eval_source(SCENE).expect("source scene");
     let s = vm.display_snapshot(640, 480).unwrap();
     assert_eq!(s.text.utf8, "Ωμέγα Hello\n");
@@ -130,7 +130,7 @@ fn one_window_frame_owns_buffer_independent_of_current_buffer() {
     );
 }
 
-/// xfaces.c face_at_buffer_position sorts the overlays covering each
+/// xfaces.c `face_at_buffer_position` sorts the overlays covering each
 /// position: A [1,8) with secondary priority 1 wins over C [3,9) at 7,
 /// though B [2,6), which A loses to, covers neither 7 nor C's end.
 #[test]

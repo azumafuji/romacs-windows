@@ -2,14 +2,34 @@
 //! `barf-if-buffer-read-only' (buffer.c:2465), which org and gnosis call on
 //! every insertion and edit, must answer as pinned GNU does.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 fn agree(source: &str) {
     let oracle = std::env::var("ROMACS_GNU_ORACLE").expect("pinned GNU oracle");
     let output = std::process::Command::new(&oracle).args(["-Q", "--batch", "--eval", &format!("(prin1 {source})")]).output().unwrap();
     assert!(output.status.success(), "{source}: {}", String::from_utf8_lossy(&output.stderr));
     let expected = String::from_utf8(output.stdout).unwrap();
-    let actual = Vm::new().eval_source(source).and_then(|v| v.display());
+    let actual = eval_display(&mut Vm::new(), source);
     assert_eq!(actual.as_deref(), Ok(expected.as_str()), "{source}");
+}
+
+#[test]
+fn insertion_properties_resolve_both_sides_then_advancing_overlays() {
+    agree(r#"
+        (with-temp-buffer
+          (insert "aξ")
+          (put-text-property 1 2 'foo 'left)
+          (put-text-property 2 3 'foo 'right)
+          (put-text-property 2 3 'front-sticky '(foo))
+          (let ((both (get-pos-property 2 'foo)))
+            (put-text-property 1 2 'rear-nonsticky '(foo))
+            (let ((front (get-pos-property 2 'foo)))
+              (put-text-property 2 3 'front-sticky nil)
+              (let ((neither (get-pos-property 2 'foo))
+                    (overlay (make-overlay 1 2 nil nil t)))
+                (overlay-put overlay 'foo 'cover)
+                (list both front neither (get-pos-property 2 'foo))))))
+    "#);
 }
 
 #[test]
@@ -75,8 +95,8 @@ fn get_char_property_and_overlay_through_a_window_sees_its_overlays() {
                        (car (get-char-property-and-overlay 5 'face (selected-window)))))))");
 }
 
-/// Foverlay_get is lookup_char_property: a `category' symbol supplies a
-/// missing property, and `char-property-alias-alist' an alternative.
+/// `Foverlay_get` is `lookup_char_property`: a `category` symbol supplies a
+/// missing property, and `char-property-alias-alist` an alternative.
 #[test]
 fn overlay_get_follows_category_and_aliases() {
     agree("(with-temp-buffer (insert \"abcdef\") \

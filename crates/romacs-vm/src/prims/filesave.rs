@@ -1,6 +1,6 @@
 //! GNU fileio.c save-side filesystem primitives. Native syscalls live behind
-//! Leaf; Lisp handlers return Step::Call so no evaluator runs inside a leaf.
-use super::*;
+//! Leaf; Lisp handlers return `Step::Call` so no evaluator runs inside a leaf.
+use super::{Fault, Leaf, Next, Step, Value};
 use super::copy_file::{already_exists, copy_staged, expand_target, may_replace};
 use super::file_error::errno;
 use super::filename::utf8_file_names;
@@ -12,9 +12,9 @@ fn as_file(cx: &mut Leaf<'_>, expanded: Value) -> std::result::Result<(std::path
     Ok((cx.file_name_path(expanded)?, expanded))
 }
 
-/// Fdirectory_file_name of EXPANDED for BODY whose own arguments are the
-/// first ARGS of SAVED: ALWAYS as in Fdelete_directory_internal, else only
-/// for a name ending in a slash as in fileio.c expand_and_dir_to_file. A
+/// `Fdirectory_file_name` of EXPANDED for BODY whose own arguments are the
+/// first ARGS of SAVED: ALWAYS as in `Fdelete_directory_internal`, else only
+/// for a name ending in a slash as in fileio.c `expand_and_dir_to_file`. A
 /// directory-file-name handler is called first; BODY then runs again on
 /// its value, which an extra entry in SAVED marks as final.
 fn dir_to_file(
@@ -48,7 +48,7 @@ fn dir_to_file(
 
 use super::fileio::{expanding, handler, metadata_missing};
 
-/// Fexpand_file_name (FILENAME, BVAR (current_buffer, directory)), as
+/// `Fexpand_file_name` (FILENAME, BVAR (`current_buffer`, directory)), as
 /// set-file-modes and set-file-times expand.
 fn expanding_in_buffer(cx: &mut Leaf<'_>, filename: Value, then: crate::prim::Then, saved: Vec<Value>) -> Next {
     let directory = cx.variable_or_nil("default-directory")?;
@@ -56,19 +56,19 @@ fn expanding_in_buffer(cx: &mut Leaf<'_>, filename: Value, then: crate::prim::Th
 }
 
 defsubr! { name = "make-directory-internal", gnu = "fileio.c", effect = Global,
-fn make_directory_internal(cx, directory: Value) -> Step {
+fn make_directory_internal(cx, directory: Value) -> Next {
     expanding(cx, directory, make_directory_expanded, vec![])
 }}
 fn make_directory_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next {
     let (path, expanded) = as_file(cx, expanded)?;
     // GNU dispatches make-directory handlers in the Lisp wrapper, not here.
     utf8_file_names(cx, "filesave")?;
-    cx.filesave_mkdir(&path).map_err(|e| errno(cx, "Creating directory", &[expanded], &e))?;
+    Leaf::filesave_mkdir(&path).map_err(|e| errno(cx, "Creating directory", &[expanded], &e))?;
     Ok(Step::Done(Value::NIL))
 }
 
 defsubr! { name = "delete-file", gnu = "fileio.c", effect = Global,
-fn delete_file(cx, filename: Value; optional trash: Value) -> Step {
+fn delete_file(cx, filename: Value; optional trash: Value) -> Next {
     expanding(cx, filename, delete_file_expanded, vec![trash])
 }}
 fn delete_file_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
@@ -78,7 +78,7 @@ fn delete_file_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> 
     // files.el unlinks the expanded name itself: "file/" is ENOTDIR.
     let (path, _) = as_file(cx, expanded)?;
     utf8_file_names(cx, "filesave")?;
-    match cx.filesave_unlink(&path) {
+    match Leaf::filesave_unlink(&path) {
         Ok(()) => (),
         Err(e) if e.raw_os_error() == Some(libc::ENOENT) => (),
         Err(e) => return Err(errno(cx, "Removing old name", &[expanded], &e)),
@@ -87,21 +87,21 @@ fn delete_file_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> 
 }
 
 defsubr! { name = "file-writable-p", gnu = "fileio.c:3040", effect = Global,
-fn file_writable_p(cx, filename: Value) -> Step {
+fn file_writable_p(cx, filename: Value) -> Next {
     expanding(cx, filename, file_writable_expanded, vec![])
 }}
 fn file_writable_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next {
     let (path, expanded) = as_file(cx, expanded)?;
     if let Some(call) = handler(cx, expanded, "file-writable-p", vec![expanded])? { return call; }
     utf8_file_names(cx, "filesave")?;
-    let writable = match cx.filesave_access(path.as_os_str(), libc::W_OK) {
+    let writable = match Leaf::filesave_access(path.as_os_str(), libc::W_OK) {
         Ok(()) => true,
         Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
             use std::os::unix::ffi::OsStrExt;
             let bytes = path.as_os_str().as_bytes();
             let slash = bytes.iter().rposition(|&b| b == b'/').unwrap_or(0);
             let dir = std::ffi::OsStr::from_bytes(&bytes[..=slash]);
-            cx.filesave_access(dir, libc::W_OK | libc::X_OK).is_ok()
+            Leaf::filesave_access(dir, libc::W_OK | libc::X_OK).is_ok()
         }
         Err(_) => false,
     };
@@ -109,7 +109,7 @@ fn file_writable_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Ne
 }
 
 defsubr! { name = "file-modes", gnu = "fileio.c:3644", effect = Global,
-fn file_modes(cx, filename: Value; optional flag: Value) -> Step {
+fn file_modes(cx, filename: Value; optional flag: Value) -> Next {
     expanding(cx, filename, file_modes_expanded, vec![flag])
 }}
 fn file_modes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
@@ -119,7 +119,7 @@ fn file_modes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> N
     utf8_file_names(cx, "filesave")?;
     let meta = if flag == Value::NIL { host::metadata(&path) } else { host::symlink_metadata(&path) };
     let value = match meta {
-        Ok(meta) => Value::integer(i64::from(meta.mode() & 0o7777)).map_err(Fault::Error)?,
+        Ok(meta) => Value::integer(meta.mode() & 0o7777).map_err(Fault::Error)?,
         Err(e) if metadata_missing(&e) => Value::NIL,
         Err(e) => return Err(errno(cx, "Getting attributes", &[expanded], &e)),
     };
@@ -127,7 +127,7 @@ fn file_modes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> N
 }
 
 defsubr! { name = "set-file-modes", gnu = "fileio.c:3666", effect = Global,
-fn set_file_modes(cx, filename: Value, mode: Value; optional flag: Value) -> Step {
+fn set_file_modes(cx, filename: Value, mode: Value; optional flag: Value) -> Next {
     mode.integer_value().ok_or_else(|| Fault::Wrong("fixnump", mode))?;
     expanding_in_buffer(cx, filename, set_file_modes_expanded, vec![mode, flag])
 }}
@@ -137,7 +137,7 @@ fn set_file_modes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) 
     let (path, expanded) = as_file(cx, expanded)?;
     if let Some(call) = handler(cx, expanded, "set-file-modes", vec![expanded, mode, flag])? { return call; }
     utf8_file_names(cx, "filesave")?;
-    cx.filesave_chmod(&path, (bits & 0o7777) as u32, flag != Value::NIL)
+    Leaf::filesave_chmod(&path, crate::repr::low_word(bits.cast_unsigned()) & 0o7777, flag != Value::NIL)
         .map_err(|e| errno(cx, "Doing chmod", &[expanded], &e))?;
     Ok(Step::Done(Value::NIL))
 }
@@ -146,23 +146,22 @@ fn set_file_modes_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) 
 // newly created files, the complement of the process umask.  GNU keeps the
 // mask in realmask; Romacs reads the process's own ([`umask`]).
 defsubr! { name = "default-file-modes", gnu = "fileio.c:3730", effect = Reads,
-fn default_file_modes(cx) {
-    let _ = cx;
-    Value::integer(i64::from(!umask()? & 0o777)).map_err(Fault::Error)
+fn default_file_modes(_cx) {
+    Value::integer(!umask()? & 0o777).map_err(Fault::Error)
 }}
 defsubr! { name = "set-default-file-modes", gnu = "fileio.c:3700", effect = Global,
-fn set_default_file_modes(cx, mode: Value) {
+fn set_default_file_modes(_cx, mode: Value) {
     let mode = mode.integer_value().ok_or_else(|| Fault::Wrong("fixnump", mode))?;
-    cx.filesave_set_umask(!(mode as u32) & 0o777);
+    Leaf::filesave_set_umask(!crate::repr::low_word(mode.cast_unsigned()) & 0o777);
     Ok(Value::NIL)
 }}
 
 defsubr! { name = "rename-file", gnu = "fileio.c:2724", effect = Global,
-fn rename_file(cx, file: Value, newname: Value; optional overwrite: Value) -> Step {
+fn rename_file(cx, file: Value, newname: Value; optional overwrite: Value) -> Next {
     expanding(cx, file, rename_staged, vec![file, newname, overwrite])
 }}
 
-/// FILE expanded, then expand_cp_target (Fdirectory_file_name (FILE),
+/// FILE expanded, then `expand_cp_target` (`Fdirectory_file_name` (FILE),
 /// NEWNAME), then the rename.
 fn rename_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     let (source_value, target_value) = match expand_target(cx, value, saved, 3, true, rename_staged)? {
@@ -178,7 +177,7 @@ fn rename_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     if overwrite.integer_value().is_some() {
         // GNU can prompt after EEXIST. The leaf must never prompt or replace
         // without confirmation; allow the non-colliding atomic operation.
-        match cx.filesave_rename(&source, &target, false) {
+        match Leaf::filesave_rename(&source, &target, false) {
             Ok(()) => return Ok(Step::Done(Value::NIL)),
             Err(e) if e.raw_os_error() == Some(libc::EEXIST) => return Err(Fault::unsupported("rename-file interactive overwrite confirmation")),
             // fileio.c:2809: past the no-replace rename, a non-nil
@@ -187,7 +186,7 @@ fn rename_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
             Err(e) => return Err(errno(cx, "Renaming", &[source_value, target_value], &e)),
         }
     }
-    match cx.filesave_rename(&source, &target, overwrite != Value::NIL) {
+    match Leaf::filesave_rename(&source, &target, overwrite != Value::NIL) {
         Ok(()) => Ok(Step::Done(Value::NIL)),
         Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
             let ok = if overwrite == Value::NIL { Value::NIL } else { Value::TRUE };
@@ -199,7 +198,7 @@ fn rename_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     }
 }
 
-/// fileio.c:2814-2847, Frename_file once the rename failed with EXDEV: FILE
+/// fileio.c:2814-2847, `Frename_file` once the rename failed with EXDEV: FILE
 /// is copied to NEWNAME as what it is (a directory with `copy-directory`, a
 /// regular file with `copy-file` keeping its times, owner and modes, a
 /// symbolic link as a new link to the same target), then deleted, never
@@ -213,11 +212,10 @@ fn across_devices(cx: &mut Leaf<'_>, file: Value, newname: Value, ok: Value, sou
     let directory_name = cx.string_bytes(file)?.last() == Some(&b'/');
     let kind = if directory_name { "directory" } else {
         let meta = host::symlink_metadata(source).map_err(|e| errno(cx, "Renaming", &[file, newname], &e))?;
-        match meta.mode() & libc::S_IFMT {
-            libc::S_IFDIR => "directory",
-            libc::S_IFREG => "file",
-            libc::S_IFLNK => "symlink",
-            _ => return Err(errno(cx, "Renaming", &[file, newname], &exdev())),
+        let kind = meta.file_type();
+        if std::fs::FileType::is_dir(&kind) { "directory" } else if std::fs::FileType::is_file(&kind) { "file" }
+        else if std::fs::FileType::is_symlink(&kind) { "symlink" } else {
+            return Err(errno(cx, "Renaming", &[file, newname], &exdev()));
         }
     };
     let link = if kind == "symlink" {
@@ -239,16 +237,12 @@ fn across_devices(cx: &mut Leaf<'_>, file: Value, newname: Value, ok: Value, sou
         cx,
         "romacs--rename-across-devices",
         source,
-        across_devices_closure,
+        |_, f, saved| Ok(Step::Call { f, args: saved.to_vec(), then: super::RETURN_NIL, saved: vec![] }),
         vec![copy, symlink, file, newname, ok, kind, link],
     )
 }
 
-fn across_devices_closure(_: &mut Leaf<'_>, closure: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: closure, args: saved.to_vec(), then: renamed, saved: vec![] })
-}
-
-fn renamed(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next { Ok(Step::Done(Value::NIL)) }
+const TEMP_LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
 defsubr! { name = "make-temp-name", gnu = "fileio.c:830", effect = Global,
 fn make_temp_name(cx, prefix: Value) {
@@ -259,18 +253,17 @@ fn make_temp_name(cx, prefix: Value) {
     // GNU GT_NOCREATE neither expands PREFIX nor dispatches name handlers.
     // Randomness is read from the kernel without creating any path.
     let mut random = host::random_source().map_err(|e| errno(cx, "Creating file name with prefix", &[prefix], &e))?;
-    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    for _ in 0..238328 {
+    for _ in 0..238_328 {
         let mut suffix = Vec::with_capacity(6);
         while suffix.len() < 6 {
             let mut byte = [0];
             random.read_exact(&mut byte).map_err(|e| errno(cx, "Creating file name with prefix", &[prefix], &e))?;
-            if byte[0] < 248 { suffix.push(ALPHABET[usize::from(byte[0] % 62)]); }
+            if byte[0] < 248 { suffix.push(TEMP_LETTERS[usize::from(byte[0] % 62)]); }
         }
         let mut candidate = text.as_bytes().to_vec(); candidate.extend(suffix);
         let path = std::str::from_utf8(&candidate).expect("UTF-8 prefix plus ASCII suffix");
         match host::symlink_metadata(path) {
-            Ok(_) => continue,
+            Ok(_) => {}
             Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
                 return Ok(cx.make_string(candidate, !text.is_ascii()));
             }
@@ -280,36 +273,31 @@ fn make_temp_name(cx, prefix: Value) {
     Err(errno(cx, "Creating file name with prefix", &[prefix], &std::io::Error::from_raw_os_error(libc::EEXIST)))
 }}
 
-/// fileio.c check_file_access: expand, dispatch a handler, then faccessat.
-/// The access mode, saved as a fixnum, names the operation.
-fn check_file_access(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
-    let mode = saved[0].integer_value().expect("access mode") as i32;
-    let operation = match mode {
-        libc::F_OK => "file-exists-p",
-        libc::X_OK => "file-executable-p",
-        _ => "file-readable-p",
-    };
+/// fileio.c `check_file_access`: expand, dispatch a handler, then faccessat.
+fn check_file_access(cx: &mut Leaf<'_>, expanded: Value, mode: i32, operation: &str) -> Next {
     let (path, expanded) = as_file(cx, expanded)?;
     if let Some(call) = handler(cx, expanded, operation, vec![expanded])? { return call; }
     utf8_file_names(cx, "filesave")?;
-    Ok(Step::Done(if cx.filesave_access(path.as_os_str(), mode).is_ok() { Value::TRUE } else { Value::NIL }))
-}
-
-fn access(cx: &mut Leaf<'_>, filename: Value, mode: i32) -> Next {
-    expanding(cx, filename, check_file_access, vec![Value::integer(mode.into()).unwrap()])
+    Ok(Step::Done(Value::from_bool(Leaf::filesave_access(path.as_os_str(), mode).is_ok())))
 }
 
 defsubr! { name = "file-exists-p", gnu = "fileio.c:3010", effect = Global,
-fn file_exists_p(cx, filename: Value) -> Step { access(cx, filename, libc::F_OK) }}
+fn file_exists_p(cx, filename: Value) -> Next {
+    expanding(cx, filename, |cx, name, _| check_file_access(cx, name, libc::F_OK, "file-exists-p"), vec![])
+}}
 
 defsubr! { name = "file-executable-p", gnu = "fileio.c:3022", effect = Global,
-fn file_executable_p(cx, filename: Value) -> Step { access(cx, filename, libc::X_OK) }}
+fn file_executable_p(cx, filename: Value) -> Next {
+    expanding(cx, filename, |cx, name, _| check_file_access(cx, name, libc::X_OK, "file-executable-p"), vec![])
+}}
 
 defsubr! { name = "file-readable-p", gnu = "fileio.c:3032", effect = Global,
-fn file_readable_p(cx, filename: Value) -> Step { access(cx, filename, libc::R_OK) }}
+fn file_readable_p(cx, filename: Value) -> Next {
+    expanding(cx, filename, |cx, name, _| check_file_access(cx, name, libc::R_OK, "file-readable-p"), vec![])
+}}
 
 defsubr! { name = "file-regular-p", gnu = "fileio.c:3359", effect = Global,
-fn file_regular_p(cx, filename: Value) -> Step {
+fn file_regular_p(cx, filename: Value) -> Next {
     expanding(cx, filename, file_regular_expanded, vec![])
 }}
 fn file_regular_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
@@ -321,7 +309,7 @@ fn file_regular_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) ->
 }
 
 defsubr! { name = "file-directory-p", gnu = "fileio.c:3185", effect = Global,
-fn file_directory_p(cx, filename: Value) -> Step {
+fn file_directory_p(cx, filename: Value) -> Next {
     expanding(cx, filename, file_directory_expanded, vec![])
 }}
 fn file_directory_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
@@ -332,15 +320,14 @@ fn file_directory_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) 
     Ok(Step::Done(if host::probe(host::Probe::IsDir, &path) { Value::TRUE } else { Value::NIL }))
 }
 
-/// gnulib gen_tempname's six random filename characters, from the
+/// gnulib `gen_tempname`'s six random filename characters, from the
 /// kernel's entropy as gnulib draws them (getrandom), read through the host
 /// boundary.
 fn temp_name_letters() -> std::io::Result<String> {
-    const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     let mut bytes = [0u8; 8];
     host::random_source()?.read_exact(&mut bytes)?;
     let mut bits = u64::from_le_bytes(bytes);
-    Ok((0..6).map(|_| { let c = LETTERS[(bits % 62) as usize]; bits /= 62; c as char }).collect())
+    Ok((0..6).map(|_| { let c = TEMP_LETTERS[(bits % 62) as usize]; bits /= 62; c as char }).collect())
 }
 
 // Fmake_temp_file_internal: PREFIX, six random characters, SUFFIX, created
@@ -348,7 +335,7 @@ fn temp_name_letters() -> std::io::Result<String> {
 // for DIR-FLAG 0, only a name that does not exist. TEXT, when non-empty,
 // is written by `write-region'.
 defsubr! { name = "make-temp-file-internal", gnu = "fileio.c:767", effect = Global,
-fn make_temp_file_internal(cx, prefix: Value, dir_flag: Value, suffix: Value, text: Value) -> Step {
+fn make_temp_file_internal(cx, prefix: Value, dir_flag: Value, suffix: Value, text: Value) -> Next {
     use std::os::unix::fs::OpenOptionsExt;
     let (head, tail) = (cx.string_text(prefix)?, cx.string_text(suffix)?);
     utf8_file_names(cx, "filesave")?;
@@ -370,7 +357,7 @@ fn make_temp_file_internal(cx, prefix: Value, dir_flag: Value, suffix: Value, te
         attempt += 1;
         match made {
             Ok(()) => break path,
-            Err(e) if e.raw_os_error() == Some(libc::EEXIST) && attempt < 238328 => continue,
+            Err(e) if e.raw_os_error() == Some(libc::EEXIST) && attempt < 238_328 => {}
             Err(e) => return Err(errno(cx, operation, &[prefix], &e)),
         }
     };
@@ -378,24 +365,21 @@ fn make_temp_file_internal(cx, prefix: Value, dir_flag: Value, suffix: Value, te
     let file = cx.make_string(path.into_bytes(), multibyte);
     if cx.string_view(text).is_ok_and(|view| !view.bytes().is_empty()) {
         let write = cx.intern("write-region");
-        return Ok(Step::Call { f: write, args: vec![text, Value::NIL, file], then: temp_file_written, saved: vec![file] });
+        return Ok(Step::Call { f: write, args: vec![text, Value::NIL, file], then: super::RETURN_SAVED, saved: vec![file] });
     }
     Ok(Step::Done(file))
 }}
-fn temp_file_written(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Done(saved[0]))
-}
 
 // Fdelete_file_internal: unlink the expanded FILENAME; a missing file is
 // not an error. files.el's `delete-file' handles handlers and trash.
 defsubr! { name = "delete-file-internal", gnu = "fileio.c:2602", effect = Global,
-fn delete_file_internal(cx, filename: Value) -> Step {
+fn delete_file_internal(cx, filename: Value) -> Next {
     expanding(cx, filename, delete_file_internal_expanded, vec![])
 }}
 fn delete_file_internal_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]) -> Next {
     let (path, expanded) = as_file(cx, expanded)?;
     utf8_file_names(cx, "filesave")?;
-    match cx.filesave_unlink(&path) {
+    match Leaf::filesave_unlink(&path) {
         Err(e) if e.raw_os_error() != Some(libc::ENOENT) => Err(errno(cx, "Removing old name", &[expanded], &e)),
         _ => Ok(Step::Done(Value::NIL)),
     }
@@ -404,7 +388,7 @@ fn delete_file_internal_expanded(cx: &mut Leaf<'_>, expanded: Value, _: &[Value]
 // Fdelete_directory_internal: rmdir the directory file name of the
 // expansion, which a directory-file-name handler may map elsewhere.
 defsubr! { name = "delete-directory-internal", gnu = "fileio.c:2583", effect = Global,
-fn delete_directory_internal(cx, directory: Value) -> Step {
+fn delete_directory_internal(cx, directory: Value) -> Next {
     expanding(cx, directory, delete_directory_expanded, vec![])
 }}
 fn delete_directory_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
@@ -415,20 +399,20 @@ fn delete_directory_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]
 }
 
 /// Create a name with CREATE; over an existing PATH, unlink it and try
-/// once more when OK allows (Fadd_name_to_file, Fmake_symbolic_link).
+/// once more when OK allows (`Fadd_name_to_file`, `Fmake_symbolic_link`).
 fn create_name(
     cx: &mut Leaf<'_>,
-    create: impl Fn(&mut Leaf<'_>) -> std::io::Result<()>,
+    create: impl Fn() -> std::io::Result<()>,
     path: &std::path::Path,
     name: Value,
     ok: Value,
     operation: &str,
 ) -> std::result::Result<std::io::Result<()>, Fault> {
-    match create(cx) {
+    match create() {
         Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {
             may_replace(cx, ok, name, operation)?;
-            let _ = cx.filesave_unlink(path);
-            Ok(create(cx))
+            let _ = Leaf::filesave_unlink(path);
+            Ok(create())
         }
         result => Ok(result),
     }
@@ -445,12 +429,12 @@ pub(super) fn umask() -> std::result::Result<u32, Fault> {
 // and time rules follow; extended ACLs are refused, not dropped.
 defsubr! { name = "copy-file", gnu = "fileio.c:2252", effect = Global,
 fn copy_file(cx, file: Value, newname: Value; optional ok_if_already_exists: Value, keep_time: Value,
-             preserve_uid_gid: Value, preserve_permissions: Value) -> Step {
+             preserve_uid_gid: Value, preserve_permissions: Value) -> Next {
     expanding(cx, file, copy_staged, vec![file, newname, ok_if_already_exists, keep_time, preserve_uid_gid, preserve_permissions])
 }}
 
 defsubr! { name = "add-name-to-file", gnu = "fileio.c:2851", effect = Global,
-fn add_name_to_file(cx, file: Value, newname: Value; optional ok_if_already_exists: Value) -> Step {
+fn add_name_to_file(cx, file: Value, newname: Value; optional ok_if_already_exists: Value) -> Next {
     expanding(cx, file, add_name_staged, vec![file, newname, ok_if_already_exists])
 }}
 
@@ -465,7 +449,7 @@ fn add_name_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     if let Some(call) = handler(cx, file, "add-name-to-file", args.clone())? { return call; }
     if let Some(call) = handler(cx, newname, "add-name-to-file", args)? { return call; }
     utf8_file_names(cx, "filesave")?;
-    create_name(cx, |_| host::hard_link(&source, &target), &target, newname, ok_if_already_exists, "add-name-to-file")?
+    create_name(cx, || host::hard_link(&source, &target), &target, newname, ok_if_already_exists, "add-name-to-file")?
         .map_err(|e| errno(cx, "Adding new name", &[file, newname], &e))?;
     Ok(Step::Done(Value::NIL))
 }
@@ -473,7 +457,7 @@ fn add_name_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
 // Fmake_symbolic_link: TARGET is stored literally; only an integer
 // OK-IF-ALREADY-EXISTS expands its leading `~' or strips its leading `/:'.
 defsubr! { name = "make-symbolic-link", gnu = "fileio.c:2907", effect = Global,
-fn make_symbolic_link(cx, target: Value, linkname: Value; optional ok_if_already_exists: Value) -> Step {
+fn make_symbolic_link(cx, target: Value, linkname: Value; optional ok_if_already_exists: Value) -> Next {
     let bytes = cx.string_bytes(target)?;
     let args = vec![target, linkname, ok_if_already_exists];
     if ok_if_already_exists.integer_value().is_none() {
@@ -489,7 +473,7 @@ fn make_symbolic_link(cx, target: Value, linkname: Value; optional ok_if_already
     }
 }}
 
-/// TARGET as stored, then expand_cp_target (TARGET, LINKNAME).
+/// TARGET as stored, then `expand_cp_target` (TARGET, LINKNAME).
 fn link_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     let (target, linkname) = match expand_target(cx, value, saved, 3, false, link_staged)? {
         Ok(names) => names,
@@ -505,7 +489,7 @@ fn link_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
         return Err(Fault::Wrong("filenamep", target));
     }
     let literal = cx.file_name_path(target)?;
-    create_name(cx, |_| host::symlink(&literal, &link), &link, linkname, ok_if_already_exists, "make-symbolic-link")?
+    create_name(cx, || host::symlink(&literal, &link), &link, linkname, ok_if_already_exists, "make-symbolic-link")?
         .map_err(|e| errno(cx, "Making symbolic link", &[target, linkname], &e))?;
     Ok(Step::Done(Value::NIL))
 }
@@ -513,7 +497,7 @@ fn link_staged(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
 // Fset_file_times: both times to TIMESTAMP, or now when it is nil; any
 // non-nil FLAG sets a symbolic link's own times. Returns t.
 defsubr! { name = "set-file-times", gnu = "fileio.c:3741", effect = Global,
-fn set_file_times(cx, filename: Value; optional timestamp: Value, flag: Value) -> Step {
+fn set_file_times(cx, filename: Value; optional timestamp: Value, flag: Value) -> Next {
     if timestamp != Value::NIL { super::time::timespec(cx, timestamp)?; }
     expanding_in_buffer(cx, filename, set_file_times_expanded, vec![timestamp, flag])
 }}
@@ -523,7 +507,7 @@ fn set_file_times_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) 
     let (path, expanded) = as_file(cx, expanded)?;
     if let Some(call) = handler(cx, expanded, "set-file-times", vec![expanded, timestamp, flag])? { return call; }
     utf8_file_names(cx, "filesave")?;
-    cx.filesave_utimens(&path, time, flag != Value::NIL)
+    Leaf::filesave_utimens(&path, time, flag != Value::NIL)
         .map_err(|e| errno(cx, "Setting file times", &[expanded], &e))?;
     Ok(Step::Done(Value::TRUE))
 }
@@ -531,7 +515,7 @@ fn set_file_times_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) 
 // Faccess_file: the expanded FILENAME must be readable; else the error,
 // STRING its operation, names FILENAME as given.
 defsubr! { name = "access-file", gnu = "fileio.c:3078", effect = Global,
-fn access_file(cx, filename: Value, string: Value) -> Step {
+fn access_file(cx, filename: Value, string: Value) -> Next {
     cx.string_view(filename)?;
     expanding(cx, filename, access_expanded, vec![filename, string])
 }}
@@ -541,7 +525,7 @@ fn access_expanded(cx: &mut Leaf<'_>, absname: Value, saved: &[Value]) -> Next {
     if let Some(call) = handler(cx, absname, "access-file", vec![absname, string])? { return call; }
     utf8_file_names(cx, "filesave")?;
     let path = cx.file_name_path(absname)?;
-    cx.filesave_access(path.as_os_str(), libc::R_OK).map_err(|e| errno(cx, &operation, &[filename], &e))?;
+    Leaf::filesave_access(path.as_os_str(), libc::R_OK).map_err(|e| errno(cx, &operation, &[filename], &e))?;
     Ok(Step::Done(Value::NIL))
 }
 
@@ -549,7 +533,7 @@ fn access_expanded(cx: &mut Leaf<'_>, absname: Value, saved: &[Value]) -> Next {
 // either's handler; nil when FILE1 is missing, t when FILE2 is, else
 // whether FILE1's modification time is later.
 defsubr! { name = "file-newer-than-file-p", gnu = "fileio.c:3793", effect = Global,
-fn file_newer_than_file_p(cx, file1: Value, file2: Value) -> Step {
+fn file_newer_than_file_p(cx, file1: Value, file2: Value) -> Next {
     cx.string_view(file1)?;
     cx.string_view(file2)?;
     expanding(cx, file1, newer_staged, vec![file1, file2])
@@ -620,42 +604,65 @@ fn acl_entries(value: &[u8]) -> Option<Vec<AclEntry>> {
     Some(body.chunks(8).map(|e| (u16::from_le_bytes([e[0], e[1]]), u16::from_le_bytes([e[2], e[3]]), u32::from_le_bytes([e[4], e[5], e[6], e[7]]))).collect())
 }
 
-/// acl_from_mode: the ACL a file without an attribute has.
+/// `acl_from_mode`: the ACL a file without an attribute has.
 fn acl_from_mode(mode: u32) -> Vec<AclEntry> {
     let bits = |shift: u32| ((mode >> shift) & 7) as u16;
     vec![(ACL_USER_OBJ, bits(6), ACL_UNDEFINED_ID), (ACL_GROUP_OBJ, bits(3), ACL_UNDEFINED_ID), (ACL_OTHER, bits(0), ACL_UNDEFINED_ID)]
 }
 
-fn acl_perms(perm: u16) -> String {
-    [(4, 'r'), (2, 'w'), (1, 'x')].iter().map(|&(bit, c)| if perm & bit != 0 { c } else { '-' }).collect()
+fn acl_perms(text: &mut String, perm: u16) {
+    for (bit, c) in [(4, 'r'), (2, 'w'), (1, 'x')] {
+        text.push(if perm & bit == 0 { '-' } else { c });
+    }
 }
 
-/// acl_to_text: one line per entry, a named user or group by its name when
-/// it has one, and the rights a mask withholds noted as `#effective'.
+/// `acl_to_text`: one line per entry, a named user or group by its name when
+/// it has one, and the rights a mask withholds noted as `#effective`.
 /// NAMES gives a user's (`true`) or group's name by its id.
 fn acl_text(entries: &[AclEntry], names: impl Fn(bool, u32) -> Option<String>) -> String {
     let mask = entries.iter().find(|e| e.0 == ACL_MASK).map(|e| e.1);
     let mut text = String::new();
     for &(tag, perm, id) in entries {
-        let name = |user| names(user, id).unwrap_or_else(|| id.to_string());
-        let qualified = match tag {
-            ACL_USER_OBJ => "user:".to_owned(),
-            ACL_USER => format!("user:{}", name(true)),
-            ACL_GROUP_OBJ => "group:".to_owned(),
-            ACL_GROUP => format!("group:{}", name(false)),
-            ACL_MASK => "mask:".to_owned(),
-            _ => "other:".to_owned(),
-        };
-        text.push_str(&format!("{qualified}:{}", acl_perms(perm)));
+        text.push_str(match tag {
+            ACL_USER_OBJ | ACL_USER => "user:",
+            ACL_GROUP_OBJ | ACL_GROUP => "group:",
+            ACL_MASK => "mask:",
+            _ => "other:",
+        });
+        if matches!(tag, ACL_USER | ACL_GROUP) {
+            text.push_str(&names(tag == ACL_USER, id).unwrap_or_else(|| id.to_string()));
+        }
+        text.push(':');
+        acl_perms(&mut text, perm);
         if let Some(mask) = mask.filter(|_| matches!(tag, ACL_USER | ACL_GROUP_OBJ | ACL_GROUP)) && perm & !mask != 0 {
-            text.push_str(&format!("\t#effective:{}", acl_perms(perm & mask)));
+            text.push_str("\t#effective:");
+            acl_perms(&mut text, perm & mask);
         }
         text.push('\n');
     }
     text
 }
 
-/// acl_from_text: entries separated by commas or newlines, `#' comments,
+#[test]
+fn acl_text_preserves_numeric_ids_and_masked_permissions() {
+    let entries = [
+        (ACL_USER_OBJ, 7, ACL_UNDEFINED_ID),
+        (ACL_USER, 7, 42),
+        (ACL_GROUP_OBJ, 6, ACL_UNDEFINED_ID),
+        (ACL_GROUP, 4, 17),
+        (ACL_MASK, 4, ACL_UNDEFINED_ID),
+        (ACL_OTHER, 0, ACL_UNDEFINED_ID),
+    ];
+    let text = acl_text(&entries, |user, id| (user && id == 42).then(|| "alice".to_owned()));
+    assert_eq!(text, concat!(
+        "user::rwx\nuser:alice:rwx\t#effective:r--\n",
+        "group::rw-\t#effective:r--\ngroup:17:r--\nmask::r--\nother::---\n",
+    ));
+    let parsed = acl_parse(&text, |user, name| (user && name == "alice").then_some(42));
+    assert_eq!(parsed.as_deref(), Some(entries.as_slice()));
+}
+
+/// `acl_from_text`: entries separated by commas or newlines, `#` comments,
 /// long or one-letter tags, a user or group by name or number. None is
 /// EINVAL. The entries come back in the order the kernel requires.
 /// IDS gives a user's (`true`) or group's id by its name.
@@ -692,7 +699,7 @@ fn acl_parse(text: &str, ids: impl Fn(bool, &str) -> Option<u32>) -> Option<Vec<
 }
 
 defsubr! { name = "file-acl", gnu = "fileio.c:3534", effect = Global,
-fn file_acl(cx, filename: Value) -> Step {
+fn file_acl(cx, filename: Value) -> Next {
     expanding(cx, filename, acl_expanded, vec![])
 }}
 fn acl_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
@@ -705,9 +712,9 @@ fn acl_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
         Ok(Some(value)) => acl_entries(&value),
         Ok(None) => match host::metadata(&path) {
             Ok(meta) => { use std::os::unix::fs::MetadataExt; Some(acl_from_mode(meta.mode())) }
-            Err(e) => return acl_errno(cx, "Getting ACLs", absname, e),
+            Err(e) => return acl_errno(cx, "Getting ACLs", absname, &e),
         },
-        Err(e) => return acl_errno(cx, "Getting ACLs", absname, e),
+        Err(e) => return acl_errno(cx, "Getting ACLs", absname, &e),
     };
     let Some(entries) = entries else { return Ok(Step::Done(Value::NIL)) };
     // The names come from NSS, which can wait on sssd or LDAP.
@@ -718,17 +725,17 @@ fn acl_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
     Ok(Step::Done(cx.string(&text)))
 }
 
-/// An ACL call's error: nil when the file is missing or acl_errno_valid
+/// An ACL call's error: nil when the file is missing or `acl_errno_valid`
 /// rejects it (gnulib: EBUSY, EINVAL, ENOSYS, ENOTSUP), else signalled.
-fn acl_errno(cx: &mut Leaf<'_>, operation: &str, absname: Value, e: std::io::Error) -> Next {
+fn acl_errno(cx: &mut Leaf<'_>, operation: &str, absname: Value, e: &std::io::Error) -> Next {
     match e.raw_os_error() {
         Some(libc::ENOENT | libc::ENOTDIR | libc::EBUSY | libc::EINVAL | libc::ENOSYS | libc::ENOTSUP) => Ok(Step::Done(Value::NIL)),
-        _ => Err(errno(cx, operation, &[absname], &e)),
+        _ => Err(errno(cx, operation, &[absname], e)),
     }
 }
 
 defsubr! { name = "set-file-acl", gnu = "fileio.c:3580", effect = Global,
-fn set_file_acl(cx, filename: Value, acl_string: Value) -> Step {
+fn set_file_acl(cx, filename: Value, acl_string: Value) -> Next {
     expanding_in_buffer(cx, filename, set_acl_expanded, vec![acl_string])
 }}
 fn set_acl_expanded(cx: &mut Leaf<'_>, absname: Value, saved: &[Value]) -> Next {
@@ -757,7 +764,7 @@ fn set_acl_expanded(cx: &mut Leaf<'_>, absname: Value, saved: &[Value]) -> Next 
 // Pinned GNU has no libselinux: a context is (nil nil nil nil) and setting
 // one does nothing, once a handler had its chance.
 defsubr! { name = "file-selinux-context", gnu = "fileio.c:3392", effect = Global,
-fn file_selinux_context(cx, filename: Value) -> Step {
+fn file_selinux_context(cx, filename: Value) -> Next {
     expanding(cx, filename, context_expanded, vec![])
 }}
 fn context_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next {
@@ -769,7 +776,7 @@ fn context_expanded(cx: &mut Leaf<'_>, expanded: Value, saved: &[Value]) -> Next
 }
 
 defsubr! { name = "set-file-selinux-context", gnu = "fileio.c:3446", effect = Global,
-fn set_file_selinux_context(cx, filename: Value, context: Value) -> Step {
+fn set_file_selinux_context(cx, filename: Value, context: Value) -> Next {
     expanding_in_buffer(cx, filename, set_context_expanded, vec![context])
 }}
 fn set_context_expanded(cx: &mut Leaf<'_>, absname: Value, saved: &[Value]) -> Next {

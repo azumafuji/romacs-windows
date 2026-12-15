@@ -9,7 +9,7 @@ fn text(vm: &mut Vm, source: &str) -> String {
 
 fn rejects_definition(vm: &Vm) {
     let target = vm.slots[vm.names["in-g"]].function;
-    let function = vm.closures[target.payload() as usize].function;
+    let function = vm.closures[target.payload()].function;
     assert!(
         inline_body(vm, function).is_none(),
         "ineligible body admitted"

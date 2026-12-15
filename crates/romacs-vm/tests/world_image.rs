@@ -6,13 +6,20 @@
 //! any of it. Failed builds are recorded and retried with a backoff,
 //! refusals kept until their inputs change or a reset, and concurrent
 //! launches share one builder.
+//!
+//! Linux's: world images map at a fixed address and key on ELF, and the
+//! arena refuses them elsewhere (src/world/arena.rs).
+#![cfg(target_os = "linux")]
 use romacs_vm::Vm;
 use romacs_vm::world::arena::{self, Arena};
 use romacs_vm::world::store::{Launch, World};
 use serde_json::json;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+include!("support/eval.rs");
+include!("support/hex.rs");
 
 
 #[global_allocator]
@@ -36,7 +43,7 @@ const TAKEN: &str = "an_image_whose_range_was_taken_before_the_process_started_i
 const HEAP: &str = "a_restored_process_allocates_from_the_system_and_an_arena_returns_a_freed_peak";
 
 /// Before the runtime's first allocation, so before the arena reserves its
-/// window: a page mapped at the address ROMACS_WORLD_IMAGE_TEST_PREMAP
+/// window: a page mapped at the address `ROMACS_WORLD_IMAGE_TEST_PREMAP`
 /// names (hexadecimal), as a library's or the loader's own mapping would be.
 /// libc only, allocating nothing: no Rust runtime or allocator exists yet.
 #[used]
@@ -55,7 +62,8 @@ extern "C" fn premap() {
     }
     // UNSAFE(parsing as a str would need the C string's length first; strtoull reads it in place, allocating nothing)
     // SAFETY: AT is getenv's NUL-terminated value; a null end pointer is allowed.
-    let at = unsafe { libc::strtoull(at, std::ptr::null_mut(), 16) } as usize;
+    let address = unsafe { libc::strtoull(at, std::ptr::null_mut(), 16) };
+    let Ok(at) = usize::try_from(address) else { return };
     let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE;
     // UNSAFE(rustix's mmap_anonymous is itself unsafe, and a fixed address is the point of the probe)
     // SAFETY: MAP_FIXED_NOREPLACE never replaces a mapping: the page is new or
@@ -64,11 +72,10 @@ extern "C" fn premap() {
 }
 
 /// COMMAND run under a stack limit of STACK bytes and an address-space
-/// limit of ADDRESS_SPACE bytes. An unlimited stack makes the kernel lay
+/// limit of `ADDRESS_SPACE` bytes. An unlimited stack makes the kernel lay
 /// the child's mappings out bottom-up, from inside the window; an
 /// address-space limit leaves the arena nothing to reserve the window with.
 fn with_limits(mut command: Command, stack: u64, address_space: u64) -> Command {
-    use std::os::unix::process::CommandExt;
     // UNSAFE(pre_exec is unsafe in std, and limits set before exec have no other spelling there)
     // SAFETY: the hook runs in the forked child before exec and makes only
     // setrlimit calls, async-signal-safe, on captured integers, and
@@ -77,7 +84,7 @@ fn with_limits(mut command: Command, stack: u64, address_space: u64) -> Command 
         command.pre_exec(move || {
             for (resource, limit) in [(libc::RLIMIT_STACK, stack), (libc::RLIMIT_AS, address_space)] {
                 let limit = libc::rlimit { rlim_cur: limit, rlim_max: limit };
-                if libc::setrlimit(resource, &limit) != 0 { return Err(std::io::Error::last_os_error()); }
+                if libc::setrlimit(resource, &raw const limit) != 0 { return Err(std::io::Error::last_os_error()); }
             }
             Ok(())
         })
@@ -114,7 +121,7 @@ fn act_in_role() -> bool {
             // As a user whose umask lets everyone write: the builder this
             // spawns inherits it.
             rustix::process::umask(rustix::fs::Mode::empty());
-            launch(&store.unwrap())
+            launch(&store.unwrap());
         }
         Ok("probe") => probe(),
         Ok("probe-race") => probe_race(),
@@ -227,8 +234,8 @@ fn launch_world(store: &Path, recipe: &str) {
             vm.world_reinit();
             // Before any Lisp runs here: the builder's match data, which
             // the image carries with the mutator's context (`mutator.rs`).
-            let matched = vm.eval_source("(match-data)").and_then(|v| v.display()).unwrap();
-            let value = vm.eval_source("(world-image-probe)").and_then(|v| v.display()).unwrap();
+            let matched = eval_display(&mut vm, "(match-data)").unwrap();
+            let value = eval_display(&mut vm, "(world-image-probe)").unwrap();
             println!("WORLD-IMAGE {}", json!({"mode": "restored", "carry": carry, "value": value, "match": matched,
                                                "forked": FORKS.with(std::cell::Cell::get) > 0}));
         }
@@ -437,7 +444,7 @@ fn stray(store: &Path) {
         // inaccessible: it faults, which is what the parent expects. Rust
         // code never reads the address, and the instruction writes nothing.
         unsafe {
-            std::arch::asm!("mov {0}, byte ptr [{1}]", out(reg_byte) _, in(reg) carry as usize, options(nostack, readonly));
+            std::arch::asm!("mov {0}, byte ptr [{1}]", out(reg_byte) _, in(reg) carry, options(nostack, readonly));
         }
         println!("WORLD-IMAGE {}", json!({"read": true}));
     }
@@ -531,7 +538,6 @@ fn a_world_restores_randomized_and_refuses_a_damaged_image() {
 
     // A byte changed in place: the content is not the one the manifest
     // binds. The launch rebuilds the world, a new image, and boots from it.
-    use std::os::unix::fs::MetadataExt;
     let inode = || std::fs::metadata(image(&store)).unwrap().ino();
     let damaged = inode();
     damage(&store, |file, len| {
@@ -644,7 +650,6 @@ fn an_image_whose_range_was_taken_before_the_process_started_is_refused_and_says
     let scratch = scratch(TAKEN);
     let store = scratch.join("store");
     assert_eq!(outcome(&mut child_of(TAKEN, "launch", &store)), restored());
-    use std::os::unix::fs::MetadataExt;
     let inode = std::fs::metadata(image(&store)).unwrap().ino();
     // A page mapped at the image's base before the process's first
     // allocation: the window cannot be reserved, and the image's range is
@@ -769,7 +774,7 @@ fn image_blocks(store: &Path) {
                 "linked": (after.small_free, after.runs_kept) != (census.small_free, census.runs_kept),
             }));
         }
-        _ => println!("WORLD-IMAGE {}", json!({"mode": "not restored"})),
+        Launch::Chain { .. } => println!("WORLD-IMAGE {}", json!({"mode": "not restored"})),
     }
 }
 
@@ -851,12 +856,11 @@ fn heap_file(store: &Path) {
                     (garbage-collect) (setq world-image-junk nil) (garbage-collect))").unwrap();
     // The pages a twin's fork folds straight after a fold, with three million conses held: its
     // record of held entries, a byte each, is made after the fork, or it would be among them.
-    let in_fork = if file { vm.eval_source("(progn (setq world-image-junk (make-list 3000000 nil)) (garbage-collect) (romacs--heap-file-fold) \
+    let in_fork = if file { eval_display(&mut vm, "(progn (setq world-image-junk (make-list 3000000 nil)) (garbage-collect) (romacs--heap-file-fold) \
         (let ((before (plist-get (plist-get (romacs--arena-census) :heap-file) :folded-pages))) (garbage-collect) \
-          (- (plist-get (plist-get (romacs--arena-census) :heap-file) :folded-pages) before)))")
-        .and_then(romacs_vm::Local::display).unwrap().parse::<u64>().unwrap() } else { 0 };
-    let value = vm.eval_source("(world-image-probe)").and_then(romacs_vm::Local::display).unwrap();
-    let census = vm.eval_source("(and (plist-member (romacs--arena-census) :heap-file) t)").and_then(romacs_vm::Local::display).unwrap();
+          (- (plist-get (plist-get (romacs--arena-census) :heap-file) :folded-pages) before)))").unwrap().parse::<u64>().unwrap() } else { 0 };
+    let value = eval_display(&mut vm, "(world-image-probe)").unwrap();
+    let census = eval_display(&mut vm, "(and (plist-member (romacs--arena-census) :heap-file) t)").unwrap();
     let stats = arena::heap_file().and_then(Result::ok).unwrap_or_default();
     println!("WORLD-IMAGE {}", json!({"started": started, "census": census, "file": file, "arena": arena, "value": value,
                                        "lazy": stats.lazy_forks, "plain": stats.plain_forks, "failed": stats.failed_folds,
@@ -969,7 +973,7 @@ fn an_interrupted_build_leaves_nothing_in_the_way() {
     }
     let scratch = scratch(INTERRUPTED);
     let store = scratch.join("store");
-    let key: String = world(&store).key.iter().map(|b| format!("{b:02x}")).collect();
+    let key = hex(&world(&store).key);
     // What a builder interrupted between writing and publishing leaves:
     // its temporaries, read-only already.
     let left = ["rwi.new", "json.new", "rwi.Ab12Cd", "json.x9Y8z7"].map(|t| store.join(format!("{key}.{t}")));
@@ -1049,7 +1053,6 @@ fn a_build_that_fails_to_publish_records_its_failure() {
     if act_in_role() {
         return;
     }
-    use std::os::unix::process::CommandExt;
     let scratch = scratch(PUBLISH);
     let store = scratch.join("store");
     std::fs::create_dir_all(scratch.join("input")).unwrap();
@@ -1063,7 +1066,7 @@ fn a_build_that_fails_to_publish_records_its_failure() {
         unsafe { command.pre_exec(|| {
             libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
             let limit = libc::rlimit { rlim_cur: 1 << 20, rlim_max: libc::RLIM_INFINITY };
-            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
         }) };
         command
     };
@@ -1206,9 +1209,9 @@ fn pruning_waits_for_a_launcher_between_opening_and_locking() {
     // A world, built and restored once, then left a week unused, and its
     // image gone: the next launch takes its lock to build it again.
     assert_eq!(outcome(&mut child_of(PAUSED, "launch", &store)), restored());
-    let key: String = world(&store).key.iter().map(|b| format!("{b:02x}")).collect();
+    let key = hex(&world(&store).key);
     std::fs::remove_file(store.join(format!("{key}.rwi"))).unwrap();
-    let week_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86400);
+    let week_ago = std::time::SystemTime::now() - std::time::Duration::from_hours(8 * 24);
     for (name, _) in files(&store) {
         if name.starts_with(&key) {
             let path = store.join(&name);
@@ -1231,15 +1234,15 @@ fn pruning_waits_for_a_launcher_between_opening_and_locking() {
     // Another recipe's launch prunes the store meanwhile: the paused world
     // is old and not its own, so it would go, lock file and all.
     let other = World::new(store.clone(), vec!["consumer another".into()]).unwrap();
-    let pruner = std::thread::spawn(move || other.prune().unwrap());
+    let prune_thread = std::thread::spawn(move || other.prune().unwrap());
     std::thread::sleep(std::time::Duration::from_millis(300));
-    assert!(!pruner.is_finished(), "pruning waits for the store lock the launcher holds");
+    assert!(!prune_thread.is_finished(), "pruning waits for the store lock the launcher holds");
     std::fs::write(pause.join("resume"), "").unwrap();
     let output = launcher.wait_with_output().unwrap();
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains(&format!("WORLD-IMAGE {}", restored())), "{text}");
     // Once the launcher held the world's lock, pruning found it held.
-    let pruned = pruner.join().unwrap();
+    let pruned = prune_thread.join().unwrap();
     assert!(!pruned.contains(&key), "{pruned:?}");
     assert!(store.join(format!("{key}.lock")).exists() && store.join("store.lock").exists());
     let _ = std::fs::remove_dir_all(&scratch);
@@ -1248,9 +1251,9 @@ fn pruning_waits_for_a_launcher_between_opening_and_locking() {
 /// Leave the world of this test's recipe in STORE a week unused, its image
 /// gone: whoever comes next takes its lock to build it again.
 fn stale(store: &Path) -> String {
-    let key: String = world(store).key.iter().map(|b| format!("{b:02x}")).collect();
+    let key = hex(&world(store).key);
     std::fs::remove_file(store.join(format!("{key}.rwi"))).unwrap();
-    let week_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86400);
+    let week_ago = std::time::SystemTime::now() - std::time::Duration::from_hours(8 * 24);
     for (name, _) in files(store) {
         if name.starts_with(&key) {
             let path = store.join(&name);
@@ -1285,13 +1288,13 @@ fn pruning_waits_for_a_builder_between_opening_and_locking() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let other = World::new(store.clone(), vec!["consumer another".into()]).unwrap();
-    let pruner = std::thread::spawn(move || other.prune().unwrap());
+    let prune_thread = std::thread::spawn(move || other.prune().unwrap());
     std::thread::sleep(std::time::Duration::from_millis(300));
-    assert!(!pruner.is_finished(), "pruning waits for the store lock the builder holds");
+    assert!(!prune_thread.is_finished(), "pruning waits for the store lock the builder holds");
     std::fs::write(pause.join("resume"), "").unwrap();
     let output = builder.wait_with_output().unwrap();
     assert!(String::from_utf8_lossy(&output.stdout).contains(r#""mode":"built""#), "{output:?}");
-    assert!(!pruner.join().unwrap().contains(&key));
+    assert!(!prune_thread.join().unwrap().contains(&key));
     // What it built is the world's: a launch boots from it.
     assert_eq!(outcome(&mut child_of(PAUSED_BUILDER, "launch", &store)), restored());
     let _ = std::fs::remove_dir_all(&scratch);
@@ -1347,10 +1350,10 @@ fn a_store_made_under_umask_000_is_private_all_the_way_down() {
 
 #[test]
 fn a_store_is_refused_under_a_home_or_cache_others_could_replace() {
+    use std::os::unix::fs::symlink;
     if act_in_role() {
         return;
     }
-    use std::os::unix::fs::symlink;
     let scratch = scratch(ANCESTORS);
     let mode = |dir: &Path, mode: u32| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
     let dirs = |dirs: &[&Path]| for dir in dirs {

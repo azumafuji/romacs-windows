@@ -1,4 +1,5 @@
 use super::*;
+use crate::{Arc, Closure, Form, Op};
 fn run(vm: &mut Vm, text: &str) -> Value { vm.eval_source_raw(text).unwrap() }
 #[test]
 fn obarray_compiled_call_retains_symbol_slot() {
@@ -7,7 +8,7 @@ fn obarray_compiled_call_retains_symbol_slot() {
         let table = vm.allocate_object(Object::Obarray(Box::new(Obarray::new(0, false))));
         let name = vm.make_lisp_string(b"code-owned".to_vec(), false);
         let symbol = vm.obarray_intern(table, name).ok().unwrap();
-        let slot = symbol.payload() as usize - 1;
+        let slot = symbol.payload() - 1;
         vm.set_var(slot, Value::integer(42).unwrap());
         let op = match kind {
             0 => Op::Define(slot, 0), 1 => Op::DefineMacro(slot, 0),

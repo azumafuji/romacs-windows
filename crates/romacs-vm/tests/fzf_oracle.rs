@@ -12,6 +12,7 @@
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
+include!("support/eval_printed.rs");
 
 /// GNU's answers.  A query's MEANING is a list of sets, all of which must
 /// match, a set when any of its terms does: (KIND TEXT SENSITIVE) with
@@ -57,7 +58,7 @@ const GNU: &str = r#"
 "#;
 
 /// Romacs's answers, through the style machinery.
-const ROMACS: &str = r#"
+const ROMACS: &str = r"
 (progn
   (defun oracle-all (input _meaning table pred)
     (let* ((completion-styles '(fzf))
@@ -68,7 +69,7 @@ const ROMACS: &str = r#"
         'flex
       (let ((completion-styles '(fzf)))
         (completion-try-completion input table pred (length input))))))
-"#;
+";
 
 /// The cases, one printed line each.  A case without a meaning is a
 /// single fuzzy term, which GNU's flex answers.
@@ -195,8 +196,7 @@ fn run_gnu(binary: &str, program: &str) -> String {
 fn run_romacs(program: String) -> String {
     std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
         let mut vm = gnu_lisp(&["lisp/completion/romacs-fzf.el"]);
-        vm.eval_source(&program).and_then(|v| v.display())
-            .map(|s| serde_json::from_str::<String>(&s).unwrap_or(s))
+        eval_printed(&mut vm, &program)
     }).unwrap().join().unwrap().unwrap()
 }
 

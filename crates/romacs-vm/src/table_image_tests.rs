@@ -91,9 +91,13 @@ fn a_store_into_a_permanent_entry_is_remembered_before_its_dirt_is_cleared() {
         start(&mut t);
         assert!(t.is_remembered(7) && !t.permanent(7), "the store is recorded");
     }
-    let mut t = image(10);
-    t.set(7, Value::NIL);
-    assert_eq!(t.remembered(), vec![2, 5, 7], "a full's roots in the image");
+    let mut t = image(137);
+    let writes = [7, 8, 63, 64, 127, 136];
+    for i in writes { t.set(i, Value::NIL); }
+    let young = t.alloc(Value::TRUE);
+    t.set(young, Value::NIL);
+    assert_eq!(t.remembered(), [2, 5, 7, 8, 63, 64, 127, 136], "full includes the partial last word");
+    assert_eq!(t.read_again(&t.touched()), writes, "minor rereads only old entries");
 }
 
 /// A compaction keeps every image entry where it is: the image is dense and
@@ -106,10 +110,10 @@ fn a_compaction_moves_no_image_entry() {
     t.extend((6..12).map(|i| Value::integer(i).unwrap()));
     let raw = raw_of(&mut t);
     for i in [2, 5, 8, 11] { raw.claim(i); }
-    let (map, pads) = t.compaction_map(3);
-    assert_eq!(pads, 0, "no filler goes in front of the image");
-    assert_eq!(map[..6], [0, 1, 2, 3, 4, 5], "image entries stay");
-    assert_eq!((map[6], map[7], map[8], map[9], map[10], map[11]), (usize::MAX, usize::MAX, 6, usize::MAX, usize::MAX, 7));
+    let map = t.compaction_map(3);
+    assert_eq!(map.padding, 0, "no filler goes in front of the image");
+    assert_eq!(map.indices[..6], [0, 1, 2, 3, 4, 5], "image entries stay");
+    assert_eq!(map.indices[6..], [usize::MAX, usize::MAX, 6, usize::MAX, usize::MAX, 7]);
     t.collector_compact(&map, |_| {});
     assert_eq!(t.len(), 8);
     assert_eq!(t[3].as_integer().ok(), Some(3));

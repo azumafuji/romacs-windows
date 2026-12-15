@@ -10,6 +10,7 @@ use romacs_display_protocol::surface_pointer::{PointerCaptureState, PointerReset
 use romacs_vm::{Staleness, Vm};
 use std::cell::RefCell;
 use std::rc::Rc;
+include!("support/eval_signal.rs");
 
 /// What the display was told, in order.
 #[derive(Debug, PartialEq)]
@@ -64,10 +65,7 @@ fn surfaces(vm: &mut Vm, n: u32) {
 }
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(e) => format!("ERROR {e}"),
-    }
+    eval_signal(vm, source, "ERROR")
 }
 
 /// Buffers "a" and "b", each with its own functions, which push what

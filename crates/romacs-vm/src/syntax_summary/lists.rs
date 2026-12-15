@@ -9,7 +9,7 @@
 //!   entered at depth 1 or more never went below 1, its depth change and
 //!   how far it fell hold for any scan entered at a depth that stays at 1
 //!   or more throughout, which makes no count event, meets no floor and
-//!   moves no `last_good'. One that fits an exact entry's depth is that
+//!   moves no `last_good`. One that fits an exact entry's depth is that
 //!   entry's summary too (`Excursion::at`).
 //!
 //! A span with neither (it ends where no key resumes, or a scan ends in it)
@@ -59,24 +59,27 @@ enum Pending {
 
 /// What decides how a forward list scan reads on, besides its depth, its
 /// floor and its count: the step pending, the math phase, and the scan's
-/// options (`sexpflag', `parse-sexp-ignore-comments',
-/// `multibyte-syntax-as-symbol').
+/// options (`sexpflag`, `parse-sexp-ignore-comments`,
+/// `multibyte-syntax-as-symbol`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct Mode {
     pending: Pending,
     math: bool,
-    sexpflag: bool,
-    ignore_comments: bool,
-    multibyte_symbol: bool,
+    flags: Flags,
 }
 
-/// A scan's options, as a mode carries them: `sexpflag',
-/// `parse-sexp-ignore-comments', `multibyte-syntax-as-symbol'.
-pub(crate) type Flags = (bool, bool, bool);
+/// A scan's options, as a mode carries them: `sexpflag`,
+/// `parse-sexp-ignore-comments`, `multibyte-syntax-as-symbol`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
+pub(crate) struct Flags {
+    pub sexpflag: bool,
+    pub ignore_comments: bool,
+    pub multibyte_symbol: bool,
+}
 
 impl Mode {
     /// The mode of SCAN, under FLAGS; none inside `back_comment`'s decode.
-    pub(crate) fn of(scan: &Scan, (sexpflag, ignore_comments, multibyte_symbol): Flags) -> Option<Self> {
+    pub(crate) fn of(scan: &Scan, flags: Flags) -> Option<Self> {
         let pending = match scan.at {
             ScanAt::Top => Pending::Top,
             ScanAt::Stepped => Pending::Stepped(Head::of(scan)),
@@ -90,11 +93,11 @@ impl Mode {
             ScanAt::String => Pending::String { terminator: scan.c, code: scan.code },
             ScanAt::Decode => return None,
         };
-        Some(Self { pending, math: scan.mathexit, sexpflag, ignore_comments, multibyte_symbol })
+        Some(Self { pending, math: scan.mathexit, flags })
     }
 
     /// A scan in this mode at FROM, its other fields DEPTH, FLOOR,
-    /// LAST_GOOD and COUNT.
+    /// `LAST_GOOD` and COUNT.
     fn scan(self, from: Pos, (depth, floor, last_good, count): (i64, i64, i64, i64)) -> Scan {
         let mut scan = Scan { from, depth, min_depth: floor, mathexit: self.math, last_good, count, low: depth, ..Scan::default() };
         match self.pending {
@@ -118,7 +121,7 @@ impl Mode {
     }
 }
 
-/// An exact entry: the mode, the depth and the floor (`min_depth').
+/// An exact entry: the mode, the depth and the floor (`min_depth`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct Key {
     mode: Mode,
@@ -154,13 +157,13 @@ pub(crate) struct Exact {
 }
 
 /// The summaries of a span a forward list scan read whole, under FLAGS:
-/// ENTRY the scan at the span's start, its `low' and `assigned' cleared
+/// ENTRY the scan at the span's start, its `low` and `assigned` cleared
 /// there, EXIT the scan suspended at the span's end. The exact one, keyed
 /// by ENTRY: the count events between them, and where in the span the scan
-/// last set `last_good' at its floor, as an offset from the span's start
+/// last set `last_good` at its floor, as an offset from the span's start
 /// (a set that kept the value counts). And where ENTRY's depth is 1 or more
 /// and the span never took it below 1, the excursion of ENTRY's mode,
-/// which then made no count event, met no floor and set no `last_good':
+/// which then made no count event, met no floor and set no `last_good`:
 /// what it did holds at any such depth. None where either end is a state
 /// no key resumes.
 pub(crate) fn recorded(entry: &Scan, exit: &Scan, flags: Flags) -> Option<(Key, Exact, Option<Excursion>)> {

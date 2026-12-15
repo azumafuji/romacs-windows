@@ -1,4 +1,4 @@
-use super::*;
+use super::{Primitive, Result, Value, Vm, data};
 
 impl Vm {
     pub(super) fn surface_primitive(

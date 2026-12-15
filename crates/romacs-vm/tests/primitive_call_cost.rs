@@ -7,7 +7,12 @@
 //! (`all/standalone.txt`): a syntax table's flat view keys on the
 //! char-table writes of the whole process, so another test's write renews
 //! it in the middle of a measurement.
+
+// Linux's: it counts instructions, which macOS gives no thread (`romacs-instructions` is nil there).
+#![cfg(target_os = "linux")]
+
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
 
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
@@ -17,10 +22,6 @@ mod gnu_lisp;
 fn alone() -> std::sync::MutexGuard<'static, ()> {
     static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     ALONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| panic!("{source}: {e}"))
 }
 
 /// Instructions one evaluation of BODY costs over one of `i`, in a loop
@@ -350,7 +351,7 @@ fn bare_symbol_eval_stays_close_to_quoted_eval() {
 }
 
 /// A read of a process's output costs what it reads, not its limit
-/// (`read-process-output-max'), and makes one string: the text. The buffer
+/// (`read-process-output-max`), and makes one string: the text. The buffer
 /// it read into was zeroed to the limit, and the text decoded from a string
 /// made only for that.
 #[test]

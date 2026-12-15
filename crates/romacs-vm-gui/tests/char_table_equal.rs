@@ -1,7 +1,7 @@
-//! `equal' and `sxhash-equal' on char-tables against pinned GNU in batch:
+//! `equal` and `sxhash-equal` on char-tables against pinned GNU in batch:
 //! two tables are equal by what they hold (purpose, default, parent, extra
 //! slots, each character's value), so a full keymap is equal to its copy
-//! and an `equal' hash table finds a table by an equal one.
+//! and an `equal` hash table finds a table by an equal one.
 #[path = "support/installed.rs"]
 mod installed;
 use std::process::Command;

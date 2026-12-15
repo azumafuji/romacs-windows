@@ -888,10 +888,12 @@ references and parameter-entity references."
   (let ((ref-re (eval-when-compile
 		  (concat "\\(?:&#\\([0-9]+\\)\\|&#x\\([[:xdigit:]]+\\)\\|%\\("
 			  xml-name-re "\\)\\);")))
+	(start 0)
 	children)
-    (while (string-match ref-re string)
-      (push (substring string 0 (match-beginning 0)) children)
-      (let ((remainder (substring string (match-end 0)))
+    (while (string-match ref-re string start)
+      (when (> (match-beginning 0) start)
+	(push (substring string start (match-beginning 0)) children))
+      (let ((end (match-end 0))
 	    ref val)
 	(cond ((setq ref (match-string 1 string))
 	       ;; Decimal character reference
@@ -908,8 +910,10 @@ references and parameter-entity references."
 		    xml-validating-parser
 		    (error "XML: (Validity) Undefined parameter entity `%s'" ref))
 	       (push (or (cdr val) xml-undefined-entity) children)))
-	(setq string remainder)))
-    (mapconcat #'identity (nreverse (cons string children)))))
+	(setq start end)))
+    (if children
+	(mapconcat #'identity (nreverse (cons (substring string start) children)))
+      (concat string))))
 
 (defun xml-parse-elem-type (string)
   "Convert element type STRING into a Lisp structure."
@@ -946,41 +950,114 @@ references and parameter-entity references."
 
 ;;; Substituting special XML sequences
 
+(defun xml--resolve-char-ref (is-hex ref)
+  "Return replacement string for XML character reference REF."
+  (let ((val (string-to-number ref (if is-hex 16))))
+    (cond (val (string val))
+	  (xml-validating-parser
+	   (error "XML: (Validity) Undefined character `x%s'" ref))
+	  (t xml-undefined-entity))))
+
+(defun xml--resolve-entity-ref (ref)
+  "Return replacement text for XML entity reference REF."
+  (or (cdr (assoc ref xml-entity-alist))
+      (if xml-validating-parser
+	  (error "XML: (Validity) Undefined entity `%s'" ref)
+	xml-undefined-entity)))
+
+(defun xml--dangling-amp (pending ppos)
+  "Return index of first `&' in PENDING after its last `;' from PPOS, or nil."
+  (let ((after-semi (if (string-match ".*;\\([^;]*\\)\\'" pending ppos)
+			(match-beginning 1)
+		      ppos)))
+    (string-search "&" pending after-semi)))
+
+(defun xml--substitute-pending (pending orig pos orig-len strlen children)
+  "Expand entity/char refs in PENDING, splicing from ORIG at POS if needed.
+Return (POS STRLEN CHILDREN)."
+  (let ((ppos 0) (plen (length pending)) (done nil))
+    (while (not done)
+      (cond
+       ((>= ppos plen)
+	(setq done t))
+       ((string-match xml-entity-or-char-ref-re pending ppos)
+	(let ((mbeg (match-beginning 0)) (mend (match-end 0))
+	      (is-hex (match-string 1 pending)) (ref (match-string 2 pending)))
+	  (when (> mbeg ppos)
+	    (push (substring pending ppos mbeg) children))
+	  (if ref
+	      (progn
+		(push (xml--resolve-char-ref is-hex ref) children)
+		(setq ppos mend strlen (+ (- plen ppos) (- orig-len pos))))
+	    (let* ((ename (match-string 3 pending))
+		   (val (xml--resolve-entity-ref ename))
+		   (rem-len (+ (- plen mend) (- orig-len pos))))
+	      (and xml-entity-expansion-limit
+		   (> (+ (length val) rem-len) (+ strlen xml-entity-expansion-limit))
+		   (error "XML: Passed `xml-entity-expansion-limit' while expanding `&%s;'"
+			  ename))
+	      (if (and (= mend plen) (not (string-search "&" val)))
+		  (progn (push val children) (setq ppos plen))
+		(setq pending (concat val (substring pending mend))
+		      plen (length pending) ppos 0))))))
+       (t
+	(let ((amp (xml--dangling-amp pending ppos))
+	      (semi nil))
+	  (if (and amp (setq semi (string-search ";" orig pos)))
+	      (progn
+		(when (> amp ppos)
+		  (push (substring pending ppos amp) children))
+		(setq pending (concat (substring pending amp)
+				      (substring orig pos (1+ semi)))
+		      plen (length pending) ppos 0 pos (1+ semi)))
+	    (push (substring pending ppos) children)
+	    (setq done t))))))
+    (list pos strlen children)))
+
 (defun xml-substitute-special (string)
   "Return STRING, after substituting entity and character references.
 STRING is assumed to occur in an XML attribute value."
-  (let ((strlen (length string))
-	children)
-    (while (string-match xml-entity-or-char-ref-re string)
-      (push (substring string 0 (match-beginning 0)) children)
-      (let* ((remainder (substring string (match-end 0)))
-	     (is-hex (match-string 1 string)) ; Is it a hex numeric reference?
-	     (ref (match-string 2 string)))   ; Numeric part of reference
+  (let* ((orig-len (length string))
+	 (strlen orig-len)
+	 (pos 0)
+	 children)
+    (while (string-match xml-entity-or-char-ref-re string pos)
+      (let ((mbeg (match-beginning 0))
+	    (mend (match-end 0))
+	    (is-hex (match-string 1 string))
+	    (ref (match-string 2 string)))
+	(when (> mbeg pos)
+	  (push (substring string pos mbeg) children))
+	(setq pos mend)
 	(if ref
-	    ;; [4.6] Character references are included as
-	    ;; character data.
-            (let ((val (string-to-number ref (if is-hex 16))))
-	      (push (cond (val (string val))
-			  (xml-validating-parser
-			   (error "XML: (Validity) Undefined character `x%s'" ref))
-			  (t xml-undefined-entity))
-		    children)
-	      (setq string remainder
-		    strlen (length string)))
-	  ;; [4.4.5] Entity references are "included in literal".
-	  ;; Note that we don't need do anything special to treat
-	  ;; quotes as normal data characters.
-	  (setq ref (match-string 3 string)) ; entity name
-	  (let ((val (or (cdr (assoc ref xml-entity-alist))
-			 (if xml-validating-parser
-			     (error "XML: (Validity) Undefined entity `%s'" ref)
-			   xml-undefined-entity))))
-	    (setq string (concat val remainder)))
-	  (and xml-entity-expansion-limit
-	       (> (length string) (+ strlen xml-entity-expansion-limit))
-	       (error "XML: Passed `xml-entity-expansion-limit' while expanding `&%s;'"
-		      ref)))))
-    (mapconcat #'identity (nreverse (cons string children)))))
+	    (progn
+	      (push (xml--resolve-char-ref is-hex ref) children)
+	      (setq strlen (- orig-len pos)))
+	  (let* ((ename (match-string 3 string))
+		 (val (xml--resolve-entity-ref ename)))
+	    (and xml-entity-expansion-limit
+		 (> (+ (length val) (- orig-len pos))
+		    (+ strlen xml-entity-expansion-limit))
+		 (error "XML: Passed `xml-entity-expansion-limit' while expanding `&%s;'"
+			ename))
+	    (cond
+	     ((equal val "&#60;")
+	      (push "<" children)
+	      (setq strlen (- orig-len pos)))
+	     ((equal val "&#38;")
+	      (push "&" children)
+	      (setq strlen (- orig-len pos)))
+	     ((not (string-search "&" val))
+	      (push val children))
+	     (t
+	      (let ((state (xml--substitute-pending
+			    val string pos orig-len strlen children)))
+		(setq pos (car state)
+		      strlen (cadr state)
+		      children (nth 2 state)))))))))
+    (if children
+	(mapconcat #'identity (nreverse (cons (substring string pos) children)))
+      (concat string))))
 
 (defun xml-substitute-numeric-entities (string)
   "Substitute SGML numeric entities by their respective utf characters.
@@ -988,16 +1065,25 @@ This function replaces numeric entities in the input STRING and
 returns the modified string.  For example \"&#42;\" gets replaced
 by \"*\"."
   (if (and string (stringp string))
-      (let ((start 0))
-        (while (string-match "&#\\([0-9]+\\);" string start)
-          (ignore-errors
-	    (setq string (replace-match
-			  (string (read (substring string
-						   (match-beginning 1)
-						   (match-end 1))))
-			  nil nil string)))
-          (setq start (1+ (match-beginning 0))))
-        string)
+      (let ((copy-start 0)
+	    (search-pos 0)
+	    chunks)
+        (while (string-match "&#\\([0-9]+\\);" string search-pos)
+          (let* ((mbeg (match-beginning 0))
+		 (mend (match-end 0))
+		 (val (string-to-number (match-string 1 string) 10)))
+	    (if (and (characterp val) (/= val ?\\))
+		(progn
+		  (when (> mbeg copy-start)
+		    (push (substring string copy-start mbeg) chunks))
+		  (push (string val) chunks)
+		  (setq copy-start mend
+			search-pos mend))
+	      (setq search-pos mend))))
+        (if chunks
+	    (mapconcat #'identity
+		       (nreverse (cons (substring string copy-start) chunks)))
+	  string))
     nil))
 
 ;;; Printing a parse tree (mainly for debugging).

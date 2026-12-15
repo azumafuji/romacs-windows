@@ -1,6 +1,5 @@
 //! Owned scalar snapshot; no buffer borrow escapes this non-collecting leaf.
-use super::*;
-use crate::coordinates::CharOffset;
+use super::{Fault, Leaf, Value, point_position::buffer_offset};
 use std::ops::Range;
 
 impl Leaf<'_> {
@@ -16,19 +15,13 @@ impl Leaf<'_> {
     }
 
     pub fn character_before(&mut self, position: Value) -> std::result::Result<Value, Fault> {
-        use crate::coordinates::ByteOffset;
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        // GNU marker positions are byte positions in the marker's own buffer,
-        // then interpreted against the current buffer's accessible interval.
-        let marker_byte = match self.vm.object_if(position) {
-            Some(data::Object::Marker(marker)) => {
-                let anchor = marker.anchor.ok_or_else(|| Fault::Error("Marker does not point anywhere".into()))?;
-                let buffer = self.vm.marker_anchors(marker.buffer).map_err(|_| Fault::Error("Marker does not point anywhere".into()))?;
-                Some(buffer.resolve(anchor).ok_or_else(|| Fault::Error("Marker does not point anywhere".into()))?)
-            }
-            _ => None,
-        };
-        let scalar = if position == Value::NIL || marker_byte.is_some() { None } else {
+        let marker_byte = self.marker_byte(position)?;
+        let scalar = if position == Value::NIL || marker_byte.is_some() {
+            None
+        } else if let Some(n) = position.integer_value() {
+            Some(n)
+        } else {
             let n = self.bigint_value(position).ok_or_else(|| Fault::Wrong("integer-or-marker-p", position))?;
             Some(i64::try_from(&n).unwrap_or(if n.sign() == num_bigint::Sign::Minus { i64::MIN } else { i64::MAX }))
         };
@@ -39,16 +32,14 @@ impl Leaf<'_> {
             if p <= beginning || p > end {
                 return Ok(Value::NIL);
             }
-            text.byte_of_char(CharOffset((p - 1) as usize))
-                .map_err(Fault::Error)?
-                .0
+            text.byte_of_char(buffer_offset(p)?).map_err(Fault::Error)?
         } else {
-            marker_byte.unwrap_or(text.point().0)
+            marker_byte.unwrap_or(text.point())
         };
-        if at <= accessible.start.0 || at > accessible.end.0 {
+        if at <= accessible.start || at > accessible.end {
             return Ok(Value::NIL);
         }
-        let result = text.char_before(ByteOffset(at)).map_err(Fault::Error)?;
+        let result = text.char_before(at).map_err(Fault::Error)?;
         result.map_or(Ok(Value::NIL), |c| Value::integer(c).map_err(Fault::Error))
     }
 
@@ -87,50 +78,71 @@ impl Leaf<'_> {
 }
 
 impl Leaf<'_> {
-    /// fns.c Fline_number_at_pos: one more than the newlines from the
+    /// fns.c `Fline_number_at_pos`: one more than the newlines from the
     /// accessible start (the buffer start when ABSOLUTE) to POSITION.
     pub fn line_number_at_pos(&mut self, position: Value, absolute: Value) -> std::result::Result<Value, Fault> {
         // display_count_lines: with `selective-display' t, a CR ends a line too.
         let name = self.intern("selective-display");
         let selective = self.variable_value(name)?.is_some_and(|v| v != Value::NIL && v.integer_value().is_none());
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let size = self
-            .vm
-            .text_at(index)
-            .and_then(crate::text_access::TextRef::z)
-            .map_err(Fault::Error)?
-            - 1;
-
-        let mut pos = match self.marker_position(position) {
-            Some(Some(n)) => n,
-            Some(None) => return Err(Fault::Error("Marker does not point anywhere".into())),
-            None if position == Value::NIL => self.point()?,
+        let text = self.vm.text_at(index).map_err(Fault::Error)?;
+        let end = text.z().map_err(Fault::Error)?;
+        let mut pos = match self.coerce_marker(position)? {
+            Some(n) => n,
+            None if position == Value::NIL => text.pt().map_err(Fault::Error)?,
             None => {
                 let pos = position.integer_value().ok_or_else(|| Fault::Wrong("fixnump", position))?;
-                if pos < 1 || pos > size + 1 {
-                    return Err(Fault::Range3(position, Value::integer(1).unwrap(), Value::integer(size + 1).map_err(Fault::Error)?));
+                if !(1..=end).contains(&pos) {
+                    return Err(Fault::Range3(position, Value::expect_fixnum(1), Value::integer(end).map_err(Fault::Error)?));
                 }
                 pos
             }
         };
-        let (low, high) = self
-            .vm
-            .text_at(index)
-            .and_then(crate::text_access::TextRef::bounds)
-            .map_err(Fault::Error)?;
+        let (low, high) = text.bounds().map_err(Fault::Error)?;
         let start = if absolute == Value::NIL { pos = pos.clamp(low, high); low } else { 1 };
-        let byte = |c: i64| {
-            let text = self.vm.text_at(index).map_err(Fault::Error)?;
-            text.byte_of_char(CharOffset((c - 1) as usize)).map(|b| b.0).map_err(Fault::Error)
-        };
+        let byte = |c| text.byte_of_char(buffer_offset(c)?).map(|b| b.0).map_err(Fault::Error);
         let (from, to) = (byte(start)?, byte(pos.max(start))?);
-        let breaks = |bytes: &[u8]| bytes.iter().filter(|&&c| c == b'\n' || (selective && c == b'\r')).count();
-        let mut newlines = 0usize;
-        let text = self.vm.text_at(index).map_err(Fault::Error)?;
-        let _ = text.for_each_chunk::<std::convert::Infallible>(from..to, |chunk, _| {
-            newlines += breaks(chunk);
-            Ok(true)
-        });
-        Value::integer(newlines as i64 + 1).map_err(Fault::Error)
+        let newlines = if selective {
+            let mut count = 0;
+            let _ = text.for_each_chunk::<std::convert::Infallible>(from..to, |chunk, _| {
+                count += memchr::memchr2_iter(b'\n', b'\r', chunk).count();
+                Ok(true)
+            });
+            count
+        } else {
+            let store = text.store_text();
+            store.line_of_byte(to) - store.line_of_byte(from)
+        };
+        Value::integer(newlines + 1).map_err(Fault::Error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn line_numbers_across_chunks_count_cr_only_under_selective_display() -> crate::Result<()> {
+        let mut vm = crate::Vm::new();
+        let result = vm.eval_source_raw(r#"(with-temp-buffer
+            (insert "α\n" (make-string 70000 97) "\rβ\nγ")
+            (narrow-to-region 3 (point-max))
+            (list (line-number-at-pos) (line-number-at-pos nil t)
+                  (progn (setq selective-display t) (line-number-at-pos nil t))))"#)?;
+        assert_eq!(vm.display(result)?, "(2 3 4)");
+        Ok(())
+    }
+
+    #[test]
+    fn line_numbers_and_adjacent_characters_respect_narrowing() -> crate::Result<()> {
+        let mut vm = crate::Vm::new();
+        let result = vm.eval_source_raw(r#"(with-temp-buffer
+            (setq selective-display t)
+            (insert "α\nβ\rγ\nδ")
+            (narrow-to-region 3 6)
+            (list (line-number-at-pos 1) (line-number-at-pos 6)
+                  (line-number-at-pos 6 t)
+                  (char-before 3) (char-before 4) (char-after 5) (char-after 6)
+                  (condition-case e (line-number-at-pos 9) (error e))))"#)?;
+        assert_eq!(vm.display(result)?, "(1 2 3 nil 946 947 nil (args-out-of-range 9 1 8))");
+        Ok(())
     }
 }

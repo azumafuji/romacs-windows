@@ -5,24 +5,13 @@
 #[path = "support/own_test.rs"]
 mod own_test;
 use romacs_vm::Vm;
+include!("support/eval_ok.rs");
 
-const CHILD: &str = "ROMACS_MUTATOR_SIGNALS_CHILD";
 const LOOP: &str = "(progn (dotimes (_ 100000)) 'ran)";
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap()
-}
 
 #[test]
 fn a_second_mutator_leaves_the_process_signals_and_quits_by_its_own_word() {
-    let own = own_test::name(module_path!(), "a_second_mutator_leaves_the_process_signals_and_quits_by_its_own_word");
-    if std::env::var_os(CHILD).is_none() {
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &own, "--nocapture"]).env(CHILD, "1").output().unwrap();
-        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        assert!(out.status.success() && text.contains("1 passed"), "{text}");
-        return;
-    }
+    if !own_test::alone(module_path!(), "a_second_mutator_leaves_the_process_signals_and_quits_by_its_own_word") { return; }
     romacs_vm::host::catch_user_signals().unwrap();
     let (mut first, mut second) = (Vm::new(), Vm::new());
     second.set_process_signals(false);
@@ -39,6 +28,6 @@ fn a_second_mutator_leaves_the_process_signals_and_quits_by_its_own_word() {
     assert_eq!(eval(&mut first, "(romacs--take-user-signal)"), "sigusr1", "the process's own mutator takes it");
     assert!(second.quit_signal().interrupt(), "a busy evaluator's word takes the press");
     assert_eq!(eval(&mut first, LOOP), "ran", "a press on another VM's word quits nothing here");
-    let quit = second.eval_source(LOOP).and_then(romacs_vm::Local::display);
+    let quit = eval_display(&mut second, LOOP);
     assert_eq!(quit, Err("(quit)".into()), "its own word's press quits it");
 }

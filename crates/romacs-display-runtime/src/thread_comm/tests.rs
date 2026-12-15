@@ -75,7 +75,7 @@ fn thread_comms_input_channel_roundtrip() {
             assert!(pressed);
             assert_eq!(emacs_frame_id, 0);
         }
-        other => panic!("Expected Key event, got {:?}", other),
+        other => panic!("Expected Key event, got {other:?}"),
     }
 }
 
@@ -91,7 +91,7 @@ fn thread_comms_cmd_channel_roundtrip() {
     let received = comms.cmd_rx.try_recv().unwrap();
     match received {
         RenderCommand::Lifecycle(LifecycleCommand::Shutdown) => {} // ok
-        other => panic!("Expected Shutdown, got {:?}", other),
+        other => panic!("Expected Shutdown, got {other:?}"),
     }
 }
 
@@ -119,8 +119,7 @@ fn thread_comms_input_channel_bounded_capacity() {
     });
     assert!(
         result.is_err(),
-        "input channel should be full after {} sends",
-        INPUT_CHANNEL_CAPACITY
+        "input channel should be full after {INPUT_CHANNEL_CAPACITY} sends"
     );
 }
 
@@ -169,10 +168,9 @@ fn render_comms_send_input_delivers_event() {
     let evt = emacs.input_rx.try_recv().unwrap();
     match evt {
         InputEvent::PositionedPointer(PositionedPointerInput { position, .. }) => {
-            assert_eq!(position.x, 100.0);
-            assert_eq!(position.y, 200.0);
+            assert_eq!((position.x, position.y), (100.0, 200.0));
         }
-        other => panic!("Expected PositionedPointer, got {:?}", other),
+        other => panic!("Expected PositionedPointer, got {other:?}"),
     }
 }
 
@@ -252,8 +250,7 @@ fn input_event_mouse_move_construction() {
             target: PointerTarget::Unpresented,
             action: PointerAction::Move { modifiers },
         }) => {
-            assert_eq!(position.x, 200.0);
-            assert_eq!(position.y, 300.0);
+            assert_eq!((position.x, position.y), (200.0, 300.0));
             assert_eq!(modifiers, 1);
             assert_eq!(position.target_frame_id, 42);
         }
@@ -320,7 +317,7 @@ fn input_event_window_resize_construction() {
         } => {
             assert_eq!(width, 1920);
             assert_eq!(height, 1080);
-            assert_eq!(scale_factor, 1.0);
+            assert_eq!(scale_factor.to_bits(), 1.0_f64.to_bits());
             assert_eq!(emacs_frame_id, 0);
         }
         _ => panic!("Wrong variant"),
@@ -404,11 +401,10 @@ fn input_event_debug() {
         pressed: true,
         emacs_frame_id: 0,
     };
-    let debug = format!("{:?}", event);
+    let debug = format!("{event:?}");
     assert!(
         debug.contains("Key"),
-        "Debug output should contain variant name: {}",
-        debug
+        "Debug output should contain variant name: {debug}"
     );
 }
 
@@ -421,7 +417,7 @@ fn render_command_shutdown() {
     let cmd = RenderCommand::Lifecycle(LifecycleCommand::Shutdown);
     match cmd {
         RenderCommand::Lifecycle(LifecycleCommand::Shutdown) => {}
-        other => panic!("Expected Shutdown, got {:?}", other),
+        other => panic!("Expected Shutdown, got {other:?}"),
     }
 }
 
@@ -431,9 +427,9 @@ fn render_command_image_retire() {
     let cmd = RenderCommand::Asset(AssetCommand::ImageRetire { image });
     match cmd {
         RenderCommand::Asset(AssetCommand::ImageRetire { image: actual }) => {
-            assert_eq!(actual, image)
+            assert_eq!(actual, image);
         }
-        other => panic!("Expected ImageRetire, got {:?}", other),
+        other => panic!("Expected ImageRetire, got {other:?}"),
     }
 }
 
@@ -447,7 +443,7 @@ fn render_command_set_window_title() {
         RenderCommand::Window(WindowCommand::SetWindowTitle { title, .. }) => {
             assert_eq!(title, "Romacs - main.rs");
         }
-        other => panic!("Expected SetWindowTitle, got {:?}", other),
+        other => panic!("Expected SetWindowTitle, got {other:?}"),
     }
 }
 
@@ -456,7 +452,7 @@ fn render_command_request_attention() {
     let cmd = RenderCommand::Window(WindowCommand::RequestAttention { frame: crate::thread_comm::FrameRef::Frame(1), urgent: true });
     match cmd {
         RenderCommand::Window(WindowCommand::RequestAttention { urgent, .. }) => assert!(urgent),
-        other => panic!("Expected RequestAttention, got {:?}", other),
+        other => panic!("Expected RequestAttention, got {other:?}"),
     }
 }
 
@@ -465,7 +461,7 @@ fn render_command_update_visual_config() {
     let cmd = RenderCommand::Config(ConfigCommand::SetVisualConfig(VisualConfig::default()));
     match cmd {
         RenderCommand::Config(ConfigCommand::SetVisualConfig(_)) => {}
-        other => panic!("Expected SetVisualConfig, got {:?}", other),
+        other => panic!("Expected SetVisualConfig, got {other:?}"),
     }
 }
 
@@ -476,17 +472,17 @@ fn render_command_destroy_window() {
     });
     match cmd {
         RenderCommand::Window(WindowCommand::DestroyWindow { frame }) => {
-            assert_eq!(frame.raw_id(), 99)
+            assert_eq!(frame.raw_id(), 99);
         }
-        other => panic!("Expected DestroyWindow, got {:?}", other),
+        other => panic!("Expected DestroyWindow, got {other:?}"),
     }
 }
 
 #[test]
 fn render_command_debug() {
     let cmd = RenderCommand::Lifecycle(LifecycleCommand::Shutdown);
-    let debug = format!("{:?}", cmd);
-    assert!(debug.contains("Shutdown"), "Debug output: {}", debug);
+    let debug = format!("{cmd:?}");
+    assert!(debug.contains("Shutdown"), "Debug output: {debug}");
 }
 
 // ===================================================================
@@ -532,12 +528,11 @@ fn channel_sends_multiple_input_events_in_order() {
     // Receive and verify order
     for (i, expected) in events.iter().enumerate() {
         let received = comms.input_rx.try_recv().unwrap();
-        let expected_debug = format!("{:?}", expected);
-        let received_debug = format!("{:?}", received);
+        let expected_debug = format!("{expected:?}");
+        let received_debug = format!("{received:?}");
         assert_eq!(
             expected_debug, received_debug,
-            "Event {} mismatch: expected {:?}, got {:?}",
-            i, expected_debug, received_debug
+            "Event {i} mismatch: expected {expected_debug:?}, got {received_debug:?}"
         );
     }
 
@@ -582,9 +577,9 @@ fn cross_thread_input_event_delivery() {
     let evt1 = emacs.input_rx.try_recv().unwrap();
     match evt1 {
         InputEvent::Key { key, .. } => {
-            assert_eq!(key, crate::host_types::FrontendKey::Keysym(0x61))
+            assert_eq!(key, crate::host_types::FrontendKey::Keysym(0x61));
         }
-        other => panic!("Expected Key, got {:?}", other),
+        other => panic!("Expected Key, got {other:?}"),
     }
 
     let evt2 = emacs.input_rx.try_recv().unwrap();
@@ -593,7 +588,7 @@ fn cross_thread_input_event_delivery() {
             assert_eq!(width, 1920);
             assert_eq!(height, 1080);
         }
-        other => panic!("Expected WindowResize, got {:?}", other),
+        other => panic!("Expected WindowResize, got {other:?}"),
     }
 }
 
@@ -608,7 +603,7 @@ fn cross_thread_command_delivery() {
             RenderCommand::Window(WindowCommand::SetWindowTitle { title, .. }) => {
                 assert_eq!(title, "test-title");
             }
-            other => panic!("Expected SetWindowTitle, got {:?}", other),
+            other => panic!("Expected SetWindowTitle, got {other:?}"),
         }
     });
 
@@ -641,8 +636,7 @@ fn thread_comms_cmd_channel_bounded_capacity() {
         .try_send(RenderCommand::Window(WindowCommand::RequestAttention { frame: crate::thread_comm::FrameRef::Frame(1), urgent: false }));
     assert!(
         result.is_err(),
-        "cmd channel should be full after {} sends",
-        COMMAND_CHANNEL_CAPACITY
+        "cmd channel should be full after {COMMAND_CHANNEL_CAPACITY} sends"
     );
 }
 
@@ -667,15 +661,15 @@ fn channel_sends_multiple_commands_in_order() {
 
     match comms.cmd_rx.try_recv().unwrap() {
         RenderCommand::Lifecycle(LifecycleCommand::Shutdown) => {}
-        other => panic!("Expected Shutdown, got {:?}", other),
+        other => panic!("Expected Shutdown, got {other:?}"),
     }
     match comms.cmd_rx.try_recv().unwrap() {
         RenderCommand::Window(WindowCommand::RequestAttention { frame: crate::thread_comm::FrameRef::Frame(1), urgent: false }) => {}
-        other => panic!("Expected RefreshFrameOpacity, got {:?}", other),
+        other => panic!("Expected RefreshFrameOpacity, got {other:?}"),
     }
     match comms.cmd_rx.try_recv().unwrap() {
         RenderCommand::Asset(AssetCommand::ImageRetire { image }) => assert_eq!(image.get(), 3),
-        other => panic!("Expected ImageRetire, got {:?}", other),
+        other => panic!("Expected ImageRetire, got {other:?}"),
     }
 
     assert!(comms.cmd_rx.try_recv().is_err());

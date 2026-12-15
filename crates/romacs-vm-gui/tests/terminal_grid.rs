@@ -3,8 +3,7 @@ use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::Cell;
 
 fn stamps(grid: &Grid<Cell>) -> Vec<(u64, u64)> {
-    let first = -(grid.history_size() as i32);
-    (first..grid.screen_lines() as i32)
+    (grid.topmost_line().0..=grid.bottommost_line().0)
         .map(|line| grid[Line(line)].row_stamp())
         .collect()
 }
@@ -123,7 +122,7 @@ fn resizing_alternate_reports_lineage_for_the_inactive_primary_grid() {
 
     let size = Grid::<Cell>::new(4, 8, 0);
     let smaller = Grid::<Cell>::new(4, 4, 0);
-    let mut term = Term::new(Default::default(), &size, VoidListener);
+    let mut term = Term::new(alacritty_terminal::term::Config::default(), &size, VoidListener);
     let original = term.grid()[Line(0)].row_stamp().0;
     term.grid_mut()[Line(0)][Column(0)].c = '界';
     term.swap_alt();
@@ -149,7 +148,7 @@ fn insert_and_delete_columns_keep_origin_of_the_shifted_cells() {
     use alacritty_terminal::vte::ansi::Handler;
 
     let size = Grid::<Cell>::new(4, 8, 0);
-    let mut term = Term::new(Default::default(), &size, VoidListener);
+    let mut term = Term::new(alacritty_terminal::term::Config::default(), &size, VoidListener);
     term.grid_mut().cursor.point.column = Column(2);
     let id = term.grid()[Line(0)].row_stamp().0;
     term.insert_blank(2);

@@ -2,7 +2,7 @@
 //! type's definition (romacs-snapshot's `SnapshotSafe` and `Schema`).
 //!
 //! The derive sees every field and every variant, so none can be left out:
-//! each is walked (`Walk::field`, which requires it SnapshotSafe) and
+//! each is walked (`Walk::field`, which requires it `SnapshotSafe`) and
 //! settled, but those declared `#[snapshot(at_rest)]`.
 //!
 //! - `#[snapshot(at_rest)]` on a variant: its payload is the type's to keep
@@ -10,7 +10,7 @@
 //!   one), and is neither walked nor settled.
 //! - `#[snapshot(root)]` on a struct: the image's root, which enters an image
 //!   only through a door that validates it (romacs-vm's
-//!   `world::image::capture`), so it is not made SnapshotSafe. Only a root
+//!   `world::image::capture`), so it is not made `SnapshotSafe`. Only a root
 //!   may have at-rest fields (`#[snapshot(at_rest)]` on a field): the
 //!   restoring process remakes them as their defaults (`Schema::renew`).
 //!
@@ -28,7 +28,7 @@
 //! `Disarm`. A struct is copied in steps field by field
 //! (`Schema::copy_step`), resuming in the field it stopped in.
 //!
-//! A type parameter is required SnapshotSafe and Schema itself.
+//! A type parameter is required `SnapshotSafe` and Schema itself.
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as Tokens};
 use quote::{format_ident, quote};
@@ -159,8 +159,8 @@ fn struct_copy(fields: &[Field<'_>], copied: Option<&syn::Path>) -> Tokens {
     } else {
         quote! { #(#cfgs)* #member: ::std::default::Default::default(), }
     }).collect();
-    let copies = walked.iter().map(|Field { member, cfgs, .. }| quote! { #(#cfgs)* #member: ::romacs_snapshot::Schema::copy(&self.#member, c), });
-    let whole = fix(quote! { Self { #(#copies)* #(#defaults)* } });
+    let initializers = walked.iter().map(|Field { member, cfgs, .. }| quote! { #(#cfgs)* #member: ::romacs_snapshot::Schema::copy(&self.#member, c), });
+    let whole = fix(quote! { Self { #(#initializers)* #(#defaults)* } });
     let steps = walked.iter().map(|Field { member, cfgs, .. }| quote! {
         #(#cfgs)* {
             if p.at == k {
@@ -318,9 +318,10 @@ fn variant_weigh(variant: &syn::Variant) -> Tokens {
     }
     let bindings: Vec<_> = (0..variant.fields.len()).map(|at| format_ident!("f{}", at)).collect();
     let members = variant.fields.iter().enumerate().map(|(at, field)| field.ident.clone().map_or_else(|| Member::Unnamed(Index::from(at)), Member::Named));
-    let pattern = match &variant.fields {
-        Fields::Named(_) => quote! { Self::#ident { #(#members: #bindings),* } },
-        _ => quote! { Self::#ident(#(#bindings),*) },
+    let pattern = if let Fields::Named(_) = &variant.fields {
+        quote! { Self::#ident { #(#members: #bindings),* } }
+    } else {
+        quote! { Self::#ident(#(#bindings),*) }
     };
     quote! { #(#cfgs)* #pattern => { #(::romacs_snapshot::Schema::weigh(#bindings, budget);)* } }
 }

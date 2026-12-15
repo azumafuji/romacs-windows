@@ -15,7 +15,7 @@
 //! A row start is the byte after a newline the walk showed as itself,
 //! neither hidden nor replaced. GNU's iterator stops there as it stops at
 //! the start of a walk, finding nothing new where no property or overlay
-//! changes (handle_stop), so a walk from a row start delivers what the
+//! changes (`handle_stop`), so a walk from a row start delivers what the
 //! longer walk delivered from there. What a walk shows up to a byte never
 //! depends on where it goes on to stop, so any end of a question slices.
 //!
@@ -24,8 +24,13 @@
 //! starts and point shows, the row at ZV extending the default face, and
 //! the line numbers (a window showing them is converted for each question,
 //! as their width depends on point).
-use super::*;
+use super::{
+    ByteOffset, ElementFaces, FaceHandle, FaceRun, FaceTable, Result, ShownKey, ShownText, TableRef,
+    TextSlice, Value, Vm, WindowFaces, decorated, line_numbers, mini_window,
+};
+use crate::coordinates::{CharOffset, text_count};
 use romacs_layout_input::{Extend, InlineImage, Stretch};
+use std::collections::HashMap;
 
 /// What converting a window's rows reads besides the rows: its key with
 /// what chooses the rows cleared (start, height, scroll), the region it
@@ -36,7 +41,7 @@ pub(super) struct WalkKey {
     region: Option<(usize, usize)>,
     elements: bool,
     /// The evaluator entries the bands made: no row outlives Lisp that
-    /// redisplay runs, as fontification's drops them (`fontify_range').
+    /// redisplay runs, as fontification's drops them (`fontify_range`).
     evals: u64,
 }
 
@@ -52,11 +57,11 @@ struct Mark {
 const OWN: u8 = 1;
 /// It replaces the buffer's text there: point can show on it.
 const REPLACES: u8 = 2;
-/// A string asking for point there (its `cursor' property).
+/// A string asking for point there (its `cursor` property).
 const CURSOR: u8 = 4;
 const NEWLINE: u8 = 8;
 
-/// A `:relative-width' space at DISPLAY, as wide as FACTOR times C's glyph.
+/// A `:relative-width` space at DISPLAY, as wide as FACTOR times C's glyph.
 #[derive(Clone, Copy, romacs_snapshot::Snapshot)]
 struct Relative {
     display: usize,
@@ -85,7 +90,7 @@ pub(super) struct Walk {
     segments: Vec<mini_window::Segment>,
     stretches: Vec<Stretch>,
     images: Vec<InlineImage>,
-    wrap_flips: Vec<u32>,
+    wrap_flips: Vec<usize>,
     relative: Vec<Relative>,
     marks: Vec<Mark>,
     /// Each row start past FROM: its display byte and buffer byte.
@@ -93,9 +98,9 @@ pub(super) struct Walk {
     /// Where each line's first element is, display byte and the buffer
     /// byte it shows (an element walk's line numbers label them).
     starts: Vec<(usize, usize)>,
-    /// The merged faces the conversion realized, by `face' value.
+    /// The merged faces the conversion realized, by `face` value.
     merged: Vec<(u64, FaceHandle)>,
-    /// The `face' values it realized, lists and symbols: the lists are what
+    /// The `face` values it realized, lists and symbols: the lists are what
     /// the window reads of them (Gnus changes one in place).
     faces: Vec<u64>,
 }
@@ -117,7 +122,7 @@ pub(super) struct Elements {
 }
 impl Elements {
     /// The display byte an element at POINT itself shows at, as
-    /// `shown_from' places point; None where only a later one shows it.
+    /// `shown_from` places point; None where only a later one shows it.
     pub(super) fn at_point(&self, point: i64) -> Option<usize> {
         point_mark(&self.marks, point).filter(|mark| mark.charpos == point).map(|mark| mark.display)
     }
@@ -132,7 +137,7 @@ fn point_mark(marks: &[Mark], point: i64) -> Option<&Mark> {
 }
 
 /// What one question asks of a window's text: the buffer bytes SHOWN,
-/// where its display starts (START_BYTE, START) and point (POINT_BYTE,
+/// where its display starts (`START_BYTE`, START) and point (`POINT_BYTE`,
 /// POINT), whether SHOWN reaches ZV, and its line labels.
 pub(super) struct Question {
     pub shown: std::ops::Range<usize>,
@@ -198,8 +203,8 @@ impl Walk {
             if last.face == first.face && last.bytes.end == first.bytes.start { last.bytes.end = first.bytes.end; } else { self.text.face_runs.push(first); }
         }
         self.text.face_runs.extend(runs);
-        self.text.raw.extend(more.text.raw.iter().map(|&r| r + shift as u32));
-        self.text.extends.extend(more.text.extends.iter().map(|e| Extend { byte: e.byte + shift as u32, face: e.face }));
+        self.text.raw.extend(more.text.raw.iter().map(|&r| r + shift));
+        self.text.extends.extend(more.text.extends.iter().map(|e| Extend { byte: e.byte + shift, face: e.face }));
         let mut segments = more.segments.into_iter().map(|s| mini_window::Segment { display: s.display + shift, ..s });
         if let (Some(last), Some(first)) = (self.segments.last_mut(), segments.next()) {
             let joins = !last.string && !first.string && last.buffer + last.len == first.buffer && last.display + last.len == first.display;
@@ -208,7 +213,7 @@ impl Walk {
         self.segments.extend(segments);
         self.stretches.extend(more.stretches.iter().map(|s| Stretch { byte: s.byte + shift, ..*s }));
         self.images.extend(more.images.iter().map(|i| InlineImage { byte: i.byte + shift, ..*i }));
-        self.wrap_flips.extend(more.wrap_flips.iter().map(|&w| w + shift as u32));
+        self.wrap_flips.extend(more.wrap_flips.iter().map(|&w| w + shift));
         self.relative.extend(more.relative.iter().map(|r| Relative { display: r.display + shift, ..*r }));
         self.marks.extend(more.marks.iter().map(|m| Mark { display: m.display + shift, ..*m }));
         self.rows.extend(more.rows.iter().map(|&(d, b)| (d + shift, b)));
@@ -293,7 +298,7 @@ impl Vm {
     /// while that window is redisplayed.
     pub(super) fn keep_walk(&mut self, window: Value, walk: Walk) -> Result<()> {
         let id = self.window(window)?.id;
-        if walk.key.is_some() && self.display_state.converting == Some(id) { self.display_state.walks.insert(id, walk); }
+        if walk.key.is_some() && self.display_state.converting(id) { self.display_state.walks.insert(id, walk); }
         Ok(())
     }
 
@@ -305,7 +310,7 @@ impl Vm {
         let buffer = self.window(window)?.buffer;
         let elements = if elements {
             let Ok(b) = self.shown_text(buffer) else { return Err("Unicode display buffer required".into()) };
-            let pos = |byte: usize| b.char_of_byte(ByteOffset(byte)).map(|c| c.0 as i64 + 1);
+            let pos = |byte: usize| b.char_of_byte(ByteOffset(byte)).map(CharOffset::position);
             let (from, to) = (pos(shown.start)?, pos(shown.end)?);
             match crate::prim::Leaf::new(self).window_shown_elements(window, from, to) {
                 Ok(elements) => Some(elements),
@@ -323,7 +328,7 @@ impl Vm {
 
     /// The display iterator's FAULT: Ok where it only refused the text,
     /// which then shows as characters. Under a question Lisp asked, a quit its
-    /// poll took (C-g, `debug-on-event') and an escape leave the question,
+    /// poll took (C-g, `debug-on-event`) and an escape leave the question,
     /// behind [`crate::quit::ESCAPED`] (`Leaf::rows_fault` raises them
     /// again); redisplay's polls quit nothing.
     fn iterator_refused(&mut self, fault: &crate::prim::Fault) -> Result<()> {
@@ -351,7 +356,7 @@ impl Vm {
             ansi: if styles.is_empty() { crate::terminal::DEFAULT_ANSI } else { self.terminal_ansi() },
             region_background: self.named(ft, "region").map(|i| faces.get(ft, i).background),
             // A control character other than TAB and newline shows as an escape.
-            escape: self.named(ft, "escape-glyph"), terminal_faces: Default::default(), region_faces: Default::default(), faces };
+            escape: self.named(ft, "escape-glyph"), terminal_faces: HashMap::new(), region_faces: HashMap::new(), faces };
         let mut walk = match elements {
             None => rows.characters(shown, region.is_none() && styles.is_empty(), &mut sources)?,
             Some((elements, images, trees)) => rows.elements(shown, &elements, (&images, &trees), &mut sources)?,
@@ -367,16 +372,16 @@ impl Vm {
         let buffer = self.window(window)?.buffer;
         let table = walk.table.clone();
         let Ok(b) = self.shown_text(buffer) else { return Err("Unicode display buffer required".into()) };
-        let to = b.char_of_byte(ByteOffset(question.shown.end))?.0 as i64 + 1;
+        let to = b.char_of_byte(ByteOffset(question.shown.end))?.position();
         let (first, last, from, end) = walk.span_of(&question, to, question.shown.end >= b.accessible().end.0);
         let ft = self.face_table(&table);
         let faces = window_faces(self, ft, buffer);
         let mut text = TextSlice { utf8: walk.text.utf8[from..end].to_owned(), face_runs: runs_in(&walk.text.face_runs, from, end),
-            raw: walk.text.raw.iter().filter(|&&r| (from..end).contains(&(r as usize))).map(|&r| r - from as u32).collect(),
-            extends: within(&walk.text.extends, from, end, |e| e.byte as usize, |e, at| Extend { byte: at as u32, ..e }) };
+            raw: within(&walk.text.raw, from, end, |&r| r, |_, at| at),
+            extends: within(&walk.text.extends, from, end, |e| e.byte, |e, at| Extend { byte: at, ..e }) };
         let len = text.utf8.len();
         // The row ending at point-max extends the default face.
-        if question.at_zv && decorated(&faces.default) { text.extends.push(Extend { byte: len as u32, face: FaceHandle(0) }); }
+        if question.at_zv && decorated(&faces.default) { text.extends.push(Extend { byte: len, face: FaceHandle(0) }); }
         if !walk.elements {
             let base = question.shown.start;
             let line_numbers = question.labels.map(|labels| {
@@ -403,7 +408,7 @@ impl Vm {
         let mut stretches = within(&walk.stretches, from, end, |s| s.byte, |s, at| Stretch { byte: at, ..s });
         let relative: Vec<_> = within(&walk.relative, from, end, |r| r.display, |r, at| Relative { display: at, ..r }).into_iter().map(|r| (r.display, r.face, r.c, r.factor)).collect();
         let (images, wrap_flips) = (within(&walk.images, from, end, |i| i.byte, |i, at| InlineImage { byte: at, ..i }),
-                                    within(&walk.wrap_flips, from, end, |&w| w as usize, |_, at| at as u32));
+                                    within(&walk.wrap_flips, from, end, |&w| w, |_, at| at));
         if !relative.is_empty() {
             let published = faces.published(ft);
             self.relative_stretches(relative, published, &mut stretches)?;
@@ -441,8 +446,8 @@ impl Vm {
     /// Under `romacs-display-check`, compare SHOWN, WINDOW's text as its
     /// kept rows answered for HEIGHT and SPAN, with the text converted
     /// afresh: a difference is counted and told.
-    pub(super) fn check_rows(&mut self, window: Value, height: u32, span: Option<std::ops::Range<usize>>, shown: &ShownText) -> Result<()> {
-        let fresh = self.window_text_kept(window, height, span.clone(), false, None)?;
+    pub(super) fn check_rows(&mut self, window: Value, height: u32, span: Option<&std::ops::Range<usize>>, shown: &ShownText) -> Result<()> {
+        let fresh = self.window_text_kept(window, height, span.cloned(), false, None)?;
         let Some(field) = rows_differ(shown, &fresh) else { return Ok(()) };
         self.display_state.stats.mismatches += 1;
         let id = self.window(window)?.id;
@@ -468,18 +473,18 @@ struct Rows<'v> {
     ansi: [[u8; 3]; 16],
     region_background: Option<[u8; 3]>,
     escape: Option<FaceHandle>,
-    terminal_faces: std::collections::HashMap<crate::terminal::TerminalStyle, FaceHandle>,
-    region_faces: std::collections::HashMap<u32, FaceHandle>,
+    terminal_faces: HashMap<crate::terminal::TerminalStyle, FaceHandle>,
+    region_faces: HashMap<u32, FaceHandle>,
 }
 
 impl Rows<'_> {
     /// The face the buffer's character CH at byte AT shows in, and for a
-    /// newline the face its row paints past the text in (`extend_face').
+    /// newline the face its row paints past the text in (`extend_face`).
     fn buffer_face(&mut self, sources: &mut ElementFaces, at: usize, ch: char) -> Result<(FaceHandle, Option<FaceHandle>)> {
         let ft = self.ft;
         // Within the last run of one face, that face.
         let mut face = if (sources.run.0..sources.run.1).contains(&at) { sources.run.2 }
-            else { self.vm.element_face(ft, sources, crate::prim::FaceKey::Buffer(0), Some(at))? };
+            else { self.vm.element_face(ft, sources, crate::prim::FaceKey::Buffer, at)? };
         // Whether the faces merged at AT (`sources.run') alone make its face.
         let mut layered = true;
         if ((ch.is_control() && ch != '\n' && ch != '\t') || self.b.is_raw_at(at)) && let Some(escape) = self.escape { face = escape; layered = false; }
@@ -514,7 +519,7 @@ impl Rows<'_> {
         Ok((face, extend))
     }
 
-    /// The buffer's characters SHOWN, each in its face (BUFFER_FACE).
+    /// The buffer's characters SHOWN, each in its face (`BUFFER_FACE`).
     /// PLAIN, no region or terminal style: a face holds through its
     /// property run but on an escaped control character.
     fn characters(&mut self, shown: std::ops::Range<usize>, plain: bool, sources: &mut ElementFaces) -> Result<Walk> {
@@ -552,7 +557,7 @@ impl Rows<'_> {
             let escaped = (ch.is_control() && ch != '\n' && ch != '\t') || b.is_raw_at(at);
             let face = if plain && at < run.0 && !escaped && (ch != '\n' || (run.1 == FaceHandle(0) && !default_lines)) { run.1 } else {
                 let (face, extend) = self.buffer_face(sources, at, ch)?;
-                if let Some(face) = extend { extends.push(Extend { byte: offset as u32, face }); }
+                if let Some(face) = extend { extends.push(Extend { byte: offset, face }); }
                 if plain && !escaped { run = (sources.run.1, face); }
                 face
             };
@@ -585,7 +590,7 @@ impl Rows<'_> {
                 self.run(&mut walk, e.charpos, byte..byte + len, sources, &mut pending)?;
                 continue;
             }
-            let at = self.b.byte_of_char(crate::coordinates::CharOffset((e.charpos - 1).max(0) as usize))?.0;
+            let at = self.b.byte_of_char(CharOffset::from_position(e.charpos.max(1)).ok_or("index out of range")?)?.0;
             if let Some(display) = pending.take() { walk.starts.push((display, at)); }
             let own = e.kind == crate::prim::ShownKind::Buffer;
             self.element(&mut walk, e, at, placed, sources)?;
@@ -600,7 +605,7 @@ impl Rows<'_> {
     }
 
     /// Add to WALK the buffer's characters at BYTES from position CHARPOS,
-    /// each an element that shows as itself (`ShownKind::Run'), as one
+    /// each an element that shows as itself (`ShownKind::Run`), as one
     /// element each would add; PENDING, a line's first display byte
     /// waiting for its first element.
     fn run(&mut self, walk: &mut Walk, charpos: i64, bytes: std::ops::Range<usize>, sources: &mut ElementFaces, pending: &mut Option<usize>) -> Result<()> {
@@ -610,7 +615,7 @@ impl Rows<'_> {
             if let Some(display) = pending.take() { walk.starts.push((display, at)); }
             let display = walk.text.utf8.len();
             let (face, extend) = self.buffer_face(sources, at, ch)?;
-            if let Some(face) = extend { walk.text.extends.push(Extend { byte: display as u32, face }); }
+            if let Some(face) = extend { walk.text.extends.push(Extend { byte: display, face }); }
             walk.text.utf8.push(ch);
             match walk.text.face_runs.last_mut() {
                 Some(last) if last.face == face => last.bytes.end = display + 1,
@@ -621,7 +626,7 @@ impl Rows<'_> {
                 _ => walk.segments.push(mini_window::Segment { display, buffer: at, len: 1, string: false }),
             }
             let newline = ch == '\n';
-            walk.marks.push(Mark { display, charpos: charpos + offset as i64, flags: OWN | REPLACES | (u8::from(newline) * NEWLINE) });
+            walk.marks.push(Mark { display, charpos: charpos + text_count(offset), flags: OWN | REPLACES | (u8::from(newline) * NEWLINE) });
             if newline {
                 *pending = Some(display + 1);
                 walk.rows.push((display + 1, at + 1));
@@ -636,20 +641,20 @@ impl Rows<'_> {
         let own = e.kind == crate::prim::ShownKind::Buffer;
         let face = if own {
             let (face, extend) = self.buffer_face(sources, at, e.c)?;
-            if let Some(face) = extend { walk.text.extends.push(Extend { byte: display as u32, face }); }
+            if let Some(face) = extend { walk.text.extends.push(Extend { byte: display, face }); }
             face
         } else {
-            let face = self.vm.element_face(self.ft, sources, e.face, None)?;
+            let face = self.vm.element_face(self.ft, sources, e.face, at)?;
             // A string's newline extends the string's face itself
             // (extend_face_to_end_of_line's `it->s').
             if e.c == '\n' && (face != FaceHandle(0) || decorated(&self.faces.default)) {
-                walk.text.extends.push(Extend { byte: display as u32, face });
+                walk.text.extends.push(Extend { byte: display, face });
             }
             if e.c.is_control() && e.c != '\n' && e.c != '\t' && let Some(escape) = self.escape { escape } else { face }
         };
         if let crate::prim::ShownKind::Stretch(width) = e.kind { walk.stretches.push(Stretch { byte: display, width, tree: None, rule: None }); }
-        if let crate::prim::ShownKind::Tree(k) = e.kind { walk.stretches.push(Stretch { byte: display, ..trees[k as usize] }); }
-        if let crate::prim::ShownKind::Image(k) = e.kind { walk.images.push(InlineImage { byte: display, ..images[k as usize] }); }
+        if let crate::prim::ShownKind::Tree(k) = e.kind { walk.stretches.push(Stretch { byte: display, ..trees[k] }); }
+        if let crate::prim::ShownKind::Image(k) = e.kind { walk.images.push(InlineImage { byte: display, ..images[k] }); }
         // A relative space's width waits for the host's glyph of C.
         let shown = if let crate::prim::ShownKind::Relative { factor, c } = e.kind {
             walk.relative.push(Relative { display, face, c, factor });
@@ -660,7 +665,7 @@ impl Rows<'_> {
             Some(last) if last.face == face => last.bytes.end = walk.text.utf8.len(),
             _ => walk.text.face_runs.push(FaceRun { bytes: display..walk.text.utf8.len(), face }),
         }
-        if e.whitespace != matches!(shown, ' ' | '\t') { walk.wrap_flips.push(display as u32); }
+        if e.whitespace != matches!(shown, ' ' | '\t') { walk.wrap_flips.push(display); }
         let len = walk.text.utf8.len() - display;
         match walk.segments.last_mut() {
             Some(s) if !s.string && own && s.buffer + s.len == at && s.display + s.len == display => s.len += len,

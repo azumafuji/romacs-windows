@@ -3,7 +3,7 @@
 //! current exactly while its kind's count stands (and no collection ran).
 
 /// The kinds of index that may watch an entry, a bit each.
-pub(crate) const KINDS: usize = 6;
+pub(crate) const KINDS: usize = 7;
 
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Watch {
@@ -44,8 +44,41 @@ impl Watch {
             *kinds &= !(1 << kind);
         }
     }
+    /// Clear all watch marks for entry I (called on slot reuse).
+    #[inline]
+    pub(crate) fn clear(&mut self, i: usize) {
+        if let Some(kinds) = self.marks.get_mut(i) {
+            *kinds = 0;
+        }
+    }
+    /// Truncate watch marks when trailing free slots are cut from the table.
+    #[inline]
+    pub(crate) fn truncate(&mut self, len: usize) {
+        self.marks.truncate(len);
+    }
     /// The stores into entries KIND watches so far.
     pub(crate) fn stores(&self, kind: usize) -> u64 {
         self.stores[kind]
+    }
+    /// Syntax properties outlive a collection. All other indexes rebuild.
+    /// Pack marks in place, before the table prepends the padding slots.
+    pub(super) fn compact(&mut self, map: &super::Relocation) {
+        let syntax = 1 << (crate::list_index::Kind::Syntax as usize);
+        let mut len = 0;
+        for old in 0..self.marks.len() {
+            let Some(destination) = map.destination(old) else { continue };
+            // Removing holes never moves an entry ahead of the read cursor.
+            let dense = destination - map.padding;
+            let kept = self.marks[old] & syntax;
+            self.marks[dense] = kept;
+            if kept != 0 { len = dense + 1; }
+        }
+        self.marks.truncate(len);
+    }
+    /// Shift watch marks up by N slots when entries are prepended.
+    pub(crate) fn prepend(&mut self, n: usize) {
+        if n > 0 && !self.marks.is_empty() {
+            self.marks.splice(0..0, std::iter::repeat_n(0, n));
+        }
     }
 }

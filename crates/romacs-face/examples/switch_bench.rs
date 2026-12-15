@@ -39,9 +39,8 @@ fn load(
         let s = table
             .iter()
             .find(|(n, _)| n == face)
-            .map(|(_, s)| s.clone())
-            .unwrap_or(Datum::Nil);
-        df.defface(face, &romacs_face::BoundedDatum::new(&s).unwrap())
+            .map_or(&Datum::Nil, |(_, spec)| spec);
+        df.defface(face, &romacs_face::BoundedDatum::new(s).unwrap())
             .unwrap();
         if let Some(ts) = v[1].as_list().and_then(|l| l.first()) {
             spec.set_face(face, &romacs_face::BoundedDatum::new(ts).unwrap())
@@ -100,7 +99,7 @@ fn main() {
         a = Some(Theme::build(df.clone(), Some(a_spec.clone()), a_mode, base.clone()).unwrap());
         b = Some(Theme::build(df.clone(), Some(b_spec.clone()), b_mode, base.clone()).unwrap());
     }
-    let build_ms = t0.elapsed().as_secs_f64() * 1000.0 / (2 * builds) as f64;
+    let build_ms = t0.elapsed().as_secs_f64() * 1000.0 / f64::from(2 * builds);
     let (a, b) = (a.unwrap(), b.unwrap());
     let mut active = ActiveTheme::new(a.clone());
     let switches = 1_000_000u32;
@@ -109,7 +108,7 @@ fn main() {
         let next = if i % 2 == 0 { b.clone() } else { a.clone() };
         std::hint::black_box(active.switch(next));
     }
-    let switch_ns = t0.elapsed().as_secs_f64() * 1e9 / switches as f64;
+    let switch_ns = t0.elapsed().as_secs_f64() * 1e9 / f64::from(switches);
     println!(
         "faces={} build-once-ms={build_ms:.3} switch-ns={switch_ns:.1}",
         a.len()

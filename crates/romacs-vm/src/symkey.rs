@@ -11,7 +11,7 @@
 //! extra escape before the key of its bytes as raw-byte characters.
 //! This keeps it distinct from a multibyte name with those characters.
 //! Every place a name becomes Lisp
-//! text again (`symbol-name', the printer's output) decodes the key, so
+//! text again (`symbol-name`, the printer's output) decodes the key, so
 //! Lisp never sees the escape.
 
 /// The escape: a noncharacter, reserved for internal use.
@@ -81,7 +81,7 @@ pub(crate) fn push_char(key: &mut String, code: u32) {
 #[inline]
 pub(crate) fn push_char_bytes(key: &mut Vec<u8>, code: u32) {
     if code < 0x80 {
-        key.push(code as u8);
+        key.push(crate::lstring::low_byte(code));
     } else {
         key_chars(code, |c| key.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()));
     }
@@ -126,7 +126,7 @@ pub(crate) fn to_internal(key: &str) -> Option<Vec<u8>> {
     let mut chars = key.chars().peekable();
     let mut buf = [0u8; 5];
     while let Some(c) = chars.next() {
-        let code = if c != ESC { u32::from(c) } else {
+        let code = if c == ESC {
             match chars.peek().copied() {
                 Some(ESC) => { chars.next(); u32::from(ESC) }
                 // Printing a unibyte name emits its bytes as raw-byte characters.
@@ -139,6 +139,8 @@ pub(crate) fn to_internal(key: &str) -> Option<Vec<u8>> {
                 // A lone escape is a genuine U+FDD0 from text no key wrote.
                 _ => u32::from(ESC),
             }
+        } else {
+            u32::from(c)
         };
         let n = crate::lstring::char_string(code.min(crate::lstring::MAX_CHAR), &mut buf);
         out.extend_from_slice(&buf[..n]);

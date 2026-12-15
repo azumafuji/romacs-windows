@@ -1,32 +1,93 @@
 //! coding.c's safe-coding search: which coding systems can encode a text,
-//! as `select-safe-coding-system' asks before writing or hashing.
-use super::*;
-use crate::coordinates::CharOffset;
+//! as `select-safe-coding-system` asks before writing or hashing.
+use super::{Fault, HashSet, Kind, Leaf, Value, coding, substring_range};
+use super::charset::charset_character;
+use crate::coordinates::{ByteOffset, CharOffset};
+use crate::text_access::TextRef;
+use std::ops::Range;
 
-/// Text a primitive scans: internal bytes, their character count, and
-/// whether they are multibyte.
-pub(crate) struct TextSpan { pub bytes: Vec<u8>, pub chars: usize, pub multibyte: bool }
+/// The same span in the store's byte and character coordinates.
+struct BufferRange<'a> {
+    text: TextRef<'a>,
+    bytes: Range<ByteOffset>,
+    chars: Range<usize>,
+}
 
-impl TextSpan {
-    /// Only ASCII: what needs no encoding and has only the ascii charset.
-    pub(crate) fn ascii(&self) -> bool { if self.multibyte { self.chars == self.bytes.len() } else { self.bytes.is_ascii() } }
-    pub(crate) fn view(&self) -> crate::lstring::StrView<'_> {
-        crate::lstring::StrView { bytes: &self.bytes, chars: self.chars, multibyte: self.multibyte }
+impl BufferRange<'_> {
+    fn ascii(&self) -> bool {
+        self.bytes.end.0 - self.bytes.start.0 == self.chars.len()
     }
 }
 
+/// Deduplicated binary DAG of translation char-tables (avoids exponential
+/// expansion on shared sublists like 26-deep `(list xs xs)`).
+pub(crate) enum DagNode {
+    Table(Value),
+    Pair(usize, usize),
+}
+
+pub(crate) struct TranslationDag {
+    pub(crate) nodes: Vec<DagNode>,
+    pub(crate) shared: Vec<bool>,
+    pub(crate) root: Option<usize>,
+}
+
+impl TranslationDag {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.root.is_none()
+    }
+}
+
+fn push_dag_table(
+    nodes: &mut Vec<DagNode>,
+    refs: &mut Vec<u8>,
+    val: Value,
+) -> std::result::Result<usize, Fault> {
+    nodes.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+    refs.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+    let id = nodes.len();
+    nodes.push(DagNode::Table(val));
+    refs.push(0);
+    Ok(id)
+}
+
+fn combine_dag_children(
+    nodes: &mut Vec<DagNode>,
+    refs: &mut Vec<u8>,
+    head: Option<usize>,
+    tail: Option<usize>,
+) -> std::result::Result<Option<usize>, Fault> {
+    match (head, tail) {
+        (Some(a), Some(b)) => {
+            nodes.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+            refs.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+            refs[a] = refs[a].saturating_add(1);
+            refs[b] = refs[b].saturating_add(1);
+            let id = nodes.len();
+            nodes.push(DagNode::Pair(a, b));
+            refs.push(0);
+            Ok(Some(id))
+        }
+        (Some(a), None) | (None, Some(a)) => Ok(Some(a)),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Text a primitive scans: internal bytes and whether they are multibyte.
+pub(crate) struct TextSpan { pub bytes: Vec<u8>, pub multibyte: bool }
+
 impl Leaf<'_> {
-    /// get_translation_table (ATTRS, true) as translate_char applies it: its
+    /// `get_translation_table` (ATTRS, true) as `translate_char` applies it: its
     /// char-tables in order, none when translation is off. A nil own table
     /// leaves the standard value as it is; otherwise the own table (a symbol
-    /// read through its `translation-table' property, or a list whose symbol
+    /// read through its `translation-table` property, or a list whose symbol
     /// elements are) comes first, then the standard one if a char-table.
     pub(crate) fn coding_encode_translation(&mut self, attrs: Value) -> std::result::Result<Vec<Value>, Fault> {
         let enabled = self.intern("enable-character-translation");
         if self.variable_value(enabled)?.unwrap_or(Value::NIL) == Value::NIL { return Ok(Vec::new()); }
         let standard = self.intern("standard-translation-table-for-encode");
         let standard = self.variable_value(standard)?.unwrap_or(Value::NIL);
-        let own = self.vector_get(attrs, Value::integer(7).expect("index"))?;
+        let own = self.vector_get(attrs, Value::expect_fixnum(7))?;
         let property = self.intern("translation-table");
         let table_of = |leaf: &mut Self, v: Value| -> std::result::Result<Value, Fault> {
             if leaf.kind(v) == Kind::Symbol && v != Value::NIL { leaf.vm.symbol_property(v, property).map_err(Fault::Error) } else { Ok(v) }
@@ -43,75 +104,185 @@ impl Leaf<'_> {
             if self.kind(standard) == Kind::CharTable { tables.push(standard); }
         }
         let mut out = Vec::new();
-        let mut seen = HashSet::default();
-        for table in tables { self.translation_char_tables(table, &mut seen, &mut out)?; }
+        for table in tables { self.translation_char_tables(table, &mut out)?; }
         Ok(out)
     }
-    /// translate_char's walk: a char-table, or the tables of each element
-    /// of a list; anything else translates nothing.
-    pub(crate) fn translation_char_tables(&self, table: Value, seen: &mut HashSet<u64>, out: &mut Vec<Value>) -> std::result::Result<(), Fault> {
-        if self.kind(table) == Kind::CharTable { out.push(table); return Ok(()); }
-        let mut tail = table;
-        while let Some((car, cdr)) = self.pair(tail) {
-            if !seen.insert(tail.0) { return Err(Fault::Circular(table)); }
-            self.translation_char_tables(car, seen, out)?;
-            tail = cdr;
+    /// Build a deduplicated DAG of translation char-tables from TABLE.
+    /// O(unique cons cells) memory & time, iterative with active-path cycle
+    /// detection so shared DAGs never explode exponentially while true cycles
+    /// still signal `circular-list`.
+    pub(crate) fn translation_dag(&mut self, table: Value) -> std::result::Result<TranslationDag, Fault> {
+        enum Frame { Enter(Value), Exit(u64, bool) }
+        if self.kind(table) == Kind::CharTable {
+            return Ok(TranslationDag { nodes: vec![DagNode::Table(table)], shared: vec![false], root: Some(0) });
+        }
+        if self.pair(table).is_none() {
+            return Ok(TranslationDag { nodes: Vec::new(), shared: Vec::new(), root: None });
+        }
+        let (mut nodes, mut refs) = (Vec::new(), Vec::new());
+        let mut stack = vec![Frame::Enter(table)];
+        let mut results: Vec<Option<usize>> = Vec::new();
+        let mut active: HashSet<u64> = HashSet::default();
+        let mut built: crate::HashMap<u64, Option<usize>> = crate::HashMap::default();
+        let mut steps = super::quit_poll::Steps::default();
+        while let Some(frame) = stack.pop() {
+            if steps.tick() { self.native_poll()?; }
+            match frame {
+                Frame::Enter(val) => {
+                    if self.kind(val) == Kind::CharTable {
+                        results.push(Some(push_dag_table(&mut nodes, &mut refs, val)?));
+                    } else if let Some((car, cdr)) = self.pair(val) {
+                        if let Some(&cached) = built.get(&val.0) {
+                            results.push(cached);
+                        } else if !active.insert(val.0) {
+                            return Err(Fault::Circular(table));
+                        } else {
+                            let has_cdr = self.pair(cdr).is_some();
+                            stack.try_reserve(3).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+                            stack.push(Frame::Exit(val.0, has_cdr));
+                            if has_cdr { stack.push(Frame::Enter(cdr)); }
+                            stack.push(Frame::Enter(car));
+                        }
+                    } else {
+                        results.push(None);
+                    }
+                }
+                Frame::Exit(cell, has_cdr) => {
+                    active.remove(&cell);
+                    let tail = if has_cdr { results.pop().flatten() } else { None };
+                    let head = results.pop().flatten();
+                    let combined = combine_dag_children(&mut nodes, &mut refs, head, tail)?;
+                    built.insert(cell, combined);
+                    results.push(combined);
+                }
+            }
+        }
+        let shared = refs.into_iter().map(|r| r > 1).collect();
+        Ok(TranslationDag { nodes, shared, root: results.pop().flatten() })
+    }
+
+    /// Apply a deduplicated [`TranslationDag`] to character `c` iteratively
+    /// with per-character shared-node memoization (`O(shared nodes)`) and quit polling.
+    pub(crate) fn apply_translation_dag(
+        &mut self,
+        dag: &TranslationDag,
+        memo: &mut crate::HashMap<(usize, u32), u32>,
+        mut c: u32,
+    ) -> std::result::Result<u32, Fault> {
+        enum Eval { Enter(usize), Leave(usize, u32) }
+        let Some(root) = dag.root else { return Ok(c) };
+        if let DagNode::Table(tbl) = dag.nodes[root] {
+            return self.translate_one_table(tbl, c);
+        }
+        memo.clear();
+        let mut stack = vec![Eval::Enter(root)];
+        let mut steps = super::quit_poll::Steps::default();
+        while let Some(frame) = stack.pop() {
+            if steps.tick() { self.native_poll()?; }
+            match frame {
+                Eval::Leave(node, orig) => {
+                    memo.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+                    memo.insert((node, orig), c);
+                }
+                Eval::Enter(node) => {
+                    let is_shared = dag.shared[node];
+                    if is_shared && let Some(&mapped) = memo.get(&(node, c)) {
+                        c = mapped;
+                        continue;
+                    }
+                    match dag.nodes[node] {
+                        DagNode::Table(tbl) => {
+                            let next = self.translate_one_table(tbl, c)?;
+                            if is_shared {
+                                memo.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+                                memo.insert((node, c), next);
+                            }
+                            c = next;
+                        }
+                        DagNode::Pair(a, b) => {
+                            stack.try_reserve(3).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+                            if is_shared { stack.push(Eval::Leave(node, c)); }
+                            stack.push(Eval::Enter(b));
+                            stack.push(Eval::Enter(a));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(c)
+    }
+
+    fn translate_one_table(&self, table: Value, c: u32) -> std::result::Result<u32, Fault> {
+        let to = self.vm.char_table_get(table, c as usize).map_err(Fault::Error)?;
+        Ok(charset_character(to).unwrap_or(c))
+    }
+
+    /// `translate_char`'s walk: a char-table, or the tables of each element
+    /// of a list; anything else translates nothing. Iterative with active-path
+    /// cycle detection so shared DAG sublists like `(list xs xs)` apply `xs`
+    /// twice (matching GNU) while true cycles signal `circular-list`.
+    pub(crate) fn translation_char_tables(&mut self, table: Value, out: &mut Vec<Value>) -> std::result::Result<(), Fault> {
+        enum Frame { Visit(Value), Leave(u64) }
+        let mut stack = vec![Frame::Visit(table)];
+        let mut active = HashSet::default();
+        let mut steps = super::quit_poll::Steps::default();
+        while let Some(frame) = stack.pop() {
+            if steps.tick() { self.native_poll()?; }
+            match frame {
+                Frame::Leave(cell) => { active.remove(&cell); }
+                Frame::Visit(val) => {
+                    if self.kind(val) == Kind::CharTable {
+                        out.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+                        out.push(val);
+                        continue;
+                    }
+                    let Some((car, cdr)) = self.pair(val) else { continue };
+                    if !active.insert(val.0) { return Err(Fault::Circular(table)); }
+                    stack.try_reserve(3).map_err(|_| Fault::Error("Memory exhausted".into()))?;
+                    stack.push(Frame::Leave(val.0));
+                    if self.pair(cdr).is_some() { stack.push(Frame::Visit(cdr)); }
+                    stack.push(Frame::Visit(car));
+                }
+            }
         }
         Ok(())
     }
-    /// char_encodable_p: some charset of the coding system encodes C after
-    /// translation (CHAR_CHARSET_P is encodability).
-    fn coding_encodable(&mut self, charsets: &[usize], tables: &[Value], c: u32) -> std::result::Result<bool, Fault> {
-        let mut c = c;
-        for &table in tables {
-            let to = self.vm.char_table_get(table, c as usize).map_err(Fault::Error)?;
-            if let Some(to) = to.integer_value().filter(|to| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(to)) { c = to as u32; }
-        }
-        for &id in charsets {
-            let record = self.vm.charsets.ids[id];
-            if self.charset_encode(record, c)?.is_some() { return Ok(true); }
-        }
-        Ok(false)
+
+    /// `char_encodable_p`: some charset of the coding system encodes C after translation.
+    fn coding_encodable(&mut self, charsets: &[usize], tables: &[Value], c: u32) -> Result<bool, Fault> {
+        let c = tables.iter().try_fold(c, |c, &table| self.translate_one_table(table, c))?;
+        Ok(self.charset_code_in_list(charsets, c)?.is_some())
     }
+
     /// A string START's text, or the current buffer's from START to END, as
     /// internal bytes; END before START is out of range unless SWAP
-    /// (validate_region's order).
+    /// (`validate_region`'s order).
     pub(crate) fn text_span(&mut self, start: Value, end: Value, swap: bool) -> std::result::Result<TextSpan, Fault> {
         if let Some(view) = self.vm.str_view(start) {
-            return Ok(TextSpan { bytes: view.bytes().to_vec(), chars: view.chars, multibyte: view.multibyte });
+            return Ok(TextSpan { bytes: view.bytes().to_vec(), multibyte: view.multibyte });
         }
-        let (s, e) = (self.vm.text_property_position(start)?, self.vm.text_property_position(end)?);
-        let (s, e) = if swap { (s.min(e), s.max(e)) } else { (s, e) };
-        // validate_region's error names the buffer; the coding search's
-        // args_out_of_range only the positions.
-        let buffer = if swap { Some(self.current_buffer()?) } else { None };
-        let out_of_range = || buffer.map_or_else(|| Fault::Range(start, end), |b| Fault::Range3(b, start, end));
-        if s > e { return Err(out_of_range()); }
-        let text = self.vm.current_text().map_err(Fault::Error)?;
-        if !(1 <= s && e <= text.len_chars() as i64 + 1) { return Err(out_of_range()); }
-        let from = text.byte_of_char(CharOffset(s as usize - 1)).map_err(Fault::Error)?;
-        let to = text.byte_of_char(CharOffset(e as usize - 1)).map_err(Fault::Error)?;
+        let span = self.buffer_byte_range(start, end, swap)?;
         Ok(TextSpan {
-            bytes: text.internal_bytes(from..to).map_err(Fault::Error)?.into_owned(),
-            chars: (e - s) as usize,
-            multibyte: text.multibyte(),
+            bytes: span.text.internal_bytes(span.bytes).map_err(Fault::Error)?.into_owned(),
+            multibyte: span.text.multibyte(),
         })
     }
-    /// Validate buffer positions START..END and return `(from_byte, to_byte, from_char_1based, multibyte, is_ascii)`
-    /// without copying buffer bytes.
-    fn buffer_byte_range(&mut self, start: Value, end: Value, swap: bool) -> std::result::Result<(usize, usize, i64, bool, bool), Fault> {
+
+    /// `validate_region` swaps endpoints and names the buffer in errors.
+    /// The coding search keeps the original order and reports only positions.
+    fn buffer_byte_range(&mut self, start: Value, end: Value, swap: bool) -> Result<BufferRange<'_>, Fault> {
         let (s, e) = (self.vm.text_property_position(start)?, self.vm.text_property_position(end)?);
         let (s, e) = if swap { (s.min(e), s.max(e)) } else { (s, e) };
         let buffer = if swap { Some(self.current_buffer()?) } else { None };
         let out_of_range = || buffer.map_or_else(|| Fault::Range(start, end), |b| Fault::Range3(b, start, end));
         if s > e { return Err(out_of_range()); }
         let text = self.vm.current_text().map_err(Fault::Error)?;
-        if !(1 <= s && e <= text.len_chars() as i64 + 1) { return Err(out_of_range()); }
-        let from = text.byte_of_char(CharOffset(s as usize - 1)).map_err(Fault::Error)?.0;
-        let to = text.byte_of_char(CharOffset(e as usize - 1)).map_err(Fault::Error)?.0;
-        let multibyte = text.multibyte();
-        let is_ascii = !multibyte || (to - from) == (e - s) as usize;
-        Ok((from, to, s, multibyte, is_ascii))
+        let offset = |pos| usize::try_from(pos).ok().and_then(|n| n.checked_sub(1)).ok_or_else(out_of_range);
+        let chars = offset(s)?..offset(e)?;
+        if chars.end > text.len_chars() { return Err(out_of_range()); }
+        let from = text.byte_of_char(CharOffset(chars.start)).map_err(Fault::Error)?;
+        let to = text.byte_of_char(CharOffset(chars.end)).map_err(Fault::Error)?;
+        Ok(BufferRange { text, bytes: from..to, chars })
     }
 
     /// Collect distinct non-ASCII character codes in buffer byte range `from..to`
@@ -125,38 +296,10 @@ impl Leaf<'_> {
             {
                 let text = self.vm.current_text().map_err(Fault::Error)?;
                 let chunks = text.store_text().chunks(at..to).map_err(|e| Fault::Error(format!("{e:?}")))?;
-                for (i, (slice, pos)) in chunks.enumerate() {
-                    if i >= 16 { break; }
-                    match slice {
-                        romacs_store::Slice::Utf8(s) => {
-                            if !s.is_ascii() {
-                                for c in s.chars() {
-                                    let u = c as u32;
-                                    if u >= 0x80 && seen.insert(u) { distinct.push(u); }
-                                }
-                            }
-                            next_at = pos + s.len();
-                        }
-                        romacs_store::Slice::Raw(b) => {
-                            let mut gnu = 0usize;
-                            for &x in b {
-                                if x >= 0x80 {
-                                    let u = crate::lstring::BYTE8_OFFSET + u32::from(x);
-                                    if seen.insert(u) { distinct.push(u); }
-                                    gnu += 2;
-                                } else {
-                                    gnu += 1;
-                                }
-                            }
-                            next_at = pos + gnu;
-                        }
-                        romacs_store::Slice::Verbatim(b) => {
-                            for u in (crate::lstring::StrView { bytes: b, chars: 0, multibyte: true }).chars() {
-                                if u >= 0x80 && seen.insert(u) { distinct.push(u); }
-                            }
-                            next_at = pos + b.len();
-                        }
-                    }
+                for (slice, pos) in chunks.take(16) {
+                    next_at = pos + visit_slice(slice, true, |c| {
+                        if c >= 0x80 && seen.insert(c) { distinct.push(c); }
+                    });
                 }
             }
             if next_at <= at { break; }
@@ -166,37 +309,44 @@ impl Leaf<'_> {
         Ok(distinct)
     }
 
-    /// Scan buffer byte range `from..to` chunk-by-chunk for up to `wanted` unencodable
-    /// character positions (`None` means all), without copying the whole buffer.
+    /// Scan one store slice at a time. Release the text borrow before a
+    /// charset lookup, which can realize a lazy map.
     fn unencodable_in_buffer(
-        &mut self, from: usize, to: usize, mut char_pos: i64, check: EncodeCheck<'_>, mut wanted: Option<usize>,
-    ) -> std::result::Result<Vec<Value>, Fault> {
+        &mut self, from: usize, to: usize, mut char_pos: usize, check: EncodeCheck<'_>, wanted: Option<usize>,
+    ) -> Result<Vec<Value>, Fault> {
         let mut positions = Vec::new();
+        let mut codes = Vec::new();
         let mut at = from;
-        while at < to && wanted != Some(0) {
-            let (next_at, chunk_chars) = {
+        while at < to && Some(positions.len()) != wanted {
+            codes.clear();
+            let next_at = {
                 let text = self.vm.current_text().map_err(Fault::Error)?;
                 let mut chunks = text.store_text().chunks(at..to).map_err(|e| Fault::Error(format!("{e:?}")))?;
                 let Some((slice, pos)) = chunks.next() else { break };
-                slice_chars(slice, pos, check.ascii_compatible)
+                pos + visit_slice(slice, check.ascii_compatible, |c| codes.push(c))
             };
-            let Some(chunk_chars) = chunk_chars else {
-                char_pos += (next_at - at) as i64;
-                at = next_at;
-                continue;
-            };
-            for c in chunk_chars {
-                if !((c < 0x80 && check.ascii_compatible) || self.coding_encodable(check.charsets, check.tables, c)?) {
-                    positions.push(Value::integer(char_pos).map_err(Fault::Error)?);
-                    if take_one(&mut wanted) { break; }
-                }
-                char_pos += 1;
-            }
             if next_at <= at { break; }
+            if codes.is_empty() {
+                char_pos += next_at - at;
+            } else {
+                self.collect_unencodable(&codes, char_pos, check, wanted, &mut positions)?;
+                char_pos += codes.len();
+            }
             at = next_at;
             self.native_poll()?;
         }
         Ok(positions)
+    }
+
+    fn collect_unencodable(
+        &mut self, codes: &[u32], from: usize, check: EncodeCheck<'_>, wanted: Option<usize>, positions: &mut Vec<Value>,
+    ) -> Result<(), Fault> {
+        for (i, &c) in codes.iter().enumerate() {
+            if (c < 0x80 && check.ascii_compatible) || self.coding_encodable(check.charsets, check.tables, c)? { continue; }
+            positions.push(Value::integer(from + i).map_err(Fault::Error)?);
+            if Some(positions.len()) == wanted { break; }
+        }
+        Ok(())
     }
 
     /// Scan `string` character range `start..end` for up to `count` unencodable positions.
@@ -204,33 +354,26 @@ impl Leaf<'_> {
         &mut self, string: Value, start: Value, end: Value, count: Value, check: EncodeCheck<'_>,
     ) -> std::result::Result<Vec<Value>, Fault> {
         let (size, multibyte) = self.string_shape(string)?;
-        let size = size as i64;
-        let (f, t) = (string_index(start, 0, size)?, string_index(end, size, size)?);
-        if !(0 <= f && f <= t && t <= size) { return Err(Fault::Range3(string, start, end)); }
+        let range = substring_range(string, start, end, size)?;
         if !multibyte { return Ok(Vec::new()); }
-        let codes: Vec<u32> = self.string_view_from(string, f as usize)?.chars().take((t - f) as usize).collect();
+        let codes: Vec<u32> = self.string_view_from(string, range.start)?.chars().take(range.len()).collect();
         if check.ascii_compatible && codes.iter().all(|&c| c < 0x80) { return Ok(Vec::new()); }
-        let mut left = unencodable_count(count)?;
         let mut out = Vec::new();
-        for (i, &c) in codes.iter().enumerate() {
-            if (c < 0x80 && check.ascii_compatible) || self.coding_encodable(check.charsets, check.tables, c)? { continue; }
-            out.push(Value::integer(f + i as i64).map_err(Fault::Error)?);
-            if take_one(&mut left) { break; }
-        }
+        self.collect_unencodable(&codes, range.start, check, unencodable_count(count)?, &mut out)?;
         Ok(out)
     }
 
-    /// Funencodable_char_position (coding.c:9209) once CODING is defined:
+    /// `Funencodable_char_position` (coding.c:9209) once CODING is defined:
     /// the positions of the first COUNT characters (one when COUNT is nil,
     /// then the position alone) of the current buffer's START..END, or of
-    /// STRING's START..END as `substring' takes them, that CODING cannot
+    /// STRING's START..END as `substring` takes them, that CODING cannot
     /// encode; nil for raw-text, unibyte text, or ASCII text in an
     /// ASCII-compatible coding.
     pub(crate) fn unencodable_char_position(&mut self, start: Value, end: Value, coding: Value, count: Value, string: Value) -> super::super::Out {
         self.coding_check(coding)?;
         let coding = if coding == Value::NIL { self.intern("undecided") } else { coding };
         let spec = self.coding_spec(coding)?;
-        let field = |leaf: &mut Self, v: Value, i: i64| leaf.vector_get(v, Value::integer(i).expect("index"));
+        let field = |leaf: &mut Self, v: Value, i: i64| leaf.vector_get(v, Value::expect_fixnum(i));
         let attrs = field(self, spec, 0)?;
         if field(self, attrs, 3)? == self.intern("raw-text") { return Ok(Value::NIL); }
         let ascii_compatible = field(self, attrs, 5)? != Value::NIL;
@@ -238,19 +381,20 @@ impl Leaf<'_> {
         let tables = self.coding_encode_translation(attrs)?;
         let check = EncodeCheck { ascii_compatible, charsets: &charsets, tables: &tables };
         let positions = if string == Value::NIL {
-            let (from, to, char_pos, multibyte, is_ascii) = self.buffer_byte_range(start, end, true)?;
-            if !multibyte || (ascii_compatible && is_ascii) { return Ok(Value::NIL); }
+            let span = self.buffer_byte_range(start, end, true)?;
+            if !span.text.multibyte() || (ascii_compatible && span.ascii()) { return Ok(Value::NIL); }
             let wanted = unencodable_count(count)?;
-            self.unencodable_in_buffer(from, to, char_pos, check, wanted)?
+            let (bytes, pos) = (span.bytes, span.chars.start + 1);
+            self.unencodable_in_buffer(bytes.start.0, bytes.end.0, pos, check, wanted)?
         } else {
             self.unencodable_in_string(string, start, end, count, check)?
         };
         Ok(if count == Value::NIL { positions.first().copied().unwrap_or(Value::NIL) } else { self.list(&positions) })
     }
-    /// Ffind_coding_systems_region_internal: t when the text needs no
+    /// `Ffind_coding_systems_region_internal`: t when the text needs no
     /// encoding (unibyte or ASCII), else the base coding systems of
-    /// `coding-system-list', less EXCLUDE, that encode every character,
-    /// then `raw-text' and `no-conversion'.
+    /// `coding-system-list`, less EXCLUDE, that encode every character,
+    /// then `raw-text` and `no-conversion`.
     pub(crate) fn find_coding_systems_region(&mut self, start: Value, end: Value, exclude: Value) -> super::super::Out {
         let distinct = if let Some(view) = self.vm.str_view(start) {
             if !view.multibyte || view.chars == view.bytes.len() { return Ok(Value::TRUE); }
@@ -261,9 +405,10 @@ impl Leaf<'_> {
             }
             out
         } else {
-            let (from, to, _, multibyte, is_ascii) = self.buffer_byte_range(start, end, false)?;
-            if !multibyte || is_ascii { return Ok(Value::TRUE); }
-            self.collect_buffer_non_ascii(from, to)?
+            let span = self.buffer_byte_range(start, end, false)?;
+            if !span.text.multibyte() || span.ascii() { return Ok(Value::TRUE); }
+            let bytes = span.bytes;
+            self.collect_buffer_non_ascii(bytes.start.0, bytes.end.0)?
         };
         if distinct.is_empty() { return Ok(Value::TRUE); }
         let list = self.intern("coding-system-list");
@@ -274,8 +419,8 @@ impl Leaf<'_> {
             if excluded.contains(&name) { continue; }
             let spec = self.coding_spec(name)?;
             if spec == Value::NIL { continue; }
-            let attrs = self.vector_get(spec, Value::integer(0).expect("index"))?;
-            if self.vector_get(attrs, Value::integer(0).expect("index"))? != name { continue; }
+            let attrs = self.vector_get(spec, Value::expect_fixnum(0))?;
+            if self.vector_get(attrs, Value::expect_fixnum(0))? != name { continue; }
             let charsets = self.coding_charset_ids(attrs)?;
             let tables = self.coding_encode_translation(attrs)?;
             candidates.push((name, charsets, tables));
@@ -294,7 +439,7 @@ impl Leaf<'_> {
         result.push(self.intern("no-conversion"));
         Ok(self.list(&result))
     }
-    /// Ffind_operation_coding_system up to calling a function entry: the
+    /// `Ffind_operation_coding_system` up to calling a function entry: the
     /// answer, or Err with the function to call with the argument list.
     pub(crate) fn find_operation_coding(&mut self, args: &[Value]) -> std::result::Result<std::result::Result<Value, Value>, Fault> {
         self.coding_init()?;
@@ -302,11 +447,11 @@ impl Leaf<'_> {
         let operation = args[0];
         let target_idx = self.intern("target-idx");
         let index = if self.kind(operation) == Kind::Symbol {
-            self.vm.symbol_property(operation, target_idx).map_err(Fault::Error)?.integer_value().filter(|&n| n >= 0)
+            self.vm.symbol_property(operation, target_idx).map_err(Fault::Error)?.index_value()
         } else { None };
-        let Some(index) = index.map(|n| n as usize) else { return Err(Fault::Error("Invalid first argument".into())) };
+        let Some(index) = index else { return Err(Fault::Error("Invalid first argument".into())) };
         let name = self.symbol_name(operation)?;
-        if args.len() <= 1 + index {
+        if index >= args.len() - 1 {
             return Err(Fault::Error(format!("Too few arguments for operation ‘{name}’")));
         }
         let (insert, network) = (self.intern("insert-file-contents"), self.intern("open-network-stream"));
@@ -450,8 +595,8 @@ pub(super) fn decode_utf16_tokens(
 pub(super) fn encode_utf16_tokens(tokens: &[coding::CodingToken], (big, default, bom): (bool, u32, bool), mode: usize,
                                   bytes: &mut Vec<u8>, pass: &mut coding::Pass) {
     let mut emit = |u: u32| {
-        let pair = [(u >> 8) as u8, u as u8];
-        bytes.extend(if big { pair } else { [pair[1], pair[0]] });
+        let [_, _, high, low] = u.to_be_bytes();
+        bytes.extend(if big { [high, low] } else { [low, high] });
     };
     if bom { emit(0xFEFF); }
     for chunk in tokens.chunks(coding::CHUNK) {
@@ -459,7 +604,7 @@ pub(super) fn encode_utf16_tokens(tokens: &[coding::CodingToken], (big, default,
             let c = match token {
                 coding::CodingToken::Byte(b) if b < 128 => u32::from(b),
                 coding::CodingToken::Byte(_) => default,
-                coding::CodingToken::Character(c) if c > 0x10FFFF => default,
+                coding::CodingToken::Character(c) if c > 0x10_FF_FF => default,
                 coding::CodingToken::Character(c) => c,
             };
             if c == u32::from(b'\n') && mode != 0 {
@@ -494,38 +639,24 @@ fn unencodable_count(count: Value) -> std::result::Result<Option<usize>, Fault> 
     }
 }
 
-/// Decrement a bounded count; returns true when the limit has been reached.
-fn take_one(wanted: &mut Option<usize>) -> bool {
-    if let Some(left) = wanted { *left -= 1; *left == 0 } else { false }
-}
-
-/// Resolve a `substring`-style optional index V against string length SIZE.
-fn string_index(v: Value, default: i64, size: i64) -> std::result::Result<i64, Fault> {
-    if v == Value::NIL { return Ok(default); }
-    let n = v.integer_value().ok_or_else(|| Fault::Wrong("integerp", v))?;
-    Ok(if n < 0 { n + size } else { n })
-}
-
-/// Decode one store slice into `(next_byte_pos, Some(chars))`, or `None` when skipped as pure ASCII.
-fn slice_chars(slice: romacs_store::Slice<'_>, pos: usize, ascii_compatible: bool) -> (usize, Option<Vec<u32>>) {
+/// Visit a multibyte buffer's stored characters and return their width
+/// in GNU internal bytes. A high raw octet occupies two internal bytes.
+fn visit_slice(slice: romacs_store::Slice<'_>, skip_ascii: bool, mut emit: impl FnMut(u32)) -> usize {
+    use romacs_store::Slice;
+    let bytes = slice.as_bytes();
+    if skip_ascii && bytes.is_ascii() { return bytes.len(); }
+    let mut width = bytes.len();
     match slice {
-        romacs_store::Slice::Utf8(s) => {
-            if ascii_compatible && s.is_ascii() { (pos + s.len(), None) }
-            else { (pos + s.len(), Some(s.chars().map(u32::from).collect())) }
-        }
-        romacs_store::Slice::Raw(b) => {
-            let (mut gnu, mut v) = (0usize, Vec::with_capacity(b.len()));
-            for &x in b {
-                if x < 0x80 { v.push(u32::from(x)); gnu += 1; }
-                else { v.push(crate::lstring::BYTE8_OFFSET + u32::from(x)); gnu += 2; }
+        Slice::Utf8(s) => s.chars().map(u32::from).for_each(emit),
+        Slice::Raw(raw) => {
+            for &byte in raw {
+                width += usize::from(byte >= 0x80);
+                emit(coding::CodingToken::Byte(byte).character());
             }
-            (pos + gnu, Some(v))
         }
-        romacs_store::Slice::Verbatim(b) => {
-            let chars = (crate::lstring::StrView { bytes: b, chars: 0, multibyte: true }).chars().collect();
-            (pos + b.len(), Some(chars))
-        }
+        Slice::Verbatim(internal) => crate::lstring::chars_of(internal, true).for_each(emit),
     }
+    width
 }
 
 #[cfg(test)]
@@ -535,6 +666,29 @@ mod stream_tests {
 
     fn bytes(raw: &[u8]) -> Vec<CodingToken> {
         raw.iter().copied().map(CodingToken::Byte).collect()
+    }
+
+    #[test]
+    fn coding_slices_keep_raw_width_separate_from_character_count() {
+        use romacs_store::Slice;
+        let mut codes = Vec::new();
+        assert_eq!(visit_slice(Slice::Utf8("abc"), true, |c| codes.push(c)), 3);
+        assert!(codes.is_empty());
+        assert_eq!(visit_slice(Slice::Utf8("日"), true, |c| codes.push(c)), 3);
+        assert_eq!(visit_slice(Slice::Raw(&[65, 0xFF]), true, |c| codes.push(c)), 3);
+        assert_eq!(visit_slice(Slice::Verbatim(&[0xED, 0xA0, 0x80]), true, |c| codes.push(c)), 3);
+        assert_eq!(codes, [u32::from('日'), 65, 0x3F_FFFF, 0xD800]);
+    }
+
+    #[test]
+    fn substring_indices_count_from_the_end_and_check_both_types() {
+        let fix = Value::expect_fixnum;
+        let range = |start, end| substring_range(Value::NIL, start, end, 5);
+        assert!(matches!(range(fix(-3), fix(-1)), Ok(r) if r == (2..4)));
+        assert!(matches!(range(fix(-5), Value::NIL), Ok(r) if r == (0..5)));
+        assert!(matches!(range(fix(-6), fix(2)), Err(Fault::Range3(..))));
+        assert!(matches!(range(fix(-6), Value::TRUE), Err(Fault::Wrong("integerp", _))));
+        assert!(matches!(range(fix(3), fix(2)), Err(Fault::Range3(..))));
     }
 
     #[test]

@@ -5,6 +5,8 @@
 //! session that boots from source as in a tree's compile, though nothing
 //! the library's own compile read has changed. A user's session (LOGNAME
 //! set, as no compile process has it) takes what an earlier one compiled.
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#![cfg(target_os = "linux")]
 use std::path::Path;
 use std::process::Command;
 
@@ -34,7 +36,7 @@ fn tree(root: &Path, value: u8) {
 
 /// A batch session in the fresh HOME ROOT/NAME over ROOT's tree and
 /// store, of a user (LOGNAME and USER set, which no compile process has):
-/// what `(t-key-f)' gives, and how many files it compiled (traced).
+/// what `(t-key-f)` gives, and how many files it compiled (traced).
 fn session(root: &Path, name: &str) -> (String, usize) {
     let home = root.join(name);
     for dir in ["config", "cache", "tmp"] {

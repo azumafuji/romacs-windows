@@ -7,6 +7,7 @@ description = "Lexical Elisp reader, register compiler and runtime for romacs"
 
 # Deliberately isolated: no inherited evaluator or workspace build graph.
 [dependencies]
+data-encoding.workspace = true
 romacs-brand = { path = "../romacs-brand" }
 romacs-keeper = { path = "../romacs-keeper" }
 romacs-record = { path = "../romacs-record" }
@@ -91,7 +92,12 @@ errno = "0.3"
 # _exit(2), safe and async-signal-safe (host/sys.rs exit_at_once).
 signal-hook = { version = "0.4", default-features = false }
 
+# macOS's entropy (getentropy), which rustix's rand lacks there.
+[target.'cfg(target_os = "macos")'.dependencies]
+getrandom.workspace = true
+
 [build-dependencies]
+data-encoding.workspace = true
 sha2 = "0.11"
 
 [features]

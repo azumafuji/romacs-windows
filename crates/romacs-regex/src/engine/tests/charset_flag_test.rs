@@ -4,7 +4,7 @@
 
 use crate::engine::class::{PosixClassCaseMode, class_bits_widen_ascii_bitmap, posix_class_matches};
 use crate::engine::compile::regex_compile;
-use crate::engine::matcher::step::match_charset_at;
+use crate::engine::matcher::step::Subject;
 use crate::engine::opcode::{CHARSET_ASCII_CLASSES, RegexOp, opcode_len};
 use crate::engine::pattern::CompiledPattern;
 use crate::engine::syntax::{DefaultSyntaxLookup, SyntaxLookup};
@@ -100,7 +100,8 @@ fn an_ascii_byte_matches_as_without_the_flag() {
                             continue;
                         }
                         let text = [byte];
-                        let got = match_charset_at(&pattern, pc, &text, 0, 1, true, &pattern.translate, syntax);
+                        let subject = Subject { pattern: &pattern, text: &text, stop: 1, syntax, point: 0 };
+                        let got = subject.charset(pc, 0);
                         assert_eq!(got.is_some(), unflagged_answer(&pattern, pc, byte, syntax),
                                    "{source:?} fold={fold} byte={byte:#x}");
                     }

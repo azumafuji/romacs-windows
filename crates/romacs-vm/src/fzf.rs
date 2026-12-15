@@ -27,7 +27,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
-//! fzf's matching for the `fzf' completion style (lisp/completion/romacs-fzf.el).
+//! fzf's matching for the `fzf` completion style (lisp/completion/romacs-fzf.el).
 //!
 //! Texts are character codes.  A term that ignores case is matched
 //! against the candidate's case-folded codes, the caller having folded
@@ -38,7 +38,7 @@
 //! two-character fast paths are not ported: fzf's own tests hold them
 //! equal to the general algorithm.
 
-use std::cmp::{max, Reverse};
+use std::cmp::Reverse;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const SCORE_MATCH: i16 = 16;
@@ -51,7 +51,7 @@ const BONUS_CONSECUTIVE: i16 = -(SCORE_GAP_START + SCORE_GAP_EXTENSION);
 const BONUS_FIRST_CHAR_MULTIPLIER: i16 = 2;
 const BONUS_BOUNDARY_WHITE: i16 = BONUS_BOUNDARY + 2;
 const BONUS_BOUNDARY_DELIMITER: i16 = BONUS_BOUNDARY + 1;
-/// fzf's slab of 16-bit cells: a longer score matrix takes FuzzyMatchV1.
+/// fzf's slab of 16-bit cells: a longer score matrix takes `FuzzyMatchV1`.
 const SLAB_16: usize = 100 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -69,8 +69,7 @@ const INITIAL_CLASS: Class = Class::White;
 const DELIMITERS: &[u32] = &['/' as u32, ',' as u32, ':' as u32, ';' as u32, '|' as u32];
 
 pub(crate) fn class_of(code: u32) -> Class {
-    if code < 128 {
-        let c = code as u8;
+    if let Ok(c @ 0..=127) = u8::try_from(code) {
         return match c {
             b'a'..=b'z' => Class::Lower,
             b'A'..=b'Z' => Class::Upper,
@@ -150,370 +149,15 @@ pub(crate) struct Found {
     pub positions: Option<Vec<usize>>,
 }
 
-fn found(start: usize, end: usize, score: i32) -> Option<Found> {
-    Some(Found { start, end, score, positions: None })
-}
+mod algorithm;
 
-/// Work arrays a thread reuses from candidate to candidate, as fzf's slab.
+use algorithm::{Matrix, equal, exact, fuzzy_v2, leading_spaces, prefix, suffix, trailing_spaces};
+
+/// Reuse both the decoded classes and scoring matrix across candidates.
 #[derive(Default)]
 pub(crate) struct Scratch {
-    h0: Vec<i16>,
-    c0: Vec<i16>,
-    b: Vec<i16>,
-    f: Vec<usize>,
-    h: Vec<i16>,
-    c: Vec<i16>,
+    matrix: Matrix,
     classes: Vec<Class>,
-}
-
-fn reset(v: &mut Vec<i16>, n: usize) {
-    v.clear();
-    v.resize(n, 0);
-}
-
-/// asciiFuzzyIndex: the range that can hold PATTERN's best alignment,
-/// from just before its first character's first occurrence to its last
-/// character's last; None when PATTERN is not a subsequence of TEXT.
-fn fuzzy_index(text: &[u32], pattern: &[u32]) -> Option<(usize, usize)> {
-    let (mut from, mut first, mut last) = (0, 0, 0);
-    for (i, &p) in pattern.iter().enumerate() {
-        let at = from + text[from..].iter().position(|&c| c == p)?;
-        if i == 0 && at > 0 {
-            first = at - 1;
-        }
-        last = at;
-        from = at + 1;
-    }
-    let tail = *pattern.last()?;
-    let end = text[last + 1..].iter().rposition(|&c| c == tail).map_or(last + 1, |e| last + 1 + e + 1);
-    Some((first, end))
-}
-
-/// FuzzyMatchV2: the alignment of PATTERN in TEXT with the best score,
-/// fzf's Smith-Waterman variant that allows no omission.
-pub(crate) fn fuzzy_v2(s: &mut Scratch, text: &[u32], classes: &[Class], pattern: &[u32], with_pos: bool) -> Option<Found> {
-    let m = pattern.len();
-    if m == 0 {
-        return Some(Found { start: 0, end: 0, score: 0, positions: with_pos.then(Vec::new) });
-    }
-    if m > text.len() {
-        return None;
-    }
-    if text.len() * m > SLAB_16 || m > 1000 {
-        return fuzzy_v1(text, classes, pattern, with_pos);
-    }
-    let (min, max_idx) = fuzzy_index(text, pattern)?;
-    let t = &text[min..max_idx];
-    let n = t.len();
-    reset(&mut s.h0, n);
-    reset(&mut s.c0, n);
-    reset(&mut s.b, n);
-    s.f.clear();
-    s.f.resize(m, 0);
-
-    // Phase 2: the bonus at each position, and the first row.
-    let (mut max_score, mut max_pos) = (0i16, 0usize);
-    let (mut pidx, mut last) = (0, 0);
-    let p0 = pattern[0];
-    let (mut pchar, mut prev_h0, mut prev_class, mut in_gap) = (p0, 0i16, INITIAL_CLASS, false);
-    for (off, &ch) in t.iter().enumerate() {
-        let class = classes[min + off];
-        let b = bonus(prev_class, class);
-        s.b[off] = b;
-        prev_class = class;
-        if ch == pchar {
-            if pidx < m {
-                s.f[pidx] = off;
-                pidx += 1;
-                pchar = pattern[pidx.min(m - 1)];
-            }
-            last = off;
-        }
-        if ch == p0 {
-            let score = SCORE_MATCH + b * BONUS_FIRST_CHAR_MULTIPLIER;
-            s.h0[off] = score;
-            s.c0[off] = 1;
-            if m == 1 && score > max_score {
-                (max_score, max_pos) = (score, off);
-                if b >= BONUS_BOUNDARY {
-                    break;
-                }
-            }
-            in_gap = false;
-        } else {
-            let gap = if in_gap { SCORE_GAP_EXTENSION } else { SCORE_GAP_START };
-            s.h0[off] = max(prev_h0 + gap, 0);
-            s.c0[off] = 0;
-            in_gap = true;
-        }
-        prev_h0 = s.h0[off];
-    }
-    if pidx != m {
-        return None;
-    }
-    if m == 1 {
-        let at = min + max_pos;
-        return Some(Found { start: at, end: at + 1, score: max_score as i32, positions: with_pos.then(|| vec![at]) });
-    }
-
-    // Phase 3: the score matrix, each row from its character's first occurrence.
-    let f0 = s.f[0];
-    let width = last - f0 + 1;
-    reset(&mut s.h, width * m);
-    reset(&mut s.c, width * m);
-    s.h[..width].copy_from_slice(&s.h0[f0..=last]);
-    s.c[..width].copy_from_slice(&s.c0[f0..=last]);
-    for (pidx, &pchar) in pattern.iter().enumerate().skip(1) {
-        let (fi, row) = (s.f[pidx], pidx * width);
-        let mut in_gap = false;
-        s.h[row + fi - f0 - 1] = 0;
-        for (col, &tc) in t.iter().enumerate().take(last + 1).skip(fi) {
-            let j = col - f0;
-            let gap = if in_gap { SCORE_GAP_EXTENSION } else { SCORE_GAP_START };
-            let s2 = s.h[row + j - 1] + gap;
-            let (mut s1, mut consecutive) = (0i16, 0i16);
-            if pchar == tc {
-                s1 = s.h[row - width + j - 1] + SCORE_MATCH;
-                let mut b = s.b[col];
-                consecutive = s.c[row - width + j - 1] + 1;
-                if consecutive > 1 {
-                    let fb = s.b[col + 1 - consecutive as usize];
-                    if b >= BONUS_BOUNDARY && b > fb {
-                        consecutive = 1;
-                    } else {
-                        b = max(b, max(BONUS_CONSECUTIVE, fb));
-                    }
-                }
-                if s1 + b < s2 {
-                    s1 += s.b[col];
-                    consecutive = 0;
-                } else {
-                    s1 += b;
-                }
-            }
-            s.c[row + j] = consecutive;
-            in_gap = s1 < s2;
-            let score = max(max(s1, s2), 0);
-            if pidx == m - 1 && score > max_score {
-                (max_score, max_pos) = (score, col);
-            }
-            s.h[row + j] = score;
-        }
-    }
-
-    // Phase 4: the positions, back from the best cell.
-    let mut j = f0;
-    let positions = with_pos.then(|| {
-        let (mut i, mut prefer_match, mut pos) = (m - 1, true, Vec::with_capacity(m));
-        j = max_pos;
-        loop {
-            let (ii, j0) = (i * width, j - f0);
-            let score = s.h[ii + j0];
-            let s1 = if i > 0 && j >= s.f[i] { s.h[ii - width + j0 - 1] } else { 0 };
-            let s2 = if j > s.f[i] { s.h[ii + j0 - 1] } else { 0 };
-            let row = i;
-            if score > s1 && (score > s2 || score == s2 && prefer_match) {
-                pos.push(j + min);
-                if i == 0 {
-                    break;
-                }
-                i -= 1;
-            }
-            prefer_match = s.c[ii + j0] > 1
-                || row + 1 < m && j < last && j + 1 >= s.f[row + 1] && s.c[ii + width + j0 + 1] > 0;
-            j -= 1;
-        }
-        pos
-    });
-    Some(Found { start: min + j, end: min + max_pos + 1, score: max_score as i32, positions })
-}
-
-/// calculateScore: the score of PATTERN matched in order within START..END.
-fn calculate_score(text: &[u32], classes: &[Class], pattern: &[u32], start: usize, end: usize, with_pos: bool)
-    -> (i32, Option<Vec<usize>>) {
-    let (mut pidx, mut score, mut in_gap, mut consecutive, mut first_bonus) = (0, 0i32, false, 0, 0i16);
-    let mut pos = with_pos.then(|| Vec::with_capacity(pattern.len()));
-    let mut prev_class = if start > 0 { classes[start - 1] } else { INITIAL_CLASS };
-    for idx in start..end {
-        let class = classes[idx];
-        if pidx < pattern.len() && text[idx] == pattern[pidx] {
-            if let Some(pos) = pos.as_mut() {
-                pos.push(idx);
-            }
-            score += SCORE_MATCH as i32;
-            let mut b = bonus(prev_class, class);
-            if consecutive == 0 {
-                first_bonus = b;
-            } else {
-                if b >= BONUS_BOUNDARY && b > first_bonus {
-                    first_bonus = b;
-                }
-                b = max(b, max(first_bonus, BONUS_CONSECUTIVE));
-            }
-            score += if pidx == 0 { b * BONUS_FIRST_CHAR_MULTIPLIER } else { b } as i32;
-            in_gap = false;
-            consecutive += 1;
-            pidx += 1;
-        } else {
-            score += if in_gap { SCORE_GAP_EXTENSION } else { SCORE_GAP_START } as i32;
-            in_gap = true;
-            consecutive = 0;
-            first_bonus = 0;
-        }
-        prev_class = class;
-    }
-    (score, pos)
-}
-
-/// FuzzyMatchV1: the first occurrence, shortened from its end.
-pub(crate) fn fuzzy_v1(text: &[u32], classes: &[Class], pattern: &[u32], with_pos: bool) -> Option<Found> {
-    if pattern.is_empty() {
-        return found(0, 0, 0);
-    }
-    fuzzy_index(text, pattern)?;
-    let (mut pidx, mut start, mut end) = (0, None, None);
-    for (index, &ch) in text.iter().enumerate() {
-        if ch == pattern[pidx] {
-            start.get_or_insert(index);
-            pidx += 1;
-            if pidx == pattern.len() {
-                end = Some(index + 1);
-                break;
-            }
-        }
-    }
-    let (mut start, end) = (start?, end?);
-    pidx -= 1;
-    for index in (start..end).rev() {
-        if text[index] == pattern[pidx] {
-            if pidx == 0 {
-                start = index;
-                break;
-            }
-            pidx -= 1;
-        }
-    }
-    let (score, positions) = calculate_score(text, classes, pattern, start, end, with_pos);
-    Some(Found { start, end, score, positions })
-}
-
-/// ExactMatchNaive, and ExactMatchBoundary when BOUNDARY: the occurrence
-/// whose first character has the highest bonus.
-pub(crate) fn exact(text: &[u32], classes: &[Class], pattern: &[u32], boundary: bool) -> Option<Found> {
-    let (n, m) = (text.len(), pattern.len());
-    if m == 0 {
-        return found(0, 0, 0);
-    }
-    if n < m {
-        return None;
-    }
-    fuzzy_index(text, pattern)?;
-    let (mut pidx, mut best, mut b, mut bb, mut best_bonus) = (0, None, 0i16, 0i16, -1i16);
-    let mut index = 0;
-    while index < n {
-        let mut ok = pattern[pidx] == text[index];
-        if ok {
-            if pidx == 0 {
-                b = bonus_at(classes, index);
-            }
-            if boundary {
-                if pidx == 0 {
-                    bb = b;
-                }
-                ok = bb >= BONUS_BOUNDARY;
-                if ok && pidx == 0 {
-                    ok = index == 0 || classes[index - 1] <= Class::Delimiter;
-                }
-                if ok && pidx == m - 1 {
-                    ok = index == n - 1 || classes[index + 1] <= Class::Delimiter;
-                }
-            }
-        }
-        if ok {
-            pidx += 1;
-            if pidx == m {
-                if b > best_bonus {
-                    (best, best_bonus) = (Some(index), b);
-                }
-                if b >= BONUS_BOUNDARY {
-                    break;
-                }
-                index -= pidx - 1;
-                (pidx, b) = (0, 0);
-            }
-        } else {
-            index -= pidx;
-            (pidx, b) = (0, 0);
-        }
-        index += 1;
-    }
-    let end = best? + 1;
-    let start = end - m;
-    let score = if boundary {
-        // fzf scores with the bonus of the scan's last state.
-        let underscore = '_' as u32;
-        let (mut score, mut deduct) = (b as i32, (b - BONUS_BOUNDARY) as i32 + 1);
-        if start > 0 && text[start - 1] == underscore {
-            score -= deduct + 1;
-            deduct = 1;
-        }
-        if end < n && text[end] == underscore {
-            score -= deduct;
-        }
-        score + SCORE_MATCH as i32 * m as i32 + BONUS_BOUNDARY_WHITE as i32 * (m as i32 + 1)
-    } else {
-        calculate_score(text, classes, pattern, start, end, false).0
-    };
-    found(start, end, score)
-}
-
-fn leading_spaces(text: &[u32]) -> usize {
-    text.iter().take_while(|&&c| is_space(c)).count()
-}
-
-fn trailing_spaces(text: &[u32]) -> usize {
-    text.iter().rev().take_while(|&&c| is_space(c)).count()
-}
-
-/// PrefixMatch, after the text's leading white space unless PATTERN
-/// starts with some.
-pub(crate) fn prefix(text: &[u32], classes: &[Class], pattern: &[u32]) -> Option<Found> {
-    let Some(&first) = pattern.first() else { return found(0, 0, 0) };
-    let start = if is_space(first) { 0 } else { leading_spaces(text) };
-    let end = start + pattern.len();
-    if end > text.len() || text[start..end] != *pattern {
-        return None;
-    }
-    found(start, end, calculate_score(text, classes, pattern, start, end, false).0)
-}
-
-/// SuffixMatch, before the text's trailing white space unless PATTERN
-/// ends with some.
-pub(crate) fn suffix(text: &[u32], classes: &[Class], pattern: &[u32]) -> Option<Found> {
-    let trim = pattern.last().is_none_or(|&c| !is_space(c));
-    let end = text.len() - if trim { trailing_spaces(text) } else { 0 };
-    if pattern.is_empty() {
-        return found(end, end, 0);
-    }
-    let start = end.checked_sub(pattern.len())?;
-    if text[start..end] != *pattern {
-        return None;
-    }
-    found(start, end, calculate_score(text, classes, pattern, start, end, false).0)
-}
-
-/// EqualMatch: the whole text but its surrounding white space.
-pub(crate) fn equal(text: &[u32], pattern: &[u32]) -> Option<Found> {
-    let (&first, &last) = (pattern.first()?, pattern.last()?);
-    let lead = if is_space(first) { 0 } else { leading_spaces(text) };
-    let trail = if is_space(last) { 0 } else { trailing_spaces(text) };
-    if text.len() as isize - lead as isize - trail as isize != pattern.len() as isize
-        || text[lead..lead + pattern.len()] != *pattern {
-        return None;
-    }
-    let m = pattern.len() as i32;
-    let white = BONUS_BOUNDARY_WHITE as i32;
-    found(lead, lead + pattern.len(), (SCORE_MATCH as i32 + white) * m + (BONUS_FIRST_CHAR_MULTIPLIER as i32 - 1) * white)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -626,7 +270,7 @@ pub(crate) struct Item<'a> {
     pub folded: &'a [u32],
 }
 
-fn run(s: &mut Scratch, term: &Term, item: Item<'_>, classes: &[Class], with_pos: bool) -> Option<Found> {
+fn run(s: &mut Matrix, term: &Term, item: Item<'_>, classes: &[Class], with_pos: bool) -> Option<Found> {
     let text = if term.sensitive { item.original } else { item.folded };
     let p = &term.text[..];
     match term.kind {
@@ -639,33 +283,29 @@ fn run(s: &mut Scratch, term: &Term, item: Item<'_>, classes: &[Class], with_pos
     }
 }
 
-/// extendedMatch: ITEM's total score under QUERY, and when WITH_POS the
+/// extendedMatch: ITEM's total score under QUERY, and when `WITH_POS` the
 /// positions to highlight; None when a set does not match.
 pub(crate) fn match_item(s: &mut Scratch, query: &Query, item: Item<'_>, with_pos: bool) -> Option<(i32, Vec<usize>)> {
-    let mut classes = std::mem::take(&mut s.classes);
-    classes.clear();
-    classes.extend(item.original.iter().map(|&c| class_of(c)));
-    let found = match_sets(s, query, item, &classes, with_pos);
-    s.classes = classes;
-    found
-}
-
-fn match_sets(s: &mut Scratch, query: &Query, item: Item<'_>, classes: &[Class], with_pos: bool) -> Option<(i32, Vec<usize>)> {
+    s.classes.clear();
+    s.classes.extend(item.original.iter().map(|&c| class_of(c)));
     let (mut total, mut positions) = (0, vec![]);
     for set in &query.sets {
         let mut score = None;
         for term in set {
-            match run(s, term, item, classes, with_pos) {
-                Some(_) if term.inverse => continue,
-                Some(hit) => {
+            match run(&mut s.matrix, term, item, &s.classes, with_pos) {
+                Some(hit) if !term.inverse => {
                     score = Some(hit.score);
                     if with_pos {
-                        positions.extend(hit.positions.unwrap_or_else(|| (hit.start..hit.end).collect()));
+                        if let Some(alignment) = hit.positions {
+                            positions.extend(alignment);
+                        } else {
+                            positions.extend(hit.start..hit.end);
+                        }
                     }
                     break;
                 }
                 None if term.inverse => score = Some(0),
-                None => {}
+                _ => {}
             }
         }
         total += score?;
@@ -703,7 +343,9 @@ fn rank_key(score: i32, item: Item<'_>, index: usize) -> (Reverse<u16>, u16, usi
     let text = item.original;
     let lead = leading_spaces(text);
     let len = if lead == text.len() { 0 } else { text.len() - lead - trailing_spaces(text) };
-    (Reverse(score.clamp(0, u16::MAX as i32) as u16), len.min(u16::MAX as usize) as u16, index)
+    let score = u16::try_from(score.max(0)).unwrap_or(u16::MAX);
+    let len = u16::try_from(len).unwrap_or(u16::MAX);
+    (Reverse(score), len, index)
 }
 
 /// How often a pass looks at its generation, in candidates.
@@ -772,6 +414,9 @@ impl Generation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::algorithm::fuzzy_v1;
+    use crate::coordinates::text_count;
+    use std::cmp::max;
 
     fn codes(s: &str) -> Vec<u32> {
         s.chars().map(|c| c as u32).collect()
@@ -780,7 +425,7 @@ mod tests {
     type Algo = fn(&[u32], &[Class], &[u32]) -> Option<Found>;
 
     fn v2(t: &[u32], c: &[Class], p: &[u32]) -> Option<Found> {
-        fuzzy_v2(&mut Scratch::default(), t, c, p, true)
+        fuzzy_v2(&mut Matrix::default(), t, c, p, true)
     }
     fn v1(t: &[u32], c: &[Class], p: &[u32]) -> Option<Found> {
         fuzzy_v1(t, c, p, true)
@@ -792,7 +437,7 @@ mod tests {
         equal(t, p)
     }
 
-    /// algo_test.go's assertMatch, forward: the range is the positions'
+    /// `algo_test.go`'s assertMatch, forward: the range is the positions'
     /// when the algorithm gives some, and (-1, -1, 0) is no match.
     #[track_caller]
     fn assert_match(algo: Algo, case_sensitive: bool, input: &str, pattern: &str, sidx: i64, eidx: i64, score: i32) {
@@ -802,10 +447,10 @@ mod tests {
         let text = if case_sensitive { original.clone() } else { codes(&input.to_lowercase()) };
         let got = algo(&text, &classes, &codes(&pattern)).map(|f| match f.positions {
             Some(mut p) if !p.is_empty() => {
-                p.sort();
-                (p[0] as i64, p[p.len() - 1] as i64 + 1, f.score)
+                p.sort_unstable();
+                (text_count(p[0]), text_count(p[p.len() - 1] + 1), f.score)
             }
-            _ => (f.start as i64, f.end as i64, f.score),
+            _ => (text_count(f.start), text_count(f.end), f.score),
         });
         assert_eq!(got.unwrap_or((-1, -1, 0)), (sidx, eidx, score), "{input:?} / {pattern:?}");
     }
@@ -907,10 +552,30 @@ mod tests {
     #[test]
     fn long_string() {
         // TestLongString: past fzf's slab, V2 takes V1, with the same answer.
-        let mut input = "x".repeat(u16::MAX as usize * 2);
-        input.replace_range(u16::MAX as usize..u16::MAX as usize + 1, "z");
-        let at = u16::MAX as i64;
+        let offset = usize::from(u16::MAX);
+        let mut input = "x".repeat(offset * 2);
+        input.replace_range(offset..=offset, "z");
+        let at = i64::from(u16::MAX);
         assert_match(v2, true, &input, "zx", at, at + 2, M * 2 + CONSEC);
+    }
+
+    #[test]
+    fn ranking_and_highlighting_retain_distinct_start_positions() {
+        let text = codes("xaa/aa");
+        let pattern = codes("aa");
+        let classes: Vec<_> = text.iter().copied().map(class_of).collect();
+        let mut matrix = Matrix::default();
+        let score = 2 * M + 3 * BD;
+        // Ranking keeps the first possible start. Backtracking chooses the
+        // later pair after the slash for its boundary bonus.
+        assert_eq!(
+            fuzzy_v2(&mut matrix, &text, &classes, &pattern, false),
+            Some(Found { start: 1, end: 6, score, positions: None }),
+        );
+        assert_eq!(
+            fuzzy_v2(&mut matrix, &text, &classes, &pattern, true),
+            Some(Found { start: 4, end: 6, score, positions: Some(vec![5, 4]) }),
+        );
     }
 
     #[test]
@@ -918,8 +583,8 @@ mod tests {
         // TestResultPositionsWithReusedSlab: a dirty scratch changes nothing.
         let (target, dirty) = (codes("core_color/view/server.txt"), codes("completion/keybinding/client/handler/writer_index.txt"));
         let classes = |t: &[u32]| t.iter().map(|&c| class_of(c)).collect::<Vec<_>>();
-        let fresh = fuzzy_v2(&mut Scratch::default(), &target, &classes(&target), &codes("co/"), true);
-        let mut s = Scratch::default();
+        let fresh = fuzzy_v2(&mut Matrix::default(), &target, &classes(&target), &codes("co/"), true);
+        let mut s = Matrix::default();
         fuzzy_v2(&mut s, &dirty, &classes(&dirty), &codes("co/"), true);
         assert_eq!(fuzzy_v2(&mut s, &target, &classes(&target), &codes("co/"), true), fresh);
     }
@@ -934,9 +599,9 @@ mod tests {
 
     #[test]
     fn parses_the_extended_syntax() {
+        use Kind::*;
         // pattern_test.go TestParseTermsExtended, fuzzy mode.
         let q = query("aaa 'bbb ^ccc ddd$ !eee !'fff !^ggg !hhh$ | ^iii$ ^xxx | 'yyy | zzz$ | !ZZZ |");
-        use Kind::*;
         assert_eq!(q.sets, vec![
             vec![term(Fuzzy, false, "aaa")],
             vec![term(Exact, false, "bbb")],
@@ -1013,14 +678,14 @@ mod tests {
         assert_eq!(hit.1, vec![4, 0, 8, 9, 10]);
     }
 
-    /// The synthetic corpus of fzf's TestFuzzyMatchV2TwoEquivalence.
+    /// The synthetic corpus of fzf's `TestFuzzyMatchV2TwoEquivalence`.
     fn synthetic(count: usize) -> Vec<String> {
         let words = ["src", "main", "core", "config", "parser", "render", "server", "client", "index", "handler",
                      "util", "list", "cache", "reader"];
         let exts = [".go", ".rb", ".py", ".md", ".c", ".txt"];
         let mut seed = 12345u32;
         let mut next = |n: usize| {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             (seed >> 8) as usize % n
         };
         (0..count).map(|_| {

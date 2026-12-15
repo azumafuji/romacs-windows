@@ -1,6 +1,6 @@
-//! `backquote-process', whose walk is the compiler's (expand.rs): every
+//! `backquote-process`, whose walk is the compiler's (expand.rs): every
 //! load expands its templates (ledger/divergences VM2-BACKQUOTE).
-use super::*;
+use super::{Fault, Leaf, Value};
 use crate::expand::{BadTemplate, Kind, Walk};
 
 /// The condition backquote.el signals for BAD.
@@ -9,7 +9,7 @@ fn refusal(cx: &mut Leaf<'_>, bad: BadTemplate) -> std::result::Result<Fault, Fa
         BadTemplate::Dotted(tail) => Fault::Wrong("listp", cx.form_value(&tail)?),
         BadTemplate::Quote(operands) => {
             let (condition, quote) = (cx.intern("wrong-number-of-arguments"), cx.intern("quote"));
-            let count = Value::integer(operands as i64).map_err(Fault::Error)?;
+            let count = Value::integer(operands).map_err(Fault::Error)?;
             let tail = cx.cons(count, Value::NIL);
             Fault::Signal(condition, cx.cons(quote, tail))
         }
@@ -22,7 +22,7 @@ fn refusal(cx: &mut Leaf<'_>, bad: BadTemplate) -> std::result::Result<Fault, Fa
     })
 }
 
-/// The walk as `backquote-unquote-symbol' and its siblings stand.
+/// The walk as `backquote-unquote-symbol` and its siblings stand.
 fn walk(cx: &mut Leaf<'_>) -> std::result::Result<Walk, Fault> {
     let mut marker = |name: &str, standard: crate::Form| {
         let variable = cx.intern(name);
