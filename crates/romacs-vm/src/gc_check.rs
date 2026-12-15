@@ -240,32 +240,35 @@ impl Vm {
             }
             0 if v != Value::NIL => {
                 let i = v.payload() - 1;
-                if !first(&mut r.tables[3], i) { return; }
-                let mut push = |v: &mut Value| values.push(*v);
-                match &mut self.objects.collector_entries_mut()[i] {
-                    Object::Vector(slots) | Object::Record(slots) => slots.iter_mut().for_each(&mut push),
-                    Object::Finalizer(function) | Object::SymbolWithPos(function, _) => push(function),
-                    Object::String(s) | Object::RawString(s) => {
-                        self.store_pool.trace_runs_props(s.properties.runs(), s.properties.has_uninterned_key(), &mut || false, |v| values.push(v));
-                    }
-                    Object::HashTable(t) if t.weakness == hash::Weakness::None => t.visit_values(&mut push),
-                    Object::CharTable(t) => t.collector_visit_values(native, 0, &mut push),
-                    Object::SubCharTable(node) => char_table::collector_visit_node(node, native, 0, &mut push),
-                    Object::Window(w) => w.visit_values(&mut push),
-                    Object::Frame(f) => f.visit_values(&mut push),
-                    Object::Terminal(t) => t.visit_values(&mut push),
-                    Object::WindowConfiguration(c) => c.visit_values(&mut push),
-                    Object::Treesit(t) => t.visit_values(&mut push),
-                    Object::Process(p) => p.visit_values(&mut push),
-                    Object::Buffer(b) => { b.visit_values(&mut push); if b.base == Value::NIL { self.store_pool.trace_runs_props(b.store().props(), b.has_uninterned_key, &mut || false, |v| values.push(v)); } }
-                    Object::ByteBuffer(b) => { b.visit_values(&mut push); self.store_pool.trace_byte_buffer_props(b, &mut || false, |v| values.push(v)); }
-                    Object::Marker(m) => m.visit_values(&mut push),
-                    Object::Overlay(o) => o.visit_values(&mut push),
-                    Object::Obarray(t) => t.visit_values(&mut push),
-                    Object::HashTable(_) | Object::Float(_) | Object::Bignum(_) | Object::BoolVector(_) | Object::Bytes(..) | Object::FileChunks(_) | Object::SyntaxTable(_) | Object::Sqlite(_) | Object::Backing(_) | Object::Free => {}
-                }
+                if first(&mut r.tables[3], i) { self.reference_object(i, values, native); }
             }
             _ => {}
+        }
+    }
+
+    fn reference_object(&mut self, i: usize, values: &mut Vec<Value>, native: &mut HashSet<usize>) {
+        let mut push = |v: &mut Value| values.push(*v);
+        match &mut self.objects.collector_entries_mut()[i] {
+            Object::Vector(slots) | Object::Record(slots) => slots.iter_mut().for_each(&mut push),
+            Object::Finalizer(function) | Object::SymbolWithPos(function, _) => push(function),
+            Object::String(s) | Object::RawString(s) => {
+                self.store_pool.trace_runs_props(s.properties.runs(), s.properties.has_uninterned_key(), &mut || false, |v| values.push(v));
+            }
+            Object::HashTable(t) if t.weakness == hash::Weakness::None => t.visit_values(&mut push),
+            Object::CharTable(t) => t.collector_visit_values(native, 0, &mut push),
+            Object::SubCharTable(node) => char_table::collector_visit_node(node, native, 0, &mut push),
+            Object::Window(w) => w.visit_values(&mut push),
+            Object::Frame(f) => f.visit_values(&mut push),
+            Object::Terminal(t) => t.visit_values(&mut push),
+            Object::WindowConfiguration(c) => c.visit_values(&mut push),
+            Object::Treesit(t) => t.visit_values(&mut push),
+            Object::Process(p) => p.visit_values(&mut push),
+            Object::Buffer(b) => { b.visit_values(&mut push); if b.base == Value::NIL { self.store_pool.trace_runs_props(b.store().props(), b.has_uninterned_key, &mut || false, |v| values.push(v)); } }
+            Object::ByteBuffer(b) => { b.visit_values(&mut push); self.store_pool.trace_byte_buffer_props(b, &mut || false, |v| values.push(v)); }
+            Object::Marker(m) => m.visit_values(&mut push),
+            Object::Overlay(o) => o.visit_values(&mut push),
+            Object::Obarray(t) => t.visit_values(&mut push),
+            Object::HashTable(_) | Object::Float(_) | Object::Bignum(_) | Object::BoolVector(_) | Object::Bytes(..) | Object::FileChunks(_) | Object::SyntaxTable(_) | Object::Sqlite(_) | Object::Backing(_) | Object::Free => {}
         }
     }
 

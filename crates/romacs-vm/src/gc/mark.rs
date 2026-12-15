@@ -12,6 +12,15 @@ use std::sync::atomic::AtomicBool;
 /// and few enough page faults where the system swapped the heap out.
 const KEY_POLL: usize = 2_048;
 
+impl Marked {
+    fn new(marking: gc_mark::Marking, own: gc_mark::Worker, doomed: Vec<Value>,
+           code_marks: Vec<AtomicBool>, state: MarkState) -> Self {
+        let code_marks = code_marks.into_iter().map(AtomicBool::into_inner).collect();
+        let payload = marking.marked_payload(&own);
+        Self { marking, own, doomed, code_marks, payload, state }
+    }
+}
+
 impl Vm {
     /// A mark twin's mark (phoenix M2), in a process forked for it: the
     /// collection's own mark from ROOTS and everything the VM holds, on one
@@ -91,10 +100,7 @@ impl Vm {
         if until_key { self.ui.with(|ui| ui.host_input = host); }
         self.lambda_lists = lists;
         let finished = finished.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-        if !finished { return None; }
-        let code_marks = code_marks.into_iter().map(AtomicBool::into_inner).collect();
-        let payload = marking.marked_payload(&own);
-        Some(Marked { marking, own, doomed, code_marks, payload, state })
+        finished.then(|| Marked::new(marking, own, doomed, code_marks, state))
     }
     /// A minor starts with all functions marked, except those written
     /// since the last collection. A full mark starts from what no Value
