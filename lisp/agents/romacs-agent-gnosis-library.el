@@ -18,6 +18,7 @@
 ;;; Code:
 (require 'cl-lib)
 (require 'romacs-agent-gnosis-mcp)
+(require 'romacs-agent-gnosis-rows)
 
 (declare-function gnosis-library-sources "gnosis-library" ())
 (declare-function gnosis-library-source "gnosis-library" (id))

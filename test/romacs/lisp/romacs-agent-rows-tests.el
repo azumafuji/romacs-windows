@@ -16,6 +16,21 @@
   "BODY with no icon font: rows read as their words."
   `(let ((romacs-icons-ascii t)) ,@body))
 
+(ert-deftest romacs-agent-rows-draw-loaded-tasks-without-starting-chat ()
+  (let ((romacs-agent--sessions (make-hash-table :test #'equal))
+        (input (romacs-agent-rows-tests--table "taskId" "s" "message" "ping")))
+    (puthash "s" (romacs-agent--make :id "s" :title "Review") romacs-agent--sessions)
+    (let ((row (plist-get (romacs-agent-rows-texts "romacs_task_send" input nil) :row))
+          (body (romacs-agent-rows-details "romacs_task_send" input "{}")))
+      (should (string-suffix-p "Review" row))
+      (should (eq (get-text-property (string-search "Review" row) 'face row) 'romacs-agent-message))
+      (should (eq (get-text-property 0 'face body) 'romacs-agent-message-bar))
+      (should (eq (get-text-property (string-search "ping" body) 'face body) 'romacs-agent-ui-sent)))
+    (dolist (face '(romacs-agent-delegate romacs-agent-message romacs-agent-message-bar romacs-agent-ui-sent))
+      (should (facep face)))
+    (should-not (featurep 'romacs-agent))
+    (should-not (featurep 'romacs-agent-ui))))
+
 (ert-deftest romacs-agent-rows-romacs-tools-never-show-json ()
   (romacs-agent-rows-tests--plain
    ;; A Romacs tool with no renderer of its own: its name as words and

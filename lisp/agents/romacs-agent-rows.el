@@ -28,7 +28,9 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'romacs-agent)
+(require 'seq)
+(require 'romacs-agent-core)
+(require 'romacs-agent-ui-marks)
 (require 'romacs-agent-glyphs)
 (require 'romacs-agent-shell)
 (require 'romacs-icons)

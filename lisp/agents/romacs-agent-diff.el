@@ -23,7 +23,9 @@
 
 ;;; Code:
 
-(require 'romacs-agent)
+(require 'cl-lib)
+(require 'seq)
+(require 'romacs-agent-core)
 
 (declare-function vc-change-show "vc-change" (root base target &optional title))
 
