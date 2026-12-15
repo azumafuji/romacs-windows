@@ -8,7 +8,8 @@
 ;; - `romacs-agent-log-core': faces, options, bare keymaps, state/structs,
 ;;   source generics, sealed writing, and deferred composer undo shifts.
 ;; - `romacs-agent-log-blocks': streaming, reasoning fold, tool/task blocks.
-;; - `romacs-agent-log-render': approvals, event dispatch, separator/header/ticker.
+;; - `romacs-agent-log-render': approvals, event dispatch, separator and clock.
+;; - `romacs-agent-log-header': header and shared model chip.
 ;; - `romacs-agent-log-source': local source methods, replay, paging.
 ;; - `romacs-agent-log-draft': draft editing, submission, prompt recall.
 ;; - `romacs-agent-log': live-event adapter, chat lifecycle, desktop restore,

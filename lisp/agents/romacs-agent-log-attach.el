@@ -31,12 +31,10 @@
 (require 'seq)
 (require 'romacs-attach)
 (require 'romacs-agent-log-images)
+(require 'romacs-agent-log-core)
 
-(defvar romacs-agent-log--input)
-(defvar romacs-agent-log--sending)
 (defvar romacs-agent-log-draft-replaced-hook)
 (defvar romacs-agent-composer--chat)
-(declare-function romacs-agent-log--commands-p "romacs-agent-log-core" ())
 (declare-function romacs-input-buffer-session "romacs-input" (&optional buffer))
 (declare-function romacs-input-session-open-p "romacs-input" (cl-x))
 (declare-function romacs-agent-composer-fit "romacs-agent-composer" (comp &optional window force))

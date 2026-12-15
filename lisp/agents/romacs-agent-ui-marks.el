@@ -12,6 +12,8 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'seq)
+(require 'subr-x)
 (require 'romacs-working)
 (require 'romacs-agent-glyphs)
 
@@ -137,6 +139,36 @@ well and unseen, `idle' says nothing more."
                                                          (propertize (number-to-string count) 'face (nth 2 entry))))))
                                         romacs-agent-ui--marks))))
       (string-join parts " "))))
+
+;;; State labels and counts
+
+(defun romacs-agent-ui--glyph (role word face)
+  "The mark of ROLE, or WORD where glyphs are off or it cannot be drawn,
+in FACE, with WORD's hover text or WORD itself as help."
+  (let ((glyph (romacs-agent-glyph role)))
+    (propertize (if (and romacs-agent-glyphs (romacs-agent-ui--drawable-p glyph)) glyph word)
+                'face face 'help-echo (or (get-text-property 0 'help-echo word) word))))
+
+(defun romacs-agent-ui--drawable-p (glyph)
+  "Whether the frame can draw GLYPH, a mark of one or more characters:
+each character, but the joiners and variation selectors between them."
+  (and (not (string-empty-p glyph))
+       (seq-every-p (lambda (c) (or (memq c '(#x200D #xFE0E #xFE0F)) (char-displayable-p c))) glyph)))
+
+(defun romacs-agent-ui--label (state)
+  "STATE's glyph (`romacs-agent-ui--glyph'), or nil for a state without one."
+  (pcase-let ((`(,_ ,glyph ,word ,face) state))
+    (and glyph (romacs-agent-ui--glyph glyph word face))))
+
+(defun romacs-agent-ui--count (state count)
+  "COUNT of what is in STATE: its glyph and the count, else the count and
+its word."
+  (pcase-let* ((`(,_ ,glyph ,word ,face) state)
+               (shown (romacs-agent-ui--glyph glyph word face))
+               (word (downcase word)))
+    (propertize (if (equal (substring-no-properties shown) (nth 2 state)) (format "%d %s" count word)
+                  (format "%s%d" (romacs-agent-glyph glyph) count))
+                'face face 'help-echo (format "%d %s" count word))))
 
 (provide 'romacs-agent-ui-marks)
 ;;; romacs-agent-ui-marks.el ends here

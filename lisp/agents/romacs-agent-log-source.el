@@ -22,6 +22,7 @@
 (require 'romacs-agent-events)
 (require 'romacs-agent-history-read)
 (require 'romacs-agent-log-render)
+(require 'romacs-agent-log-activity)
 
 (defvar romacs-agent-event-functions)
 (declare-function romacs-agent-get "romacs-agent-state" (id &optional row-only))
@@ -39,7 +40,6 @@
 (declare-function romacs-agent-ask-open "romacs-agent-ask" (session id questions &optional place respond))
 (declare-function romacs--harness-log-open "crates/romacs-vm/src/prims/agent_log.rs" (logs &optional harness))
 (declare-function romacs--harness-log-fill "crates/romacs-vm/src/prims/agent_log.rs" (handle direction lines bytes scan))
-(declare-function romacs-agent-log-activity-set "romacs-agent-log-activity" (text &optional at))
 
 (defcustom romacs-agent-log-records 4000
   "The most of a session's latest records its chat draws as it opens,

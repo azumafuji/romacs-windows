@@ -9,6 +9,7 @@
 (require 'subr-x)
 (require 'romacs-agent)
 (require 'romacs-agent-summary)
+(require 'romacs-agent-rows)
 (require 'romacs-agent-glyphs)
 (require 'romacs-agent-ui)
 (require 'romacs-agent-ui-marks)
@@ -346,7 +347,7 @@ Each row is a plist of :kind (`thread', `history', `more', or `reading'),
                (romacs-agent-ui--rollup children)))
         (and (eq (plist-get row :key) 'working)
              (when-let* ((tool (romacs-agent-summary-active-tool (plist-get row :summary))))
-               (propertize (romacs-agent-ui--tool-name tool) 'face 'romacs-agent-running)))
+               (propertize (romacs-agent-rows-name tool) 'face 'romacs-agent-running)))
         (and children romacs-agent-glyphs
              (let ((n (length children)))
                (propertize (format "%s %d" (romacs-agent-glyph 'delegate) n)

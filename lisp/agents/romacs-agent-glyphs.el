@@ -201,7 +201,18 @@
   "Default semantic face for monochrome glyph roles.")
 
 (defvar romacs-agent-glyph-alist-changed-hook nil
-  "Run after `romacs-agent-glyph-alist' is set to refresh the agent views.")
+  "Refresh agent views when the glyphs or their use change.")
+
+(defun romacs-agent-glyphs--set (symbol value)
+  (set-default symbol value)
+  (run-hooks 'romacs-agent-glyph-alist-changed-hook))
+
+(defcustom romacs-agent-glyphs t
+  "Whether chats say a state by a glyph (🛠️ working, ✋ waiting for you, ❗
+failed...) where the frame can draw it: the word shows on hover."
+  :type 'boolean :group 'romacs-agent
+  :initialize #'custom-initialize-default
+  :set #'romacs-agent-glyphs--set)
 
 (defcustom romacs-agent-glyph-alist
   (mapcar (pcase-lambda (`(,role ,default ,_)) (cons role default)) romacs-agent-glyphs--roles)
@@ -212,9 +223,7 @@ drawn next shows it; a role left out draws its default."
                                   romacs-agent-glyphs--roles))
   :group 'romacs-agent
   :initialize #'custom-initialize-default
-  :set (lambda (symbol value)
-         (set-default symbol value)
-         (run-hooks 'romacs-agent-glyph-alist-changed-hook)))
+  :set #'romacs-agent-glyphs--set)
 
 (defun romacs-agent-glyph (role)
   "The mark for ROLE, as `romacs-agent-glyph-alist' says, else its default."

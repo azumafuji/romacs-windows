@@ -252,6 +252,16 @@ it runs on, and what it switches to meanwhile."
   (unless (romacs-agent-chat-handoff provider model nil effort)
     (message "Already on %s" (romacs-agent-log--selection-label (list :model model :effort effort)))))
 
+(defun romacs-agent-ui-chip-click (event)
+  "Switch the model or harness of the chat whose chip EVENT clicked:
+`romacs-agent-chat-switch', or what the clicked window's keys remap it to."
+  (interactive "e")
+  (with-selected-window (posn-window (event-start event))
+    (call-interactively (or (command-remapping #'romacs-agent-chat-switch) #'romacs-agent-chat-switch))))
+
+;; A mouse event's command: never one for M-x.
+(put 'romacs-agent-ui-chip-click 'completion-predicate #'ignore)
+
 (defun romacs-agent-menu--handoff-default-effort (session fields same)
   "The default effort for FIELDS, retaining SESSION when SAME."
   (let ((provider (plist-get fields :provider)) (model (plist-get fields :model)))
@@ -588,6 +598,7 @@ the session, the view."
 (keymap-set romacs-agent-log-mode-map "C-c C-n" #'romacs-agent-chat-new)
 (keymap-set romacs-agent-log-mode-map "C-c C-r" #'romacs-agent-chat-rename)
 (keymap-set romacs-agent-log-mode-map "C-c C-e" #'romacs-agent-chat-effort)
+(keymap-set romacs-agent-ui-chip-map "<header-line> <mouse-1>" #'romacs-agent-ui-chip-click)
 (keymap-set romacs-agent-log-mode-map "C-c C-m" #'romacs-agent-chat-switch)
 
 (provide 'romacs-agent-menu)

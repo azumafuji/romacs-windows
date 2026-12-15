@@ -6,7 +6,7 @@
 ;; Third layer of the `romacs-agent-log' DAG
 ;; (core -> blocks -> render -> source -> draft -> log).
 ;; Owns approval/ask blocks, prompt/done/plan/exit event rendering,
-;; `romacs-agent-log-draw', separator/activity/header chrome, and the
+;; `romacs-agent-log-draw', separator, activity area, and the
 ;; elapsed-time header ticker.
 
 ;;; Code:
@@ -19,18 +19,13 @@
 (require 'romacs-agent-log-images)
 (require 'romacs-agent-composer)
 (require 'romacs-agent-log-core)
+(require 'romacs-agent-log-activity)
+(require 'romacs-agent-log-header)
+(require 'romacs-agent-state)
 (require 'romacs-agent-log-blocks)
 (require 'romacs-agent-log-turns)
 (require 'romacs-agent-log-rounds)
 (require 'romacs-agent-incoming)
-
-(declare-function romacs-agent-doing "romacs-agent-state" (session))
-(declare-function romacs-agent-log-activity-bounds "romacs-agent-log-activity" ())
-(declare-function romacs-agent-log-activity-lines "romacs-agent-log-activity" (rows width))
-(declare-function romacs-agent-log-activity-set "romacs-agent-log-activity" (text &optional at))
-(declare-function romacs-agent-ui--header-text "romacs-agent-ui" (inputs))
-(declare-function romacs-agent-ui-chip-of "romacs-agent-ui" (chat))
-(declare-function romacs-agent-ui--header-inputs "romacs-agent-ui" (session &optional summary))
 
 ;;; Approvals and events
 
@@ -617,65 +612,6 @@ the composer's mark in it, is written again, a narrowed chat's too."
               (set-marker end nil))))))))
 
 (add-hook 'romacs-agent-glyph-alist-changed-hook #'romacs-agent-log--marks-changed)
-
-(defun romacs-agent-log--header-inputs (session)
-  "What SESSION's header reads (`romacs-agent-ui--header-inputs'), its
-state as its summary says it when that summary is SESSION's: another
-machine's mirror, or the session this editor has loaded.  A record no
-registry holds (a transcript's, a copy) says its own, never asking the
-store for a row on each tick."
-  (romacs-agent-ui--header-inputs
-   session (and (or (not (romacs-agent-log-source-commands-p romacs-agent-log--source))
-                    (eq (romacs-agent-loaded (romacs-agent-id session)) session))
-                (romacs-agent-log--summary))))
-
-(defun romacs-agent-log--waiting-count ()
-  "How many things wait on the user here: its approvals, and a plan offered."
-  (+ (length romacs-agent-log--asks)
-     (if (and romacs-agent-log--session (romacs-agent-plan-offer-waits romacs-agent-log--session)) 1 0)))
-
-(defun romacs-agent-log--header-snapshot (session)
-  "Read the values from SESSION and this chat that the header needs."
-  (let* ((state (romacs-agent-state session))
-         (pending (romacs-agent-log--waiting-count))
-         (start (romacs-agent-turn-start session))
-         (elapsed (and start (zerop pending) (memq state '(starting running))
-                       (not (romacs-agent--background-waiting-p session))
-                       (round (- (float-time) start)))))
-    (list (romacs-agent-log--header-inputs session) pending elapsed (eq state 'history))))
-
-(defun romacs-agent-log--header-show ()
-  "Make the header say what the session says now: a value, never a form,
-so a redisplay runs no Lisp for it; made only when what it reads changed."
-  (let ((inputs (romacs-agent-log--header-snapshot romacs-agent-log--session))
-        (chip (romacs-agent-ui-chip-of (current-buffer))))
-    (unless (equal-including-properties inputs romacs-agent-log--header-made)
-      (setq romacs-agent-log--header-made inputs)
-      (let ((header (string-replace "%" "%%" (apply #'romacs-agent-log--header inputs))))
-        (unless (equal-including-properties header header-line-format)
-          (setq header-line-format header)
-          (force-mode-line-update)))
-      ;; The composer shows the chip too: told when it is made anew.
-      (when (and romacs-agent-log--floating (not (eq chip (romacs-agent-ui-chip-of (current-buffer)))))
-        (romacs-agent-composer-refresh-header (current-buffer))))))
-
-(defun romacs-agent-log--header (inputs pending elapsed history)
-  "Render the chat header from INPUTS, PENDING requests and ELAPSED seconds.
-HISTORY says the chat shows a read-only transcript."
-  (concat (romacs-agent-ui--header-text inputs)
-          (when (> pending 0)
-            (propertize (format "  %s %d wait%s on you" (romacs-agent-glyph 'asks) pending (if (= pending 1) "s" ""))
-                        'face 'romacs-agent-log-ask))
-          (when history
-            (concat " read-only · "
-                    (propertize (substitute-command-keys
-                                 "\\<romacs-agent-history-text-map>\\[romacs-agent-history-resume-this]")
-                                'face 'romacs-agent-log-header-key)
-                    " resumes"))
-          (when elapsed
-            (propertize (format "  %ds · %s stops" elapsed
-                                (substitute-command-keys "\\<romacs-agent-log-mode-map>\\[romacs-agent-log-interrupt]"))
-                        'face 'romacs-agent-log-note))))
 
 ;;; The clock
 

@@ -18,7 +18,7 @@
 (require 'romacs-agent-fold)
 (require 'romacs-agent-log-core)
 (require 'romacs-agent-log-blocks)
-(require 'romacs-agent-log-render)
+(require 'romacs-agent-log-header)
 (require 'romacs-agent-ui-marks)
 (require 'romacs-agent-glyphs)
 
@@ -449,47 +449,7 @@ reads them next sees it moved, and their views follow in this batch."
                        (list (plist-get event :from) (plist-get (romacs-agent-options session) :parent)))))
     (romacs-agent-ui--batch)))
 
-;;; State labels and counts
-
-(defcustom romacs-agent-glyphs t
-  "Whether chats say a state by a glyph (🛠️ working, ✋ waiting for you, ❗
-failed...) where the frame can draw it: the word shows on hover."
-  :type 'boolean :group 'romacs-agent
-  ;; Sessions' worker summaries and chats' headers are
-  ;; made ahead: made again when it is set, never by loading this file
-  ;; (which remakes the headers once its definitions are in, at its end).
-  :initialize #'custom-initialize-default
-  :set (lambda (symbol value)
-         (set-default symbol value)
-         (romacs-agent-ui--glyphs-changed)))
-
-(defun romacs-agent-ui--glyph (role word face)
-  "The mark of ROLE, or WORD where glyphs are off or it cannot be drawn,
-in FACE, with WORD's hover text or WORD itself as help."
-  (let ((glyph (romacs-agent-glyph role)))
-    (propertize (if (and romacs-agent-glyphs (romacs-agent-ui--drawable-p glyph)) glyph word)
-                'face face 'help-echo (or (get-text-property 0 'help-echo word) word))))
-
-(defun romacs-agent-ui--drawable-p (glyph)
-  "Whether the frame can draw GLYPH, a mark of one or more characters:
-each character, but the joiners and variation selectors between them."
-  (and (not (string-empty-p glyph))
-       (seq-every-p (lambda (c) (or (memq c '(#x200D #xFE0E #xFE0F)) (char-displayable-p c))) glyph)))
-
-(defun romacs-agent-ui--label (state)
-  "STATE's glyph (`romacs-agent-ui--glyph'), or nil for a state without one."
-  (pcase-let ((`(,_ ,glyph ,word ,face) state))
-    (and glyph (romacs-agent-ui--glyph glyph word face))))
-
-(defun romacs-agent-ui--count (state count)
-  "COUNT of what is in STATE: its glyph and the count, else the count and
-its word."
-  (pcase-let* ((`(,_ ,glyph ,word ,face) state)
-               (shown (romacs-agent-ui--glyph glyph word face))
-               (word (downcase word)))
-    (propertize (if (equal (substring-no-properties shown) (nth 2 state)) (format "%d %s" count word)
-                  (format "%s%d" (romacs-agent-glyph glyph) count))
-                'face face 'help-echo (format "%d %s" count word))))
+;;; Summaries and open headers
 
 (defun romacs-agent-ui--rollup (keys)
   "Count live and news states in KEYS in rank order (✋1 🛠️2), or return nil."
@@ -500,8 +460,6 @@ its word."
                                           (romacs-agent-ui--count state count))))
                                  romacs-agent-ui--states))))
     (and parts (mapconcat #'identity parts (propertize (if romacs-agent-glyphs " " " · ") 'face 'romacs-agent-dim)))))
-
-;; Restored sessions raised no events for the board.
 
 (defun romacs-agent-ui--header-refresh (session)
   "Make the header of SESSION's chat say what SESSION says now: its

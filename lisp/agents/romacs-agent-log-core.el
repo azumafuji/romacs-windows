@@ -148,7 +148,11 @@ under C-c as well.")
 (defvar-local romacs-agent-ui--session nil)
 
 (defvar-local romacs-agent-ui--chip nil
-  "The chat's chip, (INPUTS . TEXT): the inputs it was last made from.")
+  "The chat's chip, (INPUTS . TEXT), with the values used to build it.")
+
+(defun romacs-agent-ui-chip-of (chat)
+  "The chip CHAT's header last showed, or nil."
+  (cdr (buffer-local-value 'romacs-agent-ui--chip chat)))
 
 (defvar-local romacs-agent-log--session nil "The session this chat shows.")
 (defvar-local romacs-agent-log--session-id nil
