@@ -169,3 +169,39 @@ fn locate_file_uses_gnu_cycle_detection_after_a_noncyclic_prefix() {
         assert_matches_gnu(&mut vm, &source);
     }
 }
+
+#[test]
+fn locate_file_absolute_input_tries_one_complete_root_even_after_mutation() {
+    let mut vm = Vm::new();
+    vm.set_gc_moving(true);
+    for (input, replacement) in [("/lib", "x"), ("xlib", "/"), ("/:/lib", "x")] {
+        let source = format!(r#"(let ((name (copy-sequence "{input}")) seen)
+            (locate-file-internal name '("/a" "/a" "/b") '(".1" ".2")
+              (lambda (path)
+                (aset name 0 ?{replacement})
+                (setq seen (cons path seen))
+                (garbage-collect)
+                nil))
+            seen)"#);
+        assert_matches_gnu(&mut vm, &source);
+    }
+}
+
+#[test]
+fn locate_file_retries_a_still_relative_expansion_for_absolute_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing-file");
+    let mut vm = Vm::new();
+    for predicate in ["nil", "0", "1"] {
+        let source = format!(r#"(let ((file-name-handler-alist '(("missing-file" . handler)))
+                                      (default-directory "/default/") seen)
+            (put 'handler 'operations '(expand-file-name))
+            (defalias 'handler
+              (lambda (_op _name root)
+                (setq seen (cons root seen))
+                (if (equal root "/b") {missing:?} "missing-file")))
+            (list (locate-file-internal "/missing-file" '("/a" "/b" "/c") '(".miss" "") {predicate})
+                  seen))"#);
+        assert_matches_gnu(&mut vm, &source);
+    }
+}

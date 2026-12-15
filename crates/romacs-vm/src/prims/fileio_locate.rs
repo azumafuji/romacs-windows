@@ -8,7 +8,7 @@ use crate::tails::{next_tail, tail_poll_due};
 
 defsubr! { name = "locate-file-internal", gnu = "lread.c:1590", effect = Global,
 fn locate_file_internal(cx, filename: Value, path: Value; optional suffixes: Value, predicate: Value) -> Next {
-    cx.string_shape(filename)?;
+    let absolute = complete_name(cx, filename)?;
     // GNU checks every suffix before expanding any root or calling a predicate.
     let mut walk = Cursor::new(suffixes);
     while let Some((suffix, _)) = cx.pair(walk.tail) {
@@ -22,8 +22,14 @@ fn locate_file_internal(cx, filename: Value, path: Value; optional suffixes: Val
     } else { suffixes };
     // A nil PATH tries NAME itself. A nil element expands against the buffer directory.
     let start = if path == Value::NIL { Start::Expanded(filename) } else { Start::Root };
-    Search { filename, predicate, roots: Cursor::new(path), suffixes }.run(cx, start)
+    Search { filename, absolute, predicate, roots: Cursor::new(path), suffixes }.run(cx, start)
 }}
+
+/// GNU openp's `complete_filename_p` on Unix. A leading tilde still needs expansion.
+fn complete_name(cx: &Leaf<'_>, name: Value) -> Result<bool, Fault> {
+    let view = cx.string_ref(name).ok_or(Fault::Wrong("stringp", name))?;
+    Ok(view.bytes().starts_with(b"/"))
+}
 
 /// GNU `FOR_EACH_TAIL_SAFE`. Read the cdr after the loop body: a handler
 /// or predicate can change either list while the search is suspended.
@@ -59,6 +65,7 @@ impl Cursor {
 
 struct Search {
     filename: Value,
+    absolute: bool,
     predicate: Value,
     roots: Cursor,
     suffixes: Value,
@@ -70,16 +77,23 @@ enum Start {
     Suffix(Value, Cursor),
 }
 
+// The common search registers are followed, during a candidate call,
+// by the private expanded name, the candidate and the suffix cursor.
+const BASE: usize = 7;
+const CANDIDATE: usize = BASE + 1;
+const SUFFIX_CURSOR: usize = CANDIDATE + 1;
+
 impl Search {
     fn save(&self) -> Vec<Value> {
-        let mut saved = Vec::with_capacity(11);
-        saved.extend([self.filename, self.predicate, self.suffixes]);
+        let mut saved = Vec::with_capacity(SUFFIX_CURSOR + 3);
+        saved.extend([self.filename, self.predicate, self.suffixes, Value::from_bool(self.absolute)]);
         saved.extend(self.roots.registers());
         saved
     }
 
     fn resume(saved: &[Value]) -> Self {
-        Self { filename: saved[0], predicate: saved[1], suffixes: saved[2], roots: Cursor::resume(&saved[3..]) }
+        Self { filename: saved[0], predicate: saved[1], suffixes: saved[2], absolute: saved[3] != Value::NIL,
+               roots: Cursor::resume(&saved[4..]) }
     }
 
     fn run(mut self, cx: &mut Leaf<'_>, mut start: Start) -> Next {
@@ -90,16 +104,14 @@ impl Search {
                 Start::Root => {
                     let Some((root, _)) = cx.pair(self.roots.tail) else { return Ok(Step::Done(Value::NIL)) };
                     let Some(name) = expand_file_name::expand(cx, self.filename, root)? else {
-                        let saved = self.save();
-                        return Ok(expand_file_name::recurse(cx, self.filename, root, expanded, saved));
+                        return Ok(expand_file_name::recurse(cx, self.filename, root, expanded, self.save()));
                     };
                     Start::Expanded(name)
                 }
-                Start::Expanded(name) if cx.string_char(name, 0)? != Some(u32::from('/')) => {
+                Start::Expanded(name) if !complete_name(cx, name)? => {
                     let dir = cx.variable_or_nil("default-directory")?;
                     let Some(name) = expand_file_name::expand(cx, name, dir)? else {
-                        let saved = self.save();
-                        return Ok(expand_file_name::recurse(cx, name, dir, absolute, saved));
+                        return Ok(expand_file_name::recurse(cx, name, dir, rebased, self.save()));
                     };
                     Start::Suffix(name, Cursor::new(self.suffixes))
                 }
@@ -114,7 +126,7 @@ impl Search {
     }
 
     fn try_suffixes(&self, cx: &mut Leaf<'_>, name: Value, mut walk: Cursor, steps: &mut Steps) -> Result<Option<Step>, Fault> {
-        if cx.string_char(name, 0)? != Some(u32::from('/')) { return Ok(None); }
+        if !complete_name(cx, name)? { return Ok(None); }
         let multibyte = cx.string_shape(self.filename)?.1;
         let mut path = cx.string_text(name)?;
         let base = path.len();
@@ -139,7 +151,9 @@ impl Search {
                 }
             }
         }
-        Ok(None)
+        // An absolute input exhausts the search after the first complete
+        // expansion, even if a callback changed the original string.
+        Ok(self.absolute.then_some(Step::Done(Value::NIL)))
     }
 }
 
@@ -175,7 +189,7 @@ fn expanded(cx: &mut Leaf<'_>, name: Value, saved: &[Value]) -> Next {
     Search::resume(saved).run(cx, Start::Expanded(name))
 }
 
-fn absolute(cx: &mut Leaf<'_>, name: Value, saved: &[Value]) -> Next {
+fn rebased(cx: &mut Leaf<'_>, name: Value, saved: &[Value]) -> Next {
     let search = Search::resume(saved);
     let walk = Cursor::new(search.suffixes);
     search.run(cx, Start::Suffix(name, walk))
@@ -184,7 +198,7 @@ fn absolute(cx: &mut Leaf<'_>, name: Value, saved: &[Value]) -> Next {
 /// A non-nil predicate result accepts a file. A directory needs `dir-ok`.
 fn predicate_result(cx: &mut Leaf<'_>, result: Value, saved: &[Value]) -> Next {
     if result == Value::NIL || result == cx.intern("dir-ok") { return verdict(cx, result, saved); }
-    Ok(Step::Call { f: cx.intern("file-directory-p"), args: vec![saved[7]], then: not_directory, saved: saved.to_vec() })
+    Ok(Step::Call { f: cx.intern("file-directory-p"), args: vec![saved[CANDIDATE]], then: not_directory, saved: saved.to_vec() })
 }
 
 fn not_directory(cx: &mut Leaf<'_>, directory: Value, saved: &[Value]) -> Next {
@@ -192,8 +206,8 @@ fn not_directory(cx: &mut Leaf<'_>, directory: Value, saved: &[Value]) -> Next {
 }
 
 fn verdict(cx: &mut Leaf<'_>, result: Value, saved: &[Value]) -> Next {
-    if result != Value::NIL { return Ok(Step::Done(saved[7])); }
-    let mut walk = Cursor::resume(&saved[8..]);
+    if result != Value::NIL { return Ok(Step::Done(saved[CANDIDATE])); }
+    let mut walk = Cursor::resume(&saved[SUFFIX_CURSOR..]);
     walk.advance(cx);
-    Search::resume(saved).run(cx, Start::Suffix(saved[6], walk))
+    Search::resume(saved).run(cx, Start::Suffix(saved[BASE], walk))
 }
