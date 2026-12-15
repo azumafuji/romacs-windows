@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/lib'))
@@ -241,6 +242,26 @@ class Select(unittest.TestCase):
         self.assertEqual(set(found['packages']), {'romacs-vm', 'romacs-vm-gui'})
         self.assertEqual(found['lisp'], ['lisp/session/x.el'])
         self.assertEqual(set(found['harnesses']), set(impact.HARNESSES))
+
+    def test_select_scans_sources_once_per_data_tree_per_call(self):
+        paths = ('lisp/z.el', 'test/b.el', 'lisp/a.el', 'test/a.el')
+        dirs, _ = impact.workspace(self.metadata)
+
+        def packages():
+            sources = Mock(wraps=impact.rust_sources(self.root, dirs))
+            with patch.object(impact, 'rust_sources', return_value=sources):
+                found = self.select(*paths, landing=True)
+            self.assertEqual(found['lisp'], sorted(paths))
+            self.assertEqual(sources.items.call_count, 2)
+            return found['packages']
+
+        first = packages()
+        self.assertEqual(first['romacs-vm'], 'reads lisp/ (lisp/a.el)')
+        self.assertEqual(first['romacs-display-runtime'], 'reads test/ (test/a.el)')
+        reader = self.root / 'crates/romacs-vm/tests/support/gnu_lisp.rs'
+        self.addCleanup(reader.write_text, reader.read_text())
+        reader.write_text('')
+        self.assertNotIn('romacs-vm', packages())
 
     def test_a_gated_test_runs_only_for_its_paths(self):
         gated, install = 'romacs-vm-gui::lisp_tree_compiles', 'romacs-vm-gui::compiled_lisp_install'

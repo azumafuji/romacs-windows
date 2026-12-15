@@ -55,6 +55,7 @@ covers dependent packages and the standard harnesses. Unmapped paths still
 return everything for the caller to handle.
 """
 import argparse
+import functools
 import json
 import pathlib
 import re
@@ -341,6 +342,7 @@ def select(paths, root, metadata, landing=False, *, direct=False):
     def owner(path):
         return next(((name, d) for name, d in by_dir if path.startswith(d + '/')), (None, None))
 
+    @functools.cache
     def readers(tree):
         nonlocal sources
         sources = sources or rust_sources(root, dirs)
