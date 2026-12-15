@@ -52,28 +52,34 @@ fn a_moved_lambda_list_keeps_its_closure() {
     vm.set_gc_moving(true);
     vm.eval_source(
         "(progn (defvar cache-expansions 0)
-                (defmacro cache-counted () (setq cache-expansions (1+ cache-expansions)) 10)
+                (defmacro cache-counted (v) (setq cache-expansions (1+ cache-expansions)) (aref (aref v 0) 0))
                 (defvar cache-list nil)
+                (defvar cache-byte nil)
                 (let ((garbage (make-list 2000 (copy-sequence \"g\"))))
-                  (setq cache-list (list 'lambda '(x) (list '+ 'x (list 'cache-counted) (length garbage))))))",
+                  (setq cache-byte (unibyte-string 200)
+                        cache-list (list 'lambda '(x) (list '+ 'x (list 'cache-counted (vector cache-byte)) (length garbage))))))",
     )
     .unwrap();
     let call = |vm: &mut Vm| vm.eval_source("(list (funcall cache-list 1) cache-expansions)").unwrap().display().unwrap();
-    assert_eq!(call(&mut vm), "(2011 1)");
+    assert_eq!(call(&mut vm), "(2201 1)");
+    let byte = variable(&mut vm, "cache-byte");
     let before = (variable(&mut vm, "cache-list"), vm.source_cache_stats().lambda_compiles);
     vm.collect_garbage();
     let list = variable(&mut vm, "cache-list");
     assert_ne!(list, before.0, "the fixture must move the list");
+    assert_ne!(variable(&mut vm, "cache-byte"), byte, "the fixture must move the byte string");
     assert!(vm.lambda_lists.contains_key(&list.0), "kept under the moved key");
-    assert_eq!(call(&mut vm), "(2011 1)");
+    assert_eq!(call(&mut vm), "(2201 1)");
     assert_eq!(vm.source_cache_stats().lambda_compiles, before.1, "compiled once");
+    vm.eval_source("(aset cache-byte 0 220)").unwrap();
+    assert_eq!(call(&mut vm), "(2221 2)");
 }
 
 /// Every Value ENTRY's snapshot names, read from the nodes themselves.
 fn snapshot_values(entry: &LambdaList) -> Vec<Value> {
     entry.snapshot.iter().flat_map(|node| match node {
         LambdaNode::Cons(node, car, cdr) => vec![*node, *car, *cdr],
-        LambdaNode::Text(node, ..) => vec![*node],
+        LambdaNode::Text(node, ..) | LambdaNode::Bytes(node, _) => vec![*node],
         LambdaNode::Vector(node, items) => std::iter::once(*node).chain(items.iter().copied()).collect(),
     }).collect()
 }

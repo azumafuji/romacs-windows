@@ -56,6 +56,8 @@ enum LambdaNode {
     Cons(Value, Value, Value),
     Text(Value, Vec<u8>, bool),
     Vector(Value, Vec<Value>),
+    // Installing properties promotes a byte string to text in place.
+    Bytes(Value, Vec<u8>),
 }
 impl LambdaList {
     /// Each Value the entry holds, to VISIT: its closure and every object
@@ -67,7 +69,7 @@ impl LambdaList {
         for node in &mut self.snapshot {
             match node {
                 LambdaNode::Cons(node, car, cdr) => [node, car, cdr].into_iter().for_each(&mut *visit),
-                LambdaNode::Text(node, ..) => visit(node),
+                LambdaNode::Text(node, ..) | LambdaNode::Bytes(node, _) => visit(node),
                 LambdaNode::Vector(node, items) => std::iter::once(node).chain(items).for_each(&mut *visit),
             }
         }
@@ -118,6 +120,13 @@ impl LambdaWalk<'_> {
 
     fn visit_object(&mut self, value: Value, object: Option<&data::Object>, pending: &mut Vec<Value>) -> bool {
         match object {
+            Some(data::Object::Bytes(bytes)) => match self {
+                Self::Record(nodes) => nodes.push(LambdaNode::Bytes(value, bytes.clone())),
+                Self::Check(nodes) => {
+                    let Some(LambdaNode::Bytes(node, was)) = nodes.next() else { return false };
+                    return *node == value && was == bytes;
+                }
+            },
             Some(data::Object::String(text) | data::Object::RawString(text)) => match self {
                 Self::Record(nodes) => nodes.push(LambdaNode::Text(value, text.bytes().to_vec(), text.is_multibyte())),
                 Self::Check(nodes) => {
