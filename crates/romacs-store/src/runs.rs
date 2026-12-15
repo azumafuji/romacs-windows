@@ -192,8 +192,9 @@ impl<V: PartialEq + DiffMasked + Default> Runs<V> {
     /// Runs from (length, value) pairs, merging neighbours equal in the same
     /// order in O(k).
     pub fn from_runs(runs: impl IntoIterator<Item = (usize, V)>) -> Self {
-        let mut merged: Vec<Run<V>> = Vec::new();
-        for (len, value) in runs {
+        let iter = runs.into_iter();
+        let mut merged: Vec<Run<V>> = Vec::with_capacity(iter.size_hint().0);
+        for (len, value) in iter {
             if len == 0 {
                 continue;
             }
@@ -206,6 +207,17 @@ impl<V: PartialEq + DiffMasked + Default> Runs<V> {
             }
         }
         Self { tree: Tree::from_items(merged) }
+    }
+
+    /// Build `Runs` directly from non-empty, already-coalesced `(length, value)`
+    /// runs in O(k) without an intermediate `Vec` or redundant `same_order` pass.
+    pub fn from_coalesced(runs: impl IntoIterator<Item = (usize, V)>) -> Self {
+        Self {
+            tree: Tree::from_items(runs.into_iter().map(|(len, value)| {
+                debug_assert!(len > 0);
+                Run { len, value }
+            })),
+        }
     }
 
     /// Union of every run's mask in O(1).

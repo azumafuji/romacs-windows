@@ -5,6 +5,7 @@ use crate::{
     Known, Result, Value, Vm, bytes,
 };
 
+pub(crate) mod bulk_runs;
 mod edit;
 mod encoding;
 mod names;
