@@ -854,7 +854,7 @@ newest first."
   (let ((session (romacs-agent--make :id "ended" :harness 'claude :state 'ended :title "done"))
         (refused nil) (said nil))
     (should (equal (should-error (romacs-agent--message-ended session) :type 'user-error)
-                   '(user-error "Session done has ended: resume it (r) to go on")))
+                   '(user-error "Session done has ended. Resume it to continue.")))
     (cl-letf (((symbol-function 'romacs-mcp--available-tools)
                (lambda () (list (list "ended_tool" :schema (romacs-mcp--object "type" "object")
                                       :handler (lambda (_) (romacs-agent--message-ended session))))))
@@ -862,7 +862,7 @@ newest first."
                (list (lambda (_peer _tool _arguments message reason) (setq refused reason said message)))))
       (romacs-mcp--call (romacs-mcp--object "name" "ended_tool" "arguments" (romacs-mcp--object)) nil))
     (should refused)
-    (should (equal said "Session done has ended: resume it (r) to go on"))))
+    (should (equal said "Session done has ended. Resume it to continue."))))
 
 (ert-deftest romacs-agent-submit-admission-older-peer-interrupt-is-let-go ()
   ;; At the deadline a 1.0 service's send stops waiting on its interrupt

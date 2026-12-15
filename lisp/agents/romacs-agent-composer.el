@@ -177,11 +177,11 @@ so the card and its collapsed pill keep one consistent rim color."
 
 (defun romacs-agent-composer--chip (chip)
   "CHIP as the composer draws it: its leading glyph quiet in `shadow'."
-  (let ((end (string-search " " chip)))
-    (if (or (null end) (get-text-property 0 'face chip)) chip
-      (let ((chip (copy-sequence chip)))
-        (put-text-property 0 end 'face 'shadow chip)
-        chip))))
+  (let ((end (string-search " " chip))
+        (copy (romacs-agent-ui-chip-copy chip "\\[romacs-agent-composer-switch]")))
+    (when (and end (not (get-text-property 0 'face copy)))
+      (put-text-property 0 end 'face 'shadow copy))
+    copy))
 
 (defvar-local romacs-agent-composer-editing-state-function nil
   "Function returning a styled modal state for the composer header.")

@@ -349,12 +349,13 @@ A parent:ID term matches threads directly delegated by session ID."
          (finished (if romacs-agent-board--settled 0
                      (length (romacs-agent-board--finished romacs-agent-board--last-rows))))
          (undo (and romacs-agent-board--settled-undo t))
+         (bindings (romacs-key-hint-generation))
          (key (list romacs-agent-board--settled romacs-agent-board--all-history
                     finished undo (plist-get row :kind) (plist-get row :key) width)))
     (unless (and (equal key (car romacs-agent-board--footer-cache))
-                 (eql (cadr romacs-agent-board--footer-cache) (romacs--keymap-generation)))
+                 (eql (cadr romacs-agent-board--footer-cache) bindings))
       (setq romacs-agent-board--footer-cache
-            (list key (romacs--keymap-generation) (romacs-agent-board--footer-string width row finished))))
+            (list key bindings (romacs-agent-board--footer-string width row finished))))
     (nth 2 romacs-agent-board--footer-cache)))
 
 ;;; Mode and drawer

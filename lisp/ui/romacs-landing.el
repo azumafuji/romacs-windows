@@ -310,7 +310,7 @@ An externally changed margin becomes the new baseline."
              (margin (romacs-landing--margin (car layout)))
              (rows (cadr layout))
              (aspect (max 0.05 (min 2.0 (/ (float (frame-char-width)) (frame-char-height))))))
-        (setq romacs-landing--key-generation (romacs--keymap-generation)
+        (setq romacs-landing--key-generation (romacs-key-hint-generation)
               romacs-landing--drawn (list cols rows aspect romacs-editing-style
                                            (+ (point-min) (length margin)) windows))
         (romacs-landing--replace
@@ -347,7 +347,7 @@ An externally changed margin becomes the new baseline."
       (when-let* ((drawn romacs-landing--drawn)
                   (panes (romacs-landing--panes)))
         (when (or (not (eq (nth 3 drawn) romacs-editing-style))
-                  (not (eql romacs-landing--key-generation (romacs--keymap-generation)))
+                  (not (eql romacs-landing--key-generation (romacs-key-hint-generation)))
                   (not (= (length panes) (length (nth 5 drawn))))
                   (not (cl-subsetp panes (nth 5 drawn) :test #'eq)))
           (with-selected-window (car panes)

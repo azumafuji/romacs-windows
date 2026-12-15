@@ -10,6 +10,7 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'romacs-key-hint)
 (require 'romacs-agent-core)
 (require 'romacs-agent-drivers)
 (require 'romacs-agent-status)
@@ -21,10 +22,9 @@
 (require 'romacs-agent-composer)
 
 (defun romacs-agent-ui--context-share (used window)
-  "How full a context of WINDOW tokens is with USED of them, as \"NN%\",
-or nil when either is not known."
+  "Rounded percentage of WINDOW tokens USED, or nil if unknown."
   (and (numberp used) (numberp window) (> window 0)
-       (format "%d%%" (round (* 100.0 (/ used (float window)))))))
+       (round (* 100.0 (/ used (float window))))))
 
 (defun romacs-agent-ui--harness-icon (harness)
   (let* ((icon (or (plist-get (cdr (gethash harness romacs-agent--driver-table)) :icon) 'chip-working))
@@ -56,7 +56,7 @@ its SUMMARY's (`romacs-agent-summary'), when given."
                                                  (romacs-agent-context-window session))
           :resume (romacs-agent-resume-time session)
           :state key :unit (and (eq key 'watching) (romacs-agent-watch-unit session))
-          :glyphs romacs-agent-glyphs)))
+          :glyphs romacs-agent-glyphs :bindings (romacs-key-hint-generation))))
 
 (defun romacs-agent-ui--mode (kind said)
   "Permission mode KIND (`romacs-agent-mode-kind') as a chat's header
@@ -86,9 +86,6 @@ another harness at its turn's end (`romacs-agent-renew-pending-switch')."
            (romacs-agent-renew-pending-switch session))))
 
 ;;; The model chip shared by chat header and composer
-
-(defvar-keymap romacs-agent-ui-chip-map
-  :doc "Actions on the chat's model chip.")
 
 (defun romacs-agent-ui--chip-model (harness model)
   "MODEL short (`romacs-agent-ui--instance'), \"...\" when not known yet."
@@ -121,8 +118,7 @@ Use FACE throughout when WHOLE."
                                              (and (eq (plist-get switch :harness) harness) provider))
                                          (or (plist-get switch :model) "its default")
                                          (plist-get switch :effort))))
-            (substitute-command-keys
-             "\n\\<romacs-agent-log-mode-map>mouse-1 or \\[romacs-agent-chat-switch]: switch model or harness"))))
+            (when (featurep 'romacs-agent-menu) "\nClick to switch model or harness"))))
 
 (defun romacs-agent-ui--chip-text (harness provider model effort switch &optional speed)
   "The chip for HARNESS under PROVIDER on MODEL at EFFORT and reported
@@ -159,10 +155,19 @@ SPEED, followed by any pending SWITCH (`romacs-agent-ui--switch-of')."
   "The chip of INPUTS (`romacs-agent-ui--header-inputs'), made again only
 when what it reads of them changed (`romacs-agent-ui--chip')."
   (let ((key (list (plist-get inputs :harness) (plist-get inputs :provider) (plist-get inputs :model)
-                   (plist-get inputs :effort) (plist-get inputs :switch) (plist-get inputs :speed) (plist-get inputs :glyphs))))
+                   (plist-get inputs :effort) (plist-get inputs :switch) (plist-get inputs :speed)
+                   (plist-get inputs :glyphs) (featurep 'romacs-agent-menu))))
     (unless (equal key (car romacs-agent-ui--chip))
-      (setq romacs-agent-ui--chip (cons key (apply #'romacs-agent-ui--chip-text (butlast key)))))
+      (setq romacs-agent-ui--chip (cons key (apply #'romacs-agent-ui--chip-text (butlast key 2)))))
     (cdr romacs-agent-ui--chip)))
+
+(defun romacs-agent-ui--resume (time)
+  (propertize (concat (romacs-agent-glyph 'resume) (format-time-string "%H:%M" time))
+              'face 'warning 'help-echo
+              (if (featurep 'romacs-agent-menu)
+                  (romacs-key-hint
+                   "Resumes at the next limit reset. \\<romacs-agent-menu-map>\\[romacs-agent-chat-cancel-resume] in the actions menu cancels it.")
+                "Resumes at the next limit reset.")))
 
 (defun romacs-agent-ui--header-text (inputs)
   "A chat's header for INPUTS (`romacs-agent-ui--header-inputs'), only what
@@ -177,13 +182,12 @@ window ends."
     (mapconcat
      #'identity
      (delq nil
-           (list (romacs-agent-ui--chip inputs)
+           (list (romacs-agent-ui-chip-copy (romacs-agent-ui--chip inputs) "\\[romacs-agent-chat-switch]")
                  (romacs-agent-ui--label (romacs-agent-ui--state-of state unit))
                  (romacs-agent-ui--mode mode mode-said)
-                 (and resume (propertize (concat (romacs-agent-glyph 'resume) (format-time-string "%H:%M" resume)) 'face 'warning
-                                         'help-echo "Resumes by itself when its limit resets; z in the actions menu cancels"))
+                 (and resume (romacs-agent-ui--resume resume))
                  workers
-                 (and share (propertize share 'face 'romacs-agent-context))))
+                 (and share (propertize (format "%d%%" share) 'face 'romacs-agent-context))))
      "  ")))
 
 (defun romacs-agent-log--header-inputs (session)
@@ -215,17 +219,16 @@ store for a row on each tick."
 (defun romacs-agent-log--header-show ()
   "Make the header say what the session says now: a value, never a form,
 so a redisplay runs no Lisp for it; made only when what it reads changed."
-  (let ((inputs (romacs-agent-log--header-snapshot romacs-agent-log--session))
-        (chip (romacs-agent-ui-chip-of (current-buffer))))
+  (let ((inputs (romacs-agent-log--header-snapshot romacs-agent-log--session)))
     (unless (equal-including-properties inputs romacs-agent-log--header-made)
       (setq romacs-agent-log--header-made inputs)
-      (let ((header (string-replace "%" "%%" (apply #'romacs-agent-log--header inputs))))
+      (let* ((chip romacs-agent-ui--chip)
+             (header (string-replace "%" "%%" (apply #'romacs-agent-log--header inputs))))
         (unless (equal-including-properties header header-line-format)
           (setq header-line-format header)
-          (force-mode-line-update)))
-      ;; The composer shows the chip too: told when it is made anew.
-      (when (and romacs-agent-log--floating (not (eq chip (romacs-agent-ui-chip-of (current-buffer)))))
-        (romacs-agent-composer-refresh-header (current-buffer))))))
+          (force-mode-line-update))
+        (when (and romacs-agent-log--floating (not (eq chip romacs-agent-ui--chip)))
+          (romacs-agent-composer-refresh-header (current-buffer)))))))
 
 (defun romacs-agent-log--header (inputs pending elapsed history)
   "Render the chat header from INPUTS, PENDING requests and ELAPSED seconds.
@@ -241,9 +244,8 @@ HISTORY says the chat shows a read-only transcript."
                                 'face 'romacs-agent-log-header-key)
                     " resumes"))
           (when elapsed
-            (propertize (format "  %ds · %s stops" elapsed
-                                (substitute-command-keys "\\<romacs-agent-log-mode-map>\\[romacs-agent-log-interrupt]"))
-                        'face 'romacs-agent-log-note))))
+            (concat (propertize (format "  %ds · " elapsed) 'face 'romacs-agent-log-note)
+                    (romacs-key-hint "\\[romacs-agent-log-interrupt] stops" 'romacs-agent-log-note)))))
 
 (provide 'romacs-agent-log-header)
 ;;; romacs-agent-log-header.el ends here

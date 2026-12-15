@@ -107,7 +107,7 @@ which its harness can steer."
 
 (defun romacs-agent--ended-text (session)
   "What a refusal of SESSION, its harness ended, says."
-  (format "Session %s has ended: resume it (r) to go on" (romacs-agent-title session)))
+  (format "Session %s has ended. Resume it to continue." (romacs-agent-title session)))
 
 (defun romacs-agent--message-ended (session)
   "Refuse a message or a control line to SESSION until its harness is resumed."

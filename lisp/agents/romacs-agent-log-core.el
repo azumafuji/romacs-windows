@@ -14,6 +14,7 @@
 (require 'seq)
 (require 'romacs-agent-glyphs)
 (require 'romacs-agent-source)
+(require 'romacs-key-hint)
 (require 'romacs-working)
 
 (declare-function romacs-agent-summary "romacs-agent-summary" (id &optional source window))
@@ -147,12 +148,25 @@ under C-c as well.")
 
 (defvar-local romacs-agent-ui--session nil)
 
+(defvar-keymap romacs-agent-ui-chip-map
+  :doc "Actions on the chat's model chip.")
+
 (defvar-local romacs-agent-ui--chip nil
   "The chat's chip, (INPUTS . TEXT), with the values used to build it.")
 
 (defun romacs-agent-ui-chip-of (chat)
   "The chip CHAT's header last showed, or nil."
   (cdr (buffer-local-value 'romacs-agent-ui--chip chat)))
+
+(defun romacs-agent-ui-chip-copy (chip shortcut)
+  "Copy CHIP, adding this buffer's SHORTCUT for switching models on hover.
+SHORTCUT names the command in a `romacs-key-hint' template."
+  (if (and (featurep 'romacs-agent-menu)
+           (eq (get-text-property 0 'keymap chip) romacs-agent-ui-chip-map))
+      (propertize chip 'help-echo
+                  (concat (get-text-property 0 'help-echo chip)
+                          " (" (romacs-key-hint shortcut) ")"))
+    (copy-sequence chip)))
 
 (defvar-local romacs-agent-log--session nil "The session this chat shows.")
 (defvar-local romacs-agent-log--session-id nil
