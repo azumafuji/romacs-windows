@@ -1,6 +1,36 @@
 //! Exact lifecycle cancellation on the real bounded `ThreadComms` transport.
 
 #[test]
+fn startup_keeps_bootstrap_geometry_and_applies_server_titles_immediately() {
+    use crate::thread_comm::{FrameRef, RenderCommand, ThreadComms, WindowCommand};
+    for daemon in [false, true] {
+        let (emacs, mut render) = ThreadComms::new().split();
+        render.keep_alive_without_frames = daemon;
+        let mut app = super::RenderApp::new(render, 800, 600, "bootstrap".into());
+        let frame = FrameRef::Frame(7);
+        for cmd in [
+            WindowCommand::RealizeFrame {
+                frame, width: 640, height: 480, title: "adopted".into(),
+                visual: None, adopt_primary: true, request: Some(11),
+            },
+            WindowCommand::SetWindowTitle { frame, title: "updated".into() },
+        ] {
+            emacs.cmd_tx.try_send(RenderCommand::Window(cmd)).unwrap();
+        }
+        assert!(!app.process_startup_commands());
+        let primary = app.frame_windows.primary_window().unwrap();
+        assert_eq!(primary.render.emacs_frame_id, 7);
+        assert_eq!(primary.native_size(), if daemon { (640, 480) } else { (800, 600) });
+        assert_eq!(primary.lifecycle.pending_title(), Some(if daemon { "updated" } else { "adopted" }));
+        assert!(app.frame_windows.take_answers().is_empty(), "still waiting for the surface");
+        assert!(!app.process_commands());
+        assert_eq!(app.frame_windows.get(7).unwrap().lifecycle.pending_title(), Some("updated"));
+        app.handle_window(WindowCommand::DestroyWindow { frame });
+        assert!(matches!(app.frame_windows.take_answers()[..], [(11, Err(_))]));
+    }
+}
+
+#[test]
 fn legacy_readiness_replay_source_authority_is_exact_and_non_resizing() {
     let dispatch = include_str!("../window_commands.rs");
     assert!(dispatch.contains("if let Some(request) = request"));

@@ -4,7 +4,7 @@
 
 use romacs_display_protocol::px;
 use super::frame_sched::{
-    Cadence, DemandReason, FrameCoordinator, FrameDemand, Invalidation, NativeWindowId, PacingAction,
+    Cadence, DemandReason, FrameCoordinator, FrameDemand, Invalidation, NativeWindowId, PacingAction, frame_interval,
 };
 use super::frame_windows::GuiFrameWindowState;
 use romacs_display_protocol::busy_logo::{BusyLogoSample, BusyMark};
@@ -204,11 +204,7 @@ fn reconcile_window(
             now,
             overlays.busy_glitched,
             motion,
-            || {
-                Duration::from_secs_f64(
-                    1.0 / f64::from(super::RenderApp::window_max_rate(window).get()),
-                )
-            },
+            || frame_interval(super::RenderApp::window_max_rate(window)),
         )
     } else {
         PacingAction::Sleep
