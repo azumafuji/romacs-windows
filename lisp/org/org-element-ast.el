@@ -348,20 +348,24 @@ node types.")
 
   (defconst org-element--standard-properties-idxs
     (let (plist)
-      (seq-do-indexed
-       (lambda (property idx)
-         (setq plist (plist-put plist property idx)))
-       org-element--standard-properties)
+      (seq-do-indexed (lambda (p i) (setq plist (plist-put plist p i)))
+                      org-element--standard-properties)
       plist)
     "Property list holding standard indexes for `org-element--standard-properties'.")
+
+  (defconst org-element--standard-properties-table
+    (let ((ht (make-hash-table :test #'eq :size 32)))
+      (seq-do-indexed (lambda (p i) (puthash p i ht)) org-element--standard-properties)
+      ht)
+    "Hash table mapping standard properties to their `parray' index.")
 
   (define-inline org-element--property-idx (property)
     "Return standard property index or nil."
     (declare (pure t))
     (inline-letevals (property)
-      (plist-get
-       org-element--standard-properties-idxs
-       (inline-const-val property)))))
+      (if (inline-const-p property)
+          (gethash (inline-const-val property) org-element--standard-properties-table)
+        (inline-quote (gethash ,property org-element--standard-properties-table))))))
 
 (define-inline org-element--parray (node)
   "Return standard property array for NODE."
@@ -428,16 +432,8 @@ Return the array or nil when NODE is `plain-text'."
     (inline-quote
      (let ((parray ,parray))
        (unless (or parray (memq (org-element-type ,node) '(plain-text nil)))
-         (setq parray (make-vector ,(length org-element--standard-properties) nil))
-         ;; Copy plist standard properties back to parray.
-         (let ((stdplist org-element--standard-properties-idxs))
-           (while stdplist
-             (aset parray (cadr stdplist)
-                   (org-element--plist-property (car stdplist) ,node))
-             (setq stdplist (cddr stdplist))))
-         (setcar (cdr ,node)
-                 (nconc (list :standard-properties parray)
-                        (cadr ,node)))
+         (setq parray (cadr (org-element--build-props (cadr ,node))))
+         (setcar (cdr ,node) (cons :standard-properties (cons parray (cadr ,node))))
          parray)))))
 
 (define-inline org-element-put-property (node property value)
@@ -622,34 +618,40 @@ Otherwise, return nil."
     ;; Return.
     (when collect (nreverse acc))))
 
-(defun org-element--deferred-resolve-force-rec (property val node)
-  "Resolve deferred PROPERTY VAL in NODE recursively.  Force undefer."
+(defun org-element--resolve-deferred-prop (property val node force-undefer)
+  "Resolve deferred PROPERTY VAL in NODE, forcing undefer when FORCE-UNDEFER."
   (catch :found
     (catch :org-element-deferred-retry
-      (throw :found (org-element--deferred-resolve-force val node)))
-    ;; Caught `:org-element-deferred-retry'.  Go long way.
-    (org-element-property property node nil t)))
+      (throw :found (if force-undefer
+                        (org-element--deferred-resolve-force val node)
+                      (cdr (org-element--deferred-resolve val node)))))
+    (org-element-property property node nil force-undefer)))
 
-(defun org-element--deferred-resolve-rec (property val node)
-  "Resolve deferred PROPERTY VAL in NODE recursively.
-Return the value to be stored."
-  (catch :found
-    (catch :org-element-deferred-retry
-      (throw :found (cdr (org-element--deferred-resolve val node))))
-    ;; Caught `:org-element-deferred-retry'.  Go long way.
-    (org-element-property property node)))
-
-(defsubst org-element-properties-resolve (node &optional force-undefer)
+(defun org-element-properties-resolve (node &optional force-undefer)
   "Resolve all the deferred properties in NODE, modifying the NODE.
 When FORCE-UNDEFER is non-nil, resolve unconditionally.
 Return the modified NODE."
-  ;; Compute all the available properties.
-  (org-element-property :deferred node nil force-undefer)
-  (org-element--properties-mapc
-   (if force-undefer
-       #'org-element--deferred-resolve-force-rec
-     #'org-element--deferred-resolve-rec)
-   node 'set)
+  (when-let* ((type (org-element-type node)))
+    (when (org-element-deferred-p (org-element-property-raw :deferred node))
+      (org-element--property :deferred node nil force-undefer))
+    (when-let* ((parray (and (not (eq type 'plain-text)) (org-element--parray node))))
+      (dotimes (i (length parray))
+        (let ((val (aref parray i)))
+          (when (and (vectorp val) (org-element-deferred-p val))
+            (let ((rtn (org-element--resolve-deferred-prop
+                        (nth i org-element--standard-properties) val node force-undefer)))
+              (unless (or (eq rtn val) (eq rtn 'org-element-ast--nil))
+                (aset parray i rtn)))))))
+    (let ((props (if (eq type 'plain-text) (text-properties-at 0 node) (cadr node))))
+      (while props
+        (let ((prop (car props)) (val (cadr props)))
+          (when (and (not (eq prop :standard-properties))
+                     (vectorp val) (org-element-deferred-p val))
+            (let ((rtn (org-element--resolve-deferred-prop prop val node force-undefer)))
+              (unless (or (eq rtn val) (eq rtn 'org-element-ast--nil))
+                (if (eq type 'plain-text) (org-add-props node nil prop rtn)
+                  (setcar (cdr props) rtn))))))
+        (setq props (cddr props)))))
   node)
 
 (defsubst org-element-properties-mapc (fun node &optional undefer)
@@ -720,6 +722,22 @@ If NODE cannot have contents, return CONTENTS."
 
 ;;;; Constructor and copier
 
+(defun org-element--build-props (props)
+  "Split plist PROPS into `(:standard-properties PARRAY . REST)'."
+  (let* ((parray (make-vector (length org-element--standard-properties) nil))
+         (head (list :standard-properties parray))
+         (tail (cdr head)) (seen 0) (table org-element--standard-properties-table))
+    (while props
+      (let* ((key (car props)) (val (cadr props)) (idx (gethash key table)))
+        (if idx
+            (let ((bit (ash 1 idx)))
+              (when (zerop (logand seen bit))
+                (setq seen (logior seen bit)) (aset parray idx val)))
+          (let ((cell (list key val)))
+            (setcdr tail cell) (setq tail (cdr cell)))))
+      (setq props (cddr props)))
+    head))
+
 (defun org-element-create (type &optional props &rest children)
   "Create a new syntax node of TYPE.
 Optional argument PROPS, when non-nil, is a plist defining the
@@ -740,43 +758,21 @@ will yield expected results.
 When TYPE is `plain-text', CHILDREN must contain a single node -
 string.  Alternatively, TYPE can be a string.  When TYPE is nil or
 `anonymous', PROPS must be nil."
-  (cl-assert (if (fboundp 'plistp) ; Emacs 29.1
-                 (plistp props)
-               (let ((len (proper-list-p props)))
-                 (and len (cl-evenp len)))))
-  ;; Special case: CHILDREN is a single anonymous node
-  (when (and (= 1 (length children))
+  (cl-assert (if (fboundp 'plistp) (plistp props)
+               (let ((len (proper-list-p props))) (and len (cl-evenp len)))))
+  (when (and children (null (cdr children))
              (org-element-type-p (car children) 'anonymous))
-    (setq children (car children)))
-  ;; Filter out nil values from CHILDREN
+    (setq children (copy-sequence (car children))))
   (setq children (delq nil children))
-  ;; Assign parray.
-  (when (and props (not (stringp type)) (not (eq type 'plain-text)))
-    (let ((node (list 'dummy props)))
-      (org-element--put-parray node)
-      (setq props (nth 1 node))
-      ;; Remove standard properties from PROPS plist by side effect.
-      (let ((ptail props))
-        (while ptail
-          (if (not (and (keywordp (car ptail))
-                        (org-element--property-idx (car ptail))))
-              (setq ptail (cddr ptail))
-            (if (null (cddr ptail)) ; last property
-                (setq props (nbutlast props 2)
-                      ptail nil)
-              (setcar ptail (nth 2 ptail))
-              (setcdr ptail (cdddr ptail))))))))
   (pcase type
-    ((or `nil `anonymous)
-     (cl-assert (null props))
-     (apply #'org-element-adopt nil children))
-    (`plain-text
-     (cl-assert (= (length children) 1))
-     (org-add-props (car children) props))
-    ((pred stringp)
-     (if props (org-add-props type props) type))
-    (_
-     (apply #'org-element-adopt (list type props) children))))
+    ((or `nil `anonymous) (cl-assert (null props)) (apply #'org-element-adopt nil children))
+    (`plain-text (cl-assert (and children (null (cdr children))))
+                 (org-add-props (car children) props))
+    ((pred stringp) (if props (org-add-props type props) type))
+    (_ (let* ((nprops (and props (org-element--build-props props)))
+              (node (cons type (cons nprops children))))
+         (dolist (child children) (org-element-put-property child :parent node))
+         node))))
 
 (defun org-element-copy (datum &optional keep-contents)
   "Return a copy of DATUM.

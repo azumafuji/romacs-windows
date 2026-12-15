@@ -3,7 +3,7 @@
 //! current exactly while its kind's count stands (and no collection ran).
 
 /// The kinds of index that may watch an entry, a bit each.
-pub(crate) const KINDS: usize = 7;
+pub(crate) const KINDS: usize = 8;
 
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Watch {
@@ -63,7 +63,8 @@ impl Watch {
     /// Syntax properties outlive a collection. All other indexes rebuild.
     /// Pack marks in place, before the table prepends the padding slots.
     pub(super) fn compact(&mut self, map: &super::Relocation) {
-        let syntax = 1 << (crate::list_index::Kind::Syntax as usize);
+        let syntax = (1 << (crate::list_index::Kind::Syntax as usize))
+            | (1 << (crate::list_index::Kind::SyntaxTable as usize));
         let mut len = 0;
         for old in 0..self.marks.len() {
             let Some(destination) = map.destination(old) else { continue };
