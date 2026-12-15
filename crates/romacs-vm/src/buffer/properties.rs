@@ -4,8 +4,8 @@ mod face_prop;
 use super::{plan::{Change, Region}, PropertyEdit, PropertyPlan};
 use face_prop::{FaceInstall, PreparedInstall};
 use crate::{
-    annotations::{self, Place, PropertyText, key_boundary}, coordinates::{ByteOffset, CharOffset}, data::{self, Object}, prim::{Fault, Out},
-    properties::{Key, Plist}, store_val::StorePool, HashSet, Known, Value, Vm,
+    annotations::{Place, PropertyText, key_boundary}, coordinates::{ByteOffset, CharOffset}, data::{self, Object}, prim::{Fault, Out},
+    properties::{Key, Plist}, store_val::StorePool, tails::TailWalk, HashSet, Known, Value, Vm,
 };
 use std::ops::Range;
 
@@ -457,7 +457,7 @@ impl Vm {
         matches: impl Fn(Value) -> bool,
     ) -> Result<Option<Value>, Fault> {
         let mut tail = list;
-        let mut walk = annotations::TailWalk::new(list);
+        let mut walk = TailWalk::new(list);
         // A tail that is no cons ends the walk; testing the tag first spares
         // the error `cons_pair' would format for it.
         while tail.index_if(3).is_some() && let Ok((value, next)) = self.cons_pair(tail) {
@@ -499,7 +499,7 @@ impl Vm {
             entry.index_if(3).is_some() && self.cons_pair(entry).is_ok_and(|(key, _)| key == symbol)
         })? {
             let (_, mut tail) = self.cons_pair(entry).map_err(Fault::Error)?;
-            let mut walk = annotations::TailWalk::new(tail);
+            let mut walk = TailWalk::new(tail);
             while tail.index_if(3).is_some() && let Ok((alias, next)) = self.cons_pair(tail) {
                 // GNU aliases consult the direct plist, never the category.
                 if let Some(value) = Key::of(alias).and_then(|alias| plist.property(alias))
@@ -564,7 +564,7 @@ impl Vm {
             let entry = self.text_property_find(aliases, |entry| entry.index_if(3).is_some() && self.cons_pair(entry).is_ok_and(|(key, _)| key == property.symbol())).ok()?;
             let Some(entry) = entry else { continue };
             let (_, mut tail) = self.cons_pair(entry).ok()?;
-            let mut walk = annotations::TailWalk::new(tail);
+            let mut walk = TailWalk::new(tail);
             while tail.index_if(3).is_some() && let Ok((alias, next)) = self.cons_pair(tail) {
                 keys.extend(Key::of(alias));
                 tail = next;
@@ -592,7 +592,7 @@ impl Vm {
             if self.plist_lookup(defaults, property.symbol()) != Value::NIL { return false; }
             let Ok(entry) = self.text_property_find(aliases, |entry| entry.index_if(3).is_some() && self.cons_pair(entry).is_ok_and(|(key, _)| key == property.symbol())) else { return false };
             let Some(Ok((_, mut tail))) = entry.map(|entry| self.cons_pair(entry)) else { return entry.is_none() };
-            let mut walk = annotations::TailWalk::new(tail);
+            let mut walk = TailWalk::new(tail);
             while tail.index_if(3).is_some() && let Ok((alias, next)) = self.cons_pair(tail) {
                 if Key::of(alias).is_some_and(has_key) { return false; }
                 tail = next;

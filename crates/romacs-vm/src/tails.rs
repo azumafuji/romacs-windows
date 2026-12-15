@@ -14,6 +14,48 @@
 //! constraint and lives in `prims/fns_core.rs`.
 use super::{Primitive, Result, Value, Vm, data, prim::Fault};
 
+/// GNU's `FOR_EACH_TAIL_THRESHOLD` for walks that can quit.
+pub(crate) fn tail_poll_due(steps: i64) -> bool {
+    steps.cast_unsigned().is_multiple_of(4096)
+}
+
+/// GNU's `FOR_EACH_TAIL_STEP_CYCLEP` with the counter and tortoise
+/// saved by Lisp continuations. Compare before counting. Lisp observes
+/// both the detecting tail and the number of steps before a cycle.
+/// A cycle ends a safe walk and signals the detecting tail in a strict one.
+pub(crate) fn next_tail(tail: Value, tortoise: Value, steps: i64) -> Option<(Value, Value, i64)> {
+    if tail == tortoise { return None; }
+    let steps = steps + 1;
+    let teleport = tail_poll_due(steps) && steps.cast_unsigned().is_power_of_two();
+    Some((tail, if teleport { tail } else { tortoise }, steps))
+}
+
+/// Cycle detection for a native loop. A Lisp callback must save the
+/// tortoise and step count in traced registers and resume with `next_tail`.
+pub(crate) struct TailWalk {
+    tortoise: Value,
+    steps: i64,
+}
+
+impl TailWalk {
+    pub(crate) fn new(head: Value) -> Self {
+        Self { tortoise: head, steps: 0 }
+    }
+
+    /// Check the tail reached by one step of the caller's walk.
+    pub(crate) fn cycle(&mut self, tail: Value) -> bool {
+        let Some((_, tortoise, steps)) = next_tail(tail, self.tortoise, self.steps) else { return true };
+        *self = Self { tortoise, steps };
+        false
+    }
+
+    /// Strict walks report the detecting tail and use the count for quit polls.
+    pub(crate) fn checked_step(&mut self, tail: Value) -> std::result::Result<i64, Fault> {
+        if self.cycle(tail) { return Err(Fault::Circular(tail)); }
+        Ok(self.steps)
+    }
+}
+
 /// Where GNU `FOR_EACH_TAIL` (lisp.h) stops on LIST.
 pub(crate) enum TailEnd {
     /// A proper list of this many conses.
@@ -36,14 +78,10 @@ pub(crate) fn reports_subr_arity(p: Primitive) -> bool {
 }
 
 impl Vm {
-    /// GNU lisp.h `FOR_EACH_TAIL_INTERNAL` at the pin (`FOR_EACH_TAIL_STEP_CYCLEP`,
-    /// lisp.h:5899): step, compare with the tortoise, count; the tortoise
-    /// starts at LIST and teleports to the current tail only when the count
-    /// is a power of two that is a multiple of 4096. Lisp observes which tail
-    /// a `circular-list` signal names, so this is reproduced, not approximated.
+    /// Classify the end of LIST without signalling.
     pub(crate) fn gnu_tails(&self, list: Value) -> TailEnd {
         let mut tail = list;
-        let mut walk = crate::annotations::TailWalk::new(list);
+        let mut walk = TailWalk::new(list);
         let mut count = 0usize;
         while tail.tag_is(3) {
             let Ok((_, cdr)) = self.cons_pair(tail) else { break };

@@ -1,6 +1,6 @@
 //! Symbol property lists and their owners.
-use super::{PlistFault, TailWalk};
-use crate::{Result, Value, Vm};
+use super::PlistFault;
+use crate::{Result, Value, Vm, tails::TailWalk};
 
 impl Vm {
     pub(crate) fn annotation_plist(&self, mut plist: Value, key: Value) -> Result<Option<Value>> {
