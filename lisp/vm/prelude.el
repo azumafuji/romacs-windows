@@ -362,58 +362,57 @@ order, or with HIGHEST the first."
 ;; fns.c's `secure-hash' and `md5': extract_data_from_object chooses and
 ;; encodes the data, and `romacs--secure-hash' digests it.
 
+(defun romacs--hash-buffer-coding (buffer start end)
+  "Choose how to encode BUFFER's region from START to END for a digest.
+A unibyte file buffer without a local coding still consults
+`file-coding-system-alist' before forcing raw text."
+  (or coding-system-for-write
+      (let* ((local (and buffer-file-coding-system
+                         (local-variable-p 'buffer-file-coding-system)
+                         buffer-file-coding-system))
+             (raw (and (not local) (not enable-multibyte-characters)))
+             (file (unless local (buffer-file-name buffer)))
+             (coding (or local
+                         (and file (cdr-safe (find-operation-coding-system
+                                              'write-region start end file)))
+                         buffer-file-coding-system)))
+        (cond (raw 'raw-text)
+              ((and (boundp 'select-safe-coding-system-function)
+                    (fboundp select-safe-coding-system-function))
+               (funcall select-safe-coding-system-function start end coding nil))
+              (t coding)))))
+
+(defun romacs--hash-check-coding (coding noerror)
+  "Return CODING if valid, otherwise use raw text if NOERROR or signal."
+  (cond ((coding-system-p coding) coding)
+        (noerror 'raw-text)
+        (t (signal 'coding-system-error (list coding)))))
+
 (defun romacs--hash-data (object start end coding-system noerror)
-  "The encoded bytes of OBJECT from START to END to digest.
-fns.c extract_data_from_object."
+  "Return encoded bytes of OBJECT from START to END for a digest.
+GNU fns.c extract_data_from_object slices strings after encoding,
+but reads buffer text before encoding it in the caller's buffer."
   (cond
    ((stringp object)
-    (unless coding-system
-      (setq coding-system (if (multibyte-string-p object)
-                              (coding-system-priority-list t)
-                            'raw-text)))
-    (unless (coding-system-p coding-system)
-      (if noerror
-          (setq coding-system 'raw-text)
-        (signal 'coding-system-error (list coding-system))))
-    (when (multibyte-string-p object)
-      (let ((last-coding-system-used last-coding-system-used))
-        (setq object (encode-coding-string object coding-system))))
-    (substring-no-properties object start end))
+    (let* ((multibyte (multibyte-string-p object))
+           (coding (or coding-system (if multibyte (coding-system-priority-list t) 'raw-text)))
+           (checked (romacs--hash-check-coding coding noerror)))
+      (when multibyte
+        (let ((last-coding-system-used last-coding-system-used))
+          (setq object (encode-coding-string object checked))))
+      (substring-no-properties object start end)))
    ((bufferp object)
-    (let ((text
-           (with-current-buffer object
-             (let ((b (if start (romacs--fixnum-coerce-marker start) (point-min)))
-                   (e (if end (romacs--fixnum-coerce-marker end) (point-max))))
-               (when (> b e) (setq b (prog1 e (setq e b))))
-               (unless (and (<= (point-min) b) (<= e (point-max)))
-                 (signal 'args-out-of-range (list start end)))
-               (unless coding-system
-                 ;; As write-region decides it.
-                 (if coding-system-for-write
-                     (setq coding-system coding-system-for-write)
-                   (let ((force-raw-text nil))
-                     (setq coding-system buffer-file-coding-system)
-                     (when (or (null coding-system)
-                               (not (local-variable-p 'buffer-file-coding-system)))
-                       (setq coding-system nil)
-                       (unless enable-multibyte-characters (setq force-raw-text t)))
-                     (when (and (null coding-system) (buffer-file-name object))
-                       (let ((val (find-operation-coding-system
-                                   'write-region b e (buffer-file-name object))))
-                         (when (and (consp val) (cdr val)) (setq coding-system (cdr val)))))
-                     (when (and (null coding-system) buffer-file-coding-system)
-                       (setq coding-system buffer-file-coding-system))
-                     (when (and (not force-raw-text)
-                                (boundp 'select-safe-coding-system-function)
-                                (fboundp select-safe-coding-system-function))
-                       (setq coding-system (funcall select-safe-coding-system-function
-                                                    b e coding-system nil)))
-                     (when force-raw-text (setq coding-system 'raw-text))))
-                 (unless (coding-system-p coding-system)
-                   (if noerror
-                       (setq coding-system 'raw-text)
-                     (signal 'coding-system-error (list coding-system)))))
-               (buffer-substring-no-properties b e)))))
+    (let (text)
+      (with-current-buffer object
+        (let ((b (if start (romacs--fixnum-coerce-marker start) (point-min)))
+              (e (if end (romacs--fixnum-coerce-marker end) (point-max))))
+          (when (> b e) (setq b (prog1 e (setq e b))))
+          (unless (and (<= (point-min) b) (<= e (point-max)))
+            (signal 'args-out-of-range (list start end)))
+          (unless coding-system
+            (setq coding-system (romacs--hash-check-coding
+                                 (romacs--hash-buffer-coding object b e) noerror)))
+          (setq text (buffer-substring-no-properties b e))))
       (if (multibyte-string-p text)
           (encode-coding-string text coding-system)
         text)))
