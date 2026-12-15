@@ -38,7 +38,7 @@ impl OpenFile {
         let (values, scope, outer, history) = m.leaf(named.as_str(), |vm, named| {
             let file = vm.literal(&Form::String(named.to_owned()))?;
             let frame = vm.root_frame(&[Value::NIL, Value::TRUE, file, Value::NIL, Value::NIL, Value::NIL]);
-            Ok::<_, String>((frame, vm.open_detached_scope(), vm.mutator.dynamic.len(), vm.slot("current-load-list")))
+            Ok::<_, String>((frame, vm.macro_record.open_detached(), vm.mutator.dynamic.len(), vm.slot("current-load-list")))
         })?;
         let mut file = Self { named, path, scope, history, outer, source_inner: None };
         let compiled_file = artifact.is_some();
@@ -128,7 +128,7 @@ impl OpenFile {
     }
 
     fn close(self, m: &mut Mx<'_, '_, Vm>) {
-        m.leaf(self.scope, Vm::close_scope);
+        m.leaf(self.scope, |vm, scope| vm.macro_record.close(scope));
     }
 }
 fn bind_source_load<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, values: &RootFrame, lexical: bool) -> Result<usize> {

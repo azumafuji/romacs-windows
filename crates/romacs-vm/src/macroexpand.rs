@@ -156,7 +156,7 @@ impl Vm {
                 }
             };
             let Some(expander) = expander else { return Ok(()) };
-            self.record_macro_uses(&cells);
+            self.macro_record.record_uses(&cells, self.mutator.expanding.len());
             // apply1 validates the argument spine only after a macro is found.
             let arguments = self.cons_pair(self.rooted(frame, 0))?.1;
             let Ok(args) = self.list_values(arguments) else {
