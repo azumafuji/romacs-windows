@@ -472,9 +472,9 @@ impl Leaf<'_> {
                     }
                     continue;
                 }
-                let encoded = self.charset_encode(*rec_idx, c)?;
+                let code_point = self.charset_encode(*rec_idx, c)?;
                 *slot = self.snapshot_fast_charset(*rec_idx, false);
-                if let Some(code) = encoded {
+                if let Some(code) = code_point {
                     let dim = self.vm.charsets.records[*rec_idx].codes.dimension;
                     found = (code, dim);
                     break;
