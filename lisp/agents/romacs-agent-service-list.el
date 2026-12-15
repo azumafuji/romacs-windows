@@ -13,7 +13,6 @@
 (require 'cl-lib)
 (require 'romacs-agent)
 (require 'romacs-agent-rpc)
-(require 'romacs-agent-board)
 (require 'romacs-agent-summary)
 (require 'romacs-agent-index)
 (require 'romacs-agent-service-peer)
@@ -45,13 +44,12 @@ it went at; and the CHILDREN of each parent id, a table of their ids."
 ;;; Rows
 
 (defvar romacs-agent-service--projects (make-hash-table :test #'equal)
-  "Each working directory's project name (`romacs-agent-board--project'),
-made once: a name is abbreviated through the file system, and a list's
-rows share few directories.")
+  "Cache each project directory once for the rows that share it.
+Abbreviating the path can consult the file system.")
 
 (defun romacs-agent-service--project (cwd)
   (or (gethash cwd romacs-agent-service--projects)
-      (puthash cwd (romacs-agent-board--project cwd) romacs-agent-service--projects)))
+      (puthash cwd (romacs-agent-summary--project-directory cwd) romacs-agent-service--projects)))
 
 (defun romacs-agent-service--number (value)
   (if (numberp value) value :null))

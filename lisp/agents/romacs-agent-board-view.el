@@ -15,7 +15,7 @@
 (require 'romacs-agent-log-core)
 (require 'romacs-key-hint)
 (require 'romacs-truncate)
-(require 'romacs-agent-history)
+(require 'romacs-agent-history-read)
 (require 'romacs-list)
 (require 'romacs-popup)
 
@@ -140,10 +140,6 @@ always takes precedence."
         (push summary (gethash parent children))))
     children))
 
-(defun romacs-agent-board--project (cwd)
-  "A project's abbreviated directory for CWD."
-  (abbreviate-file-name (directory-file-name (expand-file-name (or cwd "~")))))
-
 (defun romacs-agent-board--short-project (dir &optional disambiguate)
   "Short label for abbreviated project directory DIR.
 When DISAMBIGUATE is non-nil, prepend its parent directory name."
@@ -219,7 +215,7 @@ When DISAMBIGUATE is non-nil, prepend its parent directory name."
 
 (defun romacs-agent-board--thread-row (session children keys labels)
   "Flat board row plist for SESSION using CHILDREN, KEYS, and project LABELS."
-  (let ((cwd (romacs-agent-board--project (romacs-agent-summary-cwd session))))
+  (let ((cwd (romacs-agent-summary--project-directory (romacs-agent-summary-cwd session))))
     (list :kind 'thread :id (romacs-agent-summary-id session) :summary session
           :key (gethash session keys) :cwd cwd
           :project (or (gethash cwd labels) (romacs-agent-board--short-project cwd))
@@ -237,7 +233,7 @@ When DISAMBIGUATE is non-nil, prepend its parent directory name."
          (items (seq-filter (lambda (item)
                               (or (null words)
                                   (romacs-agent-board--text-matches-p
-                                   (romacs-agent-board--history-text item (romacs-agent-board--project (plist-get item :cwd)))
+                                   (romacs-agent-board--history-text item (romacs-agent-summary--project-directory (plist-get item :cwd)))
                                    words)))
                             history))
          (limit (if (and (boundp 'romacs-agent-history-per-project)
@@ -247,7 +243,7 @@ When DISAMBIGUATE is non-nil, prepend its parent directory name."
                   romacs-agent-board-history-limit))
          (shown (if (plist-get view :all-history) items (seq-take items limit))))
     (append (mapcar (lambda (item)
-                      (let ((cwd (romacs-agent-board--project (plist-get item :cwd))))
+                      (let ((cwd (romacs-agent-summary--project-directory (plist-get item :cwd))))
                         (list :kind 'history :id (plist-get item :path) :item item
                               :cwd cwd :project (or (gethash cwd labels) (romacs-agent-board--short-project cwd)))))
                     shown)
@@ -261,9 +257,9 @@ When DISAMBIGUATE is non-nil, prepend its parent directory name."
         cwds)
     (dolist (session sessions)
       (puthash session (romacs-agent-summary-state-key session) keys)
-      (push (romacs-agent-board--project (romacs-agent-summary-cwd session)) cwds))
+      (push (romacs-agent-summary--project-directory (romacs-agent-summary-cwd session)) cwds))
     (dolist (item history)
-      (push (romacs-agent-board--project (plist-get item :cwd)) cwds))
+      (push (romacs-agent-summary--project-directory (plist-get item :cwd)) cwds))
     (let* ((sorted (romacs-agent-board--sorted sessions keys))
            (roots (seq-filter (lambda (session) (null (romacs-agent-summary-parent session))) sorted)))
       (list sorted children keys roots history (romacs-agent-board--project-labels cwds)))))

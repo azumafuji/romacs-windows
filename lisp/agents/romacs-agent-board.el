@@ -204,8 +204,8 @@ all transcripts."
                          ((plist-get row :cwd))))))
     (romacs-agent-board-source-new source cwd)))
 
-(declare-function romacs-agent-remote--hosts "romacs-agent-remote" ())
-(declare-function romacs-agent-remote-source "romacs-agent-remote" (name))
+(declare-function romacs-agent-remote--hosts "romacs-agent-remote-connection" ())
+(declare-function romacs-agent-remote-source "romacs-agent-remote-connection" (name))
 
 (defun romacs-agent-board--read-machine ()
   "The source of the machine a new thread runs on: local when alone, else read."

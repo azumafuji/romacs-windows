@@ -44,7 +44,6 @@
 (function-put 'romacs-agent-stopped 'compiler-macro nil)
 
 (declare-function romacs-agent-show "romacs-agent-log")
-(declare-function romacs-agent-machines-start "romacs-agent-remote" ())
 (declare-function romacs-agent-index-session "romacs-agent-index" (id))
 (declare-function romacs-agent-ui--batch "romacs-agent-ui" ())
 (declare-function romacs-agent-watch-stop "romacs-agent-watch" (session))
@@ -67,17 +66,7 @@
                   (and (file-directory-p marks) (romacs-agent--mark-files marks 1)))
           (run-at-time 0 nil (lambda () (require 'romacs-agent) (romacs-agent-restore-soon)))))))
 
-  (add-hook 'after-init-hook #'romacs-agent--restore-at-startup)
-
-  (defun romacs-agent--machines-at-startup ()
-    "At GUI startup, take part with the other machines of
-`romacs-agent-machines' when it names any (`romacs-agent-machines-start')."
-    (when (and (not noninteractive) (bound-and-true-p romacs-agent-machines))
-      (run-at-time 0 nil (lambda ()
-                           (require 'romacs-agent-remote)
-                           (romacs-agent-machines-start)))))
-
-  (add-hook 'after-init-hook #'romacs-agent--machines-at-startup))
+  (add-hook 'after-init-hook #'romacs-agent--restore-at-startup))
 
 ;;; Modes, plans and approvals
 

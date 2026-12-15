@@ -9,7 +9,7 @@
 (require 'romacs-agent-core)
 (require 'romacs-agent-client)
 (require 'romacs-agent-log-source)
-(require 'romacs-agent-board)
+(require 'romacs-agent-board-view)
 
 (defgroup romacs-agent-remote nil
   "Another machine's agent sessions."

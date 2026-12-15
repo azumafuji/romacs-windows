@@ -518,5 +518,9 @@ null."
                                        (romacs-agent-summary-alternatives summary))))
     :null))
 
+(defun romacs-agent-summary--project-directory (cwd)
+  "A project's abbreviated directory for CWD."
+  (abbreviate-file-name (directory-file-name (expand-file-name (or cwd "~")))))
+
 (provide 'romacs-agent-summary)
 ;;; romacs-agent-summary.el ends here
