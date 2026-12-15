@@ -493,7 +493,7 @@ impl Vm {
     #[cold]
     #[inline(never)]
     fn object_past_table(&self, index: usize) -> Option<&Object> {
-        if index & crate::frozen::IMAGE != 0 { self.frozen_object(index) } else { None }
+        if index & crate::frozen::IMAGE != 0 { self.regions.object(index) } else { None }
     }
     /// The private object V names, for writing: a frozen or image value
     /// refuses with GNU's read-only error, left pending (`refuse_read_only`).
@@ -556,7 +556,7 @@ impl Vm {
     fn cons_pair_past_table(&self, v: Value) -> Result<(Value, Value)> {
         let index = v.index(3)?;
         if index & crate::frozen::IMAGE != 0 {
-            self.frozen_cons(index)
+            self.regions.cons_pair(index)
         } else {
             Err("invalid private cons".into())
         }
@@ -569,7 +569,7 @@ impl Vm {
     }
     #[inline]
     pub(super) fn list_limit(&self) -> usize {
-        self.conses.len() + self.region_conses()
+        self.conses.len() + self.regions.conses()
     }
     pub(super) fn literal(&mut self, f: &Form) -> Result<Value> {
         match f {

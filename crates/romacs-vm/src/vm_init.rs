@@ -297,7 +297,7 @@ impl Vm {
     /// The collector's measure of the heap: private objects plus the
     /// weight of the frozen regions attached (`frozen.rs`).
     pub fn heap_objects(&self) -> usize {
-        self.private_objects() + self.region_weight()
+        self.private_objects() + self.regions.weight()
     }
 
     pub(crate) fn private_objects(&self) -> usize {

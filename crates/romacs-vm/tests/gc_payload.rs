@@ -105,7 +105,7 @@ fn bool_vectors_are_collected_as_they_are_made() {
     );
 }
 
-/// The frozen 1 MB string is live heap too (`region_weight`), which the
+/// The frozen 1 MB string is live heap too (`Regions::weight`), which the
 /// proportional rule paces by: a collection every dozen or so thaws.
 #[test]
 fn thawed_strings_are_collected_as_they_are_made() {
