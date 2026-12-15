@@ -180,6 +180,28 @@
             (should (eq (key-binding "a") 'self-insert-command))))
       (when (buffer-live-p chat) (kill-buffer chat)))))
 
+(ert-deftest romacs-agent-composer-history-restores-the-unsent-draft ()
+  (dolist (floating '(nil t))
+    (with-temp-buffer
+      (cl-letf (((symbol-function 'romacs-agent-composer-active-p) (lambda () floating))
+                ((symbol-function 'romacs-agent-composer-visible-p) (lambda (_) t)))
+        (romacs-agent-log-mode)
+        (unless floating (insert "Transcript\n"))
+        (setq romacs-agent-log--input (copy-marker (point-max))
+              romacs-agent-log--prompts '("newer" "older"))
+        (let ((draft (romacs-agent-log--draft-buffer))
+              (text "  unsent\nsecond line  "))
+          (with-current-buffer draft (insert text))
+          (setq romacs-agent-log--draft-id "retry")
+          (pcase-dolist (`(,key . ,expected)
+                         `(("M-p" . "newer") ("M-p" . "older")
+                           ("M-n" . "newer") ("M-n" . ,text)))
+            (with-current-buffer draft
+              (call-interactively (key-binding (kbd key)))
+              (should (eobp)))
+            (should (equal (romacs-agent-log--draft-raw) expected))
+            (should (equal romacs-agent-log--draft-id "retry"))))))))
+
 (ert-deftest romacs-agent-composer-undo-restores-text-and-draft-id ()
   (let* ((session (romacs-agent--make :id "fc-undo" :harness 'agy :provider "agy" :state 'idle :caught-up t))
          (chat (generate-new-buffer " *test-fc-undo*")))

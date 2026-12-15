@@ -241,12 +241,13 @@ nothing while the draft is sent (`romacs-agent-log--sending')."
     (unless romacs-agent-log--recalled
       (setq romacs-agent-log--draft-kept (romacs-agent-log--draft-raw)))
     (setq romacs-agent-log--recalled cells)
-    (let ((romacs-agent-log--recalling t))
+    (let ((text (if cells (caar cells) (or romacs-agent-log--draft-kept "")))
+          (romacs-agent-log--recalling t))
       (romacs-agent-log--edit-draft
        (lambda ()
          (delete-region romacs-agent-log--input (point-max))
          (goto-char (point-max))
-         (insert (if cells (car (car cells)) (or romacs-agent-log--draft-kept ""))))
+         (insert text))
        :replaced t :show 'ensure))))
 
 (defun romacs-agent-log-history-previous ()
@@ -257,7 +258,7 @@ nothing while the draft is sent (`romacs-agent-log--sending')."
     (romacs-agent-log--recall (cons cell romacs-agent-log--recalled))))
 
 (defun romacs-agent-log-history-next ()
-  "Put the next prompt in the composer; past the newest, empty it."
+  "Recall the next prompt, restoring the unsent draft past the newest."
   (interactive nil romacs-agent-log-mode)
   (unless romacs-agent-log--recalled (user-error "No later prompt"))
   (romacs-agent-log--recall (cdr romacs-agent-log--recalled)))
