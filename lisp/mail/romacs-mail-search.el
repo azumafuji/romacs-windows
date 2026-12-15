@@ -679,6 +679,7 @@ It persists in the image, as `romacs-option-save' does."
   (add-hook 'window-size-change-functions #'romacs-mail-search--resized nil t)
   (romacs-mail-find-track-row))
 
+(put 'romacs-mail-search-mode 'romacs-mail-keep-index-open t)
 (add-hook 'romacs-mail-search-mode-hook #'romacs-mail-find-disable-hl-line)
 (defvar-local romacs-mail-search--narrow nil "Whether the list was last laid out narrow.")
 (defun romacs-mail-search--fit-columns ()
