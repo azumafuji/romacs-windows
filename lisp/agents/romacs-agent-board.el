@@ -169,19 +169,13 @@ all transcripts."
   (apply #'romacs-agent-adopt (romacs-agent-read-adoption (romacs-agent-id (romacs-agent-board--session))))
   (romacs-agent-board--redraw t))
 
-(defun romacs-agent-board--finished (rows)
-  "The ids of the threads of ROWS with nothing going on."
-  (cl-loop for row in rows
-           when (and (eq (plist-get row :kind) 'thread)
-                     (not (memq (plist-get row :key) romacs-agent-ui--live-keys))
-                     (not (eq (plist-get row :key) 'settled)))
-           collect (plist-get row :id)))
-
 (defun romacs-agent-board-settle-finished ()
   "Settle every thread shown with nothing going on."
   (interactive nil romacs-agent-board-mode)
   (romacs-agent-board--acting)
-  (let ((finished (romacs-agent-board--finished (romacs-list-shown-rows))))
+  (let ((finished (cl-loop for row in (romacs-list-shown-rows)
+                           when (romacs-agent-board--finished-p row)
+                           collect (plist-get row :id))))
     (unless finished (user-error "No finished threads"))
     (when (y-or-n-p (format "Settle %d finished thread%s? " (length finished) (if (cdr finished) "s" "")))
       (dolist (id finished)
@@ -346,17 +340,13 @@ A parent:ID term matches threads directly delegated by session ID."
   "Cached pinned bottom footer for the board's `mode-line-format'."
   (let* ((row (romacs-list-row))
          (width (or romacs-list-drawn-width 55))
-         (finished (if romacs-agent-board--settled 0
-                     (length (romacs-agent-board--finished romacs-agent-board--last-rows))))
          (undo (and romacs-agent-board--settled-undo t))
-         (bindings (romacs-key-hint-generation))
-         (key (list romacs-agent-board--settled romacs-agent-board--all-history
-                    finished undo (plist-get row :kind) (plist-get row :key) width)))
-    (unless (and (equal key (car romacs-agent-board--footer-cache))
-                 (eql (cadr romacs-agent-board--footer-cache) bindings))
+         (key (list (romacs-key-hint-generation) romacs-agent-board--settled
+                    romacs-agent-board--all-history undo (plist-get row :kind) (plist-get row :key) width)))
+    (unless (equal key (car romacs-agent-board--footer-cache))
       (setq romacs-agent-board--footer-cache
-            (list key bindings (romacs-agent-board--footer-string width row finished))))
-    (nth 2 romacs-agent-board--footer-cache)))
+            (cons key (romacs-agent-board--footer-string width row romacs-agent-board--finished-count))))
+    (cdr romacs-agent-board--footer-cache)))
 
 ;;; Mode and drawer
 

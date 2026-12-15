@@ -89,7 +89,7 @@ always takes precedence."
 (defvar-local romacs-agent-board--all-history nil "Every transcript shows in Settled, not only the newest slice.")
 (defvar-local romacs-agent-board--window-size nil "Current unloaded root window size, growing as the user scrolls.")
 (defvar-local romacs-agent-board--more-sessions 0 "Unscanned older sessions beyond the current board window.")
-(defvar-local romacs-agent-board--last-rows nil "Rows rendered in the latest draw, for header counts.")
+(defvar-local romacs-agent-board--finished-count 0 "Number of finished threads on the drawn board.")
 (defconst romacs-agent-board--context-threshold 60
   "Minimum context fill percentage shown in a board item's subtitle.")
 
@@ -97,7 +97,7 @@ always takes precedence."
   "The source whose sessions the board shows, drawn whole; `drawing' mid-draw.")
 
 (defvar-local romacs-agent-board--footer-cache nil
-  "Cached (KEY KEYMAP-GENERATION STRING) for the pinned bottom footer.")
+  "Cached (KEY . STRING) for the footer, cleared whenever the rows change.")
 
 (defun romacs-agent-board--view ()
   "The board's view, from its buffer's choices, for `romacs-agent-board-rows'."
@@ -526,6 +526,12 @@ Returns nil below `romacs-agent-board--context-threshold' percent."
                                 (max 1 width))
                'face 'romacs-agent-dim))))
 
+(defun romacs-agent-board--finished-p (row)
+  "Whether ROW shows a thread with nothing going on that can be settled."
+  (and (eq (plist-get row :kind) 'thread)
+       (let ((key (plist-get row :key)))
+         (not (or (eq key 'settled) (memq key romacs-agent-ui--live-keys))))))
+
 (defun romacs-agent-board--keys-of (rows)
   "The states of every thread ROWS show."
   (delq nil (mapcar (lambda (row) (and (eq (plist-get row :kind) 'thread) (plist-get row :key))) rows)))
@@ -536,8 +542,8 @@ Returns nil below `romacs-agent-board--context-threshold' percent."
 
 ;;; Header
 
-(defun romacs-agent-board--header (width)
-  "Fixed 1-line header WIDTH columns wide: title, filter, and counts."
+(defun romacs-agent-board--header (width rows)
+  "Show title, filter and counts for ROWS on one line WIDTH columns wide."
   (let* ((machine (and (not (eq romacs-agent-board--drawn-source 'drawing))
                        (romacs-agent-board-source-machine (or romacs-agent-board--drawn-source romacs-agent-board-source))))
          (raw-title (concat " " (propertize (if romacs-agent-board--settled "Settled" "Agents")
@@ -547,7 +553,6 @@ Returns nil below `romacs-agent-board--context-threshold' percent."
                                 (concat "  " (propertize (concat "/ " (string-join romacs-agent-board--words " "))
                                                          'face 'romacs-agent-board-filter))
                               "")))
-         (rows romacs-agent-board--last-rows)
          (count (cl-count-if (lambda (r) (memq (plist-get r :kind) '(thread history))) rows))
          (rollup (unless romacs-agent-board--settled
                    (let ((keys (romacs-agent-board--keys-of rows)))
@@ -607,12 +612,13 @@ Unfiltered opens read `romacs-agent-board--window-size' (default
                                                    (romacs-agent-board--view)))
            (width (or columns (romacs-list-columns buffer))))
       (setq romacs-agent-board--drawn-source 'drawing
-            romacs-agent-board--last-rows rows
+            romacs-agent-board--finished-count
+            (if romacs-agent-board--settled 0 (cl-count-if #'romacs-agent-board--finished-p rows))
             romacs-list-banner (not romacs-agent-board--settled)
             romacs-agent-board--footer-cache nil)
       (romacs-list-render buffer rows width)
       (setq romacs-agent-board--drawn-source source
-            header-line-format (romacs-agent-board--header width))
+            header-line-format (romacs-agent-board--header width rows))
       (force-mode-line-update))))
 
 (defun romacs-agent-board--fresh (row)

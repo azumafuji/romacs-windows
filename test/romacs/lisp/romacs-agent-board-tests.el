@@ -503,6 +503,12 @@ Record each chat shown in `shown' as (SESSION ACTION)."
     (romacs-agent-board-tests--board
       (let ((footer (substring-no-properties (romacs-agent-board--footer))))
         (should (string-search "S settle 2" footer)))
+      (setq romacs-agent-board--words '("done 1"))
+      (romacs-agent-board--redraw)
+      (should (string-search "S settle 1" (romacs-agent-board--footer)))
+      (setq romacs-agent-board--words nil)
+      (romacs-agent-board--redraw)
+      (should (string-search "S settle 2" (romacs-agent-board--footer)))
       (dolist (id '("done1" "done2"))
         (let ((s (romacs-agent-get id)))
           (setf (romacs-agent-state s) 'running)
