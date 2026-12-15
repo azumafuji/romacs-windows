@@ -27,15 +27,16 @@
 (require 'romacs-agent-log-attach)
 (require 'romacs-agent-composer-slash)
 
-(declare-function romacs-agent-log--submit "romacs-agent-log-draft" (kind))
+(autoload 'romacs-agent-log--submit "romacs-agent-log-draft")
+(autoload 'romacs-agent-log-interrupt "romacs-agent-log")
+(autoload 'romacs-agent-log-interrupt-and-send "romacs-agent-log")
+(autoload 'romacs-agent-log-history-previous "romacs-agent-log-draft")
+(autoload 'romacs-agent-log-history-next "romacs-agent-log-draft")
+(autoload 'romacs-agent-chat-attach "romacs-agent-menu")
+(autoload 'romacs-agent-menu-map-popup "romacs-agent-menu")
+(autoload 'romacs-agent-chat-switch "romacs-agent-menu")
+
 (declare-function romacs-agent-log--separator "romacs-agent-log-render" (&optional force))
-(declare-function romacs-agent-log-interrupt "romacs-agent-log" ())
-(declare-function romacs-agent-log-interrupt-and-send "romacs-agent-log" ())
-(declare-function romacs-agent-log-history-previous "romacs-agent-log-draft" ())
-(declare-function romacs-agent-log-history-next "romacs-agent-log-draft" ())
-(declare-function romacs-agent-chat-attach "romacs-agent-menu" (&optional files))
-(declare-function romacs-agent-menu-map-popup "romacs-agent-menu" ())
-(declare-function romacs-agent-chat-switch "romacs-agent-menu" (provider model effort))
 
 (defcustom romacs-agent-composer-floating t
   "Whether agent chats use a floating glass composer on graphic displays.
