@@ -501,16 +501,17 @@ too."
   "Session ID's title, or ID."
   (or (when-let* ((session (romacs-agent-get id t))) (romacs-agent-title session)) id))
 
-(defun romacs-agent-read-session (prompt &optional exclude)
-  "Read a session's id with PROMPT, by title and id, among every session
-the task list has (`romacs-agent-tools--listing') but EXCLUDE, an id."
+(defun romacs-agent-read-session (prompt &optional exclude predicate)
+  "Read a session's id with PROMPT, by title and id, excluding EXCLUDE.
+When PREDICATE is given, offer only sessions whose summaries it accepts."
   (let* ((ids (make-hash-table :test #'equal))
          (names (cl-loop for summary in (romacs-agent-tools--listing)
                          for id = (romacs-agent-summary-id summary)
-                         unless (equal id exclude)
+                         when (and (not (equal id exclude)) (or (not predicate) (funcall predicate summary)))
                          collect (let ((name (format "%s  %s" (or (romacs-agent-summary-title summary) "") id)))
                                    (puthash name id ids)
                                    name))))
+    (when (and predicate (null names)) (user-error "No matching agent sessions"))
     (gethash (romacs-agent--read-ordered prompt names nil nil t) ids)))
 
 (defun romacs-agent-read-adoption (&optional child)

@@ -33,6 +33,7 @@
 (defvar romacs-complete-file-preview)
 
 (declare-function romacs-agents "romacs-agent-board-mode" ())
+(autoload 'romacs-agent-read-session "romacs-agent-delegate")
 (declare-function romacs-agent-tools--cancel-resume "romacs-agent-reap" (session &optional why))
 (declare-function romacs-agent-log--selection-label "romacs-agent-log-render" (selection))
 (declare-function romacs-agent-log-attach-paste "romacs-agent-log-attach" (type at &optional spaced))
@@ -138,6 +139,38 @@ tasks are still at work: their results wait for it."
   (when (yes-or-no-p "Stop this agent session? ") (romacs-agent-stop (romacs-agent-menu--session))))
 
 (defun romacs-agent-chat-resume () "Resume the session." (interactive nil romacs-agent-log-mode) (romacs-agent-resume (romacs-agent-menu--session)))
+
+(defun romacs-agent-menu--contact-p (summary)
+  "Whether SUMMARY names an independent session to offer for first contact."
+  (and summary (not (romacs-agent-summary-parent summary))
+       (not (romacs-agent-summary-cancelled summary))
+       (romacs-agent--uuid-p (romacs-agent-summary-id summary))))
+
+(defun romacs-agent-chat-contact ()
+  "Choose another root session for this chat to contact once.
+Add /contact and its full id to the draft.  Send the draft to allow
+one attempt for this request.  Remove the line to cancel before sending."
+  (interactive nil romacs-agent-log-mode)
+  (let* ((session (romacs-agent-menu--session))
+         (id (romacs-agent-id session)))
+    (when (plist-get (romacs-agent-options session) :parent)
+      (user-error "Only a root session can start a contact"))
+    (when-let* ((peer (romacs-agent-read-session "Contact session: " id #'romacs-agent-menu--contact-p))
+                (summary (romacs-agent-summary peer)))
+      (unless (romacs-agent-menu--contact-p summary)
+        (user-error "That session is no longer available for contact"))
+      (unless (and (eq session romacs-agent-log--session) (not romacs-agent-log--sending))
+        (user-error "This draft is no longer available"))
+      (when (string-match-p "^/\\(?:contact \\|settle[[:space:]]*\\'\\)" (romacs-agent-log--draft))
+        (user-error "Remove the existing /contact or /settle line first"))
+      (romacs-agent-log--edit-draft
+       (lambda ()
+         (save-restriction
+           (widen)
+           (goto-char (point-max))
+           (save-excursion (insert "\n/contact " peer))))
+       :show 'open)
+      (message "Send this draft to allow one message to %s" (or (romacs-agent-summary-title summary) peer)))))
 
 (defun romacs-agent-chat-fork ()
   "Go on from this session's conversation in a new session, its own chat;
@@ -580,6 +613,8 @@ the session, the view."
   :row
   :group ("Session" :if #'romacs-agent-log--commands-p)
   "b" ("Agent board" romacs-agents)
+  "c" ("Contact another session" romacs-agent-chat-contact
+       :if (lambda () (and romacs-agent-log--session (not (plist-get (romacs-agent-options romacs-agent-log--session) :parent)))))
   "n" ("New session" romacs-agent-chat-new)
   "R" ("Rename" romacs-agent-chat-rename)
   "f" ("Fork" romacs-agent-chat-fork)

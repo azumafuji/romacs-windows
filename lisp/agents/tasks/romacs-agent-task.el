@@ -320,6 +320,26 @@ known."
            'send)
           (t 'owner))))
 
+(defun romacs-agent-tools--take-contact (sender task arguments)
+  "Consume SENDER's permission for one introduction to TASK by ARGUMENTS.
+Claim it before delivery can wait or let another call through."
+  (when-let* ((sender)
+              (grant (gethash sender romacs-agent--contacts))
+              ((equal (cdr grant) (gethash "taskId" arguments)))
+              ((equal (cdr grant) (romacs-agent-id task)))
+              ((eq (romacs-agent-state sender) 'running))
+              ((romacs-agent--live-p sender))
+              ((romacs-agent--goes-on-p sender))
+              ((not (plist-get (romacs-agent-options sender) :parent)))
+              ((not (plist-get (romacs-agent-options task) :parent))))
+    (unless (and (equal (romacs-agent-tools--send-mode arguments) "auto")
+                 (not (gethash "inReplyTo" arguments)))
+      (user-error "First contact requires mode auto and no inReplyTo"))
+    (when (string-blank-p (or (gethash "message" arguments) "")) (user-error "message is empty"))
+    (romacs-agent-tools--check-message-target task)
+    (remhash sender romacs-agent--contacts)
+    t))
+
 (defun romacs-agent-tools--message-to (sender target text mode &optional in-reply-to by-user)
   "Send TEXT from SENDER (a session, or nil) to TARGET as a message by MODE
 \(`romacs-agent-tools--send-modes'), answering IN-REPLY-TO when given;
@@ -346,17 +366,18 @@ and the message's id and number."
       record)))
 
 (defun romacs-agent-tools--send (arguments)
-  "Send ARGUMENTS' message to task taskId: the caller's own task, or
-another task of the caller's parent, its parent then copied."
+  "Send ARGUMENTS' message to the caller's task, sibling or chosen contact.
+Copy a sibling message to the common parent."
   (romacs-mcp-check-instance arguments)
   (let* ((caller (romacs-agent-tools--caller))
          (task (romacs-agent-tools--known (gethash "taskId" arguments)))
          (sender (and caller (romacs-agent-get caller)))
          (target (romacs-agent-summary-held task)))
     (pcase (romacs-agent-tools--send-route target caller (and sender (romacs-agent-summary-held sender)))
-      ('reply (user-error "You cannot send messages to session %s. %s"
-                          (romacs-agent-id task)
-                          (or (romacs-agent-tools--reply-route sender target) "Please ask the user.")))
+      ('reply (unless (romacs-agent-tools--take-contact sender task arguments)
+                (user-error "You cannot send messages to session %s. %s"
+                            (romacs-agent-id task)
+                            (or (romacs-agent-tools--reply-route sender target) "Please ask the user."))))
       ('owner (romacs-agent-tools--own task caller "send it messages")))
     (romacs-agent-tools--message-to sender task (gethash "message" arguments)
                                     (romacs-agent-tools--send-mode arguments) (gethash "inReplyTo" arguments))))

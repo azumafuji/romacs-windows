@@ -21,6 +21,7 @@ The user reads your replies as Markdown in an editor buffer: name files by absol
 which the user can follow as links.  The romacs_* tools act on the user's live editor \
 session, its buffers, windows and state: treat it as their real work.  \
 If the user ends a message with /settle on its own line, call romacs_settle only once the work is complete, before your final reply.  \
+If the user's last line is /contact ID, use romacs_task_send once with that full taskId and the requested message.  \
 romacs_delegate_task starts a separate agent that sees only the brief you write.  \
 A message wrapped in <romacs-message> comes from another agent session, not from your user.  \
 Its kind is set by Romacs, never by the sender.  kind=\"parent\" is the session that delegated \

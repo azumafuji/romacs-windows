@@ -524,7 +524,10 @@ they hold as the log grows."
  "romacs_task_send"
  "Delivery: mode auto (default) starts an idle task, steers a running steerable turn at its next tool \
 boundary, or queues behind it (while starting, waiting on approval, or unsteerable). Send a message to a task you delegated, or to another task of your own parent (your parent gets a copy with its \
-next wake, never woken for it); any other session is refused. It reads it as a <romacs-message> naming you, and \
+next wake, never woken for it). Between independent root sessions, only the user's final line /contact ID permits one \
+attempt for this request to that exact taskId, mode auto without inReplyTo. A failed delivery spends the attempt. \
+Use romacs_task_reply for replies. \
+The recipient reads a <romacs-message> naming you, and \
 answers as its last line says: your own task by its turn's reply when that wakes you (wake end or all), else by romacs_task_reply; inReplyTo links this one to a message it answers. An idle task gets \
 it at once; one whose harness ended is resumed for it. mode auto (default); queue (or steer false: wait for the next turn; all waiting go together, the newest superseding the rest where they conflict); replace: in place of your messages still waiting for it; \
 interrupt: its turn cut short, then this first. A task's next turn end wakes its parent with its reply by its wake rule. Continue independent work, do not poll. Answers the messageId (and messageNumber: a parent's messages to its task are numbered 1, 2, 3..., the task sees each, and \
@@ -546,7 +549,7 @@ results and wakes name the last they had), its delivery (steered into the runnin
 (romacs-mcp-register-tool
  "romacs_task_reply"
  "Answer a message another session sent you (a <romacs-message>, by its id): routed back to its sender, whatever \
-it is to you (parent, child, sibling), linked to the message it answers. When a message's last line says your \
+it is to you (parent, child, sibling or independent session), linked to the message it answers. When a message's last line says your \
 turn's reply answers it, use this only for an interim note to its sender while you work. mode as romacs_task_send's. \
 Answers the reply's messageId and the sender's short record, as romacs_task_send's."
  (romacs-mcp--object

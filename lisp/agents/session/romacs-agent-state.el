@@ -493,6 +493,17 @@ clear its stale approvals and mark the turn interrupted so resume ends it."
     ('unstarted (romacs-agent--apply-unstarted-event session event))
     ('exit (romacs-agent--apply-exit-event session event))))
 
+(defun romacs-agent--expire-contact (session event)
+  "Forget SESSION's contact when EVENT changes its role or starts other work.
+A missed steer retried by the driver has no new queue request."
+  (when (pcase (plist-get event :type)
+          ('input (and (plist-get event :request)
+                       (not (plist-get event :steer))
+                       (not (equal (plist-get event :queued) (car (gethash session romacs-agent--contacts))))))
+          ('settled (romacs-agent-settled-p session))
+          ((or 'exit 'unstarted 'renewed 'reparented 'rolled-back) t))
+    (remhash session romacs-agent--contacts)))
+
 (defun romacs-agent--raise (session event)
   "Apply EVENT to SESSION's state and give it to the event functions.
 A usage report is no activity of SESSION's: a session asked its
@@ -502,6 +513,7 @@ stream's increment (`romacs-agent--increments'), which only retimes it."
   (when-let* ((time (plist-get event :time))
               ((not (eq (plist-get event :type) 'rate-limit))))
     (setf (romacs-agent-last-time session) time))
+  (romacs-agent--expire-contact session event)
   (romacs-agent--apply-event session event)
   (if (memq (plist-get event :type) romacs-agent--increments)
       (romacs-agent-summary--retime session)

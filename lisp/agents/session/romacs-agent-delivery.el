@@ -183,8 +183,26 @@ its new text is answered again."
                          (romacs-agent-id session) (list :text (romacs-agent-item-text item)
                                                          :attachments (romacs-agent-item-images item))))))
 
+(defun romacs-agent--contact-written (session item)
+  "Replace SESSION's permission with that of the user ITEM just written.
+An unconfirmed write clears the old permission without granting another."
+  (remhash session romacs-agent--contacts)
+  (let ((text (romacs-agent-item-text item))
+        (draft (gethash (romacs-agent-item-id item) romacs-agent--submit-drafts))
+        (case-fold-search nil))
+    (save-match-data
+      (when-let* (((eq (car draft) 'written))
+                  ((equal (cadr draft) (romacs-agent-id session)))
+                  ((not (romacs-agent-item-messages item)))
+                  ((not (plist-get (romacs-agent-options session) :parent)))
+                  ((string-match "^/contact \\([^[:space:]]+\\)[[:space:]]*\\'" text))
+                  (id (match-string 1 text))
+                  ((romacs-agent--uuid-p id))
+                  ((not (equal id (romacs-agent-id session)))))
+        (puthash session (cons (romacs-agent-item-id item) id) romacs-agent--contacts)))))
+
 (defvar romacs-agent--writing nil
-  "The queue items whose line is being written (`romacs-agent--write-queue-group').")
+  "The (SESSION . ITEMS) being written (`romacs-agent--write-queue-group').")
 
 (defun romacs-agent--written (unsure)
   "The items being written (`romacs-agent--writing') are: `written',
@@ -192,10 +210,12 @@ never sent or restored again, and so are the drafts they are
 \(`romacs-agent--draft-written'), or, UNSURE, `unconfirmed' ones: their
 line cut short as it went, it may not have gone, and goes no second time."
   (let ((inhibit-quit t))
-    (dolist (part romacs-agent--writing)
+    (dolist (part (cdr romacs-agent--writing))
       (setf (romacs-agent-item-held part) 'written)
       (romacs-agent--draft-written (romacs-agent-item-id part))
-      (when unsure (romacs-agent--draft-unsure (romacs-agent-item-id part))))))
+      (when unsure (romacs-agent--draft-unsure (romacs-agent-item-id part)))
+      (when (romacs-agent-item-user part)
+        (romacs-agent--contact-written (car romacs-agent--writing) part)))))
 
 (defun romacs-agent--sent (write)
   "Call WRITE, which sends a line (or starts a turn), and commit what is

@@ -5,6 +5,34 @@ each one a chat buffer, kept by a supervisor that outlives the editor, so a
 session survives a restart.  ~C-x C-a n~ starts one, and ~C-x C-a a~ shows
 every session on the agent board.
 
+* Contact another session
+
+In the sending chat, write what you want the agent to ask.  Open the
+actions menu with ~C-c ?~ in the composer or ~?~ in the transcript.
+Choose *Contact another session* (~M-x romacs-agent-chat-contact~) and
+pick the other chat by title and full session ID.  Romacs adds the last
+line to your draft.
+
+#+begin_example
+Ask CleanUP who should run the next gate.
+/contact 998d81de-c04b-4038-a63a-91aa48cec49f
+#+end_example
+
+You can remove that line before sending.  Once the agent receives your
+draft, it can use ~romacs_task_send~ with that exact ~taskId~ and a
+~message~.  Delivery is automatic.  Once delivery starts, even a failed
+attempt uses the permission.  To try again, send a new request.
+
+Permission belongs to this request.  If a steer arrives too late and
+the driver retries it as a new turn, the agent can still act on it.
+A newer user message, a new turn from the queue, settling the chat,
+changing its parent or restarting the editor clears unused permission.
+
+Both chats stay independent.  The recipient sees the sending session's
+name and ID and can answer with ~romacs_task_reply~ and the message ID.
+Replies travel back the same way.  Neither session becomes the other's
+parent.
+
 * Settle a finished task
 
 To let an agent close its chat when it finishes, end your message with

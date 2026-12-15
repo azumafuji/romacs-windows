@@ -117,7 +117,7 @@ take their single row off the queue before launching."
           (when (and (processp connection) (process-get connection 'ring-host))
             (apply #'romacs-agent-store-queued-update (romacs-agent-id session) parts)
             (setq marked t))
-          (let ((romacs-agent--writing parts))
+          (let ((romacs-agent--writing (cons session parts)))
             (romacs-agent--write session (romacs-agent--joined parts) (delq nil (mapcar #'romacs-agent-item-id (cdr parts))))
             ;; A driver can finish without going through `romacs-agent--sent'.
             (unless (eq (romacs-agent-item-held (car parts)) 'written) (romacs-agent--written nil))))

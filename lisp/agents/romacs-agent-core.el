@@ -362,6 +362,10 @@ started: a request repeated after a lost reply finds its session.")
 (defvar romacs-agent--children (make-hash-table :test #'equal)
   "A session's id to the sessions delegated from it.")
 
+(defvar romacs-agent--contacts (make-hash-table :test #'eq :weakness 'key)
+  "Root session to (DRAFT-ID . PEER-ID) for one user-requested message.
+Only a live draft write grants permission.  Replaying events never does.")
+
 (defvar romacs-agent-requested-functions nil
   "Functions called with a parent's id and a client request id for the id
 of the session it started so, when no loaded session is indexed by them:
