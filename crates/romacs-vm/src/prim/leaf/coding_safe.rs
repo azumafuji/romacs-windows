@@ -383,49 +383,52 @@ pub(super) fn incomplete_utf8_tail(bytes: &[u8]) -> usize {
     0
 }
 
-/// Decode UTF-16 byte tokens, persisting BOM and surrogate state when STREAM is Some.
+/// Decode UTF-16, carrying a split BOM or surrogate pair across process reads.
 pub(super) fn decode_utf16_tokens(
     tokens: &[coding::CodingToken],
     big: bool,
     bom: bool,
     pass: &mut coding::Pass,
 ) -> Vec<coding::CodingToken> {
-    let unit = |a: u8, b: u8| if big { u32::from(a) << 8 | u32::from(b) } else { u32::from(b) << 8 | u32::from(a) };
+    use coding::CodingToken::{self, Byte};
+    let unit = |a, b| u32::from(if big { u16::from_be_bytes([a, b]) } else { u16::from_le_bytes([a, b]) });
     let mut at = 0;
-    let check_bom = bom && pass.stream.as_ref().is_none_or(|s| !s.state.utf16_bom_checked);
-    if check_bom {
+    if bom && pass.stream.as_ref().is_none_or(|s| !s.state.utf16_bom_checked) {
         if let Some(s) = pass.stream.as_mut() {
             if !s.last && tokens.len() < 2 { s.carryover = tokens.len(); return Vec::new(); }
             s.state.utf16_bom_checked = true;
         }
-        if let [coding::CodingToken::Byte(a), coding::CodingToken::Byte(b), ..] = tokens && unit(*a, *b) == 0xFEFF { at = 2; }
+        if let [Byte(a), Byte(b), ..] = tokens && unit(*a, *b) == 0xFEFF { at = 2; }
     }
-    let mut surrogate = pass.stream.as_ref().map_or(0, |s| s.state.utf16_surrogate);
+    let mut high = pass.stream.as_ref().map_or(0, |s| s.state.utf16_surrogate);
     let mut out = Vec::with_capacity(tokens.len() / 2);
-    let mut look = at + coding::CHUNK;
+    let mut next_poll = at + coding::CHUNK;
     while at < tokens.len() {
         // A stopped pass is thrown away whole (`Conversion::Stopped`).
-        if at >= look { look += coding::CHUNK; if !pass.check() { return out; } }
-        let coding::CodingToken::Byte(c1) = tokens[at] else { out.push(tokens[at]); at += 1; continue; };
+        if at >= next_poll { next_poll += coding::CHUNK; if !pass.check() { return out; } }
+        let Byte(a) = tokens[at] else { out.push(tokens[at]); at += 1; continue };
         let Some(&second) = tokens.get(at + 1) else {
-            if let Some(s) = pass.stream.as_mut().filter(|s| !s.last) { s.carryover = 1; } else { out.push(coding::CodingToken::Byte(c1)); }
+            if let Some(s) = pass.stream.as_mut().filter(|s| !s.last) { s.carryover = 1; } else { out.push(Byte(a)); }
             break;
         };
         at += 2;
-        let coding::CodingToken::Byte(c2) = second else { out.extend([coding::CodingToken::Byte(c1), second]); continue; };
-        let c = unit(c1, c2);
-        if surrogate != 0 {
-            if (0xDC00..=0xDFFF).contains(&c) {
-                out.push(coding::CodingToken::Character(0x10000 + (((surrogate - 0xD800) << 10) | (c - 0xDC00))));
-                surrogate = 0;
-            } else {
-                let (a, b) = if big { (surrogate >> 8, surrogate & 0xff) } else { (surrogate & 0xff, surrogate >> 8) };
-                out.extend([coding::CodingToken::decoded(a), coding::CodingToken::decoded(b)]);
-                if (0xD800..=0xDBFF).contains(&c) { surrogate = c; } else { out.push(coding::CodingToken::decoded(c)); }
+        let Byte(b) = second else { out.extend([Byte(a), second]); continue };
+        let code = unit(a, b);
+        if high != 0 {
+            if (0xDC00..=0xDFFF).contains(&code) {
+                let scalar = 0x10000 + ((high - 0xD800) << 10) + (code - 0xDC00);
+                out.push(CodingToken::Character(scalar));
+                high = 0;
+                continue;
             }
-        } else if (0xD800..=0xDBFF).contains(&c) { surrogate = c; } else { out.push(coding::CodingToken::decoded(c)); }
+            // GNU emits the high half's bytes as characters but keeps it pending.
+            let (msb, lsb) = (high >> 8, high & 0xFF);
+            let bytes = if big { [msb, lsb] } else { [lsb, msb] };
+            out.extend(bytes.map(CodingToken::decoded));
+        }
+        if (0xD800..=0xDBFF).contains(&code) { high = code; } else { out.push(CodingToken::decoded(code)); }
     }
-    if let Some(s) = pass.stream.as_mut() { s.state.utf16_surrogate = if s.last { 0 } else { surrogate }; }
+    if let Some(s) = pass.stream.as_mut() { s.state.utf16_surrogate = if s.last { 0 } else { high }; }
     out
 }
 
