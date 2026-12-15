@@ -42,6 +42,7 @@
 (defvar org-font-lock-set-keywords-hook)
 (defvar org-font-lock-keywords)
 (defvar org-emphasis-alist)
+(defvar font-lock-keywords-alist)
 (defvar prettify-symbols-mode)
 (defvar org-modern-mode)
 
@@ -245,19 +246,26 @@ When ALLOW-INVIS is nil, any non-nil `invisible' property causes a fallback."
          (>= beg (aref c 1))
          (<= end (aref c 2))
          (eq org-hide-emphasis-markers (aref c 3))
-         (eq org-pretty-entities (aref c 4))
-         (eq org-link-descriptive (aref c 5))
-         (eq org-hide-macro-markers (aref c 6))
-         (eq org-display-custom-times (aref c 7))
-         (eq font-lock-keywords (aref c 8)))))
+         (eq org-fontify-emphasized-text (aref c 4))
+         (eq org-emphasis-alist (aref c 5))
+         (eq org-pretty-entities (aref c 6))
+         (eq org-link-descriptive (aref c 7))
+         (eq org-hide-macro-markers (aref c 8))
+         (eq org-display-custom-times (aref c 9))
+         (eq org-font-lock-hook (aref c 10))
+         (eq font-lock-keywords (aref c 11))
+         (equal (cdr (assq major-mode font-lock-keywords-alist)) (aref c 12)))))
 
 (defun org-table-fast-record-fl-cache (beg end)
   "Record that table [BEG, END] has up-to-date width-affecting properties."
   (setq org-table-fast--fl-cache
         (vector (buffer-modified-tick) beg end
-                org-hide-emphasis-markers org-pretty-entities
+                org-hide-emphasis-markers org-fontify-emphasized-text
+                org-emphasis-alist org-pretty-entities
                 org-link-descriptive org-hide-macro-markers
-                org-display-custom-times font-lock-keywords)))
+                org-display-custom-times org-font-lock-hook
+                font-lock-keywords
+                (copy-sequence (cdr (assq major-mode font-lock-keywords-alist))))))
 
 (defun org-table-fast--standard-emphasis-p ()
   "Return non-nil when `org-emphasis-alist' uses only standard marker chars."
@@ -274,7 +282,11 @@ When ALLOW-INVIS is nil, any non-nil `invisible' property causes a fallback."
   (and (eq major-mode 'org-mode)
        (null org-font-lock-hook)
        (null org-font-lock-set-keywords-hook)
-       (null char-property-alias-alist)
+       (null (assq major-mode font-lock-keywords-alist))
+       (eq (car-safe font-lock-defaults) 'org-font-lock-keywords)
+       (not (or (assq 'invisible char-property-alias-alist)
+                (assq 'display char-property-alias-alist)
+                (assq 'composition char-property-alias-alist)))
        (not (bound-and-true-p prettify-symbols-mode))
        (not (bound-and-true-p org-modern-mode))
        (or (null font-lock-keywords)
@@ -407,18 +419,18 @@ Returns (WIDTHS ALIGNS WIDTHS-VEC ALIGNS-VEC CACHE FIXED-ASCII ALL-LEN-EQ)."
         (when tail (setq tail (cdr tail)))
         (when pre-p (push sep-pre parts))
         (cond
-         ((eq a ?l)
-          (push field parts)
-          (when (> pad 0) (push (org-table-fast--spaces spaces pad) parts)))
          ((eq a ?r)
           (when (> pad 0) (push (org-table-fast--spaces spaces pad) parts))
           (push field parts))
-         (t
+         ((eq a ?c)
           (let ((left (/ pad 2)))
             (when (> left 0) (push (org-table-fast--spaces spaces left) parts))
             (push field parts)
             (when (> (- pad left) 0)
-              (push (org-table-fast--spaces spaces (- pad left)) parts)))))
+              (push (org-table-fast--spaces spaces (- pad left)) parts))))
+         (t
+          (push field parts)
+          (when (> pad 0) (push (org-table-fast--spaces spaces pad) parts))))
         (when post-p (push sep-post parts))
         (push "|" parts))
       (setq i (1+ i)))

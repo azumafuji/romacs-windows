@@ -400,6 +400,51 @@
       (should (= (overlay-start (car ovs)) 6))
       (should (= (overlay-end (car ovs)) 8)))))
 
+(ert-deftest perf3-org-table-align-uppercase-cookies-and-mode-keywords ()
+  "Verify GNU parity on uppercase cookies <L>/<R>/<C> and per-mode keywords."
+  ;; Uppercase <L>, <R>, <C> must all left-align (matching GNU `org-table--align-field').
+  (with-temp-buffer
+    (org-mode)
+    (insert "| <L> | <R> | <C> |\n| a | b | c |\n| 12345 | 12345 | 12345 |\n")
+    (goto-char (point-min))
+    (org-table-align)
+    (should (equal org-table-last-alignment '("L" "R" "C")))
+    (should (equal (buffer-substring-no-properties (point-min) (point-max))
+                   (concat "| <L>   | <R>   | <C>   |\n"
+                           "| a     | b     | c     |\n"
+                           "| 12345 | 12345 | 12345 |\n"))))
+  ;; Per-mode `(font-lock-add-keywords 'org-mode ...)' before `font-lock-set-defaults'.
+  (let ((kw '(("WIDE" 0 '(face nil display "12345678")))))
+    (font-lock-add-keywords 'org-mode kw)
+    (unwind-protect
+        (with-temp-buffer
+          (org-mode)
+          (insert "| Col |\n| WIDE |\n")
+          (goto-char (point-min))
+          (org-table-align)
+          (should (equal org-table-last-column-widths '(8)))
+          (should (equal (buffer-substring-no-properties (point-min) (point-max))
+                         "| Col      |\n| WIDE |\n")))
+      (font-lock-remove-keywords 'org-mode kw)))
+  ;; Cache invalidation when `org-font-lock-hook' changes on an unmodified table,
+  ;; and interactive `char-property-alias-alist' = ((face font-lock-face)).
+  (with-temp-buffer
+    (org-mode)
+    (setq-local char-property-alias-alist '((face font-lock-face)))
+    (insert "| Col |\n| HIDEok |\n")
+    (goto-char (point-min))
+    (org-table-align)
+    (should (equal org-table-last-column-widths '(6)))
+    (let ((org-font-lock-hook
+           (list (lambda (limit)
+                   (when (re-search-forward "HIDE" limit t)
+                     (put-text-property (match-beginning 0) (match-end 0)
+                                        'invisible t)
+                     t)))))
+      (goto-char (point-min))
+      (org-table-align)
+      (should (equal org-table-last-column-widths '(3))))))
+
 (provide 'perf3-org-table-tests)
 
 ;;; perf3-org-table-tests.el ends here
