@@ -78,9 +78,18 @@ Each entry is (SPEC PROP FRONT-STICKY . REAR-STICKY).")
 Each entry is (SPEC PROP . FRAGILE-FN) for specs with non-nil `:fragile'.")
 
 (defun org-fold-fast--invalidate-caches ()
-  "Invalidate per-buffer folding metadata caches."
+  "Invalidate per-buffer folding metadata caches in current and indirect buffers."
   (setq org-fold-fast--spec-entries-cache nil
-        org-fold-fast--fragile-cache nil))
+        org-fold-fast--fragile-cache nil)
+  (when (or (buffer-base-buffer) org-fold-core--indirect-buffers)
+    (let* ((base (or (buffer-base-buffer) (current-buffer)))
+           (bufs (cons base (buffer-local-value
+                             'org-fold-core--indirect-buffers base))))
+      (dolist (buf bufs)
+        (when (buffer-live-p buf)
+          (with-current-buffer buf
+            (setq org-fold-fast--spec-entries-cache nil
+                  org-fold-fast--fragile-cache nil)))))))
 
 (defun org-fold-fast--cache-valid-p (cache)
   "Return non-nil if CACHE matches current buffer and folding state."
@@ -136,6 +145,22 @@ Each entry is (SPEC PROP . FRAGILE-FN) for specs with non-nil `:fragile'.")
                    org-fold-fast--global-prop-cache))
     (or (cadr (assq spec (org-fold-fast--spec-entries)))
         (org-fold-core--property-symbol-get-create spec nil t))))
+
+(defun org-fold-fast--get-folding-spec-at (spec pos)
+  "Return folding state for resolved SPEC (`all', nil, or symbol) at POS."
+  (let ((tp (eq org-fold-core-style 'text-properties)))
+    (if (and spec (not (eq spec 'all)))
+        (let ((prop (org-fold-fast--prop-symbol spec)))
+          (if tp (get-text-property pos prop) (get-char-property pos prop)))
+      (catch :single-spec
+        (let (result)
+          (dolist (lspec (org-fold-core-folding-spec-list))
+            (let* ((prop (org-fold-fast--prop-symbol lspec))
+                   (val (if tp (get-text-property pos prop)
+                          (get-char-property pos prop))))
+              (when (and val (null spec)) (throw :single-spec val))
+              (when val (push val result))))
+          (nreverse result))))))
 
 (defun org-fold-fast--reveal-undo-folds (spec p-from p-to)
   "Reveal folds of SPEC adjacent to undone deletion at P-FROM and P-TO."

@@ -277,6 +277,63 @@ Return the fontified buffer string (with text properties)."
         (insert "x")
         (should called)))))
 
+(defun perf3-test--narrowed-pom-widening-check (style)
+  "Verify `org-fold-core-get-folding-spec' widens for integer `pom' in STYLE."
+  (let ((org-fold-core-style style))
+    (with-temp-buffer
+      (insert "* A\nbody a\n* B\nbody b\n")
+      (let ((inhibit-message t)) (org-mode))
+      (goto-char (point-min))
+      (org-fold-hide-subtree)
+      (search-forward "* B")
+      (narrow-to-region (line-beginning-position) (point-max))
+      (should (eq (org-fold-folded-p 6) 'org-fold-outline))
+      (should (eq (org-fold-core-get-folding-spec 'headline 6) 'org-fold-outline)))))
+
+(ert-deftest perf3-fold-get-folding-spec-narrowed-and-element-pom ()
+  "Lookup widens for integer `pom' in both styles and accepts Org element nodes."
+  (perf3-test--narrowed-pom-widening-check 'overlays)
+  (perf3-test--narrowed-pom-widening-check 'text-properties)
+  (let ((org-fold-core-style 'text-properties))
+    (with-temp-buffer
+      (insert "* A\nbody a\n* B\nbody b\n")
+      (let ((inhibit-message t)) (org-mode))
+      (goto-char (point-min))
+      (org-fold-hide-subtree)
+      (let ((para (save-excursion (goto-char 5) (org-element-at-point))))
+        (should (eq (org-fold-core-get-folding-spec 'headline para) 'org-fold-outline))
+        (search-forward "* B")
+        (narrow-to-region (line-beginning-position) (point-max))
+        (should (eq (org-fold-core-get-folding-spec 'headline para) 'org-fold-outline))))))
+
+(ert-deftest perf3-fold-narrowed-indirect-base-insert-preserves-fold ()
+  "Inserting in unfolded base inside a folded region of narrowed indirect keeps it folded."
+  (let ((org-fold-core-style 'text-properties)
+        (base (generate-new-buffer " *perf3-r1-base*"))
+        ind)
+    (unwind-protect
+        (progn
+          (with-current-buffer base
+            (insert "* A\nbody a\n* B\nbody b\n")
+            (let ((inhibit-message t)) (org-mode))
+            (goto-char (point-min))
+            (org-fold-hide-subtree)
+            (search-forward "* B")
+            (beginning-of-line)
+            (setq ind (clone-indirect-buffer " *perf3-r1-ind*" nil))
+            (with-current-buffer ind
+              (narrow-to-region (point) (point-max)))
+            (org-fold-show-all)
+            (goto-char 7)
+            (insert "X"))
+          (with-current-buffer ind
+            (should (eq (save-restriction
+                          (widen)
+                          (org-fold-folded-p 7 'headline))
+                        'org-fold-outline))))
+      (when (buffer-live-p ind) (kill-buffer ind))
+      (when (buffer-live-p base) (kill-buffer base)))))
+
 ;;;; 3. Org font-lock emphasis, links, and meta-lines parity
 
 (ert-deftest perf3-font-lock-emphasis-edge-cases ()

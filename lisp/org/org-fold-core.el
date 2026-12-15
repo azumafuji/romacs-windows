@@ -809,23 +809,18 @@ corresponding folding spec (if the text is folded using that spec)."
   (let ((spec (if (eq spec-or-alias 'all)
                   'all
                 (org-fold-core-get-folding-spec-from-alias spec-or-alias))))
-    (if (markerp pom)
-        (org-with-point-at pom
-          (org-fold-core-get-folding-spec spec (point)))
-      (let ((pos (if pom (min (point-max) (max (point-min) pom)) (point)))
-            (tp (eq org-fold-core-style 'text-properties)))
-        (if (and spec (not (eq spec 'all)))
-            (let ((prop (org-fold-fast--prop-symbol spec)))
-              (if tp (get-text-property pos prop) (get-char-property pos prop)))
-          (catch :single-spec
-            (let (result)
-              (dolist (lspec (org-fold-core-folding-spec-list))
-                (let* ((prop (org-fold-fast--prop-symbol lspec))
-                       (val (if tp (get-text-property pos prop)
-                              (get-char-property pos prop))))
-                  (when (and val (null spec)) (throw :single-spec val))
-                  (when val (push val result))))
-              (nreverse result))))))))
+    (cond
+     ((not (or (null pom) (integerp pom)))
+      (org-with-point-at pom
+        (org-fold-fast--get-folding-spec-at spec (point))))
+     ((buffer-narrowed-p)
+      (save-restriction
+        (widen)
+        (org-fold-fast--get-folding-spec-at
+         spec (if pom (min (point-max) (max (point-min) pom)) (point)))))
+     (t
+      (org-fold-fast--get-folding-spec-at
+       spec (if pom (min (point-max) (max (point-min) pom)) (point)))))))
 
 (defun org-fold-core-get-folding-specs-in-region (beg end)
   "Get all folding specs in region from BEG to END."
