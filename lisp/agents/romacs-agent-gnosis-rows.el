@@ -13,10 +13,10 @@
 (require 'cl-lib)
 
 (declare-function romacs-agent-rows-define "romacs-agent-rows" (name &rest renderer))
-(declare-function romacs-agent-rows--json "romacs-agent-rows" (output))
-(declare-function romacs-agent-rows--dim "romacs-agent-rows" (text))
-(declare-function romacs-agent-rows--field "romacs-agent-rows" (table key))
-(declare-function romacs-agent-rows--get "romacs-agent-rows" (table key))
+(declare-function romacs-agent-rows--json "romacs-agent-rows-output" (output))
+(declare-function romacs-agent-rows--dim "romacs-agent-rows-output" (text))
+(declare-function romacs-agent-rows--field "romacs-agent-rows-output" (table key))
+(declare-function romacs-agent-rows--get "romacs-agent-rows-output" (table key))
 
 (defun romacs-agent-gnosis--row-head (domain input &optional detail)
   "Format one-line text-only row for Gnosis DOMAIN, INPUT, and optional DETAIL."
