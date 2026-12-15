@@ -19,7 +19,9 @@
 //!
 //! At-rest fields are not walked: an image holds them empty
 //! (`world_quiescent`).
+mod cells;
 mod impls;
+mod store;
 
 use crate::copy::{Copier, Partial};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -27,8 +29,8 @@ use std::any::{Any, TypeId, type_name};
 use std::collections::BTreeMap;
 
 /// A type whose values a walk visits field by field. `#[derive(Snapshot)]`
-/// implements it; the standard library's and other crates' data types are
-/// implemented in `impls`.
+/// implements it. See `cells` for cells and locks, `store` for buffer state
+/// and `impls` for scalars, containers and pointers.
 pub trait Schema: 'static {
     /// Values with nothing to visit and no allocation: numbers and flags. A
     /// container counts its leaves without meeting each.
