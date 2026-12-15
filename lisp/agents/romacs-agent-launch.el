@@ -27,10 +27,7 @@
 
 (defvar romacs-agent--parent-reply-line)
 (declare-function romacs-agent--check-message-run "romacs-agent-queue" (session attached))
-(declare-function romacs-agent--home-stamp "romacs-agent-pools" (harness config-dir))
 (declare-function romacs-agent--sent "romacs-agent-queue" (write))
-(declare-function romacs-agent--time-text "romacs-agent-pools" (time))
-(declare-function romacs-agent--valid-stamp-p "romacs-agent-pools" (stamp))
 (declare-function romacs-agent-tools--wakes-p "romacs-agent-wake")
 
 ;;; Prompt delivery and per-turn harnesses

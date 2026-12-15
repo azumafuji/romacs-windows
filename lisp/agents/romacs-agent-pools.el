@@ -11,6 +11,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'romacs-agent-launch)
+(require 'romacs-agent-drivers)
 (require 'romacs-agent-usage)
 (require 'romacs-mcp)
 
@@ -376,47 +377,6 @@ reset since; none while its sign-in is refused (status `unavailable')."
 ;; An account whose login was refused is skipped until its user signs in
 ;; again or a turn on that login goes through.  Its own file, apart from
 ;; its usage (room.eld), read again by each editor as it changes.
-
-(defun romacs-agent--home-stamp (harness config-dir)
-  "HARNESS's credentials stamp of its configuration directory CONFIG-DIR
-\(nil: its default), by its driver's :credentials-stamp: a value that
-changes as its user signs in again; nil when the driver cannot say."
-  (when-let* ((stamp (plist-get (romacs-agent--driver-of harness) :credentials-stamp)))
-    (funcall stamp (romacs-agent--home harness config-dir))))
-
-;; A credentials stamp is (TRUENAME . TIME): the credentials file a
-;; driver names (`romacs-agent--file-stamp'), its links resolved, and its
-;; modification time, exact, as (TICKS . HZ).  Two harnesses' files in one
-;; directory, changed at one moment, are two logins.
-
-(defun romacs-agent--file-stamp (file)
-  "The credentials stamp of FILE, the credentials a driver keeps (its
-`:credentials-stamp'): its truename and exact modification time, or nil
-with none."
-  (let ((truename (file-truename file)))
-    (when-let* ((attributes (file-attributes truename)))
-      (cons truename (time-convert (file-attribute-modification-time attributes) 1000000000)))))
-
-(defun romacs-agent--valid-stamp-p (stamp)
-  "Whether STAMP is a credentials stamp: a truename and a time (TICKS . HZ)."
-  (and (consp stamp) (stringp (car stamp))
-       (consp (cdr stamp)) (integerp (cadr stamp)) (integerp (cddr stamp)) (> (cddr stamp) 0)))
-
-(defun romacs-agent--same-stamp-p (one other)
-  "Whether credentials stamps ONE and OTHER are one login: the same file at
-the same time.  What is no stamp (nil, malformed) is none."
-  (and (romacs-agent--valid-stamp-p one) (romacs-agent--valid-stamp-p other)
-       (equal (car one) (car other)) (time-equal-p (cdr one) (cdr other))))
-
-(defun romacs-agent--time-text (time)
-  "TIME, (TICKS . HZ), as a run note carries it: its nanoseconds since the
-epoch, a decimal integer, exact either side of it (a JSON number rounds)."
-  (number-to-string (car (time-convert time 1000000000))))
-
-(defun romacs-agent--time-of-text (text)
-  "The time TEXT says (`romacs-agent--time-text'), or nil when it says none."
-  (and (stringp text) (string-match-p "\\`-?[0-9]+\\'" text)
-       (cons (string-to-number text) 1000000000)))
 
 (defun romacs-agent--credentials-stamp (instance)
   "Instance INSTANCE's credentials stamp now, of its configured directory

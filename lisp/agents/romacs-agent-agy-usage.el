@@ -17,8 +17,6 @@
 (require 'romacs-agent-drivers)
 (require 'romacs-agent-usage)
 
-(declare-function romacs-agent--file-stamp "romacs-agent-pools" (file))
-
 (defcustom romacs-agent-agy-program "agy"
   "The Antigravity CLI executable."
   :type 'string :group 'romacs-agent)

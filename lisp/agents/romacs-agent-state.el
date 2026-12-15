@@ -24,7 +24,6 @@
 
 (declare-function romacs-agent--dispatch-soon "romacs-agent-queue" (session))
 (declare-function romacs-agent--note-room "romacs-agent-pools" (session event))
-(declare-function romacs-agent--time-of-text "romacs-agent-pools" (text))
 (declare-function romacs-agent-index-session "romacs-agent-index" (id))
 (declare-function romacs-agent-load-session "romacs-agent-fold" (id))
 (declare-function romacs-agent-mark "romacs-agent-fold" (id kind on))
