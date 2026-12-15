@@ -178,6 +178,7 @@ from the bytes before alone, or nil."
                       "messages" (vconcat (mapcar #'romacs-agent--message-json (romacs-agent-item-messages item)))
                       "own" (or (romacs-agent-item-own item) :null)
                       "user" (if (romacs-agent-item-user item) t :false)
+                      "sending" (if (eq (romacs-agent-item-held item) 'sending) t :false)
                       ;; An interrupt's: still first, and alone, after a restart.
                       "front" (if (romacs-agent-item-front item) t :false)))
 
@@ -188,6 +189,7 @@ from the bytes before alone, or nil."
         (own (gethash "own" object))
         (images (gethash "images" object))
         (messages (gethash "messages" object))
+        (sending (gethash "sending" object :false))
         (front (gethash "front" object)))
     (unless (and (stringp id) (not (string-empty-p id)))
       (error "queued.json entry missing string id"))
@@ -204,6 +206,8 @@ from the bytes before alone, or nil."
     (unless (or (null messages) (vectorp messages))
       (error "queued.json entry has invalid messages field"))
     ;; None in a row kept before it was kept.
+    (unless (memq sending '(t :false))
+      (error "queued.json entry has invalid sending field"))
     (unless (memq front '(nil t :false))
       (error "queued.json entry has invalid front field"))
     (romacs-agent-item text
@@ -216,6 +220,7 @@ from the bytes before alone, or nil."
                                          messages)
                        :kind 'next :own (romacs-agent--value own)
                        :user (eq user t) :front (eq front t)
+                       :held (and (eq sending t) 'sending)
                        :id id :position position :kept t)))
 
 (defun romacs-agent-store--queued-write-file (file items)

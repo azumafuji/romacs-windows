@@ -633,13 +633,17 @@ listening, serve their relays, sweep what ended processes left, and say so."
 
 (defun romacs-agent--unsure-text (id title texts)
   "Warning message for task ID (TITLE) whose kept TEXTS could not be checked."
-  (format "Messages queued for task %s (%s) may not have reached it, its records unread: %s.  They wait, unsent, for a later load that can tell whether they were; none is sent twice."
+  (format "Messages queued for task %s (%s) may not have reached it, delivery unconfirmed: %s.  They stay saved until delivery can be checked; none is sent twice."
           id title (mapconcat (lambda (text) (format "%S" (car (split-string (or text "") "\n")))) texts ", ")))
 
 (defun romacs-agent--delivery-status (session kept)
   "What SESSION's records say of KEPT, messages kept for it, as
 `romacs-agent--sent-queued' says."
-  (let ((found (romacs-agent--sent-queued session (mapcar #'romacs-agent-item-id kept))))
+  (let* ((in-flight (lambda (item) (eq (romacs-agent-item-held item) 'sending)))
+         (unknown (mapcar #'romacs-agent-item-id (cl-remove-if-not in-flight kept)))
+         (check (mapcar #'romacs-agent-item-id (cl-remove-if in-flight kept)))
+         (records (and check (romacs-agent--sent-queued session check)))
+         (found (cons (car records) (append unknown (cdr records)))))
     (when-let* ((unsure (cl-remove-if-not (lambda (item) (member (romacs-agent-item-id item) (cdr found))) kept)))
       (romacs-agent--raise session (list :type 'error :unsure t
                                          :text (romacs-agent--unsure-text

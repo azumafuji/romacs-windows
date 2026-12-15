@@ -96,22 +96,28 @@ ITEMS the ones of SESSION whose write or delivery failed, as that failure
 leaves the dispatch (`romacs-agent--send-queue-group').  Nil otherwise.")
 
 (defun romacs-agent--write-queue-group (session parts)
-  "Write PARTS as one turn, `sending' while it is written.  Their kept rows
-go after, named by its input record: a restart sends none again.  A
-per-turn harness's names none: its one kept row goes first, kept again
-on a failure before it was written (`romacs-agent--written'), never after."
-  (let ((early (romacs-agent--per-turn-p session)))
+  "Write PARTS as one turn, restoring any uncommitted items on failure.
+A journal records their IDs.  A memory-only ring cannot, so persist
+the in-flight state before handing it the line.  Per-turn commands
+take their single row off the queue before launching."
+  (let ((early (romacs-agent--per-turn-p session))
+        (connection (romacs-agent-connection session))
+        (marked nil))
     (when early (romacs-agent--unkeep-item session (car parts)))
     (condition-case err
-        (progn
+        (let ((romacs-agent--writing parts))
           (dolist (part parts) (setf (romacs-agent-item-held part) 'sending))
-          (let ((romacs-agent--writing parts))
-            (romacs-agent--write session (romacs-agent--joined parts) (delq nil (mapcar #'romacs-agent-item-id (cdr parts))))
-            ;; Returned, it has written: committed as its line was, or here if it wrote none through `romacs-agent--sent'.
-            (unless (eq (romacs-agent-item-held (car parts)) 'written) (romacs-agent--written nil))))
+          (when (and (processp connection) (process-get connection 'ring-host))
+            (apply #'romacs-agent-store-queued-update (romacs-agent-id session) parts)
+            (setq marked t))
+          (romacs-agent--write session (romacs-agent--joined parts) (delq nil (mapcar #'romacs-agent-item-id (cdr parts))))
+          ;; A driver can finish without going through `romacs-agent--sent'.
+          (unless (eq (romacs-agent-item-held (car parts)) 'written) (romacs-agent--written nil)))
       ((error quit)
        (unless (eq (romacs-agent-item-held (car parts)) 'written)
-         (dolist (part parts) (setf (romacs-agent-item-held part) nil)) (when early (romacs-agent--keep-item session (car parts))))
+         (dolist (part parts) (setf (romacs-agent-item-held part) nil))
+         (when marked (apply #'romacs-agent-store-queued-update (romacs-agent-id session) parts))
+         (when early (romacs-agent--keep-item session (car parts))))
        (signal (car err) (cdr err))))))
 
 (defun romacs-agent--notify-delivered (parts)

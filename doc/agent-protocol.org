@@ -196,8 +196,12 @@ started by older builds keep working.
   the unit.
 - *Requests wait.*  A request waiting on an answer (Claude
   =can_use_tool=, Codex approval) waits; the harness blocks on it.
-- *Queued messages survive.*  They are kept in the =queued= table, as
-  today.
+- *Queued messages survive.*  Each session keeps its queue in
+  =queued.json=.  A journal records the IDs delivered together.  A
+  memory-only ring cannot prove delivery after a restart, so the editor
+  marks those messages =sending= before the write and removes them
+  afterward.  If it restarts between those steps, it keeps the messages
+  on disk and reports the uncertainty.  It never resends them on its own.
 - *The restarted service recovers.*  It restores every session, attaches
   to each live host, and replays from each session's folded state.  An
   unanswered request in the records is pending again.  The command table

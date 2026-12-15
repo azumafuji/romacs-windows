@@ -881,6 +881,34 @@ error event raised on a session, newest first, and `sent' each line written."
       (should-not (file-exists-p mark))
       (should-not (romacs-agent-store-queued id)))))
 
+(ert-deftest romacs-agent-queue-ring-fails-before-a-write ()
+  ;; A failed reservation never sends the message.  If the connection
+  ;; refuses a write, make its queued item eligible for another try.
+  (romacs-agent-test-with-store
+    (let* ((id "f031eb3d-0000-4000-8000-000000000001")
+           (dir (expand-file-name id (romacs-agent--state-root)))
+           (session (romacs-agent-test-attach
+                     (romacs-agent--make :id id :dir dir :title "ring" :harness 'claude :state 'running) t))
+           (sent nil))
+      (make-directory dir t)
+      (process-put (romacs-agent-connection session) 'ring-host t)
+      (romacs-agent-send-later session "retry")
+      (setf (romacs-agent-state session) 'idle)
+      (cl-letf (((symbol-function 'romacs-agent-store--queued-write-file)
+                 (lambda (_path _items) (error "Disk full"))))
+        (romacs-agent-queue-tests--writing sent
+          (should-error (romacs-agent--dispatch session) :type 'user-error)))
+      (should-not sent)
+      (cl-letf (((symbol-function 'romacs-agent--line) (lambda (&rest _) (error "Gone"))))
+        (should-error (romacs-agent--dispatch session)))
+      (should (equal (mapcar #'car (romacs-agent-store-queued id)) '("retry")))
+      (let ((again (romacs-agent-test-attach
+                    (romacs-agent--make :id id :dir dir :title "ring" :harness 'claude :state 'idle) t)))
+        (process-put (romacs-agent-connection again) 'ring-host t)
+        (romacs-agent-queue-tests--writing sent (romacs-agent--restore-queue again nil)))
+      (should (= (length sent) 1))
+      (should-not (romacs-agent-store-queued id)))))
+
 (ert-deftest romacs-agent-a-kept-message-unsure-waits ()
   ;; Its lookup failed (grep unable to read its journal): not sent now,
   ;; its row kept for the next load, and said as an error (its parent's

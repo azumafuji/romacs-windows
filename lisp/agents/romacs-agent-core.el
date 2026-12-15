@@ -757,7 +757,7 @@ launch itself."
 
 (cl-defstruct (romacs-agent-item (:type list) (:copier nil)
                                  (:constructor romacs-agent-item
-                                               (text &key images messages delivered valid (kind 'now) own token id position kept user front)))
+                                               (text &key images messages delivered valid (kind 'now) own token id position kept user front held)))
   "A message waiting for its harness.  KIND says when it may go: `now', a
 steer into the turn under way as it was sent (TURN, that turn's number,
 set at admission) while that turn runs and its harness can steer it,
@@ -773,7 +773,8 @@ put ahead of what waited (`romacs-agent--enqueue-first').  USER: its user
 wrote it in a chat, theirs to change (`romacs-agent-queue-own-p').  HELD:
 the user edits it, so it and what waits behind it wait
 \(`romacs-agent-queue-hold'); `sending' from the moment the dispatcher
-takes it, `written' once it is, no longer theirs to change
+takes it.  A ring keeps `sending' on disk until it can remove the
+row.  Once `written' the message is no longer theirs to change
 \(`romacs-agent--written')."
   text images messages delivered valid kind own token turn id position kept front user held)
 
