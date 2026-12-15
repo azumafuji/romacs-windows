@@ -37,6 +37,8 @@ const CASES: &str = r#"
 (romacs-test-chunks "printf 'x\\r'; read x; printf 'y\\r'; read x; printf 'z'" 'utf-8-dos 2)
 (romacs-test-chunks "printf 'x\\r'; read x; printf '\\n'" 'undecided-dos 1)
 (romacs-test-chunks "printf 'x\\r'; read x; printf '\\n'" 'utf-8-unix 1)
+(let ((read-process-output-max 1)) (mapcar #'string-to-list (romacs-test-chunks "printf '\\377\\376\\377\\376=\\330\\000\\336A\\000=\\330\\376'" 'utf-16le-with-signature-unix 0)))
+(let ((read-process-output-max 1)) (mapcar #'string-to-list (romacs-test-chunks "printf '\\376\\377\\330=\\000A\\000B\\336\\000\\330\\000\\330=\\336\\000'" 'utf-16be-with-signature-unix 0)))
 (let ((p (make-process :name "tty" :command (list "sh" "-c" "tty >/dev/null && echo tty || echo notty") :buffer (get-buffer-create "romacs-ttybuf")))) (romacs-test-wait p) (list (with-current-buffer "romacs-ttybuf" (buffer-string)) (stringp (process-tty-name p)) (string-match-p "\\`/dev/pts/[0-9]+\\'" (process-tty-name p 'stderr))))
 (let ((p (make-process :name "sg" :command (list "sleep" "10") :connection-type 'pipe))) (list (signal-process p 'TERM) (progn (romacs-test-wait p) (process-status p)) (process-exit-status p) (condition-case e (signal-process 0 'NOSUCHSIG) (error e)) (signal-process "romacs-nope" 0)))
 (let ((p (make-pipe-process :name "pp" :noquery t))) (list (process-status p) (process-id p) (process-contact p) (process-contact p t) (process-type p) (buffer-name (process-buffer p)) (process-query-on-exit-flag p) (progn (stop-process p) (process-status p)) (progn (continue-process p) (process-status p)) (progn (delete-process p) (process-status p)) (process-list)))
