@@ -751,7 +751,7 @@ fn parse_paragraph(ctx: &LineCtx<'_>) -> Element {
     ctx.elem(ElementKind::Paragraph, end_rel, Some((ctx.pos, cur)), post_blank)
 }
 
-fn starts_new_element(line: &[u8]) -> bool {
+pub(crate) fn starts_new_element(line: &[u8]) -> bool {
     headline_level(line).is_some()
         || is_comment_line(line)
         || is_fixed_width_line(line)

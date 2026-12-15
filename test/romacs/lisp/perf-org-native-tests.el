@@ -538,6 +538,60 @@ Final paragraph with <<target>> and _under_ +strike+.
       (should (eq (org-element-type (org-element-property :parent (org-element-at-point)))
                   'section)))))
 
+(ert-deftest perf-org-native-fontify-nested-src-in-list ()
+  "Indented python src block inside a list item fontifies as org-block + python."
+  (let ((org-romacs-native-engine t)
+        (inhibit-message t)
+        (has-face (lambda (pos want)
+                    (let ((f (get-text-property pos 'face)))
+                      (memq want (if (listp f) f (list f)))))))
+    (with-temp-buffer
+      (insert "- e\n  #+begin_src python\n  x = a*b*c  # *not bold*\n  #+end_src\n")
+      (org-mode)
+      (font-lock-ensure)
+      (goto-char (point-min))
+      (search-forward "#+begin_src")
+      (should (funcall has-face (match-beginning 0) 'org-block-begin-line))
+      (search-forward "not bold")
+      (should (funcall has-face (match-beginning 0) 'org-block))
+      (should (funcall has-face (match-beginning 0) 'font-lock-comment-face))
+      (should-not (funcall has-face (match-beginning 0) 'bold)))))
+
+(ert-deftest perf-org-native-fontify-nested-elements-in-lists-and-footnotes ()
+  "Nested example/table/quote, 2-line emphasis, `- *`, and footnote blocks fontify."
+  (let ((org-romacs-native-engine t)
+        (inhibit-message t)
+        (has-face (lambda (pos want)
+                    (let ((f (get-text-property pos 'face)))
+                      (memq want (if (listp f) f (list f)))))))
+    (with-temp-buffer
+      (insert (concat "- e\n  #+begin_example\n  *literal* [[x]]\n  #+end_example\n"
+                      "- e\n  | *a* | b |\n  |---+---|\n"
+                      "- e\n  #+begin_quote\n  q\n  #+end_quote\n"
+                      "- *bold\n  still bold*\n"
+                      "- * not-a-heading\n"
+                      "[fn:1] intro\n#+begin_example\n*fnlit*\n#+end_example\n"))
+      (org-mode)
+      (font-lock-ensure)
+      (goto-char (point-min))
+      (search-forward "literal")
+      (should (funcall has-face (match-beginning 0) 'org-block))
+      (should-not (funcall has-face (match-beginning 0) 'bold))
+      (search-forward "[[x]]")
+      (should-not (funcall has-face (match-beginning 0) 'org-link))
+      (search-forward "*a*")
+      (should (funcall has-face (match-beginning 0) 'bold))
+      (should (funcall has-face (match-beginning 0) 'org-table))
+      (search-forward "#+begin_quote")
+      (should (funcall has-face (match-beginning 0) 'org-block-begin-line))
+      (search-forward "still bold")
+      (should (funcall has-face (match-beginning 0) 'bold))
+      (search-forward "not-a-heading")
+      (should-not (funcall has-face (match-beginning 0) 'org-level-1))
+      (search-forward "fnlit")
+      (should (funcall has-face (match-beginning 0) 'org-block))
+      (should-not (funcall has-face (match-beginning 0) 'bold)))))
+
 (ert-deftest perf-org-native-link-abbrevs-pure-and-dynamic ()
   "Pure-string (`%s`, `%h`, prefix) and dynamic (`%(fn)`, symbol) abbrevs match GNU."
   (let ((inhibit-message t))

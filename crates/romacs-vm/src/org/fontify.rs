@@ -7,10 +7,10 @@ use std::ops::Range;
 use super::Config;
 use super::elements::{
     AffiliatedKeyword, Element, ElementKind, GreaterBlockKind, HeadlineData, ListItem, PlanningData,
-    line_bounds, skip_indent,
+    is_blank_line, line_bounds, skip_indent,
 };
 use super::objects::{EmphasisKind, LinkKind, Object, ObjectKind, parse_objects};
-use super::scanner::{parse_elements, parse_elements_in};
+use super::scanner::{parse_elements, parse_elements_in, starts_new_element};
 
 /// Org font-lock face identifier mapped to GNU Emacs Org face symbols by Wave 2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -502,30 +502,62 @@ impl EmitCtx<'_> {
                 self.push(tag.start..tag_end, depth + 1, FaceKind::ListDt, RunFlags::NONE);
             }
             if let Some((cb, ce)) = item.contents_begin.zip(item.contents_end) {
-                self.emit_inline_objects(cb..ce, depth + 2);
+                self.emit_item_body(cb..ce, depth + 2);
             }
         }
     }
 
     fn emit_footnote_def(&mut self, elem: &Element, label: Range<usize>, depth: u16) {
         let marker = elem.post_affiliated..(label.end + 1).min(elem.end);
-        let flags = RunFlags::MOUSE_CLICKABLE
-            .union(RunFlags::FONT_LOCK_MULTILINE)
-            .union(RunFlags::FOOTNOTE_DEF);
+        let flags = RunFlags::MOUSE_CLICKABLE.union(RunFlags::FONT_LOCK_MULTILINE).union(RunFlags::FOOTNOTE_DEF);
         self.push(marker, depth + 1, FaceKind::Footnote, flags);
         if let Some((cb, ce)) = elem.contents_begin.zip(elem.contents_end) {
-            self.emit_inline_objects(cb..ce, depth + 2);
+            self.emit_item_body(cb..ce, depth + 2);
+        }
+    }
+
+    fn emit_item_body(&mut self, range: Range<usize>, depth: u16) {
+        if range.start >= range.end
+            || range.start < self.base
+            || range.end > self.base + self.bytes.len()
+            || range.end <= self.clip.start
+            || range.start >= self.clip.end
+        {
+            return;
+        }
+        if depth >= 32 {
+            self.emit_inline_objects(range, depth);
+            return;
+        }
+        let rel_start = range.start - self.base;
+        let rel_end = range.end - self.base;
+        if rel_start == 0 || self.bytes[rel_start - 1] == b'\n' {
+            self.emit_nested_elements(range, depth);
+            return;
+        }
+        let (_, first_next) = line_bounds(&self.bytes[..rel_end], rel_start);
+        if first_next >= rel_end {
+            self.emit_inline_objects(range, depth);
+            return;
+        }
+        let mut cur = first_next;
+        while cur < rel_end {
+            let (lend, lnext) = line_bounds(&self.bytes[..rel_end], cur);
+            let line = &self.bytes[cur..lend];
+            if is_blank_line(line) || starts_new_element(line) { break; }
+            cur = lnext;
+        }
+        let first_para_end = self.base + cur;
+        self.emit_inline_objects(range.start..first_para_end, depth);
+        if first_para_end < range.end {
+            self.emit_nested_elements(first_para_end..range.end, depth);
         }
     }
 
     fn emit_clock(&mut self, elem: &Element, timestamp: Option<Range<usize>>, depth: u16) {
-        let rel = elem.post_affiliated - self.base;
-        let indent = skip_indent(&self.bytes[rel..]);
-        let kw_start = elem.post_affiliated + indent;
+        let kw_start = elem.post_affiliated + skip_indent(&self.bytes[elem.post_affiliated - self.base..]);
         self.push(kw_start..(kw_start + 6).min(elem.end), depth, FaceKind::SpecialKeyword, RunFlags::NONE);
-        if let Some(ts) = timestamp {
-            self.push(ts, depth, FaceKind::Date, RunFlags::MOUSE_CLICKABLE);
-        }
+        if let Some(ts) = timestamp { self.push(ts, depth, FaceKind::Date, RunFlags::MOUSE_CLICKABLE); }
     }
 
     fn emit_nested_elements(&mut self, range: Range<usize>, depth: u16) {
@@ -533,39 +565,32 @@ impl EmitCtx<'_> {
             return;
         }
         let sub = &self.bytes[(range.start - self.base)..(range.end - self.base)];
-        let nested = parse_elements(sub, range.start, self.cfg);
-        for elem in &nested {
+        for elem in &parse_elements(sub, range.start, self.cfg) {
             self.emit_element(elem, depth);
         }
     }
 
     fn emit_inline_objects(&mut self, range: Range<usize>, depth: u16) {
-        if range.start >= range.end || range.end <= self.clip.start || range.start >= self.clip.end {
-            return;
-        }
-        if range.start < self.base || range.end > self.base + self.bytes.len() {
+        if range.start >= range.end || range.end <= self.clip.start || range.start >= self.clip.end
+            || range.start < self.base || range.end > self.base + self.bytes.len()
+        {
             return;
         }
         let sub = &self.bytes[(range.start - self.base)..(range.end - self.base)];
-        let objects = parse_objects(sub, range.start, self.cfg);
-        for obj in &objects {
+        for obj in &parse_objects(sub, range.start, self.cfg) {
             self.emit_object(obj, depth);
         }
     }
 
     fn emit_object(&mut self, obj: &Object, depth: u16) {
-        if obj.end <= self.clip.start || obj.begin >= self.clip.end {
-            return;
-        }
+        if obj.end <= self.clip.start || obj.begin >= self.clip.end { return; }
         match &obj.kind {
             ObjectKind::Emphasis { kind, contents } => self.emit_emphasis(obj, *kind, contents.clone(), depth),
             ObjectKind::Link { kind, path, description } => {
                 self.emit_link(obj, *kind, path.clone(), description.clone(), depth);
             }
             ObjectKind::FootnoteReference { .. } => {
-                let flags = RunFlags::MOUSE_CLICKABLE
-                    .union(RunFlags::FONT_LOCK_MULTILINE)
-                    .union(RunFlags::FOOTNOTE_REF);
+                let flags = RunFlags::MOUSE_CLICKABLE.union(RunFlags::FONT_LOCK_MULTILINE).union(RunFlags::FOOTNOTE_REF);
                 self.push(obj.begin..obj.end, depth, FaceKind::Footnote, flags);
             }
             ObjectKind::Timestamp { .. } => self.push(obj.begin..obj.end, depth, FaceKind::Date, RunFlags::MOUSE_CLICKABLE),
@@ -589,25 +614,21 @@ impl EmitCtx<'_> {
 
     fn emit_emphasis(&mut self, obj: &Object, kind: EmphasisKind, contents: Range<usize>, depth: u16) {
         let face = match kind {
-            EmphasisKind::Bold => FaceKind::Bold,
-            EmphasisKind::Italic => FaceKind::Italic,
-            EmphasisKind::Underline => FaceKind::Underline,
-            EmphasisKind::Code => FaceKind::Code,
-            EmphasisKind::Verbatim => FaceKind::Verbatim,
-            EmphasisKind::StrikeThrough => FaceKind::StrikeThrough,
+            EmphasisKind::Bold => FaceKind::Bold, EmphasisKind::Italic => FaceKind::Italic,
+            EmphasisKind::Underline => FaceKind::Underline, EmphasisKind::Code => FaceKind::Code,
+            EmphasisKind::Verbatim => FaceKind::Verbatim, EmphasisKind::StrikeThrough => FaceKind::StrikeThrough,
         };
         let mut base_flags = RunFlags::ORG_EMPHASIS;
-        if obj.begin >= self.base
-            && obj.end <= self.base + self.bytes.len()
+        if obj.begin >= self.base && obj.end <= self.base + self.bytes.len()
             && memchr::memchr(b'\n', &self.bytes[(obj.begin - self.base)..(obj.end - self.base)]).is_some()
         {
             base_flags = base_flags.union(RunFlags::FONT_LOCK_MULTILINE);
         }
         if self.cfg.hide_emphasis_markers() {
-            let marker_flags = base_flags.union(RunFlags::INVISIBLE_EMPHASIS);
-            self.push(obj.begin..contents.start, depth, face, marker_flags);
+            let mf = base_flags.union(RunFlags::INVISIBLE_EMPHASIS);
+            self.push(obj.begin..contents.start, depth, face, mf);
             self.push(contents.clone(), depth, face, base_flags);
-            self.push(contents.end..obj.end, depth, face, marker_flags);
+            self.push(contents.end..obj.end, depth, face, mf);
         } else {
             self.push(obj.begin..obj.end, depth, face, base_flags);
         }
@@ -616,18 +637,9 @@ impl EmitCtx<'_> {
         }
     }
 
-    fn emit_link(
-        &mut self,
-        obj: &Object,
-        kind: LinkKind,
-        path: Range<usize>,
-        description: Option<Range<usize>>,
-        depth: u16,
-    ) {
+    fn emit_link(&mut self, obj: &Object, kind: LinkKind, path: Range<usize>, description: Option<Range<usize>>, depth: u16) {
         let link_idx = u32::try_from(self.links.len()).unwrap_or(NO_LINK);
-        if link_idx != NO_LINK {
-            self.links.push(LinkSpan { raw: path.clone(), kind });
-        }
+        if link_idx != NO_LINK { self.links.push(LinkSpan { raw: path.clone(), kind }); }
         let base_flags = RunFlags::FONT_LOCK_MULTILINE;
         if kind == LinkKind::Bracket && self.cfg.link_descriptive() {
             let visible = description.unwrap_or(path);
