@@ -510,10 +510,13 @@ fn parse_max_nodes(max_nodes: Value) -> Result<Option<usize>, Fault> {
     if max_nodes == Value::NIL {
         return Ok(None);
     }
-    let Some(n) = max_nodes.integer_value().and_then(|v| usize::try_from(v).ok()) else {
-        return Err(Fault::Wrong("wholenump", max_nodes));
+    let Some(n) = max_nodes.integer_value() else {
+        return Err(Fault::Wrong("integerp", max_nodes));
     };
-    Ok(Some(n))
+    if n <= 0 {
+        return Err(Fault::Range1(max_nodes));
+    }
+    Ok(usize::try_from(n).ok())
 }
 
 fn shift_range_step(
@@ -526,6 +529,9 @@ fn shift_range_step(
     greater_filter: Option<&[Value]>,
 ) -> Result<Option<Value>, Fault> {
     shift_element_inner(cx, syms, data, spec.offset, MASK_ALL, false)?;
+    if pinfo.is_some_and(|info| info.elem == data) {
+        *pinfo = ParentInfo::load(cx, &syms.hot, data, greater_filter);
+    }
     let begin = read_std_prop(cx, &syms.hot, data, SLOT_BEGIN, Known::OrgBegin);
     *pinfo = advance_parent(cx, &syms.hot, *pinfo, begin, greater_filter)?;
     if pinfo.is_none() && spec.offset == 0 {
