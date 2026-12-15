@@ -8,6 +8,10 @@
 ;; Directory browsing for Romacs.
 
 ;;; Code:
+
+(require 'romacs-find-file)
+(require 'romacs-buffer-switch)
+
 (defvar dired-directory nil
   "Absolute directory name of the current Dired listing.")
 (defvar dired-mode-hook nil
