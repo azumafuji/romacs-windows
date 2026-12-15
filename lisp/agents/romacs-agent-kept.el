@@ -11,12 +11,15 @@
 (require 'cl-lib)
 (require 'json)
 (require 'seq)
-(require 'romacs-agent)
+(require 'romacs-agent-launch)
 (require 'romacs-agent-record)
 (require 'romacs-agent-events)
 
-(defvar romacs-agent-loaded-functions)
-(declare-function romacs-agent--to-load "romacs-agent-fold" (dirs &optional few))
+(defvar romacs-agent-loaded-functions nil
+  "Functions called with each session a server loads and its manifest (a
+hash table), once it is known: what is kept there besides the session's
+own fields is taken back.")
+
 (declare-function romacs-agent-index-session "romacs-agent-index" (id))
 (declare-function romacs-agent-tools--woken "romacs-agent-wake" (session))
 (declare-function romacs-agent-tools--wake-replayed "romacs-agent-reap" (session))
@@ -302,42 +305,6 @@ newest first, as its own are (ends that came meanwhile among them)."
   (let ((id (romacs-agent-id session)))
     (when (eq (gethash id romacs-agent--sessions) session) (remhash id romacs-agent--sessions))
     (romacs-agent--unindex session)))
-
-(defvar romacs-agent-tools--held)
-
-(defun romacs-agent--holds-p (session)
-  "Whether SESSION holds anything only memory has: a connection, a chat,
-work queued or dispatched, an approval asked, a renewal, a start or a
-switch under way, state not yet kept, or an attach or relaunch going."
-  (or (process-live-p (romacs-agent-connection session))
-      (buffer-live-p (romacs-agent-buffer session))
-      (memq (romacs-agent-state session) '(starting running))
-      (romacs-agent-queue session) (romacs-agent-dispatch session)
-      (> (hash-table-count (romacs-agent-approvals session)) 0)
-      (romacs-agent-renewing session) (romacs-agent-startup-pending session)
-      (eq (plist-get (romacs-agent-pending-selection session) :state) 'armed)
-      (gethash session romacs-agent--reattaching) (gethash session romacs-agent--attempts)
-      (gethash session romacs-agent--relaunching)
-      (and (boundp 'romacs-agent-tools--held) (gethash session romacs-agent-tools--held))
-      (romacs-agent--replay-copy-p session)))
-
-(defun romacs-agent-unload-idle ()
-  "Unload every loaded session a start would leave unloaded
-\(`romacs-agent--to-load') that holds nothing only memory has
-\(`romacs-agent--holds-p'): it is known by its row again, and loads
-when next asked for.  Return how many were unloaded."
-  (interactive)
-  (let* ((idle (seq-remove #'romacs-agent--holds-p (hash-table-values romacs-agent--sessions)))
-         (load (make-hash-table :test #'equal)))
-    (dolist (dir (romacs-agent--to-load (mapcar #'romacs-agent-dir idle)))
-      (puthash dir t load))
-    (let ((gone (seq-remove (lambda (session) (gethash (romacs-agent-dir session) load)) idle)))
-      (dolist (session gone)
-        (romacs-agent--unpublish session)
-        (remhash (romacs-agent-id session) romacs-agent--summaries))
-      (when (called-interactively-p 'interactive)
-        (message "Unloaded %d idle sessions, %d loaded" (length gone) (hash-table-count romacs-agent--sessions)))
-      (length gone))))
 
 (defun romacs-agent--unsupervised (session)
   "SESSION has no supervisor to attach to: unless its records' state

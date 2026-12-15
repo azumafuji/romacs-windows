@@ -1,23 +1,20 @@
-;;; romacs-agent-queue.el --- Draft submission and queued messages -*- lexical-binding: t; -*-
+;;; romacs-agent-queue.el --- Queued messages -*- lexical-binding: t; -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; Queue item admission, coalescing, dispatch, draft submission
-;; (`romacs-agent-submit'), slash-command routing, and user queue
-;; management (hold, edit, reorder, drop, and durable backing).  The
-;; item record is romacs-agent-core.el's, beside the session's.
+;; Admit, coalesce and dispatch queue items.  Keep the queue in sync
+;; with its durable backing when the user holds, edits or reorders it.
+;; Submission of a user's draft starts in romacs-agent-submit.el.
 
 ;;; Code:
 
 (require 'cl-lib)
 (require 'seq)
-(require 'romacs-agent)
+(require 'romacs-agent-launch)
 (require 'romacs-mcp)
 (require 'romacs-agent-delivery)
 (require 'romacs-agent-store)
-
-(declare-function romacs-agent-mark "romacs-agent-fold" (id kind on))
 
 ;;; Queue items, admission and dispatch
 
@@ -93,35 +90,10 @@ Start at HEAD so results passing a queued draft stay together."
                  do (if (romacs-agent--wanted-item-p session item) (push item parts) (push item stale)))))
     (cons (nreverse parts) stale)))
 
-(defvar romacs-agent--writing nil
-  "The queue items whose line is being written (`romacs-agent--write-queue-group').")
-
 (defvar romacs-agent--failed nil
   "While `romacs-agent--opened' dispatches a session: (SESSION . ITEMS),
 ITEMS the ones of SESSION whose write or delivery failed, as that failure
 leaves the dispatch (`romacs-agent--send-queue-group').  Nil otherwise.")
-
-(defun romacs-agent--written (unsure)
-  "The items being written (`romacs-agent--writing') are: `written',
-never sent or restored again, and so are the drafts they are
-\(`romacs-agent--draft-written'), or, UNSURE, `unconfirmed' ones: their
-line cut short as it went, it may not have gone, and goes no second time."
-  (let ((inhibit-quit t))
-    (dolist (part romacs-agent--writing)
-      (setf (romacs-agent-item-held part) 'written)
-      (romacs-agent--draft-written (romacs-agent-item-id part))
-      (when unsure (romacs-agent--draft-unsure (romacs-agent-item-id part))))))
-
-(defun romacs-agent--sent (write)
-  "Call WRITE, which sends a line (or starts a turn), and commit what is
-written at the moment it returns, nothing quitting between
-\(`romacs-agent--written').  A quit within WRITE commits it unsure: a
-message cut by C-g as it is sent may be lost, never sent twice."
-  (let ((inhibit-quit t))
-    (condition-case err
-        (let ((inhibit-quit nil)) (funcall write))
-      (quit (romacs-agent--written t) (signal (car err) (cdr err))))
-    (romacs-agent--written nil)))
 
 (defun romacs-agent--write-queue-group (session parts)
   "Write PARTS as one turn, `sending' while it is written.  Their kept rows
@@ -260,39 +232,6 @@ one's starts a turn."
     (romacs-agent--input session (romacs-agent-item-text item) (romacs-agent-item-images item)
                          (romacs-agent-item-messages item) (romacs-agent-item-own item) (romacs-agent-item-id item) joined)))
 
-(defun romacs-agent--ended-text (session)
-  "What a refusal of SESSION, its harness ended, says."
-  (format "Session %s has ended: resume it (r) to go on" (romacs-agent-title session)))
-
-(defun romacs-agent--message-ended (session)
-  "Refuse a message or a control line to SESSION until its harness is resumed."
-  (user-error "%s" (romacs-agent--ended-text session)))
-
-(defun romacs-agent--records-ended-p (session attached)
-  "Whether SESSION's records say its harness ended: when ATTACHED, once
-the replay has finished."
-  (and (memq (romacs-agent-state session) '(ended unstarted))
-       (or (not attached) (romacs-agent-caught-up session))))
-
-(defun romacs-agent--check-message-run (session attached)
-  "Refuse a message to SESSION if its records say its harness ended.
-When ATTACHED, let the replay finish before deciding."
-  (when (romacs-agent--records-ended-p session attached)
-    (romacs-agent--message-ended session)))
-
-(defun romacs-agent--ended-p (session)
-  "Whether SESSION's harness has ended, so no message goes until it is
-resumed (`romacs-agent--open' refuses one): its records say so, or it
-is neither attached, starting, nor has a supervisor's socket to attach
-to.  A per-turn harness's or a stopped one's never has: a message starts
-or resumes it.  A socket nothing listens on is found only by attaching."
-  (and (not (romacs-agent--per-turn-p session))
-       (not (romacs-agent-stopped session))
-       (let ((attached (process-live-p (romacs-agent-connection session))))
-         (or (romacs-agent--records-ended-p session attached)
-             (not (or attached (eq (romacs-agent-state session) 'starting)
-                      (when-let* ((socket (romacs-agent-host-socket session))) (file-exists-p socket))))))))
-
 (defun romacs-agent--open (session)
   "Start what lets SESSION's waiting messages go: a supervisor still
 running is attached; a stopped harness is resumed once it has gone
@@ -306,6 +245,20 @@ not resumed by a message: `user-error' says to resume it."
         ((not (or (process-live-p (romacs-agent-connection session)) (eq (romacs-agent-state session) 'starting)
                   (processp (romacs-agent--attach session 0))))
          (romacs-agent--message-ended session))))
+
+(defun romacs-agent-settle (session &optional undo)
+  "Settle SESSION until explicitly brought back, or bring it back with UNDO.
+Settled, it no longer goes on from a usage limit: that message goes."
+  (romacs-agent--keep-settlement session undo)
+  (unless undo
+    (dolist (item (cl-remove romacs-agent--limit-continue (romacs-agent-queue session)
+                             :key #'romacs-agent-item-own :test-not #'equal))
+      (romacs-agent--dequeue session item)))
+  (when (and (not undo) (not (eq (plist-get (romacs-agent-pending-selection session) :state) 'resuming)))
+    (romacs-agent--cancel-select session)
+    (setf (romacs-agent-pending-selection session) nil))
+  ;; Its views follow, as they follow its events.
+  (romacs-agent--raise session (list :type 'settled)))
 
 (defun romacs-agent--admit (session item &optional first keep)
   "Put ITEM in SESSION's queue (FIRST: ahead of what waits), start what
@@ -352,6 +305,17 @@ write failed stays first for its next chance, and ITEM waits behind it."
          (when item (romacs-agent--dequeue session item))
          (signal (car err) (cdr err)))))))
 
+(defun romacs-agent-send (session text &optional delivered valid images messages user)
+  "Send TEXT to SESSION's harness as the user's next message, then call
+DELIVERED, when given: at once when it may go (`romacs-agent--may-write-p'),
+into the turn under way when its harness takes that, else once it may.
+VALID, when given, is asked as it goes: nil drops it.  IMAGES are the
+files the user attached to it.  MESSAGES: it comes from other sessions
+\(`romacs-agent--input').  USER: its user wrote it, theirs to change
+while it waits.  `user-error' when its harness ended: resume it."
+  (romacs-agent--admit session (romacs-agent-item text :images images :messages messages
+                                                  :delivered delivered :valid valid :user user)))
+
 (defun romacs-agent-send-later (session text &optional first images valid messages user)
   "Send TEXT to SESSION, with the attached IMAGES, as a turn of its own:
 once the turn under way ends, now when none is; FIRST puts it ahead of
@@ -361,340 +325,6 @@ USER: its user wrote it, theirs to change while it waits."
   (romacs-agent--admit session (romacs-agent-item text :images images :messages messages :valid valid :kind 'next
                                                   :user user)
                        first))
-
-;;; Submitting a draft
-
-;; A draft goes to its session by one admission, `romacs-agent--submit-draft',
-;; from this editor's chat (`romacs-agent-submit') or another's through
-;; the service: answered once, never before the call returns, and by its
-;; draft id, so a draft submitted again under its id is sent once while
-;; this editor runs.
-
-(defconst romacs-agent-submit-modes
-  '(("now" . send) ("steer" . steer) ("next" . queue) ("interrupt" . interrupt))
-  "Each mode of the protocol's `agents/send' and the kind of draft it is:
-the kinds `romacs-agent-submit' takes.")
-
-(defconst romacs-agent-submit-refusals
-  '((invalid -32602 "bad-params") (no-session -32010 "unknown-session") (closed -32012 "not-live")
-    (conflict -32019 "draft-conflict") (owner-unavailable -32603 "internal"))
-  "Each reason `romacs-agent-submit' refuses for, with the protocol's error
-code and kind that say it (doc/agent-protocol.org, Errors): the service
-answers a refusal so, and a remote chat reads the reason back.")
-
-(defun romacs-agent-submit-reason (kind)
-  "The refusal reason the protocol's error KIND says: `owner-unavailable'
-for a kind no reason has, as for a send that may not have been taken."
-  (or (car (cl-find kind romacs-agent-submit-refusals :key #'caddr :test #'equal)) 'owner-unavailable))
-
-(defvar romacs-agent--submit-drafts (make-hash-table :test #'equal)
-  "Every draft `romacs-agent--submit-draft' took in this run of the
-editor, by the id of the queue item it is (`romacs-agent--submit-item-id'):
-\(STATE SESSION-ID DIGEST . WAITING).  STATE is `command' for a slash
-command that ran (`romacs-agent-slash-command'), WAITING its answer;
-`pending' while it is
-admitted, WAITING the callbacks of its repeats; `queued' while its
-message waits (`romacs-agent--draft-gone' lets it go should it leave the
-queue unwritten); `written' once it is (`romacs-agent--draft-written').
-A refusal is not kept: it had no effect, so a retry is a fresh attempt.
-Nothing is let go otherwise: kept for the editor's run, not across a
-restart.")
-
-(defun romacs-agent-submit-answer (callback answer)
-  "Call CALLBACK with ANSWER from a timer: after its caller returns."
-  (run-at-time 0 nil callback answer))
-
-(defun romacs-agent-submit-refused (intent reason message)
-  "The answer refusing INTENT for REASON, MESSAGE saying why to its user."
-  (list :draft-id (plist-get intent :draft-id) :status 'refused :reason reason :message message))
-
-(defun romacs-agent--intent-invalid (intent)
-  "Why INTENT is not one `romacs-agent-submit' takes, or nil: its draft id
-a UUID, its kind known (`romacs-agent-submit-modes'), its text a string
-and its attachments paths, and something to send."
-  (let ((kind (plist-get intent :kind)) (text (plist-get intent :text))
-        (attachments (plist-get intent :attachments)))
-    (cond ((not (romacs-agent--uuid-p (plist-get intent :draft-id))) "A draft id is a UUID")
-          ((not (and kind (rassq kind romacs-agent-submit-modes))) (format "No such kind of send: %s" kind))
-          ((not (and (stringp text) (proper-list-p attachments) (cl-every #'stringp attachments)))
-           "A draft is text and the paths it attaches")
-          ((and (string-empty-p text) (null attachments)) "Nothing to send: write a message first"))))
-
-(defun romacs-agent--submit-digest (session-id intent)
-  "What INTENT to SESSION-ID sends, as a hash: its session, text and
-attachments.  Its draft id named with another is another draft
-\(`conflict'); with another kind, the same, its text gone already."
-  (secure-hash 'sha1 (encode-coding-string
-                      (let ((print-length nil) (print-level nil))
-                        (prin1-to-string (list session-id (plist-get intent :text) (plist-get intent :attachments))))
-                      'utf-8)))
-
-(defun romacs-agent--submit-conflict (intent)
-  "The answer refusing INTENT, whose draft id went before with other text."
-  (romacs-agent-submit-refused
-   intent 'conflict "This draft went before, as it was then; this send did not: send again to send it as it is now"))
-
-(defun romacs-agent--submit-item-id (scope draft-id)
-  "The id of the queue item DRAFT-ID becomes for SCOPE: the draft id for
-this editor's chats; for a service peer's, a name-based UUID of SCOPE and
-DRAFT-ID, as a queue is kept by session and item id: two peers naming
-one draft id are two messages."
-  (if (null scope) draft-id
-    (let ((hash (secure-hash 'sha1 (encode-coding-string (concat scope "\0" draft-id) 'utf-8))))
-      (format "%s-%s-5%s-%x%s-%s" (substring hash 0 8) (substring hash 8 12) (substring hash 13 16)
-              (logior 8 (logand (string-to-number (substring hash 16 17) 16) 3))
-              (substring hash 17 20) (substring hash 20 32)))))
-
-(defun romacs-agent--submit-placed (session item-id draft-id)
-  "The answer accepting DRAFT-ID as it is now: with :queued N while its
-message, ITEM-ID, waits in SESSION's queue (nil: none loaded), N its place."
-  (let ((place (and session (cl-position item-id (romacs-agent-queue session) :key #'romacs-agent-item-id :test #'equal))))
-    (append (list :draft-id draft-id :status 'accepted) (and place (list :queued (1+ place))))))
-
-(defun romacs-agent--draft-written (id)
-  "The message of item ID is written: so is the draft it is, if it is one."
-  (when-let* ((draft (and id (gethash id romacs-agent--submit-drafts))))
-    (setcar draft 'written)))
-
-(defun romacs-agent--draft-unsure (id)
-  "The message of item ID may not have gone, its line cut short: the
-draft it is, if it is one, is `unconfirmed', written for a retry, which
-goes no second time."
-  (when-let* ((draft (and id (gethash id romacs-agent--submit-drafts))))
-    (setcar draft 'unconfirmed)))
-
-(defun romacs-agent-submit-unconfirmed (intent)
-  "The answer to INTENT whose message may not have gone: neither accepted
-nor refused, its draft kept, and sent again under its id, not sent."
-  (list :draft-id (plist-get intent :draft-id) :status 'unconfirmed
-        :message "Unconfirmed: cut short as it was sent, it may not have gone; it goes no second time, so edit it to send it again"))
-
-(defun romacs-agent--draft-gone (item)
-  "ITEM left its queue unwritten: the draft it is, queued, goes with it.
-One being admitted is the admission's to keep or let go."
-  (when-let* ((id (romacs-agent-item-id item))
-              (draft (gethash id romacs-agent--submit-drafts))
-              ((eq (car draft) 'queued)))
-    (remhash id romacs-agent--submit-drafts)))
-
-(defun romacs-agent--draft-edited (session item)
-  "ITEM, waiting for SESSION, says what it says now: the draft it is, if
-it is one, is that draft now (`romacs-agent-queue-edit'), so a retry of
-its new text is answered again."
-  (when-let* ((draft (gethash (romacs-agent-item-id item) romacs-agent--submit-drafts)))
-    (setf (nth 2 draft) (romacs-agent--submit-digest
-                         (romacs-agent-id session) (list :text (romacs-agent-item-text item)
-                                                         :attachments (romacs-agent-item-images item))))))
-
-(defun romacs-agent--submit-run (session intent id)
-  "Do what INTENT asks of SESSION, its message the queue item ID: `send'
-and `steer' send now, into the turn under way; `queue' once it ends;
-`interrupt' puts its message first of what waits, then interrupts the
-turn under way, last, and only once its message is admitted, as nothing
-can fail after it.  Nil when that was done; else why not, its message
-back out of the queue unless it was written."
-  (let ((item nil))
-    (condition-case err
-        (let ((interrupt (and (eq (plist-get intent :kind) 'interrupt)
-                              (memq (romacs-agent-state session) '(starting running waiting-approval))
-                              t)))
-          (setq item (romacs-agent-item (plist-get intent :text) :images (plist-get intent :attachments)
-                                        :kind (if (or interrupt (eq (plist-get intent :kind) 'queue)) 'next 'now)
-                                        :user t :id id))
-          (romacs-agent--admit session item interrupt)
-          (when (and interrupt (memq item (romacs-agent-queue session)))
-            (romacs-agent-interrupt session))
-          nil)
-      ((error quit)
-       (unless (memq (car (gethash id romacs-agent--submit-drafts)) '(written unconfirmed))
-         (when item (condition-case nil (romacs-agent--dequeue session item) ((error quit) nil))))
-       (error-message-string err)))))
-
-(defun romacs-agent--submit-settled (session intent id draft failed)
-  "The answer to INTENT, admitted to SESSION as DRAFT, the queue item ID,
-from what is so now, the one way an admission ends: accepted when its
-message is written, or waits in the queue (with its place); unconfirmed
-when its line was cut short (`romacs-agent--sent'); else refused, nothing
-done, DRAFT let go, FAILED saying why."
-  (let ((draft-id (plist-get intent :draft-id)))
-    (cond ((eq (car draft) 'written) (romacs-agent--submit-placed session id draft-id))
-          ((eq (car draft) 'unconfirmed) (romacs-agent-submit-unconfirmed intent))
-          ((cl-find id (romacs-agent-queue session) :key #'romacs-agent-item-id :test #'equal)
-           (setcar draft 'queued)
-           (romacs-agent--submit-placed session id draft-id))
-          (t (when (eq (gethash id romacs-agent--submit-drafts) draft) (remhash id romacs-agent--submit-drafts))
-             (romacs-agent-submit-refused intent 'owner-unavailable
-                                          (or failed "Taken out of its queue as it was admitted: not sent"))))))
-
-(defun romacs-agent--submit-admit (scope session intent digest answer)
-  "Admit INTENT, from SCOPE, to SESSION: one critical section with one
-exit.  Its draft is `pending' from its first step; whatever ends it, a
-signal or a quit included, its answer comes from what is so then
-\(`romacs-agent--submit-settled'), given to ANSWER and to each repeat
-waiting on it, once.  Observers are held while it runs, and after, until
-the outermost admission's answers have gone out (`romacs-agent--held')."
-  (let* ((id (romacs-agent--submit-item-id scope (plist-get intent :draft-id)))
-         (draft (list 'pending (romacs-agent-id session) digest))
-         (failed "The admission was cut short: not sent"))
-    (unless romacs-agent--held (setq romacs-agent--held (list nil nil nil nil)))
-    (unwind-protect
-        (let ((romacs-agent--admitting (1+ romacs-agent--admitting)))
-          (puthash id draft romacs-agent--submit-drafts)
-          (setq failed (romacs-agent--submit-run session intent id)))
-      (let ((inhibit-quit t))
-        (let ((settled (romacs-agent--submit-settled session intent id draft failed))
-              (waiting (reverse (cdddr draft))))
-          (setcdr (cddr draft) nil)
-          (funcall answer settled)
-          (dolist (each waiting) (push (cons each (copy-sequence settled)) (nth 2 romacs-agent--held)))
-          (cl-pushnew session (car romacs-agent--held))
-          (when (zerop romacs-agent--admitting) (romacs-agent--release-later)))))))
-
-(defun romacs-agent--submit-known (draft intent session-id id digest)
-  "What to do with INTENT for SESSION-ID, its item ID and DIGEST, whose
-draft this editor has, DRAFT (`romacs-agent--submit-drafts'): a step of
-`romacs-agent--submit-step'.  Another session's or other text is a
-`conflict'; one being admitted, waited on; one cut short as it was sent,
-unconfirmed again; else accepted again, nothing sent."
-  (cond ((not (and (equal (nth 1 draft) session-id) (equal (nth 2 draft) digest)))
-         (cons 'answer (romacs-agent--submit-conflict intent)))
-        ((eq (car draft) 'pending) (cons 'wait draft))
-        ((eq (car draft) 'unconfirmed) (cons 'answer (romacs-agent-submit-unconfirmed intent)))
-        ;; A slash command ran: its answer again, nothing run twice.
-        ((eq (car draft) 'command) (cons 'answer (nth 3 draft)))
-        (t (cons 'answer (romacs-agent--submit-placed (romacs-agent-loaded session-id) id
-                                                      (plist-get intent :draft-id))))))
-
-(defun romacs-agent--submit-session (session-id intent)
-  "The session SESSION-ID names, loaded if it must be, as (session .
-SESSION); or (answer . REFUSAL) when there is none or it cannot be
-found.  A quit goes on."
-  (condition-case err
-      (if-let* ((session (and (stringp session-id) (romacs-agent-get session-id))))
-          (cons 'session session)
-        (cons 'answer (romacs-agent-submit-refused intent 'no-session (format "No session %s" session-id))))
-    (error (cons 'answer (romacs-agent-submit-refused intent 'owner-unavailable (error-message-string err))))))
-
-(defvar romacs-agent-slash-commands nil
-  "The slash commands a user's draft can be, whatever the session's
-harness: an alist of NAME (a string, without its slash) to (HANDLER
-DOC).  HANDLER is called with the session and the text after the name,
-trimmed, and returns what to tell the user, or signals a `user-error'
-the draft is refused with.  Defined by `romacs-agent-define-slash-command'.")
-
-(defun romacs-agent-define-slash-command (name doc handler)
-  "Make /NAME a slash command of every session (`romacs-agent-slash-commands'):
-DOC says what it does, HANDLER runs it."
-  (setf (alist-get name romacs-agent-slash-commands nil nil #'equal) (list handler doc)))
-
-(defun romacs-agent-slash-command (text)
-  "The slash command TEXT, a draft, is, as (NAME HANDLER . ARGS), or nil:
-a defined name after its slash, then nothing or a space.  Any other text
-starting with a slash (a path, a harness's own command) is a message."
-  (when (string-match "\\`/\\([[:alnum:]-]+\\)\\(?:[[:space:]]+\\(\\(?:.\\|\n\\)*\\)\\)?\\'" text)
-    (when-let* ((name (match-string 1 text))
-                (entry (alist-get name romacs-agent-slash-commands nil nil #'equal)))
-      (cons name (cons (car entry) (string-trim (or (match-string 2 text) "")))))))
-
-(defun romacs-agent--submit-slash (session intent command)
-  "Run COMMAND (`romacs-agent-slash-command') of INTENT's draft for
-SESSION, in place of sending it: the answer accepts the draft, saying
-what was done, or refuses it with the command's error."
-  (pcase-let ((`(,name ,handler . ,args) command))
-    (condition-case err
-        (let ((said (funcall handler session args)))
-          (append (list :draft-id (plist-get intent :draft-id) :status 'accepted :command name)
-                  (and (stringp said) (list :message said))))
-      (user-error (romacs-agent-submit-refused intent 'invalid (error-message-string err))))))
-
-(defun romacs-agent--submit-step (scope session-id intent)
-  "What to do with INTENT, from SCOPE, to the session SESSION-ID names:
-\(answer . ANSWER), answer it; (wait . DRAFT), wait for the answer of
-DRAFT, being admitted; `again', look again, as loading its session took
-its id meanwhile; or (admit SESSION DIGEST), admit it
-\(`romacs-agent--submit-admit').  An ended harness is `closed'."
-  (let* ((invalid (romacs-agent--intent-invalid intent))
-         (id (and (not invalid) (romacs-agent--submit-item-id scope (plist-get intent :draft-id))))
-         (digest (and id (romacs-agent--submit-digest session-id intent)))
-         (draft (and id (gethash id romacs-agent--submit-drafts))))
-    (cond (invalid (cons 'answer (romacs-agent-submit-refused intent 'invalid invalid)))
-          (draft (romacs-agent--submit-known draft intent session-id id digest))
-          (t (pcase (romacs-agent--submit-session session-id intent)
-               (`(answer . ,refused) (cons 'answer refused))
-               (`(session . ,session)
-                (cond ((gethash id romacs-agent--submit-drafts) 'again)
-                      ;; A slash command runs, whatever the harness's state;
-                      ;; accepted, its draft is known as any other's is.
-                      ((when-let* ((command (romacs-agent-slash-command (string-trim (plist-get intent :text)))))
-                         (let ((answer (if (plist-get intent :attachments)
-                                           (romacs-agent-submit-refused intent 'invalid
-                                                                        (format "/%s takes no attachments" (car command)))
-                                         (romacs-agent--submit-slash session intent command))))
-                           (when (eq (plist-get answer :status) 'accepted)
-                             (puthash id (list 'command (romacs-agent-id session) digest answer) romacs-agent--submit-drafts))
-                           (cons 'answer answer))))
-                      ((romacs-agent--ended-p session)
-                       (cons 'answer (romacs-agent-submit-refused intent 'closed (romacs-agent--ended-text session))))
-                      (t (list 'admit session digest)))))))))
-
-(defun romacs-agent--submit-draft (scope session-id intent callback)
-  "Submit INTENT, a user's draft, to the session SESSION-ID names, for
-SCOPE: the service peer that sent it, nil for this editor's chats.
-Return at once; CALLBACK is called once, after, with the answer, as
-`romacs-agent-submit' says, whatever ends this, a quit included.  Every
-draft comes this way, and is known by its item id for the editor's run
-\(`romacs-agent--submit-drafts'): one being admitted makes a repeat wait
-for its answer; one queued or written gets its answer again, nothing
-sent (unconfirmed, one cut short as it was sent); one named for another
-session or with other text, `conflict'.  Its session is found, loaded
-if it must be, before it is admitted (`romacs-agent--submit-admit'); one
-whose harness ended (`romacs-agent--ended-p') is `closed', nothing done
-\(`romacs-agent--submit-step')."
-  (let ((answered nil))
-    (cl-flet ((answer (result)
-                (let ((inhibit-quit t))
-                  (unless answered
-                    (setq answered t)
-                    ;; Held, it goes out with the answers held, before their observers.
-                    (if romacs-agent--held
-                        (push (cons callback result) (nth 2 romacs-agent--held))
-                      (romacs-agent-submit-answer callback result))))))
-      (unwind-protect
-          (pcase (romacs-agent--submit-step scope session-id intent)
-            (`(answer . ,result) (answer result))
-            (`(wait . ,draft)
-             (let ((inhibit-quit t))
-               (setcdr (cddr draft) (cons callback (cdddr draft)))
-               (setq answered t)))
-            ('again
-             (setq answered t)
-             (romacs-agent--submit-draft scope session-id intent callback))
-            (`(admit ,session ,digest) (romacs-agent--submit-admit scope session intent digest #'answer)))
-        (unless answered
-          (answer (romacs-agent-submit-refused intent 'owner-unavailable "The submit was cut short: not sent"))))))
-  nil)
-
-(defun romacs-agent-submit (session-id intent callback)
-  "Submit INTENT, a user's draft, to the session SESSION-ID names, and
-return at once.  INTENT is (:draft-id ID :kind KIND :text TEXT
-:attachments FILES): ID a UUID, which the message is named by in its
-session's queue and records; KIND one of `send', `steer', `queue' or
-`interrupt' (`romacs-agent--submit-run'); FILES, images sent with TEXT;
-TEXT or FILES something to send.  CALLBACK is called once, after this
-returns, with the answer, (:draft-id ID :status STATUS ...): STATUS
-`accepted', with :queued N while it waits, N its place in the queue; or
-`refused', with :reason and :message, and nothing done.  A reason is
-`invalid', `no-session', `closed' (its harness ended: resume it),
-`conflict' (ID was sent before with other text: this text needs an id
-of its own) or `owner-unavailable'; `busy' is kept for an owner that
-refuses for now.  An id accepted before gets its answer again, nothing
-sent; one still being admitted, its answer once it has one.  This holds
-while this editor runs: its answers are not kept across a restart.
-STATUS is `unconfirmed', neither, its draft kept, when its line was cut
-short by a quit as it was written (`romacs-agent--sent'): it goes no
-second time.  A remote chat's source answers it as well when its
-service's answer is not known (`romacs-agent-remote--unconfirmed')."
-  (romacs-agent--submit-draft nil session-id intent callback))
 
 (defun romacs-agent--enqueue-first (session item &optional done)
   "Put ITEM ahead of what waits for SESSION's harness; DONE as

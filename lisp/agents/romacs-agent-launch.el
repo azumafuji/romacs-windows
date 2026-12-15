@@ -26,8 +26,6 @@
 (require 'romacs-agent-selection)
 
 (defvar romacs-agent--parent-reply-line)
-(declare-function romacs-agent--check-message-run "romacs-agent-queue" (session attached))
-(declare-function romacs-agent--sent "romacs-agent-queue" (write))
 (declare-function romacs-agent-tools--wakes-p "romacs-agent-wake")
 
 ;;; Prompt delivery and per-turn harnesses

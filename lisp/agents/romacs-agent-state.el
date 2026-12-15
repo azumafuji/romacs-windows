@@ -26,7 +26,6 @@
 (declare-function romacs-agent--note-room "romacs-agent-pools" (session event))
 (declare-function romacs-agent-index-session "romacs-agent-index" (id))
 (declare-function romacs-agent-load-session "romacs-agent-fold" (id))
-(declare-function romacs-agent-mark "romacs-agent-fold" (id kind on))
 (declare-function romacs-agent-room-of "romacs-agent-pools" (provider))
 (declare-function romacs-agent-sign-in-holds "romacs-agent-pools" (instance stamp))
 (declare-function romacs-agent-sign-in-refuse "romacs-agent-pools" (instance stamp reason))

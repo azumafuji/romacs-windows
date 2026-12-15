@@ -328,7 +328,6 @@ lost its conversation on rehome, or has a `renew' note with a null id."
              (current-id (or (and manifest (romacs-agent--value (gethash "harnessSession" manifest)))
                              (romacs-agent-harness-session session))))
         (when (and (not start) harness (stringp current-id) (not (string-empty-p current-id)))
-          (require 'romacs-agent-kept)
           (unless (or (cl-some (lambda (n) (eq (gethash "lost" n) t))
                                (romacs-agent--journal-notes session "cwd"))
                       (cl-some (lambda (n)

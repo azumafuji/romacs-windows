@@ -17,7 +17,7 @@
 (declare-function romacs-agent-tools--moving-p "romacs-agent-reap" (session))
 (declare-function romacs-agent-watch-active-p "romacs-agent-watch" (session))
 (declare-function romacs-agent-ui--workers-live-p "romacs-agent-ui" (session))
-(declare-function romacs-agent-settle "romacs-agent" (session &optional undo))
+(declare-function romacs-agent-settle "romacs-agent-queue" (session &optional undo))
 (declare-function romacs-agent-log-settle-recorded "romacs-agent-log" (id &optional undo))
 
 (defvar romacs-agent-settle--grants (make-hash-table :test #'eq :weakness 'key)

@@ -35,6 +35,7 @@
 (require 'romacs-agent-providers)
 (require 'romacs-agent-transport)
 (require 'romacs-agent-journal)
+(require 'romacs-agent-events)
 (require 'romacs-agent-relay)
 (require 'romacs-agent-state)
 (require 'romacs-agent-attach)
@@ -42,17 +43,9 @@
 (require 'romacs-agent-launch)
 (function-put 'romacs-agent-stopped 'compiler-macro nil)
 
-(defvar romacs-agent--quiet)
 (declare-function romacs-agent-show "romacs-agent-log")
-(declare-function romacs-agent-pool "romacs-agent-pools" (harness))
-(declare-function romacs-agent-pool-pick "romacs-agent-pools" (harness &optional except))
 (declare-function romacs-agent-machines-start "romacs-agent-remote" ())
 (declare-function romacs-agent-index-session "romacs-agent-index" (id))
-(declare-function romacs-agent--admit "romacs-agent-queue" (session item &optional first keep))
-(declare-function romacs-agent--dequeue "romacs-agent-queue" (session item &optional skip-unkeep))
-(declare-function romacs-agent--load "romacs-agent-kept" (dir))
-(declare-function romacs-agent--unloaded-p "romacs-agent-fold" (dir &optional listed marked live))
-(declare-function romacs-agent-restore-soon "romacs-agent-fold" ())
 (declare-function romacs-agent-ui--batch "romacs-agent-ui" ())
 (declare-function romacs-agent-watch-stop "romacs-agent-watch" (session))
 
@@ -199,20 +192,6 @@ its row too; its views follow."
     (romacs-agent--update-manifest session #'romacs-agent-ui--batch)
     (romacs-agent--changed session)
     (romacs-agent-ui--batch)))
-
-(defun romacs-agent-settle (session &optional undo)
-  "Settle SESSION until explicitly brought back, or bring it back with UNDO.
-Settled, it no longer goes on from a usage limit: that message goes."
-  (romacs-agent--keep-settlement session undo)
-  (unless undo
-    (dolist (item (cl-remove romacs-agent--limit-continue (romacs-agent-queue session)
-                             :key #'romacs-agent-item-own :test-not #'equal))
-      (romacs-agent--dequeue session item)))
-  (when (and (not undo) (not (eq (plist-get (romacs-agent-pending-selection session) :state) 'resuming)))
-    (romacs-agent--cancel-select session)
-    (setf (romacs-agent-pending-selection session) nil))
-  ;; Its views follow, as they follow its events.
-  (romacs-agent--raise session (list :type 'settled)))
 
 (defun romacs-agent-settle-recorded (id &optional undo)
   "Settle the thread ID without loading it, or bring it back with UNDO.
@@ -434,35 +413,6 @@ own: the task's parent merges the task's.  Return the new session."
                       ;; Journaled before its supervisor's first record, which follows on from it.
                       (lambda (fork) (romacs-agent--note fork (romacs-agent--fork-note session 0)))))
 
-(defun romacs-agent-send (session text &optional delivered valid images messages user)
-  "Send TEXT to SESSION's harness as the user's next message, then call
-DELIVERED, when given: at once when it may go (`romacs-agent--may-write-p'),
-into the turn under way when its harness takes that, else once it may.
-VALID, when given, is asked as it goes: nil drops it.  IMAGES are the
-files the user attached to it.  MESSAGES: it comes from other sessions
-\(`romacs-agent--input').  USER: its user wrote it, theirs to change
-while it waits.  `user-error' when its harness ended: resume it."
-  (romacs-agent--admit session (romacs-agent-item text :images images :messages messages
-                                                  :delivered delivered :valid valid :user user)))
-
-(defun romacs-agent-interrupt (session)
-  "Interrupt SESSION's turn; queued messages stay.  A per-turn harness's
-run ends (its supervisor journals the exit): the next message continues
-its thread."
-  (let ((how (funcall (romacs-agent--harness-get session :interrupt) session))
-        (turn (and (memq (romacs-agent-state session) '(running waiting-approval))
-                   (romacs-agent-turns session))))
-    (pcase how
-      ;; The harness alone: the supervisor goes on to journal its exit.
-      ('signal (when-let* (((process-live-p (romacs-agent-connection session)))
-                           (pid (romacs-agent-harness-pid session)))
-                 (signal-process pid 'TERM)))
-      ('nil (user-error "Session %s has no turn to interrupt yet" (romacs-agent-title session)))
-      (_ (prog1 (romacs-agent--line session how)
-           (when (and turn (memq (romacs-agent-state session) '(running waiting-approval))
-                      (eql (romacs-agent-turns session) turn))
-             (romacs-agent--apply-driver-state session (list :stopping-turn turn))))))))
-
 (defun romacs-agent-respond (session request-id allow &optional message by)
   "Answer SESSION's approval REQUEST-ID: ALLOW, as a driver's :respond
 takes it, allows (t, or a plist of :answers or :always), else it is denied
@@ -606,12 +556,14 @@ Pending work, a new message or a failed turn keeps it open. Recoverable from the
            (run-at-time 0 nil (lambda () (when (memq peer romacs-mcp--peers) (romacs-mcp--close peer))))))))
    (romacs-mcp--object)))
 
-(provide 'romacs-agent)
-
 (require 'romacs-agent-queue)
+(require 'romacs-agent-submit)
 (require 'romacs-agent-pools)
 (require 'romacs-agent-kept)
 (require 'romacs-agent-fold)
+
+(provide 'romacs-agent)
+
 ;; The harnesses Romacs runs.
 (require 'romacs-agent-claude)
 (require 'romacs-agent-codex)
@@ -620,6 +572,4 @@ Pending work, a new message or a failed turn keeps it open. Recoverable from the
 (require 'romacs-agent-tools)
 (require 'romacs-agent-limits-view)
 (require 'romacs-agent-watch)
-(require 'romacs-agent-store)
-(require 'romacs-agent-events)
 ;;; romacs-agent.el ends here

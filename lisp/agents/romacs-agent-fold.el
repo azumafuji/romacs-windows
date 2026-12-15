@@ -11,7 +11,6 @@
 (require 'cl-lib)
 (require 'json)
 (require 'seq)
-(require 'romacs-agent)
 (require 'romacs-agent-kept)
 (require 'romacs-agent-queue)
 (require 'romacs-agent-events)
@@ -36,11 +35,6 @@ HARNESSES names the drivers the worker will use to decode records."
 (defvar romacs-agent-restored-hook nil
   "Run after `romacs-agent-restore' has loaded every recorded session.")
 
-(defvar romacs-agent-loaded-functions nil
-  "Functions called with each session a server loads and its manifest (a
-hash table), once it is known: what is kept there besides the session's
-own fields is taken back.")
-
 (defvar romacs-agent--restored nil
   "The session table (`romacs-agent--sessions') the recorded sessions were
 restored into (`romacs-agent-restore'), once: another table, as a test
@@ -57,19 +51,6 @@ is asked for (`romacs-agent-get').")
 of (KIND . FUNCTION), FUNCTION of a session's directory and its manifest
 \(a table) saying whether KIND waits on it (a watch kept, a resume due).
 The code that makes or ends one updates its mark (`romacs-agent-mark').")
-
-;; What waits on a session is marked in one directory, a file a mark, so
-;; a start knows which to load by listing it: never a session's own
-;; directory, however many sessions are recorded.
-
-(defun romacs-agent-mark (id kind on)
-  "Mark that KIND waits on the session ID names, ON, or no longer."
-  (let ((file (expand-file-name (format "%s.%s" id kind) (romacs-agent--marks-dir))))
-    (if on
-        (unless (file-exists-p file)
-          (make-directory (file-name-directory file) t)
-          (write-region "" nil file nil 'silent))
-      (when (file-exists-p file) (delete-file file)))))
 
 (defun romacs-agent--marked ()
   "The ids of the sessions something waits on, as a table, from one
@@ -328,6 +309,42 @@ asked of one at a time, never every row."
          (live (romacs-agent--live-ids (mapcar #'file-name-nondirectory dirs)))
          (load (seq-remove (lambda (dir) (romacs-agent--unloaded-p dir listed marked live)) dirs)))
     load))
+
+(defvar romacs-agent-tools--held)
+
+(defun romacs-agent--holds-p (session)
+  "Whether SESSION holds anything only memory has: a connection, a chat,
+work queued or dispatched, an approval asked, a renewal, a start or a
+switch under way, state not yet kept, or an attach or relaunch going."
+  (or (process-live-p (romacs-agent-connection session))
+      (buffer-live-p (romacs-agent-buffer session))
+      (memq (romacs-agent-state session) '(starting running))
+      (romacs-agent-queue session) (romacs-agent-dispatch session)
+      (> (hash-table-count (romacs-agent-approvals session)) 0)
+      (romacs-agent-renewing session) (romacs-agent-startup-pending session)
+      (eq (plist-get (romacs-agent-pending-selection session) :state) 'armed)
+      (gethash session romacs-agent--reattaching) (gethash session romacs-agent--attempts)
+      (gethash session romacs-agent--relaunching)
+      (and (boundp 'romacs-agent-tools--held) (gethash session romacs-agent-tools--held))
+      (romacs-agent--replay-copy-p session)))
+
+(defun romacs-agent-unload-idle ()
+  "Unload every loaded session a start would leave unloaded
+\(`romacs-agent--to-load') that holds nothing only memory has
+\(`romacs-agent--holds-p'): it is known by its row again, and loads
+when next asked for.  Return how many were unloaded."
+  (interactive)
+  (let* ((idle (seq-remove #'romacs-agent--holds-p (hash-table-values romacs-agent--sessions)))
+         (load (make-hash-table :test #'equal)))
+    (dolist (dir (romacs-agent--to-load (mapcar #'romacs-agent-dir idle)))
+      (puthash dir t load))
+    (let ((gone (seq-remove (lambda (session) (gethash (romacs-agent-dir session) load)) idle)))
+      (dolist (session gone)
+        (romacs-agent--unpublish session)
+        (remhash (romacs-agent-id session) romacs-agent--summaries))
+      (when (called-interactively-p 'interactive)
+        (message "Unloaded %d idle sessions, %d loaded" (length gone) (hash-table-count romacs-agent--sessions)))
+      (length gone))))
 
 ;; A quiet session whose supervisor runs is left a row; what its supervisor
 ;; writes meanwhile (a message come in, a task's end, an ask) is seen in its

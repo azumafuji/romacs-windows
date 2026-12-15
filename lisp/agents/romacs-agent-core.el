@@ -528,6 +528,19 @@ ends wait to go to its parent till they are all there, in order."
     "List up to COUNT obligation mark names in DIR, or all if COUNT is nil."
     (directory-files dir nil "\\`[0-9a-f]" count count)))
 
+;; What waits on a session is marked in one directory, a file a mark, so
+;; a start knows which to load by listing it: never a session's own
+;; directory, however many sessions are recorded.
+
+(defun romacs-agent-mark (id kind on)
+  "Mark that KIND waits on the session ID names, ON, or no longer."
+  (let ((file (expand-file-name (format "%s.%s" id kind) (romacs-agent--marks-dir))))
+    (if on
+        (unless (file-exists-p file)
+          (make-directory (file-name-directory file) t)
+          (write-region "" nil file nil 'silent))
+      (when (file-exists-p file) (delete-file file)))))
+
 (defun romacs-agent--short (id) (substring id 0 (min 8 (length id))))
 
 (defun romacs-agent--key (id)
