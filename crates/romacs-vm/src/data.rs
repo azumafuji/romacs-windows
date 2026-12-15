@@ -3,7 +3,9 @@
 //! indexed by characters rather than bytes. No global mutator or table.
 use super::{Closure, Form, Result, Value, Vm, annotations, bytes, char_table, coordinates, frame, hash, obarray, threaded, window};
 pub(crate) use crate::bool_vector::BoolVector;
+use crate::frozen::Regions;
 pub(crate) use crate::numbers::bignum_ops::Bignum;
+use crate::table::Table;
 #[cfg(test)]
 mod string_cursor_tests;
 mod arrays;
@@ -510,19 +512,49 @@ impl Vm {
         }
         Ok(index)
     }
+    #[inline]
+    pub(crate) fn private_cons(&self, v: Value) -> Option<(Value, Value)> {
+        self.conses.private_cons(v)
+    }
+    #[inline]
+    pub(crate) fn cons_pair(&self, v: Value) -> Result<(Value, Value)> {
+        self.conses.with_regions(&self.regions).pair(v)
+    }
+    #[inline]
+    pub(crate) fn cons_pair_if(&self, v: Value) -> Option<(Value, Value)> {
+        self.conses.with_regions(&self.regions).pair_if(v)
+    }
+}
+
+/// Both sources of Lisp conses, readable while the object table is borrowed.
+#[derive(Clone, Copy)]
+pub(crate) struct Conses<'a> {
+    private: &'a Table<(Value, Value)>,
+    regions: &'a Regions,
+}
+
+impl Table<(Value, Value)> {
+    #[inline]
+    pub(crate) fn with_regions<'a>(&'a self, regions: &'a Regions) -> Conses<'a> {
+        Conses { private: self, regions }
+    }
+
     /// V's car and cdr when it is a cons of this VM's own table, read in
     /// place: the case a list walk meets, kept small enough to inline
     /// into it. None for anything else, which `cons_pair` reads.
     /// An image or frozen index (bit 60) is past the table, as is any stale one.
     #[inline]
-    pub(crate) fn private_cons(&self, v: Value) -> Option<(Value, Value)> {
+    fn private_cons(&self, v: Value) -> Option<(Value, Value)> {
         // A contiguous table cannot reach an image index, even at Vec's size limit.
         const { assert!(isize::MAX.cast_unsigned() / size_of::<(Value, Value)>() < crate::frozen::IMAGE); }
-        v.index_if(3).and_then(|index| self.conses.get(index)).copied()
+        v.index_if(3).and_then(|index| self.get(index)).copied()
     }
+}
+
+impl Conses<'_> {
     #[inline]
-    pub(crate) fn cons_pair(&self, v: Value) -> Result<(Value, Value)> {
-        match self.private_cons(v) {
+    fn pair(self, v: Value) -> Result<(Value, Value)> {
+        match self.private.private_cons(v) {
             Some(pair) => Ok(pair),
             None => self.cons_pair_past_table(v),
         }
@@ -530,15 +562,15 @@ impl Vm {
     /// `cons_pair`, where anything but a cons is no error: a walk to a
     /// list's end builds no refusal (a `Result`'s error is a String).
     #[inline]
-    pub(crate) fn cons_pair_if(&self, v: Value) -> Option<(Value, Value)> {
+    pub(crate) fn pair_if(self, v: Value) -> Option<(Value, Value)> {
         if !v.tag_is(3) { return None; }
-        self.cons_pair(v).ok()
+        self.pair(v).ok()
     }
     /// `cons_pair` of anything but a private cons: a frozen cons,
     /// or the refusal.
     #[cold]
     #[inline(never)]
-    fn cons_pair_past_table(&self, v: Value) -> Result<(Value, Value)> {
+    fn cons_pair_past_table(self, v: Value) -> Result<(Value, Value)> {
         let index = v.index(3)?;
         if index & crate::frozen::IMAGE != 0 {
             self.regions.cons_pair(index)
@@ -546,6 +578,9 @@ impl Vm {
             Err("invalid private cons".into())
         }
     }
+}
+
+impl Vm {
     /// V is not a private heap object: a reference into a frozen region
     /// (`frozen.rs`). Such a value is never traced, moved or written.
     #[inline]

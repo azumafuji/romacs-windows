@@ -145,7 +145,7 @@ impl Vm {
         if a != b {
             let members = self.swap_members(a, b, &[]);
             trade_texts(&mut self.objects, a, b);
-            self.treesit_swapped((a, current), (b, other));
+            self.objects.treesit_swapped((a, current), (b, other), self.conses.with_regions(&self.regions));
             self.retarget_referrers(members, [current, other], &[], &mut []);
         }
         self.finish_swap([current, other], SwapWindows::Both).map_err(Fault::Error)
@@ -180,7 +180,7 @@ impl Vm {
         self.retarget_referrers(members, [primary, dormant], &incoming, &mut outgoing);
         let rebound = self.rebind_indirect_buffers(a, &indirect, incoming);
         // Parsers must see the restored narrowing, even on a partial rebind.
-        self.treesit_swapped((a, primary), (b, dormant));
+        self.objects.treesit_swapped((a, primary), (b, dormant), self.conses.with_regions(&self.regions));
         rebound?;
         self.finish_swap([primary, dormant], SwapWindows::Terminal(&indirect))?;
         Ok(outgoing)
