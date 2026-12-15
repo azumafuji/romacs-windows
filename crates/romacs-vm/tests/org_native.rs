@@ -354,3 +354,43 @@ fn org_mid_scan_quit_from_background_thread() {
     );
     assert_eq!(recover, "4000");
 }
+
+#[test]
+fn org_r2_nested_links_inline_src_call_and_heading_nav_next() {
+    use std::fmt::Write as _;
+    let mut vm = Vm::new();
+    let mut src_blocks = String::from("* H1\n");
+    for _ in 0..2000 {
+        let _ = writeln!(src_blocks, "#+begin_src txt\nx\n#+end_src");
+    }
+    let h2_pos = src_blocks.len() + 1;
+    src_blocks.push_str("* H2\n");
+    let code = format!(
+        r#"(progn
+             ;; ORG-05: 100 nested bracket links must not overflow stack or parse link-in-link.
+             (set-buffer (get-buffer-create " *org-nested-links*"))
+             (erase-buffer)
+             (let ((i 0)) (while (< i 100) (insert "[[x][") (setq i (1+ i))))
+             (insert "z")
+             (let ((i 0)) (while (< i 100) (insert "]]") (setq i (1+ i))))
+             (insert "\n")
+             (let* ((tree (romacs-org--parse-region (point-min) (point-max) 'object nil))
+                    (para (car (cdr (cdr (car (cdr (cdr tree)))))))
+                    (lnk (car (cdr (cdr para))))
+                    (kid (car (cdr (cdr lnk)))))
+               ;; ORG-04a: linear src_! and call_! spam.
+               (set-buffer (get-buffer-create " *org-src-call-spam*"))
+               (erase-buffer)
+               (let ((i 0)) (while (< i 2000) (insert "src_!call_!") (setq i (1+ i))))
+               (insert "\n")
+               (let ((inhibit-modification-hooks t) (buffer-undo-list t))
+                 (romacs-org--fontify-region (point-min) (point-max) nil))
+               ;; ORG-04b: heading-nav 'next skips intervening blocks in O(log N).
+               (set-buffer (get-buffer-create " *org-nav-blocks*"))
+               (erase-buffer)
+               (insert {src_blocks:?})
+               (let ((nxt (romacs-org--heading-nav 'next 1)))
+                 (list (car tree) (car lnk) (stringp kid) (= nxt {h2_pos})))))"#
+    );
+    assert_eq!(eval(&mut vm, &code), "(org-data link t t)");
+}

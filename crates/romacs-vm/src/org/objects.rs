@@ -104,7 +104,19 @@ pub(crate) fn parse_objects_polled(
     cfg: &Config,
     poll: &mut OrgPoll<'_>,
 ) -> Result<Vec<Object>, OrgInterrupted> {
-    let mut st = ObjState::new(bytes, base, cfg, poll);
+    parse_objects_in_polled(bytes, base, cfg, false, poll)
+}
+
+/// Parse Org inline objects in `bytes`; when `in_link` is true, exclude links,
+/// radio targets, and line breaks per GNU `org-element-object-restrictions`.
+pub(crate) fn parse_objects_in_polled(
+    bytes: &[u8],
+    base: usize,
+    cfg: &Config,
+    in_link: bool,
+    poll: &mut OrgPoll<'_>,
+) -> Result<Vec<Object>, OrgInterrupted> {
+    let mut st = ObjState::new(bytes, base, cfg, in_link, poll);
     let mut out = Vec::new();
     let mut i = 0usize;
     while i < bytes.len() {
@@ -157,33 +169,41 @@ const FAIL_EXPORT: usize = 2;
 const FAIL_MACRO: usize = 3;
 const FAIL_DOUBLE_DOLLAR: usize = 4;
 const FAIL_RBRACK: usize = 5;
+const FAIL_DOUBLE_RBRACK: usize = 6;
 
 struct ObjState<'a, 'p, 's> {
     bytes: &'a [u8],
     base: usize,
     cfg: &'a Config,
+    in_link: bool,
     poll: &'p mut OrgPoll<'s>,
     /// Per-closer failed search watermarks: once searching from `p` fails, any `>= p` fails in O(1).
-    fail_marks: [usize; 6],
+    fail_marks: [usize; 7],
     /// Per emphasis kind: `(dead_from, first_nl_in_dead, dead_to)` with no valid closer.
     emph_dead: [(usize, usize, usize); 6],
     /// Per timestamp delimiter (`0` inactive `]`, `1` active `>`): end of line known to lack closer.
     ts_dead: [usize; 2],
+    /// Positions before which no `src_` or `call_` opener can reach `[`/`{` or `[`/`(`.
+    src_no_delim_before: usize,
+    call_no_delim_before: usize,
     brackets: Option<Vec<u32>>,
     braces: Option<Vec<u32>>,
     parens: Option<Vec<u32>>,
 }
 
 impl<'a, 'p, 's> ObjState<'a, 'p, 's> {
-    fn new(bytes: &'a [u8], base: usize, cfg: &'a Config, poll: &'p mut OrgPoll<'s>) -> Self {
+    fn new(bytes: &'a [u8], base: usize, cfg: &'a Config, in_link: bool, poll: &'p mut OrgPoll<'s>) -> Self {
         Self {
             bytes,
             base,
             cfg,
+            in_link,
             poll,
-            fail_marks: [usize::MAX; 6],
+            fail_marks: [usize::MAX; 7],
             emph_dead: [(usize::MAX, usize::MAX, 0); 6],
             ts_dead: [0; 2],
+            src_no_delim_before: 0,
+            call_no_delim_before: 0,
             brackets: None,
             braces: None,
             parens: None,
@@ -227,14 +247,14 @@ impl<'a, 'p, 's> ObjState<'a, 'p, 's> {
             }
             b'^' => self.try_sub_or_superscript(i, true),
             b'[' => self.try_bracket_object(i),
-            b'<' => Ok(self.try_angle_object(i)),
+            b'<' if !self.in_link => Ok(self.try_angle_object(i)),
             b'\\' => self.try_backslash_object(i),
             b'@' => self.try_export_snippet(i),
             b'{' => Ok(self.try_macro(i)),
             b'$' => self.try_dollar_latex(i),
             b's' if self.bytes[i..].starts_with(b"src_") => self.try_inline_src(i),
             b'c' if self.bytes[i..].starts_with(b"call_") => self.try_inline_babel(i),
-            b':' => try_plain_link(self.bytes, i, self.base, self.cfg, self.poll),
+            b':' if !self.in_link => try_plain_link(self.bytes, i, self.base, self.cfg, self.poll),
             _ => Ok(None),
         }
     }
@@ -289,6 +309,9 @@ impl<'a, 'p, 's> ObjState<'a, 'p, 's> {
     }
 
     fn try_bracket_object(&mut self, i: usize) -> Result<Option<(Object, usize)>, OrgInterrupted> {
+        if self.in_link {
+            return Ok(try_statistics_cookie(self.bytes, i, self.base));
+        }
         let rest = &self.bytes[i..];
         if rest.starts_with(b"[[") {
             return self.try_bracket_link(i);
@@ -334,15 +357,13 @@ impl<'a, 'p, 's> ObjState<'a, 'p, 's> {
             let kind = ObjectKind::Link { kind: LinkKind::Bracket, path, description: None };
             return Ok(Some((Object { kind, begin: self.base + i, end: self.base + p + 2 }, p + 2)));
         }
-        if self.bytes.get(p + 1) != Some(&b'[') {
+        if self.bytes.get(p + 1) != Some(&b'[') || p + 3 >= self.bytes.len() {
             return Ok(None);
         }
-        let Some(close) = self.match_bracket(p + 1)? else {
+        let Some(rel) = self.find_subslice_cached(p + 3, b"]]", FAIL_DOUBLE_RBRACK) else {
             return Ok(None);
         };
-        if self.bytes.get(close + 1) != Some(&b']') {
-            return Ok(None);
-        }
+        let close = p + 3 + rel;
         let kind = ObjectKind::Link {
             kind: LinkKind::Bracket,
             path,
@@ -500,7 +521,7 @@ impl<'a, 'p, 's> ObjState<'a, 'p, 's> {
             return Ok(None);
         };
         match next {
-            b'\\' => {
+            b'\\' if !self.in_link => {
                 let mut j = i + 2;
                 while j < self.bytes.len() && matches!(self.bytes[j], b' ' | b'\t') {
                     self.poll.tick()?;
@@ -608,7 +629,7 @@ impl<'a, 'p, 's> ObjState<'a, 'p, 's> {
     }
 
     fn try_inline_src(&mut self, i: usize) -> Result<Option<(Object, usize)>, OrgInterrupted> {
-        if i > 0 && self.bytes[i - 1].is_ascii_alphanumeric() {
+        if i < self.src_no_delim_before || (i > 0 && self.bytes[i - 1].is_ascii_alphanumeric()) {
             return Ok(None);
         }
         let mut cur = i + 4;
@@ -616,6 +637,10 @@ impl<'a, 'p, 's> ObjState<'a, 'p, 's> {
         while cur < self.bytes.len() && !matches!(self.bytes[cur], b'[' | b'{' | b' ' | b'\t' | b'\n') {
             self.poll.tick()?;
             cur += 1;
+        }
+        if !matches!(self.bytes.get(cur), Some(b'[' | b'{')) {
+            self.src_no_delim_before = cur;
+            return Ok(None);
         }
         if cur == lang_start {
             return Ok(None);
@@ -636,7 +661,7 @@ impl<'a, 'p, 's> ObjState<'a, 'p, 's> {
     }
 
     fn try_inline_babel(&mut self, i: usize) -> Result<Option<(Object, usize)>, OrgInterrupted> {
-        if i > 0 && self.bytes[i - 1].is_ascii_alphanumeric() {
+        if i < self.call_no_delim_before || (i > 0 && self.bytes[i - 1].is_ascii_alphanumeric()) {
             return Ok(None);
         }
         let mut cur = i + 5;
@@ -644,6 +669,10 @@ impl<'a, 'p, 's> ObjState<'a, 'p, 's> {
         while cur < self.bytes.len() && !matches!(self.bytes[cur], b'[' | b'(' | b' ' | b'\t' | b'\n') {
             self.poll.tick()?;
             cur += 1;
+        }
+        if !matches!(self.bytes.get(cur), Some(b'[' | b'(')) {
+            self.call_no_delim_before = cur;
+            return Ok(None);
         }
         if cur == name_start {
             return Ok(None);

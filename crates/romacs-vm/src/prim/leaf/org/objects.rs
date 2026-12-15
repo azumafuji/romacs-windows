@@ -12,10 +12,13 @@ use super::{OrgPrimConfig, POLL_STRIDE, R, align_byte_floor, read_byte_slice};
 use crate::buffer::PropertyEdit;
 use crate::buffer::bulk_runs::ByteCharMapper;
 use crate::org::elements::{line_bounds, parse_headline};
-use crate::org::objects::{EmphasisKind, LinkKind, Object, ObjectKind, parse_objects_polled};
+use crate::org::objects::{EmphasisKind, LinkKind, Object, ObjectKind, parse_objects_in_polled};
 use crate::org::{self, OrgPoll};
 use crate::prim::{Fault, Leaf};
 use crate::{Value, data};
+
+/// Maximum inline object nesting depth before falling back to Elisp.
+const MAX_OBJECT_DEPTH: u8 = 16;
 
 enum ContainerRange {
     Objects(Range<usize>),
@@ -207,8 +210,12 @@ impl Leaf<'_> {
     ) -> R<Value> {
         let stop = self.vm.native_stop();
         let mut poll = OrgPoll::new(Some(&stop));
+        let (mut in_link, mut depth) = (false, 0u8);
         loop {
-            let Ok(objs) = parse_objects_polled(view.bytes, view.base, &cfg.org, &mut poll) else {
+            if depth >= MAX_OBJECT_DEPTH {
+                return Ok(syms.fallback);
+            }
+            let Ok(objs) = parse_objects_in_polled(view.bytes, view.base, &cfg.org, in_link, &mut poll) else {
                 return Err(self.org_handle_interrupted());
             };
             let mut chosen: Option<(Object, usize)> = None;
@@ -229,6 +236,8 @@ impl Leaf<'_> {
                 return Ok(syms.fallback);
             };
             if let Some(inner) = object_inner_range(&obj) && target >= inner.start && target <= inner.end {
+                in_link = in_link || matches!(obj.kind, ObjectKind::Link { .. });
+                depth += 1;
                 view = SliceView::new(view.sub(&inner), inner.start);
                 parent = node;
                 continue;
@@ -355,7 +364,7 @@ impl Leaf<'_> {
 
     /// Parse `view` into a list of Org objects and `:parent`-propertized
     /// `plain-text` strings, returning `Ok(None)` if any object needs Elisp fallback.
-    #[expect(clippy::too_many_arguments, reason = "Internal object-list parser threads buffer, text, view, mapper, symbols, cfg, and parent")]
+    #[expect(clippy::too_many_arguments, reason = "Internal object-list entry threads buffer, text, view, mapper, symbols, cfg, and parent")]
     pub(super) fn org_parse_objects_list(
         &mut self,
         buffer: Value,
@@ -366,32 +375,42 @@ impl Leaf<'_> {
         cfg: &OrgPrimConfig,
         parent: Value,
     ) -> R<Option<Value>> {
-        if memchr::memchr(b':', view.bytes).is_some()
-            && self.org_plain_link_syntax_custom(
-                buffer,
-                text,
-                view.bytes,
-                view.base..(view.base + view.bytes.len()),
-                &cfg.org,
-            )?
+        self.org_parse_objects_list_in(buffer, text, view, mapper, syms, cfg, parent, false, 0)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "Internal bounded object-list parser threads buffer, text, view, mapper, symbols, cfg, parent, in_link, and depth")]
+    fn org_parse_objects_list_in(
+        &mut self,
+        buffer: Value,
+        text: &romacs_store::Text,
+        view: SliceView<'_>,
+        mapper: &mut ByteCharMapper<'_>,
+        syms: &OrgSyms,
+        cfg: &OrgPrimConfig,
+        parent: Value,
+        in_link: bool,
+        depth: u8,
+    ) -> R<Option<Value>> {
+        if depth >= MAX_OBJECT_DEPTH {
+            return Ok(None);
+        }
+        if !in_link
+            && memchr::memchr(b':', view.bytes).is_some()
+            && self.org_plain_link_syntax_custom(buffer, text, view.bytes, view.base..(view.base + view.bytes.len()), &cfg.org)?
         {
             return Ok(None);
         }
         let stop = self.vm.native_stop();
         let mut poll = OrgPoll::new(Some(&stop));
-        let Ok(objs) = parse_objects_polled(view.bytes, view.base, &cfg.org, &mut poll) else {
+        let Ok(objs) = parse_objects_in_polled(view.bytes, view.base, &cfg.org, in_link, &mut poll) else {
             return Err(self.org_handle_interrupted());
         };
         let mut items: Vec<Value> = Vec::with_capacity(objs.len() * 2 + 1);
-        let mut cursor = view.base;
-        let end_abs = view.base + view.bytes.len();
+        let (mut cursor, end_abs) = (view.base, view.base + view.bytes.len());
         for (idx, obj) in objs.iter().enumerate() {
-            if idx != 0 && idx.is_multiple_of(POLL_STRIDE) {
-                self.vm.native_poll()?;
-            }
+            if idx != 0 && idx.is_multiple_of(POLL_STRIDE) { self.vm.native_poll()?; }
             if obj.begin > cursor {
-                let plain = self.org_plain_text(view.sub(&(cursor..obj.begin)), syms.k_parent, parent)?;
-                items.push(plain);
+                items.push(self.org_plain_text(view.sub(&(cursor..obj.begin)), syms.k_parent, parent)?);
             }
             let pb = trailing_hspaces(view, obj.end);
             let Some(node) = self.org_build_object_node(view, mapper, syms, &cfg.org, obj, pb, parent)? else {
@@ -399,7 +418,8 @@ impl Leaf<'_> {
             };
             if let Some(inner) = object_inner_range(obj) {
                 let sub = SliceView::new(view.sub(&inner), inner.start);
-                let Some(kids) = self.org_parse_objects_list(buffer, text, sub, mapper, syms, cfg, node)? else {
+                let child_in_link = in_link || matches!(obj.kind, ObjectKind::Link { .. });
+                let Some(kids) = self.org_parse_objects_list_in(buffer, text, sub, mapper, syms, cfg, node, child_in_link, depth + 1)? else {
                     return Ok(None);
                 };
                 self.org_set_node_children(node, kids)?;
@@ -408,8 +428,7 @@ impl Leaf<'_> {
             cursor = obj.end + pb;
         }
         if cursor < end_abs {
-            let plain = self.org_plain_text(view.sub(&(cursor..end_abs)), syms.k_parent, parent)?;
-            items.push(plain);
+            items.push(self.org_plain_text(view.sub(&(cursor..end_abs)), syms.k_parent, parent)?);
         }
         Ok(Some(items.into_iter().rev().fold(Value::NIL, |acc, v| self.cons(v, acc))))
     }

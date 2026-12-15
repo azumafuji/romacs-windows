@@ -71,6 +71,7 @@ headline mapping is safe without exposing cached element identity.")
 (defvar org-element--cache-sync-requests)
 (defvar org-element--cache-map-statistics)
 (defvar org-element--headline-deferred)
+(defvar org-element--get-global-node-properties)
 (defvar org-element-cache-map-continue-from)
 (defvar font-lock-keywords)
 (defvar font-lock-keywords-alist)
@@ -88,6 +89,7 @@ headline mapping is safe without exposing cached element identity.")
 (declare-function romacs-treesit-fontify-code "romacs-treesit-code" (language block-beg block-end &optional start end replace))
 (declare-function org-activate-links "org" (limit))
 (declare-function org-link-types "ol" ())
+(declare-function org-element-at-point "org-element" (&optional epom cached-only))
 (declare-function org-element-cache-map "org-element" (func &rest args))
 (declare-function org-src-font-lock-fontify-block "org-src" (lang start end))
 (declare-function org-back-to-heading-or-point-min "org" (&optional invisible-ok))
@@ -111,6 +113,10 @@ headline mapping is safe without exposing cached element identity.")
     font-lock-extend-region-multiline
     org-fontify-extend-region)
   "Standard `font-lock-extend-region-functions' handled natively.")
+
+(defconst org-romacs-engine--supported-highlight-links
+  '(bracket angle plain radio tag date footnote)
+  "Full `org-highlight-links' set handled natively by the Rust fontifier.")
 
 ;;;; Eligibility & Configuration
 
@@ -166,12 +172,25 @@ headline mapping is safe without exposing cached element identity.")
           (setq ok nil))))
     ok))
 
+(defun org-romacs-engine--full-highlight-links-p ()
+  "Return non-nil when `org-highlight-links' matches the full supported set."
+  (let ((cur (bound-and-true-p org-highlight-links)))
+    (and (listp cur)
+         (= (length cur) (length org-romacs-engine--supported-highlight-links))
+         (let ((rem org-romacs-engine--supported-highlight-links)
+               (ok t))
+           (while (and ok rem)
+             (unless (memq (pop rem) cur)
+               (setq ok nil)))
+           ok))))
+
 (defun org-romacs-engine--fontify-eligible-p ()
   "Return non-nil when native Rust fontification preserves exact Org parity."
   (and (org-romacs-engine--active-p)
        (org-romacs-engine--default-keywords-p)
        (org-romacs-engine--standard-extenders-p)
        (org-romacs-engine--standard-link-params-p)
+       (org-romacs-engine--full-highlight-links-p)
        (null org-font-lock-hook)
        (null org-font-lock-set-keywords-hook)
        (null org-pretty-entities)
@@ -184,7 +203,6 @@ headline mapping is safe without exposing cached element identity.")
        (null org-priority-faces)
        (null org-tag-faces)
        (null font-lock-keywords-case-fold-search)
-       (equal org-highlight-links (default-value 'org-highlight-links))
        (equal org-emphasis-alist (default-value 'org-emphasis-alist))))
 
 (defun org-romacs-engine--fontify-flags ()
@@ -216,7 +234,7 @@ headline mapping is safe without exposing cached element identity.")
     (cons (nreverse pure) (nreverse dyn))))
 
 (defun org-romacs-engine--config (&optional for-fontify pure-abbrevs)
-  "Build the 10-slot CONFIG vector for `romacs-org--*' primitives."
+  "Build the 11-slot CONFIG vector for `romacs-org--*' primitives."
   (vector (bound-and-true-p org-not-done-keywords)
           (bound-and-true-p org-done-keywords)
           (and (fboundp 'org-link-types) (org-link-types))
@@ -227,7 +245,9 @@ headline mapping is safe without exposing cached element identity.")
           (and (boundp 'org-footnote-section) org-footnote-section)
           (and (boundp 'org-element--headline-deferred)
                org-element--headline-deferred)
-          pure-abbrevs))
+          pure-abbrevs
+          (and (boundp 'org-element--get-global-node-properties)
+               org-element--get-global-node-properties)))
 
 ;;;; Font-Lock Wiring
 
@@ -332,16 +352,33 @@ headline mapping is safe without exposing cached element identity.")
        (zerop org-element--cache-size)
        (null org-element--cache-sync-requests)))
 
+(defun org-romacs-engine--element-buffer (node)
+  "Return the buffer recorded on Org syntax NODE or its ancestors, or nil."
+  (let ((cur node) buf)
+    (while (and cur (not buf))
+      (setq buf (org-element-property :buffer cur)
+            cur (org-element-property :parent cur)))
+    buf))
+
 ;;;###autoload
 (defun org-romacs-engine--resolve-cache-element (epom)
-  "Resolve EPOM to the canonical cached element in the Elisp element cache."
+  "Resolve EPOM to the canonical cached element in its owning buffer's cache."
   (let ((org-romacs-native-engine nil)
         (type (org-element-type epom t)))
     (if (and type (org-element-begin epom))
-        (let ((cur (org-element-at-point (org-element-begin epom))))
-          (while (and cur (not (eq (org-element-type cur) type)))
-            (setq cur (org-element-property :parent cur)))
-          (or cur epom))
+        (let ((raw-buf (org-romacs-engine--element-buffer epom)))
+          (if (and raw-buf (not (buffer-live-p raw-buf)))
+              epom
+            (with-current-buffer (or raw-buf (current-buffer))
+              (let ((cached (org-element-at-point (org-element-begin epom) 'cached-only)))
+                (while (and cached (not (eq cached epom)))
+                  (setq cached (org-element-property :parent cached)))
+                (if (eq cached epom)
+                    epom
+                  (let ((cur (org-element-at-point (org-element-begin epom))))
+                    (while (and cur (not (eq (org-element-type cur) type)))
+                      (setq cur (org-element-property :parent cur)))
+                    (or cur epom)))))))
       (org-element-at-point epom))))
 
 ;;;; O(log N) Element / Context / Parse-Buffer Wiring
@@ -378,17 +415,16 @@ Return `fallback' when CACHED-ONLY or ineligible."
         res))))
 
 (defun org-romacs-engine--resolve-deferred (node)
-  "Resolve any deferred headline properties in AST NODE tree in place."
+  "Resolve any deferred `org-data' and `headline' properties in NODE in place."
   (let ((stack (list node)))
     (while stack
       (let* ((cur (pop stack))
              (type (car-safe cur)))
-        (when (eq type 'headline)
-          (when (org-element-property :deferred cur)
-            (org-element-properties-resolve cur t)))
         (when (memq type '(org-data headline))
+          (when (org-element-property :deferred cur)
+            (org-element-properties-resolve cur t))
           (dolist (child (cddr cur))
-            (when (memq (car-safe child) '(headline))
+            (when (eq (car-safe child) 'headline)
               (push child stack))))))))
 
 ;;;###autoload
@@ -577,19 +613,20 @@ Returns `(:done . RESULT)' when handled, or nil to fall back to Elisp."
              (or (null restrict-elements)
                  (equal restrict-elements '(headline))
                  (equal restrict-elements '(headline inlinetask))))
-    (save-excursion
-      (save-restriction
-        (unless narrow (widen))
-        (let* ((start (org-romacs-engine--map-start-pos from-pos restrict-elements))
-               (cfg (org-romacs-engine--config))
-               (hl-re-p (and (stringp next-re) (string-prefix-p "^\\*" next-re))))
-          (cond
-           ((and (null next-re) (null fail-re))
-            (org-romacs-engine--map-batch-loop func start to-pos nil limit-count cfg))
-           ((and hl-re-p (equal next-re fail-re))
-            (org-romacs-engine--map-batch-loop func start to-pos next-re limit-count cfg))
-           (t
-            (org-romacs-engine--map-re-loop func next-re fail-re start to-pos limit-count cfg))))))))
+    (let ((org-romacs-engine--read-only-cache-map nil))
+      (save-excursion
+        (save-restriction
+          (unless narrow (widen))
+          (let* ((start (org-romacs-engine--map-start-pos from-pos restrict-elements))
+                 (cfg (org-romacs-engine--config))
+                 (hl-re-p (and (stringp next-re) (string-prefix-p "^\\*" next-re))))
+            (cond
+             ((and (null next-re) (null fail-re))
+              (org-romacs-engine--map-batch-loop func start to-pos nil limit-count cfg))
+             ((and hl-re-p (equal next-re fail-re))
+              (org-romacs-engine--map-batch-loop func start to-pos next-re limit-count cfg))
+             (t
+              (org-romacs-engine--map-re-loop func next-re fail-re start to-pos limit-count cfg)))))))))
 
 (provide 'org-romacs-engine)
 ;;; org-romacs-engine.el ends here

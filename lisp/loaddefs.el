@@ -18360,7 +18360,7 @@ zero-hook typing when the Elisp element cache is empty, and fast local
 (autoload 'org-romacs-engine--skip-cache-hooks-p "org-romacs-engine"
 "Return non-nil when Elisp cache change hooks can be skipped in O(1).")
 (autoload 'org-romacs-engine--resolve-cache-element "org-romacs-engine"
-"Resolve EPOM to the canonical cached element in the Elisp element cache.
+"Resolve EPOM to the canonical cached element in its owning buffer's cache.
 
 (fn EPOM)")
 (autoload 'org-romacs-engine--at-point "org-romacs-engine"

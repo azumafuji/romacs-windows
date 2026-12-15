@@ -525,7 +525,9 @@ impl EmitCtx<'_, '_, '_> {
             let objs = parse_objects_polled(sub, r.start, self.cfg, self.poll)?;
             for obj in objs {
                 self.poll.tick()?;
-                if let Some(inner) = self.emit_object(&obj, d) {
+                if let Some(inner) = self.emit_object(&obj, d)
+                    && d < 32
+                {
                     stack.push((inner, d.saturating_add(1)));
                 }
             }

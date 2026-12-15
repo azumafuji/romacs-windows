@@ -128,17 +128,9 @@ impl Leaf<'_> {
     }
 
     fn org_nav_step(&mut self, buffer: Value, text: &romacs_store::Text, byte_pos: usize, forward: bool) -> R<Value> {
-        let found = self.org_synced(buffer, |index, body| {
+        let found = self.org_synced(buffer, |index, _| {
             let hit = if forward {
-                let mut next = None;
-                let probe = byte_pos.saturating_add(1);
-                if probe < body.len_bytes() {
-                    index.headings_in_range(probe, body.len_bytes(), |h| {
-                        next = Some(h.beg);
-                        false
-                    });
-                }
-                next
+                index.next_heading_after(byte_pos).map(|h| h.beg)
             } else {
                 byte_pos.checked_sub(1).and_then(|p| index.heading_at_or_before(p)).map(|h| h.beg)
             };
@@ -316,7 +308,7 @@ impl Leaf<'_> {
     ) -> R<Value> {
         let syms = OrgSyms::resolve(self);
         let mut mapper = ByteCharMapper::new(text);
-        let Some(org_data) = self.org_build_org_data_node(buffer, text, &mut mapper, &syms, 0..doc_len, Value::NIL)? else {
+        let Some(org_data) = self.org_build_org_data_node(buffer, text, &mut mapper, &syms, cfg, 0..doc_len, Value::NIL)? else {
             return Ok(syms.fallback);
         };
         if batch.items.is_empty() {

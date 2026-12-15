@@ -623,6 +623,22 @@ impl Index {
         self.anchors.find_next_where(lo, |s| s.has_footnote_def, is_fn).is_some_and(|(_, pos, _)| pos < end)
     }
 
+    /// First headline starting strictly after `byte_pos`, in O(log N) via monoid pruning.
+    pub(crate) fn next_heading_after(&self, byte_pos: usize) -> Option<HeadingInfo> {
+        if self.anchors.summary().heading_count == 0 {
+            return None;
+        }
+        let lo = self.anchors.partition_point_le(byte_pos);
+        if let Some((pos, a)) = self.anchors.get(lo)
+            && let Some(h) = heading_info(lo, pos, *a)
+        {
+            return Some(h);
+        }
+        let (idx, beg, anchor) =
+            self.anchors.find_next_where(lo, |s| s.heading_count > 0, |a| a.is_headline())?;
+        heading_info(idx, beg, *anchor)
+    }
+
     /// Visit all headlines with start position in `[beg, end)` in O(log N + k),
     /// stopping early if `visit` returns `false`.
     pub(crate) fn headings_in_range(&self, beg: usize, end: usize, mut visit: impl FnMut(HeadingInfo) -> bool) {

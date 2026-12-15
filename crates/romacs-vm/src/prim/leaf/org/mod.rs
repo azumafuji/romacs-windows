@@ -38,6 +38,7 @@ pub(super) struct OrgPrimConfig {
     pub(super) archive_tag: String,
     pub(super) footnote_section: Option<String>,
     pub(super) headline_deferred: Value,
+    pub(super) data_deferred: Value,
     pub(super) link_abbrevs: Vec<(String, String)>,
 }
 
@@ -249,6 +250,7 @@ impl Leaf<'_> {
             archive_tag: "ARCHIVE".to_owned(),
             footnote_section: Some("Footnotes".to_owned()),
             headline_deferred: Value::NIL,
+            data_deferred: Value::NIL,
             link_abbrevs: Vec::new(),
         };
         if config == Value::NIL {
@@ -281,6 +283,7 @@ impl Leaf<'_> {
         }
         if let Some(&v) = slots.get(8) { out.headline_deferred = v; }
         if let Some(&v) = slots.get(9) && v != Value::NIL { out.link_abbrevs = self.org_string_alist(v)?; }
+        if let Some(&v) = slots.get(10) { out.data_deferred = v; }
         Ok(())
     }
 

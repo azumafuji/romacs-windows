@@ -679,7 +679,38 @@ Final paragraph with <<target>> and _under_ +strike+.
         (org-element-cache-map
          (lambda (el) (org-element-put-property el :custom-mark 'seen))
          :granularity 'headline)
-        (should (eq (org-element-property :custom-mark (org-element-at-point 1)) 'seen))))))
+        (should (eq (org-element-property :custom-mark (org-element-at-point 1)) 'seen))))
+    ;; ORG-02a: read-only `org-map-entries' must not leak into nested `org-element-cache-map'.
+    (let ((org-romacs-native-engine t))
+      (with-temp-buffer
+        (insert "* H1\n* H2\n")
+        (org-mode)
+        (org-map-entries
+         (lambda ()
+           (when (= (point) 1)
+             (org-element-cache-map
+              (lambda (h) (org-element-put-property h :nested-mark 'kept))
+              :granularity 'headline))))
+        (should (eq (org-element-property :nested-mark (org-element-at-point 1)) 'kept))))
+    ;; ORG-02b: cross-buffer `org-element-cache-store-key' stores in element's own buffer.
+    (let ((org-romacs-native-engine t)
+          (buf-a (generate-new-buffer " *org-02b-a*"))
+          (buf-b (generate-new-buffer " *org-02b-b*")))
+      (unwind-protect
+          (let (elem-a)
+            (with-current-buffer buf-a
+              (insert "* A\n")
+              (org-mode)
+              (setq elem-a (org-element-at-point 1)))
+            (with-current-buffer buf-b
+              (insert "* B\n")
+              (org-mode)
+              (org-element-cache-store-key elem-a 'k 42)
+              (should-not (org-element-cache-get-key 1 'k)))
+            (with-current-buffer buf-a
+              (should (eql (org-element-cache-get-key 1 'k) 42))))
+        (when (buffer-live-p buf-a) (kill-buffer buf-a))
+        (when (buffer-live-p buf-b) (kill-buffer buf-b))))))
 
 (ert-deftest perf-org-native-cache-map-shortening-edit ()
   "ORG-03: shortening heading line inside callback never skips next heading."
@@ -747,7 +778,20 @@ Final paragraph with <<target>> and _under_ +strike+.
         (should (memq 'bold (if (listp f) f (list f)))))
       (should (eq (org-element-type (org-element-at-point (match-beginning 0))) 'paragraph))
       (let ((tree (org-element-parse-buffer 'object)))
-        (should (eq (org-element-type tree) 'org-data))))))
+        (should (eq (org-element-type tree) 'org-data)))))
+  ;; ORG-05: 100 nested bracket links respect GNU link-in-link restriction.
+  (let ((inhibit-message t)
+        (ldoc (concat (apply #'concat (make-list 100 "[[x]["))
+                      "z"
+                      (apply #'concat (make-list 100 "]]"))
+                      "\n")))
+    (let ((run (lambda (on)
+                 (let ((org-romacs-native-engine on))
+                   (with-temp-buffer
+                     (insert ldoc)
+                     (org-mode)
+                     (perf-org-native--tree-sig (org-element-parse-buffer 'object)))))))
+      (should (equal (funcall run t) (funcall run nil))))))
 
 (ert-deftest perf-org-native-link-types-explicit-and-mutable-syntax ()
   "ORG-07: unregistered link types, `:type-explicit-p', and mutable parent syntax."
@@ -787,17 +831,33 @@ Final paragraph with <<target>> and _under_ +strike+.
           (setcar entry 1)
           (should (eq (org-element-type (org-element-context)) 'link))
           (setcar entry 2)
-          (should (eq (org-element-type (org-element-context)) 'paragraph)))))))
+          (should (eq (org-element-type (org-element-context)) 'paragraph)))))
+    ;; ORG-07: `.https://example.org` and `_https://example.org` match plain links.
+    (dolist (sample '(".https://example.org\n" "_https://example.org\n"))
+      (dolist (on '(t nil))
+        (let ((org-romacs-native-engine on))
+          (with-temp-buffer
+            (insert sample)
+            (org-mode)
+            (goto-char 8)
+            (should (eq (org-element-type (org-element-context)) 'link))))))))
 
 (ert-deftest perf-org-native-highlight-links-and-custom-link-params ()
   "ORG-08: `org-highlight-links' nil and custom `org-link-parameters' fall back."
   (let ((inhibit-message t))
-    ;; Astra exact repro: `(setq-local org-highlight-links nil)`.
+    ;; Astra exact repro: buffer-local and global `org-highlight-links' nil.
     (let ((org-romacs-native-engine t))
       (with-temp-buffer
         (insert "[[https://example.org][Link]]\n")
         (org-mode)
         (setq-local org-highlight-links nil)
+        (font-lock-ensure)
+        (should-not (get-text-property 5 'help-echo))))
+    (let ((org-romacs-native-engine t)
+          (org-highlight-links nil))
+      (with-temp-buffer
+        (insert "[[https://example.org][Link]]\n")
+        (org-mode)
         (font-lock-ensure)
         (should-not (get-text-property 5 'help-echo))))
     ;; Custom `:face' and `:activate-func' in `org-link-parameters'.
@@ -853,6 +913,13 @@ Final paragraph with <<target>> and _under_ +strike+.
           (should (equal (org-entry-get-with-inheritance "CATEGORY") "Work"))
           (should (equal (org-map-entries (lambda () (org-entry-get-with-inheritance "CATEGORY")))
                          '("Work"))))))
+    ;; Global `#+CATEGORY:` keyword on `org-data' (both resolved and keep-deferred).
+    (let ((org-romacs-native-engine t))
+      (with-temp-buffer
+        (insert "#+CATEGORY: Work\n* H\n")
+        (org-mode)
+        (should (equal (org-element-property :CATEGORY (org-element-parse-buffer 'headline)) "Work"))
+        (should (equal (org-element-property :CATEGORY (org-element-parse-buffer 'headline nil t)) "Work"))))
     ;; Verse block children across granularities + at-point/context.
     (let ((vdoc "#+begin_verse\n*bold*\n#+end_verse\n"))
       (dolist (gran '(greater-element element object))

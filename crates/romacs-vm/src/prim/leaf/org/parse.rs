@@ -77,7 +77,7 @@ impl Leaf<'_> {
         };
         let headings = self.org_collect_parse_headings(buffer, beg_b..end_b, doc_len)?;
         let mut mapper = ByteCharMapper::new(&store_text);
-        let Some(root) = self.org_build_org_data_node(buffer, &store_text, &mut mapper, &syms, beg_b..end_b, Value::NIL)? else {
+        let Some(root) = self.org_build_org_data_node(buffer, &store_text, &mut mapper, &syms, &cfg, beg_b..end_b, Value::NIL)? else {
             return Ok(syms.fallback);
         };
         let mut pctx = ParseCtx { buffer, text: &store_text, syms, cfg: &cfg, gran, nodes_built: 0 };

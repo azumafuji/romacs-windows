@@ -73,12 +73,14 @@ impl Leaf<'_> {
     /// Materialize the buffer's `org-data` root node over `range`, returning
     /// `Ok(None)` when the zeroth section starts with a `:PROPERTIES:` drawer
     /// (requiring GNU's global property resolver).
+    #[expect(clippy::too_many_arguments, reason = "Internal org-data builder threads buffer, text, mapper, symbols, config, range, and children")]
     pub(super) fn org_build_org_data_node(
         &mut self,
         buffer: Value,
         text: &romacs_store::Text,
         mapper: &mut ByteCharMapper<'_>,
         syms: &OrgSyms,
+        cfg: &OrgPrimConfig,
         range: Range<usize>,
         children: Value,
     ) -> R<Option<Value>> {
@@ -100,6 +102,7 @@ impl Leaf<'_> {
         p[SLOT_END] = end_c;
         p[SLOT_POST_BLANK] = Value::integer(0).map_err(Fault::Error)?;
         p[SLOT_BUFFER] = buffer;
+        p[SLOT_DEFERRED] = cfg.data_deferred;
         p[SLOT_PARENT] = Value::NIL;
         let pre_v = Value::integer(i64::try_from(pre_blank).unwrap_or(0)).map_err(Fault::Error)?;
         let file_sym = self.intern("buffer-file-name");
@@ -466,7 +469,7 @@ impl Leaf<'_> {
         cfg: &OrgPrimConfig,
         ancestors: &[AncestorHeading],
     ) -> R<Option<(Value, Value)>> {
-        let Some(mut parent) = self.org_build_org_data_node(buffer, text, mapper, syms, 0..doc_len, Value::NIL)? else {
+        let Some(mut parent) = self.org_build_org_data_node(buffer, text, mapper, syms, cfg, 0..doc_len, Value::NIL)? else {
             return Ok(None);
         };
         let mut own_hl = Value::NIL;

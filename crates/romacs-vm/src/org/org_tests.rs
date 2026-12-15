@@ -943,3 +943,54 @@ fn org_index_pending_unfontify_survives_interrupted_sync_and_edits() {
     assert_eq!(idx.take_pending_unfontify(), Some(21..24));
     assert_eq!(idx.take_pending_unfontify(), None);
 }
+
+#[test]
+fn org_r2_inline_src_call_linear_next_heading_log_n_and_link_restrictions() {
+    use std::fmt::Write as _;
+    let cfg = Config::default();
+
+    // ORG-04a: "src_!" * 10000 and "call_!" * 10000 must parse in strictly O(N).
+    for pat in ["src_!", "call_!"] {
+        let spam = pat.repeat(10_000);
+        let t0 = Instant::now();
+        let objs = parse_objects(spam.as_bytes(), 0, &cfg);
+        assert!(objs.is_empty(), "{pat} should not produce objects");
+        assert!(t0.elapsed().as_millis() < 200, "quadratic on {pat}: {:?}", t0.elapsed());
+    }
+
+    // ORG-04b: next_heading_after skips 10,000 intervening src blocks in O(log N).
+    let mut doc = String::from("* First\n");
+    for _ in 0..10_000 {
+        let _ = writeln!(doc, "#+begin_src txt\nx\n#+end_src");
+    }
+    let second_beg = doc.len();
+    doc.push_str("* Second\n");
+    let mut idx = Index::default();
+    let _ = idx.sync_slice(doc.as_bytes());
+    let t0 = Instant::now();
+    for _ in 0..1000 {
+        let next = idx.next_heading_after(0).expect("second heading");
+        assert_eq!(next.beg, second_beg);
+    }
+    assert!(t0.elapsed().as_millis() < 200, "next_heading_after not O(log N): {:?}", t0.elapsed());
+    assert!(idx.next_heading_after(second_beg).is_none());
+
+    // ORG-05: in_link excludes nested links, radio targets, and line breaks.
+    let mut poll = super::OrgPoll::new(None);
+    let inner = super::objects::parse_objects_in_polled(
+        b"[[x][z]] <https://a.org> https://a.org <<<rad>>> *bold* \\\\\n",
+        0,
+        &cfg,
+        true,
+        &mut poll,
+    )
+    .expect("no stop");
+    assert_eq!(inner.len(), 1);
+    assert!(matches!(inner[0].kind, ObjectKind::Emphasis { kind: EmphasisKind::Bold, .. }));
+
+    // ORG-07: `.https://example.org` recognizes plain link after punctuation.
+    let dot_objs = parse_objects(b".https://example.org\n", 0, &cfg);
+    assert_eq!(dot_objs.len(), 1);
+    assert_eq!(dot_objs[0].begin, 1);
+    assert!(matches!(dot_objs[0].kind, ObjectKind::Link { kind: LinkKind::Plain, .. }));
+}

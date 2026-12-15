@@ -127,18 +127,9 @@ pub(super) fn try_plain_link(
     if colon == 0 || colon + 1 >= bytes.len() {
         return Ok(None);
     }
-    let mut start = colon;
-    while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || matches!(bytes[start - 1], b'+' | b'.' | b'-')) {
-        poll.tick()?;
-        start -= 1;
-    }
-    if start == colon
-        || !bytes[start].is_ascii_alphabetic()
-        || (start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || matches!(bytes[start - 1], b'_' | b'/' | b'[' | b'<')))
-        || !cfg.has_link_type(&bytes[start..colon])
-    {
+    let Some(start) = find_plain_link_start(bytes, colon, cfg) else {
         return Ok(None);
-    }
+    };
     let path_start = colon + 1;
     if bytes[path_start].is_ascii_whitespace() || matches!(bytes[path_start], b'(' | b')' | b'<' | b'>' | b'[' | b']') {
         return Ok(None);
@@ -167,6 +158,23 @@ pub(super) fn try_plain_link(
         let kind = ObjectKind::Link { kind: LinkKind::Plain, path: (base + start)..(base + end), description: None };
         (Object { kind, begin: base + start, end: base + end }, end)
     }))
+}
+
+fn find_plain_link_start(bytes: &[u8], colon: usize, cfg: &Config) -> Option<usize> {
+    let prefix = &bytes[..colon];
+    let mut best: Option<usize> = None;
+    for lt in &cfg.link_types {
+        let ltb = lt.as_bytes();
+        if ltb.is_empty() || !prefix.ends_with(ltb) {
+            continue;
+        }
+        let start = colon - ltb.len();
+        let blocked = start > 0 && bytes[start - 1].is_ascii_alphanumeric();
+        if !blocked && best.is_none_or(|prev| start < prev) {
+            best = Some(start);
+        }
+    }
+    best
 }
 
 pub(super) fn try_entity(
