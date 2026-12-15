@@ -1,7 +1,7 @@
 //! Window and chrome render commands.
 
 use super::RenderApp;
-use crate::thread_comm::WindowCommand;
+use crate::thread_comm::{FrameRef, WindowCommand};
 use winit::window::UserAttentionType;
 
 impl RenderApp {
@@ -26,12 +26,37 @@ impl RenderApp {
         }
     }
 
-    /// Only the first window supplies the bootstrap size.
-    fn create_window(&mut self, frame: u64, width: u32, height: u32, title: String) {
-        if self.gpu.is_none() && self.frame_windows.primary_window().is_none() {
+    /// Adopting the bootstrap window keeps its geometry. A fresh primary
+    /// also needs a fallback content size until its first observation.
+    fn prepare_frame(&mut self, frame: u64, width: u32, height: u32, title: String, adopt_primary: bool) {
+        let has_primary = self.frame_windows.primary_window().is_some();
+        if adopt_primary && has_primary && self.frame_windows.primary_frame_id().is_none() {
+            self.set_window_title(FrameRef::Primary, title);
+            self.adopt_primary_frame(frame);
+            return;
+        }
+        if self.gpu.is_none() && !has_primary {
             self.pending_content_size = super::startup::InitialWindowSize { width, height };
         }
         self.frame_windows.prepare_window(frame, width, height, title);
+    }
+
+    fn set_window_title(&mut self, frame: FrameRef, title: String) {
+        if let Some(window) = self.frame_windows.get_mut(frame.raw_id()) {
+            window.set_title(title);
+        }
+        self.replay_pending_primary(frame);
+    }
+
+    /// During GPU startup only the pending primary has a native window.
+    /// Replay its title and fullscreen state without requesting a resize.
+    fn replay_pending_primary(&self, frame: FrameRef) {
+        if self.frame_windows.is_primary_frame_id(frame.raw_id())
+            && let Some(pending) = &self.gpu_startup
+            && let Some(primary) = self.frame_windows.primary_window()
+        {
+            primary.replay_pending_native_state(self.comms.pixel_policy, pending.window());
+        }
     }
 
     pub(super) fn retire_primary_window(&mut self) {
@@ -101,33 +126,23 @@ impl RenderApp {
     }
 
     pub(super) fn handle_window(&mut self, cmd: WindowCommand) {
-        // PendingGpu already owns the exact primary native window, while the
-        // frame lifecycle still retains CPU state. Replay only native-state
-        // commands targeting that identity, never stale Lisp size requests.
-        let replay_primary = match &cmd {
-            WindowCommand::SetWindowTitle { frame, .. } | WindowCommand::SetFullscreen { frame, .. } => {
-                self.frame_windows.is_primary_frame_id(frame.raw_id())
-            }
-            _ => false,
-        };
         match cmd {
             WindowCommand::ReportMonitors => self.want_monitors(),
             WindowCommand::SetFrameAlpha { frame, alpha, limit } => {
                 self.frame_opacity.accept(frame, alpha, limit);
                 self.refresh_frame_opacity();
             }
-            WindowCommand::SetWindowTitle { frame, title } => {
-                if let Some(window_state) = self.frame_windows.get_mut(frame.raw_id()) {
-                    window_state.set_title(title);
-                }
-            }
+            WindowCommand::SetWindowTitle { frame, title } => self.set_window_title(frame, title),
             WindowCommand::SetMinimized { frame, minimized } => {
                 if let Some(state) = self.frame_windows.get_mut(frame) {
                     state.minimized = minimized;
                     if let Some(window) = state.window() { window.set_minimized(minimized); }
                 }
             }
-            WindowCommand::SetFullscreen { frame, state } => self.frame_windows.set_fullscreen(frame.raw_id(), state),
+            WindowCommand::SetFullscreen { frame, state } => {
+                self.frame_windows.set_fullscreen(frame.raw_id(), state);
+                self.replay_pending_primary(frame);
+            }
             WindowCommand::RequestAttention { frame, urgent } => self.request_attention(frame.raw_id(), urgent),
             WindowCommand::RealizeFrame {
                 frame,
@@ -142,27 +157,13 @@ impl RenderApp {
                 if let Some(visual) = visual {
                     self.handle_config(crate::thread_comm::ConfigCommand::SetVisualConfig(visual));
                 }
-                if adopt_primary && self.frame_windows.primary_window().is_some() && self.frame_windows.primary_emacs_frame_id.is_none() {
-                    self.handle_window(WindowCommand::SetWindowTitle {
-                        frame: crate::thread_comm::FrameRef::Primary,
-                        title,
-                    });
-                    self.handle_window(WindowCommand::AdoptPrimaryFrame { frame });
-                } else {
-                    self.create_window(id, width, height, title);
-                }
+                self.prepare_frame(id, width, height, title, adopt_primary);
                 if let Some(request) = request {
                     self.frame_windows.await_ready(id, request);
                 }
             }
             WindowCommand::DestroyWindow { frame } => self.destroy_window(frame.raw_id()),
             WindowCommand::AdoptPrimaryFrame { frame } => self.adopt_primary_frame(frame.raw_id()),
-        }
-        if replay_primary
-            && let Some(pending) = &self.gpu_startup
-            && let Some(primary) = self.frame_windows.primary_window()
-        {
-            primary.replay_pending_native_state(self.comms.pixel_policy, pending.window());
         }
     }
 }
