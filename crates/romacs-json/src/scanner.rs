@@ -248,7 +248,7 @@ impl Scanner {
     ) -> Result<ScanStep, Error> {
         let (phase, depth) = (self.phase, self.stack.len);
         let mut cursor = Cursor { input, at: self.at };
-        let step = match self.event(&mut cursor, stop) {
+        let outcome = match self.event(&mut cursor, stop) {
             Ok(event) => Ok(event.map_or(ScanStep::Done, ScanStep::Event)),
             Err(StepFault::Kind(kind)) => Err(kind),
             Err(StepFault::Stopped) => {
@@ -258,7 +258,7 @@ impl Scanner {
             }
         };
         self.at = cursor.at;
-        step.map_err(|kind| self.fail(kind))
+        outcome.map_err(|kind| self.fail(kind))
     }
 
     /// Skip at most LIMIT bytes of the whitespace, and of the `:` or `,`
