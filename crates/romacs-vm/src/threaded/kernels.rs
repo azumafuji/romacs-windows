@@ -24,10 +24,11 @@ pub(super) fn through_op(e: &Engine<'_>, op: audited::ThroughOp, x: Value, y: Va
     match op {
         DeepEqual => e.vm.equal_site_kernel(x, y),
         Member => e.vm.member_kernel(x, y),
+        Get | SymbolValue if watched(e) => Value::UNBOUND,
         Get => e.vm.get_kernel(x, y),
         Nthcdr => e.vm.nthcdr_kernel(x, y),
         SymbolFunction => function_cell(e.vm, x).unwrap_or(Value::UNBOUND),
-        SymbolValue => if watched(e) { Value::UNBOUND } else { e.vm.plain_symbol_value(x) },
+        SymbolValue => e.vm.plain_symbol_value(x),
         MatchBeginning => e.vm.mutator.regexp.limit_kernel(x, false),
         MatchEnd => e.vm.mutator.regexp.limit_kernel(x, true),
     }
