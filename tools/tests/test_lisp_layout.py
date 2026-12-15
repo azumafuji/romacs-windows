@@ -153,12 +153,14 @@ class LispLayoutTests(unittest.TestCase):
                 self.assertNotIn('This file is part of Romacs.', source)
 
     def test_ported_rust_keeps_its_notice(self):
-        # src/fzf.rs ports fzf's matcher (MIT), which requires its notice.
-        source = (ROOT / 'crates/romacs-core/src/fzf.rs').read_text()
-        self.assertTrue(source.startswith('// SPDX-License-Identifier: MIT\n'))
-        self.assertIn('// Copyright (c) 2013-2026 Junegunn Choi', source)
-        self.assertIn('commit\n// 26ff936df038b6a62ec42cf18db27b2ea2bb8ec3', source)
-        self.assertIn('// The above copyright notice and this permission notice shall be included in', source)
+        core = ROOT / 'crates/romacs-core/src'
+        for name in ('fzf.rs', 'fzf/algorithm.rs', 'fzf/tests.rs'):
+            with self.subTest(name=name):
+                source = (core / name).read_text()
+                self.assertTrue(source.startswith('// SPDX-License-Identifier: MIT\n'))
+                self.assertIn('// Copyright (c) 2013-2026 Junegunn Choi', source)
+                self.assertIn('commit\n// 26ff936df038b6a62ec42cf18db27b2ea2bb8ec3', source)
+                self.assertIn('// The above copyright notice and this permission notice shall be included in', source)
 
 
 if __name__ == '__main__':

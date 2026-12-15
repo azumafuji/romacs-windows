@@ -6,6 +6,7 @@
 //! split across threads.  A pass whose completion generation advances
 //! (`romacs_vm::advance_completion_generation`) stops and signals
 //! `romacs-completion-stale`.
+use std::borrow::Cow;
 use super::{Fault, Leaf, Value};
 use super::orderless::elements;
 use crate::completion_generation::watch_generation;
@@ -16,11 +17,7 @@ use romacs_core::fzf::{self, Corpus, Mode, Scratch};
 // when given.
 defsubr! { name = "romacs--fzf-filter", gnu = "romacs:fzf", effect = Reads,
 fn romacs_fzf_filter(cx, candidates: Value, query: Value, case: Value, parallel: Value; optional names: Value) {
-    let candidates = elements(cx, candidates)?;
-    let names = names_for(cx, &candidates, names)?;
-    let order = ranked(cx, &names, query, case, parallel, &watch_generation())?;
-    let kept: Vec<Value> = order.into_iter().map(|i| candidates[i]).collect();
-    Ok(cx.list(&kept))
+    ranked_list(cx, candidates, names, query, case, parallel, Unmatched::Drop)
 }}
 
 // COMPLETIONS, those QUERY matches first in their rank, then the others
@@ -28,15 +25,36 @@ fn romacs_fzf_filter(cx, candidates: Value, query: Value, case: Value, parallel:
 // is matched as the corresponding element of NAMES when given.
 defsubr! { name = "romacs--fzf-sort", gnu = "romacs:fzf", effect = Reads,
 fn romacs_fzf_sort(cx, completions: Value, query: Value, case: Value, parallel: Value; optional names: Value) {
-    let completions = elements(cx, completions)?;
-    let names = names_for(cx, &completions, names)?;
-    let order = ranked(cx, &names, query, case, parallel, &watch_generation())?;
-    let mut matched = vec![false; completions.len()];
-    for &i in &order { matched[i] = true; }
-    let rest = (0..completions.len()).filter(|&i| !matched[i]);
-    let sorted: Vec<Value> = order.iter().copied().chain(rest).map(|i| completions[i]).collect();
-    Ok(cx.list(&sorted))
+    ranked_list(cx, completions, names, query, case, parallel, Unmatched::Append)
 }}
+
+#[derive(Clone, Copy)]
+enum Unmatched { Drop, Append }
+
+fn ranked_list(
+    cx: &mut Leaf<'_>, candidates: Value, names: Value, query: Value,
+    case: Value, parallel: Value, unmatched: Unmatched,
+) -> std::result::Result<Value, Fault> {
+    let stale = watch_generation();
+    let values = elements(cx, candidates)?;
+    let names = names_for(cx, &values, names)?;
+    let order = ranked(cx, &names, query, case, parallel, &stale)?;
+    let sorted: Vec<Value> = match unmatched {
+        Unmatched::Drop => order.into_iter().map(|i| values[i]).collect(),
+        Unmatched::Append => {
+            let mut matched = vec![false; values.len()];
+            for &i in &order { matched[i] = true; }
+            let rest = (0..values.len()).filter(|&i| !matched[i]);
+            order.into_iter().chain(rest).map(|i| values[i]).collect()
+        }
+    };
+    let result = cx.list(&sorted);
+    if stale() { Err(superseded(cx)) } else { Ok(result) }
+}
+
+fn superseded(cx: &mut Leaf<'_>) -> Fault {
+    Fault::Signal(cx.intern("romacs-completion-stale"), Value::NIL)
+}
 
 // STRINGS with FACE added, as `add-face-text-property' does, where
 // QUERY's terms match: the characters fuzzy terms align, the ranges of
@@ -52,7 +70,7 @@ fn romacs_fzf_highlight(cx, strings: Value, query: Value, case: Value, face: Val
     let mut scratch = Scratch::default();
     let mut corpus = Corpus::default();
     let mut out = vec![];
-    for (&string, &name) in strings.iter().zip(&names) {
+    for (&string, &name) in strings.iter().zip(names.iter()) {
         let string = if copy == Value::NIL { string } else {
             let chars = cx.string_view(string)?.chars;
             cx.string_slice(string, 0, chars)?
@@ -88,15 +106,17 @@ fn ranked(
     let mut corpus = Corpus::default();
     for &name in names { cx.fzf_decode(&mut corpus, &mut fold, name)?; }
     fzf::rank(&query, &corpus, parallel, stale)
-        .ok_or_else(|| Fault::Signal(cx.intern("romacs-completion-stale"), Value::NIL))
+        .ok_or_else(|| superseded(cx))
 }
 
 /// NAMES as a list parallel to VALUES, VALUES themselves when nil.
-fn names_for(cx: &mut Leaf<'_>, values: &[Value], names: Value) -> std::result::Result<Vec<Value>, Fault> {
-    if names == Value::NIL { return Ok(values.to_vec()); }
+fn names_for<'a>(
+    cx: &mut Leaf<'_>, values: &'a [Value], names: Value,
+) -> std::result::Result<Cow<'a, [Value]>, Fault> {
+    if names == Value::NIL { return Ok(Cow::Borrowed(values)); }
     let names = elements(cx, names)?;
     if names.len() != values.len() { return Err(Fault::Wrong("listp", names.first().copied().unwrap_or(Value::NIL))); }
-    Ok(names)
+    Ok(Cow::Owned(names))
 }
 
 /// POSITIONS in NAME as positions in SHOWN, of which NAME is a
