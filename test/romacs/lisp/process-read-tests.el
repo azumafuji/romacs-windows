@@ -77,6 +77,9 @@ the whole text, then whether a piece was unibyte, with
   (should (equal (process-read-tests--decode 'utf-8-unix '("\360" "\237" "\230" "\200.")) '("😀." nil)))
   (should (equal (process-read-tests--decode 'utf-8-unix '("a\316"))
                  (list (concat "a" (string (unibyte-char-to-multibyte #o316))) nil)))
+  ;; Read both halves of the UTF-16 surrogate pair one byte at a time.
+  (should (equal (process-read-tests--decode 'utf-16le-unix '("\075\330\000\336\376") 1)
+                 (list (string ?😀 (unibyte-char-to-multibyte #o376)) nil)))
   (should (equal (process-read-tests--decode 'utf-8-dos '("a\r" "\nb")) '("a\nb" nil))))
 
 (ert-deftest process-read-takes-at-most-the-limit ()
