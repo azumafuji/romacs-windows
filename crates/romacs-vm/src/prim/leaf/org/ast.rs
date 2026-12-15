@@ -4,14 +4,17 @@
 
 use std::ops::Range;
 
+use super::window::{
+    bounded_section_window, has_comma_escape, read_section_window_and_first_nb, strip_line_prefix,
+};
 use super::{OrgPrimConfig, R, read_byte_slice};
 use crate::buffer::bulk_runs::ByteCharMapper;
 use crate::org::HeadingInfo;
 use crate::org::elements::{
     Element, ElementKind, GreaterBlockKind, HeadlineData, is_blank_line, is_planning_line,
-    line_bounds, parse_drawer_open, parse_headline, skip_indent,
+    line_bounds, parse_drawer_open, parse_headline,
 };
-use crate::org::scanner::element_chain_at;
+use crate::org::scanner::element_chain_at_in;
 use crate::prim::{Fault, Leaf};
 use crate::{Known, Value, data};
 
@@ -386,8 +389,7 @@ impl Leaf<'_> {
                 self.org_make_node(syms, syms.node_property, p, &[(syms.k_key, k), (syms.k_value, v)], Value::NIL)
             }
             ElementKind::Drawer { name } => {
-                let n = self.make_string(view.sub(name).to_vec(), true);
-                self.org_make_node(syms, syms.drawer, p, &[(syms.k_drawer_name, n)], children)
+                self.org_build_drawer(view, mapper, syms, elem, name, p, children)?
             }
             ElementKind::Keyword { key, value } => {
                 let k_up: Vec<u8> = view.sub(key).iter().map(u8::to_ascii_uppercase).collect();
@@ -436,6 +438,34 @@ impl Leaf<'_> {
         }
         let t = if is_rule { syms.sym_rule } else { syms.sym_standard };
         Ok(self.org_make_node(syms, syms.table_row, p, &[(syms.k_type, t)], children))
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "Internal drawer builder threads view, mapper, symbols, and parray")]
+    fn org_build_drawer(
+        &mut self,
+        view: SliceView<'_>,
+        mapper: &mut ByteCharMapper<'_>,
+        syms: &OrgSyms,
+        elem: &Element,
+        name: &Range<usize>,
+        mut p: [Value; STD_LEN],
+        children: Value,
+    ) -> R<Value> {
+        let mut pre_blank = 0usize;
+        if let Some((cb, ce)) = elem.contents_begin.zip(elem.contents_end) {
+            let (first_nb, blanks) = first_non_blank_in(view.sub(&(cb..ce)), cb, ce);
+            pre_blank = blanks;
+            if let Some(actual_cb) = first_nb {
+                p[SLOT_CONTENTS_BEGIN] = Value::integer(mapper.char_of_byte(actual_cb)).map_err(Fault::Error)?;
+                p[SLOT_CONTENTS_END] = Value::integer(mapper.char_of_byte(ce)).map_err(Fault::Error)?;
+            } else {
+                p[SLOT_CONTENTS_BEGIN] = Value::NIL;
+                p[SLOT_CONTENTS_END] = Value::NIL;
+            }
+        }
+        let n = self.make_string(view.sub(name).to_vec(), true);
+        let pb = Value::integer(i64::try_from(pre_blank).unwrap_or(0)).map_err(Fault::Error)?;
+        Ok(self.org_make_node(syms, syms.drawer, p, &[(syms.k_drawer_name, n), (syms.k_pre_blank, pb)], children))
     }
 
     fn org_build_block_element(
@@ -507,7 +537,7 @@ impl Leaf<'_> {
             Some(data::Object::Buffer(b)) => (b.store_text().clone(), b.len_bytes()),
             _ => return Err(Fault::Error("romacs-org: multibyte buffer required".into())),
         };
-        let (sec, ancestors) = self.org_section_and_ancestors(buffer, byte_pos)?;
+        let (sec, ancestors, win) = self.org_section_and_ancestors(buffer, byte_pos)?;
         let mut mapper = ByteCharMapper::new(&store_text);
         let Some((parent, own_hl_node)) = self.org_build_ancestor_chain(buffer, &store_text, doc_len, &mut mapper, &syms, &cfg, &ancestors)? else {
             return Ok(syms.fallback);
@@ -515,25 +545,33 @@ impl Leaf<'_> {
         if let Some(h) = sec.heading && byte_pos <= h.line_end.min(doc_len) {
             return Ok(own_hl_node);
         }
+        let stop = self.vm.native_stop();
         let body_start = sec.heading.map_or(0, |h| (h.line_end + 1).min(doc_len));
-        let slice = read_byte_slice(&store_text, body_start..sec.end, None)?;
-        let (first_nb, _) = first_non_blank_in(&slice, body_start, sec.end);
+        let (slice, first_nb) = match read_section_window_and_first_nb(&store_text, body_start, &win, Some(&stop)) {
+            Ok(pair) => pair,
+            Err(e) => {
+                self.vm.native_poll()?;
+                return Err(e);
+            }
+        };
         let Some(sec_begin) = first_nb else {
             return Ok(if sec.heading.is_some() { own_hl_node } else { Value::NIL });
         };
         if byte_pos < sec_begin {
             return Ok(if sec.heading.is_some() { own_hl_node } else { Value::NIL });
         }
-        let view = SliceView::new(&slice, body_start);
-        self.org_descend_section(view, sec_begin..sec.end, byte_pos, &mut mapper, &syms, &cfg, parent)
+        let view = SliceView::new(&slice, win.start);
+        let after_hl = win.start == body_start && sec.heading.is_some();
+        self.org_descend_section(view, sec_begin..sec.end, byte_pos, after_hl, &mut mapper, &syms, &cfg, parent)
     }
 
     fn org_section_and_ancestors(
         &mut self,
         buffer: Value,
         byte_pos: usize,
-    ) -> R<(crate::org::index::SectionRange, Vec<AncestorHeading>)> {
-        self.org_synced(buffer, |index, body| {
+    ) -> R<(crate::org::index::SectionRange, Vec<AncestorHeading>, Range<usize>)> {
+        let stop = self.vm.native_stop();
+        let res = self.org_synced(buffer, |index, body| {
             let len = body.len_bytes();
             let sec = index.section_range_at(byte_pos, len);
             let mut chain = Vec::new();
@@ -545,8 +583,18 @@ impl Leaf<'_> {
                 cur = index.parent_heading(info.idx);
             }
             chain.reverse();
-            Ok(((sec, chain), 0..0))
-        })
+            let win = if sec.heading.is_some_and(|h| byte_pos <= h.line_end.min(len)) {
+                0..0
+            } else {
+                let body_start = sec.heading.map_or(0, |h| (h.line_end + 1).min(len));
+                bounded_section_window(index, body.store_text(), body_start, sec.end, byte_pos, len, Some(&stop))?
+            };
+            Ok(((sec, chain, win), 0..0))
+        });
+        if res.is_err() {
+            self.vm.native_poll()?;
+        }
+        res
     }
 
     #[expect(clippy::too_many_arguments, reason = "Internal ancestor builder threads buffer, mapper, symbols, and config")]
@@ -588,6 +636,7 @@ impl Leaf<'_> {
         view: SliceView<'_>,
         sec_range: Range<usize>,
         byte_pos: usize,
+        after_headline: bool,
         mapper: &mut ByteCharMapper<'_>,
         syms: &OrgSyms,
         cfg: &OrgPrimConfig,
@@ -606,7 +655,7 @@ impl Leaf<'_> {
         let Some(sec_node) = self.org_build_element_node(view, mapper, syms, &sec_elem, parent, Value::NIL)? else {
             return Ok(syms.fallback);
         };
-        let mut chain = element_chain_at(view.bytes, view.base, byte_pos, &cfg.org);
+        let mut chain = element_chain_at_in(view.bytes, view.base, byte_pos, after_headline, &cfg.org);
         if chain.is_empty() {
             return Ok(syms.fallback);
         }
@@ -721,41 +770,4 @@ fn opt_str(cx: &mut Leaf<'_>, view: SliceView<'_>, r: Option<&Range<usize>>) -> 
         Some(range) => cx.make_string(view.sub(range).to_vec(), true),
         None => Value::NIL,
     }
-}
-
-fn strip_line_prefix(bytes: &[u8], marker: u8) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut cur = 0usize;
-    let mut first = true;
-    while cur < bytes.len() {
-        let (lend, lnext) = line_bounds(bytes, cur);
-        let line = &bytes[cur..lend];
-        let ind = skip_indent(line);
-        let rest = line.get(ind..).unwrap_or(&[]);
-        let body = if rest.first() == Some(&marker) {
-            if rest.get(1) == Some(&b' ') { &rest[2..] } else { &rest[1..] }
-        } else {
-            rest
-        };
-        if !first {
-            out.push(b'\n');
-        }
-        first = false;
-        out.extend_from_slice(body);
-        cur = lnext;
-    }
-    out
-}
-
-fn has_comma_escape(bytes: &[u8]) -> bool {
-    let mut cur = 0usize;
-    while cur < bytes.len() {
-        let (lend, lnext) = line_bounds(bytes, cur);
-        let rest = &bytes[cur + skip_indent(&bytes[cur..lend])..lend];
-        if rest.starts_with(b",*") || rest.starts_with(b",#*") || rest.starts_with(b",#+") || rest.starts_with(b",,") {
-            return true;
-        }
-        cur = lnext;
-    }
-    false
 }

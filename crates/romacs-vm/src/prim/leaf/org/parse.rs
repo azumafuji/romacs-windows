@@ -10,7 +10,7 @@ use super::ast::{
 use super::{OrgPrimConfig, POLL_STRIDE, R, read_byte_slice};
 use crate::buffer::bulk_runs::ByteCharMapper;
 use crate::org::elements::{Element, ElementKind, line_bounds, parse_headline, skip_indent, trim_end_ws};
-use crate::org::scanner::parse_elements;
+use crate::org::scanner::parse_elements_in;
 use crate::prim::{Fault, Leaf};
 use crate::{Value, data};
 
@@ -88,7 +88,7 @@ impl Leaf<'_> {
         let mut root_kids: Vec<Value> = Vec::new();
         let first_h = headings.first().map_or(region.end, |h| h.beg);
         if pctx.gran != Granularity::Headline && region.start < first_h {
-            match self.org_parse_section(pctx, mapper, region.start..first_h, root)? {
+            match self.org_parse_section(pctx, mapper, region.start..first_h, false, root)? {
                 SectionResult::Fallback => return Ok(pctx.syms.fallback),
                 SectionResult::Empty => {}
                 SectionResult::Built(sec) => root_kids.push(sec),
@@ -159,7 +159,7 @@ impl Leaf<'_> {
         }
         let mut kids = Vec::new();
         if pctx.gran != Granularity::Headline && after < next_h {
-            match self.org_parse_section(pctx, mapper, after..next_h, hl_node)? {
+            match self.org_parse_section(pctx, mapper, after..next_h, true, hl_node)? {
                 SectionResult::Fallback => return Ok(None),
                 SectionResult::Empty => {}
                 SectionResult::Built(sec) => kids.push(sec),
@@ -205,6 +205,7 @@ impl Leaf<'_> {
         pctx: &mut ParseCtx<'_>,
         mapper: &mut ByteCharMapper<'_>,
         range: Range<usize>,
+        after_headline: bool,
         parent: Value,
     ) -> R<SectionResult> {
         let slice = read_byte_slice(pctx.text, range.clone(), None)?;
@@ -226,7 +227,7 @@ impl Leaf<'_> {
         let Some(sec_node) = self.org_build_element_node(view, mapper, &pctx.syms, &sec_elem, parent, Value::NIL)? else {
             return Ok(SectionResult::Fallback);
         };
-        let elems = parse_elements(&slice, range.start, &pctx.cfg.org);
+        let elems = parse_elements_in(&slice, range.start, after_headline, &pctx.cfg.org);
         let Some(kids) = self.org_parse_element_vec(pctx, view, mapper, &elems, sec_node)? else {
             return Ok(SectionResult::Fallback);
         };
@@ -289,7 +290,7 @@ impl Leaf<'_> {
             ElementKind::Drawer { .. } | ElementKind::GreaterBlock { .. } | ElementKind::DynamicBlock { .. } => {
                 if let Some((cb, ce)) = elem.contents_begin.zip(elem.contents_end) {
                     let sub = SliceView::new(view.sub(&(cb..ce)), cb);
-                    let nested = parse_elements(sub.bytes, cb, &pctx.cfg.org);
+                    let nested = parse_elements_in(sub.bytes, cb, false, &pctx.cfg.org);
                     let Some(kids) = self.org_parse_element_vec(pctx, sub, mapper, &nested, node)? else {
                         return Ok(false);
                     };

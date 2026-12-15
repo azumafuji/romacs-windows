@@ -8,6 +8,7 @@ mod fontify;
 mod objects;
 mod parse;
 mod query;
+mod window;
 
 use std::ops::Range;
 
@@ -32,6 +33,7 @@ pub(super) struct OrgPrimConfig {
     pub(super) archive_tag: String,
     pub(super) footnote_section: Option<String>,
     pub(super) headline_deferred: Value,
+    pub(super) link_abbrevs: Vec<(String, String)>,
 }
 
 impl Leaf<'_> {
@@ -149,54 +151,65 @@ impl Leaf<'_> {
 
     /// Decode `CONFIG` vector or `nil` into [`OrgPrimConfig`].
     pub(super) fn org_decode_config(&mut self, config: Value, need_faces: bool) -> R<OrgPrimConfig> {
-        let default_faces = if need_faces {
-            FaceKind::ALL.map(|k| self.intern(k.name()))
+        let faces = if need_faces {
+            let mut f = FaceKind::ALL.map(|k| self.intern(k.name()));
+            let kw = self.intern(":strike-through");
+            f[FaceKind::StrikeThrough.index()] = self.list(&[kw, Value::TRUE]);
+            f
         } else {
             [Value::NIL; FaceKind::ALL.len()]
         };
         let mut out = OrgPrimConfig {
             org: org::Config::default(),
-            faces: default_faces,
+            faces,
             mouse_map: Value::NIL,
             archive_tag: "ARCHIVE".to_owned(),
             footnote_section: Some("Footnotes".to_owned()),
             headline_deferred: Value::NIL,
+            link_abbrevs: Vec::new(),
         };
         if config == Value::NIL {
             return Ok(out);
         }
         let slots = self.vector_values(config)?;
-        if let Some(&v) = slots.first() && v != Value::NIL {
-            out.org.todo_keywords = self.org_string_list(v)?;
-        }
-        if let Some(&v) = slots.get(1) && v != Value::NIL {
-            out.org.done_keywords = self.org_string_list(v)?;
-        }
-        if let Some(&v) = slots.get(2) && v != Value::NIL {
-            out.org.link_types = self.org_string_list(v)?;
-        }
-        if let Some(&v) = slots.get(3) && let Some(bits) = v.integer_value() {
-            out.org.options = decode_fontify_options(bits);
-        }
+        self.org_apply_config_slots(&mut out, &slots, need_faces)?;
+        Ok(out)
+    }
+
+    fn org_apply_config_slots(
+        &mut self,
+        out: &mut OrgPrimConfig,
+        slots: &[Value],
+        need_faces: bool,
+    ) -> R<()> {
+        if let Some(&v) = slots.first() && v != Value::NIL { out.org.todo_keywords = self.org_string_list(v)?; }
+        if let Some(&v) = slots.get(1) && v != Value::NIL { out.org.done_keywords = self.org_string_list(v)?; }
+        if let Some(&v) = slots.get(2) && v != Value::NIL { out.org.link_types = self.org_string_list(v)?; }
+        if let Some(&v) = slots.get(3) && let Some(bits) = v.integer_value() { out.org.options = decode_fontify_options(bits); }
         if need_faces && let Some(&v) = slots.get(4) && v != Value::NIL {
-            let custom = self.vector_values(v)?;
-            for (dst, &src) in out.faces.iter_mut().zip(custom.iter()) {
-                if src != Value::NIL {
-                    *dst = src;
-                }
+            for (dst, &src) in out.faces.iter_mut().zip(self.vector_values(v)?.iter()) {
+                if src != Value::NIL { *dst = src; }
             }
         }
-        if let Some(&v) = slots.get(5) {
-            out.mouse_map = v;
-        }
-        if let Some(&v) = slots.get(6) && v != Value::NIL {
-            out.archive_tag = self.string_text(v)?;
-        }
+        if let Some(&v) = slots.get(5) { out.mouse_map = v; }
+        if let Some(&v) = slots.get(6) && v != Value::NIL { out.archive_tag = self.string_text(v)?; }
         if let Some(&v) = slots.get(7) {
             out.footnote_section = if v == Value::NIL { None } else { Some(self.string_text(v)?) };
         }
-        if let Some(&v) = slots.get(8) {
-            out.headline_deferred = v;
+        if let Some(&v) = slots.get(8) { out.headline_deferred = v; }
+        if let Some(&v) = slots.get(9) && v != Value::NIL { out.link_abbrevs = self.org_string_alist(v)?; }
+        Ok(())
+    }
+
+    fn org_string_alist(&mut self, list: Value) -> R<Vec<(String, String)>> {
+        let items = self.list_elements(list)?;
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            if let Some((k, v)) = self.pair(item)
+                && let (Ok(ks), Ok(vs)) = (self.string_text(k), self.string_text(v))
+            {
+                out.push((ks, vs));
+            }
         }
         Ok(out)
     }
@@ -242,5 +255,6 @@ fn decode_fontify_options(bits: i64) -> FontifyOptions {
     if (bits & (1 << 4)) != 0 { opts = opts.union(FontifyOptions::FONTIFY_DONE_HEADLINE); }
     if (bits & (1 << 5)) != 0 { opts = opts.union(FontifyOptions::FONTIFY_TODO_HEADLINE); }
     if (bits & (1 << 6)) != 0 { opts = opts.union(FontifyOptions::FONTIFY_WHOLE_HEADING_LINE); }
+    if (bits & (1 << 7)) != 0 { opts = opts.union(FontifyOptions::FONTIFY_WHOLE_BLOCK_DELIMITER); }
     opts
 }

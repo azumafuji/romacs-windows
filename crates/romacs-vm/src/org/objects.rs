@@ -149,6 +149,8 @@ struct ObjState<'a> {
     fail_marks: [usize; 6],
     /// Per emphasis kind: `(dead_from, first_nl_in_dead, dead_to)` with no valid closer.
     emph_dead: [(usize, usize, usize); 6],
+    /// Per timestamp delimiter (`0` inactive `]`, `1` active `>`): end of line known to lack closer.
+    ts_dead: [usize; 2],
     brackets: Option<Vec<u32>>,
     braces: Option<Vec<u32>>,
     parens: Option<Vec<u32>>,
@@ -162,6 +164,7 @@ impl<'a> ObjState<'a> {
             cfg,
             fail_marks: [usize::MAX; 6],
             emph_dead: [(usize::MAX, usize::MAX, 0); 6],
+            ts_dead: [0; 2],
             brackets: None,
             braces: None,
             parens: None,
@@ -382,9 +385,10 @@ impl<'a> ObjState<'a> {
 
     fn try_timestamp(&mut self, i: usize, active: bool) -> Option<(Object, usize)> {
         let (open, close) = if active { (b'<', b'>') } else { (b'[', b']') };
-        let end1 = self.scan_single_timestamp(i, open, close)?;
+        let slot = usize::from(active);
+        let end1 = self.scan_single_timestamp(i, open, close, slot)?;
         if self.bytes.get(end1..end1 + 2) == Some(b"--")
-            && let Some(end2) = self.scan_single_timestamp(end1 + 2, open, close)
+            && let Some(end2) = self.scan_single_timestamp(end1 + 2, open, close, slot)
         {
             let kind = if active { TimestampKind::ActiveRange } else { TimestampKind::InactiveRange };
             return Some((Object { kind: ObjectKind::Timestamp { kind, active }, begin: self.base + i, end: self.base + end2 }, end2));
@@ -393,9 +397,9 @@ impl<'a> ObjState<'a> {
         Some((Object { kind: ObjectKind::Timestamp { kind, active }, begin: self.base + i, end: self.base + end1 }, end1))
     }
 
-    fn scan_single_timestamp(&self, i: usize, open: u8, close: u8) -> Option<usize> {
+    fn scan_single_timestamp(&mut self, i: usize, open: u8, close: u8, slot: usize) -> Option<usize> {
         let rest = self.bytes.get(i..)?;
-        if rest.len() < 12 || rest[0] != open {
+        if rest.len() < 12 || rest[0] != open || i < self.ts_dead[slot] {
             return None;
         }
         let valid_date = rest[1..5].iter().all(u8::is_ascii_digit)
@@ -406,8 +410,17 @@ impl<'a> ObjState<'a> {
         if !valid_date {
             return None;
         }
-        let rel = memchr::memchr3(close, open, b'\n', &self.bytes[i + 11..])?;
-        (self.bytes[i + 11 + rel] == close).then_some(i + 12 + rel)
+        match memchr::memchr2(close, b'\n', &self.bytes[i + 11..]) {
+            Some(rel) if self.bytes[i + 11 + rel] == close => Some(i + 12 + rel),
+            Some(rel) => {
+                self.ts_dead[slot] = i + 11 + rel;
+                None
+            }
+            None => {
+                self.ts_dead[slot] = self.bytes.len();
+                None
+            }
+        }
     }
 
     fn try_angle_link(&self, i: usize) -> Option<(Object, usize)> {

@@ -10,7 +10,7 @@ use super::elements::{
     line_bounds, skip_indent,
 };
 use super::objects::{EmphasisKind, LinkKind, Object, ObjectKind, parse_objects};
-use super::scanner::parse_elements;
+use super::scanner::{parse_elements, parse_elements_in};
 
 /// Org font-lock face identifier mapped to GNU Emacs Org face symbols by Wave 2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -96,6 +96,9 @@ impl RunFlags {
     pub(crate) const ORG_EMPHASIS: Self = Self(1 << 1);
     pub(crate) const FONT_LOCK_MULTILINE: Self = Self(1 << 2);
     pub(crate) const INVISIBLE_EMPHASIS: Self = Self(1 << 3);
+    pub(crate) const MOUSE_CLICKABLE: Self = Self(1 << 4);
+    pub(crate) const FOOTNOTE_REF: Self = Self(1 << 5);
+    pub(crate) const FOOTNOTE_DEF: Self = Self(1 << 6);
 
     #[inline]
     pub(crate) const fn union(self, other: Self) -> Self {
@@ -152,16 +155,29 @@ pub(crate) struct FontifyResult {
 
 /// Fontify `bytes` (whose byte 0 is buffer offset `base`), clipping emitted
 /// runs to `clip` (`clip.start..clip.end` in buffer byte coordinates).
+#[cfg(test)]
 pub(crate) fn fontify_runs(
     bytes: &[u8],
     base: usize,
     clip: Range<usize>,
     cfg: &Config,
 ) -> FontifyResult {
+    fontify_runs_in(bytes, base, clip, false, cfg)
+}
+
+/// Fontify `bytes` starting with explicit `after_headline` state (so chunks
+/// beginning on a planning line right after a headline fontify identically).
+pub(crate) fn fontify_runs_in(
+    bytes: &[u8],
+    base: usize,
+    clip: Range<usize>,
+    after_headline: bool,
+    cfg: &Config,
+) -> FontifyResult {
     if clip.start >= clip.end || bytes.is_empty() {
         return FontifyResult::default();
     }
-    let elements = parse_elements(bytes, base, cfg);
+    let elements = parse_elements_in(bytes, base, after_headline, cfg);
     let mut ctx = EmitCtx {
         bytes,
         base,
@@ -247,7 +263,7 @@ impl EmitCtx<'_> {
             ElementKind::GreaterBlock { kind, .. } => self.emit_greater_block(elem, *kind, depth),
             ElementKind::DynamicBlock { .. } => self.emit_dynamic_block(elem, depth),
             ElementKind::Keyword { key, value } => self.emit_keyword(elem, key.clone(), value.clone(), depth),
-            ElementKind::BabelCall { .. } | ElementKind::HorizontalRule => {
+            ElementKind::BabelCall { .. } => {
                 let line_end = self.line_end_abs(elem.post_affiliated);
                 self.push(elem.post_affiliated..line_end, depth, FaceKind::MetaLine, RunFlags::NONE);
             }
@@ -266,11 +282,23 @@ impl EmitCtx<'_> {
                     self.emit_inline_objects(cb..ce, depth + 1);
                 }
             }
-            ElementKind::Section | ElementKind::NodeProperty { .. } | ElementKind::TableRow { .. } => {}
+            ElementKind::HorizontalRule
+            | ElementKind::Section
+            | ElementKind::NodeProperty { .. }
+            | ElementKind::TableRow { .. } => {}
         }
     }
 
     fn emit_affiliated(&mut self, aff: &AffiliatedKeyword, depth: u16) {
+        let key_bytes = &self.bytes[(aff.key.start - self.base)..(aff.key.end - self.base)];
+        if key_bytes.eq_ignore_ascii_case(b"caption") {
+            let colon_after = aff.opt_value.as_ref().map_or(aff.key.end + 1, |o| o.end + 2).min(aff.line.end);
+            self.push(aff.line.start..colon_after, depth, FaceKind::MetaLine, RunFlags::NONE);
+            if aff.value.start < aff.line.end {
+                self.push(aff.value.start..aff.line.end, depth, FaceKind::Block, RunFlags::NONE);
+            }
+            return;
+        }
         self.push(aff.line.clone(), depth, FaceKind::MetaLine, RunFlags::NONE);
     }
 
@@ -310,14 +338,14 @@ impl EmitCtx<'_> {
             self.emit_inline_objects(hl.title.clone(), depth + 3);
         }
         if let Some(ref r) = hl.tags {
-            self.push(r.clone(), depth + 2, FaceKind::Tag, RunFlags::NONE);
+            self.push(r.clone(), depth + 2, FaceKind::Tag, RunFlags::MOUSE_CLICKABLE);
         }
     }
 
     fn emit_planning(&mut self, pl: &PlanningData, depth: u16) {
         for (kw, ts) in [&pl.scheduled, &pl.deadline, &pl.closed].into_iter().flatten() {
             self.push(kw.clone(), depth, FaceKind::SpecialKeyword, RunFlags::NONE);
-            self.push(ts.clone(), depth, FaceKind::Date, RunFlags::NONE);
+            self.push(ts.clone(), depth, FaceKind::Date, RunFlags::MOUSE_CLICKABLE);
         }
     }
 
@@ -355,10 +383,10 @@ impl EmitCtx<'_> {
         value: Range<usize>,
         depth: u16,
     ) {
-        let open_end = self.line_end_abs(elem.post_affiliated);
+        let open_end = self.block_delim_end_abs(elem.post_affiliated);
         self.push(elem.post_affiliated..open_end, depth, FaceKind::BlockBeginLine, RunFlags::FONT_LOCK_MULTILINE);
         self.push(value.clone(), depth, FaceKind::Block, RunFlags::FONT_LOCK_MULTILINE);
-        let close_end = self.line_end_abs(value.end);
+        let close_end = self.block_delim_end_abs(value.end);
         self.push(value.end..close_end, depth, FaceKind::BlockEndLine, RunFlags::FONT_LOCK_MULTILINE);
         if value.end > self.clip.start && value.start < self.clip.end {
             self.src_blocks.push(SrcBlockSpan {
@@ -370,15 +398,15 @@ impl EmitCtx<'_> {
     }
 
     fn emit_verbatim_block(&mut self, elem: &Element, value: Range<usize>, body_face: FaceKind, depth: u16) {
-        let open_end = self.line_end_abs(elem.post_affiliated);
+        let open_end = self.block_delim_end_abs(elem.post_affiliated);
         self.push(elem.post_affiliated..open_end, depth, FaceKind::BlockBeginLine, RunFlags::FONT_LOCK_MULTILINE);
         self.push(value.clone(), depth, body_face, RunFlags::FONT_LOCK_MULTILINE);
-        let close_end = self.line_end_abs(value.end);
+        let close_end = self.block_delim_end_abs(value.end);
         self.push(value.end..close_end, depth, FaceKind::BlockEndLine, RunFlags::FONT_LOCK_MULTILINE);
     }
 
     fn emit_greater_block(&mut self, elem: &Element, kind: GreaterBlockKind, depth: u16) {
-        let open_end = self.line_end_abs(elem.post_affiliated);
+        let open_end = self.block_delim_end_abs(elem.post_affiliated);
         self.push(elem.post_affiliated..open_end, depth, FaceKind::BlockBeginLine, RunFlags::FONT_LOCK_MULTILINE);
         if let Some((cb, ce)) = elem.contents_begin.zip(elem.contents_end) {
             if self.cfg.fontify_quote_and_verse_blocks() {
@@ -389,7 +417,7 @@ impl EmitCtx<'_> {
                 }
             }
             self.emit_nested_elements(cb..ce, depth + 1);
-            let close_end = self.line_end_abs(ce);
+            let close_end = self.block_delim_end_abs(ce);
             self.push(ce..close_end, depth, FaceKind::BlockEndLine, RunFlags::FONT_LOCK_MULTILINE);
         }
     }
@@ -407,16 +435,21 @@ impl EmitCtx<'_> {
     fn emit_keyword(&mut self, elem: &Element, key: Range<usize>, value: Range<usize>, depth: u16) {
         let key_bytes = &self.bytes[(key.start - self.base)..(key.end - self.base)];
         let kw_prefix = elem.post_affiliated..(key.end + 1).min(elem.end);
+        let val_end = if value.end >= self.base && self.bytes.get(value.end - self.base) == Some(&b'\n') {
+            value.end + 1
+        } else {
+            value.end
+        };
         if key_bytes.eq_ignore_ascii_case(b"title") {
             self.push(kw_prefix, depth, FaceKind::DocumentInfoKeyword, RunFlags::NONE);
-            self.push(value, depth, FaceKind::DocumentTitle, RunFlags::NONE);
+            self.push(value.start..val_end, depth, FaceKind::DocumentTitle, RunFlags::NONE);
         } else if key_bytes.eq_ignore_ascii_case(b"author")
             || key_bytes.eq_ignore_ascii_case(b"date")
             || key_bytes.eq_ignore_ascii_case(b"email")
             || key_bytes.eq_ignore_ascii_case(b"subtitle")
         {
             self.push(kw_prefix, depth, FaceKind::DocumentInfoKeyword, RunFlags::NONE);
-            self.push(value, depth, FaceKind::DocumentInfo, RunFlags::NONE);
+            self.push(value.start..val_end, depth, FaceKind::DocumentInfo, RunFlags::NONE);
         } else {
             let line_end = self.line_end_abs(elem.post_affiliated);
             self.push(elem.post_affiliated..line_end, depth, FaceKind::MetaLine, RunFlags::NONE);
@@ -426,7 +459,8 @@ impl EmitCtx<'_> {
     fn emit_table(&mut self, rows: &[Element], tblfm: &[Range<usize>], depth: u16) {
         for row in rows {
             let line_end = self.line_end_abs(row.begin);
-            self.push(row.begin..line_end, depth, FaceKind::Table, RunFlags::NONE);
+            let row_end = self.line_end_with_nl_abs(row.begin);
+            self.push(row.begin..row_end, depth, FaceKind::Table, RunFlags::NONE);
             if matches!(row.kind, ElementKind::TableRow { is_rule: false }) {
                 self.emit_table_row_cells(row.begin, line_end, depth + 1);
             }
@@ -457,7 +491,15 @@ impl EmitCtx<'_> {
                 self.push(cb_range.clone(), depth + 1, FaceKind::Checkbox, RunFlags::NONE);
             }
             if let Some(ref tag) = item.tag {
-                self.push(tag.clone(), depth + 1, FaceKind::ListDt, RunFlags::NONE);
+                let mut tag_end = tag.end;
+                if tag_end >= self.base && tag_end <= self.base + self.bytes.len() {
+                    let after = &self.bytes[(tag_end - self.base)..];
+                    let sp = skip_indent(after);
+                    if after.get(sp..sp + 2) == Some(b"::") {
+                        tag_end += sp + 2;
+                    }
+                }
+                self.push(tag.start..tag_end, depth + 1, FaceKind::ListDt, RunFlags::NONE);
             }
             if let Some((cb, ce)) = item.contents_begin.zip(item.contents_end) {
                 self.emit_inline_objects(cb..ce, depth + 2);
@@ -467,7 +509,10 @@ impl EmitCtx<'_> {
 
     fn emit_footnote_def(&mut self, elem: &Element, label: Range<usize>, depth: u16) {
         let marker = elem.post_affiliated..(label.end + 1).min(elem.end);
-        self.push(marker, depth + 1, FaceKind::Footnote, RunFlags::NONE);
+        let flags = RunFlags::MOUSE_CLICKABLE
+            .union(RunFlags::FONT_LOCK_MULTILINE)
+            .union(RunFlags::FOOTNOTE_DEF);
+        self.push(marker, depth + 1, FaceKind::Footnote, flags);
         if let Some((cb, ce)) = elem.contents_begin.zip(elem.contents_end) {
             self.emit_inline_objects(cb..ce, depth + 2);
         }
@@ -479,7 +524,7 @@ impl EmitCtx<'_> {
         let kw_start = elem.post_affiliated + indent;
         self.push(kw_start..(kw_start + 6).min(elem.end), depth, FaceKind::SpecialKeyword, RunFlags::NONE);
         if let Some(ts) = timestamp {
-            self.push(ts, depth, FaceKind::Date, RunFlags::NONE);
+            self.push(ts, depth, FaceKind::Date, RunFlags::MOUSE_CLICKABLE);
         }
     }
 
@@ -517,8 +562,13 @@ impl EmitCtx<'_> {
             ObjectKind::Link { kind, path, description } => {
                 self.emit_link(obj, *kind, path.clone(), description.clone(), depth);
             }
-            ObjectKind::FootnoteReference { .. } => self.push(obj.begin..obj.end, depth, FaceKind::Footnote, RunFlags::NONE),
-            ObjectKind::Timestamp { .. } => self.push(obj.begin..obj.end, depth, FaceKind::Date, RunFlags::NONE),
+            ObjectKind::FootnoteReference { .. } => {
+                let flags = RunFlags::MOUSE_CLICKABLE
+                    .union(RunFlags::FONT_LOCK_MULTILINE)
+                    .union(RunFlags::FOOTNOTE_REF);
+                self.push(obj.begin..obj.end, depth, FaceKind::Footnote, flags);
+            }
+            ObjectKind::Timestamp { .. } => self.push(obj.begin..obj.end, depth, FaceKind::Date, RunFlags::MOUSE_CLICKABLE),
             ObjectKind::Citation { .. } => self.push(obj.begin..obj.end, depth, FaceKind::Cite, RunFlags::NONE),
             ObjectKind::Macro { .. } => self.push(obj.begin..obj.end, depth, FaceKind::Macro, RunFlags::NONE),
             ObjectKind::Target { .. } | ObjectKind::RadioTarget { .. } => {
@@ -546,13 +596,20 @@ impl EmitCtx<'_> {
             EmphasisKind::Verbatim => FaceKind::Verbatim,
             EmphasisKind::StrikeThrough => FaceKind::StrikeThrough,
         };
+        let mut base_flags = RunFlags::ORG_EMPHASIS;
+        if obj.begin >= self.base
+            && obj.end <= self.base + self.bytes.len()
+            && memchr::memchr(b'\n', &self.bytes[(obj.begin - self.base)..(obj.end - self.base)]).is_some()
+        {
+            base_flags = base_flags.union(RunFlags::FONT_LOCK_MULTILINE);
+        }
         if self.cfg.hide_emphasis_markers() {
-            let marker_flags = RunFlags::INVISIBLE_EMPHASIS.union(RunFlags::ORG_EMPHASIS);
+            let marker_flags = base_flags.union(RunFlags::INVISIBLE_EMPHASIS);
             self.push(obj.begin..contents.start, depth, face, marker_flags);
-            self.push(contents.clone(), depth, face, RunFlags::ORG_EMPHASIS);
+            self.push(contents.clone(), depth, face, base_flags);
             self.push(contents.end..obj.end, depth, face, marker_flags);
         } else {
-            self.push(obj.begin..obj.end, depth, face, RunFlags::ORG_EMPHASIS);
+            self.push(obj.begin..obj.end, depth, face, base_flags);
         }
         if !matches!(kind, EmphasisKind::Code | EmphasisKind::Verbatim) {
             self.emit_inline_objects(contents, depth + 1);
@@ -590,6 +647,24 @@ impl EmitCtx<'_> {
         }
         let (end_rel, _) = line_bounds(self.bytes, abs_pos - self.base);
         self.base + end_rel
+    }
+
+    #[inline]
+    fn line_end_with_nl_abs(&self, abs_pos: usize) -> usize {
+        if abs_pos < self.base || abs_pos >= self.base + self.bytes.len() {
+            return abs_pos;
+        }
+        let (_, next_rel) = line_bounds(self.bytes, abs_pos - self.base);
+        self.base + next_rel
+    }
+
+    #[inline]
+    fn block_delim_end_abs(&self, abs_pos: usize) -> usize {
+        if self.cfg.fontify_whole_block_delimiter() {
+            self.line_end_with_nl_abs(abs_pos)
+        } else {
+            self.line_end_abs(abs_pos)
+        }
     }
 
     fn finish(self) -> FontifyResult {

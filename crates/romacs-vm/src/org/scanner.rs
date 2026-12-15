@@ -106,10 +106,12 @@ impl ScanCache {
 
 /// Parse all top-level Org elements in `bytes` (whose byte 0 maps to buffer offset `base`).
 pub(crate) fn parse_elements(bytes: &[u8], base: usize, cfg: &Config) -> Vec<Element> {
-    let mut out = Vec::new();
-    let mut cache = ScanCache::default();
-    let mut pos = 0usize;
-    let mut after_headline = false;
+    parse_elements_in(bytes, base, false, cfg)
+}
+
+/// Parse top-level Org elements in `bytes`, starting with `after_headline` state.
+pub(crate) fn parse_elements_in(bytes: &[u8], base: usize, mut after_headline: bool, cfg: &Config) -> Vec<Element> {
+    let (mut out, mut cache, mut pos) = (Vec::new(), ScanCache::default(), 0usize);
     while pos < bytes.len() {
         let (line_end, next_pos) = line_bounds(bytes, pos);
         if is_blank_line(&bytes[pos..line_end]) {
@@ -119,9 +121,7 @@ pub(crate) fn parse_elements(bytes: &[u8], base: usize, cfg: &Config) -> Vec<Ele
         }
         let next = parse_step(bytes, pos, base, after_headline, cfg, &mut cache, &mut out);
         after_headline = out.last().is_some_and(|e| matches!(e.kind, ElementKind::Headline(_)));
-        if after_headline {
-            cache.reset();
-        }
+        if after_headline { cache.reset(); }
         pos = next.max(next_pos);
     }
     out
@@ -131,18 +131,10 @@ pub(crate) fn parse_elements(bytes: &[u8], base: usize, cfg: &Config) -> Vec<Ele
 #[cfg(test)]
 pub(crate) fn parse_section(bytes: &[u8], base: usize, cfg: &Config) -> (Option<Element>, Vec<Element>) {
     let elements = parse_elements(bytes, base, cfg);
-    let (Some(first), Some(last)) = (elements.first(), elements.last()) else {
-        return (None, elements);
-    };
+    let (Some(first), Some(last)) = (elements.first(), elements.last()) else { return (None, elements); };
     let section = Element {
-        kind: ElementKind::Section,
-        begin: first.begin,
-        end: last.end,
-        post_affiliated: first.begin,
-        contents_begin: Some(first.begin),
-        contents_end: Some(last.end),
-        post_blank: 0,
-        affiliated: Vec::new(),
+        kind: ElementKind::Section, begin: first.begin, end: last.end, post_affiliated: first.begin,
+        contents_begin: Some(first.begin), contents_end: Some(last.end), post_blank: 0, affiliated: Vec::new(),
     };
     (Some(section), elements)
 }
@@ -154,9 +146,17 @@ pub(crate) fn element_at(bytes: &[u8], base: usize, target_byte: usize, cfg: &Co
 }
 
 /// Return outermost-to-innermost elements containing `target_byte` within `bytes`.
+#[cfg(test)]
 pub(crate) fn element_chain_at(bytes: &[u8], base: usize, target_byte: usize, cfg: &Config) -> Vec<Element> {
+    element_chain_at_in(bytes, base, target_byte, false, cfg)
+}
+
+/// Return outermost-to-innermost elements containing `target_byte` with initial `after_headline`.
+pub(crate) fn element_chain_at_in(
+    bytes: &[u8], base: usize, target_byte: usize, after_headline: bool, cfg: &Config,
+) -> Vec<Element> {
     let mut chain = Vec::new();
-    for elem in parse_elements(bytes, base, cfg) {
+    for elem in parse_elements_in(bytes, base, after_headline, cfg) {
         let covers = target_byte >= elem.begin
             && (target_byte < elem.end || (target_byte == elem.end && elem.end == base + bytes.len()));
         if covers {
@@ -168,38 +168,30 @@ pub(crate) fn element_chain_at(bytes: &[u8], base: usize, target_byte: usize, cf
 }
 
 fn descend_element(
-    elem: Element,
-    target: usize,
-    bytes: &[u8],
-    base: usize,
-    cfg: &Config,
-    chain: &mut Vec<Element>,
+    elem: Element, target: usize, bytes: &[u8], base: usize, cfg: &Config, chain: &mut Vec<Element>,
 ) {
     match &elem.kind {
         ElementKind::PropertyDrawer { properties } => {
             let child = properties.iter().find(|p| target >= p.begin && target < p.end).cloned();
             chain.push(elem);
-            if let Some(p) = child {
-                chain.push(p);
-            }
+            if let Some(p) = child { chain.push(p); }
         }
         ElementKind::Table { rows, .. } => {
-            let child = rows.iter().find(|r| target >= r.begin && target < r.end).cloned();
+            let at_eob = target == base + bytes.len() && elem.post_blank == 0;
+            let child = rows
+                .iter()
+                .find(|r| target >= r.begin && (target < r.end || (at_eob && target == r.end)))
+                .cloned();
             chain.push(elem);
-            if let Some(r) = child {
-                chain.push(r);
-            }
+            if let Some(r) = child { chain.push(r); }
         }
         ElementKind::GreaterBlock { .. } | ElementKind::DynamicBlock { .. } | ElementKind::Drawer { .. } => {
             let inner = elem.contents_begin.zip(elem.contents_end);
             chain.push(elem);
             if let Some((cb, ce)) = inner
-                && target >= cb
-                && target < ce
-                && cb >= base
-                && ce <= base + bytes.len()
+                && target >= cb && target < ce && cb >= base && ce <= base + bytes.len()
             {
-                chain.extend(element_chain_at(&bytes[(cb - base)..(ce - base)], cb, target, cfg));
+                chain.extend(element_chain_at_in(&bytes[(cb - base)..(ce - base)], cb, target, false, cfg));
             }
         }
         _ => chain.push(elem),

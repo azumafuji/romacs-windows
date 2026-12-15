@@ -8,7 +8,7 @@ use super::Value;
 // using its incremental byte-offset structural index and single-pass bulk
 // property splicer.  CONFIG is nil or a vector
 // [NOT-DONE-KWS DONE-KWS LINK-TYPES FLAGS FACE-TABLE MOUSE-MAP ARCHIVE-TAG
-//  FOOTNOTE-SECTION HEADLINE-DEFERRED].
+//  FOOTNOTE-SECTION HEADLINE-DEFERRED LINK-ABBREVS].
 // Runs inside `with-silent-modifications'; signals otherwise.
 // Returns (START END . SRC-BLOCKS) where each src block is
 // (LANG BODY-BEG BODY-END PRESERVE-INDENT).

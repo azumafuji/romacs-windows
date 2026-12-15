@@ -49,8 +49,51 @@ impl Leaf<'_> {
             ContainerRange::Fallback => return Ok(syms.fallback),
         };
         let slice = read_byte_slice(&store_text, range.clone(), None)?;
+        if memchr::memchr(b':', &slice).is_some()
+            && self.org_plain_link_syntax_custom(buffer, range.clone())?
+        {
+            return Ok(syms.fallback);
+        }
         let view = SliceView::new(&slice, range.start);
         self.org_find_object_at(view, byte_pos, &mut mapper, &syms, &cfg, elem)
+    }
+
+    fn org_plain_link_syntax_custom(&mut self, buffer: Value, range: Range<usize>) -> R<bool> {
+        let buf_st = match self.vm.object_if(buffer) {
+            Some(data::Object::Buffer(b)) => b.syntax_table,
+            _ => return Ok(true),
+        };
+        let org_st_sym = self.intern("org-mode-syntax-table");
+        let org_st = self.variable_value(org_st_sym)?.unwrap_or(Value::NIL);
+        if buf_st != org_st {
+            let own_empty = match self.vm.object_if(buf_st) {
+                Some(data::Object::CharTable(ct)) => ct.all_nil(),
+                _ => return Ok(true),
+            };
+            if !own_empty || self.char_table_parent(buf_st, None)? != org_st {
+                return Ok(true);
+            }
+        }
+        let lookup_sym = self.intern("parse-sexp-lookup-properties");
+        if self.variable_value(lookup_sym)?.is_some_and(|v| v != Value::NIL)
+            && let Some(st_key) = self.vm.property_key("syntax-table")
+            && let Some(runs) = self.vm.object_prop_runs(buffer)
+        {
+            let pool = &self.vm.store_pool;
+            let probe = range.start.saturating_sub(1)..range.end;
+            let has_prop = runs
+                .prop_unlike_by(
+                    romacs_store::Dir::Forward,
+                    probe,
+                    crate::store_val::store_key(st_key),
+                    |p| p.is_none_or(|p| pool.resolve(&p.value) == Value::NIL),
+                )
+                .is_some();
+            if has_prop {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn org_context_container(

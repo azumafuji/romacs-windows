@@ -14,8 +14,10 @@ pub(crate) mod scanner;
 #[cfg(test)]
 mod org_tests;
 
-pub(crate) use fontify::{FaceKind, LinkSpan, OrgRun, RunFlags, fontify_runs};
+pub(crate) use fontify::{FaceKind, LinkSpan, OrgRun, RunFlags, fontify_runs_in};
 pub(crate) use index::{HeadingInfo, Index};
+#[cfg(test)]
+pub(crate) use fontify::fontify_runs;
 #[cfg(test)]
 pub(crate) use elements::{CheckboxState, ElementKind, GreaterBlockKind, IndexedBlockKind, ListKind};
 #[cfg(test)]
@@ -38,6 +40,7 @@ impl FontifyOptions {
     pub(crate) const FONTIFY_DONE_HEADLINE: Self = Self(1 << 4);
     pub(crate) const FONTIFY_TODO_HEADLINE: Self = Self(1 << 5);
     pub(crate) const FONTIFY_WHOLE_HEADING_LINE: Self = Self(1 << 6);
+    pub(crate) const FONTIFY_WHOLE_BLOCK_DELIMITER: Self = Self(1 << 7);
 
     #[inline]
     pub(crate) const fn union(self, other: Self) -> Self {
@@ -52,7 +55,7 @@ impl FontifyOptions {
 
 impl Default for FontifyOptions {
     fn default() -> Self {
-        Self::LINK_DESCRIPTIVE
+        Self::LINK_DESCRIPTIVE.union(Self::FONTIFY_WHOLE_BLOCK_DELIMITER)
     }
 }
 
@@ -122,5 +125,10 @@ impl Config {
     #[inline]
     pub(crate) const fn fontify_whole_heading_line(&self) -> bool {
         self.options.contains(FontifyOptions::FONTIFY_WHOLE_HEADING_LINE)
+    }
+
+    #[inline]
+    pub(crate) const fn fontify_whole_block_delimiter(&self) -> bool {
+        self.options.contains(FontifyOptions::FONTIFY_WHOLE_BLOCK_DELIMITER)
     }
 }

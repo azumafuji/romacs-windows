@@ -31,7 +31,6 @@ zero-hook typing when the Elisp element cache is empty, and fast local
   :group 'org-romacs-engine)
 
 (defvar org-odd-levels-only)
-(defvar org-mode-syntax-table)
 (defvar org-not-done-keywords)
 (defvar org-done-keywords)
 (defvar org-link-types)
@@ -43,6 +42,7 @@ zero-hook typing when the Elisp element cache is empty, and fast local
 (defvar org-fontify-done-headline)
 (defvar org-fontify-todo-headline)
 (defvar org-fontify-whole-heading-line)
+(defvar org-fontify-whole-block-delimiter-line)
 (defvar org-mouse-map)
 (defvar org-archive-tag)
 (defvar org-footnote-section)
@@ -72,6 +72,7 @@ zero-hook typing when the Elisp element cache is empty, and fast local
 (defvar font-lock-keywords-alist)
 (defvar font-lock-keywords-case-fold-search)
 (defvar font-lock-fontify-region-function)
+(defvar font-lock-extend-region-functions)
 
 (declare-function romacs-org--fontify-region "org.rs" (beg end config))
 (declare-function romacs-org--headlines "org.rs" (&optional beg end filter-str max-count mode config))
@@ -98,6 +99,12 @@ zero-hook typing when the Elisp element cache is empty, and fast local
     ("shell" . bash) ("zsh" . bash) ("js" . javascript) ("jsx" . javascript)
     ("ts" . typescript) ("c++" . cpp) ("cc" . cpp) ("yml" . yaml))
   "Lower-case Org src language aliases mapped to tree-sitter language symbols.")
+
+(defconst org-romacs-engine--standard-extenders
+  '(font-lock-extend-region-wholelines
+    font-lock-extend-region-multiline
+    org-fontify-extend-region)
+  "Standard `font-lock-extend-region-functions' handled natively.")
 
 ;;;; Eligibility & Configuration
 
@@ -128,10 +135,20 @@ zero-hook typing when the Elisp element cache is empty, and fast local
                    org-romacs-engine--base-kw-len))
          (= (length font-lock-keywords) org-romacs-engine--base-kw-len))))
 
+(defun org-romacs-engine--standard-extenders-p ()
+  "Return non-nil when `font-lock-extend-region-functions' has no custom hooks."
+  (let ((fns (bound-and-true-p font-lock-extend-region-functions))
+        (ok t))
+    (while (and ok fns)
+      (unless (memq (pop fns) org-romacs-engine--standard-extenders)
+        (setq ok nil)))
+    ok))
+
 (defun org-romacs-engine--fontify-eligible-p ()
   "Return non-nil when native Rust fontification preserves exact Org parity."
   (and (org-romacs-engine--active-p)
        (org-romacs-engine--default-keywords-p)
+       (org-romacs-engine--standard-extenders-p)
        (null org-font-lock-hook)
        (null org-font-lock-set-keywords-hook)
        (null org-pretty-entities)
@@ -153,10 +170,28 @@ zero-hook typing when the Elisp element cache is empty, and fast local
           (if (bound-and-true-p org-fontify-quote-and-verse-blocks) 8 0)
           (if (bound-and-true-p org-fontify-done-headline) 16 0)
           (if (bound-and-true-p org-fontify-todo-headline) 32 0)
-          (if (bound-and-true-p org-fontify-whole-heading-line) 64 0)))
+          (if (bound-and-true-p org-fontify-whole-heading-line) 64 0)
+          (if (or (not (boundp 'org-fontify-whole-block-delimiter-line))
+                  org-fontify-whole-block-delimiter-line)
+              128 0)))
 
-(defun org-romacs-engine--config (&optional for-fontify)
-  "Build the 9-slot CONFIG vector for `romacs-org--*' primitives."
+(defun org-romacs-engine--partition-link-abbrevs ()
+  "Split active link abbrevs into `(PURE-ALIST . DYNAMIC-KEYS)'."
+  (let ((all (append (bound-and-true-p org-link-abbrev-alist-local)
+                     (bound-and-true-p org-link-abbrev-alist)))
+        seen pure dyn)
+    (dolist (entry all)
+      (let ((k (car-safe entry))
+            (v (cdr-safe entry)))
+        (when (and (stringp k) (not (member k seen)))
+          (push k seen)
+          (if (and (stringp v) (not (string-match-p "%(" v)))
+              (push (cons k v) pure)
+            (push k dyn)))))
+    (cons (nreverse pure) (nreverse dyn))))
+
+(defun org-romacs-engine--config (&optional for-fontify pure-abbrevs)
+  "Build the 10-slot CONFIG vector for `romacs-org--*' primitives."
   (vector (bound-and-true-p org-not-done-keywords)
           (bound-and-true-p org-done-keywords)
           (and (boundp 'org-link-types) org-link-types)
@@ -166,7 +201,8 @@ zero-hook typing when the Elisp element cache is empty, and fast local
           (and (boundp 'org-archive-tag) org-archive-tag)
           (and (boundp 'org-footnote-section) org-footnote-section)
           (and (boundp 'org-element--headline-deferred)
-               org-element--headline-deferred)))
+               org-element--headline-deferred)
+          pure-abbrevs))
 
 ;;;; Font-Lock Wiring
 
@@ -206,13 +242,41 @@ zero-hook typing when the Elisp element cache is empty, and fast local
                 (romacs-treesit-fontify-code ts beg end)
               (org-src-font-lock-fontify-block lang beg end))))))))
 
-(defun org-romacs-engine--expand-abbrev-links (start stop)
-  "Re-activate any abbreviated links in START..STOP via `org-activate-links'."
-  (let ((alist (append (bound-and-true-p org-link-abbrev-alist-local)
-                       (bound-and-true-p org-link-abbrev-alist))))
-    (when alist
-      (let ((re (concat "\\[\\[" (regexp-opt (mapcar #'car alist)) ":")))
-        (save-excursion
+(defun org-romacs-engine--extend-fontify-region (beg end)
+  "Widen fontify bounds BEG..END to whole lines, multiline spans, and emphasis."
+  (save-excursion
+    (save-match-data
+      (let ((pmin (point-min))
+            (pmax (point-max)))
+        (goto-char (max pmin (min beg pmax)))
+        (setq beg (line-beginning-position))
+        (goto-char (max beg (min end pmax)))
+        (when (or (= beg end) (not (bolp)))
+          (setq end (min pmax (line-beginning-position 2))))
+        (when (and (> beg pmin) (get-text-property (1- beg) 'font-lock-multiline))
+          (goto-char (or (previous-single-property-change beg 'font-lock-multiline nil pmin) pmin))
+          (setq beg (line-beginning-position)))
+        (when (and (> end pmin) (< end pmax)
+                   (get-text-property (1- end) 'font-lock-multiline)
+                   (get-text-property end 'font-lock-multiline))
+          (goto-char (or (next-single-property-change end 'font-lock-multiline nil pmax) pmax))
+          (setq end (if (bolp) (point) (min pmax (line-beginning-position 2)))))
+        (when (> beg pmin)
+          (goto-char beg)
+          (when (and (zerop (forward-line -1)) (not (looking-at-p "^[ \t]*$")))
+            (setq beg (point))))
+        (when (< end pmax)
+          (goto-char end)
+          (unless (looking-at-p "^[ \t]*$")
+            (setq end (min pmax (line-beginning-position 2)))))
+        (cons beg end)))))
+
+(defun org-romacs-engine--expand-abbrev-links (start stop dyn-keys)
+  "Re-activate dynamic abbreviated links matching DYN-KEYS in START..STOP."
+  (when dyn-keys
+    (let ((re (concat "\\[\\[" (regexp-opt dyn-keys) "\\(?::\\|\\]\\)")))
+      (save-excursion
+        (save-match-data
           (goto-char start)
           (while (re-search-forward re stop t)
             (goto-char (match-beginning 0))
@@ -225,9 +289,12 @@ zero-hook typing when the Elisp element cache is empty, and fast local
   (if (not (org-romacs-engine--fontify-eligible-p))
       (font-lock-default-fontify-region beg end loudly)
     (with-silent-modifications
-      (pcase-let ((`(,start ,stop . ,blocks)
-                   (romacs-org--fontify-region beg end (org-romacs-engine--config t))))
-        (org-romacs-engine--expand-abbrev-links start stop)
+      (pcase-let* ((`(,w-beg . ,w-end) (org-romacs-engine--extend-fontify-region beg end))
+                   (`(,pure-abbrevs . ,dyn-keys) (org-romacs-engine--partition-link-abbrevs))
+                   (`(,start ,stop . ,blocks)
+                    (romacs-org--fontify-region w-beg w-end (org-romacs-engine--config t pure-abbrevs))))
+        (when dyn-keys
+          (org-romacs-engine--expand-abbrev-links start stop dyn-keys))
         (org-romacs-engine--fontify-src-blocks blocks)
         `(jit-lock-bounds ,start . ,stop)))))
 
@@ -262,8 +329,6 @@ Return `fallback' when CACHED-ONLY or ineligible."
   "Native fast path for `org-element-context'; return `fallback' if ineligible."
   (if (or (not (org-romacs-engine--active-p))
           (bound-and-true-p org-target-link-regexp)
-          parse-sexp-lookup-properties
-          (not (eq (syntax-table) org-mode-syntax-table))
           (not (org-with-base-buffer nil
                  (and (zerop org-element--cache-size)
                       (null org-element--cache-sync-requests)))))

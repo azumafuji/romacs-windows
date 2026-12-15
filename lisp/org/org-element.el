@@ -7560,7 +7560,7 @@ If optional argument ROBUST is non-nil, the key will be retained even
 when the contents (children) of current element are modified.  Only
 non-robust element modifications (affecting the element properties
 other then begin/end boundaries) will invalidate the key then."
-  (let ((element (org-element-at-point epom))
+  (let ((element (let ((org-romacs-native-engine nil)) (org-element-at-point epom)))
         (property (if robust :robust-cache :fragile-cache)))
     (let ((key-store (org-element-property property element)))
       (unless (hash-table-p key-store)
@@ -8159,7 +8159,11 @@ This function may modify the match data."
         (setq cached-only nil))
       (let ((nat (if (fboundp 'org-romacs-engine--at-point) (org-romacs-engine--at-point epom cached-only) 'fallback)) element)
         (if (not (eq nat 'fallback)) nat
-          (progn
+          (let ((org-element-use-cache
+                 (and org-element-use-cache
+                      (or cached-only
+                          (not (and (fboundp 'org-romacs-engine--skip-cache-hooks-p)
+                                    (org-romacs-engine--skip-cache-hooks-p)))))))
         (when (org-element--cache-active-p)
           (if (not (org-with-base-buffer nil org-element--cache)) (org-element-cache-reset)
             (unless cached-only (org-element--cache-sync (current-buffer) epom))))
