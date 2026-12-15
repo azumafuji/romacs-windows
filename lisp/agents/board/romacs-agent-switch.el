@@ -16,10 +16,11 @@
 
 ;;; Code:
 (require 'subr-x)
-(require 'romacs-agent)
+(require 'romacs-agent-status)
 (require 'romacs-agent-summary)
-(require 'romacs-agent-ui)
-(require 'romacs-agent-log)
+(require 'romacs-agent-selection)
+(require 'romacs-agent-ui-marks)
+(require 'romacs-agent-log-core)
 (require 'romacs-mode-buffers)
 
 (declare-function romacs-agents "romacs-agent-board-mode" ())
