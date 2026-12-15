@@ -1,0 +1,106 @@
+//! Native pure-Rust Org-mode parser, O(log N) augmented structural index,
+//! and single-pass fontifier.
+//!
+//! Every position is a byte offset into the buffer text. Zero `unsafe`, zero
+//! Lisp `Value` references, and zero full-buffer string copies during indexing.
+#![forbid(unsafe_code)]
+#![cfg_attr(not(test), expect(dead_code, unused_imports, reason = "Wave 2 wires org:: into TextBody and VM primitives"))]
+
+pub(crate) mod elements;
+pub(crate) mod fontify;
+pub(crate) mod index;
+pub(crate) mod objects;
+pub(crate) mod scanner;
+
+#[cfg(test)]
+mod org_tests;
+
+pub(crate) use elements::{
+    CheckboxState, ElementKind, GreaterBlockKind, IndexedBlockKind, ListKind,
+};
+pub(crate) use fontify::{FaceKind, OrgRun, RunFlags, fontify_runs};
+pub(crate) use index::{Anchor, Index, OrgSummary};
+pub(crate) use objects::{EmphasisKind, LinkKind, ObjectKind, TimestampKind, object_at, parse_objects};
+pub(crate) use scanner::{element_at, element_chain_at, parse_elements, parse_section};
+
+/// Fontification toggle bitflags read once from buffer-local Lisp variables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FontifyOptions(u8);
+
+impl FontifyOptions {
+    pub(crate) const NONE: Self = Self(0);
+    pub(crate) const HIDE_LEADING_STARS: Self = Self(1 << 0);
+    pub(crate) const HIDE_EMPHASIS_MARKERS: Self = Self(1 << 1);
+    pub(crate) const LINK_DESCRIPTIVE: Self = Self(1 << 2);
+    pub(crate) const FONTIFY_QUOTE_AND_VERSE: Self = Self(1 << 3);
+
+    #[inline]
+    pub(crate) const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    #[inline]
+    pub(crate) const fn contains(self, flag: Self) -> bool {
+        (self.0 & flag.0) == flag.0
+    }
+}
+
+impl Default for FontifyOptions {
+    fn default() -> Self {
+        Self::LINK_DESCRIPTIVE
+    }
+}
+
+/// Buffer-local Org syntax and fontification options read once from Lisp.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Config {
+    pub(crate) todo_keywords: Vec<String>,
+    pub(crate) done_keywords: Vec<String>,
+    pub(crate) link_types: Vec<String>,
+    pub(crate) options: FontifyOptions,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            todo_keywords: vec!["TODO".to_owned()],
+            done_keywords: vec!["DONE".to_owned()],
+            link_types: [
+                "http", "https", "file", "mailto", "ftp", "news", "elisp", "shell", "help", "info",
+                "id", "docview", "gnus", "irc", "doi", "bbdb", "bibtex",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            options: FontifyOptions::default(),
+        }
+    }
+}
+
+impl Config {
+    /// True when `proto` matches one of `self.link_types` (ASCII case-sensitive, as in Org).
+    #[inline]
+    pub(crate) fn has_link_type(&self, proto: &[u8]) -> bool {
+        self.link_types.iter().any(|t| t.as_bytes() == proto)
+    }
+
+    #[inline]
+    pub(crate) const fn hide_leading_stars(&self) -> bool {
+        self.options.contains(FontifyOptions::HIDE_LEADING_STARS)
+    }
+
+    #[inline]
+    pub(crate) const fn hide_emphasis_markers(&self) -> bool {
+        self.options.contains(FontifyOptions::HIDE_EMPHASIS_MARKERS)
+    }
+
+    #[inline]
+    pub(crate) const fn link_descriptive(&self) -> bool {
+        self.options.contains(FontifyOptions::LINK_DESCRIPTIVE)
+    }
+
+    #[inline]
+    pub(crate) const fn fontify_quote_and_verse_blocks(&self) -> bool {
+        self.options.contains(FontifyOptions::FONTIFY_QUOTE_AND_VERSE)
+    }
+}

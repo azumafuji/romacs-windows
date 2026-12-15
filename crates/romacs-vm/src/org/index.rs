@@ -1,0 +1,725 @@
+//! Streaming chunk-aware Org-mode structural index backed by an augmented
+//! [`OffsetTree`].
+//!
+//! Tracks every Org headline (outside verbatim blocks) and every top-level
+//! multi-line block/drawer/footnote-def opening in byte offsets, without ever
+//! copying the full document into a contiguous `String`.
+#![forbid(unsafe_code)]
+
+use std::ops::Range;
+
+use crate::offset_tree::{OffsetTree, Summary};
+
+use super::elements::{
+    IndexedBlockKind, headline_level, is_block_close, is_drawer_end, is_latex_env_close,
+    parse_block_open, parse_drawer_open, parse_footnote_def_start, parse_latex_env_open,
+};
+
+/// Chunk reader callback compatible with `romacs_store::Text::chunks_in`.
+///
+/// Calls `visit(chunk)` for contiguous byte slices covering `range` in order,
+/// stopping early when `visit` returns `false`.
+pub(crate) type ChunkReader<'a> = dyn FnMut(Range<usize>, &mut dyn FnMut(&[u8]) -> bool) + 'a;
+
+/// Monoid summary stored on every [`OffsetTree`] node for O(log N) Org tree queries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
+pub(crate) struct OrgSummary {
+    /// Minimum headline star level in this subtree (`u8::MAX` if no headline).
+    pub(crate) min_heading_level: u8,
+    /// Total number of headlines in this subtree.
+    pub(crate) heading_count: u32,
+}
+
+impl Default for OrgSummary {
+    #[inline]
+    fn default() -> Self {
+        Self { min_heading_level: u8::MAX, heading_count: 0 }
+    }
+}
+
+impl Summary<Anchor> for OrgSummary {
+    #[inline]
+    fn leaf(val: &Anchor) -> Self {
+        match val.kind {
+            AnchorKind::Headline { level, .. } => Self { min_heading_level: level, heading_count: 1 },
+            AnchorKind::BlockOpen { .. } => Self::default(),
+        }
+    }
+
+    #[inline]
+    fn combine(a: Self, b: Self) -> Self {
+        Self {
+            min_heading_level: a.min_heading_level.min(b.min_heading_level),
+            heading_count: a.heading_count.saturating_add(b.heading_count),
+        }
+    }
+}
+
+/// Kind of structural anchor stored in [`Index`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
+pub(crate) enum AnchorKind {
+    /// Org headline (`^\*+ `) outside verbatim blocks.
+    /// `line_end_rel` is the byte length of the headline line excluding `\n`.
+    Headline { level: u8, line_end_rel: u32 },
+    /// Top-level multi-line block, drawer, LaTeX environment, or footnote definition.
+    /// `end_rel` is the byte span from opening line start to closing line's next-line start.
+    BlockOpen { kind: IndexedBlockKind, end_rel: u32 },
+}
+
+/// Compact `Copy` structural anchor entry in [`OffsetTree<Anchor, OrgSummary>`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
+pub(crate) struct Anchor {
+    pub(crate) kind: AnchorKind,
+}
+
+impl Anchor {
+    #[inline]
+    pub(crate) fn headline(level: u8, line_end_rel: usize) -> Self {
+        let clamped = u32::try_from(line_end_rel).unwrap_or(u32::MAX);
+        Self { kind: AnchorKind::Headline { level, line_end_rel: clamped } }
+    }
+
+    #[inline]
+    pub(crate) fn block_open(kind: IndexedBlockKind, end_rel: usize) -> Self {
+        let clamped = u32::try_from(end_rel).unwrap_or(u32::MAX);
+        Self { kind: AnchorKind::BlockOpen { kind, end_rel: clamped } }
+    }
+
+    #[inline]
+    pub(crate) const fn is_headline(self) -> bool {
+        matches!(self.kind, AnchorKind::Headline { .. })
+    }
+
+    #[inline]
+    pub(crate) const fn heading_level(self) -> Option<u8> {
+        match self.kind {
+            AnchorKind::Headline { level, .. } => Some(level),
+            AnchorKind::BlockOpen { .. } => None,
+        }
+    }
+
+    /// Exclusive byte span covered by this anchor (including headline's line).
+    #[inline]
+    pub(crate) const fn span_len(self) -> usize {
+        match self.kind {
+            AnchorKind::Headline { line_end_rel, .. } => (line_end_rel as usize).saturating_add(1),
+            AnchorKind::BlockOpen { end_rel, .. } => end_rel as usize,
+        }
+    }
+}
+
+/// Information about an indexed Org headline returned by O(log N) queries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HeadingInfo {
+    pub(crate) idx: usize,
+    pub(crate) beg: usize,
+    pub(crate) level: u8,
+    pub(crate) line_end: usize,
+}
+
+/// Byte range of the Org section containing a position, plus its owning headline if any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SectionRange {
+    pub(crate) heading: Option<HeadingInfo>,
+    pub(crate) beg: usize,
+    pub(crate) end: usize,
+}
+
+/// Incremental byte-offset structural index of an Org buffer.
+#[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]
+pub(crate) struct Index {
+    anchors: OffsetTree<Anchor, OrgSummary>,
+    dirty: Option<Range<usize>>,
+    len: usize,
+    built: bool,
+    has_unclosed: bool,
+}
+
+impl Index {
+    /// Whether the document has been indexed at least once.
+    #[inline]
+    pub(crate) fn built(&self) -> bool {
+        self.built
+    }
+
+    /// Document length in bytes as of the last edit/sync.
+    #[inline]
+    pub(crate) fn len_bytes(&self) -> usize {
+        self.len
+    }
+
+    /// Total number of structural anchors (headlines + top-level blocks).
+    #[inline]
+    pub(crate) fn anchor_count(&self) -> usize {
+        if self.anchors.is_empty() { 0 } else { self.anchors.len() }
+    }
+
+    /// Total number of Org headlines in O(1) via root monoid summary.
+    #[inline]
+    pub(crate) fn heading_count(&self) -> u32 {
+        self.anchors.summary().heading_count
+    }
+
+    /// Record a buffer edit replacing `start..end` with `inserted` bytes in O(log N).
+    pub(crate) fn edit(&mut self, start: usize, end: usize, inserted: usize) {
+        if !self.built {
+            return;
+        }
+        let new_end = start + inserted;
+        let shift = |p: usize| {
+            if p >= end {
+                p - end + new_end
+            } else if p > start {
+                new_end
+            } else {
+                p
+            }
+        };
+        let mut dmg_start = start;
+        let mut dmg_end = new_end;
+        // Expand damage to cover any anchor whose span intersects `start..end`.
+        self.expand_damage_for_anchor(start, &shift, &mut dmg_start, &mut dmg_end);
+        if end > start {
+            self.expand_damage_for_anchor(end, &shift, &mut dmg_start, &mut dmg_end);
+        }
+        self.anchors.edit_remove_and_shift(start, end, inserted);
+        self.dirty = Some(match self.dirty.take() {
+            Some(d) => shift(d.start).min(dmg_start)..shift(d.end).max(dmg_end),
+            None => dmg_start..dmg_end,
+        });
+        self.len = self.len + inserted - (end - start);
+    }
+
+    fn expand_damage_for_anchor(
+        &self,
+        probe: usize,
+        shift: &impl Fn(usize) -> usize,
+        dmg_start: &mut usize,
+        dmg_end: &mut usize,
+    ) {
+        let held = self.anchors.partition_point_le(probe);
+        if let Some(prev_idx) = held.checked_sub(1)
+            && let Some((a_pos, a)) = self.anchors.get(prev_idx)
+        {
+            let a_end = a_pos.saturating_add(a.span_len()).min(self.len);
+            if a_end >= probe {
+                *dmg_start = (*dmg_start).min(a_pos);
+                *dmg_end = (*dmg_end).max(shift(a_end));
+            }
+        }
+    }
+
+    /// Synchronize the index with a document of `len_bytes` read via streaming chunks.
+    ///
+    /// Returns the byte range whose structural/visual context changed, or `None`
+    /// when already up to date.
+    pub(crate) fn sync(
+        &mut self,
+        len_bytes: usize,
+        for_each_chunk: &mut ChunkReader<'_>,
+    ) -> Option<Range<usize>> {
+        if !self.built || self.len != len_bytes {
+            return Some(self.rebuild(len_bytes, for_each_chunk));
+        }
+        let dirty = self.dirty.take()?;
+        let clamped_start = dirty.start.min(len_bytes);
+        let clamped_end = dirty.end.min(len_bytes);
+        if self.has_unclosed {
+            return Some(self.rebuild(len_bytes, for_each_chunk));
+        }
+        let (scan_from, replace_lo) = self.pick_scan_start(clamped_start, for_each_chunk);
+        let after_idx = self.anchors.partition_point_le(clamped_end);
+        Some(self.sync_local(len_bytes, scan_from, replace_lo, clamped_end, after_idx, for_each_chunk))
+    }
+
+    /// Convenience wrapper over [`Self::sync`] for a contiguous byte slice.
+    pub(crate) fn sync_slice(&mut self, bytes: &[u8]) -> Option<Range<usize>> {
+        self.sync(bytes.len(), &mut |range, visit| {
+            let _ = visit(&bytes[range]);
+        })
+    }
+
+    fn pick_scan_start(&self, dirty_start: usize, for_each_chunk: &mut ChunkReader<'_>) -> (usize, usize) {
+        let held = self.anchors.partition_point_le(dirty_start);
+        let Some(prev_idx) = held.checked_sub(1) else {
+            return (find_line_start(0, dirty_start, for_each_chunk), 0);
+        };
+        let Some((a_pos, a)) = self.anchors.get(prev_idx) else {
+            return (0, 0);
+        };
+        let a_end = a_pos.saturating_add(a.span_len()).min(self.len);
+        if a_end >= dirty_start {
+            return (a_pos, prev_idx);
+        }
+        let line_start = find_line_start(a_end, dirty_start, for_each_chunk);
+        if line_start <= a_pos {
+            (a_pos, prev_idx)
+        } else {
+            (line_start, held)
+        }
+    }
+
+    fn sync_local(
+        &mut self,
+        len_bytes: usize,
+        scan_from: usize,
+        replace_lo: usize,
+        dirty_end: usize,
+        after_idx: usize,
+        for_each_chunk: &mut ChunkReader<'_>,
+    ) -> Range<usize> {
+        let mut scanner = LineScanner::new();
+        let mut stop_at: Option<usize> = None;
+        let mut replace_hi = self.anchors.len();
+        let mut next_old_idx = after_idx;
+        let mut min_stop = dirty_end;
+
+        stream_lines(scan_from, len_bytes, for_each_chunk, |line_start, line, next_start| {
+            if line_start > dirty_end && scanner.is_normal() {
+                while let Some((p, a)) = self.anchors.get(next_old_idx) {
+                    if p >= line_start {
+                        break;
+                    }
+                    min_stop = min_stop.max(p.saturating_add(a.span_len()).min(len_bytes));
+                    next_old_idx += 1;
+                }
+                if line_start >= min_stop {
+                    stop_at = Some(line_start);
+                    replace_hi = next_old_idx;
+                    return false;
+                }
+            }
+            scanner.feed_line(line_start, line, next_start);
+            true
+        });
+
+        if stop_at.is_none() {
+            scanner.finish_eof();
+            replace_hi = self.anchors.len();
+        }
+        if scanner.saw_unclosed {
+            self.has_unclosed = true;
+        }
+        let damage_end = stop_at.unwrap_or(len_bytes);
+        let new_items = scanner.into_anchors();
+        let _ = self.anchors.replace_range(replace_lo..replace_hi, new_items);
+        scan_from..damage_end
+    }
+
+    fn rebuild(&mut self, len_bytes: usize, for_each_chunk: &mut ChunkReader<'_>) -> Range<usize> {
+        let mut scanner = LineScanner::new();
+        stream_lines(0, len_bytes, for_each_chunk, |line_start, line, next_start| {
+            scanner.feed_line(line_start, line, next_start);
+            true
+        });
+        scanner.finish_eof();
+        self.has_unclosed = scanner.saw_unclosed;
+        self.anchors = OffsetTree::from_sorted(scanner.into_anchors());
+        self.len = len_bytes;
+        self.built = true;
+        self.dirty = None;
+        0..len_bytes
+    }
+
+    // -----------------------------------------------------------------------
+    // O(log N) Structural Queries
+    // -----------------------------------------------------------------------
+
+    /// Enclosing headline at or before `byte_pos`, in O(log N).
+    pub(crate) fn heading_at_or_before(&self, byte_pos: usize) -> Option<HeadingInfo> {
+        let before_idx = self.anchors.partition_point_le(byte_pos);
+        let (idx, beg, anchor) = self.anchors.find_prev_where(
+            before_idx,
+            |s| s.heading_count > 0,
+            |a| a.is_headline(),
+        )?;
+        heading_info(idx, beg, *anchor)
+    }
+
+    /// Enclosing parent headline (first earlier headline with `level < my_level`), in O(log N).
+    pub(crate) fn parent_heading(&self, heading_idx: usize) -> Option<HeadingInfo> {
+        let (_, anchor) = self.anchors.get(heading_idx)?;
+        let my_level = anchor.heading_level()?;
+        if my_level <= 1 {
+            return None;
+        }
+        let (idx, beg, parent) = self.anchors.find_prev_where(
+            heading_idx,
+            |s| s.min_heading_level < my_level,
+            |a| a.heading_level().is_some_and(|l| l < my_level),
+        )?;
+        heading_info(idx, beg, *parent)
+    }
+
+    /// Exact `:end` byte of headline `heading_idx` (start of next headline with
+    /// `level <= my_level`, or `doc_len`), in O(log N).
+    pub(crate) fn subtree_end(&self, heading_idx: usize, doc_len: usize) -> usize {
+        let Some((_, anchor)) = self.anchors.get(heading_idx) else {
+            return doc_len;
+        };
+        let Some(my_level) = anchor.heading_level() else {
+            return doc_len;
+        };
+        self.anchors
+            .find_next_where(
+                heading_idx,
+                |s| s.min_heading_level <= my_level,
+                |a| a.heading_level().is_some_and(|l| l <= my_level),
+            )
+            .map_or(doc_len, |(_, pos, _)| pos)
+    }
+
+    /// Exact enclosing Org section around `byte_pos` in O(log N):
+    /// `(enclosing_heading_opt, section_beg, section_end)`.
+    pub(crate) fn section_range_at(&self, byte_pos: usize, doc_len: usize) -> SectionRange {
+        let heading = self.heading_at_or_before(byte_pos);
+        let (beg, search_after) = match heading {
+            Some(h) => (h.beg, Some(h.idx)),
+            None => (0, None),
+        };
+        let end = match search_after {
+            Some(idx) => self
+                .anchors
+                .find_next_where(idx, |s| s.heading_count > 0, |a| a.is_headline())
+                .map_or(doc_len, |(_, pos, _)| pos),
+            None => self
+                .anchors
+                .find_next_where(0, |s| s.heading_count > 0, |a| a.is_headline())
+                .or_else(|| {
+                    self.anchors
+                        .get(0)
+                        .filter(|(_, a)| a.is_headline())
+                        .map(|(p, a)| (0, p, a))
+                })
+                .map_or(doc_len, |(_, pos, _)| pos),
+        };
+        // Handle headline right at index 0 when search_after is None.
+        let end = if search_after.is_none()
+            && let Some((pos, a)) = self.anchors.get(0)
+            && a.is_headline()
+        {
+            pos.min(end)
+        } else {
+            end
+        };
+        SectionRange { heading, beg, end: end.min(doc_len) }
+    }
+
+    /// Expand `[beg, end)` to enclosing block/drawer/headline boundaries for
+    /// accurate fontification or local element parsing, in O(log N).
+    pub(crate) fn fontify_window(&self, beg: usize, end: usize, doc_len: usize) -> Range<usize> {
+        let beg = beg.min(doc_len);
+        let end = end.clamp(beg, doc_len);
+        let mut win_start = beg;
+        let mut win_end = end;
+
+        let lo = self.anchors.partition_point_le(beg);
+        if let Some(prev_idx) = lo.checked_sub(1)
+            && let Some((a_pos, a)) = self.anchors.get(prev_idx)
+        {
+            let a_end = a_pos.saturating_add(a.span_len()).min(doc_len);
+            if a_end > beg {
+                win_start = win_start.min(a_pos);
+                win_end = win_end.max(a_end);
+            }
+        }
+        let hi = self.anchors.partition_point_lt(win_end);
+        if let Some(last_idx) = hi.checked_sub(1)
+            && let Some((a_pos, a)) = self.anchors.get(last_idx)
+        {
+            let a_end = a_pos.saturating_add(a.span_len()).min(doc_len);
+            if a_end > win_end {
+                win_end = a_end;
+            }
+        }
+        win_start..win_end.min(doc_len)
+    }
+
+    /// Visit all headlines with start position in `[beg, end)` in O(log N + k),
+    /// stopping early if `visit` returns `false`.
+    pub(crate) fn headings_in_range(
+        &self,
+        beg: usize,
+        end: usize,
+        mut visit: impl FnMut(HeadingInfo) -> bool,
+    ) {
+        self.anchors.for_each_in_range(beg, end, |idx, pos, anchor| {
+            if let Some(info) = heading_info(idx, pos, *anchor) {
+                visit(info)
+            } else {
+                true
+            }
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn anchors_vec(&self) -> Vec<(usize, Anchor)> {
+        self.anchors.to_vec()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn assert_invariants(&self) {
+        self.anchors.assert_invariants();
+    }
+}
+
+#[inline]
+fn heading_info(idx: usize, beg: usize, anchor: Anchor) -> Option<HeadingInfo> {
+    match anchor.kind {
+        AnchorKind::Headline { level, line_end_rel } => Some(HeadingInfo {
+            idx,
+            beg,
+            level,
+            line_end: beg.saturating_add(line_end_rel as usize),
+        }),
+        AnchorKind::BlockOpen { .. } => None,
+    }
+}
+
+/// Find the byte offset of the line start at or before `pos`, bounded below by `floor`.
+fn find_line_start(floor: usize, pos: usize, for_each_chunk: &mut ChunkReader<'_>) -> usize {
+    if pos <= floor {
+        return floor;
+    }
+    let mut step = 4096usize;
+    let mut hi = pos;
+    while hi > floor {
+        let lo = hi.saturating_sub(step).max(floor);
+        let mut last_nl: Option<usize> = None;
+        let mut cursor = lo;
+        for_each_chunk(lo..hi, &mut |chunk| {
+            if let Some(rel) = memchr::memrchr(b'\n', chunk) {
+                last_nl = Some(cursor + rel);
+            }
+            cursor += chunk.len();
+            true
+        });
+        if let Some(nl) = last_nl {
+            return nl + 1;
+        }
+        hi = lo;
+        step = step.saturating_mul(2);
+    }
+    floor
+}
+
+/// Stream lines from `start..len` via `for_each_chunk` without copying full text.
+fn stream_lines(
+    start: usize,
+    len: usize,
+    for_each_chunk: &mut ChunkReader<'_>,
+    mut on_line: impl FnMut(usize, &[u8], usize) -> bool,
+) {
+    if start >= len {
+        return;
+    }
+    let mut carry: Vec<u8> = Vec::new();
+    let mut line_start = start;
+    let mut cursor = start;
+    let mut stopped = false;
+
+    for_each_chunk(start..len, &mut |chunk| {
+        if stopped || chunk.is_empty() {
+            return !stopped;
+        }
+        let mut off = 0usize;
+        while off < chunk.len() {
+            if let Some(rel) = memchr::memchr(b'\n', &chunk[off..]) {
+                let nl = off + rel;
+                let next_start = cursor + nl + 1;
+                let keep = if carry.is_empty() {
+                    let raw = &chunk[off..nl];
+                    let line = raw.strip_suffix(b"\r").unwrap_or(raw);
+                    on_line(line_start, line, next_start)
+                } else {
+                    carry.extend_from_slice(&chunk[off..nl]);
+                    let line = carry.strip_suffix(b"\r").unwrap_or(&carry);
+                    let cont = on_line(line_start, line, next_start);
+                    carry.clear();
+                    cont
+                };
+                line_start = next_start;
+                off = nl + 1;
+                if !keep {
+                    stopped = true;
+                    return false;
+                }
+            } else {
+                carry.extend_from_slice(&chunk[off..]);
+                break;
+            }
+        }
+        cursor += chunk.len();
+        true
+    });
+
+    if !stopped && !carry.is_empty() {
+        let line = carry.strip_suffix(b"\r").unwrap_or(&carry);
+        let _ = on_line(line_start, line, len);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic single-pass line state machine for Org structural anchors
+// ---------------------------------------------------------------------------
+
+enum OpenState {
+    Normal,
+    InBlock {
+        open_pos: usize,
+        kind: IndexedBlockKind,
+        name: Vec<u8>,
+        saved_headlines: Vec<(usize, Anchor)>,
+    },
+    InDrawer {
+        open_pos: usize,
+        is_property: bool,
+    },
+    InLatex {
+        open_pos: usize,
+        env: Vec<u8>,
+    },
+}
+
+struct LineScanner {
+    state: OpenState,
+    anchors: Vec<(usize, Anchor)>,
+    saw_unclosed: bool,
+}
+
+impl LineScanner {
+    fn new() -> Self {
+        Self { state: OpenState::Normal, anchors: Vec::new(), saw_unclosed: false }
+    }
+
+    #[inline]
+    fn is_normal(&self) -> bool {
+        matches!(self.state, OpenState::Normal)
+    }
+
+    fn feed_line(&mut self, line_start: usize, line: &[u8], next_start: usize) {
+        match &mut self.state {
+            OpenState::Normal => self.feed_normal(line_start, line, next_start),
+            OpenState::InBlock { open_pos, kind, name, saved_headlines } => {
+                if is_block_close(line, *kind, name) {
+                    let pos = *open_pos;
+                    let k = *kind;
+                    self.anchors.push((pos, Anchor::block_open(k, next_start - pos)));
+                    self.state = OpenState::Normal;
+                } else if kind.is_verbatim() {
+                    if let Some(level) = headline_level(line) {
+                        saved_headlines.push((line_start, Anchor::headline(level, line.len())));
+                    }
+                } else if let Some(level) = headline_level(line) {
+                    self.saw_unclosed = true;
+                    self.state = OpenState::Normal;
+                    self.anchors.push((line_start, Anchor::headline(level, line.len())));
+                }
+            }
+            OpenState::InDrawer { open_pos, is_property } => {
+                if is_drawer_end(line) {
+                    let pos = *open_pos;
+                    let k = if *is_property {
+                        IndexedBlockKind::PropertyDrawer
+                    } else {
+                        IndexedBlockKind::Drawer
+                    };
+                    self.anchors.push((pos, Anchor::block_open(k, next_start - pos)));
+                    self.state = OpenState::Normal;
+                } else if let Some(level) = headline_level(line) {
+                    self.saw_unclosed = true;
+                    self.state = OpenState::Normal;
+                    self.anchors.push((line_start, Anchor::headline(level, line.len())));
+                }
+            }
+            OpenState::InLatex { open_pos, env } => {
+                if is_latex_env_close(line, env) {
+                    let pos = *open_pos;
+                    self.anchors
+                        .push((pos, Anchor::block_open(IndexedBlockKind::LatexEnv, next_start - pos)));
+                    self.state = OpenState::Normal;
+                } else if let Some(level) = headline_level(line) {
+                    self.saw_unclosed = true;
+                    self.state = OpenState::Normal;
+                    self.anchors.push((line_start, Anchor::headline(level, line.len())));
+                }
+            }
+        }
+    }
+
+    fn feed_normal(&mut self, line_start: usize, line: &[u8], next_start: usize) {
+        let Some(&b0) = line.first() else { return };
+        if b0 == b'*' {
+            if let Some(level) = headline_level(line) {
+                self.anchors.push((line_start, Anchor::headline(level, line.len())));
+            }
+            return;
+        }
+        if b0 == b'[' {
+            if parse_footnote_def_start(line).is_some() {
+                self.anchors.push((
+                    line_start,
+                    Anchor::block_open(IndexedBlockKind::FootnoteDef, next_start - line_start),
+                ));
+            }
+            return;
+        }
+        if matches!(b0, b' ' | b'\t' | b'#' | b':' | b'\\') {
+            self.feed_indented_opener(line_start, line, next_start);
+        }
+    }
+
+    fn feed_indented_opener(&mut self, line_start: usize, line: &[u8], next_start: usize) {
+        let Some(&first_non_ws) = line.iter().find(|&&b| !matches!(b, b' ' | b'\t')) else {
+            return;
+        };
+        match first_non_ws {
+            b'#' => {
+                if let Some((kind, name, _)) = parse_block_open(line) {
+                    self.state = OpenState::InBlock {
+                        open_pos: line_start,
+                        kind,
+                        name: name.to_vec(),
+                        saved_headlines: Vec::new(),
+                    };
+                }
+            }
+            b':' => {
+                if let Some((_, is_property)) = parse_drawer_open(line) {
+                    self.state = OpenState::InDrawer { open_pos: line_start, is_property };
+                }
+            }
+            b'\\' => {
+                if let Some(env) = parse_latex_env_open(line) {
+                    if is_latex_env_close(line, env) {
+                        self.anchors.push((
+                            line_start,
+                            Anchor::block_open(IndexedBlockKind::LatexEnv, next_start - line_start),
+                        ));
+                    } else {
+                        self.state = OpenState::InLatex { open_pos: line_start, env: env.to_vec() };
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn finish_eof(&mut self) {
+        let prev = std::mem::replace(&mut self.state, OpenState::Normal);
+        match prev {
+            OpenState::Normal => {}
+            OpenState::InBlock { saved_headlines, .. } => {
+                self.saw_unclosed = true;
+                self.anchors.extend(saved_headlines);
+            }
+            OpenState::InDrawer { .. } | OpenState::InLatex { .. } => {
+                self.saw_unclosed = true;
+            }
+        }
+    }
+
+    fn into_anchors(self) -> Vec<(usize, Anchor)> {
+        self.anchors
+    }
+}

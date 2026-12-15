@@ -2,12 +2,9 @@
 //! is parsed as the blocks that hold it and an edit reparses the blocks it
 //! touched. Positions are character offsets into the document. The text is
 //! read through a READ function: the index holds none of it.
-#[path = "offset_tree.rs"]
-mod offset_tree;
-
 use super::spans::{spans, spans_with};
 use super::FrontMatter;
-use offset_tree::OffsetTree;
+use crate::offset_tree::OffsetTree;
 use std::collections::{HashMap, hash_map::Entry};
 use std::ops::Range;
 
