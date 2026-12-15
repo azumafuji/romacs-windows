@@ -593,3 +593,27 @@ fn char_table_writes_tracks_modify_syntax_entry() {
         (list (integerp w0) (integerp w1) (> w1 w0))))"#;
     assert_eq!(eval_display(&mut vm, code), Ok("(t t t)".into()));
 }
+
+#[test]
+fn syntax_cons_writes_tracks_table_and_text_prop_setcar_across_gc() {
+    let mut vm = vm_with_helpers();
+    vm.set_collection_floor(1);
+    let code = r#"
+    (let* ((st (copy-syntax-table))
+           (entry (list 2))
+           (_ (aset st ?x entry))
+           (c0 (romacs--syntax-cons-writes nil))
+           (_ (let ((i 0)) (while (< i 200) (cons i i) (setq i (1+ i)))))
+           (_ (setcar entry 1))
+           (c1 (romacs--syntax-cons-writes nil)))
+      (with-temp-buffer
+        (insert "xhttps://example.org\n")
+        (let* ((pentry (list 1))
+               (_ (put-text-property 1 2 'syntax-table pentry))
+               (c2 (romacs--syntax-cons-writes t))
+               (_ (let ((i 0)) (while (< i 200) (cons i i) (setq i (1+ i)))))
+               (_ (setcar pentry 2))
+               (c3 (romacs--syntax-cons-writes t)))
+          (list (> c1 c0) (> c3 c2)))))"#;
+    assert_eq!(eval_display(&mut vm, code), Ok("(t t)".into()));
+}

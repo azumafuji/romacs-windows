@@ -654,6 +654,44 @@ impl Leaf<'_> {
             .unwrap_or_else(|| self.int_result(IntResult::from_i128(i128::from(n))))
     }
 
+    /// Return the monotonic count of writes to watched syntax-descriptor conses.
+    /// When `watch_props` is true, ensure current-buffer `syntax-table` text-property
+    /// conses are watched first (polling quit if interrupted).
+    pub(crate) fn syntax_cons_writes_value(&mut self, watch_props: bool) -> Out {
+        if watch_props {
+            self.quittable(|cx| {
+                let index = cx.vm.buffer_index().map_err(Fault::Error)?;
+                let stop = cx.native_stop();
+                let stopped = if let crate::data::Object::Buffer(text) = &cx.vm.objects[index] {
+                    let generation = text.syntax_unset_cache().1;
+                    if text.syntax.borrow().watched_prop_gen == generation {
+                        false
+                    } else if super::super::syntax_scan::view::watch_syntax_properties(
+                        text, &cx.vm.store_pool, &mut cx.vm.conses, &stop,
+                    )
+                    .is_err()
+                    {
+                        true
+                    } else {
+                        text.syntax.borrow_mut().watched_prop_gen = generation;
+                        false
+                    }
+                } else {
+                    false
+                };
+                if stopped {
+                    cx.native_poll()?;
+                }
+                Ok(())
+            })?;
+        }
+        let n = self.vm.conses.watch.stores(crate::list_index::Kind::Syntax as usize);
+        Ok(i64::try_from(n)
+            .ok()
+            .and_then(Value::fixnum)
+            .unwrap_or_else(|| self.int_result(IntResult::from_i128(i128::from(n)))))
+    }
+
     /// Shift position properties of ELEMENT by OFFSET, matching `org-element--cache-shift-positions`.
     pub(crate) fn org_tree_shift_element(
         &mut self,

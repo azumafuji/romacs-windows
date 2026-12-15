@@ -486,6 +486,27 @@
       (org-table-align)
       (should (equal org-table-last-column-widths '(8))))))
 
+(ert-deftest perf3-org-table-align-preconfigured-global-font-lock-ensure ()
+  "Global `setq-default' `font-lock-ensure-function' is never mistaken for stock default."
+  (let ((saved (default-value 'font-lock-ensure-function))
+        (wide nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'perf3-test--global-ensure)
+                   (lambda (_beg _end)
+                     (when wide
+                       (put-text-property 3 7 'display "12345678")))))
+          (setq-default font-lock-ensure-function 'perf3-test--global-ensure)
+          (with-temp-buffer
+            (insert "| WIDE |\n")
+            (org-mode)
+            (goto-char (point-min))
+            (org-table-align)
+            (should (equal org-table-last-column-widths '(4)))
+            (setq wide t)
+            (org-table-align)
+            (should (equal org-table-last-column-widths '(8)))))
+      (setq-default font-lock-ensure-function saved))))
+
 (provide 'perf3-org-table-tests)
 
 ;;; perf3-org-table-tests.el ends here

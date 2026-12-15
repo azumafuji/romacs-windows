@@ -1057,13 +1057,13 @@ accessible portion of the current buffer."
        (funcall font-lock-flush-function
                 (or beg (point-min)) (or end (point-max)))))
 
-(defvar font-lock-ensure-function
+(defconst font-lock--default-ensure-function
   (lambda (beg end)
     (unless font-lock-fontified
-      (save-excursion
-        (font-lock-fontify-region beg end))))
-  "Function to make sure a region has been fontified.
-Called with two arguments BEG and END.")
+      (save-excursion (font-lock-fontify-region beg end))))
+  "Stock default function for `font-lock-ensure-function'.")
+(defvar font-lock-ensure-function font-lock--default-ensure-function
+  "Function to make sure a region has been fontified.\nCalled with two arguments BEG and END.")
 
 (defun font-lock-debug-fontify ()
   "Reinitialize the font-lock machinery and (re-)fontify the buffer.
