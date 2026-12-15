@@ -5,36 +5,77 @@ mod face_prop;
 use super::{plan::{Change, Region}, PropertyEdit, PropertyPlan};
 use face_prop::{FaceInstall, PreparedInstall};
 use crate::{
-    annotations, coordinates::{ByteOffset, CharOffset}, data::{self, Object}, prim::{Fault, Out},
-    properties::{Key, Plist}, HashSet, Known, Value, Vm,
+    annotations::{self, Place, PropertyText, key_boundary}, coordinates::{ByteOffset, CharOffset}, data::{self, Object}, prim::{Fault, Out},
+    properties::{Key, Plist}, store_val::StorePool, HashSet, Known, Value, Vm,
 };
 use std::ops::Range;
 
-impl Vm {
-    pub(crate) fn object_prop_runs(&self, object: Value) -> Option<&romacs_store::Runs<romacs_store::PropSet<crate::store_val::StoreVal>>> {
-        match self.object_if(object) {
-            Some(Object::Buffer(b)) => Some(b.store().props()),
-            Some(Object::ByteBuffer(b)) => Some(b.store().props()),
-            Some(Object::String(s) | Object::RawString(s)) => Some(s.properties.runs()),
-            _ => None,
+impl PropertyText<'_> {
+    fn first_unlike(self, pool: &StorePool, range: Range<ByteOffset>, key: Key, value: Option<Value>) -> Option<ByteOffset> {
+        if range.is_empty() { return None; }
+        let Some(runs) = self.runs().filter(|r| !r.is_empty()) else { return value.is_some().then_some(range.start); };
+        let sk = crate::store_val::store_key(key);
+        runs.prop_unlike_by(romacs_store::Dir::Forward, range.start.0..range.end.0, sk, |p| p.map(|x| pool.resolve(&x.value)) == value).map(ByteOffset)
+    }
+}
+
+impl Object {
+    fn apply_prop_set(
+        &mut self,
+        bytes: Range<usize>,
+        set: romacs_store::PropSet<crate::store_val::StoreVal>,
+        uninterned: bool,
+    ) {
+        match self {
+            Self::Buffer(b) => { b.prop_set(bytes, set, uninterned); }
+            Self::ByteBuffer(b) => b.prop_set(bytes, set, uninterned),
+            Self::String(s) | Self::RawString(s) => {
+                let len = s.bytes().len();
+                s.properties.set_props(len, bytes, set, uninterned);
+            }
+            _ => unreachable!(),
         }
     }
+
+    fn apply_prop_remove(&mut self, bytes: Range<usize>, keys: &[Key]) {
+        use crate::store_val::store_key;
+        let many;
+        let slice: &[_] = match keys {
+            [key] => &[store_key(*key)],
+            keys => {
+                many = keys.iter().copied().map(store_key).collect::<Vec<_>>();
+                &many
+            }
+        };
+        match self {
+            Self::Buffer(b) => { b.prop_remove(bytes, slice); }
+            Self::ByteBuffer(b) => b.prop_remove(bytes, slice),
+            Self::String(s) | Self::RawString(s) => s.properties.remove_keys(bytes, slice),
+            _ => unreachable!(),
+        }
+    }
+
+    fn apply_prop_put(
+        &mut self,
+        bytes: Range<usize>,
+        pairs: &[(romacs_store::Key, crate::store_val::StoreVal, romacs_store::Typed)],
+        uninterned: bool,
+    ) {
+        match self {
+            Self::Buffer(b) => { b.prop_put(bytes, pairs, uninterned); }
+            Self::ByteBuffer(b) => b.prop_put(bytes, pairs, uninterned),
+            Self::String(s) | Self::RawString(s) => {
+                let len = s.bytes().len();
+                s.properties.put_pairs(len, bytes, pairs, uninterned);
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+impl Vm {
     pub(super) fn runs_get_property(&self, object: Value, at: ByteOffset, key: Key) -> Option<Value> {
-        self.object_prop_runs(object)?.at(at.0).and_then(|(s, _)| s.get(crate::store_val::store_key(key))).map(|p| self.store_pool.resolve(&p.value))
-    }
-    fn runs_properties_at(&self, object: Value, at: ByteOffset) -> Vec<(Key, Value)> {
-        self.object_prop_runs(object).and_then(|r| r.at(at.0)).map_or_else(Vec::new, |(set, _)| {
-            set.props().iter().map(|p| (crate::store_val::key_from_store(p.key), self.store_pool.resolve(&p.value))).collect()
-        })
-    }
-    fn runs_next_change(&self, object: Value, at: ByteOffset, limit: ByteOffset) -> ByteOffset {
-        self.object_prop_runs(object).map_or(limit, |r| ByteOffset(r.next_change(at.0, limit.0)))
-    }
-    fn runs_first_unlike(&self, object: Value, range: Range<ByteOffset>, key: Key, value: Option<Value>) -> Option<ByteOffset> {
-        if range.is_empty() { return None; }
-        let Some(runs) = self.object_prop_runs(object).filter(|r| !r.is_empty()) else { return value.is_some().then_some(range.start); };
-        let (sk, pool) = (crate::store_val::store_key(key), &self.store_pool);
-        runs.prop_unlike_by(romacs_store::Dir::Forward, range.start.0..range.end.0, sk, |p| p.map(|x| pool.resolve(&x.value)) == value).map(ByteOffset)
+        Place::at(self.object_prop_runs(object), &self.store_pool, at).property(key)
     }
 
     /// The pending change of a property primitive: what textprop.c's
@@ -51,12 +92,7 @@ impl Vm {
         object: Value,
         force: bool,
     ) -> Result<Option<PropertyPlan>, Fault> {
-        let object = if object == Value::NIL {
-            self.buffer_index().map_err(Fault::Error)?;
-            self.buffer_cell()
-        } else {
-            object
-        };
+        let object = self.property_query_object(object)?;
         // validate_plist comes before the range.
         let plist = self.text_property_pairs(edit)?;
         let nothing = match edit {
@@ -66,8 +102,9 @@ impl Vm {
         };
         if nothing && !force { return Ok(None); }
         let Some(region) = self.text_property_region(start, end, object)? else { return Ok(None) };
+        let text = self.property_text(object)?;
         region.plan(object, edit, &plist, force, |range, key, value| {
-            self.runs_first_unlike(object, range, key, value)
+            text.first_unlike(&self.store_pool, range, key, value)
         })
     }
 
@@ -85,15 +122,16 @@ impl Vm {
         if bytes.is_empty() || bytes.end > ByteOffset(text.len_bytes()) {
             return Ok(None);
         }
-        let char_of = |at| text.char_of_byte(at).map(|c| i64::try_from(c.0).unwrap_or(i64::MAX) + 1).map_err(Fault::Error);
+        let char_of = |at| text.char_of_byte(at).map(CharOffset::position).map_err(Fault::Error);
         let chars = (char_of(bytes.start)?, char_of(bytes.end)?);
         let region = Region::buffer(bytes, chars, text.has_intervals());
+        let text = PropertyText::Buffer(crate::text_access::TextRef::Multibyte(text));
         region.plan(buffer, edit, &plist, false, |range, key, value| {
-            self.runs_first_unlike(buffer, range, key, value)
+            text.first_unlike(&self.store_pool, range, key, value)
         })
     }
 
-    /// modify_text_properties' tail for BUFFER, after its hooks: with HOOKS
+    /// `modify_text_properties`' tail for BUFFER, after its hooks: with HOOKS
     /// (modification hooks not inhibited) deactivate-mark is set; then the
     /// first-change entry and the modification count.
     pub(crate) fn property_modify_tail(&mut self, buffer: Value, hooks: bool) -> Result<(), Fault> {
@@ -204,74 +242,20 @@ impl Vm {
                     }
                 };
                 if matches!(change, Change::Add(_)) {
-                    self.apply_prop_put(index, bytes, stored, uninterned);
+                    self.objects.entry_mut(index).apply_prop_put(bytes, stored, uninterned);
                 } else {
-                    self.apply_prop_set(index, bytes, PropSet::from_pairs(stored), uninterned);
+                    self.objects.entry_mut(index).apply_prop_set(bytes, PropSet::from_pairs(stored), uninterned);
                 }
             }
-            Change::Remove(keys) => self.apply_prop_remove(index, bytes, &keys),
+            Change::Remove(keys) => self.objects.entry_mut(index).apply_prop_remove(bytes, &keys),
             Change::Face { .. } => match faces {
                 FaceInstall::None => {}
                 FaceInstall::Single(f) => {
                     let sv = self.intern_store_val(f);
-                    self.apply_prop_put(index, bytes, &[(store_key(Key::FACE), sv, Typed::None)], false);
+                    self.objects.entry_mut(index).apply_prop_put(bytes, &[(store_key(Key::FACE), sv, Typed::None)], false);
                 }
                 FaceInstall::Bulk(runs) => self.apply_prop_splice(index, bytes, runs),
             },
-        }
-    }
-
-    fn apply_prop_set(
-        &mut self,
-        index: usize,
-        bytes: Range<usize>,
-        set: romacs_store::PropSet<crate::store_val::StoreVal>,
-        uninterned: bool,
-    ) {
-        match self.objects.entry_mut(index) {
-            Object::Buffer(b) => { b.prop_set(bytes, set, uninterned); }
-            Object::ByteBuffer(b) => b.prop_set(bytes, set, uninterned),
-            Object::String(s) | Object::RawString(s) => {
-                let len = s.bytes().len();
-                s.properties.set_props(len, bytes, set, uninterned);
-            }
-            _ => unreachable!(),
-        }
-    }
-
-    fn apply_prop_remove(&mut self, index: usize, bytes: Range<usize>, keys: &[Key]) {
-        use crate::store_val::store_key;
-        let many;
-        let slice: &[_] = match keys {
-            [key] => &[store_key(*key)],
-            keys => {
-                many = keys.iter().copied().map(store_key).collect::<Vec<_>>();
-                &many
-            }
-        };
-        match self.objects.entry_mut(index) {
-            Object::Buffer(b) => { b.prop_remove(bytes, slice); }
-            Object::ByteBuffer(b) => b.prop_remove(bytes, slice),
-            Object::String(s) | Object::RawString(s) => s.properties.remove_keys(bytes, slice),
-            _ => unreachable!(),
-        }
-    }
-
-    fn apply_prop_put(
-        &mut self,
-        index: usize,
-        bytes: Range<usize>,
-        pairs: &[(romacs_store::Key, crate::store_val::StoreVal, romacs_store::Typed)],
-        uninterned: bool,
-    ) {
-        match self.objects.entry_mut(index) {
-            Object::Buffer(b) => { b.prop_put(bytes, pairs, uninterned); }
-            Object::ByteBuffer(b) => b.prop_put(bytes, pairs, uninterned),
-            Object::String(s) | Object::RawString(s) => {
-                let len = s.bytes().len();
-                s.properties.put_pairs(len, bytes, pairs, uninterned);
-            }
-            _ => unreachable!(),
         }
     }
 
@@ -300,13 +284,15 @@ impl Vm {
     /// The run of BUFFER's properties at AT: where it ends, and its
     /// properties as a plist (symbols and values, traced once returned).
     pub(crate) fn property_run_at(&mut self, buffer: Value, at: ByteOffset) -> Result<(ByteOffset, Value), Fault> {
-        let end = ByteOffset(self.text(buffer).map_err(Fault::Error)?.len_bytes());
-        let run_end = if at < end { self.runs_next_change(buffer, at, end) } else { end };
-        let items: Vec<Value> = self.runs_properties_at(buffer, at).into_iter().flat_map(|(key, value)| [key.symbol(), value]).collect();
+        let text = self.text(buffer).map_err(Fault::Error)?;
+        let runs = text.prop_store().props();
+        let run_end = ByteOffset(runs.next_change(at.0, text.len_bytes()));
+        let items: Vec<_> = Place::at(Some(runs), &self.store_pool, at).iter()
+            .flat_map(|(key, value)| [key.symbol(), value]).collect();
         Ok((run_end, self.list_value(&items)))
     }
 
-    /// add_properties' face combination: a list (other than an anonymous
+    /// `add_properties`' face combination: a list (other than an anonymous
     /// face, which starts with a keyword) gains FACE in front or, copied, at
     /// the end; a single face becomes a two-element list.
     fn combined_face(&mut self, old: Value, face: Value, append: bool) -> Value {
@@ -327,7 +313,7 @@ impl Vm {
         cons(self, if append { old } else { face }, tail)
     }
 
-    /// verify_interval_modification's hooks: the distinct `modification-hooks'
+    /// `verify_interval_modification`'s hooks: the distinct `modification-hooks`
     /// values of the characters in RANGE of BUFFER, in order.
     pub(crate) fn modification_hooks_in(&mut self, buffer: Value, range: Range<ByteOffset>) -> Result<Vec<Value>, Fault> {
         if self.textget_nowhere(buffer, &[Key::MODIFICATION_HOOKS]) { return Ok(Vec::new()); }
@@ -437,10 +423,8 @@ impl Vm {
         let (a, z) = (a.min(z), a.max(z));
         let range_error = || Fault::Range(start, end);
         let region = if let Some(string) = string {
-            let (a, z) = (
-                usize::try_from(a).map_err(|_| range_error())?,
-                usize::try_from(z).map_err(|_| range_error())?,
-            );
+            let a = usize::try_from(a).map_err(|_| range_error())?;
+            let z = usize::try_from(z).map_err(|_| range_error())?;
             if z > string.len() { return Err(range_error()); }
             let obj = self.object_if(object);
             let offset = |index| match obj {
@@ -456,7 +440,10 @@ impl Vm {
         } else {
             if a < 1 { return Err(range_error()); }
             let text = self.text(object).map_err(Fault::Error)?;
-            let offset = |pos: i64| text.byte_of_char(CharOffset(pos as usize - 1)).map_err(|_| range_error());
+            let offset = |pos| {
+                let at = CharOffset::from_position(pos).ok_or_else(range_error)?;
+                text.byte_of_char(at).map_err(|_| range_error())
+            };
             let range = offset(a)?..offset(z)?;
             let accessible = text.accessible();
             if range.start < accessible.start || range.end > accessible.end { return Err(range_error()); }
@@ -489,7 +476,7 @@ impl Vm {
         Ok(None)
     }
 
-    /// textget over one character's properties PLIST (`char_properties'):
+    /// textget over one character's properties PLIST (`char_properties`):
     /// the property itself, else its category's, an alias's, or the default.
     pub(crate) fn text_property_in(
         &mut self,
@@ -532,14 +519,15 @@ impl Vm {
 
     /// The properties of BUFFER's character at AT, newest first.
     pub(crate) fn char_properties(&self, buffer: Value, at: ByteOffset) -> Vec<(Key, Value)> {
-        self.runs_properties_at(buffer, at)
+        let runs = self.object_prop_runs(buffer);
+        Place::at(runs, &self.store_pool, at).pairs()
     }
 
-    /// The property runs of BUFFER over RANGE as `text_property_in' sees
+    /// The property runs of BUFFER over RANGE as `text_property_in` sees
     /// PROPERTIES: each run's start and its characters' values of the keys
     /// that textget reads for them, so a run ends only where one could change.
     pub(crate) fn property_runs(
-        &mut self,
+        &self,
         buffer: Value,
         range: Range<ByteOffset>,
         properties: &[Key],
@@ -552,29 +540,22 @@ impl Vm {
                 let mut out = Vec::new();
                 let mut at = range.start.0;
                 while at < range.end.0 {
-                    let next = keys.iter().fold(range.end.0, |lim, &k| {
-                        lim.min(runs.single_prop_change(romacs_store::Dir::Forward, at, lim, crate::store_val::store_key(k)).0)
-                    });
-                    let pairs = runs.at(at).map_or_else(Vec::new, |(set, _)| {
-                        keys.iter().filter_map(|&k| set.get(crate::store_val::store_key(k)).map(|p| (k, pool.resolve(&p.value)))).collect()
-                    });
+                    let place = Place::at(Some(runs), pool, ByteOffset(at));
+                    let pairs = keys.iter().filter_map(|&k| place.property(k).map(|v| (k, v))).collect();
                     out.push((ByteOffset(at), pairs));
-                    at = next;
+                    at = key_boundary(runs, romacs_store::Dir::Forward, ByteOffset(at), range.end, Some(keys)).0;
                 }
                 out
             }
             None => runs
                 .iter(range.start.0..range.end.0)
-                .map(|(r, set)| {
-                    let pairs = set.props().iter().map(|p| (crate::store_val::key_from_store(p.key), pool.resolve(&p.value))).collect();
-                    (ByteOffset(r.start), pairs)
-                })
+                .map(|(r, set)| (ByteOffset(r.start), Place::store(Some(set), pool).pairs()))
                 .collect(),
         }
     }
 
-    /// The keys `text_property_in' reads for PROPERTIES: each, `category',
-    /// and their `char-property-alias-alist' aliases.  None, meaning every
+    /// The keys `text_property_in` reads for PROPERTIES: each, `category`,
+    /// and their `char-property-alias-alist` aliases.  None, meaning every
     /// key, when that list is malformed, so its error surfaces as before.
     fn textget_keys(&self, properties: &[Key]) -> Option<Vec<Key>> {
         let aliases = self.textget_variables().0;
@@ -602,7 +583,8 @@ impl Vm {
     /// keys, whatever its runs; false when in doubt.
     fn textget_nowhere(&self, buffer: Value, properties: &[Key]) -> bool {
         let (aliases, defaults) = self.textget_variables();
-        let has_key = |k: Key| self.object_prop_runs(buffer).is_some_and(|r| r.has_prop_key(crate::store_val::store_key(k)));
+        let runs = self.object_prop_runs(buffer);
+        let has_key = |k: Key| runs.is_some_and(|r| r.has_prop_key(crate::store_val::store_key(k)));
         if has_key(Key::CATEGORY) || properties.iter().any(|&property| has_key(property)) { return false; }
         // Without an alias or a default, the text's own keys were all there
         // is to ask.
@@ -621,7 +603,7 @@ impl Vm {
         })
     }
 
-    /// Whether BUFFER's text has an interval tree (verify_interval_modification
+    /// Whether BUFFER's text has an interval tree (`verify_interval_modification`
     /// checks nothing without one).
     pub(crate) fn buffer_has_intervals(&self, buffer: Value) -> bool {
         match self.object_if(buffer) {
@@ -636,8 +618,8 @@ impl Vm {
         Fault::Signal(symbol, self.list_value(data))
     }
 
-    /// prepare_to_modify_buffer's read-only checks over RANGE of buffer
-    /// OBJECT (verify_interval_modification's text-read-only, and
+    /// `prepare_to_modify_buffer`'s read-only checks over RANGE of buffer
+    /// OBJECT (`verify_interval_modification`'s text-read-only, and
     /// buffer-read-only).
     pub(crate) fn check_text_property_edit(
         &mut self,

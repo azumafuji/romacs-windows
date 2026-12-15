@@ -11,6 +11,7 @@ use super::row_cache_test::rows_equal_whole;
 use super::*;
 use romacs_display_protocol::frame_glyphs::{FringeBitmapData, FringeSide};
 use romacs_display_protocol::types::Rect;
+use romacs_display_protocol::FrameGlyphBuilder;
 use romacs_renderer_wgpu::RowCache;
 
 const ROW: f32 = 8.0;
@@ -88,26 +89,43 @@ fn text_face(frame: &mut FrameGlyphBuffer, id: u32, bg: Color) {
 
 /// VIEW's frame at SCALE: one window of text above a mode line, with
 /// EXTRAS.
-#[expect(
-    clippy::cast_precision_loss,
-    clippy::too_many_lines,
-    reason = "one view's whole frame, built in one place from a test's few rows and columns"
-)]
 fn view_frame(view: View, scale: f32, extras: Extras) -> FrameGlyphBuffer {
-    let (width, height_all) = (W as f32 / scale, H as f32 / scale);
+    let (width, height_all) = (px::of(W) / scale, px::of(H) / scale);
     let body = height_all - ROW;
     let mut frame = FrameGlyphBuffer::with_size(width, height_all);
     (frame.char_width, frame.char_height) = (CELL, ROW);
     frame.background = BG;
-    text_face(&mut frame, MODE, Color::rgb(0.35, 0.35, 0.4));
+    view_faces(&mut frame);
+    let window = DisplayWindowId::new(1);
+    let mut builder = FrameGlyphBuilder::new(&mut frame);
+    let cursor_y = view_rows(&mut builder, view, extras, width, body, window);
+    view_chrome(&mut builder, extras, width, body, window);
+    let (row, col) = view.cursor;
+    frame.window_cursors.push(WindowCursor {
+        window_id: window,
+        x: 2.0 + px::count(col) * CELL,
+        y: cursor_y,
+        width: CELL,
+        height: height(view.first + row),
+        style: CursorStyle::FilledBox,
+        color: Color::rgb(1.0, 0.5, 0.0),
+        cursor_fg: Color::rgb(0.05, 0.05, 0.05),
+        active: true,
+        char_cell: Some(romacs_display_protocol::CharCell { x: 2.0 + px::count(col) * CELL, width: CELL, byte: None }),
+    });
+    frame
+}
+
+fn view_faces(frame: &mut FrameGlyphBuffer) {
+    text_face(frame, MODE, Color::rgb(0.35, 0.35, 0.4));
     let mut picture = Face::new(FaceId::new(PICTURE));
     picture.background = Color::GREEN;
     frame.faces.insert(FaceId::new(PICTURE), picture);
-    text_face(&mut frame, BIG, BG);
+    text_face(frame, BIG, BG);
     frame.faces.get_mut(&FaceId::new(BIG)).unwrap().font_size = 15.0;
     // Both lines inside the cell, a pixel apart: no ink leaves the row.
     for (id, position) in [(UNDER, 0), (UNDER_LOW, 1)] {
-        text_face(&mut frame, id, BG);
+        text_face(frame, id, BG);
         let face = frame.faces.get_mut(&FaceId::new(id)).unwrap();
         face.attributes |= FaceAttributes::UNDERLINE;
         face.underline_style = romacs_display_protocol::face::UnderlineStyle::Line;
@@ -115,7 +133,7 @@ fn view_frame(view: View, scale: f32, extras: Extras) -> FrameGlyphBuffer {
         face.underline_placement = romacs_display_protocol::face::UnderlinePosition::FontMetric { offset_from_baseline: position };
         face.underline_thickness = 1;
     }
-    text_face(&mut frame, NORMAL, BG);
+    text_face(frame, NORMAL, BG);
     frame.register_fringe_bitmap(
         1,
         FringeBitmapData { bits: vec![0xFFFF; 8], width: 16, height: 8, period: 0, align: 0 },
@@ -124,8 +142,11 @@ fn view_frame(view: View, scale: f32, extras: Extras) -> FrameGlyphBuffer {
         2,
         FringeBitmapData { bits: vec![0xC000, 0x0000, 0x0000], width: 2, height: 3, period: 3, align: 0 },
     );
-    let window = DisplayWindowId::new(1);
-    let mut frame_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
+}
+
+fn view_rows(
+    frame_b: &mut FrameGlyphBuilder<'_>, view: View, extras: Extras, width: f32, body: f32, window: DisplayWindowId,
+) -> f32 {
     frame_b.set_draw_context(window, GlyphRowRole::Text, Some(Rect::new(0.0, 0.0, width, body)));
     frame_b.add_background(0.0, 0.0, width, body, BG);
     let (mut y, mut cursor_y) = (0.0, 0.0);
@@ -148,7 +169,7 @@ fn view_frame(view: View, scale: f32, extras: Extras) -> FrameGlyphBuffer {
             } else {
                 NORMAL
             };
-            frame_b.add_char(ch, (2.0 + col as f32 * CELL, y, frame_b.slot_row(y)), (CELL, h - short, 6.0), FaceId::new(face), BoxVerticalEdges::Both);
+            frame_b.add_char(ch, (2.0 + px::count(col) * CELL, y, frame_b.slot_row(y)), (CELL, h - short, 6.0), FaceId::new(face), BoxVerticalEdges::Both);
         }
         if at == FRINGE_LINE && !extras.cornered {
             frame_b.push_fringe_bitmap((0.0, y, 2.0, h), 1, FaceId::new(NORMAL), FringeSide::Left);
@@ -156,30 +177,42 @@ fn view_frame(view: View, scale: f32, extras: Extras) -> FrameGlyphBuffer {
         if extras.tiled && at == TILED_LINE {
             frame_b.push_fringe_bitmap((0.0, y, 2.0, h), 2, FaceId::new(NORMAL), FringeSide::Left);
         }
-        let end = 2.0 + text.chars().count() as f32 * CELL;
+        let end = 2.0 + px::count(text.chars().count()) * CELL;
         let right = if extras.cornered { width - 10.0 } else { width };
         frame_b.add_stretch((end, y, frame_b.slot_row(y)), ((right - end).max(0.0), h), BG, FaceId::new(NORMAL), romacs_display_protocol::frame_glyphs::StretchLook::default());
         if at == IMAGE_LINE {
-            let x = 2.0 + 14.0 * CELL;
-            frame_b.rows.push(FrameGlyph::Image {
-                window_id: window,
-                row_role: GlyphRowRole::Text,
-                clip_rect: Some(Rect::new(0.0, 0.0, width, body)),
-                slot_id: None,
-                image_id: ImageId::new(IMAGE),
-                source_rect: ImageSourceRect::new(0.0, 0.0, 1.0, 1.0).unwrap(),
-                slot_rect: Rect::new(x - 1.0, y, 8.0, h),
-                box_rect: Rect::new(x - 1.0, y, 8.0, h),
-                x,
-                y: y + 1.0,
-                width: 6.0,
-                height: 6.0,
-                face_id: FaceId::new(PICTURE),
-                box_vertical_edges: BoxVerticalEdges::Both,
-            });
+            row_image(frame_b, window, width, body, y, h);
         }
         y += h;
     }
+    cursor_y
+}
+
+fn row_image(
+    frame_b: &mut FrameGlyphBuilder<'_>, window: DisplayWindowId, width: f32, body: f32, y: f32, h: f32,
+) {
+    let x = 2.0 + 14.0 * CELL;
+    frame_b.rows.push(FrameGlyph::Image {
+        window_id: window,
+        row_role: GlyphRowRole::Text,
+        clip_rect: Some(Rect::new(0.0, 0.0, width, body)),
+        slot_id: None,
+        image_id: ImageId::new(IMAGE),
+        source_rect: ImageSourceRect::new(0.0, 0.0, 1.0, 1.0).unwrap(),
+        slot_rect: Rect::new(x - 1.0, y, 8.0, h),
+        box_rect: Rect::new(x - 1.0, y, 8.0, h),
+        x,
+        y: y + 1.0,
+        width: 6.0,
+        height: 6.0,
+        face_id: FaceId::new(PICTURE),
+        box_vertical_edges: BoxVerticalEdges::Both,
+    });
+}
+
+fn view_chrome(
+    frame_b: &mut FrameGlyphBuilder<'_>, extras: Extras, width: f32, body: f32, window: DisplayWindowId,
+) {
     if extras.paned || extras.cornered {
         // Round the window and its mode line, its corners clear of the rows,
         // its top edge on the first row; cornered, its right corners start
@@ -202,22 +235,8 @@ fn view_frame(view: View, scale: f32, extras: Extras) -> FrameGlyphBuffer {
     }
     frame_b.add_stretch((0.0, body, frame_b.slot_row(body)), (width, ROW), Color::rgb(0.35, 0.35, 0.4), FaceId::new(MODE), romacs_display_protocol::frame_glyphs::StretchLook::default());
     for (at, ch) in "-:-- scratch".chars().enumerate() {
-        frame_b.add_char(ch, (2.0 + at as f32 * CELL, body, frame_b.slot_row(body)), (CELL, ROW, 6.0), FaceId::new(MODE), BoxVerticalEdges::Both);
+        frame_b.add_char(ch, (2.0 + px::count(at) * CELL, body, frame_b.slot_row(body)), (CELL, ROW, 6.0), FaceId::new(MODE), BoxVerticalEdges::Both);
     }
-    let (row, col) = view.cursor;
-    frame.window_cursors.push(WindowCursor {
-        window_id: window,
-        x: 2.0 + col as f32 * CELL,
-        y: cursor_y,
-        width: CELL,
-        height: height(view.first + row),
-        style: CursorStyle::FilledBox,
-        color: Color::rgb(1.0, 0.5, 0.0),
-        cursor_fg: Color::rgb(0.05, 0.05, 0.05),
-        active: true,
-        char_cell: Some(romacs_display_protocol::CharCell { x: 2.0 + col as f32 * CELL, width: CELL, byte: None }),
-    });
-    frame
 }
 
 /// The views a session scrolls through, and the rows each tessellates
@@ -343,9 +362,8 @@ const SEAM_CELL: f32 = 7.0;
 /// Two windows side by side, each row underlined: the left one row at the
 /// top ending at x 50, the right one from x 50 showing ROWS from FIRST.
 /// Without LEFT, the right window alone.
-#[expect(clippy::cast_precision_loss, reason = "a test's few rows and columns")]
 fn seam_frame(rows: &[&str], first: usize, left: bool) -> FrameGlyphBuffer {
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    let mut frame = blank_frame();
     (frame.char_width, frame.char_height) = (SEAM_CELL, SEAM_ROW);
     frame.background = BG;
     for (id, offset) in [(SEAM_LEFT, 1), (SEAM_RIGHT, 3)] {
@@ -362,7 +380,7 @@ fn seam_frame(rows: &[&str], first: usize, left: bool) -> FrameGlyphBuffer {
     let put = |frame: &mut romacs_display_protocol::FrameGlyphBuilder<'_>, window: i64, x0: f32, y: f32, text: &str, face: u32| {
         frame.set_draw_context(DisplayWindowId::new(window), GlyphRowRole::Text, None);
         for (col, ch) in text.chars().enumerate() {
-            frame.add_char(ch, (x0 + col as f32 * SEAM_CELL, y, frame.slot_row(y)), (SEAM_CELL, SEAM_ROW, 8.0), FaceId::new(face), BoxVerticalEdges::Both);
+            frame.add_char(ch, (x0 + px::count(col) * SEAM_CELL, y, frame.slot_row(y)), (SEAM_CELL, SEAM_ROW, 8.0), FaceId::new(face), BoxVerticalEdges::Both);
         }
     };
     if left {
@@ -371,9 +389,9 @@ fn seam_frame(rows: &[&str], first: usize, left: bool) -> FrameGlyphBuffer {
         put(&mut frame_b, 1, 1.0, 0.0, "leftwin", SEAM_LEFT);
     }
     frame_b.set_draw_context(DisplayWindowId::new(2), GlyphRowRole::Text, None);
-    frame_b.add_background(50.0, 0.0, W as f32 - 50.0, body, BG);
+    frame_b.add_background(50.0, 0.0, px::of(W) - 50.0, body, BG);
     for (row, text) in rows.iter().skip(first).take(4).enumerate() {
-        put(&mut frame_b, 2, 50.0, row as f32 * SEAM_ROW, text, SEAM_RIGHT);
+        put(&mut frame_b, 2, 50.0, px::count(row) * SEAM_ROW, text, SEAM_RIGHT);
     }
     frame
 }
@@ -424,7 +442,6 @@ fn a_scrolled_window_beside_an_underlined_neighbour_equals_it_drawn_whole() {
 }
 
 #[test]
-#[expect(clippy::cast_precision_loss, reason = "the test surface's few pixels")]
 fn a_row_moved_to_a_dimmed_pane_s_edge_at_seven_times_equals_it_drawn_whole() {
     // At 7x a pane 9 logical pixels tall has its bottom edge on device row
     // 62, a seventh of a pixel above its end. Rows three tall move from 1
@@ -435,7 +452,7 @@ fn a_row_moved_to_a_dimmed_pane_s_edge_at_seven_times_equals_it_drawn_whole() {
         return;
     };
     let frame = |rows: [(f32, &str); 2]| {
-        let mut frame = FrameGlyphBuffer::with_size(W as f32 / 7.0, H as f32 / 7.0);
+        let mut frame = FrameGlyphBuffer::with_size(px::of(W) / 7.0, px::of(H) / 7.0);
         (frame.char_width, frame.char_height) = (2.0, 3.0);
         // The dim pulls toward the frame's background: unlike the window's,
         // so a second dim shows.
@@ -466,11 +483,10 @@ fn a_row_moved_to_a_dimmed_pane_s_edge_at_seven_times_equals_it_drawn_whole() {
 /// Two windows side by side, rows ROW tall: the left one showing lines from
 /// LEFT, the right from RIGHT, where a line "~" is an empty row holding a
 /// fringe bitmap sixteen wide in a two-pixel column, past its cells.
-#[expect(clippy::cast_precision_loss, reason = "a test's few rows and columns")]
 fn split_frame(left: usize, right: usize) -> FrameGlyphBuffer {
     const LEFT: [&str; 7] = ["la", "lb", "lc", "ld", "le", "lf", "lg"];
     const RIGHT: [&str; 7] = ["rz", "ra", "~", "rc", "rd", "re", "rf"];
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    let mut frame = blank_frame();
     (frame.char_width, frame.char_height) = (CELL, ROW);
     frame.background = BG;
     text_face(&mut frame, NORMAL, BG);
@@ -483,7 +499,7 @@ fn split_frame(left: usize, right: usize) -> FrameGlyphBuffer {
         frame_b.set_draw_context(DisplayWindowId::new(window), GlyphRowRole::Text, None);
         frame_b.add_background(x0, 0.0, 46.0, 5.0 * ROW, BG);
         for (row, line) in lines.iter().skip(first).take(5).enumerate() {
-            let y = row as f32 * ROW;
+            let y = px::count(row) * ROW;
             if *line == "~" {
                 frame_b.push_fringe_bitmap((x0, y, 2.0, ROW), 1, FaceId::new(NORMAL), FringeSide::Left);
                 continue;
@@ -491,7 +507,7 @@ fn split_frame(left: usize, right: usize) -> FrameGlyphBuffer {
             for (col, ch) in line.chars().enumerate() {
                 // The right window's two cells end at 60: the bitmap reaches 64.
                 let indent = if window == 1 { 12.0 } else { 2.0 };
-                frame_b.add_char(ch, (x0 + indent + col as f32 * CELL, y, frame_b.slot_row(y)), (CELL, ROW, 6.0), FaceId::new(NORMAL), BoxVerticalEdges::Both);
+                frame_b.add_char(ch, (x0 + indent + px::count(col) * CELL, y, frame_b.slot_row(y)), (CELL, ROW, 6.0), FaceId::new(NORMAL), BoxVerticalEdges::Both);
             }
         }
     }
@@ -514,10 +530,9 @@ fn a_row_moved_beside_another_window_keeps_that_window_s_reach() {
 /// One window's rows ROW tall from x 10, showing lines from FIRST, and a
 /// fringe bitmap sixteen wide in a two-pixel column at x 60 and y AT, seven
 /// tall: a row of its own, beside the text's rows, its ink past its cells.
-#[expect(clippy::cast_precision_loss, reason = "a test's few rows and columns")]
 fn beside_frame(first: usize, at: f32) -> FrameGlyphBuffer {
     const LINES: [&str; 7] = ["ka", "kb", "kc", "kd", "ke", "kf", "kg"];
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    let mut frame = blank_frame();
     (frame.char_width, frame.char_height) = (CELL, ROW);
     frame.background = BG;
     text_face(&mut frame, NORMAL, BG);
@@ -527,10 +542,10 @@ fn beside_frame(first: usize, at: f32) -> FrameGlyphBuffer {
     );
     let mut frame_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
     frame_b.set_draw_context(DisplayWindowId::new(1), GlyphRowRole::Text, None);
-    frame_b.add_background(0.0, 0.0, W as f32, 5.0 * ROW, BG);
+    frame_b.add_background(0.0, 0.0, px::of(W), 5.0 * ROW, BG);
     for (row, line) in LINES.iter().skip(first).take(5).enumerate() {
         for (col, ch) in line.chars().enumerate() {
-            frame_b.add_char(ch, (10.0 + col as f32 * CELL, row as f32 * ROW, frame_b.slot_row(row as f32 * ROW)), (CELL, ROW, 6.0), FaceId::new(NORMAL), BoxVerticalEdges::Both);
+            frame_b.add_char(ch, (10.0 + px::count(col) * CELL, px::count(row) * ROW, frame_b.slot_row(px::count(row) * ROW)), (CELL, ROW, 6.0), FaceId::new(NORMAL), BoxVerticalEdges::Both);
         }
     }
     frame_b.push_fringe_bitmap((60.0, at, 2.0, 7.0), 1, FaceId::new(NORMAL), FringeSide::Left);

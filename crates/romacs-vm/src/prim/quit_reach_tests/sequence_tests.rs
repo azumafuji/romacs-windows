@@ -244,6 +244,7 @@ fn list_walks_quit_inside_their_own_scope() {
     reaches("vconcat", "(setq l (make-list 50000 1))", "(list l)", "(= (length l) 50000)");
     reaches("vconcat", "(setq s (make-string 50000 ?a))", "(list s)", "t");
     reaches("vconcat", "(setq b (make-bool-vector 50000 t))", "(list b)", "t");
+    reaches("vconcat", "(setq v (make-vector 50000 7))", "(list v)", "(= (aref v 49999) 7)");
     for p in [CopySequence, Nreverse] {
         let (mut vm, signal) = busy_vm();
         let list = eval(&mut vm, "(setq l (make-list 50000 1))");
@@ -285,7 +286,7 @@ fn nreverse_of_a_multibyte_string_quits_between_parts() {
 /// calls it.
 fn call_kernel(vm: &mut Vm, p: crate::Primitive, args: &[Value], engine: bool) -> crate::Result<Value> {
     vm.with_kernel_stack(args, |vm, n| {
-        if engine { crate::threaded::primitive_target(p)(vm, p, 0, n) } else { vm.primitive(p, 0, n) }
+        if engine { (crate::prim_call::legacy_call(p).kernel)(vm, p, 0, n) } else { vm.primitive(p, 0, n) }
     })
 }
 

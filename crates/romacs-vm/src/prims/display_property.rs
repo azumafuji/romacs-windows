@@ -5,7 +5,7 @@ use super::{Fault, Leaf, Next, Step, Value};
 // Fget_display_property: SPEC's value in the `display' property at POSITION
 // of OBJECT, or in PROPERTIES when that is given.
 defsubr! { name = "get-display-property", gnu = "xdisp.c:5877", effect = Reads,
-fn get_display_property(cx, position: Value, spec: Value; optional object: Value, properties: Value) -> Step {
+fn get_display_property(cx, position: Value, spec: Value; optional object: Value, properties: Value) -> Next {
     if properties != Value::NIL {
         if cx.pair(properties).is_none() { return Err(Fault::Wrong("listp", properties)); }
         return Ok(Step::Done(find_display_property(cx, properties, spec)?));

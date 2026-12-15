@@ -8,16 +8,13 @@ mod gnu_lisp;
 use gnu_lisp::gnu_lisp;
 use romacs_vm::Vm;
 use std::path::PathBuf;
+include!("support/eval_ok.rs");
+use self::eval as shown;
 
 /// BODY run on GNU batch's VM, on a stack its boot fits.
 fn with_gnu(body: impl FnOnce(&mut Vm) + Send + 'static) {
     std::thread::Builder::new().stack_size(256 << 20).spawn(move || body(&mut gnu_lisp(&[])))
         .unwrap().join().unwrap();
-}
-
-fn shown(vm: &mut Vm, source: &str) -> String {
-    let value = vm.eval_source(source).unwrap_or_else(|e| panic!("{source}: {e}"));
-    value.display().unwrap_or_else(|e| panic!("{source}: {e}"))
 }
 
 /// TEXT written as the lexical file NAME, for a load or an autoload.

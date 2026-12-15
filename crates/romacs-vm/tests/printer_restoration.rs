@@ -1,6 +1,7 @@
 //! Exact printer witnesses recorded from GNU 45b0f769. No class-only pins.
 use romacs_vm::Vm;
 use sha2::{Digest, Sha256};
+include!("support/hex.rs");
 #[path = "support/own_test.rs"]
 mod own_test;
 
@@ -57,7 +58,7 @@ fn pinned_live_gnu_printer_restoration() {
     let Ok(binary) = std::env::var("ROMACS_GNU_ORACLE") else { return; };
     if !std::path::Path::new(&binary).exists() { return; }
     let bytes = std::fs::read(&binary).unwrap();
-    let hash: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let hash = hex(&Sha256::digest(bytes));
     assert_eq!(hash, "a31ba7aa12a7e4bbdda6ab9e19dab8338340f81f8100c33ac3843d10e176c8d8", "live test requires the pinned GNU binary");
     for (source, expected) in cases() {
         let output = std::process::Command::new(&binary)

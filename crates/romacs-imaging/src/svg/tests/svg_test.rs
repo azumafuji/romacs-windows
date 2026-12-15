@@ -7,7 +7,7 @@ fn fractional_svg_sizing_matches_gnu_before_rasterization() {
     // Measured with GNU Emacs 31.1 by image-size-oracle.el. The native
     // path truncates before scaling; constrained axes retain the ratio.
     let svg =
-        br##"<svg xmlns="http://www.w3.org/2000/svg" width="52.910000000000004" height="17.75"/>"##;
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="52.910000000000004" height="17.75"/>"#;
     let intrinsic = query_intrinsic_extent(svg).expect("measure fractional SVG");
     for (size, scale, expected) in [
         (ImageSizeSpec::default(), 1.0, (52, 17)),
@@ -58,7 +58,7 @@ const REPLY_SVG: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="no"?
 /// and the whole icon vanishes.
 #[test]
 fn face_background_rect_keeps_default_black_paths_masked_against_face_bg() {
-    let colors = ImageColorContext::from_pixels(0x1885f3, 0x333333);
+    let colors = ImageColorContext::from_pixels(0x18_85_f3, 0x33_33_33);
     let decoded = decode(
         REPLY_SVG.as_bytes(),
         ImageSizeSpec::new(
@@ -106,7 +106,7 @@ fn face_background_rect_keeps_default_black_paths_masked_against_face_bg() {
     );
 }
 
-/// The root-tag probe (image_probe.rs `probe_svg_reported') answers the
+/// The root-tag probe (`image_probe.rs` `probe_svg_reported`) answers the
 /// extent the decode takes, for every SVG in the tree whose root gives
 /// one, and nothing for a document whose extent is its drawing's.
 #[test]

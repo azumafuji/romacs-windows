@@ -1,10 +1,18 @@
 //! Interruptible pre-mutation preparation for bulk multibyte casing:
 //! polled point mapping, streaming `BetweenCursor` marker remapping, and
 //! chunked order-preserving `Runs` property construction.
-use super::batch::{BulkPlan, CaseEdit, PreparedBulk, can_bulk, edit_delta};
+use super::batch::{BulkPlan, CaseEdit, can_bulk, edit_delta};
 use super::{Fault, Leaf};
 use crate::data;
-use romacs_store::{AnchorId, Bias};
+use romacs_store::{AnchorId, Bias, PropSet, Runs};
+
+type Properties = PropSet<crate::store_val::StoreVal>;
+
+pub(super) struct PreparedBulk {
+    pub(super) new_pt: usize,
+    pub(super) remapped: Vec<(AnchorId, usize, Bias)>,
+    pub(super) spliced_props: Option<Runs<Properties>>,
+}
 
 const PREP_POLL_ITEMS: usize = 4096;
 
@@ -15,7 +23,7 @@ fn map_point_byte_polled(
 ) -> std::result::Result<usize, Fault> {
     let mut delta = 0isize;
     for (idx, e) in edits.iter().enumerate() {
-        if idx > 0 && idx % PREP_POLL_ITEMS == 0 {
+        if idx > 0 && idx.is_multiple_of(PREP_POLL_ITEMS) {
             cx.native_poll()?;
         }
         if e.in_place { continue; }
@@ -62,21 +70,14 @@ fn remap_markers_polled(
     span_end: usize,
     edits: &[CaseEdit],
 ) -> std::result::Result<Vec<(AnchorId, usize, Bias)>, Fault> {
-    let mut cursor = {
-        let data::Object::Buffer(b) = &cx.vm.objects[index] else {
-            return Err(Fault::Error("buffer required".into()));
-        };
-        b.store().markers().cursor_between(span_start, span_end)
-    };
+    let mut cursor = cx.vm.text_at(index).map_err(Fault::Error)?
+        .markers().cursor_between(span_start, span_end);
     let (mut out, mut pending) = (Vec::new(), None);
     let (mut ei, mut delta) = (0usize, 0isize);
     loop {
         let mut steps = 0usize;
         let done = {
-            let data::Object::Buffer(b) = &cx.vm.objects[index] else {
-                return Err(Fault::Error("buffer required".into()));
-            };
-            let markers = b.store().markers();
+            let markers = cx.vm.text_at(index).map_err(Fault::Error)?.markers();
             let mut exhausted = false;
             while steps < PREP_POLL_ITEMS {
                 let Some((id, orig, bias)) = pending.take().or_else(|| markers.next_between(&mut cursor)) else {
@@ -105,9 +106,9 @@ fn remap_markers_polled(
 }
 
 fn push_prop_run(
-    runs: &mut Vec<(usize, romacs_store::PropSet<crate::store_val::StoreVal>)>,
+    runs: &mut Vec<(usize, Properties)>,
     len: usize,
-    set: romacs_store::PropSet<crate::store_val::StoreVal>,
+    set: Properties,
 ) -> std::result::Result<(), Fault> {
     use romacs_store::runs::Masked;
     if let Some(last) = runs.last_mut() && last.1.same_order(&set) {
@@ -121,11 +122,11 @@ fn push_prop_run(
 }
 
 fn flush_prop_chunk(
-    acc: &mut Option<romacs_store::Runs<romacs_store::PropSet<crate::store_val::StoreVal>>>,
-    runs: &mut Vec<(usize, romacs_store::PropSet<crate::store_val::StoreVal>)>,
+    acc: &mut Option<Runs<Properties>>,
+    runs: &mut Vec<(usize, Properties)>,
 ) {
     if runs.is_empty() { return; }
-    let chunk = romacs_store::Runs::from_runs(runs.drain(..));
+    let chunk = Runs::from_runs(runs.drain(..));
     match acc {
         Some(existing) => existing.join(chunk),
         None => *acc = Some(chunk),
@@ -136,7 +137,7 @@ fn build_spliced_props_polled(
     cx: &mut Leaf<'_>,
     index: usize,
     plan: &BulkPlan,
-) -> std::result::Result<Option<romacs_store::Runs<romacs_store::PropSet<crate::store_val::StoreVal>>>, Fault> {
+) -> std::result::Result<Option<Runs<Properties>>, Fault> {
     let empty = matches!(&cx.vm.objects[index], data::Object::Buffer(b) if b.store().props_is_empty());
     if empty {
         return Ok(None);
@@ -172,8 +173,8 @@ fn collect_prop_runs_polled(
     cx: &mut Leaf<'_>,
     index: usize,
     range: std::ops::Range<usize>,
-    acc: &mut Option<romacs_store::Runs<romacs_store::PropSet<crate::store_val::StoreVal>>>,
-    runs: &mut Vec<(usize, romacs_store::PropSet<crate::store_val::StoreVal>)>,
+    acc: &mut Option<Runs<Properties>>,
+    runs: &mut Vec<(usize, Properties)>,
     steps: &mut usize,
 ) -> std::result::Result<(), Fault> {
     let mut at = range.start;
@@ -214,12 +215,7 @@ pub(super) fn prepare_bulk_apply(
     if !plan.has_change || plan.all_in_place || !can_bulk(cx.vm, index) {
         return Ok(());
     }
-    let orig_pt = {
-        let data::Object::Buffer(b) = &cx.vm.objects[index] else {
-            return Err(Fault::Error("buffer required".into()));
-        };
-        b.point.0
-    };
+    let orig_pt = cx.vm.text_at(index).map_err(Fault::Error)?.point().0;
     let new_pt = map_point_byte_polled(cx, orig_pt, &plan.edits)?;
     let remapped = remap_markers_polled(cx, index, plan.span_start, plan.span_end, &plan.edits)?;
     let spliced_props = build_spliced_props_polled(cx, index, plan)?;

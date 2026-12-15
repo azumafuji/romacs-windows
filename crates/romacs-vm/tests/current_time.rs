@@ -1,22 +1,13 @@
 use romacs_vm::Vm;
-use std::time::{SystemTime, UNIX_EPOCH};
+include!("support/clock.rs");
+include!("support/eval_signal.rs");
 
 // CLOCK_REALTIME, like GNU current_timespec, may be stepped by the OS. The
 // ordering/bracketing checks assume no wall-clock adjustment during this test;
 // they require no delay and do not claim current-time is a monotonic clock.
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(error) => format!("ERROR: {error}"),
-    }
-}
-
-fn now_nanos() -> i128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos() as i128
+    eval_signal(vm, source, "ERROR:")
 }
 
 #[test]
@@ -77,12 +68,12 @@ fn current_time_list_fields_and_other_time_entry_points_agree() {
     let (hi, lo, us, ps) = (fields[0], fields[1], fields[2], fields[3]);
     assert!(
         (0..65536).contains(&lo)
-            && (0..1000000).contains(&us)
-            && (0..1000000).contains(&ps)
+            && (0..1_000_000).contains(&us)
+            && (0..1_000_000).contains(&ps)
             && ps % 1000 == 0,
         "CURRENT_TIME_LIST_RANGES: {text}"
     );
-    let ticks = (hi * 65536 + lo) * 1000000000 + us * 1000 + ps / 1000;
+    let ticks = (hi * 65536 + lo) * 1_000_000_000 + us * 1000 + ps / 1000;
     assert!(
         before <= ticks && ticks <= now_nanos(),
         "CURRENT_TIME_LIST_EXACT_REALTIME"

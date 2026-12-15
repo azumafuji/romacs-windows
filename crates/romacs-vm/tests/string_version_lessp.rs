@@ -1,6 +1,6 @@
 use romacs_vm::Vm;
 
-/// Fstring_version_lessp (fns.c:577): gnulib filenvercmp over the names'
+/// `Fstring_version_lessp` (fns.c:577): gnulib filenvercmp over the names'
 /// bytes, symbols by their names, other arguments (wrong-type-argument
 /// stringp X).
 #[test]

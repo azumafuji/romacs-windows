@@ -67,11 +67,11 @@ fn advertised_convention_uses_resolved_function_identity_and_returns_signature()
             (hash-table-weakness advertised-signature-table)
             (get 'alias 'advertised-calling-convention)))"#,
       "((a &optional b) missing 1 eq key nil)");
-    check(&mut Vm::new(), r#"(progn
+    check(&mut Vm::new(), r"(progn
       (set-advertised-calling-convention 'not-defined '(x) nil)
       (list (gethash nil advertised-signature-table)
             (set-advertised-calling-convention 17 '(z) nil)
-            (gethash 17 advertised-signature-table)))"#,
+            (gethash 17 advertised-signature-table)))",
       "((x) (z) (z))");
 }
 
@@ -100,8 +100,8 @@ fn metadata_survives_counted_moving_collections_through_existing_owners() {
     vm.collect_garbage();
     assert!(vm.heap_stats().collections > before, "fixture must actually collect");
     vm.set_collection_floor(1);
-    check(&mut vm, r#"(list (get 'old 'byte-obsolete-info)
-      (get 'var 'byte-obsolete-variable) (gethash 17 advertised-signature-table))"#,
+    check(&mut vm, r"(list (get 'old 'byte-obsolete-info)
+      (get 'var 'byte-obsolete-variable) (gethash 17 advertised-signature-table))",
       r#"(("replacement" nil "32") (["next"] get "32") ("argument"))"#);
     assert!(vm.heap_stats().collections > before + 1, "evaluation must also collect");
 }

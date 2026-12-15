@@ -14,7 +14,7 @@
 //! `SnapshotSafe` listing names as at rest (`world::safe`).
 use super::arena::{self, ImageFields};
 use super::safe::Schema;
-use crate::{LocalZone, Value, Vm};
+use crate::{Value, Vm};
 use std::sync::atomic::Ordering;
 
 /// A VM a capture may write. Only `Vm::at_rest_for_image` makes one, and the
@@ -34,7 +34,7 @@ impl Vm {
     /// the process that restores the image all of it is old. A world's
     /// slots start the image's write history clear; a live image's keep it
     /// (WORLD false): a symbol written since its world's restore stays so,
-    /// which the typing path and `romacs--written-p' read.
+    /// which the typing path and `romacs--written-p` read.
     fn at_rest_for_image(mut self, world: bool) -> Result<AtRest, String> {
         // A live image's copy is at rest by its making (`world::save`).
         if world {
@@ -52,6 +52,9 @@ impl Vm {
         Ok(AtRest(self))
     }
     /// Why this VM cannot be captured, or Ok when it can.
+    ///
+    /// # Errors
+    /// Names the first VM field still in use, including process state and caches.
     pub fn world_quiescent(&self) -> Result<(), String> {
         let checks: [(&str, bool); 40] = [
             ("stack", self.mutator.stack.is_empty()),
@@ -69,10 +72,10 @@ impl Vm {
             ("signal_handlers", self.mutator.signal_handlers.is_empty()),
             ("propagated_escape", self.mutator.propagated_escape.is_none()),
             ("reads", self.reads.idle()), // no key read in progress (command_loop)
-            ("ui_key", self.ui_key.is_none()),
+            ("ui_key", self.ui.detached()),
             // Restored as the renderer's default, which the options in the
             // image must then also hold (lisp/ui/romacs-effects.el).
-            ("visual", *self.visual == romacs_display_protocol::VisualConfig::default()),
+            ("visual", *self.ui.visual == romacs_display_protocol::VisualConfig::default()),
             ("terminal_bindings", self.terminal_bindings.is_empty()),
             ("subprocesses", self.subprocesses.is_empty()),
             ("process_jobs", self.process_jobs.is_idle()),
@@ -82,13 +85,13 @@ impl Vm {
             ("keeper", self.keeper.is_none()),
             ("inotify", self.inotify.is_none()),
             ("file_watch", self.file_watch.is_empty()),
-            ("local_zone", matches!(self.local_zone, LocalZone::Process)),
+            ("local_zone", self.time_zone.is_process()),
             ("tracking", self.tracking.is_none()),
             ("rooted", self.rooted.is_empty()),
             ("execution", self.mutator_rest.execution.holds_nothing()),
             ("spare_programs", self.mutator_rest.spare_programs.is_empty()),
             ("pane_headers", self.pane_headers.is_empty()),
-            ("idle_since", self.idle_since.is_none()),
+            ("idle_since", self.ui.idle_since.is_none()),
             ("profiler", self.profiler.is_idle()),
             // A thread of this process: the running parse of a visit.
             ("treesit_early", crate::treesit::early_idle() && !self.objects.iter().any(|o| matches!(o, crate::data::Object::Buffer(b) if b.treesit.early.is_some()))),
@@ -192,7 +195,6 @@ impl Vm {
     /// (`#[snapshot(fresh)]`): a live process is one that ended there. Its tables are coloured here, off the
     /// session's thread (`Table::color_copied`).
     pub(crate) fn rest_copy(&mut self) {
-        self.local_zone = LocalZone::Process;
         self.closures.color_copied();
         self.cells.color_copied();
         self.conses.color_copied();
@@ -218,6 +220,9 @@ impl Vm {
 /// the process exits after it. CARRY travels as it is, unencoded: the image
 /// records its type's tag and name, and `restore` checks both beside the
 /// key.
+///
+/// # Errors
+/// Fails if the VM cannot settle into a dense image or the file cannot hold it.
 pub fn capture<T: super::safe::SnapshotSafe + super::safe::Schema>(vm: Vm, carry: T, file: &std::fs::File, key: [u8; 32]) -> Result<usize, String> {
     let fields = settled_root(vm.at_rest_for_image(true)?, carry, key)?;
     // UNSAFE(write_image's root is a promise only this caller can keep)

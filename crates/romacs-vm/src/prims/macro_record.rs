@@ -23,9 +23,9 @@ fn integer(n: u64) -> Value {
 // left out.  `macroexpand-1' and `macroexp--compiler-macro' open one as
 // they resolve a head or apply a handler.  Not in GNU.
 defsubr! { name = "romacs--macro-capture", gnu = "romacs:macro-record", effect = Global,
-fn macro_capture(cx; rest symbols) {
+fn macro_capture(cx; rest symbols) -> Value {
     let depth = cx.open_macro_capture(symbols);
-    Ok(integer(depth as u64))
+    integer(depth as u64)
 }}
 
 // (romacs--macro-capture-end DEPTH RECORD): close the capture at DEPTH,
@@ -64,7 +64,7 @@ fn who_macroexpands(cx, name: Value; optional transitive: Value) {
 // runs as this is read.  `:functions', `:scan-ns' and `:max-scan-ns' sum
 // and bound the log's.  Not in GNU.
 defsubr! { name = "romacs-macro-invalidation-stats", gnu = "romacs:macro-record", effect = Reads,
-fn macro_invalidation_stats(cx) {
+fn macro_invalidation_stats(cx) -> Value {
     let (events, writes) = cx.macro_invalidations();
     let mut log = Vec::with_capacity(writes.len());
     for write in &writes {
@@ -88,5 +88,5 @@ fn macro_invalidation_stats(cx) {
         plist.push(cx.intern(&format!(":{key}")));
         plist.push(value);
     }
-    Ok(cx.list(&plist))
+    cx.list(&plist)
 }}

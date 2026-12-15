@@ -34,7 +34,7 @@ pub(super) struct OutlineRequest<'a> {
 }
 
 impl WgpuGlyphAtlas {
-    /// The coverage format outlines are drawn in for ENABLE_SUBPIXEL.
+    /// The coverage format outlines are drawn in for `ENABLE_SUBPIXEL`.
     pub(super) fn outline_format(&self, enable_subpixel: bool) -> Format {
         if self.render_mode(enable_subpixel) == GlyphRenderMode::Subpixel {
             Format::Subpixel

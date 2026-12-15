@@ -8,8 +8,8 @@
 //! move. The only Lisp objects the file primitives keep are the strings they
 //! store in per-buffer variables (`buffer-file-name`), which the buffer's own
 //! `visit_values_but` traces (`forwarded/per_buffer.rs`).
-use super::*;
-use crate::coordinates::ByteOffset;
+use super::{Fault, Kind, Leaf, Value, data};
+use crate::coordinates::{ByteOffset, text_count};
 use crate::properties::Key;
 mod stream;
 
@@ -90,7 +90,7 @@ fn move_empty_markers(
 
 /// A marker taken out with its buffer's text: its id, its character offset, its bias.
 type TakenMarker = (romacs_store::AnchorId, usize, romacs_store::Bias);
-/// A visit: its buffer, `buffer-file-name' as host bytes, its identity and its saved truename.
+/// A visit: its buffer, `buffer-file-name` as host bytes, its identity and its saved truename.
 type FileVisit = (Value, Vec<u8>, Option<(u64, u64)>, Option<Vec<u8>>);
 
 /// The markers of the buffer OBJECT, each at its character offset.
@@ -107,18 +107,18 @@ fn taken_markers(object: &data::Object) -> crate::Result<Vec<TakenMarker>> {
 }
 
 impl Leaf<'_> {
-    /// ENCODE_FILE: the host bytes of the file name VALUE.
+    /// `ENCODE_FILE`: the host bytes of the file name VALUE.
     pub fn file_name_bytes(&self, value: Value) -> std::result::Result<Vec<u8>, Fault> {
         self.vm.file_name_bytes(value).ok_or_else(|| Fault::Wrong("stringp", value))
     }
 
-    /// A host path owns the bytes returned by ENCODE_FILE.
+    /// A host path owns the bytes returned by `ENCODE_FILE`.
     pub(in crate::prim) fn file_name_path(&self, value: Value) -> std::result::Result<std::path::PathBuf, Fault> {
         use std::os::unix::ffi::OsStringExt;
         Ok(std::ffi::OsString::from_vec(self.file_name_bytes(value)?).into())
     }
 
-    /// DECODE_FILE keeps ASCII unibyte and preserves invalid bytes as raw characters.
+    /// `DECODE_FILE` keeps ASCII unibyte and preserves invalid bytes as raw characters.
     pub(in crate::prim) fn file_name_value<'a>(&mut self, bytes: impl Into<std::borrow::Cow<'a, [u8]>>) -> Value {
         let bytes = bytes.into();
         if bytes.is_ascii() {
@@ -146,7 +146,7 @@ impl Leaf<'_> {
         self.vm.string_match_no_data(pattern, string, crate::regexp::Translation::None, None)
     }
 
-    /// BUFFER's visited modtime state and its `buffer-file-name' string.
+    /// BUFFER's visited modtime state and its `buffer-file-name` string.
     pub fn fileio_modtime(&mut self, buffer: Value) -> std::result::Result<(crate::forwarded::VisitedModtime, Option<Value>), Fault> {
         let current = self.current_buffer()?;
         let target = if buffer == Value::NIL { current } else { buffer };
@@ -178,13 +178,13 @@ impl Leaf<'_> {
     }
 
     /// FILE's writes forced to disk.
-    pub fn fileio_sync_output(&mut self, file: &std::fs::File) -> std::io::Result<()> {
+    pub fn fileio_sync_output(file: &std::fs::File) -> std::io::Result<()> {
         // HOST(escape): forces a file's writes to disk: no inverse
         file.sync_all()
     }
 
     /// FILE closed.
-    pub fn fileio_close_output(&mut self, file: std::fs::File) -> std::io::Result<()> {
+    pub fn fileio_close_output(file: std::fs::File) -> std::io::Result<()> {
         crate::host::close_file(file)
     }
 
@@ -264,7 +264,7 @@ impl Leaf<'_> {
         Ok(self.vm.list_values(list).map_err(Fault::Error)?.contains(&value))
     }
 
-    /// GNU verify_interval_modification's insertion boundary checks, including
+    /// GNU `verify_interval_modification`'s insertion boundary checks, including
     /// read-only supplied by a category and selective inhibit-read-only lists.
     pub fn fileio_check_insertion(&mut self, inhibit: Value) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
@@ -273,7 +273,7 @@ impl Leaf<'_> {
         self.check_insertion_read_only(at, inhibit)
     }
 
-    /// verify_interval_modification for an insertion at AT: a `read-only'
+    /// `verify_interval_modification` for an insertion at AT: a `read-only`
     /// character on either side whose property would stick to the new text.
     pub fn check_insertion_read_only(&mut self, at: ByteOffset, inhibit: Value) -> std::result::Result<(), Fault> {
         if inhibit != Value::NIL && self.kind(inhibit) != Kind::Cons { return Ok(()) }
@@ -300,8 +300,8 @@ impl Leaf<'_> {
                 .props_ref_at(pos.0)
                 .and_then(|(s, _)| s.get(crate::store_val::store_key(Key::READ_ONLY)))
                 .map_or(Value::NIL, |p| self.vm.store_pool.resolve(&p.value));
-            let sticks = member(self, ro)? || (direct == Value::NIL && member(self, cat)?);
-            if front == sticks {
+            let applies = member(self, ro)? || (direct == Value::NIL && member(self, cat)?);
+            if front == applies {
                 let condition = self.intern("text-read-only");
                 let data = if matches!(self.kind(value), Kind::String | Kind::Bytes) { self.cons(value, Value::NIL) } else { Value::NIL };
                 return Err(Fault::Signal(condition, data));
@@ -311,7 +311,7 @@ impl Leaf<'_> {
     }
 
     /// Insert decoded text at point of the current buffer and leave point
-    /// BEFORE it, as `insert-file-contents' does (it inserts into the gap at
+    /// BEFORE it, as `insert-file-contents` does (it inserts into the gap at
     /// PT and never moves PT). BYTES are internal multibyte text when
     /// MULTIBYTE, else octets. Returns the number of characters inserted.
     pub fn insert_before_point(&mut self, bytes: &[u8], multibyte: bool) -> std::result::Result<usize, Fault> {
@@ -334,7 +334,7 @@ impl Leaf<'_> {
         let (inserted, at) = inserted?;
         if inserted > 0 {
             self.vm.display_state.version += 1;
-            self.vm.record_insert(index, at, inserted as i64, unmodified).map_err(Fault::Error)?;
+            self.vm.record_insert(index, at, text_count(inserted), unmodified).map_err(Fault::Error)?;
         }
         Ok(inserted)
     }
@@ -412,15 +412,12 @@ impl Leaf<'_> {
     }
 
     /// Flatten a `FileChunks` value into a unibyte Lisp string for fallback decoding.
-    pub fn file_chunks_into_string(&mut self, value: Value) -> std::result::Result<Value, Fault> {
-        let Some(piece) = self.take_file_chunks(value) else {
-            return Ok(value);
-        };
-        Ok(self.make_string(piece.to_raw_vec(), false))
+    pub fn file_chunks_into_string(&mut self, value: Value) -> Value {
+        self.take_file_chunks(value).map_or(value, |piece| self.make_string(piece.to_raw_vec(), false))
     }
 
-    /// The text properties of decoded STRING (the `charset' runs of a
-    /// charset decoder, coding.c produce_charset) onto the text just
+    /// The text properties of decoded STRING (the `charset` runs of a
+    /// charset decoder, coding.c `produce_charset`) onto the text just
     /// inserted at point of the current multibyte buffer, byte for byte.
     pub fn fileio_copy_string_properties(&mut self, string: Value) -> std::result::Result<(), Fault> {
         let Some(data::Object::String(s) | data::Object::RawString(s)) = self.vm.object_if(string) else { return Ok(()) };
@@ -434,7 +431,7 @@ impl Leaf<'_> {
         Ok(())
     }
 
-    /// GNU `bset_enable_multibyte_characters' on the current buffer while it
+    /// GNU `bset_enable_multibyte_characters` on the current buffer while it
     /// holds no text: only the representation changes. A unibyte buffer holds
     /// no markers, so the empty multibyte buffer, whose markers and overlays
     /// all stay at BEG, is held aside until the toggle back.
@@ -446,8 +443,7 @@ impl Leaf<'_> {
                 if t.len_bytes() != 0 {
                     return Err(Fault::unsupported("insert-file-contents unibyte toggle of a buffer with text"));
                 }
-                let mut b = t.binary();
-                b.state = t.state.clone();
+                let (mut b, _) = t.binary();
                 b.case_tables = t.case_tables;
                 b.local_keymap = t.local_keymap;
                 // Its markers, all at its start, live in the unibyte buffer
@@ -557,12 +553,12 @@ impl Leaf<'_> {
         Ok((text, at, markers))
     }
 
-    /// GNU insert_from_gap_1 into the empty current unibyte buffer from a store PIECE.
+    /// GNU `insert_from_gap_1` into the empty current unibyte buffer from a store PIECE.
     pub fn fileio_fill_piece(&mut self, piece: romacs_store::Piece) -> std::result::Result<(), Fault> {
         self.vm.current_text_mut().and_then(|mut t| t.fill_raw_piece(piece)).map_err(Fault::Error)
     }
 
-    /// decide_coding_unwind's zero-copy text extraction: returns either a
+    /// `decide_coding_unwind`'s zero-copy text extraction: returns either a
     /// unibyte `Piece` or multibyte internal bytes.
     pub fn fileio_take_piece(&mut self) -> std::result::Result<crate::text_access::TakenBufferText, Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
@@ -572,9 +568,9 @@ impl Leaf<'_> {
         taken.map_err(Fault::Error)
     }
 
-    /// GNU insert_from_gap_1 into the empty current unibyte buffer: BYTES
+    /// GNU `insert_from_gap_1` into the empty current unibyte buffer: BYTES
     /// become its text with point at BEG, recording neither a modification
-    /// nor undo (decide_coding_unwind takes them back).
+    /// nor undo (`decide_coding_unwind` takes them back).
     pub fn fileio_fill_raw(&mut self, bytes: &[u8]) -> std::result::Result<(), Fault> {
         self.vm.current_text_mut().and_then(|mut t| t.fill_raw(bytes)).map_err(Fault::Error)
     }

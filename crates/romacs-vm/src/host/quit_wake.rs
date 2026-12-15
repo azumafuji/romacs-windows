@@ -62,6 +62,7 @@ fn pipes() -> MutexGuard<'static, BTreeMap<usize, Arc<QuitWake>>> {
 /// cannot be made, or in a world build, which makes no descriptor: a wait
 /// then looks at the quit word in slices.
 // HOST(acquisition, internal): a nonblocking pipe that never leaves the process
+#[must_use]
 pub fn quit_wake(key: usize) -> Option<Arc<QuitWake>> {
     let mut pipes = pipes();
     if let Some(wake) = pipes.get(&key) {

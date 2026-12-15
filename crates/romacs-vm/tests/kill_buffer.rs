@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval_signal.rs");
 
 #[test]
 fn kill_last_buffer_replacement_keeps_registered_name_and_identity() {
@@ -112,10 +113,7 @@ fn kill_buffer_refuses_minibuffer_destruction() {
 }
 
 fn printed(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(error) => format!("VM-ERROR {error}"),
-    }
+    eval_signal(vm, source, "VM-ERROR")
 }
 
 #[test]
@@ -142,12 +140,12 @@ fn kill_buffer_queries_hooks_gc_veto_and_unwind() {
     let before = vm.heap_stats().collections;
     let result = printed(
         &mut vm,
-        r#"(progn
+        r"(progn
       (defun churn-query () (let ((i 0)) (while (< i 5000) (cons i nil) (setq i (1+ i)))) (setq events (cons (eq (current-buffer) victim) events)) t)
       (defun veto-query () (setq events (cons 'veto events)) nil)
       (defun killed-hook () (setq events (cons (list 'hook (eq (current-buffer) victim)) events)))
       (setq kill-buffer-query-functions (list 'churn-query 'veto-query) kill-buffer-hook (list 'killed-hook))
-      (list (kill-buffer victim) (buffer-live-p victim) (eq origin (current-buffer)) events))"#,
+      (list (kill-buffer victim) (buffer-live-p victim) (eq origin (current-buffer)) events))",
     );
     assert_eq!(
         result, "(nil t t (veto t))",
@@ -254,7 +252,7 @@ fn kill_buffer_current_and_unibyte_survive_collection() {
     );
 }
 
-/// Fkill_buffer (buffer.c:2059) makes `other-buffer''s choice current in
+/// `Fkill_buffer` (buffer.c:2059) makes `other-buffer`'s choice current in
 /// place of the killed current buffer: one no window shows comes first,
 /// so with kb-a shown, killing current kb-x leaves kb-b current. Pinned
 /// GNU (-Q --batch) answers ("kb-a" "kb-b") for the same form.

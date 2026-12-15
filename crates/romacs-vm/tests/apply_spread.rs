@@ -1,4 +1,4 @@
-//! `apply' spreads any number of arguments, as GNU's Fapply does: gnosis
+//! `apply` spreads any number of arguments, as GNU's Fapply does: gnosis
 //! flattens a 39k-row query with (apply #'append rows).
 use romacs_vm::Vm;
 

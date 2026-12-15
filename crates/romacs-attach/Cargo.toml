@@ -12,6 +12,7 @@ name = "romacs-attach-tool"
 path = "src/bin/romacs-attach-tool.rs"
 
 [dependencies]
+data-encoding.workspace = true
 base64.workspace = true
 image.workspace = true
 rustix = { workspace = true, features = ["process"] }

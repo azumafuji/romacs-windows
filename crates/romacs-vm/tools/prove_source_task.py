@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+from bench import gnu
 
 
 def main():
@@ -14,6 +15,7 @@ def main():
     parser.add_argument('--binary', required=True)
     parser.add_argument('--output', required=True)
     args = parser.parse_args()
+    oracle_binary = gnu()
     crate = Path(__file__).resolve().parents[1]
     process = subprocess.Popen([args.binary, '--eval-stream', '--gc-floor', '1'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     stdin, stdout = process.stdin, process.stdout
@@ -25,7 +27,7 @@ def main():
         assert 'error' not in reply, reply
         return reply['value']
     rows = []
-    with tempfile.TemporaryDirectory(prefix='vm2-source-task-', dir=Path.home() / '.hermes/cache/scratch') as folder:
+    with tempfile.TemporaryDirectory(prefix='vm2-source-task-') as folder:
         path = Path(folder) / 'actions.txt'
         path.write_text('TODO reply to review\nDONE publish\nTODO pay invoice\n')
         source = f'''(with-temp-buffer
@@ -34,14 +36,14 @@ def main():
           (let ((count 0))
             (while (search-forward "TODO" nil t) (setq count (1+ count))) count))'''
         result = evaluate(source)
-        oracle = subprocess.check_output(['/usr/bin/emacs', '-Q', '--batch', '--eval', f'(prin1 {source})'], text=True)
+        oracle = subprocess.check_output([oracle_binary, '-Q', '--batch', '--eval', f'(prin1 {source})'], text=True)
         assert result == oracle == '2', (result, oracle)
         rows.append({'task':'read file into buffer and count action items', 'source':source, 'vm2':result, 'gnu':oracle})
     inbox_source = (crate / 'examples/agent-inbox.el').read_text()
     result = evaluate(inbox_source)
     direct = subprocess.check_output(['notmuch', 'count', '--output=messages', 'tag:inbox and tag:unread'], text=True).strip()
     expected = json.dumps(f'{direct} unread inbox messages')
-    oracle = subprocess.check_output(['/usr/bin/emacs', '-Q', '--batch', '-l', str(crate / 'examples/agent-inbox.el'), '--eval', '(prin1 (agent-unread-inbox))'], text=True)
+    oracle = subprocess.check_output([oracle_binary, '-Q', '--batch', '-l', str(crate / 'examples/agent-inbox.el'), '--eval', '(prin1 (agent-unread-inbox))'], text=True)
     assert result == expected == oracle, (result, expected, oracle)
     # Prove persistent source-defined functions remain agent-callable.
     assert evaluate('(agent-unread-inbox)') == result

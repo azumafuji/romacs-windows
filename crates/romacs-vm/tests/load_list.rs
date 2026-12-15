@@ -1,7 +1,8 @@
 //! current-load-list while a file loads, against pinned GNU (lread.c
-//! loadhist_initialize): it starts as (FILE) and the file stays its last
+//! `loadhist_initialize`): it starts as (FILE) and the file stays its last
 //! element, which macroexp-file-name reads.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 const FILE: &str = "\
 ;;; -*- lexical-binding: t -*-
@@ -29,7 +30,7 @@ fn current_load_list_during_a_load_matches_pinned_gnu() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     vm.load_file(&path).unwrap();
-    let actual = vm.eval_source(report).and_then(|v| v.display()).unwrap();
+    let actual = eval_display(&mut vm, report).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(actual.trim_matches('"').replace("\\\"", "\""), expected);
 }

@@ -5,6 +5,8 @@
 
 use romacs_display_protocol::model::{ModelHighlightLayer, ModelHit, ModelTarget};
 
+use romacs_display_protocol::px;
+
 use super::gpu::{GpuHighlight, GpuLayer, GpuPaint, GpuPoint, RawPick};
 use super::scene::ModelScene;
 
@@ -41,6 +43,29 @@ pub(crate) fn target_error(scene: &ModelScene, target: &ModelTarget) -> Option<S
     }
 }
 
+/// The same mesh, point disc or global face list is used alone or in a layer.
+fn paint(scene: &ModelScene, target: &ModelTarget) -> Option<GpuPaint> {
+    Some(match target {
+        ModelTarget::Object { mesh } => GpuPaint::Mesh(*mesh),
+        ModelTarget::Point {
+            mesh,
+            face,
+            barycentric,
+            tolerance,
+        } => GpuPaint::Point(GpuPoint {
+            mesh: *mesh,
+            centre: scene.normalise(scene.point_on(*mesh, *face, *barycentric)?),
+            radius: px::narrow(tolerance / scene.radius()),
+        }),
+        ModelTarget::Region { mesh, faces } => GpuPaint::Faces(
+            faces
+                .iter()
+                .filter_map(|f| scene.global_face(*mesh, *f))
+                .collect(),
+        ),
+    })
+}
+
 /// Resolve a (validated) highlight into what the GPU paints. A target
 /// suppresses the selection entirely (canvas-3d `render.py:155`).
 pub(crate) fn gpu_highlight(
@@ -51,29 +76,12 @@ pub(crate) fn gpu_highlight(
     let mut out = GpuHighlight::default();
     match target {
         None => out.mesh = selected,
-        Some(ModelTarget::Object { mesh }) => out.mesh = Some(*mesh),
-        Some(ModelTarget::Point {
-            mesh,
-            face,
-            barycentric,
-            tolerance,
-        }) => {
-            if let Some(centre) = scene.point_on(*mesh, *face, *barycentric) {
-                out.point = Some(GpuPoint {
-                    mesh: *mesh,
-                    centre: scene.normalise(centre),
-                    radius: (tolerance / scene.radius()) as f32,
-                });
-            }
-        }
-        Some(ModelTarget::Region { mesh, faces }) => {
-            out.faces = Some(
-                faces
-                    .iter()
-                    .filter_map(|f| scene.global_face(*mesh, *f))
-                    .collect(),
-            );
-        }
+        Some(target) => match paint(scene, target) {
+            Some(GpuPaint::Mesh(mesh)) => out.mesh = Some(mesh),
+            Some(GpuPaint::Point(point)) => out.point = Some(point),
+            Some(GpuPaint::Faces(faces)) => out.faces = Some(faces),
+            None => {}
+        },
     }
     out
 }
@@ -85,28 +93,9 @@ pub(crate) fn gpu_layers(scene: &ModelScene, layers: &[ModelHighlightLayer]) -> 
     let layers = layers
         .iter()
         .filter_map(|layer| {
-            let paint = match &layer.target {
-                ModelTarget::Object { mesh } => GpuPaint::Mesh(*mesh),
-                ModelTarget::Point {
-                    mesh,
-                    face,
-                    barycentric,
-                    tolerance,
-                } => GpuPaint::Point(GpuPoint {
-                    mesh: *mesh,
-                    centre: scene.normalise(scene.point_on(*mesh, *face, *barycentric)?),
-                    radius: (tolerance / scene.radius()) as f32,
-                }),
-                ModelTarget::Region { mesh, faces } => GpuPaint::Faces(
-                    faces
-                        .iter()
-                        .filter_map(|f| scene.global_face(*mesh, *f))
-                        .collect(),
-                ),
-            };
             Some(GpuLayer {
                 color: layer.color,
-                paint,
+                paint: paint(scene, &layer.target)?,
             })
         })
         .collect();

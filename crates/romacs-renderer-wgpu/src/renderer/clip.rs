@@ -80,7 +80,7 @@ fn bounds(points: impl Iterator<Item = [f32; 2]>) -> ([f32; 2], [f32; 2]) {
 }
 
 /// Clip the six-vertex quads appended since `start` without changing their
-/// layer order: each becomes its first vertex PLACEd at the clipped corners,
+/// layer order: each becomes its first vertex `PLACE`d at the clipped corners,
 /// or is dropped when nothing of it is inside.
 fn clip_new_quads<V: Copy>(
     vertices: &mut Vec<V>,

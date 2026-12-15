@@ -386,7 +386,7 @@ impl ModelScene {
     pub fn triangle_counts(&self) -> Vec<u32> {
         self.meshes
             .iter()
-            .map(|m| m.triangles.len() as u32)
+            .map(|m| u32::try_from(m.triangles.len()).unwrap_or_else(|_| unreachable!("validated face count")))
             .collect()
     }
 
@@ -403,7 +403,7 @@ impl ModelScene {
         let mesh = self.face_starts.partition_point(|&start| start <= global);
         let mesh = mesh.checked_sub(1)?;
         let local = global - self.face_starts[mesh];
-        ((local as usize) < self.meshes[mesh].triangles.len()).then_some((mesh as u16, local))
+        ((local as usize) < self.meshes[mesh].triangles.len()).then_some((u16::try_from(mesh).ok()?, local))
     }
 
     /// The original-coordinate point `w0*v0 + w1*v1 + w2*v2` on `mesh`'s face.
@@ -414,6 +414,7 @@ impl ModelScene {
 
     /// `v` in the normalised frame the GPU draws: `(v - centre) / radius`.
     #[must_use]
+    #[expect(clippy::cast_possible_truncation, reason = "The GPU takes f32 vertices after f64 centering and scaling")]
     pub fn normalise(&self, v: [f64; 3]) -> [f32; 3] {
         let d = sub(v, self.centre);
         d.map(|c| (c / self.radius) as f32)

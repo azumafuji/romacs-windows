@@ -50,7 +50,7 @@ fn diagnostic_for_file(path: &str) -> ImageDiagnostic {
     source.diagnostic(&png_file_identity(path))
 }
 
-/// GNU 31.1: `Cannot find image file `PATH'`.
+/// GNU 31.1: ``Cannot find image file `PATH'``.
 #[test]
 fn a_file_that_cannot_be_read_names_the_file() {
     let path = fixture("does-not-exist.png");
@@ -60,7 +60,7 @@ fn a_file_that_cannot_be_read_names_the_file() {
     );
 }
 
-/// GNU 31.1: `Not a PNG file: `PATH'` — the file was found and opened, and its
+/// GNU 31.1: ``Not a PNG file: `PATH'`` — the file was found and opened, and its
 /// signature was not PNG's. The declared type is what names the sentence, not
 /// what the bytes happen to be.
 #[test]

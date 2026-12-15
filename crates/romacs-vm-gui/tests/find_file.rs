@@ -1,84 +1,14 @@
-use romacs_vm_gui::{command, echo, presentation, startup};
-use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
-use std::{cell::RefCell, collections::VecDeque, path::PathBuf, rc::Rc};
+#[path = "support/editing.rs"]
+mod editing;
+#[path = "find_file/fixture.rs"]
+mod fixture;
 
-fn printed(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(error) => format!("VM-ERROR {error}"),
-    }
-}
-fn quoted(value: &str) -> String {
-    serde_json::to_string(value).unwrap()
-}
-struct Fixture {
-    root: PathBuf,
-}
-impl Fixture {
-    fn new(name: &str) -> Self {
-        Self::in_directory(std::env::temp_dir(), name)
-    }
-    fn in_directory(directory: PathBuf, name: &str) -> Self {
-        let root = directory.join(format!("romacs-find-file-{}-{name}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        Self { root }
-    }
-    fn vm(&self) -> Vm {
-        let mut vm = Vm::new();
-        vm.set_frame_geometry(1000, 700, 20, 10).unwrap();
-        startup::initialize_files(&mut vm, &[]).unwrap();
-        vm.eval_source(&format!(
-            "(setq default-directory {})",
-            quoted(&format!("{}/", self.root.display()))
-        ))
-        .unwrap();
-        vm
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-struct Keys {
-    keys: VecDeque<HostEvent>,
-    seen: Rc<RefCell<Vec<String>>>,
-}
-impl HostInput for Keys {
-    fn input_pending(&mut self) -> bool {
-        false
-    }
-    fn redisplay(&mut self, frame: HostFrame) -> Result<Vec<romacs_vm::WindowEnd>, String> {
-        self.seen.borrow_mut().push(
-            frame
-                .frame
-                .windows
-                .last()
-                .unwrap()
-                .snapshot
-                .text
-                .utf8
-                .clone(),
-        );
-        Ok(vec![])
-    }
-    fn next_event(&mut self, _: Option<std::time::Duration>) -> Result<HostEvent, String> {
-        self.keys
-            .pop_front()
-            .ok_or_else(|| "find-file host script exhausted".into())
-    }
-}
-fn attach(vm: &mut Vm, text: &str) -> Rc<RefCell<Vec<String>>> {
-    let seen = Rc::new(RefCell::new(vec![]));
-    vm.set_host_input(Some(Box::new(Keys {
-        keys: text
-            .chars()
-            .map(|c| HostEvent::Key(CommandEvent::Character(c as i64)))
-            .collect(),
-        seen: seen.clone(),
-    })));
-    seen
-}
+use editing::printed;
+use fixture::{Fixture, attach, quoted};
+use romacs_vm::CommandEvent;
+use romacs_vm_gui::{command, echo, presentation};
+
+const META_X: i64 = (1 << 27) | b'x' as i64;
 
 #[test]
 fn find_file_public_api_and_relative_unicode_visit() {
@@ -209,7 +139,7 @@ fn find_file_interactive_completion_and_abort() {
 #[test]
 fn find_file_tilde_errors_and_hooks() {
     let home = std::env::var("HOME").unwrap();
-    let fixture = Fixture::in_directory(PathBuf::from(&home), "errors");
+    let fixture = Fixture::in_directory(std::path::Path::new(&home), "errors");
     let mut vm = fixture.vm();
     let relative = fixture.root.strip_prefix(&home).unwrap();
     let filename = format!("~/{}/tilde.txt", relative.display());
@@ -620,7 +550,7 @@ fn extended_command_preserves_prompted_command_identity() {
         attach(&mut vm, "mx-identity\ranswer\r");
         let mut commands = command::Commands::default();
         let mut presentation = presentation::Presentation::default();
-        let outcome = presentation.command(&mut vm, &mut commands, CommandEvent::Character((1 << 27) | 120)).unwrap().unwrap();
+        let outcome = presentation.command(&mut vm, &mut commands, CommandEvent::Character(META_X)).unwrap().unwrap();
         assert!(outcome.signal.is_none(), "MX_PROMPTED_IDENTITY_EXECUTION: {outcome:?}");
         assert_eq!(printed(&mut vm, "mx-identities"), "(mx-identity mx-identity prior-command \"answer\")", "MX_ARGUMENT_PREPARATION_RESTORES_IDENTITIES");
         assert_eq!(printed(&mut vm, "(list last-command real-last-command)"), "(mx-repeat-sentinel mx-identity)", "MX_COMMAND_LOOP_RECORDS_RESULTING_IDENTITIES");
@@ -635,7 +565,7 @@ fn extended_command_nested_raw_prompt_does_not_blanket_restore_identity() {
     attach(&mut vm, "mx-outer-reader\r\u{1}inner\router\r");
     let mut commands = command::Commands::default();
     let mut presentation = presentation::Presentation::default();
-    let outcome = presentation.command(&mut vm, &mut commands, CommandEvent::Character((1 << 27) | 120)).unwrap().unwrap();
+    let outcome = presentation.command(&mut vm, &mut commands, CommandEvent::Character(META_X)).unwrap().unwrap();
     assert!(outcome.signal.is_none(), "MX_NESTED_IDENTITY_EXECUTION: {outcome:?}");
     assert_eq!(printed(&mut vm, "mx-inner-identities"), "(exit-minibuffer exit-minibuffer self-insert-command self-insert-command)", "MX_RAW_PROMPT_NOT_BLANKET_RESTORED");
     assert_eq!(printed(&mut vm, "mx-outer-identities"), "(mx-outer-reader mx-outer-reader prior-command)", "MX_OUTER_INTERACTIVE_BOUNDARY_RESTORES");
@@ -795,7 +725,7 @@ fn dired_native_keys_browse_refresh_and_return() {
     assert!(returned.signal.is_none());
     assert_eq!(printed(&mut vm, "(list (eq entry-buffer (current-buffer)) (= entry-point (point)))"), "(t t)");
     attach(&mut vm, "dired\r\r");
-    let mx = presentation.command(&mut vm, &mut commands, CommandEvent::Character((1 << 27) | 120)).unwrap().unwrap();
+    let mx = presentation.command(&mut vm, &mut commands, CommandEvent::Character(META_X)).unwrap().unwrap();
     assert!(mx.signal.is_none(), "DIRED_NATIVE_MX: {mx:?}");
     assert_eq!(printed(&mut vm, "(list major-mode buffer-file-name (buffer-modified-p))"), "(dired-mode nil nil)");
 }

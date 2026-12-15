@@ -1,5 +1,5 @@
 //! World builds: the startup phase (`crate::world`).
-use super::*;
+use super::{Fault, Leaf, Value};
 
 impl Leaf<'_> {
     pub(crate) fn startup_phase(&mut self, on: bool) {
@@ -12,7 +12,7 @@ impl Leaf<'_> {
         if self.vm.tracking.is_some() {
             self.vm.tracked_property(symbol, None, crate::world::Access::Read, None);
         }
-        self.vm.observe_condition(symbol);
+        self.vm.observe_builtin_plist(symbol);
         self.symbol_plist(symbol)
     }
 
@@ -37,7 +37,7 @@ impl Leaf<'_> {
 
 /// N as a fixnum, saturated.
 fn count(n: u64) -> Value {
-    Value::integer(i64::try_from(n).unwrap_or(i64::MAX).min(1 << 60)).unwrap_or(Value::NIL)
+    Value::expect_fixnum(n.min(1 << 60))
 }
 
 impl Leaf<'_> {
@@ -46,23 +46,26 @@ impl Leaf<'_> {
         self.vm.live_image_ask(dir, world);
     }
 
-    /// The last live image's generation, as `romacs--live-image-generation'
+    /// The last live image's generation, as `romacs--live-image-generation`
     /// says it: a number, or nil before the first.
     pub(crate) fn live_image_generation(&mut self) -> Value {
         self.vm.live_image_generation().map_or(Value::NIL, |generation| count(u64::from(generation)))
     }
 
-    /// The live images' state, as `romacs--live-image-state' says it.
-    pub(crate) fn live_image_state(&mut self) -> crate::prim::Out {
+    /// The live images' state, as `romacs--live-image-state` says it.
+    pub(crate) fn live_image_state(&mut self) -> Value {
         self.vm.live_image_poll();
         let (asked, running, abandoned, why, last) = self.vm.live_image_state();
         let (why, last) = (why.map(str::to_owned), last.cloned());
         let why = why.map_or(Value::NIL, |why| self.string(&why));
-        let last = match last {
-            None => Value::NIL,
-            Some(written) => self.written_plist(&written),
-        };
-        Ok(self.plist(&[(":asked", Value::from_bool(asked)), (":running", Value::from_bool(running)), (":abandoned", count(abandoned)), (":why", why), (":last", last)]))
+        let last = last.as_ref().map_or(Value::NIL, |written| self.written_plist(written));
+        self.plist(&[
+            (":asked", Value::from_bool(asked)),
+            (":running", Value::from_bool(running)),
+            (":abandoned", count(abandoned)),
+            (":why", why),
+            (":last", last),
+        ])
     }
 
     /// WRITTEN as a plist: its file, time, generation and pass.

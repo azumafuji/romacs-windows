@@ -1,13 +1,13 @@
 //! font.c's font objects on the initial terminal, against pinned GNU in
-//! batch (`emacs -Q --batch'): specs, their properties and names, the
+//! batch (`emacs -Q --batch`): specs, their properties and names, the
 //! errors, and no font to list or open. The GUI's display and its fonts are
 //! romacs-vm-gui's (fonts.rs).
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 fn printed(vm: &mut Vm, source: &str) -> String {
     let source = format!("(condition-case e (prin1-to-string {source}) (error (prin1-to-string (list 'signal e))))");
-    let value = vm.eval_source(&source).unwrap_or_else(|e| panic!("{source}: {e}"));
-    value.display().unwrap()
+    eval_printed(vm, &source).unwrap_or_else(|e| panic!("{source}: {e}"))
 }
 
 #[test]
@@ -34,7 +34,6 @@ fn font_specs_on_the_initial_terminal_are_gnus() {
     ];
     let failures: Vec<String> = cases.iter().filter_map(|(source, gnu)| {
         let romacs = printed(&mut vm, source);
-        let romacs: String = serde_json::from_str(&romacs).unwrap_or(romacs);
         (romacs != *gnu).then(|| format!("{source}\n  romacs {romacs}\n  gnu    {gnu}"))
     }).collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));

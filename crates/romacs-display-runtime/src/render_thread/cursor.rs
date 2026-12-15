@@ -12,7 +12,7 @@ pub(super) struct CursorTarget {
     /// The width of the cell it stands on.
     pub(super) cell: f32,
     pub(super) height: f32,
-    /// Which frame owns this cursor (0 = root frame, non-zero = child frame_id)
+    /// Which frame owns this cursor (0 = root frame, non-zero = child `frame_id`)
     pub(super) frame_id: u64,
 }
 
@@ -24,7 +24,7 @@ impl CursorTarget {
 }
 
 /// A frame window's active cursor and whether the frame has the focus,
-/// which `romacs-cursor-look' shows as a lit or a ghosted cursor.
+/// which `romacs-cursor-look` shows as a lit or a ghosted cursor.
 #[derive(Debug)]
 pub(super) struct CursorState {
     target: Option<CursorTarget>,

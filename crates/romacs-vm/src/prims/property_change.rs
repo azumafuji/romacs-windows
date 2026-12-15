@@ -1,5 +1,5 @@
 //! Sharing the native owners preserves overlay precedence during printer scans.
-use super::*;
+use super::Value;
 
 defsubr! { name = "next-property-change", gnu = "textprop.c:952", effect = Reads,
 fn next_property_change(cx, position: Value; optional object: Value, limit: Value) {

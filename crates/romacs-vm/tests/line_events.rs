@@ -9,13 +9,14 @@
 use romacs_vm::{QuitSignal, Vm};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+include!("support/eval.rs");
 
 /// FORM's printed value in a fresh VM whose buffer holds TEXT, with
-/// `case-fold-search' as GNU's default.
+/// `case-fold-search` as GNU's default.
 fn run(text: &str, form: &str) -> String {
     let mut vm = Vm::new();
     let source = format!("(progn (setq case-fold-search t) (insert {text:?}) {form})");
-    vm.eval_source(&source).and_then(|v| v.display()).unwrap_or_else(|e| format!("error: {e}"))
+    eval_display(&mut vm, &source).unwrap_or_else(|e| format!("error: {e}"))
 }
 
 fn flush(text: &str, pattern: &str) -> String {
@@ -287,9 +288,8 @@ fn a_quit_stops_between_runs_after_batching_starts() {
             assert!(signal.interrupt(), "busy evaluator must accept interrupt");
             Instant::now()
         });
-        let out = vm.eval_source("(condition-case nil (progn (romacs--line-events-delete test-spans 1) 'done) \
+        let out = eval_display(&mut vm, "(condition-case nil (progn (romacs--line-events-delete test-spans 1) 'done) \
                                   (quit (list 'quit (buffer-size))))")
-            .and_then(romacs_vm::Local::display)
             .unwrap();
         let ended = Instant::now();
         let sent_at = worker.join().unwrap();

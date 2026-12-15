@@ -85,8 +85,9 @@ mod tests {
             *clip_rect = Some(Rect { x: 4.0, y: 0.0, width: 100.0, height: 100.0 });
         });
         let quads = super::super::layer_media::surface_quads(&mut renderer.caches.surface, &frame, (100.0, 200.0), 1.0);
-        let [quad] = quads.as_slice() else { panic!("one quad, got {}", quads.len()) };
-        let (top_left, bottom_right) = (quad.vertices[0], quad.vertices[2]);
+        let [quad] = quads.vertices.as_slice() else { panic!("one quad, got {}", quads.vertices.len()) };
+        assert_eq!(quads.keys.len(), 1);
+        let (top_left, bottom_right) = (quad[0], quad[2]);
         assert_eq!((top_left.position, top_left.tex_coords), ([104.0, 203.0], [0.25, 0.0]));
         assert_eq!((bottom_right.position, bottom_right.tex_coords), ([110.0, 211.0], [1.0, 1.0]));
     }
@@ -109,10 +110,10 @@ mod tests {
         let mut frame_b = romacs_display_protocol::FrameGlyphBuilder::new(&mut frame);
         frame_b.add_surface((SurfaceId::new(7), presentation), (0.0, 0.0, frame_b.slot_row(0.0)), (20.0, 20.0), romacs_display_protocol::FaceId::new(0));
         let quads = super::super::layer_media::surface_quads(&mut renderer.caches.surface, &frame, (0.0, 0.0), 1.0);
-        let [quad] = quads.as_slice() else { panic!("one quad, got {}", quads.len()) };
-        assert_eq!(quad.id, (7, SurfaceFilter::Nearest));
-        assert_eq!((quad.vertices[0].position, quad.vertices[0].tex_coords), ([0.0, 5.0], [0.0, 0.0]));
-        assert_eq!((quad.vertices[2].position, quad.vertices[2].tex_coords), ([20.0, 15.0], [1.0, 1.0]));
+        let [quad] = quads.vertices.as_slice() else { panic!("one quad, got {}", quads.vertices.len()) };
+        assert_eq!(quads.keys, [(7, SurfaceFilter::Nearest)]);
+        assert_eq!((quad[0].position, quad[0].tex_coords), ([0.0, 5.0], [0.0, 0.0]));
+        assert_eq!((quad[2].position, quad[2].tex_coords), ([20.0, 15.0], [1.0, 1.0]));
         let distinct = |r: &super::WgpuRenderer| {
             let cached = r.caches.surface.get(7).expect("held");
             !std::ptr::eq(cached.bind_group_for(SurfaceFilter::Nearest), cached.bind_group_for(SurfaceFilter::Linear))

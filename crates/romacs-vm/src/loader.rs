@@ -1,41 +1,54 @@
 //! UTF-8/Latin-1 source loading. Feature state lives in the Lisp `features`
 //! variable, not a shadow Rust set. Unsupported coding/compiled files fail closed.
-use super::*;
+use super::{Arc, Form, Known, LocalSpecials, NameSet, Primitive, Result, Value, Vm, eval_depth, hash, prim, threaded};
 use crate::brand::{Gc, Mx};
 use crate::gc::RootFrame;
 use std::path::{Path, PathBuf};
 
 mod cookie;
+mod source;
+pub(crate) use source::find_source;
 mod history;
 pub(crate) mod toplevel;
 pub(crate) mod forms;
 mod file;
-use file::OpenFile;
+use file::{OpenFile, Origin};
 use toplevel::eval_toplevel;
 /// What a readevalloop sets for its forms, as it was: `Vm::enter_regime`.
 #[derive(romacs_snapshot::Snapshot)]
 struct SourceRegime {
-    lazy: bool,
-    defer: bool,
     interpreting: bool,
     dynamic: bool,
+    expansion: ExpansionState,
+}
+
+/// A nested load saves the outer compiler's policy and recursion guards.
+#[derive(romacs_snapshot::Snapshot)]
+struct ExpansionState {
+    lazy: bool,
+    defer: bool,
     /// The outer compile's runaway count.
     expansions: usize,
     expanded_symbols: Option<NameSet<String>>,
 }
 
 /// A load's native continuation, apart from the session's load report.
+#[derive(Default, romacs_snapshot::Snapshot)]
 pub(super) struct LoadActive {
-    propagate: usize,
-    active: Vec<PathBuf>,
+    pub(super) propagate: usize,
+    paths: Vec<PathBuf>,
+    /// How many compiled loads are running their units.
     in_artifact: usize,
+    /// What each readevalloop in progress (a source load's, an
+    /// `eval-buffer` form's) set for its forms, saved.
     regimes: Vec<SourceRegime>,
+    /// The outer file's `(defvar X)`s, saved by each load in progress.
     file_specials: Vec<LocalSpecials>,
 }
+
 #[derive(Default, romacs_snapshot::Snapshot)]
 pub(super) struct Loader {
-    pub(super) propagate: usize,
-    active: Vec<PathBuf>,
+    pub(super) active: LoadActive,
     /// Every file a step was entered in, once, in first-step order.
     pub(super) files: Vec<PathBuf>,
     /// Steps still in progress, in entry order across turns.
@@ -51,36 +64,11 @@ pub(super) struct Loader {
     /// Each compiled load's file (an index in `files`) and the artifact
     /// it ran (`compiled_lisp`), in load order.
     compiled: Vec<(usize, PathBuf)>,
-    /// How many compiled loads are running their units.
-    in_artifact: usize,
-    /// What each readevalloop in progress (a source load's, an
-    /// `eval-buffer` form's) set for its forms, saved.
-    regimes: Vec<SourceRegime>,
-    /// The outer file's `(defvar X)`s, saved by each load in progress.
-    file_specials: Vec<LocalSpecials>,
     /// The last compiled load's local specials memo, with the slots its
     /// names resolve to: another load's units start a memo of their own.
     pub(super) specials: Option<(Arc<Vec<usize>>, crate::function_codec::SpecialsMemo)>,
 }
 impl Loader {
-    pub(super) fn take_active(&mut self) -> LoadActive {
-        LoadActive {
-            propagate: std::mem::take(&mut self.propagate),
-            active: std::mem::take(&mut self.active),
-            in_artifact: std::mem::take(&mut self.in_artifact),
-            regimes: std::mem::take(&mut self.regimes),
-            file_specials: std::mem::take(&mut self.file_specials),
-        }
-    }
-
-    pub(super) fn restore_active(&mut self, active: LoadActive) {
-        self.propagate = active.propagate;
-        self.active = active.active;
-        self.in_artifact = active.in_artifact;
-        self.regimes = active.regimes;
-        self.file_specials = active.file_specials;
-    }
-
     /// PATH's index in `files`, added at the end when new.
     fn file_index(&mut self, path: &Path) -> usize {
         self.files.iter().rposition(|p| p == path).unwrap_or_else(|| {
@@ -88,8 +76,7 @@ impl Loader {
             self.files.len() - 1
         })
     }
-    /// A form's step, entered: its token, by which `step_ok` or
-    /// `step_failed` finishes it.
+    /// A form's step, entered: its token, by which `finish_step` finishes it.
     fn enter_step(&mut self, file: usize, ordinal: usize, byte: usize, line: usize) -> usize {
         let recorded = self.record.then(|| {
             self.steps.push(Step { file, ordinal, byte, line, status: StepStatus::Entered, error: None, source: None });
@@ -100,26 +87,21 @@ impl Loader {
         self.entered.push(Entered { token, recorded, file, ordinal, byte, line });
         token
     }
-    /// The step of TOKEN finished: out of `entered`, its record (if any) updated by FINISH.
-    fn finish_step(&mut self, token: usize, finish: impl FnOnce(&mut Step)) {
+    /// Completed steps can arrive out of order across turns.
+    fn finish_step(&mut self, token: usize, failure: Option<(String, String)>) {
+        if failure.is_none() { self.completed_forms += 1; }
         let entered = match self.entered.last() {
             Some(last) if last.token == token => self.entered.pop(),
             _ => self.entered.iter().rposition(|e| e.token == token).map(|at| self.entered.remove(at)),
         };
-        if let Some(step) = entered.and_then(|e| e.recorded).and_then(|i| self.steps.get_mut(i)) {
-            finish(step);
-        }
-    }
-    fn step_ok(&mut self, token: usize) {
-        self.completed_forms += 1;
-        self.finish_step(token, |step| step.status = StepStatus::Ok);
-    }
-    fn step_failed(&mut self, token: usize, error: String, source: String) {
-        self.finish_step(token, |step| {
+        let Some(step) = entered.and_then(|e| e.recorded).and_then(|i| self.steps.get_mut(i)) else { return };
+        if let Some((error, source)) = failure {
             step.status = StepStatus::Error;
             step.error = Some(error);
             step.source = Some(source);
-        });
+        } else {
+            step.status = StepStatus::Ok;
+        }
     }
 }
 /// A step entered and not yet finished: its token (`enter_step`), its
@@ -162,46 +144,13 @@ impl StepStatus {
         match self { StepStatus::Entered => "entered", StepStatus::Ok => "ok", StepStatus::Error => "error" }
     }
 }
+#[derive(Clone, Copy)]
+enum Provision {
+    Bootstrap,
+    Public,
+}
+
 impl Vm {
-    pub(super) fn source_string_if(&self, v: Value) -> Option<&str> {
-        if v.tag() != 0 {
-            return None;
-        }
-        match self.object_if(v) {
-            Some(data::Object::String(s)) => Some(s.as_str()),
-            Some(data::Object::Bytes(b)) if b.is_ascii() => std::str::from_utf8(b).ok(),
-            _ => None,
-        }
-    }
-    pub(super) fn source_string(&self, v: Value) -> Result<&str> {
-        match self.object(v)? {
-            data::Object::String(s) => Ok(s.as_str()),
-            data::Object::Bytes(b) if b.is_ascii() => std::str::from_utf8(b).map_err(|_| "not-unicode-string".into()),
-            data::Object::RawString(_) | data::Object::Bytes(_) => Err("not-unicode-string".into()),
-            _ => Err("string required".into()),
-        }
-    }
-    pub(super) fn initialize_loader(&mut self) {
-        self.declare_special_name("features");
-        for name in [
-            "load-path",
-            "load-prefer-newer",
-            "dump-mode",
-            "command-line-args",
-        ] {
-            self.declare_special_raw(name, Value::NIL);
-        }
-    }
-    pub fn set_load_path(&mut self, paths: &[PathBuf]) -> Result<()> {
-        let values = paths
-            .iter()
-            .map(|p| self.literal(&Form::String(p.to_string_lossy().into_owned())))
-            .collect::<Result<Vec<_>>>()?;
-        let value = self.list_value(&values);
-        let slot = self.slot("load-path");
-        self.set_var(slot, value);
-        Ok(())
-    }
     /// The loader's record as JSON: the counters and every recorded step
     /// (`record_load_steps`), with a failed step's `error` and `source`.
     pub fn load_report(&self) -> serde_json::Value {
@@ -254,30 +203,31 @@ impl Vm {
         if subfeature != Value::NIL && subfeature.tag() != 3 {
             return Err(prim::Fault::Wrong("listp", subfeature));
         }
-        let present = self.feature_present(feature).map_err(prim::Fault::Error)?;
+        self.record_provide(feature, subfeature, Provision::Public).map_err(prim::Fault::Error)
+    }
+
+    fn record_provide(&mut self, feature: Value, subfeature: Value, origin: Provision) -> Result<()> {
+        let present = self.feature_present(feature)?;
+        // fns.c:3751: the queue and history record even a repeated provide.
         self.autoload_note_provide();
         if !present {
-            self.publish_feature(feature);
-            self.live_image_feature_loaded();
+            forms::note_provide(self, feature);
+            let slot = self.slot("features");
+            let cell = self.alloc_cons(feature, self.var(slot));
+            self.set_var(slot, cell);
+            if matches!(origin, Provision::Public) { self.live_image_feature_loaded(); }
         }
         if subfeature != Value::NIL {
             let key = self.intern("subfeatures");
-            self.put_symbol_property(feature, key, subfeature).map_err(prim::Fault::Error)?;
+            self.put_symbol_property(feature, key, subfeature)?;
         }
         let provide = self.intern("provide");
         let entry = self.alloc_cons(provide, feature);
-        self.attach_load_history(entry).map_err(prim::Fault::Error)
-    }
-    fn publish_feature(&mut self, feature: Value) {
-        forms::note_provide(self, feature);
-        let slot = self.slot("features");
-        let old = self.var(slot);
-        let cell_value = self.alloc_cons(feature, old);
-        self.set_var(slot, cell_value);
+        self.attach_load_history(entry)
     }
 
     fn feature_present(&mut self, feature: Value) -> Result<bool> {
-        if !matches!(feature.tag(), 7) && feature != Value::NIL && feature != Value::TRUE {
+        if !feature.tag_is(7) && feature != Value::NIL && feature != Value::TRUE {
             return Err("symbol required".into());
         }
         let Some(&slot) = self.names.get("features") else {
@@ -294,8 +244,9 @@ impl Vm {
         let Some(&slot) = self.names.get("subfeatures") else { return Ok(false); };
         let key = Value::reference(slot + 1, 7);
         let list = self.symbol_property(feature, key).map_err(|_| Fault::Wrong("symbolp", feature))?;
-        let (mut tail, mut tortoise, mut steps) = (list, list, 0u64);
-        while let Ok((item, rest)) = self.cons_pair(tail) {
+        let mut walk = crate::annotations::TailWalk::new(list);
+        let mut tail = list;
+        while let Some((item, rest)) = self.cons_pair_if(tail) {
             if self.equal(query, item).map_err(|e| match e {
                 hash::HashFault::Wrong(p, v) => Fault::Wrong(p, v),
                 hash::HashFault::Error("circular-list", Some(v)) => Fault::Circular(v),
@@ -303,79 +254,10 @@ impl Vm {
                 _ => Fault::Error("equal failed".into()),
             })? { return Ok(true); }
             tail = rest;
-            if tail == tortoise { return Err(Fault::Circular(tail)); }
-            steps += 1;
-            if steps & 4095 == 0 && steps.is_power_of_two() { tortoise = tail; }
+            if walk.cycle(tail) { return Err(Fault::Circular(tail)); }
         }
         if tail != Value::NIL { return Err(Fault::Wrong("listp", list)); }
         Ok(false)
-    }
-    /// NAME's source file on `load-path`, and whether it was found by adding `.el`: a
-    /// load GNU would satisfy with an `.elc` first when there is one
-    /// (lread.c openp over `load-suffixes`).
-    pub(super) fn source_path(&mut self, name: &str, nosuffix: bool) -> Result<Option<(PathBuf, bool)>> {
-        // A compile process records each resolution, not its probes: a
-        // load of its artifact resolves the name again on the `load-path'
-        // then in force (`compiled_lisp').
-        if crate::host::mode() != crate::host::Mode::Record {
-            return self.resolve_source(name, nosuffix);
-        }
-        let found = crate::host::unrecorded(|| self.resolve_source(name, nosuffix))?;
-        {
-            crate::host::record("resolved", serde_json::json!({"name": name, "nosuffix": nosuffix,
-                "path": found.as_ref().map(|(p, _)| p.to_string_lossy())}));
-        }
-        Ok(found)
-    }
-    /// The directories `load-path` names, as a load searches them (lread.c
-    /// openp expands the name against each entry): an entry under `~'
-    /// through the user's home, nil and a relative entry against
-    /// `default-directory`, expanded; an absolute one as written. A compile
-    /// gets these, so it searches what this session would, and an
-    /// artifact's library resolutions are checked against the same names.
-    pub(crate) fn load_path_roots(&mut self) -> Result<Vec<String>> {
-        let slot = self.names["load-path"];
-        let entries = self.list_values(self.var(slot))?;
-        let mut roots = Vec::with_capacity(entries.len());
-        let mut directory = None;
-        for entry in entries {
-            if entry != Value::NIL {
-                let dir = self.source_string(entry)?.to_owned();
-                let dir = self.expand_home_name(&dir)?.unwrap_or(dir);
-                if Path::new(&dir).is_absolute() {
-                    roots.push(dir);
-                    continue;
-                }
-            }
-            let directory = match directory {
-                Some(directory) => directory,
-                None => {
-                    let slot = self.slot("default-directory");
-                    *directory.insert(self.variable_value(slot)?)
-                }
-            };
-            let name = if entry == Value::NIL { directory } else { entry };
-            // A name only a file name handler expands is kept as written.
-            let expanded = self.expand_file_name_legacy(name, directory).unwrap_or_else(|_| {
-                self.mutator.propagated_escape = None;
-                name
-            });
-            roots.push(self.source_string(expanded)?.to_owned());
-        }
-        Ok(roots)
-    }
-    fn resolve_source(&mut self, name: &str, nosuffix: bool) -> Result<Option<(PathBuf, bool)>> {
-        // lread.c openp: a name under `~' is absolute, expanded through
-        // the user's home, never looked up along `load-path'.
-        let expanded = self.expand_home_name(name)?;
-        let name = expanded.as_deref().unwrap_or(name);
-        let path = Path::new(name);
-        let roots = if path.is_absolute() {
-            vec![PathBuf::new()]
-        } else {
-            self.load_path_roots()?.into_iter().map(PathBuf::from).collect()
-        };
-        Ok(find_source(&roots, path, nosuffix))
     }
     /// `featurep`, and the bootstrap's `#:vm2-provide`: data only, so no Lisp
     /// runs (the `provide` Lisp calls runs `after-load-alist` as a continuation,
@@ -390,41 +272,19 @@ impl Vm {
         if p == Primitive::Provide && subfeature != Value::NIL && subfeature.tag() != 3 {
             return Err("provide subfeatures list required".into());
         }
-        let present = self.feature_present(args[0])?;
-        if p == Primitive::Featurep {
-            let found = present && (subfeature == Value::NIL
-                || self.feature_subfeature_matches(args[0], subfeature)
-                    .map_err(|_| "featurep subfeature fault".to_owned())?);
-            return Ok(if found { Value::TRUE } else { Value::NIL });
+        if p == Primitive::Provide {
+            self.record_provide(args[0], subfeature, Provision::Bootstrap)?;
+            return Ok(args[0]);
         }
-        // fns.c:3751: recorded whether or not FEATURE is present.
-        self.autoload_note_provide();
-        if !present {
-            self.publish_feature(args[0]);
-        }
-        if subfeature != Value::NIL {
-            let key = self.intern("subfeatures");
-            self.put_symbol_property(args[0], key, subfeature)?;
-        }
-        let provide = self.intern("provide");
-        let entry = self.alloc_cons(provide, args[0]);
-        self.attach_load_history(entry)?;
-        Ok(args[0])
+        let found = self.feature_present(args[0])? && (subfeature == Value::NIL
+            || self.feature_subfeature_matches(args[0], subfeature)
+                .map_err(|_| "featurep subfeature fault".to_owned())?);
+        Ok(if found { Value::TRUE } else { Value::NIL })
     }
+
     pub(super) fn loader_primitive(&mut self, p: Primitive, args: &[Value]) -> Result<Value> {
         match p {
-            Primitive::Featurep | Primitive::Provide => self.feature_primitive(p, args),
-            Primitive::Load | Primitive::Require | Primitive::AutoloadDoLoad | Primitive::EvalToplevel => {
-                let frame = self.root_frame(args);
-                let out = self.root_frame(&[Value::NIL]);
-                let outcome = threaded::toplevel(self, (p, &frame, &out), |mut m, gc, (p, args, out)| load_primitive(&mut m, gc, p, args, (out, 0)));
-                let [value] = self.release_frame(out);
-                self.drop_frame(frame);
-                outcome.map(|()| value)
-            }
-            Primitive::MakeInterpretedClosure => {
-                self.interpreted_closure_values(Primitive::MakeInterpretedClosure, args.to_vec())
-            }
+            Primitive::MakeInterpretedClosure => self.interpreted_closure_values(p, args),
             // REENTRY(eval_primitive, clean): ARGS are not used after the evaluation
             Primitive::Eval => self.eval_primitive(args),
             // REENTRY(macroexpand_primitive, clean): ARGS are not used after the expansion
@@ -436,17 +296,18 @@ impl Vm {
     /// `load`'s target: the file and whether a suffix was added to its name, or
     /// None when NOERROR found none.
     fn load_target(&mut self, args: &RootFrame) -> Result<Option<(PathBuf, bool)>> {
-        let args = self.rooted_values(args).to_vec();
+        let args = self.rooted_values(args);
         if args.is_empty() || args.len() > 5 {
             return Err("wrong primitive arity".into());
         }
         let name = self.source_string(args[0])?.to_owned();
         let noerror = args.get(1).is_some_and(|v| *v != Value::NIL);
         let nosuffix = args.get(3).is_some_and(|v| *v != Value::NIL);
+        let mustsuffix = args.get(4).is_some_and(|v| *v != Value::NIL);
         let Some((path, suffixed)) = self.source_path(&name, nosuffix)? else {
             return if noerror { Ok(None) } else { Err(format!("file missing: {name}")) };
         };
-        if args.get(4).is_some_and(|v| *v != Value::NIL) && path.extension().is_none() {
+        if mustsuffix && path.extension().is_none() {
             return Err("load mustsuffix requires a source suffix".into());
         }
         Ok(Some((path, suffixed)))
@@ -456,28 +317,27 @@ impl Vm {
     /// NILP (FILENAME))`, so a failed load is undone), or None with the feature
     /// already in OUT.
     fn require_target(&mut self, args: &RootFrame, out: Out<'_>) -> Result<Option<(RootFrame, bool, bool)>> {
-        let args = self.rooted_values(args).to_vec();
+        let args = self.rooted_values(args);
         if args.is_empty() || args.len() > 3 {
             return Err("wrong primitive arity".into());
         }
-        if self.feature_slot(args[0]).is_some_and(|slot| self.peer_loading(slot)) {
+        let requested = args[0];
+        let filename = args.get(1).copied().filter(|v| *v != Value::NIL);
+        if self.feature_slot(requested).is_some_and(|slot| self.peer_loading(slot)) {
             return Err("Another turn is loading this feature".into());
         }
-        let feature = self.sympos_bare(args[0]);
+        let feature = self.sympos_bare(requested);
         let noerror = args.get(2).is_some_and(|v| *v != Value::NIL);
         if self.symbol_plist(feature).is_ok() { self.attach_require(feature)?; }
         if self.feature_present(feature)? {
-            self.set_rooted(out.0, out.1, args[0]);
+            self.set_rooted(out.0, out.1, requested);
             return Ok(None);
         }
-        let (file, must_suffix) = match args.get(1) {
-            Some(v) if *v != Value::NIL => (*v, false),
-            _ => {
-                let name = self.display(feature)?;
-                (self.literal(&Form::String(name))?, true)
-            }
+        let file = match filename {
+            Some(file) => file,
+            None => self.literal(&Form::String(self.display(feature)?))?,
         };
-        Ok(Some((self.root_frame(&[file]), noerror, must_suffix)))
+        Ok(Some((self.root_frame(&[file]), noerror, filename.is_none())))
     }
     /// `require` after its load of PATH, the empty path when none was found.
     fn require_finished(&mut self, args: &RootFrame, out: Out<'_>, path: &Path) -> Result<()> {
@@ -522,14 +382,6 @@ impl Vm {
         let declared = self.keymap_cons(symbol, declared);
         Ok(Some((dynvars, self.root_frame(&[declared]))))
     }
-    /// A form's EVALUATED outcome: in a world build, one that ended is done
-    /// for the tracking (`world_form_done`).
-    fn world_form_finished(&mut self, evaluated: Result<()>) -> Result<()> {
-        if crate::host::mode() == crate::host::Mode::Build && evaluated.is_ok() {
-            self.world_form_done();
-        }
-        evaluated
-    }
     /// SYMBOL's name as interned, or None for a non-symbol.
     pub(crate) fn symbol_name_of(&self, symbol: Value) -> Option<String> {
         let slot = symbol.index_if(7).and_then(|i| i.checked_sub(1))?;
@@ -537,7 +389,7 @@ impl Vm {
     }
     /// macroexp.el internal-macroexpand-for-load: an error that expanding a
     /// top-level form signals reaches the loader's caller as (error "Eager
-    /// macro-expansion failure: ERR"), ERR printed as `%S' prints it. A quit
+    /// macro-expansion failure: ERR"), ERR printed as `%S` prints it. A quit
     /// or another signal that is no error passes as it is, as does a throw
     /// to a catch outside the load.
     fn eager_expansion_failure(&mut self, error: String) -> String {
@@ -562,88 +414,15 @@ impl Vm {
     }
     /// Whether a load, or an `eval-buffer` form, is being evaluated.
     pub(super) fn source_load_active(&self) -> bool {
-        !self.loader.active.is_empty() || !self.loader.regimes.is_empty()
+        !self.loader.active.paths.is_empty() || !self.loader.active.regimes.is_empty()
     }
 
     /// The embedder's load of PATH, read as its name says: the last form's value.
     pub(crate) fn load_file_raw(&mut self, path: &Path) -> Result<Value> {
         let out = self.root_frame(&[Value::NIL]);
-        let outcome = threaded::toplevel(self, (path, &out), |mut m, gc, (path, out)| load_file(&mut m, gc, path, false, false, (out, 0)));
+        let outcome = threaded::toplevel(self, (path, &out), |mut m, gc, (path, out)| load_file(&mut m, gc, path, Origin::Embedder, (out, 0)));
         let [value] = self.release_frame(out);
         outcome.map(|()| value)
-    }
-    /// The name and resolved path of a load of PATH. GNU names the file as openp
-    /// found it, expanded but not resolved through symlinks (`hist_file_name`,
-    /// lread.c:1452): that name is `load-file-name`, its `load-history` entry and
-    /// the after-load argument. The canonical path detects recursion and reads.
-    fn admitted_load(&mut self, path: &Path) -> Result<(String, PathBuf, Option<usize>)> {
-        if path.extension().is_some_and(|s| s == "elc") {
-            return Err("compiled .elc input is not supported".into());
-        }
-        let named = expanded_path(path)?;
-        let path = crate::host::canonicalize(&named)
-            .map_err(|e| format!("file missing: {}: {e}", path.display()))?;
-        if self.loader.active.len() >= 128 {
-            return Err(format!("recursive source load: {}", path.display()));
-        }
-        // lread.c Fload: a file may be in progress three times; the fourth
-        // signals (error "Recursive load" FILE . LOADS-IN-PROGRESS).
-        if self.loader.active.iter().filter(|active| **active == path).count() > 3 {
-            let text = |vm: &mut Self, s: String| vm.literal(&Form::String(s));
-            let mut data = vec![text(self, "Recursive load".into())?, text(self, path.to_string_lossy().into_owned())?];
-            for active in self.loader.active.clone().iter().rev() {
-                data.push(text(self, active.to_string_lossy().into_owned())?);
-            }
-            let condition = self.intern("error");
-            let data = self.list_value(&data);
-            self.mutator.propagated_escape = Some(threaded::Escape::Signal(condition, data));
-            return Err(format!("Recursive load: {}", path.display()));
-        }
-        let busy = self.loading_file(&path);
-        Ok((named, path, busy))
-    }
-    /// The compiled form of PATH to load, recorded in a compile process,
-    /// with the route the load takes (`compiled_lisp::Route`).
-    fn compiled_for_load(&mut self, path: &Path) -> Result<(crate::compiled_lisp::Route, Option<crate::compiled_lisp::Compiled>)> {
-        let (route, compiled) = self.compiled_load(path)?;
-        if let Some(compiled) = &compiled && crate::host::mode() == crate::host::Mode::Record {
-            self.note_loaded(path);
-            compiled.inherit_inputs();
-        }
-        Ok((route, compiled))
-    }
-    /// What a load of PATH runs: its compiled form, when COMPILED lets it
-    /// have one and there is one, else its source text. A load that could
-    /// run compiled Lisp is counted by its route once its input is in hand
-    /// (`compiled_lisp::note_load`): an artifact chosen, or its source read.
-    fn load_input(&mut self, (path, compiled): (&Path, bool)) -> Result<(Option<crate::compiled_lisp::Compiled>, Vec<u8>)> {
-        let (route, artifact) = if compiled {
-            let (route, artifact) = self.compiled_for_load(path)?;
-            (Some(route), artifact)
-        } else {
-            (None, None)
-        };
-        let source = if artifact.is_some() { vec![] } else { self.source_for_load(path)? };
-        if let Some(route) = route {
-            crate::compiled_lisp::note_load(path, route);
-        }
-        Ok((artifact, source))
-    }
-    /// PATH's text as GNU internal multibyte bytes.
-    fn source_for_load(&mut self, path: &Path) -> Result<Vec<u8>> {
-        let bytes = crate::host::read_file(path).map_err(|e| format!("file error: {}: {e}", path.display()))?;
-        if crate::host::mode() == crate::host::Mode::Record {
-            self.note_loaded(path);
-        }
-        match decode_source(&bytes).map_err(|e| format!("{}: {e}", path.display()))? {
-            Some(source) => Ok(source),
-            None => self.detected_source(&bytes).map_err(|e| format!("{}: {e}", path.display())),
-        }
-    }
-    /// The values a load binds, for `bind_named`: FILE, and what later fills in.
-    fn load_values(&mut self, file: &str) -> Result<RootFrame> {
-        let file = self.literal(&Form::String(file.to_owned()))?;
-        Ok(self.root_frame(&[Value::NIL, Value::TRUE, file, Value::NIL, Value::NIL, Value::NIL]))
     }
     /// `loadhist_initialize` (lread.c:1031): `load` binds `current-load-list` to
     /// (FILE), so `LOADHIST_ATTACH` conses this file's definitions before its name
@@ -660,7 +439,7 @@ impl Vm {
     }
     /// Enter PATH's source regime, restored by `Self::leave_regime`.
     fn enter_source_regime(&mut self, path: &Path, explicit: bool, dynamic: bool) {
-        self.loader.active.push(path.to_owned());
+        self.loader.active.paths.push(path.to_owned());
         // GNU readevalloop (src/lread.c:2183-2188) decides ONCE per load:
         // forms are eagerly macroexpanded only if `internal-macroexpand-for-
         // load' (macroexp.el) is already fbound. Otherwise each form goes
@@ -690,7 +469,8 @@ impl Vm {
         // Child compilations must not erase its nonconstant-macro guards.
         let expansions = std::mem::take(&mut self.macro_record.expansions);
         let expanded_symbols = std::mem::take(&mut self.mutator.expanded_symbols);
-        self.loader.regimes.push(SourceRegime { lazy: saved_lazy, defer, interpreting, dynamic, expansions, expanded_symbols });
+        let expansion = ExpansionState { lazy: saved_lazy, defer, expansions, expanded_symbols };
+        self.loader.active.regimes.push(SourceRegime { interpreting, dynamic, expansion });
     }
     /// Enter `eval_toplevel_primitive`'s regime; its FORM stays in ARGS.
     fn enter_toplevel_form(&mut self, args: &RootFrame) -> Result<()> {
@@ -702,17 +482,10 @@ impl Vm {
         Ok(())
     }
     /// The names a readevalloop ENVIRONMENT declares special: every symbol
-    /// in it but its `t'.
+    /// in it but its `t`.
     fn environment_specials(&self, environment: Value) -> NameSet<String> {
-        let mut names = NameSet::default();
-        let mut tail = environment;
-        while let Ok((name, next)) = self.cons_pair(tail) {
-            if name != Value::TRUE {
-                names.extend(self.symbol_name_of(name));
-            }
-            tail = next;
-        }
-        names
+        self.list_prefix(environment).filter(|&v| v != Value::TRUE)
+            .filter_map(|v| self.symbol_name_of(v)).collect()
     }
     /// Leave `enter_toplevel_form`'s regime; OUT's value becomes (VALUE .
     /// ENVIRONMENT), the names the form declared consed on a lexical one.
@@ -738,55 +511,20 @@ impl Vm {
     /// the outer file's back.
     fn enter_file_specials(&mut self) {
         let outer = std::mem::take(&mut self.mutator.file_specials);
-        self.loader.file_specials.push(outer);
+        self.loader.active.file_specials.push(outer);
     }
     fn leave_file_specials(&mut self) {
-        self.mutator.file_specials = self.loader.file_specials.pop().expect("a load's saved specials");
+        self.mutator.file_specials = self.loader.active.file_specials.pop().expect("a load's saved specials");
     }
     fn leave_regime(&mut self) {
-        let saved = self.loader.regimes.pop().expect("a readevalloop's regime");
-        self.mutator.lazy_regime = saved.lazy;
-        self.mutator.defer_expansion_errors = saved.defer;
+        let saved = self.loader.active.regimes.pop().expect("a readevalloop's regime");
+        self.mutator.lazy_regime = saved.expansion.lazy;
+        self.mutator.defer_expansion_errors = saved.expansion.defer;
         self.mutator.interpreting_source = saved.interpreting;
         self.mutator.dynamic_scope = saved.dynamic;
         self.leave_file_specials();
-        self.macro_record.expansions = saved.expansions;
-        self.mutator.expanded_symbols = saved.expanded_symbols;
-    }
-    /// In a compile process, record that it loaded PATH, with its digest
-    /// (`compiled_lisp`): a change to it changes what the compile saw.
-    fn note_loaded(&self, path: &Path) {
-        if let Some(store) = crate::compiled_lisp::store_dir()
-            && let Ok(digest) = crate::compiled_lisp::store::source_digest(store, path)
-        {
-            crate::host::record("loaded", serde_json::json!({"path": path.to_string_lossy(),
-                "sha256": crate::compiled_lisp::store::hex(&digest)}));
-        }
-    }
-    /// lread.c build_load_history for an entire file: the file's entry,
-    /// `current-load-list' in definition order, replaces any older entry
-    /// for the same name at the front of `load-history'.
-    fn build_load_history(&mut self, history_slot: usize) -> Result<()> {
-        let current = self.variable_value(history_slot)?;
-        let mut entry = self.list_values(current)?;
-        entry.reverse();
-        let Some(&file) = entry.first() else { return Ok(()) };
-        let name = self.source_string(file).ok().map(str::to_owned);
-        let slot = self.slot("load-history");
-        let mut kept = vec![];
-        let history = self.variable_value(slot)?;
-        for old in self.list_values(history)? {
-            let same = matches!(self.cons_pair(old), Ok((head, _)) if name.is_some() && self.source_string(head).ok() == name.as_deref());
-            if !same { kept.push(old); }
-        }
-        let entry = self.list_value(&entry);
-        kept.insert(0, entry);
-        let history = self.list_value(&kept);
-        self.assign_variable(slot, history)?;
-        // lread.c:2112 stores t without notifying; the load's unbinding
-        // restores the outer list.
-        let fwd = self.native_forwarding(history_slot).expect("current-load-list is forwarded");
-        self.set_forwarded(history_slot, fwd, Value::TRUE, forwarded::SetFlag::Set).map_err(forwarded::fault_text)
+        self.macro_record.expansions = saved.expansion.expansions;
+        self.mutator.expanded_symbols = saved.expansion.expanded_symbols;
     }
 }
 /// Where a value goes: a root frame's slot.
@@ -795,7 +533,7 @@ pub(crate) type Out<'f> = (&'f RootFrame, usize);
 fn stored(vm: &mut Vm, out: Out<'_>, value: Result<Value>) -> Result<()> {
     value.map(|value| vm.set_rooted(out.0, out.1, value))
 }
-// A load's values (`Vm::load_values`), each bound from its slot.
+// A load's values (`OpenFile::enter`), each bound from its slot.
 const LOAD_NIL: usize = 0;
 const LOAD_T: usize = 1;
 const LOAD_FILE: usize = 2;
@@ -843,11 +581,11 @@ fn autoload_do_load_primitive<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, args: 
 }
 /// `(romacs--eval-toplevel FORM ENVIRONMENT EAGER)`, one form of prelude.el's
 /// `romacs--readevalloop` (`eval-buffer`, `eval-region`): lread.c
-/// readevalloop_eager_expand_eval, run as a source load runs a top-level form
+/// `readevalloop_eager_expand_eval`, run as a source load runs a top-level form
 /// (`eval_toplevel`), so both loops expand and compile alike. The regime is
 /// the loop's: eager when EAGER, interpreted, dynamic binding when
 /// ENVIRONMENT is nil, else lexical with ENVIRONMENT (t) and, consed on
-/// it, each NAME a `(defvar NAME)' among the forms before declared. OUT gets (VALUE . ENVIRONMENT),
+/// it, each NAME a `(defvar NAME)` among the forms before declared. OUT gets (VALUE . ENVIRONMENT),
 /// this form's new names consed on.
 fn eval_toplevel_primitive<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>) -> Result<()> {
     m.leaf(args, Vm::enter_toplevel_form)?;
@@ -862,17 +600,15 @@ fn eval_toplevel_primitive<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, args: &Ro
 /// else the `.el` was named.
 pub(crate) fn load_discarding<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, path: &Path, suffixed: bool) -> Result<()> {
     let out = m.leaf((), |vm, ()| vm.root_frame(&[Value::NIL]));
-    let result = load_file(m, gc, path, suffixed, !suffixed, (&out, 0));
+    let result = load_file(m, gc, path, Origin::lisp(suffixed), (&out, 0));
     m.leaf(out, Vm::drop_frame);
     result
 }
-/// Load PATH, the last form's value going to OUT. COMPILED when the file's
-/// compiled form may run; EXPLICIT when a Lisp `load` named its `.el`
-/// (`Vm::gnu_interprets`). The load, its after-load forms included, is a
+/// Load PATH, the last form's value going to OUT. The load, its after-load forms included, is a
 /// detached scope of the macro record: what it expands is no part of a
 /// compile that triggered it.
-fn load_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, compiled: bool, explicit: bool, out: Out<'_>) -> Result<()> {
-    let forms::Admission::Ready((file, input)) = OpenFile::enter(m, gc.by_ref(), path, compiled, explicit)? else {
+fn load_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, origin: Origin, out: Out<'_>) -> Result<()> {
+    let forms::Admission::Ready((file, input)) = OpenFile::enter(m, gc.by_ref(), path, origin)? else {
         return Err("Another turn is loading this file".into());
     };
     let result = forms::run(m, gc.by_ref(), &file.path, input, file.history, out);
@@ -883,10 +619,14 @@ fn load_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, compil
 /// A form's entry has a single owner, as `eval`'s does: its code goes as it
 /// returns. The definitions and closures it made stay while reachable; only those
 /// count toward a code collection.
-fn finished_form(vm: &mut Vm, (entry, out): (usize, Out<'_>), outcome: Result<Value>) -> Result<()> {
-    vm.release_request_entry(entry);
-    stored(vm, out, outcome)
+fn run_form<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, entry: usize, out: Out<'_>) -> Result<()> {
+    m.leaf((), |vm, ()| vm.mutator.propagate_next |= vm.loader.active.propagate != 0);
+    crate::threaded::run_function(m, gc, entry, (entry, out), |vm, (entry, out), outcome| {
+        vm.release_request_entry(entry);
+        stored(vm, out, outcome)
+    })
 }
+
 /// lread.c:1538: the eval-after-load forms for the file NAMED.
 fn after_load<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, named: &str) -> Result<()> {
     let Some(call) = m.leaf(named, after_load_form)? else { return Ok(()) };
@@ -951,156 +691,5 @@ pub(crate) fn leave_bindings<'b, T>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, mark
             crate::threaded::unwind_to(m, gc, mark);
             Err(error)
         }
-    }
-}
-/// The library PATH (absolute, or relative to each of ROOTS in turn) as a
-/// load finds it (lread.c openp): `PATH.el', then PATH unless NOSUFFIX,
-/// and whether the suffix was added.
-pub(crate) fn find_source(roots: &[PathBuf], path: &Path, nosuffix: bool) -> Option<(PathBuf, bool)> {
-    for root in roots {
-        let base = root.join(path);
-        let candidates = if nosuffix {
-            vec![base]
-        } else {
-            vec![PathBuf::from(format!("{}.el", base.display())), base]
-        };
-        for (i, p) in candidates.into_iter().enumerate() {
-            if crate::host::probe(crate::host::Probe::IsFile, &p) {
-                return Some((p, !nosuffix && i == 0));
-            }
-        }
-    }
-    None
-}
-/// An absolute file name with `.' and `..' resolved lexically, as
-/// expand-file-name would leave openp's result.
-fn expanded_path(path: &Path) -> Result<String> {
-    let absolute = crate::host::absolute(path).map_err(|e| format!("file missing: {}: {e}", path.display()))?;
-    let mut parts: Vec<std::path::Component> = vec![];
-    for part in absolute.components() {
-        match part {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => { if parts.len() > 1 { parts.pop(); } }
-            other => parts.push(other),
-        }
-    }
-    Ok(parts.iter().collect::<std::path::PathBuf>().to_string_lossy().into_owned())
-}
-/// Source text as GNU internal multibyte bytes, or None when it names no
-/// coding system and is not UTF-8, so the coding priority must decide.
-fn decode_source(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
-    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
-    let header = String::from_utf8_lossy(
-        bytes
-            .split_inclusive(|b| *b == b'\n')
-            .take(2)
-            .flatten()
-            .copied()
-            .collect::<Vec<_>>()
-            .as_slice(),
-    )
-    .into_owned();
-    let coding = header.find("coding:").map(|at| {
-        header[at + 7..]
-            .trim_start()
-            .split(|c: char| c.is_whitespace() || c == ';')
-            .next()
-            .unwrap_or("")
-    });
-    let name = coding.unwrap_or("utf-8");
-    let base = name
-        .strip_suffix("-unix")
-        .or_else(|| name.strip_suffix("-dos"))
-        .or_else(|| name.strip_suffix("-mac"))
-        .unwrap_or(name);
-    let mut source = match base {
-        // GNU's utf-8 and utf-8-emacs share decode_coding_utf_8.
-        "utf-8" | "utf-8-emacs" => {
-            let (text, raw) = utf_8_decode(bytes);
-            // Without a cookie GNU detects the coding system
-            // (load-with-code-conversion); its UTF-8 detector accepts
-            // exactly what this decodes without a raw byte.
-            if raw && coding.is_none() { return Ok(None) }
-            text
-        }
-        "latin-1" | "iso-latin-1" | "iso-8859-1" => bytes.iter().map(|b| char::from(*b)).collect::<String>().into_bytes(),
-        "us-ascii" if bytes.is_ascii() => bytes.to_vec(),
-        _ => return Err(format!("unsupported source coding system: {name}")),
-    };
-    // CR and LF are single bytes in every internal character sequence.
-    if name.ends_with("-dos") {
-        let mut out = Vec::with_capacity(source.len());
-        for (i, &b) in source.iter().enumerate() {
-            if !(b == b'\r' && source.get(i + 1) == Some(&b'\n')) { out.push(b); }
-        }
-        source = out;
-    }
-    if name.ends_with("-mac") {
-        for b in &mut source { if *b == b'\r' { *b = b'\n'; } }
-    }
-    Ok(Some(source))
-}
-
-/// coding.c decode_coding_utf_8, which utf-8 and utf-8-emacs share: the
-/// internal encoding (characters up to MAX_CHAR, beyond Unicode included),
-/// every byte that starts no valid character becoming a raw-byte
-/// character. As in coding.c, the internal 2-byte raw-byte forms (C0/C1
-/// leads) and surrogate codes are not characters in a file. Also says
-/// whether any raw byte was made.
-fn utf_8_decode(bytes: &[u8]) -> (Vec<u8>, bool) {
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut raw_seen = false;
-    let mut at = 0;
-    while at < bytes.len() {
-        // Standard UTF-8 is internal text as it stands: copy a valid run
-        // whole, and decode one character where it stops.
-        let valid = match std::str::from_utf8(&bytes[at..]) {
-            Ok(_) => bytes.len() - at,
-            Err(error) => error.valid_up_to(),
-        };
-        out.extend_from_slice(&bytes[at..at + valid]);
-        at += valid;
-        if at == bytes.len() {
-            break;
-        }
-        let decoded = crate::lstring::decode_char(&bytes[at..])
-            .filter(|_| bytes[at] < 0x80 || bytes[at] > 0xc1)
-            .filter(|&(code, _)| !(0xd800..=0xdfff).contains(&code));
-        match decoded {
-            Some((_, width)) => { out.extend_from_slice(&bytes[at..at + width]); at += width; }
-            None => {
-                let mut raw = [0; 5];
-                let n = crate::lstring::char_string(crate::lstring::BYTE8_OFFSET + u32::from(bytes[at]), &mut raw);
-                out.extend_from_slice(&raw[..n]);
-                raw_seen = true;
-                at += 1;
-            }
-        }
-    }
-    (out, raw_seen)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::utf_8_decode;
-
-    fn raw(byte: u8) -> Vec<u8> {
-        let mut out = [0; 5];
-        let n = crate::lstring::char_string(crate::lstring::BYTE8_OFFSET + u32::from(byte), &mut out);
-        out[..n].to_vec()
-    }
-
-    /// Valid runs pass whole; each byte that starts no character becomes a
-    /// raw-byte character where it stands, and decoding goes on after it.
-    #[test]
-    fn source_utf_8_keeps_valid_runs_and_makes_raw_bytes() {
-        assert_eq!(utf_8_decode("a\u{e9}\u{1F600}b".as_bytes()), ("a\u{e9}\u{1F600}b".as_bytes().to_vec(), false));
-        let mut want = b"a".to_vec();
-        want.extend(raw(0xff));
-        want.extend("\u{e9}".as_bytes());
-        // A surrogate's and an overlong form's bytes are each raw.
-        for byte in [0xed, 0xa0, 0x80, 0xc0, 0x80] { want.extend(raw(byte)); }
-        want.extend(b"z");
-        assert_eq!(utf_8_decode(b"a\xff\xc3\xa9\xed\xa0\x80\xc0\x80z"), (want, true));
     }
 }

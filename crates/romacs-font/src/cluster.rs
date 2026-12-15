@@ -17,6 +17,7 @@ pub use romacs_layout_input::cluster::is_composition_joiner;
 /// - Otherwise the first glyph-bearing non-ASCII character, skipping
 ///   zero-width joiners/selectors that don't determine the font.
 /// - `None` means the cluster is ASCII-only: the face's primary font applies.
+#[must_use]
 pub fn representative_char_for_cluster(text: &str) -> Option<char> {
     if text.contains('\u{FE0F}') {
         return Some('\u{1F600}');

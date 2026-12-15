@@ -170,7 +170,7 @@ pub(super) fn lower(vm: &Vm, op: Op) -> Lowered {
         // slot B holds a non-macro primitive with a kernel.
         Op::Direct(_, b, _, e) => {
             let slot = &vm.slots[b];
-            if !slot.is_macro && super::code::kernel(slot.function, e).is_some() {
+            if !slot.is_macro() && super::code::kernel(slot.function, e).is_some() {
                 cold.target = slot.function;
                 cold.version = slot.version;
             }

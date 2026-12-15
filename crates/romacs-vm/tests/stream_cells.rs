@@ -8,6 +8,7 @@
 //! a `let`, a watcher, an interactive spec. B is opened from Lisp
 //! (`romacs--input-stream-open`).
 use romacs_vm::Vm;
+include!("support/eval.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 
@@ -69,7 +70,7 @@ fn session(vm: &mut Vm) -> usize {
 }
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("VM-ERROR {e}"))
+    eval_display(vm, source).unwrap_or_else(|error| format!("VM-ERROR {error}"))
 }
 
 fn select(vm: &mut Vm, stream: usize) {

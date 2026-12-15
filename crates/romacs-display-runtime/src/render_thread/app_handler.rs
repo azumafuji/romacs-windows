@@ -6,7 +6,7 @@ use winit::window::WindowId;
 
 impl RenderApp {
     /// Called only for the exact currently pending native window. Late events
-    /// for an older WindowId never enter this boundary.
+    /// for an older `WindowId` never enter this boundary.
     pub(super) fn retire_pending_primary(&mut self) {
         let frame = self.frame_windows.primary_event_frame_id();
         self.cancel_gpu_startup();

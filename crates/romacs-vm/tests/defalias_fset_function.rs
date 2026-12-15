@@ -1,14 +1,12 @@
 //! data.c:993 automatic advice activation: a symbol's
-//! `defalias-fset-function' stores the definition in place of Ffset; its
+//! `defalias-fset-function` stores the definition in place of Ffset; its
 //! signal is defalias's. nadvice relies on it to keep advice on a function
 //! that is still an autoload. Expected answers are pinned GNU 32.0.50's.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap_or_else(|e| format!("VM-ERROR {e}")),
-        Err(e) => format!("VM-ERROR {e}"),
-    }
+    eval_display(vm, source).unwrap_or_else(|error| format!("VM-ERROR {error}"))
 }
 
 #[test]

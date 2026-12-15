@@ -327,7 +327,7 @@ pub(super) fn keyboard_translate(vm: &mut Vm, event: Value) -> Value {
             cx.char_table_element(table, usize::try_from(c).unwrap_or(0)).unwrap_or(Value::NIL)
         }
         Kind::String | Kind::Bytes => usize::try_from(c).ok().and_then(|at| cx.string_char(table, at).ok().flatten())
-            .map_or(Value::NIL, |c| Value::integer(i64::from(c)).unwrap_or(Value::NIL)),
+            .map_or(Value::NIL, |c| Value::integer(c).unwrap_or(Value::NIL)),
         Kind::Vector => cx.vector_get(table, event).unwrap_or(Value::NIL),
         _ => Value::NIL,
     };

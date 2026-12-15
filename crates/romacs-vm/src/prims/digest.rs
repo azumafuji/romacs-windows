@@ -1,7 +1,7 @@
-//! fns.c's digests (`crate::digest'); `secure-hash' and `md5' choose and
-//! encode their data in Lisp, as extract_data_from_object does in C
+//! fns.c's digests (`crate::digest`); `secure-hash` and `md5` choose and
+//! encode their data in Lisp, as `extract_data_from_object` does in C
 //! (lisp/vm/prelude.el).
-use super::*;
+use super::{Fault, Leaf, Value};
 
 // secure_hash after extract_data_from_object: BYTES is the encoded data.
 // An unknown ALGORITHM signals as GNU does, after the data was extracted.
@@ -40,7 +40,7 @@ fn romacs_pbkdf2_hmac(cx, algorithm: Value, password: Value, salt: Value, iterat
     };
     let password = encoded(cx, password)?;
     let salt = encoded(cx, salt)?;
-    let iterations = count as u64;
+    let iterations = count.cast_unsigned();
     let block = cx.quittable(|cx| hashed(cx, |_, stop| Ok(crate::digest::pbkdf2_hmac_until(&name, &password, &salt, iterations, stop))))?;
     let Some(block) = block else {
         return Err(Fault::Error(format!("Invalid algorithm arg: {name}")));

@@ -10,7 +10,7 @@ pub(crate) mod repeat;
 pub(crate) mod seal;
 
 use crate::case_table::EmacsText;
-use crate::engine::class::{regex_char_to_unibyte, regex_unibyte_to_char};
+use crate::engine::class::regex_char_to_unibyte;
 use crate::engine::compile::charset::{compile_charset, flag_ascii_class_charsets};
 use crate::engine::compile::repeat::{
     compile_interval, compile_repetition, parse_interval, split_trailing_exactn_atom_if_needed,
@@ -21,9 +21,9 @@ use crate::engine::compile::seal::{
 use crate::engine::fastmap::compile_fastmap;
 use crate::engine::fusion::fuse_syntaxspec_alternations;
 use crate::engine::linear;
-use crate::engine::opcode::{RegexOp, store_number};
+use crate::engine::opcode::RegexOp;
 use crate::engine::optimize::resolve_smart_jumps;
-use crate::engine::pattern::{CompiledPattern, RewindView};
+use crate::engine::pattern::{CompiledPattern, MatchMode, RewindView};
 use crate::engine::search::{anchor_alt_enabled, start_anchor};
 use crate::engine::syntax::DefaultSyntaxLookup;
 use crate::engine::translate::CaseTranslation;
@@ -42,19 +42,20 @@ impl std::fmt::Display for RegexCompileError {
     }
 }
 
-/// Compile stack entry — tracks open groups during compilation.
-/// Mirrors GNU's compile_stack_elt_t.
-#[derive(Clone, Debug)]
-struct CompileStackEntry {
-    /// Bytecode position of the start of the group's alternatives.
-    begalt_offset: usize,
-    /// Bytecode position of the fixup jump for alternation (or 0).
-    fixup_alt_jump: Option<usize>,
-    /// The actual group number assigned to this \( (None for shy groups).
-    assigned_group: Option<usize>,
-    /// Bytecode position of the group's StartMemory (or OnFailureJump
-    /// for shy groups). Used by postfix ops like ? * + after \).
-    group_bytecode_start: usize,
+impl RegexCompileError {
+    fn new(message: &str) -> Self {
+        Self {
+            message: message.to_owned(),
+        }
+    }
+
+    fn too_big() -> Self {
+        Self::new("Regular expression too big")
+    }
+
+    fn invalid() -> Self {
+        Self::new("Invalid regular expression")
+    }
 }
 
 /// Compile an Emacs regex pattern into bytecode.
@@ -68,6 +69,9 @@ struct CompileStackEntry {
 ///
 /// # Returns
 /// A `CompiledPattern` with bytecode ready for the matcher.
+///
+/// # Errors
+/// Returns the GNU diagnostic for invalid syntax or an unrepresentable operand.
 pub fn regex_compile(
     pattern: &str,
     posix: bool,
@@ -83,6 +87,9 @@ pub fn regex_compile(
 
 /// Compile a pattern given as Lisp-string text: internal-representation
 /// bytes plus their multibyteness ([`EmacsText`]).
+///
+/// # Errors
+/// Returns the GNU diagnostic for invalid syntax or an unrepresentable operand.
 pub fn regex_compile_lisp(
     pattern: &(impl EmacsText + ?Sized),
     posix: bool,
@@ -92,683 +99,40 @@ pub fn regex_compile_lisp(
     regex_compile_lisp_with_translation(pattern, posix, translation)
 }
 
+/// Compile Lisp text with the supplied case translation, if any.
+///
+/// # Errors
+/// Returns the GNU diagnostic for invalid syntax or an unrepresentable operand.
 pub fn regex_compile_lisp_with_translation(
     pattern: &(impl EmacsText + ?Sized),
     posix: bool,
     translation: Option<CaseTranslation>,
 ) -> Result<CompiledPattern, RegexCompileError> {
     let mut buf = CompiledPattern::new();
-    buf.posix = posix;
-    buf.multibyte = pattern.is_multibyte();
-    buf.target_multibyte = pattern.is_multibyte();
+    if posix {
+        buf.mode = MatchMode::Posix;
+    }
+    buf.source = crate::engine::scan::TextRepr::of(pattern.is_multibyte());
+    buf.target = buf.source;
     buf.translate = translation;
 
-    let pattern_bytes = pattern.emacs_bytes();
-    let plen = pattern_bytes.len();
-    let mut p = 0; // Current position in pattern
-
-    // Compile stack for tracking open groups
-    let mut compile_stack: Vec<CompileStackEntry> = Vec::new();
-
-    // Track positions in bytecode for fixup
-    let mut begalt_offset: usize = 0; // Start of current alternative
-    let mut pending_exact: Option<usize> = None; // Position of current exactn being built
-    let mut laststart: Option<usize> = None; // Start of last complete expression (for postfix ops)
-    let mut laststart_is_group = false; // True when laststart came from a closed \( ... \).
-    let mut fixup_alt_jump: Option<usize> = None; // Jump to fixup at end of alternation
-
-    /// Helper: push a byte to the bytecode buffer
-    macro_rules! emit {
-        ($byte:expr) => {
-            buf.buffer.push($byte);
-        };
+    Compiler {
+        bytes: pattern.emacs_bytes(),
+        pos: 0,
+        buf: &mut buf,
+        stack: Vec::new(),
+        alternative: Alternative::default(),
+        last: None,
     }
+    .compile()?;
 
-    /// Helper: push an opcode
-    macro_rules! emit_op {
-        ($op:expr) => {
-            buf.buffer.push($op as u8);
-        };
-    }
-
-    /// Helper: current bytecode position
-    macro_rules! bpos {
-        () => {
-            buf.buffer.len()
-        };
-    }
-
-    // Main compilation loop
-    while p < plen {
-        let c = pattern_bytes[p];
-        p += 1;
-
-        match c {
-            // ----------------------------------------------------------
-            // ^ — beginning of line
-            // ----------------------------------------------------------
-            b'^' => {
-                if !(p == 1 || at_begline_loc_p(pattern_bytes, p)) {
-                    goto_normal_char(
-                        c as u32,
-                        &mut buf,
-                        &mut pending_exact,
-                        &mut laststart,
-                        &mut laststart_is_group,
-                    );
-                    continue;
-                }
-                laststart = None;
-                laststart_is_group = false;
-                pending_exact = None;
-                emit_op!(RegexOp::BegLine);
-            }
-
-            // ----------------------------------------------------------
-            // $ — end of line
-            // ----------------------------------------------------------
-            b'$' => {
-                if !(p == plen || at_endline_loc_p(pattern_bytes, p)) {
-                    goto_normal_char(
-                        c as u32,
-                        &mut buf,
-                        &mut pending_exact,
-                        &mut laststart,
-                        &mut laststart_is_group,
-                    );
-                    continue;
-                }
-                laststart = Some(bpos!());
-                laststart_is_group = false;
-                pending_exact = None;
-                emit_op!(RegexOp::EndLine);
-            }
-
-            // ----------------------------------------------------------
-            // . — any character
-            // ----------------------------------------------------------
-            b'.' => {
-                laststart = Some(bpos!());
-                pending_exact = None;
-                emit_op!(RegexOp::AnyChar);
-            }
-
-            // ----------------------------------------------------------
-            // * + ? — repetition operators
-            // ----------------------------------------------------------
-            b'*' | b'+' | b'?' => {
-                let Some(mut last) = laststart else {
-                    // No previous expression to repeat — treat as literal
-                    goto_normal_char(
-                        c as u32,
-                        &mut buf,
-                        &mut pending_exact,
-                        &mut laststart,
-                        &mut laststart_is_group,
-                    );
-                    continue;
-                };
-                let last_is_group = laststart_is_group;
-
-                // GNU regex_compile: if the preceding expression was part
-                // of an exactn with count > 1, split off the last character
-                // so that the repetition applies only to that character.
-                //
-                // Do not split when the postfix applies to a just-closed shy
-                // group. GNU clears `pending_exact` on \), so `\(?:ab\)?`
-                // repeats the whole "ab" group, not only "b".
-                if !last_is_group {
-                    last = split_trailing_exactn_atom_if_needed(&mut buf, last);
-                }
-
-                // GNU regex-emacs.c: if there is a sequence of repetition
-                // chars, collapse it down to just one (the right one).  We
-                // track zero_times_ok / many_times_ok / greedy exactly as GNU
-                // does so that stacked quantifiers like `a**`, `a*?*`, `a++`,
-                // `a???` fold onto the preceding atom instead of being treated
-                // as literals.  (Interval operators `\{n,m\}` are NOT folded
-                // here, matching GNU.)
-                let mut cur = c;
-                let mut zero_times_ok = false;
-                let mut many_times_ok = false;
-                let mut greedy = true;
-                loop {
-                    if cur == b'?' && (zero_times_ok || many_times_ok) {
-                        greedy = false;
-                    } else {
-                        zero_times_ok |= cur != b'+';
-                        many_times_ok |= cur != b'?';
-                    }
-
-                    if !(p < plen
-                        && (pattern_bytes[p] == b'*'
-                            || pattern_bytes[p] == b'+'
-                            || pattern_bytes[p] == b'?'))
-                    {
-                        break;
-                    }
-                    // Found another repeat character — consume and fold it.
-                    cur = pattern_bytes[p];
-                    p += 1;
-                }
-
-                // Map the collapsed flags back to a single effective postfix
-                // operator for `compile_repetition`:
-                //   (zero, many) = (T,T) -> `*`, (T,F) -> `?`, (F,T) -> `+`.
-                let folded_op = match (zero_times_ok, many_times_ok) {
-                    (true, true) => b'*',
-                    (true, false) => b'?',
-                    (false, true) => b'+',
-                    // Unreachable: the first iteration always sets at least one
-                    // flag, but fall back to a plain match if it somehow isn't.
-                    (false, false) => b'+',
-                };
-
-                compile_repetition(folded_op, greedy, posix, last, &mut buf)?;
-
-                laststart = None; // Can't apply another postfix op
-                laststart_is_group = false;
-                pending_exact = None;
-            }
-
-            // ----------------------------------------------------------
-            // [ — character class
-            // ----------------------------------------------------------
-            b'[' => {
-                laststart = Some(bpos!());
-                pending_exact = None;
-                let pattern_multibyte = buf.multibyte;
-                compile_charset(pattern_bytes, &mut p, &mut buf, pattern_multibyte)?;
-            }
-
-            // ----------------------------------------------------------
-            // \ — escape sequence
-            // ----------------------------------------------------------
-            b'\\' => {
-                if p >= plen {
-                    return Err(RegexCompileError {
-                        message: "Trailing backslash".to_string(),
-                    });
-                }
-                let c2 = pattern_bytes[p];
-                p += 1;
-
-                match c2 {
-                    // \( — start group
-                    b'(' => {
-                        let mut is_shy = false;
-                        let mut explicit_group: Option<usize> = None;
-                        if p < plen && pattern_bytes[p] == b'?' {
-                            p += 1; // skip ?
-                            if p < plen && pattern_bytes[p] == b':' {
-                                is_shy = true;
-                                p += 1; // skip :
-                            } else {
-                                let num_start = p;
-                                let mut n = 0usize;
-                                while p < plen && pattern_bytes[p].is_ascii_digit() {
-                                    if p == num_start && pattern_bytes[p] == b'0' {
-                                        return Err(RegexCompileError {
-                                            message: "Invalid regular expression".to_string(),
-                                        });
-                                    }
-                                    n = n
-                                        .checked_mul(10)
-                                        .and_then(|value| {
-                                            value.checked_add((pattern_bytes[p] - b'0') as usize)
-                                        })
-                                        .ok_or_else(|| RegexCompileError {
-                                            message: "Regular expression too big".to_string(),
-                                        })?;
-                                    p += 1;
-                                }
-                                if p == num_start || p >= plen || pattern_bytes[p] != b':' {
-                                    return Err(RegexCompileError {
-                                        message: "Invalid regular expression".to_string(),
-                                    });
-                                }
-                                explicit_group = Some(n);
-                                p += 1; // skip :
-                            }
-                        }
-
-                        let group_start = bpos!();
-                        let assigned = if let Some(n) = explicit_group {
-                            Some(n)
-                        } else if !is_shy {
-                            // GNU `regex-emacs.c:2246`: an auto-numbered group is
-                            // `++bufp->re_nsub`, one past the highest group number
-                            // seen so far, even after an explicit `\(?N:...\)`
-                            // numbered a group below it (`\(?2:\(?1:\)\)\(\)`).
-                            Some(buf.re_nsub + 1)
-                        } else {
-                            None
-                        };
-
-                        // GNU `regex-emacs.c:2250-2259`: an explicitly-numbered
-                        // group `\(?N:...\)` whose number collides with a group
-                        // that is still OPEN on the compile stack (an enclosing
-                        // `\(...\)` that already holds N) is `REG_BADPAT`.  Note
-                        // `compile_stack` here holds only the enclosing groups —
-                        // the current group has not been pushed yet.  Reusing a
-                        // number for a sequential/closed group stays legal (so
-                        // `\(?1:\)\(?1:\)` and `\(\)\(?1:\)` remain accepted).
-                        if let Some(n) = explicit_group
-                            && n <= buf.re_nsub
-                            && compile_stack.iter().any(|e| e.assigned_group == Some(n))
-                        {
-                            return Err(RegexCompileError {
-                                message: "Invalid regular expression".to_string(),
-                            });
-                        }
-
-                        compile_stack.push(CompileStackEntry {
-                            begalt_offset,
-                            fixup_alt_jump,
-                            assigned_group: assigned,
-                            group_bytecode_start: group_start,
-                        });
-
-                        if let Some(n) = explicit_group {
-                            // Explicit numbered group: assign group number n
-                            while buf.re_nsub < n {
-                                buf.re_nsub += 1;
-                            }
-                            emit_op!(RegexOp::StartMemory);
-                            emit!(n as u8);
-                        } else if !is_shy {
-                            // Auto group: number = ++re_nsub (GNU
-                            // regex-emacs.c:2246), kept in sync with `assigned`.
-                            buf.re_nsub += 1;
-                            emit_op!(RegexOp::StartMemory);
-                            emit!(buf.re_nsub as u8);
-                        }
-
-                        begalt_offset = bpos!();
-                        laststart = None;
-                        fixup_alt_jump = None;
-                        pending_exact = None;
-                    }
-
-                    // \) — end group
-                    b')' => {
-                        let Some(entry) = compile_stack.pop() else {
-                            return Err(RegexCompileError {
-                                message: "Unmatched ) or \\)".to_string(),
-                            });
-                        };
-
-                        // Handle pending alternation fixup
-                        if let Some(fixup) = fixup_alt_jump {
-                            let target = bpos!() as i16 - fixup as i16 - 2;
-                            store_number(&mut buf.buffer, fixup, target);
-                        }
-
-                        // Emit StopMemory for non-shy groups.
-                        if let Some(group_num) = entry.assigned_group {
-                            emit_op!(RegexOp::StopMemory);
-                            emit!(group_num as u8);
-                        }
-
-                        begalt_offset = entry.begalt_offset;
-                        fixup_alt_jump = entry.fixup_alt_jump;
-                        // After \), laststart points to the group's start
-                        // so postfix operators (?, *, +) apply to the group.
-                        laststart = Some(entry.group_bytecode_start);
-                        laststart_is_group = true;
-                        pending_exact = None;
-                    }
-
-                    // \| — alternation
-                    b'|' => {
-                        pending_exact = None;
-
-                        // Emit jump past the next alternative
-                        emit_op!(RegexOp::Jump);
-                        let jump_pos = bpos!();
-                        emit!(0);
-                        emit!(0); // placeholder offset
-
-                        // Fixup previous alternative's failure jump
-                        if let Some(fixup) = fixup_alt_jump {
-                            let target = bpos!() as i16 - fixup as i16 - 2;
-                            store_number(&mut buf.buffer, fixup, target);
-                        }
-
-                        // Insert on_failure_jump at the start of the current alt
-                        let alt_start = begalt_offset;
-                        // We need to insert 3 bytes at alt_start
-                        buf.splice_bytecode(alt_start, &[RegexOp::OnFailureJump as u8, 0, 0]);
-                        // The failure jump target is right after the jump we just emitted
-                        let target = (bpos!() - alt_start - 3) as i16;
-                        store_number(&mut buf.buffer, alt_start + 1, target);
-
-                        // Adjust jump_pos since we inserted 3 bytes
-                        fixup_alt_jump = Some(jump_pos + 3);
-
-                        begalt_offset = bpos!();
-                        laststart = None;
-                    }
-
-                    // \` — beginning of buffer
-                    b'`' => {
-                        // GNU regex-emacs.c deliberately makes postfix operators
-                        // following \` literal, matching its treatment of ^.
-                        laststart = None;
-                        laststart_is_group = false;
-                        pending_exact = None;
-                        emit_op!(RegexOp::BegBuf);
-                    }
-
-                    // \' — end of buffer
-                    b'\'' => {
-                        laststart = Some(bpos!());
-                        pending_exact = None;
-                        emit_op!(RegexOp::EndBuf);
-                    }
-
-                    // \= — at point
-                    b'=' => {
-                        laststart = Some(bpos!());
-                        pending_exact = None;
-                        emit_op!(RegexOp::AtDot);
-                    }
-
-                    // \b — word boundary
-                    b'b' => {
-                        laststart = Some(bpos!());
-                        pending_exact = None;
-                        buf.uses_syntax = true;
-                        buf.reads_table = true;
-                        emit_op!(RegexOp::WordBound);
-                    }
-
-                    // \B — not word boundary
-                    b'B' => {
-                        laststart = Some(bpos!());
-                        pending_exact = None;
-                        buf.uses_syntax = true;
-                        buf.reads_table = true;
-                        emit_op!(RegexOp::NotWordBound);
-                    }
-
-                    // \< — word beginning
-                    b'<' => {
-                        laststart = Some(bpos!());
-                        pending_exact = None;
-                        buf.uses_syntax = true;
-                        buf.reads_table = true;
-                        emit_op!(RegexOp::WordBeg);
-                    }
-
-                    // \> — word end
-                    b'>' => {
-                        laststart = Some(bpos!());
-                        pending_exact = None;
-                        buf.uses_syntax = true;
-                        buf.reads_table = true;
-                        emit_op!(RegexOp::WordEnd);
-                    }
-
-                    // \_ — symbol boundary
-                    b'_' => {
-                        if p >= plen {
-                            return Err(RegexCompileError {
-                                message: "Premature end of regular expression".to_string(),
-                            });
-                        }
-                        let c3 = pattern_bytes[p];
-                        p += 1;
-                        match c3 {
-                            b'<' => {
-                                laststart = Some(bpos!());
-                                pending_exact = None;
-                                buf.uses_syntax = true;
-                        buf.reads_table = true;
-                                emit_op!(RegexOp::SymBeg);
-                            }
-                            b'>' => {
-                                laststart = Some(bpos!());
-                                pending_exact = None;
-                                buf.uses_syntax = true;
-                        buf.reads_table = true;
-                                emit_op!(RegexOp::SymEnd);
-                            }
-                            _ => {
-                                return Err(RegexCompileError {
-                                    message: "Invalid regular expression".to_string(),
-                                });
-                            }
-                        }
-                    }
-
-                    // \w — word constituent (syntax-table aware)
-                    b'w' => {
-                        laststart = Some(bpos!());
-                        pending_exact = None;
-                        buf.uses_syntax = true;
-                        buf.reads_table = true;
-                        emit_op!(RegexOp::SyntaxSpec);
-                        emit!(u8::from(SyntaxClass::Word));
-                    }
-
-                    // \W — not word constituent
-                    b'W' => {
-                        laststart = Some(bpos!());
-                        pending_exact = None;
-                        buf.uses_syntax = true;
-                        buf.reads_table = true;
-                        emit_op!(RegexOp::NotSyntaxSpec);
-                        emit!(u8::from(SyntaxClass::Word));
-                    }
-
-                    // \sC — syntax class C
-                    b's' => {
-                        if p >= plen {
-                            return Err(RegexCompileError {
-                                message: "Premature end of regular expression".to_string(),
-                            });
-                        }
-                        let sc = syntax_spec_code(pattern_bytes[p]);
-                        p += 1;
-                        laststart = Some(bpos!());
-                        pending_exact = None;
-                        buf.uses_syntax = true;
-                        buf.reads_table = true;
-                        emit_op!(RegexOp::SyntaxSpec);
-                        emit!(sc);
-                    }
-
-                    // \SC — not syntax class C
-                    b'S' => {
-                        if p >= plen {
-                            return Err(RegexCompileError {
-                                message: "Premature end of regular expression".to_string(),
-                            });
-                        }
-                        let sc = syntax_spec_code(pattern_bytes[p]);
-                        p += 1;
-                        laststart = Some(bpos!());
-                        pending_exact = None;
-                        buf.uses_syntax = true;
-                        buf.reads_table = true;
-                        emit_op!(RegexOp::NotSyntaxSpec);
-                        emit!(sc);
-                    }
-
-                    // \cC — category C
-                    b'c' => {
-                        if p >= plen {
-                            return Err(RegexCompileError {
-                                message: "\\c requires category character".to_string(),
-                            });
-                        }
-                        let cat = pattern_bytes[p];
-                        p += 1;
-                        laststart = Some(bpos!());
-                        pending_exact = None;
-                        buf.uses_categories = true;
-                        emit_op!(RegexOp::CategorySpec);
-                        emit!(cat);
-                    }
-
-                    // \CC — not category C
-                    b'C' => {
-                        if p >= plen {
-                            return Err(RegexCompileError {
-                                message: "\\C requires category character".to_string(),
-                            });
-                        }
-                        let cat = pattern_bytes[p];
-                        p += 1;
-                        laststart = Some(bpos!());
-                        pending_exact = None;
-                        buf.uses_categories = true;
-                        emit_op!(RegexOp::NotCategorySpec);
-                        emit!(cat);
-                    }
-
-                    // \1-\9 — backreference
-                    b'1'..=b'9' => {
-                        let group = (c2 - b'0') as usize;
-                        if group > buf.re_nsub
-                            || compile_stack
-                                .iter()
-                                .any(|entry| entry.assigned_group == Some(group))
-                        {
-                            return Err(RegexCompileError {
-                                message: "Invalid back reference".to_string(),
-                            });
-                        }
-                        laststart = Some(bpos!());
-                        pending_exact = None;
-                        emit_op!(RegexOp::Duplicate);
-                        emit!(group as u8);
-                    }
-
-                    // \{ — interval \{n,m\}
-                    b'{' => {
-                        // Parse interval
-                        let interval_start = p;
-                        let (min_count, max_count) = parse_interval(pattern_bytes, &mut p)?;
-
-                        let Some(mut last) = laststart else {
-                            // GNU regex-emacs.c:2427 `unfetch_interval`: a
-                            // syntactically valid interval without a preceding
-                            // atom is literal text beginning with `{`.
-                            p = interval_start;
-                            goto_normal_char(
-                                b'{' as u32,
-                                &mut buf,
-                                &mut pending_exact,
-                                &mut laststart,
-                                &mut laststart_is_group,
-                            );
-                            continue;
-                        };
-                        if !laststart_is_group {
-                            last = split_trailing_exactn_atom_if_needed(&mut buf, last);
-                        }
-
-                        compile_interval(min_count, max_count, last, &mut buf)?;
-                        laststart = Some(last);
-                        laststart_is_group = false;
-                        pending_exact = None;
-                    }
-
-                    // Other escaped characters — treat as literal
-                    _ => {
-                        if buf.multibyte && c2 >= 0x80 {
-                            let char_start = p - 1;
-                            let (code, len) = decode_pattern_char(pattern_bytes, char_start, true)
-                                .unwrap_or((c2 as u32, 1));
-                            p = char_start + len;
-                            goto_normal_char(
-                                code,
-                                &mut buf,
-                                &mut pending_exact,
-                                &mut laststart,
-                                &mut laststart_is_group,
-                            );
-                        } else {
-                            goto_normal_char(
-                                c2 as u32,
-                                &mut buf,
-                                &mut pending_exact,
-                                &mut laststart,
-                                &mut laststart_is_group,
-                            );
-                        }
-                    }
-                }
-            }
-
-            // ----------------------------------------------------------
-            // Normal character — add to exactn
-            // ----------------------------------------------------------
-            _ => {
-                if buf.multibyte && c >= 0x80 {
-                    let char_start = p - 1;
-                    let (code, len) = decode_pattern_char(pattern_bytes, char_start, true)
-                        .unwrap_or((c as u32, 1));
-                    p = char_start + len;
-                    goto_normal_char(
-                        code,
-                        &mut buf,
-                        &mut pending_exact,
-                        &mut laststart,
-                        &mut laststart_is_group,
-                    );
-                } else {
-                    goto_normal_char(
-                        c as u32,
-                        &mut buf,
-                        &mut pending_exact,
-                        &mut laststart,
-                        &mut laststart_is_group,
-                    );
-                }
-            }
-        }
-    }
-
-    // Check for unmatched \(
-    if !compile_stack.is_empty() {
-        return Err(RegexCompileError {
-            message: "Unmatched ( or \\(".to_string(),
-        });
-    }
-
-    // Handle final alternation fixup
-    if let Some(fixup) = fixup_alt_jump {
-        let target = bpos!() as i16 - fixup as i16 - 2;
-        store_number(&mut buf.buffer, fixup, target);
-    }
-
-    // Emit final succeed — but only for non-POSIX patterns.
-    //
-    // GNU regex-emacs.c:2683-2686:
-    //
-    //     /* If we don't want backtracking, force success
-    //        the first time we reach the end of the compiled pattern.  */
-    //     if (!posix_backtracking)
-    //       BUF_PUSH (succeed);
-    //
-    // When `posix_backtracking` is true the matcher must see the
-    // natural "fell off the end of the bytecode" path so the POSIX
-    // longest-match logic at regex-emacs.c:4272-4344 can run. Emitting
-    // `succeed` unconditionally (as an earlier version of this file
-    // did) made every pattern jump to `succeed_label`, bypassing the
-    // longest-match code entirely.
-    if !posix {
-        emit_op!(RegexOp::Succeed);
+    // Jumps to the old end now land on the terminal opcode. A POSIX
+    // pattern keeps exploring alternatives for a longer match.
+    buf.buffer.push(if posix {
+        RegexOp::PosixEnd
     } else {
-        // Exit jumps fixed up above target the old buffer end, which is
-        // exactly where this terminal op now sits — no target can point
-        // past it (the sealed matcher's no-end-check proof relies on
-        // every pattern ending in Succeed or PosixEnd).
-        emit_op!(RegexOp::PosixEnd);
-    }
+        RegexOp::Succeed
+    } as u8);
 
     // Resolve on_failure_jump_smart loops (GNU does this lazily at first
     // execution; our bytecode is immutable and shared after this point).
@@ -824,9 +188,337 @@ pub fn regex_compile_lisp_with_translation(
     Ok(buf)
 }
 
-// ---------------------------------------------------------------------------
-// Compiler Helpers
-// ---------------------------------------------------------------------------
+/// GNU's `begalt` and `fixup_alt_jump`, both opcode positions.
+#[derive(Default)]
+struct Alternative {
+    start: usize,
+    exit: Option<usize>,
+}
+
+/// Opening a group suspends the enclosing alternative. A shy group has
+/// no register but still supplies an atom for postfix operators.
+struct OpenGroup {
+    outer: Alternative,
+    number: Option<usize>,
+    start: usize,
+}
+
+/// The atom available for a postfix. A literal run can grow. A closed
+/// group, even one containing just an Exactn, must be repeated whole.
+enum Atom {
+    Literal(usize),
+    Group(usize),
+    Other(usize),
+}
+
+struct Compiler<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    buf: &'a mut CompiledPattern,
+    stack: Vec<OpenGroup>,
+    alternative: Alternative,
+    last: Option<Atom>,
+}
+
+impl Compiler<'_> {
+    fn compile(&mut self) -> Result<(), RegexCompileError> {
+        while let Some(&c) = self.bytes.get(self.pos) {
+            self.pos += 1;
+            match c {
+                b'^' if self.pos == 1 || at_begline_loc_p(self.bytes, self.pos) => {
+                    self.anchor(RegexOp::BegLine);
+                }
+                b'$' if self.pos == self.bytes.len() || at_endline_loc_p(self.bytes, self.pos) => {
+                    self.emit(RegexOp::EndLine);
+                }
+                b'.' => self.emit(RegexOp::AnyChar),
+                b'*' | b'+' | b'?' if self.last.is_some() => self.repeat(c)?,
+                b'[' => {
+                    self.last = Some(Atom::Other(self.buf.buffer.len()));
+                    compile_charset(self.bytes, &mut self.pos, self.buf)?;
+                }
+                b'\\' => self.escape()?,
+                _ => self.literal(c),
+            }
+        }
+        if !self.stack.is_empty() {
+            return Err(RegexCompileError::new("Unmatched ( or \\("));
+        }
+        self.fix_exit()
+    }
+
+    fn take(&mut self, message: &str) -> Result<u8, RegexCompileError> {
+        let &byte = self
+            .bytes
+            .get(self.pos)
+            .ok_or_else(|| RegexCompileError::new(message))?;
+        self.pos += 1;
+        Ok(byte)
+    }
+
+    fn emit(&mut self, op: RegexOp) {
+        self.last = Some(Atom::Other(self.buf.buffer.len()));
+        self.buf.buffer.push(op as u8);
+    }
+
+    // GNU gives ^ and \` no preceding atom. A following postfix is literal.
+    fn anchor(&mut self, op: RegexOp) {
+        self.last = None;
+        self.buf.buffer.push(op as u8);
+    }
+
+    fn escape(&mut self) -> Result<(), RegexCompileError> {
+        let c = self.take("Trailing backslash")?;
+        match c {
+            b'(' => self.open_group()?,
+            b')' => self.close_group()?,
+            b'|' => self.alternate()?,
+            b'`' => self.anchor(RegexOp::BegBuf),
+            b'\'' => self.emit(RegexOp::EndBuf),
+            b'=' => self.emit(RegexOp::AtDot),
+            b'b' | b'B' | b'<' | b'>' | b'_' | b'w' | b'W' | b's' | b'S' => self.syntax(c)?,
+            b'c' | b'C' => {
+                let (op, error) = if c == b'c' {
+                    (RegexOp::CategorySpec, "\\c requires category character")
+                } else {
+                    (RegexOp::NotCategorySpec, "\\C requires category character")
+                };
+                let category = self.take(error)?;
+                self.buf.uses_categories = true;
+                self.emit(op);
+                self.buf.buffer.push(category);
+            }
+            b'1'..=b'9' => {
+                let group = c - b'0';
+                if usize::from(group) > self.buf.re_nsub || self.is_open(usize::from(group)) {
+                    return Err(RegexCompileError::new("Invalid back reference"));
+                }
+                self.emit(RegexOp::Duplicate);
+                self.buf.buffer.push(group);
+            }
+            b'{' => self.interval()?,
+            _ => self.literal(c),
+        }
+        Ok(())
+    }
+
+    fn syntax(&mut self, c: u8) -> Result<(), RegexCompileError> {
+        const PREMATURE: &str = "Premature end of regular expression";
+        self.buf.note_syntax();
+        match c {
+            b'b' => self.emit(RegexOp::WordBound),
+            b'B' => self.emit(RegexOp::NotWordBound),
+            b'<' => self.emit(RegexOp::WordBeg),
+            b'>' => self.emit(RegexOp::WordEnd),
+            b'_' => match self.take(PREMATURE)? {
+                b'<' => self.emit(RegexOp::SymBeg),
+                b'>' => self.emit(RegexOp::SymEnd),
+                _ => return Err(RegexCompileError::invalid()),
+            },
+            b'w' | b'W' | b's' | b'S' => {
+                let class = if matches!(c, b'w' | b'W') {
+                    u8::from(SyntaxClass::Word)
+                } else {
+                    syntax_spec_code(self.take(PREMATURE)?)
+                };
+                self.emit(if c.is_ascii_lowercase() {
+                    RegexOp::SyntaxSpec
+                } else {
+                    RegexOp::NotSyntaxSpec
+                });
+                self.buf.buffer.push(class);
+            }
+            _ => unreachable!("syntax escape"),
+        }
+        Ok(())
+    }
+
+    fn is_open(&self, n: usize) -> bool {
+        self.stack.iter().any(|entry| entry.number == Some(n))
+    }
+
+    fn group_number(&mut self) -> Result<Option<usize>, RegexCompileError> {
+        if self.bytes.get(self.pos) != Some(&b'?') {
+            // Auto-numbering continues after the highest explicit group.
+            return Ok(Some(self.buf.re_nsub + 1));
+        }
+        self.pos += 1;
+        if self.bytes.get(self.pos) == Some(&b':') {
+            self.pos += 1;
+            return Ok(None);
+        }
+        if self.bytes.get(self.pos) == Some(&b'0') {
+            return Err(RegexCompileError::invalid());
+        }
+        // GNU regnum_t is signed int. Detect overflow as its digit is read.
+        let mut n = 0i32;
+        while let Some(&digit @ b'0'..=b'9') = self.bytes.get(self.pos) {
+            self.pos += 1;
+            n = n
+                .checked_mul(10)
+                .and_then(|v| v.checked_add(i32::from(digit - b'0')))
+                .ok_or_else(RegexCompileError::too_big)?;
+        }
+        let number = usize::try_from(n).map_err(|_| RegexCompileError::too_big())?;
+        if number == 0
+            || self.bytes.get(self.pos) != Some(&b':')
+            || (number <= self.buf.re_nsub && self.is_open(number))
+        {
+            return Err(RegexCompileError::invalid());
+        }
+        self.pos += 1;
+        Ok(Some(number))
+    }
+
+    fn open_group(&mut self) -> Result<(), RegexCompileError> {
+        let number = self.group_number()?;
+        self.stack.push(OpenGroup {
+            outer: std::mem::take(&mut self.alternative),
+            number,
+            start: self.buf.buffer.len(),
+        });
+        if let Some(n) = number {
+            self.buf.re_nsub = self.buf.re_nsub.max(n);
+            self.capture(RegexOp::StartMemory, n);
+        }
+        self.alternative.start = self.buf.buffer.len();
+        self.last = None;
+        Ok(())
+    }
+
+    fn close_group(&mut self) -> Result<(), RegexCompileError> {
+        let group = self
+            .stack
+            .pop()
+            .ok_or_else(|| RegexCompileError::new("Unmatched ) or \\)"))?;
+        self.fix_exit()?;
+        if let Some(n) = group.number {
+            self.capture(RegexOp::StopMemory, n);
+        }
+        self.alternative = group.outer;
+        self.last = Some(Atom::Group(group.start));
+        Ok(())
+    }
+
+    // GNU MAX_REGNUM: groups beyond 255 count but have no capture opcodes.
+    fn capture(&mut self, op: RegexOp, group: usize) {
+        if let Ok(number) = u8::try_from(group) {
+            self.buf.buffer.extend_from_slice(&[op as u8, number]);
+        }
+    }
+
+    fn fix_exit(&mut self) -> Result<(), RegexCompileError> {
+        if let Some(at) = self.alternative.exit.take() {
+            let end = self.buf.buffer.len();
+            emit::store_jump_at(&mut self.buf.buffer, at, RegexOp::Jump, end)?;
+        }
+        Ok(())
+    }
+
+    fn alternate(&mut self) -> Result<(), RegexCompileError> {
+        // Failure tries the next arm. Chain the previous arm's exit to
+        // this arm's exit, as in GNU's FIXUP_ALT_JUMP.
+        let next = self.buf.buffer.len() + 6;
+        emit::insert_jump(
+            self.buf,
+            self.alternative.start,
+            RegexOp::OnFailureJump,
+            next,
+        )?;
+        self.fix_exit()?;
+        self.alternative.exit = Some(self.buf.buffer.len());
+        self.buf
+            .buffer
+            .extend_from_slice(&[RegexOp::Jump as u8, 0, 0]);
+        self.alternative.start = next;
+        self.last = None;
+        Ok(())
+    }
+
+    fn postfix_start(&mut self) -> Option<usize> {
+        Some(match self.last.take()? {
+            Atom::Group(start) => start,
+            Atom::Literal(start) | Atom::Other(start) => {
+                split_trailing_exactn_atom_if_needed(self.buf, start)
+            }
+        })
+    }
+
+    fn repeat(&mut self, first: u8) -> Result<(), RegexCompileError> {
+        let Some(start) = self.postfix_start() else {
+            return Ok(());
+        };
+        // GNU collapses adjacent operators, with any trailing ? marking
+        // the resulting quantifier non-greedy. Intervals stay separate.
+        let mut zero = first != b'+';
+        let mut many = first != b'?';
+        let mut greedy = true;
+        while let Some(&c @ (b'*' | b'+' | b'?')) = self.bytes.get(self.pos) {
+            self.pos += 1;
+            if c == b'?' {
+                greedy = false;
+            } else {
+                zero |= c == b'*';
+                many = true;
+            }
+        }
+        let op = match (zero, many) {
+            (true, true) => b'*',
+            (true, false) => b'?',
+            (false, _) => b'+',
+        };
+        compile_repetition(op, greedy, start, self.buf)
+    }
+
+    fn interval(&mut self) -> Result<(), RegexCompileError> {
+        let after_brace = self.pos;
+        let (min, max) = parse_interval(self.bytes, &mut self.pos)?;
+        let Some(start) = self.postfix_start() else {
+            // GNU unfetch_interval: validate first, then treat the opening
+            // brace as literal if there was no preceding atom.
+            self.pos = after_brace;
+            self.literal(b'{');
+            return Ok(());
+        };
+        compile_interval(min, max, start, self.buf)?;
+        self.last = Some(Atom::Other(start));
+        Ok(())
+    }
+
+    fn literal(&mut self, first: u8) {
+        let mut encoded = [0; emacs_char::MAX_MULTIBYTE_LENGTH];
+        let count = if self.buf.multibyte() {
+            let (c, len) = emacs_char::string_char(&self.bytes[self.pos - 1..]);
+            self.pos += len - 1;
+            let translated = self
+                .buf
+                .translate
+                .as_ref()
+                .map_or(c, |table| table.translate(c));
+            emacs_char::encode_char(translated, &mut encoded)
+        } else {
+            // Unibyte high bytes name opaque raw bytes. Only ASCII is folded.
+            encoded[0] = if first.is_ascii()
+                && let Some(table) = self.buf.translate.as_ref()
+            {
+                regex_char_to_unibyte(table.translate(u32::from(first))).unwrap_or(first)
+            } else {
+                first
+            };
+            1
+        };
+        let code = &mut self.buf.buffer;
+        if let Some(Atom::Literal(at)) = self.last
+            && let Some(total) = code[at + 1].checked_add(count)
+        {
+            code[at + 1] = total;
+        } else {
+            self.last = Some(Atom::Literal(code.len()));
+            code.extend_from_slice(&[RegexOp::Exactn as u8, count]);
+        }
+        code.extend_from_slice(&encoded[..usize::from(count)]);
+    }
+}
 
 /// GNU `regex-emacs.c:2765` context check for `^`.
 ///
@@ -871,91 +563,5 @@ fn at_endline_loc_p(pattern: &[u8], p: usize) -> bool {
 }
 
 fn syntax_spec_code(c: u8) -> u8 {
-    SyntaxClass::from_syntax_spec_byte(c)
-        .map(u8::from)
-        .unwrap_or(0o377)
-}
-
-/// Emit a literal character as part of an `exactn` sequence.
-///
-/// GNU `regex-emacs.c` applies `RE_TRANSLATE (translate, c)` before
-/// buffering the char, so a pattern like `"C"` compiled with
-/// case-fold on is stored in the bytecode as `'c'`. At match time the
-/// buffer char is also `tr()`-translated, so both sides are
-/// case-folded to the canonical (lowercase) form. Without the
-/// translate-on-compile step here, the pattern byte stays as `'C'`
-/// while the matched text byte becomes `'c'` and they fail to compare
-/// equal.
-fn goto_normal_char(
-    c: u32,
-    buf: &mut CompiledPattern,
-    pending_exact: &mut Option<usize>,
-    laststart: &mut Option<usize>,
-    laststart_is_group: &mut bool,
-) {
-    let c = if buf.multibyte {
-        buf.translate.as_ref().map_or(c, |table| table.translate(c))
-    } else {
-        // GNU `regex-emacs.c:normal_char` promotes a unibyte pattern byte
-        // before consulting the case table.  High bytes become byte8
-        // characters and deliberately bypass translation; otherwise values
-        // such as 0xDB are folded as Latin-1 letters even though they denote
-        // opaque raw bytes in the regexp.
-        let mut byte = c as u8;
-        let promoted = regex_unibyte_to_char(byte);
-        if !emacs_char::char_byte8_p(promoted)
-            && let Some(table) = buf.translate.as_ref()
-        {
-            let translated = table.translate(promoted);
-            if promoted != translated
-                && let Some(translated_byte) = regex_char_to_unibyte(translated)
-            {
-                byte = translated_byte;
-            }
-        }
-        byte as u32
-    };
-
-    let mut encoded = [0u8; emacs_char::MAX_MULTIBYTE_LENGTH];
-    let encoded_len = if buf.multibyte {
-        emacs_char::char_string(c, &mut encoded)
-    } else {
-        encoded[0] = c as u8;
-        1
-    };
-
-    // If we have a pending exactn and it hasn't reached max length (255),
-    // just append to it
-    if let Some(exact_pos) = *pending_exact {
-        let count = buf.buffer[exact_pos] as usize;
-        if count + encoded_len <= 255 {
-            buf.buffer[exact_pos] += encoded_len as u8;
-            buf.buffer.extend_from_slice(&encoded[..encoded_len]);
-            *laststart_is_group = false;
-            return;
-        }
-    }
-
-    // Start a new exactn
-    *laststart = Some(buf.buffer.len());
-    *laststart_is_group = false;
-    buf.buffer.push(RegexOp::Exactn as u8);
-    *pending_exact = Some(buf.buffer.len());
-    buf.buffer.push(encoded_len as u8);
-    buf.buffer.extend_from_slice(&encoded[..encoded_len]);
-}
-
-/// Decode one Emacs character from a pattern byte slice starting at `pos`.
-///
-/// Multibyte patterns use Emacs internal encoding; unibyte patterns map each
-/// byte to a single character code directly.
-fn decode_pattern_char(bytes: &[u8], pos: usize, multibyte: bool) -> Option<(u32, usize)> {
-    if pos >= bytes.len() {
-        return None;
-    }
-    if multibyte {
-        Some(emacs_char::string_char(&bytes[pos..]))
-    } else {
-        Some((bytes[pos] as u32, 1))
-    }
+    SyntaxClass::from_syntax_spec_byte(c).map_or(0o377, u8::from)
 }

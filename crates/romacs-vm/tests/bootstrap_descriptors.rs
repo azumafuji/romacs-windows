@@ -152,7 +152,7 @@ fn restore_state_needs_pcase_dolist_in_the_bare_prelude() {
     // `.map(|_| ())` ends the result's borrow of `vm` (master's heap boundary:
     // a returned value borrows the VM) before the next request.
     let defined = vm.eval_source(&format!("(defun buffer-local-restore-state{definition}")).map(|_| ());
-    let called = defined.and_then(|_| vm.eval_source("(defvar restore-a 5) (defvar restore-b 6)
+    let called = defined.and_then(|()| vm.eval_source("(defvar restore-a 5) (defvar restore-b 6)
         (defvar restore-kills nil)
         (defun kill-local-variable (symbol) (setq restore-kills (cons symbol restore-kills)))
         (buffer-local-restore-state '((restore-a t . tail) atom (restore-b t 9 extra)))
@@ -250,8 +250,8 @@ fn subr_cold_frontier_is_pinned() {
         .filter(|s| s["file"] == subr.as_ref() && s["status"] == "ok")
         .count();
     let failure = match &outcome {
-        Ok(_) => "subr.el LOADED COMPLETELY".to_owned(),
-        Err(e) => e.to_string(),
+        Ok(()) => "subr.el LOADED COMPLETELY",
+        Err(error) => error.as_str(),
     };
     eprintln!("subr frontier measured: completed={completed}, total={}, failure={failure}", report["completed_forms"]);
     assert_eq!(completed, 526, "subr frontier moved; re-measure, do not edit blindly: {failure}");

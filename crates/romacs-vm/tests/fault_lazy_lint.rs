@@ -1,16 +1,11 @@
-//! The lazy Fault lint. A `Fault` has drop glue (`Error(String)`), so an
-//! argument that builds one eagerly, `.ok_or(Fault::Wrong(..))`, builds it and
-//! calls its destructor on every success as well. The lazy form,
-//! `.ok_or_else(|| Fault::Wrong(..))`, builds it on failure only.
+//! A primitive `Fault` and a `HashFault` can own a string. Constructing either
+//! in an eager default can run drop glue on the success path. Build the
+//! error only on failure, as in `.ok_or_else(|| Fault::Wrong(..))`.
 //!
-//! This test refuses the eager form anywhere in romacs-vm's sources: a call of
-//! `.ok_or(`, `.unwrap_or(` or `.map_or(` (a default) or of `.unwrap_or(Err(`,
-//! `.map_or(Err(` or `.or(Err(` whose argument starts with a path ending in
-//! `Fault::` (`Fault::`, `prim::Fault::`, `crate::prim::Fault::`, any other). It reads code only: comments and the
-//! contents of string and char literals are removed, and whitespace does not
-//! separate a spelling. There is no exemption. Clippy's
-//! `unnecessary_lazy_evaluations` asks for the opposite form; lib.rs declares
-//! why it is expected.
+//! Check eager defaults and `Err` arguments whose paths end in `Fault::` or
+//! `HashFault::`, including qualified paths. Ignore whitespace, comments
+//! and the contents of string and char literals. See `lib.rs` for the
+//! expectation on Clippy's `unnecessary_lazy_evaluations` lint.
 #[path = "support/source_files.rs"]
 mod source_files;
 use std::path::Path;
@@ -99,7 +94,9 @@ fn eager_lines(src: &str) -> Vec<usize> {
                 last = Some(&text[start..j]);
                 j += 2;
             }
-            if last == Some(b"Fault".as_slice()) { lines.push(src[..code[k].1].matches('\n').count() + 1); }
+            if matches!(last, Some(b"Fault" | b"HashFault")) {
+                lines.push(src[..code[k].1].matches('\n').count() + 1);
+            }
         }
     }
     lines.sort_unstable();
@@ -145,6 +142,8 @@ fn planted<'a>(x: Option<u8>, r: Option<Result<u8, Fault>>, v: Value, s: &'a str
     let s = ".ok_or(Fault::Wrong";
     let t = r#"x.ok_or(Fault::EndOfFile)"#;
     let u = cr#"quote " .ok_or(Fault::EndOfFile)"#;
+    x.ok_or(HashFault::Wrong("integerp", v));  // eager
+    x.ok_or_else(|| crate::hash::HashFault::Wrong("integerp", v));
     x.ok_or(SlotFault::OutOfRange);
     x.ok_or(Faults::Wrong);
     x.ok_or("invalid index");
@@ -152,6 +151,6 @@ fn planted<'a>(x: Option<u8>, r: Option<Result<u8, Fault>>, v: Value, s: &'a str
 }
 "##;
     let expected: Vec<usize> = PLANTED.lines().enumerate().filter(|(_, l)| l.ends_with("// eager")).map(|(n, _)| n + 1).collect();
-    assert_eq!(expected.len(), 11);
+    assert_eq!(expected.len(), 12);
     assert_eq!(eager_lines(PLANTED), expected);
 }

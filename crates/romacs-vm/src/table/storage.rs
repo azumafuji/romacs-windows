@@ -5,9 +5,10 @@
 //! whole, or changes their number or address, goes through `Deref` or the
 //! `Vec` methods this type forwards.
 use std::ops::{Deref, DerefMut, Index, IndexMut};
+use std::slice::SliceIndex;
 
 /// A table's elements.
-#[derive(romacs_snapshot::Snapshot)]
+#[derive(romacs_snapshot::Snapshot, Clone)]
 pub(crate) struct Storage<T> {
     vec: Vec<T>,
 }
@@ -26,24 +27,19 @@ impl<T> From<Vec<T>> for Storage<T> {
 
 impl<T> Storage<T> {
     /// How many elements there are.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn len(&self) -> usize {
         self.vec.len()
     }
-    #[cfg(test)]
-    #[inline(always)]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.len() == 0
+    /// One element or a range of them.
+    #[inline]
+    pub(crate) fn at<I: SliceIndex<[T]>>(&self, i: I) -> &I::Output {
+        &self.deref()[i]
     }
-    /// Element I.
-    #[inline(always)]
-    pub(crate) fn at(&self, i: usize) -> &T {
-        &self.vec[i]
-    }
-    /// Element I, to change.
-    #[inline(always)]
-    pub(crate) fn at_mut(&mut self, i: usize) -> &mut T {
-        &mut self.vec[i]
+    /// The same elements, to change.
+    #[inline]
+    pub(crate) fn at_mut<I: SliceIndex<[T]>>(&mut self, i: I) -> &mut I::Output {
+        &mut self.deref_mut()[i]
     }
     /// Element TARGET to change, beside element SOURCE to read: two
     /// different elements.
@@ -58,7 +54,7 @@ impl<T> Storage<T> {
         }
     }
     /// Element I, if there is one.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn get(&self, i: usize) -> Option<&T> {
         (i < self.len()).then(|| self.at(i))
     }
@@ -110,7 +106,7 @@ impl<T> Storage<T> {
 
 impl Storage<u8> {
     /// Set BITS in card byte I.
-    #[inline(always)]
+    #[inline]
     pub(crate) fn set(&mut self, i: usize, bits: u8) {
         *self.at_mut(i) |= bits;
     }
@@ -122,25 +118,18 @@ impl<T: Clone> Storage<T> {
     }
 }
 
-impl<T> Index<usize> for Storage<T> {
-    type Output = T;
-    #[inline(always)]
-    fn index(&self, i: usize) -> &T {
+impl<T, I: SliceIndex<[T]>> Index<I> for Storage<T> {
+    type Output = I::Output;
+    #[inline]
+    fn index(&self, i: I) -> &Self::Output {
         self.at(i)
     }
 }
 
-impl<T> IndexMut<usize> for Storage<T> {
-    #[inline(always)]
-    fn index_mut(&mut self, i: usize) -> &mut T {
+impl<T, I: SliceIndex<[T]>> IndexMut<I> for Storage<T> {
+    #[inline]
+    fn index_mut(&mut self, i: I) -> &mut Self::Output {
         self.at_mut(i)
-    }
-}
-
-/// A copy of the elements, the table's own.
-impl<T: Clone> Clone for Storage<T> {
-    fn clone(&self) -> Self {
-        Self::from(self.as_slice().to_vec())
     }
 }
 
@@ -156,40 +145,17 @@ impl<T: PartialEq, const N: usize> PartialEq<[T; N]> for Storage<T> {
     }
 }
 
-/// A range of the elements, as a slice.
-macro_rules! range_index {
-    ($($range:ty),*) => {
-        $(
-            impl<T> Index<$range> for Storage<T> {
-                type Output = [T];
-                #[inline(always)]
-                fn index(&self, range: $range) -> &[T] {
-                    &(**self)[range]
-                }
-            }
-            impl<T> IndexMut<$range> for Storage<T> {
-                #[inline(always)]
-                fn index_mut(&mut self, range: $range) -> &mut [T] {
-                    &mut (**self)[range]
-                }
-            }
-        )*
-    };
-}
-range_index!(std::ops::Range<usize>, std::ops::RangeFrom<usize>, std::ops::RangeTo<usize>, std::ops::RangeFull,
-    std::ops::RangeInclusive<usize>, std::ops::RangeToInclusive<usize>);
-
 /// The elements whole.
 impl<T> Deref for Storage<T> {
     type Target = [T];
-    #[inline(always)]
+    #[inline]
     fn deref(&self) -> &[T] {
         &self.vec
     }
 }
 
 impl<T> DerefMut for Storage<T> {
-    #[inline(always)]
+    #[inline]
     fn deref_mut(&mut self) -> &mut [T] {
         &mut self.vec
     }

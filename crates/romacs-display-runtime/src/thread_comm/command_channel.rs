@@ -20,7 +20,9 @@ use crossbeam_channel::{RecvError, RecvTimeoutError};
 #[cfg(test)]
 use std::time::{Duration, Instant};
 use std::collections::VecDeque;
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex};
+#[cfg(test)]
+use std::sync::Weak;
 
 struct Pending {
     queue: VecDeque<RenderCommand>,
@@ -32,28 +34,19 @@ struct Shared {
     space: Condvar,
     capacity: usize,
 }
-/// What every sender holds, so the receiver sees the last one go through
-/// its `Weak`. Tests also wait on it; production polls the queue.
-#[cfg(test)]
-type Wake = Sender<()>;
-#[cfg(not(test))]
-type Wake = ();
 
-#[cfg(test)]
-fn notify(wake: &Wake) {
-    let _ = wake.try_send(());
-}
-#[cfg(not(test))]
-const fn notify(_: &Wake) {}
-
+/// Only the receiver and each live sender own Shared. Tests also wait on
+/// a notification channel, while production polls the queue.
 #[derive(Clone)]
 pub(crate) struct CommandSender {
     shared: Arc<Shared>,
-    wake: Arc<Wake>,
+    #[cfg(test)]
+    wake: Arc<Sender<()>>,
 }
 pub(crate) struct CommandReceiver {
     shared: Arc<Shared>,
-    wake: Weak<Wake>,
+    #[cfg(test)]
+    wake: Weak<Sender<()>>,
     #[cfg(test)]
     available: Receiver<()>,
 }
@@ -72,16 +65,17 @@ pub(crate) fn command_channel(capacity: usize) -> (CommandSender, CommandReceive
     });
     #[cfg(test)]
     let (wake, available) = bounded(1);
-    #[cfg(not(test))]
-    let wake = ();
+    #[cfg(test)]
     let wake = Arc::new(wake);
     (
         CommandSender {
             shared: shared.clone(),
+            #[cfg(test)]
             wake: wake.clone(),
         },
         CommandReceiver {
             shared,
+            #[cfg(test)]
             wake: Arc::downgrade(&wake),
             #[cfg(test)]
             available,
@@ -141,7 +135,8 @@ impl CommandSender {
             coalesce_exempt(&mut pending.queue);
         }
         // Publish and notify under the same lock.
-        notify(&self.wake);
+        #[cfg(test)]
+        let _ = self.wake.try_send(());
         Ok(replaced)
     }
     pub fn send(&self, mut command: RenderCommand) -> Result<(), SendError<RenderCommand>> {
@@ -265,17 +260,19 @@ impl CommandReceiver {
     ) -> Result<RenderCommand, TryRecvError> {
         let mut pending = self.shared.pending.lock().unwrap();
         if std::mem::take(&mut pending.shutdown) {
+            #[cfg(test)]
             self.rearm(&pending);
             return Ok(RenderCommand::Lifecycle(LifecycleCommand::Shutdown));
         }
         if let Some(index) = select(&pending.queue) {
             let command = pending.queue.remove(index).unwrap();
             self.shared.space.notify_all();
+            #[cfg(test)]
             self.rearm(&pending);
             return Ok(command);
         }
         // Unserviceable startup work still belongs to this stream.
-        if pending.queue.is_empty() && self.wake.strong_count() == 0 {
+        if pending.queue.is_empty() && Arc::strong_count(&self.shared) == 1 {
             Err(TryRecvError::Disconnected)
         } else {
             Err(TryRecvError::Empty)
@@ -284,16 +281,18 @@ impl CommandReceiver {
     pub fn try_recv(&self) -> Result<RenderCommand, TryRecvError> {
         self.take(|queue| (!queue.is_empty()).then_some(0))
     }
+    #[cfg(test)]
     fn rearm(&self, pending: &Pending) {
         if (!pending.queue.is_empty() || pending.shutdown)
             && let Some(wake) = self.wake.upgrade()
         {
-            notify(&wake);
+            let _ = wake.try_send(());
         }
     }
     pub(crate) fn take_shutdown(&self) -> bool {
         let mut pending = self.shared.pending.lock().unwrap();
         let shutdown = std::mem::take(&mut pending.shutdown);
+        #[cfg(test)]
         if shutdown {
             self.rearm(&pending);
         }

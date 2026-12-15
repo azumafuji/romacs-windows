@@ -4,6 +4,7 @@
 //! renderer loss published there at once (review MUST 9).
 
 use std::time::{Duration, Instant};
+use romacs_display_protocol::px;
 
 use romacs_display_protocol::model::{ModelChange, ModelEvent, ModelMeshSpec, ModelView};
 use romacs_renderer_wgpu::model::store::{GlyphHit, ModelGpuHost, ModelStatus};
@@ -22,15 +23,12 @@ pub(super) struct FakeHost {
 impl ModelGpuHost for FakeHost {
     fn model_upload(
         &mut self,
-        _id: u32,
+        id: u32,
         _scene: &ModelScene,
         logical: (u32, u32),
         scale: f32,
     ) -> Result<(u32, u32), String> {
-        Ok((
-            (logical.0 as f32 * scale) as u32,
-            (logical.1 as f32 * scale) as u32,
-        ))
+        self.model_resize(id, logical, scale)
     }
     fn model_resize(
         &mut self,
@@ -38,10 +36,8 @@ impl ModelGpuHost for FakeHost {
         logical: (u32, u32),
         scale: f32,
     ) -> Result<(u32, u32), String> {
-        Ok((
-            (logical.0 as f32 * scale) as u32,
-            (logical.1 as f32 * scale) as u32,
-        ))
+        let scaled = |v| px::extent(px::of(v) * scale);
+        Ok((scaled(logical.0), scaled(logical.1)))
     }
     fn model_render(&mut self, _id: u32, draw: &ModelDraw) -> Result<(), String> {
         self.draws.push(draw.clone());
@@ -273,7 +269,7 @@ fn a_cursor_frame_after_a_model_change_shows_and_picks_the_new_camera() {
     app.models
         .release(A, Some(hit()), Instant::now(), &mut host);
     let pick = host.picks.last().expect("a click picks");
-    assert_eq!(pick.view.yaw, 30.0);
+    assert_eq!(pick.view.yaw.to_bits(), 30.0_f64.to_bits());
     assert_ne!(pick.view, before.view);
 }
 
@@ -306,14 +302,14 @@ fn sub_notch_touchpad_events_add_up_to_a_zoom_that_settles_after_the_quiet_perio
     // 20 px is 0.4 notch: alone it rounds to nothing.
     app.wheel_over_model(pad, MODEL, pixels(20.0), TouchPhase::Started, ms(0));
     app.wheel_over_model(pad, MODEL, pixels(20.0), TouchPhase::Moved, ms(10));
-    assert_eq!(zoom(&app), 1.0, "0.8 notch is not yet a notch");
+    assert_eq!(zoom(&app).to_bits(), 1.0_f64.to_bits(), "0.8 notch is not yet a notch");
     app.wheel_over_model(pad, MODEL, pixels(20.0), TouchPhase::Moved, ms(20));
     assert!((zoom(&app) - 1.1).abs() < 1e-9, "1.2 notches zoom once");
     let events = delivered(&emacs);
     assert!(!events.iter().any(|e| e.starts_with("View")), "{events:?}");
 
     app.models
-        .tick(ms(20) + WHEEL_QUIET - Duration::from_millis(1), None);
+        .tick(ms(19) + WHEEL_QUIET, None);
     app.flush_model_events();
     assert!(delivered(&emacs).is_empty(), "the burst is not quiet yet");
     app.models.tick(ms(20) + WHEEL_QUIET, None);

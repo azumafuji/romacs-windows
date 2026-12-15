@@ -1,6 +1,7 @@
 //! A frame window's render state: the presentation it shows, its
 //! compositor, and the input and overlay state drawn with it.
 
+use romacs_display_protocol::px;
 use std::sync::Arc;
 
 use crate::render_thread::cursor::CursorState;
@@ -23,7 +24,7 @@ pub(in crate::render_thread) fn newly_active_presentation(
 
 /// Frame-owned render, input, overlay, and transient visual state.
 pub(crate) struct GuiFrameRenderState {
-    /// The Emacs frame_id that owns this window (used for routing).
+    /// The Emacs `frame_id` that owns this window (used for routing).
     pub emacs_frame_id: u64,
     pub(in crate::render_thread) trace_last_drawn: Option<romacs_display_protocol::PresentationId>,
     /// The newest presentation reported drawn (`Fact::PresentationRendered`).
@@ -70,7 +71,7 @@ enum GuiFramePresentState {
 /// Transient overlay state for a frame window.
 #[expect(clippy::struct_field_names, reason = "the busy mark is the one overlay left")]
 pub(crate) struct OverlayState {
-    /// The start of the visible busy mark (busy_toast.rs).
+    /// The start of the visible busy mark (`busy_toast.rs`).
     pub busy_since: Option<romacs_display_protocol::frame_time::EventTime>,
     pub busy_second: Option<romacs_display_protocol::frame_time::EventTime>,
     pub busy_marks: Vec<romacs_display_protocol::busy_logo::BusyMark>,
@@ -133,7 +134,7 @@ impl GuiFrameRenderState {
     ) -> Self {
         Self::with_glyph_atlas(
             emacs_frame_id,
-            Some(WgpuGlyphAtlas::new_with_scale(device, scale_factor as f32)),
+            Some(WgpuGlyphAtlas::new_with_scale(device, px::narrow(scale_factor))),
         )
     }
 
@@ -166,7 +167,7 @@ impl GuiFrameRenderState {
                 busy_marks: Vec::new(),
                 busy_glitched: false,
                 busy_motion: false,
-                busy_plate: Default::default(),
+                busy_plate: romacs_renderer_wgpu::renderer::BusyPlateCache::default(),
             },
             native_content_src: None,
             child_opacity_src: None,
@@ -182,7 +183,7 @@ impl GuiFrameRenderState {
     pub(in crate::render_thread) fn populate_glyph_atlas(&mut self, device: &wgpu::Device, scale_factor: f64) {
         if self.compositor.glyph_atlas.is_none() {
             self.compositor.glyph_atlas =
-                Some(WgpuGlyphAtlas::new_with_scale(device, scale_factor as f32));
+                Some(WgpuGlyphAtlas::new_with_scale(device, px::narrow(scale_factor)));
         }
     }
 
@@ -258,7 +259,7 @@ impl GuiFrameRenderState {
         self.apply_surface_frame_opacity(controls, true)
     }
 
-    /// `apply_frame_opacity' on a surface the compositor blends only if
+    /// `apply_frame_opacity` on a surface the compositor blends only if
     /// COMPOSITES: the frame's own opacity needs that, its child frames
     /// blend inside the surface.
     pub(in crate::render_thread) fn apply_surface_frame_opacity(
@@ -266,21 +267,10 @@ impl GuiFrameRenderState {
         controls: &crate::thread_comm::FrameOpacityState,
         composites: bool,
     ) -> bool {
-        let mut changed = false;
-        if let Some(alpha) = controls.applied(self.emacs_frame_id).filter(|_| composites)
-            && alpha != self.applied_frame_alpha
-        {
-            self.applied_frame_alpha = alpha;
-            changed = true;
-        }
+        let changed = composites && controls.update(self.emacs_frame_id, &mut self.applied_frame_alpha);
         let mut child_changed = false;
         for (&id, entry) in &mut self.compositor.child_frames.frames {
-            if let Some(alpha) = controls.applied(id)
-                && alpha != entry.applied_frame_alpha
-            {
-                entry.applied_frame_alpha = alpha;
-                child_changed = true;
-            }
+            child_changed |= controls.update(id, &mut entry.applied_frame_alpha);
         }
         if child_changed {
             self.compositor.current_scene_generation =
@@ -303,7 +293,6 @@ impl GuiFrameRenderState {
     ///
     /// Returns `None` only when the point is outside representable geometry.
     fn inverse_map(
-        &self,
         frame: &FrameGlyphBuffer,
         x: f32,
         y: f32,
@@ -349,7 +338,7 @@ impl GuiFrameRenderState {
         y: f32,
     ) -> Option<(&FrameGlyphBuffer, PresentationFramePoint)> {
         let frame = self.frame_for_target(target_frame_id)?;
-        let point = self.inverse_map(frame, x, y)?;
+        let point = Self::inverse_map(frame, x, y)?;
         Some((frame, point))
     }
 
@@ -423,8 +412,8 @@ impl GuiFrameRenderState {
         if romacs_display_protocol::present_trace::enabled() {
             let detail = format!(
                 "old_presentation={} new_presentation={} old_was_drawn={}",
-                previous_presentation.map_or(0, |p| p.get()),
-                next_presentation.map_or(0, |p| p.get()),
+                previous_presentation.map_or(0, romacs_display_protocol::PresentationId::get),
+                next_presentation.map_or(0, romacs_display_protocol::PresentationId::get),
                 previous_presentation.is_some() && self.trace_last_drawn == previous_presentation
             );
             romacs_display_protocol::present_trace::record_detail(

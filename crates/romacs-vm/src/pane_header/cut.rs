@@ -82,11 +82,15 @@ pub(super) fn ellipsis_cut(text: &str, width: usize, rule: Option<&WidthRule>, k
 /// cut with one (`ellipsis_cut`), or nothing where that leaves under four
 /// columns.
 pub(super) fn segment_cut(text: &str, room: usize, rule: Option<&WidthRule>) -> (usize, bool) {
-    if text_columns(text, rule) <= room { return (text.len(), false); }
-    let starts = text.match_indices("  ").chain(text.match_indices(" · ")).map(|(at, _)| at);
-    let whole = starts.map(|at| text[..at].trim_end_matches([' ', '·']).len())
-        .filter(|&end| !text[..end].trim_start().is_empty() && text_columns(&text[..end], rule) <= room).max();
-    if let Some(end) = whole { return (end, false); }
+    let fit = if text.is_ascii() { room.min(text.len()) } else { fitting(text, room, rule) };
+    if fit == text.len() { return (fit, false); }
+    // Measure the prefix once. A separator can extend past its end
+    // because none of the trailing blanks or dots will be painted.
+    let last = text.len() - text[fit..].trim_start_matches([' ', '·']).len();
+    if let Some(at) = ["  ", " · "].into_iter().filter_map(|gap| text[..last].rfind(gap)).max() {
+        let whole = text[..at].trim_end_matches([' ', '·']);
+        if !whole.trim_start().is_empty() { return (whole.len(), false); }
+    }
     let (cut, ell) = ellipsis_cut(text, room, rule, 55);
     if text_columns(text[..cut].trim_start(), rule) < 4 { (0, false) } else { (cut, ell) }
 }
@@ -158,6 +162,7 @@ mod tests {
         assert_eq!(cut("  feat/pane-header-unified  2 modified", 28), "  feat/pane-header-unified", "the gap before it kept");
         assert_eq!(cut("feat/pane-header-unified  2 modified", 12), "feat/pane-h…", "one long segment");
         assert_eq!(cut("abcdefgh  ij", 4), "", "no stub");
+        assert_eq!(cut("αβγδ·  status", 4), "αβγδ", "the separator itself need not fit");
     }
 
     /// The whole tab keeps to 48% of a pane beside its header line: name

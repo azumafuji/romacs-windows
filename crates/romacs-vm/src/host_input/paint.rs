@@ -1,5 +1,5 @@
 //! A read shows the selected prompt and any stale top-level peer windows.
-use super::{hand_typing, with_waiting};
+use super::hand_typing;
 use crate::{Result, Vm};
 
 /// The last accepted scene for an unselected native frame.
@@ -41,8 +41,7 @@ pub struct HostFrame<'a> {
 pub(super) fn paint(vm: &mut Vm, started: std::time::Instant, frame: Result<romacs_layout_input::FrameSnapshot>) -> Result<()> {
     let frame = frame?;
     let snapshot = crate::host::monotonic().saturating_duration_since(started);
-    let selected = vm.selected_window_value()?;
-    let selected = vm.window(selected)?.id;
+    let selected = vm.selected_window_id()?;
     let minibuffer = vm.window(vm.mini_window())?.id;
     let text_animations = vm.text_animations()?;
     let typing = vm.typing_picture(&frame);
@@ -50,7 +49,7 @@ pub(super) fn paint(vm: &mut Vm, started: std::time::Instant, frame: Result<roma
     let mut submission = None;
     let roots = (!vm.initial_root_only()).then(|| vm.native_roots());
     let painted = HostFrame { frame, roots, selected, minibuffer, snapshot, text_animations, typing, input, submission: &mut submission };
-    let ends = with_waiting(vm, |wait| wait.host.redisplay(painted))?;
+    let ends = vm.ui.waiting(|wait| wait.host.redisplay(painted))?;
     match &submission { Some(receipt) => vm.typing_submitted(receipt), None => vm.typing_unchanged() }
     hand_typing(vm);
     vm.display_apply_layout(&ends)?;
@@ -66,7 +65,7 @@ impl Vm {
         for root in self.native_roots() {
             let id = root.id;
             if !root.visible || id == self.selected_root_id() { continue; }
-            let scene = with_waiting(self, |w| w.host.peer_scene(id));
+            let scene = self.ui.waiting(|w| w.host.peer_scene(id));
             if !self.peer_stale(scene).unwrap_or(true) || self.root_size(id).is_none() { continue; }
             // REENTRY(frame_title_for, clean): only native ids and dimensions are live
             let title = self.frame_title_for(id).ok().flatten();
@@ -75,7 +74,7 @@ impl Vm {
             let frame = self.frame_snapshot_of(id, width, height);
             if self.root_size(id).is_none() { continue; }
             let accepted = self.display_acceptance()?;
-            let ends = with_waiting(self, |w| w.host.redisplay_peer(frame?, title, accepted))?;
+            let ends = self.ui.waiting(|w| w.host.redisplay_peer(frame?, title, accepted))?;
             self.display_apply_layout(&ends)?;
         }
         Ok(())

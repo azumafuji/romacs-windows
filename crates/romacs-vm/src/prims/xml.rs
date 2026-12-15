@@ -1,15 +1,15 @@
 //! Region bounds and Lisp trees for GNU xml.c and xml.el (VM2-LIBXML1).
-//! The readers in romacs_core::markup take plain text.
-use super::*;
+//! The readers in `romacs_core::markup` take plain text.
+use super::{Fault, Kind, Leaf, Value};
 use romacs_core::markup::{self, Node, Read};
 
 defsubr! { name = "libxml-available-p", gnu = "xml.c:321", effect = Pure,
-fn libxml_available_p(cx) {
+fn libxml_available_p(cx) -> Value {
     let _ = cx;
-    Ok(Value::TRUE)
+    Value::TRUE
 }}
 
-/// parse_region's text: START..END (default the accessible buffer, in
+/// `parse_region`'s text: START..END (default the accessible buffer, in
 /// either order).
 fn region_text(cx: &mut Leaf<'_>, start: Value, end: Value, base_url: Value) -> std::result::Result<Vec<u8>, Fault> {
     if base_url != Value::NIL && !matches!(cx.kind(base_url), Kind::String | Kind::Bytes) {
@@ -58,9 +58,9 @@ fn document(cx: &mut Leaf<'_>, nodes: &[Node], discard_comments: Value) -> Value
     cx.list(&items)
 }
 
-/// An element as xml.el and make_dom build it,
+/// An element as xml.el and `make_dom` build it,
 /// (NAME ATTRS . CHILDREN), names interned, text a string; a comment and
-/// what else make_dom knows.
+/// what else `make_dom` knows.
 fn dom(cx: &mut Leaf<'_>, node: &Node) -> Value {
     let string = |cx: &mut Leaf<'_>, s: &str| cx.make_string(s.as_bytes().to_vec(), !s.is_ascii());
     match node {
@@ -109,7 +109,7 @@ fn romacs_xml_read_element(cx, start: Value, end: Value) {
         }
         match markup::read_first_element(text) {
             Read::Element(node, after) => {
-                let position = from + text[..after].chars().count() as i64;
+                let position = from + crate::coordinates::text_count(text[..after].chars().count());
                 let element = dom(cx, &node);
                 let position = Value::integer(position).map_err(Fault::Error)?;
                 return Ok(cx.cons(element, position));
@@ -123,3 +123,18 @@ fn romacs_xml_read_element(cx, start: Value, end: Value) {
         }
     }
 }}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn xml_reader_returns_character_positions_beyond_the_first_window() -> crate::Result<()> {
+        let mut vm = crate::Vm::new();
+        let result = vm.eval_source_raw(r#"(with-temp-buffer
+            (insert "α<p>" (make-string 5000 955) "</p><next/>")
+            (let ((pair (romacs--xml-read-element 2 (point-max))))
+              (list (car (car pair)) (length (nth 2 (car pair))) (cdr pair)
+                    (romacs--xml-read-element 2 101))))"#)?;
+        assert_eq!(vm.display(result)?, "(p 5000 5009 incomplete)");
+        Ok(())
+    }
+}

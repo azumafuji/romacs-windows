@@ -97,7 +97,7 @@ impl Vm {
         Ok(Some(joined))
     }
 
-    /// The legacy `expand-file-name' row (kept for its ordinal) runs the
+    /// The legacy `expand-file-name` row (kept for its ordinal) runs the
     /// defsubr's expansion, refusing where a file name handler would be called.
     pub(crate) fn expand_file_name_legacy(&mut self, name: Value, default: Value) -> crate::Result<Value> {
         let expanded = no_collection(self, |vm| prims::expand_file_name::expand(&mut Leaf::new(vm), name, default));
@@ -164,26 +164,26 @@ impl Vm {
         }
     }
     /// Enter one generated primitive. Arity and every fault become GNU
-    /// condition+data, except `Fault::Escape' (None), whose escape waits in
-    /// `propagated_escape'. A leaf's value comes back as `Step::Done`.
+    /// condition+data, except `Fault::Escape` (None), whose escape waits in
+    /// `propagated_escape`. A leaf's value comes back as `Step::Done`.
     pub(crate) fn call_generated(
         &mut self,
         target: Value,
         start: usize,
-        argc: usize,
+        count: usize,
     ) -> std::result::Result<Step, Option<(Value, Value)>> {
         let d = generated(target).expect("generated primitive");
         debug_assert!(!self.mutator.native_quit, "{} entered inside a caller's quit scope", d.name);
-        self.arity_check(d, target, argc)?;
+        self.arity_check(d, target, count)?;
         // Copied off the register stack, which the body may widen; on the
         // native stack for the common argument counts.
         let mut small = [Value::NIL; 8];
         let heap;
-        let args: &[Value] = if argc <= small.len() {
-            small[..argc].copy_from_slice(&self.mutator.stack[start..start + argc]);
-            &small[..argc]
+        let args: &[Value] = if count <= small.len() {
+            small[..count].copy_from_slice(&self.mutator.stack[start..start + count]);
+            &small[..count]
         } else {
-            heap = self.mutator.stack[start..start + argc].to_vec();
+            heap = self.mutator.stack[start..start + count].to_vec();
             &heap
         };
         self.turn_claims.enter();
@@ -210,7 +210,7 @@ impl Vm {
     /// arguments, if it does.
     fn arity_check(&mut self, d: &PrimDesc, target: Value, argc: usize) -> std::result::Result<(), (Value, Value)> {
         if d.accepts(argc) { return Ok(()); }
-        let count = Value::integer(argc as i64).unwrap();
+        let count = Value::integer(argc).unwrap();
         Err(self.fault(Fault::WrongNumberOfArguments(target, count)))
     }
     /// The reading primitive TARGET's index, for `reader_body`, once ARGC
@@ -220,7 +220,7 @@ impl Vm {
         self.arity_check(d, target, argc)?;
         Ok(target.index_if(6).expect("a subr"))
     }
-    /// F on ARGS, with no activation or `Step': the value, or UNBOUND with
+    /// F on ARGS, with no activation or `Step`: the value, or UNBOUND with
     /// FAULT set. ARGS are the caller's registers, read in place: no
     /// collection runs while F does, and Lisp F runs uses a stack set aside
     /// above them, so nothing writes them meanwhile.
@@ -238,7 +238,7 @@ impl Vm {
             }
         }
     }
-    /// A leaf TARGET's fault with ARGS, as `call_generated' reports one.
+    /// A leaf TARGET's fault with ARGS, as `call_generated` reports one.
     pub(crate) fn leaf_step(&mut self, fault: Fault, target: Value, args: &[Value]) -> std::result::Result<Step, Option<(Value, Value)>> {
         self.entry_step(Err(fault), target, args)
     }
@@ -266,7 +266,7 @@ impl Vm {
             }
         }
     }
-    /// FAULT as condition+data. A pending `Fault::Escape' is taken and
+    /// FAULT as condition+data. A pending `Fault::Escape` is taken and
     /// signalled afresh, by callers that cannot resume it.
     pub(crate) fn fault(&mut self, fault: Fault) -> (Value, Value) {
         match fault {
@@ -281,6 +281,7 @@ impl Vm {
                 let p = self.intern(pred);
                 self.condition("wrong-type-argument", &[p, v])
             }
+            Fault::TypeMismatch(a, b) => self.condition("type-mismatch", &[a, b]),
             Fault::NotUnicode(v) => self.condition("not-unicode-string", &[v]),
             Fault::Error(message) => {
                 let text = self.make_lisp_string(message.into_bytes(), true);

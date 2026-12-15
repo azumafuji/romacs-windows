@@ -3,7 +3,7 @@
 //! base; otherwise it is a conflict, and the caller serializes by the
 //! buffer's lock (merging concurrent edits is parked).
 
-use crate::anchors::AnchorId;
+use crate::anchors::{AnchorId, LAST_TXN_ORIGIN};
 use crate::buffer::{Buffer, Error, Place};
 use crate::ops::Op;
 use crate::props::Value;
@@ -166,11 +166,15 @@ impl<V: Value> Store<V> {
         Some(head.apply(op, place).map(|_| head.version()))
     }
 
-    /// Begin a transaction on ID, editing through PLACE.
+    /// Begin a transaction on ID, editing through PLACE. Return None if ID
+    /// is absent or this store has used all its transaction origins.
     pub fn begin(&mut self, id: TextId, place: Place) -> Option<Txn<V>> {
         let head = self.heads.get(&id)?;
-        let working = head.buffer.clone();
+        if self.origins >= LAST_TXN_ORIGIN {
+            return None;
+        }
         self.origins += 1;
+        let working = head.buffer.clone();
         Some(Txn {
             id,
             incarnation: head.incarnation,
@@ -208,5 +212,22 @@ impl<V: Value> Store<V> {
         working.log.take_appends(&mut head.log);
         *head = working;
         Ok(head.version())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Buffer, Place, Store, TextId};
+    use crate::Piece;
+
+    #[test]
+    fn transaction_ids_stop_before_private_anchor_origins() {
+        let id = TextId(1);
+        let mut store = Store::<()> { origins: u32::MAX - 5, ..Store::default() };
+        store.insert(id, Buffer::new(&Piece::plain(""), true));
+        let mut last = store.begin(id, Place::whole(0)).unwrap();
+        assert_eq!(last.new_id().origin, u32::MAX - 4);
+        assert!(store.begin(id, Place::whole(0)).is_none());
+        assert!(store.begin(id, Place::whole(0)).is_none());
     }
 }

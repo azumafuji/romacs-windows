@@ -39,7 +39,7 @@ impl Leaf<'_> {
         self.vm.set_var(slot, value);
     }
 
-    /// Findirect_variable: the end of SYMBOL's variable alias chain.
+    /// `Findirect_variable`: the end of SYMBOL's variable alias chain.
     pub(crate) fn indirect_variable_symbol(&self, symbol: Value) -> std::result::Result<Value, Fault> {
         let slot = self.symbol_slot(symbol)?;
         Ok(Value::reference(self.vm.indirect_variable(slot) + 1, 7))
@@ -244,7 +244,7 @@ impl Leaf<'_> {
     /// Mark SYMBOL itself special, without following its value redirect.
     /// GNU eval.c:908 also permits constant symbols; this does not write
     /// their value cells. Compiled lexical bindings, unlike interpreter
-    /// environments, are not visible to GNU's lexbound_p.
+    /// environments, are not visible to GNU's `lexbound_p`.
     pub fn declare_variable_special(&mut self, symbol: Value) -> std::result::Result<(), Fault> {
         self.set_declared_special(symbol, true)
     }
@@ -264,7 +264,7 @@ impl Leaf<'_> {
         Ok(())
     }
 
-    /// Fset or Fset_default of a plain global variable.
+    /// Fset or `Fset_default` of a plain global variable.
     pub fn store_variable_named(&mut self, name: &str, value: Value) -> std::result::Result<(), Fault> {
         let symbol = self.intern(name);
         self.store_variable(symbol, value)

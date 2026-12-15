@@ -1,11 +1,11 @@
 //! GNU print.c output entry points; callbacks cross the traced T2 boundary.
-use super::*;
+use super::{Fault, Leaf, Next, Out, Step, Then, Value, leaf};
 use std::io::Write;
 
 // Each print first answers its unreadable objects (`answered'), then prints
 // with SAVED = [OBJECT, ESCAPE, OVERRIDES, STREAM].
 defsubr! { name = "prin1", gnu = "print.c:738", effect = Global,
-fn prin1(cx, object: Value; optional stream: Value, overrides: Value) -> Step {
+fn prin1(cx, object: Value; optional stream: Value, overrides: Value) -> Next {
     let stream = destination(cx, stream)?;
     answered(cx, vec![object, Value::TRUE, overrides, stream], prin1_answered)
 }}
@@ -15,7 +15,7 @@ fn prin1_answered(cx: &mut Leaf<'_>, answers: Value, saved: &[Value]) -> Next {
 }
 
 defsubr! { name = "prin1-to-string", gnu = "print.c:795", effect = Global,
-fn prin1_to_string(cx, object: Value; optional noescape: Value, overrides: Value) -> Step {
+fn prin1_to_string(cx, object: Value; optional noescape: Value, overrides: Value) -> Next {
     let escape = if noescape == Value::NIL { Value::TRUE } else { Value::NIL };
     answered(cx, vec![object, escape, overrides, Value::NIL], to_string_answered)
 }}
@@ -24,7 +24,7 @@ fn to_string_answered(cx: &mut Leaf<'_>, answers: Value, saved: &[Value]) -> Nex
 }
 
 defsubr! { name = "princ", gnu = "print.c:844", effect = Global,
-fn princ(cx, object: Value; optional stream: Value) -> Step {
+fn princ(cx, object: Value; optional stream: Value) -> Next {
     let stream = destination(cx, stream)?;
     answered(cx, vec![object, Value::NIL, Value::NIL, stream], princ_answered)
 }}
@@ -34,14 +34,14 @@ fn princ_answered(cx: &mut Leaf<'_>, answers: Value, saved: &[Value]) -> Next {
 }
 
 defsubr! { name = "terpri", gnu = "print.c:627", effect = Global,
-fn terpri(cx; optional stream: Value, ensure: Value) -> Step {
+fn terpri(cx; optional stream: Value, ensure: Value) -> Next {
     if ensure != Value::NIL { return Err(Fault::Error("Unsupported function argument".into())); }
     let text = cx.string("\n");
     output(cx, Value::TRUE, text, stream)
 }}
 
 defsubr! { name = "print", gnu = "print.c:882", effect = Global,
-fn print(cx, object: Value; optional stream: Value) -> Step {
+fn print(cx, object: Value; optional stream: Value) -> Next {
     let stream = destination(cx, stream)?;
     answered(cx, vec![object, Value::TRUE, Value::NIL, stream], print_answered)
 }}
@@ -55,10 +55,10 @@ fn print_answered(cx: &mut Leaf<'_>, answers: Value, saved: &[Value]) -> Next {
     output(cx, saved[0], text, saved[3])
 }
 
-/// print.c print_vectorlike_unreadable: while `print-unreadable-function'
+/// print.c `print_vectorlike_unreadable`: while `print-unreadable-function`
 /// (or the OVERRIDES of SAVED binding it) is a function, its value for each
 /// unreadable object the print of SAVED meets, from
-/// `romacs--print-unreadable' (lisp/vm/prelude.el); THEN prints with that
+/// `romacs--print-unreadable` (lisp/vm/prelude.el); THEN prints with that
 /// list, or with nil when no call is due.
 fn answered(cx: &mut Leaf<'_>, saved: Vec<Value>, then: Then) -> Next {
     let function = match overridden_function(cx, saved[2])? {
@@ -77,11 +77,14 @@ fn answered(cx: &mut Leaf<'_>, saved: Vec<Value>, then: Then) -> Next {
 }
 
 defsubr! { name = "write-char", gnu = "print.c:553", effect = Global,
-fn write_char(cx, character: Value; optional stream: Value) -> Step {
+fn write_char(cx, character: Value; optional stream: Value) -> Next {
     let number = character.integer_value().ok_or_else(|| Fault::Wrong("fixnump", character))?;
     let stream = destination(cx, stream)?;
     if stream != Value::TRUE && !matches!(cx.kind(stream), leaf::Kind::Buffer | leaf::Kind::ByteBuffer | leaf::Kind::Marker) {
-        return Ok(Step::Call { f: stream, args: vec![Value::integer(i64::from(number as u32)).unwrap()], then: written, saved: vec![character] });
+        // A callback receives the low word even for an out-of-range code.
+        // The primitive still returns the original Lisp argument.
+        let code = crate::repr::low_word(number.cast_unsigned());
+        return Ok(Step::Call { f: stream, args: vec![Value::expect_fixnum(code)], then: super::RETURN_SAVED, saved: vec![character] });
     }
     let code = u32::try_from(number).ok().filter(|&c| c <= crate::lstring::MAX_CHAR)
         .ok_or_else(|| Fault::Error("write-char outside the supported character range".into()))?;
@@ -91,6 +94,19 @@ fn write_char(cx, character: Value; optional stream: Value) -> Step {
     output(cx, character, text, stream)
 }}
 
+#[test]
+fn write_char_checks_buffer_codes_but_sends_the_low_word_to_functions() -> crate::Result<()> {
+    let mut vm = crate::Vm::new();
+    let form = "(let ((seen nil))
+                  (list (write-char -1 (lambda (c) (setq seen c))) seen
+                        (write-char 4294967361 (lambda (c) (setq seen c))) seen
+                        (condition-case err (write-char -1 (current-buffer))
+                          (error (car err)))
+                        (buffer-size)))";
+    assert_eq!(vm.eval_source(form)?.display()?, "(-1 4294967295 4294967361 65 error 0)");
+    Ok(())
+}
+
 defsubr! { name = "flush-standard-output", gnu = "print.c:917", effect = Global,
 fn flush_standard_output(cx) {
     // HOST(escape): printing to t: stdout and stderr are sends
@@ -98,13 +114,12 @@ fn flush_standard_output(cx) {
     Ok(Value::NIL)
 }}
 
-fn written(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next { Ok(Step::Done(saved[0])) }
 /// Printing with change hooks to run: the insertion's bracket, in Lisp.
-fn print_hooked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+const PRINT_HOOKED: Then = |cx, _, saved| {
     let insert = crate::prim::subr_named("romacs--insert-printed").expect("print_finish subr");
     let args = vec![saved[2], saved[1], insert];
-    Ok(Step::Call { f: cx.intern("romacs--print-insert"), args, then: written, saved: vec![saved[0]] })
-}
+    Ok(Step::Call { f: cx.intern("romacs--print-insert"), args, then: super::RETURN_SAVED, saved: vec![saved[0]] })
+};
 fn destination(cx: &mut Leaf<'_>, stream: Value) -> Out {
     if stream == Value::NIL {
         let symbol = cx.intern("standard-output");
@@ -134,10 +149,10 @@ fn output(cx: &mut Leaf<'_>, result: Value, text: Value, stream: Value) -> Next 
         let view = cx.string_view(text)?;
         let (bytes, multibyte) = (view.bytes().to_vec(), view.is_multibyte());
         let saved = vec![result, cx.make_string(bytes, multibyte), stream];
-        if super::insdel::half_missing(cx)? { return super::insdel::install_half(cx, print_hooked, saved); }
-        return print_hooked(cx, Value::NIL, &saved);
+        if super::insdel::half_missing(cx)? { return super::insdel::install_half(cx, PRINT_HOOKED, saved); }
+        return PRINT_HOOKED(cx, Value::NIL, &saved);
     }
-    next_char(cx, vec![result, text, stream, Value::integer(0).unwrap()])
+    next_char(cx, vec![result, text, stream, Value::expect_fixnum(0)])
 }
 /// print.c PRINTPREPARE. A stream of `t` selects the echo area when the
 /// host supplies it and `noninteractive` is nil.
@@ -159,27 +174,23 @@ fn echo_print(cx: &mut Leaf<'_>, result: Value, text: Value) -> Next {
     super::message::log_printed(cx, text, extended, result)
 }
 fn next_char(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
-    let at = saved[3].integer_value().unwrap() as usize;
-    match cx.string_char_at(saved[1], at) {
-        None => Ok(Step::Done(saved[0])),
-        Some((code, width)) => {
-            saved[3] = Value::integer((at + width) as i64).unwrap();
-            Ok(Step::Call { f: saved[2], args: vec![Value::integer(code as i64).unwrap()], then: emitted, saved })
-        }
-    }
-}
-fn emitted(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    next_char(cx, saved.to_vec())
+    let at = saved[3].saved_index();
+    let Some((code, width)) = cx.string_char_at(saved[1], at) else { return Ok(Step::Done(saved[0])) };
+    saved[3] = super::checked_fixnum(at + width)?;
+    Ok(Step::Call {
+        f: saved[2], args: vec![Value::expect_fixnum(code)], saved,
+        then: |cx, _, saved| next_char(cx, saved.to_vec()),
+    })
 }
 
-/// print.c print_create_variable_mapping's override keys.
+/// print.c `print_create_variable_mapping`'s override keys.
 const OVERRIDE_KEYS: [&str; 17] = ["length", "level", "circle", "quoted", "escape-newlines", "escape-control-characters",
     "escape-nonascii", "escape-multibyte", "charset-text-property", "unreadable-function", "unreadeable-function",
     "gensym", "continuous-numbering", "number-table", "float-format", "integers-as-characters", "symbols-bare"];
 
-/// print.c print_bind_overrides's checks of OVERRIDES, and the
-/// `print-unreadable-function' they bind: the last one given, nil after
-/// a `t', which binds every default; None when none is.
+/// print.c `print_bind_overrides`'s checks of OVERRIDES, and the
+/// `print-unreadable-function` they bind: the last one given, nil after
+/// a `t`, which binds every default; None when none is.
 fn overridden_function(cx: &mut Leaf<'_>, overrides: Value) -> std::result::Result<Option<Value>, Fault> {
     if overrides == Value::NIL { return Ok(None); }
     if overrides == Value::TRUE { return Ok(Some(Value::NIL)); }
@@ -206,7 +217,7 @@ fn overridden_function(cx: &mut Leaf<'_>, overrides: Value) -> std::result::Resu
 // encoded by `coding-system-for-write' or `locale-coding-system' (as
 // internal bytes when both are nil).
 defsubr! { name = "external-debugging-output", gnu = "print.c:927", effect = Global,
-fn external_debugging_output(cx, character: Value) -> Step {
+fn external_debugging_output(cx, character: Value) -> Next {
     let code = character.integer_value().ok_or_else(|| Fault::Wrong("fixnump", character))?;
     let code = u32::try_from(code).ok().filter(|&c| c <= crate::lstring::MAX_CHAR)
         .ok_or_else(|| Fault::Error("external-debugging-output outside the supported character range".into()))?;
@@ -218,8 +229,8 @@ fn external_debugging_output(cx, character: Value) -> Step {
         if cx.kind(glyphs) == leaf::Kind::Vector {
             chars.clear();
             for i in 0..cx.vector_len(glyphs)? {
-                let glyph = cx.vector_get(glyphs, Value::integer(i as i64).unwrap())?;
-                if let Some(c) = glyph.integer_value().filter(|&c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(&c)) { chars.push(c as u32); }
+                let glyph = cx.vector_get(glyphs, super::checked_fixnum(i)?)?;
+                if let Some(c) = super::str::char_code(glyph) { chars.push(c); }
             }
         }
     }

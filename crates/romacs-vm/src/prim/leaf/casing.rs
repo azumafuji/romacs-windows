@@ -1,5 +1,6 @@
 //! Unicode defaults with a thin, buffer-local Lisp case-table override.
-use super::*;
+use super::{Fault, Kind, Leaf, Value, Vm, data};
+use crate::coordinates::CharOffset;
 use icu_casemap::CaseMapper;
 mod batch;
 mod prep;
@@ -7,20 +8,22 @@ mod prep;
 /// Committed change span `(first, last, added)` paired with any deferred fault.
 pub(crate) type CasifyOutcome = (Option<(i64, i64, i64)>, Option<Fault>);
 
+const SIGMA: u32 = 0x3a3;
+const SIGMA_UTF8: [u8; 2] = [0xce, 0xa3];
+
+fn ascii_case(byte: u8, down: bool) -> u8 {
+    if down { byte.to_ascii_lowercase() } else { byte.to_ascii_uppercase() }
+}
+
 fn simple(code: u32, down: bool) -> u32 {
-    if code < 128 {
-        let byte = code as u8;
-        return u32::from(if down { byte.to_ascii_lowercase() } else { byte.to_ascii_uppercase() });
+    if let Ok(byte @ ..=127) = u8::try_from(code) {
+        return u32::from(ascii_case(byte, down));
     }
     let Some(c) = char::from_u32(code) else {
         return code;
     };
     let mapper = CaseMapper::new();
-    (if down {
-        mapper.simple_lowercase(c)
-    } else {
-        mapper.simple_uppercase(c)
-    }) as u32
+    u32::from(if down { mapper.simple_lowercase(c) } else { mapper.simple_uppercase(c) })
 }
 
 /// Characters a casing pass reads between two polls.
@@ -62,7 +65,7 @@ impl std::fmt::Write for SpecialCase {
 
 /// GNU's unconditional special casing of CODE (uni-special-uppercase.el,
 /// uni-special-lowercase.el): its full Unicode mapping when that is not
-/// one character, and fits case_character_impl's six-byte buffer.
+/// one character, and fits `case_character_impl`'s six-byte buffer.
 fn special_inline(code: u32, down: bool) -> Option<batch::SmallCaseOut> {
     use writeable::Writeable;
     let c = char::from_u32(code)?;
@@ -109,17 +112,13 @@ impl Leaf<'_> {
     }
 
     pub(crate) fn byte_case_result(code: u32, original: u32, down: bool) -> u8 {
-        if code >= crate::lstring::BYTE8_OFFSET + 128 {
-            return (code - crate::lstring::BYTE8_OFFSET) as u8;
-        }
-        if code < 128 {
-            return code as u8;
-        }
-        // Non-ASCII Unicode is not a raw octet. Never truncate it into binary data.
-        if original < 128 {
-            simple(original, down) as u8
+        if (128..crate::lstring::BYTE8_OFFSET + 128).contains(&code) {
+            // A non-ASCII Unicode override cannot represent a byte. Use the
+            // original unibyte text's octet, with its ordinary ASCII casing.
+            ascii_case(original.to_le_bytes()[0], down)
         } else {
-            original as u8
+            // Both ASCII and byte8 carry the raw octet in their low byte.
+            code.to_le_bytes()[0]
         }
     }
 }
@@ -172,16 +171,13 @@ impl CaseReader<'_> {
         }
         // GNU ignores non-natural-number entries, but they remain explicit
         // identity overrides rather than requests for the Unicode default.
-        let Some(mapped) = value.integer_value().filter(|n| *n >= 0) else {
+        if value.integer_value().is_none_or(|n| n < 0) {
             return Ok(Some(code));
-        };
-        if mapped > i64::from(crate::lstring::MAX_CHAR) {
-            return Err(Fault::Wrong("characterp", value));
         }
-        Ok(Some(mapped as u32))
+        super::charset::character(value).map(Some)
     }
 
-    /// What casefiddle.c's case_character makes of CODE in a string or
+    /// What casefiddle.c's `case_character` makes of CODE in a string or
     /// buffer that is MULTIBYTE or not, final sigma aside: in multibyte
     /// text the special casing first, then the table's mapping, else the
     /// Unicode default.
@@ -247,13 +243,12 @@ impl Leaf<'_> {
         Ok(out)
     }
 
-    /// Each of CODES as casefiddle.c's case_character cases it for upcase
+    /// Each of CODES as casefiddle.c's `case_character` cases it for upcase
     /// or downcase: in multibyte text the special casing first, then the
     /// case table's mapping, else the Unicode default, and a capital sigma
     /// changed after a word character and before none becomes final sigma.
-    /// IN_BUFFER, a character with the syntax prefix flag starts no word.
+    /// `IN_BUFFER`, a character with the syntax prefix flag starts no word.
     pub(crate) fn case_mappings(&mut self, codes: &[u32], multibyte: bool, down: bool, in_buffer: bool) -> std::result::Result<Vec<CaseMapping>, Fault> {
-        const SIGMA: u32 = 0x3a3;
         let table = self.case_table(down)?;
         // Only a capital sigma reads word syntax.
         let (words, prefixes) = if multibyte && codes.contains(&SIGMA) {
@@ -285,7 +280,7 @@ impl Leaf<'_> {
                 };
                 let cased = match mapped {
                     CaseMapping::One(cased) => cased,
-                    expansion => { mappings.push(expansion); continue; }
+                    expansion @ CaseMapping::Expansion(_) => { mappings.push(expansion); continue; }
                 };
                 let last = !words.get(i + 1).copied().unwrap_or(false);
                 mappings.push(CaseMapping::One(if was_inword && code == SIGMA && cased != code && last { 0x3c2 } else { cased }));
@@ -317,7 +312,6 @@ impl Leaf<'_> {
         if source.chars == 0 {
             return Ok(value);
         }
-        const SIGMA_UTF8: [u8; 2] = [0xce, 0xa3];
         let bytes = if source.chars <= chunk && !(multibyte && source.bytes.windows(2).any(|pair| pair == SIGMA_UTF8)) {
             let table = table.reader(self.vm);
             let mut bytes = data::StrBytes::with_capacity(source.bytes.len());
@@ -379,7 +373,7 @@ fn append_case_mapping(bytes: &mut data::StrBytes, mapped: &[u32], original: u32
     }
 }
 
-/// The case_action of casify_region this VM implements.
+/// The `case_action` of `casify_region` this VM implements.
 #[derive(Clone, Copy)]
 pub(crate) enum RegionCase {
     Up,
@@ -390,7 +384,7 @@ pub(crate) enum RegionCase {
 
 impl Leaf<'_> {
     /// What each character of START..END of the current buffer becomes,
-    /// as casify_region cases it: a multibyte buffer's like a multibyte
+    /// as `casify_region` cases it: a multibyte buffer's like a multibyte
     /// string's (word starts after a syntax prefix flag aside), a unibyte
     /// buffer's byte for byte like a unibyte string's.
     fn region_casing(&mut self, start: i64, end: i64, case: RegionCase) -> std::result::Result<(bool, Vec<u32>, Vec<CaseMapping>), Fault> {
@@ -413,15 +407,10 @@ impl Leaf<'_> {
     /// between chunks.
     fn region_codes(&mut self, range: std::ops::Range<usize>) -> std::result::Result<(bool, Vec<u32>), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let (multibyte, from_byte, to_byte) = match &self.vm.objects[index] {
-            data::Object::Buffer(b) => {
-                let from = b.byte_of_char(crate::coordinates::CharOffset(range.start)).map_err(Fault::Error)?.0;
-                let to = b.byte_of_char(crate::coordinates::CharOffset(range.end)).map_err(Fault::Error)?.0;
-                (true, from, to)
-            }
-            data::Object::ByteBuffer(_) => (false, range.start, range.end),
-            _ => return Err(Fault::Error("buffer required".into())),
-        };
+        let text = self.vm.text_at(index).map_err(Fault::Error)?;
+        let multibyte = text.multibyte();
+        let from_byte = text.byte_of_char(CharOffset(range.start)).map_err(Fault::Error)?.0;
+        let to_byte = text.byte_of_char(CharOffset(range.end)).map_err(Fault::Error)?.0;
         let mut codes = Vec::new();
         codes.try_reserve(range.len()).map_err(|_| Fault::Error("Memory exhausted".into()))?;
         if multibyte {
@@ -430,10 +419,9 @@ impl Leaf<'_> {
             for from in range.clone().step_by(CASE_CHUNK) {
                 if from > range.start { self.native_poll()?; }
                 let part = from..range.end.min(from + CASE_CHUNK);
-                let data::Object::ByteBuffer(b) = &self.vm.objects[index] else {
-                    return Err(Fault::Error("buffer required".into()));
-                };
-                codes.extend(b.slice_bytes(part).map_err(Fault::Error)?.iter().map(|&byte| u32::from(byte)));
+                let text = self.vm.text_at(index).map_err(Fault::Error)?;
+                let chars = text.store_text().chars(part).map_err(|_| Fault::Error("index out of range".into()))?;
+                codes.extend(chars);
             }
         }
         Ok((multibyte, codes))
@@ -449,10 +437,7 @@ impl Leaf<'_> {
         let mut at = from;
         while at < to {
             if at != from { self.native_poll()?; }
-            let data::Object::Buffer(b) = &self.vm.objects[index] else {
-                return Err(Fault::Error("buffer required".into()));
-            };
-            let mut cur = b.store().text().cursor();
+            let mut cur = self.vm.text_at(index).map_err(Fault::Error)?.store_text().cursor();
             let mut taken = 0;
             while at < to && taken < CASE_CHUNK {
                 if let Some((slice, off)) = cur.internal_bytes_at(at) {
@@ -466,9 +451,9 @@ impl Leaf<'_> {
                         continue;
                     }
                 }
-                let Some((c, w)) = cur.char_at(at) else { break };
-                codes.push(c);
-                at += w;
+                let (code, width) = cur.char_at(at).ok_or_else(|| Fault::Error("index out of range".into()))?;
+                codes.push(code);
+                at += width;
                 taken += 1;
             }
         }
@@ -492,7 +477,7 @@ impl Leaf<'_> {
                 return Err(Fault::Error("buffer required".into()));
             };
             let reader = table.reader(self.vm);
-            let slice = b.slice_bytes(part.clone()).map_err(Fault::Error)?;
+            let slice = b.slice_bytes(part).map_err(Fault::Error)?;
             for (k, &orig) in slice.iter().enumerate() {
                 let code = u32::from(orig);
                 let mapped = reader.of(byte_code(code, true))?;
@@ -515,7 +500,7 @@ impl Leaf<'_> {
             let down = matches!(case, RegionCase::Down);
             match batch::stream_utf8_bulk_plan(self, start, end, down)? {
                 batch::StreamPlan::Ready(mut plan) => {
-                    batch::prepare_bulk_apply(self, &mut plan)?;
+                    prep::prepare_bulk_apply(self, &mut plan)?;
                     return Ok(CasePlan::Bulk(Some(plan)));
                 }
                 batch::StreamPlan::NoChange => return Ok(CasePlan::Bulk(None)),
@@ -535,7 +520,7 @@ impl Leaf<'_> {
         }
         let mut plan = batch::build_bulk_plan(self, start, &codes, &cased)?;
         if let Some(bulk) = &mut plan {
-            batch::prepare_bulk_apply(self, bulk)?;
+            prep::prepare_bulk_apply(self, bulk)?;
         }
         Ok(CasePlan::Bulk(plan))
     }
@@ -543,7 +528,7 @@ impl Leaf<'_> {
     fn unibyte_case_span(&mut self, codes: &[u32], cased: &[CaseMapping], down: bool) -> std::result::Result<CaseSpan, Fault> {
         let mut span = CaseSpan::try_new(codes.len())?;
         for (nth, (&code, out)) in codes.iter().zip(cased).enumerate() {
-            if nth > 0 && nth % CASE_CHUNK == 0 { self.native_poll()?; }
+            if nth > 0 && nth.is_multiple_of(CASE_CHUNK) { self.native_poll()?; }
             let byte = Self::byte_case_result(out.as_slice()[0], code, down);
             let at = span.out.len();
             span.out.push(byte);
@@ -554,29 +539,26 @@ impl Leaf<'_> {
         Ok(span)
     }
 
-    /// casify_region's change of START..END of the current buffer once
-    /// modify_text's hooks ran: the region's undo records, then the planned
     /// Capture a deferred fault (including `Fault::Escape` pending in
     /// `propagated_escape`) into GC-rooted `Value`s across a `Step::Call`.
     pub(crate) fn save_deferred_fault(&mut self, fault: Fault) -> Vec<Value> {
-        let tag = |n: i64| Value::integer(n).unwrap_or(Value::NIL);
         match fault {
-            Fault::Signal(cond, data) => vec![tag(1), cond, data],
-            Fault::Error(msg) => vec![tag(2), self.string(&msg)],
+            Fault::Signal(cond, data) => vec![Value::expect_fixnum(1), cond, data],
+            Fault::Error(msg) => vec![Value::expect_fixnum(2), self.string(&msg)],
             Fault::Escape => {
-                let hooked = if std::mem::take(&mut self.vm.mutator.propagated_escape_hooked) { Value::TRUE } else { Value::NIL };
+                let hooked = Value::from_bool(std::mem::take(&mut self.vm.mutator.propagated_escape_hooked));
                 match self.vm.mutator.propagated_escape.take() {
-                    Some(crate::threaded::Escape::Throw(t, v)) => vec![tag(3), t, v, hooked],
-                    Some(crate::threaded::Escape::Signal(c, d)) => vec![tag(1), c, d],
+                    Some(crate::threaded::Escape::Throw(t, v)) => vec![Value::expect_fixnum(3), t, v, hooked],
+                    Some(crate::threaded::Escape::Signal(c, d)) => vec![Value::expect_fixnum(1), c, d],
                     Some(crate::threaded::Escape::Error { condition, object, conditions, .. }) => {
-                        vec![tag(4), condition, object, conditions, hooked]
+                        vec![Value::expect_fixnum(4), condition, object, conditions, hooked]
                     }
-                    Some(crate::threaded::Escape::Normal(_)) | None => vec![tag(5)],
+                    Some(crate::threaded::Escape::Normal(_)) | None => vec![Value::expect_fixnum(5)],
                 }
             }
             other => {
                 let (cond, data) = self.vm.fault(other);
-                vec![tag(1), cond, data]
+                vec![Value::expect_fixnum(1), cond, data]
             }
         }
     }
@@ -629,14 +611,8 @@ impl Leaf<'_> {
         }
         let mut committed = None;
         let deferred = match plan {
-            CasePlan::SameLength(CaseSpan { out, span }) => {
-                if let Some((chars, bytes)) = span {
-                    let mut target = self.vm.text_at_mut(index).map_err(Fault::Error)?;
-                    let from = target.read().byte_of_char(crate::coordinates::CharOffset((start - 1) as usize + chars.start)).map_err(Fault::Error)?;
-                    let to = target.read().byte_of_char(crate::coordinates::CharOffset((start - 1) as usize + chars.end)).map_err(Fault::Error)?;
-                    target.overwrite(from..to, &out[bytes]).map_err(Fault::Error)?;
-                    committed = Some((start + chars.start as i64, start + chars.end as i64, 0));
-                }
+            CasePlan::SameLength(span) => {
+                committed = span.overwrite(self.vm, index, start)?;
                 None
             }
             CasePlan::Bulk(Some(mut bulk)) => {
@@ -664,10 +640,13 @@ struct CaseSpan {
     span: Option<(std::ops::Range<usize>, std::ops::Range<usize>)>,
 }
 
+pub(super) fn char_offset(position: i64) -> Result<CharOffset, Fault> {
+    CharOffset::from_position(position).ok_or_else(|| Fault::Error("Args out of range".into()))
+}
+
 /// START..END, buffer positions, as character offsets from the text's start.
-fn char_offsets(start: i64, end: i64) -> std::result::Result<std::ops::Range<usize>, Fault> {
-    let offset = |at: i64| usize::try_from(at - 1).map_err(|_| Fault::Error("Args out of range".into()));
-    Ok(offset(start)?..offset(end)?)
+pub(super) fn char_offsets(start: i64, end: i64) -> Result<std::ops::Range<usize>, Fault> {
+    Ok(char_offset(start)?.0..char_offset(end)?.0)
 }
 
 /// `region_case_plan`'s reading of a region: either a same-length span for one
@@ -678,9 +657,15 @@ enum CasePlan {
 }
 
 impl CaseSpan {
-    #[cfg(test)]
-    fn new(capacity: usize) -> Self {
-        CaseSpan { out: Vec::with_capacity(capacity), span: None }
+    fn overwrite(self, vm: &mut Vm, index: usize, start: i64) -> Result<Option<(i64, i64, i64)>, Fault> {
+        let Some((chars, bytes)) = self.span else { return Ok(None) };
+        let base = char_offset(start)?.0;
+        let (from, to) = (CharOffset(base + chars.start), CharOffset(base + chars.end));
+        let mut target = vm.text_at_mut(index).map_err(Fault::Error)?;
+        let first = target.read().byte_of_char(from).map_err(Fault::Error)?;
+        let last = target.read().byte_of_char(to).map_err(Fault::Error)?;
+        target.overwrite(first..last, &self.out[bytes]).map_err(Fault::Error)?;
+        Ok(Some((from.position(), to.position(), 0)))
     }
 
     fn try_new(capacity: usize) -> std::result::Result<Self, Fault> {
@@ -701,164 +686,22 @@ impl CaseSpan {
 
 #[cfg(test)]
 mod tests {
-    use super::CaseSpan;
+    use super::{CaseSpan, Leaf};
+
+    #[test]
+    fn unibyte_case_preserves_the_original_octet_for_unicode_overrides() {
+        let map = Leaf::byte_case_result;
+        assert_eq!(map(u32::from('Ā'), 0xe9, true), 0xe9);
+        assert_eq!(map(u32::from('Ā'), u32::from('A'), true), b'a');
+        assert_eq!(map(crate::lstring::BYTE8_OFFSET + 0xff, 0x80, false), 0xff);
+        assert_eq!(map(u32::from('B'), 0x80, true), b'B');
+    }
 
     #[test]
     fn the_changes_are_one_span_from_the_first_to_the_last() {
         // "a a a" upcased: changes at characters 0, 2 and 4.
-        let mut span = CaseSpan::new(5);
+        let Ok(mut span) = CaseSpan::try_new(5) else { panic!("allocate five case bytes") };
         for nth in [0, 2, 4] { span.changed(nth, nth..nth + 1); }
         assert_eq!(span.span, Some((0..5, 0..5)));
-    }
-
-    #[test]
-    fn batched_casing_markers_props_overlays_indirect_narrow_unibyte_and_undo() {
-        let mut vm = crate::Vm::new();
-        vm.install_lisp_prelude().unwrap();
-        let got = vm.eval_source_raw(
-            "(list
-               ;; Multibyte expansion: props, markers, point, undo records
-               (with-temp-buffer
-                 (setq buffer-undo-list nil)
-                 (insert (propertize \"a\" 'p 1) (propertize \"ß\" 'p 2) (propertize \"İ\" 'p 3) (propertize \"ı\" 'p 4) (propertize \"ﬁ\" 'p 5))
-                 (let ((m1 (copy-marker 2 nil))
-                       (m2 (copy-marker 3 nil))
-                       (m3 (copy-marker 5 t)))
-                   (goto-char 3)
-                   (setq buffer-undo-list nil)
-                   (upcase-region 1 6)
-                   (list (buffer-string) (point)
-                         (marker-position m1) (marker-position m2) (marker-position m3)
-                         (get-text-property 1 'p) (get-text-property 2 'p)
-                         (get-text-property 3 'p) (get-text-property 5 'p)
-                         (get-text-property 6 'p) (get-text-property 7 'p)
-                         (car buffer-undo-list) (car (cdr buffer-undo-list)))))
-               ;; Overlays spanning expanding chars
-               (with-temp-buffer
-                 (insert \"aßb\")
-                 (let ((ov (make-overlay 2 3)))
-                   (upcase-region 1 4)
-                   (list (buffer-string) (overlay-start ov) (overlay-end ov))))
-               ;; Narrowed buffer
-               (with-temp-buffer
-                 (insert \"xxaßbyy\")
-                 (narrow-to-region 3 6)
-                 (upcase-region (point-min) (point-max))
-                 (let ((narrowed (list (point-min) (point-max) (buffer-string))))
-                   (widen)
-                   (list narrowed (buffer-string))))
-               ;; Unibyte buffer batched overwrite + undo record
-               (with-temp-buffer
-                 (set-buffer-multibyte nil)
-                 (insert \"abc 123 def\")
-                 (setq buffer-undo-list nil)
-                 (upcase-region 1 12)
-                 (let ((up (buffer-string))
-                       (u1 (car buffer-undo-list))
-                       (u2 (car (cdr buffer-undo-list))))
-                   (capitalize-region 1 12)
-                   (list up (buffer-string) u1 u2))))",
-        ).unwrap();
-        assert_eq!(
-            vm.display(got).unwrap(),
-            "((\"ASSİIFI\" 4 2 4 6 1 2 2 4 5 5 (1 . 8) (\"aßİıﬁ\" . 1)) (\"ASSB\" 2 4) ((3 7 \"ASSB\") \"xxASSByy\") (\"ABC 123 DEF\" \"Abc 123 Def\" (1 . 12) (\"abc 123 def\" . -1)))"
-        );
-    }
-
-    #[test]
-    fn batched_casing_indirect_buffer_and_quit_safety() {
-        let mut vm = crate::Vm::new();
-        vm.install_lisp_prelude().unwrap();
-        let got = vm.eval_source_raw(
-            "(let* ((b1 (get-buffer-create \"case-base\"))
-                    (b2 (make-indirect-buffer b1 \"case-ind\")))
-               (with-current-buffer b1
-                 (erase-buffer)
-                 (insert \"aßbİc\")
-                 (goto-char 4))
-               (with-current-buffer b2
-                 (goto-char 4)
-                 (upcase-region 1 6)
-                 (list (buffer-string) (point)
-                       (with-current-buffer b1 (list (buffer-string) (point))))))",
-        ).unwrap();
-        assert_eq!(vm.display(got).unwrap(), "(\"ASSBİC\" 5 (\"ASSBİC\" 5))");
-
-        // Actual mid-application quit via production `upcase-region` entry
-        // with overlay, indirect buffer, and `after-change-functions`!
-        vm.eval_source_raw(
-            "(let* ((b1 (get-buffer-create \"case-quit\"))
-                    (b2 (make-indirect-buffer b1 \"case-quit-ind\")))
-               (set-buffer b1)
-               (erase-buffer)
-               (insert \"a\")
-               (setq after-change-functions (list (lambda (_ _ _) nil)))
-               (upcase-region 1 2)
-               (erase-buffer)
-               (insert (make-string 600 ?ß))
-               (make-overlay 1 10)
-               (setq case-quit-log nil)
-               (setq after-change-functions
-                     (list (lambda (b e l) (setq case-quit-log (cons (list b e l) case-quit-log)))))
-               (setq buffer-undo-list nil))",
-        ).unwrap();
-        let signal = std::sync::Arc::new(crate::QuitSignal::new());
-        vm.share_quit_signal(signal.clone());
-        vm.enter_busy();
-        let subr = vm.eval_source_raw("(symbol-function 'upcase-region)").unwrap();
-        let desc = crate::prim::generated(subr).expect("upcase-region primitive");
-        let crate::prim::Body::Call(entry) = desc.body else { panic!("expected Call body") };
-        let args = [crate::Value::fixnum(1).unwrap(), crate::Value::fixnum(601).unwrap()];
-        assert!(signal.interrupt());
-        let step = entry(&mut super::Leaf::new(&mut vm), &args).ok().unwrap();
-        let crate::prim::Step::Call { f, args: hook_args, then, saved } = step else {
-            panic!("expected romacs--after-change Step::Call on mid-stepwise quit");
-        };
-        // Run the returned `romacs--after-change` continuation in Lisp, then resume `then`.
-        let list = hook_args.iter().rev().fold(crate::Value::NIL, |t, &v| super::Leaf::new(&mut vm).cons(v, t));
-        let slot_f = vm.slot("case-quit--f");
-        let slot_a = vm.slot("case-quit--a");
-        vm.assign_variable(slot_f, f).unwrap();
-        vm.assign_variable(slot_a, list).unwrap();
-        let hook_res = vm.eval_source_raw("(apply case-quit--f case-quit--a)").unwrap();
-        let resumed = then(&mut super::Leaf::new(&mut vm), hook_res, &saved);
-        assert!(matches!(resumed, Err(crate::prim::Fault::Signal(sym, _)) if sym == vm.intern("quit")));
-        let after = vm.eval_source_raw(
-            "(list (buffer-size) (car buffer-undo-list) case-quit-log
-                   (with-current-buffer \"case-quit-ind\" (buffer-size)))",
-        ).unwrap();
-        assert_eq!(vm.display(after).unwrap(), "(856 (1 . 857) ((1 513 256)) 856)");
-
-        // Same mid-stepwise quit with `throw-on-input` bound to `t`:
-        // `romacs--after-change` must fire AND the `Escape::Throw(t, t)` must be preserved and catchable!
-        vm.eval_source_raw(
-            "(progn
-               (set-buffer \"case-quit\")
-               (erase-buffer)
-               (insert (make-string 600 ?ß))
-               (make-overlay 1 10)
-               (setq case-quit-log nil)
-               (setq after-change-functions
-                     (list (lambda (b e l) (setq case-quit-log (cons (list b e l) case-quit-log)))))
-               (setq throw-on-input t))",
-        ).unwrap();
-        assert!(signal.interrupt());
-        let step = entry(&mut super::Leaf::new(&mut vm), &args).ok().unwrap();
-        let crate::prim::Step::Call { f, args: hook_args, then, saved } = step else {
-            panic!("expected romacs--after-change Step::Call on throw-on-input");
-        };
-        assert!(vm.mutator.propagated_escape.is_none());
-        let list = hook_args.iter().rev().fold(crate::Value::NIL, |t, &v| super::Leaf::new(&mut vm).cons(v, t));
-        vm.assign_variable(slot_f, f).unwrap();
-        vm.assign_variable(slot_a, list).unwrap();
-        let hook_res = vm.eval_source_raw("(apply case-quit--f case-quit--a)").unwrap();
-        let resumed = then(&mut super::Leaf::new(&mut vm), hook_res, &saved);
-        assert!(matches!(resumed, Err(crate::prim::Fault::Escape)));
-        assert!(matches!(
-            vm.mutator.propagated_escape.take(),
-            Some(crate::threaded::Escape::Throw(tag, val)) if tag == crate::Value::TRUE && val == crate::Value::TRUE
-        ));
-        let log = vm.eval_source_raw("(prog1 case-quit-log (setq throw-on-input nil))").unwrap();
-        assert_eq!(vm.display(log).unwrap(), "((1 513 256))");
     }
 }

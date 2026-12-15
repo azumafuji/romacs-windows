@@ -1,8 +1,6 @@
 use romacs_vm::Vm;
-
-fn answer(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).unwrap().display().unwrap()
-}
+include!("support/eval_ok.rs");
+use self::eval as answer;
 
 #[test]
 fn native_defface_needs_no_gnu_custom_files() {
@@ -22,7 +20,7 @@ fn native_defface_records_the_declared_spec_and_documentation() {
                "(1 ((t (:foreground \"red\"))) \"Declared\" \"red\")");
 }
 
-/// A spec may name `:height' twice, and a function runs on every
+/// A spec may name `:height` twice, and a function runs on every
 /// recalculation wherever in the plist it stands: it keeps the face from
 /// being memoised.
 #[test]

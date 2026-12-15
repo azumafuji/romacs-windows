@@ -5,7 +5,7 @@ use super::category::{
     CATEGORY_SYSTEMS, CATEGORY_UNDECIDED, CATEGORY_UTF_8_AUTO, CATEGORY_UTF_8_NOSIG, CATEGORY_UTF_8_SIG,
     CATEGORY_UTF_16_AUTO, CATEGORY_UTF_16_BE, CATEGORY_UTF_16_BE_NOSIG, CATEGORY_UTF_16_LE, CATEGORY_UTF_16_LE_NOSIG,
 };
-use super::{Fault, Kind, Leaf, Out, R, Value, num};
+use super::{Fault, Kind, Leaf, Out, R, Value};
 
 mod ccl;
 mod iso;
@@ -14,16 +14,11 @@ mod iso;
 type Attributes = [Value; 30];
 
 impl Leaf<'_> {
-    fn coding_charset(&mut self, name: Value) -> R<usize> {
-        self.vm.ensure_charsets();
-        self.vm.charsets.lookup(name).ok_or_else(|| Fault::Wrong("charsetp", name))
-    }
-
     fn coding_short(&mut self, args: &[Value], min: usize) -> R<()> {
         if args.len() < min {
             let symbol = self.intern("define-coding-system-internal");
             let condition = self.intern("wrong-number-of-arguments");
-            let data = self.cons(symbol, num(args.len() as i64));
+            let data = self.cons(symbol, Value::expect_fixnum(args.len()));
             Err(Fault::Signal(condition, data))
         } else {
             Ok(())
@@ -107,12 +102,12 @@ impl Leaf<'_> {
             attrs[4] = self.coding_copy_sequence(list)?;
         } else {
             for name in self.coding_items(list)? {
-                let record = self.coding_charset(name)?;
+                let record = self.charset_record(name)?;
                 let r = &self.vm.charsets.records[record];
-                if (kind == "iso-2022" && r.iso_final < 0) || (kind == "emacs-mule" && r.mule_id < 0) {
+                if (kind == "iso-2022" && r.iso_final.is_none()) || (kind == "emacs-mule" && r.mule_id.is_none()) {
                     return Err(Fault::Error(format!("Can't handle charset `{}`", self.symbol_name(name)?)));
                 }
-                ids.push(r.attrs[0].integer_value().unwrap() as usize);
+                ids.push(r.id());
             }
             attrs[4] = self.charset_id_list(&ids);
         }
@@ -125,7 +120,7 @@ impl Leaf<'_> {
     }
 
     fn charset_id_list(&mut self, ids: &[usize]) -> Value {
-        let values: Vec<_> = ids.iter().map(|&id| num(id as i64)).collect();
+        let values: Vec<_> = ids.iter().copied().map(Value::expect_fixnum).collect();
         self.list(&values)
     }
 
@@ -140,7 +135,7 @@ impl Leaf<'_> {
         self.check_symbol(args[8])?;
         attrs[10] = args[8];
         attrs[11] = self.coding_default_char(args[9])?;
-        attrs[12] = if args[10] == Value::NIL { Value::NIL } else { Value::TRUE };
+        attrs[12] = Value::from_bool(args[10] != Value::NIL);
         if args[11] != Value::NIL && self.pair(args[11]).is_none() {
             return Err(Fault::Wrong("listp", args[11]));
         }
@@ -151,16 +146,17 @@ impl Leaf<'_> {
     fn define_charset_coding(&mut self, mut ids: Vec<usize>, attrs: &mut Attributes) -> usize {
         // Each leading byte tries the smallest dimension first. Preserve the
         // definition order for ties, including repeated ids.
-        ids.sort_by_key(|&id| self.charset_record_of(id).dimension);
+        ids.sort_by_key(|&id| self.charset_record_of(id).codes.dimension);
         let mut valid = vec![Vec::new(); 256];
         for id in ids {
             let r = self.charset_record_of(id);
             if r.ascii_compatible {
                 attrs[5] = Value::TRUE;
             }
-            let start = (r.dimension as usize - 1) * 2;
-            for byte in r.space[start]..=r.space[start + 1] {
-                valid[byte as usize].push(num(id as i64));
+            let Some(first) = r.codes.dimension.checked_sub(1) else { continue };
+            let start = usize::from(first) * 2;
+            for byte in r.codes.bytes[start]..=r.codes.bytes[start + 1] {
+                valid[usize::from(byte)].push(Value::expect_fixnum(id));
             }
         }
         let mut values = Vec::with_capacity(256);
@@ -225,7 +221,7 @@ impl Leaf<'_> {
         for (i, &id) in ids.iter().enumerate() {
             let r = self.charset_record_of(id);
             let dim = if i == 0 || (sjis && i == 1) { 1 } else { 2 };
-            if r.dimension != dim {
+            if r.codes.dimension != dim {
                 return Err(Fault::Error(format!(
                     "Dimension of charset {} is not {}",
                     self.symbol_name(r.attrs[1])?,
@@ -240,7 +236,7 @@ impl Leaf<'_> {
     }
 
     fn publish_definition(&mut self, name: Value, eol: Value, mut attrs: Attributes, category: usize) -> Out {
-        let category_id = num(category as i64);
+        let category_id = Value::expect_fixnum(category);
         attrs[14] = category_id;
         let cat = self.intern(&format!("coding-category-{}", CATEGORIES[category]));
         let prop = self.intern(":category");
@@ -256,7 +252,7 @@ impl Leaf<'_> {
         self.coding_publish(name, attrs, eol)?;
         // Fdefine_coding_system_internal: the first definition in a category,
         // or a redefinition of that same system, sets the category up.
-        let systems = self.coding_category_state(CATEGORY_SYSTEMS)?;
+        let systems = self.coding_category_state(CATEGORY_SYSTEMS);
         let current = self.vector_get(systems, category_id)?;
         if current == Value::NIL || current == name {
             self.vector_set(systems, category_id, name)?;
@@ -266,7 +262,7 @@ impl Leaf<'_> {
 
     fn coding_copy_sequence(&mut self, value: Value) -> Out {
         match self.kind(value) {
-            Kind::Vector => Ok(self.vector(&self.vector_values(value)?)),
+            Kind::Vector => Ok(self.vector_from(self.vector_values(value)?)),
             Kind::String | Kind::Bytes => self.propertized_copy(value, &[]),
             Kind::Cons => {
                 let values = self.coding_items(value)?;

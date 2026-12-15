@@ -6,21 +6,22 @@
 //! propertization (also where it changes the syntax ahead of a scan, or of
 //! what the scan has read), multibyte and unibyte text, and their signals.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// Shared by every case, in both implementations. `syn` builds and selects
-/// a table as `make-syntax-table' does (GNU subr.el, absent from a bare
-/// VM); `walk` collects successive `scan-sexps' results by COUNT from the
+/// a table as `make-syntax-table` does (GNU subr.el, absent from a bare
+/// VM); `walk` collects successive `scan-sexps` results by COUNT from the
 /// buffer's end, stopping at nil or a signal; `comments` and `stops` walk
-/// `forward-comment' and `parse-partial-sexp' stops; `splits` checks that
+/// `forward-comment` and `parse-partial-sexp` stops; `splits` checks that
 /// continuing from every intermediate OLDSTATE reaches the whole parse.
-/// `jit` installs an `internal--syntax-propertize' that moves
-/// `syntax-propertize--done' STEP past its argument, gives the characters
+/// `jit` installs an `internal--syntax-propertize` that moves
+/// `syntax-propertize--done` STEP past its argument, gives the characters
 /// it passes the syntax RULES name, and with BEHIND makes all it passed
 /// before punctuation; `jit-run` runs a scan from DONE and collects its
 /// value, point, the calls as (ARGUMENT DONE POINT), and the last DONE.
-/// `syntax-ppss' (syntax.el, absent from a bare VM) is its uncached
-/// meaning, so back_comment's defun-start lookup runs the same Lisp in both.
-const PRELUDE: &str = r#"(progn
+/// `syntax-ppss` (syntax.el, absent from a bare VM) is its uncached
+/// meaning, so `back_comment`'s defun-start lookup runs the same Lisp in both.
+const PRELUDE: &str = r"(progn
  (setq comment-use-syntax-ppss REGIME)
  (defalias 'syntax-ppss (lambda (&optional pos) (save-excursion (parse-partial-sexp (point-min) (or pos (point))))))
  (defalias 'syn (lambda (&rest specs) (let ((st (make-char-table 'syntax-table))) (set-char-table-parent st (standard-syntax-table)) (while specs (modify-syntax-entry (car specs) (car (cdr specs)) st) (setq specs (cdr (cdr specs)))) (set-syntax-table st) st)))
@@ -30,10 +31,10 @@ const PRELUDE: &str = r#"(progn
  (defalias 'stops (lambda (stop) (let ((s nil) (r nil) (n 0)) (goto-char (point-min)) (while (and (< (point) (point-max)) (< n 40)) (setq s (parse-partial-sexp (point) (point-max) nil nil s stop)) (setq r (cons (list (point) (nth 3 s) (nth 4 s) (nth 7 s) (nth 8 s)) r)) (setq n (1+ n))) (nreverse r))))
  (defalias 'jit (lambda (step rules behind) (set (make-local-variable 'parse-sexp-lookup-properties) t) (setq jit-step step jit-rules rules jit-behind behind) (fset 'internal--syntax-propertize (lambda (pos) (let ((p syntax-propertize--done) (end (min (point-max) (+ pos jit-step)))) (setq jit-log (cons (list pos p (point)) jit-log)) (if (and jit-behind (> p (point-min))) (put-text-property (point-min) p 'syntax-table '(1))) (while (< p end) (let ((rule (assq (char-after p) jit-rules))) (if rule (put-text-property p (1+ p) 'syntax-table (string-to-syntax (cdr rule))))) (setq p (1+ p))) (setq syntax-propertize--done end))))))
  (defalias 'jit-run (lambda (done f) (remove-text-properties (point-min) (point-max) '(syntax-table nil)) (setq jit-log nil syntax-propertize--done done) (goto-char (point-min)) (let ((v (condition-case e (funcall f) (error e)))) (list v (point) (nreverse jit-log) syntax-propertize--done))))
- EXPR)"#;
+ EXPR)";
 
 /// One expression per line.
-const CASES: &str = r###"
+const CASES: &str = r#"
 (with-temp-buffer (list (char-syntax ?a) (char-syntax ? ) (char-syntax ?\() (char-syntax ?\)) (char-syntax ?\") (char-syntax ?\\) (char-syntax ?_) (char-syntax ?.) (char-syntax ?') (char-syntax ?\n) (char-syntax 0) (char-syntax 127) (char-syntax ?$) (char-syntax ?%) (char-syntax ?é) (char-syntax ?α) (char-syntax #x3fffff)))
 (with-temp-buffer (list (matching-paren ?\() (matching-paren ?\)) (matching-paren ?\[) (matching-paren ?\]) (matching-paren ?\{) (matching-paren ?\}) (matching-paren ?a) (matching-paren ?\")))
 (with-temp-buffer (mapcar #'syntax-class-to-char '(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15)))
@@ -99,7 +100,7 @@ const CASES: &str = r###"
 (with-temp-buffer (syn ?/ ". 124b" ?* ". 23" ?\n "> b") (setq parse-sexp-ignore-comments t) (insert "(a) // b \"c\n (d \"e\" /* f \" g */ h) // i \" j\n\n /* k \" */ // l \"\n (m) n") (set (make-local-variable 'parse-sexp-lookup-properties) t) (setq syntax-propertize--done most-positive-fixnum) (let ((log nil)) (fset 'syntax-ppss (lambda (&optional pos) (setq log (cons (list pos (point)) log)) (put-text-property pos (point-max) 'syntax-table '(1)) (parse-partial-sexp 1 pos))) (let ((run (lambda (f) (remove-text-properties 1 (point-max) '(syntax-table nil)) (setq log nil) (let ((v (condition-case e (funcall f) (error e)))) (list v (point) (nreverse log)))))) (list (funcall run (lambda () (walk -1))) (funcall run (lambda () (scan-sexps (point-max) -4))) (funcall run (lambda () (scan-lists (point-max) -3 0))) (funcall run (lambda () (scan-lists 30 -1 1))) (funcall run (lambda () (comments -1))) (funcall run (lambda () (goto-char (- (point-max) 6)) (forward-comment -5)))))))
 (with-temp-buffer (syn ?\; "<" ?\n ">") (setq parse-sexp-ignore-comments t) (let ((line (lambda (i) (insert "(α " (number-to-string i) " \"β)\" " (string-to-multibyte "\200\377") " é) ; γ (\n")))) (dotimes (i 300) (funcall line i)) (goto-char 2) (insert " ") (goto-char (point-max)) (dotimes (i 300) (funcall line i))) (let ((sweep (lambda (from n) (let ((p from) (k 0) (sum 0)) (while (setq p (condition-case nil (scan-sexps p n) (error nil))) (setq k (1+ k) sum (+ sum p))) (list k sum)))) (motion (lambda (n) (goto-char (if (> n 0) (point-min) (point-max))) (let ((k 0) (sum 0)) (while (if (> n 0) (< (point) (point-max)) (> (point) (point-min))) (if (forward-comment n) nil (forward-char n)) (setq k (1+ k) sum (+ sum (point)))) (list k sum))))) (list (buffer-size) (funcall sweep 1 1) (funcall sweep (point-max) -1) (funcall motion 1) (funcall motion -1) (condition-case e (scan-lists 9000 1 1) (error e)) (condition-case e (scan-lists 9000 -1 1) (error e)) (condition-case e (scan-lists (point-max) -3 0) (error e)) (parse-partial-sexp 1 (point-max)) (parse-partial-sexp 1 9000))))
 (with-temp-buffer (insert "      ") (set (make-local-variable 'parse-sexp-lookup-properties) t) (let ((log nil) (step nil)) (fset 'internal--syntax-propertize (lambda (pos) (setq log (cons (list pos (point-min) (point-max)) log)) (widen) (setq syntax-propertize--done (funcall step pos)))) (mapcar (lambda (f) (setq log nil syntax-propertize--done 1 step f) (save-restriction (narrow-to-region 1 4) (goto-char 1) (list (condition-case e (forward-comment 1) (error e)) (point) (point-max) (nreverse log)))) (list (lambda (pos) (+ pos 2)) (lambda (_) 4) #'1+))))
-"###;
+"#;
 
 #[test]
 fn syntax_scanning_matches_pinned_gnu() {
@@ -116,7 +117,7 @@ fn syntax_scanning_matches_pinned_gnu() {
         let expected = String::from_utf8(output.stdout).unwrap();
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display());
+        let actual = eval_display(&mut vm, &source);
         if actual.as_deref() != Ok(expected.as_str()) {
             let text = |codes: &str| codes.trim_matches(|c| c == '(' || c == ')').split_whitespace()
                 .filter_map(|n| n.parse::<u32>().ok().and_then(char::from_u32)).collect::<String>();

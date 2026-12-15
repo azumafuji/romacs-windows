@@ -14,7 +14,7 @@ const CURSORS: [(i64, f32, f32); 2] = [(1, 12.0, 4.0), (2, 60.0, 52.0)];
 /// Presentation PRESENTATION of two side-by-side windows, each with a bar
 /// cursor, SELECTED's lit: the frame C-x o asks for.
 fn two_windows(presentation: u64, selected: i64) -> FrameGlyphBuffer {
-    let mut frame = FrameGlyphBuffer::with_size(W as f32, H as f32);
+    let mut frame = FrameGlyphBuffer::with_size(px::of(W), px::of(H));
     frame.presentation_id = romacs_display_protocol::PresentationId::new(presentation);
     crate::render_thread::place_frame(
         &mut frame,

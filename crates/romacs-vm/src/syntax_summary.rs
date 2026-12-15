@@ -22,7 +22,7 @@
 //! so that its scan is the real one, bottom and cap included.
 use crate::syntax_scan::{Continuation, Halt, ParseState, Pos, R, Scanner, Text};
 
-/// GNU's levels in scan_sexps_forward: a stack this long stops growing.
+/// GNU's levels in `scan_sexps_forward`: a stack this long stops growing.
 pub(crate) const LEVELS: usize = 100;
 /// Entry levels a general summary's scan is given to close.
 const SEEDS: u32 = 48;
@@ -205,7 +205,7 @@ pub(crate) fn apply(state: &mut ParseState, summary: &Summary, base: i64) -> boo
 }
 
 /// A then B, where B was entered in A's exit key and with the levels A
-/// leaves, and A covers A_CHARS characters. General where both are; else
+/// leaves, and A covers `A_CHARS` characters. General where both are; else
 /// exact for a count the caller knows (`Summary::exact_for`). None where
 /// the two cannot be one summary: more open levels than a state holds.
 pub(crate) fn compose(a: &Summary, b: &Summary, a_chars: u32) -> Option<Summary> {

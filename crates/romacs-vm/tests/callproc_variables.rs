@@ -1,8 +1,8 @@
 use romacs_vm::Vm;
 
 /// callproc.c's program-name DEFVARs and emacs.c's path-separator are
-/// specials holding GNU's build_string constants (syms_of_callproc,
-/// syms_of_emacs); exec-directory is a directory name, Romacs's own
+/// specials holding GNU's `build_string` constants (`syms_of_callproc`,
+/// `syms_of_emacs`); exec-directory is a directory name, Romacs's own
 /// invocation directory, and configure-info-directory the runtime's info
 /// (VM2-EXECDIR1).
 #[test]

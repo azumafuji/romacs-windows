@@ -1,13 +1,13 @@
 //! The fzf completion style's matching (lisp/completion/romacs-fzf.el), each over a
 //! whole candidate list in one call.  Candidates are copied into plain
-//! buffers first (crate::fzf::Corpus), so scoring may use other threads.
-//! QUERY is fzf's extended search syntax; CASE as `fzf_query' takes it;
+//! buffers first (`crate::fzf::Corpus`), so scoring may use other threads.
+//! QUERY is fzf's extended search syntax; CASE as `fzf_query` takes it;
 //! PARALLEL, an integer or nil, the candidate count from which scoring is
 //! split across threads.  A pass whose completion generation advances
-//! (romacs_vm::advance_completion_generation) stops and signals
-//! `romacs-completion-stale'.
-use super::*;
-use super::orderless::{elements, number};
+//! (`romacs_vm::advance_completion_generation`) stops and signals
+//! `romacs-completion-stale`.
+use super::{Fault, Leaf, Value};
+use super::orderless::elements;
 use crate::fzf::{Corpus, Generation, Scratch};
 
 // The CANDIDATES QUERY matches, best first: higher score, shorter, then
@@ -64,7 +64,7 @@ fn romacs_fzf_highlight(cx, strings: Value, query: Value, case: Value, face: Val
             positions.dedup();
             for (start, end) in runs(&positions) {
                 let edit = crate::buffer::PropertyEdit::Face { face, append: false };
-                cx.property_begin(&edit, number(start), number(end), string)?;
+                cx.property_begin(&edit, Value::expect_fixnum(start), Value::expect_fixnum(end), string)?;
             }
         }
         out.push(string);
@@ -77,7 +77,7 @@ fn ranked(cx: &mut Leaf<'_>, names: &[Value], query: Value, case: Value, paralle
     -> std::result::Result<Vec<usize>, Fault> {
     let generation = Generation::current();
     let parallel = match parallel.integer_value() {
-        Some(n) => Some(n.max(1) as usize),
+        Some(n) => Some(usize::try_from(n.max(1)).unwrap_or(usize::MAX)),
         None if parallel == Value::NIL => None,
         None => return Err(Fault::Wrong("integerp", parallel)),
     };

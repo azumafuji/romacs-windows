@@ -2,6 +2,7 @@
 //! (editfns.c:4315-4410): the format string's, moved to where its characters
 //! land, and each `%s' argument's, extended over its padded field.
 use romacs_vm::Vm;
+include!("support/eval_printed.rs");
 
 const EXPRESSIONS: &[&str] = &[
     r#"(format "%s" (propertize "ab" 'face 'bold))"#,
@@ -21,6 +22,12 @@ const EXPRESSIONS: &[&str] = &[
     r#"(format "%2$s %1$s" (propertize "one" 'face 'bold) "two")"#,
     r#"(format-message "`%s' %s" (propertize "q" 'face 'bold) "z")"#,
     r#"(format "%s" (propertize "" 'face 'bold))"#,
+    // A raw byte occupies two internal bytes once the result also has
+    // Unicode. Keep both the literal's and the field's property boundaries.
+    r#"(format "λ%s" (propertize (unibyte-string 255) 'face 'bold))"#,
+    r#"(format (propertize (unibyte-string 255 37 115) 'face 'italic) (propertize "λ" 'help-echo "h"))"#,
+    r#"(format (propertize "α%6sβ" 'face 'italic) (propertize (unibyte-string 255 65) 'help-echo "x"))"#,
+    r#"(format "%3sλ%s" (propertize (unibyte-string 195 169) 'face 'bold) (propertize "x" 'face 'italic))"#,
     // A propertied format string: the padded field takes the argument's
     // properties on both sides (styled_format's fmt_props).
     r#"(format (propertize "%5s|" 'face 'italic) (propertize "ab" 'face 'bold))"#,
@@ -44,9 +51,7 @@ fn format_properties_match_pinned_gnu() {
             .unwrap();
         assert!(output.status.success(), "{expression}: {}", String::from_utf8_lossy(&output.stderr));
         let expected = String::from_utf8(output.stdout).unwrap();
-        let actual = vm.eval_source(&source).and_then(|v| v.display()).map(|printed| {
-            serde_json::from_str::<String>(&printed).unwrap_or(printed)
-        }).unwrap_or_else(|e| format!("ERR {e}"));
+        let actual = eval_printed(&mut vm, &source).unwrap_or_else(|e| format!("ERR {e}"));
         if actual != expected {
             failures.push(format!("{expression}\n  GNU    {expected}\n  Romacs {actual}"));
         }

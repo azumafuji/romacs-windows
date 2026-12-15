@@ -116,7 +116,7 @@ fn assert_folded_scans_agree(directions: ScanDirections) {
         };
         for &pattern in FOLDED_SCAN_PATTERNS {
             let mut cp = regex_compile(pattern, false, true).expect("compile");
-            cp.target_multibyte = repr == TextRepr::Multibyte;
+            cp.target = repr;
             for &text in texts {
                 let positions = scan_positions(text, repr);
                 for &start in &positions {
@@ -129,7 +129,7 @@ fn assert_folded_scans_agree(directions: ScanDirections) {
                                 &cp,
                                 text,
                                 start,
-                                limit as isize - start as isize,
+                                limit.cast_signed() - start.cast_signed(),
                                 &syntax,
                                 start,
                             )
@@ -182,7 +182,7 @@ fn folded_scan_backward_finds_the_nearest_candidate_first() {
             &cp,
             &text,
             start,
-            bound as isize - start as isize,
+            bound.cast_signed() - start.cast_signed(),
             &DefaultSyntaxLookup,
             start,
         )
@@ -241,7 +241,7 @@ fn sparse_backward_scan_agrees_with_exhaustive_candidates() {
         let mut cp = regex_compile(source, false, false).expect("compile");
         cp.set_target_multibyte(true);
         let search = |start: usize, bound: usize| {
-            re_search(&cp, &text, start, bound as isize - start as isize, &DefaultSyntaxLookup, start)
+            re_search(&cp, &text, start, bound.cast_signed() - start.cast_signed(), &DefaultSyntaxLookup, start)
                 .map(|(pos, regs)| (pos, regs.end[0]))
         };
         for start in [text.len(), text.len() - 3, 340, 40, 20, 5, 0] {
@@ -267,7 +267,7 @@ fn backward_literal_scan_enters_the_matcher_only_at_the_literal() {
     text.extend(std::iter::repeat_n(b"(defun d) ".as_slice(), 40).flatten());
     let search = || dfa::filter::with_dfa_mode(dfa::filter::DfaMode::Off, || {
         let before = matcher_entry_count();
-        let found = re_search(&cp, &text, text.len(), -(text.len() as isize), &DefaultSyntaxLookup, text.len())
+        let found = re_search(&cp, &text, text.len(), -text.len().cast_signed(), &DefaultSyntaxLookup, text.len())
             .map(|(pos, regs)| (pos, regs.end[0]));
         (found, matcher_entry_count() - before)
     });
@@ -284,7 +284,7 @@ fn folded_scan_is_rebuilt_with_the_fastmap() {
     let syntax = DefaultSyntaxLookup;
     let mut compiled = regex_compile("a", false, true).expect("compile");
     let search = |pattern: &CompiledPattern, text: &[u8]| {
-        re_search(pattern, text, 0, text.len() as isize, &syntax, 0)
+        re_search(pattern, text, 0, text.len().cast_signed(), &syntax, 0)
             .map(|(pos, regs)| (pos, regs.end[0]))
     };
     build_search_optimizations(&compiled);
@@ -320,7 +320,7 @@ fn folded_scan_is_built_by_the_first_long_search() {
     let cp = regex_compile("(\\w+", false, true).expect("compile");
     let table = cp.translate.clone().expect("folded");
     let short = b"xx (DeFun";
-    let found = re_search(&cp, short, 0, short.len() as isize, &DefaultSyntaxLookup, 0);
+    let found = re_search(&cp, short, 0, short.len().cast_signed(), &DefaultSyntaxLookup, 0);
     assert_eq!(found.map(|(pos, _)| pos), Some(3));
     assert!(
         cp.folded_scan(&table, false).is_none(),
@@ -328,7 +328,7 @@ fn folded_scan_is_built_by_the_first_long_search() {
     );
     let mut long = vec![b'x'; 1000];
     long.extend_from_slice(b"(DEFUN");
-    let found = re_search(&cp, &long, 0, long.len() as isize, &DefaultSyntaxLookup, 0);
+    let found = re_search(&cp, &long, 0, long.len().cast_signed(), &DefaultSyntaxLookup, 0);
     assert_eq!(found.map(|(pos, _)| pos), Some(1000));
     assert!(
         matches!(
@@ -392,7 +392,7 @@ fn casefold_candidate_entries_drop_to_literal_hits() {
     let search = |cp: &CompiledPattern| {
         let before = matcher_entry_count();
         let found = dfa::filter::with_dfa_mode(dfa::filter::DfaMode::Off, || {
-            re_search(cp, text, 0, text.len() as isize, &DefaultSyntaxLookup, 0)
+            re_search(cp, text, 0, text.len().cast_signed(), &DefaultSyntaxLookup, 0)
         });
         (found.map(|(pos, _)| pos), matcher_entry_count() - before)
     };

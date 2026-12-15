@@ -11,6 +11,7 @@ use super::record::{Fact, FactClass, building, capturing, class, encoded, host_f
 use super::runtime_epoch;
 
 // HOST(pure): reads the environment, the arguments or a path: a query
+#[must_use]
 pub fn getenv(name: &str) -> Option<OsString> {
     let value = crate::host_calls::counted("getenv", || env_var(OsStr::new(name)));
     if building() {
@@ -24,6 +25,7 @@ pub fn getenv(name: &str) -> Option<OsString> {
 /// world build, so a world holds no process's value and binds none; this
 /// process's otherwise.
 // HOST(pure): reads the environment, the arguments or a path: a query
+#[must_use]
 pub fn per_process_env(name: &str) -> Option<OsString> {
     if capturing() { None } else { getenv(name) }
 }
@@ -81,6 +83,7 @@ pub const RUNTIME_RECORD: &str = "romacs-runtime-root";
 /// and that build is not published; the session goes on.
 // HOST(pure): finds the runtime tree by path, once per process, as its first VM starts; a process
 // with none says why and exits, which ends every segment rather than escaping one
+#[must_use]
 pub fn runtime_root() -> PathBuf {
     found_runtime().unwrap_or_else(|why| {
         eprintln!("romacs: no usable runtime tree: {why}\n  \
@@ -225,7 +228,7 @@ fn runtime_tree(root: &Path) -> Result<(), String> {
 /// installed from: an installed runtime holds Lisp, not Rust.
 pub const SOURCE_LINK: &str = "source";
 
-/// The Romacs source tree this build came from, `source-directory':
+/// The Romacs source tree this build came from, `source-directory`:
 /// `ROMACS_SOURCE_DIRECTORY` when set, read as each process's own as SHELL
 /// is (`per_process_env`: a world build reads and records none, and a
 /// restored VM asks again, `Vm::world_reinit`), none if it names no tree;
@@ -241,6 +244,7 @@ pub const SOURCE_LINK: &str = "source";
 /// of entry, not stats: a world built while the tree is edited stays valid
 /// when a file under it is added or renamed, or a commit touches `.git`.
 // HOST(block): finds the runtime tree, reading its record by path once per process: a FIFO blocks
+#[must_use]
 pub fn source_directory() -> Option<PathBuf> {
     source_directory_from(per_process_env("ROMACS_SOURCE_DIRECTORY"), || found_runtime().ok(), &build_root())
 }
@@ -267,7 +271,7 @@ fn source_directory_from(value: Option<OsString>, runtime: impl FnOnce() -> Opti
 /// The checkout this crate was built from: a compile-time path that no
 /// installed system has, kept for development binaries under `target/`.
 /// It is the manifest directory's grandparent itself, not `DIR/../..`:
-/// `data-directory' and the other runtime directories are directory names
+/// `data-directory` and the other runtime directories are directory names
 /// as GNU's are, so file names built from them compare equal to their
 /// expansions (find-func's library completion, bug#43393's test).
 fn build_root() -> PathBuf {
@@ -282,7 +286,7 @@ fn env_read(form: &str, name: &[u8], value: Option<&OsString>) {
     match class(Fact::Env(name), None) {
         // A compile process (`Mode::Record`) pins nothing: a per-process
         // name it reads is an input like any other.
-        FactClass::P if capturing() => p_read(Fact::Env(name), format!("env {shown} ({form})")),
+        FactClass::P if capturing() => p_read(Fact::Env(name), &format!("env {shown} ({form})")),
         _ => record("env", json!({"form": form, "name": encoded(name), "value": value.map(|v| encoded(v.as_bytes()))})),
     }
 }
@@ -322,6 +326,7 @@ fn with_markers<R>(f: impl FnOnce(&mut Vec<(&'static str, OsString)>) -> R) -> R
 /// acts on its marker once (a lock descriptor has one owner, a parent one
 /// watch), so a second take finds none, as a removed variable did.
 // HOST(take): takes a launch marker once: host input (the environment) a second take no longer sees
+#[must_use]
 pub fn take_marker(name: &str) -> Option<OsString> {
     debug_assert!(LAUNCH_MARKERS.contains(&name), "{name} is not a launch marker");
     with_markers(|markers| markers.iter().position(|(m, _)| *m == name).map(|at| markers.remove(at).1))
@@ -329,6 +334,7 @@ pub fn take_marker(name: &str) -> Option<OsString> {
 
 /// Whether launch marker NAME is there to take.
 // HOST(pure): reads the environment, the arguments or a path: a query
+#[must_use]
 pub fn has_marker(name: &str) -> bool {
     debug_assert!(LAUNCH_MARKERS.contains(&name), "{name} is not a launch marker");
     with_markers(|markers| markers.iter().any(|(m, _)| *m == name))
@@ -339,6 +345,7 @@ pub fn has_marker(name: &str) -> bool {
 /// (the terminal's shell, by the keeper); `command`'s children have it
 /// already.
 // HOST(pure): reads the environment, the arguments or a path: a query
+#[must_use]
 pub fn inherited_env() -> Vec<(OsString, OsString)> {
     std::env::vars_os().filter(|(name, _)| !is_marker(name)).collect()
 }
@@ -348,7 +355,7 @@ pub fn inherited_env() -> Vec<(OsString, OsString)> {
 // HOST(pure): reads the environment, the arguments or a path: a query
 pub fn env_snapshot() -> Vec<(OsString, OsString)> {
     if building() {
-        p_read(Fact::Environment, "environment".into());
+        p_read(Fact::Environment, "environment");
     }
     crate::host_calls::counted("environment", inherited_env)
 }

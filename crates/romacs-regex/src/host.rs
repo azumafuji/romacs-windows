@@ -20,16 +20,17 @@ thread_local! {
 }
 
 /// The probe answered a quit: every later poll of the search answers it,
-/// so each candidate fails, as GNU's maybe_quit leaves the whole search.
+/// so each candidate fails, as GNU's `maybe_quit` leaves the whole search.
 const QUIT_SEEN: u32 = u32::MAX;
 
 /// One poll in this many reads the probe: a backtracking match polls at
-/// every failure, where GNU's maybe_quit tests a flag, and the host's probe
+/// every failure, where GNU's `maybe_quit` tests a flag, and the host's probe
 /// costs more than that. A `C-g` still stops a match within as many
 /// failures.
 const QUIT_POLL_INTERVAL: u32 = 32;
 
 /// Install `probe` as this thread's quit poll, returning the one it replaces.
+#[must_use = "restore the previous quit hook after a temporary replacement"]
 pub fn set_quit_probe(probe: Option<fn() -> bool>) -> Option<fn() -> bool> {
     QUIT_PROBE.with(|slot| slot.replace(probe))
 }
@@ -47,7 +48,13 @@ pub fn quit_pending() -> bool {
         return false;
     }
     let quit = QUIT_PROBE.with(Cell::get).is_some_and(|probe| probe());
-    QUIT_SKIP.with(|left| left.set(if quit { QUIT_SEEN } else { QUIT_POLL_INTERVAL - 1 }));
+    QUIT_SKIP.with(|left| {
+        left.set(if quit {
+            QUIT_SEEN
+        } else {
+            QUIT_POLL_INTERVAL - 1
+        });
+    });
     quit
 }
 

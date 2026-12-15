@@ -4,15 +4,12 @@
 //! with cached inline `[u8; 6]` outputs, bounded `MAX_LEN` + transient-peak
 //! checks, fallible `try_reserve`, property-preserving single-splice application,
 //! exact `buffer-chars-modified-tick` parity, and interruptible stepwise edits.
-use super::{CASE_CHUNK, CaseMapping, CaseTable, Fault, Leaf, char_offsets, simple, special_inline};
-use crate::coordinates::{ByteOffset, CharOffset};
+use super::prep::{PreparedBulk, prepare_bulk_apply};
+use super::{CASE_CHUNK, SIGMA, CaseMapping, CaseTable, Fault, Leaf, char_offset, char_offsets, special_inline};
+use crate::coordinates::{ByteOffset, CharOffset, text_count};
 use crate::{Value, Vm, data};
-use romacs_store::{AnchorId, Bias};
-
-pub(super) use super::prep::prepare_bulk_apply;
 
 const STEPWISE_BATCH: usize = 256;
-const SIGMA: u32 = 0x3a3;
 
 #[derive(Clone, Copy)]
 pub(super) struct SmallCaseOut {
@@ -35,7 +32,7 @@ pub(super) enum StreamPlan {
     Ready(BulkPlan),
 }
 
-pub(super) struct DeferredUnstorable {
+struct DeferredUnstorable {
     byte_offset: usize,
     old_len: usize,
     rep_bytes: Vec<u8>,
@@ -47,14 +44,8 @@ pub(super) struct CaseEdit {
     new_start: usize,
     pub(super) new_len: usize,
     orig_end_idx: usize,
-    char_delta: isize,
+    char_delta: i64,
     pub(super) in_place: bool,
-}
-
-pub(super) struct PreparedBulk {
-    pub(super) new_pt: usize,
-    pub(super) remapped: Vec<(AnchorId, usize, Bias)>,
-    pub(super) spliced_props: Option<romacs_store::Runs<romacs_store::PropSet<crate::store_val::StoreVal>>>,
 }
 
 pub(super) struct BulkPlan {
@@ -137,9 +128,8 @@ fn check_projected(
     Ok(next)
 }
 
-#[expect(clippy::cast_possible_wrap, reason = "buffer byte spans fit in isize")]
 pub(super) fn edit_delta(e: &CaseEdit) -> isize {
-    e.new_len as isize - (e.old_end - e.old_start) as isize
+    e.new_len.cast_signed() - (e.old_end - e.old_start).cast_signed()
 }
 
 struct StreamState {
@@ -188,7 +178,7 @@ impl StreamState {
         (byte_pos, old_len, orig_end_idx): (usize, usize, usize),
         (new_start, new_len): (usize, usize),
         in_place: bool,
-        char_delta_i64: i64,
+        char_delta: i64,
     ) -> std::result::Result<(), Fault> {
         if in_place && self.stepwise {
             if let Some(last) = self.edits.last_mut() && last.in_place {
@@ -200,7 +190,7 @@ impl StreamState {
         } else if in_place {
             return Ok(());
         } else {
-            let cost = usize::try_from((char_delta_i64 + 2).max(1)).unwrap_or(1);
+            let cost = usize::try_from((char_delta + 2).max(1)).unwrap_or(1);
             self.modiff_delta = self
                 .modiff_delta
                 .saturating_add(u64::from(usize::BITS - cost.leading_zeros()));
@@ -212,7 +202,7 @@ impl StreamState {
             new_start,
             new_len,
             orig_end_idx,
-            char_delta: isize::try_from(char_delta_i64).unwrap_or(0),
+            char_delta,
             in_place,
         });
         Ok(())
@@ -233,24 +223,24 @@ impl StreamState {
         } else {
             self.has_change = true;
             self.span_start = byte_pos;
-            self.first_char = self.start + i64::try_from(nth).unwrap_or(i64::MAX);
+            self.first_char = self.start + text_count(nth);
             let reserve = self.to_byte.saturating_sub(byte_pos).max(rep.len());
             self.out_bytes.try_reserve(reserve).map_err(|_| Fault::Error("Memory exhausted".into()))?;
         }
         let new_start = self.out_bytes.len();
         self.out_bytes.extend_from_slice(rep);
         self.all_in_place &= in_place;
-        let char_delta_i64 = i64::try_from(char_len).unwrap_or(1) - 1;
+        let char_delta = text_count(char_len) - 1;
         self.push_stepwise_or_resize_edit(
             (byte_pos, old_len, nth + 1),
             (new_start, rep.len()),
             in_place,
-            char_delta_i64,
+            char_delta,
         )?;
         self.span_end = byte_pos + old_len;
         self.out_end = self.out_bytes.len();
         self.last_end_idx = nth + 1;
-        self.added_chars += char_delta_i64;
+        self.added_chars += char_delta;
         Ok(())
     }
 
@@ -259,7 +249,7 @@ impl StreamState {
             return None;
         }
         self.out_bytes.truncate(self.out_end);
-        let last_char = self.start + i64::try_from(self.last_end_idx).unwrap_or(i64::MAX) + self.added_chars;
+        let last_char = self.start + text_count(self.last_end_idx) + self.added_chars;
         Some(BulkPlan {
             start: self.start,
             span_start: self.span_start,
@@ -307,7 +297,7 @@ pub(super) fn stream_utf8_bulk_plan(
             let data::Object::Buffer(b) = &cx.vm.objects[index] else { return Ok(StreamPlan::Fallback) };
             b.byte_of_char(CharOffset(next_end)).map_err(Fault::Error)?.0
         };
-        if !stream_utf8_part(cx.vm, index, table, byte_at..byte_end, at - chars.start, down, &mut state)? {
+        if !stream_utf8_part(cx.vm, index, table, byte_at..byte_end, at - chars.start, &mut state)? {
             return Ok(StreamPlan::Fallback);
         }
         if next_end == chars.end {
@@ -324,15 +314,11 @@ pub(super) fn stream_utf8_bulk_plan(
 fn resolve_non_ascii(
     table: &super::CaseReader<'_>,
     code: u32,
-    down: bool,
 ) -> std::result::Result<Option<SmallCaseOut>, Fault> {
-    if let Some(out) = special_inline(code, down) {
+    if let Some(out) = special_inline(code, table.down) {
         return Ok(Some(out));
     }
-    let cased = match table.mapped(code)? {
-        Some(c) => c,
-        None => simple(code, down),
-    };
+    let cased = table.of(code)?;
     if code == SIGMA && cased != code {
         return Ok(None);
     }
@@ -345,18 +331,17 @@ fn stream_utf8_part(
     table: CaseTable,
     bytes: std::ops::Range<usize>,
     first: usize,
-    down: bool,
     state: &mut StreamState,
 ) -> std::result::Result<bool, Fault> {
     let data::Object::Buffer(b) = &vm.objects[index] else { return Ok(false) };
     let reader = table.reader(vm);
-    let Ok(chunks) = b.store_text().chunks(bytes.clone()) else { return Ok(false) };
     let (mut nth, mut byte_pos) = (first, bytes.start);
+    let Ok(chunks) = b.store_text().chunks(bytes) else { return Ok(false) };
     for (slice, _) in chunks {
         let romacs_store::Slice::Utf8(text) = slice else { return Ok(false) };
         for c in text.chars() {
             let orig_len = c.len_utf8();
-            if !stream_utf8_char(&reader, c, nth, byte_pos, down, state)? {
+            if !stream_utf8_char(&reader, c, nth, byte_pos, state)? {
                 return Ok(false);
             }
             byte_pos += orig_len;
@@ -371,12 +356,11 @@ fn stream_utf8_char(
     c: char,
     nth: usize,
     byte_pos: usize,
-    down: bool,
     state: &mut StreamState,
 ) -> std::result::Result<bool, Fault> {
     let code = u32::from(c);
     if let Ok(ascii) = u8::try_from(code) && ascii < 128 {
-        let cased = match reader.mapped(code)? { Some(v) => v, None => simple(code, down) };
+        let cased = reader.of(code)?;
         if cased == code {
             if state.has_change {
                 state.out_bytes.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
@@ -392,7 +376,7 @@ fn stream_utf8_char(
     let out = if let Some(&cached) = state.cache.get(&code) {
         cached
     } else {
-        let v = resolve_non_ascii(reader, code, down)?;
+        let v = resolve_non_ascii(reader, code)?;
         state.cache.insert(code, v);
         v
     };
@@ -420,7 +404,7 @@ pub(super) fn build_bulk_plan(
     cased: &[CaseMapping],
 ) -> std::result::Result<Option<BulkPlan>, Fault> {
     let index = cx.vm.buffer_index().map_err(Fault::Error)?;
-    let start_off = usize::try_from(start - 1).map_err(|_| Fault::Error("Args out of range".into()))?;
+    let start_off = char_offset(start)?.0;
     let (mut byte_pos, to_byte, projected) = {
         let text = cx.vm.text_at(index).map_err(Fault::Error)?;
         let from = text.byte_of_char(CharOffset(start_off)).map_err(Fault::Error)?.0;
@@ -431,7 +415,7 @@ pub(super) fn build_bulk_plan(
     let mut rep_buf = Vec::new();
     let mut deferred = None;
     for (i, (&code, mapping)) in codes.iter().zip(cased).enumerate() {
-        if i > 0 && i % CASE_CHUNK == 0 {
+        if i > 0 && i.is_multiple_of(CASE_CHUNK) {
             cx.native_poll()?;
         }
         let old_len = char_byte_len(code);
@@ -499,55 +483,31 @@ fn apply_single_splice(
     index: usize,
     plan: &mut BulkPlan,
 ) -> std::result::Result<(), Fault> {
-    let prepared = if let Some(prep) = plan.prepared.take() {
-        prep
-    } else {
+    if plan.prepared.is_none() {
         prepare_bulk_apply(cx, plan)?;
-        plan.prepared.take().ok_or_else(|| Fault::Error("buffer required".into()))?
-    };
-    let saved_mod = {
-        let data::Object::Buffer(b) = &cx.vm.objects[index] else {
-            return Err(Fault::Error("buffer required".into()));
-        };
-        *b.state.modification
-    };
-    cx.vm
-        .text_at_mut(index)
-        .and_then(|mut t| {
-            t.replace_with_bias(
-                ByteOffset(plan.span_start)..ByteOffset(plan.span_end),
-                &plan.out_bytes,
-                false,
-            )
-        })
-        .map_err(Fault::Error)?;
+    }
+    let prepared = plan.prepared.take().ok_or_else(|| Fault::Error("buffer required".into()))?;
+    let mut target = cx.vm.text_at_mut(index).map_err(Fault::Error)?;
+    let saved_mod = *target.read().state().modification;
+    let span = ByteOffset(plan.span_start)..ByteOffset(plan.span_end);
+    target.replace_with_bias(span, &plan.out_bytes, false).map_err(Fault::Error)?;
     if let Some(runs) = prepared.spliced_props
-        && let data::Object::Buffer(b) = cx.vm.objects.entry_mut(index)
+        && let crate::text_access::TextMut::Multibyte(buffer) = &mut target
     {
-        let uninterned = b.has_uninterned_key;
-        b.prop_splice(
-            plan.span_start..plan.span_start + plan.out_bytes.len(),
-            runs,
-            uninterned,
-        );
+        let uninterned = buffer.has_uninterned_key;
+        buffer.prop_splice(plan.span_start..plan.span_start + plan.out_bytes.len(), runs, uninterned);
     }
-    if let data::Object::Buffer(b) = cx.vm.objects.entry_mut(index) {
-        *b.state.modification = saved_mod;
-        if plan.modiff_delta > 0 {
-            b.state.modification.modiff = b.state.modification.modiff.saturating_add(plan.modiff_delta);
-            b.state.modification.chars_modiff = b.state.modification.modiff;
-        }
+    // A single store splice must charge the same ticks as the character edits.
+    let modification = &mut *target.state_mut().modification;
+    *modification = saved_mod;
+    if plan.modiff_delta > 0 {
+        modification.modiff = modification.modiff.saturating_add(plan.modiff_delta);
+        modification.chars_modiff = modification.modiff;
     }
-    if !prepared.remapped.is_empty() {
-        let mut t = cx.vm.text_at_mut(index).map_err(Fault::Error)?;
-        for (id, pos, bias) in prepared.remapped {
-            t.set_marker(id, pos, bias).map_err(Fault::Error)?;
-        }
+    for (id, pos, bias) in prepared.remapped {
+        target.set_marker(id, pos, bias).map_err(Fault::Error)?;
     }
-    cx.vm
-        .text_at_mut(index)
-        .map_err(Fault::Error)?
-        .set_point(ByteOffset(prepared.new_pt));
+    target.set_point(ByteOffset(prepared.new_pt));
     Ok(())
 }
 
@@ -564,7 +524,7 @@ fn apply_stepwise(
         let res = apply_stepwise_batch(cx, index, plan, &mut idx, stop, &mut delta, &mut added);
         cx.vm.family_fetch(marks);
         if idx > 0 {
-            let last_end = i64::try_from(plan.edits[idx - 1].orig_end_idx).unwrap_or(i64::MAX);
+            let last_end = text_count(plan.edits[idx - 1].orig_end_idx);
             *committed = Some((plan.first_char, plan.start + last_end + added, added));
         }
         res.map_err(Fault::Error)?;
@@ -597,7 +557,7 @@ fn apply_stepwise_batch(
             let change_cost = usize::try_from((e.char_delta + 2).max(1)).unwrap_or(1);
             t.state_mut().record_text_change(change_cost);
             *delta += edit_delta(e);
-            *added_so_far += e.char_delta as i64;
+            *added_so_far += e.char_delta;
         }
         *idx += 1;
     }

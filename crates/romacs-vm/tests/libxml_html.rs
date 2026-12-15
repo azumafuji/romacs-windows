@@ -1,6 +1,6 @@
-//! `libxml-parse-html-region' against pinned GNU (libxml2 2.14): every
+//! `libxml-parse-html-region` against pinned GNU (libxml2 2.14): every
 //! start tag after every open element (the auto-close table), the head's
-//! closers, whitespace after and inside each element (HTML_PARSE_NOBLANKS),
+//! closers, whitespace after and inside each element (`HTML_PARSE_NOBLANKS`),
 //! and documents for the tokenizer's corners: character references, raw
 //! text, comments and bogus markup, implied and repeated html/head/body,
 //! end-tag priorities and attributes. Both engines read one case file and
@@ -40,7 +40,7 @@ const DOCUMENTS: &[&str] = &[
 
 fn cases() -> Vec<String> {
     let tags: Vec<&str> = TAGS.split_whitespace().collect();
-    let mut cases: Vec<String> = DOCUMENTS.iter().map(|s| s.to_string()).collect();
+    let mut cases: Vec<String> = DOCUMENTS.iter().map(ToString::to_string).collect();
     for old in &tags {
         for new in &tags {
             cases.push(format!("<{old}>a<{new}>b"));

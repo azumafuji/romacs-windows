@@ -2,340 +2,27 @@
 //! view `crate::syntax_scan` reads, the variables a scan obeys, argument
 //! checks, and parse states as Lisp lists. The view borrows the VM
 //! immutably, so nothing allocates or collects while the engine runs.
-use super::*;
+use super::{Fault, Leaf, Value, Vm, data};
 use crate::coordinates::{ByteOffset, CharOffset};
 use crate::syntax_index::{Context, Decline, Suspension, SyntaxIndex};
 use crate::syntax_scan::{self as scan, Halt, ParseState, Pos, Scanner};
 use std::collections::BTreeMap;
 
 mod memory;
-
-enum Body<'a> {
-    /// The text and, when the scan honours them, a reader of its
-    /// `syntax-table` properties.
-    Multibyte(&'a crate::text::Text, Option<crate::store_val::StoreKeyReader<'a>>),
-    Unibyte(&'a crate::bytes::ByteBuffer, Option<crate::store_val::StoreKeyReader<'a>>),
-}
-
+mod state;
+mod view;
+use view::{Body, View, buffer_text, cons_code, entry_code};
 #[cfg(test)]
-thread_local! {
-    /// The syntax reads of every `View` on this thread.
-    static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// The characters every `View` on this thread passed without a read.
-    static PASSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// The current buffer as `crate::syntax_scan::Text`. Every read is live: a
-/// scan stopped for Lisp goes on where it stopped, so it reads no position
-/// twice.
-struct View<'a> {
-    vm: &'a Vm,
-    body: Body<'a>,
-    table: crate::char_table::TableReader<'a>,
-    properties: bool,
-    /// The codes of the ASCII characters this scan has read, each `UNREAD`
-    /// until then: an entry is a cons a program may alter without writing
-    /// the table, so its code is read from it once a scan, during which no
-    /// program runs.
-    // CELL(Plain)
-    ascii: [std::cell::Cell<i32>; 128],
-    /// The last non-ASCII character read, as (byte, code): a scan reads
-    /// a character and then its syntax at one position, and decoding one
-    /// costs more than this check.
-    // CELL(Plain)
-    last: std::cell::Cell<(usize, u32)>,
-    /// The chunk of text the scan is in, as (its first byte, its bytes):
-    /// a chunk never splits a character, so each read inside it decodes
-    /// in place instead of finding its chunk again.
-    // CELL(Plain)
-    window: std::cell::Cell<(usize, &'a [u8])>,
-    /// Whether a step asks the quit probe (`Text::stop_due`,
-    /// `Vm::native_stop_due`), and the steps left before it asks: 1 once a
-    /// pass stopped for it.
-    stop: bool,
-    // CELL(Plain)
-    countdown: std::cell::Cell<u32>,
-    /// A forward list scan's first run hands over to the summaries at the
-    /// countdown's first end (`Listing`): 0 off, 1 armed, 2 handed over.
-    // CELL(Plain)
-    handover: std::cell::Cell<u8>,
-}
-
-/// The UTF-8 width of the character whose first byte is LEAD.
-fn utf8_width(lead: u8) -> usize {
-    match lead { 0..0x80 => 1, 0xc0..0xe0 => 2, 0xe0..0xf0 => 3, _ => 4 }
-}
-
-/// The text of the multibyte buffer at INDEX.
-fn buffer_text(vm: &Vm, index: usize) -> &crate::text::Text {
-    match &vm.objects[index] {
-        data::Object::Buffer(b) => b,
-        _ => unreachable!("a multibyte buffer"),
-    }
-}
+use view::{PASSED, READS};
 
 /// No `syntax-ppss` answer yet, as on every scan that never stops: one
 /// map for all of them.
 static UNANSWERED: BTreeMap<i64, i64> = BTreeMap::new();
 
-/// What `View::ascii` holds for a character not read yet: no syntax code,
-/// which is a class and flags in the low 24 bits.
-const UNREAD: i32 = i32::MIN;
-
-/// SYNTAX_WITH_FLAGS of C in TABLE: the car of its (CODE . MATCH) entry.
-fn entry_code(vm: &Vm, table: &crate::char_table::TableReader<'_>, c: u32) -> i32 {
-    cons_code(vm, table.get(c).unwrap_or(Value::NIL))
-}
-fn cons_code(vm: &Vm, entry: Value) -> i32 {
-    if !entry.tag_is(3) { return scan::SWHITESPACE; }
-    vm.cons_pair(entry).ok().and_then(|(code, _)| code.integer_value()).map_or(0, |code| code as i32)
-}
-
-impl<'a> View<'a> {
-    /// A step that asks the probe: the countdown starts again.
-    #[cold]
-    #[inline(never)]
-    fn stop_now(&self) -> bool {
-        self.countdown.set(super::quit_poll::POLL_STEPS);
-        if self.handover.get() == 1 {
-            self.handover.set(2);
-            return true;
-        }
-        self.stop && self.vm.native_stop_due()
-    }
-    #[inline]
-    fn new(vm: &'a Vm, index: usize, table: Value, properties: bool, stop: bool) -> Self {
-        let body = match &vm.objects[index] {
-            data::Object::Buffer(b) => {
-                let text: &crate::text::Text = b;
-                Body::Multibyte(text, properties.then(|| crate::store_val::StoreKeyReader::new_cached(text.store().props(), &vm.store_pool, crate::properties::Key::SYNTAX_TABLE, text.syntax_unset_cache())))
-            }
-            data::Object::ByteBuffer(b) => {
-                Body::Unibyte(b, properties.then(|| crate::store_val::StoreKeyReader::new(b.store().props(), &vm.store_pool, crate::properties::Key::SYNTAX_TABLE)))
-            }
-            _ => unreachable!("buffer_index validates"),
-        };
-        Self {
-            vm, body, table: vm.char_table_reader(table), properties,
-            // One value throughout, which fills as one block: a closure
-            // called for each slot, or a tag stored in each, cost more
-            // than a short scan.
-            ascii: [const { std::cell::Cell::new(UNREAD) }; 128],
-            last: std::cell::Cell::new((usize::MAX, 0)),
-            window: std::cell::Cell::new((0, &[])),
-            stop,
-            countdown: std::cell::Cell::new(if stop { super::quit_poll::POLL_STEPS } else { u32::MAX }),
-            handover: std::cell::Cell::new(0),
-        }
-    }
-    /// The bytes from BYTE to the end of its chunk, the window moved
-    /// forward onto it when BYTE lies outside; empty at the end.
-    #[inline]
-    fn ahead(&self, t: &'a crate::text::Text, byte: usize) -> &'a [u8] {
-        let (base, bytes) = self.window.get();
-        if byte >= base && byte < base + bytes.len() {
-            return &bytes[byte - base..];
-        }
-        let bytes = t.chunk_from(byte);
-        self.window.set((byte, bytes));
-        bytes
-    }
-    /// The start of the character before byte END (END > 0, a character
-    /// boundary), the window moved back onto its chunk when needed.
-    #[inline]
-    fn start_before(&self, t: &'a crate::text::Text, end: usize) -> usize {
-        let (mut base, mut bytes) = self.window.get();
-        if !(end > base && end <= base + bytes.len()) {
-            let (chunk, start) = t.chunk_before(end);
-            if chunk.is_empty() {
-                return t.char_start_before(end);
-            }
-            (base, bytes) = (start, chunk);
-            self.window.set((base, bytes));
-        }
-        crate::text::char_start_in(bytes, base, end)
-    }
-    /// The bytes from BYTE to the end of its chunk in a unibyte buffer.
-    #[inline]
-    fn ahead_unibyte(&self, b: &'a crate::bytes::ByteBuffer, byte: usize) -> &'a [u8] {
-        let (base, bytes) = self.window.get();
-        if byte >= base && byte < base + bytes.len() {
-            return &bytes[byte - base..];
-        }
-        let bytes = b.chunk_from(byte);
-        self.window.set((byte, bytes));
-        bytes
-    }
-    #[inline]
-    fn len(&self) -> usize {
-        match self.body {
-            Body::Multibyte(t, _) => t.len_bytes(),
-            Body::Unibyte(b, _) => b.len_bytes(),
-        }
-    }
-    /// SYNTAX_WITH_FLAGS of C, the character at AT: its `syntax-table'
-    /// property's when the scan honours them, else the table's.
-    #[inline]
-    fn syntax_of(&self, c: u32, at: Pos) -> i32 {
-        #[cfg(test)]
-        READS.with(|n| n.set(n.get() + 1));
-        if self.properties
-            && let Some(value) = self.property(at.byte) {
-            if self.vm.is_syntax_table(value) { return cons_code(self.vm, self.vm.char_table_get(value, c as usize).unwrap_or(Value::NIL)); }
-            if value.tag_is(3) { return cons_code(self.vm, value); }
-        }
-        scan::Text::table_syntax(self, c)
-    }
-    #[inline]
-    fn property(&self, byte: usize) -> Option<Value> {
-        match self.body {
-            Body::Multibyte(_, ref reader) | Body::Unibyte(_, ref reader) => reader.as_ref()?.get(byte),
-        }
-    }
-}
-
-impl scan::Text for View<'_> {
-    fn stop_uncounted(&self) -> bool {
-        self.stop && self.vm.native_stop_due()
-    }
-    #[inline]
-    fn stop_due(&self) -> bool {
-        let left = self.countdown.get();
-        if left > 1 {
-            self.countdown.set(left - 1);
-            return false;
-        }
-        self.stop_now()
-    }
-    #[inline]
-    fn char_at(&self, at: Pos) -> u32 {
-        match self.body {
-            Body::Multibyte(t, _) => {
-                let bytes = self.ahead(t, at.byte);
-                if let Some(&lead) = bytes.first()
-                    && lead < 0x80
-                {
-                    return u32::from(lead);
-                }
-                let (byte, code) = self.last.get();
-                if byte == at.byte { return code; }
-                let code = t.store_text().code_at(at.byte).unwrap_or(0);
-                self.last.set((at.byte, code));
-                code
-            }
-            Body::Unibyte(b, _) => self.ahead_unibyte(b, at.byte).first().map_or(0, |&byte| {
-                if byte < 128 { u32::from(byte) } else { u32::from(byte) + crate::lstring::BYTE8_OFFSET }
-            }),
-        }
-    }
-    #[inline]
-    fn inc(&self, at: Pos) -> Pos {
-        let width = match self.body {
-            // A placeholder's UTF-8 width is its raw byte's internal width.
-            Body::Multibyte(..) if at.byte >= self.len() => 1,
-            Body::Multibyte(t, _) => match self.ahead(t, at.byte).first() {
-                Some(&lead) if lead < 0x80 => 1,
-                Some(&lead) => utf8_width(lead),
-                None => t.char_width_at(at.byte).max(1),
-            },
-            Body::Unibyte(..) => 1,
-        };
-        Pos { char: at.char + 1, byte: at.byte + width }
-    }
-    #[expect(clippy::inline_always, reason = "the backward scans' step: LLVM stopped inlining it once those loops carried a quit poll, +5 % on forward-comment")]
-    #[inline(always)]
-    fn dec(&self, at: Pos) -> Pos {
-        let mut byte = at.byte.saturating_sub(1).min(self.len());
-        if let Body::Multibyte(t, _) = self.body && byte < self.len() {
-            byte = self.start_before(t, byte + 1);
-        }
-        Pos { char: at.char - 1, byte }
-    }
-    #[inline]
-    fn pos(&self, charpos: i64) -> Pos {
-        match self.body {
-            Body::Multibyte(t, _) => {
-                let chars = t.len_chars() as i64;
-                let c = charpos.clamp(1, chars + 1);
-                let byte = t.byte_of_char(CharOffset(c as usize - 1)).map_or(t.len_bytes(), |b| b.0);
-                Pos { char: c, byte }
-            }
-            Body::Unibyte(b, _) => {
-                let c = charpos.clamp(1, b.len_bytes() as i64 + 1);
-                Pos { char: c, byte: c as usize - 1 }
-            }
-        }
-    }
-    #[inline]
-    fn syntax(&self, at: Pos) -> i32 {
-        self.read(at).1
-    }
-    #[inline]
-    fn read(&self, at: Pos) -> (u32, i32) {
-        let c = self.char_at(at);
-        (c, self.syntax_of(c, at))
-    }
-    #[inline]
-    fn table_syntax(&self, c: u32) -> i32 {
-        let Some(memo) = self.ascii.get(c as usize) else { return entry_code(self.vm, &self.table, c) };
-        let read = memo.get();
-        if read != UNREAD {
-            return read;
-        }
-        let code = entry_code(self.vm, &self.table, c);
-        memo.set(code);
-        code
-    }
-    #[inline]
-    fn pass(&self, at: Pos, limit: i64, plain: impl Fn(u8, i32) -> bool) -> scan::Passed {
-        let nothing = scan::Passed { to: at, last: None, before: None };
-        let Body::Multibyte(text, ref reader) = self.body else { return nothing };
-        // An armed handover counts each character passed as a step, so the
-        // summaries take over where a char-by-char scan would have.
-        let armed = self.handover.get() == 1;
-        let limit = if armed { limit.min(at.char + i64::from(self.countdown.get()) - 1) } else { limit };
-        let accepts = |byte: u8| byte < 0x80 && plain(byte, self.table_syntax(u32::from(byte)));
-        // Most runs in code are short: one that ends at once reads no more.
-        if at.char >= limit || !self.ahead(text, at.byte).first().is_some_and(|&byte| accepts(byte)) {
-            return nothing;
-        }
-        let (mut pos, mut last, mut before) = (at, None, None);
-        while pos.char < limit {
-            // Only where the table alone gives the syntax.
-            let unset_until = reader.as_ref().map_or(usize::MAX, |reader| reader.unset_until(pos.byte));
-            let room = (unset_until.saturating_sub(pos.byte)).min(usize::try_from(limit - pos.char).unwrap_or(usize::MAX));
-            let piece = self.ahead(text, pos.byte);
-            if room == 0 || piece.is_empty() {
-                break;
-            }
-            let bytes = &piece[..piece.len().min(room)];
-            let count = bytes.iter().position(|&byte| {
-                let plain = accepts(byte);
-                if plain { (before, last) = (last, Some(byte)); }
-                !plain
-            });
-            let (count, whole) = (count.unwrap_or(bytes.len()), count.is_none());
-            // ASCII: as many characters as bytes.
-            pos = Pos { char: pos.char + i64::try_from(count).expect("a run inside the text"), byte: pos.byte + count };
-            if !whole {
-                break;
-            }
-            // A run over many chunks stops for the quit probe, which the
-            // scan's next step then answers (`stop_due`).
-            if self.stop && self.vm.native_stop_due() {
-                self.countdown.set(1);
-                break;
-            }
-        }
-        if armed {
-            let passed = u32::try_from(pos.char - at.char).unwrap_or(u32::MAX);
-            self.countdown.set(self.countdown.get().saturating_sub(passed).max(1));
-        }
-        #[cfg(test)]
-        PASSED.with(|n| n.set(n.get() + usize::try_from(pos.char - at.char).unwrap_or(0)));
-        let syntax = |byte: Option<u8>| byte.map(|byte| self.table_syntax(u32::from(byte)));
-        scan::Passed { to: pos, last: syntax(last), before: syntax(before) }
-    }
+/// Syntax entries and parse-state look-behind carry the low signed
+/// 32-bit syntax word of a Lisp fixnum, including class and comment flags.
+fn syntax_word(code: i64) -> i32 {
+    crate::repr::low_word(code.cast_unsigned()).cast_signed()
 }
 
 /// A scanning primitive: `crate::prims::syntax_scan` keeps it and its
@@ -346,7 +33,7 @@ impl Op {
     pub(crate) fn code(self) -> i64 { self as i64 }
     pub(crate) fn of(code: Value) -> Self {
         [Op::ForwardComment, Op::ScanLists, Op::ScanSexps, Op::ParsePartialSexp, Op::BackwardPrefixChars]
-            [code.integer_value().expect("saved scan operation") as usize]
+            [code.saved_index()]
     }
 }
 
@@ -354,16 +41,17 @@ impl Op {
 /// position unescaped, is that character an unescaped paren, or which
 /// paren is near point, also just inside it (INSIDE) or at the code's edge
 /// of its line (PERIPHERY).
+#[derive(Clone, Copy)]
 pub(crate) enum NearParen { Unescaped(Value), Categorize(Value), Locate { inside: bool, periphery: bool } }
 
 /// What a scan asks for next.
 pub(crate) enum Outcome {
     Done(Value),
-    /// Call `internal--syntax-propertize' with the first position, then
-    /// require `syntax-propertize--done' past the second.
+    /// Call `internal--syntax-propertize` with the first position, then
+    /// require `syntax-propertize--done` past the second.
     /// Both stops carry the scan's memory for its rerun: a vector of the
     /// start's BEGV, ZV and point, then where the scan stopped
-    /// (`MEMORY_STATE').
+    /// (`MEMORY_STATE`).
     Propertize(i64, i64, Value),
     Ppss(i64, Value),
 }
@@ -427,7 +115,7 @@ struct Served {
 /// LEFT steps on, which FIRED records: a scan that ends sooner never
 /// consults them. A stop for Lisp before then keeps the steps left, so the
 /// rerun goes on counting them (`MEMORY_HANDOVER`). Under
-/// `romacs-syntax-summaries-check', MISMATCH says how a run's two scans
+/// `romacs-syntax-summaries-check`, MISMATCH says how a run's two scans
 /// ended apart.
 /// SUSPENSION carries a leaf read across a stop for Lisp: the id of the
 /// stop the run resumes from, and the id a new one may take
@@ -473,25 +161,21 @@ impl ListCall {
         Self { resume, args: (int(args[0]), int(args[1]), depth), sexpflag: matches!(op, Op::ScanSexps) }
     }
     /// The run over VIEW: folded over its summaries where LISTING serves
-    /// it (`indexed_lists'), else the scanner's alone, which a first run
+    /// it (`indexed_lists`), else the scanner's alone, which a first run
     /// LISTING arms stops at the quit probe's first countdown to hand over.
-    /// A plain scan's start first asks for a pending stop, GNU's maybe_quit
-    /// before scan_lists' setup (an indexed one asks on its own entry, and
+    /// A plain scan's start first asks for a pending stop, GNU's `maybe_quit`
+    /// before `scan_lists`' setup (an indexed one asks on its own entry, and
     /// counts it): every list scan asks, short ones too, so the probe is
     /// `Vm::entry_stop_due`'s few loads before the full one.
     fn run(&self, view: &View<'_>, scanner: &mut Scanner<'_, View<'_>>, listing: &mut Listing) -> ListRun {
         let Listing { served, handover, left, fired, mismatch, suspension } = listing;
         match served {
             Some(served) => indexed_lists(view, scanner, served, self, (mismatch, suspension)),
-            None if self.resume.is_none() && view.stop && view.vm.entry_stop_due() => Err(Halt::Poll.into()),
+            None if self.resume.is_none() && view.entry_stop_due() => Err(Halt::Poll.into()),
             None => {
-                if *handover {
-                    view.handover.set(1);
-                    view.countdown.set(*left);
-                }
+                if *handover { view.arm_handover(*left); }
                 let run = self.plain(scanner);
-                *fired = view.handover.replace(0) == 2;
-                *left = view.countdown.get();
+                (*fired, *left) = view.take_handover();
                 run
             }
         }
@@ -506,7 +190,7 @@ impl ListCall {
 }
 
 /// CALL folded over the summaries of VIEW's text in SERVED's context.
-/// Under `romacs-syntax-summaries-check' the scanner runs it too, and
+/// Under `romacs-syntax-summaries-check` the scanner runs it too, and
 /// where the two end apart MISMATCH says how.
 fn indexed_lists(view: &View<'_>, scanner: &mut Scanner<'_, View<'_>>, served: &Served, call: &ListCall,
                  (mismatch, suspension): (&mut Option<String>, &mut Suspension)) -> ListRun {
@@ -524,7 +208,7 @@ fn indexed_lists(view: &View<'_>, scanner: &mut Scanner<'_, View<'_>>, served: &
 }
 
 fn syntax_count(n: u64) -> Value {
-    Value::integer(n as i64).expect("count")
+    Value::integer(n.cast_signed()).expect("count")
 }
 
 impl Leaf<'_> {
@@ -533,84 +217,8 @@ impl Leaf<'_> {
         let function = self.vm.forward_comment_function().map_err(Fault::Error)?;
         Ok(if function == Value::UNBOUND { Value::NIL } else { function })
     }
-    fn fixnum(&self, v: Value) -> std::result::Result<i64, Fault> {
+    fn fixnum(v: Value) -> std::result::Result<i64, Fault> {
         v.integer_value().ok_or_else(|| Fault::Wrong("fixnump", v))
-    }
-    /// buffer.c fix_position.
-    pub(super) fn fix_position(&self, v: Value) -> std::result::Result<i64, Fault> {
-        if let Some(n) = v.integer_value() { return Ok(n); }
-        match self.marker_position(v) {
-            Some(Some(n)) => return Ok(n),
-            Some(None) => return Err(Fault::Error("Marker does not point anywhere".into())),
-            None => {}
-        }
-        match self.bigint_value(v) {
-            Some(n) if n.sign() == num_bigint::Sign::Minus => Ok(Value::MIN_FIXNUM),
-            Some(_) => Ok(Value::MAX_FIXNUM),
-            None => Err(Fault::Wrong("integer-or-marker-p", v)),
-        }
-    }
-    /// Fcar and Fcdr together.
-    fn syntax_car_cdr(&self, v: Value) -> std::result::Result<(Value, Value), Fault> {
-        if v == Value::NIL { return Ok((Value::NIL, Value::NIL)); }
-        self.pair(v).ok_or_else(|| Fault::Wrong("listp", v))
-    }
-    /// internalize_parse_state.
-    fn internalize_parse_state(&self, external: Value) -> std::result::Result<ParseState, Fault> {
-        let mut state = ParseState::default();
-        if external == Value::NIL { return Ok(state); }
-        let mut rest = external;
-        let mut next = |leaf: &Self, skip: usize| -> std::result::Result<Value, Fault> {
-            for _ in 0..skip { rest = leaf.syntax_car_cdr(rest)?.1; }
-            Ok(leaf.syntax_car_cdr(rest)?.0)
-        };
-        let fixnum = |v: Value| v.integer_value();
-        state.depth = fixnum(next(self, 0)?).unwrap_or(0);
-        let instring = next(self, 3)?;
-        state.instring = if instring == Value::NIL { -1 } else {
-            fixnum(instring).filter(|c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(c))
-                .map_or(scan::ST_STRING_STYLE, |c| c as i32)
-        };
-        let incomment = next(self, 1)?;
-        state.incomment = if incomment == Value::NIL { 0 } else { fixnum(incomment).unwrap_or(-1) };
-        state.quoted = next(self, 1)? != Value::NIL;
-        let comstyle = next(self, 2)?;
-        state.comstyle = if comstyle == Value::NIL { 0 } else {
-            fixnum(comstyle).filter(|s| (0..=i64::from(scan::ST_COMMENT_STYLE)).contains(s))
-                .map_or(scan::ST_COMMENT_STYLE, |s| s as i32)
-        };
-        state.comstr_start = fixnum(next(self, 1)?).unwrap_or(-1);
-        let mut levels = next(self, 1)?;
-        while levels != Value::NIL {
-            let (start, tail) = self.syntax_car_cdr(levels)?;
-            state.levelstarts.push(fixnum(start));
-            levels = tail;
-        }
-        let prev = next(self, 1)?;
-        state.prev_syntax = if prev == Value::NIL { scan::SMAX } else { fixnum(prev).map_or(scan::SMAX, |s| s as i32) };
-        Ok(state)
-    }
-    /// Fparse_partial_sexp's value.
-    fn externalize_parse_state(&mut self, state: &ParseState) -> Value {
-        let int = |n: i64| Value::integer(n).expect("buffer position");
-        let opt = |n: i64| if n < 0 { Value::NIL } else { int(n) };
-        let mut levels = Value::NIL;
-        for start in state.levelstarts.iter().rev() { levels = self.cons(int(start.unwrap_or(-1)), levels); }
-        let syntax_table = self.vm.syntax_table_symbol();
-        let items = [
-            int(state.depth),
-            opt(state.prevlevelstart),
-            opt(state.thislevelstart),
-            match state.instring { -1 => Value::NIL, scan::ST_STRING_STYLE => Value::TRUE, c => int(i64::from(c)) },
-            match state.incomment { 0 => Value::NIL, n if n < 0 => Value::TRUE, n => int(n) },
-            if state.quoted { Value::TRUE } else { Value::NIL },
-            int(state.mindepth),
-            match state.comstyle { 0 => Value::NIL, scan::ST_COMMENT_STYLE => syntax_table, s => int(i64::from(s)) },
-            if state.incomment != 0 || state.instring >= 0 { int(state.comstr_start) } else { Value::NIL },
-            levels,
-            if state.prev_syntax == scan::SMAX { Value::NIL } else { int(i64::from(state.prev_syntax)) },
-        ];
-        items.iter().rev().fold(Value::NIL, |tail, &item| self.cons(item, tail))
     }
     fn scan_error(&mut self, message: &str, a: i64, b: i64) -> Fault {
         let condition = self.intern("scan-error");
@@ -632,7 +240,7 @@ impl Leaf<'_> {
             } else {
                 text.char_of_byte(byte).map_err(Fault::Error)?.0
             };
-            Ok(Pos { char: before as i64 + 1, byte: byte.0 })
+            Ok(Pos { char: CharOffset(before).position(), byte: byte.0 })
         };
         let range = text.accessible();
         Ok((at(range.start)?, at(range.end)?, at(text.point())?))
@@ -651,23 +259,21 @@ impl Leaf<'_> {
             _ => unreachable!("buffer_index validates"),
         }
     }
-    /// The current buffer's CHARS_MODIFF.
+    /// The current buffer's `CHARS_MODIFF`.
     pub(crate) fn syntax_chars_modiff(&mut self) -> std::result::Result<i64, Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        Ok(self.state_at(index).modification.chars_modiff as i64)
+        Ok(self.state_at(index).modification.chars_modiff.cast_signed())
     }
     pub(crate) fn syntax_set_point(&mut self, charpos: i64) -> std::result::Result<(), Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let at = self
-            .vm
-            .text_at(index)
-            .and_then(|text| text.byte_of_char(CharOffset(charpos as usize - 1)))
-            .map_err(Fault::Error)?;
+        let text = self.vm.text_at(index).map_err(Fault::Error)?;
+        let offset = CharOffset::from_position(charpos).ok_or_else(|| Fault::Error("invalid buffer position".into()))?;
+        let at = text.byte_of_char(offset).map_err(Fault::Error)?;
         self.vm.put_point(index, at)
     }
     /// paren.el's paren near point (`crate::syntax_scan::near_paren`) in the
     /// current buffer, read through the scan's view: t or nil for
-    /// `Unescaped', else (DIR . OUTSIDE) or nil.
+    /// `Unescaped`, else (DIR . OUTSIDE) or nil.
     pub(crate) fn near_paren(&mut self, query: NearParen) -> super::super::Out {
         use crate::syntax_scan::near_paren::{self as near, Bounds, Line};
         let line = match query {
@@ -694,8 +300,7 @@ impl Leaf<'_> {
             NearParen::Locate { inside, .. } => near::locate(&view, bounds, point.char, inside, line),
         };
         let Some((dir, outside)) = paren else { return Ok(Value::NIL) };
-        let int = |n: i64| Value::integer(n).expect("buffer position");
-        Ok(self.cons(int(dir), int(outside)))
+        Ok(self.cons(Value::expect_fixnum(dir), Value::expect_fixnum(outside)))
     }
 
     /// `parse_sexp_propertize`'s check after `internal--syntax-propertize` ARG
@@ -758,11 +363,11 @@ impl Leaf<'_> {
                 let (from, to, state) = memory::initial_parse(memory);
                 parse = Some((from, to, target, args[3] != Value::NIL, commentstop, state));
             }
-            (Op::ForwardComment, _) => { self.fixnum(args[0])?; }
-            (Op::ScanLists, _) => { for &arg in &args[..3] { self.fixnum(arg)?; } }
-            (Op::ScanSexps, _) => { for &arg in &args[..2] { self.fixnum(arg)?; } }
+            (Op::ForwardComment, _) => { Self::fixnum(args[0])?; }
+            (Op::ScanLists, _) => { for &arg in &args[..3] { Self::fixnum(arg)?; } }
+            (Op::ScanSexps, _) => { for &arg in &args[..2] { Self::fixnum(arg)?; } }
             (Op::ParsePartialSexp, None) => {
-                let target = if args[2] == Value::NIL { i64::MIN } else { self.fixnum(args[2])? };
+                let target = if args[2] == Value::NIL { i64::MIN } else { Self::fixnum(args[2])? };
                 let (to, from) = (self.fix_position(args[1])?, self.fix_position(args[0])?);
                 if to < from { return Err(Fault::Error("End position is smaller than start position".into())); }
                 let index = self.vm.buffer_index().map_err(Fault::Error)?;
@@ -873,7 +478,7 @@ impl Leaf<'_> {
 
     /// Whether the summaries of the current buffer's text serve a scan
     /// from FROM to TO, PLAIN when its arguments ask for a stop: a long
-    /// enough span of a multibyte text whose `syntax-table' properties, if
+    /// enough span of a multibyte text whose `syntax-table` properties, if
     /// honoured, are propertized past TO, so that no scan of it would stop
     /// for Lisp. Counts the reason when they do not; when they do, gives
     /// the summaries the property changes since they last served.
@@ -894,26 +499,41 @@ impl Leaf<'_> {
             None
         };
         if let Some(decline) = decline {
-            buffer_text(self.vm, index).syntax.borrow_mut().stats.declined[decline as usize] += 1;
+            buffer_text(&self.vm.objects[index]).syntax.borrow_mut().stats.declined[decline as usize] += 1;
             return Ok(None);
         }
         let [_, check] = self.vm.summary_variables().map_err(Fault::Error)?;
-        Ok(Some(self.served_context((index, table), options, check)))
+        self.served_context((index, table), options, check)
     }
 
     /// The context the summaries of the buffer at INDEX serve a scan in,
     /// under TABLE and OPTIONS, the property changes since they last
     /// served taken.
-    fn served_context(&mut self, (index, table): (usize, Value), options: scan::Options, check: bool) -> Served {
+    fn served_context(&mut self, (index, table): (usize, Value), options: scan::Options, check: bool)
+        -> std::result::Result<Option<Served>, Fault> {
         // Summaries hold no Values: only taking property changes needs the
         // entry, and so the barrier.
-        if buffer_text(self.vm, index).has_syntax_changes() {
+        if buffer_text(&self.vm.objects[index]).has_syntax_changes() {
             let data::Object::Buffer(buffer) = self.vm.objects.entry_mut(index) else { unreachable!("a multibyte buffer") };
             buffer.sync_syntax_properties();
         }
         let properties = options.propertize_done.is_some();
         // A `syntax-table' property may name a table or a mutable cons cell.
-        let prop_writes = if properties { (self.vm.char_table_writes(), self.vm.watch_syntax_properties(index)) } else { (0, 0) };
+        let prop_writes = if properties {
+            let text = buffer_text(&self.vm.objects[index]);
+            let generation = text.syntax_unset_cache().1;
+            if text.syntax.borrow().watched_prop_gen != generation {
+                let stop = self.native_stop();
+                if view::watch_syntax_properties(text, &self.vm.store_pool, &mut self.vm.conses, &stop).is_err() {
+                    self.native_poll()?;
+                    return Ok(None);
+                }
+                text.syntax.borrow_mut().watched_prop_gen = generation;
+            }
+            (self.vm.char_table_writes(), self.vm.conses.watch.stores(crate::list_index::Kind::Syntax as usize))
+        } else {
+            (0, 0)
+        };
         let context = Context {
             table: self.vm.char_table_serial(table),
             writes: self.vm.char_table_versions(table),
@@ -921,12 +541,12 @@ impl Leaf<'_> {
             escaped_ends: options.comment_end_can_be_escaped,
             properties,
         };
-        Served { context, check }
+        Ok(Some(Served { context, check }))
     }
 
     /// How a scan, OP's with ARGS, uses the summaries of the buffer at
     /// INDEX: a forward list scan once it hands over, its first run
-    /// POLL_STEPS steps on, a rerun after a stop for Lisp the steps its
+    /// `POLL_STEPS` steps on, a rerun after a stop for Lisp the steps its
     /// memory kept, SAVED, on (-1: at once, `lists_served`). A first run
     /// whose count no text before ZV can use up, over a span that pays,
     /// reads to ZV or to an error: it is served at once.
@@ -980,10 +600,10 @@ impl Leaf<'_> {
         if !directed || !matches!(self.vm.objects[index], data::Object::Buffer(_)) { return Ok(None); }
         let [inhibited, check] = self.vm.summary_variables().map_err(Fault::Error)?;
         if inhibited {
-            buffer_text(self.vm, index).syntax.borrow_mut().stats.list_declined[Decline::Inhibited as usize] += 1;
+            buffer_text(&self.vm.objects[index]).syntax.borrow_mut().stats.list_declined[Decline::Inhibited as usize] += 1;
             return Ok(None);
         }
-        Ok(Some(self.served_context((index, table), options, check)))
+        self.served_context((index, table), options, check)
     }
 
     /// The variables a scan obeys, from SAVED (a rerun's flags) or read
@@ -1002,8 +622,8 @@ impl Leaf<'_> {
             ignore_comments: flag(1),
             comment_end_can_be_escaped: flag(2),
             multibyte_syntax_as_symbol: flag(3),
-            open_paren_in_column_0_is_defun_start: flag(4),
-            comment_use_syntax_ppss: flag(5), propertize_zv: Some(zv),
+            comment_start: scan::CommentOrigin::from_flags(flag(4), flag(5)),
+            propertize_zv: Some(zv),
             propertize_done: flag(0).then(|| match done.integer_value().unwrap_or(-1) { done if done < zv => done, _ => i64::MAX }),
         };
         Ok((flags, options))
@@ -1069,12 +689,12 @@ impl Leaf<'_> {
         alist
     }
 
-    /// `romacs-syntax-summaries-stats' of the current buffer.
+    /// `romacs-syntax-summaries-stats` of the current buffer.
     pub(crate) fn syntax_summaries_stats(&mut self) -> super::super::Out {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let data::Object::Buffer(_) = &self.vm.objects[index] else { return Ok(Value::NIL) };
         let (stats, leaves, bytes, unsafe_cuts) = {
-            let summaries = buffer_text(self.vm, index).syntax.borrow();
+            let summaries = buffer_text(&self.vm.objects[index]).syntax.borrow();
             (summaries.stats, summaries.leaves(), summaries.storage_bytes(), summaries.unsafe_cuts())
         };
         let int = syntax_count;
@@ -1115,25 +735,25 @@ impl Leaf<'_> {
         self.vm.flatten_table(table);
         Ok(table)
     }
-    /// Fchar_syntax.
+    /// `Fchar_syntax`.
     pub fn char_syntax(&mut self, character: Value) -> super::super::Out {
         let table = self.syntax_table_to_read()?;
         self.char_syntax_with(table, character)
     }
-    /// Fchar_syntax under `with-syntax-table' TABLE.
+    /// `Fchar_syntax` under `with-syntax-table` TABLE.
     pub fn char_syntax_with(&mut self, table: Value, character: Value) -> super::super::Out {
-        let mut c = self.syntax_character(character)?;
+        let mut c = Self::syntax_character(character)?;
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         if matches!(self.vm.objects[index], data::Object::ByteBuffer(_)) && (128..256).contains(&c) {
             c += crate::lstring::BYTE8_OFFSET;
         }
-        let code = entry_code(self.vm, &self.vm.char_table_reader(table), c) & 0xff;
-        let spec = scan::SYNTAX_CODE_SPEC.get(code as usize).copied().unwrap_or(b' ');
-        Ok(Value::integer(i64::from(spec)).expect("character"))
+        let code = entry_code(self.vm, &self.vm.char_table_reader(table), c).to_le_bytes()[0];
+        let spec = scan::SYNTAX_CODE_SPEC.get(usize::from(code)).copied().unwrap_or(b' ');
+        Ok(Value::expect_fixnum(spec))
     }
-    /// Fmatching_paren.
+    /// `Fmatching_paren`.
     pub fn matching_paren(&mut self, character: Value) -> super::super::Out {
-        let c = self.syntax_character(character)?;
+        let c = Self::syntax_character(character)?;
         let table = self.syntax_table_to_read()?;
         let entry = self.vm.char_table_reader(table).get(c).map_err(Fault::Error)?;
         Ok(match cons_code(self.vm, entry) & 0xff {
@@ -1141,9 +761,9 @@ impl Leaf<'_> {
             _ => Value::NIL,
         })
     }
-    fn syntax_character(&self, v: Value) -> std::result::Result<u32, Fault> {
-        v.integer_value().filter(|c| (0..=i64::from(crate::lstring::MAX_CHAR)).contains(c))
-            .map(|c| c as u32).ok_or_else(|| Fault::Wrong("characterp", v))
+    fn syntax_character(v: Value) -> std::result::Result<u32, Fault> {
+        v.integer_value().and_then(|value| u32::try_from(value).ok())
+            .filter(|&code| code <= crate::lstring::MAX_CHAR).ok_or_else(|| Fault::Wrong("characterp", v))
     }
 }
 
@@ -1166,463 +786,5 @@ impl Vm {
 mod record_tests;
 
 #[cfg(test)]
-mod tests {
-    use crate::{Value, Vm};
-
-    #[test]
-    fn list_summary_stats_report_service_by_run() {
-        if !super::record_tests::own_process("tests::list_summary_stats_report_service_by_run") {
-            return;
-        }
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude().unwrap();
-        let result = vm.eval_source_raw(r#"(with-temp-buffer
-          (insert (make-string 20000 ?a))
-          (goto-char 7)
-          (setq indexed (list (scan-sexps 1 (point-max)) (point)))
-          (scan-sexps 1 (point-max))
-          (scan-sexps (- (point-max) 5) (point-max))
-          (let ((saved (syntax-table)))
-            (set-syntax-table (copy-syntax-table saved))
-            (scan-sexps 1 (point-max))
-            (set-syntax-table saved))
-          (setq romacs-inhibit-syntax-summaries t)
-          (setq plain (list (scan-sexps 1 (point-max)) (point)))
-          (setq romacs-inhibit-syntax-summaries nil)
-          (let ((parse-sexp-lookup-properties t)
-                (syntax-propertize--done 1))
-            (fset 'internal--syntax-propertize
-                  (lambda (_) (setq syntax-propertize--done most-positive-fixnum)))
-            (scan-sexps 1 (point-max)))
-          (goto-char 1)
-          (delete-char 1)
-          (insert ")")
-          (goto-char 7)
-          (list indexed plain
-                (condition-case err (scan-sexps 1 (point-max)) (scan-error err))
-                (point)
-                (let* ((stats (romacs-syntax-summaries-stats))
-                       (declined (plist-get stats :list-declined)))
-                  (list (plist-get stats :served) (plist-get stats :list-served)
-                        (cdr (assq 'short declined)) (cdr (assq 'inhibited declined))
-                        (cdr (assq 'properties declined)) (cdr (assq 'quit declined))
-                        (> (cdr (assq 'exact (plist-get stats :folds))) 0)
-                        (plist-get stats :context-switches)))))"#).unwrap();
-        // Every scan with a count no text can use up goes to the index from
-        // the start, as on beta. The first in each context folds nothing
-        // (short): it records the leaves it reads. That is the scan, the one
-        // in another table, the one whose first run stopped for Lisp before
-        // it read anything, and the one an error ends at once (back in the
-        // first table, a third switch). The scan repeated after the first is
-        // served, folding exact entries. The one from five characters
-        // before the end, too short to pay, ends within its first 1,024
-        // steps and consults nothing.
-        assert_eq!(vm.display(result).unwrap(),
-                   "((nil 7) (nil 7) (scan-error \"Containing expression ends prematurely\" 1 2) 7 (0 1 4 1 0 0 t 3))");
-    }
-
-    /// A short scan whose first run stops for `internal--syntax-propertize'
-    /// before it reads a character stays short: its rerun goes on with the
-    /// steps the first run had left before it would consult the summaries,
-    /// so it ends having made no leaf and read none for a summary, as the
-    /// same scan does with no properties honoured (Sol's B4 case).
-    #[test]
-    fn an_early_propertize_stop_keeps_a_short_scan_short() {
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude().unwrap();
-        let shape = |lookup: &str| format!(r#"(with-temp-buffer
-          (insert "x " (make-string 100000 ?x))
-          (set (make-local-variable 'parse-sexp-lookup-properties) {lookup})
-          (set (make-local-variable 'syntax-propertize--done) 1)
-          (let ((calls nil))
-            (fset 'internal--syntax-propertize
-                  (lambda (pos) (push pos calls) (setq syntax-propertize--done (point-max))))
-            (list (scan-sexps 1 1) (nreverse calls)
-                  (plist-get (romacs-syntax-summaries-stats) :leaves)
-                  (plist-get (romacs-syntax-summaries-stats) :leaf-scans))))"#);
-        let mut shown = |lookup: &str| {
-            let result = vm.eval_source_raw(&shape(lookup)).unwrap();
-            vm.display(result).unwrap()
-        };
-        assert_eq!(shown("nil"), "(2 nil 0 0)");
-        assert_eq!(shown("t"), "(2 (2) 0 0)");
-    }
-
-    /// A propertize function that narrows below the scan's end: GNU's
-    /// `parse_sexp_propertize` asks for propertization only short of the live
-    /// ZV, but checks the call's result against the ZV before it. Pinned
-    /// GNU (45b0f769) gives these results; Romacs called the function again
-    /// up to the first run's ZV (50, 53 and 11 calls) and never signalled.
-    #[test]
-    fn a_propertize_function_that_narrows_is_held_to_the_live_zv() {
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude().unwrap();
-        let shape = |narrow_from: i64, narrowed_done: &str| format!(r"(with-temp-buffer
-          (insert (make-string 100 ?a))
-          (set (make-local-variable 'parse-sexp-lookup-properties) t)
-          (set (make-local-variable 'syntax-propertize--done) 1)
-          (let ((end (point-max)) (calls nil))
-            (fset 'internal--syntax-propertize
-                  (lambda (pos)
-                    (push pos calls)
-                    (if (< pos {narrow_from}) (setq syntax-propertize--done (1+ pos))
-                      (narrow-to-region (point-min) (- end 10))
-                      (setq syntax-propertize--done {narrowed_done}))))
-            (list (condition-case err (save-restriction (car (parse-partial-sexp 1 end))) (error err))
-                  (length calls) (car calls))))");
-        let mut shown = |narrow_from: i64, narrowed_done: &str| {
-            let result = vm.eval_source_raw(&shape(narrow_from, narrowed_done)).unwrap();
-            vm.display(result).unwrap()
-        };
-        assert_eq!(shown(0, "(1+ pos)"), "(0 45 90)");
-        assert_eq!(shown(95, "91"), "((error \"internal--syntax-propertize did not move syntax-propertize--done\") 48 96)");
-        assert_eq!(shown(0, "(- end 10)"), "(0 1 2)");
-    }
-
-    /// A served parse of part of a long text cuts and checks the whole
-    /// text at once, as its cost, so that later parses over the rest find
-    /// the partition made.
-    #[test]
-    fn a_served_parse_cuts_the_whole_text() {
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude().unwrap();
-        let result = vm.eval_source_raw(r#"(with-temp-buffer
-          (dotimes (i 2500) (insert (format "(defun f%d (a) \"s(\" (list a 'b))\n" i)))
-          (parse-partial-sexp 1 20000)
-          (list (plist-get (romacs-syntax-summaries-stats) :served)
-                (>= (* 1024 (+ 2 (plist-get (romacs-syntax-summaries-stats) :leaves))) (buffer-size))))"#).unwrap();
-        assert_eq!(vm.display(result).unwrap(), "(1 t)");
-    }
-
-    /// A quit pending when the list scan primitive starts stops it before
-    /// its setup, as GNU's maybe_quit does: a cold scan whose setup would
-    /// stop for `internal--syntax-propertize' quits instead, calls no Lisp
-    /// and cuts no leaf.
-    #[test]
-    fn a_pending_quit_stops_a_list_scan_before_its_setup() {
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude().unwrap();
-        vm.eval_source_raw(r#"(progn (set-buffer (get-buffer-create "entry quit"))
-          (insert "x " (make-string 100000 ?x))
-          (set (make-local-variable 'parse-sexp-lookup-properties) t)
-          (set (make-local-variable 'syntax-propertize--done) 1))"#).unwrap();
-        let signal = std::sync::Arc::new(crate::QuitSignal::new());
-        vm.share_quit_signal(signal.clone());
-        vm.enter_busy();
-        assert!(signal.interrupt());
-        let args = [Value::integer(1).unwrap(), Value::integer(1).unwrap(), Value::NIL, Value::NIL, Value::NIL, Value::NIL];
-        let outcome = {
-            let mut leaf = super::Leaf { vm: &mut vm };
-            leaf.quittable(|leaf| leaf.syntax_scan(super::Op::ScanSexps, &args, Value::NIL, Value::NIL))
-        };
-        assert!(outcome.is_err(), "the scan quits");
-        let index = vm.buffer_index().unwrap();
-        let leaves = super::buffer_text(&vm, index).syntax.borrow().leaves();
-        assert_eq!(leaves, 0, "no leaf is cut");
-    }
-
-    /// A `debug-on-event' signal pending when a short list scan starts
-    /// stops it before its setup, as a pending C-g does: the entry's cheap
-    /// guard sees the signal mailbox too. It raises a real signal, so it
-    /// runs again in a child of its own.
-    #[test]
-    fn a_pending_debug_event_stops_a_list_scan_before_its_setup() {
-        const CHILD: &str = "ROMACS_SYNTAX_DEBUG_EVENT_CHILD";
-        let own = "prim::leaf::syntax_scan::tests::a_pending_debug_event_stops_a_list_scan_before_its_setup";
-        if std::env::var_os(CHILD).is_none() {
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", own, "--nocapture"]).env(CHILD, "1").output().unwrap();
-            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            assert!(out.status.success() && text.contains("1 passed"), "{text}");
-            return;
-        }
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude().unwrap();
-        vm.eval_source_raw(r#"(progn (set-buffer (get-buffer-create "entry event"))
-          (insert "x " (make-string 100000 ?x))
-          (set (make-local-variable 'parse-sexp-lookup-properties) t)
-          (set (make-local-variable 'syntax-propertize--done) 1)
-          (setq debug-on-event 'sigusr1))"#).unwrap();
-        crate::host::catch_user_signals().unwrap();
-        rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::USR1).unwrap();
-        let sigusr1 = 1 << crate::host::USER_SIGNAL_NAMES.iter().position(|&name| name == "sigusr1").unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !crate::host::user_signal_waiting(sigusr1) {
-            assert!(std::time::Instant::now() < deadline, "the signal reached the mailbox");
-            std::thread::yield_now();
-        }
-        vm.enter_busy();
-        let args = [Value::integer(1).unwrap(), Value::integer(1).unwrap(), Value::NIL, Value::NIL, Value::NIL, Value::NIL];
-        let outcome = {
-            let mut leaf = super::Leaf { vm: &mut vm };
-            leaf.quittable(|leaf| leaf.syntax_scan(super::Op::ScanSexps, &args, Value::NIL, Value::NIL))
-        };
-        assert!(outcome.is_err(), "the scan stops for the event before its setup's stop for Lisp");
-    }
-
-    /// A SIGUSR1 a safepoint saw while `debug-on-event' was nil stays
-    /// queued, its arrival flag cleared; once `debug-on-event' names it, a
-    /// short list scan's entry stops for it before its setup, as the full
-    /// probe would (Sol's r5 case). It raises a real signal, so it runs in
-    /// a child of its own.
-    #[test]
-    fn a_debug_event_queued_across_a_safepoint_stops_a_list_scan_at_entry() {
-        const CHILD: &str = "ROMACS_SYNTAX_QUEUED_EVENT_CHILD";
-        let own = "prim::leaf::syntax_scan::tests::a_debug_event_queued_across_a_safepoint_stops_a_list_scan_at_entry";
-        if std::env::var_os(CHILD).is_none() {
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", own, "--nocapture"]).env(CHILD, "1").output().unwrap();
-            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            assert!(out.status.success() && text.contains("1 passed"), "{text}");
-            return;
-        }
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude().unwrap();
-        vm.eval_source_raw(r#"(progn (set-buffer (get-buffer-create "queued event"))
-          (insert "x " (make-string 100000 ?x))
-          (set (make-local-variable 'parse-sexp-lookup-properties) t)
-          (set (make-local-variable 'syntax-propertize--done) 1)
-          (setq debug-on-event nil))"#).unwrap();
-        crate::host::catch_user_signals().unwrap();
-        rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::USR1).unwrap();
-        let sigusr1 = 1 << crate::host::USER_SIGNAL_NAMES.iter().position(|&name| name == "sigusr1").unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !crate::host::user_signal_waiting(sigusr1) {
-            assert!(std::time::Instant::now() < deadline, "the signal reached the mailbox");
-            std::thread::yield_now();
-        }
-        assert!(!vm.take_debug_event(), "no event is taken while debug-on-event is nil");
-        assert!(crate::host::user_signal_waiting(sigusr1), "the signal stays queued");
-        vm.eval_source_raw("(setq debug-on-event 'sigusr1)").unwrap();
-        vm.enter_busy();
-        let args = [Value::integer(1).unwrap(), Value::integer(1).unwrap(), Value::NIL, Value::NIL, Value::NIL, Value::NIL];
-        let outcome = {
-            let mut leaf = super::Leaf { vm: &mut vm };
-            leaf.quittable(|leaf| leaf.syntax_scan(super::Op::ScanSexps, &args, Value::NIL, Value::NIL))
-        };
-        assert!(outcome.is_err(), "the scan stops for the queued event before its setup's stop for Lisp");
-    }
-
-    /// A quit pending when a scan whose count no text can use up starts is
-    /// the indexed path's to answer, which `listing` sent it to: its entry
-    /// probe stops it and counts the quit decline.
-    #[test]
-    fn a_pending_quit_at_an_unbound_scan_counts_its_decline() {
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude().unwrap();
-        vm.eval_source_raw(r#"(progn (set-buffer (get-buffer-create "unbound quit")) (insert (make-string 20000 ?a)))"#).unwrap();
-        let signal = std::sync::Arc::new(crate::QuitSignal::new());
-        vm.share_quit_signal(signal.clone());
-        vm.enter_busy();
-        assert!(signal.interrupt());
-        let args = [Value::integer(1).unwrap(), Value::integer(30000).unwrap(), Value::NIL, Value::NIL, Value::NIL, Value::NIL];
-        let outcome = {
-            let mut leaf = super::Leaf { vm: &mut vm };
-            leaf.quittable(|leaf| leaf.syntax_scan(super::Op::ScanSexps, &args, Value::NIL, Value::NIL))
-        };
-        assert!(outcome.is_err(), "the scan quits");
-        let index = vm.buffer_index().unwrap();
-        let quits = super::buffer_text(&vm, index).syntax.borrow().stats.list_declined[super::Decline::Quit as usize];
-        assert_eq!(quits, 1, "the indexed entry counted the quit");
-    }
-
-    /// A quit pending when an indexed list scan starts stops it there,
-    /// through the buffer's own view: the probe is asked at once, not at
-    /// the end of a countdown, so a warm scan that would fold its whole
-    /// text folds and reads nothing (GNU's maybe_quit before scan_lists'
-    /// setup).
-    #[test]
-    fn a_pending_quit_stops_an_indexed_scan_on_entry() {
-        if !super::record_tests::own_process("tests::a_pending_quit_stops_an_indexed_scan_on_entry") {
-            return;
-        }
-        use crate::syntax_scan::{self as scan, Halt, Scanner};
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude().unwrap();
-        vm.eval_source_raw("(progn (set-buffer (get-buffer-create \"quit\")) (insert \"(\" (make-string 20000 ?x) \")\")
-                              (scan-lists 1 1 0) (scan-lists 1 1 0))").unwrap();
-        let signal = std::sync::Arc::new(crate::QuitSignal::new());
-        vm.share_quit_signal(signal.clone());
-        vm.enter_busy();
-        assert!(signal.interrupt());
-        vm.mutator.native_quit = true;
-        let index = vm.buffer_index().unwrap();
-        let table = vm.buffer_syntax_table(index);
-        vm.flatten_table(table);
-        let view = super::View::new(&vm, index, table, false, true);
-        let super::Body::Multibyte(text, _) = &view.body else { panic!("a multibyte buffer") };
-        let context = crate::syntax_index::Context { table: vm.char_table_serial(table), writes: vm.char_table_versions(table),
-                                                     prop_writes: (0, 0), escaped_ends: false, properties: false };
-        let (begv, zv) = (scan::Text::pos(&view, 1), scan::Text::pos(&view, i64::MAX));
-        let mut scanner = Scanner { text: &view, begv, zv, options: scan::Options::default(), ppss: &super::UNANSWERED, defun_start: None, modiff: 0 };
-        let before = text.syntax.borrow().stats;
-        assert!(before.skipped > 18_000, "the second scan folded: {before:?}");
-        let run = text.syntax.borrow_mut().scan_lists(&mut scanner, text.len_chars(), context, None, (1, 1, 0), false);
-        assert!(matches!(run, Err(scan::Stopped { halt: Halt::Poll, .. })), "the scan stops on entry");
-        let after = text.syntax.borrow().stats;
-        assert_eq!((after.folds, after.skipped, after.leaf_scans), (before.folds, before.skipped, before.leaf_scans));
-    }
-
-    #[test]
-    fn a_property_edit_changes_a_warm_unbounded_sexp_scan() {
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude().unwrap();
-        let result = vm.eval_source_raw(r#"(with-temp-buffer
-          (set (make-local-variable 'parse-sexp-lookup-properties) t)
-          (set (make-local-variable 'syntax-propertize--done) most-positive-fixnum)
-          (insert (make-string 20000 ?a))
-          (scan-sexps (point-min) (point-max))
-          (put-text-property 12000 12001 'syntax-table '(5))
-          (condition-case err
-              (scan-sexps (point-min) (point-max))
-            (scan-error err)))"#).unwrap();
-        assert_eq!(vm.display(result).unwrap(),
-                   "(scan-error \"Containing expression ends prematurely\" 12000 12001)");
-    }
-
-    /// A parse that stops for `internal--syntax-propertize` at every chunk
-    /// reads each character once, as GNU's one scan does, however many
-    /// stops it makes: a stop resumes the scan rather than restarting it.
-    #[test]
-    fn a_propertized_parse_reads_each_character_once() {
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude().unwrap();
-        let span: usize = 400_000;
-        let source = format!(
-            "(with-temp-buffer
-               (dotimes (_ {lines}) (insert \"(defun f (a) \\\"doc (\\\" (list a ?\\\\( 'b)) ; c\\n\"))
-               (set (make-local-variable 'parse-sexp-lookup-properties) t)
-               (fset 'internal--syntax-propertize
-                     (lambda (pos) (setq syntax-propertize--done (min (point-max) (+ pos 2000)))))
-               (setq syntax-propertize--done 1)
-               (parse-partial-sexp (point-min) (point-max))
-               (- (point-max) (point-min)))",
-            lines = span / 45);
-        let before = super::READS.with(std::cell::Cell::get);
-        let chars = vm.eval_source_raw(&source).unwrap().integer_value().unwrap();
-        let reads = super::READS.with(std::cell::Cell::get) - before;
-        assert!(chars > 350_000, "{chars}");
-        assert!(reads <= 2 * usize::try_from(chars).unwrap(), "{reads} syntax reads for {chars} characters");
-    }
-
-    /// The syntax reads of SOURCE, which evaluates to the characters it scans.
-    fn reads_per_character(source: &str) -> (usize, usize) {
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude().unwrap();
-        let before = super::READS.with(std::cell::Cell::get);
-        let chars = vm.eval_source_raw(source).unwrap().integer_value().unwrap();
-        (super::READS.with(std::cell::Cell::get) - before, usize::try_from(chars).unwrap())
-    }
-
-    /// `scan-sexps` over a list that stops for `internal--syntax-propertize`
-    /// at every chunk reads each character a constant number of times,
-    /// however many stops it makes: what `electric-pair-mode` asks on every
-    /// opener typed, after the edit left the rest of the buffer to propertize.
-    #[test]
-    fn a_propertized_list_scan_reads_each_character_a_few_times() {
-        let source = format!(
-            "(with-temp-buffer
-               (insert \"(\")
-               (dotimes (_ {lines}) (insert \"(defun f (a) \\\"doc (\\\" (list a ?\\\\( 'b)) ; c\\n\"))
-               (insert \")\")
-               (set (make-local-variable 'parse-sexp-lookup-properties) t)
-               (fset 'internal--syntax-propertize
-                     (lambda (pos) (setq syntax-propertize--done (min (point-max) (+ pos 2000)))))
-               (setq syntax-propertize--done 1)
-               (if (eq (scan-sexps (point-min) 1) (point-max)) (- (point-max) (point-min))))",
-            lines = 400_000 / 45);
-        let (reads, chars) = reads_per_character(&source);
-        assert!(chars > 350_000, "{chars}");
-        assert!(reads <= 3 * chars, "{reads} syntax reads for {chars} characters");
-    }
-
-    /// So too `forward-comment` over many comments.
-    #[test]
-    fn a_propertized_comment_scan_reads_each_character_a_few_times() {
-        let source = format!(
-            "(with-temp-buffer
-               (let ((st (make-char-table 'syntax-table)))
-                 (set-char-table-parent st (standard-syntax-table))
-                 (modify-syntax-entry ?\\; \"<\" st) (modify-syntax-entry ?\\n \">\" st) (set-syntax-table st))
-               (dotimes (_ {lines}) (insert \"  ;; a comment (with \\\"text\\\" in it)\\n\\n\"))
-               (set (make-local-variable 'parse-sexp-lookup-properties) t)
-               (fset 'internal--syntax-propertize
-                     (lambda (pos) (setq syntax-propertize--done (min (point-max) (+ pos 2000)))))
-               (setq syntax-propertize--done 1)
-               (goto-char (point-min))
-               (forward-comment (buffer-size))
-               (if (eobp) (- (point-max) (point-min))))",
-            lines = 400_000 / 40);
-        let (reads, chars) = reads_per_character(&source);
-        assert!(chars > 350_000, "{chars}");
-        assert!(reads <= 3 * chars, "{reads} syntax reads for {chars} characters");
-    }
-
-    /// And a backward `scan-lists` that stops for `syntax-ppss` at every
-    /// comment `back_comment` cannot decode from behind (one line in 200
-    /// here): what `electric-pair-mode` asks on every closer typed.
-    #[test]
-    fn a_backward_list_scan_through_syntax_ppss_reads_each_character_a_few_times() {
-        let source = format!(
-            "(with-temp-buffer
-               (let ((st (make-char-table 'syntax-table)))
-                 (set-char-table-parent st (standard-syntax-table))
-                 (modify-syntax-entry ?\\; \"<\" st) (modify-syntax-entry ?\\n \">\" st) (set-syntax-table st))
-               (insert \"(\\n\")
-               (dotimes (i {lines})
-                 (insert (if (eq (% i 200) 0) \"(f a \\\"s\\\") ; odd \\\"\\n\" \"(f a \\\"s\\\") ; plain\\n\")))
-               (insert \")\")
-               (setq parse-sexp-ignore-comments t comment-use-syntax-ppss t stops 0)
-               (fset 'syntax-ppss (lambda (pos) (setq stops (1+ stops)) (list 0 nil nil nil t nil 0 nil (- pos 7) nil)))
-               (if (and (eq (scan-lists (point-max) -1 0) (point-min)) (> stops 100)) (- (point-max) (point-min))))",
-            lines = 400_000 / 18);
-        let (reads, chars) = reads_per_character(&source);
-        assert!(chars > 350_000, "{chars}");
-        assert!(reads <= 12 * chars, "{reads} syntax reads for {chars} characters");
-    }
-
-    /// The body of a comment is passed, not read a character at a time:
-    /// cc-mode scans the same long comment several times on every key.
-    /// So too by `forward-comment`, and up to a `syntax-table` property,
-    /// which is read.
-    #[test]
-    fn a_comment_body_is_passed_without_reads() {
-        let mut vm = Vm::new();
-        vm.install_lisp_prelude().unwrap();
-        let setup = "(progn (set-buffer (get-buffer-create \"comment\")) (erase-buffer)
-               (let ((st (make-char-table 'syntax-table)))
-                 (set-char-table-parent st (standard-syntax-table))
-                 (modify-syntax-entry ?/ \". 14\" st) (modify-syntax-entry ?* \". 23\" st) (set-syntax-table st))
-               (insert \"a /* \" (make-string 20000 ?x) \" */ b\")
-               (setq syntax-propertize--done most-positive-fixnum))";
-        vm.eval_source_raw(setup).unwrap();
-        let counted = |vm: &mut Vm, source: &str, expected: &str| {
-            let before = (super::READS.with(std::cell::Cell::get), super::PASSED.with(std::cell::Cell::get));
-            let value = vm.eval_source_raw(source).unwrap();
-            assert_eq!(vm.display(value).unwrap(), expected, "{source}");
-            (super::READS.with(std::cell::Cell::get) - before.0, super::PASSED.with(std::cell::Cell::get) - before.1)
-        };
-        for source in [
-            "(nth 4 (parse-partial-sexp 1 (point-max)))",
-            "(let ((parse-sexp-lookup-properties t)) (nth 4 (parse-partial-sexp 1 (point-max))))",
-            "(let ((s (parse-partial-sexp 1 10))) (parse-partial-sexp 10 (point-max) nil nil s 'syntax-table) (- (point) 20009))",
-            "(let ((parse-sexp-lookup-properties t)) (goto-char 3) (forward-comment 1) (- (point) 20009))",
-            "(progn (goto-char 3) (forward-comment 1) (- (point) 20009))",
-        ] {
-            // A parse to a position, not to a stop, may be answered from
-            // the text's summaries instead of scanned at all.
-            // A summary's scan of each leaf reads a character or so at its
-            // ends.
-            let scanned = source.starts_with("(let ((s") || source.contains("forward-comment");
-            let (reads, passed) = counted(&mut vm, source, if scanned { "0" } else { "nil" });
-            let bound = if scanned { 40 } else { 40 + 20_000 / crate::syntax_index::LEAF };
-            assert!(reads <= bound && (!scanned || passed >= 19_990), "{source}: {reads} syntax reads, {passed} characters passed");
-        }
-        // A property in the middle is read; the text around it is passed.
-        vm.eval_source_raw("(put-text-property 9000 9001 'syntax-table (string-to-syntax \"w\"))").unwrap();
-        let (reads, passed) = counted(&mut vm, "(let ((parse-sexp-lookup-properties t)) (nth 4 (parse-partial-sexp 1 (point-max))))", "nil");
-        assert!(reads <= 40 + 20_000 / crate::syntax_index::LEAF, "{reads} syntax reads, {passed} characters passed");
-        let (reads, passed) = counted(&mut vm, "(let ((parse-sexp-lookup-properties t)) (goto-char 3) (forward-comment 1) (- (point) 20009))", "0");
-        assert!(reads <= 40 && passed >= 19_980, "{reads} syntax reads, {passed} characters passed");
-    }
-}
+#[path = "syntax_scan/syntax_tests.rs"]
+mod tests;

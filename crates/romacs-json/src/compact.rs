@@ -5,7 +5,7 @@ use std::ops::Range;
 use crate::scanner::{Error, ErrorKind, Event, EventKind, NumberKind, Scanner, Surrogates};
 use crate::strings::{Rewrite, rewrite};
 
-/// serde_json reads 127 nested containers, and a host's record is one more
+/// `serde_json` reads 127 nested containers, and a host's record is one more
 /// around the payload: what is copied can be read back.
 const MAX_CONTAINERS: usize = 126;
 
@@ -13,6 +13,7 @@ const MAX_CONTAINERS: usize = 126;
 /// UTF-8 bytes. The last member of a duplicate key supplies its spelling
 /// and value. Scalar spellings are kept except for lone surrogate escapes.
 ///
+/// # Errors
 /// Refuse more than 126 nested containers, numbers beyond finite f64 range
 /// and malformed JSON. The caller can keep an entire refused line as a
 /// JSON string.
@@ -78,7 +79,7 @@ impl<'a> Tape<'a> {
                     continue;
                 }
                 EventKind::Number(kind) => {
-                    check_number(&input[event.start..event.end], kind, event.end)?
+                    check_number(&input[event.start..event.end], kind, event.end)?;
                 }
                 _ => {}
             }
@@ -170,9 +171,8 @@ impl<'a> Tape<'a> {
     }
 
     fn write_string(&self, entry: usize, output: &mut Vec<u8>) {
-        let flags = match self.nodes[entry].event.kind {
-            EventKind::Key(flags) | EventKind::String(flags) => flags,
-            _ => unreachable!("quoted string"),
+        let (EventKind::Key(flags) | EventKind::String(flags)) = self.nodes[entry].event.kind else {
+            unreachable!("quoted string")
         };
         if flags.repair {
             rewrite_sound(self.raw(entry), output, Rewrite::Repaired);

@@ -13,9 +13,9 @@ fn edits_collapse_and_movement_allocate_nothing() {
     let mut t = Anchors::default();
     let handles: Vec<_> = positions
         .iter()
-        .enumerate()
-        .map(|(i, &(p, b))| {
-            let id = AnchorId { origin: 0, serial: i as u32 + 1 };
+        .zip(1_u32..)
+        .map(|(&(p, b), serial)| {
+            let id = AnchorId { origin: 0, serial };
             t.create(id, p, b);
             id
         })

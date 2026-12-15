@@ -1,9 +1,9 @@
 //! A file's `(defvar NAME)` reaches code a macro evaluates while the file
-//! loads: readevalloop binds `macroexp--dynvars' for the file and
-//! macroexpand--all-toplevel conses each declaration onto it, and `eval'
+//! loads: readevalloop binds `macroexp--dynvars` for the file and
+//! macroexpand--all-toplevel conses each declaration onto it, and `eval`
 //! treats a bare symbol in its LEXICAL environment as locally special
 //! (src/eval.c Fdefvar, Flet). eval-and-compile inside pcase-defmacro
-//! depends on both (rx.el's `rx--pcase-vars').
+//! depends on both (rx.el's `rx--pcase-vars`).
 use romacs_vm::Vm;
 
 const FIXTURE: &str = ";;; els.el --- -*- lexical-binding: t -*-
@@ -47,7 +47,7 @@ fn file_declarations_reach_expansion_time_eval_as_in_gnu() {
 
 /// A LEXICAL environment that both binds and declares a name: the supplied
 /// binding stays lexical, so references read it, while the declaration
-/// makes the form's own `let' of the name dynamic (src/eval.c eval_sub
+/// makes the form's own `let` of the name dynamic (src/eval.c `eval_sub`
 /// looks the lexical binding up first).
 #[test]
 fn eval_keeps_supplied_bindings_lexical_beside_declarations() {

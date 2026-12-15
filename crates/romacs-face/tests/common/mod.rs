@@ -137,10 +137,9 @@ pub fn inputs(dump: &Dump, table: &[(String, Datum)]) -> (Arc<Deffaces>, Option<
         let spec = table
             .iter()
             .find(|(n, _)| n == face)
-            .map(|(_, s)| s.clone())
-            .unwrap_or(Datum::Nil);
+            .map_or(&Datum::Nil, |(_, spec)| spec);
         deffaces
-            .defface(face, &romacs_face::BoundedDatum::new(&spec).unwrap())
+            .defface(face, &romacs_face::BoundedDatum::new(spec).unwrap())
             .unwrap_or_else(|e| panic!("defface {face}: {e}"));
     }
     let spec = dump.theme.as_ref().map(|t| {

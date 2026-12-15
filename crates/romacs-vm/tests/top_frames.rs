@@ -1,57 +1,34 @@
 //! Top-level frames against pinned GNU: making, selecting, cycling,
-//! hiding and deleting them (top_frames.el), evaluated form by form in one
+//! hiding and deleting them (`top_frames.el`), evaluated form by form in one
 //! session over a host that shows more than one top-level frame, and
-//! compared, as printed, with pinned GNU X11's answers (top_frames.gnu,
-//! child_frames_oracle.py --probe).
+//! compared, as printed, with pinned GNU X11's answers (`top_frames.gnu`,
+//! `child_frames_oracle.py --probe`).
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, Vm};
 use std::collections::VecDeque;
+include!("support/eval.rs");
 #[path = "support/gui_probe.rs"]
-#[expect(dead_code, reason = "only uses the display host on a prelude-only VM")]
+#[expect(dead_code, reason = "uses a prelude-only VM for the probe")]
 mod gui_probe;
-/// A host whose display shows any number of top-level frames, and which
-/// is never asked for input.
-struct Display;
+#[path = "support/frame_session.rs"]
+mod frame_session;
+use frame_session::session;
 
-impl HostInput for Display {
-    fn input_pending(&mut self) -> bool { false }
-    fn redisplay(&mut self, _: HostFrame) -> Result<Vec<romacs_vm::WindowEnd>, String> { Ok(vec![]) }
-    fn next_event(&mut self, _: Option<std::time::Duration>) -> Result<HostEvent, String> { Err("no input".into()) }
-    fn top_level_frames(&mut self) -> bool { true }
-}
-
-fn forms(text: &str) -> impl Iterator<Item = &str> {
-    text.lines().filter(|line| !line.is_empty() && !line.starts_with(';'))
-}
-
-fn session(host: bool) -> Vm {
-    let mut vm = Vm::new();
-    vm.install_lisp_prelude().unwrap();
-    vm.set_frame_geometry(800, 600, 20, 10).unwrap();
-    vm.set_display_host(Some(Box::new(gui_probe::Pgtk)));
-    assert!(vm.open_display());
-    vm.eval_source("(set-buffer \"*scratch*\")").unwrap();
-    if host { vm.set_host_input(Some(Box::new(Display))); }
-    vm
-}
+#[path = "support/frame_cases.rs"]
+mod frame_cases;
+use gui_probe::forms;
 
 #[test]
 fn top_level_frames_match_pinned_gnu() {
     let probe = include_str!("top_frames.el");
     let expected: Vec<&str> = forms(include_str!("top_frames.gnu")).collect();
     let mut vm = session(true);
-    let actual: Vec<String> = forms(probe).map(|form| {
-        if form.starts_with("(setq ") {
-            vm.eval_source(form).map(|_| "-".to_owned()).unwrap_or_else(|e| format!("setup failed: {e}"))
-        } else {
-            let source = format!("(prin1-to-string (condition-case e {form} (error (list 'signal e))))");
-            vm.eval_source(&source).and_then(|v| v.display()).map(|printed| {
-                printed[1..printed.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\")
-            }).unwrap_or_else(|e| format!("eval failed: {e}"))
-        }
-    }).collect();
-    assert_eq!(actual.len(), expected.len(), "top_frames.gnu is stale: rerun child_frames_oracle.py --probe");
-    let failures: Vec<String> = forms(probe).zip(&expected).zip(&actual).filter(|((_, gnu), romacs)| gnu != romacs)
-        .map(|((form, gnu), romacs)| format!("{form}\n  GNU    {gnu}\n  Romacs {romacs}")).collect();
+    let failures = frame_cases::differences(
+        &mut vm,
+        probe,
+        &expected,
+        None,
+        "top_frames.gnu is stale: rerun child_frames_oracle.py --probe",
+    );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -104,7 +81,7 @@ impl HostInput for Frames {
 fn key(c: char) -> HostEvent { HostEvent::Key(CommandEvent::Character(c as i64)) }
 
 /// F, the initial frame, selected, and G, a second top-level frame; the
-/// script's events then come from frames by id (`frame-id').
+/// script's events then come from frames by id (`frame-id`).
 fn two_frames(script: impl FnOnce(u64, u64) -> Vec<(HostEvent, u64)>) -> Vm {
     let mut vm = session(true);
     vm.eval_source("(setq F (selected-frame) G (romacs--create-frame '((name . \"two\"))))").unwrap();
@@ -114,11 +91,11 @@ fn two_frames(script: impl FnOnce(u64, u64) -> Vec<(HostEvent, u64)>) -> Vm {
 }
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"))
+    eval_display(vm, source).unwrap_or_else(|error| format!("VM-ERROR {error}"))
 }
 
-/// keyboard.c kbd_buffer_get_event: a key from a frame neither the last
-/// event's nor the selected one is read after a `switch-frame' to that
+/// keyboard.c `kbd_buffer_get_event`: a key from a frame neither the last
+/// event's nor the selected one is read after a `switch-frame` to that
 /// frame, and later keys from it are not.
 #[test]
 fn a_key_from_another_frame_is_read_after_its_switch_frame() {
@@ -172,15 +149,15 @@ fn returning_focus_before_a_pending_switch_preserves_the_child() {
                                 (eq (selected-frame) C))"), "t");
 }
 
-/// read_filtered_event's NO-SWITCH-FRAME: `read-char' reads the key and
-/// leaves the `switch-frame' for the next read.
+/// `read_filtered_event`'s NO-SWITCH-FRAME: `read-char` reads the key and
+/// leaves the `switch-frame` for the next read.
 #[test]
 fn read_char_puts_off_the_switch_frame() {
     let mut vm = two_frames(|_, g| vec![(key('a'), g)]);
     assert_eq!(eval(&mut vm, "(let* ((c (read-char)) (e (read-event))) (list c (car-safe e) (eq (car (cdr e)) G)))"), "(97 switch-frame t)");
 }
 
-/// read_key_sequence: a `switch-frame' is the sequence when the caller can
+/// `read_key_sequence`: a `switch-frame` is the sequence when the caller can
 /// take one, else it is delayed until after the sequence.
 #[test]
 fn a_key_sequence_returns_or_delays_the_switch_frame() {
@@ -190,8 +167,8 @@ fn a_key_sequence_returns_or_delays_the_switch_frame() {
     assert_eq!(eval(&mut vm, "(let* ((k (read-key-sequence nil)) (e (read-event))) (list k (car-safe e)))"), "(\"a\" switch-frame)");
 }
 
-/// Finternal_handle_focus_in: the focus moving to another frame queues
-/// its `switch-frame', read before any host event.
+/// `Finternal_handle_focus_in`: the focus moving to another frame queues
+/// its `switch-frame`, read before any host event.
 #[test]
 fn focus_in_another_frame_queues_its_switch_frame() {
     let mut vm = two_frames(|_, _| vec![]);
@@ -199,7 +176,7 @@ fn focus_in_another_frame_queues_its_switch_frame() {
     assert_eq!(eval(&mut vm, "(progn (internal-handle-focus-in (list 'focus-in G)) (romacs--take-unread-switch-frame))"), "nil");
 }
 
-/// `handle-switch-frame' selects the event's frame.
+/// `handle-switch-frame` selects the event's frame.
 #[test]
 fn handle_switch_frame_selects_the_frame() {
     let mut vm = two_frames(|_, _| vec![]);
@@ -226,7 +203,7 @@ fn closing_one_of_two_frames_is_a_delete_frame_event() {
 }
 
 /// A focus-in from the host for another frame, then a key from it: the
-/// wait ends on the `switch-frame' the focus queued, which is read before
+/// wait ends on the `switch-frame` the focus queued, which is read before
 /// the key, so the key reaches the frame it was typed in.
 #[test]
 fn a_host_focus_in_is_read_as_a_switch_before_the_next_key() {
@@ -235,9 +212,9 @@ fn a_host_focus_in_is_read_as_a_switch_before_the_next_key() {
     assert_eq!(eval(&mut vm, "(let* ((e1 (read-event)) (e2 (read-event))) (list (car-safe e1) (eq (car (cdr e1)) G) e2))"), "(switch-frame t 97)");
 }
 
-/// do_switch_frame: selecting another frame from Lisp forgets the last
+/// `do_switch_frame`: selecting another frame from Lisp forgets the last
 /// event's frame, so the next key from the frame typed in brings its
-/// `switch-frame' back.
+/// `switch-frame` back.
 #[test]
 fn selecting_a_frame_makes_the_next_key_name_its_own() {
     let mut vm = two_frames(|f, _| vec![(key('a'), f), (key('b'), f)]);
@@ -246,7 +223,7 @@ fn selecting_a_frame_makes_the_next_key_name_its_own() {
                "(switch-frame t 98)");
 }
 
-/// The key a `switch-frame' went before is pending input until it is read,
+/// The key a `switch-frame` went before is pending input until it is read,
 /// though the host has nothing more.
 #[test]
 fn a_key_behind_its_switch_frame_is_pending() {

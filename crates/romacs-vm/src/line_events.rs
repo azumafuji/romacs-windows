@@ -285,7 +285,7 @@ pub(crate) enum Checked {
     Clear(usize, usize),
     /// A span is read-only: the error its deletion would signal.
     Protected(Fault),
-    /// A span has a `modification-hooks' property or a hooked overlay.
+    /// A span has a `modification-hooks` property or a hooked overlay.
     Hooked,
 }
 
@@ -331,7 +331,7 @@ impl crate::Vm {
     }
 
     /// Whether deleting BYTES of the current buffer would run a
-    /// `modification-hooks' property or a hooked overlay.
+    /// `modification-hooks` property or a hooked overlay.
     pub(crate) fn line_bytes_hooked(&mut self, bytes: Range<usize>) -> Result<bool, Fault> {
         self.buffer_index().map_err(Fault::Error)?;
         let buffer = self.buffer_cell();

@@ -1,9 +1,9 @@
 use romacs_vm::Vm;
 
-/// Fdefine_key (keymap.c): a definition vector whose first element is a
+/// `Fdefine_key` (keymap.c): a definition vector whose first element is a
 /// list is an XEmacs-style keyboard macro, stored with each modifier list
 /// converted by event-convert-list.  bindings.el binds the keypad
-/// translations of `function-key-map' this way, [(48)] for <kp-0>, which C-h
+/// translations of `function-key-map` this way, `[(48)]` for `<kp-0>`, which C-h
 /// b names "0 DIGIT ZERO".  A vector starting with an event, a header-line
 /// list and a character range are stored as given.
 #[test]

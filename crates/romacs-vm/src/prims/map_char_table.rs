@@ -1,4 +1,4 @@
-use super::*;
+use super::{Leaf, Next, Step, Value};
 
 fn resume(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     match cx.map_cursor_next(saved[1])? {
@@ -14,7 +14,7 @@ fn resume(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 }
 
 defsubr! { name = "map-char-table", gnu = "chartab.c:903", effect = Global,
-fn map_char_table(cx, function: Value, table: Value) -> Step {
+fn map_char_table(cx, function: Value, table: Value) -> Next {
     let cursor = cx.char_table_cursor(table)?;
     let next = resume(cx, Value::NIL, &[function, cursor]);
     // With nothing visited no activation opens to release the cursor.

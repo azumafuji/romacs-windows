@@ -1,4 +1,5 @@
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 fn check(name: &str, source: &str, expected: &str) {
     let mut vm = Vm::new();
@@ -233,7 +234,7 @@ fn a_call_of_t_reads_its_function_cell_as_gnu_does() {
         let source = format!("(progn {setup} (condition-case e {call} (error (car e))))");
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("ERROR: {e}"));
+        let actual = eval_display(&mut vm, &source).unwrap_or_else(|e| format!("ERROR: {e}"));
         assert_eq!(actual, gnu(&source), "{source}");
     }
 }
@@ -272,7 +273,7 @@ fn sort_calls_the_predicate_as_pinned_gnu_does() {
     for source in cases {
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let actual = vm.eval_source(&source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("ERROR: {e}"));
+        let actual = eval_display(&mut vm, &source).unwrap_or_else(|e| format!("ERROR: {e}"));
         let expected = gnu(&source);
         assert!(actual == expected, "{source}\n  GNU    {}…\n  Romacs {}…", &expected[..expected.len().min(300)], &actual[..actual.len().min(300)]);
     }

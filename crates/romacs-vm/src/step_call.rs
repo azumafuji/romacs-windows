@@ -29,7 +29,7 @@ const KEPT_CAPACITY: usize = 64;
 /// calls' `Protect`s, which a primitive's consts are, a few. Holds no Value.
 pub(crate) struct Continuations {
     known: Vec<Then>,
-    cache: [(usize, u32); CACHE],
+    cache: [(usize, usize); CACHE],
     protects: Vec<&'static Protect>,
 }
 
@@ -46,12 +46,13 @@ impl Continuations {
         let address = then as usize;
         let slot = (address >> 4) % CACHE;
         let (cached, index) = self.cache[slot];
-        if cached == address { return index as usize; }
-        let index = match self.known.iter().position(|&known| std::ptr::fn_addr_eq(known, then)) {
-            Some(index) => index,
-            None => { self.known.push(then); self.known.len() - 1 }
-        };
-        self.cache[slot] = (address, index as u32);
+        if cached == address { return index; }
+        let index = self.known.iter().position(|&known| std::ptr::fn_addr_eq(known, then)).unwrap_or_else(|| {
+            let index = self.known.len();
+            self.known.push(then);
+            index
+        });
+        self.cache[slot] = (address, index);
         index
     }
     /// The continuation at INDEX, which `index` gave.
@@ -101,19 +102,18 @@ impl StepVecs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prim::{Leaf, Next, Step};
-
-    fn first(_: &mut Leaf<'_>, value: Value, _: &[Value]) -> Next { Ok(Step::Done(value)) }
-    fn second(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next { Ok(Step::Done(Value::NIL)) }
+    use crate::prim::Step;
 
     #[test]
     fn an_index_names_its_continuation_and_stays_put() {
+        let first = crate::prim::prims::RETURNED;
+        let second: Then = |_, _, _| Ok(Step::Done(Value::NIL));
         let mut known = Continuations::default();
         let (a, b) = (known.index(first), known.index(second));
         assert_ne!(a, b);
         assert_eq!((known.index(first), known.index(second)), (a, b));
-        assert!(std::ptr::fn_addr_eq(known.get(a), first as Then));
-        assert!(std::ptr::fn_addr_eq(known.get(b), second as Then));
+        assert!(std::ptr::fn_addr_eq(known.get(a), first));
+        assert!(std::ptr::fn_addr_eq(known.get(b), second));
     }
 
     #[test]

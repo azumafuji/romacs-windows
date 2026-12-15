@@ -1,6 +1,7 @@
 //! Procedural rasterizer for Unicode Box Drawing characters (`U+2500..=U+257F`).
 
-use super::{Canvas, Span, StrokeMetrics, coverage_to_u8, u32_to_f32};
+use romacs_display_protocol::{Color, px};
+use super::{Canvas, Span, StrokeMetrics};
 
 const N: u8 = 0;
 const L: u8 = 1;
@@ -369,17 +370,17 @@ fn fractional_dash_alpha(pos: u32, axis_len: u32, count: u32) -> u8 {
     if axis_len == 0 || count == 0 {
         return 0;
     }
-    let period = u32_to_f32(axis_len) / u32_to_f32(count);
+    let period = px::of(axis_len) / px::of(count);
     let dash_len = period * SUBPIXEL_DASH_DUTY;
-    let p0 = u32_to_f32(pos);
+    let p0 = px::of(pos);
     let p1 = p0 + 1.0;
     let mut covered = 0.0_f32;
     for i in 0..count {
-        let d0 = u32_to_f32(i) * period;
+        let d0 = px::of(i) * period;
         let d1 = d0 + dash_len;
         covered += (p1.min(d1) - p0.max(d0)).max(0.0);
     }
-    coverage_to_u8(covered)
+    Color::channel(covered)
 }
 
 /// Draws one of `╭╮╯╰` via a C1-continuous quarter-circle + tangent-ray SDF.
@@ -389,19 +390,19 @@ fn draw_arc_corner(canvas: &mut Canvas, metrics: StrokeMetrics, go_right: bool, 
     let h = canvas.height();
     let cx = metrics.vx_light.center_f32();
     let cy = metrics.hy_light.center_f32();
-    let half_w = u32_to_f32(metrics.light) * 0.5;
-    let horiz_margin = cx.min(u32_to_f32(w) - cx) - 0.5;
-    let vert_margin = cy.min(u32_to_f32(h) - cy) - 0.5;
+    let half_w = px::of(metrics.light) * 0.5;
+    let horiz_margin = cx.min(px::of(w) - cx) - 0.5;
+    let vert_margin = cy.min(px::of(h) - cy) - 0.5;
     let radius = horiz_margin.min(vert_margin).max(0.5);
     let sx = if go_right { 1.0_f32 } else { -1.0_f32 };
     let sy = if go_down { 1.0_f32 } else { -1.0_f32 };
 
     for y in 0..h {
-        let ly = (u32_to_f32(y) + 0.5 - cy) * sy;
+        let ly = (px::of(y) + 0.5 - cy) * sy;
         for x in 0..w {
-            let lx = (u32_to_f32(x) + 0.5 - cx) * sx;
+            let lx = (px::of(x) + 0.5 - cx) * sx;
             let dist = arc_corner_sdf(lx, ly, radius);
-            let alpha = coverage_to_u8((half_w + 0.5 - dist).clamp(0.0, 1.0));
+            let alpha = Color::channel((half_w + 0.5 - dist).clamp(0.0, 1.0));
             if alpha > 0 {
                 canvas.blend_max(x, y, alpha);
             }
@@ -425,9 +426,9 @@ fn arc_corner_sdf(lx: f32, ly: f32, radius: f32) -> f32 {
 }
 
 fn draw_diagonal(canvas: &mut Canvas, metrics: StrokeMetrics, up_right: bool, down_right: bool) {
-    let w = u32_to_f32(canvas.width());
-    let h = u32_to_f32(canvas.height());
-    let thickness = u32_to_f32(metrics.light);
+    let w = px::of(canvas.width());
+    let h = px::of(canvas.height());
+    let thickness = px::of(metrics.light);
     if up_right {
         canvas.draw_line_aa(0.0, h, w, 0.0, thickness);
     }

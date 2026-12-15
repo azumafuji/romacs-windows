@@ -1,23 +1,21 @@
 //! Each top-level frame lays out under its own id: its placement names it,
 //! its child frames name it as their parent, and a frame laid out after
 //! another root, retained or anew, never carries the other root's id.
+pub mod support;
+
 use std::rc::Rc;
 
 use romacs_display_protocol::{DisplayFrameId, FrameGlyphBuffer};
-use romacs_layout_input::{BandStretches, ChildFrameSnapshot, CursorKinds, Decor, Face, FaceHandle, FrameChrome, FrameSnapshot, Hscroll,
-    LineWrap, NoFont, PlacedWindowSnapshot, TextSlice, UnderlineRules, WindowChrome, WindowSnapshot};
-
-fn face() -> Face {
-    Face { decor: Decor::default(), foreground: [255; 3], background: [0; 3], family: "DejaVu Sans Mono".into(), pixel_size: 16.0, weight: 400, italic: false, width: 5 }
-}
+use romacs_layout_input::{ChildFrameSnapshot, FrameSnapshot, LineWrap, PlacedWindowSnapshot, WindowSnapshot};
 
 fn placed(id: u64, text: &str) -> PlacedWindowSnapshot {
-    PlacedWindowSnapshot { buffer_id: None, x: 0, y: 0, snapshot: WindowSnapshot { underline_rules: UnderlineRules::default(), band_stretches: BandStretches::default(), header_line_rule: None,
-        id, width: 100, height: 60, start_byte: 0, point_byte: 0, buffer_version: 1,
-        text: TextSlice { extends: vec![], utf8: text.into(), face_runs: vec![], raw: vec![] },
-        mode_line: None, mode_line_face: FaceHandle(0), header_line: None, header_line_face: FaceHandle(0),
-        vscroll_px: 0, hscroll: Hscroll::default(), tab_width: 8, wrap: LineWrap::Truncate, cursor_off: false, cursor: CursorKinds::default(),
-        stretches: vec![], images: vec![], wrap_flips: vec![], line_numbers: None, faces: vec![face()], chrome: WindowChrome::default() } }
+    let face = support::face("DejaVu Sans Mono", 16.0);
+    let window = WindowSnapshot {
+        id,
+        wrap: LineWrap::Truncate,
+        ..support::window(100, 60, support::slice(text), vec![face])
+    };
+    support::placed(0, 0, window)
 }
 
 fn child(id: u64, window: u64) -> ChildFrameSnapshot {
@@ -27,8 +25,11 @@ fn child(id: u64, window: u64) -> ChildFrameSnapshot {
 
 /// Top-level frame ID showing window WINDOW, with CHILDREN over it.
 fn root(id: u64, window: u64, children: Vec<ChildFrameSnapshot>) -> Rc<FrameSnapshot> {
-    Rc::new(FrameSnapshot { id, font_selection: romacs_layout_input::FontSelectionState::default(), font_alternatives: romacs_layout_input::FontAlternativeState::default(), fontsets: std::sync::Arc::default(), no_font: NoFont::default(),
-        width: 200, height: 100, windows: vec![placed(window, "root text")], background_alpha: 1.0, children, tab_bar: None, chrome: FrameChrome::default(), pane_headers: None })
+    Rc::new(FrameSnapshot {
+        id,
+        children,
+        ..support::frame(200, 100, vec![placed(window, "root text")])
+    })
 }
 
 /// FRAME is top-level frame ROOT's presentation PRESENTATION.

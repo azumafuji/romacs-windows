@@ -1,8 +1,6 @@
 use romacs_vm::Vm;
-
-fn answer(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).unwrap().display().unwrap()
-}
+include!("support/eval_ok.rs");
+use self::eval as answer;
 
 #[test]
 fn malformed_symbol_arguments_are_rejected_before_side_effects() {

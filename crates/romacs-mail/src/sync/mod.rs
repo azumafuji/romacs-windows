@@ -211,7 +211,7 @@ impl SyncManager {
                 if let Some(before) = before {
                     let _ = before.join();
                 }
-                run_account(ctx, rx, tx2, stop2, host, status);
+                run_account(&ctx, &rx, &tx2, &stop2, host.as_ref(), &status);
             });
             let root = cfg.root.clone();
             threads.running.insert(

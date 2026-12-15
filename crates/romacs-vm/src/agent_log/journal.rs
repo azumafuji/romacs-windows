@@ -8,7 +8,7 @@ use std::path::Path;
 use memchr::memmem;
 
 /// What ends a turn in a harness's own line, as `is_turn_end` in
-/// romacs-mcp's host_ring.rs says: an ACP `session/prompt` answer (agy),
+/// romacs-mcp's `host_ring.rs` says: an ACP `session/prompt` answer (agy),
 /// Codex's `turn/completed` or its exec's `turn.completed`/`turn.failed`,
 /// Claude's `result`.  A quote in a JSON string is escaped, so none of
 /// these matches inside text.

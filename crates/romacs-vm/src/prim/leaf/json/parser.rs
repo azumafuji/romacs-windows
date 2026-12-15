@@ -109,10 +109,7 @@ fn syntax(position: usize) -> Error {
 }
 
 fn count_value(cx: &mut Leaf<'_>, count: usize) -> Value {
-    i64::try_from(count)
-        .ok()
-        .and_then(Value::fixnum)
-        .unwrap_or_else(|| cx.bigint(num_bigint::BigInt::from(count)))
+    Value::fixnum(count).unwrap_or_else(|| cx.bigint(num_bigint::BigInt::from(count)))
 }
 
 fn quoted_span(event: Event) -> Range<usize> {
@@ -141,7 +138,7 @@ struct Parser<'l, 'a, 'b> {
 }
 
 impl Parser<'_, '_, '_> {
-    /// json_signal_error: (ERROR LINE nil POSITION) at the cursor the
+    /// `json_signal_error`: (ERROR LINE nil POSITION) at the cursor the
     /// scanner reached. A multibyte caller's position counts characters.
     fn fail(&mut self, Error { kind, position }: Error) -> Fault {
         let name = match kind {
@@ -162,7 +159,7 @@ impl Parser<'_, '_, '_> {
             }
             let end = (at + TOKEN_POLL_BYTES).min(total);
             if let Some(slice) = self.input.slice(self.cx.vm, at..end) {
-                line += slice.iter().filter(|&&c| c == b'\n').count();
+                line += memchr::memchr_iter(b'\n', slice).count();
                 chars += if self.multibyte {
                     slice.iter().filter(|&&c| c & 0xc0 != 0x80).count()
                 } else {

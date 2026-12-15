@@ -3344,6 +3344,7 @@ name = "romacs-attach"
 version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
+ "data-encoding",
  "image",
  "romacs-display-protocol",
  "romacs-imaging",
@@ -3369,6 +3370,7 @@ dependencies = [
  "ash",
  "cc",
  "cef",
+ "data-encoding",
  "romacs-browser-proto",
  "romacs-infra",
  "romacs-record",
@@ -3541,6 +3543,7 @@ dependencies = [
 name = "romacs-gui-oracle"
 version = "0.2.0"
 dependencies = [
+ "data-encoding",
  "flate2",
  "freetype-rs",
  "png",
@@ -3554,6 +3557,7 @@ name = "romacs-icon-font"
 version = "0.2.0"
 dependencies = [
  "allsorts",
+ "data-encoding",
  "kurbo",
  "serde_json",
  "sha2",
@@ -3637,6 +3641,7 @@ version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
+ "data-encoding",
  "mail-parser",
  "memchr",
  "rayon",
@@ -3830,6 +3835,7 @@ version = "0.2.0"
 dependencies = [
  "bytemuck",
  "crossbeam-deque",
+ "data-encoding",
  "errno",
  "flate2",
  "foldhash",
@@ -3898,6 +3904,7 @@ dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
  "crossbeam-channel",
+ "data-encoding",
  "libc",
  "png",
  "romacs-browser-proto",

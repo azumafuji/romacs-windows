@@ -53,7 +53,7 @@ impl crate::Vm {
         let Some((start, end)) = spans_cover(spans, from, natural(begv), natural(zv)) else { return Ok(false) };
         let (start, end) = (i64::try_from(start).unwrap_or(i64::MAX), i64::try_from(end).unwrap_or(i64::MAX));
         let prepared = self.prepare_change(start, end)?;
-        if prepared.before || prepared.after {
+        if prepared.runs_before() || prepared.after {
             return Ok(false);
         }
         if !prepared.inhibited {
@@ -163,7 +163,7 @@ impl crate::Vm {
         self.text_at_mut(index).map_err(Fault::Error)?.set_point(ByteOffset(point));
         emptied.sort_unstable();
         emptied.dedup();
-        self.evaporate_overlays(Value::reference(index + 1, 0), emptied).map_err(Fault::Error)
+        self.evaporate_overlays(Value::reference(index + 1, 0), &emptied).map_err(Fault::Error)
     }
 }
 

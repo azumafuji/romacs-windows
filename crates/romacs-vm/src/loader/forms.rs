@@ -1,6 +1,6 @@
 //! One file's read-eval loop. Both source and compiled files advance
 //! one top-level form at a time and finish the same load report entry.
-use super::{Primitive, OpenFile, toplevel::Cursor, Value, Gc, Mx, Out, Path, Result, RootFrame, Vm, decode_source, eval_toplevel, finished_form};
+use super::{Primitive, OpenFile, Origin, toplevel::Cursor, Value, Gc, Mx, Out, Path, Result, RootFrame, Vm, source::decode_source, eval_toplevel, run_form};
 use crate::compiled_lisp::Compiled;
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ pub(super) enum Input {
     Compiled(Box<Compiled>, Arc<Vec<usize>>),
 }
 
-struct File {
+pub(super) struct File {
     input: Input,
     report: usize,
     index: usize,
@@ -37,8 +37,7 @@ enum Form<'a> {
     Unit(&'a Compiled, &'a Arc<Vec<usize>>, usize),
 }
 
-pub(super) fn run<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, input: Input, history_slot: usize, out: Out<'_>) -> Result<()> {
-    let mut file = File::new(m, path, input);
+pub(super) fn run<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, mut file: File, history_slot: usize, out: Out<'_>) -> Result<()> {
     let report = file.report;
     while let Some((form, position)) = file.read(m, gc.by_ref(), path)? {
         let step = position.enter(m, report);
@@ -50,31 +49,20 @@ pub(super) fn run<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, path: &Path, i
                 });
                 let evaluated = eval_toplevel(m, gc.by_ref(), (&form, 0), true, out);
                 m.leaf(form, Vm::drop_frame);
-                let evaluated = m.leaf(evaluated, Vm::world_form_finished);
+                if crate::host::mode() == crate::host::Mode::Build && evaluated.is_ok() {
+                    m.leaf((), |vm, ()| vm.world_form_done());
+                }
                 drop(site);
                 evaluated
             }
             Form::Unit(compiled, slots, index) => {
-                let entry = m.leaf((compiled, slots, index), |vm, (compiled, slots, index)| vm.install_compiled_unit(compiled, slots, index));
-                entry.and_then(|entry| {
-                    m.leaf((), |vm, ()| vm.mutator.propagate_next |= vm.loader.propagate != 0);
-                    crate::threaded::run_function(m, gc.by_ref(), entry, (entry, out), finished_form)
-                })
+                m.leaf((compiled, slots, index), Vm::install_compiled_unit)
+                    .and_then(|entry| run_form(m, gc.by_ref(), entry, out))
             }
         };
-        match evaluated {
-            Ok(()) => m.leaf(step, |vm, step| vm.loader.step_ok(step)),
-            Err(e) => return Err(file.failed(m, path, &position, step, e)),
-        }
+        file.finish(m, path, &position, step, evaluated)?;
     }
-    complete(m, history_slot)
-}
-
-fn complete(m: &mut Mx<'_, '_, Vm>, history_slot: usize) -> Result<()> {
-    m.leaf(history_slot, |vm, history_slot| {
-        vm.loader.completed_files += 1;
-        vm.build_load_history(history_slot)
-    })
+    m.leaf(history_slot, Vm::complete_load)
 }
 
 impl Position {
@@ -84,8 +72,7 @@ impl Position {
 }
 
 impl File {
-    fn new(m: &mut Mx<'_, '_, Vm>, path: &Path, input: Input) -> Self {
-        let report = m.leaf(path, |vm, path| vm.loader.file_index(path));
+    pub(super) fn new(report: usize, input: Input) -> Self {
         Self { input, report, index: 0, line: 1, byte: 0, end: 0 }
     }
 
@@ -111,7 +98,7 @@ impl File {
         let Some((form, begin, used)) = read.map_err(|(e, begin)| read_failed(m, self.report, path, source, at + begin, ordinal, e))?
         else { return Ok(None) };
         let byte = at + begin;
-        self.line += source[self.byte..byte].iter().filter(|b| **b == b'\n').count();
+        self.line += memchr::memchr_iter(b'\n', &source[self.byte..byte]).count();
         self.byte = byte;
         self.end = at + used;
         self.index += 1;
@@ -130,12 +117,16 @@ impl File {
         }
     }
 
-    fn failed(&self, m: &mut Mx<'_, '_, Vm>, path: &Path, pos: &Position, step: usize, error: String) -> String {
+    fn finish(&self, m: &mut Mx<'_, '_, Vm>, path: &Path, pos: &Position, step: usize, result: Result<()>) -> Result<()> {
+        let Err(error) = result else {
+            m.leaf(step, |vm, step| vm.loader.finish_step(step, None));
+            return Ok(());
+        };
         let text = self.text(path, pos);
         let message = format!("{}: line {} form {}: {}: {error}", path.display(), pos.line, pos.ordinal,
                               text.trim().chars().take(180).collect::<String>());
-        m.leaf((step, error, text), |vm, (step, error, text)| vm.loader.step_failed(step, error, text));
-        message
+        m.leaf((step, error, text), |vm, (step, error, text)| vm.loader.finish_step(step, Some((error, text))));
+        Err(message)
     }
 }
 
@@ -143,10 +134,10 @@ impl File {
 /// not read (ERROR): a step that failed, where a report finds its file,
 /// line and form as it finds an evaluated form's; and the load's error.
 fn read_failed(m: &mut Mx<'_, '_, Vm>, file: usize, path: &Path, source: &[u8], at: usize, ordinal: usize, error: impl std::fmt::Display) -> String {
-    let line = source[..at].iter().filter(|b| **b == b'\n').count() + 1;
+    let line = memchr::memchr_iter(b'\n', &source[..at]).count() + 1;
     m.leaf(((file, ordinal), at, line, format!("reader: {error}")), |vm, ((file, ordinal), byte, line, error)| {
         let step = vm.loader.enter_step(file, ordinal, byte, line);
-        vm.loader.step_failed(step, error, String::new());
+        vm.loader.finish_step(step, Some((error, String::new())));
     });
     format!("{}: line {line} form {ordinal}: reader: {error}", path.display())
 }
@@ -210,7 +201,7 @@ impl Pending {
     fn next<'b>(&mut self, m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, cursor: &mut Cursor, out: Out<'_>) -> Result<Option<usize>> {
         let report = self.file.report;
         let Some((form, position)) = self.file.read(m, gc.by_ref(), &self.open.path)? else {
-            complete(m, self.open.history)?;
+            m.leaf(self.open.history, Vm::complete_load)?;
             self.phase = Phase::AfterLoad;
             self.open.finish_forms(m, gc.by_ref(), Ok(()))?;
             let Some(call) = m.leaf(self.open.named.as_str(), super::after_load_form)? else { return Ok(None) };
@@ -224,18 +215,11 @@ impl Pending {
                 cursor.descend(m, gc, (out.0, 1), true, out)
             }
             Form::Unit(compiled, slots, index) => {
-                m.leaf((compiled, slots, index), |vm, (compiled, slots, index)| vm.install_compiled_unit(compiled, slots, index)).map(Some)
+                m.leaf((compiled, slots, index), Vm::install_compiled_unit).map(Some)
             }
         }
     }
 
-    fn finish(&mut self, m: &mut Mx<'_, '_, Vm>, result: Result<()>) -> Result<()> {
-        let Phase::Form(step, position) = std::mem::replace(&mut self.phase, Phase::Reading) else { return result };
-        match result {
-            Ok(()) => { m.leaf(step, |vm, step| vm.loader.step_ok(step)); Ok(()) }
-            Err(error) => Err(self.file.failed(m, &self.open.path, &position, step, error)),
-        }
-    }
 }
 
 // The last scratch slot carries require's saved match data. It follows
@@ -295,10 +279,10 @@ fn open_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &RootFrame, o
         (Some(queue), target)
     };
     let opened = target.and_then(|found| match found {
-        Some((path, suffixed)) => OpenFile::enter(m, gc.by_ref(), &path, suffixed, !suffixed).map(Some),
+        Some((path, suffixed)) => OpenFile::enter(m, gc.by_ref(), &path, Origin::lisp(suffixed)).map(Some),
         None => Ok(None),
     });
-    let (open, input) = match opened {
+    let (open, file) = match opened {
         Ok(Some(Admission::Ready(pair))) => pair,
         Ok(Some(Admission::Busy(id))) => {
             finish_queue(m, gc, queue, out, Ok(()))?;
@@ -309,7 +293,6 @@ fn open_file<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &RootFrame, o
             return Ok(Admission::Ready(None));
         }
     };
-    let file = File::new(m, &open.path, input);
     Ok(Admission::Ready(Some(Pending { open, file, phase: Phase::Reading, queue, features: Vec::new() })))
 }
 
@@ -351,8 +334,10 @@ pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &Roo
     let result = loop {
         if let Ok(Some(entry)) = next { return Ok(Admission::Ready(Some(pending.save(m, cursor, args, arity, entry, out)))); }
         cursor.close(m);
-        if !matches!(pending.phase, Phase::Form(..)) { break next.map(drop); }
-        if let Err(error) = pending.finish(m, next.map(drop)) { break Err(error); }
+        let Phase::Form(step, position) = &pending.phase else { break next.map(drop) };
+        let finished = pending.file.finish(m, &pending.open.path, position, *step, next.map(drop));
+        pending.phase = Phase::Reading;
+        if let Err(error) = finished { break Err(error); }
         cursor = Cursor::default();
         next = pending.next(m, gc.by_ref(), &mut cursor, out);
     };

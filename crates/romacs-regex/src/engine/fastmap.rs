@@ -4,8 +4,8 @@
 
 use crate::emacs_char;
 use crate::engine::class::{PosixClassCaseMode, posix_class_matches};
-use crate::engine::opcode::{RegexOp, extract_number};
-use crate::engine::pattern::CompiledPattern;
+use crate::engine::opcode::{RegexOp, extract_number, jump_target, opcode_len};
+use crate::engine::pattern::{CompiledPattern, FastmapStatus};
 use crate::engine::scan::FoldedScans;
 use crate::engine::syntax::SyntaxLookup;
 use std::collections::HashSet;
@@ -39,368 +39,193 @@ pub(crate) fn compile_fastmap(pattern: &mut CompiledPattern, syntax: &dyn Syntax
     // table. Leave it empty until a search actually needs the ASCII shortcut.
     pattern.sparse_ascii_fastmap.take();
     pattern.folded_scans = FoldedScans::default();
-    let mut folded_multibyte_literal = false;
-    compile_fastmap_walk(pattern, syntax, &mut folded_multibyte_literal);
-    // `fastmap_translated` is the walk's own map; the byte-indexed `fastmap`
-    // additionally admits every non-ASCII leading byte when a leading
-    // multibyte literal is case-folded (see the `Exactn` arm).
-    pattern.fastmap_translated = pattern.fastmap;
-    if folded_multibyte_literal {
-        for c in 128..256usize {
-            pattern.fastmap[c] = true;
-        }
+    let mut starts = FirstBytes {
+        bytes: [false; 256],
+        folded_literal: false,
+    };
+    pattern.fastmap_status = starts.walk(pattern, syntax);
+    pattern.fastmap_translated = starts.bytes;
+    if starts.folded_literal {
+        starts.bytes[128..].fill(true);
     }
+    pattern.fastmap = starts.bytes;
 }
 
-fn compile_fastmap_walk(
-    pattern: &mut CompiledPattern,
-    syntax: &dyn SyntaxLookup,
-    folded_multibyte_literal: &mut bool,
-) {
-    pattern.fastmap = [false; 256];
-    pattern.can_be_null = false;
+struct FirstBytes {
+    bytes: [bool; 256],
+    /// The byte-indexed map needs every non-ASCII lead if a leading
+    /// multibyte literal folds. The translated map needs just its lead.
+    folded_literal: bool,
+}
 
-    let bytecode = &pattern.buffer;
-    if bytecode.is_empty() {
-        pattern.can_be_null = true;
-        pattern.fastmap_accurate = true;
-        return;
+impl FirstBytes {
+    fn walk(&mut self, pattern: &CompiledPattern, syntax: &dyn SyntaxLookup) -> FastmapStatus {
+        let code = &pattern.buffer;
+        let mut status = FastmapStatus::Ready;
+        let mut work = vec![0];
+        let mut visited = HashSet::new();
+        while let Some(mut pc) = work.pop() {
+            while visited.insert(pc) {
+                let Some(&byte) = code.get(pc) else {
+                    status = FastmapStatus::Nullable;
+                    break;
+                };
+                let Some(op) = RegexOp::from_byte(byte) else {
+                    break;
+                };
+                let Some(len) = opcode_len(code, pc) else {
+                    break;
+                };
+                if pc + len > code.len() {
+                    break;
+                }
+                match op {
+                    RegexOp::Succeed | RegexOp::PosixEnd => {
+                        status = FastmapStatus::Nullable;
+                        break;
+                    }
+                    // GNU analyze_first gives up when a leading syntax
+                    // class may depend on the input's text properties.
+                    RegexOp::SyntaxSpec | RegexOp::NotSyntaxSpec | RegexOp::SyntaxSpecSet => {
+                        return FastmapStatus::Nullable;
+                    }
+                    RegexOp::Jump => {
+                        pc = jump_target(code, pc);
+                        continue;
+                    }
+                    op if op.branches() => work.push(jump_target(code, pc)),
+                    // A positive lower bound forces the following SucceedN
+                    // to enter its body. The skip edge cannot start a match.
+                    RegexOp::SetNumberAt
+                        if extract_number(code, pc + 1) == 5
+                            && code.get(pc + 5) == Some(&(RegexOp::SucceedN as u8)) =>
+                    {
+                        pc += 5;
+                    }
+                    _ if self.consumes(pattern, syntax, op, pc, len) => break,
+                    _ => {}
+                }
+                pc += len;
+            }
+        }
+        status
     }
 
-    let case_fold = pattern.translate.is_some();
-
-    // Worklist of bytecode positions still to process.
-    let mut worklist: Vec<usize> = vec![0];
-    let mut visited: HashSet<usize> = HashSet::new();
-
-    while let Some(pc) = worklist.pop() {
-        let mut pc = pc;
-
-        loop {
-            if !visited.insert(pc) {
-                // Already processed this position — avoid infinite loops.
-                break;
+    /// Consuming opcodes end this path. Zero-width tests fall through.
+    fn consumes(
+        &mut self,
+        pattern: &CompiledPattern,
+        syntax: &dyn SyntaxLookup,
+        op: RegexOp,
+        pc: usize,
+        len: usize,
+    ) -> bool {
+        let code = &pattern.buffer;
+        match op {
+            RegexOp::Exactn => self.literal(pattern, &code[pc + 2..pc + len]),
+            RegexOp::AnyChar => {
+                let newline = usize::from(b'\n');
+                self.bytes[..newline].fill(true);
+                self.bytes[newline + 1..].fill(true);
             }
-
-            if pc >= bytecode.len() {
-                // Fell off the end of bytecode — pattern can match empty string.
-                pattern.can_be_null = true;
-                break;
+            RegexOp::Charset | RegexOp::CharsetNot => {
+                self.charset(
+                    pattern,
+                    syntax,
+                    pc,
+                    &code[pc + 2..pc + len],
+                    op == RegexOp::CharsetNot,
+                );
             }
+            RegexOp::CategorySpec | RegexOp::NotCategorySpec | RegexOp::Duplicate => {
+                self.bytes.fill(true);
+            }
+            _ => return false,
+        }
+        true
+    }
 
-            let Some(op) = RegexOp::from_byte(bytecode[pc]) else {
-                break;
-            };
-            pc += 1;
-
-            match op {
-                RegexOp::Succeed | RegexOp::PosixEnd => {
-                    // Pattern can succeed here (may match empty string).
-                    pattern.can_be_null = true;
-                    break;
+    fn literal(&mut self, pattern: &CompiledPattern, literal: &[u8]) {
+        let Some(&first) = literal.first() else {
+            return;
+        };
+        self.bytes[usize::from(first)] = true;
+        if first.is_ascii() {
+            if pattern.translate.is_some() {
+                self.bytes[usize::from(first.to_ascii_uppercase())] = true;
+                self.bytes[usize::from(first.to_ascii_lowercase())] = true;
+            }
+            return;
+        }
+        // Cover raw bytes across both directions of the representation
+        // change, as in GNU analyze_first.
+        if pattern.multibyte() {
+            if emacs_char::is_raw_byte_lead(first) {
+                let (code, _) = emacs_char::string_char(literal);
+                if emacs_char::char_byte8_p(code) {
+                    self.bytes[usize::from(emacs_char::char_to_byte8(code))] = true;
                 }
-
-                RegexOp::Exactn => {
-                    if pc >= bytecode.len() {
-                        break;
-                    }
-                    let count = bytecode[pc] as usize;
-                    pc += 1;
-                    if count == 0 || pc >= bytecode.len() {
-                        break;
-                    }
-                    let first = bytecode[pc];
-                    pattern.fastmap[first as usize] = true;
-                    // GNU `analyze_first': "Cover the case of matching a raw
-                    // char in a multibyte regexp against unibyte" -- the
-                    // eight-bit character's own byte is a candidate too.
-                    if pattern.multibyte && (first == 0xC0 || first == 0xC1) {
-                        let (c, _) = emacs_char::string_char(&bytecode[pc..]);
-                        if emacs_char::char_byte8_p(c) {
-                            pattern.fastmap[emacs_char::char_to_byte8(c) as usize] = true;
-                        }
-                    }
-                    if !pattern.multibyte && first >= 0x80 {
-                        // GNU `analyze_first': a unibyte pattern's byte
-                        // matches multibyte text as its eight-bit character,
-                        // so its leading code is a candidate too.
-                        let byte8 = emacs_char::byte8_to_char(first);
-                        pattern.fastmap[emacs_char::char_leading_code(byte8) as usize] = true;
-                    }
-                    if case_fold {
-                        if first >= 0x80 {
-                            // Multibyte character: the case-folded form may have
-                            // a different leading byte (e.g. Cyrillic
-                            // т = D1 82 vs Т = D0 A2), so byte-level case-folding
-                            // of `first` is meaningless and would wrongly exclude
-                            // the other case's lead byte. The byte-indexed
-                            // fastmap conservatively allows all multibyte leading
-                            // bytes, matching the Charset path; the translated
-                            // map keeps just `first` -- the stored character is
-                            // already translated -- and `compile_fastmap` widens
-                            // the byte map afterwards.  A unibyte pattern's
-                            // byte is no leading code, so both maps widen.
-                            if pattern.multibyte {
-                                *folded_multibyte_literal = true;
-                            } else {
-                                for c in 128..256usize {
-                                    pattern.fastmap[c] = true;
-                                }
-                            }
-                        } else {
-                            let upper = (first as char)
-                                .to_uppercase()
-                                .next()
-                                .unwrap_or(first as char)
-                                as u8;
-                            let lower = (first as char)
-                                .to_lowercase()
-                                .next()
-                                .unwrap_or(first as char)
-                                as u8;
-                            pattern.fastmap[upper as usize] = true;
-                            pattern.fastmap[lower as usize] = true;
-                        }
-                    }
-                    break; // This opcode consumes input — done on this path.
-                }
-
-                RegexOp::AnyChar => {
-                    // Matches any character except newline.
-                    for c in 0..256usize {
-                        if c != b'\n' as usize {
-                            pattern.fastmap[c] = true;
-                        }
-                    }
-                    break;
-                }
-
-                RegexOp::Charset => {
-                    if pc >= bytecode.len() {
-                        break;
-                    }
-                    let charset_op_pos = pc - 1;
-                    let bitmap_len = bytecode[pc] as usize & 0x7F;
-                    pc += 1;
-                    for c in 0..256usize {
-                        if c / 8 < bitmap_len
-                            && pc + c / 8 < bytecode.len()
-                            && (bytecode[pc + c / 8] >> (c % 8)) & 1 != 0
-                        {
-                            pattern.fastmap[c] = true;
-                            // GNU `analyze_first': "To match raw bytes (in
-                            // the 80..ff range) against multibyte strings,
-                            // add their leading bytes to the fastmap."
-                            if c >= 0x80 {
-                                let byte8 = emacs_char::byte8_to_char(c as u8);
-                                pattern.fastmap[emacs_char::char_leading_code(byte8) as usize] =
-                                    true;
-                            }
-                        }
-                    }
-                    // If this charset has multibyte ranges, conservatively
-                    // allow all non-ASCII leading bytes in the fastmap.
-                    if pattern.multibyte_charsets.contains_key(&charset_op_pos) {
-                        for c in 128..256usize {
-                            pattern.fastmap[c] = true;
-                        }
-                    }
-                    // POSIX classes.  The bitmap only holds the fixed-set
-                    // classes' ASCII members (`apply_posix_class`); the
-                    // syntax-dependent ones (`[[:word:]]`, `[[:space:]]`)
-                    // are re-derived per match from the active table, so
-                    // bake their current ASCII members here — the analog
-                    // of GNU compiling them into the bitmap with
-                    // `re_iswctype` (regex-emacs.c:2081-2092).  Also set
-                    // every translated partner, mirroring GNU's
-                    // `SET_LIST_BIT (TRANSLATE (c))`, since the search
-                    // skip loop indexes the fastmap by translated input.
-                    // And a class can match multibyte characters, so all
-                    // non-ASCII leading bytes become candidates — GNU's
-                    // "If we can match a character class, we can match
-                    // any multibyte characters" (analyze_first).
-                    if let Some(&bits) = pattern.charset_class_bits.get(&charset_op_pos) {
-                        for c in 0u8..0x80 {
-                            if posix_class_matches(
-                                c as u32,
-                                bits,
-                                None,
-                                syntax,
-                                PosixClassCaseMode::Sensitive,
-                            ) {
-                                pattern.fastmap[c as usize] = true;
-                                if let Some(table) = &pattern.translate {
-                                    pattern.fastmap[table.translate_byte(c) as usize] = true;
-                                }
-                            }
-                        }
-                        for c in 128..256usize {
-                            pattern.fastmap[c] = true;
-                        }
-                    }
-                    break;
-                }
-
-                RegexOp::CharsetNot => {
-                    if pc >= bytecode.len() {
-                        break;
-                    }
-                    let bitmap_len = bytecode[pc] as usize & 0x7F;
-                    pc += 1;
-                    for c in 0..256usize {
-                        let in_set = if c / 8 < bitmap_len && pc + c / 8 < bytecode.len() {
-                            (bytecode[pc + c / 8] >> (c % 8)) & 1 != 0
-                        } else {
-                            false
-                        };
-                        if !in_set {
-                            pattern.fastmap[c] = true;
-                        }
-                    }
-                    // GNU `analyze_first_fastmap` treats any `charset_not`
-                    // as capable of matching multibyte characters beyond the
-                    // bitmap, even when the bitmap covers every raw byte.
-                    // The search loop will only try real character
-                    // boundaries, so this conservative non-ASCII coverage is
-                    // enough to avoid skipping candidates like `é` for
-                    // `[^\x00-\xff]`.
-                    for c in 128..256usize {
-                        pattern.fastmap[c] = true;
-                    }
-                    break;
-                }
-
-                RegexOp::SyntaxSpec | RegexOp::NotSyntaxSpec | RegexOp::SyntaxSpecSet => {
-                    // GNU `analyze_first` gives up on `\sX` / `\SX` in
-                    // first-character position: "This match depends on
-                    // text properties.  These end with aborting
-                    // optimizations" (regex-emacs.c:3186-3190, returning
-                    // failure so `re_compile_fastmap` sets
-                    // `bufp->can_be_null = 1`).  The syntax class of a
-                    // byte is a property of the *buffer's* table at match
-                    // time, so no compile-time fastmap can restrict the
-                    // candidate set without hardcoding a table.  Setting
-                    // `can_be_null` disables the search-time fastmap skip
-                    // exactly as in GNU `re_search_2`
-                    // (regex-emacs.c:3483).
-                    pattern.can_be_null = true;
-                    pattern.fastmap_accurate = true;
-                    return;
-                }
-
-                RegexOp::CategorySpec | RegexOp::NotCategorySpec => {
-                    // Categories are too dynamic to predict — allow all bytes.
-                    pattern.fastmap = [true; 256];
-                    break;
-                }
-
-                // Zero-width assertions: they don't consume input, so we
-                // continue to the next opcode to find what actually starts
-                // the match.
-                RegexOp::BegLine
-                | RegexOp::EndLine
-                | RegexOp::BegBuf
-                | RegexOp::EndBuf
-                | RegexOp::AtDot
-                | RegexOp::WordBound
-                | RegexOp::NotWordBound
-                | RegexOp::WordBeg
-                | RegexOp::WordEnd
-                | RegexOp::SymBeg
-                | RegexOp::SymEnd => {
-                    // Continue to the next opcode.
-                }
-
-                RegexOp::StartMemory | RegexOp::StopMemory => {
-                    // Skip the group number byte, continue.
-                    pc += 1;
-                }
-
-                RegexOp::Duplicate => {
-                    // Backreferences can match anything — set all.
-                    pattern.fastmap = [true; 256];
-                    break;
-                }
-
-                RegexOp::NoOp => {
-                    // Continue to next opcode.
-                }
-
-                RegexOp::Jump => {
-                    if pc + 1 >= bytecode.len() {
-                        break;
-                    }
-                    let offset = extract_number(bytecode, pc);
-                    pc = ((pc as i64) + 2 + (offset as i64)) as usize;
-                    // Continue walking from the jump target (don't break).
-                }
-
-                RegexOp::OnFailureJump
-                | RegexOp::OnFailureKeepStringJump
-                | RegexOp::OnFailureJumpLoop
-                | RegexOp::OnFailureJumpNastyloop
-                | RegexOp::OnFailureJumpSmart => {
-                    if pc + 1 >= bytecode.len() {
-                        break;
-                    }
-                    let offset = extract_number(bytecode, pc);
-                    pc += 2;
-                    // Both the fallthrough (next opcode) and the jump target
-                    // can start a match.  Push the jump target onto the
-                    // worklist and continue with the fallthrough.
-                    let target = ((pc as i64) + (offset as i64)) as usize;
-                    worklist.push(target);
-                    // Continue with the next opcode (fallthrough path).
-                }
-
-                RegexOp::SucceedN => {
-                    // succeed_n <offset:2> <counter:2>
-                    // When counter > 0, acts like a mandatory match of what follows.
-                    // When counter == 0, acts like on_failure_jump.
-                    // For fastmap purposes, both paths are possible.
-                    if pc + 3 >= bytecode.len() {
-                        break;
-                    }
-                    let offset = extract_number(bytecode, pc);
-                    let target = ((pc as i64) + 2 + (offset as i64)) as usize;
-                    worklist.push(target);
-                    pc += 4; // skip offset + counter, continue with fallthrough
-                }
-
-                RegexOp::JumpN => {
-                    // jump_n <offset:2> <counter:2>
-                    // If counter > 0, jumps; if counter == 0, falls through.
-                    // For fastmap, both paths are possible.
-                    if pc + 3 >= bytecode.len() {
-                        break;
-                    }
-                    let offset = extract_number(bytecode, pc);
-                    let target = ((pc as i64) + 2 + (offset as i64)) as usize;
-                    worklist.push(target);
-                    pc += 4; // fallthrough
-                }
-
-                RegexOp::SetNumberAt => {
-                    // set_number_at <offset:2> <value:2> — no input consumed.
-                    // GNU `forall_firstchar_1': when it sets the counter of
-                    // the `succeed_n' right after it (offset 5; an interval
-                    // with a lower bound of at least 1), that `succeed_n'
-                    // only decrements and falls through into the body, so
-                    // its skip branch is no first-character path.  Walking
-                    // it made `[0-9]\{3\}' look nullable and turned the
-                    // fastmap off.
-                    if pc + 3 < bytecode.len()
-                        && extract_number(bytecode, pc) == 5
-                        && bytecode.get(pc + 4) == Some(&(RegexOp::SucceedN as u8))
-                    {
-                        pc += 4 + 5;
-                    } else {
-                        pc += 4;
-                    }
-                }
+            }
+            self.folded_literal |= pattern.translate.is_some();
+        } else {
+            self.add_byte8(first);
+            if pattern.translate.is_some() {
+                self.bytes[128..].fill(true);
             }
         }
     }
 
-    pattern.fastmap_accurate = true;
+    fn add_byte8(&mut self, byte: u8) {
+        let lead = emacs_char::char_leading_code(emacs_char::byte8_to_char(byte));
+        self.bytes[usize::from(lead)] = true;
+    }
+
+    fn charset(
+        &mut self,
+        pattern: &CompiledPattern,
+        syntax: &dyn SyntaxLookup,
+        pc: usize,
+        bitmap: &[u8],
+        negate: bool,
+    ) {
+        for byte in u8::MIN..=u8::MAX {
+            let index = usize::from(byte);
+            let member = bitmap
+                .get(index / 8)
+                .is_some_and(|bits| (bits >> (index % 8)) & 1 != 0);
+            if member != negate {
+                self.bytes[index] = true;
+                if !byte.is_ascii() {
+                    self.add_byte8(byte);
+                }
+            }
+        }
+        // Negated classes can match beyond the bitmap even if all 256
+        // raw bytes have been excluded.
+        if negate || pattern.multibyte_charsets.contains_key(&pc) {
+            self.bytes[128..].fill(true);
+        }
+        if negate {
+            return;
+        }
+        if let Some(&bits) = pattern.charset_class_bits.get(&pc) {
+            // Bake the active syntax table into the leading map, including
+            // translated partners. A class can also match multibyte text.
+            for c in 0u8..0x80 {
+                if posix_class_matches(
+                    u32::from(c),
+                    bits,
+                    None,
+                    syntax,
+                    PosixClassCaseMode::Sensitive,
+                ) {
+                    self.bytes[usize::from(c)] = true;
+                    if let Some(table) = &pattern.translate {
+                        self.bytes[usize::from(table.translate_byte(c))] = true;
+                    }
+                }
+            }
+            self.bytes[128..].fill(true);
+        }
+    }
 }

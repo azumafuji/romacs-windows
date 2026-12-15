@@ -1,5 +1,5 @@
 //! Collector proofs for the closure -> interactive-spec table that stands in
-//! for GNU's CLOSURE_INTERACTIVE slot (eval.c:604-612). The table is key-weak
+//! for GNU's `CLOSURE_INTERACTIVE` slot (eval.c:604-612). The table is key-weak
 //! and `eq`: a live closure keeps its spec and thunk (which may close over
 //! large values), a dead closure frees both. Both dimensions, live objects AND
 //! bytes, are measured across forced collections.

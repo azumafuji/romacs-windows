@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Leaf, Value};
 impl Leaf<'_> {
     pub(crate) fn profiler_cpu_start(&mut self, interval: i64) -> std::result::Result<(), Fault> {
         self.vm.profiler_cpu_start(interval).map_err(Fault::Error)

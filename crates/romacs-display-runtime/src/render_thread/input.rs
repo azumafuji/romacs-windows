@@ -8,16 +8,235 @@ use winit::keyboard::{Key, KeyCode, NamedKey, NativeKey, PhysicalKey};
 
 use super::RenderApp;
 
+fn named_keysym(key: NamedKey) -> u32 {
+    match key {
+        // Navigation
+        NamedKey::Escape => 0xff1b,
+        NamedKey::Enter => 0xff0d,
+        NamedKey::Tab => 0xff09,
+        NamedKey::Backspace => 0xff08,
+        NamedKey::Delete => 0xffff,
+        NamedKey::Insert => 0xff63,
+        NamedKey::Home => 0xff50,
+        NamedKey::End => 0xff57,
+        NamedKey::PageUp => 0xff55,
+        NamedKey::PageDown => 0xff56,
+        NamedKey::ArrowLeft => 0xff51,
+        NamedKey::ArrowUp => 0xff52,
+        NamedKey::ArrowRight => 0xff53,
+        NamedKey::ArrowDown => 0xff54,
+        // Other keys that already have a place in the X11 block.
+        NamedKey::PrintScreen => 0xff61,
+        NamedKey::ScrollLock => 0xff14,
+        NamedKey::Pause => 0xff13,
+        // The 0xff65-0xff69 misc-function block, which GNU spells
+        // `undo`, `redo`, `menu`, `find` and `cancel`.
+        NamedKey::Undo => 0xff65,
+        NamedKey::Redo => 0xff66,
+        NamedKey::ContextMenu => 0xff67,
+        NamedKey::Find => 0xff68,
+        NamedKey::Cancel => 0xff69,
+        // The XF86 block: what the XF86Back/XF86Forward/XF86Copy keys
+        // are on X11 and Wayland, and what GNU binds as <XF86Back>.
+        NamedKey::BrowserBack => 0x1008_ff26,
+        NamedKey::BrowserForward => 0x1008_ff27,
+        NamedKey::Copy => 0x1008_ff57,
+        NamedKey::Cut => 0x1008_ff58,
+        NamedKey::Paste => 0x1008_ff6d,
+        // Modifier keys are handled via ModifiersChanged, not as key
+        // events.  They are listed explicitly so that "a modifier" and
+        // "a key this table does not know" stay different answers.
+        //
+        // `Hyper` is legacy in the W3C spec (Meta is the modern key
+        // value) but winit's xkb keymap still emits it for Hyper_L/R
+        // (winit-common/src/xkb/keymap.rs:664-666), so it stays in
+        // this arm rather than falling through to the "unmapped" log
+        // below, which would fire on every Hyper keypress.
+        #[allow(deprecated)]
+        NamedKey::Shift
+        | NamedKey::Control
+        | NamedKey::Alt
+        | NamedKey::AltGraph
+        | NamedKey::CapsLock
+        | NamedKey::Meta
+        | NamedKey::Hyper
+        | NamedKey::NumLock
+        | NamedKey::Symbol
+        | NamedKey::SymbolLock
+        | NamedKey::Fn
+        | NamedKey::FnLock => 0,
+        other => function_keysym(other),
+    }
+}
+
+fn function_keysym(key: NamedKey) -> u32 {
+    match key {
+        // Function keys.  The X11 block is contiguous from XK_F1
+        // (0xffbe) to XK_F35 (0xffe0), so all of them are ordinary
+        // keys and not an allow-list.
+        NamedKey::F1 => 0xffbe,
+        NamedKey::F2 => 0xffbf,
+        NamedKey::F3 => 0xffc0,
+        NamedKey::F4 => 0xffc1,
+        NamedKey::F5 => 0xffc2,
+        NamedKey::F6 => 0xffc3,
+        NamedKey::F7 => 0xffc4,
+        NamedKey::F8 => 0xffc5,
+        NamedKey::F9 => 0xffc6,
+        NamedKey::F10 => 0xffc7,
+        NamedKey::F11 => 0xffc8,
+        NamedKey::F12 => 0xffc9,
+        NamedKey::F13 => 0xffca,
+        NamedKey::F14 => 0xffcb,
+        NamedKey::F15 => 0xffcc,
+        NamedKey::F16 => 0xffcd,
+        NamedKey::F17 => 0xffce,
+        NamedKey::F18 => 0xffcf,
+        NamedKey::F19 => 0xffd0,
+        NamedKey::F20 => 0xffd1,
+        NamedKey::F21 => 0xffd2,
+        NamedKey::F22 => 0xffd3,
+        NamedKey::F23 => 0xffd4,
+        NamedKey::F24 => 0xffd5,
+        NamedKey::F25 => 0xffd6,
+        NamedKey::F26 => 0xffd7,
+        NamedKey::F27 => 0xffd8,
+        NamedKey::F28 => 0xffd9,
+        NamedKey::F29 => 0xffda,
+        NamedKey::F30 => 0xffdb,
+        NamedKey::F31 => 0xffdc,
+        NamedKey::F32 => 0xffdd,
+        NamedKey::F33 => 0xffde,
+        NamedKey::F34 => 0xffdf,
+        NamedKey::F35 => 0xffe0,
+        other => xkb_keysym(other),
+    }
+}
+
+// Everything else winit's xkb keymap can name — the media,
+// launch, browser, mail, power, IME, 3270 and ISO group
+// families.  Each value is the keysym winit itself matched to
+// produce this `NamedKey` (winit-common/src/xkb/keymap.rs), so
+// it is the keysym an X11/Wayland backend would have handed
+// GNU.  The trailing comment is the symbol that keysym becomes:
+// GNU's own table name where it has one (`henkan`, `kana-lock`,
+// `eisu-shift`), XKeysymToString's spelling otherwise
+// (`XF86AudioRaiseVolume`, `3270_Attn`).  So both
+// `(kbd "<XF86AudioRaiseVolume>")` and `(kbd "<henkan>")` are
+// what a GNU config would write.
+fn xkb_keysym(key: NamedKey) -> u32 {
+    match key {
+        NamedKey::AllCandidates => 0xff3d, // MultipleCandidate
+        NamedKey::Alphanumeric => 0xff2f,  // eisu-shift
+        NamedKey::Attn => 0xfd0e,          // 3270_Attn
+        NamedKey::Clear => 0xff0b,         // clear
+        NamedKey::CodeInput => 0xff37,     // Codeinput
+        NamedKey::Compose => 0xff20,       // Multi_key
+        NamedKey::Convert => 0xff23,       // henkan
+        NamedKey::CrSel => 0xfd1c,         // 3270_CursorSelect
+        NamedKey::EraseEof => 0xfd06,      // 3270_EraseEOF
+        NamedKey::ExSel => 0xfd1b,         // 3270_ExSelect
+        NamedKey::Execute => 0xff62,       // execute
+        NamedKey::GroupFirst => 0xfe0c,    // key-12
+        NamedKey::GroupLast => 0xfe0e,     // key-14
+        NamedKey::GroupNext => 0xfe08,     // key-8
+        NamedKey::GroupPrevious => 0xfe0a, // key-10
+        NamedKey::Hankaku => 0xff29,       // hankaku
+        NamedKey::Help => 0xff6a,          // help
+        NamedKey::Hiragana => 0xff25,      // hiragana
+        NamedKey::HiraganaKatakana => 0xff27, // hiragana-katakana
+        NamedKey::KanaMode => 0xff2d,      // kana-lock
+        NamedKey::KanjiMode => 0xff21,     // kanji
+        NamedKey::ModeChange => 0xff7e,    // Mode_switch
+        NamedKey::NonConvert => 0xff22,    // muhenkan
+        NamedKey::Play => 0xfd16,          // 3270_Play
+        NamedKey::PreviousCandidate => 0xff3e, // PreviousCandidate
+        NamedKey::Romaji => 0xff24,        // romaji
+        NamedKey::Select => 0xff60,        // select
+        NamedKey::SingleCandidate => 0xff3c, // SingleCandidate
+        NamedKey::Zenkaku => 0xff28,       // zenkaku
+        NamedKey::ZenkakuHankaku => 0xff2a, // zenkaku-hankaku
+        other => desktop_keysym(other),
+    }
+}
+
+fn desktop_keysym(key: NamedKey) -> u32 {
+    match key {
+        NamedKey::BrightnessDown => 0x1008_ff03, // XF86MonBrightnessDown
+        NamedKey::BrightnessUp => 0x1008_ff02, // XF86MonBrightnessUp
+        NamedKey::BrowserFavorites => 0x1008_ff30, // XF86Favorites
+        NamedKey::BrowserHome => 0x1008_ff18, // XF86HomePage
+        NamedKey::BrowserRefresh => 0x1008_ff29, // XF86Refresh
+        NamedKey::BrowserSearch => 0x1008_ff1b, // XF86Search
+        NamedKey::LaunchApplication1 => 0x1008_ff33, // XF86MyComputer
+        NamedKey::LaunchApplication2 => 0x1008_ff1d, // XF86Calculator
+        NamedKey::LaunchCalendar => 0x1008_ff20, // XF86Calendar
+        NamedKey::LaunchMail => 0x1008_ff19,  // XF86Mail
+        NamedKey::LaunchMediaPlayer => 0x1008_ff87, // XF86Video
+        NamedKey::LaunchMusicPlayer => 0x1008_ff92, // XF86Music
+        NamedKey::LaunchPhone => 0x1008_ff6e, // XF86Phone
+        NamedKey::LaunchScreenSaver => 0x1008_ff2d, // XF86ScreenSaver
+        NamedKey::LaunchSpreadsheet => 0x1008_ff5c, // XF86Excel
+        NamedKey::LaunchWebBrowser => 0x1008_ff2e, // XF86WWW
+        NamedKey::LaunchWebCam => 0x1008_ff8f, // XF86WebCam
+        NamedKey::LaunchWordProcessor => 0x1008_ff89, // XF86Word
+        NamedKey::MailForward => 0x1008_ff90, // XF86MailForward
+        NamedKey::MailReply => 0x1008_ff72,   // XF86Reply
+        NamedKey::MailSend => 0x1008_ff7b,    // XF86Send
+        NamedKey::SplitScreenToggle => 0x1008_ff7d, // XF86SplitScreen
+        other => media_keysym(other),
+    }
+}
+
+fn media_keysym(key: NamedKey) -> u32 {
+    match key {
+        NamedKey::AudioVolumeDown => 0x1008_ff11, // XF86AudioLowerVolume
+        NamedKey::AudioVolumeMute => 0x1008_ff12, // XF86AudioMute
+        NamedKey::AudioVolumeUp => 0x1008_ff13, // XF86AudioRaiseVolume
+        NamedKey::Close => 0x1008_ff56,       // XF86Close
+        NamedKey::Eject => 0x1008_ff2c,       // XF86Eject
+        NamedKey::Hibernate => 0x1008_ffa8,   // XF86Hibernate
+        NamedKey::LogOff => 0x1008_ff61,      // XF86LogOff
+        NamedKey::MediaAudioTrack => 0x1008_ff9b, // XF86AudioCycleTrack
+        NamedKey::MediaFastForward => 0x1008_ff97, // XF86AudioForward
+        NamedKey::MediaPause => 0x1008_ff31,  // XF86AudioPause
+        NamedKey::MediaPlay => 0x1008_ff14,   // XF86AudioPlay
+        NamedKey::MediaRecord => 0x1008_ff1c, // XF86AudioRecord
+        NamedKey::MediaRewind => 0x1008_ff3e, // XF86AudioRewind
+        NamedKey::MediaStop => 0x1008_ff15,   // XF86AudioStop
+        NamedKey::MediaTrackNext => 0x1008_ff17, // XF86AudioNext
+        NamedKey::MediaTrackPrevious => 0x1008_ff16, // XF86AudioPrev
+        NamedKey::New => 0x1008_ff68,         // XF86New
+        NamedKey::Open => 0x1008_ff6b,        // XF86Open
+        NamedKey::Power => 0x1008_ff21,       // XF86PowerDown
+        NamedKey::RandomToggle => 0x1008_ff99, // XF86AudioRandomPlay
+        NamedKey::Save => 0x1008_ff77,        // XF86Save
+        NamedKey::SpellCheck => 0x1008_ff7c,  // XF86Spell
+        NamedKey::Standby => 0x1008_ff10,     // XF86Standby
+        NamedKey::Subtitle => 0x1008_ff9a,    // XF86Subtitle
+        NamedKey::VideoModeNext => 0x1008_fe22, // XF86Next_VMode
+        NamedKey::WakeUp => 0x1008_ff2b,      // XF86WakeUp
+        NamedKey::ZoomIn => 0x1008_ff8b,      // XF86ZoomIn
+        NamedKey::ZoomOut => 0x1008_ff8c,     // XF86ZoomOut
+        // A NamedKey winit adds later that this table does not spell
+        // yet.  Logged rather than silently zeroed: GNU would see it
+        // as a keysym and bind it, so one landing here is a gap to
+        // close, not "unsupported".
+        other => {
+            tracing::debug!("key has no keysym mapping yet: {:?}", other);
+            0
+        }
+    }
+}
+
 impl RenderApp {
     /// Preserve the toolkit's distinction between text and key identities.
     pub(super) fn translate_key_input(key: &Key) -> Option<FrontendKey> {
-        match key {
-            Key::Character(text) => text.chars().next().map(FrontendKey::Character),
-            _ => {
-                let keysym = Self::translate_keysym(key);
-                (keysym != 0).then_some(FrontendKey::Keysym(keysym))
-            }
+        if let Key::Character(text) = key {
+            return text.chars().next().map(FrontendKey::Character);
         }
+        let keysym = Self::translate_keysym(key);
+        (keysym != 0).then_some(FrontendKey::Keysym(keysym))
     }
 
     /// Translate named and unidentified toolkit keys to X11/native keysyms.
@@ -31,202 +250,9 @@ impl RenderApp {
     /// looking like "unsupported".
     pub(super) fn translate_keysym(key: &Key) -> u32 {
         match key {
-            Key::Named(named) => match named {
-                // Function keys.  The X11 block is contiguous from XK_F1
-                // (0xffbe) to XK_F35 (0xffe0), so all of them are ordinary
-                // keys and not an allow-list.
-                NamedKey::F1 => 0xffbe,
-                NamedKey::F2 => 0xffbf,
-                NamedKey::F3 => 0xffc0,
-                NamedKey::F4 => 0xffc1,
-                NamedKey::F5 => 0xffc2,
-                NamedKey::F6 => 0xffc3,
-                NamedKey::F7 => 0xffc4,
-                NamedKey::F8 => 0xffc5,
-                NamedKey::F9 => 0xffc6,
-                NamedKey::F10 => 0xffc7,
-                NamedKey::F11 => 0xffc8,
-                NamedKey::F12 => 0xffc9,
-                NamedKey::F13 => 0xffca,
-                NamedKey::F14 => 0xffcb,
-                NamedKey::F15 => 0xffcc,
-                NamedKey::F16 => 0xffcd,
-                NamedKey::F17 => 0xffce,
-                NamedKey::F18 => 0xffcf,
-                NamedKey::F19 => 0xffd0,
-                NamedKey::F20 => 0xffd1,
-                NamedKey::F21 => 0xffd2,
-                NamedKey::F22 => 0xffd3,
-                NamedKey::F23 => 0xffd4,
-                NamedKey::F24 => 0xffd5,
-                NamedKey::F25 => 0xffd6,
-                NamedKey::F26 => 0xffd7,
-                NamedKey::F27 => 0xffd8,
-                NamedKey::F28 => 0xffd9,
-                NamedKey::F29 => 0xffda,
-                NamedKey::F30 => 0xffdb,
-                NamedKey::F31 => 0xffdc,
-                NamedKey::F32 => 0xffdd,
-                NamedKey::F33 => 0xffde,
-                NamedKey::F34 => 0xffdf,
-                NamedKey::F35 => 0xffe0,
-                // Navigation
-                NamedKey::Escape => 0xff1b,
-                NamedKey::Enter => 0xff0d,
-                NamedKey::Tab => 0xff09,
-                NamedKey::Backspace => 0xff08,
-                NamedKey::Delete => 0xffff,
-                NamedKey::Insert => 0xff63,
-                NamedKey::Home => 0xff50,
-                NamedKey::End => 0xff57,
-                NamedKey::PageUp => 0xff55,
-                NamedKey::PageDown => 0xff56,
-                NamedKey::ArrowLeft => 0xff51,
-                NamedKey::ArrowUp => 0xff52,
-                NamedKey::ArrowRight => 0xff53,
-                NamedKey::ArrowDown => 0xff54,
-                // Other keys that already have a place in the X11 block.
-                NamedKey::PrintScreen => 0xff61,
-                NamedKey::ScrollLock => 0xff14,
-                NamedKey::Pause => 0xff13,
-                // The 0xff65-0xff69 misc-function block, which GNU spells
-                // `undo`, `redo`, `menu`, `find` and `cancel`.
-                NamedKey::Undo => 0xff65,
-                NamedKey::Redo => 0xff66,
-                NamedKey::ContextMenu => 0xff67,
-                NamedKey::Find => 0xff68,
-                NamedKey::Cancel => 0xff69,
-                // The XF86 block: what the XF86Back/XF86Forward/XF86Copy keys
-                // are on X11 and Wayland, and what GNU binds as <XF86Back>.
-                NamedKey::BrowserBack => 0x1008ff26,
-                NamedKey::BrowserForward => 0x1008ff27,
-                NamedKey::Copy => 0x1008ff57,
-                NamedKey::Cut => 0x1008ff58,
-                NamedKey::Paste => 0x1008ff6d,
-                // Everything else winit's xkb keymap can name — the media,
-                // launch, browser, mail, power, IME, 3270 and ISO group
-                // families.  Each value is the keysym winit itself matched to
-                // produce this `NamedKey` (winit-common/src/xkb/keymap.rs), so
-                // it is the keysym an X11/Wayland backend would have handed
-                // GNU.  The trailing comment is the symbol that keysym becomes:
-                // GNU's own table name where it has one (`henkan`, `kana-lock`,
-                // `eisu-shift`), XKeysymToString's spelling otherwise
-                // (`XF86AudioRaiseVolume`, `3270_Attn`).  So both
-                // `(kbd "<XF86AudioRaiseVolume>")` and `(kbd "<henkan>")` are
-                // what a GNU config would write.
-                NamedKey::AllCandidates => 0x00ff3d, // MultipleCandidate
-                NamedKey::Alphanumeric => 0x00ff2f,  // eisu-shift
-                NamedKey::Attn => 0x00fd0e,          // 3270_Attn
-                NamedKey::AudioVolumeDown => 0x1008ff11, // XF86AudioLowerVolume
-                NamedKey::AudioVolumeMute => 0x1008ff12, // XF86AudioMute
-                NamedKey::AudioVolumeUp => 0x1008ff13, // XF86AudioRaiseVolume
-                NamedKey::BrightnessDown => 0x1008ff03, // XF86MonBrightnessDown
-                NamedKey::BrightnessUp => 0x1008ff02, // XF86MonBrightnessUp
-                NamedKey::BrowserFavorites => 0x1008ff30, // XF86Favorites
-                NamedKey::BrowserHome => 0x1008ff18, // XF86HomePage
-                NamedKey::BrowserRefresh => 0x1008ff29, // XF86Refresh
-                NamedKey::BrowserSearch => 0x1008ff1b, // XF86Search
-                NamedKey::Clear => 0x00ff0b,         // clear
-                NamedKey::Close => 0x1008ff56,       // XF86Close
-                NamedKey::CodeInput => 0x00ff37,     // Codeinput
-                NamedKey::Compose => 0x00ff20,       // Multi_key
-                NamedKey::Convert => 0x00ff23,       // henkan
-                NamedKey::CrSel => 0x00fd1c,         // 3270_CursorSelect
-                NamedKey::Eject => 0x1008ff2c,       // XF86Eject
-                NamedKey::EraseEof => 0x00fd06,      // 3270_EraseEOF
-                NamedKey::ExSel => 0x00fd1b,         // 3270_ExSelect
-                NamedKey::Execute => 0x00ff62,       // execute
-                NamedKey::GroupFirst => 0x00fe0c,    // key-12
-                NamedKey::GroupLast => 0x00fe0e,     // key-14
-                NamedKey::GroupNext => 0x00fe08,     // key-8
-                NamedKey::GroupPrevious => 0x00fe0a, // key-10
-                NamedKey::Hankaku => 0x00ff29,       // hankaku
-                NamedKey::Help => 0x00ff6a,          // help
-                NamedKey::Hibernate => 0x1008ffa8,   // XF86Hibernate
-                NamedKey::Hiragana => 0x00ff25,      // hiragana
-                NamedKey::HiraganaKatakana => 0x00ff27, // hiragana-katakana
-                NamedKey::KanaMode => 0x00ff2d,      // kana-lock
-                NamedKey::KanjiMode => 0x00ff21,     // kanji
-                NamedKey::LaunchApplication1 => 0x1008ff33, // XF86MyComputer
-                NamedKey::LaunchApplication2 => 0x1008ff1d, // XF86Calculator
-                NamedKey::LaunchCalendar => 0x1008ff20, // XF86Calendar
-                NamedKey::LaunchMail => 0x1008ff19,  // XF86Mail
-                NamedKey::LaunchMediaPlayer => 0x1008ff87, // XF86Video
-                NamedKey::LaunchMusicPlayer => 0x1008ff92, // XF86Music
-                NamedKey::LaunchPhone => 0x1008ff6e, // XF86Phone
-                NamedKey::LaunchScreenSaver => 0x1008ff2d, // XF86ScreenSaver
-                NamedKey::LaunchSpreadsheet => 0x1008ff5c, // XF86Excel
-                NamedKey::LaunchWebBrowser => 0x1008ff2e, // XF86WWW
-                NamedKey::LaunchWebCam => 0x1008ff8f, // XF86WebCam
-                NamedKey::LaunchWordProcessor => 0x1008ff89, // XF86Word
-                NamedKey::LogOff => 0x1008ff61,      // XF86LogOff
-                NamedKey::MailForward => 0x1008ff90, // XF86MailForward
-                NamedKey::MailReply => 0x1008ff72,   // XF86Reply
-                NamedKey::MailSend => 0x1008ff7b,    // XF86Send
-                NamedKey::MediaAudioTrack => 0x1008ff9b, // XF86AudioCycleTrack
-                NamedKey::MediaFastForward => 0x1008ff97, // XF86AudioForward
-                NamedKey::MediaPause => 0x1008ff31,  // XF86AudioPause
-                NamedKey::MediaPlay => 0x1008ff14,   // XF86AudioPlay
-                NamedKey::MediaRecord => 0x1008ff1c, // XF86AudioRecord
-                NamedKey::MediaRewind => 0x1008ff3e, // XF86AudioRewind
-                NamedKey::MediaStop => 0x1008ff15,   // XF86AudioStop
-                NamedKey::MediaTrackNext => 0x1008ff17, // XF86AudioNext
-                NamedKey::MediaTrackPrevious => 0x1008ff16, // XF86AudioPrev
-                NamedKey::ModeChange => 0x00ff7e,    // Mode_switch
-                NamedKey::New => 0x1008ff68,         // XF86New
-                NamedKey::NonConvert => 0x00ff22,    // muhenkan
-                NamedKey::Open => 0x1008ff6b,        // XF86Open
-                NamedKey::Play => 0x00fd16,          // 3270_Play
-                NamedKey::Power => 0x1008ff21,       // XF86PowerDown
-                NamedKey::PreviousCandidate => 0x00ff3e, // PreviousCandidate
-                NamedKey::RandomToggle => 0x1008ff99, // XF86AudioRandomPlay
-                NamedKey::Romaji => 0x00ff24,        // romaji
-                NamedKey::Save => 0x1008ff77,        // XF86Save
-                NamedKey::Select => 0x00ff60,        // select
-                NamedKey::SingleCandidate => 0x00ff3c, // SingleCandidate
-                NamedKey::SpellCheck => 0x1008ff7c,  // XF86Spell
-                NamedKey::SplitScreenToggle => 0x1008ff7d, // XF86SplitScreen
-                NamedKey::Standby => 0x1008ff10,     // XF86Standby
-                NamedKey::Subtitle => 0x1008ff9a,    // XF86Subtitle
-                NamedKey::VideoModeNext => 0x1008fe22, // XF86Next_VMode
-                NamedKey::WakeUp => 0x1008ff2b,      // XF86WakeUp
-                NamedKey::Zenkaku => 0x00ff28,       // zenkaku
-                NamedKey::ZenkakuHankaku => 0x00ff2a, // zenkaku-hankaku
-                NamedKey::ZoomIn => 0x1008ff8b,      // XF86ZoomIn
-                NamedKey::ZoomOut => 0x1008ff8c,     // XF86ZoomOut
-                // Modifier keys are handled via ModifiersChanged, not as key
-                // events.  They are listed explicitly so that "a modifier" and
-                // "a key this table does not know" stay different answers.
-                //
-                // `Hyper` is legacy in the W3C spec (Meta is the modern key
-                // value) but winit's xkb keymap still emits it for Hyper_L/R
-                // (winit-common/src/xkb/keymap.rs:664-666), so it stays in
-                // this arm rather than falling through to the "unmapped" log
-                // below, which would fire on every Hyper keypress.
-                #[allow(deprecated)]
-                NamedKey::Shift
-                | NamedKey::Control
-                | NamedKey::Alt
-                | NamedKey::AltGraph
-                | NamedKey::CapsLock
-                | NamedKey::Meta
-                | NamedKey::Hyper
-                | NamedKey::NumLock
-                | NamedKey::Symbol
-                | NamedKey::SymbolLock
-                | NamedKey::Fn
-                | NamedKey::FnLock => 0,
-                // A NamedKey winit adds later that this table does not spell
-                // yet.  Logged rather than silently zeroed: GNU would see it
-                // as a keysym and bind it, so one landing here is a gap to
-                // close, not "unsupported".
-                other => {
-                    tracing::debug!("key has no keysym mapping yet: {:?}", other);
-                    0
-                }
-            },
-            // Text is handled by translate_key_input, never interpreted as a keysym.
-            Key::Character(_) => 0,
+            Key::Named(named) => named_keysym(*named),
+            // Text and composition are delivered as committed text.
+            Key::Character(_) | Key::Dead(_) => 0,
             // A key winit could not name at all.  X11 and Wayland hand over
             // the raw keysym, which is already this port's identity, so the
             // key stays bindable instead of being dropped.
@@ -241,9 +267,6 @@ impl RenderApp {
                     0
                 }
             },
-            // A dead key is compose state; its text arrives through the
-            // committed-text path.
-            Key::Dead(_) => 0,
         }
     }
 

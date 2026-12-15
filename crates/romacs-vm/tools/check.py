@@ -75,7 +75,7 @@ class Semantics(unittest.TestCase):
                 result = subprocess.run([BINARY], input=read_form(source), capture_output=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, b"")
-                self.assertIn(b"vm2:", result.stderr)
+                self.assertIn(b"romacs-vm:", result.stderr)
 
     def test_counter_guard(self):
         for values in ((0, 1000, 1000), (1, 0, 0), (1, 1000, 998), (1, 1000, 1001)):

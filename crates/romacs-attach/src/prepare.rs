@@ -9,8 +9,8 @@ use image::ImageEncoder;
 use image::metadata::Orientation;
 use romacs_display_protocol::image_diagnostic::{ImageDiagnostic, ImageDiagnosticSubject, ImageFormatName, ImageLoadIdentity};
 use romacs_display_protocol::{
-    AxisSize, ImageFrameIndex, ImageNativeExtent, ImageRealization, ImageRotation, ImageSequenceId,
-    ImageSizeLimit, ImageSizeSpec,
+    AxisSize, ImageColorContext, ImageFrameIndex, ImageMaskPolicy, ImageNativeExtent,
+    ImageRealization, ImageRotation, ImageSequenceId, ImageSizeLimit, ImageSizeSpec,
 };
 use romacs_imaging::decode::{SemanticImageDecoder, SemanticImageRequest, SemanticImageSource};
 use romacs_imaging::image_probe::{ImageProbeSource, probe_image_reported, probe_svg_reported, sniff_format};
@@ -32,7 +32,7 @@ pub struct Options {
     pub strip: bool,
     /// Say whether a non-image is valid UTF-8.
     pub text: bool,
-    /// GNU's `max-image-size' as pixels: a larger image is refused.
+    /// GNU's `max-image-size` as pixels: a larger image is refused.
     pub max_image_size: Option<(u32, u32)>,
 }
 
@@ -57,15 +57,15 @@ pub struct Prepared {
     /// The image's MIME type; None for a non-image.
     pub mime: Option<&'static str>,
     pub size: Option<(u32, u32)>,
-    /// With `text': whether a non-image is valid UTF-8.
+    /// With `text`: whether a non-image is valid UTF-8.
     pub utf8: Option<bool>,
 }
 
 /// The formats `encode' writes, which are also those `strip' handles.
 const ENCODABLE: [&str; 4] = ["png", "jpeg", "webp", "gif"];
 
-/// The formats `sniff_format' knows by text it may find in a non-image (a
-/// C header's `#define', a document quoting `<svg'): an image only if it
+/// The formats `sniff_format` knows by text it may find in a non-image (a
+/// C header's `#define`, a document quoting `<svg`): an image only if it
 /// decodes.
 const TEXTUAL: [&str; 4] = ["xbm", "xpm", "svg", "pbm"];
 
@@ -122,7 +122,7 @@ fn animated(format: &str, bytes: &[u8]) -> bool {
     }
 }
 
-/// SRC's first frame as the display decodes it, fitted inside MAX_EDGE.
+/// SRC's first frame as the display decodes it, fitted inside `MAX_EDGE`.
 fn pixels(src: &Path, format: &str, max_edge: Option<u32>, limit: ImageSizeLimit) -> Result<image::RgbaImage, String> {
     let fit = || AxisSize::resolve(None, max_edge);
     let request = SemanticImageRequest {
@@ -130,8 +130,8 @@ fn pixels(src: &Path, format: &str, max_edge: Option<u32>, limit: ImageSizeLimit
         size: ImageSizeSpec::new(fit(), fit()),
         rotation: ImageRotation::None,
         realization: ImageRealization::new(1.0, 1.0, 1.0),
-        colors: Default::default(),
-        mask: Default::default(),
+        colors: ImageColorContext::default(),
+        mask: ImageMaskPolicy::default(),
         frame: ImageFrameIndex::new(0),
         sequence: ImageSequenceId::new(1).expect("nonzero"),
         limit,
@@ -143,6 +143,16 @@ fn pixels(src: &Path, format: &str, max_edge: Option<u32>, limit: ImageSizeLimit
     image::RgbaImage::from_raw(width, height, decoded.data).ok_or_else(|| "decoded pixels do not fill their raster".into())
 }
 
+/// Blend each channel over white before integer division so the result rounds down.
+fn over_white(pixel: image::Rgba<u8>) -> image::Rgb<u8> {
+    let [red, green, blue, alpha] = pixel.0;
+    let alpha = u16::from(alpha);
+    image::Rgb([red, green, blue].map(|channel| {
+        let mixed = 255 * 255 - u16::from(255 - channel) * alpha;
+        u8::try_from(mixed / 255).unwrap_or_else(|_| unreachable!("at most white"))
+    }))
+}
+
 /// RGBA encoded as FORMAT: a JPEG at quality 85 over white, the rest
 /// lossless.
 fn encode(rgba: &image::RgbaImage, format: &str) -> Result<Vec<u8>, String> {
@@ -150,11 +160,7 @@ fn encode(rgba: &image::RgbaImage, format: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let result = match format {
         "jpeg" => {
-            let over_white = |p: &image::Rgba<u8>| {
-                let a = u16::from(p[3]);
-                image::Rgb([0, 1, 2].map(|i| ((u16::from(p[i]) * a + 255 * (255 - a)) / 255) as u8))
-            };
-            let rgb = image::RgbImage::from_fn(width, height, |x, y| over_white(rgba.get_pixel(x, y)));
+            let rgb = image::RgbImage::from_fn(width, height, |x, y| over_white(*rgba.get_pixel(x, y)));
             image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)
                 .write_image(&rgb, width, height, image::ExtendedColorType::Rgb8)
         }
@@ -187,6 +193,10 @@ fn verbatim(src: &Path, dir: &Path, bytes: &[u8], options: &Options) -> Result<P
 }
 
 /// SRC's outgoing copy in DIR under OPTIONS.
+///
+/// # Errors
+/// Fails if the source cannot be read, exceeds the image size limit,
+/// cannot be converted as requested or cannot be stored.
 pub fn prepare(src: &Path, dir: &Path, options: &Options) -> Result<Prepared, String> {
     let bytes = std::fs::read(src).map_err(|e| format!("{}: {e}", src.display()))?;
     let Some(format) = sniff_format(&bytes[..bytes.len().min(romacs_imaging::image_probe::HEAD_BYTES)]) else {
@@ -202,16 +212,16 @@ pub fn prepare(src: &Path, dir: &Path, options: &Options) -> Result<Prepared, St
         return Err(ImageDiagnostic::InvalidSize.message());
     }
     let turn = orientation(&bytes);
-    let fits = native.is_some_and(|(w, h)| options.max_edge.is_none_or(|edge| w.max(h) <= edge));
+    let fits = native.filter(|&(w, h)| options.max_edge.is_none_or(|edge| w.max(h) <= edge));
     let taken = options.formats.iter().any(|f| f == format);
     let still = options.still && animated(format, &bytes);
     // Stripping keeps the bytes only where a stripper exists; another
     // format the rule takes is converted.
     let strippable = !options.strip || ENCODABLE.contains(&format);
-    let as_is = taken && fits && strippable && turn == Orientation::NoTransforms && !still;
-    let (mut out, mut out_format, mut size) = if as_is {
+    let as_is = fits.filter(|_| taken && strippable && turn == Orientation::NoTransforms && !still);
+    let (mut out, mut out_format, mut size) = if let Some(size) = as_is {
         let out = if options.strip { crate::strip::strip(format, &bytes).ok_or("malformed image")? } else { bytes };
-        (out, format, native.expect("fits"))
+        (out, format, size)
     } else {
         let rgba = match pixels(src, format, options.max_edge, limit) {
             Ok(rgba) => rgba,
@@ -237,8 +247,20 @@ pub fn prepare(src: &Path, dir: &Path, options: &Options) -> Result<Prepared, St
         out_format = "jpeg";
         size = rgba.dimensions();
     }
-    let unchanged = as_is && !options.strip && out_format == format;
+    let unchanged = as_is.is_some() && !options.strip && out_format == format;
     let stored = if unchanged { store_copy(dir, src, sha256_hex(&out), extension(out_format)) } else { store(dir, &out, extension(out_format)) }
         .map_err(|e| e.to_string())?;
     Ok(Prepared { stored, mime: Some(mime(out_format)), size: Some(size), utf8: None })
+}
+
+#[test]
+fn jpeg_over_white_preserves_integer_blending() {
+    for channel in 0..=u8::MAX {
+        for alpha in 0..=u8::MAX {
+            let pixel = image::Rgba([channel, 0, 255, alpha]);
+            let a = u16::from(alpha);
+            let mixed = (u16::from(channel) * a + 255 * (255 - a)) / 255;
+            assert_eq!(over_white(pixel).0, [u8::try_from(mixed).unwrap(), 255 - alpha, 255]);
+        }
+    }
 }

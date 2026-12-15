@@ -1,12 +1,14 @@
 #[path = "support/tree_lisp.rs"]
 mod tree_lisp;
 use romacs_vm::Vm;
+use std::fmt::Write as _;
+include!("support/eval.rs");
 #[path = "support/own_test.rs"]
 mod own_test;
 
 fn check(source: &str, expected: &str, marker: &str) {
     let mut vm = Vm::new();
-    let got = vm.eval_source(source).and_then(|v| v.display());
+    let got = eval_display(&mut vm, source);
     assert_eq!(got, Ok(expected.to_owned()), "{marker}: GNU expected {expected}, VM {got:?}");
 }
 
@@ -44,12 +46,12 @@ fn growing_registers_keep_captures_rest_apply_and_reentry_intact() {
     std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn(|| {
         let mut vm = Vm::new();
         vm.set_collection_floor(1);
-        let got = vm.eval_source("(let ((f nil) (payload (list 42)))
+        let got = eval_display(&mut vm, "(let ((f nil) (payload (list 42)))
             (setq f (lambda (n &optional wanted &rest tail)
               (if (= n 0) (vector (eq wanted payload) tail
                            (eval '(let ((a 1) (b 2) (c 3) (d 4) (e 5)) (+ a b c d e))))
                 (apply f (list (1- n) wanted 'kept)))))
-            (let ((max-lisp-eval-depth 4200)) (funcall f 1200 payload 'kept)))").and_then(|v| v.display());
+            (let ((max-lisp-eval-depth 4200)) (funcall f 1200 payload 'kept)))");
         assert_eq!(got, Ok("[t (kept) 15]".into()), "DEPTH_GROW_ROOTS: {got:?}");
         assert!(vm.heap_stats().collections > 0, "DEPTH_GROW_COLLECTED");
     }).unwrap().join().unwrap();
@@ -61,12 +63,12 @@ fn growing_t2_frames_preserve_hook_callbacks() {
     let stack = if small { 512 * 1024 } else { 64 * 1024 * 1024 };
     std::thread::Builder::new().stack_size(stack).spawn(move || {
         let mut vm = Vm::new();
-        let got = vm.eval_source("(defvar depth-h nil)
+        let got = eval_display(&mut vm, "(defvar depth-h nil)
             (defvar depth-native-entered 0)
             (defun depth-hook-n (n) (setq depth-native-entered (1+ depth-native-entered)) (if (= n 0) 'finished
               (let ((depth-h (list (lambda () (depth-hook-n (1- n))))))
                 (run-hooks 'depth-h) 'finished)))
-            (let ((max-lisp-eval-depth 4200)) (condition-case e (depth-hook-n 700) (error (car (cdr e)))))").and_then(|v| v.display());
+            (let ((max-lisp-eval-depth 4200)) (condition-case e (depth-hook-n 700) (error (car (cdr e)))))");
         if small {
             assert!(got == Ok("finished".into()) || got == Ok("\"native stack exhausted during Lisp evaluation\"".into()), "DEPTH_T2_GAP: {got:?}");
         } else {
@@ -114,21 +116,24 @@ fn eval_in_a_loop_runs_in_constant_native_stack() {
 
 /// A generated file of 20,000 top-level defuns, each with a body worth
 /// expanding, loads and evaluates as a buffer on the evaluator's stack. (A
-/// buffer-local `lexical-binding' names the dialect, as eval-buffer allows,
+/// buffer-local `lexical-binding` names the dialect, as eval-buffer allows,
 /// since the prelude alone does not parse the cookie.)
 #[test]
 fn a_file_of_20000_forms_loads_and_evaluates_as_a_buffer() {
     let dir = std::env::temp_dir().join(format!("romacs-forms-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("forms.el");
-    let forms: String = (0..20_000).map(|i| format!(
-        "(defun gen-f{i} (x) (let ((a x) (b {i})) (setq a (if (> a 0) (* b 2) (- b 1))) (list a \"s{i}\" '(q . {i}))))\n")).collect();
-    std::fs::write(&file, format!(";;; -*- lexical-binding: t -*-\n{forms}")).unwrap();
+    let mut forms = String::from(";;; -*- lexical-binding: t -*-\n");
+    for i in 0..20_000 {
+        writeln!(forms,
+            "(defun gen-f{i} (x) (let ((a x) (b {i})) (setq a (if (> a 0) (* b 2) (- b 1))) (list a \"s{i}\" '(q . {i}))))").unwrap();
+    }
+    std::fs::write(&file, forms).unwrap();
     let file = file.display().to_string();
     std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(move || {
         let mut vm = Vm::new();
         vm.install_lisp_prelude().unwrap();
-        let mut eval = |source: String| vm.eval_source(&source).and_then(|v| v.display());
+        let mut eval = |source: String| eval_display(&mut vm, &source);
         assert_eq!(eval(format!(r#"(progn (load "{file}" nil t) (list (gen-f19999 1) (fboundp 'gen-f0)))"#)),
             Ok("((39998 \"s19999\" (q . 19999)) t)".into()), "LOAD_20000_FORMS");
         assert_eq!(eval(format!(r#"(progn (fmakunbound 'gen-f19999) (with-temp-buffer (set (make-local-variable (quote lexical-binding)) t) (insert-file-contents "{file}") (eval-buffer)) (gen-f19999 0))"#)),
@@ -365,8 +370,7 @@ fn long_loop_polls_never_abort_on_a_small_stack() {
     if std::env::var_os("ROMACS_DEPTH_POLL_CHILD").is_some() {
         std::thread::Builder::new().stack_size(384 * 1024).spawn(|| {
             let mut vm = Vm::new();
-            let got = vm.eval_source("(condition-case e (let ((i 0)) (while (< i 6000000) (setq i (1+ i))) i) (error (car (cdr e))))")
-                .and_then(|v| v.display());
+            let got = eval_display(&mut vm, "(condition-case e (let ((i 0)) (while (< i 6000000) (setq i (1+ i))) i) (error (car (cdr e))))");
             assert!(got == Ok("6000000".into()) || got == Ok("\"native stack exhausted during Lisp evaluation\"".into()),
                 "DEPTH_POLL_RESULT: {got:?}");
             println!("DEPTH_POLL_OK stack_bytes=393216 result={got:?}");
@@ -382,7 +386,7 @@ fn long_loop_polls_never_abort_on_a_small_stack() {
     print!("{stdout}");
 }
 
-/// An `eval' request's level discount ends with its call on every exit: a
+/// An `eval` request's level discount ends with its call on every exit: a
 /// signal and a throw out of evaluated code leave the call levels as they
 /// were (a due quit's: `quit_async`).
 #[test]

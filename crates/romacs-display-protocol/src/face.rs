@@ -1,6 +1,7 @@
 //! Face (text styling) types.
 
 use crate::geometry::{DeviceScale, LogicalPixels};
+use crate::px;
 use crate::types::{Color, FaceId};
 use bitflags::bitflags;
 use num_enum::{IntoPrimitive, TryFromPrimitive};
@@ -9,7 +10,7 @@ use num_enum::{IntoPrimitive, TryFromPrimitive};
 ///
 /// Every consumer joins glyphs to styling through this one map, so it is named
 /// once here rather than respelled at each boundary.  The hasher is `Fx`, not
-/// the default SipHash: the keys are engine-minted dense ids, never
+/// the default `SipHash`: the keys are engine-minted dense ids, never
 /// attacker-supplied, and redisplay probes this table once per glyph.
 pub type FrameFaceMap = rustc_hash::FxHashMap<FaceId, Face>;
 
@@ -91,10 +92,12 @@ pub enum GraphicalFaceAttribute {
 }
 
 impl UnderlineStyle {
+    #[must_use]
     pub fn from_gnu_code(code: u8) -> Option<Self> {
         Self::try_from(code).ok()
     }
 
+    #[must_use]
     pub fn gnu_code(self) -> u8 {
         self.into()
     }
@@ -128,6 +131,7 @@ pub struct UnderlineGeometry {
 
 impl UnderlinePosition {
     /// Resolve GNU's underline placement and clipping rules for one glyph row.
+    #[must_use]
     pub fn resolve(
         self,
         row_top: f32,
@@ -141,9 +145,9 @@ impl UnderlinePosition {
         let offset = match self {
             Self::FontMetric {
                 offset_from_baseline,
-            } => offset_from_baseline.max(1) as f32,
+            } => px::signed(i64::from(offset_from_baseline.max(1))),
             Self::DescentLine { pixels_above } => {
-                row_height - thickness - (baseline - row_top) - pixels_above as f32
+                row_height - thickness - (baseline - row_top) - px::of(pixels_above)
             }
         };
         let mut top_y = baseline + offset;
@@ -194,6 +198,7 @@ pub enum BoxType {
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
 )]
+#[must_use]
 pub enum BoxVerticalEdges {
     Unboxed,
     Neither,
@@ -213,10 +218,12 @@ impl BoxVerticalEdges {
         }
     }
 
+    #[must_use]
     pub const fn owns_left(self) -> bool {
         matches!(self, Self::Left | Self::Both)
     }
 
+    #[must_use]
     pub const fn owns_right(self) -> bool {
         matches!(self, Self::Right | Self::Both)
     }
@@ -234,10 +241,12 @@ impl BoxVerticalEdges {
 }
 
 impl BoxType {
+    #[must_use]
     pub fn from_gnu_code(code: u8) -> Option<Self> {
         Self::try_from(code).ok()
     }
 
+    #[must_use]
     pub fn gnu_code(self) -> u8 {
         self.into()
     }
@@ -274,21 +283,27 @@ impl BoxLineGeometry {
 }
 
 impl BoxLineWidth {
+    #[must_use]
     pub const fn from_gnu(value: i32) -> Self {
         Self(value)
     }
 
+    #[must_use]
     pub const fn is_visible(self) -> bool {
         self.0 != 0
     }
 
     /// Resolve this GNU device-pixel width into logical layout/render geometry.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the scale is so small that the logical width exceeds `f32::MAX`.
     #[must_use]
     pub fn logical_geometry(self, device_scale: DeviceScale) -> BoxLineGeometry {
-        let paint_thickness = self.0.unsigned_abs() as f32 / device_scale.get();
+        let paint_thickness = px::of(self.0.unsigned_abs()) / device_scale.get();
         BoxLineGeometry {
             paint_thickness: LogicalPixels::new(paint_thickness)
-                .expect("a finite box width divided by a valid scale stays finite"),
+                .expect("logical box width overflowed at this device scale"),
         }
     }
 }
@@ -355,15 +370,15 @@ pub struct Face {
     /// GNU scalar box line width, including inside/outside sign semantics.
     pub box_line_width: BoxLineWidth,
 
-    /// The left and right edges' width where `:line-width (VWIDTH . HWIDTH)'
-    /// gives them their own (`face->box_vertical_line_width'); else
-    /// `box_line_width''s magnitude.
+    /// The left and right edges' width where `:line-width (VWIDTH . HWIDTH)`
+    /// gives them their own (`face->box_vertical_line_width`); else
+    /// `box_line_width`'s magnitude.
     pub box_vertical_line_width: Option<BoxLineWidth>,
 
     /// Font metrics from Emacs's realized font
-    /// Font ascent (FONT_BASE) in pixels
+    /// Font ascent (`FONT_BASE`) in pixels
     pub font_ascent: i32,
-    /// Font descent (FONT_DESCENT) in pixels
+    /// Font descent (`FONT_DESCENT`) in pixels
     pub font_descent: i32,
     /// Underline thickness (font->underline_thickness)
     pub underline_thickness: i32,
@@ -414,6 +429,7 @@ impl Default for Face {
 
 impl Face {
     /// Create a new face with default values
+    #[must_use]
     pub fn new(id: FaceId) -> Self {
         Self {
             id,
@@ -422,6 +438,7 @@ impl Face {
     }
 
     /// Check if face has underline
+    #[must_use]
     pub fn has_underline(&self) -> bool {
         self.underline_style != UnderlineStyle::None
     }

@@ -1,6 +1,6 @@
 //! keymap.c copy-keymap: sub-keymaps and menu-item cells are copied;
 //! a symbol whose function is a keymap is not.
-use super::*;
+use super::{Fault, Kind, Leaf, Value, data};
 
 impl Leaf<'_> {
     pub(crate) fn copy_keymap(&mut self, keymap: Value, depth: usize) -> super::super::Out {

@@ -28,7 +28,15 @@ const ASSETS_PER_PUBLICATION: usize = 16;
 /// Where images go: the renderer, through the paint channel.  `load' and
 /// `retire' answer false, sending nothing, while the channel is full.
 pub trait Sink {
+    /// Queue the pixels for an upload attempt.
+    ///
+    /// # Errors
+    /// Returns an error when the render thread has stopped.
     fn load(&self, id: u32, attempt: u64, decoded: Arc<SemanticImageDecoded>) -> Result<bool, String>;
+    /// Queue retirement of the renderer's copy.
+    ///
+    /// # Errors
+    /// Returns an error when the render thread has stopped.
     fn retire(&self, id: u32) -> Result<bool, String>;
     /// Free native surface ID once no presented frame draws it: false
     /// while the channel is full.
@@ -133,6 +141,9 @@ impl Images {
     /// not go waits for the next publication, the scene's root (that of
     /// the first frame) marked to go again.  A frame drawing an image the
     /// renderer lacks draws nothing there.
+    ///
+    /// # Errors
+    /// Propagates a sink error while uploading or retiring images.
     pub fn publish<'a>(&mut self, sink: &impl Sink, frames: impl IntoIterator<Item = &'a FrameGlyphBuffer>) -> Result<(), String> {
         self.take_lost(sink);
         let mut frames = frames.into_iter().peekable();
@@ -214,7 +225,7 @@ mod tests {
     use std::cell::RefCell;
 
     /// A renderer that records what it is sent and loses what it is told,
-    /// its channel full after `room' commands when that is set.
+    /// its channel full after `room` commands when that is set.
     #[derive(Default)]
     struct Renderer { sent: RefCell<Vec<String>>, lost: RefCell<(Vec<u32>, bool)>, room: std::cell::Cell<Option<usize>> }
 
@@ -256,7 +267,7 @@ mod tests {
         SemanticImageDecoder::default().decode_pixels(SemanticImageRequest {
             source: SemanticImageSource::Data { data: EncodedBytes::new(svg), resources: romacs_imaging::SvgResourceContext::Isolated },
             size: ImageSizeSpec::new(AxisSize::resolve(None, None), AxisSize::resolve(None, None)), rotation: ImageRotation::None,
-            realization: ImageRealization::new(1.0, 1.0, 1.0), colors: ImageColorContext::from_pixels(0, 0xffffff),
+            realization: ImageRealization::new(1.0, 1.0, 1.0), colors: ImageColorContext::from_pixels(0, 0xff_ff_ff),
             mask: ImageMaskPolicy::Preserve, frame: ImageFrameIndex::new(0),
             sequence: ImageSequenceId::new(1).unwrap(), limit: ImageSizeLimit::UNLIMITED,
             identity: ImageLoadIdentity::new(ImageFormatName::from_lisp_type("svg"), ImageDiagnosticSubject::Spec("test".into())),

@@ -56,9 +56,13 @@ pub trait TextView {
 
 /// Static table of every single octet, so `SliceView` can borrow `Slice::Raw`.
 const RAW_BYTE_TABLE: [u8; 256] = {
-    let (mut t, mut i) = ([0u8; 256], 0);
-    while i < 256 { t[i] = i as u8; i += 1; }
-    t
+    let mut bytes = [0; 256];
+    let mut byte = u8::MAX;
+    while byte > 0 {
+        bytes[byte as usize] = byte;
+        byte -= 1;
+    }
+    bytes
 };
 
 /// Stand-in `TextView` over a `TextSlice` and optional display-element tables
@@ -68,7 +72,7 @@ pub struct SliceView<'a> {
     pub text: &'a TextSlice,
     pub stretches: &'a [Stretch],
     pub images: &'a [InlineImage],
-    pub wrap_flips: &'a [u32],
+    pub wrap_flips: &'a [usize],
 }
 
 impl<'a> SliceView<'a> {
@@ -84,7 +88,7 @@ impl<'a> SliceView<'a> {
         text: &'a TextSlice,
         stretches: &'a [Stretch],
         images: &'a [InlineImage],
-        wrap_flips: &'a [u32],
+        wrap_flips: &'a [usize],
     ) -> Self {
         Self { text, stretches, images, wrap_flips }
     }
@@ -102,10 +106,9 @@ impl TextView for SliceView<'_> {
             out.push(Slice::Utf8(&utf8[start..end]));
             return;
         }
-        let first = self.text.raw.partition_point(|&b| (b as usize) < start);
+        let first = self.text.raw.partition_point(|&b| b < start);
         let mut cursor = start;
-        for &raw_pos in &self.text.raw[first..] {
-            let at = raw_pos as usize;
+        for &at in &self.text.raw[first..] {
             if at >= end { break; }
             if at > cursor { out.push(Slice::Utf8(&utf8[cursor..at])); }
             if let Some(ch) = utf8[at..end].chars().next() {
@@ -171,9 +174,8 @@ impl TextView for SliceView<'_> {
 
     fn wrap_flips(&self, range: Range<usize>, out: &mut Vec<usize>) {
         if self.wrap_flips.is_empty() || range.start >= range.end { return; }
-        let first = self.wrap_flips.partition_point(|&b| (b as usize) < range.start);
-        for &b in &self.wrap_flips[first..] {
-            let at = b as usize;
+        let first = self.wrap_flips.partition_point(|&b| b < range.start);
+        for &at in &self.wrap_flips[first..] {
             if at >= range.end { break; }
             out.push(at);
         }
@@ -312,6 +314,40 @@ pub struct PlacedPos {
 mod tests {
     use super::*;
     use crate::FaceHandle;
+
+    #[test]
+    fn raw_offsets_do_not_wrap_onto_earlier_bytes() {
+        let slice = TextSlice {
+            utf8: "aé".into(),
+            raw: vec![1],
+            face_runs: vec![],
+            extends: vec![],
+        };
+        assert!(!slice.is_raw(0));
+        assert!(slice.is_raw(1));
+        #[cfg(target_pointer_width = "64")]
+        assert!(!slice.is_raw((1_usize << 32) + 1));
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn sparse_offsets_keep_their_high_bits() {
+        // Exercise the sparse indices without allocating a multi-gigabyte text.
+        let high = (1_usize << 32) + 3;
+        let text = TextSlice {
+            utf8: String::new(),
+            raw: vec![high],
+            face_runs: vec![],
+            extends: vec![],
+        };
+        assert!(!text.is_raw(3));
+        assert!(text.is_raw(high));
+        let flips = [3, high, high + 1];
+        let view = SliceView::with_elements(&text, &[], &[], &flips);
+        let mut positions = Vec::new();
+        view.wrap_flips(high..high + 1, &mut positions);
+        assert_eq!(positions, [high]);
+    }
 
     #[test]
     fn slice_view_reads_slices_newlines_and_runs() {

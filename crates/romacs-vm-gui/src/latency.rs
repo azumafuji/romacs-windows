@@ -25,13 +25,13 @@ pub struct Stages {
     pub reply_ns: u128,
 }
 
-/// The loop's timings of a paint it submitted.
+/// Nanoseconds spent in each stage of a submitted paint.
 #[derive(Clone, Copy)]
 pub struct Paint {
-    pub layout_ns: u128,
-    pub diagnostic_ns: u128,
-    pub submit_ns: u128,
-    pub layout_apply_ns: u128,
+    pub layout: u128,
+    pub diagnostic: u128,
+    pub submit: u128,
+    pub layout_apply: u128,
 }
 
 /// The loop's keys and paints kept to time a key's record: a few, as a
@@ -61,7 +61,7 @@ impl Trace {
     }
 
     /// The loop submitted PRESENTATION, as PAINT timed it, its snapshot taken
-    /// from SNAPSHOT_START for SNAPSHOT_NS.
+    /// from `SNAPSHOT_START` for `SNAPSHOT_NS`.
     pub fn submitted(&mut self, presentation: u64, paint: Paint, snapshot_start: Instant, snapshot_ns: u128) {
         keep(&mut self.paints, (presentation, paint, snapshot_start, snapshot_ns));
     }
@@ -118,8 +118,8 @@ fn stage_fields(origin: Instant, stages: Stages) -> Value {
 }
 
 fn paint_fields(paint: Paint, snapshot_ns: u128) -> Value {
-    json!({"snapshot_ns":snapshot_ns,"layout_ns":paint.layout_ns,"paint_diagnostic_ns":paint.diagnostic_ns,
-        "submit_ns":paint.submit_ns,"layout_apply_ns":paint.layout_apply_ns})
+    json!({"snapshot_ns":snapshot_ns,"layout_ns":paint.layout,"paint_diagnostic_ns":paint.diagnostic,
+        "submit_ns":paint.submit,"layout_apply_ns":paint.layout_apply})
 }
 
 /// The stages a key delivered and painted by the loop is accounted for by,
@@ -129,7 +129,7 @@ fn accounted(origin: Instant, stages: Stages, (paint, snapshot_start, snapshot_n
     let queue_ns = stages.start.saturating_duration_since(origin).as_nanos();
     let scheduler_ns = snapshot_start.saturating_duration_since(stages.ready).as_nanos();
     let accounted_ns = queue_ns + stages.command_ns + stages.diagnostic_ns + stages.reply_ns + scheduler_ns
-        + snapshot_ns + paint.layout_ns + paint.diagnostic_ns + paint.submit_ns + paint.layout_apply_ns;
+        + snapshot_ns + paint.layout + paint.diagnostic + paint.submit + paint.layout_apply;
     json!({"scheduler_ns":scheduler_ns,"accounted_ns":accounted_ns})
 }
 
@@ -137,12 +137,12 @@ fn merge(record: &mut Value, fields: Value) {
     if let (Value::Object(record), Value::Object(fields)) = (record, fields) { record.extend(fields); }
 }
 
-/// AT on CLOCK_MONOTONIC, in nanoseconds: the clock a process outside the
+/// AT on `CLOCK_MONOTONIC`, in nanoseconds: the clock a process outside the
 /// editor stamps with, so a key's ingress can be matched with, say, its
-/// byte's arrival at a terminal's pty (`key-ingress' records).
+/// byte's arrival at a terminal's pty (`key-ingress` records).
 pub fn monotonic_ns(at: Instant) -> u128 {
     let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
-    (now.tv_sec as u128 * 1_000_000_000 + now.tv_nsec as u128).saturating_sub(at.elapsed().as_nanos())
+    (u128::from(now.tv_sec.cast_unsigned()) * 1_000_000_000 + u128::from(now.tv_nsec.cast_unsigned())).saturating_sub(at.elapsed().as_nanos())
 }
 
 #[cfg(test)]

@@ -1,10 +1,7 @@
 //! What reading and writing one character of a char table costs, by the
 //! evaluating thread's instruction count (`romacs-instructions`).
 use romacs_vm::Vm;
-
-fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| panic!("{source}: {e}"))
-}
+include!("support/eval_ok.rs");
 
 /// Instructions one evaluation of BODY costs over one of `i`, in a loop
 /// binding `i` (the counter) and `s` (the last value).

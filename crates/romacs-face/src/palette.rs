@@ -13,9 +13,10 @@
 //! Lisp recursion. Here every entry is resolved once at construction,
 //! iteratively, and a loop is rejected with its members named.
 
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::datum::{BoundedDatum, Datum};
 use crate::theme::Generation;
@@ -37,6 +38,10 @@ pub enum PaletteError {
 }
 
 /// One layer: `((NAME VALUE) ...)`, as modus writes palettes.
+///
+/// # Errors
+/// Returns [`PaletteError::Malformed`] unless the layer is a proper list
+/// of lists beginning with a symbol. Missing values mean `unspecified`.
 pub fn parse_layer(alist: &BoundedDatum) -> Result<Vec<(Arc<str>, PaletteValue)>, PaletteError> {
     let items = alist
         .as_list()
@@ -72,51 +77,25 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// Layers in precedence order (overrides first).
+    /// Resolve layers in precedence order, with overrides first. Unknown
+    /// references resolve to `unspecified`.
+    ///
+    /// # Errors
+    /// Returns [`PaletteError::Cycle`] if the winning mappings form a loop.
     pub fn layered(layers: &[&[(Arc<str>, PaletteValue)]]) -> Result<Palette, PaletteError> {
-        let mut effective: FxHashMap<Arc<str>, PaletteValue> = FxHashMap::default();
-        let mut order: Vec<Arc<str>> = Vec::new();
-        for layer in layers {
-            for (name, value) in layer.iter() {
-                if !effective.contains_key(name) {
-                    effective.insert(name.clone(), value.clone());
+        let mut effective = FxHashMap::default();
+        let mut order = Vec::new();
+        for &layer in layers {
+            for (name, value) in layer {
+                if let Entry::Vacant(slot) = effective.entry(name.as_ref()) {
+                    slot.insert(value);
                     order.push(name.clone());
                 }
             }
         }
-        let mut resolved: FxHashMap<Arc<str>, Option<Arc<str>>> = FxHashMap::default();
-        for start in &order {
-            if resolved.contains_key(start) {
-                continue;
-            }
-            // Follow the mapping chain iteratively; then fill the whole chain.
-            let mut chain: Vec<Arc<str>> = vec![start.clone()];
-            let mut on_chain: FxHashSet<Arc<str>> = FxHashSet::from_iter([start.clone()]);
-            let value = loop {
-                let here = chain.last().expect("non-empty");
-                if let Some(done) = resolved.get(here) {
-                    break done.clone();
-                }
-                match &effective[here] {
-                    PaletteValue::Color(c) => break Some(c.clone()),
-                    PaletteValue::Unspecified => break None,
-                    // modus: a symbol that is not a palette key is unspecified.
-                    PaletteValue::Ref(next) if !effective.contains_key(next) => break None,
-                    PaletteValue::Ref(next) => {
-                        if !on_chain.insert(next.clone()) {
-                            let i = chain.iter().position(|n| n == next).unwrap_or(0);
-                            let mut cycle: Vec<String> =
-                                chain[i..].iter().map(|n| n.to_string()).collect();
-                            cycle.push(next.to_string());
-                            return Err(PaletteError::Cycle(cycle));
-                        }
-                        chain.push(next.clone());
-                    }
-                }
-            };
-            for name in chain {
-                resolved.insert(name, value.clone());
-            }
+        let mut resolved = FxHashMap::default();
+        for name in &order {
+            resolve(name, &effective, &mut resolved)?;
         }
         Ok(Palette {
             generation: Generation::mint(),
@@ -130,19 +109,59 @@ impl Palette {
     }
 
     /// `Some(None)` for an entry that resolves to `unspecified`.
+    #[must_use]
     pub fn get(&self, name: &str) -> Option<Option<&str>> {
-        self.resolved.get(name).map(|v| v.as_deref())
+        self.resolved.get(name).map(Option::as_deref)
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.order.iter().map(|n| &**n)
     }
 
+    #[must_use]
     pub fn len(&self) -> usize {
         self.order.len()
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.order.is_empty()
     }
+}
+
+/// Follow one chain and memoize its result for every entry on the path.
+fn resolve(
+    start: &Arc<str>,
+    effective: &FxHashMap<&str, &PaletteValue>,
+    resolved: &mut FxHashMap<Arc<str>, Option<Arc<str>>>,
+) -> Result<(), PaletteError> {
+    let mut here = start;
+    let mut chain = Vec::new();
+    let mut positions = FxHashMap::default();
+    let color = loop {
+        if let Some(done) = resolved.get(here) {
+            break done.clone();
+        }
+        let Some(&entry) = effective.get(here.as_ref()) else {
+            break None;
+        };
+        if let Some(i) = positions.insert(here, chain.len()) {
+            let cycle = chain[i..]
+                .iter()
+                .copied()
+                .chain([here])
+                .map(ToString::to_string);
+            return Err(PaletteError::Cycle(cycle.collect()));
+        }
+        chain.push(here);
+        match entry {
+            PaletteValue::Color(c) => break Some(c.clone()),
+            PaletteValue::Unspecified => break None,
+            PaletteValue::Ref(next) => here = next,
+        }
+    };
+    for name in chain {
+        resolved.insert(name.clone(), color.clone());
+    }
+    Ok(())
 }

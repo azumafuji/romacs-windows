@@ -5,6 +5,7 @@
 //! (divergence D007), and its Lisp `undo-auto--this-command-amalgamating`
 //! allows all three (divergence D008).
 use romacs_vm::Vm;
+include!("support/eval.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 
@@ -13,7 +14,7 @@ const GLOBAL: [&str; 5] = ["this-command", "real-this-command", "this-original-c
 const AMALGAMATING: &str = "undo-auto--this-command-amalgamating";
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    vm.eval_source(source).and_then(romacs_vm::Local::display).unwrap_or_else(|e| format!("VM-ERROR {e}"))
+    eval_display(vm, source).unwrap_or_else(|error| format!("VM-ERROR {error}"))
 }
 
 /// The error SOURCE signals, as `(error MESSAGE)`, or `none`.

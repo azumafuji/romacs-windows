@@ -19,7 +19,7 @@ impl RenderApp {
 
     pub(super) fn refresh_frame_opacity(&mut self) {
         for window in self.frame_windows.windows.values_mut() {
-            let composites = window.lifecycle.native().is_some_and(|native| native.composites_alpha());
+            let composites = window.lifecycle.native().is_some_and(super::frame_windows::GuiFrameNativeWindowState::composites_alpha);
             if window.render.apply_surface_frame_opacity(&self.frame_opacity, composites) {
                 window.request_redraw();
             }

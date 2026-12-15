@@ -1,7 +1,7 @@
-//! The window title, as xdisp.c gui_consider_frame_title sets it at each
-//! redisplay: `frame-title-format' in the selected window's buffer, sent when
+//! The window title, as xdisp.c `gui_consider_frame_title` sets it at each
+//! redisplay: `frame-title-format` in the selected window's buffer, sent when
 //! it changes.  A format whose dependencies are known is expanded only when
-//! `Vm::frame_title_key' moves; any other at each redisplay, as GNU's.
+//! `Vm::frame_title_key` moves; any other at each redisplay, as GNU's.
 use romacs_vm::Vm;
 
 const STATIC: &str = "(romacs--title-format-static-p frame-title-format)";
@@ -35,7 +35,7 @@ pub fn consider(vm: &mut Vm, sender: &romacs_display_runtime::paint_host::PaintS
     if host.borrow().title.text.as_ref() == Some(&title) { return; }
     host.borrow_mut().title.text = Some(title.clone());
     let shown = host.borrow().window_shown();
-    if let Some(server) = host.borrow_mut().server.as_mut() { server.title = title.clone(); }
+    if let Some(server) = host.borrow_mut().server.as_mut() { server.title.clone_from(&title); }
     if shown {
         host.borrow_mut().roots.update_title(id, &title);
         publish(sender, id, title);

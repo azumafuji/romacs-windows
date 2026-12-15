@@ -313,7 +313,7 @@ fn max_rate_preserves_its_phase_after_a_year_of_missed_frames() {
     let _ = c.begin_frame(win(1), tick_at(now));
 
     let resumed_at = now
-        .plus(Duration::from_secs(365 * 24 * 60 * 60))
+        .plus(Duration::from_hours(365 * 24))
         .plus(Duration::from_millis(250));
     assert_eq!(
         c.submit_demand(win(1), demand, resumed_at),
@@ -437,7 +437,7 @@ fn timeout_backs_off_instead_of_retrying_immediately() {
     let action = c.finish_frame(win(1), &plan, SubmissionResult::Timeout, now.plus(ms(2)));
     match action {
         PacingAction::WakeAt(at) => assert!(at > now.plus(ms(2))),
-        other => panic!("expected bounded backoff, got {:?}", other),
+        other => panic!("expected bounded backoff, got {other:?}"),
     }
     assert!(!c.request_pending(win(1)));
     // The retry survives as a scheduled deadline and delivers the work.

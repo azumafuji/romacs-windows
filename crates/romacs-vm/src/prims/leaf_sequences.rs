@@ -1,15 +1,7 @@
 //! GNU fns.c sequence callbacks. All state crossing Lisp calls is traced.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Value, leaf};
 use std::cmp::Ordering;
 use romacs_core::timsort::{Need, Register, REGISTERS, Slices, TimSort};
-
-#[inline]
-fn number(n: usize) -> Value {
-    Value::fixnum(n as i64).expect("sequence index")
-}
-fn index(v: Value) -> usize {
-    v.integer_value().expect("saved index") as usize
-}
 
 // The sort's state, saved across each call to Lisp: the input, the
 // predicate, the key function, :reverse, :in-place, the work vector, the
@@ -23,11 +15,11 @@ const STATE: usize = 7;
 impl Register for Value {
     #[inline]
     fn get(self) -> usize {
-        self.integer_value().and_then(|i| usize::try_from(i).ok()).unwrap_or(0)
+        self.index_value().unwrap_or(0)
     }
     #[inline]
     fn of(value: usize) -> Self {
-        number(value)
+        Value::expect_fixnum(value)
     }
 }
 /// Where the work vector's elements start, for N of them.
@@ -36,7 +28,7 @@ fn sort_elements(n: usize) -> usize {
 }
 
 defsubr! { name = "sort", gnu = "fns.c:2447", effect = Global,
-fn sort(cx, sequence: Value; rest options) -> Step {
+fn sort(cx, sequence: Value; rest options) -> Next {
     let (mut lessp, mut key, mut reverse, mut inplace) = (Value::NIL, Value::NIL, Value::NIL, Value::NIL);
     if options.len() == 1 {
         lessp = options[0];
@@ -70,12 +62,12 @@ fn sort(cx, sequence: Value; rest options) -> Step {
     // the sorted result, which keeps a reversed sort stable.
     if reverse != Value::NIL { values.reverse(); }
     let n = values.len();
-    let mut work = vec![number(0); sort_elements(n)];
+    let mut work = vec![Value::expect_fixnum(0); sort_elements(n)];
     work.extend(values.iter().flat_map(|&v| [v, v]));
     work.resize(sort_elements(n) + 2 * (n + TimSort::scratch(n)), Value::NIL);
     let work = cx.vector_from(work);
     if lessp == Value::NIL { lessp = cx.intern("value<"); }
-    let state = vec![sequence, lessp, key, reverse, inplace, work, number(n), number(0)];
+    let state = vec![sequence, lessp, key, reverse, inplace, work, Value::expect_fixnum(n), Value::expect_fixnum(0)];
     if n < 2 { return sort_finish(cx, &state, values); }
     sort_key(cx, state)
 }}
@@ -98,18 +90,18 @@ fn sort_list_values(cx: &mut Leaf<'_>, sequence: Value) -> std::result::Result<V
     Ok(values)
 }
 fn sort_key(cx: &mut Leaf<'_>, state: Vec<Value>) -> Next {
-    let (n, i) = (index(state[6]), index(state[STATE]));
+    let (n, i) = (state[6].saved_index(), state[STATE].saved_index());
     if state[2] == Value::NIL || state[2] == cx.intern("identity") || i == n {
         return sort_keys_made(cx, &state);
     }
-    let element = cx.vector_get(state[WORK], number(sort_elements(n) + 2 * i + 1))?;
+    let element = cx.vector_get(state[WORK], Value::expect_fixnum(sort_elements(n) + 2 * i + 1))?;
     Ok(Step::Call { f: state[2], args: vec![element], then: sort_keyed, saved: state })
 }
 fn sort_keyed(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
     let mut state = saved.to_vec();
-    let i = index(state[STATE]);
-    cx.vector_set(state[WORK], number(sort_elements(index(state[6])) + 2 * i), value)?;
-    state[STATE] = number(i + 1);
+    let i = state[STATE].saved_index();
+    cx.vector_set(state[WORK], Value::expect_fixnum(sort_elements(state[6].saved_index()) + 2 * i), value)?;
+    state[STATE] = Value::expect_fixnum(i + 1);
     sort_key(cx, state)
 }
 /// The keys made: sorted natively where the predicate allows, else by
@@ -128,7 +120,7 @@ fn sort_compared(cx: &mut Leaf<'_>, before: Value, saved: &[Value]) -> Next {
 /// predicate called on the two keys it compares next, or the sort finished.
 fn sort_step(cx: &mut Leaf<'_>, state: &[Value], answer: Option<bool>) -> Next {
     let work = cx.vector_slots_mut(state[WORK])?;
-    match sort_turn(work, index(state[6]), answer)? {
+    match sort_turn(work, state[6].saved_index(), answer)? {
         Ok(keys) => {
             let (args, saved) = (cx.step_vec(&keys), cx.step_vec(state));
             Ok(Step::Call { f: state[1], args, then: sort_compared, saved })
@@ -303,7 +295,7 @@ fn sort_native(cx: &mut Leaf<'_>, state: &[Value]) -> std::result::Result<Option
         if !matches!(cx.kind(f), leaf::Kind::Symbol) { return Ok(None); }
         match cx.symbol_definition(f) { Ok(next) if next != Value::NIL => f = next, _ => return Ok(None) }
     }
-    let n = index(state[6]);
+    let n = state[6].saved_index();
     let work = cx.vector_slots(state[WORK]).ok_or_else(|| Fault::Wrong("vectorp", state[WORK]))?;
     let elements = &work[sort_elements(n)..sort_elements(n) + 2 * n];
     let (keys, items): (Vec<Value>, Vec<Value>) = elements.chunks_exact(2).map(|pair| (pair[0], pair[1])).unzip();
@@ -368,7 +360,7 @@ fn sort_finish(cx: &mut Leaf<'_>, state: &[Value], mut values: Vec<Value>) -> Ne
             }
         } else {
             for (i, value) in values.into_iter().enumerate() {
-                cx.vector_set(original, number(i), value)?;
+                cx.vector_set(original, Value::expect_fixnum(i), value)?;
             }
         }
         original

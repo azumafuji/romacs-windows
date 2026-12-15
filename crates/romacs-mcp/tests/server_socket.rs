@@ -1,8 +1,7 @@
-//! `--server NAME` finds the socket where romacs-server.el puts it: with
-//! no `$XDG_RUNTIME_DIR', under romacsUID in `$TMPDIR', UID the effective
-//! uid. The fixture lays out a server's directory there, as
-//! `romacs-server--make-directory' does, and answers the inspect endpoint
-//! beside its socket.
+//! Without `XDG_RUNTIME_DIR`, `--server NAME` looks for the socket under
+//! `$TMPDIR/romacsUID`, where UID is the effective user ID. This fixture
+//! follows `romacs-server--make-directory` and answers inspection requests
+//! at the endpoint beside the server socket.
 #![cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::DirBuilderExt;

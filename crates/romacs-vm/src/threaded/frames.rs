@@ -1,7 +1,7 @@
 //! Suspended roots, activation records and register file growth.
 use super::{
     Arc, CallKind, Code, Control, Engine, EntryCache, Escape, Function, Inst, K_CODE, K_F,
-    K_FUNCTION, K_SAVED, K_SAVED_N, Value, Vm, eval_depth, mutator, native_stack_failure, raise,
+    K_FUNCTION, K_SAVED, K_SAVED_N, Pc, Value, Vm, eval_depth, mutator, native_stack_failure, raise,
 };
 use super::continuation::{K_ARGS_N, K_THEN, free_level_packed};
 
@@ -221,10 +221,40 @@ pub(crate) struct Frame {
     pub(super) entry_dynamic: u32,
     // Suspended caller's floor; the callee's floor is the shared stack length at entry.
     pub(super) controls_base: u32,
-    /// The activation's backtrace entry, or NO_MARK. A physical activation
+    /// The activation's backtrace entry, or `NO_MARK`. A physical activation
     /// can own several real calls (an apply chain); a continuation
-    /// activation (K_CODE) owns its primitive's.
+    /// activation (`K_CODE`) owns its primitive's.
     pub(super) mark: u32,
+}
+/// A frame's indices, depths and marks already fit its 32-bit fields.
+/// Check that invariant in debug builds, off the optimized call path.
+#[inline]
+#[expect(clippy::cast_possible_truncation, reason = "the debug check enforces frame width without five branches on every optimized call")]
+fn frame_word(n: usize) -> u32 {
+    debug_assert!(u32::try_from(n).is_ok());
+    n as u32
+}
+impl Engine<'_> {
+    /// Save this caller before a closure or continuation takes its registers.
+    /// A step can bind variables before entry, so the callee supplies its
+    /// binding base separately from the caller's saved one.
+    #[inline]
+    pub(super) fn enter_frame(&mut self, pc: Pc<'_>, regs: *mut Value, function: usize, dynamic: usize, mark: usize) {
+        self.vm.mutator_rest.frames.push(Frame {
+            pc: pc.get().wrapping_add(1) as usize,
+            regs: self.regs as usize,
+            dest: frame_word(pc.a()),
+            function: frame_word(self.function),
+            dynamic: frame_word(self.dynamic),
+            entry_dynamic: frame_word(dynamic),
+            controls_base: frame_word(self.controls_base),
+            mark: frame_word(mark),
+        });
+        self.controls_base = self.controls.len();
+        self.regs = regs;
+        self.function = function;
+        self.dynamic = dynamic;
+    }
 }
 /// A frame's mark (`Frame::mark`): the index of the native activation its
 /// call recorded, below `DERIVED`; `NO_MARK` for a continuation's frame,
@@ -267,7 +297,7 @@ impl Frame {
     pub(crate) fn call(&self) -> Option<(Value, &[Value])> {
         call_window::<false>(self.pc, self.regs)
     }
-    /// Whether the backtrace lists this derived frame: every call but an `eval' request's
+    /// Whether the backtrace lists this derived frame: every call but an `eval` request's
     /// (`call_window`), whose closure Lisp must not hold past its entry's release.
     #[inline]
     pub(crate) fn listed(&self) -> bool {
@@ -276,7 +306,7 @@ impl Frame {
 }
 /// The call made by the instruction before AFTER, read from REGS: function and
 /// arguments slice (for `&K_CODE[1]`, `K_F` and args after saved regs). None
-/// for non-calls and `eval' requests (`Frame::listed`). When `LISTED_ONLY`,
+/// for non-calls and `eval` requests (`Frame::listed`). When `LISTED_ONLY`,
 /// skips callee/slice loads. Safe only with addresses a live frame or site keeps.
 #[inline]
 pub(super) fn call_window<'a, const LISTED_ONLY: bool>(after: usize, regs: usize) -> Option<(Value, &'a [Value])> {
@@ -288,8 +318,8 @@ pub(super) fn call_window<'a, const LISTED_ONLY: bool>(after: usize, regs: usize
     // frame, as lowering checked.
     // UNSAFE(a frame's saved instruction and register addresses, the threaded calling convention)
     unsafe {
-        let (function, start, argc) = if after == &K_CODE[1] as *const Inst as usize {
-            let count = |at: usize| (*r.add(at)).integer_value().and_then(|n| usize::try_from(n).ok());
+        let (function, start, argc) = if after == (&raw const K_CODE[1]) as usize {
+            let count = |at: usize| (*r.add(at)).index_value();
             if free_level_packed(count(K_THEN)?) { return None; }
             let (saved, argc) = (count(K_SAVED_N)?, count(K_ARGS_N)?);
             if LISTED_ONLY { return Some((Value::NIL, &[])); }
@@ -309,7 +339,7 @@ pub(super) fn call_window<'a, const LISTED_ONLY: bool>(after: usize, regs: usize
 /// Check the prospective activation, independently of register storage.
 /// The common case (limit >= 100, depth and native stack within bounds) is
 /// two compares; everything else, including GNU's clamp, takes the cold path.
-#[inline(always)]
+#[inline]
 pub(super) fn depth_room(e: &mut Engine<'_>) -> bool {
     let attempted = e.vm.mutator_rest.frames.len().wrapping_add(e.depth_offset);
     if attempted as u64 <= e.vm.forwarded.eval_limit_fast && eval_depth::stack_pointer() >= e.native_floor {
@@ -332,7 +362,7 @@ fn depth_room_cold(e: &mut Engine<'_>, attempted: usize) -> bool {
     e.vm.mutator.eval_depth = saved;
     if !fits {
         e.failed_eval_depth = Some(attempted);
-        raise(e, "excessive-lisp-nesting", &[Value::integer(attempted as i64).expect("depth")]);
+        raise(e, "excessive-lisp-nesting", &[Value::integer(attempted).expect("depth")]);
     }
     fits
 }
@@ -347,6 +377,7 @@ pub(super) fn file_limit(file: &[Value]) -> usize {
 /// Make room for a window ending END slots past R, the running engine's
 /// current frame, and `WINDOW` more: grow the file on a cold boundary,
 /// rebasing every activation pointer. Returns R, rebased if the file moved.
+#[inline]
 pub(super) fn frame_room(e: &mut Engine<'_>, r: *mut Value, end: usize) -> Option<*mut Value> {
     let slot = std::mem::size_of::<Value>();
     // A window's width fits in 32 bits, so this cannot wrap.

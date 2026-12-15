@@ -17,10 +17,10 @@ pub(crate) enum Op {
     SetGlobal(usize, usize),
     Bind(usize, usize),
     Unbind(usize),
-    /// A `let' binding `eval' compiled before its symbol was special
+    /// A `let` binding `eval` compiled before its symbol was special
     /// (VM2-LATE-SPECIAL1): (slot, cell).  Bound dynamically when the
     /// symbol is special as the binding is made, its cell then holding
-    /// `Value::UNBOUND', which the late reads and writes forward to the
+    /// `Value::UNBOUND`, which the late reads and writes forward to the
     /// symbol's dynamic value; else the cell keeps the lexical value.
     BindLate(usize, usize),
     /// Ends a late binding: unbinds it when it was made dynamically. (cell)
@@ -93,43 +93,22 @@ impl Op {
     }
     pub(crate) fn map_registers(&mut self, map: &mut impl FnMut(usize) -> usize) {
         match self {
-            Self::Const(d, _)
-            | Self::Global(d, _)
-            | Self::Closure(d, _, _)
-            | Self::Condition(d, _, _)
-            | Self::Protect(d, _, _) => *d = map(*d),
-            Self::Move(d, s) | Self::ReadCell(d, s) | Self::WriteCell(d, s)
-            | Self::ReadLate(d, s, _) | Self::WriteLate(d, s, _) | Self::LateForwarded(d, s) => {
-                *d = map(*d);
-                *s = map(*s);
+            Self::Const(r, _) | Self::Global(r, _) | Self::Closure(r, _, _) | Self::Condition(r, _, _)
+            | Self::Protect(r, _, _) | Self::BindLate(_, r) | Self::UnbindLate(r) | Self::Cell(r)
+            | Self::SetGlobal(_, r) | Self::Bind(_, r) | Self::Define(_, r) | Self::DefineMacro(_, r)
+            | Self::Return(r) | Self::LeaveProtect(r) | Self::Unless(r, _) | Self::MapNext(r, _) => *r = map(*r),
+            Self::Move(dst, src) | Self::ReadCell(dst, src) | Self::WriteCell(dst, src)
+            | Self::ReadLate(dst, src, _) | Self::WriteLate(dst, src, _) | Self::LateForwarded(dst, src)
+            | Self::Direct(dst, _, src, _) | Self::Sealed(dst, _, src, _) | Self::Catch(dst, src, _) => {
+                *dst = map(*dst);
+                *src = map(*src);
             }
-            Self::BindLate(_, r) | Self::UnbindLate(r) => *r = map(*r),
-            Self::Cell(r)
-            | Self::SetGlobal(_, r)
-            | Self::Bind(_, r)
-            | Self::Define(_, r)
-            | Self::DefineMacro(_, r)
-            | Self::Return(r)
-            | Self::LeaveProtect(r)
-            | Self::Unless(r, _) => *r = map(*r),
-            Self::Call(d, target, start, _) | Self::MapCall(d, target, start, _) => {
-                *d = map(*d);
+            Self::Call(dst, target, start, _) | Self::MapCall(dst, target, start, _) => {
+                *dst = map(*dst);
                 *target = map(*target);
                 *start = map(*start);
             }
-            Self::MapNext(start, _) => *start = map(*start),
-            Self::Direct(d, _, start, _) | Self::Sealed(d, _, start, _) => {
-                *d = map(*d);
-                *start = map(*start);
-            }
-            Self::Catch(d, tag, _) => {
-                *d = map(*d);
-                *tag = map(*tag);
-            }
-            Self::Unbind(_)
-            | Self::Jump(_)
-            | Self::PopHandlers(_)
-            | Self::ResumeExit => {}
+            Self::Unbind(_) | Self::Jump(_) | Self::PopHandlers(_) | Self::ResumeExit => {}
         }
     }
     pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
@@ -222,8 +201,28 @@ pub(crate) struct PendingBody {
     pub(crate) names: Arc<Vec<usize>>,
 }
 
+/// A lambda expands at its first call. A form deferred to its reach
+/// compiles its root strictly, in loader order. Only a deferred file
+/// form may declare specials for the rest of the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
+pub(crate) enum LazyOrigin {
+    Lambda,
+    Deferred,
+    FileForm,
+}
+
+impl LazyOrigin {
+    pub(crate) fn deferred(self) -> bool {
+        self != Self::Lambda
+    }
+
+    pub(crate) fn file_level(self) -> bool {
+        self == Self::FileForm
+    }
+}
+
 /// The unexpanded body of a function defined in GNU's non-eager load regime
-/// (src/lread.c:2183: `internal-macroexpand-for-load' not yet fbound).
+/// (src/lread.c:2183: `internal-macroexpand-for-load` not yet fbound).
 ///
 /// `body` is ordinary heap Lisp data: the collector marks it through the
 /// owning function's code mark and forwards it with every other code Value
@@ -240,22 +239,17 @@ pub(crate) struct LazyBody {
     pub(crate) args: Vec<Form>,
     pub(crate) names: Vec<Name>,
     pub(crate) cells: Vec<bool>,
-    /// Which of the captures are late bindings (`Binding::late'), and the
-    /// binding each hides (`Binding::shadow').
+    /// Which of the captures are late bindings (`Binding::late`), and the
+    /// binding each hides (`Binding::shadow`).
     pub(crate) lates: Vec<bool>,
     pub(crate) shadows: Vec<Option<GeneratedName>>,
     pub(crate) local_specials: LocalSpecials,
     pub(crate) pending_specials: NameSet<String>,
     pub(crate) dynamic_scope: bool,
-    /// A form whose expansion failed and was deferred to its reach (GNU
-    /// expands each form when evaluation reaches it). Its own root is
-    /// compiled strictly, so a failure signals instead of deferring again.
-    pub(crate) deferred: bool,
-    /// Compiled for `eval' (`evaluating'): its quoted objects are the very
-    /// structure `eval' was handed, as GNU's interpreter evaluates it.
+    pub(crate) origin: LazyOrigin,
+    /// Compiled for `eval` (`evaluating`): its quoted objects are the very
+    /// structure `eval` was handed, as GNU's interpreter evaluates it.
     pub(crate) evaluated: bool,
-    /// A deferred form of a loading file's own (`Builder::file_level`).
-    pub(crate) file_level: bool,
     /// Made while interpreting a source file (`Mutator::interpreting_source`).
     pub(crate) interpreting: bool,
 }
@@ -279,7 +273,7 @@ pub(crate) struct Binding {
     pub(crate) reg: usize,
     pub(crate) cell: bool,
     /// A late binding: its cell is read and written through the late ops
-    /// (`Op::BindLate').
+    /// (`Op::BindLate`).
     pub(crate) late: bool,
     /// A late binding's view of the lexical binding of its name it hides,
     /// kept in the environment under this compiler name: while the late
@@ -294,6 +288,13 @@ pub(crate) enum Name {
 }
 
 impl Name {
+    pub(crate) fn check_parameter(&self) -> Result<()> {
+        if matches!(self.source(), Some("nil" | "t")) {
+            return Err("cannot bind a constant".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn source(&self) -> Option<&str> {
         match self {
             Self::Source(s) => Some(s),
@@ -318,6 +319,27 @@ pub(crate) struct Builder {
 }
 
 impl Builder {
+    pub(crate) fn constant(&mut self, value: Value) -> usize {
+        let reg = self.reg();
+        self.emit(Op::Const(reg, value));
+        reg
+    }
+
+    pub(crate) fn copy_register(&mut self, source: usize) -> usize {
+        let dest = self.reg();
+        self.emit(Op::Move(dest, source));
+        dest
+    }
+
+    /// Capture the registers in the function's ABI order and emit its closure.
+    pub(crate) fn emit_closure(&mut self, id: usize, names: &[Name]) -> usize {
+        let site = self.sites.len();
+        self.sites.push(names.iter().map(|name| self.env[name].reg).collect());
+        let result = self.reg();
+        self.emit(Op::Closure(result, id, site));
+        result
+    }
+
     pub(crate) fn reg(&mut self) -> usize {
         let r = self.next;
         self.next += 1;
@@ -333,6 +355,14 @@ impl Builder {
 /// Validate a lambda list as `Vm::function` does and return
 /// (positional parameters, required parameters, &rest present).
 pub(crate) fn lambda_arity(args: &[Form]) -> Result<(usize, usize, bool)> {
+    lambda_parameters(args, |name| name.check_parameter())
+}
+
+/// Visit each parameter in binding order. Lazy arity checks reject constants
+/// immediately, while eager compilation binds after parsing the whole list.
+pub(crate) fn lambda_parameters(
+    args: &[Form], mut visit: impl FnMut(Name) -> Result<()>,
+) -> Result<(usize, usize, bool)> {
     let mut positional = 0;
     let mut required = 0;
     let mut optional = false;
@@ -352,9 +382,7 @@ pub(crate) fn lambda_arity(args: &[Form]) -> Result<(usize, usize, bool)> {
         if matches!(name.source(), Some("&optional" | "&rest")) {
             return Err("invalid lambda argument list".into());
         }
-        if matches!(name.source(), Some("nil" | "t")) {
-            return Err("cannot bind a constant".into());
-        }
+        visit(name)?;
         if !optional && !rest {
             required += 1;
         }
@@ -368,6 +396,11 @@ pub(crate) fn lambda_arity(args: &[Form]) -> Result<(usize, usize, bool)> {
 
 impl Vm {
     /// Read compiled data only: never enters Lisp, executes code, or warms caches.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the entry is no longer live, a pending body
+    /// cannot be decoded, or a Lisp operand cannot be displayed.
     pub fn dump_ir(&self, entry: usize) -> Result<String> {
         use std::fmt::Write;
         self.require_live_function(entry)?;
@@ -391,46 +424,48 @@ impl Vm {
                 f.arity, f.required, f.rest, f.captures, f.regs
             );
             for (pc, &op) in f.code.iter().enumerate() {
-                let line = self.format_op(f, op)?;
+                let line = op.format(&f.sites, |value| self.display(value))?;
                 let _ = writeln!(&mut out, "  {pc:04} {line}");
             }
         }
         Ok(out)
     }
+}
 
-    fn format_op(&self, f: &Function, op: Op) -> Result<String> {
-        Ok(match op {
-            Op::Const(d, v) => format!("r{d} = const {}", self.display(v)?),
-            Op::Move(d, s) => format!("r{d} = r{s}"),
-            Op::Cell(r) => format!("r{r} = new-cell r{r}"),
-            Op::ReadCell(d, s) => format!("r{d} = cell-value r{s}"),
-            Op::WriteCell(d, s) => format!("cell-value r{d} = r{s}"),
-            Op::Global(d, s) => format!("r{d} = value s{s}"),
-            Op::Sealed(d, s, a, n) => format!("r{d} = sealed s{s} r{a}..+{n}"),
-            Op::SetGlobal(s, r) => format!("value s{s} = r{r}"),
-            Op::Bind(s, r) => format!("bind-special s{s} r{r}"),
-            Op::Unbind(n) => format!("unbind {n}"),
-            Op::BindLate(s, r) => format!("bind-late s{s} cell r{r}"),
-            Op::UnbindLate(r) => format!("unbind-late cell r{r}"),
-            Op::ReadLate(d, c, s) => format!("r{d} = late-value cell r{c} s{s}"),
-            Op::WriteLate(c, v, s) => format!("late-value cell r{c} s{s} = r{v}"),
-            Op::LateForwarded(d, c) => format!("r{d} = late-dynamic cell r{c}"),
-            Op::Jump(to) => format!("jump {to:04}"),
-            Op::Unless(r, to) => format!("unless r{r} jump {to:04}"),
-            Op::Closure(d, function, site) => format!("r{d} = closure f{function} captures {:?}", f.sites[site]),
-            Op::Define(s, r) => format!("function s{s} = r{r}"),
-            Op::DefineMacro(s, r) => format!("macro s{s} = r{r}"),
-            Op::Call(d, t, start, n) => format!("r{d} = funcall r{t} args r{start} count {n}"),
-            Op::Direct(d, s, start, n) => format!("r{d} = call s{s} args r{start} count {n}"),
-            Op::MapCall(d, t, start, done) => format!("r{d} = map-call r{t} cursor r{start} done {done:04}"),
-            Op::MapNext(start, to) => format!("map-next cursor r{start} jump {to:04}"),
-            Op::Return(r) => format!("return r{r}"),
-            Op::Catch(d, tag, to) => format!("catch r{tag} -> r{d} resume {to:04}"),
-            Op::Condition(d, conditions, to) => format!("condition {} -> r{d} resume {to:04}", self.display(conditions)?),
-            Op::PopHandlers(n) => format!("pop-handlers {n}"),
-            Op::Protect(d, cleanup, end) => format!("protect r{d} cleanup {cleanup:04} resume {end:04}"),
-            Op::LeaveProtect(r) => format!("leave-protect r{r}"),
-            Op::ResumeExit => "resume-exit".into(),
+impl Op {
+    fn format(self, sites: &[Vec<usize>], display: impl FnOnce(Value) -> Result<String>) -> Result<String> {
+        Ok(match self {
+            Self::Const(d, v) => format!("r{d} = const {}", display(v)?),
+            Self::Move(d, s) => format!("r{d} = r{s}"),
+            Self::Cell(r) => format!("r{r} = new-cell r{r}"),
+            Self::ReadCell(d, s) => format!("r{d} = cell-value r{s}"),
+            Self::WriteCell(d, s) => format!("cell-value r{d} = r{s}"),
+            Self::Global(d, s) => format!("r{d} = value s{s}"),
+            Self::Sealed(d, s, start, count) => format!("r{d} = sealed s{s} r{start}..+{count}"),
+            Self::SetGlobal(s, r) => format!("value s{s} = r{r}"),
+            Self::Bind(s, r) => format!("bind-special s{s} r{r}"),
+            Self::Unbind(n) => format!("unbind {n}"),
+            Self::BindLate(s, r) => format!("bind-late s{s} cell r{r}"),
+            Self::UnbindLate(r) => format!("unbind-late cell r{r}"),
+            Self::ReadLate(d, c, s) => format!("r{d} = late-value cell r{c} s{s}"),
+            Self::WriteLate(c, v, s) => format!("late-value cell r{c} s{s} = r{v}"),
+            Self::LateForwarded(d, c) => format!("r{d} = late-dynamic cell r{c}"),
+            Self::Jump(to) => format!("jump {to:04}"),
+            Self::Unless(r, to) => format!("unless r{r} jump {to:04}"),
+            Self::Closure(d, target, site) => format!("r{d} = closure f{target} captures {:?}", sites[site]),
+            Self::Define(s, r) => format!("function s{s} = r{r}"),
+            Self::DefineMacro(s, r) => format!("macro s{s} = r{r}"),
+            Self::Call(d, t, start, n) => format!("r{d} = funcall r{t} args r{start} count {n}"),
+            Self::Direct(d, s, start, n) => format!("r{d} = call s{s} args r{start} count {n}"),
+            Self::MapCall(d, t, start, done) => format!("r{d} = map-call r{t} cursor r{start} done {done:04}"),
+            Self::MapNext(start, to) => format!("map-next cursor r{start} jump {to:04}"),
+            Self::Return(r) => format!("return r{r}"),
+            Self::Catch(d, tag, to) => format!("catch r{tag} -> r{d} resume {to:04}"),
+            Self::Condition(d, conditions, to) => format!("condition {} -> r{d} resume {to:04}", display(conditions)?),
+            Self::PopHandlers(n) => format!("pop-handlers {n}"),
+            Self::Protect(d, cleanup, end) => format!("protect r{d} cleanup {cleanup:04} resume {end:04}"),
+            Self::LeaveProtect(r) => format!("leave-protect r{r}"),
+            Self::ResumeExit => "resume-exit".into(),
         })
     }
 }
@@ -565,22 +600,27 @@ pub(crate) fn optimize(mut code: Vec<Op>, sites: &[Vec<usize>], regs: usize) -> 
     }
 }
 
-/// Which of the first CAPTURES registers B's code and closure sites read:
-/// a body's free variables after expansion and shadowing; all when KEEP.
-pub(crate) fn used_captures(b: &mut Builder, captures: usize, keep: bool) -> Vec<bool> {
-    let mut used = vec![keep; captures];
-    for op in &mut b.code {
-        op.map_registers(&mut |r| {
-            if r < captures {
-                used[r] = true;
-            }
-            r
-        });
+#[cfg(test)]
+mod tests {
+    use super::{Form, LocalSpecials, NameMap, Vm, lambda_arity};
+
+    #[test]
+    fn eager_and_lazy_lambda_lists_count_bindings_and_preserve_error_order() {
+        let parameters = |names: &[&str]| names.iter().map(|name| Form::Sym((*name).into())).collect::<Vec<_>>();
+        let mut vm = Vm::new();
+        let mut compile = |args: &[Form]| {
+            vm.function(args, &[], &NameMap::default(), &LocalSpecials::default()).map(|(entry, _)| {
+                let function = &vm.functions[entry];
+                (function.arity, function.required, function.rest)
+            })
+        };
+        let args = parameters(&["a", "a", "&optional", "&other", "&rest", "r"]);
+        assert_eq!(lambda_arity(&args), Ok((3, 2, true)));
+        assert_eq!(compile(&args), Ok((3, 2, true)));
+        // A lazy arity check sees a constant immediately. The eager compiler
+        // checks the list structure first, then binds each parameter.
+        let bad = parameters(&["nil", "&rest"]);
+        assert_eq!(lambda_arity(&bad), Err("cannot bind a constant".into()));
+        assert_eq!(compile(&bad), Err("invalid lambda argument list".into()));
     }
-    for &r in b.sites.iter().flatten() {
-        if r < captures {
-            used[r] = true;
-        }
-    }
-    used
 }

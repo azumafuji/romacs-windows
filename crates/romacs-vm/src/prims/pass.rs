@@ -51,7 +51,7 @@ fn romacs_pass_otp(cx, text: Value, unix_seconds: Value) {
 // characters of ALPHABET with the kernel's entropy.
 defsubr! { name = "romacs-pass--generate", gnu = "romacs:pass", effect = Global,
 fn romacs_pass_generate(cx, length: Value, alphabet: Value) {
-    let count = length.integer_value().and_then(|n| usize::try_from(n).ok()).filter(|&n| n <= 4096)
+    let count = length.index_value().filter(|&n| n <= 4096)
         .ok_or_else(|| Fault::Wrong("natnump", length))?;
     let characters: Vec<char> = cx.string_text(alphabet)?.chars().collect();
     let password = crate::pass::generate::password(count, &characters)

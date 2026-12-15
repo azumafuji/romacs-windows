@@ -1,5 +1,5 @@
 //! The edit entry's bounds, a step's span across the steps inside it, and
-//! what a receipt is to a candidate. Real command steps: tests/typing_receipts.rs.
+//! what a receipt is to a candidate. Real command steps: `tests/typing_receipts.rs`.
 use super::*;
 use romacs_display_protocol::frame_time::observe_platform_now;
 
@@ -76,8 +76,8 @@ fn receipt(window: Option<SubmittedWindow>) -> SubmissionReceipt {
     SubmissionReceipt { presentation: 3, submitted_at: observe_platform_now(), window }
 }
 
-fn painted(visible: Range<usize>, cursor: Option<usize>) -> Option<SubmittedWindow> {
-    Some(SubmittedWindow { window_id: 4, view_generation: 2, text_revision: 6, visible_text_bytes: vec![visible], cursor_byte: cursor })
+fn painted(visible: Range<usize>, cursor: Option<usize>) -> SubmittedWindow {
+    SubmittedWindow { window_id: 4, view_generation: 2, text_revision: 6, visible_text_bytes: vec![visible], cursor_byte: cursor }
 }
 
 fn candidate(edit: Edit) -> Candidate {
@@ -90,14 +90,14 @@ fn judged(edit: Edit, window: Option<SubmittedWindow>) -> Outcome {
 
 #[test]
 fn a_frame_is_charged_only_on_an_exact_match() {
-    let shown = || painted(8..20, Some(12));
+    let shown = || Some(painted(8..20, Some(12)));
     assert!(matches!(judged(Edit::Span(11..12), shown()), Outcome::Rendered(_)));
     assert!(matches!(judged(Edit::Span(12..12), shown()), Outcome::Rendered(_)), "a deletion at a painted byte");
     assert_eq!(judged(Edit::Span(41..42), shown()), Outcome::Unattributed(Unattributed::Offscreen));
     assert_eq!(judged(Edit::Span(20..20), shown()), Outcome::Unattributed(Unattributed::Offscreen));
     assert_eq!(judged(Edit::Unknown, shown()), Outcome::Unattributed(Unattributed::EditUnknown));
-    assert_eq!(judged(Edit::Clean, painted(8..20, Some(13))), Outcome::Unattributed(Unattributed::Superseded));
-    assert_eq!(judged(Edit::Clean, painted(8..20, None)), Outcome::Unattributed(Unattributed::Superseded), "no cursor drawn");
+    assert_eq!(judged(Edit::Clean, Some(painted(8..20, Some(13)))), Outcome::Unattributed(Unattributed::Superseded));
+    assert_eq!(judged(Edit::Clean, Some(painted(8..20, None))), Outcome::Unattributed(Unattributed::Superseded), "no cursor drawn");
     assert_eq!(judged(Edit::Moved, None), Outcome::Unattributed(Unattributed::NotShown));
     assert!(matches!(judged(Edit::Moved, shown()), Outcome::Rendered(_)));
 }
@@ -180,7 +180,7 @@ fn a_step_from_the_unread_queue_is_named() {
     typing.end(step, Some(selected(9, Bounds::CLEAN, 1, 20)));
     typing.begin(Some(selected(9, Bounds::CLEAN, 1, 20)));
     assert!(typing.ending(true).is_none());
-    typing.submitted(&receipt(painted(8..20, Some(13))));
+    typing.submitted(&receipt(Some(painted(8..20, Some(13)))));
     assert_eq!(typing.take_settled(), vec!["unread"]);
 }
 

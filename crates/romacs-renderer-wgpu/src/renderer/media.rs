@@ -1,4 +1,4 @@
-//! Media methods for WgpuRenderer.
+//! Media methods for `WgpuRenderer`.
 
 use super::WgpuRenderer;
 use romacs_display_protocol::{ImageId, ImageLoadToken};
@@ -11,7 +11,7 @@ impl WgpuRenderer {
     ) {
         self.caches
             .image
-            .upload_semantic_image(&self.device, &self.queue, load, decoded)
+            .upload_semantic_image(&self.device, &self.queue, load, decoded);
     }
 
     /// Check if image is ready for rendering
@@ -21,7 +21,7 @@ impl WgpuRenderer {
 
     /// Begin presentation-safe retirement of an image texture.
     pub fn retire_image(&mut self, image: ImageId) {
-        self.caches.image.retire(image)
+        self.caches.image.retire(image);
     }
 
     /// Replace the complete set of image identities retained by render
@@ -45,7 +45,9 @@ impl WgpuRenderer {
     /// the image cache's layout/sampler so the inline-media phase can draw it
     /// with the shared image pipeline. Texture is allocated at physical
     /// resolution (logical size x current scale factor).
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// # Errors
+    /// Returns the shader validation, pipeline creation or size error.
     pub fn create_shader_surface(
         &mut self,
         id: u32,

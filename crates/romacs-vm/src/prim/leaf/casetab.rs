@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, HashSet, Leaf, Value, char_table, data};
 use crate::data::Object;
 use crate::char_table::{CharTable, CharTableNode, CharTableNodeHandle, CharTableSlot};
 
@@ -10,28 +10,23 @@ impl Leaf<'_> {
         // GNU casetab.c:init_casetab_once, before Lisp Unicode enrichment.
         // This entire construction is a non-collecting leaf window.
         let purpose = self.intern("case-table");
-        let mut tables = Vec::new();
-        for kind in 0..4 {
+        let mut values = [Value::NIL; 4];
+        for (kind, slot) in values.iter_mut().enumerate() {
             let mut table = char_table::CharTable::new(purpose);
             table.initialize(3, Value::NIL).map_err(Fault::Error)?;
-            for i in 0..128usize {
+            for byte in 0u8..=127 {
                 let mapped = match kind {
-                    0 | 2 if (65..=90).contains(&i) => i + 32,
-                    1 | 3 if (97..=122).contains(&i) => i - 32,
-                    3 if (65..=90).contains(&i) => i + 32,
-                    _ => i,
+                    1 | 3 if byte.is_ascii_lowercase() => byte.to_ascii_uppercase(),
+                    1 => byte,
+                    _ => byte.to_ascii_lowercase(),
                 };
-                table.set(i, Value::integer(mapped as i64).unwrap()).map_err(Fault::Error)?;
+                table.set(usize::from(byte), Value::expect_fixnum(mapped)).map_err(Fault::Error)?;
             }
-            tables.push(table);
+            self.vm.native_case_serials[kind] = table.serial();
+            *slot = self.vm.allocate_object(data::Object::CharTable(Box::new(table)));
         }
-        let mut values = [Value::NIL; 4];
-        for (i, table) in tables.into_iter().enumerate() {
-            self.vm.native_case_serials[i] = table.serial();
-            values[i] = self.vm.allocate_object(data::Object::CharTable(Box::new(table)));
-        }
-        self.vm.char_table_at_mut(values[0].index(0).unwrap() - 1).expect("made").set_extras(&values[1..]);
-        self.vm.char_table_at_mut(values[2].index(0).unwrap() - 1).expect("made").set_extra(2, values[3]);
+        self.char_table_mut(values[0])?.set_extras(&values[1..]);
+        self.char_table_mut(values[2])?.set_extra(2, values[3]);
         self.vm.standard_case_tables = values;
         Ok(values[0])
     }
@@ -58,7 +53,7 @@ impl Leaf<'_> {
             class == SyntaxClass::Word || (symbols && class == SyntaxClass::Symbol)
         }).collect())
     }
-    /// syntax_prefix_flag_p of each of CODES in the current buffer's
+    /// `syntax_prefix_flag_p` of each of CODES in the current buffer's
     /// syntax table, as casing a buffer region reads it.
     pub(crate) fn casing_prefix_flags(&mut self, codes: &[u32]) -> std::result::Result<Vec<bool>, Fault> {
         let i = self.vm.buffer_index().map_err(Fault::Error)?;
@@ -105,7 +100,7 @@ impl Leaf<'_> {
                 || (table(canon) && (eqv == Value::NIL || table(eqv))))
     }
 
-    /// GNU reset_buffer installs the standard down table and its current extras.
+    /// GNU `reset_buffer` installs the standard down table and its current extras.
     pub(crate) fn standard_case_roots(&mut self) -> std::result::Result<[Value; 4], Fault> {
         let down = self.standard_case_table()?;
         let Object::CharTable(t) = self.vm.object_if(down).unwrap() else { unreachable!() };
@@ -141,7 +136,7 @@ impl Leaf<'_> {
         Ok(())
     }
 
-    pub fn current_case_mapping(&mut self, down: bool) -> super::super::Out {
+    fn current_case_roots(&mut self) -> Result<[Value; 4], Fault> {
         let index = self.vm.buffer_index().map_err(Fault::Error)?;
         let current = match &self.vm.objects[index] {
             Object::Buffer(b) => b.case_tables,
@@ -160,34 +155,26 @@ impl Leaf<'_> {
             }
             standard
         } else { current };
-        Ok(roots[if down { 0 } else { 1 }])
+        Ok(roots)
+    }
+
+    pub fn current_case_mapping(&mut self, down: bool) -> super::super::Out {
+        Ok(self.current_case_roots()?[usize::from(!down)])
     }
 
     /// The current buffer's case-canon table, the one completion folds with.
-    pub(crate) fn completion_case_canon(&mut self) -> std::result::Result<Value, Fault> {
-        self.current_case_mapping(true)?;
-        let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        Ok(match &self.vm.objects[index] {
-            Object::Buffer(b) => b.case_tables[2],
-            Object::ByteBuffer(b) => b.case_tables[2],
-            _ => unreachable!(),
-        })
+    pub(crate) fn completion_case_canon(&mut self) -> Result<Value, Fault> {
+        Ok(self.current_case_roots()?[2])
     }
 
     pub(crate) fn completion_case_ranges(&mut self) -> std::result::Result<Vec<(u32, u32, i64)>, Fault> {
-        self.current_case_mapping(true)?;
-        let index = self.vm.buffer_index().map_err(Fault::Error)?;
-        let canon = match &self.vm.objects[index] {
-            Object::Buffer(b) => b.case_tables[2],
-            Object::ByteBuffer(b) => b.case_tables[2],
-            _ => unreachable!(),
-        };
+        let canon = self.completion_case_canon()?;
         let native = self.native_case_mapping(canon, 2);
         Ok(self.case_ranges(canon)?.into_iter().filter_map(|(start, end, value)| {
             if native && value == Value::NIL {
-                (start < 128).then_some((start as u32, end.min(127) as u32, -1))
+                (start < 128).then_some((start, end.min(127), -1))
             } else {
-                Some((start as u32, end as u32, value.integer_value().filter(|&n| n >= 0).unwrap_or(-1)))
+                Some((start, end, value.integer_value().filter(|&n| n >= 0).unwrap_or(-1)))
             }
         }).collect())
     }
@@ -203,7 +190,7 @@ impl Leaf<'_> {
     pub(crate) fn case_table(&mut self, down: bool) -> std::result::Result<super::casing::CaseTable, Fault> {
         let table = self.current_case_mapping(down)?;
         self.vm.flatten_table(table);
-        let native = self.native_case_mapping(table, if down { 0 } else { 1 });
+        let native = self.native_case_mapping(table, usize::from(!down));
         Ok(super::casing::CaseTable { table, native, down })
     }
 
@@ -232,7 +219,7 @@ impl Leaf<'_> {
 
     // Collect effective ranges including default/parent fallback, without a
     // four-million-character scan for sparse Unicode tables.
-    fn case_ranges(&self, table: Value) -> std::result::Result<Vec<(usize, usize, Value)>, Fault> {
+    fn case_ranges(&self, table: Value) -> std::result::Result<Vec<(u32, u32, Value)>, Fault> {
         fn boundaries(node: &CharTableNodeHandle, out: &mut Vec<usize>) {
             let width = CharTableNode::WIDTHS[node.depth()];
             for (i, slot) in node.slots().iter().enumerate() {
@@ -255,14 +242,10 @@ impl Leaf<'_> {
         }
         points.sort_unstable();
         points.dedup();
-        let mut ranges: Vec<(usize, usize, Value)> = Vec::new();
+        let mut ranges = Vec::new();
         for pair in points.windows(2) {
             let value = self.char_table_element(table, pair[0])?;
-            if let Some(last) = ranges.last_mut() && last.2 == value {
-                last.1 = pair[1] - 1;
-                continue;
-            }
-            ranges.push((pair[0], pair[1] - 1, value));
+            char_table::append_run(&mut ranges, pair[0], pair[1] - 1, value).map_err(Fault::Error)?;
         }
         Ok(ranges)
     }
@@ -271,19 +254,33 @@ impl Leaf<'_> {
         let ranges = self.case_ranges(source)?;
         for &(from, to, elt) in &ranges {
             if elt.integer_value().is_some_and(|n| n >= 0) {
-                for c in from..=to {
-                    self.case_set(target, c, c, Value::integer(c as i64).unwrap())?;
+                for c in from as usize..=to as usize {
+                    self.case_set(target, c, c, Value::expect_fixnum(c))?;
                 }
             }
         }
         for (from, to, elt) in ranges {
             if let Some(n) = elt.integer_value().filter(|n| *n >= 0) {
                 let n = usize::try_from(n).map_err(|_| Fault::Range(source, elt))?;
-                for c in from..=to {
+                for c in from as usize..=to as usize {
                     let old = self.char_table_element(target, n)?;
-                    self.case_set(target, n, n, Value::integer(c as i64).unwrap())?;
+                    self.case_set(target, n, n, Value::expect_fixnum(c))?;
                     self.case_set(target, c, c, old)?;
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// The canonical entry for each mapped character is `down[up[down[c]]]`.
+    fn canonicalize_case_table(&mut self, down: Value, up: Value, canon: Value) -> Result<(), Fault> {
+        for (from, to, elt) in self.case_ranges(down)? {
+            if let Some(n) = elt.integer_value().filter(|n| *n >= 0) {
+                let index = usize::try_from(n).map_err(|_| Fault::Range(down, elt))?;
+                let upper = self.char_table_element(up, index)?;
+                let code = super::charset::character(upper)?;
+                let canonical = self.char_table_element(down, code as usize)?;
+                self.case_set(canon, from as usize, to as usize, canonical)?;
             }
         }
         Ok(())
@@ -298,37 +295,27 @@ impl Leaf<'_> {
         } else {
             self.standard_case_table()?;
         }
-        let Object::CharTable(t) = self.vm.object_if(table).unwrap() else {
-            unreachable!()
+        let Some(Object::CharTable(t)) = self.vm.object_if(table) else {
+            return Err(Fault::Wrong("case-table-p", table));
         };
         let mut roots = [table, t.extras()[0], t.extras()[1], t.extras()[2]];
         let purpose = t.purpose();
         if roots[1] == Value::NIL {
             roots[1] = self.make_char_table(purpose, Value::NIL)?;
             self.case_inverse(table, roots[1])?;
-            self.char_table_extra(table, Value::integer(0).unwrap(), Some(roots[1]))?;
+            self.char_table_extra(table, Value::expect_fixnum(0), Some(roots[1]))?;
         }
         if roots[2] == Value::NIL {
             roots[2] = self.make_char_table(purpose, Value::NIL)?;
-            self.char_table_extra(table, Value::integer(1).unwrap(), Some(roots[2]))?;
-            for (from, to, elt) in self.case_ranges(table)? {
-                if let Some(n) = elt.integer_value().filter(|n| *n >= 0) {
-                    let up = self.char_table_element(roots[1], n as usize)?;
-                    let index = up
-                        .integer_value()
-                        .filter(|n| (0..CharTable::LEN as i64).contains(n))
-                        .ok_or_else(|| Fault::Wrong("characterp", up))?;
-                    let canonical = self.char_table_element(table, index as usize)?;
-                    self.case_set(roots[2], from, to, canonical)?;
-                }
-            }
+            self.char_table_extra(table, Value::expect_fixnum(1), Some(roots[2]))?;
+            self.canonicalize_case_table(table, roots[1], roots[2])?;
         }
         if roots[3] == Value::NIL {
             roots[3] = self.make_char_table(purpose, Value::NIL)?;
             self.case_inverse(roots[2], roots[3])?;
-            self.char_table_extra(table, Value::integer(2).unwrap(), Some(roots[3]))?;
+            self.char_table_extra(table, Value::expect_fixnum(2), Some(roots[3]))?;
         }
-        self.char_table_extra(roots[2], Value::integer(2).unwrap(), Some(roots[3]))?;
+        self.char_table_extra(roots[2], Value::expect_fixnum(2), Some(roots[3]))?;
         if standard {
             self.vm.standard_case_tables = roots;
         } else {
@@ -346,6 +333,7 @@ impl Leaf<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Vm;
 
     fn roots(vm: &Vm, buffer: Value) -> [Value; 4] {
         match vm.object_if(buffer).unwrap() {

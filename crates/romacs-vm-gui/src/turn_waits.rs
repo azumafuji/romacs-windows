@@ -50,12 +50,14 @@ impl TurnWaits {
         self.lisp.remove(&id)
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.waits.is_empty()
     }
 
     /// One poll entry per descriptor, even when several commands wait
     /// on the same process. Each must see the same sample before any reads.
+    #[must_use]
     pub fn fds(&self) -> Vec<(RawFd, i16)> {
         let mut masks = BTreeMap::new();
         for wait in self.waits.values() {
@@ -74,6 +76,7 @@ impl TurnWaits {
     }
 
     /// The earliest deadline among the waits.
+    #[must_use]
     pub fn deadline(&self) -> Option<Instant> {
         self.waits.values().filter_map(|wait| match wait {
             Wait::Poll { deadline, .. } => *deadline,
@@ -138,16 +141,16 @@ mod tests {
     fn a_claim_wakes_only_the_turn_waiting_for_that_buffer_in_handed_order() {
         let mut waits = TurnWaits::default();
         let now = Instant::now();
-        let (a, b, c) = (waits.next_id(), waits.next_id(), waits.next_id());
-        let (x, y) = (ClaimKey::Buffer(romacs_core::BufferId(7)), ClaimKey::Feature(7));
-        waits.park(a, Wait::Poll { fds: Vec::new(), deadline: None });
-        waits.park(b, Wait::Claim(x));
-        waits.park(c, Wait::Claim(x));
-        let handed = [(c, x), (b, ClaimKey::Buffer(romacs_core::BufferId(8))), (b, y), (a, x)];
-        assert_eq!(waits.take_ready(now, &[], &handed), vec![(c, Woke::Claimed(x))],
+        let (poll, earlier, later) = (waits.next_id(), waits.next_id(), waits.next_id());
+        let (buffer, feature) = (ClaimKey::Buffer(romacs_core::BufferId(7)), ClaimKey::Feature(7));
+        waits.park(poll, Wait::Poll { fds: Vec::new(), deadline: None });
+        waits.park(earlier, Wait::Claim(buffer));
+        waits.park(later, Wait::Claim(buffer));
+        let handed = [(later, buffer), (earlier, ClaimKey::Buffer(romacs_core::BufferId(8))), (earlier, feature), (poll, buffer)];
+        assert_eq!(waits.take_ready(now, &[], &handed), vec![(later, Woke::Claimed(buffer))],
             "a stale handoff and a poll's turn stay");
-        assert_eq!(waits.take_ready(now, &[b], &[]), vec![(b, Woke::Quit)]);
-        assert_eq!(waits.take_ready(now, &[a], &[]), vec![(a, Woke::Quit)]);
+        assert_eq!(waits.take_ready(now, &[earlier], &[]), vec![(earlier, Woke::Quit)]);
+        assert_eq!(waits.take_ready(now, &[poll], &[]), vec![(poll, Woke::Quit)]);
         assert!(waits.is_empty());
     }
 

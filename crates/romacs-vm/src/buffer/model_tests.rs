@@ -19,7 +19,7 @@ fn named_temporary_buffer_dies_on_normal_error_and_throw_exits() {
 }
 
 /// What killing a buffer visits: its own Lisp locals, markers and
-/// overlays (GNU's local_var_alist and BUF_MARKERS), and the windows.
+/// overlays (GNU's `local_var_alist` and `BUF_MARKERS`), and the windows.
 /// Another buffer's size does not change it.
 fn kill_work(others: usize) -> (usize, usize, usize) {
     let mut vm = Vm::new();
@@ -50,11 +50,11 @@ fn kill_work(others: usize) -> (usize, usize, usize) {
     let index = tmp.index(0).unwrap() - 1;
     let work = (vm.local_slots(index).len(), vm.buffer_referrers(index).len(), vm.referrers().windows.len());
     vm.eval_source_raw("(kill-buffer tmp)").unwrap();
-    let checks = vm.eval_source_raw(r#"
+    let checks = vm.eval_source_raw(r"
           (list (marker-buffer own) (marker-buffer moved) (overlay-buffer moved-overlay)
                 (local-variable-p 'kb-tmp tmp)
                 (eq (marker-buffer (nth 1 kb-markers)) big) (eq (overlay-buffer (nth 1 kb-overlays)) big)
-                (buffer-local-value 'kb-local-0 big))"#).unwrap();
+                (buffer-local-value 'kb-local-0 big))").unwrap();
     let checks = vm.list_values(checks).unwrap();
     assert_eq!(&checks[..4], &[Value::NIL; 4], "the killed buffer's markers, overlays and locals are released");
     assert_eq!(&checks[4..], &[Value::TRUE, Value::TRUE, Value::integer(0).unwrap()], "the other buffer's are untouched");
@@ -256,8 +256,8 @@ fn moving_markers_keeps_chains_bounded() {
           (with-current-buffer a (insert "abc"))
           (with-current-buffer b (insert "abc"))"#).unwrap();
     vm.referrers();
-    vm.eval_source_raw(r#"
-          (while (< i 5000) (set-marker m 1 a) (set-marker m 1 b) (setq i (1+ i)))"#).unwrap();
+    vm.eval_source_raw(r"
+          (while (< i 5000) (set-marker m 1 a) (set-marker m 1 b) (setq i (1+ i)))").unwrap();
     let slot = vm.slot("a");
     let a = vm.var(slot).index(0).unwrap() - 1;
     let listed = vm.referrers.as_ref().and_then(|r| r.chains.get(&a)).map_or(0, |c| c.members.len());
@@ -274,31 +274,31 @@ fn family_marker_moved_between_buffers_is_adjusted_once() {
           (set-buffer base) (insert "abcdefgh")
           (setq ind (make-indirect-buffer base "ind"))"#).unwrap();
     vm.referrers();
-    let entries = vm.eval_source_raw(r#"
+    let entries = vm.eval_source_raw(r"
           (setq m (copy-marker 4))
           (set-marker m 4 ind)
           (setq buffer-undo-list nil)
           (delete-region 2 6)
           (let ((n 0) (tail buffer-undo-list))
             (while tail (if (and (consp (car tail)) (eq (car (car tail)) m)) (setq n (1+ n))) (setq tail (cdr tail)))
-            n)"#).unwrap();
+            n)").unwrap();
     assert_eq!(entries, Value::integer(1).unwrap());
 }
 
-/// `substring' finds a multibyte string's positions from its cursors:
+/// `substring` finds a multibyte string's positions from its cursors:
 /// slicing a string from start to end scans it about once, not once
 /// per slice, and each slice holds the characters asked for.
 #[test]
 fn substring_walks_multibyte_strings_once() {
     let mut vm = Vm::new();
-    let ok = vm.eval_source_raw(r#"
+    let ok = vm.eval_source_raw(r"
           (setq s (apply #'string (let ((i 0) l) (while (< i 6000) (setq l (cons (aref [?é ?a ?字 4194303] (% i 4)) l) i (1+ i))) l))
                 i 0 ok t)
           (while (< i 5990)
             (let ((piece (substring s i (+ i 10))) (k 0))
               (while (< k 10) (or (eq (aref piece k) (aref s (+ i k))) (setq ok nil)) (setq k (1+ k))))
             (setq i (+ i 10)))
-          ok"#).unwrap();
+          ok").unwrap();
     assert_eq!(ok, Value::TRUE);
     let slot = vm.slot("s");
     let Some(Object::String(s) | Object::RawString(s)) = vm.object_if(vm.var(slot)) else { panic!("string") };

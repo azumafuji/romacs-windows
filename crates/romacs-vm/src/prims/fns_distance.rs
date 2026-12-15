@@ -2,11 +2,11 @@
 //! Strips common prefix/suffix in O(min(N, M)), then runs Myers' (1999)
 //! bit-parallel DP in O(N * ceil(M / 64)), vertically striped in 16-word
 //! (1024-char) L1-resident tiles for arbitrarily long patterns.
-use super::*;
+use super::{Fault, Leaf, Value};
 
 /// Words per vertical stripe (16 * 64 = 1024 pattern elements -> 32 KiB L1 table).
 const STRIPE_WORDS: usize = 16;
-/// Bit-word operations between quit polls (~0.3 ms max between checks).
+/// Bit-word operations between quit polls.
 const POLL_WORD_OPS: usize = 1 << 16;
 /// Byte/character chunk size between quit polls during prefix/suffix stripping & decoding.
 const POLL_PREPROCESS: usize = 64 * 1024;
@@ -45,41 +45,40 @@ fn string_distance(cx, string1: Value, string2: Value; optional bytecompare: Val
             }
         })?
     };
-    let dist = i64::try_from(dist).map_err(|_| Fault::Error("string too long".into()))?;
-    Value::integer(dist).map_err(Fault::Error)
+    super::checked_fixnum(dist)
 }}
 
-fn distance_bytes_entry(cx: &mut Leaf<'_>, s1_val: Value, s2_val: Value) -> std::result::Result<usize, Fault> {
-    let (off, l1, l2) = strip_affixes_u8_polled(cx, s1_val, s2_val)?;
+fn distance_bytes_entry(cx: &mut Leaf<'_>, left: Value, right: Value) -> std::result::Result<usize, Fault> {
+    let (off, l1, l2) = strip_affixes_u8_polled(cx, left, right)?;
     if l1 == 0 || l2 == 0 {
         return Ok(l1.max(l2));
     }
-    let ((p_val, p_off, p_len), (t_val, t_off, t_len)) = if l1 <= l2 {
-        ((s1_val, off, l1), (s2_val, off, l2))
+    let (pattern, pattern_len, text, text_len) = if l1 <= l2 {
+        (left, l1, right, l2)
     } else {
-        ((s2_val, off, l2), (s1_val, off, l1))
+        (right, l2, left, l1)
     };
-    if p_len <= 64 && t_len <= POLL_WORD_OPS {
-        let p = &borrowed_str(cx, p_val)?.bytes[p_off..p_off + p_len];
-        let t = &borrowed_str(cx, t_val)?.bytes[t_off..t_off + t_len];
+    if pattern_len <= 64 && text_len <= POLL_WORD_OPS {
+        let p = &borrowed_str(cx, pattern)?.bytes[off..off + pattern_len];
+        let t = &borrowed_str(cx, text)?.bytes[off..off + text_len];
         return Ok(myers_single_u8(p, t));
     }
-    myers_u8_polled(cx, (p_val, p_off, p_len), (t_val, t_off, t_len))
+    myers_u8_polled(cx, off, (pattern, pattern_len), (text, text_len))
 }
 
-fn distance_chars_entry(cx: &mut Leaf<'_>, s1_val: Value, s2_val: Value) -> std::result::Result<usize, Fault> {
+fn distance_chars_entry(cx: &mut Leaf<'_>, left: Value, right: Value) -> std::result::Result<usize, Fault> {
     let (m1, m2, len1, len2) = {
-        let s1 = borrowed_str(cx, s1_val)?;
-        let s2 = borrowed_str(cx, s2_val)?;
+        let s1 = borrowed_str(cx, left)?;
+        let s2 = borrowed_str(cx, right)?;
         (s1.multibyte, s2.multibyte, s1.bytes.len(), s2.bytes.len())
     };
     let (r1, r2) = if m1 && m2 {
-        strip_multibyte_ranges_polled(cx, s1_val, s2_val)?
+        strip_multibyte_ranges_polled(cx, left, right)?
     } else {
         (0..len1, 0..len2)
     };
-    let a = decode_chars_polled(cx, s1_val, r1, m1)?;
-    let b = decode_chars_polled(cx, s2_val, r2, m2)?;
+    let a = decode_chars_polled(cx, left, &r1, m1)?;
+    let b = decode_chars_polled(cx, right, &r2, m2)?;
     let (off, l1, l2) = strip_affixes_u32_polled(cx, &a, &b)?;
     if l1 == 0 || l2 == 0 {
         return Ok(l1.max(l2));
@@ -98,7 +97,7 @@ fn distance_chars_entry(cx: &mut Leaf<'_>, s1_val: Value, s2_val: Value) -> std:
 fn decode_chars_polled(
     cx: &mut Leaf<'_>,
     val: Value,
-    range: std::ops::Range<usize>,
+    range: &std::ops::Range<usize>,
     multibyte: bool,
 ) -> std::result::Result<Vec<u32>, Fault> {
     let mut out = Vec::new();
@@ -113,7 +112,7 @@ fn decode_chars_polled(
         while multibyte && end < range.end && (s[end] & 0xc0 == 0x80) {
             end += 1;
         }
-        for c in (crate::lstring::StrView { bytes: &s[at..end], chars: 0, multibyte }).chars() {
+        for c in crate::lstring::chars_of(&s[at..end], multibyte) {
             out.try_reserve(1).map_err(|_| Fault::Error("Memory exhausted".into()))?;
             out.push(c);
         }
@@ -132,7 +131,7 @@ fn common_prefix_u8_polled(cx: &mut Leaf<'_>, s1: Value, s2: Value) -> std::resu
         let b2 = &borrowed_str(cx, s2)?.bytes[at..end];
         let m = common_prefix_u8(b1, b2);
         at += m;
-        if m < end - (at - m) { break; }
+        if at < end { break; }
     }
     Ok(at)
 }
@@ -233,7 +232,7 @@ fn strip_affixes_u32_polled(cx: &mut Leaf<'_>, a: &[u32], b: &[u32]) -> std::res
         let end = (pre + POLL_PREPROCESS).min(min_len);
         let m = a[pre..end].iter().zip(&b[pre..end]).take_while(|(x, y)| x == y).count();
         pre += m;
-        if m < end - (pre - m) { break; }
+        if pre < end { break; }
     }
     let (ra, rb) = (&a[pre..], &b[pre..]);
     let rem_min = ra.len().min(rb.len());
@@ -252,15 +251,15 @@ fn strip_affixes_u32_polled(cx: &mut Leaf<'_>, a: &[u32], b: &[u32]) -> std::res
 
 /// One 64-bit Myers/Hyyrö bit-parallel DP word step.
 #[inline]
-fn myers_word(eq: u64, pv: &mut u64, mv: &mut u64, ph_in: u64, mh_in: u64) -> (u64, u64) {
+fn myers_word(eq: u64, pv: &mut u64, mv: &mut u64, plus_in: u64, minus_in: u64) -> (u64, u64) {
     let xv = eq | *mv;
-    let eq_eff = eq | mh_in;
+    let eq_eff = eq | minus_in;
     let xh = (((eq_eff & *pv).wrapping_add(*pv)) ^ *pv) | eq_eff;
     let mut ph = *mv | !(xh | *pv);
     let mut mh = *pv & xh;
     let out = (ph, mh);
-    ph = (ph << 1) | ph_in;
-    mh = (mh << 1) | mh_in;
+    ph = (ph << 1) | plus_in;
+    mh = (mh << 1) | minus_in;
     *pv = mh | !(xv | ph);
     *mv = ph & xv;
     out
@@ -283,21 +282,22 @@ fn myers_single_u8(pat: &[u8], txt: &[u8]) -> usize {
 
 fn myers_u8_polled(
     cx: &mut Leaf<'_>,
-    (p_val, p_off, p_len): (Value, usize, usize),
-    (t_val, t_off, t_len): (Value, usize, usize),
+    off: usize,
+    (pattern, pattern_len): (Value, usize),
+    (text, text_len): (Value, usize),
 ) -> std::result::Result<usize, Fault> {
-    if p_len <= 64 {
+    if pattern_len <= 64 {
         let mut peq = [0u64; 256];
-        for (i, &c) in borrowed_str(cx, p_val)?.bytes[p_off..p_off + p_len].iter().enumerate() {
+        for (i, &c) in borrowed_str(cx, pattern)?.bytes[off..off + pattern_len].iter().enumerate() {
             peq[usize::from(c)] |= 1u64 << i;
         }
-        let (mut pv, mut mv, mut score) = (!0u64, 0u64, p_len);
-        let last_bit = 1u64 << (p_len - 1);
+        let (mut pv, mut mv, mut score) = (!0u64, 0u64, pattern_len);
+        let last_bit = 1u64 << (pattern_len - 1);
         let mut at = 0;
-        while at < t_len {
+        while at < text_len {
             if at > 0 { cx.native_poll()?; }
-            let end = (at + POLL_WORD_OPS).min(t_len);
-            for &c in &borrowed_str(cx, t_val)?.bytes[t_off + at..t_off + end] {
+            let end = (at + POLL_WORD_OPS).min(text_len);
+            for &c in &borrowed_str(cx, text)?.bytes[off + at..off + end] {
                 let (ph, mh) = myers_word(peq[usize::from(c)], &mut pv, &mut mv, 1, 0);
                 score += usize::from(ph & last_bit != 0);
                 score -= usize::from(mh & last_bit != 0);
@@ -306,7 +306,7 @@ fn myers_u8_polled(
         }
         return Ok(score);
     }
-    myers_multi_u8(cx, (p_val, p_off, p_len), (t_val, t_off, t_len))
+    myers_multi_u8(cx, off, (pattern, pattern_len), (text, text_len))
 }
 
 fn build_peq_u8_stripe(pat: &[u8], words: usize, peq: &mut [u64]) {
@@ -316,14 +316,18 @@ fn build_peq_u8_stripe(pat: &[u8], words: usize, peq: &mut [u64]) {
     }
 }
 
-fn alloc_carry_vecs(t_len: usize) -> std::result::Result<(Vec<u64>, Vec<u64>), Fault> {
-    let n = t_len.div_ceil(64);
+fn alloc_carry_vecs(cx: &mut Leaf<'_>, text_len: usize) -> std::result::Result<(Vec<u64>, Vec<u64>), Fault> {
+    let n = text_len.div_ceil(64);
     let mut plus_carry = Vec::new();
     let mut minus_carry = Vec::new();
     plus_carry.try_reserve_exact(n).map_err(|_| Fault::Error("Memory exhausted".into()))?;
     minus_carry.try_reserve_exact(n).map_err(|_| Fault::Error("Memory exhausted".into()))?;
-    plus_carry.resize(n, !0u64);
-    minus_carry.resize(n, 0u64);
+    for start in (0..n).step_by(POLL_WORD_OPS) {
+        if start > 0 { cx.native_poll()?; }
+        let end = (start + POLL_WORD_OPS).min(n);
+        plus_carry.resize(end, !0u64);
+        minus_carry.resize(end, 0u64);
+    }
     Ok((plus_carry, minus_carry))
 }
 
@@ -337,37 +341,38 @@ struct StripeCfg {
 
 fn myers_multi_u8(
     cx: &mut Leaf<'_>,
-    (p_val, p_off, p_len): (Value, usize, usize),
-    (t_val, t_off, t_len): (Value, usize, usize),
+    off: usize,
+    (pattern, pattern_len): (Value, usize),
+    (text, text_len): (Value, usize),
 ) -> std::result::Result<usize, Fault> {
-    let striped = p_len > STRIPE_WORDS * 64;
-    let (mut plus_carry, mut minus_carry) = if striped { alloc_carry_vecs(t_len)? } else { (Vec::new(), Vec::new()) };
+    let striped = pattern_len > STRIPE_WORDS * 64;
+    let (mut plus_carry, mut minus_carry) = if striped { alloc_carry_vecs(cx, text_len)? } else { (Vec::new(), Vec::new()) };
     let mut peq = Vec::new();
-    let cap = 256 * p_len.div_ceil(64).min(STRIPE_WORDS);
+    let cap = 256 * pattern_len.div_ceil(64).min(STRIPE_WORDS);
     peq.try_reserve_exact(cap).map_err(|_| Fault::Error("Memory exhausted".into()))?;
     peq.resize(cap, 0u64);
-    let mut score = p_len;
+    let mut score = pattern_len;
     let mut stripe_start = 0;
-    while stripe_start < p_len {
-        let stripe_len = (p_len - stripe_start).min(STRIPE_WORDS * 64);
+    while stripe_start < pattern_len {
+        let stripe_len = (pattern_len - stripe_start).min(STRIPE_WORDS * 64);
         let words = stripe_len.div_ceil(64);
-        let is_last = stripe_start + stripe_len == p_len;
+        let is_last = stripe_start + stripe_len == pattern_len;
         let last_bit = 1u64 << ((stripe_len - 1) & 63);
         let peq_slice = &mut peq[..256 * words];
         {
-            let p_bytes = &borrowed_str(cx, p_val)?.bytes[p_off + stripe_start..p_off + stripe_start + stripe_len];
-            build_peq_u8_stripe(p_bytes, words, peq_slice);
+            let pattern_bytes = &borrowed_str(cx, pattern)?.bytes[off + stripe_start..off + stripe_start + stripe_len];
+            build_peq_u8_stripe(pattern_bytes, words, peq_slice);
         }
         let (mut pv, mut mv) = ([!0u64; STRIPE_WORDS], [0u64; STRIPE_WORDS]);
         let chunk = (POLL_WORD_OPS / words).max(1);
         let mut at = 0;
-        while at < t_len {
+        while at < text_len {
             if at > 0 || stripe_start > 0 { cx.native_poll()?; }
-            let end = (at + chunk).min(t_len);
-            let t_bytes = &borrowed_str(cx, t_val)?.bytes[t_off + at..t_off + end];
+            let end = (at + chunk).min(text_len);
+            let text_bytes = &borrowed_str(cx, text)?.bytes[off + at..off + end];
             let cfg = StripeCfg { base_j: at, words, is_last, last_bit };
             step_stripe_u8(
-                t_bytes, cfg, peq_slice, (&mut pv, &mut mv),
+                text_bytes, cfg, peq_slice, (&mut pv, &mut mv),
                 striped.then_some((&mut plus_carry, &mut minus_carry)),
                 &mut score,
             );
@@ -379,37 +384,37 @@ fn myers_multi_u8(
 }
 
 fn step_stripe_u8(
-    t_bytes: &[u8],
+    text_bytes: &[u8],
     cfg: StripeCfg,
     peq: &[u64],
     (pv, mv): (&mut [u64; STRIPE_WORDS], &mut [u64; STRIPE_WORDS]),
     mut carries: Option<(&mut [u64], &mut [u64])>,
     score: &mut usize,
 ) {
-    for (k, &c) in t_bytes.iter().enumerate() {
+    for (k, &c) in text_bytes.iter().enumerate() {
         let j = cfg.base_j + k;
-        let (mut ph_in, mut mh_in) = match &carries {
-            Some((cph, cmh)) => {
+        let (mut plus_in, mut minus_in) = match &carries {
+            Some((plus, minus)) => {
                 let mask = 1u64 << (j & 63);
-                (u64::from(cph[j >> 6] & mask != 0), u64::from(cmh[j >> 6] & mask != 0))
+                (u64::from(plus[j >> 6] & mask != 0), u64::from(minus[j >> 6] & mask != 0))
             }
             None => (1, 0),
         };
         let row = &peq[usize::from(c) * cfg.words..][..cfg.words];
         let mut last_out = (0u64, 0u64);
         for b in 0..cfg.words {
-            let (ph, mh) = myers_word(row[b], &mut pv[b], &mut mv[b], ph_in, mh_in);
-            ph_in = ph >> 63;
-            mh_in = mh >> 63;
+            let (ph, mh) = myers_word(row[b], &mut pv[b], &mut mv[b], plus_in, minus_in);
+            plus_in = ph >> 63;
+            minus_in = mh >> 63;
             last_out = (ph, mh);
         }
         if cfg.is_last {
             *score += usize::from(last_out.0 & cfg.last_bit != 0);
             *score -= usize::from(last_out.1 & cfg.last_bit != 0);
-        } else if let Some((cph, cmh)) = &mut carries {
+        } else if let Some((plus, minus)) = &mut carries {
             let (wi, mask) = (j >> 6, 1u64 << (j & 63));
-            if ph_in != 0 { cph[wi] |= mask; } else { cph[wi] &= !mask; }
-            if mh_in != 0 { cmh[wi] |= mask; } else { cmh[wi] &= !mask; }
+            if plus_in != 0 { plus[wi] |= mask; } else { plus[wi] &= !mask; }
+            if minus_in != 0 { minus[wi] |= mask; } else { minus[wi] &= !mask; }
         }
     }
 }
@@ -493,7 +498,7 @@ impl PeqU32Stripe {
 
 fn myers_multi_u32(cx: &mut Leaf<'_>, pat: &[u32], txt: &[u32]) -> std::result::Result<usize, Fault> {
     let striped = pat.len() > STRIPE_WORDS * 64;
-    let (mut plus_carry, mut minus_carry) = if striped { alloc_carry_vecs(txt.len())? } else { (Vec::new(), Vec::new()) };
+    let (mut plus_carry, mut minus_carry) = if striped { alloc_carry_vecs(cx, txt.len())? } else { (Vec::new(), Vec::new()) };
     let mut score = pat.len();
     let mut stripe_start = 0;
     while stripe_start < pat.len() {
@@ -528,28 +533,28 @@ fn step_stripe_u32(
 ) {
     for (k, &c) in txt.iter().enumerate() {
         let j = cfg.base_j + k;
-        let (mut ph_in, mut mh_in) = match &carries {
-            Some((cph, cmh)) => {
+        let (mut plus_in, mut minus_in) = match &carries {
+            Some((plus, minus)) => {
                 let mask = 1u64 << (j & 63);
-                (u64::from(cph[j >> 6] & mask != 0), u64::from(cmh[j >> 6] & mask != 0))
+                (u64::from(plus[j >> 6] & mask != 0), u64::from(minus[j >> 6] & mask != 0))
             }
             None => (1, 0),
         };
         let row = peq.get(c);
         let mut last_out = (0u64, 0u64);
         for b in 0..cfg.words {
-            let (ph, mh) = myers_word(row[b], &mut pv[b], &mut mv[b], ph_in, mh_in);
-            ph_in = ph >> 63;
-            mh_in = mh >> 63;
+            let (ph, mh) = myers_word(row[b], &mut pv[b], &mut mv[b], plus_in, minus_in);
+            plus_in = ph >> 63;
+            minus_in = mh >> 63;
             last_out = (ph, mh);
         }
         if cfg.is_last {
             *score += usize::from(last_out.0 & cfg.last_bit != 0);
             *score -= usize::from(last_out.1 & cfg.last_bit != 0);
-        } else if let Some((cph, cmh)) = &mut carries {
+        } else if let Some((plus, minus)) = &mut carries {
             let (wi, mask) = (j >> 6, 1u64 << (j & 63));
-            if ph_in != 0 { cph[wi] |= mask; } else { cph[wi] &= !mask; }
-            if mh_in != 0 { cmh[wi] |= mask; } else { cmh[wi] &= !mask; }
+            if plus_in != 0 { plus[wi] |= mask; } else { plus[wi] &= !mask; }
+            if minus_in != 0 { minus[wi] |= mask; } else { minus[wi] &= !mask; }
         }
     }
 }
@@ -557,6 +562,7 @@ fn step_stripe_u32(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Vm;
 
     fn naive_distance<T: PartialEq>(a: &[T], b: &[T]) -> usize {
         let mut col: Vec<usize> = (0..=a.len()).collect();
@@ -583,7 +589,7 @@ mod tests {
         let (pat, txt) = if l1 <= l2 { (&a[off..off + l1], &b[off..off + l2]) } else { (&b[off..off + l2], &a[off..off + l1]) };
         if pat.len() <= 64 { return myers_single_u8(pat, txt); }
         let striped = pat.len() > STRIPE_WORDS * 64;
-        let (mut cph, mut cmh) = if striped {
+        let (mut plus, mut minus) = if striped {
             (vec![!0u64; txt.len().div_ceil(64)], vec![0u64; txt.len().div_ceil(64)])
         } else {
             (Vec::new(), Vec::new())
@@ -600,7 +606,7 @@ mod tests {
             let cfg = StripeCfg { base_j: 0, words, is_last: s + slen == pat.len(), last_bit: 1u64 << ((slen - 1) & 63) };
             step_stripe_u8(
                 txt, cfg, peq_slice, (&mut pv, &mut mv),
-                striped.then_some((&mut cph, &mut cmh)),
+                striped.then_some((&mut plus, &mut minus)),
                 &mut score,
             );
             s += slen;
@@ -617,7 +623,7 @@ mod tests {
         let (pat, txt) = if l1 <= l2 { (&a[off..off + l1], &b[off..off + l2]) } else { (&b[off..off + l2], &a[off..off + l1]) };
         if pat.len() <= 64 { return myers_single_u32(pat, txt); }
         let striped = pat.len() > STRIPE_WORDS * 64;
-        let (mut cph, mut cmh) = if striped {
+        let (mut plus, mut minus) = if striped {
             (vec![!0u64; txt.len().div_ceil(64)], vec![0u64; txt.len().div_ceil(64)])
         } else {
             (Vec::new(), Vec::new())
@@ -632,7 +638,7 @@ mod tests {
             let cfg = StripeCfg { base_j: 0, words, is_last: s + slen == pat.len(), last_bit: 1u64 << ((slen - 1) & 63) };
             step_stripe_u32(
                 txt, cfg, &peq, (&mut pv, &mut mv),
-                striped.then_some((&mut cph, &mut cmh)),
+                striped.then_some((&mut plus, &mut minus)),
                 &mut score,
             );
             s += slen;
@@ -693,6 +699,22 @@ mod tests {
                      (string-distance \"αβγδε\" \"αβΧδε\" t)))",
         ).unwrap();
         assert_eq!(vm.display(got).unwrap(), "(0 1 2 2 1 0 3 1 1)");
+    }
+
+    #[test]
+    fn string_distance_prefix_poll_reaches_quit_inside_the_leaf() {
+        let mut vm = Vm::new();
+        let quit = vm.intern("quit");
+        let signal = std::sync::Arc::new(crate::QuitSignal::new());
+        vm.share_quit_signal(signal.clone());
+        vm.enter_busy();
+        let mut cx = Leaf::new(&mut vm);
+        let prefix = "a".repeat(POLL_PREPROCESS + 1);
+        let left = cx.string(&prefix);
+        let right = cx.string(&prefix);
+        assert!(signal.interrupt());
+        let result = string_distance(&mut cx, left, right, Value::NIL);
+        assert!(matches!(result, Err(Fault::Signal(condition, _)) if condition == quit));
     }
 
     #[test]

@@ -152,15 +152,14 @@ pub(super) fn analyze(
     }
     let keys = query_keys(grammar, program, &parents);
     let own;
-    let tables: &Tables = match shared {
-        Some(shared) => shared.0.get_or_insert_with(|| {
+    let tables: &Tables = if let Some(shared) = shared {
+        shared.0.get_or_insert_with(|| {
             scan(grammar, Registry { graphs: Graphs::new(), every: true })
-        }),
-        None => {
-            let graphs = keys.iter().map(|&symbol| (symbol, ProductionGraph::default()));
-            own = scan(grammar, Registry { graphs: graphs.collect(), every: false });
-            &own
-        }
+        })
+    } else {
+        let graphs = keys.iter().map(|&symbol| (symbol, ProductionGraph::default()));
+        own = scan(grammar, Registry { graphs: graphs.collect(), every: false });
+        &own
     };
     let graphs = tables.restricted(&keys);
     let mut analysis = Analysis::new(&tables.transitions);

@@ -7,12 +7,13 @@ mod gnu_lisp;
 #[path = "support/gnu_batch.rs"]
 mod gnu_batch;
 use gnu_lisp::gnu_lisp;
+include!("support/eval.rs");
 
 fn printed(source: &str) -> String {
     let source = source.to_owned();
     std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
         let mut vm = gnu_lisp(&[]);
-        vm.eval_source(&format!("(prin1-to-string {source})")).and_then(romacs_vm::Local::display)
+        eval_display(&mut vm, &format!("(prin1-to-string {source})"))
             .map_or_else(|e| format!("error: {e}"), |s| serde_json::from_str::<String>(&s).unwrap_or(s))
     }).unwrap().join().unwrap()
 }
@@ -22,12 +23,12 @@ const CASES: &[&str] = &[
     r#"(let (m o b) (with-temp-buffer (insert "hello world") (setq b (current-buffer) m (copy-marker 3) o (make-overlay 2 5)))
          (list (buffer-live-p b) (buffer-name b) (marker-buffer m) (marker-position m) (overlay-buffer o) (overlay-start o)))"#,
     // Locals, and the buffer gone from the list.
-    r#"(let (b) (with-temp-buffer (setq b (current-buffer)) (setq-local fill-column 3) (setq-local kp-local 1))
-         (list (buffer-live-p b) (memq b (buffer-list)) (eq (current-buffer) (window-buffer))))"#,
+    r"(let (b) (with-temp-buffer (setq b (current-buffer)) (setq-local fill-column 3) (setq-local kp-local 1))
+         (list (buffer-live-p b) (memq b (buffer-list)) (eq (current-buffer) (window-buffer))))",
     // A nested scope, then the outer one.
-    r#"(let (outer inner seen) (with-temp-buffer (setq outer (current-buffer)) (with-temp-buffer (setq inner (current-buffer)))
+    r"(let (outer inner seen) (with-temp-buffer (setq outer (current-buffer)) (with-temp-buffer (setq inner (current-buffer)))
          (setq seen (list (eq (current-buffer) outer) (buffer-live-p inner))))
-         (append seen (list (buffer-live-p outer) (eq (current-buffer) (window-buffer)))))"#,
+         (append seen (list (buffer-live-p outer) (eq (current-buffer) (window-buffer)))))",
     // A body that leaves another buffer current: the kill is of a buffer not current.
     r#"(let ((start (current-buffer)) b) (with-temp-buffer (setq b (current-buffer)) (set-buffer (get-buffer-create "kp-other")))
          (list (eq (current-buffer) start) (buffer-live-p b) (buffer-live-p (get-buffer "kp-other"))))"#,
@@ -46,7 +47,7 @@ fn plain_kill_leaves_the_state_gnu_leaves() {
 
 /// Killing the current temporary buffer in a session where one buffer is
 /// shown and another buried: the plain kill makes current the buffer the
-/// full path makes current (`other-buffer''s choice) past a shown buffer,
+/// full path makes current (`other-buffer`'s choice) past a shown buffer,
 /// twice. The full path is forced by advice on `replace-buffer-in-windows`.
 #[test]
 fn plain_kill_makes_current_what_the_full_path_does() {
@@ -76,7 +77,6 @@ fn plain_kill_makes_current_what_the_full_path_does() {
 #[test]
 fn plain_kill_waits_for_the_windows() {
     let mut vm = romacs_vm::Vm::new();
-    let printed = vm.eval_source(r#"(prin1-to-string (let ((b (get-buffer-create " *Minibuf-0*" t))) (kill-buffer b) (list (buffer-live-p b) (eq b (window-buffer (minibuffer-window))))))"#)
-        .and_then(romacs_vm::Local::display).unwrap();
+    let printed = eval_display(&mut vm, r#"(prin1-to-string (let ((b (get-buffer-create " *Minibuf-0*" t))) (kill-buffer b) (list (buffer-live-p b) (eq b (window-buffer (minibuffer-window))))))"#).unwrap();
     assert_eq!(printed, r#""(t t)""#);
 }

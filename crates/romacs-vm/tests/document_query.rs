@@ -9,6 +9,8 @@ use romacs_vm::{DocumentHost, DocumentHostError, Vm};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
+include!("support/eval_ok.rs");
+use self::eval as text;
 
 /// Questions on `gate:NAME` wait until NAME is released or the question
 /// is given up; `fail` fails; any other answers at once.
@@ -96,9 +98,9 @@ fn vm_signalled() -> (Vm, Arc<romacs_vm::QuitSignal>) {
     (vm, signal)
 }
 
-/// On another thread, once the engine has question NAME: AT_START, then,
+/// On another thread, once the engine has question NAME: `AT_START`, then,
 /// should the wait never end, NAME released after a while, so a wait that
-/// misses AT_START answers instead of hanging the test.
+/// misses `AT_START` answers instead of hanging the test.
 fn meanwhile(name: &'static str, at_start: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         host().until("the question", |s| s.started.contains(name));
@@ -107,10 +109,6 @@ fn meanwhile(name: &'static str, at_start: impl FnOnce() + Send + 'static) -> st
         let (_seen, waited) = host().changed.wait_timeout_while(seen, Duration::from_secs(3), |s| !s.cancelled.contains(name)).unwrap();
         if waited.timed_out() { host().release(name); }
     })
-}
-
-fn text(vm: &mut Vm, form: &str) -> String {
-    vm.eval_source(form).and_then(romacs_vm::Local::display).unwrap()
 }
 
 /// The host's side of a parked turn's wait: its descriptor polled, with
@@ -180,8 +178,7 @@ fn a_closing_session_ends_a_wait_made_in_place() {
     let _serial = serial();
     let (mut vm, signal) = vm_signalled();
     let closer = meanwhile("closed", move || signal.close_terminal());
-    let ended = vm.eval_source(r#"(condition-case nil (romacs-document-query "gate:closed" nil '(info)) (quit 'quit))"#)
-        .and_then(romacs_vm::Local::display);
+    let ended = eval_display(&mut vm, r#"(condition-case nil (romacs-document-query "gate:closed" nil '(info)) (quit 'quit))"#);
     closer.join().unwrap();
     assert!(ended.as_deref().map_or(true, |v| v == "quit"), "the wait ended without its answer: {ended:?}");
     assert!(host().state.lock().unwrap().cancelled.contains("closed"), "the question was given up");
@@ -270,7 +267,6 @@ fn outside_a_turn_the_wait_is_made_in_place() {
     let _serial = serial();
     let mut vm = vm();
     assert_eq!(text(&mut vm, r#"(romacs-document-query "plain" nil '(info))"#), "(:pages 7 :title \"plain\")");
-    let refused = vm.eval_source(r#"(condition-case err (romacs-document-query "plain" nil '(bogus)) (error 'refused))"#)
-        .and_then(romacs_vm::Local::display).unwrap();
+    let refused = eval_display(&mut vm, r#"(condition-case err (romacs-document-query "plain" nil '(bogus)) (error 'refused))"#).unwrap();
     assert_eq!(refused, "refused", "a malformed query is refused before any question");
 }

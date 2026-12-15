@@ -98,7 +98,7 @@ impl Vm {
     fn passthrough_blocked_by_properties(&mut self, buffer: Value) -> Result<bool, String> {
         let point = match self.object(buffer)? {
             Object::Buffer(text) if text.accessible() == (ByteOffset(0)..ByteOffset(text.len_bytes())) => {
-                text.char_of_byte(text.point)?.0 as i64 + 1
+                text.char_of_byte(text.point)?.position()
             }
             _ => return Ok(true),
         };

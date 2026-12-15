@@ -1,6 +1,6 @@
 //! The *Romacs* landing as a scene: the mark as a lit, turning object (a
-//! `shader` node, landing_mark.wgsl, reading the mark's distance field from
-//! landing_field.wgsl) and the wordmark as six vector paths under it, over
+//! `shader` node, `landing_mark.wgsl`, reading the mark's distance field from
+//! `landing_field.wgsl`) and the wordmark as six vector paths under it, over
 //! nothing: the placement is transparent where neither draws, so the page's
 //! own background shows through at the frame's opacity.  Every motion is a property motion the host
 //! samples: the mark's assembly, its turn and its light cycle are uniforms
@@ -11,6 +11,7 @@
 //! and where a view puts them come from romacs-logo, so this rendition and
 //! the braille one sit in the same places.
 
+use romacs_display_protocol::px;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -47,13 +48,13 @@ pub(super) fn surface_values(scene: &romacs_scene::scene::Scene) -> SurfaceValue
         Some(Value::Num(v)) => v,
         _ => 0.0,
     };
-    std::array::from_fn(|i| [value(i as u8), if i == 7 { value(8) } else { 0.0 }, 0.0, 0.0])
+    [0, 1, 2, 3, 4, 5, 6, 7].map(|i| [value(i), if i == 7 { value(8) } else { 0.0 }, 0.0, 0.0])
 }
 
 fn mark_uniforms(g: &Geometry, colours: LogoColours) -> Vec<f32> {
     vec![
         YAW.0, PITCH.0, 0.0, 0.0,
-        g.dot.width as f32, g.dot.height as f32, g.margin as f32,
+        px::narrow(g.dot.width), px::narrow(g.dot.height), px::narrow(g.margin),
         packed(key_light(colours.mark)), ribbon(colours),
     ]
 }
@@ -76,7 +77,7 @@ const MARGIN: f64 = 0.17;
 const MIN_MARK: f64 = 48.0;
 
 /// The distance field's surface size in logical pixels: its height.
-const FIELD_HEIGHT: f64 = 640.0;
+const FIELD_HEIGHT: u32 = 640;
 
 /// Where the landing draws in a block of text cells, in logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,6 +92,12 @@ pub(crate) struct Geometry {
     pub word: Rect,
     /// The braille dot pitch: half a cell wide, a quarter high.
     pub dot: Size,
+}
+
+impl Geometry {
+    pub(super) fn mark_size(&self) -> (u32, u32) {
+        (px::extent64(self.mark.width().round()), px::extent64(self.mark.height().round()))
+    }
 }
 
 /// The landing in a VIEW whose cells are CELL logical pixels, or `None`
@@ -108,7 +115,9 @@ pub(crate) fn geometry(view: romacs_logo::View, cell: Size, ribbons: bool) -> Op
         return None;
     }
     let margin = (mark.height() * MARGIN).round();
-    let block = Rect::new(0.0, 0.0, view.cols as f64 * cell.width, view.rows as f64 * cell.height);
+    let cols = f64::from(u16::try_from(view.cols).ok()?);
+    let rows = f64::from(u16::try_from(view.rows).ok()?);
+    let block = Rect::new(0.0, 0.0, cols * cell.width, rows * cell.height);
     let sides = if ribbons {
         (0.5 * (block.width() - mark.width())).min(mark.height() * 1.1).max(margin)
     } else {
@@ -135,10 +144,10 @@ pub(crate) fn geometry(view: romacs_logo::View, cell: Size, ribbons: bool) -> Op
 pub(crate) fn scene(g: &Geometry, colours: LogoColours, policy: Policy) -> Diff {
     let at = |spec: NodeSpec, r: Rect| {
         spec.with(|c| {
-            c.transform.x = r.x0 as f32;
-            c.transform.y = r.y0 as f32;
-            c.width = Dim::Px(r.width() as f32);
-            c.height = Dim::Px(r.height() as f32);
+            c.transform.x = px::narrow(r.x0);
+            c.transform.y = px::narrow(r.y0);
+            c.width = Dim::Px(px::narrow(r.width()));
+            c.height = Dim::Px(px::narrow(r.height()));
         })
     };
     let mark = at(
@@ -172,18 +181,18 @@ pub(crate) fn scene(g: &Geometry, colours: LogoColours, policy: Policy) -> Diff 
         let rise = tween(1870 + 145 * u64::from(i), Some(UnitBezier::new(0.96, 0.0, 0.66, 0.0)), TransitionEasing::CubicBezier);
         ops.push(Op::Insert { parent: NodeId::ROOT, index: i + 1, node });
         ops.push(set(id, Prop::Opacity, 1.0, rise, Repeat::Once));
-        ops.push(set(id, Prop::Y, g.word.y0 as f32, rise, Repeat::Once));
+        ops.push(set(id, Prop::Y, px::narrow(g.word.y0), rise, Repeat::Once));
     }
     Diff { base: Rev(0), ops }
 }
 
-/// The diff that moves the scene SCENE_REV built for other geometry onto
+/// The diff that moves the scene `SCENE_REV` built for other geometry onto
 /// GEOMETRY, motions running on; a running rise of the wordmark ends where
 /// it is.
 pub(crate) fn refit(g: &Geometry, colours: LogoColours, scene_rev: Rev) -> Diff {
     let set = |id, prop, value| Op::Set { id, prop, value: Some(value), animate: None };
-    let px = |v: f64| Value::Dim(Dim::Px(v as f32));
-    let num = |v: f64| Value::Num(v as f32);
+    let px = |v: f64| Value::Dim(Dim::Px(px::narrow(v)));
+    let num = |v: f64| Value::Num(px::narrow(v));
     let mut ops = vec![
         set(MARK, Prop::X, num(g.mark.x0)),
         set(MARK, Prop::Y, num(g.mark.y0)),
@@ -220,7 +229,7 @@ pub(crate) fn recolour(colours: LogoColours, scene_rev: Rev) -> Diff {
 /// The distance field's surface size in logical pixels.
 pub(crate) fn field_size() -> (u32, u32) {
     let (half, _) = halves();
-    (((FIELD_HEIGHT * half.0 / half.1).round()) as u32, FIELD_HEIGHT as u32)
+    (px::extent64((f64::from(FIELD_HEIGHT) * half.0 / half.1).round()), FIELD_HEIGHT)
 }
 
 fn tween(ms: u64, bezier: Option<UnitBezier>, easing: TransitionEasing) -> MotionSpec {
@@ -246,9 +255,10 @@ pub(crate) fn key_light(mark: [u8; 3]) -> [f32; 3] {
 const KEY_TINT: f32 = 0.43;
 
 /// RGB, each from 0 to 1, as one uniform: 8 bits a channel, 0xRRGGBB, which
-/// an f32 holds exactly (landing_mark.wgsl key_light unpacks it).
+/// an f32 holds exactly (`landing_mark.wgsl` `key_light` unpacks it).
 pub(crate) fn packed(rgb: [f32; 3]) -> f32 {
-    rgb.iter().fold(0u32, |n, c| (n << 8) | (c.clamp(0.0, 1.0) * 255.0).round() as u32) as f32
+    let [r, g, b] = rgb.map(romacs_display_protocol::Color::channel);
+    f32::from(u16::from_be_bytes([r, g])) * 256.0 + f32::from(b)
 }
 
 /// The wordmark's outlines scaled into a box of SIZE, from its top left.
@@ -317,7 +327,7 @@ fn vec2(name: &str, (x, y): (f64, f64)) -> String {
     format!("const {name}: vec2<f32> = vec2<f32>({x:.5}, {y:.5});\n")
 }
 
-/// The distance field's WGSL: landing_field.wgsl after the mark's segments.
+/// The distance field's WGSL: `landing_field.wgsl` after the mark's segments.
 pub(crate) fn field_wgsl() -> &'static str {
     static SOURCE: OnceLock<String> = OnceLock::new();
     SOURCE.get_or_init(|| {
@@ -339,7 +349,7 @@ pub(crate) fn field_wgsl() -> &'static str {
     })
 }
 
-/// The lit mark's WGSL: landing_mark.wgsl after the extents it shares with
+/// The lit mark's WGSL: `landing_mark.wgsl` after the extents it shares with
 /// the field.
 pub(crate) fn mark_wgsl() -> &'static str {
     static SOURCE: OnceLock<String> = OnceLock::new();

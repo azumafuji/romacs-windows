@@ -41,9 +41,9 @@ impl Leaf<'_> {
         Ok(found.map(|r| match r { Replacement::Image(spec, text_area, _) => Replacement::Image(spec, text_area, slice), r => r }))
     }
 
-    /// handle_single_display_spec. A nested string's spec matters only
-    /// for `min-width', which GNU applies before it stops there; FORM in
-    /// `(when FORM ...)' cannot change what a nested string shows.
+    /// `handle_single_display_spec`. A nested string's spec matters only
+    /// for `min-width`, which GNU applies before it stops there; FORM in
+    /// `(when FORM ...)` cannot change what a nested string shows.
     fn single_display_spec(&mut self, s: &Syms, spec: Value, eval: bool, nested: bool) -> R<Option<Replacement>> {
         let mut spec = spec;
         if let Some((head, rest)) = self.pair(spec) && head == s.when {
@@ -85,13 +85,13 @@ impl Leaf<'_> {
             else if self.pair(value).is_some_and(|(h, _)| h == s.space) { Some(Replacement::Space(value, text_area)) }
             // valid_image_p, on a window-system frame only: elsewhere the text shows.
             // A live native surface (a model) shows as an image does.
-            else if self.vm.window_system_open()
+            else if self.vm.ui.window_system_open()
                 && match self.pair(value) {
                     Some((h, _)) if h == s.image => self.image_spec(value)?.is_some(),
                     Some((h, _)) if h == s.surface => self.surface_glyph(value).is_some(),
                     _ => false,
                 } { Some(Replacement::Image(value, text_area, Value::NIL)) }
-            else if self.vm.window_system_open() && self.pair(value).is_some_and(|(h, _)| h == s.tree) { Some(Replacement::Tree(value, text_area)) }
+            else if self.vm.ui.window_system_open() && self.pair(value).is_some_and(|(h, _)| h == s.tree) { Some(Replacement::Tree(value, text_area)) }
             else { None })
     }
 }

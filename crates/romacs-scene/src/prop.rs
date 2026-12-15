@@ -121,28 +121,51 @@ pub enum PropError {
     OutOfRange,
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "numeric properties use f32, exact for every valid z index and mesh handle"
+)]
+fn integer(value: i64) -> Value {
+    Value::Num(value as f32)
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "check requires whole numbers in the range -1000000 to 16777216 for these properties"
+)]
+fn checked_integer<T: TryFrom<i32>>(value: f32) -> Result<T, PropError> {
+    T::try_from(value as i32).map_err(|_| PropError::OutOfRange)
+}
+
 /// The value of `prop` on `node`, or `None` when its kind has no such property.
 #[must_use]
 pub fn get(node: &Node, prop: Prop) -> Option<Value> {
     let c = &node.common;
     let t = &c.transform;
     let num = |v: f32| Some(Value::Num(v));
-    match (prop, &node.kind) {
-        (Prop::X, _) => num(t.x),
-        (Prop::Y, _) => num(t.y),
-        (Prop::Rotate, _) => num(t.rotate),
-        (Prop::ScaleX, _) => num(t.scale_x),
-        (Prop::ScaleY, _) => num(t.scale_y),
-        (Prop::OriginX, _) => num(t.origin_x),
-        (Prop::OriginY, _) => num(t.origin_y),
-        (Prop::Opacity, _) => num(c.opacity),
-        (Prop::Z, _) => num(c.z as f32),
-        (Prop::Visible, _) => Some(Value::Bool(c.visible)),
-        (Prop::Clip, _) => Some(Value::Bool(c.clip)),
-        (Prop::Width, _) => Some(Value::Dim(c.width)),
-        (Prop::Height, _) => Some(Value::Dim(c.height)),
-        (Prop::Grow, _) => num(c.grow),
-        (Prop::Anchor, _) => Some(Value::Anchor(c.anchor)),
+    match prop {
+        Prop::X => num(t.x),
+        Prop::Y => num(t.y),
+        Prop::Rotate => num(t.rotate),
+        Prop::ScaleX => num(t.scale_x),
+        Prop::ScaleY => num(t.scale_y),
+        Prop::OriginX => num(t.origin_x),
+        Prop::OriginY => num(t.origin_y),
+        Prop::Opacity => num(c.opacity),
+        Prop::Z => Some(integer(i64::from(c.z))),
+        Prop::Visible => Some(Value::Bool(c.visible)),
+        Prop::Clip => Some(Value::Bool(c.clip)),
+        Prop::Width => Some(Value::Dim(c.width)),
+        Prop::Height => Some(Value::Dim(c.height)),
+        Prop::Grow => num(c.grow),
+        Prop::Anchor => Some(Value::Anchor(c.anchor)),
+        _ => get_kind(&node.kind, prop),
+    }
+}
+
+fn get_kind(kind: &Kind, prop: Prop) -> Option<Value> {
+    let num = |v: f32| Some(Value::Num(v));
+    match (prop, kind) {
         (Prop::Flex, Kind::Group { flex, .. }) => Some(Value::Flex(*flex)),
         (Prop::Target, Kind::Group { target, .. }) => Some(Value::Bool(*target)),
         (Prop::Radius, Kind::Rect(r)) => num(r.radius),
@@ -174,7 +197,7 @@ pub fn get(node: &Node, prop: Prop) -> Option<Value> {
         }
         (Prop::Fps, Kind::Shader(s)) => num(f32::from(s.fps)),
         (Prop::Channels, Kind::Shader(s)) => Some(Value::Channels(s.channels.as_slice().into())),
-        (Prop::Mesh, Kind::Model(m)) => num(m.mesh as f32),
+        (Prop::Mesh, Kind::Model(m)) => Some(integer(i64::from(m.mesh))),
         (Prop::CameraYaw, Kind::Model(m)) => num(m.camera.yaw),
         (Prop::CameraPitch, Kind::Model(m)) => num(m.camera.pitch),
         (Prop::CameraDistance, Kind::Model(m)) => num(m.camera.distance),
@@ -183,6 +206,9 @@ pub fn get(node: &Node, prop: Prop) -> Option<Value> {
 }
 
 /// Set `prop` on `node` to `value`, checking kind, type and range.
+///
+/// # Errors
+/// Returns [`PropError`] for an unsupported property, wrong type or out-of-range value.
 pub fn set(node: &mut Node, prop: Prop, value: Value) -> Result<(), PropError> {
     if get(node, prop).is_none() {
         return Err(PropError::NotOnKind);
@@ -190,22 +216,29 @@ pub fn set(node: &mut Node, prop: Prop, value: Value) -> Result<(), PropError> {
     check(prop, &value)?;
     let c = &mut node.common;
     let t = &mut c.transform;
-    match (prop, &mut node.kind, value) {
-        (Prop::X, _, Value::Num(v)) => t.x = v,
-        (Prop::Y, _, Value::Num(v)) => t.y = v,
-        (Prop::Rotate, _, Value::Num(v)) => t.rotate = v,
-        (Prop::ScaleX, _, Value::Num(v)) => t.scale_x = v,
-        (Prop::ScaleY, _, Value::Num(v)) => t.scale_y = v,
-        (Prop::OriginX, _, Value::Num(v)) => t.origin_x = v,
-        (Prop::OriginY, _, Value::Num(v)) => t.origin_y = v,
-        (Prop::Opacity, _, Value::Num(v)) => c.opacity = v,
-        (Prop::Z, _, Value::Num(v)) => c.z = v as i32,
-        (Prop::Visible, _, Value::Bool(v)) => c.visible = v,
-        (Prop::Clip, _, Value::Bool(v)) => c.clip = v,
-        (Prop::Width, _, Value::Dim(v)) => c.width = v,
-        (Prop::Height, _, Value::Dim(v)) => c.height = v,
-        (Prop::Grow, _, Value::Num(v)) => c.grow = v,
-        (Prop::Anchor, _, Value::Anchor(v)) => c.anchor = v,
+    match (prop, value) {
+        (Prop::X, Value::Num(v)) => t.x = v,
+        (Prop::Y, Value::Num(v)) => t.y = v,
+        (Prop::Rotate, Value::Num(v)) => t.rotate = v,
+        (Prop::ScaleX, Value::Num(v)) => t.scale_x = v,
+        (Prop::ScaleY, Value::Num(v)) => t.scale_y = v,
+        (Prop::OriginX, Value::Num(v)) => t.origin_x = v,
+        (Prop::OriginY, Value::Num(v)) => t.origin_y = v,
+        (Prop::Opacity, Value::Num(v)) => c.opacity = v,
+        (Prop::Z, Value::Num(v)) => c.z = checked_integer(v)?,
+        (Prop::Visible, Value::Bool(v)) => c.visible = v,
+        (Prop::Clip, Value::Bool(v)) => c.clip = v,
+        (Prop::Width, Value::Dim(v)) => c.width = v,
+        (Prop::Height, Value::Dim(v)) => c.height = v,
+        (Prop::Grow, Value::Num(v)) => c.grow = v,
+        (Prop::Anchor, Value::Anchor(v)) => c.anchor = v,
+        (_, value) => return set_kind(&mut node.kind, prop, value),
+    }
+    Ok(())
+}
+
+fn set_kind(kind: &mut Kind, prop: Prop, value: Value) -> Result<(), PropError> {
+    match (prop, kind, value) {
         (Prop::Flex, Kind::Group { flex, .. }, Value::Flex(v)) => *flex = v,
         (Prop::Target, Kind::Group { target, .. }, Value::Bool(v)) => *target = v,
         (Prop::Radius, Kind::Rect(r), Value::Num(v)) => r.radius = v,
@@ -233,9 +266,9 @@ pub fn set(node: &mut Node, prop: Prop, value: Value) -> Result<(), PropError> {
         (Prop::ShaderSource, Kind::Shader(s), Value::Str(v)) => s.source = v,
         (Prop::Uniforms, Kind::Shader(s), Value::Floats(v)) => s.uniforms = v.to_vec(),
         (Prop::Uniform(i), Kind::Shader(s), Value::Num(v)) => s.uniforms[usize::from(i)] = v,
-        (Prop::Fps, Kind::Shader(s), Value::Num(v)) => s.fps = v as u16,
+        (Prop::Fps, Kind::Shader(s), Value::Num(v)) => s.fps = checked_integer(v)?,
         (Prop::Channels, Kind::Shader(s), Value::Channels(v)) => s.channels = v.to_vec(),
-        (Prop::Mesh, Kind::Model(m), Value::Num(v)) => m.mesh = v as u32,
+        (Prop::Mesh, Kind::Model(m), Value::Num(v)) => m.mesh = checked_integer(v)?,
         (Prop::CameraYaw, Kind::Model(m), Value::Num(v)) => m.camera.yaw = v,
         (Prop::CameraPitch, Kind::Model(m), Value::Num(v)) => m.camera.pitch = v,
         (Prop::CameraDistance, Kind::Model(m), Value::Num(v)) => m.camera.distance = v,

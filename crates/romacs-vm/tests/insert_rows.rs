@@ -1,10 +1,11 @@
 //! `romacs-insert-rows' against `insert' of the same text with the same
 //! properties: every state a change leaves, seen by the same Lisp.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// `rt-reference' prints rows as `romacs-insert-rows' documents: one string,
 /// whose properties are added to it where they go, as an insertion of it keeps them.
-const LISP: &str = r##"
+const LISP: &str = r#"
 (defalias 'rt-trim (lambda (text i)
   (while (and (> i 0) (let ((c (aref text (1- i))))
                         (or (memq c '(?. ?…)) (and (memq c '(?? ?!)) (> i 1) (memq (aref text (- i 2)) '(?. ?…))))))
@@ -105,9 +106,9 @@ const LISP: &str = r##"
   (list result (buffer-string) (rt-plists) (point) (point-min) (point-max) (buffer-modified-p) deactivate-mark (nreverse rt-log)
         (if (eq buffer-undo-list t) t (mapcar (lambda (e) (cond ((markerp (car-safe e)) (cons 'marker (cdr e))) ((eq (car-safe e) t) 'first) (t e))) buffer-undo-list))
         (mapcar (lambda (p) (list p (next-single-property-change (point-min) p) (previous-single-property-change (point-max) p))) '(face rt-id rt-own rt-kind help-echo)))))
-"##;
+"#;
 
-/// Each setup of a buffer, with point where the rows go; `(rt-go)' inserts
+/// Each setup of a buffer, with point where the rows go; `(rt-go)` inserts
 /// them and gives what the rest observes.
 const SETUPS: &[&str] = &[
     "(rt-go)",
@@ -132,12 +133,12 @@ const SETUPS: &[&str] = &[
     "(progn (set (make-local-variable 'before-change-functions) (list (lambda (b e) (garbage-collect)))) (set (make-local-variable 'after-change-functions) (list (lambda (b e l) (garbage-collect)))) (rt-go))",
 ];
 
-const HELPERS: &str = r##"
+const HELPERS: &str = r"
 (defalias 'rt-display-table (lambda () (put 'display-table 'char-table-extra-slots 18) (make-char-table 'display-table nil)))
 (defalias 'rt-hooks (lambda ()
   (set (make-local-variable 'before-change-functions) (list (lambda (b e) (push (list 'before b e (point) (buffer-size) inhibit-modification-hooks) rt-log))))
   (set (make-local-variable 'after-change-functions) (list (lambda (b e l) (push (list 'after b e l (point) (buffer-substring b e)) rt-log))))))
-"##;
+";
 
 /// A VM with the reference and the ROWS, inserted by FUNCTION in COLUMNS.
 fn session(function: &str, rows: &str, columns: &str) -> Vm {
@@ -156,7 +157,7 @@ fn printed(function: &str, expression: &str) -> String {
 
 /// EXPRESSION's value, printed, where FUNCTION inserts ROWS in COLUMNS.
 fn printed_in(function: &str, rows: &str, columns: &str, expression: &str) -> String {
-    session(function, rows, columns).eval_source(expression).and_then(|v| v.display()).unwrap_or_else(|e| panic!("{expression}: {e}"))
+    eval_display(&mut session(function, rows, columns), expression).unwrap_or_else(|e| panic!("{expression}: {e}"))
 }
 
 /// The SETUPS where the reference and the primitive differ, ROWS in COLUMNS.

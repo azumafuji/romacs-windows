@@ -1,7 +1,7 @@
 //! GNU process.c num-processors, with gnulib nproc's queries.
-use super::*;
+use super::{Fault, Value};
 
-/// gnulib parse_omp_threads: a decimal count, optionally surrounded by
+/// gnulib `parse_omp_threads`: a decimal count, optionally surrounded by
 /// whitespace and followed by a comma-separated rest; 0 or anything else is
 /// no count.
 fn omp_threads(name: &str) -> Option<u64> {
@@ -23,5 +23,5 @@ fn num_processors(cx; optional query: Value) {
         let limit = omp_threads("OMP_THREAD_LIMIT").unwrap_or(u64::MAX);
         omp_threads("OMP_NUM_THREADS").unwrap_or_else(|| crate::host::processors(crate::host::Processors::Current)).min(limit)
     };
-    Value::integer(count as i64).map_err(Fault::Error)
+    Value::integer(count.cast_signed()).map_err(Fault::Error)
 }}

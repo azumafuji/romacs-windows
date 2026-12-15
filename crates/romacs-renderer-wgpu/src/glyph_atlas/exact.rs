@@ -6,6 +6,7 @@
 //! selection, no synthetic family standing in for the face.
 
 use romacs_display_protocol::face::Face;
+use romacs_display_protocol::px;
 use romacs_display_protocol::font::{FontReplay, ResolvedFont, ResolvedFontId, ResolvedGlyph};
 
 use super::exact_shaping::shape_in_exact_face;
@@ -13,7 +14,7 @@ use super::itemize::{Coverage, visual_runs};
 use super::outline::{OutlineRequest, render_outline};
 use super::variations::variation_settings;
 use super::{
-    RasterGlyphImage, RasterizeResult, SubGlyph, WgpuGlyphAtlas, effective_font_size, synthetic_italic,
+    RasterGlyphImage, RasterizeResult, WgpuGlyphAtlas, effective_font_size, synthetic_italic,
 };
 use crate::font_materializer::ExactFace;
 
@@ -100,20 +101,20 @@ impl WgpuGlyphAtlas {
     /// logical pixels; `None` when it has no pixels.
     pub(super) fn placed_sub_glyph(
         &self,
-        image: &RasterGlyphImage,
+        image: RasterGlyphImage,
         glyph: &ResolvedGlyph,
         pen_x: f32,
         enable_subpixel: bool,
-    ) -> Option<SubGlyph> {
+    ) -> Option<RasterizeResult> {
         let (width, height) = (image.width, image.height);
         if width == 0 || height == 0 {
             return None;
         }
         let scale = self.scale_factor;
-        let (pixel_data, pixel_kind) = self.image_sub_glyph_payload(image, width, height, enable_subpixel);
-        #[expect(clippy::cast_precision_loss, reason = "bearings are far below 2^24")]
-        let (left, top) = (image.left as f32, image.top as f32);
-        Some(SubGlyph {
+        let left = px::signed(i64::from(image.left));
+        let top = px::signed(i64::from(image.top));
+        let (pixel_data, pixel_kind) = image.into_pixels(self.render_mode(enable_subpixel), self.subpixel_order);
+        Some(RasterizeResult {
             bearing_x: ((pen_x + glyph.x) * scale).round() + left,
             bearing_y: (glyph.y * scale).round() + top,
             width,

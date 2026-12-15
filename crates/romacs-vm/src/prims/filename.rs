@@ -1,8 +1,9 @@
 //! GNU dired.c:379 and fileio.c:2046, C-owned filename operations.
 //! Lisp file-name handlers and substitute-env-in-file-name stay Lisp-owned.
-use super::*;
+use super::{Fault, Kind, Leaf, Next, Step, Value};
 use super::file_error::io_fault;
 use crate::prim::leaf::Span;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 /// File names decode as UTF-8 only; other file-name codings are refused.
 pub(super) fn utf8_file_names(cx: &mut Leaf<'_>, operation: &str) -> std::result::Result<(), Fault> {
@@ -16,7 +17,7 @@ pub(super) fn utf8_file_names(cx: &mut Leaf<'_>, operation: &str) -> std::result
 }
 
 defsubr! { name = "directory-files", gnu = "dired.c:379", effect = Global,
-fn directory_files(cx, directory: Value; optional full: Value, pattern: Value, nosort: Value, count: Value) -> Step {
+fn directory_files(cx, directory: Value; optional full: Value, pattern: Value, nosort: Value, count: Value) -> Next {
     if cx.string_bytes(directory)?.contains(&0) { return Err(Fault::Wrong("filenamep", directory)); }
     super::fileio::expanding(cx, directory, files_expanded, vec![full, pattern, nosort, count, Value::NIL, Value::NIL])
 }}
@@ -24,13 +25,13 @@ fn directory_files(cx, directory: Value; optional full: Value, pattern: Value, n
 // Each entry with its attributes in ID-FORMAT: (NAME . ATTRIBUTES).
 defsubr! { name = "directory-files-and-attributes", gnu = "dired.c:407", effect = Global,
 fn directory_files_and_attributes(cx, directory: Value; optional full: Value, pattern: Value, nosort: Value,
-                                  id_format: Value, count: Value) -> Step {
+                                  id_format: Value, count: Value) -> Next {
     if cx.string_bytes(directory)?.contains(&0) { return Err(Fault::Wrong("filenamep", directory)); }
     super::fileio::expanding(cx, directory, files_expanded, vec![full, pattern, nosort, count, Value::TRUE, id_format])
 }}
 
 /// dired.c:404-411 and 440-450: the expanded DIRECTORY's handler lists,
-/// else directory_files_internal, whose Fdirectory_file_name calls its own.
+/// else `directory_files_internal`, whose `Fdirectory_file_name` calls its own.
 /// SAVED: FULL PATTERN NOSORT COUNT ATTRS ID-FORMAT.
 fn files_expanded(cx: &mut Leaf<'_>, directory: Value, saved: &[Value]) -> Next {
     let [full, pattern, nosort, count, attrs, id_format] = saved[..6] else { unreachable!() };
@@ -77,7 +78,6 @@ fn list_directory(cx: &mut Leaf<'_>, directory: Value, file: Value, saved: &[Val
     // after the first additional matching entry.
     let mut matched: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     for name in names {
-        use std::os::unix::ffi::OsStrExt;
         let os_name = name.map_err(|e| io_fault(cx, "Reading directory", directory, &e))?;
         // DECODE_FILE: a name that is not UTF-8 keeps its bytes as raw-byte
         // characters.
@@ -87,24 +87,26 @@ fn list_directory(cx: &mut Leaf<'_>, directory: Value, file: Value, saved: &[Val
             if cx.string_match_case_sensitive_no_data(pattern, value)?.is_none() { continue; }
         }
         if matched.len() == count { break; }
-        let shown = if full != Value::NIL {
+        let shown = if full == Value::NIL { name } else {
             let mut full = path.clone();
             if full.last() != Some(&b'/') { full.push(b'/'); }
             full.extend_from_slice(&name);
             full
-        } else { name };
-        matched.push((shown, os_name.as_bytes().to_vec()));
+        };
+        matched.push((shown, os_name.into_vec()));
     }
     // Fsort with string-lessp: by character codes, raw bytes last.
-    let chars = |bytes: &[u8]| crate::lstring::StrView { bytes, chars: 0, multibyte: true }.chars().collect::<Vec<_>>();
-    if nosort == Value::NIL { matched.sort_by_key(|(shown, _)| chars(shown)); } else { matched.reverse(); }
+    if nosort == Value::NIL {
+        matched.sort_by(|(a, _), (b, _)| crate::lstring::chars_of(a, true).cmp(crate::lstring::chars_of(b, true)));
+    } else {
+        matched.reverse();
+    }
     let mut result = Value::NIL;
     for (shown, os_name) in matched.into_iter().rev() {
         let multibyte = !shown.is_ascii();
         let mut value = cx.make_string(shown, multibyte);
         if attrs != Value::NIL {
             // dired.c file_attributes: fstatat on the directory's entry.
-            use std::os::unix::ffi::{OsStrExt, OsStringExt};
             let mut entry = directory_file.as_os_str().as_bytes().to_vec();
             entry.push(b'/');
             entry.extend_from_slice(&os_name);
@@ -121,7 +123,7 @@ fn list_directory(cx: &mut Leaf<'_>, directory: Value, file: Value, saved: &[Val
 // `completion-regexp-list' regexp, a directory's name ending in a slash, in
 // reverse enumeration order. "./" and "../" are entries too.
 defsubr! { name = "file-name-all-completions", gnu = "dired.c:486", effect = Global,
-fn file_name_all_completions(cx, file: Value, directory: Value) -> Step {
+fn file_name_all_completions(cx, file: Value, directory: Value) -> Next {
     completion_expanding(cx, directory, all_completions_expanded, vec![file])
 }}
 
@@ -148,7 +150,7 @@ fn all_completions_expanded(cx: &mut Leaf<'_>, directory: Value, saved: &[Value]
 // file_name_completion's loop over the matches, which calls PREDICATE with
 // `default-directory' bound to DIRECTORY, is Lisp (lisp/vm/dired.el).
 defsubr! { name = "file-name-completion", gnu = "dired.c:451", effect = Global,
-fn file_name_completion(cx, file: Value, directory: Value; optional predicate: Value) -> Step {
+fn file_name_completion(cx, file: Value, directory: Value; optional predicate: Value) -> Next {
     completion_expanding(cx, directory, completion_expanded, vec![file, predicate])
 }}
 
@@ -177,19 +179,18 @@ fn completion_expanded(cx: &mut Leaf<'_>, directory: Value, saved: &[Value]) -> 
     let args = vec![file, directory, list, predicate];
     let helper = cx.intern(COMPLETION_LOOP);
     if cx.symbol_function(helper)? != Value::NIL {
-        return Ok(Step::Call { f: helper, args, then: super::returned, saved: vec![] });
+        return Ok(Step::Call { f: helper, args, then: super::RETURNED, saved: vec![] });
     }
     let form = super::lisp_half(cx, "vm/dired.el")?;
-    Ok(Step::Call { f: cx.intern("eval"), args: vec![form, Value::TRUE], then: completion_loop, saved: args })
+    Ok(Step::Call {
+        f: cx.intern("eval"), args: vec![form, Value::TRUE], saved: args,
+        then: |cx, _, args| Ok(Step::Call { f: cx.intern(COMPLETION_LOOP), args: args.to_vec(), then: super::RETURNED, saved: vec![] }),
+    })
 }
 
 const COMPLETION_LOOP: &str = "romacs--file-name-completion";
 
-fn completion_loop(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    Ok(Step::Call { f: cx.intern(COMPLETION_LOOP), args: saved.to_vec(), then: super::returned, saved: vec![] })
-}
-
-/// Fexpand_file_name (DIRECTORY, Qnil) for THEN.
+/// `Fexpand_file_name` (DIRECTORY, Qnil) for THEN.
 fn completion_expanding(cx: &mut Leaf<'_>, directory: Value, then: crate::prim::Then, saved: Vec<Value>) -> Next {
     if cx.string_bytes(directory)?.contains(&0) { return Err(Fault::Wrong("filenamep", directory)); }
     super::fileio::expanding(cx, directory, then, saved)
@@ -206,7 +207,7 @@ fn completion_directory(cx: &mut Leaf<'_>, operation: &str, file: Value, directo
         let handler = super::fileio::find_file_name_handler(cx, name, symbol)?;
         if handler != Value::NIL {
             let args = [symbol, file, directory].into_iter().chain(predicate).collect();
-            return Ok(Err(Step::Call { f: handler, args, then: super::returned, saved: vec![] }));
+            return Ok(Err(Step::Call { f: handler, args, then: super::RETURNED, saved: vec![] }));
         }
     }
     utf8_file_names(cx, operation)?;
@@ -219,12 +220,12 @@ struct Candidate {
     name: Vec<u8>,
     value: Value,
     directoryp: bool,
-    /// It matches every `completion-regexp-list' regexp.
+    /// It matches every `completion-regexp-list` regexp.
     regexps: bool,
 }
 
-/// dired.c file_name_completion's scan of PATH: the entries that begin
-/// with FILE (ignoring case under `completion-ignore-case'), in
+/// dired.c `file_name_completion`'s scan of PATH: the entries that begin
+/// with FILE (ignoring case under `completion-ignore-case`), in
 /// enumeration order, "." and ".." first.
 fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path, directory: Value) -> std::result::Result<Vec<Candidate>, Fault> {
     let fold = cx.variable_or_nil("completion-ignore-case")? != Value::NIL;
@@ -232,7 +233,6 @@ fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path,
     // before decoding, as file_name_completion compares them.
     let prefix = cx.file_name_bytes(file)?;
     let prefix_chars = cx.string_view(file)?.chars;
-    use std::os::unix::ffi::OsStrExt;
     let host_bytes = path.as_os_str().as_bytes();
     let directory_file = if host_bytes == b"/" { host_bytes } else { host_bytes.strip_suffix(b"/").unwrap_or(host_bytes) };
     let entries = crate::host::read_dir(std::path::Path::new(std::ffi::OsStr::from_bytes(directory_file))).map_err(|e| io_fault(cx, "Opening directory", directory, &e))?;
@@ -245,7 +245,7 @@ fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path,
     let mut out = vec![];
     for entry in dots.into_iter().chain(entries) {
         let (name, directoryp) = entry.map_err(|e| io_fault(cx, "Reading directory", directory, &e))?;
-        let os_name = std::os::unix::ffi::OsStringExt::into_vec(name);
+        let os_name = name.into_vec();
         if os_name.len() < prefix.len() || (!fold && !os_name.starts_with(&prefix)) { continue; }
         // DECODE_FILE: a name that is not UTF-8 keeps its bytes as raw-byte
         // characters.
@@ -261,26 +261,27 @@ fn completion_candidates(cx: &mut Leaf<'_>, file: Value, path: &std::path::Path,
             probe.push(b'/');
             probe.extend_from_slice(&os_name);
             probe.push(b'/');
-            cx.filesave_access(std::ffi::OsStr::from_bytes(&probe), libc::F_OK).is_ok()
+            Leaf::filesave_access(std::ffi::OsStr::from_bytes(&probe), libc::F_OK).is_ok()
         });
-        let matched = !regexps || {
-            if matcher.is_none() {
+        let accepted = !regexps || {
+            let compiled = if let Some(compiled) = &mut matcher {
+                compiled
+            } else {
                 let (mut tail, mut patterns) = (cx.variable_or_nil("completion-regexp-list")?, vec![]);
                 while let Some((pattern, rest)) = cx.pair(tail) { patterns.push(pattern); tail = rest; }
-                matcher = Some(cx.completion_matcher(&patterns, fold, true, None)?);
-            }
-            let compiled = matcher.as_mut().unwrap();
+                matcher.insert(cx.completion_matcher(&patterns, fold, true, None)?)
+            };
             match compiled {
                 Some(compiled) => cx.completion_matches(compiled, value)?,
                 None => regexps_match(cx, value, fold)?,
             }
         };
-        out.push(Candidate { name, value, directoryp, regexps: matched });
+        out.push(Candidate { name, value, directoryp, regexps: accepted });
     }
     Ok(out)
 }
 
-/// Whether VALUE matches every `completion-regexp-list' regexp, each
+/// Whether VALUE matches every `completion-regexp-list` regexp, each
 /// compiled for it alone.
 fn regexps_match(cx: &mut Leaf<'_>, value: Value, fold: bool) -> std::result::Result<bool, Fault> {
     let mut regexps = cx.variable_or_nil("completion-regexp-list")?;
@@ -291,8 +292,8 @@ fn regexps_match(cx: &mut Leaf<'_>, value: Value, fold: bool) -> std::result::Re
     Ok(true)
 }
 
-/// Whether file_name_completion may leave CANDIDATE out when anything
-/// else matches: "." and "..", and a longer name than FILE's FILE_BYTES
+/// Whether `file_name_completion` may leave CANDIDATE out when anything
+/// else matches: "." and "..", and a longer name than FILE's `FILE_BYTES`
 /// that ends in one of the IGNORED extensions (a directory's ending in "/").
 fn excludable(cx: &mut Leaf<'_>, candidate: &Candidate, file_bytes: usize, ignored: &[Value], fold: bool)
     -> std::result::Result<bool, Fault> {
@@ -319,7 +320,7 @@ fn excludable(cx: &mut Leaf<'_>, candidate: &Candidate, file_bytes: usize, ignor
 }
 
 defsubr! { name = "substitute-in-file-name", gnu = "fileio.c:2046", effect = Global,
-fn substitute_in_file_name(cx, filename: Value) -> Step {
+fn substitute_in_file_name(cx, filename: Value) -> Next {
     let multibyte = cx.string_view(filename)?.is_multibyte();
     let operation = cx.intern("substitute-in-file-name");
     let handler = super::fileio::find_file_name_handler(cx, filename, operation)?;
@@ -337,7 +338,7 @@ fn substitute_in_file_name(cx, filename: Value) -> Step {
             f: helper,
             args: vec![filename],
             then: substituted_environment,
-            saved: vec![filename, Value::integer(i64::from(multibyte)).unwrap()],
+            saved: vec![filename, Value::integer(multibyte).unwrap()],
         });
     }
     Ok(Step::Done(filename))
@@ -390,26 +391,27 @@ fn file_name_absolute_p(cx, filename: Value) {
     let bytes = cx.string_bytes(filename)?;
     // SSDATA is read as a C string.
     let name = bytes.split(|&b| b == 0).next().unwrap_or(&[]);
-    Ok(if absolute(cx, name) { Value::TRUE } else { Value::NIL })
+    Ok(Value::from_bool(absolute(name)))
 }}
 
-/// GNU file_name_absolute_p: NAME starts with `/', `~' alone or before a
-/// slash, or `~' and a login with an absolute home.
-pub(super) fn absolute(cx: &mut Leaf<'_>, name: &[u8]) -> bool {
+/// GNU `file_name_absolute_p`: NAME starts with `/`, `~` alone or before a
+/// slash, or `~` and a login with an absolute home.
+pub(super) fn absolute(name: &[u8]) -> bool {
     match name {
         [b'/', ..] | [b'~'] | [b'~', b'/', ..] => true,
-        [b'~', rest @ ..] => user_homedir(cx, rest),
+        [b'~', rest @ ..] => {
+            let login = rest.split(|&b| b == b'/').next().unwrap_or_default();
+            user_home(login).is_some()
+        }
         _ => false,
     }
 }
 
-/// GNU user_homedir: NAME, up to its first slash, is a login whose home
-/// directory is absolute.
-fn user_homedir(cx: &mut Leaf<'_>, name: &[u8]) -> bool {
-    let login = name.split(|&b| b == b'/').next().unwrap_or(&[]);
-    std::str::from_utf8(login).ok().and_then(|name| cx.account_by_name(name))
-        .and_then(|account| account.home)
-        .is_some_and(|home| home.starts_with('/'))
+/// GNU `user_homedir`: the absolute home of login NAME.
+pub(super) fn user_home(name: &[u8]) -> Option<Vec<u8>> {
+    if name.is_empty() { return None; }
+    let home = crate::user_db::by_name(std::str::from_utf8(name).ok()?)?.home?;
+    home.starts_with('/').then(|| home.into_bytes())
 }
 
 defsubr! { name = "directory-name-p", gnu = "fileio.c:703", effect = Pure,

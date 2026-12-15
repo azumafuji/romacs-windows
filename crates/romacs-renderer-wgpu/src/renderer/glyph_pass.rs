@@ -7,6 +7,7 @@
 //! `render_child_frame` drew under it. Both collect and draw through the
 //! same layers, so a child frame's content looks as the root frame's does.
 
+use romacs_display_protocol::px;
 use super::super::glyph_atlas::{AnyAtlasEntry, WgpuGlyphAtlas};
 use super::super::vertex::RectInstance;
 use super::frame_pass::{FrameParams, FramePassCtx};
@@ -44,7 +45,7 @@ impl RoundedClip {
 }
 
 /// Where and how a child frame's content draws over its root's picture.
-pub(crate) struct ChildContent {
+pub(super) struct ChildContent {
     /// The target's size in device pixels.
     pub(crate) surface: (u32, u32),
     /// Where the child's origin lands in the target, in logical pixels.
@@ -52,7 +53,7 @@ pub(crate) struct ChildContent {
     /// The opacity every colour the content draws is scaled by.
     pub(crate) alpha: f32,
     /// The device-pixel rect the content may touch.
-    pub(crate) scissor: Option<(u32, u32, u32, u32)>,
+    pub(super) scissor: Option<SurfaceScissor>,
     /// The rounded box the content is cut to, if any.
     pub(crate) clip: Option<RoundedClip>,
 }
@@ -100,19 +101,7 @@ pub(super) fn begin_glyph_pass<'e>(
     draw: &super::draw::DrawParameters,
     timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) -> wgpu::RenderPass<'e> {
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("Frame Glyphs Pass"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view,
-            resolve_target: None,
-            ops: wgpu::Operations { load: options.load, store: wgpu::StoreOp::Store },
-            depth_slice: None,
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
+    let mut pass = super::paint::color_pass(encoder, view, "Frame Glyphs Pass", options.load, timestamp_writes);
     // Group 0 belongs to this pass's destination. Layer painters inherit
     // it and must not replace it with a renderer-global projection.
     pass.set_bind_group(0, draw.binding(), &[]);
@@ -164,7 +153,7 @@ impl WgpuRenderer {
 
     /// Draw FRAME's content, a child frame's, onto VIEW over its root's
     /// picture, where and as CONTENT says.
-    pub(crate) fn render_child_content(
+    pub(super) fn render_child_content(
         &mut self,
         view: &wgpu::TextureView,
         frame: &FrameGlyphBuffer,
@@ -174,18 +163,12 @@ impl WgpuRenderer {
     ) {
         let (width, height) = content.surface;
         let Ok(device_scale) = DeviceScale::new(self.scale_factor) else { return };
-        let scissor = match content.scissor {
-            Some(rect) => match SurfaceScissor::intersect(rect, width, height) {
-                Some(scissor) => Some(scissor),
-                None => return,
-            },
-            None => None,
-        };
+        let scissor = content.scissor;
         if self.may_reset_arenas() {
             self.arenas.glyph.begin_frame();
             self.arenas.coverage.begin_frame();
         }
-        let logical = [width as f32 / self.scale_factor, height as f32 / self.scale_factor];
+        let logical = [px::of(width) / self.scale_factor, px::of(height) / self.scale_factor];
         let uniforms = Uniforms::new(logical, content.alpha);
         let uniforms = content.clip.map_or(uniforms, |clip| clip.cut(uniforms, self.scale_factor));
         let draw = self.draw_parameters.get(&self.device, uniforms);
@@ -214,7 +197,6 @@ impl WgpuRenderer {
     /// the given offset, within SCISSOR, cut to the frame's box with its
     /// corners round when the corner radius is positive, every colour
     /// scaled by the content alpha.
-    #[allow(clippy::too_many_arguments)]
     pub fn render_frame_content(
         &mut self,
         view: &wgpu::TextureView,
@@ -229,6 +211,13 @@ impl WgpuRenderer {
         scissor: Option<(u32, u32, u32, u32)>,
         content_alpha: f32,
     ) {
+        let scissor = match scissor {
+            Some(rect) => match SurfaceScissor::intersect(rect, surface_width, surface_height) {
+                Some(scissor) => Some(scissor),
+                None => return,
+            },
+            None => None,
+        };
         let content = ChildContent {
             surface: (surface_width, surface_height),
             offset: (offset_x, offset_y),

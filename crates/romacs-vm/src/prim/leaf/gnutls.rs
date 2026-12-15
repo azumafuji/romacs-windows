@@ -1,11 +1,14 @@
 //! GNU gnutls.c's process state for prims/gnutls.rs: `gnutls-boot' and
 //! gnutls_verify_boot over a channel's session (crate::tls), the session's
 //! stage, and the Lisp values `gnutls-peer-status' reports.
-use super::*;
+use super::{Fault, Kind, Leaf, Value};
 use crate::prim::Out;
 use crate::subprocess::Slot;
 use crate::tls::{self, BootError, Session, stage};
+use std::ffi::OsStr;
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
 
 type Result<T> = std::result::Result<T, Fault>;
 
@@ -36,11 +39,11 @@ impl Leaf<'_> {
         let nowait = self.keyword(":nowait");
         Ok(self.plist_value(contact, nowait) != Value::NIL)
     }
-    /// boot_error: a non-blocking client's status becomes (failed
+    /// `boot_error`: a non-blocking client's status becomes (failed
     /// MESSAGE); any other caller gets the error.
     fn boot_error(&mut self, proc: Value, message: String) -> Out {
         if self.non_blocking_client(proc)? {
-            let failed = self.sym("failed");
+            let failed = self.intern("failed");
             let text = self.make_string(message.into_bytes(), true);
             let status = self.list(&[failed, text]);
             self.process_mut(proc).set(Slot::Status, status);
@@ -49,7 +52,7 @@ impl Leaf<'_> {
             Err(Fault::Error(message))
         }
     }
-    /// gnutls_make_error: t for success, the retryable codes' symbols,
+    /// `gnutls_make_error`: t for success, the retryable codes' symbols,
     /// else the code.
     pub(crate) fn gnutls_make_error(&mut self, code: i32) -> Value {
         match code {
@@ -57,10 +60,10 @@ impl Leaf<'_> {
             tls::code::AGAIN => self.intern("gnutls-e-again"),
             tls::code::INTERRUPTED => self.intern("gnutls-e-interrupted"),
             -10 => self.intern("gnutls-e-invalid-session"),
-            _ => Value::integer(i64::from(code)).expect("gnutls code"),
+            _ => Value::integer(code).expect("gnutls code"),
         }
     }
-    /// An error value's GnuTLS code: t is success; a symbol's is its
+    /// An error value's `GnuTLS` code: t is success; a symbol's is its
     /// gnutls-code (the two retryable ones and invalid-session).
     pub(crate) fn gnutls_code(&mut self, err: Value) -> Result<Option<i32>> {
         if err == Value::TRUE { return Ok(Some(0)); }
@@ -77,9 +80,9 @@ impl Leaf<'_> {
         Err(Fault::Wrong("symbolp", err))
     }
 
-    /// Fgnutls_boot: credentials, the handshake (all of it unless PROC is a
+    /// `Fgnutls_boot`: credentials, the handshake (all of it unless PROC is a
     /// non-blocking client not asked to :complete-negotiation, or still
-    /// connecting), then gnutls_verify_boot.
+    /// connecting), then `gnutls_verify_boot`.
     pub(crate) fn gnutls_boot(&mut self, proc: Value, kind: Value, proplist: Value) -> Out {
         self.process(proc)?;
         if self.kind(kind) != Kind::Symbol { return Err(Fault::Wrong("symbolp", kind)); }
@@ -127,23 +130,24 @@ impl Leaf<'_> {
             Err(code) => Ok(self.gnutls_make_error(code)),
         }
     }
-    /// PROPLIST's files and priority, or None after boot_error refused one.
+    /// PROPLIST's files and priority, or None after `boot_error` refused one.
     fn boot_params(&mut self, proc: Value, hostname: String, proplist: Value) -> Result<Option<tls::Params>> {
-        let path = |leaf: &Self, v: Value| leaf.string_view(v).ok().map(|s| std::path::PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(s.bytes())));
+        let path = |leaf: &Self, v: Value| leaf.string_ref(v).map(|s| PathBuf::from(OsStr::from_bytes(s.bytes)));
         let key = self.keyword(":trustfiles");
         let mut trustfiles = Vec::new();
         let mut tail = self.plist_value(proplist, key);
         while let Some((file, rest)) = self.pair(tail) {
-            match path(self, file) {
-                Some(p) => trustfiles.push(p),
-                None => { self.boot_error(proc, "Invalid trustfile".into())?; return Ok(None) }
-            }
+            let Some(name) = path(self, file) else {
+                self.boot_error(proc, "Invalid trustfile".into())?;
+                return Ok(None);
+            };
+            trustfiles.push(name);
             tail = rest;
         }
         let key = self.keyword(":crlfiles");
         let mut tail = self.plist_value(proplist, key);
         while let Some((file, rest)) = self.pair(tail) {
-            if path(self, file).is_none() { self.boot_error(proc, "Invalid CRL file".into())?; return Ok(None) }
+            if !self.is_readable_string(file) { self.boot_error(proc, "Invalid CRL file".into())?; return Ok(None) }
             tail = rest;
         }
         let key = self.keyword(":keylist");
@@ -168,7 +172,7 @@ impl Leaf<'_> {
         Ok(Some(tls::Params { hostname, trustfiles, keylist, priority }))
     }
 
-    /// gnutls_verify_boot: refuse the peer as :verify-error asks (t, or a
+    /// `gnutls_verify_boot`: refuse the peer as :verify-error asks (t, or a
     /// list naming :trustfiles and :hostname), else t. PROPLIST nil means
     /// the process's :tls-parameters.
     pub(crate) fn gnutls_verify_boot(&mut self, proc: Value, proplist: Value) -> Out {
@@ -216,7 +220,7 @@ impl Leaf<'_> {
         Ok(Value::TRUE)
     }
 
-    /// emacs_gnutls_deinit: an active session ends and the process speaks
+    /// `emacs_gnutls_deinit`: an active session ends and the process speaks
     /// plain bytes again; nil when none was active.
     pub(crate) fn gnutls_deinit(&mut self, proc: Value) -> Out {
         self.process(proc)?;
@@ -233,10 +237,10 @@ impl Leaf<'_> {
             Some(channel) => channel.tls.as_deref().map_or(channel.tls_stage, |s| s.stage),
             None => stage::EMPTY,
         };
-        Ok(Value::integer(i64::from(stage)).expect("stage"))
+        Ok(Value::integer(stage).expect("stage"))
     }
 
-    /// Fgnutls_bye: the close_notify; CONT is the same to rustls.
+    /// `Fgnutls_bye`: the `close_notify`; CONT is the same to rustls.
     pub(crate) fn gnutls_bye(&mut self, proc: Value) -> Out {
         self.process(proc)?;
         let Some(channel) = self.channel_mut(proc) else { return Ok(self.gnutls_make_error(-10)) };
@@ -246,7 +250,7 @@ impl Leaf<'_> {
         Ok(self.gnutls_make_error(code))
     }
 
-    /// The wait's gnutls_try_handshake for a non-blocking client's
+    /// The wait's `gnutls_try_handshake` for a non-blocking client's
     /// session once its connection is made.
     pub(crate) fn gnutls_handshake_poll(&mut self, proc: Value) -> Handshake {
         let Some(channel) = self.channel_mut(proc) else { return Handshake::Failed(-10) };
@@ -271,7 +275,7 @@ impl Leaf<'_> {
         self.list(&items)
     }
 
-    /// Fgnutls_peer_status: nil until the session is READY.
+    /// `Fgnutls_peer_status`: nil until the session is READY.
     pub(crate) fn gnutls_peer_status(&mut self, proc: Value) -> Out {
         self.process(proc)?;
         let Some(session) = self.session(proc).filter(|s| s.stage == stage::READY) else { return Ok(Value::NIL) };
@@ -314,5 +318,28 @@ impl Leaf<'_> {
             }
         }
         Ok(self.list(&result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Leaf, OsStrExt, Value};
+
+    #[test]
+    fn boot_paths_keep_raw_bytes_and_input_order() -> crate::Result<()> {
+        let mut vm = crate::Vm::new();
+        let options = vm.eval_source_raw(r#"(list
+            :trustfiles (list "ca" (unibyte-string 128 255))
+            :crlfiles '("crl") :keylist '(("key" "cert")) :priority "NORMAL")"#)?;
+        let params = Leaf::new(&mut vm).boot_params(Value::NIL, "test".into(), options)
+            .map_err(|_| "unexpected boot error")?.ok_or("missing parameters")?;
+        assert_eq!(params.trustfiles.len(), 2);
+        assert_eq!(params.trustfiles[0].as_os_str(), "ca");
+        assert_eq!(params.trustfiles[1].as_os_str().as_bytes(), [128, 255]);
+        assert_eq!(params.keylist.len(), 1);
+        assert_eq!(params.keylist[0].0.as_os_str(), "key");
+        assert_eq!(params.keylist[0].1.as_os_str(), "cert");
+        assert_eq!(params.priority.as_deref(), Some("NORMAL"));
+        Ok(())
     }
 }

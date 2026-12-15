@@ -65,13 +65,13 @@ pub(crate) fn signal_bound() -> i32 { libc::SIGRTMAX() }
 #[cfg(target_os = "macos")]
 pub(crate) fn signal_bound() -> i32 { libc::SIGUSR2 }
 
-/// Signal names GNU's `signal-process` accepts (sysdep.c sys_siglist order).
+/// Signal names GNU's `signal-process` accepts (sysdep.c `sys_siglist` order).
 #[cfg(target_os = "linux")]
 pub(crate) fn signal_number(name: &str) -> Option<i32> {
     let name = name.strip_prefix("SIG").or_else(|| name.strip_prefix("sig")).unwrap_or(name);
     Some(match name.to_ascii_uppercase().as_str() {
         "HUP" => libc::SIGHUP, "INT" => libc::SIGINT, "QUIT" => libc::SIGQUIT, "ILL" => libc::SIGILL,
-        "ABRT" | "IOT" => libc::SIGABRT, "TRAP" => libc::SIGTRAP, "EMT" => return None,
+        "ABRT" | "IOT" => libc::SIGABRT, "TRAP" => libc::SIGTRAP,
         "FPE" => libc::SIGFPE, "KILL" => libc::SIGKILL, "BUS" => libc::SIGBUS, "SEGV" => libc::SIGSEGV,
         "SYS" => libc::SIGSYS, "PIPE" => libc::SIGPIPE, "ALRM" => libc::SIGALRM, "TERM" => libc::SIGTERM,
         "URG" => libc::SIGURG, "STOP" => libc::SIGSTOP, "TSTP" => libc::SIGTSTP, "CONT" => libc::SIGCONT,

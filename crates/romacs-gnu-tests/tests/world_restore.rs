@@ -36,7 +36,7 @@ fn run(scratch: &Path, store: &Path, dir: &str) -> (Value, bool, Output) {
     run_in(&root(), &[], scratch, store, dir)
 }
 
-/// `run' with the tree at TREE and its PRELOADS after the bootstrap.
+/// `run` with the tree at TREE and its PRELOADS after the bootstrap.
 fn run_in(tree: &Path, preloads: &[PathBuf], scratch: &Path, store: &Path, dir: &str) -> (Value, bool, Output) {
     let dir = scratch.join(dir);
     fs::create_dir_all(&dir).unwrap();
@@ -87,14 +87,14 @@ fn a_batch_world_store_build_restores_for_a_test_elsewhere() {
     let (first, loaded, output) = run(&scratch, &store, "run-1");
     assert_eq!(first["mode"], "source", "{first}");
     assert!(loaded, "{}", String::from_utf8_lossy(&output.stdout));
-    let published = |store: &Path| fs::read_dir(store).unwrap().filter_map(|e| e.ok())
+    let published = |store: &Path| fs::read_dir(store).unwrap().filter_map(Result::ok)
         .any(|e| e.path().extension().is_some_and(|x| x == "json"));
-    let failed = |store: &Path| fs::read_dir(store).unwrap().filter_map(|e| e.ok())
+    let failed = |store: &Path| fs::read_dir(store).unwrap().filter_map(Result::ok)
         .find(|e| e.path().extension().is_some_and(|x| x == "failed")).map(|e| fs::read_to_string(e.path()).unwrap_or_default());
     let start = Instant::now();
     while !published(&store) {
         assert_eq!(failed(&store), None, "the world build failed");
-        assert!(start.elapsed() < Duration::from_secs(600), "no world published");
+        assert!(start.elapsed() < Duration::from_mins(10), "no world published");
         std::thread::sleep(Duration::from_millis(200));
     }
     // A later run in another test directory restores it.
@@ -130,11 +130,11 @@ fn a_world_whose_preloads_change_load_path_is_not_published() {
     assert!(loaded, "{}", String::from_utf8_lossy(&output.stdout));
     let start = Instant::now();
     let failed = loop {
-        let found = fs::read_dir(&store).unwrap().filter_map(|e| e.ok())
+        let found = fs::read_dir(&store).unwrap().filter_map(Result::ok)
             .find(|e| e.path().extension().is_some_and(|x| x == "failed")).map(|e| fs::read_to_string(e.path()).unwrap_or_default());
         if let Some(failed) = found { break failed; }
-        assert!(start.elapsed() < Duration::from_secs(600), "no build outcome");
-        assert!(!fs::read_dir(&store).unwrap().filter_map(|e| e.ok()).any(|e| e.path().extension().is_some_and(|x| x == "json")),
+        assert!(start.elapsed() < Duration::from_mins(10), "no build outcome");
+        assert!(!fs::read_dir(&store).unwrap().filter_map(Result::ok).any(|e| e.path().extension().is_some_and(|x| x == "json")),
                 "a world was published though its preloads changed load-path");
         std::thread::sleep(Duration::from_millis(200));
     };

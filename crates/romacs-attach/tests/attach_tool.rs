@@ -5,12 +5,15 @@
 //! `blobs` and `sweep`.
 use image::ImageEncoder;
 use romacs_attach::prepare::{Options, prepare};
-use romacs_attach::{blobs, sweep};
+use romacs_attach::{blobs, store::sha256_hex, sweep};
 use std::path::{Path, PathBuf};
 
 /// A W×H picture with some structure, so a wrong decode shows.
 fn picture(width: u32, height: u32) -> image::RgbaImage {
-    image::RgbaImage::from_fn(width, height, |x, y| image::Rgba([(x * 7) as u8, (y * 5) as u8, ((x + y) * 3) as u8, 255]))
+    image::RgbaImage::from_fn(width, height, |x, y| {
+        let [red, green, blue] = [x * 7, y * 5, (x + y) * 3].map(|v| v.to_le_bytes()[0]);
+        image::Rgba([red, green, blue, 255])
+    })
 }
 
 fn encoded(rgba: &image::RgbaImage, format: image::ImageFormat) -> Vec<u8> {
@@ -40,7 +43,7 @@ fn decoded(path: &Path) -> image::RgbaImage {
 /// A TIFF IFD of ENTRIES (tag, type, count, value-or-offset) at OFFSET in
 /// little-endian TIFF, with the next IFD's offset NEXT.
 fn ifd(entries: &[(u16, u16, u32, u32)], next: u32) -> Vec<u8> {
-    let mut out = (entries.len() as u16).to_le_bytes().to_vec();
+    let mut out = u16::try_from(entries.len()).unwrap().to_le_bytes().to_vec();
     for &(tag, kind, count, value) in entries {
         out.extend_from_slice(&tag.to_le_bytes());
         out.extend_from_slice(&kind.to_le_bytes());
@@ -57,10 +60,11 @@ fn exif(orientation: u16) -> Vec<u8> {
     let description = b"SECRET-PLACE\0";
     // Header 8, IFD0 at 8 with 3 entries (2 + 36 + 4 = 42 bytes) to 50,
     // the description at 50, the GPS IFD after it.
-    let gps_at = 50 + description.len() as u32;
+    let len = u32::try_from(description.len()).unwrap();
+    let gps_at = 50 + len;
     let mut out = b"II*\0".to_vec();
     out.extend_from_slice(&8u32.to_le_bytes());
-    out.extend(ifd(&[(0x010e, 2, description.len() as u32, 50), (0x0112, 3, 1, u32::from(orientation)), (0x8825, 4, 1, gps_at)], 0));
+    out.extend(ifd(&[(0x010e, 2, len, 50), (0x0112, 3, 1, u32::from(orientation)), (0x8825, 4, 1, gps_at)], 0));
     out.extend_from_slice(description);
     out.extend(ifd(&[(0x0001, 2, 2, u32::from_le_bytes(*b"N\0\0\0"))], 0));
     out
@@ -72,7 +76,7 @@ fn jpeg_with_metadata(rgba: &image::RgbaImage, orientation: u16) -> Vec<u8> {
     let jpeg = encoded(rgba, image::ImageFormat::Jpeg);
     let segment = |marker: u8, payload: &[u8]| {
         let mut s = vec![0xff, marker];
-        s.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+        s.extend_from_slice(&u16::try_from(payload.len() + 2).unwrap().to_be_bytes());
         s.extend_from_slice(payload);
         s
     };
@@ -88,8 +92,8 @@ fn jpeg_with_metadata(rgba: &image::RgbaImage, orientation: u16) -> Vec<u8> {
     out
 }
 
-fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
-    let mut out = (data.len() as u32).to_be_bytes().to_vec();
+fn png_chunk(kind: [u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut out = u32::try_from(data.len()).unwrap().to_be_bytes().to_vec();
     let mut body = kind.to_vec();
     body.extend_from_slice(data);
     out.extend_from_slice(&body);
@@ -113,19 +117,19 @@ fn png_with_metadata(rgba: &image::RgbaImage) -> Vec<u8> {
     let png = encoded(rgba, image::ImageFormat::Png);
     // After the signature and IHDR (8 + 25 bytes).
     let mut out = png[..33].to_vec();
-    out.extend(png_chunk(b"eXIf", &exif(1)));
-    out.extend(png_chunk(b"tEXt", b"Comment\0SECRET-TEXT"));
-    out.extend(png_chunk(b"iTXt", b"XML:com.adobe.xmp\0\0\0\0\0SECRET-ITXT"));
+    out.extend(png_chunk(*b"eXIf", &exif(1)));
+    out.extend(png_chunk(*b"tEXt", b"Comment\0SECRET-TEXT"));
+    out.extend(png_chunk(*b"iTXt", b"XML:com.adobe.xmp\0\0\0\0\0SECRET-ITXT"));
     out.extend_from_slice(&png[33..]);
     out
 }
 
 fn webp_with_metadata(rgba: &image::RgbaImage) -> Vec<u8> {
     let webp = encoded(rgba, image::ImageFormat::WebP);
-    let vp8l = &webp[12..];
+    let lossless = &webp[12..];
     let riff_chunk = |kind: &[u8; 4], data: &[u8]| {
         let mut c = kind.to_vec();
-        c.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        c.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
         c.extend_from_slice(data);
         if data.len() % 2 == 1 {
             c.push(0);
@@ -133,16 +137,16 @@ fn webp_with_metadata(rgba: &image::RgbaImage) -> Vec<u8> {
         c
     };
     let (w, h) = (rgba.width() - 1, rgba.height() - 1);
-    let mut vp8x = vec![0x08 | 0x04, 0, 0, 0];
-    vp8x.extend_from_slice(&w.to_le_bytes()[..3]);
-    vp8x.extend_from_slice(&h.to_le_bytes()[..3]);
+    let mut extended_header = vec![0x08 | 0x04, 0, 0, 0];
+    extended_header.extend_from_slice(&w.to_le_bytes()[..3]);
+    extended_header.extend_from_slice(&h.to_le_bytes()[..3]);
     let mut body = b"WEBP".to_vec();
-    body.extend(riff_chunk(b"VP8X", &vp8x));
-    body.extend_from_slice(vp8l);
+    body.extend(riff_chunk(b"VP8X", &extended_header));
+    body.extend_from_slice(lossless);
     body.extend(riff_chunk(b"EXIF", &exif(1)));
     body.extend(riff_chunk(b"XMP ", XMP));
     let mut out = b"RIFF".to_vec();
-    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(&u32::try_from(body.len()).unwrap().to_le_bytes());
     out.extend(body);
     out
 }
@@ -280,6 +284,7 @@ fn max_image_size_refuses_as_the_display_does() {
 
 #[test]
 fn the_store_writes_atomically_and_keeps_one_of_identical_copies() {
+    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("store");
     let src = write(dir.path(), "a.png", &encoded(&picture(10, 10), image::ImageFormat::Png));
@@ -290,7 +295,6 @@ fn the_store_writes_atomically_and_keeps_one_of_identical_copies() {
     let names: Vec<_> = std::fs::read_dir(&store).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(names, [first.stored.path.file_name().unwrap().to_owned()], "one file, no temporary left");
     assert_eq!(first.stored.path.file_stem().unwrap().to_string_lossy(), first.stored.sha256);
-    use std::os::unix::fs::PermissionsExt;
     assert_eq!(std::fs::metadata(&first.stored.path).unwrap().permissions().mode() & 0o777, 0o600);
     assert_eq!(std::fs::metadata(&store).unwrap().permissions().mode() & 0o777, 0o700);
 }
@@ -327,8 +331,8 @@ fn blobs_reduces_every_image_block_of_a_line() {
     let (big_ref, big_bytes) = reference(&content[0]["source"]["data"]);
     let (small_ref, small_bytes) = reference(&content[1]["content"][0]["data"]);
     assert_eq!((big_bytes, small_bytes), (3_000_000, 2048));
-    assert!(big_ref.starts_with("attachments/") && big_ref.ends_with(".png"));
-    assert!(small_ref.ends_with(".jpg"));
+    assert_eq!(big_ref, format!("attachments/{}.png", sha256_hex(&big)));
+    assert_eq!(small_ref, format!("attachments/{}.jpg", sha256_hex(&small)));
     assert_eq!(std::fs::read(dir.path().join(&big_ref)).unwrap(), big);
     assert_eq!(std::fs::read(dir.path().join(&small_ref)).unwrap(), small);
     assert_eq!(content[2]["data"], "not an image");
@@ -392,7 +396,7 @@ fn the_tool_prints_one_json_object() {
 }
 
 /// Text the signature sniff would take for an image (a C header's
-/// `#define', prose quoting `<svg', a line starting `P1') goes byte for
+/// `#define`, prose quoting `<svg`, a line starting `P1`) goes byte for
 /// byte when it does not decode as one.
 #[test]
 fn text_that_looks_like_an_image_goes_as_text() {
@@ -413,7 +417,7 @@ fn text_that_looks_like_an_image_goes_as_text() {
 fn stripping_converts_what_it_cannot_strip_and_conversion_follows_the_rule() {
     let dir = tempfile::tempdir().unwrap();
     let src = write(dir.path(), "a.tiff", &encoded(&picture(12, 8), image::ImageFormat::Tiff));
-    let formats = |f: &[&str]| f.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let formats = |f: &[&str]| f.iter().map(ToString::to_string).collect::<Vec<_>>();
     let out = prepare(&src, &dir.path().join("store"),
                       &Options { strip: true, formats: formats(&["png", "tiff"]), ..Default::default() }).unwrap();
     assert_eq!((out.mime, out.size), (Some("image/png"), Some((12, 8))));
@@ -422,7 +426,7 @@ fn stripping_converts_what_it_cannot_strip_and_conversion_follows_the_rule() {
     assert_eq!(decoded(&out.stored.path), decoded(&src));
 }
 
-/// A real XBM over `max-image-size' is refused, not sent as text.
+/// A real XBM over `max-image-size` is refused, not sent as text.
 #[test]
 fn an_oversized_textual_image_is_refused() {
     let dir = tempfile::tempdir().unwrap();

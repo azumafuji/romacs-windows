@@ -4,17 +4,18 @@
 //! the header's segments spliced into a mode line's band.
 use super::mode_line::{self, Band, Target};
 use super::headers::HeaderRecord;
-use super::render::{BarState, SlowCache, kept_pieces};
-use romacs_layout_input::Segment;
-use crate::data::Object;
+use super::render::{BarState, HeaderBand, SlowCache, kept_pieces};
+use romacs_display_protocol::px;
+use romacs_layout_input::FaceHandle;
+use crate::{coordinates::text_count, data::Object, store_val::StoreVal};
+use std::ops::Range;
 use crate::{Form, Known, Result, Value, Vm};
 
 /// What a run of a header's bytes was made from, its length last: plain
-/// text, the buffer's or the mode's name, a `:var' segment's string, or a
+/// text, the buffer's or the mode's name, a `:var` segment's string, or a
 /// cached band (`SlowCache::bands`).
 #[derive(Clone, Copy)]
 pub(super) enum ClickPiece { Plain(usize), BufferName(usize), ModeName(usize), Var(usize, usize), Band(u8, usize) }
-pub(super) enum ClickRecord { None, Native(Vec<ClickPiece>) }
 
 impl ClickPiece {
     /// How many of the header's bytes it covers.
@@ -32,9 +33,38 @@ impl ClickPiece {
     }
 }
 
+impl HeaderBand {
+    /// Alignment markers reserve space but are not click targets.
+    fn index_at(&self, width: u32, pad: f32, advances: &[f32], x: f64) -> Option<usize> {
+        let places = self.marks.places(&self.text, px::of(width), pad, advances);
+        let [_, centre, _, right, _] = self.marks.zones(&self.text);
+        places.iter().enumerate().position(|(i, place)| {
+            !centre.contains(&i) && !right.contains(&i)
+                && place.is_some_and(|(at, width)| f64::from(at) <= x && x < f64::from(at + width))
+        })
+    }
+}
+
 impl Vm {
-    fn piece_click_props(&mut self, buf: Value, clicks: &[ClickPiece], slow: &SlowCache, wanted: &'static [&'static str]) -> Result<Vec<(std::ops::Range<usize>, mode_line::Projected)>> {
-        if wanted.is_empty() { return Ok(vec![]); }
+    /// Non-nil properties of SRC's visible prefix, shifted to their
+    /// destination in the band or in its clickable string.
+    fn click_spans<T>(&self, src: Value, offset: usize, len: usize,
+                       project: impl Fn(romacs_store::Key, &StoreVal, Value) -> Option<T>) -> Vec<(Range<usize>, Vec<T>)> {
+        let Some(Object::String(s)) = self.object_if(src) else { return vec![] };
+        if !s.properties.has_intervals() { return vec![]; }
+        s.properties.runs().iter(0..s.bytes().len().min(len)).filter_map(|(r, set)| {
+            let span = offset + r.start..offset + r.end.min(len);
+            let props: Vec<_> = set.props().iter().filter_map(|p| {
+                let value = self.store_pool.resolve(&p.value);
+                if value == Value::NIL { return None; }
+                project(p.key, &p.value, value)
+            }).collect();
+            (!span.is_empty() && !props.is_empty()).then_some((span, props))
+        }).collect()
+    }
+
+    fn piece_click_props(&mut self, buf: Value, clicks: &[ClickPiece], slow: &SlowCache, wanted: &'static [&'static str]) -> Vec<(Range<usize>, mode_line::Projected)> {
+        if wanted.is_empty() { return vec![]; }
         let bands = slow.bands();
         let keys: Vec<_> = wanted.iter().map(|&n| (n, crate::store_val::store_key(self.intern_property_key(n)))).collect();
         let (mut out, mut at) = (vec![], 0usize);
@@ -48,20 +78,16 @@ impl Vm {
                     }
                     n
                 }
-                ClickPiece::Var(slot, n) => {
-                    if let Ok(src) = self.bar_var(slot, buf) && let Some(Object::String(s)) = self.object_if(src) && s.properties.has_intervals() {
-                        let spans: Vec<_> = s.properties.runs().iter(0..s.bytes().len().min(n)).map(|(r, set)| {
-                            let ps: Vec<_> = set.props().iter().filter_map(|p| {
-                                let v = self.store_pool.resolve(&p.value);
-                                (v != Value::NIL).then(|| keys.iter().find(|(_, kid)| *kid == p.key).map(|&(name, _)| (name, v)))?
+                ClickPiece::Var(variable, n) => {
+                    if let Ok(src) = self.bar_var(variable, buf) {
+                        let spans = self.click_spans(src, at, n, |key, _, value| {
+                            keys.iter().find(|(_, id)| *id == key).map(|&(name, _)| (name, value))
+                        });
+                        for (range, properties) in spans {
+                            let forms = properties.into_iter().map(|(name, v)| {
+                                (name, std::sync::Arc::new(Form::Object(crate::handle::FormObject::new(self, v))))
                             }).collect();
-                            (at + r.start, at + r.end.min(n), ps)
-                        }).collect();
-                        for (b0, b1, ps) in spans {
-                            if b0 < b1 && !ps.is_empty() {
-                                let forms: Vec<_> = ps.into_iter().map(|(name, v)| (name, std::sync::Arc::new(Form::Object(crate::handle::FormObject::new(self, v))))).collect();
-                                out.push((b0..b1, std::sync::Arc::new(forms)));
-                            }
+                            out.push((range, std::sync::Arc::new(forms)));
                         }
                     }
                     n
@@ -79,7 +105,7 @@ impl Vm {
             };
             at += n;
         }
-        Ok(out)
+        out
     }
 
     /// Splice the selected window's pane header segments, rendered natively,
@@ -89,17 +115,17 @@ impl Vm {
                                     outer: Option<&mode_line::Propertize>) -> Result<i64> {
         let (win, buf) = (self.selected_window_value()?, self.buffer_cell());
         let cols = state.clip.unwrap_or_else(|| (self.window(win).map_or(0, |w| w.width) / self.window_state.column.max(1)).max(1) as usize);
-        let (window_id, table) = (self.window(win)?.id, self.window_faces(win)?);
+        let table = self.window_faces(win)?;
         let mut local = BarState::default();
-        let pk = self.buffer_process_key(buf);
-        let (pieces, faces) = self.render_native_pieces(&mut local, win, buf, window_id, cols, &table, (self.display_state.face_revision, table.id()), pk)?;
+        let (pieces, faces) = self.render_native_pieces(&mut local, win, buf, cols, &table)?;
         let live_buf = self.buffer_cell();
         let keep = kept_pieces(&pieces, cols);
-        let mut written = 0i64;
+        let precision = usize::try_from(precision).ok().filter(|&n| n > 0);
+        let mut written = 0;
         for (i, p) in pieces.iter().enumerate() {
-            if !keep[i] || p.text.is_empty() || (precision > 0 && written >= precision) { continue; }
-            let limit = if precision > 0 { p.text.char_indices().nth((precision - written) as usize).map_or(p.text.len(), |(b, _)| b) } else { p.text.len() };
-            let props = if band.target == Target::NoProp { vec![] } else { self.piece_click_props(live_buf, &p.clicks, &local.slow, band.projected)? };
+            if !keep[i] || p.text.is_empty() || precision.is_some_and(|n| written >= n) { continue; }
+            let limit = precision.and_then(|n| p.text.char_indices().nth(n - written)).map_or(p.text.len(), |(b, _)| b);
+            let props = if band.target == Target::NoProp { vec![] } else { self.piece_click_props(live_buf, &p.clicks, &local.slow, band.projected) };
             let mut cuts: Vec<usize> = std::iter::once(0).chain(std::iter::once(limit))
                 .chain(p.runs.iter().flat_map(|r| [r.bytes.start, r.bytes.end]))
                 .chain(props.iter().flat_map(|(r, _)| [r.start, r.end]))
@@ -111,29 +137,27 @@ impl Vm {
                 let face = p.runs.iter().find(|r| r.bytes.start <= a && a < r.bytes.end).and_then(|r| faces.name_of(r.face));
                 let own_p = props.iter().find(|(r, _)| r.start <= a && a < r.end).map(|(_, pr)| pr);
                 band.push_spliced(&p.text[a..b], outer, face, own_p);
-                written += p.text[a..b].chars().count() as i64;
             }
+            written += p.text[..limit].chars().count();
         }
-        Ok(written)
+        Ok(text_count(written))
     }
 
 
-    /// TEXT, a header of BUF made of PIECES and SEGMENTS, as the string a
+    /// BAND, a header of BUF, as the string a
     /// click reads: each piece's click properties, and each character's
-    /// `romacs-pane-header-piece', its segment's name or, in the `tab`
-    /// segment, `buffer-name' or `mode-name'.
-    fn build_native_click(&mut self, buf: Value, text: &str, pieces: &[ClickPiece], segments: &[Segment], slow: &SlowCache) -> Result<Value> {
-        let (text, multibyte) = (text.to_owned(), !text.is_ascii());
+    /// `romacs-pane-header-piece`, its segment's name or, in the `tab`
+    /// segment, `buffer-name` or `mode-name`.
+    fn build_native_click(&mut self, buf: Value, band: &HeaderBand, slow: &SlowCache) -> Result<Value> {
+        let text = &band.text.utf8;
         let (root, bslot) = (self.slot("#:vm2-click-str"), self.slot("#:vm2-click-buf"));
         self.set_var(bslot, buf);
-        let s = self.make_lisp_string(text.into_bytes(), multibyte);
+        let s = self.make_lisp_string(text.as_bytes().to_vec(), !text.is_ascii());
         self.set_var(root, s);
-        for segment in segments { self.put_piece(root, segment.bytes.clone(), &segment.name); }
+        for segment in &band.marks.segments { self.put_piece(root, segment.bytes.clone(), &segment.name); }
         let bands = slow.bands();
         let mut at = 0usize;
-        for &piece in pieces {
-            let live_buf = self.var(bslot);
-            let live = self.buffer_state(live_buf).is_ok_and(|b| b.live);
+        for &piece in &band.clicks {
             let n = match piece {
                 ClickPiece::Plain(n) => n,
                 ClickPiece::ModeName(n) => { self.put_piece(root, at..at + n, "mode-name"); n }
@@ -150,7 +174,13 @@ impl Vm {
                     }
                     n
                 }
-                ClickPiece::Var(slot, n) => { if live && let Ok(src) = self.bar_var(slot, live_buf) { self.copy_click_props(root, at, n, src)?; } n }
+                ClickPiece::Var(variable, n) => {
+                    let live_buf = self.var(bslot);
+                    if self.live_buffer_value(live_buf) && let Ok(src) = self.bar_var(variable, live_buf) {
+                        self.copy_click_props(root, at, n, src);
+                    }
+                    n
+                }
                 ClickPiece::Band(idx, n) => {
                     if let Some(b) = bands.get(idx as usize).copied().flatten() { self.apply_band_props(root, at, n, b, idx == super::embed::HEADER_LINE_BAND)?; }
                     n
@@ -186,17 +216,13 @@ impl Vm {
     }
 
     fn header_click(&mut self, window: Value, x: f64, record: &HeaderRecord) -> Result<Value> {
-        let (Some((band, _)), ClickRecord::Native(pieces)) = (&record.band, &record.state.click) else { return Ok(Value::NIL) };
-        let advances = self.band_advances(&band.faces, band.face, &band.text)?;
+        let Some((_, band)) = &record.painted else { return Ok(Value::NIL) };
+        let advances = self.band_advances(&band.faces, FaceHandle(0), &band.text)?;
         let pad = record.state.look.unwrap_or_default().shape.pad();
-        let places = band.marks.places(&band.text, crate::layout_view::px_f32(record.width), pad, &advances);
-        let [_, centre, _, right, _] = band.marks.zones(&band.text);
-        let hit = places.iter().enumerate()
-            .position(|(i, place)| !centre.contains(&i) && !right.contains(&i) && place.is_some_and(|(at, width)| f64::from(at) <= x && x < f64::from(at + width)));
-        let Some(index) = hit else { return Ok(Value::NIL) };
+        let Some(index) = band.index_at(record.width, pad, &advances, x) else { return Ok(Value::NIL) };
         let buf = self.window(window)?.buffer;
-        let string = self.build_native_click(buf, &band.text.utf8, pieces, &band.marks.segments, &record.state.slow)?;
-        let index = Value::integer(i64::try_from(index).map_err(|e| e.to_string())?)?;
+        let string = self.build_native_click(buf, band, &record.state.slow)?;
+        let index = Value::integer(index)?;
         Ok(self.alloc_cons(string, index))
     }
 
@@ -215,25 +241,19 @@ impl Vm {
         self.alloc_cons(symbol, bindings)
     }
 
-    fn copy_click_props(&mut self, dst_root: usize, dst_byte: usize, dst_len: usize, src: Value) -> Result<()> {
+    fn copy_click_props(&mut self, dst_root: usize, dst_byte: usize, dst_len: usize, src: Value) {
         let keys = ["local-map", "keymap", "help-echo"].map(|n| crate::store_val::store_key(self.intern_property_key(n)));
-        let spans: Vec<_> = match self.object_if(src) {
-            Some(Object::String(s)) if s.properties.has_intervals() => s.properties.runs().iter(0..s.bytes().len().min(dst_len)).map(|(r, set)| {
-                let pairs: Vec<_> = set.props().iter().filter(|p| keys.contains(&p.key) && self.store_pool.resolve(&p.value) != Value::NIL)
-                    .map(|p| (p.key, p.value.clone(), romacs_store::Typed::None)).collect();
-                (dst_byte + r.start, dst_byte + r.end.min(dst_len), pairs)
-            }).collect(),
-            _ => return Ok(()),
-        };
+        let spans = self.click_spans(src, dst_byte, dst_len, |key, value, _| {
+            keys.contains(&key).then(|| (key, value.clone(), romacs_store::Typed::None))
+        });
         if let Ok(Object::String(dst)) = self.object_mut(self.var(dst_root)) {
             let len = dst.bytes().len();
-            for (b0, b1, pairs) in spans { if b0 < b1 && !pairs.is_empty() { dst.properties.put_pairs(len, b0..b1, &pairs, false); } }
+            for (range, pairs) in spans { dst.properties.put_pairs(len, range, &pairs, false); }
         }
-        Ok(())
     }
 
     /// BAND's click properties over its first LEN bytes, onto the string
-    /// in DST_ROOT's slot from DST_BYTE; an embedded header line's maps
+    /// in `DST_ROOT`'s slot from `DST_BYTE`; an embedded header line's maps
     /// (`header_line`) as a pane header reads them (`tab_line_view`).
     fn apply_band_props(&mut self, dst_root: usize, dst_byte: usize, len: usize, band: &Band, header_line: bool) -> Result<()> {
         for (r, props) in &band.props {

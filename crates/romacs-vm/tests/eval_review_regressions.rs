@@ -1,5 +1,6 @@
 use romacs_vm::Vm;
-fn answer(vm: &mut Vm, source: &str) -> Result<String,String> { vm.eval_source(source).and_then(|v|v.display()) }
+include!("support/eval.rs");
+use self::eval_display as answer;
 #[test]
 fn temporary_local_values_follow_owner_lifetime_not_global_slots() {
     fn retained(iterations: usize) -> usize {

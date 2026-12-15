@@ -1,5 +1,7 @@
 //! Plain leaf sequence operations, following GNU src/fns.c.
-use super::*;
+use super::{Fault, Leaf, Out, Value};
+use super::fns_equal::{for_each_tail_step, tail_poll_due};
+use crate::annotations::TailWalk;
 
 defsubr! { name = "memql", gnu = "fns.c:1933", effect = Pure,
 fn memql(cx, elt: Value, list: Value) {
@@ -15,8 +17,7 @@ fn rassq(cx, key: Value, alist: Value) {
 // not necessarily the original list. Preserve its delayed tortoise movement.
 fn search(cx: &Leaf<'_>, key: Value, list: Value, alist: bool) -> Out {
     let mut tail = list;
-    let mut tortoise = list;
-    let mut steps = 0u64;
+    let mut walk = TailWalk::new(list);
     while let Some((car, cdr)) = cx.pair(tail) {
         if alist {
             if let Some((_, value)) = cx.pair(car) && cx.eq(key, value) { return Ok(car); }
@@ -24,9 +25,7 @@ fn search(cx: &Leaf<'_>, key: Value, list: Value, alist: bool) -> Out {
             return Ok(tail);
         }
         tail = cdr;
-        if tail == tortoise { return Err(Fault::Circular(tail)); }
-        steps += 1;
-        if steps & 4095 == 0 && steps.is_power_of_two() { tortoise = tail; }
+        if walk.cycle(tail) { return Err(Fault::Circular(tail)); }
     }
     if tail != Value::NIL { return Err(Fault::Wrong("listp", list)); }
     Ok(Value::NIL)
@@ -54,58 +53,50 @@ fn nconc(cx; rest lists) {
 // which the prelude's `mapcan' collects (lisp/vm/prelude.el).
 defsubr! { name = "romacs--nconc-list", gnu = "fns.c:3585", effect = MutatesArgs,
 fn nconc_list(cx, lists: Value) {
-    let lists = super::widen::list_elements(cx, lists)?;
+    let lists = cx.list_elements(lists)?;
     nconc_values(cx, &lists)
 }}
 
-/// `nconc` of LISTS: each non-final list checked, a circular one refused
-/// (`for_each_tail_step`); the key reader splices with it too.
+/// The key reader also uses this splice. Check each non-final argument
+/// just before linking it, so a later error leaves earlier changes intact.
 pub(crate) fn nconc_values(cx: &mut Leaf<'_>, lists: &[Value]) -> Out {
-    let mut lists = lists.to_vec();
-    let mut value = Value::NIL;
-    for k in 0..lists.len() {
-        let list = lists[k];
-        if list == Value::NIL {
-            continue;
-        }
-        if value == Value::NIL {
-            value = list;
-        }
-        if k + 1 == lists.len() {
-            break;
-        }
-        if cx.pair(list).is_none() {
-            return Err(Fault::Wrong("consp", list));
-        }
-        let (mut tail, mut last, mut tortoise, mut steps) = (list, list, list, 0);
-        while cx.pair(tail).is_some() {
-            last = tail;
-            (tail, tortoise, steps) = super::fns_equal::for_each_tail_step(cx, tail, tortoise, steps)?;
-        }
-        let next = lists[k + 1];
-        cx.setcdr(last, next)?;
-        if next == Value::NIL {
-            lists[k + 1] = last;
-        }
+    let mut args = lists.iter().copied();
+    let Some(head) = args.find(|&arg| arg != Value::NIL) else { return Ok(Value::NIL) };
+    let mut current = head;
+    for next in args {
+        let end = last_cons(cx, current)?;
+        cx.setcdr(end, next)?;
+        current = if next == Value::NIL { end } else { next };
     }
-    Ok(value)
+    Ok(head)
+}
+
+/// A dotted tail is replaced by the splice. Only a bare atom is invalid.
+fn last_cons(cx: &Leaf<'_>, list: Value) -> Out {
+    let mut walk = TailWalk::new(list);
+    let mut tail = list;
+    let mut end = Value::NIL;
+    while let Some((_, cdr)) = cx.pair(tail) {
+        end = tail;
+        tail = cdr;
+        if walk.cycle(tail) { return Err(Fault::Circular(tail)); }
+    }
+    if end == Value::NIL { return Err(Fault::Wrong("consp", list)); }
+    Ok(end)
 }
 
 fn delete_eq(cx: &mut Leaf<'_>, elt: Value, mut list: Value) -> Out {
     let mut tail = list;
     let mut previous = Value::NIL;
     let mut tortoise = list;
-    let mut steps = 0u64;
+    let mut steps = 0;
     while let Some((car, cdr)) = cx.pair(tail) {
         if cx.eq(elt, car) {
             if previous == Value::NIL { list = cdr; }
             else { cx.setcdr(previous, cdr)?; }
         } else { previous = tail; }
-        tail = cx.pair(tail).unwrap().1;
-        if tail == tortoise { return Err(Fault::Circular(tail)); }
-        steps += 1;
-        if steps & 4095 == 0 {
-            if steps.is_power_of_two() { tortoise = tail; }
+        (tail, tortoise, steps) = for_each_tail_step(cx, tail, tortoise, steps)?;
+        if tail_poll_due(steps) {
             // FOR_EACH_TAIL's maybe_quit: what was deleted stays deleted.
             cx.quittable(Leaf::native_poll)?;
         }
@@ -138,4 +129,30 @@ fn truncate(cx: &mut Leaf<'_>, n: Value, list: Value) -> Out {
     if cx.pair(tail).is_some() { cx.setcdr(tail, Value::NIL)?; }
     else if tail != Value::NIL { return Err(Fault::Wrong("listp", list)); }
     Ok(list)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Vm;
+
+    #[test]
+    fn nconc_splices_preserve_identity_and_earlier_writes() {
+        let mut vm = Vm::new();
+        for (form, expected) in [
+            ("(let* ((head (cons 'a 'old)) (next (list 'b))
+                     (joined (nconc nil head nil nil next 'end)))
+                (list (eq head joined) (eq (cdr head) next) joined))",
+             "(t t (a b . end))"),
+            ("(let ((head (list 'a)))
+                (condition-case data (nconc head 7 (list 'b))
+                  (wrong-type-argument (list data head))))",
+             "((wrong-type-argument consp 7) (a . 7))"),
+            ("(let ((head (list 'a)))
+                (condition-case data (nconc head head 'end)
+                  (circular-list (eq (car (cdr data)) head))))",
+             "t"),
+        ] {
+            assert_eq!(vm.eval_source(form).unwrap().display().unwrap(), expected, "{form}");
+        }
+    }
 }

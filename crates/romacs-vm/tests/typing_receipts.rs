@@ -1,14 +1,16 @@
 //! Typing receipts (src/typing.rs) through real commands: every native key
-//! the command loop reads (`romacs--command-loop-step', command_loop/step.rs) is
+//! the command loop reads (`romacs--command-loop-step`, `command_loop/step.rs`) is
 //! settled exactly once, and charged a frame only when the frame shows the
 //! very state its step left, the bytes the step edited among those painted.
 use romacs_display_protocol::frame_time::{EventTime, observe_platform_now};
+use romacs_display_protocol::px;
 use romacs_display_protocol::submission::SubmissionReceipt;
 use romacs_layout_input::{FrameSnapshot, PointPlace, Row, WindowSnapshot};
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, KeyOutcome, Outcome, Vm, WindowEnd};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
+include!("support/eval.rs");
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 
@@ -55,7 +57,7 @@ fn alike(a: &FrameSnapshot, b: &FrameSnapshot) -> bool {
 fn laid(snapshot: &WindowSnapshot, paint: Paint) -> WindowEnd {
     let len = snapshot.text.utf8.len();
     let visible_end = match paint { Paint::Head(n) => (snapshot.start_byte + n).min(len + 1), _ => len + 1 };
-    WindowEnd { id: snapshot.id, end: len, visible_end, body_height: snapshot.height as f32,
+    WindowEnd { id: snapshot.id, end: len, visible_end, body_height: px::of(snapshot.height),
         rows: vec![Row { start: snapshot.start_byte, y: 0.0, height: 20.0 }], origin_y: 0.0, point: Some(PointPlace::default()) }
 }
 
@@ -146,7 +148,7 @@ impl Session {
     }
 
     fn eval(&mut self, source: &str) -> String {
-        self.vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| format!("VM-ERROR {e}"))
+        eval_display(&mut self.vm, source).unwrap_or_else(|e| format!("VM-ERROR {e}"))
     }
 
     /// One command, as the GUI loop runs it.
@@ -396,7 +398,7 @@ fn nested_command_loops_settle_their_keys() {
     s.expect(&[(3, "opened"), (4, "rendered"), (5, "rendered")]);
 }
 
-/// A key from another frame is read after its `switch-frame', which is no
+/// A key from another frame is read after its `switch-frame`, which is no
 /// key: the step that reads it claims it, once, and the frame that shows
 /// that frame's window charges it.
 #[test]
@@ -521,7 +523,7 @@ fn the_command_step_is_the_engines() {
 
 /// Keys thrown out of a step belong to the step around it, as the escape
 /// passes it, and each settles once: an error a recursive edit's loop
-/// catches, a user `catch' around a recursive edit, a signal out of a
+/// catches, a user `catch` around a recursive edit, a signal out of a
 /// keyboard macro's step. Each step ends once: the key after each case is
 /// charged its own frame.
 #[test]
@@ -595,7 +597,7 @@ fn top_level_escapes_settle_at_the_first_redisplay() {
     assert_eq!(s.eval("typed-errors"), "(error)");
 }
 
-/// A command's `unwind-protect' cleanup runs before its step ends, so the
+/// A command's `unwind-protect` cleanup runs before its step ends, so the
 /// step is charged the cleanup's edit (here past the painted head).
 #[test]
 fn a_cleanup_runs_inside_its_step() {

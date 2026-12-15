@@ -2,7 +2,7 @@
 #[path = "fast.rs"]
 mod fast;
 
-use super::{CHUNK, CharsetRun, CodingToken, Decoded, Fault, Kind, Leaf, Pass, R, Value, coding_safe, num};
+use super::{CHUNK, CharsetRun, CodingToken, Decoded, Fault, Kind, Leaf, Pass, R, Value, coding_safe};
 use crate::prim::leaf::coding_mule::FULL_SUPPORT;
 use std::sync::Arc;
 
@@ -16,16 +16,20 @@ struct FastCharset {
     slow: bool,
 }
 
+fn needs_parent(record: &crate::charset::Record) -> bool {
+    record.offset.is_none() && (record.attrs[6] != Value::NIL || record.attrs[3] == Value::NIL)
+}
+
 impl FastCharset {
     fn decode_fast(&self, records: &[crate::charset::Record], code: u32) -> Option<u32> {
         let record = &records[self.rec_idx];
         if code < 128 && record.ascii_compatible {
             return Some(code);
         }
-        if code < record.min || code > record.max {
+        if code < record.codes.min || code > record.codes.max {
             return None;
         }
-        let index = record.code_index(code);
+        let index = record.codes.code_index(code);
         if index < 0 {
             return None;
         }
@@ -58,9 +62,9 @@ impl FastCharset {
         let code = if !record.fast_map_has(c) || i64::from(c) < record.min_char || i64::from(c) > record.max_char {
             None
         } else if let Some(offset) = record.offset {
-            Some(record.code_point(c - offset))
+            Some(record.codes.code_point(c - offset))
         } else {
-            self.tables.as_ref()?.encoder.get(&c).map(|&index| record.code_point(index))
+            self.tables.as_ref()?.encoder.get(&c).map(|&index| record.codes.code_point(index))
         };
         code.filter(|&code| code != record.invalid)
     }
@@ -72,8 +76,15 @@ impl FastCharset {
 enum ByteSlot {
     Unknown,
     Raw,
-    Direct { ch: u32, id: u32, enc: [u8; 5], len: u8, utf8: bool },
-    Multi(u32, u32),
+    Direct { ch: u32, id: usize, enc: [u8; 5], len: usize, utf8: bool },
+    Multi(usize, usize),
+}
+
+struct CharsetEncoder {
+    ascii_compatible: bool,
+    encoders: Vec<(usize, Option<FastCharset>)>,
+    default: u8,
+    cache: [(u32, u32, u8); 256],
 }
 
 struct CharsetDecodeCache {
@@ -120,24 +131,44 @@ impl Runs {
 
 impl Leaf<'_> {
     pub(in crate::prim::leaf) fn coding_charset_ids(&self, attrs: Value) -> R<Vec<usize>> {
-        let list = self.vector_get(attrs, num(4))?;
-        Ok(self.coding_items(list)?.into_iter().filter_map(Value::integer_value).map(|n| n as usize).collect())
+        let list = self.vector_get(attrs, Value::expect_fixnum(4))?;
+        self.checked_charset_list(list)
     }
 
-    pub(in crate::prim::leaf) fn charset_record_of(&self, id: usize) -> &crate::charset::Record {
-        &self.vm.charsets.records[self.vm.charsets.ids[id]]
+    fn checked_charset_list(&self, list: Value) -> R<Vec<usize>> {
+        self.coding_items(list)?.into_iter().map(|value| self.checked_charset_id(value)).collect()
+    }
+
+    /// The leading byte's entry is one charset id or a list ordered by
+    /// dimension. A single id can be tried without allocating a list.
+    pub(super) fn coding_valid_charsets(&self, entry: Value) -> R<impl Iterator<Item = usize> + use<>> {
+        let (single, list) = if entry.integer_value().is_some() {
+            (Some(self.checked_charset_id(entry)?), Vec::new())
+        } else {
+            (None, self.checked_charset_list(entry)?)
+        };
+        Ok(single.into_iter().chain(list))
+    }
+
+    /// GNU `char_charset` over a non-nil charset list. Keep the matching
+    /// code so encoders never have to repeat the lookup.
+    pub(in crate::prim::leaf) fn charset_code_in_list(&mut self, list: &[usize], c: u32) -> R<Option<(usize, u32)>> {
+        for &id in list {
+            let index = self.vm.charsets.ids[id];
+            if let Some(code) = self.charset_encode(index, c)? { return Ok(Some((id, code))); }
+        }
+        Ok(None)
     }
 
     pub(in crate::prim::leaf) fn charset_chars96(&self, id: usize) -> bool {
-        let r = self.charset_record_of(id);
-        r.space[1] - r.space[0] + 1 == 96
+        self.charset_record_of(id).codes.chars96()
     }
 
     /// coding.c `setup_iso_safe_charsets`: the register each charset of the
     /// system's list (every ISO charset for a full-support system) is
     /// designated to, 255 where none.
     pub(in crate::prim::leaf) fn iso_safe_charsets(&mut self, attrs: Value, flags: i64) -> R<Vec<u8>> {
-        let safe = self.vector_get(attrs, num(15))?;
+        let safe = self.vector_get(attrs, Value::expect_fixnum(15))?;
         if flags & FULL_SUPPORT == 0 && matches!(self.kind(safe), Kind::String | Kind::Bytes) {
             return Ok(self.string_view(safe)?.bytes().to_vec());
         }
@@ -147,8 +178,8 @@ impl Leaf<'_> {
             self.coding_charset_ids(attrs)?
         };
         let mut safe = vec![255u8; ids.iter().max().map_or(0, |m| m + 1)];
-        let request = self.vector_get(attrs, num(22))?;
-        let usage = self.vector_get(attrs, num(21))?;
+        let request = self.vector_get(attrs, Value::expect_fixnum(22))?;
+        let usage = self.vector_get(attrs, Value::expect_fixnum(21))?;
         let (reg94, reg96) =
             self.pair(usage).map_or((4, 4), |(a, b)| (a.integer_value().unwrap_or(4), b.integer_value().unwrap_or(4)));
         for id in ids {
@@ -156,7 +187,7 @@ impl Leaf<'_> {
             let mut tail = request;
             while let Some((entry, rest)) = self.pair(tail) {
                 if let Some((key, value)) = self.pair(entry)
-                    && key.integer_value() == Some(id as i64)
+                    && key.index_value() == Some(id)
                 {
                     reg = value.integer_value();
                     break;
@@ -169,7 +200,7 @@ impl Leaf<'_> {
                 (r < 4).then_some(r)
             });
             if let Some(reg) = reg {
-                safe[id] = reg as u8;
+                safe[id] = reg.to_le_bytes()[0];
             }
         }
         Ok(safe)
@@ -183,20 +214,18 @@ impl Leaf<'_> {
         bytes[0x9B] = 3;
         bytes[0x9C] = 4;
         bytes[0x9D] = 4;
-        for &i in &self.vm.charsets.ids {
-            let record = &self.vm.charsets.records[i];
-            if (0..256).contains(&record.mule_id) {
-                bytes[record.mule_id as usize] = (record.dimension + if record.mule_id < 0xA0 { 1 } else { 2 }) as u8;
-            }
+        // GNU retains published leads when a charset is redefined under
+        // another lead. Their widths follow the same table as their IDs.
+        for &(lead, _, width) in &self.vm.charsets.mule {
+            bytes[usize::from(lead)] = width;
         }
         bytes
     }
 
     fn snapshot_fast_charset(&self, rec_idx: usize, want_flat: bool) -> Option<FastCharset> {
         let rec = &self.vm.charsets.records[rec_idx];
-        let dim = u8::try_from(rec.dimension).unwrap_or(1);
-        let slow = (rec.attrs[6] != Value::NIL && rec.offset.is_none())
-            || (rec.offset.is_none() && rec.attrs[3] == Value::NIL);
+        let dim = rec.codes.dimension;
+        let slow = needs_parent(rec);
         if slow {
             return Some(FastCharset { rec_idx, dim, tables: None, flat_dec: None, slow: true });
         }
@@ -248,30 +277,23 @@ impl Leaf<'_> {
 
     fn is_plain_ascii_charset(&self, rec_idx: usize) -> bool {
         let rec = &self.vm.charsets.records[rec_idx];
-        rec.ascii_compatible
-            && !(rec.attrs[6] != Value::NIL && rec.offset.is_none())
-            && !(rec.offset.is_none() && rec.attrs[3] == Value::NIL)
+        rec.ascii_compatible && !needs_parent(rec)
     }
 
     fn probe_byte_slot(&mut self, valids: Value, byte: u8, cache: &mut CharsetDecodeCache) -> R<ByteSlot> {
-        let entry = self.vector_get(valids, num(i64::from(byte)))?;
+        let entry = self.vector_get(valids, Value::expect_fixnum(byte))?;
         let start = cache.multi.len();
-        let mut handle_id = |leaf: &mut Self, id: usize| -> R<Option<ByteSlot>> {
-            let rec_idx = leaf.vm.charsets.ids[id];
-            let dim = u8::try_from(leaf.vm.charsets.records[rec_idx].dimension).unwrap_or(1);
+        for id in self.coding_valid_charsets(entry)? {
+            let rec_idx = self.vm.charsets.ids[id];
+            let dim = self.vm.charsets.records[rec_idx].codes.dimension;
+            if dim == 0 { continue; } // A redefinition can remove every byte range.
             if dim == 1 && cache.multi.len() == start {
-                if let Some(c) = leaf.charset_decode(rec_idx, u32::from(byte))? {
+                if let Some(ch) = self.charset_decode(rec_idx, u32::from(byte))? {
                     let mut enc = [0u8; 5];
-                    let len = u8::try_from(crate::lstring::char_string(c, &mut enc)).unwrap_or(0);
-                    return Ok(Some(ByteSlot::Direct {
-                        ch: c,
-                        id: u32::try_from(id).unwrap_or(0),
-                        enc,
-                        len,
-                        utf8: char::from_u32(c).is_some(),
-                    }));
+                    let len = crate::lstring::char_string(ch, &mut enc);
+                    return Ok(ByteSlot::Direct { ch, id, enc, len, utf8: char::from_u32(ch).is_some() });
                 }
-                return Ok(None);
+                continue;
             }
             let dec_idx = if let Some(idx) = cache.decoders.iter().position(|(r, _)| *r == rec_idx) {
                 idx
@@ -280,39 +302,31 @@ impl Leaf<'_> {
                 cache.decoders.len() - 1
             };
             cache.multi.push((id, dec_idx, dim));
-            Ok(None)
-        };
-        if let Some(id) = entry.integer_value().and_then(|n| usize::try_from(n).ok()) {
-            if let Some(slot) = handle_id(self, id)? {
-                return Ok(slot);
-            }
-        } else {
-            for item in self.coding_items(entry)? {
-                let Some(id) = item.integer_value().and_then(|n| usize::try_from(n).ok()) else { continue; };
-                if let Some(slot) = handle_id(self, id)? {
-                    return Ok(slot);
-                }
-            }
         }
         Ok(if cache.multi.len() == start {
             ByteSlot::Raw
         } else {
-            ByteSlot::Multi(
-                u32::try_from(start).unwrap_or(u32::MAX),
-                u32::try_from(cache.multi.len()).unwrap_or(u32::MAX),
-            )
+            ByteSlot::Multi(start, cache.multi.len())
         })
+    }
+
+    fn byte_slot(&mut self, valids: Value, byte: u8, cache: &mut CharsetDecodeCache) -> R<ByteSlot> {
+        let slot = cache.slots[usize::from(byte)];
+        if !matches!(slot, ByteSlot::Unknown) { return Ok(slot); }
+        let slot = self.probe_byte_slot(valids, byte, cache)?;
+        cache.slots[usize::from(byte)] = slot;
+        Ok(slot)
     }
 
     fn decode_multi_at(
         &mut self,
         tokens: &[CodingToken],
         at: usize,
-        span: (u32, u32),
+        span: (usize, usize),
         cache: &mut CharsetDecodeCache,
     ) -> R<Option<(u32, usize, usize)>> {
         let want_flat = cache.want_flat;
-        for idx in span.0 as usize..span.1 as usize {
+        for idx in span.0..span.1 {
             let (id, dec_idx, dim) = cache.multi[idx];
             let width = usize::from(dim);
             let Some(code) = tokens.get(at..at + width).and_then(|slice| {
@@ -338,7 +352,7 @@ impl Leaf<'_> {
     /// Also returns `ADD_CHARSET_DATA`'s runs: (from, to, charset id) over
     /// output characters, a run continuing across undecodable bytes.
     pub(super) fn coding_decode_charset(&mut self, attrs: Value, tokens: &[CodingToken], pass: &mut Pass) -> R<Decoded> {
-        let valids = self.vector_get(attrs, num(16))?;
+        let valids = self.vector_get(attrs, Value::expect_fixnum(16))?;
         let ascii = self.named_charset_id("ascii")?;
         let mut cache = CharsetDecodeCache::new(tokens.len() >= 256);
         let mut runs = Runs::default();
@@ -355,14 +369,9 @@ impl Leaf<'_> {
                 at += 1;
                 continue;
             };
-            let mut slot = cache.slots[usize::from(byte)];
-            if matches!(slot, ByteSlot::Unknown) {
-                slot = self.probe_byte_slot(valids, byte, &mut cache)?;
-                cache.slots[usize::from(byte)] = slot;
-            }
-            match slot {
+            match self.byte_slot(valids, byte, &mut cache)? {
                 ByteSlot::Direct { ch, id, .. } => {
-                    if id as usize != ascii { runs.record(out.len(), id as usize); }
+                    if id != ascii { runs.record(out.len(), id); }
                     out.push(CodingToken::Character(ch));
                     at += 1;
                 }
@@ -437,45 +446,43 @@ impl Leaf<'_> {
         Ok((out, runs))
     }
 
+    fn charset_encoder(&self, attrs: Value) -> R<CharsetEncoder> {
+        let ascii_compatible = self.vector_get(attrs, Value::expect_fixnum(5))? != Value::NIL;
+        let encoders = self.coding_charset_ids(attrs)?.into_iter().map(|id| (self.vm.charsets.ids[id], None)).collect();
+        let default = self.coding_replacement(attrs)?.to_le_bytes()[0];
+        Ok(CharsetEncoder { ascii_compatible, encoders, default, cache: [(u32::MAX, 0, 0); 256] })
+    }
+
     fn emit_cached_char(
         &mut self,
         c: u32,
-        encoders: &mut [(usize, Option<FastCharset>)],
-        cache: &mut [(u32, u32, u8); 256],
-        default: u8,
+        encoder: &mut CharsetEncoder,
         bytes: &mut Vec<u8>,
     ) -> R<()> {
-        let entry = &mut cache[(c as usize) & 255];
+        let entry = &mut encoder.cache[usize::from(crate::lstring::low_byte(c))];
         let (code, dim) = if entry.0 == c {
             (entry.1, entry.2)
         } else {
-            let mut found = (0u32, 0u8);
-            for (rec_idx, slot) in encoders.iter_mut() {
-                if let Some(enc) = slot.as_ref() {
-                    if let Some(code) = self.encode_via_fast(enc, c)? {
-                        found = (code, enc.dim);
-                        break;
-                    }
-                    continue;
-                }
-                let encoded = self.charset_encode(*rec_idx, c)?;
-                *slot = self.snapshot_fast_charset(*rec_idx, false);
-                if let Some(code) = encoded {
-                    let dim = u8::try_from(self.vm.charsets.records[*rec_idx].dimension).unwrap_or(1);
-                    found = (code, dim);
+            let mut found = (u32::from(encoder.default), 1);
+            for (rec_idx, slot) in &mut encoder.encoders {
+                let (code, width) = if let Some(enc) = slot.as_ref() {
+                    (self.encode_via_fast(enc, c)?, enc.dim)
+                } else {
+                    let code = self.charset_encode(*rec_idx, c)?;
+                    *slot = self.snapshot_fast_charset(*rec_idx, false);
+                    (code, self.vm.charsets.records[*rec_idx].codes.dimension)
+                };
+                if let Some(code) = code {
+                    // A redefined charset can still match code zero with no
+                    // bytes to emit. Cache the default for that match too.
+                    if width != 0 { found = (code, width); }
                     break;
                 }
             }
             *entry = (c, found.0, found.1);
             found
         };
-        if dim == 0 {
-            bytes.push(default);
-        } else {
-            for n in (0..dim).rev() {
-                bytes.push(u8::try_from((code >> (8 * u32::from(n))) & 0xFF).unwrap_or(0));
-            }
-        }
+        bytes.extend_from_slice(&code.to_be_bytes()[4 - usize::from(dim)..]);
         Ok(())
     }
 
@@ -490,29 +497,21 @@ impl Leaf<'_> {
         bytes: &mut Vec<u8>,
         pass: &mut Pass,
     ) -> R<()> {
-        let ascii_compatible = self.vector_get(attrs, num(5))? != Value::NIL;
-        let list = self.vector_get(attrs, num(4))?;
-        let mut encoders: Vec<(usize, Option<FastCharset>)> = Vec::new();
-        for id in self.coding_items(list)? {
-            let Some(id) = id.integer_value().and_then(|n| usize::try_from(n).ok()) else { continue; };
-            encoders.push((self.vm.charsets.ids[id], None));
-        }
-        let default = u8::try_from(self.vector_get(attrs, num(11))?.integer_value().unwrap_or(32) & 0xFF).unwrap_or(32);
+        let mut encoder = self.charset_encoder(attrs)?;
         bytes.try_reserve(tokens.len()).map_err(|_| Fault::Error("memory exhausted".into()))?;
-        let mut cache = [(u32::MAX, 0u32, 0u8); 256];
         for (idx, &token) in tokens.iter().enumerate() {
             if idx != 0 && idx.is_multiple_of(CHUNK) && !pass.check() {
                 return Ok(());
             }
             let c = match token {
-                CodingToken::Byte(byte) if byte >= 128 || ascii_compatible => {
+                CodingToken::Byte(byte) if byte >= 128 || encoder.ascii_compatible => {
                     bytes.push(byte);
                     continue;
                 }
                 CodingToken::Byte(byte) => u32::from(byte),
                 CodingToken::Character(c) => c,
             };
-            self.emit_cached_char(c, &mut encoders, &mut cache, default, bytes)?;
+            self.emit_cached_char(c, &mut encoder, bytes)?;
         }
         Ok(())
     }
@@ -522,7 +521,7 @@ impl Leaf<'_> {
 fn build_flat_decoder(tables: &crate::charset::Tables) -> Option<Vec<u32>> {
     let (&max_idx, _) = tables.decoder.last_key_value()?;
     let len = usize::try_from(max_idx).ok()?.checked_add(1)?;
-    if len > 65536 {
+    if len > 65_536 {
         return None;
     }
     let mut flat = Vec::new();
@@ -545,10 +544,10 @@ fn double_code(c: u8, next: Option<&CodingToken>, sjis: bool, list: &[usize]) ->
 
 fn double_code_byte(c: u8, trail: Option<u8>, sjis: bool, list: &[usize]) -> Option<(usize, usize, u32, usize)> {
     if c < 0x80 {
-        return Some((0, list[0], u32::from(c), 1));
+        return Some((0, *list.first()?, u32::from(c), 1));
     }
     if sjis && (0xA1..=0xDF).contains(&c) {
-        return Some((1, list[1], u32::from(c & 0x7F), 1));
+        return Some((1, *list.get(1)?, u32::from(c & 0x7F), 1));
     }
     let trail = trail?;
     let code = u32::from(c) << 8 | u32::from(trail);
@@ -557,12 +556,12 @@ fn double_code_byte(c: u8, trail: Option<u8>, sjis: bool, list: &[usize]) -> Opt
             return None;
         }
         match c {
-            0x81..=0x9F | 0xE0..=0xEF => Some((2, list[2], sjis_to_jis(code, false), 2)),
-            0xF0..=0xFC if list.len() > 3 => Some((3, list[3], sjis_to_jis(code, true), 2)),
+            0x81..=0x9F | 0xE0..=0xEF => Some((2, *list.get(2)?, sjis_to_jis(code, false), 2)),
+            0xF0..=0xFC => Some((3, *list.get(3)?, sjis_to_jis(code, true), 2)),
             _ => None,
         }
     } else if (0xA1..=0xFE).contains(&c) && matches!(trail, 0x40..=0x7E | 0xA1..=0xFE) {
-        Some((1, list[1], code, 2))
+        Some((1, *list.get(1)?, code, 2))
     } else {
         None
     }
@@ -635,6 +634,27 @@ mod tests {
             .unwrap(),
             Value::TRUE,
         );
+    }
+
+    #[test]
+    fn redefined_zero_width_charset_emits_the_default_even_on_cache_hits() {
+        let mut vm = Vm::new();
+        // Code zero encodes A as NUL until the width disappears. RAW uses
+        // tokens. WIDE takes the direct path and U+0141 evicts A's cache slot.
+        let result = vm.eval_source_raw(
+            r#"(progn
+                (define-charset-internal 'single 1 [0 255 0 0 0 0 0 0] nil nil nil nil nil nil nil nil ?A nil nil nil nil nil)
+                (define-coding-system-internal 'probe-single ?S 'charset '(single) nil nil nil nil nil ?X nil nil 'unix)
+                (let* ((raw (unibyte-string ?A ?A))
+                       (wide (string ?A ?A #x141 ?A ?A))
+                       (before (encode-coding-string raw 'probe-single)))
+                  (define-charset-internal 'single nil [0 0 0 0 0 0 0 0] nil nil nil nil nil nil nil nil ?A nil nil nil nil nil)
+                  (equal (list (vconcat before)
+                               (encode-coding-string raw 'probe-single)
+                               (encode-coding-string wide 'probe-single))
+                         '([0 0] "XX" "XXXXX"))))"#,
+        );
+        assert_eq!(result.unwrap(), Value::TRUE);
     }
 
     #[test]

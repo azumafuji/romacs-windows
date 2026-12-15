@@ -1,5 +1,5 @@
 //! GNU keymap.c:2092–2368: descriptions of character and symbolic events.
-use super::*;
+use super::{Fault, Kind, Leaf, Value, concat::Fragment};
 use crate::lstring::char_string;
 
 const ALT: i64 = 1 << 22;
@@ -9,93 +9,102 @@ const SHIFT: i64 = 1 << 25;
 const CTRL: i64 = 1 << 26;
 const META: i64 = 1 << 27;
 
-fn character_description(ch: i64) -> Vec<u8> {
-    let mut c = ch & ((META << 1) - 1);
-    let base = c & !(ALT | SUPER | HYPER | SHIFT | CTRL | META);
-    if base > 0x3fffff { return format!("[{c}]").into_bytes(); }
-    let tab_as_ci = base == 9 && c & META != 0;
-    let mut out = Vec::new();
+fn modifiers(out: &mut Vec<u8>, bits: i64) {
     for (bit, label) in [(ALT, "A-"), (CTRL, "C-"), (HYPER, "H-"),
                          (META, "M-"), (SHIFT, "S-"), (SUPER, "s-")] {
-        if c & bit != 0 || (bit == CTRL && ((base < 32 && !matches!(base, 9 | 13 | 27)) || tab_as_ci)) {
-            out.extend_from_slice(label.as_bytes());
-            c &= !bit;
-        }
+        if bits & bit != 0 { out.extend_from_slice(label.as_bytes()); }
     }
-    match c {
+}
+
+fn character_description(c: i64) -> Vec<u8> {
+    let base = crate::repr::low_word(c.cast_unsigned()) & crate::lstring::MAX_CHAR;
+    let tab_as_ci = base == 9 && c & META != 0;
+    let control = (base < 32 && !matches!(base, 9 | 13 | 27)) || tab_as_ci;
+    let mut out = Vec::new();
+    modifiers(&mut out, if control { c | CTRL } else { c });
+    match base {
         27 => out.extend_from_slice(b"ESC"),
         9 if tab_as_ci => out.push(b'i'),
         9 => out.extend_from_slice(b"TAB"),
         13 => out.extend_from_slice(b"RET"),
-        0..=31 => out.push((c + if c > 0 && c <= 26 { 96 } else { 64 }) as u8),
+        0..=31 => out.push(b"@abcdefghijklmnopqrstuvwxyz[\\]^_"[base as usize]),
         127 => out.extend_from_slice(b"DEL"),
         32 => out.extend_from_slice(b"SPC"),
         _ => {
             let mut bytes = [0; 5];
-            let len = char_string(c as u32, &mut bytes);
+            let len = char_string(base, &mut bytes);
             out.extend_from_slice(&bytes[..len]);
         },
     }
     out
 }
 
-fn events(cx: &Leaf<'_>, sequence: Value) -> std::result::Result<Vec<Value>, Fault> {
-    if sequence == Value::NIL { return Ok(Vec::new()); }
-    if let Ok(view) = cx.string_view(sequence) {
-        return Ok(view.chars().map(|c| {
-            let c = i64::from(c);
-            Value::integer(if !view.is_multibyte() && c & 128 != 0 { c ^ (128 | META) } else { c }).unwrap()
-        }).collect());
-    }
-    if let Ok(values) = cx.vector_values(sequence) { return Ok(values); }
-    if cx.pair(sequence).is_some() {
-        let mut tail = sequence;
-        let mut seen = std::collections::HashSet::new();
-        let mut out = Vec::new();
-        while let Some((head, rest)) = cx.pair(tail) {
-            if !seen.insert(tail.0) { return Err(Fault::Circular(tail)); }
-            out.push(head);
-            tail = rest;
+/// GNU checks both lengths (keys first) before reading events (prefix first).
+/// Some objects have a length but cannot supply key events.
+enum Keys {
+    Events(Vec<Value>),
+    Unsupported(Value),
+}
+
+impl Keys {
+    fn read(cx: &mut Leaf<'_>, value: Value) -> Result<Self, Fault> {
+        if value == Value::NIL || cx.pair(value).is_some() {
+            return cx.list_elements(value).map(Self::Events);
         }
-        if tail != Value::NIL { return Err(Fault::Wrong("listp", tail)); }
-        return Ok(out);
+        if let Some(view) = cx.string_ref(value) {
+            let events = view.chars().map(|code| {
+                let c = i64::from(code);
+                let key = if !view.is_multibyte() && c & 128 != 0 { c ^ (128 | META) } else { c };
+                super::checked_fixnum(key)
+            }).collect::<Result<_, _>>()?;
+            return Ok(Self::Events(events));
+        }
+        match cx.kind(value) {
+            Kind::Vector => cx.vector_values(value).map(Self::Events),
+            Kind::BoolVector | Kind::CharTable | Kind::SyntaxTable | Kind::Closure | Kind::Record => Ok(Self::Unsupported(value)),
+            _ => Err(Fault::Wrong("sequencep", value)),
+        }
     }
-    Err(Fault::Wrong("sequencep", sequence))
+
+    fn events(self) -> Result<Vec<Value>, Fault> {
+        match self {
+            Self::Events(values) => Ok(values),
+            Self::Unsupported(value) => Err(Fault::Wrong("arrayp", value)),
+        }
+    }
 }
 
 /// A description's bytes, and whether GNU makes them a multibyte string.
 type Described = (Vec<u8>, bool);
 
-/// A key's description: an event symbol, which GNU describes without angles
-/// by `symbol-name`'s own string, or text.
-enum Description { Name(Value), Text(Described) }
+/// A single event copies a string or returns a bare symbol's own name.
+/// In a sequence the final concatenation does the copying.
+#[derive(Clone, Copy)]
+enum Style { Single { bare: bool }, Sequence }
 
-impl Description {
-    fn text(self, cx: &Leaf<'_>) -> Described {
-        match self {
-            Self::Name(symbol) => symbol_name_text(cx, symbol).map_or_else(Default::default, |name| (name.bytes, name.multibyte)),
-            Self::Text(described) => described,
-        }
-    }
-}
-
-fn describe(cx: &Leaf<'_>, mut key: Value, no_angles: bool) -> std::result::Result<Description, Fault> {
+fn describe(cx: &mut Leaf<'_>, mut key: Value, style: Style) -> Result<Fragment, Fault> {
+    let bare = matches!(style, Style::Single { bare: true });
     if let Some((head, tail)) = cx.pair(key) {
-        if head.integer_value().is_some() && tail.integer_value().is_some() {
-            let (mut out, _) = describe(cx, head, no_angles)?.text(cx);
+        if let (Some(first), Some(last)) = (head.integer_value(), tail.integer_value()) {
+            let mut out = character_description(first);
             out.extend_from_slice(b"..");
-            out.extend(describe(cx, tail, no_angles)?.text(cx).0);
-            return Ok(Description::Text((out, true)));
+            out.extend(character_description(last));
+            return Ok(Fragment::Text((out, true)));
         }
-        if let Some(described) = describe_modified(cx, key, no_angles)? { return Ok(Description::Text(described)); }
+        if let Some(described) = describe_modified(cx, key, bare)? { return Ok(Fragment::Text(described)); }
         key = head;
     }
-    if let Some(c) = key.integer_value() { return Ok(Description::Text((character_description(c), true))); }
-    if let Some(name) = symbol_name_text(cx, key) {
-        // GNU gives the symbol's name itself without angles, else build_string's.
-        return Ok(if no_angles { Description::Name(key) } else { Description::Text(built(symbol_description(&name.bytes))) });
+    if let Some(c) = key.integer_value() { return Ok(Fragment::Text((character_description(c), true))); }
+    if let Some(name) = cx.symbol_key(key) {
+        if bare { return cx.symbol_name_value(key).map(Fragment::String); }
+        return Ok(Fragment::Text(cx.read_symbol_name(key, name, |s| built(symbol_description(s.bytes())))));
     }
-    if let Ok(view) = cx.string_view(key) { return Ok(Description::Text((view.bytes, view.multibyte))); }
+    if cx.is_string(key) {
+        return match style {
+            Style::Single { .. } => cx.substring(key, Value::NIL, Value::NIL).map(Fragment::String),
+            Style::Sequence => Ok(Fragment::String(key)),
+        };
+    }
     Err(Fault::Error("KEY must be an integer, cons, symbol, or string".into()))
 }
 
@@ -103,16 +112,18 @@ fn describe(cx: &Leaf<'_>, mut key: Value, no_angles: bool) -> std::result::Resu
 /// as `event-convert-list` makes it an event: a base symbol of one
 /// character is that character, its name's first byte (SREF). None when
 /// KEY is no such list.
-fn describe_modified(cx: &Leaf<'_>, key: Value, no_angles: bool) -> std::result::Result<Option<Described>, Fault> {
-    let modifier = |v| cx.symbol_name(v).ok().and_then(|s| match s.as_str() {
-        "alt" => Some(ALT), "super" => Some(SUPER), "hyper" => Some(HYPER),
-        "shift" => Some(SHIFT), "control" => Some(CTRL), "meta" => Some(META), _ => None,
-    });
-    if cx.pair(key).is_none_or(|(head, _)| modifier(head).is_none()) { return Ok(None); }
+fn describe_modified(cx: &mut Leaf<'_>, key: Value, no_angles: bool) -> Result<Option<Described>, Fault> {
+    fn modifier(cx: &Leaf<'_>, v: Value) -> Option<i64> {
+        match cx.symbol_name_ref(v).ok()? {
+            "alt" => Some(ALT), "super" => Some(SUPER), "hyper" => Some(HYPER),
+            "shift" => Some(SHIFT), "control" => Some(CTRL), "meta" => Some(META), _ => None,
+        }
+    }
+    if cx.pair(key).is_none_or(|(head, _)| modifier(cx, head).is_none()) { return Ok(None); }
     let mut bits = 0;
     let mut base = None;
-    for item in events(cx, key)? {
-        if let Some(bit) = modifier(item) { bits |= bit; } else { base = Some(item); }
+    for item in cx.list_elements(key)? {
+        if let Some(bit) = modifier(cx, item) { bits |= bit; } else { base = Some(item); }
     }
     let Some(base) = base else { return Ok(None) };
     let name = match base.integer_value() {
@@ -121,9 +132,7 @@ fn describe_modified(cx: &Leaf<'_>, key: Value, no_angles: bool) -> std::result:
     };
     if name.chars == 1 { return Ok(Some((modified_character(i64::from(name.bytes[0]), bits), true))); }
     let mut bytes = Vec::new();
-    for (bit, label) in [(ALT,"A-"),(CTRL,"C-"),(HYPER,"H-"),(META,"M-"),(SHIFT,"S-"),(SUPER,"s-")] {
-        if bits & bit != 0 { bytes.extend_from_slice(label.as_bytes()); }
-    }
+    modifiers(&mut bytes, bits);
     bytes.extend(name.bytes);
     Ok(Some(if no_angles { (bytes, name.multibyte) } else { built(symbol_description(&bytes)) }))
 }
@@ -146,7 +155,7 @@ fn modified_character(mut c: i64, mut bits: i64) -> Vec<u8> {
 /// never its escaped key; None when V is no symbol.
 fn symbol_name_text(cx: &Leaf<'_>, v: Value) -> Option<crate::lstring::OwnedStr> {
     let key = cx.symbol_key(v)?;
-    Some(cx.read_symbol_name(v, key, |name| name.to_owned()))
+    Some(cx.read_symbol_name(v, key, crate::lstring::OwnedStr::copy))
 }
 
 /// BYTES as GNU's `build_string` makes them a string: multibyte only when
@@ -179,52 +188,39 @@ fn symbol_description(bytes: &[u8]) -> Vec<u8> {
 
 defsubr! { name = "single-key-description", gnu = "keymap.c:2307", effect = Pure,
 fn single_key_description(cx, key: Value; optional no_angles: Value) {
-    match describe(cx, key, no_angles != Value::NIL)? {
-        Description::Name(symbol) => cx.symbol_name_value(symbol),
-        Description::Text((bytes, multibyte)) => Ok(cx.make_string(bytes, multibyte)),
+    match describe(cx, key, Style::Single { bare: no_angles != Value::NIL })? {
+        Fragment::String(string) => Ok(string),
+        Fragment::Text((bytes, multibyte)) => Ok(cx.make_string(bytes, multibyte)),
     }
 }}
 
 defsubr! { name = "key-description", gnu = "keymap.c:2092", effect = Reads,
 fn key_description(cx, keys: Value; optional prefix: Value) {
+    let keys = Keys::read(cx, keys)?;
+    let prefix = Keys::read(cx, prefix)?.events()?;
+    let events = prefix.into_iter().chain(keys.events()?);
     let meta_symbol = cx.intern("meta-prefix-char");
-    let meta_prefix = cx.variable_value(meta_symbol)?.unwrap_or(Value::integer(27).unwrap());
-    let mut all = events(cx, prefix)?;
-    all.extend(events(cx, keys)?);
+    let meta = cx.variable_value(meta_symbol)?.unwrap_or(Value::expect_fixnum(27));
     let mut parts = Vec::new();
-    let mut add_meta = false;
-    for mut key in all {
-        if add_meta {
-            if key == meta_prefix || key.integer_value().is_none_or(|c| c & META != 0) {
-                parts.push(describe(cx, meta_prefix, false)?.text(cx));
-                if key == meta_prefix { continue; }
-            } else { key = Value::integer(key.integer_value().unwrap() | META).unwrap(); }
-            add_meta = false;
-        } else if key == meta_prefix { add_meta = true; continue; }
-        parts.push(describe(cx, key, false)?.text(cx));
-    }
-    if add_meta { parts.push(describe(cx, meta_prefix, false)?.text(cx)); }
-    let (bytes, multibyte) = concatenated(&parts);
-    Ok(cx.make_string(bytes, multibyte))
-}}
-
-/// PARTS joined by spaces as `concat` joins them: multibyte when any part
-/// is, a unibyte part's octets then raw-byte characters.
-fn concatenated(parts: &[Described]) -> Described {
-    let multibyte = parts.iter().any(|&(_, multibyte)| multibyte);
-    let mut out = Vec::new();
-    for (i, (bytes, part_multibyte)) in parts.iter().enumerate() {
-        if i > 0 { out.push(b' '); }
-        if !multibyte || *part_multibyte { out.extend_from_slice(bytes); continue; }
-        for &byte in bytes {
-            let mut buffer = [0; 2];
-            let code = if byte < 0x80 { u32::from(byte) } else { crate::lstring::BYTE8_OFFSET + u32::from(byte) };
-            let width = crate::lstring::char_string(code, &mut buffer);
-            out.extend_from_slice(&buffer[..width]);
+    let mut pending = false;
+    for (index, key) in events.enumerate() {
+        if index != 0 && index.is_multiple_of(crate::quit::POLL_STEPS as usize) {
+            cx.quittable(Leaf::native_poll)?;
         }
+        if pending {
+            if key != meta && let Some(c) = key.integer_value().filter(|c| c & META == 0) {
+                parts.push(Fragment::Text((character_description(c | META), true)));
+                pending = false;
+                continue;
+            }
+            parts.push(describe(cx, meta, Style::Sequence)?);
+        }
+        pending = key == meta;
+        if !pending { parts.push(describe(cx, key, Style::Sequence)?); }
     }
-    (out, multibyte)
-}
+    if pending { parts.push(describe(cx, meta, Style::Sequence)?); }
+    super::concat::join(cx, &parts, b" ")
+}}
 
 #[cfg(test)]
 mod tests {
@@ -237,6 +233,7 @@ mod tests {
             "(key-description [27 27 97])", "(key-description [27 f1])",
             "(key-description [27 134217825])", "(key-description [27])",
             "(key-description [0 9 13 27 32 127 233])",
+            "(key-description [1 26 28 29 30 31])",
             "(key-description (unibyte-string 225))",
             "(key-description '(24 108))", "(single-key-description 'C-M-f1)",
             "(single-key-description 'C-M-f1 t)", "(single-key-description '(mouse-1 (1 2)))",
@@ -250,13 +247,21 @@ mod tests {
             "(condition-case e (key-description 42) (error e))",
             "(condition-case e (key-description '(1 . 2)) (error e))",
             "(condition-case e (single-key-description []) (error e))",
+            r#"(let* ((s (propertize "λ" 'mark t)) (d (single-key-description s))) (list (eq s d) (equal-including-properties s d)))"#,
+            r#"(let* ((s (propertize "x" 'mark t)) (d (single-key-description (cons s '(1 2)) t))) (get-text-property 0 'mark d))"#,
+            r#"(let* ((s (propertize "λ" 'mark 'a)) (b (propertize (unibyte-string 255) 'mark 'b)) (d (key-description (vector s b) [24]))) (list (vconcat d) (get-text-property 4 'mark d) (get-text-property 5 'mark d) (get-text-property 6 'mark d)))"#,
+            r"(let ((v (make-bool-vector 2 nil))) (condition-case e (key-description v) (wrong-type-argument (list (car (cdr e)) (eq v (car (cdr (cdr e))))))))",
+            r"(let ((v (make-bool-vector 0 nil))) (condition-case e (key-description nil v) (wrong-type-argument (list (car (cdr e)) (eq v (car (cdr (cdr e))))))))",
+            r"(condition-case e (key-description 42 'invalid-prefix) (wrong-type-argument e))",
+            r"(condition-case e (key-description (make-bool-vector 2 t) 'invalid-prefix) (wrong-type-argument e))",
+            r"(condition-case e (key-description (make-char-table nil)) (wrong-type-argument (car (cdr e))))",
         ];
-        let oracle = std::env::var("ROMACS_GNU_ORACLE").expect("source romacs-keymap-env.sh");
+        let oracle = std::env::var("ROMACS_GNU_ORACLE").expect("set ROMACS_GNU_ORACLE to the pinned GNU Emacs");
         let mut vm = Vm::new();
         vm.eval_source("(defvar meta-prefix-char 27)").unwrap();
         for form in cases {
             let output = std::process::Command::new(&oracle).args(["--batch", "-Q", "--eval", &format!("(prin1 {form})")]).output().unwrap();
-            assert!(output.status.success(), "{form}: {:?}", output);
+            assert!(output.status.success(), "{form}: {output:?}");
             let expected = String::from_utf8(output.stdout).unwrap();
             let check = format!("(equal {form} '{expected})");
             assert_eq!(vm.eval_source_raw(&check).unwrap(), Value::TRUE, "{form}: {expected}");

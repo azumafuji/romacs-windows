@@ -51,7 +51,7 @@ pub(super) fn fault(error: &wgpu::Error) -> Fault {
 
 /// Whether DESCRIPTION is new to SEEN, which keeps a bounded few.
 fn first_seen(seen: &std::sync::Mutex<Vec<String>>, description: &str) -> bool {
-    let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
+    let mut seen = seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if seen.len() >= 32 || seen.iter().any(|known| known == description) { return false; }
     seen.push(description.to_owned());
     true

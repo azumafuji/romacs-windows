@@ -7,10 +7,11 @@
 
 use crate::emacs_char;
 use crate::engine::class::posix_class_bits_read_syntax;
-use crate::engine::opcode::{RegexOp, extract_number, opcode_len};
+use crate::engine::opcode::{RegexOp, jump_target, opcode_len};
 use crate::engine::pattern::CompiledPattern;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
+use std::collections::hash_map::Entry;
 
 /// Why a pattern has no existence DFA.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,8 +49,9 @@ const MAX_POSITIONS: usize = 4096;
 pub type KernelItem = u32;
 
 #[inline]
-pub const fn kernel_item(pc: usize, lit_off: usize) -> KernelItem {
-    ((pc as u32) << 8) | lit_off as u32
+pub fn kernel_item(pc: u32, lit_off: u8) -> KernelItem {
+    debug_assert!(pc <= u32::MAX >> 8);
+    (pc << 8) | u32::from(lit_off)
 }
 
 #[inline]
@@ -68,11 +70,11 @@ const fn item_lit_off(item: KernelItem) -> usize {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Predicate {
     /// One pattern character of the `exactn` literal at `pc`, `lit_off`
-    /// bytes in (`match_exactn_char_at`).
+    /// bytes in (`Subject::literal_char`).
     Literal { pc: u32, lit_off: u8 },
-    /// `.` (`match_anychar_at`).
+    /// `.` (`Subject::any_char`).
     AnyChar,
-    /// `[...]` / `[^...]` at `pc` (`match_charset_at`: bitmap, range table
+    /// `[...]` / `[^...]` at `pc` (`Subject::charset`: bitmap, range table
     /// and class bits, the last two in side tables keyed by `pc`).
     Charset { pc: u32 },
 }
@@ -177,6 +179,18 @@ pub fn dfa_eligibility(pattern: &CompiledPattern) -> Result<(), DfaIneligible> {
     Ok(())
 }
 
+fn kernel_pc(pc: usize) -> Result<u32, DfaIneligible> {
+    u32::try_from(pc).map_err(|_| DfaIneligible::TooManyPositions)
+}
+
+/// A charset is specific to its opcode. All dots share one predicate,
+/// and occurrences of the same literal character share another.
+#[derive(Default)]
+struct Predicates {
+    any_char: Option<u16>,
+    literals: FxHashMap<SmallVec<[u8; 8]>, u16>,
+}
+
 impl Nfa {
     /// Build the NFA of an eligible pattern (see [`dfa_eligibility`]).
     pub fn build(pattern: &CompiledPattern) -> Result<Self, DfaIneligible> {
@@ -184,98 +198,39 @@ impl Nfa {
         let code = pattern
             .rewind_bytecode()
             .ok_or(DfaIneligible::NoRewindView)?;
-        let bytecode: Box<[u8]> = code.into();
+        // The high 24 bits of a kernel item hold a bytecode position,
+        // including the resume position just after the last instruction.
+        if code.len() > (u32::MAX >> 8) as usize {
+            return Err(DfaIneligible::TooManyPositions);
+        }
         let mut nfa = Nfa {
             positions: Vec::new(),
             predicates: Vec::new(),
             position_of: FxHashMap::default(),
             assertions: Assertions::empty(),
             push_sites: crate::engine::matcher::fail::fail_stack_push_sites(&pattern.buffer),
-            bytecode,
+            bytecode: code.into(),
         };
-        let mut predicate_of: FxHashMap<Predicate, u16> = FxHashMap::default();
-        let mut literal_of: FxHashMap<SmallVec<[u8; 8]>, u16> = FxHashMap::default();
-        let mut pc = 0usize;
+        let mut predicates = Predicates::default();
+        let mut pc = 0;
         while pc < code.len() {
             let op = RegexOp::from_byte(code[pc]).ok_or(DfaIneligible::MalformedBytecode)?;
             let len = opcode_len(code, pc).ok_or(DfaIneligible::MalformedBytecode)?;
-            let next = kernel_item(pc + len, 0);
-            let mut single = |nfa: &mut Nfa, predicate: Predicate| -> Result<(), DfaIneligible> {
-                let id = match predicate_of.get(&predicate) {
-                    Some(&id) => id,
-                    None => {
-                        let id = nfa.predicates.len() as u16;
-                        nfa.predicates.push(predicate);
-                        predicate_of.insert(predicate, id);
-                        id
-                    }
-                };
-                nfa.push_position(pc, 0, id, next)
-            };
+            let at = kernel_pc(pc)?;
+            let next = kernel_item(kernel_pc(pc + len)?, 0);
             match op {
-                RegexOp::Exactn => {
-                    let count = code[pc + 1] as usize;
-                    let literal = &code[pc + 2..pc + 2 + count];
-                    let mut offsets: SmallVec<[usize; 16]> = SmallVec::new();
-                    let mut off = 0usize;
-                    while off < count {
-                        offsets.push(off);
-                        off += if pattern.multibyte {
-                            emacs_char::string_char(&literal[off..]).1.max(1)
-                        } else {
-                            1
-                        };
-                    }
-                    for (i, &off) in offsets.iter().enumerate() {
-                        let end = offsets.get(i + 1).copied().unwrap_or(count);
-                        let bytes: SmallVec<[u8; 8]> = SmallVec::from_slice(&literal[off..end]);
-                        let id = match literal_of.get(&bytes) {
-                            Some(&id) => id,
-                            None => {
-                                let id = nfa.predicates.len() as u16;
-                                nfa.predicates.push(Predicate::Literal {
-                                    pc: pc as u32,
-                                    lit_off: off as u8,
-                                });
-                                literal_of.insert(bytes, id);
-                                id
-                            }
-                        };
-                        let after = match offsets.get(i + 1) {
-                            Some(&next_off) => kernel_item(pc, next_off),
-                            None => next,
-                        };
-                        nfa.push_position(pc, off, id, after)?;
-                    }
+                RegexOp::Exactn => nfa.literal(
+                    &mut predicates,
+                    at,
+                    &code[pc + 2..pc + len],
+                    pattern.multibyte(),
+                    next,
+                )?,
+                RegexOp::AnyChar | RegexOp::Charset | RegexOp::CharsetNot => {
+                    let id = nfa.single(&mut predicates, pattern, op, at)?;
+                    nfa.push_position(at, 0, id, next)?;
                 }
-                RegexOp::AnyChar => single(&mut nfa, Predicate::AnyChar)?,
-                RegexOp::Charset | RegexOp::CharsetNot => {
-                    if pattern
-                        .charset_class_bits
-                        .get(&pc)
-                        .is_some_and(|&bits| posix_class_bits_read_syntax(bits))
-                    {
-                        return Err(DfaIneligible::ReadsLookup);
-                    }
-                    single(&mut nfa, Predicate::Charset { pc: pc as u32 })?
-                }
-                RegexOp::BegLine => nfa.assertions |= Assertions::BEG_LINE,
-                RegexOp::EndLine => nfa.assertions |= Assertions::END_LINE,
-                RegexOp::BegBuf => nfa.assertions |= Assertions::BEG_BUF,
-                RegexOp::EndBuf => nfa.assertions |= Assertions::END_BUF,
-                RegexOp::AtDot => nfa.assertions |= Assertions::AT_DOT,
-                RegexOp::SyntaxSpec
-                | RegexOp::NotSyntaxSpec
-                | RegexOp::SyntaxSpecSet
-                | RegexOp::CategorySpec
-                | RegexOp::NotCategorySpec
-                | RegexOp::WordBound
-                | RegexOp::NotWordBound
-                | RegexOp::WordBeg
-                | RegexOp::WordEnd
-                | RegexOp::SymBeg
-                | RegexOp::SymEnd => return Err(DfaIneligible::ReadsLookup),
-                _ => {}
+                _ => nfa.assertion(op)?,
             }
             pc += len;
         }
@@ -285,20 +240,114 @@ impl Nfa {
         Ok(nfa)
     }
 
+    fn single(
+        &mut self,
+        predicates: &mut Predicates,
+        pattern: &CompiledPattern,
+        op: RegexOp,
+        pc: u32,
+    ) -> Result<u16, DfaIneligible> {
+        if op == RegexOp::AnyChar {
+            if let Some(id) = predicates.any_char {
+                return Ok(id);
+            }
+            let id = self.predicate(Predicate::AnyChar)?;
+            predicates.any_char = Some(id);
+            return Ok(id);
+        }
+        if pattern
+            .charset_class_bits
+            .get(&(pc as usize))
+            .is_some_and(|&bits| posix_class_bits_read_syntax(bits))
+        {
+            return Err(DfaIneligible::ReadsLookup);
+        }
+        self.predicate(Predicate::Charset { pc })
+    }
+
+    fn assertion(&mut self, op: RegexOp) -> Result<(), DfaIneligible> {
+        self.assertions |= match op {
+            RegexOp::BegLine => Assertions::BEG_LINE,
+            RegexOp::EndLine => Assertions::END_LINE,
+            RegexOp::BegBuf => Assertions::BEG_BUF,
+            RegexOp::EndBuf => Assertions::END_BUF,
+            RegexOp::AtDot => Assertions::AT_DOT,
+            RegexOp::SyntaxSpec
+            | RegexOp::NotSyntaxSpec
+            | RegexOp::SyntaxSpecSet
+            | RegexOp::CategorySpec
+            | RegexOp::NotCategorySpec
+            | RegexOp::WordBound
+            | RegexOp::NotWordBound
+            | RegexOp::WordBeg
+            | RegexOp::WordEnd
+            | RegexOp::SymBeg
+            | RegexOp::SymEnd => return Err(DfaIneligible::ReadsLookup),
+            _ => Assertions::empty(),
+        };
+        Ok(())
+    }
+
+    /// The literal count and all offsets in it occupy a single byte.
+    /// Walk it once, recording the next offset as each character ends.
+    fn literal(
+        &mut self,
+        predicates: &mut Predicates,
+        pc: u32,
+        literal: &[u8],
+        multibyte: bool,
+        next: KernelItem,
+    ) -> Result<(), DfaIneligible> {
+        let mut lit_off = 0;
+        while usize::from(lit_off) < literal.len() {
+            let start = usize::from(lit_off);
+            let width = if multibyte {
+                emacs_char::string_char(&literal[start..]).1.max(1)
+            } else {
+                1
+            };
+            let end = (start + width).min(literal.len());
+            let bytes = SmallVec::from_slice(&literal[start..end]);
+            let id = match predicates.literals.entry(bytes) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    *entry.insert(self.predicate(Predicate::Literal { pc, lit_off })?)
+                }
+            };
+            let after = u8::try_from(end).map_err(|_| DfaIneligible::MalformedBytecode)?;
+            let resume = if end == literal.len() {
+                next
+            } else {
+                kernel_item(pc, after)
+            };
+            self.push_position(pc, lit_off, id, resume)?;
+            lit_off = after;
+        }
+        Ok(())
+    }
+
+    fn predicate(&mut self, predicate: Predicate) -> Result<u16, DfaIneligible> {
+        let id =
+            u16::try_from(self.predicates.len()).map_err(|_| DfaIneligible::TooManyPositions)?;
+        self.predicates.push(predicate);
+        Ok(id)
+    }
+
     fn push_position(
         &mut self,
-        pc: usize,
-        lit_off: usize,
+        pc: u32,
+        lit_off: u8,
         predicate: u16,
         next: KernelItem,
     ) -> Result<(), DfaIneligible> {
         if self.positions.len() >= MAX_POSITIONS {
             return Err(DfaIneligible::TooManyPositions);
         }
-        let id = self.positions.len() as u16;
+        let id =
+            u16::try_from(self.positions.len()).map_err(|_| DfaIneligible::TooManyPositions)?;
         self.positions.push(Position {
-            pc: pc as u32,
-            lit_off: lit_off as u8,
+            pc,
+            lit_off,
             predicate,
             next,
         });
@@ -341,19 +390,17 @@ impl Nfa {
     #[inline]
     fn epsilon(&self, pc: usize) -> Epsilon {
         let bytecode = &*self.bytecode;
-        let jump_target =
-            |at: usize| (at as i64 + 3 + extract_number(bytecode, at + 1) as i64) as usize;
         match RegexOp::from_byte(bytecode[pc]) {
             Some(RegexOp::NoOp) => Epsilon::Next(pc + 1),
             Some(RegexOp::StartMemory | RegexOp::StopMemory) => Epsilon::Next(pc + 2),
-            Some(RegexOp::Jump) => Epsilon::Next(jump_target(pc)),
+            Some(RegexOp::Jump) => Epsilon::Next(jump_target(bytecode, pc)),
             Some(
                 RegexOp::OnFailureJump
                 | RegexOp::OnFailureKeepStringJump
                 | RegexOp::OnFailureJumpLoop
                 | RegexOp::OnFailureJumpNastyloop
                 | RegexOp::OnFailureJumpSmart,
-            ) => Epsilon::Split(pc + 3, jump_target(pc)),
+            ) => Epsilon::Split(pc + 3, jump_target(bytecode, pc)),
             Some(RegexOp::Succeed | RegexOp::PosixEnd) => Epsilon::Accept,
             Some(RegexOp::BegLine) => Epsilon::Test(Anchor::BegLine, pc + 1),
             Some(RegexOp::EndLine) => Epsilon::Test(Anchor::EndLine, pc + 1),
@@ -415,7 +462,8 @@ impl Nfa {
                         }
                     }
                     Epsilon::Consume => {
-                        if let Some(position) = self.position_at(kernel_item(pc, 0))
+                        if let Ok(pc) = kernel_pc(pc)
+                            && let Some(position) = self.position_at(kernel_item(pc, 0))
                             && scratch.first_visit_position(position)
                         {
                             out.push(position);

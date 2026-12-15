@@ -29,7 +29,7 @@ fn main() {
             .filter(|path| path.extension().is_some_and(|ext| ext == "ttf")).collect();
         fonts.sort();
         for font in fonts {
-            assert!(romacs_font::register_font_file(&font), "Fontconfig refused {font:?}");
+            assert!(romacs_font::register_font_file(&font), "Fontconfig refused {}", font.display());
         }
     }
     let family = args.first().map_or("monospace", String::as_str);
@@ -49,7 +49,7 @@ fn main() {
     }
     let mut resolver = FontResolver::new().expect("platform font catalog");
     let fontset = std::sync::Arc::new(fontset);
-    resolver.set_fontsets(std::sync::Arc::new(FontsetState::new(fontset.clone(), fontset, Default::default(), 0, 1)));
+    resolver.set_fontsets(std::sync::Arc::new(FontsetState::new(fontset.clone(), fontset, std::sync::Arc::default(), 0, 1)));
     let mut request = FontRequest::new(family, size);
     if bold {
         request = request.with_weight(700);
@@ -57,7 +57,12 @@ fn main() {
     if italic {
         request = request.with_slant(romacs_display_protocol::font::FontSlantKind::Italic);
     }
-    match resolver.resolve_primary(&request) {
+    print_resolution(&mut resolver, &request, text);
+}
+
+fn print_resolution(resolver: &mut FontResolver, request: &FontRequest, text: &str) {
+    let family = &request.family;
+    match resolver.resolve_primary(request) {
         Ok(font) => println!(
             "primary {family:?} -> {} | {} | w{} {:?} wc{} | asc {} desc {} space {} | {:?}",
             font.family,
@@ -84,7 +89,7 @@ fn main() {
             continue;
         }
         seen.push(ch);
-        match resolver.resolve_char(&request, ch) {
+        match resolver.resolve_char(request, ch) {
             Ok(found) => println!(
                 "U+{:04X} {ch} -> {:?} {} glyph {} adv {}",
                 u32::from(ch),

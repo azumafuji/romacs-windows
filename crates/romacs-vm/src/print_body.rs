@@ -1,6 +1,6 @@
 //! The body of a printed Lisp value. Recursive elements go back through
 //! `print_object` for graph labels, nesting and quit checks.
-use super::{PrintOptions, Unreadable};
+use super::{PrintFlag, PrintOptions, Unreadable};
 use crate::{HashSet, Result, Value, Vm, data, lstring};
 use std::fmt::Write;
 
@@ -24,12 +24,7 @@ impl Vm {
             });
         }
         if let Some(data::Object::HashTable(t)) = self.object_if(value) {
-            let bytes = self.print_table(t, options.length, |vm, v| vm.print_object(v, quoted, options, depth + 1).map(String::into_bytes))?;
-            return String::from_utf8(bytes).map_err(|e| e.to_string());
-        }
-        if let Some(data::Object::Float(n)) = self.object_if(value)
-            && n.is_nan() {
-            return Ok(format!("{}{}.0e+NaN", if n.is_sign_negative() { "-" } else { "" }, n.to_bits() & 0x0007_ffff_ffff_ffff));
+            return t.printed(options.length, |v| self.print_object(v, quoted, options, depth + 1));
         }
         self.print_atom(value, quoted, options, depth)
     }
@@ -40,7 +35,7 @@ impl Vm {
         if !properties.is_empty() {
             out.insert_str(0, "#(");
             for (start, end, plist) in properties {
-                let printed = if options.level.is_some_and(|n| depth as i64 + 2 > n) {
+                let printed = if options.level.is_some_and(|n| depth + 2 > n) {
                     "...".to_owned()
                 } else {
                     let count = plist.len() * 2;
@@ -63,9 +58,9 @@ impl Vm {
     }
 
     fn print_list_body(&self, value: Value, quoted: bool, options: &PrintOptions, depth: usize) -> Result<String> {
-        if options.level.is_some_and(|n| depth as i64 + 1 > n) { return Ok("...".into()); }
+        if options.level.is_some_and(|n| depth + 1 > n) { return Ok("...".into()); }
         let (car, cdr) = self.cons_pair(value)?;
-        if options.quoted && let Ok((arg, end)) = self.cons_pair(cdr) && end == Value::NIL
+        if options.enabled(PrintFlag::Quoted) && let Ok((arg, end)) = self.cons_pair(cdr) && end == Value::NIL
             && let Some(printed) = self.print_shorthand(car, arg, quoted, options, depth) { return printed; }
         let mut parts = Vec::new();
         let mut tail = value;
@@ -100,7 +95,7 @@ impl Vm {
         }
         if let Some(text) = self.marker_text(value, true) { return Ok(text); }
         if let Some(name) = value.index_if(7).and_then(|n| n.checked_sub(1)).and_then(|n| self.symbol_names.get(n)).map(|n| crate::symkey::lisp_text(n)) {
-            let prefix = if options.gensym && self.printed_as_gensym(value) { "#:" } else { "" };
+            let prefix = if options.enabled(PrintFlag::Gensym) && self.printed_as_gensym(value) { "#:" } else { "" };
             return Ok(symbol_text(&name, quoted, prefix));
         }
         if let Some(data::Object::Obarray(table)) = self.object_if(value) {

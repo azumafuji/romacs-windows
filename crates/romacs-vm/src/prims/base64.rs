@@ -1,12 +1,11 @@
 //! GNU fns.c base64 coding of strings and buffer regions (RFC 4648, with
 //! the URL variant).
-use super::*;
-use super::insdel::fixnum;
+use super::{Fault, Leaf, Next, Step, Value};
 
-/// MIME_LINE_LENGTH: base64-encode-string breaks lines at 76 characters.
+/// `MIME_LINE_LENGTH`: base64-encode-string breaks lines at 76 characters.
 const LINE_GROUPS: usize = 76 / 4;
 
-/// fns.c base64_char_to_value: -1 ignorable whitespace, 0 invalid, else
+/// fns.c `base64_char_to_value`: -1 ignorable whitespace, 0 invalid, else
 /// one more than the digit's value.
 #[inline]
 fn digit(c: u8, url: bool) -> i32 {
@@ -74,7 +73,7 @@ fn encode_buffer(len: usize, line_break: bool) -> Vec<u8> {
     Vec::with_capacity(len.div_ceil(3) * 4 + breaks)
 }
 
-/// fns.c base64_encode_1 over OCTETS, appended to OUT.
+/// fns.c `base64_encode_1` over OCTETS, appended to OUT.
 fn encode_into(out: &mut Vec<u8>, octets: &[u8], line_break: bool, pad: bool, url: bool) {
     let table = alphabet(url);
     for (group, chunk) in octets.chunks(3).enumerate() {
@@ -151,11 +150,11 @@ fn decode_from<B: Iterator<Item = u8>>(bytes: &mut B, length: usize, url: bool, 
     loop {
         let Some((_, v)) = next(bytes) else { return Some(out) };
         if v == 0 { return None; }
-        let mut value = ((v - 1) as u32) << 18;
+        let mut value = (v - 1).cast_unsigned() << 18;
         let (_, v) = next(bytes)?;
         if v == 0 { return None; }
-        value += ((v - 1) as u32) << 12;
-        out.push((value >> 16) as u8);
+        value += (v - 1).cast_unsigned() << 12;
+        out.push(value.to_be_bytes()[1]);
         let Some((c, v)) = next(bytes) else { return short(out) };
         if c == b'=' {
             // "==": the second pad must follow, past whitespace only.
@@ -166,13 +165,13 @@ fn decode_from<B: Iterator<Item = u8>>(bytes: &mut B, length: usize, url: bool, 
             continue;
         }
         if v == 0 { return None; }
-        value += ((v - 1) as u32) << 6;
-        out.push((value >> 8) as u8);
+        value += (v - 1).cast_unsigned() << 6;
+        out.push(value.to_be_bytes()[2]);
         let Some((c, v)) = next(bytes) else { return short(out) };
         if c == b'=' { continue; }
         if v == 0 { return None; }
-        value += (v - 1) as u32;
-        out.push(value as u8);
+        value += (v - 1).cast_unsigned();
+        out.push(value.to_be_bytes()[3]);
     }
 }
 
@@ -209,13 +208,15 @@ fn decoded_probed(cx: &mut Leaf<'_>, bytes: &[u8], url: bool, ignore_invalid: bo
 
 /// The octets of STRING: raw bytes as themselves, a multibyte non-ASCII
 /// character refused.
-fn octets(cx: &mut Leaf<'_>, string: Value) -> std::result::Result<Vec<u8>, Fault> {
-    let view = cx.string_view(string)?;
-    if !view.is_multibyte() { return Ok(view.bytes); }
-    view.chars().map(|c| {
-        if c >= crate::lstring::BYTE8_OFFSET + 128 { Ok((c - crate::lstring::BYTE8_OFFSET) as u8) }
-        else if c < 128 { Ok(c as u8) }
-        else { Err(Fault::Error("Multibyte character in data for base64 encoding".into())) }
+fn octets(cx: &Leaf<'_>, string: Value) -> std::result::Result<Vec<u8>, Fault> {
+    let view = cx.string_ref(string).ok_or_else(|| Fault::Wrong("stringp", string))?;
+    if !view.is_multibyte() { return Ok(view.bytes.to_vec()); }
+    view.chars().map(|code| {
+        if (128..=crate::lstring::MAX_5_BYTE_CHAR).contains(&code) {
+            Err(Fault::Error("Multibyte character in data for base64 encoding".into()))
+        } else {
+            Ok(crate::lstring::low_byte(code))
+        }
     }).collect()
 }
 
@@ -248,10 +249,10 @@ fn base64_decode_string(cx, string: Value; optional base64url: Value, ignore_inv
 fn position(v: Value) -> i64 { v.integer_value().expect("saved buffer position") }
 
 /// Insert TEXT, the coded region BEG..END, at BEG, then delete the old text.
-/// With SIGNALS, an empty TEXT still gets its after-change, which `insert'
+/// With SIGNALS, an empty TEXT still gets its after-change, which `insert`
 /// skips: the decoder signals its insertion itself (fns.c:4391).
 fn replace_region(cx: &mut Leaf<'_>, from: i64, to: i64, text: Value, length: i64, signals: bool) -> Next {
-    let saved = vec![fixnum(from), fixnum(to), fixnum(cx.point_char()?), fixnum(length)];
+    let saved = vec![Value::expect_fixnum(from), Value::expect_fixnum(to), Value::expect_fixnum(cx.point_char()?), Value::expect_fixnum(length)];
     cx.goto_char_position(from)?;
     if length == 0 && signals && cx.after_change_runs(false, false)? {
         if super::insdel::half_missing(cx)? { return super::insdel::install_half(cx, signal_empty, saved); }
@@ -262,14 +263,15 @@ fn replace_region(cx: &mut Leaf<'_>, from: i64, to: i64, text: Value, length: i6
 }
 
 fn signal_empty(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    let args = vec![cx.current_buffer()?, saved[0], saved[0], fixnum(0)];
+    let args = vec![cx.current_buffer()?, saved[0], saved[0], Value::expect_fixnum(0)];
     Ok(Step::Call { f: cx.intern("romacs--after-change"), args, then: inserted, saved: saved.to_vec() })
 }
 
 fn inserted(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     let (from, to, length) = (position(saved[0]), position(saved[1]), position(saved[3]));
     let delete = crate::prim::subr_named("delete-region").expect("delete-region subr");
-    Ok(Step::Call { f: delete, args: vec![fixnum(from + length), fixnum(to + length)], then: deleted, saved: saved.to_vec() })
+    let args = vec![super::checked_fixnum(from + length)?, super::checked_fixnum(to + length)?];
+    Ok(Step::Call { f: delete, args, then: deleted, saved: saved.to_vec() })
 }
 
 /// Point outside the region is restored exactly, inside it goes to BEG.
@@ -287,31 +289,74 @@ fn encode_region(cx: &mut Leaf<'_>, beg: Value, end: Value, line_break: bool, pa
     // Encoded before the region changes.
     let octets = octets(cx, text)?;
     let encoded = encoded(cx, &octets, line_break, pad, url)?;
-    let length = encoded.len() as i64;
+    let length = crate::coordinates::text_count(encoded.len());
     let text = cx.make_string(encoded, false);
     replace_region(cx, from, to, text, length, false)
 }
 
 defsubr! { name = "base64-encode-region", gnu = "fns.c:4081", effect = Global,
-fn base64_encode_region(cx, beg: Value, end: Value; optional no_line_break: Value) -> Step {
+fn base64_encode_region(cx, beg: Value, end: Value; optional no_line_break: Value) -> Next {
     encode_region(cx, beg, end, no_line_break == Value::NIL, true, false)
 }}
 
 defsubr! { name = "base64url-encode-region", gnu = "fns.c:4099", effect = Global,
-fn base64url_encode_region(cx, beg: Value, end: Value; optional no_pad: Value) -> Step {
+fn base64url_encode_region(cx, beg: Value, end: Value; optional no_pad: Value) -> Next {
     encode_region(cx, beg, end, false, no_pad == Value::NIL, true)
 }}
 
 // The decoded octets go in as a unibyte string: a multibyte buffer takes
 // each octet above 127 as a raw-byte character, as GNU does.
 defsubr! { name = "base64-decode-region", gnu = "fns.c:4334", effect = Global,
-fn base64_decode_region(cx, beg: Value, end: Value; optional base64url: Value, ignore_invalid: Value) -> Step {
+fn base64_decode_region(cx, beg: Value, end: Value; optional base64url: Value, ignore_invalid: Value) -> Next {
     let (from, to) = cx.validate_region(beg, end)?;
     let text = cx.region_text(from, to)?;
     let bytes = cx.string_bytes(text)?;
     // Decoded before the region changes.
     let decoded = decoded(cx, &bytes, base64url != Value::NIL, ignore_invalid != Value::NIL)?;
-    let length = decoded.len() as i64;
+    let length = crate::coordinates::text_count(decoded.len());
     let text = cx.make_string(decoded, false);
     replace_region(cx, from, to, text, length, true)
 }}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_from, encode};
+
+    #[test]
+    fn decode_all_octets_and_both_short_groups() {
+        let bytes: Vec<_> = (u8::MIN..=u8::MAX).collect();
+        for length in 254..=256 {
+            let input = &bytes[..length];
+            for (url, pad) in [(false, true), (true, true), (true, false)] {
+                let text = encode(input, true, pad, url);
+                let decoded = decode_from(&mut text.iter().copied(), text.len(), url, false);
+                assert_eq!(decoded.as_deref(), Some(input));
+            }
+        }
+    }
+
+    #[test]
+    fn raw_bytes_encode_but_non_ascii_multibyte_text_does_not() -> crate::Result<()> {
+        let mut vm = crate::Vm::new();
+        let result = vm.eval_source_raw(r#"(list
+            (base64-encode-string (unibyte-string 0 128 255))
+            (base64-encode-string (string #x3fff80 #x3fffff))
+            (base64url-encode-string (unibyte-string 255 254) t)
+            (condition-case e (base64-encode-string "é") (error e)))"#)?;
+        assert_eq!(vm.display(result)?,
+            r#"("AID/" "gP8=" "__4" (error "Multibyte character in data for base64 encoding"))"#);
+        Ok(())
+    }
+
+    #[test]
+    fn coded_regions_restore_point_across_insert_and_delete() -> crate::Result<()> {
+        let mut vm = crate::Vm::new();
+        vm.set_collection_floor(1);
+        let result = vm.eval_source_raw(r#"(with-temp-buffer
+            (insert "afooZ") (goto-char 3)
+            (list (base64-encode-region 2 5) (point) (buffer-string)
+                  (base64-decode-region 2 6) (point) (buffer-string)))"#)?;
+        assert_eq!(vm.display(result)?, r#"(4 2 "aZm9vZ" 3 2 "afooZ")"#);
+        Ok(())
+    }
+}

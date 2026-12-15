@@ -11,7 +11,7 @@
 //! * `currentColor` resolves to the text foreground, and a `var(--colorN,
 //!   fallback)` paint resolves to the CPAL entry or to the fallback.
 
-use super::colr::{MAX_PIXELS, MAX_SIDE};
+use romacs_display_protocol::px;
 use super::{ColorGlyphRaster, ColorGlyphRequest};
 use crate::font_materializer::raster_sources::ColorGlyphSource;
 use resvg::{tiny_skia, usvg};
@@ -69,8 +69,8 @@ pub(super) fn paint_svg_glyph(
         return None;
     }
     Some(ColorGlyphRaster {
-        left: left as i32,
-        top: -(top as i32),
+        left: px::whole(left),
+        top: -px::whole(top),
         width: width_cells,
         height: height_cells,
         rgba,
@@ -89,15 +89,7 @@ fn svg_device_window(
     let bottom = ((bounds.y() + bounds.height()) * scale + offset.1).ceil();
     let width = right - left;
     let height = bottom - top;
-    let cap = MAX_SIDE as f32;
-    if !(1.0..=cap).contains(&width) || !(1.0..=cap).contains(&height) {
-        return None;
-    }
-    let width_cells = width as u32;
-    let height_cells = height as u32;
-    if u64::from(width_cells) * u64::from(height_cells) > MAX_PIXELS {
-        return None;
-    }
+    let (width_cells, height_cells) = super::raster_size(width, height)?;
     Some((left, top, width_cells, height_cells))
 }
 
@@ -160,7 +152,7 @@ fn pruned_document(text: &str, glyph_id: u16) -> Option<String> {
     let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     let mut current = target;
     while let Some(parent) = current.parent_element() {
-        for child in parent.children().filter(|child| child.is_element()) {
+        for child in parent.children().filter(resvg::usvg::roxmltree::Node::is_element) {
             if child == current {
                 continue;
             }
@@ -248,7 +240,7 @@ fn has_attribute(start_tag: &str, name: &str) -> bool {
         let before_ok = rest[..index]
             .chars()
             .next_back()
-            .is_none_or(|c| c.is_whitespace());
+            .is_none_or(char::is_whitespace);
         let after = &rest[index + name.len()..];
         if before_ok && after.trim_start().starts_with('=') {
             return true;
@@ -276,13 +268,10 @@ fn substitute_palette_variables(
             return out;
         };
         let arguments = &after[..end];
-        match resolve_palette_variable(arguments, face, request) {
-            Some(color) => out.push_str(&color),
-            None => {
-                out.push_str("var(");
-                out.push_str(arguments);
-                out.push(')');
-            }
+        if let Some(color) = resolve_palette_variable(arguments, face, request) {
+            out.push_str(&color);
+        } else {
+            out.push_str(&rest[start..=start + 4 + end]);
         }
         rest = &after[end + 1..];
     }

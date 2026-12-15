@@ -45,7 +45,7 @@ pub(crate) struct KnownRows {
 impl KnownRows {
     fn overlap(&self, grid: &Grid<Cell>, history: usize, cleared: bool) -> (usize, usize) {
         if history != 0 && !cleared && self.width_revision == grid.width_revision() {
-            let oldest = grid[Line(-(history as i32))].row_stamp().0;
+            let oldest = grid[grid.topmost_line()].row_stamp().0;
             if let Some(&rank) = self.ranks.get(&oldest) {
                 let drop = rank - self.first;
                 let end = self.exposed_history.unwrap_or(self.first + self.history.len());
@@ -61,7 +61,7 @@ impl KnownRows {
             return;
         }
         let first_exposed = (0..grid.screen_lines())
-            .filter_map(|row| self.ranks.get(&grid[Line(row as i32)].row_stamp().0).copied())
+            .filter_map(|row| self.ranks.get(&grid[Line::from(row)].row_stamp().0).copied())
             .min();
         if let Some(first) = first_exposed {
             self.exposed_history = Some(self.exposed_history.map_or(first, |earlier| first.min(earlier)));
@@ -83,7 +83,7 @@ impl KnownRows {
     fn screen(&mut self, grid: &Grid<Cell>, damage: &mut GridDamage, resized: bool) {
         let previous = std::mem::take(&mut self.screen);
         for row in 0..grid.screen_lines() {
-            let line = Line(row as i32);
+            let line = Line::from(row);
             let (id, revision) = grid[line].row_stamp();
             let cursor = (grid.cursor.point.line == line)
                 .then_some((grid.cursor.point.column.0, grid.cursor.input_needs_wrap));
@@ -113,7 +113,7 @@ impl KnownRows {
             reflowed: self.width_revision != grid.width_revision(),
         };
         for row in keep..history {
-            let line = Line(row as i32 - history as i32);
+            let line = grid.topmost_line() + row;
             let id = grid[line].row_stamp().0;
             self.ranks.insert(id, self.first + self.history.len());
             self.history.push_back(id);

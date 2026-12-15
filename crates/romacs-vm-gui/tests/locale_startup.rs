@@ -1,9 +1,9 @@
 //! startup.el normal-top-level's locale step in `romacs-vm-gui -Q --batch`
 //! against pinned GNU's `emacs -Q --batch`: Unix's end-of-line mnemonics,
-//! then `set-locale-environment' from the process's LANG, which sets the
+//! then `set-locale-environment` from the process's LANG, which sets the
 //! language environment and the keyboard, terminal, locale and process
-//! coding systems that `char-displayable-p' (hence
-//! `truncate-string-ellipsis') and process decoding read.
+//! coding systems that `char-displayable-p` (hence
+//! `truncate-string-ellipsis`) and process decoding read.
 #[path = "support/installed.rs"]
 mod installed;
 use std::process::Command;

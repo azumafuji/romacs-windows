@@ -615,6 +615,22 @@ changes none need not; the text's own tick never moves."
         (should (eq (cadr got) wanted))
         (should-not (eq (cadr got) other))))))
 
+(ert-deftest romacs-markdown-link-hiding-reports-first-changed-character ()
+  "Hiding and revealing a link report its opening bracket once each."
+  (with-temp-buffer
+    (insert "π λ [β](δ)")
+    (cl-flet ((changed ()
+                (with-silent-modifications
+                  (cadr (romacs-markdown--fontify 3 (point-max) nil nil t)))))
+      (dolist (broken '(nil t))
+        (when broken (delete-char -1))
+        (should (= (changed) 5))
+        (should (eq (get-text-property 5 'invisible)
+                    (unless broken 'romacs-markdown-link)))
+        (let ((tick (buffer-modified-tick)))
+          (should-not (changed))
+          (should (= tick (buffer-modified-tick))))))))
+
 (ert-deftest romacs-markdown-link-hiding-preserves-per-value-run-boundaries ()
   "Adjacent runs with unlike `invisible' values keep distinct property writes."
   (with-temp-buffer

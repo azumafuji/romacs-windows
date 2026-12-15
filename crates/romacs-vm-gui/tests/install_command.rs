@@ -1,3 +1,6 @@
+#[path = "support/evaluator.rs"]
+mod evaluator;
+use evaluator::on_evaluator;
 #[path = "../../romacs-vm/tests/support/own_test.rs"]
 mod own_test;
 
@@ -42,7 +45,7 @@ fn install_command_real_global_map_dispatch() {
 
 #[test]
 fn install_command_after_gnu_loadup() {
-    std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+    on_evaluator(|| {
         let mut vm = Vm::new();
         vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
         home::private_home(&mut vm, "install-command");
@@ -65,7 +68,7 @@ fn install_command_after_gnu_loadup() {
             }
         }
         assert_eq!(printed(&mut vm, "(buffer-substring romacs-test-start (point-max))"), "\"loadup\"", "INSTALL_SEAM_LOADUP_DISPATCH");
-    }).unwrap().join().unwrap();
+    });
 }
 
 #[test]

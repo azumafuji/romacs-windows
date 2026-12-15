@@ -1,4 +1,4 @@
-use super::*;
+use super::{Fault, Kind, Leaf, Value, data};
 use crate::buffer::PropertyEdit;
 
 /// GNU's interval I before the change hooks: the characters-modified count,
@@ -18,7 +18,7 @@ pub(crate) enum PropertyBegin {
 }
 
 impl Leaf<'_> {
-    /// fns.c Fobject_intervals: OBJECT's intervals as (BEG END PLIST) lists.
+    /// fns.c `Fobject_intervals`: OBJECT's intervals as (BEG END PLIST) lists.
     pub(crate) fn object_intervals(&mut self, object: Value) -> super::super::Out {
         if !matches!(self.kind(object), Kind::String | Kind::Bytes | Kind::Buffer | Kind::ByteBuffer) {
             return Err(Fault::Wrong("buffer-or-string-p", object));
@@ -31,7 +31,7 @@ impl Leaf<'_> {
                 plist = self.cons(value, plist);
                 plist = self.cons(key.symbol(), plist);
             }
-            let interval = [Value::integer(start as i64).map_err(Fault::Error)?, Value::integer(end as i64).map_err(Fault::Error)?, plist];
+            let interval = [Value::integer(start).map_err(Fault::Error)?, Value::integer(end).map_err(Fault::Error)?, plist];
             let interval = interval.into_iter().rev().fold(Value::NIL, |tail, v| self.cons(v, tail));
             out = self.cons(interval, out);
         }
@@ -45,7 +45,7 @@ impl Leaf<'_> {
         self.vm.set_buffer_cell(current);
         result
     }
-    /// modify_text_properties up to its hooks: plan EDIT; finish it here
+    /// `modify_text_properties` up to its hooks: plan EDIT; finish it here
     /// when it changes nothing, touches a string, or no change hook can
     /// run; else say which hooks must run first.
     pub(crate) fn property_begin(&mut self, edit: &PropertyEdit, start: Value, end: Value, object: Value) -> std::result::Result<PropertyBegin, Fault> {
@@ -59,7 +59,7 @@ impl Leaf<'_> {
         let prepared = self.in_buffer(buffer, |cx| {
             let prepared = cx.vm.prepare_property_change(buffer, start, end, bytes)?;
             // signal_after_change with no overlay or insert hook: `after-change-functions' alone.
-            Ok(if prepared.before || prepared.after { Ok(prepared) } else { Err((!prepared.inhibited, prepared.undo)) })
+            Ok(if prepared.runs_before() || prepared.after { Ok(prepared) } else { Err((!prepared.inhibited, prepared.keeps_undo())) })
         })?;
         match prepared {
             // No Lisp runs: what was just read of the buffer still holds.
@@ -90,7 +90,7 @@ impl Leaf<'_> {
     /// properties at I's start and ended inside it), set also I's length
     /// (any shorter run); remove-list never re-scans (WATCHES false). Some is
     /// the after hooks' BEG and END.
-    pub(crate) fn property_finish(&mut self, edit: &PropertyEdit, start: Value, end: Value, buffer: Value, retry: Retry, watches: bool) -> std::result::Result<Option<(i64, i64)>, Fault> {
+    pub(crate) fn property_finish(&mut self, edit: &PropertyEdit, start: Value, end: Value, buffer: Value, retry: &Retry, watches: bool) -> std::result::Result<Option<(i64, i64)>, Fault> {
         // I moved or changed length: the markers moved apart, or (unibyte) text changed.
         let moved = if retry.start == Value::NIL {
             self.vm.buffer_state(buffer).map_err(Fault::Error)?.chars_modiff != retry.chars

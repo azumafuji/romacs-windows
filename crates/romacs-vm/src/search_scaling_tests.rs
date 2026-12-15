@@ -1,9 +1,9 @@
 //! Scaling probes: a loop of searches and edits over a buffer of N lines
 //! copies O(N) bytes in all, not O(N) per edit. Counted, not timed: the
-//! bytes texts copy whole or move (`text::copied_bytes'), at N and 4N.
+//! bytes texts copy whole or move (`text::copied_bytes`), at N and 4N.
 use crate::Vm;
 
-/// The bytes LOOP copies over a buffer of LINES lines `wordI/ABC'.
+/// The bytes LOOP copies over a buffer of LINES lines `wordI/ABC`.
 fn copied(lines: usize, body: &str) -> usize {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
@@ -113,7 +113,7 @@ fn line_edits_after_buffer_string_copy_linearly() {
 fn raw_byte_line_edits_copy_linearly() {
     assert_control(
         "raw byte",
-        r#"(goto-char (point-max)) (insert (unibyte-string 255)) (buffer-hash)"#,
+        r"(goto-char (point-max)) (insert (unibyte-string 255)) (buffer-hash)",
     );
 }
 

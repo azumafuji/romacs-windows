@@ -17,8 +17,11 @@ pub enum DecodeStop {
 ///
 /// Only escapes are read: every other byte is copied as it is, so the
 /// result is UTF-8 because the scanner checked INSIDE, and decoding such
-/// a string cannot fail. An error's position counts from INSIDE's first
-/// byte, and leaves OUTPUT as it was.
+/// a string cannot fail.
+///
+/// # Errors
+/// An invalid escape or lone surrogate leaves OUTPUT unchanged. The error
+/// position counts from INSIDE's first byte.
 pub fn decode_string(inside: &[u8], output: &mut Vec<u8>) -> Result<(), Error> {
     let len = output.len();
     let result = rewrite(inside, output, Surrogates::Strict, Rewrite::All);

@@ -44,7 +44,7 @@ fn offscreen_clear_readback() {
         view_formats: &[],
     });
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut enc = device.create_command_encoder(&Default::default());
+    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     {
         let _rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("probe-pass"),
@@ -104,6 +104,6 @@ fn offscreen_clear_readback() {
         .get_mapped_range()
         .expect("headless probe readback buffer should remain mapped");
     let px = [data[0], data[1], data[2], data[3]];
-    eprintln!("PIXEL: {:?}", px);
+    eprintln!("PIXEL: {px:?}");
     assert_eq!(px, [0, 255, 0, 255], "cleared green pixel should read back");
 }

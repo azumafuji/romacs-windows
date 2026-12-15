@@ -1,11 +1,9 @@
-//! GNU xdisp.c message_dolog: `message' logs to *Messages* in a bare VM.
+//! GNU xdisp.c `message_dolog`: `message` logs to *Messages* in a bare VM.
 use romacs_vm::Vm;
+include!("support/eval_signal.rs");
 
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source) {
-        Ok(value) => value.display().unwrap(),
-        Err(error) => format!("ERROR: {error}"),
-    }
+    eval_signal(vm, source, "ERROR:")
 }
 
 fn log(vm: &mut Vm) -> String {
@@ -75,7 +73,7 @@ fn message_creates_log_in_messages_buffer_mode_and_signals_format_errors() {
     }
 }
 
-/// message_log_check_duplicate parses " [N times]" in C, so a repeated
+/// `message_log_check_duplicate` parses " [N times]" in C, so a repeated
 /// message leaves the caller's match data alone.
 #[test]
 fn repeated_message_keeps_match_data() {

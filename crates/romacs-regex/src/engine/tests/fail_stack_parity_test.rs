@@ -6,13 +6,15 @@
 //! `(match-data t)` (probe: `tmp/probes/nasty.el` in the U0.5 worktree).
 
 use crate::engine::compile::regex_compile;
+use crate::engine::matcher::exec::Budget;
 use crate::engine::matcher::fail::{MatchScratch, fail_stack_push_sites, take_matcher_overflow};
-use crate::engine::matcher::re_match_internal;
 use crate::engine::matcher::route::{take_fail_stack_probe, take_pike_fallback};
+use crate::engine::matcher::step::Subject;
 use crate::engine::opcode::{RegexOp, extract_number};
-use crate::engine::pattern::MatchRegisters;
+use crate::engine::pattern::{MatchRegisters, register_position};
 use crate::engine::search::re_search;
 use crate::engine::syntax::DefaultSyntaxLookup;
+use crate::test_utils::Rng;
 /// GNU `(and (string-match PATTERN TEXT) (match-data t))` over ASCII text,
 /// plus whether the search stopped on the fail-stack limit.
 fn string_match(pattern: &str, text: &str) -> (Option<Vec<i64>>, bool) {
@@ -23,7 +25,7 @@ fn string_match(pattern: &str, text: &str) -> (Option<Vec<i64>>, bool) {
         &compiled,
         text.as_bytes(),
         0,
-        text.len() as isize,
+        text.len().cast_signed(),
         &syntax,
         0,
     );
@@ -134,7 +136,7 @@ fn pike_fallback_keeps_gnu_fail_stack_overflow() {
     // VM's (linear, exact) answer.
     let text = format!("x{}c", pairs(3_000));
     let (found, overflow) = string_match("x\\(?:a\\|b\\)*c", &text);
-    assert_eq!(found, Some(vec![0, text.len() as i64]));
+    assert_eq!(found, Some(vec![0, register_position(text.len())]));
     assert!(!overflow);
 }
 
@@ -146,7 +148,7 @@ fn pike_fallback_keeps_gnu_fail_stack_overflow() {
 fn fail_stack_depth_stays_within_the_overflow_bound() {
     crate::test_utils::init_test_tracing();
     let syntax = DefaultSyntaxLookup;
-    let mut rng = BoundRng(0x5eed_f00d);
+    let mut rng = Rng(0x5eed_f00d);
     let mut measured = 0usize;
     let mut worst_ratio = 0.0f64;
     for case in 0..20_000 {
@@ -171,17 +173,14 @@ fn fail_stack_depth_stays_within_the_overflow_bound() {
             // stops the run early; the depth bound holds at every step).
             let mut scratch = MatchScratch::default();
             let mut registers = MatchRegisters::default();
-            let _ = re_match_internal(
-                &mut scratch,
-                &compiled,
-                &text,
-                pos,
-                text.len(),
-                &syntax,
-                pos,
-                true,
-                &mut registers,
-            );
+            let _ = Subject {
+                pattern: &compiled,
+                text: &text,
+                stop: text.len(),
+                syntax: &syntax,
+                point: pos,
+            }
+            .run(&mut scratch, pos, Budget::Pike, &mut registers);
             let _ = take_pike_fallback();
             assert!(!take_matcher_overflow());
             let probe = take_fail_stack_probe();
@@ -191,7 +190,10 @@ fn fail_stack_depth_stays_within_the_overflow_bound() {
             measured += 1;
             let consumed = probe.max_push_pos - pos;
             let bound = (consumed + 1) * 2 * sites;
-            worst_ratio = worst_ratio.max(probe.max_depth as f64 / ((consumed + 1) * sites) as f64);
+            let depth = u32::try_from(probe.max_depth).expect("bounded by the fail stack limit");
+            let slots =
+                u32::try_from((consumed + 1) * sites).expect("short generated patterns and inputs");
+            worst_ratio = worst_ratio.max(f64::from(depth) / f64::from(slots));
             assert!(
                 probe.max_depth <= bound,
                 "case {case}: {pattern:?} at {pos} in {text:?}: depth {} > bound {bound} \
@@ -208,20 +210,9 @@ fn fail_stack_depth_stays_within_the_overflow_bound() {
     assert!(measured > 50_000, "too few measured runs: {measured}");
 }
 
-struct BoundRng(u64);
-
-impl BoundRng {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 % n as u64) as usize
-    }
-}
-
 /// Random patterns over `a`/`b` with groups, alternations, empty arms and
 /// every quantifier nested freely, so nullable loops inside loops appear.
-fn bound_pattern(rng: &mut BoundRng, depth: usize) -> String {
+fn bound_pattern(rng: &mut Rng, depth: usize) -> String {
     let mut out = String::new();
     let arms = 1 + rng.below(3);
     for arm in 0..arms {
@@ -245,7 +236,7 @@ fn bound_pattern(rng: &mut BoundRng, depth: usize) -> String {
     out
 }
 
-fn bound_text(rng: &mut BoundRng, max_len: usize) -> Vec<u8> {
+fn bound_text(rng: &mut Rng, max_len: usize) -> Vec<u8> {
     (0..rng.below(max_len))
         .map(|_| b"aab c"[rng.below(5)])
         .collect()
@@ -288,14 +279,18 @@ fn unconstrained_terminal_loops_resolve_to_one_keep_string_frame_like_gnu() {
                 RegexOp::Jump as u8,
                 "{pattern:?} (fold {case_fold})"
             );
-            let body = (jump_at as i64 + 3 + extract_number(bc, jump_at + 1) as i64) as usize;
+            let body = (jump_at + 3)
+                .checked_add_signed(isize::from(extract_number(bc, jump_at + 1)))
+                .expect("jump stays within the program");
             let ofksj = body - 3;
             assert_eq!(
                 bc[ofksj],
                 RegexOp::OnFailureKeepStringJump as u8,
                 "{pattern:?} (fold {case_fold}): the jump back targets the body of a keep-string loop"
             );
-            let exit = (ofksj as i64 + 3 + extract_number(bc, ofksj + 1) as i64) as usize;
+            let exit = (ofksj + 3)
+                .checked_add_signed(isize::from(extract_number(bc, ofksj + 1)))
+                .expect("jump stays within the program");
             assert_eq!(
                 exit,
                 n - 1,
@@ -317,17 +312,14 @@ fn unconstrained_terminal_loops_hold_one_fail_frame_per_run() {
         let _ = take_matcher_overflow();
         let mut scratch = MatchScratch::default();
         let mut registers = MatchRegisters::default();
-        let end = re_match_internal(
-            &mut scratch,
-            &compiled,
-            &text,
-            0,
-            text.len(),
-            &syntax,
-            0,
-            false,
-            &mut registers,
-        );
+        let end = Subject {
+            pattern: &compiled,
+            text: &text,
+            stop: text.len(),
+            syntax: &syntax,
+            point: 0,
+        }
+        .run(&mut scratch, 0, Budget::Unlimited, &mut registers);
         assert_eq!(end, Some(text.len()), "{pattern:?}: greedy run to the end");
         assert!(!take_matcher_overflow());
         let probe = take_fail_stack_probe();
@@ -363,7 +355,7 @@ fn unconstrained_terminal_loops_match_long_runs_like_gnu() {
 
 /// Negative controls that keep the per-character loop: an assertion
 /// between the loop and `succeed` clears GNU's `unconstrained`
-/// (RETURN_CONSTRAIN for `wordbound`), and POSIX patterns stay out of this
+/// (`RETURN_CONSTRAIN` for `wordbound`), and POSIX patterns stay out of this
 /// rewrite by scope.  The POSIX exclusion follows the cited GNU source
 /// (45b0f7699d, `forall_firstchar` returns false at the pattern end,
 /// regex-emacs.c:2847-2853); it is not a parity claim against the 32.0.50

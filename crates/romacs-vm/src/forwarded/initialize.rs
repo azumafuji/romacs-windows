@@ -10,7 +10,7 @@ impl Vm {
     /// Decode the process directory when the first buffer needs it, before
     /// startup.el runs. Keep ASCII and invalid UTF-8 as raw bytes.
     /// No file name handler exists yet when the first buffer is made, so
-    /// init_buffer's `/:' quoting never applies.
+    /// `init_buffer`'s `/:` quoting never applies.
     pub(crate) fn startup_directory_value(&mut self) -> Value {
         // init_buffer starts from emacs_wd, a symlinked PWD's spelling kept.
         match crate::environment::startup_directory() {
@@ -32,7 +32,7 @@ impl Vm {
             self.forwarded.objects[i as usize] = Value::UNBOUND;
         }
     }
-    /// `source-directory' made again from this process's environment on
+    /// `source-directory` made again from this process's environment on
     /// its next read (`host::source_directory`), as a restored VM must.
     pub(crate) fn forget_source_directory(&mut self) {
         if let Some(Fwd::Obj(i)) = Forwarded::lookup("source-directory") {
@@ -55,7 +55,7 @@ impl Vm {
         }
     }
 
-    /// Install a C_SPECIALS variable when its symbol is first interned.
+    /// Install a `C_SPECIALS` variable when its symbol is first interned.
     pub(crate) fn initialize_c_special(&mut self, name: &str, slot: usize) {
         let Some(kind) = specials::initial_kind(name) else { return; };
         let value = match kind {
@@ -74,7 +74,7 @@ impl Vm {
         }
     }
     /// The C variables GNU sets from the environment at every start
-    /// (`Init::Getenv`: init_callproc's `shell-file-name'), set from this
+    /// (`Init::Getenv`: `init_callproc`'s `shell-file-name`), set from this
     /// process's environment after a restore.
     pub(crate) fn reseed_environment_variables(&mut self) {
         for variable in C_SPECIALS {
@@ -85,7 +85,7 @@ impl Vm {
         }
     }
 
-    /// GNU build_string produces a unibyte string for ASCII.
+    /// GNU `build_string` produces a unibyte string for ASCII.
     fn initial_string(&mut self, text: &str) -> Value {
         self.make_lisp_string(text.as_bytes().to_vec(), !text.is_ascii())
     }
@@ -98,7 +98,7 @@ impl Vm {
             Init::Symbol(name) => self.intern(name),
             Init::Str(text) => self.initial_string(text),
             Init::Float(x) => self.allocate_object(data::Object::Float(x)),
-            Init::GcElapsed => self.allocate_object(data::Object::Float(self.gc.stats.elapsed_ns as f64 / 1e9)),
+            Init::GcElapsed => self.allocate_object(data::Object::Float(self.gc.elapsed_seconds())),
             Init::Getenv(name, fallback) => {
                 let text = crate::host::per_process_env(name).and_then(|v| v.into_string().ok()).unwrap_or_else(|| fallback.to_owned());
                 self.initial_string(&text)
@@ -208,9 +208,9 @@ fn invocation(name: bool) -> String {
     }
 }
 
-/// The DEFVAR_LISP variables `insert-file-contents' and `write-region'
+/// The `DEFVAR_LISP` variables `insert-file-contents` and `write-region`
 /// read start as nil. Their special bindings let the primitives see a
-/// caller's `let' before the Lisp defaults load.
+/// caller's `let` before the Lisp defaults load.
 const FILEIO_SPECIALS: [(&str, &str); 17] = [
     ("first-change-hook", "buffer.c:5738"),
     ("inhibit-read-only", "buffer.c:5897"),

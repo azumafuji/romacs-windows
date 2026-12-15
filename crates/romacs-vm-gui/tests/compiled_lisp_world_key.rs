@@ -36,7 +36,7 @@ fn tree(root: &Path, value: u8) {
 
 /// A batch session in the fresh HOME ROOT/NAME over ROOT's tree and
 /// store, of a user (LOGNAME and USER set, which no compile process has):
-/// what `(t-key-f)' gives, and how many files it compiled (traced).
+/// what `(t-key-f)` gives, and how many files it compiled (traced).
 fn session(root: &Path, name: &str) -> (String, usize) {
     let home = root.join(name);
     for dir in ["config", "cache", "tmp"] {

@@ -1,8 +1,8 @@
 //! Echo area: the message a command left, and its clearing when the next
-//! command starts (keyboard.c command_loop_1). A command's error reaches
-//! the echo area as GNU's does, through `command-error-function' in the
+//! command starts (keyboard.c `command_loop_1`). A command's error reaches
+//! the echo area as GNU's does, through `command-error-function` in the
 //! Lisp command loop (lisp/vm/keyboard.el). Each change runs
-//! `romacs-echo-area-functions' with the message, or nil once cleared,
+//! `romacs-echo-area-functions` with the message, or nil once cleared,
 //! where a layer shows messages (lisp/completion/romacs-complete.el).
 //! The display's clearing waits for the command's first message, or its
 //! return: a command that leaves the message shown, the same text and
@@ -10,35 +10,35 @@
 //! no message after none tells nothing.
 use romacs_vm::Vm;
 
-/// The echo area's Lisp, defined once per VM: by `install' when a session
-/// starts, else by the first form that runs it. `romacs--echo-display'
+/// The echo area's Lisp, defined once per VM: by `install` when a session
+/// starts, else by the first form that runs it. `romacs--echo-display`
 /// shows a text, or nothing, in the minibuffer window's buffer, never
 /// selecting that window and restoring the current buffer and its point,
 /// and leaves a buffer that holds that text and its faces already as it is;
-/// then it runs `romacs-echo-area-functions' with the text (a failing
+/// then it runs `romacs-echo-area-functions` with the text (a failing
 /// function leaves the echo area as it is).
-/// `romacs--echo-shown' is the message it was current for, so a later one
+/// `romacs--echo-shown` is the message it was current for, so a later one
 /// is new to the display whoever left it, the same text sent again too:
-/// `romacs--echo-sync' shows it
+/// `romacs--echo-sync` shows it
 /// (non-nil when it did), as the outer loop does after timers and the
 /// evaluator's own waits do before they redisplay, pending input or not
-/// (romacs_vm host_input.rs), as GNU's `message' redisplays the echo area
-/// at once (xdisp.c message3_nolog). Not while a minibuffer
+/// (`romacs_vm` `host_input.rs`), as GNU's `message` redisplays the echo area
+/// at once (xdisp.c `message3_nolog`). Not while a minibuffer
 /// is active: its window shows the minibuffer, and the prompt's next key
 /// clears the message unseen (ledger/divergences VM2-ECHO-LAYER).
 /// The clearing as a command starts is deferred: the first message the
-/// command shows, during it (`romacs--echo-sync') or once it returns
-/// (`romacs--echo-settle'), first clears what showed as it started
-/// (`romacs--echo-start', `romacs--echo-replace'), unless it is the same
+/// command shows, during it (`romacs--echo-sync`) or once it returns
+/// (`romacs--echo-settle`), first clears what showed as it started
+/// (`romacs--echo-start`, `romacs--echo-replace`), unless it is the same
 /// text and faces sent again. Once it returns: no message clears the
 /// display; the message untouched, the very string shown, leaves it as it
 /// is; the same text and faces sent again keep its buffer and are told to
 /// the functions again (a toast stays up, longer); another is shown.
 ///
 /// As GNU's echo area, a multibyte buffer, holds it: ASCII messages
-/// (`format''s and `set_echo_area_message''s) are unibyte strings; a raw
+/// (`format`'s and `set_echo_area_message`'s) are unibyte strings; a raw
 /// byte shows as GNU's \ooo escape, so the text is always printable. The
-/// message keeps its text properties, so a key hint's `help-key-binding'
+/// message keeps its text properties, so a key hint's `help-key-binding`
 /// reaches the echo area and the layers showing it; only a message with a
 /// raw byte, rebuilt for that escape, loses them.
 const LISP: &str = r#"(progn
@@ -93,10 +93,10 @@ const LISP: &str = r#"(progn
                  (romacs--echo-tell (romacs--echo-printable message))))))))"#;
 
 /// FORM, after LISP the first time. LISP holds strings, which keep a form
-/// from the source cache (source_cache.rs): it is read once per VM, and a
+/// from the source cache (`source_cache.rs`): it is read once per VM, and a
 /// key's clearing, with no string, is compiled once. Its body calls the
-/// `current-message' and `minibuffer-depth' `Vm::echo_current' checks;
-/// altering the reader (including `read-symbol-shorthands'), the evaluator
+/// `current-message` and `minibuffer-depth` `Vm::echo_current` checks;
+/// altering the reader (including `read-symbol-shorthands`), the evaluator
 /// or core macros before this install is outside that guard's contract.
 fn display(vm: &mut Vm, form: &str) -> Result<(), String> {
     if vm.eval_source(&format!("(and (fboundp 'romacs--echo-sync) (progn {form} t))"))?.is_nil() {
@@ -108,14 +108,20 @@ fn display(vm: &mut Vm, form: &str) -> Result<(), String> {
 
 /// Define the echo area's Lisp now, before the session's own Lisp runs. A
 /// wait inside a timer or the init redisplays the echo area only through
-/// it (host_input.rs), and the first idle check's timers may wait before
+/// it (`host_input.rs`), and the first idle check's timers may wait before
 /// the outer loop has shown anything: a message one of them leaves there
-/// must be shown then, as GNU's `message' shows it.
+/// must be shown then, as GNU's `message` shows it.
+///
+/// # Errors
+/// Returns a Lisp error if the echo area definitions fail to load.
 pub fn install(vm: &mut Vm) -> Result<(), String> {
     display(vm, "nil")
 }
 
 /// Show `text` in the echo area.
+///
+/// # Errors
+/// Propagates Lisp errors setting up or displaying the message.
 pub fn show(vm: &mut Vm, message: &str) -> Result<(), String> {
     let text = crate::startup::lisp_string(message);
     vm.set_echo_area_message(Some(message));
@@ -124,25 +130,37 @@ pub fn show(vm: &mut Vm, message: &str) -> Result<(), String> {
 
 /// Show the message the command left (`message`, or printing to `t`), as
 /// GNU's echo area shows it once the command returns, or clear the display
-/// when it left none (`romacs--echo-settle').
+/// when it left none (`romacs--echo-settle`).
+///
+/// # Errors
+/// Propagates Lisp errors settling the message after a command.
 pub fn show_current_message(vm: &mut Vm) -> Result<(), String> {
     display(vm, "(romacs--echo-settle)")
 }
 
 /// The echo area after timers changed the message: shown, or cleared by
 /// `(message nil)`.
+///
+/// # Errors
+/// Propagates Lisp errors refreshing the echo area.
 pub fn sync_current_message(vm: &mut Vm) -> Result<(), String> {
     display(vm, "(romacs--echo-sync)")
 }
 
 /// Note what the display shows as a command starts: its end replaces that
 /// (`show_current_message`), and keeps what the command itself showed.
+///
+/// # Errors
+/// Propagates Lisp errors recording the displayed message.
 pub fn begin(vm: &mut Vm) -> Result<(), String> {
     display(vm, "(romacs--echo-begin)")
 }
 
-/// Clear a message left by the previous command, as read_char does; the
+/// Clear a message left by the previous command, as `read_char` does; the
 /// display follows once the command returns (`show_current_message`).
+///
+/// # Errors
+/// Propagates errors evaluating the clear hook form or installing the echo area.
 pub fn clear(vm: &mut Vm) -> Result<(), String> {
     // keyboard.c read_char: the hook runs while the message still shows.
     if vm.echo_area_message_shown() {
@@ -154,6 +172,9 @@ pub fn clear(vm: &mut Vm) -> Result<(), String> {
 }
 
 /// The echo area's current text.
+///
+/// # Errors
+/// Returns an error if Lisp cannot read the minibuffer window or its printed text cannot be decoded.
 pub fn text(vm: &mut Vm) -> Result<String, String> {
     // Not with-current-buffer: under --gnu-lisp that is GNU's macro over the
     // special form save-current-buffer, which the VM does not have yet.
@@ -209,20 +230,20 @@ mod tests {
 
     #[test]
     fn a_pending_key_wait_paints_a_message_left_by_a_timer() {
-        std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+        crate::evaluator::on_evaluator(|| {
             let mut vm = gnu_echo_read();
             let paints = echo_read(&mut vm, true, [97]);
             vm.eval_source("(setq timer-list nil timer-idle-list nil)
                             (run-with-timer 0 nil (lambda () (message \"tick\")))").unwrap();
             assert_eq!(vm.eval_source("(read-event)").unwrap().display().unwrap(), "97");
             assert_eq!(*paints.borrow(), ["tick"]);
-        }).unwrap().join().unwrap();
+        });
     }
 
     /// Advice on a public function the echo sync calls runs on an ordinary
     /// wait and on a pending read alike, as the full path calls it: advice on
-    /// `current-message', on an uninterned `current-message' whose namesake
-    /// holds the primitive, and on `minibuffer-depth' while a minibuffer is
+    /// `current-message`, on an uninterned `current-message` whose namesake
+    /// holds the primitive, and on `minibuffer-depth` while a minibuffer is
     /// counted. Each case: its setup once, then the two reads' (KEY CALLS).
     #[test]
     fn advised_echo_functions_are_dispatched_on_ordinary_and_pending_reads() {
@@ -239,7 +260,7 @@ mod tests {
              "(setq romacs--minibuf-level 1) (message \"virtual message\") (setq romacs--echo-shown nil)", ["(97 1)", "(97 1)"]),
         ];
         for (setup, each, reads) in cases {
-            std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+            crate::evaluator::on_evaluator(move || {
                 let mut vm = gnu_echo_read();
                 install(&mut vm).unwrap();
                 vm.eval_source(ADVICE).unwrap();
@@ -253,13 +274,13 @@ mod tests {
                     assert_eq!(vm.eval_source(read).unwrap().display().unwrap(), reads[1], "{setup} pending {pending}");
                     assert_eq!(paints.borrow().len(), if pending { 1 } else { 2 }, "{setup} pending {pending}");
                 }
-            }).unwrap().join().unwrap();
+            });
         }
     }
 
     #[test]
     fn quail_guidance_is_painted_before_a_pending_continuation() {
-        std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+        crate::evaluator::on_evaluator(|| {
             let mut vm = gnu_echo_read();
             let paints = echo_read(&mut vm, true, [39, 101]);
             vm.eval_source("(erase-buffer)
@@ -275,7 +296,7 @@ mod tests {
             assert_eq!(vm.eval_source("(list (buffer-string) romacs-test-quail-waits)").unwrap().display().unwrap(), "(\"é\" 2)");
             assert_eq!(paints.borrow().len(), 1);
             assert!(paints.borrow()[0].contains("AEIOUYaeiouy"), "{paints:?}");
-        }).unwrap().join().unwrap();
+        });
     }
 
     fn workspace() -> (Vm, crate::command::Commands, crate::presentation::Presentation) {
@@ -284,10 +305,10 @@ mod tests {
         vm.set_frame_geometry(1200, 800, 20, 10).unwrap();
         crate::startup::initialize(&mut vm).unwrap();
         crate::eval_last_sexp::install(&mut vm).unwrap();
-        (vm, Default::default(), crate::presentation::Presentation::default())
+        (vm, crate::command::Commands::default(), crate::presentation::Presentation::default())
     }
 
-    /// The workspace takes subr.el's `undefined' over keyboard.el's
+    /// The workspace takes subr.el's `undefined` over keyboard.el's
     /// stand-in: while a macro is defined, an undefined key signals.
     #[test]
     fn the_workspace_takes_gnu_undefined() {
@@ -347,8 +368,8 @@ mod tests {
         assert_eq!(key(&mut vm, 97, "(propertize \"sig: (A B)\" 'face 'bold)"),
                    ("(nil (\"sig: (A B)\" bold))".into(), "sig: (A B)".into()), "OTHER_FACES_REPLACE_IT");
         assert_eq!(key(&mut vm, 97, "\"other\""), ("(nil (\"other\" nil))".into(), "other".into()), "OTHER_TEXT_REPLACES_IT");
-        assert_eq!(key(&mut vm, 97, "nil"), ("(nil)".into(), "".into()), "NO_MESSAGE_CLEARS_IT");
-        assert_eq!(key(&mut vm, 97, "nil"), ("nil".into(), "".into()), "A_KEY_WITHOUT_A_MESSAGE_AFTER_NONE_TELLS_NOTHING");
+        assert_eq!(key(&mut vm, 97, "nil"), ("(nil)".into(), String::new()), "NO_MESSAGE_CLEARS_IT");
+        assert_eq!(key(&mut vm, 97, "nil"), ("nil".into(), String::new()), "A_KEY_WITHOUT_A_MESSAGE_AFTER_NONE_TELLS_NOTHING");
         assert_eq!(key(&mut vm, 97, "\"sig: (A B)\""), ("(nil (\"sig: (A B)\" nil))".into(), "sig: (A B)".into()));
         assert_eq!(key(&mut vm, 7, "nil"), ("(nil (\"Quit\" nil))".into(), "Quit".into()), "C_G_REPLACES_IT");
         assert_eq!(key(&mut vm, 97, "\"sig: (A B)\""), ("(nil (\"sig: (A B)\" nil))".into(), "sig: (A B)".into()));
@@ -365,7 +386,7 @@ mod tests {
         assert_eq!(key(&mut vm, 97, "nil"), ("(nil (\"working\" nil) (\"done\" nil))".into(), "done".into()), "A_MID_COMMAND_MESSAGE_CLEARS_FIRST");
     }
 
-    /// A command wiping a message runs `echo-area-clear-hook' while the
+    /// A command wiping a message runs `echo-area-clear-hook` while the
     /// message shows; with none showing it does not run.
     #[test]
     fn clearing_a_message_runs_the_echo_area_clear_hook() {
@@ -422,7 +443,7 @@ mod tests {
     /// after GNU's loadup.el ran on the GUI evaluator's 64 MiB stack.
     #[test]
     fn gnu_subr_keymap_drives_editing_and_reports_what_is_missing() {
-        std::thread::Builder::new().stack_size(64 << 20).spawn(gnu_subr_keymap_body).unwrap().join().unwrap();
+        crate::evaluator::on_evaluator(gnu_subr_keymap_body);
     }
     fn gnu_subr_keymap_body() {
         let (mut vm, loadup) = crate::test_world::chain(crate::test_world::Boot { floor: Some(1), ..crate::test_world::Boot::GNU_ONLY });

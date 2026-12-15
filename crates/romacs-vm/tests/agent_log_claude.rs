@@ -1323,6 +1323,29 @@ fn codex_rollout_pages_turns_with_paired_tool_calls() {
     assert!(!p2_texts.iter().any(|t| t.contains("hidden") || t.contains("agent_reasoning")));
 }
 
+fn append_journal_turns(body: &mut String, mut seq: usize) {
+    use std::fmt::Write as _;
+    for turn in 1..=6 {
+        seq += 1;
+        writeln!(
+            body,
+            "{{\"in\":{{\"id\":\"session/prompt:{turn}\",\"method\":\"session/prompt\",\"params\":{{\"prompt\":[{{\"type\":\"text\",\"text\":\"p{turn}\"}}]}}}},\"seq\":{seq},\"t\":1.0}}"
+        ).unwrap();
+        for d in 0..80 {
+            seq += 1;
+            writeln!(
+                body,
+                "{{\"out\":{{\"method\":\"session/update\",\"params\":{{\"update\":{{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{{\"type\":\"text\",\"text\":\"r{turn}.{d} \"}}}}}}}},\"seq\":{seq},\"t\":1.0}}"
+            ).unwrap();
+        }
+        seq += 1;
+        writeln!(
+            body,
+            "{{\"out\":{{\"id\":\"session/prompt:{turn}\",\"result\":{{\"stopReason\":\"end_turn\"}}}},\"seq\":{seq},\"t\":1.0}}"
+        ).unwrap();
+    }
+}
+
 #[test]
 fn journal_pages_tail_turns_with_streaming_deltas_and_rejects_directories() {
     let dir = tempfile::tempdir().unwrap();
@@ -1332,23 +1355,7 @@ fn journal_pages_tail_turns_with_streaming_deltas_and_rejects_directories() {
 
     let path = dir.path().join("journal.jsonl");
     let mut body = String::from("{\"out\":{\"id\":\"session/new:1\",\"result\":{\"sessionId\":\"s1\"}},\"seq\":1,\"t\":1.0}\n");
-    let mut seq = 1usize;
-    for turn in 1..=6 {
-        seq += 1;
-        body.push_str(&format!(
-            "{{\"in\":{{\"id\":\"session/prompt:{turn}\",\"method\":\"session/prompt\",\"params\":{{\"prompt\":[{{\"type\":\"text\",\"text\":\"p{turn}\"}}]}}}},\"seq\":{seq},\"t\":1.0}}\n"
-        ));
-        for d in 0..80 {
-            seq += 1;
-            body.push_str(&format!(
-                "{{\"out\":{{\"method\":\"session/update\",\"params\":{{\"update\":{{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{{\"type\":\"text\",\"text\":\"r{turn}.{d} \"}}}}}}}},\"seq\":{seq},\"t\":1.0}}\n"
-            ));
-        }
-        seq += 1;
-        body.push_str(&format!(
-            "{{\"out\":{{\"id\":\"session/prompt:{turn}\",\"result\":{{\"stopReason\":\"end_turn\"}}}},\"seq\":{seq},\"t\":1.0}}\n"
-        ));
-    }
+    append_journal_turns(&mut body, 1);
     std::fs::write(&path, &body).unwrap();
     let (mut tx, tok) = Transcript::open_with(&[Log { path, end: None }], 1, romacs_vm::agent_log::Format::Journal).unwrap();
     let tok = tok.unwrap();
@@ -1366,30 +1373,10 @@ fn journal_pages_tail_turns_with_streaming_deltas_and_rejects_directories() {
 /// prefetch exceeded `budget.scan`.
 #[test]
 fn journal_small_scan_budget_fills_multiple_lines_up_and_down() {
-    use std::fmt::Write as _;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("small-budget.jsonl");
     let mut body = String::new();
-    let mut seq = 0usize;
-    for turn in 1..=6 {
-        seq += 1;
-        let _ = writeln!(
-            body,
-            "{{\"in\":{{\"id\":\"session/prompt:{turn}\",\"method\":\"session/prompt\",\"params\":{{\"prompt\":[{{\"type\":\"text\",\"text\":\"p{turn}\"}}]}}}},\"seq\":{seq},\"t\":1.0}}"
-        );
-        for d in 0..80 {
-            seq += 1;
-            let _ = writeln!(
-                body,
-                "{{\"out\":{{\"method\":\"session/update\",\"params\":{{\"update\":{{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{{\"type\":\"text\",\"text\":\"r{turn}.{d} \"}}}}}}}},\"seq\":{seq},\"t\":1.0}}"
-            );
-        }
-        seq += 1;
-        let _ = writeln!(
-            body,
-            "{{\"out\":{{\"id\":\"session/prompt:{turn}\",\"result\":{{\"stopReason\":\"end_turn\"}}}},\"seq\":{seq},\"t\":1.0}}"
-        );
-    }
+    append_journal_turns(&mut body, 0);
     let expected: Vec<&str> = body.lines().collect();
     std::fs::write(&path, &body).unwrap();
 

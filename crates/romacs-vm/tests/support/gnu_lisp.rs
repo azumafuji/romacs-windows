@@ -69,7 +69,8 @@ fn test_world(root: &Path, source: &str) -> Option<Vm> {
     let exe = std::env::current_exe().ok()?;
     let mut recipe = format!("consumer test: romacs-vm tests gnu_lisp; lisp {}", root.display());
     if !source.is_empty() {
-        recipe.push_str(&format!("; then {source}"));
+        recipe.push_str("; then ");
+        recipe.push_str(source);
     }
     let world = World::new(world_store(), vec![recipe, format!("exe {}", exe.display())]).ok()?;
     match world.launch::<()>(|| builder_args(source), true, |_| {}) {
@@ -159,7 +160,7 @@ fn load_path(root: &Path) -> Vec<PathBuf> {
         .filter_map(|entry| entry.ok().filter(|e| e.path().is_dir()).and_then(|e| e.file_name().into_string().ok()))
         .filter(|name| !own.contains(name))
         .filter(|name| !["term", "RCS", "CVS", "Old"].contains(&name.as_str()) && !name.starts_with('=')
-            && !name.ends_with('~') && !name.ends_with(".orig") && !name.ends_with(".rej"))
+            && !name.ends_with('~') && !matches!(name.rsplit_once('.'), Some((_, "orig" | "rej"))))
         .collect();
     names.sort();
     let (obsolete, rest): (Vec<&String>, Vec<&String>) = names.iter().rev().partition(|n| *n == "obsolete");

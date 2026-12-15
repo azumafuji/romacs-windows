@@ -1,10 +1,11 @@
 //! Hash tables under a moving collector.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 
 /// Printed result, or the error text: a failure surfaces at the caller's
 /// target assertion rather than in this helper.
 fn eval(vm: &mut Vm, source: &str) -> String {
-    match vm.eval_source(source).and_then(|value| value.display()) {
+    match eval_display(vm, source) {
         Ok(printed) => printed,
         Err(error) => format!("<error: {error}>"),
     }

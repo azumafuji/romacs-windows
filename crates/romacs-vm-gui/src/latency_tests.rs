@@ -21,7 +21,7 @@ fn a_key_the_loop_delivered_and_painted_has_its_stages() {
     let now = Instant::now();
     let mut trace = Trace::default();
     trace.delivered(at(now), Stages { start: now, ready: now, command_ns: 2, diagnostic_ns: 3, reply_ns: 5 });
-    trace.submitted(7, Paint { layout_ns: 7, diagnostic_ns: 11, submit_ns: 13, layout_apply_ns: 17 }, now, 0);
+    trace.submitted(7, Paint { layout: 7, diagnostic: 11, submit: 13, layout_apply: 17 }, now, 0);
     let samples = trace.settled(vec![outcome(at(now), Outcome::Rendered(frame(at(now), 7)))]);
     let sample = &samples[0];
     assert_eq!((&sample["key_sequence"], &sample["presentation"], &sample["outcome"]), (&json!(1), &json!(7), &json!("rendered")));

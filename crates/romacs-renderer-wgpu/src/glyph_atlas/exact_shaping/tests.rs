@@ -1,32 +1,17 @@
 use super::*;
 use crate::font_materializer::{ExactFaceCache, read_outline_source};
 use romacs_display_protocol::font::{
-    FontBackendKind, FontMemoryAsset, FontOutlineAsset, FontReplay, FontSlantKind, ResolvedFontId,
+    FontBackendKind, FontMemoryAsset, FontOutlineAsset, ResolvedFontId,
     ResolvedFontIdentity,
 };
+use romacs_display_protocol::types::Px;
 use std::sync::Arc;
 
 fn memory_font(bytes: Arc<Vec<u8>>, key: &str) -> (ExactFace, ResolvedFont) {
     let identity = ResolvedFontIdentity::from_memory(FontBackendKind::Fontconfig, key.to_owned(), 0, None);
     let asset = FontOutlineAsset::Memory(FontMemoryAsset::new(key, bytes, 0).expect("fixture"));
     let face = ExactFaceCache::new().load(&asset).expect("open fixture").clone();
-    let font = ResolvedFont {
-        underline: Default::default(),
-        id: ResolvedFontId(1),
-        identity,
-        replay: FontReplay::Swash { asset },
-        family: "Fixture".to_owned(),
-        full_name: None,
-        postscript_name: None,
-        weight: 400,
-        slant: FontSlantKind::Normal,
-        width: 5,
-        pixel_size: 16.0,
-        ascent_px: 12.0,
-        descent_px: 4.0,
-        space_advance_px: 8.0,
-        glyph_advance: Default::default(),
-    };
+    let font = super::super::tests::fixture_font(ResolvedFontId(1), "Fixture", identity, asset);
     (face, font)
 }
 
@@ -41,8 +26,8 @@ fn shaped_glyphs_advance_along_the_run_in_logical_pixels() {
     let (face, font) = spleen();
     let glyphs = shape_in_exact_face(&face, &font, "AB", 16.0, None).expect("shape");
     assert_eq!(glyphs.len(), 2);
-    assert_eq!(glyphs[0].x, 0.0);
-    assert_eq!(glyphs[1].x, glyphs[0].x_advance, "the pen moves by the advance");
+    assert_eq!(Px(glyphs[0].x), Px(0.0));
+    assert_eq!(Px(glyphs[1].x), Px(glyphs[0].x_advance), "the pen moves by the advance");
     assert_eq!((glyphs[0].cluster_start, glyphs[0].cluster_end), (0, 1));
     assert_eq!((glyphs[1].cluster_start, glyphs[1].cluster_end), (1, 2));
     assert_eq!(

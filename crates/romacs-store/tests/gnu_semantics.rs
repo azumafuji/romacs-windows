@@ -376,6 +376,21 @@ fn inheriting_sees_hidden_neighbours_and_keeps_a_run_whole() {
 }
 
 #[test]
+fn distant_park_keys_keep_independent_points_and_restrictions() {
+    let mut base = buffer("0123456789");
+    let left = Place { point: 1, begv: 0, zv: 3 };
+    let right = Place { point: 8, begv: 6, zv: 10 };
+    // A three-serial stride wraps the second key into the first one's anchors.
+    let other = u32::MAX / 3 + 1;
+    base.b.park(1, &left);
+    base.b.park(other, &right);
+    base.ok(insert(4, "ab"));
+    assert_eq!(base.b.unpark(1), Some(left));
+    assert_eq!(base.b.unpark(other), Some(Place { point: 10, begv: 8, zv: 12 }));
+    assert!(base.b.markers().is_empty());
+}
+
+#[test]
 fn a_parked_place_moves_with_another_buffers_edits() {
     // An indirect buffer shares the text; the one not current is parked as
     // anchors (point and BEGV left, ZV right), like GNU's pt_marker.

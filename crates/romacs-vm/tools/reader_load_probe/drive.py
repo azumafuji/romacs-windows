@@ -1,33 +1,64 @@
 #!/usr/bin/env python3
 """Feed each GNU-read top-level form of FILE to one Romacs --eval-stream session.
 Usage: drive.py VM2_BIN FILE...   Prints per-file accepted/total, first error, error histogram."""
-import json, subprocess, sys, collections, os
-vm2 = sys.argv[1]
-HERE = os.path.dirname(os.path.abspath(__file__))
-for path in sys.argv[2:]:
-    spl = os.path.join(HERE, os.path.basename(path) + '.forms')
-    subprocess.run(['emacs', '-Q', '--batch', '-l', os.path.join(HERE, 'split.el'), path, spl], check=True, capture_output=True)
-    text = open(path, encoding='utf-8').read()
-    forms = [json.loads(l) for l in open(spl)]
-    p = subprocess.Popen([vm2, '--eval-stream'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(os.path.join(HERE, os.path.basename(path)+'.stderr'),'w'), text=True, bufsize=1)
-    ok = 0; first = None; died = None; hist = collections.Counter(); heads_fail = collections.Counter()
-    for i, f in enumerate(forms):
-        src = text[f['s'] - 1:f['e'] - 1]
-        p.stdin.write(json.dumps({'source': src}) + '\n'); p.stdin.flush()
-        line = p.stdout.readline()
+import argparse
+import collections
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from bench import gnu
+
+
+def probe(path, forms, process):
+    text = path.read_text(encoding='utf-8')
+    ok = 0
+    first = died = None
+    hist = collections.Counter()
+    heads_fail = collections.Counter()
+    for i, form in enumerate(forms):
+        src = text[form['s'] - 1:form['e'] - 1]
+        process.stdin.write(json.dumps({'source': src}) + '\n')
+        process.stdin.flush()
+        line = process.stdout.readline()
         if not line:
-            died = (i, f['head'], text.count('\n', 0, f['s']) + 1)
+            died = (i, form['head'], text.count('\n', 0, form['s']) + 1)
             break
-        r = json.loads(line)
-        if 'error' in r:
-            hist[r['error'][:60]] += 1; heads_fail[f['head']] += 1
+        reply = json.loads(line)
+        if 'error' in reply:
+            hist[reply['error'][:60]] += 1
+            heads_fail[form['head']] += 1
             if first is None:
-                first = (i, f['head'], r['error'][:120], text.count('\n', 0, f['s']) + 1)
+                first = (i, form['head'], reply['error'][:120], text.count('\n', 0, form['s']) + 1)
         else:
             ok += 1
-    p.stdin.close(); p.wait()
-    print(f"== {os.path.basename(path)}: accepted {ok}/{len(forms)} top-level forms")
+    print(f"== {path.name}: accepted {ok}/{len(forms)} top-level forms")
     print(f"   first failure: form#{first[0]} ({first[1]}) line {first[3]}: {first[2]}" if first else "   no failure")
-    if died: print(f"   VM2 PROCESS DIED (panic) at form#{died[0]} ({died[1]}) line {died[2]}; forms after it not attempted")
+    if died:
+        print(f"   VM2 PROCESS DIED (panic) at form#{died[0]} ({died[1]}) line {died[2]}; forms after it not attempted")
     print("   errors:", dict(hist.most_common(6)))
     print("   failing heads:", dict(heads_fail.most_common(8)))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('binary')
+    parser.add_argument('files', type=Path, nargs='+')
+    parser.add_argument('--output-dir', type=Path, default=HERE, help='where to keep form spans and stderr')
+    args = parser.parse_args()
+    oracle = gnu()
+    for path in args.files:
+        spans = args.output_dir / (path.name + '.forms')
+        subprocess.run([oracle, '-Q', '--batch', '-l', HERE / 'split.el', path, spans], check=True)
+        forms = [json.loads(line) for line in spans.read_text().splitlines()]
+        with (args.output_dir / (path.name + '.stderr')).open('w') as errors:
+            with subprocess.Popen([args.binary, '--eval-stream'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=errors, text=True, bufsize=1) as process:
+                probe(path, forms, process)
+
+
+if __name__ == '__main__':
+    main()

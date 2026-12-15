@@ -8,11 +8,11 @@
 //! the window tree. T2 bodies run Lisp through `Step::Call`. Nothing here
 //! collects; every Value a body returns is rooted in a window, a slot, or a
 //! fresh allocation.
-use super::*;
+use super::{Fault, Leaf, Next, Step, Then, Value};
 
 defsubr! { name = "window-valid-p", gnu = "window.c:323", effect = Reads,
-fn window_valid_p(cx, object: Value) {
-    Ok(cx.windows().window_valid_p(object))
+fn window_valid_p(cx, object: Value) -> Value {
+    cx.windows().window_valid_p(object)
 }}
 
 defsubr! { name = "window-frame", gnu = "window.c:342", effect = Reads,
@@ -66,8 +66,9 @@ fn force_window_update(cx; optional object: Value) {
 }}
 
 defsubr! { name = "redraw-display", gnu = "dispnew.c:3252", effect = Global,
-fn redraw_display(cx) {
-    cx.windows().redraw_display()
+fn redraw_display(cx) -> Value {
+    cx.windows().redraw_display();
+    Value::NIL
 }}
 
 defsubr! { name = "window-mode-line-height", gnu = "window.c:1215", effect = Reads,
@@ -121,7 +122,7 @@ fn window_list_1(cx; optional window: Value, minibuf: Value, all_frames: Value) 
 }}
 
 defsubr! { name = "delete-other-windows-internal", gnu = "window.c:3467", effect = Global,
-fn delete_other_windows_internal(cx; optional window: Value, root: Value) -> Step {
+fn delete_other_windows_internal(cx; optional window: Value, root: Value) -> Next {
     let (window, root) = cx.windows().delete_other_windows_target(window, root)?;
     if window == root {
         return Ok(Step::Done(Value::NIL));
@@ -165,7 +166,7 @@ fn apply_window_subtree_expansion(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) 
 }
 
 defsubr! { name = "run-window-scroll-functions", gnu = "window.c:3852", effect = Global,
-fn run_window_scroll_functions(cx; optional window: Value) -> Step {
+fn run_window_scroll_functions(cx; optional window: Value) -> Next {
     // GNU passes the hook WINDOW as given, nil when omitted, not the
     // decoded window (window.c:3867).
     let (_, buffer, start) = cx.windows().scroll_functions_call(window)?;
@@ -197,13 +198,8 @@ fn run_window_scroll_functions(cx; optional window: Value) -> Step {
     let bindings = cx.list(&[binding]);
     let form = cx.list(&[let_, bindings, protected]);
     let eval = cx.intern("eval");
-    Ok(Step::Call { f: eval, args: vec![form, Value::TRUE], then: scrolled, saved: vec![] })
+    Ok(Step::Call { f: eval, args: vec![form, Value::TRUE], then: super::RETURN_NIL, saved: vec![] })
 }}
-
-/// Frun_window_scroll_functions returns nil whatever the hook returned.
-fn scrolled(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
-    Ok(Step::Done(Value::NIL))
-}
 
 defsubr! { name = "set-window-new-total", gnu = "window.c:4667", effect = Global,
 fn set_window_new_total(cx, window: Value, size: Value; optional add: Value) {
@@ -232,8 +228,8 @@ fn window_fringes(cx; optional window: Value) {
 }}
 
 defsubr! { name = "frame-live-p", gnu = "frame.c:326", effect = Reads,
-fn frame_live_p(cx, object: Value) {
-    Ok(cx.windows().frame_live_p(object))
+fn frame_live_p(cx, object: Value) -> Value {
+    cx.windows().frame_live_p(object)
 }}
 
 defsubr! { name = "frame-char-height", gnu = "frame.c:4345", effect = Reads,
@@ -305,7 +301,7 @@ fn set_window_next_buffers(cx, window: Value, next_buffers: Value) {
 // old one (record-window-buffer, window.el); set_window_buffer then runs
 // window-scroll-functions in the new buffer.
 defsubr! { name = "set-window-buffer", gnu = "window.c:4432", effect = Global,
-fn set_window_buffer(cx, window: Value, buffer_or_name: Value; optional keep_margins: Value) -> Step {
+fn set_window_buffer(cx, window: Value, buffer_or_name: Value; optional keep_margins: Value) -> Next {
     let (window, buffer, changed) = cx.windows().set_window_buffer_check(window, buffer_or_name)?;
     // A window strongly dedicated to its buffer keeps it; a weakly
     // dedicated one stops being dedicated.
@@ -329,9 +325,8 @@ fn set_window_buffer(cx, window: Value, buffer_or_name: Value; optional keep_mar
 fn show_buffer(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     cx.windows().set_window_buffer(saved[0], saved[1], saved[2])?;
     let run = cx.known_symbol(crate::Known::RunWindowScrollFunctions);
-    Ok(Step::Call { f: run, args: vec![saved[0]], then: shown, saved: vec![] })
+    Ok(Step::Call { f: run, args: vec![saved[0]], then: super::RETURN_NIL, saved: vec![] })
 }
-fn shown(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next { Ok(Step::Done(Value::NIL)) }
 
 defsubr! { name = "window-display-table", gnu = "window.c:2365", effect = Reads,
 fn window_display_table(cx; optional window: Value) {
@@ -378,7 +373,7 @@ fn make_frame_visible(cx; optional frame: Value) {
     if cx.windows().is_child_frame(frame)? {
         cx.windows().set_frame_visible(frame, true)?;
     } else {
-        cx.windows().set_top_frame_visibility(frame, true, false)?;
+        cx.windows().set_top_frame_visibility(frame, crate::frame::FrameVisibility::Visible)?;
     }
     Ok(frame)
 }}
@@ -392,7 +387,7 @@ fn make_frame_invisible(cx; optional frame: Value, force: Value) {
         if force == Value::NIL && !cx.windows().other_frames(frame, false)? {
             return Err(Fault::Error("Attempt to make invisible the sole visible or iconified frame".into()));
         }
-        cx.windows().set_top_frame_visibility(frame, false, false)?;
+        cx.windows().set_top_frame_visibility(frame, crate::frame::FrameVisibility::Hidden)?;
     }
     Ok(Value::NIL)
 }}
@@ -402,7 +397,7 @@ fn make_frame_invisible(cx; optional frame: Value, force: Value) {
 defsubr! { name = "iconify-frame", gnu = "frame.c:3591", effect = Global,
 fn iconify_frame(cx; optional frame: Value) {
     let frame = cx.windows().decode_live_frame(frame)?;
-    if !cx.windows().is_child_frame(frame)? { cx.windows().set_top_frame_visibility(frame, false, true)?; }
+    if !cx.windows().is_child_frame(frame)? { cx.windows().set_top_frame_visibility(frame, crate::frame::FrameVisibility::Iconified)?; }
     Ok(Value::NIL)
 }}
 
@@ -454,7 +449,7 @@ fn lower_frame(cx; optional frame: Value) {
 // Settle each window's start before Lisp next queries the display
 // (VM2-REDISPLAY1). A keyboard macro suppresses redisplay.
 defsubr! { name = "redisplay", gnu = "dispnew.c:7020", effect = Global,
-fn redisplay(cx; optional _force: Value) -> Step {
+fn redisplay(cx; optional _force: Value) -> Next {
     let macro_ = cx.intern("executing-kbd-macro");
     if cx.variable_value(macro_)?.is_some_and(|m| m != Value::NIL) { return Ok(Step::Done(Value::NIL)); }
     // Under `inhibit-redisplay' GNU's redisplay does nothing.
@@ -465,30 +460,31 @@ fn redisplay(cx; optional _force: Value) -> Step {
         let f = cx.intern("romacs--pre-redisplay");
         return Ok(Step::Call { f, args: vec![windows], then: redisplay_hooks_ran, saved: vec![] });
     }
-    redisplay_settled(cx, Value::NIL, &[])
+    redisplay_settled(cx)
 }}
-fn redisplay_hooks_ran(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
+fn redisplay_hooks_ran(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
     cx.pre_redisplay_ran();
-    redisplay_settled(cx, value, saved)
+    redisplay_settled(cx)
 }
-fn redisplay_settled(cx: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
+fn redisplay_settled(cx: &mut Leaf<'_>) -> Next {
     let windows = cx.redisplay_windows()?;
     redisplay_scroll_next(cx, Value::NIL, &windows)
 }
-fn redisplay_scroll_next(cx: &mut Leaf<'_>, _: Value, mut remaining: &[Value]) -> Next {
-    while let Some((&window, rest)) = remaining.split_first() {
-        if cx.redisplay_window_ready(window) {
-            let forced = cx.take_forced_start(window)?;
-            if forced && cx.has_scroll_hook(window)? {
-                let f = cx.intern("romacs--redisplay-scroll-functions");
-                return Ok(Step::Call { f, args: vec![window], then: redisplay_forced, saved: remaining.to_vec() });
-            }
-            if cx.redisplay_point_visibility_now(window, forced)? {
-                let f = cx.intern("romacs--redisplay-scroll-functions");
-                return Ok(Step::Call { f, args: vec![window], then: redisplay_scroll_next, saved: rest.to_vec() });
-            }
-        }
-        remaining = rest;
+fn redisplay_scroll_next(cx: &mut Leaf<'_>, _: Value, windows: &[Value]) -> Next {
+    for (index, &window) in windows.iter().enumerate() {
+        if !cx.redisplay_window_ready(window) { continue; }
+        let forced = cx.take_forced_start(window)?;
+        // Forced hooks run before point correction, so retain the current
+        // window in the traced continuation. A normal scroll is settled.
+        let (then, saved): (Then, _) = if forced && cx.has_scroll_hook(window)? {
+            (redisplay_forced, &windows[index..])
+        } else if cx.redisplay_point_visibility_now(window, forced)? {
+            (redisplay_scroll_next, &windows[index + 1..])
+        } else {
+            continue;
+        };
+        let f = cx.intern("romacs--redisplay-scroll-functions");
+        return Ok(Step::Call { f, args: cx.step_vec(&[window]), then, saved: cx.step_vec(saved) });
     }
     Ok(Step::Done(Value::TRUE))
 }
@@ -518,7 +514,7 @@ fn window_pixel_top(cx; optional window: Value) {
 defsubr! { name = "window-text-pixel-size", gnu = "xdisp.c:12078", effect = Reads,
 #[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
 fn window_text_pixel_size(cx; optional window: Value, from: Value, to: Value, x_limit: Value, y_limit: Value, mode_lines: Value, ignore_line_at_end: Value) {
-    cx.quittable(|cx| cx.window_text_pixel_size(window, crate::prim::TextSizeArgs { from, to, x_limit, y_limit, mode_lines, ignore_line_at_end }))
+    cx.quittable(|cx| cx.window_text_pixel_size(window, &crate::prim::TextSizeArgs { from, to, x_limit, y_limit, mode_lines, ignore_line_at_end }))
 }}
 
 defsubr! { name = "buffer-text-pixel-size", gnu = "xdisp.c:12158", effect = Reads,
@@ -582,17 +578,17 @@ fn frame_internal_border_width(cx; optional frame: Value) {
 // line past `long-line-threshold'; Romacs's redisplay has no long-line
 // optimizations, so none is ever in effect (ledger/divergences VM2-LONGLINE1).
 defsubr! { name = "long-line-optimizations-p", gnu = "xdisp.c:20409", effect = Reads,
-fn long_line_optimizations_p(_cx) {
-    Ok(Value::NIL)
+fn long_line_optimizations_p(_cx) -> Value {
+    Value::NIL
 }}
 
 // window.c Fselect_window; record_buffer (buffer.c:2218) runs
 // buffer-list-update-hook unless the buffer inhibits its hooks.
 defsubr! { name = "select-window", gnu = "window.c:604", effect = Global,
-fn select_window(cx, window: Value; optional norecord: Value) -> Step {
+fn select_window(cx, window: Value; optional norecord: Value) -> Next {
     select(cx, window, norecord != Value::NIL, None)
 }}
-/// Fselect_window of WINDOW, answering VALUE, or else the window selected.
+/// `Fselect_window` of WINDOW, answering VALUE, or else the window selected.
 pub(super) fn select(cx: &mut Leaf<'_>, window: Value, norecord: bool, value: Option<Value>) -> Next {
     let (window, buffer) = cx.windows().select_window(window, norecord)?;
     let value = value.unwrap_or(window);
@@ -600,9 +596,8 @@ pub(super) fn select(cx: &mut Leaf<'_>, window: Value, norecord: bool, value: Op
         return Ok(Step::Done(value));
     }
     let hook = cx.intern("buffer-list-update-hook");
-    Ok(Step::Call { f: cx.intern("run-hooks"), args: vec![hook], then: selected, saved: vec![value] })
+    Ok(Step::Call { f: cx.intern("run-hooks"), args: vec![hook], then: super::RETURN_SAVED, saved: vec![value] })
 }
-fn selected(_: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next { Ok(Step::Done(saved[0])) }
 
 defsubr! { name = "window-end", gnu = "window.c:1782", effect = Reads,
 fn window_end(cx; optional window: Value, update: Value) {
@@ -618,7 +613,8 @@ defsubr! { name = "redraw-frame", gnu = "dispnew.c:3243", effect = Global,
 fn redraw_frame(cx; optional frame: Value) {
     // Validate the frame before scheduling the redraw.
     cx.windows().check_live_frame(frame)?;
-    cx.windows().redraw_display()
+    cx.windows().redraw_display();
+    Ok(Value::NIL)
 }}
 
 defsubr! { name = "set-window-fringes", gnu = "window.c:8605", effect = Global,

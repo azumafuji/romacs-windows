@@ -1,5 +1,5 @@
 //! Language remapping, grammar discovery, loading and the session cache.
-use super::{Fault, Leaf, Out, R, Value, fixnum, native, ts};
+use super::{Fault, Leaf, Out, R, Value, native, ts};
 
 type Grammar = (native::Language, Option<String>);
 
@@ -8,7 +8,7 @@ type Grammar = (native::Language, Option<String>);
 static LANGUAGES: std::sync::Mutex<Vec<(String, Grammar)>> = std::sync::Mutex::new(Vec::new());
 
 impl Leaf<'_> {
-    /// resolve_language_symbol: LANGUAGE through `treesit-language-remap-alist'.
+    /// `resolve_language_symbol`: LANGUAGE through `treesit-language-remap-alist`.
     pub(super) fn ts_remap(&mut self, language: Value) -> R<Value> {
         let alist = self.variable_or_nil("treesit-language-remap-alist")?;
         Ok(self.ts_assq(language, alist)?.and_then(|e| self.pair(e)).map_or(language, |(_, to)| to))
@@ -109,7 +109,7 @@ impl Leaf<'_> {
         Ok((lang, file))
     }
 
-    /// Fexpand_file_name of NAME (bytes) under DIR, as host bytes.
+    /// `Fexpand_file_name` of NAME (bytes) under DIR, as host bytes.
     fn ts_expand(&mut self, name: &[u8], dir: Value) -> R<Vec<u8>> {
         let name = self.make_string(name.to_vec(), false);
         let expanded = self.vm.expand_file_name_legacy(name, dir).map_err(Fault::Error)?;
@@ -138,22 +138,22 @@ impl Leaf<'_> {
     pub(crate) fn ts_language_abi_version(&mut self, language: Value) -> Out {
         self.check_symbol(language)?;
         Ok(match self.ts_load(language)? {
-            Ok((lang, _)) => fixnum(i64::from(lang.abi_version())),
+            Ok((lang, _)) => Value::expect_fixnum(lang.abi_version()),
             Err(_) => Value::NIL,
         })
     }
     /// The grammars linked into the executable (VM2-TREESIT-BUNDLED), each
     /// (:name LANGUAGE :url URL :commit COMMIT :abi VERSION), LANGUAGE a symbol.
-    pub(crate) fn ts_bundled_grammars(&mut self) -> Out {
+    pub(crate) fn ts_bundled_grammars(&mut self) -> Value {
         let keys = [self.intern(":name"), self.intern(":url"), self.intern(":commit"), self.intern(":abi")];
         let mut out = Vec::new();
         for grammar in ts::bundled_grammars() {
             let abi = native::Language::from_function(grammar.language).abi_version();
             let plist = [keys[0], self.intern(grammar.name), keys[1], self.string(grammar.url),
-                         keys[2], self.string(grammar.commit), keys[3], fixnum(i64::from(abi))];
+                         keys[2], self.string(grammar.commit), keys[3], Value::expect_fixnum(abi)];
             out.push(self.list(&plist));
         }
-        Ok(self.list(&out))
+        self.list(&out)
     }
     pub(crate) fn ts_grammar_location(&mut self, language: Value) -> Out {
         self.check_symbol(language)?;

@@ -1,23 +1,24 @@
-//! Forward `scan-lists' and `scan-sexps' over texts long enough that the
+//! Forward `scan-lists` and `scan-sexps` over texts long enough that the
 //! syntax index folds them (crates/romacs-vm/src/syntax_index.rs), against
 //! pinned GNU: the reviewers' probes for counts, depths and floors with a
 //! leaf cut (every 1,024 characters of a fresh text) at the position each
-//! is about, stops for `internal--syntax-propertize' below and at the
-//! frontier, a table held in a `syntax-table' property, and counts over
+//! is about, stops for `internal--syntax-propertize` below and at the
+//! frontier, a table held in a `syntax-table` property, and counts over
 //! many long lists, before and after edits. Each case also asserts, from
-//! `romacs-syntax-summaries-stats', that the index folded: a missing fast
+//! `romacs-syntax-summaries-stats`, that the index folded: a missing fast
 //! path fails on the counts, never on time.
 use romacs_vm::Vm;
+include!("support/eval.rs");
 #[path = "support/own_test.rs"]
 mod own_test;
 
-/// `fill-to' inserts PIECE (one character) until point is POS; `try' gives
-/// a scan's value or its error; `measured' F's value, recording in
-/// `romacs--folded' what that call alone did to the buffer's index, as
+/// `fill-to` inserts PIECE (one character) until point is POS; `try` gives
+/// a scan's value or its error; `measured` F's value, recording in
+/// `romacs--folded` what that call alone did to the buffer's index, as
 /// (EXCURSION-FOLDS EXACT-FOLDS REUSED-CHARACTERS LEAF-SCANS), all 0 in
-/// GNU; `twice' a scan's value cold, then warm and measured; `table' a new
-/// syntax table, `under' F's value under a table.
-const PRELUDE: &str = r#"(progn
+/// GNU; `twice` a scan's value cold, then warm and measured; `table` a new
+/// syntax table, `under` F's value under a table.
+const PRELUDE: &str = r"(progn
  (defalias 'fill-to (lambda (pos piece) (while (< (point) pos) (insert piece))))
  (defalias 'try (lambda (f) (condition-case e (funcall f) (scan-error (cons 'error e)))))
  (defalias 'counts (lambda () (if (fboundp 'romacs-syntax-summaries-stats)
@@ -33,9 +34,9 @@ const PRELUDE: &str = r#"(progn
  (defalias 'table (lambda (&optional parent) (let ((st (make-char-table 'syntax-table))) (set-char-table-parent st (or parent (standard-syntax-table))) st)))
  (defalias 'under (lambda (table f) (let ((old (syntax-table))) (set-syntax-table table) (unwind-protect (funcall f) (set-syntax-table old)))))
  (setq romacs--folded (list 0 0 0 0))
- (with-temp-buffer EXPR))"#;
+ (with-temp-buffer EXPR))";
 
-/// A case: its name, the body of a `with-temp-buffer', and what its
+/// A case: its name, the body of a `with-temp-buffer`, and what its
 /// measured call must do in Romacs: the least number of spans of each kind
 /// (excursion, exact) it folds, the least number of characters it folds on
 /// summaries made before it. How many leaves it records is not bounded: a
@@ -152,14 +153,14 @@ fn gnu(source: &str) -> String {
 fn romacs(source: &str) -> (Result<String, String>, String) {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    let value = vm.eval_source(source).and_then(romacs_vm::Local::display).map_err(|e| format!("{e:?}"));
-    let folded = vm.eval_source("romacs--folded").and_then(romacs_vm::Local::display).unwrap();
+    let value = eval_display(&mut vm, source).map_err(|e| format!("{e:?}"));
+    let folded = eval_display(&mut vm, "romacs--folded").unwrap();
     (value, folded)
 }
 
 #[test]
 fn forward_list_scans_match_pinned_gnu_and_fold() {
-    if !own_process("forward_list_scans_match_pinned_gnu_and_fold") {
+    if !own_test::alone(module_path!(), "forward_list_scans_match_pinned_gnu_and_fold") {
         return;
     }
     let mut failures = Vec::new();
@@ -178,36 +179,20 @@ fn forward_list_scans_match_pinned_gnu_and_fold() {
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
-/// Whether this process is the one TEST's body runs in. Each test reads
-/// the counts of a buffer's index, which any char-table write in the
-/// process moves, so its body runs in a child that runs it alone: in the
-/// parent this runs the child, asserts that it passed, and answers false.
-fn own_process(test: &str) -> bool {
-    const CHILD: &str = "ROMACS_SYNTAX_LISTS_CHILD";
-    if std::env::var(CHILD).is_ok_and(|child| child == test) {
-        return true;
-    }
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &own_test::name(module_path!(), test), "--nocapture"])
-        .env(CHILD, test).status().unwrap();
-    assert!(status.success(), "{test} in its own process: {status}");
-    false
-}
-
 /// What EXPRESSION, run in a fresh Romacs, shows: a list whose last
 /// element is a buffer size and whose others are counter deltas, none of
-/// which may have a context lose its summaries (`own_process').
+/// which may have a context lose its summaries (char-table writes in the process invalidate them).
 fn shown(expression: &str) -> String {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
-    let shown = vm.eval_source(expression).and_then(romacs_vm::Local::display).unwrap_or_else(|e| panic!("{expression}: {e:?}"));
+    let shown = eval_display(&mut vm, expression).unwrap_or_else(|e| panic!("{expression}: {e:?}"));
     assert!(deltas(&shown).iter().all(|delta| delta[6] == 0), "a context lost its summaries: {shown}");
     shown
 }
 
-/// `stat' gives a count of the buffer's index, `delta' what F's call did to
-/// each of `counters', as a list.
-const COUNTERS: &str = r#"(progn
+/// `stat` gives a count of the buffer's index, `delta` what F's call did to
+/// each of `counters`, as a list.
+const COUNTERS: &str = r"(progn
  (defalias 'table (lambda () (let ((st (make-char-table 'syntax-table))) (set-char-table-parent st (standard-syntax-table)) st)))
  (defalias 'under (lambda (table f) (let ((old (syntax-table))) (set-syntax-table table) (unwind-protect (funcall f) (set-syntax-table old)))))
  (defalias 'stat (lambda (key &optional sub) (let ((v (plist-get (romacs-syntax-summaries-stats) key))) (or (if sub (cdr (assq sub v)) v) 0))))
@@ -217,13 +202,13 @@ const COUNTERS: &str = r#"(progn
    (let ((after (counters)) (r nil))
      (while after (setq r (cons (- (car after) (car before)) r) after (cdr after) before (cdr before)))
      (nreverse r)))))
- EXPR)"#;
+ EXPR)";
 
 /// Counter deltas as numbers: served, excursion folds, exact folds,
 /// characters skipped, of those on summaries made before the call, leaves
 /// summarized, contexts invalidated.
 fn deltas(shown: &str) -> Vec<Vec<i64>> {
-    shown.split(")").filter_map(|group| {
+    shown.split(')').filter_map(|group| {
         let numbers: Vec<i64> = group.trim_matches(['(', ' ']).split(' ').filter_map(|n| n.parse().ok()).collect();
         (numbers.len() == 7).then_some(numbers)
     }).collect()
@@ -239,7 +224,7 @@ fn size(shown: &str) -> i64 {
 /// it, nothing read again for a summary.
 #[test]
 fn a_warm_unbounded_scan_stays_served() {
-    if !own_process("a_warm_unbounded_scan_stays_served") {
+    if !own_test::alone(module_path!(), "a_warm_unbounded_scan_stays_served") {
         return;
     }
     let expression = COUNTERS.replace("EXPR", r#"(with-temp-buffer
@@ -253,13 +238,13 @@ fn a_warm_unbounded_scan_stays_served() {
             "served, excursion and exact folds, skipped, reused, leaves summarized: {warm:?} of {size} characters");
 }
 
-/// cc-mode's statement-block scan, `(scan-lists BRACE 1 0)' over about
+/// cc-mode's statement-block scan, `(scan-lists BRACE 1 0)` over about
 /// 800,000 characters, by turns under two tables: warm, each folds nearly
 /// all of it on kept summaries and summarizes nothing, the other table's
 /// summaries kept.
 #[test]
 fn a_block_scan_under_two_tables_is_served_warm() {
-    if !own_process("a_block_scan_under_two_tables_is_served_warm") {
+    if !own_test::alone(module_path!(), "a_block_scan_under_two_tables_is_served_warm") {
         return;
     }
     let expression = COUNTERS.replace("EXPR", &format!(r#"(with-temp-buffer {C_BLOCK}
@@ -287,7 +272,7 @@ fn a_block_scan_under_two_tables_is_served_warm() {
 /// An 800,000-character C block, the statement-block scan's text.
 const C_BLOCK: &str = r#"(insert "int f() {\n") (dotimes (i 24000) (insert (format "  if (a_%d) { b(\"x\"); } /* c */\n" i))) (insert "}\n")"#;
 
-/// After `()' is typed at the top, the warm scans of the whole text read
+/// After `()` is typed at the top, the warm scans of the whole text read
 /// again only the edited leaf and the leaves beside it, and fold the rest
 /// on a few composed nodes, not leaf by leaf: the block scan of one
 /// 800,000-character function, and a scan with a count past the end over
@@ -296,7 +281,7 @@ const C_BLOCK: &str = r#"(insert "int f() {\n") (dotimes (i 24000) (insert (form
 /// between two (keys-cts' no-match scans over xdisp.c).
 #[test]
 fn an_edit_at_the_top_rebuilds_only_its_path() {
-    if !own_process("an_edit_at_the_top_rebuilds_only_its_path") {
+    if !own_test::alone(module_path!(), "an_edit_at_the_top_rebuilds_only_its_path") {
         return;
     }
     let functions = r#"(dotimes (i 600) (insert (format "static int f%d (int a)\n{\n" i))
