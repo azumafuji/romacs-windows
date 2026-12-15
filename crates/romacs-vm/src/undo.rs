@@ -34,6 +34,13 @@ pub(crate) struct UndoLimits {
     offers: bool,
 }
 
+impl UndoLimits {
+    /// Size to offer to `undo-outer-limit-function` for the first record.
+    fn offer(self, size: i64) -> Option<i64> {
+        (self.offers && self.outer.is_some_and(|outer| outer < size)).then_some(size)
+    }
+}
+
 /// A collection's reading of those limits, taken once before it marks: what
 /// every buffer sees, and the variables' symbols, whose local values a buffer
 /// keeps in its own store.
@@ -55,13 +62,6 @@ enum UndoCut {
     Offer,
 }
 
-impl UndoCut {
-    /// Cut at BOUNDARY, `truncate_undo_list`'s `last_boundary`.
-    fn at(boundary: Option<usize>) -> Self {
-        boundary.map_or(Self::Clear, Self::After)
-    }
-}
-
 /// A change to an undo list a mark decided on, for after its last key poll.
 #[derive(Debug, PartialEq)]
 pub(crate) enum UndoEdit {
@@ -78,52 +78,63 @@ pub(crate) enum UndoEdit {
     Offer,
 }
 
-/// `truncate_undo_list`'s walk down a list: what it has passed, and its size.
+/// `truncate_undo_list` reads only private conses and strings, even outside
+/// a mark. A collection must never read an image page.
 struct UndoScan<'a, 'k> {
     vm: &'a Vm,
-    size: i64,
-    prev: Option<usize>,
     next: Value,
-    /// How many more conses: a circular list comes to an end.
-    fuel: usize,
-    /// A mark's look for a key press, at every `UNDO_KEY_POLL` conses this
-    /// scan has passed, so that a short list costs no look; and whether it
-    /// found one, which ends the scan with nothing decided.
-    key: Option<&'k mut dyn FnMut() -> bool>,
+    size: i64,
     passed: usize,
-    stopped: bool,
+    key: Option<&'k mut dyn FnMut() -> bool>,
 }
 
 impl<'a, 'k> UndoScan<'a, 'k> {
     fn new(vm: &'a Vm, list: Value, key: Option<&'k mut dyn FnMut() -> bool>) -> Self {
-        Self { vm, size: 0, prev: None, next: list, fuel: vm.conses.len(), key, passed: 0, stopped: false }
+        Self { vm, next: list, size: 0, passed: 0, key }
     }
-    /// The entry at NEXT, while there is a cons there to look at.
-    fn entry(&self) -> Option<Value> {
-        self.vm.plain_cons(self.next).filter(|_| self.fuel > 0).map(|(_, car, _)| car)
+
+    /// The entry and its link. Even an image cons counts, without reading it.
+    fn entry_bytes(&self, entry: Value) -> i64 {
+        if !entry.tag_is(3) { return CONS_BYTES; }
+        let Some((car, _)) = self.vm.private_cons(entry) else { return 2 * CONS_BYTES };
+        let text = if Vm::image_value(car) { None } else { self.vm.str_view(car) };
+        2 * CONS_BYTES + text.map_or(0, |text| STRING_BYTES - 1 + i64::try_from(text.chars).unwrap_or(0))
     }
-    /// Count the entry at NEXT and move past it.
-    fn pass(&mut self) {
-        let (i, car, cdr) = self.vm.plain_cons(self.next).expect("a cons, as `entry` found");
-        self.size += self.vm.undo_entry_bytes(car);
-        self.prev = Some(i);
-        self.next = cdr;
-        self.fuel -= 1;
-        self.passed += 1;
-        if self.passed.is_multiple_of(UNDO_KEY_POLL) && self.key.as_mut().is_some_and(|key| key()) {
-            (self.stopped, self.fuel) = (true, 0);
+
+    /// Count one record, including its leading boundary if any. Return the
+    /// cons just before the next boundary, or none if the list ended first.
+    fn record(&mut self) -> std::result::Result<Option<usize>, KeyPressed> {
+        let mut last = None;
+        // A circular list can pass at most as many conses as the heap holds.
+        while self.passed < self.vm.conses.len() && let Some((entry, next)) = self.vm.private_cons(self.next) {
+            if entry == Value::NIL && last.is_some() { return Ok(last); }
+            self.size += self.entry_bytes(entry);
+            last = Some(self.next.payload());
+            self.next = next;
+            self.passed += 1;
+            if self.passed.is_multiple_of(UNDO_KEY_POLL) && self.key.as_mut().is_some_and(|key| key()) {
+                return Err(KeyPressed);
+            }
         }
+        Ok(None)
     }
-    /// Past a leading boundary and the first record.
-    fn first_record(mut self) -> Self {
-        if self.entry() == Some(Value::NIL) { self.pass(); }
-        while self.entry().is_some_and(|entry| entry != Value::NIL) { self.pass(); }
-        self
-    }
-    /// The list ended in something other than nil. An image cons is an end,
-    /// not this: a collection reads no image page.
-    fn dotted(&self) -> bool {
-        self.next != Value::NIL && self.next.tag() != 3
+
+    /// Keep the first record whatever its size, unless it is offered to Lisp.
+    fn cut(mut self, limits: UndoLimits) -> std::result::Result<UndoCut, KeyPressed> {
+        let mut boundary = self.record()?;
+        if limits.offer(self.size).is_some() { return Ok(UndoCut::Offer); }
+        let mut cut = boundary.map_or(UndoCut::Clear, UndoCut::After);
+        while let Some(last) = boundary {
+            // Past the strong limit cut before this record, past the lower
+            // limit cut after it.
+            if self.size > limits.strong { return Ok(cut); }
+            cut = UndoCut::After(last);
+            if self.size > limits.limit { return Ok(cut); }
+            boundary = self.record()?;
+        }
+        // An improper tail cuts at the last boundary. An image cons or a
+        // circle ends the scan without a cut.
+        Ok(if self.next != Value::NIL && !self.next.tag_is(3) { cut } else { UndoCut::Keep })
     }
 }
 
@@ -144,51 +155,10 @@ struct KeyPressed;
 const UNDO_KEY_POLL: usize = 4096;
 
 impl Vm {
-    /// V's index and halves if it is a cons of the table: what an undo list's
-    /// walk reads, a collection's among them, which reads no image page.
-    fn plain_cons(&self, v: Value) -> Option<(usize, Value, Value)> {
-        if Self::image_value(v) { return None; }
-        let i = v.index_if(3)?;
-        let (car, cdr) = self.conses[i];
-        Some((i, car, cdr))
-    }
-
-    /// What ENTRY and its link count for, as undo.c adds them up.
-    fn undo_entry_bytes(&self, entry: Value) -> i64 {
-        let Some((_, car, _)) = self.plain_cons(entry) else {
-            return CONS_BYTES + if entry.tag() == 3 { CONS_BYTES } else { 0 };
-        };
-        let text = if Self::image_value(car) { None } else { self.str_view(car) };
-        2 * CONS_BYTES + text.map_or(0, |text| STRING_BYTES - 1 + i64::try_from(text.chars).unwrap_or(0))
-    }
-
-    /// `truncate_undo_list`'s decision on LIST under LIMITS; none when KEY, a
-    /// mark's look for a key press, ended the scan.
-    fn undo_cut(&self, list: Value, limits: UndoLimits, key: Option<&mut dyn FnMut() -> bool>) -> Option<UndoCut> {
-        let mut scan = UndoScan::new(self, list, key).first_record();
-        if scan.stopped { return None; }
-        if limits.offers && limits.outer.is_some_and(|outer| outer < scan.size) {
-            return Some(UndoCut::Offer);
-        }
-        let mut boundary = scan.entry().and(scan.prev);
-        while let Some(entry) = scan.entry() {
-            // Past the higher limit the cut comes before this record; past
-            // the lower one, after it.
-            if entry == Value::NIL {
-                if scan.size > limits.strong { return Some(UndoCut::at(boundary)); }
-                boundary = scan.prev;
-                if scan.size > limits.limit { return Some(UndoCut::at(boundary)); }
-            }
-            scan.pass();
-        }
-        if scan.stopped { return None; }
-        Some(if scan.dotted() { UndoCut::at(boundary) } else { UndoCut::Keep })
-    }
-
     /// Whether ENTRY is (MARKER . ADJUSTMENT) with a marker the mark has not
     /// reached (`compact_undo_list`).
     fn undo_entry_dead(&self, entry: Value) -> bool {
-        let Some((_, marker, _)) = self.plain_cons(entry) else { return false };
+        let Some((marker, _)) = self.private_cons(entry) else { return false };
         let Some(i) = marker.index_if(0).filter(|_| !Self::image_value(marker)).and_then(|i| i.checked_sub(1)) else { return false };
         matches!(self.objects[i], Object::Marker(_)) && !self.objects.marked(i)
     }
@@ -229,7 +199,7 @@ impl Vm {
             return Ok(None);
         }
         if !changed { return Ok(Some((buffer, list))); }
-        let cut = self.undo_cut(list, self.undo_limits_of(view, buffer), Some(key)).ok_or(KeyPressed)?;
+        let cut = UndoScan::new(self, list, Some(key)).cut(self.undo_limits_of(view, buffer))?;
         edits.push(if matches!(cut, UndoCut::Offer) { UndoEdit::Offer } else { UndoEdit::Compacted(buffer) });
         match cut {
             UndoCut::Keep | UndoCut::Offer => {}
@@ -258,7 +228,8 @@ impl Vm {
         let mut dropped = HashSet::default();
         for step in 0..self.conses.len() {
             if step % UNDO_KEY_POLL == UNDO_KEY_POLL - 1 && key() { return false; }
-            let Some((i, car, cdr)) = self.plain_cons(tail) else { break };
+            let Some((car, cdr)) = self.private_cons(tail) else { break };
+            let i = tail.payload();
             let next = if cuts.contains(&i) { Value::NIL } else { cdr };
             if self.undo_entry_dead(car) {
                 if !dropped.insert(i) { break; }
@@ -378,7 +349,7 @@ impl Vm {
         let mut excluded = HashSet::default();
         let mut rest = asked;
         for _ in 0..self.conses.len() {
-            let Some((_, buffer, next)) = self.plain_cons(rest) else { break };
+            let Some((buffer, next)) = self.private_cons(rest) else { break };
             excluded.insert(buffer.0);
             rest = next;
         }
@@ -402,8 +373,8 @@ impl Vm {
         let list = self.objects.own_undo_list(index);
         if state.compact == state.modiff || indirect || list == Value::TRUE { return Ok(None); }
         let limits = self.undo_limits_in(buffer)?;
-        let size = UndoScan::new(self, list, None).first_record().size;
-        Ok((limits.offers && limits.outer.is_some_and(|outer| outer < size)).then_some(size))
+        let mut scan = UndoScan::new(self, list, None);
+        Ok(scan.record().ok().and(limits.offer(scan.size)))
     }
 
     /// The rest of `truncate_undo_list` and `compact_buffer` once the function
@@ -414,10 +385,10 @@ impl Vm {
         let list = self.undo_list_of(index);
         if answer == Value::NIL && list != Value::TRUE {
             let limits = UndoLimits { offers: false, ..self.undo_limits_in(buffer)? };
-            match self.undo_cut(list, limits, None) {
-                Some(UndoCut::After(i)) => self.conses.set_cdr(i, Value::NIL),
-                Some(UndoCut::Clear) => self.objects.set_undo_list_of(index, Value::NIL),
-                Some(UndoCut::Keep | UndoCut::Offer) | None => {}
+            match UndoScan::new(self, list, None).cut(limits) {
+                Ok(UndoCut::After(i)) => self.conses.set_cdr(i, Value::NIL),
+                Ok(UndoCut::Clear) => self.objects.set_undo_list_of(index, Value::NIL),
+                Ok(UndoCut::Keep | UndoCut::Offer) | Err(KeyPressed) => {}
             }
         }
         self.note_undo_compacted(buffer);
@@ -583,6 +554,44 @@ impl Vm {
 mod tests {
     use super::*;
 
+    #[test]
+    fn cuts_compare_character_counts_at_record_boundaries() -> Result<()> {
+        let mut vm = Vm::new();
+        let list = vm.eval_source_raw(r#"(list '("λ" . 1) nil '(1 . 2) nil '(3 . 4))"#)?;
+        let (_, tail) = vm.cons_pair(list)?;
+        let (_, second) = vm.cons_pair(tail)?;
+        let cut = |limit, strong, outer| {
+            UndoScan::new(&vm, list, None).cut(UndoLimits { limit, strong, outer: Some(outer), offers: true })
+        };
+        // The first record costs 32 + 31 + 1, the next boundary and pair add 48.
+        assert!(matches!(cut(1, 2, 63), Ok(UndoCut::Offer)));
+        assert!(matches!(cut(112, 112, 64), Ok(UndoCut::Keep)));
+        assert!(matches!(cut(111, 112, 64), Ok(UndoCut::After(i)) if i == second.payload()));
+        assert!(matches!(cut(110, 111, 64), Ok(UndoCut::After(i)) if i == list.payload()));
+        Ok(())
+    }
+
+    #[test]
+    fn frozen_entries_count_as_pairs_and_a_frozen_tail_ends_the_scan() -> Result<()> {
+        let mut vm = Vm::new();
+        let list = vm.eval_source_raw(r#"(cons (cons (freeze "abc") 1) (cons (freeze '("abc" . 1)) (freeze '(nil 2))))"#)?;
+        let limits = UndoLimits { limit: 1, strong: 2, outer: Some(64), offers: true };
+        assert!(matches!(UndoScan::new(&vm, list, None).cut(limits), Ok(UndoCut::Keep)));
+        assert!(matches!(UndoScan::new(&vm, list, None).cut(UndoLimits { outer: Some(63), ..limits }), Ok(UndoCut::Offer)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_boundary_does_not_restart_the_key_poll_interval() {
+        let mut vm = Vm::new();
+        let mut list = Value::NIL;
+        for _ in 1..UNDO_KEY_POLL { list = vm.alloc_cons(Value::NIL, list); }
+        let limits = UndoLimits { limit: i64::MAX, strong: i64::MAX, outer: None, offers: false };
+        assert!(matches!(UndoScan::new(&vm, list, Some(&mut || true)).cut(limits), Ok(UndoCut::Keep)));
+        let list = vm.alloc_cons(Value::NIL, list);
+        assert!(matches!(UndoScan::new(&vm, list, Some(&mut || true)).cut(limits), Err(KeyPressed)));
+    }
+
     /// A truncation scan looks for a key press as it goes, every
     /// `UNDO_KEY_POLL` conses, and one that arrives ends it with nothing
     /// decided: a first record of any length does not hold a key up.
@@ -596,15 +605,15 @@ mod tests {
         }
         let limits = UndoLimits { limit: i64::MAX, strong: i64::MAX, outer: None, offers: false };
         let mut looks = 0;
-        assert!(matches!(vm.undo_cut(list, limits, Some(&mut || { looks += 1; false })), Some(UndoCut::Keep)));
+        assert!(matches!(UndoScan::new(&vm, list, Some(&mut || { looks += 1; false })).cut(limits), Ok(UndoCut::Keep)));
         assert_eq!(looks, 3, "one look for each poll's length of the record");
         let short = vm.alloc_cons(Value::NIL, Value::NIL);
         let mut looks = 0;
-        assert!(vm.undo_cut(short, limits, Some(&mut || { looks += 1; false })).is_some());
+        assert!(UndoScan::new(&vm, short, Some(&mut || { looks += 1; false })).cut(limits).is_ok());
         assert_eq!(looks, 0, "and none for a list shorter than that, whatever the heap's size");
         let mut looks = 0;
-        assert!(vm.undo_cut(list, limits, Some(&mut || { looks += 1; looks == 2 })).is_none(), "ended by the second look");
+        assert!(UndoScan::new(&vm, list, Some(&mut || { looks += 1; looks == 2 })).cut(limits).is_err(), "ended by the second look");
         assert_eq!(looks, 2);
-        assert!(matches!(vm.undo_cut(list, limits, None), Some(UndoCut::Keep)), "and with no key to look for it runs to its end");
+        assert!(matches!(UndoScan::new(&vm, list, None).cut(limits), Ok(UndoCut::Keep)), "and with no key to look for it runs to its end");
     }
 }
