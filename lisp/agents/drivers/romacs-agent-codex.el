@@ -87,7 +87,9 @@ with, goes with every later one."
                                         (equal (gethash "id" out) (gethash "id" input)) out)))
                                records)))
          (result (and answer (gethash "result" answer)))
-         (turn (and (hash-table-p result) (gethash "id" (gethash "turn" result)))))
+         (turn (and (hash-table-p result)
+                    (when-let* ((started (gethash "turn" result)))
+                      (gethash "id" started)))))
     (unless turn
       (user-error (if (equal method "turn/steer")
                       "That message steered a turn: roll back to the turn's own prompt"
@@ -170,6 +172,11 @@ summarized in detail."
       (when effort (puthash "reasoning_effort" effort settings))
       (puthash "collaborationMode" (romacs-mcp--object "mode" mode "settings" settings) params))
     (romacs-agent-driver-rpc-request "turn/start" number params)))
+
+(defun romacs-agent--codex-compact (record)
+  "Compact the thread, keeping RECORD's turn/start id for replies and replay."
+  (romacs-mcp--object "id" (gethash "id" record) "method" "thread/compact/start"
+                      "params" (romacs-mcp--object "threadId" (gethash "threadId" (gethash "params" record)))))
 
 (defun romacs-agent--codex-input (session text id)
   "The message of TEXT: steering the turn running, else a new turn."
@@ -395,7 +402,7 @@ thread: its rollout, wherever its day put it."
   :models-probe #'romacs-agent--codex-models-probe
   :argv #'romacs-agent--codex-argv
   :next #'romacs-agent--codex-next
-  :input #'romacs-agent--codex-input
+  :input #'romacs-agent--codex-input :compact-input #'romacs-agent--codex-compact
   ;; A message steers the turn once Codex has named it, else waits for its end.
   :steerable (lambda (session) (plist-get (romacs-agent-driver-state session) :turn))
   :interrupt #'romacs-agent--codex-interrupt

@@ -310,9 +310,10 @@ A failed RESULT or ERROR leaves the turn and its prompt title alone."
 
 (defun romacs-agent--codex-turn-ack (state params)
   "Accept a turn ID from a reply or notification in PARAMS unless STATE saw it end."
-  (let ((turn (gethash "id" (gethash "turn" params))))
-    (unless (member turn (plist-get state :ended))
-      (list (list :type 'handshake :state (list :turn turn))))))
+  (when-let* ((turn (gethash "turn" params))
+              (id (gethash "id" turn)))
+    (unless (member id (plist-get state :ended))
+      (list (list :type 'handshake :state (list :turn id))))))
 
 (defun romacs-agent--codex-turn-completed-events (state reply params)
   "Decode completed turn PARAMS with driver STATE and last REPLY."

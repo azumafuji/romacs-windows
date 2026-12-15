@@ -84,20 +84,12 @@ the turn it was sent into.  The driver decides when it can steer."
   (or (romacs-agent--per-turn-p session)
       (not (romacs-agent--turn-under-way-p session))
       (and (or (romacs-agent--background-waiting-p session)
-               (and (eq (romacs-agent-state session) 'running)
-                    (romacs-agent--results-p item)))
+               (and (eq (romacs-agent-state session) 'running) (romacs-agent--results-p item))
+               (eql (romacs-agent-item-turn item) (romacs-agent-turns session)))
+           (not (romacs-agent--compact-command-p (romacs-agent-item-text item)
+                                                  (romacs-agent-item-own item) (romacs-agent-item-messages item)))
            (romacs-agent--steerable-p session)
-           (not (romacs-agent--cwd-gone-p session)))
-      (romacs-agent--steer-p session item)))
-
-(defun romacs-agent--steer-p (session item)
-  "Whether ITEM steers SESSION's turn under way: the turn it was sent into,
-which its harness can steer."
-  (and (eql (romacs-agent-item-turn item) (romacs-agent-turns session))
-       (romacs-agent--steerable-p session)
-       ;; Its directory gone, it waits for the turn's end, and the run
-       ;; that follows (`romacs-agent--stranded-p').
-       (not (romacs-agent--cwd-gone-p session))))
+           (not (romacs-agent--cwd-gone-p session)))))
 
 (defun romacs-agent--pending-renewal-input (session)
   "The pending continuation of SESSION's automatic renewal, if any."

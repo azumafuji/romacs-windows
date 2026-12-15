@@ -602,7 +602,7 @@ name is longer than Claude Code keeps."
   :select #'romacs-agent--claude-select
   :models-probe #'romacs-agent--claude-models-probe
   :argv #'romacs-agent--claude-argv
-  :input #'romacs-agent--claude-user
+  :input #'romacs-agent--claude-user :compact-input 'prompt
   :interrupt #'romacs-agent--claude-interrupt
   :respond #'romacs-agent--claude-respond
   :request-event #'romacs-agent--claude-request-event

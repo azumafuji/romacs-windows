@@ -141,7 +141,9 @@ The harness reads the delivery envelopes and any renewal brief.  The
 journal keeps the original text, file paths, and metadata for replay.
 Both encodings use the same request id and turn uuid."
   (let* ((romacs-agent--message-uuid (romacs-agent--uuid))
+         (compact (romacs-agent--compact-input session text images own messages))
          (encode (romacs-agent--harness-get session :input))
+         (text (if compact (string-trim text) text))
          (images (romacs-agent--sendable-images images))
          (id (romacs-agent-request-id session))
          (record (funcall encode session text id))
@@ -153,8 +155,9 @@ Both encodings use the same request id and turn uuid."
          (answering (romacs-agent--turn-answers own (cdr prompt) (romacs-agent-answering session)))
          (turn-uuid nil))
     (romacs-agent--decorate-input-record record request)
-    (let ((wire (let ((romacs-agent--message-images images))
-                  (funcall encode session (if brief (concat brief (car prompt)) (car prompt)) id))))
+    (let ((wire (if (functionp compact) (funcall compact record)
+                  (let ((romacs-agent--message-images images))
+                    (funcall encode session (if brief (concat brief (car prompt)) (car prompt)) id)))))
       (setq turn-uuid (romacs-agent--value (gethash "uuid" wire)))
       (romacs-agent--sent (lambda () (romacs-agent--line session wire record))))
     ;; Written: what fails after is said, never a failed write.
