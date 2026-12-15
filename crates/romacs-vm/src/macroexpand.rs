@@ -1,12 +1,24 @@
 //! GNU eval.c Fmacroexpand: shallow, repeated expansion with an identity stop.
-use super::{Form, HashSet, Primitive, Result, Value, Vm, threaded};
+use super::{Form, HashSet, Primitive, Result, Value, Vm, macro_record::MacroUse, names::Names};
+
+enum MacroHead {
+    Ordinary,
+    Expander(Value),
+    /// A named definition or a literal head such as `((macro lambda ...) ...)`.
+    Definition { symbol: Option<Value>, value: Value },
+}
+
+fn macro_symbol_slot(names: &Names, symbol: Value) -> Option<usize> {
+    match symbol {
+        Value::NIL => names.get("nil").copied(),
+        Value::TRUE => names.get("t").copied(),
+        _ => symbol.index_if(7)?.checked_sub(1),
+    }
+}
 
 impl Vm {
     fn macroexpand_fault<T>(&mut self, name: &str, data: &[Value]) -> Result<T> {
-        let condition = self.intern(name);
-        let data = self.list_value(data);
-        self.mutator.propagated_escape = Some(threaded::Escape::Signal(condition, data));
-        Err(format!("{name} in macroexpand"))
+        Err(self.signal_error(name, data, format!("{name} in macroexpand")))
     }
 
     // Fassq ignores non-cons entries, stops at the first match, and reports
@@ -40,10 +52,7 @@ impl Vm {
     /// Keep quoted argument objects intact and make the wrapper request-owned.
     pub(super) fn call_macro_expander(&mut self, function: Value, args: &[Value]) -> Result<Value> {
         let lambda = self.intern("lambda");
-        let function = if self
-            .cons_pair_if(function)
-            .is_some_and(|(head, _)| head == lambda)
-        {
+        if self.cons_pair_if(function).is_some_and(|(head, _)| head == lambda) {
             let form = self.expansion_form(function, 0)?;
             let form = Form::List(vec![Form::Sym("function".into()), form]);
             // REENTRY(compile_request, held): an open compiler builder holds collection
@@ -55,25 +64,13 @@ impl Vm {
             let result = self.execute_raw(entry);
             self.release_request_entry(entry);
             self.mutator.propagate_next = false;
-            let args: Vec<Value> = (0..args.len()).map(|i| self.rooted(&frame, i)).collect();
+            let args = self.rooted_values(&frame).to_vec();
             self.drop_frame(frame);
             // REENTRY(reader_call, clean): FUNCTION and ARGS are the call's own, rooted by it
             return self.reader_call(result?, &args);
-        } else {
-            function
-        };
+        }
         // REENTRY(reader_call, clean): FUNCTION and ARGS are the call's own, rooted by it
         self.reader_call(function, args)
-    }
-
-    /// FORM's arguments, its tail as a list: one that is none signals.
-    fn macro_arguments(&mut self, form: Value) -> Result<Vec<Value>> {
-        let arguments = self.cons_pair(form)?.1;
-        let Ok(args) = self.list_values(arguments) else {
-            let listp = self.intern("listp");
-            return self.macroexpand_fault("wrong-type-argument", &[listp, arguments]);
-        };
-        Ok(args)
     }
 
     pub(super) fn macroexpand_primitive(&mut self, args: &[Value]) -> Result<Value> {
@@ -86,108 +83,90 @@ impl Vm {
         self.macroexpand_value(args[0], args.get(1).copied().unwrap_or(Value::NIL))
     }
 
-    fn macro_symbol_slot(&self, symbol: Value) -> Option<usize> {
-        if symbol == Value::NIL {
-            self.names.get("nil").copied()
-        } else if symbol == Value::TRUE {
-            self.names.get("t").copied()
-        } else {
-            symbol.index_if(7).and_then(|i| i.checked_sub(1))
+    /// Resolve aliases in order, looking for a local binding before reading
+    /// each global cell. No Lisp runs until the caller has the definition.
+    fn macro_head(&mut self, head: Value, environment: Value, cells: &mut Vec<MacroUse>) -> Result<MacroHead> {
+        let mut value = self.sympos_bare(head);
+        let mut symbol = None;
+        let mut aliases = HashSet::default();
+        while value.tag_is(7) || matches!(value, Value::NIL | Value::TRUE) {
+            symbol = Some(value);
+            if !aliases.insert(value.0) {
+                return self.macroexpand_fault("cyclic-function-indirection", &[value]);
+            }
+            if let Some(binding) = self.macro_environment_entry(value, environment)? {
+                return Ok(if binding == Value::NIL { MacroHead::Ordinary } else { MacroHead::Expander(binding) });
+            }
+            let Some(slot) = macro_symbol_slot(&self.names, value) else {
+                return Ok(MacroHead::Ordinary);
+            };
+            let cell = &self.slots[slot];
+            cells.push((slot, cell.version));
+            if self.is_macro(slot) {
+                return Ok(MacroHead::Expander(cell.function));
+            }
+            value = self.sympos_bare(cell.function);
+            if matches!(value, Value::NIL | Value::UNBOUND) {
+                return Ok(MacroHead::Ordinary);
+            }
         }
+        Ok(MacroHead::Definition { symbol, value })
     }
 
-    /// FORM and ENVIRONMENT are rooted across each step, which can load an
-    /// autoload and call an expander; every use reads them back.
+    /// The load may have installed an alias to a native macro. Keep the
+    /// earlier alias links and replace the autoload cell with its new chain.
+    fn loaded_expander(
+        &self, symbol: Option<Value>, loaded: Value, marker: Value, cells: &mut Vec<MacroUse>,
+    ) -> Option<Value> {
+        if let Some(slot) = symbol.and_then(|s| macro_symbol_slot(&self.names, s)) {
+            cells.pop();
+            cells.extend(self.alias_cells(slot));
+            let &(end, _) = cells.last()?;
+            if self.is_macro(end) {
+                return Some(self.slots[end].function);
+            }
+        }
+        let (kind, function) = self.cons_pair_if(loaded)?;
+        (kind == marker).then_some(function)
+    }
+
+    /// A step can run Lisp twice. The frame holds the current form and
+    /// environment until success or error, including an identity stop.
     fn macroexpand_value(&mut self, form: Value, environment: Value) -> Result<Value> {
         let frame = self.root_frame(&[form, environment]);
         let result = self.macroexpand_steps(&frame);
-        self.drop_frame(frame);
-        result
+        let [form, _] = self.release_frame(frame);
+        result.map(|()| form)
     }
 
-    fn macroexpand_steps(&mut self, frame: &crate::gc::RootFrame) -> Result<Value> {
+    fn macroexpand_steps(&mut self, frame: &crate::gc::RootFrame) -> Result<()> {
         for _ in 0..4096 {
-            let (form, environment) = (self.rooted(frame, 0), self.rooted(frame, 1));
-            let Ok((mut definition, _)) = self.cons_pair(form).map(|(head, rest)| (self.sympos_bare(head), rest)) else {
-                return Ok(form);
+            let Some((head, _)) = self.cons_pair_if(self.rooted(frame, 0)) else {
+                return Ok(());
             };
-            let mut symbol = definition;
-            let mut entry = None;
-            let mut aliases = HashSet::default();
-            // The global cells this step resolves through, as it reads them.
             let mut cells = Vec::new();
-            while definition.tag() == 7 || definition == Value::NIL || definition == Value::TRUE {
-                symbol = definition;
-                if !aliases.insert(symbol.0) {
-                    return self.macroexpand_fault("cyclic-function-indirection", &[symbol]);
-                }
-                entry = self.macro_environment_entry(symbol, environment)?;
-                if entry.is_some() {
-                    break;
-                }
-                let Some(slot) = self.macro_symbol_slot(symbol) else {
-                    return Ok(form);
-                };
-                cells.push((slot, self.slots[slot].version));
-                // Native macro cells store their expander directly; GNU's
-                // (macro . EXPANDER) discriminator lives in `Slot::is_macro`.
-                if self.is_macro(slot) {
-                    break;
-                }
-                definition = self.sympos_bare(self.slots[slot].function);
-                if definition == Value::NIL || definition == Value::UNBOUND {
-                    return Ok(form);
-                }
-            }
-            let expander = if let Some(expander) = entry {
-                if expander == Value::NIL {
-                    return Ok(form);
-                }
-                expander
-            } else if let Some(slot) = self
-                .macro_symbol_slot(symbol)
-                .filter(|&slot| self.is_macro(slot))
-            {
-                self.slots[slot].function
-            } else {
-                let macro_symbol = self.intern("macro");
-                // REENTRY(autoload_do_load, rooted): FORM and ENVIRONMENT are a frame, read back each step
-                let loaded = self.autoload_do_load(definition, symbol, macro_symbol)?;
-                let form = self.rooted(frame, 0);
-                // autoload_do_load can install an alias to a native macro:
-                // the cells it left are the ones resolved, not the autoload.
-                if let Some(slot) = self.macro_symbol_slot(symbol) {
-                    cells.pop();
-                    cells.extend(self.alias_cells(slot));
-                    let end = self.macro_alias_end(slot);
-                    if self.is_macro(end) {
-                        self.slots[end].function
-                    } else if let Ok((kind, function)) = self.cons_pair(loaded) {
-                        if kind != macro_symbol {
-                            return Ok(form);
-                        }
-                        function
-                    } else {
-                        return Ok(form);
-                    }
-                } else if let Ok((kind, function)) = self.cons_pair(loaded) {
-                    if kind != macro_symbol {
-                        return Ok(form);
-                    }
-                    function
-                } else {
-                    return Ok(form);
+            let expander = match self.macro_head(head, self.rooted(frame, 1), &mut cells)? {
+                MacroHead::Ordinary => None,
+                MacroHead::Expander(function) => Some(function),
+                MacroHead::Definition { symbol, value } => {
+                    let marker = self.intern("macro");
+                    // REENTRY(autoload_do_load, rooted): the frame holds form and environment. Only symbol identities cross.
+                    let loaded = self.autoload_do_load(value, symbol.unwrap_or(value), marker)?;
+                    self.loaded_expander(symbol, loaded, marker, &mut cells)
                 }
             };
-            // apply1 validates the argument spine only after a macro is found.
-            let form = self.rooted(frame, 0);
+            let Some(expander) = expander else { return Ok(()) };
             self.record_macro_uses(&cells);
-            let args = self.macro_arguments(form)?;
-            // REENTRY(call_macro_expander, rooted): FORM and ENVIRONMENT are a frame, read back each step
+            // apply1 validates the argument spine only after a macro is found.
+            let arguments = self.cons_pair(self.rooted(frame, 0))?.1;
+            let Ok(args) = self.list_values(arguments) else {
+                let listp = self.intern("listp");
+                return self.macroexpand_fault("wrong-type-argument", &[listp, arguments]);
+            };
+            // REENTRY(call_macro_expander, rooted): the frame holds the form and environment, both read back
             let newform = self.call_macro_expander(expander, &args)?;
-            let form = self.rooted(frame, 0);
-            if newform == form {
-                return Ok(form);
+            if newform == self.rooted(frame, 0) {
+                return Ok(());
             }
             self.set_rooted(frame, 0, newform);
         }
@@ -329,6 +308,25 @@ mod tests {
         for &(setup, expression, expected) in CASES {
             check(setup, expression, expected);
         }
+    }
+
+    #[test]
+    fn a_failing_expander_releases_its_roots_after_collection() {
+        let mut vm = Vm::new();
+        vm.set_gc_stress(1);
+        let before = vm.heap_stats().collections;
+        let value = vm.eval_source_raw(
+            "(let ((x (list 'payload)))
+               (condition-case e
+                   (macroexpand (list 'mx-first x)
+                     '((mx-first . (lambda (x) (garbage-collect) (list 'mx-next x)))
+                       (mx-next . (lambda (x) (signal 'arith-error (list x))))))
+                 (arith-error (eq x (car (cdr e))))))",
+        ).unwrap();
+        assert_eq!(value, Value::TRUE);
+        assert!(vm.heap_stats().collections > before + 1);
+        assert!(vm.mutator.external_roots.is_empty());
+        assert!(vm.mutator.propagated_escape.is_none());
     }
 
     #[test]

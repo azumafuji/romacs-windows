@@ -67,6 +67,38 @@ pub(super) struct SourceCache {
     prepared: Vec<prepared::Prepared>,
     last_guard: Option<Entry>,
 }
+
+impl SourceCache {
+    /// Bound the code retained by distinct request texts. Prepared handles
+    /// stay pinned even when the lookup table fills.
+    fn insert(&mut self, source: &str, entry: Entry) {
+        if self.entries.len() >= 256 {
+            self.entries.clear();
+        }
+        self.entries.insert(key(source), entry);
+    }
+}
+
+/// Source and expansions name symbols by spelling. The IR also names
+/// variable slots and direct calls, including ones introduced by lowering.
+fn guard_inputs<'a>(
+    form: &Form, mut names: NameSet<String>, symbols: &[String], code: impl Iterator<Item = &'a Op>,
+) -> (NameSet<String>, Vec<usize>) {
+    collect_symbols(form, &mut names);
+    let mut direct = Vec::new();
+    for op in code {
+        match *op {
+            Op::Global(_, s) | Op::Bind(s, _) | Op::SetGlobal(s, _)
+            | Op::BindLate(s, _) | Op::ReadLate(_, _, s) | Op::WriteLate(_, _, s) => {
+                names.insert(symbols[s].clone());
+            }
+            Op::Direct(_, s, ..) => direct.push(s),
+            _ => {}
+        }
+    }
+    (names, direct)
+}
+
 fn key(source: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(b"vm2-source-ir-3:");
@@ -119,13 +151,6 @@ impl Vm {
         self.source_cache.entries.clear();
         self.source_cache.last_guard = None;
     }
-    // This cache already exists; bound its roots rather than letting distinct
-    // request texts keep the entire session alive. Prepared handles stay pinned.
-    fn trim_source_cache(&mut self) {
-        if self.source_cache.entries.len() >= 256 {
-            self.source_cache.entries.clear();
-        }
-    }
     pub(super) fn source_code_roots(&self, roots: &mut Vec<usize>) {
         roots.extend(self.source_cache.entries.values().map(|e| e.function));
         roots.extend(self.source_cache.prepared.iter().map(|p| p.function));
@@ -159,7 +184,7 @@ impl Vm {
     /// Compile FORM as request code with the guard that says when a cached
     /// copy of it is stale: the macros it expanded, the special-ness of the
     /// symbols it names, and which of its calls are macro calls.
-    fn compile_guarded(&mut self, form: &Form) -> Result<(usize, Vec<usize>, Entry)> {
+    fn compile_guarded(&mut self, form: &Form) -> Result<(Entry, Vec<usize>)> {
         self.macro_record.expansions = 0;
         // Only a guarded compile collects what its expansions name: a load
         // or `eval` keeps no guard, so it pays no walk.
@@ -173,56 +198,25 @@ impl Vm {
         }
         let (function, compiled) = compiled?;
         self.source_cache.stats.compilations += 1;
-        let mut names = NameSet::default();
-        collect_symbols(form, &mut names);
-        names.extend(expanded);
-        for f in compiled.iter().map(|&id| &self.functions[id]) {
-            for op in &f.code {
-                if let Op::Global(_, s) | Op::Bind(s, _) | Op::SetGlobal(s, _)
-                    | Op::BindLate(s, _) | Op::ReadLate(_, _, s) | Op::WriteLate(_, _, s) = *op {
-                    names.insert(self.symbol_names[s].clone());
-                }
-            }
-        }
-        let mut specials: Vec<_> = names
-            .into_iter()
-            .map(|s| {
-                let v = self.special_kind(&s);
-                (s, v)
-            })
-            .collect();
+        let code = compiled.iter().flat_map(|&id| &self.functions[id].code);
+        let (names, direct) = guard_inputs(form, expanded, &self.symbol_names, code);
+        let mut specials: Vec<_> = names.into_iter().map(|name| {
+            let kind = self.special_kind(&name);
+            (name, kind)
+        }).collect();
+        // Intern missing names in the same order on every VM.
         specials.sort();
-        let mut calls: Vec<_> = specials
-            .iter()
-            .map(|(name, _)| {
-                let slot = self.slot(name);
-                (slot, self.call_is_macro(slot))
-            })
-            .collect();
-        calls.extend(
-            compiled
-                .iter()
-                .map(|&id| &self.functions[id])
-                .flat_map(|f| &f.code)
-                .filter_map(|op| {
-                    if let Op::Direct(_, s, _, _) = *op {
-                        Some((s, self.call_is_macro(s)))
-                    } else {
-                        None
-                    }
-                }),
-        );
+        let mut calls = Vec::with_capacity(specials.len() + direct.len());
+        for (name, _) in &specials {
+            let slot = self.slot(name);
+            calls.push((slot, self.call_is_macro(slot)));
+        }
+        calls.extend(direct.into_iter().map(|s| (s, self.call_is_macro(s))));
         calls.sort_unstable();
         calls.dedup();
         let record = std::mem::take(&mut self.macro_record.request);
         let macros = self.macro_guard(record);
-        let e = Entry {
-            function,
-            macros,
-            specials,
-            calls,
-        };
-        Ok((function, compiled, e))
+        Ok((Entry { function, macros, specials, calls }, compiled))
     }
     /// eval.c `funcall_lambda`'s reading of a `(lambda ARGS . BODY)` list
     /// called as a function: the closure evaluating LIST makes in GNU's
@@ -350,9 +344,9 @@ impl Vm {
             return Ok(Some(f));
         }
         // REENTRY(compile_guarded, held): an open compiler builder holds collection
-        let (function, _, e) = self.compile_guarded(form)?;
-        self.trim_source_cache();
-        self.source_cache.entries.insert(key(&source), e);
+        let (entry, _) = self.compile_guarded(form)?;
+        let function = entry.function;
+        self.source_cache.insert(&source, entry);
         Ok(Some(function))
     }
     pub(super) fn cached_source_form(&mut self, source: &str, form: &Form) -> Result<usize> {
@@ -371,32 +365,25 @@ impl Vm {
             self.mutator.file_level_request = false;
             return Ok(f);
         }
-        let k = key(source);
         // REENTRY(compile_guarded, held): an open compiler builder holds collection
-        let (function, compiled, e) = self.compile_guarded(form)?;
-        self.source_cache.last_guard = Some(e.clone());
-        // Arbitrary macro code can read mutable state: only constant expansions
-        // are reusable until a complete expansion-effect tracker exists.
-        // A lazily held body (R215) is mutable state: never reuse or persist it.
-        let immutable = compiled.iter().all(|&id| self.functions[id].lazy.is_none())
-            && compiled
-            .iter()
-            .map(|&id| &self.functions[id])
-            .flat_map(|f| &f.code)
-            .all(|op| {
+        let (entry, compiled) = self.compile_guarded(form)?;
+        let function = entry.function;
+        // Never reuse a lazy body (R215), mutable literal or expansion that
+        // might have read mutable state.
+        let immutable = compiled.iter().all(|&id| {
+            let f = &self.functions[id];
+            f.lazy.is_none() && f.code.iter().all(|op| {
                 let Op::Const(_, v) = *op else { return true };
                 matches!(v.tag(), 1 | 2 | 7)
                     || v == Value::NIL
                     || matches!(self.object_if(v), Some(data::Object::Float(_)))
-            });
-        if immutable
-            && e.macros
-                .iter()
-                .all(|(s, _, stamp)| !stamp.is_empty() && self.constant_macro(*s))
-        {
-            self.trim_source_cache();
-            self.source_cache.entries.insert(k, e);
+            })
+        });
+        // Only a constant macro gets a stamp, and no Lisp ran since compilation.
+        if immutable && entry.macros.iter().all(|(_, _, stamp)| !stamp.is_empty()) {
+            self.source_cache.insert(source, entry.clone());
         }
+        self.source_cache.last_guard = Some(entry);
         Ok(function)
     }
     /// The cache's guard over a request's record (`MacroRecord::request`):
@@ -410,46 +397,30 @@ impl Vm {
     fn macro_guard(&self, record: Vec<crate::macro_record::MacroUse>) -> Vec<(usize, u64, String)> {
         record.into_iter().map(|(s, v)| (s, v, self.macro_stamp(s).unwrap_or_default())).collect()
     }
+    /// Stamp the literals of a constant expander. Check the entire body
+    /// before walking any potentially large literal.
     fn macro_stamp(&self, slot: usize) -> Option<String> {
-        if !self.constant_macro(slot) {
+        if self.slots.has_generated() {
             return None;
         }
-        let i = self.slots[slot].function.index_if(4)?;
-        let f = &self.functions[self.closures[i].function];
-        let forms = f
-            .code
-            .iter()
-            .filter_map(|op| {
-                if let Op::Const(_, v) = *op {
-                    Some(self.source_form(v, 0))
-                } else {
-                    None
-                }
-            })
-            .collect::<Result<Vec<_>>>()
-            .ok()?;
-        Some(form_stamp(&forms))
-    }
-    fn constant_macro(&self, slot: usize) -> bool {
-        if self.slots.has_generated() {
-            return false;
+        let closure = self.closures.get(self.slots[slot].function.index_if(4)?)?;
+        if !closure.captures.is_empty() {
+            return None;
         }
-        let Some(i) = self.slots[slot].function.index_if(4) else {
-            return false;
-        };
-        let Some(c) = self.closures.get(i) else {
-            return false;
-        };
-        c.captures.is_empty()
-            && self.functions[c.function].lazy.is_none()
-            // The expander's original code can be constant while a later
-            // expansion of its own body changes what it returns.
-            && self.functions[c.function].source.is_none()
-            && self.functions[c.function].current.is_none()
-            && self.functions[c.function]
-                .code
-                .iter()
-                .all(|op| matches!(op, Op::Const(..) | Op::Move(..) | Op::Return(..)))
+        // A later expansion of the expander's own body can change its result.
+        let body = &self.functions[closure.function];
+        if body.lazy.is_some() || body.source.is_some() || body.current.is_some()
+            || !body.code.iter().all(|op| matches!(op, Op::Const(..) | Op::Move(..) | Op::Return(..)))
+        {
+            return None;
+        }
+        let mut forms = Vec::new();
+        for op in &body.code {
+            if let Op::Const(_, value) = *op {
+                forms.push(self.source_form(value, 0).ok()?);
+            }
+        }
+        Some(form_stamp(&forms))
     }
     pub(super) fn expand_macro(&mut self, form: &Form) -> Result<Option<Form>> {
         let Form::List(items) = form else {
