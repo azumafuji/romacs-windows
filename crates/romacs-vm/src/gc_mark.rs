@@ -175,24 +175,6 @@ impl Grave {
         use data::Object::{Bignum, BoolVector, Bytes, Float, Free, RawString, Record, String, Vector};
         matches!(object, Free | Float(_) | Bignum(_) | String(_) | RawString(_) | Vector(_) | Record(_) | Bytes(..) | BoolVector(_))
     }
-    /// What OBJECT, which `takes`, leaves to drop.
-    fn of(object: data::Object) -> Option<Self> {
-        use data::Object::{Bignum, BoolVector, Bytes, Float, Free, RawString, Record, String, Vector};
-        match object {
-            Free | Float(_) => None,
-            Bignum(n) => Some(Self::Bignum(n)),
-            String(s) | RawString(s) => Some(Self::String(s)),
-            Vector(v) | Record(v) => Some(Self::Values(v)),
-            Bytes(b) => Some(Self::Bytes(b)),
-            BoolVector(b) => Some(Self::Bits(b)),
-            other => {
-                // Not dropped here: off the collecting thread, it could free an
-                // `Rc' that thread holds.
-                std::mem::forget(other);
-                unreachable!("a kind `Grave::takes' refuses")
-            }
-        }
-    }
 }
 
 /// All a mark's threads read of the VM. Shared borrows of `Sync' fields, so
@@ -276,6 +258,33 @@ impl Worker {
     pub(super) fn keep_strings(&mut self, room: usize) {
         self.string_room = room;
     }
+
+    /// Take only storage a sweep worker can drop. Leave everything with
+    /// side effects in place for the collecting thread.
+    #[inline]
+    fn sweep_object(&mut self, i: usize, object: &mut data::Object, defer: bool, kept: &mut Dead) {
+        use data::Object::{Bignum, BoolVector, Bytes, Float, Free, RawString, Record, String, Vector};
+        if !Grave::takes(object) { return kept.push(i); }
+        let grave = match std::mem::replace(object, Free) {
+            Free | Float(_) => return,
+            Bignum(n) => Grave::Bignum(n),
+            String(s) | RawString(s) => {
+                if self.strings.len() < self.string_room && s.reusable() {
+                    return self.strings.push(s);
+                }
+                Grave::String(s)
+            }
+            Vector(v) | Record(v) => Grave::Values(v),
+            Bytes(b) => Grave::Bytes(b),
+            BoolVector(b) => Grave::Bits(b),
+            other => {
+                *object = other;
+                unreachable!("a kind Grave::takes refuses")
+            }
+        };
+        if defer { self.graves.push(grave); }
+    }
+
     /// The boxes kept.
     pub(super) fn kept_strings(&mut self) -> data::KeptStrings {
         std::mem::take(&mut self.strings)
@@ -715,17 +724,7 @@ impl Marking {
                 1 => self.closures.sweep_range(range, self.verify, |_, c| *c = Closure { function: usize::MAX, captures: vec![], metadata: vec![], document: dead }),
                 2 => self.cells.sweep_range(range, self.verify, |_, cell| *cell = dead),
                 _ => self.objects.sweep_range(range, self.verify, |i, object| {
-                    let keep = match &*object {
-                        data::Object::String(s) | data::Object::RawString(s) => w.strings.len() < w.string_room && s.reusable(),
-                        other if !Grave::takes(other) => return kept.push(i),
-                        _ => false,
-                    };
-                    if keep && let data::Object::String(s) | data::Object::RawString(s) = std::mem::replace(object, data::Object::Free) {
-                        return w.strings.push(s);
-                    }
-                    if let Some(grave) = Grave::of(std::mem::replace(object, data::Object::Free)) && defer {
-                        w.graves.push(grave);
-                    }
+                    w.sweep_object(i, object, defer, &mut kept);
                 }),
             }
         };
@@ -783,6 +782,36 @@ pub(crate) mod test {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_owned_payloads_wait_for_the_dropper() {
+        use data::{LispString, Object};
+        for defer in [true, false] {
+            let mut worker = Worker::default();
+            worker.keep_strings(1);
+            let mut kept = Dead::default();
+            let mut objects = [
+                Object::Float(1.0), Object::Free, Object::SyntaxTable(std::collections::BTreeMap::new()),
+                Object::RawString(Box::new(LispString::new("x"))),
+                Object::String(Box::new(LispString::new("y"))),
+                Object::Vector(vec![Value::NIL]),
+            ];
+            for (i, object) in objects.iter_mut().enumerate() {
+                worker.sweep_object(i, object, defer, &mut kept);
+            }
+            assert!(kept.iter().eq([2]));
+            assert!(matches!(objects[2], Object::SyntaxTable(_)));
+            for i in [0, 1, 3, 4, 5] { assert!(matches!(objects[i], Object::Free)); }
+            assert_eq!(worker.strings.len(), 1);
+            assert_eq!(worker.strings[0].as_str(), "x");
+            if defer {
+                assert!(matches!(worker.graves.as_slice(), [super::Grave::String(s), super::Grave::Values(v)]
+                    if s.as_str() == "y" && v.as_slice() == [Value::NIL]));
+            } else {
+                assert!(worker.graves.is_empty());
+            }
+        }
+    }
 
     /// A hand-over that lands while the coordinator is taking the last one
     /// must still reach it: a lost one leaves a claimed entry's children
