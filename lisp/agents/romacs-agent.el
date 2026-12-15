@@ -50,7 +50,7 @@
 (declare-function romacs-agent-index-session "romacs-agent-index" (id))
 (declare-function romacs-agent--held-p "romacs-agent-queue" (session))
 (declare-function romacs-agent--admit "romacs-agent-queue" (session item &optional first keep))
-(declare-function romacs-agent--dequeue "romacs-agent-queue" (session item))
+(declare-function romacs-agent--dequeue "romacs-agent-queue" (session item &optional skip-unkeep))
 (declare-function romacs-agent--load "romacs-agent-kept" (dir))
 (declare-function romacs-agent--unloaded-p "romacs-agent-fold" (dir &optional listed marked live))
 (declare-function romacs-agent-restore-soon "romacs-agent-fold" ())

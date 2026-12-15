@@ -26,7 +26,8 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'romacs-agent-log)
+(require 'romacs-agent-log-core)
+(require 'romacs-agent-log-blocks)
 (require 'romacs-agent-glyphs)
 (require 'romacs-markdown)
 (require 'romacs-markdown-links)
