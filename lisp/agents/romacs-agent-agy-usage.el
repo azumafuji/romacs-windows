@@ -10,16 +10,18 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'iso8601)
 (require 'json)
+(require 'parse-time)
 (require 'subr-x)
 (require 'romacs-agent-driver)
+(require 'romacs-agent-drivers)
 (require 'romacs-agent-usage)
 
-(defvar romacs-agent-agy-program)
-(declare-function romacs-agent--value "romacs-agent-record" (value))
-(declare-function romacs-agent--driver-of "romacs-agent-drivers" (harness))
 (declare-function romacs-agent--file-stamp "romacs-agent-pools" (file))
+
+(defcustom romacs-agent-agy-program "agy"
+  "The Antigravity CLI executable."
+  :type 'string :group 'romacs-agent)
 
 (defconst romacs-agent--agy-limit-regexp
   "\\(?:quota reached\\|quota exceeded\\|quota_exhausted\\|usage limit\\|rate limit\\|resource_exhausted\\|exhausted.*capacity\\|capacity.*exhausted\\)"
@@ -32,62 +34,6 @@
 
 (defconst romacs-agent--agy-usage-timeout 25
   "Seconds before an `agy usage --json' poll is aborted.")
-
-(defconst romacs-agent--agy-effort-order '("low" "medium" "high" "xhigh" "max")
-  "Canonical order of Antigravity thinking levels.")
-
-;;; Models and config options
-
-(defun romacs-agent--agy-config-option (options id)
-  "Find config option ID in ACP configOptions vector OPTIONS."
-  (when (vectorp options)
-    (cl-loop for opt across options
-             when (and (hash-table-p opt) (equal (gethash "id" opt) id))
-             return opt)))
-
-(defun romacs-agent--agy-model-efforts (base available)
-  "Supported effort levels for BASE model id from AVAILABLE model rows."
-  (let ((prefix (concat base "-"))
-        (found nil))
-    (when (vectorp available)
-      (cl-loop for item across available
-               for mid = (and (hash-table-p item) (gethash "modelId" item))
-               when (and (stringp mid) (string-prefix-p prefix mid))
-               do (let ((suffix (substring mid (length prefix))))
-                    (when (member suffix romacs-agent--agy-effort-order)
-                      (cl-pushnew suffix found :test #'equal)))))
-    (cl-remove-if-not (lambda (level) (member level found)) romacs-agent--agy-effort-order)))
-
-(defun romacs-agent--agy-models (result)
-  "Model rows from ACP `session/new', `session/resume' or
-`config_option_update' RESULT."
-  (let* ((config-options (romacs-agent--value (gethash "configOptions" result)))
-         (model-opt (romacs-agent--agy-config-option config-options "model"))
-         (thought-opt (romacs-agent--agy-config-option config-options "thought_level"))
-         (models-obj (romacs-agent--value (gethash "models" result)))
-         (available (and (hash-table-p models-obj) (romacs-agent--value (gethash "availableModels" models-obj))))
-         (current-model (and (hash-table-p model-opt) (romacs-agent--value (gethash "currentValue" model-opt))))
-         (current-effort (and (hash-table-p thought-opt) (romacs-agent--value (gethash "currentValue" thought-opt))))
-         (model-choices (and (hash-table-p model-opt) (romacs-agent--value (gethash "options" model-opt)))))
-    (cond
-     ((and (vectorp model-choices) (> (length model-choices) 0))
-      (cl-loop for choice across model-choices
-               for id = (and (hash-table-p choice) (gethash "value" choice))
-               for label = (and (hash-table-p choice) (romacs-agent--value (gethash "name" choice)))
-               when (stringp id)
-               collect (let* ((efforts (romacs-agent--agy-model-efforts id available))
-                              (default-effort (and (member current-effort efforts) current-effort)))
-                         (cons id (append (list :label (or label id) :efforts efforts)
-                                          (when (equal id current-model) (list :default-model t))
-                                          (when default-effort (list :default-effort default-effort)))))))
-     ((and (vectorp available) (> (length available) 0))
-      (let ((cur (and (hash-table-p models-obj) (romacs-agent--value (gethash "currentModelId" models-obj)))))
-        (cl-loop for item across available
-                 for id = (and (hash-table-p item) (gethash "modelId" item))
-                 when (stringp id)
-                 collect (cons id (append (list :label (or (romacs-agent--value (gethash "name" item)) id)
-                                                :efforts nil)
-                                          (when (equal id cur) (list :default-model t))))))))))
 
 ;;; Quota and error-step parsing
 
