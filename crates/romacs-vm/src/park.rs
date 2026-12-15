@@ -31,8 +31,7 @@ impl Vm {
     pub fn run_turn(&mut self, id: TurnId, source: &str) -> Result<Step> {
         self.begin_turn()?;
         let outer = self.mutator.quit.busy_state();
-        self.claims_run(id);
-        let outcome = self.run_parkable(source);
+        let outcome = self.run_parkable(id, source);
         match self.settle_turn(id, outer)? {
             Some(wait) => Ok(Step::Waiting(wait)),
             // REENTRY(finish_request, collector): the turn ended and its value is not kept
@@ -79,8 +78,7 @@ impl Vm {
     fn run_background_turn(&mut self, id: TurnId, source: &str) -> Result<Option<Step>> {
         self.begin_turn()?;
         let outer = self.mutator.quit.busy_state();
-        self.claims_run(id);
-        let outcome = self.run_parkable(source);
+        let outcome = self.run_parkable(id, source);
         match self.settle_turn(id, outer)? {
             Some(wait) => Ok(Some(Step::Waiting(wait))),
             // REENTRY(finish_request, collector): t or nil, plain
@@ -102,8 +100,7 @@ impl Vm {
         if self.window_change_unchanged()? { return Ok(None); }
         self.begin_turn()?;
         let outer = self.mutator.quit.busy_state();
-        self.claims_run(id);
-        let outcome = self.run_parkable("(and (fboundp 'romacs--run-window-change-functions)
+        let outcome = self.run_parkable(id, "(and (fboundp 'romacs--run-window-change-functions)
                                              (condition-case err (romacs--run-window-change-functions)
                                                (error (message \"Error in window change functions: %S\" err))))");
         let wait = self.settle_turn(id, outer)?;
@@ -133,15 +130,15 @@ impl Vm {
         self.begin_turn()?;
         let outer = self.mutator.quit.busy_state();
         // As `host_command`'s run, its engine outermost so that it may park.
-        self.claims_run(id);
-        let outcome = self.run_parkable("(romacs--run-host-command)");
+        let outcome = self.run_parkable(id, "(romacs--run-host-command)");
         let ran = host_outcome(self, (), outcome);
         self.settle_command(id, outer, ran)
     }
 
     /// The one form SOURCE, compiled once (the source cache), run with
     /// its engine outermost: it ends, or parks at a wait (`settle_turn`).
-    fn run_parkable(&mut self, source: &str) -> Result<Value> {
+    fn run_parkable(&mut self, id: TurnId, source: &str) -> Result<Value> {
+        self.turn_claims.set_running(Some(id));
         // REENTRY(read_source_raw, clean): the source is text and nothing is held
         let (value, used) = self.read_source_raw(source)?.ok_or("a turn runs one form")?;
         let form = self.source_form(value, 0)?;
@@ -178,7 +175,7 @@ impl Vm {
     /// Whether a waiting turn is due a wake the host has not taken: its
     /// loop must not block on input then.
     pub fn turn_wakes_pending(&self) -> bool {
-        !self.owner_turns.quits.is_empty() || self.claims_handed_pending()
+        !self.owner_turns.quits.is_empty() || self.turn_claims.handoffs_pending()
     }
 
     /// Resume turn ID, parked at its wait, with what woke it: a C-g quits it
@@ -254,7 +251,7 @@ impl Vm {
             }
             Woke::Claimed(_) => Vec::new(),
         };
-        self.claims_run(id);
+        self.turn_claims.set_running(Some(id));
         // REENTRY(resume_parked, clean): the parked engine's Values are its turn's registers and suspended record
         let outcome = self.parkable(|vm| threaded::resume_parked(vm, parked, Ok(events)));
         Ok((outer, outcome))
@@ -330,7 +327,7 @@ impl Vm {
         let Some(parked) = &self.mutator_rest.parked_engine else {
             self.swap_out_selection();
             self.owner_turns.take_blocks(id);
-            self.claims_end(id);
+            self.turn_claims.end(id);
             return Ok(None);
         };
         let record = parked.wait.clone();
@@ -353,7 +350,8 @@ impl Vm {
         }
         let deadline = [record.deadline, turn.call_deadline.map(|d| d.at())].into_iter().flatten().min();
         turn.busy = Some(busy);
-        self.claims_park(id, turn.owner());
+        let owner = turn.owner().and_then(|buffer| self.buffer_claim(buffer));
+        self.turn_claims.park(id, owner);
         self.fresh_turn_context();
         self.owner_turns.waiting.insert(id, turn);
         Ok(Some(match record.claim {

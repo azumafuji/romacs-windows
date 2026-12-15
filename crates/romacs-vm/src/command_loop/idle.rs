@@ -396,7 +396,7 @@ fn pointer_input<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, sec
     // Under a host that parks turns, a read that waits is a fallback block:
     // a timed one is `sit-for''s (`read-event' with SECONDS).
     m.leaf(seconds, |vm, seconds| if seconds.is_none_or(|seconds| seconds > 0.0) && !input_waits(vm) {
-        vm.owner_turns.count_block(vm.running_turn(), if seconds.is_some() { "read-timed" } else { "read" });
+        vm.owner_turns.count_block(vm.turn_claims.running(), if seconds.is_some() { "read-timed" } else { "read" });
     });
     let end = seconds.map(|seconds| crate::host::monotonic() + duration(seconds));
     loop {

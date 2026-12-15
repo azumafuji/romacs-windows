@@ -242,7 +242,7 @@ impl Vm {
         next.current_stream = self.mutator.current_stream;
         let nested = self.owner_turns.spare.pop().unwrap_or_default();
         let mut input = CommandKeys::default();
-        self.store_stream(Store::Park(&mut input, self.owner_turns.owner.and(self.running_turn())));
+        self.store_stream(Store::Park(&mut input, self.owner_turns.owner.and(self.turn_claims.running())));
         let callbacks = self.parked_callbacks();
         let queues = self.parked_queues();
         let (mutator, rest) = self.install_turn_stack(next, nested);
@@ -396,7 +396,7 @@ impl Vm {
     /// Readiness is level-triggered. Another reader may already have drained
     /// the descriptor whose first wake we retained for the burial metric.
     pub(crate) fn prompt_peer_ready(&self) -> bool {
-        self.claims_handed_pending() || self.owner_turns.all().any(|turn| {
+        self.turn_claims.handoffs_pending() || self.owner_turns.all().any(|turn| {
             turn.ready_at.is_some() && turn.wait.as_ref().is_some_and(|wait| wait.ready_at(crate::host::monotonic()).is_some())
         })
     }

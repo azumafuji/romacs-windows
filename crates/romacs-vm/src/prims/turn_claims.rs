@@ -27,7 +27,7 @@ fn turn_blocks(cx; optional take: Value) {
     let counts = if take == Value::NIL {
         vm.owner_turns.blocks()
     } else {
-        vm.running_turn().into_iter().flat_map(|id| vm.owner_turns.take_blocks(id)).collect()
+        vm.turn_claims.running().into_iter().flat_map(|id| vm.owner_turns.take_blocks(id)).collect()
     };
     site_counts(cx, counts)
 }}
@@ -49,7 +49,7 @@ fn turn_buried(cx) {
 // SITE a symbol: `text' or `point'.
 defsubr! { name = "romacs-turn-claim-throughs", gnu = "romacs:turns", effect = Reads,
 fn turn_claim_throughs(cx) {
-    let counts = cx.vm_mut().claim_throughs();
+    let counts = cx.vm_mut().turn_claims.throughs();
     site_counts(cx, counts)
 }}
 
@@ -59,8 +59,9 @@ fn turn_claim_throughs(cx) {
 // parked after its prompt would otherwise hold every later prompt.
 defsubr! { name = "romacs--release-claim", gnu = "romacs:turns", effect = Global,
 fn release_claim(cx, buffer: Value) -> Value {
-    if let Some(index) = buffer.index(0).ok().and_then(|index| index.checked_sub(1)) {
-        cx.vm_mut().claims_release_buffer(index);
+    let vm = cx.vm_mut();
+    if let Some(id) = vm.buffer_claim(buffer) {
+        vm.turn_claims.release(romacs_core::ClaimKey::Buffer(id));
     }
     Value::NIL
 }}

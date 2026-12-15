@@ -634,7 +634,7 @@ impl Vm {
         if self.session_stopping_at_wait() { return Ok(vec![0; wait.fds.len()]); }
         let left = wait.left();
         if let crate::owner_turn::WaitSite::Block(site) = wait.site
-            && left.is_none_or(|left| !left.is_zero()) { self.owner_turns.count_block(self.running_turn(), site); }
+            && left.is_none_or(|left| !left.is_zero()) { self.owner_turns.count_block(self.turn_claims.running(), site); }
         let fds = &wait.fds;
         let debug = if wait.debug_events { self.debug_event_mask() } else { 0 };
         // A debug event ends it too, without a host (handle_user_signal
