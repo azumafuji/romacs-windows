@@ -1191,12 +1191,12 @@ impl Leaf<'_> {
         Ok(self.list(&[local, remote, port]))
     }
     /// A local (Unix domain) socket at PATH: the socket, the remote address
-    /// a client connects to, and no further addresses.
+    /// a client connects to, and no further addresses. A PATH past `sun_path` is too long to bind or reach.
     fn local_socket(&mut self, server: bool, nowait: bool, path: &[u8], contact: Value) -> Result<Made> {
         use crate::host::LOCAL_SOCKET_PATH_MAX;
         use std::os::unix::ffi::OsStrExt;
         let file = std::path::Path::new(std::ffi::OsStr::from_bytes(path));
-        if server && path.len() > LOCAL_SOCKET_PATH_MAX {
+        if path.len() > LOCAL_SOCKET_PATH_MAX {
             return Err(Fault::Error(format!("Service name too long: {} ({} bytes, maximum {LOCAL_SOCKET_PATH_MAX})",
                                             file.display(), path.len())));
         }

@@ -581,8 +581,10 @@ pub fn foreign(what: impl FnOnce() -> String) -> io::Result<()> {
     gate(|| format!("foreign {}", what()))
 }
 
-// sockaddr_un's sun_path holds the name and its NUL.
-pub(crate) const LOCAL_SOCKET_PATH_MAX: usize = 107;
+// sockaddr_un's sun_path holds the name and its NUL: 107 bytes of name on
+// Linux, 103 on macOS.
+pub(crate) const LOCAL_SOCKET_PATH_MAX: usize =
+    std::mem::size_of::<libc::sockaddr_un>() - std::mem::offset_of!(libc::sockaddr_un, sun_path) - 1;
 
 /// A listening local (Unix domain) stream socket bound to PATH.
 // HOST(acquisition): a socket: a listener or a connection
@@ -687,6 +689,33 @@ pub fn keeper_exec(client: &mut romacs_keeper::Client, program: &Path) -> Result
 
 #[cfg(test)]
 mod tests {
+    use super::LOCAL_SOCKET_PATH_MAX;
+
+    /// The longest local socket name is `sun_path`'s, less its NUL.
+    #[test]
+    fn a_local_socket_name_fits_sun_path() {
+        assert_eq!(LOCAL_SOCKET_PATH_MAX, if cfg!(target_os = "macos") { 103 } else { 107 });
+    }
+
+    /// A local socket's name past `sun_path` is "Service name too long" to a
+    /// server, a client and a client that does not wait alike; one that
+    /// fits is bound and reached.
+    #[test]
+    fn a_local_socket_name_past_sun_path_is_too_long() {
+        let dir = std::path::PathBuf::from(format!("/tmp/romacs-sun-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = |n: usize| { let d = dir.to_str().unwrap(); format!("{d}/{}", "a".repeat(n - d.len() - 1)) };
+        let mut vm = crate::Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        let mut made = |args: &str, path: &str| vm.eval_source(&format!(
+            r#"(condition-case e (progn (make-network-process :name "t" :family 'local :service {path:?} :noquery t {args}) 'made)
+                 (error (if (string-match "\\`Service name too long" (car (cdr e))) 'too-long e)))"#))
+            .and_then(crate::Local::display).unwrap();
+        let (fits, past) = (name(LOCAL_SOCKET_PATH_MAX), name(LOCAL_SOCKET_PATH_MAX + 1));
+        let shown = [made(":server t", &past), made("", &past), made(":nowait t", &past), made(":server t", &fits), made("", &fits)];
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(shown.map(|s| s), ["too-long", "too-long", "too-long", "made", "made"].map(String::from));
+    }
     /// macOS names the calling thread, at best, and never refuses: a
     /// forked child that names itself goes on.
     #[cfg(target_os = "macos")]

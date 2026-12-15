@@ -390,7 +390,7 @@ GNU process.c Fmake_network_process, for TCP and local stream sockets."
                     (progn (message ":family local ignores the :host property")
                            (setq contact (plist-put contact :host nil) host nil)))
                 (or (stringp service) (signal 'wrong-type-argument (list 'stringp service)))
-                (if (and (not server) (<= 108 (string-bytes service))) (error "Service name too long"))
+                (if (and (not server) (<= (if (eq system-type 'darwin) 104 108) (string-bytes service))) (error "Service name too long"))
                 (setq address service))
             (setq port (romacs--network-service service))
             (if (not (and (<= 0 port) (< port 65536)))
