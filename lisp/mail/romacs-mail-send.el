@@ -21,7 +21,7 @@
 (require 'romacs-key-hint)
 (require 'romacs-mail)
 (require 'romacs-mail-find)
-(require 'romacs-mail-show)
+(require 'romacs-mail-message)
 
 (declare-function mml-attach-file "mml" (file &optional type description disposition))
 (declare-function mml-secure-message-sign-pgpmime "mml-sec" ())
@@ -233,7 +233,7 @@ Prompts when PROMPT-P is non-nil and more than one account is configured."
                (subj-fit (romacs-mail-truncate-width subject subj-room))
                (subj-str (if (equal subject "(no subject)")
                              (propertize subj-fit 'face 'romacs-mail-muted)
-                           (romacs-mail-show--subject-heading subj-fit)))
+                           (romacs-mail-message-subject-heading subj-fit)))
                (lead (concat prefix subj-str))
                (room (- width (string-width lead) 4))
                (hints (if (> room 6)

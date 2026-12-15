@@ -84,6 +84,20 @@ fn spawn<T: Send + 'static>(
     Ok(receiver)
 }
 
+/// Only an empty, still-connected worker may keep a startup pending.
+fn worker_result<T>(reply: &Reply<T>, worker: &str) -> Result<Option<T>, String> {
+    match reply.try_recv() {
+        Ok(result) => result.map(Some),
+        Err(TryRecvError::Empty) => Ok(None),
+        Err(TryRecvError::Disconnected) => Err(format!("GPU {worker} worker exited without a result")),
+    }
+}
+
+/// Runs in the device worker on startup and on the render thread during recovery.
+pub(super) fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), String> {
+    pollster::block_on(romacs_renderer_wgpu::request_renderer_device(adapter, "Romacs Render Thread Device"))
+}
+
 pub(super) struct PreparedGpu {
     pub(super) window: Arc<dyn Window>,
     pub(super) instance: wgpu::Instance,
@@ -143,74 +157,34 @@ impl PendingGpu {
     }
 
     pub(super) fn poll(self, proxy: &EventLoopProxy, workers: &mut GpuWorkers) -> Result<GpuPoll, String> {
-        match self {
-            Self::SurfaceSize(prepared) => Ok(Self::when_sized(prepared)),
-            Self::Adapters { ref reply, .. } => {
-                let result = match reply.try_recv() {
-                    Ok(result) => result?,
-                    Err(TryRecvError::Empty) => return Ok(GpuPoll::Pending(self)),
-                    Err(TryRecvError::Disconnected) => {
-                        return Err("GPU adapter worker exited without a result".into());
-                    }
+        let prepared = match self {
+            Self::SurfaceSize(prepared) => prepared,
+            Self::Adapters { window, reply } => {
+                let Some((instance, adapters)) = worker_result(&reply, "adapter")? else {
+                    return Ok(GpuPoll::Pending(Self::Adapters { window, reply }));
                 };
-                let Self::Adapters { window, .. } = self else {
-                    unreachable!()
-                };
-                let (instance, adapters) = result;
-                // The pinned desktop HALs do not use enumeration's surface
-                // hint, so the surface is made here on the main thread and
-                // the choice filters by it.
-                let surface = instance
-                    .create_surface(window.clone())
-                    .map_err(|error| error.to_string())?;
+                // The pinned desktop HALs ignore enumeration's surface hint.
+                // Make the surface on the main thread and filter by it here.
+                let surface = instance.create_surface(window.clone()).map_err(|error| error.to_string())?;
                 let adapter = romacs_renderer_wgpu::choose_adapter(adapters, Some(&surface))
                     .ok_or_else(|| "no GPU adapter supports the native surface".to_owned())?;
                 let worker_adapter = adapter.clone();
                 crate::paint_host::trace_gpu("adapter-chosen");
                 let reply = spawn("gpu-device", proxy.clone(), workers, move || {
-                    let device = pollster::block_on(romacs_renderer_wgpu::request_renderer_device(
-                        &worker_adapter,
-                        "Romacs Render Thread Device",
-                    ));
+                    let device = request_device(&worker_adapter);
                     crate::paint_host::trace_gpu("device");
                     device
                 })?;
-                Ok(GpuPoll::Pending(Self::Device {
-                    window,
-                    instance,
-                    surface,
-                    adapter,
-                    reply,
-                }))
+                return Ok(GpuPoll::Pending(Self::Device { window, instance, surface, adapter, reply }));
             }
-            Self::Device { ref reply, .. } => {
-                let (device, queue) = match reply.try_recv() {
-                    Ok(result) => result?,
-                    Err(TryRecvError::Empty) => return Ok(GpuPoll::Pending(self)),
-                    Err(TryRecvError::Disconnected) => {
-                        return Err("GPU device worker exited without a result".into());
-                    }
+            Self::Device { window, instance, surface, adapter, reply } => {
+                let Some((device, queue)) = worker_result(&reply, "device")? else {
+                    return Ok(GpuPoll::Pending(Self::Device { window, instance, surface, adapter, reply }));
                 };
-                let Self::Device {
-                    window,
-                    instance,
-                    surface,
-                    adapter,
-                    ..
-                } = self
-                else {
-                    unreachable!()
-                };
-                Ok(Self::when_sized(PreparedGpu {
-                    window,
-                    instance,
-                    surface,
-                    adapter,
-                    device,
-                    queue,
-                }))
+                PreparedGpu { window, instance, surface, adapter, device, queue }
             }
-        }
+        };
+        Ok(Self::when_sized(prepared))
     }
 
     fn when_sized(prepared: PreparedGpu) -> GpuPoll {
@@ -220,5 +194,26 @@ impl PendingGpu {
         } else {
             GpuPoll::Ready(prepared)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::worker_result;
+
+    #[test]
+    fn only_a_live_worker_without_a_result_stays_pending() {
+        let (sender, reply) = crossbeam_channel::bounded(1);
+        assert_eq!(worker_result(&reply, "adapter"), Ok(None));
+        sender.send(Ok(7)).unwrap();
+        drop(sender);
+        assert_eq!(worker_result(&reply, "adapter"), Ok(Some(7)));
+        assert_eq!(worker_result(&reply, "adapter"), Err("GPU adapter worker exited without a result".into()));
+
+        let (sender, reply) = crossbeam_channel::bounded(1);
+        sender.send(Err::<(), _>("driver error".into())).unwrap();
+        drop(sender);
+        assert_eq!(worker_result(&reply, "device"), Err("driver error".into()));
+        assert_eq!(worker_result(&reply, "device"), Err("GPU device worker exited without a result".into()));
     }
 }

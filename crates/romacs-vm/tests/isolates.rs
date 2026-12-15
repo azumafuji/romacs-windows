@@ -881,7 +881,8 @@ fn a_retired_worker_ends_without_a_wait_or_a_death_report() {
 #[test]
 fn every_condition_isolate_el_raises_is_an_isolate_error() {
     let lifecycle = tree_lisp::text("vm/isolate-lifecycle.el");
-    let source = tree_lisp::text("vm/isolate.el") + &tree_lisp::text("vm/isolate-worker.el") + &lifecycle;
+    let source = ["vm/isolate.el", "vm/isolate-zygote.el", "vm/isolate-delivery.el", "vm/isolate-worker.el"]
+        .map(tree_lisp::text).concat() + &lifecycle;
     // `(romacs--isolate-dead ISOLATE 'NAME ...)` and `(signal 'NAME ...)`.
     let quoted = |text: &str| text.strip_prefix('\'').map(|text| {
         text.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>()

@@ -17,7 +17,7 @@ mod resources;
 use resources::restricted_image_href_resolver;
 pub use resources::{SvgResourceContext, resolve_embedded_image};
 
-use crate::decode::constrain_raster_extent;
+use crate::decode::{orient_raster, upright_geometry};
 use romacs_display_protocol::px;
 use romacs_display_protocol::{
     ImageColorContext, ImageIntrinsicExtent, ImageRealization, ImageRotation, ImageSizeSpec,
@@ -147,14 +147,8 @@ fn decode_inner(
     resources: &SvgResourceContext,
 ) -> Option<DecodedSvg> {
     let loaded = load(data, resources, SvgColorMode::Face(colors))?;
-    // A vector document rasterizes straight to the requested size, so GNU's
-    // `compute_image_size` is applied against its natural extent here rather
-    // than by resampling afterwards. Pixel extents use layout×report scale so
-    // `:scale default` on HiDPI recovers img->width without inverting ceil.
-    let geometry = realization.resolve_geometry(size, loaded.intrinsic, ImageRotation::None);
-    // Match GNU `scale_image_size`: ceil so fractional device scales never
-    // discard a partial SVG pixel. Constrain once more to the GPU limit.
-    let geometry = geometry.with_raster(constrain_raster_extent(geometry.raster()));
+    // Paint the vector document directly into the requested raster.
+    let geometry = upright_geometry(loaded.intrinsic, size, realization);
     let (raster_width, raster_height) = geometry.raster().dimensions();
     let raster_bytes = (raster_width as usize)
         .checked_mul(raster_height as usize)?
@@ -175,24 +169,8 @@ fn decode_inner(
         return None;
     }
 
-    // Rotate after painting, matching GNU's order (size, then turn).
-    let rgba = match rotation {
-        ImageRotation::None => rgba,
-        turn => {
-            let source = image::RgbaImage::from_raw(raster_width, raster_height, rgba)?;
-            let turned = match turn {
-                ImageRotation::Quarter => image::imageops::rotate90(&source),
-                ImageRotation::Half => image::imageops::rotate180(&source),
-                ImageRotation::ThreeQuarter => image::imageops::rotate270(&source),
-                ImageRotation::None => unreachable!("handled above"),
-            };
-            turned.into_raw()
-        }
-    };
-    Some(DecodedSvg {
-        geometry: geometry.oriented(rotation),
-        rgba,
-    })
+    let (geometry, rgba) = orient_raster(geometry, rgba, rotation)?;
+    Some(DecodedSvg { geometry, rgba })
 }
 
 fn load(

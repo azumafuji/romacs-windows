@@ -52,6 +52,9 @@ fn fenced_and_indented_code() {
     // the window's edge there too; an indented one from its text.
     assert_eq!(covered(text, Kind::CodeBlock), ["```rust title\nfn x() {}\n```\n", "indented\n"]);
     assert_eq!(covered(text, Kind::Language), ["rust title"]);
+    let raw = "~~~  c&#43;&#43; τίτλος\t\r\n";
+    assert_eq!(covered(raw, Kind::Language), ["c&#43;&#43; τίτλος"]);
+    assert_eq!(spans(raw).codes[0].language.as_deref(), Some("c&#43;&#43;"));
     assert_eq!(kinds_at(text, "fn x"), [Kind::CodeBlock]);
     assert_eq!(kinds_at(text, "```\n\n"), [Kind::Markup, Kind::CodeBlock]);
     assert_eq!(kinds_at(text, "\n\n    indented"), [Kind::CodeBlock]);
@@ -91,6 +94,8 @@ fn tables() {
     assert_eq!(covered(text, Kind::TableHeader).len(), 1);
     assert_eq!(kinds_at(text, "a |"), [Kind::TableHeader, Kind::Table]);
     assert_eq!(kinds_at(text, "|---"), [Kind::Markup, Kind::Table]);
+    assert_eq!(kinds_at(text, ":-:"), [Kind::Markup, Kind::Table]);
+    assert_eq!(kinds_at("| h |\n|---|\n", "---"), [Kind::Markup, Kind::Table]);
     assert_eq!(kinds_at(text, "| d"), [Kind::Markup, Kind::Table]);
     assert_eq!(kinds_at(text, "d |"), [Kind::Table]);
     // An escaped pipe is the cell's.

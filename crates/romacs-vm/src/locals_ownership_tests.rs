@@ -98,9 +98,28 @@ fn a_local_keeps_its_obarray_symbol_and_a_reused_slot_has_none() {
     assert_eq!(vm.display(none).unwrap(), "(nil nil)");
 }
 
+#[test]
+fn no_op_local_writes_leave_the_old_buffer_clean() {
+    for multibyte in ["t", "nil"] {
+        let mut vm = Vm::new();
+        vm.eval_source_raw(&format!("(set-buffer (get-buffer-create \"old\"))
+          (set-buffer-multibyte {multibyte})
+          (set (make-local-variable 'present) 7)
+          (make-variable-buffer-local 'absent)")).unwrap();
+        vm.check_buffer_entry_store(false, |vm, index| {
+            vm.set_per_buffer_of(index, "absent", Value::TRUE);
+            let seen = vm.eval_source_raw("(make-local-variable 'present)
+              (kill-local-variable 'absent)
+              (kill-local-variable 'major-mode)
+              (list present (local-variable-p 'absent))").unwrap();
+            assert_eq!(vm.display(seen).unwrap(), "(7 nil)");
+        });
+    }
+}
+
 /// A minor reads an old buffer's locals only when something was stored
-/// into the buffer since the last collection: every store into them goes
-/// through `Vm::store_local`, which marks the buffer. So a minor's work on
+/// into the buffer since the last collection. Every write goes through
+/// `Table::per_buffer_mut`, which marks the buffer. So a minor's work on
 /// locals does not grow with the old buffers that hold them, and a young
 /// value stored into an old buffer's local, by a set or by a new local,
 /// survives it.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Feed each GNU-read top-level form of FILE to one Romacs --eval-stream session.
-Usage: drive.py VM2_BIN FILE...   Prints per-file accepted/total, first error, error histogram."""
+Report the accepted count, first failure and error histogram for each file."""
 import argparse
 import collections
 import json
@@ -36,16 +36,19 @@ def probe(path, forms, process):
         else:
             ok += 1
     print(f"== {path.name}: accepted {ok}/{len(forms)} top-level forms")
-    print(f"   first failure: form#{first[0]} ({first[1]}) line {first[3]}: {first[2]}" if first else "   no failure")
+    if first:
+        print(f"   first failure: form#{first[0]} ({first[1]}) line {first[3]}: {first[2]}")
     if died:
-        print(f"   VM2 PROCESS DIED (panic) at form#{died[0]} ({died[1]}) line {died[2]}; forms after it not attempted")
+        print(f"   Romacs closed its output at form#{died[0]} ({died[1]}) line {died[2]}. Remaining forms were not attempted.")
+    elif not first:
+        print("   no failure")
     print("   errors:", dict(hist.most_common(6)))
     print("   failing heads:", dict(heads_fail.most_common(8)))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('binary')
+    parser.add_argument('binary', metavar='ROMACS_BIN', help='path to romacs-vm')
     parser.add_argument('files', type=Path, nargs='+')
     parser.add_argument('--output-dir', type=Path, default=HERE, help='where to keep form spans and stderr')
     args = parser.parse_args()

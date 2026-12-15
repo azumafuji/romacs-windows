@@ -107,10 +107,8 @@ fn list_directory(cx: &mut Leaf<'_>, directory: Value, file: Value, saved: &[Val
         let mut value = cx.make_string(shown, multibyte);
         if attrs != Value::NIL {
             // dired.c file_attributes: fstatat on the directory's entry.
-            let mut entry = directory_file.as_os_str().as_bytes().to_vec();
-            entry.push(b'/');
-            entry.extend_from_slice(&os_name);
-            let attributes = super::savejourney::native_attributes(cx, &std::path::PathBuf::from(std::ffi::OsString::from_vec(entry)), id_format)?;
+            let entry = directory_file.join(std::ffi::OsString::from_vec(os_name));
+            let attributes = super::savejourney::native_attributes(cx, &entry, id_format, None)?;
             value = cx.cons(value, attributes);
         }
         result = cx.cons(value, result);

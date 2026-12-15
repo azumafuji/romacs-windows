@@ -95,4 +95,7 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT / "tools/lib"))
+    from gate_loader import load_gate
+    load_gate().prepare_shell()
     sys.exit(main())

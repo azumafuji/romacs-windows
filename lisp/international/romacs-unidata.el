@@ -10,17 +10,72 @@
 ;; Adapted from GNU admin/unidata/unidata-gen.el at the pin.  GNU's
 ;; generated uni-*.el tables carry these functions as byte code in their
 ;; extra slots.  Romacs runs Lisp from source, so its copies of those tables
-;; name the functions below instead (ledger/divergences VM2-UNIDATA1).  Each
-;; body is unidata-gen.el's function of the same suffix; the defsubst
-;; `unidata-decode-word' is the plain function `romacs-unidata--decode-word'.
+;; name the functions below instead (ledger/divergences VM2-UNIDATA1).
 
 ;;; Code:
 
-(defun romacs-unidata--decode-word (code word-table)
-  "Return the word of WORD-TABLE that CODE stands for, or nil."
-  (setq code (- code 3))
-  (if (< code (length word-table))
-      (aref word-table code)))
+(defun romacs-unidata--join-name (words)
+  "Join WORDS with spaces except around embedded hyphens."
+  (if (member "-" words)
+      (let ((parts (list (pop words))))
+        (while words
+          (push (if (string= (car words) "-") (pop words) " ") parts)
+          (when words (push (pop words) parts)))
+        (apply #'concat (nreverse parts)))
+    (mapconcat #'identity words " ")))
+
+(defun romacs-unidata--decode-block (block data)
+  "Decode BLOCK into 128 property values using slot 4's DATA.
+An entry starts with 0 for a full list, 1 for a new difference byte
+or 2 to reuse it.  Its nibbles give the prefix length and suffix
+offset in the last nonempty list."
+  (let* ((names (and (> (length data) 0) (vectorp (aref data 0))))
+         (words (if names (aref data 0) data))
+         (limit (+ 3 (length words)))
+         (entries (make-vector 128 nil))
+         (pos 1) (end (length block)) (index 0)
+         head tail previous diff)
+    (while (<= pos end)
+      (let ((code (if (= pos end) 0 (aref block pos))))
+        (setq pos (1+ pos))
+        (if (>= code 3)
+            (let ((word (and (< code limit) (aref words (- code 3)))))
+              (push (if names (symbol-name word) (or word code)) head))
+          (when (or head tail)
+            (setq previous (if (cdr head) (nreverse head) head))
+            (when tail (setq previous (nconc previous tail)))
+            (aset entries index (if names (romacs-unidata--join-name previous) previous))
+            (setq head nil tail nil))
+          (setq index (1+ index))
+          (when (> code 0)
+            (when (= code 1)
+              (setq diff (aref block pos) pos (1+ pos)))
+            (setq tail (nthcdr (% diff 16) previous))
+            (let ((prefix previous))
+              (dotimes (_ (/ diff 16))
+                (push (pop prefix) head)))))))
+    entries))
+
+(defun romacs-unidata--expand-block (char block table)
+  "Expand BLOCK into TABLE and return the property value for CHAR."
+  (let* ((start (logand char (lognot 127)))
+         (data (char-table-extra-slot table 4))
+         (case-fold-search nil)
+         (entries (romacs-unidata--decode-block block data)))
+    (dotimes (i 128)
+      (aset table (+ start i) (aref entries i)))
+    (aref entries (- char start))))
+
+(defun romacs-unidata--hangul-name (char jamo)
+  "Return the Hangul syllable name for CHAR using the JAMO names."
+  (let* ((index (- char #xAC00))
+         (initial (/ index 588))
+         (vowel (/ (% index 588) 28))
+         (final (% index 28)))
+    (format "HANGUL SYLLABLE %s%s%s"
+            (or (aref (aref jamo 0) initial) "")
+            (aref (aref jamo 1) vowel)
+            (if (zerop final) "" (aref (aref jamo 2) (1- final))))))
 
 (defun romacs-unidata-get-name (char val table)
   "Return the name of CHAR; VAL is (aref TABLE CHAR).
@@ -28,91 +83,18 @@ A word-list block is expanded into TABLE on first use."
   (cond
    ((stringp val)
     (if (> (aref val 0) 0)
-	val
-      (let* ((first-char (ash (ash char -7) 7))
-	     (word-table (aref (char-table-extra-slot table 4) 0))
-	     (i 1)
-	     (len (length val))
-	     (vec (make-vector 128 nil))
-	     (idx 0)
-	     (case-fold-search nil)
-	     c word-list tail-list last-list diff-head)
-	(while (< i len)
-	  (setq c (aref val i))
-	  (if (< c 3)
-	      (progn
-		(if (or word-list tail-list)
-		    (aset vec idx
-			  (setq last-list (nconc word-list tail-list))))
-		(setq i (1+ i) idx (1+ idx)
-		      word-list nil tail-list nil)
-		(if (> c 0)
-		    (let ((l last-list))
-		      (if (= c 1)
-			  (setq diff-head
-				(prog1 (aref val i) (setq i (1+ i)))))
-		      (setq tail-list (nthcdr (% diff-head 16) last-list))
-		      (dotimes (_ (/ diff-head 16))
-			(setq word-list (nconc word-list (list (car l)))
-			      l (cdr l))))))
-	    (setq word-list
-		  (nconc word-list
-			 (list (symbol-name
-				(romacs-unidata--decode-word c word-table))))
-		  i (1+ i))))
-	(if (or word-list tail-list)
-	    (aset vec idx (nconc word-list tail-list)))
-	(setq val nil)
-	(dotimes (i 128)
-	  (setq c (+ first-char i))
-	  (let ((name (aref vec i)))
-	    (if name
-		(let ((tail (cdr (setq name (copy-sequence name))))
-		      elt)
-		  (while tail
-		    (setq elt (car tail))
-		    (or (string= elt "-")
-			(progn
-			  (setcdr tail (cons elt (cdr tail)))
-			  (setcar tail " ")))
-		    (setq tail (cddr tail)))
-		  (setq name (apply #'concat name))))
-	    (aset table c name)
-	    (if (= c char)
-		(setq val name))))
-	val)))
-
+        val
+      (romacs-unidata--expand-block char val table)))
    ((and (integerp val) (> val 0))
-    (let* ((symbol-table (aref (char-table-extra-slot table 4) 1))
-	   (sym (aref symbol-table (1- val))))
-      (cond ((eq sym 'HANGUL\ SYLLABLE)
-	     (let ((jamo-name-table (aref (char-table-extra-slot table 4) 2)))
-	       ;; SIndex = S - SBase
-	       (setq char (- char #xAC00))
-	       (let ( ;; LIndex = SIndex / NCount
-		     (L (/ char 588))
-		     ;; VIndex = (SIndex % NCount) * TCount
-		     (V (/ (% char 588) 28))
-		     ;; TIndex = SIndex % TCount
-		     (T (% char 28)))
-		 (format "HANGUL SYLLABLE %s%s%s"
-			 ;; U+110B is nil in this table.
-			 (or (aref (aref jamo-name-table 0) L) "")
-			 (aref (aref jamo-name-table 1) V)
-			 (if (= T 0) ""
-			   (aref (aref jamo-name-table 2) (1- T)))))))
-	    ((eq sym 'CJK\ IDEOGRAPH)
-	     (format "%s-%04X" sym char))
-	    ((eq sym 'TANGUT\ IDEOGRAPH)
-	     (format "%s-%04X" sym char))
-	    ((eq sym 'CJK\ COMPATIBILITY\ IDEOGRAPH)
-	     (format "%s-%04X" sym char))
-	    ((eq sym 'HIGH\ SURROGATE)
-	     (format "%s-%04X" sym char))
-	    ((eq sym 'LOW\ SURROGATE)
-	     (format "%s-%04X" sym char))
-	    ((eq sym 'VARIATION\ SELECTOR)
-	     (format "%s-%d" sym (+ (- char #xe0100) 17))))))))
+    (let* ((data (char-table-extra-slot table 4))
+           (kind (aref (aref data 1) (1- val))))
+      (cond ((eq kind 'HANGUL\ SYLLABLE)
+             (romacs-unidata--hangul-name char (aref data 2)))
+            ((memq kind '(CJK\ IDEOGRAPH TANGUT\ IDEOGRAPH CJK\ COMPATIBILITY\ IDEOGRAPH
+                          HIGH\ SURROGATE LOW\ SURROGATE))
+             (format "%s-%04X" kind char))
+            ((eq kind 'VARIATION\ SELECTOR)
+             (format "%s-%d" kind (+ (- char #xe0100) 17))))))))
 
 (defun romacs-unidata--split-name (name)
   "NAME's words as admin/unidata/unidata-gen.el's `unidata-split-name'
@@ -177,86 +159,37 @@ ideographs) are not searched."
             (setq block (+ block 128)))))
       nil)))
 
+(defun romacs-unidata--expand-before-write (char table)
+  "Use TABLE's reader to expand any compressed block containing CHAR."
+  (let ((block (aref table char)))
+    (when (and (stringp block) (zerop (aref block 0)))
+      (funcall (char-table-extra-slot table 1) char block table))))
+
 (defun romacs-unidata-put-name (char val table)
   "Store VAL as the name of CHAR in TABLE."
-  (let ((current-val (aref table char)))
-    (if (and (stringp current-val) (= (aref current-val 0) 0))
-	(funcall (char-table-extra-slot table 1) char current-val table))
-    (aset table char val)))
+  (romacs-unidata--expand-before-write char table)
+  (aset table char val))
 
 (defun romacs-unidata-get-decomposition (char val table)
   "Return the decomposition of CHAR; VAL is (aref TABLE CHAR)."
   (cond
-   ((not val)
-    (list char))
-
-   ((consp val)
-    val)
-
+   ((not val) (list char))
+   ((consp val) val)
    ((stringp val)
     (if (> (aref val 0) 0)
-	val
-      (let* ((first-char (ash (ash char -7) 7))
-	     (word-table (char-table-extra-slot table 4))
-	     (i 1)
-	     (len (length val))
-	     (vec (make-vector 128 nil))
-	     (idx 0)
-	     (case-fold-search nil)
-	     c word-list tail-list last-list diff-head)
-	(while (< i len)
-	  (setq c (aref val i))
-	  (if (< c 3)
-	      (progn
-		(if (or word-list tail-list)
-		    (aset vec idx
-			  (setq last-list (nconc word-list tail-list))))
-		(setq i (1+ i) idx (1+ idx)
-		      word-list nil tail-list nil)
-		(if (> c 0)
-		    (let ((l last-list))
-		      (if (= c 1)
-			  (setq diff-head
-				(prog1 (aref val i) (setq i (1+ i)))))
-		      (setq tail-list (nthcdr (% diff-head 16) last-list))
-		      (dotimes (_ (/ diff-head 16))
-			(setq word-list (nconc word-list (list (car l)))
-			      l (cdr l))))))
-	    (setq word-list
-		  (nconc word-list
-			 (list (or (romacs-unidata--decode-word c word-table) c)))
-		  i (1+ i))))
-	(if (or word-list tail-list)
-	    (aset vec idx (nconc word-list tail-list)))
-	(dotimes (i 128)
-	  (aset table (+ first-char i) (aref vec i)))
-	(setq val (aref vec (- char first-char)))
-	(or val (list char)))))
-
-   ;; Hangul syllable
+        val
+      (or (romacs-unidata--expand-block char val table) (list char))))
    ((and (eq val 0) (>= char #xAC00) (<= char #xD7A3))
-    ;; SIndex = S (char) - SBase (#xAC00)
-    (setq char (- char #xAC00))
-    (let (;; L = LBase + SIndex / NCount
-	  (L (+ #x1100 (/ char 588)))
-	  ;; V = VBase + (SIndex % NCount) * TCount
-	  (V (+ #x1161 (/ (% char 588) 28)))
-	  ;; LV = SBase + (SIndex / TCount) * TCount
-	  (LV (+ #xAC00 (* (/ char 28) 28)))
-	  ;; T = TBase + SIndex % TCount
-	  (T (+ #x11A7 (% char 28))))
-      (if (= T #x11A7)
-	  (list L V)
-	(list LV T))))
-
-   ))
+    (let* ((index (- char #xAC00))
+           (final (% index 28)))
+      (if (zerop final)
+          (list (+ #x1100 (/ index 588)) (+ #x1161 (/ (% index 588) 28)))
+        (list (- char final) (+ #x11A7 final)))))))
 
 (defun romacs-unidata-put-decomposition (char val table)
   "Store VAL as the decomposition of CHAR in TABLE."
-  (let ((current-val (aref table char)))
-    (if (and (stringp current-val) (= (aref current-val 0) 0))
-	(funcall (char-table-extra-slot table 1) char current-val table))
-    (aset table char val)))
+  (romacs-unidata--expand-before-write char table)
+  (aset table char val))
 
 (defun romacs-unidata-describe-general-category (val)
   "Describe general category VAL."

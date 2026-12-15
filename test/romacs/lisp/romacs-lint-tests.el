@@ -228,6 +228,26 @@ for a variable GNU documents pass."
   (should (equal (romacs-lint-tests--lint romacs-lint-tests--cookie "(defvar romacs-lint-tests--i nil)" "(defun romacs-lint-tests--i (x)")
                  '("error: does not read: the form at line 3: the file ends inside it; fix: balance the form"))))
 
+(ert-deftest romacs-lint-tests-finding-order ()
+  "An unread form wins over a load error.  Earlier forms still get checked.
+Dynamic binding disables the lexical walk but leaves the file checks intact."
+  (let* ((body "(defun romacs-lint-tests-order () (let (unused) (car lint-free nil)))")
+         (results (romacs-lint-tests--tree-lint
+                   `(("lisp/agents/romacs-order.el" ,body "(")
+                     ("lisp/agents/romacs-dynamic.el" ";;; -*- lexical-binding: nil -*-" ,body)))))
+    (should (equal (cl-loop for (file . lines) in results
+                            collect (cons file (mapcar (lambda (line) (car (split-string line "; fix: "))) lines)))
+                   '(("lisp/agents/romacs-order.el"
+                      "1 error: does not read: the form at line 2: the file ends inside it"
+                      "1 warning: no lexical-binding cookie: this machine loads the file lexically, GNU Emacs dynamically"
+                      "1 warning: in romacs-lint-tests-order: public definition has no docstring"
+                      "1 warning: in romacs-lint-tests-order: `lint-free' is a free variable"
+                      "1 warning: in romacs-lint-tests-order: lexical variable `unused' is never used"
+                      "1 error: in romacs-lint-tests-order: `car' called with 2 arguments, takes (1 . 1)")
+                     ("lisp/agents/romacs-dynamic.el"
+                      "1 warning: lexical-binding: nil asks for dynamic binding, which nothing else here uses"
+                      "2 warning: in romacs-lint-tests-order: public definition has no docstring"))))))
+
 (ert-deftest romacs-lint-tests-declared-hint ()
   "A hint its owner put on a function reaches each caller in another file."
   (defalias 'romacs-lint-tests--slow #'identity)
@@ -250,14 +270,72 @@ machine's state under it is not."
   (should-not (romacs-lint--stateless-p 'outer '((outer inner) (inner romacs--rust-definition))))
   (should-not (romacs-lint--stateless-p 'outer '((outer inner subr-arity) (inner romacs-lint--state)))))
 
+(ert-deftest romacs-lint-tests-worker-hints ()
+  "A worker hint depends on the bodies of later definitions in the file."
+  (let* ((definition "(defun romacs-lint-tests--%s (x)
+  (or (stringp x) (symbolp x) (floatp x) (integerp x)
+      (and (consp x) (eq (car x) (romacs-lint-tests--%s x)))))")
+         (findings (romacs-lint-tests--lint
+                    romacs-lint-tests--cookie
+                    (format definition "one" "pure")
+                    (format definition "two" "state")
+                    "(defun romacs-lint-tests--pure (x) (cdr x))"
+                    "(defun romacs-lint-tests--state (x) (or (cdr x) fill-column))")))
+    (should (= (length findings) 1))
+    (should (string-prefix-p "hint: in romacs-lint-tests--one: reaches no machine state" (car findings)))))
+
+(defun romacs-lint-tests--events (form &rest specials)
+  "Return the events of expanded FORM in a file declaring SPECIALS."
+  (let ((special (make-hash-table :test #'eq)) events)
+    (dolist (name specials) (puthash name t special))
+    (romacs-lint--walk form nil nil special (lambda (event) (push event events)))
+    (nreverse events)))
+
+(ert-deftest romacs-lint-tests-binding-order ()
+  "Only `let*' sees earlier bindings in initializers.  A write counts as a
+use of the innermost binding, after the value has been walked."
+  (should (equal (romacs-lint-tests--events
+                  '(let ((lint-x (source)) (lint-y lint-x) lint-z _quiet lint-w)
+                     (let* ((lint-x lint-y) (lint-next lint-x))
+                       (setq lint-next (first-value) lint-free (second-value)))))
+                 '((call source 0 nil) (state) (free lint-x)
+                   (call first-value 0 nil) (call second-value 0 nil) (state) (free lint-free)
+                   (unused lint-w) (unused lint-z) (unused lint-x)))))
+
+(ert-deftest romacs-lint-tests-lambda-and-handler-scope ()
+  "An inline lambda evaluates arguments outside its bindings and stays
+inside the enclosing function.  The error variable belongs to handlers."
+  (should (equal (romacs-lint-tests--events
+                  '(function
+                    (lambda (x &optional lint-fluid &rest xs)
+                      ((lambda (lint-arg)
+                         (condition-case lint-err
+                             (use lint-err lint-arg x)
+                           (error (recover lint-err xs lint-fluid))))
+                       (prepare lint-arg))))
+                  'lint-fluid)
+                 '((enter) (state) (call prepare 1 nil) (state) (free lint-arg)
+                   (call use 3 nil) (state) (free lint-err)
+                   (call recover 3 nil) (state) (leave)))))
+
+(ert-deftest romacs-lint-tests-guard-scope ()
+  "A later clause inherits only the failure of earlier tests.
+Short-circuit forms add their own guards in evaluation order."
+  (let ((events (romacs-lint-tests--events
+                 '(cond ((not (fboundp 'a)))
+                        ((boundp 'b) (and (fboundp 'c) #'c))
+                        (t (or (not (fboundp 'd)) #'d))))))
+    (should (equal (assq 'function events)
+                   '(function c ((function . c) (variable . b) (function . a)))))
+    (should (equal (car (last events)) '(function d ((function . d) (function . a)))))))
+
 (ert-deftest romacs-lint-tests-state-in-a-body ()
   "A body that reads, writes or binds a variable not its own, or saves the
 buffer's state, reaches the machine's state; one that keeps to its own
 variables does not."
   (cl-flet ((callees (source)
-              (let (events)
-                (romacs-lint--walk (romacs-lint--expand (read source)) nil nil (make-hash-table) (lambda (event) (push event events)))
-                (romacs-lint--inner-callees (nreverse events)))))
+              (romacs-lint--inner-callees
+               (romacs-lint-tests--events (romacs-lint--expand (read source))))))
     (should (equal (callees "(defun f (x) (let ((y (car x))) (setq y (cdr y)) y))") '(car cdr)))
     (should (memq 'romacs-lint--state (callees "(defun f (x) (car (list x fill-column)))")))
     (should (memq 'romacs-lint--state (callees "(defun f (x) (setq fill-column x))")))

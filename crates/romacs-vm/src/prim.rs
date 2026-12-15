@@ -93,7 +93,7 @@ pub(crate) enum Fault {
 impl Fault {
     /// Preserve the Lisp error text shared by unsupported primitive operations.
     fn unsupported(what: impl std::fmt::Display) -> Self {
-        Self::Error(format!("VM2 {what} is unsupported"))
+        Self::Error(format!("Romacs VM {what} is unsupported"))
     }
 }
 

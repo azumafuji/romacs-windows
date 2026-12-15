@@ -488,5 +488,4 @@ impl Vm {
 }
 
 #[cfg(test)]
-#[path = "store_val/pool_tests.rs"]
 mod tests;

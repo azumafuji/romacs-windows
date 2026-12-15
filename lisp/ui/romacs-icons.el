@@ -1,229 +1,21 @@
-;;; romacs-icons.el --- Romacs's icons: characters of its own font  -*- lexical-binding: t -*-
+;;; romacs-icons.el --- Icons for files, directories, modes and buffers  -*- lexical-binding: t -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
 ;;; Commentary:
-;; An icon is a character of Romacs Icons (RomacsIcons.ttf, which
-;; crates/romacs-icon-font builds from Symbols Nerd Font, assets/icons):
-;; a glyph at its Nerd Fonts codepoint in a Private Use Area, under its
-;; Nerd Fonts name (`romacs-icons-glyph', `romacs-icons-glyph-names').
-;; The GUI host makes the font a Fontconfig application font at startup,
-;; and the layout draws every Private Use character from it first, in
-;; one column, so an icon is text in any face: `format-mode-line'
-;; returns it, the glyph atlas caches it.
-;;
-;; `romacs-icon' gives a role's icon (`romacs-icons-roles': modified,
-;; branch, ...), for the mode line and the agents.  `romacs-icons-for-file',
-;; `-for-directory', `-for-mode' and `-for-buffer' give a file's, a
-;; directory's, a mode's and a buffer's, from the tables in
-;; romacs-icons-tables.el; `romacs-icons-for-completion' a completion
-;; candidate's.  romacs-icons-surfaces.el shows them in dired and ibuffer,
-;; romacs-complete.el in completion; lisp/ui/nerd-icons.el is nerd-icons'
-;; API over them.
-;;
-;; `romacs-icons-mode' is the one switch: off, no icon shows.  Where the
-;; font is not there (`--batch', a stripped install) or
-;; `romacs-icons-source' is `text', `romacs-icon' gives the role's Unicode
-;; symbol instead, and with `romacs-icons-ascii' its ASCII character; the
-;; places icons show in show none.  ledger/divergences VM2-MODE-LINE.
+;; romacs-icons-roles.el defines `romacs-icon', the settings and the
+;; faces.  `romacs-icons-for-file' and `romacs-icons-for-directory' use
+;; the names in romacs-icons-files.el.
+;; `romacs-icons-for-mode' uses romacs-icons-tables.el.
+;; `romacs-icons-for-buffer' and `romacs-icons-for-completion' use both.
+;; romacs-icons-surfaces.el shows icons in Dired and Ibuffer,
+;; romacs-complete.el in completion.  nerd-icons.el provides the nerd-icons API.
 
 ;;; Code:
 
 (require 'cl-lib)
-
-(defgroup romacs-icons nil
-  "Romacs's icons."
-  :group 'faces
-  :prefix "romacs-icons-")
-
+(require 'romacs-icons-roles)
 (require 'romacs-icons-tables)
-
-;;;; Faces
-
-(defface romacs-icon '((t))
-  "Icons, over the face of the text they are in.")
-
-(defface romacs-icons-red
-  '((((background light)) :inherit romacs-icon :foreground "#b5372f")
-    (t :inherit romacs-icon :foreground "#e06c75"))
-  "Red icons: Ruby, Git, Java, HTML.")
-
-(defface romacs-icons-orange
-  '((((background light)) :inherit romacs-icon :foreground "#a85f0e")
-    (t :inherit romacs-icon :foreground "#d19a66"))
-  "Orange icons: Rust, Makefiles, archives.")
-
-(defface romacs-icons-yellow
-  '((((background light)) :inherit romacs-icon :foreground "#8a6d00")
-    (t :inherit romacs-icon :foreground "#e5c07b"))
-  "Yellow icons: JavaScript, Python's, settings.")
-
-(defface romacs-icons-green
-  '((((background light)) :inherit romacs-icon :foreground "#2e7d32")
-    (t :inherit romacs-icon :foreground "#98c379"))
-  "Green icons: Vue, shells' configs, spreadsheets.")
-
-(defface romacs-icons-cyan
-  '((((background light)) :inherit romacs-icon :foreground "#00838f")
-    (t :inherit romacs-icon :foreground "#56b6c2"))
-  "Cyan icons: Go, Docker, links.")
-
-(defface romacs-icons-blue
-  '((((background light)) :inherit romacs-icon :foreground "#1e5fb4")
-    (t :inherit romacs-icon :foreground "#61afef"))
-  "Blue icons: C, TypeScript, Nix, directories.")
-
-(defface romacs-icons-magenta
-  '((((background light)) :inherit romacs-icon :foreground "#8e3ba8")
-    (t :inherit romacs-icon :foreground "#c678dd"))
-  "Magenta icons: Emacs Lisp, Haskell, shell scripts.")
-
-(defface romacs-icons-dim
-  '((((background light)) :inherit romacs-icon :foreground "#6b6f76")
-    (t :inherit romacs-icon :foreground "#7f848e"))
-  "Quiet icons: plain files, dotfiles, generated files.")
-
-;;;; The switch
-
-(defvar romacs-icons-refresh-hook nil
-  "Run when where icons show changes: `romacs-icons-mode' toggled,
-`romacs-icons-surfaces' set.")
-
-(define-minor-mode romacs-icons-mode
-  "Show icons: beside files, buffers and modes, in the mode line, in
-completion.  Off, no icon shows anywhere; `romacs-icons-surfaces' turns
-off one place's."
-  :global t
-  :init-value t
-  (run-hooks 'romacs-icons-refresh-hook))
-
-(defcustom romacs-icons-surfaces '(dired ibuffer completion vc)
-  "The places icons show in while `romacs-icons-mode' is on: `dired',
-beside each file; `ibuffer', beside each buffer; `completion', beside
-files, buffers and modes as completion offers them; `vc', in the views of
-version control (change views, branches, worktrees)."
-  :type '(set (const dired) (const ibuffer) (const completion) (const vc))
-  :set (lambda (symbol value)
-         (set-default symbol value)
-         (run-hooks 'romacs-icons-refresh-hook)))
-
-(defcustom romacs-icons-source 'romacs
-  "Where icons come from: `romacs', Romacs Icons where the font is there,
-else each role's Unicode symbol; `text', always the symbol."
-  :type '(choice (const romacs) (const text))
-  :set (lambda (symbol value)
-         (set-default symbol value)
-         (run-hooks 'romacs-icons-refresh-hook)))
-
-(defcustom romacs-icons-ascii nil
-  "Non-nil to show each icon as its ASCII character, or nothing."
-  :type 'boolean
-  :set (lambda (symbol value)
-         (set-default symbol value)
-         (run-hooks 'romacs-icons-refresh-hook)))
-
-(defvar romacs-icons--font 'unknown
-  "Whether Romacs Icons is there, once a graphic display answered.")
-
-(defun romacs-icons-font-p ()
-  "Whether Romacs Icons can draw icons here."
-  (when (eq romacs-icons--font 'unknown)
-    (when (display-graphic-p)
-      (setq romacs-icons--font (and (find-font (font-spec :family "Romacs Icons")) t))))
-  (eq romacs-icons--font t))
-
-(defun romacs-icons-p (&optional surface)
-  "Whether icons show, as glyphs of Romacs Icons: `romacs-icons-mode' on,
-the font there and wanted; with SURFACE, in that place of
-`romacs-icons-surfaces' too."
-  (and romacs-icons-mode (eq romacs-icons-source 'romacs) (not romacs-icons-ascii)
-       (or (null surface) (memq surface romacs-icons-surfaces))
-       (romacs-icons-font-p)))
-
-;;;; Roles
-
-(defvar romacs-icons-alist nil
-  "Each role's icon as the pane headers read it: (NAME CODEPOINT TEXT ASCII),
-`romacs-icons-roles' with each glyph as its codepoint
-\(crates/romacs-vm/src/pane_header/).")
-
-(defun romacs-icons--codepoint (glyph)
-  "GLYPH's codepoint: GLYPH a character, or a glyph's Nerd Fonts name; nil
-for a name Romacs Icons lacks."
-  (if (characterp glyph) glyph (romacs-icons-glyph glyph)))
-
-(defcustom romacs-icons-roles
-  '((modified "nf-md-content_save_edit" "●" "*") (saved "nf-md-content_save_outline" "○" "-")
-    (read-only "nf-md-lock" "⊘" "%") (remote "nf-md-earth" "⊕" "@")
-    (narrow "nf-md-unfold_less_horizontal" "⧖" "N") (branch "nf-dev-git_branch" "⎇" "~")
-    (tag "nf-md-tag_outline" "⌗" "#") (commit "nf-oct-git_commit" "●" "o") (error "nf-md-alert_circle_outline" "✖" "!")
-    (warning "nf-md-alert_outline" "⚠" "!") (note "nf-md-information_outline" "ⓘ" "i")
-    (check "nf-md-check_circle_outline" "✔" "+") (lsp "nf-oct-rocket" "⇄" "L")
-    (process "nf-oct-gear" "⚙" "&") (agent "nf-md-robot" "◉" "A")
-    (record "nf-md-record_rec" "⏺" "R") (overwrite "nf-md-pencil_box_outline" "⌧" "O")
-    (search "nf-md-magnify" "⌕" "/") (region "nf-md-selection" "▭" "=")
-    (keyboard "nf-md-keyboard_outline" "⌨" "K") (clock "nf-md-clock_outline" "◷" "T")
-    (missing "nf-md-cancel" "⊘" "!") (vc-edited "nf-dev-git_compare" "±" "*")
-    (vc-conflict "nf-oct-alert" "⚠" "!") (worktree "nf-oct-file_directory_fill" "▣" "W") (vc-untracked "nf-md-file_plus_outline" "+" "+")
-    (vc-branch "nf-oct-git_branch" "⎇" "~") (vc-agent "nf-oct-sparkle_fill" "✦" "A")
-    (vc-modified "nf-oct-dot_fill" "●" "*") (vc-ahead "nf-oct-arrow_up" "+" "+")
-    (vc-behind "nf-oct-arrow_down" "-" "-")
-    (vc-settled "nf-oct-check_circle" "≡" "=")
-    (vc-stash "nf-md-archive_outline" "≡" "$") (vc-push "nf-md-tray_arrow_up" "↑" "^")
-    (vc-pull "nf-md-tray_arrow_down" "↓" "v")
-    (mail-inbox "nf-md-inbox_outline" "▣" "I") (mail-unread "nf-cod-circle_filled" "●" "*")
-    (mail-flag "nf-md-flag" "⚑" "F") (mail-attach "nf-fa-paperclip" "‡" "@")
-    (mail-replied "nf-md-reply" "↩" "R")
-    (mail-spam "nf-md-alert_octagon_outline" "⊘" "!") (mail-sent "nf-md-send_outline" "→" ">")
-    (mail-draft "nf-md-file_edit_outline" "✎" "D") (mail-today "nf-md-calendar_today" "◷" "T")
-    (mail-all "nf-md-tray_full" "▤" "*") (mail-encrypted "nf-md-lock_outline" "⊘" "E")
-    (mail-signed "nf-md-shield_check_outline" "✔" "S")
-    ;; Modes', which show nothing without the font.
-    (lisp "nf-custom-emacs" nil nil) (rust "nf-dev-rust" nil nil) (c "nf-custom-c" nil nil)
-    (python "nf-dev-python" nil nil) (shell "nf-dev-terminal" nil nil)
-    (text "nf-md-file_document_outline" nil nil) (org "nf-custom-orgmode" nil nil)
-    (markdown "nf-oct-markdown" nil nil) (dired "nf-md-folder_outline" nil nil)
-    (mail "nf-md-email_outline" nil nil) (chat "nf-md-chat" nil nil) (term "nf-md-console" nil nil)
-    (web "nf-md-web" nil nil) (image "nf-md-image_outline" nil nil)
-    (scratch "nf-md-note_text_outline" nil nil) (help "nf-md-help_circle_outline" nil nil)
-    (default "nf-md-file_outline" nil nil) (javascript "nf-dev-javascript" nil nil)
-    (typescript "nf-dev-typescript" nil nil) (go "nf-dev-go" nil nil) (java "nf-dev-java" nil nil)
-    (nix "nf-dev-nixos" nil nil) (haskell "nf-dev-haskell" nil nil) (json "nf-md-code_json" nil nil)
-    (html "nf-dev-html5" nil nil) (css "nf-dev-css3" nil nil) (lua "nf-dev-lua" nil nil)
-    (conf "nf-md-cog_outline" nil nil) (data "nf-md-code_braces" nil nil)
-    (calendar "nf-md-calendar_outline" nil nil) (info "nf-md-book_open_outline" nil nil)
-    (database "nf-md-database_outline" nil nil)
-    (board "nf-md-view_dashboard_outline" nil nil) (compose "nf-md-pencil_outline" nil nil)
-    (history "nf-md-history" nil nil) (limits "nf-md-gauge" nil nil)
-    (document "nf-md-book_open_page_variant" nil nil) (pass "nf-md-shield_key_outline" nil nil)
-    (model "nf-md-cube_outline" nil nil) (shader "nf-fa-paint_brush" nil nil)
-    (live "nf-fa-bolt" nil nil) (gnosis "nf-md-brain" nil nil)
-    (study "nf-md-cards_outline" nil nil)
-    ;; Romacs's own R, for a buffer no mode icon names.
-    (romacs #xFE038 nil nil))
-  "Each role's icon: (NAME GLYPH TEXT ASCII), GLYPH a glyph's Nerd Fonts
-name in Romacs Icons (`romacs-icons-insert' lists them) or a character,
-TEXT the Unicode symbol shown without that font and ASCII the character
-shown with `romacs-icons-ascii'; a mode's icon has neither and shows
-nothing without the font.  Set it with `setopt'."
-  :type '(repeat (list symbol (choice string character)
-                       (choice (const nil) string) (choice (const nil) string)))
-  :set (lambda (symbol roles)
-         (set-default symbol roles)
-         (setq romacs-icons-alist
-               (mapcar (lambda (role) (cons (car role) (cons (romacs-icons--codepoint (nth 1 role)) (nthcdr 2 role))))
-                       roles))))
-
-(defun romacs-icon (name &optional face)
-  "The icon of role NAME (`romacs-icons-roles') as a string in FACE, or nil
-where it has none here."
-  (when-let* ((entry (assq name romacs-icons-alist))
-              (text (cond (romacs-icons-ascii (nth 3 entry))
-                          ((and (nth 1 entry) (romacs-icons-p)) (string (nth 1 entry)))
-                          (t (nth 2 entry)))))
-    (propertize text 'face (if face (list face 'romacs-icon) 'romacs-icon))))
-
-;;;; Files, directories, modes and buffers
 
 (defcustom romacs-icons-kinds
   '((file "nf-md-file_outline" romacs-icons-dim)
@@ -232,7 +24,8 @@ where it has none here."
     (symlink "nf-cod-file_symlink_file" romacs-icons-cyan))
   "Icons for what no table names: (KIND GLYPH FACE), a file, a file whose
 name begins with a dot, a directory and a symbolic link."
-  :type '(repeat (list symbol string (choice (const nil) face))))
+  :type '(repeat (list symbol string (choice (const nil) face)))
+  :group 'romacs-icons)
 
 (defvar romacs-icons--index nil
   "The tables' icons, indexed: (TABLES . INDEX), TABLES the values of the
@@ -395,25 +188,6 @@ major mode command's."
                             (let ((symbol (intern-soft candidate)))
                               (or (and symbol (romacs-icons-for-mode symbol)) "")))))))
     (if (equal icon "") "  " (concat icon " "))))
-
-;;;; Glyphs by name
-
-(defun romacs-icons--affixate-glyphs (names)
-  "NAMES of glyphs, each with its glyph before it."
-  (mapcar (lambda (name) (list name (concat (string (romacs-icons-glyph name)) " ") "")) names))
-
-(defun romacs-icons-insert (name)
-  "Insert the glyph of Romacs Icons named NAME, read with completion over
-every glyph's Nerd Fonts name."
-  (interactive
-   (let ((names (romacs-icons-glyph-names)))
-     (list (completing-read "Icon: " (lambda (string predicate action)
-                                       (if (eq action 'metadata)
-                                           '(metadata (category . romacs-icon)
-                                                      (affixation-function . romacs-icons--affixate-glyphs))
-                                         (complete-with-action action names string predicate)))
-                            nil t))))
-  (insert (string (or (romacs-icons-glyph name) (user-error "No glyph named %s" name)))))
 
 ;; nerd-icons' API is built in (lisp/ui/nerd-icons.el): a package that
 ;; requires nerd-icons finds it, and package.el installs no copy.

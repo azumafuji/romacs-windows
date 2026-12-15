@@ -11,7 +11,6 @@ fn plan(reasons: &[DemandReason]) -> FramePlan {
     FramePlan {
         tick: FrameTick { frame_time: now, estimated_interval: Duration::from_millis(16) },
         work: Invalidation::Repaint,
-        should_present: true,
         reasons: reasons.iter().copied().collect::<DemandReasonSet>(),
     }
 }

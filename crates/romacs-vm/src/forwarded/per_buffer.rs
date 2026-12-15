@@ -2,7 +2,7 @@
 //! which of its values the collector visits.
 
 use super::{C_VARIABLES, Kind, LocalVars, PerBuffer, VisitedModtime};
-use crate::Value;
+use crate::{Value, data::Object, table::Table, variable_runtime::LocalEntry};
 
 /// The per-buffer built-ins GNU gives no `local_flags` bit (`PER_BUFFER_IDX`
 /// -1): local in every buffer, so `PER_BUFFER_VALUE_P` holds for them always.
@@ -76,7 +76,101 @@ pub(crate) fn always_local_names() -> &'static [&'static str] {
     ALWAYS_LOCAL_NAMES
 }
 
+impl Table<Object> {
+    pub(crate) fn per_buffer(&self, buffer: usize) -> Option<&PerBuffer> {
+        match self.get(buffer)? {
+            Object::Buffer(b) => Some(&b.per_buffer),
+            Object::ByteBuffer(b) => Some(&b.per_buffer),
+            _ => None,
+        }
+    }
+    pub(crate) fn per_buffer_mut(&mut self, buffer: usize) -> Option<&mut PerBuffer> {
+        PerBuffer::of_mut(self.get_entry_mut(buffer)?)
+    }
+
+    /// The local value in BUFFER, including UNBOUND for a void local.
+    #[inline]
+    pub(crate) fn local_here(&self, buffer: usize, slot: usize) -> Option<Value> {
+        self.per_buffer(buffer)?.locals.get(Value::reference(slot + 1, 7))
+    }
+    /// Where SLOT is bound (Ok) or would be inserted (Err). A position
+    /// holds until the buffer gains or loses a local.
+    pub(crate) fn local_at(&self, buffer: usize, slot: usize) -> Option<Result<usize, usize>> {
+        Some(self.per_buffer(buffer)?.locals.find(Value::reference(slot + 1, 7)))
+    }
+    pub(crate) fn local_entry(&self, buffer: usize, slot: usize) -> Option<LocalEntry> {
+        Some(LocalEntry { buffer, at: self.local_at(buffer, slot)?.ok()? })
+    }
+    #[inline]
+    pub(crate) fn local_value(&self, local: LocalEntry) -> Value {
+        self.per_buffer(local.buffer).map_or(Value::UNBOUND, |b| b.locals.value_at(local.at))
+    }
+
+    /// Only take the entry for writing after lookup established that
+    /// a binding will change. Even a mutable borrow dirties the buffer.
+    pub(crate) fn insert_local(&mut self, buffer: usize, slot: usize, at: usize, value: Value) {
+        if let Some(fields) = self.per_buffer_mut(buffer) {
+            fields.locals.insert_at(at, Value::reference(slot + 1, 7), value);
+        }
+    }
+    pub(crate) fn set_local(&mut self, local: LocalEntry, slot: usize, value: Value) {
+        if let Some(fields) = self.per_buffer_mut(local.buffer) {
+            fields.locals.set_at(local.at, Value::reference(slot + 1, 7), value);
+        }
+    }
+    pub(crate) fn remove_local(&mut self, buffer: usize, slot: usize) {
+        if let Some(Ok(at)) = self.local_at(buffer, slot)
+            && let Some(fields) = self.per_buffer_mut(buffer)
+        {
+            fields.locals.remove_at(at, Value::reference(slot + 1, 7));
+        }
+    }
+
+    pub(crate) fn per_buffer_local_p(&self, buffer: usize, i: u16) -> bool {
+        PerBuffer::always_local(i) || self.per_buffer(buffer).and_then(|p| p.get(i)).is_some()
+    }
+    pub(crate) fn clear_forwarded_local(&mut self, buffer: usize, i: u16) {
+        if !PerBuffer::always_local(i) {
+            self.per_buffer_mut(buffer).expect("buffer").clear_local(i);
+        }
+    }
+    pub(crate) fn reset_forwarded_visit(&mut self, buffer: usize) {
+        for i in VISIT_PLACES {
+            self.per_buffer_mut(buffer).expect("buffer").clear_local(i);
+        }
+        self.per_buffer_mut(buffer).expect("buffer").reset_visit();
+    }
+
+    /// Only the undo list belongs to an indirect buffer's base, as GNU's
+    /// `set_buffer_internal_2` hands the one list between them (Bug#18180).
+    pub(super) fn per_buffer_owner(&self, buffer: usize, i: u16) -> usize {
+        if i != UNDO_LIST_PLACE { return buffer; }
+        match self.get(buffer) {
+            Some(Object::Buffer(b)) if b.base != Value::NIL && b.state.live => b.base.index(0).expect("base buffer") - 1,
+            _ => buffer,
+        }
+    }
+    /// `bset_undo_list`.
+    pub(crate) fn set_undo_list_of(&mut self, buffer: usize, value: Value) {
+        let owner = self.per_buffer_owner(buffer, UNDO_LIST_PLACE);
+        if let Some(fields) = self.per_buffer_mut(owner) { fields.set(UNDO_LIST_PLACE, value); }
+    }
+    /// A collection reads only the buffer's own slot, without initializing
+    /// it or following an indirect buffer to its base (`Vm::undo_round`).
+    pub(crate) fn own_undo_list(&self, buffer: usize) -> Value {
+        self.per_buffer(buffer).and_then(|locals| locals.get(UNDO_LIST_PLACE)).unwrap_or(Value::NIL)
+    }
+}
+
 impl PerBuffer {
+    pub(super) fn of_mut(object: &mut Object) -> Option<&mut Self> {
+        match object {
+            Object::Buffer(b) => Some(&mut b.per_buffer),
+            Object::ByteBuffer(b) => Some(&mut b.per_buffer),
+            _ => None,
+        }
+    }
+
     /// Whether GNU's `PER_BUFFER_VALUE_P` holds for I in every buffer.
     #[inline]
     pub(crate) fn always_local(i: u16) -> bool {
@@ -92,8 +186,6 @@ impl PerBuffer {
     pub(crate) fn locals(&self) -> &LocalVars { &self.locals }
     /// The bytes its Lisp locals take (`LocalVars::storage_bytes`).
     pub(crate) fn locals_storage_bytes(&self, capacity: bool) -> usize { self.locals.storage_bytes(capacity) }
-    /// Its Lisp locals to change: only `Vm::store_local` does.
-    pub(crate) fn locals_mut(&mut self) -> &mut LocalVars { &mut self.locals }
     /// A named file can require saving and unlocking when killing the buffer.
     pub(super) fn names_a_file(&self) -> bool {
         [FILE_NAME, FILE_TRUENAME].into_iter().any(|i| self.get(i).is_some_and(|v| v != Value::NIL))

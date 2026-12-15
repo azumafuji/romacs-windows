@@ -284,7 +284,7 @@ impl Leaf<'_> {
     /// `check_translation`: the first (FROM-VECTOR . TO) matching INPUT.
     fn translation_match(&self, alist: Value, input: &[u32]) -> Result<Option<(usize, Value)>, Fault> {
         let mut tail = alist;
-        let mut walk = crate::annotations::TailWalk::new(tail);
+        let mut walk = crate::tails::TailWalk::new(tail);
         while let Some((entry, rest)) = self.pair(tail) {
             if let Some((from, to)) = self.pair(entry)
                 && let Some(data::Object::Vector(from)) = self.vm.object_if(from)
@@ -303,7 +303,7 @@ impl Leaf<'_> {
     /// `modify_text` and the input to translate, after the write claim.
     fn prepare_translation(&mut self, buffer: Value, index: usize, span: &Range<usize>) -> Result<Range<ByteOffset>, Fault> {
         if !self.vm.text_at(index).map_err(Fault::Error)?.multibyte() {
-            return Err(Fault::Error("VM2 translate-region-internal in a unibyte buffer is unsupported".into()));
+            return Err(Fault::Error("Romacs VM translate-region-internal in a unibyte buffer is unsupported".into()));
         }
         self.vm.claim_write(index, "text")?;
         let text = self.vm.text_at(index).map_err(Fault::Error)?;

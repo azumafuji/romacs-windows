@@ -4,31 +4,20 @@ use crate::char_table::{CharTable, CharTableNode, CharTableNodeHandle, CharTable
 
 impl Leaf<'_> {
     pub fn standard_case_table(&mut self) -> crate::prim::Out {
-        if self.vm.standard_case_tables[0] != Value::NIL {
-            return Ok(self.vm.standard_case_tables[0]);
+        let down = self.vm.standard_cases.roots()[0];
+        if down != Value::NIL {
+            return Ok(down);
         }
-        // GNU casetab.c:init_casetab_once, before Lisp Unicode enrichment.
-        // This entire construction is a non-collecting leaf window.
+        // Link the tables before publishing them, all in this non-collecting leaf.
         let purpose = self.intern("case-table");
-        let mut values = [Value::NIL; 4];
-        for (kind, slot) in values.iter_mut().enumerate() {
-            let mut table = char_table::CharTable::new(purpose);
-            table.initialize(3, Value::NIL).map_err(Fault::Error)?;
-            for byte in 0u8..=127 {
-                let mapped = match kind {
-                    1 | 3 if byte.is_ascii_lowercase() => byte.to_ascii_uppercase(),
-                    1 => byte,
-                    _ => byte.to_ascii_lowercase(),
-                };
-                table.set(usize::from(byte), Value::expect_fixnum(mapped)).map_err(Fault::Error)?;
-            }
-            self.vm.native_case_serials[kind] = table.serial();
-            *slot = self.vm.allocate_object(data::Object::CharTable(Box::new(table)));
-        }
-        self.char_table_mut(values[0])?.set_extras(&values[1..]);
-        self.char_table_mut(values[2])?.set_extra(2, values[3]);
-        self.vm.standard_case_tables = values;
-        Ok(values[0])
+        let cases = char_table::StandardCaseTables::startup(purpose, |table| {
+            self.vm.allocate_object(Object::CharTable(Box::new(table)))
+        }).map_err(Fault::Error)?;
+        let roots = *cases.roots();
+        self.char_table_mut(roots[0])?.set_extras(&roots[1..]);
+        self.char_table_mut(roots[2])?.set_extra(2, roots[3]);
+        self.vm.standard_cases = cases;
+        Ok(roots[0])
     }
 
     /// Owned word flags from the current syntax table, ignoring text
@@ -107,7 +96,7 @@ impl Leaf<'_> {
         let roots = [down, t.extras()[0], t.extras()[1], t.extras()[2]];
         if roots[1..].iter().any(|v| !matches!(self.vm.object_if(*v), Some(Object::CharTable(_)))) {
             self.install_case_table(down, true)?;
-            return Ok(self.vm.standard_case_tables);
+            return Ok(*self.vm.standard_cases.roots());
         }
         Ok(roots)
     }
@@ -117,9 +106,8 @@ impl Leaf<'_> {
     // a change of the standard roots needs every such buffer to take them
     // first, by this walk of the heap; installing a buffer's own table, the
     // hot path, changes no other buffer and walks nothing.
-    fn snapshot_case_roots(&mut self) -> std::result::Result<(), Fault> {
-        self.standard_case_table()?;
-        let roots = self.vm.standard_case_tables;
+    fn snapshot_case_roots(&mut self) {
+        let roots = *self.vm.standard_cases.roots();
         for i in 0..self.vm.objects.len() {
             if !matches!(self.vm.objects[i], Object::Buffer(_) | Object::ByteBuffer(_)) {
                 continue;
@@ -133,7 +121,6 @@ impl Leaf<'_> {
                 *buffer_roots = roots;
             }
         }
-        Ok(())
     }
 
     fn current_case_roots(&mut self) -> Result<[Value; 4], Fault> {
@@ -147,7 +134,7 @@ impl Leaf<'_> {
         // install the standard ones.
         let roots = if current[0] == Value::NIL {
             self.standard_case_table()?;
-            let standard = self.vm.standard_case_tables;
+            let standard = *self.vm.standard_cases.roots();
             match self.vm.objects.entry_mut(index) {
                 Object::Buffer(b) => b.case_tables = standard,
                 Object::ByteBuffer(b) => b.case_tables = standard,
@@ -181,7 +168,7 @@ impl Leaf<'_> {
 
     pub(crate) fn native_case_mapping(&self, table: Value, kind: usize) -> bool {
         let Some(Object::CharTable(table)) = self.vm.object_if(table) else { return false };
-        self.vm.native_case_serials[kind] == table.serial()
+        self.vm.standard_cases.is_native(table, kind)
     }
 
     /// The current buffer's downcase (DOWN) or upcase table to read a
@@ -290,10 +277,9 @@ impl Leaf<'_> {
         if !self.case_table_p(table) {
             return Err(Fault::Wrong("case-table-p", table));
         }
+        self.standard_case_table()?;
         if standard {
-            self.snapshot_case_roots()?;
-        } else {
-            self.standard_case_table()?;
+            self.snapshot_case_roots();
         }
         let Some(Object::CharTable(t)) = self.vm.object_if(table) else {
             return Err(Fault::Wrong("case-table-p", table));
@@ -317,7 +303,7 @@ impl Leaf<'_> {
         }
         self.char_table_extra(roots[2], Value::expect_fixnum(2), Some(roots[3]))?;
         if standard {
-            self.vm.standard_case_tables = roots;
+            self.vm.standard_cases.replace(roots);
         } else {
             let index = self.vm.buffer_index().map_err(Fault::Error)?;
             match self.vm.objects.entry_mut(index) {
@@ -348,7 +334,7 @@ mod tests {
         let mut vm = Vm::new();
         vm.eval_source_raw("(set-case-table (make-char-table 'case-table)) (set-standard-case-table (make-char-table 'case-table)) (kill-all-local-variables)").unwrap();
         let buffer = vm.buffer_cell();
-        assert_eq!(roots(&vm, buffer), vm.standard_case_tables);
+        assert_eq!(roots(&vm, buffer), *vm.standard_cases.roots());
     }
 
     #[test]
@@ -357,7 +343,7 @@ mod tests {
             let mut vm = Vm::new();
             let source = format!("(let ((d (standard-case-table))) (current-buffer) (dotimes (i 3) (set-char-table-extra-slot d i (make-char-table 'case-table))) {action})");
             let buffer = vm.eval_source_raw(&source).unwrap();
-            let down = vm.standard_case_tables[0];
+            let down = vm.standard_cases.roots()[0];
             let Object::CharTable(t) = vm.object_if(down).unwrap() else { unreachable!() };
             assert_eq!(roots(&vm, buffer), [down, t.extras()[0], t.extras()[1], t.extras()[2]]);
         }
@@ -369,7 +355,7 @@ mod tests {
             let mut vm = Vm::new();
             let source = format!("(let ((d (standard-case-table))) (current-buffer) (dotimes (i 3) (set-char-table-extra-slot d i nil)) {action})");
             let buffer = vm.eval_source_raw(&source).unwrap();
-            let down = vm.standard_case_tables[0];
+            let down = vm.standard_cases.roots()[0];
             let Object::CharTable(t) = vm.object_if(down).unwrap() else { unreachable!() };
             let expected = [down, t.extras()[0], t.extras()[1], t.extras()[2]];
             assert!(expected.iter().all(|v| matches!(vm.object_if(*v), Some(Object::CharTable(_)))));

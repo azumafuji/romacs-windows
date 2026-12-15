@@ -83,7 +83,9 @@ import real_init  # noqa: E402
 
 ENGINES = ('gnu', 'romacs')
 ERROR_LINE = re.compile(r'(?i)\berror\b|failed|wrong type|is void|void-function|void-variable|not implemented|unsupported'
-                        r'|args out of range|invalid|debugger entered|\bVM2\b|not supported|wrong number of arguments'
+                        r'|args out of range|invalid|debugger entered|not supported|wrong number of arguments'
+                        # Machine diagnostics, including older observations.
+                        r'|\b(?:Romacs VM|VM2)\b'
                         # A condition's own name, as an unreported signal echoes it.
                         r'|wrong-type-argument|args-out-of-range|wrong-number-of-arguments|cl-no-applicable-method'
                         r'|setting-constant')

@@ -119,3 +119,17 @@ fn an_insertion_with_undo_on_prepares_once() {
         assert_eq!(vm.eval_source("n1-calls").unwrap().as_integer().unwrap(), 2, "{at}: the due notice was made");
     }
 }
+
+#[test]
+fn the_notice_follows_a_mutated_definition_even_on_a_dotted_plist() {
+    let mut vm = vm();
+    assert_eq!(calls(&mut vm, r#"(insert "a")"#), 1);
+    let edit = r#"(let ((f 'undo-auto--undoable-change))
+                    (setplist f (cons 'romacs--undo-auto-definition
+                                      (cons (symbol-function f) 'tail)))
+                    (insert "b"))"#;
+    assert_eq!(calls(&mut vm, edit), 1);
+    let change = r#"(setcar (symbol-plist 'undo-auto--undoable-change) 'other)
+                    (insert "c")"#;
+    assert_eq!(calls(&mut vm, change), 2);
+}

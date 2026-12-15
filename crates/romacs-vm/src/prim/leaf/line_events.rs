@@ -1,5 +1,5 @@
 //! The line plans' primitives (`prims/line_events.rs`): each runs its pass
-//! (`line_events.rs`, `regexp_lines.rs`) in chunks, polling for quit
+//! (`line_events.rs`, `regexp/lines.rs`) in chunks, polling for quit
 //! between them, declines what the pass cannot plan, and gives Lisp the
 //! plan in character positions.
 use super::{Fault, Leaf};

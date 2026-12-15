@@ -222,7 +222,7 @@ fn only_a_live_surface_is_captured() {
 /// the frame current: the GUI asks the trigger, which builds no frame.
 /// The game's window shows no band, as `romacs-surface-view-toggle-fullscreen`
 /// leaves it: a mode line's Lisp may show anything, so a window with one
-/// is always redisplayed (`display_trigger.rs`). A handler that edits the
+/// is always redisplayed (`display/display_trigger.rs`). A handler that edits the
 /// buffer is seen.
 #[test]
 fn forwarding_input_needs_no_redisplay() {

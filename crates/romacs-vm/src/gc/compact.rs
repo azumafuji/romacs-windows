@@ -77,7 +77,7 @@ impl Vm {
             }
             turn.mutator.thrown_no_catch.iter_mut().for_each(&mut *rewrite);
         }
-        self.visit_turn_roots(rewrite);
+        self.owner_turns.visit_roots(rewrite);
         self.buffer_order.visit_values(rewrite);
     }
 
@@ -100,7 +100,7 @@ impl Vm {
             for v in [&mut s.function, &mut s.plist, &mut s.macro_cell] { rewrite(v); }
         }
         self.visit_runtime_tables(rewrite);
-        for v in &mut self.standard_case_tables { rewrite(v); }
+        self.standard_cases.rewrite(rewrite);
         rewrite(&mut self.mutator.command_point.1);
         self.aftermath.rewrite(rewrite);
         self.charsets.rewrite(rewrite);
@@ -148,7 +148,7 @@ impl Vm {
         for program in self.programs_mut() {
             program.visit_values(rewrite);
         }
-        for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.all_mut().flat_map(|turn| &mut turn.rest.suspended)) {
+        for engine in self.owner_turns.suspended_mut(&mut self.mutator_rest) {
             engine.visit_values(rewrite);
         }
     }

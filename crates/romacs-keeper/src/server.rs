@@ -61,7 +61,8 @@ pub struct Keeper {
     stop: bool,
 }
 
-type Reply = Result<(Writer, Vec<OwnedFd>), String>;
+type Refusal = Box<dyn std::error::Error>;
+type Reply = Result<(Writer, Vec<OwnedFd>), Refusal>;
 
 /// Milliseconds since the epoch: the clock of deadlines.
 #[must_use]
@@ -204,7 +205,7 @@ impl Keeper {
         // A deadline that passed while this session still lived takes
         // effect now that nobody owns the handle.
         let now = now_ms();
-        for handle in self.owned_where(|e| e.owner == id && e.deadline != 0 && e.deadline <= now) { self.close(handle, libc::SIGHUP); }
+        self.hang_up(|_, e| e.owner == id && e.deadline != 0 && e.deadline <= now);
     }
 
     fn send(&mut self, index: usize, kind: u16, payload: &[u8], fds: Vec<OwnedFd>) {
@@ -270,7 +271,7 @@ impl Keeper {
         let reply = if record.class == proto::CLASS {
             self.request(index, record.kind, &mut Reader(&record.payload))
         } else {
-            Err(format!("this keeper has no class {}", record.class))
+            Err(format!("this keeper has no class {}", record.class).into())
         };
         self.conns[index].fds.clear();
         self.reply(index, record.seq, reply);
@@ -280,7 +281,7 @@ impl Keeper {
         let mut payload = Writer::default().u64(seq).u8(u8::from(reply.is_err()));
         let fds = match reply {
             Ok((body, fds)) => { payload.0.extend(body.finish()); fds }
-            Err(message) => { payload = payload.str(&message); Vec::new() }
+            Err(error) => { payload = payload.str(&error.to_string()); Vec::new() }
         };
         self.send(index, kind::REPLY, &payload.finish(), fds);
     }
@@ -293,7 +294,7 @@ impl Keeper {
         let path = Reader(&record.payload).bytes().map(|b| std::path::PathBuf::from(String::from_utf8_lossy(b).into_owned()));
         let checked = path.map_err(|e| e.to_string()).and_then(|path| crate::exec::check(&self.table, self.build, &path).map(|()| path));
         match checked {
-            Err(message) => self.reply(index, record.seq, Err(message)),
+            Err(message) => self.reply(index, record.seq, Err(message.into())),
             Ok(path) => {
                 self.reply(index, record.seq, Ok((Writer::default(), Vec::new())));
                 self.exec(&path);
@@ -301,151 +302,93 @@ impl Keeper {
         }
     }
 
-    fn handle(&self, r: &mut Reader<'_>) -> Result<Handle, String> {
-        let raw = r.u64().map_err(|e| e.to_string())?;
-        Handle::from_raw(raw).filter(|h| self.table.handles.get(h).is_some_and(|e| !e.closing)).ok_or_else(|| format!("no handle {raw}"))
+    fn request(&mut self, index: usize, kind: u16, r: &mut Reader<'_>) -> Reply {
+        let me = self.conns[index].attachment;
+        let mut body = Writer::default();
+        match kind {
+            kind::SPAWN => return self.spawn(me, r),
+            kind::STORE => {
+                let handle = self.table.allocator.allocate().ok_or("handles exhausted")?;
+                self.table.insert(handle, me, Entry::read_head(r)?, self.conns[index].fds.drain(..));
+                body = self.table.row(handle).expect("present").write(body);
+            }
+            kind::LIST => body = self.table.list(),
+            kind::CLAIM => return self.claim(self.handle(r)?, me, r.u32()?.cast_signed()),
+            kind::RELEASE => self.table.release(self.handle(r)?, me),
+            kind::CLOSE_SLOT => self.table.close_slot(self.handle(r)?, r.u32()? as usize)?,
+            kind::CLOSE => self.close(self.handle(r)?, r.u32()?.cast_signed()),
+            kind::SIGNAL => self.signal(self.handle(r)?, r.u32()?.cast_signed(), r.u8()? != 0)?,
+            kind::SET => self.table.set_field(self.handle(r)?, r)?,
+            kind::CONFIGURE => self.table.idle_ms = r.u64()?.max(1),
+            kind::DETACH => if r.u8()? != 0 { self.hang_up(|_, e| e.owner == me && !e.kept); },
+            kind::CLOSE_ORPHANS => {
+                let closed = self.hang_up(|table, e| !e.kept && !table.owner_alive(e.owner));
+                body = body.u32(count(closed));
+            }
+            kind::SHUTDOWN => {
+                self.hang_up(|_, _| true);
+                self.stop = true;
+            }
+            kind::INFO => body = body.u32(std::process::id()).u64(self.exe_hash).u64(self.table.idle_ms).u64(self.table.handles.len() as u64),
+            other => return Err(format!("this keeper has no request {other}").into()),
+        }
+        Ok((body, Vec::new()))
+    }
+
+    fn handle(&self, r: &mut Reader<'_>) -> Result<Handle, Refusal> {
+        let raw = r.u64()?;
+        Handle::from_raw(raw).filter(|h| self.table.handles.get(h).is_some_and(|e| !e.closing)).ok_or_else(|| format!("no handle {raw}").into())
+    }
+
+    fn spawn(&mut self, owner: u64, r: &mut Reader<'_>) -> Reply {
+        let mut entry = Entry::read_head(r)?;
+        let spec = Spec::read(r)?;
+        let child = spawn::spawn(&spec).map_err(|error| {
+            let program = spec.argv.first().map_or(&[][..], Vec::as_slice);
+            format!("spawn {}: {error}", String::from_utf8_lossy(program))
+        })?;
+        let handle = self.table.allocator.allocate().ok_or("handles exhausted")?;
+        entry.child = Some(Child { pid: child.pid, pidfd: child.pidfd, status: Status::Running, leader: spec.setsid, unreported: false });
+        self.table.insert(handle, owner, entry, child.fds);
+        self.handed(handle)
     }
 
     /// The row of HANDLE, and duplicates of its open descriptors.
     fn handed(&self, handle: Handle) -> Reply {
         let entry = &self.table.handles[&handle];
-        let fds = entry.slots.iter().flatten().map(OwnedFd::try_clone).collect::<io::Result<Vec<_>>>().map_err(|e| e.to_string())?;
-        if fds.len() > channel::MAX_FDS { return Err(format!("handle {handle} has more descriptors than one reply carries")); }
+        let fds = entry.slots.iter().flatten().map(OwnedFd::try_clone).collect::<io::Result<Vec<_>>>()?;
+        if fds.len() > channel::MAX_FDS { return Err(format!("handle {handle} has more descriptors than one reply carries").into()); }
         Ok((self.table.row(handle).expect("present").write(Writer::default()), fds))
     }
 
-    fn insert(&mut self, attachment: u64, r: &mut Reader<'_>, slots: Vec<OwnedFd>, child: Option<Child>) -> Result<Handle, String> {
-        let bad = |e: romacs_record::Error| e.to_string();
-        let handle = self.table.allocator.allocate().ok_or("handles exhausted")?;
-        let entry = Entry { tag: r.str().map_err(bad)?.into(), version: r.u16().map_err(bad)?, metadata: r.bytes().map_err(bad)?.to_vec(),
-                            kept: r.u8().map_err(bad)? != 0, deadline: 0, slots: slots.into_iter().map(Some).collect(), child, owner: 0, closing: false };
-        if let Some(child) = &entry.child { self.table.pids.insert(child.pid, handle); }
-        self.table.handles.insert(handle, entry);
-        self.table.set_owner(handle, attachment);
-        Ok(handle)
+    fn signal(&self, handle: Handle, signal: i32, group: bool) -> Result<(), Refusal> {
+        let child = self.table.handles[&handle].child.as_ref().ok_or_else(|| format!("handle {handle} has no child"))?;
+        if child.status.ended() { return Err(format!("the child of handle {handle} has exited").into()); }
+        spawn::signal(&child.pidfd, (group && child.leader).then_some(child.pid), signal)?;
+        Ok(())
     }
 
-    fn request(&mut self, index: usize, kind: u16, r: &mut Reader<'_>) -> Reply {
-        let bad = |e: romacs_record::Error| e.to_string();
-        let me = self.conns[index].attachment;
-        let done = || Ok((Writer::default(), Vec::new()));
-        match kind {
-            kind::SPAWN => {
-                let mut head = Reader(r.0);
-                head.str().map_err(bad)?;
-                head.u16().map_err(bad)?;
-                head.bytes().map_err(bad)?;
-                head.u8().map_err(bad)?;
-                let spec = Spec::read(&mut head).map_err(bad)?;
-                let child = spawn::spawn(&spec).map_err(|e| format!("spawn {}: {e}", String::from_utf8_lossy(spec.argv.first().map_or(&[][..], Vec::as_slice))))?;
-                let state = Child { pid: child.pid, pidfd: child.pidfd, status: Status::Running, leader: spec.setsid, unreported: false };
-                let handle = self.insert(me, r, child.fds, Some(state))?;
-                self.handed(handle)
-            }
-            kind::STORE => {
-                let fds = self.conns[index].fds.drain(..).collect();
-                let handle = self.insert(me, r, fds, None)?;
-                Ok((self.table.row(handle).expect("present").write(Writer::default()), Vec::new()))
-            }
-            kind::LIST => {
-                let rows = self.table.handles.keys().filter_map(|h| self.table.row(*h));
-                Ok((rows.fold(Writer::default().u32(count(self.table.handles.len())), |w, row| row.write(w)), Vec::new()))
-            }
-            kind::CLAIM => {
-                let handle = self.handle(r)?;
-                let supersedes = r.u32().map_err(bad)?.cast_signed();
-                self.take(handle, me, supersedes)?;
-                self.handed(handle)
-            }
-            kind::CLOSE_SLOT => {
-                let handle = self.handle(r)?;
-                let slot = r.u32().map_err(bad)? as usize;
-                self.table.handles.get_mut(&handle).and_then(|e| e.slots.get_mut(slot)).ok_or("no such slot")?.take();
-                done()
-            }
-            kind::CLOSE => {
-                let handle = self.handle(r)?;
-                self.close(handle, r.u32().map_err(bad)?.cast_signed());
-                done()
-            }
-            kind::SIGNAL => {
-                let handle = self.handle(r)?;
-                let (signal, group) = (r.u32().map_err(bad)?.cast_signed(), r.u8().map_err(bad)? != 0);
-                let child = self.table.handles[&handle].child.as_ref().ok_or_else(|| format!("handle {handle} has no child"))?;
-                if child.status.ended() { return Err(format!("the child of handle {handle} has exited")); }
-                spawn::signal(&child.pidfd, (group && child.leader).then_some(child.pid), signal).map_err(|e| e.to_string())?;
-                done()
-            }
-            kind::SET => self.set_field(r),
-            kind::CONFIGURE => {
-                self.table.idle_ms = r.u64().map_err(bad)?.max(1);
-                done()
-            }
-            kind::DETACH => {
-                if r.u8().map_err(bad)? != 0 {
-                    for handle in self.owned_where(|e| e.owner == me && !e.kept) { self.close(handle, libc::SIGHUP); }
-                }
-                done()
-            }
-            kind::CLOSE_ORPHANS => {
-                let orphans = self.owned_where(|e| !e.kept);
-                let orphans: Vec<Handle> = orphans.into_iter().filter(|h| !self.table.owner_alive(self.table.handles[h].owner)).collect();
-                for handle in &orphans { self.close(*handle, libc::SIGHUP); }
-                Ok((Writer::default().u32(count(orphans.len())), Vec::new()))
-            }
-            kind::SHUTDOWN => {
-                for handle in self.owned_where(|_| true) { self.close(handle, libc::SIGHUP); }
-                self.stop = true;
-                done()
-            }
-            kind::INFO => Ok((Writer::default().u32(std::process::id()).u64(self.exe_hash).u64(self.table.idle_ms)
-                              .u64(self.table.handles.len() as u64), Vec::new())),
-            kind::RELEASE => {
-                let handle = self.handle(r)?;
-                if self.table.handles[&handle].owner == me {
-                    self.table.set_owner(handle, 0);
-                }
-                done()
-            }
-            other => Err(format!("this keeper has no request {other}")),
-        }
-    }
-
-    fn set_field(&mut self, r: &mut Reader<'_>) -> Result<(Writer, Vec<OwnedFd>), String> {
-        let bad = |e: romacs_record::Error| e.to_string();
-        let handle = self.handle(r)?;
-        let what = r.u8().map_err(bad)?;
-        let entry = self.table.handles.get_mut(&handle).expect("checked");
-        match what {
-            0 => entry.metadata = r.bytes().map_err(bad)?.to_vec(),
-            1 => entry.kept = r.u8().map_err(bad)? != 0,
-            _ => {
-                self.table.timers.remove(&(entry.deadline, handle));
-                entry.deadline = r.u64().map_err(bad)?;
-                if entry.deadline != 0 { self.table.timers.insert((entry.deadline, handle)); }
-            }
-        }
-        Ok((Writer::default(), Vec::new()))
-    }
-
-    fn owned_where(&self, keep: impl Fn(&Entry) -> bool) -> Vec<Handle> {
-        self.table.handles.iter().filter(|(_, e)| !e.closing && keep(e)).map(|(h, _)| *h).collect()
+    fn hang_up(&mut self, matches: impl Fn(&Table, &Entry) -> bool) -> usize {
+        let handles: Vec<_> = self.table.handles.iter()
+            .filter(|(_, e)| !e.closing && matches(&self.table, e)).map(|(h, _)| *h).collect();
+        for &handle in &handles { self.close(handle, libc::SIGHUP); }
+        handles.len()
     }
 
     /// Make ATTACHMENT the owner of HANDLE, if no other live session is.
     /// A live owner whose pid is SUPERSEDES is killed first: a duplicate
     /// cannot be revoked, so the old session must be gone before the new
     /// one is handed the descriptors.
-    fn take(&mut self, handle: Handle, attachment: u64, supersedes: i32) -> Result<(), String> {
+    fn claim(&mut self, handle: Handle, attachment: u64, supersedes: i32) -> Reply {
         let owner = self.table.handles[&handle].owner;
         let mut killed = None;
         if owner != attachment && let Some(Attachment { pid, pidfd: Some(pidfd), .. }) = self.table.attachments.get(&owner) {
             if *pid != supersedes {
-                return Err(format!("handle {handle} is owned by session {pid}, which is alive"));
+                return Err(format!("handle {handle} is owned by session {pid}, which is alive").into());
             }
             let _ = spawn::signal(pidfd, None, libc::SIGKILL);
             if !readable(pidfd.as_fd(), i32::try_from(GRACE_MS).unwrap_or(i32::MAX)) {
-                return Err(format!("session {pid}, which owns handle {handle}, did not die"));
+                return Err(format!("session {pid}, which owns handle {handle}, did not die").into());
             }
             killed = Some(owner);
         }
@@ -458,7 +401,7 @@ impl Keeper {
         // Only now is the old session's end taken in: what it still owns
         // past its deadline goes, and this handle is no longer among it.
         if let Some(owner) = killed { self.session_ended(owner); }
-        Ok(())
+        self.handed(handle)
     }
 
     /// Close HANDLE's descriptors and signal its child. The handle is

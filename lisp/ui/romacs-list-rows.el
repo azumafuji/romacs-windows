@@ -168,7 +168,7 @@ the caller's binding of `inhibit-quit', for it to note what came."
           (goto-char old)
           (let ((romacs-list-rows--printed printed)) (romacs-list-rows--insert page))
           (delete-region (point-min) old)))
-      (setq romacs-list--width width
+      (setq romacs-list-drawn-width width
             romacs-list-rows--printed printed
             romacs-list-rows--due nil
             romacs-list-rows--moved moved

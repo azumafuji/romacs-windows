@@ -213,7 +213,7 @@ fn divergences_are_loud_and_pinned() {
             &mut vm,
             "(progn (define-hash-table-test 'my-test #'eq #'ignore) (condition-case e (make-hash-table :test 'my-test) (error e)))"
         ),
-        "(error \"VM2 does not support user-defined hash table tests\" my-test)"
+        "(error \"Romacs VM does not support user-defined hash table tests\" my-test)"
     );
     // Closures of two lambdas with the same source are equal keys, as GNU's
     // element-wise `equal' makes them (closure_key.rs).

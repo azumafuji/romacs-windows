@@ -23,7 +23,7 @@
 (require 'romacs-ui-faces)
 (declare-function romacs--pane-header-text "crates/romacs-vm/src/prims/bars.rs" ())
 (declare-function romacs-chrome-apply "romacs-chrome" (&rest _))
-(declare-function romacs-icon "romacs-icons" (name &optional face))
+(declare-function romacs-icon "romacs-icons-roles" (name &optional face))
 (declare-function romacs-icons-for-mode "romacs-icons" (mode))
 (declare-function flymake-diagnostics "flymake" (&optional beg end))
 (declare-function flymake-diagnostic-type "flymake" (diag))

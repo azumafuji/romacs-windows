@@ -4,7 +4,7 @@
 use super::{Fault, Leaf, Out, Step, Value};
 use super::face_display::{graphic_record, supports};
 use super::face_validate::{function_height, is_special, validate};
-use crate::annotations::TailWalk;
+use crate::tails::TailWalk;
 use crate::prim::leaf::Kind;
 use crate::prim::FaceKeys;
 use romacs_display_protocol::px;

@@ -449,6 +449,53 @@ string, an overlay."
         (should (equal (get-text-property at 'help-echo header-line-format)
                        worker))))))
 
+(ert-deftest romacs-agent-header-and-composer-resolve-their-own-switch-keys ()
+  (romacs-agent-header-tests--with
+    (let ((chat (current-buffer)))
+      (use-local-map (make-sparse-keymap))
+      (keymap-set (current-local-map) "C-c 5" #'romacs-agent-chat-switch)
+      (romacs-agent-log--header-show)
+      (with-temp-buffer
+        (use-local-map (make-sparse-keymap))
+        (keymap-set (current-local-map) "C-c 6" #'romacs-agent-composer-switch)
+        (let* ((chip (romacs-agent-composer--chip (romacs-agent-ui-chip-of chat)))
+               (hint (get-text-property 0 'help-echo chip)))
+          (should (string-search "C-c 6" hint))
+          (should-not (string-search "C-c 5" hint))))
+      (should (string-search "C-c 5" (get-text-property 0 'help-echo header-line-format))))))
+
+(ert-deftest romacs-agent-header-keys-follow-the-chat-and-menu ()
+  (romacs-agent-header-tests--with
+    (let ((romacs-agent-menu-map (make-sparse-keymap))
+          (first (make-sparse-keymap))
+          (second (make-sparse-keymap)))
+      (keymap-set first "C-c 1" #'romacs-agent-chat-switch)
+      (keymap-set second "C-c 2" #'romacs-agent-chat-switch)
+      (keymap-set second "C-c 3" #'romacs-agent-log-interrupt)
+      (keymap-set romacs-agent-menu-map "a" #'romacs-agent-chat-cancel-resume)
+      (setf (romacs-agent-options session) '(:resume-at 1000)
+            (romacs-agent-state session) 'running
+            (romacs-agent-turn-start session) (float-time))
+      (use-local-map first)
+      (romacs-agent-log--header-show)
+      (should (string-search "C-c 1" (get-text-property 0 'help-echo header-line-format)))
+      ;; Neither editing a map nor replacing the active map changes SESSION.
+      (use-local-map second)
+      (romacs-agent-log--header-show)
+      (should (string-search "C-c 2" (get-text-property 0 'help-echo header-line-format)))
+      (should (string-search "C-c 3 stops" header-line-format))
+      (keymap-unset second "C-c 2")
+      (keymap-set second "C-c 4" #'romacs-agent-chat-switch)
+      (keymap-unset romacs-agent-menu-map "a")
+      (keymap-set romacs-agent-menu-map "b" #'romacs-agent-chat-cancel-resume)
+      (romacs-agent-log--header-show)
+      (should (string-search "C-c 4" (get-text-property 0 'help-echo header-line-format)))
+      (let* ((at (string-search (format-time-string "%H:%M" 1000) header-line-format))
+             (hint (get-text-property at 'help-echo header-line-format))
+             (key (string-search "b in the actions menu" hint)))
+        (should key)
+        (should (eq 'help-key-binding (get-text-property key 'face hint)))))))
+
 (ert-deftest romacs-agent-header-unchanged-is-not-written ()
   (romacs-agent-header-tests--with
     (let ((shown header-line-format))

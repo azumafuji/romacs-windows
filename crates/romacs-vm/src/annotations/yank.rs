@@ -29,7 +29,7 @@ impl Vm {
         let string = self.mutator.stack[start];
         self.str_view(string).ok_or("string required")?;
         let old = self.annotation_variable("kill-ring");
-        let length = self.annotation_list_length(old)?;
+        let length = self.conses().checked_list_length(old)?;
         let ring = if n == 2 && self.mutator.stack[start + 1] != Value::NIL && old != Value::NIL {
             let at = self.writable_cons(old)?;
             self.conses.set_car(at, string);

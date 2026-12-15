@@ -453,58 +453,43 @@ fn decode_utf8_encoded_word(s: &str) -> Option<(Vec<u8>, usize)> {
         "B" => base64::engine::general_purpose::STANDARD
             .decode(payload.as_bytes())
             .ok()?,
-        "Q" => decode_q_word(payload.as_bytes()),
+        "Q" => decode_hex_escapes(payload.as_bytes(), b'='),
         _ => return None,
     };
     Some((bytes, 2 + q1 + 1 + q2 + 1 + end + 2))
 }
 
-fn decode_q_word(bytes: &[u8]) -> Vec<u8> {
+/// Decode percent escapes in Content-IDs and notmuch tokens, keeping malformed escapes.
+pub(crate) fn percent_decode(input: &str) -> String {
+    String::from_utf8_lossy(&decode_hex_escapes(input.as_bytes(), b'%')).into_owned()
+}
+
+/// Only RFC 2047 Q-encoding (`=HH`) treats a literal underscore as a space.
+fn decode_hex_escapes(bytes: &[u8], marker: u8) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'_' {
-            out.push(b' ');
-            i += 1;
-        } else if bytes[i] == b'='
-            && i + 2 < bytes.len()
-            && let (Some(h), Some(l)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
-        {
-            out.push((h << 4) | l);
+        let byte = bytes[i];
+        if byte == marker && let Some(decoded) = hex_pair(&bytes[i + 1..]) {
+            out.push(decoded);
             i += 3;
         } else {
-            out.push(bytes[i]);
+            out.push(if marker == b'=' && byte == b'_' { b' ' } else { byte });
             i += 1;
         }
     }
     out
 }
 
-/// Decode percent escapes in Content-IDs and notmuch tokens, keeping malformed escapes.
-pub(crate) fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
-        {
-            out.push((hi << 4) | lo);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
+fn hex_pair(bytes: &[u8]) -> Option<u8> {
+    let &[hi, lo] = bytes.first_chunk()?;
+    let hi = char::from(hi).to_digit(16)?;
+    let lo = char::from(lo).to_digit(16)?;
+    u8::try_from((hi << 4) | lo).ok()
 }
 
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
+#[test]
+fn q_words_and_percent_escapes_preserve_malformed_pairs() {
+    assert_eq!(coalesce_utf8_rfc2047("=?UTF-8?Q?x_==5f=+1=4?="), "x =_=+1=4");
+    assert_eq!(percent_decode("x_%%5f%+1%4"), "x_%_%+1%4");
 }

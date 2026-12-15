@@ -89,7 +89,7 @@ impl ZoneRule {
         match self {
             ZoneRule::Fixed(zone) => Ok(zone.clone()),
             ZoneRule::Posix(tz) => Ok(tz.at(seconds)),
-            ZoneRule::Tzif(file) => file.at(seconds).ok_or_else(|| Fault::Error("VM2 unsupported TZif rule or timestamp".into())),
+            ZoneRule::Tzif(file) => file.at(seconds).ok_or_else(|| Fault::Error("Romacs VM unsupported TZif rule or timestamp".into())),
         }
     }
 }
@@ -144,7 +144,7 @@ fn read_zone(rule: Option<&str>) -> std::result::Result<ZoneRule, Fault> {
     // A zone file is read by path, which can name a FIFO: a wait.
     match crate::host::zone_file(&path) {
         Ok(bytes) if bytes.starts_with(b"TZif") => crate::tzfile::TzFile::parse(&bytes).map(ZoneRule::Tzif)
-            .ok_or_else(|| Fault::Error("VM2 unsupported TZif rule or timestamp".into())),
+            .ok_or_else(|| Fault::Error("Romacs VM unsupported TZif rule or timestamp".into())),
         _ => Ok(rule.map_or_else(utc, |rule| ZoneRule::Posix(crate::posix_tz::PosixTz::parse(rule)))),
     }
 }

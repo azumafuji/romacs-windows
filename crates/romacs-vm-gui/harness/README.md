@@ -665,7 +665,7 @@ python3 -B crates/romacs-vm-gui/harness/render_stages_live.py --binary BIN --out
 
 `agentbench/agentbench.py` gives one task set to three browser MCP servers
 and compares what an agent spends to solve each task: the Romacs
-`browser_*` tools (lisp/agents/romacs-agent-browser.el), Playwright MCP
+`browser_*` tools (lisp/agents/tools/romacs-agent-browser.el), Playwright MCP
 and Chrome DevTools MCP.  Each task runs as its own `claude -p` session
 per arm, model and run: built-in tools off, `--strict-mcp-config` with that
 arm's server alone, no settings or CLAUDE.md, `--effort high` (recorded),

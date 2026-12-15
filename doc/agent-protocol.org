@@ -35,11 +35,11 @@ work.  Status: slice 0 built.
 * The protocol as it is (v0)
 
 ** The supervisor: =romacs-agent-host=
-=crates/romacs-mcp/src/host.rs= (1,329 lines) runs one harness per
-session, owns its stdio, and keeps every line as a record: in
-=journal.jsonl=, or in a ring in memory (=--ring=).  Records an earlier
-build moved to =events= rows in =sessions.sqlite= are read there, and
-written to no more.
+=crates/romacs-mcp/src/host.rs= runs one harness per session and owns
+its stdio.  It writes records to =journal.jsonl= or keeps them in an
+in-memory ring (=--ring=, implemented in =crates/romacs-mcp/src/host_ring.rs=).
+The editor can still read older records in the =events= table of
+=sessions.sqlite=.  The database is read-only.
 
 - *Records:* ={"seq":N,"t":T,"out"|"in"|"note"|"exit":...}=.  A line that
   parses as JSON is kept as JSON.  Thinking-token counter lines and
@@ -196,8 +196,12 @@ started by older builds keep working.
   the unit.
 - *Requests wait.*  A request waiting on an answer (Claude
   =can_use_tool=, Codex approval) waits; the harness blocks on it.
-- *Queued messages survive.*  They are kept in the =queued= table, as
-  today.
+- *Queued messages survive.*  Each session keeps its queue in
+  =queued.json=.  A journal records the IDs delivered together.  A
+  memory-only ring cannot prove delivery after a restart, so the editor
+  marks those messages =sending= before the write and removes them
+  afterward.  If it restarts between those steps, it keeps the messages
+  on disk and reports the uncertainty.  It never resends them on its own.
 - *The restarted service recovers.*  It restores every session, attaches
   to each live host, and replays from each session's folded state.  An
   unanswered request in the records is pending again.  The command table
@@ -734,7 +738,7 @@ Served: =send=, =answer=, =interrupt=, =start=, =select=,
 ** Events
 - *Event (normative).*  =agents/event= carries one record unit's events,
   in order.  The schema is =romacs-agent-wire-events=
-  (=lisp/agents/romacs-agent-wire.el=).  Every event has =type=, =seq=
+  (=lisp/agents/service/romacs-agent-wire.el=).  Every event has =type=, =seq=
   (its record's) and =time=, then each field its type names, =null= when
   it has none; a field's name is the driver's, =_= for =-=.  Other types
   and fields are the editor's own and are not sent.  The types:

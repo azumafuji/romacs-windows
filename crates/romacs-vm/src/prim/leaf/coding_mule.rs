@@ -31,7 +31,7 @@ pub(super) const FULL_SUPPORT: i64 = 0x10_0000;
 const ESC: u8 = 0x1B;
 
 fn composition_refusal(what: &str) -> Fault {
-    Fault::Error(format!("VM2 {what} composition sequences are not implemented"))
+    Fault::Error(format!("Romacs VM {what} composition sequences are not implemented"))
 }
 
 /// An incomplete sequence leaves the entire tail untouched. For an invalid
