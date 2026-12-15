@@ -58,16 +58,23 @@ to an empty queue."
     ;; Its directory gone, the run that follows takes it (`romacs-agent--stranded-p').
     (unless (romacs-agent--cwd-gone-p session) (romacs-agent--renewal-item session))))
 
+(defun romacs-agent--check-item-input (session item)
+  "Check ITEM's /compact command against SESSION's current harness and brief."
+  (romacs-agent--compact-input session (romacs-agent-item-text item) (romacs-agent-item-images item)
+                               (romacs-agent-item-own item) (romacs-agent-item-messages item)))
+
 (defun romacs-agent--wanted-item-p (session item)
-  "Whether ITEM is still wanted at dispatch time.  A VALID that fails
-cannot say so: ITEM is not, its failure said on SESSION, and nothing
-behind it waits on it."
+  "Whether ITEM is still wanted at dispatch time.
+Renewing or switching harnesses can invalidate a queued /compact.
+Report validation errors on SESSION and let the next message go."
   (let ((valid (romacs-agent-item-valid item)))
-    (or (null valid)
-        (condition-case err (funcall valid)
-          (error (romacs-agent--raise session (list :type 'error :text (format "A message was not sent: %s"
-                                                                              (error-message-string err))))
-                 nil)))))
+    (condition-case err
+        (when (or (null valid) (funcall valid))
+          (romacs-agent--check-item-input session item)
+          t)
+      (error (romacs-agent--raise session (list :type 'error :text (format "A message was not sent: %s"
+                                                                          (error-message-string err))))
+             nil))))
 
 (defun romacs-agent--encodable-p (item)
   "Whether ITEM is text JSON carries: its text, images and messages as
@@ -322,8 +329,7 @@ lets it go, and dispatch.  Refused (`user-error', ITEM not kept) when
 SESSION's harness ended: nothing sends it.  KEEP, for a message no sender
 keeps (a tool's delivery): kept for the resume instead, the refusal said
 on SESSION."
-  (romacs-agent--compact-input session (romacs-agent-item-text item) (romacs-agent-item-images item)
-                               (romacs-agent-item-own item) (romacs-agent-item-messages item))
+  (romacs-agent--check-item-input session item)
   ;; Sent into a turn under way: a steer of that turn alone.
   (when (and (eq (romacs-agent-item-kind item) 'now) (romacs-agent--turn-under-way-p session))
     (setf (romacs-agent-item-turn item) (romacs-agent-turns session)))
