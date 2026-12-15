@@ -195,6 +195,22 @@ impl Pending {
         result
     }
 
+    /// Recover the file and scratch registers before restoring the cursor,
+    /// which consumes the saved walk.
+    fn restore(m: &mut Mx<'_, '_, Vm>, args: &RootFrame, scratch: &RootFrame) -> Result<(Self, usize, Cursor)> {
+        let pending = Self::resume_file(m)?;
+        let arity = m.leaf((args, scratch, pending.queue.is_some()), |vm, (args, scratch, queued)| {
+            let Some(walk) = vm.mutator_rest.walks.last() else { return vm.rooted_values(args).len() };
+            let arity = walk.argc;
+            let retry = matches!(walk.request, SavedRequest::Expand { load: Some(_), .. });
+            let n = walk.expander_at().unwrap_or(vm.rooted_values(args).len()) - usize::from(queued);
+            if queued { vm.set_rooted(scratch, MATCH, vm.rooted(args, n)); }
+            if retry { vm.set_rooted(scratch, FORM, vm.rooted(args, n - 1)); }
+            arity
+        });
+        Ok((pending, arity, Cursor::restore(m, args)?))
+    }
+
     fn save(self, m: &mut Mx<'_, '_, Vm>, cursor: Cursor, args: &RootFrame, arity: usize, request: Request, out: Out<'_>) -> RootFrame {
         // Keep the unexpanded form for a macro autoload retry, followed
         // by the saved match data of an autoload queue, if any.
@@ -333,17 +349,7 @@ fn finish_queue<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, queue: Option<Queue>
 
 pub(crate) fn prepare<'b>(m: &mut Mx<'_, 'b, Vm>, mut gc: Gc<'_, 'b>, args: &RootFrame, out: Out<'_>, p: Primitive, resume: Option<bool>) -> Result<Admission<Option<RootFrame>>> {
     let (mut pending, arity, mut cursor) = if resume.is_some() {
-        let pending = Pending::resume_file(m)?;
-        let arity = m.leaf((args, out.0, pending.queue.is_some()), |vm, (args, scratch, queued)| {
-            let Some(walk) = vm.mutator_rest.walks.last() else { return vm.rooted_values(args).len() };
-            let arity = walk.argc;
-            let retry = matches!(walk.request, SavedRequest::Expand { load: Some(_), .. });
-            let n = walk.expander_at().unwrap_or(vm.rooted_values(args).len()) - usize::from(queued);
-            if queued { vm.set_rooted(scratch, MATCH, vm.rooted(args, n)); }
-            if retry { vm.set_rooted(scratch, FORM, vm.rooted(args, n - 1)); }
-            arity
-        });
-        (pending, arity, Cursor::restore(m, args)?)
+        Pending::restore(m, args, out.0)?
     } else {
         let pending = match start(m, gc.by_ref(), args, out, p)? {
             Admission::Ready(Some(pending)) => pending,

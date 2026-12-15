@@ -55,23 +55,24 @@ const REQUEST: Protect = Protect {
     caught: returned,
     thrown: returned,
     unwound: Some(|cx, _, saved| {
-        release(cx, saved);
+        release(cx, saved)?;
         Ok(Step::Done(Value::NIL))
     }),
     frame: crate::step_call::CallFrame::Eval,
 };
 
-fn release(cx: &mut Leaf<'_>, saved: &[Value]) -> Option<usize> {
-    let entry = cx.vm_mut().request_entry(saved[0]).expect("a request closure");
+fn release(cx: &mut Leaf<'_>, saved: &[Value]) -> std::result::Result<Option<usize>, Fault> {
+    let entry = saved.first().and_then(|&f| cx.vm_mut().request_entry(f))
+        .ok_or_else(|| Fault::Error("eval lost its request closure".into()))?;
     cx.vm_mut().request_code.released.push(entry);
     if saved.len() == 2 && cx.vm_mut().mutator_rest.computation.take() == Some((entry, 0)) {
-        return Some(entry);
+        return Ok(Some(entry));
     }
-    None
+    Ok(None)
 }
 
 fn returned(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
-    if let Some(entry) = release(cx, saved) {
+    if let Some(entry) = release(cx, saved)? {
         let job = cx.vm_mut().computation_job(entry).map_err(Fault::Error)?;
         return Ok(Step::Call { f: saved[1], args: vec![job], then: super::RETURNED, saved: Vec::new() });
     }
