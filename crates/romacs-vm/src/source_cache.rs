@@ -666,12 +666,12 @@ impl Vm {
     /// Record an expansion through HEAD's cell, just resolved to END: every
     /// link of its alias chain and the macro at its end, as they are now.
     pub(super) fn record_alias_chain(&mut self, head: usize, end: usize) {
-        if head == end {
-            self.record_macro_use(head);
+        let cells: &[_] = if head == end {
+            &[(head, self.slots[head].version)]
         } else {
-            let cells = self.alias_cells(head);
-            self.record_macro_uses(&cells);
-        }
+            &self.alias_cells(head)
+        };
+        self.macro_record.record_uses(cells, self.mutator.expanding.len());
     }
     /// SLOT's cell and each alias link after it to the end of its chain, as
     /// `macro_alias_end` walks it, with their versions now.

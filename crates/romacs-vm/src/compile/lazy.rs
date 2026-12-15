@@ -79,7 +79,7 @@ impl Vm {
         if deferred {
             lazy.origin = if b.file_level { LazyOrigin::FileForm } else { LazyOrigin::Deferred };
         }
-        let macros = self.lazy_record();
+        let macros = self.macro_record.lazy_record();
         let environment = self.capture_layout(&names, &b.env, &b.local_specials, None);
         let kept = self.kept_specials(&b.local_specials);
         let key = closure_key::of_nodes(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: &kept }, args, body, &key_extra);
@@ -146,14 +146,14 @@ impl Vm {
         let saved_interpreting = std::mem::replace(&mut self.mutator.interpreting_source, lazy.interpreting);
         self.begin_compile();
         self.mutator.keep_captures = true;
-        let scope = self.open_detached_scope();
+        let scope = self.macro_record.open_detached();
         // A deferred form is evaluated at its reach, as GNU's interpreter
         // evaluates it: an unbound head is named before the arguments run.
         self.mutator.loader_order_request = lazy.origin.deferred();
         self.mutator.file_level_request = lazy.origin.file_level();
         // REENTRY(compile_lazy_request, held): an open compiler builder holds collection
         let result = self.compile_lazy_request(&lazy.args, &crate::node::form_nodes(&body), &outer, &lazy.local_specials);
-        self.close_scope(scope);
+        self.macro_record.close(scope);
         self.mutator.keep_captures = false;
         self.mutator.compile_depth -= 1;
         self.mutator.lazy_regime = saved_regime;
