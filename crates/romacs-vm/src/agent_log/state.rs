@@ -2,10 +2,10 @@
 //! directory opened once, its files by their names under it, and the lock of
 //! its one owner.
 //!
-//! Windows reads none of it yet. The watermark of the rows since a moment
-//! holds a file's number, which std has no name for there, and no agent runs
-//! there to have written one. A directory that is not there has no rows, as
-//! anywhere; one that is there is an error, never no rows.
+//! On Windows the directory is held open, so it is neither renamed nor
+//! deleted while it is read, and its files are read by their names under it;
+//! a file's number is its whole 128-bit one (`host::file_id`), which the
+//! watermark of the rows since a moment holds.
 use super::Stamp;
 use std::fs::File;
 use std::io;
@@ -17,9 +17,20 @@ use std::path::Path;
 #[cfg(unix)]
 pub(super) type Root = rustix::fd::OwnedFd;
 
-/// The directory, open: there is no value of it.
+/// The directory, held open (no sharing of its deletion, so no rename), and
+/// the name its files are read under.
 #[cfg(windows)]
-pub(super) struct Root(std::convert::Infallible);
+pub(super) struct Root {
+    _held: File,
+    path: std::path::PathBuf,
+}
+
+/// A file's number on its file system, as `statx_meta` gives it.
+#[cfg(unix)]
+pub(super) type FileNumber = u64;
+/// A file's number on its file system, as `statx_meta` gives it: all of it.
+#[cfg(windows)]
+pub(super) type FileNumber = u128;
 
 /// Open `root` as a directory fd, or `None` when `root` does not exist.
 #[cfg(unix)]
@@ -62,7 +73,7 @@ pub(super) fn read_bytes_at(root_fd: &Root, rel: &str, buf: &mut Vec<u8>) -> boo
 
 /// Read `(mtime, ino, size)` of `rel` under `root_fd` in one `statx` call.
 #[cfg(unix)]
-pub(super) fn statx_meta(root_fd: &Root, rel: &str) -> Option<(Stamp, u64, u64)> {
+pub(super) fn statx_meta(root_fd: &Root, rel: &str) -> Option<(Stamp, FileNumber, u64)> {
     let mask = rustix::fs::StatxFlags::MTIME | rustix::fs::StatxFlags::INO | rustix::fs::StatxFlags::SIZE;
     // HOST(rustix::file, pure): read session metadata mtime, inode and size without opening the file
     let st = rustix::fs::statx(root_fd, rel, rustix::fs::AtFlags::empty(), mask).ok()?;
@@ -90,35 +101,74 @@ pub fn try_lock_owner(root: &Path) -> io::Result<Option<File>> {
     }
 }
 
-/// `None` when `root` does not exist; one that does is refused.
+/// Hold `root` open as a directory, or `None` when it does not exist (nor is
+/// a directory). A link in its place is refused, as no directory to read.
 #[cfg(windows)]
 pub(super) fn open_root(root: &Path) -> io::Result<Option<Root>> {
-    match crate::host::metadata(root) {
-        Ok(meta) if meta.file_type().is_dir() => Err(crate::host::unavailable("Agent sessions are")),
-        Ok(_) => Ok(None),
-        Err(err) if matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(None),
-        Err(err) => Err(err),
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    // HOST(std::fs, OpenOptions, acquisition): hold the agent state root open while its files are read: as a
+    // directory, a link itself, shared but for its deletion
+    let opened = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(root);
+    let held = match opened {
+        Ok(held) => held,
+        Err(err) if matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    // HOST(metadata, pure): what the held root is
+    let meta = held.metadata()?;
+    if !meta.file_type().is_dir() { return Ok(None); }
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} is a link, not the agents' directory", root.display())));
+    }
+    Ok(Some(Root { _held: held, path: root.to_path_buf() }))
+}
+
+/// A modification time as a `statx` one: seconds and nanoseconds since 1970.
+#[cfg(windows)]
+fn stamp(time: std::time::SystemTime) -> Stamp {
+    match time.duration_since(std::time::UNIX_EPOCH) {
+        Ok(since) => (i64::try_from(since.as_secs()).unwrap_or(i64::MAX), i64::from(since.subsec_nanos())),
+        Err(before) => {
+            let before = before.duration();
+            let (secs, nanos) = (i64::try_from(before.as_secs()).unwrap_or(i64::MAX), i64::from(before.subsec_nanos()));
+            if nanos == 0 { (-secs, 0) } else { (-secs - 1, 1_000_000_000 - nanos) }
+        }
     }
 }
 
 #[cfg(windows)]
-pub(super) fn statx_mtime(root: &Root, _: &str) -> Option<Stamp> {
-    match root.0 {}
+pub(super) fn statx_mtime(root: &Root, rel: &str) -> Option<Stamp> {
+    let modified = crate::host::metadata(root.path.join(rel)).ok()?.modified().ok()?;
+    Some(stamp(modified))
 }
 
 #[cfg(windows)]
-pub(super) fn statx_exists(root: &Root, _: &str) -> bool {
-    match root.0 {}
+pub(super) fn statx_exists(root: &Root, rel: &str) -> bool {
+    crate::host::metadata(root.path.join(rel)).is_ok()
 }
 
 #[cfg(windows)]
-pub(super) fn read_bytes_at(root: &Root, _: &str, _: &mut Vec<u8>) -> bool {
-    match root.0 {}
+pub(super) fn read_bytes_at(root: &Root, rel: &str, buf: &mut Vec<u8>) -> bool {
+    match crate::host::read_file(root.path.join(rel)) {
+        Ok(bytes) => { *buf = bytes; true }
+        Err(_) => false,
+    }
 }
 
+/// `(mtime, number, size)` of `rel` under `root`, its number asked of the
+/// file open.
 #[cfg(windows)]
-pub(super) fn statx_meta(root: &Root, _: &str) -> Option<(Stamp, u64, u64)> {
-    match root.0 {}
+pub(super) fn statx_meta(root: &Root, rel: &str) -> Option<(Stamp, FileNumber, u64)> {
+    // HOST(File::open, acquisition): open session metadata file to read its number
+    let file = File::open(root.path.join(rel)).ok()?;
+    // HOST(metadata, pure): mtime and size of the open file
+    let meta = file.metadata().ok()?;
+    let number = crate::host::file_id(&file).ok()?.number();
+    Some((stamp(meta.modified().ok()?), number, meta.len()))
 }
 
 /// Acquire the owner's lock, `root/owner.lock`: `Ok(None)` when another
