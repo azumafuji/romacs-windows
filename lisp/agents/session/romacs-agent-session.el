@@ -247,6 +247,56 @@ reads idle, and its next message resumes it."
       (setf (romacs-agent-state session) 'ended)
       (romacs-agent--raise session (list :type 'status :text "stopped")))))
 
+;;; One-shot sessions
+
+(defvar romacs-agent--asks (make-hash-table :test #'equal)
+  "A one-shot session's id to its `romacs-agent-ask' handler.")
+
+(defun romacs-agent-ask (prompt resolve reject &rest options)
+  "Ask PROMPT of a one-shot session; call RESOLVE with its reply, or
+REJECT with why it has none, once.  OPTIONS: :provider (an instance of
+`romacs-agent-providers'), :model and :effort (the instance's and the
+harness's own defaults when absent), :cwd (default a private empty
+directory, removed after) and :title.  The session stops once its first
+turn ends.  Return a function that cancels: it stops the session, and
+neither callback runs after it."
+  (let* ((own (not (plist-get options :cwd)))
+         (cwd (or (plist-get options :cwd) (make-temp-file "romacs-agent-ask-" t)))
+         (session nil) (settled nil))
+    (cl-flet ((settle (function value)
+                (unless settled
+                  (setq settled t)
+                  (when session
+                    (remhash (romacs-agent-id session) romacs-agent--asks)
+                    (ignore-errors (romacs-agent-stop session)))
+                  (when own (ignore-errors (delete-directory cwd t)))
+                  (when function (funcall function value)))))
+      (let ((handler (lambda (event)
+                       (pcase (plist-get event :type)
+                         ('done (if (or (plist-get event :error) (not (stringp (plist-get event :text))))
+                                    (settle reject (or (plist-get event :text) "the harness answered nothing"))
+                                  (settle resolve (plist-get event :text))))
+                         ('exit (settle reject (format "the harness exited (%s) before answering"
+                                                       (plist-get event :status))))))))
+        (condition-case err
+            (romacs-agent-start cwd prompt (or (plist-get options :title) "ask") (plist-get options :provider)
+                                (list :model (plist-get options :model) :effort (plist-get options :effort)
+                                      :role "ask")
+                                ;; Known before it launches: a fast run's end is not missed.
+                                (lambda (new)
+                                  (setq session new)
+                                  (puthash (romacs-agent-id new) handler romacs-agent--asks)))
+          (error (settle nil nil) (signal (car err) (cdr err)))))
+      (lambda () (settle nil nil)))))
+
+(defun romacs-agent--ask-event (session event)
+  "Forward EVENT to SESSION's one-shot `romacs-agent-ask' handler, if any."
+  (when-let* ((handler (gethash (romacs-agent-id session) romacs-agent--asks)))
+    (funcall handler event)))
+
+;; Finish one-shot sessions after ordinary observers, before launch cleanup.
+(add-hook 'romacs-agent-event-functions #'romacs-agent--ask-event 1)
+
 ;;; Session metadata and settlement
 
 (defun romacs-agent-rename (id title)

@@ -146,7 +146,10 @@ one pick does not answer it all.  Each choosing row carries
   "Keys of the layer answering an agent's questions.")
 
 (define-derived-mode romacs-agent-ask-mode special-mode "Question"
-  "Answer an agent's questions: \\<romacs-agent-ask-mode-map>\\[romacs-agent-ask-next] and \\[romacs-agent-ask-previous] move, \\[romacs-agent-ask-pick] picks, a digit picks that option, \\[romacs-agent-ask-hide] puts it away.
+  "Answer an agent's questions.
+Move with \\[romacs-agent-ask-next] and \\[romacs-agent-ask-previous].
+Use \\[romacs-agent-ask-pick] to pick an option or type its digit.
+Use \\[romacs-agent-ask-hide] to hide the questions without answering.
 \\{romacs-agent-ask-mode-map}"
   :interactive nil
   (setq-local cursor-type nil mode-line-format nil)
