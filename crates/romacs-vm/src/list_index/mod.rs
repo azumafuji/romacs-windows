@@ -7,7 +7,7 @@
 //! made again from the list. The lists stay the truth: what Lisp writes
 //! to them it writes as GNU's code does.
 //! An index holds Values as bits only, read while it is current.
-use crate::{Result, Value, Vm, table::watch::Watch};
+use crate::{Result, Value, Vm, data::Conses, table::watch::Watch};
 
 pub(crate) mod custom;
 pub(crate) mod features;
@@ -42,25 +42,28 @@ pub(crate) struct ListIndexes {
     themes: custom::Indexes<custom::Theme>,
 }
 
-impl Vm {
-    /// What KIND's indexes compare their stamps with.
-    pub(crate) fn list_stamp(&self, kind: Kind) -> Stamp {
-        let kind = kind as usize;
-        Stamp([self.forwarded.collection_epoch, self.conses.watch.stores(kind), self.objects.watch.stores(kind)])
-    }
+impl<'a> Conses<'a> {
     /// Cells added in front of STOP, or the whole list when STOP is nil.
     /// A short prefix can extend an existing index. A longer one rebuilds it.
-    fn index_cells(&self, mut tail: Value, stop: Value) -> impl Iterator<Item = Result<(Value, Value)>> + '_ {
+    fn index_cells(self, mut tail: Value, stop: Value) -> impl Iterator<Item = Result<(Value, Value)>> + 'a {
         let limit = if stop == Value::NIL { self.list_limit() } else { 64 };
         (0..=limit).map_while(move |n| {
             if tail == stop { return None; }
             let cell = std::mem::replace(&mut tail, stop);
-            Some(self.cons_pair(cell).and_then(|(entry, rest)| {
+            Some(self.pair(cell).and_then(|(entry, rest)| {
                 if n == limit { return Err("circular list".into()); }
                 tail = rest;
                 Ok((cell, entry))
             }))
         })
+    }
+}
+
+impl Vm {
+    /// What KIND's indexes compare their stamps with.
+    pub(crate) fn list_stamp(&self, kind: Kind) -> Stamp {
+        let kind = kind as usize;
+        Stamp([self.forwarded.collection_epoch, self.conses.watch.stores(kind), self.objects.watch.stores(kind)])
     }
 
     /// Only private conses and objects can change. Frozen entries are

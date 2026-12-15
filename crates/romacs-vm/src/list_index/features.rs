@@ -36,13 +36,13 @@ impl Vm {
         });
         let mut watched = index.cells.len();
         if index.stamp != stamp || index.head == Value::NIL
-            || index.extend(self.index_cells(list, index.head)).is_err()
+            || index.extend(self.conses().index_cells(list, index.head)).is_err()
         {
             self.change_watches(Kind::Features, index.cells.drain(..watched), Watch::unwatch);
             index.cells.clear();
             index.members.clear();
             watched = 0;
-            if let Err(error) = index.extend(self.index_cells(list, Value::NIL)) {
+            if let Err(error) = index.extend(self.conses().index_cells(list, Value::NIL)) {
                 return if index.members.contains(&feature.0) { Ok(true) } else { Err(error) };
             }
         }

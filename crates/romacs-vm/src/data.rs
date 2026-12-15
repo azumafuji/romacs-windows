@@ -517,12 +517,16 @@ impl Vm {
         self.conses.private_cons(v)
     }
     #[inline]
+    pub(crate) fn conses(&self) -> Conses<'_> {
+        self.conses.with_regions(&self.regions)
+    }
+    #[inline]
     pub(crate) fn cons_pair(&self, v: Value) -> Result<(Value, Value)> {
-        self.conses.with_regions(&self.regions).pair(v)
+        self.conses().pair(v)
     }
     #[inline]
     pub(crate) fn cons_pair_if(&self, v: Value) -> Option<(Value, Value)> {
-        self.conses.with_regions(&self.regions).pair_if(v)
+        self.conses().pair_if(v)
     }
 }
 
@@ -553,7 +557,12 @@ impl Table<(Value, Value)> {
 
 impl Conses<'_> {
     #[inline]
-    fn pair(self, v: Value) -> Result<(Value, Value)> {
+    pub(crate) fn list_limit(self) -> usize {
+        self.private.len() + self.regions.conses()
+    }
+
+    #[inline]
+    pub(crate) fn pair(self, v: Value) -> Result<(Value, Value)> {
         match self.private.private_cons(v) {
             Some(pair) => Ok(pair),
             None => self.cons_pair_past_table(v),
@@ -589,7 +598,7 @@ impl Vm {
     }
     #[inline]
     pub(super) fn list_limit(&self) -> usize {
-        self.conses.len() + self.regions.conses()
+        self.conses().list_limit()
     }
     pub(super) fn literal(&mut self, f: &Form) -> Result<Value> {
         match f {

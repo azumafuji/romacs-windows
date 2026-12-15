@@ -494,7 +494,8 @@ impl Vm {
         // move it before the expander roots it. An improper or circular one
         // is no macro call here, as a dotted form is none; converting the
         // form reports it.
-        let Some(arguments) = self.proper_list(self.cons_pair(form)?.1) else {
+        let (_, args) = self.cons_pair(form)?;
+        let Some(arguments) = self.conses().proper_list(args) else {
             return Ok(false);
         };
         // REENTRY(run_expander, rooted): the arguments were read from FRAME's form just before; the call roots them
@@ -513,22 +514,6 @@ impl Vm {
             }
         }
         Ok(())
-    }
-    /// LIST's elements, or None when it is improper or circular.
-    pub(crate) fn proper_list(&self, list: Value) -> Option<Vec<Value>> {
-        let mut items = vec![];
-        let (mut tail, mut tortoise) = (list, list);
-        while let Some((item, next)) = self.cons_pair_if(tail) {
-            items.push(item);
-            tail = next;
-            if items.len() % 2 == 0 {
-                tortoise = self.cons_pair_if(tortoise)?.1;
-                if tail == tortoise {
-                    return None;
-                }
-            }
-        }
-        (tail == Value::NIL).then_some(items)
     }
     /// The macro a call headed by the symbol at HEAD expands through now,
     /// its macro autoload loaded first, and the expansion counted and

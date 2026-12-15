@@ -27,6 +27,7 @@
 pub(crate) mod parked;
 use super::{Form, Result, Value, Vm, symbols, threaded};
 use crate::brand::{Gc, Mx};
+use crate::data::Conses;
 use crate::gc::RootFrame;
 
 pub(super) const QUEUE: &str = "#:vm2-autoload-queue";
@@ -36,6 +37,20 @@ const FUNDEF: usize = 0;
 const FUNNAME: usize = 1;
 const MACRO_ONLY: usize = 2;
 const OUT: usize = 3;
+
+impl Conses<'_> {
+    /// FILE and TYPE in (autoload FILE DOC INTERACTIVE TYPE). As with GNU's
+    /// nth, missing fields are nil and nothing past TYPE is inspected.
+    fn autoload_fields(self, mut tail: Value) -> Option<(Value, Value)> {
+        let mut fields = [Value::NIL; 5];
+        for field in &mut fields {
+            if tail == Value::NIL { break; }
+            (*field, tail) = self.pair_if(tail)?;
+        }
+        let [_, file, _, _, kind] = fields;
+        Some((file, kind))
+    }
+}
 
 impl Vm {
     pub(super) fn initialize_autoload(&mut self) {
@@ -50,29 +65,10 @@ impl Vm {
     pub(super) fn autoload_object(&self, v: Value) -> bool {
         v.tag() == 3 && self.cons_pair(v).is_ok_and(|(head, _)| self.symbol_named(head, "autoload"))
     }
-    /// `(nth 4 FUNDEF)`, GNU's `Fnth (make_fixnum (4), fundef)`.
-    fn autoload_type(&self, fundef: Value) -> Result<Value> {
-        let mut tail = fundef;
-        for _ in 0..4 {
-            if tail == Value::NIL {
-                return Ok(Value::NIL);
-            }
-            tail = self.autoload_cdr(tail)?;
-        }
-        if tail == Value::NIL { Ok(Value::NIL) } else { Ok(self.autoload_car(tail)?) }
-    }
-    fn autoload_car(&self, v: Value) -> Result<Value> {
-        if v == Value::NIL { return Ok(v) }
-        self.cons_pair(v).map(|(a, _)| a).map_err(|_| "wrong type argument: listp".into())
-    }
-    fn autoload_cdr(&self, v: Value) -> Result<Value> {
-        if v == Value::NIL { return Ok(v) }
-        self.cons_pair(v).map(|(_, d)| d).map_err(|_| "wrong type argument: listp".into())
-    }
     /// True when FUNDEF is an autoload whose TYPE is `t` or `macro`.
     pub(super) fn autoload_macro(&self, fundef: Value) -> bool {
         self.autoload_object(fundef)
-            && self.autoload_type(fundef).is_ok_and(|kind| kind == Value::TRUE || self.symbol_named(kind, "macro"))
+            && self.conses().autoload_fields(fundef).is_some_and(|(_, kind)| kind == Value::TRUE || self.symbol_named(kind, "macro"))
     }
     pub(crate) fn signal_error(&mut self, condition: &str, data: &[Value], text: String) -> String {
         let condition = self.intern(condition);
@@ -152,12 +148,9 @@ impl Vm {
             self.set_rooted(args, OUT, fundef);
             return Ok(None);
         }
-        let kind = match self.autoload_type(fundef) {
-            Ok(kind) => kind,
-            Err(error) => {
-                let listp = self.intern("listp");
-                return Err(self.signal_error("wrong-type-argument", &[listp, fundef], error));
-            }
+        let Some((file, kind)) = self.conses().autoload_fields(fundef) else {
+            let listp = self.intern("listp");
+            return Err(self.signal_error("wrong-type-argument", &[listp, fundef], "wrong type argument: listp".into()));
         };
         let is_macro = kind == Value::TRUE || self.symbol_named(kind, "macro");
         if self.symbol_named(macro_only, "macro") && !is_macro {
@@ -171,13 +164,6 @@ impl Vm {
         }
         // A best-effort load (MACRO-ONLY on a non-macro) ignores load errors.
         let ignore_errors = !is_macro && macro_only != Value::NIL;
-        let file = match self.autoload_cdr(fundef).and_then(|d| self.autoload_car(d)) {
-            Ok(file) => file,
-            Err(error) => {
-                let listp = self.intern("listp");
-                return Err(self.signal_error("wrong-type-argument", &[listp, fundef], error));
-            }
-        };
         self.set_rooted(args, OUT, file);
         Ok(Some(ignore_errors))
     }
@@ -338,6 +324,33 @@ fn load_queued_source<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>, file: crate::l
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn autoload_reads_through_type_and_no_further() -> Result<()> {
+        let mut vm = Vm::new();
+        let tag = vm.intern("autoload");
+        let file = Value::expect_fixnum(42);
+        let mut dotted = Value::TRUE;
+        for value in [Value::TRUE, Value::NIL, Value::NIL, file, tag] {
+            dotted = vm.alloc_cons(value, dotted);
+        }
+        let short = vm.list_value(&[tag]);
+        let malformed = vm.alloc_cons(tag, Value::TRUE);
+        for (form, expected) in [
+            (short, Ok((Some(false), Value::NIL))),
+            (dotted, Ok((Some(false), file))),
+            (malformed, Err("wrong type argument: listp".to_owned())),
+        ] {
+            for fundef in [form, vm.freeze(form).map_err(|_| "freeze failed")?] {
+                assert_eq!(vm.autoload_macro(fundef), form == dotted);
+                let frame = vm.autoload_args(fundef, Value::NIL, Value::NIL);
+                let result = vm.autoload_prepared(&frame);
+                let [_, _, _, output] = vm.release_frame(frame);
+                assert_eq!(result.map(|load| (load, output)), expected);
+            }
+        }
+        Ok(())
+    }
 
     fn dir(name: &str) -> std::path::PathBuf {
         let p = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(format!(
