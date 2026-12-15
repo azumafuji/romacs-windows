@@ -181,7 +181,12 @@ impl Grave {
         match object {
             Free | Float(_) => None,
             Bignum(n) => Some(Self::Bignum(n)),
-            String(s) | RawString(s) => Some(Self::String(s)),
+            String(mut s) | RawString(mut s) => {
+                // A property handle counts as a root outside the heap.
+                // Release it before the sweep reuses the value it names.
+                if !s.properties.is_absent() { s.properties = data::StringProperties::default(); }
+                Some(Self::String(s))
+            },
             Vector(v) | Record(v) => Some(Self::Values(v)),
             Bytes(b) => Some(Self::Bytes(b)),
             BoolVector(b) => Some(Self::Bits(b)),
@@ -1043,6 +1048,51 @@ mod tests {
         vm.eval_source_raw("(garbage-collect)").unwrap();
         let whole = vm.eval_source_raw("(let ((n 0) (at pk-tenants) (tenant (make-string 64 ?t))) (while at (when (equal (car at) tenant) (setq n (1+ n))) (setq at (cdr at))) n)").unwrap();
         assert_eq!(whole.as_integer().unwrap(), N);
+    }
+
+    /// A delayed drop must never turn a dead string's property into an
+    /// external root. Its cons can already belong to a different object.
+    #[test]
+    fn a_held_grave_leaves_no_stale_property_root() {
+        struct Release;
+        impl Drop for Release {
+            fn drop(&mut self) { test::release_graves(); }
+        }
+        let _alone = test::alone();
+
+        let mut vm = Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        vm.set_gc_threads(4);
+        vm.set_gc_verify(false);
+        vm.set_gc_stress(0);
+        vm.collect_garbage();
+        let initial = vm.store_pool.live_slots();
+        vm.eval_source_raw("(defvar gp-strs
+            (let ((i 0) all) (while (< i 20000)
+              (let ((s (make-string 1 ?s)))
+                (put-text-property 0 1 'gp (list i 'v) s)
+                (setq all (cons s all) i (1+ i)))) all))
+            (defvar gp-above (list 'above))").unwrap();
+        vm.collect_garbage();
+        assert_eq!(vm.store_pool.live_slots(), initial + 20_000);
+
+        let _release = Release;
+        test::HOLD_GRAVES.store(true, Ordering::Release);
+        vm.eval_source_raw("(setq gp-strs nil)").unwrap();
+        vm.collect_garbage();
+        let held: usize = test::GRAVES.lock().unwrap().iter().map(Vec::len).sum();
+        assert!(held > 0);
+        assert_eq!(vm.store_pool.live_slots(), initial);
+
+        vm.eval_source_raw("(defvar gp-w (make-hash-table :test 'eq :weakness 'key))
+            (let ((i 0)) (while (< i 80000) (puthash (cons i i) t gp-w) (setq i (1+ i))))").unwrap();
+        vm.collect_garbage();
+        let kept = vm.eval_source_raw("(hash-table-count gp-w)").unwrap().as_integer().unwrap();
+        assert_eq!(kept, 0);
+        vm.eval_source_raw("(setq gp-above nil)").unwrap();
+        vm.collect_compacting();
+        vm.collect_garbage();
+        assert_eq!(vm.store_pool.live_slots(), initial);
     }
 
     /// One thread and four tell the same story, under forced scheduling.
