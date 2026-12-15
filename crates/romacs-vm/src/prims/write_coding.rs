@@ -23,7 +23,8 @@ pub(super) const MUSTBENEW: usize = 6;
 pub(super) const VISIT_FILE: usize = 7;
 pub(super) const VAL: usize = 8;
 pub(super) const FLAGS: usize = 9;
-pub(super) const REGISTERS: usize = 10;
+pub(super) const BEFORE: usize = 10;
+pub(super) const REGISTERS: usize = BEFORE + super::write_visit::WIDTH;
 
 // FLAGS: GNU's two locals and the stage. write-region runs this inside its
 // save-restriction extent (fileio.rs), widened for a nil START.

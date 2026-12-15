@@ -1,6 +1,5 @@
 platform: MS-DOS build only
 called: lisp/arc-mode.el top-level
-called: lisp/files.el basic-save-buffer-2
 called: lisp/files.el files--transform-file-name
 called: lisp/files.el find-backup-file-name
 called: lisp/files.el make-backup-file-name--default-function

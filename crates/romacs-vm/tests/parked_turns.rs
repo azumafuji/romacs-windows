@@ -1,6 +1,8 @@
 //! Turns parked at a wait off the native stack (`park.rs`): resumed in any
 //! order, a collection between each step, quit and error at a resume, and a
 //! wait in a nested engine still made in place.
+#[path = "parked_turns/saving.rs"]
+mod saving;
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 #[path = "support/own_test.rs"]
@@ -11,6 +13,9 @@ use romacs_vm::Vm;
 use std::time::Instant;
 include!("support/eval_ok.rs");
 use self::eval as text;
+
+/// PATH as a Lisp string literal.
+fn quoted(path: &std::path::Path) -> String { serde_json::to_string(path.to_str().unwrap()).unwrap() }
 
 fn bootstrap(moving: bool, verify: bool, stress: u32) -> Vm {
     let mut vm = gnu_lisp::gnu_lisp(&[]);

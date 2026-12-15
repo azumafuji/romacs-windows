@@ -6293,6 +6293,8 @@ Before and after saving the buffer, this function runs
     (if buffer-file-coding-system-explicit
 	(setcar buffer-file-coding-system-explicit last-coding-system-used))))
 
+(declare-function romacs-save-by-rename "romacs-save" (modes))
+
 ;; This returns a value (MODES EXTENDED-ATTRIBUTES BACKUPNAME), like
 ;; backup-buffer.
 (defun basic-save-buffer-2 ()
@@ -6326,58 +6328,9 @@ Before and after saving the buffer, this function runs
                        (error (concat "Directory %s write-protected; "
                                       "cannot break hardlink when saving")
                               dir))))
-	  ;; Write temp name, then rename it.
-	  ;; This requires write access to the containing dir,
-	  ;; which is why we don't try it if we don't have that access.
-	  (let ((realname buffer-file-name)
-		tempname
-		(old-modtime (visited-file-modtime)))
-	    ;; Create temp files with strict access rights.  It's easy to
-	    ;; loosen them later, whereas it's impossible to close the
-	    ;; time-window of loose permissions otherwise.
-	    (condition-case err
-		(progn
-		  (clear-visited-file-modtime)
-		  ;; Call write-region in the appropriate way
-		  ;; for saving the buffer.
-		  (setq tempname
-			(make-temp-file
-                         ;; The MSDOS 8+3 restricted namespace cannot be
-                         ;; relied upon to produce a different file name
-                         ;; if we append ".tmp".
-	                 (if (and (eq system-type 'ms-dos)
-		                  (not (msdos-long-file-names)))
-                             (expand-file-name "tmp" dir)
-                           (concat buffer-file-name ".tmp"))))
-		  ;; Pass in nil&nil rather than point-min&max
-		  ;; cause we're saving the whole buffer.
-		  ;; write-region-annotate-functions may use it.
-		  (write-region nil nil tempname nil realname
-				buffer-file-truename)
-		  (when save-silently (message nil)))
-	      ;; If we failed, restore the buffer's modtime.
-	      (error (set-visited-file-modtime old-modtime)
-		     (signal err)))
-	    ;; Since we have created an entirely new file,
-	    ;; make sure it gets the right permission bits set.
-	    (setq setmodes
-                  (or setmodes
-                      (list (or (file-modes buffer-file-name)
-				(logand ?\666 (default-file-modes)))
-                            (with-demoted-errors
-                                "Error getting extended attributes: %s"
-			      (file-extended-attributes buffer-file-name))
-			    buffer-file-name)))
-	    ;; We succeeded in writing the temp file,
-	    ;; so rename it.
-	    (rename-file tempname
-                         (if (and file-preserve-symlinks-on-save
-                                  (file-symlink-p buffer-file-name))
-                             ;; Write to the file that the symlink
-                             ;; points to.
-                             (file-chase-links buffer-file-name)
-                           buffer-file-name)
-                         t))
+          (progn
+            (require 'romacs-save)
+            (setq setmodes (romacs-save-by-rename setmodes)))
 	;; If file not writable, see if we can make it writable
 	;; temporarily while we write it (its original modes will be
 	;; restored in 'basic-save-buffer' or, in case of an error, in

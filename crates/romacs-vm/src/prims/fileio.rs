@@ -18,6 +18,7 @@ use crate::forwarded::VisitedModtime;
 use crate::prim::leaf::{metadata_modtime, visited_modtime_matches};
 use super::file_error::file_errno;
 use super::insert_coding;
+use super::write_visit;
 use super::insert_file::insert_expanded;
 use super::autosave::auto_saving;
 
@@ -357,6 +358,7 @@ fn write_region(cx, start: Value, end: Value, filename: Value; optional append: 
         }
         bounds
     } else { (start, end) };
+    if !cx.is_string(start) || write_visit::visiting(cx, visit) { cx.claim_write_region()?; }
     expanding(cx, filename, write_expanded, vec![start, end, append, visit, lockname, mustbenew])
 }}
 
@@ -393,7 +395,7 @@ fn write_visit_expanded(cx: &mut Leaf<'_>, visit_file: Value, saved: &[Value]) -
     if f == Value::NIL && cx.is_string(visit) { f = find_file_name_handler(cx, visit, operation)?; }
     if f != Value::NIL {
         let args = vec![operation, start, end, name, append, visit, lock, mustbenew];
-        return Ok(Step::Call { f, args, then: write_handled, saved: vec![visit, visit_file] });
+        return write_visit::handler(cx, f, args, visit, visit_file);
     }
     // A nil START widens and means BEGV..ZV; else the validated region.
     let shape = cx.buffer_shape()?;
@@ -445,17 +447,6 @@ fn write_visit_expanded(cx: &mut Leaf<'_>, visit_file: Value, saved: &[Value]) -
     )
 }
 
-/// fileio.c:5567-5574: a handler wrote; a visit (SAVED: VISIT VISIT-FILE)
-/// is recorded, and the handler's value returned.
-fn write_handled(cx: &mut Leaf<'_>, val: Value, saved: &[Value]) -> Next {
-    let [visit, visit_file] = saved[..2] else { unreachable!() };
-    if visit == Value::TRUE || cx.is_string(visit) {
-        cx.set_buffer_modified(Value::NIL, true)?;
-        cx.bset("buffer-file-name", visit_file)?;
-    }
-    Ok(Step::Done(val))
-}
-
 // Internal: write-region's tail inside its restriction extent, from the
 // coding choice on. Its arguments are write-region's, resolved as above.
 defsubr! { name = "romacs--write-region-body", gnu = "fileio.c:5617", effect = Global,
@@ -468,6 +459,9 @@ fn write_region_body(cx, start: Value, end: Value, filename: Value, append: Valu
     let mut r = vec![Value::NIL; w::REGISTERS];
     r[..w::VAL].copy_from_slice(&[start, end, filename, append, visit, lockname, mustbenew, visit_file]);
     r[w::FLAGS] = Value::expect_fixnum(0);
+    if write_visit::visiting(cx, visit) {
+        r[w::BEFORE..].copy_from_slice(&write_visit::begin(cx, visit_file)?);
+    }
     w::choose(cx, r)
 }}
 
@@ -488,7 +482,7 @@ fn refuse_write_conversion(cx: &mut Leaf<'_>, coding: Value) -> std::result::Res
 }
 
 /// Numeric APPEND seeks to a byte offset. Other non-nil values append at EOF.
-fn numeric_append(cx: &Leaf<'_>, append: Value) -> bool {
+pub(super) fn numeric_append(cx: &Leaf<'_>, append: Value) -> bool {
     append.integer_value().is_some() || cx.kind(append) == Kind::Float
 }
 
@@ -531,46 +525,8 @@ fn write_locked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
             saved.extend([condition, data]);
         }
     }
-    if auto_saving(cx)?.is_some() { return write_unlocked(cx, Value::NIL, &saved); }
-    Ok(Step::Call { f: cx.intern("unlock-file"), args: vec![r[w::LOCKNAME]], then: write_unlocked, saved })
-}
-
-/// After the unlock: the write's error, else the visit's bookkeeping.
-/// SAVED: the registers, then the error's condition (nil when none) and
-/// its data, or the visited file's modtime.
-fn write_unlocked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    use super::write_coding as w;
-    let (condition, data) = (saved[w::REGISTERS], saved[w::REGISTERS + 1]);
-    if condition != Value::NIL { return Err(Fault::Signal(condition, data)); }
-    let (visit, visit_file) = (saved[w::VISIT], saved[w::VISIT_FILE]);
-    // fileio.c:5835-5857: an auto-save into the visited file unlocks it.
-    let into_visited = auto_saving(cx)?.is_some() && auto_saving_into_visited(cx)?;
-    if visit == Value::TRUE || cx.is_string(visit) {
-        let modtime = insert_coding::modtime_of(cx, data);
-        cx.fileio_set_modtime(modtime)?;
-        cx.set_buffer_modified(Value::NIL, true)?;
-        cx.bset("buffer-file-name", visit_file)?;
-    } else if visit != Value::NIL && into_visited {
-        cx.set_buffer_modified(Value::NIL, true)?;
-    }
-    if visit != Value::NIL && into_visited {
-        return Ok(Step::Call { f: cx.intern("unlock-file"), args: vec![saved[w::LOCKNAME]], then: super::RETURN_NIL, saved: vec![] });
-    }
-    report_written(cx, saved[w::APPEND], visit, visit_file)
-}
-
-/// fileio.c:5859: an interactive write that is neither quiet (a VISIT
-/// other than nil, t or a string) nor an auto-save names the file it
-/// wrote, as `message` does.
-fn report_written(cx: &mut Leaf<'_>, append: Value, visit: Value, visit_file: Value) -> Next {
-    let quietly = visit != Value::NIL && visit != Value::TRUE && !cx.is_string(visit);
-    if quietly || auto_saving(cx)?.is_some() || cx.variable_or_nil("noninteractive")? != Value::NIL {
-        return Ok(Step::Done(Value::NIL));
-    }
-    let format = if numeric_append(cx, append) { "Updated %s" }
-        else if append != Value::NIL { "Added to %s" } else { "Wrote %s" };
-    let format = cx.string(format);
-    Ok(Step::Call { f: cx.intern("message"), args: vec![format, visit_file], then: super::RETURN_NIL, saved: vec![] })
+    if auto_saving(cx)?.is_some() { return write_visit::unlocked(cx, Value::NIL, &saved); }
+    Ok(Step::Call { f: cx.intern("unlock-file"), args: vec![r[w::LOCKNAME]], then: write_visit::unlocked, saved })
 }
 
 /// Stream-encode and write the registers' region/string to the registers' file:
