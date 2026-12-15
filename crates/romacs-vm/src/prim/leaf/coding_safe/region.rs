@@ -48,7 +48,7 @@ impl Leaf<'_> {
     }
 
     fn coding_substring(&self, string: Value, start: Value, end: Value, skip_ascii: bool) -> Result<Option<Region>, Fault> {
-        let view = self.string_ref(string).ok_or(Fault::Wrong("stringp", string))?;
+        let view = self.string_ref(string).ok_or_else(|| Fault::Wrong("stringp", string))?;
         let chars = substring_range(string, start, end, view.chars)?;
         if !view.multibyte { return Ok(None); }
         let offset = |pos| self.string_view_from(string, pos).map(|rest| view.bytes.len() - rest.bytes.len());
@@ -60,7 +60,7 @@ impl Leaf<'_> {
 
     fn coding_slice(&mut self, region: &Region) -> Result<Option<Slice<'_>>, Fault> {
         if let Some(string) = region.string {
-            let view = self.string_ref(string).ok_or(Fault::Wrong("stringp", string))?;
+            let view = self.string_ref(string).ok_or_else(|| Fault::Wrong("stringp", string))?;
             let bytes = &view.bytes[region.bytes.clone()];
             return Ok(crate::lstring::byte_parts(bytes, true, coding::CHUNK).next().map(Slice::Verbatim));
         }

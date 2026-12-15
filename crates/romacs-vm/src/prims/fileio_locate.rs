@@ -27,7 +27,7 @@ fn locate_file_internal(cx, filename: Value, path: Value; optional suffixes: Val
 
 /// GNU openp's `complete_filename_p` on Unix. A leading tilde still needs expansion.
 fn complete_name(cx: &Leaf<'_>, name: Value) -> Result<bool, Fault> {
-    let view = cx.string_ref(name).ok_or(Fault::Wrong("stringp", name))?;
+    let view = cx.string_ref(name).ok_or_else(|| Fault::Wrong("stringp", name))?;
     Ok(view.bytes().starts_with(b"/"))
 }
 
@@ -135,8 +135,8 @@ impl Search {
         let private = (walk.steps != 0).then_some(name);
         while let Some((suffix, _)) = cx.pair(walk.tail) {
             if steps.tick() { cx.quittable(Leaf::native_poll)?; }
-            let view = cx.string_ref(suffix).ok_or(Fault::Wrong("stringp", suffix))?;
-            path.push_str(view.as_str().ok_or(Fault::NotUnicode(suffix))?);
+            let view = cx.string_ref(suffix).ok_or_else(|| Fault::Wrong("stringp", suffix))?;
+            path.push_str(view.as_str().ok_or_else(|| Fault::NotUnicode(suffix))?);
             let result = probe(cx, &path[prefix..], multibyte, self.predicate)?;
             path.truncate(base);
             match result {
