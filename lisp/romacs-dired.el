@@ -8,6 +8,10 @@
 ;; Directory browsing for Romacs.
 
 ;;; Code:
+
+(require 'romacs-find-file)
+(require 'romacs-buffer-switch)
+
 (defvar dired-directory nil
   "Absolute directory name of the current Dired listing.")
 (defvar dired-mode-hook nil
@@ -99,12 +103,16 @@
          (space (romacs-dired-free-space directory)))
     (concat "  " label (when space (concat " (" space " available)")) "\n")))
 
+(defun romacs-dired--entry-path (name directory)
+  "Resolve a directory entry or link target NAME literally in DIRECTORY."
+  (expand-file-name (if (= (aref name 0) ?~) (concat "./" name) name) directory))
+
 (defun romacs-dired--records (directory entries)
   "Return column widths and (NAME PATH ATTRIBUTES FIELDS) records for ENTRIES.
 The variable-width fields are link count, owner, group and size."
   (let ((widths (make-vector 4 1)) records)
     (dolist (name entries)
-      (let* ((path (expand-file-name name directory))
+      (let* ((path (romacs-dired--entry-path name directory))
              (attributes (file-attributes path 'string)))
         (when attributes
           (let ((fields (mapcar (lambda (i) (format "%s" (nth i attributes))) '(1 2 3 7)))
@@ -170,14 +178,12 @@ other than `.' or `..', or nil if there is none."
 
 (defun romacs-dired-current-row ()
   "Return the stored row containing point, never a path parsed from text."
-  (let ((rows romacs-dired-rows) (found nil))
-    (while rows
-      (when (and (>= (point) (nth 2 (car rows)))
-                 (if (cdr rows) (< (point) (nth 2 (car (cdr rows))))
-                   (< (point) (point-max))))
-        (setq found (car rows)))
+  (let ((position (point)) (rows romacs-dired-rows))
+    (while (and (cdr rows) (<= (nth 2 (nth 1 rows)) position))
       (setq rows (cdr rows)))
-    found))
+    (and rows (<= (nth 2 (car rows)) position)
+         (or (cdr rows) (< position (point-max)))
+         (car rows))))
 
 (defun dired-get-filename (&optional localp noerror)
   "Return the exact path at point, or its basename when LOCALP is non-nil."
@@ -186,14 +192,20 @@ other than `.' or `..', or nil if there is none."
         (if localp (file-name-nondirectory (car (cdr row))) (car (cdr row)))
       (unless noerror (signal 'user-error '("No directory entry at point"))))))
 
-(defun dired-goto-file (file)
-  "Move to the stored row for FILE and return non-nil if present."
-  (let ((path (expand-file-name file default-directory))
-        (rows romacs-dired-rows) (found nil))
-    (while (and rows (not found))
-      (when (equal path (car (cdr (car rows)))) (setq found (car rows)))
+(defun romacs-dired--row-for-path (path)
+  (let ((rows romacs-dired-rows))
+    (while (and rows (not (equal (nth 1 (car rows)) path)))
       (setq rows (cdr rows)))
-    (when found (goto-char (car found)) t)))
+    (car rows)))
+
+(defun dired-goto-file (file)
+  "Move to the stored row for FILE and return non-nil if present.
+For a bare tilde name, prefer the literal entry to a home directory."
+  (let ((row (or (and (string-match-p "\\`~[^/]*\\'" file)
+                      (romacs-dired--row-for-path
+                       (romacs-dired--entry-path file default-directory)))
+                 (romacs-dired--row-for-path (expand-file-name file default-directory)))))
+    (when row (goto-char (car row)) t)))
 
 (defun romacs-dired--insert-listing (listing &optional selected)
   (insert (car listing))
@@ -265,14 +277,13 @@ SWITCHES, remote names and non-UTF-8 filenames are unsupported."
 (defun dired-next-line (&optional count)
   "Move COUNT rows forward, clamped to the available directory entries."
   (interactive "p" dired-mode)
-  (let* ((current (romacs-dired-current-row)) (rows romacs-dired-rows)
-         (index 0) (position 0))
-    (while rows
-      (when (eq current (car rows)) (setq index position))
-      (setq position (1+ position) rows (cdr rows)))
-    (when romacs-dired-rows
-      (setq index (max 0 (min (1- position) (+ index (or count 1)))))
-      (goto-char (car (nth index romacs-dired-rows))))))
+  (let* ((current (romacs-dired-current-row))
+         (rows romacs-dired-rows)
+         (size (length rows))
+         (index (- size (length (or (memq current rows) rows)))))
+    (when rows
+      (let ((target (max 0 (min (1- size) (+ index (or count 1))))))
+        (goto-char (car (nth target rows)))))))
 
 (defun dired-previous-line (&optional count)
   "Move COUNT rows backward within this directory."
@@ -284,7 +295,7 @@ SWITCHES, remote names and non-UTF-8 filenames are unsupported."
   (let ((attributes (file-attributes file 'integer)) (links 0))
     (while (and attributes (stringp (car attributes)))
       (when (>= links 40) (signal 'file-error (list "Too many symbolic links" file)))
-      (setq file (expand-file-name (car attributes) (file-name-directory file))
+      (setq file (romacs-dired--entry-path (car attributes) (file-name-directory file))
             attributes (file-attributes file 'integer) links (1+ links)))
     attributes))
 

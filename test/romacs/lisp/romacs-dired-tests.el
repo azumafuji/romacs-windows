@@ -2,17 +2,27 @@
 
 (require 'ert)
 
-(ert-deftest romacs-dired-link-and-target-have-distinct-properties ()
-  (let ((dir (make-temp-file "romacs-dired-" t))
-        (host (expand-file-name invocation-name invocation-directory))
+(defun romacs-dired-tests--workspace (form)
+  "Return the result of FORM in a fresh workspace."
+  (let ((host (expand-file-name invocation-name invocation-directory))
         (lisp (file-name-directory (locate-library "romacs-dired.el" t))))
+    (with-temp-buffer
+      (prin1 form (current-buffer))
+      (should (zerop (call-process-region (point-min) (point-max) host
+                                          t t nil "--batch" lisp)))
+      (goto-char (point-min))
+      (read (current-buffer)))))
+
+(ert-deftest romacs-dired-link-and-target-have-distinct-properties ()
+  (let ((dir (make-temp-file "romacs-dired-" t)))
     (unwind-protect
         (progn
           (make-directory (expand-file-name "a\nλ" dir))
           (make-symbolic-link "a\nλ" (expand-file-name "b\tlink" dir))
           (make-symbolic-link "absent" (expand-file-name "c" dir))
-          (with-temp-buffer
-            (prin1 `(progn
+          (should
+           (equal (romacs-dired-tests--workspace
+                   `(progn
                       (dired ,dir)
                       (dired-goto-file "b\tlink")
                       (dired-revert)
@@ -23,13 +33,46 @@
                                    (get-text-property (point) 'face))
                             (get-text-property (point) 'dired-filename)
                             (progn (dired-goto-file "c")
-                                   (get-text-property (point) 'face))))
-                   (current-buffer))
-            (should (zerop (call-process-region (point-min) (point-max) host
-                                                t t nil "--batch" lisp)))
-            (goto-char (point-min))
-            (should (equal (read (current-buffer))
-                           '(t dired-symlink t dired-directory nil dired-broken-symlink)))))
+                                   (get-text-property (point) 'face)))))
+                  '(t dired-symlink t dired-directory nil dired-broken-symlink))))
+      (delete-directory dir t))))
+
+(ert-deftest romacs-dired-literal-tilde-entries ()
+  (let ((dir (make-temp-file "romacs-dired-" t)))
+    (unwind-protect
+        (progn
+          (write-region "bare" nil (file-name-concat dir "~") nil 'silent)
+          (write-region "login" nil (file-name-concat dir "~root") nil 'silent)
+          (make-symbolic-link "~" (file-name-concat dir "link"))
+          (should
+           (equal (romacs-dired-tests--workspace
+                   `(let ((listing (dired-noselect ,dir)) results)
+                      (dolist (name '("~" "~root" "link"))
+                        (romacs-select-buffer listing)
+                        (push (and (dired-goto-file name)
+                                   (equal (dired-get-filename) (file-name-concat ,dir name))
+                                   (progn (dired-find-file) (buffer-string)))
+                              results))
+                      (nreverse results)))
+                  '("bare" "login" "bare"))))
+      (delete-directory dir t))))
+
+(ert-deftest romacs-dired-rechecks-link-target-before-visiting ()
+  (let* ((dir (make-temp-file "romacs-dired-" t))
+         (target (file-name-concat dir "~")))
+    (unwind-protect
+        (progn
+          (write-region "gone" nil target nil 'silent)
+          (make-symbolic-link "~" (file-name-concat dir "link"))
+          (should
+           (eq (romacs-dired-tests--workspace
+                `(progn
+                   (dired ,dir)
+                   (when (dired-goto-file "link")
+                     (delete-file ,target)
+                     (condition-case nil (progn (dired-find-file) 'opened)
+                       (file-missing 'missing)))))
+               'missing)))
       (delete-directory dir t))))
 
 ;;; romacs-dired-tests.el ends here
