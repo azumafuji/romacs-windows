@@ -92,14 +92,14 @@ any non-plan mode under bypass is reported as `bypass'."
             extra)))
 
 (defun romacs-agent--agy-mcp-servers (session)
-  "ACP mcpServers vector for SESSION: Romacs's relay, then
-`romacs-agent-extra-mcp-servers'."
+  "ACP mcpServers vector for SESSION: Romacs's relay, where it runs
+\(`romacs-agent--local-sockets-p'), then `romacs-agent-extra-mcp-servers'."
   (vconcat
-   (list (romacs-mcp--object
-          "name" "romacs"
-          "command" (romacs-agent--program "romacs-mcp")
-          "args" (vconcat (romacs-agent--relay-args session))
-          "env" []))
+   (and (romacs-agent--local-sockets-p)
+        (list (romacs-mcp--object
+               "name" "romacs" "command" (romacs-agent--program "romacs-mcp")
+               "args" (vconcat (romacs-agent--relay-args session))
+               "env" [])))
    (mapcar (pcase-lambda (`(,name ,command ,args ,env))
              (romacs-mcp--object
               "name" name "command" command "args" (vconcat args)

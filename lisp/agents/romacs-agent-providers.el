@@ -145,6 +145,19 @@ missing: the harness would start empty there, and could not resume."
 whatever the editor's own environment and the user manager's say."
   (if dir (list "env" (concat variable "=" dir)) (list "env" "-u" variable)))
 
+(defun romacs-agent--env-split (argv)
+  "ARGV, which `env' may begin, as (ENTRIES . COMMAND): ENTRIES what its
+`NAME=VALUE' and `-u NAME' words set, as `process-environment' entries (a
+lone name unsets), and COMMAND what `env' would run.  For a launch that
+gives the environment to COMMAND itself, where there is no `env' program."
+  (if (not (equal (car argv) "env"))
+      (cons nil argv)
+    (let ((words (cdr argv)) (entries nil))
+      (while (and words (or (equal (car words) "-u") (string-match-p "\\`[^=-][^=]*=" (car words))))
+        (push (if (equal (car words) "-u") (cadr words) (car words)) entries)
+        (setq words (if (equal (car words) "-u") (cddr words) (cdr words))))
+      (cons (nreverse entries) words))))
+
 (defun romacs-agent--environment-words (session)
   "The `env' words giving SESSION's harness its configuration directory."
   (romacs-agent--env-words (romacs-agent--harness-get session :config-variable) (romacs-agent-config-dir session)))

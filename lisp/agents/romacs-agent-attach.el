@@ -286,7 +286,25 @@ the lines after it waiting."
    (t
     (let ((session (process-get process 'romacs-agent)))
       (when (eq (romacs-agent-connection session) process)
+        ;; Decided first: what the end's handling starts (a resume) is another run.
+        (romacs-agent--child-failed session process)
         (romacs-agent--connection-closed session))))))
+
+(defun romacs-agent--child-failed (session process)
+  "When PROCESS, SESSION's supervisor as this editor's child, ended with an
+error before it acknowledged the attachment, unstopped (its harness not
+found, the lock held), say so in SESSION's chat in its own last words, at
+once rather than at the launch's deadline; unless another run has begun."
+  (when-let* (((not (romacs-agent-caught-up session))) ((not (romacs-agent-stopped session)))
+              ((not (eql (process-exit-status process) 0)))
+              (stderr (process-get process 'stderr-buffer)))
+    ;; Its stderr is read apart: its last words may come just after its end.
+    (run-at-time 0.3 nil (lambda ()
+                           (unless (or (process-live-p (romacs-agent-connection session))
+                                       (gethash (romacs-agent-id session) romacs-agent--child-starts))
+                             (romacs-agent--raise session (list :type 'unstarted :seq (1+ (romacs-agent-seq session))
+                                                                :text (format "its supervisor could not start: %s"
+                                                                              (romacs-agent--said stderr)))))))))
 
 (defconst romacs-agent--reattach-delays '(1 2 4 8 15 30 60)
   "Seconds before each look for a supervisor that still listens after its
@@ -375,11 +393,7 @@ state, which may be most of its history."
 while it does not yet listen; the connection it replaces is let go."
   (condition-case nil
       (let ((old (romacs-agent-connection session))
-            (process (romacs-agent--frame (make-network-process
-                      :name (format "romacs-agent-%s" (romacs-agent--key (romacs-agent-id session)))
-                      :family 'local :service (romacs-agent-host-socket session)
-                      :coding 'no-conversion :noquery t
-                      :filter #'romacs-agent--filter :sentinel #'romacs-agent--sentinel))))
+            (process (romacs-agent--frame (romacs-agent--open-attachment session))))
         (process-put process 'romacs-agent session)
         (setf (romacs-agent-connection session) process (romacs-agent-caught-up session) nil)
         (process-send-string
@@ -390,6 +404,44 @@ while it does not yet listen; the connection it replaces is let go."
         (when (and (processp old) (process-live-p old)) (delete-process old))
         process)
     (file-error (romacs-agent--connect-failed session tries steal))))
+
+(defvar romacs-agent--child-starts (make-hash-table :test #'equal)
+  "Session id to how its supervisor starts as this editor's child, where
+no local socket is made: (COMMAND ENVIRONMENT DIRECTORY), kept by its
+launch (`romacs-agent--hold-child'), taken by the attach that starts it.")
+
+(defun romacs-agent--open-attachment (session)
+  "A new connection to SESSION's supervisor: its socket, or, without local
+sockets, the supervisor itself, started now (`romacs-agent--start-child').
+Signals `file-error' while there is none to reach."
+  (let ((name (format "romacs-agent-%s" (romacs-agent--key (romacs-agent-id session)))))
+    (if (romacs-agent--local-sockets-p)
+        (make-network-process :name name :family 'local :service (romacs-agent-host-socket session)
+                              :coding 'no-conversion :noquery t
+                              :filter #'romacs-agent--filter :sentinel #'romacs-agent--sentinel)
+      (romacs-agent--start-child session name))))
+
+(defun romacs-agent--start-child (session name)
+  "Start SESSION's supervisor its launch kept (`romacs-agent--child-starts')
+as process NAME, this editor's child, spoken to on its stdin and stdout:
+the attachment `romacs-agent--connect' makes.  It ends with this editor
+\(its job), and is attached once: no other editor reaches it, nor this one
+again once it has let it go.  Its own diagnostics go to a buffer of their
+own, never into the records.  A `file-error' when no launch is kept; any
+other error when it cannot start, which ends the launch's attempt."
+  (pcase-let ((`(,command ,environment ,directory)
+               (or (gethash (romacs-agent-id session) romacs-agent--child-starts)
+                   (signal 'file-error (list "No supervisor launched" (romacs-agent-id session))))))
+    (remhash (romacs-agent-id session) romacs-agent--child-starts)
+    (let ((default-directory directory) (process-environment environment)
+          (stderr (get-buffer-create (format " *%s supervisor*" name))))
+      (condition-case err
+          (let ((process (make-process :name name :command command :connection-type 'pipe
+                                       :coding 'no-conversion :noquery t :stderr stderr
+                                       :filter #'romacs-agent--filter :sentinel #'romacs-agent--sentinel)))
+            (process-put process 'stderr-buffer stderr)
+            process)
+        (file-error (error "Its supervisor %s: %s" (car command) (error-message-string err)))))))
 
 (defun romacs-agent--no-supervisor (session)
   "Stop awaiting SESSION's supervisor and send held notes through another host."
@@ -549,7 +601,35 @@ test puts in its place one that writes the held notes and echoes them.")
 (defun romacs-agent--launch-notes (session)
   "Start a notes-only host for SESSION, asynchronously, and attach to it:
 it journals the notes held for SESSION, numbered on from its last seq,
-and ends as this server lets go."
+and ends as this server lets go.  Without local sockets it is this
+editor's child, attached on its stdio (`romacs-agent--notes-child')."
+  (if (not (romacs-agent--local-sockets-p))
+      (romacs-agent--notes-child session)
+    (romacs-agent--notes-detached session)))
+
+(defun romacs-agent--notes-child (session)
+  "Start SESSION's notes-only host as this editor's child and attach to it
+on its stdin and stdout, where no local socket is made.  It is SESSION's
+notes host only once it has started; one that cannot start leaves the
+notes held, for another try (`romacs-agent--notes-again')."
+  (let* ((name (format "romacs-agent-notes-%s" (romacs-agent--key (romacs-agent-id session))))
+         (default-directory (file-name-as-directory (romacs-agent-dir session)))
+         (host (condition-case err
+                   (make-process :name name :noquery t :connection-type 'pipe :coding 'no-conversion
+                                 :command (append (list (romacs-agent--program "romacs-agent-host") "--dir"
+                                                        (romacs-agent-dir session) "--stdio")
+                                                  (romacs-agent--seq-floor session) (list "--notes-only"))
+                                 :stderr (get-buffer-create (format " *%s*" name))
+                                 :filter #'romacs-agent--filter :sentinel #'romacs-agent--notes-sentinel)
+                 (file-error (message "romacs-agent: no notes host for %s: %s" (romacs-agent-id session)
+                                      (error-message-string err))
+                             nil))))
+    (if host (romacs-agent--notes-greet session (romacs-agent--frame host))
+      (romacs-agent--notes-again session))))
+
+(defun romacs-agent--notes-detached (session)
+  "Start a notes-only host for SESSION detached (`setsid'), and attach to
+it over its socket."
   (let* ((id (romacs-agent-id session))
          (command (append (list (romacs-agent--program "romacs-agent-host") "--dir" (romacs-agent-dir session)
                                 "--socket" (romacs-agent-host-socket session))
@@ -562,25 +642,30 @@ and ends as this server lets go."
                   :sentinel #'ignore)
     (romacs-agent--notes-connect session romacs-agent--launch-tries)))
 
+(defun romacs-agent--notes-greet (session host)
+  "Make HOST, a connection to SESSION's notes-only host, its notes host,
+and ask it to attach."
+  (process-put host 'romacs-agent session)
+  (process-put host 'notes-only t)
+  (puthash (romacs-agent-id session) host romacs-agent--note-hosts)
+  (process-send-string
+   host (concat (json-serialize (romacs-mcp--object "attach" (romacs-mcp--object "from" (max 1 (romacs-agent-seq session))
+                                                                                "steal" :false)))
+                "\n")))
+
 (defun romacs-agent--notes-connect (session tries)
   "Connect to SESSION's notes-only host, TRIES more times 0.1 s apart
 while it does not yet listen; given up, its notes stay held."
   (let ((id (romacs-agent-id session)))
     (when (eq (gethash id romacs-agent--note-hosts) t)
       (condition-case nil
-          (let ((host (romacs-agent--frame
-                       (make-network-process
-                        :name (format "romacs-agent-notes-%s" (romacs-agent--key id))
-                        :family 'local :service (romacs-agent-host-socket session)
-                        :coding 'no-conversion :noquery t
-                        :filter #'romacs-agent--filter :sentinel #'romacs-agent--notes-sentinel))))
-            (process-put host 'romacs-agent session)
-            (process-put host 'notes-only t)
-            (puthash id host romacs-agent--note-hosts)
-            (process-send-string
-             host (concat (json-serialize (romacs-mcp--object "attach" (romacs-mcp--object "from" (max 1 (romacs-agent-seq session))
-                                                                                          "steal" :false)))
-                          "\n")))
+          (romacs-agent--notes-greet
+           session (romacs-agent--frame
+                    (make-network-process
+                     :name (format "romacs-agent-notes-%s" (romacs-agent--key id))
+                     :family 'local :service (romacs-agent-host-socket session)
+                     :coding 'no-conversion :noquery t
+                     :filter #'romacs-agent--filter :sentinel #'romacs-agent--notes-sentinel)))
         (file-error
          (if (> tries 0) (run-at-time 0.1 nil #'romacs-agent--notes-connect session (1- tries))
            (remhash id romacs-agent--note-hosts)

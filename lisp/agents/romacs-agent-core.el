@@ -508,9 +508,22 @@ ends wait to go to its parent till they are all there, in order."
     "Return the root directory for persisted agent session state."
     (expand-file-name "romacs/agents/" (or (getenv "XDG_STATE_HOME") "~/.local/state")))
 
+  (defun romacs-agent--local-sockets-p ()
+    "Whether this system makes local sockets, which supervisors listen on
+and Romacs's tools reach the editor through.  Without them (Windows, until
+its local sockets come) a supervisor is this editor's child, spoken to on
+its stdin and stdout (`romacs-agent--start-child'), and ends with it; and
+no Romacs tool is offered to its harness."
+    (featurep 'make-network-process '(:family local)))
+
   (defun romacs-agent--runtime-root ()
-    "Return the runtime directory for live agent sockets."
-    (expand-file-name "romacs/agents/" (or (getenv "XDG_RUNTIME_DIR") (format "/tmp/romacs%d" (user-uid)))))
+    "Return the runtime directory for live agent sockets.  Without local
+sockets no socket is ever there: it names a directory beside the state
+\(never inside it, where each directory is a session's), and asks for no
+user number."
+    (if (or (getenv "XDG_RUNTIME_DIR") (romacs-agent--local-sockets-p))
+        (expand-file-name "romacs/agents/" (or (getenv "XDG_RUNTIME_DIR") (format "/tmp/romacs%d" (user-uid))))
+      (expand-file-name "romacs/agents-run/" (or (getenv "XDG_STATE_HOME") "~/.local/state"))))
 
   (defun romacs-agent--marks-dir ()
     "Return the directory holding agent obligation marks."
@@ -541,14 +554,17 @@ else NAME (`romacs-agent--check-companions' refuses that first)."
   (or (romacs-agent--found-program name) name))
 
 (defun romacs-agent--found-program (name)
-  (let ((beside (expand-file-name name invocation-directory)))
-    (if (file-executable-p beside) beside (executable-find name))))
+  "Romacs's own program NAME, beside the running binary, else on PATH: by
+NAME and each of `exec-suffixes' (`.exe' on Windows), or nil."
+  (or (locate-file name (list invocation-directory) exec-suffixes #'file-executable-p)
+      (executable-find name)))
 
 (defun romacs-agent--check-companions ()
   "Signal a `user-error' unless the supervisor and the relay a session's
 harness runs are found: checked before a session is made, so a build
-without them starts nothing rather than a session that never comes up."
-  (dolist (name '("romacs-agent-host" "romacs-mcp"))
+without them starts nothing rather than a session that never comes up.
+Without local sockets no relay runs (`romacs-agent--local-sockets-p')."
+  (dolist (name (if (romacs-agent--local-sockets-p) '("romacs-agent-host" "romacs-mcp") '("romacs-agent-host")))
     (unless (romacs-agent--found-program name)
       (user-error "%s is neither beside %s nor on PATH: this build lacks it" name
                   (directory-file-name invocation-directory)))))
@@ -596,6 +612,13 @@ editor a write and a rename, which a loaded disk makes long."
     (with-temp-buffer
       (let ((coding-system-for-read 'utf-8)) (insert-file-contents file))
       (ignore-errors (json-parse-buffer :object-type 'hash-table :null-object nil :false-object nil)))))
+
+(defun romacs-agent--said (buffer)
+  "The last line a process wrote to BUFFER, the notice of its end left out."
+  (with-current-buffer buffer
+    (or (car (last (cl-remove-if (lambda (line) (string-match-p "\\`Process .* finished\\'" line))
+                                 (split-string (buffer-string) "\n" t "[ \t]+"))))
+        "it said nothing")))
 
 (defun romacs-agent--private-directory (directory)
   (make-directory directory t)

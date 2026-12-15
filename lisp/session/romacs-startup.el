@@ -54,13 +54,22 @@ map over every key would take the answer."
     (use-local-map map))
   (romacs-gui-echo
    (substitute-command-keys
-    (concat
-     (if (eq action 'save)
-         "File changed on disk; overwrite it?"
-       (if (and (fboundp 'romacs-term-any-running-p) (romacs-term-any-running-p))
-           "Running terminals exist; close processes and discard changes?"
-         "Modified file buffers exist; discard unsaved changes?"))
-     " (\\`y'/\\`n'; \\`C-g' cancels)"))))
+    (concat (romacs-gui-question action) " (\\`y'/\\`n'; \\`C-g' cancels)"))))
+(defun romacs-gui-question (action)
+  "The question confirming ACTION: overwriting a file changed on disk for
+`save'; else what is lost: running terminals, or modified file buffers.
+For `quit' it first names agent sessions at work that end with the editor
+(`romacs-agent-children-working'), alone when nothing else is lost."
+  (let ((agents (and (eq action 'quit) (fboundp 'romacs-agent-children-working)
+                     (romacs-agent-children-working)))
+        (terminals (and (fboundp 'romacs-term-any-running-p) (romacs-term-any-running-p))))
+    (cond ((eq action 'save) "File changed on disk; overwrite it?")
+          ((and agents (not terminals) (not (romacs-gui-modified-files-p)))
+           "Agent sessions at work end with Romacs here; quit anyway?")
+          (t (concat (and agents "Agent sessions at work end with Romacs here. ")
+                     (if terminals
+                         "Running terminals exist; close processes and discard changes?"
+                       "Modified file buffers exist; discard unsaved changes?"))))))
 (defun romacs-gui-answer-no ()
   (interactive)
   (when romacs-gui-pending
@@ -114,16 +123,23 @@ this end runs no `kill-emacs-hook'."
   (setq romacs-gui-quit-requested t))
 (defun romacs-gui-quit ()
   "Quit, asking first while a file buffer is modified (any visit, as
-`save-buffers-kill-emacs' asks) or a terminal runs."
+`save-buffers-kill-emacs' asks), a terminal runs, or an agent session at
+work would end with the editor (`romacs-agent-children-working')."
   (interactive)
+  (if (or (romacs-gui-modified-files-p)
+          (and (fboundp 'romacs-term-any-running-p) (romacs-term-any-running-p))
+          (and (fboundp 'romacs-agent-children-working) (romacs-agent-children-working)))
+      (romacs-gui-confirm 'quit)
+    (romacs-gui-quit-confirmed)))
+(defun romacs-gui-modified-files-p ()
+  "Non-nil while a buffer visiting a file is modified (any visit, as
+`save-buffers-kill-emacs' asks)."
   (let ((buffers (buffer-list)) (dirty nil))
-    (while buffers
+    (while (and buffers (not dirty))
       (with-current-buffer (car buffers)
         (when (and buffer-file-name (romacs-gui-dirty-p)) (setq dirty t)))
       (setq buffers (cdr buffers)))
-    (if (or dirty (and (fboundp 'romacs-term-any-running-p) (romacs-term-any-running-p)))
-        (romacs-gui-confirm 'quit)
-      (romacs-gui-quit-confirmed))))
+    dirty))
 (defun romacs-gui-kill-buffer ()
   (interactive)
   (if (or (and buffer-file-name (romacs-gui-dirty-p)) (romacs-gui-running-terminal-p))

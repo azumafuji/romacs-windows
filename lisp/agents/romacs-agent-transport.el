@@ -31,16 +31,24 @@ says how to answer it, its id or address filled in, or that your turn's reply do
   "What every session's harness is told of where it runs, beside its own
 instructions.")
 
+(defconst romacs-agent--no-tools-note
+  "Unlike what is said above, in this session the romacs_* tools and romacs_delegate_task are not available: \
+this system offers Romacs no local sockets yet.  Work with the tools your harness has."
+  "What a harness is told where no Romacs tool reaches it
+\(`romacs-agent--local-sockets-p').")
+
 (defun romacs-agent--instructions (session)
   "What SESSION's harness is told of Romacs, for its system prompt:
-`romacs-agent--runtime-note', then the notes its directory calls for
+`romacs-agent--runtime-note' (and, without local sockets,
+`romacs-agent--no-tools-note'), then the notes its directory calls for
 \(`romacs-agent-directory-functions').  The same for every session whose
 directory calls for none, so a delegated one on the same model can reuse
 its parent's cached prompt.  What a delegated one is told besides is in
 its brief."
   (mapconcat #'identity
              (cons romacs-agent--runtime-note
-                   (seq-filter #'stringp (romacs-agent--directory-extras session :note)))
+                   (append (unless (romacs-agent--local-sockets-p) (list romacs-agent--no-tools-note))
+                           (seq-filter #'stringp (romacs-agent--directory-extras session :note))))
              "\n\n"))
 
 (defun romacs-agent--option-words (session model-flag effort-flag)

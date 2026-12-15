@@ -606,11 +606,13 @@ listening, serve their relays, sweep what ended processes left, and say so."
     (romacs-agent--attach-listening session))
   ;; A session whose supervisor runs may call a tool any moment, a quiet
   ;; one left a row too: the endpoint listens now, where its relay looks.
-  (when (or (> (hash-table-count romacs-agent--quiet) 0)
-            (cl-some (lambda (session) (file-exists-p (romacs-agent-host-socket session)))
-                     (hash-table-values romacs-agent--sessions)))
+  ;; Without local sockets no relay runs, and none was left to sweep.
+  (when (and (romacs-agent--local-sockets-p)
+             (or (> (hash-table-count romacs-agent--quiet) 0)
+                 (cl-some (lambda (session) (file-exists-p (romacs-agent-host-socket session)))
+                          (hash-table-values romacs-agent--sessions))))
     (romacs-agent--endpoint))
-  (romacs-agent--sweep)
+  (when (romacs-agent--local-sockets-p) (romacs-agent--sweep))
   (setq romacs-agent--restored romacs-agent--sessions)
   (run-hooks 'romacs-agent-restored-hook))
 

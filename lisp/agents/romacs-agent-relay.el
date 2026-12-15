@@ -132,7 +132,13 @@ nothing listening) or a link of ours to nothing that answers."
 
 (defun romacs-agent--route-here (session)
   "Lead SESSION's relay routes to this editor.
-Keep live listeners on legacy paths and replace their stale sockets."
+Keep live listeners on legacy paths and replace their stale sockets.
+Without local sockets no relay runs, and there is no route to lead."
+  (when (romacs-agent--local-sockets-p)
+    (romacs-agent--route-here-now session)))
+
+(defun romacs-agent--route-here-now (session)
+  "`romacs-agent--route-here' SESSION, local sockets being made."
   (romacs-agent--private-directory (file-name-directory (romacs-agent--route session)))
   (romacs-agent--lead (romacs-agent--route session))
   (dolist (socket (romacs-agent--legacy-relays session))

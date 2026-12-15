@@ -372,8 +372,10 @@ keeps across runs (`:rolled-back', `:resume-at', `:renew-block', and
   "Launch target for SESSION in `--ring' mode: log path string, t, or nil.
 Returns the log path its harness's `:log-path' names (Claude, a resumed
 Codex thread), t when none exists yet and it declares `:ring t' (a fresh
-Codex thread), or nil otherwise (agy, per-turn harnesses)."
-  (unless (romacs-agent--per-turn-p session)
+Codex thread), or nil otherwise (agy, per-turn harnesses, and every one
+without local sockets: its supervisor ends with this editor, so its
+records stay in its journal, and no ring is asked for over a socket)."
+  (unless (or (romacs-agent--per-turn-p session) (not (romacs-agent--local-sockets-p)))
     (let ((log-fn (romacs-agent--harness-get session :log-path)))
       (or (and log-fn (funcall log-fn session))
           (and (romacs-agent--harness-get session :ring) t)))))

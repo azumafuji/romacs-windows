@@ -349,9 +349,12 @@ harnesses, its journal otherwise, numbered on from its last seq
 \(`romacs-agent--seq-floor')."
   (let* ((host (romacs-agent--program "romacs-agent-host"))
          (ring (romacs-agent--ring-launch-p session)))
-    (append (list host "--dir" (romacs-agent-dir session)
-                  "--socket" (romacs-agent-host-socket session)
-                  "--note" (romacs-agent--run-note session))
+    (append (list host "--dir" (romacs-agent-dir session))
+            ;; Without local sockets it serves this editor on its stdio.
+            (if (romacs-agent--local-sockets-p)
+                (list "--socket" (romacs-agent-host-socket session))
+              (list "--stdio"))
+            (list "--note" (romacs-agent--run-note session))
             (romacs-agent--seq-floor session)
             (and ring (cons "--ring" (and (stringp ring) (list "--log" ring))))
             (and input (list "--input" input))
@@ -360,23 +363,69 @@ harnesses, its journal otherwise, numbered on from its last seq
 
 (defun romacs-agent--launch (session argv &optional input images)
   "Run SESSION's supervisor with harness ARGV, as a user unit when a user
-manager answers, else detached.  INPUT is a file the supervisor gives the
-harness as its whole stdin, and IMAGES what the journal keeps as attached
-to it."
+manager answers, else detached; without local sockets, as this editor's
+child once it is attached (`romacs-agent--hold-child').  INPUT is a file
+the supervisor gives the harness as its whole stdin, and IMAGES what the
+journal keeps as attached to it."
   (romacs-agent--before-launch session)
   (let* ((command (romacs-agent--host-command session argv input images))
          (unit (format "romacs-agent-%s" (romacs-agent--key (romacs-agent-id session))))
          (default-directory (file-name-as-directory (romacs-agent-cwd session))))
-    (make-directory (file-name-directory (romacs-agent-host-socket session)) t)
-    (set-file-modes (file-name-directory (romacs-agent-host-socket session)) #o700)
-    ;; Arguments (paths, a directory) go out as UTF-8, whatever the locale:
-    ;; the supervisor reads UTF-8.  The harness gets the editor's
-    ;; environment but for the editor's own launch variables.
-    (if (zerop (let* ((coding-system-for-write 'utf-8-unix)
-                      ;; Named from the editor's environment, before it is cleared.
-                      (dropped (romacs-agent--dropped-variables))
-                      (process-environment (romacs-agent--harness-environment)))
-                 (apply #'call-process "systemd-run" nil nil nil
+    (if (not (romacs-agent--local-sockets-p))
+        (romacs-agent--hold-child session command)
+      (romacs-agent--launch-unit session command unit))
+    ;; It numbers its records from now on: notes wait for it to attach.
+    (puthash (romacs-agent-id session) (romacs-agent-seq session) romacs-agent--launched)
+    (romacs-agent--manifest session argv)))
+
+(defun romacs-agent--hold-child (session command)
+  "Keep how SESSION's supervisor starts, COMMAND its command line, for the
+attach that starts it as this editor's child (`romacs-agent--start-child'),
+where no local socket is made: the harness's `env' words become the
+supervisor's environment (`romacs-agent--env-split'), which it passes on.
+Exiting then asks while such a session works (`kill-emacs-query-functions',
+`romacs-agent--children-at-exit')."
+  (add-hook 'kill-emacs-query-functions #'romacs-agent--children-at-exit)
+  (let* ((rest (member "--" command))
+         (harness (romacs-agent--env-split (cdr rest))))
+    (puthash (romacs-agent-id session)
+             (list (append (butlast command (length rest)) (list "--") (cdr harness))
+                   (append (car harness) (romacs-agent--harness-environment))
+                   default-directory)
+             romacs-agent--child-starts)))
+
+(defun romacs-agent-children-working ()
+  "The titles of the sessions starting, running or waiting for an approval
+whose supervisor is this editor's live child (no local sockets), which end
+with it; nil where supervisors outlive the editor.  The GUI's quit asks
+while there are any (`romacs-gui-quit')."
+  (unless (romacs-agent--local-sockets-p)
+    (cl-loop for session being the hash-values of romacs-agent--sessions
+             when (and (process-live-p (romacs-agent-connection session))
+                       (memq (romacs-agent-state session) '(starting running waiting-approval)))
+             collect (romacs-agent-title session))))
+
+(defun romacs-agent--children-at-exit ()
+  "Whether this editor may exit: asked while a session whose supervisor is
+its child is at work (`romacs-agent-children-working')."
+  (let ((working (romacs-agent-children-working)))
+    (or (null working)
+        (yes-or-no-p (format "Agent sessions at work end with Romacs here (%s); exit anyway? "
+                             (string-join working ", "))))))
+
+(defun romacs-agent--launch-unit (session command unit)
+  "Run COMMAND, SESSION's supervisor, as user unit UNIT when a user manager
+answers, else detached (`setsid')."
+  (make-directory (file-name-directory (romacs-agent-host-socket session)) t)
+  (set-file-modes (file-name-directory (romacs-agent-host-socket session)) #o700)
+  ;; Arguments (paths, a directory) go out as UTF-8, whatever the locale:
+  ;; the supervisor reads UTF-8.  The harness gets the editor's
+  ;; environment but for the editor's own launch variables.
+  (if (zerop (let* ((coding-system-for-write 'utf-8-unix)
+                    ;; Named from the editor's environment, before it is cleared.
+                    (dropped (romacs-agent--dropped-variables))
+                    (process-environment (romacs-agent--harness-environment)))
+               (apply #'call-process "systemd-run" nil nil nil
                       (append (list "--user" "--quiet" "--collect" (concat "--unit=" unit)
                                     "--slice=romacs-agents.slice"
                                     (concat "--working-directory=" (expand-file-name default-directory)))
@@ -386,18 +435,15 @@ to it."
                                             (string-join dropped " ")))
                               (romacs-agent--environment-arguments)
                               (cons "--" command)))))
-        (setf (romacs-agent-unit session) unit)
-      ;; A session the agents service started is tracked, or not started:
-      ;; said as a launch that failed is.
-      (when (plist-get (romacs-agent-options session) :tracked)
-        (error "Session %s is not started: no user unit could be made for its host" (romacs-agent-title session)))
-      (let ((coding-system-for-write 'utf-8-unix)
-            (process-environment (romacs-agent--harness-environment)))
-        (apply #'call-process "setsid" nil 0 nil "--fork" command))
-      (setf (romacs-agent-unit session) nil))
-    ;; It numbers its records from now on: notes wait for it to attach.
-    (puthash (romacs-agent-id session) (romacs-agent-seq session) romacs-agent--launched)
-    (romacs-agent--manifest session argv)))
+      (setf (romacs-agent-unit session) unit)
+    ;; A session the agents service started is tracked, or not started:
+    ;; said as a launch that failed is.
+    (when (plist-get (romacs-agent-options session) :tracked)
+      (error "Session %s is not started: no user unit could be made for its host" (romacs-agent-title session)))
+    (let ((coding-system-for-write 'utf-8-unix)
+          (process-environment (romacs-agent--harness-environment)))
+      (apply #'call-process "setsid" nil 0 nil "--fork" command))
+    (setf (romacs-agent-unit session) nil)))
 
 ;;; Relaunch, resume and continuation
 

@@ -116,15 +116,15 @@ its command line gives (`romacs-agent--claude-head')."
   (romacs-agent--uuid))
 
 (defun romacs-agent--claude-mcp-servers (session)
-  "The mcpServers object of SESSION's mcp.json: Romacs's relay, then the
-`romacs-agent-extra-mcp-servers'."
-  (let ((servers (romacs-mcp--object
-                  "romacs" (romacs-mcp--object
-                            "command" (romacs-agent--program "romacs-mcp")
-                            "args" (vconcat (romacs-agent--relay-args session))
-                            ;; Claude Code's own limit on a call, in ms: past
-                            ;; the relay's, so the relay's answer is the one.
-                            "timeout" (* 1000 (+ (truncate romacs-agent-reply-timeout) 15))))))
+  "The mcpServers object of SESSION's mcp.json: Romacs's relay, where
+`romacs-agent--local-sockets-p', then `romacs-agent-extra-mcp-servers'."
+  (let ((servers (if (not (romacs-agent--local-sockets-p)) (romacs-mcp--object)
+                   (romacs-mcp--object
+                    "romacs" (romacs-mcp--object
+                              "command" (romacs-agent--program "romacs-mcp")
+                              "args" (vconcat (romacs-agent--relay-args session))
+                              ;; Claude Code's own limit on a call, in ms: past the relay's, so the relay's answer is the one.
+                              "timeout" (* 1000 (+ (truncate romacs-agent-reply-timeout) 15)))))))
     (pcase-dolist (`(,name ,command ,args ,env) (romacs-agent--extra-mcp-servers session) servers)
       (puthash name (apply #'romacs-mcp--object "command" command "args" (vconcat args)
                            (and env (list "env" (let ((object (make-hash-table :test #'equal)))
