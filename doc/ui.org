@@ -558,7 +558,7 @@ Operations on a =romacs-input-session= struct:
   =gnosis-agent-eval--read= may attach its disposable response buffer to a
   =romacs-input-session= on graphic glass displays, keeping the question
   unsplit above it.
-- *Agent composer (=lisp/agents/romacs-agent-composer.el=):* delegates surface
+- *Agent composer (=lisp/agents/chat/romacs-agent-composer.el=):* delegates surface
   face derivation, child-frame parameters, window-clamped wrapping geometry,
   header alignment, placeholder overlays, pill lifecycle (including pending
   draft/action pills across window switches), multi-frame window tracking, and

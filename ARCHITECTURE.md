@@ -84,9 +84,9 @@ Follow a row from left to right. Links to tests open the examples.
 
 | Change | Start here |
 | --- | --- |
-| Agent sessions and chat | [Session API](lisp/agents/romacs-agent-api.el), [module map](lisp/agents/AGENTS.md), [supervisor connection](lisp/agents/romacs-agent-attach.el) and [transcript readers](crates/romacs-vm/src/agent_log/mod.rs) |
-| Delegated work | [Task completion and wake rules](lisp/agents/romacs-agent-wake.el) → [queue and delivery](lisp/agents/romacs-agent-queue.el) · [delegation tests](test/romacs/lisp/romacs-agent-delegate-tests.el) |
-| Attachments | [Tray and preparation](lisp/agents/romacs-attach.el) → [outgoing copies in `romacs-attach`](crates/romacs-attach/src/lib.rs). [Files in replies](lisp/agents/romacs-agent-attachments.el) travel the other way. |
+| Agent sessions and chat | [Session API](lisp/agents/romacs-agent-api.el), [module map](lisp/agents/AGENTS.md), [supervisor connection](lisp/agents/session/romacs-agent-attach.el) and [transcript readers](crates/romacs-vm/src/agent_log/mod.rs) |
+| Delegated work | [Task completion and wake rules](lisp/agents/tasks/romacs-agent-wake.el) → [queue and delivery](lisp/agents/session/romacs-agent-queue.el) · [delegation tests](test/romacs/lisp/romacs-agent-delegate-tests.el) |
+| Attachments | [Tray and preparation](lisp/agents/romacs-attach.el) → [outgoing copies in `romacs-attach`](crates/romacs-attach/src/lib.rs). [Files in replies](lisp/agents/chat/romacs-agent-attachments.el) travel the other way. |
 | [Agent protocol](doc/agent-protocol.org) | [`romacs-mcp`](crates/romacs-mcp/src/main.rs) and [`romacs-relay`](crates/romacs-relay/src/main.rs) over a tailnet |
 | Mail | [`romacs-mail`](crates/romacs-mail/src/lib.rs) indexes, searches, syncs and sends. [Lisp](lisp/mail/) owns the UI. |
 | Remote files | [`romacs-remote-proto`](crates/romacs-remote-proto/src/lib.rs) for names and framing, [`romacs-remote`](crates/romacs-remote/src/lib.rs) for transport and caching, [Lisp](lisp/remote/) for commands |

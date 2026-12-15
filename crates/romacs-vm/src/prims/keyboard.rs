@@ -511,7 +511,7 @@ fn event_convert_list(cx, event_desc: Value) {
 }}
 
 // A deadline on one call the host admits, an agent's evaluation
-// (lisp/agents/romacs-agent-tools.el): MILLISECONDS after it is armed the call is
+// (lisp/agents/tools/romacs-agent-tools.el): MILLISECONDS after it is armed the call is
 // quit at its next safepoint, as by C-g, unless it ended first. GENERATION
 // names the call; nil disarms.
 // What a quit from C-g left pending when it interrupted a macro's
