@@ -33,10 +33,6 @@
 (require 'romacs-agent-log-images)
 (require 'romacs-agent-log-core)
 
-(declare-function romacs-input-buffer-session "romacs-input" (&optional buffer))
-(declare-function romacs-input-session-open-p "romacs-input" (cl-x))
-(declare-function romacs-agent-composer-fit "romacs-agent-composer" (comp &optional window force))
-
 (defun romacs-agent-log-attach--owner ()
   "The chat buffer owning the current draft (this buffer or a composer's chat)."
   (if (buffer-live-p romacs-agent-composer--chat)
@@ -283,12 +279,7 @@ at the composer's start."
   (unless (and romacs-agent-log-attach--overlay (overlay-buffer romacs-agent-log-attach--overlay))
     (setq romacs-agent-log-attach--overlay (make-overlay 1 1 nil nil nil)))
   (overlay-put romacs-agent-log-attach--overlay 'before-string (romacs-attach-tray-string))
-  (romacs-agent-log-attach-place)
-  (when-let* (((fboundp 'romacs-input-buffer-session))
-              (s (romacs-input-buffer-session))
-              ((romacs-input-session-open-p s))
-              ((fboundp 'romacs-agent-composer-fit)))
-    (romacs-agent-composer-fit (current-buffer))))
+  (romacs-agent-log-attach-place))
 
 (defun romacs-agent-log-attach-place ()
   "Keep the chips above the composer's line, its prompt mark included:
@@ -306,9 +297,13 @@ the separator, written again, takes that line's start with it."
   (when (and (markerp romacs-agent-log--input) (= romacs-agent-log--input (point-max)))
     (romacs-agent-log-attach-sync)))
 
-(defun romacs-agent-log-attach-setup ()
-  "Make the current chat a tray host whose chips are its composer's links."
-  (romacs-attach-tray-setup :consumer 'agent-chat :redisplay #'romacs-agent-log-attach--redisplay)
+(defun romacs-agent-log-attach-setup (&optional refit)
+  "Show this draft's links as chips.  Run REFIT after redrawing them."
+  (romacs-attach-tray-setup
+   :consumer 'agent-chat
+   :redisplay (lambda ()
+                (romacs-agent-log-attach--redisplay)
+                (when refit (funcall refit))))
   ;; The chips show the composer's images: not again under the draft.
   (setq romacs-agent-log-images-under-draft nil)
   (add-hook 'after-change-functions #'romacs-agent-log-attach--changed 90 t)

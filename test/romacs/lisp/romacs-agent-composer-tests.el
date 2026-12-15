@@ -605,11 +605,14 @@
                   (let ((romacs-attach-items (list (list :id "2" :name "notes.txt"))))
                     (should (= (romacs-agent-composer--attach-lines comp 80) 1))))
                 ;; Redisplaying the attachment tray refits an open floating composer.
-                (setf (romacs-input-session-open-p romacs-input--session) t)
                 (cl-letf (((symbol-function 'romacs-agent-composer-fit)
                            (lambda (b &rest _) (when (eq b comp) (cl-incf fit-calls)))))
                   (let ((romacs-agent-log-attach--reading t))
-                    (romacs-agent-log-attach--redisplay)))
+                    (setf (romacs-input-session-open-p romacs-input--session) nil)
+                    (romacs-attach-set-items nil)
+                    (should (zerop fit-calls))
+                    (setf (romacs-input-session-open-p romacs-input--session) t)
+                    (romacs-attach-set-items nil)))
                 (should (= fit-calls 1))))))
       (when (buffer-live-p chat) (kill-buffer chat)))))
 

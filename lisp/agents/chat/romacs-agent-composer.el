@@ -394,6 +394,11 @@ Keep it during history recall and let undo restore it with the text."
     (let ((inhibit-modification-hooks t) (inhibit-read-only t))
       (set-text-properties beg end nil))))
 
+(defun romacs-agent-composer--open-p ()
+  "Whether the current composer has an open input session."
+  (when-let* ((session (romacs-input-buffer-session)))
+    (romacs-input-session-open-p session)))
+
 (defun romacs-agent-composer--on-change (beg end length)
   "Keep composer draft plain, track slash recognition, and refresh header."
   (when (buffer-live-p romacs-agent-composer--chat)
@@ -404,9 +409,7 @@ Keep it during history recall and let undo restore it with the text."
       (romacs-agent-log--composer-plain beg end length)
       (with-current-buffer chat
         (romacs-agent-log--draft-emptied beg end length))
-      (when-let* ((slash-changed)
-                  (session (romacs-input-buffer-session comp))
-                  ((romacs-input-session-open-p session)))
+      (when (and slash-changed (romacs-agent-composer--open-p))
         (romacs-agent-composer-refresh-header chat)))))
 
 ;;; Composer commands
@@ -524,7 +527,10 @@ Separate command from `romacs-agent-composer-dismiss' so key hints show
   (face-remap-add-relative 'header-line 'romacs-agent-composer-header)
   (romacs-layer-wrap-words (current-buffer))
   (display-line-numbers-mode -1)
-  (romacs-agent-log-attach-setup)
+  (romacs-agent-log-attach-setup
+   (lambda ()
+     (when (romacs-agent-composer--open-p)
+       (romacs-agent-composer-fit (current-buffer)))))
   (add-hook 'after-change-functions #'romacs-agent-composer--on-change nil t))
 
 (defun romacs-agent-composer--title ()
