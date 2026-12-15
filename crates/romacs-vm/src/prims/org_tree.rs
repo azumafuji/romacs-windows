@@ -127,6 +127,7 @@ fn romacs_org_tree_shift_range(
 // type matches TYPES (nil for all, a symbol, or a list of symbols).
 // When AFTER-ELEMENT is non-nil, collect only elements with cache key
 // strictly greater than AFTER-ELEMENT's cache key.
+// Assumes a synchronized cache (monotonic `:begin' in key order).
 defsubr! { name = "romacs--org-tree-collect-range", gnu = "romacs:org-tree", effect = MutatesArgs,
 #[expect(clippy::too_many_arguments, reason = "a fixed-arity primitive: its parameters are its Lisp arguments")]
 fn romacs_org_tree_collect_range(
