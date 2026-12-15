@@ -20,7 +20,7 @@ Agent sessions, chat and board, harness drivers and the MCP bridge.
   chooses the next message. `romacs-agent-delivery.el` checks whether
   the harness can take it.
 - For a client request, find the method in `romacs-agent-service.el`.
-  Its sibling files cover the peer and paging, list, subscriptions,
+  `lisp/agents/service/` handles peers, paging, lists, subscriptions,
   history, catalog and commands. The wire format is in `doc/agent-protocol.org`.
 - For a tool call, start at `romacs-mcp.el` for listening and admission,
   `romacs-mcp-protocol.el` for dispatch or `romacs-mcp-peer.el` for replies.
