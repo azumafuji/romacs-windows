@@ -364,10 +364,13 @@ pub(crate) struct MutatorRest {
     /// continuation registers, never in the walk's offsets.
     // GC_CLASS(Free)
     pub(crate) walks: Vec<crate::loader::toplevel::Paused>,
-    /// The browser ticket this turn alone is waiting on. Its continuation
-    /// takes it back before running any more Lisp.
+    /// An outstanding native operation. Its continuation takes it back
+    /// before running Lisp. All Lisp values live in saved registers.
     // GC_CLASS(Free)
-    pub(crate) browser_wait: Option<Box<crate::prim::BrowserWait>>,
+    pub(crate) pending_io: Option<Box<crate::prim::PendingIo>>,
+    /// Pipe claims acquired by nested write-region calls, in scope order.
+    // GC_CLASS(Free)
+    pub(crate) output_claims: Vec<romacs_core::ClaimKey>,
     /// The compiled regexp patterns this mutator's searches use
     /// (`regexp.rs`): their SIMD searchers hold function pointers, and a
     /// pattern whose syntax table a collection may move goes at every

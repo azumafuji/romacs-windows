@@ -30,13 +30,14 @@ impl Leaf<'_> {
     /// Lisp it was held across has returned.
     pub(crate) fn release_hold(&mut self) -> std::result::Result<(), Fault> {
         // HOST(dynamic:saved): reads the innermost binding to release a hold, not a saved value
-        let Some(&(slot, payload, owner, _)) = self.vm.mutator.dynamic.last() else { return Ok(()) };
-        let hold = self.vm.known_captured(crate::known::Known::ChangeHold);
-        debug_assert_eq!(slot, hold, "the innermost binding is the hold");
-        if slot != hold { return Ok(()); }
+        let Some(&(_, payload, owner, kind)) = self.vm.mutator.dynamic.last() else { return Ok(()) };
+        let crate::Let::Hold(hold) = kind else {
+            debug_assert!(false, "the innermost binding is the hold");
+            return Ok(());
+        };
         // HOST(dynamic:saved): pops the hold read above; its release frees an anchor, no saved value
         self.vm.mutator.dynamic.pop();
-        self.vm.release_hold(payload, owner).map_err(Fault::Error)
+        self.vm.release_hold(hold, payload, owner).map_err(Fault::Error)
     }
     /// Unbind what this body bound for an activation it opens no more.
     pub(crate) fn unbind_unused(&mut self) -> std::result::Result<(), Fault> {

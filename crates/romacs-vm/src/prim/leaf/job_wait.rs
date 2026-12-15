@@ -50,7 +50,7 @@ impl Leaf<'_> {
     /// wait): wherever a quit can be taken, `inhibit-quit` or not, since a
     /// press it holds is taken into `quit-flag` at the next look and wakes
     /// no further wait, while a forced quit or debug event still must.
-    fn job_look(&mut self) -> Result<bool, Fault> {
+    pub(in crate::prim) fn job_look(&mut self) -> Result<bool, Fault> {
         let vm = &mut *self.vm;
         let outer = std::mem::replace(&mut vm.mutator.native_quit, true);
         let (quit, _) = vm.native_poll_child();

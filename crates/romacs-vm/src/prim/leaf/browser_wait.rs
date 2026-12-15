@@ -4,7 +4,7 @@
 //! wake, before checking the page, so it cannot miss a change.
 use super::{Fault, Leaf, Value, natural_number};
 use crate::{BrowserTicket, Vm};
-use crate::prim::{Next, Step};
+use crate::prim::{Next, PendingIo, Step};
 use crate::quit::{Quit, WaitRecord};
 use std::os::fd::AsRawFd;
 use std::time::Duration;
@@ -24,7 +24,7 @@ pub(crate) struct BrowserWait {
 }
 
 impl BrowserWait {
-    fn retire(&self, vm: &mut Vm) {
+    pub(super) fn retire(&self, vm: &mut Vm) {
         let _ = vm.ui.with_browser(|host| match self.target {
             WaitingFor::Reply => host.cancel(self.ticket.id),
             WaitingFor::Load(_) => host.unwatch(self.ticket.id),
@@ -45,7 +45,7 @@ impl BrowserWait {
         let fds = vec![(self.ticket.ready.as_raw_fd(), libc::POLLIN)];
         let mut wait = WaitRecord::child(fds, None, quit, active).at("browser");
         wait.deadline = self.deadline;
-        cx.vm.mutator_rest.browser_wait = Some(Box::new(self));
+        cx.vm.mutator_rest.pending_io = Some(Box::new(PendingIo::Browser(self)));
         Ok(Step::Park { wait: Box::new(wait), then: polled, saved: Vec::new() })
     }
 
@@ -59,12 +59,6 @@ impl BrowserWait {
 }
 
 impl Leaf<'_> {
-    /// Browser waits register with a peer before the engine accepts
-    /// the park. Other waits have no such outstanding registration.
-    pub(crate) fn abandon_wait(&mut self) {
-        if let Some(wait) = self.vm.mutator_rest.browser_wait.take() { wait.retire(self.vm); }
-    }
-
     fn browser_deadline(&self, timeout: Value) -> R<Option<std::time::Instant>> {
         if timeout == Value::NIL { return Ok(None) }
         #[expect(clippy::cast_precision_loss, reason = "seconds of a timeout")]
@@ -102,7 +96,9 @@ impl Leaf<'_> {
 }
 
 fn polled(cx: &mut Leaf<'_>, woke: Value, _: &[Value]) -> Next {
-    let wait = cx.vm.mutator_rest.browser_wait.take().ok_or_else(|| Fault::Error("Lost browser ticket".into()))?;
+    let Some(PendingIo::Browser(wait)) = cx.vm.mutator_rest.pending_io.take().map(|io| *io) else {
+        return Err(Fault::Error("Lost browser ticket".into()));
+    };
     let result = crate::park::woke_events(cx, woke)
         .map_err(|errno| cx.file_errno("Waiting for the browser", &std::io::Error::from_raw_os_error(errno)))
         .and_then(|_| cx.vm.stop_at_wait())

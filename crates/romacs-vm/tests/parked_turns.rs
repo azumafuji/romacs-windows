@@ -3,6 +3,10 @@
 //! wait in a nested engine still made in place.
 #[path = "parked_turns/saving.rs"]
 mod saving;
+// mknodat: macOS's rustix has none.
+#[cfg(target_os = "linux")]
+#[path = "parked_turns/fifo_write.rs"]
+mod fifo_write;
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 #[path = "support/own_test.rs"]

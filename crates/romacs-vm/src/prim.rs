@@ -22,7 +22,11 @@ pub(crate) use lines::{line_beginning, line_end_after, line_motion};
 pub(crate) use leaf::graphics::{IMAGE_ERROR_LOG, ImageEnv};
 pub(crate) use leaf::inotify::{Record as InotifyRecord, records as inotify_records};
 pub(crate) use leaf::agent_log::AgentLogs;
-pub(crate) use leaf::browser_wait::BrowserWait;
+/// Only the innermost step can be waiting on an open descriptor.
+pub(crate) enum PendingIo {
+    Browser(leaf::browser_wait::BrowserWait),
+    Pipe(prims::write_pipe::Output),
+}
 pub(crate) use leaf::{
     CallOutput, CallSpec, CompletionWalks, Elements, FaceKey, FaceKeys, FaceProps, Kind, Leaf, LineLabels, NearParen,
     Shown, ShownKind, SyntaxOp, SyntaxOutcome, Target, TextSizeArgs,

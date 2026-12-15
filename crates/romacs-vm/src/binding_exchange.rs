@@ -88,8 +88,8 @@ impl Vm {
         // HOST(dynamic:saved): a binding exchange swaps the saved value with the current one
         // (eval.c specpdl_unrewind); never while a world is built, so no tracking sees it
         let (slot, saved, owner, kind) = self.mutator.dynamic[at];
-        // An edit hold keeps its payload in the mutator that will release it.
-        if slot == self.known_captured(crate::known::Known::ChangeHold) { return Ok(()); }
+        // A hold keeps its payload in the mutator that will release it.
+        if matches!(kind, Let::Hold(_)) { return Ok(()); }
         // A plain special's value is its cell, whatever buffer is current
         // (its unbinding's `set_var`), and no watcher hears an exchange.
         if kind == Let::Plain && slot != self.known_captured(crate::known::Known::CurrentBuffer) && self.forwarding_ref(slot).is_none() {

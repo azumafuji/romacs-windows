@@ -370,9 +370,7 @@ pub(crate) enum VariableRedirect {
     Forwarded(forwarded::Fwd),
 }
 
-/// What a `let` of a variable bound, GNU's `SPECPDL_LET` kinds (eval.c
-/// `specbind`): its one value, the default of a variable that has no
-/// local in the buffer where the `let` ran, or that buffer's local.
+/// What a binding stack entry restores or releases on unwind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) enum Let {
     /// `SPECPDL_LET`: a variable with no per-buffer values.
@@ -381,7 +379,14 @@ pub(crate) enum Let {
     Default,
     /// `SPECPDL_LET_LOCAL`: the owner buffer's local.
     Local,
+    /// A primitive's cleanup, kept with the turn across a wait.
+    Hold(Hold),
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
+pub(crate) enum Hold { Position, Excursion, Buffer, Cursor, Output, Reset }
+
+const _: () = assert!(size_of::<Let>() == 1);
 
 /// A symbol's declaration as the compiler sees it (`Vm::special_kind`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, romacs_snapshot::Snapshot)]

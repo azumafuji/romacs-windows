@@ -91,7 +91,7 @@ impl TurnClaims {
         debug_assert!(granted);
     }
 
-    /// Release one buffer, feature or file before the turn ends.
+    /// Release one buffer, feature, file or output before the turn ends.
     pub(crate) fn release(&mut self, key: ClaimKey) {
         let Some(turn) = self.running else { return };
         if let Some(next) = self.claims.release_key(key, turn) {
@@ -119,7 +119,7 @@ impl TurnClaims {
         self.running.is_some_and(|id| self.cycled.remove(&id))
     }
 
-    /// One wait graph includes buffer, feature and file claims. The youngest
+    /// One wait graph includes buffer, feature, file and output claims. The youngest
     /// turn in a cycle signals on retry and releases its claims on unwind.
     fn enqueue(&mut self, key: ClaimKey, turn: TurnId) -> bool {
         let _ = self.claims.claim(key, turn);
@@ -264,6 +264,39 @@ impl Vm {
         self.sympos_bare(name).index_if(7)?.checked_sub(1)
     }
 
+    pub(crate) fn has_outputs(&self) -> bool {
+        self.turn_claims.claims.has_outputs()
+    }
+
+    /// Claim the pipe in the same graph as the source buffer. Remember a
+    /// queued claim too, since the owner may hand it on just before a quit.
+    pub(crate) fn wait_for_output(&mut self, key: ClaimKey, can_park: bool) -> Result<bool, Fault> {
+        let claims = &mut self.turn_claims;
+        let Some(turn) = claims.running.filter(|_| can_park) else {
+            if claims.held_by_peer(key) {
+                return Err(Fault::Error("Another turn is writing this pipe".into()));
+            }
+            return Ok(false);
+        };
+        if claims.take_cycle() { return Err(self.lock_cycle()); }
+        let waiting = !claims.claims.grant(key, turn);
+        if waiting && !claims.enqueue(key, turn) { return Err(self.lock_cycle()); }
+        if !self.mutator_rest.output_claims.contains(&key) {
+            self.hold_output(key);
+        }
+        Ok(waiting)
+    }
+
+    /// Hand off a granted claim or withdraw a waiter, even if a lock
+    /// hook escaped or the turn quit just as the old owner let go.
+    pub(crate) fn release_output_claim(&mut self, depth: usize) {
+        debug_assert_eq!(self.mutator_rest.output_claims.len(), depth + 1);
+        if let Some(key) = self.mutator_rest.output_claims.pop() {
+            self.turn_claims.abandon_wait();
+            self.turn_claims.release(key);
+        }
+    }
+
     /// Check before require looks for an early provide. The owner itself
     /// retains GNU's recursive-load handling.
     pub(crate) fn wait_for_feature(&mut self, slot: usize) -> Result<bool, Fault> {
@@ -331,7 +364,7 @@ pub(crate) fn park_for_load(key: ClaimKey, mut saved: Vec<Value>) -> Step {
             id
         }
         ClaimKey::Feature(_) => Value::NIL,
-        ClaimKey::Buffer(_) => unreachable!("a loader waits for a feature or a file"),
+        ClaimKey::Buffer(_) | ClaimKey::Output { .. } => unreachable!("a loader waits for a feature or a file"),
     };
     saved.push(file);
     Step::Park { wait: Box::new(crate::quit::WaitRecord::claim(key)), then: load_ready, saved }

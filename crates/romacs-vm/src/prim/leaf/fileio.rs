@@ -15,6 +15,7 @@ use crate::prim::prims::directory::Answer;
 use crate::prim::prims::temp_file::Created;
 use crate::worker_jobs::{JobTickets, Pool, Stop};
 mod stream;
+pub(in crate::prim) use stream::{PreparedWrite, STALL_LIMIT, WriteCursor};
 
 /// Keep the system message without the suffix Rust adds for an OS error.
 pub(in crate::prim) fn io_text(error: &std::io::Error) -> String {

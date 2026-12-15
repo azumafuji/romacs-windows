@@ -505,9 +505,14 @@ pub(super) fn write_chosen(cx: &mut Leaf<'_>, r: &[Value]) -> Next {
     if numeric_append(cx, append) { file_offset(cx, append)?; }
     // fileio.c:5629: Flock_file (LOCKNAME) before the file is opened, but
     // for an auto-save.
+    if auto_saving(cx)?.is_some() { return write_locked(cx, Value::NIL, r); }
+    super::write_pipe::before_lock(cx, r)
+}
+
+pub(super) fn lock_output(cx: &mut Leaf<'_>, r: &[Value]) -> Step {
+    use super::write_coding as w;
     let saved = r.to_vec();
-    if auto_saving(cx)?.is_some() { return write_locked(cx, Value::NIL, &saved); }
-    Ok(Step::Call { f: cx.intern("lock-file"), args: vec![r[w::LOCKNAME]], then: write_locked, saved })
+    Step::Call { f: cx.intern("lock-file"), args: vec![r[w::LOCKNAME]], then: write_locked, saved }
 }
 
 /// The open, stream-encode, sync and close, then `Funlock_file` (LOCKNAME), which
@@ -516,8 +521,30 @@ pub(super) fn write_chosen(cx: &mut Leaf<'_>, r: &[Value]) -> Next {
 fn write_locked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     use super::write_coding as w;
     let r = &saved[..w::REGISTERS];
+    let (mut file, prepared) = match prepare_output(cx, r) {
+        Ok(pair) => pair,
+        Err(fault) => return write_complete(cx, r, Err(fault)),
+    };
+    let park = cx.can_park_file_io() && auto_saving(cx)?.is_none();
+    if (park || cx.vm_mut().has_outputs()) && let Some(key) = super::write_pipe::pipe_key(&file) {
+        if park { return super::write_pipe::start(cx, r, file, prepared, key); }
+        if let Err(fault) = cx.vm_mut().wait_for_output(key, false) {
+            drop(file);
+            return write_complete(cx, r, Err(fault));
+        }
+    }
+    let result = cx.fileio_emit_prepared(&mut file, prepared).and_then(|io| {
+        io.map(|()| file).map_err(|error| file_errno(cx, "Write error", r[w::FILENAME], &error))
+    });
+    write_complete(cx, r, result)
+}
+
+/// All output paths close before unlocking. Even on a quit the caller
+/// must get the same lock cleanup and no successful publication.
+pub(super) fn write_complete(cx: &mut Leaf<'_>, r: &[Value], result: Result<std::fs::File, Fault>) -> Next {
+    use super::write_coding as w;
     let mut saved = r.to_vec();
-    match write_file(cx, r) {
+    match result.and_then(|file| finish_output(cx, r, file)) {
         Ok(modtime) => saved.extend([Value::NIL, modtime]),
         Err(fault @ Fault::Claim(..)) => return Err(fault),
         Err(fault) => {
@@ -529,19 +556,16 @@ fn write_locked(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
     Ok(Step::Call { f: cx.intern("unlock-file"), args: vec![r[w::LOCKNAME]], then: write_visit::unlocked, saved })
 }
 
-/// Stream-encode and write the registers' region/string to the registers' file:
-/// its modtime as register data when visiting, else nil.
-fn write_file(cx: &mut Leaf<'_>, r: &[Value]) -> Out {
+/// Validate bounds and coding after the lock, before opening or truncating.
+fn prepare_output(cx: &mut Leaf<'_>, r: &[Value]) -> Result<(std::fs::File, super::leaf::PreparedWrite), Fault> {
     use super::write_coding as w;
     use std::io::{Seek, SeekFrom};
     use std::os::unix::fs::OpenOptionsExt as _;
-    let (name, append, visit, mustbenew) = (r[w::FILENAME], r[w::APPEND], r[w::VISIT], r[w::MUSTBENEW]);
-    let visiting = visit == Value::TRUE || cx.is_string(visit);
+    let (name, append, mustbenew) = (r[w::FILENAME], r[w::APPEND], r[w::MUSTBENEW]);
     let path = cx.file_name_path(name)?;
     let excl = exclusive_create(cx, mustbenew);
     let offset = numeric_append(cx, append).then(|| file_offset(cx, append)).transpose()?;
     let auto_save_bits = auto_saving(cx)?;
-    // Validate post-lock bounds and prepare payload before opening/truncating.
     let prepared = cx.fileio_prepare_write(r[w::START], r[w::END], r[w::VAL])?;
     let mut options = crate::host::OpenOptions::new();
     options.write(true)
@@ -558,8 +582,14 @@ fn write_file(cx: &mut Leaf<'_>, r: &[Value]) -> Out {
         crate::host::blocking("seek-output", "escape", || file.seek(SeekFrom::Start(offset)))
             .map_err(|e| file_errno(cx, "Setting file position", name, &e))?;
     }
-    cx.fileio_emit_prepared(&mut file, prepared)?.map_err(|e| file_errno(cx, "Write error", name, &e))?;
-    if auto_save_bits.is_none() && cx.variable_or_nil("write-region-inhibit-fsync")? == Value::NIL {
+    Ok((file, prepared))
+}
+
+fn finish_output(cx: &mut Leaf<'_>, r: &[Value], file: std::fs::File) -> Out {
+    use super::write_coding as w;
+    let (name, visit) = (r[w::FILENAME], r[w::VISIT]);
+    let visiting = visit == Value::TRUE || cx.is_string(visit);
+    if auto_saving(cx)?.is_none() && cx.variable_or_nil("write-region-inhibit-fsync")? == Value::NIL {
         sync_output(cx, &file, name)?;
     }
     let written_modtime = if visiting {
@@ -605,6 +635,7 @@ fn write_region_meters_each_output_phase_on_the_evaluator() {
                                  (write-region \"text\" nil {file} {seek} {visit}))");
         let tallies = as_evaluator(None, || {
             let _ = take_blocked_by(Since::Take);
+            // REENTRY(eval_source_raw, boundary): test fixture holds no Lisp values
             vm.eval_source_raw(&source).unwrap();
             take_blocked_by(Since::Take)
         });
