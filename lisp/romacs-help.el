@@ -27,8 +27,8 @@ report them as a single range if they are shadowed by different
 minor-mode commands.
 If the value is `ignore-self-insert', assume that consecutive keys
 bound to `self-insert-command' are not all shadowed; this speeds up
-commands such as \\[describe-bindings] and \\[describe-mode], but could miss some shadowing.
-Any other non-nil value is treated is t.
+commands such as \\[describe-bindings] and \\[describe-mode], but could
+miss some shadowing.  Any other non-nil value is treated as t.
 
 Beware: setting this non-nil could potentially slow down commands
 that describe key bindings.  That is why the default is nil.")
@@ -230,6 +230,34 @@ the one in this keymap, we ignore this one."
 
 ;;;; All of a buffer's bindings
 
+(defun romacs-help--insert-keyboard-translations ()
+  (let ((heading "Keyboard translations:\n\nYou type        Translation\n--------        -----------\n"))
+    (dotimes (c (length keyboard-translate-table))
+      (unless (= (aref keyboard-translate-table c) c)
+        (when heading (insert heading) (setq heading nil))
+        (insert (single-key-description (aref keyboard-translate-table c)))
+        (indent-to 16 1)
+        (insert (single-key-description c) "\n")))
+    (insert "\n")))
+
+(defun romacs-help--local-maps (buffer)
+  "Return BUFFER's (TITLE . MAP) pairs at point, highest precedence first."
+  (with-current-buffer buffer
+    (let ((minor (romacs--minor-mode-maps))
+          (keymap (romacs--keymap-at-point 'keymap))
+          (local (romacs--keymap-at-point 'local-map))
+          (own (current-local-map)))
+      (append
+       (when keymap (list (cons "\f\n`keymap' Property Bindings" keymap)))
+       (mapcar (lambda (entry)
+                 (cons (format "\f\n`%s' Minor Mode Bindings" (car entry)) (cdr entry)))
+               minor)
+       (when local
+         (list (cons (if (eq local own)
+                         (format "\f\n`%s' Major Mode Bindings" major-mode)
+                       "\f\n`local-map' Property Bindings")
+                     local)))))))
+
 (defun describe-buffer-bindings (buffer &optional prefix menus)
   "Insert the list of all defined keys and their definitions.
 The list is inserted in the current buffer, while the bindings are
@@ -239,55 +267,26 @@ then we display only bindings that start with that prefix.
 The optional argument MENUS, if non-nil, says to mention menu bindings.
 \(Ordinarily these are omitted from the output.)"
   (unless (bufferp buffer) (signal 'wrong-type-argument (list 'bufferp buffer)))
-  (let* ((nomenu (not menus)) (shadow nil)
-         (tree (lambda (map partial shadow title transl always-title)
-                (help--describe-map-tree map partial shadow prefix title nomenu transl always-title nil buffer))))
-    ;; Report on alternates for keys.
+  (let* ((nomenu (not menus))
+         (shadow nil)
+         (bindings (lambda (map title &optional global)
+                     (help--describe-map-tree map t shadow prefix title nomenu nil global nil buffer)
+                     (unless global (push map shadow))))
+         (translations (lambda (map title)
+                         (when map
+                           (help--describe-map-tree map nil nil prefix title nomenu t nil nil buffer)))))
     (when (and (stringp keyboard-translate-table) prefix)
-      (let ((heading "Keyboard translations:\n\nYou type        Translation\n--------        -----------\n"))
-        (dotimes (c (length keyboard-translate-table))
-          (unless (= (aref keyboard-translate-table c) c)
-            (when heading (insert heading) (setq heading nil))
-            (insert (single-key-description (aref keyboard-translate-table c)))
-            (indent-to 16 1)
-            (insert (single-key-description c) "\n")))
-        (insert "\n")))
-    (when key-translation-map
-      (funcall tree key-translation-map nil nil "Key translations" t nil))
-    (let ((start overriding-terminal-local-map))
-      (if start
-          (progn (funcall tree start t shadow "\f\nOverriding Bindings" nil nil)
-                 (push start shadow)
-                 (setq start nil))
-        (setq start overriding-local-map))
-      (if start
-          (progn (funcall tree start t shadow "\f\nOverriding Bindings" nil nil)
-                 (push start shadow))
-        ;; The minor and major mode maps, as BUFFER has them.
-        (pcase-let ((`(,minor ,keymap ,local-map ,own-map ,mode)
-                     (with-current-buffer buffer
-                       (list (romacs--minor-mode-maps)
-                             (romacs--keymap-at-point 'keymap)
-                             (romacs--keymap-at-point 'local-map)
-                             (current-local-map) major-mode))))
-          (when keymap
-            (funcall tree keymap t shadow "\f\n`keymap' Property Bindings" nil nil)
-            (push keymap shadow))
-          (dolist (entry minor)
-            (funcall tree (cdr entry) t shadow (format "\f\n`%s' Minor Mode Bindings" (car entry)) nil nil)
-            (push (cdr entry) shadow))
-          (when local-map
-            (funcall tree local-map t shadow
-                     (if (eq local-map own-map)
-                         (format "\f\n`%s' Major Mode Bindings" mode)
-                       "\f\n`local-map' Property Bindings")
-                     nil nil)
-            (push local-map shadow)))))
-    (funcall tree (current-global-map) t shadow "\f\nGlobal Bindings" nil t)
-    (when local-function-key-map
-      (funcall tree local-function-key-map nil nil "\f\nFunction key map translations" t nil))
-    (when input-decode-map
-      (funcall tree input-decode-map nil nil "\f\nInput decoding map translations" t nil))
+      (romacs-help--insert-keyboard-translations))
+    (funcall translations key-translation-map "Key translations")
+    (let* ((terminal overriding-terminal-local-map)
+           (override (or terminal overriding-local-map)))
+      (when override (funcall bindings override "\f\nOverriding Bindings"))
+      (when (or terminal (not override))
+        (dolist (entry (romacs-help--local-maps buffer))
+          (funcall bindings (cdr entry) (car entry)))))
+    (funcall bindings (current-global-map) "\f\nGlobal Bindings" t)
+    (funcall translations local-function-key-map "\f\nFunction key map translations")
+    (funcall translations input-decode-map "\f\nInput decoding map translations")
     nil))
 
 ;;;; Syntax
@@ -297,45 +296,45 @@ The optional argument MENUS, if non-nil, says to mention menu bindings.
    "math" "escape" "charquote" "comment" "endcomment" "inherit" "comment fence" "string fence"]
   "Each syntax class's name, by class code (syntax.c).")
 
+(defconst romacs-help--syntax-flags
+  '(("1" #x010000 ",\n\t  is the first character of a comment-start sequence")
+    ("2" #x020000 ",\n\t  is the second character of a comment-start sequence")
+    ("3" #x040000 ",\n\t  is the first character of a comment-end sequence")
+    ("4" #x080000 ",\n\t  is the second character of a comment-end sequence")
+    ("p" #x100000)
+    ("b" #x200000 " (comment style b)")
+    ("c" #x800000 " (comment style c)")
+    ("n" #x400000 " (nestable)"))
+  "Syntax flags in display order, each (LETTER MASK [EXPLANATION]).
+The prefix explanation follows the others and uses the current keymaps.")
+
+(defun romacs-help--active-syntax-flags (bits)
+  (unless (zerop (logand bits #xff0000))
+    (let (flags)
+      (dolist (flag romacs-help--syntax-flags (nreverse flags))
+        (unless (zerop (logand bits (cadr flag))) (push flag flags))))))
+
 (defun internal-describe-syntax-value (syntax)
   "Insert a description of the internal syntax description SYNTAX at point."
-  (cond
-   ((null syntax) (insert "default"))
-   ((char-table-p syntax) (insert "deeper char-table ..."))
-   ((or (not (consp syntax)) (not (fixnump (car syntax)))
-        (not (or (null (cdr syntax)) (characterp (cdr syntax)))))
-    (insert "invalid"))
-   (t
-    (let* ((flags (logand (car syntax) #x7fffffff))
-           (code (logand flags #xff))
-           (match (cdr syntax))
-           (bit (lambda (n) (= 1 (logand (ash flags (- n)) 1))))
-           (start1 (funcall bit 16)) (start2 (funcall bit 17))
-           (end1 (funcall bit 18)) (end2 (funcall bit 19))
-           (prefix (funcall bit 20)) (comstyleb (funcall bit 21))
-           (comstylec (funcall bit 23)) (comnested (funcall bit 22)))
-      (if (>= code (length romacs-help--syntax-classes))
-          (insert "invalid")
+  (let* ((bits (car-safe syntax))
+         (code (and (fixnump bits) (logand bits #xff)))
+         (match (cdr-safe syntax)))
+    (cond
+     ((null syntax) (insert "default"))
+     ((char-table-p syntax) (insert "deeper char-table ..."))
+     ((or (not code) (>= code (length romacs-help--syntax-classes))
+          (and match (not (characterp match))))
+      (insert "invalid"))
+     (t
+      (let ((flags (romacs-help--active-syntax-flags bits)))
         (insert (aref " .w_()'\"$\\/<>@!|" code))
-        (if match (insert match) (insert " "))
-        (when start1 (insert "1"))
-        (when start2 (insert "2"))
-        (when end1 (insert "3"))
-        (when end2 (insert "4"))
-        (when prefix (insert "p"))
-        (when comstyleb (insert "b"))
-        (when comstylec (insert "c"))
-        (when comnested (insert "n"))
+        (insert (or match " "))
+        (dolist (flag flags) (insert (car flag)))
         (insert "\twhich means: " (aref romacs-help--syntax-classes code))
         (when match (insert ", matches " match))
-        (when start1 (insert ",\n\t  is the first character of a comment-start sequence"))
-        (when start2 (insert ",\n\t  is the second character of a comment-start sequence"))
-        (when end1 (insert ",\n\t  is the first character of a comment-end sequence"))
-        (when end2 (insert ",\n\t  is the second character of a comment-end sequence"))
-        (when comstyleb (insert " (comment style b)"))
-        (when comstylec (insert " (comment style c)"))
-        (when comnested (insert " (nestable)"))
-        (when prefix
+        (dolist (flag flags)
+          (when-let* ((explanation (nth 2 flag))) (insert explanation)))
+        (when (assoc "p" flags)
           (insert (substitute-command-keys
                    ",\n\t  is a prefix character for `backward-prefix-chars'")))))))
   syntax)
