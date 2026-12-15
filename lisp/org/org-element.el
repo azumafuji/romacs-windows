@@ -523,7 +523,8 @@ past the brackets."
      org-element--cache-diagnostics-ring
      org-element--cache-diagnostics-ring-size
      org-element--cache-gapless
-     org-element--cache-change-warning)
+     org-element--cache-change-warning
+     org-element--context-span-cache)
   "List of variable symbols holding cache state.")
 
 (defconst org-element-ignored-local-variables

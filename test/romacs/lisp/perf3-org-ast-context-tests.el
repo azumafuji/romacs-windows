@@ -322,6 +322,35 @@
     (goto-char 8)
     (should (eq (org-element-type (org-element-context)) 'paragraph))))
 
+(ert-deftest perf3-org-context-radio-target-relex-parity ()
+  "Cached re-lex preserves BOL 1-char radio-target start-position semantics."
+  (with-temp-buffer
+    (insert "<<<a>>> <<<*foo*>>>\n\na-*foo* bar\n")
+    (org-mode)
+    (org-update-radio-target-regexp)
+    (goto-char 25)
+    (let* ((c1 (org-element-context))
+           (c2 (org-element-context)))
+      (should (equal (perf3-org--ctx-sig c1) (perf3-org--ctx-sig c2)))
+      (should (eq (org-element-type c2) 'bold))
+      (should (equal (org-element-property :begin c2) 24))
+      (should (equal (org-element-property :end c2) 30))
+      (should (eq (org-element-type (org-element-property :parent c2)) 'paragraph))))
+  ;; Also verify `last'-at-end re-lex path (no trailing space after `*foo*').
+  (with-temp-buffer
+    (insert "<<<a>>> <<<*foo*>>>\n\na-*foo*,bar\n")
+    (org-mode)
+    (org-update-radio-target-regexp)
+    (goto-char 29)
+    (let ((c1 (org-element-context))
+          (c2 (org-element-context)))
+      (should (equal (perf3-org--ctx-sig c1) (perf3-org--ctx-sig c2)))
+      (should (eq (org-element-type c2) 'bold))
+      (should (eq (org-element-type (org-element-property :parent c2)) 'paragraph))))
+  ;; Span cache is listed in `org-element--cache-variables' so export won't copy it.
+  (when (boundp 'org-element--context-span-cache)
+    (should (memq 'org-element--context-span-cache org-element--cache-variables))))
+
 (ert-deftest perf3-org-cache-shift-positions-parity ()
   "`org-element--cache-shift-positions' shifts parray, subset props and fallback."
   (let ((el (org-element-create
