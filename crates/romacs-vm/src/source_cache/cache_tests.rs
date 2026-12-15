@@ -27,6 +27,21 @@ fn variable(vm: &mut Vm, name: &str) -> Value {
     vm.var(slot)
 }
 
+#[test]
+fn lambda_snapshots_stop_at_the_limit_and_on_cycles() -> Result<()> {
+    let mut vm = Vm::new();
+    let cycle = vm.alloc_cons(Value::NIL, Value::NIL);
+    vm.conses.set_cdr(cycle.index(3)?, cycle);
+    let byte = vm.byte_string(&[200]);
+    let full = vm.allocate_object(data::Object::Vector(vec![byte; LAMBDA_WALK_LIMIT - 1]));
+    let larger = vm.alloc_cons(Value::NIL, full);
+    let snapshot = |value| LambdaList::snapshot(value, vm.conses(), |v| vm.object_if(v));
+    assert_eq!(snapshot(full).unwrap().len(), LAMBDA_WALK_LIMIT);
+    assert!(snapshot(larger).is_none());
+    assert!(snapshot(cycle).is_none());
+    Ok(())
+}
+
 /// A list's entry goes with the list, and only then.
 #[test]
 fn a_lambda_list_entry_dies_with_its_list() {

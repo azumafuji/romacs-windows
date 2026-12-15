@@ -38,7 +38,7 @@ impl Entry {
 }
 
 /// A `(lambda ...)` list's compiled closure (`Vm::lambda_list_closure`):
-/// the list as it was compiled (`LambdaWalk`), and the world epoch it
+/// the list as it was compiled (`LambdaList::snapshot`), and the world epoch it
 /// was compiled in.
 #[derive(romacs_snapshot::Snapshot)]
 pub(super) struct LambdaList {
@@ -59,11 +59,59 @@ enum LambdaNode {
     // Installing properties promotes a byte string to text in place.
     Bytes(Value, Vec<u8>),
 }
+/// Conses, strings and vectors a lambda list's snapshot holds at most; a
+/// larger (or circular) list is compiled at each call.
+const LAMBDA_WALK_LIMIT: usize = 4096;
+
 impl LambdaList {
+    fn snapshot<'a>(
+        list: Value, conses: data::Conses<'_>, object: impl Fn(Value) -> Option<&'a data::Object>,
+    ) -> Option<Vec<LambdaNode>> {
+        let mut nodes = Vec::new();
+        let mut pending = vec![list];
+        while let Some(value) = pending.pop() {
+            if nodes.len() == LAMBDA_WALK_LIMIT {
+                return None;
+            }
+            if value.tag_is(3) {
+                let (car, cdr) = conses.pair_if(value)?;
+                nodes.push(LambdaNode::Cons(value, car, cdr));
+                pending.push(cdr);
+                pending.push(car);
+            } else if value != Value::NIL && value.tag_is(0) {
+                match object(value) {
+                    Some(data::Object::String(text) | data::Object::RawString(text)) => {
+                        nodes.push(LambdaNode::Text(value, text.bytes().to_vec(), text.is_multibyte()));
+                    }
+                    Some(data::Object::Bytes(bytes)) => nodes.push(LambdaNode::Bytes(value, bytes.clone())),
+                    Some(data::Object::Vector(items)) => {
+                        nodes.push(LambdaNode::Vector(value, items.clone()));
+                        pending.extend(items.iter().rev().copied());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some(nodes)
+    }
+
+    /// The cache key identifies the root. Comparing each cons and vector
+    /// by child identity checks every edge without walking the list again.
+    fn unchanged<'a>(&self, conses: data::Conses<'_>, object: impl Fn(Value) -> Option<&'a data::Object>) -> bool {
+        self.snapshot.iter().all(|node| match node {
+            LambdaNode::Cons(value, car, cdr) => conses.pair_if(*value) == Some((*car, *cdr)),
+            LambdaNode::Text(value, bytes, multibyte) => matches!(object(*value),
+                Some(data::Object::String(text) | data::Object::RawString(text))
+                    if text.bytes() == bytes && text.is_multibyte() == *multibyte),
+            LambdaNode::Bytes(value, bytes) => matches!(object(*value), Some(data::Object::Bytes(now)) if now == bytes),
+            LambdaNode::Vector(value, items) => matches!(object(*value), Some(data::Object::Vector(now)) if now == items),
+        })
+    }
+
     /// Each Value the entry holds, to VISIT: its closure and every object
     /// and child its snapshot names. The collector traces them while the
     /// list lives, so none is freed and reused under the bits
-    /// `LambdaWalk` compares, and rewrites them when they move.
+    /// `LambdaList::unchanged` compares, and rewrites them when they move.
     pub(super) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
         visit(&mut self.closure);
         for node in &mut self.snapshot {
@@ -73,80 +121,6 @@ impl LambdaList {
                 LambdaNode::Vector(node, items) => std::iter::once(node).chain(items).for_each(&mut *visit),
             }
         }
-    }
-}
-/// Conses, strings and vectors a lambda list's snapshot holds at most; a
-/// larger (or circular) list is compiled at each call.
-const LAMBDA_WALK_LIMIT: usize = 4096;
-
-/// Record the mutable nodes or check them in exactly the same order.
-/// Only recording copies the strings and vectors.
-enum LambdaWalk<'a> {
-    Record(&'a mut Vec<LambdaNode>),
-    Check(std::slice::Iter<'a, LambdaNode>),
-}
-
-impl LambdaWalk<'_> {
-    fn run<'a>(
-        mut self, list: Value, conses: data::Conses<'_>, object: impl Fn(Value) -> Option<&'a data::Object>,
-    ) -> bool {
-        let mut pending = vec![list];
-        while let Some(value) = pending.pop() {
-            if matches!(&self, Self::Record(nodes) if nodes.len() == LAMBDA_WALK_LIMIT) {
-                return false;
-            }
-            if value == Value::NIL || value == Value::TRUE {
-                continue;
-            }
-            if value.tag_is(3) {
-                let Some((car, cdr)) = conses.pair_if(value) else { return false };
-                match &mut self {
-                    Self::Record(nodes) => nodes.push(LambdaNode::Cons(value, car, cdr)),
-                    Self::Check(nodes) => {
-                        let Some(LambdaNode::Cons(node, head, tail)) = nodes.next() else { return false };
-                        if (*node, *head, *tail) != (value, car, cdr) { return false; }
-                    }
-                }
-                pending.extend([cdr, car]);
-            } else if value.tag_is(0) && !self.visit_object(value, object(value), &mut pending) {
-                return false;
-            }
-        }
-        match self {
-            Self::Record(_) => true,
-            Self::Check(mut nodes) => nodes.next().is_none(),
-        }
-    }
-
-    fn visit_object(&mut self, value: Value, object: Option<&data::Object>, pending: &mut Vec<Value>) -> bool {
-        match object {
-            Some(data::Object::Bytes(bytes)) => match self {
-                Self::Record(nodes) => nodes.push(LambdaNode::Bytes(value, bytes.clone())),
-                Self::Check(nodes) => {
-                    let Some(LambdaNode::Bytes(node, was)) = nodes.next() else { return false };
-                    return *node == value && was == bytes;
-                }
-            },
-            Some(data::Object::String(text) | data::Object::RawString(text)) => match self {
-                Self::Record(nodes) => nodes.push(LambdaNode::Text(value, text.bytes().to_vec(), text.is_multibyte())),
-                Self::Check(nodes) => {
-                    let Some(LambdaNode::Text(node, bytes, multibyte)) = nodes.next() else { return false };
-                    return *node == value && bytes.as_slice() == text.bytes() && *multibyte == text.is_multibyte();
-                }
-            },
-            Some(data::Object::Vector(items)) => {
-                match self {
-                    Self::Record(nodes) => nodes.push(LambdaNode::Vector(value, items.clone())),
-                    Self::Check(nodes) => {
-                        let Some(LambdaNode::Vector(node, was)) = nodes.next() else { return false };
-                        if *node != value || was != items { return false; }
-                    }
-                }
-                pending.extend(items.iter().rev().copied());
-            }
-            _ => {}
-        }
-        true
     }
 }
 
@@ -303,7 +277,7 @@ impl Vm {
     /// eval.c `funcall_lambda`'s reading of a `(lambda ARGS . BODY)` list
     /// called as a function: the closure evaluating LIST makes in GNU's
     /// dynamic dialect (`eval_primitive`). It is reused while LIST is still
-    /// the text it was compiled from (`LambdaWalk`) and no function cell
+    /// the text it was compiled from (`LambdaList::unchanged`) and no function cell
     /// has changed since (`world_version`, which every `defun`, `defmacro`,
     /// `defalias` and `fset` advances): its macros, its inner lambdas' too,
     /// expand once per definition, as GNU expands a closure's, not on every
@@ -313,7 +287,7 @@ impl Vm {
     pub(super) fn lambda_list_closure(&mut self, list: Value) -> Result<Value> {
         if let Some(entry) = self.lambda_lists.get(&list.0)
             && entry.world == self.world_version
-            && LambdaWalk::Check(entry.snapshot.iter()).run(list, self.conses(), |v| self.object_if(v))
+            && entry.unchanged(self.conses(), |v| self.object_if(v))
         {
             return Ok(entry.closure);
         }
@@ -330,8 +304,7 @@ impl Vm {
         let world = self.world_version;
         // The entry lives while LIST does (`Vm::weak_round`), and a moving
         // collection rewrites it.
-        let mut snapshot = Vec::new();
-        if LambdaWalk::Record(&mut snapshot).run(list, self.conses(), |v| self.object_if(v)) {
+        if let Some(snapshot) = LambdaList::snapshot(list, self.conses(), |v| self.object_if(v)) {
             self.lambda_lists.insert(list.0, LambdaList { snapshot, closure, world });
         }
         Ok(closure)
