@@ -13,9 +13,23 @@
 (require 'json)
 (require 'romacs-agent-core)
 
+(declare-function romacs--journal-inputs "crates/romacs-vm/src/prims/agent_log.rs" (path ids))
 (declare-function romacs--harness-log-open "crates/romacs-vm/src/prims/agent_log.rs" (logs &optional harness))
 (declare-function romacs--harness-log-fill "crates/romacs-vm/src/prims/agent_log.rs" (handle direction lines bytes scan))
 (declare-function romacs--harness-log-close "crates/romacs-vm/src/prims/agent_log.rs" (handle))
+
+(defun romacs-agent--journal-file-inputs (session ids)
+  "Return (COMPLETE . FOUND) for IDS named by inputs in SESSION's journal.
+A session with no journal has no matches.  An inaccessible journal
+leaves delivery uncertain."
+  (condition-case nil
+      (let* ((dir (romacs-agent-dir session))
+             (file (and dir (expand-file-name "journal.jsonl" dir))))
+        (cond ((null file) '(t))
+              ((file-regular-p file) (romacs--journal-inputs file ids))
+              ((or (file-exists-p file) (file-symlink-p file)) nil)
+              ((file-accessible-directory-p dir) '(t))))
+    (error nil)))
 
 (defconst romacs-agent--journal-slice (* 1024 1024)
   "The bytes of a journal read at a time by `romacs-agent--journal-lines'.")

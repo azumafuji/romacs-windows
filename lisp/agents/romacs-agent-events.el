@@ -620,57 +620,37 @@ go."
 
 ;;; Delivery records
 
-(defun romacs-agent-events--ere-quote (text)
-  "TEXT as a POSIX extended regexp matching it alone, as grep -E reads one."
-  (replace-regexp-in-string "[][\\.*^$+?(){}|]" "\\\\\\&" text t))
+(defun romacs-agent-events--queued-inputs (session ids)
+  "Return (COMPLETE . FOUND) for IDS in SESSION's old SQLite inputs.
+The old store predates joined inputs.  Ignore unrelated fields, and
+keep the matches even if another row is broken."
+  (condition-case nil
+      (if (not (romacs-agent-events-p session)) '(t)
+        (let* ((rows (sqlite-select
+                      (romacs-agent-events--db)
+                      (concat "select distinct case when json_valid(record)"
+                              " then json_extract(record, '$.in.romacsQueued') else 0 end as queued"
+                              " from events where session = ? and kind = 'in'"
+                              " and (queued = 0 or queued in (select value from json_each(?)))")
+                      (list (romacs-agent-id session) (json-serialize (vconcat ids)))))
+               (found (mapcar #'car rows)))
+          (cons (not (memq 0 found)) (delq 0 found))))
+    (error nil)))
 
 (defun romacs-agent--sent-queued (session ids)
-  "What SESSION's records say of IDS, kept messages of its: (SENT . UNSURE),
-those an input record names (romacsQueued, or romacsJoined among those
-written with it; written as an editor ended, its kept row not yet let go)
-and those whose lookup failed.  Looked for as they are written, never by
-reading its records here: in SQLite by a query of its own inputs, an old
-chat's, which joins none, and in its journal by grep."
-  ;; Its id a UUID: as JSON, itself in quotes.
-  (let* ((key (lambda (id) (format "\"romacsQueued\":\"%s\"" id)))
-         (joined (lambda (id) (format "\"romacsJoined\":\\[[^]]*\"%s\"" (romacs-agent-events--ere-quote id))))
-         ;; Whether its records are in SQLite too; not known, every lookup is unsure.
-         (imported (condition-case nil (romacs-agent-events-p session) (error 'unknown)))
-         (db (and imported (ignore-errors (romacs-agent-events--db))))
-         ;; Each: t sent, nil not, `unsure' its lookup failed.
-         (in-store
-          (lambda (id)
-            (cond ((null imported) nil)
-                  ((or (eq imported 'unknown) (null db)) 'unsure)
-                  (t (condition-case nil
-                         (and (sqlite-select db "select 1 from events where session = ? and kind = 'in' and instr(record, ?) > 0 limit 1"
-                                             (list (romacs-agent-id session) (funcall key id)))
-                              t)
-                       (error 'unsure))))))
-         (journal (and (romacs-agent-dir session) (expand-file-name "journal.jsonl" (romacs-agent-dir session))))
-         (in-journal
-          (lambda (id)
-            ;; No directory, or no journal in one it can read: never written.
-            (cond ((null journal) nil)
-                  ((file-exists-p journal)
-                   (let ((status (condition-case nil (call-process "grep" nil nil nil "-qE" "-e" (romacs-agent-events--ere-quote (funcall key id))
-                                                                 "-e" (funcall joined id) journal)
-                                   (error 2))))
-                     (cond ((eql status 0) t) ((eql status 1) nil) (t 'unsure))))
-                  ((file-accessible-directory-p (romacs-agent-dir session)) nil)
-                  (t 'unsure))))
-         ;; An old chat resumed has its inputs past SQLite's in its journal.
-         (look (lambda (id)
-                 (let ((stored (funcall in-store id)))
-                   (if (eq stored t) t
-                     (let ((journaled (funcall in-journal id)))
-                       (if (eq journaled t) t (and (or stored journaled) 'unsure)))))))
-        (sent nil) (unsure nil))
+  "Return (SENT . UNSURE) for saved messages IDS in SESSION.
+An input record in either source proves delivery.  Absence counts
+only when both sources could be read completely."
+  (let* ((stored (romacs-agent-events--queued-inputs session ids))
+         (journal (romacs-agent--journal-file-inputs session ids))
+         (sent (make-hash-table :test #'equal))
+         (complete (and (car stored) (car journal)))
+         (found nil) (unsure nil))
+    (dolist (id (append (cdr stored) (cdr journal))) (puthash id t sent))
     (dolist (id ids)
-      (let ((said (funcall look id)))
-        (cond ((eq said t) (push id sent))
-              ((eq said 'unsure) (push id unsure)))))
-    (cons sent unsure)))
+      (cond ((gethash id sent) (push id found))
+            ((not complete) (push id unsure))))
+    (cons found unsure)))
 
 (provide 'romacs-agent-events)
 ;;; romacs-agent-events.el ends here

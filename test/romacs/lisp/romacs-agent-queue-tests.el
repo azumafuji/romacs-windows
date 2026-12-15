@@ -909,8 +909,50 @@ error event raised on a session, newest first, and `sent' each line written."
       (should (= (length sent) 1))
       (should-not (romacs-agent-store-queued id)))))
 
+(ert-deftest romacs-agent-delivery-uses-only-direct-input-ids ()
+  ;; Output and quoted metadata can include the exact ID of a pending
+  ;; message.  They must not make it disappear from the restored queue.
+  (romacs-agent-test-with-store
+    (let* ((id "83780000-0000-4000-8000-000000000001")
+           (dir (expand-file-name id (romacs-agent--state-root)))
+           (session (romacs-agent--make :id id :dir dir))
+           (journal (expand-file-name "journal.jsonl" dir))
+           (ids '("old" "new" "joined" "nested" "quoted" "echo" "waiting")))
+      (make-directory dir t)
+      (romacs-agent-test-old-records
+       session '("{\"seq\":1,\"in\":{\"romacsQueued\": \"old\"}}"
+                 "{\"seq\":2,\"in\":{\"meta\":{\"romacsQueued\":\"nested\"}}}"))
+      (write-region (concat "{\"seq\":3,\"out\":{\"romacsQueued\":\"echo\"}}\n"
+                            "{\"seq\":4,\"in\":{\"meta\":{\"romacsJoined\":[\"quoted\"]}}}\n"
+                            "{\"seq\":5,\"in\":{\"romacsQueued\": \"new\",\"romacsJoined\":[\"j\\u006fined\"]}}\n")
+                    nil journal nil 'silent)
+      (let ((found (romacs-agent--sent-queued session ids)))
+        (should (equal (sort (car found) #'string<) '("joined" "new" "old")))
+        (should-not (cdr found))))))
+
+(ert-deftest romacs-agent-delivery-keeps-evidence-across-a-broken-record ()
+  (romacs-agent-test-with-store
+    (let* ((id "83780000-0000-4000-8000-000000000002")
+           (dir (expand-file-name id (romacs-agent--state-root)))
+           (session (romacs-agent--make :id id :dir dir))
+           (journal (expand-file-name "journal.jsonl" dir))
+           (ids '("old" "new" "waiting")))
+      (make-directory dir t)
+      (romacs-agent-test-old-records session '("{\"seq\":1,\"in\":{\"romacsQueued\":\"old\"}}"))
+      (write-region "torn\n{\"seq\":3,\"in\":{\"romacsQueued\":\"new\"}}\n" nil journal nil 'silent)
+      (let ((found (romacs-agent--sent-queued session ids)))
+        (should (equal (sort (car found) #'string<) '("new" "old")))
+        (should (equal (cdr found) '("waiting"))))
+      (write-region "{\"seq\":3,\"in\":{\"romacsQueued\":\"new\"}}\n" nil journal nil 'silent)
+      (romacs-agent-test--store-write
+       (lambda (db)
+         (sqlite-execute db "insert into events values (?, 2, 1, 'in', 'torn')" (list id))))
+      (let ((found (romacs-agent--sent-queued session ids)))
+        (should (equal (sort (car found) #'string<) '("new" "old")))
+        (should (equal (cdr found) '("waiting")))))))
+
 (ert-deftest romacs-agent-a-kept-message-unsure-waits ()
-  ;; Its lookup failed (grep unable to read its journal): not sent now,
+  ;; Its lookup failed (its journal path is a directory): not sent now,
   ;; its row kept for the next load, and said as an error (its parent's
   ;; to be told).
   (romacs-agent-test-with-store
@@ -918,7 +960,7 @@ error event raised on a session, newest first, and `sent' each line written."
     (let* ((id "b3b3b3b3-0000-4000-8000-000000000000")
            (dir (expand-file-name id (romacs-agent--state-root)))
            (session (progn (make-directory dir t)
-                           (write-region "" nil (expand-file-name "journal.jsonl" dir) nil 'silent)
+                           (make-directory (expand-file-name "journal.jsonl" dir))
                            (romacs-agent-test-attach
                             (romacs-agent--make :id id :harness 'claude :state 'running :title "unsure" :dir dir)
                             t)))
@@ -928,8 +970,7 @@ error event raised on a session, newest first, and `sent' each line written."
                     (romacs-agent--make :id id :harness 'claude :state 'idle :title "unsure" :dir dir) t)))
         (let* ((said nil)
                (romacs-agent-event-functions (list (lambda (_s event) (when (plist-get event :unsure) (push event said))))))
-          (cl-letf (((symbol-function 'call-process) (lambda (&rest _) 2)))
-            (romacs-agent-queue-tests--writing sent (romacs-agent--restore-queue again nil)))
+          (romacs-agent-queue-tests--writing sent (romacs-agent--restore-queue again nil))
           (should (equal (mapcar (lambda (e) (plist-get e :type)) said) '(error)))
           (should (string-match-p (format "task %s (unsure) may not have reached it.*\"maybe\".*none is sent twice" id)
                                   (plist-get (car said) :text))))
