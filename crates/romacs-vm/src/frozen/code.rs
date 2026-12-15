@@ -225,14 +225,13 @@ impl<'a> CodeWalk<'a> {
     fn enter_function(&mut self, id: usize, parent: Option<usize>, items: &mut Vec<Item>, limit: usize) -> std::result::Result<(), Stop> {
         let vm = self.data.vm;
         let anchor = vm.functions.get(id).ok_or_else(|| Stop::Unavailable("invalid function".into()))?;
-        let version = anchor.current.unwrap_or(id);
-        let f = &vm.functions[version];
+        let f = anchor.current.map_or(anchor, |version| &vm.functions[version]);
         self.work += f.pending.as_ref().map_or(0, |p| p.body.len()) / 64;
         if self.work > limit { return Err(Stop::TooLarge); }
         // Decode without installing. A seed leaves the sender's pending
         // bodies held, and its lazy bodies still lazy.
         let f = if f.lazy.is_none() && f.pending.is_some() {
-            Arc::new(vm.decode_pending(version).map_err(Stop::Unavailable)?)
+            Arc::new(vm.functions.decode_pending(f, vm.slots.len()).map_err(Stop::Unavailable)?)
         } else {
             Arc::clone(f)
         };
@@ -631,17 +630,6 @@ impl Vm {
             if !r.done() { return Err("frozen function has trailing bytes".into()); }
         }
         Ok((functions, refs, lazies))
-    }
-
-    fn read_name(&self, r: &mut Bytes, kind: u8, table: Symbols, anonymous: &[GeneratedName]) -> Result<Name> {
-        let bad = || "frozen lazy name is invalid".to_owned();
-        let slot = |r: &mut Bytes| table.names.get(r.n()?).copied().ok_or_else(bad);
-        Ok(match kind {
-            NAME_SOURCE => Name::Source(self.symbol_names[slot(r)?].clone()),
-            NAME_SYMBOL => Name::Generated(self.slots.identity(slot(r)?).ok_or_else(bad)?),
-            NAME_ANONYMOUS => Name::Generated(*anonymous.get(r.n()?).ok_or_else(bad)?),
-            _ => return Err(bad()),
-        })
     }
 
     /// GRAPH's closure and cell shells, then its conses and objects

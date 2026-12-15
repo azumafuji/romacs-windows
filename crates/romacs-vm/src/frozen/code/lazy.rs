@@ -2,7 +2,7 @@
 //! resolve references only after the graph has storage in the receiving VM.
 use super::{
     Arc, Bytes, CodeRefs, CodeWalk, Form, GeneratedName, LazyBody, Name, NameSet, Out, Placed, Ref, Result, Symbols, Vm,
-    function_codec,
+    NAME_ANONYMOUS, NAME_SOURCE, NAME_SYMBOL, function_codec,
 };
 use crate::ir::LazyOrigin;
 
@@ -64,18 +64,26 @@ impl Vm {
         let body = function_codec::read_ref(r)?;
         let mut args_objects = vec![];
         let args = function_codec::read_forms(r, table, self, &mut args_objects)?;
+        let name = |kind, r: &mut Bytes| -> Result<Name> {
+            match kind {
+                NAME_SOURCE => table.source(r.n()?, &self.symbol_names).map(Name::Source),
+                NAME_SYMBOL => table.generated(r.n()?, &self.slots).map(Name::Generated),
+                NAME_ANONYMOUS => anonymous.get(r.n()?).copied().map(Name::Generated),
+                _ => None,
+            }.ok_or_else(|| "frozen lazy name is invalid".into())
+        };
         let n = r.count()?;
-        let names = (0..n).map(|_| { let kind = r.byte()?; self.read_name(r, kind, table, anonymous) }).collect::<Result<Vec<_>>>()?;
+        let names = (0..n).map(|_| name(r.byte()?, r)).collect::<Result<Vec<_>>>()?;
         let mut flags = || -> Result<Vec<bool>> { let n = r.count()?; (0..n).map(|_| Ok(r.byte()? != 0)).collect() };
         let (cells, lates) = (flags()?, flags()?);
         let n = r.count()?;
         let shadows = (0..n).map(|_| match r.byte()? {
             0xff => Ok(None),
-            kind => match self.read_name(r, kind, table, anonymous)? { Name::Generated(id) => Ok(Some(id)), Name::Source(_) => Err("frozen shadow is invalid".into()) },
+            kind => match name(kind, r)? { Name::Generated(id) => Ok(Some(id)), Name::Source(_) => Err("frozen shadow is invalid".into()) },
         }).collect::<Result<Vec<_>>>()?;
         let mut specials = || -> Result<NameSet<String>> {
             let n = r.count()?;
-            (0..n).map(|_| Ok(self.symbol_names[*table.names.get(r.n()?).ok_or("frozen special is invalid")?].clone())).collect()
+            (0..n).map(|_| table.source(r.n()?, &self.symbol_names).ok_or_else(|| "frozen special is invalid".into())).collect()
         };
         let (local_specials, pending_specials) = (specials()?, specials()?);
         // The wire format stores the origin as two separate flags.
