@@ -11,7 +11,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'romacs-agent-rpc)
-(require 'romacs-icons)
+(require 'romacs-icons-roles)
 (require 'romacs-key-hint)
 (require 'romacs-mail-look)
 

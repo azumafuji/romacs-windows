@@ -17,7 +17,7 @@
 (require 'subr-x)
 (require 'vc)
 (require 'romacs-ui)
-(require 'romacs-icons)
+(require 'romacs-icons-roles)
 (require 'romacs-key-hint)
 
 (declare-function vc-change-show "vc-change" (root base target &optional title))
