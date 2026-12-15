@@ -145,7 +145,7 @@ impl Vm {
         values.extend_from_slice(&self.standard_case_tables);
         values.push(self.mutator.command_point.1);
         self.charsets.trace(values);
-        self.mark_external_store_roots(values);
+        assert!(self.external_store_roots(values, |_| false, |_| false, || false).is_some());
     }
     /// The reference walk, from ROOTS and the VM's own roots.
     fn reference_walk(&mut self, roots: &[Value]) -> Reached {
@@ -245,7 +245,9 @@ impl Vm {
                 match &mut self.objects.collector_entries_mut()[i] {
                     Object::Vector(slots) | Object::Record(slots) => slots.iter_mut().for_each(&mut push),
                     Object::Finalizer(function) | Object::SymbolWithPos(function, _) => push(function),
-                    Object::String(s) | Object::RawString(s) => self.store_pool.trace_runs_props(s.properties.runs(), s.properties.has_uninterned_key(), |v| values.push(v)),
+                    Object::String(s) | Object::RawString(s) => {
+                        self.store_pool.trace_runs_props(s.properties.runs(), s.properties.has_uninterned_key(), &mut || false, |v| values.push(v));
+                    }
                     Object::HashTable(t) if t.weakness == hash::Weakness::None => t.visit_values(&mut push),
                     Object::CharTable(t) => t.collector_visit_values(native, 0, &mut push),
                     Object::SubCharTable(node) => char_table::collector_visit_node(node, native, 0, &mut push),
@@ -255,8 +257,8 @@ impl Vm {
                     Object::WindowConfiguration(c) => c.visit_values(&mut push),
                     Object::Treesit(t) => t.visit_values(&mut push),
                     Object::Process(p) => p.visit_values(&mut push),
-                    Object::Buffer(b) => { b.visit_values(&mut push); if b.base == Value::NIL { self.store_pool.trace_runs_props(b.store().props(), b.has_uninterned_key, |v| values.push(v)); } }
-                    Object::ByteBuffer(b) => { b.visit_values(&mut push); self.store_pool.trace_byte_buffer_props(b, |v| values.push(v)); }
+                    Object::Buffer(b) => { b.visit_values(&mut push); if b.base == Value::NIL { self.store_pool.trace_runs_props(b.store().props(), b.has_uninterned_key, &mut || false, |v| values.push(v)); } }
+                    Object::ByteBuffer(b) => { b.visit_values(&mut push); self.store_pool.trace_byte_buffer_props(b, &mut || false, |v| values.push(v)); }
                     Object::Marker(m) => m.visit_values(&mut push),
                     Object::Overlay(o) => o.visit_values(&mut push),
                     Object::Obarray(t) => t.visit_values(&mut push),

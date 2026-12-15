@@ -12,6 +12,8 @@
 //! dead slots are reclaimed at full collections before compaction rewrites live
 //! values and rebuilds the `eq` table.
 
+mod roots;
+
 use crate::{HashMap, Value, Vm};
 use romacs_store::{Key, PropSet, Runs, Typed};
 use std::ops::Range;
@@ -189,62 +191,31 @@ impl StorePool {
         }
     }
 
-    /// Trace pool slots held outside `vm.objects` buffers (`counts > vm_owned`),
-    /// so external handles (Rust locals, background snapshots) stay rooted while
-    /// unreachable in-heap buffer cycles can be collected.
-    pub(crate) fn mark_external_roots(&self, vm_owned: &[u32], out: &mut Vec<Value>) {
-        for (i, &v) in (0..).zip(&self.values) {
-            if v != Value::NIL && self.counts.load(i) > vm_owned.get(i as usize).copied().unwrap_or(0) {
-                out.push(v);
-            }
-        }
-    }
-
-    /// Count handles owned by RUNS's property sets (each distinct `PropSet` `Arc`
-    /// counted once via `SEEN_SETS`) into `VM_OWNED`.
-    pub(crate) fn count_runs_handles(
-        &self,
-        runs: &Runs<PropSet<StoreVal>>,
-        seen_sets: &mut crate::HashSet<usize>,
-        vm_owned: &mut Vec<u32>,
-    ) {
-        if runs.props_is_empty() {
-            return;
-        }
-        if vm_owned.len() < self.values.len() {
-            vm_owned.resize(self.values.len(), 0);
-        }
-        for (_, set) in runs.iter(0..runs.len()) {
-            if let Some(ptr) = set.arc_ptr()
-                && seen_sets.insert(ptr)
-            {
-                for p in set.props() {
-                    if let StoreVal::Handle(h) = &p.value {
-                        vm_owned[h.slot() as usize] += 1;
-                    }
-                }
-            }
-        }
-    }
-
     /// Trace every live property value (and uninterned keys when UNINTERNED) of
     /// RUNS during full GC or `gc_check`.
     pub(crate) fn trace_runs_props(
         &self,
         runs: &Runs<PropSet<StoreVal>>,
         uninterned: bool,
+        stop: &mut dyn FnMut() -> bool,
         mut push: impl FnMut(Value),
-    ) {
+    ) -> bool {
         if runs.props_is_empty() {
-            return;
+            return true;
         }
+        // A propertized string often has just one set.
+        let mut first = None;
         let mut seen = crate::HashSet::default();
         for (_, set) in runs.iter(0..runs.len()) {
+            if stop() { return false; }
             let Some(ptr) = set.arc_ptr() else { continue };
-            if !seen.insert(ptr) {
+            if first.is_none() {
+                first = Some(ptr);
+            } else if first == Some(ptr) || !seen.insert(ptr) {
                 continue;
             }
             for p in set.props() {
+                if stop() { return false; }
                 if let StoreVal::Handle(h) = &p.value {
                     push(self.values[h.slot() as usize]);
                 }
@@ -253,6 +224,7 @@ impl StorePool {
                 }
             }
         }
+        true
     }
 
     /// Trace all store property pools owned by a `ByteBuffer` (its main store,
@@ -260,15 +232,14 @@ impl StorePool {
     pub(crate) fn trace_byte_buffer_props(
         &self,
         b: &crate::bytes::ByteBuffer,
+        stop: &mut dyn FnMut() -> bool,
         mut push: impl FnMut(Value),
-    ) {
-        self.trace_runs_props(b.store().props(), b.has_uninterned_key, &mut push);
-        if let Some(h) = &b.held {
-            self.trace_runs_props(h.store().props(), h.has_uninterned_key, &mut push);
+    ) -> bool {
+        if !self.trace_runs_props(b.store().props(), b.has_uninterned_key, stop, &mut push) { return false; }
+        for view in b.held.as_deref().into_iter().chain(b.shown()) {
+            if !self.trace_runs_props(view.store().props(), view.has_uninterned_key, stop, &mut push) { return false; }
         }
-        if let Some(m) = b.shown() {
-            self.trace_runs_props(m.store().props(), m.has_uninterned_key, &mut push);
-        }
+        true
     }
 
     /// Reclaim any slot added since the last collection whose count fell to 0, O(newly added).

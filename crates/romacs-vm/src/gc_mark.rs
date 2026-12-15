@@ -630,15 +630,21 @@ impl Marking {
     /// Trace all there is, the coordinator's part, running SERIAL on each
     /// entry handed to it, and asking KEY after each POLL units of its work.
     /// False when KEY said to stop, nothing being held but what W keeps.
-    pub(super) fn round(&self, view: &MarkView<'_>, w: &mut Worker, poll: usize, serial: &mut dyn FnMut(Handed<'_>, &mut Vec<Value>), key: &mut dyn FnMut() -> bool) -> bool {
+    pub(super) fn round(&self, view: &MarkView<'_>, w: &mut Worker, poll: usize,
+                        serial: &mut impl FnMut(Handed<'_>, &mut Vec<Value>, &mut dyn FnMut() -> bool) -> bool,
+                        key: &mut dyn FnMut() -> bool) -> bool {
         let slice = if self.n > 1 { CHUNK } else { poll };
-        let (mut done, mut waits) = (0, 0);
+        let mut waits = 0;
+        let mut due = crate::gc::poll_after(poll, key);
         loop {
             let batch = std::mem::take(&mut *self.serial.lock().unwrap());
             #[cfg(test)]
             if let Some(hook) = self.after_take.lock().unwrap().take() { hook(self); }
             let handed = !batch.is_empty();
-            for value in batch { serial(Handed { objects: &self.objects, value }, &mut w.stack); }
+            for value in batch {
+                let handed = Handed { objects: &self.objects, value };
+                if !serial(handed, &mut w.stack, &mut || due(1)) || due(1) { return false; }
+            }
             let worked = if !w.stack.is_empty() || !w.code.is_empty() {
                 let left = self.drain(view, w, slice);
                 self.hand_over(w);
@@ -652,18 +658,14 @@ impl Marking {
                 // what is in the queue now is all there will be.
                 if !handed && self.drained() && self.serial.lock().unwrap().is_empty() { return true; }
                 // A key press is looked for while the other threads work too.
-                if self.n > 1 && key() { return false; }
+                if self.n > 1 && due(poll) { return false; }
                 // What it waits for: a chunk, a hand-over, or the last chunk's end.
                 // HOST(pure): waits on a thread of this process, no outside peer (rule 5)
                 self.wait(&mut waits, || !self.queue.is_empty() || !self.serial.lock().unwrap().is_empty() || self.drained());
                 continue;
             };
             waits = 0;
-            done += worked;
-            if done >= poll {
-                done = 0;
-                if key() { return false; }
-            }
+            if due(worked) { return false; }
         }
     }
     /// Whether VM's tables are as this found them (`RawTable::holds`): the
@@ -809,7 +811,7 @@ mod tests {
             marking.hand_over(&mut worker);
         }));
         let mut seen = Vec::new();
-        assert!(marking.round(&view, &mut own, usize::MAX, &mut |handed, _| seen.push(handed.value()), &mut || false));
+        assert!(marking.round(&view, &mut own, usize::MAX, &mut |handed, _, _| { seen.push(handed.value()); true }, &mut || false));
         assert_eq!(seen, [first, second], "every entry handed over reached the coordinator");
     }
 
@@ -858,7 +860,7 @@ mod tests {
                 outstanding.fetch_sub(1, Ordering::AcqRel);
             });
             let mut own = Worker::default();
-            let found = !marking.round(&view, &mut own, usize::MAX, &mut |_, _| {}, &mut || true);
+            let found = !marking.round(&view, &mut own, usize::MAX, &mut |_, _, _| true, &mut || true);
             let _ = ended.send(());
             found
         });

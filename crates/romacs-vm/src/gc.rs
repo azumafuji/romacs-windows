@@ -160,6 +160,16 @@ pub(crate) fn shares_storage(object: &data::Object) -> bool {
 pub(crate) fn shares_nodes(object: &data::Object) -> bool {
     matches!(object, data::Object::CharTable(_) | data::Object::SubCharTable(_))
 }
+/// Charge an idle mark for the work it did between input checks.
+pub(super) fn poll_after(budget: usize, mut key: impl FnMut() -> bool) -> impl FnMut(usize) -> bool {
+    let mut left = budget;
+    move |work| {
+        left = left.saturating_sub(work);
+        if left > 0 { return false; }
+        left = budget;
+        key()
+    }
+}
 /// Pages of a table an idle collection reads between its looks for a key
 /// press before its sweep (`Vm::fault_in_sweep`).
 const FAULT_POLL: usize = 64;
