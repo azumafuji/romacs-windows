@@ -509,3 +509,87 @@ fn extreme_fixnum_and_bignum_keys_and_scaling() {
                   (= (length col) 100))))))";
     assert_eq!(eval_display(&mut vm, code), Ok("(t t t t t t t)".into()));
 }
+
+#[test]
+fn quit_during_plist_scan_fragile_clear_and_collect_result_build() {
+    let mut vm = vm_with_helpers();
+    let code = r"
+    (let ((tree (org-test--make-tree))
+          (plist (list :begin 10 :post-affiliated 10 :end 20))
+          (i 0))
+      ;; 200 nodes (< 256 traversal poll interval): collect-range must still quit during result consing!
+      (while (< i 200)
+        (romacs--org-tree-enter tree
+          (org-test--make-el 'paragraph (+ 1 (* i 10)) (+ 9 (* i 10)) nil nil nil nil nil t)
+          0 nil)
+        (setq i (1+ i)))
+      ;; 600 dummy pairs ahead of :begin/:end (no :standard-properties).
+      (let ((j 0))
+        (while (< j 600)
+          (setq plist (cons :dummy (cons j plist)) j (1+ j))))
+      (let* ((el (list 'paragraph plist))
+             (q-frag (condition-case nil
+                         (let ((inhibit-quit nil) (quit-flag t))
+                           (romacs--org-tree-shift-element el 0 1) 'no-quit)
+                       (quit 'quitted)))
+             (q-enter (condition-case nil
+                          (let ((inhibit-quit nil) (quit-flag t))
+                            (romacs--org-tree-enter tree el 0 nil) 'no-quit)
+                        (quit 'quitted)))
+             (q-col (condition-case nil
+                        (let ((inhibit-quit nil) (quit-flag t))
+                          (romacs--org-tree-collect-range tree nil nil nil 0 nil) 'no-quit)
+                      (quit 'quitted)))
+             ;; Cyclic plist must signal circular-list.
+             (cyc (list :a 1 :b 2))
+             (cyc-err (progn
+                        (setcdr (cdr (cdr cyc)) cyc)
+                        (condition-case e
+                            (romacs--org-tree-shift-element (list 'paragraph cyc) 0 1)
+                          (error (car e))))))
+        (list q-frag q-enter q-col cyc-err)))";
+    assert_eq!(
+        eval_display(&mut vm, code),
+        Ok("(quitted quitted quitted circular-list)".into())
+    );
+}
+
+#[test]
+fn long_proper_rational_key_list_and_cyclic_key_list() {
+    let mut vm = vm_with_helpers();
+    let code = r"
+    (let* ((tree (org-test--make-tree))
+           (k1 (make-list 4096 1))
+           (k2 (append (make-list 4095 1) (list 2)))
+           (e1 (org-test--make-el 'paragraph 1 5 nil nil nil nil nil t))
+           (e2 (org-test--make-el 'paragraph 1 6 nil nil nil nil nil t)))
+      (aset (plist-get (nth 1 e1) :standard-properties) 10 (cons 1 k1))
+      (aset (plist-get (nth 1 e2) :standard-properties) 10 (cons 1 k2))
+      (romacs--org-tree-enter tree e2 1 nil)
+      (romacs--org-tree-enter tree e1 1 nil)
+      (let* ((lb1 (romacs--org-tree-lower-bound tree k1 1 nil))
+             (lb2 (romacs--org-tree-lower-bound tree k2 1 nil))
+             ;; Single cyclic key compared against long proper key signals circular-list.
+             (cyc (list 1 1))
+             (cyc-err (progn
+                        (setcdr (cdr cyc) cyc)
+                        (condition-case e
+                            (romacs--org-tree-lower-bound tree cyc 1 nil)
+                          (error (car e))))))
+        (list (eq (car lb1) e1)
+              (eq (car lb2) e2)
+              cyc-err)))";
+    assert_eq!(eval_display(&mut vm, code), Ok("(t t circular-list)".into()));
+}
+
+#[test]
+fn char_table_writes_tracks_modify_syntax_entry() {
+    let mut vm = vm_with_helpers();
+    let code = r#"
+    (let ((st (copy-syntax-table))
+          (w0 (romacs--char-table-writes)))
+      (modify-syntax-entry ?x "." st)
+      (let ((w1 (romacs--char-table-writes)))
+        (list (integerp w0) (integerp w1) (> w1 w0))))"#;
+    assert_eq!(eval_display(&mut vm, code), Ok("(t t t)".into()));
+}

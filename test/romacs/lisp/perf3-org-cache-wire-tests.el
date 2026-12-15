@@ -466,5 +466,52 @@ Final paragraph line 2.
                    :granularity 'headline)))
         (should (equal seen (cdr target-case)))))))
 
+(ert-deftest perf3-wire-restricted-map-no-false-gapless ()
+  "Restricted `org-element-cache-map' must not mark full granularity gapless."
+  (with-temp-buffer
+    (insert "#+begin_quote\nInside.\n#+end_quote\n\nOutside.\n")
+    (org-mode)
+    (should (null (org-element-cache-map #'org-element-type
+                                         :granularity 'element
+                                         :restrict-elements '(headline))))
+    (should (equal (org-element-cache-map #'org-element-type :granularity 'element)
+                   '(org-data section quote-block paragraph paragraph)))))
+
+(ert-deftest perf3-wire-phase2-consecutive-obsolete-respects-deadline ()
+  "Consecutive Phase 2 obsolete removals honor expired `time-limit' and resume."
+  (with-temp-buffer
+    (insert "P1\n\nP2\n\nP3\n\nP4\n\nP5\n")
+    (org-mode)
+    (org-element-cache-map #'identity :granularity 'element)
+    (let* ((before-size org-element--cache-size)
+           (bad-parent (org-element-create
+                        'example-block
+                        (list :begin 1 :post-affiliated 1 :end (1+ (point-max)))))
+           (req (vector 1 (point-max) (point-max) 0 bad-parent 2))
+           (org-element--cache-sync-requests (list req))
+           (orig-tlp (symbol-function 'time-less-p)))
+      (cl-letf (((symbol-function 'time-less-p)
+                 (lambda (t1 t2)
+                   (if (and (null t2) (< org-element--cache-size before-size))
+                       t
+                     (funcall orig-tlp t1 t2)))))
+        (let ((completed nil))
+          (catch 'org-element--cache-interrupt
+            (catch 'org-element--cache-quit
+              (if (fboundp 'org-element--cache-process-phase-2)
+                  (org-element--cache-process-phase-2
+                   req nil nil (time-add (current-time) 10))
+                (org-element--cache-process-request
+                 req nil nil (time-add (current-time) 10) nil nil)))
+            (setq completed t))
+          (should-not completed)
+          (should (= org-element--cache-size (1- before-size)))))
+      ;; Resume without expired deadline: drains the remaining 4 obsolete paragraphs.
+      (catch 'org-element--cache-quit
+        (if (fboundp 'org-element--cache-process-phase-2)
+            (org-element--cache-process-phase-2 req nil nil nil)
+          (org-element--cache-process-request req nil nil nil nil nil)))
+      (should (= org-element--cache-size (- before-size 5))))))
+
 (provide 'perf3-org-cache-wire-tests)
 ;;; perf3-org-cache-wire-tests.el ends here

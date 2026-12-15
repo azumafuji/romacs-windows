@@ -32,27 +32,12 @@ const NODE_DATA: usize = 2;
 const NODE_BALANCE: usize = 3;
 
 pub(super) const MAX_AVL_DEPTH: usize = 128;
-const MAX_KEY_LIST_LEN: usize = 4096;
+pub(super) const POLL_MASK: usize = 255;
 
 const STD_PROP_NAMES: [&str; STD_PROP_LEN] = [
-    ":begin",
-    ":post-affiliated",
-    ":contents-begin",
-    ":contents-end",
-    ":end",
-    ":post-blank",
-    ":secondary",
-    ":mode",
-    ":granularity",
-    ":cached",
-    ":org-element--cache-sync-key",
-    ":robust-begin",
-    ":robust-end",
-    ":true-level",
-    ":buffer",
-    ":deferred",
-    ":structure",
-    ":parent",
+    ":begin", ":post-affiliated", ":contents-begin", ":contents-end", ":end", ":post-blank",
+    ":secondary", ":mode", ":granularity", ":cached", ":org-element--cache-sync-key",
+    ":robust-begin", ":robust-end", ":true-level", ":buffer", ":deferred", ":structure", ":parent",
 ];
 
 /// Minimal hot symbols needed by every `enter`, `delete`, `find`, and `lower-bound` call.
@@ -98,21 +83,14 @@ struct PathStack {
 
 impl PathStack {
     #[inline]
-    fn new() -> Self {
-        Self {
-            entries: [(Value::NIL, 0, 0); MAX_AVL_DEPTH],
-            len: 0,
-        }
-    }
+    fn new() -> Self { Self { entries: [(Value::NIL, 0, 0); MAX_AVL_DEPTH], len: 0 } }
 
     #[inline]
     fn push(&mut self, parent: Value, branch: usize, dir: usize) -> Result<(), Fault> {
         if self.len >= MAX_AVL_DEPTH {
             return Err(corrupted_tree());
         }
-        let b = u8::from(branch != 0);
-        let d = u8::from(dir != 0);
-        self.entries[self.len] = (parent, b, d);
+        self.entries[self.len] = (parent, u8::from(branch != 0), u8::from(dir != 0));
         self.len += 1;
         Ok(())
     }
@@ -129,14 +107,10 @@ impl PathStack {
 }
 
 #[inline]
-fn bal_value(balance: i64) -> Value {
-    Value::fixnum(balance).unwrap_or(Value::NIL)
-}
+fn bal_value(balance: i64) -> Value { Value::fixnum(balance).unwrap_or(Value::NIL) }
 
 #[inline]
-fn corrupted_tree() -> Fault {
-    Fault::Error("Corrupted or cyclic AVL tree".into())
-}
+fn corrupted_tree() -> Fault { Fault::Error("Corrupted or cyclic AVL tree".into()) }
 
 #[inline]
 pub(super) fn element_type(cx: &Leaf<'_>, element: Value) -> Value {
@@ -146,20 +120,63 @@ pub(super) fn element_type(cx: &Leaf<'_>, element: Value) -> Value {
     }
 }
 
+/// Scan PLIST for KEY using Brent cycle detection and periodic quit polls.
+/// Return the value cons cell `(VAL . REST)` when found, or `None`.
+pub(super) fn plist_find_cell_polled(
+    cx: &mut Leaf<'_>,
+    mut plist: Value,
+    key: Value,
+) -> Result<Option<Value>, Fault> {
+    let (mut tortoise, mut power, mut lam, mut steps) = (plist, 1usize, 0usize, 0usize);
+    while let Some((k, after_k)) = cx.pair(plist) {
+        let Some((_, next)) = cx.pair(after_k) else { break };
+        if k == key {
+            return Ok(Some(after_k));
+        }
+        plist = next;
+        if plist == tortoise {
+            return Err(Fault::Circular(plist));
+        }
+        lam += 1;
+        if lam == power {
+            tortoise = plist;
+            power = power.saturating_mul(2);
+            lam = 0;
+        }
+        steps += 1;
+        if steps & POLL_MASK == 0 {
+            cx.native_poll()?;
+        }
+    }
+    Ok(None)
+}
+
 #[inline]
-pub(super) fn find_parray(cx: &Leaf<'_>, syms: &HotSyms, element: Value) -> Option<Value> {
-    let (head, rest) = cx.pair(element)?;
+pub(super) fn plist_get_polled(cx: &mut Leaf<'_>, plist: Value, key: Value) -> Out {
+    Ok(match plist_find_cell_polled(cx, plist, key)? {
+        Some(cell) => cx.pair(cell).map_or(Value::NIL, |(v, _)| v),
+        None => Value::NIL,
+    })
+}
+
+#[inline]
+pub(super) fn find_parray(
+    cx: &mut Leaf<'_>,
+    syms: &HotSyms,
+    element: Value,
+) -> Result<Option<Value>, Fault> {
+    let Some((head, rest)) = cx.pair(element) else { return Ok(None) };
     if cx.kind(head) != Kind::Symbol {
-        return None;
+        return Ok(None);
     }
-    let (plist, _) = cx.pair(rest)?;
-    let (first_k, after_k) = cx.pair(plist)?;
+    let Some((plist, _)) = cx.pair(rest) else { return Ok(None) };
+    let Some((first_k, after_k)) = cx.pair(plist) else { return Ok(None) };
     if first_k == syms.standard_properties {
-        let (parray, _) = cx.pair(after_k)?;
-        return cx.is_vector(parray).then_some(parray);
+        let Some((parray, _)) = cx.pair(after_k) else { return Ok(None) };
+        return Ok(cx.is_vector(parray).then_some(parray));
     }
-    let candidate = cx.plist_value(plist, syms.standard_properties);
-    cx.is_vector(candidate).then_some(candidate)
+    let candidate = plist_get_polled(cx, plist, syms.standard_properties)?;
+    Ok(cx.is_vector(candidate).then_some(candidate))
 }
 
 #[inline]
@@ -169,19 +186,19 @@ pub(super) fn read_std_prop(
     element: Value,
     slot: usize,
     kw: Known,
-) -> Value {
-    let Some((head, rest)) = cx.pair(element) else { return Value::NIL };
+) -> Out {
+    let Some((head, rest)) = cx.pair(element) else { return Ok(Value::NIL) };
     if cx.kind(head) != Kind::Symbol {
-        return Value::NIL;
+        return Ok(Value::NIL);
     }
-    let Some((plist, _)) = cx.pair(rest) else { return Value::NIL };
+    let Some((plist, _)) = cx.pair(rest) else { return Ok(Value::NIL) };
     if let Some((first_k, after_k)) = cx.pair(plist)
         && first_k == syms.standard_properties
         && let Some((parray, _)) = cx.pair(after_k)
         && let Some(slots) = cx.vector_slots(parray)
         && let Some(&val) = slots.get(slot)
     {
-        return if val == syms.ast_nil { Value::NIL } else { val };
+        return Ok(if val == syms.ast_nil { Value::NIL } else { val });
     }
     read_std_prop_slow(cx, syms, plist, slot, kw)
 }
@@ -193,15 +210,15 @@ fn read_std_prop_slow(
     plist: Value,
     slot: usize,
     kw: Known,
-) -> Value {
-    let candidate = cx.plist_value(plist, syms.standard_properties);
+) -> Out {
+    let candidate = plist_get_polled(cx, plist, syms.standard_properties)?;
     if let Some(slots) = cx.vector_slots(candidate)
         && let Some(&val) = slots.get(slot)
     {
-        return if val == syms.ast_nil { Value::NIL } else { val };
+        return Ok(if val == syms.ast_nil { Value::NIL } else { val });
     }
     let key = cx.known_symbol(kw);
-    cx.plist_value(plist, key)
+    plist_get_polled(cx, plist, key)
 }
 
 pub(super) fn write_std_prop(
@@ -211,7 +228,7 @@ pub(super) fn write_std_prop(
     slot: usize,
     value: Value,
 ) -> Result<(), Fault> {
-    if let Some(parray) = find_parray(cx, syms, element)
+    if let Some(parray) = find_parray(cx, syms, element)?
         && cx.vector_slots(parray).is_some_and(|s| slot < s.len())
     {
         return vector_set_slot(cx, parray, slot, value);
@@ -237,7 +254,7 @@ fn write_std_prop_slow(
     let mut vals = Vec::with_capacity(STD_PROP_LEN);
     for name in STD_PROP_NAMES {
         let key = cx.intern(name);
-        vals.push(cx.plist_value(plist, key));
+        vals.push(plist_get_polled(cx, plist, key)?);
     }
     if slot < vals.len() {
         vals[slot] = value;
@@ -300,7 +317,7 @@ pub(super) fn is_integer(cx: &Leaf<'_>, v: Value) -> bool {
 
 /// Three-way comparison matching `org-element--cache-key-less-p` in both directions.
 #[inline]
-pub(super) fn compare_keys(cx: &Leaf<'_>, a: Value, b: Value) -> Result<Ordering, Fault> {
+pub(super) fn compare_keys(cx: &mut Leaf<'_>, a: Value, b: Value) -> Result<Ordering, Fault> {
     if let (Some(x), Some(y)) = (a.integer_value(), b.integer_value()) {
         return Ok(x.cmp(&y));
     }
@@ -308,7 +325,7 @@ pub(super) fn compare_keys(cx: &Leaf<'_>, a: Value, b: Value) -> Result<Ordering
 }
 
 #[cold]
-fn compare_keys_general(cx: &Leaf<'_>, a: Value, b: Value) -> Result<Ordering, Fault> {
+fn compare_keys_general(cx: &mut Leaf<'_>, a: Value, b: Value) -> Result<Ordering, Fault> {
     if is_integer(cx, a) {
         if is_integer(cx, b) {
             return compare_ints(cx, a, b);
@@ -331,8 +348,9 @@ fn compare_keys_general(cx: &Leaf<'_>, a: Value, b: Value) -> Result<Ordering, F
     compare_key_lists(cx, a, b)
 }
 
-fn compare_key_lists(cx: &Leaf<'_>, mut a: Value, mut b: Value) -> Result<Ordering, Fault> {
-    for _ in 0..MAX_KEY_LIST_LEN {
+fn compare_key_lists(cx: &mut Leaf<'_>, mut a: Value, mut b: Value) -> Result<Ordering, Fault> {
+    let (mut tort_a, mut tort_b, mut power, mut lam, mut steps) = (a, b, 1usize, 0usize, 0usize);
+    loop {
         match (cx.pair(a), cx.pair(b)) {
             (Some((ca, ra)), Some((cb, rb))) => match compare_ints(cx, ca, cb)? {
                 Ordering::Equal => {
@@ -347,22 +365,38 @@ fn compare_key_lists(cx: &Leaf<'_>, mut a: Value, mut b: Value) -> Result<Orderi
             (None, _) => return Err(Fault::Wrong("listp", a)),
             (Some(_), None) => return Err(Fault::Wrong("listp", b)),
         }
+        if a == tort_a {
+            return Err(Fault::Circular(a));
+        }
+        if b == tort_b {
+            return Err(Fault::Circular(b));
+        }
+        lam += 1;
+        if lam == power {
+            tort_a = a;
+            tort_b = b;
+            power = power.saturating_mul(2);
+            lam = 0;
+        }
+        steps += 1;
+        if steps & POLL_MASK == 0 {
+            cx.native_poll()?;
+        }
     }
-    Err(Fault::Circular(a))
 }
 
 /// Compute `org-element--cache-key` for ELEMENT, populating `:org-element--cache-sync-key`
 /// when `sync.freeze` is true.
 #[inline]
 pub(super) fn cache_key(cx: &mut Leaf<'_>, syms: &HotSyms, sync: SyncCtx, element: Value) -> Out {
-    let sync_prop = read_std_prop(cx, syms, element, SLOT_SYNC_KEY, Known::OrgCacheSyncKey);
+    let sync_prop = read_std_prop(cx, syms, element, SLOT_SYNC_KEY, Known::OrgCacheSyncKey)?;
     if let Some((ver, key)) = cx.pair(sync_prop)
         && ver == sync.keys_value
         && key != Value::NIL
     {
         return Ok(key);
     }
-    let begin = read_std_prop(cx, syms, element, SLOT_BEGIN, Known::OrgBegin);
+    let begin = read_std_prop(cx, syms, element, SLOT_BEGIN, Known::OrgBegin)?;
     let el_type = element_type(cx, element);
     let delta = if el_type == syms.item || el_type == syms.table_row {
         1
@@ -553,78 +587,82 @@ fn splice_predecessor(cx: &mut Leaf<'_>, path: &mut PathStack, br: Value) -> Res
 impl Leaf<'_> {
     /// Insert or replace ELEMENT in Org AVL TREE using Org cache-key order.
     pub(crate) fn org_tree_enter(&mut self, tree: Value, element: Value, sync: SyncCtx) -> Out {
-        let syms = HotSyms::resolve(self);
-        let dummy = tree_dummyroot(self, &syms, tree)?;
-        let elem_key = cache_key(self, &syms, sync, element)?;
-        let mut path = PathStack::new();
-        let (mut parent, mut branch) = (dummy, NODE_LEFT);
-        loop {
-            let br = node_slots(self, parent)?[branch];
-            if br == Value::NIL {
-                let new_node = self.vector(&[Value::NIL, Value::NIL, element, bal_value(0)]);
-                vector_set_slot(self, parent, branch, new_node)?;
-                while let Some((p, b, d)) = path.pop() {
-                    if !enter_balance(self, p, b, d)? {
-                        break;
+        self.quittable(|cx| {
+            let syms = HotSyms::resolve(cx);
+            let dummy = tree_dummyroot(cx, &syms, tree)?;
+            let elem_key = cache_key(cx, &syms, sync, element)?;
+            let mut path = PathStack::new();
+            let (mut parent, mut branch) = (dummy, NODE_LEFT);
+            loop {
+                let br = node_slots(cx, parent)?[branch];
+                if br == Value::NIL {
+                    let new_node = cx.vector(&[Value::NIL, Value::NIL, element, bal_value(0)]);
+                    vector_set_slot(cx, parent, branch, new_node)?;
+                    while let Some((p, b, d)) = path.pop() {
+                        if !enter_balance(cx, p, b, d)? {
+                            break;
+                        }
                     }
-                }
-                return Ok(element);
-            }
-            let br_data = node_slots(self, br)?[NODE_DATA];
-            let br_key = cache_key(self, &syms, sync, br_data)?;
-            let dir = match compare_keys(self, elem_key, br_key)? {
-                Ordering::Less => NODE_LEFT,
-                Ordering::Greater => NODE_RIGHT,
-                Ordering::Equal => {
-                    vector_set_slot(self, br, NODE_DATA, element)?;
                     return Ok(element);
                 }
-            };
-            path.push(parent, branch, dir)?;
-            parent = br;
-            branch = dir;
-        }
+                let br_data = node_slots(cx, br)?[NODE_DATA];
+                let br_key = cache_key(cx, &syms, sync, br_data)?;
+                let dir = match compare_keys(cx, elem_key, br_key)? {
+                    Ordering::Less => NODE_LEFT,
+                    Ordering::Greater => NODE_RIGHT,
+                    Ordering::Equal => {
+                        vector_set_slot(cx, br, NODE_DATA, element)?;
+                        return Ok(element);
+                    }
+                };
+                path.push(parent, branch, dir)?;
+                parent = br;
+                branch = dir;
+            }
+        })
     }
 
     /// Delete the element matching ELEMENT's cache key from Org AVL TREE.
     pub(crate) fn org_tree_delete(&mut self, tree: Value, element: Value, sync: SyncCtx) -> Out {
-        let syms = HotSyms::resolve(self);
-        let dummy = tree_dummyroot(self, &syms, tree)?;
-        let elem_key = cache_key(self, &syms, sync, element)?;
-        let mut path = PathStack::new();
-        let (mut parent, mut branch) = (dummy, NODE_LEFT);
-        loop {
-            let br = node_slots(self, parent)?[branch];
-            if br == Value::NIL {
-                return Ok(Value::NIL);
-            }
-            let br_slots = node_slots(self, br)?;
-            let br_key = cache_key(self, &syms, sync, br_slots[NODE_DATA])?;
-            let dir = match compare_keys(self, elem_key, br_key)? {
-                Ordering::Less => NODE_LEFT,
-                Ordering::Greater => NODE_RIGHT,
-                Ordering::Equal => {
-                    let deleted = br_slots[NODE_DATA];
-                    if br_slots[NODE_RIGHT] == Value::NIL {
-                        vector_set_slot(self, parent, branch, br_slots[NODE_LEFT])?;
-                    } else if br_slots[NODE_LEFT] == Value::NIL {
-                        vector_set_slot(self, parent, branch, br_slots[NODE_RIGHT])?;
-                    } else {
-                        path.push(parent, branch, NODE_LEFT)?;
-                        splice_predecessor(self, &mut path, br)?;
-                    }
-                    while let Some((p, b, d)) = path.pop() {
-                        if !del_balance(self, p, b, d)? {
-                            break;
-                        }
-                    }
-                    return Ok(deleted);
+        self.quittable(|cx| {
+            let syms = HotSyms::resolve(cx);
+            let dummy = tree_dummyroot(cx, &syms, tree)?;
+            let elem_key = cache_key(cx, &syms, sync, element)?;
+            let mut path = PathStack::new();
+            let (mut parent, mut branch) = (dummy, NODE_LEFT);
+            loop {
+                let br = node_slots(cx, parent)?[branch];
+                if br == Value::NIL {
+                    return Ok(Value::NIL);
                 }
-            };
-            path.push(parent, branch, dir)?;
-            parent = br;
-            branch = dir;
-        }
+                let br_slots = node_slots(cx, br)?;
+                let br_key = cache_key(cx, &syms, sync, br_slots[NODE_DATA])?;
+                let dir = match compare_keys(cx, elem_key, br_key)? {
+                    Ordering::Less => NODE_LEFT,
+                    Ordering::Greater => NODE_RIGHT,
+                    Ordering::Equal => {
+                        let deleted = br_slots[NODE_DATA];
+                        if br_slots[NODE_RIGHT] == Value::NIL {
+                            vector_set_slot(cx, parent, branch, br_slots[NODE_LEFT])?;
+                        } else if br_slots[NODE_LEFT] == Value::NIL {
+                            vector_set_slot(cx, parent, branch, br_slots[NODE_RIGHT])?;
+                        } else {
+                            path.push(parent, branch, NODE_LEFT)?;
+                            splice_predecessor(cx, &mut path, br)?;
+                        }
+                        while let Some((p, b, d)) = path.pop() {
+                            if !del_balance(cx, p, b, d)? {
+                                break;
+                            }
+                        }
+                        return Ok(deleted);
+                    }
+                };
+                path.push(parent, branch, dir)?;
+                parent = br;
+                branch = dir;
+            }
+        })
     }
 
     /// Search Org AVL TREE for POS with SIDE (`nil`, `both`, or upper) and optional LIMIT key.
@@ -636,52 +674,52 @@ impl Leaf<'_> {
         limit: Value,
         sync: SyncCtx,
     ) -> Out {
-        let syms = HotSyms::resolve(self);
-        let both = self.known_symbol(Known::OrgBoth);
-        if !is_integer(self, pos) {
-            return Err(Fault::Wrong("integerp", pos));
-        }
-        let dummy = tree_dummyroot(self, &syms, tree)?;
-        let mut node = node_slots(self, dummy)?[NODE_LEFT];
-        let (mut lower, mut upper) = (Value::NIL, Value::NIL);
-        for _ in 0..MAX_AVL_DEPTH {
-            if node == Value::NIL {
-                return Ok(find_result(self, both, side, lower, upper));
+        self.quittable(|cx| {
+            let syms = HotSyms::resolve(cx);
+            let both = cx.known_symbol(Known::OrgBoth);
+            if !is_integer(cx, pos) {
+                return Err(Fault::Wrong("integerp", pos));
             }
-            let slots = node_slots(self, node)?;
-            let element = slots[NODE_DATA];
-            if limit != Value::NIL {
-                let key = cache_key(self, &syms, sync, element)?;
-                if compare_keys(self, key, limit)? != Ordering::Less {
-                    node = slots[NODE_LEFT];
-                    continue;
+            let dummy = tree_dummyroot(cx, &syms, tree)?;
+            let mut node = node_slots(cx, dummy)?[NODE_LEFT];
+            let (mut lower, mut upper) = (Value::NIL, Value::NIL);
+            for _ in 0..MAX_AVL_DEPTH {
+                if node == Value::NIL {
+                    return Ok(find_result(cx, both, side, lower, upper));
                 }
-            }
-            let begin = read_std_prop(self, &syms, element, SLOT_BEGIN, Known::OrgBegin);
-            match compare_ints(self, begin, pos)? {
-                Ordering::Greater => {
-                    upper = element;
-                    node = slots[NODE_LEFT];
+                let slots = node_slots(cx, node)?;
+                let element = slots[NODE_DATA];
+                if limit != Value::NIL {
+                    let key = cache_key(cx, &syms, sync, element)?;
+                    if compare_keys(cx, key, limit)? != Ordering::Less {
+                        node = slots[NODE_LEFT];
+                        continue;
+                    }
                 }
-                Ordering::Less => {
-                    lower = element;
-                    node = slots[NODE_RIGHT];
-                }
-                Ordering::Equal => {
-                    let el_type = element_type(self, element);
-                    if el_type == syms.section || el_type == syms.org_data || side == both {
+                let begin = read_std_prop(cx, &syms, element, SLOT_BEGIN, Known::OrgBegin)?;
+                match compare_ints(cx, begin, pos)? {
+                    Ordering::Greater => {
+                        upper = element;
+                        node = slots[NODE_LEFT];
+                    }
+                    Ordering::Less => {
                         lower = element;
                         node = slots[NODE_RIGHT];
-                    } else {
-                        let chosen = resolve_exact_find(self, &syms, element, el_type, begin)?;
-                        lower = chosen;
-                        upper = chosen;
-                        return Ok(find_result(self, both, side, lower, upper));
+                    }
+                    Ordering::Equal => {
+                        let el_type = element_type(cx, element);
+                        if el_type == syms.section || el_type == syms.org_data || side == both {
+                            lower = element;
+                            node = slots[NODE_RIGHT];
+                        } else {
+                            let chosen = resolve_exact_find(cx, &syms, element, el_type, begin)?;
+                            return Ok(find_result(cx, both, side, chosen, chosen));
+                        }
                     }
                 }
             }
-        }
-        Err(corrupted_tree())
+            Err(corrupted_tree())
+        })
     }
 
     /// Find the first element in TREE whose cache key is `>= KEY`, returning `(ELEMENT . KEY)` or `nil`.
@@ -691,30 +729,32 @@ impl Leaf<'_> {
         target_key: Value,
         sync: SyncCtx,
     ) -> Out {
-        let syms = HotSyms::resolve(self);
-        let dummy = tree_dummyroot(self, &syms, tree)?;
-        let mut node = node_slots(self, dummy)?[NODE_LEFT];
-        let mut best: Option<(Value, Value)> = None;
-        for _ in 0..MAX_AVL_DEPTH {
-            if node == Value::NIL {
-                return Ok(match best {
-                    Some((elem, key)) => self.cons(elem, key),
-                    None => Value::NIL,
-                });
-            }
-            let slots = node_slots(self, node)?;
-            let element = slots[NODE_DATA];
-            let key = cache_key(self, &syms, sync, element)?;
-            match compare_keys(self, key, target_key)? {
-                Ordering::Less => node = slots[NODE_RIGHT],
-                Ordering::Greater => {
-                    best = Some((element, key));
-                    node = slots[NODE_LEFT];
+        self.quittable(|cx| {
+            let syms = HotSyms::resolve(cx);
+            let dummy = tree_dummyroot(cx, &syms, tree)?;
+            let mut node = node_slots(cx, dummy)?[NODE_LEFT];
+            let mut best: Option<(Value, Value)> = None;
+            for _ in 0..MAX_AVL_DEPTH {
+                if node == Value::NIL {
+                    return Ok(match best {
+                        Some((elem, key)) => cx.cons(elem, key),
+                        None => Value::NIL,
+                    });
                 }
-                Ordering::Equal => return Ok(self.cons(element, key)),
+                let slots = node_slots(cx, node)?;
+                let element = slots[NODE_DATA];
+                let key = cache_key(cx, &syms, sync, element)?;
+                match compare_keys(cx, key, target_key)? {
+                    Ordering::Less => node = slots[NODE_RIGHT],
+                    Ordering::Greater => {
+                        best = Some((element, key));
+                        node = slots[NODE_LEFT];
+                    }
+                    Ordering::Equal => return Ok(cx.cons(element, key)),
+                }
             }
-        }
-        Err(corrupted_tree())
+            Err(corrupted_tree())
+        })
     }
 }
 
@@ -726,9 +766,9 @@ fn resolve_exact_find(
     begin: Value,
 ) -> Out {
     if el_type == syms.item || el_type == syms.table_row {
-        let parent = read_std_prop(cx, syms, element, SLOT_PARENT, Known::OrgParent);
+        let parent = read_std_prop(cx, syms, element, SLOT_PARENT, Known::OrgParent)?;
         if parent != Value::NIL {
-            let cbeg = read_std_prop(cx, syms, parent, SLOT_CONTENTS_BEGIN, Known::OrgContentsBegin);
+            let cbeg = read_std_prop(cx, syms, parent, SLOT_CONTENTS_BEGIN, Known::OrgContentsBegin)?;
             if is_integer(cx, cbeg) && compare_ints(cx, begin, cbeg)? == Ordering::Equal {
                 return Ok(parent);
             }

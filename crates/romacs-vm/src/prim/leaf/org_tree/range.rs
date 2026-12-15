@@ -3,13 +3,15 @@
 
 use std::cmp::Ordering;
 
+use crate::numbers::bignum_ops::IntResult;
+
 use super::{
     Fault, HotSyms, Kind, Known, Leaf, MAX_AVL_DEPTH, NODE_DATA, NODE_LEFT, NODE_RIGHT, Out,
-    SLOT_BEGIN, SLOT_CACHED, SLOT_CONTENTS_BEGIN, SLOT_CONTENTS_END, SLOT_END, SLOT_PARENT,
-    SLOT_POST_AFFILIATED, SLOT_ROBUST_BEGIN, SLOT_ROBUST_END, SLOT_STRUCTURE, STD_PROP_LEN,
-    SyncCtx, Value, add_offset, cache_key, compare_ints, compare_keys, corrupted_tree,
-    element_type, find_parray, is_integer, node_slots, read_std_prop, tree_dummyroot,
-    write_std_prop,
+    POLL_MASK, SLOT_BEGIN, SLOT_CACHED, SLOT_CONTENTS_BEGIN, SLOT_CONTENTS_END, SLOT_END,
+    SLOT_PARENT, SLOT_POST_AFFILIATED, SLOT_ROBUST_BEGIN, SLOT_ROBUST_END, SLOT_STRUCTURE,
+    STD_PROP_LEN, SyncCtx, Value, add_offset, cache_key, compare_ints, compare_keys,
+    corrupted_tree, element_type, find_parray, is_integer, node_slots, plist_find_cell_polled,
+    read_std_prop, tree_dummyroot, write_std_prop,
 };
 
 const MASK_BEGIN: u8 = 1 << 0;
@@ -22,7 +24,6 @@ const MASK_ROBUST_END: u8 = 1 << 6;
 const MASK_STRUCTURE: u8 = 1 << 7;
 const MASK_ALL: u8 = 0xFF;
 
-const POLL_MASK: usize = 255;
 const MAX_PARENT_CHAIN: usize = 4096;
 
 /// Symbols used by shift and range operations (resolved once per range call).
@@ -133,22 +134,22 @@ impl ParentInfo {
         syms: &HotSyms,
         parent: Value,
         greater_filter: Option<&[Value]>,
-    ) -> Option<Self> {
+    ) -> Result<Option<Self>, Fault> {
         if parent == Value::NIL {
-            return None;
+            return Ok(None);
         }
         let ptype = element_type(cx, parent);
         let is_greater = greater_filter.is_none_or(|list| list.contains(&ptype));
-        Some(Self {
+        Ok(Some(Self {
             elem: parent,
             is_greater,
             is_org_data: ptype == syms.org_data,
-            begin: read_std_prop(cx, syms, parent, SLOT_BEGIN, Known::OrgBegin),
-            end: read_std_prop(cx, syms, parent, SLOT_END, Known::OrgEnd),
-            cbeg: read_std_prop(cx, syms, parent, SLOT_CONTENTS_BEGIN, Known::OrgContentsBegin),
-            cend: read_std_prop(cx, syms, parent, SLOT_CONTENTS_END, Known::OrgContentsEnd),
-            structure: read_std_prop(cx, syms, parent, SLOT_STRUCTURE, Known::OrgStructure),
-        })
+            begin: read_std_prop(cx, syms, parent, SLOT_BEGIN, Known::OrgBegin)?,
+            end: read_std_prop(cx, syms, parent, SLOT_END, Known::OrgEnd)?,
+            cbeg: read_std_prop(cx, syms, parent, SLOT_CONTENTS_BEGIN, Known::OrgContentsBegin)?,
+            cend: read_std_prop(cx, syms, parent, SLOT_CONTENTS_END, Known::OrgContentsEnd)?,
+            structure: read_std_prop(cx, syms, parent, SLOT_STRUCTURE, Known::OrgStructure)?,
+        }))
     }
 }
 
@@ -189,11 +190,11 @@ fn shift_plain_list_structure(
     if element_type(cx, element) != syms.plain_list {
         return Ok(());
     }
-    let parent = read_std_prop(cx, &syms.hot, element, SLOT_PARENT, Known::OrgParent);
+    let parent = read_std_prop(cx, &syms.hot, element, SLOT_PARENT, Known::OrgParent)?;
     if element_type(cx, parent) == syms.hot.item {
         return Ok(());
     }
-    let mut tail = read_std_prop(cx, &syms.hot, element, SLOT_STRUCTURE, Known::OrgStructure);
+    let mut tail = read_std_prop(cx, &syms.hot, element, SLOT_STRUCTURE, Known::OrgStructure)?;
     let mut tortoise = tail;
     let mut steps: usize = 0;
     while let Some((item, rest)) = cx.pair(tail) {
@@ -238,15 +239,9 @@ fn shift_structure_item(cx: &mut Leaf<'_>, item: Value, offset: i64) -> Result<(
 
 fn clear_fragile_cache(cx: &mut Leaf<'_>, syms: &RangeSyms, element: Value) -> Result<(), Fault> {
     let Some((_, rest)) = cx.pair(element) else { return Ok(()) };
-    let Some((mut plist, _)) = cx.pair(rest) else { return Ok(()) };
-    for _ in 0..cx.list_limit() {
-        let Some((k, after_k)) = cx.pair(plist) else { break };
-        let Some((_, next)) = cx.pair(after_k) else { break };
-        if k == syms.kw_fragile_cache {
-            cx.setcar(after_k, Value::NIL)?;
-            return Ok(());
-        }
-        plist = next;
+    let Some((plist, _)) = cx.pair(rest) else { return Ok(()) };
+    if let Some(cell) = plist_find_cell_polled(cx, plist, syms.kw_fragile_cache)? {
+        cx.setcar(cell, Value::NIL)?;
     }
     Ok(())
 }
@@ -306,7 +301,7 @@ fn shift_slot_general(
     offset: i64,
     optional: bool,
 ) -> Result<(), Fault> {
-    let val = read_std_prop(cx, syms, element, slot, kw);
+    let val = read_std_prop(cx, syms, element, slot, kw)?;
     if val == Value::NIL {
         return if optional { Ok(()) } else { Err(Fault::Wrong("number-or-marker-p", Value::NIL)) };
     }
@@ -331,7 +326,7 @@ fn shift_element_inner(
     if offset == 0 {
         return Ok(());
     }
-    if let Some(parray) = find_parray(cx, &syms.hot, element)
+    if let Some(parray) = find_parray(cx, &syms.hot, element)?
         && try_shift_parray_fast(cx, &syms.hot, parray, offset, mask)?
     {
         return Ok(());
@@ -399,8 +394,8 @@ fn advance_parent(
         if compare_ints(cx, info.end, begin)? == Ordering::Greater {
             return Ok(Some(info));
         }
-        let next = read_std_prop(cx, syms, info.elem, SLOT_PARENT, Known::OrgParent);
-        pinfo = ParentInfo::load(cx, syms, next, greater_filter);
+        let next = read_std_prop(cx, syms, info.elem, SLOT_PARENT, Known::OrgParent)?;
+        pinfo = ParentInfo::load(cx, syms, next, greater_filter)?;
     }
     Err(Fault::Error("Cyclic :parent chain in Org cache".into()))
 }
@@ -421,11 +416,11 @@ fn is_obsolete_under_parent(
     if pinfo.cend != Value::NIL && compare_ints(cx, begin, pinfo.cend)? != Ordering::Less {
         return Ok(true);
     }
-    let data_end = read_std_prop(cx, syms, data, SLOT_END, Known::OrgEnd);
+    let data_end = read_std_prop(cx, syms, data, SLOT_END, Known::OrgEnd)?;
     if compare_ints(cx, data_end, pinfo.end)? == Ordering::Greater {
         return Ok(true);
     }
-    let contents_end = read_std_prop(cx, syms, data, SLOT_CONTENTS_END, Known::OrgContentsEnd);
+    let contents_end = read_std_prop(cx, syms, data, SLOT_CONTENTS_END, Known::OrgContentsEnd)?;
     if contents_end != Value::NIL && compare_ints(cx, contents_end, pinfo.cend)? == Ordering::Greater {
         return Ok(true);
     }
@@ -441,16 +436,16 @@ fn maybe_reparent(
     if pinfo.elem == data {
         return Ok(false);
     }
-    let old_parent = read_std_prop(cx, &syms.hot, data, SLOT_PARENT, Known::OrgParent);
+    let old_parent = read_std_prop(cx, &syms.hot, data, SLOT_PARENT, Known::OrgParent)?;
     let needs = if old_parent == Value::NIL {
         true
     } else {
-        let old_beg = read_std_prop(cx, &syms.hot, old_parent, SLOT_BEGIN, Known::OrgBegin);
+        let old_beg = read_std_prop(cx, &syms.hot, old_parent, SLOT_BEGIN, Known::OrgBegin)?;
         if compare_ints(cx, old_beg, pinfo.begin)? == Ordering::Less {
             true
         } else {
             old_parent != pinfo.elem
-                && read_std_prop(cx, &syms.hot, old_parent, SLOT_CACHED, Known::OrgCached) == Value::NIL
+                && read_std_prop(cx, &syms.hot, old_parent, SLOT_CACHED, Known::OrgCached)? == Value::NIL
         }
     };
     if !needs {
@@ -461,7 +456,7 @@ fn maybe_reparent(
     }
     write_std_prop(cx, &syms.hot, data, SLOT_PARENT, pinfo.elem)?;
     if pinfo.structure != Value::NIL
-        && read_std_prop(cx, &syms.hot, data, SLOT_STRUCTURE, Known::OrgStructure) != Value::NIL
+        && read_std_prop(cx, &syms.hot, data, SLOT_STRUCTURE, Known::OrgStructure)? != Value::NIL
     {
         write_std_prop(cx, &syms.hot, data, SLOT_STRUCTURE, pinfo.structure)?;
     }
@@ -490,12 +485,13 @@ fn seek_collect_start(
         } else {
             false
         };
-        let skip_pos = !skip_left
-            && prune_from.is_some_and(|lim| {
-                read_std_prop(cx, syms, data, SLOT_BEGIN, Known::OrgBegin)
-                    .integer_value()
-                    .is_some_and(|b| b < lim)
-            });
+        let skip_pos = if let (false, Some(lim)) = (skip_left, prune_from) {
+            read_std_prop(cx, syms, data, SLOT_BEGIN, Known::OrgBegin)?
+                .integer_value()
+                .is_some_and(|b| b < lim)
+        } else {
+            false
+        };
         if skip_left || skip_pos {
             node = slots[NODE_RIGHT];
         } else {
@@ -530,9 +526,9 @@ fn shift_range_step(
 ) -> Result<Option<Value>, Fault> {
     shift_element_inner(cx, syms, data, spec.offset, MASK_ALL, false)?;
     if pinfo.is_some_and(|info| info.elem == data) {
-        *pinfo = ParentInfo::load(cx, &syms.hot, data, greater_filter);
+        *pinfo = ParentInfo::load(cx, &syms.hot, data, greater_filter)?;
     }
-    let begin = read_std_prop(cx, &syms.hot, data, SLOT_BEGIN, Known::OrgBegin);
+    let begin = read_std_prop(cx, &syms.hot, data, SLOT_BEGIN, Known::OrgBegin)?;
     *pinfo = advance_parent(cx, &syms.hot, *pinfo, begin, greater_filter)?;
     if pinfo.is_none() && spec.offset == 0 {
         return Ok(Some(cx.list(&[syms.done, Value::NIL])));
@@ -557,7 +553,7 @@ fn shift_range_loop(
     max_nodes: Option<usize>,
 ) -> Out {
     let mut stack = seek_key_lower_bound(cx, &syms.hot, spec.sync, root, spec.start_key)?;
-    let mut pinfo = ParentInfo::load(cx, &syms.hot, spec.parent, greater_filter);
+    let mut pinfo = ParentInfo::load(cx, &syms.hot, spec.parent, greater_filter)?;
     let (mut exit_flag, mut visited, mut shifted) = (false, 0usize, 0usize);
     while let Some(node) = stack.pop() {
         visited += 1;
@@ -582,7 +578,7 @@ fn shift_range_loop(
             return Ok(early);
         }
         shifted += 1;
-        let begin = read_std_prop(cx, &syms.hot, data, SLOT_BEGIN, Known::OrgBegin);
+        let begin = read_std_prop(cx, &syms.hot, data, SLOT_BEGIN, Known::OrgBegin)?;
         if spec.threshold != Value::NIL
             && compare_ints(cx, begin, spec.threshold)? == Ordering::Greater
         {
@@ -614,7 +610,7 @@ fn collect_range_loop(
         }
         let slots = node_slots(cx, node)?;
         let data = slots[NODE_DATA];
-        let begin = read_std_prop(cx, syms, data, SLOT_BEGIN, Known::OrgBegin);
+        let begin = read_std_prop(cx, syms, data, SLOT_BEGIN, Known::OrgBegin)?;
         if stop_fix.is_some_and(|lim| begin.integer_value().is_some_and(|b| b >= lim)) {
             break;
         }
@@ -634,10 +630,30 @@ fn collect_range_loop(
         }
         push_left_spine(cx, &mut stack, slots[NODE_RIGHT])?;
     }
-    Ok(cx.list(&out))
+    build_list_polled(cx, out)
+}
+
+fn build_list_polled(cx: &mut Leaf<'_>, out: Vec<Value>) -> Out {
+    let mut acc = Value::NIL;
+    for (i, val) in out.into_iter().rev().enumerate() {
+        if i & POLL_MASK == 0 {
+            cx.native_poll()?;
+        }
+        acc = cx.cons(val, acc);
+    }
+    Ok(acc)
 }
 
 impl Leaf<'_> {
+    /// Return the monotonic VM counter of char-table mutations (including `modify-syntax-entry`).
+    pub(crate) fn char_table_writes_value(&mut self) -> Value {
+        let n = self.vm.char_table_writes();
+        i64::try_from(n)
+            .ok()
+            .and_then(Value::fixnum)
+            .unwrap_or_else(|| self.int_result(IntResult::from_i128(i128::from(n))))
+    }
+
     /// Shift position properties of ELEMENT by OFFSET, matching `org-element--cache-shift-positions`.
     pub(crate) fn org_tree_shift_element(
         &mut self,
@@ -700,12 +716,14 @@ impl Leaf<'_> {
         {
             return Ok(Value::NIL);
         }
-        let after_key = if spec.after_element == Value::NIL {
-            None
-        } else {
-            Some(cache_key(self, &syms, spec.sync, spec.after_element)?)
-        };
         let root = node_slots(self, dummy)?[NODE_LEFT];
-        self.quittable(|cx| collect_range_loop(cx, &syms, &spec, root, &filter, after_key))
+        self.quittable(|cx| {
+            let after_key = if spec.after_element == Value::NIL {
+                None
+            } else {
+                Some(cache_key(cx, &syms, spec.sync, spec.after_element)?)
+            };
+            collect_range_loop(cx, &syms, &spec, root, &filter, after_key)
+        })
     }
 }

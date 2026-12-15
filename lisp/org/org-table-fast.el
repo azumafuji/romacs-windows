@@ -27,6 +27,8 @@
 
 ;;; Code:
 
+(require 'font-lock)
+
 (declare-function org-buffer-text-pixel-width "org-compat" ())
 (declare-function org-string-width-invisibility-spec "org-macs" ())
 (declare-function org-at-table-hline-p "org-table" ())
@@ -238,6 +240,11 @@ When ALLOW-INVIS is nil, any non-nil `invisible' property causes a fallback."
 
 ;;; Table Font-Lock Elision
 
+(defconst org-table-fast--default-fl-ensure
+  (and (boundp 'font-lock-ensure-function)
+       (default-value 'font-lock-ensure-function))
+  "Captured stock default closure of `font-lock-ensure-function'.")
+
 (defvar-local org-table-fast--fl-cache nil
   "Cached table font-lock state vector for `org-table-align'.")
 
@@ -245,6 +252,7 @@ When ALLOW-INVIS is nil, any non-nil `invisible' property causes a fallback."
   "Return non-nil if [BEG, END] is covered by our unmodified font-lock cache."
   (let ((c org-table-fast--fl-cache))
     (and c
+         (org-table-fast--standard-org-font-lock-p)
          (= (buffer-modified-tick) (aref c 0))
          (>= beg (aref c 1))
          (<= end (aref c 2))
@@ -255,30 +263,17 @@ When ALLOW-INVIS is nil, any non-nil `invisible' property causes a fallback."
          (eq org-link-descriptive (aref c 7))
          (eq org-hide-macro-markers (aref c 8))
          (eq org-display-custom-times (aref c 9))
-         (eq org-font-lock-hook (aref c 10))
-         (eq font-lock-keywords (aref c 11))
-         (equal (cdr (assq major-mode font-lock-keywords-alist)) (aref c 12))
-         (equal (and (boundp 'jit-lock-functions) jit-lock-functions) (aref c 13))
-         (eq (and (boundp 'font-lock-ensure-function) font-lock-ensure-function)
-             (aref c 14))
-         (eq (and (boundp 'font-lock-fontify-region-function)
-                  font-lock-fontify-region-function)
-             (aref c 15)))))
+         (eq font-lock-keywords (aref c 10)))))
 
 (defun org-table-fast-record-fl-cache (beg end)
   "Record that table [BEG, END] has up-to-date width-affecting properties."
   (setq org-table-fast--fl-cache
-        (vector (buffer-modified-tick) beg end
-                org-hide-emphasis-markers org-fontify-emphasized-text
-                org-emphasis-alist org-pretty-entities
-                org-link-descriptive org-hide-macro-markers
-                org-display-custom-times org-font-lock-hook
-                font-lock-keywords
-                (copy-sequence (cdr (assq major-mode font-lock-keywords-alist)))
-                (and (boundp 'jit-lock-functions) (copy-sequence jit-lock-functions))
-                (and (boundp 'font-lock-ensure-function) font-lock-ensure-function)
-                (and (boundp 'font-lock-fontify-region-function)
-                     font-lock-fontify-region-function))))
+        (when (org-table-fast--standard-org-font-lock-p)
+          (vector (buffer-modified-tick) beg end
+                  org-hide-emphasis-markers org-fontify-emphasized-text
+                  org-emphasis-alist org-pretty-entities
+                  org-link-descriptive org-hide-macro-markers
+                  org-display-custom-times font-lock-keywords))))
 
 (defun org-table-fast--standard-jit-lock-p ()
   "Return non-nil when `jit-lock-functions' has no extra fontifiers."
@@ -311,9 +306,8 @@ When ALLOW-INVIS is nil, any non-nil `invisible' property causes a fallback."
        (org-table-fast--standard-jit-lock-p)
        (or (not (boundp 'font-lock-ensure-function))
            (eq font-lock-ensure-function #'jit-lock-fontify-now)
-           (and (eq font-lock-ensure-function
-                    (default-value 'font-lock-ensure-function))
-                (not (symbolp font-lock-ensure-function))))
+           (and org-table-fast--default-fl-ensure
+                (eq font-lock-ensure-function org-table-fast--default-fl-ensure)))
        (or (not (boundp 'font-lock-fontify-region-function))
            (eq font-lock-fontify-region-function #'font-lock-default-fontify-region))
        (not (or (assq 'invisible char-property-alias-alist)
@@ -346,9 +340,11 @@ When ALLOW-INVIS is nil, any non-nil `invisible' property causes a fallback."
 
 (defun org-table-fast-ensure-font-lock (beg end)
   "Ensure font-lock width properties in [BEG, END], skipping provable no-ops."
-  (unless (org-table-fast--fl-cache-hit-p beg end)
-    (when (org-table-fast--needs-font-lock-p beg end)
-      (font-lock-ensure beg end))))
+  (if (not (org-table-fast--standard-org-font-lock-p))
+      (font-lock-ensure beg end)
+    (unless (org-table-fast--fl-cache-hit-p beg end)
+      (when (org-table-fast--needs-font-lock-p beg end)
+        (font-lock-ensure beg end)))))
 
 ;;; Table Column Specs & Row Rewriting
 

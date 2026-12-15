@@ -7851,8 +7851,7 @@ the cache."
                     (and (not narrow) (not from-pos) (not after-element)
                          (not limit-count) (not next-re) (not fail-re)
                          (>= (marker-position to-pos) (point-max))
-                         (or (not orig-restrict)
-                             (equal orig-restrict restrict-elements))))
+                         (not orig-restrict)))
                    (native-res
                     (when (and (not next-re) (not fail-re)
                                (not org-element--cache-map-statistics))
