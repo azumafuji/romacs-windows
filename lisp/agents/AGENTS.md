@@ -24,6 +24,7 @@ Agent sessions, chat and board, harness drivers and the MCP bridge.
   history, catalog and commands. The wire format is in `doc/agent-protocol.org`.
 - For a tool call, start at `romacs-mcp.el` for listening and admission,
   `romacs-mcp-protocol.el` for dispatch or `romacs-mcp-peer.el` for replies.
+  `romacs-agent-calls.el` records outcomes for retries after a restart.
 - Keep domain bridges outside the session layers. Register context lazily
   with `romacs-agent-register-context-provider` and text rows with `romacs-agent-rows-define`.
 
