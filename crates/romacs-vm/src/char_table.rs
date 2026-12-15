@@ -3,9 +3,11 @@
 use super::{HashMap, HashSet, Result, Value, Vm, data};
 use std::sync::Arc;
 mod access;
+mod case;
 mod flat;
 mod literal;
 pub(crate) use access::{append_run, uniprop_block};
+pub(crate) use case::StandardCaseTables;
 pub(crate) use flat::{FlatTables, TableReader};
 #[cfg(test)]
 mod flat_tests;

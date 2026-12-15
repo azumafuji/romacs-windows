@@ -274,8 +274,6 @@ pub struct Vm {
     // GC_CLASS(Root)
     charsets: charset::Registry,
     // GC_CLASS(Root)
-    standard_case_tables: [Value; 4],
-    // GC_CLASS(Root)
     json_empty_vector: Value,
     /// print.c's `print_number_index`: the last print-circle label assigned.
     // GC_CLASS(Free)
@@ -533,11 +531,8 @@ pub struct Vm {
     conses: table::Table<(Value, Value)>,
     // GC_CLASS(Barrier)
     objects: table::Table<data::Object>,
-    /// The serials of the four case tables made at startup
-    /// (`char_table::CharTable::edits`): those tables, written or not, and no
-    /// copy of them, read as the native startup tables.
-    // GC_CLASS(Free)
-    native_case_serials: [u64; 4],
+    // GC_CLASS(Root)
+    standard_cases: char_table::StandardCaseTables,
     /// The writes to this VM's char tables so far (`Vm::char_table_at_mut`):
     /// while it stands, no table a flat view or syntax summary read changed.
     // GC_CLASS(Free)

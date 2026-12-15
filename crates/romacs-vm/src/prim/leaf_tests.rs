@@ -32,7 +32,7 @@ fn entry_barrier_initializing_case_mapping_dirties_the_buffer() {
     text.case_tables = [Value::NIL; 4];
 
     vm.check_buffer_entry_store(true, |vm, index| {
-        let expected = vm.standard_case_tables;
+        let expected = *vm.standard_cases.roots();
         assert_ne!(expected[0], Value::NIL);
         assert_eq!(ok(Leaf::new(vm).current_case_mapping(true)), expected[0]);
         let data::Object::Buffer(text) = &vm.objects[index] else {
