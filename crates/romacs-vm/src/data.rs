@@ -394,24 +394,20 @@ impl Vm {
         let object = self.string_object(LispString::from_multibyte(bytes, chars, utf8));
         self.allocate_object(object)
     }
-    /// Charge BYTES of payload to the next collection (`collection_budget`).
-    pub(super) fn charge_payload(&mut self, bytes: usize) {
-        self.gc.payload_bytes = self.gc.payload_bytes.saturating_add(bytes);
-    }
     /// A new object: the lowest free entry of an open card of the table,
     /// else a new one (`table/open.rs`). Every object enters here.
     pub(super) fn allocate_object(&mut self, object: Object) -> Value {
         if let Object::String(s) | Object::RawString(s) = &object {
             let length = s.bytes.len();
             let profiled = size_of::<Object>() + s.storage_bytes(false);
-            self.charge_payload(length);
+            self.gc.charge_payload(length);
             self.allocation.allocated += profiled as u64;
             self.allocation.consed.strings += 1;
             self.allocation.consed.string_chars += length as u64;
             return Value::reference(self.objects.alloc_object(object) + 1, 0);
         }
         let (payload, profiled) = (payload_bytes(&object), profiled_bytes(&object));
-        self.charge_payload(payload);
+        self.gc.charge_payload(payload);
         self.allocation.allocated += profiled as u64;
         self.allocation.consed.count(&object);
         let index = self.objects.alloc_object(object);

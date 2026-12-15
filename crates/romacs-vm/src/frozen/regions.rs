@@ -361,7 +361,7 @@ impl Vm {
         self.allocation.allocated += profiled as u64;
         self.allocation.consed.conses += conses.len() as u64;
         self.conses.extend(conses);
-        self.charge_payload(payload);
+        self.gc.charge_payload(payload);
         self.objects.extend(objects);
         for PendingTable { index, test, entries } in tables {
             let table = self.table_from_entries(test, &entries);

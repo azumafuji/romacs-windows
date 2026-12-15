@@ -52,7 +52,6 @@ impl Vm {
             string_pool: Vec::new(),
             store_pool: store_val::StorePool::default(),
             anchor_ids: crate::text_access::AnchorIds::default(),
-            payload_settled: 0,
             images: crate::graphics::ImageCache::default(),
             lambda_lists: std::collections::HashMap::new(),
             pane_headers: crate::display::HeaderParts::default(),
