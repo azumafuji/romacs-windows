@@ -415,7 +415,8 @@ pub(super) fn exact(
 // fzf accumulates term scores in a signed 32-bit word. Only the
 // final rank clamps to 16 bits.
 fn consecutive_score(count: usize) -> i32 {
-    let count = crate::repr::low_word(count as u64).cast_signed();
+    let [a, b, c, d, ..] = count.to_le_bytes();
+    let count = i32::from_le_bytes([a, b, c, d]);
     (i32::from(SCORE_MATCH) + i32::from(BONUS_BOUNDARY_WHITE)) * count
 }
 
@@ -504,4 +505,12 @@ pub(super) fn equal(text: &[u32], pattern: &[u32]) -> Option<Found> {
         end,
         consecutive_score(pattern.len()) + first_bonus,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn consecutive_scores_use_the_signed_low_word() {
+        assert_eq!(super::consecutive_score(usize::MAX), -26);
+    }
 }

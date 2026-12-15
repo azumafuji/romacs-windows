@@ -1,6 +1,6 @@
 //! The fzf completion style's matching (lisp/completion/romacs-fzf.el), each over a
 //! whole candidate list in one call.  Candidates are copied into plain
-//! buffers first (`crate::fzf::Corpus`), so scoring may use other threads.
+//! buffers first (`romacs_core::fzf::Corpus`), so scoring may use other threads.
 //! QUERY is fzf's extended search syntax; CASE as `fzf_query` takes it;
 //! PARALLEL, an integer or nil, the candidate count from which scoring is
 //! split across threads.  A pass whose completion generation advances
@@ -8,7 +8,8 @@
 //! `romacs-completion-stale`.
 use super::{Fault, Leaf, Value};
 use super::orderless::elements;
-use crate::fzf::{Corpus, Generation, Scratch};
+use crate::completion_generation::watch_generation;
+use romacs_core::fzf::{self, Corpus, Mode, Scratch};
 
 // The CANDIDATES QUERY matches, best first: higher score, shorter, then
 // in their order.  Each is matched as the corresponding element of NAMES
@@ -17,7 +18,7 @@ defsubr! { name = "romacs--fzf-filter", gnu = "romacs:fzf", effect = Reads,
 fn romacs_fzf_filter(cx, candidates: Value, query: Value, case: Value, parallel: Value; optional names: Value) {
     let candidates = elements(cx, candidates)?;
     let names = names_for(cx, &candidates, names)?;
-    let order = ranked(cx, &names, query, case, parallel)?;
+    let order = ranked(cx, &names, query, case, parallel, &watch_generation())?;
     let kept: Vec<Value> = order.into_iter().map(|i| candidates[i]).collect();
     Ok(cx.list(&kept))
 }}
@@ -29,7 +30,7 @@ defsubr! { name = "romacs--fzf-sort", gnu = "romacs:fzf", effect = Reads,
 fn romacs_fzf_sort(cx, completions: Value, query: Value, case: Value, parallel: Value; optional names: Value) {
     let completions = elements(cx, completions)?;
     let names = names_for(cx, &completions, names)?;
-    let order = ranked(cx, &names, query, case, parallel)?;
+    let order = ranked(cx, &names, query, case, parallel, &watch_generation())?;
     let mut matched = vec![false; completions.len()];
     for &i in &order { matched[i] = true; }
     let rest = (0..completions.len()).filter(|&i| !matched[i]);
@@ -45,19 +46,20 @@ fn romacs_fzf_sort(cx, completions: Value, query: Value, case: Value, parallel: 
 // copies when COPY.
 defsubr! { name = "romacs--fzf-highlight", gnu = "romacs:fzf", effect = Reads,
 fn romacs_fzf_highlight(cx, strings: Value, query: Value, case: Value, face: Value; optional copy: Value, names: Value) {
-    let (query, mut fold) = cx.fzf_query(query, case)?;
+    let (query, mut fold) = cx.fzf_query(query, case, Mode::Fuzzy)?;
     let strings = elements(cx, strings)?;
     let names = names_for(cx, &strings, names)?;
     let mut scratch = Scratch::default();
+    let mut corpus = Corpus::default();
     let mut out = vec![];
     for (&string, &name) in strings.iter().zip(&names) {
         let string = if copy == Value::NIL { string } else {
             let chars = cx.string_view(string)?.chars;
             cx.string_slice(string, 0, chars)?
         };
-        let mut corpus = Corpus::default();
+        corpus.clear();
         cx.fzf_decode(&mut corpus, &mut fold, name)?;
-        if let Some((_, positions)) = crate::fzf::match_item(&mut scratch, &query, corpus.item(0), true) {
+        if let Some((_, positions)) = fzf::match_item(&mut scratch, &query, corpus.item(0), true) {
             let shown: Vec<u32> = cx.string_view(string)?.chars().collect();
             let mut positions = carried(&corpus.original, &shown, positions);
             positions.sort_unstable();
@@ -73,18 +75,19 @@ fn romacs_fzf_highlight(cx, strings: Value, query: Value, case: Value, face: Val
 }}
 
 /// The indexes of NAMES that QUERY matches, in rank order.
-fn ranked(cx: &mut Leaf<'_>, names: &[Value], query: Value, case: Value, parallel: Value)
-    -> std::result::Result<Vec<usize>, Fault> {
-    let generation = Generation::current();
+fn ranked(
+    cx: &mut Leaf<'_>, names: &[Value], query: Value, case: Value, parallel: Value,
+    stale: &(dyn Fn() -> bool + Sync),
+) -> std::result::Result<Vec<usize>, Fault> {
     let parallel = match parallel.integer_value() {
         Some(n) => Some(usize::try_from(n.max(1)).unwrap_or(usize::MAX)),
         None if parallel == Value::NIL => None,
         None => return Err(Fault::Wrong("integerp", parallel)),
     };
-    let (query, mut fold) = cx.fzf_query(query, case)?;
+    let (query, mut fold) = cx.fzf_query(query, case, Mode::Fuzzy)?;
     let mut corpus = Corpus::default();
     for &name in names { cx.fzf_decode(&mut corpus, &mut fold, name)?; }
-    crate::fzf::rank(&query, &corpus, parallel, &|| generation.stale())
+    fzf::rank(&query, &corpus, parallel, stale)
         .ok_or_else(|| Fault::Signal(cx.intern("romacs-completion-stale"), Value::NIL))
 }
 
@@ -120,4 +123,29 @@ fn runs(positions: &[usize]) -> Vec<(usize, usize)> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stale_pass_stops() {
+        let mut vm = crate::Vm::new();
+        let mut cx = Leaf::new(&mut vm);
+        let query = cx.string("co");
+        let names = [cx.string("core")];
+        let signal = cx.intern("romacs-completion-stale");
+        let stale = watch_generation();
+        assert!(!stale());
+        crate::advance_completion_generation();
+        let fresh = watch_generation();
+        assert!(stale() && !fresh());
+        for parallel in [Value::NIL, Value::expect_fixnum(1)] {
+            let old = ranked(&mut cx, &names, query, Value::NIL, parallel, &stale);
+            assert!(matches!(old, Err(Fault::Signal(symbol, Value::NIL)) if symbol == signal));
+            let new = ranked(&mut cx, &names, query, Value::NIL, parallel, &fresh);
+            assert!(matches!(new, Ok(order) if order == [0]));
+        }
+    }
 }
