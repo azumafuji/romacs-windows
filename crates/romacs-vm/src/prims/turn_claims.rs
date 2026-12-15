@@ -23,7 +23,12 @@ fn site_counts(cx: &mut crate::prim::Leaf<'_>, counts: Vec<(&'static str, u64)>)
 // charges them to the command ending).
 defsubr! { name = "romacs-turn-blocks", gnu = "romacs:turns", effect = Global,
 fn turn_blocks(cx; optional take: Value) {
-    let counts = if take == Value::NIL { cx.vm_mut().turn_blocks() } else { cx.vm_mut().take_turn_blocks() };
+    let vm = cx.vm_mut();
+    let counts = if take == Value::NIL {
+        vm.owner_turns.blocks()
+    } else {
+        vm.running_turn().into_iter().flat_map(|id| vm.owner_turns.take_blocks(id)).collect()
+    };
     site_counts(cx, counts)
 }}
 
@@ -32,7 +37,7 @@ fn turn_blocks(cx; optional take: Value) {
 // seconds from ready to resumed.
 defsubr! { name = "romacs-turn-buried", gnu = "romacs:turns", effect = Reads,
 fn turn_buried(cx) {
-    let (count, total, longest) = cx.vm_mut().turns_buried();
+    let (count, total, longest) = cx.vm_mut().owner_turns.buried;
     let count = Value::integer(i64::try_from(count).unwrap_or(i64::MAX)).map_err(crate::prim::Fault::Error)?;
     let total = cx.float(total.as_secs_f64());
     let longest = cx.float(longest.as_secs_f64());

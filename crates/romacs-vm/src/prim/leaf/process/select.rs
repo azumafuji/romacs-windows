@@ -101,7 +101,7 @@ impl Leaf<'_> {
         self.reap_children();
         // A peer will drain the same wake. Reading something else and
         // parking again would leave this turn asleep on an empty pipe.
-        if named.is_some_and(|fd| self.vm.held_by_parked_turn(fd))
+        if named.is_some_and(|fd| self.vm.owner_turns.reserves_channel(fd))
             && owners.iter().zip(ready).any(|(&(p, wake), &r)| p == wait_proc && matches!(wake, Wake::Read) && r != 0) {
             return Ok(wait_proc);
         }
@@ -161,7 +161,7 @@ impl Leaf<'_> {
         while let Some(proc) = named.take().or_else(|| self.next_process(&mut tail).map(|(_, p)| p)) {
             let Some(channel) = self.channel(proc) else { continue };
             for ((fd, events), wake) in channel.interests(just_this && proc == wait_proc, proc == send_proc) {
-                if Some(fd) != shared && self.vm.held_by_parked_turn(fd) { continue; }
+                if Some(fd) != shared && self.vm.owner_turns.reserves_channel(fd) { continue; }
                 if matches!(wake, Wake::Read) && proc != wait_proc && proc != send_proc && self.output_holder(proc, idle).is_some() {
                     continue;
                 }

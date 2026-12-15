@@ -1,16 +1,19 @@
 //! The turns a host parks at their waits (`park.rs`): each one's state taken
 //! out of the VM, kept by its id until the host resumes it.
-use std::os::fd::RawFd;
-use crate::{Value, Vm, binding_exchange::ParkedBindings, command_loop::{CommandVariables, Store, stream::CommandKeys}, known::Known, loader::LoadActive,
-    macro_record::MacroActive, mutator::{Mutator, MutatorRest}, quit::WaitRecord};
+use std::{collections::BTreeMap, os::fd::RawFd, time::Duration};
+use romacs_core::{ClaimKey, TurnId};
+use crate::{HashMap, Value, Vm, binding_exchange::ParkedBindings, command_loop::{CommandVariables, Store, stream::CommandKeys}, known::Known, loader::LoadActive,
+    macro_record::MacroActive, mutator::{Mutator, MutatorRest}, quit::WaitRecord, threaded::Suspended};
+
+type Blocks = BTreeMap<&'static str, u64>;
 
 #[derive(Default)]
 pub(super) struct Turns {
     /// Turns parked at a wait of their own, each resumed on its own when its
     /// wait ends (`park.rs`).
-    pub(super) waiting: std::collections::BTreeMap<romacs_core::TurnId, ParkedTurn>,
+    pub(super) waiting: BTreeMap<TurnId, ParkedTurn>,
     /// A minibuffer reader lending the evaluator to ready peers, never its input.
-    pub(super) input_owner: Option<romacs_core::TurnId>,
+    pub(super) input_owner: Option<TurnId>,
     pub(super) spare: Vec<MutatorRest>,
     /// The buffer the running command runs for.
     pub(super) owner: Option<Value>,
@@ -21,20 +24,20 @@ pub(super) struct Turns {
     pub(super) host_parks: bool,
     /// Waiting command turns C-g was typed in the buffers of
     /// (`Vm::take_turn_quits`).
-    pub(super) quits: Vec<romacs_core::TurnId>,
+    pub(super) quits: Vec<TurnId>,
     /// The terminal closed under the running turn, which stops at its wait.
     closed: bool,
     /// The user's selection the running resumed turn's replaced
     /// (`turn_selection.rs`).
     pub(super) swapped: Option<crate::turn_selection::Swapped>,
-    /// Waits a host turn blocked on in place, by site (`Vm::turn_blocks`).
-    blocks: std::collections::BTreeMap<&'static str, u64>,
+    /// Waits a host turn blocked on in place, by site (`Turns::blocks`).
+    blocks: Blocks,
     /// The same, by the turn that blocked, until it takes them
-    /// (`Vm::take_turn_blocks`) or ends.
-    by_turn: std::collections::BTreeMap<romacs_core::TurnId, std::collections::BTreeMap<&'static str, u64>>,
+    /// (`Turns::take_blocks`) or ends.
+    by_turn: BTreeMap<TurnId, Blocks>,
     /// Waiting turns resumed after a fallback block saw them ready: how many,
     /// and the total and longest time from ready to resumed.
-    buried: (u64, std::time::Duration, std::time::Duration),
+    pub(super) buried: (u64, Duration, Duration),
     /// The document questions turns' waits park on (prim/leaf/document.rs),
     /// given up with the VM.
     pub(super) documents: crate::document_host::Waits,
@@ -52,6 +55,86 @@ impl Turns {
 
     pub(super) fn none_parked(&self) -> bool {
         self.waiting.is_empty()
+    }
+
+    /// Every suspended engine, running turn first. Spare stacks have none.
+    pub(super) fn suspended<'a>(&'a self, active: &'a MutatorRest) -> impl Iterator<Item = &'a Suspended> {
+        active.suspended.iter().chain(self.all().flat_map(|turn| &turn.rest.suspended))
+    }
+
+    pub(super) fn suspended_mut<'a>(&'a mut self, active: &'a mut MutatorRest) -> impl Iterator<Item = &'a mut Suspended> {
+        active.suspended.iter_mut().chain(self.all_mut().flat_map(|turn| &mut turn.rest.suspended))
+    }
+
+    pub(super) fn visit_roots(&mut self, visit: &mut impl FnMut(&mut Value)) {
+        if let Some(owner) = &mut self.owner { visit(owner); }
+        for turn in self.all_mut() { turn.visit_roots(visit); }
+    }
+
+    pub(super) fn has_current_buffer(&self, buffer: Value) -> bool {
+        self.all().any(|turn| turn.current == buffer)
+    }
+
+    /// A resumed peer cannot take the next key, even via a direct read-event.
+    pub(super) fn check_input_owner(&self) -> crate::Result<()> {
+        if self.input_owner.is_some() { return Err("Another command owns the minibuffer".into()); }
+        Ok(())
+    }
+
+    /// Whether a parked turn reserves FD (`ProcessPoll::reserved`), so its
+    /// output wakes the named waiters instead of going to an idle poll.
+    pub(super) fn reserves_channel(&self, fd: RawFd) -> bool {
+        self.all().any(|turn| turn.process_poll().and_then(ProcessPoll::reserved) == Some(fd))
+    }
+
+    /// A host turn blocked in place at SITE instead of parking.
+    pub(super) fn count_block(&mut self, turn: Option<TurnId>, site: &'static str) {
+        if !self.host_parks { return; }
+        *self.blocks.entry(site).or_default() += 1;
+        if let Some(id) = turn {
+            *self.by_turn.entry(id).or_default().entry(site).or_default() += 1;
+        }
+    }
+
+    /// The fallback blocks so far, by site.
+    pub(super) fn blocks(&self) -> Vec<(&'static str, u64)> {
+        self.blocks.iter().map(|(&site, &n)| (site, n)).collect()
+    }
+
+    /// A turn takes its own counts once. Discard any left at its end.
+    pub(super) fn take_blocks(&mut self, id: TurnId) -> Blocks {
+        self.by_turn.remove(&id).unwrap_or_default()
+    }
+
+    /// What a fallback block also watches, to see waiting turns become ready
+    /// beneath it: the descriptors and the nearest deadline of each not yet
+    /// seen ready. A claim's wait ends only between turns.
+    pub(super) fn watch_buried(&self, reader: bool) -> (Vec<(RawFd, i16)>, Option<std::time::Instant>) {
+        let unseen = self.all().filter(|turn| reader || turn.ready_at.is_none())
+            .filter_map(|turn| turn.wait.as_ref().filter(|wait| wait.claim.is_none()));
+        unseen.fold((Vec::new(), None), |(mut fds, deadline), wait| {
+            fds.extend_from_slice(&wait.fds);
+            (fds, deadline.into_iter().chain(wait.deadline).min())
+        })
+    }
+
+    /// Stamp each waiting turn whose wait is ready now, unseen so far.
+    pub(super) fn see_buried_ready(&mut self) {
+        let now = crate::host::monotonic();
+        for turn in self.all_mut().filter(|turn| turn.ready_at.is_none()) {
+            let Some(wait) = turn.wait.as_ref().filter(|wait| wait.claim.is_none()) else { continue };
+            turn.ready_at = wait.ready_at(now);
+        }
+    }
+
+    /// TURN resumes: the time a fallback block kept it buried, if one saw it ready.
+    pub(super) fn record_buried(&mut self, turn: &ParkedTurn) {
+        let Some(ready) = turn.ready_at else { return };
+        let buried = crate::host::monotonic().saturating_duration_since(ready);
+        let (count, total, longest) = &mut self.buried;
+        *count += 1;
+        *total += buried;
+        *longest = (*longest).max(buried);
     }
 }
 
@@ -82,7 +165,7 @@ impl WaitRecord {
     /// Resume the same command read immediately after its ready peers.
     pub(crate) fn prompt() -> Self {
         Self { site: WaitSite::Prompt,
-            ..Self::child(Vec::new(), Some(std::time::Duration::ZERO), crate::quit::Quit::Never, false) }
+            ..Self::child(Vec::new(), Some(Duration::ZERO), crate::quit::Quit::Never, false) }
     }
 
     /// Index only the peer copy. The host and the continuation keep
@@ -126,7 +209,7 @@ pub(super) struct ParkedTurn {
     /// A blocked drain or callback owes a status notification on resume.
     pub(super) deferred_status: bool,
     /// When a fallback block saw its wait ready, which it then stayed buried
-    /// under until resumed (`Vm::watch_buried`).
+    /// under until resumed (`Turns::watch_buried`).
     ready_at: Option<std::time::Instant>,
     /// A turn parked at a wait (`park.rs`): the quit signal's busy state it
     /// ran in, which the host's own replaces until it resumes.
@@ -200,7 +283,7 @@ impl Vm {
 
     /// PARKED's state back in the VM, the pair it replaces among the spares
     /// (`take_turn`).
-    pub(super) fn put_turn(&mut self, id: romacs_core::TurnId, mut parked: ParkedTurn) {
+    pub(super) fn put_turn(&mut self, id: TurnId, mut parked: ParkedTurn) {
         if parked.deferred_status { self.subprocesses.tick += 1; }
         let (_, rest) = self.install_turn_stack(parked.mutator, parked.rest);
         self.owner_turns.spare.push(rest);
@@ -214,15 +297,6 @@ impl Vm {
         assert!(self.restore_bindings(parked.bindings).is_ok(), "parked pair and bindings belong together");
         let restored = self.restore_turn_command_variables(parked.command_variables);
         debug_assert!(restored.is_ok(), "unwatched command cells accept the saved values");
-    }
-
-    pub(super) fn visit_turn_roots(&mut self, visit: &mut impl FnMut(&mut Value)) {
-        if let Some(owner) = &mut self.owner_turns.owner { visit(owner); }
-        for turn in self.owner_turns.all_mut() { turn.visit_roots(visit); }
-    }
-
-    pub(crate) fn buffer_current_in_parked_turn(&self, buffer: Value) -> bool {
-        self.owner_turns.all().any(|turn| turn.current == buffer)
     }
 
     pub(crate) fn previous_command(&self) -> Option<&CommandKeys> {
@@ -246,17 +320,12 @@ impl Vm {
         if self.owner_turns.publish_busy { self.mutator.quit.command_owner(None, 0); }
     }
 
-    /// The command turn waiting at a park (`park.rs`) whose buffer BUFFER is.
-    pub(crate) fn waiting_turn_of(&self, buffer: Value) -> Option<romacs_core::TurnId> {
-        self.owner_turns.waiting.iter().find(|(_, turn)| turn.owner == Some(buffer)).map(|(&id, _)| id)
-    }
-
     /// The same target for a queued quit and one arriving during a resume.
-    pub(super) fn waiting_quit_target(&mut self, buffer: Value) -> Option<romacs_core::TurnId> {
+    pub(super) fn waiting_quit_target(&mut self, buffer: Value) -> Option<TurnId> {
         buffer.index(0).ok().and_then(|index| index.checked_sub(1))
             .and_then(|index| self.claim_holder(index))
             .filter(|holder| self.owner_turns.waiting.contains_key(holder))
-            .or_else(|| self.waiting_turn_of(buffer))
+            .or_else(|| self.owner_turns.waiting.iter().find_map(|(&id, turn)| (turn.owner == Some(buffer)).then_some(id)))
     }
 
     /// C-g in BUFFER, a waiting command turn's (LAST its key): the host
@@ -299,77 +368,29 @@ impl Vm {
         if std::mem::take(&mut self.owner_turns.closed) { self.mutator.quit.clear_turn_exit(); }
     }
 
-    /// A host turn blocks on a wait at SITE in place, where it could not
-    /// park: a fallback block, which no other turn runs beside.
-    pub(crate) fn count_turn_block(&mut self, site: &'static str) {
-        if !self.owner_turns.host_parks { return; }
-        *self.owner_turns.blocks.entry(site).or_default() += 1;
-        if let Some(turn) = self.running_turn() {
-            *self.owner_turns.by_turn.entry(turn).or_default().entry(site).or_default() += 1;
-        }
-    }
-
-    /// The running turn's fallback blocks since it last took them, by site.
-    pub(crate) fn take_turn_blocks(&mut self) -> Vec<(&'static str, u64)> {
-        let Some(turn) = self.running_turn() else { return Vec::new() };
-        self.owner_turns.by_turn.remove(&turn).map(|sites| sites.into_iter().collect()).unwrap_or_default()
-    }
-
-    /// Turn ID ended: its blocks no one took go.
-    pub(crate) fn end_turn_blocks(&mut self, id: romacs_core::TurnId) {
-        self.owner_turns.by_turn.remove(&id);
-    }
-
     /// The turns parked now, each with the live buffer whose claim it waits
-    /// for, if that is its wait.
+    /// for, if that is its wait. The first live buffer in list order wins.
     pub(crate) fn turn_waits(&self) -> Vec<(u64, Option<Value>)> {
-        let buffers: Vec<Value> = self.buffer_order().into_iter()
-            .filter(|&buffer| self.buffer_state(buffer).is_ok_and(|state| state.live)).collect();
+        let mut buffers = HashMap::default();
+        if self.owner_turns.all().any(|turn| matches!(turn.wait_claim(), Some(ClaimKey::Buffer(_)))) {
+            for buffer in self.buffer_order.iter() {
+                if let Some(state) = self.buffer_state_if(buffer) && state.live && state.display_id != 0 {
+                    buffers.entry(state.display_id).or_insert(buffer);
+                }
+            }
+        }
         self.owner_turns.waiting.iter().map(|(id, turn)| {
-            let buffer = turn.wait_claim().and_then(|key| {
-                let romacs_core::ClaimKey::Buffer(wanted) = key else { return None };
-                buffers.iter().copied().find(|&buffer| self.busy_buffer_id(buffer) == Some(wanted.0))
-            });
+            let buffer = match turn.wait_claim() {
+                Some(ClaimKey::Buffer(wanted)) => buffers.get(&wanted.0).copied(),
+                _ => None,
+            };
             (id.0, buffer)
         }).collect()
     }
 
-    /// The fallback blocks so far, by site.
-    pub(crate) fn turn_blocks(&self) -> Vec<(&'static str, u64)> {
-        self.owner_turns.blocks.iter().map(|(&site, &n)| (site, n)).collect()
-    }
-
-    /// What a fallback block also watches, to see waiting turns become ready
-    /// beneath it: the descriptors and the nearest deadline of each not yet
-    /// seen ready. A claim's wait ends only between turns.
-    pub(crate) fn watch_buried(&self) -> (Vec<(std::os::fd::RawFd, i16)>, Option<std::time::Instant>) {
-        let reader = self.reads.first_prompt_key();
-        let unseen = self.owner_turns.all().filter(|turn| reader || turn.ready_at.is_none())
-            .filter_map(|turn| turn.wait.as_ref().filter(|wait| wait.claim.is_none()));
-        unseen.fold((Vec::new(), None), |(mut fds, deadline), wait| {
-            fds.extend_from_slice(&wait.fds);
-            (fds, deadline.into_iter().chain(wait.deadline).min())
-        })
-    }
-
-    /// Stamp each waiting turn whose wait is ready now, unseen so far.
-    pub(crate) fn see_buried_ready(&mut self) {
-        let now = crate::host::monotonic();
-        for turn in self.owner_turns.all_mut().filter(|turn| turn.ready_at.is_none()) {
-            let Some(wait) = turn.wait.as_ref().filter(|wait| wait.claim.is_none()) else { continue };
-            turn.ready_at = wait.ready_at(now);
-        }
-    }
-
     /// The prompt briefly out of the VM while a ready peer runs.
-    pub fn parked_prompt(&self) -> Option<romacs_core::TurnId> {
+    pub fn parked_prompt(&self) -> Option<TurnId> {
         self.owner_turns.input_owner
-    }
-
-    /// A resumed peer cannot take the next key, even via a direct read-event.
-    pub(crate) fn check_input_owner(&self) -> crate::Result<()> {
-        if self.parked_prompt().is_some() { return Err("Another command owns the minibuffer".into()); }
-        Ok(())
     }
 
     /// Readiness is level-triggered. Another reader may already have drained
@@ -378,28 +399,6 @@ impl Vm {
         self.claims_handed_pending() || self.owner_turns.all().any(|turn| {
             turn.ready_at.is_some() && turn.wait.as_ref().is_some_and(|wait| wait.ready_at(crate::host::monotonic()).is_some())
         })
-    }
-
-    /// TURN resumes: the time a fallback block kept it buried, if one saw it ready.
-    pub(super) fn record_buried(&mut self, turn: &ParkedTurn) {
-        let Some(ready) = turn.ready_at else { return };
-        let buried = crate::host::monotonic().saturating_duration_since(ready);
-        let (count, total, longest) = &mut self.owner_turns.buried;
-        *count += 1;
-        *total += buried;
-        *longest = (*longest).max(buried);
-    }
-
-    /// Whether a parked turn reserves FD (`ProcessPoll::reserved`), so its
-    /// output wakes the named waiters instead of going to an idle poll.
-    pub(crate) fn held_by_parked_turn(&self, fd: std::os::fd::RawFd) -> bool {
-        self.owner_turns.all().any(|turn| turn.process_poll().and_then(ProcessPoll::reserved) == Some(fd))
-    }
-
-    /// Waiting turns kept buried by a fallback block: how many, and the
-    /// total and longest time from ready to resumed.
-    pub(crate) fn turns_buried(&self) -> (u64, std::time::Duration, std::time::Duration) {
-        self.owner_turns.buried
     }
 }
 
@@ -438,7 +437,7 @@ impl ParkedTurn {
     }
 
     /// The buffer whose claim it waits for, if it parked on one.
-    pub(super) fn wait_claim(&self) -> Option<romacs_core::ClaimKey> {
+    pub(super) fn wait_claim(&self) -> Option<ClaimKey> {
         self.wait.as_ref().and_then(|wait| wait.claim)
     }
 
@@ -468,6 +467,30 @@ impl ParkedTurn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waits_report_the_first_live_buffer_with_the_claimed_id() {
+        use romacs_core::{BufferId, Step};
+
+        let mut vm = Vm::new();
+        for id in [7, 3, 6, 4] {
+            let step = vm.run_turn(TurnId(id), "(accept-process-output nil 5)").unwrap();
+            assert!(matches!(step, Step::Waiting(_)));
+        }
+        let [first, second, _unassigned] = ["first", "second", "unassigned"].map(|name| vm.create_named_buffer(name, false).unwrap());
+        let id = vm.assign_busy_buffer_id(first).unwrap();
+        vm.buffer_state_mut(second).unwrap().display_id = id;
+        let wanted = ClaimKey::Buffer(BufferId(id));
+        for (turn, claim) in [(7, wanted), (3, ClaimKey::Buffer(BufferId(0))), (6, ClaimKey::Feature(42)), (4, wanted)] {
+            vm.owner_turns.waiting.get_mut(&TurnId(turn)).unwrap().wait = Some(WaitRecord::claim(claim));
+        }
+        let waits = |buffer| [(3, None), (4, buffer), (6, None), (7, buffer)];
+        assert_eq!(vm.turn_waits(), waits(Some(first)));
+        vm.buffer_state_mut(first).unwrap().live = false;
+        assert_eq!(vm.turn_waits(), waits(Some(second)));
+        vm.buffer_state_mut(second).unwrap().live = false;
+        assert_eq!(vm.turn_waits(), waits(None));
+    }
 
     #[test]
     fn an_assigned_owner_id_leaves_the_buffer_clean() {

@@ -228,7 +228,7 @@ impl Vm {
             other => other,
         };
         let call_deadline = turn.call_deadline.take();
-        self.record_buried(&turn);
+        self.owner_turns.record_buried(&turn);
         let own = turn.selection;
         let presses = turn.quit_presses;
         // The one quit signal goes back to the turn, in place before its state is.
@@ -329,7 +329,7 @@ impl Vm {
         if busy != outer { self.restore_busy_state(outer); }
         let Some(parked) = &self.mutator_rest.parked_engine else {
             self.swap_out_selection();
-            self.end_turn_blocks(id);
+            self.owner_turns.take_blocks(id);
             self.claims_end(id);
             return Ok(None);
         };

@@ -162,10 +162,11 @@ impl Vm {
         let active = !self.mutator.stack.at_rest() || !self.owner_turns.none_parked();
         code.extend((0..self.request_code.live.len()).filter(|&id| self.request_code.live[id] && (active || self.request_code.permanent[id])));
         self.source_code_roots(code);
+        // Enumerate suspended engines independently of the marker's iterator.
         for engine in self.mutator_rest.suspended.iter_mut().chain(self.owner_turns.all_mut().flat_map(|turn| &mut turn.rest.suspended)) {
             engine.visit_values(&mut |v| values.push(*v));
         }
-        self.visit_turn_roots(&mut |v| values.push(*v));
+        self.owner_turns.visit_roots(&mut |v| values.push(*v));
         pending
     }
 
