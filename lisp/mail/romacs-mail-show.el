@@ -3,9 +3,9 @@
 
 ;;; Commentary:
 ;; Thread view for `romacs-mail': messages oldest first, collapsed except
-;; unread ones and the last, full-width theme-derived header strips, sender
-;; initial chips, tag chips, clickable attachments via `part', cached GNU
-;; mm-decode/EPG decryption/verification, and live `changed' refreshes.
+;; unread ones and the last, full-width header strips, tag chips, clickable
+;; attachments via `part', and live `changed' refreshes.  The shared message
+;; library owns decoded bodies and quoted text.
 ;; Long quotes fold to one line.  The same mode shows one message opened
 ;; from a thread tree (romacs-mail-tree.el); `romacs-mail-show' opens
 ;; a thread the way `romacs-mail-thread-view' says.
@@ -18,21 +18,15 @@
 (require 'romacs-key-hint)
 (require 'romacs-mail)
 (require 'romacs-mail-commands)
+(require 'romacs-mail-find)
 (require 'romacs-mail-html)
+(require 'romacs-mail-message)
 
-(declare-function mm-dissect-buffer "mm-decode" (&optional no-strict-mime loose-mime from))
-(declare-function mm-destroy-parts "mm-decode" (handles))
-(declare-function mm-get-part "mm-decode" (handle &optional no-cache))
-(declare-function shr-render-region "shr" (begin end &optional buffer))
 (declare-function romacs-mail-compose "romacs-mail-send" (&optional to subject other-headers continue switch-function yank-action send-actions return-action))
 (declare-function romacs-mail-reply "romacs-mail-send" (message &optional all))
 (declare-function romacs-mail-forward "romacs-mail-send" (message))
 (declare-function romacs-mail-search "romacs-mail-search" (query))
-(declare-function romacs-mail-find-mark-row "romacs-mail-find" (&rest _))
 (declare-function romacs-mail-tree "romacs-mail-tree" (thread-id &optional query))
-
-(defvar mm-verify-option) (defvar mm-decrypt-option)
-(defvar shr-width) (defvar shr-max-width) (defvar shr-use-fonts) (defvar shr-inhibit-images)
 
 (defvar-local romacs-mail-show--thread-id nil
   "Integer thread id displayed in this buffer.")
@@ -44,24 +38,8 @@
   "The tree buffer this message buffer was opened from, or nil.")
 (defvar-local romacs-mail-show--tree-ops nil
   "Plist of callbacks from `romacs-mail-show--tree': :step :last-p :target :read.")
-(defvar-local romacs-mail-show--open-folds nil
-  "Hash table of (MESSAGE-ID . QUOTE-INDEX) keys for quotes shown unfolded.")
-(defcustom romacs-mail-show-fold-depth 3
-  "Minimum quote nesting depth that auto-folds when long.
-Contiguous runs at this depth or deeper longer than
-`romacs-mail-show-fold-lines' fold; shallower quotes stay inline for
-reply context.  Nil disables automatic quote folding."
-  :type '(choice (const :tag "Never auto-fold" nil) natnum)
-  :group 'romacs-mail)
-
-(defcustom romacs-mail-show-fold-lines 4
-  "Contiguous deep quoted blocks longer than this many lines fold to one line."
-  :type 'natnum
-  :group 'romacs-mail)
 (defvar-local romacs-mail-show--expanded nil
   "Hash table mapping message id to non-nil when expanded.")
-(defvar-local romacs-mail-show--body-cache nil
-  "Hash table caching decoded body plists (:text :html :sig-status :sig-info).")
 (defvar-local romacs-mail-show--generation 0
   "Monotonic generation guarding async `show' replies for this buffer.")
 (defvar-local romacs-mail-show--visit nil
@@ -79,153 +57,21 @@ reply context.  Nil disables automatic quote folding."
   "Return tree callback KEY when `romacs-mail-show--tree' is live."
   (and (buffer-live-p romacs-mail-show--tree) (plist-get romacs-mail-show--tree-ops key)))
 
-;;; Pure helpers and crypto decoding
-
-(defun romacs-mail-show--msg-tags (msg)
-  "Return the list of tag strings on message hash table MSG."
-  (let ((tags (gethash "tags" msg)))
-    (and (vectorp tags) (append tags nil))))
+;;; Message expansion
 
 (defun romacs-mail-show--initial-expanded (messages)
   "Return a hash table of initially expanded message ids for MESSAGES.
 Unread messages and the last message start expanded; others start collapsed."
-  (let ((table (make-hash-table :test #'eql))
-        (last-idx (1- (length messages)))
-        (idx 0))
-    (dolist (msg messages table)
-      (let ((id (gethash "id" msg))
-            (unread-p (member "unread" (romacs-mail-show--msg-tags msg))))
-        (when (or unread-p (= idx last-idx))
-          (puthash id t table)))
-      (setq idx (1+ idx)))))
+  (let ((table (make-hash-table :test #'eql)))
+    (cl-loop for (msg . rest) on messages
+             when (or (null rest) (member "unread" (romacs-mail-message-tags msg)))
+             do (puthash (gethash "id" msg) t table))
+    table))
 
 (defun romacs-mail-show--any-unread-p (messages)
   "Return non-nil when any message in MESSAGES carries the `unread' tag."
-  (cl-some (lambda (msg) (member "unread" (romacs-mail-show--msg-tags msg)))
+  (cl-some (lambda (msg) (member "unread" (romacs-mail-message-tags msg)))
            messages))
-
-(defun romacs-mail-show--html-to-text (html)
-  "Render HTML string to plain text using `shr', falling back to tag stripping."
-  (with-temp-buffer
-    (insert html)
-    (if (and (fboundp 'libxml-parse-html-region) (require 'shr nil t))
-        (let ((shr-width 78) (shr-max-width 78) (shr-use-fonts nil) (shr-inhibit-images t))
-          (shr-render-region (point-min) (point-max)))
-      (goto-char (point-min))
-      (while (re-search-forward "<[^>]+>" nil t) (replace-match "" t t)))
-    (string-trim (buffer-string))))
-
-(defun romacs-mail-show--find-part-by-prefix (handle prefix)
-  "Find the first MIME leaf handle in HANDLE whose media type starts with PREFIX."
-  (cond
-   ((null handle) nil)
-   ((stringp (car handle))
-    (cl-some (lambda (sub) (romacs-mail-show--find-part-by-prefix sub prefix))
-             (cdr handle)))
-   ((bufferp (car handle))
-    (let ((type (car-safe (nth 1 handle))))
-      (and (stringp type) (string-prefix-p prefix type t) handle)))
-   ((listp handle)
-    (cl-some (lambda (sub) (romacs-mail-show--find-part-by-prefix sub prefix))
-             handle))))
-
-(defun romacs-mail-show--decode-part (part)
-  "Return decoded UTF-8 text of MIME leaf handle PART, or nil."
-  (when-let* ((raw (and part (mm-get-part part))) ((stringp raw)))
-    (if (multibyte-string-p raw) raw (decode-coding-string raw 'utf-8))))
-
-(defun romacs-mail-show--extract-parts (handles)
-  "Extract (:text TEXT :html HTML) from MIME HANDLES."
-  (let* ((plain (romacs-mail-show--decode-part (romacs-mail-show--find-part-by-prefix handles "text/plain")))
-         (html (romacs-mail-show--decode-part (romacs-mail-show--find-part-by-prefix handles "text/html"))))
-    (list :text (or plain (and html (romacs-mail-show--html-to-text html))) :html html)))
-
-(defun romacs-mail-show--classify-sig (sec-error info)
-  "Classify EPG verification SEC-ERROR and INFO as `good', `bad' or `unknown'."
-  (cond
-   (sec-error 'bad)
-   ((not (stringp info)) 'unknown)
-   ((string-match-p "\\b\\(Bad\\|Failed\\|Corrupted\\|Expired\\|Revoked\\)\\b" info) 'bad)
-   ((string-match-p "\\b\\(Good\\|OK\\)\\b" info) 'good)
-   (t 'unknown)))
-
-(defun romacs-mail-show--verify-status (handles)
-  "Inspect MIME HANDLES for EPG verification status: (STATUS . INFO)."
-  (cond
-   ((null handles) (cons 'unknown nil))
-   ((stringp (car handles))
-    (let* ((ctl (car handles))
-           (sec-err (get-text-property 0 'sec-error ctl))
-           (info (get-text-property 0 'gnus-info ctl))
-           (own (romacs-mail-show--classify-sig sec-err info)))
-      (if (not (eq own 'unknown))
-          (cons own info)
-        (or (cl-some (lambda (sub)
-                       (let ((res (romacs-mail-show--verify-status sub)))
-                         (and (not (eq (car res) 'unknown)) res)))
-                     (cdr handles))
-            (cons 'unknown info)))))
-   ((listp handles)
-    (or (cl-some (lambda (sub)
-                   (let ((res (romacs-mail-show--verify-status sub)))
-                     (and (not (eq (car res) 'unknown)) res)))
-                 handles)
-        (cons 'unknown nil)))
-   (t (cons 'unknown nil))))
-
-(defun romacs-mail-show--decode-crypto (path)
-  "Decode an encrypted or signed RFC 5322 message at PATH via mm-decode/EPG.
-Normalizes CRLF to LF and returns (:text :html :sig-status :sig-info)."
-  (when (and (stringp path) (not (string-empty-p path)) (file-regular-p path) (file-readable-p path))
-    (require 'mm-decode)
-    (condition-case nil
-        (with-temp-buffer
-          (let ((coding-system-for-read 'no-conversion) (mm-verify-option 'always)
-                (mm-decrypt-option 'always) (handles nil))
-            (insert-file-contents path)
-            (goto-char (point-min))
-            (while (search-forward "\r\n" nil t) (replace-match "\n" t t))
-            (unwind-protect
-                (progn
-                  (setq handles (mm-dissect-buffer t))
-                  (let ((sig (romacs-mail-show--verify-status handles))
-                        (parts (romacs-mail-show--extract-parts handles)))
-                    (list :text (plist-get parts :text) :html (plist-get parts :html)
-                          :sig-status (car sig) :sig-info (cdr sig))))
-              (when handles (mm-destroy-parts handles)))))
-      (error nil))))
-
-(defun romacs-mail-show--compute-body-data (msg)
-  "Compute (:text :html :sig-status :sig-info) for message hash table MSG."
-  (let* ((body (gethash "body" msg))
-         (body-file (gethash "body_file" msg))
-         (path (gethash "path" msg))
-         (crypto-p (or (eq (gethash "encrypted" msg) t) (eq (gethash "signed" msg) t)))
-         (crypto (and crypto-p (romacs-mail-show--decode-crypto path)))
-         (text (or (plist-get crypto :text)
-                   (and (stringp body) body)
-                   (and (stringp body-file) (file-readable-p body-file)
-                        (with-temp-buffer (insert-file-contents body-file) (buffer-string)))
-                   "")))
-    (list :text text :html (plist-get crypto :html)
-          :sig-status (or (plist-get crypto :sig-status) 'unknown)
-          :sig-info (plist-get crypto :sig-info))))
-
-(defun romacs-mail-show--message-data (msg &optional decode-if-needed)
-  "Return cached body plist for MSG, decoding once when DECODE-IF-NEEDED."
-  (let ((id (gethash "id" msg)))
-    (or (and romacs-mail-show--body-cache (gethash id romacs-mail-show--body-cache))
-        (when decode-if-needed
-          (let ((data (romacs-mail-show--compute-body-data msg)))
-            (when romacs-mail-show--body-cache
-              (puthash id data romacs-mail-show--body-cache))
-            data)))))
-
-(defun romacs-mail-show-resolve-body (msg)
-  "Return decoded plain-text body for message hash table MSG, using cache if live."
-  (plist-get (or (romacs-mail-show--message-data msg t)
-                 (romacs-mail-show--compute-body-data msg))
-             :text))
 
 ;;; Rendering
 
@@ -242,10 +88,7 @@ Normalizes CRLF to LF and returns (:text :html :sig-status :sig-info)."
       ""
     (let* ((face (romacs-mail-show--sig-face sig-status))
            (icon (romacs-mail-icon (if (eq sig-status 'bad) 'error 'mail-signed) face))
-           (label (pcase sig-status
-                    ('good "signed")
-                    ('bad "bad sig")
-                    (_ "signed")))
+           (label (if (eq sig-status 'bad) "bad sig" "signed"))
            (tip (or (and (stringp sig-info) (not (string-empty-p sig-info)) sig-info)
                     (format "PGP signature: %s" (or sig-status 'unknown)))))
       (propertize (concat "  " (if (string-empty-p icon) "" (concat icon " "))
@@ -268,14 +111,10 @@ a bad-signature warning gets priority."
 
 (defun romacs-mail-show--attach-badge (att-count)
   "Return compact attachment badge for ATT-COUNT (omitting count when 1)."
-  (cond
-   ((<= att-count 0) "")
-   ((= att-count 1)
-    (concat "  " (romacs-mail-icon 'mail-attach 'romacs-mail-attach-mark)))
-   (t
-    (concat "  "
-            (romacs-mail-icon 'mail-attach 'romacs-mail-attach-mark)
-            (propertize (format " %d" att-count) 'face 'romacs-mail-count)))))
+  (if (<= att-count 0) ""
+    (concat "  " (romacs-mail-icon 'mail-attach 'romacs-mail-attach-mark)
+            (when (> att-count 1)
+              (propertize (format " %d" att-count) 'face 'romacs-mail-count)))))
 
 (defun romacs-mail-show--window-width ()
   "Return target column width for fitting message header strips."
@@ -302,7 +141,7 @@ and tag chips when collapsed."
                             (romacs-mail-full-date (gethash "date" msg)))
                            ((< max-w 44) (romacs-mail-compact-date (gethash "date" msg)))
                            (t (romacs-mail-relative-date (gethash "date" msg)))))
-               (tags (romacs-mail-show--msg-tags msg))
+               (tags (romacs-mail-message-tags msg))
                (atts (gethash "attachments" msg))
                (att-count (if (vectorp atts) (length atts) 0))
                (prefix (concat " " (romacs-mail-glyph (if expanded 'open 'closed) 'romacs-mail-count) " "))
@@ -345,7 +184,7 @@ and tag chips when collapsed."
 
 (defun romacs-mail-show--insert-tags (msg)
   "Insert a line of MSG's tags as chips, when it has any."
-  (when-let* ((tags (romacs-mail-show--msg-tags msg)))
+  (when-let* ((tags (romacs-mail-message-tags msg)))
     (insert "  " (propertize "Tags: " 'face 'romacs-mail-header-label)
             (romacs-mail-format-tags tags) "\n")))
 
@@ -372,45 +211,6 @@ and tag chips when collapsed."
                                (list 'romacs-mail-attachment
                                      (list :message msg-id :part part :name name)
                                      'mouse-face 'highlight)))))))
-
-(defun romacs-mail-show--body-blocks (text)
-  "Split TEXT into text, shallow quote, and foldable deep-quote blocks."
-  (romacs-mail-body-blocks text romacs-mail-show-fold-depth))
-
-(defun romacs-mail-show--fold-line (key count open)
-  "Return the line leading a fold KEY of COUNT deep quoted lines, OPEN or not."
-  (propertize (concat (romacs-mail-glyph (if open 'open 'closed) 'romacs-mail-quote-rail-3)
-                      (propertize (format " %d quoted lines" count) 'face 'romacs-mail-quoted-3)
-                      "\n")
-              'romacs-mail-fold key
-              'romacs-mail-fold-line t
-              'mouse-face 'highlight
-              'help-echo (romacs-key-hint
-                          (if open "\\[romacs-mail-show-open-or-toggle]: fold the quote"
-                            "\\[romacs-mail-show-open-or-toggle]: show the quote"))))
-
-(defun romacs-mail-show--insert-body (text &optional msg-id)
-  "Insert message body TEXT of MSG-ID with depth-coded quotes and muted signature."
-  (let ((index 0) (in-sig nil))
-    (dolist (block (romacs-mail-show--body-blocks text))
-      (pcase block
-        (`(text . ,line)
-         (when (member line '("-- " "--")) (setq in-sig t))
-         (insert (cond (in-sig (propertize line 'face 'romacs-mail-context))
-                       ((romacs-mail-attribution-p line) (propertize line 'face 'romacs-mail-muted))
-                       (t line))
-                 "\n"))
-        (`(quote . ,lines)
-         (dolist (line lines) (insert (romacs-mail-propertize-quote line))))
-        (`(deep-quote . ,lines)
-         (let ((key (cons msg-id index)))
-           (setq index (1+ index))
-           (if (<= (length lines) romacs-mail-show-fold-lines)
-               (dolist (line lines) (insert (romacs-mail-propertize-quote line)))
-             (let ((open (and romacs-mail-show--open-folds (gethash key romacs-mail-show--open-folds))))
-               (insert (romacs-mail-show--fold-line key (length lines) open))
-               (when open
-                 (dolist (line lines) (insert (romacs-mail-propertize-quote line key))))))))))))
 
 (defun romacs-mail-show--insert-message (msg max-w)
   "Insert MSG into the thread buffer according to its expanded state."
@@ -466,20 +266,12 @@ and tag chips when collapsed."
          (subject (if (<= (+ whole 3 24) avail)
                       subject
                     (romacs-mail-truncate-width subject (max 8 (floor (* 0.6 avail) 1.1)))))
-         (subj-str (concat prefix (romacs-mail-show--subject-heading subject)))
+         (subj-str (concat prefix (romacs-mail-message-subject-heading subject)))
          (room (- avail (ceiling (* 1.1 (string-width subject))) 3))
          (hints (if (> room 6)
                     (romacs-key-hints romacs-mail-show--header-hints 'romacs-mail-muted room)
                   "")))
     (if (string-empty-p hints) subj-str (concat subj-str "   " hints))))
-
-(defun romacs-mail-show--subject-heading (subject)
-  "SUBJECT for a header line: its text plain, a `Re:' or `Fwd:' before it muted."
-  (let ((case-fold-search t))
-    (if (string-match "\\`\\(?:\\(?:re\\|fwd?\\|aw\\)\\(?:\\[[0-9]+\\]\\)?:\\s-*\\)+" subject)
-        (concat (propertize (substring subject 0 (match-end 0)) 'face 'romacs-mail-muted)
-                (propertize (substring subject (match-end 0)) 'face 'romacs-mail-header-subject))
-      (propertize subject 'face 'romacs-mail-header-subject))))
 
 (defvar-local romacs-mail-show-terms nil
   "Words this buffer's messages were found by (a search's, a filter's),
@@ -506,6 +298,20 @@ marked where they show; a trailing `*' marks a prefix.")
                 (overlay-put ov 'evaporate t)
                 (overlay-put ov 'face 'romacs-mail-match)))))))))
 
+(defun romacs-mail-show--draw (messages width)
+  "Replace the viewer contents with MESSAGES laid out for WIDTH columns."
+  (let ((first (car messages)))
+    (setq romacs-mail-show--last-width width
+          header-line-format (romacs-mail-show--header-line
+                              (or (and first (gethash "subject" first)) "(no subject)") width
+                              (and romacs-mail-show--message-id first (gethash "from" first)))))
+  (with-silent-modifications
+    (erase-buffer)
+    (if messages
+        (dolist (msg messages) (romacs-mail-show--insert-message msg width))
+      (insert (propertize (if romacs-mail-show--message-id "Loading message...\n" "Loading thread...\n")
+                          'face 'romacs-mail-muted)))))
+
 (defun romacs-mail-show--render (&optional keep-id)
   "Render all messages in `romacs-mail-show--messages', keeping point on KEEP-ID.
 Non-reentrant: a refresh arriving while EPG decodes is deferred until
@@ -516,35 +322,20 @@ render ends."
            (target-id (or keep-id (get-text-property (point) 'romacs-mail-message-id)))
            (ids (mapcar (lambda (m) (gethash "id" m)) romacs-mail-show--messages))
            ;; The same messages again (a tag changed): keep point and each window's start.
-           (same (and (null keep-id) ids (equal ids romacs-mail-show--rendered)))
-           (old-point (point))
-           (starts (and same (mapcar (lambda (w) (cons w (window-start w)))
-                                     (get-buffer-window-list buf nil t))))
+           (saved (and (null keep-id) ids (equal ids romacs-mail-show--rendered) (point)))
+           (starts (and saved (mapcar (lambda (w) (cons w (window-start w)))
+                                      (get-buffer-window-list buf nil t))))
            (romacs-mail-show--rendering t))
       (unwind-protect
           (progn
             (romacs-mail-show--warm-cache romacs-mail-show--messages)
-            (let* ((inhibit-read-only t)
-                   (max-w (romacs-mail-show--window-width))
-                   (subject (or (and romacs-mail-show--messages
-                                     (gethash "subject" (car romacs-mail-show--messages)))
-                                "(no subject)")))
-              (setq romacs-mail-show--last-width max-w
-                    header-line-format (romacs-mail-show--header-line
-                                        subject max-w
-                                        (and romacs-mail-show--message-id romacs-mail-show--messages
-                                             (gethash "from" (car romacs-mail-show--messages)))))
-              (with-silent-modifications
-                (erase-buffer)
-                (if (null romacs-mail-show--messages)
-                    (insert (propertize (if romacs-mail-show--message-id "Loading message...\n" "Loading thread...\n") 'face 'romacs-mail-muted))
-                  (dolist (msg romacs-mail-show--messages)
-                    (romacs-mail-show--insert-message msg max-w))))
+            (let ((inhibit-read-only t))
+              (romacs-mail-show--draw romacs-mail-show--messages (romacs-mail-show--window-width))
               (setq romacs-mail-show--rendered ids)
               (goto-char (point-min))
               (cond
-               (same
-                (goto-char (min old-point (point-max)))
+               (saved
+                (goto-char (min saved (point-max)))
                 (pcase-dolist (`(,w . ,start) starts)
                   (set-window-start w (min start (point-max)) t)
                   (set-window-point w (point))))
@@ -710,10 +501,9 @@ Point goes to the fold's first line."
   (unless romacs-mail-show--open-folds
     (setq romacs-mail-show--open-folds (make-hash-table :test #'equal)))
   (puthash key (not (gethash key romacs-mail-show--open-folds)) romacs-mail-show--open-folds)
-  (let ((pos (or (text-property-any (point-min) (point-max) 'romacs-mail-fold key) (point)))
-        (win (get-buffer-window (current-buffer)))
-        (start nil))
-    (when win (setq start (window-start win)))
+  (let* ((pos (or (text-property-any (point-min) (point-max) 'romacs-mail-fold key) (point)))
+         (win (get-buffer-window (current-buffer)))
+         (start (and win (window-start win))))
     (romacs-mail-show--render)
     (goto-char (min pos (point-max)))
     (when win
@@ -763,12 +553,12 @@ message opened from a tree, that message from the tree before its body comes."
   (let* ((msg (romacs-mail-show--current-message))
          (thread (format "thread:%d" (or romacs-mail-show--thread-id (user-error "No thread loaded")))))
     (list :query (format "id:%S" (gethash "message_id" msg))
-          :tags (romacs-mail-show--msg-tags msg)
+          :tags (romacs-mail-message-tags msg)
           :all thread
           :with-message (lambda (fn) (funcall fn msg))
           :stash (list :id (gethash "message_id" msg) :from (gethash "from" msg)
                        :to (gethash "to" msg) :subject (gethash "subject" msg)
-                       :path (gethash "path" msg) :tags (romacs-mail-show--msg-tags msg)
+                       :path (gethash "path" msg) :tags (romacs-mail-message-tags msg)
                        :query thread))))
 
 (defun romacs-mail-show--last-message-p ()
