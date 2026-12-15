@@ -18,7 +18,7 @@ impl TreeCursor {
 
     fn descend(&mut self, anchors: &Anchors, mut t: u32, mut above: Tag, (a, b): (u32, u32)) {
         while t != NIL {
-            let e = anchors.e(t);
+            let e = anchors.index.entry(t);
             let pos = above.on(e.pos);
             let below = e.tag.then(above);
             if pos >= a {
@@ -35,7 +35,7 @@ impl TreeCursor {
 
     fn advance(&mut self, anchors: &Anchors, range: (u32, u32)) -> Option<(AnchorId, u32)> {
         while let Some((t, above)) = self.stack.pop() {
-            let e = anchors.e(t);
+            let e = anchors.index.entry(t);
             let pos = above.on(e.pos);
             let below = e.tag.then(above);
             if pos <= range.1 {
@@ -74,8 +74,8 @@ impl Anchors {
         }
         let range = (narrow(a), narrow(b));
         BetweenCursor {
-            left: TreeCursor::new(self, self.roots[0], range),
-            right: TreeCursor::new(self, self.roots[1], range),
+            left: TreeCursor::new(self, self.index.roots[0], range),
+            right: TreeCursor::new(self, self.index.roots[1], range),
             range,
         }
     }
