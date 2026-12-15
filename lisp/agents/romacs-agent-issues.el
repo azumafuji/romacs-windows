@@ -20,7 +20,7 @@
 (require 'cl-lib)
 (require 'romacs-mcp)
 (require 'romacs-agent-relay)
-(require 'romacs-agent-wake)
+(require 'romacs-agent-ends)
 
 (defcustom romacs-agent-issues-role-shapes
   '(("review" . "^VERDICT: \\(?:APPROVE\\|CHANGES\\)"))

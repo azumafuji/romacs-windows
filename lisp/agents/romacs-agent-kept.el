@@ -12,6 +12,8 @@
 (require 'json)
 (require 'seq)
 (require 'romacs-agent-launch)
+(require 'romacs-agent-ends)
+(require 'romacs-agent-index)
 (require 'romacs-agent-record)
 (require 'romacs-agent-events)
 
@@ -19,12 +21,6 @@
   "Functions called with each session a server loads and its manifest (a
 hash table), once it is known: what is kept there besides the session's
 own fields is taken back.")
-
-(declare-function romacs-agent-index-session "romacs-agent-index" (id))
-(declare-function romacs-agent-tools--woken "romacs-agent-wake" (session))
-(declare-function romacs-agent-tools--wake-replayed "romacs-agent-reap" (session))
-(declare-function romacs-agent-tools--owed-paid "romacs-agent-wake" (session))
-(defvar romacs-agent--drain-turn)
 
 ;;; A new server
 
@@ -191,96 +187,6 @@ session that switched harness.  Non-nil when folded."
       (dolist (record (append handshake tail)) (romacs-agent--record session record)))
     (romacs-agent--apply-status session status)
     t))
-
-(defvar romacs-agent--ends-partial (make-hash-table :test #'eq :weakness 'key)
-  "Sessions whose turn ends were folded from their journal's end alone (a
-cold summary, a long journal's last turns): an end they owe their parent
-may be older (`romacs-agent--recover-owed-ends').")
-
-(defun romacs-agent--owed-p (session)
-  "Whether SESSION's `owed' mark says it has a turn end to give its parent."
-  (file-exists-p (expand-file-name (format "%s.owed" (romacs-agent-id session)) (romacs-agent--marks-dir))))
-
-(defun romacs-agent--recover-owed-ends (session)
-  "SESSION, its ends partial (`romacs-agent--ends-partial'), takes back
-the turn ends it owes its parent from before those it folded, its last
-run's or an earlier one's: from its last delivered
-\(`romacs-agent-tools--woken') on, read from its journal a slice at a
-time (`romacs-agent--read-owed-ends').  Run at its replay's end, before
-its ends go on, or when it was cut."
-  (when (gethash session romacs-agent--ends-partial)
-    (remhash session romacs-agent--ends-partial)
-    (when (and (plist-get (romacs-agent-options session) :parent)
-               (not (romacs-agent-events-p session)) (romacs-agent--owed-p session))
-      (let* ((woken (romacs-agent-tools--woken session))
-             (ends (romacs-agent-ends session))
-             ;; Older than the oldest folded, else than all it has.
-             (stop (if ends (caar (last ends))
-                     (1+ (max (romacs-agent-done-seq session) (romacs-agent-seq session))))))
-        (when (< (1+ woken) stop)
-          (romacs-agent--read-owed-ends session woken stop))))))
-
-(add-hook 'romacs-agent-caught-up-functions #'romacs-agent--recover-owed-ends -10)
-(add-hook 'romacs-agent-replay-aborted-functions #'romacs-agent--recover-owed-ends -10)
-
-(defun romacs-agent--read-owed-ends (session woken stop)
-  "Read SESSION's turn ends after its record WOKEN and before STOP back
-from its journal into a copy, `romacs-agent--drain-turn' at a time on a
-timer: its ends and `owed' mark wait (`romacs-agent--recovering-ends-p').
-Read, or failed, they join its own, and go on when not read at once.
-The copy's harness is its start's, its run notes telling each switch."
-  (let* ((probe (romacs-agent--scratch session))
-         (journal (expand-file-name "journal.jsonl" (romacs-agent-dir session)))
-         (switched (romacs-agent--switched-from session))
-         ;; Its place looked for near the end alone; else read from the start.
-         (after (and (> woken 0) (not switched) (romacs-agent--journal-file-after session woken (* 2 1024 1024))))
-         (at (if (integerp after) after 0))
-         (late nil) (step nil))
-    (setf (romacs-agent-ends probe) nil)
-    (romacs-agent--place probe (if switched (intern switched) (romacs-agent-harness session)))
-    (setq step (lambda ()
-                 (condition-case err
-                     (when (setq at (romacs-agent--fold-slices probe journal at stop))
-                       (puthash session t romacs-agent--recovering-ends)
-                       (run-at-time 0 nil step))
-                   (error (setq at nil)
-                          (message "romacs-agent: reading back %s's owed ends failed: %s"
-                                   (romacs-agent-id session) (error-message-string err))))
-                 (unless at
-                   (remhash session romacs-agent--recovering-ends)
-                   (romacs-agent--merge-ends session woken (romacs-agent-ends probe))
-                   (when late (romacs-agent-tools--wake-replayed session))
-                   (romacs-agent-tools--owed-paid session))))
-    (funcall step)
-    (setq late t)))
-
-(defun romacs-agent--fold-slices (probe journal at stop)
-  "Fold JOURNAL's records from byte AT into PROBE, up to its record STOP,
-a slice at a time for `romacs-agent--drain-turn', one at least: the byte
-to go on from, or nil once done."
-  (let ((deadline (+ (float-time) romacs-agent--drain-turn))
-        (romacs-agent--journal-slice 65536)
-        (romacs-agent-event-functions nil))
-    (while (and (setq at (romacs-agent--fold-slice probe journal at stop)) (< (float-time) deadline)))
-    at))
-
-(defun romacs-agent--fold-slice (probe journal at stop)
-  "Fold a slice of JOURNAL's records from byte AT into PROBE, up to its
-record STOP: the byte after it, or nil once done."
-  (when-let* ((page (romacs-agent--journal-lines journal at)))
-    (catch 'stop
-      (dolist (line (car page) (cdr page))
-        (when-let* ((record (romacs-agent--parse-line line)) ((hash-table-p record)))
-          (when (>= (or (gethash "seq" record) 0) stop) (throw 'stop nil))
-          (romacs-agent--record probe record))))))
-
-(defun romacs-agent--merge-ends (session woken found)
-  "Join FOUND, turn ends, to SESSION's own: those after WOKEN it has not,
-newest first, as its own are (ends that came meanwhile among them)."
-  (let ((ends (romacs-agent-ends session)))
-    (setf (romacs-agent-ends session)
-          (sort (append ends (cl-remove-if (lambda (end) (or (<= (car end) woken) (assoc (car end) ends))) found))
-                (lambda (a b) (> (car a) (car b)))))))
 
 (defun romacs-agent--load (dir)
   "Load the session recorded in DIR, attaching when its supervisor runs."

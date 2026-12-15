@@ -577,5 +577,24 @@ continuation is kept (`romacs-agent--enqueue-kept'), nil when none is made."
          (prog1 (romacs-agent--enqueue-kept session item)
            (run-at-time 0 nil #'romacs-agent--go-on session)))))))
 
+;;; Sessions waiting for an account's limit to reset
+
+(defvar romacs-agent-tools--resumes (make-hash-table :test #'eq :weakness 'key)
+  "Each session waiting to resume to (TIME . TIMER).")
+
+(defun romacs-agent-resume-time (session)
+  "When SESSION resumes by itself at its limit's reset, or nil; for a
+session made from its row (`romacs-agent-index-session'), as the row
+says."
+  (or (car (gethash session romacs-agent-tools--resumes))
+      (plist-get (romacs-agent-options session) :resume-at)))
+
+(defun romacs-agent-tools--put-resume (session pending)
+  "Make PENDING, (TIME . TIMER) or nil for none, SESSION's resume at its
+limit's reset (`romacs-agent-tools--resumes'): its summary's
+`romacs-agent-resume-time' follows."
+  (if pending (puthash session pending romacs-agent-tools--resumes) (remhash session romacs-agent-tools--resumes))
+  (romacs-agent--summary-stale (romacs-agent-id session)))
+
 (provide 'romacs-agent-pools)
 ;;; romacs-agent-pools.el ends here

@@ -501,15 +501,6 @@ live records (a redraw, a parent's wake, a manifest write) waits for its
 end, `romacs-agent-caught-up-functions', and is done once then."
   (and (process-live-p (romacs-agent-connection session)) (not (romacs-agent-caught-up session))))
 
-(defvar romacs-agent--recovering-ends (make-hash-table :test #'eq :weakness 'key)
-  "Sessions whose older turn ends owed their parent are still being read
-back from their journal (`romacs-agent--recover-owed-ends').")
-
-(defun romacs-agent--recovering-ends-p (session)
-  "Whether SESSION's older owed turn ends are still being read back: its
-ends wait to go to its parent till they are all there, in order."
-  (and (gethash session romacs-agent--recovering-ends) t))
-
 ;;;###autoload
 (progn
   (defun romacs-agent--state-root ()

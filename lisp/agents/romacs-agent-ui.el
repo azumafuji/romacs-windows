@@ -51,7 +51,6 @@
 (declare-function romacs-agents "romacs-agent-board" ())
 (declare-function romacs-agent-switch "romacs-agent-switch" (&optional all))
 (declare-function romacs-agent-switch-all "romacs-agent-switch" ())
-(declare-function romacs-agent-resume-time "romacs-agent-reap" (session))
 (declare-function romacs-agent-watch-unit "romacs-agent-watch" (session))
 (declare-function romacs-agent-watch-waits "romacs-agent-watch" (session))
 (declare-function romacs-agent-watch-label "romacs-agent-watch" (unit))

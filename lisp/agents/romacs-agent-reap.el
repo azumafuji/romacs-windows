@@ -573,17 +573,6 @@ from its parent while it replayed go on (`romacs-agent-tools--wake-replayed')."
 
 (add-hook 'romacs-agent-caught-up-functions #'romacs-agent-tools--limit-caught-up)
 
-(defun romacs-agent-tools--wake-replayed (session)
-  "The turn ends SESSION, a delegated task, held from its parent while it
-replayed go on (`romacs-agent-tools--wake'): its replay over, or cut.
-With none, its `owed' mark, kept while its ends were not known, goes
-when nothing is owed (`romacs-agent-tools--owed-paid')."
-  (when (plist-get (romacs-agent-options session) :parent)
-    (if (romacs-agent-tools--unhanded session) (romacs-agent-tools--wake session)
-      (romacs-agent-tools--owed-paid session))))
-
-(add-hook 'romacs-agent-replay-aborted-functions #'romacs-agent-tools--wake-replayed)
-
 (defun romacs-agent-tools--limit-loaded (session _manifest)
   "SESSION, loaded at its usage limit with a move to another account still
 pending (a restart cut it), waits for it as a live move does: its ends
@@ -609,19 +598,9 @@ left with room, goes on by itself once the first of their limits resets
   "Seconds after a limit's reported reset a session resumes at."
   :type 'number :group 'romacs-agent)
 
-(defvar romacs-agent-tools--resumes (make-hash-table :test #'eq :weakness 'key)
-  "Each session waiting to resume to (TIME . TIMER).")
-
 (defvar romacs-agent-tools--resets-used (make-hash-table :test #'eq :weakness 'key)
   "Each session to the reset its last resume was scheduled for: another
 needs a newer one reported, so a limit that stays never schedules again.")
-
-(defun romacs-agent-resume-time (session)
-  "When SESSION resumes by itself at its limit's reset, or nil; for a
-session made from its row (`romacs-agent-index-session'), as the row
-says."
-  (or (car (gethash session romacs-agent-tools--resumes))
-      (plist-get (romacs-agent-options session) :resume-at)))
 
 (defun romacs-agent-tools--keep-resume (session time)
   "Record in SESSION's manifest that it resumes at TIME (nil: no longer):
@@ -631,13 +610,6 @@ its own record, written as asked, so a restarted server arms it again."
   (when time (romacs-agent-mark (romacs-agent-id session) 'resume t))
   (romacs-agent--manifest-put session "resumeAt" (or time :null))
   (unless time (romacs-agent-mark (romacs-agent-id session) 'resume nil)))
-
-(defun romacs-agent-tools--put-resume (session pending)
-  "Make PENDING, (TIME . TIMER) or nil for none, SESSION's resume at its
-limit's reset (`romacs-agent-tools--resumes'): its summary's
-`romacs-agent-resume-time' follows."
-  (if pending (puthash session pending romacs-agent-tools--resumes) (remhash session romacs-agent-tools--resumes))
-  (romacs-agent--summary-stale (romacs-agent-id session)))
 
 (defun romacs-agent-tools--arm-resume (session time)
   (unless (romacs-agent-settled-p session)

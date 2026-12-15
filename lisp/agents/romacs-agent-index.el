@@ -11,7 +11,7 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'romacs-agent-fold)
+(require 'romacs-agent-journal)
 (require 'romacs-agent-store)
 
 (declare-function romacs--agent-rows-candidates "crates/romacs-vm/src/prims/agent_log.rs"
@@ -178,12 +178,35 @@
      ((eql (and manifest (gethash "settledSeq" manifest)) romacs-agent--inactive-settlement)
       'settled))))
 
-(setq romacs-agent-listed-p #'romacs-agent-index-listed-p
-      romacs-agent-prefixed-ids #'romacs-agent-index-prefixed-ids
-      romacs-agent-rows-place #'romacs-agent-index-now
-      romacs-agent-rows-since #'romacs-agent-index-since
-      romacs-agent-listed-ids #'romacs-agent-index-ids
-      romacs-agent-quiet-p #'romacs-agent-index-quiet-p)
+(defvar romacs-agent-listed-p #'romacs-agent-index-listed-p
+  "When non-nil, a function of a session's directory saying whether a
+listing has it (romacs-agent-store): such a session with no kept state
+and no supervisor running is left unloaded, its journal unread, until it
+is asked for (`romacs-agent-get').")
+
+(defvar romacs-agent-listed-ids #'romacs-agent-index-ids
+  "When non-nil, a function of no arguments: the ids of the sessions a
+listing has (`romacs-agent-listed-p'), as a table, in one asking.")
+
+(defvar romacs-agent-prefixed-ids #'romacs-agent-index-prefixed-ids
+  "When non-nil, a function of an id's short form (`romacs-agent--short'):
+the ids with a row that begin with it.")
+
+(defvar romacs-agent-rows-since #'romacs-agent-index-since
+  "When non-nil, a function of a place in the listing (nil for its end now):
+\(IDS . PLACE), the ids of the sessions whose rows were written after the
+place, and the place after them; nil when there is no listing to ask.")
+
+(defvar romacs-agent-rows-place #'romacs-agent-index-now
+  "Zero-arg function returning the listing's current place without scanning.")
+
+(defvar romacs-agent-quiet-p #'romacs-agent-index-quiet-p
+  "Called with a session's directory: when its row says it wants nothing
+now (idle, nothing asked of the user, no error, nothing owed to its
+parent) and nothing came since its state was kept, the place its records
+were found to end at, or `settled' when explicitly settled; else nil.
+Nil: none is.")
+
 (add-hook 'romacs-agent-requested-functions #'romacs-agent-index-requested)
 
 (provide 'romacs-agent-index)

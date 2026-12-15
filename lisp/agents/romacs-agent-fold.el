@@ -40,12 +40,6 @@ HARNESSES names the drivers the worker will use to decode records."
 restored into (`romacs-agent-restore'), once: another table, as a test
 binds, is restored anew.")
 
-(defvar romacs-agent-listed-p nil
-  "When non-nil, a function of a session's directory saying whether a
-listing has it (romacs-agent-store): such a session with no kept state
-and no supervisor running is left unloaded, its journal unread, until it
-is asked for (`romacs-agent-get').")
-
 (defvar romacs-agent-mark-kinds nil
   "What can wait on a session left unloaded, so a restore loads it: a list
 of (KIND . FUNCTION), FUNCTION of a session's directory and its manifest
@@ -95,23 +89,6 @@ none is no longer marked.  Only DIRS' marked sessions are read."
         (romacs-agent--unmark id stale)
         (if (cl-subsetp kinds stale) (remhash id marked) (puthash id (cl-set-difference kinds stale) marked))))))
 
-(defun romacs-agent--ends-unknown-p (session)
-  "Whether SESSION's turn ends are not all known yet: still replayed
-\(`romacs-agent--replaying-p'), folded from its journal's end alone till
-its replay ends (`romacs-agent--ends-partial'), or older ones still read
-back (`romacs-agent--recovering-ends-p'): what it owes is not known."
-  (or (romacs-agent--replaying-p session) (gethash session romacs-agent--ends-partial)
-      (romacs-agent--recovering-ends-p session)))
-
-(defun romacs-agent--takes-ends-p (parent)
-  "Whether the session PARENT, an id or nil, can still be given its
-tasks' ends: recorded, and not cancelled."
-  (and parent
-       (if-let* ((loaded (gethash parent romacs-agent--sessions)))
-           (not (romacs-agent-cancelled loaded))
-         (let ((dir (expand-file-name parent (romacs-agent--state-root))))
-           (and (file-directory-p dir) (not (file-exists-p (expand-file-name "cancelled" dir))))))))
-
 (defun romacs-agent--dir-activity (dir manifest)
   "The seq of the last activity of the session recorded in DIR, with
 MANIFEST, its own files tell: the last its `status.json' says (its turn,
@@ -145,22 +122,6 @@ files (`romacs-agent-mark-kinds')."
 (defun romacs-agent--waiting-p (dir)
   "Whether anything waits on the session recorded in DIR, from its own files."
   (and (romacs-agent--waits-on dir) t))
-
-(defvar romacs-agent-listed-ids nil
-  "When non-nil, a function of no arguments: the ids of the sessions a
-listing has (`romacs-agent-listed-p'), as a table, in one asking.")
-
-(defvar romacs-agent-prefixed-ids nil
-  "When non-nil, a function of an id's short form (`romacs-agent--short'):
-the ids with a row that begin with it.")
-
-(defvar romacs-agent-rows-since nil
-  "When non-nil, a function of a place in the listing (nil for its end now):
-\(IDS . PLACE), the ids of the sessions whose rows were written after the
-place, and the place after them; nil when there is no listing to ask.")
-
-(defvar romacs-agent-rows-place nil
-  "Zero-arg function returning the listing's current place without scanning.")
 
 (defun romacs-agent--live-at-start ()
   "The ids of the sessions whose supervisor's socket is there, from one
@@ -262,13 +223,6 @@ id whose short form one is named by, never every session's."
         (puthash id t live)))
     live))
 
-(defvar romacs-agent-quiet-p nil
-  "Called with a session's directory: when its row says it wants nothing
-now (idle, nothing asked of the user, no error, nothing owed to its
-parent) and nothing came since its state was kept, the place its records
-were found to end at, or `settled' when explicitly settled; else nil.
-Nil: none is.")
-
 (defvar romacs-agent--settled-live (make-hash-table :test #'equal)
   "The settled sessions left unloaded whose supervisor ran when last seen,
 id to t: their harness is stopped to sleep once idle
@@ -310,8 +264,6 @@ asked of one at a time, never every row."
          (load (seq-remove (lambda (dir) (romacs-agent--unloaded-p dir listed marked live)) dirs)))
     load))
 
-(defvar romacs-agent-tools--held)
-
 (defun romacs-agent--holds-p (session)
   "Whether SESSION holds anything only memory has: a connection, a chat,
 work queued or dispatched, an approval asked, a renewal, a start or a
@@ -325,7 +277,7 @@ switch under way, state not yet kept, or an attach or relaunch going."
       (eq (plist-get (romacs-agent-pending-selection session) :state) 'armed)
       (gethash session romacs-agent--reattaching) (gethash session romacs-agent--attempts)
       (gethash session romacs-agent--relaunching)
-      (and (boundp 'romacs-agent-tools--held) (gethash session romacs-agent-tools--held))
+      (gethash session romacs-agent-tools--held)
       (romacs-agent--replay-copy-p session)))
 
 (defun romacs-agent-unload-idle ()

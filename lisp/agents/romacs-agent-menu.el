@@ -25,7 +25,6 @@
 (defvar romacs-complete-file-preview)
 
 (declare-function romacs-agents "romacs-agent-board" ())
-(declare-function romacs-agent-resume-time "romacs-agent-reap" (session))
 (declare-function romacs-agent-tools--cancel-resume "romacs-agent-reap" (session &optional why))
 (declare-function romacs-agent-ui--default-effort "romacs-agent-ui" (session selection))
 (declare-function romacs-agent-log--selection-label "romacs-agent-log-render" (selection))

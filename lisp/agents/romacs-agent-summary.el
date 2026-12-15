@@ -30,12 +30,11 @@
 (require 'romacs-mcp)
 (require 'romacs-agent)
 (require 'romacs-agent-store)
+(require 'romacs-agent-pools)
 (require 'romacs-agent-index)
 (require 'romacs-agent-sent)
+(require 'romacs-agent-ends)
 
-(declare-function romacs-agent-resume-time "romacs-agent-reap" (session))
-(declare-function romacs-agent-tools--wake-rule "romacs-agent-wake" (child))
-(declare-function romacs-agent-tools--wanted-p "romacs-agent-wake" (session seq &optional summary))
 (declare-function romacs-agent-ui--shown-key "romacs-agent-ui" (key parent done failed))
 (declare-function romacs-agent-ui--state-key "romacs-agent-ui" (session))
 (declare-function romacs-agent-watch-unit "romacs-agent-watch" (session))
@@ -276,6 +275,14 @@ its parent is known."
             :selected-model (or (plist-get selection :model) (romacs-agent-model session))
             :reported-effort (romacs-agent-summary--reported-effort session)))))
     (romacs-agent-summary--task summary session (and offer t))))
+
+(defun romacs-agent-tools--wanted-p (session seq &optional summary)
+  "Whether SESSION's turn end SEQ is still to be given to its parent: it
+is not cancelled, as its SUMMARY says (read when not given), and the end
+is not delivered or answered yet."
+  (and (not (romacs-agent-summary-cancelled (or summary (romacs-agent-summary-held session))))
+       (> seq (romacs-agent-tools--woken session))
+       (not (gethash seq (romacs-agent-tools--answered-table session)))))
 
 (defun romacs-agent-summary--task (summary session offer)
   "SUMMARY of SESSION with what a task record says of it
