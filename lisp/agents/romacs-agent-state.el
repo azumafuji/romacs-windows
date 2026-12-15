@@ -579,7 +579,8 @@ SESSION owns the bookkeeping.  NEXT names the parent of a streamed delta."
     ('approval-withdrawn
      (let ((id (plist-get event :request-id)))
        (remhash id (romacs-agent-approvals session))
-       (romacs-agent-tools--forget-ask session id))
+       (when romacs-agent--forget-ask-function
+         (funcall romacs-agent--forget-ask-function session id)))
      nil)
     ('answered
      (remhash (plist-get event :request-id) (romacs-agent-approvals session))
