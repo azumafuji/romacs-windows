@@ -103,16 +103,17 @@ take their single row off the queue before launching."
   (let ((early (romacs-agent--per-turn-p session))
         (connection (romacs-agent-connection session))
         (marked nil))
-    (when early (romacs-agent--unkeep-item session (car parts)))
+    (when early (romacs-agent--unkeep-items session parts))
     (condition-case err
-        (let ((romacs-agent--writing parts))
+        (progn
           (dolist (part parts) (setf (romacs-agent-item-held part) 'sending))
           (when (and (processp connection) (process-get connection 'ring-host))
             (apply #'romacs-agent-store-queued-update (romacs-agent-id session) parts)
             (setq marked t))
-          (romacs-agent--write session (romacs-agent--joined parts) (delq nil (mapcar #'romacs-agent-item-id (cdr parts))))
-          ;; A driver can finish without going through `romacs-agent--sent'.
-          (unless (eq (romacs-agent-item-held (car parts)) 'written) (romacs-agent--written nil)))
+          (let ((romacs-agent--writing parts))
+            (romacs-agent--write session (romacs-agent--joined parts) (delq nil (mapcar #'romacs-agent-item-id (cdr parts))))
+            ;; A driver can finish without going through `romacs-agent--sent'.
+            (unless (eq (romacs-agent-item-held (car parts)) 'written) (romacs-agent--written nil))))
       ((error quit)
        (unless (eq (romacs-agent-item-held (car parts)) 'written)
          (dolist (part parts) (setf (romacs-agent-item-held part) nil))
@@ -141,7 +142,10 @@ delivery fail, the group is what failed (`romacs-agent--failed')."
           (let ((caller inhibit-quit) (inhibit-quit t))
             (unwind-protect (let ((inhibit-quit caller)) (romacs-agent--write-queue-group session parts))
               (when (eq (romacs-agent-item-held (car parts)) 'written)
-                (let ((romacs-agent--queue-quiet t)) (dolist (part (append parts stale)) (romacs-agent--dequeue session part))))))
+                (let ((romacs-agent--queue-quiet t))
+                  (unwind-protect (romacs-agent--unkeep-items session parts)
+                    (dolist (part parts) (romacs-agent--dequeue session part t))
+                    (dolist (item stale) (romacs-agent--dequeue session item)))))))
           (romacs-agent--after-write "romacs-agent--changed" (lambda () (romacs-agent--changed session)))
           (romacs-agent--observe (lambda () (romacs-agent--notify-delivered parts))))
       ((error quit)
@@ -383,7 +387,7 @@ USER: its user wrote it, theirs to change while it waits."
 
 (defun romacs-agent--dequeue (session item &optional skip-unkeep)
   "Take ITEM (by identity) out of SESSION's queue; non-nil when it was there.
-When SKIP-UNKEEP is non-nil, assume its durable record was already removed."
+When SKIP-UNKEEP is non-nil, the caller handles the durable record."
   (when (memq item (romacs-agent-queue session))
     (if (eq item (car (romacs-agent-queue session)))
         ;; The head, as a write takes it: at once.
@@ -392,7 +396,7 @@ When SKIP-UNKEEP is non-nil, assume its durable record was already removed."
       (setf (romacs-agent-queue session) (delq item (romacs-agent-queue session))
             (romacs-agent-queue-tail session) (last (romacs-agent-queue session))))
     (cl-decf (romacs-agent-queue-length session))
-    (unless skip-unkeep (romacs-agent--unkeep-item session item))
+    (unless skip-unkeep (romacs-agent--unkeep-items session (list item)))
     (romacs-agent--draft-gone item)
     (romacs-agent--run-hook 'romacs-agent-dequeued-functions session item)
     (unless romacs-agent--queue-quiet (romacs-agent--changed session))
@@ -439,7 +443,7 @@ Return nil if ITEM is gone or not editable.  Signal a storage error."
 Return nil if ITEM is gone, not editable or the delete failed.
 With SIGNAL-FAILURE, signal a user error on a failed delete."
   (when (romacs-agent--queue-mine session item)
-    (let ((unkept (romacs-agent--unkeep-item session item)))
+    (let ((unkept (romacs-agent--unkeep-items session (list item))))
       (if (eq (car-safe unkept) 'error)
           (progn
             (funcall (if signal-failure #'user-error #'message) "Message still queued: %s"
@@ -513,34 +517,26 @@ returns that same answer."
          (when done (funcall done answer))))
       (or result '(ok t)))))
 
-(defun romacs-agent--unkeep-item (session item)
-  "ITEM is out of SESSION's queue: let go of its kept record, clearing `kept'
-and the session's mark only once the durable delete succeeds and no rows remain.
-Return `(ok t)', `(ok nil)' when nothing was durable, or `(error ERR)'."
-  (if (not (and (romacs-agent-item-id item)
-                (or (romacs-agent-item-kept item)
-                    (and (romacs-agent--keepable-p item)
-                         (file-directory-p (romacs-agent--state-root))))))
-      '(ok nil)
-    (let ((id (romacs-agent-id session))
-          (item-id (romacs-agent-item-id item))
-          (result nil))
+(defun romacs-agent--unkeep-items (session items)
+  "Remove ITEMS from SESSION's saved queue in one write.
+Clear their kept flags only on success.  Leave the mark while any
+message remains on disk, including those of uncertain delivery."
+  (let* ((id (romacs-agent-id session))
+         (ids (cl-loop for item in items for key = (romacs-agent-item-id item)
+                       when (and key (or (romacs-agent-item-kept item)
+                                         (and (romacs-agent--keepable-p item)
+                                              (file-directory-p (romacs-agent--state-root)))))
+                       collect key)))
+    (if (null ids) '(ok nil)
       (romacs-agent-store-queued-delete
-       id item-id
+       id ids
        (lambda (answer)
-         (setq result answer)
          (when (eq (car answer) 'ok)
-           (setf (romacs-agent-item-kept item) nil)
-           ;; Its mark goes with the last row kept, not the last in this queue:
-           ;; rows whose sending was unsure stay for the next load.
-           (unless (or (cl-some (lambda (other) (and (not (eq other item)) (romacs-agent-item-kept other)))
-                                (romacs-agent-queue session))
-                       (condition-case nil
-                           (cl-some (lambda (row) (not (equal (romacs-agent-item-id row) item-id)))
-                                    (romacs-agent-store-queued id))
+           (dolist (item items) (setf (romacs-agent-item-kept item) nil))
+           (unless (or (cl-some #'romacs-agent-item-kept (romacs-agent-queue session))
+                       (condition-case nil (romacs-agent-store-queued id)
                          (romacs-agent-store-unread t)))
-             (romacs-agent-mark id 'queued nil)))))
-      (or result '(ok t)))))
+             (romacs-agent-mark id 'queued nil))))))))
 
 (provide 'romacs-agent-queue)
 ;;; romacs-agent-queue.el ends here

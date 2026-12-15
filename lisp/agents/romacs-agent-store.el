@@ -323,18 +323,27 @@ Calls DONE with `(ok t)' or `(error ERR)'."
                (list item))))
    done))
 
+(defun romacs-agent-store--replace-queued (rows items)
+  "Replace ITEMS in ROWS, signaling if a saved ID is missing.
+For equal positions the last edit comes first, as in a single edit."
+  (let ((wanted (make-hash-table :test #'equal)) (next nil))
+    (dolist (item (reverse items))
+      (let ((id (romacs-agent-item-id item)))
+        (unless (gethash id wanted)
+          (puthash id t wanted)
+          (push item next))))
+    (dolist (row rows)
+      (let ((id (romacs-agent-item-id row)))
+        (if (gethash id wanted) (remhash id wanted) (push row next))))
+    (maphash (lambda (id _) (error "Missing queued message %s" id)) wanted)
+    (nreverse next)))
+
 (defun romacs-agent-store-queued-update (id &rest items)
   "Replace the kept rows among ITEMS for session ID in one write.
 Signal a user error if any kept row is missing or cannot be saved."
   (when-let* ((kept (cl-remove-if-not #'romacs-agent-item-kept items)))
     (let ((answer (romacs-agent-store--queued-mutate
-                   id (lambda (rows _file)
-                        (dolist (item kept)
-                          (let* ((key (romacs-agent-item-id item))
-                                 (old (cl-find key rows :key #'romacs-agent-item-id :test #'equal)))
-                            (unless old (error "Missing queued message %s" key))
-                            (setq rows (cons item (delq old rows)))))
-                        rows))))
+                   id (lambda (rows _file) (romacs-agent-store--replace-queued rows kept)))))
       (when (eq (car answer) 'error)
         (user-error "Message still queued unchanged: %s" (error-message-string (cadr answer)))))))
 
@@ -363,9 +372,10 @@ IDs.  Leave unrelated rows alone.  Call DONE with the write result."
     (when (or places sent)
       (romacs-agent-store--queued-places id places sent))))
 
-(defun romacs-agent-store-queued-delete (id item-id &optional done)
-  "Let go of kept message ITEM-ID of session ID in `DIR/queued.json'."
-  (romacs-agent-store--queued-places id nil (list item-id) done))
+(defun romacs-agent-store-queued-delete (id item-ids &optional done)
+  "Remove ITEM-IDS, one message ID or a list of them, from session ID.
+Call DONE with the result of the single write."
+  (romacs-agent-store--queued-places id nil (ensure-list item-ids) done))
 
 (defun romacs-agent-store-queued-clear (id)
   "Let go of every message kept for session ID in `DIR/queued.json'."

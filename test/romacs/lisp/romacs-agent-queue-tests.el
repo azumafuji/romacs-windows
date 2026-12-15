@@ -1009,7 +1009,7 @@ error event raised on a session, newest first, and `sent' each line written."
         (should-error (romacs-agent-store-queued id) :type 'romacs-agent-store-unread)
         (should (funcall (cdr (assq 'queued romacs-agent-mark-kinds)) (expand-file-name id (romacs-agent--state-root)) nil))
         (setf (romacs-agent-item-kept (cadr (romacs-agent-queue session))) nil)
-        (romacs-agent--unkeep-item session (car (romacs-agent-queue session))))
+        (romacs-agent--unkeep-items session (list (car (romacs-agent-queue session)))))
       (should (file-exists-p mark)))))
 
 (ert-deftest romacs-agent-queue-an-unread-store-is-no-empty-one ()
