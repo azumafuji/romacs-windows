@@ -3,7 +3,8 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
-;; Share command recognition between draft submission and the composer header.
+;; Recognize slash commands for submission and the composer header.
+;; Highlight the command token in a floating draft.
 
 ;;; Code:
 
@@ -90,6 +91,28 @@ Returns (NAME BEG END . SPEC) where BEG..END bounds the `/NAME' token
              (spec (romacs-agent-composer-slash-spec name)))
         (when spec
           (cons name (cons (match-beginning 1) (cons (match-end 1) spec)))))))))
+
+(defvar-local romacs-agent-composer--slash-overlay nil
+  "Overlay highlighting a recognized leading `/command' token in the composer.")
+
+(defvar-local romacs-agent-composer--last-slash nil
+  "Last matched slash command name in this composer buffer.")
+
+(defun romacs-agent-composer--sync-slash-overlay (slash)
+  "Highlight SLASH and return non-nil if the recognized command changed."
+  (prog1 (not (equal (car slash) romacs-agent-composer--last-slash))
+    (setq romacs-agent-composer--last-slash (car slash))
+    (if slash
+        (let ((beg (nth 1 slash))
+              (end (nth 2 slash))
+              (face (or (plist-get (cdddr slash) :face) 'romacs-input-header)))
+          (if (overlayp romacs-agent-composer--slash-overlay)
+              (move-overlay romacs-agent-composer--slash-overlay beg end)
+            (setq romacs-agent-composer--slash-overlay (make-overlay beg end nil t nil)))
+          (overlay-put romacs-agent-composer--slash-overlay 'face face))
+      (when (overlayp romacs-agent-composer--slash-overlay)
+        (delete-overlay romacs-agent-composer--slash-overlay)
+        (setq romacs-agent-composer--slash-overlay nil)))))
 
 (provide 'romacs-agent-composer-slash)
 ;;; romacs-agent-composer-slash.el ends here

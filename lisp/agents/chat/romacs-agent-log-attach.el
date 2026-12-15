@@ -33,16 +33,13 @@
 (require 'romacs-agent-log-images)
 (require 'romacs-agent-log-core)
 
-(defvar romacs-agent-log-draft-replaced-hook)
-(defvar romacs-agent-composer--chat)
 (declare-function romacs-input-buffer-session "romacs-input" (&optional buffer))
 (declare-function romacs-input-session-open-p "romacs-input" (cl-x))
 (declare-function romacs-agent-composer-fit "romacs-agent-composer" (comp &optional window force))
 
 (defun romacs-agent-log-attach--owner ()
   "The chat buffer owning the current draft (this buffer or a composer's chat)."
-  (if (and (boundp 'romacs-agent-composer--chat)
-           (buffer-live-p romacs-agent-composer--chat))
+  (if (buffer-live-p romacs-agent-composer--chat)
       romacs-agent-composer--chat
     (current-buffer)))
 

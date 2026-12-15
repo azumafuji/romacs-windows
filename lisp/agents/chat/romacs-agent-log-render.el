@@ -492,30 +492,31 @@ a plan it offers, waits on the user, though the session's state may not
 say so yet (a remote mirror's row comes after its requests).  Else STATE
 is the session's own (`romacs-agent-doing').  WORDS is nil when the
 working thread says it alone: busy or idle."
-  (let ((state (romacs-agent-state session)) (pending (romacs-agent-log--pending)))
-    (pcase (if pending 'waiting (romacs-agent-doing session))
-      ('waiting
-       (let ((question (when-let* ((ask (car pending)))
-                         (get-text-property (romacs-agent-log-ask-start ask) 'romacs-agent-log-questions))))
-         (cons 'waiting (substitute-command-keys
-                         (concat (romacs-agent-glyph 'asks) " waits on you · \\<romacs-agent-log-mode-map>"
-                                 (and question "\\[romacs-agent-log-allow] choose · \\[romacs-agent-log-deny] decline · ")
-                                 "\\[romacs-agent-log-next-ask] goes to it")))))
-      ((and 'idle (guard (eq state 'idle)) (guard (romacs-agent-plan-offer-waits session)))
-       (cons 'waiting (substitute-command-keys
-                       (concat (romacs-agent-glyph 'asks) " plan ready: \\<romacs-agent-log-mode-map>\\[romacs-agent-log-allow] proceeds, leaving plan mode · type to keep planning"))))
-      ((guard (romacs-agent-composer-slash-doing (current-buffer)))
-       (romacs-agent-composer-slash-doing (current-buffer)))
-      ;; Busy or idle, the thread's motion says; what runs, its row does.
-      ('working (cons 'working (romacs-agent-log--working-label session)))
-      ;; Keep the word unless the transcript ends with the failure itself.
-      ('failed
-       (let ((end romacs-agent-log--end))
-         (cons 'failed (unless (and end (<= (+ (point-min) 2) end (point-max))
-                                    (get-text-property (- end 2) 'romacs-agent-log-failure))
-                         "failed"))))
-      (_ (cons 'idle (unless (or (eq state 'idle) (romacs-agent--background-waiting-p session))
-                       (format "%s" state)))))))
+  (let* ((state (romacs-agent-state session))
+         (pending (romacs-agent-log--pending))
+         (doing (if pending 'waiting (romacs-agent-doing session))))
+    (cond
+     ((eq doing 'waiting)
+      (let ((question (when-let* ((ask (car pending)))
+                        (get-text-property (romacs-agent-log-ask-start ask) 'romacs-agent-log-questions))))
+        (cons 'waiting (substitute-command-keys
+                        (concat (romacs-agent-glyph 'asks) " waits on you · \\<romacs-agent-log-mode-map>"
+                                (and question "\\[romacs-agent-log-allow] choose · \\[romacs-agent-log-deny] decline · ")
+                                "\\[romacs-agent-log-next-ask] goes to it")))))
+     ((and (eq doing 'idle) (eq state 'idle) (romacs-agent-plan-offer-waits session))
+      (cons 'waiting (substitute-command-keys
+                      (concat (romacs-agent-glyph 'asks) " plan ready: \\<romacs-agent-log-mode-map>\\[romacs-agent-log-allow] proceeds, leaving plan mode · type to keep planning"))))
+     ((romacs-agent-composer-slash-doing (current-buffer)))
+     ;; Busy or idle, the thread's motion says; what runs, its row does.
+     ((eq doing 'working) (cons 'working (romacs-agent-log--working-label session)))
+     ;; Keep the word unless the transcript ends with the failure itself.
+     ((eq doing 'failed)
+      (let ((end romacs-agent-log--end))
+        (cons 'failed (unless (and end (<= (+ (point-min) 2) end (point-max))
+                                   (get-text-property (- end 2) 'romacs-agent-log-failure))
+                        "failed"))))
+     (t (cons 'idle (unless (or (eq state 'idle) (romacs-agent--background-waiting-p session))
+                      (format "%s" state)))))))
 
 (defvar romacs-agent-log-separator-rows-function nil
   "A function of no arguments giving the rows the separator shows between
@@ -626,8 +627,7 @@ the composer's mark in it, is written again, a narrowed chat's too."
     (dolist (window (window-list-1 nil 'nomini 'visible))
       (with-current-buffer (window-buffer window)
         (when (and (derived-mode-p 'romacs-agent-log-mode)
-                   (memq (romacs-agent-state romacs-agent-log--session) '(starting running waiting-approval))
-                   (not (romacs-agent--background-waiting-p romacs-agent-log--session)))
+                   (romacs-agent-composer--busy-p (current-buffer)))
           (setq running t)
           (when (and (equal romacs-agent-log--state '(working))
                      (romacs-agent-log--quiet-context romacs-agent-log--session))

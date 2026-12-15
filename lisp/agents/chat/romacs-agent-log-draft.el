@@ -6,7 +6,7 @@
 ;; Fifth layer of the `romacs-agent-log' DAG
 ;; (core -> blocks -> render -> source -> draft -> log).
 ;; Owns composer draft editing and locking, draft submission and answer
-;; handling, plain-text / draft-id-undo hooks, and M-p / M-n prompt recall.
+;; handling and prompt recall.  `romacs-agent-composer' owns edit hooks.
 
 ;;; Code:
 
@@ -18,7 +18,6 @@
 (require 'romacs-agent-log-render)
 (require 'romacs-agent-log-source)
 
-(declare-function romacs-agent-state "romacs-agent-core" (session))
 (declare-function romacs-agent--uuid "romacs-agent-rpc" ())
 (declare-function romacs-agent--per-turn-p "romacs-agent-drivers" (session))
 (declare-function romacs-agent--steer-deferred-p "romacs-agent-drivers" (session))
@@ -26,20 +25,8 @@
 (defvar-local romacs-agent-log--recalled nil
   "The cells of `romacs-agent-log--prompts' M-p went through, the one the
 composer shows first; nil when it shows the draft.")
-(defvar-local romacs-agent-log--draft-id nil
-  "The id the composer's draft is submitted under (`romacs-agent-submit'):
-made on its first send, kept until it is accepted, so a retry is the same draft.")
 (defvar-local romacs-agent-log--draft-kept nil
   "The composer's text as M-p first found it, given back past the newest.")
-(defvar romacs-agent-log-draft-replaced-hook nil
-  "Run in a chat whose composer was emptied, sent or replaced by a
-recalled prompt: what was pending on its draft lands nowhere.")
-
-(defun romacs-agent-log--draft-buffer ()
-  "The buffer holding this chat's composer draft."
-  (if romacs-agent-log--floating
-      (romacs-agent-composer-buffer (current-buffer))
-    (current-buffer)))
 
 (cl-defun romacs-agent-log--edit-draft (fn &key show replaced)
   "Run FN in this chat's composer draft buffer.
@@ -173,66 +160,27 @@ draft id, read-only until its answer comes, or until its source signals
 instead of answering.  Nothing while one is sent, or when it is empty; a
 queued message the composer holds to edit goes back in its place instead
 \(`romacs-agent-log-queue-put-back')."
-  (let ((text (romacs-agent-log--draft)) (chat (current-buffer)) (asked nil))
-    (cond (romacs-agent-log-queue--editing (romacs-agent-log-queue-put-back))
-          ((or romacs-agent-log--sending (string-empty-p text)) nil)
-          (t (let ((slash-name (and (eq kind 'send) (car (romacs-agent-composer-slash-match text)))))
-               (setq romacs-agent-log--draft-id (or romacs-agent-log--draft-id (romacs-agent--uuid))
-                     romacs-agent-log--sending romacs-agent-log--draft-id)
-               (romacs-agent-log--lock t)
-               (romacs-agent-log--separator t)
-               (unwind-protect
-                   (progn (romacs-agent-log--act #'romacs-agent-log-source-submit
-                                                 (list :draft-id romacs-agent-log--draft-id :kind kind :text text
-                                                       :attachments nil)
-                                                 (let ((steer (romacs-agent-log--running-p)))
-                                                   (lambda (answer) (romacs-agent-log--draft-answered chat answer slash-name steer))))
-                          (setq asked t))
-                 (unless asked (romacs-agent-log--sending-ended))))))))
-
-(defun romacs-agent-log--running-p (&optional session)
-  "Whether SESSION, the chat's by default, runs a turn."
-  (memq (romacs-agent-state (or session romacs-agent-log--session)) '(starting running waiting-approval)))
-
-(defvar romacs-agent-log--recalling nil
-  "Non-nil while M-p or M-n replaces the draft (`romacs-agent-log--recall'):
-the composer empties only on the way to its next text.")
-
-(defun romacs-agent-log--draft-emptied (_beg _end _length)
-  "A composer its user emptied holds another draft next: it takes a new id.
-Not as M-p or M-n replaces the draft; and undo, giving the text back,
-gives its id back (`romacs-agent-log--draft-id-again')."
-  (when (and romacs-agent-log--draft-id (not romacs-agent-log--sending) (not romacs-agent-log--recalling)
-             (markerp romacs-agent-log--input)
-             (if romacs-agent-log--floating
-                 (or (not (buffer-live-p romacs-agent-log--composer))
-                     (zerop (buffer-size romacs-agent-log--composer)))
-               (= romacs-agent-log--input (save-restriction (widen) (point-max)))))
-    (let ((id romacs-agent-log--draft-id)
-          (chat (current-buffer))
-          (draft-buf (romacs-agent-log--draft-buffer)))
-      (with-current-buffer draft-buf
-        (when (listp buffer-undo-list)
-          (push (if (eq draft-buf chat)
-                    (list 'apply #'romacs-agent-log--draft-id-again id)
-                  (list 'apply #'romacs-agent-log--draft-id-again id chat))
-                buffer-undo-list))))
-    (setq romacs-agent-log--draft-id nil)))
-
-(defun romacs-agent-log--draft-id-again (id &optional chat)
-  "Make ID the composer's draft id again: undo gave back the text it named."
-  (if (and chat (buffer-live-p chat))
-      (with-current-buffer chat (setq romacs-agent-log--draft-id id))
-    (setq romacs-agent-log--draft-id id)))
-
-(defun romacs-agent-log--composer-plain (beg end _length)
-  "Text typed or yanked into the composer is plain: nothing of the
-transcript's comes with it."
-  (when (and (markerp romacs-agent-log--input) (< beg end) (>= beg romacs-agent-log--input)
-             (or (text-properties-at beg)
-                 (and (< (1+ beg) end)
-                      (< (next-property-change beg nil end) end))))
-    (let ((inhibit-modification-hooks t) (inhibit-read-only t)) (set-text-properties beg end nil))))
+  (if romacs-agent-log-queue--editing
+      (romacs-agent-log-queue-put-back)
+    (when-let* (((not romacs-agent-log--sending))
+                (text (romacs-agent-log--draft))
+                ((not (string-empty-p text))))
+      (let ((chat (current-buffer))
+            (slash-name (and (eq kind 'send) (car (romacs-agent-composer-slash-match text))))
+            asked)
+        (setq romacs-agent-log--draft-id (or romacs-agent-log--draft-id (romacs-agent--uuid))
+              romacs-agent-log--sending romacs-agent-log--draft-id)
+        (romacs-agent-log--lock t)
+        (romacs-agent-log--separator t)
+        (unwind-protect
+            (let ((intent (list :draft-id romacs-agent-log--draft-id :kind kind
+                                :text text :attachments nil))
+                  (steer (romacs-agent-log--running-p)))
+              (romacs-agent-log--act
+               #'romacs-agent-log-source-submit intent
+               (lambda (answer) (romacs-agent-log--draft-answered chat answer slash-name steer)))
+              (setq asked t))
+          (unless asked (romacs-agent-log--sending-ended)))))))
 
 (defun romacs-agent-log--recall (cells)
   "Show the prompt of the first of CELLS in the composer, or the draft;
@@ -241,12 +189,13 @@ nothing while the draft is sent (`romacs-agent-log--sending')."
     (unless romacs-agent-log--recalled
       (setq romacs-agent-log--draft-kept (romacs-agent-log--draft-raw)))
     (setq romacs-agent-log--recalled cells)
-    (let ((romacs-agent-log--recalling t))
+    (let ((text (if cells (caar cells) (or romacs-agent-log--draft-kept "")))
+          (romacs-agent-log--recalling t))
       (romacs-agent-log--edit-draft
        (lambda ()
          (delete-region romacs-agent-log--input (point-max))
          (goto-char (point-max))
-         (insert (if cells (car (car cells)) (or romacs-agent-log--draft-kept ""))))
+         (insert text))
        :replaced t :show 'ensure))))
 
 (defun romacs-agent-log-history-previous ()
@@ -257,7 +206,7 @@ nothing while the draft is sent (`romacs-agent-log--sending')."
     (romacs-agent-log--recall (cons cell romacs-agent-log--recalled))))
 
 (defun romacs-agent-log-history-next ()
-  "Put the next prompt in the composer; past the newest, empty it."
+  "Recall the next prompt, restoring the unsent draft past the newest."
   (interactive nil romacs-agent-log-mode)
   (unless romacs-agent-log--recalled (user-error "No later prompt"))
   (romacs-agent-log--recall (cdr romacs-agent-log--recalled)))
