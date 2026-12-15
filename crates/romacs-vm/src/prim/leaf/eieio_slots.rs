@@ -85,7 +85,7 @@ impl Leaf<'_> {
             return false;
         }
         let Some(i) = obj.index_if(0).and_then(|i| i.checked_sub(1)) else { return false };
-        self.vm.update_element(i, index, value).is_ok()
+        self.vm.objects.update_element(i, index, value).is_ok()
     }
 
     /// Whether CLASS's slot descriptor AT has type `t` and no non-nil

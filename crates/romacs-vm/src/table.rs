@@ -397,9 +397,8 @@ impl Table<Object> {
         *slot = new;
         Ok(())
     }
-    /// The slots RANGE of the vector or record at entry I, to rewrite in
-    /// place: `update_element` for many slots at once, through the same
-    /// barrier (`Vm::update_elements`).
+    /// Rewrite RANGE of the vector or record at entry I in place through
+    /// the same write barrier as `Table::update_element`.
     pub(crate) fn elements_mut(&mut self, i: usize, range: std::ops::Range<usize>) -> Result<&mut [Value], SlotFault> {
         let (entry, color) = self.store_at(i);
         let (Object::Vector(items) | Object::Record(items)) = entry else {

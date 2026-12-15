@@ -324,17 +324,6 @@ pub(super) fn type_error(e: &mut threaded::Engine<'_>, predicate: &str, value: V
 }
 
 impl Vm {
-    /// Store NEW in slot K of the vector or record at entry I: every slot
-    /// write's one seam. GC's card and `DIRTY` are `Table::update_element`'s.
-    #[inline]
-    pub(crate) fn update_element(&mut self, i: usize, k: usize, new: Value) -> std::result::Result<(), crate::table::SlotFault> {
-        self.objects.update_element(i, k, new)
-    }
-    /// The slots RANGE of the vector or record at entry I, to rewrite in
-    /// place (a reverse, a fill): `update_element`'s seam for many slots.
-    pub(crate) fn update_elements(&mut self, i: usize, range: std::ops::Range<usize>) -> std::result::Result<&mut [Value], crate::table::SlotFault> {
-        self.objects.elements_mut(i, range)
-    }
     pub(super) fn allocate_record(&mut self, values: Vec<Value>) -> Result<Value> {
         if values.len() > 4095 {
             return Err(format!("Attempt to allocate a record of {} slots; max is 4095", values.len()));

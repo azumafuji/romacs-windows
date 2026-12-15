@@ -260,13 +260,11 @@ impl Vm {
             return Err(self.refuse_read_only(seq));
         }
         let index = seq.index_if(0).and_then(|i| i.checked_sub(1));
-        // Through the slot-write seam, which gives a big vector's old slots
-        // to the write log first.
         if let Some(i) = index
             && let Some(data::Object::Vector(v)) = self.objects.get(i)
         {
             let n = v.len();
-            self.update_elements(i, 0..n).map_err(|_| "array required")?.reverse();
+            self.objects.elements_mut(i, 0..n).map_err(|_| "array required")?.reverse();
             return Ok(seq);
         }
         if let Some(data::Object::BoolVector(bits)) = index.and_then(|i| self.objects.get_entry_mut(i)) {

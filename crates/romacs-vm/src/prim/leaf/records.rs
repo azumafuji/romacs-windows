@@ -43,7 +43,7 @@ impl Leaf<'_> {
             return Err(Fault::Wrong("recordp", record));
         }
         let object = self.writable_object(record)?;
-        self.vm.update_element(object, index, value).map_err(|_| Fault::Range(record, Value::integer(index).unwrap()))
+        self.vm.objects.update_element(object, index, value).map_err(|_| Fault::Range(record, Value::integer(index).unwrap()))
     }
 
     /// The private records whose slot 0 is one of TAGS, in table order: one
