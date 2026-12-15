@@ -462,7 +462,20 @@
         (setcar entry 2)
         (should (eq (org-element-type (org-element-context)) 'paragraph))
         (put-text-property 1 2 'syntax-table (list 1))
-        (should (eq (org-element-type (org-element-context)) 'link))))))
+        (should (eq (org-element-type (org-element-context)) 'link)))))
+  ;; 3. Unibyte buffer with `parse-sexp-lookup-properties' and `setcar'.
+  (with-temp-buffer
+    (set-buffer-multibyte nil)
+    (insert "xhttps://example.org\n")
+    (org-mode)
+    (let ((entry (list 2))
+          (parse-sexp-lookup-properties t))
+      (put-text-property 1 2 'syntax-table entry)
+      (goto-char 8)
+      (let ((element (org-element-at-point)))
+        (should (eq (org-element-type (org-element-context element)) 'paragraph))
+        (setcar entry 1)
+        (should (eq (org-element-type (org-element-context element)) 'link))))))
 
 (provide 'perf3-org-ast-context-tests)
 ;;; perf3-org-ast-context-tests.el ends here

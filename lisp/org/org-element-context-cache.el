@@ -474,7 +474,9 @@ Return (object . OBJ) to descend/return OBJ, or (exit . RESULT) to stop."
         (parent element))
     (catch 'exit
       (while t
-        (let* ((res (if org-element--context-span-cache-p
+        (let* ((res (if (and org-element--context-span-cache-p
+                             (or enable-multibyte-characters
+                                 (not parse-sexp-lookup-properties)))
                         (org-element--context-step
                          pos (point-min) (point-max) restriction parent)
                       (org-element--context-step-direct
