@@ -307,15 +307,22 @@ an instance's name, as it is."
     (if (and harness (gethash harness romacs-agent--driver-table)) harness name)))
 
 (defun romacs-agent-pool-pick (harness &optional except)
-  "The instance new work of HARNESS draws on: the first of its pool with
-room, but EXCEPT; with none, the one whose limit resets first; nil when
-every one's sign-in is refused (`romacs-agent-sign-in-refused')."
-  (let ((pool (cl-remove except (romacs-agent-pool harness) :key (lambda (i) (plist-get i :name)) :test #'equal)))
+  "Pick an instance for new work on HARNESS, skipping EXCEPT.
+Take the first with room, else the one whose limit resets first.
+Keep pool order on ties.  Skip accounts whose sign-in was refused
+\(`romacs-agent-sign-in-refused') and return nil if no account remains."
+  (let ((pool (cl-remove except (romacs-agent-pool harness)
+                         :key (lambda (i) (plist-get i :name)) :test #'equal)))
     (or (cl-find-if (lambda (i) (romacs-agent-room (plist-get i :name))) pool)
-        (car (sort (copy-sequence (cl-remove 'unavailable pool
-                                             :key (lambda (i) (plist-get (romacs-agent-room-of (plist-get i :name)) :status))))
-                   (lambda (a b) (< (or (plist-get (romacs-agent-room-of (plist-get a :name)) :resets) most-positive-fixnum)
-                                    (or (plist-get (romacs-agent-room-of (plist-get b :name)) :resets) most-positive-fixnum))))))))
+        (cl-loop with pick
+                 with earliest
+                 for instance in pool
+                 for room = (romacs-agent-room-of (plist-get instance :name))
+                 for reset = (or (plist-get room :resets) most-positive-fixnum)
+                 when (and (not (eq (plist-get room :status) 'unavailable))
+                           (or (null earliest) (< reset earliest)))
+                 do (setq pick instance earliest reset)
+                 finally return pick))))
 
 (defun romacs-agent-alternatives (session)
   "The enabled instances SESSION could go on under, with room

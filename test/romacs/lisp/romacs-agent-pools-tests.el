@@ -93,6 +93,11 @@ a time, `allow' marks it allowed."
     (spend "claude3" (+ (float-time) 7200))
     ;; None with room: the one back first.
     (should (equal (plist-get (romacs-agent-pool-pick 'claude) :name) "claude2"))
+    (let ((romacs-agent-pools '((claude "claude3" "claude" "claude2")))
+          (same (+ (float-time) 3600)))
+      (spend "claude" same 2.0)
+      (spend "claude3" same 2.0)
+      (should (equal (plist-get (romacs-agent-pool-pick 'claude "claude2") :name) "claude3")))
     ;; Its limit reset: new work draws on the first again.
     (spend "claude" (- (float-time) 1) 3.0)
     (should (equal (plist-get (romacs-agent-pool-pick 'claude) :name) "claude"))))
