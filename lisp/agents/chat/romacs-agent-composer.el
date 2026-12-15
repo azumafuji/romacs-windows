@@ -27,15 +27,12 @@
 (require 'romacs-agent-log-attach)
 (require 'romacs-agent-composer-slash)
 
-(declare-function romacs-agent-log--running-p "romacs-agent-log-draft" (&optional session))
 (declare-function romacs-agent-log--submit "romacs-agent-log-draft" (kind))
 (declare-function romacs-agent-log--separator "romacs-agent-log-render" (&optional force))
 (declare-function romacs-agent-log-interrupt "romacs-agent-log" ())
 (declare-function romacs-agent-log-interrupt-and-send "romacs-agent-log" ())
 (declare-function romacs-agent-log-history-previous "romacs-agent-log-draft" ())
 (declare-function romacs-agent-log-history-next "romacs-agent-log-draft" ())
-(declare-function romacs-agent-log--draft-emptied "romacs-agent-log-draft" (beg end length))
-(declare-function romacs-agent-log--composer-plain "romacs-agent-log-draft" (beg end length))
 (declare-function romacs-agent-chat-attach "romacs-agent-menu" (&optional files))
 (declare-function romacs-agent-menu-map-popup "romacs-agent-menu" ())
 (declare-function romacs-agent-chat-switch "romacs-agent-menu" (provider model effort))
@@ -279,22 +276,9 @@ ending in HINT, a `romacs-key-hint' template, or the default resume hint."
 
 ;;; State and lifecycle (backed by `romacs-input-session')
 
-(defvar-local romacs-agent-log-queue--editing nil
-  "The queued message the composer holds to edit, or nil
-\(romacs-agent-log-queue.el).")
-
-(defvar-local romacs-agent-composer--chat nil
-  "The agent chat buffer that owns this companion composer buffer.")
-
 (defvar-local romacs-agent-composer--session nil
   "The `romacs-input-session' owned by this agent chat buffer.")
 (put 'romacs-agent-composer--session 'permanent-local t)
-
-(defvar-local romacs-agent-composer--slash-overlay nil
-  "Overlay highlighting a recognized leading `/command' token in the composer.")
-
-(defvar-local romacs-agent-composer--last-slash nil
-  "Last matched slash command name in this composer buffer.")
 
 (defvar-local romacs-agent-composer--fx nil
   "Active or settling slash-command state plist owned by a chat buffer.")
@@ -365,19 +349,50 @@ ending in HINT, a `romacs-key-hint' template, or the default resume hint."
     (kill-buffer romacs-agent-log--composer)))
 (put 'romacs-agent-composer--chat-killed 'permanent-local-hook t)
 
-(defun romacs-agent-composer--sync-slash-overlay (slash)
-  "Highlight the recognized leading `/command' SLASH in the current composer."
-  (if slash
-      (let ((beg (nth 1 slash))
-            (end (nth 2 slash))
-            (face (or (plist-get (cdddr slash) :face) 'romacs-input-header)))
-        (if (overlayp romacs-agent-composer--slash-overlay)
-            (move-overlay romacs-agent-composer--slash-overlay beg end)
-          (setq romacs-agent-composer--slash-overlay (make-overlay beg end nil t nil)))
-        (overlay-put romacs-agent-composer--slash-overlay 'face face))
-    (when (overlayp romacs-agent-composer--slash-overlay)
-      (delete-overlay romacs-agent-composer--slash-overlay)
-      (setq romacs-agent-composer--slash-overlay nil))))
+;;; Draft edits
+
+(defun romacs-agent-log--draft-buffer ()
+  "The buffer holding this chat's composer draft."
+  (if romacs-agent-log--floating
+      (romacs-agent-composer-buffer (current-buffer))
+    (current-buffer)))
+
+(defun romacs-agent-log--draft-emptied (_beg _end _length)
+  "Forget the draft ID when the user empties the composer.
+Keep it during history recall and let undo restore it with the text."
+  (when (and romacs-agent-log--draft-id
+             (not romacs-agent-log--sending)
+             (not romacs-agent-log--recalling)
+             (markerp romacs-agent-log--input)
+             (if romacs-agent-log--floating
+                 (or (not (buffer-live-p romacs-agent-log--composer))
+                     (zerop (buffer-size romacs-agent-log--composer)))
+               (= romacs-agent-log--input (1+ (buffer-size)))))
+    (let ((id romacs-agent-log--draft-id)
+          (chat (current-buffer))
+          (draft-buf (romacs-agent-log--draft-buffer)))
+      (with-current-buffer draft-buf
+        (when (listp buffer-undo-list)
+          (push (if (eq draft-buf chat)
+                    (list 'apply #'romacs-agent-log--draft-id-again id)
+                  (list 'apply #'romacs-agent-log--draft-id-again id chat))
+                buffer-undo-list))))
+    (setq romacs-agent-log--draft-id nil)))
+
+(defun romacs-agent-log--draft-id-again (id &optional chat)
+  "Restore ID in CHAT or the current chat when undo restores the draft."
+  (if (and chat (buffer-live-p chat))
+      (with-current-buffer chat (setq romacs-agent-log--draft-id id))
+    (setq romacs-agent-log--draft-id id)))
+
+(defun romacs-agent-log--composer-plain (beg end _length)
+  "Strip properties from text inserted between BEG and END in the draft."
+  (when (and (markerp romacs-agent-log--input) (< beg end) (>= beg romacs-agent-log--input)
+             (or (text-properties-at beg)
+                 (and (< (1+ beg) end)
+                      (< (next-property-change beg nil end) end))))
+    (let ((inhibit-modification-hooks t) (inhibit-read-only t))
+      (set-text-properties beg end nil))))
 
 (defun romacs-agent-composer--on-change (beg end length)
   "Keep composer draft plain, track slash recognition, and refresh header."
@@ -385,10 +400,7 @@ ending in HINT, a `romacs-key-hint' template, or the default resume hint."
     (let* ((comp (current-buffer))
            (chat romacs-agent-composer--chat)
            (slash (romacs-agent-composer-slash-match comp))
-           (slash-name (car slash))
-           (slash-changed (not (equal slash-name romacs-agent-composer--last-slash))))
-      (setq romacs-agent-composer--last-slash slash-name)
-      (romacs-agent-composer--sync-slash-overlay slash)
+           (slash-changed (romacs-agent-composer--sync-slash-overlay slash)))
       (romacs-agent-log--composer-plain beg end length)
       (with-current-buffer chat
         (romacs-agent-log--draft-emptied beg end length))

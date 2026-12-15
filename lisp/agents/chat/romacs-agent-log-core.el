@@ -17,6 +17,7 @@
 (require 'romacs-key-hint)
 (require 'romacs-working)
 
+(declare-function romacs-agent-state "romacs-agent-core" (session))
 (declare-function romacs-agent-summary "romacs-agent-summary" (id &optional source window))
 
 (defcustom romacs-agent-log-output-lines 5
@@ -334,6 +335,9 @@ into: what the session waited on then, not now.")
 (defvar-local romacs-agent-log--state nil "What the separator last said.")
 (defvar-local romacs-agent-log--prompts nil
   "The user's prompts this chat has drawn, the newest first: what M-p recalls.")
+(defvar-local romacs-agent-log--draft-id nil
+  "The id the composer's draft is submitted under (`romacs-agent-submit'):
+made on its first send, kept until it is accepted, so a retry is the same draft.")
 (defvar-local romacs-agent-log--sending nil
   "The draft id of the draft being sent, until its answer comes; nil when none is.")
 (defvar-local romacs-agent-log--drawn-ahead nil
@@ -356,6 +360,20 @@ not again, its record's seq and turn put on it (`romacs-agent-log--prompt').")
 (defvar-local romacs-agent-log--composer nil
   "Companion floating composer buffer owned by this agent chat buffer.")
 (put 'romacs-agent-log--composer 'permanent-local t)
+
+(defvar-local romacs-agent-composer--chat nil
+  "The agent chat buffer that owns this companion composer buffer.")
+
+(defvar-local romacs-agent-log-queue--editing nil
+  "The queued message the composer holds for editing, or nil.")
+
+(defvar romacs-agent-log--recalling nil
+  "Non-nil while prompt history replaces the draft.")
+
+(defvar romacs-agent-log-draft-replaced-hook nil
+  "Hook run when a send, queue edit or history recall replaces the draft.
+Local hooks in a separate composer run before the chat's hooks.")
+
 ;;; The source
 
 (defvar-local romacs-agent-log--source romacs-agent-log-local
@@ -366,6 +384,10 @@ not again, its record's seq and turn put on it (`romacs-agent-log--prompt').")
 its source says it, or nil."
   (and romacs-agent-log--session-id
        (romacs-agent-summary romacs-agent-log--session-id romacs-agent-log--source)))
+
+(defun romacs-agent-log--running-p (&optional session)
+  "Whether SESSION, the chat's by default, runs a turn."
+  (memq (romacs-agent-state (or session romacs-agent-log--session)) '(starting running waiting-approval)))
 
 (defun romacs-agent-log--commands-p ()
   "Whether this editor's session commands act on the chat's session."
