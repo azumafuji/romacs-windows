@@ -114,7 +114,9 @@ impl CommandLoop<'_> {
         if !queue(host).is_empty() { return Ok(None); }
         // A C-g typed in a waiting command's buffer, or a claim handed
         // to one, resumes it at the top.
+        if vm.parked_prompt().is_some() { host.borrow_mut().prompt_quits(|root| vm.quit_prompt_wait(root)); }
         if vm.turn_wakes_pending() { return Ok(None); }
+        if !self.waits.is_empty() && super::TurnWaits::closed_prefixes(vm).next().is_some() { return Ok(None); }
         Ok(self.wait(vm, idle.delay))
     }
 
@@ -130,12 +132,12 @@ impl CommandLoop<'_> {
         // A user signal `debug-on-event' names sets `quit-flag': its
         // quit key runs into the debugger.
         vm.take_debug_event();
-        if vm.take_quit_key() { queue(host).push_back(quit::quit_key(vm.selected_root_id())); return None; }
+        if vm.take_quit_key() { host.borrow_mut().enqueue(quit::quit_key(vm.selected_root_id())); return None; }
         // A live image's pass steps here first, while nothing else is due.
         let next = timers::sooner(self.view.presentation.wait(presentation::render_stall()), delay);
         let turn = self.waits.deadline().map(|deadline| deadline.saturating_duration_since(Instant::now()));
         match live_image::wait(vm, sender.input(), &self.session.native_ready, timers::sooner(next, turn), &processes) {
-            host_wait::Wake::Input(event) => if !sender.input_discarded(&event) { queue(host).push_back(event); },
+            host_wait::Wake::Input(event) => if !sender.input_discarded(&event) { host.borrow_mut().enqueue(event); },
             host_wait::Wake::Closed => return Some(exit::Exit::new("host-input-closed", "", 1)),
             host_wait::Wake::Native | host_wait::Wake::Process | host_wait::Wake::Timeout => {},
         }

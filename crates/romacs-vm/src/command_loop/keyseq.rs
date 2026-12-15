@@ -110,9 +110,13 @@ fn vs<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, place: (usize, usize
 /// read state and run the end hooks once if the sequence started. Only an
 /// escape from a hook can replace the one already pending.
 pub(super) fn read<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, flags: (bool, bool, bool), out: &RootFrame) -> Done<()> {
-    let prev = m.leaf((at, flags), |vm, (at, flags)| {
+    let (prev, resuming) = m.leaf((at, flags), |vm, (at, flags)| {
         let prev = vm.mutator.quit.busy_state();
         if prev != crate::quit::BusyState::Idle { vm.pause_busy(); }
+        if at == 0 && let Some(prefix) = vm.reads.prefix.take() {
+            vm.reads.act(at).keyseq = Some(*prefix);
+            return (prev.as_u8(), true);
+        }
         let decode = var(vm, Known::InputDecodeMap);
         let slot = vm.known_slot(Known::LocalFunctionKeyMap);
         let function = match vm.variable_value(slot) {
@@ -123,9 +127,9 @@ pub(super) fn read<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, flags: 
         let start = vm.streams().keys(vm.stream()).len();
         vm.store_stream(Store::SingleStart(start));
         vm.reads.act(at).keyseq = Some(KeyseqFrame::new(flags, start, [decode, function, translate]));
-        prev.as_u8()
+        (prev.as_u8(), false)
     });
-    let outcome = body(m, gc.by_ref(), at, out);
+    let outcome = body(m, gc.by_ref(), at, out, resuming);
     // A walk an escape left at its filter, and a write it left, are dropped.
     let started = m.leaf(at, |vm, at| {
         let act = vm.reads.act(at);
@@ -179,13 +183,22 @@ enum Completion {
     MacroEnd,
 }
 
-fn body<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, out: &RootFrame) -> Done<()> {
-    'replay: loop {
-        step(m, gc.by_ref(), depth, depth, |vm, depth| {
-            vm.reads.sequence(depth).restart();
-            store(vm, depth, Known::LastNonmenuEvent, Value::NIL)
+fn body<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, out: &RootFrame, mut resuming: bool) -> Done<()> {
+    if resuming {
+        // A routed cancellation belongs to this reader, not to the key
+        // queue. Look while busy, before reading the rest of the sequence.
+        super::non_command_scope(m, gc.by_ref(), |m, _| {
+            m.leaf((), |vm, ()| vm.stop_at_wait().and_then(|()| vm.quit_fault()).map_err(|fault| super::signal(vm, fault)))
         })?;
-        m.leaf(depth, replay_maps)?;
+    }
+    'replay: loop {
+        if !std::mem::take(&mut resuming) {
+            step(m, gc.by_ref(), depth, depth, |vm, depth| {
+                vm.reads.sequence(depth).restart();
+                store(vm, depth, Known::LastNonmenuEvent, Value::NIL)
+            })?;
+            m.leaf(depth, replay_maps)?;
+        }
         while m.leaf(depth, reading) {
             if m.leaf(depth, |vm, depth| vm.reads.sequence(depth).drop_unbound()) { continue 'replay; }
             match event(m, gc.by_ref(), depth)? {
@@ -193,7 +206,12 @@ fn body<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, out: &RootFrame
                 Next::Replay => continue 'replay,
                 Next::Finish(reason) => return finish(m, gc, depth, out, reason),
                 Next::HandOff => {
-                    m.leaf(out, |vm, out| vm.set_rooted(out, 0, Value::NIL));
+                    m.leaf((depth, out), |vm, (depth, out)| {
+                        if !vm.reads.sequence(depth).untouched() {
+                            vm.reads.prefix = vm.reads.act(depth).keyseq.take().map(Box::new);
+                        }
+                        vm.set_rooted(out, 0, Value::NIL);
+                    });
                     return Ok(());
                 }
             }
@@ -315,6 +333,9 @@ fn wait<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Done<Arrival
         if (f.cursor.n > 0 || !f.options.can_return_switch_frame) && switch_frame_p(&mut Leaf::new(vm), key) {
             vm.reads.sequence(depth).delayed = key;
             return Ok(None);
+        }
+        if depth == 0 && vm.reads.prompt == super::stream::Prompt::Peer {
+            vm.reads.prompt = super::stream::Prompt::Prefix;
         }
         let f = vm.reads.sequence(depth);
         f.key = key;

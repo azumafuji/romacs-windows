@@ -233,7 +233,7 @@ fn discard_input_drains_host_input() {
         fn next_event(&mut self, _: Option<std::time::Duration>) -> Result<crate::HostEvent, String> {
             Ok(crate::HostEvent::Timeout)
         }
-        fn discard_input(&mut self) { self.0.lock().unwrap().clear(); }
+        fn discard_input(&mut self, _: &[u64]) { self.0.lock().unwrap().clear(); }
     }
     let mut vm = Vm::new();
     vm.install_lisp_prelude_raw().unwrap();

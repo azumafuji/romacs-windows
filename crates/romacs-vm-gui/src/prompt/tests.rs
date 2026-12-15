@@ -1,5 +1,168 @@
 use super::*;
 
+fn root_key(emacs_frame_id: u64, ch: char) -> InputEvent {
+    use romacs_display_runtime::host_types::FrontendKey;
+    InputEvent::Key { key: FrontendKey::Character(ch), modifiers: 0, pressed: true, emacs_frame_id }
+}
+
+#[test]
+fn peer_reads_pass_prompt_typeahead_without_taking_its_receipt() {
+    use romacs_display_protocol::input_progress::InputDelivery;
+    let delivery = InputDelivery::new();
+    let receipt = delivery.receipt();
+    let mut shared = Shared::default();
+    shared.pending.extend([
+        InputEvent::Tracked { event: Box::new(root_key(2, 'a')), delivery },
+        InputEvent::WindowFocus { focused: true, emacs_frame_id: 2 },
+        root_key(1, 'x'),
+    ]);
+    shared.reserve_prompt(2);
+    let (sender, input) = crossbeam_channel::unbounded();
+    sender.send(root_key(2, 'b')).unwrap();
+    take_arrivals(&mut shared, &input, None);
+    let shared = RefCell::new(shared);
+    let read = || {
+        let event = next_event(&shared, &input, None, &crossbeam_channel::never(), Some(Duration::ZERO), &[]).unwrap();
+        (event, shared.borrow().event_frame)
+    };
+    let key = |byte: u8| HostEvent::Key(CommandEvent::Character(i64::from(byte)));
+    assert_eq!(read(), (HostEvent::Focus(true), Some(2)));
+    assert_eq!(read(), (key(b'x'), Some(1)));
+    assert!(!input_waits(&shared.borrow()) && !key_waits(&shared.borrow()));
+    // A peer's prefix read pulls the next key straight from the channel.
+    sender.send(root_key(2, 'c')).unwrap();
+    sender.send(root_key(1, 's')).unwrap();
+    assert_eq!(read(), (key(b's'), Some(1)));
+    assert_eq!(read(), (HostEvent::Timeout, None));
+    assert!(!receipt.taken());
+    shared.borrow_mut().release_input();
+    assert!(!receipt.taken());
+    assert_eq!(read(), (key(b'a'), Some(2)));
+    assert!(receipt.taken());
+    assert_eq!(read(), (key(b'b'), Some(2)));
+    assert_eq!(read(), (key(b'c'), Some(2)));
+}
+
+#[test]
+fn a_peer_discard_leaves_the_prompts_keys_and_quit_alone() {
+    use romacs_display_protocol::input_progress::InputDelivery;
+    let cutoff = InputCutoff::default();
+    let mut shared = Shared::default();
+    shared.reserve_prompt(2);
+    let queued = |root, c| InputEvent::Tracked {
+        event: Box::new(root_key(root, c)),
+        delivery: InputDelivery::new().with_generation(cutoff.current()),
+    };
+    let delivery = InputDelivery::new().with_generation(cutoff.current());
+    let receipt = delivery.receipt();
+    shared.enqueue(InputEvent::Tracked { event: Box::new(root_key(2, 'a')), delivery });
+    shared.enqueue(crate::quit::quit_key(2));
+    shared.enqueue(queued(1, 'x'));
+    let (sender, input) = crossbeam_channel::unbounded();
+    sender.send(queued(2, 'b')).unwrap();
+    sender.send(queued(1, 'y')).unwrap();
+    let old = queued(2, 'd');
+    assert_eq!(shared.reserved_roots(), &[0, 2]);
+    cutoff.discard_except(shared.reserved_roots());
+    let cut = cutoff.discard_except(shared.reserved_roots());
+    sender.send(queued(2, 'c')).unwrap();
+    discard_pending(&mut shared, &input, &cutoff, cut);
+    assert!(!receipt.taken());
+    assert!(shared.pending.is_empty());
+    assert!(shared.prompt_quits(|root| root == 2));
+    shared.release_input();
+    assert!(!cutoff.is_discarded(&old));
+    cutoff.discard_now();
+    assert!(cutoff.is_discarded(&old));
+    let keys: Vec<_> = shared.pending.drain(..).filter_map(crate::native::translate).collect();
+    let key = |c: u8| CommandEvent::Character(i64::from(c));
+    assert_eq!(keys, [key(b'a'), key(b'b'), key(b'c')]);
+    assert!(receipt.taken());
+}
+
+#[test]
+fn resuming_a_prompt_protects_two_peers_suffixes_and_their_receipts() {
+    use romacs_display_protocol::input_progress::InputDelivery;
+    let delivery = InputDelivery::new();
+    let receipt = delivery.receipt();
+    let mut shared = Shared::default();
+    shared.reserve_prompt(2);
+    shared.enqueue(InputEvent::Tracked { event: Box::new(root_key(1, 'b')), delivery });
+    shared.enqueue(root_key(2, 'z'));
+    shared.resume_prompt([3, 1].into_iter());
+    let shared = RefCell::new(shared);
+    let (sender, input) = crossbeam_channel::unbounded();
+    sender.send(crate::quit::quit_key(3)).unwrap();
+    sender.send(root_key(1, 'x')).unwrap();
+    sender.send(root_key(0, 'y')).unwrap();
+    let read = || {
+        let event = next_event(&shared, &input, None, &crossbeam_channel::never(), Some(Duration::ZERO), &[]).unwrap();
+        (event, shared.borrow().event_frame)
+    };
+    let key = |n: u8| HostEvent::Key(CommandEvent::Character(i64::from(n)));
+    assert_eq!(read(), (key(b'z'), Some(2)));
+    assert_eq!(read(), (key(b'y'), None));
+    assert_eq!(read(), (HostEvent::Timeout, None));
+    assert!(!shared.borrow_mut().prompt_quits(|_| panic!("peer quit went to the prompt")));
+    shared.borrow_mut().release_input();
+    assert!(!receipt.taken());
+    assert_eq!(read(), (key(b'b'), Some(1)));
+    assert!(receipt.taken());
+    assert_eq!(read(), (key(7), Some(3)));
+    assert_eq!(read(), (key(b'x'), Some(1)));
+    assert_eq!(read(), (HostEvent::Timeout, None));
+}
+
+#[test]
+fn a_prompt_discard_keeps_both_peers_suffixes_in_transit() {
+    use romacs_display_protocol::input_progress::InputDelivery;
+    let cutoff = InputCutoff::default();
+    let mut shared = Shared::default();
+    shared.resume_prompt([3, 1].into_iter());
+    let old = |root| InputEvent::Tracked {
+        delivery: InputDelivery::new().with_generation(cutoff.current()),
+        event: Box::new(root_key(root, 'b')),
+    };
+    let (sender, input) = crossbeam_channel::unbounded();
+    sender.send(old(1)).unwrap();
+    sender.send(old(0)).unwrap();
+    let late = old(3);
+    let stale = old(2);
+    let cut = cutoff.discard_except(shared.reserved_roots());
+    discard_pending(&mut shared, &input, &cutoff, cut);
+    sender.send(late).unwrap();
+    sender.send(stale).unwrap();
+    take_arrivals(&mut shared, &input, Some(&cutoff));
+    assert!(shared.pending.is_empty());
+    shared.release_input();
+    let roots: Vec<_> = shared.pending.iter().map(crate::native::event_root).collect();
+    assert_eq!(roots, [Some(1), Some(3)]);
+}
+
+#[test]
+fn only_the_prompt_roots_quits_wake_it_once_per_press() {
+    use crate::quit::{is_quit_char, quit_key};
+    use romacs_display_protocol::input_progress::InputDelivery;
+    let mut shared = Shared::default();
+    shared.pending.extend([root_key(2, 'a'), quit_key(2), quit_key(1), root_key(2, 'b')]);
+    shared.reserve_prompt(2);
+    let delivery = InputDelivery::new();
+    let receipt = delivery.receipt();
+    shared.enqueue(InputEvent::Tracked { event: Box::new(quit_key(2)), delivery });
+    let mut roots = vec![];
+    assert!(shared.prompt_quits(|root| { roots.push(root); true }));
+    assert_eq!(roots, [2, 2]);
+    assert!(receipt.taken());
+    assert!(!shared.prompt_quits(|_| panic!("replayed quit")));
+    assert_eq!(shared.pending.len(), 1);
+    let peer = shared.pending.front().unwrap();
+    assert_eq!(crate::native::event_root(peer), Some(1));
+    assert!(is_quit_char(peer));
+    shared.release_input();
+    let keys: Vec<_> = shared.pending.into_iter().filter_map(crate::native::translate).collect();
+    assert_eq!(keys, [i64::from(b'a'), i64::from(b'b'), romacs_vm::QUIT_CHAR].map(CommandEvent::Character));
+}
+
 #[test]
 fn a_startup_prompt_releases_the_launcher_before_reading_its_answer() {
     let replies = Rc::new(std::cell::Cell::new(0));

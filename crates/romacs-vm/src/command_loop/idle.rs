@@ -395,7 +395,7 @@ fn host_input_in<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &Roo
 fn pointer_input<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Option<f64>, sit: Option<f64>) -> Done<()> {
     // Under a host that parks turns, a read that waits is a fallback block:
     // a timed one is `sit-for''s (`read-event' with SECONDS).
-    m.leaf(seconds, |vm, seconds| if seconds.is_none_or(|seconds| seconds > 0.0) && !input_waits(vm) {
+    m.leaf(seconds, |vm, seconds| if seconds.is_none_or(|seconds| seconds > 0.0) && !input_waits(vm) && !vm.reads.peer_suffix() {
         vm.owner_turns.count_block(vm.turn_claims.running(), if seconds.is_some() { "read-timed" } else { "read" });
     });
     let end = seconds.map(|seconds| crate::host::monotonic() + duration(seconds));
@@ -454,7 +454,7 @@ fn timers_pass<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame) -> Done<(
 
 /// Yield only between keys, never partway through decoding an event.
 fn hand_off_prompt(vm: &mut Vm) -> bool {
-    if !vm.reads.first_prompt_key() || !vm.prompt_peer_ready() || input_waits(vm) {
+    if !vm.reads.peer_suffix() && (!vm.reads.first_prompt_key() || !vm.prompt_peer_ready() || input_waits(vm)) {
         return false;
     }
     vm.reads.prompt = super::stream::Prompt::HandOff;

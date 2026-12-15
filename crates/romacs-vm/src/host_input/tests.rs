@@ -238,6 +238,8 @@ fn a_pending_quit_precedes_the_deferred_key_and_keeps_its_frame() {
     assert_eq!(vm.ui.restore_keyboard(Err("cancelled".into())), Err("cancelled".into()));
     assert!(vm.ui.has_keyboard());
     vm.ui.deferred_key = Some((key(121), 18));
-    vm.ui.discard_input();
+    vm.ui.discard_input(&[18]);
+    assert!(vm.ui.deferred_key.is_some());
+    vm.ui.discard_input(&[]);
     assert!(!vm.ui.input_pending());
 }

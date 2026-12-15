@@ -7,6 +7,8 @@ mod saving;
 #[cfg(target_os = "linux")]
 #[path = "parked_turns/fifo_write.rs"]
 mod fifo_write;
+#[path = "parked_turns/prompt_waits.rs"]
+mod prompt_waits;
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
 #[path = "support/own_test.rs"]
@@ -215,7 +217,7 @@ impl Keys {
 impl romacs_vm::HostInput for Keys {
     fn top_level_frames(&mut self) -> bool { true }
 
-    fn discard_input(&mut self) { self.0.lock().unwrap().clear(); }
+    fn discard_input(&mut self, _: &[u64]) { self.0.lock().unwrap().clear(); }
 
     fn input_pending(&mut self) -> bool { !self.0.lock().unwrap().is_empty() }
 
@@ -541,23 +543,6 @@ fn prompts_beside_a_parked_shell_command_run_and_leave_the_window_selected() {
     assert_eq!(text(&mut vm, "(list t-other (buffer-name) (minibuffer-depth) (selected-window))"),
         format!("(evaluated \"t-B\" 0 {window})"));
     assert_eq!(text(&mut vm, "(assq 'minibuffer (romacs-turn-blocks))"), "nil", "nothing waited in a minibuffer");
-}
-
-/// A wait inside an active minibuffer does not park its turn: it blocks in
-/// place, counted at `minibuffer`, and the prompt still reads its answer.
-#[test]
-fn a_wait_inside_an_active_minibuffer_blocks_in_place() {
-    use romacs_vm::CommandEvent;
-    let (mut vm, keys, _) = waiting_in_a("(sleep-for 0.01)");
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    assert!(matches!(vm.resume_command_turn(TurnId(1), Woke::Polled(Vec::new())).unwrap(), romacs_vm::CommandStep::Ended(_)));
-    let window = text(&mut vm, "(selected-window)");
-    text(&mut vm, "(add-hook 'minibuffer-setup-hook (lambda () (sleep-for 0.05)))");
-    let mut m_colon = vec![CommandEvent::Character((1 << 27) | i64::from(b':'))];
-    m_colon.extend(typed("(setq t-other 'read)\r"));
-    assert!(events_turn(&mut vm, &keys, 2, m_colon), "the prompt's turn ends without parking");
-    assert_eq!(text(&mut vm, "(list t-other (selected-window) (assq 'minibuffer (romacs-turn-blocks)))"),
-        format!("(read {window} (minibuffer . 1))"));
 }
 
 /// A wait under `save-window-excursion' does not park its turn (Sol's

@@ -272,21 +272,41 @@ impl Vm {
         Ok(())
     }
 
-    /// Where the running turn's wait blocks in place instead of parking:
-    /// inside a minibuffer (one is active, or the selection has left the
-    /// window the turn began or resumed in), or holding a window
-    /// configuration it took to restore (`save-window-excursion`). Neither
-    /// is a parked turn's to keep: the frame shows the minibuffer, the next
-    /// turn would run in its windows, and a restore after the park would
-    /// undo the windows later commands made. There a refused claim writes
-    /// through.
+    /// Only the command reading the selected, outermost minibuffer may
+    /// leave its prompt with the host at an I/O wait. A peer can never
+    /// acquire the first reader's input by selecting that window.
+    fn owns_prompt(&self) -> bool {
+        self.owner_turns.owner.is_some() && self.host_parks() && self.parked_prompt().is_none()
+            && self.selected_window_peek() == self.mini_window()
+            && self.window(self.selected_window_peek()).is_ok_and(|w| w.live() && w.mini)
+    }
+
+    fn minibuffer_level(&self) -> i64 {
+        self.known_slot_peek(Known::RomacsMinibufLevel).and_then(|slot| self.var(slot).integer_value()).unwrap_or(0)
+    }
+
+    /// Keep a recursive prompt, a temporary selection and a saved window
+    /// configuration in place. Restoring one across another command could
+    /// undo the windows it made. The host can keep a single prompt's keys.
     pub(crate) fn turn_blocks_at(&self) -> Option<&'static str> {
-        let level = self.known_slot_peek(Known::RomacsMinibufLevel).map(|slot| self.var(slot));
-        if level.and_then(Value::integer_value).is_some_and(|n| n > 1 || (n == 1 && self.parked_prompt().is_none()))
-            || self.mutator.turn_window.is_some_and(|began| Some(began) != self.selected_window_id_peek()) {
+        let level = self.minibuffer_level();
+        if !(level == 1 && self.owns_prompt())
+            && (level > 1 || (level == 1 && self.parked_prompt().is_none())
+                || self.mutator.turn_window.is_some_and(|began| Some(began) != self.selected_window_id_peek())) {
             return Some("minibuffer");
         }
         (self.mutator.window_configs > 0).then_some("window-excursion")
+    }
+
+    fn parked_input(&self, id: TurnId, site: crate::owner_turn::WaitSite) -> Option<crate::owner_turn::InputOwner> {
+        use crate::owner_turn::{InputOwner, WaitSite};
+        if site == WaitSite::Prompt {
+            Some(InputOwner::Reading(id))
+        } else if self.minibuffer_level() == 1 && self.owns_prompt() {
+            Some(InputOwner::Waiting(id, self.selected_root_id()))
+        } else {
+            self.owner_turns.input_owner
+        }
     }
 
     fn parkable<T>(&mut self, run: impl FnOnce(&mut Vm) -> T) -> T {
@@ -315,7 +335,7 @@ impl Vm {
                         self.mutator.quit.set_waiting_owner(id.0, owner, site);
                     }
                 }
-                crate::owner_turn::WaitSite::Prompt => self.mutator.quit.end_waiting(id.0),
+                crate::owner_turn::WaitSite::Prompt | crate::owner_turn::WaitSite::Prefix(_) => self.mutator.quit.end_waiting(id.0),
             }
             self.mutator.quit.command_owner(None, 0);
         } else {
@@ -333,8 +353,9 @@ impl Vm {
         let record = parked.wait.clone();
         let current = self.buffer_cell();
         let variables = self.turn_command_variables();
+        let input = self.parked_input(id, record.site);
         let bindings = self.park_bindings(0)?;
-        if record.site == crate::owner_turn::WaitSite::Prompt { self.owner_turns.input_owner = Some(id); }
+        self.owner_turns.input_owner = input;
         let mut turn = self.take_turn(bindings, current, variables, Some(&record));
         self.swap_out_selection();
         // The process's signals stay with the state that runs: the one quit

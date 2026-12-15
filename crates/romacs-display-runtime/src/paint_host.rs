@@ -714,10 +714,10 @@ impl PaintSender {
     }
 
     /// Advance the input ingress discard cutoff (`discard-input`), dropping
-    /// user input stamped at or before now across the bridge and evaluator.
-    pub fn discard_input(&self) -> u64 {
+    /// old user input other than a parked prompt's, even in the bridge.
+    pub fn discard_input(&self, roots: &[u64]) -> u64 {
         romacs_display_protocol::call_count::count("sender.discard_input");
-        self.input_cutoff.discard_now()
+        self.input_cutoff.discard_except(roots)
     }
 
     /// Whether EVENT was stamped at or before the current `discard-input` cutoff.

@@ -10,6 +10,11 @@
 ;; (F7), and records where the result shows.  Scenario `progress' parks
 ;; a command of the first frame (F7) in `call-process' on a child held by
 ;; a file gate while the second frame prompts (F6) in place.
+;; Scenario `prompt-wait' runs that child in the second frame's prompt.
+;; In `prompt-prefix' the first frame holds C-x across the child's exit or quit,
+;; and may type its suffix before the second frame's RET.  After the answer,
+;; the second frame holds the VM (F7) while C-x 4 and a peer key queue, and
+;; C-x 4's reader is held in place until its suffix queues behind that key.
 
 (setq inhibit-startup-screen t
       initial-scratch-message nil
@@ -43,6 +48,7 @@
 (defvar nf-a-started nil "Non-nil once the parked command has started.")
 (defvar nf-a-done nil "Non-nil once the parked command has finished.")
 (defvar nf-frame-2-refocused-written nil "Non-nil once focus returns to frame 2.")
+(defvar nf-prompt-answered nil "Non-nil once the prompt's answer state is taken.")
 (defvar nf-error-count 0 "Number of command or setup errors observed.")
 (defvar nf-orig-command-error command-error-function
   "Original `command-error-function' preserved for delegation.")
@@ -155,7 +161,9 @@
             ("top_frames" . ,(length (nf-top-level-frames)))
             ,@(nf-native)))))
        ((equal text "ONE_ab")
-        (nf-write-whole "shared-edited" (nf-kv (nf-state))))
+        ;; What command-error-default-function does on a foreground error.
+        (when (equal nf-scenario "prompt-wait") (discard-input))
+        (nf-write-whole "shared-edited" (nf-kv (append (nf-state) (nf-native)))))
        ((and nf-frame-1-deleted (equal text "ONE_abc"))
         (nf-write-whole "survivor-edited" (nf-kv (nf-state))))))))
 
@@ -357,20 +365,24 @@
   "Prompt in the selected frame, append the answer to `nf-buf-2', record it."
   (let ((answer (minibuffer-with-setup-hook
                     (lambda ()
-                      (add-hook 'after-change-functions #'nf-on-prompt-change nil t))
+                      (add-hook 'after-change-functions #'nf-on-prompt-change nil t)
+                      (when (member nf-scenario '("prompt-wait" "prompt-prefix"))
+                        (add-hook 'post-command-hook #'nf-gate-prompt nil t)))
                   (read-string "nf-answer:"))))
     (with-current-buffer nf-buf-2
       (goto-char (point-max))
       (insert answer))
-    (nf-write-whole
-     "prompt-answered"
-     (nf-kv
-      `(("answer" . ,answer)
-        ("selected_frame_id" . ,(nf-safe-selected-frame-id))
-        ("buf2_text" . ,(with-current-buffer nf-buf-2 (buffer-string)))
-        ("buf1_text" . ,(with-current-buffer nf-buf-1 (buffer-string)))
-        ("a_done" . ,(nf-bool nf-a-done))
-        ,@(nf-native))))))
+    (let ((state (nf-kv
+                  `(("answer" . ,answer)
+                    ("selected_frame_id" . ,(nf-safe-selected-frame-id))
+                    ("buf2_text" . ,(with-current-buffer nf-buf-2 (buffer-string)))
+                    ("buf1_text" . ,(with-current-buffer nf-buf-1 (buffer-string)))
+                    ("a_done" . ,(nf-bool nf-a-done))
+                    ,@(nf-native)))))
+      ;; No wait between the snapshot and this flag, so a peer command
+      ;; that reads the flag knows which side of the snapshot it ran.
+      (setq nf-prompt-answered t)
+      (nf-write-whole "prompt-answered" state))))
 
 (defun nf-cmd-prompt-frame ()
   "Select a new frame and prompt in it before the command loop sees it.
@@ -403,6 +415,95 @@ Append the answer to `nf-buf-2', which the new frame shows."
                                   (minibuffer-contents-no-properties))
                               "none"))
       ("minibuffer_selected" . ,(nf-bool (and window (eq window (selected-window))))))))
+
+(defvar nf-prefix-reads 0 "Number of C-x events read since the prompt blocked.")
+
+(defun nf-prefix-state ()
+  "Record the command reader's keys and their frame."
+  (nf-kv `(("frame" . ,(nf-safe-selected-frame-id))
+           ("buffer" . ,(buffer-name))
+           ("reads" . ,nf-prefix-reads)
+           ("keys" . ,(format "%S" (this-command-keys-vector)))
+           ("prompt_answered" . ,(nf-bool nf-prompt-answered))
+           ,@(nf-native))))
+
+(defun nf-read-prefix (event)
+  "Report C-x before its suffix arrives."
+  (when (eq event ?\C-x)
+    (setq nf-prefix-reads (1+ nf-prefix-reads))
+    (nf-write-whole "prefix-read" (nf-prefix-state))))
+
+(defun nf-cmd-suffix ()
+  "Leave one visible mark per completed C-x b."
+  (interactive)
+  (insert "!")
+  (nf-write-whole "prefix-done" (nf-prefix-state)))
+
+(defun nf-hold-in-place (name)
+  "Block in place until the driver opens NAME/gate, NAME a directory.
+A held window configuration keeps the wait from parking: no other turn
+runs and no key is taken, so keys typed meanwhile queue in order."
+  (let ((dir (expand-file-name name nf-dir)))
+    (make-directory dir t)
+    (save-window-excursion
+      (call-process "sh" nil nil nil "-c" nf-gate-script "nf-gate" dir))))
+
+(defun nf-await-key ()
+  "Spin, at most 10 seconds, until a key is queued; return whether one is."
+  (let ((end (+ (float-time) 10)))
+    (while (and (not (input-pending-p)) (< (float-time) end)))
+    (input-pending-p)))
+
+(defun nf-cmd-hold-queue ()
+  "Hold the VM until the gate `queue/gate' opens and a key is queued."
+  (interactive)
+  (nf-hold-in-place "queue")
+  (let ((pending (nf-await-key)))
+    (when (file-exists-p (expand-file-name "queue/discard" nf-dir))
+      (discard-input)
+      (nf-write-whole "discarded" (nf-kv `(("pending" . ,(nf-bool pending))))))))
+
+(defun nf-read-suffix (event)
+  "After C-x 4, note the next queued key, then hold for `suffix/gate'."
+  (when (eq event ?4)
+    (let ((pending (nf-await-key)))
+      (nf-hold-in-place "suffix")
+      (nf-write-whole "suffix-held"
+                      (concat (nf-prefix-state)
+                              (nf-kv `(("pending" . ,(nf-bool pending))
+                                       ("buf2_text" . ,(with-current-buffer nf-buf-2 (buffer-string))))))))))
+
+(defun nf-on-peer-key (_beg _end _len)
+  "Record the key that makes frame 2's buffer `TWO_qzk'."
+  (when (equal (buffer-string) "TWO_qzk")
+    (nf-write-whole "peer-key" (nf-kv (append (nf-state) (nf-native))))))
+
+(defun nf-cmd-stolen ()
+  "Fail at once: a peer frame's key completed this frame's C-x 4."
+  (interactive)
+  (nf-record-error 'stolen-suffix (this-command-keys-vector)))
+
+(defun nf-gate-prompt ()
+  "Wait for the gate after the first prompt edit, as a completion hook would."
+  (when (equal (minibuffer-contents-no-properties) "q")
+    (remove-hook 'post-command-hook #'nf-gate-prompt t)
+    (when (equal nf-scenario "prompt-prefix")
+      (global-set-key (kbd "C-x b") #'nf-cmd-suffix)
+      (add-hook 'romacs--key-read-functions #'nf-read-prefix)
+      (global-set-key (kbd "C-x 4 b") #'nf-cmd-suffix)
+      (global-set-key (kbd "C-x 4 k") #'nf-cmd-stolen)
+      (global-set-key [f7] #'nf-cmd-hold-queue)
+      (add-hook 'romacs--key-read-functions #'nf-read-suffix)
+      (with-current-buffer nf-buf-2 (add-hook 'after-change-functions #'nf-on-peer-key nil t)))
+    ;; Post-command hooks normally inhibit quit. This wait accepts it.
+    (let ((status (condition-case nil
+                      (let ((inhibit-quit nil))
+                        (call-process "sh" nil nil nil "-c" nf-gate-script "nf-gate" nf-dir))
+                    (quit 'quit))))
+      (nf-write-whole "prompt-resumed"
+                      (nf-kv `(("status" . ,status)
+                               ("selected_frame_id" . ,(nf-safe-selected-frame-id))
+                               ,@(nf-prompt-state)))))))
 
 (defun nf-cmd-progress ()
   "Write this buffer, then park in `call-process' until the gate opens."
@@ -586,7 +687,8 @@ eval chip's claim and chip."
           (add-hook 'minibuffer-setup-hook #'nf-eval-minibuffer-setup)
           (add-hook 'minibuffer-exit-hook #'nf-eval-minibuffer-exit)
           (add-hook 'post-command-hook #'nf-eval-post-command))
-        (global-set-key [f6] (if (equal nf-scenario "progress") #'nf-cmd-prompt-here #'nf-cmd-prompt-frame))
+        (global-set-key [f6] (if (member nf-scenario '("progress" "prompt-wait" "prompt-prefix"))
+                                 #'nf-cmd-prompt-here #'nf-cmd-prompt-frame))
         (global-set-key [f7] (cond ((equal nf-scenario "quit") #'nf-cmd-spin)
                                    ((equal nf-scenario "progress") #'nf-cmd-progress)
                                    ((equal nf-scenario "caption") #'nf-cmd-caption)

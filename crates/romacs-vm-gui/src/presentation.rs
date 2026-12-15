@@ -87,8 +87,10 @@ pub fn next_pass_input(
     unread_budget: &mut usize,
 ) -> PassInput {
     if live && vm.take_quit_key() {
+        let root = vm.selected_root_id();
+        if vm.quit_prompt_wait(root) { return PassInput::Yield; }
         vm.clear_unread_events();
-        return PassInput::Host(crate::quit::quit_key(vm.selected_root_id()));
+        return PassInput::Host(crate::quit::quit_key(root));
     }
     if live && vm.unread_pending() {
         let quit = queue.iter().position(|event| crate::quit::is_quit_char(event)

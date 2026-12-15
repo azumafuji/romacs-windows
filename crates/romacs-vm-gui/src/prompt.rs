@@ -19,6 +19,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+mod blocked;
+
 /// A painted frame: snapshot, selected window, presentation, window ends, text animations.
 pub type Painted = (Rc<romacs_layout_input::FrameSnapshot>, Option<u64>, u64, Vec<romacs_vm::WindowEnd>,
                     Vec<(u64, romacs_display_protocol::text_animation::TextAnimation)>);
@@ -29,6 +31,8 @@ pub struct Shared {
     /// Events received but not yet dispatched: the outer loop's one input
     /// queue (main.rs `queue`), which every read takes from and adds to.
     pub pending: VecDeque<InputEvent>,
+    /// Input reserved for a parked prompt or its peers' prefixes.
+    pub(super) blocked: Option<blocked::Blocked>,
     /// Last presentation id submitted, by either loop.
     pub presentation: u64,
     /// The launch screen while it shows (loading.rs): whichever loop
@@ -157,7 +161,7 @@ fn discard_pending(
     cut: u64,
 ) {
     take_arrivals(shared, input, Some(cutoff));
-    shared.pending.retain(|event| !InputCutoff::is_discarded_at(event, cut));
+    shared.pending.retain(|event| !cutoff.is_discarded_at(event, cut));
 }
 
 /// Whether EVENT closes the window.
@@ -300,6 +304,7 @@ fn next_event(shared: &std::cell::RefCell<Shared>, input: &crossbeam_channel::Re
                 match crate::host_wait::wait(input, native, left, processes) {
                     crate::host_wait::Wake::Input(event) => {
                         if cutoff.is_some_and(|c| c.is_discarded(&event)) { continue; }
+                        let Some(event) = shared.borrow_mut().route(event) else { continue };
                         event
                     }
                     // A termination signal ends the prompt as a closed frame
@@ -389,11 +394,14 @@ impl GuiHost {
 
 /// The events INPUT holds now, queued in SHARED after those already there,
 /// skipping any user input already past CUTOFF.
-fn take_arrivals(shared: &mut Shared, input: &crossbeam_channel::Receiver<InputEvent>, cutoff: Option<&InputCutoff>) {
+pub(super) fn take_arrivals(shared: &mut Shared, input: &crossbeam_channel::Receiver<InputEvent>, cutoff: Option<&InputCutoff>) {
     let available = input.len();
-    shared.pending.extend(
-        input.try_iter().take(available).filter(|event| !cutoff.is_some_and(|c| c.is_discarded(event))),
-    );
+    let arrivals = input.try_iter().take(available).filter(|event| !cutoff.is_some_and(|c| c.is_discarded(event)));
+    if let Some(blocked) = &mut shared.blocked {
+        crate::presentation::admit(&mut shared.pending, arrivals.filter_map(|event| blocked.route(event)), available);
+    } else {
+        crate::presentation::admit(&mut shared.pending, arrivals, available);
+    }
 }
 
 /// Whether SHARED's queue holds input a read returns: GNU's
@@ -523,8 +531,11 @@ impl HostInput for GuiHost {
         key_waits(&self.shared.borrow())
     }
 
-    fn discard_input(&mut self) {
-        let cut = self.sender.discard_input();
+    fn discard_input(&mut self, prefixes: &[u64]) {
+        // A prefix keeps its suffix after the minibuffer has closed too.
+        let mut readers = self.shared.borrow().reserved_roots().to_vec();
+        readers.extend_from_slice(prefixes);
+        let cut = self.sender.discard_input(&readers);
         discard_pending(&mut self.shared.borrow_mut(), self.sender.input(), self.sender.input_cutoff(), cut);
     }
 

@@ -104,7 +104,8 @@ impl Leaf<'_> {
 
     /// Drop queued host input (keyboard.c `Fdiscard_input`).
     pub(crate) fn discard_host_input(&mut self) {
-        self.vm.ui.discard_input();
+        let readers: Vec<_> = self.vm.parked_prefixes().map(|(_, root)| root).collect();
+        self.vm.ui.discard_input(&readers);
     }
 
     /// `romacs--take-key-repeats`: (REPEATS AFTER-PRESS LONGEST-HOLD-MS)

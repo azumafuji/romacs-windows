@@ -1,9 +1,10 @@
 //! One pass resumes ready commands, takes the input already present, and
-//! yields to redisplay. A parked prompt goes straight back to its waiters.
+//! yields to redisplay. Only an immediate prompt loan skips input.
 use super::CommandLoop;
 use crate::{close_window, command_input, echo, exit, latency, leave_evaluator_busy,
             native, native_admission, prompt, queue, reply, report_command, roots, run_surface_event,
             service_native, shutdown_editor, tab_bar_click, terminate, timers, tracing, tracked};
+use romacs_core::TurnId;
 use romacs_display_protocol::frame_time::EventTime;
 use romacs_display_runtime::thread_comm::InputEvent;
 use romacs_vm::{CommandEvent, CommandOutcome, Vm};
@@ -17,8 +18,19 @@ enum Batch {
     End(exit::Exit),
 }
 
+enum Dispatch {
+    Start(Option<CommandEvent>),
+    Suffix(TurnId),
+}
+
 fn window_closed() -> exit::Exit { exit::Exit::new("window-close", "", 0) }
 fn gui_quit() -> exit::Exit { exit::Exit::new("gui-quit", "", 0) }
+
+impl Drop for CommandLoop<'_> {
+    fn drop(&mut self) {
+        self.session.host.borrow_mut().release_input();
+    }
+}
 
 impl CommandLoop<'_> {
     pub(super) fn run(mut self, vm: &mut Vm) -> Result<exit::Exit, String> {
@@ -53,10 +65,23 @@ impl CommandLoop<'_> {
         if closed && close_window(vm, host, self.view.lend())? {
             return Ok(Some(window_closed()));
         }
+        // Check the channel too. A quit behind the key that ended the
+        // idle wait takes priority over an I/O result ready in this pass.
+        let reader = vm.parked_prompt();
+        if reader.is_some() && let Some((_, root)) = vm.blocked_prompt() {
+            let mut shared = host.borrow_mut();
+            shared.reserve_prompt(root);
+            prompt::take_arrivals(&mut shared, sender.input(), Some(sender.input_cutoff()));
+            shared.prompt_quits(|id| vm.quit_prompt_wait(id));
+        }
         // Parked commands whose waits ended, or a C-g in their buffers quit.
         for (id, woke) in self.waits.take_turns(vm, Instant::now()) {
+            if reader == Some(id) {
+                host.borrow_mut().resume_prompt(vm.parked_prefixes().map(|(_, root)| root));
+            }
             let lent = self.view.lend();
             let (outcome, closed) = lent.run(host, |live| live.resume_command_turn(vm, id, woke, &mut self.waits));
+            if reader == Some(id) { host.borrow_mut().release_input(); }
             leave_evaluator_busy(vm, sender);
             match outcome {
                 Ok(Some(outcome)) => report_command(outcome, self.session.last_presentation())?,
@@ -79,18 +104,22 @@ impl CommandLoop<'_> {
         let sender = self.session.sender;
         let live = self.session.options.live;
         // Limit this pass to input already here, including keys taken by reads.
-        let available = sender.input().len();
         romacs_vm_gui::watchdog::input_taken();
-        presentation::admit(&mut queue(host), sender.input().try_iter().take(available).filter(|event| !sender.input_discarded(event)), available);
+        prompt::take_arrivals(&mut host.borrow_mut(), sender.input(), Some(sender.input_cutoff()));
         let mut unread_budget = presentation::UNREAD_PER_PASS;
         loop {
-            if vm.parked_prompt().is_some() { return Ok(Batch::Parked); }
+            if vm.parked_prompt().is_some() {
+                let Some((_, root)) = vm.blocked_prompt() else { return Ok(Batch::Parked) };
+                let mut shared = host.borrow_mut();
+                shared.reserve_prompt(root);
+                if shared.prompt_quits(|id| vm.quit_prompt_wait(id)) { return Ok(Batch::Parked); }
+            }
             // Drop the queue borrow before Lisp or a nested read can use it.
             let input = presentation::next_pass_input(vm, live, &mut queue(host), &mut unread_budget);
             let end = match input {
                 PassInput::Unread => {
                     vm.timer_stop_idle();
-                    self.command(vm, None, None, Instant::now())?
+                    self.command(vm, Dispatch::Start(None), None, Instant::now())?
                 }
                 PassInput::Host(event) => self.event(vm, event)?,
                 PassInput::Yield => return Ok(Batch::Yield(unread_budget)),
@@ -143,15 +172,19 @@ impl CommandLoop<'_> {
             }
             return Ok(None);
         }
-        if live && root == vm.selected_root_id() && terminal_key(vm, &event, ingress)? { return Ok(None); }
+        let prefix = if self.waits.is_empty() { None } else {
+            vm.parked_prefixes().find_map(|(id, own)| (own == root).then_some(id))
+        };
+        if live && prefix.is_none() && root == vm.selected_root_id() && terminal_key(vm, &event, ingress)? { return Ok(None); }
         // The Lisp command loop reads the key itself, from the host keyboard's queue.
         let (raw, key) = command_input(event, live, &host.borrow().roots.shown(root, &self.previous).frame.snapshot, held);
         let Some(key) = key else { return Ok(None) };
         if let Some(raw) = raw { queue(host).push_front(tracked(raw, delivery)); }
-        self.command(vm, Some(key), ingress, command_start)
+        let dispatch = prefix.map_or(Dispatch::Start(Some(key)), Dispatch::Suffix);
+        self.command(vm, dispatch, ingress, command_start)
     }
 
-    fn command(&mut self, vm: &mut Vm, first: Option<CommandEvent>, received: Option<EventTime>,
+    fn command(&mut self, vm: &mut Vm, dispatch: Dispatch, received: Option<EventTime>,
                command_start: Instant) -> Result<Option<exit::Exit>, String> {
         let host = self.session.host;
         let sender = self.session.sender;
@@ -159,7 +192,10 @@ impl CommandLoop<'_> {
         self.trigger.command();
         let outcome = if live {
             let lent = self.view.lend();
-            let (outcome, closed) = lent.run(host, |live| live.host_command_turn(vm, first.as_ref(), &mut self.waits));
+            let (outcome, closed) = lent.run(host, |live| match dispatch {
+                Dispatch::Suffix(id) => live.resume_command_turn(vm, id, self.waits.take_prefix(id), &mut self.waits),
+                Dispatch::Start(first) => live.host_command_turn(vm, first.as_ref(), &mut self.waits),
+            });
             leave_evaluator_busy(vm, sender);
             if closed && close_window(vm, host, self.view.lend())? {
                 return Ok(Some(window_closed()));
@@ -169,7 +205,8 @@ impl CommandLoop<'_> {
             // No host keyboard here: each key is one complete
             // sequence, whose read ends at once past it.
             vm.eval_source("(set-buffer (window-buffer (selected-window)))")?;
-            vm.command_event(first.expect("a host key")).map(Some)
+            let Dispatch::Start(Some(key)) = dispatch else { unreachable!("a host key") };
+            vm.command_event(key).map(Some)
         };
         if live && vm.variable_non_nil("romacs-gui-quit-requested") == Some(true) {
             return Ok(Some(gui_quit()));

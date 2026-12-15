@@ -41,13 +41,21 @@ impl Drop for Waiters {
     }
 }
 
+/// A read lends the evaluator for one round. A blocked prompt also lets
+/// other roots read commands while the host holds its own keys.
+#[derive(Clone, Copy)]
+pub(super) enum InputOwner {
+    Reading(TurnId),
+    Waiting(TurnId, u64),
+}
+
 #[derive(Default)]
 pub(super) struct Turns {
     /// Turns parked at a wait of their own, each resumed on its own when its
     /// wait ends (`park.rs`).
     pub(super) waiting: BTreeMap<TurnId, ParkedTurn>,
     /// A minibuffer reader lending the evaluator to ready peers, never its input.
-    pub(super) input_owner: Option<TurnId>,
+    pub(super) input_owner: Option<InputOwner>,
     pub(super) spare: Vec<MutatorRest>,
     /// The buffer the running command runs for.
     pub(super) owner: Option<Value>,
@@ -217,6 +225,7 @@ impl ProcessPoll {
 pub(crate) enum WaitSite {
     Block(&'static str),
     Prompt,
+    Prefix(u64),
 }
 
 impl WaitRecord {
@@ -224,6 +233,12 @@ impl WaitRecord {
     pub(crate) fn prompt() -> Self {
         Self { site: WaitSite::Prompt,
             ..Self::child(Vec::new(), Some(Duration::ZERO), crate::quit::Quit::Never, false) }
+    }
+
+    /// The frame's next key, with no deadline or implicit prompt loan.
+    pub(crate) fn prefix(root: u64) -> Self {
+        Self { site: WaitSite::Prefix(root),
+            ..Self::child(Vec::new(), None, crate::quit::Quit::Never, false) }
     }
 
     /// Index only the peer copy. The host and the continuation keep
@@ -300,6 +315,7 @@ impl Vm {
         next.current_stream = self.mutator.current_stream;
         let nested = self.owner_turns.spare.pop().unwrap_or_default();
         let mut input = CommandKeys::default();
+        self.reads.exchange_prefix(&mut input);
         self.store_stream(Store::Park(&mut input, self.owner_turns.owner.and(self.turn_claims.running())));
         let callbacks = self.parked_callbacks();
         let queues = self.parked_queues();
@@ -347,6 +363,7 @@ impl Vm {
         self.owner_turns.spare.push(rest);
         self.loader.active = parked.loader;
         self.macro_record.restore_active(parked.macros);
+        self.reads.exchange_prefix(&mut parked.input);
         self.store_stream(Store::Resume(&mut parked.input, id));
         self.typing.restore_active(parked.typing);
         self.owner_turns.owner = parked.owner;
@@ -391,8 +408,21 @@ impl Vm {
     /// it, else the first waiting for it. The keys queued behind it run
     /// after, as GNU's `cmd_error` leaves type-ahead alone (keyboard.c).
     pub(crate) fn route_waiting_quit(&mut self, buffer: Value, last: Value) -> bool {
-        if self.parked_prompt().is_some() || last.integer_value() != Some(crate::QUIT_CHAR) { return false; }
+        if last.integer_value() != Some(crate::QUIT_CHAR)
+            || matches!(self.owner_turns.input_owner, Some(InputOwner::Reading(_))) {
+            return false;
+        }
         let Some(id) = self.waiting_quit_target(buffer) else { return false };
+        if self.parked_prompt() == Some(id) { return false; }
+        self.queue_turn_quit(id)
+    }
+
+    /// Route one quit press from ROOT to its blocked prompt, if any.
+    pub fn quit_prompt_wait(&mut self, root: u64) -> bool {
+        self.blocked_prompt().is_some_and(|(id, own)| root == own && self.queue_turn_quit(id))
+    }
+
+    fn queue_turn_quit(&mut self, id: TurnId) -> bool {
         let Some(turn) = self.owner_turns.waiting.get_mut(&id) else { return false };
         if turn.quit_presses == 0 { self.owner_turns.quits.push(id); }
         turn.quit_presses = turn.quit_presses.saturating_add(1);
@@ -446,9 +476,27 @@ impl Vm {
         }).collect()
     }
 
-    /// The prompt briefly out of the VM while a ready peer runs.
+    /// The parked turn that owns the minibuffer and its input.
     pub fn parked_prompt(&self) -> Option<TurnId> {
-        self.owner_turns.input_owner
+        match self.owner_turns.input_owner? {
+            InputOwner::Reading(id) | InputOwner::Waiting(id, _) => Some(id),
+        }
+    }
+
+    /// The prompt at a real wait and the native root whose keys it keeps.
+    pub fn blocked_prompt(&self) -> Option<(TurnId, u64)> {
+        match self.owner_turns.input_owner? {
+            InputOwner::Waiting(id, root) => Some((id, root)),
+            InputOwner::Reading(_) => None,
+        }
+    }
+
+    /// The turns waiting for a suffix, each with its own native frame.
+    pub fn parked_prefixes(&self) -> impl Iterator<Item = (TurnId, u64)> + '_ {
+        self.owner_turns.waiting.iter().filter_map(|(&id, turn)| match turn.wait.as_ref()?.site {
+            WaitSite::Prefix(root) => Some((id, root)),
+            _ => None,
+        })
     }
 
     /// Readiness is level-triggered. Another reader may already have drained

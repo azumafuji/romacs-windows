@@ -167,9 +167,9 @@ pub trait HostInput {
     fn take_key_repeats(&mut self) -> Option<romacs_display_protocol::key_repeat_log::KeyRepeatCounts> {
         None
     }
-    /// Drop queued user input (keyboard.c `Fdiscard_input`), keeping window,
-    /// focus, resize and renderer notifications intact.
-    fn discard_input(&mut self) {}
+    /// Keep window, focus, resize and renderer notifications, and the
+    /// suffixes of sequences parked on the frames in READERS.
+    fn discard_input(&mut self, _readers: &[u64]) {}
 }
 
 /// What `romacs--native-window` asks of the host.
@@ -206,11 +206,13 @@ impl crate::ui::Ui {
     }
 
     /// Drop input, leaving window and renderer notifications queued.
-    pub(crate) fn discard_input(&mut self) {
-        self.deferred_key = None;
+    pub(crate) fn discard_input(&mut self, readers: &[u64]) {
+        if self.deferred_key.as_ref().is_some_and(|(_, root)| !readers.contains(root)) {
+            self.deferred_key = None;
+        }
         self.with(|ui| {
-            if let Some(host) = &mut ui.host_input { host.discard_input(); }
-            else if let Some(wait) = &mut ui.host_wait { wait.host.discard_input(); }
+            if let Some(host) = &mut ui.host_input { host.discard_input(readers); }
+            else if let Some(wait) = &mut ui.host_wait { wait.host.discard_input(readers); }
         });
     }
 }

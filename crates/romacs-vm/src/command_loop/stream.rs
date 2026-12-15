@@ -80,6 +80,7 @@ impl InputStream {
 /// The keys of one in-flight command, kept with that command across lends.
 #[derive(Default)]
 pub(crate) struct CommandKeys {
+    prefix: Option<Box<KeyseqFrame>>,
     context: Option<Context>,
     keys: Vec<Value>,
     single_key_start: usize,
@@ -98,6 +99,7 @@ impl CommandKeys {
     }
 
     pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
+        if let Some(prefix) = &mut self.prefix { prefix.visit_values(visit); }
         if let Some(context) = &mut self.context { context.iter_mut().for_each(&mut *visit); }
         self.keys.iter_mut().chain(&mut self.raw_keys).for_each(visit);
     }
@@ -232,11 +234,15 @@ pub(crate) struct Act {
     pub(super) keyseq: Option<KeyseqFrame>,
 }
 
-/// Only the outermost command read can lend its empty key sequence.
+/// Only the outermost command read can hand its next key to the host.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Prompt {
     #[default]
     Ordinary,
+    /// A peer has a single key admitted by its frame.
+    Peer,
+    /// It read that key. The host must route any suffix back to this turn.
+    Prefix,
     First,
     HandOff,
 }
@@ -255,6 +261,8 @@ impl Act {
 pub(crate) struct Reads {
     acts: Vec<Act>,
     pub(super) prompt: Prompt,
+    /// Between a peer handoff and parking, and again until its next read.
+    pub(super) prefix: Option<Box<KeyseqFrame>>,
     /// The reader's Lisp calls so far: a map taken at one count is current
     /// while the count stays (no Lisp ran since).
     pub(super) callouts: u64,
@@ -279,6 +287,12 @@ impl Reads {
     pub(super) fn sequence(&mut self, at: usize) -> &mut KeyseqFrame {
         self.act(at).keyseq.as_mut().expect("an activation reading a key sequence")
     }
+    pub(crate) fn exchange_prefix(&mut self, input: &mut CommandKeys) {
+        std::mem::swap(&mut self.prefix, &mut input.prefix);
+    }
+    pub(super) fn peer_suffix(&self) -> bool {
+        self.prompt == Prompt::Prefix && self.acts.len() == 1
+    }
     pub(crate) fn first_prompt_key(&self) -> bool {
         self.prompt == Prompt::First && matches!(self.acts.as_slice(), [act] if act.keyseq.as_ref().is_some_and(KeyseqFrame::untouched))
     }
@@ -294,6 +308,7 @@ impl Reads {
     }
     /// Every Value the live reads hold, for the collector to mark and rewrite.
     pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
+        if let Some(prefix) = &mut self.prefix { prefix.visit_values(visit); }
         for act in &mut self.acts {
             visit(&mut act.result);
             if let Some((_, value)) = &mut act.write { visit(value); }
