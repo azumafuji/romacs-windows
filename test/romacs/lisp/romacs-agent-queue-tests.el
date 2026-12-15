@@ -836,6 +836,51 @@ error event raised on a session, newest first, and `sent' each line written."
           (should-not (romacs-agent-queue again)))
         (should-not (romacs-agent-store-queued id))))))
 
+(ert-deftest romacs-agent-queue-restores-joined-inputs-in-one-write ()
+  ;; The harness accepted a group just before a restart.  Publish the
+  ;; recovered queue once, without an intermediate copy for each item.
+  (romacs-agent-test-with-store
+    (let* ((id "8a716a0b-0000-4000-8000-000000000000")
+           (dir (expand-file-name id (romacs-agent--state-root)))
+           (session (romacs-agent--make :id id :dir dir :harness 'claude :state 'idle))
+           (file (romacs-agent-store--queued-file id))
+           (write-queue (symbol-function 'romacs-agent-store--queued-write-file))
+           (writes 0))
+      (romacs-agent-store--queued-write-file
+       file (cl-loop for name in '("first" "second" "third") for n from 1
+                     collect (romacs-agent-item name :position n :id name)))
+      (write-region "{\"seq\":1,\"in\":{\"romacsQueued\":\"first\",\"romacsJoined\":[\"second\",\"third\"]}}\n"
+                    nil (expand-file-name "journal.jsonl" dir) nil 'silent)
+      (cl-letf (((symbol-function 'romacs-agent-store--queued-write-file)
+                 (lambda (path items)
+                   (cl-incf writes)
+                   (funcall write-queue path items))))
+        (romacs-agent--restore-queue session nil))
+      (should-not (romacs-agent-queue session))
+      (should-not (romacs-agent-store-queued id))
+      (should (= writes 1)))))
+
+(ert-deftest romacs-agent-queue-failed-recovery-keeps-the-mark ()
+  (romacs-agent-test-with-store
+    (let* ((id "8a716a0b-0000-4000-8000-000000000001")
+           (dir (expand-file-name id (romacs-agent--state-root)))
+           (session (romacs-agent--make :id id :dir dir :state 'idle :harness 'claude))
+           (mark (expand-file-name (concat id ".queued") (romacs-agent--marks-dir))))
+      (romacs-agent-mark id 'queued t)
+      (romacs-agent-store--queued-write-file
+       (romacs-agent-store--queued-file id) (list (romacs-agent-item "sent" :position 1 :id "sent")))
+      (write-region "{\"seq\":1,\"in\":{\"romacsQueued\":\"sent\"}}\n"
+                    nil (expand-file-name "journal.jsonl" dir) nil 'silent)
+      (cl-letf (((symbol-function 'romacs-agent-store--queued-write-file)
+                 (lambda (_path _items) (error "Disk full"))))
+        (romacs-agent--restore-queue session nil))
+      (should (file-exists-p mark))
+      (should-not (romacs-agent-queue session))
+      (should (romacs-agent-store-queued id))
+      (romacs-agent--restore-queue session nil)
+      (should-not (file-exists-p mark))
+      (should-not (romacs-agent-store-queued id)))))
+
 (ert-deftest romacs-agent-a-kept-message-unsure-waits ()
   ;; Its lookup failed (grep unable to read its journal): not sent now,
   ;; its row kept for the next load, and said as an error (its parent's

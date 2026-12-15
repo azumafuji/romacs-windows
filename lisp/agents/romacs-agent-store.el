@@ -333,34 +333,34 @@ Signal a user error if any kept row is missing or cannot be saved."
       (when (eq (car answer) 'error)
         (user-error "Message still queued unchanged: %s" (error-message-string (cadr answer)))))))
 
-(defun romacs-agent-store--queued-places (id places)
-  "Move each kept item of session ID in PLACES, (ITEM-ID . POSITION), to its
-new position in `DIR/queued.json'."
-  (romacs-agent-store--queued-mutate
-   id
-   (lambda (items file)
-     (if (and (null items) (not (file-exists-p file)))
-         :skip
-       (dolist (row items)
-         (when-let* ((place (assoc (romacs-agent-item-id row) places)))
-           (setf (romacs-agent-item-position row) (cdr place))))
-       items))
-   nil t))
+(defun romacs-agent-store--queued-places (id places &optional sent done)
+  "Move PLACES and remove SENT from session ID in one atomic write.
+PLACES pairs kept message IDs with positions.  SENT lists delivered
+IDs.  Leave unrelated rows alone.  Call DONE with the write result."
+  (let ((changes (make-hash-table :test #'equal)))
+    (dolist (place places) (puthash (car place) (cdr place) changes))
+    (dolist (key sent) (puthash key 'sent changes))
+    (romacs-agent-store--queued-mutate
+     id
+     (lambda (rows file)
+       (if (or rows (file-exists-p file))
+           (cl-loop for row in rows
+                    for change = (gethash (romacs-agent-item-id row) changes)
+                    when (numberp change) do (setf (romacs-agent-item-position row) change)
+                    unless (eq change 'sent) collect row)
+         :skip))
+     done t)))
 
-(defun romacs-agent-store-queued-reorder (id items)
-  "Move the kept entries of ITEMS for session ID to their current positions."
-  (when items
-    (romacs-agent-store--queued-places
-     id (mapcar (lambda (item) (cons (romacs-agent-item-id item) (romacs-agent-item-position item))) items))))
+(defun romacs-agent-store-queued-reorder (id items &optional sent)
+  "Persist the new positions of ITEMS kept for session ID and drop SENT IDs."
+  (let ((places (cl-loop for item in items when (romacs-agent-item-kept item)
+                         collect (cons (romacs-agent-item-id item) (romacs-agent-item-position item)))))
+    (when (or places sent)
+      (romacs-agent-store--queued-places id places sent))))
 
 (defun romacs-agent-store-queued-delete (id item-id &optional done)
   "Let go of kept message ITEM-ID of session ID in `DIR/queued.json'."
-  (romacs-agent-store--queued-mutate
-   id
-   (lambda (items file)
-     (let ((remaining (cl-remove-if (lambda (row) (equal (romacs-agent-item-id row) item-id)) items)))
-       (if (or items (file-exists-p file)) remaining :skip)))
-   done t))
+  (romacs-agent-store--queued-places id nil (list item-id) done))
 
 (defun romacs-agent-store-queued-clear (id)
   "Let go of every message kept for session ID in `DIR/queued.json'."

@@ -356,6 +356,25 @@ USER: its user wrote it, theirs to change while it waits."
   (prog1 (romacs-agent--keep-item session item)
     (unless romacs-agent--queue-quiet (romacs-agent--changed session))))
 
+(defun romacs-agent--restored-order (waiting kept)
+  "Insert KEPT after front items in WAITING, assigning positions in order."
+  (if (null waiting) kept
+    (let* ((cut (1+ (or (cl-position-if #'romacs-agent-item-front waiting :from-end t) -1)))
+           (order (append (seq-take waiting cut) kept (seq-drop waiting cut)))
+           (place (- (apply #'min (mapcar #'romacs-agent-item-position order)) 1e-3)))
+      (dolist (item order)
+        (setf (romacs-agent-item-position item) (setq place (+ place 1e-3))))
+      order)))
+
+(defun romacs-agent--rebuild-queue (session order)
+  "Put SESSION's messages back in ORDER and notify its views once."
+  (setf (romacs-agent-queue session) nil
+        (romacs-agent-queue-tail session) nil
+        (romacs-agent-queue-length session) 0)
+  (let ((romacs-agent--queue-quiet t))
+    (dolist (item order) (romacs-agent--enqueue session item)))
+  (romacs-agent--changed session))
+
 (defun romacs-agent--dequeue (session item &optional skip-unkeep)
   "Take ITEM (by identity) out of SESSION's queue; non-nil when it was there.
 When SKIP-UNKEEP is non-nil, assume its durable record was already removed."

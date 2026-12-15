@@ -649,42 +649,41 @@ listening, serve their relays, sweep what ended processes left, and say so."
 
 (defun romacs-agent--restore-queue (session _manifest)
   "Restore queued messages for loaded SESSION, preserving order."
-  (catch 'romacs-agent-store--unread
-    (if (romacs-agent-cancelled session)
-        (romacs-agent--clear-queue session)
-      (let* ((waiting (romacs-agent-queue session))
-             (ids (delq nil (mapcar #'romacs-agent-item-id waiting)))
-             (kept (cl-remove-if (lambda (item) (member (romacs-agent-item-id item) ids))
-                                 (condition-case err (romacs-agent-store-queued (romacs-agent-id session))
-                                   (romacs-agent-store-unread
-                                    (message "Romacs: %s's queued messages could not be read: %s"
-                                             (romacs-agent-id session) (nth 2 err))
-                                    (throw 'romacs-agent-store--unread nil)))))
-             (found (and kept (romacs-agent--delivery-status session kept))))
-        (dolist (id (car found)) (romacs-agent-store-queued-delete (romacs-agent-id session) id))
-        (setq kept (cl-remove-if (lambda (item) (or (member (romacs-agent-item-id item) (car found))
-                                                    (member (romacs-agent-item-id item) (cdr found))))
-                                 kept))
-        (unless (or kept waiting (cdr found))
-          (romacs-agent-mark (romacs-agent-id session) 'queued nil))
-        (when kept
-          (let ((order (let ((cut (1+ (or (cl-position-if #'romacs-agent-item-front waiting :from-end t) -1))))
-                         (append (seq-take waiting cut) kept (seq-drop waiting cut)))))
-            (setf (romacs-agent-queue session) nil (romacs-agent-queue-tail session) nil
-                  (romacs-agent-queue-length session) 0)
-            (when waiting
-              (let ((place (- (apply #'min (mapcar #'romacs-agent-item-position order)) 1e-3)))
-                (dolist (item order)
-                  (setf (romacs-agent-item-position item) (setq place (+ place 1e-3))))
-                (romacs-agent-store-queued-reorder (romacs-agent-id session)
-                                                   (cl-remove-if-not #'romacs-agent-item-kept order))))
-            (let ((romacs-agent--queue-quiet t))
-              (dolist (item order) (romacs-agent--enqueue session item)))
-            (romacs-agent--changed session))
-          (romacs-agent--dispatch session)
-          (run-at-time 0 nil #'romacs-agent--resume-restored session)
-          (when (cl-find romacs-agent--limit-continue kept :key #'romacs-agent-item-own :test #'equal)
-            (romacs-agent--go-on session)))))))
+  (if (romacs-agent-cancelled session)
+      (romacs-agent--clear-queue session)
+    (condition-case saved
+        (romacs-agent-store-queued (romacs-agent-id session))
+      (romacs-agent-store-unread
+       (message "Romacs: %s's queued messages could not be read: %s"
+                (romacs-agent-id session) (nth 2 saved))
+       nil)
+      (:success (romacs-agent--recover-queue session saved)))))
+
+(defun romacs-agent--queued-except (items ids)
+  "Keep ITEMS in order except for those named by IDS."
+  (if (or (null items) (null ids)) items
+    (let ((known (make-hash-table :test #'equal)))
+      (dolist (id ids) (puthash id t known))
+      (cl-remove-if (lambda (item) (gethash (romacs-agent-item-id item) known)) items))))
+
+(defun romacs-agent--recover-queue (session saved)
+  "Recover only messages from SAVED known to be unsent and new to SESSION."
+  (let* ((id (romacs-agent-id session))
+         (waiting (romacs-agent-queue session))
+         (pending (romacs-agent--queued-except saved (delq nil (mapcar #'romacs-agent-item-id waiting))))
+         (found (and pending (romacs-agent--delivery-status session pending)))
+         (kept (romacs-agent--queued-except pending (append (car found) (cdr found))))
+         (order (and kept (romacs-agent--restored-order waiting kept)))
+         (answer (romacs-agent-store-queued-reorder id (and waiting order) (car found))))
+    (cond ((eq (car answer) 'error)
+           (message "Romacs: %s's queue could not be updated: %s" id (error-message-string (cadr answer))))
+          ((not (or kept waiting (cdr found))) (romacs-agent-mark id 'queued nil)))
+    (when kept
+      (romacs-agent--rebuild-queue session order)
+      (romacs-agent--dispatch session)
+      (run-at-time 0 nil #'romacs-agent--resume-restored session)
+      (when (cl-find romacs-agent--limit-continue kept :key #'romacs-agent-item-own :test #'equal)
+        (romacs-agent--go-on session)))))
 
 (defun romacs-agent--resume-restored (session)
   "Resume SESSION, its kept messages restored, when it was stopped with
