@@ -32,16 +32,15 @@
 (require 'romacs-agent-store)
 (require 'romacs-working)
 (require 'romacs-agent-log-activity)
+(require 'romacs-agent-workers)
 (require 'romacs-agent-log-attach)
 (require 'romacs-agent-composer)
 (require 'romacs-agent-ask)
 (require 'romacs-markdown)
 (require 'romacs-markdown-code)
 
-(defvar romacs-agent-ui-changed-hook)
 (declare-function romacs-chrome-root-frame "romacs-chrome" (&optional frame-or-window))
 (declare-function romacs-agents "romacs-agent-board" ())
-(declare-function romacs-agent-ui--summarize-children "romacs-agent-ui" (session))
 (declare-function romacs-agent-menu--session "romacs-agent-menu" ())
 (declare-function romacs-agent-log-source-queue "romacs-agent-log-queue" (source session))
 

@@ -145,6 +145,11 @@ under C-c as well.")
 
 ;;; State
 
+(defvar-local romacs-agent-ui--session nil)
+
+(defvar-local romacs-agent-ui--chip nil
+  "The chat's chip, (INPUTS . TEXT): the inputs it was last made from.")
+
 (defvar-local romacs-agent-log--session nil "The session this chat shows.")
 (defvar-local romacs-agent-log--session-id nil
   "The id of the session this chat shows: what its views read of it is

@@ -24,7 +24,6 @@
 (require 'romacs-agent-log-render)
 
 (defvar romacs-agent-event-functions)
-(defvar romacs-agent-ui--session)
 (declare-function romacs-agent-get "romacs-agent-state" (id &optional row-only))
 (declare-function romacs-agent-submit "romacs-agent-submit" (session-id intent callback))
 (declare-function romacs-agent-interrupt "romacs-agent-attach" (session))

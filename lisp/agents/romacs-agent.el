@@ -45,7 +45,7 @@
 
 (declare-function romacs-agent-show "romacs-agent-log")
 (declare-function romacs-agent-index-session "romacs-agent-index" (id))
-(declare-function romacs-agent-ui--batch "romacs-agent-ui" ())
+(declare-function romacs-agent-ui--batch "romacs-agent-workers" ())
 (declare-function romacs-agent-watch-stop "romacs-agent-watch" (session))
 
 (autoload 'romacs-agent-summary "romacs-agent-summary"
