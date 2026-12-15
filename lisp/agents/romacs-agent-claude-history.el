@@ -10,26 +10,8 @@
 (require 'cl-lib)
 (require 'romacs-agent-transcript)
 (require 'romacs-agent-record)
-(declare-function romacs-agent--text-of "romacs-agent-transport" (content))
-(declare-function romacs-agent--claude-incoming "romacs-agent-claude" (text))
-(declare-function romacs-agent--claude-user-events "romacs-agent-claude" (line parent compacting))
-(declare-function romacs-agent--claude-message-events "romacs-agent-claude" (message parent streamed))
-
-(defun romacs-agent-claude-history--tool-result-p (content)
-  "Whether CONTENT contains a tool result."
-  (and (vectorp content)
-       (cl-some (lambda (block)
-                  (and (hash-table-p block) (equal (gethash "type" block) "tool_result")))
-                content)))
-
-(defun romacs-agent-claude-history--prompt (content)
-  "The user's typed text in a Claude Code message CONTENT, or nil (a tool
-result, an injected context)."
-  (cond ((stringp content) (and (romacs-agent-transcript-title content) content))
-        ((vectorp content)
-         (unless (romacs-agent-claude-history--tool-result-p content)
-           (let ((text (romacs-agent--text-of content)))
-             (and (romacs-agent-transcript-title text) text))))))
+(require 'romacs-agent-transport)
+(require 'romacs-agent-claude-messages)
 
 (defun romacs-agent-claude-history--keep (object)
   "Whether Claude Code's transcript line OBJECT is a message's."
@@ -42,13 +24,14 @@ project it was run, or nil."
 
 (defun romacs-agent-claude-history--turn-start (content mode &optional uuid)
   "Events beginning a turn from CONTENT in MODE, tagged with UUID, or nil."
-  (unless (romacs-agent-claude-history--tool-result-p content)
-    (let ((extra (and (stringp uuid) (list :uuid uuid))))
-      (if-let* ((incoming (romacs-agent--claude-incoming (romacs-agent--text-of content))))
+  (unless (and (vectorp content) (romacs-agent--claude-tool-result-p content))
+    (let ((text (romacs-agent--text-of content))
+          (extra (and (stringp uuid) (list :uuid uuid))))
+      (if-let* ((incoming (romacs-agent--claude-incoming text)))
           (mapcar (lambda (note) (append (list :type 'arrival) note extra)) incoming)
-        (when-let* ((prompt (romacs-agent-claude-history--prompt content)))
+        (when (and (or (stringp content) (vectorp content)) (romacs-agent-transcript-title text))
           (list (list :type 'meta :permission-mode mode)
-                (append (list :type 'input :text prompt) extra)))))))
+                (append (list :type 'input :text text) extra)))))))
 
 (defun romacs-agent-claude-history--events (objects &optional above below)
   "A Claude Code transcript's OBJECTS as chat events: each a line's hash
