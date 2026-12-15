@@ -2,6 +2,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+;; Turn local actions into service requests and interpret their replies.
+;; The connection layer owns retries for the link to the service.
+
 ;;; Code:
 
 (require 'cl-lib)

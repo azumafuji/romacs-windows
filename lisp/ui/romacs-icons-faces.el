@@ -2,6 +2,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+;; Customize these faces to change icon colours.  The mapping from file
+;; names to icons lives in romacs-icons-files.el.
+
 ;;; Code:
 
 (defface romacs-icon '((t))

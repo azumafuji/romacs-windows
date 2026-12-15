@@ -2,6 +2,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+;; Use the same attachment items for a draft's inline chips and its
+;; expanded preview.  File preparation lives in romacs-attach-storage.el.
+
 ;;; Code:
 
 (require 'romacs-truncate)

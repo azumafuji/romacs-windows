@@ -3,6 +3,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+;; Use `find-word-boundary-function-table' to scan words in either
+;; direction.  The caller moves point within the current field.
+
 ;;; Code:
 
 ;;;; Word motion through `find-word-boundary-function-table'

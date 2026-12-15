@@ -3,6 +3,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+;; Build the board from session summaries and history.  A filter reuses
+;; the listing.  Row commands live in romacs-agent-board.el.
+
 ;;; Code:
 (require 'cl-lib)
 (require 'seq)

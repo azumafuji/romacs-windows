@@ -2,6 +2,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+;; Translate permission choices and form fields into questions.  Keep the
+;; harness option IDs here so a reply can use the choices it offered.
+
 ;;; Code:
 
 (require 'cl-lib)

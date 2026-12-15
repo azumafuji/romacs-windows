@@ -2,6 +2,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+;; Follow a record from `romacs-agent--agy-decode' to a session event.
+;; Questions and tool updates have their own decoders beside this file.
+
 ;;; Code:
 
 (require 'cl-lib)

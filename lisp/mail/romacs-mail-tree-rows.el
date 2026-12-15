@@ -1,6 +1,10 @@
 ;;; romacs-mail-tree-rows.el --- Visible thread rows and lazy paging -*- lexical-binding: t -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
+;;; Commentary:
+;; Decide which messages a filter or fold leaves visible, keep the
+;; selection and fetch the next page as the view grows.
+
 ;;; Code:
 
 (require 'cl-lib)

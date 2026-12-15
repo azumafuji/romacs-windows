@@ -2,6 +2,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+;; Keep attachments in draft order.  `romacs-attach-plan' tells each
+;; consumer what it can send before it prepares any files.
+
 ;;; Code:
 
 (require 'seq)

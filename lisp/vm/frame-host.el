@@ -3,6 +3,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+;; Connect Lisp frame operations to the display host.  The tab bar and
+;; frame title consult Lisp settings before handing text to the host.
+
 ;;; Code:
 
 ;; GNU fringe.c's bitmap registry.  A bitmap symbol's `fringe' property is

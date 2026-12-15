@@ -2,6 +2,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+;; Track tool updates across records and connect background work to the
+;; subagent that owns it.  The record decoder calls these helpers.
+
 ;;; Code:
 
 (require 'cl-lib)

@@ -2,6 +2,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+;; Open and reconnect a remote service over SSH.  See
+;; romacs-agent-remote-commands.el for actions sent over the connection.
+
 ;;; Code:
 
 (require 'cl-lib)

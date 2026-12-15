@@ -1,6 +1,10 @@
 ;;; romacs-mail-message.el --- Mail message content and quoted text -*- lexical-binding: t -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
+;;; Commentary:
+;; Choose and decode MIME parts for a displayed message.  This is also
+;; where quoted passages get their display treatment.
+
 ;;; Code:
 
 (require 'cl-lib)

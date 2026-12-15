@@ -3,6 +3,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+;; Edebug reads a numbered reference before it knows the whole object.
+;; Replace its placeholder in place, visiting cyclic parts just once.
+
 ;;; Code:
 
 ;; lread.c substitute_object_recurse, for edebug.el's reader of `#N=': PLACEHOLDER

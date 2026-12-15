@@ -2,6 +2,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+;; Stage selected files and clipboard images, prepare outgoing copies and
+;; track which temporary files Romacs owns.
+
 ;;; Code:
 
 (require 'seq)

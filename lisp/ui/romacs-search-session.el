@@ -2,6 +2,10 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Maintainer: Thanos Apollo <public@thanosapollo.org>
 
+;;; Commentary:
+;; Read the match set for the search display and choose where the next
+;; movement should stop.  The same positions drive the Isearch floater.
+
 ;;; Code:
 
 (eval-when-compile (require 'cl-lib))
