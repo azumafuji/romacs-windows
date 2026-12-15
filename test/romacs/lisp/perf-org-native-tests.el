@@ -484,6 +484,21 @@ Final paragraph with <<target>> and _under_ +strike+.
       (org-element-cache-store-key (point) :my-key 'stored-val)
       (should (eq (org-element-cache-get-key (point) :my-key) 'stored-val)))))
 
+(ert-deftest perf-org-native-large-section-multiline-footnote ()
+  "A >64 KiB headline-less section preserves multi-paragraph footnote parents."
+  (let ((org-romacs-native-engine t)
+        (inhibit-message t)
+        (filler (apply #'concat (make-list 1400 "Filler paragraph line for >64 KiB section.\n\n"))))
+    (with-temp-buffer
+      (insert filler "[fn:1] para1\n\npara2\n\n\nAfter.\n")
+      (org-mode)
+      (goto-char (point-min))
+      (search-forward "para2")
+      (let ((el (org-element-at-point)))
+        (should (eq (org-element-type el) 'paragraph))
+        (should (eq (org-element-type (org-element-property :parent el))
+                    'footnote-definition))))))
+
 (ert-deftest perf-org-native-link-abbrevs-pure-and-dynamic ()
   "Pure-string (`%s`, `%h`, prefix) and dynamic (`%(fn)`, symbol) abbrevs match GNU."
   (let ((inhibit-message t))

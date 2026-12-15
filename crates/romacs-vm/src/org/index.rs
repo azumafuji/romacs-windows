@@ -27,6 +27,8 @@ pub(crate) type ChunkReader<'a> = dyn FnMut(Range<usize>, &mut dyn FnMut(&[u8]) 
 pub(crate) struct OrgSummary {
     /// Minimum headline star level in this subtree (`u8::MAX` if no headline).
     pub(crate) min_heading_level: u8,
+    /// True when any anchor in this subtree is a `[fn:...]` definition opener.
+    pub(crate) has_footnote_def: bool,
     /// Total number of headlines in this subtree.
     pub(crate) heading_count: u32,
 }
@@ -34,7 +36,7 @@ pub(crate) struct OrgSummary {
 impl Default for OrgSummary {
     #[inline]
     fn default() -> Self {
-        Self { min_heading_level: u8::MAX, heading_count: 0 }
+        Self { min_heading_level: u8::MAX, has_footnote_def: false, heading_count: 0 }
     }
 }
 
@@ -42,7 +44,12 @@ impl Summary<Anchor> for OrgSummary {
     #[inline]
     fn leaf(val: &Anchor) -> Self {
         match val.kind {
-            AnchorKind::Headline { level, .. } => Self { min_heading_level: level, heading_count: 1 },
+            AnchorKind::Headline { level, .. } => {
+                Self { min_heading_level: level, has_footnote_def: false, heading_count: 1 }
+            }
+            AnchorKind::BlockOpen { kind: IndexedBlockKind::FootnoteDef, .. } => {
+                Self { min_heading_level: u8::MAX, has_footnote_def: true, heading_count: 0 }
+            }
             AnchorKind::BlockOpen { .. } => Self::default(),
         }
     }
@@ -51,6 +58,7 @@ impl Summary<Anchor> for OrgSummary {
     fn combine(a: Self, b: Self) -> Self {
         Self {
             min_heading_level: a.min_heading_level.min(b.min_heading_level),
+            has_footnote_def: a.has_footnote_def || b.has_footnote_def,
             heading_count: a.heading_count.saturating_add(b.heading_count),
         }
     }
@@ -155,16 +163,12 @@ pub(crate) struct Index {
 impl Index {
     /// Whether the document has been indexed at least once.
     #[inline]
-    pub(crate) fn built(&self) -> bool {
-        self.built
-    }
+    pub(crate) fn built(&self) -> bool { self.built }
 
     /// Document length in bytes as of the last edit/sync.
     #[cfg(test)]
     #[inline]
-    pub(crate) fn len_bytes(&self) -> usize {
-        self.len
-    }
+    pub(crate) fn len_bytes(&self) -> usize { self.len }
 
     /// Total number of structural anchors (headlines + top-level blocks).
     #[cfg(test)]
@@ -176,9 +180,7 @@ impl Index {
     /// Total number of Org headlines in O(1) via root monoid summary.
     #[cfg(test)]
     #[inline]
-    pub(crate) fn heading_count(&self) -> u32 {
-        self.anchors.summary().heading_count
-    }
+    pub(crate) fn heading_count(&self) -> u32 { self.anchors.summary().heading_count }
 
     /// Record a buffer edit replacing `start..end` with `inserted` bytes in O(log N).
     pub(crate) fn edit(&mut self, start: usize, end: usize, inserted: usize) {
@@ -534,43 +536,41 @@ impl Index {
         win_start..win_end.min(doc_len)
     }
 
+    /// True when any `[fn:...]` definition anchor starts in `[start, end)`, in O(log N)
+    /// (O(1) when the buffer has no footnote definitions).
+    pub(crate) fn has_footnote_def_in(&self, start: usize, end: usize) -> bool {
+        if start >= end || !self.anchors.summary().has_footnote_def {
+            return false;
+        }
+        let is_fn = |a: &Anchor| matches!(a.kind, AnchorKind::BlockOpen { kind: IndexedBlockKind::FootnoteDef, .. });
+        let lo = self.anchors.partition_point_lt(start);
+        if let Some((pos, a)) = self.anchors.get(lo) && pos < end && is_fn(a) {
+            return true;
+        }
+        self.anchors.find_next_where(lo, |s| s.has_footnote_def, is_fn).is_some_and(|(_, pos, _)| pos < end)
+    }
+
     /// Visit all headlines with start position in `[beg, end)` in O(log N + k),
     /// stopping early if `visit` returns `false`.
-    pub(crate) fn headings_in_range(
-        &self,
-        beg: usize,
-        end: usize,
-        mut visit: impl FnMut(HeadingInfo) -> bool,
-    ) {
+    pub(crate) fn headings_in_range(&self, beg: usize, end: usize, mut visit: impl FnMut(HeadingInfo) -> bool) {
         self.anchors.for_each_in_range(beg, end, |idx, pos, anchor| {
-            if let Some(info) = heading_info(idx, pos, *anchor) {
-                visit(info)
-            } else {
-                true
-            }
+            heading_info(idx, pos, *anchor).is_none_or(&mut visit)
         });
     }
 
     #[cfg(test)]
-    pub(crate) fn anchors_vec(&self) -> Vec<(usize, Anchor)> {
-        self.anchors.to_vec()
-    }
+    pub(crate) fn anchors_vec(&self) -> Vec<(usize, Anchor)> { self.anchors.to_vec() }
 
     #[cfg(test)]
-    pub(crate) fn assert_invariants(&self) {
-        self.anchors.assert_invariants();
-    }
+    pub(crate) fn assert_invariants(&self) { self.anchors.assert_invariants(); }
 }
 
 #[inline]
 fn heading_info(idx: usize, beg: usize, anchor: Anchor) -> Option<HeadingInfo> {
     match anchor.kind {
-        AnchorKind::Headline { level, line_end_rel, .. } => Some(HeadingInfo {
-            idx,
-            beg,
-            level,
-            line_end: beg.saturating_add(line_end_rel as usize),
-        }),
+        AnchorKind::Headline { level, line_end_rel, .. } => {
+            Some(HeadingInfo { idx, beg, level, line_end: beg.saturating_add(line_end_rel as usize) })
+        }
         AnchorKind::BlockOpen { .. } => None,
     }
 }

@@ -329,7 +329,6 @@ impl<V, M: Summary<V>> OffsetTree<V, M> {
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool { self.root.is_none() }
 
-    #[cfg(test)]
     pub(crate) fn summary(&self) -> M { self.root.as_ref().map_or_else(M::default, Node::summary) }
 
     /// Absolute position of entry `idx`, in O(log N).

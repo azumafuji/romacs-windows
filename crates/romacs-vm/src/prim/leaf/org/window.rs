@@ -88,8 +88,9 @@ pub(super) fn bounded_section_window(
     let anchor = index.fontify_window(byte_pos, probe_end, doc_len);
     let seed_start = anchor.start.clamp(body_start, byte_pos);
     let seed_end = anchor.end.clamp(probe_end, sec_end);
-    let cand_start = scan_back_double_blank(text, body_start, seed_start, stop)?;
-    let cand_end = scan_fwd_double_blank(text, seed_end, sec_end, stop)?;
+    let stop_col0 = !index.has_footnote_def_in(body_start, probe_end);
+    let cand_start = scan_back_double_blank(text, body_start, seed_start, stop_col0, stop)?;
+    let cand_end = scan_fwd_double_blank(text, seed_end, sec_end, stop_col0, stop)?;
     let expanded = index.fontify_window(cand_start, cand_end, doc_len);
     let win_start = expanded.start.clamp(body_start, cand_start);
     let win_end = expanded.end.clamp(cand_end, sec_end);
@@ -256,6 +257,7 @@ fn scan_back_double_blank(
     text: &romacs_store::Text,
     floor: usize,
     from: usize,
+    stop_on_col0: bool,
     stop: Option<&NativeStop>,
 ) -> R<usize> {
     let mut hi = find_line_start(text, floor, from, stop)?;
@@ -276,12 +278,12 @@ fn scan_back_double_blank(
             let line = &slice[lstart..lend];
             if is_blank_line(line) {
                 blanks += 1;
-                if blanks >= 2 || next_is_col0 {
+                if blanks >= 2 || (stop_on_col0 && next_is_col0) {
                     return Ok(lo + lnext);
                 }
             } else {
                 blanks = 0;
-                next_is_col0 = is_col0_non_list(line);
+                next_is_col0 = stop_on_col0 && is_col0_non_list(line);
             }
         }
         hi = lo;
@@ -294,9 +296,10 @@ fn scan_fwd_double_blank(
     text: &romacs_store::Text,
     from: usize,
     ceil: usize,
+    stop_on_col0: bool,
     stop: Option<&NativeStop>,
 ) -> R<usize> {
-    scan_fwd_blanks(text, from, ceil, 2, true, stop)
+    scan_fwd_blanks(text, from, ceil, 2, stop_on_col0, stop)
 }
 
 fn scan_fwd_single_blank(
