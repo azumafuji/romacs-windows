@@ -1,6 +1,6 @@
 //! Heap accounting and the allocation limits set by embedders and workers.
 use super::{metrics::{CollectionLog, GcTimes, HeapStats}, stress::Stress};
-use crate::{Value, Vm, forwarded::Forwarded};
+use crate::{Value, Vm, forwarded::Forwarded, request_code::RequestCode};
 
 /// Bytes charged per heap object against `gc-cons-threshold`: GNU's cons.
 const CONS_BYTES: u8 = 16;
@@ -277,6 +277,14 @@ impl Accounting {
     }
 }
 
+impl RequestCode {
+    /// The request code compiled since the last collection over its threshold.
+    fn collection_share(&self) -> f64 {
+        let (used, limit) = self.budget();
+        metric(used as u64) / metric(limit as u64)
+    }
+}
+
 impl Vm {
     /// A primitive's return can act on a request only when this engine
     /// is free to collect. A held request survives for a later poll.
@@ -296,7 +304,7 @@ impl Vm {
         // Owed where it can be paid: only a collection at a request's
         // boundary retires request code and starts the count again.
         let code = self.mutator.stack.at_rest() && self.owner_turns.none_parked()
-            && self.request_code.since_collection >= self.code_collection_threshold();
+            && self.request_code.collection_due();
         !self.full_due() && !code && self.gc.minor_chosen(&self.allocation, &self.forwarded)
     }
     /// A request for a full collection overrides normal pacing.
@@ -320,18 +328,14 @@ impl Vm {
     /// Only a collection at a request boundary can retire request code.
     pub(crate) fn collection_share(&self) -> f64 {
         let (allocated, budget) = self.collection_budget();
-        (allocated / budget).max(self.code_share())
+        (allocated / budget).max(self.request_code.collection_share())
     }
     /// Has the share passed 1/FACTOR? With `OBJECTS_ONLY`, ignore code.
     pub(crate) fn collection_share_over(&self, factor: f64, objects_only: bool) -> bool {
-        if !objects_only && factor * self.code_share() > 1.0 { return true; }
+        if !objects_only && factor * self.request_code.collection_share() > 1.0 { return true; }
         if self.gc.under_threshold(self.heap_objects(), &self.forwarded, factor) { return false; }
         let (allocated, budget) = self.collection_budget();
         factor * allocated / budget > 1.0
-    }
-    /// The request code compiled since the last collection over its threshold.
-    fn code_share(&self) -> f64 {
-        metric(self.request_code.since_collection as u64) / metric(self.code_collection_threshold() as u64)
     }
     /// Objects past the automatic trigger now (`CollectionRecord::late`):
     /// a minor's, `MINOR_BYTES` since the last collection, or a full's.

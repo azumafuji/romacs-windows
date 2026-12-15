@@ -83,7 +83,7 @@ impl Vm {
         let environment = self.capture_layout(&names, &b.env, &b.local_specials, None);
         let kept = self.kept_specials(&b.local_specials);
         let key = closure_key::of_nodes(self, &closure_key::Context { dynamic: self.mutator.dynamic_scope, names: &names, specials: &kept }, args, body, &key_extra);
-        let id = self.install_code(Function {
+        let id = self.request_code.install_compiled(&mut self.functions, Function {
             capture_mutations: vec![true; names.len()],
             code: vec![],
             regs: names.len() + arity + usize::from(rest),
@@ -111,7 +111,7 @@ impl Vm {
         if names != lazy.names {
             return Err("lazy body changed its capture layout".into());
         }
-        let mut function = self.take_compiled_function(compiled);
+        let mut function = self.request_code.take_compiled(&mut self.functions, compiled);
         // Expansion can reenter this very function and finish it first.
         if !self.functions[id].lazy.as_ref().is_some_and(|body| Arc::ptr_eq(body, &original)) {
             return Ok(());

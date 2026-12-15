@@ -323,7 +323,7 @@ impl Vm {
     /// Keep embedder-held Values alive and rewrite them across automatic GC.
     /// Values omitted here must not be used after a collecting execution.
     pub(crate) fn execute_rooted(&mut self, function: usize, roots: &mut [Value]) -> Result<Value> {
-        self.require_live_function(function)?;
+        self.request_code.require_live(function)?;
         let f = &self.functions[function];
         if f.arity != 0 || f.captures != 0 {
             return Err("entry function needs arguments or captures".into());

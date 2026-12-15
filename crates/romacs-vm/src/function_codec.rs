@@ -562,7 +562,9 @@ pub(crate) fn install<F: Fn(Ref) -> Result<Value>>(
     vm: &mut Vm, functions: Vec<Function>, refs: Vec<Option<BodyRefs>>, bytes: &Arc<Vec<u8>>,
     names: &Arc<Vec<usize>>, place: impl FnOnce(&mut Vm, &[usize]) -> Result<F>,
 ) -> Result<(Vec<usize>, F)> {
-    let ids = vm.reserve_request_artifact(functions);
+    let ids: Vec<_> = functions.into_iter()
+        .map(|f| vm.request_code.install_request(&mut vm.functions, f))
+        .collect();
     let resolve = place(vm, &ids)?;
     let mut bodies = Vec::with_capacity(refs.len());
     for (l, &id) in refs.into_iter().zip(&ids) {

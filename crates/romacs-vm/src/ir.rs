@@ -119,7 +119,7 @@ impl Op {
     }
 }
 
-#[derive(Clone, Debug, romacs_snapshot::Snapshot)]
+#[derive(Clone, Debug, Default, romacs_snapshot::Snapshot)]
 pub(crate) struct Function {
     // Compiler-only derived metadata for newly compiled closure trees.
     pub(crate) capture_mutations: Vec<bool>,
@@ -403,7 +403,7 @@ impl Vm {
     /// cannot be decoded, or a Lisp operand cannot be displayed.
     pub fn dump_ir(&self, entry: usize) -> Result<String> {
         use std::fmt::Write;
-        self.require_live_function(entry)?;
+        self.request_code.require_live(entry)?;
         let mut out = format!("entry f{entry}\n");
         let mut symbols: Vec<usize> = self.names.slots().chain(self.names.private_slots()).collect();
         symbols.sort_unstable();
