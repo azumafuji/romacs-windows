@@ -523,6 +523,8 @@ past the brackets."
      org-element--cache-diagnostics-ring
      org-element--cache-diagnostics-ring-size
      org-element--cache-gapless
+     org-element--cache-generation
+     org-element--cache-sync-timer-delay
      org-element--cache-change-warning
      org-element--context-span-cache)
   "List of variable symbols holding cache state.")
@@ -6229,7 +6231,7 @@ the cache."
 Assume ELEMENT belongs to cache and that a cache is active."
   (org-with-base-buffer nil
     (org-element-put-property element :cached nil)
-    (setq org-element--cache-gapless nil)
+    (org-element--cache-invalidate-gapless)
     (cl-decf org-element--cache-size)
     ;; Invalidate contents of parent.
     (when (org-element-contents
@@ -7522,7 +7524,7 @@ the cache persistence in the buffer."
              :inherit `((elisp org-element--cache) (version ,org-element-cache-version)))))
         (setq-local org-element--cache-change-tic (buffer-chars-modified-tick))
         (setq-local org-element--cache-last-buffer-size (buffer-size))
-        (setq-local org-element--cache-gapless nil)
+        (org-element--cache-invalidate-gapless)
 	(setq-local org-element--cache
 		    (avl-tree-create #'org-element--cache-compare))
         (setq-local org-element--headline-cache
@@ -7597,7 +7599,7 @@ contents is not modified."
 (defun org-element-cache-refresh (pos)
   "Refresh cache at position POS."
   (when (org-element--cache-active-p)
-    (org-with-base-buffer nil (setq org-element--cache-gapless nil))
+    (org-element--cache-invalidate-gapless)
     (org-element--cache-sync (current-buffer) pos)
     (org-element--cache-submit-request pos pos 0)
     (org-element--cache-set-timer (current-buffer))))
@@ -7844,6 +7846,7 @@ the cache."
                                              org-element-greater-elements)
                                             (_ nil))))
                    (initial-tic (org-with-base-buffer nil org-element--cache-change-tic))
+                   (initial-gen (org-with-base-buffer nil org-element--cache-generation))
                    (can-mark-gapless
                     (and (not narrow) (not from-pos) (not after-element)
                          (not limit-count) (not next-re) (not fail-re)
@@ -7871,19 +7874,30 @@ the cache."
                       (setq result (nth 1 native-res)
                             count-predicate-calls-match (nth 2 native-res)
                             data (nth 3 native-res)
-                            start nil
-                            can-mark-gapless nil)
-                      (let ((data nil)) (move-start-to-next-match nil))
-                      (when (and start (<= start (org-element-begin data))
-                                 (not org-element-cache-map-continue-from))
-                        (goto-char start)
-                        (setq data (element-match-at-point))
-                        (when data
-                          (goto-char (next-element-start))
-                          (move-start-to-next-match next-element-re)))
-                      (org-element-at-point to-pos)
-                      (setq prev (when (org-element-property :cached data) data)
-                            node (cache-root) stack (list nil) leftp t))
+                            start (nth 4 native-res)
+                            can-mark-gapless nil
+                            node t)
+                      (when (> (point) start)
+                        (move-start-to-next-match nil)
+                        (when (> (point) start)
+                          (setq data (element-match-at-point))
+                          (if (not data)
+                              (cache-walk-abort)
+                            (goto-char (next-element-start))
+                            (move-start-to-next-match next-element-re))))
+                      (when node
+                        (setq start nil)
+                        (let ((data nil)) (move-start-to-next-match nil))
+                        (when (and start data (<= start (org-element-begin data))
+                                   (not org-element-cache-map-continue-from))
+                          (goto-char start)
+                          (setq data (element-match-at-point))
+                          (when data
+                            (goto-char (next-element-start))
+                            (move-start-to-next-match next-element-re)))
+                        (org-element-at-point to-pos)
+                        (setq prev (when (and data (org-element-property :cached data)) data)
+                              node (cache-root) stack (list nil) leftp t continue-flag nil)))
                   (goto-char (or start (point-min)))
                   (move-start-to-next-match next-element-re))
                 (unless (and start (>= start to-pos))
@@ -8088,7 +8102,7 @@ the cache."
                          re-search-time
                          granularity restrict-elements next-re fail-re from-pos to-pos limit-count after-element))
               (when can-mark-gapless
-                (org-element--cache-mark-gapless granularity initial-tic))
+                (org-element--cache-mark-gapless granularity initial-tic initial-gen))
               ;; Return result.
               (nreverse result)))))))))
 

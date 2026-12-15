@@ -198,7 +198,8 @@ Final paragraph line 2.
     (let ((org-element-cache-sync-duration -1))
       (org-element--cache-sync (current-buffer))
       (should org-element--cache-sync-requests))
-    (let ((org-element--cache-shift-batch-size 5))
+    (let ((org-element--cache-shift-batch-size 5)
+          (org-element-cache-sync-duration 10.0))
       (org-element--cache-sync (current-buffer))
       (should-not org-element--cache-sync-requests))
     (perf3-wire--assert-all-lines-match-uncached)))
@@ -371,6 +372,99 @@ Final paragraph line 2.
             (perf3-wire--assert-all-lines-match-uncached)))
       (when (buffer-live-p ind) (kill-buffer ind))
       (when (buffer-live-p base) (kill-buffer base)))))
+
+(ert-deftest perf3-wire-cache-map-reset-refresh-in-callback ()
+  "Reset or refresh inside a map callback must not leave a false gapless mark."
+  (when (fboundp 'romacs--org-tree-enter)
+    (should org-element--native-tree-p))
+  (dolist (action '(reset refresh))
+    (with-temp-buffer
+      (insert "* H1\nPara 1.\n* H2\nPara 2.\n* H3\nPara 3.\n")
+      (org-mode)
+      (let* ((expected-el (org-element-cache-map #'org-element-type :granularity 'element))
+             (expected-hl (org-map-entries (lambda () (org-get-heading t t t t))))
+             (fired nil))
+        (org-element-cache-reset)
+        (org-element-cache-map
+         (lambda (el)
+           (when (and (not fired)
+                      (eq (org-element-type el) 'headline)
+                      (equal (org-element-property :raw-value el) "H3"))
+             (setq fired t)
+             (if (eq action 'reset)
+                 (org-element-cache-reset)
+               (org-element-cache-refresh (point-min))))
+           (org-element-type el))
+         :granularity 'element)
+        (should (equal (org-element-cache-map #'org-element-type :granularity 'element)
+                       expected-el))
+        (should (equal (org-map-entries (lambda () (org-get-heading t t t t)))
+                       expected-hl))
+        ;; Also verify reset/refresh inside a warm headline fast-run callback.
+        (let ((fired-hl nil)
+              (seen-hl nil))
+          (setq seen-hl
+                (org-element-cache-map
+                 (lambda (el)
+                   (when (and (not fired-hl)
+                              (equal (org-element-property :raw-value el) "H1"))
+                     (setq fired-hl t)
+                     (if (eq action 'reset)
+                         (org-element-cache-reset)
+                       (org-element-cache-refresh (org-element-begin el))))
+                   (org-element-property :raw-value el))
+                 :granularity 'headline))
+          (should (equal seen-hl expected-hl))
+          (should (equal (org-map-entries (lambda () (org-get-heading t t t t)))
+                         expected-hl)))))))
+
+(ert-deftest perf3-wire-cache-map-from-pos-inside-body ()
+  "`:from-pos' inside a body skips the enclosing element unless restricted."
+  (with-temp-buffer
+    (insert "* H1\n** H1.1\n| a | b |\n| c | d |\n*** H1.1.1\nBody.\n* H2\n- item 1\n  para in item\n- item 2\n")
+    (org-mode)
+    (org-element-cache-map #'identity :granularity 'element)
+    (let (table-pos para-pos)
+      (goto-char (point-min))
+      (search-forward "| c |")
+      (setq table-pos (point))
+      (search-forward "para in item")
+      (setq para-pos (line-beginning-position))
+      (should (equal (mapcar #'caddr (perf3-wire--map-titles :from-pos table-pos))
+                     '("H1.1.1" "H2")))
+      (should (equal (mapcar #'caddr
+                             (perf3-wire--map-titles :granularity 'headline :from-pos table-pos))
+                     '("H1.1.1" "H2")))
+      (should (equal (mapcar #'caddr
+                             (perf3-wire--map-titles :granularity 'headline
+                                                     :restrict-elements '(headline)
+                                                     :from-pos table-pos))
+                     '("H1.1" "H1.1.1" "H2")))
+      (let ((ge-types (org-element-cache-map #'org-element-type
+                                             :granularity 'greater-element
+                                             :from-pos para-pos)))
+        (should (equal ge-types '(item)))))))
+
+(ert-deftest perf3-wire-cache-map-edit-and-move-mid-element ()
+  "Callback that edits buffer and moves mid-element skips that element like GNU."
+  (dolist (target-case '(("Body 1.2 line" . ("H1" "H2.1" "H3"))
+                         ("Body 1.1 line" . ("H1" "H1.2" "H2.1" "H3"))))
+    (with-temp-buffer
+      (insert "* H1\nBody 1.\n** H1.1\nBody 1.1 line.\n** H1.2\nBody 1.2 line.\n* H2.1\nBody 2.1.\n* H3\nBody 3.\n")
+      (org-mode)
+      (org-element-cache-map #'identity :granularity 'headline)
+      (let ((seen (org-element-cache-map
+                   (lambda (el)
+                     (when (equal (org-element-property :raw-value el) "H1")
+                       (save-excursion
+                         (goto-char (org-element-begin el))
+                         (end-of-line)
+                         (insert " edited"))
+                       (goto-char (point-min))
+                       (search-forward (car target-case)))
+                     (org-element-property :raw-value el))
+                   :granularity 'headline)))
+        (should (equal seen (cdr target-case)))))))
 
 (provide 'perf3-org-cache-wire-tests)
 ;;; perf3-org-cache-wire-tests.el ends here

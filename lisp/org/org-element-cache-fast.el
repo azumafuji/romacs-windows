@@ -97,6 +97,9 @@
 (defvar-local org-element--cache-sync-timer-delay nil
   "Idle delay used for active non-idle `org-element--cache-sync-timer', or nil.")
 
+(defvar-local org-element--cache-generation 0
+  "Monotonic counter bumped on cache reset, refresh, or element removal.")
+
 ;;;; Idle Timer Fast Path
 
 (defun org-element--cache-set-timer-fast (buffer)
@@ -382,11 +385,18 @@ Return (STATE . NEW-PARENT) where STATE is nil, `restart', or `threshold'."
 
 ;;;; Gapless Tracking & Native `org-element-cache-map' Acceleration
 
-(defun org-element--cache-mark-gapless (granularity tic)
-  "Record GRANULARITY (and coarser granularities) as gapless at TIC."
+(defun org-element--cache-invalidate-gapless ()
+  "Clear gapless cache tracking and bump `org-element--cache-generation'."
+  (org-with-base-buffer nil
+    (setq-local org-element--cache-gapless nil)
+    (setq-local org-element--cache-generation (1+ org-element--cache-generation))))
+
+(defun org-element--cache-mark-gapless (granularity tic gen)
+  "Record GRANULARITY (and coarser granularities) as gapless at TIC and GEN."
   (org-with-base-buffer nil
     (when (and (not org-element--cache-sync-requests)
-               (eq tic org-element--cache-change-tic))
+               (eq tic org-element--cache-change-tic)
+               (eq gen org-element--cache-generation))
       (dolist (g (pcase granularity
                    (`element '(element greater-element headline+inlinetask headline))
                    (`greater-element '(greater-element headline+inlinetask headline))
@@ -463,14 +473,16 @@ Return (STATE . NEW-PARENT) where STATE is nil, `restart', or `threshold'."
           (org-element--cache-map-next-start el granularity))
          (t (org-element-begin el)))))))
 
-(defsubst org-element--cache-map-changed-p (indirect-p headline-p tic size)
-  "Return non-nil if base-buffer cache TIC or SIZE changed."
+(defsubst org-element--cache-map-changed-p (indirect-p headline-p tic size gen)
+  "Return non-nil if base-buffer cache TIC, SIZE, or GEN changed."
   (if indirect-p
       (org-with-base-buffer nil
         (not (and (eq tic org-element--cache-change-tic)
+                  (eq gen org-element--cache-generation)
                   (eq size (if headline-p org-element--headline-cache-size
                              org-element--cache-size)))))
     (not (and (eq tic org-element--cache-change-tic)
+              (eq gen org-element--cache-generation)
               (eq size (if headline-p org-element--headline-cache-size
                          org-element--cache-size))))))
 
@@ -498,6 +510,8 @@ Return (:done . RESULT) on completion, or
           (let* ((next-start (org-element--cache-map-next-start data granularity))
                  (tic (if indirect-p (org-with-base-buffer nil org-element--cache-change-tic)
                         org-element--cache-change-tic))
+                 (gen (if indirect-p (org-with-base-buffer nil org-element--cache-generation)
+                        org-element--cache-generation))
                  (size (if indirect-p
                            (org-with-base-buffer nil
                              (if headline-p org-element--headline-cache-size org-element--cache-size))
@@ -511,7 +525,7 @@ Return (:done . RESULT) on completion, or
               (goto-char org-element-cache-map-continue-from))
             (cond
              ((and limit-count (>= count limit-count)) (setq elements nil))
-             ((org-element--cache-map-changed-p indirect-p headline-p tic size)
+             ((org-element--cache-map-changed-p indirect-p headline-p tic size gen)
               (setq bailout (list :bailout result count data next-start)))
              ((> (point) next-start)
               (let ((target (org-element--cache-map-skip-target
@@ -530,7 +544,7 @@ Return (:done . RESULT) on completion, or
                          (progn
                            (goto-char from-pos)
                            (or (org-element-begin
-                                (org-element--cache-map-match-at-point restrict-elements))
+                                (org-element--cache-map-match-at-point orig-restrict))
                                (point-min)))
                        (if headline-p (point-min)
                          (progn
@@ -543,7 +557,8 @@ Return (:done . RESULT) on completion, or
                  (not (org-element--cache-gapless-synced-p granularity))
                  (not limit-count)
                  (car-safe next-element-re))
-        (let ((tic (org-with-base-buffer nil org-element--cache-change-tic)))
+        (let ((tic (org-with-base-buffer nil org-element--cache-change-tic))
+              (gen (org-with-base-buffer nil org-element--cache-generation)))
           (org-element--cache-map-fill-headlines (car next-element-re) start-at to-val)
           (when (and (not narrow)
                      (not from-pos)
@@ -552,7 +567,7 @@ Return (:done . RESULT) on completion, or
                          (equal orig-restrict
                                 (if (eq granularity 'headline) '(headline)
                                   '(headline inlinetask)))))
-            (org-element--cache-mark-gapless granularity tic))))
+            (org-element--cache-mark-gapless granularity tic gen))))
       (when (or (org-element--cache-gapless-synced-p granularity)
                 (and headline-p (not limit-count) (car-safe next-element-re)))
         (org-element--cache-map-fast-run
