@@ -205,6 +205,7 @@ PYTHON_ONLY = {
     'tools/install.sh': ('tools/tests/test_install.py', 'tools/tests/test_cef_packaging.py'),
     'tools/dev-loop': ('tools/tests/dev_loop_test.py',),
     'tools/git-setup': ('tools/tests/test_git_setup.py',),
+    'tools/worktree-prune': ('tools/tests/test_worktree_prune.py',),
 }
 # The fast loop can test the gate itself without recursively running a gate.
 # These paths still reach everything for acceptance.

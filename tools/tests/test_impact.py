@@ -98,6 +98,11 @@ class Select(unittest.TestCase):
         self.assertTrue(self.select(*names, 'tools/unmapped')['everything'])
         self.assertTrue(self.select('crates/romacs-display-runtime/assets/romacs.desktop')['filter'])
 
+    def test_worktree_pruning_reaches_its_isolated_git_suite(self):
+        answer = self.select('tools/worktree-prune')
+        self.assertEqual(answer['filter'], '')
+        self.assertEqual(answer['python'], ['tools/tests/test_worktree_prune.py'])
+
     def test_lint_runner_has_a_quick_suite_only(self):
         self.assertEqual(impact.python_files(['tools/romacs-lint'], quick=True), ['tools/tests/test_romacs_lint.py'])
         self.assertTrue(self.select('tools/romacs-lint')['everything'])
