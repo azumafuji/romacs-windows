@@ -97,6 +97,10 @@ else a `user-error'."
   (if (or (null wake) (member wake romacs-agent-tools--wake-rules)) wake
     (user-error "wake must be one of %s" (string-join romacs-agent-tools--wake-rules ", "))))
 
+(defun romacs-agent-tools--reply-wakes-p (rule)
+  "Whether a successful, non-quiet reply wakes the parent under RULE."
+  (not (member rule '("none" "failure"))))
+
 (defun romacs-agent-tools--quiet-p (result)
   "Whether a child's RESULT asks nothing of its parent: empty (a resumed
 harness's own turn), or each paragraph starts with [quiet], so a report

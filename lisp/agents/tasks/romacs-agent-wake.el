@@ -163,10 +163,11 @@ failure, unless its rule, as its SUMMARY says (read when not given), is
 \"none\"; another end by its rule, unless its result is quiet
 \=(`romacs-agent-tools--quiet-p').  One whose own tasks still work is
 held (`romacs-agent-tools--hand-on')."
-  (pcase (romacs-agent-summary-wake-rule (or summary (romacs-agent-summary-held child)))
-    ("none" nil)
-    ("failure" (nth 2 end))
-    (_ (or (nth 2 end) (not (romacs-agent-tools--quiet-p (nth 1 end)))))))
+  (let ((rule (romacs-agent-summary-wake-rule (or summary (romacs-agent-summary-held child)))))
+    (if (nth 2 end)
+        (and (not (equal rule "none")) (nth 2 end))
+      (and (romacs-agent-tools--reply-wakes-p rule)
+           (not (romacs-agent-tools--quiet-p (nth 1 end)))))))
 
 (defun romacs-agent-tools--wake-held-p (limited replaying)
   "Whether a child's ends wait to go to its parent, the one rule: at its

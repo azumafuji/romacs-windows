@@ -23,11 +23,10 @@
 (require 'romacs-agent-relay)
 (require 'romacs-agent-state)
 (require 'romacs-agent-attach)
+(require 'romacs-agent-incoming)
+(require 'romacs-agent-ends)
 
 (declare-function romacs-agent-history-conversation-log-p "romacs-agent-history-read" (session))
-
-(defvar romacs-agent--parent-reply-line)
-(declare-function romacs-agent-tools--wakes-p "romacs-agent-wake")
 
 ;;; Prompt delivery and per-turn harnesses
 
@@ -37,8 +36,7 @@ which a successful reply wakes by RECEIVER's wake rule.  Under the rules
 none and failure it does not, so a call answers the message."
   (and receiver (equal (plist-get message :kind) "parent")
        (plist-get (plist-get message :from) :session) (not (plist-get message :wake))
-       (romacs-agent-tools--wakes-p receiver (list 0 "reply" nil))
-       t))
+       (romacs-agent-tools--reply-wakes-p (romacs-agent-tools--wake-rule receiver))))
 
 (defun romacs-agent--message-reply-line (message &optional receiver)
   "The line saying how to answer MESSAGE, which RECEIVER gets, with its
