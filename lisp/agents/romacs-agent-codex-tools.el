@@ -13,11 +13,33 @@
 (require 'romacs-agent-shell)
 (require 'romacs-agent-transport)
 
+(defun romacs-agent--codex-instructions (session)
+  "Tell Codex how to describe work in SESSION's transcript."
+  (concat (romacs-agent--instructions session)
+          "\n\nFor nontrivial work, give brief public progress updates at decision points. "
+          "Say what you learned and why the next step matters. Avoid narrating every command. "
+          "Romacs shows the first line of shell scripts. For opaque multi-step scripts, "
+          "use a short leading shell comment like \"# Count public stargazers\" on its own line "
+          "when safe. Leave simple commands and exact user-supplied commands alone."))
+
+(defun romacs-agent--codex-reads (actions)
+  "Describe ACTIONS together when every action reads a named file."
+  (when (and (vectorp actions) (> (length actions) 1))
+    (let ((paths (cl-loop for action across actions
+                          for path = (and (hash-table-p action) (equal (gethash "type" action) "read")
+                                          (gethash "path" action))
+                          unless (and (stringp path) (not (string-blank-p path))) return nil
+                          collect path)))
+      (when paths
+        (vconcat (delete-dups paths))))))
+
 (defun romacs-agent--codex-shell-input (item)
-  "Keep ITEM's command intact and normalize a single recognized action."
+  "Keep ITEM's command intact and describe recognized actions."
   (let* ((actions (gethash "commandActions" item))
          (action (and (vectorp actions) (= 1 (length actions)) (aref actions 0)))
          (input (romacs-mcp--object "command" (gethash "command" item))))
+    (when-let* ((paths (romacs-agent--codex-reads actions)))
+      (puthash "read_paths" paths input))
     (when (hash-table-p action)
       (cl-flet ((field (key)
                   (let ((value (gethash key action)))

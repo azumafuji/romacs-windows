@@ -159,6 +159,20 @@ raised: each sent field as it held it, the last of them marked :last."
 (ert-deftest romacs-agent-wire-claude-vector ()
   (romacs-agent-wire-tests--check 'claude romacs-agent-wire-tests--claude))
 
+(ert-deftest romacs-agent-wire-codex-script-and-read-titles ()
+  (let* ((command "/usr/bin/bash -lc '# Count public stargazers\ngh api repos/org/repo'")
+         (item (romacs-mcp--object "type" "commandExecution" "command" command))
+         (input (romacs-agent--codex-shell-input item)))
+    (should (equal (romacs-agent-shell-title input) "Count public stargazers"))
+    (should (equal (gethash "command" input) command))
+    (puthash "command" "cat a.el && cat b.el" item)
+    (puthash "commandActions" (vector (romacs-mcp--object "type" "read" "path" "a.el")
+                                      (romacs-mcp--object "type" "read" "path" "b.el")) item)
+    (let* ((events (romacs-agent--codex-tool-events "reads" item nil nil))
+           (drawn (romacs-agent-wire-tests--draw (list (romacs-agent-wire-tests--sent events)))))
+      (should (equal (romacs-agent-shell-title (plist-get (car events) :input)) "Read a.el, b.el"))
+      (should (string-search (concat (romacs-agent-glyph 'read) " a.el, b.el") drawn)))))
+
 (ert-deftest romacs-agent-wire-shell-action-titles ()
   (cl-flet ((title (&rest fields)
               (let* ((item (romacs-mcp--object "type" "commandExecution" "command" "rg --files"
