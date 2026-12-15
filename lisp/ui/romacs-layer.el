@@ -549,10 +549,10 @@ rows, as the window breaks it."
 (defun romacs-layer--toast-text (text columns)
   "TEXT as a toast COLUMNS wide shows it: its file names abbreviated
 \(`abbreviate-file-name'), its lines wrapped at words into rows as the
-window wraps them, a file name too wide for a row cut in its
-directories, and at most `romacs-layer-toast-lines' rows, the last ending
-in an ellipsis where more follow, never inside a file name.  TEXT itself when it
-fits unchanged; else the rows, one per line."
+window wraps them, a file name too wide for a row cut in its directories,
+and at most `romacs-layer-toast-lines' rows (all of a held TEXT's), the last
+ending in an ellipsis where more follow, never inside a file name.  TEXT
+itself when it fits unchanged; else the rows, one per line."
   (let* ((abbreviated (replace-regexp-in-string
                        romacs-layer--toast-path-regexp
                        (lambda (match) (let ((name (match-string 1 match)))
@@ -561,7 +561,7 @@ fits unchanged; else the rows, one per line."
                        text t t))
          (lines (mapcar #'romacs-layer--untab (split-string abbreviated "\n")))
          (rows (mapcan (lambda (line) (or (romacs-layer--toast-rows line columns) (list ""))) lines))
-         (budget (max 1 romacs-layer-toast-lines)))
+         (budget (if (get-text-property 0 'romacs-layer-hold text) most-positive-fixnum (max 1 romacs-layer-toast-lines))))
     (cond
      ((and (equal abbreviated text) (<= (length rows) budget)
            (seq-every-p (lambda (line) (<= (romacs-layer--toast-width line) columns)) lines))
@@ -597,14 +597,14 @@ as painted."
 
 (defun romacs-layer--toast-lines (frame text columns)
   "The rows TEXT takes in toast FRAME as its window wraps it, at most
-`romacs-layer-toast-lines';
+`romacs-layer-toast-lines' but for a held TEXT (`romacs-layer-toast');
 without a host's layout to measure, its lines in rows of COLUMNS."
   (let* ((ch (frame-char-height frame))
          (rows (condition-case nil
                    (ceiling (cdr (window-text-pixel-size (frame-root-window frame))) (float ch))
                  (error (apply #'+ (mapcar (lambda (line) (max 1 (ceiling (string-width line) (float columns))))
                                            (split-string text "\n")))))))
-    (max 1 (min (max 1 romacs-layer-toast-lines) rows))))
+    (max 1 (if (get-text-property 0 'romacs-layer-hold text) rows (min (max 1 romacs-layer-toast-lines) rows)))))
 
 (defcustom romacs-layer-toast-min-columns 16
   "Fewest text columns a toast in the selected window has; a narrower
@@ -725,20 +725,20 @@ KIND is as for `romacs-layer-toast'."
   (cl-pushnew (caar romacs-layer--toasts) romacs-layer--toast-lasting))
 
 (defun romacs-layer-toast (text &optional kind)
-  "Show TEXT as a toast for `romacs-layer-toast-timeout' seconds.
-KIND `error' draws it with `romacs-layer-toast-error''s glow.  The same
-TEXT as the newest toast, faces and KIND too, shows that one longer
-instead, untouched.  With the most toasts shown, the oldest's layer shows
-TEXT in its place."
+  "Show TEXT as a toast for `romacs-layer-toast-timeout' seconds; whole and
+until the echo area clears when its first character has `romacs-layer-hold'
+(a question waiting on its answer), and never replaced.  KIND `error' glows
+with `romacs-layer-toast-error'.  The same TEXT, faces and KIND as the newest
+toast shows it longer; past the most toasts, the oldest unheld makes way."
   (if (and (equal-including-properties text (nth 3 (car romacs-layer--toasts))) (eq kind (nth 5 (car romacs-layer--toasts))))
       (timer-set-time (nth 2 (car romacs-layer--toasts))
-                      (timer-relative-time nil romacs-layer-toast-timeout))
-    (let ((reused nil))
-      (while (>= (length romacs-layer--toasts) (max 1 romacs-layer-toast-max))
-        (let ((oldest (car (last romacs-layer--toasts))))
+                      (timer-relative-time nil (if (get-text-property 0 'romacs-layer-hold text) 1e9 romacs-layer-toast-timeout)))
+    (let ((reused nil) (unheld (seq-remove (lambda (toast) (get-text-property 0 'romacs-layer-hold (nth 3 toast))) romacs-layer--toasts)))
+      (while (>= (length unheld) (max 1 romacs-layer-toast-max))
+        (let ((oldest (car (last unheld))))
           (cancel-timer (nth 2 oldest))
-          (setq romacs-layer--toasts (butlast romacs-layer--toasts))
-          (if (or reused (> (length romacs-layer--toasts) (1- (max 1 romacs-layer-toast-max))))
+          (setq romacs-layer--toasts (delq oldest romacs-layer--toasts) unheld (delq oldest unheld))
+          (if (or reused (> (length unheld) (1- (max 1 romacs-layer-toast-max))))
               (romacs-layer-hide (car oldest))
             (setq reused (car oldest)
                   romacs-layer--toast-lasting (delq reused romacs-layer--toast-lasting)))))
@@ -756,7 +756,7 @@ TEXT in its place."
                                            (romacs-layer-glow-face . ,(and (eq kind 'error) 'romacs-layer-toast-error))
                                            (romacs-layer-outline-face . ,(and (eq kind 'error) 'romacs-layer-toast-error))))
           (set-window-start (frame-root-window frame) 1))
-        (push (list buffer shown (run-at-time romacs-layer-toast-timeout nil #'romacs-layer--toast-expire buffer) text
+        (push (list buffer shown (run-at-time (if (get-text-property 0 'romacs-layer-hold text) 1e9 romacs-layer-toast-timeout) nil #'romacs-layer--toast-expire buffer) text
                     (romacs-layer--toast-columns shown columns) kind)
               romacs-layer--toasts)
         (romacs-layer--toast-stack)))))

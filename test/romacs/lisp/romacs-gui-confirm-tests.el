@@ -31,6 +31,17 @@
             (romacs-gui-answer-no)))
       (kill-buffer menu))))
 
+(ert-deftest romacs-gui-confirm-holds-its-question ()
+  ;; The question stays shown until answered: held, and whole.
+  (let ((shown nil) (romacs-gui-pending nil))
+    (with-temp-buffer
+      (cl-letf (((symbol-function 'romacs-gui-echo) (lambda (text) (setq shown text)))
+                ((symbol-function 'romacs-gui-modified-files-p) (lambda () t)))
+        (romacs-gui-confirm 'quit)
+        (should (get-text-property 0 'romacs-layer-hold shown))
+        (should (string-prefix-p "Modified file buffers exist" shown))
+        (romacs-gui-answer-no)))))
+
 (defun romacs-gui-confirm-tests--question (action agents terminals modified)
   "`romacs-gui-question' for ACTION with AGENTS, TERMINALS and MODIFIED as
 what the agents, the terminals and the file buffers answer."

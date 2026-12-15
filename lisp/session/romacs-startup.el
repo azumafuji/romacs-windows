@@ -43,7 +43,9 @@ minibuffer's buffer behind its back is erased by the next idle pass."
 (defun romacs-gui-confirm (action)
   "Ask to confirm ACTION (`save', `quit' or `kill') with `y'/`n' in the
 current buffer's local map, dismissing first a menu taking keys, whose
-map over every key would take the answer."
+map over every key would take the answer.  The question shows whole
+until the echo area clears (`romacs-layer-hold'): a toast would hide it
+after seconds while the answer is still awaited."
   (when (fboundp 'romacs-popup-dismiss) (romacs-popup-dismiss))
   (when romacs-gui-pending (romacs-gui-answer-no))
   (setq romacs-gui-pending (list action (current-buffer) (if (fboundp 'current-local-map) (current-local-map) nil)))
@@ -53,8 +55,8 @@ map over every key would take the answer."
     (define-key map [7] 'romacs-gui-answer-no)
     (use-local-map map))
   (romacs-gui-echo
-   (substitute-command-keys
-    (concat (romacs-gui-question action) " (\\`y'/\\`n'; \\`C-g' cancels)"))))
+   (propertize (substitute-command-keys (concat (romacs-gui-question action) " (\\`y'/\\`n'; \\`C-g' cancels)"))
+               'romacs-layer-hold t)))
 (defun romacs-gui-question (action)
   "The question confirming ACTION: overwriting a file changed on disk for
 `save'; else what is lost: running terminals, or modified file buffers.
