@@ -1,7 +1,25 @@
-//! A collection keeps a `(lambda ...)` list's compiled closure
+//! Source guards and lambda lists. A collection keeps a list's compiled closure
 //! (`lambda_lists`) while the list lives, moved with what it holds when the
 //! heap moves. The mode-line segments' forms: `display/tests.rs`.
 use super::*;
+
+#[test]
+fn a_failed_compile_restores_the_outer_expansion_names() {
+    let mut vm = Vm::new();
+    vm.eval_source("(defmacro sc-bad () '(lambda (&rest) sc-generated))").unwrap();
+    let before = vm.source_cache_stats().compilations;
+    vm.mutator.expanded_symbols = Some(NameSet::from_iter(["sc-outer".to_owned()]));
+    let error = vm.eval_source_raw("(sc-bad)").unwrap_err();
+    assert_eq!(error, "invalid lambda argument list");
+    let names = vm.mutator.expanded_symbols.take().unwrap();
+    assert!(names.contains("sc-outer"));
+    assert!(names.contains("sc-generated"));
+    assert!(!names.contains("sc-bad"));
+    assert_eq!(vm.source_cache_stats().compilations, before);
+    assert_eq!((vm.mutator.compile_depth, vm.mutator.gc_holds), (0, 0));
+    assert_eq!(vm.eval_source("(+ 40 2)").unwrap().as_integer().unwrap(), 42);
+    assert!(vm.mutator.expanded_symbols.is_none());
+}
 
 /// The value of the variable NAME.
 fn variable(vm: &mut Vm, name: &str) -> Value {
