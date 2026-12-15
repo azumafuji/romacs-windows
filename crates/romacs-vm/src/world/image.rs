@@ -80,7 +80,7 @@ impl Vm {
             ("subprocesses", self.subprocesses.is_empty()),
             ("process_jobs", self.process_jobs.is_idle()),
             // A frozen region is a mapping or a descriptor of this process.
-            ("regions", self.regions_empty()),
+            ("regions", self.regions.none_attached()),
             ("isolates", self.isolates.is_empty()),
             ("keeper", self.keeper.is_none()),
             ("inotify", self.inotify.is_none()),

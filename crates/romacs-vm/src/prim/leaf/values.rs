@@ -140,11 +140,11 @@ impl Leaf<'_> {
         }
     }
     /// The vector's slots, to rewrite in place through the write barrier
-    /// (`Vm::update_elements`): a frozen or image vector is refused.
+    /// (`Table::elements_mut`). Frozen and image vectors are read-only.
     pub(crate) fn vector_slots_mut(&mut self, vector: Value) -> std::result::Result<&mut [Value], Fault> {
         let len = self.vector_len(vector)?;
         let i = self.writable_object(vector)?;
-        self.vm.update_elements(i, 0..len).map_err(|_| Fault::Wrong("vectorp", vector))
+        self.vm.objects.elements_mut(i, 0..len).map_err(|_| Fault::Wrong("vectorp", vector))
     }
 
     pub fn vector_values(&self, v: Value) -> std::result::Result<Vec<Value>, Fault> {
@@ -175,7 +175,7 @@ impl Leaf<'_> {
         }
         let object = self.writable_object(v)?;
         let slot = usize::try_from(n).map_err(|_| Fault::Range(v, index))?;
-        self.vm.update_element(object, slot, value).map_err(|_| Fault::Range(v, index))?;
+        self.vm.objects.update_element(object, slot, value).map_err(|_| Fault::Range(v, index))?;
         Ok(value)
     }
 

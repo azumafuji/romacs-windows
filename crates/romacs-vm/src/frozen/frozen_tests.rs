@@ -34,6 +34,28 @@ fn immediates_freeze_to_themselves() {
 }
 
 #[test]
+fn frozen_lookups_distinguish_missing_regions_from_bad_indices() -> Result<()> {
+    let mut vm = Vm::new();
+    let list = vm.eval_source_raw("(freeze (list [t]))")?;
+    let base = list.payload() & !INDEX_MASK;
+    let (vector, _) = vm.cons_pair(list)?;
+    assert_eq!(list.payload(), base);
+    assert_eq!(vector.payload(), base | 1);
+    assert!(matches!(vm.object_if(vector), Some(Object::Vector(items)) if items.as_slice() == [Value::TRUE]));
+    assert!(vm.regions.object(base).is_none());
+    assert!(vm.regions.object(base | 2).is_none());
+    assert_eq!(vm.regions.cons_pair(base | 1), Err("frozen cons index out of range".into()));
+
+    vm.collect(&mut []);
+    // The executable image, a swept slot and a slot never allocated.
+    for missing in [IMAGE, base, IMAGE | ((MAX_REGIONS - 1) << REGION_SHIFT)] {
+        assert!(vm.regions.object(missing | 1).is_none());
+        assert_eq!(vm.regions.cons_pair(missing), Err("frozen region is not attached".into()));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_frozen_graph_keeps_cycles_sharing_and_uninterned_identity() {
     let mut vm = vm();
     assert_eq!(eval(&mut vm, "(let ((l (list 1 2))) (setcdr (cdr l) l) (let ((f (freeze l))) (list (frozen-p f) (eq (cddr f) f) (car f) (cadr f))))"), "(t t 1 2)");
@@ -256,7 +278,7 @@ fn the_kept_region_totals_are_the_sum_over_every_slot() {
     let agrees = |vm: &Vm, step: &str| {
         let kept = vm.regions.totals();
         assert_eq!(kept, vm.regions.summed(), "{step}");
-        assert_eq!((vm.region_count(), vm.region_conses(), vm.region_weight()), (kept.regions, kept.conses, kept.weight), "{step}");
+        assert_eq!((vm.regions.live(), vm.regions.conses(), vm.regions.weight()), (kept.regions, kept.conses, kept.weight), "{step}");
         kept
     };
     assert_eq!(agrees(&vm, "fresh"), Totals::default());
@@ -278,7 +300,7 @@ fn the_kept_region_totals_are_the_sum_over_every_slot() {
     assert_eq!((reused.regions, reused.conses), (3, one.conses + 5));
     eval(&mut vm, "(setq a nil b nil c nil)");
     vm.collect_garbage();
-    assert!(vm.regions_empty());
+    assert!(vm.regions.none_attached());
     assert_eq!(agrees(&vm, "all swept"), Totals::default());
 }
 
@@ -350,7 +372,7 @@ fn a_freeze_and_discard_loop_is_bounded() {
     // GNU's threshold, so that the loop's 40 MB collect as they are made (VM2-GC-PACING).
     eval(&mut vm, "(setq gc-cons-threshold 800000)");
     eval(&mut vm, "(dotimes (i 400) (freeze (make-string 100000 ?a)))");
-    assert!(vm.region_count() < 64, "{} regions live after the loop", vm.region_count());
+    assert!(vm.regions.live() < 64, "{} regions live after the loop", vm.regions.live());
 }
 
 #[test]
@@ -363,7 +385,7 @@ fn crossing_region_threshold_collects_before_exhaustion() {
     assert_eq!(eval(&mut vm, &format!("(dotimes (i {total}) (freeze (list i)))")), "nil");
     assert!(vm.gc.stats.collections > collections, "crossing COLLECT_AT triggered a full collection");
     assert!(!vm.allocation.collect_full, "collection cleared the region-pressure request");
-    assert!(vm.region_count() < COLLECT_AT, "{} regions live after crossing COLLECT_AT", vm.region_count());
+    assert!(vm.regions.live() < COLLECT_AT, "{} regions live after crossing COLLECT_AT", vm.regions.live());
 }
 
 /// romacs#366: regions held past `COLLECT_AT` do not collect at every
@@ -376,10 +398,10 @@ fn held_regions_past_the_threshold_do_not_collect_at_every_poll() {
     assert_eq!(eval(&mut vm, &format!("(progn (defvar held nil) (dotimes (i {}) (push (freeze (list i)) held)))", COLLECT_AT + 512)), "nil");
     let futile = vm.gc.stats.collections - collections;
     assert!(futile <= 2, "{futile} collections while every region stayed held");
-    assert_eq!(vm.region_count(), COLLECT_AT + 512);
+    assert_eq!(vm.regions.live(), COLLECT_AT + 512);
     eval(&mut vm, "(setq held nil)");
     assert_eq!(eval(&mut vm, &format!("(dotimes (i {}) (freeze (list i)))", MAX_REGIONS + 256)), "nil");
-    assert!(vm.region_count() < COLLECT_AT, "{} regions live once dropped", vm.region_count());
+    assert!(vm.regions.live() < COLLECT_AT, "{} regions live once dropped", vm.regions.live());
 }
 
 #[test]

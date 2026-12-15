@@ -324,17 +324,6 @@ pub(super) fn type_error(e: &mut threaded::Engine<'_>, predicate: &str, value: V
 }
 
 impl Vm {
-    /// Store NEW in slot K of the vector or record at entry I: every slot
-    /// write's one seam. GC's card and `DIRTY` are `Table::update_element`'s.
-    #[inline]
-    pub(crate) fn update_element(&mut self, i: usize, k: usize, new: Value) -> std::result::Result<(), crate::table::SlotFault> {
-        self.objects.update_element(i, k, new)
-    }
-    /// The slots RANGE of the vector or record at entry I, to rewrite in
-    /// place (a reverse, a fill): `update_element`'s seam for many slots.
-    pub(crate) fn update_elements(&mut self, i: usize, range: std::ops::Range<usize>) -> std::result::Result<&mut [Value], crate::table::SlotFault> {
-        self.objects.elements_mut(i, range)
-    }
     pub(super) fn allocate_record(&mut self, values: Vec<Value>) -> Result<Value> {
         if values.len() > 4095 {
             return Err(format!("Attempt to allocate a record of {} slots; max is 4095", values.len()));
@@ -493,7 +482,7 @@ impl Vm {
     #[cold]
     #[inline(never)]
     fn object_past_table(&self, index: usize) -> Option<&Object> {
-        if index & crate::frozen::IMAGE != 0 { self.frozen_object(index) } else { None }
+        if index & crate::frozen::IMAGE != 0 { self.regions.object(index) } else { None }
     }
     /// The private object V names, for writing: a frozen or image value
     /// refuses with GNU's read-only error, left pending (`refuse_read_only`).
@@ -556,7 +545,7 @@ impl Vm {
     fn cons_pair_past_table(&self, v: Value) -> Result<(Value, Value)> {
         let index = v.index(3)?;
         if index & crate::frozen::IMAGE != 0 {
-            self.frozen_cons(index)
+            self.regions.cons_pair(index)
         } else {
             Err("invalid private cons".into())
         }
@@ -569,7 +558,7 @@ impl Vm {
     }
     #[inline]
     pub(super) fn list_limit(&self) -> usize {
-        self.conses.len() + self.region_conses()
+        self.conses.len() + self.regions.conses()
     }
     pub(super) fn literal(&mut self, f: &Form) -> Result<Value> {
         match f {
